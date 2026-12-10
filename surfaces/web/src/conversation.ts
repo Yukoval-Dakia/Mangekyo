@@ -17,6 +17,7 @@ import {
   applyDeltaChunk, parseActivityEvent, parseDeltaEvent, progressDeltaState, reconcileProgressText,
   upsertArtifactPreview, upsertToolStep, type DeltaState, type LiveArtifactPreview, type LiveToolStep,
 } from './stream-delta';
+import { createSessionStream } from './ui/session-stream';
 
 export type { LiveArtifactPreview, LiveToolStep } from './stream-delta';
 export const teachCompanionMarker = '[活动：我来教同伴]\n';
@@ -214,19 +215,14 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     if (!active || !sessionId) return;
     const controller = new AbortController();
     const baseline = stateRef.current.session?.id === sessionId ? stateRef.current.session : undefined;
-    const retiredTurns = new Set<string>();
-    let source: EventSource | undefined;
-    let unbindMounts: (() => void) | undefined;
-    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let batch: { id: string; turn: string; order?: Map<string, number>; frame: SessionEvent } | undefined;
     let deltaState: DeltaState | undefined;
-    let terminal = false;
     let didHydrate = Boolean(baseline);
     let readNumber = 0;
     let reading = false;
 
     const frames = createFrameBatcher((hasReply, thinking) => {
-      if (terminal || controller.signal.aborted) return;
+      if (lifecycle.isClosed() || controller.signal.aborted) return;
       setLive(prev => {
         const base = prev.thinkingText ?? '';
         return {
@@ -237,15 +233,6 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       });
     });
 
-    const disconnect = () => {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = undefined;
-      frames.cancel();
-      unbindMounts?.();
-      unbindMounts = undefined;
-      source?.close();
-      source = undefined;
-    };
     const settlePartial = (ready: boolean, fallback?: string): Partial<LiveState> => {
       const partial = ready ? undefined : fallback?.trim() || (deltaState?.text || stateRef.current.reply || '').trim() || undefined;
       return partial ? { interruptedReply: partial } : ready ? { interruptedReply: undefined } : {};
@@ -273,7 +260,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     const isPendingTurn = (turnId: string) => {
       const prev = stateRef.current.session;
       return Boolean(
-        !retiredTurns.has(turnId) && prev?.id === sessionId && prev.status === 'pending' &&
+        !lifecycle.isRetired(turnId) && prev?.id === sessionId && prev.status === 'pending' &&
         prev.currentTurnId === turnId && !hasTurn(prev, turnId),
       );
     };
@@ -284,7 +271,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       const number = ++readNumber;
       const atRequest = stateRef.current.session;
       const requestedBatch = batch;
-      const stale = () => controller.signal.aborted || number !== readNumber || (mode === 'stream' && terminal);
+      const stale = () => controller.signal.aborted || number !== readNumber || (mode === 'stream' && lifecycle.isClosed());
       try {
         const hints = mountBatches(knownIds(sessionId!))[0] ?? [];
         const current = await api<Session>(mountQuery(sessionPath(sessionId!), hints), { signal: controller.signal });
@@ -305,16 +292,13 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           deltaState = undefined;
           batch = undefined;
           patchLive({ ...CLEAR_STREAM, ...partialPatch });
-          if (current.currentTurnId) retiredTurns.add(current.currentTurnId);
+          if (current.currentTurnId) lifecycle.retire(current.currentTurnId);
         } else if (mode === 'complete') patchLive(CLEAR_STREAM);
       } catch (error) {
         if (stale()) return;
         const status = error instanceof ApiError ? error.status : 0;
         if (mode === 'complete' || TERMINAL_READ.has(status)) {
-          if (TERMINAL_READ.has(status)) {
-            terminal = true;
-            disconnect();
-          }
+          if (TERMINAL_READ.has(status)) lifecycle.terminate();
           invalidate(status);
         }
       } finally { if (number === readNumber) reading = false; }
@@ -325,7 +309,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       if (stateRef.current.paused) return;
       const update = safeParseJson<SessionEvent>(event.data);
       if (
-        !update || terminal || controller.signal.aborted || update.session?.id !== sessionId ||
+        !update || lifecycle.isClosed() || controller.signal.aborted || update.session?.id !== sessionId ||
         update.session.caseId !== caseId || typeof update.session.currentTurnId !== 'string' ||
         (update.message !== undefined && typeof update.message !== 'string')
       ) return;
@@ -334,121 +318,115 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       return update;
     }
 
-    function connect() {
-      disconnect();
-      if (controller.signal.aborted || terminal || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) return;
-      const { knownIds: seedKnown, hints, covered } = seedHints(sessionId!);
-      const stream = sessionEvents(sessionId!, hints, { includeMounts: true });
-      source = stream;
-      unbindMounts = bindMounts(stream, sessionId!, covered, seedKnown);
-      const commitMounts = (next: MountedSession) =>
-        setSession(batch?.order ? authorizeMounts(next, batch.turn, batch.order, batch.frame, covered) : next);
-      const on = (type: string, fn: (e: MessageEvent<string>) => void, liveOnly = true) =>
-        stream.addEventListener(type, (e: MessageEvent<string>) => {
-          if (source === stream && !controller.signal.aborted && !terminal && !(liveOnly && stateRef.current.paused)) fn(e);
+    let seeded: ReturnType<typeof seedHints> | undefined;
+    const lifecycle = createSessionStream({
+      open: () => {
+        seeded = seedHints(sessionId!);
+        return sessionEvents(sessionId!, seeded.hints, { includeMounts: true });
+      },
+      reconnectDelayMs: 1000,
+      attach(stream, listen) {
+        const { knownIds: seedKnown, covered } = seeded!;
+        const unbindMounts = bindMounts(stream, sessionId!, covered, seedKnown);
+        const commitMounts = (next: MountedSession) =>
+          setSession(batch?.order ? authorizeMounts(next, batch.turn, batch.order, batch.frame, covered) : next);
+        const on = (type: string, fn: (e: MessageEvent<string>) => void, liveOnly = true) =>
+          listen(type, e => { if (!(liveOnly && stateRef.current.paused)) fn(e); });
+        on('delta', e => {
+          const chunk = parseDeltaEvent(e.data);
+          if (!chunk || !isPendingTurn(chunk.turnId)) return;
+          const next = applyDeltaChunk(deltaState, chunk, stateRef.current.session!.currentTurnId!);
+          if (next === deltaState) return;
+          deltaState = next;
+          frames.pushReply();
+          hydrateOnce();
         });
-      on('delta', e => {
-        const chunk = parseDeltaEvent(e.data);
-        if (!chunk || !isPendingTurn(chunk.turnId)) return;
-        const next = applyDeltaChunk(deltaState, chunk, stateRef.current.session!.currentTurnId!);
-        if (next === deltaState) return;
-        deltaState = next;
-        frames.pushReply();
-        hydrateOnce();
-      });
-      on('activity', e => {
-        const item = parseActivityEvent(e.data);
-        if (!item || !isPendingTurn(item.turnId)) return;
-        if (item.kind === 'thinking') frames.pushThinking(item.delta);
-        else if (item.kind === 'tool') setLive(prev => ({ ...prev, liveToolSteps: upsertToolStep(prev.liveToolSteps, item.step) }));
-        else if (item.kind === 'artifact_preview') {
-          setLive(prev => ({ ...prev, liveArtifactPreviews: upsertArtifactPreview(prev.liveArtifactPreviews, { id: item.id, view: item.view }) }));
-        }
-        hydrateOnce();
-      });
-      on('progress', e => {
-        const update = receive(e);
-        if (!update || update.session.status !== 'pending') return;
-        const previous = stateRef.current.session;
-        const turn = update.session.currentTurnId!;
-        if (retiredTurns.has(turn) || hasTurn(previous, turn) || (previous?.currentTurnId === turn && previous.status !== 'pending')) return;
-        if (previous?.currentTurnId && previous.currentTurnId !== turn) {
+        on('activity', e => {
+          const item = parseActivityEvent(e.data);
+          if (!item || !isPendingTurn(item.turnId)) return;
+          if (item.kind === 'thinking') frames.pushThinking(item.delta);
+          else if (item.kind === 'tool') setLive(prev => ({ ...prev, liveToolSteps: upsertToolStep(prev.liveToolSteps, item.step) }));
+          else if (item.kind === 'artifact_preview') {
+            setLive(prev => ({ ...prev, liveArtifactPreviews: upsertArtifactPreview(prev.liveArtifactPreviews, { id: item.id, view: item.view }) }));
+          }
+          hydrateOnce();
+        });
+        on('progress', e => {
+          const update = receive(e);
+          if (!update || update.session.status !== 'pending') return;
+          const previous = stateRef.current.session;
+          const turn = update.session.currentTurnId!;
+          if (lifecycle.isRetired(turn) || hasTurn(previous, turn) || (previous?.currentTurnId === turn && previous.status !== 'pending')) return;
+          if (previous?.currentTurnId && previous.currentTurnId !== turn) {
+            frames.cancel();
+            lifecycle.retire(previous.currentTurnId);
+            patchLive({ thinkingText: undefined, liveToolSteps: [], liveArtifactPreviews: [] });
+          }
+          const ids = update.authorizedMountIds;
+          batch = { id: e.lastEventId, turn, frame: update };
+          if (ids !== undefined) {
+            batch.order = new Map(Array.isArray(ids) && ids.every(id => typeof id === 'string') ? ids.map((id, i) => [id, i]) : []);
+            for (const id of batch.order.keys()) covered.add(id);
+          }
+          const next = { ...previous, ...update.session };
+          if (previous?.currentTurnId !== next.currentTurnId) delete next.currentObject;
+          commitMounts({
+            ...next, turns: previous?.turns ?? [],
+            uncertain: previous?.uncertain ?? new Set<string>(), withdrawn: previous?.withdrawn ?? new Set(),
+            mounts: previous?.mounts.filter(m => m.turnId === turn || hasTurn(previous, m.turnId)) ?? [],
+          });
+          deltaState = nextProgressDelta(deltaState, turn, update);
+          patchLive({ progressLabel: update.phase ? PROGRESS_LABELS[update.phase] : undefined, streamingReply: deltaState?.text || undefined });
+          hydrateOnce();
+        }, false);
+        on('artifact-snapshot', e => {
+          const input = safeParseJson<unknown>(e.data);
+          const latest = stateRef.current.session;
+          if (input === null || !batch || e.lastEventId !== batch.id || batch.turn !== latest?.currentTurnId) return;
+          const next = streamSnapshot(latest, input, batch.order);
+          if (next && next !== latest) commitMounts(next);
+        });
+        on('complete', e => {
+          const update = receive(e);
+          if (!update || lifecycle.isRetired(update.session.currentTurnId!)) return;
+          lifecycle.retire(update.session.currentTurnId!);
+          batch = undefined;
+          const partialPatch = settlePartial(update.session.status === 'ready', update.message);
           frames.cancel();
-          retiredTurns.add(previous.currentTurnId);
-          patchLive({ thinkingText: undefined, liveToolSteps: [], liveArtifactPreviews: [] });
-        }
-        const ids = update.authorizedMountIds;
-        batch = { id: e.lastEventId, turn, frame: update };
-        if (ids !== undefined) {
-          batch.order = new Map(Array.isArray(ids) && ids.every(id => typeof id === 'string') ? ids.map((id, i) => [id, i]) : []);
-          for (const id of batch.order.keys()) covered.add(id);
-        }
-        const next = { ...previous, ...update.session };
-        if (previous?.currentTurnId !== next.currentTurnId) delete next.currentObject;
-        commitMounts({
-          ...next, turns: previous?.turns ?? [],
-          uncertain: previous?.uncertain ?? new Set<string>(), withdrawn: previous?.withdrawn ?? new Set(),
-          mounts: previous?.mounts.filter(m => m.turnId === turn || hasTurn(previous, m.turnId)) ?? [],
-        });
-        deltaState = nextProgressDelta(deltaState, turn, update);
-        patchLive({ progressLabel: update.phase ? PROGRESS_LABELS[update.phase] : undefined, streamingReply: deltaState?.text || undefined });
-        hydrateOnce();
-      }, false);
-      on('artifact-snapshot', e => {
-        const input = safeParseJson<unknown>(e.data);
-        const latest = stateRef.current.session;
-        if (input === null || !batch || e.lastEventId !== batch.id || batch.turn !== latest?.currentTurnId) return;
-        const next = streamSnapshot(latest, input, batch.order);
-        if (next && next !== latest) commitMounts(next);
-      });
-      on('complete', e => {
-        const update = receive(e);
-        if (!update || retiredTurns.has(update.session.currentTurnId!)) return;
-        retiredTurns.add(update.session.currentTurnId!);
-        batch = undefined;
-        const partialPatch = settlePartial(update.session.status === 'ready', update.message);
-        frames.cancel();
-        deltaState = undefined;
-        const unchanged = !refresh && !stateRef.current.session?.mounts.length &&
-          baseline?.currentTurnId === update.session.currentTurnId && baseline?.status === update.session.status;
-        if (unchanged) return patchLive({ ...CLEAR_STREAM, ...partialPatch });
-        patchLive({ ...CLEAR_STREAM, ...partialPatch, streamingReply: update.message });
-        void hydrate('complete', update.session);
-      }, false);
-      on('session-error', e => {
-        const parsed = safeParseJson<{ status: number }>(e.data);
-        if (!parsed) return;
-        terminal = true;
-        ++readNumber;
-        disconnect();
-        invalidate(parsed.status);
-      }, false);
-      stream.onerror = () => {
-        if (source !== stream || controller.signal.aborted || terminal) return;
+          deltaState = undefined;
+          const unchanged = !refresh && !stateRef.current.session?.mounts.length &&
+            baseline?.currentTurnId === update.session.currentTurnId && baseline?.status === update.session.status;
+          if (unchanged) return patchLive({ ...CLEAR_STREAM, ...partialPatch });
+          patchLive({ ...CLEAR_STREAM, ...partialPatch, streamingReply: update.message });
+          void hydrate('complete', update.session);
+        }, false);
+        on('session-error', e => {
+          const parsed = safeParseJson<{ status: number }>(e.data);
+          if (!parsed) return;
+          lifecycle.terminate();
+          ++readNumber;
+          invalidate(parsed.status);
+        }, false);
+        return () => {
+          frames.cancel();
+          unbindMounts();
+        };
+      },
+      onTransportError(_stream, serverClosed) {
         batch = undefined;
         patchLive({ reconnecting: true, ...(deltaState?.text ? { streamingReply: deltaState.text } : {}) });
-        const closed = stream.readyState === EventSource.CLOSED;
-        disconnect();
-        if (closed && stateRef.current.session?.status === 'pending') void hydrate('complete');
-        reconnectTimer = setTimeout(connect, 1000);
-      };
-    }
+        if (serverClosed && stateRef.current.session?.status === 'pending') void hydrate('complete');
+      },
+    });
 
-    const onVisibility = () => (document.visibilityState === 'visible' ? connect() : disconnect());
-    connect();
+    lifecycle.start();
     if (refresh) void hydrate('stream');
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', disconnect);
-    window.addEventListener('pageshow', connect);
     const poll = setInterval(() => {
-      if (!terminal && !controller.signal.aborted && !reading && !stateRef.current.paused &&
+      if (!lifecycle.isClosed() && !controller.signal.aborted && !reading && !stateRef.current.paused &&
         stateRef.current.session?.id === sessionId && stateRef.current.session.status === 'pending') void hydrate('stream');
     }, 12_000);
     return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', disconnect);
-      window.removeEventListener('pageshow', connect);
-      disconnect();
+      lifecycle.dispose();
       controller.abort();
       clearInterval(poll);
       readAssessment.current = undefined;
