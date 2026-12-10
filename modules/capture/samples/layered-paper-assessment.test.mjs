@@ -5,7 +5,7 @@ export default async function ({
   learner, stableId, load, send, assert, current, gatherValue, publish, extract, confirmExtraction,
   captureBlock, ingestVisual, jpeg, numericQuestion,
 }) {
-  const { clarificationRegions, openCapturedAssessment } = await load('modules/capture/extraction.ts');
+  const { clarificationRegions, openCapturedAssessment } = await load('modules/capture/views/extraction.ts');
   const sourceId = stableId('four-page-capture');
   const questionId = stableId('captured-distance-item');
   const currentSource = () => current(sourceId, 'teaching');
