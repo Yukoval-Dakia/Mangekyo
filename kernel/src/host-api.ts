@@ -17,6 +17,7 @@ export { createSettledDerivation } from './derivations/settled-value.ts';
 export {
   DurableJobFailure, type DurableJobHandler, type DurableJobManager, mountDurableJobRoutes, openDurableJobs
 } from './durable-jobs.ts';
+export { exportLearnerArchive } from './export-archive.ts';
 export {
   type AssembledLearnerContext, type AssembleLearnerContextInput, type BusWitness, cancelPendingWork, type CanonicalEvidenceSliceV1,
   canonicalizeJson, type CanonicalJsonOptions, canonicalJsonString, classifyKernelError, type CommandHooks, commandId, type CommandId,
