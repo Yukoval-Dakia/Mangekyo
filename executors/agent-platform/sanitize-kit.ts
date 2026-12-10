@@ -13,18 +13,7 @@ export const normalizeRequestId = (preferred: string | undefined, prefix: string
 export const definedProps = <T extends Record<string, unknown>>(obj: T): { [K in keyof T]?: Exclude<T[K], undefined> } =>
   Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
 
-export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
-  if (!a.length || a.length !== b.length) return 0;
-  let dot = 0, normA = 0, normB = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    const x = a[i]!, y = b[i]!;
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
-    dot += x * y;
-    normA += x * x;
-    normB += y * y;
-  }
-  return normA > 0 && normB > 0 ? dot / Math.sqrt(normA * normB) : 0;
-}
+export { cosineSimilarity } from '@mangekyo/kernel';
 
 export type AgentErrorCode = 'model_unavailable' | 'timeout' | 'model_failed' | 'invalid_input' | 'budget_exceeded' | 'aborted';
 

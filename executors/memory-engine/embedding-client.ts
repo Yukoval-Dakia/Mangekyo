@@ -1,29 +1,15 @@
-/**
- * Fail-closed, loopback-only local embedding client for executors/memory-engine.
- *
- * Bridges Mangekyo's retrieval_embeddings & entity-resolver vector hooks to a
- * local fine-tuned STEM embedding server (e.g. mangekyo-stem-embed-v1 served via
- * research/gpu-lab/stem-embedding/serve_embed.py or any loopback OpenAI-compatible
- * /v1/embeddings endpoint). Returns undefined immediately with zero overhead when
- * MANGEKYO_EMBEDDING_URL is unset, non-loopback, or unreachable.
- */
-import type { RetrievalPorts } from './retrieve.ts';
+import type { EmbeddingProfileName, RecallDegradationCause } from '@mangekyo/contracts/recall';
+import { EMBEDDING_PROFILES } from './embedding-profiles.ts';
 
 export type EmbeddingVector = { readonly model: string; readonly vector: readonly number[] };
-export type EmbeddingQueryTask = 'tutoring' | 'dedup' | 'dialectic';
-export type EmbedTextFn = (text: string) => Promise<EmbeddingVector | undefined>;
-
-const QUERY_TASK_INSTRUCTIONS: Readonly<Record<EmbeddingQueryTask, string>> = {
-  tutoring: 'Given a learner tutoring/memory query, retrieve relevant misconceptions, rules, verified playbooks, and prior study evidence.',
-  dedup: 'Given a candidate learner memory statement, retrieve existing memories that assert the same or contradicting fact.',
-  dialectic: 'Given a diagnostic question about a learner, retrieve supporting and contradicting evidence, reasoning chains, and verified playbooks.',
-};
+export type EmbeddingQueryTask = EmbeddingProfileName;
+type EmbeddingFailure = { readonly cause: RecallDegradationCause; readonly detail?: string };
+export type EmbeddingOutcome = { readonly embedding: EmbeddingVector } | EmbeddingFailure;
 
 export function buildQwen3QueryInstruction(query: string, task: EmbeddingQueryTask = 'tutoring'): string {
   const cleaned = query.trim();
   if (!cleaned) return '';
-  if (cleaned.startsWith('Instruct:')) return cleaned;
-  return `Instruct: ${QUERY_TASK_INSTRUCTIONS[task]}\nQuery: ${cleaned}`;
+  return `Instruct: ${EMBEDDING_PROFILES[task]}\nQuery: ${cleaned}`;
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]', 'host.docker.internal']);
@@ -55,33 +41,29 @@ export function resolveLocalEmbeddingConfig(env: NodeJS.ProcessEnv = process.env
 
 export function normalizeVector(raw: unknown): number[] | undefined {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 4096) return undefined;
-  const vec = new Array<number>(raw.length);
-  let sumSq = 0;
-  for (let i = 0; i < raw.length; i += 1) {
-    const v = raw[i];
-    if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
-    vec[i] = v;
-    sumSq += v * v;
-  }
-  if (sumSq <= 0) return undefined;
-  const norm = Math.sqrt(sumSq);
-  for (let i = 0; i < vec.length; i += 1) vec[i] = vec[i]! / norm;
-  return vec;
+  if (!raw.every(value => typeof value === 'number' && Number.isFinite(value))) return undefined;
+  const scale = raw.reduce((max, value: number) => Math.max(max, Math.abs(value)), 0);
+  if (!scale) return undefined;
+  const vector = raw.map((value: number) => value / scale);
+  const norm = Math.hypot(...vector);
+  return vector.map(value => value / norm);
 }
 
-export async function embedTextsLocal(
-  texts: readonly string[],
-  options?: {
-    readonly env?: NodeJS.ProcessEnv;
-    readonly fetchImpl?: typeof fetch;
-    readonly inputType?: 'query' | 'document';
-    readonly task?: EmbeddingQueryTask;
-    readonly timeoutMs?: number;
-  },
-): Promise<{ readonly model: string; readonly vectors: readonly (readonly number[] | undefined)[] } | undefined> {
-  if (!texts.length) return undefined;
+type EmbeddingOptions = {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly fetchImpl?: typeof fetch;
+  readonly inputType?: 'query' | 'document';
+  readonly task?: EmbeddingQueryTask;
+  readonly timeoutMs?: number;
+};
+type TextsOutcome =
+  | { readonly model: string; readonly vectors: readonly (readonly number[] | undefined)[]; readonly config: NonNullable<ReturnType<typeof resolveLocalEmbeddingConfig>> }
+  | EmbeddingFailure;
+
+async function requestEmbeddings(texts: readonly string[], options?: EmbeddingOptions): Promise<TextsOutcome> {
+  if (!texts.length) return { cause: 'embedding_empty_vector' };
   const cfg = resolveLocalEmbeddingConfig(options?.env);
-  if (!cfg) return undefined;
+  if (!cfg) return { cause: 'embedding_unconfigured' };
   const indexed: Array<{ pos: number; text: string }> = [];
   for (let i = 0; i < texts.length; i += 1) {
     const trimmed = texts[i]!.trim();
@@ -91,13 +73,14 @@ export async function embedTextsLocal(
       : trimmed;
     indexed.push({ pos: i, text: formatted.slice(0, 2048) });
   }
-  if (!indexed.length) return undefined;
+  if (!indexed.length) return { cause: 'embedding_empty_vector' };
   const controller = new AbortController();
   const timeoutMs = options?.timeoutMs ?? (indexed.length > 1 ? Math.max(cfg.timeoutMs * 4, 10_000) : cfg.timeoutMs);
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await (options?.fetchImpl ?? fetch)(cfg.endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         model: cfg.model,
@@ -107,22 +90,24 @@ export async function embedTextsLocal(
       }),
       signal: controller.signal,
     });
-    if (!res.ok) return undefined;
+    if (!res.ok) return { cause: 'embedding_unconfigured', detail: `http_${res.status}` };
     // A8-19: a rogue/compromised loopback endpoint must not buffer an unbounded JSON body into the heap.
     const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
     if (Number(res.headers.get('content-length')) > MAX_RESPONSE_BYTES) {
       await res.body?.cancel().catch(() => {});
-      return undefined;
+      return { cause: 'embedding_unconfigured', detail: 'response_too_large' };
     }
     const chunks: Uint8Array[] = [];
     let size = 0;
     for await (const chunk of res.body ?? []) {
       size += chunk.byteLength;
-      if (size > MAX_RESPONSE_BYTES) return undefined;
+      if (size > MAX_RESPONSE_BYTES) return { cause: 'embedding_unconfigured', detail: 'response_too_large' };
       chunks.push(chunk);
     }
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model?: unknown; data?: Array<{ index?: unknown; embedding?: unknown }> };
-    if (!Array.isArray(body?.data) || !body.data.length || body.data.length > indexed.length) return undefined;
+    if (!Array.isArray(body?.data) || !body.data.length || body.data.length > indexed.length) {
+      return { cause: 'embedding_empty_vector' };
+    }
     const vectors = new Array<readonly number[] | undefined>(texts.length).fill(undefined);
     let validCount = 0;
     for (let i = 0; i < body.data.length; i += 1) {
@@ -136,36 +121,41 @@ export async function embedTextsLocal(
         validCount += 1;
       }
     }
-    if (!validCount) return undefined;
+    if (!validCount) return { cause: 'embedding_empty_vector' };
     const model = typeof body?.model === 'string' && body.model.trim() ? body.model.trim() : cfg.model;
-    return { model, vectors };
-  } catch {
-    return undefined;
+    return { model, vectors, config: cfg };
+  } catch (error) {
+    return controller.signal.aborted || (error as Error)?.name === 'AbortError'
+      ? { cause: 'embedding_timeout' }
+      : { cause: 'embedding_unconfigured', detail: 'request_failed' };
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function embedTextLocal(
-  text: string,
-  options?: { readonly env?: NodeJS.ProcessEnv; readonly fetchImpl?: typeof fetch; readonly inputType?: 'query' | 'document'; readonly task?: EmbeddingQueryTask },
-): Promise<EmbeddingVector | undefined> {
-  const result = await embedTextsLocal([text], { ...options, inputType: options?.inputType ?? 'query' });
-  const vector = result?.vectors[0];
-  return result && vector ? { model: result.model, vector } : undefined;
+export async function embedTextsLocal(
+  texts: readonly string[],
+  options?: EmbeddingOptions,
+): Promise<{ readonly model: string; readonly vectors: readonly (readonly number[] | undefined)[] } | undefined> {
+  const outcome = await requestEmbeddings(texts, options);
+  return 'vectors' in outcome ? { model: outcome.model, vectors: outcome.vectors } : undefined;
 }
 
-export function withOptionalQueryEmbedding<
-  TTx,
-  TReq extends { readonly query: string },
-  TPorts extends { readonly embedding?: RetrievalPorts['embedding'] },
-  TRes,
->(
-  driver: (tx: TTx, req: TReq, ports: TPorts) => Promise<TRes>,
-  embedFn: EmbedTextFn = embedTextLocal,
-): (tx: TTx, req: TReq, ports: Omit<TPorts, 'embedding'> & { readonly embedding?: RetrievalPorts['embedding'] }) => Promise<TRes> {
-  return async (tx, req, ports) => {
-    const embedding = ports.embedding ?? (req.query.trim() ? await embedFn(req.query) : undefined);
-    return driver(tx, req, (embedding ? { ...ports, embedding } : ports) as TPorts);
-  };
+export async function embedTextLocal(
+  text: string,
+  options?: EmbeddingOptions,
+): Promise<EmbeddingVector | undefined> {
+  const outcome = await embedTextOutcome(text, options);
+  return 'embedding' in outcome ? outcome.embedding : undefined;
+}
+
+export async function embedTextOutcome(text: string, options?: EmbeddingOptions): Promise<EmbeddingOutcome> {
+  const outcome = await requestEmbeddings([text], { ...options, inputType: options?.inputType ?? 'query' });
+  if ('cause' in outcome) return outcome;
+  const vector = outcome.vectors[0];
+  if (!vector?.length) return { cause: 'embedding_empty_vector' };
+  const { model, dimensions } = outcome.config;
+  if (dimensions !== undefined && vector.length !== dimensions) return { cause: 'embedding_dim_mismatch' };
+  if (outcome.model !== model) return { cause: 'embedding_unconfigured', detail: 'model_mismatch' };
+  return { embedding: { model: outcome.model, vector } };
 }

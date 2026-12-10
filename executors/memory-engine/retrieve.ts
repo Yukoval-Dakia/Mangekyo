@@ -219,9 +219,7 @@ function positiveFallbackScore(row: IndexCandidate, queryGrams: ReadonlySet<stri
 
 export async function recallStudyCandidates(
   tx: RetrievalTransaction,
-  input: {
-    query: string; anchors: readonly string[]; maxSoft?: number; tokenBudget?: number; enforceSoftQuotas?: boolean;
-  },
+  input: { query: string; anchors: readonly string[] },
   ports: RetrievalPorts,
 ) {
   const heldArr = [...ports.held];
@@ -348,10 +346,8 @@ export async function recallStudyCandidates(
   const r4 = await openList([...freshRawRows, ...temporalRows], 10);
 
   const lanes: Record<RetrievalChannel, Candidate[]> = { R1: r1, R2: r2, R3: r3, R4: r4 };
-  const ranked = rankRetrieval(lanes, !!input.anchors.length, now.getTime(), input.maxSoft, {
+  const ranked = rankRetrieval(lanes, !!input.anchors.length, now.getTime(), 12, {
     singleConceptFocus: new Set(input.anchors).size === 1,
-    ...(input.tokenBudget !== undefined ? { tokenBudget: input.tokenBudget } : {}),
-    ...(input.enforceSoftQuotas !== undefined ? { enforceSoftQuotas: input.enforceSoftQuotas } : {}),
   });
 
   return {
