@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Icon } from '../icons';
-import { clearPendingScratchAsk, notifyPenScratchState, OPEN_PEN_SCRATCH_EVENT, openDeskLens, type ScratchAskBounds, type ScratchAskContext, type ScratchAskPayload } from './desk-lens-events';
+import { clearPendingScratchAsk, notifyPenScratchState, OPEN_PEN_SCRATCH_EVENT, openDeskLens, type ScratchAskBounds, type ScratchAskContext } from './desk-lens-events';
 import './pen-scratch.css';
 const PEN_SCRATCH_ROUTE_RE = /^\/(?:papers\/|classroom\/|materials(?:[/?#]|$)|textbooks(?:[/?#]|$))/;
 const PAPER_ROUTE_RE = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})/;

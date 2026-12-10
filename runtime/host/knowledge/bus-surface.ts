@@ -11,6 +11,9 @@ import { sourceReference } from '../../../modules/activity/source-values.ts';
 import { captureSourceType } from '../../../modules/capture/source.ts';
 import { intakeDocument } from '../../../modules/capture/views/intake-document.ts';
 import { selectReadingPrerequisites, type ReadingPrerequisite } from '../../../modules/content/views/reading-preflight.ts';
+import {
+  selectMasteredTransferBridge, type MasteredBridgeCandidate, type MasteredTransferBridge,
+} from '../../../modules/content/views/mastered-transfer-bridge.ts';
 import { compareReadingPassages, selectReadingSource, type ReadingDifference } from '../../../modules/content/views/source-reconciler.ts';
 import { materialType } from '../../../modules/content/views/text-material.ts';
 import {
@@ -63,6 +66,7 @@ type ReadingAidPassage = {
 type ReadingAids = {
   readonly comparison: (ReadingDifference & { readonly passages: readonly [ReadingAidPassage, ReadingAidPassage] }) | null;
   readonly prerequisites: readonly ReadingPrerequisite<ReadingAidPassage>[];
+  readonly masteredBridge?: MasteredTransferBridge | null;
 };
 
 const SPOILER_KEYS = new Set([
@@ -590,7 +594,7 @@ export async function resolveBusPassage(db: Db, handle: string): Promise<BusPrev
   );
 }
 
-const noReadingAids: ReadingAids = { comparison: null, prerequisites: [] };
+const noReadingAids: ReadingAids = { comparison: null, prerequisites: [], masteredBridge: null };
 const alignmentKinds = ['explains', 'maps_to_chapter'] as const;
 const unavailableAid = (e: unknown) => isFactUnavailable(e) || e instanceof KnowledgeEdgeBasisError || e instanceof AssetBasisError;
 const quietAid = (e: unknown) => {
@@ -622,7 +626,7 @@ export async function readReadingAids(
         ...authorized,
         async fact<Value = Json>(...args: Parameters<typeof authorized.fact>) {
           const fact = await authorized.fact<Value>(...args);
-          if (['save_only', 'turn_only'].includes(String(objVal(fact.value).purposePreset)) || objVal(fact.value).archived === true)
+          if (['save_only', 'turn_only', 'ephemeral_24h'].includes(String(objVal(fact.value).purposePreset)) || objVal(fact.value).archived === true)
             throw new FactNotFoundError(fact.ref.id);
           return fact;
         },
@@ -748,6 +752,63 @@ export async function readReadingAids(
       const comparison = other && diff ? { ...diff, passages: [current, other] as const } : null;
       if (selection?.mode === 'comparison') return { comparison, prerequisites: [] };
 
+      const asOf = new Date().toISOString();
+      const targetLinksFor = async (conceptIds: readonly FactId[]): Promise<QuestionConceptLink[]> =>
+        conceptIds.length
+          ? (await edges(['targets_concept'], 'to', conceptIds, ({ from, to }) =>
+              from.kind === 'question' && to.kind === 'concept' && conceptIds.includes(to.sourceUse.id),
+            )).map(({ fact, edge: { from, to } }) => ({
+              conceptId: to.sourceUse.id, questionId: from.sourceUse.id, questionRev: from.sourceUse.rev,
+              edgeRef: { ...fact.ref, type: fact.type },
+            }))
+          : [];
+      const readBridge = async (): Promise<MasteredTransferBridge | null> => {
+        if (selection) return null;
+        const bridgeEdges = await edges(
+          ['shares_motif', 'related_to', 'contrasts_with'], 'either', [...concepts.keys()],
+          ({ from, to, verification }) =>
+            Boolean(verification) && from.kind === 'concept' && to.kind === 'concept' && !from.blockId && !to.blockId,
+        );
+        const pairs = bridgeEdges.flatMap(({ fact, edge }) => {
+          const tgtId = concepts.has(edge.to.sourceUse.id) ? edge.to.sourceUse.id : edge.from.sourceUse.id;
+          const srcId = tgtId === edge.to.sourceUse.id ? edge.from.sourceUse.id : edge.to.sourceUse.id;
+          return srcId !== tgtId ? [{ fact, edge, srcId, tgtId }] : [];
+        });
+        const srcIds = [...new Set(pairs.map(p => p.srcId))];
+        const qLinks = await targetLinksFor(srcIds);
+        if (!qLinks.length) return null;
+        const ev = await readConceptAttemptEvidence(tx, read, qLinks, unavailableAid);
+        const srcMastery = projectBatchConceptMastery({ asOf, conceptIds: srcIds, attempts: ev.attempts, incompleteConceptIds: ev.incompleteConceptIds });
+        const candidates: MasteredBridgeCandidate[] = [];
+        for (const { fact, edge, srcId, tgtId } of pairs) {
+          if (srcMastery.get(srcId)?.status !== 'steady') continue;
+          const hit = ev.attempts
+            .filter(r => r.conceptId === srcId && r.exposure === 'independent' && r.outcome === 'correct' && r.occurredAt <= asOf)
+            .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))[0];
+          if (!hit) continue;
+          const [srcFact, tgtFact, subFact] = await Promise.all([
+            read.fact(srcId, { mode: 'following' }).catch(quietAid),
+            read.fact(tgtId, { mode: 'following' }).catch(quietAid),
+            read.fact(hit.submission.id, { mode: 'pinned', rev: hit.submission.rev }).catch(quietAid),
+          ]);
+          if (!srcFact || !tgtFact) continue;
+          const [srcVal, tgtVal] = [objVal(srcFact.value), objVal(tgtFact.value)];
+          const disc = (v: Record<string, unknown>) => typeof v.discipline === 'string' ? v.discipline : typeof v.subject === 'string' ? v.subject : undefined;
+          const provHref = subFact ? recordSourceHref(subFact, { kind: 'whole' }) : undefined;
+          candidates.push({
+            edgeId: fact.ref.id, edgeKind: edge.kind,
+            targetConceptId: tgtId, targetTitle: projectFact(tgtFact).title, targetDiscipline: disc(tgtVal),
+            sourceConceptId: srcId, sourceTitle: projectFact(srcFact).title, sourceDiscipline: disc(srcVal),
+            sharedSkeleton: edge.motifBridge?.sharedSkeleton ?? edge.scope,
+            beliefState: 'observed', masteryStatus: 'steady', masteredAt: hit.occurredAt,
+            purpose: srcFact.purpose, d06Tier: typeof srcVal.purposePreset === 'string' ? srcVal.purposePreset : undefined,
+            ...(provHref ? { provenanceRef: { label: '回看当年原题', href: provHref, sourceId: hit.submission.id, sourceRev: hit.submission.rev } } : {}),
+          });
+        }
+        return selectMasteredTransferBridge({ candidates, asOfIso: asOf });
+      };
+      const masteredBridge = await readBridge();
+
       const relations = new Map<FactId, number>();
       for (const { edge } of await edges(
         ['prereq_of', 'prerequisite'],
@@ -760,26 +821,13 @@ export async function readReadingAids(
         relations.set(edge.from.sourceUse.id, Math.max(relations.get(edge.from.sourceUse.id) ?? 0, edge.weight ?? edge.confidence ?? 0));
       }
       const ids = [...relations.keys()];
-      const links: QuestionConceptLink[] = ids.length
-        ? (
-            await edges(
-              ['targets_concept'],
-              'to',
-              ids,
-              ({ from, to }) => from.kind === 'question' && to.kind === 'concept' && ids.includes(to.sourceUse.id),
-            )
-          ).map(({ fact, edge: { from, to } }) => ({
-            conceptId: to.sourceUse.id, questionId: from.sourceUse.id, questionRev: from.sourceUse.rev,
-            edgeRef: { ...fact.ref, type: fact.type },
-          }))
-        : [];
-      if (!links.length) return { comparison, prerequisites: [] };
+      const links = await targetLinksFor(ids);
+      if (!links.length) return { comparison, prerequisites: [], masteredBridge };
 
       const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, read, links, unavailableAid);
-      const asOf = new Date().toISOString();
       const mastery = projectBatchConceptMastery({ asOf, conceptIds: ids, attempts, incompleteConceptIds });
       const eligible = ids.filter(cid => mastery.get(cid)?.status === 'fragile' || mastery.get(cid)?.status === 'fading');
-      if (!eligible.length) return { comparison, prerequisites: [] };
+      if (!eligible.length) return { comparison, prerequisites: [], masteredBridge };
 
       const explanations = await alignments(eligible, ['explains']);
       const patches = [];
@@ -828,6 +876,7 @@ export async function readReadingAids(
         prerequisites: selection?.mode === 'prerequisite'
           ? prerequisites.filter(i => i.explanation.ref === selection.refs[0])
           : prerequisites,
+        masteredBridge,
       };
     });
   } catch (error) {
@@ -1108,6 +1157,7 @@ export const createBusSurfaceRoutePack =
         : {
             comparison: aids.comparison?.passages.map(({ ref }) => ref) ?? null,
             prerequisites: aids.prerequisites.map(({ prereqId, label, explanation }) => ({ prereqId, label, ref: explanation.ref })),
+            masteredBridge: aids.masteredBridge ?? null,
           };
     });
     kit.get('/api/bus/own-anchors', (_p, url) => resolveMaterialAnchor(db, url.searchParams.get('ref') ?? '', 'storage'));

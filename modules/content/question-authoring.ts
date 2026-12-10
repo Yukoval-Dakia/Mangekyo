@@ -1,4 +1,4 @@
-import { factId, isJson, type FactId, type JsonObject, type LearnerId, type Revision, type Tick } from '@mangekyo/kernel';
+import { factId, isJson, type FactId, type JsonObject, type LearnerId, type Revision } from '@mangekyo/kernel';
 import { assetType, buildSubQuestionAsset, freezeQuestionAssessment } from './views/asset-contract.ts';
 import { isExtendedQuestionEvaluator, validateExtendedQuestionCriterion } from './views/assessment.ts';
 import { parseEdgeWrite, spoilsNextValues, variantRelations } from './views/knowledge-edge.ts';

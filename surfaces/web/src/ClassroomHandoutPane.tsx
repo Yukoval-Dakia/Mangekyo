@@ -7,6 +7,7 @@ import { Icon } from './icons';
 import MathText from './math-text';
 import { ArtifactView } from './presentation/ArtifactView';
 import { Banner, Button, Chip, SurfaceCard } from './ui';
+import { MasteredBridgeStrip, type MasteredBridgeData } from './textbook/MasteredBridgeStrip';
 import { loadFaultPatterns, type FaultPatternWire } from './workbook-v2/api';
 import { DignityPivotBar, SlipMisconceptionMicroProbe } from './workbook-v2/DignityPivotBar';
 import { InhibitionAnchorCard } from './workbook-v2/InhibitionAnchorCard';
@@ -37,6 +38,7 @@ export interface ClassroomHandoutPaneProps {
   readonly onRoomUpdated: (next: Classroom) => void;
   readonly onArchive: () => Promise<boolean>;
   readonly archiving: boolean;
+  readonly masteredBridge?: MasteredBridgeData | null | undefined;
 }
 
 function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftChange, onSubmit,
@@ -83,7 +85,7 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
   );
 }
 
-export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArchive, archiving,
+export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArchive, archiving, masteredBridge,
 }: ClassroomHandoutPaneProps) {
   const handout = room.handout!;
   const archived = room.status === 'archived' || Boolean(handout.archivedSnapshot);
@@ -242,6 +244,7 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
                 </header>
                 {block.kind === 'explanation' && (
                   <div className="classroom-block-body">
+                    {index === 0 && <MasteredBridgeStrip bridge={masteredBridge} />}
                     <MathText text={block.markdown} />
                     {matchedPattern && index === 0 && (
                       <div className="classroom-block-anchor"><InhibitionAnchorCard pattern={matchedPattern} compact /></div>

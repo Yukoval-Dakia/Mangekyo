@@ -500,6 +500,7 @@ export type ReadingAidAddress = { sourceId: string; rev: number; blockId: string
 export type ReadingAidLinks = {
   comparison: readonly [string, string] | null;
   prerequisites: readonly { prereqId: string; label: string; ref: string }[];
+  masteredBridge?: import('./textbook/MasteredBridgeStrip').MasteredBridgeData | null;
 };
 export type ReadingAidSelection = { mode: 'comparison' | 'prerequisite'; refs: readonly string[] };
 type ReadingAidPassage = { ref: string; title: string; href: string; rev: number; latestRev: number; quote: string };

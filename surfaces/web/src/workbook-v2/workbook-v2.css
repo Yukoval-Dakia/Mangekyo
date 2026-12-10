@@ -107,7 +107,6 @@
   .wbv2-prompt { font-size: clamp(17px, 2vw, 20px); line-height: 1.66; letter-spacing: -0.014em; font-weight: 540; margin-bottom: 10px; }
   .wbv2-prompt .katex { font-size: 1.04em; }
   .wbv2-prompt p { margin: 0 0 8px; }
-  .wbv2-scaffold { margin: 12px 0 6px; }
   .wbv2-scaffold-label { flex: none; white-space: nowrap; }
   .wbv2-pivot-bar, .wbv2-micro-probe {
     margin: 12px 0 6px; padding: 11px 13px; border-radius: var(--shape-lg);
@@ -490,7 +489,6 @@
     .wbv2-compare-grid { grid-template-columns: minmax(0, 1fr); }
     .wbv2-num, .wbv2-arrow { min-width: 44px; height: 44px; }
     .wbv2-thumbs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .wbv2-scaffold { flex-wrap: wrap; gap: 6px 8px; }
     .wbv2-scaffold-label { flex: 1 0 100%; }
     .wbv2-floating-submit { width: 100%; max-width: 100%; }
   }

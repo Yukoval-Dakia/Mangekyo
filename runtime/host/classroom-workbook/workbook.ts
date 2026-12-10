@@ -748,7 +748,7 @@ export function openWorkbook(
     },
     /** 多步推导原位单步修补：保留父提交修订，弱证据标记（assisted_weak，PRD 承诺 #9），返回重验后的 stepVerdicts。 */
     async repairStep(paperValue: string, attemptValue: string, input: unknown, deletionWatermark: string) {
-      const [paperId, attemptId] = [paperIdOf(paperValue), ops.workbookFactIdOf(attemptValue, '找不到这次作答。')];
+      const attemptId = ops.workbookFactIdOf(attemptValue, '找不到这次作答。');
       const row = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
       const repairedStepIndex = typeof row.repairedStepIndex === 'number' && Number.isSafeInteger(row.repairedStepIndex) ? row.repairedStepIndex : -1;
       const revisedStepText = typeof row.revisedStepText === 'string' ? row.revisedStepText : '';

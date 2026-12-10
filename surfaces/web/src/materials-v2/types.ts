@@ -4,7 +4,6 @@ import type { QuestionStructureWire } from '../iqdb.tsx';
 import type { ErrorCluster } from '../recurring-error-strip';
 
 export type MaterialsTabId = 'papers' | 'originals' | 'textbooks' | 'graph' | 'memorize';
-export interface MaterialsTabMeta { readonly id: MaterialsTabId; readonly label: string; readonly description: string }
 export type NormalizedMasteryState = 'steady' | 'due' | 'weak' | 'unknown';
 export type BankQuestionStatus =
   | 'draft' | 'needs_verification' | 'waiting' | 'answer_conflict'

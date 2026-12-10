@@ -18,6 +18,7 @@ import {
   TextbookZoomProvider, TextbookZoomRail, readingModeCode, type ElasticBlockView, type TextbookZoomLevel,
 } from './ElasticTextbookWidgets.tsx';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
+import { MasteredBridgeStrip } from './MasteredBridgeStrip.tsx';
 import { blockTitle, outline, tocEntryText } from './outline.ts';
 import { PageProposals } from './ProposalReview';
 import {
@@ -555,6 +556,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
           <output aria-live="polite">{notice}</output>
           {!ready && <button onClick={ed.reread}>重新读取</button>}
           {address.block && page && !page.blocks.some(b => b.id === address.block) && <p>此版本中找不到对应段落。</p>}
+          {zoomLevel !== 3 && <MasteredBridgeStrip bridge={links?.masteredBridge} />}
           {zoomLevel === 3 && page ? <ExamMinefieldPanel page={page} pinned={pinned} />
             : ready && !pinned && page?.pulse ? (
               <TextbookPulse key={`${page.id}:${page.rev}:${page.accessEpoch}`} {...page.pulse} conceptTitles={conceptTitles}>
