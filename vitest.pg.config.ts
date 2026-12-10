@@ -7,6 +7,7 @@ const ALL_PG_TESTS = ['kernel/src/**/*.pg.test.ts', 'executors/**/*.pg.test.ts',
 // isolated forks so module state never leaks and native C++ memory is returned to the OS immediately.
 const ISOLATED_PG_TESTS = [
   'runtime/host/companion/test/intake-vision.pg.test.ts',
+  'runtime/host/companion/test/transparency.pg.test.ts',
   'runtime/host/companion/test/turn-only.pg.test.ts',
   'runtime/host/companion/test/w5-host.pg.test.ts',
   'executors/connectors/notion/notion-connector.pg.test.ts',

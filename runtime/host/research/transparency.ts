@@ -452,6 +452,7 @@ export function openTransparency(
     const mastery = pulseHost
       ? (await projectGraphMastery({
           tx, links: graph.questionConceptLinks, read, python: pulseHost.python, isUnavailable: isFactUnavailable,
+          evidence: { attempts, incompleteConceptIds },
           scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: await readLearnerClock(tx) },
           concepts: conceptIds, activeMisconceptionConceptIds: misconceptions,
           reopen: async (refs: readonly BusWitness[]) => {
