@@ -38,23 +38,23 @@ export function collectSupersededClaimIds(
   return supersededByType;
 }
 
-export async function checkMemoryClaimsCurrent(
-  tx: ReadTransaction,
-  ids: readonly string[],
-  ownTurn?: string,
-  ignoreEntry?: string,
-  allowRetracted = false,
-  type = claimType,
-) {
-  if (!ids.length) return true;
+export async function checkMemoryClaimsCurrentBatch(
+  tx: ReadTransaction, ids: readonly string[], ownTurn?: string, ignoreEntry?: string, allowRetracted = false, type = claimType,
+): Promise<ReadonlySet<string>> {
+  if (!ids.length) return new Set();
   const [statuses, live] = await Promise.all([listFactsStatus(tx, ids, type), listLiveFactRows(tx, { types: [type] })]);
-  const valid = allowRetracted ? statuses : statuses.filter(r => r.retractedRev === null);
-  if (valid.length !== ids.length) return false;
   const superseded = collectSupersededClaimIds(live, {
     ...(ownTurn !== undefined ? { ownTurn } : {}),
     ...(ignoreEntry !== undefined ? { ignoreEntry } : {}),
   }).get(type);
-  return valid.every(r => !superseded?.has(r.id));
+  return new Set(statuses.filter(r => (allowRetracted || r.retractedRev === null) && !superseded?.has(r.id)).map(r => r.id));
+}
+
+export async function checkMemoryClaimsCurrent(
+  tx: ReadTransaction, ids: readonly string[], ownTurn?: string, ignoreEntry?: string, allowRetracted = false, type = claimType,
+) {
+  const current = await checkMemoryClaimsCurrentBatch(tx, ids, ownTurn, ignoreEntry, allowRetracted, type);
+  return current.size === ids.length;
 }
 
 export const hypothesisIsHead = (tx: ReadTransaction, id: string, ownTurn?: string, except?: string) =>
