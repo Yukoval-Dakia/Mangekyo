@@ -8,7 +8,6 @@
     "./facts/packet-triage": "./facts/packet-triage.ts",
     "./commands/save-packet-triage": "./commands/save-packet-triage.ts",
     "./derivers/question-verification": "./derivers/question-verification.ts",
-    "./derivers/source-gap-cut": "./derivers/source-gap-cut.ts",
     "./facts/asset": "./facts/asset.ts",
     "./facts/material": "./facts/material.ts",
     "./views/*": "./views/*.ts",

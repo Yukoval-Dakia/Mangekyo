@@ -35,8 +35,7 @@ import {
   KnowledgeEdgeEvidenceError, knowledgeEdgeType, knowledgeEndpointKind, knowledgeUseKey, parseEdgeClaim, parseEdgeWrite,
   withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
 } from '@mangekyo/module-content/views/knowledge-edge';
-import sourceGapCutDeriver from '@mangekyo/module-content/derivers/source-gap-cut';
-import { sourceGapCutInputForMaterial } from '@mangekyo/module-content/views/source-gap-cut';
+import { projectFirstCut, sourceGapCutInputForMaterial } from '@mangekyo/module-content/views/source-gap-cut';
 import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs } from '@mangekyo/module-content/views/workspace-slice';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
@@ -377,7 +376,6 @@ export function openOrganizer(
                   allAssessments(tx),
                   visibleIntakeRepractice(pendingFacts, read),
                 ]);
-                if (sourceGapCutDeriver.name !== 'content/source-gap-cut') throw new Error('首切推导器接线不一致。');
                 const cutSignals = graphSources.flatMap(source => {
                   const status = source.masteryLevel === 'fragile' ? 'weak' as const
                     : source.masteryLevel === 'developing' ? 'shaky' as const : null;
@@ -393,12 +391,12 @@ export function openOrganizer(
                   const pages = doc?.extraction.pageExtractions?.filter(page => page.text.trim())
                     .map(page => ({ page: page.page, text: page.text })) ?? [];
                   const questions = doc?.extraction.drafts?.questions ?? [];
-                  const outcome = await sourceGapCutDeriver.derive(sourceGapCutInputForMaterial({
+                  const cut = projectFirstCut(sourceGapCutInputForMaterial({
                     materialId: source.id, materialRev: material.ref.rev, title: doc?.title ?? source.title,
                     purpose: material.purpose, text, ...(pages.length ? { pages } : {}), questionCount: questions.length,
                     questionChars: questions.reduce((sum, question) => sum + question.stem.length, 0),
                   }, cutSignals));
-                  return outcome.kind !== 'value' || outcome.value.status === 'not_applicable' ? source : { ...source, firstCut: outcome.value };
+                  return cut.status === 'not_applicable' ? source : { ...source, firstCut: cut };
                 }));
                 const vocabRehearsal = projectVocabDeckPractice({
                   words,
