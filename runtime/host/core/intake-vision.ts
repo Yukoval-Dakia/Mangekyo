@@ -2,7 +2,7 @@ import type { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/
 import { digest } from '@mangekyo/executor-document-extraction/original';
 import {
   collectVisionOcrTelemetry, extractMultiPagePaperWithVisionOrFallback, isWeakVisionModel, mapVisionPageOutcomes,
-  prepareVisionPdfPages, readVisionLlmConfigFromEnv, visionOcrEffectRecords,
+  prepareVisionPdfPages, visionOcrEffectRecords,
   type LocalExtractionResult, type VisionLlmConfig, type VisionOcrCallTelemetry,
 } from '@mangekyo/executor-document-extraction/vision-ocr';
 import { pagePixelBox } from '@mangekyo/executor-document-extraction/paper-extraction';
@@ -32,7 +32,7 @@ import {
   completeIntakeWorkCommand, enqueueIntakeWork, readPendingIntakeWork, runPendingIntakeWork,
   sameIntakeWorkSnapshot, StoppedIntakeWork,
 } from './intake-lifecycle.ts';
-import { loadSettings } from './settings.ts';
+import { loadSettings, readWorkspaceAccess, workspaceGrantRevision } from './settings.ts';
 
 export { visionIntakeRoute, visionIntakeSlot, type VisionOcrCallTelemetry };
 
@@ -57,12 +57,17 @@ function attachSchoolPulse(extraction: IntakeExtraction, ocrs: readonly Structur
 }
 
 export async function resolveVisionIntakeTarget(): Promise<{ config: VisionLlmConfig; route: string } | null> {
-  const fromEnv = readVisionLlmConfigFromEnv();
-  if (fromEnv) return { config: fromEnv, route: 'env' };
+  // MAN-174：视觉 OCR 的 baseUrl/model/key 只经 provider-settings 的 MAN-30 任务路由解析，
+  // 发送前须通过学习记录访问授权（consent），不再读取 MANGEKYO_VISION_OCR_* 旁路。
+  const access = await readWorkspaceAccess().catch(() => null);
+  if (!access) return null;
   for (const task of ['vision', 'preparation', 'companion'] as const) {
     const s = await loadSettings(task).catch(() => null);
-    const explicit = s?.capabilities?.source === 'manual' || s?.capabilities?.source === 'endpoint';
-    if (!s?.baseUrl || !s.model || (explicit && s.capabilities?.supportsVision === false)) continue;
+    if (!s?.baseUrl || !s.model) continue;
+    const profile = s.providers.find(p => p.id === s.activeProviderId);
+    if (!profile || !workspaceGrantRevision(access.routes, profile)) continue;
+    const explicit = s.capabilities?.source === 'manual' || s.capabilities?.source === 'endpoint';
+    if (explicit && s.capabilities?.supportsVision === false) continue;
     if ((explicit && s.capabilities?.supportsVision === true) || !isWeakVisionModel(s.model)) {
       return {
         route: task,

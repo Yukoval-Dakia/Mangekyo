@@ -17,11 +17,15 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
   let db: Parameters<typeof openIntake>[0], intake: ReturnType<typeof openIntake>, origin = '', modelOrigin = '', png: Uint8Array<ArrayBuffer>;
   let beforeModelReply: (() => Promise<boolean>) | undefined;
   let config: ReturnType<typeof openStudioTestConfig>;
-  const setModel = (model: string) => config.writeSettings({ version: 2, activeProviderId: 'studio', mcpServers: [], allowSearch: false, providers: [{ id: 'studio', label: 'Studio', baseUrl: modelOrigin, protocol: 'openai', model, reasoningEffort: 'default', apiKey: 'test-key' }] });
+  const setModel = (model: string) => {
+    const provider = { id: 'studio', label: 'Studio', baseUrl: modelOrigin, protocol: 'openai' as const, model, reasoningEffort: 'default', apiKey: 'test-key', credentialRevision: 'vision-cred-1' };
+    config.writeSettings({ version: 2, activeProviderId: 'studio', mcpServers: [], allowSearch: false, providers: [provider], routes: { vision: 'studio' } });
+    config.writeAccess({ version: 1, routes: { studio: { enabled: true, baseUrl: provider.baseUrl, protocol: provider.protocol, revision: 'vision-grant-1', credentialRevision: provider.credentialRevision } } });
+  };
   const modelRequests: unknown[] = [];
   const ocr = { version: 'vision-paper-ocr-v1', paperTitle: '视觉试卷', subject: '数学', pageNote: null, questions: [{ index: 1, number: '1', questionType: 'calculation', stem: '计算 $\\frac{1}{2}$', options: [], studentAnswer: { status: 'present', text: '$\\frac{1}{2}$' }, redInk: { verdict: 'correct', marks: [], correction: null, score: '1' }, unclearSegments: [] }], freeformText: null, warnings: [] };
   aroundAll(run => withLearnerDatabase(studioLearner, async database => {
-    db = database; config = openStudioTestConfig('mangekyo-intake-vision-', { MANGEKYO_VISION_OCR_BASE_URL: '' }, { intake: true });
+    db = database; config = openStudioTestConfig('mangekyo-intake-vision-', {}, { intake: true });
     const [capture, content] = await loadStudioTestModules('capture', 'content');
     intake = openIntake(db, capture, content);
     const sharp: (bytes: Buffer) => { png(): { toBuffer(): Promise<Buffer> } } = createRequire(

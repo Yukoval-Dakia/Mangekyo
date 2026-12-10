@@ -86,27 +86,6 @@ const clampNumber = (v: number | undefined, fallback: number, min: number, max: 
 
 const abortReason = (signal?: AbortSignal) => signal?.reason ?? new DOMException('Aborted', 'AbortError');
 
-export function readVisionLlmConfigFromEnv(env?: Record<string, string | undefined>): VisionLlmConfig | null {
-  const source = env ?? process.env;
-  const baseUrl = source.MANGEKYO_VISION_OCR_BASE_URL?.trim();
-  const model = source.MANGEKYO_VISION_OCR_MODEL?.trim();
-  if (!baseUrl || !model) return null;
-  const apiKey = source.MANGEKYO_VISION_OCR_API_KEY?.trim();
-  const proto = source.MANGEKYO_VISION_OCR_PROTOCOL?.trim();
-  const protocol = proto === 'anthropic' || proto === 'openai' ? proto : undefined;
-  const rawTimeout = source.MANGEKYO_VISION_OCR_TIMEOUT_MS?.trim();
-  const parsedTimeout = rawTimeout ? Number(rawTimeout) : undefined;
-  return {
-    baseUrl,
-    model,
-    ...(apiKey ? { apiKey } : {}),
-    ...(protocol ? { protocol } : {}),
-    ...(parsedTimeout !== undefined && Number.isFinite(parsedTimeout)
-      ? { timeoutMs: clampNumber(parsedTimeout, defaultTimeoutMs, 1000, 600_000) }
-      : {}),
-  };
-}
-
 const defaultVisionSystemPrompt =
   '你是严谨的试卷结构化OCR引擎。只做忠实文字、公式与手写痕迹转写，严禁解题、推导计算或判断学生选项对错；只输出单个合法JSON对象，禁止Markdown围栏与多余文字，不要冗长思考。';
 const defaultVisionUserPrompt =
