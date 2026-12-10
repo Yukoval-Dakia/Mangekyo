@@ -10,7 +10,7 @@
 
 ## 权威文档（冲突时自上而下裁决）
 1. **产品宪法**：`docs/PRD.md`（愿景、场景、承诺、5 地方 + 交入、D01–D10 范围、§11 推翻条件）
-2. **不可逆架构裁决**：`docs/adr/`（20 份现行 ADR 文档，不含 `superseded/`；已取代的 `0004`/`0009`/`0010`/`0012` 归档于 `docs/adr/superseded/`）
+2. **不可逆架构裁决**：`docs/adr/`（21 份现行 ADR 文档，不含 `superseded/`；已取代的 `0004`/`0009`/`0010`/`0012` 归档于 `docs/adr/superseded/`）
 3. **唯一架构与边界规范**：`docs/ARCHITECTURE.md`（内核语义、统一总线与 6 逻辑记忆权威、`cognition@6.1` 与三态信念、`AgentPlatform`、三色自治、9 大平台原语复用地图、Anti-Goodhart Gate v2）
 4. **术语与部署**：`GLOSSARY.md`（唯一术语表，语义变更就地修改）、`docs/deploy/self-hosted.md`（单机部署与备份恢复）；任务与缺陷追踪以 Linear Team `Mangekyo`（`MAN-*`）为唯一权威
 
