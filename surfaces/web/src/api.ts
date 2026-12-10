@@ -167,7 +167,8 @@ export function notifyAuthRequired(message?: string): void {
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT, { detail: message ? { message } : {} }));
 }
 export async function createAuthSession(token: string): Promise<{ authenticated: boolean; required: boolean }> {
-  const response = await fetch('/api/auth/session', {
+  const response = await apiFetch('/api/auth/session', {
+    emitAuth: false,
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
   });
   if (!response.ok) throw await readApiError(response, '配对令牌不正确，请核对后重试。', false);
@@ -183,6 +184,64 @@ export async function apiFetch(input: string, options: ApiFetchOptions = {}): Pr
   const response = await fetch(input, init);
   if (emitAuth && response.status === 401) notifyAuthRequired();
   return response;
+}
+
+/** 浏览器上传进度由 XHR 的 upload.progress 事件提供。 */
+export function apiUpload<T>(path: string, form: FormData, options: {
+  signal?: AbortSignal | undefined;
+  onProgress: (ratio: number) => void;
+  readReceipt: (body: unknown, status: number) => T | undefined;
+}): Promise<T> {
+  const { signal, onProgress, readReceipt } = options;
+  const cancelled = () => new ApiError(0, '上传已取消。', 'aborted');
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(cancelled());
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api${path}`);
+    xhr.responseType = 'json';
+    const abort = () => xhr.abort();
+    const cleanup = () => signal?.removeEventListener('abort', abort);
+
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total);
+    };
+    xhr.onload = () => {
+      cleanup();
+      try {
+        const receipt = readReceipt(xhr.response, xhr.status);
+        if (receipt !== undefined) {
+          resolve(receipt);
+          return;
+        }
+        const body = xhr.response as { error?: unknown; code?: unknown } | null;
+        reject(new ApiError(
+          xhr.status,
+          typeof body?.error === 'string' ? body.error : undefined,
+          typeof body?.code === 'string' ? body.code : undefined,
+        ));
+      } catch (error) {
+        reject(error);
+      }
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(new ApiError(0, '网络异常，未能上传图片。'));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(cancelled());
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      xhr.send(form);
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  });
 }
 
 export type ApiRequestOptions = { method?: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: object; signal?: AbortSignal; cache?: RequestCache };
@@ -207,7 +266,8 @@ export async function apiJson<T>(path: string, options: ApiRequestOptions = {}):
     if ('deletionWatermark' in body && body.deletionWatermark !== watermark) throw new Error('提交与原删除水位不符。');
     await synchronizeDeletion();
   }
-  const response = await fetch(`/api${path}`, {
+  const response = await apiFetch(`/api${path}`, {
+    emitAuth: false,
     ...(method && { method }), ...(cache && { cache }), ...(signal && { signal }),
     ...(body && {
       headers: { 'Content-Type': 'application/json' },
@@ -336,7 +396,8 @@ export async function subscribeDurableJobEvents<TResult = unknown>(
     let finished: { value: TResult } | null = null;
     let receivedFrame = false;
     try {
-      const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/events?after=${lastSeq}`, {
+      const response = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/events?after=${lastSeq}`, {
+        emitAuth: false,
         headers: { Accept: 'text/event-stream', ...(lastSeq > 0 ? { 'Last-Event-ID': String(lastSeq) } : {}) },
         cache: 'no-store', ...optSignal(signal),
       });
@@ -595,7 +656,7 @@ export const updateTodayGoalStatus = (input: { id: string; expectedRev: number; 
 export async function downloadLearnerArchive(): Promise<{
   filename: string; factCount: number; derivationCount: number; deletionWatermark: string;
 }> {
-  const response = await fetch('/api/data/export', { cache: 'no-store' });
+  const response = await apiFetch('/api/data/export', { cache: 'no-store', emitAuth: false });
   if (!response.ok) throw await readApiError(response, '导出失败，请稍后重试。');
   const text = await response.text();
   const parsed = JSON.parse(text) as {

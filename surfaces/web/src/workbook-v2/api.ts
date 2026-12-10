@@ -1,4 +1,4 @@
-import { api, ApiError, deletedSubmission, requestId, submissionId } from '../api.ts';
+import { api, ApiError, apiUpload, deletedSubmission, requestId, submissionId } from '../api.ts';
 import { observedDeletionWatermark } from '../deletion-watermark.ts';
 import { offlinePaperCacheKey, readGuardedValue, writeGuardedValue } from '../offline/client-store.ts';
 import type { ItemPacing } from '../workbook-pacing.ts';
@@ -41,55 +41,32 @@ export async function loadPaper(paperId: string, signal?: AbortSignal): Promise<
   }
 }
 
-// Progress reporting requires XHR; fetch does not expose upload progress.
-export function uploadAttachment(
+export async function uploadAttachment(
   paperId: string,
   args: { file: File; itemId?: string; scope?: AttachmentScope; requestId?: string; signal?: AbortSignal },
   onProgress: (ratio: number) => void,
 ): Promise<AttachmentReceipt> {
-  return new Promise((resolve, reject) => {
-    if (args.signal?.aborted) {
-      reject(new ApiError(0, '上传已取消。', 'aborted'));
-      return;
-    }
-    const form = new FormData();
-    form.append('file', args.file, args.file.name);
-    if (args.itemId) form.append('itemId', args.itemId);
-    if (args.scope) form.append('scope', args.scope);
-    if (args.requestId) form.append('requestId', args.requestId);
-
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api${paperPath(paperId, '/attachments')}`);
-    xhr.responseType = 'json';
-    const onAbortSignal = () => xhr.abort();
-    args.signal?.addEventListener('abort', onAbortSignal, { once: true });
-    const cleanup = () => args.signal?.removeEventListener('abort', onAbortSignal);
-
-    xhr.upload.onprogress = event => {
-      if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total);
-    };
-    xhr.onload = () => {
-      cleanup();
-      const body = xhr.response as Partial<AttachmentReceipt> & { error?: unknown; code?: unknown } | null;
-      if ((xhr.status === 200 || xhr.status === 201) && body && typeof body.originalId === 'string' && typeof body.rev === 'number') {
-        resolve({
-          originalId: body.originalId,
-          rev: body.rev,
-          url: typeof body.url === 'string' ? body.url : '',
-          mimeType: typeof body.mimeType === 'string' ? body.mimeType : args.file.type,
-          scope: body.scope === 'once' ? 'once' : 'inherit',
-        });
+  const form = new FormData();
+  form.append('file', args.file, args.file.name);
+  if (args.itemId) form.append('itemId', args.itemId);
+  if (args.scope) form.append('scope', args.scope);
+  if (args.requestId) form.append('requestId', args.requestId);
+  return apiUpload(paperPath(paperId, '/attachments'), form, {
+    signal: args.signal,
+    onProgress,
+    readReceipt(response, status) {
+      const body = response as Partial<AttachmentReceipt> | null;
+      if ((status !== 200 && status !== 201) || typeof body?.originalId !== 'string' || typeof body.rev !== 'number') {
         return;
       }
-      reject(new ApiError(
-        xhr.status,
-        typeof body?.error === 'string' ? body.error : undefined,
-        typeof body?.code === 'string' ? body.code : undefined,
-      ));
-    };
-    xhr.onerror = () => { cleanup(); reject(new ApiError(0, '网络异常，未能上传图片。')); };
-    xhr.onabort = () => { cleanup(); reject(new ApiError(0, '上传已取消。', 'aborted')); };
-    xhr.send(form);
+      return {
+        originalId: body.originalId,
+        rev: body.rev,
+        url: typeof body.url === 'string' ? body.url : '',
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : args.file.type,
+        scope: body.scope === 'once' ? 'once' : 'inherit',
+      };
+    },
   });
 }
 
