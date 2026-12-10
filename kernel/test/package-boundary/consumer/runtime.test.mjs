@@ -16,7 +16,15 @@ test('host API entry exposes the host-only runtime barrel', async () => {
   const host = await import('@mangekyo/kernel/host-api');
   assert.equal(typeof host.openDurableJobs, 'function');
   assert.equal(typeof host.mountDurableJobRoutes, 'function');
-  assert.equal('createPgDb' in host, false);
+  assert.equal(typeof host.createPgDb, 'function');
+  assert.equal(typeof host.factId, 'function');
+  assert.equal(typeof host.runEffect, 'function');
+  // Named surface, not `export *`: domain-only exports must stay out of the host barrel.
+  assert.equal('answerControlView' in host, false);
+  assert.equal(typeof domain.answerControlView, 'function');
+  // Host assembly lives in runtime/host, not in the kernel public surface (ADR-0027).
+  assert.equal('createLearnerHost' in host, false);
+  assert.equal('createLearnerHost' in domain, false);
 });
 
 test('missing fact classification survives separate package loads', async () => {

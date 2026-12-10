@@ -5,10 +5,11 @@ import { extname, resolve, sep } from 'node:path';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 import { MICRO_CANVAS_KIT_SCRIPT } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import {
-  createLearnerHost, DurableJobFailure, LifecycleError,
+  DurableJobFailure, LifecycleError,
   type Db, type DbTransaction, type Json, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { EffectIdentityMismatch, runEffect } from '../../../kernel/src/work/effects.ts';
+import { EffectIdentityMismatch, runEffect } from '@mangekyo/kernel/host-api';
+import { createLearnerHost } from './learner-host.ts';
 
 export type HttpStatusErrorFactory = (status: number, message: string, code?: string) => Error;
 export type HttpRouteAction = (req: IncomingMessage, res: ServerResponse, params: readonly string[], url: URL) => Promise<void>;

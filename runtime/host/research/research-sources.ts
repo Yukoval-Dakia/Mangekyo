@@ -1,5 +1,5 @@
 import { commandId, factId, type FactId, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel';
-import { resolveWorkPublication } from '../../../kernel/src/work/payload.ts';
+import { resolveWorkPublication } from '@mangekyo/kernel/host-api';
 import { isWorkbookMaterialAvailable, workbookAttempt, workbookAttemptType, type workbookPaper } from '@mangekyo/module-activity/views/workbook-values';
 import { researchPurpose, retentionReviewPermission, retentionReviewPermissionType } from '@mangekyo/module-companion/views/research';
 import { projectWorksheet, type ReviewAccess } from '@mangekyo/module-companion/views/worksheet-policy';

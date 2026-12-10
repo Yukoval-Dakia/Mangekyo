@@ -1,25 +1,67 @@
-// Execution environments use this internal entry point. Domain packages use the packed declaration entry.
-export * from './index.ts';
-export type { Db, SnapshotOptions } from './db/types.ts';
-export { readRecordedCommand } from './commands/handle.ts';
+// Host-only kernel runtime barrel (ADR-0018, ADR-0027): explicit named exports only.
+// Every name below is imported by runtime/host; never reintroduce `export *` here.
+export { type CrossModuleWrites } from './commands/contracts.ts';
+export { readFactCollection, readFactType, readValueRevisions } from './commands/fact-collection.ts';
+export { readCommandProposals, readProposalById, readRecordedCommand, undoCommand } from './commands/handle.ts';
+export { isUneditedCompanionDraft } from './commands/writes.ts';
+export {
+  attachPgNotificationListener, getDbNotificationBus, hasPgNotificationListener, TURN_STREAM_CHANNEL, WORK_OUTBOX_CHANNEL
+} from './db/notifications.ts';
+export { createPgDb } from './db/pg.ts';
+export { type Db, type SnapshotOptions } from './db/types.ts';
+export { type SlotPropagationPolicy } from './derivations/propagation.ts';
+export { readCurrentSlotOutcome, readCurrentValueDerivations, readEffectiveSlotVersion } from './derivations/revalidate.ts';
 export { createSettledDerivation } from './derivations/settled-value.ts';
 export {
-  blockWorkForSlot, deleteSessionEffects, ensureSlotStateRow, patchEffectResult, recordCompletedEffect,
-  upsertCompletedEffect,
-  type CompletedEffectRecord, type CompletedEffectSpec, type EffectResultFilter, type SessionEffectFilter,
-} from './work/index.ts';
-export {
-  DurableJobFailure, mountDurableJobRoutes, openDurableJobs,
-  type DurableJobDispatchState, type DurableJobDispatcher, type DurableJobError, type DurableJobEvent,
-  type DurableJobHandler, type DurableJobLane, type DurableJobManager, type DurableJobRecord,
-  type DurableJobRunContext, type DurableJobStatus,
+  DurableJobFailure, type DurableJobHandler, type DurableJobManager, mountDurableJobRoutes, openDurableJobs
 } from './durable-jobs.ts';
 export {
-  attachPgNotificationListener, DURABLE_JOB_EVENTS_CHANNEL, getDbNotificationBus, hasPgNotificationListener,
-  PG_NOTIFY_INLINE_LIMIT_BYTES, resolveOptionalStoreId, scopedNotificationChannel, TURN_STREAM_CHANNEL,
-  WORK_OUTBOX_CHANNEL,
-  type DbNotificationBus, type NotificationLifecycle, type NotificationListener,
-} from './db/notifications.ts';
+  type AssembledLearnerContext, type AssembleLearnerContextInput, type BusWitness, cancelPendingWork, type CanonicalEvidenceSliceV1,
+  canonicalizeJson, type CanonicalJsonOptions, canonicalJsonString, classifyKernelError, type CommandHooks, commandId, type CommandId,
+  type CommandReceipt, type CommandRequest, type ConclusionTier, type ContextBlockId, type ContextSurface, createAuthorizedFactReader,
+  createBusScope, createCommandHandler, createCommandReadContext, createExternalSourceReadFence, createExternalSourceReadPlan, createHmac,
+  createPropagationHooks, createToolError, type CriterionObservationV2, type DbQuery, type DbTransaction, type DeclarationSurface,
+  defineModule, deleteTurnStreamByTurns, deleteWorkOutboxForWork, derivationId, type DerivationId, type DerivationSnapshot,
+  type EffectReceipt, ensureDatabaseSchema, ensureLearnerRow, ensureTurnStreamTable, type EvidenceEventV1, expireGardeningJournal,
+  EXTERNAL_SOURCE_DENIAL_LABEL, type ExternalSourceAuthority, type ExternalSourceBasis, type ExternalSourceCheck,
+  externalSourceDenialOwner, type ExternalSourceGuard, type ExternalSourcePlannedResource, type ExternalSourceReadScope,
+  type ExternalSourceRecipient, type ExternalSourceResourceAuthority, externalSourceResourceKey, ExternalSourceTemporaryError,
+  ExternalSourceUncheckedError, ExternalSourceUnconfirmedError, type ExternalSourceVerifyOptions, type FactChange, factId, type FactId,
+  type FactIdsQuery, FactNotFoundError, FactReadDeniedError, type FactReadOptions, type FactRef, type FactSnapshot, type FactWrite,
+  formatSseFrame, type GatherContext, guardAccess, hasTurnStreamTable, invalidateDerivationTree, invalidateFactViewDependents,
+  isExternalSourceTransientError, isExternalSourceUnconfirmed, isFactNotFound, isFactReadDenied, isFactUnavailable, isJson,
+  isKernelErrorKind, isRecord, type Json, type JsonObject, type LearnerContextAssemblerPort, learnerId, type LearnerId, LifecycleError,
+  listActiveFactsByTypes, listCompletedEffects, listCurrentSlotFacts, listEffectLabels, listEffectReceipts, listEffectRows,
+  listErasureRequestsRows, listExternalSourceDenials, listFactIds, listFactsStatus, listLiveFactRows, listPendingProposals,
+  listRevisionProvenance, listSlotStates, listTombstonedIds, listWorkByFamily, listWorkRows, type LiveFactRow, lockLearner, type Manifest,
+  manifestFactInputs, type ManifestInput, mapKernelError, markSlotFailed, type ModelCompetitionOutputV1, type OmissionLedgerEntry,
+  parseManifest, parseSseText, type PrivacyProfile, readable, readAvailable, readCommandsLog, type ReadContext, readCoRetrievalNeighbors,
+  readCurrentFactValues, readDerivationSlot, readEffectiveDerivation, readEffectReceipt, readFactCommandBirth, readFactOrigin,
+  readFactRevHistory, readFactsWithRevs, readFactWatermarkState, readLatestSchemaMigration, readLearnerClock, readRevisionManifestTick,
+  readSlotDerivations, readSlotStatus, type ReadTransaction, readTurnStreamEvents, recipientId, reclassifyRetrievalTiers,
+  revalidateManifest, type Revision, revisionsOnlyChangeGrants, searchFactsLexical, sendPgNotify, type SlotRef, snapshotFactReaders,
+  stableId, type StalenessWatermarkCheck, storeSettledValue, type StudyMethodTemplateWire, SURFACE_BLOCK_MASKS, type Tick, timingSafeEqual,
+  turnOnlyPurpose, upsertTurnStreamState, withLearnerLock
+} from './index.ts';
+export { type LoadedModule, loadModuleDirectory } from './loader.ts';
+export { createSseWriter } from './realtime-stream.ts';
+export { applyKernelSchema, workerStorage } from './schema.ts';
 export {
-  createSseWriter, streamSequencedEvents, type SequencedSseEvent, type SseWriter, type SseWriterOptions,
-} from './realtime-stream.ts';
+  effectBudgetUsage, EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordLocalRead
+} from './work/effects.ts';
+export { newUlid } from './work/identity.ts';
+export {
+  acknowledgeStartedWork, blockRoutedWork, blockWorkForSlot, cancelWork, deleteSessionEffects, ensureRoutedTodoTrigger, failWork,
+  finishWork, patchEffectResult, readReadyWork, readWork, recordCompletedEffect, relayPending, requestCatalogedWork, requestWork,
+  runEffect, type WorkRef, type WorkRequest
+} from './work/index.ts';
+export { readLocalReceiptBases } from './work/local-read-basis.ts';
+export { bindSessionPayloadSources, bindWorkPayload, resolveWorkPublication } from './work/payload.ts';
+export { reconcileRoutedWork } from './work/route-recovery.ts';
+export { type SessionErasure } from './work/session-erasure.ts';
+export { readActiveTodos } from './work/todo-reads.ts';
+export {
+  cancelResearchTodos, checkTodoTriggers, completeTodo, deferDispatchedTodo, emitTodo, endDispatchedTodo, enqueueWork,
+  readLatestTodoUnavailable, readTodo, recordTodoEvent, rememberTodoUnavailable, saveFactWatermark, type TodoDeferral, todoSlot,
+  type TodoSpec
+} from './work/todos.ts';

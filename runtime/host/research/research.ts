@@ -9,17 +9,17 @@ import {
   type BusWitness, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json,
   type ReadContext, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { expireResearchAnalysis, runEffect } from '../../../kernel/src/work/effects.ts';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { expireResearchAnalysis, runEffect } from '@mangekyo/kernel/host-api';
 import {
   acknowledgeStartedWork, cancelWork, failWork, finishWork, readReadyWork, readWork, type WorkRef, type WorkRequest,
-} from '../../../kernel/src/work/index.ts';
-import { bindWorkPayload } from '../../../kernel/src/work/payload.ts';
+} from '@mangekyo/kernel/host-api';
+import { bindWorkPayload } from '@mangekyo/kernel/host-api';
 import {
   cancelResearchTodos, checkTodoTriggers, completeTodo, deferDispatchedTodo, emitTodo, enqueueWork,
   readLatestTodoUnavailable, readTodo, recordTodoEvent, rememberTodoUnavailable, saveFactWatermark, todoSlot,
   type TodoDeferral, type TodoSpec,
-} from '../../../kernel/src/work/todos.ts';
+} from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth, workbookLinkCandidates } from '@mangekyo/module-activity/views/evidence-read';
 import { readLearningOverview } from '@mangekyo/module-activity/views/learning-overview';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';

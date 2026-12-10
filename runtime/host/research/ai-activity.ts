@@ -4,10 +4,10 @@ import {
   listWorkByFamily, manifestFactInputs, parseManifest, readable, revalidateManifest, snapshotFactReaders, stableId,
   type ExternalSourceCheck, type FactId, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { effectBudgetUsage } from '../../../kernel/src/work/effects.ts';
 import { readAuthorizedForegroundDigests } from '@mangekyo/module-activity/views/foreground-digest';
 import { inspectBankQuestion } from '@mangekyo/module-activity/views/iqdb-selection';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import { effectBudgetUsage } from '@mangekyo/kernel/host-api';
 import { readActiveExternalSelectionSummary } from '@mangekyo/module-capture/views/external-source';
 import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { researchPurpose, researchSettings } from '@mangekyo/module-companion/views/research';

@@ -4,8 +4,8 @@ import {
   createAuthorizedFactReader, factId, listLiveFactRows, readCommandsLog, readFactsWithRevs, readFactRevHistory,
   type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel';
-import { readActiveTodos } from '../../../kernel/src/work/todo-reads.ts';
-import type { TodoSpec } from '../../../kernel/src/work/todos.ts';
+import { readActiveTodos } from '@mangekyo/kernel/host-api';
+import type { TodoSpec } from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';

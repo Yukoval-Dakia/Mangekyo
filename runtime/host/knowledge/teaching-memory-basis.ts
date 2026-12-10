@@ -3,8 +3,8 @@ import {
   createCommandReadContext, listFactsStatus, listLiveFactRows, readAvailable, revalidateManifest,
   type Manifest, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
-import { manifestFactInputs } from '../../../kernel/src/derivations/revalidate.ts';
-import { readLocalReceiptBases } from '../../../kernel/src/work/local-read-basis.ts';
+import { manifestFactInputs } from '@mangekyo/kernel/host-api';
+import { readLocalReceiptBases } from '@mangekyo/kernel/host-api';
 import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';

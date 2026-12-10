@@ -1,4 +1,4 @@
-import { readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
+import { readCurrentValueDerivations } from '@mangekyo/kernel/host-api';
 import {
   createCommandReadContext, factId, isFactUnavailable, listLiveFactRows, parseManifest, readable,
   readAvailable, readCommandsLog, readFactCommandBirth, readFactOrigin, readFactRevHistory, readFactsWithRevs,

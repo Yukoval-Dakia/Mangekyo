@@ -4,11 +4,11 @@ import type { OriginalWitness } from '@mangekyo/executor-document-extraction/ori
 import { resolvePaperCrop } from '@mangekyo/executor-document-extraction/paper-extraction';
 import { extractIntakePaperProcess } from '@mangekyo/executor-document-extraction/paper-process-vision';
 import { readPdfCrop } from '@mangekyo/executor-document-extraction/pdf-return-extractor-export';
-import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
-import { readEffectiveSlotVersion } from '../../../kernel/src/derivations/revalidate.ts';
+import { readRecordedCommand } from '@mangekyo/kernel/host-api';
+import { readEffectiveSlotVersion } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned } from '../../../kernel/src/lifecycle.ts';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { activityEvidenceEventRef } from '@mangekyo/module-activity/views/evidence';
 import {
   issuedPosttestPaper, posttestIssuanceType, retentionPaperType, retentionTeachingPurpose,

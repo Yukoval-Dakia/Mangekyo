@@ -5,17 +5,17 @@ import {
 import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
 import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
 import { digest } from '@mangekyo/executor-document-extraction/original';
-import { readProposalById, readRecordedCommand } from '../../../kernel/src/commands/index.ts';
+import { readProposalById, readRecordedCommand } from '@mangekyo/kernel/host-api';
 import { sealCandidate, submitCandidate, type CandidateHooks } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
-import { readCurrentSlotOutcome } from '../../../kernel/src/derivations/revalidate.ts';
+import { readCurrentSlotOutcome } from '@mangekyo/kernel/host-api';
 import {
   commandId, createCommandReadContext, createPropagationHooks, factId, FactNotFoundError, FactReadDeniedError, isFactUnavailable,
   listLiveFactRows, mapKernelError, type Db, type DbTransaction, type DurableJobManager, type EffectReceipt, type FactSnapshot,
   type Json, type LearnerId, type ReadTransaction, type SlotRef,
 } from '@mangekyo/kernel/host-api';
-import { runEffect } from '../../../kernel/src/work/index.ts';
-import { enqueueWork } from '../../../kernel/src/work/todos.ts';
+import { runEffect } from '@mangekyo/kernel/host-api';
+import { enqueueWork } from '@mangekyo/kernel/host-api';
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import publicLinkDeriver from '../../../modules/capture/derivers/public-link.ts';
 import {

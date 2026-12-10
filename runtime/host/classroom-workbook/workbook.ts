@@ -4,14 +4,14 @@ import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge
 import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
 import type { TeachingDispatch } from '@mangekyo/teaching';
 import { assessWithAgent } from '@mangekyo/teaching/skills/assessment-skill';
-import { readFactType as factType } from '../../../kernel/src/commands/fact-collection.ts';
+import { readFactType as factType } from '@mangekyo/kernel/host-api';
 import { readRecordedCommand } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned, deletionWatermark as readDeletionWatermark } from '../../../kernel/src/lifecycle.ts';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { newUlid } from '../../../kernel/src/work/identity.ts';
-import { runEffect } from '../../../kernel/src/work/index.ts';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { newUlid } from '@mangekyo/kernel/host-api';
+import { runEffect } from '@mangekyo/kernel/host-api';
 import {
   examTimeValueMethod, projectWorkbookExamTimeValue, unknownExamTimeValue, type ExamTimeValueView,
 } from '@mangekyo/module-activity/views/exam-time-value';

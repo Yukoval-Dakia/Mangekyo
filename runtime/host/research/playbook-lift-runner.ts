@@ -4,21 +4,22 @@ import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-clie
 import { readLinkCandidates } from '@mangekyo/executor-memory-engine/link-before-create';
 import { runBackgroundSkill } from '@mangekyo/teaching/authoring-shared';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
-import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
+import { isUneditedCompanionDraft } from '@mangekyo/kernel/host-api';
 import { sealCandidate, submitCandidate, type CandidateHooks, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot, MissingSlotInputs } from '../../../kernel/src/derivations/gather.ts';
-import { readCurrentSlotOutcome, readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
+import { readCurrentSlotOutcome, readCurrentValueDerivations } from '@mangekyo/kernel/host-api';
 import type { FlywheelScheduleRequest } from '@mangekyo/kernel';
 import {
-  commandId, createAuthorizedFactReader, createCommandReadContext, createLearnerHost, deleteWorkOutboxForWork, derivationId,
+  commandId, createAuthorizedFactReader, createCommandReadContext, deleteWorkOutboxForWork, derivationId,
   factId, listFactIds, readAvailable, readCoRetrievalNeighbors, readRecordedCommand, stableId, type CommandHooks, type Db,
-  type DerivationId, type FactId, type FactSnapshot, type GatherContext, type Json, type LearnerHost, type LearnerId,
+  type DerivationId, type FactId, type FactSnapshot, type GatherContext, type Json, type LearnerId,
   type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { cancelWork, requestCatalogedWork, requestWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { createLearnerHost, type LearnerHost } from '../core/learner-host.ts';
+import { cancelWork, requestCatalogedWork, requestWork, type WorkRef } from '@mangekyo/kernel/host-api';
 import { posttestIssuance, posttestIssuanceType, posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {

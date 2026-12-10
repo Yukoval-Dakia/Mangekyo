@@ -30,7 +30,6 @@ export { classifyMutationToolError, cosineSimilarity, createBusScope, createTool
 export {
   deriveDeclarationSurface, type DeclarationSurface, type DeclarationSurfaceCatalog, type DeclarationToolEntry,
 } from './declarations/surface.ts';
-export { createLearnerHost, type HostCommandInput, type LearnerHost } from './host.ts';
 export {
   classifyKernelError, isFactNotFound, isFactReadDenied, isFactUnavailable, isKernelErrorKind,
   mapKernelError, matchKernelError, readAvailable,

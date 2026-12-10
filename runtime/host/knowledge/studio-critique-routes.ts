@@ -3,7 +3,7 @@ import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings
 import {
   runStudioCritiqueSkill, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,
 } from '@mangekyo/teaching/skills/studio-critique-skill';
-import { readCurrentValueDerivations, revalidateManifest } from '../../../kernel/src/derivations/revalidate.ts';
+import { readCurrentValueDerivations, revalidateManifest } from '@mangekyo/kernel/host-api';
 import {
   commandId, factId, listActiveFactsByTypes, listEffectReceipts, parseManifest, readCurrentFactValues, recordCompletedEffect,
   type Db, type DbTransaction, type Json, type ReadTransaction,

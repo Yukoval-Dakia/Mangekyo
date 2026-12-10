@@ -5,11 +5,11 @@ import { FactReadDeniedError } from '../../../../kernel/src/commands/reads.ts';
 import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
 import { commandId, factId, type Revision, type Tick } from '../../../../kernel/src/declarations/ids.ts';
 import type { Json } from '../../../../kernel/src/declarations/types.ts';
+import { openDurableJobs } from '@mangekyo/kernel/host-api';
 import {
-  blockWorkForSlot, deleteSessionEffects, ensureSlotStateRow, openDurableJobs,
-  patchEffectResult, recordCompletedEffect, upsertCompletedEffect,
-} from '../../../../kernel/src/host-api.ts';
-import { requestWork } from '../../../../kernel/src/work/index.ts';
+  blockWorkForSlot, deleteSessionEffects, ensureSlotStateRow, patchEffectResult, recordCompletedEffect, requestWork,
+  upsertCompletedEffect,
+} from '../../../../kernel/src/work/index.ts';
 import { manageMemoryAssertionCommand, memoryAssertionType } from '../../../../modules/companion/views/memory-assertion.ts';
 import { externalSelectionFactId } from '../../../../modules/capture/views/external-selection.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';

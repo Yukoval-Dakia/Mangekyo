@@ -11,9 +11,9 @@ import {
   type DbTransaction,
   type FactSnapshot,
   type Json,
-  type LearnerHost,
   type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
+import type { LearnerHost } from './learner-host.ts';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import {
   builtInStudyMethodTemplateById,

@@ -15,11 +15,11 @@ import {
   type Db,
   type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { recordCompletedEffect } from '../../../kernel/src/work/index.ts';
 import { studyTurn, turnResearchPurpose } from '@mangekyo/module-activity/views/turn-values';
 import { turnResearchAccess } from '@mangekyo/module-activity/views/study-values';
 import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { recordCompletedEffect } from '@mangekyo/kernel/host-api';
 import {
   beliefInput,
   beliefReceiptAction,

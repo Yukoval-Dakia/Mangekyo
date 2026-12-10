@@ -12,18 +12,18 @@ import {
 } from '@mangekyo/temporal';
 import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '@mangekyo/temporal/worker-loop';
 import { workCancellationSignal, type WorkFailureCause } from '@mangekyo/temporal/worker';
-import { createPgDb } from '../../kernel/src/db/pg.ts';
+import { createPgDb } from '@mangekyo/kernel/host-api';
 import {
   attachPgNotificationListener, createAuthorizedFactReader, ensureDatabaseSchema, ExternalSourceTemporaryError, factId,
   getDbNotificationBus, openDurableJobs, readAvailable, WORK_OUTBOX_CHANNEL,
 } from '@mangekyo/kernel/host-api';
 import { deriveDeclarationSurface } from '@mangekyo/kernel';
-import { applyKernelSchema, workerStorage } from '../../kernel/src/schema.ts';
-import { newUlid } from '../../kernel/src/work/identity.ts';
+import { applyKernelSchema, workerStorage } from '@mangekyo/kernel/host-api';
+import { newUlid } from '@mangekyo/kernel/host-api';
 import {
   acknowledgeStartedWork, ensureRoutedTodoTrigger, finishWork, readWork, relayPending, type WorkRef,
-} from '../../kernel/src/work/index.ts';
-import { enqueueWork } from '../../kernel/src/work/todos.ts';
+} from '@mangekyo/kernel/host-api';
+import { enqueueWork } from '@mangekyo/kernel/host-api';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { externalBlockDeriver } from '@mangekyo/module-capture/views/external-block-work';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
