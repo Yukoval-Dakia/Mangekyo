@@ -7,7 +7,9 @@ import { assessWithAgent } from '@mangekyo/teaching/skills/assessment-skill';
 import { readFactType as factType } from '@mangekyo/kernel/host-api';
 import { readRecordedCommand } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
-import { assertDeletionWatermark, assertUnburned, deletionWatermark as readDeletionWatermark } from '../../../kernel/src/lifecycle.ts';
+import {
+  assertDeletionWatermark, assertUnburned, deletionWatermark as readDeletionWatermark,
+} from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { newUlid } from '@mangekyo/kernel/host-api';

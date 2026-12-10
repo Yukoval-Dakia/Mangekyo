@@ -2,9 +2,9 @@ import type { CalculationArtifact } from '@mangekyo/teaching/agent-tools';
 import { classifyArtifact, type StoredCalcArtifact } from '@mangekyo/teaching/calc-artifacts';
 import type { PersistedCalcArtifact } from '@mangekyo/teaching/learning-tools';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
-import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
-import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
-import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
+import {
+  applyFactWrites, gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy,
+} from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
 import { artifactActionRecord } from '@mangekyo/module-activity/views/artifact-action-values';
 import type { ClassroomEvidence } from '@mangekyo/module-activity/views/classroom-values';

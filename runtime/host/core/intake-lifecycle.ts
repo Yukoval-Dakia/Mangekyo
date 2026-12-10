@@ -8,7 +8,7 @@ import {
   type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { LearnerHost } from './learner-host.ts';
-import { assertDeletionWatermark, assertUnburned, deletionState, eraseOriginal } from '../../../kernel/src/lifecycle.ts';
+import { assertDeletionWatermark, assertUnburned, deletionState, eraseOriginal } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { workerStorage } from '@mangekyo/kernel/host-api';
 import { cancelWork, finishWork, readReadyWork, requestCatalogedWork, type WorkRef } from '@mangekyo/kernel/host-api';

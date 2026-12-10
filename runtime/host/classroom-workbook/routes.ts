@@ -6,7 +6,7 @@ import {
   type CanonicalEvidenceSliceV1, type CommandHooks, type Db, type DurableJobManager, type ExternalSourceCheck,
   type FactId, type ModelCompetitionOutputV1, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { assertDeletionWatermark, assertUnburned } from '../../../kernel/src/lifecycle.ts';
+import { assertDeletionWatermark, assertUnburned } from '@mangekyo/kernel/host-api';
 import type { ClassroomOperation } from '@mangekyo/module-activity/views/classroom-values';
 import type { CodeSandboxRunner } from '@mangekyo/module-activity/views/code-sandbox-assessment';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';

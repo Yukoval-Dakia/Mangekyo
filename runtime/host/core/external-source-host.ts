@@ -1,8 +1,9 @@
 import type { ConnectorRegistry, ConnectorRoot, SourceConnector } from '@mangekyo/executor-connectors';
 import type { ExternalSourceReadHostOutcome, ExternalSourceReadInput } from '@mangekyo/teaching/external-source-read-tool';
 import type { WorkFailureCause } from '@mangekyo/temporal/work-failure';
-import { sealCandidate, submitCandidate } from '../../../kernel/src/derivations/candidate.ts';
-import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
+import {
+  assertDeletionWatermark, deletionWatermark, gatherSnapshot, sealCandidate, submitCandidate,
+} from '@mangekyo/kernel/host-api';
 import { manifestFactInputs } from '@mangekyo/kernel';
 import {
   cancelPendingWork, classifyKernelError, commandId, createAuthorizedFactReader, createCommandReadContext,
@@ -17,7 +18,6 @@ import {
   type FactId, type FactReadOptions, type FactSnapshot, type Json, type LearnerId, type Manifest, type ReadTransaction,
   type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { assertDeletionWatermark, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '@mangekyo/kernel/host-api';
 import { blockRoutedWork, cancelWork, readReadyWork, requestCatalogedWork, type WorkRef } from '@mangekyo/kernel/host-api';

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import { assertDeletionWatermark } from '../../../kernel/src/lifecycle.ts';
+import { assertDeletionWatermark } from '@mangekyo/kernel/host-api';
 import {
   canonicalJsonString,
   commandId,

@@ -4,7 +4,7 @@ import { learningToolError } from '@mangekyo/teaching/tool-error';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import { readFactCollection, readValueRevisions } from '@mangekyo/kernel/host-api';
 import { readCommandProposals, readRecordedCommand } from '@mangekyo/kernel/host-api';
-import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
+import { gatherSnapshot } from '@mangekyo/kernel/host-api';
 import {
   commandId, createBusScope, factId, FactReadDeniedError, isFactNotFound, isFactReadDenied, isFactUnavailable, listFactsStatus,
   mapKernelError, readable, readFactCommandBirth, stableId, type CommandHooks, type Db, type FactSnapshot, type Json,

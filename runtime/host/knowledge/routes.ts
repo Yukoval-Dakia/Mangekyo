@@ -6,8 +6,7 @@ import { readDocumentImage } from '@mangekyo/executor-document-extraction/image'
 import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
 import { digest } from '@mangekyo/executor-document-extraction/original';
 import { readProposalById, readRecordedCommand } from '@mangekyo/kernel/host-api';
-import { sealCandidate, submitCandidate, type CandidateHooks } from '../../../kernel/src/derivations/candidate.ts';
-import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
+import { gatherSnapshot, sealCandidate, submitCandidate, type CandidateHooks } from '@mangekyo/kernel/host-api';
 import { readCurrentSlotOutcome } from '@mangekyo/kernel/host-api';
 import {
   commandId, createCommandReadContext, createPropagationHooks, factId, FactNotFoundError, FactReadDeniedError, isFactUnavailable,

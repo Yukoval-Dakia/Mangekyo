@@ -13,7 +13,7 @@ import {
   type ReadContext,
   type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { eraseOriginal } from '../../../kernel/src/lifecycle.ts';
+import { eraseOriginal } from '@mangekyo/kernel/host-api';
 import { todaySettings } from '@mangekyo/module-activity/views/today-values';
 import { readFrozenQuestionText, readSubmittedFeedback } from '@mangekyo/module-activity/views/workbook-study-source';
 import { workerStorage } from '@mangekyo/kernel/host-api';

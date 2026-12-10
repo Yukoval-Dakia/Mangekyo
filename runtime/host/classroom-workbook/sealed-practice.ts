@@ -2,7 +2,7 @@ import {
   commandId, factId, listFactIds, listFactsStatus, mapKernelError, readAvailable, readCurrentFactValues,
   type CommandHooks, type CommandRequest, type Db, type FactId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { assertUnburned } from '../../../kernel/src/lifecycle.ts';
+import { assertUnburned } from '@mangekyo/kernel/host-api';
 import { classroomFact, classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import { classroomPaperId, unansweredHandoutQuestions } from '@mangekyo/module-activity/views/classroom-handout';
 import { arithmeticPracticePaperId, openSealedPractice, practiceCustodyId, readPracticeCustody } from '@mangekyo/module-activity/views/sealed-practice';
