@@ -12,6 +12,7 @@
     "./utilization": "./utilization.ts"
   },
   "dependencies": {
+    "@mangekyo/contracts": "workspace:*",
     "@mangekyo/kernel": "workspace:*"
   }
 }

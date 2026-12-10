@@ -104,6 +104,9 @@ importers:
 
   executors/memory-engine:
     dependencies:
+      '@mangekyo/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@mangekyo/kernel':
         specifier: workspace:*
         version: link:../../kernel

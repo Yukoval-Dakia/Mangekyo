@@ -16,6 +16,7 @@
     "./skill-spec": "./skill-spec.ts",
     "./agent-harness": "./agent-harness.ts",
     "./json-repair": "./json-repair.ts",
-    "./source-ref": "./source-ref.ts"
+    "./source-ref": "./source-ref.ts",
+    "./recall": "./recall.ts"
   }
 }
