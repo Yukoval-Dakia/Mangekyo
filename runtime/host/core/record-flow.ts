@@ -10,7 +10,7 @@ import {
   textbookPageFrom,
   textbookPageType,
 } from '@mangekyo/module-content/views/asset-contract';
-import type { AuthoringWitnessInput } from '../../../modules/content/textbook-authoring.ts';
+import type { AuthoringWitnessInput } from '@mangekyo/module-content/views/textbook-authoring';
 import {
   FLOW_DERIVATION_SLOT_TYPES,
   FLOW_FACT_TYPES,

@@ -29,11 +29,11 @@ import { workspaceAttemptTypes, workspaceEntry, workspaceEntryType, workspaceInp
 import { intakeFactType, type IntakeOriginal } from '@mangekyo/module-capture/views/intake-document';
 import { openedAnswerCitations } from '@mangekyo/module-companion/views/belief';
 import type { ActivityCitation } from '@mangekyo/module-companion/views/understanding';
-import { parseSaveQuestion, QuestionAuthoringError } from '../../../modules/content/question-authoring.ts';
+import { parseSaveQuestion, QuestionAuthoringError } from '@mangekyo/module-content/views/question-authoring';
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import { questionMetaDraftId, questionStateId } from '@mangekyo/module-content/views/question-state';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
-import { buildWorkspaceQuestionCommands, pickOpenLearningBatchFailure } from '../../../modules/content/workspace-slice.ts';
+import { buildWorkspaceQuestionCommands, pickOpenLearningBatchFailure } from '@mangekyo/module-content/views/workspace-slice';
 import { projectAgentRecordFlow } from '@mangekyo/module-learner/views/record-flow';
 import { goalType } from '@mangekyo/module-plan/views/goal-values';
 import { organizerTaskType } from '@mangekyo/module-plan/views/organizer-task-values';

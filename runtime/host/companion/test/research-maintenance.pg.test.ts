@@ -4,7 +4,7 @@ import { AuthoringError } from '../../../../executors/teaching/authoring-shared.
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { runLivingMineMaintenanceAddons } from '../../research/research-maintenance.ts';
-import { buildAuthoredTextbookCommands } from '../../../../modules/content/textbook-authoring.ts';
+import { buildAuthoredTextbookCommands } from '@mangekyo/module-content/views/textbook-authoring';
 import { questionMetaDraftId } from '@mangekyo/module-content/views/question-state';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { openTransparency } from '../../research/transparency.ts';

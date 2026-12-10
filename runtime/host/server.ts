@@ -27,7 +27,7 @@ import { enqueueWork } from '@mangekyo/kernel/host-api';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { externalBlockDeriver } from '@mangekyo/module-capture/views/external-block-work';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
-import { questionVerificationType } from '../../modules/content/question-verification.ts';
+import { questionVerificationType } from '@mangekyo/module-content/views/question-verification';
 import { defaultRetentionMethod } from '@mangekyo/module-learner/views/retention';
 import {
   artifactAssessmentSlot, createAdversarialActivity, createDefaultWorkbookAssessmentHost,

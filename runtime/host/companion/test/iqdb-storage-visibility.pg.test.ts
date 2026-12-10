@@ -6,7 +6,7 @@ import { buildNodePracticeInput } from '@mangekyo/module-activity/views/node-pra
 import { checkQuestionTeachingSources, questionAsset, questionPrompt } from '@mangekyo/module-content/views/asset-contract';
 import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { selectQuestionsForConceptNode } from '@mangekyo/module-plan/views/node-practice';
-import { projectQuestionPrompt } from '../../../../modules/content/question-verification.ts';
+import { projectQuestionPrompt } from '@mangekyo/module-content/views/question-verification';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { intakeWriteTargets } from '../../core/intake.ts';
 import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';

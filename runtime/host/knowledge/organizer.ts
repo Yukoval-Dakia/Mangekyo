@@ -34,9 +34,9 @@ import {
   KnowledgeEdgeEvidenceError, knowledgeEdgeType, knowledgeEndpointKind, knowledgeUseKey, parseEdgeClaim, parseEdgeWrite,
   withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
 } from '@mangekyo/module-content/views/knowledge-edge';
-import sourceGapCutDeriver from '../../../modules/content/derivers/source-gap-cut.ts';
+import sourceGapCutDeriver from '@mangekyo/module-content/derivers/source-gap-cut';
 import { sourceGapCutInputForMaterial } from '@mangekyo/module-content/views/source-gap-cut';
-import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs } from '../../../modules/content/workspace-slice.ts';
+import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs } from '@mangekyo/module-content/views/workspace-slice';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { readVocabPracticeWords, type MemorizeCognitionDerive } from '@mangekyo/module-learner/views/memorize-read';

@@ -1,14 +1,13 @@
-import { defineCommand, defineFact, factId, type FactWrite, type Json } from '@mangekyo/kernel';
-import { pushMapValue } from './views/content-guard.ts';
+import { pushMapValue } from './content-guard.ts';
 import {
   assessExamSpecFreshness, findBuiltinExamSpec, isTopicOutOfSyllabus, reconcileExamSpecSources,
   type ExamSpecFreshness, type ExamSpecProfile,
-} from './views/exam-spec.ts';
+} from './exam-spec.ts';
 import {
   buildReadingPreflight, type LearnerPrereqMastery, type ReadingPreflightSheet, type ReadingSectionInput,
-} from './views/reading-preflight.ts';
-import { reconcileChapterSources, type ChapterSourceMaterial, type SourceReconciliationResult } from './views/source-reconciler.ts';
-import { compact, findFact } from './views/parse.ts';
+} from './reading-preflight.ts';
+import { reconcileChapterSources, type ChapterSourceMaterial, type SourceReconciliationResult } from './source-reconciler.ts';
+import { compact } from './parse.ts';
 
 export const PACKET_TRIAGE_VERSION = 'packet_triage@1' as const;
 export const SOURCE_ERRATA_AUDIT_VERSION = 'source_errata_audit@1' as const;
@@ -229,7 +228,7 @@ export function runPacketTriage(input: PacketTriageInput): PacketTriageResult {
   );
 }
 
-const allTriagedItems = (r: PacketTriageResult) => [...r.mustDo, ...r.selective, ...r.struckOut, ...r.errataMines];
+export const allTriagedItems = (r: PacketTriageResult) => [...r.mustDo, ...r.selective, ...r.struckOut, ...r.errataMines];
 
 /** Applies 1-click user keep/skip/restore overrides purely with zero modal friction. */
 export function applyTriageUserOverrides(
@@ -256,42 +255,10 @@ export type PacketTriageRecord = {
   readonly base: PacketTriageResult; readonly freshness: ExamSpecFreshness | null;
   readonly overrides: Readonly<Record<string, 'keep' | 'skip'>>;
 };
-export const packetTriageFact = defineFact({
-  type: 'content.packetTriage',
-  schema: { parse(value: unknown): PacketTriageRecord {
-    const rec = value as Partial<PacketTriageRecord> | null;
-    if (rec?.base?.methodVersion !== PACKET_TRIAGE_VERSION || !rec.overrides || rec.freshness === undefined) throw new Error('大包划题记录无效。');
-    return rec as PacketTriageRecord;
-  } },
-});
-
-type SaveTriage = { readonly id: string } & (
-  | Pick<PacketTriageRecord, 'base' | 'freshness'>
-  | { readonly itemId: string; readonly decision: 'keep' | 'skip' }
-);
-export const savePacketTriageCommand = defineCommand({
-  type: 'content.savePacketTriage', requiredPurpose: 'storage', destructive: true,
-  schema: { parse(input: unknown): SaveTriage {
-    const change = input as SaveTriage;
-    factId(change.id);
-    if ('base' in change) packetTriageFact.schema.parse({ ...change, overrides: {} });
-    else if (!change.itemId || (change.decision !== 'keep' && change.decision !== 'skip')) throw new Error('划题选择无效。');
-    return change;
-  } },
-  async write(ctx, change): Promise<readonly FactWrite[]> {
-    const id = factId(change.id);
-    const fact = await findFact(ctx.read, id);
-    if (fact && fact.type !== packetTriageFact.type) throw new Error('划题记录类型无效。');
-    const prev = fact ? packetTriageFact.schema.parse(fact.value) : null;
-    const next: PacketTriageRecord | null = 'base' in change
-      ? { base: change.base, freshness: change.freshness, overrides: prev?.overrides ?? {} }
-      : prev && allTriagedItems(prev.base).some(i => i.id === change.itemId)
-        ? { ...prev, overrides: { ...prev.overrides, [change.itemId]: change.decision } }
-        : null;
-    if (!next) return [];
-    const data = next as unknown as Json;
-    return fact
-      ? [{ kind: 'correct', id, expectedRev: fact.ref.rev, data }]
-      : [{ kind: 'create', id, factType: packetTriageFact.type, purpose: ['storage'], data }];
-  },
-});
+export const packetTriageType = 'content.packetTriage';
+export const savePacketTriageCommand = 'content.savePacketTriage';
+export function parsePacketTriageRecord(value: unknown): PacketTriageRecord {
+  const rec = value as Partial<PacketTriageRecord> | null;
+  if (rec?.base?.methodVersion !== PACKET_TRIAGE_VERSION || !rec.overrides || rec.freshness === undefined) throw new Error('大包划题记录无效。');
+  return rec as PacketTriageRecord;
+}

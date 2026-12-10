@@ -12,7 +12,7 @@ import { originalHypothesisObject } from '@mangekyo/module-companion/views/belie
 import { claimRef } from '@mangekyo/module-companion/views/claim';
 import type { ExtractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
-import { hasAttemptAnswerContent, sortStudyObjectBasis } from '../../../modules/content/workspace-slice.ts';
+import { hasAttemptAnswerContent, sortStudyObjectBasis } from '@mangekyo/module-content/views/workspace-slice';
 import { openWorkbookDiagnosisSource } from './workbook-diagnosis-source.ts';
 import { verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose, purposeReader, teachingRead } from '../core/identity.ts';

@@ -1,4 +1,4 @@
-import * as verification from '../../content/question-verification.ts';
+import * as verification from '@mangekyo/module-content/views/question-verification';
 import { bindFixtureVerifiers } from '../../content/samples/fixtures/question.ts';
 
 export default async function ({

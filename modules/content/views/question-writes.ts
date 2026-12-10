@@ -6,7 +6,7 @@ import {
   verifyAssetBlockReference, type Block, type QuestionAsset,
 } from './asset-contract.ts';
 import { choice, compact, fields, findFact, hasPurpose, opt, pageId, record, revision, text } from './parse.ts';
-import { parseSaveQuestion } from '../question-authoring.ts';
+import { parseSaveQuestion } from './question-authoring.ts';
 import { questionMetaDraftId, questionMetaDraftType, questionStateId, questionStateType, readQuestionState, supersedePendingMetaDraft } from './question-state.ts';
 
 export const saveQuestionCommand = 'content.saveQuestion';

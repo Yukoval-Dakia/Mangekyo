@@ -32,7 +32,7 @@
 
 拆分产生的 `part_of` 边从子概念指向原粗概念，可用 `splitConceptHierarchyEdgeId(childId, parentId)` 定位。未指定重挂的边仍引用原概念。重挂为同一边身份追加修订，保留旧边的来源并附上细分依据。旧核验若存在，仅作为来源保留。借助 `./views/knowledge-edge.ts` 的 `openKnowledgeEdgeRevision(ctx, id, { mode: 'following' })` 重开当前边，或以 `{ mode: 'pinned', rev }` 重开历史边。两种读法都复验来源权限和访问代次。跟随查询可继续用 `walkKnowledgeEdges` 解析实体重定向。
 
-`content.proposeQuestionMeta` 可携带 `expectedMetaRev`，其中 `expectedRev` 为题版，`expectedMetaRev` 为本题版活元信息草稿的当前修订号。宿主先授权打开题版，再通过 `./question-meta.ts` 的 `openQuestionMetaDraft(read, questionRef)` 读取草稿基版。缺少草稿基版的老提议仅能追加或重复同值条目。重算所得的同键差异继续由 lazy `overlay.question_meta` 投影，本人确认后更新 sticky 草稿。
+`content.proposeQuestionMeta` 可携带 `expectedMetaRev`，其中 `expectedRev` 为题版，`expectedMetaRev` 为本题版活元信息草稿的当前修订号。宿主先授权打开题版，再通过 `./views/question-state.ts` 的 `openQuestionMetaDraft(read, questionRef)` 读取草稿基版。缺少草稿基版的老提议仅能追加或重复同值条目。重算所得的同键差异继续由 lazy `overlay.question_meta` 投影，本人确认后更新 sticky 草稿。
 
 三阶提示提议使用 `append_metadata.hint_ladder`，填写 `l1`、`l2`、`l3` 和已打开的 `source_ref`。确认人核对 L1 只提示条件或工具，L2 只给第一步，`l3` 给完整思路与参考解。可选 `worked_example` 只给局部示范。L1 限单行 25 字。旧解法里的 `hints` 保留原义。园艺候选由提议区待审。
 

@@ -1,13 +1,13 @@
 import { factId, isJson, type FactId, type JsonObject, type LearnerId, type Revision, type Tick } from '@mangekyo/kernel';
-import { assetType, buildSubQuestionAsset, freezeQuestionAssessment } from './views/asset-contract.ts';
-import { isExtendedQuestionEvaluator, validateExtendedQuestionCriterion } from './views/assessment.ts';
-import { parseEdgeWrite, spoilsNextValues, variantRelations } from './views/knowledge-edge.ts';
-import { contentStableId } from './views/knowledge-entity.ts';
+import { assetType, buildSubQuestionAsset, freezeQuestionAssessment } from './asset-contract.ts';
+import { isExtendedQuestionEvaluator, validateExtendedQuestionCriterion } from './assessment.ts';
+import { parseEdgeWrite, spoilsNextValues, variantRelations } from './knowledge-edge.ts';
+import { contentStableId } from './knowledge-entity.ts';
 import {
   charBigramJaccard, compact, dedupeBy, fields, isPlainObject, key, opt, record, revision, safeSlice, text, tick, ulidPattern,
-} from './views/parse.ts';
-import { questionTagKey, validateQuestionMetaReferences } from './views/question-state.ts';
-import { parseQuestionMetaProposal, parseQuestionWrite } from './views/question-writes.ts';
+} from './parse.ts';
+import { questionTagKey, validateQuestionMetaReferences } from './question-state.ts';
+import { parseQuestionMetaProposal, parseQuestionWrite } from './question-writes.ts';
 import { authoringEndpointKind, authoringSourceUse, authoringWitness, type AuthoringWitnessInput } from './textbook-authoring.ts';
 
 const questionFields = ['title', 'prompt', 'response_schema', 'assessment_contract', 'interaction', 'sources', 'shared_materials'] as const;

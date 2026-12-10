@@ -21,8 +21,8 @@ import { AgentError } from '@mangekyo/executor-agent-platform';
 import { effortForTask, runWithRouteFallback, type ServedModelAudit } from '@mangekyo/executor-llm-transport/routing';
 import { workspaceGrantRevision } from '@mangekyo/teaching/workspace-provider-grants';
 import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
-import { QuestionAuthoringError } from '../../../modules/content/question-authoring.ts';
-import { TextbookAuthoringNotFoundError, TextbookAuthoringValidationError } from '../../../modules/content/textbook-authoring.ts';
+import { QuestionAuthoringError } from '@mangekyo/module-content/views/question-authoring';
+import { TextbookAuthoringNotFoundError, TextbookAuthoringValidationError } from '@mangekyo/module-content/views/textbook-authoring';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { clientRequest, RequestError, submittedWatermark } from '@mangekyo/module-capture/views/request';
 import {

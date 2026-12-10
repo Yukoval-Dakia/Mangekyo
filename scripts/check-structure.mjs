@@ -952,7 +952,7 @@ function legacyWebImportAllowed(relToRoot, specifier, typeOnly) {
     'surfaces/web/src/retention-posttests.tsx|../../../modules/learner/views/retention',
     'surfaces/web/src/reading-drawer.tsx|../../../modules/activity/views/workbook-values',
     'surfaces/web/src/textbook/contract.ts|../../../../modules/content/views/textbook-page.ts',
-    'surfaces/web/src/textbook/contract.ts|../../../../modules/content/textbook-edits.ts',
+    'surfaces/web/src/textbook/contract.ts|../../../../modules/content/views/textbook-edits.ts',
   ]);
   return typeOnlyAllowed.has(key);
 }

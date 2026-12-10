@@ -1,6 +1,6 @@
-import { compact, dedupeBy, isPlainObject, jsonDeepEqual } from './views/parse.ts';
-import { restoreSelectedBlocks } from './textbook-undo.ts';
-import type { TextbookBlock, TextbookBlockBody, TextbookPage } from './views/textbook-page.ts';
+import { compact, dedupeBy, isPlainObject, jsonDeepEqual } from './parse.ts';
+import { restoreSelectedBlocks } from './textbook-edits.ts';
+import type { TextbookBlock, TextbookBlockBody, TextbookPage } from './textbook-page.ts';
 
 export const L1_UNDO_WINDOW_MS = 10_000;
 export const MAX_L2_PARKED_PER_PAGE = 2;

@@ -30,8 +30,8 @@ import {
 } from '../../../modules/capture/views/intake-document.ts';
 import { RequestError } from '../../../modules/capture/views/request.ts';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
-import { calcArtifactFactType } from '../../../modules/content/views/calc-artifact-binding.ts';
-import { planIntakeBankErasure } from '../../../modules/content/views/intake-answer-reference.ts';
+import { calcArtifactFactType } from '@mangekyo/module-content/views/calc-artifact-binding';
+import { planIntakeBankErasure } from '@mangekyo/module-content/views/intake-answer-reference';
 import { memorizeErasurePlan } from '@mangekyo/module-learner/views/memorize-erasure';
 import { intakeIdFor, slotType, stableId, studioHost, studioLearner } from './identity.ts';
 import { completeTurnStreamState } from './stream-kit.ts';

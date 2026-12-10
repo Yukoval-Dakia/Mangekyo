@@ -9,7 +9,7 @@ import {
 } from './knowledge-edge.ts';
 import { getOrInit } from './content-guard.ts';
 import { hasPurpose, isPlainObject } from './parse.ts';
-import { projectQuestionPrompt } from '../question-verification.ts';
+import { projectQuestionPrompt } from './question-verification.ts';
 
 /** The host binds read to one snapshot, the actual recipient, and the requested purpose. */
 export type KnowledgeReadAccess = AssetReadContext & {

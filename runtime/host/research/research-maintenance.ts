@@ -23,10 +23,10 @@ import {
 import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
-import { buildAuthoredQuestionCommands } from '../../../modules/content/question-authoring.ts';
+import { buildAuthoredQuestionCommands } from '@mangekyo/module-content/views/question-authoring';
 import {
   buildAuthoredTextbookCommands, buildCompanionTextbookRevisionProposal, type AuthoringWitnessInput,
-} from '../../../modules/content/textbook-authoring.ts';
+} from '@mangekyo/module-content/views/textbook-authoring';
 import {
   checkQuestionTeachingSources, parseAsset, questionPrompt, questionSolutionFields,
 } from '@mangekyo/module-content/views/asset-contract';

@@ -13,7 +13,7 @@ import {
   pruneExpiredParkedPatches,
   resolveParkedPatch,
   rollbackClassroomPatchL1,
-} from './textbook-classroom-patch.ts';
+} from './views/textbook-classroom-patch.ts';
 
 const samplePage:TextbookPage={title:'动量守恒与弹性碰撞',blocks:[{id:'b1',parentId:null,body:{kind:'formula',latex:'m_1 v_1 + m_2 v_2 = m_1 v_1\' + m_2 v_2\''}},{id:'b2',parentId:null,body:{kind:'text',text:'[pin:先判系统外力矢量和为零再列式] [book:必修二|P64] [anchor:两车相撞|漏算摩擦外力|先画系统受力] 动量守恒推导步骤'}},{id:'b3',parentId:null,body:{kind:'text',text:'完全非弹性碰撞动能损失推导'}},{id:'b4',parentId:null,body:{kind:'text',text:'人船模型质心不动推论'}},{id:'b5',parentId:null,body:{kind:'text',text:'【札记】生活观察：滑冰时互推和火箭反冲其实是同一件事'}},],};
 

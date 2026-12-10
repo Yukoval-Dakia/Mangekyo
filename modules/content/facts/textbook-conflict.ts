@@ -1,5 +1,5 @@
 import { defineFact } from '@mangekyo/kernel';
-import { parseTextbookConflict, textbookConflictType } from '../textbook-writes.ts';
+import { parseTextbookConflict, textbookConflictType } from '../views/textbook-edits.ts';
 
 export default defineFact({
   type: textbookConflictType,

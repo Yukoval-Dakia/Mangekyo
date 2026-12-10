@@ -4,17 +4,16 @@ import {
 } from '@mangekyo/kernel';
 import { AssetBasisError, assetSummary, assetType, checkTextbookBasis, parseAsset } from './asset-contract.ts';
 import { addSetValue, getOrInit } from './content-guard.ts';
-import { evolveGraphCommand, parseGraphEvolution } from './graph-evolution.ts';
+import { evolveGraphCommand, parseCreateKnowledgeEntity, parseGraphEvolution, parseMergeKnowledgeEntity } from './graph-evolution.ts';
 import {
   createKnowledgeEdgeCommand, KnowledgeEdgeBasisError, knowledgeEdgeLabels, knowledgeEdgeType, knowledgeEndpointKind,
   openKnowledgeWalkEdge, parseEdgeEvidence, parseEdgeWrite, readKnowledgeUse, verifyKnowledgeEdgeProposal, workspaceEntryType,
   type KnowledgeEdgeKind, type KnowledgeEndpoint, type KnowledgeMotifBridge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
-import { parseCreateKnowledgeEntity, parseMergeKnowledgeEntity } from '../knowledge-entity-writes.ts';
 import { isKnowledgeUnavailable, openKnowledgeQuestion, type KnowledgeReadAccess } from './knowledge-reads.ts';
 import { compact, isPlainObject, record } from './parse.ts';
-import { parseTextbookRevision } from '../textbook-edits.ts';
+import { parseTextbookRevision } from './textbook-edits.ts';
 import { textbookPageFrom, textbookPageType } from './textbook-page.ts';
 
 export type ContentReadScope = ReadTransaction;

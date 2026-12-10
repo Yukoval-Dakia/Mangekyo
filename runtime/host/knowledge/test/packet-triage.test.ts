@@ -3,7 +3,7 @@ import {
   assessExamSpecFreshness, BUILTIN_EXAM_SPEC_PROFILES, createUnknownExamSpec, findBuiltinExamSpec,
   parseExamSpecProfile, reconcileExamSpecSources,
 } from '../../../../modules/content/views/exam-spec.ts';
-import { runPacketTriage, type PacketQuestionItem } from '../../../../modules/content/packet-triage.ts';
+import { runPacketTriage, type PacketQuestionItem } from '@mangekyo/module-content/views/packet-triage';
 import { buildReadingPreflight, verifyVerbatimGrounding } from '../../../../modules/content/views/reading-preflight.ts';
 import { reconcileChapterSources } from '../../../../modules/content/views/source-reconciler.ts';
 import { resolveExamSpecIntel, sanitizePublicQuery } from '../../../../executors/teaching/skills/exam-spec-intel.ts';

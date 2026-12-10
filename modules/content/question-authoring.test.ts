@@ -1,6 +1,6 @@
 import { factId, learnerId } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
-import { buildAuthoredQuestionCommands } from './question-authoring.ts';
+import { buildAuthoredQuestionCommands } from './views/question-authoring.ts';
 import { parseQuestionWrite } from './views/question-writes.ts';
 import { parseEdgeWrite } from './views/knowledge-edge.ts';
 

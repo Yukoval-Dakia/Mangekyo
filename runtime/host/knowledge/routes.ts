@@ -25,7 +25,7 @@ import {
 import { captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { intakeDocument, intakeDocumentPages, maxIntakePhotoPages } from '@mangekyo/module-capture/views/intake-document';
 import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
-import type { PacketTriageInput } from '../../../modules/content/packet-triage.ts';
+import type { PacketTriageInput } from '@mangekyo/module-content/views/packet-triage';
 import { publicQuestionImage } from '@mangekyo/module-content/views/question-public-capture';
 import {
   assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset,

@@ -1,12 +1,12 @@
 import type { FactId, JsonObject, LearnerId, ManifestInput, Revision } from '@mangekyo/kernel';
-import { assetType, questionAsset } from './views/asset-contract.ts';
-import { knowledgeEdgeEvidenceType, knowledgeEdgeType, sourceUse } from './views/knowledge-edge.ts';
-import { compact, dedupeBy, isPlainObject, opt, parseWireRef, ulidPattern } from './views/parse.ts';
+import { assetType, questionAsset } from './asset-contract.ts';
+import { knowledgeEdgeEvidenceType, knowledgeEdgeType, sourceUse } from './knowledge-edge.ts';
+import { compact, dedupeBy, isPlainObject, opt, parseWireRef, ulidPattern } from './parse.ts';
 import { QuestionAuthoringError, type parseSaveQuestion } from './question-authoring.ts';
-import { validateQuestionMetaReferences } from './views/question-state.ts';
-import { parseQuestionMetaProposal, parseQuestionWrite } from './views/question-writes.ts';
+import { validateQuestionMetaReferences } from './question-state.ts';
+import { parseQuestionMetaProposal, parseQuestionWrite } from './question-writes.ts';
 import type { parseSavePage } from './textbook-edits.ts';
-import { textbookPageType } from './views/textbook-page.ts';
+import { textbookPageType } from './textbook-page.ts';
 
 export { assetType, isPlainObject };
 export const ulidFactPattern = ulidPattern;

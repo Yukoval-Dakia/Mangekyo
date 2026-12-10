@@ -1,18 +1,14 @@
 import {
   type FactId, type FactSnapshot, type GatherContext, type GatherInput, type Json, type JsonObject, type Revision,
 } from '@mangekyo/kernel';
-import { assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, type AssetBasis } from './views/asset-contract.ts';
-import { compact, dedupeBy, hasPurpose, record } from './views/parse.ts';
-import { parseQuestionMetadata } from './question-authoring.ts';
-import { jsonObject, readQuestionEffect, sameEffectInput, type QuestionEffectReceipt, type SealedQuestionEffects } from './views/question-effects.ts';
+import { assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, type AssetBasis } from '../../views/asset-contract.ts';
+import { compact, dedupeBy, hasPurpose, record } from '../../views/parse.ts';
+import { parseQuestionMetadata } from '../../views/question-authoring.ts';
+import { jsonObject, readQuestionEffect, sameEffectInput, type QuestionEffectReceipt, type SealedQuestionEffects } from '../../views/question-effects.ts';
 import {
-  openQuestionMetaDraft, parseQuestionMetaDraft, questionKey, questionMetaType, questionSolutionKey, questionTagKey, type QuestionMetaDraft,
-} from './views/question-state.ts';
-import { projectQuestionPrompt } from './question-verification.ts';
-
-export { openQuestionMetaDraft, questionKey, questionMetaType } from './views/question-state.ts';
-export { questionEffectResult as questionMetaEffectResult } from './views/question-effects.ts';
-export type { QuestionEffectReceipt as QuestionMetaEffectReceipt } from './views/question-effects.ts';
+  openQuestionMetaDraft, parseQuestionMetaDraft, questionSolutionKey, questionTagKey, type QuestionMetaDraft,
+} from '../../views/question-state.ts';
+import { projectQuestionPrompt } from '../../views/question-verification.ts';
 
 export const questionMetaMethodVersion = '3';
 export const questionMetaDeriver = 'content/question-meta';

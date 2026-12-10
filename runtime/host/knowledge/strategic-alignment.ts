@@ -11,7 +11,7 @@ import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import {
   inferSchoolPulseMetadataFromText, normalizeSchoolPulseMeta, type PaperPageRouteEntry, type SchoolChapterEntry,
 } from '@mangekyo/module-capture/views/vision-paper-ocr';
-import { runPacketTriage, type PacketKcMastery, type PacketQuestionItem } from '../../../modules/content/packet-triage.ts';
+import { runPacketTriage, type PacketKcMastery, type PacketQuestionItem } from '@mangekyo/module-content/views/packet-triage';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';

@@ -3,10 +3,10 @@ import type { FactId, JsonObject, Revision, Tick } from '@mangekyo/kernel';
 import { applyTextbookEdit, parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
 import {
   endpointKindByAssetKind, endpointKindsByFactType, parseEdgeWrite, type KnowledgeEndpointKind, type KnowledgeSourceUse,
-} from './views/knowledge-edge.ts';
-import { contentStableId } from './views/knowledge-entity.ts';
-import { compact, dedupeBy, safeSlice, storable, ulidPattern } from './views/parse.ts';
-import { parseTextbookBasis, parseTextbookPage, type TextbookBasis, type TextbookBlock } from './views/textbook-page.ts';
+} from './knowledge-edge.ts';
+import { contentStableId } from './knowledge-entity.ts';
+import { compact, dedupeBy, safeSlice, storable, ulidPattern } from './parse.ts';
+import { parseTextbookBasis, parseTextbookPage, type TextbookBasis, type TextbookBlock } from './textbook-page.ts';
 
 export class TextbookAuthoringNotFoundError extends Error {
   readonly code = 'no_sufficient_basis' as const;
