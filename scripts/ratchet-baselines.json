@@ -73,14 +73,14 @@
     "moduleRootFiles": {
       "activity": 55,
       "capture": 36,
-      "companion": 32,
+      "companion": 0,
       "content": 12,
       "learner": 30,
       "plan": 11
     },
     "webRawFetchCalls": 0,
     "hostDeepInternalImports": {
-      "modules": 509,
+      "modules": 422,
       "executors": 139,
       "kernel": 148
     }
