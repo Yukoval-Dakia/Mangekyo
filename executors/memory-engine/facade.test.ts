@@ -65,6 +65,21 @@ describe('memory-engine recall facade', () => {
     expect(packet.omissions).toEqual([]);
   });
 
+  it('keeps distinct graph relations that share a start witness', async () => {
+    const shared = { id: 'concept-a', rev: 1, epoch: 'e1', type: 'content.knowledgeEntity', mode: 'following' as const };
+    const graph = (text: string, target: string): RecallCandidate => ({
+      point: {
+        lane: 'soft', topic: 'confusion', text, state: 'context', why: '15 步认知 PPR 关联的知识关系。',
+        sourceRefs: [{ id: 'concept-a', rev: 1 }, { id: target, rev: 1 }], priority: 1, truncated: false,
+      },
+      witnesses: [shared, { id: target, rev: 1, epoch: 'e1', type: 'content.knowledgeEntity', mode: 'following' }],
+      concepts: ['concept-a', target], channels: ['R1'],
+    });
+    recallStudyCandidates.mockResolvedValue({ items: [graph('前置概念提示', 'concept-b'), graph('易混淆提示', 'concept-c')] });
+    const packet = await recall(tx, request(''), ports());
+    expect(packet.regions.keypoints).toHaveLength(2);
+  });
+
   it('rejects an invalid request before touching retrieval', async () => {
     await expect(
       recall(

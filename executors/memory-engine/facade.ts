@@ -68,7 +68,7 @@ async function recallLanes(tx: RetrievalTransaction, input: RecallRequest, ports
       omit('basis_stale');
       continue;
     }
-    const key = witnessKey(basis);
+    const key = point.factRef ? witnessKey(basis) : JSON.stringify(point.sourceRefs);
     const hardLane = point.lane === 'hard';
     const bucket = softBucket(entry);
     const compressed = format?.(point) ?? point;
