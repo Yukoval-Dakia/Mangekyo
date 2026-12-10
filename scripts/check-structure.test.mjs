@@ -379,7 +379,7 @@ describe('check-structure Gate v2', () => {
     expect(wiredConcatRoute.stats.auditedRoutes).toBe(1);
   });
 
-  it('--update-ratchet shrinks baselines and whitelists monotonically and refuses to raise them', async () => {
+  it('default --update-ratchet shrinks semanticRatchets only and never touches lineBudgets', async () => {
     const initialBaselines = {
       version: 2,
       approvedPackages: {
@@ -408,7 +408,7 @@ describe('check-structure Gate v2', () => {
       },
     };
 
-    // Case 1: actuals dropped below baseline and runtime/obsolete was deleted -> shrinks monotonically.
+    // Case 1: default mode tightens semanticRatchets only; budgets and whitelist stay identical.
     await withTempRepo(
       {
         'scripts/ratchet-baselines.json': JSON.stringify(initialBaselines, null, 2),
@@ -419,15 +419,13 @@ describe('check-structure Gate v2', () => {
         'surfaces/web/src/a.ts': 'export const w = 1;\n',
       },
       async root => {
+        const before = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
         const res = await updateRatchetBaselines(root);
         expect(res.ok).toBe(true);
         expect(res.changed).toBe(true);
         const persisted = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
-        expect(persisted.approvedPackages.runtime).toEqual(['companion']);
-        expect(persisted.approvedPackages.packages).toEqual(['contracts']);
-        expect(persisted.lineBudgets.kernel).toBe(1);
-        expect(persisted.lineBudgets.runtimeTotal).toBe(1);
-        expect(persisted.lineBudgets.modules.demo).toBe(1);
+        expect(persisted.lineBudgets).toEqual(before.lineBudgets);
+        expect(persisted.approvedPackages).toEqual(before.approvedPackages);
         expect(persisted.semanticRatchets.nonKernelRawSqlCalls).toBe(1);
         expect(persisted.semanticRatchets.fakeModuleExports).toBe(0);
         expect(persisted.semanticRatchets.moduleRootFiles.demo).toBe(1);
@@ -451,6 +449,105 @@ describe('check-structure Gate v2', () => {
         expect(persisted.semanticRatchets.nonKernelRawSqlCalls).toBe(0);
       },
     );
+  });
+
+  it('--release tightens lineBudgets with max(50, 5%) headroom, never raises, and is idempotent', async () => {
+    const lines = count => `${Array.from({ length: count }, (_, i) => `export const v${i} = ${i};`).join('\n')}\n`;
+    const initialBaselines = {
+      version: 2,
+      approvedPackages: {
+        modules: ['demo'],
+        executors: [],
+        runtime: ['companion', 'obsolete'],
+        surfaces: ['shared', 'web'],
+        packages: ['contracts'],
+      },
+      lineBudgets: {
+        kernel: 5000,
+        runtimeTotal: 120,
+        surfacesShared: 100,
+        surfacesWeb: 5000,
+        modules: { demo: 5000 },
+        executors: {},
+      },
+      semanticRatchets: { moduleRootFiles: { demo: 2 } },
+    };
+
+    await withTempRepo(
+      {
+        'scripts/ratchet-baselines.json': JSON.stringify(initialBaselines, null, 2),
+        'kernel/a.ts': lines(2000),
+        'modules/demo/a.ts': lines(100),
+        'runtime/companion/a.ts': lines(100),
+        'surfaces/shared/a.ts': lines(100),
+        'surfaces/web/src/a.ts': lines(100),
+      },
+      async root => {
+        const res = await updateRatchetBaselines(root, { release: true });
+        expect(res.ok).toBe(true);
+        expect(res.changed).toBe(true);
+        let persisted = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
+        // actual + max(50, ceil(actual * 5%)): 2000 -> 2100, 100 -> 150.
+        expect(persisted.lineBudgets.kernel).toBe(2100);
+        expect(persisted.lineBudgets.modules.demo).toBe(150);
+        expect(persisted.lineBudgets.surfacesWeb).toBe(150);
+        // Ceilings below actual + headroom are kept as-is: release never raises.
+        expect(persisted.lineBudgets.runtimeTotal).toBe(120);
+        expect(persisted.lineBudgets.surfacesShared).toBe(100);
+        expect(persisted.approvedPackages.runtime).toEqual(['companion']);
+        expect(persisted.semanticRatchets.moduleRootFiles.demo).toBe(1);
+
+        const again = await updateRatchetBaselines(root, { release: true });
+        expect(again.ok).toBe(true);
+        expect(again.changed).toBe(false);
+        persisted = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
+        expect(persisted.lineBudgets.kernel).toBe(2100);
+      },
+    );
+  });
+
+  it('does not require lineTargets/semanticTargets and never recreates the removed dead keys', async () => {
+    await withTempRepo(
+      {
+        'scripts/ratchet-baselines.json': JSON.stringify({
+          version: 2,
+          lineBudgets: { kernel: 100 },
+          semanticRatchets: { fakeModuleExports: 1, moduleRootFiles: { demo: 1 } },
+        }, null, 2),
+        'kernel/a.ts': 'export const k = 1;\n',
+        'modules/demo/package.json': JSON.stringify({ name: '@mangekyo/module-demo' }),
+        'modules/demo/root.ts': 'export const m = 1;\n',
+      },
+      async root => {
+        const semantic = await updateRatchetBaselines(root);
+        expect(semantic.ok).toBe(true);
+        let persisted = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
+        expect(persisted.semanticRatchets.fakeModuleExports).toBe(0);
+        expect(persisted.semanticRatchets.moduleRootFiles.demo).toBe(1);
+        expect(persisted.lineBudgets.kernel).toBe(100);
+        expect('lineTargets' in persisted).toBe(false);
+        expect('semanticTargets' in persisted).toBe(false);
+
+        const release = await updateRatchetBaselines(root, { release: true });
+        expect(release.ok).toBe(true);
+        persisted = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
+        expect(persisted.lineBudgets.kernel).toBe(51);
+        expect('lineTargets' in persisted).toBe(false);
+        expect('semanticTargets' in persisted).toBe(false);
+      },
+    );
+
+    // A legacy baseline that still carries the dead keys is ignored, not interpreted.
+    const legacy = await check({
+      'scripts/ratchet-baselines.json': JSON.stringify({
+        version: 2,
+        lineTargets: { kernel: '<= 99999' },
+        semanticTargets: { fakeModuleExports: 99999 },
+        semanticRatchets: { fakeModuleExports: 0 },
+      }),
+      'kernel/a.ts': 'export const k = 1;\n',
+    });
+    expect(legacy.ok).toBe(true);
   });
 
   it('enforces anti-packing in surfaces/web and overlongCodeLines ratchet across all layers', async () => {

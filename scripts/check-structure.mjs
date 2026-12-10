@@ -14,6 +14,11 @@ const DEFAULT_MAX_CONTRACTS_LINES = 4_000;
 const DEFAULT_MAX_PRESENTATION_RUNTIME_LINES = 2_000;
 const MAX_CODE_LINE_LENGTH = 220;
 
+// ADR-0020 (MAN-180): release tightening keeps headroom on every line bucket so a
+// shrink pass can never recreate the mirror ratchet (ceiling == actual).
+const LINE_BUDGET_HEADROOM_RATIO = 0.05;
+const MIN_LINE_BUDGET_HEADROOM = 50;
+
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
 const WEB_SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.css']);
 const WEB_JS_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
@@ -853,6 +858,17 @@ function webBoundaryViolations(filePath, sourceFile, rootDir, contractsNames, pr
   return violations;
 }
 
+function lineBudgetHeadroom(actual) {
+  return Math.max(MIN_LINE_BUDGET_HEADROOM, Math.ceil(actual * LINE_BUDGET_HEADROOM_RATIO));
+}
+
+// Release tightening target: never above the current ceiling (no raises), and never
+// demanding more than actual + headroom, so a shrunk bucket keeps room for one release
+// cycle of normal work. A tighter existing ceiling is always preserved.
+function nextLineCeiling(ceiling, actual) {
+  return Math.min(ceiling, actual + lineBudgetHeadroom(actual));
+}
+
 function formatRatchetBreach(metricName, actual, limit, hits) {
   const sample = hits.slice(0, 8).join('; ');
   const suffix = hits.length > 8 ? `; ... (+${hits.length - 8} more)` : '';
@@ -1434,7 +1450,13 @@ function checkImport({
   return null;
 }
 
-export async function updateRatchetBaselines(root) {
+// ADR-0020 (MAN-180) split:
+// - default (`release: false`): only `semanticRatchets` may shrink; `lineBudgets` and
+//   `approvedPackages` stay untouched, so a default run can never recreate the mirror ratchet.
+// - `release: true` (CLI `--release` or MANGEKYO_RATCHET_RELEASE): additionally shrink
+//   `approvedPackages` and `lineBudgets`, keeping max(50, ceil(actual * 5%)) headroom per
+//   line bucket so ceilings never mirror actuals. Release preparation only.
+export async function updateRatchetBaselines(root, { release = false } = {}) {
   const rootDir = path.resolve(root);
   const ratchetFile = await loadRatchetBaselines(rootDir);
   if (!ratchetFile.exists || !ratchetFile.data) {
@@ -1464,7 +1486,8 @@ export async function updateRatchetBaselines(root) {
   const { stats } = checkResult;
 
   // Monotonically shrink approvedPackages (only drop removed packages; never add new ones).
-  if (current.approvedPackages) {
+  // Release-only: default updates are semantic-only.
+  if (release && current.approvedPackages) {
     for (const category of WORKSPACE_CATEGORIES) {
       const oldList = Array.isArray(current.approvedPackages[category]) ? current.approvedPackages[category] : [];
       const existing = new Set(stats.existingPackages[category] ?? []);
@@ -1479,12 +1502,17 @@ export async function updateRatchetBaselines(root) {
     }
   }
 
-  // Monotonically shrink lineBudgets.
-  if (current.lineBudgets) {
+  // Monotonically shrink lineBudgets (release-only) while keeping max(50, 5%) headroom,
+  // so release tightening never recreates the mirror ratchet (ADR-0020). The default
+  // semantic-only path must leave this block byte-identical.
+  if (release && current.lineBudgets) {
     const shrinkScalar = (field, actual) => {
-      if (typeof current.lineBudgets[field] === 'number' && actual < current.lineBudgets[field]) {
-        changes.push(`lineBudgets.${field}: ${current.lineBudgets[field]} -> ${actual}`);
-        current.lineBudgets[field] = actual;
+      const ceiling = current.lineBudgets[field];
+      if (typeof ceiling !== 'number') return;
+      const next = nextLineCeiling(ceiling, actual);
+      if (next < ceiling) {
+        changes.push(`lineBudgets.${field}: ${ceiling} -> ${next}`);
+        current.lineBudgets[field] = next;
       }
     };
     shrinkScalar('kernel', stats.kernelLines);
@@ -1502,7 +1530,7 @@ export async function updateRatchetBaselines(root) {
           continue;
         }
         const actual = stats.moduleLines[name];
-        const nextVal = Math.min(ceiling, actual);
+        const nextVal = nextLineCeiling(ceiling, actual);
         if (nextVal < ceiling) changes.push(`lineBudgets.modules.${name}: ${ceiling} -> ${nextVal}`);
         nextModules[name] = nextVal;
       }
@@ -1517,7 +1545,7 @@ export async function updateRatchetBaselines(root) {
           continue;
         }
         const actual = stats.executorLines[name];
-        const nextVal = Math.min(ceiling, actual);
+        const nextVal = nextLineCeiling(ceiling, actual);
         if (nextVal < ceiling) changes.push(`lineBudgets.executors.${name}: ${ceiling} -> ${nextVal}`);
         nextExecutors[name] = nextVal;
       }
@@ -1570,26 +1598,35 @@ export async function updateRatchetBaselines(root) {
   return { ok: true, changed: changes.length > 0, changes, baselines: current, violations: [] };
 }
 
+function envFlagEnabled(value) {
+  return typeof value === 'string' && /^(?:1|true|yes|on)$/i.test(value.trim());
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const updateRatchet = args.includes('--update-ratchet');
+  const release = args.includes('--release') || envFlagEnabled(process.env.MANGEKYO_RATCHET_RELEASE);
   const positional = args.filter(arg => !arg.startsWith('--'));
   const root = positional[0]
     ? path.resolve(positional[0])
     : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
   if (updateRatchet) {
-    const updated = await updateRatchetBaselines(root);
+    const mode = release ? '--update-ratchet --release' : '--update-ratchet (semantic-only)';
+    const updated = await updateRatchetBaselines(root, { release });
     if (!updated.ok) {
-      console.error('check-structure --update-ratchet: FAIL');
+      console.error(`check-structure ${mode}: FAIL`);
       for (const violation of updated.violations) console.error(`  ${violation}`);
       process.exit(1);
     }
     if (updated.changed) {
-      console.log('check-structure --update-ratchet: RATCHETED DOWN');
+      console.log(`check-structure ${mode}: RATCHETED DOWN`);
       for (const change of updated.changes) console.log(`  ${change}`);
     } else {
-      console.log('check-structure --update-ratchet: OK (already at current floor)');
+      console.log(`check-structure ${mode}: OK (already at current floor)`);
+    }
+    if (!release) {
+      console.log('  lineBudgets untouched; pass --release (or MANGEKYO_RATCHET_RELEASE=1) at release prep to tighten them');
     }
     process.exit(0);
   }
