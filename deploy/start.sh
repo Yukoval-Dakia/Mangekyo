@@ -256,18 +256,22 @@ wait_healthy() {
 }
 
 wait_studio_http() {
-  local url="http://127.0.0.1:${STUDIO_PORT}/"
+  local url="http://127.0.0.1:${STUDIO_PORT}/api/system/health?db=1"
+  local token curl_cmd
+  token="$(env_get MANGEKYO_ACCESS_TOKEN)"
+  curl_cmd=(curl -fsS -o /dev/null --max-time 3)
+  [[ -n "${token}" ]] && curl_cmd+=(-H "Authorization: Bearer ${token}")
   local elapsed=0 interval=3
-  log "等待 Studio HTTP 就绪 ${url}（最长 ${HEALTH_TIMEOUT}s）…"
+  log "等待 Studio 健康探针 ${url}（最长 ${HEALTH_TIMEOUT}s）…"
   while (( elapsed < HEALTH_TIMEOUT )); do
-    if curl -fsS -o /dev/null --max-time 3 "${url}" 2>/dev/null; then
-      log "Studio 已就绪：${url}"
+    if "${curl_cmd[@]}" "${url}" 2>/dev/null; then
+      log "Studio 已健康：${url}"
       return 0
     fi
     sleep "${interval}"
     elapsed=$((elapsed + interval))
   done
-  err "Studio 在 ${HEALTH_TIMEOUT}s 内未响应。查看日志：docker compose -p ${PROJECT_NAME} logs studio"
+  err "Studio 在 ${HEALTH_TIMEOUT}s 内未通过健康探针。查看日志：docker compose -p ${PROJECT_NAME} logs studio"
   return 1
 }
 
@@ -309,6 +313,14 @@ start_all() {
     ensure_sandbox_image
   fi
   log "构建并启动 compose 服务…"
+  # 源码重建也必须有镜像身份：supervisor 据此在镜像变更时接管发布权威（MAN-191）。
+  if [[ -z "${MANGEKYO_COMMIT_SHA:-}" ]]; then
+    MANGEKYO_COMMIT_SHA="$(git -C "${DEPLOY_DIR}/.." rev-parse HEAD 2>/dev/null || true)"
+  fi
+  if [[ -z "${MANGEKYO_BUILT_AT:-}" ]]; then
+    MANGEKYO_BUILT_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  fi
+  export MANGEKYO_COMMIT_SHA MANGEKYO_BUILT_AT
   compose up -d --build
   wait_healthy postgres 120
   wait_healthy temporal 300
@@ -316,6 +328,7 @@ start_all() {
   wait_studio_http
   log "全部服务已启动。"
   log "  Studio:  http://127.0.0.1:${STUDIO_PORT}/"
+  log "  健康探针: http://127.0.0.1:${STUDIO_PORT}/api/system/health?db=1"
   log "  Temporal UI: http://127.0.0.1:${TEMPORAL_UI_PORT:-8423}/"
   if [[ "${with_sandbox}" == "yes" ]]; then
     if docker image inspect mangekyo-calculation:1 >/dev/null 2>&1; then

@@ -5,7 +5,14 @@ import { launchdAdapter, processAdapter } from './slot-manager.ts';
 import { openTemporalControl } from './temporal.ts';
 import { runContainerSupervisor } from './container-supervisor.ts';
 
-if (process.env.MANGEKYO_CONTAINER_SUPERVISOR === '1') {
+// One update authority per deployment: never let two writers race for the same release store.
+const configured = process.env.MANGEKYO_UPDATE_AUTHORITY?.trim();
+const authority = configured || (process.env.MANGEKYO_CONTAINER_SUPERVISOR === '1' ? 'container-supervisor' : 'host-daemon');
+if (authority !== 'container-supervisor' && authority !== 'host-daemon') {
+  throw new ReleaseError('invalid_request', 'MANGEKYO_UPDATE_AUTHORITY 必须是 container-supervisor 或 host-daemon。');
+}
+
+if (authority === 'container-supervisor') {
   await runContainerSupervisor();
 } else {
   const store = defaultReleaseStore();

@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { atomicWriteJson, readJson, ReleaseError } from './manifest.ts';
+import { atomicWriteJson, isCommitSha, readJson, ReleaseError } from './manifest.ts';
 
 export type SlotId = 'a' | 'b';
 export const otherSlot = (slot: SlotId): SlotId => (slot === 'a' ? 'b' : 'a');
@@ -19,6 +19,8 @@ export type RegisteredRelease = {
 export type Registry = {
   schemaVersion: 1; activeSlot: SlotId; activeReleaseId: string | null; previousReleaseId: string | null;
   slots: Record<SlotId, SlotState>; releases: Record<string, RegisteredRelease>;
+  /** Commit baked into the container image that seeded this store; a different image means a source rebuild is authoritative. */
+  bootstrapCommitSha?: string | undefined;
 };
 export const UPDATE_STATUSES = ['idle', 'checking', 'staging', 'verifying', 'switching', 'ready_to_reload', 'rolled_back', 'failed'] as const;
 export type UpdateStatus = typeof UPDATE_STATUSES[number];
@@ -47,13 +49,55 @@ export const socketPath = (store: string) => path.join(store, 'updater.sock');
 export const caddyfileFor = (store: string) => path.join(store, 'Caddyfile');
 export const publicRegistry = (registry: Registry) => ({
   activeSlot: registry.activeSlot, activeReleaseId: registry.activeReleaseId, previousReleaseId: registry.previousReleaseId,
+  bootstrapCommitSha: registry.bootstrapCommitSha ?? null,
   releases: Object.values(registry.releases).sort((x, y) => y.builtAt.localeCompare(x.builtAt)).map(({ releaseId, version, commitSha, builtAt, managementMode, title, temporalBuildId, maxSchemaVersion }) =>
     ({ releaseId, version, commitSha, builtAt, managementMode, title, temporalBuildId: temporalBuildId ?? null, maxSchemaVersion: maxSchemaVersion ?? null })),
 });
 
+const quarantinedRegistries = new Set<string>();
+async function quarantineRegistry(store: string, file: string, reason: string): Promise<string | null> {
+  if (quarantinedRegistries.has(file)) return null;
+  quarantinedRegistries.add(file);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const quarantine = `${file}.corrupt-${stamp}`;
+  let moved: string | null = quarantine;
+  try {
+    await fs.rename(file, quarantine);
+  } catch {
+    moved = null;
+  }
+  console.error(JSON.stringify({ op: 'registry_corrupt', file, quarantine: moved, reason }));
+  await writeUpdateState(store, {
+    lastError: {
+      code: 'registry_corrupt',
+      message: `版本登记表损坏，已隔离为 ${moved ?? file}，当前按空登记表继续；请从备份恢复或重新登记版本。（${reason}）`,
+    },
+  }).catch(() => undefined);
+  return moved;
+}
+
 export async function readRegistry(store: string): Promise<Registry> {
-  const raw = await readJson(path.join(store, 'releases.json')).catch(() => null) as Partial<Registry> | null;
-  if (!raw || raw.schemaVersion !== 1 || !raw.slots?.a || !raw.slots?.b || !raw.releases) return emptyRegistry();
+  const file = path.join(store, 'releases.json');
+  let text: string;
+  try {
+    text = await fs.readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyRegistry();
+    console.error(JSON.stringify({ op: 'registry_unreadable', file, message: error instanceof Error ? error.message : String(error) }));
+    return emptyRegistry();
+  }
+  let raw: Partial<Registry> | null = null;
+  let problem = '';
+  try {
+    raw = JSON.parse(text) as Partial<Registry>;
+  } catch (error) {
+    problem = error instanceof Error ? error.message : String(error);
+  }
+  if (!raw || raw.schemaVersion !== 1 || !raw.slots?.a || !raw.slots?.b || !raw.releases) {
+    // Never let a half-written or truncated registry masquerade as "no releases": keep the evidence, then fail open.
+    await quarantineRegistry(store, file, problem || 'registry schema mismatch');
+    return emptyRegistry();
+  }
   return {
     ...emptyRegistry(), ...raw,
     slots: {
@@ -62,6 +106,29 @@ export async function readRegistry(store: string): Promise<Registry> {
     },
   };
 }
+/**
+ * A container image rebuilt from source is the release authority; a managed bundle update is not.
+ * The store records which image seeded it, so a changed image quarantines the managed registry and
+ * lets the new image boot as bootstrap, while a plain container restart keeps the managed release.
+ */
+export async function reconcileImageAuthority(store: string, registry: Registry, imageCommit: string | undefined): Promise<Registry> {
+  if (!imageCommit || !isCommitSha(imageCommit)) return registry;
+  if (!registry.bootstrapCommitSha) {
+    // Older stores predate image identity: adopt it without touching whatever the managed updater owns.
+    const adopted = { ...registry, bootstrapCommitSha: imageCommit };
+    await writeRegistry(store, adopted);
+    return adopted;
+  }
+  if (registry.bootstrapCommitSha === imageCommit) return registry;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const registryFile = path.join(store, 'releases.json');
+  const quarantine = `${registryFile}.image-rebuild-${stamp}`;
+  await fs.rename(registryFile, quarantine).catch(() => undefined);
+  await fs.rm(path.join(store, 'current'), { force: true });
+  console.error(JSON.stringify({ op: 'image_authority_handoff', from: registry.activeReleaseId, imageCommit, quarantine }));
+  return emptyRegistry();
+}
+
 const stateQueues = new Map<string, Promise<unknown>>();
 const registryQueues = new Map<string, Promise<unknown>>();
 

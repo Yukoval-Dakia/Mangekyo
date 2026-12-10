@@ -1,5 +1,7 @@
-# Mangekyō v0.14.2 — OrbStack 私有容器栈（使用本地官方镜像，零外部 registry 阻塞）
+# Mangekyō — OrbStack 私有容器栈（使用本地镜像，零外部 registry 阻塞）
+# 发行版本只来自仓库根 release-meta.json；此处不硬编码版本号（MAN-191）。
 # 启动：cd deploy && docker compose -f docker-compose.orb.yml --env-file .env up -d
+# 注意：project name 是历史稳定标识，仅用于保留既有数据卷，不代表发行版本。
 name: mangekyo-v0142
 
 services:
@@ -60,7 +62,7 @@ services:
       - no-new-privileges:true
 
   studio:
-    image: ${STUDIO_IMAGE:-mangekyo-studio:0.14.2}
+    image: ${STUDIO_IMAGE:-mangekyo-studio:source}
     build:
       context: ..
       dockerfile: deploy/Dockerfile.studio
@@ -86,6 +88,7 @@ services:
       MANGEKYO_PROCESS: studio
       # 容器内零 docker.sock 自更新监管器（PID 1）与 Studio 共用同一个 release store / UDS 路径。
       MANGEKYO_CONTAINER_SUPERVISOR: ${MANGEKYO_CONTAINER_SUPERVISOR:-1}
+      MANGEKYO_UPDATE_AUTHORITY: container-supervisor
       MANGEKYO_RELEASE_STORE: /data/releases
       MANGEKYO_UPDATE_FEED_URL: ${MANGEKYO_UPDATE_FEED_URL:-}
       MANGEKYO_INTAKE_DATA_DIR: /data/intake
@@ -108,7 +111,15 @@ services:
     ports:
       - "127.0.0.1:${STUDIO_PORT:-4317}:4317"
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4317/api/system/version').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const token = process.env.MANGEKYO_ACCESS_TOKEN;
+          fetch('http://127.0.0.1:4317/api/system/health?db=1', { headers: token ? { authorization: 'Bearer ' + token } : {} })
+            .then(async r => { if (!r.ok) console.error(await r.text()); process.exit(r.ok ? 0 : 1); })
+            .catch(e => { console.error(e.message); process.exit(1); });
       interval: 5s
       timeout: 3s
       retries: 20

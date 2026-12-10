@@ -27,7 +27,9 @@ cd deploy
 
 ## 升级
 
-在 Studio 内打开 **「我 → 关于与更新」** 检查并应用新版本即可，无需在 shell 手动执行升级命令。容器内建的发行更新器（`MAN-39`）会下载经签名验证的不可变 release bundle 到 `/data/releases/`，在 45s 健康窗口内失败自动回滚，schema 不兼容或基镜像 Node 大版本不匹配时拒绝切换。详见 [self-hosted.md](../docs/deploy/self-hosted.md) §7。
+在 Studio 内打开 **「我 → 关于与更新」** 检查并应用新版本即可，无需在 shell 手动执行升级命令。容器内建的发行更新器（`MAN-39`）是唯一的自动发布权威：下载经签名验证的不可变 release bundle 到 `/data/releases/`，在 45s 健康窗口内失败自动回滚；schema 不兼容或基镜像 Node 大版本不匹配时拒绝切换。健康探针统一为 `GET /api/system/health`（`/api/system/version` 只报告身份），详见 [self-hosted.md](../docs/deploy/self-hosted.md) §3.2 / §7。
+
+源码重建（例如切换基础镜像）是显式操作：`./start.sh` 会注入镜像 commit；`deploy/auto-roll-orb.sh` 仅在 `MANGEKYO_SOURCE_REBUILD=1` 时构建并重建容器，默认不再自动滚动。
 
 ## 备份与恢复
 

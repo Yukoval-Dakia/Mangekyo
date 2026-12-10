@@ -207,15 +207,55 @@ export async function resolveRunningRelease(env: NodeJS.ProcessEnv = process.env
   }
 }
 
-export async function fetchVersion(port: number, timeoutMs = 4000): Promise<(VersionRequest & { schemaVersion: number | null }) | null> {
+/**
+ * Probes run inside the same privacy boundary as the server, so they may present the configured
+ * access token; without it every probe would receive 401 once a token is set.
+ */
+export const probeAuthHeaders = (): Record<string, string> => {
+  const token = process.env.MANGEKYO_ACCESS_TOKEN?.trim();
+  return token ? { authorization: `Bearer ${token}` } : {};
+};
+
+/** Health outcome reported by a running build's single probe authority. */
+export type HealthState = 'ok' | 'failing' | 'legacy' | 'unreachable';
+export type ProbedVersion = VersionRequest & {
+  schemaVersion: number | null;
+  health: HealthState;
+  healthCode?: string;
+  healthMessage?: string;
+};
+
+const probeJson = async (url: string, timeoutMs: number, headers: Record<string, string>) => {
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/system/version`, { signal: AbortSignal.timeout(timeoutMs), headers: { host: `127.0.0.1:${port}` } });
-    if (!res.ok) return null;
-    const body = await res.json() as Record<string, unknown>;
-    const { releaseId, commitSha, version, schemaVersion } = body;
-    return typeof releaseId === 'string' && typeof commitSha === 'string' && typeof version === 'string'
-      ? { releaseId, commitSha, version, schemaVersion: typeof schemaVersion === 'number' ? schemaVersion : null } : null;
-  } catch { return null; }
+    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers });
+    const body = await response.json().catch(() => null) as Record<string, unknown> | null;
+    return { status: response.status, body };
+  } catch {
+    return null;
+  }
+};
+
+export async function fetchVersion(port: number, timeoutMs = 4000): Promise<ProbedVersion | null> {
+  const base = `http://127.0.0.1:${port}`;
+  const headers = { host: `127.0.0.1:${port}`, ...probeAuthHeaders() };
+  const version = await probeJson(`${base}/api/system/version`, timeoutMs, headers);
+  const { releaseId, commitSha, version: versionName } = version?.body ?? {};
+  if (!version || version.status < 200 || version.status >= 300) return null;
+  if (!(typeof releaseId === 'string' && typeof commitSha === 'string' && typeof versionName === 'string')) return null;
+  // Schema and health live on /api/system/health; a legacy build without that route is probed by identity only.
+  const health = await probeJson(`${base}/api/system/health`, Math.min(timeoutMs, 2000), headers);
+  const schema = health?.body?.schema as { applied?: unknown } | undefined;
+  const reason = health?.body?.reason as { code?: unknown; message?: unknown } | undefined;
+  const state: HealthState = !health ? 'unreachable'
+    : health.status === 404 ? 'legacy'
+      : health.status >= 200 && health.status < 300 && health.body?.ok === true ? 'ok' : 'failing';
+  const schemaVersion = typeof schema?.applied === 'number' ? schema.applied
+    : typeof version.body?.schemaVersion === 'number' ? version.body.schemaVersion : null;
+  return {
+    releaseId, commitSha, version: versionName, schemaVersion, health: state,
+    ...(typeof reason?.code === 'string' ? { healthCode: reason.code } : {}),
+    ...(typeof reason?.message === 'string' ? { healthMessage: reason.message } : {}),
+  };
 }
 
 export const compareVersions = (a: string, b: string) => {

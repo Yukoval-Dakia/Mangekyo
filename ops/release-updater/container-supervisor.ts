@@ -10,8 +10,8 @@ import {
   compareVersions, defaultReleaseStore, fetchVersion, isCommitSha, ReleaseError, rollbackCompatibility, sha256,
 } from './manifest.ts';
 import {
-  publicRegistry, readRegistry, readUpdateState, releaseDirFor, socketPath, writeRegistry, writeUpdateState,
-  type Registry, type Rejection,
+  emptyRegistry, publicRegistry, readRegistry, readUpdateState, reconcileImageAuthority, releaseDirFor, socketPath,
+  writeRegistry, writeUpdateState, type Registry, type Rejection,
 } from './state.ts';
 import { listenUds, type UdsHandler } from './uds-server.ts';
 
@@ -89,8 +89,10 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
     await fs.mkdir(path.join(store, 'logs'), { recursive: true });
     const bootstrapLink = path.join(store, 'bootstrap');
     if (!await pathExists(bootstrapLink)) await fs.symlink(bootstrapDir, bootstrapLink, 'dir').catch(() => undefined);
+    const imageCommit = process.env.MANGEKYO_COMMIT_SHA?.trim();
+    const registry = await reconcileImageAuthority(store, await readRegistry(store), imageCommit);
+    // A handoff removes the stale managed `current`; the new image must become the bootstrap target.
     if (!await pathExists(path.join(store, 'current'))) await atomicSymlink(bootstrapLink, path.join(store, 'current'));
-    const registry = await readRegistry(store);
     if (!registry.activeReleaseId) {
       const meta = await readJsonMaybe(path.join(bootstrapDir, 'release-meta.json')) as { version?: string; title?: string; highlights?: string[]; minSchemaVersion?: number } | null;
       const commitSha = process.env.MANGEKYO_COMMIT_SHA && isCommitSha(process.env.MANGEKYO_COMMIT_SHA)
@@ -103,6 +105,7 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
         releaseId, commitSha, version, channel: 'stable', builtAt: new Date().toISOString(), title: meta?.title ?? '容器初始版本',
         managementMode: 'managed', manifestPath: null, verification: { status: 'verified', verifiedAt: new Date().toISOString() },
       };
+      if (imageCommit && isCommitSha(imageCommit)) registry.bootstrapCommitSha = imageCommit;
       await writeRegistry(store, registry);
       await writeUpdateState(store, { currentReleaseId: releaseId, status: 'idle', step: null });
     }
@@ -134,7 +137,9 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
     const handle: ChildHandle = { child, releaseId, dir: releaseDir, stopped: false, intentionalStop: false };
     child.once('error', error => {
       handle.stopped = true;
-      console.log(JSON.stringify({ op: 'child_spawn_error', releaseId, message: error.message }));
+      console.error(JSON.stringify({ op: 'child_spawn_error', releaseId, message: error.message }));
+      // A spawn failure is a crash like any other: feed it into the same restart chain instead of going silent.
+      if (current === handle && !handle.intentionalStop && !shuttingDown) void unexpectedChildExit(handle, null, null, error.message);
     });
     child.once('exit', (code, signal) => {
       handle.stopped = true;
@@ -152,8 +157,9 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
       if (version) {
         const releaseMatches = !expected?.releaseId || expected.releaseId === BOOTSTRAP_ID || version.releaseId === expected.releaseId;
         const commitMatches = !expected?.commitSha || version.commitSha === expected.commitSha;
-        if (releaseMatches && commitMatches) return version;
-        last = `身份为 ${version.releaseId}`;
+        if (releaseMatches && commitMatches && (version.health === 'ok' || version.health === 'legacy')) return version;
+        if (releaseMatches && commitMatches) last = `健康探针 ${version.healthCode ?? version.health}`;
+        else last = `身份为 ${version.releaseId}`;
       } else last = 'HTTP 未就绪';
       if (current?.stopped) throw new ReleaseError('slot_start_failed', `新版 Studio 启动后退出（${current.child.exitCode ?? '未知'}）。`);
       await delay(500);
@@ -170,8 +176,9 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
       if (version) {
         const releaseMatches = !expected?.releaseId || expected.releaseId === BOOTSTRAP_ID || version.releaseId === expected.releaseId;
         const commitMatches = !expected?.commitSha || version.commitSha === expected.commitSha;
-        if (releaseMatches && commitMatches) return version;
-        last = `身份为 ${version.releaseId}`;
+        if (releaseMatches && commitMatches && (version.health === 'ok' || version.health === 'legacy')) return version;
+        if (releaseMatches && commitMatches) last = `健康探针 ${version.healthCode ?? version.health}`;
+        else last = `身份为 ${version.releaseId}`;
       } else last = 'HTTP 未就绪';
       if (handle.stopped) throw new ReleaseError('slot_start_failed', `新版 Studio 启动后退出（${handle.child.exitCode ?? '未知'}）。`);
       await delay(500);
@@ -215,7 +222,7 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
     }
   }
 
-  async function unexpectedChildExit(handle: ChildHandle, code: number | null, signal: NodeJS.Signals | null) {
+  async function unexpectedChildExit(handle: ChildHandle, code: number | null, signal: NodeJS.Signals | null, spawnError?: string) {
     if (shuttingDown || operation || restarting || current !== handle) return;
     const state = await readUpdateState(store);
     if (!RESTING.includes(state.status)) return;
@@ -227,7 +234,7 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
       const attempt = recentCrashes.length;
       await writeUpdateState(store, {
         status: 'failed', step: null,
-        lastError: { code: 'studio_exited', message: `运行中的 Studio 异常退出（${handle.releaseId}，code=${code ?? 'null'}，signal=${signal ?? 'none'}），监管器正在自动拉起（第 ${attempt} 次）。` },
+        lastError: { code: 'studio_exited', message: `运行中的 Studio 异常退出（${handle.releaseId}，code=${code ?? 'null'}，signal=${signal ?? 'none'}${spawnError ? `，spawn error: ${spawnError}` : ''}），监管器正在自动拉起（第 ${attempt} 次）。` },
       }).catch(() => undefined);
       const registry = await readRegistry(store);
       if (attempt >= 3 && registry.previousReleaseId && registry.previousReleaseId !== registry.activeReleaseId) {
@@ -300,6 +307,7 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
     const registry = await readRegistry(store);
     return {
       ok: true,
+      authority: 'container-supervisor',
       state: await readUpdateState(store),
       registry: publicRegistry(registry),
       rollback: await rollbackInfo(registry),
@@ -337,7 +345,7 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
         };
       }
       const state = await writeUpdateState(store, { status: 'idle', step: null, available, rejected: rejection, currentReleaseId: registry.activeReleaseId });
-      return { ok: true, state, available, rejected: rejection, registry: publicRegistry(registry), rollback: await rollbackInfo(registry) };
+      return { ok: true, authority: 'container-supervisor', state, available, rejected: rejection, registry: publicRegistry(registry), rollback: await rollbackInfo(registry) };
     });
   }
 
@@ -419,6 +427,7 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
         status: direction === 'apply' && recovered ? 'rolled_back' : 'failed', step: null, targetReleaseId: null,
         lastError: { code, message },
       });
+      console.error(JSON.stringify({ op: 'switch_child_failed', direction, code, message, from: previousReleaseId ?? null, to: target.releaseId }));
       throw error;
     }
   }

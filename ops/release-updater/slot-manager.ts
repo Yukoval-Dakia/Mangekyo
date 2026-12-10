@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fetchVersion, ReleaseError, sha256, type ReleaseManifest } from './manifest.ts';
+import { fetchVersion, probeAuthHeaders, ReleaseError, sha256, type ReleaseManifest } from './manifest.ts';
 import type { SlotId } from './state.ts';
 
 export type SlotProcess = { slot: SlotId; role: 'web' | 'worker'; pid: number | null; label?: string | undefined };
@@ -45,10 +45,14 @@ export const processAdapter = (store: string): SlotAdapter => ({
     const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
       cwd: path.join(input.releaseDir, 'runtime/host'), env: input.env, detached: true, stdio: ['ignore', log.fd, log.fd],
     });
+    // An unhandled 'error' event would crash the daemon; record it and fail this slot start instead.
+    const spawnFailure: { error: Error | null } = { error: null };
+    child.once('error', error => { spawnFailure.error = error; });
     const exited = new Promise<void>(done => child.once('exit', () => done()));
     child.unref();
     await log.close();
     await Promise.race([exited, delay(1500)]);
+    if (spawnFailure.error) throw new ReleaseError('slot_start_failed', `${input.slot}/${input.role} 启动失败：${spawnFailure.error.message}`);
     if (child.exitCode !== null || child.pid === undefined) throw new ReleaseError('slot_start_failed', `${input.slot}/${input.role} 启动即退出（${child.exitCode}）。`);
     await fs.writeFile(path.join(store, 'slots', `${input.slot}-${input.role}.pid`), String(child.pid));
     return { slot: input.slot, role: input.role, pid: child.pid };
@@ -111,13 +115,17 @@ export async function waitHealthy(port: number, manifest: ReleaseManifest, timeo
     const version = await fetchVersion(port, 2000);
     if (version) {
       if (version.commitSha === manifest.commitSha && version.releaseId === manifest.releaseId) {
-        const today = await fetch(`http://127.0.0.1:${port}/api/today`, { signal: AbortSignal.timeout(4000), headers: { host: `127.0.0.1:${port}` } }).catch(() => null);
-        if (today?.ok) return version;
-        last = `/api/today ${today?.status ?? 'unreachable'}`;
+        if (version.health === 'failing' || version.health === 'unreachable') {
+          last = `health ${version.healthCode ?? version.health}`;
+        } else {
+          const today = await fetch(`http://127.0.0.1:${port}/api/today`, { signal: AbortSignal.timeout(4000), headers: { host: `127.0.0.1:${port}`, ...probeAuthHeaders() } }).catch(() => null);
+          if (today?.ok) return version;
+          last = `/api/today ${today?.status ?? 'unreachable'}`;
+        }
       } else last = `identity ${version.releaseId}`;
     } else if (await legacyIdentity(port, manifest)) {
       // A pre-R1 build has no version route; its exact index.html bytes are the identity we can verify.
-      return { releaseId: manifest.releaseId, commitSha: manifest.commitSha, version: manifest.version, schemaVersion: null };
+      return { releaseId: manifest.releaseId, commitSha: manifest.commitSha, version: manifest.version, schemaVersion: null, health: 'legacy' };
     }
     await delay(500);
   }
@@ -125,6 +133,6 @@ export async function waitHealthy(port: number, manifest: ReleaseManifest, timeo
 }
 
 async function legacyIdentity(port: number, manifest: ReleaseManifest) {
-  const response = await fetch(`http://127.0.0.1:${port}/today`, { signal: AbortSignal.timeout(4000), headers: { host: `127.0.0.1:${port}` } }).catch(() => null);
+  const response = await fetch(`http://127.0.0.1:${port}/today`, { signal: AbortSignal.timeout(4000), headers: { host: `127.0.0.1:${port}`, ...probeAuthHeaders() } }).catch(() => null);
   return response?.ok && sha256(Buffer.from(await response.arrayBuffer())) === manifest.artifacts.indexHtmlSha256;
 }

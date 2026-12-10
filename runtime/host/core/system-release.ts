@@ -6,13 +6,14 @@ import { requestError } from './endpoint-kit.ts';
 import { studioLearner } from './identity.ts';
 
 export function systemReleaseRoutePack(db: Db): RoutePack {
-  let schema: Promise<number | null> | undefined;
   const release = openSystemRelease({
     httpError: requestError,
-    schemaVersion: () => (schema ??= readLatestSchemaMigration(db).catch(() => null)),
+    // No permanent cache: a failed read is retried on the next request instead of sticking as null forever.
+    schemaVersion: () => readLatestSchemaMigration(db).catch(() => null),
   });
   return kit => {
-    kit.get('/api/system/version', () => release.version());
+    // Identity only: this route stays 200 even while the database is down, and old probes keep working.
+    kit.get('/api/system/version', () => release.identity());
     kit.get('/api/system/updates', (_params, url) => release.updates(url.searchParams.get('refresh') === '1'));
     kit.post('/api/system/updates/apply', input => release.apply(input), 202);
     kit.post('/api/system/updates/rollback', input => release.rollback(input), 202);
