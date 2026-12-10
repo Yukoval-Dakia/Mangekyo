@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { isRecord, type AssembledLearnerContext } from '@mangekyo/kernel';
 import {
-  createMcpToolSpecs, defineToolSpec, formatCurrentDatePrompt, PromptComposer, type SkillRegistry,
+  assembleCompletionRequest, createMcpToolSpecs, defineToolSpec, formatCurrentDatePrompt, PromptComposer, type SkillRegistry,
   type AgentTurnMessage, type EffectLedgerPort, type McpPort, type ToolDefinition, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
 import {
-  profileFor, providerEndpoint, publicAssistantContent, requestCompletion, TeachingError, verifyTeachingModel, type CompletionUsage,
+  invokeWatchedCompletion, profileFor, providerEndpoint, publicAssistantContent, TeachingError, verifyTeachingModel, type CompletionUsage,
 } from '@mangekyo/executor-llm-transport';
 import { createStudyTools, pythonCodeError, type PythonAttemptsRead } from './agent-tools.ts';
 import { artifactMountTrace } from './artifact-trace.ts';
@@ -302,17 +302,16 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
   async function publicQueryRejected(name: string, args: Record<string, unknown>, step: number) {
     if (name !== 'exa_search' || !cfg.tools?.checkPublicQuery) return false;
     if (typeof args.query !== 'string' || !isPublicStudyQuery(args.query, cfg.getPrivateSources())) return true;
-    const body = JSON.stringify({
-      model,
-      stream: true,
-      max_completion_tokens: 1024,
+    const body = assembleCompletionRequest({
+      provider: cfg.provider,
+      explicitMaxTokens: 1024,
       messages: [
         { role: 'system', content: gateSystem },
         { role: 'user', content: JSON.stringify({ query: args.query }) },
       ],
     });
     const raw = await cfg.runEffect({ index: 1000 + step, model, provider: endpoint, requestDigest: hash(body) }, async reqId => {
-      const reply = await requestCompletion(endpoint, body, cfg.provider.apiKey, reqId, {}, cfg.provider, AbortSignal.timeout(8_000)).catch(
+      const reply = await invokeWatchedCompletion(endpoint, body, cfg.provider, reqId, {}, undefined, AbortSignal.timeout(8_000)).catch(
         e =>
           e instanceof TeachingError && ['provider_unavailable', 'provider_timeout', 'provider_response'].includes(e.code)
             ? null
