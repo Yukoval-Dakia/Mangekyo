@@ -168,7 +168,9 @@ async function listAuthorizedRows(tx: ReadTransaction, types: readonly string[],
   return [...byId.values()].sort((a, b) => compareBigIntDesc(a.changedTick, b.changedTick) || compareIdAsc(a.id, b.id));
 }
 
-export function createLearnerContextAssembler(tx: ReadTransaction): LearnerContextAssemblerPort {
+export function createLearnerContextAssembler(
+  tx: ReadTransaction, options: { readonly candidates?: readonly ContextCandidateItem[] } = {},
+): LearnerContextAssemblerPort {
   return {
     async assemble(input: AssembleLearnerContextInput): Promise<AssembledLearnerContext> {
       const heldFactIds = await listMemoryHolds(tx);
@@ -329,6 +331,8 @@ export function createLearnerContextAssembler(tx: ReadTransaction): LearnerConte
         preOmissions.push(...cog.omissions);
         candidates.push(...cog.items);
       }
+
+      candidates.push(...(options.candidates ?? []));
 
       return applySurfaceMask(input.surface, input.privacyProfile, candidates, {
         heldFactIds, preOmissions, watermark, staleFallbackUsed, hashFn: sha256,
