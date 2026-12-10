@@ -7,11 +7,13 @@
     "./dialectic": "./dialectic.ts",
     "./embedding-backfill": "./embedding-backfill.ts",
     "./embedding-client": "./embedding-client.ts",
+    "./facade": "./facade.ts",
     "./link-before-create": "./link-before-create.ts",
     "./retrieve": "./retrieve.ts",
     "./utilization": "./utilization.ts"
   },
   "dependencies": {
+    "@mangekyo/contracts": "workspace:*",
     "@mangekyo/kernel": "workspace:*"
   }
 }
