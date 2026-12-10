@@ -216,16 +216,17 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 
 ### 6.1 唯一行数与语义棘轮口径
 
-所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（Shrink-Only 单调只降不升，重构后运行 `pnpm ratchet:down` 压低基线，严禁抬高）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标（6.1.1 债务账本除外：它只登记未清零项的快照日期、目标与期限，数值仍以基线文件为唯一权威）。重设上限属于不可逆裁决，须经 Owner 批准并记入 ADR（唯一一次：[ADR-0017](adr/0017-shrink-only-baseline-reset-and-repayment.md)，还款义务见 `MAN-167`）；任何 PR 不得夹带 `recalibrate baselines` 手改基线；基线上调必须由本次新增/修改的 `docs/adr/*.md` 正文显式提及该桶/子键（`pnpm check:baseline-direction`，见 [ADR-0021](adr/0021-baseline-raise-requires-adr.md)）。下文「长期目标」为愿景值，**不是**当前上限的依据：
+所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（Shrink-Only 单调只降不升，重构后运行 `pnpm ratchet:down` 压低基线，严禁抬高）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标（6.1.1 债务账本除外：它只登记未清零项的快照日期、目标与期限，数值仍以基线文件为唯一权威）。重设上限属于不可逆裁决，须经 Owner 批准并记入 ADR（一次性重设：[ADR-0017](adr/0017-shrink-only-baseline-reset-and-repayment.md)；`MAN-167` 的 `3,093L` 机械还款目标已由 [ADR-0023](adr/0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏，只按真实死代码/重复实现/热点复杂度清理）；任何 PR 不得夹带 `recalibrate baselines` 手改基线；基线上调必须由本次新增/修改的 `docs/adr/*.md` 正文显式提及该桶/子键（`pnpm check:baseline-direction`，见 [ADR-0021](adr/0021-baseline-raise-requires-adr.md)）。**本版已删除无依据的绝对规模「长期目标」**（见下）：
 
-- **默认硬顶与长期目标**：
-  - `kernel/`、单个 `modules/*`、单个 `executors/*`：硬顶 15,000 行（受 `lineBudgets` 棘轮约束；`modules/content` 目标 ≤ 6,000 行）。
-  - `runtime/*`：**全部子包合并总计**受 `lineBudgets.runtimeTotal` 统一封顶（消除拆子包绕过漏洞；长期目标总计 ≤ 12,000 行）。
+- **默认硬顶（唯一可执行的行数上限）**：
+  - `kernel/`、单个 `modules/*`、单个 `executors/*`：硬顶 15,000 行（受 `lineBudgets` 棘轮约束）。
+  - `runtime/*`：**全部子包合并总计**受 `lineBudgets.runtimeTotal` 统一封顶（消除拆子包绕过漏洞）。
   - `packages/contracts/`：≤ 4,000 行（零外部依赖）；`packages/presentation-runtime/`：≤ 2,000 行（零外部第三方依赖，仅可依赖 `@mangekyo/contracts`）。
-  - `surfaces/shared/`：≤ 2,000 行；`surfaces/web/`（含 TS/JS 与 CSS）：受 `lineBudgets.surfacesWeb` 统一封顶（单文件 ≤ 1,650 行，长期目标总计 ≤ 35,000 行）。
+  - `surfaces/shared/`：≤ 2,000 行；`surfaces/web/`（含 TS/JS 与 CSS）：受 `lineBudgets.surfacesWeb` 统一封顶（单文件 ≤ 1,650 行）。
   - 跨语言测试健康度：由 `pnpm check:test-budget`（`test-health-report` 模式）按层统计 TS/JS 与 Python 非空测试占比并告警 `surfaces/web` 交互测试不足，不再用机械上限抑制有效行为测试。
-- **`lineTargets` 当前未接线（待 ADR-0020 拍板）**：`scripts/ratchet-baselines.json` 的 `lineTargets`（`12,000` / `6,000` / `35,000`）目前**没有任何脚本读取**，不参与 `check:structure`、`ratchet:down` 或 CI。按 [ADR-0020](adr/0020-ratchet-cadence-and-line-targets.md) D3，待 Owner 在选项 A（改为「当前实际值 −20%」的 `ratchet:down` 停止线并接线）与选项 B（删除 `lineTargets`，改用 `settled` 收敛规则）之间选择；落地前上文「长期目标」只是历史愿景，既不构成门禁也不构成承诺。
-- **12 项语义防作弊棘轮（目标全部清零至 `0`；`hostDeepInternalImports`、`runtimeHostLayerViolations`、`moduleRootFiles` 仍有存量债务，见 6.1.1 账本，按票分期偿还，禁止写成已清零）**：
+- **`lineTargets` 已废弃（ADR-0020 D3 选项 B / ADR-0023）**：`scripts/ratchet-baselines.json` 的 `lineTargets`（`12,000` / `6,000` / `35,000`）无依据、**没有任何脚本读取**，不参与 `check:structure`、`ratchet:down` 或 CI；已决定删除，由 R1 工具从基线文件删键。文档、PR 说明与验收**不得**再把这三个数当成目标、承诺或门禁；行数的唯一执行门禁是 `lineBudgets`（Shrink-Only）+ 单文件上限。
+- **复杂度信号仅手动参照**：`pnpm lint:complexity`（Biome cognitive complexity，告警后仍退出 0）与 `node scripts/hotspot-report.mjs`（own McCabe + 30 天变更）**不接 CI、不进 `release:prepare`、不构成门禁或验收**；只用于重构排序，基线快照见 `docs/planning/2026-12-09-complexity-baseline.md`。
+- **12 项语义防作弊棘轮（前 11 项目标清零至 `0`；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`hostDeepInternalImports`、`runtimeHostLayerViolations`、`moduleRootFiles` 仍有存量债务，见 6.1.1 账本，按票分期偿还，禁止写成已清零）**：
   1. `fakeModuleExports`：指向非真实 `facts/`、`slots/`、`views/` 文件的伪模块导出。
   2. `nonKernelRawSqlCalls`：`modules/*`、`runtime/*`、`executors/*` 内的裸 `.query(...)` 调用。
   3. `nonKernelCoreDmlWrites`：内核外对 `facts / fact_revs / derivations / slot_state / effects / work` 的直接 DML 写入。
@@ -237,7 +238,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   9. `moduleRootSubpathExports`：`modules/*/package.json` 暴露在五构件（`./facts/*`、`./commands/*`、`./slots/*`、`./derivers/*`、`./views/*`、`./blocks/*`）及包根 `.` 之外的非规范 subpath 导出。
   10. `webRawFetchCalls`：`surfaces/web/src/` 中绕过唯一传输层 `surfaces/web/src/api.ts` 的散落裸 `fetch()` 调用。
   11. `hostDeepInternalImports`：`runtime/host/` 生产 `.ts` 中以相对路径深引 `modules/`、`executors/`、`kernel/` 内部文件的 import/export（含 type-only；分 `modules`、`executors`、`kernel` 三个独立 Shrink-Only 子计数，合法宿主引用面与分期目标见 [ADR-0018](adr/0018-host-deep-import-boundary.md)）。
-  12. `moduleRootFiles`：`modules/*` 根级（深度 1）仍停留在五构件目录之外的生产源文件数，按模块独立 Shrink-Only；排除包入口（`module.ts`/`index.*` 及 `package.json` `exports["."]` 目标）、测试、fixtures 与生成物，目标 `0`。
+  12. `moduleRootFiles`：`modules/*` 根级（深度 1）仍停留在五构件目录之外的生产源文件数，按模块独立 Shrink-Only；排除包入口（`module.ts`/`index.*` 及 `package.json` `exports["."]` 目标）、测试、fixtures 与生成物。聚合目标：**v0.18.0 前 ≤100**（`check:structure` 输出的 `rootFiles=` 之和，`MAN-174` P4），**发布后愿景 0**（`MAN-176`）；即时强制仍是逐模块 Shrink-Only，**禁止**写成「目标 6」或宣称已达标。
 
 #### 6.1.1 未清零债务账本（禁止宣称已清零）
 
@@ -247,7 +248,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 | :--- | :--- | :--- | :--- |
 | `hostDeepInternalImports` | 基线 `modules` 747 / `executors` 139 / `kernel` 250（合计 1,136）；实测 507 / 139 / 250 | P4 ≤ 224 / 41 / 75（≤ 基线 30%；子桶独立，不得跨桶调剂） | v0.18.0 前；`MAN-175`（P1–P4 见 [ADR-0018](adr/0018-host-deep-import-boundary.md) §5） |
 | `runtimeHostLayerViolations` | 基线 23；实测 23 | `0` | 2026-12-18；`MAN-91` |
-| `moduleRootFiles` | 基线 182（activity 60 / capture 36 / companion 32 / content 13 / learner 30 / plan 11）；实测 176 | `0`（`semanticTargets` 口径） | 2026-12-21；`MAN-176` |
+| `moduleRootFiles` | 基线 182（activity 60 / capture 36 / companion 32 / content 13 / learner 30 / plan 11）；实测 176 | v0.18.0 前聚合 **≤100**（`MAN-174` P4）；发布后愿景 `0`（`MAN-176`） | v0.18.0 前 ≤100；`MAN-174`（`MAN-176` 为发布后愿景） |
 
 债务账本只说明「尚有存量」，不构成新增许可：三项棘轮均为 Shrink-Only，新增违例直接失败；也不得把账面数字表述为「已清零」或「已达标」。基线未随实测下调前仍是上限，后续按 `pnpm ratchet:down` 正常收紧。
 
