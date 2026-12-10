@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { learnerId, type BusWitness, type FactId, type Tick } from '@mangekyo/kernel';
-import { buildGraphMasteryBatch } from './views/graph-mastery-evidence.ts';
+import { buildGraphMasteryBatch, projectGraphMastery } from './views/graph-mastery-evidence.ts';
 import type { ConceptEvidenceRow } from './views/concept-evidence.ts';
 
 const id = (text: string) => text as FactId;
@@ -45,5 +45,21 @@ describe('buildGraphMasteryBatch', () => {
     expect(batch.anchors).toHaveLength(1);
     expect(batch.completeConceptIds).toEqual(['healthy', 'empty']);
     expect(counts.fact).toBeGreaterThan(0);
+  });
+});
+
+describe('projectGraphMastery', () => {
+  it('projects from injected evidence without rescanning concept attempts', async () => {
+    const rescan = new Error('concept attempt evidence was rescanned');
+    const outcome = await projectGraphMastery({
+      tx: { learner, query: async () => { throw rescan; } },
+      links: [], read: { async fact() { throw rescan; } }, python: { async derive() { throw rescan; } },
+      reopen: async refs => refs, isUnavailable: () => false,
+      evidence: { attempts: [], incompleteConceptIds: new Set<FactId>() },
+      scope: { learner, purpose: 'teaching', recipientId: learner, asOf: '2026-11-21T00:00:00.000Z', clockWatermark: '4' as Tick },
+      concepts: [],
+    });
+    expect(outcome.view).toEqual({ asOf: '2026-11-21T00:00:00.000Z', concepts: [] });
+    expect(outcome.mastery.size).toBe(0);
   });
 });

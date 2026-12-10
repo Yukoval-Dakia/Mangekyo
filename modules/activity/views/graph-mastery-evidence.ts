@@ -131,7 +131,7 @@ export async function projectGraphMastery(input: GraphMasteryEvidenceInput & {
   readonly scope: Omit<Parameters<typeof projectGraphConceptMastery>[0], 'concepts'>;
   readonly concepts: readonly FactId[]; readonly activeMisconceptionConceptIds?: ReadonlySet<string>;
 }) {
-  const evidence = await readConceptAttemptEvidence(input.tx, input.read, input.links, input.isUnavailable);
+  const evidence = input.evidence ?? await readConceptAttemptEvidence(input.tx, input.read, input.links, input.isUnavailable);
   const batch = await buildGraphMasteryBatch({ ...input, evidence }, input.scope, input.concepts);
   const view = await projectGraphConceptMastery(
     { ...input.scope, concepts: input.concepts.map(conceptId => ({ conceptId })) },

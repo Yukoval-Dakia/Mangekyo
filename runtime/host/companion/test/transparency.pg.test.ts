@@ -1,4 +1,4 @@
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import type { Json } from '../../../../kernel/src/declarations/types.ts';
 import { externalSelectionWitness } from '@mangekyo/module-capture/views/external-selection';
@@ -11,6 +11,19 @@ import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedDerivationSlot, studioPgTest } from './fixtures/studio-pg.ts';
 import { openRelationReview } from '../../knowledge/organizer.ts';
+
+const conceptEvidenceScans = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock(import('@mangekyo/module-activity/views/concept-evidence'), async importOriginal => {
+  const evidence = await importOriginal();
+  return {
+    ...evidence,
+    readConceptAttemptEvidence: vi.fn(async (...args: Parameters<typeof evidence.readConceptAttemptEvidence>) => {
+      conceptEvidenceScans.count++;
+      return evidence.readConceptAttemptEvidence(...args);
+    }),
+  };
+});
 
 studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/overview with real-time revocation and honest unknown', async db => {
     const mods = await loadStudioTestModules('activity', 'capture', 'companion', 'content', 'learner'), [, capture, , content] = mods, externalHost = openStudioExternalSourceHost(db, capture), connectorId = externalHost.registry.list().find(c => c.descriptor.kind === 'source')!.descriptor.id;
@@ -181,4 +194,15 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
       expect((await api('POST', preferencePath, { requestId: 'pref-remove', action: 'retract', expectedRev: 2 })).status).toBe(200);
       expect((await api('POST', preferencePath, { requestId: 'pref-retracted', expectedRev: 2, text: '先写单位' })).status).toBe(409);
     } finally { await close(); }
+});
+
+studioPgTest('reads concept-attempt evidence once when projecting graph mastery in pulse mode', async db => {
+  conceptEvidenceScans.count = 0;
+  const pulseHost: NonNullable<Parameters<typeof openTransparency>[1]> = {
+    python: { async derive() { throw new Error('an empty graph must not derive mastery'); } },
+    backtrace: () => async () => null,
+  };
+  const graph = await openTransparency(db, pulseHost).knowledgeGraph();
+  expect([graph.nodes, graph.edges]).toEqual([[], []]);
+  expect(conceptEvidenceScans.count).toBe(1);
 });
