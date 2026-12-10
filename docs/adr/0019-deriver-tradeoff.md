@@ -3,32 +3,67 @@
 2026-12-09｜草案（Proposed，待 Owner 拍板）｜关联 `MAN-177`
 
 > 本 ADR 只做取舍与第一批清单，不改代码、不改门禁、不改 `AGENTS.md`。未拍板前，不得据本文新增槽位、改内核传播或迁移读路径。
+>
+> **2026-12-10 数字勘误（结论不变，仍待 Owner 拍板）**：原表的「11 推导器 / 18 槽位」用非泛型正则计数，漏掉了 `defineDeriver<...>(` 与 `defineSlot<...>(`；按 `defineDeriver[<(]` / `defineSlot[<(]` 重测为 **15 推导器 / 19 槽位**。同一原因，`defineFact<...>(` 也漏计 3 个，事实数为 **73**（原 70）；`defineCommand` 无泛型写法，当前 main 为 **140**（原 137，含 `MAN-189` 新增命令）。本勘误只修正计数并补一张槽位读者/写者矩阵，不改变 A/B/C 取舍与「待 Owner 拍板」状态。
 
 ## 背景
 
 ### 盘点口径
 
-截至 2026-12-09，`origin/main` = `246d4a6d`（任务书基线 `1a65b35d`，本文已 rebase 到当前 main）。按 `modules/*` 内的 `defineCommand(` / `defineFact(` / `defineDeriver(` / `defineSlot(` 计数（不含 `kernel/` 测试夹具），实测与任务单口径如下：
+截至 2026-12-10，`origin/main` = `d84d0356`（本文原基线 `246d4a6d`，任务书基线 `1a65b35d`）。按 `modules/*` 内的 `defineCommand[<(]` / `defineFact[<(]` / `defineDeriver[<(]` / `defineSlot[<(]` 计数（不含 `kernel/` 测试夹具），实测如下：
 
-| 原语 | 任务单估值 | 实测 | 差异说明 |
+| 原语 | 任务单估值 | 实测（2026-12-10） | 差异说明 |
 | --- | ---: | ---: | --- |
-| 命令 | 137 | **137** | 一致；`1a65b35d` 时为 135，当前 main 的 `#490` 新增 2 条 `content` 命令 |
-| 事实类型 | 70 | **70** | 一致 |
-| 推导器 | 10 | **11** | 11 − `learner/understanding-status`（V1 兼容投影）= 10 |
-| 槽位 | 17 | **18** | 18 − `plan.today`（无读者）= 17 |
+| 命令 | 137 | **140** | 较原基线 +3；`defineCommand` 无泛型写法，计数可靠 |
+| 事实类型 | 70 | **73** | 原 70 漏计 3 个 `defineFact<...>(`（activity 2、plan 1） |
+| 推导器 | 10 | **15** | 原 11 漏计 4 个泛型 `defineDeriver<...>(`（capture 2、learner 2） |
+| 槽位 | 17 | **19** | 原 18 漏计 `content/question-verification` 的 `defineSlot<...>(` |
 | `modules/companion` 推导器/槽位 | 0 / 0 | **0 / 0** | 一致；伴学状态全部是事实的读时投影 |
 
 分模块实测：
 
 | 模块 | 命令 | 事实 | 推导器 | 槽位 |
 | --- | ---: | ---: | ---: | ---: |
-| `activity` | 26 | 19 | 1 | 5 |
-| `capture` | 28 | 6 | 2 | 4 |
-| `companion` | 20 | 14 | 0 | 0 |
-| `content` | 35 | 14 | 3 | 2 |
-| `learner` | 21 | 11 | 4 | 6 |
-| `plan` | 7 | 6 | 1 | 1 |
-| **合计** | **137** | **70** | **11** | **18** |
+| `activity` | 26 | 21 | 1 | 5 |
+| `capture` | 29 | 6 | 4 | 4 |
+| `companion` | 21 | 14 | 0 | 0 |
+| `content` | 35 | 14 | 3 | 3 |
+| `learner` | 21 | 11 | 6 | 6 |
+| `plan` | 8 | 7 | 1 | 1 |
+| **合计** | **140** | **73** | **15** | **19** |
+
+### 槽位读者/写者矩阵（2026-12-10，待 Owner 拍板）
+
+口径：**写者**指产生该槽位值的 deriver，或宿主里以 `CandidatePolicy` / `publish` / `createSettledDerivation` 落地的生产者；**读者**指 `read.slot` / `readSlotStatus` / `readEffectiveDerivation` / `querySlotDerivations` / `readCurrentValueDerivations` / `listSlotStates` / record-flow 索引等真实读取路径。仅声明、无读取路径的槽位记为**死槽位**；有读取、无 `defineSlot`/生产者的类型记为**有读无产**。
+
+| 槽位 | 写者（生产） | 读者 | 判定 |
+| --- | --- | --- | --- |
+| `activity.artifactFormalAssessment` | host `presentation-store.ts` 的 `artifactAssessmentPolicy` + `server.ts` executor | `presentation-store.ts` `readFormalAssessment` / `readSlotStatus` | 正常 |
+| `activity.capturedPaperGrade` | `activity/captured-paper-grade` deriver；`core/intake.ts:120` `createSettledDerivation` | 同 `createSettledDerivation` 读路径 | 正常 |
+| `activity.teachingFeedback` | host/executors 教学回合 work slot（`executors/temporal/src/lanes.ts:157` `INTERACTIVE_SLOTS`） | record-flow `indexTeachingFeedback`；`research-maintenance.ts:156` `listWorkRows`；`source-read.ts:695` `listSlotStates` | 正常 |
+| `activity.workbookFormalAssessment` | host workbook-assessment `publish` | `concept-evidence.ts:183` `querySlotDerivations`；record-flow；`workbook-appeal.ts` | 正常 |
+| `activity.workbookRubricAssessment` | host `workbook-operations.ts:563` `buildWorkbookRubricPublication` | `concept-evidence.ts:238`；`learning-attempt-read.ts`；record-flow | 正常 |
+| `capture.externalBlock` | `capture/external-block` deriver + host `external-source-host.ts` policy | `external-source-host.ts` `loadLiveDerivsAndWork` / `blockPolicy` | 正常 |
+| `capture.extraction` | `capture/extraction` deriver（**宿主未注册**） | **无** | **死槽位** |
+| `capture.layeredExtraction` | `capture/layered-extraction` deriver | `capture/extraction.ts:344` `read.slot`；`paper.ts`；`capture-papers.ts:149` | 正常 |
+| `capture.publicLink` | `capture/public-link` deriver | `capture/public-link.ts:112` `read.slot` | 正常 |
+| `overlay.question_meta` | `content/question-meta` deriver | **无**（`openQuestionMetaDraft` 读 `content.questionMetaDraft` fact，不读本槽位） | **死槽位** |
+| `content.questionVerification` | `content/question-verification` deriver | `iqdb-selection.ts:104` `read.slot`；`iqdb.ts`；`research-maintenance.ts:353`；`capture-papers.ts:159` | 正常 |
+| `content.sourceGapCut` | `content/source-gap-cut` deriver；宿主 `organizer.ts:389` 直接 `derive()`，不写槽位 | **无** | **死槽位** |
+| `predict.forecast` | `learner/retention-forecast` deriver | `learner-radar-support`、`retention.ts`、record-flow 等多处 | 正常 |
+| `learner.interventionLift` | `learner/intervention-lift` deriver | `playbook.ts:291` `read.slot`；`learner-context.ts:399`；`playbook-lift-runner.ts` | 正常 |
+| `learner.modelCompetition` | `learner/model-competition` deriver | `model-competition-engine.ts:271`；`teach.ts:210`；`faculty-signals.ts`；`routes.ts:265` | 正常 |
+| `predict.reconciliation` | `learner/retention-reconciliation` deriver | `learner-radar-support.ts`；`intervention-lift-evidence.ts:32`；`retention.ts` | 正常 |
+| `learner.understandingStatus` | `learner/understanding-status` deriver | `playbook.ts:387` `read.slot` | 正常 |
+| `learner.vocab_cue` | `learner/vocab-cue` deriver | `library.ts:77/111` `readSlotStatus` / `readEffectiveDerivation` | 正常 |
+| `plan.today` | `plan/today` deriver；宿主 `organizer.ts:513` 直接 `derive()`，不写槽位 | **无** | **死槽位** |
+
+**汇总（与任务单一致）**：
+
+- **4 个死槽位（声明但零读者）**：`capture.extraction`、`overlay.question_meta`、`content.sourceGapCut`、`plan.today`。其中后两者由宿主直接 `derive()`，槽位本身既不写也不读；`capture.extraction` 的 deriver 未在宿主注册；`overlay.question_meta` 有 deriver 但无读者。
+- **1 个有读无产**：`learner.cognition`（不是 19 个 `defineSlot` 之一，故不在上表）——无 `defineSlot`、无 deriver，只有测试种子写入。
+- **`learner.cognition` 的 4 处幽灵读取**：`runtime/host/knowledge/learner-context.ts:503`、`runtime/host/knowledge/strategic-alignment.ts:268`、`kernel/src/retrieval-store.ts:216`、`modules/learner/views/record-flow.ts:135`（`:667` 为同一索引分支）。
+- 以上均为**待 Owner 拍板**的观察，不在本 ADR 实施；本 ADR 仍不新增槽位、不改内核传播。
 
 两处需要单独点名：
 

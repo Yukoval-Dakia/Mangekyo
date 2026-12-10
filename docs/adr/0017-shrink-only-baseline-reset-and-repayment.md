@@ -2,6 +2,8 @@
 
 2026-12-09｜已采用（在 [ADR-0016](0016-presentation-runtime-and-contracts-slim.md) 之后；关联 `MAN-167`、`MAN-162`）。
 
+> **2026-12-10 更新**：本文「还款义务」中的 `3,093L` 机械还款目标与 v0.18.0 还清期限，已由 [ADR-0023](0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏；`lineBudgets` 的一次性重设、新上限与 Shrink-Only 语义仍然有效。本文保留当日欠账数字作为历史记录，但不再作为验收门禁。
+
 ## 背景
 
 Anti-Goodhart Gate v2 的 Shrink-Only 行数预算（`scripts/ratchet-baselines.json` 的 `lineBudgets`）在 2026-12-09 演化为**镜像棘轮**：`pnpm ratchet:down` 把每个桶的上限压到恰好等于当前实际值，于是全仓 `kernel`、`runtimeTotal`、`surfacesShared`、`surfacesWeb`、6 个 `modules/*`、9 个 `executors/*` **全部 `actual == ceiling`，余量为 0**。任何一行新增都必然违规。

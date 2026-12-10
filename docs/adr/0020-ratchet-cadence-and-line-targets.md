@@ -2,9 +2,15 @@
 
 2026-12-09｜**提案（待 Owner 拍板）**（关联 `MAN-180`；承接 `MAN-167`、`MAN-174`，部分修订 [ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md) 的节奏与 `lineTargets` 部分）。
 
-> **状态说明**：本 ADR 是草案，未获 Owner 批准前不改变任何门禁行为。本文只新增文档，不改脚本、不改 `scripts/ratchet-baselines.json`、不改 `AGENTS.md`/`docs/ARCHITECTURE.md`；第 5 节给出 P2 实施时的脚本与文档草案。ADR-0017 记录的一次性重设、`3,093L` 还款义务与 `MAN-167` 继续有效，本 ADR 不豁免任何欠账。
+> **状态说明**：本 ADR 是草案，未获 Owner 批准前不改变任何门禁行为。本文只新增文档，不改脚本、不改 `scripts/ratchet-baselines.json`、不改 `AGENTS.md`/`docs/ARCHITECTURE.md`；第 5 节给出 P2 实施时的脚本与文档草案。ADR-0017 记录的一次性重设与 `MAN-167` 继续有效；其中 `3,093L` 机械还款义务已由 [ADR-0023](0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏。
+>
+> **2026-12-10 Owner 定稿（收敛本文未决项）**：
+> 1. **D3 选 B：删除 `lineTargets`**。不再把 `12,000` / `6,000` / `35,000` 的任何形式当作目标、承诺或验收；由 R1 工具从 `scripts/ratchet-baselines.json` 删键。下文选项 A 仅保留为历史记录，被否决。
+> 2. **`moduleRootFiles` 单一目标**：v0.18.0 前聚合口径 **≤100**（`check:structure` 输出 `rootFiles=` 之和，`MAN-174` P4），发布后愿景 **0**（`MAN-176`）。即时强制仍是逐模块 Shrink-Only（基线 182 / 实测 176）；**不得**写成「目标 = 模块数 6」，也不得宣称 0 已达标。
+> 3. **复杂度信号仅手动参照**：`pnpm lint:complexity` 与 `scripts/hotspot-report.mjs` 不接 CI、不进 `release:prepare`，不构成门禁或验收（见 `docs/planning/2026-12-09-complexity-baseline.md`）。
+> 4. **`3,093L` 降级**：`MAN-167` 的机械还款目标由 [ADR-0023](0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏；本文 D1/D2 的发版收紧节奏与 5% 余量仍有效，`lineBudgets` 仍是唯一可执行行数门禁。
 
-一句话：**把 `ratchet:down` 从「每个 PR 谁记得谁跑」改为「发版准备时固定跑一次」；每次收紧保留 5%（且不少于 50L）余量；`lineTargets` 重新锚定为「当前实际值 − 20%」的停止线（推荐），或明确废弃；行数预算与已归零语义棘轮降为护栏，四项结构不变式升为持续主信号。**
+一句话：**把 `ratchet:down` 从「每个 PR 谁记得谁跑」改为「发版准备时固定跑一次」；每次收紧保留 5%（且不少于 50L）余量；`lineTargets` 重新锚定为「当前实际值 − 20%」的停止线（原推荐 A，2026-12-10 定稿改为 B：直接删除）；行数预算与已归零语义棘轮降为护栏，四项结构不变式升为持续主信号。**
 
 ## 背景
 
@@ -128,20 +134,22 @@ Shrink-Only 的目标不能永远是「越低越好」，否则它必然被压�
 
 **但 A 的前提是 Owner 接受「仓库里存在一个 20% 的长期规模下限」**。如果 Owner 认为这仍然会把行数重新抬成目标，选 B；B 的代价是实现更复杂、没有绝对停止点，但方向与本 ADR「行数降为护栏」最一致。无论选哪个，**都不允许保留旧的 12,000 / 6,000 / 35,000**。
 
+**2026-12-10 定稿：选 B（删除）。** Owner 不接受再造一个绝对规模下限；A 的 `20,951L` 即使标注「停止线」仍会被误读为承诺。B 的 `settled` 收敛规则是实现细节，`lineTargets` 的删键由 R1 工具执行；在此之前它仍是**无读取的死键**，不进入任何验收。下文选项 A 与「推荐 A」保留为历史分析，不再代表最终决定。
+
 ### D4：指标分层——行数与已归零棘轮降为护栏，四项结构不变式升为主信号
 
 | 层 | 指标 | 角色 | 目标/基线 |
 |---|---|---|---|
 | **护栏** | `lineBudgets`（19 个桶）、`singleFileMax=15,000`、`surfacesWebFileMax=1,650` | 防止单文件无限膨胀、防止拆子包绕过预算；不承担「度量架构质量」的职责 | 发版时按 D2 收紧，保留 5% 余量 |
 | **回归护栏** | 8 项已归零语义棘轮：`fakeModuleExports`、`nonKernelRawSqlCalls`、`nonKernelCoreDmlWrites`、`smuggledHostFiles`、`modulePortsBags`、`studioServiceLocatorCalls`、`overlongCodeLines`、`webRawFetchCalls` | 防止旧病复发；不再当作治理健康度宣传 | 全部保持 `0` |
-| **持续主信号** | `runtimeHostLayerViolations`（23）、`moduleRootSubpathExports`（34）、`hostDeepInternalImports`（约 303）、`moduleRootFiles`（215） | 结构不变式；每个新违例都是一个具体的边界缺陷，不是可优化的分数 | 前三个目标 `0`；`moduleRootFiles` 目标 = 已批准模块数（当前 6） |
+| **持续主信号** | `runtimeHostLayerViolations`（23）、`moduleRootSubpathExports`（34）、`hostDeepInternalImports`（约 303）、`moduleRootFiles`（当前基线 182 / 实测 176） | 结构不变式；每个新违例都是一个具体的边界缺陷，不是可优化的分数 | 前三个目标 `0`；`moduleRootFiles` 为 v0.18.0 前聚合 **≤100**、发布后愿景 `0` |
 
 四项主信号的定义：
 
 1. **`runtimeHostLayerViolations`（已有，23）**：`runtime/host/{core,knowledge,research,classroom-workbook,companion}` 内部违反 `core → knowledge → research / classroom-workbook → companion` 拓扑的反向或同层互导。目标 0。
 2. **`moduleRootSubpathExports`（已有，34）**：`modules/*/package.json` 暴露在五构件（`./facts/*`、`./commands/*`、`./slots/*`、`./derivers/*`、`./views/*`、`./blocks/*`）及包根 `.` 之外的非规范 subpath 导出。目标 0。
 3. **`hostDeepInternalImports`（新增，按本 ADR 口径手工实测约 303）**：`runtime/host/<layer>/` 内跨层引用另一层**具体实现文件**、且目标文件不是该层 `index.ts` 的静态导入数。排除组合根 `runtime/host/server.ts`、`test/`、`fixtures/`、`*.test.ts`；同层内部导入不计（层内聚是正常的）。它补的是 `runtimeHostLayerViolations` 只查方向、不查「绕过层门面」的缺口。目标 0。
-4. **`moduleRootFiles`（新增，手工实测 215）**：`modules/<name>/` 根级（深度 1）非测试 `.ts/.tsx` 文件数，排除 `*.test.*`、`*.spec.*`、`*.d.ts`、生成文件。目标 = 已批准模块数（当前 6），即每个模块只保留 `module.ts` 这个门面；其余都应收进五构件目录。它直接把「模块五构件」变成可计数的结构信号。
+4. **`moduleRootFiles`（已有，基线 182 / 实测 176）**：`modules/<name>/` 根级（深度 1）非测试 `.ts/.tsx` 文件数，排除 `*.test.*`、`*.spec.*`、`*.d.ts`、生成文件。目标是**聚合口径 v0.18.0 前 ≤100**、**发布后愿景 0**；即时强制仍是逐模块 Shrink-Only。不能写成「目标 = 模块数 6」（6 是把「每模块一个 `module.ts`」误当成聚合目标），也不能宣称 0 已达标。它把「模块五构件」变成可计数的结构信号。
 
 **为什么是这四项，而不是再发明几个数字**：
 
@@ -149,7 +157,7 @@ Shrink-Only 的目标不能永远是「越低越好」，否则它必然被压�
 - 它们不会因为「归零」而失去意义：归零后仍然是每次 `check:structure` 的断言，任何新增都失败。这与「历史债务清零后就不再提供信号」的 8 项回归护栏不同。
 - `moduleRootFiles` 有被「把文件挪进 `views/` 但语义不符」钻空子的风险；必须与五构件导出检查、`modulePortsBags`、`fakeModuleExports` 一起看，不能单独作为重构目标。
 
-**基线说明**：`hostDeepInternalImports=303` 与 `moduleRootFiles=215` 是 2026-12-09 用一次性脚本按上述口径实测的，**不是正式基线**。P2 落地扫描器后，以脚本输出为准，在实施 PR 中登记初始基线并只降不升；不得把这两个数直接写死为「永不变化的真值」。
+**基线说明**：`hostDeepInternalImports=303` 是 2026-12-09 用一次性脚本按上述口径实测的，**不是正式基线**；`moduleRootFiles` 以 `scripts/ratchet-baselines.json` 的基线 182 与 `check:structure` 的实测 176（2026-12-10）为准，`215` 是更早的早期手工值。P2 落地扫描器后，以脚本输出为准，在实施 PR 中登记初始基线并只降不升；不得把这些数直接写死为「永不变化的真值」。
 
 ## 设计草案（P2 实施用，本 PR 不改代码）
 
@@ -226,7 +234,7 @@ if (updateRatchet && !args.includes('--release')) {
 ### 5.3 新主信号扫描器（P2）
 
 - `hostDeepInternalImports`：在 `runtime/host/<layer>/` 的 AST 导入上解析相对路径；目标落在另一 layer 目录、且 basename 不是 `index.ts` 时计数。排除 `server.ts`、`test/`、`fixtures/`、`*.test.ts`。首版只统计静态 `import` / `export ... from`，不统计动态 `import()`（动态导入单独列为后续工作）。`companion` 当前没有 `index.ts`，首版会把所有指向它的跨层具体文件导入计入；这是真实信号，后续补门面即可。
-- `moduleRootFiles`：对每个 `modules/<name>/` 统计深度 1 的 `.ts/.tsx`，排除测试与声明文件；目标 = `approvedPackages.modules.length`（每个模块只允许 `module.ts`）。
+- `moduleRootFiles`：对每个 `modules/<name>/` 统计深度 1 的 `.ts/.tsx`，排除测试与声明文件；即时上限是逐模块 Shrink-Only，v0.18.0 的门禁是**聚合 `rootFiles=` ≤100**，发布后愿景 0。
 - 两个指标都进 `semanticRatchets` 与 `semanticTargets`，在 `check:structure` 成功输出中与现有 10 项并列打印；发版报告中单独列趋势。
 
 ### 5.4 `AGENTS.md` 需要同步的措辞
@@ -243,6 +251,8 @@ if (updateRatchet && !args.includes('--release')) {
 
 ### 5.5 `docs/ARCHITECTURE.md` 需要同步的措辞
 
+> **2026-12-10 定稿后**：本节按选项 A（把 `lineTargets` 改成停止线）写的段落已作废；实际同步以选项 B（删除 `lineTargets`、不再保留任何绝对规模目标）为准。保留下文只为记录当时的草案。
+
 **§6.1 第一段**在「Shrink-Only 单调只降不升」之后补：
 
 > **节奏**：PR 只读校验，不更新基线；发版准备时由 `pnpm ratchet:down` 统一收紧一次，并保留 5%（≥50L）余量。`lineTargets` 是自动收紧的停止线（当前实际值 × 0.8），不是交付承诺、不是 PR 门槛、没有期限；当 `actual + 5%` 触及停止线后，该桶不再自动压低。详见 [ADR-0020](adr/0020-ratchet-cadence-and-line-targets.md)。
@@ -255,12 +265,12 @@ if (updateRatchet && !args.includes('--release')) {
 
 > **8 项回归护栏（已归零，目标保持 0）**：`fakeModuleExports`、`nonKernelRawSqlCalls`、`nonKernelCoreDmlWrites`、`smuggledHostFiles`、`modulePortsBags`、`studioServiceLocatorCalls`、`overlongCodeLines`、`webRawFetchCalls`。
 >
-> **4 项持续主信号（结构不变式）**：`runtimeHostLayerViolations`、`moduleRootSubpathExports`、`hostDeepInternalImports`、`moduleRootFiles`。前三个目标 0；`moduleRootFiles` 目标 = 已批准模块数（每个模块只留 `module.ts`）。
+> **4 项持续主信号（结构不变式）**：`runtimeHostLayerViolations`、`moduleRootSubpathExports`、`hostDeepInternalImports`、`moduleRootFiles`。前三个目标 0；`moduleRootFiles` 为 v0.18.0 前聚合 ≤100、发布后愿景 0。
 
 保留现有 10 项的定义，追加两项：
 
 > 11. `hostDeepInternalImports`：`runtime/host/*` 跨层引用非 `index.ts` 具体实现文件的导入数（排除 `server.ts` 与测试）。
-> 12. `moduleRootFiles`：`modules/*` 根级非测试源文件数；目标 = 模块数。
+> 12. `moduleRootFiles`：`modules/*` 根级非测试源文件数；即时逐模块 Shrink-Only，聚合目标 v0.18.0 前 ≤100、发布后愿景 0。
 
 **§6.2 必跑命令**在提交前清单后补：
 
@@ -278,7 +288,7 @@ if (updateRatchet && !args.includes('--release')) {
 P2 验收：
 
 - `pnpm ratchet:down` 在同一实际值上连续跑两次，第二次无 diff（幂等）。
-- 基线 diff 只降不升；**本次被收紧的**行数桶余量 ≥ `max(50, 5%)`（未收紧的桶保留原上限），除非已到 `lineTargets` 停止线；`moduleRootFiles` 不低于模块数。
+- 基线 diff 只降不升；**本次被收紧的**行数桶余量 ≥ `max(50, 5%)`（未收紧的桶保留原上限），除非已到 `lineTargets` 停止线；`moduleRootFiles` 聚合不高于 100（v0.18.0 门禁），且逐模块单调不增。
 - 普通 PR 的 `check:structure` 通过，且不产生基线 diff；修改基线的普通 PR 被拦下（若基线单调性检查同批落地）。
 - `check:structure` 输出包含 12 项语义信号，其中 4 项主信号单独可读。
 - `AGENTS.md`/`ARCHITECTURE.md` 与 ADR-0020 措辞一致；全套 Anti-Goodhart Gate v2 全绿。
@@ -297,8 +307,8 @@ P2 验收：
 - 本 PR **只新增本 ADR**；不改 `scripts/check-structure.mjs`、`package.json`、`.github/workflows/ci.yml`、`scripts/ratchet-baselines.json`。
 - 本 PR **不更新** `AGENTS.md`/`docs/ARCHITECTURE.md`；§5.4/§5.5 是给 P2 的措辞草案。
 - 本 PR **不实现** `hostDeepInternalImports`/`moduleRootFiles` 扫描器；303/215 是手工实测，不是正式基线。
-- 本 PR **不决定** D3 的 A/B；推荐 A，最终由 Owner 拍板。
-- 本 PR **不改变** ADR-0017 的 `3,093L` 还款义务、`MAN-167` 期限或 5% 重设记录。
+- 本 PR **不决定** D3 的 A/B；推荐 A，最终由 Owner 拍板。（2026-12-10 定稿：Owner 选 B，删除 `lineTargets`；见文首定稿块。）
+- 本 PR **不改变** ADR-0017 的 `3,093L` 还款义务、`MAN-167` 期限或 5% 重设记录。（2026-12-10：`3,093L` 机械还款义务已由 [ADR-0023](0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏；5% 重设记录仍有效。）
 - 本 PR **不新增** ADR-0018/0019 的占位；0020 由 `MAN-180` 预留。
 
 ## 后果
