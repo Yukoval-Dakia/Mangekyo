@@ -1,15 +1,17 @@
-import { expect, it } from 'vitest';
-import { createCommandReadContext } from './commands/reads.ts';
-import { commandId, factId, type Revision } from './declarations/ids.ts';
-import { newUlid } from './work/identity.ts';
-import { runEffect } from './work/effects.ts';
-import { loadStudioTestModule } from '../../runtime/host/companion/test/modules.ts';
-import { mergeLayeredSource } from '../../modules/capture/views/extraction.ts';
-import { sourceEnvelope, sourceBlocks } from '../../modules/capture/views/source.ts';
-import { workbookAttempt } from '../../modules/activity/views/workbook-values.ts';
-import { planToday } from '../../modules/plan/views/today.ts';
-import { mergePackCandidatesWithCompletion } from '../../modules/plan/organizer-slice.ts';
-import { follow, gradeSurvivesFailure, rejectedOldCandidate, unavailableMethod, withPrdKernel } from '../test/prd-counterexamples.ts';
+import { expect, it, vi } from 'vitest';
+import { createCommandReadContext } from '../../../../kernel/src/commands/reads.ts';
+import { commandId, factId, type Revision } from '../../../../kernel/src/declarations/ids.ts';
+import { newUlid } from '../../../../kernel/src/work/identity.ts';
+import { runEffect } from '../../../../kernel/src/work/effects.ts';
+import { loadStudioTestModule } from './modules.ts';
+import { mergeLayeredSource } from '../../../../modules/capture/views/extraction.ts';
+import { sourceEnvelope, sourceBlocks } from '../../../../modules/capture/views/source.ts';
+import { workbookAttempt } from '../../../../modules/activity/views/workbook-values.ts';
+import { planToday } from '../../../../modules/plan/views/today.ts';
+import { mergePackCandidatesWithCompletion } from '../../../../modules/plan/organizer-slice.ts';
+import { follow, gradeSurvivesFailure, rejectedOldCandidate, unavailableMethod, withPrdKernel } from '../../../../kernel/test/prd-counterexamples.ts';
+// PGlite setup is slower under the full-suite worker pool than in isolation (MAN-196 move).
+vi.setConfig({ testTimeout: 20_000 });
 it('PRD §9.1 rejects an old candidate after correction', () =>
   withPrdKernel(context => rejectedOldCandidate(context, false)));
 it('PRD §9.4 witnesses the last gather read and rejects after its correction', () =>

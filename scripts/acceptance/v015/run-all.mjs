@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
-import { validateJourneyCatalog, runGoldenJourneys } from './journeys.spec.mjs';
+import { validateJourneyCatalog, runGoldenJourneys } from './journeys.mjs';
 import { startIsolatedStudio } from './lib/chaos-and-clock.mjs';
-import { validateRedTeamCorpus, runRedTeamGates } from './redteam.spec.mjs';
+import { validateRedTeamCorpus, runRedTeamGates } from './redteam.mjs';
 
 const VALID_GATES = new Set(['shadow', 'retrieval', 'rehearsal', 'bundle']);
 

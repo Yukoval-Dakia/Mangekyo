@@ -15,7 +15,8 @@ export default defineConfig({
       'surfaces/shared/**/*.test.ts',
       'surfaces/web/src/**/*.test.ts',
       'surfaces/web/src/**/*.test.tsx',
+      'surfaces/web/src/**/*.test.mjs',
     ],
-    exclude: ['**/node_modules/**', '**/dist/**', '**/*.pg.test.ts'],
+    exclude: ['**/node_modules/**', '**/dist/**', '**/*.pg.test.ts', 'scripts/acceptance/**'],
   },
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { splitInterleavedTurn, stripArtifactAnchors } from '../../../packages/presentation-runtime/interleave.ts';
+import { splitInterleavedTurn, stripArtifactAnchors } from '../../../../packages/presentation-runtime/interleave.ts';
 import {
   artifactRequiresSubmission,
   compileArtifact,
@@ -8,11 +8,11 @@ import {
   MICRO_CANVAS_CSP,
   normalizeVisualMode,
   validateBridgeMessage,
-} from './index.ts';
-import { parseTextbookBlockBody } from '../../../modules/content/views/asset-contract.ts';
-import { publicAnswerControls } from '../../../modules/content/views/question-controls.ts';
-import { evaluateMathExpr } from './math-expr.ts';
-import { flatten, mergeSettings, normalizeSaved, publicSettings } from '../../../executors/llm-transport/provider-settings.ts';
+} from '../../../../surfaces/shared/presentation/index.ts';
+import { parseTextbookBlockBody } from '../../../../modules/content/views/asset-contract.ts';
+import { publicAnswerControls } from '../../../../modules/content/views/question-controls.ts';
+import { evaluateMathExpr } from '../../../../surfaces/shared/presentation/math-expr.ts';
+import { flatten, mergeSettings, normalizeSaved, publicSettings } from '../../../../executors/llm-transport/provider-settings.ts';
 
 function v2Plot(id, title, expr, sliders, extra = {}) {
   return {

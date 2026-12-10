@@ -36,6 +36,13 @@ const REPORT_LAYERS = [
   'scripts',
 ];
 
+// MAN-196: honest, measured floors. They are ratchets: raise only with evidence,
+// never lower because a change happened to reduce coverage.
+export const TEST_RATIO_FLOORS = {
+  modules: 0.16,
+  'surfaces/web': 0.14,
+};
+
 function countNonEmptyLines(text) {
   return text.split(/\r?\n/).filter(line => line.trim().length > 0).length;
 }
@@ -180,10 +187,32 @@ export async function analyzeTestHealth(rootDir) {
   };
 }
 
+// Warnings are real failures (MAN-196): a health report that only prints is a
+// suggestion, not a gate. Floors are absolute per-layer ratios, so splitting
+// production lines across packages cannot dilute the requirement.
+export function evaluateTestBudget(report, { floors = TEST_RATIO_FLOORS } = {}) {
+  const violations = [...(report.warnings ?? [])];
+  for (const [layer, floor] of Object.entries(floors)) {
+    const bucket = report.layers?.[layer];
+    if (!bucket || bucket.prodNonEmptyLines === 0) continue;
+    if (bucket.testRatio < floor) {
+      violations.push(
+        `${layer} test ratio ${bucket.testRatio} is below the honest floor ${floor} (test=${bucket.testNonEmptyLines}, prod=${bucket.prodNonEmptyLines})`,
+      );
+    }
+  }
+  return { ok: violations.length === 0, violations };
+}
+
 async function main() {
   const root = path.resolve(process.argv[2] ?? fileURLToPath(new URL('..', import.meta.url)));
   const report = await analyzeTestHealth(root);
-  console.log(JSON.stringify(report, null, 2));
+  const verdict = evaluateTestBudget(report);
+  console.log(JSON.stringify({ ...report, violations: verdict.violations }, null, 2));
+  if (!verdict.ok) {
+    for (const violation of verdict.violations) console.error(`test-budget: ${violation}`);
+    process.exitCode = 1;
+  }
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

@@ -2,15 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   assessExamSpecFreshness, BUILTIN_EXAM_SPEC_PROFILES, createUnknownExamSpec, findBuiltinExamSpec,
   parseExamSpecProfile, reconcileExamSpecSources,
-} from './views/exam-spec.ts';
-import { runPacketTriage, type PacketQuestionItem } from './packet-triage.ts';
-import { buildReadingPreflight, verifyVerbatimGrounding } from './views/reading-preflight.ts';
-import { reconcileChapterSources } from './views/source-reconciler.ts';
-import { resolveExamSpecIntel, sanitizePublicQuery } from '../../executors/teaching/skills/exam-spec-intel.ts';
-import { composeGroundedReadingQuestion, fetchGroundedPassage, verifyPassageVerbatim } from '../../executors/teaching/skills/grounded-corpus.ts';
-import { withLearnerDatabase } from '../../kernel/test/learner-database.ts';
-import { studioLearner } from '../../runtime/host/core/identity.ts';
-import { openPacketTriageService } from '../../runtime/host/knowledge/packet-triage.ts';
+} from '../../../../modules/content/views/exam-spec.ts';
+import { runPacketTriage, type PacketQuestionItem } from '../../../../modules/content/packet-triage.ts';
+import { buildReadingPreflight, verifyVerbatimGrounding } from '../../../../modules/content/views/reading-preflight.ts';
+import { reconcileChapterSources } from '../../../../modules/content/views/source-reconciler.ts';
+import { resolveExamSpecIntel, sanitizePublicQuery } from '../../../../executors/teaching/skills/exam-spec-intel.ts';
+import { composeGroundedReadingQuestion, fetchGroundedPassage, verifyPassageVerbatim } from '../../../../executors/teaching/skills/grounded-corpus.ts';
+import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { studioLearner } from '../../core/identity.ts';
+import { openPacketTriageService } from '../packet-triage.ts';
 
 describe('MAN-18: ExamSpecProfile, Grounding, Reconciler, Preflight & 40-Page Packet Triage', () => {
   it('enforces ExamSpecProfile provenance, hierarchy reconciliation, stale warnings, and honest unknown', async () => {

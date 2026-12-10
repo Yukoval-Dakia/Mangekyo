@@ -803,3 +803,61 @@ describe('check-structure Gate v2', () => {
     );
   });
 });
+
+describe('test-layer inversion gate (MAN-196)', () => {
+  it('forbids kernel tests from importing modules or runtime implementations', async () => {
+    const toModules = await check({
+      'kernel/src/counterexample.test.ts': "import { merge } from '../../modules/capture/extraction.ts';\nexport const x = merge;",
+    });
+    expect(toModules.ok).toBe(false);
+    expect(toModules.stats.testLayerInversions).toBe(1);
+    expect(toModules.violations.some(v => v.includes('test-layer inversion kernel -> modules'))).toBe(true);
+
+    const toRuntime = await check({
+      'kernel/src/reads.test.ts': "import { studio } from '../../runtime/host/core/studio-reads.ts';\nexport const x = studio;",
+    });
+    expect(toRuntime.ok).toBe(false);
+    expect(toRuntime.violations.some(v => v.includes('test-layer inversion kernel -> runtime'))).toBe(true);
+  });
+
+  it('forbids modules tests from importing runtime and shared tests from importing modules', async () => {
+    const modulesToRuntime = await check({
+      'modules/plan/forecast.test.ts': "import { gather } from '../../runtime/host/research/transparency.ts';\nexport const x = gather;",
+    });
+    expect(modulesToRuntime.ok).toBe(false);
+    expect(modulesToRuntime.violations.some(v => v.includes('test-layer inversion modules -> runtime'))).toBe(true);
+
+    const sharedToModules = await check({
+      'surfaces/shared/presentation/genui.test.mjs': "import { controls } from '../../../modules/content/views/question-controls.ts';\nexport const x = controls;",
+    });
+    expect(sharedToModules.ok).toBe(false);
+    expect(sharedToModules.violations.some(v => v.includes('test-layer inversion shared -> modules'))).toBe(true);
+  });
+
+  it('allows downward test dependencies and fixture/helper targets', async () => {
+    const downward = await check({
+      'modules/plan/forecast.test.ts': "import { kernel } from '../../kernel/src/index.ts';\nimport { sandbox } from '../../executors/code-sandbox/index.ts';\nexport const x = kernel ?? sandbox;",
+      'runtime/host/core/capture.test.ts': "import { merge } from '../../../modules/capture/extraction.ts';\nexport const x = merge;",
+    });
+    expect(downward.ok).toBe(true);
+    expect(downward.stats.testLayerInversions).toBe(0);
+    expect(downward.stats.testFilesAudited).toBe(2);
+
+    const fixtureWhitelist = await check({
+      'kernel/src/counterexample.test.ts': "import { load } from '../../runtime/host/companion/test/modules.ts';\nexport const x = load;",
+      'modules/plan/forecast.test.ts': "import { fixture } from '../../runtime/host/research/fixtures/retention.ts';\nexport const x = fixture;",
+    });
+    expect(fixtureWhitelist.ok).toBe(true);
+    expect(fixtureWhitelist.stats.testFilesAudited).toBe(2);
+  });
+
+  it('also audits package-specifier imports, not only relative paths', async () => {
+    const packageImport = await check({
+      'modules/learner/package.json': '{"name":"@mangekyo/module-learner"}',
+      'runtime/host/package.json': '{"name":"@mangekyo/runtime-host"}',
+      'modules/learner/forecast.test.ts': "import { gather } from '@mangekyo/runtime-host/classroom-workbook/workbook-appeal';\nexport const x = gather;",
+    });
+    expect(packageImport.ok).toBe(false);
+    expect(packageImport.violations.some(v => v.includes('test-layer inversion modules -> runtime'))).toBe(true);
+  });
+});

@@ -108,6 +108,103 @@ function isTestOrGeneratedPath(relPath) {
   return TEST_FILE_PATTERN.test(normalized) || GENERATED_DIR_PATTERN.test(normalized);
 }
 
+// MAN-196: tests may depend on real implementations downward (kernel ← executors ←
+// modules ← runtime ← surfaces), but never upward across these boundaries. Fixture/helper
+// files stay whitelisted: they are test scaffolding, not production implementations.
+const TEST_LAYER_FORBIDDEN_EDGES = new Map([
+  ['kernel', new Set(['modules', 'runtime'])],
+  ['modules', new Set(['runtime'])],
+  ['shared', new Set(['modules'])],
+]);
+
+function layerOfRelPath(relPath) {
+  const normalized = normalizeRel(relPath);
+  if (normalized.startsWith('kernel/')) return 'kernel';
+  if (normalized.startsWith('modules/')) return 'modules';
+  if (normalized.startsWith('executors/')) return 'executors';
+  if (normalized.startsWith('runtime/')) return 'runtime';
+  if (normalized.startsWith('surfaces/shared/')) return 'shared';
+  if (normalized.startsWith('surfaces/web/')) return 'web';
+  if (normalized.startsWith('packages/')) return 'packages';
+  if (normalized.startsWith('ops/')) return 'ops';
+  if (normalized.startsWith('scripts/')) return 'scripts';
+  return 'other';
+}
+
+function isTestFilePath(relPath) {
+  const normalized = normalizeRel(relPath);
+  return TEST_FILE_PATTERN.test(normalized) && !GENERATED_DIR_PATTERN.test(normalized) && !normalized.endsWith('.d.ts');
+}
+
+function isFixtureOrTestSupportPath(relPath) {
+  return TEST_FILE_PATTERN.test(normalizeRel(relPath));
+}
+
+function testTargetLayerOf({ specifier, fromFile, rootDir, modulePackageNames, executorPackageNames, runtimeNames, surfaceNames }) {
+  if (specifier.startsWith('./') || specifier.startsWith('../') || specifier === '.' || specifier === '..') {
+    const resolved = path.resolve(path.dirname(fromFile), specifier);
+    const relToRoot = path.relative(rootDir, resolved);
+    if (relToRoot.startsWith('..') || path.isAbsolute(relToRoot)) return null;
+    const rel = normalizeRel(relToRoot);
+    return { layer: layerOfRelPath(rel), target: rel };
+  }
+  const packageName = packageNameOf(specifier);
+  const subpath = subpathOf(specifier, packageName);
+  if (modulePackageNames.has(packageName)) {
+    const dir = modulePackageNames.get(packageName);
+    return { layer: 'modules', target: `modules/${dir}${subpath ? `/${subpath}` : ''}` };
+  }
+  if (executorPackageNames.has(packageName)) {
+    const dir = executorPackageNames.get(packageName);
+    return { layer: 'executors', target: `executors/${dir}${subpath ? `/${subpath}` : ''}` };
+  }
+  if (runtimeNames.has(packageName) || packageName.startsWith('@mangekyo/runtime-')) {
+    return { layer: 'runtime', target: subpath || packageName };
+  }
+  if (surfaceNames.has(packageName) || packageName === '@mangekyo/web') return { layer: 'web', target: subpath || packageName };
+  if (packageName === KERNEL_PACKAGE) return { layer: 'kernel', target: subpath || packageName };
+  if (packageName === CONTRACTS_PACKAGE || packageName === PRESENTATION_RUNTIME_PACKAGE) {
+    return { layer: 'packages', target: subpath || packageName };
+  }
+  return null;
+}
+
+async function scanTestLayerInversions({
+  rootDir,
+  modulePackageNames,
+  executorPackageNames,
+  runtimeNames,
+  surfaceNames,
+}) {
+  const files = await listSourceFiles(rootDir, rootDir, isTestFilePath);
+  const hits = [];
+  for (const file of files) {
+    const relToRoot = normalizeRel(path.relative(rootDir, file));
+    const fromLayer = layerOfRelPath(relToRoot);
+    const forbiddenTargets = TEST_LAYER_FORBIDDEN_EDGES.get(fromLayer);
+    if (!forbiddenTargets) continue;
+    const source = await fs.readFile(file, 'utf8');
+    const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+    for (const { text, line } of scanSpecifiers(sourceFile).locations) {
+      const target = testTargetLayerOf({
+        specifier: text,
+        fromFile: file,
+        rootDir,
+        modulePackageNames,
+        executorPackageNames,
+        runtimeNames,
+        surfaceNames,
+      });
+      if (!target || !forbiddenTargets.has(target.layer)) continue;
+      if (isFixtureOrTestSupportPath(target.target)) continue;
+      hits.push(
+        `${relToRoot}:${line}: test-layer inversion ${fromLayer} -> ${target.layer} ("${text}"); move the test to the ${target.layer} layer or import a fixture/helper instead`,
+      );
+    }
+  }
+  return { files: files.length, hits };
+}
+
 function isSourceFile(relPath) {
   const ext = path.extname(relPath).toLowerCase();
   return SOURCE_EXTENSIONS.has(ext) && !isTestOrGeneratedPath(relPath);
@@ -206,26 +303,31 @@ function lineOf(sourceFile, node) {
   return sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
 }
 
-// Returns { specifiers: string[], dynamicUnknown: number } for one source file.
-// import('expr') / require(expr) with a non-literal argument is counted in
+// Returns { specifiers: string[], locations: { text, line }[], dynamicUnknown } for one
+// source file. import('expr') / require(expr) with a non-literal argument is counted in
 // dynamicUnknown so module callers can fail closed.
 function scanSpecifiers(sourceFile) {
   const specifiers = [];
+  const locations = [];
   let dynamicUnknown = 0;
+  const record = (text, node) => {
+    specifiers.push(text);
+    locations.push({ text, line: lineOf(sourceFile, node) });
+  };
   const visit = node => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const spec = node.moduleSpecifier;
       if (spec) {
         const text = literalText(spec);
         if (text === null) dynamicUnknown += 1;
-        else specifiers.push(text);
+        else record(text, spec);
       }
     } else if (ts.isImportEqualsDeclaration(node)) {
       const ref = node.moduleReference;
       if (ts.isExternalModuleReference(ref)) {
         const text = literalText(ref.expression);
         if (text === null) dynamicUnknown += 1;
-        else specifiers.push(text);
+        else record(text, ref.expression);
       }
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression;
@@ -235,13 +337,13 @@ function scanSpecifiers(sourceFile) {
       if (isDynamicImport || isRequire) {
         const text = firstArg ? literalText(firstArg) : null;
         if (text === null) dynamicUnknown += 1;
-        else specifiers.push(text);
+        else record(text, firstArg);
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  return { specifiers, dynamicUnknown };
+  return { specifiers, locations, dynamicUnknown };
 }
 
 function packageNameOf(specifier) {
@@ -933,6 +1035,8 @@ export async function checkStructure(root) {
     auditedDerivers: 0,
     auditedTools: 0,
     auditedRoutes: 0,
+    testFilesAudited: 0,
+    testLayerInversions: 0,
   };
 
   const kernelDir = path.join(rootDir, 'kernel');
@@ -1253,6 +1357,17 @@ export async function checkStructure(root) {
   stats.auditedDerivers = wiring.stats.derivers;
   stats.auditedTools = wiring.stats.tools;
   stats.auditedRoutes = wiring.stats.routes;
+
+  const testLayers = await scanTestLayerInversions({
+    rootDir,
+    modulePackageNames,
+    executorPackageNames,
+    runtimeNames,
+    surfaceNames,
+  });
+  stats.testFilesAudited = testLayers.files;
+  stats.testLayerInversions = testLayers.hits.length;
+  for (const hit of testLayers.hits) violations.push(hit);
 
   return { ok: violations.length === 0, violations, stats };
 }
@@ -1647,7 +1762,8 @@ async function main() {
       `overlong=${r.overlongCodeLines}, hostLayers=${r.runtimeHostLayerViolations}, rootExports=${r.moduleRootSubpathExports}, ` +
       `rootFiles=${Object.values(r.moduleRootFiles).reduce((sum, count) => sum + count, 0)}, ` +
       `webRawFetch=${r.webRawFetchCalls}, hostDeep(m/e/k)=${r.hostDeepInternalImports.modules}/` +
-      `${r.hostDeepInternalImports.executors}/${r.hostDeepInternalImports.kernel}; ` +
+      `${r.hostDeepInternalImports.executors}/${r.hostDeepInternalImports.kernel}, ` +
+      `testLayers=${result.stats.testLayerInversions}/${result.stats.testFilesAudited}; ` +
       `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ` +
       `${result.stats.auditedTools} tools, ${result.stats.auditedRoutes} routes)`,
     );
