@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { factId, learnerId, type FactId, type FactSnapshot, type Json, type Revision, type Tick } from '@mangekyo/kernel';
 import { foldArchetypeClusters } from '@mangekyo/module-content/views/archetype-folding';
-import { foldingInputsFromSnapshots } from './archetype-folding-input.ts';
-import { computeFireCredit, projectFireFreshnessEdges } from './fire-credit.ts';
-import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay, projectKnowledgeGraphHubs } from './knowledge-graph-motif.ts';
+import { foldingInputsFromSnapshots } from './views/archetype-folding-input.ts';
+import { computeFireCredit, projectFireFreshnessEdges } from './views/fire-credit.ts';
+import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay, projectKnowledgeGraphHubs } from './views/knowledge-graph-motif.ts';
 
 const id = (tail: string): FactId => factId(`01KMAN11P000000000000000${tail}`);
 const learner = learnerId('01KMAN11000000000000000099');

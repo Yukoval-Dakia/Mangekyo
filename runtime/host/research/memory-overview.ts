@@ -33,11 +33,11 @@ import {
 } from '@mangekyo/module-learner/views/weakness-error-summary';
 import {
   computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge,
-} from '../../../modules/plan/fire-credit.ts';
-import { projectExamDayDecay, type ExamDecayNodeInput, type KnowledgeHubKind } from '../../../modules/plan/knowledge-graph-motif.ts';
+} from '@mangekyo/module-plan/views/fire-credit';
+import { projectExamDayDecay, type ExamDecayNodeInput, type KnowledgeHubKind } from '@mangekyo/module-plan/views/knowledge-graph-motif';
 import {
   projectMetacognitivePatterns, type MetacognitiveObservation, type MetacognitivePatternView,
-} from '../../../modules/plan/metacognitive-patterns.ts';
+} from '@mangekyo/module-plan/views/metacognitive-patterns';
 import { planRule, planRuleType } from '@mangekyo/module-plan/views/rules';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { hasRemoteExternalSource, verifyExternalSourceFact } from '../core/external-source-host.ts';

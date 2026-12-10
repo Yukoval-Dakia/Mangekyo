@@ -33,7 +33,7 @@ import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '@man
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
 import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } from '@mangekyo/module-learner/views/vocab-encounter';
 import { projectFaultMicrocardDrips } from '@mangekyo/module-plan/views/asymmetric-recipe';
-import { composeMemorizeSession } from '../../../modules/plan/vocab-deck-practice.ts';
+import { composeMemorizeSession } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import * as hc from '../core/index.ts';
 import { purgeTtsCache } from '../core/tts-cache.ts';
 import { isPositiveInt, optionalFact, readRevokedDripIds } from './shared.ts';

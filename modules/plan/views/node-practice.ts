@@ -1,4 +1,4 @@
-import { instant, integer, object, oneOf, text } from '../validation.ts';
+import { instant, integer, object, oneOf, text } from './validation.ts';
 
 export type ConceptMasteryState = 'solid' | 'fading' | 'weak' | 'unknown';
 export type NodePracticeQuestionOutcome = 'correct' | 'incorrect' | 'partial' | 'unknown' | null;

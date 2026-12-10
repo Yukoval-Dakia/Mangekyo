@@ -7,7 +7,7 @@ import { materialType, textMaterial } from '@mangekyo/module-content/views/text-
 import vocabCueDeriver from '../../../modules/learner/derivers/vocab-cue.ts';
 import * as vc from '@mangekyo/module-learner/views/vocab-cue';
 import * as vcv from '@mangekyo/module-learner/views/vocab-cue-values';
-import { goalType, setStudyGoal, studyGoal } from '../../../modules/plan/goal-values.ts';
+import { goalType, setStudyGoal, studyGoal } from '@mangekyo/module-plan/views/goal-values';
 import * as hc from '../core/index.ts';
 import { grantsPurpose, manifestValid, openFact, scanTypedFacts } from './shared.ts';
 

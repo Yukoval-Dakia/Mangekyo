@@ -50,18 +50,18 @@ import { applyCampaignPhaseGate } from '@mangekyo/module-plan/views/campaign-arc
 import { projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnReceipt } from '@mangekyo/module-plan/views/campaign-and-micro';
 import saveRule from '../../../modules/plan/commands/save-rule.ts';
 import setGoalStatus from '../../../modules/plan/commands/set-goal-status.ts';
-import { conceptVisualEnhancementFor } from '../../../modules/plan/concept-visual.ts';
+import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
 import planTodayDeriver from '../../../modules/plan/derivers/today.ts';
 import { deriveExamTaper, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
-import type { GoalStatus } from '../../../modules/plan/goal-values.ts';
+import type { GoalStatus } from '@mangekyo/module-plan/views/goal-values';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
 } from '@mangekyo/module-plan/views/offline-deliverables';
 import { openPack } from '@mangekyo/module-plan/views/offline-pack';
 import {
   mergePackCandidatesWithCompletion, parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput,
-} from '../../../modules/plan/organizer-slice.ts';
-import { createOrganizerTask, setOrganizerTaskDone } from '../../../modules/plan/organizer-task-values.ts';
+} from '@mangekyo/module-plan/views/organizer-slice';
+import { createOrganizerTask, setOrganizerTaskDone } from '@mangekyo/module-plan/views/organizer-task-values';
 import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import { applyRoamMode, isRoamModeActive } from '@mangekyo/module-plan/views/school-copilot';
 import { applySchoolPulseRelief } from '@mangekyo/module-plan/views/school-pulse';
@@ -77,7 +77,7 @@ import { applyTriageToCandidates } from '@mangekyo/module-plan/views/triage-poli
 import {
   countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord, type MicroDrillProgressRecord,
 } from '@mangekyo/module-plan/views/micro-drill';
-import { projectVocabDeckPractice } from '../../../modules/plan/vocab-deck-practice.ts';
+import { projectVocabDeckPractice } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehearsal';
 import { buildSteadyStateNote } from '@mangekyo/module-plan/views/transfer-bridge';
 import { retrievalContentOrder, retrieveStudioContext } from './studio-retrieval.ts';

@@ -35,7 +35,7 @@ import {
 } from '@mangekyo/module-content/views/question-state';
 import { textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
-import { goalType, studyGoal } from '../../../modules/plan/goal-values.ts';
+import { goalType, studyGoal } from '@mangekyo/module-plan/views/goal-values';
 import {
   buildMaintenanceContext, chooseTextbookMaintenanceTarget, DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS,
   DEFAULT_MAINTENANCE_MIN_INTERVAL_MS, extractMaintenanceInputFromFlow, isMaintenanceCircuitOpen, planMaintenanceActions,

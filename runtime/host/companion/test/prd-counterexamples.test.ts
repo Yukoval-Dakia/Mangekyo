@@ -8,7 +8,7 @@ import { mergeLayeredSource } from '../../../../modules/capture/views/extraction
 import { sourceEnvelope, sourceBlocks } from '../../../../modules/capture/views/source.ts';
 import { workbookAttempt } from '../../../../modules/activity/views/workbook-values.ts';
 import { planToday } from '../../../../modules/plan/views/today.ts';
-import { mergePackCandidatesWithCompletion } from '../../../../modules/plan/organizer-slice.ts';
+import { mergePackCandidatesWithCompletion } from '@mangekyo/module-plan/views/organizer-slice';
 import { follow, gradeSurvivesFailure, rejectedOldCandidate, unavailableMethod, withPrdKernel } from '../../../../kernel/test/prd-counterexamples.ts';
 // PGlite setup is slower under the full-suite worker pool than in isolation (MAN-196 move).
 vi.setConfig({ testTimeout: 20_000 });

@@ -3,7 +3,7 @@ import {
   createOrganizerTask,
   organizerTaskDraft,
   organizerTaskType,
-} from '../organizer-task-values.ts';
+} from '../views/organizer-task-values.ts';
 
 export default defineCommand({
   type: createOrganizerTask,

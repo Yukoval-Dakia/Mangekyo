@@ -30,9 +30,9 @@ import {
   type TeachingFailureReason,
 } from '../../../modules/content/workspace-slice.ts';
 import { summarizeRecordFlowForList } from '@mangekyo/module-learner/views/record-flow';
-import { conceptVisualEnhancementFor } from '../../../modules/plan/concept-visual.ts';
-import { goalType } from '../../../modules/plan/goal-values.ts';
-import { organizerTaskType } from '../../../modules/plan/organizer-task-values.ts';
+import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
+import { goalType } from '@mangekyo/module-plan/views/goal-values';
+import { organizerTaskType } from '@mangekyo/module-plan/views/organizer-task-values';
 import { compileArtifact } from '../../../surfaces/shared/presentation/index.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { isRequestError, requestError } from '../core/endpoint-kit.ts';

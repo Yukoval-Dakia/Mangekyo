@@ -3,7 +3,7 @@ import { resolveCampaignArc, type CampaignArcInput, type CampaignArcState, type 
 import { evaluateCapacityLedger, type CapacityLedgerInput, type CapacityLedgerResult, type SubjectCapacityInput } from './capacity-ledger.ts';
 import { computeSchoolPulse, type RecentSchoolIngest, type SchoolPulseInput, type SchoolPulseResult } from './school-pulse.ts';
 import { createEmptyTriagePolicy, getStrategicBlankScopeIds, proposeStopLossTriage, type StopLossTriageProposal, type TopicYieldObservation, type TriagePolicy } from './triage-policy.ts';
-import { asRecord, object } from '../validation.ts';
+import { asRecord, object } from './validation.ts';
 
 export const strategicFactSchema = { parse: (value: unknown) => object(value) as JsonObject };
 export class StrategicInputError extends Error {}

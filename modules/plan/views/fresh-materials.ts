@@ -1,6 +1,6 @@
 import type { FirstCutProjection, FirstCutSlice } from '@mangekyo/module-content/views/source-gap-cut';
 import type { PlanCandidate } from './today.ts';
-import { DAY_MS, instant, integer, object, text } from '../validation.ts';
+import { DAY_MS, instant, integer, object, text } from './validation.ts';
 
 export const freshMaterialWindowDays = 14;
 

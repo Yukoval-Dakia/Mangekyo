@@ -1,6 +1,6 @@
 import { todayWarmupRules, warmupTimeZone, type WarmupOpen } from './rules.ts';
 import { planToday, type TodayInput } from './today.ts';
-import { instant } from '../validation.ts';
+import { instant } from './validation.ts';
 
 export type WarmupDay = { day: string; timeZone: string };
 type AvailableWarmup = WarmupDay & {

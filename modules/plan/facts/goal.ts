@@ -1,5 +1,5 @@
 import { defineFact } from '@mangekyo/kernel';
-import { goalType, studyGoal } from '../goal-values.ts';
+import { goalType, studyGoal } from '../views/goal-values.ts';
 
 export default defineFact({
   type: goalType,

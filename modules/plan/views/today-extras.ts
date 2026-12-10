@@ -4,7 +4,7 @@ import {
   type CampaignStateView, type MicroTimeBucket,
 } from './campaign-and-micro.ts';
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
-import type { GoalStatus } from '../goal-values.ts';
+import type { GoalStatus } from './goal-values.ts';
 import { packCandidates } from './offline-pack.ts';
 import { todayWarmupRules, type PlanRule } from './rules.ts';
 import {
@@ -16,7 +16,7 @@ import { summarizeTodayC5Signals, type TodayC5Signals, type TodayC5Summary } fro
 import type { TodayInput } from './today.ts';
 import { planTomorrowWarmup, tomorrowWarmupDay, type TomorrowWarmup } from './tomorrow-warmup.ts';
 import { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from './triage-policy.ts';
-import { dayDistance, localDay } from '../validation.ts';
+import { dayDistance, localDay } from './validation.ts';
 import { parseMicroDrillStudyRecord } from './micro-drill.ts';
 
 export { tomorrowWarmupDay, type TomorrowWarmup } from './tomorrow-warmup.ts';

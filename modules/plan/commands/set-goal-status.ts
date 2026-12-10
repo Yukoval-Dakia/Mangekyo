@@ -1,6 +1,6 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { goalStatus, goalType, studyGoal, type GoalStatus } from '../goal-values.ts';
-import { object, target } from '../validation.ts';
+import { goalStatus, goalType, studyGoal, type GoalStatus } from '../views/goal-values.ts';
+import { object, target } from '../views/validation.ts';
 
 // 目标状态机只允许本人向前推进或暂停/恢复；completed 与 exited 是终态，
 // 不能让已结束的目标重新驱动自动备课。
