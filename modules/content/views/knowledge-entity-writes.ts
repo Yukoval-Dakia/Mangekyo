@@ -1,12 +1,12 @@
 import type { CommandContext, FactWrite, ReadContext } from '@mangekyo/kernel';
-import { assetType, parseAsset } from '../../views/asset-contract.ts';
-import { parseCreateKnowledgeEntity, parseMergeKnowledgeEntity } from '../../views/graph-evolution.ts';
-import { edgePurposes, readKnowledgeUse } from '../../views/knowledge-edge.ts';
+import { assetType, parseAsset } from './asset-contract.ts';
+import { parseCreateKnowledgeEntity, parseMergeKnowledgeEntity } from './graph-evolution.ts';
+import { edgePurposes, readKnowledgeUse } from './knowledge-edge.ts';
 import {
   knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName,
   type KnowledgeEntityKind,
-} from '../../views/knowledge-entity.ts';
-import { hasPurpose, pageId, record, revision, text } from '../../views/parse.ts';
+} from './knowledge-entity.ts';
+import { hasPurpose, pageId, record, revision, text } from './parse.ts';
 
 export async function createKnowledgeEntity(
   ctx: CommandContext,

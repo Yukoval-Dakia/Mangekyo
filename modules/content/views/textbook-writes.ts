@@ -1,12 +1,12 @@
 import { defineCommand, type CommandContext, type FactSnapshot, type FactWrite } from '@mangekyo/kernel';
-import { compact, fields, findFact, hasPurpose, key, list, pageId, record, revision, text } from '../../views/parse.ts';
+import { compact, fields, findFact, hasPurpose, key, list, pageId, record, revision, text } from './parse.ts';
 import {
   applyTextbookRevision, parseTextbookConflict, parseTextbookRevision, rebuildTextbookDraft, textbookConflictType, type TextbookRevision,
-} from '../../views/textbook-edits.ts';
+} from './textbook-edits.ts';
 import {
   checkTextbookBasis, mergeTextbookBasis, parseTextbookPage, textbookPageFrom, textbookPageType, verifyTextbookBodyReference,
   type TextbookBlock, type TextbookPage,
-} from '../../views/textbook-page.ts';
+} from './textbook-page.ts';
 
 export function parseTextbookHead(input: unknown) {
   const value = record(input);
