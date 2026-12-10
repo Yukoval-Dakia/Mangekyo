@@ -42,7 +42,7 @@ import {
   DEFAULT_MAINTENANCE_MIN_INTERVAL_MS, extractMaintenanceInputFromFlow, isMaintenanceCircuitOpen, planMaintenanceActions,
   textbookMaintenanceTopics, type MaintenanceConceptUse, type MaintenanceEventTrigger, type MaintenanceTrigger,
   type TextbookMaintenanceTarget,
-} from '../../../modules/plan/maintenance-policy.ts';
+} from '@mangekyo/module-plan/views/maintenance-policy';
 import {
   buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening, type QuestionGardeningCandidate,
 } from '@mangekyo/module-plan/views/question-meta-gardening';
