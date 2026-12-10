@@ -60,11 +60,6 @@
       "temporal": 1499
     }
   },
-  "lineTargets": {
-    "modules.content": "<= 6000",
-    "runtimeTotal": "<= 12000",
-    "surfacesWeb": "<= 35000"
-  },
   "semanticRatchets": {
     "fakeModuleExports": 0,
     "nonKernelRawSqlCalls": 0,
@@ -73,39 +68,21 @@
     "modulePortsBags": 0,
     "studioServiceLocatorCalls": 0,
     "overlongCodeLines": 0,
-    "runtimeHostLayerViolations": 23,
+    "runtimeHostLayerViolations": 8,
     "moduleRootSubpathExports": 0,
     "moduleRootFiles": {
-      "activity": 60,
+      "activity": 55,
       "capture": 36,
       "companion": 32,
-      "content": 13,
+      "content": 12,
       "learner": 30,
       "plan": 11
     },
     "webRawFetchCalls": 0,
     "hostDeepInternalImports": {
-      "modules": 747,
+      "modules": 509,
       "executors": 139,
-      "kernel": 250
-    }
-  },
-  "semanticTargets": {
-    "fakeModuleExports": 0,
-    "nonKernelRawSqlCalls": 0,
-    "nonKernelCoreDmlWrites": 0,
-    "smuggledHostFiles": 0,
-    "modulePortsBags": 0,
-    "studioServiceLocatorCalls": 0,
-    "overlongCodeLines": 0,
-    "runtimeHostLayerViolations": 0,
-    "moduleRootSubpathExports": 0,
-    "moduleRootFiles": 0,
-    "webRawFetchCalls": 0,
-    "hostDeepInternalImports": {
-      "modules": 224,
-      "executors": 41,
-      "kernel": 75
+      "kernel": 148
     }
   }
 }
