@@ -4,7 +4,7 @@ import {
   projectTransferBridge,
   selectTransitionPrimer,
   type TransferBridgeInput,
-} from './views/transfer-bridge.ts';
+} from './transfer-bridge.ts';
 
 const baseBridge = (outcome: 'correct' | 'partial' | 'incorrect', submitted = true): TransferBridgeInput => ({
   submitted,
