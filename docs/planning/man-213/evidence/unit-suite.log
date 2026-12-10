@@ -1,0 +1,19 @@
+
+ RUN  v5.1.0 /private/tmp/mk-man213
+
+ ✓ runtime/host/companion/test/tomorrow-warmup.test.ts > re-projects paper completion state for tomorrow so completed today papers still surface and stay locked for tomorrow warmup 11ms
+ ✓ runtime/host/companion/test/tomorrow-warmup.test.ts > translates TomorrowWarmupConflict into HTTP 409 RequestError so client clears pending rule state 0ms
+ ✓ runtime/host/companion/test/prd-counterexamples.test.ts > PRD §9.1 rejects an old candidate after correction 1075ms
+ ✓ runtime/host/companion/test/prd-counterexamples.test.ts > PRD §9.4 witnesses the last gather read and rejects after its correction 620ms
+ ✓ runtime/host/companion/test/prd-counterexamples.test.ts > PRD §9.7 keeps grading after mastery fails 736ms
+ ✓ runtime/host/companion/test/prd-counterexamples.test.ts > PRD §9.9 keeps a readable outcome when the last method is disabled 646ms
+ ✓ runtime/host/companion/test/prd-counterexamples.test.ts > PRD §9.6 distinguishes command replay from two identical real answers 604ms
+ ✓ runtime/host/companion/test/prd-counterexamples.test.ts > PRD §9.10 retains Today and judgments when its model effects fail 688ms
+ ✓ runtime/host/companion/test/prd-counterexamples.test.ts > PRD §9.5 keeps lost provider results unknown and replays without a second charge 531ms
+ ✓ runtime/host/companion/test/prd-counterexamples.test.ts > PRD §9.8 keeps a learner correction and exposes a re-extraction difference as a proposal 624ms
+
+ Test Files  2 passed (2)
+      Tests  10 passed (10)
+   Start at  00:57:44
+   Duration  5.90s (tests 82%, import 10%, transform 8%)
+

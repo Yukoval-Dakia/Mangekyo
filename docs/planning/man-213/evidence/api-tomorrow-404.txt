@@ -1,0 +1,12 @@
+HTTP/1.1 404 Not Found
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+Date: Thu, 10 Dec 2026 15:56:16 GMT
+Connection: keep-alive
+Keep-Alive: timeout=65
+Transfer-Encoding: chunked
+
+{"error":"这个入口不存在。"}

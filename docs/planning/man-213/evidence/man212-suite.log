@@ -1,0 +1,16 @@
+
+ RUN  v5.1.0 /private/tmp/mk-man213
+
+ ✓ |pg-shared| kernel/src/prd-counterexamples.pg.test.ts > PRD §9.2 serializes candidate versus correction (corrected first) 202ms
+ ✓ |pg-shared| kernel/src/prd-counterexamples.pg.test.ts > PRD §9.2 serializes candidate versus correction (accepted first) 83ms
+ ✓ |pg-shared| runtime/host/companion/test/intake-question-cards.pg.test.ts > intake question cards in PostgreSQL > retries failed vision, rejects stale or manual states, and exposes exact card revisions 281ms
+ ✓ |pg-shared| runtime/host/companion/test/intake-question-cards.pg.test.ts > intake question cards in PostgreSQL > confirms workbooks and bank questions with consent, idempotence and a complete erasure closure 140ms
+ ✓ |pg-shared| runtime/host/companion/test/intake-question-cards.pg.test.ts > intake question cards in PostgreSQL > updates Today after correcting an answer and saving a practice paper 160ms
+ ✓ |pg-shared| runtime/host/companion/test/intake-question-cards.pg.test.ts > intake question cards in PostgreSQL > regrades historical answers and retires the review without claiming independence 322ms
+ ✓ |pg-shared| runtime/host/companion/test/intake-question-cards.pg.test.ts > intake question cards in PostgreSQL > waits for a current verification slot and keeps unverified red marks in Today 156ms
+
+ Test Files  2 passed (2)
+      Tests  7 passed (7)
+   Start at  00:57:40
+   Duration  2.78s (tests 54%, import 26%, transform 20%)
+

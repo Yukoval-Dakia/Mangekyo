@@ -1,0 +1,97 @@
+
+> mangekyo@ check:contracts /private/tmp/mk-man213
+> node scripts/check-frozen-contracts.mjs
+
+check-frozen-contracts: OK (25 frozen contract files verified)
+
+> mangekyo@ build:kernel /private/tmp/mk-man213
+> tsrs -p kernel/tsconfig.build.json
+
+
+> mangekyo@ typecheck /private/tmp/mk-man213
+> pnpm build:kernel && tsrs --noEmit && pnpm --filter @mangekyo/web typecheck
+
+
+> mangekyo@ build:kernel /private/tmp/mk-man213
+> tsrs -p kernel/tsconfig.build.json
+
+
+> @mangekyo/web@ typecheck /private/tmp/mk-man213/surfaces/web
+> tsrs --noEmit
+
+
+> mangekyo@ check:structure /private/tmp/mk-man213
+> node scripts/check-structure.mjs
+
+check-structure: OK (69 kernel / 7811L, 14 contracts / 3354L, 8 presentation-runtime / 1536L, 583 module files, 146 executor files, 107 runtime / 39786L merged, 6 shared / 1317L, 295 web / 52780L [47314 code + 5466 css]; ratchets: fakeExports=0, rawSql=0, coreDml=0, smuggledHost=0, portsBags=0, serviceLocator=0, overlong=0, hostLayers=0, rootExports=0, rootFiles=0, webRawFetch=0, webAltTransportCalls=0, hostDeep(m/e/k)=1/0/4, testLayers=0/381; no-orphan-wiring: 139 cmds, 15 derivers, 11 tools, 230 routes)
+
+> mangekyo@ check:baseline-direction /private/tmp/mk-man213
+> node scripts/check-baseline-direction.mjs
+
+check-baseline-direction: OK (base 87e93becb25f35afbd9ed9d980c1a20e72f57667 via origin/main; 0 raise(s), 0 addition(s), 0 removal(s) covered by ADR; 0 lower)
+
+> mangekyo@ check:test-budget /private/tmp/mk-man213
+> node scripts/check-test-budget.mjs
+
+{
+  "mode": "test-health-report",
+  "prodNonEmptyLines": 184681,
+  "testNonEmptyLines": 54963,
+  "testRatio": 0.2294,
+  "webTestFiles": 55,
+  "webInteractiveTestFiles": 20,
+  "layers": {
+    "kernel": {
+      "prodNonEmptyLines": 7596,
+      "testNonEmptyLines": 3444,
+      "testRatio": 0.312
+    },
+    "modules": {
+      "prodNonEmptyLines": 54386,
+      "testNonEmptyLines": 11021,
+      "testRatio": 0.1685
+    },
+    "executors": {
+      "prodNonEmptyLines": 26965,
+      "testNonEmptyLines": 7027,
+      "testRatio": 0.2067
+    },
+    "runtime": {
+      "prodNonEmptyLines": 38429,
+      "testNonEmptyLines": 16959,
+      "testRatio": 0.3062
+    },
+    "surfaces/web": {
+      "prodNonEmptyLines": 44675,
+      "testNonEmptyLines": 8323,
+      "testRatio": 0.157
+    },
+    "packages": {
+      "prodNonEmptyLines": 4558,
+      "testNonEmptyLines": 1651,
+      "testRatio": 0.2659
+    },
+    "surfaces/shared": {
+      "prodNonEmptyLines": 1236,
+      "testNonEmptyLines": 160,
+      "testRatio": 0.1146
+    },
+    "scripts": {
+      "prodNonEmptyLines": 4433,
+      "testNonEmptyLines": 5867,
+      "testRatio": 0.5696
+    },
+    "other": {
+      "prodNonEmptyLines": 2403,
+      "testNonEmptyLines": 511,
+      "testRatio": 0.1754
+    }
+  },
+  "warnings": [],
+  "violations": []
+}
+
+> mangekyo@ test:boundary /private/tmp/mk-man213
+> node kernel/test/package-boundary/check.mjs
+
+Packed consumer compiles and runs; Db imports are rejected outside the host API.

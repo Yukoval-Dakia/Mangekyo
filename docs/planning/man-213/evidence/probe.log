@@ -1,0 +1,736 @@
+
+ RUN  v5.1.0 /private/tmp/mk-man213
+
+stdout | runtime/host/companion/test/man213-tomorrow-old-item.pg.test.ts > MAN-213 tomorrow old item forensics > question-card entry: D to B, today review, tomorrow projection and HTTP shape
+{
+ "entry": "question-card",
+ "now": "2026-12-10T02:00:00Z",
+ "timeZone": "UTC",
+ "material": "558D6DEC11309054DE38A438CE",
+ "draftId": "draft-q-3",
+ "frozen": {
+  "budgetMinutes": 15,
+  "budgetBasis": "先排 15 分钟",
+  "assumedMinutes": 15,
+  "totalMinutes": 9,
+  "rules": [],
+  "paused": false,
+  "day": "2026-12-10"
+ },
+ "before": {
+  "card": {
+   "draftId": "draft-q-3",
+   "index": 3,
+   "number": "3",
+   "kind": "single_choice",
+   "stem": "计算 1+1",
+   "options": [
+    {
+     "label": "A",
+     "text": "1"
+    },
+    {
+     "label": "B",
+     "text": "2"
+    },
+    {
+     "label": "C",
+     "text": "3"
+    },
+    {
+     "label": "D",
+     "text": "4"
+    }
+   ],
+   "studentAnswer": {
+    "status": "present",
+    "text": "D"
+   },
+   "redPenMark": {
+    "verdict": "wrong",
+    "marks": [],
+    "correction": "2",
+    "score": "0"
+   },
+   "isRedPenError": true,
+   "unclearNotice": null,
+   "defaultSelected": true,
+   "conceptTags": [],
+   "referenceRev": 1,
+   "historicalGrade": {
+    "verdict": "incorrect",
+    "basis": "confirmed-reference"
+   }
+  },
+  "mastery": {
+   "id": "75EC7MF36BK7PGMVAFYXP47E8E",
+   "rev": 1,
+   "factType": "content.asset",
+   "entityKind": "concept",
+   "title": "试点加法",
+   "aliases": [],
+   "summary": null,
+   "counts": {
+    "questions": 1,
+    "textbooks": 0,
+    "notes": 0,
+    "externalBlocks": 0
+   },
+   "mastery": {
+    "status": "unknown",
+    "retrievability": null,
+    "independentCount": 0,
+    "basisRefs": [],
+    "reason": "no-independent-evidence",
+    "recentPaperReview": {
+     "correct": 0,
+     "incorrect": 1,
+     "independence": "unknown",
+     "basisRefs": [
+      {
+       "id": "3C1E2EB918CDD11916ADEF0482",
+       "rev": 2,
+       "type": "activity.intakeDocument"
+      }
+     ]
+    }
+   },
+   "crossingAt": null,
+   "stabilityDays": null,
+   "strategicState": "core",
+   "visualRole": "active",
+   "dimmed": false,
+   "suppressRedAlert": false,
+   "strategicLabel": null
+  },
+  "tomorrowWarmup": {
+   "day": "2026-12-11",
+   "timeZone": "UTC",
+   "state": "empty"
+  },
+  "review": {
+   "id": "captured-review:558D6DEC11309054DE38A438CE@2",
+   "minutes": 3,
+   "open": {
+    "kind": "material",
+    "id": "558D6DEC11309054DE38A438CE",
+    "rev": 2
+   },
+   "kind": "review",
+   "reason": "第 3 题核验判错。",
+   "evidence": [
+    "3C1E2EB918CDD11916ADEF0482@2",
+    "1WT3DHPD0602J77643CB5CM482@1"
+   ]
+  },
+  "todayIds": [
+   "captured-review:558D6DEC11309054DE38A438CE@2",
+   "concept:75EC7MF36BK7PGMVAFYXP47E8E@1"
+  ],
+  "list": [
+   {
+    "id": "captured-review:558D6DEC11309054DE38A438CE@2",
+    "title": "回练《man213-q3》的 1 道核验错题",
+    "topic": "man213-q3",
+    "kind": "review",
+    "input": "write",
+    "minutes": 3,
+    "open": {
+     "kind": "material",
+     "id": "558D6DEC11309054DE38A438CE",
+     "rev": 2
+    },
+    "durationBasis": "按每题约 3 分钟估算。",
+    "reason": "第 3 题核验判错。",
+    "evidence": [
+     "3C1E2EB918CDD11916ADEF0482@2",
+     "1WT3DHPD0602J77643CB5CM482@1"
+    ],
+    "delayImpact": "回练后可以核对这类题是否已经做会。"
+   },
+   {
+    "id": "concept:75EC7MF36BK7PGMVAFYXP47E8E@1",
+    "title": "摸底自测：试点加法（1 题）",
+    "topic": "试点加法",
+    "kind": "probe",
+    "minutes": 6,
+    "durationBasis": "关联 1 道题，按 6 分钟集中摸底/巩固估算。",
+    "input": "tap",
+    "open": {
+     "kind": "activity",
+     "id": "75EC7MF36BK7PGMVAFYXP47E8E",
+     "rev": 1
+    },
+    "reason": "还没摸过底，先测一测更稳妥，题库已关联 1 道题可直接开练",
+    "evidence": [
+     "concept:75EC7MF36BK7PGMVAFYXP47E8E@1"
+    ],
+    "delayImpact": "推迟后该概念仍缺少独立作答证据，后续计划难以精准分配复习权重。",
+    "linkedQuestionCount": 1
+   }
+  ]
+ },
+ "httpBefore": {
+  "today": {
+   "day": "2026-12-10",
+   "tomorrowWarmup": {
+    "day": "2026-12-11",
+    "timeZone": "UTC",
+    "state": "empty"
+   },
+   "items": [
+    "concept:75EC7MF36BK7PGMVAFYXP47E8E@1",
+    "captured-review:558D6DEC11309054DE38A438CE@2"
+   ]
+  },
+  "dayParam": {
+   "day": "2026-12-10",
+   "tomorrowWarmup": {
+    "day": "2026-12-11",
+    "timeZone": "UTC",
+    "state": "empty"
+   }
+  },
+  "tomorrowRoute": {
+   "status": 404,
+   "body": "{\"error\":\"这个入口不存在。\"}"
+  }
+ },
+ "save": 200,
+ "replay": 200,
+ "staleEditor": 409,
+ "lateVisionWrites": [],
+ "after": {
+  "card": {
+   "draftId": "draft-q-3",
+   "index": 3,
+   "number": "3",
+   "kind": "single_choice",
+   "stem": "计算 1+1",
+   "options": [
+    {
+     "label": "A",
+     "text": "1"
+    },
+    {
+     "label": "B",
+     "text": "2"
+    },
+    {
+     "label": "C",
+     "text": "3"
+    },
+    {
+     "label": "D",
+     "text": "4"
+    }
+   ],
+   "studentAnswer": {
+    "status": "present",
+    "text": "B",
+    "learnerCorrected": true
+   },
+   "redPenMark": {
+    "verdict": "wrong",
+    "marks": [],
+    "correction": "2",
+    "score": "0"
+   },
+   "isRedPenError": true,
+   "unclearNotice": null,
+   "defaultSelected": false,
+   "conceptTags": [],
+   "referenceRev": 1,
+   "historicalGrade": {
+    "verdict": "correct",
+    "basis": "confirmed-reference"
+   }
+  },
+  "mastery": {
+   "id": "75EC7MF36BK7PGMVAFYXP47E8E",
+   "rev": 1,
+   "factType": "content.asset",
+   "entityKind": "concept",
+   "title": "试点加法",
+   "aliases": [],
+   "summary": null,
+   "counts": {
+    "questions": 1,
+    "textbooks": 0,
+    "notes": 0,
+    "externalBlocks": 0
+   },
+   "mastery": {
+    "status": "unknown",
+    "retrievability": null,
+    "independentCount": 0,
+    "basisRefs": [],
+    "reason": "no-independent-evidence",
+    "recentPaperReview": {
+     "correct": 1,
+     "incorrect": 0,
+     "independence": "unknown",
+     "basisRefs": [
+      {
+       "id": "3C1E2EB918CDD11916ADEF0482",
+       "rev": 3,
+       "type": "activity.intakeDocument"
+      }
+     ]
+    }
+   },
+   "crossingAt": null,
+   "stabilityDays": null,
+   "strategicState": "core",
+   "visualRole": "active",
+   "dimmed": false,
+   "suppressRedAlert": false,
+   "strategicLabel": null
+  },
+  "tomorrowWarmup": {
+   "day": "2026-12-11",
+   "timeZone": "UTC",
+   "state": "suggested",
+   "activityId": "2782873A51095D78768FD0D4E4@1",
+   "title": "man213-q3（错题复盘）",
+   "minutes": 3,
+   "open": {
+    "kind": "activity",
+    "id": "2782873A51095D78768FD0D4E4",
+    "rev": 1
+   }
+  },
+  "review": null,
+  "todayIds": [
+   "2782873A51095D78768FD0D4E4@1",
+   "concept:75EC7MF36BK7PGMVAFYXP47E8E@1"
+  ],
+  "list": [
+   {
+    "id": "2782873A51095D78768FD0D4E4@1",
+    "title": "man213-q3（错题复盘）",
+    "topic": "man213-q3（错题复盘）",
+    "kind": "review",
+    "minutes": 3,
+    "durationBasis": "按每题约 3 分钟估算。",
+    "input": "write",
+    "open": {
+     "kind": "activity",
+     "id": "2782873A51095D78768FD0D4E4",
+     "rev": 1
+    },
+    "reason": "这份拍卷回练已经保存，可以直接作答。",
+    "evidence": [
+     "2782873A51095D78768FD0D4E4@1"
+    ],
+    "delayImpact": "推迟后，这份练习的本次作答结果仍未知。"
+   },
+   {
+    "id": "concept:75EC7MF36BK7PGMVAFYXP47E8E@1",
+    "title": "摸底自测：试点加法（1 题）",
+    "topic": "试点加法",
+    "kind": "probe",
+    "minutes": 6,
+    "durationBasis": "关联 1 道题，按 6 分钟集中摸底/巩固估算。",
+    "input": "tap",
+    "open": {
+     "kind": "activity",
+     "id": "75EC7MF36BK7PGMVAFYXP47E8E",
+     "rev": 1
+    },
+    "reason": "还没摸过底，先测一测更稳妥，题库已关联 1 道题可直接开练",
+    "evidence": [
+     "concept:75EC7MF36BK7PGMVAFYXP47E8E@1"
+    ],
+    "delayImpact": "推迟后该概念仍缺少独立作答证据，后续计划难以精准分配复习权重。",
+    "linkedQuestionCount": 1
+   }
+  ]
+ },
+ "httpAfter": {
+  "today": {
+   "day": "2026-12-10",
+   "tomorrowWarmup": {
+    "day": "2026-12-11",
+    "timeZone": "UTC",
+    "state": "suggested",
+    "activityId": "2782873A51095D78768FD0D4E4@1",
+    "title": "man213-q3（错题复盘）",
+    "minutes": 3,
+    "open": {
+     "kind": "activity",
+     "id": "2782873A51095D78768FD0D4E4",
+     "rev": 1
+    }
+   }
+  },
+  "tomorrowRoute": {
+   "status": 404,
+   "body": "{\"error\":\"这个入口不存在。\"}"
+  }
+ },
+ "revisions": [
+  {
+   "rev": 2,
+   "tick": "2",
+   "command": "activity.completeVisionIntake",
+   "commandId": "1916536F1DA90E878A4D79C00F",
+   "author": "learner",
+   "sticky": true,
+   "answer": "D"
+  },
+  {
+   "rev": 3,
+   "tick": "6",
+   "command": "activity.correctIntakeText",
+   "commandId": "C44FAD9FD1C096E26E530798E2",
+   "author": "learner",
+   "sticky": true,
+   "answer": "B"
+  }
+ ],
+ "tomorrowPlan": [
+  {
+   "id": "captured-review:558D6DEC11309054DE38A438CE@2",
+   "open": {
+    "kind": "material",
+    "id": "558D6DEC11309054DE38A438CE",
+    "rev": 2
+   }
+  }
+ ],
+ "paperStatus": 201,
+ "withPaper": {
+  "tomorrowWarmup": {
+   "day": "2026-12-11",
+   "timeZone": "UTC",
+   "state": "suggested",
+   "activityId": "2782873A51095D78768FD0D4E4@1",
+   "title": "man213-q3（错题复盘）",
+   "minutes": 3,
+   "open": {
+    "kind": "activity",
+    "id": "2782873A51095D78768FD0D4E4",
+    "rev": 1
+   }
+  },
+  "review": {
+   "id": "captured-review:558D6DEC11309054DE38A438CE@2",
+   "minutes": 3,
+   "open": {
+    "kind": "material",
+    "id": "558D6DEC11309054DE38A438CE",
+    "rev": 2
+   },
+   "kind": "review",
+   "reason": "第 3 题核验判错。",
+   "evidence": [
+    "3C1E2EB918CDD11916ADEF0482@2",
+    "1WT3DHPD0602J77643CB5CM482@1"
+   ]
+  }
+ },
+ "paperLock": {
+  "day": "2026-12-11",
+  "timeZone": "UTC",
+  "state": "locked",
+  "activityId": "2782873A51095D78768FD0D4E4@1",
+  "title": "man213-q3（错题复盘）",
+  "minutes": 3,
+  "open": {
+   "kind": "activity",
+   "id": "2782873A51095D78768FD0D4E4",
+   "rev": 1
+  }
+ },
+ "retryVision": 409,
+ "revocation": {
+  "before": {
+   "id": "captured-review:C006E6B0B10A9925C98512D4E2@2"
+  },
+  "after": null,
+  "revoked": {
+   "id": "C006E6B0B10A9925C98512D4E2",
+   "rev": 3,
+   "teaching": false,
+   "changed": true
+  },
+  "secondWarmup": {
+   "day": "2026-12-11",
+   "timeZone": "UTC",
+   "state": "suggested",
+   "activityId": "2782873A51095D78768FD0D4E4@1",
+   "title": "man213-q3（错题复盘）",
+   "minutes": 3,
+   "open": {
+    "kind": "activity",
+    "id": "2782873A51095D78768FD0D4E4",
+    "rev": 1
+   }
+  }
+ },
+ "warmupWithReview": {
+  "day": "2026-12-11",
+  "timeZone": "UTC",
+  "state": "empty"
+ },
+ "warmupWithActivity": {
+  "day": "2026-12-11",
+  "timeZone": "UTC",
+  "state": "suggested",
+  "activityId": "unrelated-pack@1",
+  "minutes": 3,
+  "open": {
+   "kind": "activity",
+   "id": "unrelated-pack",
+   "rev": 1
+  }
+ },
+ "locked": {
+  "day": "2026-12-11",
+  "timeZone": "UTC",
+  "state": "locked",
+  "activityId": "unrelated-pack@1",
+  "minutes": 3,
+  "open": {
+   "kind": "activity",
+   "id": "unrelated-pack",
+   "rev": 1
+  }
+ }
+}
+
+ ✓ |pg-shared| runtime/host/companion/test/man213-tomorrow-old-item.pg.test.ts > MAN-213 tomorrow old item forensics > question-card entry: D to B, today review, tomorrow projection and HTTP shape 680ms
+stdout | runtime/host/companion/test/man213-tomorrow-old-item.pg.test.ts > MAN-213 tomorrow old item forensics > companion entry: independent learner copy, chat claims a fix but writes nothing
+{
+ "debug": "work",
+ "workBefore": [
+  {
+   "slot_type": "activity.intakeVisionExtraction",
+   "slot_key": "3B6924CB0173A7A2D8DA6D2C72",
+   "deriver": "activity.visionPaperExtraction",
+   "state": "ready"
+  },
+  {
+   "slot_type": "activity.teachingFeedback",
+   "slot_key": "2ECFAFBEEED166B9B1C058725C",
+   "deriver": "activity/evidence-tutor",
+   "state": "ready"
+  }
+ ],
+ "session": {
+  "id": "2ECFAFBEEED166B9B1C058725C",
+  "caseId": "companion",
+  "currentTurnId": "2ECFAFBEEED166B9B1C058725C",
+  "status": "pending",
+  "backgroundUnderstanding": {
+   "allowed": false,
+   "rev": 1,
+   "accessEpoch": "0"
+  },
+  "pendingAnswer": "第 3 题我当时选的是 B，不是 D，帮我改过来。",
+  "artifacts": [],
+  "turns": []
+ }
+}
+
+stdout | runtime/host/companion/test/man213-tomorrow-old-item.pg.test.ts > MAN-213 tomorrow old item forensics > companion entry: independent learner copy, chat claims a fix but writes nothing
+{
+ "entry": "companion",
+ "now": "2026-12-10T02:00:00Z",
+ "timeZone": "UTC",
+ "material": "9B358497F54C88FB7E6EA8B752",
+ "draftId": "draft-q-3",
+ "sessionId": "2ECFAFBEEED166B9B1C058725C",
+ "modelRequests": [
+  {
+   "round": 0,
+   "hasToolResult": false,
+   "tools": [
+    "python",
+    "read_file",
+    "write_file",
+    "mount_artifact",
+    "open_tool_result"
+   ],
+   "toolMessages": []
+  },
+  {
+   "round": 1,
+   "hasToolResult": true,
+   "tools": [
+    "python",
+    "read_file",
+    "write_file",
+    "mount_artifact",
+    "open_tool_result"
+   ],
+   "toolMessages": [
+    "{\"items\":[],\"message\":\"本轮没有匹配的已授权工具。可换用更具体的任务词或准确工具名，也可用当前工具继续。\"}"
+   ]
+  }
+ ],
+ "turns": [
+  {
+   "message": "好的，第 3 题我已经改成 B 了，判分也更新为正确。",
+   "answer": "第 3 题我当时选的是 B，不是 D，帮我改过来。"
+  }
+ ],
+ "before": {
+  "card": {
+   "draftId": "draft-q-3",
+   "index": 3,
+   "number": "3",
+   "kind": "single_choice",
+   "stem": "计算 1+1",
+   "options": [
+    {
+     "label": "A",
+     "text": "1"
+    },
+    {
+     "label": "B",
+     "text": "2"
+    },
+    {
+     "label": "C",
+     "text": "3"
+    },
+    {
+     "label": "D",
+     "text": "4"
+    }
+   ],
+   "studentAnswer": {
+    "status": "present",
+    "text": "D"
+   },
+   "redPenMark": {
+    "verdict": "wrong",
+    "marks": [],
+    "correction": "2",
+    "score": "0"
+   },
+   "isRedPenError": true,
+   "unclearNotice": null,
+   "defaultSelected": true,
+   "conceptTags": [],
+   "referenceRev": 1,
+   "historicalGrade": {
+    "verdict": "incorrect",
+    "basis": "confirmed-reference"
+   }
+  },
+  "tomorrowWarmup": {
+   "day": "2026-12-11",
+   "timeZone": "UTC",
+   "state": "empty"
+  },
+  "review": {
+   "id": "captured-review:9B358497F54C88FB7E6EA8B752@2",
+   "title": "回练《man213-companion-q3》的 1 道核验错题",
+   "topic": "man213-companion-q3",
+   "kind": "review",
+   "input": "write",
+   "minutes": 3,
+   "open": {
+    "kind": "material",
+    "id": "9B358497F54C88FB7E6EA8B752",
+    "rev": 2
+   },
+   "durationBasis": "按每题约 3 分钟估算。",
+   "reason": "第 3 题核验判错。",
+   "evidence": [
+    "3B6924CB0173A7A2D8DA6D2C72@2",
+    "07ZAEAGQ7HKSKK2Y5EHX2KQPVV@1"
+   ],
+   "delayImpact": "回练后可以核对这类题是否已经做会。"
+  }
+ },
+ "after": {
+  "card": {
+   "draftId": "draft-q-3",
+   "index": 3,
+   "number": "3",
+   "kind": "single_choice",
+   "stem": "计算 1+1",
+   "options": [
+    {
+     "label": "A",
+     "text": "1"
+    },
+    {
+     "label": "B",
+     "text": "2"
+    },
+    {
+     "label": "C",
+     "text": "3"
+    },
+    {
+     "label": "D",
+     "text": "4"
+    }
+   ],
+   "studentAnswer": {
+    "status": "present",
+    "text": "D"
+   },
+   "redPenMark": {
+    "verdict": "wrong",
+    "marks": [],
+    "correction": "2",
+    "score": "0"
+   },
+   "isRedPenError": true,
+   "unclearNotice": null,
+   "defaultSelected": true,
+   "conceptTags": [],
+   "referenceRev": 1,
+   "historicalGrade": {
+    "verdict": "incorrect",
+    "basis": "confirmed-reference"
+   }
+  },
+  "tomorrowWarmup": {
+   "day": "2026-12-11",
+   "timeZone": "UTC",
+   "state": "empty"
+  },
+  "review": {
+   "id": "captured-review:9B358497F54C88FB7E6EA8B752@2",
+   "title": "回练《man213-companion-q3》的 1 道核验错题",
+   "topic": "man213-companion-q3",
+   "kind": "review",
+   "input": "write",
+   "minutes": 3,
+   "open": {
+    "kind": "material",
+    "id": "9B358497F54C88FB7E6EA8B752",
+    "rev": 2
+   },
+   "durationBasis": "按每题约 3 分钟估算。",
+   "reason": "第 3 题核验判错。",
+   "evidence": [
+    "3B6924CB0173A7A2D8DA6D2C72@2",
+    "07ZAEAGQ7HKSKK2Y5EHX2KQPVV@1"
+   ],
+   "delayImpact": "回练后可以核对这类题是否已经做会。"
+  }
+ },
+ "correctionCommands": [],
+ "commands": [
+  "activity.captureIntake",
+  "activity.completeVisionIntake",
+  "content.confirmIntakeQuestions",
+  "activity.submitTurn"
+ ]
+}
+
+ ✓ |pg-shared| runtime/host/companion/test/man213-tomorrow-old-item.pg.test.ts > MAN-213 tomorrow old item forensics > companion entry: independent learner copy, chat claims a fix but writes nothing 281ms
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  00:56:09
+   Duration  2.48s (tests 42%, import 31%, transform 27%)
+
