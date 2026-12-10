@@ -49,12 +49,24 @@ jobs:
   repository:
     name: Structure and test budget
     runs-on: ubuntu-24.04
+    env:
+      GITHUB_EVENT_BEFORE: ${{ github.event.before }}
     steps:
       - name: Check out source with full history for baseline direction
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Fetch push base commit for baseline direction
+        if: github.event_name == 'push'
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ -z "$EVENT_BEFORE" || "$EVENT_BEFORE" =~ ^0+$ ]]; then
+            echo "No previous commit for this push; baseline direction will report an explicit skip."
+            exit 0
+          fi
+          git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null || git fetch --no-tags origin "$EVENT_BEFORE"
       - *pnpm
       - *node
       - *install

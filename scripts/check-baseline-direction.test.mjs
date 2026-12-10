@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   bucketMentionTokens,
@@ -9,6 +10,7 @@ import {
   diffNumericLeaves,
   evaluateBaselineDirection,
   flattenNumericLeaves,
+  resolveBaseCommit,
 } from './check-baseline-direction.mjs';
 
 function evaluate(base, head, adrTexts = []) {
@@ -48,6 +50,7 @@ async function writeBaseline(root, data) {
 function commitAll(root, message) {
   git(root, ['add', '--all']);
   git(root, ['commit', '-q', '-m', message]);
+  return git(root, ['rev-parse', 'HEAD']).trim();
 }
 
 describe('check-baseline-direction', () => {
@@ -66,7 +69,7 @@ describe('check-baseline-direction', () => {
     ]);
   });
 
-  it('passes a pure ratchet-down: every value decreases and removed buckets are allowed', () => {
+  it('treats removed buckets like raises: a removal passes only with an ADR', () => {
     const { lowered, removed } = diffNumericLeaves(
       flattenNumericLeaves({ lineBudgets: { kernel: 100, modules: { plan: 60 } } }),
       flattenNumericLeaves({ lineBudgets: { kernel: 90 } }),
@@ -74,10 +77,15 @@ describe('check-baseline-direction', () => {
     expect(lowered.map(change => `${change.key}:${change.from}->${change.to}`)).toEqual(['lineBudgets.kernel:100->90']);
     expect(removed.map(change => change.key)).toEqual(['lineBudgets.modules.plan']);
 
-    const result = evaluate({ lineBudgets: { kernel: 100 } }, { lineBudgets: { kernel: 90 } });
-    expect(result.ok).toBe(true);
-    expect(result.raised).toEqual([]);
-    expect(result.uncovered).toEqual([]);
+    const base = { lineBudgets: { kernel: 100, modules: { plan: 60 } } };
+    const head = { lineBudgets: { kernel: 90 } };
+    const noAdr = evaluate(base, head);
+    expect(noAdr.ok).toBe(false);
+    expect(noAdr.uncoveredRemoved.map(change => change.key)).toEqual(['lineBudgets.modules.plan']);
+
+    const withAdr = evaluate(base, head, ['Delete `lineBudgets.modules.plan` with the retired module.']);
+    expect(withAdr.ok).toBe(true);
+    expect(withAdr.coveredRemoved).toHaveLength(1);
   });
 
   it('fails a raise without an ADR that mentions the bucket', () => {
@@ -123,11 +131,26 @@ describe('check-baseline-direction', () => {
     expect(wrongSubKey.ok).toBe(false);
   });
 
-  it('allows new buckets but reports them for the PR description', () => {
-    const result = evaluate({ lineBudgets: { kernel: 100 } }, { lineBudgets: { kernel: 100, modules: { plan: 30 } } });
-    expect(result.ok).toBe(true);
-    expect(result.raised).toEqual([]);
-    expect(result.added).toEqual([{ key: 'lineBudgets.modules.plan', value: 30 }]);
+  it('treats new buckets like raises: an added key passes only with an ADR', () => {
+    const base = { lineBudgets: { kernel: 100 } };
+    const head = { lineBudgets: { kernel: 100, modules: { plan: 30 } } };
+    const noAdr = evaluate(base, head);
+    expect(noAdr.ok).toBe(false);
+    expect(noAdr.uncoveredAdded).toEqual([
+      expect.objectContaining({ key: 'lineBudgets.modules.plan', value: 30 }),
+    ]);
+
+    const withAdr = evaluate(base, head, ['Add `lineBudgets.modules.plan` at 30 for the new module.']);
+    expect(withAdr.ok).toBe(true);
+    expect(withAdr.coveredAdded).toEqual([
+      expect.objectContaining({ key: 'lineBudgets.modules.plan', value: 30, adr: 'docs/adr/0000-test.md' }),
+    ]);
+  });
+
+  it('fails when an added key is a looser ceiling than the existing default', () => {
+    const result = evaluate({}, { lineBudgets: { modules: { web: 15000 } } });
+    expect(result.ok).toBe(false);
+    expect(result.uncoveredAdded.map(change => change.key)).toEqual(['lineBudgets.modules.web']);
   });
 
   it('reads the base from git and accepts a raise with a same-branch ADR', async () => {
@@ -161,6 +184,95 @@ describe('check-baseline-direction', () => {
     });
   });
 
+  it('reads the base from git and requires a same-branch ADR for added buckets', async () => {
+    await withTempGitRepo(async root => {
+      await writeBaseline(root, { lineBudgets: { kernel: 100 } });
+      commitAll(root, 'base');
+      git(root, ['checkout', '-q', '-b', 'feature']);
+      await writeBaseline(root, { lineBudgets: { kernel: 100, modules: { plan: 30 } } });
+      commitAll(root, 'added bucket without ADR');
+
+      const failed = await checkBaselineDirection({ root, baseRef: 'main', env: {} });
+      expect(failed.ok).toBe(false);
+      expect(failed.uncoveredAdded[0]).toMatchObject({ key: 'lineBudgets.modules.plan', value: 30 });
+
+      await writeFile(root, 'docs/adr/0022-test.md', '# ADR\n\nAdd `lineBudgets.modules.plan` at 30.\n');
+      commitAll(root, 'add ADR');
+      const passed = await checkBaselineDirection({ root, baseRef: 'main', env: {} });
+      expect(passed.ok).toBe(true);
+      expect(passed.coveredAdded).toHaveLength(1);
+    });
+  });
+
+  it('reads the base from git and requires a same-branch ADR for removed buckets', async () => {
+    await withTempGitRepo(async root => {
+      await writeBaseline(root, { lineBudgets: { kernel: 100, modules: { plan: 30 } } });
+      commitAll(root, 'base');
+      git(root, ['checkout', '-q', '-b', 'feature']);
+      await writeBaseline(root, { lineBudgets: { kernel: 100 } });
+      await writeFile(root, 'docs/adr/0023-test.md', '# ADR\n\nDelete `lineBudgets.modules.plan`.\n');
+      commitAll(root, 'remove bucket with ADR');
+
+      const result = await checkBaselineDirection({ root, baseRef: 'main', env: {} });
+      expect(result.ok).toBe(true);
+      expect(result.skipped).toBe(false);
+      expect(result.coveredRemoved).toHaveLength(1);
+    });
+  });
+
+  it('uses GITHUB_EVENT_BEFORE as the push base instead of origin/main', async () => {
+    await withTempGitRepo(async root => {
+      await writeBaseline(root, { lineBudgets: { kernel: 100 } });
+      commitAll(root, 'base');
+      const before = git(root, ['rev-parse', 'HEAD']).trim();
+      await writeBaseline(root, { lineBudgets: { kernel: 120 } });
+      commitAll(root, 'direct push raise');
+      // A direct push to main updates origin/main to HEAD; the old fallback saw an empty diff.
+      git(root, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+
+      const result = await checkBaselineDirection({ root, env: { GITHUB_EVENT_BEFORE: before } });
+      expect(result.ok).toBe(false);
+      expect(result.base).toBe(before);
+      expect(result.baseSource).toBe('GITHUB_EVENT_BEFORE');
+      expect(result.uncovered[0]).toMatchObject({ key: 'lineBudgets.kernel', from: 100, to: 120 });
+    });
+  });
+
+  it('keeps GITHUB_BASE_REF as the pull request base even when event.before is present', async () => {
+    await withTempGitRepo(async root => {
+      await writeBaseline(root, { lineBudgets: { kernel: 100 } });
+      commitAll(root, 'base');
+      const base = git(root, ['rev-parse', 'HEAD']).trim();
+      git(root, ['update-ref', 'refs/remotes/origin/main', base]);
+      await writeBaseline(root, { lineBudgets: { kernel: 90 } });
+      commitAll(root, 'feature lower');
+      const eventBefore = git(root, ['rev-parse', 'HEAD']).trim();
+      await writeBaseline(root, { lineBudgets: { kernel: 120 } });
+      commitAll(root, 'feature raise');
+
+      const result = await checkBaselineDirection({
+        root,
+        env: { GITHUB_BASE_REF: 'main', GITHUB_EVENT_BEFORE: eventBefore },
+      });
+      expect(result.base).toBe(base);
+      expect(result.baseSource).toBe('GITHUB_BASE_REF');
+      expect(result.uncovered[0]).toMatchObject({ key: 'lineBudgets.kernel', from: 100, to: 120 });
+    });
+  });
+
+  it('skips in GitHub Actions when the event has no before commit', async () => {
+    await withTempGitRepo(async root => {
+      await writeBaseline(root, { lineBudgets: { kernel: 100 } });
+      commitAll(root, 'only commit');
+      git(root, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+
+      const result = await checkBaselineDirection({ root, env: { GITHUB_ACTIONS: 'true' } });
+      expect(result.ok).toBe(true);
+      expect(result.skipped).toBe(true);
+      expect(result.reason).toContain('event.before');
+    });
+  });
+
   it('skips with a hint when no base ref can be resolved', async () => {
     await withTempGitRepo(async root => {
       await writeBaseline(root, { lineBudgets: { kernel: 100 } });
@@ -170,6 +282,39 @@ describe('check-baseline-direction', () => {
       expect(result.ok).toBe(true);
       expect(result.skipped).toBe(true);
       expect(result.reason).toContain('origin/main');
+    });
+  });
+
+  it('resolves event.before for pushes and treats an all-zero before as unusable', async () => {
+    await withTempGitRepo(async root => {
+      await writeBaseline(root, { lineBudgets: { kernel: 100 } });
+      commitAll(root, 'base');
+      const before = git(root, ['rev-parse', 'HEAD']).trim();
+      await writeBaseline(root, { lineBudgets: { kernel: 101 } });
+      commitAll(root, 'next');
+
+      const push = resolveBaseCommit(root, { env: { GITHUB_EVENT_BEFORE: before } });
+      expect(push).toMatchObject({ ok: true, commit: before, source: 'GITHUB_EVENT_BEFORE' });
+
+      const zero = resolveBaseCommit(root, { env: { GITHUB_ACTIONS: 'true', GITHUB_EVENT_BEFORE: '0'.repeat(40) } });
+      expect(zero.ok).toBe(false);
+      expect(zero.explicit).toBe(false);
+    });
+  });
+
+  it('prints an explicit skip marker instead of OK when no base ref exists', async () => {
+    await withTempGitRepo(async root => {
+      await writeBaseline(root, { lineBudgets: { kernel: 100 } });
+      commitAll(root, 'only commit');
+      const script = fileURLToPath(new URL('./check-baseline-direction.mjs', import.meta.url));
+      const result = spawnSync(process.execPath, [script, root], {
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      });
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain('::warning::');
+      expect(result.stderr).toContain('SKIPPED (GATE NOT ENFORCED)');
+      expect(result.stdout).not.toContain('check-baseline-direction: OK');
     });
   });
 });

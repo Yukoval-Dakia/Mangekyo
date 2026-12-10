@@ -35,6 +35,8 @@
   },
   "lineBudgets": {
     "kernel": 7834,
+    "packagesContracts": 3354,
+    "packagesPresentationRuntime": 1536,
     "runtimeTotal": 40248,
     "surfacesShared": 1317,
     "surfacesWeb": 53364,

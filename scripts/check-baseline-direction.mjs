@@ -9,6 +9,15 @@ export const ADR_DIR = 'docs/adr';
 const ADR_FILE_PATTERN = /^docs\/adr\/[^/]+\.md$/;
 
 const BASE_ENV_KEYS = ['MANGEKYO_BASELINE_BASE_REF', 'BASELINE_BASE_REF'];
+const ZERO_COMMIT_PATTERN = /^0+$/;
+
+function isUsableEventBefore(value) {
+  return typeof value === 'string' && value.trim() !== '' && !ZERO_COMMIT_PATTERN.test(value.trim());
+}
+
+function isGitHubActions(env) {
+  return env.GITHUB_ACTIONS === 'true';
+}
 
 function git(root, args) {
   return execFileSync('git', args, {
@@ -65,9 +74,9 @@ export function diffNumericLeaves(baseLeaves, headLeaves) {
   return { raised, lowered, added, removed };
 }
 
-// A raise may cite the full dotted path, the path below its top-level section,
-// or the deepest bucket/sub-key name. The check is intentionally a friction gate,
-// not a hard security boundary.
+// A raise, addition, or removal may cite the full dotted path, the path below its
+// top-level section, or the deepest bucket/sub-key name. The check is intentionally a
+// friction gate, not a hard security boundary.
 export function bucketMentionTokens(key) {
   const tokens = new Set([key]);
   const segments = key.split('.');
@@ -76,45 +85,97 @@ export function bucketMentionTokens(key) {
   return [...tokens];
 }
 
-export function evaluateBaselineDirection({ base, head, adrDocuments = [] }) {
-  const diff = diffNumericLeaves(flattenNumericLeaves(base ?? {}), flattenNumericLeaves(head ?? {}));
+function matchAdrFor(entry, adrDocuments) {
+  const tokens = bucketMentionTokens(entry.key);
+  const adr = adrDocuments.find(document => tokens.some(token => document.text.includes(token)));
+  return adr ? { ...entry, adr: adr.path } : { ...entry, tokens };
+}
+
+function evaluateEntries(entries, adrDocuments) {
   const covered = [];
   const uncovered = [];
-  for (const raise of diff.raised) {
-    const tokens = bucketMentionTokens(raise.key);
-    const adr = adrDocuments.find(document => tokens.some(token => document.text.includes(token)));
-    if (adr) covered.push({ ...raise, adr: adr.path });
-    else uncovered.push({ ...raise, tokens });
+  for (const entry of entries) {
+    const match = matchAdrFor(entry, adrDocuments);
+    if (match.adr) covered.push(match);
+    else uncovered.push(match);
   }
-  return { ok: uncovered.length === 0, ...diff, covered, uncovered };
+  return { covered, uncovered };
+}
+
+export function evaluateBaselineDirection({ base, head, adrDocuments = [] }) {
+  const diff = diffNumericLeaves(flattenNumericLeaves(base ?? {}), flattenNumericLeaves(head ?? {}));
+  const raised = evaluateEntries(diff.raised, adrDocuments);
+  const added = evaluateEntries(diff.added, adrDocuments);
+  const removed = evaluateEntries(diff.removed, adrDocuments);
+  return {
+    ok: raised.uncovered.length === 0 && added.uncovered.length === 0 && removed.uncovered.length === 0,
+    ...diff,
+    covered: raised.covered,
+    uncovered: raised.uncovered,
+    coveredAdded: added.covered,
+    uncoveredAdded: added.uncovered,
+    coveredRemoved: removed.covered,
+    uncoveredRemoved: removed.uncovered,
+  };
+}
+
+function resolveCandidate(root, ref) {
+  if (!tryGit(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).ok) {
+    return { ok: false, attempt: `${ref} (not found)` };
+  }
+  const mergeBase = tryGit(root, ['merge-base', 'HEAD', ref]);
+  if (!mergeBase.ok || mergeBase.output.trim() === '') {
+    return { ok: false, attempt: `${ref} (no merge-base with HEAD)` };
+  }
+  return { ok: true, commit: mergeBase.output.trim() };
 }
 
 export function resolveBaseCommit(root, { baseRef, env = process.env } = {}) {
   const envRef = BASE_ENV_KEYS.map(key => env[key]).find(Boolean);
-  const githubRef = env.GITHUB_BASE_REF ? `origin/${env.GITHUB_BASE_REF}` : null;
-  const explicitRef = baseRef || envRef || githubRef;
-  const candidates = explicitRef ? [{ ref: explicitRef, explicit: true }] : [{ ref: 'origin/main', explicit: false }];
-  const attempts = [];
-  for (const candidate of candidates) {
-    if (!tryGit(root, ['rev-parse', '--verify', '--quiet', `${candidate.ref}^{commit}`]).ok) {
-      attempts.push(`${candidate.ref} (not found)`);
-      continue;
+  const explicitRef = baseRef || envRef;
+  if (explicitRef) {
+    const resolved = resolveCandidate(root, explicitRef);
+    if (!resolved.ok) {
+      return { ok: false, explicit: true, reason: `no usable base ref (tried: ${resolved.attempt})` };
     }
-    const mergeBase = tryGit(root, ['merge-base', 'HEAD', candidate.ref]);
-    if (!mergeBase.ok) {
-      attempts.push(`${candidate.ref} (no merge-base with HEAD)`);
-      continue;
-    }
-    return {
-      ok: true,
-      commit: mergeBase.output.trim(),
-      ref: candidate.ref,
-      explicit: candidate.explicit,
-    };
+    return { ok: true, commit: resolved.commit, ref: explicitRef, source: 'explicit', explicit: true };
   }
+
+  // Pull requests must use the target branch recorded by GitHub.
+  if (env.GITHUB_BASE_REF) {
+    const ref = `origin/${env.GITHUB_BASE_REF}`;
+    const resolved = resolveCandidate(root, ref);
+    if (!resolved.ok) {
+      return { ok: false, explicit: true, reason: `no usable base ref (tried: ${resolved.attempt})` };
+    }
+    return { ok: true, commit: resolved.commit, ref, source: 'GITHUB_BASE_REF', explicit: false };
+  }
+
+  // Pushes must compare against event.before. Falling back to origin/main on a
+  // push to main would compare HEAD with itself and silently produce an empty diff.
+  const eventBefore = typeof env.GITHUB_EVENT_BEFORE === 'string' ? env.GITHUB_EVENT_BEFORE.trim() : '';
+  if (isUsableEventBefore(eventBefore)) {
+    const resolved = resolveCandidate(root, eventBefore);
+    if (resolved.ok) {
+      return { ok: true, commit: resolved.commit, ref: eventBefore, source: 'GITHUB_EVENT_BEFORE', explicit: false };
+    }
+    if (isGitHubActions(env)) {
+      return { ok: false, explicit: false, reason: `no usable push base: ${resolved.attempt}` };
+    }
+  } else if (isGitHubActions(env)) {
+    // Schedule/workflow_dispatch and new-branch pushes have no event.before.
+    return { ok: false, explicit: false, reason: 'no event.before base for this GitHub event' };
+  }
+
+  // Local development without a usable GitHub base still compares against main.
+  const fallback = resolveCandidate(root, 'origin/main');
+  if (fallback.ok) {
+    return { ok: true, commit: fallback.commit, ref: 'origin/main', source: 'origin/main', explicit: false };
+  }
+  const attempts = [eventBefore ? `${eventBefore} (unusable)` : null, fallback.attempt].filter(Boolean);
   return {
     ok: false,
-    explicit: Boolean(explicitRef),
+    explicit: false,
     reason: `no usable base ref (tried: ${attempts.join(', ')})`,
   };
 }
@@ -150,7 +211,7 @@ export async function checkBaselineDirection({ root = process.cwd(), baseRef, he
     return {
       ok: true,
       skipped: true,
-      reason: `${resolved.reason}; local run without a base ref skips the direction check`,
+      reason: `${resolved.reason}; baseline direction gate was NOT enforced`,
     };
   }
 
@@ -191,6 +252,7 @@ export async function checkBaselineDirection({ root = process.cwd(), baseRef, he
     skipped: false,
     base: resolved.commit,
     baseRef: resolved.ref,
+    baseSource: resolved.source,
     headRef,
     baseMissing: !baseShown.ok,
   };
@@ -219,20 +281,45 @@ function printFailure(result) {
         `mentioning one of: ${raise.tokens.join(', ')}`,
     );
   }
+  for (const addition of result.uncoveredAdded ?? []) {
+    console.error(
+      `  added ${addition.key}: ${addition.value} requires a new or modified docs/adr/*.md ` +
+        `mentioning one of: ${addition.tokens.join(', ')}`,
+    );
+  }
+  for (const removal of result.uncoveredRemoved ?? []) {
+    console.error(
+      `  removed ${removal.key}: was ${removal.value} and requires a new or modified docs/adr/*.md ` +
+        `mentioning one of: ${removal.tokens.join(', ')}`,
+    );
+  }
 }
 
 function printSuccess(result) {
   const added = result.added ?? [];
+  const removed = result.removed ?? [];
+  const coveredAdded = result.coveredAdded ?? [];
+  const coveredRemoved = result.coveredRemoved ?? [];
+  const base = result.base ?? 'n/a';
+  const source = result.baseSource ? ` via ${result.baseSource}` : '';
   console.log(
-    `check-baseline-direction: OK (base ${result.base ?? 'n/a'}; ` +
-      `${result.raised.length} raise(s) covered by ADR, ${result.lowered.length} lower, ` +
-      `${result.removed.length} removed, ${added.length} added)`,
+    `check-baseline-direction: OK (base ${base}${source}; ` +
+      `${result.covered.length} raise(s), ${coveredAdded.length} addition(s), ` +
+      `${coveredRemoved.length} removal(s) covered by ADR; ` +
+      `${result.lowered.length} lower)`,
   );
   for (const raise of result.covered) console.log(`  covered ${raise.key}: ${raise.from} -> ${raise.to} (${raise.adr})`);
-  if (added.length > 0) {
-    console.log('  added buckets are allowed but must be explained in the PR description:');
-    for (const bucket of added) console.log(`    ${bucket.key}: ${bucket.value}`);
+  for (const addition of coveredAdded) console.log(`  covered added ${addition.key}: ${addition.value} (${addition.adr})`);
+  for (const removal of coveredRemoved) {
+    console.log(`  covered removed ${removal.key}: was ${removal.value} (${removal.adr})`);
   }
+  if (added.length === 0 && removed.length === 0) return;
+  console.log(`  compared ${added.length} added and ${removed.length} removed numeric leaf/leaves`);
+}
+
+function printSkip(result) {
+  console.error('::warning::check-baseline-direction was SKIPPED: baseline direction was NOT verified');
+  console.error(`check-baseline-direction: SKIPPED (GATE NOT ENFORCED) — ${result.reason}`);
 }
 
 async function main() {
@@ -246,7 +333,7 @@ async function main() {
 
   const result = await checkBaselineDirection({ root, baseRef: options.baseRef });
   if (result.skipped) {
-    console.log(`check-baseline-direction: SKIP (${result.reason})`);
+    printSkip(result);
     process.exit(0);
   }
   if (!result.ok) {
