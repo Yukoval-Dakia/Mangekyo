@@ -15,10 +15,10 @@ import type {
   FactId,
   FactSnapshot,
   LearnerId,
+  LoadedModule,
   Manifest,
   ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
+} from '@mangekyo/kernel/host-api';
 import type { WorkspaceWitness } from '@mangekyo/module-activity/views/workspace-entry-values';
 import type * as intakeOps from '@mangekyo/module-capture/views/intake-operations';
 import type { IntakeOriginal } from '@mangekyo/module-capture/views/intake-document';

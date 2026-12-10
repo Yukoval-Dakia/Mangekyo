@@ -3,8 +3,9 @@ import { discoverProviderModels } from '@mangekyo/executor-llm-transport/discove
 import { transcribeSpeech } from '@mangekyo/executor-llm-transport/speech';
 import { browseMcpTools } from '@mangekyo/teaching/mcp-client';
 import { offlineCrisisSupportCard } from '@mangekyo/teaching/crisis-support';
-import { exportLearnerArchive } from '../../../kernel/src/export-archive.ts';
-import { mountDurableJobRoutes, type Db, type DeclarationSurface, type DurableJobManager } from '../../../kernel/src/host-api.ts';
+import {
+  type Db, type DeclarationSurface, type DurableJobManager, exportLearnerArchive, mountDurableJobRoutes
+} from '@mangekyo/kernel/host-api';
 import type { CarePause } from './care-pause.ts';
 import { createConnectorRoutePack, createDefaultConnectorRegistry } from './connectors.ts';
 import type { ExternalSourceGuardPort, RoutePack } from './context.ts';
