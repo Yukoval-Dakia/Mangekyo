@@ -5,7 +5,7 @@ import { parseTextbookBlockBody } from './views/asset-contract.ts';
 import type { AssessmentCriterion } from './views/assessment.ts';
 import { intakeQuestionId, IntakeQuestionConfirmConflict, materialType } from './views/intake-question-bank.ts';
 import { evaluateNumericEquivalence, numericEquivalenceEvaluator } from './views/question-evaluators.ts';
-import { applyClassroomDistillPatch, rollbackClassroomPatchL1 } from './textbook-classroom-patch.ts';
+import { applyClassroomDistillPatch, rollbackClassroomPatchL1 } from './views/textbook-classroom-patch.ts';
 import type { TextbookBlock, TextbookPage } from './views/textbook-page.ts';
 
 const block = (id: string, text: string, parentId: string | null = null): TextbookBlock => ({

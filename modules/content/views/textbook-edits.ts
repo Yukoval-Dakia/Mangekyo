@@ -1,13 +1,13 @@
-import { commandId, type CommandContext, type CommandId, type FactId, type FactWrite, type LearnerId, type Revision } from '@mangekyo/kernel';
-import { pushMapValue } from './views/content-guard.ts';
-import { compact, editSequence, fields, key, list, opt, optionalKey, pageId, record, revision, text } from './views/parse.ts';
-import { textbookUpdateSource, type TextbookUpdateSource } from './views/asset-contract.ts';
-import { contentStableId } from './views/knowledge-entity.ts';
+import { commandId, type CommandId, type FactId, type FactSnapshot, type LearnerId, type Revision } from '@mangekyo/kernel';
+import { pushMapValue } from './content-guard.ts';
+import { compact, editSequence, fields, key, list, opt, optionalKey, pageId, record, revision, text } from './parse.ts';
+import { textbookUpdateSource, type TextbookUpdateSource } from './asset-contract.ts';
+import { contentStableId } from './knowledge-entity.ts';
 import {
   checkTextbookBasis, checkTextbookTree, locateTextbookBlock, mergeTextbookBasis, parseTextbookBasis,
   parseTextbookBlockBody, parseTextbookPage, requireTextbookBodyBasis, textbookPageFrom, verifyTextbookBodyReference,
   type TextbookBasis, type TextbookBlock, type TextbookBlockBody, type TextbookPage, type TextbookReadContext,
-} from './views/textbook-page.ts';
+} from './textbook-page.ts';
 
 type BlockPlacement = { readonly parentId: string | null; readonly beforeId: string | null };
 export type TextbookEdit = { readonly blockId: string } & (
@@ -235,6 +235,34 @@ export function applyTextbookEdit(page: TextbookPage, edit: TextbookEdit): Textb
   };
 }
 
+export function restoreSelectedBlocks(
+  page: TextbookPage, previous: Pick<TextbookPage, 'blocks'>, blockIds: readonly string[], moveBlockIds: readonly string[],
+) {
+  const selected = new Set(blockIds);
+  const before = new Map(previous.blocks.map(block => [block.id, block]));
+  const after = new Map(page.blocks.map(block => [block.id, block]));
+  for (const id of selected) if (!before.has(id) && !after.has(id)) throw new Error(`教材块不存在：${id}`);
+  const reorder = new Set(moveBlockIds);
+  const blocks: TextbookBlock[] = page.blocks.flatMap(block => {
+    if (!selected.has(block.id)) return [block];
+    const original = before.get(block.id);
+    if (!original) return [];
+    if (original.parentId !== block.parentId || reorder.has(block.id)) {
+      reorder.add(block.id);
+      return [];
+    }
+    return [original];
+  });
+  for (const [prevIdx, block] of previous.blocks.entries()) {
+    if (!selected.has(block.id) || (after.has(block.id) && !reorder.has(block.id))) continue;
+    const nextSibling = previous.blocks.slice(prevIdx + 1).find(s => s.parentId === block.parentId &&
+      blocks.some(c => c.id === s.id && c.parentId === s.parentId));
+    const idx = nextSibling ? blocks.findIndex(c => c.id === nextSibling.id) : blocks.length;
+    blocks.splice(idx, 0, block);
+  }
+  return { ...page, blocks };
+}
+
 export async function applyTextbookRevision(
   ctx: TextbookReadContext,
   page: TextbookPage,
@@ -252,24 +280,6 @@ export async function applyTextbookRevision(
     }
   }
   return { ...next, ...compact({ basis }) };
-}
-
-export async function writeTextbookRevision(
-  ctx: CommandContext,
-  input: TextbookRevision,
-  kind: 'correct' | 'revise',
-): Promise<readonly FactWrite[]> {
-  const current = await ctx.read.fact(input.id, { mode: 'following' });
-  if (current.ref.rev !== input.expectedRev) throw new Error(`Fact revision conflict: ${input.id}`);
-  const { updateSource: _, ...body } = await applyTextbookRevision(ctx, textbookPageFrom(current), input, kind === 'revise');
-  return [
-    {
-      kind,
-      id: input.id,
-      expectedRev: input.expectedRev,
-      data: { ...body, updatedAt: new Date().toISOString(), ...compact({ updateSource: input.updateSource }) },
-    },
-  ];
 }
 
 type EditReview = { readonly edit: TextbookEdit; readonly before: ReturnType<typeof locateTextbookBlock> } & (
@@ -391,4 +401,38 @@ export function filterRebasedPreviewItems(
   }
   const next = items.map(item => updated.get(item.edit.blockId)!);
   return { items: next, rebaseable: next.some(item => item.state === 'ready') };
+}
+
+export const textbookConflictType = 'content.textbookConflict';
+
+export function parseTextbookConflict(input: unknown) {
+  const value = record(input);
+  fields(value, 'headRev', 'draft');
+  const headRev = revision(value.headRev);
+  const draft = parseTextbookRevision(value.draft);
+  if (headRev <= draft.expectedRev) throw new Error('教材冲突需要一个更新的当前版本。');
+  return { headRev, draft };
+}
+
+async function readCopy(ctx: TextbookReadContext, fact: FactSnapshot) {
+  const page = textbookPageFrom(fact);
+  await checkTextbookBasis(ctx.read, page.basis ?? []);
+  for (const block of page.blocks) await verifyTextbookBodyReference(ctx, block.body);
+  return page;
+}
+
+export const rebuildTextbookDraft = async (ctx: TextbookReadContext, base: FactSnapshot, draft: TextbookRevision) =>
+  applyTextbookRevision(ctx, await readCopy(ctx, base), draft, true);
+
+export async function openTextbookConflict(ctx: TextbookReadContext, id: FactSnapshot['ref']['id']) {
+  const conflict = await ctx.read.fact(id, { mode: 'following' });
+  if (conflict.type !== textbookConflictType) throw new Error('目标事实不是教材冲突稿。');
+  const { headRev, draft } = parseTextbookConflict(conflict.value);
+  const base = await ctx.read.fact(draft.id, { mode: 'pinned', rev: draft.expectedRev });
+  const saved = await ctx.read.fact(draft.id, { mode: 'pinned', rev: headRev });
+  const [savedPage, draftPage] = await Promise.all([readCopy(ctx, saved), rebuildTextbookDraft(ctx, base, draft)]);
+  return {
+    ref: conflict.ref, base: base.ref, saved: { ref: saved.ref, page: savedPage },
+    draft: { page: draftPage, clientEditSeq: draft.clientEditSeq, edits: draft.edits },
+  };
 }

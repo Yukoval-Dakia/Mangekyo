@@ -1,5 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { createKnowledgeEntity, parseCreateKnowledgeEntity } from '../knowledge-entity-writes.ts';
+import { parseCreateKnowledgeEntity } from '../views/graph-evolution.ts';
+import { createKnowledgeEntity } from './knowledge-entity/writes.ts';
 
 export default defineCommand({
   type: 'content.createKnowledgeEntity',

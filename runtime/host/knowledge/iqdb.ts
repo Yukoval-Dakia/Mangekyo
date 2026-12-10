@@ -22,12 +22,12 @@ import {
 } from '@mangekyo/module-activity/views/iqdb-selection';
 import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
-import verificationDeriver from '../../../modules/content/derivers/question-verification.ts';
+import verificationDeriver from '@mangekyo/module-content/derivers/question-verification';
 import { parseExamSpecProfile, type ExamSpecProfile } from '@mangekyo/module-content/views/exam-spec';
 import {
   intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand,
-} from '../../../modules/content/intake-question-graph.ts';
-import { buildAuthoredQuestionCommands } from '../../../modules/content/question-authoring.ts';
+} from '@mangekyo/module-content/views/intake-question-graph';
+import { buildAuthoredQuestionCommands } from '@mangekyo/module-content/views/question-authoring';
 import {
   bindQuestionExecution, independentQuestionExecutions, matchesQuestionExecution, verificationSteps,
 } from '@mangekyo/module-content/views/question-effects';
@@ -40,7 +40,7 @@ import {
   gather as gatherQuestionVerification, projectQuestionBlocks, questionVerificationEffectResult,
   questionVerificationKey, questionVerificationType, settle as settleQuestionVerification,
   type QuestionVerificationEffectReceipt,
-} from '../../../modules/content/question-verification.ts';
+} from '@mangekyo/module-content/views/question-verification';
 import { verifyVerbatimGrounding } from '@mangekyo/module-content/views/reading-preflight';
 import { foldArchetypeClusters } from '@mangekyo/module-content/views/archetype-folding';
 import {

@@ -1,5 +1,6 @@
 import { defineDeriver } from '@mangekyo/kernel';
-import { gather, projectQuestionMeta, questionMetaDeriver, questionMetaMethodVersion, questionMetaType } from '../question-meta.ts';
+import { gather, projectQuestionMeta, questionMetaDeriver, questionMetaMethodVersion } from './question-meta/effects.ts';
+import { questionMetaType } from '../views/question-state.ts';
 
 export default defineDeriver({
   name: questionMetaDeriver,

@@ -28,7 +28,7 @@ import {
   buildUpdatedRouteEntry, buildWorkspaceTeachingCommand, isPlainObject, lookupTeachingFailure,
   parseAdvancedWorkspaceListParams, projectWorkspacePreview, ulidFactPattern, validateRouteGrantInput,
   type TeachingFailureReason,
-} from '../../../modules/content/workspace-slice.ts';
+} from '@mangekyo/module-content/views/workspace-slice';
 import { summarizeRecordFlowForList } from '@mangekyo/module-learner/views/record-flow';
 import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
 import { goalType } from '@mangekyo/module-plan/views/goal-values';

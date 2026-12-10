@@ -37,7 +37,7 @@ import {
   structuredBlocks,
   type StructureBankRow,
 } from './views/question-structure.ts';
-import { applyTriageUserOverrides, auditSourceErrata, runPacketTriage, type PacketQuestionItem } from './packet-triage.ts';
+import { applyTriageUserOverrides, auditSourceErrata, runPacketTriage, type PacketQuestionItem } from './views/packet-triage.ts';
 import {
   buildMarginAnnotation,
   classifyBlockLayer,
@@ -55,7 +55,7 @@ import {
   buildCompanionTextbookRevisionProposal,
   normalizeAuthoringWitness,
   TextbookAuthoringValidationError,
-} from './textbook-authoring.ts';
+} from './views/textbook-authoring.ts';
 import {
   appendDraftRevision,
   applyLayeredCritique,
@@ -65,7 +65,7 @@ import {
   noFullRewriteGuard,
   parseStudioProject,
 } from './views/critique-project.ts';
-import { questionVerificationMethodVersion, settle } from './question-verification.ts';
+import { questionVerificationMethodVersion, settle } from './views/question-verification.ts';
 
 const refId = factId('01ARZ3NDEKTSV4RRFFQ69G5F10');
 const criterion = (

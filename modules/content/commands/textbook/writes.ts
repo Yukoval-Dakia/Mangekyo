@@ -1,10 +1,12 @@
 import { defineCommand, type CommandContext, type FactSnapshot, type FactWrite } from '@mangekyo/kernel';
-import { compact, fields, findFact, hasPurpose, key, list, pageId, record, revision, text } from './views/parse.ts';
-import { applyTextbookRevision, parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
+import { compact, fields, findFact, hasPurpose, key, list, pageId, record, revision, text } from '../../views/parse.ts';
+import {
+  applyTextbookRevision, parseTextbookConflict, parseTextbookRevision, rebuildTextbookDraft, textbookConflictType, type TextbookRevision,
+} from '../../views/textbook-edits.ts';
 import {
   checkTextbookBasis, mergeTextbookBasis, parseTextbookPage, textbookPageFrom, textbookPageType, verifyTextbookBodyReference,
-  type TextbookBlock, type TextbookPage, type TextbookReadContext,
-} from './views/textbook-page.ts';
+  type TextbookBlock, type TextbookPage,
+} from '../../views/textbook-page.ts';
 
 export function parseTextbookHead(input: unknown) {
   const value = record(input);
@@ -137,8 +139,6 @@ export async function splitTextbookPage(ctx: CommandContext, input: ReturnType<t
   ];
 }
 
-export const textbookConflictType = 'content.textbookConflict';
-
 export function parseTextbookDraft(input: unknown) {
   const value = record(input);
   fields(value, 'id', 'draftId', 'base_rev', 'clientEditSeq', 'edits');
@@ -147,25 +147,6 @@ export function parseTextbookDraft(input: unknown) {
   if (draftId === draft.id) throw new Error('教材草稿需要独立标识。');
   return { draftId, draft };
 }
-
-export function parseTextbookConflict(input: unknown) {
-  const value = record(input);
-  fields(value, 'headRev', 'draft');
-  const headRev = revision(value.headRev);
-  const draft = parseTextbookRevision(value.draft);
-  if (headRev <= draft.expectedRev) throw new Error('教材冲突需要一个更新的当前版本。');
-  return { headRev, draft };
-}
-
-async function readCopy(ctx: TextbookReadContext, fact: FactSnapshot) {
-  const page = textbookPageFrom(fact);
-  await checkTextbookBasis(ctx.read, page.basis ?? []);
-  for (const block of page.blocks) await verifyTextbookBodyReference(ctx, block.body);
-  return page;
-}
-
-const rebuildTextbookDraft = async (ctx: TextbookReadContext, base: FactSnapshot, draft: TextbookRevision) =>
-  applyTextbookRevision(ctx, await readCopy(ctx, base), draft, true);
 
 export async function saveTextbookDraft(
   ctx: CommandContext, { draftId, draft }: ReturnType<typeof parseTextbookDraft>,
@@ -192,19 +173,6 @@ export async function saveTextbookDraft(
     : [{ kind: 'create', id: draftId, factType: textbookConflictType, data, purpose: ['storage'] }];
 }
 
-export async function openTextbookConflict(ctx: TextbookReadContext, id: FactSnapshot['ref']['id']) {
-  const conflict = await ctx.read.fact(id, { mode: 'following' });
-  if (conflict.type !== textbookConflictType) throw new Error('目标事实不是教材冲突稿。');
-  const { headRev, draft } = parseTextbookConflict(conflict.value);
-  const base = await ctx.read.fact(draft.id, { mode: 'pinned', rev: draft.expectedRev });
-  const saved = await ctx.read.fact(draft.id, { mode: 'pinned', rev: headRev });
-  const [savedPage, draftPage] = await Promise.all([readCopy(ctx, saved), rebuildTextbookDraft(ctx, base, draft)]);
-  return {
-    ref: conflict.ref, base: base.ref, saved: { ref: saved.ref, page: savedPage },
-    draft: { page: draftPage, clientEditSeq: draft.clientEditSeq, edits: draft.edits },
-  };
-}
-
 export function textbookPurposeCommand(type: string, use: 'teaching' | 'background-research') {
   return defineCommand({
     type,
@@ -227,4 +195,22 @@ export function textbookPurposeCommand(type: string, use: 'teaching' | 'backgrou
       return [{ kind: 'set_purpose', id, expectedRev, purpose: purpose.length ? purpose : ['storage'] }];
     },
   });
+}
+
+export async function writeTextbookRevision(
+  ctx: CommandContext,
+  input: TextbookRevision,
+  kind: 'correct' | 'revise',
+): Promise<readonly FactWrite[]> {
+  const current = await ctx.read.fact(input.id, { mode: 'following' });
+  if (current.ref.rev !== input.expectedRev) throw new Error(`Fact revision conflict: ${input.id}`);
+  const { updateSource: _, ...body } = await applyTextbookRevision(ctx, textbookPageFrom(current), input, kind === 'revise');
+  return [
+    {
+      kind,
+      id: input.id,
+      expectedRev: input.expectedRev,
+      data: { ...body, updatedAt: new Date().toISOString(), ...compact({ updateSource: input.updateSource }) },
+    },
+  ];
 }

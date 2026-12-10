@@ -10,17 +10,17 @@ import annotationFact from '@mangekyo/module-activity/facts/passage-annotation';
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { intakeDocument } from '../../../modules/capture/views/intake-document.ts';
-import { selectReadingPrerequisites, type ReadingPrerequisite } from '../../../modules/content/views/reading-preflight.ts';
-import { compareReadingPassages, selectReadingSource, type ReadingDifference } from '../../../modules/content/views/source-reconciler.ts';
-import { materialType } from '../../../modules/content/views/text-material.ts';
+import { selectReadingPrerequisites, type ReadingPrerequisite } from '@mangekyo/module-content/views/reading-preflight';
+import { compareReadingPassages, selectReadingSource, type ReadingDifference } from '@mangekyo/module-content/views/source-reconciler';
+import { materialType } from '@mangekyo/module-content/views/text-material';
 import {
   AssetBasisError, assetType, checkTextbookBasis, parseAsset, parseTextbookBasis, textbookPageFrom, textbookPageType,
-} from '../../../modules/content/views/asset-contract.ts';
-import { truncateSafeMath } from '../../../modules/content/views/question-structure.ts';
+} from '@mangekyo/module-content/views/asset-contract';
+import { truncateSafeMath } from '@mangekyo/module-content/views/question-structure';
 import {
   KnowledgeEdgeBasisError, knowledgeEdgeType, openKnowledgeWalkEdge, type KnowledgeEdge, type KnowledgeEndpoint,
-} from '../../../modules/content/views/knowledge-edge.ts';
-import type { QuestionConceptLink } from '../../../modules/content/views/knowledge-graph-overview.ts';
+} from '@mangekyo/module-content/views/knowledge-edge';
+import type { QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';

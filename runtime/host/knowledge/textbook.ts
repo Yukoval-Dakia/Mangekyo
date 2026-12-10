@@ -24,39 +24,38 @@ import {
   textbookPulseClaimMatches, textbookPulseKnowledgeEdges,
 } from '@mangekyo/module-activity/views/textbook-pulse-evidence';
 import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
-import { assetType } from '../../../modules/content/views/asset-contract.ts';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import {
   createKnowledgeEdgeCommand, knowledgeEdgeType, parseEdgeWrite, withdrawKnowledgeEdgeCommand,
-} from '../../../modules/content/views/knowledge-edge.ts';
-import { normalizeKnowledgeName, openKnowledgeName } from '../../../modules/content/views/knowledge-entity.ts';
-import { editSequence, key, pageId, revision } from '../../../modules/content/views/parse.ts';
-import { buildAuthoredTextbookCommands } from '../../../modules/content/textbook-authoring.ts';
+} from '@mangekyo/module-content/views/knowledge-edge';
+import { normalizeKnowledgeName, openKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
+import { editSequence, key, pageId, revision } from '@mangekyo/module-content/views/parse';
+import { buildAuthoredTextbookCommands } from '@mangekyo/module-content/views/textbook-authoring';
 import {
   applyClassroomDistillPatch, distillClassroomBlocks, type ClassroomDistillCandidate,
-} from '../../../modules/content/textbook-classroom-patch.ts';
-import { filterRebasedPreviewItems, rebaseTextbookProposal } from '../../../modules/content/textbook-edits.ts';
+} from '@mangekyo/module-content/views/textbook-classroom-patch';
+import { filterRebasedPreviewItems, rebaseTextbookProposal } from '@mangekyo/module-content/views/textbook-edits';
 import {
   parseSavePage, parseTextbookRevision, previewTextbookRevision, selectTextbookEdits, type TextbookEdit, type TextbookRevision,
-} from '../../../modules/content/textbook-edits.ts';
+} from '@mangekyo/module-content/views/textbook-edits';
 import {
   classifyBlockLayer, extractBlockSummaryText, parseBlockInlineMetadata, projectElasticTextbook,
   type ElasticMasteryConceptInput, type ElasticTextbookProjection,
 } from '@mangekyo/module-content/views/textbook-elastic';
-import { readTextbookBlockConcepts } from '../../../modules/content/views/textbook-mastery-pulse.ts';
+import { readTextbookBlockConcepts } from '@mangekyo/module-content/views/textbook-mastery-pulse';
 import {
   checkTextbookBasis, openTextbookBlock, parseTextbookBasis, parseTextbookPage, textbookPageFrom, textbookPageType,
-} from '../../../modules/content/views/textbook-page.ts';
-import { undoTextbookReceipt } from '../../../modules/content/textbook-undo.ts';
+} from '@mangekyo/module-content/views/textbook-page';
 import {
   accessPurpose, checkBodyReference, classifyTextbookWriteError, creationPurposes, pageView, parseProposalBlockSelection,
   projectTextbookProposalView, TextbookConflictError, TextbookReferenceScopeError, textbookShelfPage,
   textbookWriteReceipt as writeReceipt, type TextbookPageView, type TextbookSummary, type TextbookWriteReceipt,
-} from '../../../modules/content/views/textbook-view.ts';
-import { readThoughtPinsByConcept, thoughtPinPurpose, type ThoughtPinNoteSnapshot } from '../../../modules/content/views/thought-pin.ts';
+} from '@mangekyo/module-content/views/textbook-view';
+import { readThoughtPinsByConcept, thoughtPinPurpose, type ThoughtPinNoteSnapshot } from '@mangekyo/module-content/views/thought-pin';
 import {
   classifyTextbookWriteError as classifyWorkspaceTextbookWriteError, findTextbookPreviewFailure, findUnopenedTextbookLink,
   violatesTextbookBlockAnchor,
-} from '../../../modules/content/workspace-slice.ts';
+} from '@mangekyo/module-content/views/workspace-slice';
 import type { ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
 import { projectRecordFlow, textbookShelfMetadata } from '../../../modules/learner/views/record-flow.ts';
 import type { CognitionOutput } from '../../../modules/learner/views/retention.ts';
@@ -82,6 +81,7 @@ import { readCurrentQuestionVerification } from './iqdb.ts';
 import { assembleTeachingContext, loadAuthoringBasis } from './learner-context.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
+import { undoTextbookReceipt } from './textbook-undo.ts';
 
 export { TextbookConflictError, type TextbookMinefieldPayload };
 export type TextbookLinkedConcept = {

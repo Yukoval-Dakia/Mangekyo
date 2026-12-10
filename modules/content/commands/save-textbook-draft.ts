@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { parseTextbookDraft, saveTextbookDraft } from '../textbook-writes.ts';
+import { parseTextbookDraft, saveTextbookDraft } from './textbook/writes.ts';
 
 export default defineCommand({
   type: 'content.saveTextbookDraft',

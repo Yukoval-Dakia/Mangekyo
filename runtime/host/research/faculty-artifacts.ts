@@ -15,7 +15,7 @@ import {
 import { blackboardEntry, blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { parseTextbookPage } from '@mangekyo/module-content/views/asset-contract';
-import { buildAuthoredTextbookCommands } from '../../../modules/content/textbook-authoring.ts';
+import { buildAuthoredTextbookCommands } from '@mangekyo/module-content/views/textbook-authoring';
 import { createExternalSourceGuard, type ExternalSourceRecipient } from '../core/context.ts';
 import { clientRequest, endpointDigest, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, ulidExact } from '../core/identity.ts';

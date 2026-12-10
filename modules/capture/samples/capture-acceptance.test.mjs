@@ -221,8 +221,8 @@ async function run({ send, read, current, gatherValue, extract, ingestVisual, pr
   await assert.rejects(read(ctx=>projectIssuedPaper(ctx,textbook)), /未授权教学用途/);
   await assert.rejects(send('capture.issuePaper',textbook), /未授权教学用途/);
 
-  const { freezeQuestionAssessment, questionAsset } = await load('modules/content/views/asset-contract.ts');
-  const { questionVerificationKey, questionVerificationType } = await load('modules/content/views/question-state.ts');
+  const { freezeQuestionAssessment, questionAsset } = await import('@mangekyo/module-content/views/asset-contract');
+  const { questionVerificationKey, questionVerificationType } = await import('@mangekyo/module-content/views/question-state');
   await send('content.setQuestionTeaching', { id: questionId, expectedRev: 1, allowed: true });
   const bank = await current(questionId);
   const [assessment] = freezeQuestionAssessment(questionAsset(bank.value), bank.ref).items;

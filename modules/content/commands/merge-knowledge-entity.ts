@@ -1,5 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { mergeKnowledgeEntity, parseMergeKnowledgeEntity } from '../knowledge-entity-writes.ts';
+import { parseMergeKnowledgeEntity } from '../views/graph-evolution.ts';
+import { mergeKnowledgeEntity } from './knowledge-entity/writes.ts';
 
 export default defineCommand({
   type: 'content.mergeKnowledgeEntity',

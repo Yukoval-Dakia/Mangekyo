@@ -1,17 +1,17 @@
 import { evolveGraphCommand, splitConceptHierarchyEdgeId } from '../views/graph-evolution.ts';
 import { createKnowledgeEdgeCommand, openKnowledgeEdgeRevision, walkKnowledgeEdges } from '../views/knowledge-edge.ts';
 import { openKnowledgeEntity, openKnowledgeName } from '../views/knowledge-entity.ts';
-import { buildAuthoredQuestionCommands } from '../question-authoring.ts';
-import { gather, openQuestionMetaDraft, questionKey, questionMetaDeriver, questionMetaEffectResult, questionMetaType,
-  settle } from '../question-meta.ts';
+import { buildAuthoredQuestionCommands } from '../views/question-authoring.ts';
+import { gather, questionMetaDeriver, settle } from '../derivers/question-meta/effects.ts';
+import { questionEffectResult as questionMetaEffectResult } from '../views/question-effects.ts';
+import { openQuestionMetaDraft, questionKey, questionMetaType } from '../views/question-state.ts';
 import { proposeQuestionMetaCommand, saveQuestionCommand } from '../views/question-writes.ts';
 import graph from './graph-evolution.json' with { type: 'json' };
 
 export default async function exerciseContent(fixture, decideProposal) {
   const { db, learner, load, send, sendCompanion, stableId, assert, read, current, content, hooks } = fixture;
   const { openTextbookBlock } = await load('modules/content/views/textbook-page.ts');
-  const { openTextbookConflict } = await load('modules/content/textbook-writes.ts');
-  const { previewTextbookRevision, selectTextbookEdits } = await load('modules/content/textbook-edits.ts');
+  const { openTextbookConflict, previewTextbookRevision, selectTextbookEdits } = await load('modules/content/views/textbook-edits.ts');
   const idFor = name => stableId('textbook-acceptance', name);
   const [id, source, child] = ['page', 'fragment', 'child'].map(idFor);
   const body = text => ({ kind: 'text', text });

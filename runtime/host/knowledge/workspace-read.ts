@@ -39,7 +39,7 @@ import {
   extractAssessmentManifestFacts,
   findUnsupportedWorkspaceQueryFields,
   validateWorkspaceGraphParams,
-} from '../../../modules/content/workspace-slice.ts';
+} from '@mangekyo/module-content/views/workspace-slice';
 import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
 import { purpose, syntheticStudyRecords } from '../core/identity.ts';

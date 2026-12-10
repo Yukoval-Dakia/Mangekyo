@@ -1,32 +1,12 @@
 import type { CommandContext, FactWrite, ReadContext } from '@mangekyo/kernel';
-import { assetType, parseAsset } from './views/asset-contract.ts';
-import { edgePurposes, readKnowledgeUse, sourceUse } from './views/knowledge-edge.ts';
+import { assetType, parseAsset } from '../../views/asset-contract.ts';
+import { parseCreateKnowledgeEntity, parseMergeKnowledgeEntity } from '../../views/graph-evolution.ts';
+import { edgePurposes, readKnowledgeUse } from '../../views/knowledge-edge.ts';
 import {
-  knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName, parseKnowledgeEntity,
+  knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName,
   type KnowledgeEntityKind,
-} from './views/knowledge-entity.ts';
-import { choice, compact, fields, hasPurpose, list, pageId, record, revision, text } from './views/parse.ts';
-
-export function parseCreateKnowledgeEntity(input: unknown) {
-  const value = record(input);
-  fields(value, 'id', 'entity', 'purpose', 'resolution', 'summary', 'restore', 'assetExists', 'nameSticky');
-  const entity = parseKnowledgeEntity(value.entity);
-  if (entity.merged_into !== null) throw new Error('请通过合并命令建立实体重定向。');
-  const purpose = choice(value.purpose ?? 'storage', ['storage', 'teaching'] as const, '规范实体用途');
-  const resolution = record(value.resolution);
-  fields(resolution, 'decision', 'reason', 'candidates', 'sourceUses');
-  if (resolution.decision !== 'no-match') throw new Error('已有匹配时应连接现有实体。');
-  const candidates = list(resolution.candidates).map(sourceUse);
-  const sources = list(resolution.sourceUses).map(sourceUse);
-  if (candidates.length > 32 || !sources.length || sources.length > 32) throw new Error('规范实体需要已打开的来源和有界的候选集合。');
-  const summary = value.summary == null ? undefined : text(value.summary, '概念摘要', true).trim();
-  if (summary && summary.length > 600) throw new Error('概念摘要超过 600 字。');
-  return {
-    id: pageId(value.id), entity, purpose, candidates, sources, reason: text(resolution.reason, '无匹配依据'),
-    ...compact({ summary: summary || undefined }), restore: value.restore === true,
-    assetExists: value.assetExists === true, nameSticky: value.nameSticky === true,
-  };
-}
+} from '../../views/knowledge-entity.ts';
+import { hasPurpose, pageId, record, revision, text } from '../../views/parse.ts';
 
 export async function createKnowledgeEntity(
   ctx: CommandContext,
@@ -65,15 +45,6 @@ export async function createKnowledgeEntity(
   const blocks = summary ? [{ id: 'summary', parentId: null, body: { kind: 'text' as const, text: summary } }] : [];
   const asset = { kind: 'create' as const, id, factType: assetType, data: { ...canonical, title, blocks, basis }, purpose: allowed };
   return [...(restore && assetExists ? [] : [asset]), ...claims];
-}
-
-export function parseMergeKnowledgeEntity(input: unknown) {
-  const value = record(input);
-  fields(value, 'id', 'expectedRev', 'into', 'targetRev');
-  const id = pageId(value.id);
-  const into = pageId(value.into);
-  if (id === into) throw new Error('规范实体不能合并到自身。');
-  return { id, expectedRev: revision(value.expectedRev), into, targetRev: revision(value.targetRev) };
 }
 
 export async function mergeKnowledgeEntity(

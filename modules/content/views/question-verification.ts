@@ -3,26 +3,26 @@ import { validateArtifact } from '@mangekyo/presentation-runtime';
 import {
   assetType, checkQuestionTeachingSources, freezeQuestionAssessment, parseAsset, publicQuestionBlocks, questionAsset, questionPrompt,
   type AssetReadContext, type Block, type QuestionAsset,
-} from './views/asset-contract.ts';
-import type { AnswerSlot } from './views/assessment.ts';
-import { compact, hasPurpose, pageId, record, revision } from './views/parse.ts';
-import { publicAnswerControls } from './views/question-controls.ts';
+} from './asset-contract.ts';
+import type { AnswerSlot } from './assessment.ts';
+import { compact, hasPurpose, pageId, record, revision } from './parse.ts';
+import { publicAnswerControls } from './question-controls.ts';
 import {
   jsonObject, readQuestionVerificationEffect, sameEffectInput, verificationSteps,
   type QuestionEffectReceipt, type SealedQuestionEffects,
-} from './views/question-effects.ts';
-import { projectPublicCaptureMaterial, publicQuestionImage, readPublicSource } from './views/question-public-capture.ts';
+} from './question-effects.ts';
+import { projectPublicCaptureMaterial, publicQuestionImage, readPublicSource } from './question-public-capture.ts';
 import {
   evaluateQuestionVerification, questionVerificationMethodVersion, questionVerificationReview,
   type QuestionVerification, type QuestionVerificationBasis, type VerificationReceipt,
-} from './views/question-state.ts';
-import { structuredBlocks, type StructuredBlock, type StructuredImageBlock, type StructuredInteractionBlock } from './views/question-structure.ts';
-import { projectTopologyDiagram, questionTopologyInputs } from './views/question-topology.ts';
+} from './question-state.ts';
+import { structuredBlocks, type StructuredBlock, type StructuredImageBlock, type StructuredInteractionBlock } from './question-structure.ts';
+import { projectTopologyDiagram, questionTopologyInputs } from './question-topology.ts';
 
-export { openQuestionForRelease, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from './views/question-state.ts';
-export type { QuestionVerification, QuestionVerificationBasis } from './views/question-state.ts';
-export { questionVerificationEffectResult } from './views/question-effects.ts';
-export type { QuestionEffectReceipt as QuestionVerificationEffectReceipt } from './views/question-effects.ts';
+export { openQuestionForRelease, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from './question-state.ts';
+export type { QuestionVerification, QuestionVerificationBasis } from './question-state.ts';
+export { questionVerificationEffectResult } from './question-effects.ts';
+export type { QuestionEffectReceipt as QuestionVerificationEffectReceipt } from './question-effects.ts';
 
 type QuestionVerificationPlanData = QuestionVerificationBasis & { readonly blockedReason?: string };
 type QuestionVerificationKey = { readonly id: FactId; readonly rev: Revision; readonly recheck?: number };

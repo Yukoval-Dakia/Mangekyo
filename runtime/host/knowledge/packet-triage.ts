@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { defineModule, factId, stableId, type Db, type Json } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { assessExamSpecFreshness } from '@mangekyo/module-content/views/exam-spec';
+import savePacketTriageCommand from '@mangekyo/module-content/commands/save-packet-triage';
+import packetTriageFact from '@mangekyo/module-content/facts/packet-triage';
 import {
-  applyTriageUserOverrides, packetTriageFact, runPacketTriage, savePacketTriageCommand,
+  applyTriageUserOverrides, runPacketTriage,
   type ErrataVerifierResult, type PacketQuestionItem, type PacketTriageInput, type PacketTriageResult,
-} from '../../../modules/content/packet-triage.ts';
+} from '@mangekyo/module-content/views/packet-triage';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { studioHost, ulidExact } from '../core/identity.ts';

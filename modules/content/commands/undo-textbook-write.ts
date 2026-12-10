@@ -1,6 +1,60 @@
-import { defineCommand } from '@mangekyo/kernel';
-import { compact, fields, key, list, pageId, record, revision } from '../views/parse.ts';
-import { undoTextbookWrite } from '../textbook-undo.ts';
+import { defineCommand, type CommandContext, type FactId, type FactWrite, type Revision } from '@mangekyo/kernel';
+import { compact, fields, jsonDeepEqual, key, list, pageId, record, revision } from '../views/parse.ts';
+import { restoreSelectedBlocks, sameTextbookBlockPosition } from '../views/textbook-edits.ts';
+import { checkTextbookBasis, parseTextbookPage, textbookPageFrom, verifyTextbookBodyReference, type TextbookPage } from '../views/textbook-page.ts';
+import { pruneTextbookGroupBasis } from './textbook/undo-journal.ts';
+
+function checkUndoHead(page: TextbookPage, applied: TextbookPage, blockIds: readonly string[], moveBlockIds: readonly string[]) {
+  const blocks = new Map(page.blocks.map(block => [block.id, block]));
+  for (const id of blockIds) {
+    if (!jsonDeepEqual(blocks.get(id), applied.blocks.find(block => block.id === id)) || page.movedBlocks?.some(move => move.blockId === id)) {
+      throw new Error(`教材块自采纳后已变更：${id}`);
+    }
+  }
+  for (const id of moveBlockIds) if (!sameTextbookBlockPosition(applied, page, id)) throw new Error(`教材块位置自采纳后已变更：${id}`);
+}
+
+async function undoTextbookWrite(ctx: CommandContext, {
+  id, expectedRev, priorRev, appliedRev = expectedRev, blockIds, moveBlockIds = [], pruneGroupBasis = false,
+}: {
+  id: FactId; expectedRev: Revision; priorRev: Revision | null; appliedRev?: Revision;
+  blockIds?: readonly string[]; moveBlockIds?: readonly string[]; pruneGroupBasis?: boolean;
+}): Promise<readonly FactWrite[]> {
+  const snapshot = await ctx.read.fact(id, { mode: 'following' });
+  if (snapshot.ref.rev !== expectedRev) throw new Error(`Fact revision conflict: ${id}`);
+  const page = textbookPageFrom(snapshot);
+  const unarchiving = page.archived === true && !blockIds && priorRev !== null && appliedRev === expectedRev &&
+    !page.mergedInto && !page.movedBlocks?.length;
+  if (page.archived && !unarchiving) throw new Error('教材已归档。');
+  if (pruneGroupBasis && (!blockIds || appliedRev >= expectedRev)) throw new Error('教材来源撤回版本无效。');
+  if (priorRev === null && expectedRev === 1 && appliedRev === expectedRev && !blockIds) {
+    if (page.parentPageId && textbookPageFrom(await ctx.read.fact(page.parentPageId, { mode: 'following' })).movedBlocks?.some(move => move.pageId === id)) {
+      throw new Error('教材拆分页不能单独撤回。');
+    }
+    return [{ kind: 'retract', id, expectedRev }];
+  }
+  if (priorRev === null || priorRev !== appliedRev - 1 || appliedRev > expectedRev || (appliedRev !== expectedRev && !blockIds)) {
+    throw new Error('教材撤回版本无效。');
+  }
+  const previous = textbookPageFrom(await ctx.read.fact(id, { mode: 'pinned', rev: priorRev }));
+  if (unarchiving && previous.archived) throw new Error('教材已归档。');
+  const applied = appliedRev === expectedRev ? page : textbookPageFrom(await ctx.read.fact(id, { mode: 'pinned', rev: appliedRev }));
+  if (!jsonDeepEqual(applied.movedBlocks, previous.movedBlocks) || !jsonDeepEqual(applied.mergedFrom, previous.mergedFrom)) {
+    throw new Error('教材跨页移动不能单独撤回。');
+  }
+  if (blockIds) for (let rev = appliedRev + 1; rev <= expectedRev; rev++) {
+    checkUndoHead(rev === expectedRev ? page : textbookPageFrom(await ctx.read.fact(id, { mode: 'pinned', rev: rev as Revision })), applied, blockIds, moveBlockIds);
+  }
+  let restored = blockIds ? restoreSelectedBlocks(page, previous, blockIds, moveBlockIds) : previous;
+  if (pruneGroupBasis && blockIds) restored = await pruneTextbookGroupBasis(ctx.read, snapshot.ref, previous, applied, restored, appliedRev, blockIds);
+  await checkTextbookBasis(ctx.read, restored.basis ?? []);
+  const active = new Set(restored.blocks.map(block => block.id));
+  const retiredBlockIds = [...new Set([
+    ...(restored.retiredBlockIds ?? []), ...(page.retiredBlockIds ?? []), ...page.blocks.map(block => block.id),
+  ])].filter(blockId => !active.has(blockId));
+  for (const block of restored.blocks) if (!blockIds || blockIds.includes(block.id)) await verifyTextbookBodyReference(ctx, block.body);
+  return [{ kind: 'correct', id, expectedRev: snapshot.ref.rev, data: parseTextbookPage({ ...restored, retiredBlockIds }) }];
+}
 
 export default defineCommand({
   type: 'content.undoTextbookWrite', destructive: true,
