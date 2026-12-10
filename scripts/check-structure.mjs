@@ -1598,6 +1598,7 @@ export async function updateRatchetBaselines(root, { release = false } = {}) {
 
   const current = structuredClone(ratchetFile.data);
   const changes = [];
+  const violations = [];
   const { stats } = checkResult;
 
   // Monotonically shrink approvedPackages (only drop removed packages; never add new ones).
@@ -1620,10 +1621,19 @@ export async function updateRatchetBaselines(root, { release = false } = {}) {
   // Monotonically shrink lineBudgets (release-only) while keeping max(50, 5%) headroom,
   // so release tightening never recreates the mirror ratchet (ADR-0020). The default
   // semantic-only path must leave this block byte-identical.
+  if (release && !current.lineBudgets) {
+    violations.push(`cannot update ratchet: missing lineBudgets in ${RATCHET_REL_PATH}`);
+  }
   if (release && current.lineBudgets) {
     const shrinkScalar = (field, actual) => {
       const ceiling = current.lineBudgets[field];
-      if (typeof ceiling !== 'number') return;
+      if (typeof ceiling !== 'number') {
+        violations.push(
+          `cannot update ratchet: missing lineBudgets.${field} in ${RATCHET_REL_PATH}; ` +
+            'add the measured ceiling so --release cannot silently skip the bucket',
+        );
+        return;
+      }
       const next = nextLineCeiling(ceiling, actual);
       if (next < ceiling) {
         changes.push(`lineBudgets.${field}: ${ceiling} -> ${next}`);
@@ -1704,6 +1714,10 @@ export async function updateRatchetBaselines(root, { release = false } = {}) {
         current.semanticRatchets[key] = actual;
       }
     }
+  }
+
+  if (violations.length > 0) {
+    return { ok: false, changed: false, changes: [], baselines: current, violations };
   }
 
   if (changes.length > 0) {

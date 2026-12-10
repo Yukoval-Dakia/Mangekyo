@@ -470,6 +470,8 @@ describe('check-structure Gate v2', () => {
       },
       lineBudgets: {
         kernel: 5000,
+        packagesContracts: 5000,
+        packagesPresentationRuntime: 5000,
         runtimeTotal: 120,
         surfacesShared: 100,
         surfacesWeb: 5000,
@@ -497,6 +499,8 @@ describe('check-structure Gate v2', () => {
         expect(persisted.lineBudgets.kernel).toBe(2100);
         expect(persisted.lineBudgets.modules.demo).toBe(150);
         expect(persisted.lineBudgets.surfacesWeb).toBe(150);
+        expect(persisted.lineBudgets.packagesContracts).toBe(50);
+        expect(persisted.lineBudgets.packagesPresentationRuntime).toBe(50);
         // Ceilings below actual + headroom are kept as-is: release never raises.
         expect(persisted.lineBudgets.runtimeTotal).toBe(120);
         expect(persisted.lineBudgets.surfacesShared).toBe(100);
@@ -512,12 +516,49 @@ describe('check-structure Gate v2', () => {
     );
   });
 
+  it('--release fails instead of silently skipping a missing scalar line budget', async () => {
+    const complete = {
+      kernel: 100,
+      packagesContracts: 100,
+      packagesPresentationRuntime: 100,
+      runtimeTotal: 100,
+      surfacesShared: 100,
+      surfacesWeb: 100,
+    };
+    for (const field of ['packagesContracts', 'packagesPresentationRuntime']) {
+      const lineBudgets = { ...complete };
+      delete lineBudgets[field];
+      await withTempRepo(
+        {
+          'scripts/ratchet-baselines.json': JSON.stringify({ version: 2, lineBudgets }, null, 2),
+          'kernel/a.ts': 'export const k = 1;\n',
+        },
+        async root => {
+          const pathToBaseline = path.join(root, 'scripts/ratchet-baselines.json');
+          const before = await fs.readFile(pathToBaseline, 'utf8');
+          const res = await updateRatchetBaselines(root, { release: true });
+          expect(res.ok).toBe(false);
+          expect(res.changed).toBe(false);
+          expect(res.violations.some(v => v.includes(`lineBudgets.${field}`))).toBe(true);
+          expect(await fs.readFile(pathToBaseline, 'utf8')).toBe(before);
+        },
+      );
+    }
+  });
+
   it('does not require lineTargets/semanticTargets and never recreates the removed dead keys', async () => {
     await withTempRepo(
       {
         'scripts/ratchet-baselines.json': JSON.stringify({
           version: 2,
-          lineBudgets: { kernel: 100 },
+          lineBudgets: {
+            kernel: 100,
+            packagesContracts: 50,
+            packagesPresentationRuntime: 50,
+            runtimeTotal: 50,
+            surfacesShared: 50,
+            surfacesWeb: 50,
+          },
           semanticRatchets: { fakeModuleExports: 1, moduleRootFiles: { demo: 1 } },
         }, null, 2),
         'kernel/a.ts': 'export const k = 1;\n',
