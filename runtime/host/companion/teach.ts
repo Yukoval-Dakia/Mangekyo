@@ -547,8 +547,19 @@ export async function teach(
             return learningMemory;
           },
           assembleContext: async () => {
-            const assembled = await host.snapshot(tx =>
-              createLearnerContextAssembler(tx).assemble({
+            const scratch = submission.classroom ? undefined : peekEphemeralScratchDraft(slotKey);
+            const scope = scratch && [
+              `位置=${scratch.title}`, `区域=${scratch.cropMode === 'lasso' ? '套索局部' : '有效墨迹'}`, `笔数=${scratch.strokeCount}`,
+              ...(scratch.questionId ? [`questionId=${scratch.questionId}`] : []), ...(scratch.blockId ? [`blockId=${scratch.blockId}`] : []),
+            ].join('；');
+            return host.snapshot(tx =>
+              createLearnerContextAssembler(tx, {
+                candidates: scratch ? [{
+                  blockId: 'B4', provenance: 'turn_confirmed', priority: 4, regionMaxTokens: 160, basis: [],
+                  text: `临时手写草稿当步答疑上下文（${scope}）：仅围绕当前卡步提供非剧透启发引导，绝不给出完整解答或最终答案，不判分、不阻塞继续做题；临时草稿未沉淀入原件库。`,
+                  sourceLabel: 'temporary-pen-scratch', surfacesVisible: ['copilot'],
+                }] : [],
+              }).assemble({
                 surface: submission.classroom
                   ? submission.classroom.mode === 'start' ? 'classroom_start' : submission.classroom.mode === 'adjust' ? 'classroom_adjust' : 'classroom_advance'
                   : 'copilot',
@@ -559,20 +570,6 @@ export async function teach(
                 timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
               }),
             );
-            const scratch = peekEphemeralScratchDraft(slotKey);
-            if (!scratch || submission.classroom) return assembled;
-            const scope = [
-              `位置=${scratch.title}`, `区域=${scratch.cropMode === 'lasso' ? '套索局部' : '有效墨迹'}`, `笔数=${scratch.strokeCount}`,
-              ...(scratch.questionId ? [`questionId=${scratch.questionId}`] : []), ...(scratch.blockId ? [`blockId=${scratch.blockId}`] : []),
-            ].join('；');
-            const renderedText = `临时手写草稿当步答疑上下文（${scope}）：仅围绕当前卡步提供非剧透启发引导，绝不给出完整解答或最终答案，不判分、不阻塞继续做题；临时草稿未沉淀入原件库。`;
-            return {
-              ...assembled,
-              blocks: [...assembled.blocks, {
-                id: 'B4', cache: 'dynamic', provenance: 'turn_confirmed', renderedText, estimatedTokens: 80,
-                items: [{ text: renderedText, sourceLabel: 'temporary-pen-scratch', surfacesVisible: ['copilot'] }],
-              }],
-            };
           },
           loadTeachingCraft: context =>
             host.snapshot(tx =>

@@ -24,6 +24,7 @@ export type ContextCandidateItem = {
   readonly isAntiPattern?: boolean;
   readonly isLocalRubricOverlay?: boolean;
   readonly priority?: number;
+  readonly regionMaxTokens?: number;
   readonly surfacesVisible?: readonly ContextSurface[];
 };
 
@@ -87,6 +88,36 @@ function fitB1Line(item: ContextCandidateItem, maxLineBudget: number): string | 
   return estimateBlockTokens(`- (${item.sourceLabel}) ${baseOnly}`) <= maxLineBudget ? baseOnly : null;
 }
 
+function fitItemLine(item: ContextCandidateItem, maxLineBudget: number): string | null {
+  const points = [...item.text];
+  let low = 0, high = points.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (estimateBlockTokens(`- (${item.sourceLabel}) ${points.slice(0, mid).join('')}…`) <= maxLineBudget) low = mid;
+    else high = mid - 1;
+  }
+  return low > 0 ? `${points.slice(0, low).join('')}…` : null;
+}
+
+function renderOmissionLedger(omissions: readonly OmissionLedgerEntry[], budget: number) {
+  if (budget <= 0) return { text: '', tokens: 0 };
+  const header = `[B9:${CONTEXT_BLOCK_CATALOG.B9.name}]`;
+  const byCause = new Map<OmissionCause, number>();
+  for (const entry of omissions) byCause.set(entry.cause, (byCause.get(entry.cause) ?? 0) + entry.count);
+  const total = omissions.reduce((sum, entry) => sum + entry.count, 0);
+  const levels = [
+    `${header}\n已省略（勿猜测）: ${omissions.map(e => `${e.blockId}/${e.cause}×${e.count}`).join(' ')}`,
+    `${header}\n已省略（勿猜测）: ${[...byCause].map(([cause, count]) => `${cause}×${count}`).join(' ')}`,
+    `[B9]已省略（勿猜测）: 共${total}项`,
+    '[B9]',
+  ];
+  for (const text of levels) {
+    const tokens = estimateBlockTokens(text);
+    if (tokens <= budget) return { text, tokens };
+  }
+  return { text: '', tokens: 0 };
+}
+
 export function applySurfaceMask(
   surface: ContextSurface,
   privacyProfile: PrivacyProfile,
@@ -143,6 +174,8 @@ export function applySurfaceMask(
   const totalBudget = options.tokenBudgetOverride ?? mask.totalTokenBudget;
   const zeroTokenStructured = totalBudget === 0;
   let remainingTotal = zeroTokenStructured ? 0 : totalBudget;
+  const b9Reserve = zeroTokenStructured || !allowed.has('B9') ? 0 : Math.min(mask.blockBudgets.B9 ?? remainingTotal, remainingTotal);
+  remainingTotal = Math.max(0, remainingTotal - b9Reserve);
   const blocks: AssembledContextBlock[] = [];
   const witnessMap = new Map<string, ContextWitness>();
 
@@ -169,15 +202,17 @@ export function applySurfaceMask(
       let line = `- (${item.sourceLabel}) ${item.text}`;
       let lineTokens = estimateBlockTokens(line);
       const maxLineBudget = Math.min(blockBudget, remainingTotal) - usedTokens;
-      if (blockId === 'B1' && lineTokens > maxLineBudget && maxLineBudget > 0) {
-        const fitted = fitB1Line(item, maxLineBudget);
+      const itemMax = item.regionMaxTokens === undefined ? maxLineBudget : Math.min(maxLineBudget, item.regionMaxTokens);
+      if (lineTokens > itemMax && itemMax > 0) {
+        const fitted = blockId === 'B1' ? fitB1Line(item, itemMax)
+          : item.regionMaxTokens === undefined ? null : fitItemLine(item, itemMax);
         if (fitted) {
           effectiveItem = { ...item, text: fitted };
           line = `- (${item.sourceLabel}) ${fitted}`;
           lineTokens = estimateBlockTokens(line);
         }
       }
-      if (usedTokens + lineTokens > blockBudget || usedTokens + lineTokens > remainingTotal) {
+      if (lineTokens > itemMax) {
         recordOmission('budget', blockId, 1, OMISSION_LABELS.budget);
         continue;
       }
@@ -218,13 +253,12 @@ export function applySurfaceMask(
   const omissions = [...omissionCounts.values()].sort((a, b) => a.blockId.localeCompare(b.blockId) || a.cause.localeCompare(b.cause));
 
   if (omissions.length > 0 && allowed.has('B9')) {
-    const ledgerLines = omissions.map(e => `- ${e.blockId} (${OMISSION_LABELS[e.cause]}): ${e.count} 项${e.reason ? ` — ${e.reason}` : ''}`);
-    const renderedText = zeroTokenStructured ? '' : `[B9:${CONTEXT_BLOCK_CATALOG.B9.name}]\n以下上下文项已被诚实省略（不得猜测或编造未提供的内容）：\n${ledgerLines.join('\n')}`;
+    const ledger = renderOmissionLedger(omissions, b9Reserve);
     blocks.push({
       id: 'B9', cache: 'dynamic', provenance: 'system_guard',
       items: omissions.map(e => ({ text: `${e.blockId}:${e.cause}=${e.count}`, sourceLabel: '系统省略账本', surfacesVisible: visibleSurfacesForBlock('B9') })),
-      renderedText,
-      estimatedTokens: zeroTokenStructured ? 0 : estimateBlockTokens(renderedText),
+      renderedText: ledger.text,
+      estimatedTokens: ledger.tokens,
     });
   }
 
