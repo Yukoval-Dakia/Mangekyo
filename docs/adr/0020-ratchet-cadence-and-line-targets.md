@@ -2,7 +2,7 @@
 
 2026-12-09｜**已采用（Accepted，2026-12-10 Owner 定稿，选 B）**（关联 `MAN-180`；承接 `MAN-167`、`MAN-174`，部分修订 [ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md) 的节奏与 `lineTargets` 部分）。
 
-> **状态说明**：本 ADR 已于 2026-12-10 由 Owner 定稿并采用（选 B）。D2 的 `max(50, ceil(actual×5%))` 余量与 release-only 收紧已在 `scripts/check-structure.mjs` 落地，`lineTargets` 已从基线删除。`MAN-217` 已落地显式更新模式、基线冻结、`release:prepare` 与 CI release 注入（以 `release/` 分支前缀识别 release PR）。余下工作仅 `settled` 收敛：其历史载体、发版周期边界与 `MAN-*` 重开机制尚无定义，未实现。ADR-0017 记录的一次性重设与 `MAN-167` 继续有效；其中 `3,093L` 机械还款义务已由 [ADR-0023](0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏。
+> **状态说明**：本 ADR 已于 2026-12-10 由 Owner 定稿并采用（选 B）。D2 的 `max(50, ceil(actual×5%))` 余量与 release-only 收紧已在 `scripts/check-structure.mjs` 落地，`lineTargets` 已从基线删除。`MAN-217` 已落地显式更新模式、基线冻结、`release:prepare` 与 CI release 注入（release PR 按 `release/` 分支前缀注入；合并后的 main push 仅对纯数值下调放行）。余下工作仅 `settled` 收敛：其历史载体、发版周期边界与 `MAN-*` 重开机制尚无定义，未实现。ADR-0017 记录的一次性重设与 `MAN-167` 继续有效；其中 `3,093L` 机械还款义务已由 [ADR-0023](0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏。
 >
 > **2026-12-10 Owner 定稿（收敛本文未决项）**：
 > 1. **D3 选 B：删除 `lineTargets`**。不再把 `12,000` / `6,000` / `35,000` 的任何形式当作目标、承诺或验收；由 R1 工具从 `scripts/ratchet-baselines.json` 删键。下文选项 A 仅保留为历史记录，被否决。
@@ -223,7 +223,7 @@ const shrinkScalar = (field, actual) => {
    - 每个数值只能下降；
    - **本次被收紧的**行数桶，收紧后 `ceiling - actual` 不小于 `max(50, 5%)`（`lineTargets` 已按 D3 选 B 删除，不设绝对停止线）；未收紧的桶保留原上限（当前 ADR-0017 余量可能低于 5%，这是允许的）；
    - 没有非本 ADR 允许的字段变动。
-4. 提交 `chore(ratchet): release vX.Y.Z`，开 release PR，过 CI 后合并、打 tag。普通 PR 的 CI job 不设置 release 环境变量，基线默认冻结。release PR 提交收紧后的基线时，发版流程必须为运行 `pnpm check:baseline-direction` 的进程设置 `MANGEKYO_RATCHET_RELEASE=1`，只有全部变更叶子都是数值下调时才适用该豁免。若 diff 含上调、新增、删除或其他变更，则各项变更仍须由同一 PR 新增或修改的 ADR 正文覆盖。CI 以 `github.head_ref` 的 `release/` 前缀识别 release PR，并只在该 PR 的 `check:baseline-direction` step 注入该变量；其他事件与非 `release/` 分支保持空值。
+4. 提交 `chore(ratchet): release vX.Y.Z`，开 release PR，过 CI 后合并、打 tag。普通 PR 的 CI job 不设置 release 环境变量，基线默认冻结。release PR 提交收紧后的基线时，发版流程必须为运行 `pnpm check:baseline-direction` 的进程设置 `MANGEKYO_RATCHET_RELEASE=1`，只有全部变更叶子都是数值下调时才适用该豁免。若 diff 含上调、新增、删除或其他变更，则各项变更仍须由同一 PR 新增或修改的 ADR 正文覆盖。CI 以 `github.head_ref` 的 `release/` 前缀识别 release PR，并只在该 PR 的 `check:baseline-direction` step 注入该变量；其他事件与非 `release/` 分支保持空值。release PR 合并后，main push 用 `MANGEKYO_RATCHET_POST_MERGE=1` 复核同一 diff，同样只放行纯数值下调；上调、新增、删除或其他变更仍须同一 PR 新增或修改的 ADR 正文覆盖。
 5. 在发版说明中附一行棘轮摘要：各桶 `旧上限 → 新上限`、`actual`、余量、四项主信号当前值。
 
 **当前仓库没有自动发版流水线**，所以「自动」的准确含义是：发版准备阶段一条命令固定执行，而不是靠每个 PR 作者自觉；不是指 tag 时由 CI 回写（tag 是不可变提交，回写会造成 tag 与基线不一致）。如果后续引入 release workflow，应把 `release:prepare` 作为 workflow 的固定 step，而不是在 PR CI 里跑。

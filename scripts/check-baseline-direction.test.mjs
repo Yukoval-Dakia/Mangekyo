@@ -186,6 +186,58 @@ describe('check-baseline-direction', () => {
     });
   });
 
+  it('exempts only numeric lowerings on the post-merge main push', async () => {
+    await withTempGitRepo(async root => {
+      await writeBaseline(root, { lineBudgets: { kernel: 100 } });
+      commitAll(root, 'base');
+      git(root, ['checkout', '-q', '-b', 'release/v1.2.3']);
+      await writeBaseline(root, { lineBudgets: { kernel: 90 } });
+      commitAll(root, 'merged release: lower kernel');
+
+      const env = { MANGEKYO_RATCHET_RELEASE: '', MANGEKYO_RATCHET_POST_MERGE: '1' };
+      const merged = await checkBaselineDirection({ root, baseRef: 'main', env });
+      expect(merged.ok).toBe(true);
+      expect(merged.skipped).toBe(false);
+      expect(merged.exemptLowered).toBe(1);
+
+      const script = fileURLToPath(new URL('./check-baseline-direction.mjs', import.meta.url));
+      const cli = spawnSync(process.execPath, [script, root, '--base', 'main'], {
+        encoding: 'utf8',
+        env: { ...process.env, ...env },
+      });
+      expect(cli.status).toBe(0);
+      expect(cli.stdout).toContain('MANGEKYO_RATCHET_POST_MERGE=1 covers 1 lower(s)');
+
+      // Without the post-merge signal a main push is still held to the PR freeze.
+      const frozen = await checkBaselineDirection({ root, baseRef: 'main', env: {} });
+      expect(frozen.ok).toBe(false);
+
+      // The post-merge signal never waives a raise.
+      await writeBaseline(root, { lineBudgets: { kernel: 120 } });
+      commitAll(root, 'merged release: raise kernel');
+      const raised = await checkBaselineDirection({ root, baseRef: 'main', env });
+      expect(raised.ok).toBe(false);
+      expect(raised.uncovered[0]).toMatchObject({ key: 'lineBudgets.kernel', from: 100, to: 120 });
+    });
+  });
+
+  it('keeps additions, removals and other changes failing on the post-merge main push', () => {
+    const base = { lineBudgets: { kernel: 100, runtimeTotal: 100 } };
+    const lowered = { lineBudgets: { kernel: 90, runtimeTotal: 100 } };
+    expect(evaluateBaselineDirection({ base, head: lowered, postMerge: true }).ok).toBe(true);
+    expect(evaluateBaselineDirection({
+      base,
+      head: { lineBudgets: { kernel: 90, runtimeTotal: 100, modules: { plan: 30 } } },
+      postMerge: true,
+    }).ok).toBe(false);
+    expect(evaluateBaselineDirection({ base, head: { lineBudgets: { kernel: 90 } }, postMerge: true }).ok).toBe(false);
+    expect(evaluateBaselineDirection({
+      base,
+      head: { ...lowered, approvedPackages: { modules: ['plan'] } },
+      postMerge: true,
+    }).ok).toBe(false);
+  });
+
   it('freezes approved package changes and accepts ADR coverage for the category', () => {
     const base = { approvedPackages: { modules: ['plan', 'content'] } };
     const head = { approvedPackages: { modules: ['plan'] } };

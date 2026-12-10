@@ -261,7 +261,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 ### 6.2 必跑命令与停止信号
 
 - **提交前必跑**：`pnpm check:contracts`、`pnpm build:kernel && pnpm typecheck`、`pnpm check:structure`、`pnpm check:baseline-direction`、`pnpm check:test-budget`、`pnpm test:boundary && pnpm test`（涉及锁/并发/迁移改动加跑真实 PostgreSQL `pnpm test:pg`）。
-- **发版准备**：在从 `origin/main` 切出的 `release/vX.Y.Z` 分支运行 `pnpm release:prepare`（内含完整 Anti-Goodhart Gate v2，最后才跑 `pnpm ratchet:down`）。release PR 的 `check:baseline-direction` 由 CI 注入 `MANGEKYO_RATCHET_RELEASE=1`，仅在全部变更叶子都是数值下调时豁免；普通 PR 不注入该变量、不得运行 `ratchet:down`、不得提交基线变更。
+- **发版准备**：在从 `origin/main` 切出的 `release/vX.Y.Z` 分支运行 `pnpm release:prepare`（内含完整 Anti-Goodhart Gate v2，最后才跑 `pnpm ratchet:down`）。release PR 的 `check:baseline-direction` 由 CI 注入 `MANGEKYO_RATCHET_RELEASE=1`，仅在全部变更叶子都是数值下调时豁免；普通 PR 不注入该变量、不得运行 `ratchet:down`、不得提交基线变更。release 合并后的 main push 以 `MANGEKYO_RATCHET_POST_MERGE=1` 复核，同样只放行纯数值下调；上调、新增、删除或其他变更仍须 ADR 覆盖。
 - **遇到以下信号立即停止并按 [PRD §11](PRD.md#11-风险与推翻条件) 报告**：
   - 需求无法用 3 种领域数据 + 5 种模块构件 + `runtime/*` 薄装配表达；
   - 同一领域规则出现在两个模块，或填充任务被迫改动内核表/路由/另一模块内部；

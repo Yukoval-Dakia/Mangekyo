@@ -106,7 +106,7 @@ function evaluateEntries(entries, adrDocuments) {
   return { covered, uncovered };
 }
 
-export function evaluateBaselineDirection({ base, head, adrDocuments = [], release = false }) {
+export function evaluateBaselineDirection({ base, head, adrDocuments = [], release = false, postMerge = false }) {
   const baseLeaves = flattenLeaves(base ?? {});
   const headLeaves = flattenLeaves(head ?? {});
   const baseNumeric = numericLeaves(baseLeaves);
@@ -126,11 +126,15 @@ export function evaluateBaselineDirection({ base, head, adrDocuments = [], relea
   const other = evaluateEntries(otherChanges, adrDocuments);
   const uncoveredCount = [raised, lowered, added, removed, other]
     .reduce((count, group) => count + group.uncovered.length, 0);
-  const releaseOnlyLowered = release && [diff.raised, diff.added, diff.removed, otherChanges]
+  // Release prep and the post-merge push of that release PR may only waive
+  // numeric lowerings. A raise, addition, removal or any other change still
+  // needs its own ADR coverage, so neither signal can loosen the gate.
+  const exemptPureLowering = release || postMerge;
+  const releaseOnlyLowered = exemptPureLowering && [diff.raised, diff.added, diff.removed, otherChanges]
     .every(entries => entries.length === 0);
-  const releaseExemptLowered = releaseOnlyLowered ? lowered.uncovered.length : 0;
+  const exemptLowered = releaseOnlyLowered ? lowered.uncovered.length : 0;
   return {
-    ok: uncoveredCount === releaseExemptLowered,
+    ok: uncoveredCount === exemptLowered,
     ...diff,
     covered: raised.covered,
     uncovered: raised.uncovered,
@@ -142,7 +146,10 @@ export function evaluateBaselineDirection({ base, head, adrDocuments = [], relea
     uncoveredRemoved: removed.uncovered,
     coveredOther: other.covered,
     uncoveredOther: other.uncovered,
-    releaseExemptLowered,
+    exemptLowered,
+    exemption: exemptLowered > 0
+      ? (release ? 'MANGEKYO_RATCHET_RELEASE=1' : 'MANGEKYO_RATCHET_POST_MERGE=1')
+      : null,
   };
 }
 
@@ -283,6 +290,7 @@ export async function checkBaselineDirection({ root = process.cwd(), baseRef, he
     head: headParse.data,
     adrDocuments: adr.documents,
     release: env.MANGEKYO_RATCHET_RELEASE === '1',
+    postMerge: env.MANGEKYO_RATCHET_POST_MERGE === '1',
   });
   return {
     ...result,
@@ -346,8 +354,8 @@ function printFailure(result) {
 function printSuccess(result) {
   const base = result.base ?? 'n/a';
   const source = result.baseSource ? ` via ${result.baseSource}` : '';
-  const release = result.releaseExemptLowered > 0
-    ? `; MANGEKYO_RATCHET_RELEASE=1 covers ${result.releaseExemptLowered} lower(s)`
+  const release = result.exemptLowered > 0
+    ? `; ${result.exemption} covers ${result.exemptLowered} lower(s)`
     : '';
   console.log(
     `check-baseline-direction: OK (base ${base}${source}; ` +

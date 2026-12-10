@@ -31,9 +31,10 @@ describe('release:prepare', () => {
     expect(update).toEqual(['ratchet:down']);
   });
 
-  it('exempts only release-branch PRs from the baseline freeze', async () => {
+  it('exempts only release-branch PRs and post-merge main pushes from the baseline freeze', async () => {
     const lines = (await read('.github/workflows/ci.yml')).split('\n');
     expect(lines.filter(line => line.includes('MANGEKYO_RATCHET_RELEASE'))).toHaveLength(1);
+    expect(lines.filter(line => line.includes('MANGEKYO_RATCHET_POST_MERGE'))).toHaveLength(1);
     const start = lines.findIndex(line => line.trim() === '- name: Check baseline direction');
     expect(start).toBeGreaterThan(-1);
     const step = [];
@@ -45,7 +46,11 @@ describe('release:prepare', () => {
     expect(block).toContain('MANGEKYO_RATCHET_RELEASE:');
     expect(block).toContain("github.event_name == 'pull_request'");
     expect(block).toContain("startsWith(github.head_ref, 'release/')");
-    expect(block).toContain("'1' || ''");
+    // The post-merge signal is push-only and main-only; it never runs on a pull request.
+    expect(block).toContain('MANGEKYO_RATCHET_POST_MERGE:');
+    expect(block).toContain("github.event_name == 'push'");
+    expect(block).toContain("github.ref == 'refs/heads/main'");
+    expect(block.match(/'1' \|\| ''/g)).toHaveLength(2);
     expect(block).toContain('run: pnpm check:baseline-direction');
   });
 
