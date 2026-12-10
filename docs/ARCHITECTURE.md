@@ -227,7 +227,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   - 跨语言测试健康度：由 `pnpm check:test-budget`（`test-health-report` 模式）按层统计 TS/JS 与 Python 非空测试占比；`modules`/`surfaces/web` 设诚实下限（见 [ADR-0029](adr/0029-test-architecture-gates.md)），warning 与下限不足均为非零失败，不再用机械上限抑制有效行为测试。
 - **`lineTargets` 已删键（ADR-0020 D3 选项 B / ADR-0023）**：`scripts/ratchet-baselines.json` 的 `lineTargets`（`12,000` / `6,000` / `35,000`）无依据、**没有任何脚本读取**，不参与 `check:structure`、`ratchet:down` 或 CI；R1 已从基线文件删除该键，当前 `rg lineTargets` 无命中。文档、PR 说明与验收**不得**再把这三个数当成目标、承诺或门禁；行数的唯一执行门禁是 `lineBudgets`（Shrink-Only）+ 单文件上限。
 - **复杂度信号仅手动参照**：`pnpm lint:complexity`（Biome cognitive complexity，告警后仍退出 0）与 `node scripts/hotspot-report.mjs`（own McCabe + 30 天变更）**不接 CI、不进 `release:prepare`、不构成门禁或验收**；只用于重构排序，基线快照见 `docs/planning/2026-12-09-complexity-baseline.md`。
-- **13 项语义防作弊棘轮（前 11 项目标清零至 `0`；`hostDeepInternalImports` 仅剩 `kernel` 4 条（`MAN-210`，见 6.1.1 账本）；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`runtimeHostLayerViolations` 已清零（见第 8 项）、`moduleRootFiles` 已全 0（见第 13 项），二者均已移出 6.1.1 账本）**：
+- **14 项语义防作弊棘轮（前 11 项目标清零至 `0`；`hostDeepInternalImports` 仅剩 `kernel` 4 条（`MAN-210`，见 6.1.1 账本）；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`runtimeHostLayerViolations` 与 `moduleRootFiles` 已清零（第 8、13 项），`dangerousHtml` 已清零（第 14 项））**：
   1. `fakeModuleExports`：指向非真实 `facts/`、`slots/`、`views/` 文件的伪模块导出。
   2. `nonKernelRawSqlCalls`：`modules/*`、`runtime/*`、`executors/*` 内的裸 `.query(...)` 调用。
   3. `nonKernelCoreDmlWrites`：内核外对 `facts / fact_revs / derivations / slot_state / effects / work` 的直接 DML 写入。
@@ -241,8 +241,9 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   11. `webAltTransportCalls`：`surfaces/web/src/` 中绕过唯一传输层 `surfaces/web/src/api.ts` 的原生 `XMLHttpRequest` / `EventSource` / `sendBeacon` / `WebSocket` 调用及静态别名绑定（见 [ADR-0034](adr/0034-web-transport-gate.md)）。
   12. `hostDeepInternalImports`：`runtime/host/` 生产 `.ts` 中以相对路径深引 `modules/`、`executors/`、`kernel/` 内部文件的 import/export（含 type-only；分 `modules`、`executors`、`kernel` 三个独立 Shrink-Only 子计数，合法宿主引用面与分期目标见 [ADR-0018](adr/0018-host-deep-import-boundary.md)）。
   13. `moduleRootFiles`：`modules/*` 根级（深度 1）仍停留在五构件目录之外的生产源文件数，按模块独立 Shrink-Only；排除包入口（`module.ts`/`index.*` 及 `package.json` `exports["."]` 目标）、测试、fixtures 与生成物。聚合目标：**v0.18.0 前 ≤100**（`check:structure` 输出的 `rootFiles=` 之和，`MAN-174` P4，已提前达成 0），**发布后愿景 0**（`MAN-176`）；即时强制仍是逐模块 Shrink-Only，**禁止**写成「目标 6」，也不得把发布后愿景 `0` 当成 v0.18.0 门禁。
+  14. `dangerousHtml`：全层生产 TS/TSX 中的 `dangerouslySetInnerHTML` JSX 属性、对象属性与属性读取；原始 HTML 注入必须改走 `MathText`（KaTeX）或 `ArtifactView` 单一真相路径，公式与教材块不得自行拼接 KaTeX HTML（`MAN-174` P3）。
 
-**独立零容忍测试层门禁（不属于上述 13 项 Shrink-Only 棘轮，无 baseline）**：`testLayerInversions` 审计仓库内测试/fixture 文件的静态与字面量动态导入，允许向下依赖真实实现（`kernel ← executors ← modules ← runtime ← surfaces`），禁止 `kernel -> modules`、`kernel -> runtime`、`modules -> runtime`、`shared -> modules`；目标命中 `tests?/__tests__/fixtures/samples` 或 `.test/.spec/.contract` 的辅助文件视为测试脚手架白名单。违规直接失败，靠测试归位/拆分修复，见 [ADR-0029](adr/0029-test-architecture-gates.md)。`scripts/acceptance/**` 的 v0.15 journey/red-team 套件为可选 nightly 车道，不进入普通 PR 门禁；kernel 迁移由 `schema-migrations.pg.test.ts` 守卫 v1→latest schema 等价与版本连续。
+**独立零容忍测试层门禁（不属于上述 14 项 Shrink-Only 棘轮，无 baseline）**：`testLayerInversions` 审计仓库内测试/fixture 文件的静态与字面量动态导入，允许向下依赖真实实现（`kernel ← executors ← modules ← runtime ← surfaces`），禁止 `kernel -> modules`、`kernel -> runtime`、`modules -> runtime`、`shared -> modules`；目标命中 `tests?/__tests__/fixtures/samples` 或 `.test/.spec/.contract` 的辅助文件视为测试脚手架白名单。违规直接失败，靠测试归位/拆分修复，见 [ADR-0029](adr/0029-test-architecture-gates.md)。`scripts/acceptance/**` 的 v0.15 journey/red-team 套件为可选 nightly 车道，不进入普通 PR 门禁；kernel 迁移由 `schema-migrations.pg.test.ts` 守卫 v1→latest schema 等价与版本连续。
 
 #### 6.1.1 未清零债务账本（禁止宣称已清零）
 

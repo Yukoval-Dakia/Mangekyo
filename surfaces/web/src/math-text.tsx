@@ -22,7 +22,7 @@ const trustSymHtmlData = (ctx: { command?: string; attributes?: Record<string, s
   ctx.command === '\\htmlData' && Boolean(ctx.attributes) && Object.keys(ctx.attributes!).length > 0 &&
   Object.entries(ctx.attributes!).every(([k, v]) => (k === 'data-sym' || k === 'data-sym-value') && SYM_KEY_RE.test(v));
 const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [
-  [renderMath, { trust: trustSymHtmlData, strict: 'ignore', throwOnError: false }],
+  [renderMath, { trust: trustSymHtmlData, strict: 'ignore', throwOnError: false, maxSize: 10 }],
 ];
 const RICH_TEXT_RE = /[$\\`*_~[\]<>#|\n]|^\s*(?:[-+•]|\d+\.)\s|https?:\/\//;
 const INLINE_CELL_COMPONENTS: Components = { p: ({ children }) => <>{children}</> };

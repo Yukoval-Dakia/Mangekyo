@@ -82,6 +82,7 @@
     },
     "webRawFetchCalls": 0,
     "webAltTransportCalls": 0,
+    "dangerousHtml": 0,
     "hostDeepInternalImports": {
       "modules": 0,
       "executors": 0,

@@ -53,6 +53,7 @@ const SEMANTIC_RATCHET_KEYS = [
   'webRawFetchCalls',
   'webAltTransportCalls',
   'hostDeepInternalImports',
+  'dangerousHtml',
 ];
 
 const MODULE_ENTRY_FILENAMES = new Set([
@@ -486,6 +487,25 @@ function findOverlongCodeLines(relToRoot, sourceFile, source, limit = MAX_CODE_L
       hits.push(`${relToRoot}:${ln + 1}: ${lines[ln].length} chars exceeds ${limit}-char code line ceiling`);
     }
   }
+  return hits;
+}
+
+// MAN-174 P3: raw HTML injection must stay on the single MathText path. Detect JSX
+// attributes, object-literal props, and property reads named dangerouslySetInnerHTML.
+function findDangerousHtml(relToRoot, sourceFile) {
+  const hits = [];
+  const report = node => hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: dangerouslySetInnerHTML`);
+  const visit = node => {
+    if (ts.isJsxAttribute(node) && node.name.getText(sourceFile) === 'dangerouslySetInnerHTML') report(node);
+    else if (ts.isPropertyAssignment(node)) {
+      const name = node.name;
+      if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) {
+        if (name.text === 'dangerouslySetInnerHTML') report(node);
+      }
+    } else if (ts.isPropertyAccessExpression(node) && node.name.text === 'dangerouslySetInnerHTML') report(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
   return hits;
 }
 
@@ -1107,6 +1127,7 @@ export async function checkStructure(root) {
       webRawFetchCalls: 0,
       webAltTransportCalls: 0,
       hostDeepInternalImports: emptyHostDeepImportCounts(),
+      dangerousHtml: 0,
     },
     auditedCommands: 0,
     auditedDerivers: 0,
@@ -1227,6 +1248,7 @@ export async function checkStructure(root) {
     webRawFetchCalls: [],
     webAltTransportCalls: [],
     hostDeepInternalImports: emptyHostDeepImportHits(),
+    dangerousHtml: [],
   };
 
   for (const group of groups) {
@@ -1257,6 +1279,7 @@ export async function checkStructure(root) {
 
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
       const { specifiers, dynamicUnknown } = scanSpecifiers(sourceFile);
+      semanticHits.dangerousHtml.push(...findDangerousHtml(relToRoot, sourceFile));
 
       if ((group.kind === 'module' || group.kind === 'contracts' || group.kind === 'presentationRuntime') && dynamicUnknown > 0) {
         violations.push(
@@ -1373,6 +1396,7 @@ export async function checkStructure(root) {
     }
     if (WEB_JS_EXTENSIONS.has(ext)) {
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      semanticHits.dangerousHtml.push(...findDangerousHtml(relToRoot, sourceFile));
       for (const v of findPackedExecutableStatements(relToRoot, sourceFile)) {
         violations.push(v);
       }
@@ -1865,6 +1889,7 @@ async function main() {
       `overlong=${r.overlongCodeLines}, hostLayers=${r.runtimeHostLayerViolations}, rootExports=${r.moduleRootSubpathExports}, ` +
       `rootFiles=${Object.values(r.moduleRootFiles).reduce((sum, count) => sum + count, 0)}, ` +
       `webRawFetch=${r.webRawFetchCalls}, webAltTransportCalls=${r.webAltTransportCalls}, ` +
+      `dangerousHtml=${r.dangerousHtml}, ` +
       `hostDeep(m/e/k)=${r.hostDeepInternalImports.modules}/` +
       `${r.hostDeepInternalImports.executors}/${r.hostDeepInternalImports.kernel}, ` +
       `testLayers=${result.stats.testLayerInversions}/${result.stats.testFilesAudited}; ` +

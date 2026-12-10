@@ -776,6 +776,34 @@ describe('check-structure Gate v2', () => {
     }
   });
 
+  it('keeps dangerouslySetInnerHTML at zero on every production layer (MAN-174 P3)', async () => {
+    const jsxInjection = await check({
+      'surfaces/web/src/inject.tsx': "export const Raw = ({ html }: { html: string }) => <div dangerouslySetInnerHTML={{ __html: html }} />;\n",
+    });
+    expect(jsxInjection.ok).toBe(false);
+    expect(jsxInjection.stats.semanticRatchets.dangerousHtml).toBe(1);
+    expect(jsxInjection.violations.some(v => v.includes('ratchet [dangerousHtml]') && v.includes('surfaces/web/src/inject.tsx:1'))).toBe(true);
+
+    const objectProp = await check({
+      'surfaces/web/src/inject-props.ts': "export const props = { dangerouslySetInnerHTML: { __html: '<b>x</b>' } };\n",
+    });
+    expect(objectProp.ok).toBe(false);
+    expect(objectProp.stats.semanticRatchets.dangerousHtml).toBe(1);
+
+    const clean = await check({
+      'surfaces/web/src/plain.tsx': "export const Plain = ({ text }: { text: string }) => <span>{text}</span>;\n",
+    });
+    expect(clean.ok).toBe(true);
+    expect(clean.stats.semanticRatchets.dangerousHtml).toBe(0);
+
+    // Test files are not production sources and stay outside the ratchet.
+    const testOnly = await check({
+      'surfaces/web/src/inject.test.tsx': "export const props = { dangerouslySetInnerHTML: { __html: '<b>x</b>' } };\n",
+    });
+    expect(testOnly.ok).toBe(true);
+    expect(testOnly.stats.semanticRatchets.dangerousHtml).toBe(0);
+  });
+
   it('keeps @mangekyo/runtime-host self-package subpaths inside the layer DAG (MAN-183)', async () => {
     const forward = await check({
       'runtime/host/core/id.ts': 'export const id = 1;\n',

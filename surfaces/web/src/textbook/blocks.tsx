@@ -1,6 +1,4 @@
 import { useState, type ReactNode } from 'react';
-import katex from 'katex';
-import 'katex/dist/katex.min.css';
 import type { TextbookLinkedConcept } from '../api';
 import MathText from '../math-text.tsx';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
@@ -251,8 +249,7 @@ export function BodyView({ body, pageId, pageRev, blockId, pinned }: {
 }) {
   if (body.kind === 'text') return renderTextWithCalcImages(body.text);
   if (body.kind === 'formula') {
-    const html = katex.renderToString(body.latex, { displayMode: true, trust: false, throwOnError: false, maxSize: 10 });
-    return <div className="tb-formula" dangerouslySetInnerHTML={{ __html: html }} />;
+    return <div className="tb-formula"><MathText text={`$$\n${body.latex}\n$$`} /></div>;
   }
   if (body.kind === 'table') {
     return (
