@@ -10,7 +10,7 @@ import {
   buildMaintenanceContext, budgetYellowProposals, computeMaintenanceBasisDigest, extractMaintenanceInputFromFlow,
   isMaintenanceCircuitOpen, planMaintenanceActions,
   type MaintenanceBuildInput, type MaintenanceConceptInput,
-} from './maintenance-policy.ts';
+} from './views/maintenance-policy.ts';
 
 const NOW = Date.parse('2026-11-24T12:00:00Z');
 const mkConcept = (id: string, o: Partial<MaintenanceConceptInput> = {}): MaintenanceConceptInput => (
