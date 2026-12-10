@@ -1,8 +1,7 @@
 import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import { canonicalJsonString } from '@mangekyo/kernel';
-import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
-import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
+import { gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy } from '@mangekyo/kernel/host-api';
 import {
   createCommandReadContext, createPropagationHooks, derivationId, factId, FactReadDeniedError, isFactNotFound,
   isFactReadDenied, learnerId, listWorkRows, markSlotFailed, parseManifest, readEffectiveDerivation, readSlotDerivations,

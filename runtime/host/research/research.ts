@@ -1,7 +1,7 @@
 import { invokeBackgroundCompletion } from '@mangekyo/teaching/authoring-shared';
 import { generateResearchDraft } from '@mangekyo/teaching/skills/research-draft-skill';
 import { startOrWakeCoordinator, withActivityProgressPulse } from '@mangekyo/temporal';
-import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
+import { applyFactWrites } from '@mangekyo/kernel/host-api';
 import type { FactRevisionBasis } from '@mangekyo/kernel';
 import {
   commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, createPropagationHooks,

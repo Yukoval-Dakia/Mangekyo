@@ -2,8 +2,9 @@ import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { openLocalQuestionVerifiers } from '@mangekyo/teaching/iqdb-local-effect';
 import { authorQuestionsWithModel, type PythonCheckVerifier } from '@mangekyo/teaching/skills/question-author-skill';
-import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
-import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
+import {
+  assertDeletionWatermark, deletionWatermark, gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy,
+} from '@mangekyo/kernel/host-api';
 import { readCurrentSlotOutcome } from '@mangekyo/kernel/host-api';
 import {
   commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess, isFactNotFound, isFactReadDenied,
@@ -12,7 +13,6 @@ import {
   type CommandHooks, type Db, type DbTransaction, type EvidenceEventV1, type FactId, type Json, type ReadContext,
   type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { assertDeletionWatermark, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '@mangekyo/kernel/host-api';
 import { failWork, readReadyWork, requestCatalogedWork, runEffect, type WorkRef } from '@mangekyo/kernel/host-api';

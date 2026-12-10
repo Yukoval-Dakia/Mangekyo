@@ -7,7 +7,7 @@ import { readPdfCrop } from '@mangekyo/executor-document-extraction/pdf-return-e
 import { readRecordedCommand } from '@mangekyo/kernel/host-api';
 import { readEffectiveSlotVersion } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
-import { assertDeletionWatermark, assertUnburned } from '../../../kernel/src/lifecycle.ts';
+import { assertDeletionWatermark, assertUnburned } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { activityEvidenceEventRef } from '@mangekyo/module-activity/views/evidence';
 import {

@@ -5,8 +5,9 @@ import { readLinkCandidates } from '@mangekyo/executor-memory-engine/link-before
 import { runBackgroundSkill } from '@mangekyo/teaching/authoring-shared';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import { isUneditedCompanionDraft } from '@mangekyo/kernel/host-api';
-import { sealCandidate, submitCandidate, type CandidateHooks, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
-import { gatherSnapshot, MissingSlotInputs } from '../../../kernel/src/derivations/gather.ts';
+import {
+  gatherSnapshot, MissingSlotInputs, sealCandidate, submitCandidate, type CandidateHooks, type CandidatePolicy,
+} from '@mangekyo/kernel/host-api';
 import { readCurrentSlotOutcome, readCurrentValueDerivations } from '@mangekyo/kernel/host-api';
 import type { FlywheelScheduleRequest } from '@mangekyo/kernel';
 import {

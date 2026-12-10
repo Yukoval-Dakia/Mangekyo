@@ -3,12 +3,14 @@
 export { type CrossModuleWrites } from './commands/contracts.ts';
 export { readFactCollection, readFactType, readValueRevisions } from './commands/fact-collection.ts';
 export { readCommandProposals, readProposalById, readRecordedCommand, undoCommand } from './commands/handle.ts';
-export { isUneditedCompanionDraft } from './commands/writes.ts';
+export { applyFactWrites, isUneditedCompanionDraft } from './commands/writes.ts';
 export {
   attachPgNotificationListener, getDbNotificationBus, hasPgNotificationListener, TURN_STREAM_CHANNEL, WORK_OUTBOX_CHANNEL
 } from './db/notifications.ts';
 export { createPgDb } from './db/pg.ts';
 export { type Db, type SnapshotOptions } from './db/types.ts';
+export { sealCandidate, submitCandidate, type CandidateHooks, type CandidatePolicy } from './derivations/candidate.ts';
+export { gatherSnapshot, MissingSlotInputs } from './derivations/gather.ts';
 export { type SlotPropagationPolicy } from './derivations/propagation.ts';
 export { readCurrentSlotOutcome, readCurrentValueDerivations, readEffectiveSlotVersion } from './derivations/revalidate.ts';
 export { createSettledDerivation } from './derivations/settled-value.ts';
@@ -43,6 +45,7 @@ export {
   stableId, type StalenessWatermarkCheck, storeSettledValue, type StudyMethodTemplateWire, SURFACE_BLOCK_MASKS, type Tick, timingSafeEqual,
   turnOnlyPurpose, upsertTurnStreamState, withLearnerLock
 } from './index.ts';
+export { assertDeletionWatermark, assertUnburned, deletionState, deletionWatermark, eraseOriginal } from './lifecycle.ts';
 export { type LoadedModule, loadModuleDirectory } from './loader.ts';
 export { createSseWriter } from './realtime-stream.ts';
 export { applyKernelSchema, workerStorage } from './schema.ts';

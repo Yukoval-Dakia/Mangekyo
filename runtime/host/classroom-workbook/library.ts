@@ -1,4 +1,4 @@
-import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
+import { gatherSnapshot } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';

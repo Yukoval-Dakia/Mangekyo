@@ -9,7 +9,7 @@ import { gardenQuestionMetadataWithModel } from '@mangekyo/teaching/skills/quest
 import { verifyAuthoredQuestionDraft } from '@mangekyo/teaching/skills/question-verifier-skill';
 import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
-import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
+import { applyFactWrites } from '@mangekyo/kernel/host-api';
 import { isUneditedCompanionDraft } from '@mangekyo/kernel/host-api';
 import {
   commandId, createAuthorizedFactReader, factId, isFactNotFound, listEffectRows, listFactIds, listLiveFactRows,

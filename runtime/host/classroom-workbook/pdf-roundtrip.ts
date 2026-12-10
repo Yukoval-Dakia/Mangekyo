@@ -17,7 +17,7 @@ import {
   canonicalJsonString, commandId, factId,
   type CommandId, type Db, type FactSnapshot, type Json, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { assertDeletionWatermark, assertUnburned, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
+import { assertDeletionWatermark, assertUnburned, deletionWatermark } from '@mangekyo/kernel/host-api';
 import { runEffect } from '@mangekyo/kernel/host-api';
 import {
   bindPdfStrokeTrace, readStrokeTrace, summarizeStrokeHotspots, type StrokeTrace,

@@ -1,6 +1,6 @@
 import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from '@mangekyo/teaching/skills/conceptual-surgery';
 import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '@mangekyo/temporal';
-import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
+import { gatherSnapshot } from '@mangekyo/kernel/host-api';
 import {
   createAuthorizedFactReader, createPropagationHooks, derivationId, factId, listFactIds, readAvailable,
   readEffectiveDerivation, revalidateManifest, storeSettledValue,

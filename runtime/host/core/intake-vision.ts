@@ -12,7 +12,7 @@ import {
   recordCompletedEffect, type CommandHooks, type Db, type DbTransaction, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
-import { deletionWatermark } from '../../../kernel/src/lifecycle.ts';
+import { deletionWatermark } from '@mangekyo/kernel/host-api';
 import { bindBlindDropDiagramCrops, blindDropOcrPrompt, parseBlindDropOcr } from '@mangekyo/module-capture/views/blind-drop';
 import { diagramBoxInEncodedPage } from '@mangekyo/module-capture/views/diagram-crop';
 import { paperProcessDecoders } from '@mangekyo/module-capture/views/paper-process-decode';
