@@ -1,6 +1,6 @@
-import { platform } from 'node:os';
-import { execFile } from 'node:child_process';
+import { platform, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { cleanEnv, runBoundedProcess } from '@mangekyo/executor-code-sandbox';
 
 export const intakeSwiftTimeoutMs = 120_000;
 type DocumentKind = 'pdf' | 'image' | 'text';
@@ -48,21 +48,17 @@ const failure = (method: 'pdfkit' | 'vision' | 'utf8', error: string) => ({
 const failedFromSwift = (kind: 'pdf' | 'image', message: string) => failure(kind === 'pdf' ? 'pdfkit' : 'vision', message);
 
 async function runSwift(args: string[], input?: Buffer, signal?: AbortSignal): Promise<{ readonly stdout: string; readonly stderr: string }> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const child = execFile(
-      process.env.MANGEKYO_SWIFT?.trim() || 'swift',
-      args,
-      { timeout: intakeSwiftTimeoutMs, ...(signal ? { signal } : {}), maxBuffer: 8 * 1024 * 1024, killSignal: 'SIGKILL' },
-      (error, stdout, stderr) => {
-        if (error) rejectPromise(error);
-        else resolvePromise({ stdout, stderr });
-      },
-    );
-    if (input) {
-      child.stdin?.on('error', rejectPromise);
-      child.stdin?.end(input);
-    }
+  const outcome = await runBoundedProcess({
+    command: process.env.MANGEKYO_SWIFT?.trim() || 'swift', args, cwd: tmpdir(),
+    env: cleanEnv(tmpdir(), undefined, ['DEVELOPER_DIR', 'SDKROOT', 'TOOLCHAINS']),
+    timeoutMs: intakeSwiftTimeoutMs, maxStdoutBytes: 8 * 1024 * 1024, maxStderrBytes: 8 * 1024 * 1024,
+    ...(input === undefined ? {} : { input }), ...(signal ? { signal } : {}),
   });
+  if (outcome.kind === 'timeout') throw Object.assign(new Error('Swift 抽取超时'), { code: 'ETIMEDOUT' });
+  if (outcome.kind === 'aborted') throw Object.assign(new Error('Swift 抽取已取消'), { name: 'AbortError' });
+  if (outcome.kind === 'output_limit') throw Object.assign(new Error('Swift 输出超出限制'), { code: 'ENOBUFS' });
+  if (outcome.exitCode !== 0) throw new Error(outcome.stderr.trim() || 'Swift 抽取失败');
+  return { stdout: outcome.stdout, stderr: outcome.stderr };
 }
 
 export async function rasterizeIntakePdf(bytes: Buffer, limit: number, signal?: AbortSignal): Promise<Buffer[]> {

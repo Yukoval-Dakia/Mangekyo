@@ -20,6 +20,7 @@
     "@expo-google-fonts/noto-sans-sc": "0.4.4",
     "@hyzyla/pdfium": "3.0.1",
     "@mangekyo/executor-agent-platform": "workspace:*",
+    "@mangekyo/executor-code-sandbox": "workspace:*",
     "@mangekyo/executor-connectors": "workspace:*",
     "@mangekyo/executor-llm-transport": "workspace:*",
     "@pdf-lib/fontkit": "1.1.1",

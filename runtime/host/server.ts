@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { Client, Connection } from '@temporalio/client';
-import { runCodeSandbox } from '@mangekyo/executor-code-sandbox';
+import { resolveCodeSandboxRunner } from '@mangekyo/executor-code-sandbox';
 import { readMineru, submitMineru } from '@mangekyo/executor-document-extraction/mineru';
 import { createEmbeddingSyncScheduler } from '@mangekyo/executor-memory-engine/embedding-backfill';
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
@@ -191,12 +191,8 @@ const visionIntake = openVisionIntakeWork(db, intake);
 const assessmentHost = await loadHostModule<WorkbookAssessmentHost>(
   'MANGEKYO_WORKBOOK_ASSESSMENT_MODULE', 'workbookAssessmentHost', '自动评估宿主模块须导出 workbookAssessmentHost',
 );
-const sandboxImage = process.env.MANGEKYO_CODE_SANDBOX_IMAGE?.trim();
-const codeSandbox: WorkbookAssessmentHost['runCodeSandbox'] = sandboxImage
-  ? req => runCodeSandbox({ ...(req as Parameters<typeof runCodeSandbox>[0]), mode: 'container', containerImage: sandboxImage })
-  : process.env.MANGEKYO_ALLOW_UNSAFE_PROCESS_SANDBOX === '1'
-    ? (runCodeSandbox as NonNullable<WorkbookAssessmentHost['runCodeSandbox']>)
-    : undefined;
+const codeSandbox: WorkbookAssessmentHost['runCodeSandbox'] =
+  resolveCodeSandboxRunner()?.run as WorkbookAssessmentHost['runCodeSandbox'];
 const workbookAssessment = openWorkbookAssessment(db, {
   ...createDefaultWorkbookAssessmentHost(), ...(codeSandbox ? { runCodeSandbox: codeSandbox } : {}), ...(assessmentHost ?? {}),
 });

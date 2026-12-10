@@ -191,7 +191,7 @@ scripts/ops/restore.sh \
 
 ## 6. Python 计算沙箱镜像（可选，默认未启用）
 
-`executors/teaching/agent-tools.ts` 固定使用 `mangekyo-calculation:1` 镜像运行 Python 计算（无网络、只读、资源受限）。
+`executors/teaching/agent-tools.ts` 默认使用 `mangekyo-calculation:1` 镜像运行 Python 计算（无网络、只读、资源受限）；设置 `MANGEKYO_CODE_SANDBOX_IMAGE` 时优先使用该镜像，与判分沙箱共用同一准入。生产环境未配置镜像时教学 Python 工具失败关闭。
 
 ### 6.1 默认安全姿态：主 Studio 容器零 `docker.sock`
 

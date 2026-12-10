@@ -137,10 +137,17 @@ it('bounds the Exa response body before parsing', async () => {
 
 it.skipIf(!hasDockerImage('python:3.12-alpine', { timeout: 3_000 }))(
   'runs genuine Python with the scratch workspace shared over stdin', { timeout: 15_000 }, async () => {
-    const tools = createStudyTools();
-    await tools.execute('write_file', { name: 'data.txt', content: 'sea breeze\n' });
-    const output = await tools.execute('python', { code: 'from pathlib import Path\nprint(Path("data.txt").read_text().upper())\nPath("result.txt").write_text("42")' });
-    expect(output).toContain('SEA BREEZE');
-    expect(output).toContain('files: data.txt, result.txt');
-    expect(await tools.execute('read_file', { name: 'result.txt' })).toBe('42');
+    const previous = process.env.MANGEKYO_CODE_SANDBOX_IMAGE;
+    process.env.MANGEKYO_CODE_SANDBOX_IMAGE = 'python:3.12-alpine';
+    try {
+      const tools = createStudyTools();
+      await tools.execute('write_file', { name: 'data.txt', content: 'sea breeze\n' });
+      const output = await tools.execute('python', { code: 'from pathlib import Path\nprint(Path("data.txt").read_text().upper())\nPath("result.txt").write_text("42")' });
+      expect(output).toContain('SEA BREEZE');
+      expect(output).toContain('files: data.txt, result.txt');
+      expect(await tools.execute('read_file', { name: 'result.txt' })).toBe('42');
+    } finally {
+      if (previous === undefined) delete process.env.MANGEKYO_CODE_SANDBOX_IMAGE;
+      else process.env.MANGEKYO_CODE_SANDBOX_IMAGE = previous;
+    }
   });

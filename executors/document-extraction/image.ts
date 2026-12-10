@@ -1,9 +1,8 @@
 import sharp from 'sharp';
-import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { cleanEnv, runBoundedProcess } from '@mangekyo/executor-code-sandbox';
 
 type Crop = { left: number; top: number; width: number; height: number };
 type Dimensions = { width: number; height: number };
@@ -61,14 +60,13 @@ function clampInteger(value: number | undefined, fallback: number, min: number, 
 }
 
 async function runSips(args: string[]): Promise<string> {
-  try {
-    const { stdout } = await promisify(execFile)('/usr/bin/sips', args, { timeout: 60_000, maxBuffer: 4 * 1024 * 1024, killSignal: 'SIGKILL' });
-    return typeof stdout === 'string' ? stdout : '';
-  } catch (error) {
-    const stderr = (error as { stderr?: unknown })?.stderr;
-    const detail = typeof stderr === 'string' && stderr.trim() ? `：${stderr.trim().slice(0, 200)}` : '';
-    throw new Error(`macOS sips 转码失败${detail}`);
-  }
+  const outcome = await runBoundedProcess({
+    command: '/usr/bin/sips', args, cwd: tmpdir(), env: cleanEnv(tmpdir()),
+    timeoutMs: 60_000, maxStdoutBytes: 4 * 1024 * 1024, maxStderrBytes: 4 * 1024 * 1024,
+  });
+  const detail = outcome.stderr.trim() ? `：${outcome.stderr.trim().slice(0, 200)}` : '';
+  if (outcome.kind !== 'exit' || outcome.exitCode !== 0) throw new Error(`macOS sips 转码失败${detail}`);
+  return outcome.stdout;
 }
 
 async function transcodeToJpegWithSips(bytes: Buffer, maxInputPixels: number): Promise<Buffer | null> {

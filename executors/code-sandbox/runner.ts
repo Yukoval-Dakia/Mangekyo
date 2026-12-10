@@ -3,8 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CodeSandboxRunReportWire } from '@mangekyo/kernel';
-import type { CodeSandboxRunRequest, NormalizedRequest } from './validate.ts';
-import { validateRequest } from './validate.ts';
+import { resolveCodeSandboxAdmission, validateRequest, type CodeSandboxMode, type CodeSandboxRunRequest, type NormalizedRequest } from './validate.ts';
 import type { CaseResult, SpawnedOutcome } from './shared.ts';
 import { assembleReport, capText, throwIfAborted, totalBudgetOf } from './shared.ts';
 import { cleanEnv, pythonCommand, runIsolatedProcess } from './process.ts';
@@ -29,10 +28,8 @@ async function removeTree(dir: string): Promise<void> {
     return;
   }
   await chmod(dir, 0o700).catch(() => undefined);
-  const entries = await readdir(dir).catch(() => [] as string[]);
-  for (const name of entries) {
-    const full = path.join(dir, name);
-    const stat = await lstat(full).catch(() => null);
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    const full = path.join(dir, name), stat = await lstat(full).catch(() => null);
     if (stat === null || stat.isSymbolicLink()) continue;
     await chmod(full, stat.isDirectory() ? 0o700 : 0o600).catch(() => undefined);
     if (stat.isDirectory()) await removeTree(full);
@@ -65,9 +62,7 @@ async function spawnCase(
   const submode = input.entrypoint === undefined ? 'script' : 'entry';
   const tail = input.entrypoint === undefined ? [] : [input.entrypoint];
   const cpuSec = String(Math.ceil(input.limits.timeoutMs / 1000) + 1);
-  let command: string;
-  let args: string[];
-  let env: NodeJS.ProcessEnv;
+  let command: string, args: string[], env: NodeJS.ProcessEnv;
   if (input.language === 'python') {
     const executable = pythonCommand();
     const rest = kind === 'check'
@@ -99,8 +94,7 @@ function toCaseResult(caseId: string, outcome: SpawnedOutcome, input: Normalized
   const diagnostics = stderr.trim().length > 0 ? { stderr } : {};
   if (outcome.kind === 'timeout') return { caseId, status: 'timeout', durationMs, ...diagnostics };
   if (outcome.kind === 'output_limit') {
-    const prefix = outcome.stdout.length > 0 ? { actualOutput: outcome.stdout } : {};
-    return { caseId, status: 'output_limit_exceeded', durationMs, ...prefix, ...diagnostics };
+    return { caseId, status: 'output_limit_exceeded', durationMs, ...(outcome.stdout.length > 0 ? { actualOutput: outcome.stdout } : {}), ...diagnostics };
   }
   if (outcome.kind === 'exit' && outcome.exitCode === 0) {
     return { caseId, status: 'passed', actualOutput: outcome.stdout, durationMs, exitCode: 0, ...diagnostics };
@@ -151,4 +145,23 @@ export async function runCodeSandbox(request: CodeSandboxRunRequest): Promise<Co
   throwIfAborted(input.signal);
   if (input.mode === 'container') return runInContainerMode(input);
   return runInProcessMode(input);
+}
+
+export type ResolvedCodeSandboxRunner = {
+  readonly mode: CodeSandboxMode; readonly image?: string;
+  readonly run: (request: CodeSandboxRunRequest) => Promise<unknown>;
+};
+// Single runner admission shared by the host server, workbook assessment, and
+// teaching tools. `base` lets an injected runner keep its own transport while it
+// gains the same image forcing and production rejection as the default runner.
+export function resolveCodeSandboxRunner(
+  env: NodeJS.ProcessEnv = process.env, base?: (request: CodeSandboxRunRequest) => Promise<unknown>,
+): ResolvedCodeSandboxRunner | undefined {
+  const admission = resolveCodeSandboxAdmission(env), defaultRun = base ?? runCodeSandbox;
+  if (admission.image !== undefined) {
+    const image = admission.image;
+    return { mode: 'container', image, run: request => defaultRun({ ...request, mode: 'container', containerImage: image }) };
+  }
+  if (admission.production || (base === undefined && !admission.allowUnsafeProcess)) return undefined;
+  return { mode: 'process', run: defaultRun };
 }
