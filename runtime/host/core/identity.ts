@@ -4,20 +4,19 @@ import {
   commandId,
   createAuthorizedFactReader,
   createCommandReadContext,
-  createLearnerHost,
   factId,
   learnerId,
   type Db,
   type FactId,
   type FactSnapshot,
-  type LearnerHost,
   type LearnerId,
   type ReadTransaction,
   type Revision,
   type Tick,
 } from '@mangekyo/kernel/host-api';
-import { loadModuleDirectory, type LoadedModule } from '../../../kernel/src/loader.ts';
+import { loadModuleDirectory, type LoadedModule } from '@mangekyo/kernel/host-api';
 import { RequestError } from '@mangekyo/module-capture/views/request';
+import { createLearnerHost, type LearnerHost } from './learner-host.ts';
 
 export const stableId = (...parts: string[]): string =>
   createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 26).toUpperCase();

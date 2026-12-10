@@ -3,8 +3,8 @@ import type { TeachingProgress } from '@mangekyo/teaching';
 import {
   listCurrentSlotFacts, readSlotStatus, readTurnStreamEvents, type Db, type ExternalSourceReadScope, type Manifest, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import type { WorkRef } from '../../../kernel/src/work/index.ts';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import type { WorkRef } from '@mangekyo/kernel/host-api';
 import { mountPermissionFields, turnArtifacts } from '../classroom-workbook/presentation-store.ts';
 import { externalSourceReadScope } from '../core/external-source-host.ts';
 import { workspaceGrantChecker } from '../core/harness.ts';

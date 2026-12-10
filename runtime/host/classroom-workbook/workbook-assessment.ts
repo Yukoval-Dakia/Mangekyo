@@ -7,7 +7,7 @@ import { assessWithAgent } from '@mangekyo/teaching/skills/assessment-skill';
 import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import * as k from '@mangekyo/kernel/host-api';
-import { failWork, readReadyWork, readWork, requestCatalogedWork, runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
+import { failWork, readReadyWork, readWork, requestCatalogedWork, runEffect, type WorkRef } from '@mangekyo/kernel/host-api';
 import type { ReadVerifiedAssessmentPublicationEvidence } from '@mangekyo/module-activity/views/assessment-publication';
 import { evaluateCodeSandboxCriterion, isSandboxBankCriterion, type CodeSandboxRunner } from '@mangekyo/module-activity/views/code-sandbox-assessment';
 import {

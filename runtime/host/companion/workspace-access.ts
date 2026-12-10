@@ -5,13 +5,13 @@ import {
   readFactCommandBirth, stableId, type CommandHooks, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot,
   type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { carryRubricAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { sourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookPresentationType } from '@mangekyo/module-activity/views/workbook-presentation-values';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
 import {
   allowedTypes, categories, encodeCursor, itemOf, purposesOf, workspaceCatalogPage, workspaceCatalogQuery,

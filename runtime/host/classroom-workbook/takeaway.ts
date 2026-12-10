@@ -3,10 +3,10 @@ import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook
 import {
   buildFallbackMasterFirst30s, parseMasterFirst30s, type MasterFirst30sCard,
 } from '@mangekyo/teaching/skills/master-teacher-craft';
-import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
+import { readRecordedCommand } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { readActivityHelpEvents, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { projectHelpExposure } from '@mangekyo/module-activity/views/help-exposure';
 import { helpExposureRequest, type HelpPresentation, type HelpTarget } from '@mangekyo/module-activity/views/help-exposure-values';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';

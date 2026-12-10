@@ -1,12 +1,12 @@
 import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
 import * as k from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { bindClassroomPreparation } from '@mangekyo/module-activity/views/classroom-command-read';
 import * as ho from '@mangekyo/module-activity/views/classroom-handout';
 import * as cls from '@mangekyo/module-activity/views/classroom-values';
 import * as clsView from '@mangekyo/module-activity/views/classroom';
 import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposure-values';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { readCurrentLearningObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import * as hc from '../core/index.ts';
 import { readSessionHistory } from '../knowledge/session-history.ts';

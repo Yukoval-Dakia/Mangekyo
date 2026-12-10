@@ -1,4 +1,4 @@
-import { readRecordedCommand, undoCommand } from '../../../kernel/src/commands/handle.ts';
+import { readRecordedCommand, undoCommand } from '@mangekyo/kernel/host-api';
 import {
   commandId, factId, type CommandReceipt, type Db, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';

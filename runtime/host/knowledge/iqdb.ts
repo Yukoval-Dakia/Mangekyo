@@ -4,7 +4,7 @@ import { openLocalQuestionVerifiers } from '@mangekyo/teaching/iqdb-local-effect
 import { authorQuestionsWithModel, type PythonCheckVerifier } from '@mangekyo/teaching/skills/question-author-skill';
 import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
-import { readCurrentSlotOutcome } from '../../../kernel/src/derivations/revalidate.ts';
+import { readCurrentSlotOutcome } from '@mangekyo/kernel/host-api';
 import {
   commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess, isFactNotFound, isFactReadDenied,
   listCompletedEffects, listLiveFactRows, readAvailable, readFactRevHistory, readFactsWithRevs, readLearnerClock,
@@ -13,9 +13,9 @@ import {
   type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
-import { failWork, readReadyWork, requestCatalogedWork, runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { recordLocalRead } from '@mangekyo/kernel/host-api';
+import { failWork, readReadyWork, requestCatalogedWork, runEffect, type WorkRef } from '@mangekyo/kernel/host-api';
 import {
   bankProposalView, inspectTeachingBankQuestion, parsePaper, parseProposal, questionSourceMaterialIds,
   recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef,

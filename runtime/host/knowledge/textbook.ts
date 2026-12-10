@@ -6,19 +6,19 @@ import { assistTextbookBlockWithModel, authorTextbookWithModel } from '@mangekyo
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import { canonicalJsonString } from '@mangekyo/kernel';
-import { readCommandProposals, readRecordedCommand, undoCommand } from '../../../kernel/src/commands/handle.ts';
-import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
-import { workerStorage } from '../../../kernel/src/schema.ts';
+import { readCommandProposals, readRecordedCommand, undoCommand } from '@mangekyo/kernel/host-api';
+import { isUneditedCompanionDraft } from '@mangekyo/kernel/host-api';
+import { workerStorage } from '@mangekyo/kernel/host-api';
 import {
   classifyKernelError, commandId, createCommandReadContext, factId, FactReadDeniedError, isFactReadDenied, isFactUnavailable,
   isKernelErrorKind, learnerId, listFactIds, mapKernelError, readAvailable, readFactRevHistory, snapshotFactReaders, stableId,
   type BusWitness, type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type ExternalSourceCheck,
   type FactId, type FactSnapshot, type Json, type LearnerId, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { organizerNote, organizerNoteType } from '@mangekyo/module-activity/views/organizer-values';
 import { projectLegacyTextbookNote as legacyView } from '@mangekyo/module-activity/views/organizer-note';
 import { parseLearningReference, sourceReference } from '@mangekyo/module-activity/views/source-values';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import {
   bindPulseReader, isTextbookPulseUnavailable, parseTextbookPulseClaim, projectTextbookPulse, reopenPulseWitnesses,
   textbookPulseClaimMatches, textbookPulseKnowledgeEdges,

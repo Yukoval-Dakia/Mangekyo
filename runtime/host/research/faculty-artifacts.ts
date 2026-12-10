@@ -12,8 +12,8 @@ import {
   commandId, createAuthorizedFactReader, factId, listFactIds, readAvailable,
   type CommandHooks, type Db, type DurableJobManager, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { blackboardEntry, blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { parseTextbookPage } from '@mangekyo/module-content/views/asset-contract';
 import { buildAuthoredTextbookCommands } from '../../../modules/content/textbook-authoring.ts';
 import { createExternalSourceGuard, type ExternalSourceRecipient } from '../core/context.ts';

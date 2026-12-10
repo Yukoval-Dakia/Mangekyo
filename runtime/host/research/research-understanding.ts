@@ -5,13 +5,13 @@ import {
   readFactsWithRevs, revalidateManifest, stableId, type Db, type FactSnapshot,
   type Json, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { runEffect } from '../../../kernel/src/work/effects.ts';
-import { cancelWork, failWork, finishWork, readReadyWork, type WorkRef } from '../../../kernel/src/work/index.ts';
-import { completeTodo, endDispatchedTodo, readTodo, type TodoSpec } from '../../../kernel/src/work/todos.ts';
 import type { ForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { runEffect } from '@mangekyo/kernel/host-api';
+import { cancelWork, failWork, finishWork, readReadyWork, type WorkRef } from '@mangekyo/kernel/host-api';
+import { completeTodo, endDispatchedTodo, readTodo, type TodoSpec } from '@mangekyo/kernel/host-api';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   activityEvidenceTypes, bindLinkedCitationRead,

@@ -1,14 +1,11 @@
-import type { CommandHandler, CommandHooks, CommandRequest, CommandRuntimeOptions } from './commands/contracts.ts';
-import { readAvailable } from './commands/errors.ts';
-import { readLearnerClock } from './commands/fact-queries.ts';
-import { createCommandHandler } from './commands/handle.ts';
-import { createAuthorizedFactReader, createCommandReadContext } from './commands/reads.ts';
-import { lockLearner, withinLearnerTransaction, withLearnerLock } from './db/learner.ts';
-import type { Db, DbTransaction, ReadTransaction, SnapshotOptions } from './db/types.ts';
-import { commandId, type CommandId, type FactId, type LearnerId } from './declarations/ids.ts';
-import { stableId } from './declarations/random.ts';
-import type { CommandReceipt, FactReadOptions, FactSnapshot, Json } from './declarations/types.ts';
-import type { LoadedModule } from './loader.ts';
+import {
+  commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, lockLearner,
+  readAvailable, readLearnerClock, stableId, withinLearnerTransaction, withLearnerLock,
+  type CommandHandler, type CommandHooks, type CommandId, type CommandReceipt, type CommandRequest,
+  type CommandRuntimeOptions, type DbTransaction, type FactId, type FactReadOptions, type FactSnapshot,
+  type Json, type LearnerId, type ReadTransaction,
+} from '@mangekyo/kernel';
+import type { Db, LoadedModule, SnapshotOptions } from '@mangekyo/kernel/host-api';
 
 export type HostCommandInput = Pick<CommandRequest, 'type' | 'input' | 'purpose' | 'deletionWatermark'> & Readonly<{
   requestId?: string; id?: CommandId; actor?: CommandRequest['actor'];

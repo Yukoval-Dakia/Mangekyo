@@ -5,15 +5,15 @@ import {
   mineruSubmissionFailure, mineruSupports, pollMineru, submitMineruChecked,
   type MineruMediaType, type readMineru, type submitMineru,
 } from '@mangekyo/executor-document-extraction/mineru';
-import type { CrossModuleWrites } from '../../../kernel/src/commands/contracts.ts';
+import type { CrossModuleWrites } from '@mangekyo/kernel/host-api';
 import {
   commandId, createSettledDerivation, factId, isFactUnavailable, isKernelErrorKind, isRecord, LifecycleError,
   parseManifest, readLearnerClock,
   type CommandHooks, type CommandId, type Db, type DbTransaction, type FactId, type Json, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { gradeIntakeView } from '@mangekyo/module-activity/views/captured-paper-grade-view';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { runEffect, type WorkRef } from '@mangekyo/kernel/host-api';
 import capturedPaperGrade from '../../../modules/activity/derivers/captured-paper-grade.ts';
 import * as intakeOps from '@mangekyo/module-capture/views/intake-operations';
 import {

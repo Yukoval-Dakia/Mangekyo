@@ -9,16 +9,17 @@ import { gardenQuestionMetadataWithModel } from '@mangekyo/teaching/skills/quest
 import { verifyAuthoredQuestionDraft } from '@mangekyo/teaching/skills/question-verifier-skill';
 import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
-import { applyFactWrites, isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
+import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
+import { isUneditedCompanionDraft } from '@mangekyo/kernel/host-api';
 import {
   commandId, createAuthorizedFactReader, factId, isFactNotFound, listEffectRows, listFactIds, listLiveFactRows,
   listWorkRows, stableId, type CommandHooks, type Db, type DbTransaction, type FactId,
   type FactSnapshot, type Json, type JsonObject, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import {
   EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordCompletedEffect, runEffect,
-} from '../../../kernel/src/work/effects.ts';
+} from '@mangekyo/kernel/host-api';
 import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';

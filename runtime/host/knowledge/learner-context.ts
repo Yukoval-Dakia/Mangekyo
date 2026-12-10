@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readCurrentSlotOutcome, readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
+import { readCurrentSlotOutcome, readCurrentValueDerivations } from '@mangekyo/kernel/host-api';
 import {
   listLiveFactRows, manifestFactInputs, parseManifest, readAvailable, revalidateManifest, snapshotFactReaders,
   SURFACE_BLOCK_MASKS, type AssembleLearnerContextInput, type AssembledLearnerContext, type ContextBlockId,

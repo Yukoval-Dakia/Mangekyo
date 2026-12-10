@@ -1,6 +1,6 @@
 import { radarArguments } from '@mangekyo/teaching/workspace-tools';
 import { canonicalJsonString } from '@mangekyo/kernel';
-import { readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
+import { readCurrentValueDerivations } from '@mangekyo/kernel/host-api';
 import { guardAccess, parseManifest, revalidateManifest, type ReadTransaction } from '@mangekyo/kernel';
 import { createLearnerRadarSupport, type Access, type RadarSlot, type RetentionBasis } from '@mangekyo/module-activity/views/learner-radar-support';
 import { readLearningOverview } from '@mangekyo/module-activity/views/learning-overview';

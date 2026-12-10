@@ -9,17 +9,18 @@ import {
   type StudyImage, type WorkspaceWriteReceipt,
 } from '@mangekyo/teaching/workspace-tools';
 import { canonicalJsonString } from '@mangekyo/kernel';
-import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
+import { isUneditedCompanionDraft } from '@mangekyo/kernel/host-api';
 import {
   commandId, createAuthorizedFactReader, factId, isFactNotFound, isFactReadDenied, isFactUnavailable, isJson,
   isKernelErrorKind, readable, stableId, type Db, type ExternalSourceRecipient, type FactId, type FactSnapshot,
-  type Json, type LearnerHost, type Manifest, type ReadTransaction, type Revision, type Tick,
+  type Json, type Manifest, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
+import type { LearnerHost } from '../core/learner-host.ts';
 import { validateInteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
-import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-values';
 import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
+import { recordLocalRead } from '@mangekyo/kernel/host-api';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttemptType, workbookPaperType, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';

@@ -18,10 +18,10 @@ import {
   type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
-import { blockRoutedWork, cancelWork, readReadyWork, requestCatalogedWork, type WorkRef } from '../../../kernel/src/work/index.ts';
-import { reconcileRoutedWork } from '../../../kernel/src/work/route-recovery.ts';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { recordLocalRead } from '@mangekyo/kernel/host-api';
+import { blockRoutedWork, cancelWork, readReadyWork, requestCatalogedWork, type WorkRef } from '@mangekyo/kernel/host-api';
+import { reconcileRoutedWork } from '@mangekyo/kernel/host-api';
 import {
   changedExternalBlockWork, consumeExternalBlockLink, externalBlockDeriver, externalBlockLinkRequest, externalBlockSlot,
   externalBlockWorkKey, gatherExternalBlock, parseExternalBlockWorkKey, planExternalBlockRecovery, settleExternalBlock,

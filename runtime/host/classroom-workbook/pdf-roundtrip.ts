@@ -18,7 +18,7 @@ import {
   type CommandId, type Db, type FactSnapshot, type Json, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
-import { runEffect } from '../../../kernel/src/work/index.ts';
+import { runEffect } from '@mangekyo/kernel/host-api';
 import {
   bindPdfStrokeTrace, readStrokeTrace, summarizeStrokeHotspots, type StrokeTrace,
 } from '@mangekyo/module-capture/views/anchored-pdf-strokes';

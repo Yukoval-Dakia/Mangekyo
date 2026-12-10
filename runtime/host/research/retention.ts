@@ -9,9 +9,9 @@ import {
   readSlotStatus, revalidateManifest, type Db, type DbTransaction, type DerivationId, type FactId, type GatherContext,
   type Json, type JsonObject, type LearnerId, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { failWork, finishWork, readWork, requestCatalogedWork, requestWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { throughTick, validatesWorkbookHistory, workbookReadAtWatermark } from '@mangekyo/module-activity/views/evidence-read';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { failWork, finishWork, readWork, requestCatalogedWork, requestWork, type WorkRef } from '@mangekyo/kernel/host-api';
 import {
   findWorkbookRetentionSlot as findSlot, listWorkbookPosttestSlots,
   workbookEvidenceWatermark as evidenceWatermark,

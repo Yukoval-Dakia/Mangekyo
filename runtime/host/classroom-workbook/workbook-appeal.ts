@@ -7,8 +7,9 @@ import * as rev from '@mangekyo/module-learner/views/workbook-review-values';
 import * as revEval from '@mangekyo/module-learner/views/workbook-appeal-evaluation';
 import { assessWithAgent } from '@mangekyo/teaching/skills/assessment-skill';
 import * as k from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { runEffect } from '../../../kernel/src/work/index.ts';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import type { HostCommandInput } from '../core/learner-host.ts';
+import { runEffect } from '@mangekyo/kernel/host-api';
 import type { AssessmentResult } from '@mangekyo/module-activity/views/assessment-values';
 import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from '@mangekyo/module-activity/views/code-sandbox-assessment';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
@@ -64,7 +65,7 @@ export function openWorkbookAppealHost(
   const runReviewCommand = async (
     tx: k.DbTransaction,
     witness: Parameters<typeof rev.bindWorkbookReviewWitness>[1],
-    input: k.HostCommandInput,
+    input: HostCommandInput,
   ) =>
     host.boundHandler([options.learnerModule ?? (await hc.studioModule('learner'))], hooks, tx, {
       bindCommandRead: (_tx, _req, base) => rev.bindWorkbookReviewWitness(base, witness),
@@ -452,7 +453,7 @@ export function openWorkbookAppealHost(
       const now = new Date().toISOString();
       const resolution = revEval.resolveAppealEvaluation(appeal.priorAssessmentSnapshot, { ...result, verdict }, now);
 
-      const commitCmd = (type: string, cmdInput: k.HostCommandInput['input'], includeBasis: boolean) =>
+      const commitCmd = (type: string, cmdInput: HostCommandInput['input'], includeBasis: boolean) =>
         runReviewCommand(
           tx,
           { ...target, attemptRef: item.attemptRef, now, resolution, ...(includeBasis ? { assessmentBasis } : {}) },

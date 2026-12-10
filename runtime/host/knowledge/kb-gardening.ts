@@ -4,7 +4,7 @@ import {
   type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type ReadTransaction,
   type Revision, type SlotRef, type Tick,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { readRetrievalTierCounts } from '@mangekyo/kernel';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import {

@@ -1,17 +1,18 @@
 import { join } from 'node:path';
 import { openOwnedOriginalFiles, resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
 import { learningPythonReadLabel } from '@mangekyo/teaching/question-read-receipts';
-import type { CrossModuleWrites } from '../../../kernel/src/commands/contracts.ts';
+import type { CrossModuleWrites } from '@mangekyo/kernel/host-api';
 import {
   commandId, createCommandReadContext, deleteSessionEffects, factId, hasTurnStreamTable, isFactUnavailable, learnerId,
   LifecycleError, listErasureRequestsRows, listFactsStatus, readFactRevHistory, readFactsWithRevs, readTurnStreamEvents,
-  type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type LearnerHost, type ReadTransaction, type Tick,
+  type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
+import type { LearnerHost } from './learner-host.ts';
 import { assertDeletionWatermark, assertUnburned, deletionState, eraseOriginal } from '../../../kernel/src/lifecycle.ts';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { workerStorage } from '../../../kernel/src/schema.ts';
-import { cancelWork, finishWork, readReadyWork, requestCatalogedWork, type WorkRef } from '../../../kernel/src/work/index.ts';
-import type { SessionErasure } from '../../../kernel/src/work/session-erasure.ts';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { workerStorage } from '@mangekyo/kernel/host-api';
+import { cancelWork, finishWork, readReadyWork, requestCatalogedWork, type WorkRef } from '@mangekyo/kernel/host-api';
+import type { SessionErasure } from '@mangekyo/kernel/host-api';
 import {
   isExpectedCloudCompletion,
   parseIntakeErasureRequest,

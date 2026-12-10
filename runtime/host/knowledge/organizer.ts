@@ -2,21 +2,21 @@ import { recallStudyCandidates } from '@mangekyo/executor-memory-engine/retrieve
 import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
-import { readFactCollection, readValueRevisions } from '../../../kernel/src/commands/fact-collection.ts';
-import { readCommandProposals, readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
+import { readFactCollection, readValueRevisions } from '@mangekyo/kernel/host-api';
+import { readCommandProposals, readRecordedCommand } from '@mangekyo/kernel/host-api';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import {
   commandId, createBusScope, factId, FactReadDeniedError, isFactNotFound, isFactReadDenied, isFactUnavailable, listFactsStatus,
   mapKernelError, readable, readFactCommandBirth, stableId, type CommandHooks, type Db, type FactSnapshot, type Json,
   type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { readGoal, readTasks } from '@mangekyo/module-activity/views/learning-overview';
 import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
 import { organizerNoteType, prepareOrganizerNote } from '@mangekyo/module-activity/views/organizer-values';
 import { organizerNoteView } from '@mangekyo/module-activity/views/organizer-note';
 import { isSourceFactId, parseLearningReference, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import {
   capturedPaperPlanning, collectPendingCorrectionSources, factSubmittedAt, todayCompletion, todayPaper, todaySettings,
   visibleIntakeRepractice,

@@ -21,10 +21,10 @@ import {
   type ReadTransaction,
   type Revision,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { helpExposure, helpExposureRequest, helpExposureType, sameHelpRef } from '@mangekyo/module-activity/views/help-exposure-values';
 import { readActivityHelpEvents, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import {
   displaySigner, parseDisplayBody, readMount, readRequestId, RecallRequestError, verifyDisplayReceipt,
 } from '@mangekyo/module-activity/views/recall-http-support';

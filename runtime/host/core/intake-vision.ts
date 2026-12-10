@@ -7,16 +7,16 @@ import {
 } from '@mangekyo/executor-document-extraction/vision-ocr';
 import { pagePixelBox } from '@mangekyo/executor-document-extraction/paper-extraction';
 import { paperPageProcessInstructions, refineIntakePaperProcess } from '@mangekyo/executor-document-extraction/paper-process-vision';
-import type { CrossModuleWrites } from '../../../kernel/src/commands/contracts.ts';
+import type { CrossModuleWrites } from '@mangekyo/kernel/host-api';
 import {
   recordCompletedEffect, type CommandHooks, type Db, type DbTransaction, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { deletionWatermark } from '../../../kernel/src/lifecycle.ts';
-import type { WorkRef } from '../../../kernel/src/work/index.ts';
 import { bindBlindDropDiagramCrops, blindDropOcrPrompt, parseBlindDropOcr } from '@mangekyo/module-capture/views/blind-drop';
 import { diagramBoxInEncodedPage } from '@mangekyo/module-capture/views/diagram-crop';
 import { paperProcessDecoders } from '@mangekyo/module-capture/views/paper-process-decode';
+import type { WorkRef } from '@mangekyo/kernel/host-api';
 import {
   completeMultiPageVisionExtraction, completeVisionIntakeCommand, failedVisionExtraction, fallbackVisionExtraction,
   intakeTextLimit, maxIntakePhotoPages, planMultiPageVisionWork, type IntakeExtraction,

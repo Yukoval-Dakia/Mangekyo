@@ -5,7 +5,7 @@ import {
   type CommandHooks, type Db, type DbTransaction, type DurableJobHandler,
   type FactId, type Json, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { effortForTask } from '@mangekyo/executor-llm-transport/routing';
 import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '@mangekyo/teaching/skills/onboarding-skill';

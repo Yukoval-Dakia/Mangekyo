@@ -1,5 +1,5 @@
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
-import { readFactCollection } from '../../../kernel/src/commands/fact-collection.ts';
+import { readFactCollection } from '@mangekyo/kernel/host-api';
 import {
   canonicalJsonString, commandId, createCommandReadContext, factId, isFactUnavailable, LifecycleError,
   listActiveFactsByTypes, mapKernelError, parseManifest, readEffectiveDerivation, readFactCommandBirth, snapshotFactReaders,
@@ -7,12 +7,12 @@ import {
   type FactId, type ModelCompetitionOutputV1, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned } from '../../../kernel/src/lifecycle.ts';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import type { ClassroomOperation } from '@mangekyo/module-activity/views/classroom-values';
 import type { CodeSandboxRunner } from '@mangekyo/module-activity/views/code-sandbox-assessment';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import { gatherExamPacingSlice, verifyExamPacingSlice } from '@mangekyo/module-activity/views/exam-pacing-slice';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import {
   buildNodePracticeInput, collectRedPenQuestionIds, mapQuickPaperDraft, type NodePracticeQuestion,
 } from '@mangekyo/module-activity/views/node-practice-candidates';

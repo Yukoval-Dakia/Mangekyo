@@ -14,9 +14,9 @@ import {
   ensureLearnerRow, factId, listFactsStatus, readAvailable,
   type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { recordCompletedEffect, requestWork } from '../../../kernel/src/work/index.ts';
 import type { ForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { recordCompletedEffect, requestWork } from '@mangekyo/kernel/host-api';
 import {
   isStudyCaseId, matchesStudyTurnReplay, requestedStudyBackgroundUnderstanding, studyCurrentObjectRequest,
   studyTurnForRouting, turnResearchAccess, type StudyTurnReplay,

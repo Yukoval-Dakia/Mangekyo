@@ -1,5 +1,5 @@
 import type { CommandHooks } from '@mangekyo/kernel';
-import { createPropagationHooks, type SlotPropagationPolicy } from '../../../kernel/src/derivations/propagation.ts';
+import { createPropagationHooks, type SlotPropagationPolicy } from '@mangekyo/kernel/host-api';
 
 export function createStudioCommandHooks({
   policies = [],

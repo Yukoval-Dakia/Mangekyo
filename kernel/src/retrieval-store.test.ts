@@ -2,16 +2,21 @@ import { describe, expect, it } from 'vitest';
 import { withLearnerDatabase } from '../test/learner-database.ts';
 import { learnerId, type Tick } from './declarations/ids.ts';
 import {
-  acquireAdvisoryXactLock, deleteTurnStreamByTurns, deleteWorkOutboxForWork, detectPgVectorSupport,
-  enableHnswIterativeScan, ensureDatabaseSchema, ensureLearnerRow, ensureTurnStreamTable, hasAuditMentionBeforeTick,
-  hasPostgresExtension, hasTurnStreamTable, hasVectorExtension, listEffectRows, listErasureRequestsRows, listSlotStates,
-  listTombstonedIds, listWorkRows, pruneStaleRetrievalEmbeddings, pruneTurnStream, queryLinkEmbeddingCandidates,
-  queryRetrievalEmbeddings, queryRetrievalIndexText, readCommandsLog, readCoRetrievalNeighbors, readEmbeddingCoverageRows,
-  readFactRevHistory, readFactsWithRevs, readFactWatermarkState, readLatestSchemaMigration, readLearnerRow,
-  readPendingEmbeddingRows, readPostgresExtensionSchema, readReasoningChainBatch, readRetrievalMaxTick,
-  readRetrievalStalenessState, readSlotDerivations, readTurnStreamEvents, recordRetrievalUseInDb, searchFactsLexical,
-  sendPgNotify, upsertRetrievalEmbeddings, upsertTurnStreamState, vectorLiteral,
-} from './host-api.ts';
+  ensureDatabaseSchema, ensureLearnerRow, hasAuditMentionBeforeTick, hasPostgresExtension, listErasureRequestsRows,
+  listSlotStates, listTombstonedIds, readCommandsLog, readFactRevHistory, readFactsWithRevs, readLatestSchemaMigration,
+  readLearnerRow, readPostgresExtensionSchema, readSlotDerivations, searchFactsLexical,
+} from './commands/fact-queries.ts';
+import {
+  detectPgVectorSupport, enableHnswIterativeScan, hasVectorExtension, pruneStaleRetrievalEmbeddings,
+  queryLinkEmbeddingCandidates, queryRetrievalEmbeddings, queryRetrievalIndexText, readCoRetrievalNeighbors,
+  readEmbeddingCoverageRows, readPendingEmbeddingRows, readReasoningChainBatch, readRetrievalMaxTick,
+  readRetrievalStalenessState, recordRetrievalUseInDb, upsertRetrievalEmbeddings, vectorLiteral,
+} from './retrieval-store.ts';
+import {
+  acquireAdvisoryXactLock, deleteTurnStreamByTurns, deleteWorkOutboxForWork, ensureTurnStreamTable, hasTurnStreamTable,
+  listEffectRows, listWorkRows, pruneTurnStream, readFactWatermarkState, readTurnStreamEvents, sendPgNotify,
+  upsertTurnStreamState,
+} from './work/work-queries.ts';
 
 const learner = learnerId('01KFS4BBB00000000000000000');
 const otherLearner = learnerId('01KFS4BBB00000000000000001');

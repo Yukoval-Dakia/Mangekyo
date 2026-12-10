@@ -18,7 +18,7 @@ import {
   type DurableJobManager, type FactId, type FactReadOptions, type FactSnapshot, type Json, type ReadContext,
   type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '../../../kernel/src/loader.ts';
+import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import {
   DREAMING_ZERO_EFFECT_BREAKER_STRIKES, entropyWeight as weightFor, netEntropyReduction, rankEntropyDebts,
   zeroEffectCircuitState, type DataEntropyDimension, type DreamingNetEntropyStats, type EntropyDebtItem,

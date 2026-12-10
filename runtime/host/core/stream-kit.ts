@@ -1,11 +1,12 @@
 import type { ServerResponse } from 'node:http';
 import type { Client } from 'pg';
 import {
-  attachPgNotificationListener, createLearnerHost, createSseWriter, deleteTurnStreamByTurns, ensureTurnStreamTable,
+  attachPgNotificationListener, createSseWriter, deleteTurnStreamByTurns, ensureTurnStreamTable,
   formatSseFrame, getDbNotificationBus, hasPgNotificationListener, listFactsStatus, readCurrentFactValues, sendPgNotify,
   TURN_STREAM_CHANNEL, upsertTurnStreamState, type Db, type DbQuery, type LearnerId, type Manifest, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { readReadyWork, type WorkRef } from '../../../kernel/src/work/index.ts';
+import { readReadyWork, type WorkRef } from '@mangekyo/kernel/host-api';
+import { createLearnerHost } from './learner-host.ts';
 
 const utf8Encoder = new TextEncoder();
 const notifyStream = (tx: DbQuery, payload: string) =>

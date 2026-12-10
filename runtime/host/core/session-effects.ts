@@ -3,7 +3,7 @@ import {
   readFactsWithRevs, readRecordedCommand, readTurnStreamEvents, recordCompletedEffect, stableId, storeSettledValue,
   turnOnlyPurpose, type CommandId, type Db, type DbTransaction, type Json, type LearnerId, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { finishWork } from '../../../kernel/src/work/index.ts';
+import { finishWork } from '@mangekyo/kernel/host-api';
 import { completeTurnStreamState } from './stream-kit.ts';
 
 const activeTurnControllers = new Map<string, AbortController>();
