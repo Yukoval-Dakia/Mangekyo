@@ -47,5 +47,10 @@ it('unregistered releases answer 404 while unverified packages stay 422', () => 
   expect(httpStatusFor('update_in_progress')).toBe(409);
   expect(httpStatusFor('rollback_schema_incompatible')).toBe(409);
   expect(httpStatusFor('rollback_schema_unknown')).toBe(409);
+  expect(httpStatusFor('schema_incompatible')).toBe(409);
+  expect(httpStatusFor('temporal_not_registered')).toBe(503);
+  expect(httpStatusFor('registry_corrupt')).toBe(503);
+  expect(httpStatusFor('release_meta_invalid')).toBe(422);
+  expect(httpStatusFor('assets_conflict')).toBe(422);
   expect(httpStatusFor('unknown_code')).toBe(500);
 });

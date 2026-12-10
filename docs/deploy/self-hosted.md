@@ -37,7 +37,7 @@ cd deploy
 2. 检查端口占用（仅警告，不阻断）；
 3. `docker compose up -d --build`；
 4. 等待 postgres / temporal / studio 健康检查（用 `docker inspect` 直接读容器 `.State.Health.Status`，**不依赖宿主 `python3`**）；
-5. 探测 `http://127.0.0.1:4317/` 就绪后打印访问地址。
+5. 探测 `http://127.0.0.1:4317/api/system/health?db=1` 就绪（identity + schema + 数据库 ping）后打印访问地址。
 
 可选：`./start.sh --with-sandbox` 会在启动核心服务的同时，顺带在本机构建 `mangekyo-calculation:1` Python 计算沙箱镜像（详见 §6；沙箱镜像缺失不会阻断核心启动）。
 
@@ -63,6 +63,13 @@ docker compose -p mangekyo exec postgres \
 `temporalio/auto-setup:1.32.2` 不监听 8233，原 `temporal` 服务的 `8233` 端口映射已移除；
 Temporal UI 改由独立服务 `temporal-ui`（`temporalio/ui:2.42.1`）提供，
 仅绑定 `127.0.0.1:${TEMPORAL_UI_PORT:-8423}`。
+
+## 3.2 探活与版本契约
+
+- `GET /api/system/version`：只报告运行中构建的身份（`releaseId` / `commitSha` / `version` / `channel` / `codename` / `builtAt` / `managementMode`），不查询数据库；数据库故障时仍返回 200，旧版探针继续可用。
+- `GET /api/system/health`：部署健康检查的唯一权威。返回 `identity`、`schema.applied`（已安装迁移版本）与 `schema.compatible`（当前构建是否接受该 schema）。`?db=1` 追加一次带延迟的数据库 ping；`?fresh=1` 跳过短 TTL 缓存。健康时 200，任一检查失败时 503，响应体带 `reason.code`（如 `schema_incompatible`、`schema_unreadable`）。
+- 只有健康结果会进入短缓存（默认 3 秒）；失败结果绝不缓存，下一次探测立即重试。
+- `docker-compose.yml` / `docker-compose.orb.yml` 的 studio 健康检查与 `./start.sh` 的 HTTP 等待都使用 `/api/system/health?db=1`；配置了 `MANGEKYO_ACCESS_TOKEN` 时探针自动携带 Bearer 令牌。
 
 ## 4. 环境变量
 
@@ -254,16 +261,21 @@ Alpine musl 缺少 glibc 会导致加载崩溃，已不再使用。
 ### 7.1 工作机制
 
 * **零 `docker.sock`**：更新器是 Studio 容器内的 PID 1 supervisor 子系统，不依赖宿主机 Docker daemon、不需要挂载 `/var/run/docker.sock`。
+* **唯一自动发布权威**：容器部署中只有 `container-supervisor` 会自动切换版本；宿主机双槽 daemon 仅用于无容器监管器的宿主模式；`deploy/auto-roll-orb.sh` 已降级为显式源码重建工具，未设置 `MANGEKYO_SOURCE_REBUILD=1` 时不会自动滚动。
 * **不可变 release bundle**：每个发行版是一份独立的、带签名与完整 SHA-256 校验的不可变目录树，存放在 `/data/releases/<releaseId>/`（`/data` 已挂载为持久卷）。 bundle 下载完成后必须全部字节验签通过才会进入“可切换”状态。
 * **Ed25519 + SHA-256 双层校验**：发行清单使用 Ed25519 公钥签名（公钥通过 `MANGEKYO_RELEASE_PUBLIC_KEY` 配置），清单内每个文件附 SHA-256。签名验失败、SHA-256 不一致、或 bundle 缺失文件都会拒绝切换。
-* **45s 健康窗口自动回滚**：切换到新版本后，supervisor 会在 45 秒内连续探测 `/api/system/version`；任一次失败或超时即自动切回上一个 healthy release，学习记录与进行中的会话不受影响。
+* **45s 健康窗口自动回滚**：切换到新版本后，supervisor 会在 45 秒内连续探测构建身份（`/api/system/version`）并读取 `/api/system/health` 的 schema；任一次失败或超时即自动切回上一个 healthy release，学习记录与进行中的会话不受影响。
 * **Schema 兼容防护**：仅当目标 release 的 `maxSchemaVersion` ≥ 当前数据库 schema 版本时才允许切换；否则面板会提示 `rollback_schema_incompatible` 或 `schema_unknown` 并拒绝。
+* **镜像重建交接**：`./start.sh` 与显式源码重建都会注入镜像 commit；supervisor 发现镜像 commit 变化时，会把受管 `releases.json` 隔离为 `releases.json.image-rebuild-<ts>` 并让新镜像作为 bootstrap 启动，避免“新镜像 + 旧 release store”互相打架。同一镜像的普通容器重启不会触发交接。
+* **源码重建（显式）**：`MANGEKYO_SOURCE_REBUILD=1 deploy/auto-roll-orb.sh` 才会按 `origin/main` 重新构建镜像并按 `release-meta.json` 的版本打标签；默认的 LaunchAgent 轮询只会记录一次 IDLE 日志后退出。
 * **`minNodeMajor` 基镜像防护**：release 清单声明所需 Node 大版本。如果当前 Studio 基镜像 Node 版本低于 `minNodeMajor`，面板会提示 `base_image_upgrade_required`，要求先 `git pull` 最新仓库并 `./start.sh` 重建镜像（这是一次性基镜像升级，之后的发行更新都会继续在容器内完成）。
 
 ### 7.2 关键环境变量
 
 | 变量 | 默认 | 用途 |
 | --- | --- | --- |
+| `MANGEKYO_UPDATE_AUTHORITY` | compose 显式设为 `container-supervisor`；宿主默认 `host-daemon` | 唯一发布权威。容器栈必须是 `container-supervisor`，无容器监管器的宿主部署用 `host-daemon`；两者不得同时运行。 |
+| `MANGEKYO_SOURCE_REBUILD` | 空 | 仅用于 `deploy/auto-roll-orb.sh` 的显式源码重建开关；未设为 `1` 时脚本不会自动滚动。 |
 | `MANGEKYO_UPDATE_FEED_URL` | 构建时注入的官方发行 feed | 版本元数据 feed URL（含最新 releaseId、签名、SHA-256、highlights） |
 | `MANGEKYO_RELEASE_PUBLIC_KEY` | 构建时注入的官方公钥 | Ed25519 发行签名公钥（base64） |
 | `MANGEKYO_RELEASE_STORE` | `/data/releases` | 不可变 release bundle 存储根目录（在持久卷内，升级后保留历史版本以支持回滚） |
@@ -310,6 +322,7 @@ MANGEKYO_DATABASE_URL=postgresql://... MANGEKYO_ACTIVATE_LOCAL_BUILD=1 pnpm dev
 
 - [ ] `deploy/start.sh --check` 预检通过
 - [ ] `docker compose -p mangekyo ps` 全部 healthy
+- [ ] `curl -fsS http://127.0.0.1:4317/api/system/health?db=1` 返回 200 且 `"ok": true`
 - [ ] `curl http://127.0.0.1:4317/` 返回 200
 - [ ] `SELECT max(version) FROM mangekyo_studio.kernel_schema_migrations` 返回预期版本
 - [ ] `scripts/ops/backup.sh` 生成含 manifest.json 的归档

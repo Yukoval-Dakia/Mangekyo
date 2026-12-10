@@ -45,6 +45,7 @@ import { openVisionIntakeWork, visionIntakeRoute, visionIntakeSlot } from './cor
 import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork, openIntake } from './core/intake.ts';
 import { openOnboarding } from './core/onboarding.ts';
 import { loadSettings, syncEnvModelWorkspaceAuthorization } from './core/settings.ts';
+import { systemHealthRoutePack } from './core/system-health.ts';
 import { systemReleaseRoutePack } from './core/system-release.ts';
 import {
   executeQuestionVerification, gardeningRoutePack, openIqdb, openLocalQuestionEffects, openOrganizer,
@@ -349,6 +350,7 @@ async function openWeb() {
       openShadowAudio(db, [activity], studioHooks).routes,
       openMemorize(db, studioHooks).routes,
       systemReleaseRoutePack(db),
+      systemHealthRoutePack(db, async () => { await workerStorage(db); }),
     ],
     playbooks: openPlaybookEffectiveness(db, learner),
     mandates: openStandingMandates(db, companion),

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildAssetsBridge } from './assets-bridge.ts';
 import { activateConfig, renderCaddyfile, stagePendingConfig } from './caddy.ts';
-import { compareVersions, fetchVersion, isCommitSha, isReleaseId, ReleaseError, rollbackCompatibility, verifyRelease, type ReleaseManifest } from './manifest.ts';
+import { compareVersions, fetchVersion, isCommitSha, isReleaseId, probeAuthHeaders, ReleaseError, rollbackCompatibility, verifyRelease, type ReleaseManifest } from './manifest.ts';
 import { pidAlive, readSlotPid, slotEnv, terminatePid, waitHealthy, type SlotAdapter, type SlotProcess } from './slot-manager.ts';
 import {
   acquireLock, caddyfileFor, LockBusy, otherSlot, publicRegistry, readRegistry, readUpdateState, releaseDirFor,
@@ -279,6 +279,11 @@ export function createDaemon(config: DaemonConfig) {
         status: recoveryError ? 'failed' : temporalSwitched || caddySwitched ? 'rolled_back' : 'failed', step: null, targetReleaseId: null,
         lastError: { code, message: recoveryError ? `${message}；回退亦失败：${String(recoveryError)}` : message }, caddySwitched: false, temporalSwitched: false,
       });
+      console.error(JSON.stringify({
+        op: 'pipeline_failed', direction, code, message, targetReleaseId: target.releaseId,
+        recovered: !recoveryError && (temporalSwitched || caddySwitched),
+        recoveryError: recoveryError ? String(recoveryError) : null,
+      }));
       throw error;
     }
   }
@@ -334,18 +339,18 @@ export function createDaemon(config: DaemonConfig) {
     }
   }
 
-  const servedVersion = () => fetch(config.origin + '/api/system/version', { signal: AbortSignal.timeout(4000) })
+  const servedVersion = () => fetch(config.origin + '/api/system/version', { signal: AbortSignal.timeout(4000), headers: probeAuthHeaders() })
     .then(r => r.json() as Promise<{ releaseId?: string }>);
   const handler: UdsHandler = async request => {
     switch (request.op) {
       case 'status': {
         void resumeDrain().catch(() => undefined);
         const registry = await readRegistry(store);
-        return { ok: true, state: await readUpdateState(store), registry: publicRegistry(registry), rollback: await rollbackInfo(registry) };
+        return { ok: true, authority: 'host-daemon', state: await readUpdateState(store), registry: publicRegistry(registry), rollback: await rollbackInfo(registry) };
       }
       case 'check': void resumeDrain().catch(() => undefined); return withLock(store, async () => {
         const registry = await readRegistry(store);
-        return { ok: true, ...(await check()), registry: publicRegistry(registry), rollback: await rollbackInfo(registry) };
+        return { ok: true, authority: 'host-daemon', ...(await check()), registry: publicRegistry(registry), rollback: await rollbackInfo(registry) };
       });
       case 'apply': return begin('apply', request);
       case 'rollback': return begin('rollback', request);
