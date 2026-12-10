@@ -1,5 +1,5 @@
 import { defineCommand, factId } from '@mangekyo/kernel';
-import { goalType, setStudyGoal, studyGoal } from '../goal-values.ts';
+import { goalType, setStudyGoal, studyGoal } from '../views/goal-values.ts';
 
 export default defineCommand({
   type: setStudyGoal,

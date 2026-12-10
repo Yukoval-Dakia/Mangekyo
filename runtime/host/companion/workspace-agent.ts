@@ -35,8 +35,8 @@ import { questionMetaDraftId, questionStateId } from '@mangekyo/module-content/v
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { buildWorkspaceQuestionCommands, pickOpenLearningBatchFailure } from '../../../modules/content/workspace-slice.ts';
 import { projectAgentRecordFlow } from '@mangekyo/module-learner/views/record-flow';
-import { goalType } from '../../../modules/plan/goal-values.ts';
-import { organizerTaskType } from '../../../modules/plan/organizer-task-values.ts';
+import { goalType } from '@mangekyo/module-plan/views/goal-values';
+import { organizerTaskType } from '@mangekyo/module-plan/views/organizer-task-values';
 import { presentationCatalog } from '../../../surfaces/shared/presentation/index.ts';
 import { mountArtifact, type ReadArtifactAssessmentWitness } from '../classroom-workbook/presentation-store.ts';
 import { readWorkbookDiagnosis } from '../classroom-workbook/workbook-diagnosis.ts';

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'; import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow'; import { projectMetacognitivePatterns } from './metacognitive-patterns.ts';
+import { expect, it } from 'vitest'; import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow'; import { projectMetacognitivePatterns } from './views/metacognitive-patterns.ts';
 const crisisFact = { id: 'crisis', type: 'activity.studyTurn' as const, rev: 1, author: 'learner', createdTick: '1', data: {} };
 const snap = indexRecordFlowSnapshot([crisisFact], [{ id: 'd', slotType: 'activity.teachingFeedback', slotKey: 'crisis', value: { carePause: true } }]);
 it('projects cross-subject habits, mastery-illusion alerts, and crisis suppression', () => {

@@ -27,11 +27,11 @@ import {
 import { eventAttributedKcIds, eventKcPartialScore } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
 import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '@mangekyo/module-learner/views/weakness-error-summary';
-import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '../../../modules/plan/archetype-folding-input.ts';
+import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '@mangekyo/module-plan/views/archetype-folding-input';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '@mangekyo/module-plan/views/exam-score-forecast';
-import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '../../../modules/plan/fire-credit.ts';
-import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay } from '../../../modules/plan/knowledge-graph-motif.ts';
-import { projectMetacognitivePatterns } from '../../../modules/plan/metacognitive-patterns.ts';
+import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '@mangekyo/module-plan/views/fire-credit';
+import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay } from '@mangekyo/module-plan/views/knowledge-graph-motif';
+import { projectMetacognitivePatterns } from '@mangekyo/module-plan/views/metacognitive-patterns';
 import { planRule, planRuleType } from '@mangekyo/module-plan/views/rules';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';

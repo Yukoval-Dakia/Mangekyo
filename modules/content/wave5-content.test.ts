@@ -6,7 +6,7 @@ import { CodeSandboxExecutorError, codeTestSuiteEvaluator, isolatedCodeSandboxEx
   requiresSandboxCalculation,
   verifyCalcBindingsFrozen,
 } from './views/calc-artifact-binding.ts';
-import { conceptVisualEnhancementFor } from '../plan/concept-visual.ts'; import { validateArtifact } from '../../surfaces/shared/presentation/index.ts';
+import { conceptVisualEnhancementFor } from '../plan/views/concept-visual.ts'; import { validateArtifact } from '../../surfaces/shared/presentation/index.ts';
 describe('Wave Feature-5 W5-Content: sandbox contract, study method template, calc binding', () => {
   const fid = (t: string) => factId(`01KFS5W5C000000000000000${t}`), shaA = 'a'.repeat(64), shaB = 'b'.repeat(64);
   const slot = (kind: AnswerSlot['fields'][number]['kind']): AnswerSlot[] => [{ slotId: 'code', schemaVersion: '1', fields: [{ path: '', kind }] },

@@ -12,7 +12,7 @@ import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } f
 import { configureResearch, researchPurpose, restoreResearchSettingsCommand } from '@mangekyo/module-companion/views/research';
 import { declarePreferenceCommand } from '@mangekyo/module-learner/views/preference-values';
 import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';
-import { setStudyGoal } from '../../../modules/plan/goal-values.ts';
+import { setStudyGoal } from '@mangekyo/module-plan/views/goal-values';
 import { planRule, undoOnboardingCommand } from '@mangekyo/module-plan/views/rules';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { clientRequest, RequestError } from './endpoint-kit.ts';

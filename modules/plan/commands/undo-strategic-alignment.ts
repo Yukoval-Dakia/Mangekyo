@@ -3,7 +3,7 @@ import { campaignArcType } from '../views/campaign-arc.ts';
 import { subjectPostureType } from '../views/capacity-ledger.ts';
 import { alignmentDecisionType } from '../views/strategic-alignment.ts';
 import { triagePolicyType } from '../views/triage-policy.ts';
-import { object, target } from '../validation.ts';
+import { object, target } from '../views/validation.ts';
 
 export default defineCommand({
   type: 'plan.undoStrategicAlignment',

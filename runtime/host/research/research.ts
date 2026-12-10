@@ -48,8 +48,8 @@ import {
 } from '@mangekyo/module-companion/views/worksheet-policy';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { correctionRetestDue, scheduleCorrectionRetest, type RecordedCorrection } from '@mangekyo/module-learner/views/correction-check';
-import { goalType } from '../../../modules/plan/goal-values.ts';
-import { organizerTaskType } from '../../../modules/plan/organizer-task-values.ts';
+import { goalType } from '@mangekyo/module-plan/views/goal-values';
+import { organizerTaskType } from '@mangekyo/module-plan/views/organizer-task-values';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, RequestError, resolveAuthorizedProvider, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, teachingRead } from '../core/identity.ts';

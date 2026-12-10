@@ -63,7 +63,7 @@ import {
   type QuestionSelectionPlan, type SelectionProbeSource, type SelectionQuestionMeta,
 } from '../../../modules/learner/views/question-selection.ts';
 import { buildCognitionInputsFromSnap, type FlowGraphSnapshot } from '../../../modules/learner/views/record-flow.ts';
-import { foldingInputsFromSnapshots } from '../../../modules/plan/archetype-folding-input.ts';
+import { foldingInputsFromSnapshots } from '@mangekyo/module-plan/views/archetype-folding-input';
 import {
   clientRequest, RequestError, requestError, resolveAuthorizedProvider, rethrowEndpointError, runConfirmedEndpointEffect,
 } from '../core/endpoint-kit.ts';

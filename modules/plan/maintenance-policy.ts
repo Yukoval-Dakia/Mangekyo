@@ -1,5 +1,5 @@
 import { projectRecordFlow, type FlowGraphSnapshot, type RecordFlowMasteryLevel } from '@mangekyo/module-learner/views/record-flow';
-import { asRecord, cleanBounded, trimmedStr } from './validation.ts';
+import { asRecord, cleanBounded, trimmedStr } from './views/validation.ts';
 
 export const DEFAULT_MAINTENANCE_MIN_INTERVAL_MS = 5 * 60_000;
 export const DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS = 30 * 60_000;
