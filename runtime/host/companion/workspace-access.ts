@@ -41,16 +41,15 @@ import { studioHost, studioLearner, syntheticStudyRecords, ulidExact } from '../
 import { materialIntakeLink } from '../core/reading.ts';
 import { loadRecordFlowSnapshot, readWorkspaceRecordFlow } from '../core/record-flow.ts';
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from '../core/settings.ts';
-import { bindWorkspaceAccessCatalog, readWorkspaceAccessRow, type WorkspaceAccessRow } from '../core/studio-reads.ts';
+import { readWorkspaceAccessRow, workspaceAccessCatalog, type WorkspaceAccessRow } from '@mangekyo/module-activity/views/workspace-catalog';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence, resolveSource } from '../knowledge/source-read.ts';
-import { lexicalWorkspaceSql, trigramFunction, workspaceQuery } from '../knowledge/workspace-read.ts';
+import { workspaceQuery } from '../knowledge/workspace-read.ts';
 
 export { workspaceGrantRevision, type WorkspaceProviderView } from '@mangekyo/teaching/workspace-provider-grants';
 export { displayOf } from '@mangekyo/module-activity/views/workspace';
 export { syntheticStudyRecords } from '../core/identity.ts';
 export { externalTeachingRecipients, loadWorkspaceAccessRoutes } from '../core/settings.ts';
 
-const listCatalogRows = bindWorkspaceAccessCatalog(lexicalWorkspaceSql);
 
 async function loadProviderViews() {
   const [settings, stored] = await Promise.all([loadSettings(), readWorkspaceAccess()]);
@@ -201,11 +200,10 @@ export function openWorkspaceAccess(
       const { limit, cursor, kind, query, types } = catalogInput(workspaceCatalogQuery, params);
       const [result, providers] = await Promise.all([
         confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
-          const trigram = query ? await trigramFunction(tx) : undefined;
-          const rows = await listCatalogRows(tx, {
+          const { rows, trigramUnavailable } = await workspaceAccessCatalog(tx, {
             types, kind, query, cursor, limit, assetType, studyRecordType, workspaceEntryType,
             syntheticRecords: [...syntheticStudyRecords],
-          }, trigram);
+          });
           const visible: { row: WorkspaceAccessRow; read: NonNullable<Awaited<ReturnType<typeof readDisplay>>> }[] = [];
           for (const row of rows.slice(0, limit)) {
             const read = await readDisplay(tx, row, check);
@@ -216,7 +214,7 @@ export function openWorkspaceAccess(
             : {};
           return {
             rows: visible, flowSummaries, last: rows.slice(0, limit).at(-1), hasMore: rows.length > limit,
-            trigramUnavailable: Boolean(query && !trigram),
+            trigramUnavailable: Boolean(query && trigramUnavailable),
           };
         }),
         providerList(),

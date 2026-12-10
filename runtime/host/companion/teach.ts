@@ -47,7 +47,7 @@ import {
 import { attachmentCurrent } from '../core/reading.ts';
 import { failTeachingWorkHost, isTurnCancelled, registerActiveTurn, releaseActiveTurn } from '../core/session-effects.ts';
 import { checkProviderAccount, loadSettings } from '../core/settings.ts';
-import { readCurrentTeachingFeedback } from '../core/studio-reads.ts';
+import { readCurrentTeachingFeedback } from '@mangekyo/module-companion/views/teaching-feedback';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import {
   companionReplyStartedLabel, companionReplyTrackingLabel, questionReceiptsCurrent, teachingResultAuthority,

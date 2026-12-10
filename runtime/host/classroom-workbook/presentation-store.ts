@@ -33,6 +33,8 @@ import {
   type Artifact, type ArtifactAction, type ArtifactIntentV1, type InteractiveArtifact,
 } from '../../../surfaces/shared/presentation/index.ts';
 import * as hc from '../core/index.ts';
+import { listArtifactActionReceipts } from '@mangekyo/module-activity/views/artifact-action-receipts';
+import { listTurnArtifactIds } from '@mangekyo/module-content/views/turn-artifacts';
 import { teachingResultAuthority } from '../knowledge/source-read.ts';
 import { assertClassroomAction } from './classroom.ts';
 import {
@@ -99,7 +101,7 @@ async function openAuthorizedMount(tx: k.ReadTransaction, mountId: string, check
 async function projectMount(tx: k.ReadTransaction, sessionId: string, mountId: string, check: k.ExternalSourceCheck, through?: number) {
   const { reader, source, data, view, assets } = await openAuthorizedMount(tx, mountId, check, sessionId);
   const history: MountHistoryEntry[] = [];
-  for (const { id, receipt } of (await hc.listArtifactActionReceipts(tx, mountId, through ?? null)).rows) {
+  for (const { id, receipt } of (await listArtifactActionReceipts(tx, mountId, through ?? null)).rows) {
     const fact = await reader.fact<{ stateRev: number; requestId: string; action: ArtifactAction; prediction: boolean }>(k.factId(id), {
       mode: 'following',
     });
@@ -140,7 +142,7 @@ const readMount = (tx: k.ReadTransaction, sessionId: string, mountId: string, ch
 export async function turnArtifacts(tx: k.ReadTransaction, session: string, turn: string, check: k.ExternalSourceCheck) {
   const snapshots: Awaited<ReturnType<typeof projectMount>>['snapshot'][] = [];
   const unconfirmed: string[] = [];
-  for (const { id } of (await hc.listTurnArtifactIds(tx, session, turn)).rows) {
+  for (const { id } of (await listTurnArtifactIds(tx, session, turn)).rows) {
     try {
       snapshots.push((await projectMount(tx, session, id, check)).snapshot);
     } catch (error) {

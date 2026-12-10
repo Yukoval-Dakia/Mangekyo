@@ -24,7 +24,7 @@ import { endpointDigest, openStudioEndpointHost, requestError } from '../core/en
 import { createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
 import { studioLearner } from '../core/identity.ts';
 import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
-import { listGardeningContent, listGardeningDependencies } from '../core/studio-reads.ts';
+import { listGardeningContent, listGardeningDependencies } from '@mangekyo/module-companion/views/gardening-inputs';
 
 export const gardeningOwnerId = stableId('studio-kb-gardening');
 export const GARDENING_ACTION_LABEL = 'kb-gardening-action';

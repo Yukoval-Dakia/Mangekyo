@@ -70,7 +70,7 @@ import {
 import { parseRequest, purpose, storageRead, studioHost, teachingRead, ulidExact } from '../core/identity.ts';
 import { intakeIdFor } from '../core/intake-lifecycle.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { listStoredQuestionIds } from '../core/studio-reads.ts';
+import { listStoredQuestionIds } from '@mangekyo/module-content/views/question-bank';
 import { loadAuthoringBasis } from './learner-context.ts';
 
 const PROPOSAL_LABEL = 'iqdb-proposal';

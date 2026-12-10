@@ -54,7 +54,7 @@ import {
   stableId, storageRead, studioHost, studioLearner,
 } from './identity.ts';
 import { externalTeachingRecipients } from './settings.ts';
-import { listExternalSourceRevisions } from './studio-reads.ts';
+import { listExternalSourceRevisions } from '@mangekyo/module-capture/views/external-source-revisions';
 
 export interface ExternalSourceHost {
   readonly guard: ExternalSourceGuard;

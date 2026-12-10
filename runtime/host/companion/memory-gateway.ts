@@ -27,7 +27,7 @@ import { projectLearnerModelFlowSignals } from '@mangekyo/module-learner/views/r
 import { purpose, purposeReader, slotType, studioHost, studioLearner, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { openObjectiveCitations } from '../core/studio-reads.ts';
+import { openObjectiveCitations } from '@mangekyo/module-companion/views/objective-evidence';
 import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { listScopedMemoryIds, listScopedUnderstandingIds } from '../research/research-reads.ts';

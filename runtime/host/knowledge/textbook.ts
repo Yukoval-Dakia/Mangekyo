@@ -75,7 +75,7 @@ import {
 import { checkStudioExternalFact, confirmExternalSourceRead } from '../core/external-source-host.ts';
 import { parseRequest, purpose as teaching, purposeReader, studioHost, studioLearner, studioModule } from '../core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot, loadRecordFlowSnapshot } from '../core/record-flow.ts';
-import { findTextbookEditReceipt } from '../core/studio-reads.ts';
+import { findTextbookEditReceipt } from '@mangekyo/module-content/views/textbook-receipt';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { studioWorkbookSourceResolver } from './posttest-reads.ts';
 import { readCurrentQuestionVerification } from './iqdb.ts';

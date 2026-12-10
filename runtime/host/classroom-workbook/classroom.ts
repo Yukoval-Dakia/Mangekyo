@@ -9,6 +9,7 @@ import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { readCurrentLearningObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import * as hc from '../core/index.ts';
+import { readClassroomCarePause } from '@mangekyo/module-activity/views/classroom-care-pause';
 import { readSessionHistory } from '../knowledge/session-history.ts';
 import { teachingResultAuthority } from '../knowledge/source-read.ts';
 import type { openTextbook } from '../knowledge/textbook.ts';
@@ -168,7 +169,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       if (!pending.steps) throw unavailable();
       state = clsView.classroomPlan(state, pending.steps, pending.derivationId, tryHandout(pending.handoutBlocks));
     }
-    const { rows: [pauseRow] } = await hc.readClassroomCarePause(tx, hc.slotType, state.sessionId);
+    const { rows: [pauseRow] } = await readClassroomCarePause(tx, hc.slotType, state.sessionId);
     const topicCrisis = evaluateCrisisSupport(state.topic) !== undefined;
     if (topicCrisis || pauseRow?.start || startCrisis) state = { ...state, topic: '安全支持对话' };
     const active = clsView.activeClassroomStep(state);
