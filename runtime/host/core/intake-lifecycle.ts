@@ -27,8 +27,8 @@ import {
   materialType,
   type IntakeExtraction,
   type IntakeRequestedExtraction,
-} from '../../../modules/capture/views/intake-document.ts';
-import { RequestError } from '../../../modules/capture/views/request.ts';
+} from '@mangekyo/module-capture/views/intake-document';
+import { RequestError } from '@mangekyo/module-capture/views/request';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { calcArtifactFactType } from '@mangekyo/module-content/views/calc-artifact-binding';
 import { planIntakeBankErasure } from '@mangekyo/module-content/views/intake-answer-reference';

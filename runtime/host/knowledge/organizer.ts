@@ -48,10 +48,10 @@ import {
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '@mangekyo/module-plan/views/asymmetric-recipe';
 import { applyCampaignPhaseGate } from '@mangekyo/module-plan/views/campaign-arc';
 import { projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnReceipt } from '@mangekyo/module-plan/views/campaign-and-micro';
-import saveRule from '../../../modules/plan/commands/save-rule.ts';
-import setGoalStatus from '../../../modules/plan/commands/set-goal-status.ts';
+import saveRule from '@mangekyo/module-plan/commands/save-rule';
+import setGoalStatus from '@mangekyo/module-plan/commands/set-goal-status';
 import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
-import planTodayDeriver from '../../../modules/plan/derivers/today.ts';
+import planTodayDeriver from '@mangekyo/module-plan/derivers/today';
 import { deriveExamTaper, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
 import type { GoalStatus } from '@mangekyo/module-plan/views/goal-values';
 import {

@@ -9,7 +9,7 @@ import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/conc
 import annotationFact from '@mangekyo/module-activity/facts/passage-annotation';
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
-import { intakeDocument } from '../../../modules/capture/views/intake-document.ts';
+import { intakeDocument } from '@mangekyo/module-capture/views/intake-document';
 import { selectReadingPrerequisites, type ReadingPrerequisite } from '@mangekyo/module-content/views/reading-preflight';
 import { compareReadingPassages, selectReadingSource, type ReadingDifference } from '@mangekyo/module-content/views/source-reconciler';
 import { materialType } from '@mangekyo/module-content/views/text-material';

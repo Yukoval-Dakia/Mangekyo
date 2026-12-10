@@ -14,6 +14,8 @@
   },
   "exports": {
     ".": "./module.ts",
+    "./derivers/*": "./derivers/*.ts",
+    "./slots/*": "./slots/*.ts",
     "./facts/*": "./facts/*.ts",
     "./views/*": "./views/*.ts",
     "./views/current-object": "./views/current-object.ts",

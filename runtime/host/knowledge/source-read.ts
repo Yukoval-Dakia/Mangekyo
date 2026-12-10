@@ -33,7 +33,7 @@ import { preservesUnexposedPractice } from '@mangekyo/module-activity/views/arit
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
 import { materialType, storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { readIndependentSealedPractice } from '@mangekyo/module-activity/views/sealed-practice';
-import teachingFeedbackSlot from '../../../modules/activity/slots/feedback.ts';
+import teachingFeedbackSlot from '@mangekyo/module-activity/slots/feedback';
 import {
   isSourceFactId,
   sourceReference,

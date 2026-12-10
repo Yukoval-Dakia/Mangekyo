@@ -31,7 +31,7 @@ import {
   playbookType, playbookValidUntil, proposePlaybookCommand, protectedPlaybook,
 } from '@mangekyo/module-learner/views/playbook';
 import { againstFrozenTarget } from '@mangekyo/module-learner/views/retention-view';
-import liftSlot from '../../../modules/learner/slots/intervention-lift.ts';
+import liftSlot from '@mangekyo/module-learner/slots/intervention-lift';
 import { openWitness } from '@mangekyo/module-learner/views/memory-evidence';
 import type { RetentionForecast, RetentionObservation, RetentionTarget } from '@mangekyo/module-learner/views/retention';
 import { endpointDigest, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';

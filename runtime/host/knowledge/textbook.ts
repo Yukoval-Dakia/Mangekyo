@@ -57,14 +57,14 @@ import {
   violatesTextbookBlockAnchor,
 } from '@mangekyo/module-content/views/workspace-slice';
 import type { ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
-import { projectRecordFlow, textbookShelfMetadata } from '../../../modules/learner/views/record-flow.ts';
-import type { CognitionOutput } from '../../../modules/learner/views/retention.ts';
-import type { TextbookMasteryScope } from '../../../modules/learner/views/textbook-mastery.ts';
+import { projectRecordFlow, textbookShelfMetadata } from '@mangekyo/module-learner/views/record-flow';
+import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
+import type { TextbookMasteryScope } from '@mangekyo/module-learner/views/textbook-mastery';
 import {
   collectMinefieldConceptIds, deterministicMinefieldCreatedAt, pickMinefieldText, projectTextbookMinefield,
   type MinefieldThoughtPin, type TextbookMinefieldPayload,
-} from '../../../modules/plan/views/textbook-minefield.ts';
-import { selectTransitionPrimer, type TransitionPrimer, type TransitionPrimerConcept } from '../../../modules/plan/views/transfer-bridge.ts';
+} from '@mangekyo/module-plan/views/textbook-minefield';
+import { selectTransitionPrimer, type TransitionPrimer, type TransitionPrimerConcept } from '@mangekyo/module-plan/views/transfer-bridge';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import {

@@ -44,7 +44,7 @@ import {
 } from '@mangekyo/module-capture/views/external-source';
 import { externalSelectionId } from '@mangekyo/module-capture/views/external-values';
 import { captureSourceCommand, captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
-import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/views/request.ts';
+import { clientRequest, RequestError, submittedWatermark } from '@mangekyo/module-capture/views/request';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { createDefaultConnectorRegistry } from './connectors.ts';
 import { registerExternalSourceGuardProvider, type ExternalSourceGuardPort } from './context.ts';

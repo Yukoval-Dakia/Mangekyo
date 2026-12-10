@@ -18,10 +18,10 @@ import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/v
 import { blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
 import modelCompetitionDeriverImpl, {
   type ModelCompetitionAttemptRef, type ModelCompetitionGatherData,
-} from '../../../modules/learner/derivers/model-competition.ts';
+} from '@mangekyo/module-learner/derivers/model-competition';
 import { isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import type { RecurringErrorEvidence, RecurringErrorItemRef } from '@mangekyo/module-learner/views/recurring-error-cluster';
-import modelCompetitionSlot from '../../../modules/learner/slots/model-competition.ts';
+import modelCompetitionSlot from '@mangekyo/module-learner/slots/model-competition';
 import type { PreSubmitPitfallRuleCandidate, WorkbookPreSubmitAuthority } from '../knowledge/workbook-pre-submit.ts';
 import { stableId, studioHost, studioLearner } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';

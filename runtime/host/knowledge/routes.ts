@@ -16,7 +16,7 @@ import {
 import { runEffect } from '@mangekyo/kernel/host-api';
 import { enqueueWork } from '@mangekyo/kernel/host-api';
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
-import publicLinkDeriver from '../../../modules/capture/derivers/public-link.ts';
+import publicLinkDeriver from '@mangekyo/module-capture/derivers/public-link';
 import {
   consumePublicLink, openPublicLink, publicLinkTextLimit, publicLinkWorkKey,
   type PublicLinkReadRequest, type PublicLinkTransport,
