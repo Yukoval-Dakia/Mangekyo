@@ -1,5 +1,5 @@
 import type { ToolSpec } from '@mangekyo/executor-agent-platform';
-import { runDockerCommand } from '@mangekyo/executor-code-sandbox';
+import { resolveCodeSandboxImage, runDockerCommand } from '@mangekyo/executor-code-sandbox';
 import { callStatelessMcpTool, McpTransportError } from '@mangekyo/executor-connectors';
 import { boundedFetch, HttpValidationError, readBoundedText } from '@mangekyo/executor-connectors/http';
 import { isRecord } from '@mangekyo/kernel';
@@ -11,7 +11,7 @@ const MAX_CODE_CHARS = 20_000, MAX_PYTHON_INPUT_BYTES = 256 * 1024;
 const MAX_FILENAME_CHARS = 120, MAX_FILES = 32, MAX_FILE_BYTES = 16 * 1024, MAX_WORKSPACE_BYTES = 64 * 1024;
 const MAX_PYTHON_STDOUT_BYTES = 256 * 1024, MAX_PYTHON_STDERR_BYTES = 32 * 1024, MAX_PYTHON_RESULT_CHARS = 24_000;
 const PYTHON_TIMEOUT_MS = 8_000, SEARCH_TIMEOUT_MS = 8_000;
-const calculationImage = 'mangekyo-calculation:1', legacyPythonImage = 'python:3.12-alpine';
+const calculationImage = 'mangekyo-calculation:1';
 const MAX_QUERY_CHARS = 500, MAX_SEARCH_RESPONSE_BYTES = 64 * 1024, MAX_SEARCH_RESULT_CHARS = 12_000;
 const EXA_ENDPOINT = 'https://api.exa.ai/search';
 const baseNames = ['python', 'read_file', 'write_file'] as const;
@@ -256,8 +256,10 @@ export function readPythonEnvelope(text: string): PythonEnvelope | undefined {
   return { status, stdout, stderr, files, images };
 }
 
-async function executePython(payload: string, image: string): Promise<PythonEnvelope | ToolError> {
+async function executePython(payload: string): Promise<PythonEnvelope | ToolError> {
   if (Buffer.byteLength(payload) > MAX_PYTHON_INPUT_BYTES) return fail('budget_or_limit', 'Python 输入超过限制，请减少作答或结果句柄。', 'inputs');
+  const image = resolveCodeSandboxImage(process.env, calculationImage);
+  if (image === undefined) return fail('tool_unavailable', '当前未配置隔离代码沙箱镜像。');
   const outcome = await runDockerCommand({
     containerName: `mangekyo-study-${randomUUID()}`, image, memoryMb: 128, pidsLimit: 64, tmpfsSizeMb: 16, workdir: '/tmp',
     command: ['python', '-I', '-B', '-c', pythonWrapper], input: payload,
@@ -281,7 +283,7 @@ export async function runCalculation(
 ): Promise<ToolError | { ok: true; text: string; artifacts: CalculationArtifact[] }> {
   const error = pythonCodeError(code);
   if (error) return error;
-  const envelope = await executePython(JSON.stringify({ code, inputs, sdk }), calculationImage);
+  const envelope = await executePython(JSON.stringify({ code, inputs, sdk }));
   if ('ok' in envelope) return envelope;
   return {
     ok: true,
@@ -341,7 +343,7 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
     const code = isRecord(args) ? args.code : undefined;
     const error = pythonCodeError(code);
     if (error) return error;
-    const envelope = await executePython(JSON.stringify({ code, files: Object.fromEntries(workspace), inputs, attempts }), legacyPythonImage);
+    const envelope = await executePython(JSON.stringify({ code, files: Object.fromEntries(workspace), inputs, attempts }));
     if ('ok' in envelope) return envelope;
     const collected: Record<string, string> = {};
     let total = 0;

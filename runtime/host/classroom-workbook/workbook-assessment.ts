@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { resolveCodeSandboxRunner } from '@mangekyo/executor-code-sandbox';
 import { completionUsage } from '@mangekyo/executor-llm-transport';
 import { auditFromLedgerMeta } from '@mangekyo/executor-llm-transport/routing';
 import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
@@ -167,16 +168,11 @@ export const prepareWorkbookRelease = (value: unknown, paperId: k.FactId, draft:
   wb.prepareWorkbookRelease(value, paperId, draft, text => createHash('sha256').update(text).digest('hex'));
 
 export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = {}) {
-  const image = process.env.MANGEKYO_CODE_SANDBOX_IMAGE?.trim();
-  const safeHost: WorkbookAssessmentHost = !host.runCodeSandbox
-    ? host
-    : {
-        ...host,
-        runCodeSandbox: input =>
-          process.env.NODE_ENV === 'production' && !image
-            ? Promise.reject(new Error('生产环境代码沙箱必须配置隔离容器镜像。'))
-            : host.runCodeSandbox!(image ? { ...input, mode: 'container', containerImage: image } : input),
-      };
+  const { runCodeSandbox, ...withoutRunner } = host;
+  const resolved = runCodeSandbox === undefined ? undefined : resolveCodeSandboxRunner(process.env, runCodeSandbox);
+  const safeHost: WorkbookAssessmentHost = resolved === undefined
+    ? (runCodeSandbox === undefined ? host : withoutRunner)
+    : { ...host, runCodeSandbox: resolved.run };
   const afterFactsChanged: k.CommandHooks['onFactsChanged'] = async (tx, tick, changes) => {
     const read = storageRead(tx);
     for (const { ref, kind, factType } of changes) {

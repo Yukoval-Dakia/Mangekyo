@@ -1,13 +1,13 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { tmpdir } from 'node:os';
+import { cleanEnv, runBoundedProcess } from '@mangekyo/executor-code-sandbox';
 import { isRecord } from '@mangekyo/kernel';
 
 export type PythonCheckVerifier = (expression: string, signal?: AbortSignal) => Promise<{
   readonly ran: boolean; readonly passed?: boolean; readonly detail?: string;
 }>;
 
-const runExecFile = promisify(execFile);
 const PYTHON_TIMEOUT_MS = 3_000, PYTHON_MAX_BUFFER = 16 * 1024, PYTHON_MAX_EXPR_LENGTH = 2_000;
+const PYTHON_RLIMITS = { cpuSec: 2, memoryMb: 512, nofile: 64, fileBytes: 0 } as const;
 
 const PY_AST_RUNNER = `
 import ast, decimal, fractions, json, math, statistics, sys
@@ -15,17 +15,10 @@ import ast, decimal, fractions, json, math, statistics, sys
 try:
     import resource
     try:
-        resource.setrlimit(resource.RLIMIT_CPU, (2, 2))
-    except (ValueError, OSError):
-        pass
-    try:
         resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
     except (ValueError, OSError):
-        try:
-            resource.setrlimit(resource.RLIMIT_DATA, (256 * 1024 * 1024, 256 * 1024 * 1024))
-        except (ValueError, OSError):
-            pass
-except ImportError:
+        resource.setrlimit(resource.RLIMIT_DATA, (256 * 1024 * 1024, 256 * 1024 * 1024))
+except Exception:
     pass
 
 MAX_INT_BITS = 8192
@@ -268,19 +261,24 @@ export async function runIsolatedPythonCheck(
   if (signal?.aborted) return { ran: false, detail: 'Python 验算已取消。' };
 
   try {
-    const { stdout } = await runExecFile('python3', ['-I', '-B', '-S', '-X', 'utf8', '-c', PY_AST_RUNNER, expr], {
-      env: {}, timeout: PYTHON_TIMEOUT_MS, maxBuffer: PYTHON_MAX_BUFFER, killSignal: 'SIGKILL',
-      ...(signal ? { signal } : {}),
+    const outcome = await runBoundedProcess({
+      command: 'python3', args: ['-I', '-B', '-S', '-X', 'utf8', '-c', PY_AST_RUNNER, expr],
+      cwd: tmpdir(), env: cleanEnv(tmpdir()), timeoutMs: PYTHON_TIMEOUT_MS,
+      maxStdoutBytes: PYTHON_MAX_BUFFER, maxStderrBytes: PYTHON_MAX_BUFFER,
+      rlimits: PYTHON_RLIMITS, ...(signal ? { signal } : {}),
     });
-    const parsed: unknown = JSON.parse(stdout.trim());
+    if (outcome.kind === 'aborted' || signal?.aborted) return { ran: false, detail: 'Python 验算已取消。' };
+    if (outcome.kind === 'timeout') return { ran: false, detail: 'Python 验算超时。' };
+    if (outcome.kind !== 'exit' || outcome.exitCode !== 0) {
+      return { ran: false, detail: (outcome.stderr.trim() || 'Python 验算进程异常。').slice(0, 240) };
+    }
+    const parsed: unknown = JSON.parse(outcome.stdout.trim());
     if (!isRecord(parsed)) return { ran: false, detail: 'Python 验算输出格式无效。' };
     if (parsed.ran === true && typeof parsed.passed === 'boolean') return { ran: true, passed: parsed.passed };
     return { ran: false, detail: typeof parsed.detail === 'string' && parsed.detail.trim() ? parsed.detail.trim() : 'Python 验算未通过执行。' };
   } catch (error) {
-    const err = error as { name?: string; killed?: boolean; code?: string | number; message?: string };
-    if (err.name === 'AbortError' || signal?.aborted) return { ran: false, detail: 'Python 验算已取消。' };
-    if (err.killed || err.code === 'ETIMEDOUT') return { ran: false, detail: 'Python 验算超时。' };
-    return { ran: false, detail: (err.message || 'Python 验算进程异常。').slice(0, 240) };
+    const message = error instanceof Error ? error.message : 'Python 验算进程异常。';
+    return { ran: false, detail: message.slice(0, 240) };
   }
 }
 

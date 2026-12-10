@@ -5,17 +5,12 @@ export const isolatedCodeSandboxKind: CodeSandboxExecutorKindWire = 'isolated-co
 export type CaseResult = CodeSandboxRunResultWire;
 export type OutcomeKind = 'exit' | 'timeout' | 'output_limit' | 'aborted';
 export type SpawnedOutcome = {
-  readonly kind: OutcomeKind;
-  readonly exitCode: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly durationMs: number;
-  readonly rssKb: number;
+  readonly kind: OutcomeKind; readonly exitCode: number | null; readonly stdout: string;
+  readonly stderr: string; readonly durationMs: number; readonly rssKb: number;
 };
 
 export function totalBudgetOf(input: NormalizedRequest): number {
-  const slack = Math.min(input.limits.timeoutMs, 2000);
-  const fallback = Math.min(input.limits.timeoutMs * input.cases.length + slack, 60_000);
+  const slack = Math.min(input.limits.timeoutMs, 2000), fallback = Math.min(input.limits.timeoutMs * input.cases.length + slack, 60_000);
   return Math.min(input.totalTimeoutMs ?? fallback, input.limits.timeoutMs * (input.cases.length + 1));
 }
 export function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -33,13 +28,8 @@ export function capText(text: string, maxBytes: number): string {
 }
 
 export function assembleReport(parts: {
-  readonly input: NormalizedRequest;
-  readonly startedAt: number;
-  readonly results: readonly CaseResult[];
-  readonly compileError?: string;
-  readonly timedOut?: boolean;
-  readonly peakRssKb?: number;
-  readonly peakMemoryMb?: number;
+  readonly input: NormalizedRequest; readonly startedAt: number; readonly results: readonly CaseResult[];
+  readonly compileError?: string; readonly timedOut?: boolean; readonly peakRssKb?: number; readonly peakMemoryMb?: number;
 }): CodeSandboxRunReportWire {
   const cap = parts.input.limits.timeoutMs * (parts.input.cases.length + 1);
   const totalDurationMs = Math.max(0, Math.min(Math.round(Date.now() - parts.startedAt), cap));
@@ -49,12 +39,8 @@ export function assembleReport(parts: {
     if (Number.isFinite(mb) && mb <= parts.input.limits.memoryMb * 2) peakMemoryMb = mb;
   }
   return {
-    executorKind: isolatedCodeSandboxKind,
-    language: parts.input.language,
-    runId: randomUUID(),
-    executedAtIso: new Date(parts.startedAt).toISOString(),
-    totalDurationMs,
-    results: parts.results,
+    executorKind: isolatedCodeSandboxKind, language: parts.input.language, runId: randomUUID(),
+    executedAtIso: new Date(parts.startedAt).toISOString(), totalDurationMs, results: parts.results,
     ...(parts.compileError === undefined ? {} : { compileError: parts.compileError }),
     ...(parts.timedOut ? { timedOut: true } : {}),
     ...(peakMemoryMb === undefined ? {} : { peakMemoryMb }),

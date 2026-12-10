@@ -1,16 +1,10 @@
 import { isRecord, type CodeLanguageWire } from '@mangekyo/kernel';
 
 export class CodeSandboxInputError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'CodeSandboxInputError';
-  }
+  constructor(message: string) { super(message); this.name = 'CodeSandboxInputError'; }
 }
 export class CodeSandboxExecutorError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'CodeSandboxExecutorError';
-  }
+  constructor(message: string) { super(message); this.name = 'CodeSandboxExecutorError'; }
 }
 
 export type CodeSandboxCaseInput = { readonly caseId: string; readonly input: string };
@@ -30,6 +24,23 @@ const LANGUAGES: readonly CodeLanguageWire[] = ['python', 'javascript', 'typescr
 const ENTRYPOINT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const IMAGE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,255}$/;
 export const CONTAINER_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+export const PRODUCTION_SANDBOX_MESSAGE = '生产环境代码沙箱必须配置隔离容器镜像。';
+export type CodeSandboxAdmission = { readonly image?: string; readonly production: boolean; readonly allowUnsafeProcess: boolean };
+// Single admission for every code-sandbox call site: configured image wins, an
+// explicit unsafe-process opt-in is honoured outside production only, and a
+// production host without an image fails closed.
+export function resolveCodeSandboxAdmission(env: NodeJS.ProcessEnv = process.env): CodeSandboxAdmission {
+  const rawImage = env.MANGEKYO_CODE_SANDBOX_IMAGE?.trim();
+  return {
+    ...(rawImage ? { image: validImageRef(rawImage, '代码沙箱镜像') } : {}),
+    production: env.NODE_ENV === 'production', allowUnsafeProcess: env.MANGEKYO_ALLOW_UNSAFE_PROCESS_SANDBOX === '1',
+  };
+}
+export function resolveCodeSandboxImage(env: NodeJS.ProcessEnv = process.env, fallbackImage?: string): string | undefined {
+  const admission = resolveCodeSandboxAdmission(env);
+  if (admission.image !== undefined) return admission.image;
+  return admission.production || fallbackImage === undefined ? undefined : validImageRef(fallbackImage, '默认代码沙箱镜像');
+}
 const BLOCKED_ENTRYPOINTS = new Set([
   '__proto__', 'prototype', 'constructor', 'toString', 'valueOf', 'hasOwnProperty', 'eval', 'exec',
   '__import__', '__builtins__', 'globalThis', 'process', 'require', 'module', 'exports',
@@ -64,8 +75,7 @@ function validateCase(entry: unknown, index: number, seen: Set<string>): CodeSan
   const caseId = row.caseId.trim();
   must(caseId.length > 0 && caseId.length <= MAX_CASE_ID_LENGTH, `用例 ${index} 标识为空或超长。`);
   must(!/[\x00-\x1f\x7f]/.test(caseId), `用例 ${index} 标识不得包含控制字符。`);
-  must(!seen.has(caseId), `用例标识重复：${caseId}。`);
-  seen.add(caseId);
+  must(!seen.has(caseId), `用例标识重复：${caseId}。`); seen.add(caseId);
   must(typeof row.input === 'string', `用例 ${caseId} 输入必须是字符串。`);
   must(Buffer.byteLength(row.input, 'utf8') <= MAX_BYTES, `用例 ${caseId} 输入超出大小上限。`);
   return Object.freeze({ caseId, input: row.input });
@@ -73,8 +83,7 @@ function validateCase(entry: unknown, index: number, seen: Set<string>): CodeSan
 
 function validateCases(rawCases: unknown): readonly CodeSandboxCaseInput[] {
   must(Array.isArray(rawCases) && rawCases.length >= 1 && rawCases.length <= 64, '需要 1..64 个测试用例。');
-  const seen = new Set<string>();
-  const rows: CodeSandboxCaseInput[] = [];
+  const seen = new Set<string>(), rows: CodeSandboxCaseInput[] = [];
   for (let i = 0; i < rawCases.length; i += 1) {
     must(Object.prototype.hasOwnProperty.call(rawCases, i), `用例数组第 ${i} 项为空洞，禁止稀疏数组。`);
     rows.push(validateCase(rawCases[i], i, seen));
@@ -102,24 +111,23 @@ export function validateRequest(request: CodeSandboxRunRequest): NormalizedReque
     memoryMb: intInRange(limitRow.memoryMb, 32, 512, '内存限制'),
     maxOutputBytes: intInRange(limitRow.maxOutputBytes, 256, 65536, '输出字节限制'),
   });
-  const cases = validateCases(raw.cases);
-  const entrypoint = validateEntrypoint(raw);
+  const cases = validateCases(raw.cases), entrypoint = validateEntrypoint(raw);
   const mode = raw.mode === undefined ? 'process' : raw.mode;
   must(mode === 'process' || mode === 'container', '执行模式必须是 process 或 container。');
   const containerImage = raw.containerImage !== undefined ? validImageRef(raw.containerImage, '容器镜像') : undefined;
   must(mode !== 'container' || containerImage !== undefined, '容器模式必须提供 containerImage。');
   // 进程模式以同 UID 运行学生代码，不是安全边界：须显式批准，默认走容器模式（A8-01/02）。
+  const admission = resolveCodeSandboxAdmission();
   must(
-    mode !== 'process' || raw.allowUnsafeProcessMode === true || process.env.MANGEKYO_ALLOW_UNSAFE_PROCESS_SANDBOX === '1',
-    '进程模式不是安全边界，须显式 allowUnsafeProcessMode 或容器模式。',
+    mode !== 'process' || (!admission.production && (raw.allowUnsafeProcessMode === true || admission.allowUnsafeProcess)),
+    admission.production ? PRODUCTION_SANDBOX_MESSAGE : '进程模式不是安全边界，须显式 allowUnsafeProcessMode 或容器模式。',
   );
-  const totalTimeoutMs = raw.totalTimeoutMs !== undefined
-    ? intInRange(raw.totalTimeoutMs, 1, limits.timeoutMs * (cases.length + 1), '总超时预算') : undefined;
+  const totalTimeoutMs = raw.totalTimeoutMs === undefined ? undefined
+    : intInRange(raw.totalTimeoutMs, 1, limits.timeoutMs * (cases.length + 1), '总超时预算');
   must(raw.signal === undefined || raw.signal instanceof AbortSignal, 'signal 必须是 AbortSignal。');
   return {
     language: raw.language as CodeLanguageWire, sourceCode: raw.sourceCode, limits, cases, mode,
-    ...(entrypoint === undefined ? {} : { entrypoint }),
-    ...(containerImage === undefined ? {} : { containerImage }),
+    ...(entrypoint === undefined ? {} : { entrypoint }), ...(containerImage === undefined ? {} : { containerImage }),
     ...(totalTimeoutMs === undefined ? {} : { totalTimeoutMs }),
     ...(raw.signal === undefined ? {} : { signal: raw.signal as AbortSignal }),
   };

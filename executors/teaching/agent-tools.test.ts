@@ -135,7 +135,7 @@ it('bounds the Exa response body before parsing', async () => {
     .toMatchObject({ ok: false, code: 'budget_or_limit' });
 });
 
-it.skipIf(!hasDockerImage('python:3.12-alpine', { timeout: 3_000 }))(
+it.skipIf(!hasDockerImage('mangekyo-calculation:1', { timeout: 3_000 }))(
   'runs genuine Python with the scratch workspace shared over stdin', { timeout: 15_000 }, async () => {
     const tools = createStudyTools();
     await tools.execute('write_file', { name: 'data.txt', content: 'sea breeze\n' });

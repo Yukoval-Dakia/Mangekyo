@@ -6,26 +6,21 @@ import type { NormalizedRequest } from './validate.ts';
 import { CONTAINER_NAME_PATTERN, CodeSandboxExecutorError, intInRange, must, validImageRef } from './validate.ts';
 import type { CaseResult, SpawnedOutcome } from './shared.ts';
 import { assembleReport, capText, throwIfAborted, totalBudgetOf } from './shared.ts';
-import { dockerEnv, runIsolatedProcess } from './process.ts';
+import { dockerEnv, runBoundedProcess, runIsolatedProcess } from './process.ts';
 
 const MAX_CONTAINER_OUTPUT_BYTES = 6 * 1024 * 1024;
 const RUN_STATUSES = new Set(['passed', 'failed', 'timeout', 'runtime_error', 'syntax_error', 'output_limit_exceeded']);
 
 export type DockerCommandOutcome =
   | { readonly kind: 'closed'; readonly code: number | null; readonly stdout: Buffer; readonly stderr: Buffer }
-  | { readonly kind: 'timeout' }
-  | { readonly kind: 'overflow' }
-  | { readonly kind: 'unavailable' };
+  | { readonly kind: 'timeout' } | { readonly kind: 'overflow' } | { readonly kind: 'unavailable' };
 
-export function buildContainerRunArgs(options: {
-  readonly image: string;
-  readonly containerName: string;
-  readonly memoryMb: number;
-  readonly pidsLimit?: number;
-  readonly tmpfsSizeMb?: number;
-  readonly workdir?: string;
-  readonly command?: readonly string[];
-}): readonly string[] {
+export type ContainerRunOptions = {
+  readonly image: string; readonly containerName: string; readonly memoryMb: number;
+  readonly pidsLimit?: number; readonly tmpfsSizeMb?: number; readonly workdir?: string; readonly command?: readonly string[];
+};
+
+export function buildContainerRunArgs(options: ContainerRunOptions): readonly string[] {
   const image = validImageRef(options.image, '容器镜像');
   must(typeof options.containerName === 'string' && CONTAINER_NAME_PATTERN.test(options.containerName), '容器名称必须是合法的 Docker 标识符。');
   intInRange(options.memoryMb, 32, 512, '容器内存');
@@ -39,9 +34,7 @@ export function buildContainerRunArgs(options: {
     '--network=none', '--read-only', '--cap-drop=ALL', `--pids-limit=${pids}`, '--ulimit', 'nofile=64:64',
     '--tmpfs', `/tmp:rw,noexec,nosuid,nodev,size=${tmpfsMb}m`, '--security-opt=no-new-privileges',
     `--memory=${options.memoryMb}m`, `--memory-swap=${options.memoryMb}m`, '--cpus=0.5', '--user=65534:65534',
-    ...(options.workdir ? ['--workdir', options.workdir] : []),
-    image,
-    ...(options.command ?? []),
+    ...(options.workdir ? ['--workdir', options.workdir] : []), image, ...(options.command ?? []),
   ];
 }
 
@@ -56,72 +49,27 @@ export function removeDockerContainer(containerName: string): Promise<void> {
   });
 }
 
-export function runDockerCommand(options: {
-  readonly containerName: string;
-  readonly image: string;
-  readonly memoryMb: number;
-  readonly input: string;
-  readonly timeoutMs: number;
-  readonly maxStdoutBytes: number;
-  readonly maxStderrBytes: number;
-  readonly pidsLimit?: number;
-  readonly tmpfsSizeMb?: number;
-  readonly workdir?: string;
-  readonly command?: readonly string[];
+export function runDockerCommand(options: ContainerRunOptions & {
+  readonly input: string; readonly timeoutMs: number; readonly maxStdoutBytes: number; readonly maxStderrBytes: number;
 }): Promise<DockerCommandOutcome> {
-  return new Promise(resolve => {
-    let child;
-    try {
-      const args = buildContainerRunArgs(options);
-      child = spawn('docker', [...args], { stdio: ['pipe', 'pipe', 'pipe'] });
-    } catch {
-      resolve({ kind: 'unavailable' });
-      return;
+  let args: readonly string[];
+  try {
+    args = buildContainerRunArgs(options);
+  } catch {
+    return Promise.resolve({ kind: 'unavailable' });
+  }
+  return runBoundedProcess({
+    command: 'docker', args, cwd: tmpdir(), env: dockerEnv(), timeoutMs: options.timeoutMs,
+    maxStdoutBytes: options.maxStdoutBytes, maxStderrBytes: options.maxStderrBytes, input: options.input,
+  }).then(async outcome => {
+    if (outcome.kind === 'timeout' || outcome.kind === 'output_limit' || outcome.exitCode !== 0) {
+      await removeDockerContainer(options.containerName);
     }
-    let settled = false, timedOut = false, overflow = false;
-    let cleanup: Promise<void> | undefined;
-    const stdout: Buffer[] = [], stderr: Buffer[] = [];
-    const finish = (outcome: DockerCommandOutcome) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(outcome);
-    };
-    const clean = () => cleanup ??= removeDockerContainer(options.containerName);
-    const stop = (outcome: DockerCommandOutcome) => {
-      if (settled) return;
-      child.kill('SIGKILL');
-      void clean().then(() => finish(outcome));
-    };
-    const attach = (stream: NodeJS.ReadableStream, limit: number, chunks: Buffer[]) => {
-      let bytes = 0;
-      stream.on('data', (chunk: Buffer) => {
-        if (timedOut || overflow) return;
-        bytes += chunk.length;
-        if (bytes > limit) {
-          overflow = true;
-          stop({ kind: 'overflow' });
-          return;
-        }
-        chunks.push(chunk);
-      });
-    };
-    const timer = setTimeout(() => { timedOut = true; stop({ kind: 'timeout' }); }, options.timeoutMs);
-    attach(child.stdout, options.maxStdoutBytes, stdout);
-    attach(child.stderr, options.maxStderrBytes, stderr);
-    child.once('error', () => {
-      if (!timedOut && !overflow) finish({ kind: 'unavailable' });
-    });
-    child.once('close', (code: number | null) => {
-      const outcome: DockerCommandOutcome = timedOut ? { kind: 'timeout' }
-        : overflow ? { kind: 'overflow' }
-          : { kind: 'closed', code, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) };
-      if (!timedOut && !overflow && code === 0) finish(outcome);
-      else void clean().then(() => finish(outcome));
-    });
-    child.stdin.on('error', () => undefined);
-    child.stdin.end(options.input);
-  });
+    if (outcome.kind === 'timeout') return { kind: 'timeout' } as const;
+    if (outcome.kind === 'output_limit') return { kind: 'overflow' } as const;
+    if (outcome.kind === 'aborted') return { kind: 'unavailable' } as const;
+    return { kind: 'closed', code: outcome.exitCode, stdout: Buffer.from(outcome.stdout), stderr: Buffer.from(outcome.stderr) } as const;
+  }, () => ({ kind: 'unavailable' }) as const);
 }
 
 type ContainerRow = {
