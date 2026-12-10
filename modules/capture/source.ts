@@ -9,6 +9,7 @@ import { pdfProcessDiagnostic } from './pdf-process-diagnostic.ts';
 
 export const captureSourceType = 'capture.source';
 export const captureSourceCommand = 'capture.ingest';
+export const appendPaperRevisionCommand = 'capture.appendPaperRevision';
 export const confirmSourceCommand = 'capture.confirmSource';
 const sourceKinds = ['photo', 'pdf', 'text', 'document', 'url', 'voice', 'anki', 'external', 'paper-return'] as const;
 const blockLayers = ['source', 'material', 'prompt', 'handwriting', 'correction', 'annotation', 'reference-answer', 'rubric'] as const;

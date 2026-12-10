@@ -2,8 +2,9 @@ import { once } from 'node:events';
 import { request, type IncomingHttpHeaders, type OutgoingHttpHeaders } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { appendDirectFactRevision, DurableJobFailure, LifecycleError } from '@mangekyo/kernel/host-api';
-import { commandId, createCommandHandler, factId, type Json } from '../../../../kernel/src/index.ts';
+import { DurableJobFailure, LifecycleError } from '@mangekyo/kernel/host-api';
+import { commandId, createCommandHandler, factId, type Json, type Revision } from '../../../../kernel/src/index.ts';
+import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';
 import { createKnowledgeRoutePack, type KnowledgeRouteDeps } from '../../knowledge/routes.ts';
@@ -359,10 +360,11 @@ describe('mounted proposal approval invariants', () => {
           error: '提议已被处理。', code: 'proposal_decided',
         });
 
-        await db.tx({ learner }, tx => tx.withLearnerWrite(tick => appendDirectFactRevision(tx, tick, {
-          id: source, kind: 'value', expectedRev: 1, data: sourceBody, purpose: ['teaching'], sticky: false,
-          commandId: commandId(stableId('adversarial-revoke-storage')),
-        })));
+        await db.tx({ learner }, tx => tx.withLearnerWrite(tick => applyFactWrites(tx, tick, [{
+          kind: 'restore', id: source, expectedRev: 1 as Revision, data: sourceBody, purpose: ['teaching'], sticky: false,
+        }], {
+          actor: 'learner', purpose: 'storage', commandId: commandId(stableId('adversarial-revoke-storage')),
+        }, type => ({ type, schema: { parse: (value: unknown) => value } }))));
         expectHttp(await send('POST', path(stale.proposalId), json, ['{}']), 409, {
           error: '提议目标或依据已不可用。', code: 'proposal_unavailable',
         });

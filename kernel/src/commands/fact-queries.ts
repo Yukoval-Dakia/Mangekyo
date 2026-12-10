@@ -395,10 +395,6 @@ export async function markSlotFailed(tx: DbTransaction, slotType: string, slotKe
     WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`,
   [tx.learner, slotType, slotKey, JSON.stringify(failure), ...(tick === undefined ? [] : [tick])]);
 }
-export const readLatestCompletedEffect = async (tx: ReadTransaction, label: string) => {
-  const [row] = await listEffectRows(tx, { label, state: 'done', order: 'ended_desc', limit: 1 });
-  return row ? { endedTick: row.endedTick ?? '', result: row.result } : undefined;
-};
 export const listEffectLabels = async (tx: ReadTransaction, ownerKind: string, ownerId: string): Promise<Set<string>> =>
   new Set((await listEffectRows(tx, { ownerKind: ownerKind as 'derivation' | 'session', ownerId })).map(r => r.label));
 export const listCurrentSlotFacts = (tx: ReadTransaction, q: CurrentSlotQuery): Promise<readonly CurrentSlotFactRow[]> =>

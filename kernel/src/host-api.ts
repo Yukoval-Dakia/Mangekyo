@@ -2,7 +2,6 @@
 export * from './index.ts';
 export type { Db, SnapshotOptions } from './db/types.ts';
 export { readRecordedCommand } from './commands/handle.ts';
-export { appendDirectFactRevision, type DirectFactRevisionSpec } from './commands/writes.ts';
 export { createSettledDerivation } from './derivations/settled-value.ts';
 export {
   blockWorkForSlot, deleteSessionEffects, ensureSlotStateRow, patchEffectResult, recordCompletedEffect,
