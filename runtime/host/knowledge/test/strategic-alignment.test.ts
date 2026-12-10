@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
 import { factId, type Revision } from '../../../../kernel/src/declarations/ids.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { captureSourceCommand } from '../../../../modules/capture/source.ts';
+import { captureSourceCommand } from '@mangekyo/module-capture/views/source';
 import { completeVisionExtraction, captureIntakeCommand } from '@mangekyo/module-capture/views/intake-document';
-import { parseStructuredPaperOcr } from '../../../../modules/capture/vision-paper-ocr.ts';
+import { parseStructuredPaperOcr } from '@mangekyo/module-capture/views/vision-paper-ocr';
 import { applySchoolPulseRelief } from '@mangekyo/module-plan/views/school-pulse';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { seedDerivationSlot, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';

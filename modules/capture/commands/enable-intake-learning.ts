@@ -3,7 +3,7 @@ import {
   enableIntakeLearningCommand, intakeDocument, intakeDocumentPages, intakeFactType, intakeLearningInput,
   IntakeLearningConflict, intakePurposes, intakeResearchPurpose, materialType, pendingVisionExtraction,
 } from '../views/intake-document.ts';
-import { visionOcrSupports } from '../vision-paper-ocr.ts';
+import { visionOcrSupports } from '../views/vision-paper-ocr.ts';
 export default defineCommand({
   type: enableIntakeLearningCommand,
   destructive: true,

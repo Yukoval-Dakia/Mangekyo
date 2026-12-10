@@ -1,9 +1,9 @@
 import { expect } from 'vitest';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import type { Json } from '../../../../kernel/src/declarations/types.ts';
-import { externalSelectionWitness } from '../../../../modules/capture/external-selection.ts';
-import { prepareExternalIngest } from '../../../../modules/capture/external-source.ts';
-import { captureSourceCommand } from '../../../../modules/capture/source.ts';
+import { externalSelectionWitness } from '@mangekyo/module-capture/views/external-selection';
+import { prepareExternalIngest } from '@mangekyo/module-capture/views/external-source';
+import { captureSourceCommand } from '@mangekyo/module-capture/views/source';
 import { slotType, stableId, studioLearner } from '../../core/identity.ts';
 import { openStudioExternalSourceHost } from '../../core/external-source-host.ts';
 import { openTransparency } from '../../research/transparency.ts';

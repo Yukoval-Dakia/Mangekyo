@@ -23,7 +23,7 @@ import { workspaceGrantRevision } from '@mangekyo/teaching/workspace-provider-gr
 import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
 import { QuestionAuthoringError } from '../../../modules/content/question-authoring.ts';
 import { TextbookAuthoringNotFoundError, TextbookAuthoringValidationError } from '../../../modules/content/textbook-authoring.ts';
-import { captureSourceType } from '../../../modules/capture/source.ts';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { clientRequest, RequestError, submittedWatermark } from '@mangekyo/module-capture/views/request';
 import {
   createExternalSourceGuard,

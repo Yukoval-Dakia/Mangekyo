@@ -8,7 +8,7 @@ import { effectBudgetUsage } from '../../../kernel/src/work/effects.ts';
 import { readAuthorizedForegroundDigests } from '../../../modules/activity/foreground-digest.ts';
 import { inspectBankQuestion } from '../../../modules/activity/iqdb-selection.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
-import { readActiveExternalSelectionSummary } from '../../../modules/capture/external-source.ts';
+import { readActiveExternalSelectionSummary } from '@mangekyo/module-capture/views/external-source';
 import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { researchPurpose, researchSettings } from '@mangekyo/module-companion/views/research';
 import { isUlidToken } from '@mangekyo/module-companion/views/recall-budget';

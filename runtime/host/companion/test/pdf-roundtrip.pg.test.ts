@@ -5,7 +5,7 @@ import { factId } from '@mangekyo/kernel/host-api';
 import { freezeQuestionAssessment, questionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { revision } from '@mangekyo/module-content/views/parse';
 import { questionStateId } from '@mangekyo/module-content/views/question-state';
-import { anchoredPdfVersion, pageLayoutManifest } from '../../../../modules/capture/anchored-pdf.ts';
+import { anchoredPdfVersion, pageLayoutManifest } from '@mangekyo/module-capture/views/anchored-pdf';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openIntakeObjects } from '../../core/intake-lifecycle.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';

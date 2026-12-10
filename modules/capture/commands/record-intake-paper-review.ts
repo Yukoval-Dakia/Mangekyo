@@ -1,7 +1,7 @@
 import { defineCommand } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '../views/intake-document.ts';
-import { capturedPaperProcessRun } from '../paper-process-intake.ts';
-import { checkPaperReview, intakePaperReviewInput, recordIntakePaperReview } from '../paper-process-review.ts';
+import { capturedPaperProcessRun } from '../views/paper-process-intake.ts';
+import { checkPaperReview, intakePaperReviewInput, recordIntakePaperReview } from '../views/paper-process-review.ts';
 
 export default defineCommand({
   type: recordIntakePaperReview,

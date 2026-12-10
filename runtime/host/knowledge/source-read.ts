@@ -60,7 +60,7 @@ import {
   WorkspaceInputError,
   workspaceShareableTypes,
 } from '../../../modules/activity/workspace-values.ts';
-import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
+import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/module-content/views/textbook-view';
 import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';

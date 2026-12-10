@@ -13,7 +13,8 @@
     "./views/intake-document": "./views/intake-document.ts",
     "./views/intake-question-cards": "./views/intake-question-cards.ts",
     "./views/request": "./views/request.ts",
-    "./views/paper-process-assessment": "./views/paper-process-assessment.ts"
+    "./views/paper-process-assessment": "./views/paper-process-assessment.ts",
+    "./views/*": "./views/*.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",

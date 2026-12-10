@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { alignBlindDropRegion } from './blind-drop-alignment.ts';
-import { bindBlindDropDiagramCrops, parseBlindDropOcr } from './blind-drop.ts';
+import { alignBlindDropRegion } from './views/blind-drop-alignment.ts';
+import { bindBlindDropDiagramCrops, parseBlindDropOcr } from './views/blind-drop.ts';
 
 it('maps an inset region using all four perspective-skewed markers', () => {
   const corners = [[100, 100], [900, 100], [700, 900], [300, 900]];

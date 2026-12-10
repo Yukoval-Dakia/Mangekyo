@@ -1,10 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { commandId, factId, learnerId } from '@mangekyo/kernel';
 import { archivedIntake, completeVisionExtraction, intakeDocument } from './views/intake-document.ts';
-import { voiceTranscriptionRequest, voiceTranscriptionResult } from './extraction.ts';
+import { voiceTranscriptionRequest, voiceTranscriptionResult } from './views/extraction.ts';
 import { buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards } from './views/intake-question-cards.ts';
-import { buildVisionPaperOcrPrompt, parseStructuredPaperOcr, renderStructuredPaperMarkdown } from './vision-paper-ocr.ts';
-import { consumePublicLink, openPublicLink, publicLinkEffect, publicLinkVersion, type PublicLinkReadRequest } from './public-link.ts';
+import { buildVisionPaperOcrPrompt, parseStructuredPaperOcr, renderStructuredPaperMarkdown } from './views/vision-paper-ocr.ts';
+import { consumePublicLink, openPublicLink, publicLinkEffect, publicLinkVersion, type PublicLinkReadRequest } from './views/public-link.ts';
 
 it('keeps the original private intake record readable after projecting its content blocks', () => {
   const id = factId('01KFS4AAA00000000000000001');

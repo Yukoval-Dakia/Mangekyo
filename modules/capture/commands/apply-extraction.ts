@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { extractionInput, extractionRevision } from '../extraction.ts';
+import { extractionInput, extractionRevision } from '../views/extraction.ts';
 
 export default defineCommand({
   type: 'capture.applyExtraction',

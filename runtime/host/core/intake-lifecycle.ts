@@ -16,7 +16,7 @@ import {
   isExpectedCloudCompletion,
   parseIntakeErasureRequest,
   planIntakeErasureTarget,
-} from '../../../modules/capture/intake-operations.ts';
+} from '@mangekyo/module-capture/views/intake-operations';
 import {
   intakeDocument,
   intakeFactType,
@@ -28,7 +28,7 @@ import {
   type IntakeRequestedExtraction,
 } from '../../../modules/capture/views/intake-document.ts';
 import { RequestError } from '../../../modules/capture/views/request.ts';
-import { captureSourceType } from '../../../modules/capture/source.ts';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { calcArtifactFactType } from '../../../modules/content/views/calc-artifact-binding.ts';
 import { planIntakeBankErasure } from '../../../modules/content/views/intake-answer-reference.ts';
 import { memorizeErasurePlan } from '@mangekyo/module-learner/views/memorize-erasure';

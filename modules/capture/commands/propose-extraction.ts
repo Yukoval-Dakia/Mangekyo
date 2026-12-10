@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { extractionInput, extractionRevision } from '../extraction.ts';
+import { extractionInput, extractionRevision } from '../views/extraction.ts';
 
 // Companion callers submit a proposal. Only actual learner confirmation can
 // append a correction, and the existing learner text remains authoritative.

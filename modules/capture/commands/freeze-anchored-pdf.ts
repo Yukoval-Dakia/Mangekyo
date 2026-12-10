@@ -1,6 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { cleanPdfBytes, cleanPdfInput, freezeAnchoredPdf } from '../anchored-pdf-archive.ts';
-import { checkedPaperIssuance, openIssuedPaper } from '../paper.ts';
+import { cleanPdfBytes, cleanPdfInput, freezeAnchoredPdf } from '../views/anchored-pdf-archive.ts';
+import { checkedPaperIssuance, openIssuedPaper } from '../views/paper.ts';
 
 export default defineCommand({
   type: freezeAnchoredPdf,

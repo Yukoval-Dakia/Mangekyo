@@ -6,11 +6,11 @@ import {
   type CommandReceipt, type Db, type Json, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
-import { captureSourceType } from '../../../modules/capture/source.ts';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import {
   inferSchoolPulseMetadataFromText, normalizeSchoolPulseMeta, type PaperPageRouteEntry, type SchoolChapterEntry,
-} from '../../../modules/capture/vision-paper-ocr.ts';
+} from '@mangekyo/module-capture/views/vision-paper-ocr';
 import { runPacketTriage, type PacketKcMastery, type PacketQuestionItem } from '../../../modules/content/packet-triage.ts';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';

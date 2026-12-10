@@ -1,18 +1,18 @@
 import { factId, learnerId, stableId, type CommandContext, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
-import { pageLayoutManifest } from './anchored-pdf.ts';
+import { pageLayoutManifest } from './views/anchored-pdf.ts';
 import correctIntake from './commands/intake-correction.ts';
-import { examPostmortem } from './exam-postmortem.ts';
-import { prepareIntakeCorrection } from './intake-operations.ts';
-import { openIssuedPaper, paperIssuance, paperIssuanceType, projectNewPaper } from './paper.ts';
+import { examPostmortem } from './views/exam-postmortem.ts';
+import { prepareIntakeCorrection } from './views/intake-operations.ts';
+import { openIssuedPaper, paperIssuance, paperIssuanceType, projectNewPaper } from './views/paper.ts';
 import { RequestError } from './views/request.ts';
-import { capturedPaperProcessRun } from './paper-process-intake.ts';
-import type { PaperProcessPage } from './paper-process.ts';
+import { capturedPaperProcessRun } from './views/paper-process-intake.ts';
+import type { PaperProcessPage } from './views/paper-process.ts';
 import {
   completeVisionExtraction, intakeDocument, intakeFactType, materialType, pendingPageExtraction, pendingVisionExtraction,
   type IntakeDocument,
 } from './views/intake-document.ts';
-import { parseStructuredPaperOcr } from './vision-paper-ocr.ts';
+import { parseStructuredPaperOcr } from './views/vision-paper-ocr.ts';
 
 const learner = learnerId('01KFS4AAA00000000000000000');
 const materialId = factId('01KFS4AAA00000000000000001');

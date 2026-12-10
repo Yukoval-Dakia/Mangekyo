@@ -45,7 +45,7 @@ import {
   readWorkbookSummaries, type ReviewEntry,
 } from '../../../modules/activity/workbook-views.ts';
 import { workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
-import { captureSourceCommand } from '../../../modules/capture/source.ts';
+import { captureSourceCommand } from '@mangekyo/module-capture/views/source';
 import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
 import { assemblePreSubmitRule, selectAuthorizedPreSubmitItems } from '@mangekyo/module-learner/views/diagnosis-slice';
 import {

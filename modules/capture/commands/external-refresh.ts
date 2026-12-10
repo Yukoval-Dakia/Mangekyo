@@ -1,9 +1,9 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { checkExternalAdmission, externalSourceTarget, readExternalSourceTarget, refreshExternalSourceCommand } from '../external-source.ts';
-import { compareExternalObservation, observationInput } from '../external-observation.ts';
-import { stampExternalBlockRevisions } from '../external-diff.ts';
-import { externalRecord, verifyExternalBlockHashes } from '../external-values.ts';
-import { reviseSourceWrite, sourceEnvelope } from '../source.ts';
+import { checkExternalAdmission, externalSourceTarget, readExternalSourceTarget, refreshExternalSourceCommand } from '../views/external-source.ts';
+import { compareExternalObservation, observationInput } from '../views/external-observation.ts';
+import { stampExternalBlockRevisions } from '../views/external-diff.ts';
+import { externalRecord, verifyExternalBlockHashes } from '../views/external-values.ts';
+import { reviseSourceWrite, sourceEnvelope } from '../views/source.ts';
 
 export default defineCommand({
   type: refreshExternalSourceCommand,

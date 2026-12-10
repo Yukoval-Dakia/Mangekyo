@@ -1,5 +1,5 @@
 import { defineSlot } from '@mangekyo/kernel';
-import { extractionSlot, extractionWorkKey, parseExtractionKey } from '../extraction-pipeline.ts';
+import { extractionSlot, extractionWorkKey, parseExtractionKey } from '../views/extraction-pipeline.ts';
 
 export default defineSlot({
   type: extractionSlot,

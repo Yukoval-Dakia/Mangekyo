@@ -1,5 +1,5 @@
 import { defineDeriver, type EffectReceipt } from '@mangekyo/kernel';
-import { extractionDeriver, extractionSlot, gatherExtraction, settleExtraction } from '../extraction-pipeline.ts';
+import { extractionDeriver, extractionSlot, gatherExtraction, settleExtraction } from '../views/extraction-pipeline.ts';
 
 type Input = Awaited<ReturnType<typeof gatherExtraction>>['data'] & { readonly receipts?: readonly EffectReceipt[] };
 

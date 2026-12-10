@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import type { PaperProcessPage } from './paper-process.ts';
-import { examPostmortem } from './exam-postmortem.ts';
+import type { PaperProcessPage } from './views/paper-process.ts';
+import { examPostmortem } from './views/exam-postmortem.ts';
 
 type Item = NonNullable<PaperProcessPage['items']>[number];
 function item(index: number, result: Item['result'], observedLoss?: Item['observedLoss']): Item {

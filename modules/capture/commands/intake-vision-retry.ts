@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { compact } from '../parse.ts';
+import { compact } from '../views/parse.ts';
 import {
   canRetryVisionExtraction, intakeDocumentPages, intakeUpdateWrites, IntakeVisionRetryConflict,
   pendingPageExtraction, pendingVisionExtraction, preserveReadyDrafts, readEditableIntake,

@@ -25,25 +25,25 @@ import { reconcileRoutedWork } from '../../../kernel/src/work/route-recovery.ts'
 import {
   changedExternalBlockWork, consumeExternalBlockLink, externalBlockDeriver, externalBlockLinkRequest, externalBlockSlot,
   externalBlockWorkKey, gatherExternalBlock, parseExternalBlockWorkKey, planExternalBlockRecovery, settleExternalBlock,
-} from '../../../modules/capture/external-block-work.ts';
+} from '@mangekyo/module-capture/views/external-block-work';
 import {
   ExternalBlockUnavailable, externalBlockRetirementMatchesSlot, openCurrentExternalBlock, parseExternalBlockSlotKey,
   planExternalBlockRetirements, reconstructExternalFactPair, type ExternalFactTransitionRow,
-} from '../../../modules/capture/external-blocks.ts';
+} from '@mangekyo/module-capture/views/external-blocks';
 import {
   buildExternalInvalidationTarget, buildExternalPresets, checkExternalPresetGrant, externalLearningReader,
   externalRecordPurpose, externalSelectionFromSnapshot, externalSelectionType, filterInvalidatedExternalTargets,
   grantExternalSelectionCommand, planExternalSelectionInvalidation, readExternalSelectionRecord,
   revokeExternalSelectionCommand, selectionChange, selectionGrant, type ExternalReadOptions, type ExternalSelection,
-} from '../../../modules/capture/external-selection.ts';
+} from '@mangekyo/module-capture/views/external-selection';
 import {
   ExternalSelectionUnavailable, ExternalSourceChanged, ExternalSourceUnavailable, externalRefreshHasChanges,
   externalResourceObservationType, externalRevisionDiff, externalSourceTarget, openSelectedExternalSource,
   prepareExternalIngest, prepareExternalRefreshInput, prepareExternalRevision, refreshExternalSourceCommand,
   revokeExternalSourceCommand, setExternalPurposeCommand, UnchangedExternalSourceError,
-} from '../../../modules/capture/external-source.ts';
-import { externalSelectionId } from '../../../modules/capture/external-values.ts';
-import { captureSourceCommand, captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
+} from '@mangekyo/module-capture/views/external-source';
+import { externalSelectionId } from '@mangekyo/module-capture/views/external-values';
+import { captureSourceCommand, captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/views/request.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { createDefaultConnectorRegistry } from './connectors.ts';

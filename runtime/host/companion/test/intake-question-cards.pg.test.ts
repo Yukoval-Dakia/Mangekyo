@@ -3,7 +3,7 @@ import { createPropagationHooks } from '../../../../kernel/src/derivations/propa
 import { factId, type Revision, type Tick } from '../../../../kernel/src/declarations/ids.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { completeVisionExtraction, completeVisionIntakeCommand, failedVisionExtraction, materialType, type IntakeExtraction } from '@mangekyo/module-capture/views/intake-document';
-import type { StructuredPaperOcr } from '../../../../modules/capture/vision-paper-ocr.ts';
+import type { StructuredPaperOcr } from '@mangekyo/module-capture/views/vision-paper-ocr';
 import { intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
 import { verificationSteps } from '@mangekyo/module-content/views/question-effects';
 import { evaluateQuestionVerification, questionVerificationMethodVersion } from '@mangekyo/module-content/views/question-state';

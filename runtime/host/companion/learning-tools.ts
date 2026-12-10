@@ -14,7 +14,7 @@ import {
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { todaySettings } from '../../../modules/activity/today-values.ts';
 import { workspaceInput } from '../../../modules/activity/workspace-values.ts';
-import { captureSourceType } from '../../../modules/capture/source.ts';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { memoryRetrieveQuery } from '@mangekyo/module-companion/views/belief';
 import { ClaimInputError } from '@mangekyo/module-companion/views/claim';
 import { recallRegions, type ContextBundle, type MemoryIntent, type RegionPage } from '@mangekyo/module-companion/views/recall-packet';

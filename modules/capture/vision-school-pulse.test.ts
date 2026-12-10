@@ -8,7 +8,7 @@ import {
   renderStructuredPaperMarkdown,
   structuredPaperToDrafts,
   validateStructuredPaperDrafts,
-} from './vision-paper-ocr.ts';
+} from './views/vision-paper-ocr.ts';
 
 describe('MAN-59: Photo-as-SchoolPulse OCR & paper page route extraction', () => {
   it('parses blackboard Vision JSON and preserves schoolScene/chapter metadata through drafts & intakeDocument', () => {

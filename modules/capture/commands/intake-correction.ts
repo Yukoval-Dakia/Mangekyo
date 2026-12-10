@@ -3,7 +3,7 @@ import {
   correctIntakeCommand, correctIntakeInput, correctIntakeExtractionText, intakeUpdateWrites, readEditableIntake,
   type CorrectIntakeInput, type IntakeExtraction,
 } from '../views/intake-document.ts';
-import { validateStructuredPaperDrafts, type StructuredPaperStudentAnswer } from '../vision-paper-ocr.ts';
+import { validateStructuredPaperDrafts, type StructuredPaperStudentAnswer } from '../views/vision-paper-ocr.ts';
 
 function correctAnswer(extraction: IntakeExtraction, input: Extract<CorrectIntakeInput, { draftId: string }>): IntakeExtraction {
   const drafts = extraction.drafts;

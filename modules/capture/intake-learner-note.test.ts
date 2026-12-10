@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { factId } from '@mangekyo/kernel';
-import { matchesCaptureReplay, matchesMultiPageCaptureReplay, parseMultipartIntakeForm, prepareIntakeCapture, prepareIntakeMultiPageCapture } from './intake-operations.ts';
+import { matchesCaptureReplay, matchesMultiPageCaptureReplay, parseMultipartIntakeForm, prepareIntakeCapture, prepareIntakeMultiPageCapture } from './views/intake-operations.ts';
 import { archivedIntake, intakeDocument, learnerNoteText, retainedWithoutExtraction } from './views/intake-document.ts';
 
 const sha = 'a'.repeat(64);

@@ -1,7 +1,7 @@
 import type { FactId, Outcome } from '@mangekyo/kernel';
-import type { ExtractionValue } from '../extraction-pipeline.ts';
-import { compact } from '../parse.ts';
-import type { Block, SourceEnvelope } from '../source.ts';
+import type { ExtractionValue } from './extraction-pipeline.ts';
+import { compact } from './parse.ts';
+import type { Block, SourceEnvelope } from './source.ts';
 
 type ProjectedVocabEntry = {
   readonly key: string; readonly term: string; readonly meaning: string;

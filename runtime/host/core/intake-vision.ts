@@ -14,9 +14,9 @@ import {
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { deletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { WorkRef } from '../../../kernel/src/work/index.ts';
-import { bindBlindDropDiagramCrops, blindDropOcrPrompt, parseBlindDropOcr } from '../../../modules/capture/blind-drop.ts';
-import { diagramBoxInEncodedPage } from '../../../modules/capture/diagram-crop.ts';
-import { paperProcessDecoders } from '../../../modules/capture/paper-process-decode.ts';
+import { bindBlindDropDiagramCrops, blindDropOcrPrompt, parseBlindDropOcr } from '@mangekyo/module-capture/views/blind-drop';
+import { diagramBoxInEncodedPage } from '@mangekyo/module-capture/views/diagram-crop';
+import { paperProcessDecoders } from '@mangekyo/module-capture/views/paper-process-decode';
 import {
   completeMultiPageVisionExtraction, completeVisionIntakeCommand, failedVisionExtraction, fallbackVisionExtraction,
   intakeTextLimit, maxIntakePhotoPages, planMultiPageVisionWork, type IntakeExtraction,
@@ -25,7 +25,7 @@ import {
   buildVisionPaperOcrPrompt, inferSchoolPulseMetadataFromText, normalizeSchoolPulseMeta, parseStructuredPaperOcr,
   validateStructuredPaperDrafts, visionIntakeDeriver, visionIntakeRoute, visionIntakeSlot, visionPaperDraftsVersion,
   type StructuredPaperOcr,
-} from '../../../modules/capture/vision-paper-ocr.ts';
+} from '@mangekyo/module-capture/views/vision-paper-ocr';
 import { RequestError } from './endpoint-kit.ts';
 import type { studioHost } from './identity.ts';
 import {

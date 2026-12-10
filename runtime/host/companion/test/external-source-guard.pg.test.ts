@@ -3,9 +3,9 @@ import {
   EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner, snapshotFactReaders, type Json,
 } from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
-import { externalLearningReader, externalSelectionFactId, externalSelectionWitness } from '../../../../modules/capture/external-selection.ts';
-import { prepareExternalIngest } from '../../../../modules/capture/external-source.ts';
-import { captureSourceCommand, captureSourceType } from '../../../../modules/capture/source.ts';
+import { externalLearningReader, externalSelectionFactId, externalSelectionWitness } from '@mangekyo/module-capture/views/external-selection';
+import { prepareExternalIngest } from '@mangekyo/module-capture/views/external-source';
+import { captureSourceCommand, captureSourceType } from '@mangekyo/module-capture/views/source';
 import { externalSourceRecipient } from '../../core/endpoint-kit.ts';
 import {
   createExternalSourceReader, externalSourceSendBasis, openStudioExternalSourceHost,

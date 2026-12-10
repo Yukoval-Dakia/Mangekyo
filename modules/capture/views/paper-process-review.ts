@@ -1,0 +1,47 @@
+import { captureChoice, captureId, captureInt, captureObject, captureRev, compact, opt } from './parse.ts';
+import { neutralPaperChoices, type PaperChoice, type PaperProcessPage } from './paper-process.ts';
+
+export const recordPaperProcessReview = 'capture.recordPaperProcessReview';
+export const recordIntakePaperReview = 'capture.recordIntakePaperReview';
+
+const choiceIdPattern = /^[0-9a-f]{64}\.\d{1,16}\.\d{1,6}$/;
+const paperChoices: readonly PaperChoice[] = ['first', 'second', 'insufficient-evidence'];
+
+export function paperRunReview(value: unknown) {
+  const row = captureObject(value);
+  const choices: Record<string, PaperChoice> = {};
+  for (const [key, answer] of Object.entries(captureObject(row.choices ?? {}))) {
+    if (!choiceIdPattern.test(key)) throw new Error('纸面读法位置无效。');
+    choices[key] = captureChoice(answer, paperChoices, '纸面读法无效。');
+  }
+  return compact({
+    realExam: row.realExam === true, choices,
+    examAt: opt(row.examAt, raw => captureInt(raw, 1, 8.64e15, '考试时间')),
+    tailReason: opt(row.tailReason, raw => captureChoice(raw, ['no_time', 'calculation'] as const, '卷尾记录无效。')),
+  });
+}
+
+export function intakePaperReviewInput(value: unknown) {
+  const row = captureObject(value);
+  return { intakeId: captureId(row.intakeId, '交入记录标识'), review: paperRunReview(row.review), revision: captureRev(row.revision, '交入版本无效。') as number };
+}
+
+export function checkPaperReview(
+  view: { readonly pages: readonly { readonly process: PaperProcessPage }[]; readonly expected: readonly number[]; readonly complete: boolean },
+  review: ReturnType<typeof paperRunReview>,
+) {
+  const choices = new Set(view.pages.flatMap(page => neutralPaperChoices(page.process).map(c => c.id)));
+  if (Object.keys(review.choices).some(id => !choices.has(id))) throw new Error('读法见证已改变。');
+  if (!review.tailReason) return;
+  const seen = view.pages.flatMap(({ process }) => process.items ?? []);
+  const tail = view.expected.slice(-2);
+  if (!review.realExam || !view.complete || tail.length < 2 ||
+      tail.some(index => !seen.some(item => item.index === index) || seen.some(item => item.index === index && item.result !== 'blank'))) {
+    throw new Error('这一卷没有可核对的卷尾连续空白。');
+  }
+}
+
+export function paperProcessReviewInput(value: unknown) {
+  const row = captureObject(value);
+  return compact({ issuanceId: captureId(row.issuanceId, '发卷标识'), runId: opt(row.runId, raw => captureId(raw, '作答标识')) });
+}

@@ -15,7 +15,7 @@ import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { gradeIntakeView } from '../../../modules/activity/captured-paper-grade-view.ts';
 import capturedPaperGrade from '../../../modules/activity/derivers/captured-paper-grade.ts';
-import * as intakeOps from '../../../modules/capture/intake-operations.ts';
+import * as intakeOps from '@mangekyo/module-capture/views/intake-operations';
 import {
   buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards, type IntakeWorkbookSelection,
 } from '@mangekyo/module-capture/views/intake-question-cards';
@@ -26,10 +26,10 @@ import {
   intakePurpose, intakeTextLimit, pendingMineruExtraction, pendingVisionExtraction, retainedWithoutExtraction,
   retryVisionIntakeCommand, setIntakeResearchCommand, type IntakeExtraction, type IntakeOriginal,
 } from '@mangekyo/module-capture/views/intake-document';
-import type { IntakeMetadata } from '../../../modules/capture/intake-view.ts';
-import type { paperReturnSelection } from '../../../modules/capture/paper.ts';
+import type { IntakeMetadata } from '@mangekyo/module-capture/views/intake-view';
+import type { paperReturnSelection } from '@mangekyo/module-capture/views/paper';
 import { clientRequest, RequestError, submittedWatermark } from '@mangekyo/module-capture/views/request';
-import { captureSourceType } from '../../../modules/capture/source.ts';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import {
   assetType as questionAssetType, classifyConfirmIntakeError, confirmIntakeQuestionsCommand,
   parseBankConfirmRequest, summarizeIntakeQuestionConfirmation,

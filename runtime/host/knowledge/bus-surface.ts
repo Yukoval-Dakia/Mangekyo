@@ -8,7 +8,7 @@ import {
 import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
 import annotationFact from '../../../modules/activity/facts/passage-annotation.ts';
 import { sourceReference } from '../../../modules/activity/source-values.ts';
-import { captureSourceType } from '../../../modules/capture/source.ts';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { intakeDocument } from '../../../modules/capture/views/intake-document.ts';
 import { selectReadingPrerequisites, type ReadingPrerequisite } from '../../../modules/content/views/reading-preflight.ts';
 import { compareReadingPassages, selectReadingSource, type ReadingDifference } from '../../../modules/content/views/source-reconciler.ts';
