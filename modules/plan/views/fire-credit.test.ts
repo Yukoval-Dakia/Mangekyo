@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeFireCredit, type VerifiedPrereqEdge } from './views/fire-credit.ts';
+import { computeFireCredit, type VerifiedPrereqEdge } from './fire-credit.ts';
 
 describe('FIRe 1-hop implicit prerequisite credit calculator', () => {
   it('credits verified 1-hop prerequisites, caps deductions, and filters assisted or invalid inputs', () => {

@@ -4,7 +4,7 @@ import {
   memorizeDistractors,
   projectVocabDeckPractice,
   type EnrichedSessionRow,
-} from './views/vocab-deck-practice.ts';
+} from './vocab-deck-practice.ts';
 
 const row = (key: string, head: string, extra: Partial<EnrichedSessionRow> = {}): EnrichedSessionRow => ({
   key, head, lang: 'en', gloss: `gloss:${head}`, origin: 'imported', ...extra,

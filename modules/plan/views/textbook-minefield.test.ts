@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { factId } from '@mangekyo/kernel';
-import { collectMinefieldConceptIds, projectTextbookMinefield } from './views/textbook-minefield.ts';
+import { collectMinefieldConceptIds, projectTextbookMinefield } from './textbook-minefield.ts';
 
 describe('MAN-55 projectTextbookMinefield decaying state + real mistake crystals', () => {
   const cDecaying = factId('01ARZ3NDEKTSV4RRFFQ69G5M01');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { selectQuestionsForConceptNode, type NodePracticeCandidate } from './views/node-practice.ts';
+import { selectQuestionsForConceptNode, type NodePracticeCandidate } from './node-practice.ts';
 
 const baseNode = { id: 'concept-derivative', title: '导数与单调性', masteryState: 'weak' as const, directPrerequisiteIds: ['concept-limit'] };
 const q = (questionRef: string, o: Partial<NodePracticeCandidate> = {}): NodePracticeCandidate => (
