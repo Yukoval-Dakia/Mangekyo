@@ -14,7 +14,7 @@ import {
 import { gradeIntakeView } from '@mangekyo/module-activity/views/captured-paper-grade-view';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { runEffect, type WorkRef } from '@mangekyo/kernel/host-api';
-import capturedPaperGrade from '../../../modules/activity/derivers/captured-paper-grade.ts';
+import capturedPaperGrade from '@mangekyo/module-activity/derivers/captured-paper-grade';
 import * as intakeOps from '@mangekyo/module-capture/views/intake-operations';
 import {
   buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards, type IntakeWorkbookSelection,

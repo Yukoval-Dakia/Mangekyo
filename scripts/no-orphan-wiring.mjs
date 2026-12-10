@@ -130,19 +130,28 @@ function collectImports(sf) {
   return imports;
 }
 
-// Resolve literal relative import/export/dynamic-import specifiers to known production files.
-// Used to prove default-imported derivers are wired even when no name/slot literal appears.
-function collectLocalImportTargets(filePath, sf, prodFiles) {
+// Resolve literal relative or module-package import/export/dynamic-import specifiers to
+// known production files. Used to prove default-imported derivers are wired even when no
+// name/slot literal appears.
+function collectLocalImportTargets(filePath, sf, prodFiles, rootDir) {
   const targets = new Set();
   const record = spec => {
-    if (!spec.startsWith('./') && !spec.startsWith('../')) return;
-    const base = path.resolve(path.dirname(filePath), spec);
-    for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.mts`, `${base}.cts`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')]) {
-      if (prodFiles.has(cand)) {
-        targets.add(cand);
-        return;
+    if (spec.startsWith('./') || spec.startsWith('../')) {
+      const base = path.resolve(path.dirname(filePath), spec);
+      for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.mts`, `${base}.cts`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')]) {
+        if (prodFiles.has(cand)) {
+          targets.add(cand);
+          return;
+        }
       }
+      return;
     }
+    // A module's exported deriver subpath is the package form of the same wiring:
+    // @mangekyo/module-<name>/derivers/<file> resolves to modules/<name>/derivers/<file>.ts.
+    const packageDeriver = /^@mangekyo\/module-([a-z0-9-]+)\/derivers\/([a-z0-9-]+)$/.exec(spec);
+    if (!packageDeriver) return;
+    const target = path.join(rootDir, 'modules', packageDeriver[1], 'derivers', `${packageDeriver[2]}.ts`);
+    if (prodFiles.has(target)) targets.add(target);
   };
   for (const stmt of sf.statements) {
     if (ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt)) {
@@ -465,7 +474,7 @@ export async function checkNoOrphanWiring(rootDir) {
     const callerImportTargets = new Set();
     for (const callerFile of callerFiles) {
       const callerSf = ts.createSourceFile(callerFile, contentByFile.get(callerFile) ?? '', ts.ScriptTarget.Latest, false, scriptKindFor(callerFile));
-      for (const target of collectLocalImportTargets(callerFile, callerSf, prodFileSet)) callerImportTargets.add(target);
+      for (const target of collectLocalImportTargets(callerFile, callerSf, prodFileSet, rootDir)) callerImportTargets.add(target);
     }
     for (const file of deriverFiles) {
       const rel = path.relative(rootDir, file).split(path.sep).join('/');

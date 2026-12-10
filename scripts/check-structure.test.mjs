@@ -358,6 +358,13 @@ describe('check-structure Gate v2', () => {
     });
     expect(wiredDeriverImport.ok).toBe(true);
 
+    const wiredDeriverPackageImport = await check({
+      'modules/demo/package.json': '{"name":"@mangekyo/module-demo","exports":{"./derivers/imported":"./derivers/imported.ts"}}',
+      'modules/demo/derivers/imported.ts': "import { defineDeriver } from '@mangekyo/kernel';\nexport default defineDeriver({ name: 'demo.importedDeriver', slot: 'demo.importedSlot' });",
+      'runtime/demo/session.ts': "import deriver from '@mangekyo/module-demo/derivers/imported';\nexport const mounted = deriver;",
+    });
+    expect(wiredDeriverPackageImport.ok).toBe(true);
+
     const orphanTool = await check({
       'executors/teaching/learning-tools.ts': "export const onDemandTools = ['ghost_unwired_tool'] as const;",
     });

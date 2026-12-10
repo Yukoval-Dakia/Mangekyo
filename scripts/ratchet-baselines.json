@@ -83,7 +83,7 @@
     "webRawFetchCalls": 0,
     "webAltTransportCalls": 0,
     "hostDeepInternalImports": {
-      "modules": 1,
+      "modules": 0,
       "executors": 0,
       "kernel": 4
     }
