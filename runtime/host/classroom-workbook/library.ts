@@ -4,7 +4,7 @@ import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
 import { materialType, textMaterial } from '@mangekyo/module-content/views/text-material';
-import vocabCueDeriver from '../../../modules/learner/derivers/vocab-cue.ts';
+import vocabCueDeriver from '@mangekyo/module-learner/derivers/vocab-cue';
 import * as vc from '@mangekyo/module-learner/views/vocab-cue';
 import * as vcv from '@mangekyo/module-learner/views/vocab-cue-values';
 import { goalType, setStudyGoal, studyGoal } from '@mangekyo/module-plan/views/goal-values';

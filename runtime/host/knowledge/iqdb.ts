@@ -21,7 +21,7 @@ import {
   recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef,
 } from '@mangekyo/module-activity/views/iqdb-selection';
 import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
-import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import verificationDeriver from '@mangekyo/module-content/derivers/question-verification';
 import { parseExamSpecProfile, type ExamSpecProfile } from '@mangekyo/module-content/views/exam-spec';
 import {
@@ -61,8 +61,8 @@ import {
   assignSelectionEventNovelty, buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection,
   recallSelectionCandidates, sanitizeSelectionPlan,
   type QuestionSelectionPlan, type SelectionProbeSource, type SelectionQuestionMeta,
-} from '../../../modules/learner/views/question-selection.ts';
-import { buildCognitionInputsFromSnap, type FlowGraphSnapshot } from '../../../modules/learner/views/record-flow.ts';
+} from '@mangekyo/module-learner/views/question-selection';
+import { buildCognitionInputsFromSnap, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { foldingInputsFromSnapshots } from '@mangekyo/module-plan/views/archetype-folding-input';
 import {
   clientRequest, RequestError, requestError, resolveAuthorizedProvider, rethrowEndpointError, runConfirmedEndpointEffect,

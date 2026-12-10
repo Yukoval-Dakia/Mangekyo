@@ -12,7 +12,7 @@ import * as sh from '@mangekyo/module-activity/views/shadow-observation-values';
 import * as shView from '@mangekyo/module-activity/views/shadow-observation';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { failWork, readWork, type WorkRef } from '@mangekyo/kernel/host-api';
-import artifactAssessmentSlotDef from '../../../modules/activity/slots/artifact-formal-assessment.ts';
+import artifactAssessmentSlotDef from '@mangekyo/module-activity/slots/artifact-formal-assessment';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import type { AssessmentPublicationTarget } from '@mangekyo/module-activity/views/assessment-publication';
 import {

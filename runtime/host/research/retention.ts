@@ -21,8 +21,8 @@ import {
   retentionTeachingPurpose as retentionPurpose,
 } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookGradingVersion } from '@mangekyo/module-activity/views/workbook-values';
-import forecast from '../../../modules/learner/derivers/retention-forecast.ts';
-import reconciliation from '../../../modules/learner/derivers/retention-reconciliation.ts';
+import forecast from '@mangekyo/module-learner/derivers/retention-forecast';
+import reconciliation from '@mangekyo/module-learner/derivers/retention-reconciliation';
 import {
   buildRetentionForecastPayload, checkRetentionFreezeEligibility, matchesRetentionComparisonPlan,
   matchesRetentionFreezeScope, parseRetentionComparisonStart, projectRetentionComparisonState,
@@ -36,8 +36,8 @@ import {
   defaultRetentionMethod, evaluateFrozenRetention, forecastType, readAnyRetentionMethod, reconciliationType,
   type RetentionForecast, type RetentionObservation, type RetentionTarget,
 } from '@mangekyo/module-learner/views/retention';
-import forecastSlot from '../../../modules/learner/slots/forecast.ts';
-import reconciliationSlot from '../../../modules/learner/slots/reconciliation.ts';
+import forecastSlot from '@mangekyo/module-learner/slots/forecast';
+import reconciliationSlot from '@mangekyo/module-learner/slots/reconciliation';
 import { clientRequest, RequestError } from '../core/endpoint-kit.ts';
 import { stableId, studioHost } from '../core/identity.ts';
 import { retentionHistoryValid } from '../knowledge/retention-history.ts';

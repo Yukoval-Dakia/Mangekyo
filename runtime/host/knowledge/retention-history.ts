@@ -8,7 +8,7 @@ import {
 } from '@mangekyo/module-activity/views/retention-history';
 import { sameWorkbookJson } from '@mangekyo/module-activity/views/workbook-values';
 import { readAnyRetentionMethod, type RetentionObservation } from '@mangekyo/module-learner/views/retention';
-import forecastSlot from '../../../modules/learner/slots/forecast.ts';
+import forecastSlot from '@mangekyo/module-learner/slots/forecast';
 import { RequestError } from '../core/endpoint-kit.ts';
 import {
   openRetentionTarget, posttestAttemptFor, posttestIdFor, readComparableWorkbookEvidence, readWorkbookObservation,
