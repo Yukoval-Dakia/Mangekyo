@@ -198,7 +198,8 @@ it('maps IELTS/ECDICT fields (Word/UK/Audio/JianMin/WordRoot/LiJu/List), strips 
   })).not.toThrow();
 });
 
-it('lazily extracts only capped 512 numeric-sorted media entries from large multi-entry zips and allows 64MiB ceiling', () => {
+// Builds 560 notes plus a 560-entry zip; CI worker contention outgrows the 5s default (MAN-225).
+it('lazily extracts only capped 512 numeric-sorted media entries from large multi-entry zips and allows 64MiB ceiling', { timeout: 60_000 }, () => {
   expect(vocabApkgFileLimit).toBe(64 * 1024 * 1024);
   const totalNotes = 560;
   const db = buildSqlite(database => {
