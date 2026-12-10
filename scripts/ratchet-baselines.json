@@ -72,16 +72,16 @@
     "moduleRootSubpathExports": 0,
     "moduleRootFiles": {
       "activity": 55,
-      "capture": 36,
+      "capture": 16,
       "companion": 0,
       "content": 12,
-      "learner": 30,
+      "learner": 0,
       "plan": 11
     },
     "webRawFetchCalls": 0,
     "hostDeepInternalImports": {
-      "modules": 422,
-      "executors": 139,
+      "modules": 327,
+      "executors": 0,
       "kernel": 148
     }
   }
