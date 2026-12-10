@@ -206,7 +206,7 @@ export function DataSovereigntyPanel({ settings, onOpenSettings, renderErasure, 
             {renderErasure ? <div className="me-v2-slot">{renderErasure()}</div> : <p className="me-v2-empty-inline">暂时无法查看原件删除请求。</p>}
           </div>
         </Disclosure>
-        <Disclosure summary={<><strong>后台整理</strong><span>自动备课、整理频率与分析资料保留期，集中一处管理。</span></>}>
+        <Disclosure summary={<><strong>后台整理</strong><span>自动备课与即时备课的开关，以及一键安心暂停。</span></>}>
           <div className="me-v2-disclosure-body"><ResearchSettings /></div>
         </Disclosure>
         <Disclosure open={open.about} onOpenChange={v => setOpen(p => ({ ...p, about: v }))} summary={<><strong>版本与安全更新</strong><span>查看当前版本、检查更新与安全回退。</span></>}>

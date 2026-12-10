@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, requestId } from './api';
 import { Icon } from './icons';
 import MathText from './math-text';
@@ -6,7 +6,8 @@ import { RefreshIcon } from './materials-v2/ProvenanceWidgets';
 import { ConceptVisualStage } from './presentation/ConceptVisualStage';
 import { Disclosure } from './research';
 import { citeToCompanionDrawer } from './shell/AppShell';
-import { Banner, EmptyState } from './ui';
+import { Banner, EmptyState, StudyObjectChips, StudyObjectPickerTrigger, type StudyObjectItem } from './ui';
+import type { StudyObjectKind } from './ui/StudyObjectPicker';
 import { PageTitle, ReadState, useResource } from './workspace';
 import './organizer.css';
 
@@ -33,6 +34,7 @@ const STATUS_ERRORS: Record<number, string> = {
   409: '这条记录已在别处更新，或同一请求已用于不同内容。请刷新后重试。',
 };
 const problemText = (error: unknown) => (error instanceof ApiError && STATUS_ERRORS[error.status]) || '操作暂时无法完成，请重试。';
+const MATERIAL_ONLY: readonly StudyObjectKind[] = ['material'];
 
 function NoteEditor({
   note,
@@ -76,6 +78,13 @@ function NoteEditor({
   const [error, setError] = useState('');
   const pending = useRef<{ payload: string; request: string } | null>(null);
   const sourceTouched = useRef(Boolean(draft));
+  const materialItems = useMemo(
+    () => materials.map<StudyObjectItem>(m => ({ id: m.id, kind: 'material', title: m.title })),
+    [materials],
+  );
+  const linkedMaterial = sourceId
+    ? (materialItems.find(m => m.id === sourceId) ?? { id: sourceId, kind: 'material' as const, title: '已关联材料' })
+    : null;
 
   useEffect(() => {
     if (!editing) return;
@@ -231,24 +240,24 @@ function NoteEditor({
           <span>标题</span>
           <input disabled={busy} maxLength={240} required value={title} onChange={e => setTitle(e.target.value)} />
         </label>
-        <label className="field">
+        <div className="field">
           <span>关联材料</span>
-          <select
-            disabled={busy}
-            value={sourceId}
-            onChange={e => {
-              sourceTouched.current = true;
-              setSourceId(e.target.value);
-            }}
-          >
-            <option value="">不链接</option>
-            {materials.map(m => (
-              <option key={m.id} value={m.id}>
-                {m.title}
-              </option>
-            ))}
-          </select>
-        </label>
+          <div className="study-actions">
+            <StudyObjectPickerTrigger
+              selected={linkedMaterial ? [linkedMaterial] : []}
+              onChange={next => { sourceTouched.current = true; setSourceId(next[0]?.id ?? ''); }}
+              allowedKinds={MATERIAL_ONLY} multiple={false}
+              label={linkedMaterial?.title ?? '选择材料'}
+              title="选择这份笔记关联的材料"
+              extraItems={materialItems}
+              disabled={busy || !materials.length}
+            />
+            {linkedMaterial && (
+              <StudyObjectChips items={[linkedMaterial]} disabled={busy}
+                onRemove={() => { sourceTouched.current = true; setSourceId(''); }} />
+            )}
+          </div>
+        </div>
         {error && <Banner tone="danger">{error}</Banner>}
         {message && <Banner tone="sage">{message}</Banner>}
         <div className="organizer-editor-grid">
