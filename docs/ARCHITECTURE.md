@@ -225,7 +225,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   - `packages/contracts/`：≤ 4,000 行（零外部依赖）；`packages/presentation-runtime/`：≤ 2,000 行（零外部第三方依赖，仅可依赖 `@mangekyo/contracts`）。
   - `surfaces/shared/`：≤ 2,000 行；`surfaces/web/`（含 TS/JS 与 CSS）：受 `lineBudgets.surfacesWeb` 统一封顶（单文件 ≤ 1,650 行）。
   - 跨语言测试健康度：由 `pnpm check:test-budget`（`test-health-report` 模式）按层统计 TS/JS 与 Python 非空测试占比；`modules`/`surfaces/web` 设诚实下限（见 [ADR-0029](adr/0029-test-architecture-gates.md)），warning 与下限不足均为非零失败，不再用机械上限抑制有效行为测试。
-- **`lineTargets` 已废弃（ADR-0020 D3 选项 B / ADR-0023）**：`scripts/ratchet-baselines.json` 的 `lineTargets`（`12,000` / `6,000` / `35,000`）无依据、**没有任何脚本读取**，不参与 `check:structure`、`ratchet:down` 或 CI；已决定删除，由 R1 工具从基线文件删键。文档、PR 说明与验收**不得**再把这三个数当成目标、承诺或门禁；行数的唯一执行门禁是 `lineBudgets`（Shrink-Only）+ 单文件上限。
+- **`lineTargets` 已删键（ADR-0020 D3 选项 B / ADR-0023）**：`scripts/ratchet-baselines.json` 的 `lineTargets`（`12,000` / `6,000` / `35,000`）无依据、**没有任何脚本读取**，不参与 `check:structure`、`ratchet:down` 或 CI；R1 已从基线文件删除该键，当前 `rg lineTargets` 无命中。文档、PR 说明与验收**不得**再把这三个数当成目标、承诺或门禁；行数的唯一执行门禁是 `lineBudgets`（Shrink-Only）+ 单文件上限。
 - **复杂度信号仅手动参照**：`pnpm lint:complexity`（Biome cognitive complexity，告警后仍退出 0）与 `node scripts/hotspot-report.mjs`（own McCabe + 30 天变更）**不接 CI、不进 `release:prepare`、不构成门禁或验收**；只用于重构排序，基线快照见 `docs/planning/2026-12-09-complexity-baseline.md`。
 - **12 项语义防作弊棘轮（前 11 项目标清零至 `0`；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`hostDeepInternalImports`、`runtimeHostLayerViolations`、`moduleRootFiles` 仍有存量债务，见 6.1.1 账本，按票分期偿还，禁止写成已清零）**：
   1. `fakeModuleExports`：指向非真实 `facts/`、`slots/`、`views/` 文件的伪模块导出。
@@ -249,9 +249,9 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 
 | 棘轮 | 棘轮基线 / 实测（2026-12-10） | 目标 | 期限 / 票 |
 | :--- | :--- | :--- | :--- |
-| `hostDeepInternalImports` | 基线 `modules` 747 / `executors` 139 / `kernel` 250（合计 1,136）；实测 507 / 139 / 250 | P4 ≤ 224 / 41 / 75（≤ 基线 30%；子桶独立，不得跨桶调剂） | v0.18.0 前；`MAN-175`（P1–P4 见 [ADR-0018](adr/0018-host-deep-import-boundary.md) §5） |
-| `runtimeHostLayerViolations` | 基线 23；实测 23 | `0` | 2026-12-18；`MAN-91` |
-| `moduleRootFiles` | 基线 182（activity 60 / capture 36 / companion 32 / content 13 / learner 30 / plan 11）；实测 176 | v0.18.0 前聚合 **≤100**（`MAN-174` P4）；发布后愿景 `0`（`MAN-176`） | v0.18.0 前 ≤100；`MAN-174`（`MAN-176` 为发布后愿景） |
+| `hostDeepInternalImports` | 基线 `modules` 1 / `executors` 0 / `kernel` 4；实测同 | 维持 ≤1/0/4，不得上调；相对深引已清零（#542/#544） | 已达成；`MAN-175`、`MAN-210`、`MAN-192` |
+| `runtimeHostLayerViolations` | 基线 0；实测 0 | `0` | 已达成；`MAN-91`（仅剩投影下沉收尾） |
+| `moduleRootFiles` | 基线 0；实测 0（六模块全部 0） | v0.18.0 前聚合 **≤100**（已提前达成 0）；发布后愿景 `0` | 已达成；`MAN-174`、`MAN-176` |
 
 债务账本只说明「尚有存量」，不构成新增许可：三项棘轮均为 Shrink-Only，新增违例直接失败；也不得把账面数字表述为「已清零」或「已达标」。基线未随实测下调前仍是上限，后续按 `pnpm ratchet:down` 正常收紧。
 
