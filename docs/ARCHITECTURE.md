@@ -217,7 +217,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 
 ### 6.1 唯一行数与语义棘轮口径
 
-所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（Shrink-Only 单调只降不升，重构后运行 `pnpm ratchet:down` 压低基线，严禁抬高）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标（6.1.1 债务账本除外：它只登记未清零项的快照日期、目标与期限，数值仍以基线文件为唯一权威）。重设上限属于不可逆裁决，须经 Owner 批准并记入 ADR（一次性重设：[ADR-0017](adr/0017-shrink-only-baseline-reset-and-repayment.md)；`MAN-167` 的 `3,093L` 机械还款目标已由 [ADR-0023](adr/0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏，只按真实死代码/重复实现/热点复杂度清理）；任何 PR 不得夹带 `recalibrate baselines` 手改基线；基线上调必须由本次新增/修改的 `docs/adr/*.md` 正文显式提及该桶/子键（`pnpm check:baseline-direction`，见 [ADR-0021](adr/0021-baseline-raise-requires-adr.md)）。**本版已删除无依据的绝对规模「长期目标」**（见下）：
+所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（Shrink-Only 单调只降不升；普通 PR 只读校验，发版准备时由 `pnpm release:prepare` 末段运行 `pnpm ratchet:down` 统一压低基线，严禁抬高）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标（6.1.1 债务账本除外：它只登记未清零项的快照日期、目标与期限，数值仍以基线文件为唯一权威）。重设上限属于不可逆裁决，须经 Owner 批准并记入 ADR（一次性重设：[ADR-0017](adr/0017-shrink-only-baseline-reset-and-repayment.md)；`MAN-167` 的 `3,093L` 机械还款目标已由 [ADR-0023](adr/0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏，只按真实死代码/重复实现/热点复杂度清理）；任何 PR 不得夹带 `recalibrate baselines` 手改基线；基线上调必须由本次新增/修改的 `docs/adr/*.md` 正文显式提及该桶/子键（`pnpm check:baseline-direction`，见 [ADR-0021](adr/0021-baseline-raise-requires-adr.md)）。**本版已删除无依据的绝对规模「长期目标」**（见下）：
 
 - **默认硬顶（唯一可执行的行数上限）**：
   - `kernel/`、单个 `modules/*`、单个 `executors/*`：**单文件**硬顶 15,000 行（`lineBudgets.singleFileMax`，`scripts/check-structure.mjs:1067,1243`）；包级上限由 `lineBudgets.{kernel,modules,executors}` 逐桶 Shrink-Only 约束。
@@ -261,6 +261,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 ### 6.2 必跑命令与停止信号
 
 - **提交前必跑**：`pnpm check:contracts`、`pnpm build:kernel && pnpm typecheck`、`pnpm check:structure`、`pnpm check:baseline-direction`、`pnpm check:test-budget`、`pnpm test:boundary && pnpm test`（涉及锁/并发/迁移改动加跑真实 PostgreSQL `pnpm test:pg`）。
+- **发版准备**：在从 `origin/main` 切出的 `release/vX.Y.Z` 分支运行 `pnpm release:prepare`（内含完整 Anti-Goodhart Gate v2，最后才跑 `pnpm ratchet:down`）。release PR 的 `check:baseline-direction` 由 CI 注入 `MANGEKYO_RATCHET_RELEASE=1`，仅在全部变更叶子都是数值下调时豁免；普通 PR 不注入该变量、不得运行 `ratchet:down`、不得提交基线变更。
 - **遇到以下信号立即停止并按 [PRD §11](PRD.md#11-风险与推翻条件) 报告**：
   - 需求无法用 3 种领域数据 + 5 种模块构件 + `runtime/*` 薄装配表达；
   - 同一领域规则出现在两个模块，或填充任务被迫改动内核表/路由/另一模块内部；
