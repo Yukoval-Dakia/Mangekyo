@@ -1,7 +1,7 @@
 import {
   listFactsStatus, listLiveFactRows, type LiveFactRow, type ReadTransaction,
 } from '@mangekyo/kernel';
-import { claimType } from '../../../modules/companion/claim.ts';
+import { claimType } from '@mangekyo/module-companion/views/claim';
 
 const asRecord = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
 const claimTurn = (d: Record<string, unknown> | null): string | null => {

@@ -34,8 +34,8 @@ import { buildHeaderIntakeInput, parseMultipartIntakeForm, requireHeaderRequestI
 import { intakeFactType, intakeFileLimit, materialType } from '@mangekyo/module-capture/views/intake-document';
 import {
   projectFaultPatterns, type FaultBacktraceMistakeSource, type FaultMistakeCrystalSource,
-} from '../../../modules/companion/fault-pattern.ts';
-import { mistakeCrystal, mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
+} from '@mangekyo/module-companion/views/fault-pattern';
+import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import {
   applyAssetQuestionSolutions, parseAsset, questionPrompt, resolveQuestionSharedMaterials,
 } from '@mangekyo/module-content/views/asset-contract';

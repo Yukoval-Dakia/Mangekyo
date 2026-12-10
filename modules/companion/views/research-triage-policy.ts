@@ -6,7 +6,7 @@ import {
   type TriageTier,
   type TriageTodoTemplate,
 } from './research-triage-response.ts';
-import { estimateScoutTokens } from './views/recall-budget.ts';
+import { estimateScoutTokens } from './recall-budget.ts';
 
 export { estimateScoutTokens };
 export { TriageResponseError, type TriageAction, type TriageResponse } from './research-triage-response.ts';

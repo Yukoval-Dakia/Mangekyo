@@ -22,7 +22,7 @@ import {
   bindPulseReader, isTextbookPulseUnavailable, parseTextbookPulseClaim, projectTextbookPulse, reopenPulseWitnesses,
   textbookPulseClaimMatches, textbookPulseKnowledgeEdges,
 } from '../../../modules/activity/textbook-pulse-evidence.ts';
-import { readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
+import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { assetType } from '../../../modules/content/views/asset-contract.ts';
 import {
   createKnowledgeEdgeCommand, knowledgeEdgeType, parseEdgeWrite, withdrawKnowledgeEdgeCommand,

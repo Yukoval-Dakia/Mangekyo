@@ -1,6 +1,6 @@
 import { defineCommand, factId, isFactNotFound, stableId, type FactWrite } from '@mangekyo/kernel';
-import { ClaimInputError } from '../claim.ts';
-import { memoryHoldType, memoryHoldValue, setMemoryHoldCommand } from '../memory-keypoints.ts';
+import { ClaimInputError } from '../views/claim.ts';
+import { memoryHoldType, memoryHoldValue, setMemoryHoldCommand } from '../views/memory-keypoints.ts';
 
 export default defineCommand({
   type: setMemoryHoldCommand,

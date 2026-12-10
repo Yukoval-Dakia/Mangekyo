@@ -1,7 +1,7 @@
 import { defineCommand, isFactNotFound, type FactWrite, type ReadContext } from '@mangekyo/kernel';
 import {
   crystalInput, mistakeCrystal, mistakeCrystalType, publishMistakeCrystalCommand, type CrystalSourceRef,
-} from '../mistake-crystal-def.ts';
+} from '../views/mistake-crystal-def.ts';
 
 /**
  * D06 gate shared by publish and restore: a crystal may only carry witnesses that are still the pinned,

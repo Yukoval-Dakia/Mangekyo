@@ -21,7 +21,7 @@ import {
 import {
   evaluateSentenceBreaks, qualifySentenceBreakAssessment, sentenceBreakRelease, sentenceBreakWitness,
   type SentenceBreakPublicationEvidence,
-} from '../../../modules/companion/sentence-break-assessment.ts';
+} from '@mangekyo/module-companion/views/sentence-break-assessment';
 import { artifactMount } from '@mangekyo/module-content/views/artifact';
 import * as cb from '@mangekyo/module-content/views/calc-artifact-binding';
 import {

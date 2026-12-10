@@ -33,20 +33,20 @@ import {
   openWorkbookCorrectionTarget, recordWorkbookCorrection, workbookCorrection, workbookCorrectionType,
 } from '../../../modules/activity/workbook-correction.ts';
 import { workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
-import { activityEvidenceTypes, turnEvidenceType } from '../../../modules/companion/activity-evidence.ts';
+import { activityEvidenceTypes, turnEvidenceType } from '@mangekyo/module-companion/views/activity-evidence';
 import {
   coverage, projectResearchOverview, projectReviewTodo, researchDecision, researchTriageRequest,
   reviewAction, reviewGoal, type TriageSnapshot,
-} from '../../../modules/companion/research-triage-policy.ts';
+} from '@mangekyo/module-companion/views/research-triage-policy';
 import {
   allowRetentionReview, configureResearch, defaultResearchPace, isWorksheetProfile, publishWorksheet,
   ResearchBasisChanged, researchEnabled, researchPace, researchPurpose, researchRetentionDays,
   researchSettingsType, researchWorksheetType, retentionReviewPermission, retentionReviewPermissionType, worksheetDraft,
-} from '../../../modules/companion/research.ts';
-import { extractorProfile } from '../../../modules/companion/understanding.ts';
+} from '@mangekyo/module-companion/views/research';
+import { extractorProfile } from '@mangekyo/module-companion/views/understanding';
 import {
   completedWorksheetEvent, planReview, readEligibleReview, reviewDedupKey, summarizeReviewAttempt, worksheetInventoryItem,
-} from '../../../modules/companion/worksheet-policy.ts';
+} from '@mangekyo/module-companion/views/worksheet-policy';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { correctionRetestDue, scheduleCorrectionRetest, type RecordedCorrection } from '../../../modules/learner/correction-check.ts';
 import { goalType } from '../../../modules/plan/goal-values.ts';

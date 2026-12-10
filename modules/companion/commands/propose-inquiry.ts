@@ -2,8 +2,8 @@ import { defineCommand, factId, isFactNotFound, type FactWrite, type Revision } 
 import {
   inquiryAdmissionDecision, inquiryBacklogEntry, inquiryBacklogEntryType, parseProposeInquiryInput, proposeInquiryCommand,
   serializeInquiryBacklogEntry,
-} from '../inquiry-backlog.ts';
-import { researchPurpose } from '../research.ts';
+} from '../views/inquiry-backlog.ts';
+import { researchPurpose } from '../views/research.ts';
 
 class InquiryInputError extends Error {}
 

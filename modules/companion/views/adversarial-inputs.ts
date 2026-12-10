@@ -4,7 +4,7 @@ import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edg
 import { type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { independentConceptMasteryFromSnap } from '@mangekyo/module-learner/views/question-selection';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import { isUlidToken } from './views/recall-budget.ts';
+import { isUlidToken } from './recall-budget.ts';
 
 export type AdversarialSpotInput = {
   readonly questionId?: string; readonly title?: string; readonly prompt: string;

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
-import { noop, parseTriageResponse, response, TriageResponseError } from './research-triage-policy.ts';
+import { noop, parseTriageResponse, response, TriageResponseError } from './views/research-triage-policy.ts';
 import { loadTriageFixtures, parseTriageSnapshot, scoreTriageFixture, scoreTriageFixtures } from './fixtures/research-triage-fixtures.ts';
 
 const fixtureUrl = new URL('./fixtures/research-triage-fixtures.json', import.meta.url);

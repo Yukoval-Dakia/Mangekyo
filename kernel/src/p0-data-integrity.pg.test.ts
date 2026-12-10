@@ -10,7 +10,7 @@ import {
   patchEffectResult, recordCompletedEffect, upsertCompletedEffect,
 } from './host-api.ts';
 import { requestWork } from './work/index.ts';
-import { manageMemoryAssertionCommand, memoryAssertionType } from '../../modules/companion/memory-assertion.ts';
+import { manageMemoryAssertionCommand, memoryAssertionType } from '../../modules/companion/views/memory-assertion.ts';
 import { externalSelectionFactId } from '../../modules/capture/external-selection.ts';
 import { createStudioCommandHooks } from '../../runtime/host/core/command-hooks.ts';
 import { openStudioExternalSourceHost } from '../../runtime/host/core/external-source-host.ts';

@@ -1,5 +1,5 @@
 import { commandId, factId, type Db } from '@mangekyo/kernel/host-api';
-import { companionPersonaType, formatPersonaPrompt, normalizeCompanionPersona, parseCompanionPersona, savePersonaCommand } from '../../../modules/companion/persona.ts';
+import { companionPersonaType, formatPersonaPrompt, normalizeCompanionPersona, parseCompanionPersona, savePersonaCommand } from '@mangekyo/module-companion/views/persona';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointRequestId, RequestError, sendJson, type RoutePack } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';

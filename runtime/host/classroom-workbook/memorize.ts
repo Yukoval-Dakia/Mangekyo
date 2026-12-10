@@ -17,7 +17,7 @@ import { eraseOriginal } from '../../../kernel/src/lifecycle.ts';
 import { workerStorage } from '../../../kernel/src/schema.ts';
 import { todaySettings } from '../../../modules/activity/today-values.ts';
 import { readFrozenQuestionText, readSubmittedFeedback } from '../../../modules/activity/workbook-study-source.ts';
-import { readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
+import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import { eraseVocabDeckPlan } from '../../../modules/learner/memorize-erasure.ts';
 import * as memRead from '../../../modules/learner/memorize-read.ts';

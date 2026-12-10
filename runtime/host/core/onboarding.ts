@@ -9,7 +9,7 @@ import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { effortForTask } from '@mangekyo/executor-llm-transport/routing';
 import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-shared.ts';
 import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '../../../executors/teaching/skills/onboarding-skill.ts';
-import { configureResearch, researchPurpose, restoreResearchSettingsCommand } from '../../../modules/companion/research.ts';
+import { configureResearch, researchPurpose, restoreResearchSettingsCommand } from '@mangekyo/module-companion/views/research';
 import { declarePreferenceCommand } from '../../../modules/learner/preference-values.ts';
 import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';
 import { setStudyGoal } from '../../../modules/plan/goal-values.ts';

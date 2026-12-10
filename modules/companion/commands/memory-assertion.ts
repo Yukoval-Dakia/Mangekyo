@@ -1,8 +1,8 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertion, memoryAssertionInput, memoryAssertionType } from '../memory-assertion.ts';
+import { hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertion, memoryAssertionInput, memoryAssertionType } from '../views/memory-assertion.ts';
 
-import { extractedUnderstanding, isExtractedUnderstanding } from '../understanding.ts';
-import { claimId, claimRecord, claimRef, ClaimInputError, claimText } from '../claim.ts';
+import { extractedUnderstanding, isExtractedUnderstanding } from '../views/understanding.ts';
+import { claimId, claimRecord, claimRef, ClaimInputError, claimText } from '../views/claim.ts';
 
 export default defineCommand({
   type: manageMemoryAssertionCommand,

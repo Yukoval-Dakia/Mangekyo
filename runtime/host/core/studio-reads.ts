@@ -8,10 +8,10 @@ import {
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
 import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
 import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
-import { objectiveBeliefEvidence } from '../../../modules/companion/belief.ts';
-import { memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';
+import { objectiveBeliefEvidence } from '@mangekyo/module-companion/views/belief';
+import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { checkMemoryClaimsCurrent } from './memory-claims.ts';
-import { opensCitation, type ActivityCitation } from '../../../modules/companion/understanding.ts';
+import { opensCitation, type ActivityCitation } from '@mangekyo/module-companion/views/understanding';
 
 export type WorkspaceAccessRow = {
   id: string;

@@ -1,5 +1,5 @@
 import { factId, type FactId } from '@mangekyo/kernel';
-import { compressKeypointText, dedupeWitnesses, truncateCodepoints } from './views/recall-budget.ts';
+import { compressKeypointText, dedupeWitnesses, truncateCodepoints } from './recall-budget.ts';
 
 export { compressKeypointText };
 

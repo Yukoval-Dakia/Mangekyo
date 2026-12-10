@@ -1,7 +1,7 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
 import {
   allowRetentionReview, researchPurpose, researchRevision, retentionReviewPermission, retentionReviewPermissionType,
-} from '../research.ts';
+} from '../views/research.ts';
 
 export default defineCommand({
   type: allowRetentionReview,

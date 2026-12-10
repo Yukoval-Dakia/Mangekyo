@@ -2,11 +2,11 @@ import { expect } from 'vitest';
 import { factId, type FactId, type Tick } from '../../../../kernel/src/declarations/ids.ts';
 import type { Db, SqlValue } from '../../../../kernel/src/db/types.ts';
 import { expireGardeningJournal, readRetrievalTierCounts, reclassifyRetrievalTiers } from '../../../../kernel/src/retrieval-tiers.ts';
-import { mistakeCrystalType } from '../../../../modules/companion/mistake-crystal-def.ts';
+import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import {
   GARDENING_GREEN_LABEL, gardeningOwnerId, gardeningRoutePack, openSilentGardening, readGardeningEffects,
 } from '../../knowledge/kb-gardening.ts';
-import { diagnosisCrystals, readMistakeCrystals } from '../../../../modules/companion/mistake-crystal-read.ts';
+import { diagnosisCrystals, readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { mentionsKeypoint } from '../../../../executors/memory-engine/utilization.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';

@@ -1,5 +1,5 @@
 import type { FactId, Revision } from '@mangekyo/kernel';
-import type { GardeningInboxPlan, GardeningYellowProposal } from '../kb-gardening.ts';
+import type { GardeningInboxPlan, GardeningYellowProposal } from './kb-gardening.ts';
 
 export type HostSourceUse = { id: string; rev: number; accessEpoch?: string | number };
 export type HostContentRow = {

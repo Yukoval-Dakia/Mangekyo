@@ -8,9 +8,9 @@ import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-va
 import { workbookAnswerText } from '@mangekyo/module-activity/views/workspace';
 import { textSlice } from '@mangekyo/module-activity/views/workspace';
 import { workspaceEntry, workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
-import { originalHypothesisObject } from '../../../modules/companion/belief.ts';
-import { claimRef } from '../../../modules/companion/claim.ts';
-import type { ExtractedUnderstanding } from '../../../modules/companion/understanding.ts';
+import { originalHypothesisObject } from '@mangekyo/module-companion/views/belief';
+import { claimRef } from '@mangekyo/module-companion/views/claim';
+import type { ExtractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { hasAttemptAnswerContent, sortStudyObjectBasis } from '../../../modules/content/workspace-slice.ts';
 import { openWorkbookDiagnosisSource } from './workbook-diagnosis.ts';

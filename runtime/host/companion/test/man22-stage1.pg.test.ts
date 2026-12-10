@@ -8,8 +8,8 @@ import { commandId, factId, type Json, type Revision } from '@mangekyo/kernel/ho
 import { deletionWatermark } from '../../../../kernel/src/lifecycle.ts';
 import { ensureRoutedTodoTrigger } from '../../../../kernel/src/work/index.ts';
 import { emitTodo } from '../../../../kernel/src/work/todos.ts';
-import { memoryHoldType } from '../../../../modules/companion/memory-keypoints.ts';
-import { researchDecisionWithMode } from '../../../../modules/companion/research-triage-policy.ts';
+import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
+import { researchDecisionWithMode } from '@mangekyo/module-companion/views/research-triage-policy';
 import { questionMetaDraftId, questionMetaDraftType } from '@mangekyo/module-content/views/question-state';
 import { workbookAttemptType, workbookPaperType, workbookRubricGradingVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { persistTurnCalcArtifacts, readCalcArtifactById, resolveSavePageWithCalcArtifacts } from '../../classroom-workbook/presentation-store.ts';

@@ -22,7 +22,7 @@ import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import type { WorkspaceWitness } from '../../../modules/activity/workspace-values.ts';
 import type * as intakeOps from '../../../modules/capture/intake-operations.ts';
 import type { IntakeOriginal } from '@mangekyo/module-capture/views/intake-document';
-import type { CarePauseStatus } from '../../../modules/companion/care-pause.ts';
+import type { CarePauseStatus } from '@mangekyo/module-companion/views/care-pause';
 import type { createHttpRouteKit } from './http-kit.ts';
 
 export type {

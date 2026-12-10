@@ -1,8 +1,8 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { undoHypothesisCommand } from '../belief.ts';
-import { claimId, claimRecord, ClaimInputError } from '../claim.ts';
-import { memoryAssertionType } from '../memory-assertion.ts';
-import { extractedUnderstanding } from '../understanding.ts';
+import { undoHypothesisCommand } from '../views/belief.ts';
+import { claimId, claimRecord, ClaimInputError } from '../views/claim.ts';
+import { memoryAssertionType } from '../views/memory-assertion.ts';
+import { extractedUnderstanding } from '../views/understanding.ts';
 
 export default defineCommand({
   type: undoHypothesisCommand,

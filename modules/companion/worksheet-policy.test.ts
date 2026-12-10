@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { derivationId, factId, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
-import { planReview, readEligibleReview, retentionReviewAnchor, reviewDedupKey, reviewGoal, type ReviewAccess } from './worksheet-policy.ts';
-import { researchPurpose, researchSettingsType, retentionReviewPermissionType } from './research.ts';
+import { planReview, readEligibleReview, retentionReviewAnchor, reviewDedupKey, reviewGoal, type ReviewAccess } from './views/worksheet-policy.ts';
+import { researchPurpose, researchSettingsType, retentionReviewPermissionType } from './views/research.ts';
 
 const settingsId = factId('01ARZ3NDEKTSV4RRFFQ69G5FA1');
 const retentionFactId = factId('01ARZ3NDEKTSV4RRFFQ69G5FA2');

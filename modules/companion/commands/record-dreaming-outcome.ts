@@ -2,8 +2,8 @@ import { defineCommand, factId, isFactNotFound, type FactWrite } from '@mangekyo
 import {
   appendDreamingOutcome, dreamingOutcomeState, dreamingOutcomeType, parseRecordDreamingOutcomeInput, recordDreamingOutcomeCommand, serializeDreamingOutcomeState,
   type DreamingOutcomeState,
-} from '../dreaming-outcome.ts';
-import { researchPurpose } from '../research.ts';
+} from '../views/dreaming-outcome.ts';
+import { researchPurpose } from '../views/research.ts';
 
 /** Append one settled cycle outcome; read-modify-write under the learner lock keeps the window monotonic. */
 export default defineCommand({

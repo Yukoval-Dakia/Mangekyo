@@ -1,8 +1,8 @@
 import { defineCommand, factId, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
 import {
   blackboardEntry, blackboardEntryType, parseBlackboardRecordInput, recordBlackboardCommand, serializeBlackboardEntry,
-} from '../research-blackboard.ts';
-import { researchPurpose } from '../research.ts';
+} from '../views/research-blackboard.ts';
+import { researchPurpose } from '../views/research.ts';
 
 class BlackboardInputError extends Error {}
 

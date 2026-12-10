@@ -10,7 +10,7 @@ import { inspectBankQuestion } from '../../../modules/activity/iqdb-selection.ts
 import { studyTurn } from '../../../modules/activity/values.ts';
 import { readActiveExternalSelectionSummary } from '../../../modules/capture/external-source.ts';
 import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
-import { researchPurpose, researchSettings } from '../../../modules/companion/research.ts';
+import { researchPurpose, researchSettings } from '@mangekyo/module-companion/views/research';
 import { isUlidToken } from '@mangekyo/module-companion/views/recall-budget';
 import {
   graphProposalCommands,

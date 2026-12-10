@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { claimRef } from '../claim.ts';
-import { citationExcerpt, extractedUnderstanding, extractUnderstandings, opensCitation, reviewUnderstanding, understandingPresentation } from '../understanding.ts';
+import { claimRef } from '../views/claim.ts';
+import { citationExcerpt, extractedUnderstanding, extractUnderstandings, opensCitation, reviewUnderstanding, understandingPresentation } from '../views/understanding.ts';
 
 const ref = claimRef({id: '01ARZ3NDEKTSV4RRFFQ69G5FB3', rev: 1, accessEpoch: '0'});
 const source = {ref, kind: 'attempt', fragments: [{anchor: 'area', text: '6 + 4 = 10'}]};

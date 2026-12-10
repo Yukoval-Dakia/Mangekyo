@@ -23,19 +23,19 @@ import {
   DREAMING_ZERO_EFFECT_BREAKER_STRIKES, entropyWeight as weightFor, netEntropyReduction, rankEntropyDebts,
   zeroEffectCircuitState, type DataEntropyDimension, type DreamingNetEntropyStats, type EntropyDebtItem,
   type ZeroEffectOutcome,
-} from '../../../modules/companion/data-entropy.ts';
-import { dreamingOutcomeState, dreamingOutcomeType, recordDreamingOutcomeCommand } from '../../../modules/companion/dreaming-outcome.ts';
-import { beatBudgetSplit, type CadenceBeat } from '../../../modules/companion/faculty-overview.ts';
-import { inquiryBacklogEntry, inquiryBacklogEntryType, proposeInquiryCommand } from '../../../modules/companion/inquiry-backlog.ts';
+} from '@mangekyo/module-companion/views/data-entropy';
+import { dreamingOutcomeState, dreamingOutcomeType, recordDreamingOutcomeCommand } from '@mangekyo/module-companion/views/dreaming-outcome';
+import { beatBudgetSplit, type CadenceBeat } from '@mangekyo/module-companion/views/faculty-overview';
+import { inquiryBacklogEntry, inquiryBacklogEntryType, proposeInquiryCommand } from '@mangekyo/module-companion/views/inquiry-backlog';
 import {
   orchestratorWatch, orchestratorWatchType, resolveOrchestratorWatchCommand, upsertOrchestratorWatchCommand,
   watchMatchesEvent, watchWakeAtMs,
-} from '../../../modules/companion/orchestrator-watch.ts';
-import { blackboardEntryType, dismissalIsActive, recordBlackboardCommand } from '../../../modules/companion/research-blackboard.ts';
+} from '@mangekyo/module-companion/views/orchestrator-watch';
+import { blackboardEntryType, dismissalIsActive, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
 import {
   directiveMatchesEvent, manageStandingDirectiveCommand, parseStandingDirectiveInput, standingDirective,
   standingDirectiveType, type StandingDirective,
-} from '../../../modules/companion/standing-directive.ts';
+} from '@mangekyo/module-companion/views/standing-directive';
 import { openWitness } from '@mangekyo/module-learner/views/memory-evidence';
 import {
   governPlaybookCommand, openReflection, playbook, playbookType, playbookValidUntil, retirePlaybookCommand, statusFromLift,

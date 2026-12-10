@@ -3,12 +3,12 @@ import {
   commandId, factId, type CommandReceipt, type Db, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readGoal } from '../../../modules/activity/learning-overview.ts';
-import { claimType } from '../../../modules/companion/claim.ts';
+import { claimType } from '@mangekyo/module-companion/views/claim';
 import {
   assembleKeypointBrief, softKeypointsFromSignals,
   type KeypointBrief, type KeypointCandidate, type NetworkSignal, type OmissionCause,
-} from '../../../modules/companion/memory-keypoints.ts';
-import { memoryPreferenceWriteError, validateMemoryPreference } from '../../../modules/companion/memory-preference-write.ts';
+} from '@mangekyo/module-companion/views/memory-keypoints';
+import { memoryPreferenceWriteError, validateMemoryPreference } from '@mangekyo/module-companion/views/memory-preference-write';
 import { cognitiveRebuttal, declareCognitiveRebuttalCommand } from '../../../modules/learner/cognitive-rebuttal-values.ts';
 import {
   declarePreferenceCommand, retractPreferenceCommand, revisePreferenceCommand, setPreferencePurposesCommand,

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { applySurfaceMask } from './learner-context-assembler.ts';
-import { companionPersonaSchema, DEFAULT_COMPANION_PERSONA, formatPersonaPrompt, MAX_PERSONA_CHARS, normalizeCompanionPersona } from './persona.ts';
+import { applySurfaceMask } from './views/learner-context-assembler.ts';
+import { companionPersonaSchema, DEFAULT_COMPANION_PERSONA, formatPersonaPrompt, MAX_PERSONA_CHARS, normalizeCompanionPersona } from './views/persona.ts';
 
 it('normalizes defaults, formats compact persona prompt, and fits B1 on copilot/classroom/textbook', () => {
   expect(normalizeCompanionPersona()).toEqual(DEFAULT_COMPANION_PERSONA);

@@ -19,15 +19,15 @@ import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-va
 import {
   activityEvidenceTypes, admittedActivityFragments, bindLinkedCitationRead, citeQuestion, hasLinkedAttempt,
   questionOrigin, turnEvidenceType,
-} from '../../../modules/companion/activity-evidence.ts';
-import { ClaimInputError, claimType } from '../../../modules/companion/claim.ts';
-import { memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';
-import { researchPurpose } from '../../../modules/companion/research.ts';
+} from '@mangekyo/module-companion/views/activity-evidence';
+import { ClaimInputError, claimType } from '@mangekyo/module-companion/views/claim';
+import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
+import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import {
   conversationExtractionInstructions, extractedUnderstanding, extractionGoal, extractionInstructions, extractionKey,
   extractorProfile, extractUnderstandings, opensCitation, publishUnderstandingCommand, reviewUnderstanding,
   type ActivityCitation,
-} from '../../../modules/companion/understanding.ts';
+} from '@mangekyo/module-companion/views/understanding';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { openWorkbookQuestionSources } from '../knowledge/source-read.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';

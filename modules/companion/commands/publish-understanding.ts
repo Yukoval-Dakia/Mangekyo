@@ -1,9 +1,9 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { activityEvidence, hasLinkedAttempt, reopenLinkedCitation } from '../activity-evidence.ts';
-import { claimId, claimRecord, claimRef, ClaimInputError } from '../claim.ts';
-import { memoryAssertionType } from '../memory-assertion.ts';
-import { researchPurpose } from '../research.ts';
-import { questionObservation, extractedUnderstanding, opensCitation, publishUnderstandingCommand, sameUnderstanding } from '../understanding.ts';
+import { activityEvidence, hasLinkedAttempt, reopenLinkedCitation } from '../views/activity-evidence.ts';
+import { claimId, claimRecord, claimRef, ClaimInputError } from '../views/claim.ts';
+import { memoryAssertionType } from '../views/memory-assertion.ts';
+import { researchPurpose } from '../views/research.ts';
+import { questionObservation, extractedUnderstanding, opensCitation, publishUnderstandingCommand, sameUnderstanding } from '../views/understanding.ts';
 
 export default defineCommand({
   type: publishUnderstandingCommand,
