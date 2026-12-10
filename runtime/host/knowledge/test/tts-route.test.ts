@@ -257,8 +257,8 @@ it('sends MiMo ASR WAV input and rejects recording retention before fetch', asyn
     const args = [new AbortController().signal, (_: number, __: string, code: string) => new Error(code)] as const;
     await expect(transcribeSpeech({ ...input, retainAudio: true }, ...args)).rejects.toThrow('audio_retention_unsupported');
     await expect(transcribeSpeech(input, ...args)).resolves.toEqual({ text: '可编辑的文字' });
-    const [[url, init]] = upstream.mock.calls as unknown as [[URL, RequestInit]];
-    expect(url.pathname).toBe('/v1/chat/completions');
+    const [[url, init]] = upstream.mock.calls as unknown as [[URL | string, RequestInit]];
+    expect(new URL(String(url)).pathname).toBe('/v1/chat/completions');
     expect(JSON.parse(String(init.body))).toMatchObject({ model: 'mimo-v2.5-asr', asr_options: { language: 'auto' },
       messages: [{ role: 'user', content: [{ type: 'input_audio', input_audio: { data: 'data:audio/wav;base64,AQI=' } }] }] });
   } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
