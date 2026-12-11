@@ -32,6 +32,7 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
   });
 
   const first = await today();
+  expect(first.anxious).toBe(false);
   expect(first.items[0]?.candidate.id).toBe(`correction:${paperId}@1`);
   expect(first.items[0]?.candidate.pendingCorrection)
     .toMatchObject({ incorrectCount: 1, partialCount: 1, itemIds: ['q1', 'q2'], attemptId: attempt.id, attemptRev: attempt.rev });
@@ -47,12 +48,31 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
   expect(paused.items.some(item => item.candidate.id.startsWith('correction:'))).toBe(false);
   await gate.resume();
 
+  const examDate = new Date(Date.parse(first.day) + 2 * 86_400_000).toISOString().slice(0, 10);
+  await organizer.rule({
+    requestId: 'pc-exam-rule', expectedRev: null,
+    data: { kind: 'exam', date: examDate, title: '订正卷考试', scope: [], weights: [] },
+  });
+  await organizer.rule({
+    requestId: 'pc-anxious', expectedRev: null,
+    data: { kind: 'session', date: first.day, condition: 'anxious', minutes: 15,
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString() },
+  });
+  const examToday = await today();
+  expect(examToday.anxious).toBe(true);
+  expect(examToday.examTaper).toMatchObject({
+    stage: 'steady', date: examDate, title: '订正卷考试',
+    reviews: [{ title: first.items[0]?.candidate.title, open: { kind: 'activity', id: paperId, rev: 1 } }],
+  });
+
   for (const [key, itemId] of [['correction', 'q1'], ['correction-rubric', 'q2']] as const) {
     await send('activity.recordWorkbookCorrection', key, {
       id: stableId('wb-correction', key), data: { paperId, attempt: { id: attempt.id, rev: attempt.rev }, itemId },
     });
   }
-  expect((await today()).items.every(item => !item.candidate.id.startsWith('correction:'))).toBe(true);
+  const corrected = await today();
+  expect(corrected.items.every(item => !item.candidate.id.startsWith('correction:'))).toBe(true);
+  expect(corrected.examTaper?.reviews.some(review => review.open.id === paperId)).toBe(false);
 });
 
 studioPgTest('empty today enables builtin pack when noModel probe is true or debugPack=1, omits when model available, and yesterday completion resumes', async db => {

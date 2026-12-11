@@ -158,11 +158,24 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
   const [loading, setLoading] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
   const [activeRoom, setActiveRoom] = useState<ActiveRoom | null>(null);
+  const [clock, setClock] = useState(() => new Date());
+  const localDay = clock.toDateString();
+  const hour = clock.getHours();
   const lastVisitRef = useRef(remembered('today-last-open'));
   const reload = () => setReloadTick(c => c + 1);
 
   useEffect(() => {
-    const refreshOnResume = () => { if (!document.hidden) reload(); };
+    const refreshClock = () => {
+      const now = new Date();
+      setClock(previous =>
+        previous.toDateString() === now.toDateString() && previous.getHours() === now.getHours() ? previous : now);
+    };
+    const refreshOnResume = () => {
+      if (document.hidden) return;
+      refreshClock();
+      reload();
+    };
+    const timer = window.setInterval(refreshClock, 60_000);
     window.addEventListener('online', refreshOnResume);
     document.addEventListener('visibilitychange', refreshOnResume);
     const unsub = subscribeDeletionWatermark(() => {
@@ -177,6 +190,7 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
       reload();
     });
     return () => {
+      window.clearInterval(timer);
       window.removeEventListener('online', refreshOnResume);
       document.removeEventListener('visibilitychange', refreshOnResume);
       unsub();
@@ -257,7 +271,7 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [mode, duration, probeOptIn, reloadTick, timeZone, reducedPressure]);
+  }, [mode, duration, probeOptIn, reloadTick, timeZone, reducedPressure, localDay]);
 
-  return { plan, error, offline, cachedSavedAt, loading, activeRoom, reload };
+  return { plan, error, offline, cachedSavedAt, loading, activeRoom, reload, evening: hour >= 22 || hour < 6 };
 }

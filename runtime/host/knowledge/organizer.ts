@@ -98,6 +98,8 @@ const todayFactTypes = [
   cognitiveRebuttalType,
 ];
 const isTeaching = (fact: FactSnapshot) => fact.purpose.includes('teaching') || fact.purpose.includes('all');
+const hasAnxiousSession = (rules: readonly PlanRule[], day: string, at: string) =>
+  rules.some(r => r.kind === 'session' && r.condition === 'anxious' && r.date === day && r.expiresAt > at);
 const recallTopic: Readonly<Record<PlanCandidate['kind'], string>> = {
   review: '复习巩固', probe: '诊断练习', counterexample: '反例辨析',
   exam: '试卷复盘', recovery: '薄弱点补救', lesson: '新课预习',
@@ -222,7 +224,7 @@ export function openOrganizer(
         const [day, rules] = [dayOf(at), await readPlanRules(tx)];
         return {
           policy: deriveExamTaper(rules, day),
-          anxious: rules.some(r => r.kind === 'session' && r.condition === 'anxious' && r.date === day && r.expiresAt > at),
+          anxious: hasAnxiousSession(rules, day, at),
         };
       }),
 
@@ -526,12 +528,18 @@ export function openOrganizer(
         const outcome = await planTodayDeriver.derive(input);
         if (outcome.kind !== 'value') throw new Error(outcome.reason);
         const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
-        const taper = outcome.value.examTaper;
+        const { examTaper: taper, ...today } = outcome.value;
+        const { day, protectedItems, items } = today;
+        const examTaper = taper && {
+          ...taper,
+          stableTopics: [...new Set([...stableExamTopics, ...taper.stableTopics])].slice(0, 3),
+          reviews: taper.stage === 'exam_day' ? [] : [...protectedItems, ...items.map(i => i.candidate)]
+            .flatMap(c => (c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : [])),
+        };
         return {
-          ...outcome.value,
-          ...(taper
-            ? { examTaper: { ...taper, stableTopics: [...new Set([...stableExamTopics, ...taper.stableTopics])].slice(0, 3) } }
-            : {}),
+          ...today,
+          ...(examTaper ? { examTaper } : {}),
+          anxious: hasAnxiousSession(input.rules ?? [], day, restSettings.now),
           alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
           rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
           campaignState, reentryPlan: taper ? null : reentryPlan, asymmetricRecipe,

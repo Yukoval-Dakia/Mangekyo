@@ -56,6 +56,12 @@ describe('MAN-59: pocket cheatsheet reconcile & commute organizer bookmark HTTP 
         organizer,
       })(kit as StudioRouteKit);
 
+      const today = await invokeRoute(routes, 'GET', '/api/today?timeZone=Asia/Shanghai');
+      const legacyTaper = await invokeRoute(routes, 'GET', '/api/today/exam-taper?timeZone=Asia/Shanghai');
+      expect(today.status).toBe(200);
+      expect(legacyTaper.status).toBe(200);
+      expect(legacyTaper.json).toEqual({ taper: today.json.examTaper, anxious: today.json.anxious });
+
       const sheetRes = await invokeRoute(routes, 'GET', '/api/today/pocket-cheatsheet?timeZone=Asia/Shanghai');
       expect(sheetRes.status).toBe(200);
       const sheetTitles = (sheetRes.json.panels as { items: { title: string; code: string }[] }[]).flatMap(p => p.items);

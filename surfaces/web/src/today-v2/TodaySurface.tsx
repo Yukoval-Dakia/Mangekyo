@@ -134,7 +134,7 @@ export function TodaySurface({
   const todayBodyFocus = useRef<HTMLDivElement>(null);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
-  const { plan: rawPlan, error, offline, cachedSavedAt, loading, activeRoom, reload } = useTodayPlan(
+  const { plan: rawPlan, error, offline, cachedSavedAt, loading, activeRoom, reload, evening } = useTodayPlan(
     mode, duration, timeZone, probeOptIn, friction !== null,
   );
   const cachedOfflineKeys = useCachedOfflineKeys();
@@ -553,11 +553,11 @@ export function TodaySurface({
       )}
 
       <div className="tv2-body m3-calm-crossfade" data-roam={roamActive ? 'true' : 'false'}>
-        <ExamTaperSection
+        {!offline && <ExamTaperSection
+          plan={plan} evening={evening}
           mode={mode} {...(duration ? { duration } : {})} {...(onNavigate ? { onNavigate } : {})}
           onFocusToday={() => todayBodyFocus.current?.focus()}
-          {...(plan.steadyStateNote ? { steadyStateNote: plan.steadyStateNote } : {})}
-        />
+        />}
         <div tabIndex={-1} ref={todayBodyFocus} className="tv2-today-focus-anchor" aria-hidden="true" />
         {plan.paused ? (
           <QuietStatusCard
