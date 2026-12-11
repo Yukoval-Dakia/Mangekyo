@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { createLearnerTx, lockLearner } from './learner.ts';
+import { createLearnerTx, createSnapshotTx, lockLearner } from './learner.ts';
 import type { Db, DbQuery, LearnerScope, ReadTransaction, SnapshotOptions, SqlValue } from './types.ts';
 
 type PgliteRunner = { query<Row>(sql: string, params?: unknown[]): Promise<{ rows: Row[]; affectedRows?: number }> };
@@ -16,7 +16,7 @@ export function createPgliteDb(database: PGlite): Db {
     snapshot<Result>(scope: LearnerScope, read: (tx: ReadTransaction) => Promise<Result>, { lockLearner: locked = false }: SnapshotOptions = {}) {
       return database.transaction(async transaction => {
         await transaction.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ' + (locked ? '' : ' READ ONLY'));
-        const tx: ReadTransaction = { ...scope, query: wrapQuery(transaction) };
+        const tx = createSnapshotTx(scope, wrapQuery(transaction), locked);
         if (locked) await lockLearner(tx, scope.learner);
         return read(tx);
       });

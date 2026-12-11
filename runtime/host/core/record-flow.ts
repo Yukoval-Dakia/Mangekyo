@@ -1,6 +1,6 @@
 import {
   createAuthorizedFactReader, factId, FactReadDeniedError, listLiveFactRows, listRevisionProvenance,
-  manifestFactInputs, parseManifest, readSlotDerivations, revalidateManifest,
+  manifestFactInputs, parseManifest, readSlotDerivations, revalidateManifest, revalidateSnapshotManifest,
   type FactSnapshot, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
@@ -66,15 +66,18 @@ async function checkExternalFact(
   }
 }
 
-export async function loadAuthorizedRecordFlowSnapshot(
+type RecordFlowOptions = {
+  purpose?: string;
+  maySend?: ExternalSourceRecipient;
+  excludedIds?: ReadonlySet<string>;
+  include?: (tx: ReadTransaction, fact: FactSnapshot) => Promise<boolean>;
+  sourceGuard?: Pick<ExternalSourceGuardPort, 'checkFact'>;
+};
+
+async function loadRecordFlow(
   tx: ReadTransaction,
-  options: {
-    purpose?: string;
-    maySend?: ExternalSourceRecipient;
-    excludedIds?: ReadonlySet<string>;
-    include?: (tx: ReadTransaction, fact: FactSnapshot) => Promise<boolean>;
-    sourceGuard?: Pick<ExternalSourceGuardPort, 'checkFact'>;
-  } = {},
+  options: RecordFlowOptions,
+  revalidate: typeof revalidateManifest,
 ): Promise<{ snap: FlowGraphSnapshot; snapshots: ReadonlyMap<string, FactSnapshot> }> {
   const use = options.purpose ?? 'storage';
   const recipient: ExternalSourceRecipient | 'learner' = options.maySend ?? 'learner';
@@ -148,8 +151,8 @@ export async function loadAuthorizedRecordFlowSnapshot(
   for (const derivation of rawDerivs) {
     try {
       const manifest = parseManifest(derivation.manifest);
-      if ((await revalidateManifest(tx, manifest, use)).kind !== 'valid') continue;
-      if (use !== manifest.purpose && (await revalidateManifest(tx, manifest)).kind !== 'valid') continue;
+      if ((await revalidate(tx, manifest, use)).kind !== 'valid') continue;
+      if (use !== manifest.purpose && (await revalidate(tx, manifest)).kind !== 'valid') continue;
       if (!(await manifestFactInputs(tx, manifest.inputs)).every(input => snapshots.has(input.id))) continue;
       derivations.push({
         id: derivation.id, slotType: derivation.slotType, slotKey: derivation.slotKey,
@@ -163,8 +166,13 @@ export async function loadAuthorizedRecordFlowSnapshot(
   return { snap: indexRecordFlowSnapshot(allowed, derivations), snapshots };
 }
 
+export const loadAuthorizedRecordFlowSnapshot = (tx: ReadTransaction, options: RecordFlowOptions = {}) =>
+  loadRecordFlow(tx, options, revalidateManifest);
+
 export const loadRecordFlowSnapshot = async (tx: ReadTransaction, excludedIds: ReadonlySet<string> = new Set()) =>
   (await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', excludedIds })).snap;
 
-export const readWorkspaceRecordFlow = async (tx: ReadTransaction, id: string, excludedIds: ReadonlySet<string> = new Set()) =>
-  projectRecordFlow(id, await loadRecordFlowSnapshot(tx, excludedIds));
+export const readWorkspaceRecordFlow = async (tx: ReadTransaction, id: string, excludedIds: ReadonlySet<string> = new Set()) => {
+  const { snap } = await loadRecordFlow(tx, { excludedIds }, revalidateSnapshotManifest);
+  return projectRecordFlow(id, snap);
+};

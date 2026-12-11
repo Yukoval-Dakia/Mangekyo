@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { createLearnerTx, lockLearner } from './learner.ts';
+import { createLearnerTx, createSnapshotTx, lockLearner } from './learner.ts';
 import type { Db, DbQuery, LearnerScope, ReadTransaction, SnapshotOptions, SqlValue } from './types.ts';
 
 function createClientRunner(client: pg.PoolClient) {
@@ -63,7 +63,7 @@ export function createPgDb(pool: pg.Pool, options: Readonly<{ schema?: string }>
       for (let attempt = 1; ; attempt++) {
         try {
           return await runInTransaction(beginSql, async query => {
-            const tx: ReadTransaction = { ...scope, query };
+            const tx = createSnapshotTx(scope, query, locked);
             if (locked) await lockLearner(tx, scope.learner);
             return read(tx);
           });

@@ -1,6 +1,7 @@
 import { canonicalJsonString } from '../commands/canonical.ts';
 import { followingRevisionFloor, followingWitnessMatches } from '../commands/purpose-witness.ts';
-import type { ReadTransaction } from '../db/types.ts';
+import { readManifestClock } from '../db/learner.ts';
+import { snapshotClock, type ReadTransaction } from '../db/types.ts';
 import { derivationId, type Tick } from '../declarations/ids.ts';
 import type { Outcome, SlotRef } from '../declarations/types.ts';
 import { parseManifest, type Manifest, type ManifestInput, type ManifestVerdict } from './manifest.ts';
@@ -10,6 +11,7 @@ type Derivation = {
   invalidated_tick: string | null; effective_tick: string | null; is_shadow: boolean; manifest: unknown;
 };
 type FactInput = Extract<ManifestInput, { kind: 'fact' }>;
+type ReadClock = ReadTransaction[typeof snapshotClock];
 export type CurrentValueDerivation<Value> = {
   id: string; slot_type: string; slot_key: string; deriver: string;
   effective_tick: Tick; value: Outcome<Value>; manifest: unknown;
@@ -34,18 +36,25 @@ export async function readCurrentValueDerivations<Value>(
 }
 
 /** Caller supplies one snapshot or holds the learner write lock for the whole check. */
-export async function revalidateManifest(
+export const revalidateManifest = (
   tx: ReadTransaction, manifest: Manifest, purpose = manifest.purpose, visiting: ReadonlySet<string> = new Set(),
+): Promise<ManifestVerdict> => checkManifest(tx, manifest, purpose, visiting);
+
+export const revalidateSnapshotManifest = (tx: ReadTransaction, manifest: Manifest, purpose = manifest.purpose) =>
+  checkManifest(tx, manifest, purpose, new Set(), tx[snapshotClock]);
+
+async function checkManifest(
+  tx: ReadTransaction, manifest: Manifest, purpose: string, visiting: ReadonlySet<string>, readClock?: ReadClock,
 ): Promise<ManifestVerdict> {
   if (manifest.learner !== tx.learner) return invalid('Manifest learner does not match transaction');
-  const { rows: [clock] } = await tx.query<{ clock: string }>('SELECT clock::text FROM learners WHERE id=$1', [tx.learner]);
-  if (!clock || BigInt(manifest.gatherTick) > BigInt(clock.clock)) return invalid('Gather tick is ahead of the learner clock');
+  const clock = await (readClock?.() ?? readManifestClock(tx));
+  if (clock === undefined || BigInt(manifest.gatherTick) > BigInt(clock)) return invalid('Gather tick is ahead of the learner clock');
   if (manifest.inputs.length > 1 && manifest.inputs.every(input => input.kind === 'fact')) {
     return checkFactManifest(tx, manifest.inputs, manifest.gatherTick, purpose);
   }
   let behind = false;
   for (const input of manifest.inputs) {
-    const verdict = await checkInput(tx, input, manifest.gatherTick, purpose, visiting);
+    const verdict = await checkInput(tx, input, manifest.gatherTick, purpose, visiting, readClock);
     if (verdict.kind === 'invalid') return verdict;
     behind ||= verdict.freshness === 'behind';
   }
@@ -79,6 +88,7 @@ export async function manifestFactInputs(
 
 async function checkDerivation(
   tx: ReadTransaction, id: string, slotType: string, slotKey: string, at: Tick, purpose: string, visiting: ReadonlySet<string>,
+  readClock: ReadClock,
 ): Promise<Derivation | null> {
   if (visiting.has(id)) throw new Error('Cyclic input manifest');
   const { rows: [row] } = await tx.query<Derivation>(
@@ -91,7 +101,7 @@ async function checkDerivation(
   }
   const manifest = parseManifest(row.manifest);
   if (BigInt(manifest.gatherTick) > BigInt(row.effective_tick)) return null;
-  const nested = await revalidateManifest(tx, manifest, purpose, new Set(visiting).add(id));
+  const nested = await checkManifest(tx, manifest, purpose, new Set(visiting).add(id), readClock);
   return nested.kind === 'valid' ? row : null;
 }
 
@@ -109,10 +119,12 @@ async function checkFactManifest(tx: ReadTransaction, inputs: readonly FactInput
   return row?.count === inputs.length ? valid() : invalid('Fact input changed or is denied');
 }
 
-async function checkInput(tx: ReadTransaction, input: ManifestInput, at: Tick, purpose: string, visiting: ReadonlySet<string>): Promise<ManifestVerdict> {
+async function checkInput(
+  tx: ReadTransaction, input: ManifestInput, at: Tick, purpose: string, visiting: ReadonlySet<string>, readClock: ReadClock,
+): Promise<ManifestVerdict> {
   if (input.kind === 'fact') return checkFactManifest(tx, [input], at, purpose);
   if (input.kind === 'slot') {
-    const row = await checkDerivation(tx, input.derivationId, input.slotType, input.slotKey, at, purpose, visiting);
+    const row = await checkDerivation(tx, input.derivationId, input.slotType, input.slotKey, at, purpose, visiting, readClock);
     if (!row) return invalid('Derivation input is invalid or denied');
     const { rows: [state] } = await tx.query<{ current_id: string | null }>(
       'SELECT current_id FROM slot_state WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3', [tx.learner, input.slotType, input.slotKey],
@@ -138,7 +150,7 @@ async function checkInput(tx: ReadTransaction, input: ManifestInput, at: Tick, p
   );
   let behind = history?.changed === true || catalog.rows.length !== input.members.length;
   for (const member of input.members) {
-    const row = await checkDerivation(tx, member.derivationId, input.slotType, member.slotKey, at, purpose, visiting);
+    const row = await checkDerivation(tx, member.derivationId, input.slotType, member.slotKey, at, purpose, visiting, readClock);
     if (!row || BigInt(row.effective_tick!) > BigInt(input.watermark) || !current.has(member.slotKey)) {
       return invalid('Recorded range member is invalid, denied or moved outside the scope');
     }
