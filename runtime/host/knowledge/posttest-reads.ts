@@ -109,6 +109,12 @@ export function studioWorkbookSourceResolver(as: string, maySend: WorkspaceSourc
   };
 }
 
+// Batch C: retention observations still speak the V1 three-value verdict until their type widens.
+const legacyObservation = <T extends { readonly result: 'correct' | 'incorrect' | 'partial' | 'unknown' }>(value: T) => {
+  const result = value.result === 'partial' ? 'incorrect' : value.result;
+  return { ...value, result };
+};
+
 export function studioWorkbookEvidence(
   as: string,
   maySend: WorkspaceSourceRecipient,
@@ -132,13 +138,16 @@ export function studioWorkbookEvidence(
     ) => wer.openControlledSubmission(tx, read, attempt, admittedAt, resolveTarget, questionType, opened, expectedForecast, readIssuance),
     readWorkbookObservation: async (
       tx: ReadTransaction, read: PosttestFactReader, opened: wer.OpenedRetentionTarget, id: FactId, expectedForecast?: DerivationId,
-    ) => (await readEvidence(tx, read, opened, id, expectedForecast)).observation,
+    ) => legacyObservation((await readEvidence(tx, read, opened, id, expectedForecast)).observation),
     readWorkbookEvidence: readEvidence,
-    readComparableWorkbookEvidence: (
+    readComparableWorkbookEvidence: async (
       tx: ReadTransaction, read: PosttestFactReader, target: wer.OpenedRetentionTarget, id: FactId, cutoff: Tick,
-    ) => wer.readComparableWorkbookEvidence(
-      tx, read, as, target, id, cutoff, resolveTarget, eid => openEdge(tx, eid), questionType, readFormal, readIssuance,
-    ),
+    ) => {
+      const evidence = await wer.readComparableWorkbookEvidence(
+        tx, read, as, target, id, cutoff, resolveTarget, eid => openEdge(tx, eid), questionType, readFormal, readIssuance,
+      );
+      return { ...evidence, evidence: { ...evidence.evidence, observation: legacyObservation(evidence.evidence.observation) } };
+    },
     readItemDimensions: (
       tx: ReadTransaction, read: PosttestFactReader, source: WorkbookSourceQuestionRef | undefined, cutoff: Tick,
       open?: (id: FactId) => Promise<wer.OpenedWorkbookEdge | undefined>,

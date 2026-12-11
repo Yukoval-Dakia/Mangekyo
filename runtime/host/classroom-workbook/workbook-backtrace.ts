@@ -188,7 +188,7 @@ export function workbookBacktrace(tx: k.ReadTransaction, reader: FactReader, fac
                   conceptIds,
                   mechanismIds: [],
                   methodIds: [],
-                  outcome: observation.result,
+                  outcome: observation.result === 'partial' ? 'incorrect' : observation.result,
                   helpLevel: process.helpLevel,
                 }));
                 const candidate = [...graph.witnesses(), ...targetBasis, ...observationBasis];
