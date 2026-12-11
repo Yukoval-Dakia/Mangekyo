@@ -197,8 +197,6 @@ export function witnessCollector(initial: readonly BusWitness[] = []) {
   };
 }
 export const factRefMeta = (fact: Pick<FactSnapshot<unknown>, 'ref' | 'type'>) => ({ id: fact.ref.id, rev: fact.ref.rev, type: fact.type });
-export const scoreToVerdict = (earned: number, maximum: number): 'correct' | 'partial' | 'incorrect' =>
-  earned === maximum ? 'correct' : earned > 0 ? 'partial' : 'incorrect';
 
 type ScoreCriterion = { readonly criterionId: string; readonly maximum: number | null };
 type ScoreOutcome = { readonly itemId: string; readonly criterionId: string; readonly state: string; readonly earned?: number };

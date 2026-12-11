@@ -74,21 +74,6 @@ export function exerciseView<V extends InteractiveArtifact>(full: V, predictionP
       ],
     };
   }
-  if (full.version === 2) {
-    return {
-      ...full,
-      sections: full.sections.map((section) => ({
-        ...section,
-        nodes: section.nodes.map((n) =>
-          n.kind === 'asset' && !assets.includes(n.assetId)
-            ? n.media === 'image'
-              ? { kind: 'text' as const, id: n.id, text: n.label + '（媒体尚未授权）' }
-              : { kind: 'shadow' as const, id: n.id, label: n.label }
-            : n,
-        ),
-      })),
-    };
-  }
   return {
     ...full,
     sections: full.sections.map((section) => ({
@@ -101,7 +86,7 @@ export function exerciseView<V extends InteractiveArtifact>(full: V, predictionP
           : n,
       ),
     })),
-  };
+  } as InteractiveArtifact;
 }
 
 export function savedArtifactCheckpoints(history: readonly {action: ArtifactAction; prediction: boolean}[]) {

@@ -40,9 +40,6 @@ export type WorkbookSourceResolver<Tx extends ActivityEvidenceReadScope = Activi
 export type WorkbookFormalAssessmentReader<Tx extends ActivityEvidenceReadScope = ActivityEvidenceReadScope> = (
   tx: Tx, releaseRef: AssessmentRevisionRef, submission: FactSnapshot, paper: FactSnapshot, cutoff?: Tick,
 ) => Promise<{ state: string; releaseRef: AssessmentRevisionRef; result?: AssessmentResult } | undefined>;
-export type WorkbookEdgeOpener<Tx extends ActivityEvidenceReadScope = ActivityEvidenceReadScope> = (
-  tx: Tx, id: FactId,
-) => Promise<OpenedWorkbookEdge | undefined>;
 export type PosttestIssuanceReader<Tx extends ActivityEvidenceReadScope = ActivityEvidenceReadScope> = (
   tx: Tx, read: ActivityFactReader, id: FactId,
 ) => Promise<{ fact: FactSnapshot; issuance: ReturnType<typeof posttestIssuance>; tick: Tick }>;

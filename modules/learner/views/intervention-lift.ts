@@ -39,12 +39,6 @@ export type InterventionLiftV2Input = {
   readonly polarity: 'effective' | 'anti_pattern'; readonly asOf: string;
   readonly episodes: readonly LiftExposureInput[]; readonly pairs: readonly ExplicitPairInput[];
 };
-export type InterventionLiftV2Summary = {
-  readonly verdict: 'verified' | 'demoted' | 'stale_review' | 'inconclusive';
-  readonly muHat: number; readonly probPositive: number; readonly nEff: number;
-  readonly distinctDays: number; readonly eligiblePairs: number;
-  readonly lastEvidenceAt: string | null; readonly computedAt: string; readonly reason: string;
-};
 
 // ---------------------------------------------------------------------------
 // V1 compatibility surface. These symbols keep existing consumers and tests
