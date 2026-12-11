@@ -1,11 +1,41 @@
 import { expect } from 'vitest';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
-import { stableId, studioLearner } from '../../core/identity.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { endpointCommand } from '../../core/endpoint-kit.ts';
+import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { openMemoryNetwork } from '../../research/memory-network.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openMemoryManagement } from '../memory-management.ts';
 import { readMemoryGateway } from '../memory-gateway.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
+
+studioPgTest('preference saves require explicit research use and replay prior command identities', async db => {
+  const [learner] = await loadStudioTestModules('learner');
+  const host = studioHost(db);
+  const network = openMemoryNetwork(db);
+  const purposes = (id: ReturnType<typeof factId>) => host.snapshot(async tx =>
+    (await host.read(tx, 'storage').fact(id, { mode: 'following' })).purpose);
+  const ordinary = { requestId: 'preference-ordinary', text: '先画图' };
+  const saved = await network.mutatePreference('declare', ordinary);
+  expect(await network.mutatePreference('declare', ordinary)).toEqual(saved);
+  expect(await purposes(saved.ref.id)).toEqual(['storage', 'teaching']);
+  const explicit = await network.mutatePreference('declare', { requestId: 'preference-explicit', text: '先验算', research: true });
+  expect(await purposes(explicit.ref.id)).toContain('background-research');
+
+  const legacy = { requestId: 'preference-legacy', text: '先读定义' };
+  const id = factId(stableId('learner-preference', legacy.requestId));
+  const key = stableId('memory-preference-command', 'declare', id, legacy.requestId);
+  const send = host.boundHandler([learner], createStudioCommandHooks());
+  const old = await send(endpointCommand('storage', 'learner.declarePreference', key, {
+    id, teach: true, research: true, data: { text: legacy.text, tags: [], scope: {} },
+  }));
+  expect(await network.mutatePreference('declare', legacy)).toEqual({ ref: old.wrote[0] });
+  await expect(network.mutatePreference('declare', { ...legacy, text: '先做练习' })).rejects.toMatchObject({ status: 409 });
+  await network.mutatePreference('purposes', { id, requestId: 'preference-legacy-revoke', expectedRev: 1, teaching: true, research: false });
+  expect(await network.mutatePreference('declare', legacy)).toEqual({ ref: old.wrote[0] });
+  expect(await purposes(id)).toEqual(['storage', 'teaching']);
+});
 
 studioPgTest('memory network keypoints: compressed brief, zero raw injection, hold/forget propagation', async db => {
   const modules = await loadStudioTestModules('activity', 'companion', 'content', 'learner', 'plan');

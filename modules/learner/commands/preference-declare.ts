@@ -12,8 +12,7 @@ export default defineCommand({
   schema: { parse(value: unknown) {
     const input = preferenceDeclareInput(value);
     const teach = (value as { teach?: unknown }).teach === true;
-    const rawResearch = (value as { research?: unknown }).research;
-    const research = rawResearch === undefined ? teach : rawResearch === true;
+    const research = (value as { research?: unknown }).research === true;
     return { ...input, teach, research };
   } },
   write: (_ctx, { id, data, teach, research }): readonly FactWrite[] => [
