@@ -1,5 +1,6 @@
+import pg from 'pg';
 import { factId, type Revision } from '@mangekyo/kernel/host-api';
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import { openLibrary } from '../../classroom-workbook/library.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
@@ -41,9 +42,18 @@ studioPgTest('passage routes preserve overlapping offsets, pinned text and purpo
       passage: { ref, blockId: 'b1', ...offsets, prefix: 'ab', suffix: '!', staleRevision: true, latestRev: 2 },
     } });
     await send('content.setTextbookTeaching', 'revoke', { id, expectedRev: 2, enabled: false });
-    const revoked = await resolve(ref);
-    expect(revoked.status).toBe(200);
-    expect(revoked.body).toEqual({ hidden: true, reason: 'revoked' });
+    const queries = vi.spyOn(pg.Client.prototype, 'query');
+    try {
+      const revoked = await resolve(ref);
+      expect(revoked.status).toBe(200);
+      expect(revoked.body).toEqual({ hidden: true, reason: 'revoked' });
+      const revisions = await Promise.all(queries.mock.calls.flatMap(([sql], index) =>
+        typeof sql === 'string' && sql.includes('AS revision_purpose') ? [queries.mock.results[index]!.value] : [],
+      )) as pg.QueryResult<{ data: unknown }>[];
+      expect(revisions.map(result => result.rows.map(row => row.data))).toEqual([[null]]);
+    } finally {
+      queries.mockRestore();
+    }
 
     expect(await own({ id: saved.id, ...offsets, granularity: 'page', page: 1 })).toMatchObject({ status: 422 });
     const absentPage = 'own:' + encodePassageRef({ v: 1, id: factId(saved.id), rev: 1 as Revision, g: 'page', p: 1 });
