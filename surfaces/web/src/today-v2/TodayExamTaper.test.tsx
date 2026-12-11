@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mountComponent } from '../__tests__/dom-harness.ts';
+import { clickElement, mountComponent, pressKey, setInputValue } from '../__tests__/dom-harness.ts';
+import * as clientStore from '../offline/client-store.ts';
 import { TodaySurface } from './TodaySurface.tsx';
 import type { TodayCandidate } from './today-types.ts';
 
@@ -15,18 +16,20 @@ const taper = {
   stage: 'steady', date: '2026-12-13', title: '物理期末', stableTopics: [], pocketTopics: ['电磁感应'],
   reviews: [{ title: review.title, open: review.open }],
 };
+const todayPlan = {
+  day: '2026-12-11', overview: null, goal: null, protectedItems: [],
+  items: [{ candidate: review, why: [], actions: [] }], rules: [], alternatives: [],
+  resting: false, totalMinutes: 3, budgetMinutes: 15, actions: [],
+};
 
-function serveToday(examTaper = taper as typeof taper | null, anxious = true) {
+function serveToday(examTaper = taper as typeof taper | null, anxious = true, unreachable = () => false) {
   const fetchMock = vi.fn(async (url: string) => {
     const pathname = url.split('?')[0];
     if (pathname === '/api/today/exam-taper') return Response.json({ taper: examTaper, anxious });
     if (pathname === '/api/memorize/overview') return Response.json({ personal: [], decks: [] });
     if (pathname !== '/api/today') return Response.json({ items: [] });
-    return Response.json({
-      day: '2026-12-11', openedAt: new Date().toISOString(), overview: null, goal: null,
-      examTaper, anxious, protectedItems: [], items: [{ candidate: review, why: [], actions: [] }],
-      rules: [], alternatives: [], resting: false, totalMinutes: 3, budgetMinutes: 15, actions: [],
-    });
+    if (unreachable()) throw new TypeError('Failed to fetch');
+    return Response.json({ ...todayPlan, openedAt: new Date().toISOString(), examTaper, anxious });
   });
   vi.stubGlobal('fetch', fetchMock);
   return () => fetchMock.mock.calls.map(([url]) => url.split('?')[0]).filter(url => url?.startsWith('/api/today'));
@@ -35,6 +38,7 @@ function serveToday(examTaper = taper as typeof taper | null, anxious = true) {
 describe('考前区段随今天安排加载', () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     localStorage.clear();
   });
@@ -66,6 +70,38 @@ describe('考前区段随今天安排加载', () => {
       expect(view.container.textContent).not.toContain('3 分钟杂念卸载笺');
       await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
       expect(reads()).toEqual(['/api/today', '/api/today']);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('回退到缓存时保留同页打开的卸载笺，且缓存不能开启新笺', async () => {
+    let unreachable = true;
+    const reads = serveToday(taper, true, () => unreachable);
+    vi.spyOn(clientStore, 'readGuardedValue').mockResolvedValue({
+      plan: { ...todayPlan, examTaper: taper, anxious: true },
+      savedAt: new Date().toISOString(), deletionWatermark: '0',
+    });
+    const refresh = () => act(async () => { window.dispatchEvent(new Event('online')); });
+    const view = await mountComponent(<TodaySurface />);
+    try {
+      expect(view.container.querySelector('[data-offline=true]')).not.toBeNull();
+      expect(view.container.textContent).not.toContain('3 分钟杂念卸载笺');
+      unreachable = false;
+      await refresh();
+      const open = [...view.container.querySelectorAll('button')].find(button => button.textContent === '写一会儿')!;
+      await clickElement(open);
+      const draft = view.container.querySelector('textarea')!;
+      await setInputValue(draft, '临时草稿');
+      unreachable = true;
+      await refresh();
+      expect(view.container.querySelector('[data-offline=true]')).not.toBeNull();
+      expect(view.container.querySelector('textarea')).toBe(draft);
+      expect(draft.value).toBe('临时草稿');
+      await pressKey(draft, 'Escape');
+      expect(draft.value).toBe('');
+      expect(view.container.textContent).not.toContain('写一会儿');
+      expect(reads()).toEqual(['/api/today', '/api/today', '/api/today']);
     } finally {
       await view.unmount();
     }

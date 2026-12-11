@@ -553,11 +553,11 @@ export function TodaySurface({
       )}
 
       <div className="tv2-body m3-calm-crossfade" data-roam={roamActive ? 'true' : 'false'}>
-        {!offline && <ExamTaperSection
-          plan={plan} evening={evening}
+        <ExamTaperSection
+          plan={plan} evening={evening} offline={offline}
           mode={mode} {...(duration ? { duration } : {})} {...(onNavigate ? { onNavigate } : {})}
           onFocusToday={() => todayBodyFocus.current?.focus()}
-        />}
+        />
         <div tabIndex={-1} ref={todayBodyFocus} className="tv2-today-focus-anchor" aria-hidden="true" />
         {plan.paused ? (
           <QuietStatusCard

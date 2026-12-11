@@ -3,10 +3,11 @@ import { WorryDumpPad } from './WorryDumpPad';
 import { openLink, type TodayPlanV2, type TodaySurfaceProps } from './today-types';
 
 export function ExamTaperSection({
-  plan, evening, mode = 'any', duration, onNavigate, onFocusToday,
+  plan, evening, offline, mode = 'any', duration, onNavigate, onFocusToday,
 }: Pick<TodaySurfaceProps, 'mode' | 'duration' | 'onNavigate'> & {
   readonly plan: Pick<TodayPlanV2, 'examTaper' | 'anxious' | 'steadyStateNote'>;
   readonly evening: boolean;
+  readonly offline: boolean;
   readonly onFocusToday?: (() => void) | undefined;
 }) {
   const { examTaper: taper, anxious, steadyStateNote } = plan;
@@ -15,8 +16,8 @@ export function ExamTaperSection({
 
   return (
     <>
-      {taper && <ExamTaperCard key={`${taper.date}:${taper.stage}`} data={{ ...taper, reviews, ...(steadyStateNote ? { steadyStateNote } : {}) }} onNavigate={onNavigate} />}
-      {canWrite && <WorryDumpPad {...(onFocusToday ? { onFocus: onFocusToday } : {})} />}
+      {!offline && taper && <ExamTaperCard key={`${taper.date}:${taper.stage}`} data={{ ...taper, reviews, ...(steadyStateNote ? { steadyStateNote } : {}) }} onNavigate={onNavigate} />}
+      {(offline || canWrite) && <WorryDumpPad canOpen={!offline} {...(onFocusToday ? { onFocus: onFocusToday } : {})} />}
     </>
   );
 }
