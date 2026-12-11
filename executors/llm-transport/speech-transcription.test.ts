@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { boundedFetch } from '@mangekyo/executor-connectors/http';
+import { withBoundedFetch } from '@mangekyo/executor-connectors/http';
 import {
   configureSpeechPause, MAX_SPEECH_DURATION_SECONDS, SPEECH_CHUNK_SECONDS, transcribeSpeech,
 } from './speech-transcription.ts';
 
 vi.mock('@mangekyo/executor-connectors/http', async importOriginal => {
   const actual = await importOriginal<typeof import('@mangekyo/executor-connectors/http')>();
-  return { ...actual, boundedFetch: vi.fn(actual.boundedFetch) };
+  return { ...actual, withBoundedFetch: vi.fn(actual.withBoundedFetch) };
 });
 
 const fail = (_status: number, _message: string, code: string) => new Error(code);
@@ -16,7 +16,7 @@ describe('MAN-59: unified 60s chunk-safe cloud speech transcription & carePause 
     configureSpeechPause(async () => false);
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
-    vi.mocked(boundedFetch).mockClear();
+    vi.mocked(withBoundedFetch).mockClear();
     vi.useRealTimers();
   });
 
@@ -52,14 +52,14 @@ describe('MAN-59: unified 60s chunk-safe cloud speech transcription & carePause 
     ).rejects.toThrow('speech_purpose_denied');
   });
 
-  it('routes transcription through boundedFetch and fails closed on oversized or 5xx responses', async () => {
+  it('routes transcription through withBoundedFetch and fails closed on oversized or 5xx responses', async () => {
     vi.stubEnv('MANGEKYO_SPEECH_BASE_URL', 'http://127.0.0.1:9000/v1');
     vi.stubEnv('MANGEKYO_SPEECH_MODEL', 'whisper-1');
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ text: ' 口述 ' })));
 
     await expect(transcribeSpeech({ audio: 'AQI=', mimeType: 'audio/wav' }, new AbortController().signal, fail))
       .resolves.toEqual({ text: '口述' });
-    const bounded = vi.mocked(boundedFetch);
+    const bounded = vi.mocked(withBoundedFetch);
     expect(bounded).toHaveBeenCalledTimes(1);
     const [url, options] = bounded.mock.calls[0]!;
     expect(String(url)).toBe('http://127.0.0.1:9000/v1/audio/transcriptions');

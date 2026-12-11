@@ -16,8 +16,10 @@ import {
   MCP_LATEST_PROTOCOL,
   McpTransport,
   McpTransportError,
+  readBoundedBytes,
   registerBuiltinConnectors,
   resetMcpCircuitBreakers,
+  withBoundedFetch,
 } from './index.ts';
 
 describe('CredentialVault', () => {
@@ -107,6 +109,60 @@ describe('BoundedHttp', () => {
       init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
     });
     await expect(boundedFetch('https://public.example/slow', { timeoutMs: 5, fetchImpl: slow })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('keeps the deadline alive through body consumption and cancels unread or oversized streams (MAN-234)', async () => {
+    const ok = await withBoundedFetch('https://public.example/doc', {
+      fetchImpl: async () => new Response('ok'),
+    }, (response, signal) => readBoundedBytes(response, 16, undefined, signal));
+    expect(ok.toString()).toBe('ok');
+
+    const drip = () => new Response(new ReadableStream({
+      async pull(controller) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        if (controller.desiredSize !== null) controller.enqueue(Buffer.from('{'));
+      },
+    }));
+    await expect(withBoundedFetch('https://public.example/drip', {
+      timeoutMs: 50, fetchImpl: async () => drip(),
+    }, (response, signal) => readBoundedBytes(response, 1_000_000, undefined, signal)))
+      .rejects.toMatchObject({ name: 'AbortError' });
+
+    const endless = new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(Buffer.alloc(64)); },
+    }));
+    await expect(withBoundedFetch('https://public.example/endless', {
+      fetchImpl: async () => endless,
+    }, (response, signal) => readBoundedBytes(response, 128, undefined, signal)))
+      .rejects.toMatchObject({ status: 413, code: 'response_too_large' });
+
+    const custom = new Error('custom byte limit');
+    const endlessCustom = new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(Buffer.alloc(8)); },
+    }));
+    await expect(readBoundedBytes(endlessCustom, 4, () => custom)).rejects.toBe(custom);
+  });
+
+  it('cancels the response body when the caller aborts after headers (MAN-234)', async () => {
+    let release!: () => void;
+    const firstChunk = new Promise<void>(resolve => { release = resolve; });
+    let pulls = 0;
+    const stream = new ReadableStream({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1) {
+          controller.enqueue(Buffer.from('{'));
+          release();
+        }
+      },
+    });
+    const outer = new AbortController();
+    const pending = withBoundedFetch('https://public.example/abort-after-headers', {
+      timeoutMs: 5_000, signal: outer.signal, fetchImpl: async () => new Response(stream),
+    }, (response, signal) => readBoundedBytes(response, 1_000_000, undefined, signal));
+    await firstChunk;
+    outer.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 });
 

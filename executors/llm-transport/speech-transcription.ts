@@ -1,4 +1,4 @@
-import { boundedFetch, readBoundedBytes } from '@mangekyo/executor-connectors/http';
+import { readBoundedBytes, withBoundedFetch } from '@mangekyo/executor-connectors/http';
 import { speechEndpoint } from './speech-synthesis.ts';
 
 export const MAX_SPEECH_DURATION_SECONDS = 60;
@@ -74,15 +74,15 @@ export async function transcribeSpeech(input: Record<string, unknown>, signal: A
   }, 1000);
   let text: unknown;
   try {
-    const response = await boundedFetch(mimo ? await speechEndpoint(base, '/chat/completions', deadline) : endpoint, {
-      method: 'POST', body, signal: deadline, redirect: 'error', timeoutMs: 30_000,
-      headers: { ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}), ...(mimo ? { 'Content-Type': 'application/json' } : {}) },
-    });
-    if (response.ok) {
-      const payload = JSON.parse(new TextDecoder().decode(await readBoundedBytes(response, 256 * 1024))) as
-        { text?: unknown; choices?: { message?: { content?: unknown } }[] } | null;
-      text = mimo ? payload?.choices?.[0]?.message?.content : payload?.text;
-    } else await response.body?.cancel();
+    const payload = await withBoundedFetch(
+      mimo ? await speechEndpoint(base, '/chat/completions', deadline) : endpoint,
+      { method: 'POST', body, signal: deadline, redirect: 'error', timeoutMs: 30_000,
+        headers: { ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}), ...(mimo ? { 'Content-Type': 'application/json' } : {}) } },
+      async (response, signal) => !response.ok ? undefined : JSON.parse(new TextDecoder().decode(
+        await readBoundedBytes(response, 256 * 1024, undefined, signal))) as
+        { text?: unknown; choices?: { message?: { content?: unknown } }[] } | null,
+    );
+    text = mimo ? payload?.choices?.[0]?.message?.content : payload?.text;
   } catch { /* The configured provider failed or the request was cancelled. */ }
   finally { clearInterval(timer); }
   if (careAbort.signal.aborted || await readPause?.()) throw pauseError();

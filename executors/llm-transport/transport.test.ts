@@ -394,6 +394,22 @@ describe('@mangekyo/executor-llm-transport', () => {
     expect(cancelled).not.toHaveBeenCalled();
   });
 
+  it('bounds a response body that stalls after headers arrive (MAN-234)', async () => {
+    const stalled = new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{"choices":')); },
+    });
+    const slowBody = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(stalled, {
+      status: 200, headers: { 'content-type': 'application/json' },
+    }));
+    const provider = { baseUrl: 'https://open.test', model: 'gpt-vision', protocol: 'openai' } as const;
+    await expect(requestCompletion(
+      'https://open.test/v1/chat/completions',
+      JSON.stringify({ model: 'gpt-vision', max_tokens: 16, messages: [{ role: 'user', content: 'hi' }] }),
+      undefined, 'req-post-header-stall', { maxRetries: 0, ttftMs: 20, fetch: slowBody as typeof fetch }, provider,
+    )).rejects.toMatchObject({ code: 'provider_timeout' });
+    expect(slowBody.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  });
+
   it('skips the outer watchdog for transports that own retries and keeps it for the rest (MAN-209)', async () => {
     const endpoint = 'https://open.test/v1/chat/completions';
     const body = JSON.stringify({ model: 'group/flash', max_tokens: 16, messages: [{ role: 'user', content: 'hi' }] });
