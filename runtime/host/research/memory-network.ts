@@ -1,6 +1,6 @@
 import { readRecordedCommand, undoCommand } from '@mangekyo/kernel/host-api';
 import {
-  commandId, factId, type CommandReceipt, type Db, type Json, type ReadTransaction,
+  commandId, factId, type CommandReceipt, type Db, type DbTransaction, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readGoal } from '@mangekyo/module-activity/views/learning-overview';
 import { claimType } from '@mangekyo/module-companion/views/claim';
@@ -214,20 +214,24 @@ async function readMemoryNetwork({
 export function openMemoryNetwork(db: Db) {
   const host = openStudioEndpointHost(db);
   async function preferenceWrite(action: PreferenceAction, input: Record<string, unknown>) {
-    const handle = host.boundHandler([await studioModule('learner')], createStudioCommandHooks());
     const request = endpointRequestId(input);
     const id = action === 'declare' ? factId(stableId('learner-preference', request)) : factId(String(input.id));
-    const body =
-      action === 'declare'
-        ? { id, teach: true, research: input.research !== false, data: { text: input.text ?? null, tags: [], scope: {} } }
-        : action === 'revise'
-          ? { id, expectedRev: input.expectedRev, preserveScope: true, data: { text: input.text ?? null, tags: [], scope: {} } }
-          : action === 'purposes'
-            ? { id, expectedRev: input.expectedRev, teaching: input.teaching === true, research: input.research === true }
-            : { id, expectedRev: input.expectedRev };
-    const receipt = await handle(
-      endpointCommand('storage', preferenceCommands[action], stableId('memory-preference-command', action, id, request), body as Json),
-    );
+    const key = commandId(stableId('memory-preference-command', action, id, request));
+    const data = { text: input.text ?? null, tags: [], scope: {} };
+    const modules = [await studioModule('learner')];
+    const hooks = createStudioCommandHooks();
+    const send = async (tx?: DbTransaction) => {
+      const recorded = tx ? await readRecordedCommand(tx, key) : undefined;
+      const previousInput = recorded?.input as { input?: { research?: unknown } } | undefined;
+      const replayResearch = recorded?.type === declarePreferenceCommand && previousInput?.input?.research === true;
+      const research = input.research === true || replayResearch;
+      const body = action === 'declare' ? { id, teach: true, research, data }
+        : action === 'revise' ? { id, expectedRev: input.expectedRev, preserveScope: true, data }
+        : action === 'purposes' ? { id, expectedRev: input.expectedRev, teaching: input.teaching === true, research }
+        : { id, expectedRev: input.expectedRev };
+      return host.boundHandler(modules, hooks, tx)({ id: key, type: preferenceCommands[action], purpose: 'storage', input: body as Json });
+    };
+    const receipt = action === 'declare' && typeof input.research !== 'boolean' ? await host.lockedTx(send) : await send();
     return { ref: receipt.wrote[0] ?? { id, rev: 0 } };
   }
   return {
