@@ -2,7 +2,7 @@ import { evolveGraphCommand, splitConceptHierarchyEdgeId } from '../views/graph-
 import { createKnowledgeEdgeCommand, openKnowledgeEdgeRevision, walkKnowledgeEdges } from '../views/knowledge-edge.ts';
 import { openKnowledgeEntity, openKnowledgeName } from '../views/knowledge-entity.ts';
 import { buildAuthoredQuestionCommands } from '../views/question-authoring.ts';
-import { gather, questionMetaDeriver, settle } from '../views/question-meta-effects.ts';
+import { gather, questionMetaDeriver, settle } from '../derivers/question-meta/effects.ts';
 import { questionEffectResult as questionMetaEffectResult } from '../views/question-effects.ts';
 import { openQuestionMetaDraft, questionKey, questionMetaType } from '../views/question-state.ts';
 import { proposeQuestionMetaCommand, saveQuestionCommand } from '../views/question-writes.ts';

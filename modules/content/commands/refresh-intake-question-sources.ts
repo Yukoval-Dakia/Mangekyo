@@ -2,7 +2,8 @@ import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, requireTextbookBodyBasis } from '../views/asset-contract.ts';
 import { refreshIntakeQuestionSources, refreshIntakeQuestionSourcesCommand } from '../views/intake-question-bank.ts';
 import { fields, pageId, record, revision } from '../views/parse.ts';
-import { parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType, supersedePendingMetaDraft } from '../views/question-state.ts';
+import { parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType } from '../views/question-state.ts';
+import { supersedePendingMetaDraft } from './question/writes.ts';
 
 export default defineCommand({
   type: refreshIntakeQuestionSourcesCommand, destructive: true,

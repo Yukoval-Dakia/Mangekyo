@@ -6,7 +6,7 @@ import {
 } from '../views/knowledge-edge.ts';
 import { openKnowledgeEntity } from '../views/knowledge-entity.ts';
 import { dedupeBy, hasPurpose, sourceUseOf } from '../views/parse.ts';
-import { createKnowledgeEntity, mergeKnowledgeEntity } from '../views/knowledge-entity-writes.ts';
+import { createKnowledgeEntity, mergeKnowledgeEntity } from './knowledge-entity/writes.ts';
 
 const uniqueUses = (uses: readonly KnowledgeSourceUse[]) => dedupeBy(uses, knowledgeUseKey);
 
