@@ -17,13 +17,6 @@
     "./derivers/*": "./derivers/*.ts",
     "./slots/*": "./slots/*.ts",
     "./facts/*": "./facts/*.ts",
-    "./views/*": "./views/*.ts",
-    "./views/current-object": "./views/current-object.ts",
-    "./views/retention-posttest": "./views/retention-posttest.ts",
-    "./views/workbook-values": "./views/workbook-values.ts",
-    "./views/workbook-attachments": "./views/workbook-attachments.ts",
-    "./views/assessment-values": "./views/assessment-values.ts",
-    "./views/derivation-ecf": "./views/derivation-ecf.ts",
-    "./views/assessment-publication": "./views/assessment-publication.ts"
+    "./views/*": "./views/*.ts"
   }
 }
