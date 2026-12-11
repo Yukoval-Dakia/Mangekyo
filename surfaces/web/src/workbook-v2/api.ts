@@ -159,9 +159,9 @@ export const loadReviewActions = (paperId: string, attemptId: string, signal: Ab
 export const saveSelfEvaluation = (
   paperId: string, attemptId: string, itemId: string, verdict: SelfEvaluationVerdict, note: string,
 ) => post<SelfEvaluationView>(attemptPath(paperId, attemptId, '/self-evaluations'), {
-  requestId: requestId(), itemId, verdict, ...(note.trim() ? { note } : {}),
+  requestId: submissionId(), itemId, verdict, ...(note.trim() ? { note } : {}),
 });
 export const submitGradeAppeal = (paperId: string, attemptId: string, itemId: string, reason: string) =>
-  post<AppealView>(attemptPath(paperId, attemptId, '/appeals'), { requestId: requestId(), itemId, reason });
+  post<AppealView>(attemptPath(paperId, attemptId, '/appeals'), { requestId: submissionId(), itemId, reason });
 export const reevaluateGradeAppeal = (paperId: string, attemptId: string, itemId: string) =>
-  post<AppealView>(attemptPath(paperId, attemptId, `/appeals/${enc(itemId)}/reevaluate`), { requestId: requestId() });
+  post<AppealView>(attemptPath(paperId, attemptId, `/appeals/${enc(itemId)}/reevaluate`), { requestId: submissionId() });

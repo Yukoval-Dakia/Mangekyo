@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { api, formatLearnerError, requestId } from '../api';
-import { observedDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
+import { api, formatLearnerError, requestId, submissionId } from '../api';
 import { Banner, Button, Chip, SurfaceCard, showUndoToast, type ChipTone } from '../ui';
 import { useResource } from '../workspace';
 
@@ -88,8 +87,7 @@ export function FacultyDeskCard() {
 
   const offlinePost = (key: string, path: string, body: Record<string, unknown>, reload: () => void, done: string) =>
     void runAction(key, async () => {
-      const deletionWatermark = await synchronizeDeletion().catch(() => observedDeletionWatermark());
-      await api(path, { method: 'POST', body: { ...body, requestId: requestId(), deletionWatermark } });
+      await api(path, { method: 'POST', body: { ...body, requestId: submissionId() } });
       reload();
       return done;
     });
