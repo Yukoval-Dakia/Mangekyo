@@ -26,6 +26,14 @@ describe('check-structure Gate v2', () => {
   it('enforces executable packing, web boundaries, file size, shared boundaries, and merged runtime total', async () => {
     expect((await check({ 'kernel/a.ts': 'a(); b(); c();' })).ok).toBe(false);
     expect((await check({ 'kernel/a.ts': 'for (let i = 0; i < 3; i++) {}\na(); b();' })).ok).toBe(true);
+    expect((await check({ 'kernel/a.ts': 'a(), b();' })).ok).toBe(true);
+    expect((await check({ 'kernel/a.ts': 'a(), b(), c();' })).ok).toBe(false);
+    expect((await check({ 'kernel/a.ts': 'const a = 1, b = 2;' })).ok).toBe(true);
+    // Declarators expand only on an already-packed line; a lone multi-declarator is one statement.
+    expect((await check({ 'kernel/a.ts': 'a(); const b = 1, c = 2;' })).ok).toBe(false);
+    expect((await check({ 'kernel/a.ts': 'if (x) { a(); b(); c(); }' })).ok).toBe(false);
+    // Statements split across sibling containers on one line share the same line bucket.
+    expect((await check({ 'kernel/a.ts': '{ a(); b(); } { c(); }' })).ok).toBe(false);
     expect((await check({
       'surfaces/web/src/a.ts': "import { factId } from '@mangekyo/kernel';\nimport { x } from '../../../modules/x';",
     })).ok).toBe(false);
@@ -207,6 +215,38 @@ describe('check-structure Gate v2', () => {
     expect(fakeKeyTraversal.ok).toBe(false);
     expect(fakeKeyTraversal.stats.semanticRatchets.fakeModuleExports).toBe(1);
     expect(fakeKeyTraversal.stats.semanticRatchets.moduleRootSubpathExports).toBe(1);
+
+    // Neither the root entry nor a five-construct target may point at test support (MAN-206).
+    const testEntry = await check({
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: { '.': './tests/entry.ts' },
+      }),
+      'modules/demo/tests/entry.ts': 'export const entry = 1;',
+    });
+    expect(testEntry.ok).toBe(false);
+    expect(testEntry.stats.semanticRatchets.fakeModuleExports).toBe(1);
+    expect(testEntry.violations.some(v => v.includes('export "."'))).toBe(true);
+
+    const testConstructTarget = await check({
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: { './views/v': './views/tests/v.ts' },
+      }),
+      'modules/demo/views/tests/v.ts': 'export const v = 1;',
+    });
+    expect(testConstructTarget.ok).toBe(false);
+    expect(testConstructTarget.stats.semanticRatchets.fakeModuleExports).toBe(1);
+
+    // Declaration-only entry points are legitimate types, not test support.
+    const declarationEntry = await check({
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: { '.': './types.d.ts' },
+      }),
+      'modules/demo/types.d.ts': 'export type Entry = number;',
+    });
+    expect(declarationEntry.ok).toBe(true);
   });
 
   it('blocks renamed smuggled host files (-host-support.ts, -host-prepare.ts, -host-extras.ts, studio-*.ts)', async () => {
@@ -765,6 +805,20 @@ describe('check-structure Gate v2', () => {
     });
     expect(classStaticBlock.ok).toBe(false);
     expect(classStaticBlock.violations.some(v => v.includes('3 executable statements share one line'))).toBe(true);
+
+    // A nested Block inside the static block plus a trailing statement is one line bucket.
+    const nestedStaticBlock = await check({
+      'modules/demo/views/static-block-nested.ts': 'export class Demo { static { { a(); b(); } c(); } }\n',
+    });
+    expect(nestedStaticBlock.ok).toBe(false);
+    expect(nestedStaticBlock.violations.some(v => v.includes('3 executable statements share one line'))).toBe(true);
+
+    // A statement after the static block on the same line shares the file context.
+    const trailingStatement = await check({
+      'modules/demo/views/static-block-trailing.ts': 'export class Demo { static { { a(); b(); } } } c();\n',
+    });
+    expect(trailingStatement.ok).toBe(false);
+    expect(trailingStatement.violations.some(v => v.includes('3 executable statements share one line'))).toBe(true);
   });
 
   it('audits production logic hidden behind *.spec.ts and fixtures/ names', async () => {
@@ -780,12 +834,100 @@ describe('check-structure Gate v2', () => {
     expect(fixtureEscape.ok).toBe(false);
     expect(fixtureEscape.violations.some(v => v.includes('modules/demo/fixtures/hidden.ts'))).toBe(true);
 
-    // Actual test entrypoints and generated output stay excluded.
+    // Actual test entrypoints stay outside production budgets, but production code must not
+    // take a runtime edge into them (MAN-206). Generated output remains excluded.
     const realTests = await check({
       'modules/demo/views/hidden.test.ts': 'export const ok = process.env.SECRET;\n',
+      'modules/demo/views/imports-test.ts': "import { ok } from './hidden.test.ts';\nexport const value = ok;\n",
       'modules/demo/views/dist/generated.ts': 'export const ok = process.env.SECRET;\n',
     });
-    expect(realTests.ok).toBe(true);
+    expect(realTests.ok).toBe(false);
+    expect(realTests.stats.testSupportImports).toBe(1);
+    expect(realTests.violations.some(v => v.includes('production import of test support "./hidden.test.ts"'))).toBe(true);
+
+    const generated = await check({
+      'modules/demo/views/dist/generated.ts': 'export const ok = process.env.SECRET;\n',
+    });
+    expect(generated.ok).toBe(true);
+  });
+
+  it('blocks production imports/exports of test support while allowing type-only and .d.ts edges', async () => {
+    const relativeTestsDir = await check({
+      'modules/demo/package.json': '{"name":"@mangekyo/module-demo"}',
+      'modules/demo/tests/helper.ts': 'export const helper = 1;\n',
+      'modules/demo/views/a.ts': "import { helper } from '../tests/helper.ts';\nexport const a = helper;\n",
+    });
+    expect(relativeTestsDir.ok).toBe(false);
+    expect(relativeTestsDir.stats.testSupportImports).toBe(1);
+    expect(relativeTestsDir.violations.some(v => v.includes('production import of test support "../tests/helper.ts"'))).toBe(true);
+
+    const testFile = await check({
+      'modules/demo/views/hidden.test.ts': 'export const hidden = 1;\n',
+      'modules/demo/views/b.ts': "import { hidden } from './hidden.test.ts';\nexport const b = hidden;\n",
+    });
+    expect(testFile.ok).toBe(false);
+    expect(testFile.stats.testSupportImports).toBe(1);
+
+    const runtimeHostTest = await check({
+      'runtime/host/core/a.ts': "import { helper } from '@mangekyo/runtime-host/core/test/helper';\nexport const a = helper;\n",
+    });
+    expect(runtimeHostTest.ok).toBe(false);
+    expect(runtimeHostTest.stats.testSupportImports).toBe(1);
+    expect(runtimeHostTest.violations.some(v => v.includes('production import of test support'))).toBe(true);
+
+    const moduleSubpath = await check({
+      'modules/demo/package.json': JSON.stringify({ name: '@mangekyo/module-demo' }),
+      'modules/demo/tests/helper.ts': 'export const helper = 1;\n',
+      'runtime/host/core/b.ts': "import { helper } from '@mangekyo/module-demo/tests/helper';\nexport const b = helper;\n",
+    });
+    expect(moduleSubpath.ok).toBe(false);
+    expect(moduleSubpath.stats.testSupportImports).toBe(1);
+
+    const dynamicImport = await check({
+      'modules/demo/tests/helper.ts': 'export const helper = 1;\n',
+      'modules/demo/views/f.ts': "export const load = () => import('../tests/helper.ts');\n",
+    });
+    expect(dynamicImport.ok).toBe(false);
+    expect(dynamicImport.stats.testSupportImports).toBe(1);
+
+    // Re-exporting test support is a runtime edge too.
+    const productionExport = await check({
+      'modules/demo/tests/helper.ts': 'export const helper = 1;\n',
+      'modules/demo/views/c.ts': "export { helper } from '../tests/helper.ts';\n",
+    });
+    expect(productionExport.ok).toBe(false);
+    expect(productionExport.stats.testSupportImports).toBe(1);
+
+    // Declaration files are not test scaffolding; type-only edges carry no runtime dependency.
+    const declarations = await check({
+      'modules/demo/views/types.d.ts': 'export type Declared = number;\n',
+      'modules/demo/views/d.ts': "import type { Declared } from './types.d.ts';\nexport const d: Declared = 1;\n",
+    });
+    expect(declarations.ok).toBe(true);
+    expect(declarations.stats.testSupportImports).toBe(0);
+
+    const typeOnly = await check({
+      'modules/demo/tests/types.ts': 'export type Helper = number;\n',
+      'modules/demo/views/e.ts': "import type { Helper } from '../tests/types.ts';\nexport type E = Helper;\n",
+    });
+    expect(typeOnly.ok).toBe(true);
+
+    // `import type X = require(...)` is erased too; it must not be reported as a runtime edge.
+    const typeOnlyEquals = await check({
+      'modules/demo/tests/types.ts': 'export type Helper = number;\n',
+      'modules/demo/views/f.ts': "import type Helper = require('../tests/types.ts');\nexport type F = Helper;\n",
+    });
+    expect(typeOnlyEquals.ok).toBe(true);
+    expect(typeOnlyEquals.stats.testSupportImports).toBe(0);
+
+    // Audited scaffolding is not production; spec/fixture scenarios may use test helpers.
+    const scaffolding = await check({
+      'modules/demo/tests/helper.ts': 'export const helper = 1;\n',
+      'modules/demo/views/scenario.spec.ts': "import { helper } from '../tests/helper.ts';\nexport const s = helper;\n",
+      'modules/demo/fixtures/scenario.ts': "import { helper } from '../tests/helper.ts';\nexport const f = helper;\n",
+    });
+    expect(scaffolding.ok).toBe(true);
+    expect(scaffolding.stats.testSupportImports).toBe(0);
   });
 
   it('detects process.env through assertions and element-access aliases', async () => {

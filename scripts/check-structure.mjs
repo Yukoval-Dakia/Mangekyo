@@ -147,6 +147,28 @@ function isFixtureOrTestSupportPath(relPath) {
   return TEST_FILE_PATTERN.test(normalizeRel(relPath));
 }
 
+// MAN-206: `.d.ts` is declaration output, not test scaffolding, and package exports
+// legitimately point at it for types. Everything else matched by TEST_SUPPORT is test-only.
+function isTestSupportTarget(relPath) {
+  const normalized = normalizeRel(relPath);
+  return !normalized.endsWith('.d.ts') && TEST_SUPPORT_FILE_PATTERN.test(normalized);
+}
+
+// A `type`-only import/export has no runtime edge. The default import must also be absent:
+// `import type` or `{ type X }` qualifies, `import Def, { type X }` does not.
+function pureImport(node) {
+  const clause = node.importClause;
+  if (clause?.isTypeOnly) return true;
+  return clause?.name === undefined && clause?.namedBindings !== undefined && ts.isNamedImports(clause.namedBindings) &&
+    clause.namedBindings.elements.length > 0 && clause.namedBindings.elements.every(element => element.isTypeOnly);
+}
+
+function pureExport(node) {
+  if (node.isTypeOnly) return true;
+  return node.exportClause !== undefined && ts.isNamedExports(node.exportClause) && node.exportClause.elements.length > 0 &&
+    node.exportClause.elements.every(element => element.isTypeOnly);
+}
+
 function testTargetLayerOf({ specifier, fromFile, rootDir, modulePackageNames, executorPackageNames, runtimeNames, surfaceNames }) {
   if (specifier.startsWith('./') || specifier.startsWith('../') || specifier === '.' || specifier === '..') {
     const resolved = path.resolve(path.dirname(fromFile), specifier);
@@ -210,6 +232,60 @@ async function scanTestLayerInversions({
     }
   }
   return { files: files.length, hits };
+}
+
+// MAN-206: production files must not take a runtime edge into test scaffolding. Only
+// type-only imports/exports are erased and legal; `.d.ts` targets are declarations, not
+// tests. Relative, package-subpath, and @mangekyo/runtime-* specifiers all resolve through
+// testTargetLayerOf so the rule cannot be dodged by switching specifier style.
+function checkTestSupportImport({
+  relToRoot,
+  sourceFile,
+  fromFile,
+  rootDir,
+  modulePackageNames,
+  executorPackageNames,
+  runtimeNames,
+  surfaceNames,
+}) {
+  if (isTestFilePath(relToRoot)) return [];
+  const hits = [];
+  const report = (node, specifier, kind) => {
+    const target = testTargetLayerOf({
+      specifier,
+      fromFile,
+      rootDir,
+      modulePackageNames,
+      executorPackageNames,
+      runtimeNames,
+      surfaceNames,
+    });
+    if (!target || !isTestSupportTarget(target.target)) return;
+    hits.push(
+      `${relToRoot}:${lineOf(sourceFile, node)}: production ${kind} of test support "${specifier}"; only type-only imports/exports may reference test files`,
+    );
+  };
+  const visit = node => {
+    if (ts.isImportDeclaration(node)) {
+      const specifier = literalText(node.moduleSpecifier);
+      if (specifier !== null && !pureImport(node)) report(node, specifier, 'import');
+    } else if (ts.isExportDeclaration(node)) {
+      const specifier = node.moduleSpecifier ? literalText(node.moduleSpecifier) : null;
+      if (specifier !== null && !pureExport(node)) report(node, specifier, 'export');
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      const specifier = literalText(node.moduleReference.expression);
+      if (specifier !== null && !node.isTypeOnly) report(node, specifier, 'import');
+    } else if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      if (callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === 'require')) {
+        const specifier = node.arguments[0] ? literalText(node.arguments[0]) : null;
+        if (specifier !== null) report(node, specifier, 'import');
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return hits;
 }
 
 function isSourceFile(relPath) {
@@ -483,36 +559,112 @@ function isExecutableStatement(statement) {
     ts.isDebuggerStatement(statement) || ts.isLabeledStatement(statement);
 }
 
+// MAN-206: aggregate executable statements across the whole file in one AST pass so
+// container boundaries cannot split a packed line. Aggregation stays within one execution
+// context: function bodies, loop bodies, and mutually exclusive branches (if/else,
+// try/catch/finally, switch cases) are separate contexts, because a deferred callback or a
+// not-taken branch does not execute alongside the enclosing line. Anonymous sibling/nested
+// blocks and class static blocks share their parent context, which is what closes the
+// nested-Block bypass. A comma expression contributes one statement per comma (`a(), b()` is
+// 2, `a(), b(), c()` is 3). A variable statement contributes one per declarator, but only
+// once the line already carries another executable unit: a lone idiomatic multi-declarator
+// (`let a = 0, b = 0, c = 0;`) is one statement, not a packed line. Method declarations
+// themselves stay out of scope (P2); their bodies are still audited as function contexts.
+const PACKED_FUNCTION_SCOPES = new Set([
+  ts.SyntaxKind.FunctionDeclaration,
+  ts.SyntaxKind.FunctionExpression,
+  ts.SyntaxKind.ArrowFunction,
+  ts.SyntaxKind.MethodDeclaration,
+  ts.SyntaxKind.Constructor,
+  ts.SyntaxKind.GetAccessor,
+  ts.SyntaxKind.SetAccessor,
+]);
+
 function findPackedExecutableStatements(relToRoot, sourceFile) {
   const packed = [];
-  const inspect = statements => {
-    const byLine = new Map();
-    for (const statement of statements) {
-      if (!isExecutableStatement(statement)) continue;
-      const line = sourceFile.getLineAndCharacterOfPosition(statement.getStart(sourceFile)).line;
-      const entries = byLine.get(line) ?? [];
-      entries.push(statement);
-      byLine.set(line, entries);
-    }
-    for (const [line, entries] of byLine) {
-      if (entries.length >= 3) packed.push(`${relToRoot}:${line + 1}: ${entries.length} executable statements share one line`);
+  const contexts = [];
+  const lineOfNode = node => sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line;
+  const addStatement = (context, node) => {
+    const line = lineOfNode(node);
+    if (ts.isVariableStatement(node)) {
+      const declarationsOnLine = node.declarationList.declarations
+        .filter(declaration => lineOfNode(declaration) === line).length;
+      context.push({ line, extra: Math.max(0, declarationsOnLine - 1) });
+    } else {
+      context.push({ line, extra: 0 });
     }
   };
-  const visit = node => {
-    // ModuleBlock is the body of `declare module`/namespace and is not a Block. Class static
-    // blocks already expose a Block body, but both statement containers must stay audited.
+  function visitBranch(branch) {
+    if (!branch) return;
+    const context = [];
+    contexts.push(context);
+    visit(branch, context);
+  }
+  function visit(node, context) {
+    if (isExecutableStatement(node)) addStatement(context, node);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.CommaToken) {
+      context.push({ line: lineOfNode(node), extra: 0 });
+    }
+    if (PACKED_FUNCTION_SCOPES.has(node.kind)) {
+      const inner = [];
+      contexts.push(inner);
+      ts.forEachChild(node, child => visit(child, inner));
+      return;
+    }
+    if (ts.isIfStatement(node)) {
+      visit(node.expression, context);
+      visitBranch(node.thenStatement);
+      visitBranch(node.elseStatement);
+      return;
+    }
+    if (ts.isTryStatement(node)) {
+      visitBranch(node.tryBlock);
+      if (node.catchClause) visitBranch(node.catchClause.block);
+      visitBranch(node.finallyBlock);
+      return;
+    }
+    if (ts.isSwitchStatement(node)) {
+      visit(node.expression, context);
+      for (const clause of node.caseBlock.clauses) visitBranch(clause);
+      return;
+    }
     if (
-      ts.isSourceFile(node) ||
-      ts.isBlock(node) ||
-      ts.isModuleBlock(node) ||
-      ts.isCaseClause(node) ||
-      ts.isDefaultClause(node)
+      ts.isForStatement(node) ||
+      ts.isForInStatement(node) ||
+      ts.isForOfStatement(node) ||
+      ts.isWhileStatement(node) ||
+      ts.isDoStatement(node) ||
+      ts.isWithStatement(node)
     ) {
-      inspect(node.statements);
+      ts.forEachChild(node, child => {
+        if (child === node.statement) visitBranch(child);
+        else visit(child, context);
+      });
+      return;
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
+    if (ts.isLabeledStatement(node)) {
+      visitBranch(node.statement);
+      return;
+    }
+    ts.forEachChild(node, child => visit(child, context));
+  }
+  const root = [];
+  contexts.push(root);
+  visit(sourceFile, root);
+
+  for (const context of contexts) {
+    const byLine = new Map();
+    for (const entry of context) {
+      const bucket = byLine.get(entry.line) ?? { units: 0, extra: 0 };
+      bucket.units += 1;
+      bucket.extra += entry.extra;
+      byLine.set(entry.line, bucket);
+    }
+    for (const [line, bucket] of byLine) {
+      const count = bucket.units + (bucket.units > 1 ? bucket.extra : 0);
+      if (count >= 3) packed.push(`${relToRoot}:${line + 1}: ${count} executable statements share one line`);
+    }
+  }
   return packed;
 }
 
@@ -699,12 +851,20 @@ async function scanFakeModuleExports(moduleDirs) {
     const exportsField = manifest?.exports;
     if (!exportsField || typeof exportsField !== 'object') continue;
     for (const [exportKey, exportVal] of Object.entries(exportsField)) {
-      const info = constructExportKeyInfo(exportKey);
-      if (!info) continue;
       const targets = [];
       collectExportTargets(exportVal, targets);
+      // MAN-206: the root entry point must not hide the package's public surface in tests.
+      if (exportKey === '.') {
+        if (targets.some(target => isTestSupportTarget(target))) {
+          hits.push(`modules/${name}/package.json: export "." -> ${JSON.stringify(exportVal)} points at test support`);
+        }
+        continue;
+      }
+      const info = constructExportKeyInfo(exportKey);
+      if (!info) continue;
       const valid = info.keyStaysInside && targets.length > 0 && targets.every(target => (
-        target.startsWith('./') && path.posix.normalize(target).startsWith(`${info.expectedDir}/`)
+        target.startsWith('./') && path.posix.normalize(target).startsWith(`${info.expectedDir}/`) &&
+        !isTestSupportTarget(target)
       ));
       if (!valid) {
         hits.push(`modules/${name}/package.json: export "${exportKey}" -> ${JSON.stringify(exportVal)}`);
@@ -1242,17 +1402,6 @@ function webBoundaryViolations(filePath, sourceFile, rootDir, contractsNames, pr
       report(node, `web must not depend directly on "${specifier}"`);
     }
   };
-  const pureImport = node => {
-    const clause = node.importClause;
-    if (clause?.isTypeOnly) return true;
-    return clause?.name === undefined && clause?.namedBindings !== undefined && ts.isNamedImports(clause.namedBindings) &&
-      clause.namedBindings.elements.length > 0 && clause.namedBindings.elements.every(element => element.isTypeOnly);
-  };
-  const pureExport = node => {
-    if (node.isTypeOnly) return true;
-    return node.exportClause !== undefined && ts.isNamedExports(node.exportClause) && node.exportClause.elements.length > 0 &&
-      node.exportClause.elements.every(element => element.isTypeOnly);
-  };
   const visit = node => {
     if (ts.isImportDeclaration(node)) {
       const specifier = literalText(node.moduleSpecifier);
@@ -1370,6 +1519,7 @@ export async function checkStructure(root) {
     auditedRoutes: 0,
     testFilesAudited: 0,
     testLayerInversions: 0,
+    testSupportImports: 0,
   };
 
   const kernelDir = path.join(rootDir, 'kernel');
@@ -1518,6 +1668,18 @@ export async function checkStructure(root) {
 
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
       const { specifiers, dynamicUnknown, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
+      const testSupportHits = checkTestSupportImport({
+        relToRoot,
+        sourceFile,
+        fromFile: file,
+        rootDir,
+        modulePackageNames,
+        executorPackageNames,
+        runtimeNames,
+        surfaceNames,
+      });
+      stats.testSupportImports += testSupportHits.length;
+      for (const hit of testSupportHits) violations.push(hit);
       semanticHits.dangerousHtml.push(...findDangerousHtml(relToRoot, sourceFile));
       semanticHits.htmlSinkWrites.push(...findHtmlSinkWrites(relToRoot, source));
 
@@ -1649,6 +1811,18 @@ export async function checkStructure(root) {
     }
     if (WEB_JS_EXTENSIONS.has(ext)) {
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      const testSupportHits = checkTestSupportImport({
+        relToRoot,
+        sourceFile,
+        fromFile: file,
+        rootDir,
+        modulePackageNames,
+        executorPackageNames,
+        runtimeNames,
+        surfaceNames,
+      });
+      stats.testSupportImports += testSupportHits.length;
+      for (const hit of testSupportHits) violations.push(hit);
       semanticHits.dangerousHtml.push(...findDangerousHtml(relToRoot, sourceFile));
       semanticHits.htmlSinkWrites.push(...findHtmlSinkWrites(relToRoot, source));
       for (const v of findPackedExecutableStatements(relToRoot, sourceFile)) {
@@ -2150,6 +2324,7 @@ async function main() {
       `hostDeep(m/e/k)=${r.hostDeepInternalImports.modules}/` +
       `${r.hostDeepInternalImports.executors}/${r.hostDeepInternalImports.kernel}, ` +
       `testLayers=${result.stats.testLayerInversions}/${result.stats.testFilesAudited}; ` +
+      `testSupportImports=${result.stats.testSupportImports}; ` +
       `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ` +
       `${result.stats.auditedTools} tools, ${result.stats.auditedRoutes} routes)`,
     );
