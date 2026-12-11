@@ -111,10 +111,20 @@ describe('@mangekyo/contracts/agent-harness', () => {
 
     const loop = createDoomLoopState();
     for (let i = 0; i < 3; i++) {
-      const step = checkAndRecordDoomLoop(loop, i, 'open_learning', { id: 'same' }, true);
+      const step = checkAndRecordDoomLoop(loop, i, 'open_learning', { id: 'same' }, 'pending');
       if (i < 2) expect(step.tripped).toBe(false);
       else expect(step.tripped).toBe(true);
     }
+
+    const errorLoop = createDoomLoopState();
+    for (let i = 0; i < 4; i++) {
+      const step = checkAndRecordDoomLoop(errorLoop, i, 'lookup', { id: `e${i}` }, 'error');
+      expect(step.tripped).toBe(i === 3);
+    }
+    checkAndRecordDoomLoop(errorLoop, 1, 'lookup', { id: 'pending' }, 'pending');
+    expect(errorLoop.consecutiveToolErrors).toBe(4);
+    checkAndRecordDoomLoop(errorLoop, 4, 'lookup', { id: 'ok' }, 'ok');
+    expect(errorLoop.consecutiveToolErrors).toBe(0);
 
     const summary = buildDeterministicCompactionSummary([
       { role: 'user', content: '帮我分析 01ARZ3NDEKTSV4RRFFQ69G5FAV 的错因' },
