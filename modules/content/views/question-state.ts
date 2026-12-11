@@ -1,7 +1,7 @@
 import { classifyKernelError, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQuestionAssessment, parseTextbookBasis, questionAsset, type AssetReadContext } from './asset-contract.ts';
 import { contentStableId, normalizeKnowledgeName } from './knowledge-entity.ts';
-import { choice, compact, fields, findFact, hasPurpose, isPlainObject, list, nonNegInt, opt, pageId, parseWireRef, record, revision, text } from './parse.ts';
+import { choice, compact, fields, hasPurpose, isPlainObject, list, nonNegInt, opt, pageId, parseWireRef, record, revision, text } from './parse.ts';
 import { parseQuestionMetadata } from './question-authoring.ts';
 import { pinQuestionHintSource } from './question-meta-source.ts';
 import { independentQuestionExecutions, type QuestionExecution } from './question-effects.ts';
@@ -162,14 +162,6 @@ export async function openQuestionForRelease(read: Pick<ReadContext, 'fact' | 's
     throw new Error('这版题目需要当前有效的独立验收。');
   }
   return { ref: question.ref, asset, contract: freezeQuestionAssessment(asset, question.ref) };
-}
-
-/** A newer question revision supersedes the previous revision's pending metadata proposal; exactly one stays active. */
-export async function supersedePendingMetaDraft(read: AssetReadContext['read'], question: FactSnapshot['ref']) {
-  const priorId = await questionMetaDraftId(question);
-  const prior = await findFact(read, priorId);
-  return prior && parseQuestionMetaDraft(prior.value).append_metadata !== null
-    ? [{ kind: 'retract' as const, id: priorId, expectedRev: prior.ref.rev }] : [];
 }
 
 /** The update command validates the resulting hint anchor before retaining or replacing the ladder. */

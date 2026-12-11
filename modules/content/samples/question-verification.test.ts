@@ -2,7 +2,7 @@ import { derivationId, factId, learnerId, type FactId, type FactSnapshot, type J
 import { expect, it } from 'vitest';
 import { checkQuestionTeachingSources } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionForRelease as openReleaseContract } from '@mangekyo/module-content/views/question-release';
-import { questionMetaMethodVersion, settle as settleQuestionMeta } from '../views/question-meta-effects.ts';
+import { questionMetaMethodVersion, settle as settleQuestionMeta } from '../derivers/question-meta/effects.ts';
 import { questionEffectResult as questionMetaEffectResult } from '../views/question-effects.ts';
 import {
   gather, openQuestionForRelease, questionVerificationEffectResult, settle, type QuestionVerificationEffectReceipt,

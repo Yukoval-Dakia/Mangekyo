@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./module.ts",
+    "./commands/textbook/undo-journal": "./commands/textbook/undo-journal.ts",
     "./facts/packet-triage": "./facts/packet-triage.ts",
     "./commands/save-packet-triage": "./commands/save-packet-triage.ts",
     "./derivers/question-verification": "./derivers/question-verification.ts",

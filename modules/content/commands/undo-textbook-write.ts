@@ -2,7 +2,7 @@ import { defineCommand, type CommandContext, type FactId, type FactWrite, type R
 import { compact, fields, jsonDeepEqual, key, list, pageId, record, revision } from '../views/parse.ts';
 import { restoreSelectedBlocks, sameTextbookBlockPosition } from '../views/textbook-edits.ts';
 import { checkTextbookBasis, parseTextbookPage, textbookPageFrom, verifyTextbookBodyReference, type TextbookPage } from '../views/textbook-page.ts';
-import { pruneTextbookGroupBasis } from '../views/textbook-undo-journal.ts';
+import { pruneTextbookGroupBasis } from './textbook/undo-journal.ts';
 
 function checkUndoHead(page: TextbookPage, applied: TextbookPage, blockIds: readonly string[], moveBlockIds: readonly string[]) {
   const blocks = new Map(page.blocks.map(block => [block.id, block]));

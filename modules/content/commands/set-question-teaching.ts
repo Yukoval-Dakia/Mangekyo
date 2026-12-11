@@ -1,7 +1,8 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, questionAsset, refreshPurposeOnlyTeachingSources } from '../views/asset-contract.ts';
 import { fields, hasPurpose, pageId, record, revision } from '../views/parse.ts';
-import { parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType, readQuestionState, supersedePendingMetaDraft } from '../views/question-state.ts';
+import { parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType, readQuestionState } from '../views/question-state.ts';
+import { supersedePendingMetaDraft } from './question/writes.ts';
 
 export default defineCommand({
   type: 'content.setQuestionTeaching', destructive: true,

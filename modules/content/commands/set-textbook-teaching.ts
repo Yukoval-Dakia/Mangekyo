@@ -1,5 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { parseTextbookPurpose, writeTextbookPurpose } from '../views/textbook-writes.ts';
+import { parseTextbookPurpose } from '../views/textbook-writes.ts';
+import { writeTextbookPurpose } from './textbook/writes.ts';
 
 export default defineCommand({
   type: 'content.setTextbookTeaching',

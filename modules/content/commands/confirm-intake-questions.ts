@@ -11,7 +11,7 @@ import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceU
 import { contentStableId, knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName } from '../views/knowledge-entity.ts';
 import { findFact, hasPurpose, isPlainObject, jsonDeepEqual, sourceUseOf } from '../views/parse.ts';
 import { intakeDiagramAnchors, intakeDiagramSourceType } from '../views/question-public-capture.ts';
-import { createQuestionWrites, writeQuestion } from '../views/question-writes.ts';
+import { createQuestionWrites, writeQuestion } from './question/writes.ts';
 
 export default defineCommand({
   type: confirmIntakeQuestionsCommand, destructive: true, schema: { parse: parseConfirmIntakeQuestions },
