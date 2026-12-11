@@ -6,15 +6,7 @@
   "exports": {
     ".": "./module.ts",
     "./derivers/*": "./derivers/*.ts",
-    "./views/material-projection": "./views/material-projection.ts",
-    "./views/vocab-deck-projection": "./views/vocab-deck-projection.ts",
-    "./views/intake-view": "./views/intake-view.ts",
-    "./views/paper-process-assessment-view": "./views/paper-process-assessment-view.ts",
     "./facts/*": "./facts/*.ts",
-    "./views/intake-document": "./views/intake-document.ts",
-    "./views/intake-question-cards": "./views/intake-question-cards.ts",
-    "./views/request": "./views/request.ts",
-    "./views/paper-process-assessment": "./views/paper-process-assessment.ts",
     "./views/*": "./views/*.ts"
   },
   "dependencies": {
