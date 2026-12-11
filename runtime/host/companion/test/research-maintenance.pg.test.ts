@@ -233,6 +233,58 @@ studioPgTest('bootstraps fresh summary-less goal via subset proposal and trips c
   expect(await maintenance.run({ eventTrigger: 'goal_established', now: () => new Date(t0 + 121 * 60_000) })).toMatchObject({ ran: true, authoredTextbookPages: 1, zeroOutputStreak: 0 });
 });
 
+studioPgTest('replays knowledge maintenance idempotently for the same requestId', async db => {
+  const [activity, companion, content, plan] = await loadStudioTestModules('activity', 'companion', 'content', 'plan');
+  const { send } = studioTestCommands(db, [activity, companion, content, plan], 'mt-retry', 'teaching');
+  const carePause = openCarePause(db, companion);
+  let agentCalls = 0;
+  const maintenance = openKnowledgeMaintenance(db, {
+    activity, content, carePause,
+    loadProvider: async () => ({ ...provider, baseUrl: 'https://api.example.com/v1', apiKey: 'test' }),
+    agent: async ctx => {
+      agentCalls += 1;
+      const [from, to] = ctx.concepts.map(c => c.id);
+      return {
+        proposal: {
+          shouldAct: Boolean(from && to), rationale: '重试幂等',
+          suggestedEdges: from && to ? [{ fromId: from, toId: to, kind: 'related_to' as const, rationale: '同主题关联' }] : [],
+          suggestedSummaryUpdates: [],
+          ...(from ? { suggestedPrepNote: { title: '复习单', focusConceptIds: [from], summary: '后台维护', actionSteps: ['打开概念'] } } : {}),
+        },
+        usage: { model: provider.model, durationMs: 1 },
+      };
+    },
+  });
+  const c1 = factId(stableId('mt-retry', 'c1')), c2 = factId(stableId('mt-retry', 'c2'));
+  await send('activity.saveWorkspaceEntry', 'c1', { id: c1, entry: { kind: 'concept', title: '极限', body: 'lim 定义', tags: [], links: [] }, basis: [] });
+  await send('activity.saveWorkspaceEntry', 'c2', { id: c2, entry: { kind: 'concept', title: '导数', body: 'f prime 定义', tags: [], links: [] }, basis: [] });
+
+  const requestId = 'maintenance-retry-1';
+  const at = new Date('2026-12-11T08:00:00+08:00');
+  const counts = () => db.snapshot({ learner: studioLearner }, async tx => {
+    const count = async (sql: string) => Number((await tx.query<{ n: string }>(sql, [tx.learner])).rows[0]?.n);
+    return {
+      facts: await count('SELECT count(*)::text AS n FROM facts WHERE learner_id=$1'),
+      effects: await count('SELECT count(*)::text AS n FROM effects WHERE learner_id=$1'),
+      commands: await count('SELECT count(*)::text AS n FROM commands WHERE learner_id=$1'),
+    };
+  });
+
+  const first = await maintenance.run({ force: true, requestId, now: () => at });
+  expect(first).toMatchObject({ ran: true, proposedEdges: 1, prepNoteId: expect.any(String) });
+  const afterFirst = await counts();
+
+  const second = await maintenance.run({ force: true, requestId, now: () => at });
+  if (second.ran) expect(second).toMatchObject({ proposedEdges: first.proposedEdges, prepNoteId: first.prepNoteId });
+  expect(agentCalls).toBe(1);
+  expect(await counts()).toEqual(afterFirst);
+  const completed = (await db.snapshot({ learner: studioLearner }, tx => tx.query<{ owner_id: string; step_key: string; provider_effect_id: string }>(
+    `SELECT owner_id, step_key, provider_effect_id FROM effects WHERE learner_id=$1 AND label='knowledge-maintenance-v1'`, [tx.learner]))).rows;
+  expect(completed).toHaveLength(1);
+  expect(completed[0]!.owner_id).toBe(completed[0]!.provider_effect_id);
+  expect(completed[0]!.step_key).toBe('knowledge-maintenance-v1');
+});
+
 it('runLivingMineMaintenanceAddons respects sticky guardrails and compresses unlocked emergency cards', async () => {
   const id = (k: string) => factId(stableId('addons', k));
   const cS = id('cS'), c5 = id('c5');

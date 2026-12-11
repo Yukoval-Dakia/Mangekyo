@@ -560,10 +560,13 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     return false;
   }
 
-  const run = async (options: { force?: boolean; now?: () => Date; signal?: AbortSignal; eventTrigger?: MaintenanceEventTrigger } = {}) => {
+  const run = async (
+    options: { force?: boolean; requestId?: string; now?: () => Date; signal?: AbortSignal; eventTrigger?: MaintenanceEventTrigger } = {},
+  ) => {
     const clock = options.now ?? now;
     const force = options.force === true;
     const { signal, eventTrigger } = options;
+    const requestId = options.requestId?.trim() || undefined;
     const nowMs = clock().getTime();
     const readPurpose = 'teaching';
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
@@ -662,7 +665,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     } = prepared;
     const gardenUsage = { inputTokens: 0, outputTokens: 0, durationMs: 0 };
     const failureCodes: string[] = [];
-    const runKey = `${currentDate}:${nowMs}:${randomUUID()}`;
+    const runKey = requestId ? stableId('knowledge-maintenance-run', requestId) : `${currentDate}:${nowMs}:${randomUUID()}`;
     const counts = { ...ZERO_COUNTS };
 
     const modelCall: ModelCallFn = async (step, input, invokeModel) => {
@@ -674,7 +677,9 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       let value: Json | undefined;
       const failure: { current?: EndpointFailure } = {};
       try {
-        const ownerId = force ? `maintenance:${runKey}` : `maintenance:idle:${Math.floor(clock().getTime() / 300_000)}`;
+        const ownerId = force || requestId
+          ? `maintenance:${runKey}`
+          : `maintenance:idle:${Math.floor(clock().getTime() / 300_000)}`;
         const status = preparing
           ? {
               expiresAtMs: Date.now() + 90_000,
@@ -861,7 +866,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         .lockedTx(tx =>
           tx.withLearnerWrite(async tick => {
             for (const [idx, proposal] of addons.liveOverlayProposals.entries()) {
-              const propId = factId(stableId('live-overlay-proposal', runKey, String(idx), JSON.stringify(proposal)));
+              const propId = factId(stableId('live-overlay-proposal', runKey, String(idx)));
               if (await factExists(tx, propId)) continue;
               await applyFactWrites(
                 tx, tick,
