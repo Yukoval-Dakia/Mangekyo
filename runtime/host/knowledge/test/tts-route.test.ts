@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCredentialVault } from '@mangekyo/executor-connectors';
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const root = mkdtempSync(join(tmpdir(), 'mangekyo-tts-settings-'));
 process.env.MANGEKYO_TTS_SETTINGS_FILE = join(root, 'tts.json');
 process.env.MANGEKYO_SETTINGS_FILE = join(root, 'provider.json');
+process.env.MANGEKYO_WORKSPACE_ACCESS_FILE = join(root, 'workspace-access.json');
 
 const { getTtsSettings, resolveTtsRuntimeConfig, saveTtsSettings, defaultTtsSettings } = await import('../tts-route.ts');
 
@@ -14,7 +15,18 @@ afterEach(() => {
   delete process.env.MANGEKYO_TTS_BASE_URL;
   delete process.env.MANGEKYO_TTS_API_KEY;
   delete process.env.MANGEKYO_VAULT_MASTER_KEY;
+  rmSync(join(root, 'workspace-access.json'), { force: true });
 });
+
+type Grant = Readonly<{ enabled: boolean; baseUrl: string; credentialRevision: string }>;
+function writeGrants(routes: Readonly<Record<string, Grant>>) {
+  writeFileSync(join(root, 'workspace-access.json'), JSON.stringify({
+    version: 1,
+    routes: Object.fromEntries(Object.entries(routes).map(([id, route], index) => [
+      id, { ...route, protocol: 'openai', revision: `grant-${index}-${id}` },
+    ])),
+  }));
+}
 
 describe('cloud TTS settings', () => {
   it('keeps API keys only in the encrypted vault and merges partial updates', async () => {
@@ -44,9 +56,10 @@ describe('cloud TTS settings', () => {
       providers: [
         { id: 'claude', label: 'Anthropic', baseUrl: 'https://api.anthropic.com', protocol: 'anthropic', model: 'claude', reasoningEffort: 'low', apiKey: '' },
         { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', protocol: 'openai', model: 'gpt-4.1', reasoningEffort: 'low', apiKey: '' },
-      ],
+      ].map(p => ({ ...p, credentialRevision: `${p.id}-cred` })),
       activeProviderId: 'openai', mcpServers: [], allowSearch: false,
     }));
+    writeGrants({ openai: { enabled: true, baseUrl: 'https://api.openai.com/v1', credentialRevision: 'openai-cred' } });
     const vaultDir = join(root, 'vault');
     const vault = createCredentialVault({ dir: vaultDir });
     vault.setSync('llm-providers', { providerKeys: { openai: 'llm-secret' }, mcpTokens: {} });
@@ -67,6 +80,52 @@ describe('cloud TTS settings', () => {
     const env = await resolveTtsRuntimeConfig();
     expect(env).toMatchObject({ source: 'env', baseUrl: 'https://env-tts.example/v1', apiKey: 'env-secret' });
     expect((await getTtsSettings()).resolvedSource).toBe('env');
+  });
+
+  it('uses only granted inherit providers and refuses speech without a workspace grant', async () => {
+    await saveTtsSettings({
+      enabled: true, mode: 'inherit', protocol: 'auto', baseUrl: '', model: 'gpt-4o-mini-tts', voice: 'alloy',
+      speed: 1, format: 'mp3', instructions: '', clearApiKey: true,
+    });
+    const provider = (id: string, baseUrl: string) => ({
+      id, label: id, baseUrl, protocol: 'openai', model: 'gpt-4o', reasoningEffort: 'low', apiKey: '',
+      credentialRevision: `${id}-cred`,
+    });
+    const providers = [
+      provider('primary', 'https://api.primary.example/v1'),
+      provider('backup', 'https://api.backup.example/v1'),
+    ];
+    writeFileSync(join(root, 'provider.json'),
+      JSON.stringify({ providers, activeProviderId: 'primary', mcpServers: [], allowSearch: false }));
+    createCredentialVault({ dir: join(root, 'vault') }).setSync('llm-providers', {
+      providerKeys: { primary: 'primary-secret', backup: 'backup-secret' }, mcpTokens: {},
+    });
+
+    await expect(resolveTtsRuntimeConfig()).rejects.toMatchObject({ code: 'tts_unconfigured' });
+    await expect(getTtsSettings()).resolves.toMatchObject({ available: false, resolvedSource: 'unconfigured' });
+    let calls = 0;
+    const fetchImpl: typeof fetch = async () => {
+      calls += 1;
+      return response(Buffer.from('should-not-send'));
+    };
+    await withServer(fetchImpl, async origin => {
+      const denied = await speak(origin, { text: '未授权的学习文本' });
+      expect(denied.status).toBe(503);
+      expect(await denied.json()).toMatchObject({ code: 'tts_unconfigured' });
+    });
+    expect(calls).toBe(0);
+
+    writeGrants({
+      primary: { enabled: false, baseUrl: 'https://api.primary.example/v1', credentialRevision: 'primary-cred' },
+      backup: { enabled: true, baseUrl: 'https://api.backup.example/v1', credentialRevision: 'backup-cred' },
+    });
+    expect(await resolveTtsRuntimeConfig()).toMatchObject({ source: 'inherited', baseUrl: 'https://api.backup.example/v1' });
+
+    writeGrants({
+      primary: { enabled: true, baseUrl: 'https://api.primary.example/v1', credentialRevision: 'primary-cred' },
+      backup: { enabled: true, baseUrl: 'https://api.backup.example/v1', credentialRevision: 'backup-stale' },
+    });
+    expect(await resolveTtsRuntimeConfig()).toMatchObject({ source: 'inherited', baseUrl: 'https://api.primary.example/v1' });
   });
 });
 
