@@ -671,7 +671,7 @@ export async function runAgentStep<TInput, TOutput>(
               if (decision?.block) return toolFail('access_revoked', decision.reason, `钩子拦截 · ${name}`);
             }
             if (doomLoopCfg !== false && state.doomLoop) {
-              const preLoop = handleLoopCheck(checkAndRecordDoomLoop(state.doomLoop, round, name, parsedArgs, false, doomLoopCfg));
+              const preLoop = handleLoopCheck(checkAndRecordDoomLoop(state.doomLoop, round, name, parsedArgs, 'pending', doomLoopCfg));
               preTripped = preLoop.tripped;
               if (preTripped) return toolFail('limit_exceeded', preLoop.reason ?? '触发防死循环熔断。', `死循环熔断 · ${name}`);
             }
@@ -718,8 +718,10 @@ export async function runAgentStep<TInput, TOutput>(
           const emitEnd = async (result: ToolExecutionOutput & { summary: string }) => {
             const durationMs = Math.max(0, now() - startedAt);
             const meta = parseToolOutcomeMeta(result.content, result.isError);
-            if (!preTripped && meta.status === 'error' && doomLoopCfg !== false && state.doomLoop && parsedArgs) {
-              handleLoopCheck(checkAndRecordDoomLoop(state.doomLoop, round, name, parsedArgs, true, doomLoopCfg));
+            // Recoverable argument corrections are not execution failures; keep them neutral for the breaker.
+            const loopRelevant = meta.status !== 'error' || meta.errorCode !== 'invalid_args';
+            if (!preTripped && loopRelevant && doomLoopCfg !== false && state.doomLoop && parsedArgs) {
+              handleLoopCheck(checkAndRecordDoomLoop(state.doomLoop, round, name, parsedArgs, meta.status === 'error' ? 'error' : 'ok', doomLoopCfg));
             }
             roundToolTelemetry.push({ id: stepId, name, durationMs, status: meta.status, ...(meta.errorCode ? { errorCode: meta.errorCode } : {}) });
             for (const h of hookList) await h.afterToolCall?.({ round, name, args: parsedArgs ?? {}, result, durationMs, state });

@@ -595,4 +595,186 @@ describe('@mangekyo/executor-agent-platform AgentRunner', () => {
       ),
     ).rejects.toMatchObject({ code: 'model_failed' });
   });
+
+  it('trips the Doom-Loop fuse after 4 consecutive tool errors across rounds (MAN-226)', async () => {
+    let execCount = 0;
+    const tools = new ToolRegistry({
+      specs: [{
+        name: 'flaky_lookup',
+        description: 'Flaky lookup',
+        parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+        access: 'serial',
+        label: '不稳定查询',
+        async execute() {
+          execCount += 1;
+          throw new Error('upstream socket reset');
+        },
+      }],
+    });
+    const payloads: Array<{ tools?: unknown[]; messages: Array<{ role: string; content: unknown; cache?: string }> }> = [];
+    let round = 0;
+    const res = await runAgent(
+      {
+        id: 'man226-consecutive-errors',
+        maxRounds: 8,
+        toolCallBudget: 12,
+        buildInitialMessages: () => [{ role: 'user', content: '查记录' }],
+        tools: () => tools,
+        finalize: s => s.lastText,
+      },
+      null,
+      {
+        provider: { baseUrl: 'https://api.example.com/v1', model: 'deepseek-v4.1-flash' },
+        doomLoop: { maxConsecutiveToolErrors: 4, maxTripsBeforeWrapUp: 1 },
+        transport: async (_ep, body) => {
+          payloads.push(JSON.parse(body) as (typeof payloads)[number]);
+          round += 1;
+          if (round <= 4) {
+            return {
+              model: 'deepseek-v4.1-flash',
+              toolCalls: [{
+                id: `e${round}`, type: 'function',
+                function: { name: 'flaky_lookup', arguments: JSON.stringify({ id: `e${round}` }) },
+              }],
+            };
+          }
+          return { model: 'deepseek-v4.1-flash', content: '连续失败，已停止调用并说明阻塞。' };
+        },
+      },
+    );
+
+    expect(res.output).toBe('连续失败，已停止调用并说明阻塞。');
+    expect(execCount).toBe(4);
+    expect(res.state.doomLoop?.consecutiveToolErrors).toBe(4);
+    expect(res.state.doomLoop?.tripCount).toBe(1);
+    expect(res.state.wrapUpReason).toBe('doom_loop');
+    expect(res.state.toolsEnabled).toBe(false);
+    const wrapUpRequest = payloads[4]!;
+    expect(wrapUpRequest.tools).toBeUndefined();
+    expect(wrapUpRequest.messages.at(-1)).toMatchObject({
+      role: 'system', cache: 'dynamic', content: expect.stringContaining('连续触发重复调用'),
+    });
+  });
+
+  it('does not trip on mixed same-round and cross-round tool errors and successes (MAN-226)', async () => {
+    let execCount = 0;
+    const tools = new ToolRegistry({
+      specs: [
+        {
+          name: 'mixed_fail',
+          description: 'Always fails',
+          parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+          access: 'serial',
+          label: '失败查询',
+          async execute() {
+            execCount += 1;
+            throw new Error('upstream timeout');
+          },
+        },
+        {
+          name: 'mixed_ok',
+          description: 'Always succeeds',
+          parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+          access: 'serial',
+          label: '成功查询',
+          async execute() {
+            execCount += 1;
+            return JSON.stringify({ ok: true });
+          },
+        },
+      ],
+    });
+    const failCall = (id: string) => ({
+      id, type: 'function' as const,
+      function: { name: 'mixed_fail', arguments: JSON.stringify({ id }) },
+    });
+    const okCall = (id: string) => ({
+      id, type: 'function' as const,
+      function: { name: 'mixed_ok', arguments: JSON.stringify({ id }) },
+    });
+    let round = 0;
+    const res = await runAgent(
+      {
+        id: 'man226-mixed-errors',
+        maxRounds: 10,
+        toolCallBudget: 20,
+        buildInitialMessages: () => [{ role: 'user', content: '查记录' }],
+        tools: () => tools,
+        finalize: s => s.lastText,
+      },
+      null,
+      {
+        provider: { baseUrl: 'https://api.example.com/v1', model: 'deepseek-v4.1-flash' },
+        doomLoop: { maxConsecutiveToolErrors: 4 },
+        transport: async () => {
+          round += 1;
+          if (round <= 2) return { model: 'deepseek-v4.1-flash', toolCalls: [failCall(`e${round}`)] };
+          if (round === 3) return { model: 'deepseek-v4.1-flash', toolCalls: [failCall('e3'), okCall('s3')] };
+          if (round <= 6) return { model: 'deepseek-v4.1-flash', toolCalls: [failCall(`e${round}`)] };
+          return { model: 'deepseek-v4.1-flash', content: '混合调用未误熔断。' };
+        },
+      },
+    );
+
+    expect(res.output).toBe('混合调用未误熔断。');
+    expect(execCount).toBe(7);
+    expect(res.state.doomLoop?.consecutiveToolErrors).toBe(3);
+    expect(res.state.doomLoop?.tripCount).toBe(0);
+    expect(res.state.wrapUpReason).toBeUndefined();
+    expect(res.state.toolsEnabled).toBe(true);
+  });
+
+  it('keeps recoverable invalid_args out of the consecutive execution-error streak (MAN-226)', async () => {
+    let execCount = 0;
+    const tools = new ToolRegistry({
+      specs: [{
+        name: 'guided_lookup',
+        description: 'Guided lookup',
+        parameters: {
+          type: 'object', properties: { id: { type: 'string', minLength: 2 } }, required: ['id'], additionalProperties: false,
+        },
+        access: 'serial',
+        label: '参数查询',
+        async execute(args) {
+          execCount += 1;
+          return JSON.stringify({ ok: true, id: args.id });
+        },
+      }],
+    });
+    let round = 0;
+    const res = await runAgent(
+      {
+        id: 'man226-invalid-args',
+        maxRounds: 8,
+        toolCallBudget: 12,
+        buildInitialMessages: () => [{ role: 'user', content: '查记录' }],
+        tools: () => tools,
+        finalize: s => s.lastText,
+      },
+      null,
+      {
+        provider: { baseUrl: 'https://api.example.com/v1', model: 'deepseek-v4.1-flash' },
+        doomLoop: { maxConsecutiveToolErrors: 4, maxTripsBeforeWrapUp: 1 },
+        transport: async () => {
+          round += 1;
+          if (round <= 4) {
+            return {
+              model: 'deepseek-v4.1-flash',
+              toolCalls: [{
+                id: `i${round}`, type: 'function',
+                function: { name: 'guided_lookup', arguments: JSON.stringify({ id: String(round) }) },
+              }],
+            };
+          }
+          return { model: 'deepseek-v4.1-flash', content: '参数已修正。' };
+        },
+      },
+    );
+
+    expect(res.output).toBe('参数已修正。');
+    expect(execCount).toBe(0);
+    expect(res.state.doomLoop?.consecutiveToolErrors).toBe(0);
+    expect(res.state.doomLoop?.tripCount).toBe(0);
+    expect(res.state.wrapUpReason).toBeUndefined();
+  });
 });

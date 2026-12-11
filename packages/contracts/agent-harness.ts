@@ -214,13 +214,15 @@ export type DoomLoopCheck = Readonly<{
 /**
  * Evaluate whether the model is trapped in a doom loop across rounds
  * (including `open_tool_result` repeated-offset / per-handle cap, identical calls, or consecutive errors).
+ * `'pending'` records call signatures/paging before execution; `'ok'`/`'error'` after execution update only
+ * the consecutive-error streak.
  */
 export function checkAndRecordDoomLoop(
   state: DoomLoopState,
   round: number,
   tool: string,
   args: Record<string, unknown>,
-  isError: boolean,
+  outcome: 'pending' | 'ok' | 'error',
   config?: DoomLoopConfig,
 ): DoomLoopCheck {
   const maxTrips = config?.maxTripsBeforeWrapUp ?? 2;
@@ -230,7 +232,7 @@ export function checkAndRecordDoomLoop(
     return { tripped: true, count, reason, tripCount: nextTrips, disableTools: nextTrips >= maxTrips };
   };
 
-  if (tool === 'open_tool_result' && !isError) {
+  if (tool === 'open_tool_result' && outcome === 'pending') {
     const handle = typeof args.handle === 'string' ? args.handle.trim() : '';
     const start = typeof args.start === 'number' && Number.isSafeInteger(args.start) ? args.start : 0;
     const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
@@ -241,8 +243,6 @@ export function checkAndRecordDoomLoop(
     const totalForHandle = handle ? (handleOpens[handle] = (handleOpens[handle] ?? 0) + 1) : sameOpen;
     const maxSame = config?.maxSameOpenRepeat ?? 2;
     const maxPerHandle = config?.maxOpensPerHandle ?? 4;
-    state.consecutiveToolErrors = 0;
-    state.consecutiveErrorTool = '';
     if (sameOpen >= maxSame) {
       return trip(sameOpen, `工具 open_tool_result 对同一位置 (${handle}@${start}) 重复读取 ${sameOpen} 次，触发防死循环熔断；请使用 query 关键词定位或基于已有内容直接收口。`);
     }
@@ -254,6 +254,15 @@ export function checkAndRecordDoomLoop(
 
   const maxIdentical = config?.maxIdenticalCalls ?? 3;
   const maxErrors = config?.maxConsecutiveToolErrors ?? 4;
+  if (outcome !== 'pending') {
+    state.consecutiveToolErrors = outcome === 'error' ? (tool === state.consecutiveErrorTool ? state.consecutiveToolErrors + 1 : 1) : 0;
+    state.consecutiveErrorTool = outcome === 'error' ? tool : '';
+    if (outcome === 'error' && state.consecutiveToolErrors >= maxErrors) {
+      return trip(state.consecutiveToolErrors, `工具 ${tool} 连续失败 ${state.consecutiveToolErrors} 次，触发防死循环熔断；请停止重复调用并说明当前阻塞。`);
+    }
+    return { tripped: false, count: state.consecutiveToolErrors, tripCount: state.tripCount ?? 0 };
+  }
+
   const sig = `${tool}:${canonicalJson(args).slice(0, 400)}`;
   const sameRoundRepeat = sig === state.lastSignature && round === state.lastRound;
   if (!sameRoundRepeat) {
@@ -264,20 +273,9 @@ export function checkAndRecordDoomLoop(
   }
   const totalRounds = state.signatureRounds[sig] ?? 1;
 
-  if (isError) {
-    state.consecutiveToolErrors = tool === state.consecutiveErrorTool ? state.consecutiveToolErrors + 1 : 1;
-    state.consecutiveErrorTool = tool;
-  } else {
-    state.consecutiveToolErrors = 0;
-    state.consecutiveErrorTool = '';
-  }
-
   if (state.consecutiveIdentical >= maxIdentical || totalRounds >= maxIdentical + 1) {
     const count = Math.max(state.consecutiveIdentical, totalRounds);
     return trip(count, `工具 ${tool} 已以相同参数跨 ${count} 轮重复调用，触发防死循环熔断；请换用其他参数、工具或基于已有信息直接收口。`);
-  }
-  if (isError && state.consecutiveToolErrors >= maxErrors) {
-    return trip(state.consecutiveToolErrors, `工具 ${tool} 连续失败 ${state.consecutiveToolErrors} 次，触发防死循环熔断；请停止重复调用并说明当前阻塞。`);
   }
   return { tripped: false, count: totalRounds, tripCount: state.tripCount ?? 0 };
 }
