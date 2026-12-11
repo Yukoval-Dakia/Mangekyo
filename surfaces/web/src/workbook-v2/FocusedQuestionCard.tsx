@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
-import { answerControlView } from '../../../../kernel/src/answer-control-view.ts';
+import { answerControlView } from '@mangekyo/contracts/answer-control';
 import {
   artifactNodes, compileArtifact, type Answer, type ArtifactIntentV1, type InteractiveArtifact, type InteractiveNodeV2, type ViewNode,
 } from '../../../shared/presentation/index.ts';

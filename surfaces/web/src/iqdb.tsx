@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { answerControlView } from '../../../kernel/src/answer-control-view.ts';
+import { answerControlView } from '@mangekyo/contracts/answer-control';
 import { validateArtifact } from '../../shared/presentation';
 import { isRecord } from '@mangekyo/contracts/presentation';
 import { Icon } from './icons.tsx';
