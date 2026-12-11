@@ -133,7 +133,8 @@ async function gatherTextbookPulseEvidence(
         omissions.push({ ref: fact.ref, reason: 'unresolved-item-identity' });
         continue;
       }
-      const { admittedAt, submittedAt, result, exposure } = observed.observation;
+      const { admittedAt, submittedAt, result: observedResult, exposure } = observed.observation;
+      const result = observedResult === 'partial' ? 'incorrect' : observedResult;
       events.push({
         submission: { id: fact.ref.id, rev: fact.ref.rev }, occurredAt: submittedAt,
         concepts: relevant.length ? allDimensions : [], novelty: 'same', helpLevel: observed.process.helpLevel, result,

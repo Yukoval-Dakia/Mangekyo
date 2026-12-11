@@ -222,7 +222,7 @@ export async function readWorkbookEvidence<Tx extends ActivityEvidenceReadScope>
       submission: { id, rev: submission.ref.rev }, itemId: target.itemId, helpLevel: process.helpLevel,
       admittedAt: birth.tick, submittedAt: attempt.submittedAt, result, exposure: process.exposure,
       ...(scoreNorm === undefined ? {} : { scoreNorm }),
-      ...(result === 'incorrect' && formal?.errorStage !== undefined ? { errorStage: formal.errorStage } : {}),
+      ...((result === 'incorrect' || result === 'partial') && formal?.errorStage !== undefined ? { errorStage: formal.errorStage } : {}),
     },
     process, issuance: release?.issued, recordedAt: birth.recordedAt, duration: attempt.effectiveDurationMs,
   };

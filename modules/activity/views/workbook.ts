@@ -1,4 +1,5 @@
 import type { WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import { formalItemCriteriaV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import type { FactId, FactRef, Revision, Tick } from '@mangekyo/kernel';
 import { parseCodeTestSuiteRule, pythonTemplateSlotIds } from '@mangekyo/module-content/views/code-sandbox-contract';
 import { questionTopologyInputs } from '@mangekyo/module-content/views/question-release';
@@ -10,7 +11,7 @@ import {
 import type { HelpTarget } from './help-exposure-values.ts';
 import type { PracticeView } from './practice.ts';
 import type { SourceRefV1 } from './source-values.ts';
-import { sameRevisionRef, scoreReleaseItem, scoreToVerdict } from './validation.ts';
+import { sameRevisionRef, scoreReleaseItem } from './validation.ts';
 import { questionOf, releaseItemOf } from './workbook-read-helpers.ts';
 import type {
   WorkbookAttempt, WorkbookAttemptView, WorkbookExpected, WorkbookFeedback, WorkbookPaper,
@@ -115,18 +116,17 @@ export function currentWorkbookScore(
 export function formalItemOutcome(
   paper: WorkbookPaper, itemId: string,
   formal?: { state: string; releaseRef: AssessmentRevisionRef; result?: AssessmentResult },
-): { readonly result: 'correct' | 'incorrect' | 'unknown'; readonly scoreNorm?: number; readonly errorStage?: AssessmentErrorStage } | undefined {
+): { readonly result: 'correct' | 'incorrect' | 'partial' | 'unknown'; readonly scoreNorm?: number; readonly errorStage?: AssessmentErrorStage } | undefined {
   const release = paper.assessmentRelease;
-  if (
-    !release || !formal || formal.state !== 'complete' || !formal.result ||
-    !sameRevisionRef(release.releaseRef, formal.releaseRef) || !releaseItemOf(paper, itemId)
-  ) return;
-  const scored = scoredFormalOutcome(paper, itemId, formal.result.outcomes);
-  if (!scored) return { result: 'unknown' };
-  if (scored.maximum <= 0) return;
-  if (scored.earned === scored.maximum) return { result: 'correct', scoreNorm: 1 };
-  const stage = formalItemErrorStage(formal.result.outcomes, itemId);
-  return { result: 'incorrect', scoreNorm: scored.earned / scored.maximum, ...(stage ? { errorStage: stage } : {}) };
+  const item = releaseItemOf(paper, itemId);
+  if (!release || !formal || formal.state !== 'complete' || !formal.result || !item ||
+    !sameRevisionRef(release.releaseRef, formal.releaseRef)) return;
+  const projected = formalItemCriteriaV2(formal.result.outcomes.filter(o => o.itemId === itemId), item.criteria);
+  return projected && {
+    result: projected.outcome,
+    ...(projected.scoreNorm === null ? {} : { scoreNorm: projected.scoreNorm }),
+    ...(projected.errorStage === undefined ? {} : { errorStage: projected.errorStage }),
+  };
 }
 
 export function workbookAttemptView(
@@ -153,10 +153,11 @@ export function workbookAttemptView(
       const stage = item.result === 'correct' ? undefined : (formalStage ?? rubricStage);
       return { ...item, ...(stage ? { errorStage: stage } : {}), ...sandbox };
     }
+    const outcomes = formal.outcomes.filter(o => o.itemId === item.questionId);
     const criteria = releaseItemOf(attempt.paper, item.questionId)?.criteria;
-    const scored = criteria && scoreReleaseItem(criteria, formal.outcomes, item.questionId, 'all-scored');
-    if (!scored) return Object.keys(sandbox).length ? { ...item, ...sandbox } : item;
-    const result = scoreToVerdict(scored.earned, scored.maximum);
+    const projected = criteria && outcomes.every(o => o.state === 'scored') ? formalItemCriteriaV2(outcomes, criteria) : undefined;
+    if (!projected || projected.outcome === 'unknown') return Object.keys(sandbox).length ? { ...item, ...sandbox } : item;
+    const result = projected.outcome;
     return { ...item, ...(result !== 'correct' && formalStage ? { errorStage: formalStage } : {}), result, ...sandbox };
   });
   return {
@@ -206,8 +207,10 @@ export function workbookMistakes(
   for (const f of attempt.feedback) {
     const key = `${attempt.paperId}/${f.questionId}`;
     const grade = assessments.find(v => v.questionId === f.questionId);
-    const scored = !grade && f.result === 'pending' && formal ? scoredFormalOutcome(attempt.paper, f.questionId, formal.outcomes) : undefined;
-    const formalVerdict = scored && scored.maximum > 0 ? scoreToVerdict(scored.earned, scored.maximum) : undefined;
+    const criteria = releaseItemOf(attempt.paper, f.questionId)?.criteria;
+    const projected = !grade && f.result === 'pending' && formal && criteria
+      ? formalItemCriteriaV2(formal.outcomes.filter(o => o.itemId === f.questionId), criteria) : undefined;
+    const formalVerdict = projected && projected.outcome !== 'unknown' ? projected.outcome : undefined;
     const appeal = appeals?.get(f.questionId);
     const verdict = appeal?.verdict ?? grade?.verdict ?? formalVerdict ?? f.result;
     if (verdict === 'pending' || verdict === 'unanswered' || verdict === 'self-check' || seen.has(key)) continue;
