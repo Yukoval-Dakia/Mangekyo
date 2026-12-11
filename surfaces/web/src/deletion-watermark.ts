@@ -80,12 +80,13 @@ export function recordNewSubmission(id:string) {
 export function guardedPath(path:string) {
   return path === '/iqdb/proposals' || path === '/iqdb/papers' || path === '/materials' || path === '/practice/riding' || path === '/papers/sealed-practice' ||
     path === '/activities/shadow-observations' || path === '/today/submit' || path === '/kb/gardening/actions' ||
+    path === '/kb/gardening/undo' || path === '/research/playbooks/govern' || path === '/research/standing-directives' ||
     path === '/memorize/marks' || path === '/memorize/marks/withdraw' || path === '/memorize/complete' ||
     path === '/memorize/encounter' || path === '/memorize/import/commit' ||
     /^\/materials\/[0-9A-HJKMNP-TV-Z]{26}\/vocab-cue$/.test(path) ||
     /^\/textbooks\/[0-9A-HJKMNP-TV-Z]{26}\/pulse\/questions$/.test(path) ||
     /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}\/items\/[^/]+\/near-miss-verify$/.test(path) ||
-    /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}\/attempts(?:\/[0-9A-HJKMNP-TV-Z]{26}\/(?:corrections|self-evaluations|appeals(?:\/[A-Za-z0-9_-]+\/reevaluate)?))?$/.test(path);
+    /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}\/attempts(?:\/[0-9A-HJKMNP-TV-Z]{26}\/(?:corrections|step-repairs|self-evaluations|appeals(?:\/[A-Za-z0-9_-]+\/reevaluate)?))?$/.test(path);
 }
 
 export function verifyGenerationReceipt(response:Response, expected:string) {

@@ -1,4 +1,4 @@
-import { api, ApiError, requestId } from '../api';
+import { api, ApiError, requestId, submissionId } from '../api';
 import { safeInternalHref } from '../shared/safe-navigation';
 import { isRecord } from '../shared/safe-values';
 import type {
@@ -281,7 +281,7 @@ export async function runActionSpec(spec: MemoryActionSpec): Promise<unknown> {
 
 const postSpec = (path: string, body: Record<string, unknown>) => runActionSpec({ method: 'POST', path, body }).then(() => {});
 export const postGardeningUndo = (actionId: string, undoToken: string) =>
-  postSpec('/api/kb/gardening/undo', { actionId, undo_token: undoToken, requestId: requestId() });
+  postSpec('/api/kb/gardening/undo', { actionId, undo_token: undoToken, requestId: submissionId() });
 export const postMemoryHold = (id: string, held: boolean) =>
   postSpec(`/api/memory/claims/${encodeURIComponent(id)}`, { action: held ? 'hold' : 'unhold', requestId: requestId() });
 export const postMasteredMute = (id: string) =>

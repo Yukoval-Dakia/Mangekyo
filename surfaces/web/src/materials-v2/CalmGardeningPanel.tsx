@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, ApiError, requestId } from '../api';
+import { api, ApiError, submissionId } from '../api';
 import { Banner, Button, Chip, SurfaceCard } from '../ui';
 import { formatCalmBadgeCount } from '../ui/DeepWorkKit';
 import { useResource } from '../workspace';
@@ -121,7 +121,7 @@ export function CalmGardeningPanel({ onChanged, guard }: {
     setError('');
     setNotice('');
     try {
-      await api(path, { method: 'POST', body: { requestId: requestId(), ...body } });
+      await api(path, { method: 'POST', body: { requestId: submissionId(), ...body } });
       setNotice(okMsg);
       await load();
       onChanged?.();

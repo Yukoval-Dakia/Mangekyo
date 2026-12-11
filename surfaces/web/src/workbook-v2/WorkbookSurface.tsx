@@ -582,7 +582,7 @@ function WorkbookSession({
   const handleCorrect = (itemId: string, attemptRev: number) => {
     if (!submittedAttempt) return;
     void runReviewAction('correct', itemId, async () => {
-      await markCorrected(paperId, submittedAttempt.id, { requestId: requestId(), attemptRev, itemId });
+      await markCorrected(paperId, submittedAttempt.id, { requestId: submissionId(), attemptRev, itemId });
       await refreshPaper();
     }, caught => (deletedSubmission(caught) ? '隐私记录已更新，请重新打开原作答。' : '未能记录订正，请重试。'));
   };
