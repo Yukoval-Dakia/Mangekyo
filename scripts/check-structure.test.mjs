@@ -120,7 +120,7 @@ describe('check-structure Gate v2', () => {
     expect(badExamSpec.violations.some(v => v.includes('modules/content/exam-spec.ts'))).toBe(true);
   });
 
-  it('blocks fake ./facts/*, ./slots/*, and ./views/* module exports', async () => {
+  it('blocks fake five-construct module exports', async () => {
     const fakeFacts = await check({
       'modules/demo/package.json': JSON.stringify({
         name: '@mangekyo/module-demo',
@@ -159,14 +159,54 @@ describe('check-structure Gate v2', () => {
           './facts/a': './facts/a.ts',
           './slots/b': './slots/b.ts',
           './views/c': './views/c.ts',
+          './commands/d': './commands/d.ts',
+          './derivers/e': './derivers/e.ts',
+          './blocks/f': './blocks/f.ts',
         },
       }),
       'modules/demo/facts/a.ts': 'export const a = 1;',
       'modules/demo/slots/b.ts': 'export const b = 2;',
       'modules/demo/views/c.ts': 'export const c = 3;',
+      'modules/demo/commands/d.ts': 'export const d = 4;',
+      'modules/demo/derivers/e.ts': 'export const e = 5;',
+      'modules/demo/blocks/f.ts': 'export const f = 6;',
     });
     expect(valid.ok).toBe(true);
     expect(valid.stats.semanticRatchets.fakeModuleExports).toBe(0);
+
+    // Every five-construct namespace is validated, not only facts/slots/views.
+    const fakeCommand = await check({
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: { './commands/x': './views/x.ts' },
+      }),
+      'modules/demo/views/x.ts': 'export const x = 1;',
+    });
+    expect(fakeCommand.ok).toBe(false);
+    expect(fakeCommand.stats.semanticRatchets.fakeModuleExports).toBe(1);
+    expect(fakeCommand.violations.some(v => v.includes('ratchet [fakeModuleExports]'))).toBe(true);
+
+    const fakeDeriverTraversal = await check({
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: { './derivers/x': './derivers/../views/x.ts' },
+      }),
+      'modules/demo/views/x.ts': 'export const x = 1;',
+    });
+    expect(fakeDeriverTraversal.ok).toBe(false);
+    expect(fakeDeriverTraversal.stats.semanticRatchets.fakeModuleExports).toBe(1);
+
+    // A key cannot climb out of its construct through .. and still count as canonical.
+    const fakeKeyTraversal = await check({
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: { './commands/../root': './commands/x.ts' },
+      }),
+      'modules/demo/commands/x.ts': 'export const x = 1;',
+    });
+    expect(fakeKeyTraversal.ok).toBe(false);
+    expect(fakeKeyTraversal.stats.semanticRatchets.fakeModuleExports).toBe(1);
+    expect(fakeKeyTraversal.stats.semanticRatchets.moduleRootSubpathExports).toBe(1);
   });
 
   it('blocks renamed smuggled host files (-host-support.ts, -host-prepare.ts, -host-extras.ts, studio-*.ts)', async () => {
@@ -691,6 +731,95 @@ describe('check-structure Gate v2', () => {
     });
     expect(cleanPrompt.ok).toBe(true);
     expect(cleanPrompt.stats.semanticRatchets.overlongCodeLines).toBe(0);
+
+    // A leading block comment must not hide an overlong code line behind it.
+    const commentPrefix = `/* ${'pad '.repeat(60)}*/ export const packed = ${
+      Array.from({ length: 45 }, (_, i) => `value${i}`).join(' + ')
+    };\n`;
+    const commentEscape = await check({
+      'executors/teaching/comment-escape.ts': commentPrefix,
+    });
+    expect(commentEscape.ok).toBe(false);
+    expect(commentEscape.stats.semanticRatchets.overlongCodeLines).toBe(1);
+
+    // A line dominated by a long string literal still counts the code that shares it.
+    const stringDominated = `export const label = '${'s'.repeat(400)}'; export const total = ${
+      Array.from({ length: 50 }, (_, i) => `n${i}`).join(' + ')
+    };\n`;
+    const stringEscape = await check({
+      'executors/teaching/string-escape.ts': stringDominated,
+    });
+    expect(stringEscape.ok).toBe(false);
+    expect(stringEscape.stats.semanticRatchets.overlongCodeLines).toBe(1);
+  });
+
+  it('inspects ModuleBlock and ClassStaticBlock bodies for packed executable statements', async () => {
+    const moduleBlock = await check({
+      'modules/demo/views/namespace.ts': "declare module 'demo.namespace' { a(); b(); c(); }\n",
+    });
+    expect(moduleBlock.ok).toBe(false);
+    expect(moduleBlock.violations.some(v => v.includes('3 executable statements share one line'))).toBe(true);
+
+    const classStaticBlock = await check({
+      'modules/demo/views/static-block.ts': 'export class Demo { static { a(); b(); c(); } }\n',
+    });
+    expect(classStaticBlock.ok).toBe(false);
+    expect(classStaticBlock.violations.some(v => v.includes('3 executable statements share one line'))).toBe(true);
+  });
+
+  it('audits production logic hidden behind *.spec.ts and fixtures/ names', async () => {
+    const specEscape = await check({
+      'modules/demo/views/hidden.spec.ts': 'export const leaked = process.env.SECRET;\n',
+    });
+    expect(specEscape.ok).toBe(false);
+    expect(specEscape.violations.some(v => v.includes('modules/demo/views/hidden.spec.ts'))).toBe(true);
+
+    const fixtureEscape = await check({
+      'modules/demo/fixtures/hidden.ts': 'export const leaked = process.env.SECRET;\n',
+    });
+    expect(fixtureEscape.ok).toBe(false);
+    expect(fixtureEscape.violations.some(v => v.includes('modules/demo/fixtures/hidden.ts'))).toBe(true);
+
+    // Actual test entrypoints and generated output stay excluded.
+    const realTests = await check({
+      'modules/demo/views/hidden.test.ts': 'export const ok = process.env.SECRET;\n',
+      'modules/demo/views/dist/generated.ts': 'export const ok = process.env.SECRET;\n',
+    });
+    expect(realTests.ok).toBe(true);
+  });
+
+  it('detects process.env through assertions and element-access aliases', async () => {
+    const aliases = await check({
+      'modules/demo/views/env.ts': [
+        'export const a = (process as any).env.SECRET;',
+        "export const b = globalThis['process'].env.OTHER;",
+        "export const c = (globalThis as any)['process']['argv'];",
+        "export const d = (process as unknown as { env: Record<string, string> })['env'].THIRD;",
+      ].join('\n'),
+    });
+    expect(aliases.ok).toBe(false);
+    expect(aliases.violations.filter(v => v.includes('forbidden runtime access "process.env"'))).toHaveLength(3);
+    expect(aliases.violations.some(v => v.includes('forbidden runtime access "process.argv"'))).toBe(true);
+  });
+
+  it('catches camelCase *Host files and service-locator import aliases', async () => {
+    const camelHost = await check({
+      'modules/demo/views/fooHost.ts': 'export const leaked = 1;\n',
+    });
+    expect(camelHost.ok).toBe(false);
+    expect(camelHost.stats.semanticRatchets.smuggledHostFiles).toBe(1);
+    expect(camelHost.violations.some(v => v.includes('fooHost.ts'))).toBe(true);
+
+    const locatorAlias = await check({
+      'runtime/companion/locator-alias.ts': [
+        "import { registerStudioService as boot, requireService as get } from './locator.ts';",
+        "export const run = () => { boot('a', () => 1); return get(undefined, 'a'); };",
+      ].join('\n'),
+      'runtime/companion/locator.ts': 'export const registerStudioService = 1;\nexport const requireService = 2;\n',
+    });
+    expect(locatorAlias.ok).toBe(false);
+    expect(locatorAlias.stats.semanticRatchets.studioServiceLocatorCalls).toBe(2);
+    expect(locatorAlias.violations.some(v => v.includes('ratchet [studioServiceLocatorCalls]'))).toBe(true);
   });
 
   it('enforces runtimeHostLayerViolations and moduleRootSubpathExports ratchets', async () => {
@@ -1080,12 +1209,20 @@ describe('check-structure Gate v2', () => {
     const ignored = await check({
       'scripts/ratchet-baselines.json': zeroBaseline,
       'runtime/host/core/a.test.ts': "import { today } from '../../../modules/plan/today.ts';\nexport const a = today;",
-      'runtime/host/core/a.spec.ts': "import { today } from '../../../modules/plan/today.ts';\nexport const b = today;",
       'runtime/host/core/tests/helper.ts': "import { today } from '../../../../modules/plan/today.ts';\nexport const c = today;",
-      'runtime/host/core/fixtures/deck.ts': "import { today } from '../../../../modules/plan/today.ts';\nexport const d = today;",
     });
     expect(ignored.ok).toBe(true);
     expect(ignored.stats.semanticRatchets.hostDeepInternalImports).toEqual({ modules: 0, executors: 0, kernel: 0 });
+
+    // `*.spec.ts` and bare `fixtures/` are production-audited since MAN-206; only real test
+    // entrypoints/directories stay outside the host deep import count.
+    const auditedScaffolding = await check({
+      'scripts/ratchet-baselines.json': zeroBaseline,
+      'runtime/host/core/a.spec.ts': "import { today } from '../../../modules/plan/today.ts';\nexport const b = today;",
+      'runtime/host/core/fixtures/deck.ts': "import { today } from '../../../../modules/plan/today.ts';\nexport const d = today;",
+    });
+    expect(auditedScaffolding.ok).toBe(false);
+    expect(auditedScaffolding.stats.semanticRatchets.hostDeepInternalImports).toEqual({ modules: 2, executors: 0, kernel: 0 });
   });
 
   it('--update-ratchet shrinks hostDeepInternalImports sub-counts independently and refuses to raise them', async () => {
