@@ -227,7 +227,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   - 跨语言测试健康度：由 `pnpm check:test-budget`（`test-health-report` 模式）按层统计 TS/JS 与 Python 非空测试占比；`modules`/`surfaces/web` 设诚实下限（见 [ADR-0029](adr/0029-test-architecture-gates.md)），warning 与下限不足均为非零失败，不再用机械上限抑制有效行为测试。
 - **`lineTargets` 已删键（ADR-0020 D3 选项 B / ADR-0023）**：`scripts/ratchet-baselines.json` 的 `lineTargets`（`12,000` / `6,000` / `35,000`）无依据、**没有任何脚本读取**，不参与 `check:structure`、`ratchet:down` 或 CI；R1 已从基线文件删除该键，当前 `rg lineTargets` 无命中。文档、PR 说明与验收**不得**再把这三个数当成目标、承诺或门禁；行数的唯一执行门禁是 `lineBudgets`（Shrink-Only）+ 单文件上限。
 - **复杂度信号仅手动参照**：`pnpm lint:complexity`（Biome cognitive complexity，告警后仍退出 0）与 `node scripts/hotspot-report.mjs`（own McCabe + 30 天变更）**不接 CI、不进 `release:prepare`、不构成门禁或验收**；只用于重构排序，基线快照见 `docs/planning/2026-12-09-complexity-baseline.md`。
-- **14 项语义防作弊棘轮（前 11 项目标清零至 `0`；`hostDeepInternalImports` 仅剩 `kernel` 4 条（`MAN-210`，见 6.1.1 账本）；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`runtimeHostLayerViolations` 与 `moduleRootFiles` 已清零（第 8、13 项），`dangerousHtml` 已清零（第 14 项））**：
+- **14 项语义防作弊棘轮（前 11 项目标清零至 `0`；`hostDeepInternalImports` 基线 `0/0/4`、实测 `0/0/0`，`614f93e5` 已把 `kernel` 4 条收口至 `@mangekyo/kernel/host-api`，基线待 `release:prepare` 收紧（`MAN-175`、`MAN-210`，见 6.1.1 账本）；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`runtimeHostLayerViolations` 与 `moduleRootFiles` 已清零（第 8、13 项），`dangerousHtml` 已清零（第 14 项））**：
   1. `fakeModuleExports`：指向非真实 `facts/`、`slots/`、`views/` 文件的伪模块导出。
   2. `nonKernelRawSqlCalls`：`modules/*`、`runtime/*`、`executors/*` 内的裸 `.query(...)` 调用。
   3. `nonKernelCoreDmlWrites`：内核外对 `facts / fact_revs / derivations / slot_state / effects / work` 的直接 DML 写入。
@@ -247,15 +247,15 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 
 #### 6.1.1 未清零债务账本（禁止宣称已清零）
 
-以下账本仅剩 `hostDeepInternalImports.kernel` 4 条存量（`MAN-210`）；`runtimeHostLayerViolations` 已由 #523/#527 清零（见 6.1 第 8 项），`moduleRootFiles` 已零债务（六模块基线/实测均 `0`，见 6.1 第 13 项），二者均已移出本账本，只保留发布后愿景跟踪。目标与期限以基线文件实测值和 `MAN-*` 票为准，任何缩减都必须附 `pnpm check:structure` 前后子计数：
+以下账本仅剩 `hostDeepInternalImports` 的基线 `kernel` 4（`MAN-210`），实测已 `0/0/0`（`614f93e5` 收口至 `@mangekyo/kernel/host-api`），基线待 `release:prepare` 下调；`runtimeHostLayerViolations` 已由 #523/#527 清零（见 6.1 第 8 项），`moduleRootFiles` 已零债务（六模块基线/实测均 `0`，见 6.1 第 13 项），二者均已移出本账本，只保留发布后愿景跟踪。目标与期限以基线文件实测值和 `MAN-*` 票为准，任何缩减都必须附 `pnpm check:structure` 前后子计数：
 
 | 棘轮 | 棘轮基线 / 实测（2026-12-11） | 目标 | 期限 / 票 |
 | :--- | :--- | :--- | :--- |
-| `hostDeepInternalImports` | 基线 `modules` 0 / `executors` 0 / `kernel` 4；实测 `0/0/4` | 维持 ≤0/0/4，不得上调；P4 目标 ≤224/41/75 已达成；`modules` 子桶由 #547 归零（#542 收口、#544 锁定基线 1） | 仅余 `kernel` 4 条：`runtime/host/core/context.ts:20,21`、`runtime/host/core/routes.ts:6,7`，待包名化；`MAN-175`、`MAN-210`、`MAN-192` |
+| `hostDeepInternalImports` | 基线 `modules` 0 / `executors` 0 / `kernel` 4；实测 `0/0/0` | 维持 ≤0/0/4 直至 `release:prepare` 收紧；P4 目标 ≤224/41/75 已达成；`modules` 子桶由 #547 归零（#542 收口、#544 锁定基线 1） | `kernel` 4 条已由 `614f93e5` 收口至 `@mangekyo/kernel/host-api`（原 `runtime/host/core/context.ts:20,21`、`runtime/host/core/routes.ts:6,7`），基线未下调；`MAN-175`、`MAN-210`、`MAN-192` |
 
 **`moduleRootFiles` 愿景跟踪（不在本账本）**：六模块基线与实测均为 `0`（`pnpm check:structure` 输出 `rootFiles=0`），债务账已清，不再列为「未清零」；仅保留发布后愿景 `0` 的长期口径（`MAN-174`、`MAN-176`），任何新增根级生产文件都按第 13 项的 Shrink-Only 断言直接失败。
 
-账本不构成新增许可：所列棘轮均为 Shrink-Only，新增违例直接失败；已清零项不得回涨，仅剩的 `hostDeepInternalImports.kernel` 4 条也不得表述为「已清零」。基线未随实测下调前仍是上限，后续按 `pnpm ratchet:down` 正常收紧。
+账本不构成新增许可：所列棘轮均为 Shrink-Only，新增违例直接失败；已清零项不得回涨。`hostDeepInternalImports.kernel` 实测已 `0/0/0`（`614f93e5` 收口至 `@mangekyo/kernel/host-api`），但基线仍为 4、尚未随实测下调，因此在 `release:prepare` 收紧前不得表述为「已清零」；基线未随实测下调前仍是上限，后续按 `pnpm ratchet:down` 正常收紧。
 
 - **其他结构守卫**：`approvedPackages` 白名单（禁止私建未审批包）、全层反压行检测（含 `surfaces/web`，禁止 ≥3 条可执行语句挤在同一行）、AST 级 `no-orphan-wiring`（审计命令/推导器/工具/路由可达性）。
 
