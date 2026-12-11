@@ -601,10 +601,6 @@ export function compileArtifact(raw: unknown): CompileArtifactResult {
   return { ok: true, view: compiled, warnings };
 }
 
-export function isArtifactV2(view: InteractiveArtifact): view is InteractiveArtifactV2 {
-  return view.version === 2;
-}
-
 export function artifactRequiresSubmission(view: InteractiveArtifact): boolean {
   if (view.version === 2 && view.capture && view.capture.slots.length > 0) return true;
   return view.sections.some(sec => sec.nodes.some(n => n.kind === 'action' && n.intent === 'submit'));
