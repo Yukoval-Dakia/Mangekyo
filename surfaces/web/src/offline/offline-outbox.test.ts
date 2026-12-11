@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sessionEvents, subscribeDurableJobEvents, submissionId } from '../api';
-import { latestKey, synchronizeDeletion, watermarkHeader } from '../deletion-watermark';
+import { latestKey, synchronizeDeletion, synchronizeDeletionAndPrune, watermarkHeader } from '../deletion-watermark';
 import { freezeSubmission, readFrozenSubmission } from '../workbook-submission';
 import {
   CLIENT_DB_NAME, listGuardedKeys, offlinePackCacheKey, offlinePaperCacheKey,
@@ -156,6 +156,34 @@ describe('MAN-4 client-store, offline-outbox, and unified SSE', () => {
     expect(await pendingCount()).toBe(0);
     expect(await readFrozenSubmission('P2', paperReq, () => true)).toBeUndefined();
     expect(await readGuardedValue(TODAY_PLAN_CACHE_KEY, '2')).toBeNull();
+  });
+
+  it('prunes only tombstone-scoped outbox rows when the watermark advances (MAN-174)', async () => {
+    localStorage.setItem(latestKey, '1');
+    const erasedReq = submissionId();
+    const aliveReq = submissionId();
+    const goalReq = submissionId();
+    await enqueue({ kind: 'paper', id: erasedReq, paperId: 'PAPER_ERASED', answers: { q1: 'A' } });
+    await enqueue({ kind: 'paper', id: aliveReq, paperId: 'PAPER_ALIVE', answers: { q1: 'B' } });
+    await enqueue({ kind: 'today-rule', id: goalReq, path: '/today/goal', payload: { id: 'GOAL_ALIVE', status: 'active' } });
+
+    const details: unknown[] = [];
+    const winTarget = new EventTarget();
+    vi.stubGlobal('window', winTarget);
+    const onChanged = (event: Event) => details.push((event as CustomEvent).detail);
+    winTarget.addEventListener(queueChanged, onChanged);
+    try {
+      vi.stubGlobal('fetch', vi.fn(async () => lifecycleResp('2', [{ id: 'PAPER_ERASED', generation: '2' }])));
+      expect(await synchronizeDeletionAndPrune()).toEqual({
+        watermark: '2',
+        pruned: { outbox: 1, frozen: 0, kv: 0 },
+      });
+      expect(details).toContainEqual({ prunedOutbox: 1 });
+      expect(await pendingCount()).toBe(2);
+      expect((await readOutboxSummary()).paperIds).toEqual(['PAPER_ALIVE']);
+    } finally {
+      winTarget.removeEventListener(queueChanged, onChanged);
+    }
   });
 
   it('drops 409 deletion_watermark_stale outbox replay cleanly without blocking', async () => {

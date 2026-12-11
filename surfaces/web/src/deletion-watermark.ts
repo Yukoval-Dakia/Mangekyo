@@ -1,6 +1,7 @@
 import { apiFetch } from './api';
 import { pruneStaleClientStore } from './offline/client-store';
-export type LifecycleTombstone = { readonly id: string; readonly generation: string };
+import type { LifecycleTombstone } from './offline/outbox-tombstones';
+export type { LifecycleTombstone } from './offline/outbox-tombstones';
 // A command keeps its original generation even if another tab observes a deletion.
 export const latestKey = 'mangekyo:lifecycle-watermark';
 const bindingKey = (id:string) => 'mangekyo:command-watermark:'+id;
@@ -50,8 +51,9 @@ export async function readLifecycleState(): Promise<{ watermark: string; tombsto
 }
 
 export async function synchronizeDeletionAndPrune() {
-  const { watermark } = await readLifecycleState();
-  const pruned = await pruneStaleClientStore(watermark, bindDeletionWatermark).catch(() => ({ outbox: 0, frozen: 0, kv: 0 }));
+  const { watermark, tombstones } = await readLifecycleState();
+  const pruned = await pruneStaleClientStore(watermark, bindDeletionWatermark, tombstones)
+    .catch(() => ({ outbox: 0, frozen: 0, kv: 0 }));
   return { watermark, pruned };
 }
 
