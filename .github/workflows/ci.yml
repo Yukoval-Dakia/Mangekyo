@@ -74,6 +74,8 @@ jobs:
         run: pnpm check:contracts
       - name: Check structure
         run: pnpm check:structure
+      - name: Check architecture map
+        run: pnpm check:architecture-map
       - name: Check baseline direction
         env:
           # Release PRs only (ADR-0020 §5.2: the branch is cut from origin/main and

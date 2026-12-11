@@ -10,7 +10,7 @@ const read = relative => readFile(path.join(root, relative), 'utf8');
 // ratchet:down tightening last, so a failing gate exits before baselines are rewritten.
 const RELEASE_PREPARE =
   'pnpm check:contracts && pnpm build:kernel && pnpm typecheck && pnpm check:structure && ' +
-  'pnpm check:test-budget && pnpm test:boundary && pnpm test && pnpm ratchet:down';
+  'pnpm check:architecture-map && pnpm check:test-budget && pnpm test:boundary && pnpm test && pnpm ratchet:down';
 
 describe('release:prepare', () => {
   it('runs the full gate before the single ratchet:down tightening', async () => {
