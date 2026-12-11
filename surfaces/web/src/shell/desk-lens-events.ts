@@ -1,3 +1,5 @@
+import { defineWindowEvent } from '../ui/event-bus';
+
 export type DeskLensSlot = 'companion' | 'reference' | 'backtrace';
 export type BacktraceLensPayload = {
   title: string; conceptId?: string | undefined; conceptTitle?: string | undefined; prompt?: string | undefined;
@@ -20,6 +22,10 @@ export const OPEN_DESK_LENS_EVENT = 'mangekyo:open-desk-lens';
 export const UPDATE_SPOILER_SHIELD_EVENT = 'mangekyo:spoiler-shield';
 export const OPEN_PEN_SCRATCH_EVENT = 'mangekyo:open-pen-scratch';
 export const PEN_SCRATCH_STATE_EVENT = 'mangekyo:pen-scratch-state';
+const openDeskLensEvent = defineWindowEvent<OpenDeskLensDetail>(OPEN_DESK_LENS_EVENT);
+const updateSpoilerShieldEvent = defineWindowEvent<SpoilerShieldState>(UPDATE_SPOILER_SHIELD_EVENT);
+const openPenScratchEvent = defineWindowEvent<{ open?: boolean | undefined }>(OPEN_PEN_SCRATCH_EVENT);
+const penScratchStateEvent = defineWindowEvent<{ open: boolean }>(PEN_SCRATCH_STATE_EVENT);
 function createPendingSlot<T>() {
   let value: T | null = null;
   return {
@@ -50,11 +56,11 @@ export function openDeskLens(
     : { slot, ...(payload ? { backtrace: payload as BacktraceLensPayload } : {}) };
   if (detail.scratchAsk) pendingScratchSlot.set(detail.scratchAsk);
   if (slot === 'companion' && detail.backtrace) pendingBacktraceSlot.set(detail.backtrace);
-  window.dispatchEvent(new CustomEvent<OpenDeskLensDetail>(OPEN_DESK_LENS_EVENT, { detail }));
+  openDeskLensEvent.dispatch(detail);
 }
 export const setDeskLensSpoilerShield = (state: SpoilerShieldState) =>
-  window.dispatchEvent(new CustomEvent<SpoilerShieldState>(UPDATE_SPOILER_SHIELD_EVENT, { detail: state }));
+  updateSpoilerShieldEvent.dispatch(state);
 export const togglePenScratchLayer = (open?: boolean) =>
-  window.dispatchEvent(new CustomEvent<{ open?: boolean | undefined }>(OPEN_PEN_SCRATCH_EVENT, { detail: { ...(open === undefined ? {} : { open }) } }));
+  openPenScratchEvent.dispatch({ ...(open === undefined ? {} : { open }) });
 export const notifyPenScratchState = (open: boolean) =>
-  window.dispatchEvent(new CustomEvent<{ open: boolean }>(PEN_SCRATCH_STATE_EVENT, { detail: { open } }));
+  penScratchStateEvent.dispatch({ open });

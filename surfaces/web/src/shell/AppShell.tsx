@@ -7,6 +7,7 @@ import { Icon, Mark, type IconName } from '../icons';
 import { readStoredPurpose, type IntakePurpose } from '../intake-purpose';
 import { OfflineStatus } from '../offline-status';
 import { isSafeInternalHref } from '../shared/safe-navigation';
+import { defineWindowEvent } from '../ui/event-bus';
 import { isImeComposing } from '../ui/ime';
 import { UndoToastHost } from '../ui/UndoToast';
 import type { ChatLink, Material, Resource } from '../workspace';
@@ -42,11 +43,12 @@ export type CompanionCitationPayload = {
 export const OPEN_REFERENCE_EVENT = 'mangekyo:open-reference';
 export const CITE_TO_COMPANION_EVENT = 'mangekyo:cite-to-companion';
 export const OPEN_HELP_SHEET_EVENT = 'mangekyo:open-help';
-export const openReferenceWorkslot = (req: ReferenceRequest) =>
-  window.dispatchEvent(new CustomEvent<ReferenceRequest>(OPEN_REFERENCE_EVENT, { detail: req }));
-export const citeToCompanionDrawer = (citation: CompanionCitationPayload) =>
-  window.dispatchEvent(new CustomEvent<CompanionCitationPayload>(CITE_TO_COMPANION_EVENT, { detail: citation }));
-export const openHelpSheet = () => window.dispatchEvent(new CustomEvent(OPEN_HELP_SHEET_EVENT));
+const openReferenceEvent = defineWindowEvent<ReferenceRequest>(OPEN_REFERENCE_EVENT);
+const citeToCompanionEvent = defineWindowEvent<CompanionCitationPayload>(CITE_TO_COMPANION_EVENT);
+const openHelpSheetEvent = defineWindowEvent(OPEN_HELP_SHEET_EVENT);
+export const openReferenceWorkslot = (req: ReferenceRequest) => openReferenceEvent.dispatch(req);
+export const citeToCompanionDrawer = (citation: CompanionCitationPayload) => citeToCompanionEvent.dispatch(citation);
+export const openHelpSheet = () => openHelpSheetEvent.dispatch();
 
 export const destinations: { path: string; text: string; icon: IconName }[] = [
   { path: '/today', text: '今天', icon: 'today' },
