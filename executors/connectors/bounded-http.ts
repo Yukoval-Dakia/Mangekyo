@@ -1,4 +1,5 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
+import type { ReadableStreamReadResult } from 'node:stream/web';
 
 export type DnsLookup = (host: string) => Promise<readonly { readonly address: string }[]>;
 
@@ -130,21 +131,44 @@ export function assertSafeEndpointUrl(
   return url;
 }
 
-export type Deadline = { readonly signal: AbortSignal; readonly dispose: () => void };
+export type DeadlineReason = 'timeout' | 'aborted' | null;
+export type Deadline = { readonly signal: AbortSignal; readonly reason: DeadlineReason; readonly dispose: () => void };
 export function createDeadline(timeoutMs: number, outer?: AbortSignal): Deadline {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let reason: DeadlineReason = null;
+  const abort = (why: Exclude<DeadlineReason, null>) => {
+    if (reason === null) reason = why;
+    if (!controller.signal.aborted) controller.abort(why === 'aborted' ? outer?.reason : undefined);
+  };
+  const timer = setTimeout(() => abort('timeout'), timeoutMs);
   timer.unref();
-  const onOuter = () => controller.abort();
-  if (outer?.aborted) controller.abort();
+  const onOuter = () => abort('aborted');
+  if (outer?.aborted) abort('aborted');
   else outer?.addEventListener('abort', onOuter, { once: true });
   return {
     signal: controller.signal,
+    get reason() { return reason; },
     dispose: () => {
       clearTimeout(timer);
       outer?.removeEventListener('abort', onOuter);
     },
   };
+}
+
+const abortReason = (signal: AbortSignal): unknown =>
+  signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
+
+function abortable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
 }
 
 export async function cancelBody(response: Response): Promise<void> {
@@ -159,7 +183,12 @@ export function responseTooLarge(response: Response, limit: number): boolean {
 export async function readBoundedBytes(
   response: Response, maxBytes: number,
   onTooLarge: () => Error = () => new HttpValidationError('Response exceeds byte limit', 413, 'response_too_large'),
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
+  if (signal?.aborted) {
+    await cancelBody(response);
+    throw abortReason(signal);
+  }
   if (responseTooLarge(response, maxBytes)) {
     await cancelBody(response);
     throw onTooLarge();
@@ -169,18 +198,28 @@ export async function readBoundedBytes(
   let size = 0;
   try {
     while (reader) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > maxBytes) throw onTooLarge();
-      chunks.push(value);
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try { chunk = await abortable(reader.read(), signal); }
+      catch (error) {
+        await reader.cancel().catch(() => {});
+        throw signal?.aborted ? abortReason(signal) : error;
+      }
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw onTooLarge();
+      }
+      chunks.push(chunk.value);
     }
     return Buffer.concat(chunks);
   } finally { await reader?.cancel().catch(() => {}); }
 }
 
-export async function readBoundedText(response: Response, maxBytes: number, onTooLarge?: () => Error): Promise<string> {
-  return new TextDecoder('utf-8', { fatal: true }).decode(await readBoundedBytes(response, maxBytes, onTooLarge));
+export async function readBoundedText(
+  response: Response, maxBytes: number, onTooLarge?: () => Error, signal?: AbortSignal,
+): Promise<string> {
+  return new TextDecoder('utf-8', { fatal: true }).decode(await readBoundedBytes(response, maxBytes, onTooLarge, signal));
 }
 
 export interface BoundedFetchOptions extends Omit<RequestInit, 'redirect' | 'signal'> {
@@ -195,4 +234,26 @@ export async function boundedFetch(url: string | URL, options: BoundedFetchOptio
   const deadline = createDeadline(timeoutMs, outer);
   try { return await fetchImpl(href, { ...rest, redirect, signal: deadline.signal }); }
   finally { deadline.dispose(); }
+}
+
+/** Fetch and consume a response while the deadline stays armed; the body is cancelled before disposal. */
+export async function withBoundedFetch<T>(
+  url: string | URL, options: BoundedFetchOptions,
+  consume: (response: Response, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const href = typeof url === 'string' ? url : url.href;
+  if (options.requirePublic) await assertPublicUrl(href, options.lookup);
+  const { timeoutMs = 15_000, signal: outer, requirePublic: _rp, lookup: _lk, fetchImpl = fetch, redirect = 'error', ...rest } = options;
+  const deadline = createDeadline(timeoutMs, outer);
+  let response: Response | undefined;
+  try {
+    response = await fetchImpl(href, { ...rest, redirect, signal: deadline.signal });
+    return await abortable(consume(response, deadline.signal), deadline.signal);
+  } catch (error) {
+    if (deadline.signal.aborted) throw abortReason(deadline.signal);
+    throw error;
+  } finally {
+    if (response) await cancelBody(response);
+    deadline.dispose();
+  }
 }

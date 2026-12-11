@@ -1,6 +1,6 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import {
-  assertPublicUrl as assertSafePublicUrl, boundedFetch, cancelBody, HttpValidationError, isPrivateIp, readBoundedText,
+  assertPublicUrl as assertSafePublicUrl, HttpValidationError, isPrivateIp, readBoundedText, withBoundedFetch,
 } from '@mangekyo/executor-connectors';
 import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
 import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
@@ -49,18 +49,19 @@ export { isPrivateIp };
 const defaultLinkTransport: PublicLinkTransport = {
   recipient: 'studio:public-link',
   async readPublicText(href) {
-    const res = await boundedFetch(href, {
+    return withBoundedFetch(href, {
       redirect: 'manual', credentials: 'omit', requirePublic: true, timeoutMs: 10_000,
       headers: { accept: 'text/html,text/plain;q=0.9' },
+    }, async (res, signal) => {
+      const ct = res.headers.get('content-type') ?? '';
+      const blocked = (res.status >= 300 && res.status < 400) || [401, 403, 407, 429, 451].includes(res.status);
+      if (blocked || !res.ok || (ct && !/^(?:text\/|application\/(?:xhtml|xml|json))/i.test(ct)))
+        return { status: blocked ? 'restricted' : res.ok ? 'unreadable' : 'failed' } as const;
+      const text = (await readBoundedText(res, publicLinkTextLimit, undefined, signal))
+        .replace(/html/i.test(ct) ? /<(?:head|script|style|noscript)\b[\s\S]*?<\/(?:head|script|style|noscript)>|<[^>]+>/gi : /(?!)/g, ' ')
+        .replace(/\s+/g, ' ').trim();
+      return text ? { status: 'readable' as const, text } : { status: 'unreadable' as const };
     });
-    const ct = res.headers.get('content-type') ?? '';
-    const blocked = (res.status >= 300 && res.status < 400) || [401, 403, 407, 429, 451].includes(res.status);
-    if (blocked || !res.ok || (ct && !/^(?:text\/|application\/(?:xhtml|xml|json))/i.test(ct)))
-      return cancelBody(res).then(() => ({ status: blocked ? 'restricted' : res.ok ? 'unreadable' : 'failed' }));
-    const text = (await readBoundedText(res, publicLinkTextLimit))
-      .replace(/html/i.test(ct) ? /<(?:head|script|style|noscript)\b[\s\S]*?<\/(?:head|script|style|noscript)>|<[^>]+>/gi : /(?!)/g, ' ')
-      .replace(/\s+/g, ' ').trim();
-    return text ? { status: 'readable', text } : { status: 'unreadable' };
   },
 };
 export async function handlePublicLinkRead(
