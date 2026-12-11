@@ -214,8 +214,8 @@ export function describeBasisFact(type: string, data: unknown): BasisFactMeta {
 
 const factTitle = (fact: RawFlowFact): string => rawTextOf(rec(fact.data)) ? clip(rawTextOf(rec(fact.data)), 96) : `${factKind(fact)} · ${fact.id.slice(0, 8)}`;
 
-function factSubject(fact: RawFlowFact): string | undefined {
-  const data = rec(fact.data);
+function factSubject(fact: RawFlowFact | undefined): string | undefined {
+  const data = rec(fact?.data);
   const scope = rec(data.scope);
   const found = str(data.subject) || str(data.discipline) || str(data.topic) || str(scope.subject) || str(scope.topic);
   return found ? clip(found, 64) : undefined;
@@ -1072,12 +1072,25 @@ function collectDerived(target: RawFlowFact, snap: FlowGraphSnapshot): RecordFlo
     .slice(0, 12).map(entry => entry.item);
 }
 
-export function textbookShelfMetadata(snap: FlowGraphSnapshot, id: string) {
-  const flow = projectRecordFlow(id, snap);
-  const concepts = flow?.graphNeighbors.filter(n => n.kind === 'concept') ?? [];
-  const related = [...(flow?.graphNeighbors ?? []), ...concepts.flatMap(n => projectRecordFlow(n.id, snap)?.graphNeighbors ?? [])];
-  const subject = flow?.identity.subject ?? concepts.map(n => projectRecordFlow(n.id, snap)?.identity.subject).find(Boolean);
-  return { ...(subject ? { subject } : {}), exerciseCount: new Set(related.filter(n => n.kind === 'question').map(n => n.id)).size };
+function collectGraphNeighbors(targetId: string, snap: FlowGraphSnapshot): RecordFlowNeighbor[] {
+  const neighborMap = new Map<string, RecordFlowNeighbor>();
+  for (const edge of snap.neighborsById.get(targetId) ?? []) {
+    const other = snap.factsById.get(edge.targetId);
+    const sig = `${edge.targetId}:${edge.relation}:${edge.direction}`;
+    if (!other || isCrisisStudyTurn(other, snap) || neighborMap.has(sig)) continue;
+    neighborMap.set(sig, { id: other.id, title: factTitle(other), kind: factKind(other), relation: edge.relation, direction: edge.direction, href: recordHref(other, snap.factsById) });
+  }
+  return [...neighborMap.values()].slice(0, 24);
+}
+
+export function projectTextbookShelf(snap: FlowGraphSnapshot, id: string) {
+  const target = snap.factsById.get(id);
+  if (!target || isCrisisStudyTurn(target, snap)) return { graphNeighbors: [], exerciseCount: 0 };
+  const graphNeighbors = collectGraphNeighbors(id, snap);
+  const conceptIds = [...new Set(graphNeighbors.filter(n => n.kind === 'concept').map(n => n.id))];
+  const questions = [...graphNeighbors, ...conceptIds.flatMap(cid => collectGraphNeighbors(cid, snap))].filter(n => n.kind === 'question');
+  const subject = factSubject(target) ?? conceptIds.map(cid => factSubject(snap.factsById.get(cid))).find(Boolean);
+  return { graphNeighbors, ...(subject ? { subject } : {}), exerciseCount: new Set(questions.map(n => n.id)).size };
 }
 
 export function projectRecordFlow(targetId: string, snap: FlowGraphSnapshot): RecordFlowView | null {
@@ -1088,14 +1101,7 @@ export function projectRecordFlow(targetId: string, snap: FlowGraphSnapshot): Re
     id: target.id, rev: target.rev, kind: factKind(target), title: factTitle(target),
     ...(subject ? { subject } : {}), updatedAt: factUpdatedAt(target), author: target.author || 'unknown',
   };
-  const neighborMap = new Map<string, RecordFlowNeighbor>();
-  for (const edge of snap.neighborsById.get(targetId) ?? []) {
-    const other = snap.factsById.get(edge.targetId);
-    const sig = `${edge.targetId}:${edge.relation}:${edge.direction}`;
-    if (!other || isCrisisStudyTurn(other, snap) || neighborMap.has(sig)) continue;
-    neighborMap.set(sig, { id: other.id, title: factTitle(other), kind: factKind(other), relation: edge.relation, direction: edge.direction, href: recordHref(other, snap.factsById) });
-  }
-  const graphNeighbors = [...neighborMap.values()].slice(0, 24);
+  const graphNeighbors = collectGraphNeighbors(targetId, snap);
   const relatedIds = new Set<string>([
     targetId, ...graphNeighbors.filter(n => !CONTEXTUAL_KINDS.has(n.kind)).map(n => n.id),
     ...(snap.paperIdsByMaterial.get(targetId) ?? []), ...(snap.paperIdsByQuestion.get(targetId) ?? []),
