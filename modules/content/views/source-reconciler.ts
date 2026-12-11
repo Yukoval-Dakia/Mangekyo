@@ -114,6 +114,10 @@ export function reconcileChapterSources(chapterTitle: string, materials: readonl
   return { methodVersion: SOURCE_RECONCILER_VERSION, chapterTitle, status: 'reconciled', sourceOrder, spine, notationDiffs, scopeDiffs };
 }
 
+export function quoteAtOffsets(text: string, start: number, end: number): string | undefined {
+  return start >= 0 && start < end && end <= text.length ? text.slice(start, end) : undefined;
+}
+
 export type ReadingDifference = { readonly kind: 'material_conflict' | 'scope_difference'; readonly conditions: readonly [string, string]; readonly action: string };
 
 export const selectReadingSource = <T extends { material: Parameters<typeof priorityOf>[0]; heading: string; alignedHeading: string; key: string }>(
