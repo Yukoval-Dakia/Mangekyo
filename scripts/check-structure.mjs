@@ -861,7 +861,8 @@ function findRuntimeHostLayerViolations(relToRoot, filePath, rootDir, specifiers
 // kernel/. Type-only imports and type-position import('x').T are counted too; relative paths
 // are the debt even when the target file is otherwise public, because the package specifier is
 // the only legal form. Bare package specifiers, imports inside runtime/host itself, non-literal
-// dynamic specifiers, and test/fixture/generated files are out of scope.
+// dynamic specifiers, and test/fixture/generated files are out of scope. Callers pass only
+// listSourceFiles() output, so the scan covers every SOURCE_EXTENSIONS file, not just `.ts`.
 function findHostDeepInternalImports(relToRoot, filePath, rootDir, sourceFile) {
   const hits = [];
   const record = (node, specifier) => {
@@ -1420,7 +1421,10 @@ export async function checkStructure(root) {
         semanticHits.runtimeHostLayerViolations.push(
           ...findRuntimeHostLayerViolations(relToRoot, file, rootDir, specifiers),
         );
-        if (relToRoot.startsWith('runtime/host/') && /\.ts$/i.test(file)) {
+        // `files` already comes from listSourceFiles(), so every SOURCE_EXTENSIONS production
+        // file is scanned. A `.ts`-only suffix here let .tsx/.mts/.cts imports escape the
+        // hostDeep accounting (MAN-175), so the loop trusts the shared extension filter instead.
+        if (relToRoot.startsWith('runtime/host/')) {
           for (const hit of findHostDeepInternalImports(relToRoot, file, rootDir, sourceFile)) {
             semanticHits.hostDeepInternalImports[hit.tree].push(hit.message);
           }

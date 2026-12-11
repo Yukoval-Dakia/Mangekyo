@@ -945,6 +945,38 @@ describe('check-structure Gate v2', () => {
     );
   });
 
+  it('counts host deep internal imports in .tsx/.mts/.cts, not just .ts (MAN-175)', async () => {
+    const zeroBaseline = JSON.stringify({
+      version: 2,
+      semanticRatchets: { hostDeepInternalImports: { modules: 0, executors: 0, kernel: 0 } },
+    });
+
+    const extensions = await check({
+      'scripts/ratchet-baselines.json': zeroBaseline,
+      'runtime/host/core/view.tsx': [
+        "import { today } from '../../../modules/plan/today.ts';",
+        'export const view = () => <div>{today}</div>;',
+      ].join('\n'),
+      'runtime/host/core/tool.mts': [
+        "export type KernelHost = typeof import('../../../kernel/src/host-api.ts');",
+        'export const tool = 1;',
+      ].join('\n'),
+      'runtime/host/core/legacy.cts': "export { teach } from '../../../executors/teaching/teach.ts';\n",
+      'runtime/host/core/excluded.test.tsx': "import { today } from '../../../modules/plan/today.ts';\nexport const t = today;\n",
+    });
+    expect(extensions.stats.semanticRatchets.hostDeepInternalImports).toEqual({ modules: 1, executors: 1, kernel: 1 });
+    expect(extensions.ok).toBe(false);
+    expect(extensions.violations.join('\n')).toContain(
+      'deep relative import "../../../modules/plan/today.ts" into modules/',
+    );
+    expect(extensions.violations.join('\n')).toContain(
+      'deep relative import "../../../kernel/src/host-api.ts" into kernel/',
+    );
+    expect(extensions.violations.join('\n')).toContain(
+      'deep relative import "../../../executors/teaching/teach.ts" into executors/',
+    );
+  });
+
   it('counts moduleRootFiles per module and only shrinks the baseline downward', async () => {
     const baseFiles = {
       'modules/demo/package.json': JSON.stringify({
