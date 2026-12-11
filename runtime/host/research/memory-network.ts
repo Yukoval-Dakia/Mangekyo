@@ -231,7 +231,7 @@ export function openMemoryNetwork(db: Db) {
         : { id, expectedRev: input.expectedRev };
       return host.boundHandler(modules, hooks, tx)({ id: key, type: preferenceCommands[action], purpose: 'storage', input: body as Json });
     };
-    const receipt = action === 'declare' && input.research === undefined ? await host.lockedTx(send) : await send();
+    const receipt = action === 'declare' && typeof input.research !== 'boolean' ? await host.lockedTx(send) : await send();
     return { ref: receipt.wrote[0] ?? { id, rev: 0 } };
   }
   return {

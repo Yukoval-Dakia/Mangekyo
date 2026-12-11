@@ -20,6 +20,8 @@ studioPgTest('preference saves require explicit research use and replay prior co
   const saved = await network.mutatePreference('declare', ordinary);
   expect(await network.mutatePreference('declare', ordinary)).toEqual(saved);
   expect(await purposes(saved.ref.id)).toEqual(['storage', 'teaching']);
+  const savedNull = await network.mutatePreference('declare', { requestId: 'preference-ordinary-null', text: '先列已知量', research: null });
+  expect(await purposes(savedNull.ref.id)).toEqual(['storage', 'teaching']);
   const explicit = await network.mutatePreference('declare', { requestId: 'preference-explicit', text: '先验算', research: true });
   expect(await purposes(explicit.ref.id)).toContain('background-research');
 
@@ -31,9 +33,11 @@ studioPgTest('preference saves require explicit research use and replay prior co
     id, teach: true, research: true, data: { text: legacy.text, tags: [], scope: {} },
   }));
   expect(await network.mutatePreference('declare', legacy)).toEqual({ ref: old.wrote[0] });
+  expect(await network.mutatePreference('declare', { ...legacy, research: null })).toEqual({ ref: old.wrote[0] });
   await expect(network.mutatePreference('declare', { ...legacy, text: '先做练习' })).rejects.toMatchObject({ status: 409 });
   await network.mutatePreference('purposes', { id, requestId: 'preference-legacy-revoke', expectedRev: 1, teaching: true, research: false });
   expect(await network.mutatePreference('declare', legacy)).toEqual({ ref: old.wrote[0] });
+  expect(await network.mutatePreference('declare', { ...legacy, research: null })).toEqual({ ref: old.wrote[0] });
   expect(await purposes(id)).toEqual(['storage', 'teaching']);
 });
 
