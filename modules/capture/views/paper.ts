@@ -18,6 +18,7 @@ import {
 import { storedCleanPdf } from './anchored-pdf-archive.ts';
 import type { PaperProcessPage } from './paper-process.ts';
 import { paperRunReview } from './paper-process-review.ts';
+import { RequestError } from './request.ts';
 import { inlinePdfDiagram, inlinePdfMaterials, projectPdfQuestion } from './paper-pdf-content.ts';
 
 export const paperIssuanceType = 'capture.paperIssuance';
@@ -363,7 +364,8 @@ async function workbookPrintParts(read: ReadContext, fact: FactSnapshot, release
 
 async function frozenExtractionParts(fact: FactSnapshot, issuance: PaperIssuance, mode: 'current' | 'pinned', readExtraction?: PaperExtractionReader) {
   const pin = issuance.extraction;
-  if (!pin || !readExtraction) throw new Error('分层发卷需要经过授权的抽取读入口。');
+  if (!pin) throw new RequestError(422, '发卷缺少分层抽取 pin。');
+  if (!readExtraction) throw new RequestError(409, '分层发卷需要经过授权的抽取读入口。');
   if (fact.type !== captureSourceType) throw new Error('分层发卷须使用卷面原件。');
   const source = sourceEnvelope(fact.value);
   if (source.kind !== 'photo' && source.kind !== 'pdf') throw new Error('原件没有可打印卷面。');
