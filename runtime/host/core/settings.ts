@@ -65,12 +65,15 @@ const environmentExaApiKey = () =>
 async function readStored(vault = settingsVault()) {
   const stored = await readJsonConfig(settingsFile(), defaultStored, normalizeSaved);
   const secrets = vault.getSync<StoredProviderSecrets>(SETTINGS_VAULT_NS);
-  if (!secrets) return { stored, ttsApiKey: '' };
+  // 空串是显式清空（写入 vault 的墓碑），文件里的空串只来自旧版落盘，视为未设置以恢复 env/connector 回退。
+  const exaApiKey = secrets?.exaApiKey ?? (stored.exaApiKey || undefined);
+  const { exaApiKey: _fileExaApiKey, ...rest } = stored;
+  const resolved: StoredSettings = { ...rest, ...(exaApiKey === undefined ? {} : { exaApiKey }) };
+  if (!secrets) return { stored: resolved, ttsApiKey: '' };
   return {
     ttsApiKey: secrets.ttsApiKey ?? '',
     stored: {
-      ...stored,
-      exaApiKey: secrets.exaApiKey ?? stored.exaApiKey ?? '',
+      ...resolved,
       providers: stored.providers.map(p => ({ ...p, apiKey: secrets.providerKeys?.[p.id] ?? p.apiKey })),
       mcpServers: stored.mcpServers.map(m => (secrets.mcpTokens?.[m.id] !== undefined ? { ...m, token: secrets.mcpTokens[m.id]! } : m)),
     },
@@ -85,13 +88,14 @@ async function persist(vault: SettingsVault, next: StoredSettings, ttsApiKey: st
   vault.setSync(SETTINGS_VAULT_NS, {
     providerKeys: Object.fromEntries(next.providers.filter(p => p.apiKey).map(p => [p.id, p.apiKey])),
     mcpTokens: Object.fromEntries(next.mcpServers.filter(m => m.token).map(m => [m.id, m.token!])),
-    ...(next.exaApiKey ? { exaApiKey: next.exaApiKey } : {}),
+    // undefined 不落墓碑；空串落墓碑，读取时据此区分“未设置”与“显式清空”。
+    ...(next.exaApiKey === undefined ? {} : { exaApiKey: next.exaApiKey }),
     ...(ttsApiKey ? { ttsApiKey } : {}),
   });
+  const { exaApiKey: _exaApiKey, ...fileSettings } = next;
   await writeJsonConfig(settingsFile(), {
     version: 2,
-    ...next,
-    exaApiKey: '',
+    ...fileSettings,
     providers: next.providers.map(p => ({ ...p, apiKey: '' })),
     mcpServers: next.mcpServers.map(({ token: _token, ...rest }) => rest),
   });

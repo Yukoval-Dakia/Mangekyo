@@ -46,13 +46,13 @@ export function registerBuiltinConnectors(registry: ConnectorRegistry, vault: Cr
   registry.register(createNotionConnector(vault));
   // 只注册有运行时解析点的凭据：mineru → host/core/intake.ts:mineruToken，exa → host/core/settings.ts:environmentExaApiKey。
   // 语音转写与视觉 OCR 凭据已收口到各自设置解析，不得在此重新引入无人解析的 connector 命名空间。
+  // MinerU 服务地址只认 MANGEKYO_MINERU_BASE_URL（由 mineru.ts 校验并消费），connector schema 不再重复配置 baseUrl。
   const specs: [ConnectorDescriptor, readonly string[]][] = [
     [{
       id: 'mineru', kind: 'ocr', label: 'MinerU 云端解析', description: '复杂 PDF / 扫描件云端版面解析与公式识别。',
       authModes: ['api_key'],
       configSchema: [
         { key: 'apiKey', label: 'API Token', type: 'secret', required: true, placeholder: '输入 MinerU Token' },
-        { key: 'baseUrl', label: '服务地址（可选）', type: 'url', required: false, placeholder: 'https://mineru.net' },
       ],
     }, ['MANGEKYO_MINERU_TOKEN']],
     [{

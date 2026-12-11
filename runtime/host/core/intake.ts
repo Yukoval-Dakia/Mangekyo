@@ -716,13 +716,9 @@ export const cloudIntakeSlot = 'activity.intakeCloudExtraction';
 export const cloudIntakeRoute = { deriver: 'activity.mineruExtraction' };
 export type MineruClient = { submit: typeof submitMineru; read: typeof readMineru };
 
-export const mineruToken = () => {
-  const vault = createCredentialVault();
-  return (
-    vault.resolveSecretSync('connector:mineru', 'apiKey', []) ??
-    vault.resolveSecretSync('connector:mineru', 'token', ['MANGEKYO_MINERU_TOKEN'])
-  );
-};
+export const mineruToken = () =>
+  // connector:mineru 只有 apiKey 有写入方；env 作为同一字段的回退，不再读取无人写入的 token 字段。
+  createCredentialVault().resolveSecretSync('connector:mineru', 'apiKey', ['MANGEKYO_MINERU_TOKEN']);
 
 export const enqueueCloudIntake = (tx: DbTransaction, tick: Tick, intakeId: string) =>
   enqueueIntakeWork(tx, tick, cloudIntakeSlot, cloudIntakeRoute.deriver, intakeId);
