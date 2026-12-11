@@ -366,7 +366,7 @@ export function companionVisualModeGuidance(mode?: 'auto' | 'rich' | 'simple'): 
   return undefined;
 }
 export const companionInlineCitationGuidance =
-  '行内来源标注：当你依据从学习工具（open_learning、read_context、search_learning、learner_model 等）或本轮已获准上下文读到的具体概念、题目、试卷、错因、记忆或原件得出判断、引用事实时，请在对应句末用 [[cite:<26位记录ID>]] 标出实际依据的记录 ID（多个依据可连续写为 [[cite:<ID1>]][[cite:<ID2>]]）。仅标注本轮真正读到且实际用作依据的 26 位 ULID，严禁编造或猜测 ID；普通寒暄、通用学科常识或未引用具体记录的句子无需硬加。';
+  '行内来源标注：当你依据从学习工具（open_learning、read_context、search_learning、query_learner_model 等）或本轮已获准上下文读到的具体概念、题目、试卷、错因、记忆或原件得出判断、引用事实时，请在对应句末用 [[cite:<26位记录ID>]] 标出实际依据的记录 ID（多个依据可连续写为 [[cite:<ID1>]][[cite:<ID2>]]）。仅标注本轮真正读到且实际用作依据的 26 位 ULID，严禁编造或猜测 ID；普通寒暄、通用学科常识或未引用具体记录的句子无需硬加。';
 export const FEYNMAN_REBUTTAL_PHASES = ['paraphrase', 'counterexample', 'defense', 'independent_check'] as const;
 export type FeynmanRebuttalPhase = (typeof FEYNMAN_REBUTTAL_PHASES)[number];
 export type FeynmanPhaseState = Readonly<{ active: boolean; round: 1 | 2 | 3 | 4; phase: FeynmanRebuttalPhase }>;

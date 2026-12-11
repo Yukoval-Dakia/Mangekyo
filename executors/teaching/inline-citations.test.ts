@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCiteSuffix } from '@mangekyo/presentation-runtime/inline-citations';
 import { companionInlineCitationGuidance } from './teaching-skills.ts';
-import { runCompanionAgent as runStudyAgent } from './skills/companion-skill.ts';
+import { runCompanionAgent as runStudyAgent, runCompanionTurn } from './skills/companion-skill.ts';
+import { buildLearningToolSpecs, learningHostDefinitions, type LearningTools } from './learning-tools.ts';
+import { externalSourceReadDefinition } from './external-source-read-tool.ts';
+import { presentationTool } from './workspace-tools.ts';
 import { bodyOf, deps, providerModel, responseFrame, sseResponse, watchFetch } from './test/chat.ts';
 
 const validA = '01ARZ3NDEKTSV4RRFFQ69G5FAV', validB = '01BX5ZZKBKACTAV9WEVGEMMVRY', fakeId = '01HZYX1234567890ABCDEFGHJK';
@@ -35,10 +38,59 @@ describe('inline-citations', () => {
       tools: { workspace: { narrowSaves: true, writes: () => [], execute: async () => JSON.stringify({ ok: true, id: validA, title: '判别式错题' }) } },
     }, true);
     expect(seenSystems).toContain(companionInlineCitationGuidance);
+    const injectedCitationGuidance = seenSystems.find(content => content.includes('行内来源标注：'));
+    expect(injectedCitationGuidance).toBe(companionInlineCitationGuidance);
+    expect(injectedCitationGuidance).toContain('query_learner_model');
+    expect(injectedCitationGuidance).not.toMatch(/\blearner_model\b/);
     expect(deltas.some(c => c.includes('[[') && !c.includes(']]'))).toBe(false);
     expect([deltas.join(''), result.message]).toEqual([`你上次在判别式题上漏了定义域[[cite:${validA}]]。`, `你上次在判别式题上漏了定义域[[cite:${validA}]]。`]);
 
     watchFetch().mockResolvedValue(sseResponse(responseFrame({ content: `普通回答 [[cite:${fakeId}]]。` }, providerModel, 'stop') + 'data: [DONE]\n\n'));
     expect((await runStudyAgent([{ role: 'user', content: '你好' }], { ...deps }, true)).message).toBe('普通回答。');
+  });
+
+  it('keeps companion prompt tool mentions within the active mode canonical tool set', async () => {
+    const definitions = learningHostDefinitions(true, ['tutoring'], presentationTool({}, ''), externalSourceReadDefinition, true);
+    const host: LearningTools = {
+      definitions,
+      freezeDiscoveredTools: true,
+      execute: async () => ({ ok: true, data: null }),
+      writeKeys: () => [],
+      preparePython: async () => ({ ok: true, values: [] }),
+      authorizeHandles: async () => ({ ok: true }),
+      writes: () => [],
+    };
+    const send = watchFetch().mockImplementation(async () =>
+      Response.json({ model: providerModel, choices: [{ message: { role: 'assistant', content: '好的。' } }] }),
+    );
+    const result = await runCompanionTurn('我上次错在哪？', [], '材料', {
+      ...deps,
+      provider: { ...deps.provider, visualMode: 'rich' },
+      learningTools: host,
+      teachCompanion: true,
+    });
+    expect(result.message).toBe('好的。');
+    const request = bodyOf(send.mock.calls[0]?.[1]) as {
+      messages: { role: string; content: string }[];
+      tools: { function: { name: string } }[];
+    };
+    const canonical = new Set([
+      ...request.tools.map(tool => tool.function.name),
+      ...buildLearningToolSpecs(host, providerModel).filter(spec => spec.discoverable).map(spec => spec.name),
+    ]);
+    // Activity ids, method-step kinds, manage_activity actions, GenUI node kinds, and the forbidden assessment field.
+    const nonToolPromptIdentifiers = new Set([
+      'assessment_contract', 'independent_check', 'independent_transfer', 'micro_canvas', 'pivot_actions',
+      'reconcile_schoolwork', 'report_overload', 'teach_companion',
+    ]);
+    const mentioned = new Set(
+      request.messages
+        .filter(message => message.role === 'system')
+        .flatMap(message => message.content.replace(/<[^>]*>/g, ' ').match(/[a-z][a-z0-9]*(?:_[a-z0-9]+)+/g) ?? [])
+        .filter(token => !nonToolPromptIdentifiers.has(token)),
+    );
+    expect([...mentioned].filter(name => !canonical.has(name))).toEqual([]);
+    expect(mentioned).toContain('query_learner_model');
+    expect(mentioned).not.toContain('learner_model');
   });
 });
