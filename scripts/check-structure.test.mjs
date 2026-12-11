@@ -912,6 +912,14 @@ describe('check-structure Gate v2', () => {
     });
     expect(typeOnly.ok).toBe(true);
 
+    // `import type X = require(...)` is erased too; it must not be reported as a runtime edge.
+    const typeOnlyEquals = await check({
+      'modules/demo/tests/types.ts': 'export type Helper = number;\n',
+      'modules/demo/views/f.ts': "import type Helper = require('../tests/types.ts');\nexport type F = Helper;\n",
+    });
+    expect(typeOnlyEquals.ok).toBe(true);
+    expect(typeOnlyEquals.stats.testSupportImports).toBe(0);
+
     // Audited scaffolding is not production; spec/fixture scenarios may use test helpers.
     const scaffolding = await check({
       'modules/demo/tests/helper.ts': 'export const helper = 1;\n',

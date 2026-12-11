@@ -274,7 +274,7 @@ function checkTestSupportImport({
       if (specifier !== null && !pureExport(node)) report(node, specifier, 'export');
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       const specifier = literalText(node.moduleReference.expression);
-      if (specifier !== null) report(node, specifier, 'import');
+      if (specifier !== null && !node.isTypeOnly) report(node, specifier, 'import');
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression;
       if (callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === 'require')) {
