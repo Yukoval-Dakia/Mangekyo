@@ -1,5 +1,5 @@
 import { queryOne, scopedInsert } from './insert.ts';
-import type { Db, DbQuery, DbTransaction, LearnerId, LearnerScope, Tick } from './types.ts';
+import { snapshotClock, type Db, type DbQuery, type DbTransaction, type LearnerId, type LearnerScope, type ReadTransaction, type Tick } from './types.ts';
 
 export async function lockLearner(tx: DbQuery, learner: LearnerId): Promise<void> {
   const { rows } = await tx.query<{ id: string }>('SELECT id FROM learners WHERE id = $1 FOR UPDATE', [learner]);
@@ -17,9 +17,17 @@ export async function nextTick(tx: DbQuery, learner: LearnerId): Promise<Tick> {
   if (!row) throw new Error('Learner does not exist');
   return row.clock.toString() as Tick;
 }
+export const readManifestClock = async (tx: ReadTransaction) =>
+  (await queryOne<{ clock: Tick }>(tx, 'SELECT clock::text FROM learners WHERE id=$1', [tx.learner]))?.clock;
+export function createSnapshotTx(scope: LearnerScope, query: DbQuery['query'], locked: boolean): ReadTransaction {
+  const tx = { learner: scope.learner, query };
+  if (locked) return tx;
+  let clock: ReturnType<typeof readManifestClock> | undefined;
+  return { ...tx, [snapshotClock]: () => (clock ??= readManifestClock(tx)) };
+}
 export function createLearnerTx(scope: LearnerScope, query: DbQuery['query']): DbTransaction {
   const tx: DbTransaction = {
-    ...scope, query,
+    learner: scope.learner, query,
     insert: (table, values, options) => scopedInsert(tx, table, values, options),
     async withLearnerWrite<Result>(write: (tick: Tick) => Promise<Result>) {
       await lockLearner(tx, scope.learner);

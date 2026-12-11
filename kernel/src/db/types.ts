@@ -9,7 +9,8 @@ export type InsertOptions = Readonly<{ ignoreConflict?: true | readonly string[]
 export type QueryResult<Row> = Readonly<{ rows: readonly Row[]; rowCount: number }>;
 export type LearnerScope = Readonly<{ learner: LearnerId }>;
 export type DbQuery = { query<Row>(sql: string, params?: readonly SqlValue[]): Promise<QueryResult<Row>> };
-export type ReadTransaction = DbQuery & LearnerScope;
+export const snapshotClock = Symbol('snapshotClock');
+export type ReadTransaction = DbQuery & LearnerScope & { readonly [snapshotClock]?: () => Promise<Tick | undefined> };
 export type DbTransaction = ReadTransaction & {
   insert<Row>(table: string, values: InsertRow | readonly InsertRow[], options?: InsertOptions): Promise<QueryResult<Row>>;
   withLearnerWrite<Result>(write: (tick: Tick) => Promise<Result>): Promise<Result>;

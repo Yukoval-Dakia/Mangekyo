@@ -13,6 +13,7 @@ export { sealCandidate, submitCandidate, type CandidateHooks, type CandidatePoli
 export { gatherSnapshot, MissingSlotInputs } from './derivations/gather.ts';
 export { type SlotPropagationPolicy } from './derivations/propagation.ts';
 export { readCurrentSlotOutcome, readCurrentValueDerivations, readEffectiveSlotVersion } from './derivations/revalidate.ts';
+export { revalidateSnapshotManifest } from './derivations/revalidate.ts';
 export { createSettledDerivation } from './derivations/settled-value.ts';
 export {
   DurableJobFailure, type DurableJobHandler, type DurableJobManager, mountDurableJobRoutes, openDurableJobs
