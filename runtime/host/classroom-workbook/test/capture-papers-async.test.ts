@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { digest } from '../../../../executors/document-extraction/original.ts';
-import { commandId, createCommandReadContext, factId, type Revision } from '@mangekyo/kernel/host-api';
+import { commandId, createCommandReadContext, derivationId, factId, type Revision } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import type { PaperProcessPage } from '@mangekyo/module-capture/views/paper-process';
@@ -156,6 +156,61 @@ describe('non-blocking paper capture upload with retryId and single-page retry',
       expect(synced.visionStatus).toBe('ready');
       expect(synced.retryId).toBe(explicitRetryId);
       expect(synced.runId).toBe(explicitRetryId);
+    }, { postgres: false });
+  });
+
+  it('issues a paper pinned to the authorized layered extraction through the host read binding', { timeout: 25_000 }, async () => {
+    await withLearnerDatabase(studioLearner, async db => {
+      const [activity, capture] = await loadStudioTestModules('activity', 'capture');
+      const { send } = studioTestCommands(db, [capture], 'man219-paper', 'storage');
+      const sourceId = id('layered-source');
+      const layeredOriginal = { ...sampleOriginal, blobRef: 'layered-fixture' };
+      await send('capture.ingest', 'layered-source', {
+        id: sourceId, purpose: ['storage', 'teaching'],
+        envelope: {
+          kind: 'photo', occurredAt: at, recordedAt: at, retentionPolicy: 'retained', originals: [layeredOriginal],
+          unit: { kind: 'capture', title: '分层卷', blocks: [] },
+        },
+      });
+      const clock = (await db.query<{ clock: string }>(
+        'SELECT clock::text FROM learners WHERE id=$1', [studioLearner])).rows[0]!.clock;
+      const slotId = derivationId(stableId('man219-paper', 'layered-slot'));
+      const block = {
+        id: 'q1-prompt', parentId: null,
+        body: {
+          kind: 'capture', layer: 'prompt', itemId: 'q1', status: 'known', text: '1 + 1 = ?',
+          crop_ref: { original: 0, page: 1, bbox: [0.1, 0.1, 0.9, 0.9] },
+        },
+      };
+      const extraction = {
+        kind: 'value', value: {
+          basis: {
+            target: { id: sourceId, rev: 1 }, learner: studioLearner, accessEpoch: '0', modelMethod: 'fixture-v1',
+          },
+          originals: [layeredOriginal], blocks: [block],
+        },
+      };
+      const manifest = {
+        version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: clock,
+        inputs: [{ kind: 'fact', mode: 'pinned', id: sourceId, rev: 1, accessEpoch: '0' }],
+      };
+      await db.query(
+        `INSERT INTO derivations(learner_id,slot_type,slot_key,id,deriver,scope_keys,value,lifecycle,freshness,gather_tick,effective_tick,manifest)
+         VALUES ($1,$2,$3,$4,$5,'{}',$6,'effective','current',$7,$7,$8)`,
+        [studioLearner, 'capture.layeredExtraction', sourceId, slotId, 'capture/layered-extraction-v1',
+          JSON.stringify(extraction), clock, JSON.stringify(manifest)],
+      );
+      await db.query(
+        `INSERT INTO slot_state(learner_id,slot_type,slot_key,current_id,scope_keys) VALUES ($1,$2,$3,$4,'{}')`,
+        [studioLearner, 'capture.layeredExtraction', sourceId, slotId],
+      );
+      const papers = openCapturePapers(db, capture, activity, createStudioCommandHooks());
+      const issued = await papers.issue({
+        source: { id: sourceId, rev: 1 }, epoch: '0', layout: { lines: 60, columns: 80 },
+        extraction: { derivationId: slotId, sourceRev: 1, modelMethod: 'fixture-v1' },
+      });
+      expect(issued.title).toBe('分层卷');
+      expect(issued.issuanceId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     }, { postgres: false });
   });
 });

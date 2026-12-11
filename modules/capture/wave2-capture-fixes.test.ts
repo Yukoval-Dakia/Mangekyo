@@ -1,7 +1,8 @@
-import { factId, learnerId, stableId, type CommandContext, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
+import { derivationId, factId, FactNotFoundError, learnerId, stableId, type CommandContext, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
 import { pageLayoutManifest } from './views/anchored-pdf.ts';
 import correctIntake from './commands/intake-correction.ts';
+import issuePaper from './commands/issue-paper.ts';
 import { examPostmortem } from './views/exam-postmortem.ts';
 import { prepareIntakeCorrection } from './views/intake-operations.ts';
 import { openIssuedPaper, paperIssuance, paperIssuanceType, projectNewPaper } from './views/paper.ts';
@@ -129,4 +130,21 @@ it('recognizes full-width Chinese question marks as unclear and wraps bad materi
       id => id,
     ),
   ).toThrowError(RequestError);
+});
+
+it('rejects a pinned issuance dispatched without an authorized extraction reader with an explicit 409', async () => {
+  const source = makeFact(materialId, 'capture.source', {});
+  const input = paperIssuance({
+    source: { id: materialId, rev: 1 }, epoch: '0', layout: { lines: 60, columns: 80 },
+    extraction: { derivationId: derivationId(stableId('man219', 'slot')), sourceRev: 1, modelMethod: 'fixture-v1' },
+  });
+  const read = {
+    fact: async (id: typeof materialId) => {
+      if (id === materialId) return source;
+      throw new FactNotFoundError('missing');
+    },
+  } as unknown as ReadContext;
+  await expect(issuePaper.write({ learner, read } as CommandContext, input, undefined)).rejects.toMatchObject({
+    status: 409, message: '分层发卷需要经过授权的抽取读入口。',
+  });
 });
