@@ -57,7 +57,7 @@ import {
   violatesTextbookBlockAnchor,
 } from '@mangekyo/module-content/views/workspace-slice';
 import type { ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
-import { projectRecordFlow, textbookShelfMetadata } from '@mangekyo/module-learner/views/record-flow';
+import { projectRecordFlow, projectTextbookShelf } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
 import type { TextbookMasteryScope } from '@mangekyo/module-learner/views/textbook-mastery';
 import {
@@ -717,14 +717,13 @@ export function openTextbook(
           if (!fact) continue;
           const tb = fact.type === textbookPageType ? textbookPageFrom(fact) : undefined;
           if (tb?.archived) continue;
-          const linked = tb && shelfSnap
-            ? (projectRecordFlow(fact.ref.id, shelfSnap)?.graphNeighbors ?? [])
-                .filter(n => n.kind === 'concept' && isLinkEdgeKind(n.relation)) : [];
+          const { graphNeighbors, ...metadata } = tb && shelfSnap ? projectTextbookShelf(shelfSnap, fact.ref.id) : { graphNeighbors: [] };
+          const linked = graphNeighbors.filter(n => n.kind === 'concept' && isLinkEdgeKind(n.relation));
           const conceptIds = [...new Set(linked.map(n => n.id))], conceptTitles = [...new Set(linked.map(n => n.title))];
           const view = tb ? {
             title: tb.title, kind: 'textbook' as const, readOnly: false,
             ...(shelfSnap ? {
-              ...textbookShelfPage(tb), ...textbookShelfMetadata(shelfSnap, fact.ref.id),
+              ...textbookShelfPage(tb), ...metadata,
               ...(conceptTitles.length ? {
                 conceptIds, linkedConceptTitles: conceptTitles.slice(0, 4), linkedConceptCount: conceptTitles.length,
               } : {}),

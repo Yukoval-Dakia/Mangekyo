@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildCognitionInputsFromSnap, collectSingleConceptFaultWitnesses, describeBasisFact, indexRecordFlowSnapshot,
-  inferConceptKliProfile, projectAgentRecordFlow, projectRecordFlow, summarizeRecordFlowForList,
+  inferConceptKliProfile, projectAgentRecordFlow, projectRecordFlow, projectTextbookShelf, summarizeRecordFlowForList,
   type RawFlowDerivation, type RawFlowFact,
 } from './views/record-flow.ts';
 import { buildAuthoringBasis, type ConceptAuthoringOptions, type ConceptAuthoringQuery } from './views/authoring-basis.ts';
@@ -90,6 +90,60 @@ describe('modules/learner/record-flow (Track FLOW-1)', () => {
     const authoring = buildConceptAuthoringContext({ conceptId: ID_CONCEPT }, snap);
     expect([...authoring.stickingPoints, ...authoring.sourceSnippets].map(i => i.id)).not.toContain(ID_CRISIS);
     expect(authoring.witnessFactIds).not.toContain(ID_CRISIS);
+  });
+
+  it('counts unique direct and concept exercises and falls back to the first concept subject in graph order', () => {
+    const page = flowFact('page', 'content.textbookPage', '1', { title: '向量' });
+    const facts = [
+      flowFact('context', 'content.asset', '1', { kind: 'concept', title: '方向', scope: { subject: '几何' } }),
+      flowFact('linked', 'content.asset', '1', { kind: 'concept', title: '分解', subject: '代数' }),
+      flowFact('method', 'content.asset', '1', { kind: 'method', title: '正交分解' }),
+      ...['direct', 'context-only', 'linked-only', 'method-only'].map(id =>
+        flowFact(id, 'content.asset', '1', { kind: 'question', title: id })),
+      flowEdge('e1', '2', 'related_to', 'concept', 'context', 'chapter', page.id),
+      flowEdge('e2', '2', 'maps_to_chapter', 'concept', 'linked', 'chapter', page.id),
+      flowEdge('e3', '2', 'explains', 'concept', 'linked', 'chapter', page.id),
+      flowEdge('e4', '2', 'explains', 'method', 'method', 'chapter', page.id),
+      flowEdge('e5', '2', 'related_to', 'question', 'direct', 'chapter', page.id),
+      flowEdge('e6', '2', 'targets_concept', 'question', 'direct', 'concept', 'linked'),
+      flowEdge('e7', '2', 'targets_concept', 'question', 'context-only', 'concept', 'context'),
+      flowEdge('e8', '2', 'targets_concept', 'question', 'linked-only', 'concept', 'linked'),
+      flowEdge('e9', '2', 'targets_concept', 'question', 'method-only', 'method', 'method'),
+      flowEdge('e10', '2', 'targets_concept', 'question', 'unavailable', 'concept', 'linked'),
+    ];
+    const snap = indexRecordFlowSnapshot([page, ...facts], []);
+    const shelf = projectTextbookShelf(snap, page.id);
+    expect(shelf).toMatchObject({ subject: '几何', exerciseCount: 3 });
+    expect(shelf.graphNeighbors.map(n => [n.id, n.relation])).toEqual([
+      ['context', 'related_to'], ['linked', 'maps_to_chapter'], ['linked', 'explains'],
+      ['method', 'explains'], ['direct', 'related_to'],
+    ]);
+
+    const withSubject = { ...page, data: { title: '向量', discipline: '物理' } };
+    const ownSubject = projectTextbookShelf(indexRecordFlowSnapshot([withSubject, ...facts], []), page.id);
+    expect(ownSubject).toMatchObject({ subject: '物理', exerciseCount: 3 });
+  });
+
+  it('excludes crisis turns and duplicate edges before taking the first 24 neighbors', () => {
+    const page = flowFact('page', 'content.textbookPage', '1', { title: '向量' });
+    const turn = flowFact('turn', 'activity.studyTurn', '1', { sessionId: 'session' });
+    const questions = Array.from({ length: 25 }, (_, i) =>
+      flowFact(`q${i}`, 'content.asset', '1', { kind: 'question', title: `练习 ${i}` }));
+    const snap = indexRecordFlowSnapshot([
+      page, turn, ...questions,
+      flowEdge('crisis', '2', 'related_to', 'discussion', turn.id, 'chapter', page.id),
+      flowEdge('duplicate', '2', 'related_to', 'question', 'q0', 'chapter', page.id),
+      ...questions.map(q => flowEdge(`e-${q.id}`, '2', 'related_to', 'question', q.id, 'chapter', page.id)),
+    ], [{
+      id: 'care', slotType: 'activity.teachingFeedback', slotKey: turn.id,
+      value: { message: '危机转介卡片', carePause: { active: true, scope: 'nudges_and_paid_background' } },
+    }]);
+    const shelf = projectTextbookShelf(snap, page.id);
+    expect(shelf.exerciseCount).toBe(24);
+    expect(shelf.graphNeighbors.map(n => n.id)).toEqual(questions.slice(0, 24).map(q => q.id));
+    expect(projectRecordFlow(page.id, snap)?.graphNeighbors).toEqual(shelf.graphNeighbors);
+    expect(projectTextbookShelf(snap, turn.id)).toEqual({ graphNeighbors: [], exerciseCount: 0 });
+    expect(projectTextbookShelf(snap, 'missing')).toEqual({ graphNeighbors: [], exerciseCount: 0 });
   });
 
   it('builds bounded Chinese authoring context from an attempt and rejects missing sources', () => {
