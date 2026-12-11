@@ -215,8 +215,8 @@ describe('typed kernel query and store primitives', () => {
       });
 
       await db.snapshot({ learner }, async tx => {
-        const wm = await readRetrievalMaxTick(tx);
-        expect(wm?.tombstoneCount).toBe(0);
+        const wm = await readRetrievalMaxTick(tx, 'companion.memoryAssertion');
+        expect(wm).toMatchObject({ edgeTick: '1', tombstoneCount: 0 });
 
         const chain = await readReasoningChainBatch(tx, ['f-mem'], ['teaching', 'all']);
         expect(chain).toHaveLength(1);

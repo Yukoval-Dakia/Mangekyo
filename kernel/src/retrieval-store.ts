@@ -69,7 +69,7 @@ export const enableHnswIterativeScan = async (tx: DbQuery, ignoreError = false) 
   const p = tx.query('SET LOCAL hnsw.iterative_scan = relaxed_order');
   await (ignoreError ? p.catch(() => {}) : p);
 };
-export const readRetrievalMaxTick = (tx: ReadTransaction, factType = 'content.knowledgeEdge') => queryOne<Readonly<{
+export const readRetrievalMaxTick = (tx: ReadTransaction, factType: string) => queryOne<Readonly<{
   schemaName: string; edgeTick: string; learnerClock: string; tombstoneCount: number; inWriteTx: boolean;
 }>>(tx, `SELECT current_schema() AS "schemaName",
   COALESCE((SELECT MAX(changed_tick) FROM facts WHERE learner_id=$1 AND type=$2), 0)::text AS "edgeTick",

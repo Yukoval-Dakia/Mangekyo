@@ -1,6 +1,7 @@
 import { isRecord, listLiveFactRows, readRetrievalMaxTick } from '@mangekyo/kernel';
 import { asReadTx, type Point, type RetrievalTransaction, type Witness } from './types.ts';
 
+const knowledgeEdgeType = 'content.knowledgeEdge';
 const kinds = [
   'prereq_of', 'addresses_pitfall', 'contrasts_with', 'targets_concept',
   'variant_of', 'supports', 'supersedes', 'encompasses', 'subskill_of', 'confuses_with',
@@ -216,7 +217,7 @@ function lookupFromAdjacency(adj: ReadonlyMap<string, readonly GraphEdge[]>, roo
   return out.sort(byEdgeOrder).slice(0, limit);
 }
 async function loadLearnerEdgeAdjacency(tx: RetrievalTransaction): Promise<Map<string, GraphEdge[]>> {
-  const rows = await listLiveFactRows(asReadTx(tx), { types: ['content.knowledgeEdge'], purpose: 'teaching' });
+  const rows = await listLiveFactRows(asReadTx(tx), { types: [knowledgeEdgeType], purpose: 'teaching' });
   const edges: GraphEdge[] = [];
   for (const row of rows) {
     if (!isRecord(row.data)) continue;
@@ -230,7 +231,7 @@ async function loadLearnerEdgeAdjacency(tx: RetrievalTransaction): Promise<Map<s
   return buildAdjacencyMap(edges);
 }
 async function resolveAdjacencyIndex(tx: RetrievalTransaction): Promise<ReadonlyMap<string, readonly GraphEdge[]> | null> {
-  const wm = await readRetrievalMaxTick(asReadTx(tx));
+  const wm = await readRetrievalMaxTick(asReadTx(tx), knowledgeEdgeType);
   if (!wm || wm.inWriteTx) return null;
   if (wm.edgeTick === '0') return new Map();
   const [cacheSlot, versionKey] = [`${wm.schemaName}:${tx.learner}`, `${wm.edgeTick}:${wm.learnerClock}:${wm.tombstoneCount}`];
@@ -243,11 +244,6 @@ async function resolveAdjacencyIndex(tx: RetrievalTransaction): Promise<Readonly
   }
   adjacencyCache.set(cacheSlot, { key: versionKey, adj });
   return adj;
-}
-async function fetchEdges(
-  tx: RetrievalTransaction, roots: readonly string[], limit: number, adjIndex: ReadonlyMap<string, readonly GraphEdge[]> | null,
-) {
-  return !roots.length || limit <= 0 ? [] : lookupFromAdjacency(adjIndex ?? await loadLearnerEdgeAdjacency(tx), roots, limit);
 }
 const summaries: Readonly<Record<string, (from: string, to: string, moved: string) => string>> = {
   prereq_of: from => `${from}是前置概念`,
@@ -274,7 +270,8 @@ export async function recallGraph(tx: RetrievalTransaction, anchors: readonly st
   const adjIndex = frontier.length ? await resolveAdjacencyIndex(tx) : null;
   let considered = 0;
   for (let hop = 0; hop < 2 && frontier.length && nodes.size < MAX_NODES && considered < MAX_EDGES; hop++) {
-    const candidates = await fetchEdges(tx, frontier, MAX_EDGES - considered, adjIndex);
+    const adjacency = adjIndex ?? await loadLearnerEdgeAdjacency(tx);
+    const candidates = lookupFromAdjacency(adjacency, frontier, MAX_EDGES - considered);
     considered += candidates.length;
     const prior = new Set(frontier);
     frontier = [];
