@@ -5,9 +5,9 @@ import {
   attachPgNotificationListener,
   getDbNotificationBus,
   openDurableJobs,
-  parseSseText,
   WORK_OUTBOX_CHANNEL,
 } from '@mangekyo/kernel/host-api';
+import { parseSseText } from '@mangekyo/kernel';
 import { requestWork } from '../../../../kernel/src/work/index.ts';
 import { testDatabaseUrl } from '../../../../kernel/test/learner-database.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';

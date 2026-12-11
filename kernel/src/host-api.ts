@@ -30,7 +30,7 @@ export {
   externalSourceDenialOwner, type ExternalSourceGuard, type ExternalSourcePlannedResource, type ExternalSourceReadScope,
   type ExternalSourceRecipient, type ExternalSourceResourceAuthority, externalSourceResourceKey, ExternalSourceTemporaryError,
   ExternalSourceUncheckedError, ExternalSourceUnconfirmedError, type ExternalSourceVerifyOptions, type FactChange, factId, type FactId,
-  type FactIdsQuery, FactNotFoundError, FactReadDeniedError, type FactReadOptions, type FactRef, type FactSnapshot, type FactWrite,
+  type FactIdsQuery, FactNotFoundError, FactReadDeniedError, type FactReadOptions, type FactRef, type FactSnapshot,
   formatSseFrame, type GatherContext, guardAccess, hasTurnStreamTable, invalidateDerivationTree, invalidateFactViewDependents,
   isExternalSourceTransientError, isExternalSourceUnconfirmed, isFactNotFound, isFactReadDenied, isFactUnavailable, isJson,
   isKernelErrorKind, isRecord, type Json, type JsonObject, type LearnerContextAssemblerPort, learnerId, type LearnerId, LifecycleError,
@@ -38,11 +38,11 @@ export {
   listErasureRequestsRows, listExternalSourceDenials, listFactIds, listFactsStatus, listLiveFactRows, listPendingProposals,
   listRevisionProvenance, listSlotStates, listTombstonedIds, listWorkByFamily, listWorkRows, type LiveFactRow, lockLearner, type Manifest,
   manifestFactInputs, type ManifestInput, mapKernelError, markSlotFailed, type ModelCompetitionOutputV1, type OmissionLedgerEntry,
-  parseManifest, parseSseText, type PrivacyProfile, readable, readAvailable, readCommandsLog, type ReadContext, readCoRetrievalNeighbors,
+  parseManifest, type PrivacyProfile, readable, readAvailable, readCommandsLog, type ReadContext, readCoRetrievalNeighbors,
   readCurrentFactValues, readDerivationSlot, readEffectiveDerivation, readEffectReceipt, readFactCommandBirth, readFactOrigin,
   readFactRevHistory, readFactsWithRevs, readFactWatermarkState, readLatestSchemaMigration, readLearnerClock, readRevisionManifestTick,
   readSlotDerivations, readSlotStatus, type ReadTransaction, readTurnStreamEvents, recipientId, reclassifyRetrievalTiers,
-  revalidateManifest, type Revision, revisionsOnlyChangeGrants, searchFactsLexical, sendPgNotify, type SlotRef, snapshotFactReaders,
+  revalidateManifest, type Revision, revisionsOnlyChangeGrants, sendPgNotify, type SlotRef, snapshotFactReaders,
   stableId, type StalenessWatermarkCheck, storeSettledValue, type StudyMethodTemplateWire, SURFACE_BLOCK_MASKS, type Tick, timingSafeEqual,
   turnOnlyPurpose, upsertTurnStreamState, withLearnerLock
 } from './index.ts';

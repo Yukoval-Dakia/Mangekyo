@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const buildDirs = [
+export const buildDirs: readonly string[] = [
   'kernel/src',
   'kernel/dist',
   'modules/activity',
@@ -13,10 +13,15 @@ const buildDirs = [
   'modules/plan',
   'surfaces/shared/presentation',
   'modules/companion',
+  'executors/agent-platform',
+  'executors/code-sandbox',
   'executors/connectors',
   'executors/document-extraction',
-  'executors/temporal/src',
+  'executors/llm-transport',
+  'executors/memory-engine',
+  'executors/python-deriver',
   'executors/teaching',
+  'executors/temporal',
   'runtime',
 ];
 
