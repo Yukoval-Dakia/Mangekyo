@@ -203,7 +203,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 
 ### 跨包冻结契约（`.swarm-contracts/FROZEN.sha256`）
 
-由 `pnpm check:contracts` 强制校验（25 份核心跨包协议，含 5 份 `packages/contracts/*` 真实契约源文件，自动拒绝未冻结底层目标的纯重导空壳；变更须经正式契约评审与重签）：
+由 `pnpm check:contracts` 强制校验（29 份核心跨包协议，含 8 份 `packages/contracts/*` 真实契约源文件，自动拒绝未冻结底层目标的纯重导空壳；变更须经正式契约评审与重签）：
 - **C1 认知边界**：`cognition@6.1` 输入/输出契约与三态信念（`observed | prior_belief | unknown`）
 - **C2 呈现与判分桥**：`InteractiveArtifact` / GenUI 3.7 与 `MangekyoBridge` 载荷
 - **C3 耐久执行与车道调度**：`kernel/src/durable-jobs.ts`、`kernel/src/db/notifications.ts`、`executors/temporal/src/{lanes,worker-loop}.ts`
