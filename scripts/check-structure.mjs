@@ -91,6 +91,10 @@ const RUNTIME_HOST_LAYER_RANK = {
 };
 
 const RUNTIME_HOST_PACKAGE = '@mangekyo/runtime-host';
+// MAN-174: runtime/host's root is not a layer. Only the composition entry point may live
+// there, and it owns the single allowed non-literal dynamic import (loadHostModule).
+const RUNTIME_HOST_ROOT_FILE = 'runtime/host/server.ts';
+const RUNTIME_HOST_DYNAMIC_IMPORT_ALLOWANCE = 1;
 
 const MODULE_FIVE_CONSTRUCT_EXPORT_PREFIXES = [
   './facts/',
@@ -301,34 +305,48 @@ function literalText(node) {
   return null;
 }
 
+// import('x').T / typeof import('x') parse as ImportTypeNode whose argument is a
+// LiteralTypeNode. Non-literal type arguments stay null so callers fail closed.
+function importTypeSpecifierText(node) {
+  return ts.isLiteralTypeNode(node.argument) ? literalText(node.argument.literal) : null;
+}
+
 function lineOf(sourceFile, node) {
   return sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
 }
 
-// Returns { specifiers: string[], locations: { text, line }[], dynamicUnknown } for one
-// source file. import('expr') / require(expr) with a non-literal argument is counted in
-// dynamicUnknown so module callers can fail closed.
+// Returns { specifiers, locations, dynamicUnknown, dynamicUnknownNodes } for one source file.
+// import('expr') / require(expr) with a non-literal argument, and type-position
+// import(expr).T, are counted in dynamicUnknown so module callers can fail closed.
+// dynamicUnknownNodes keeps the AST nodes so the runtime host can allow its single plugin hook.
 function scanSpecifiers(sourceFile) {
   const specifiers = [];
   const locations = [];
-  let dynamicUnknown = 0;
+  const dynamicUnknownNodes = [];
   const record = (text, node) => {
     specifiers.push(text);
     locations.push({ text, line: lineOf(sourceFile, node) });
+  };
+  const recordDynamicUnknown = node => {
+    dynamicUnknownNodes.push(node);
   };
   const visit = node => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const spec = node.moduleSpecifier;
       if (spec) {
         const text = literalText(spec);
-        if (text === null) dynamicUnknown += 1;
+        if (text === null) recordDynamicUnknown(spec);
         else record(text, spec);
       }
+    } else if (ts.isImportTypeNode(node)) {
+      const text = importTypeSpecifierText(node);
+      if (text === null) recordDynamicUnknown(node);
+      else record(text, node);
     } else if (ts.isImportEqualsDeclaration(node)) {
       const ref = node.moduleReference;
       if (ts.isExternalModuleReference(ref)) {
         const text = literalText(ref.expression);
-        if (text === null) dynamicUnknown += 1;
+        if (text === null) recordDynamicUnknown(ref.expression);
         else record(text, ref.expression);
       }
     } else if (ts.isCallExpression(node)) {
@@ -338,14 +356,14 @@ function scanSpecifiers(sourceFile) {
       const isRequire = ts.isIdentifier(callee) && callee.text === 'require';
       if (isDynamicImport || isRequire) {
         const text = firstArg ? literalText(firstArg) : null;
-        if (text === null) dynamicUnknown += 1;
+        if (text === null) recordDynamicUnknown(firstArg ?? node);
         else record(text, firstArg);
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  return { specifiers, locations, dynamicUnknown };
+  return { specifiers, locations, dynamicUnknown: dynamicUnknownNodes.length, dynamicUnknownNodes };
 }
 
 function packageNameOf(specifier) {
@@ -724,13 +742,55 @@ function resolveRuntimeHostSelfSpecifier(specifier) {
   return resolved.startsWith('runtime/host/') ? resolved : null;
 }
 
+// Nearest named function owner of a dynamic specifier; used only to pin the runtime host's
+// single exempt plugin hook. Returns null when the specifier is not inside a named function.
+function enclosingFunctionName(node) {
+  let current = node.parent;
+  while (current) {
+    if (ts.isArrowFunction(current)) {
+      const parent = current.parent;
+      return ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name) ? parent.name.text : null;
+    }
+    if (ts.isFunctionDeclaration(current) || ts.isFunctionExpression(current)) return current.name?.text ?? null;
+    if (ts.isMethodDeclaration(current) || ts.isConstructorDeclaration(current) || ts.isSourceFile(current)) return null;
+    current = current.parent;
+  }
+  return null;
+}
+
+// MAN-174: runtime must stay statically analyzable. The one exception is
+// runtime/host/server.ts's loadHostModule, which resolves operator-supplied plugin modules at
+// boot; a second non-literal import inside that hook is not exempt.
+function unexemptRuntimeDynamicUnknown(relToRoot, dynamicUnknownNodes) {
+  let exempt = 0;
+  let unexempt = 0;
+  for (const node of dynamicUnknownNodes) {
+    const allowed = relToRoot === RUNTIME_HOST_ROOT_FILE
+      && exempt < RUNTIME_HOST_DYNAMIC_IMPORT_ALLOWANCE
+      && enclosingFunctionName(node) === 'loadHostModule';
+    if (allowed) exempt += 1;
+    else unexempt += 1;
+  }
+  return unexempt;
+}
+
 // Scope: production source only. Test, fixture, and generated files are filtered out by
 // isSourceFile before this runs and are explicitly exempt from the layer DAG: runtime/host tests
 // legitimately import across layers to assemble scenarios, and counting them would require a
 // separate test-layer ratchet with its own baseline. See docs/ARCHITECTURE.md §6.1 item 8.
+// MAN-174: the host root (runtime/host/*.ts, depth 3) is not a layer, so it used to escape this
+// DAG entirely. Only the explicit entry point may stay there; any other root file is rejected
+// instead of being silently skipped.
 function findRuntimeHostLayerViolations(relToRoot, filePath, rootDir, specifiers) {
   const srcParts = relToRoot.split('/');
-  if (srcParts[0] !== 'runtime' || srcParts[1] !== 'host' || srcParts.length < 4) return [];
+  if (srcParts[0] !== 'runtime' || srcParts[1] !== 'host') return [];
+  if (srcParts.length === 3) {
+    if (relToRoot === RUNTIME_HOST_ROOT_FILE) return [];
+    return [
+      `${relToRoot}: runtime/host root file escapes the layer DAG; only ${RUNTIME_HOST_ROOT_FILE} may live at the host root (move orchestration into runtime/host/<layer>/)`,
+    ];
+  }
+  if (srcParts.length < 4) return [];
   const srcLayer = srcParts[2];
   if (!(srcLayer in RUNTIME_HOST_LAYER_RANK)) return [];
   const srcRank = RUNTIME_HOST_LAYER_RANK[srcLayer];
@@ -760,10 +820,10 @@ function findRuntimeHostLayerViolations(relToRoot, filePath, rootDir, specifiers
 
 // hostDeepInternalImports (ADR-0018): count one hit per literal import/export/require
 // specifier that starts with "./" or "../" and resolves into modules/, executors/, or
-// kernel/. Type-only imports are counted too; relative paths are the debt even when the
-// target file is otherwise public, because the package specifier is the only legal form.
-// Bare package specifiers, imports inside runtime/host itself, non-literal dynamic
-// specifiers, and test/fixture/generated files are out of scope.
+// kernel/. Type-only imports and type-position import('x').T are counted too; relative paths
+// are the debt even when the target file is otherwise public, because the package specifier is
+// the only legal form. Bare package specifiers, imports inside runtime/host itself, non-literal
+// dynamic specifiers, and test/fixture/generated files are out of scope.
 function findHostDeepInternalImports(relToRoot, filePath, rootDir, sourceFile) {
   const hits = [];
   const record = (node, specifier) => {
@@ -781,6 +841,9 @@ function findHostDeepInternalImports(relToRoot, filePath, rootDir, sourceFile) {
   const visit = node => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const specifier = node.moduleSpecifier ? literalText(node.moduleSpecifier) : null;
+      if (specifier !== null) record(node, specifier);
+    } else if (ts.isImportTypeNode(node)) {
+      const specifier = importTypeSpecifierText(node);
       if (specifier !== null) record(node, specifier);
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       const specifier = literalText(node.moduleReference.expression);
@@ -1278,13 +1341,21 @@ export async function checkStructure(root) {
       }
 
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-      const { specifiers, dynamicUnknown } = scanSpecifiers(sourceFile);
+      const { specifiers, dynamicUnknown, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
       semanticHits.dangerousHtml.push(...findDangerousHtml(relToRoot, sourceFile));
 
       if ((group.kind === 'module' || group.kind === 'contracts' || group.kind === 'presentationRuntime') && dynamicUnknown > 0) {
         violations.push(
           `${relToRoot}: ${dynamicUnknown} dynamic import/require call(s) with non-literal specifier; ${group.kind} must use static literal specifiers`,
         );
+      }
+      if (group.kind === 'runtime') {
+        const unexempt = unexemptRuntimeDynamicUnknown(relToRoot, dynamicUnknownNodes);
+        if (unexempt > 0) {
+          violations.push(
+            `${relToRoot}: ${unexempt} dynamic import/require call(s) with non-literal specifier; runtime must use static literal specifiers (only ${RUNTIME_HOST_ROOT_FILE} loadHostModule may load dynamically)`,
+          );
+        }
       }
       if (group.kind === 'module' || group.kind === 'contracts' || group.kind === 'presentationRuntime') {
         for (const v of findForbiddenRuntimeAccess(relToRoot, sourceFile)) violations.push(v);
