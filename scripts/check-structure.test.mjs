@@ -790,6 +790,27 @@ describe('check-structure Gate v2', () => {
     expect(objectProp.ok).toBe(false);
     expect(objectProp.stats.semanticRatchets.dangerousHtml).toBe(1);
 
+    const computedProp = await check({
+      'surfaces/web/src/inject-computed.ts': "export const props = { ['dangerouslySetInnerHTML']: { __html: '<b>x</b>' } };\n",
+    });
+    expect(computedProp.ok).toBe(false);
+    expect(computedProp.stats.semanticRatchets.dangerousHtml).toBe(1);
+
+    const shorthandProp = await check({
+      'surfaces/web/src/inject-shorthand.ts': [
+        "const dangerouslySetInnerHTML = { __html: '<b>x</b>' };",
+        'export const props = { dangerouslySetInnerHTML };',
+      ].join('\n'),
+    });
+    expect(shorthandProp.ok).toBe(false);
+    expect(shorthandProp.stats.semanticRatchets.dangerousHtml).toBe(1);
+
+    const elementAccess = await check({
+      'surfaces/web/src/inject-element-access.ts': "export const read = (el: any) => el['dangerouslySetInnerHTML'];\n",
+    });
+    expect(elementAccess.ok).toBe(false);
+    expect(elementAccess.stats.semanticRatchets.dangerousHtml).toBe(1);
+
     const clean = await check({
       'surfaces/web/src/plain.tsx': "export const Plain = ({ text }: { text: string }) => <span>{text}</span>;\n",
     });
@@ -802,6 +823,22 @@ describe('check-structure Gate v2', () => {
     });
     expect(testOnly.ok).toBe(true);
     expect(testOnly.stats.semanticRatchets.dangerousHtml).toBe(0);
+  });
+
+  it('keeps text-level HTML sink writes at zero outside the exact two-file allowlist (MAN-237)', async () => {
+    const leakingSink = await check({
+      'runtime/companion/canvas.ts': "export function mount(el: HTMLElement, html: string) { el.innerHTML = html; }\n",
+    });
+    expect(leakingSink.ok).toBe(false);
+    expect(leakingSink.stats.semanticRatchets.htmlSinkWrites).toBe(1);
+    expect(leakingSink.violations.some(v => v.includes('ratchet [htmlSinkWrites]'))).toBe(true);
+
+    const allowlistedKits = await check({
+      'packages/presentation-runtime/micro-canvas-kit.ts': "export const mount = (el: any, html: string) => { el.innerHTML = html; };\n",
+      'runtime/host/core/http-kit.ts': "export const write = (el: any, html: string) => { el.innerHTML = html; };\n",
+    });
+    expect(allowlistedKits.ok).toBe(true);
+    expect(allowlistedKits.stats.semanticRatchets.htmlSinkWrites).toBe(0);
   });
 
   it('keeps @mangekyo/runtime-host self-package subpaths inside the layer DAG (MAN-183)', async () => {
