@@ -25,12 +25,17 @@ const WEB_JS_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
 
 const TEST_FILE_PATTERN =
   /(?:^|\/)(?:tests?|__tests__|fixtures)(?:\/|$)|\.(?:test|spec|contract)\.[cm]?[jt]sx?$|\.d\.ts$/i;
+// Only real test entrypoints/directories are excluded from production auditing. A `*.spec.ts`
+// file or a bare `fixtures/` directory is audited because production logic can hide there.
+const TEST_SUPPORT_FILE_PATTERN =
+  /(?:^|\/)(?:tests?|__tests__)(?:\/|$)|\.test\.[cm]?[jt]sx?$|\.d\.ts$/i;
 const GENERATED_DIR_PATTERN =
   /(?:^|\/)(?:dist|build|out|coverage|node_modules)(?:\/|$)|\.min\.[cm]?[jt]sx?$/i;
 
-const HOST_FILE_PATTERN = /(?:^|\/)[^/]+-host\.[cm]?[jt]sx?$/i;
+const HOST_FILE_PATTERN =
+  /(?:^|\/)[^/]*(?:-host(?:-[^/]+)?|[a-z0-9]Host[A-Za-z0-9]*)\.[cm]?[jt]sx?$/i;
 const SMUGGLED_HOST_FILE_PATTERN =
-  /(?:^|\/)(?:[^/]+-host(?:-[^/]+)?|studio-[^/]+)\.[cm]?[jt]sx?$/i;
+  /(?:^|\/)[^/]*(?:-host(?:-[^/]+)?|[a-z0-9]Host[A-Za-z0-9]*(?:-[^/]+)?|studio-[^/]+)\.[cm]?[jt]sx?$/i;
 const CORE_DML_PATTERN =
   /\b(?:INSERT\s+INTO|UPDATE(?:\s+ONLY)?|DELETE\s+FROM(?:\s+ONLY)?)\s+(?:(?:[A-Za-z_][A-Za-z0-9_]*|"[^"]+"|\$\{\.\.\.\})\.)?"?(?:facts|fact_revs|derivations|slot_state|effects|work)"?\b/gi;
 
@@ -108,11 +113,6 @@ const MODULE_FIVE_CONSTRUCT_EXPORT_PREFIXES = [
 
 function normalizeRel(relPath) {
   return relPath.split(path.sep).join('/');
-}
-
-function isTestOrGeneratedPath(relPath) {
-  const normalized = normalizeRel(relPath);
-  return TEST_FILE_PATTERN.test(normalized) || GENERATED_DIR_PATTERN.test(normalized);
 }
 
 // MAN-196: tests may depend on real implementations downward (kernel ← executors ←
@@ -214,12 +214,28 @@ async function scanTestLayerInversions({
 
 function isSourceFile(relPath) {
   const ext = path.extname(relPath).toLowerCase();
-  return SOURCE_EXTENSIONS.has(ext) && !isTestOrGeneratedPath(relPath);
+  const normalized = normalizeRel(relPath);
+  return SOURCE_EXTENSIONS.has(ext)
+    && !GENERATED_DIR_PATTERN.test(normalized)
+    && !TEST_SUPPORT_FILE_PATTERN.test(normalized);
+}
+
+// Line budgets stay production-only: test scaffolding that is now audited for semantic
+// violations (`.spec.*`, `fixtures/`) must not silently raise the shrink-only line ceilings.
+function isBudgetSourceFile(relPath) {
+  return isSourceFile(relPath) && !TEST_FILE_PATTERN.test(normalizeRel(relPath));
 }
 
 function isWebSourceFile(relPath) {
   const ext = path.extname(relPath).toLowerCase();
-  return WEB_SOURCE_EXTENSIONS.has(ext) && !isTestOrGeneratedPath(relPath);
+  const normalized = normalizeRel(relPath);
+  return WEB_SOURCE_EXTENSIONS.has(ext)
+    && !GENERATED_DIR_PATTERN.test(normalized)
+    && !TEST_SUPPORT_FILE_PATTERN.test(normalized);
+}
+
+function isBudgetWebSourceFile(relPath) {
+  return isWebSourceFile(relPath) && !TEST_FILE_PATTERN.test(normalizeRel(relPath));
 }
 
 async function listSubdirectories(dir) {
@@ -376,17 +392,50 @@ function subpathOf(specifier, packageName) {
   return specifier === packageName ? '' : specifier.slice(packageName.length + 1);
 }
 
+function unwrapRuntimeExpression(node) {
+  while (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isSatisfiesExpression(node)
+  ) {
+    node = node.expression;
+  }
+  return node;
+}
+
+function runtimeMemberName(node) {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isElementAccessExpression(node)) return literalText(unwrapRuntimeExpression(node.argumentExpression));
+  return null;
+}
+
+function isGlobalObjectReference(node) {
+  const target = unwrapRuntimeExpression(node);
+  return ts.isIdentifier(target) && ['globalThis', 'global', 'window', 'self'].includes(target.text);
+}
+
+// Recognize the process object through parentheses, assertions, and element access, so
+// `(process as any).env` and `globalThis['process']['env']` cannot bypass the text comparison.
+function isProcessReference(node) {
+  const target = unwrapRuntimeExpression(node);
+  if (ts.isIdentifier(target)) return target.text === 'process';
+  if (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) {
+    return runtimeMemberName(target) === 'process' && isGlobalObjectReference(target.expression);
+  }
+  return false;
+}
+
 function isForbiddenRuntimePattern(node) {
   if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
     const target = node.expression.getText();
-    const member = ts.isPropertyAccessExpression(node)
-      ? node.name.text
-      : ts.isStringLiteral(node.argumentExpression) ? node.argumentExpression.text : null;
-    if (member === 'env' && (target === 'process' || target === 'globalThis.process' || target === 'global.process')) {
+    const member = runtimeMemberName(node);
+    if (member === 'env' && isProcessReference(node.expression)) {
       return 'process.env';
     }
     if (member === 'fetch' && ['globalThis', 'global', 'window', 'self'].includes(target)) return 'global fetch';
-    if (member === 'argv' && (target === 'process' || target === 'globalThis.process' || target === 'global.process')) {
+    if (member === 'argv' && isProcessReference(node.expression)) {
       return 'process.argv';
     }
     if (member === 'sendBeacon' && target === 'navigator') return 'navigator.sendBeacon';
@@ -450,7 +499,15 @@ function findPackedExecutableStatements(relToRoot, sourceFile) {
     }
   };
   const visit = node => {
-    if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+    // ModuleBlock is the body of `declare module`/namespace and is not a Block. Class static
+    // blocks already expose a Block body, but both statement containers must stay audited.
+    if (
+      ts.isSourceFile(node) ||
+      ts.isBlock(node) ||
+      ts.isModuleBlock(node) ||
+      ts.isCaseClause(node) ||
+      ts.isDefaultClause(node)
+    ) {
       inspect(node.statements);
     }
     ts.forEachChild(node, visit);
@@ -459,21 +516,44 @@ function findPackedExecutableStatements(relToRoot, sourceFile) {
   return packed;
 }
 
-// AST-aware anti-compression check: detects production code lines exceeding MAX_CODE_LINE_LENGTH
-// while excluding pure comment lines and lines dominated by a single unbroken string/template/regex/JSX-text literal.
+// Comment ranges are trivia, not AST nodes. Collect them from every token's leading and
+// trailing trivia so a line that merely starts with `/*` is not treated as comment-only.
+function collectCommentRanges(sourceFile) {
+  const source = sourceFile.text;
+  const ranges = [];
+  const seen = new Set();
+  const add = commentRanges => {
+    for (const range of commentRanges ?? []) {
+      const key = `${range.pos}:${range.end}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      ranges.push([range.pos, range.end]);
+    }
+  };
+  const visit = node => {
+    add(ts.getLeadingCommentRanges(source, node.getFullStart()));
+    add(ts.getTrailingCommentRanges(source, node.getFullStart()));
+    add(ts.getLeadingCommentRanges(source, node.getStart(sourceFile)));
+    add(ts.getTrailingCommentRanges(source, node.getStart(sourceFile)));
+    add(ts.getTrailingCommentRanges(source, node.end));
+    for (const child of node.getChildren(sourceFile)) visit(child);
+  };
+  visit(sourceFile);
+  return ranges;
+}
+
+// AST-aware anti-compression check: a line is overlong only when its code (everything that is
+// not comment trivia or a single literal token) exceeds the ceiling. This keeps long prompt
+// strings/comments legal without letting either material hide compressed executable code.
 function findOverlongCodeLines(relToRoot, sourceFile, source, limit = MAX_CODE_LINE_LENGTH) {
   const lines = source.split('\n');
   const candidateLines = new Set();
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (line.length <= limit) continue;
-    const trimmed = line.trim();
-    if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
-    candidateLines.add(i);
+    if (lines[i].length > limit) candidateLines.add(i);
   }
   if (candidateLines.size === 0) return [];
 
-  const exempt = new Set();
+  const exemptRanges = collectCommentRanges(sourceFile);
   const visit = node => {
     if (
       ts.isStringLiteral(node) ||
@@ -484,25 +564,46 @@ function findOverlongCodeLines(relToRoot, sourceFile, source, limit = MAX_CODE_L
       ts.isRegularExpressionLiteral(node) ||
       ts.isJsxText(node)
     ) {
-      const start = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-      const end = sourceFile.getLineAndCharacterOfPosition(node.getEnd());
-      for (let ln = start.line; ln <= end.line; ln += 1) {
-        if (!candidateLines.has(ln)) continue;
-        const lineLen = lines[ln].length;
-        const colStart = ln === start.line ? start.character : 0;
-        const colEnd = ln === end.line ? end.character : lineLen;
-        if (colEnd - colStart >= Math.max(140, lineLen * 0.55)) {
-          exempt.add(ln);
-        }
-      }
+      exemptRanges.push([node.getStart(sourceFile), node.getEnd()]);
     }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
 
+  const intervalsByLine = new Map();
+  for (const [start, end] of exemptRanges) {
+    if (end <= start) continue;
+    const startLoc = sourceFile.getLineAndCharacterOfPosition(start);
+    const endLoc = sourceFile.getLineAndCharacterOfPosition(end);
+    for (let ln = startLoc.line; ln <= endLoc.line; ln += 1) {
+      if (!candidateLines.has(ln)) continue;
+      const startCol = ln === startLoc.line ? startLoc.character : 0;
+      const endCol = ln === endLoc.line ? endLoc.character : lines[ln].length;
+      if (endCol <= startCol) continue;
+      const intervals = intervalsByLine.get(ln) ?? [];
+      intervals.push([startCol, endCol]);
+      intervalsByLine.set(ln, intervals);
+    }
+  }
+
   const hits = [];
   for (const ln of candidateLines) {
-    if (!exempt.has(ln)) {
+    const intervals = (intervalsByLine.get(ln) ?? []).sort((a, b) => a[0] - b[0]);
+    let covered = 0;
+    let currentStart = -1;
+    let currentEnd = -1;
+    for (const [start, end] of intervals) {
+      if (start > currentEnd) {
+        if (currentEnd > currentStart) covered += currentEnd - currentStart;
+        currentStart = start;
+        currentEnd = end;
+      } else if (end > currentEnd) {
+        currentEnd = end;
+      }
+    }
+    if (currentEnd > currentStart) covered += currentEnd - currentStart;
+    const codeLength = Math.max(0, lines[ln].length - covered);
+    if (codeLength > limit) {
       hits.push(`${relToRoot}:${ln + 1}: ${lines[ln].length} chars exceeds ${limit}-char code line ceiling`);
     }
   }
@@ -573,9 +674,20 @@ function collectExportTargets(value, out) {
   }
 }
 
+// A five-construct export key is canonical only when `..` cannot climb out of its own
+// construct directory. Returns the construct directory and whether the key stays inside it.
+function constructExportKeyInfo(exportKey) {
+  const prefix = MODULE_FIVE_CONSTRUCT_EXPORT_PREFIXES.find(candidate => exportKey.startsWith(candidate));
+  if (!prefix) return null;
+  const expectedDir = prefix.slice(2, -1);
+  return {
+    expectedDir,
+    keyStaysInside: path.posix.normalize(exportKey).startsWith(`${expectedDir}/`),
+  };
+}
+
 async function scanFakeModuleExports(moduleDirs) {
   const hits = [];
-  const allowedPrefixes = ['./facts/', './slots/', './views/'];
   for (const { dir, name } of moduleDirs) {
     const pkgPath = path.join(dir, 'package.json');
     let manifest;
@@ -587,13 +699,12 @@ async function scanFakeModuleExports(moduleDirs) {
     const exportsField = manifest?.exports;
     if (!exportsField || typeof exportsField !== 'object') continue;
     for (const [exportKey, exportVal] of Object.entries(exportsField)) {
-      const prefix = allowedPrefixes.find(candidate => exportKey.startsWith(candidate));
-      if (!prefix) continue;
-      const expectedDir = prefix.slice(2);
+      const info = constructExportKeyInfo(exportKey);
+      if (!info) continue;
       const targets = [];
       collectExportTargets(exportVal, targets);
-      const valid = targets.length > 0 && targets.every(target => (
-        target.startsWith('./') && path.posix.normalize(target).startsWith(expectedDir)
+      const valid = info.keyStaysInside && targets.length > 0 && targets.every(target => (
+        target.startsWith('./') && path.posix.normalize(target).startsWith(`${info.expectedDir}/`)
       ));
       if (!valid) {
         hits.push(`modules/${name}/package.json: export "${exportKey}" -> ${JSON.stringify(exportVal)}`);
@@ -617,7 +728,7 @@ async function scanModuleRootSubpathExports(moduleDirs) {
     if (!exportsField || typeof exportsField !== 'object') continue;
     for (const exportKey of Object.keys(exportsField)) {
       if (exportKey === '.') continue;
-      if (MODULE_FIVE_CONSTRUCT_EXPORT_PREFIXES.some(prefix => exportKey.startsWith(prefix))) continue;
+      if (constructExportKeyInfo(exportKey)?.keyStaysInside) continue;
       hits.push(`modules/${name}/package.json: non-five-construct export "${exportKey}"`);
     }
   }
@@ -1044,13 +1155,31 @@ function findModulePortsBags(relToRoot, sourceFile) {
   return hits;
 }
 
+const SERVICE_LOCATOR_NAMES = new Set(['registerStudioService', 'requireService']);
+
 function findServiceLocatorCalls(relToRoot, sourceFile) {
   const hits = [];
+  const importAliases = new Map();
+  const collectImportAliases = node => {
+    if (ts.isImportDeclaration(node) && node.importClause && !node.importClause.isTypeOnly) {
+      const bindings = node.importClause.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const element of bindings.elements) {
+          if (element.isTypeOnly) continue;
+          const importedName = (element.propertyName ?? element.name).text;
+          if (SERVICE_LOCATOR_NAMES.has(importedName)) importAliases.set(element.name.text, importedName);
+        }
+      }
+    }
+    ts.forEachChild(node, collectImportAliases);
+  };
+  collectImportAliases(sourceFile);
   const visit = node => {
     if (ts.isCallExpression(node)) {
       let calleeName = null;
-      if (ts.isIdentifier(node.expression)) calleeName = node.expression.text;
-      else if (ts.isPropertyAccessExpression(node.expression)) calleeName = node.expression.name.text;
+      if (ts.isIdentifier(node.expression)) {
+        calleeName = importAliases.get(node.expression.text) ?? node.expression.text;
+      } else if (ts.isPropertyAccessExpression(node.expression)) calleeName = node.expression.name.text;
       else if (ts.isElementAccessExpression(node.expression)) {
         calleeName = literalText(node.expression.argumentExpression);
       }
@@ -1366,8 +1495,11 @@ export async function checkStructure(root) {
       const relToRoot = normalizeRel(path.relative(rootDir, file));
       const source = await fs.readFile(file, 'utf8');
       const lines = lineCount(source);
-      totalLines += lines;
-      stats[`${group.kind}Files`] += 1;
+      const budgeted = isBudgetSourceFile(relToRoot);
+      if (budgeted) {
+        totalLines += lines;
+        stats[`${group.kind}Files`] += 1;
+      }
 
       if (lines > singleFileMax) {
         violations.push(`${relToRoot}: ${lines} lines exceeds ${singleFileMax} line limit`);
@@ -1503,12 +1635,14 @@ export async function checkStructure(root) {
     const ext = path.extname(file).toLowerCase();
     const source = await fs.readFile(file, 'utf8');
     const lines = lineCount(source);
-    stats.webFiles += 1;
-    stats.webLines += lines;
-    if (ext === '.css') {
-      stats.webCssLines += lines;
-    } else {
-      stats.webCodeLines += lines;
+    if (isBudgetWebSourceFile(relToRoot)) {
+      stats.webFiles += 1;
+      stats.webLines += lines;
+      if (ext === '.css') {
+        stats.webCssLines += lines;
+      } else {
+        stats.webCodeLines += lines;
+      }
     }
     if (lines > webFileMax) {
       violations.push(`${relToRoot}: ${lines} lines exceeds ${webFileMax} line limit`);
