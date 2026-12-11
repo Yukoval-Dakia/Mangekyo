@@ -4,6 +4,7 @@ import {
   readFactCommandBirth, readFactOrigin, readFactsWithRevs, readFactWatermarkState, readSlotDerivations,
   type FactId, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
+import { listCompletedCompanionTurns } from '../knowledge/companion-turn-reads.ts';
 
 const asObj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 const compareIdAsc = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -125,20 +126,6 @@ export const readMemoryChangeCounts = async (tx: ReadTransaction, factType: stri
   }
   return { rows: [{ corrections, forgotten }] };
 };
-
-export async function listCompletedCompanionTurns(
-  tx: ReadTransaction, slotType: string, teachingMethods: readonly string[], slotKey?: string,
-) {
-  const rows = await readSlotDerivations(tx, {
-    slotTypes: [slotType], derivers: teachingMethods, ...(slotKey !== undefined ? { slotKey } : {}), isShadow: false, lastOnly: true,
-  });
-  return rows.flatMap(d => {
-    const val = asObj(d.value);
-    return d.effectiveTick !== null && BigInt(d.effectiveTick) >= BigInt(d.gatherTick)
-      && val?.action === 'companion_reply' && !Object.hasOwn(val, 'carePause')
-      ? [{ id: d.slotKey, effectiveTick: d.effectiveTick }] : [];
-  });
-}
 
 export async function readResearchWatermark(
   tx: ReadTransaction, slotType: string, teachingMethods: readonly string[], purpose: string,

@@ -11,4 +11,3 @@ export * from './retention.ts';
 export * from './routes.ts';
 export * from './shadow-pk.ts';
 export * from './transparency.ts';
-export * from '../knowledge/workspace-read.ts';

@@ -60,11 +60,12 @@ import { scanForegroundActive } from './research-maintenance.ts';
 import { findResearchReviewWork, listResearchDeltas, listResearchReviewAttempts, readGrantedCorrectionBirth } from './research-reads.ts';
 import { factExists, listLiveFacts, purposeAllows } from './research-shared.ts';
 import {
-  activeRetentionReview, readWorksheet, readWorksheetById, retentionReviewAnchor, retentionReviewPermissionId,
+  activeRetentionReview, readWorksheet, readWorksheetById, retentionReviewAnchor,
   reviewAccess, reviewMaterialAvailable, workbookSource, worksheetPublication,
 } from './research-sources.ts';
 import {
-  currentResearchSettings as settings, initialResearchSettings, researchReader, settingsId, whenAvailable,
+  currentResearchSettings as settings, initialResearchSettings, researchReader, retentionReviewPermissionId,
+  settingsId, whenAvailable,
 } from '../knowledge/research-settings.ts';
 import {
   discoverUnderstandingTodos, newResearchWatermark, openUnderstandingExtraction,
