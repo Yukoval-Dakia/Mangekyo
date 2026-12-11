@@ -104,6 +104,15 @@ export type CommuteAudioBriefing = {
   readonly mediaSession: { readonly title: string; readonly artist: string; readonly album: string; readonly bookmarkActionLabel: string };
 };
 
+export type TodayExamTaper = {
+  readonly stage: 'steady' | 'quiet' | 'exam_day';
+  readonly date: string;
+  readonly title: string | null;
+  readonly stableTopics: readonly string[];
+  readonly pocketTopics: readonly string[];
+  readonly reviews: readonly { readonly title: string; readonly open: ActivityRef }[];
+};
+
 export type TodayPlanV2 = {
   day: string;
   openedAt: string;
@@ -118,7 +127,8 @@ export type TodayPlanV2 = {
   reentryPlan?: TodayReentryPlan | null;
   steadyStateNote?: { readonly lines: readonly [string, string, string] } | null;
   roamMode?: TodayRoamMode;
-  examTaper?: { readonly stage: 'steady' | 'quiet' | 'exam_day'; readonly date: string; readonly title?: string | null } | null;
+  examTaper?: TodayExamTaper | null;
+  anxious?: boolean;
   schoolStorm?: TodaySchoolStorm | null;
   signOffCard?: TodaySignOffCard;
   preClassHook?: TodayPreClassHook | null;

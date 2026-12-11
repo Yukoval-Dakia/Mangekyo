@@ -288,10 +288,8 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
         const { stage, date } = policy;
         return { taper: { stage, date, title: policy.title ?? null, stableTopics: [], pocketTopics: [], reviews: [] }, anxious };
       }
-      const { examTaper, items, protectedItems } = await organizer.today(url.searchParams);
-      const reviews = [...protectedItems, ...items.map(i => i.candidate)]
-        .flatMap(c => (c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : []));
-      return { taper: examTaper ? { ...examTaper, reviews } : null, anxious };
+      const { examTaper } = await organizer.today(url.searchParams);
+      return { taper: examTaper ?? null, anxious };
     });
     get('/api/today/open', (_p, url) => organizer.open(url.searchParams));
     const withWatermark = async <T>(

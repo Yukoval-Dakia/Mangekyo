@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button, SurfaceCard } from '../ui';
 import { startWorryDumpSession } from './exam-taper-worry-session';
 
-export function WorryDumpPad({ onFocus }: { readonly onFocus?: () => void }) {
+export function WorryDumpPad({ canOpen, onFocus }: { readonly canOpen: boolean; readonly onFocus?: () => void }) {
   const [open, setOpen] = useState(false);
   const [discarded, setDiscarded] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -27,6 +27,8 @@ export function WorryDumpPad({ onFocus }: { readonly onFocus?: () => void }) {
     if (focus && onFocus) onFocus();
     else launch.current?.focus();
   }
+
+  if (!canOpen && !open) return null;
 
   return (
     <SurfaceCard as="section" tone="lowest" className="tv2-focus">

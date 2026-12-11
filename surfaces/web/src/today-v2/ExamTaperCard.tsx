@@ -4,14 +4,9 @@ import { bindDeletionWatermark, observedDeletionWatermark } from '../deletion-wa
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { Button, SurfaceCard } from '../ui';
 import { handleSpaNavigation } from './shared';
-import { formatDayLabel } from './today-types';
+import { formatDayLabel, type TodayExamTaper } from './today-types';
 
-export type ExamTaperCardData = {
-  readonly stage: 'steady' | 'quiet' | 'exam_day';
-  readonly date: string;
-  readonly title: string | null;
-  readonly stableTopics: readonly string[];
-  readonly pocketTopics: readonly string[];
+export type ExamTaperCardData = Omit<TodayExamTaper, 'reviews'> & {
   readonly reviews: readonly { readonly title: string; readonly href: string }[];
   readonly steadyStateNote?: { readonly lines: readonly [string, string, string] } | undefined;
 };
