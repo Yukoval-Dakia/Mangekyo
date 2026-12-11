@@ -842,6 +842,72 @@ describe('check-structure Gate v2', () => {
     expect(externalRuntime.stats.semanticRatchets.runtimeHostLayerViolations).toBe(0);
   });
 
+  it('rejects undeclared runtime/host root files (MAN-174)', async () => {
+    // Depth-3 host root files used to escape the layer DAG; only the entry point is allowed now.
+    const allowedRoot = await check({ 'runtime/host/server.ts': 'export const boot = 1;\n' });
+    expect(allowedRoot.ok).toBe(true);
+    expect(allowedRoot.stats.semanticRatchets.runtimeHostLayerViolations).toBe(0);
+
+    const rootEscape = await check({
+      'runtime/host/glue.ts': "import { kb } from './knowledge/kb.ts';\nexport const glue = kb;\n",
+      'runtime/host/knowledge/kb.ts': 'export const kb = 1;\n',
+    });
+    expect(rootEscape.ok).toBe(false);
+    expect(rootEscape.stats.semanticRatchets.runtimeHostLayerViolations).toBe(1);
+    expect(rootEscape.violations.join('\n')).toContain(
+      'runtime/host/glue.ts: runtime/host root file escapes the layer DAG',
+    );
+  });
+
+  it('fails non-literal runtime dynamic imports except the single loadHostModule hook (MAN-174)', async () => {
+    const dynamicRuntime = await check({
+      'runtime/host/core/loader.ts': 'export const load = (p: string) => import(p);\n',
+      'runtime/host/core/legacy.ts': 'export const req = (p: string) => require(p);\n',
+    });
+    expect(dynamicRuntime.ok).toBe(false);
+    expect(dynamicRuntime.violations.join('\n')).toContain('runtime/host/core/loader.ts: 1 dynamic import/require');
+    expect(dynamicRuntime.violations.join('\n')).toContain('runtime/host/core/legacy.ts: 1 dynamic import/require');
+
+    const serverSource = extraImport => [
+      "import { pathToFileURL } from 'node:url';",
+      'const loadHostModule = async <T>(envName: string): Promise<T | undefined> => {',
+      '  const mod = process.env[envName];',
+      '  if (!mod) return undefined;',
+      '  const loaded = (await import(pathToFileURL(mod).href)) as T | undefined;',
+      ...(extraImport ? ['  const extra = (await import(pathToFileURL(`${mod}-extra`).href)) as T | undefined;'] : []),
+      ...(extraImport ? ['  return (loaded ?? extra) as T | undefined;'] : ['  return loaded;']),
+      '};',
+      'export const load = loadHostModule;',
+    ].join('\n');
+    const allowedHook = await check({ 'runtime/host/server.ts': serverSource(false) });
+    expect(allowedHook.ok).toBe(true);
+
+    const secondHook = await check({ 'runtime/host/server.ts': serverSource(true) });
+    expect(secondHook.ok).toBe(false);
+    expect(secondHook.violations.join('\n')).toContain('runtime/host/server.ts: 1 dynamic import/require');
+
+    const serverOutsideHook = await check({
+      'runtime/host/server.ts': 'export const load = (p: string) => import(p);\n',
+    });
+    expect(serverOutsideHook.ok).toBe(false);
+    expect(serverOutsideHook.violations.join('\n')).toContain('runtime/host/server.ts: 1 dynamic import/require');
+  });
+
+  it('counts type-position import() as a host deep internal import edge (MAN-174)', async () => {
+    const typeDeep = await check({
+      'runtime/host/core/typed.ts': [
+        "export type PlanToday = import('../../../modules/plan/today.ts').Today;",
+        "export type KernelHost = typeof import('../../../kernel/src/host-api.ts');",
+        'export const typed = 1;',
+      ].join('\n'),
+    });
+    expect(typeDeep.ok).toBe(false);
+    expect(typeDeep.stats.semanticRatchets.hostDeepInternalImports).toEqual({ modules: 1, executors: 0, kernel: 1 });
+    expect(typeDeep.violations.join('\n')).toContain(
+      'deep relative import "../../../modules/plan/today.ts" into modules/',
+    );
+  });
+
   it('counts moduleRootFiles per module and only shrinks the baseline downward', async () => {
     const baseFiles = {
       'modules/demo/package.json': JSON.stringify({
