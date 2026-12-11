@@ -29,8 +29,9 @@ import {
   claimUndoToken, confirmedTeachingMethod, learningToolsMethod, methodName,
   purpose as teachingPurpose, slotType as teachingSlotType, studioHost, studioLearner,
 } from '../core/identity.ts';
+import { listCompletedCompanionTurns } from '../knowledge/companion-turn-reads.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
-import { listCompletedCompanionTurns, listResearchForeground, readResearchWatermark } from './research-reads.ts';
+import { listResearchForeground, readResearchWatermark } from './research-reads.ts';
 import { purposeAllows } from './research-shared.ts';
 import { researchReader, whenAvailable } from '../knowledge/research-settings.ts';
 

@@ -6,11 +6,9 @@ import { projectWorksheet, type ReviewAccess } from '@mangekyo/module-companion/
 import { RequestError } from '../core/endpoint-kit.ts';
 import { stableId, storageRead } from '../core/identity.ts';
 import { readMissedPosttest } from '../knowledge/learner-radar.ts';
-import { researchReader, whenAvailable } from '../knowledge/research-settings.ts';
+import { researchReader, retentionReviewPermissionId, whenAvailable } from '../knowledge/research-settings.ts';
 
 export { reviewEvidence, retentionReviewAnchor, type ReviewEvidence } from '@mangekyo/module-companion/views/worksheet-policy';
-
-export const retentionReviewPermissionId = (key: string) => factId(stableId('retention-review-permission', key));
 
 export const worksheetPublication = (tx: ReadTransaction, attemptId: FactId, revision: number, epoch: string) =>
   resolveWorkPublication(

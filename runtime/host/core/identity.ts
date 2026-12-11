@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   commandId,
@@ -6,6 +5,7 @@ import {
   createCommandReadContext,
   factId,
   learnerId,
+  stableId,
   type Db,
   type FactId,
   type FactSnapshot,
@@ -18,8 +18,7 @@ import { loadModuleDirectory, type LoadedModule } from '@mangekyo/kernel/host-ap
 import { RequestError } from '@mangekyo/module-capture/views/request';
 import { createLearnerHost, type LearnerHost } from './learner-host.ts';
 
-export const stableId = (...parts: string[]): string =>
-  createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 26).toUpperCase();
+export { stableId };
 export const studioLearner = learnerId(stableId('studio', 'synthetic-histories-v1'));
 export const researchSettingsId = factId(stableId('research-settings', studioLearner));
 export const claimUndoToken = (command: string, id: string) => stableId('memory-undo-token', command, id);
