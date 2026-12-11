@@ -54,6 +54,7 @@ const SEMANTIC_RATCHET_KEYS = [
   'webAltTransportCalls',
   'hostDeepInternalImports',
   'dangerousHtml',
+  'htmlSinkWrites',
 ];
 
 const MODULE_ENTRY_FILENAMES = new Set([
@@ -508,22 +509,59 @@ function findOverlongCodeLines(relToRoot, sourceFile, source, limit = MAX_CODE_L
   return hits;
 }
 
-// MAN-174 P3: raw HTML injection must stay on the single MathText path. Detect JSX
-// attributes, object-literal props, and property reads named dangerouslySetInnerHTML.
+// MAN-174 P3 / MAN-237: raw HTML injection is gated to audited presentation paths.
+// Detect JSX attributes, object-literal props (literal, shorthand, or computed names),
+// property reads, and element-access reads named dangerouslySetInnerHTML.
+const DANGEROUS_HTML_PROP = 'dangerouslySetInnerHTML';
+
+function isDangerousHtmlName(node) {
+  if (ts.isIdentifier(node)) return node.text === DANGEROUS_HTML_PROP;
+  return literalText(node) === DANGEROUS_HTML_PROP;
+}
+
 function findDangerousHtml(relToRoot, sourceFile) {
   const hits = [];
-  const report = node => hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: dangerouslySetInnerHTML`);
+  const report = node => hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: ${DANGEROUS_HTML_PROP}`);
   const visit = node => {
-    if (ts.isJsxAttribute(node) && node.name.getText(sourceFile) === 'dangerouslySetInnerHTML') report(node);
-    else if (ts.isPropertyAssignment(node)) {
-      const name = node.name;
-      if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) {
-        if (name.text === 'dangerouslySetInnerHTML') report(node);
-      }
-    } else if (ts.isPropertyAccessExpression(node) && node.name.text === 'dangerouslySetInnerHTML') report(node);
+    if (ts.isJsxAttribute(node)) {
+      if (node.name.getText(sourceFile) === DANGEROUS_HTML_PROP) report(node);
+    } else if (ts.isPropertyAssignment(node)) {
+      if (!ts.isComputedPropertyName(node.name) && isDangerousHtmlName(node.name)) report(node);
+    } else if (ts.isShorthandPropertyAssignment(node)) {
+      if (node.name.text === DANGEROUS_HTML_PROP) report(node);
+    } else if (ts.isComputedPropertyName(node)) {
+      if (isDangerousHtmlName(node.expression)) report(node);
+    } else if (ts.isPropertyAccessExpression(node)) {
+      if (node.name.text === DANGEROUS_HTML_PROP) report(node);
+    } else if (ts.isElementAccessExpression(node)) {
+      if (isDangerousHtmlName(node.argumentExpression)) report(node);
+    }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
+  return hits;
+}
+
+// MAN-237: production raw-HTML sinks also hide inside strings (the micro-canvas kit
+// script and the http-kit bootstrap script). AST rules cannot see those, so a text-level
+// ratchet keeps innerHTML & co. at zero everywhere except the two hand-audited kit files.
+const HTML_SINK_WRITE_PATTERN =
+  /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment)\b/g;
+const HTML_SINK_WRITE_ALLOWLIST = new Set([
+  'packages/presentation-runtime/micro-canvas-kit.ts',
+  'runtime/host/core/http-kit.ts',
+]);
+
+function findHtmlSinkWrites(relToRoot, source) {
+  const normalized = normalizeRel(relToRoot);
+  if (HTML_SINK_WRITE_ALLOWLIST.has(normalized)) return [];
+  const hits = [];
+  const lines = source.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    for (const match of lines[i].matchAll(HTML_SINK_WRITE_PATTERN)) {
+      hits.push(`${normalized}:${i + 1}: raw HTML sink write "${match[0]}"`);
+    }
+  }
   return hits;
 }
 
@@ -1191,6 +1229,7 @@ export async function checkStructure(root) {
       webAltTransportCalls: 0,
       hostDeepInternalImports: emptyHostDeepImportCounts(),
       dangerousHtml: 0,
+      htmlSinkWrites: 0,
     },
     auditedCommands: 0,
     auditedDerivers: 0,
@@ -1312,6 +1351,7 @@ export async function checkStructure(root) {
     webAltTransportCalls: [],
     hostDeepInternalImports: emptyHostDeepImportHits(),
     dangerousHtml: [],
+    htmlSinkWrites: [],
   };
 
   for (const group of groups) {
@@ -1343,6 +1383,7 @@ export async function checkStructure(root) {
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
       const { specifiers, dynamicUnknown, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
       semanticHits.dangerousHtml.push(...findDangerousHtml(relToRoot, sourceFile));
+      semanticHits.htmlSinkWrites.push(...findHtmlSinkWrites(relToRoot, source));
 
       if ((group.kind === 'module' || group.kind === 'contracts' || group.kind === 'presentationRuntime') && dynamicUnknown > 0) {
         violations.push(
@@ -1468,6 +1509,7 @@ export async function checkStructure(root) {
     if (WEB_JS_EXTENSIONS.has(ext)) {
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
       semanticHits.dangerousHtml.push(...findDangerousHtml(relToRoot, sourceFile));
+      semanticHits.htmlSinkWrites.push(...findHtmlSinkWrites(relToRoot, source));
       for (const v of findPackedExecutableStatements(relToRoot, sourceFile)) {
         violations.push(v);
       }
@@ -1961,6 +2003,7 @@ async function main() {
       `rootFiles=${Object.values(r.moduleRootFiles).reduce((sum, count) => sum + count, 0)}, ` +
       `webRawFetch=${r.webRawFetchCalls}, webAltTransportCalls=${r.webAltTransportCalls}, ` +
       `dangerousHtml=${r.dangerousHtml}, ` +
+      `htmlSinkWrites=${r.htmlSinkWrites}, ` +
       `hostDeep(m/e/k)=${r.hostDeepInternalImports.modules}/` +
       `${r.hostDeepInternalImports.executors}/${r.hostDeepInternalImports.kernel}, ` +
       `testLayers=${result.stats.testLayerInversions}/${result.stats.testFilesAudited}; ` +
