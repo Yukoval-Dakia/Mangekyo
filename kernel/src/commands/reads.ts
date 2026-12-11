@@ -42,9 +42,7 @@ export type CommandReadWitness =
   | { readonly kind: 'slot'; readonly snapshot: DerivationSnapshot; readonly mode: SlotReadMode }
   | { readonly kind: 'range'; readonly slotType: string; readonly scope: JsonObject; readonly snapshot: RangeSnapshot };
 export interface CommandReadContextOptions { readonly onRead?: (witness: CommandReadWitness) => void }
-type ParsedFactOptions =
-  | { readonly mode: 'following'; readonly requirePurpose?: string }
-  | { readonly mode: 'pinned'; readonly rev: number };
+type ParsedFactOptions = { readonly mode: 'following' } | { readonly mode: 'pinned'; readonly rev: number };
 type FactRow = {
   readonly type: string; readonly current_rev: number; readonly access_epoch: string | bigint | number;
   readonly purpose: unknown; readonly retracted_rev: number | null; readonly rev: number | null;
@@ -73,9 +71,7 @@ const purposeAllows = (purposes: readonly string[], purpose: string) => purposes
 
 function parseFactOptions(options: FactReadOptions): ParsedFactOptions {
   if (options === null || typeof options !== 'object') failReq('Fact read options must be an object');
-  if (options.mode === 'following') {
-    return { mode: 'following', ...(options.requirePurpose === undefined ? {} : { requirePurpose: options.requirePurpose }) };
-  }
+  if (options.mode === 'following') return { mode: 'following' };
   if (options.mode === 'pinned') return { mode: 'pinned', rev: requireRevision(options.rev) };
   return failReq('Fact read mode must be pinned or following');
 }
@@ -91,8 +87,11 @@ function toPurposeList(value: unknown, column: string): string[] {
   }
   return value as string[];
 }
-const factColumns = 'f.type, f.current_rev, f.access_epoch, f.purpose, f.retracted_rev, r.rev, r.kind, ' +
-  'r.purpose AS revision_purpose, r.data';
+const factColumns = (purpose: string, required = purpose) =>
+  `f.type, f.current_rev, f.access_epoch, f.purpose, f.retracted_rev, r.rev, r.kind, r.purpose AS revision_purpose,
+   CASE WHEN (f.purpose @> ARRAY[${purpose}, ${required}] OR 'all'=ANY(f.purpose))
+         AND (r.purpose @> ARRAY[${purpose}, ${required}] OR 'all'=ANY(r.purpose))
+        THEN r.data END AS data`;
 const factNotErased = "NOT EXISTS (SELECT 1 FROM tombstones WHERE learner_id=f.learner_id AND kind='fact' AND id=f.id)";
 const slotDerivationColumns = `s.slot_key, s.current_id, s.last_id, s.last_error, d.id AS derivation_id, d.lifecycle,
   d.is_shadow, d.gather_tick::text, d.effective_tick::text, d.selection_ended_tick::text, d.invalidated_tick::text, d.value, d.manifest`;
@@ -101,11 +100,11 @@ async function readFact(tx: ReadTransaction, purpose: string, id: FactId, option
   const checkedId = requireFactId(id), parsed = parseFactOptions(options);
   const row = await queryOne<FactRow>(
     tx,
-    `SELECT ${factColumns},
+    `SELECT ${factColumns('$4::text', '$5::text')},
        CASE WHEN $3::integer IS NULL THEN ${followingRevisionFloor('f', '$4::text')} ELSE f.current_rev END AS equivalent_rev
      FROM facts f LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,COALESCE($3::integer, f.current_rev))
      WHERE f.learner_id=$1 AND f.id=$2 AND ${factNotErased}`,
-    [tx.learner, checkedId, parsed.mode === 'pinned' ? parsed.rev : null, purpose],
+    [tx.learner, checkedId, parsed.mode === 'pinned' ? parsed.rev : null, purpose, options.requirePurpose ?? purpose],
   );
   return projectFactRow(tx, purpose, checkedId, parsed, options, row);
 }
@@ -356,7 +355,7 @@ export function snapshotFactReaders(tx: ReadTransaction) {
       if (!missing.length) return;
       const rows = await queryRows<FactRow & { id: FactId }>(
         tx,
-        `SELECT f.id, ${factColumns}, ${followingRevisionFloor('f', '$3::text')} AS equivalent_rev
+        `SELECT f.id, ${factColumns('$3::text')}, ${followingRevisionFloor('f', '$3::text')} AS equivalent_rev
          FROM facts f LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
          WHERE f.learner_id=$1 AND f.id=ANY($2::text[]) AND ${factNotErased}`,
         [tx.learner, missing, purpose],
