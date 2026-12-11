@@ -70,6 +70,26 @@ describe('check-structure Gate v2', () => {
     expect(splitRuntime.violations.some(v => v.includes('runtime/ merged total'))).toBe(true);
   });
 
+  it('rejects relative deep imports of kernel from web and shared surfaces', async () => {
+    const webDeepImport = await check({
+      'surfaces/web/src/a.ts': "import { answerControlView } from '../../../kernel/src/answer-control-view.ts';\nexport { answerControlView };",
+    });
+    expect(webDeepImport.ok).toBe(false);
+    expect(webDeepImport.violations.some(v => v.includes('web must not depend directly on'))).toBe(true);
+
+    const sharedDeepImport = await check({
+      'surfaces/shared/a.ts': "import { factId } from '../../kernel/src/index.ts';\nexport { factId };",
+    });
+    expect(sharedDeepImport.ok).toBe(false);
+    expect(sharedDeepImport.violations.some(v => v.includes('shared must import kernel via package specifier'))).toBe(true);
+
+    // ADR-0018: the approved legacy type-only module exceptions must stay green.
+    const approvedTypeOnly = await check({
+      'surfaces/web/src/bank-question.tsx': "import type { X } from '../../../modules/activity/views/assessment-values';\nexport type A = X;",
+    });
+    expect(approvedTypeOnly.ok).toBe(true);
+  });
+
   it('does not swallow exam-spec.ts as a test file and counts CSS in surfaces/web totals', async () => {
     const contentRootBaseline = JSON.stringify({
       version: 2,

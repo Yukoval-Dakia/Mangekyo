@@ -1106,7 +1106,10 @@ function webBoundaryViolations(filePath, sourceFile, rootDir, contractsNames, pr
     const resolved = path.resolve(path.dirname(filePath), specifier);
     const relParts = normalizeRel(path.relative(rootDir, resolved)).split('/');
     if (relParts[0] === 'packages' && (relParts[1] === 'contracts' || relParts[1] === 'presentation-runtime')) return;
-    if (['modules', 'executors', 'runtime'].includes(relParts[0]) && !legacyWebImportAllowed(relToRoot, specifier, typeOnly)) {
+    if (
+      ['kernel', 'modules', 'executors', 'runtime'].includes(relParts[0])
+      && !legacyWebImportAllowed(relToRoot, specifier, typeOnly)
+    ) {
       report(node, `web must not depend directly on "${specifier}"`);
     }
   };
@@ -1687,16 +1690,18 @@ function checkImport({
     if (kind === 'shared') {
       if (
         (relParts[0] === 'surfaces' && relParts[1] === 'shared') ||
-        relParts[0] === 'kernel' ||
         (relParts[0] === 'packages' && (relParts[1] === 'contracts' || relParts[1] === 'presentation-runtime'))
       ) {
         return null;
+      }
+      if (relParts[0] === 'kernel') {
+        return `shared must import kernel via package specifier "${KERNEL_PACKAGE}"; got relative "${specifier}"`;
       }
       if (relParts[0] === 'surfaces') return `shared must not depend on other surfaces; got "${specifier}"`;
       if (['modules', 'executors', 'scripts', 'docs'].includes(relParts[0])) {
         return `shared must not depend on "${relParts[0]}"; got "${specifier}"`;
       }
-      return `shared relative import must stay inside surfaces/shared, kernel, or packages/{contracts,presentation-runtime}; got "${specifier}"`;
+      return `shared relative import must stay inside surfaces/shared or packages/{contracts,presentation-runtime}; import kernel via package specifier; got "${specifier}"`;
     }
     return null;
   }
