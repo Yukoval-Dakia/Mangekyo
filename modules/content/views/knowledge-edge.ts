@@ -2,7 +2,10 @@ import { FactNotFoundError, factId, type FactId, type FactSnapshot, type Revisio
 import { assetType, checkTextbookBasis, isPurposeWidenedContinuation, openAssetReference, parseAsset, type AssetReadContext } from './asset-contract.ts';
 import { pushMapValue } from './content-guard.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
-import { choice, compact, dedupeStrings, fields, findFact, hasPurpose, key, list, opt, pageId, record, revision, sourceUseOf, text, tick, unitInterval } from './parse.ts';
+import {
+  choice, compact, dedupeStrings, fields, findFact, hasPurpose, isPlainObject, key, list, opt, pageId,
+  record, revision, sourceUseOf, text, tick, ulidPattern, unitInterval,
+} from './parse.ts';
 
 export const knowledgeEdgeType = 'content.knowledgeEdge';
 export const createKnowledgeEdgeCommand = 'content.createKnowledgeEdge';
@@ -143,6 +146,38 @@ export function parseKnowledgeEdge(input: unknown): KnowledgeEdge {
       variant: opt(value.variant, variant), motifBridge: opt(value.motifBridge, parseMotifBridge), verification: opt(value.verification, sourceUse),
     }),
   };
+}
+
+const snapshotSourceUse = (endpoint: unknown) => {
+  const use = isPlainObject(endpoint) ? endpoint.sourceUse : undefined;
+  return isPlainObject(use) ? use : undefined;
+};
+
+export function conceptLinksFromSnap(
+  snap: { factsById: ReadonlyMap<string, { id: string; rev: number; type: string; data: unknown }> },
+  authorizedQuestions?: ReadonlyMap<string, number>,
+  assetFactType = assetType,
+) {
+  const links = [];
+  for (const fact of snap.factsById.values()) {
+    const { data } = fact;
+    if (fact.type !== knowledgeEdgeType || !isPlainObject(data) || data.kind !== 'targets_concept') continue;
+    const fromUse = snapshotSourceUse(data.from);
+    const questionId = String(fromUse?.id ?? '');
+    const questionRev = Number(fromUse?.rev);
+    const conceptId = String(snapshotSourceUse(data.to)?.id ?? '');
+    const qFact = snap.factsById.get(questionId);
+    if (
+      !ulidPattern.test(questionId) || !ulidPattern.test(conceptId) || !qFact || !snap.factsById.has(conceptId) ||
+      !Number.isSafeInteger(questionRev) || questionRev < 1 ||
+      (authorizedQuestions && qFact.type === assetFactType && !authorizedQuestions.has(questionId))
+    ) continue;
+    links.push({
+      questionId: factId(questionId), questionRev: questionRev as Revision, conceptId: factId(conceptId),
+      edgeRef: { id: factId(fact.id), rev: fact.rev as Revision, type: knowledgeEdgeType },
+    });
+  }
+  return links;
 }
 
 async function verifyEndpointFact(ctx: AssetReadContext, endpoint: KnowledgeEndpoint, fact: FactSnapshot | undefined, errorMsg: string) {

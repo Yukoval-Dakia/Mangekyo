@@ -87,6 +87,28 @@ export function questionSolutionFields(asset: QuestionAsset): QuestionSolutionFi
   });
 }
 
+const jsonText = (v: unknown): string | undefined =>
+  v == null ? undefined : typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v);
+
+export function questionContractHints(asset: QuestionAsset) {
+  const base = questionSolutionFields(asset);
+  const criteria = asset.assessment_contract ?? [];
+  const params = criteria.flatMap(c => isPlainObject(c.parameters) ? [c.parameters] : []);
+  const equivalentAnswers = params.flatMap(p =>
+    Array.isArray(p.equivalentAnswers)
+      ? p.equivalentAnswers.map(e => jsonText(isPlainObject(e) ? e.value : undefined)?.trim()).filter((v): v is string => Boolean(v))
+      : [],
+  );
+  const rubric = base.rubric ?? params.map(p => jsonText(p.rubric)?.trim()).find(Boolean);
+  const answer = base.answer ?? params.map(p => jsonText(p.referenceAnswer ?? p.value)?.trim()).find(Boolean) ?? equivalentAnswers[0];
+  const kcIds = criteria.flatMap(c =>
+    Array.isArray(c.kcLinks)
+      ? c.kcLinks.map(l => jsonText(isPlainObject(l) ? l.kcId : undefined)).filter((v): v is string => Boolean(v))
+      : [],
+  );
+  return { answer, rubric, equivalentAnswers, kcIds };
+}
+
 export function formatQuestionPromptWithSharedMaterials(
   question: { readonly prompt: string; readonly sharedMaterials?: readonly JsonObject[] | undefined },
 ): string {
