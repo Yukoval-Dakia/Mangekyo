@@ -38,7 +38,7 @@ import {
 } from '@mangekyo/module-companion/views/fault-pattern';
 import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import {
-  applyAssetQuestionSolutions, parseAsset, questionPrompt, resolveQuestionSharedMaterials,
+  applyAssetQuestionSolutions, parseAsset, questionContractHints, questionPrompt, resolveQuestionSharedMaterials,
 } from '@mangekyo/module-content/views/asset-contract';
 import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { mapDisplayedQuestionNumbers, ulidCursorPattern } from '@mangekyo/module-learner/views/diagnosis-slice';
@@ -59,7 +59,7 @@ import {
   sendJson, stableId, storageRead, studioHost, studyMethodRoutePack, submittedWatermark,
   type openIntake, type RoutePack, type StudioRouteKit,
 } from '../core/index.ts';
-import { loadExposedQuestionIds, questionContractHints, readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
+import { loadExposedQuestionIds, readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import type { openTextbook } from '../knowledge/textbook.ts';

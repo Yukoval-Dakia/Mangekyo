@@ -5,7 +5,8 @@ import { createPythonDeriverHost } from '../../../../executors/python-deriver/ho
 import { isCanonicalEvidenceSlice, isCanonicalEvidenceSliceV2 } from '../../../../executors/python-deriver/schema.ts';
 import { readConceptAttemptEvidence } from '../../../../modules/activity/views/concept-evidence.ts';
 import { buildGraphMasteryBatch, graphMasteryEvaluator } from '../../../../modules/activity/views/graph-mastery-evidence.ts';
-import { conceptLinksFromSnap, selectionEvidenceRows } from '../iqdb.ts';
+import { conceptLinksFromSnap } from '@mangekyo/module-content/views/knowledge-edge';
+import { selectionEvidenceRows } from '../iqdb.ts';
 import { buildCanonicalEvidenceSliceV2, adaptV1SliceToV2, adaptV2SliceToV1, formalItemCriteriaV2 } from '../../../../modules/learner/views/evidence-slice-v2.ts';
 import { extractConceptForecastSignals, projectBatchConceptMastery } from '../../../../modules/learner/views/knowledge-mastery.ts';
 import { buildSelectionEvidenceSlice, finalizeQuestionSelection, recallSelectionCandidates, sanitizeSelectionPlan } from '../../../../modules/learner/views/question-selection.ts';

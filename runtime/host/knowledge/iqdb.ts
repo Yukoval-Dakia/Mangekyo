@@ -44,14 +44,14 @@ import {
 import { verifyVerbatimGrounding } from '@mangekyo/module-content/views/reading-preflight';
 import { foldArchetypeClusters } from '@mangekyo/module-content/views/archetype-folding';
 import {
-  assetType, freezeQuestionAssessment, parseAsset, publicQuestionBlocks, questionPrompt, questionSolutionFields,
-  resolveQuestionSharedMaterials, type QuestionAsset,
+  assetType, freezeQuestionAssessment, parseAsset, publicQuestionBlocks, questionContractHints, questionPrompt,
+  questionSolutionFields, resolveQuestionSharedMaterials, type QuestionAsset,
 } from '@mangekyo/module-content/views/asset-contract';
 import { resolveKnowledgeEntity, type ResolvableEntityInput } from '@mangekyo/module-content/views/entity-resolver';
 import {
   intakeSharedParentSources, materialType, refreshIntakeQuestionSourcesCommand,
 } from '@mangekyo/module-content/views/intake-question-bank';
-import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import { conceptLinksFromSnap, knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import {
   classifySetQuestionTeachingError, parseQuestionMetaDraft, parseQuestionVerificationKey,
   parseSetQuestionTeachingInput, questionMetaDraftId, readQuestionState,
@@ -125,23 +125,6 @@ const tryParseQuestion = (fact: { type: string; value: Json } | undefined): Ques
       })
     : null;
 
-export function questionContractHints(asset: QuestionAsset) {
-  const base = questionSolutionFields(asset);
-  const criteria = asset.assessment_contract ?? [];
-  const params = criteria.map(c => rec(c.parameters));
-  const equivalentAnswers = params.flatMap(p =>
-    Array.isArray(p.equivalentAnswers)
-      ? p.equivalentAnswers.map(e => jsonText(rec(e).value)?.trim()).filter((v): v is string => Boolean(v))
-      : [],
-  );
-  const rubric = base.rubric ?? params.map(p => jsonText(p.rubric)?.trim()).find(Boolean);
-  const answer = base.answer ?? params.map(p => jsonText(p.referenceAnswer ?? p.value)?.trim()).find(Boolean) ?? equivalentAnswers[0];
-  const kcIds = criteria.flatMap(c =>
-    Array.isArray(c.kcLinks) ? c.kcLinks.map(l => jsonText(rec(l).kcId)).filter((v): v is string => Boolean(v)) : [],
-  );
-  return { answer, rubric, equivalentAnswers, kcIds };
-}
-
 export function selectionEvidenceRows(attempts: readonly SelectionEvidenceAttempt[], snap?: FlowGraphSnapshot) {
   const groups = new Map<string, SelectionEvidenceAttempt[]>();
   for (const row of attempts) {
@@ -197,34 +180,6 @@ export function selectionEvidenceRows(attempts: readonly SelectionEvidenceAttemp
   });
   events.sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at) || a.ref.localeCompare(b.ref));
   return { events, omissions: [...omissions.values()] };
-}
-
-export function conceptLinksFromSnap(
-  snap: { factsById: ReadonlyMap<string, { id: string; rev: number; type: string; data: unknown }> },
-  authorizedQuestions?: ReadonlyMap<string, number>,
-  assetFactType = 'content.asset',
-) {
-  const links = [];
-  for (const fact of snap.factsById.values()) {
-    const data = fact.type === 'content.knowledgeEdge' ? rec(fact.data) : undefined;
-    if (data?.kind !== 'targets_concept') continue;
-    const fromUse = rec(rec(data.from).sourceUse);
-    const [questionId, questionRev, conceptId] = [
-      String(fromUse.id ?? ''), Number(fromUse.rev), String(rec(rec(data.to).sourceUse).id ?? ''),
-    ];
-    const qFact = snap.factsById.get(questionId);
-    if (
-      !ulidExact.test(questionId) || !ulidExact.test(conceptId) || !qFact || !snap.factsById.has(conceptId) ||
-      !Number.isSafeInteger(questionRev) || questionRev < 1 ||
-      (authorizedQuestions && qFact.type === assetFactType && !authorizedQuestions.has(questionId))
-    )
-      continue;
-    links.push({
-      questionId: factId(questionId), questionRev: questionRev as Revision, conceptId: factId(conceptId),
-      edgeRef: { id: factId(fact.id), rev: fact.rev as Revision, type: 'content.knowledgeEdge' },
-    });
-  }
-  return links;
 }
 
 export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<ReadonlySet<string>> {
