@@ -220,14 +220,14 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（Shrink-Only 单调只降不升；普通 PR 只读校验，发版准备时由 `pnpm release:prepare` 末段运行 `pnpm ratchet:down` 统一压低基线，严禁抬高）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标（6.1.1 债务账本除外：它只登记未清零项的快照日期、目标与期限，数值仍以基线文件为唯一权威）。重设上限属于不可逆裁决，须经 Owner 批准并记入 ADR（一次性重设：[ADR-0017](adr/0017-shrink-only-baseline-reset-and-repayment.md)；`MAN-167` 的 `3,093L` 机械还款目标已由 [ADR-0023](adr/0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏，只按真实死代码/重复实现/热点复杂度清理）；任何 PR 不得夹带 `recalibrate baselines` 手改基线；基线上调必须由本次新增/修改的 `docs/adr/*.md` 正文显式提及该桶/子键（`pnpm check:baseline-direction`，见 [ADR-0021](adr/0021-baseline-raise-requires-adr.md)）。**本版已删除无依据的绝对规模「长期目标」**（见下）：
 
 - **默认硬顶（唯一可执行的行数上限）**：
-  - `kernel/`、单个 `modules/*`、单个 `executors/*`：**单文件**硬顶 15,000 行（`lineBudgets.singleFileMax`，`scripts/check-structure.mjs:1067,1243`）；包级上限由 `lineBudgets.{kernel,modules,executors}` 逐桶 Shrink-Only 约束。
+  - `kernel/`、单个 `modules/*`、单个 `executors/*`：**单文件**硬顶 15,000 行（`lineBudgets.singleFileMax`，由 `scripts/check-structure.mjs` 的 `checkStructure` 在收集行数后逐文件判定）；包级上限由 `lineBudgets.{kernel,modules,executors}` 逐桶 Shrink-Only 约束。行号易漂移，以符号为准。
   - `runtime/*`：**全部子包合并总计**受 `lineBudgets.runtimeTotal` 统一封顶（消除拆子包绕过漏洞）。
   - `packages/contracts/`：≤ 4,000 行（零外部依赖）；`packages/presentation-runtime/`：≤ 2,000 行（零外部第三方依赖，仅可依赖 `@mangekyo/contracts`）。
   - `surfaces/shared/`：≤ 2,000 行；`surfaces/web/`（含 TS/JS 与 CSS）：受 `lineBudgets.surfacesWeb` 统一封顶（单文件 ≤ 1,650 行）。
   - 跨语言测试健康度：由 `pnpm check:test-budget`（`test-health-report` 模式）按层统计 TS/JS 与 Python 非空测试占比；`modules`/`surfaces/web` 设诚实下限（见 [ADR-0029](adr/0029-test-architecture-gates.md)），warning 与下限不足均为非零失败，不再用机械上限抑制有效行为测试。
 - **`lineTargets` 已删键（ADR-0020 D3 选项 B / ADR-0023）**：`scripts/ratchet-baselines.json` 的 `lineTargets`（`12,000` / `6,000` / `35,000`）无依据、**没有任何脚本读取**，不参与 `check:structure`、`ratchet:down` 或 CI；R1 已从基线文件删除该键，当前 `rg lineTargets` 无命中。文档、PR 说明与验收**不得**再把这三个数当成目标、承诺或门禁；行数的唯一执行门禁是 `lineBudgets`（Shrink-Only）+ 单文件上限。
 - **复杂度信号仅手动参照**：`pnpm lint:complexity`（Biome cognitive complexity，告警后仍退出 0）与 `node scripts/hotspot-report.mjs`（own McCabe + 30 天变更）**不接 CI、不进 `release:prepare`、不构成门禁或验收**；只用于重构排序，基线快照见 `docs/planning/2026-12-09-complexity-baseline.md`。
-- **14 项语义防作弊棘轮（前 11 项目标清零至 `0`；`hostDeepInternalImports` 基线 `0/0/4`、实测 `0/0/0`，`614f93e5` 已把 `kernel` 4 条收口至 `@mangekyo/kernel/host-api`，基线待 `release:prepare` 收紧（`MAN-175`、`MAN-210`，见 6.1.1 账本）；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`runtimeHostLayerViolations` 与 `moduleRootFiles` 已清零（第 8、13 项），`dangerousHtml` 已清零（第 14 项））**：
+- **15 项语义防作弊棘轮（`scripts/ratchet-baselines.json` 的 `semanticRatchets` 共 15 个子键，当前基线全为 `0`；数值以基线文件为唯一权威；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`runtimeHostLayerViolations` 与 `moduleRootFiles` 已清零（第 8、13 项），`dangerousHtml` 与 `htmlSinkWrites` 已清零（第 14、15 项））**：
   1. `fakeModuleExports`：指向非真实 `facts/`、`slots/`、`views/` 文件的伪模块导出。
   2. `nonKernelRawSqlCalls`：`modules/*`、`runtime/*`、`executors/*` 内的裸 `.query(...)` 调用。
   3. `nonKernelCoreDmlWrites`：内核外对 `facts / fact_revs / derivations / slot_state / effects / work` 的直接 DML 写入。
@@ -239,23 +239,24 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   9. `moduleRootSubpathExports`：`modules/*/package.json` 暴露在五构件（`./facts/*`、`./commands/*`、`./slots/*`、`./derivers/*`、`./views/*`、`./blocks/*`）及包根 `.` 之外的非规范 subpath 导出。
   10. `webRawFetchCalls`：`surfaces/web/src/` 中绕过唯一传输层 `surfaces/web/src/api.ts` 的散落裸 `fetch()` 调用。
   11. `webAltTransportCalls`：`surfaces/web/src/` 中绕过唯一传输层 `surfaces/web/src/api.ts` 的原生 `XMLHttpRequest` / `EventSource` / `sendBeacon` / `WebSocket` 调用及静态别名绑定（见 [ADR-0034](adr/0034-web-transport-gate.md)）。
-  12. `hostDeepInternalImports`：`runtime/host/` 生产 `.ts` 中以相对路径深引 `modules/`、`executors/`、`kernel/` 内部文件的 import/export（含 type-only；分 `modules`、`executors`、`kernel` 三个独立 Shrink-Only 子计数，合法宿主引用面与分期目标见 [ADR-0018](adr/0018-host-deep-import-boundary.md)）。
+  12. `hostDeepInternalImports`：`runtime/host/` 生产源码（`SOURCE_EXTENSIONS` 8 种扩展名：`.ts`、`.tsx`、`.mts`、`.cts`、`.js`、`.jsx`、`.mjs`、`.cjs`）中以相对路径深引 `modules/`、`executors/`、`kernel/` 内部文件的 import/export（含 type-only；分 `modules`、`executors`、`kernel` 三个独立 Shrink-Only 子计数，合法宿主引用面与分期目标见 [ADR-0018](adr/0018-host-deep-import-boundary.md)）。
   13. `moduleRootFiles`：`modules/*` 根级（深度 1）仍停留在五构件目录之外的生产源文件数，按模块独立 Shrink-Only；排除包入口（`module.ts`/`index.*` 及 `package.json` `exports["."]` 目标）、测试、fixtures 与生成物。聚合目标：**v0.18.0 前 ≤100**（`check:structure` 输出的 `rootFiles=` 之和，`MAN-174` P4，已提前达成 0），**发布后愿景 0**（`MAN-176`）；即时强制仍是逐模块 Shrink-Only，**禁止**写成「目标 6」，也不得把发布后愿景 `0` 当成 v0.18.0 门禁。
   14. `dangerousHtml`：全层生产 TS/TSX 中的 `dangerouslySetInnerHTML` JSX 属性、对象属性与属性读取；原始 HTML 注入必须改走 `MathText`（KaTeX）或 `ArtifactView` 单一真相路径，公式与教材块不得自行拼接 KaTeX HTML（`MAN-174` P3）。
+  15. `htmlSinkWrites`：全层生产源码文本级的原始 HTML sink 写入，匹配 `innerHTML`、`outerHTML`、`insertAdjacentHTML`、`document.write`、`createContextualFragment`，用于兜住 AST 看不到的字符串脚本；白名单精确到 `packages/presentation-runtime/micro-canvas-kit.ts` 与 `runtime/host/core/http-kit.ts` 两个文件，不做目录级放行（`MAN-237`，见 [ADR-0037](adr/0037-dangerous-html-ratchet.md)）。
 
-**独立零容忍测试层门禁（不属于上述 14 项 Shrink-Only 棘轮，无 baseline）**：`testLayerInversions` 审计仓库内测试/fixture 文件的静态与字面量动态导入，允许向下依赖真实实现（`kernel ← executors ← modules ← runtime ← surfaces`），禁止 `kernel -> modules`、`kernel -> runtime`、`modules -> runtime`、`shared -> modules`；目标命中 `tests?/__tests__/fixtures/samples` 或 `.test/.spec/.contract` 的辅助文件视为测试脚手架白名单。违规直接失败，靠测试归位/拆分修复，见 [ADR-0029](adr/0029-test-architecture-gates.md)。`scripts/acceptance/**` 的 v0.15 journey/red-team 套件为可选 nightly 车道，不进入普通 PR 门禁；kernel 迁移由 `schema-migrations.pg.test.ts` 守卫 v1→latest schema 等价与版本连续。
+**独立零容忍测试层门禁（不属于上述 15 项 Shrink-Only 棘轮，无 baseline）**：`testLayerInversions` 审计仓库内测试/fixture 文件的静态与字面量动态导入，允许向下依赖真实实现（`kernel ← executors ← modules ← runtime ← surfaces`），禁止 `kernel -> modules`、`kernel -> runtime`、`modules -> runtime`、`shared -> modules`；目标命中 `tests?/__tests__/fixtures/samples` 或 `.test/.spec/.contract` 的辅助文件视为测试脚手架白名单。违规直接失败，靠测试归位/拆分修复，见 [ADR-0029](adr/0029-test-architecture-gates.md)。`scripts/acceptance/**` 的 v0.15 journey/red-team 套件为可选 nightly 车道，不进入普通 PR 门禁；kernel 迁移由 `schema-migrations.pg.test.ts` 守卫 v1→latest schema 等价与版本连续。
 
-#### 6.1.1 未清零债务账本（禁止宣称已清零）
+#### 6.1.1 债务账本（当前无未清零项）
 
-以下账本仅剩 `hostDeepInternalImports` 的基线 `kernel` 4（`MAN-210`），实测已 `0/0/0`（`614f93e5` 收口至 `@mangekyo/kernel/host-api`），基线待 `release:prepare` 下调；`runtimeHostLayerViolations` 已由 #523/#527 清零（见 6.1 第 8 项），`moduleRootFiles` 已零债务（六模块基线/实测均 `0`，见 6.1 第 13 项），二者均已移出本账本，只保留发布后愿景跟踪。目标与期限以基线文件实测值和 `MAN-*` 票为准，任何缩减都必须附 `pnpm check:structure` 前后子计数：
+以下账本当前无未清零项：`hostDeepInternalImports` 基线已由 `094d3ec3`（PR #577）随实测收紧为 `modules` 0 / `executors` 0 / `kernel` 0（`614f93e5` 已把 `kernel` 4 条收口至 `@mangekyo/kernel/host-api`）；`runtimeHostLayerViolations` 已由 #523/#527 清零（见 6.1 第 8 项），`moduleRootFiles` 已零债务（六模块基线/实测均 `0`，见 6.1 第 13 项）。基线数值以 `scripts/ratchet-baselines.json` 为唯一权威；目标与期限以基线文件实测值和 `MAN-*` 票为准，任何缩减都必须附 `pnpm check:structure` 前后子计数：
 
 | 棘轮 | 棘轮基线 / 实测（2026-12-11） | 目标 | 期限 / 票 |
 | :--- | :--- | :--- | :--- |
-| `hostDeepInternalImports` | 基线 `modules` 0 / `executors` 0 / `kernel` 4；实测 `0/0/0` | 维持 ≤0/0/4 直至 `release:prepare` 收紧；P4 目标 ≤224/41/75 已达成；`modules` 子桶由 #547 归零（#542 收口、#544 锁定基线 1） | `kernel` 4 条已由 `614f93e5` 收口至 `@mangekyo/kernel/host-api`（原 `runtime/host/core/context.ts:20,21`、`runtime/host/core/routes.ts:6,7`），基线未下调；`MAN-175`、`MAN-210`、`MAN-192` |
+| `hostDeepInternalImports` | 基线 `modules` 0 / `executors` 0 / `kernel` 0；实测 `0/0/0` | 维持 `0/0/0`（Shrink-Only，新增即失败） | 基线已由 `094d3ec3`（PR #577）收紧；`kernel` 4 条由 `614f93e5` 收口至 `@mangekyo/kernel/host-api`（原 `runtime/host/core/context.ts:20,21`、`runtime/host/core/routes.ts:6,7`）；`MAN-175`、`MAN-210`、`MAN-192` |
 
 **`moduleRootFiles` 愿景跟踪（不在本账本）**：六模块基线与实测均为 `0`（`pnpm check:structure` 输出 `rootFiles=0`），债务账已清，不再列为「未清零」；仅保留发布后愿景 `0` 的长期口径（`MAN-174`、`MAN-176`），任何新增根级生产文件都按第 13 项的 Shrink-Only 断言直接失败。
 
-账本不构成新增许可：所列棘轮均为 Shrink-Only，新增违例直接失败；已清零项不得回涨。`hostDeepInternalImports.kernel` 实测已 `0/0/0`（`614f93e5` 收口至 `@mangekyo/kernel/host-api`），但基线仍为 4、尚未随实测下调，因此在 `release:prepare` 收紧前不得表述为「已清零」；基线未随实测下调前仍是上限，后续按 `pnpm ratchet:down` 正常收紧。
+账本不构成新增许可：所列棘轮均为 Shrink-Only，新增违例直接失败；已清零项不得回涨。`hostDeepInternalImports` 三子桶基线均为 `0`、实测 `0/0/0`，已随实测收紧，无需再等 `release:prepare` 下调；后续任何回涨都会被 Shrink-Only 直接判定失败。
 
 - **其他结构守卫**：`approvedPackages` 白名单（禁止私建未审批包）、全层反压行检测（含 `surfaces/web`，禁止 ≥3 条可执行语句挤在同一行）、AST 级 `no-orphan-wiring`（审计命令/推导器/工具/路由可达性）。
 

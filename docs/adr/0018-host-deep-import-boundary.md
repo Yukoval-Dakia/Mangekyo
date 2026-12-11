@@ -81,3 +81,15 @@ Anti-Goodhart Gate v2 已经管住「模块不能往外伸手」：`modules/*` �
 - **约束**：基线值很大，P1 不会让数字变好看；它只冻结现状。任何新深引都会直接失败。补齐模块/执行器公开面可能触发契约评审与 `moduleRootSubpathExports` 的合法五构件导出增长，但后者只统计非五构件导出，不会因此被抬高。
 - **不做**：本 ADR 不要求一次性重构 1,136 处；不新增例外白名单；不改变 `modules/*` 五构件与零泄漏约束；不改变 ADR-0017 的行数预算纪律；不把该指标伪装成已清零。
 - **未决**：执行器公开入口的具体命名与最小导出集合，由各执行器偿还批次按 `MAN-175` 子任务分别提案；内核 `host-api` 的正式 package 导出需与 `.swarm-contracts` 冻结契约流程协同。
+
+---
+
+## 勘误（2026-12-11）
+
+本节追加于正文之后，不修改上文历史快照：
+
+- **基线现状**：`scripts/ratchet-baselines.json` 的 `semanticRatchets.hostDeepInternalImports` 现为 `{"modules":0,"executors":0,"kernel":0}`（提交 `094d3ec3`，PR #577；`kernel` 4 条已先由 `614f93e5` 收口至 `@mangekyo/kernel/host-api`）。文首、§3 与 §5 中的 `747 / 139 / 250` 及合计 `1,136` 均为 ADR 合入时的**历史快照**，不再代表当前基线或上限。
+- **`host-api` 已导出**：`kernel/package.json` 已包含 `exports["./host-api"]`（`types` → `./dist/kernel/src/host-api.d.ts`，`default` → `./dist/kernel/src/host-api.js`），§1 第 2 条所称「尚未作为 package export 暴露」已不成立。
+- **扫描面**：§2 的 8 种 `SOURCE_EXTENSIONS` 表述与当前 `scripts/check-structure.mjs` 一致（`.ts`、`.tsx`、`.mts`、`.cts`、`.js`、`.jsx`、`.mjs`、`.cjs`）。
+
+当前数值以 `scripts/ratchet-baselines.json` 为唯一权威；本勘误不重写正文历史记录。
