@@ -11,7 +11,7 @@ import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { intakeDocument } from '@mangekyo/module-capture/views/intake-document';
 import { selectReadingPrerequisites, type ReadingPrerequisite } from '@mangekyo/module-content/views/reading-preflight';
-import { compareReadingPassages, selectReadingSource, type ReadingDifference } from '@mangekyo/module-content/views/source-reconciler';
+import { compareReadingPassages, quoteAtOffsets, selectReadingSource, type ReadingDifference } from '@mangekyo/module-content/views/source-reconciler';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import {
   AssetBasisError, assetType, checkTextbookBasis, parseAsset, parseTextbookBasis, textbookPageFrom, textbookPageType,
@@ -221,11 +221,11 @@ const selectBlocks = (blocks: readonly PassageTextBlock[], blockId?: string, pag
 const locatedSpan = (
   block: PassageTextBlock,
   start: number,
-  end: number,
+  quote: string,
   granularity: PassageGranularity,
   occ?: number,
 ): PassageProjection => {
-  const quote = block.text.slice(start, end);
+  const end = start + quote.length;
   const reason = degradationReason(granularity);
   return {
     granularity,
@@ -269,21 +269,21 @@ export function locateQuoteInBlocks(
   const selected = selectBlocks(blocks, input.blockId, input.page);
   const exactOffsets = safeInt(input.start, 0, 2_000_000) && safeInt(input.end, 1, 2_000_000) && input.end > input.start;
   for (const block of selected) {
-    if (exactOffsets && input.start! < block.text.length && input.end! <= block.text.length) {
-      const quote = block.text.slice(input.start!, input.end!);
+    const quote = exactOffsets ? quoteAtOffsets(block.text, input.start!, input.end!) : undefined;
+    if (quote !== undefined) {
       if (input.quote !== undefined && input.quote !== quote) continue;
-      return locatedSpan(block, input.start!, input.end!, granularity, input.occurrenceIndex);
+      return locatedSpan(block, input.start!, quote, granularity, input.occurrenceIndex);
     }
     if (typeof input.quote === 'string' && input.quote.length > 0 && input.quote.length <= 4000) {
       const occurrences = allOccurrences(block.text, input.quote);
       const occ = input.occurrenceIndex ?? (occurrences.length === 1 ? 0 : -1);
       if (occ >= 0 && occurrences[occ] !== undefined) {
-        return locatedSpan(block, occurrences[occ]!, occurrences[occ]! + input.quote.length, granularity, occ);
+        return locatedSpan(block, occurrences[occ]!, input.quote, granularity, occ);
       }
     }
   }
   if (!exactOffsets && typeof input.quote !== 'string' && input.blockId && selected[0] && granularity === 'block') {
-    return locatedSpan(selected[0], 0, selected[0].text.length, 'block', 0);
+    return locatedSpan(selected[0], 0, selected[0].text, 'block', 0);
   }
   if (granularity === 'passage' && (typeof input.quote === 'string' || exactOffsets)) return undefined;
   const page = input.page ?? selected.find(item => item.page !== undefined)?.page;
@@ -314,10 +314,11 @@ export function projectionFromPayload(blocks: readonly PassageTextBlock[], paylo
   let projection: PassageProjection | undefined;
   if (payload.g === 'passage' && payload.s !== undefined && payload.e !== undefined) {
     const block = selected[0];
-    if (!block || payload.s >= block.text.length || payload.e > block.text.length || payload.e <= payload.s) return undefined;
-    projection = locatedSpan(block, payload.s, payload.e, 'passage', payload.occ);
+    const quote = block && quoteAtOffsets(block.text, payload.s, payload.e);
+    if (!block || quote === undefined) return undefined;
+    projection = locatedSpan(block, payload.s, quote, 'passage', payload.occ);
   } else if (payload.g === 'block' && payload.b && selected[0]) {
-    projection = locatedSpan(selected[0], 0, selected[0].text.length, 'block', 0);
+    projection = locatedSpan(selected[0], 0, selected[0].text, 'block', 0);
   } else if (payload.g === 'page' && payload.p !== undefined) {
     projection = degradedProjection('page', joinBlocks(selected), { ...(payload.b ? { blockId: payload.b } : {}), page: payload.p });
   } else if (payload.g === 'document') {
@@ -875,16 +876,10 @@ export async function issueBusCitation(db: Db, input: Record<string, unknown>, o
           );
       if (!source && fact.type === materialType) await readMaterialPassage(tx, fact.ref.id, 'teaching', fact.ref.rev, true);
       const blocks = extractPassageBlocks(fact);
-      if (
-        materialAnchor &&
-        request.start !== undefined &&
-        !blocks.some(
-          b =>
-            request.end !== undefined && request.end > request.start! &&
-            request.end <= b.text.length && b.text.slice(request.start, request.end) === request.quote,
-        )
-      )
-        return null;
+      const { start, end, quote } = request;
+      if (materialAnchor && start !== undefined && (
+        end === undefined || quote === undefined || !blocks.some(b => quoteAtOffsets(b.text, start, end) === quote)
+      )) return null;
       let projection = locateQuoteInBlocks(blocks, request);
       if (isScanLikeWithoutCoordinates(fact) && (!projection || (projection.granularity === 'passage' && request.quote !== undefined))) {
         projection = locateQuoteInBlocks(blocks, {
