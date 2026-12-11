@@ -6,7 +6,9 @@
 >
 > **2026-12-10 数字勘误（结论不变，仍待 Owner 拍板）**：原表的「11 推导器 / 18 槽位」用非泛型正则计数，漏掉了 `defineDeriver<...>(` 与 `defineSlot<...>(`；按 `defineDeriver[<(]` / `defineSlot[<(]` 重测为 **15 推导器 / 19 槽位**。同一原因，`defineFact<...>(` 也漏计 3 个，事实数为 **73**（原 70）；`defineCommand` 无泛型写法，当前 main 为 **140**（原 137，含 `MAN-189` 新增命令）。本勘误只修正计数并补一张槽位读者/写者矩阵，不改变 A/B/C 取舍与「待 Owner 拍板」状态。
 >
-> **2026-12-11 数字勘误**：命令实测 **141**（票面 140 为旧值），推导器/槽位 **15/19** 已复核。
+> **2026-12-11 数字勘误**：命令实测 **141**（票面 140 为旧值），推导器/槽位当时复核为 **15/19**；同日 `MAN-177` 删除 `content.sourceGapCut` 后为 **14/18**，见下条。
+>
+> **2026-12-11 状态勘误（MAN-177 / MAN-174）**：`content.sourceGapCut` 槽位与 `content/source-gap-cut` deriver 包装已于本日删除（见文末「2026-12-11 第一批死声明清理」），现行实测为 **14 推导器 / 18 槽位**。下文 2026-12-10 快照中的 **15/19** 及 A4 / `sourceGapCut` 相关表述保留为历史记录，不再代表当前状态。A4 随之失效：该槽位已不存在，宿主改走既有的 `projectFirstCut` 纯视图，不再以 `createSettledDerivation` 读通。
 
 ## 背景
 
@@ -18,8 +20,8 @@
 | --- | ---: | ---: | --- |
 | 命令 | 137 | **140** | 较原基线 +3；`defineCommand` 无泛型写法，计数可靠 |
 | 事实类型 | 70 | **73** | 原 70 漏计 3 个 `defineFact<...>(`（activity 2、plan 1） |
-| 推导器 | 10 | **15** | 原 11 漏计 4 个泛型 `defineDeriver<...>(`（capture 2、learner 2） |
-| 槽位 | 17 | **19** | 原 18 漏计 `content/question-verification` 的 `defineSlot<...>(` |
+| 推导器 | 10 | **14** | 原 11 漏计 4 个泛型 `defineDeriver<...>(`（capture 2、learner 2）得 15；`MAN-177` 删除 `content/source-gap-cut` 包装后为 14 |
+| 槽位 | 17 | **18** | 原 18 漏计 `content/question-verification` 的 `defineSlot<...>(` 得 19；`MAN-177` 删除 `content.sourceGapCut` 后为 18 |
 | `modules/companion` 推导器/槽位 | 0 / 0 | **0 / 0** | 一致；伴学状态全部是事实的读时投影 |
 
 分模块实测：
@@ -29,10 +31,10 @@
 | `activity` | 26 | 21 | 1 | 5 |
 | `capture` | 29 | 6 | 4 | 4 |
 | `companion` | 21 | 14 | 0 | 0 |
-| `content` | 35 | 14 | 3 | 3 |
+| `content` | 35 | 14 | 2 | 2 |
 | `learner` | 21 | 11 | 6 | 6 |
 | `plan` | 8 | 7 | 1 | 1 |
-| **合计** | **140** | **73** | **15** | **19** |
+| **合计** | **140** | **73** | **14** | **18** |
 
 ### 槽位读者/写者矩阵（2026-12-10，待 Owner 拍板）
 
@@ -51,7 +53,7 @@
 | `capture.publicLink` | `capture/public-link` deriver | `capture/public-link.ts:112` `read.slot` | 正常 |
 | `overlay.question_meta` | `content/question-meta` deriver | **无**（`openQuestionMetaDraft` 读 `content.questionMetaDraft` fact，不读本槽位） | **死槽位** |
 | `content.questionVerification` | `content/question-verification` deriver | `iqdb-selection.ts:104` `read.slot`；`iqdb.ts`；`research-maintenance.ts:353`；`capture-papers.ts:159` | 正常 |
-| `content.sourceGapCut` | `content/source-gap-cut` deriver；宿主 `organizer.ts:389` 直接 `derive()`，不写槽位 | **无** | **死槽位** |
+| `content.sourceGapCut` | **已删除（2026-12-11，MAN-177）**：原 `content/source-gap-cut` deriver；宿主 `organizer.ts:389` 曾直接 `derive()`，不写槽位 | **无** | **死槽位 → 已删除**；宿主改调 `projectFirstCut` 纯视图 |
 | `predict.forecast` | `learner/retention-forecast` deriver | `learner-radar-support`、`retention.ts`、record-flow 等多处 | 正常 |
 | `learner.interventionLift` | `learner/intervention-lift` deriver | `playbook.ts:291` `read.slot`；`learner-context.ts:399`；`playbook-lift-runner.ts` | 正常 |
 | `learner.modelCompetition` | `learner/model-competition` deriver | `model-competition-engine.ts:271`；`teach.ts:210`；`faculty-signals.ts`；`routes.ts:265` | 正常 |
@@ -62,8 +64,8 @@
 
 **汇总（与任务单一致）**：
 
-- **4 个死槽位（声明但零读者）**：`capture.extraction`、`overlay.question_meta`、`content.sourceGapCut`、`plan.today`。其中后两者由宿主直接 `derive()`，槽位本身既不写也不读；`capture.extraction` 的 deriver 未在宿主注册；`overlay.question_meta` 有 deriver 但无读者。
-- **1 个有读无产**：`learner.cognition`（不是 19 个 `defineSlot` 之一，故不在上表）——无 `defineSlot`、无 deriver，只有测试种子写入。
+- **4 个死槽位（2026-12-10 快照；其中 `content.sourceGapCut` 已于 2026-12-11 删除，现为 3 个）**：`capture.extraction`、`overlay.question_meta`、`content.sourceGapCut`、`plan.today`。其中 `plan.today` 与当时未删的 `content.sourceGapCut` 由宿主直接 `derive()`，槽位本身既不写也不读；`capture.extraction` 的 deriver 未在宿主注册；`overlay.question_meta` 有 deriver 但无读者。
+- **1 个有读无产**：`learner.cognition`（不是 18 个 `defineSlot` 之一，故不在上表）——无 `defineSlot`、无 deriver，只有测试种子写入。
 - **`learner.cognition` 的 4 处幽灵读取**：`runtime/host/knowledge/learner-context.ts:503`、`runtime/host/knowledge/strategic-alignment.ts:268`、`kernel/src/retrieval-store.ts:216`、`modules/learner/views/record-flow.ts:135`（`:667` 为同一索引分支）。
 - 以上均为**待 Owner 拍板**的观察，不在本 ADR 实施；本 ADR 仍不新增槽位、不改内核传播。
 
@@ -167,12 +169,12 @@ P1 的代价不是 `planToday` 的 CPU（当前亚毫秒到 1 毫秒级），而
 | A1 `plan.today` | 修 gather：把 `loadRecordFlowSnapshot`、`allAssessments`、C5、检索、Python 认知全部改为 `ctx.read`；用 `range` 记录候选集合 watermark；把 `now`/`mode`/`duration` 编进 key；补 `todayFactTypes` 全部 triggers；host 改为读槽位 | 同一分钟、同一模式下命中可复用；可被 today / exam-taper / pocket / commute 共享 | 请求上下文每分钟变化 → key 爆炸或旧值错误；候选事实每次写入都要传播；`plan.today` 触发面从 3 类扩到 10+ 类，写入路径每次都要 catalog/失效；收益上限只有 1 毫秒级 |
 | A2 `learner.conceptMastery` | 新增按 concept 的槽位，从 `predict.forecast` + 选定作答证据派生；`present(value, at)` 在读取时算保持率；triggers 覆盖 attempt/correction/posttest | 可能消除 `readConceptAttemptEvidence` 的 256+256 次点查；graph/memory 直接 range 读 | 每次作答写触发该概念及前置概念的失效；需要完整的 purpose/access/证据 manifest；错误传播会放大到图谱 |
 | A3 `companion.memoryBrief` | 按 learner 物化 claim/assertion 当前态 | 省掉 overview 的 50×3 点查 | key 只能到 learner；但 recall 依赖 intent/query/scope，仍要读时装配；收益有限 |
-| A4 `content.sourceGapCut`（**仅此一项**） | 用既有 `createSettledDerivation`（`kernel/src/derivations/settled-value.ts:49`）把 lazy 槽位真正读通，替代 host 直接 `derive` | 材料跨天复用时省重复 derive；已有槽位与 key，不需要新表 | 每次读取仍需 `revalidateManifest`；材料变更时按既有 triggers 失效 |
+| A4 `content.sourceGapCut`（**已失效**，2026-12-11 删除槽位；原为仅此一项） | 原方案：用既有 `createSettledDerivation`（`kernel/src/derivations/settled-value.ts:49`）把 lazy 槽位真正读通，替代 host 直接 `derive`（**已失效**）；槽位与 deriver 包装已删除，宿主改用 `projectFirstCut` 纯视图 | 无（方案已失效） | 无（不再有该槽位） |
 | A5 C5 上下文 | 按 surface/query/privacy 物化 | 省 160 行装配 | surface/query/privacy 都是请求形状，key 不可稳定；不可行 |
 
 ### 预期收益与代价
 
-- **A 真正有收益的只有 A2 与 A4**：前者针对数百次点查的掌握度证据，后者针对稳定的材料级缓存。
+- **A 真正有收益的只有 A2 与 A4**：前者针对数百次点查的掌握度证据，后者原针对稳定的材料级缓存；A4 已随 `content.sourceGapCut` 槽位删除而失效（2026-12-11），现仅 A2 仍成立。
 - **A1 是负收益**：`planToday` 当前 p50 只有亚毫秒到 1 毫秒级，且已被 `MAN-167` 拆薄；物化后每次请求还要写一条 derivation + 更新 `slot_state` + 推进 tick，并让候选事实的每次写入触发失效。`now`/`mode`/`duration` 不是 fact/slot/range，无法诚实地进入 manifest（`kernel/src/derivations/manifest.ts:19`–`24`），只能编进 key；key 越细，命中率越低。
 - **A3 收益低**：记忆页的主要成本是逐条 provenance 展开，不是 claim 本身；物化 claim 当前态不能省掉 recall 的 intent/query 装配。
 - **过时传播的真实成本**：`createPropagationHooks` 在每次事实变更时沿 manifest 依赖边扫描、标 stale、必要时 `requestWork`、唤醒等待（`kernel/src/derivations/propagation.ts:145`–`226`）。槽位越多、triggers 越宽，这条路径的写放大越明显；而读时投影本来没有这条成本。
@@ -216,7 +218,7 @@ P1 的代价不是 `planToday` 的 CPU（当前亚毫秒到 1 毫秒级），而
 | 概念级掌握证据 | 无槽位，`learner.cognition` 是幽灵读取 | **候选 A2，先测量**；若 graph/memory p95 被证据扫描主导，再新增 `learner.conceptMastery` | 满足稳定 key、可记录、昂贵、证据责任四条；但需新 ADR/迁移评审 |
 | Companion 记忆概览/recall | 读时装配，N+1 | **读时投影**；批量化 fact open，保持 0 槽位 | intent/query/scope 是请求形状；claim 数量小；物化收益低 |
 | 正式评估/抽题/校验/抽取 | 已有槽位 | **保持物化** | 稳定 key、昂贵、证据责任明确；是内核传播机制的正当用武之地 |
-| `content.sourceGapCut`（`learner.vocabCue` 不在此列） | 有 lazy 槽位，host 直接 derive；`learner.vocabCue` 已正常读槽 | **用 `createSettledDerivation` 读通**（A4） | key 稳定、材料跨天复用；不需要新表 |
+| `content.sourceGapCut`（`learner.vocabCue` 不在此列） | **已删除（2026-12-11，MAN-177）**：原为 lazy 槽位，host 直接 derive；`learner.vocabCue` 已正常读槽 | **A4 已失效**；槽位与 deriver 包装已删除，宿主改调 `projectFirstCut` 纯视图 | 槽位不存在后无需物化；纯视图无 manifest 与传播成本 |
 | C5 上下文 | 每次装配 | **读时投影**；按请求 memo | surface/query/privacy 不可稳定 |
 
 ### 与 `ARCHITECTURE.md` 的一致性
@@ -232,7 +234,7 @@ P1 的代价不是 `planToday` 的 CPU（当前亚毫秒到 1 毫秒级），而
 
 代价与约束：
 
-- **一次性清理**：删除 `plan.today` 槽位；处理 `learner.cognition` 幽灵读取（补生产者或删分支）；把 `sourceGapCut` 用既有 `createSettledDerivation` 读通。预计 < 200 行，需独立小 PR。
+- **一次性清理**：删除 `plan.today` 槽位；处理 `learner.cognition` 幽灵读取（补生产者或删分支）；`sourceGapCut` 已于 2026-12-11 直接删除槽位与 deriver 包装（未采用 `createSettledDerivation` 读通，原 A4 失效）。预计 < 200 行，需独立小 PR。
 - **读路径改造**：`loadAuthorizedRecordFlowSnapshot` 改批量复验或按需复验；`readMemoryOverview`/`readGlassBoxOverview` 批量化 fact open；`readMasterySnapshot` 去掉 M1 的双重 `readConceptAttemptEvidence`。这些是真正的延迟收益来源。
 - **测量门槛**：没有生产 p50/p95 之前，不批准 A2 新槽位。先用第一批第 1 项建立基线。
 - **不承诺**：`planToday` 的复杂度已由 `MAN-167` 从 234 拆到 13；本 ADR 不再把“计划复杂度”作为物化理由。计划侧剩下的是宿主重复执行（P1–P4），由第一批第 2 项处理。
@@ -251,7 +253,7 @@ P1 的代价不是 `planToday` 的 CPU（当前亚毫秒到 1 毫秒级），而
 
 - **正面**：给出可执行的准入规则，避免“为了用推导器而造槽位”；把注意力从“给计划造槽位”移到真正贵的读路径 N+1；计划的 234 cc 已由 `MAN-167` 拆解，不再是本 ADR 的论据。不新增门禁、不新增表、不破坏现有 §5 原语。
 - **负面/风险**：读时结果不可回放；必须在纯函数内保持确定性（只经 `present(value, at)` 读时间）。如果未来需要跨设备/离线共享“同一份计划生效值”，需要重新评估 A1。
-- **未决**：生产 p50/p95 尚未测量；A2 `learner.conceptMastery` 是否值得新建，取决于第一批第 1 项的基线。`AGENTS.md` 的 ADR 计数已由文档对齐批次统一为 28 份（2026-12-10），不再由本 ADR 维护。
+- **未决**：生产 p50/p95 尚未测量；A2 `learner.conceptMastery` 是否值得新建，取决于第一批第 1 项的基线。`AGENTS.md` 的 ADR 计数已由文档对齐批次统一维护（2026-12-11 复核为 32 份现行 ADR，不含 `superseded/`），不再由本 ADR 维护。
 - **状态**：2026-12-10 已接受，选 C；A2 仍受“先测量”门槛约束。
 
 ## 2026-12-10 裁决记录与勘误
@@ -267,8 +269,8 @@ Owner 授权主协调按“架构优先、不惧风险”直接裁决，不再�
 
 ### 勘误（复审证据）
 
-- **A4 仅适用 `content.sourceGapCut`**：`learner.vocab_cue` 已有 `readSlotStatus` + `readEffectiveDerivation`（`runtime/host/classroom-workbook/library.ts:77-93`）并经 `createSettledDerivation` 落值，属正常槽位；原文把两者并列是误记。
-- **四个死槽位结论维持**：`capture.extraction`（deriver 随模块加载但无生产触发，OCR 另有 worker 路径）、`overlay.question_meta`（草稿读 fact，不读槽位）、`content.sourceGapCut` 与 `plan.today`（宿主在 Today 直接 `derive()`，槽位零读写）。
+- **A4 仅适用 `content.sourceGapCut`（该 A4 已于 2026-12-11 失效，槽位删除）**：`learner.vocab_cue` 已有 `readSlotStatus` + `readEffectiveDerivation`（`runtime/host/classroom-workbook/library.ts:77-93`）并经 `createSettledDerivation` 落值，属正常槽位；原文把两者并列是误记。
+- **四个死槽位结论维持（2026-12-10 判定；其中 `content.sourceGapCut` 已于 2026-12-11 删除）**：`capture.extraction`（deriver 随模块加载但无生产触发，OCR 另有 worker 路径）、`overlay.question_meta`（草稿读 fact，不读槽位）、`content.sourceGapCut`（当日判定为零读写；后于 2026-12-11 直接删除槽位与 deriver 包装）与 `plan.today`（宿主在 Today 直接 `derive()`，槽位零读写）。
 - **`planToday` 复杂度不再是物化理由**：`cc=234` 是旧基线，当前 `cc=13`（`modules/plan/views/today.ts`）；计划侧的重复在宿主编排（`/api/today` 两次 `planToday`、`exam-taper` 再跑完整 today），按第一批第 2 项处理。
 - **宿主变薄基线**：ADR-0031 的 `39,763 → 39,601` 为历史基线；`#527` 合并前后同口径为 `40,068 → 39,669`（−399L），层违规 8→0。
 
