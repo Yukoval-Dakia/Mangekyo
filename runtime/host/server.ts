@@ -278,7 +278,7 @@ const durableJobs = openDurableJobs(db, {
       lane: 'bg-staff-speculative',
       run: ctx =>
         maintenance.run({
-          force: ctx.input.force !== false, signal: ctx.signal,
+          force: ctx.input.force !== false, requestId: ctx.requestId, signal: ctx.signal,
           ...(typeof ctx.input.eventTrigger === 'string'
             ? { eventTrigger: ctx.input.eventTrigger as Parameters<typeof maintenance.triggerForEvent>[0] }
             : {}),
