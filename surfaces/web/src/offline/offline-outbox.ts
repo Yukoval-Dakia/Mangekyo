@@ -1,11 +1,11 @@
 import { apiFetch, notifyAuthRequired } from '../api';
 import {
   bindDeletionWatermark, readLifecycleState, validWatermark, verifyGenerationReceipt, watermarkHeader,
-  type LifecycleTombstone,
 } from '../deletion-watermark';
 import { isRecord, isUlid } from '../shared/safe-values';
 import { confirmsPaperSubmission, type PaperReceipt, type PaperSubmission } from '../workbook-submission';
 import { notifyQueueChanged, openClientDb, queueChanged, transactStore, withClientLock } from './client-store';
+import { extractEntityIds, shouldPruneForWatermark, type LifecycleTombstone } from './outbox-tombstones';
 
 export { queueChanged };
 export const FAILED_OUTBOX_KEY = 'outbox-failed-v1';
@@ -62,34 +62,11 @@ const jsonPost = (path: string, body: unknown): { path: string; init: RequestIni
   path, init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
 });
 
-function extractEntityIds(row: PendingCommand): readonly string[] {
-  const raw = [
-    row.entityId, ...(row.entityIds ?? []),
-    row.kind === 'paper' ? row.paperId : undefined,
-    row.kind === 'today-pack' ? row.packId : undefined,
-    row.kind === 'memorize-encounter' ? row.payload.deckId : undefined,
-    row.kind === 'today-rule' ? row.payload.id : undefined,
-  ];
-  return [...new Set(raw.flatMap(v => (typeof v === 'string' && v.trim() ? [v.trim()] : [])))];
-}
-
 function hasForbiddenEphemeralPurpose(command: PendingCommand): boolean {
   const raw = command as Record<string, unknown>;
   if (raw.purposePreset === 'ephemeral_24h' || raw.purpose === 'ephemeral_24h') return true;
   if (Array.isArray(raw.purpose) && raw.purpose.includes('ephemeral_24h')) return true;
   return false;
-}
-
-function shouldPruneForWatermark(
-  row: OutboxRow, original: bigint, current: bigint, tombstones: readonly LifecycleTombstone[],
-): boolean {
-  if (original >= current) return false;
-  const newer = tombstones.filter(item => BigInt(item.generation) > original);
-  const entityIds = extractEntityIds(row);
-  // Conservative fallback when the queued command carries no entity ID or server omits tombstones.
-  if (entityIds.length === 0 || newer.length === 0) return true;
-  const erased = new Set(newer.map(item => item.id));
-  return erased.has(row.id) || entityIds.some(id => erased.has(id));
 }
 
 async function pruneAffectedOutbox(watermark: string, tombstones: readonly LifecycleTombstone[]): Promise<number> {

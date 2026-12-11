@@ -25,6 +25,7 @@ import { materialPath } from './workspace';
 export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: string) => void }) {
   const [online, setOnline] = useState(navigator.onLine);
   const [summary, setSummary] = useState<OutboxSummary>(EMPTY_SUMMARY);
+  const [prunedOutbox, setPrunedOutbox] = useState(0);
   const [sync, setSync] = useState<SyncResult>();
   const [syncing, setSyncing] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState<number>();
@@ -63,6 +64,9 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
       if (receipt?.deletionWatermark === observedDeletionWatermark()) {
         setPaperReceipts((cur) => [...cur.filter((item) => item.id !== receipt.id), receipt]);
       }
+      const pruned = detail && typeof detail === 'object' && 'prunedOutbox' in detail
+        ? (detail as { prunedOutbox?: unknown }).prunedOutbox : undefined;
+      if (typeof pruned === 'number' && pruned > 0) setPrunedOutbox(pruned);
     };
     const unsubscribe = subscribeDeletionWatermark(() => {
       const current = observedDeletionWatermark();
@@ -86,14 +90,20 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
   }, [reconcile]);
 
   const sent = (sync?.sent ?? 0) - (sync?.paperCaptures ?? 0);
-  const transientReceipt = online && !count && Boolean(sent || sync?.removed);
+  const removed = Math.max(sync?.removed ?? 0, prunedOutbox);
+  const transientReceipt = online && !count && Boolean(sent || removed);
   useEffect(() => {
     if (!transientReceipt) return;
     const timer = window.setTimeout(() => setSync(undefined), 5000);
     return () => window.clearTimeout(timer);
   }, [transientReceipt, sync]);
+  useEffect(() => {
+    if (!prunedOutbox) return;
+    const timer = window.setTimeout(() => setPrunedOutbox(0), 5000);
+    return () => window.clearTimeout(timer);
+  }, [prunedOutbox]);
 
-  if (online && !count && !sent && !sync?.removed && !paperReceipts.length) return null;
+  if (online && !count && !sent && !removed && !paperReceipts.length) return null;
 
   return (
     <div className="offline-status" role="status" aria-live="polite" aria-busy={syncing || undefined} data-state={online ? 'online' : 'offline'} data-syncing={syncing ? 'true' : undefined}>
@@ -107,7 +117,7 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
           </>
         )}
         {sent > 0 && !count && <> 已静默同步 {sent} 项，判分结果已原地更新。</>}
-        {Boolean(sync?.removed) && <> 删除状态已变化，已清除 {sync!.removed} 项旧提交。需要时请重新明确交入。</>}
+        {removed > 0 && <> 删除状态已变化，已清除 {removed} 项旧提交。需要时请重新明确交入。</>}
       </span>
       {paperReceipts.map((receipt) => {
         const href = materialPath(receipt.id);

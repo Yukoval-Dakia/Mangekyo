@@ -1,5 +1,6 @@
 import { isRecord } from '../shared/safe-values';
 import { pruneWorkbookTiming } from '../workbook-pacing';
+import { shouldPruneForWatermark, type LifecycleTombstone, type TombstoneScopedCommand } from './outbox-tombstones';
 
 export const CLIENT_DB_NAME = 'mangekyo-client-v1';
 export const CLIENT_DB_VERSION = 1;
@@ -323,9 +324,14 @@ function pruneValueCursor(store: IDBObjectStore, shouldDelete: (value: unknown) 
   };
 }
 
+function isStoredOutboxRow(value: unknown): value is TombstoneScopedCommand {
+  return isRecord(value) && typeof value.id === 'string' && typeof value.kind === 'string';
+}
+
 export async function pruneStaleClientStore(
   watermark: string,
   resolveOriginalWatermark: (id: string) => string,
+  tombstones: readonly LifecycleTombstone[] = [],
 ): Promise<{ outbox: number; frozen: number; kv: number }> {
   const counts = { outbox: 0, frozen: 0, kv: 0 };
   if (!isWatermark(watermark)) return counts;
@@ -363,10 +369,9 @@ export async function pruneStaleClientStore(
       pruneValueCursor(
         tx.objectStore('outbox'),
         (val) => {
-          const row = isRecord(val) ? val : undefined;
-          const rowWm = row && isWatermark(row.deletionWatermark) ? row.deletionWatermark
-            : typeof row?.id === 'string' ? resolveOriginalWatermark(row.id) : '0';
-          return isWatermark(rowWm) && BigInt(rowWm) < current;
+          if (!isStoredOutboxRow(val)) return false;
+          const rowWm = isWatermark(val.deletionWatermark) ? val.deletionWatermark : resolveOriginalWatermark(val.id);
+          return isWatermark(rowWm) && shouldPruneForWatermark(val, BigInt(rowWm), current, tombstones);
         },
         () => { counts.outbox++; },
       );
@@ -397,6 +402,6 @@ export async function pruneStaleClientStore(
     db.close();
   }
 
-  if (counts.outbox > 0) notifyQueueChanged();
+  if (counts.outbox > 0) notifyQueueChanged({ prunedOutbox: counts.outbox });
   return counts;
 }
