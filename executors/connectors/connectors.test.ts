@@ -213,6 +213,7 @@ describe('McpTransport & ConnectorRegistry', () => {
     const registry = createConnectorRegistry();
     registerBuiltinConnectors(registry, createCredentialVault({ dir }));
     expect(registry.descriptors().map(d => d.id)).toEqual(expect.arrayContaining(['notion', 'mineru', 'exa']));
+    expect(registry.descriptors().find(d => d.id === 'mineru')!.configSchema.map(field => field.key)).toEqual(['apiKey']);
     // 语音转写与视觉 OCR 凭据没有 connector 运行时解析点，不得重新注册为孤立连接器。
     expect(registry.descriptors().map(d => d.id)).not.toEqual(expect.arrayContaining(['speech', 'vision-ocr']));
     expect(registry.legacyPrefixOwners().map(o => o.prefix)).toEqual(['/api/notion']);
