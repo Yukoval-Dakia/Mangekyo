@@ -1,7 +1,7 @@
 import type { ToolSpec } from '@mangekyo/executor-agent-platform';
 import { resolveCodeSandboxImage, runDockerCommand } from '@mangekyo/executor-code-sandbox';
 import { callStatelessMcpTool, McpTransportError } from '@mangekyo/executor-connectors';
-import { boundedFetch, HttpValidationError, readBoundedText } from '@mangekyo/executor-connectors/http';
+import { HttpValidationError, readBoundedText, withBoundedFetch } from '@mangekyo/executor-connectors/http';
 import { isRecord } from '@mangekyo/kernel';
 import { randomUUID } from 'node:crypto';
 import type { PythonRead } from './python-sdk.ts';
@@ -367,9 +367,13 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
     if (!isRecord(args) || !validText(args.query) || !args.query.trim()) return fail('invalid_args', '请输入检索主题。', 'query');
     const query = args.query.trim();
     if (query.length > MAX_QUERY_CHARS) return fail('invalid_args', `检索主题最多 ${MAX_QUERY_CHARS} 字符。`, 'query');
-    const send = (url: string, init: RequestInit) => {
+    const send = <T>(
+      url: string, init: RequestInit, consume: (response: Response, signal: AbortSignal) => Promise<T>,
+    ) => {
       const { signal, ...rest } = init;
-      const request = () => boundedFetch(url, { ...rest, redirect: 'error', timeoutMs: SEARCH_TIMEOUT_MS, ...(signal ? { signal } : {}) });
+      const request = () => withBoundedFetch(
+        url, { ...rest, redirect: 'error', timeoutMs: SEARCH_TIMEOUT_MS, ...(signal ? { signal } : {}) }, consume,
+      );
       return dispatch ? dispatch(request) : request();
     };
     try {
@@ -387,16 +391,17 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
           throw error;
         }
       }
-      const response = await send(EXA_ENDPOINT, {
+      const body = await send(EXA_ENDPOINT, {
         method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', 'x-api-key': exaApiKey },
         body: JSON.stringify({ query, type: 'auto', numResults: 3, contents: { highlights: true } }),
+      }, async (response, signal) => {
+        if (!response.ok) return fail(response.status === 429 ? 'budget_or_limit' : 'execution_failed', `检索服务返回 HTTP ${response.status}。`);
+        try { return await readBoundedText(response, MAX_SEARCH_RESPONSE_BYTES, undefined, signal); } catch (error) {
+          if (error instanceof HttpValidationError && error.code === 'response_too_large') return fail('budget_or_limit', '结果超过限制，请缩小检索范围。', 'query');
+          throw error;
+        }
       });
-      if (!response.ok) { await response.body?.cancel(); return fail(response.status === 429 ? 'budget_or_limit' : 'execution_failed', `检索服务返回 HTTP ${response.status}。`); }
-      let body: string;
-      try { body = await readBoundedText(response, MAX_SEARCH_RESPONSE_BYTES); } catch (error) {
-        if (error instanceof HttpValidationError && error.code === 'response_too_large') return fail('budget_or_limit', '结果超过限制，请缩小检索范围。', 'query');
-        throw error;
-      }
+      if (typeof body !== 'string') return body;
       try { return renderSearch(JSON.parse(body)); } catch { return fail('execution_failed', '检索服务返回了无法读取的结果。'); }
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return fail('budget_or_limit', '检索超时，请缩小检索范围。', 'query');
