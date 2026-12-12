@@ -129,6 +129,43 @@ describe('@mangekyo/executor-agent-platform JsonRepair, ToolRegistry & PromptCom
     expect(blind.systemPrompt).toContain('localRubricOverlay: 必须写受力分析单位');
   });
 
+  it('keeps archive and discovery opt-ins distinct across the three tool surfaces', () => {
+    const resident = { name: 'read', description: 'read', parameters: {}, access: 'read' as const, label: '读', execute: async () => 'ok' };
+    const detail = { ...resident, name: 'detail', discoverable: true };
+    const names = (registry: ToolRegistry, active: string[] = []) => registry.definitions(new Set(active)).map(d => d.function.name);
+    const none = new ToolRegistry({ toolSurface: { kind: 'none' } });
+    expect(names(none)).toEqual([]);
+    expect(names(none.register(resident))).toEqual(['read']);
+    const specs = [resident, detail];
+    const plain = new ToolRegistry({ specs, toolSurface: { kind: 'resident', archive: false } });
+    expect(names(plain)).toEqual(['read']);
+    expect(names(plain, ['detail'])).toEqual(['read', 'detail']);
+    expect(names(new ToolRegistry({ specs }))).toEqual(['read', 'open_tool_result']);
+    const frozen = new ToolRegistry({ specs: [resident], toolSurface: { kind: 'progressive', archive: true } });
+    expect(names(frozen)).toEqual(['read', 'open_tool_result']);
+    frozen.register(detail);
+    const helpers = ['call_discovered_tool', 'find_tools'];
+    expect(names(frozen)).toEqual(['read', 'open_tool_result', ...helpers]);
+    expect(names(frozen, ['detail'])).toEqual(names(frozen));
+    const child = frozen.cloneSubset(['detail', ...helpers]);
+    expect(names(child)).toEqual(helpers);
+    const restricted = child.cloneSubset(['detail', 'call_discovered_tool']);
+    expect(names(restricted)).toEqual([]);
+    expect(restricted.has('call_discovered_tool')).toBe(false);
+    expect(names(restricted.cloneSubset(['detail', ...helpers]))).toEqual([]);
+    expect(names(child.cloneSubset(['detail']), ['detail'])).toEqual([]);
+    expect(names(child.cloneSubset(['detail', 'find_tools']))).toEqual([]);
+    expect(names(child.cloneSubset(helpers))).toEqual([]);
+  });
+
+  it('does not restore archive access removed by a parent allowlist', () => {
+    const parent = new ToolRegistry().cloneSubset([]);
+    expect(parent.definitions()).toEqual([]);
+    const child = parent.cloneSubset(['open_tool_result']);
+    expect(child.definitions()).toEqual([]);
+    expect(child.has('open_tool_result')).toBe(false);
+  });
+
   it('defines tool specs once, validates by default, and shares the find_tools schema', () => {
     const definition = {
       type: 'function' as const,
@@ -149,7 +186,7 @@ describe('@mangekyo/executor-agent-platform JsonRepair, ToolRegistry & PromptCom
       { ...definition, function: { ...definition.function, name: 'deep_lookup' } },
       { access: 'read', label: '深查', discoverable: true, execute: async () => 'ok' },
     );
-    const registry = new ToolRegistry({ specs: [discoverable], freezeDiscoveredTools: true });
+    const registry = new ToolRegistry({ specs: [discoverable], toolSurface: { kind: 'progressive', archive: true } });
     const findTools = registry.definitions().filter(d => d.function.name === 'find_tools');
     expect(findTools).toHaveLength(1);
     expect(findTools[0]?.function.parameters).toEqual({

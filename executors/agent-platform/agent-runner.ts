@@ -125,6 +125,13 @@ export type AgentTurnState = {
   reportedModel?: string; lastText: string; lastTruncated: boolean; usedTools: boolean; readonly startedAtMs: number;
 };
 
+export const AgentBudgets = {
+  default: { maxRounds: 20, toolCallBudget: 12, stride: 16 },
+  singleShot: { maxRounds: 2, toolCallBudget: 1 },
+  companionBrief: { maxRounds: 7, toolCallBudget: 6, stride: 8 },
+  companionFull: { maxRounds: 13, toolCallBudget: 12, stride: 16 },
+} as const;
+
 export type AgentSpec<TInput, TOutput> = {
   readonly id: string; readonly cacheTtl?: '5m' | '1h'; readonly maxRounds?: number;
   readonly toolCallBudget?: number; readonly strictToolBudget?: boolean; readonly stride?: number;
@@ -291,7 +298,7 @@ export async function runAgentStep<TInput, TOutput>(
   let toolRegistry = spec.tools ? await spec.tools(input) : undefined;
   const skillRegistry = typeof spec.skills === 'function' ? await spec.skills(input) : spec.skills;
   if (skillRegistry) {
-    toolRegistry ??= new ToolRegistry({ includeFindTools: false, includeOpenResult: false });
+    toolRegistry ??= new ToolRegistry({ toolSurface: { kind: 'none' } });
     for (const tool of skillRegistry.createTools({
       onSkillActivated: name => { if (!roundActivatedSkills.includes(name)) roundActivatedSkills.push(name); },
     })) {
@@ -299,7 +306,9 @@ export async function runAgentStep<TInput, TOutput>(
     }
   }
 
-  const maxRounds = spec.maxRounds ?? 20, toolCallBudget = spec.toolCallBudget ?? 12, stride = spec.stride ?? 16;
+  const maxRounds = spec.maxRounds ?? AgentBudgets.default.maxRounds;
+  const toolCallBudget = spec.toolCallBudget ?? AgentBudgets.default.toolCallBudget;
+  const stride = spec.stride ?? AgentBudgets.default.stride;
   const maxNudges = spec.maxNudges ?? 2, maxMidFlowRetries = spec.maxMidFlowRetries ?? 1;
   const maxContinuations = options.maxContinuations ?? spec.maxContinuations ?? 0;
   const maxReplyChars = options.maxReplyChars ?? 64_000;
@@ -675,6 +684,10 @@ export async function runAgentStep<TInput, TOutput>(
               preTripped = preLoop.tripped;
               if (preTripped) return toolFail('limit_exceeded', preLoop.reason ?? '触发防死循环熔断。', `死循环熔断 · ${name}`);
             }
+            if (!toolSpec || (toolSpec.discoverable && !state.activeDiscoveredTools.includes(name))) {
+              const msg = toolSpec?.discoverable ? `工具 ${name} 须经 call_discovered_tool 代理调用（先由 find_tools 授权）。` : `当前回合未开放工具 ${name}。`;
+              return toolFail('tool_unavailable', msg, `工具不可用 · ${name}`, { next: { tool: 'find_tools', args: { query: name } } });
+            }
             if (name === 'find_tools') {
               const found = await toolRegistry.findTools(parsedArgs.query);
               for (const matched of found.matchedNames) {
@@ -696,10 +709,6 @@ export async function runAgentStep<TInput, TOutput>(
                 () => invokeDiscoveredTool(toolRegistry, parsedArgs.tool, targetArgs, makeCtx(stepIndex)),
               );
               return { ...out, summary: out.summary ?? (isRecord(targetArgs) ? targetSpec?.summarizeResult?.(targetArgs, out.content) : undefined) ?? `${targetSpec?.label ?? label} · ${safeSlice(out.content, 120)}` };
-            }
-            if (!toolSpec || (toolSpec.discoverable && !state.activeDiscoveredTools.includes(name))) {
-              const msg = toolSpec?.discoverable ? `工具 ${name} 须经 call_discovered_tool 代理调用（先由 find_tools 授权）。` : `当前回合未开放工具 ${name}。`;
-              return toolFail('tool_unavailable', msg, `工具不可用 · ${name}`, { next: { tool: 'find_tools', args: { query: name } } });
             }
             if (options.validateToolArgs !== false) {
               const schemaErr = validateToolSpecArgs(toolSpec, parsedArgs);

@@ -1,4 +1,4 @@
-import { extractJsonObject, runAgent, ToolRegistry, type AgentSpec } from '@mangekyo/executor-agent-platform';
+import { AgentBudgets, extractJsonObject, runAgent, ToolRegistry, type AgentSpec } from '@mangekyo/executor-agent-platform';
 import { isRecord } from '@mangekyo/kernel';
 import type { CompletionUsage } from '@mangekyo/executor-llm-transport';
 import { buildStudyToolSpecs } from '../agent-tools.ts';
@@ -174,10 +174,10 @@ export async function assessWithAgent(
       ? `Python 验算 · ${o.slice(0, 360)}\n程序 · ${String(a.code ?? '').slice(0, 600)}`
       : `Exa 检索 · ${String(a.query ?? '').slice(0, 150)}\n${o.slice(0, 1400)}`,
   });
-  const registry = new ToolRegistry({ specs, includeFindTools: false, includeOpenResult: true });
+  const registry = new ToolRegistry({ specs, toolSurface: { kind: 'resident', archive: true } });
   let lastUsage: CompletionUsage | undefined;
   const spec: AgentSpec<GradingInput, Assessment> = {
-    id: 'assessment', maxRounds: 2, toolCallBudget: 1, verifyModelFamily: true, parallelToolCalls: false,
+    id: 'assessment', ...AgentBudgets.singleShot, verifyModelFamily: true, parallelToolCalls: false,
     tools: () => registry,
     buildInitialMessages: i => [{ role: 'system', content: gated ? instructions + gateInstructions : instructions }, { role: 'user', content: JSON.stringify({ ...i, maximum }) }],
     finalize: state => parseAssessmentOutput(state.lastText, input, maximum, {

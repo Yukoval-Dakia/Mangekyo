@@ -778,7 +778,9 @@ export function createLearningTurnAdapter(host: LearningTools, model: string) {
   const archive = createToolResultArchive(),
     specs = buildLearningToolSpecs(host, model);
   const byName = new Map(specs.map(s => [s.name, s]));
-  const registry = new ToolRegistry({ specs, residentHints: residentTaskHints, maxEmptyFindTools: 2 });
+  const registry = new ToolRegistry({
+    specs, toolSurface: { kind: 'resident', archive: true }, residentHints: residentTaskHints, maxEmptyFindTools: 2,
+  });
   const resident = registry.definitions();
   const residentNames = new Set(resident.map(d => d.function.name));
   const discoverable = registry

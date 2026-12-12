@@ -13,7 +13,7 @@ import {
   type LearningTools,
   type ToolArgs,
 } from './learning-tools.ts';
-import { companionSchoolCopilotGuidance } from './skills/companion-skill.ts';
+import { companionSchoolCopilotGuidance, runCompanionAgent } from './skills/companion-skill.ts';
 import { deps, mockChat, model, toolCall, type ChatRequest } from './test/chat.ts';
 import { hasDockerImage } from './test/docker.ts';
 
@@ -35,6 +35,106 @@ const binding = (execute: LearningTools['execute']): LearningTools => ({
 const provider = (plan: (body: ChatRequest, round: number) => readonly (readonly [string, ToolArgs])[] | undefined) =>
   mockChat((body, round) => plan(body, round)?.map(([name, args], i) => toolCall(`call-${round}-${i}`, name, args)) ?? '完成。');
 const turn = (learningTools: LearningTools) => runCompanionTurn('请核对学习记录。', [], undefined, { ...deps, learningTools });
+
+it('offers discovery with only a handout editor and executes only the authorized proxy call', async () => {
+  const tool = 'edit_handout_blocks';
+  const args = { operations: [{ op: 'skip', targetBlockId: 'next' }] };
+  const editHandoutBlocks = vi.fn(async () => '{"ok":true}');
+  const catalogs: string[][] = [], replies: unknown[] = [];
+  provider((body, round) => {
+    catalogs.push(body.tools.map(t => t.function.name));
+    if (round) replies.push(JSON.parse(body.messages.at(-1)!.content));
+    if (round === 0) return [['call_discovered_tool', { tool, arguments: args }]];
+    if (round === 1) return [['find_tools', { query: tool }]];
+    if (round === 2) return [['call_discovered_tool', { tool, arguments: args }]];
+    return undefined;
+  });
+  await runCompanionAgent([{ role: 'user', content: '跳过下一块。' }], { ...deps, editHandoutBlocks });
+  expect(catalogs).toEqual(Array(4).fill(['call_discovered_tool', 'find_tools']));
+  expect(replies).toMatchObject([
+    { code: 'tool_unavailable' }, { items: [{ name: tool }] }, { ok: true },
+  ]);
+  expect(editHandoutBlocks).toHaveBeenCalledExactlyOnceWith(args);
+});
+
+it.each([false, true])('preserves resident MCP tools unless discovery is requested (%s)', async discoverTools => {
+  const tool = { name: 'lookup', description: 'lookup', inputSchema: { type: 'object' } };
+  const server = { id: 'notes', url: 'https://unused.invalid/mcp', allowedTools: [tool.name] };
+  const catalog: string[] = [];
+  mockChat(body => {
+    catalog.push(...body.tools.map(t => t.function.name));
+    return '完成。';
+  });
+  await runCompanionAgent([{ role: 'user', content: '查阅。' }], {
+    ...deps, tools: { mcpServers: [server] }, discoverTools,
+    runEffect: (step, invoke) => step.index === 20_000 ? Promise.resolve(JSON.stringify([tool])) : deps.runEffect(step, invoke),
+  });
+  expect(catalog).toContain('open_tool_result');
+  expect(catalog.includes('find_tools')).toBe(discoverTools);
+  expect(catalog.includes('call_discovered_tool')).toBe(discoverTools);
+  expect(catalog.some(name => name.startsWith('mcp_lookup_'))).toBe(!discoverTools);
+});
+
+it('projects every learning tool while the frozen provider catalog keeps its proxy and archive checks', async () => {
+  const tool = 'query_learner_model';
+  const authorizeHandles = vi.fn(async () => toolFailure('access_revoked', '已撤权。', { tool: 'read_context', args: {} }));
+  const host = {
+    ...binding(async name => ({ ok: true, data: { name, text: '内容'.repeat(2000) } })),
+    freezeDiscoveredTools: true, authorizeHandles,
+  };
+  const adapter = createLearningTurnAdapter(host, model);
+  expect(adapter.resident.map(d => d.function.name)).toEqual(names);
+  expect(adapter.discoverable.map(d => d.function.name)).toEqual(discoverable);
+  const catalogs: string[][] = [];
+  provider((body, round) => {
+    catalogs.push(body.tools.map(t => t.function.name));
+    if (round === 0) return [['find_tools', { query: tool }]];
+    if (round === 1) return [['call_discovered_tool', { tool, arguments: {} }]];
+    const reply = JSON.parse(body.messages.at(-1)!.content);
+    if (round === 2) {
+      expect(reply).toMatchObject({ archived: true, tool, next: { tool: 'open_tool_result' } });
+      return [[reply.next.tool, reply.next.args]];
+    }
+    expect(reply).toMatchObject({ ok: false, code: 'access_revoked' });
+    expect(reply).not.toHaveProperty('data');
+    return undefined;
+  });
+  await turn(host);
+  expect(catalogs).toEqual(Array(4).fill([...names, 'read_skill', 'read_skill_resource', 'call_discovered_tool']));
+  expect(authorizeHandles.mock.calls).toEqual([[[17], 33]]);
+});
+
+it.each([
+  { full: false, override: undefined, calls: 6, stride: 8 },
+  { full: true, override: undefined, calls: 12, stride: 16 },
+  { full: true, override: 2, calls: 2, stride: 16 },
+  { full: false, override: 0, calls: 0, stride: 8 },
+])('reserves the final response after $calls tool calls with stride $stride', async ({ full, override, calls, stride }) => {
+  const steps: number[] = [];
+  const send = mockChat((body, round) => {
+    if (!body.tools?.length) return '结束。';
+    const name = full ? 'open_learning' : 'open_memory_region';
+    const args = full ? { refs: String(round) } : { region: 'recent', start: round, basisDigest: 'a' };
+    return [toolCall(String(round), name, args)];
+  });
+  await runCompanionAgent([{ role: 'user', content: '展开。' }], {
+    ...deps,
+    ...(override !== undefined ? { toolCallBudget: override } : {}),
+    ...(full ? {
+      learningTools: binding(async (_, args, ctx) => {
+        steps.push(ctx.step);
+        return { ok: true, data: args };
+      }),
+    } : {
+      openMemoryRegion: async (args, step) => {
+        steps.push(step);
+        return JSON.stringify(args);
+      },
+    }),
+  });
+  expect(steps).toEqual(Array.from({ length: calls }, (_, i) => 1 + stride * i));
+  expect(send).toHaveBeenCalledTimes(calls + 1);
+});
 
 it.each([
   ['search_learning', 'not_found', { query: '分母' }, { query: '分数' }],
@@ -120,6 +220,26 @@ it.each([discoverable.slice(0, 1), discoverable.slice(1)].map(batch => ({ batch 
     await turn(host);
     expect(executed).toEqual(batch);
   });
+
+it('honors the proxy instruction returned by explicit find_tools without changing the unfrozen catalog', async () => {
+  const tool = 'query_learner_model';
+  const executed: string[] = [];
+  const replies: unknown[] = [];
+  const host = binding(async name => {
+    executed.push(name);
+    return { ok: true, data: {} };
+  });
+  provider((body, round) => {
+    if (!round) return [['find_tools', { query: tool }]];
+    expect(body.tools.map(t => t.function.name)).toEqual([...names, tool]);
+    replies.push(JSON.parse(body.messages.at(-1)!.content));
+    if (round === 1) return [['call_discovered_tool', { tool, arguments: {} }]];
+    return undefined;
+  });
+  await turn(host);
+  expect(replies).toMatchObject([{ message: expect.stringContaining('call_discovered_tool') }, { ok: true }]);
+  expect(executed).toEqual([tool]);
+});
 
 it('resolves loose find_tools hints, caps empty discovery, and replays golden run_calculation', async () => {
   const executed: string[] = [], replies: unknown[] = [];
@@ -250,6 +370,8 @@ it('injects school-copilot natural-intent guidance and supports manage_activity 
     { ...host, definitions: learningHostDefinitions(false, ['tutoring'], artifact) },
     model,
   );
+  expect(discoverableTurn.discoverable.map(d => d.function.name)).toEqual(['query_learner_model', 'manage_activity']);
+  expect(discoverableTurn.resident.map(d => d.function.name)).toEqual(names.map(n => n === 'manage_activity' ? 'mount_artifact' : n));
   expect((await discoverableTurn.registry.findTools('manage_activity')).matchedNames).toEqual(['manage_activity']);
   expect((await discoverableTurn.registry.findTools('校内作业核销')).matchedNames).toContain('manage_activity');
   expect((await discoverableTurn.registry.findTools('过载缺课保护')).matchedNames).toContain('manage_activity');

@@ -1,7 +1,7 @@
 import { extractStreamingArtifactPreview, type InteractiveArtifactV2 } from '@mangekyo/presentation-runtime';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
-  extractJsonObject, globalTurnSteeringRegistry, runAgent, ToolRegistry,
+  AgentBudgets, extractJsonObject, globalTurnSteeringRegistry, runAgent, ToolRegistry,
   type AgentSpec, type AgentTurnMessage,
 } from '@mangekyo/executor-agent-platform';
 import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo/executor-llm-transport';
@@ -149,15 +149,15 @@ export async function runCompanionAgent(
         if (delivery) deliveries.set(callId, delivery);
       },
     });
+    const progressive = options.editHandoutBlocks !== undefined
+      || (options.learningTools ? options.learningTools.freezeDiscoveredTools : specs.some(spec => spec.discoverable));
     const registry = new ToolRegistry({
       specs,
-      includeFindTools: Boolean(options.learningTools || options.discoverTools),
-      includeOpenResult: Boolean(options.tools || options.learningTools),
+      toolSurface: { kind: progressive ? 'progressive' : 'resident', archive: Boolean(options.tools || options.learningTools) },
       ...(options.embedTexts ? { embedTexts: options.embedTexts } : {}),
       ...(residentHints ? { residentHints, maxEmptyFindTools: 2 } : {}),
-      freezeDiscoveredTools: options.learningTools?.freezeDiscoveredTools === true || options.editHandoutBlocks !== undefined,
     });
-    const maxToolCalls = options.toolCallBudget ?? (workspace || options.learningTools ? 12 : 6);
+    const { toolCallBudget } = options;
     let lastUsage: CompletionUsage | undefined;
     const confirmDelivery = options.learningTools?.onDelivered ?? options.onMemoryDelivered;
     const spec: AgentSpec<
@@ -166,9 +166,8 @@ export async function runCompanionAgent(
     > = {
       id: 'companion',
       cacheTtl: '1h',
-      maxRounds: Math.floor(maxToolCalls) + 1,
-      toolCallBudget: maxToolCalls,
-      stride: workspace || options.learningTools ? 16 : 8,
+      ...(workspace || options.learningTools ? AgentBudgets.companionFull : AgentBudgets.companionBrief),
+      ...(toolCallBudget !== undefined ? { toolCallBudget, maxRounds: Math.floor(toolCallBudget) + 1 } : {}),
       ...(options.maxCompletionTokens !== undefined ? { maxTokens: options.maxCompletionTokens } : {}),
       verifyModelFamily: true,
       parallelToolCalls: Boolean(options.learningTools || (workspace?.executeRead && providerProtocol(options.provider) !== 'anthropic')),
