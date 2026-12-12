@@ -61,7 +61,7 @@ export function openPaperReturnVision(
 
   async function extract(
     original: Parameters<PaperProcessExtractor>[0], target: hc.VisionTarget, page: number, allowedIndices: readonly number[],
-    authorize: (tx: k.DbTransaction) => Promise<void>, signal?: AbortSignal,
+    authorize: (tx: k.DbTransaction) => Promise<void>, signal?: AbortSignal, send?: typeof fetch,
   ) {
     if (hc.digest(original.bytes) !== original.sha256) throw stale();
     const stopped = new AbortController();
@@ -69,7 +69,7 @@ export function openPaperReturnVision(
     const fetch = hc.guardedVisionFetch(host, async tx => {
       await authorize(tx);
       await checkTarget(target);
-    }, combined, stopped);
+    }, combined, stopped, send);
     return extractProcess(original, { page, allowedIndices, visionConfig: target.config, signal: combined, fetch, decode: paperProcessDecoders });
   }
 
@@ -98,6 +98,8 @@ export function openPaperReturnVision(
     if (existing?.state === 'ready' && (!k.isRecord(existing.slotScopeKeys) || existing.slotScopeKeys.fingerprint !== basis.fingerprint))
       throw stale();
     if (basis.printed.allowed.length && !basis.env.paperProcess?.length && existing?.state !== 'ready') {
+      if (existing && (await k.readSlotStatus(tx, paperVisionSlot, id))?.lastError?.status === 'unknown')
+        throw new hc.RequestError(409, '上次卷面识别发送结果尚未确定，请先核对服务回执。');
       await tx.withLearnerWrite(tick => k.requestCatalogedWork(tx, tick, {
         slotType: paperVisionSlot, slotKey: id, deriver: paperVisionDeriver,
       }, JSON.stringify({ fingerprint: basis.fingerprint }), { reuseSlot: 'renewScope', pendingState: 'routed_pending' }));
@@ -110,8 +112,19 @@ export function openPaperReturnVision(
     const work = await k.readWork(db, ref);
     if (!work || work.slotType !== paperVisionSlot || work.deriver !== paperVisionDeriver) return;
     const id = k.factId(work.slotKey);
+    const identity = { ownerKind: 'session' as const, ownerId: id, stepKey: ref.generation, label: paperVisionDeriver };
+    let dispatch: 'unclaimed' | 'local' | 'sent' = 'unclaimed';
+    const wasSent = () => dispatch === 'sent';
+    const close = (cancel = false) => (cancel ? k.cancelWork : k.failWork)(db, ref, async (tx, tick) => {
+      const receipt = await k.readEffectReceipt(tx, identity);
+      if (dispatch !== 'local' && receipt && receipt.state !== 'done') {
+        await k.markSlotFailed(tx, paperVisionSlot, id, {
+          status: 'unknown', code: 'effect_outcome_unknown', reason: '卷面识别发送结果尚未确定。',
+        }, tick);
+      }
+    });
     const config = await resolveVision();
-    if (!config) return void await k.failWork(db, ref);
+    if (!config) return void await close();
     const current = async (tx: k.ReadTransaction) => {
       const row = await visionWork(tx, id);
       if (row?.id !== ref.workId || row.generation !== ref.generation || row.state !== 'ready') throw stale();
@@ -123,10 +136,9 @@ export function openPaperReturnVision(
       await current(tx);
       await checkTarget(config);
     };
-    const identity = { ownerKind: 'session' as const, ownerId: id, stepKey: ref.generation, label: paperVisionDeriver };
     const prior = () => host.snapshot(tx => k.readEffectReceipt(tx, identity));
     try {
-      if (terminal && (await prior())?.state !== 'done') return void await k.failWork(db, ref);
+      if (terminal && (await prior())?.state !== 'done') return void await close();
       const basis = await host.snapshot(async tx => ({ ...await current(tx), gatherTick: await k.readLearnerClock(tx) }));
       const { original, live, assignment, printed, fingerprint } = basis;
       const manifest = k.parseManifest({
@@ -138,18 +150,24 @@ export function openPaperReturnVision(
       const effect = await k.runEffect(db, {
         ...identity, learner: ref.learner, input: { fingerprint },
       }, async (_, checkDispatch) => {
+        dispatch = 'local';
         const bytes = supplied ?? await (options.readPage ?? hc.openIntakeObjects(db).readPage)(id, 1, original);
         const result = await extract({ ...original, bytes }, config, assignment.page, printed.allowed, async tx => {
           await current(tx);
           await checkDispatch(tx);
-        }, signal);
+        }, signal, (url, init) => {
+          dispatch = 'sent';
+          return fetch(url, init);
+        });
+        // The extractor can return no page even when the network reply was lost.
+        if (!result && wasSent()) throw new Error('卷面识别未收到可验证的结果。');
         return (result ?? null) as k.Json;
       }, authorize, { manifest, work: { ...ref, ownerSlot: work } });
       if (effect.kind === 'unknown') {
         const attempt = await prior();
         if (attempt?.state === 'done' || attempt?.state === 'started') throw new Error('卷面识别发送结果尚未确定。');
       }
-      if (effect.kind !== 'done' || !effect.result) return void await k.failWork(db, ref);
+      if (effect.kind !== 'done' || !effect.result) return void await close();
       await host.lockedCommand([capture], hooks, async (tx, handle) => {
         await checkTarget(config);
         const page = await current(tx);
@@ -163,8 +181,8 @@ export function openPaperReturnVision(
       });
     } catch (error) {
       if (error instanceof hc.RequestError || k.isFactUnavailable(error) || error instanceof k.LifecycleError)
-        return void await k.cancelWork(db, ref);
-      if (terminal) return void await k.failWork(db, ref);
+        return void await close(true);
+      if (terminal) return void await close();
       throw error;
     }
   }

@@ -1,5 +1,11 @@
+import { createServer } from 'node:http';
+import { handleIntakeRequest, openIntake } from '../../core/intake.ts';
+import { closeServer, intakePng, listenLoopback, startMockServer, uploadForm } from '../../companion/test/fixtures/studio-http.ts';
+import { loadStudioTestModule } from '../../companion/test/modules.ts';
 import { expect, vi } from 'vitest';
-import { acknowledgeStartedWork, commandId, createCommandReadContext, listWorkRows, relayPending, type Revision } from '@mangekyo/kernel/host-api';
+import {
+  acknowledgeStartedWork, commandId, createCommandReadContext, factId, listWorkRows, readSlotStatus, relayPending, type Revision,
+} from '@mangekyo/kernel/host-api';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { openIntakeObjects } from '../../core/intake-lifecycle.ts';
@@ -7,7 +13,7 @@ import { openStudioTestConfig } from '../../companion/test/fixtures/studio-confi
 import { mutateFactAccess, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import type { PaperProcessExtractor } from '../paper-return-vision.ts';
 import { openCapturePapers } from '../capture-papers.ts';
-import { paperVisionDeriver } from '../paper-return-vision.ts';
+import { paperVisionDeriver, paperVisionSlot } from '../paper-return-vision.ts';
 import { sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { id, makeReadyProcess, sampleBytes, sampleOriginal, sampleSha, seedIssuedPaper } from './fixtures/paper-return.ts';
 
@@ -83,6 +89,55 @@ studioPgTest('MAN-216 fences provider changes, terminal delivery and revoked upl
     await expect(papers.retryPageVision(sourceId)).rejects.toThrow('未授权');
   } finally {
     send.mockRestore();
+    settings.close();
+  }
+});
+
+studioPgTest('MAN-216 keeps a lost provider reply unresolved across intake replay and explicit retry', async db => {
+  const { activity, capture, issuanceId } = await seedIssuedPaper(db);
+  const settings = openStudioTestConfig('man216-lost-reply-', {}, { intake: true });
+  let received = 0;
+  const provider = await startMockServer((_req, res) => {
+    received += 1;
+    res.destroy();
+  });
+  const intake = openIntake(db, capture, await loadStudioTestModule('content'));
+  const reopen = () => openCapturePapers(db, capture, activity, createStudioCommandHooks(), {
+    resolveVisionConfig: async () => ({ baseUrl: provider.origin, model: 'local-control' }),
+    async extractPaperProcess(original, options) {
+      // Like the production extractor, preserve the original on transport failure.
+      const reply = await options.fetch!(provider.origin, { method: 'POST', body: original.sha256 }).catch(() => undefined);
+      return reply?.ok ? makeReadyProcess(original.sha256) : undefined;
+    },
+  });
+  let papers = reopen();
+  const server = createServer((req, res) => void handleIntakeRequest(intake, req, res, '/api/intake', req.method, papers));
+  try {
+    const port = await listenLoopback(server);
+    const upload = async () => {
+      const body = uploadForm({
+        requestId: 'return-lost-reply', intent: 'paper-return', issuanceId, page: '1', purpose: 'teaching', deletionWatermark: '0',
+      }, [{ filename: 'page.png', mediaType: 'image/png', content: new Uint8Array(intakePng) }]);
+      const response = await fetch(`http://127.0.0.1:${port}/api/intake`, { method: 'POST', body });
+      return await response.json() as { id: string; retryId: string; visionStatus: string };
+    };
+    const receipt = await upload();
+    expect(receipt).toMatchObject({ visionStatus: 'pending', created: true });
+    const source = factId(receipt.id);
+    papers = reopen();
+    expect(await upload()).toMatchObject({ id: source, retryId: receipt.retryId, visionStatus: 'pending', created: false });
+    const ref = await queuedVision(db, source);
+    await papers.executePageVision(ref, false);
+    await reopen().executePageVision(ref, true);
+    expect(received).toBe(1);
+    expect(await upload()).toMatchObject({ id: source, retryId: receipt.retryId, visionStatus: 'failed' });
+    await expect(reopen().retryPageVision(source, { syncVision: true })).rejects.toThrow('发送结果');
+    expect(received).toBe(1);
+    const slot = await db.snapshot({ learner: studioLearner }, tx => readSlotStatus(tx, paperVisionSlot, source));
+    expect(slot?.lastError).toMatchObject({ status: 'unknown', code: 'effect_outcome_unknown' });
+  } finally {
+    await closeServer(server);
+    await provider.close();
     settings.close();
   }
 });

@@ -114,7 +114,7 @@ export async function extractIntakePaperProcess<Segment extends Item, Question>(
   const allowed = allowedIndices ? new Set(allowedIndices) : undefined;
   async function recognize<T>(image: PaperImage, userPrompt: string, parse: (value: unknown) => T) {
     const result = await readPreparedVisionImage(image, {
-      visionConfig, fetch: transport, signal, systemPrompt: paperSystem, userPrompt,
+      visionConfig, fetch: transport, signal, singleSend: true, systemPrompt: paperSystem, userPrompt,
       parseStructuredOutput: output => parse(JSON.parse(output)),
     });
     return result.output;
