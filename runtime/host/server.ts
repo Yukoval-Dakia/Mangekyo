@@ -44,7 +44,7 @@ import { confirmedTeachingMethod, learningToolsMethod, studioHost, studioLearner
 import { openVisionIntakeWork, visionIntakeRoute, visionIntakeSlot } from './core/intake-vision.ts';
 import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork, openIntake } from './core/intake.ts';
 import { openOnboarding } from './core/onboarding.ts';
-import { loadSettings, syncEnvModelWorkspaceAuthorization } from './core/settings.ts';
+import { citationSigner, loadSettings, syncEnvModelWorkspaceAuthorization } from './core/settings.ts';
 import { systemHealthRoutePack } from './core/system-health.ts';
 import { systemReleaseRoutePack } from './core/system-release.ts';
 import {
@@ -109,6 +109,9 @@ if (!dbConfig) throw new Error('请通过 MANGEKYO_DATABASE_URL 或 PGHOST/PGUSE
 
 const schema = envOr('MANGEKYO_DATABASE_SCHEMA', 'mangekyo_studio', v => /^[a-z][a-z0-9_]{0,62}$/.test(v), '数据库 schema 名称无效');
 const mode = envOr('MANGEKYO_PROCESS', 'studio', v => ['studio', 'web', 'worker'].includes(v), 'MANGEKYO_PROCESS 必须是 studio、web 或 worker');
+
+if (citationSigner.temporary)
+  console.warn('未配置 MANGEKYO_CITATION_SECRET，引文签名已降级为进程临时密钥。重启或切换进程后请重新获取引文。');
 
 const pool = new pg.Pool({
   ...dbConfig, connectionTimeoutMillis: 10_000, idleTimeoutMillis: 30_000, options: `-c search_path=${schema},public`,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createCitationSigner } from '../../core/settings.ts';
 import { factId, type FactSnapshot, type Revision } from '@mangekyo/kernel/host-api';
 import { FactReadDeniedError } from '../../../../kernel/src/commands/reads.ts';
 import { decodePassageRef, encodePassageRef, extractPassageBlocks, issueBusCitation, locateQuoteInBlocks, passagePayloadFromProjection, projectionFromPayload } from '../bus-surface.ts';
@@ -6,6 +7,19 @@ import { decodePassageRef, encodePassageRef, extractPassageBlocks, issueBusCitat
 const ID = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
 
 describe('fixed-revision passage reference', () => {
+  it('MAN-236 reuses the process key and invalidates temporary handles after restart or key rotation', () => {
+    const current = createCitationSigner(undefined), restarted = createCitationSigner('  ');
+    expect(current.temporary && restarted.temporary).toBe(true);
+    const signature = current.sign('passage');
+    expect(current.sign('passage')).toBe(signature);
+    expect(restarted.sign('passage')).not.toBe(signature);
+    const configured = createCitationSigner(' stable-for-test ');
+    expect(configured.temporary).toBe(false);
+    expect(configured.sign('passage')).toBe(createCitationSigner('stable-for-test').sign('passage'));
+    expect(configured.sign('passage')).not.toBe(createCitationSigner('rotated').sign('passage'));
+    expect(JSON.stringify(configured)).not.toContain('stable-for-test');
+  });
+
   it('round-trips an opaque signed handle without quote text', () => {
     const ref = encodePassageRef({ v: 1, id: ID, rev: 2 as Revision, g: 'passage', b: 'b1', s: 4, e: 9, occ: 1, ch: '0123abcd' });
     expect(ref.startsWith('mkref1.')).toBe(true);

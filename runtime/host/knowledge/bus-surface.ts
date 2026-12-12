@@ -1,4 +1,5 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { citationSigner } from '../core/settings.ts';
 import {
   canonicalJsonString, commandId, createBusScope, createCommandReadContext, deleteSessionEffects, FactNotFoundError,
   isFactUnavailable, isKernelErrorKind, listEffectRows, listFactIds, readAvailable, readCurrentFactValues,
@@ -125,8 +126,6 @@ const SCAN_DEGRADATION = '扫描原件暂无可核对段落坐标，已按页定
 const DOC_DEGRADATION = '原件暂无可核对文字坐标，已按整篇定位。';
 const GRANULARITIES = new Set<PassageGranularity>(['passage', 'block', 'page', 'document']);
 const REF_INT_BOUNDS = [['s', 0, 2_000_000], ['e', 1, 2_000_000], ['p', 0, 10_000], ['occ', 0, 10_000]] as const;
-const secretFallback = createHash('sha256').update('mangekyo-passage-citation-v1').update(String(studioLearner)).digest();
-const secretKey = () => process.env.MANGEKYO_CITATION_SECRET?.trim() || secretFallback;
 const digest8 = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 8);
 const safeInt = (v: unknown, min: number, max: number): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max;
@@ -136,8 +135,7 @@ const joinBlocks = (blocks: readonly PassageTextBlock[]) => blocks.map(i => i.te
 const degradationReason = (g: PassageGranularity) =>
   g === 'page' ? SCAN_DEGRADATION : g === 'document' ? DOC_DEGRADATION : undefined;
 const quoteDigest = (p: Pick<PassageProjection, 'prefix' | 'quote' | 'suffix'>) => digest8(`${p.prefix}|${p.quote}|${p.suffix}`);
-const signature = (payload: PassageRefPayload): string =>
-  createHmac('sha256', secretKey()).update(canonicalJsonString(payload)).digest('base64url').slice(0, 16);
+const signature = (payload: PassageRefPayload) => citationSigner.sign(canonicalJsonString(payload));
 
 export const encodePassageRef = (payload: PassageRefPayload): string =>
   `mkref1.${Buffer.from(canonicalJsonString(payload)).toString('base64url')}.${signature(payload)}`;

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -39,6 +39,18 @@ export type {
   McpServer,
 } from '@mangekyo/executor-llm-transport/settings';
 export { workspaceGrantRevision, type WorkspaceProviderView };
+
+export function createCitationSigner(configured: string | undefined) {
+  const secret = configured?.trim();
+  const key = secret || randomBytes(32);
+  return {
+    temporary: !secret,
+    sign: (payload: string) => createHmac('sha256', key).update(payload).digest('base64url').slice(0, 16),
+  };
+}
+
+// A single key for the host lifetime. Never serialize it into workspace or provider settings.
+export const citationSigner = createCitationSigner(process.env.MANGEKYO_CITATION_SECRET);
 
 const SETTINGS_VAULT_NS = 'llm-providers';
 const WORKSPACE_ACCESS_VAULT_NS = 'workspace-access';
