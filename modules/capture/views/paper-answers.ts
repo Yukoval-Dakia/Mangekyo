@@ -1,6 +1,6 @@
 import { derivationId, FactNotFoundError, learnerId, type FactId, type FactWrite, type ReadContext } from '@mangekyo/kernel';
 import { summarizeStrokeHotspots } from './anchored-pdf-strokes.ts';
-import { clarificationRegion, cropKey, firstAnswerBlocks, layeredExtractionSlot, mayExtract, mergeLayeredSource,
+import { clarificationRegion, cropKey, firstAnswerBlocks, layeredExtractionSlot, mayExtract, layeredBlocks,
   type LayeredExtractionValue } from './extraction.ts';
 import { reconcileAnswerRegions } from './paper-answer-regions.ts';
 import { defaultPaperRunId, openIssuedPaper, paperRun, paperRunType, readIssuedPaperBasis } from './paper.ts';
@@ -31,16 +31,18 @@ async function openPage(
   const source = sourceEnvelope(fact.value);
   check(source.kind === 'paper-return' && source.originals[page.original]?.sha256 === page.hash, '回收原图已变更。');
   const slot = { learner: fact.ref.learner, type: layeredExtractionSlot, key: fact.ref.id };
-  const snap = extraction === 'layered' && mayExtract(fact) ? await read.slot<LayeredExtractionValue>(slot, { mode: 'following' }) : null;
+  const authorized = mayExtract(fact);
+  const snap = extraction === 'layered' && authorized ? await read.slot<LayeredExtractionValue>(slot, { mode: 'following' }) : null;
   check(!snap || (snap.slot.learner === slot.learner && snap.slot.type === slot.type && snap.slot.key === slot.key), '分层抽取与回收原件不匹配。');
   const basis = snap ? { mode: 'layered' as const, derivationId: snap.id } : { mode: 'saved' as const, derivationId: null };
-  if (!mayExtract(fact)) return { fact, source, blocks: [] as readonly Block[], basis };
+  if (!authorized) return { fact, source, blocks: [] as readonly Block[], basis };
   const allowed = new Set(questions.filter(q => q.pages.includes(page.number)).map(q => q.itemId));
   const accept = (b: Block) => Boolean(b.body.crop_ref?.original === page.original && validSourceCropPage(b.body.crop_ref, source.originals)
     && b.body.itemId && allowed.has(b.body.itemId) && b.body.slotId);
   const process = source.paperProcess?.find(e => e.page === page.number && e.sha256 === page.hash);
   const byItem = new Map(questions.map(q => [q.itemId, q.number])), blocks = new Map<string, Block>();
-  for (const block of firstAnswerBlocks(mergeLayeredSource(fact, snap?.outcome ?? null).source.unit.blocks)) {
+  const extracted = layeredBlocks(fact, source, snap?.outcome ?? null)?.merged ?? source.unit.blocks;
+  for (const block of firstAnswerBlocks(extracted)) {
     if (!accept(block)) continue;
     const obs = process?.questions.find(e => e.index === byItem.get(block.body.itemId ?? ''));
     if (process?.state === 'blurred' || obs?.steps.some(s => s.ink === 'red' || s.ink === 'unknown' || s.trace !== 'clear')) continue;
@@ -80,6 +82,7 @@ export async function openPaperRun(read: ReadContext, request: PaperRunRequest) 
   const opened: { page: number; opened: Awaited<ReturnType<typeof openPage>> }[] = [];
   for (const p of sorted(run))
     opened.push({ page: p.number, opened: await openPage(read, p, id, printed.questionAnchors, request.extraction) });
+  const received = new Set(opened.map(p => p.page));
   const items = printed.questionAnchors.map(q => {
     const answers = opened.flatMap(({ page, opened: { fact, source, blocks, basis } }) => blocks.flatMap(b => {
       const { body } = b;
@@ -93,7 +96,7 @@ export async function openPaperRun(read: ReadContext, request: PaperRunRequest) 
         ? { status: 'waiting' as const, region: clarificationRegion(fact, source, { id: b.id, body }) }
         : { status: 'known' as const, text: body.text, sticky: body.sticky === true } }];
     }));
-    const missingPages = q.pages.filter(n => !opened.some(p => p.page === n));
+    const missingPages = q.pages.filter(n => !received.has(n));
     const status = missingPages.length ? 'unsubmitted' : answers.some(a => a.value.status === 'waiting') ? 'waiting'
       : answers.some(a => a.value.status === 'known' && a.value.text.trim()) ? 'recognized' : 'unsubmitted';
     return { ...q, missingPages, status, answers };

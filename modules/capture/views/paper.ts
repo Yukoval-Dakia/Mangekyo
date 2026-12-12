@@ -369,8 +369,7 @@ async function frozenExtractionParts(fact: FactSnapshot, issuance: PaperIssuance
   if (fact.type !== captureSourceType) throw new Error('分层发卷须使用卷面原件。');
   const source = sourceEnvelope(fact.value);
   if (source.kind !== 'photo' && source.kind !== 'pdf') throw new Error('原件没有可打印卷面。');
-  const { learner, id, rev } = fact.ref;
-  if (id !== issuance.source.id || rev !== issuance.source.rev) throw new Error('分层发卷原件版本不符。');
+  const { learner, id } = fact.ref;
   const { deriver, snapshot, manifest } = await readExtraction({ learner, source: issuance.source, epoch: issuance.epoch, extraction: pin }, mode);
   if (deriver !== layeredExtractionDeriver || snapshot.id !== pin.derivationId ||
       snapshot.slot.learner !== learner || snapshot.slot.type !== layeredExtractionSlot || snapshot.slot.key !== id ||
@@ -382,17 +381,12 @@ async function frozenExtractionParts(fact: FactSnapshot, issuance: PaperIssuance
     return witness.kind === 'fact' && witness.mode === 'pinned' && witness.id === id &&
       witness.rev === pin.sourceRev && witness.accessEpoch === issuance.epoch;
   });
-  const { basis, originals } = snapshot.outcome.value;
-  if (!pinnedSource || basis.learner !== learner || basis.target.id !== id || basis.target.rev !== pin.sourceRev ||
-      basis.accessEpoch !== issuance.epoch || basis.modelMethod !== pin.modelMethod ||
-      originals.length !== source.originals.length || source.originals.some((original, i) => {
-        const extracted = originals[i];
-        return !extracted || original.blobRef !== extracted.blobRef || original.sha256 !== extracted.sha256 ||
-          original.size !== extracted.size || original.mediaType !== extracted.mediaType || original.name !== extracted.name;
-      })) {
-    throw new Error('分层抽取的原件、授权或识别方法不符。');
+  const { basis } = snapshot.outcome.value;
+  const mismatch = '分层抽取的原件、授权或识别方法不符。';
+  if (!pinnedSource || basis.target.rev !== pin.sourceRev || basis.modelMethod !== pin.modelMethod) {
+    throw new Error(mismatch);
   }
-  return { title: source.unit.title, ...frozenPaperBlocks(fact, source, snapshot.outcome) };
+  return { title: source.unit.title, ...frozenPaperBlocks(fact, source, snapshot.outcome, mismatch) };
 }
 
 function samePrintedPages(historical: () => readonly Block[], layout: PaperIssuance['layout'], pages: readonly PrintPage[]) {

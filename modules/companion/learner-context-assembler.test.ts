@@ -47,3 +47,25 @@ it('reserves B9 inside the total budget and folds an oversized omission ledger b
   expect(assembled.omissions.length).toBeGreaterThanOrEqual(preOmissions.length);
   expect(assembled.totalEstimatedTokens).toBeLessThanOrEqual(100);
 });
+
+it('applies turn isolation before masking and holds, keeping only admitted witnesses even at zero tokens', () => {
+  const item = { provenance: 'learner_declared', sourceLabel: '本人', rev: 1, epoch: '3', factType: 'learner.preference' } as const;
+  const result = applySurfaceMask('today', 'turn_only', [
+    { ...item, blockId: 'B0', factId: 'guard', text: '拒绝' },
+    { ...item, blockId: 'B1', factId: 'persona', text: '语气' },
+    { ...item, blockId: 'B2', factId: 'directive', text: '指令', isStyleOnly: false },
+    { ...item, blockId: 'B2', factId: 'held', text: '暂停' },
+    { ...item, blockId: 'B2', factId: 'infer', text: '推断', conclusionTier: 'inductive' },
+    { ...item, blockId: 'B2', factId: 'style', text: '  简短 ' },
+    { ...item, blockId: 'B2', factId: 'second', text: '简短', priority: 60 },
+    { ...item, blockId: 'B7', factId: 'raw', text: '原话' },
+  ], { heldFactIds: new Set(['guard', 'directive', 'held', 'raw']) });
+  expect(result.blocks.map(b => b.id)).toEqual(['B0', 'B2', 'B9']);
+  expect(result.blocks.every(b => b.renderedText === '' && b.estimatedTokens === 0)).toBe(true);
+  expect(result.witnesses.map(w => w.id)).toEqual(['guard', 'style']);
+  expect(result.omissions.map(o => [o.blockId, o.cause, o.count])).toEqual([
+    ['B1', 'surface_masked', 1], ['B2', 'held', 1], ['B2', 'purpose_denied', 1],
+    ['B2', 'turn_only', 1], ['B7', 'turn_only', 1],
+  ]);
+  expect(result.digest).toBe(digestOf(result));
+});

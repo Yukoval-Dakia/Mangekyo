@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { factId, learnerId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
-import { applyTextbookRevision, parseTextbookRevision, previewTextbookRevision } from './textbook-edits.ts';
+import { applyTextbookRevision, filterRebasedPreviewItems, parseTextbookRevision, previewTextbookRevision } from './textbook-edits.ts';
 import { textbookPageType } from './textbook-page.ts';
 
 const id = factId('01KFS4AAA00000000000000001');
@@ -25,4 +25,18 @@ it('uses the inserted anchor for the subsequent move in both preview and applica
 it('rejects a move with content and an insertion without content', () => {
   expect(() => parseTextbookRevision({ ...request, edits: [{ ...move, body }] })).toThrow('教材数据含有未声明字段');
   expect(() => parseTextbookRevision({ ...request, edits: [{ ...insert, body: undefined }] })).toThrow('教材数据必须是对象');
+});
+
+it('keeps independent edits ordered and never promotes a rejected insertion to a valid anchor', async () => {
+  const unrelated = { ...insert, blockId: 'other', beforeId: null };
+  const { items } = await previewTextbookRevision(ctx, { ...request, edits: [insert, unrelated, move] });
+  expect(filterRebasedPreviewItems(page, page, items)).toEqual({ items, rebaseable: true });
+  const result = filterRebasedPreviewItems(page, { ...page, retiredBlockIds: ['second'] }, items);
+  expect(result.items).toMatchObject([
+    { state: 'invalid', reason: '教材差异的目标已变更：second' },
+    { state: 'ready', edit: { blockId: 'other' } },
+    { state: 'invalid', reason: '教材差异的位置已变更：second' },
+  ]);
+  expect(result.rebaseable).toBe(true);
+  expect(filterRebasedPreviewItems(page, { ...page, archived: true }, items).rebaseable).toBe(false);
 });

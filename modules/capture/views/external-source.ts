@@ -76,6 +76,10 @@ export type SelectedExternalAccess = {
 };
 
 export async function openSelectedExternalSource(access: SelectedExternalAccess, id: FactId, options: ExternalReadOptions) {
+  return (await readSelectedExternalSource(access, id, options)).fact;
+}
+
+export async function readSelectedExternalSource(access: SelectedExternalAccess, id: FactId, options: ExternalReadOptions) {
   const requested = await access.sourceRead.fact(id, options);
   const current = options.mode === 'following' ? requested : await access.sourceRead.fact(id, { mode: 'following' });
   const matches = (fact: FactSnapshot) => fact.type === captureSourceType && fact.ref.learner === access.learner && fact.ref.id === id;
@@ -92,10 +96,12 @@ export async function openSelectedExternalSource(access: SelectedExternalAccess,
     return origin >= BigInt(use.sinceEpoch) && origin <= BigInt(selection.selectionEpoch);
   };
   if (!current.purpose.includes(purpose) || !allowed(source)) throw new ExternalSelectionUnavailable();
-  if (options.mode === 'pinned' && (requested.ref.rev !== options.rev || !matches(requested) ||
-      !requested.purpose.includes(purpose) || !allowed(sourceEnvelope(requested.value)))) throw new ExternalSelectionUnavailable();
+  if (options.mode === 'pinned' && (requested.ref.rev !== options.rev || !matches(requested) || !requested.purpose.includes(purpose)))
+    throw new ExternalSelectionUnavailable();
+  const envelope = options.mode === 'pinned' ? sourceEnvelope(requested.value) : source;
+  if (envelope !== source && !allowed(envelope)) throw new ExternalSelectionUnavailable();
   await access.checkSelection?.(selection, source);
-  return requested;
+  return { fact: requested, source: envelope, selection };
 }
 
 export async function checkExternalAdmission(ctx: CommandContext, id: FactId, source: SourceEnvelope, purposes: readonly string[]) {

@@ -84,7 +84,10 @@ export type GraphConceptFlowSource = {
   readonly masteryLevel: RecordFlowMasteryLevel; readonly retrievability: number | null; readonly errorStageCount: number;
   readonly linkedQuestionCount: number; readonly linkedAttemptCount: number; readonly goalId?: string;
 };
-export type RawFlowFact = { readonly id: string; readonly type: string; readonly rev: number; readonly author: string; readonly createdTick: string; readonly data: unknown };
+export type RawFlowFact = {
+  readonly id: string; readonly type: string; readonly rev: number; readonly author: string;
+  readonly createdTick: string; readonly data: unknown; readonly purpose?: readonly string[];
+};
 export type RawFlowDerivation = { readonly id: string; readonly slotType: string; readonly slotKey: string; readonly value: unknown; readonly manifest?: unknown; readonly effectiveTick?: string };
 export type IndexedAssessmentCriterion = FormalCriterionOutcomeLike & { readonly interaction?: NonNullable<CriterionObservationV2['interaction']> };
 export type CrisisScope = { readonly turnIds: ReadonlySet<string>; readonly sessionIds: ReadonlySet<string> };
@@ -208,12 +211,12 @@ const rawTextOf = (data: Record<string, unknown>) =>
 
 export function describeBasisFact(type: string, data: unknown): BasisFactMeta {
   const d = rec(data);
-  const title = rawTextOf(d) ? clip(rawTextOf(d), 48) : undefined;
+  const title = clip(rawTextOf(d), 48);
   const kind = factKindFrom(type, d);
   return { ...(title ? { title } : {}), ...(kind && kind !== 'record' ? { kind } : {}) };
 }
 
-const factTitle = (fact: RawFlowFact): string => rawTextOf(rec(fact.data)) ? clip(rawTextOf(rec(fact.data)), 96) : `${factKind(fact)} · ${fact.id.slice(0, 8)}`;
+const factTitle = (fact: RawFlowFact): string => clip(rawTextOf(rec(fact.data)), 96) || `${factKind(fact)} · ${fact.id.slice(0, 8)}`;
 
 function factSubject(fact: RawFlowFact | undefined): string | undefined {
   const data = rec(fact?.data);
@@ -637,12 +640,11 @@ function settleFormalGroups(state: FlowIndexState, attemptId: string, grouped: M
 function indexFormalLegacyItems(state: FlowIndexState, attemptId: string, rawItems: readonly unknown[]): void {
   for (const rawItem of rawItems) {
     const item = rec(rawItem);
-    const questionId = str(item.questionId) || str(item.itemId) || str(rec(item.item).id);
+    const { itemId, verdict, errorStage, scoreText } = formalOutcomeRow(item);
+    const questionId = str(item.questionId) || itemId;
     const key = `${attemptId}:${questionId}`;
     if (!attemptId || !questionId || state.assessmentsByKey.has(key)) continue;
-    const verdict = str(item.verdict) || str(item.result) || str(item.outcome) || undefined;
-    const errorStage = str(item.errorStage) || str(item.error_stage) || undefined;
-    state.assessmentsByKey.set(key, mkAssessment(verdict, errorStage, parseScoreText(item.score)));
+    state.assessmentsByKey.set(key, mkAssessment(verdict, errorStage, scoreText));
   }
 }
 
@@ -739,7 +741,8 @@ function indexWorkbookAttemptFact(state: FlowIndexState, fact: RawFlowFact, data
     if (str(paperData.materialId)) addToMap(state.attemptsByFact, str(paperData.materialId), fact);
   }
   for (const q of recordFlowAttemptQuestions(data, paperData).values()) {
-    if (str(rec(q.sourceQuestionRef).id)) addToMap(state.attemptsByFact, str(rec(q.sourceQuestionRef).id), fact);
+    const sourceId = str(rec(q.sourceQuestionRef).id);
+    if (sourceId) addToMap(state.attemptsByFact, sourceId, fact);
     for (const rawCid of arr(q.conceptIds)) {
       const cid = str(rawCid);
       if (cid) addToMap(state.attemptsByFact, cid, fact);
@@ -1175,10 +1178,16 @@ function sliceAgentFlow(
   return { mastery: flow.mastery, misconceptions, recentAttempts, graphNeighbors, relatedDiscussions, provenance, witnessFactIds: [...ids] };
 }
 
+export function agentFlowFromRecord(
+  flow: Omit<RecordFlowView, 'nextActions' | 'derived'>, snap: FlowGraphSnapshot,
+): AgentRecordFlow | null {
+  return AGENT_FLOW_KINDS.has(flow.identity.kind)
+    ? sliceAgentFlow(flow, { misconceptions: 4, attempts: 3, neighbors: 8, discussions: 3, provenance: 5 }, snap) : null;
+}
+
 export function projectAgentRecordFlow(targetId: string, snap: FlowGraphSnapshot): AgentRecordFlow | null {
   const flow = projectEvidence(targetId, snap);
-  return flow && AGENT_FLOW_KINDS.has(flow.identity.kind)
-    ? sliceAgentFlow(flow, { misconceptions: 4, attempts: 3, neighbors: 8, discussions: 3, provenance: 5 }, snap) : null;
+  return flow && agentFlowFromRecord(flow, snap);
 }
 
 export function projectLearnerModelFlowSignals(focusIds: readonly string[], snap: FlowGraphSnapshot, limit = 3): readonly LearnerModelFlowSignal[] {

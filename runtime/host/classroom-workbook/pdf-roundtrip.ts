@@ -119,19 +119,23 @@ export async function commitPdfPaperPage(
   await assertUnburned(ctx.tx, 'fact', [id]);
   await assertUnburned(ctx.tx, 'command', [command]);
   const baseRef = captureRef({ id, rev: 1 });
-  const prior = await openFact(ctx.read, id, { mode: 'following' });
+  const collect = async () => (await ctx.collect({ ...assignment, source: baseRef })).receipt;
+  const prior = await openFact(ctx.read, id);
   if (!prior) {
     if (page.pass === 'correction') throw new hc.RequestError(409, '请先提交首次黑笔作答，再回传红笔订正。');
     const input = paperReturnCaptureInput(id, assignment, original, page.title, new Date().toISOString(), 'learning', page.process);
     await ctx.command(captureSourceCommand, { ...input, envelope: { ...input.envelope, pdfReturn } }, command, ctx.watermark);
     await page.install();
-    const receipt = (await ctx.collect({ ...assignment, source: baseRef })).receipt;
-    return { ...receipt, source: baseRef, created: true, blackPassSha256: original.sha256 };
+    return { ...await collect(), source: baseRef, created: true, blackPassSha256: original.sha256 };
   }
   const data = prior.type === captureSourceType ? sourceEnvelope(prior.value) : undefined;
   const blackOrig = data?.originals[0];
   if (!data?.pdfReturn || !blackOrig) throw new hc.RequestError(409, '这页已回收，请核对原来的回执。');
   const corrections = readPdfCorrectionPasses(data);
+  const correctionReceipt = async (source: ReturnType<typeof captureRef>) => ({
+    ...await collect(), source, created: false, correctionPass: true,
+    blackPassSha256: blackOrig.sha256, redPassSha256: original.sha256,
+  });
   if (blackOrig.sha256 === original.sha256) {
     if (page.pass === 'correction') throw new hc.RequestError(409, '这页与首做原图完全一致，未检测到订正层。');
     if (
@@ -141,17 +145,13 @@ export async function commitPdfPaperPage(
     ) throw new hc.RequestError(409, '这页已回收，请核对原来的回执。');
     const lastRed = corrections.at(-1)?.sha256;
     return {
-      ...(await ctx.collect({ ...assignment, source: baseRef })).receipt, source: baseRef, created: false,
+      ...await collect(), source: baseRef, created: false,
       blackPassSha256: blackOrig.sha256, ...(lastRed ? { redPassSha256: lastRed } : {}),
     };
   }
   if (corrections.some(o => o.sha256 === original.sha256)) {
     if (page.pass === 'black') throw new hc.RequestError(409, '这页已回收，请核对原来的回执。');
-    const source = captureRef({ id, rev: prior.ref.rev });
-    return {
-      ...(await ctx.collect({ ...assignment, source: baseRef })).receipt, source, created: false,
-      correctionPass: true, blackPassSha256: blackOrig.sha256, redPassSha256: original.sha256,
-    };
+    return correctionReceipt(captureRef({ id, rev: prior.ref.rev }));
   }
   const slotPage = corrections.length + 2;
   if (page.pass === 'black' || (page.pass !== 'correction' && page.redPixels <= 0) || slotPage > 16) {
@@ -181,10 +181,7 @@ export async function commitPdfPaperPage(
     await install();
     return rev;
   });
-  return {
-    ...(await ctx.collect({ ...assignment, source: baseRef })).receipt, source: captureRef({ id, rev: nextRev }),
-    created: false, correctionPass: true, blackPassSha256: blackOrig.sha256, redPassSha256: original.sha256,
-  };
+  return correctionReceipt(captureRef({ id, rev: nextRev }));
 }
 
 function preparePdfPage(
@@ -292,7 +289,7 @@ export function registerPdfRoundtripRoutes(kit: hc.StudioRouteKit, db: Db, paper
           ...(candidate.extraction ? { extraction: candidate.extraction } : {}),
         });
     const document = await open(issued.issuanceId, true);
-    sendPrivateBinary(res, 'application/pdf', Buffer.from(document.bytes), {
+    sendPrivateBinary(res, 'application/pdf', document.bytes, {
       'Content-Disposition': 'attachment; filename="Mangekyo-paper.pdf"',
     });
   });
@@ -405,7 +402,7 @@ function decodeSteps(row: Record<string, unknown>, page: PaperProcessPage, slot:
 function decodePdfStage(value: unknown, page: PaperProcessPage, raster: DiagnosticRaster, stage: DiagnosticStage) {
   const { slots: rows } = captureObject(value);
   if (!Array.isArray(rows) || rows.length > stage.slots.length) throw new Error('PDF 视觉题位响应无效。');
-  const keyed = rows.map(captureObject);
+  const keyed = Map.groupBy(rows.map(captureObject), row => row.slot);
   const parseMark = (raw: unknown) => {
     try {
       return pagePixelBox(paperBox(raw, 1000, 1000), stage.bbox);
@@ -415,7 +412,7 @@ function decodePdfStage(value: unknown, page: PaperProcessPage, raster: Diagnost
     }
   };
   return stage.slots.map(slot => {
-    const matches = keyed.filter(row => row.slot === slot.position);
+    const matches = keyed.get(slot.position) ?? [];
     const [row] = matches;
     if (slot.blackPixels <= 8 || matches.length !== 1 || !row) return emptySlot(slot);
     const question = decodeSteps(row, page, slot, stage.bbox);
@@ -452,11 +449,12 @@ function readPdfStageReceipt(value: unknown, page: PaperProcessPage) {
 function pdfClassifiedItems(raster: DiagnosticRaster, results: ReturnType<typeof readPdfStageReceipt>) {
   const groups = new Map<number, { bbox: PixelBox; results: PaperPageItem['result'][] }>();
   for (const [i, { slot, bbox }] of raster.slots.entries()) {
-    const prior = groups.get(slot.index);
-    groups.set(slot.index, {
-      bbox: prior ? enclosePdfBoxes(prior.bbox, bbox) : bbox,
-      results: [...(prior?.results ?? []), results[i]?.result ?? 'unknown'],
-    });
+    const group = groups.get(slot.index);
+    const result = results[i]?.result ?? 'unknown';
+    if (group) {
+      group.bbox = enclosePdfBoxes(group.bbox, bbox);
+      group.results.push(result);
+    } else groups.set(slot.index, { bbox, results: [result] });
   }
   return [...groups].map(([index, { bbox, results }]): PaperPageItem => ({
     index, bbox, number: String(index),
@@ -516,7 +514,8 @@ export async function diagnosePdfReturnPage(db: Db, open: (tx: ReadTransaction) 
   }
   const hotspots = summarizeStrokeHotspots(pdfReturn.strokeTrace, basis.sheet.slots, basis.sheet);
   const fullStage: DiagnosticStage = { bbox: raster.bbox, slots: raster.slots, verifyMarks: true };
-  let coarse: ReturnType<typeof readPdfStageReceipt> = decodePdfStage({ slots: [] }, process, raster, fullStage);
+  let coarse: ReturnType<typeof readPdfStageReceipt>;
+  let items: PaperPageItem[];
   const refined = new Map<number, DiagnosticPage['process']['questions'][number]>();
 
   if (raster.slots.some(slot => slot.blackPixels > 8)) {
@@ -593,7 +592,8 @@ export async function diagnosePdfReturnPage(db: Db, open: (tx: ReadTransaction) 
       raster.redPixels > 8 ? pdfRasterPng(raster.annotation, pageSideLimit) : undefined,
     ]);
     coarse = await recognize({ mediaType: 'image/png', data: preview.toString('base64') }, fullStage, red);
-    const wrong = pdfClassifiedItems(raster, coarse).filter(item => item.result === 'incorrect').slice(0, 3);
+    items = pdfClassifiedItems(raster, coarse);
+    const wrong = items.filter(item => item.result === 'incorrect').slice(0, 3);
     if (wrong.length) {
       const pageBytes = await pdfRasterPng(raster.answer);
       const maskedPage = { mediaType: 'image/png', bytes: pageBytes, sha256: hc.digest(pageBytes) };
@@ -605,10 +605,13 @@ export async function diagnosePdfReturnPage(db: Db, open: (tx: ReadTransaction) 
         for (const [i, slot] of slots.entries()) if (rows[i]?.question.steps.length) refined.set(slot.position, rows[i]!.question);
       }
     }
+  } else {
+    coarse = raster.slots.map(emptySlot);
+    items = pdfClassifiedItems(raster, coarse);
   }
   const diagnostic = raster.slots.map(({ slot: { itemId, slotId, index, number }, position }, i) => ({
     itemId, slotId, question: refined.get(position) ?? coarse[i]?.question ?? { index, number, steps: [], audits: [] },
     ...(coarse[i]?.observedLoss ? { observedLoss: coarse[i]!.observedLoss } : {}),
   }));
-  return { basis, watermark, diagnostic, items: pdfClassifiedItems(raster, coarse), authorize };
+  return { basis, watermark, diagnostic, items, authorize };
 }

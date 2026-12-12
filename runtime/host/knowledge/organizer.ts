@@ -24,6 +24,7 @@ import { studyRecordType, studyTurnType, submitOfflinePack } from '@mangekyo/mod
 import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentType, WorkbookSourceMismatch,
 } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookStudyReaders } from '@mangekyo/module-activity/views/workbook-study-source';
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
@@ -50,7 +51,6 @@ import type { GatherContext, Tick } from '@mangekyo/kernel';
 import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
 import todaySlot from '@mangekyo/module-plan/slots/today';
 import { deriveExamTaper, examTaperReviewTopics, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
-import type { GoalStatus } from '@mangekyo/module-plan/views/goal-values';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
 } from '@mangekyo/module-plan/views/offline-deliverables';
@@ -62,7 +62,9 @@ import { createOrganizerTask, setOrganizerTaskDone } from '@mangekyo/module-plan
 import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import { applyRoamMode, isRoamModeActive } from '@mangekyo/module-plan/views/school-copilot';
 import { applySchoolPulseRelief } from '@mangekyo/module-plan/views/school-pulse';
-import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, type TodayC5Signals } from '@mangekyo/module-plan/views/today-c5-signals';
+import {
+  extractTodaySignalsFromC5, filterCandidatesByC5Refusals, matchesC5Refusal, type TodayC5Signals,
+} from '@mangekyo/module-plan/views/today-c5-signals';
 import {
   applyMicroFilter, buildTodayContinuity, collectTrackCompletionFromFact, projectTodayCopilotExtras, projectTodayTrackAllocation,
   resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
@@ -89,14 +91,14 @@ import {
 } from '../core/identity.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { createLearnerContextAssembler } from './learner-context.ts';
-import { readKnowledgeSources, type SourceAccess, type WorkspaceSourceRecipient } from './source-read.ts';
+import { readKnowledgeSources, verifyPaperSources, type SourceAccess, type WorkspaceSourceRecipient } from './source-read.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
 const validate = <I, V>(parse: (input: I) => V, input: I): V => parseRequest(() => parse(input), '内容格式无效。');
 const candidateFactTypes = [
-  planRuleType, materialType, intakeFactType, studyTurnType, workbookPaperType,
+  materialType, intakeFactType, studyTurnType, workbookPaperType,
   workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType, cognitiveRebuttalType,
 ];
-const todayFactTypes = [...candidateFactTypes, captureSourceType];
+const todayFactTypes = [planRuleType, ...candidateFactTypes, captureSourceType];
 const isTeaching = (fact: FactSnapshot) => allowsPurpose(fact.purpose, purpose);
 const hasAnxiousSession = (rules: readonly PlanRule[], day: string, at: string) =>
   rules.some(r => r.kind === 'session' && r.condition === 'anxious' && r.date === day && r.expiresAt > at);
@@ -181,13 +183,19 @@ export function openOrganizer(
       surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'], recipientCheck: async () => true, now: at, timeZone,
     });
   const readPlanRules = async (tx: ReadTransaction) => {
-    const out: PlanRule[] = [];
-    for await (const fact of readFactCollection(tx, host.read(tx, storagePurpose), [planRuleType])) out.push(planRule(fact.value));
-    return out;
+    const all: PlanRule[] = [];
+    const candidateRules: PlanRule[] = [];
+    for await (const fact of readFactCollection(tx, host.read(tx, storagePurpose), [planRuleType])) {
+      const rule = planRule(fact.value);
+      all.push(rule);
+      if (!isCuriosityIsolated(fact)) candidateRules.push(rule);
+    }
+    return { all, candidateRules };
   };
   async function gatherToday(
     tx: ReadTransaction, params: URLSearchParams, settings: ReturnType<typeof calendar>,
     offline?: {
+      candidateRules: PlanRule[];
       flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>;
       graphSources: ReturnType<typeof collectGraphConceptSources>;
       assembled: Awaited<ReturnType<typeof assembleTodayC5>>; signals: TodayC5Signals;
@@ -198,7 +206,7 @@ export function openOrganizer(
     const { dayOf, ...restSettings } = settings;
     const [durationParam, rawMode] = [params.get('duration'), params.get('mode')];
     const tomorrowTarget = offline ? null : tryOr(() => tomorrowWarmupDay(restSettings.now, restSettings.timeZone)) ?? null;
-    type Goal = { id: string; rev: number; text: string | null; status: GoalStatus };
+    type Goal = NonNullable<TodayInput['goal']> & { rev: number };
     let goal: Goal | null = null;
     let hostView!: TodayHostView;
     let assembled!: Awaited<ReturnType<typeof assembleTodayC5>>;
@@ -223,7 +231,7 @@ export function openOrganizer(
     const attemptsById = new Map<string, FactSnapshot>();
     const lastCompletedByTrack: Parameters<typeof collectTrackCompletionFromFact>[0] = {};
     let latestActivityAt: string | undefined;
-    let [texts, stems] = ['', ''];
+    let texts = '';
     const firstIntake = new Map<string, ReturnType<typeof intakeDocument> | null>();
 
     function recordCompletion(fact: FactSnapshot) {
@@ -253,10 +261,6 @@ export function openOrganizer(
         }
         if (fact.type === workbookPaperType) {
           paperById.set(fact.ref.id, fact);
-          if (!paused && stems.length < 2000)
-            stems += ((fact.value as { questions?: readonly { prompt?: unknown }[] }).questions ?? [])
-              .filter((q): q is { prompt: string } => typeof q.prompt === 'string')
-              .map(q => `\n${q.prompt.slice(0, 400)}`).join('');
         } else if (fact.type === workbookAttemptType || fact.type === studyRecordType) {
           recordCompletion(fact);
         } else if (fact.type === materialType) {
@@ -338,10 +342,12 @@ export function openOrganizer(
     ) {
       if (paused) return [];
       const storageRead = host.read(tx, storagePurpose);
+      const teaching = host.read(tx, purpose);
+      const study = workbookStudyReaders(tx, storageRead, teaching);
       const [captures, vocab, words, assessments, visibleIntakePapers] = await Promise.all([
         capturedPaperPlanning(pendingFacts, read),
-        nextVocabRehearsal(tx, host.read(tx, purpose), day),
-        readVocabPracticeWords(tx, storageRead, day, { derive: deriveOrganizerCognition, asOf: restSettings.now }),
+        nextVocabRehearsal(tx, teaching, day),
+        readVocabPracticeWords(tx, study, storageRead, study.answer, day, { derive: deriveOrganizerCognition, asOf: restSettings.now }),
         allAssessments(tx),
         visibleIntakeRepractice(pendingFacts, read),
       ]);
@@ -366,13 +372,20 @@ export function openOrganizer(
         }, cutSignals));
         return cut.status === 'not_applicable' ? source : { ...source, firstCut: cut };
       });
-      const contextHits = [texts, stems, graphSources.map(s => s.title).join('\n')].map(text => text.slice(0, 2000));
+      let stems = '';
+      if (words.length >= 3) for (const fact of paperById.values()) {
+        if (stems.length >= 2000) break;
+        if (!isTeaching(fact)) continue;
+        const paper = tryOr(() => workbookPaper(fact.value));
+        if (!paper || !await verifyPaperSources(tx, paper, { recipient: 'workspace', purpose, maySend: access.maySend })) continue;
+        stems += paper.questions.map(q => `\n${q.prompt.slice(0, 400)}`).join('');
+      }
+      const titles = graphSources.filter(source => allowsPurpose(flowSnap.factsById.get(source.id)?.purpose ?? [], purpose));
+      const contextHits = [texts, stems, titles.map(s => s.title).join('\n')].map(text => text.slice(0, 2000));
       const vocabRehearsal = projectVocabDeckPractice({ words, contextHits, day }) ?? (vocab && projectVocabRehearsal(vocab));
       const corrections = await collectPendingCorrectionSources(pendingFacts, assessments, storageRead);
       const pendingCorrections = [...projectPendingCorrectionCandidates(corrections), ...captures.pending];
       if (!offline) await projectCorrections(read, pendingCorrections, gatheredRules, flowSnap);
-      const taper = deriveExamTaper(gatheredRules, day);
-      if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, graphSources);
       const graphAndBank = projectGraphAndBankCandidates(graphSources, gatheredRules);
       if (offline && goal) for (const candidate of graphAndBank) candidate.goalId = goal.id;
       const papers = [...paperById.values()];
@@ -394,7 +407,7 @@ export function openOrganizer(
       await indexFacts(read);
       const flowSnap = offline?.flowSnap ?? await loadRecordFlowSnapshot(tx);
       graphSources = offline?.graphSources ?? collectGraphConceptSources(flowSnap, goal?.id);
-      const gatheredRules = rules.map(r => r.data);
+      const gatheredRules = offline?.candidateRules ?? rules.map(r => r.data);
       hostView = resolveTodayHostView(
         { ...restSettings, day, paused, duration: durationParam, ...(latestActivityAt !== undefined ? { latestActivityAt } : {}) },
         gatheredRules, goal ? [goal] : [], graphSources,
@@ -408,6 +421,8 @@ export function openOrganizer(
       ) && todayCandidates.length === 0;
       assembled = offline?.assembled ?? await assembleTodayC5(tx, restSettings.now, restSettings.timeZone);
       c5Signals = offline?.signals ?? extractTodaySignalsFromC5(assembled);
+      const taper = deriveExamTaper(gatheredRules, day);
+      if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, graphSources, c5Signals.refusedTopics);
       const roamState = isRoamModeActive(gatheredRules, day, rawMode, c5Signals);
       const source = includeBuiltinPacks ? mergePackCandidatesWithCompletion(completed, day) : todayCandidates;
       let candidates = filterCandidatesByC5Refusals(applyMicroFilter(source, hostView, gatheredRules), c5Signals);
@@ -471,19 +486,22 @@ export function openOrganizer(
       const calendarSettings = calendar(params);
       const { dayOf, ...settings } = calendarSettings;
       const day = dayOf(settings.now);
-      const [assembled, flowSnap, rules] = await Promise.all([
+      const [assembled, flowSnap, { all, candidateRules }] = await Promise.all([
         assembleTodayC5(tx, settings.now, settings.timeZone), loadRecordFlowSnapshot(tx), readPlanRules(tx),
       ]);
       const graphSources = collectGraphConceptSources(flowSnap);
-      const weakTopics = graphSources.filter(c => c.retrievability === null || c.retrievability < 0.7)
-        .sort((a, b) => (a.retrievability ?? 0.5) - (b.retrievability ?? 0.5)).slice(0, 6).map(c => ({ id: c.id, title: c.title }));
       const signals = extractTodaySignalsFromC5(assembled);
+      const allowed = (title: string) => !matchesC5Refusal({ title, topic: '' }, signals.refusedTopics);
+      const weakTopics = graphSources.filter(c => allowed(c.title) && (c.retrievability === null || c.retrievability < 0.7))
+        .sort((a, b) => (a.retrievability ?? 0.5) - (b.retrievability ?? 0.5)).slice(0, 6).map(c => ({ id: c.id, title: c.title }));
       const offline = { day, ...settings, ...signals, weakTopics };
-      const policy = deriveExamTaper(rules, day);
+      const policy = deriveExamTaper(all, day);
       if (!policy || policy.stage === 'exam_day') return offline;
-      const fallbackTopics = policy.scope.slice(0, 3);
+      const fallbackTopics = policy.scope.filter(allowed).slice(0, 3);
       try {
-        const { input, stableExamTopics } = await gatherToday(tx, params, calendarSettings, { flowSnap, graphSources, assembled, signals });
+        const { input, stableExamTopics } = await gatherToday(tx, params, calendarSettings, {
+          flowSnap, graphSources, assembled, signals, candidateRules,
+        });
         const topics = examTaperReviewTopics(policy, input.candidates);
         return { ...offline, examTaperTopics: {
           pocketTopics: topics.pocketTopics.length ? topics.pocketTopics : fallbackTopics,
@@ -493,7 +511,7 @@ export function openOrganizer(
         console.warn('离线复习主题无法筛选，采用考试范围。', error instanceof RequestError ? error.status : 'unavailable');
         return { ...offline, examTaperTopics: {
           pocketTopics: fallbackTopics,
-          stableTopics: policy.stage === 'quiet' ? stableExamAssetTopics(policy, graphSources) : [],
+          stableTopics: policy.stage === 'quiet' ? stableExamAssetTopics(policy, graphSources, signals.refusedTopics) : [],
         } };
       }
     });
@@ -510,11 +528,9 @@ export function openOrganizer(
     examTaper: (params: URLSearchParams) =>
       host.snapshot(async tx => {
         const { now: at, dayOf } = calendar(params);
-        const [day, rules] = [dayOf(at), await readPlanRules(tx)];
-        return {
-          policy: deriveExamTaper(rules, day),
-          anxious: hasAnxiousSession(rules, day, at),
-        };
+        const day = dayOf(at);
+        const { all } = await readPlanRules(tx);
+        return { policy: deriveExamTaper(all, day), anxious: hasAnxiousSession(all, day, at) };
       }),
 
     snapshot: (includeHistory = true, visualNoteId?: string | null) =>
@@ -547,6 +563,7 @@ export function openOrganizer(
         const { examTaper: taper, ...today } = outcome.value;
         const { day, protectedItems, items } = today;
         const scheduled = [...protectedItems, ...items.map(i => i.candidate)];
+        const shortlist = new Set(today.shortlist);
         const examTaper = taper && {
           ...taper,
           stableTopics: mergeStableTopics(stableExamTopics, taper.stableTopics),
@@ -557,7 +574,7 @@ export function openOrganizer(
           ...today,
           ...(examTaper ? { examTaper } : {}),
           anxious: hasAnxiousSession(input.rules ?? [], day, restSettings.now),
-          alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
+          alternatives: input.candidates.filter(c => shortlist.has(c.id)),
           rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
           campaignState, reentryPlan: taper ? null : reentryPlan, asymmetricRecipe,
           steadyStateNote: buildSteadyStateNote({

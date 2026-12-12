@@ -170,39 +170,66 @@ export function openIntake(
     return metadataFor(materialId);
   };
 
-  async function commitCapture(
-    materialId: FactId,
-    requestId: string,
-    deletionWatermark: string,
-    matches: (prior: IntakeMetadata) => boolean,
-    stage: (
-      commit: (
-        install: () => Promise<void>,
-        commandInput: Json,
-        enqueue?: (tx: DbTransaction, tick: Tick) => Promise<void>,
-      ) => Promise<void>,
-    ) => Promise<void>,
+  async function capturePrepared(
+    prepared: (ReturnType<typeof intakeOps.prepareIntakeCapture> & { bytes: Buffer })
+      | ReturnType<typeof intakeOps.prepareIntakeMultiPageCapture<intakeOps.DetectedDocument, Buffer>>,
+    input: Pick<IntakeUpload, 'signal' | 'extraction'>,
+    blindDrop?: true,
   ) {
+    const { requestId, materialId, deletionWatermark, title, learnerNote, original, purposePreset, expiresAt } = prepared;
+    const pages = 'pages' in prepared ? prepared.pages : [prepared];
+    const originals = 'originals' in prepared ? prepared.originals : undefined;
+    if (purposePreset === 'ephemeral_24h') return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, pages);
+    const intakeId = intakeIdFor(materialId);
+    const method = purposePreset === 'learning' ? input.extraction : 'local';
+    if (originals && method === 'mineru') throw new RequestError(400, '多页合并拍卷请使用本地或视觉模型识别。');
+    const { requested, cloud, asyncVision } = intakeOps.resolveCaptureExtraction(
+      originals ? method ?? 'vision_llm' : method, original.mediaType, mineruSupports, { asyncPhotoDefault: true },
+    );
+    if (cloud && !mineruToken()) throw new RequestError(503, 'MinerU 云识别尚未配置。');
+    const matches = (prior: IntakeMetadata) => (prior.purposePreset ?? 'save_only') === purposePreset && (
+      originals
+        ? intakeOps.matchesMultiPageCaptureReplay(prior, originals, title, requested, learnerNote)
+        : intakeOps.matchesCaptureReplay(prior, original, title, original.mediaType, requested, learnerNote)
+    );
     const prior = await metadataOrNull(materialId, deletionWatermark);
     if (prior) {
       if (!matches(prior)) throw new RequestError(409, '同一个请求标识已经用于不同文件或标题。');
       return { ...prior, created: false };
     }
+    const extract = async (staged: readonly string[]) => {
+      if (cloud) return pendingMineruExtraction();
+      if (asyncVision) return pendingVisionExtraction('queued', { pageCount: pages.length });
+      const first = pages[0]!;
+      if (purposePreset === 'save_only' && (originals || first.detected.kind !== 'text')) return retainedWithoutExtraction;
+      return originals
+        ? extractLocalPages(pages, staged)
+        : extractLocalDocument(first.detected.kind as LocalDocumentKind, staged[0]!, first.bytes, intakeTextLimit);
+    };
     let installed = false;
     try {
-      await stage((install, commandInput, enqueue) =>
-        saveWith(async (tx, tick) => {
+      await objects.withOriginals(materialId, pages, async (staged, install) => {
+        const extraction = await extract(staged);
+        await saveWith(async (tx, tick) => {
           await install();
           installed = true;
-          await enqueue?.(tx, tick);
+          if (cloud) await enqueueCloudIntake(tx, tick, intakeId);
+          else if (asyncVision) await enqueueVisionIntake(tx, tick, intakeId);
         })({
           purpose: intakePurpose,
           type: captureIntakeCommand,
           id: intakeCaptureId(requestId),
           deletionWatermark,
-          input: commandInput,
-        }).then(() => undefined),
-      );
+          input: {
+            materialId, intakeId, title, original, purposePreset, extraction,
+            savedAt: new Date().toISOString(),
+            ...(originals ? { originals } : {}),
+            ...(learnerNote === undefined ? {} : { learnerNote }),
+            ...(blindDrop ? { blindDrop } : {}),
+            ...(requested === 'local' ? {} : { requestedExtraction: requested }),
+          },
+        });
+      });
     } catch (error) {
       if (error instanceof LifecycleError) throw error;
       const raced = await metadataOrNull(materialId, deletionWatermark);
@@ -249,13 +276,6 @@ export function openIntake(
     );
   }
 
-  const enqueueFor = (cloud: boolean, asyncVision: boolean, intakeId: FactId) =>
-    cloud
-      ? (tx: DbTransaction, tick: Tick) => enqueueCloudIntake(tx, tick, intakeId)
-      : asyncVision
-        ? (tx: DbTransaction, tick: Tick) => enqueueVisionIntake(tx, tick, intakeId)
-        : undefined;
-
   return {
     lifecycle,
     metadata: metadataFor,
@@ -276,108 +296,11 @@ export function openIntake(
       return { original: entry, bytes: await objects.readPage(facts.id, page, entry) };
     },
     capture: async (input: IntakeUpload & { readonly blindDrop?: true }) => {
-      const { requestId, materialId, deletionWatermark, detected, title, learnerNote, original, purposePreset, expiresAt } =
-        intakeOps.prepareIntakeCapture(input, identifyIntake, hashIntake);
-      if (purposePreset === 'ephemeral_24h')
-        return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, [{ ...input, original, detected }]);
-      const intakeId = intakeIdFor(materialId);
-      const { requested, cloud, asyncVision } = intakeOps.resolveCaptureExtraction(
-        purposePreset === 'learning' ? input.extraction : 'local',
-        detected.mediaType,
-        mineruSupports,
-        { asyncPhotoDefault: true },
-      );
-      if (cloud && !mineruToken()) throw new RequestError(503, 'MinerU 云识别尚未配置。');
-      return commitCapture(
-        materialId,
-        requestId,
-        deletionWatermark,
-        prior =>
-          (prior.purposePreset ?? 'save_only') === purposePreset &&
-          intakeOps.matchesCaptureReplay(prior, original, title, detected.mediaType, requested, learnerNote),
-        commit =>
-          objects.withOriginal(materialId, input.bytes, original, async (staged, install) => {
-            const extraction =
-              purposePreset === 'save_only' && detected.kind !== 'text'
-                ? retainedWithoutExtraction
-                : cloud
-                  ? pendingMineruExtraction()
-                  : asyncVision
-                    ? pendingVisionExtraction('queued')
-                    : await extractLocalDocument(detected.kind as LocalDocumentKind, staged, input.bytes, intakeTextLimit);
-            await commit(
-              install,
-              {
-                materialId,
-                intakeId,
-                title,
-                original,
-                purposePreset,
-                extraction,
-                savedAt: new Date().toISOString(),
-                ...(learnerNote === undefined ? {} : { learnerNote }),
-                ...(input.blindDrop ? { blindDrop: true } : {}),
-                ...(cloud ? { requestedExtraction: 'mineru' } : asyncVision ? { requestedExtraction: 'vision_llm' } : {}),
-              },
-              enqueueFor(cloud, asyncVision, intakeId),
-            );
-          }),
-      );
+      const prepared = intakeOps.prepareIntakeCapture(input, identifyIntake, hashIntake);
+      return capturePrepared({ ...prepared, bytes: input.bytes }, input, input.blindDrop);
     },
-    capturePages: async (
-      input: Omit<intakeOps.IntakeMultiPageCaptureInput<Buffer>, 'pages'> & {
-        readonly pages: readonly { filename?: unknown; declaredType?: unknown; bytes: Buffer }[];
-      },
-    ) => {
-      const { requestId, materialId, deletionWatermark, title, learnerNote, original, originals, pages, purposePreset, expiresAt } =
-        intakeOps.prepareIntakeMultiPageCapture(input, identifyIntake, hashIntake);
-      if (purposePreset === 'ephemeral_24h') return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, pages);
-      const intakeId = intakeIdFor(materialId);
-      const learning = purposePreset === 'learning';
-      if (learning && input.extraction === 'mineru') throw new RequestError(400, '多页合并拍卷请使用本地或视觉模型识别。');
-      const { requested, asyncVision } = intakeOps.resolveCaptureExtraction(
-        learning ? (input.extraction ?? 'vision_llm') : 'local',
-        original.mediaType,
-        mineruSupports,
-        { asyncPhotoDefault: true },
-      );
-      return commitCapture(
-        materialId,
-        requestId,
-        deletionWatermark,
-        prior =>
-          (prior.purposePreset ?? 'save_only') === purposePreset &&
-          intakeOps.matchesMultiPageCaptureReplay(prior, originals, title, requested, learnerNote),
-        commit =>
-          objects.withOriginals(
-            materialId,
-            pages.map(({ bytes, original: o }) => ({ bytes, original: o })),
-            async (staged, install) => {
-              const extraction = asyncVision
-                ? pendingVisionExtraction('queued', { pageCount: originals.length })
-                : learning || purposePreset === 'turn_only'
-                  ? await extractLocalPages(pages, staged)
-                  : retainedWithoutExtraction;
-              await commit(
-                install,
-                {
-                  materialId,
-                  intakeId,
-                  title,
-                  original,
-                  originals,
-                  purposePreset,
-                  extraction,
-                  savedAt: new Date().toISOString(),
-                  ...(learnerNote === undefined ? {} : { learnerNote }),
-                  ...(asyncVision ? { requestedExtraction: 'vision_llm' } : {}),
-                },
-                enqueueFor(false, asyncVision, intakeId),
-              );
-            },
-          ),
-      );
-    },
+    capturePages: async (input: intakeOps.IntakeMultiPageCaptureInput<Buffer>) =>
+      capturePrepared(intakeOps.prepareIntakeMultiPageCapture(input, identifyIntake, hashIntake), input),
     appendPages: async (input: intakeOps.IntakeAppendPagesInput<Buffer>) => {
       const { materialId, requestId, data, pages } = intakeOps.prepareIntakeAppendPages(input, identifyIntake, hashIntake, intakeIdFor);
       let installed = false;
@@ -392,7 +315,7 @@ export function openIntake(
         await objects.appendOriginals(
           materialId,
           startPage,
-          pages.map(({ bytes, original }) => ({ bytes, original })),
+          pages,
           (_staged, install) =>
             saveWith(async (tx, tick) => {
               await install();

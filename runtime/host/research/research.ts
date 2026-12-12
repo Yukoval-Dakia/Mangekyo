@@ -4,7 +4,7 @@ import { startOrWakeCoordinator, withActivityProgressPulse } from '@mangekyo/tem
 import type { FactRevisionBasis } from '@mangekyo/kernel';
 import {
   commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, createPropagationHooks,
-  factId, learnerId, listFactIds, listWorkByFamily, listWorkRows, lockLearner, readFactsWithRevs, readLearnerClock, withLearnerLock,
+  factId, learnerId, listWorkByFamily, listWorkRows, lockLearner, readFactsWithRevs, readLearnerClock, withLearnerLock,
   type BusWitness, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json,
   type ReadContext, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -20,7 +20,6 @@ import {
   type TodoDeferral, type TodoSpec,
 } from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth, workbookLinkCandidates } from '@mangekyo/module-activity/views/evidence-read';
-import { readLearningOverview } from '@mangekyo/module-activity/views/learning-overview';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { workbookBankPaperId } from '@mangekyo/module-activity/views/workbook-operations';
 import {
@@ -33,8 +32,7 @@ import { recordWorkbookCorrection, workbookCorrection, workbookCorrectionType } 
 import { workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { activityEvidenceTypes, turnEvidenceType } from '@mangekyo/module-companion/views/activity-evidence';
 import {
-  coverage, projectResearchOverview, projectReviewTodo, researchDecision, researchTriageRequest,
-  reviewAction, reviewGoal, type TriageSnapshot,
+  projectReviewTodo, researchDecision, reviewAction, reviewGoal, type TriageSnapshot,
 } from '@mangekyo/module-companion/views/research-triage-policy';
 import {
   allowRetentionReview, configureResearch, defaultResearchPace, isWorksheetProfile, publishWorksheet,
@@ -43,7 +41,7 @@ import {
 } from '@mangekyo/module-companion/views/research';
 import { extractorProfile } from '@mangekyo/module-companion/views/understanding';
 import {
-  completedWorksheetEvent, planReview, readEligibleReview, reviewDedupKey, summarizeReviewAttempt, worksheetInventoryItem,
+  planReview, readEligibleReview, reviewDedupKey,
 } from '@mangekyo/module-companion/views/worksheet-policy';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { correctionRetestDue, scheduleCorrectionRetest, type RecordedCorrection } from '@mangekyo/module-learner/views/correction-check';
@@ -52,8 +50,7 @@ import { organizerTaskType } from '@mangekyo/module-plan/views/organizer-task-va
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, RequestError, resolveAuthorizedProvider, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, teachingRead } from '../core/identity.ts';
-import { textSlice } from '../core/reading.ts';
-import { readMissedPosttest, readRetentionRadar } from '../knowledge/learner-radar.ts';
+import { readMissedPosttest } from '../knowledge/learner-radar.ts';
 import { eligibleExtraction } from '../knowledge/understanding-read.ts';
 import { scanForegroundActive } from './research-maintenance.ts';
 import { findResearchReviewWork, listResearchDeltas, listResearchReviewAttempts, readGrantedCorrectionBirth } from './research-reads.ts';
@@ -177,13 +174,13 @@ export function openResearch(
 
   const workbookChanged: CommandHooks['onFactsChanged'] = async (tx, tick, changes) => {
     const correction = changes.find(c => c.factType === workbookCorrectionType && c.kind === 'create');
-    if (correction) {
-      const current = await settings(tx);
-      if (current?.enabled && (await registerCorrectionRetest(tx, tick, correction.ref.id, current.revision, settingsId)))
-        await enqueueWork(tx, tick, wake);
-    }
     const created = changes.find(c => c.factType === workbookAttemptType && c.kind === 'create');
-    if (!created || !(await settings(tx))?.enabled) return;
+    if (!correction && !created) return;
+    const current = await settings(tx);
+    if (!current?.enabled) return;
+    if (correction && (await registerCorrectionRetest(tx, tick, correction.ref.id, current.revision, settingsId)))
+      await enqueueWork(tx, tick, wake);
+    if (!created) return;
     const fact = await whenAvailable(() => researchReader(tx).fact(created.ref.id, { mode: 'pinned', rev: created.ref.rev }));
     if (!fact || !allowsResearch(fact)) return;
     await recordTodoEvent(tx, tick, { type: 'on_attempt_submitted', subject: workbookAttempt(fact.value).paperId });
@@ -247,10 +244,9 @@ export function openResearch(
                 return { status: 'advanced' } as const;
               }
             }
-            const local = await prepareResearchTriage(tx, watermark.reviewed, current.revision, now, eligible);
-            if (local?.intent && researchDecision(local) === 'review') {
-              const todo = await modelReviewSpec(tx, local.intent);
-              if (!todo) return waiting;
+            const intent = await prepareResearchTriage(tx, watermark.reviewed, current.revision, now, eligible);
+            if (intent) {
+              const todo = await planReview(reviewAccess(tx), intent);
               await tx.withLearnerWrite(tick => emitTodo(tx, tick, todo as TodoSpec, now, eligible));
               return { status: 'advanced' } as const;
             }
@@ -380,141 +376,86 @@ export function openResearch(
   };
 }
 
-async function readCompletedWorksheet(tx: ReadTransaction, id: FactId) {
-  const opened = await readWorksheetById(tx, id);
-  if (!opened) return null;
-  if (!('todoId' in opened.worksheet)) return { opened, todo: null };
-  const todo = await readTodo(tx, opened.worksheet.todoId);
-  return todo?.state === 'completed' && todo.resultId === opened.worksheet.id ? { opened, todo } : null;
-}
-
-async function readTriageDeltas(tx: ReadTransaction, reviewed: Tick) {
+// 本地分流只消费发现信号、已核实的候选和在途任务，不组装模型请求。
+async function hasReviewSignal(tx: ReadTransaction, reviewed: Tick) {
   const { rows } = await listResearchDeltas(
     tx, reviewed, researchSettingsType, workbookAttemptType, researchWorksheetType,
-    goalType, organizerTaskType, researchPurpose, DETAIL_LIMIT + 1, retentionReviewPermissionType,
+    goalType, organizerTaskType, researchPurpose, DETAIL_LIMIT, retentionReviewPermissionType,
   );
-  const events: Record<string, Json> = {};
   const read = researchReader(tx);
   let discovery = false;
-  let completed = 0;
+  let hasEvent = false;
   for (const row of rows) {
-    if (row.rank > DETAIL_LIMIT) continue;
     if (row.type === researchWorksheetType) {
-      const ws = await readCompletedWorksheet(tx, factId(row.id));
-      if (!ws?.todo || !('digest' in ws.opened.worksheet) || !ws.opened.worksheet.digest) continue;
-      events[row.id] = completedWorksheetEvent(ws.opened.fact, ws.opened.worksheet, ws.opened.worksheet.digest, ws.todo);
-      completed += 1;
+      const worksheet = (await readWorksheetById(tx, factId(row.id)))?.worksheet;
+      if (!worksheet || !('todoId' in worksheet) || !worksheet.digest) continue;
+      const todo = await readTodo(tx, worksheet.todoId);
+      if (todo?.state === 'completed' && todo.resultId === worksheet.id) discovery = hasEvent = true;
       continue;
     }
     const fact = await whenAvailable(() => read.fact(factId(row.id), { mode: 'following' }));
     if (!fact || !allowsResearch(fact)) continue;
-    const add = (kind: string, payload: Json) => {
-      events[row.id] = { event_id: row.id, kind, fact_ref: fact.ref.id, fact_rev: fact.ref.rev, payload };
-    };
-    if (row.type === goalType || row.type === organizerTaskType) add('goal_or_task_changed', { fact_type: row.type });
-    else {
-      discovery = true;
-      if (row.type === researchSettingsType) add('research_enabled', {});
-      else if (row.type === retentionReviewPermissionType) {
-        if (await activeRetentionReview(tx, fact)) add('authorized_retention_miss', { status: 'missed' });
-      } else add('authorized_attempt_changed', { submitted_at: workbookAttempt(fact.value).submittedAt });
-    }
+    if (row.type !== goalType && row.type !== organizerTaskType) discovery = true;
+    if (row.type !== retentionReviewPermissionType || await activeRetentionReview(tx, fact)) hasEvent = true;
+    if (row.type === workbookAttemptType) workbookAttempt(fact.value);
   }
-  return {
-    events,
-    discovery: discovery || completed > 0,
-    coverage: coverage(completed, rows.filter(r => r.type === researchWorksheetType).length, DETAIL_LIMIT),
-  };
+  // 失效的后测许可本身不能充当事件，仍需可读取的前台摘要。
+  return discovery && (hasEvent || (await readResearchForeground(tx, reviewed)).events.length > 0);
 }
 
-async function readTriageInventory(tx: ReadTransaction) {
-  const rows = await listFactIds(tx, {
-    types: [researchWorksheetType], purpose: researchPurpose, order: 'created_desc', limit: DETAIL_LIMIT + 1,
-  });
-  const items: Record<string, Json> = {};
-  for (const id of rows.slice(0, DETAIL_LIMIT)) {
-    const ws = await readCompletedWorksheet(tx, id);
-    if (ws) items[id] = worksheetInventoryItem(ws.opened, textSlice(ws.opened.worksheet.title, 0, 80).content);
-  }
-  return { items, coverage: coverage(Object.keys(items).length, rows.length, DETAIL_LIMIT) };
-}
-
-async function readTriageReviewAttempts(tx: ReadTransaction, discovery: boolean, settingsRevision: number, now: number) {
+async function nextReviewIntent(tx: ReadTransaction, settingsRevision: number, now: number): Promise<TodoSpec | undefined> {
   const { rows } = await listResearchReviewAttempts(
-    tx, workbookAttemptType, researchPurpose, RECENT_WINDOW, discovery, retentionReviewPermissionType,
+    tx, workbookAttemptType, researchPurpose, RECENT_WINDOW, true, retentionReviewPermissionType,
   );
-  const facts: Record<string, Json> = {};
   const read = researchReader(tx);
   let intent: TodoSpec | undefined;
-  let olderCandidate: Json | undefined;
-  for (const { id: rawId, recent } of rows) {
-    if (!recent && intent) break;
-    const id = factId(rawId);
+  for (const row of rows) {
+    if (intent && !row.recent) break;
+    const id = factId(row.id);
     const fact = await whenAvailable(() => read.fact(id, { mode: 'following' }));
     if (!fact) continue;
     const retention = fact.type === retentionReviewPermissionType;
     if (retention && !(await activeRetentionReview(tx, fact))) continue;
     const attempt = retention ? undefined : workbookAttempt(fact.value);
+    if (intent) continue;
     const anchor = retention ? retentionReviewAnchor : attempt?.feedback.find(item => item.result === 'incorrect')?.questionId;
-    if (discovery && !intent && anchor) {
-      if (attempt && !(await reviewMaterialAvailable(tx, attempt.paper))) continue;
-      const sourceFactRev = { id, revision: fact.ref.rev, accessEpoch: fact.accessEpoch, anchor };
-      const dedupKey = reviewDedupKey(sourceFactRev);
-      const pub = await worksheetPublication(tx, id, fact.ref.rev, fact.accessEpoch);
-      if (!(await findResearchReviewWork(tx, pub.factId, dedupKey, JSON.stringify(sourceFactRev), String(settingsRevision))).rowCount) {
-        intent = {
-          dedupKey, workerProfile: 'deterministic_compute', trigger: { kind: 'immediate' }, goal: reviewGoal,
-          refs: [], sourceFactRev, settingsRevision, autonomyTier: 1, budgetCap: 0, expiresAtMs: now + RETRY_SHEET_LIFETIME_MS,
-        };
-      }
-    }
-    const summary = summarizeReviewAttempt(fact, attempt, anchor, attempt && textSlice(attempt.paper.title, 0, 100).content);
-    if (recent) facts[id] = summary;
-    else if (intent?.sourceFactRev.id === id) olderCandidate = summary;
+    if (!anchor || (attempt && !(await reviewMaterialAvailable(tx, attempt.paper)))) continue;
+    const sourceFactRev = { id, revision: fact.ref.rev, accessEpoch: fact.accessEpoch, anchor };
+    const dedupKey = reviewDedupKey(sourceFactRev);
+    const pub = await worksheetPublication(tx, id, fact.ref.rev, fact.accessEpoch);
+    const work = await findResearchReviewWork(tx, pub.factId, dedupKey, JSON.stringify(sourceFactRev), String(settingsRevision));
+    if (work.rowCount) continue;
+    intent = {
+      dedupKey, workerProfile: 'deterministic_compute', trigger: { kind: 'immediate' }, goal: reviewGoal,
+      refs: [], sourceFactRev, settingsRevision, autonomyTier: 1, budgetCap: 0, expiresAtMs: now + RETRY_SHEET_LIFETIME_MS,
+    };
   }
-  return { facts, intent, olderCandidate };
+  return intent;
 }
 
 async function prepareResearchTriage(
   tx: ReadTransaction, reviewed: Tick, settingsRevision: number, now: number, eligible: (spec: TodoSpec) => Promise<boolean>,
 ) {
-  const background = await readTriageDeltas(tx, reviewed);
-  const foreground = await readResearchForeground(tx, reviewed);
-  const { events, discovery } = background;
-  for (const event of foreground.events) events[event.event_id] = event as unknown as Json;
-  if (!Object.keys(events).length) return null;
-  const { facts, intent, olderCandidate } = await readTriageReviewAttempts(tx, discovery, settingsRevision, now);
+  if (!(await hasReviewSignal(tx, reviewed))) return;
+  const intent = await nextReviewIntent(tx, settingsRevision, now);
+  if (!intent) return;
   const { rows } = await listWorkByFamily(tx, {
-    families: ['todo'], states: ['pending', 'ready', 'waiting'], limit: RECENT_WINDOW + 1, order: 'registered',
+    families: ['todo'], states: ['pending', 'ready', 'waiting'], limit: RECENT_WINDOW, order: 'registered',
   });
   const todos: Record<string, Json> = {};
-  for (const { slot_key } of rows.slice(0, RECENT_WINDOW)) {
+  for (const { slot_key } of rows) {
     const todo = await readTodo(tx, slot_key);
     if (todo && (await eligible(todo.spec))) todos[todo.id] = projectReviewTodo(todo);
   }
-  const overview = projectResearchOverview(
-    await readLearningOverview(tx, { callerPurpose: researchPurpose, maySend: (_: unknown, fact) => allowsResearch(fact) }),
-    DETAIL_LIMIT, textSlice,
-  );
-  const inventory = await readTriageInventory(tx);
-  const retention = await readRetentionRadar(tx, { callerPurpose: researchPurpose, maySend: allowsResearch }, { limitPerKind: 1 });
-  const prefix = {
-    facts, todos, inventory: inventory.items, forecasts: {}, memos: {}, work: {}, signals: {}, chain: null, budget: { remaining: 0 },
-  };
+  const source = intent.sourceFactRev;
   const snapshot: TriageSnapshot = {
-    ...prefix, events,
-    facts: intent && olderCandidate ? { ...facts, [intent.sourceFactRev.id]: olderCandidate } : facts,
+    facts: { [source.id]: { id: source.id, rev: source.revision, accessEpoch: source.accessEpoch } },
+    todos, events: {}, inventory: {}, forecasts: {}, memos: {}, work: {}, signals: {},
+    chain: null, budget: { remaining: 0 },
   };
-  const action = intent && reviewAction(intent.sourceFactRev.id);
-  const request = researchTriageRequest({
-    prefix, events, olderCandidate, settingsRevision, overview, retention, recentWindow: RECENT_WINDOW,
-    todoCoverage: coverage(Object.keys(todos).length, rows.length, RECENT_WINDOW),
-    inventoryCoverage: inventory.coverage, foregroundCoverage: foreground.coverage, backgroundCoverage: background.coverage, action,
-  });
-  return { snapshot, request, intent, action };
+  return researchDecision({ snapshot, action: reviewAction(source.id) }) === 'review' ? intent : undefined;
 }
 
-const modelReviewSpec = (tx: ReadTransaction, spec: Parameters<typeof planReview>[1]) => planReview(reviewAccess(tx), spec);
 const eligibleBasis = (tx: ReadTransaction, spec: TodoSpec, settingsFactId: FactId) =>
   whenAvailable(() => readEligibleReview(reviewAccess(tx), spec, settingsFactId));
 
@@ -592,8 +533,7 @@ async function executeWorksheet(
   const workScope = { learner: learnerId(ref.learner) };
   const prepared = await withLearnerLock(db, workScope, async tx => {
     const todo = (await readReadyWork(tx, ref)) ? await readTodo(tx, todoId) : null;
-    const eligible =
-      todo?.state === 'dispatched' ? await whenAvailable(() => readEligibleReview(reviewAccess(tx), todo.spec, settingsFactId)) : null;
+    const eligible = todo?.state === 'dispatched' ? await eligibleBasis(tx, todo.spec, settingsFactId) : null;
     if (!todo || !eligible) return null;
     const { attemptId, revision, accessEpoch } = eligible.basis.source;
     const publication = await worksheetPublication(tx, attemptId, revision, accessEpoch);

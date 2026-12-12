@@ -151,7 +151,7 @@ describe('memorize host: plan=today contextHits & fault_microcard stabilization 
       const dripId = 'drip:att-man49-1:kc-domain';
       const conceptId = 'kc-domain';
       const reqId = 'man49-enc-drip-1';
-      const receipt = await memorize.encounter({
+      const encounter = {
         requestId: reqId,
         key: 'domain',
         lang: 'en',
@@ -159,8 +159,10 @@ describe('memorize host: plan=today contextHits & fault_microcard stabilization 
         dripId,
         day: '2026-12-08',
         signal: { outcome: 'correct', hintUsed: false, latencyMs: 950, taskMode: 'recognize', sourceOrigin: 'personal' },
-      }, '0');
+      };
+      const receipt = await memorize.encounter(encounter, '0');
       expect(receipt).toMatchObject({ conceptId, dripId, stabilizedCardCount: 1 });
+      expect(await memorize.encounter(encounter, '0')).toMatchObject({ conceptId, dripId, stabilizedCardCount: 1 });
       const microId = factId(stableId('fault-microcard-encounter', reqId));
       const host = studioHost(db);
       const record = await host.snapshot(async tx => {
@@ -176,6 +178,11 @@ describe('memorize host: plan=today contextHits & fault_microcard stabilization 
       }]);
       expect(drips[0]?.reentrySuggestion).toMatchObject({ kind: 'reentry_isomorphic_variant', conceptId });
       // Hinted pass or subsequent lapse must NOT falsely keep stabilizedCardCount=1.
+      const assisted = { ...encounter, requestId: 'man49-enc-drip-hint', signal: { ...encounter.signal, hintUsed: true } };
+      expect(await memorize.encounter(assisted, '0')).toMatchObject({ stabilizedCardCount: 0 });
+      const hintedId = factId(stableId('fault-microcard-encounter', assisted.requestId));
+      const hinted = await host.snapshot(tx => host.read(tx, 'teaching').fact(hintedId, { mode: 'following' }));
+      expect(parseMicroDrillStudyRecord((hinted.value as { text: string }).text)).toMatchObject({ outcome: 'partial' });
       const lapsed = await memorize.encounter({
         requestId: 'man49-enc-drip-2',
         key: 'domain',

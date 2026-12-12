@@ -290,6 +290,10 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
   const isEnabled = deps.isResearchEnabled ?? (async (tx: ReadTransaction) => (await currentResearchSettings(tx))?.enabled === true);
   const researchEnabled = () => host.snapshot(isEnabled);
   const dreamingStateId = () => stableFactId('dreaming-state', learnerKey);
+  const localRouteAvailable = async (task: 'background' | 'authoring') => {
+    const route = await resolveAuthorizedProvider({ task, background: true, loadProvider: deps.loadProvider }).catch(() => undefined);
+    return Boolean(route && isLocalZeroCostProvider(route.provider));
+  };
 
   const emit = (tx: DbTransaction, type: string, input: unknown, requestId: string, actor: 'companion' | 'learner' = 'companion') =>
     host.boundHandler(deps.modules, hooks, tx)({ actor, purpose: PURPOSE, type, input: input as Json, requestId });
@@ -361,6 +365,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         if (due) await consumeWatch(tx, due, 'fired');
       }
     }
+    if (!output.inquiryProposals.length || signal.aborted) return { inquiriesProposed, nowDecisions };
     const backlog = await listInquiryBacklog(tx);
     const queuedCount = backlog.filter(r => r.entry.status === 'queued' || r.entry.status === 'advancing').length;
     const knownKeys = new Set(backlog.map(r => r.entry.dedupKey));
@@ -380,7 +385,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     if (admission.status === 'skip' || signal.aborted) return;
     await host.lockedTx(async tx => {
       if (signal.aborted) return;
-      const backlog = await listInquiryBacklog(tx);
+      const backlog = entropy.length ? await listInquiryBacklog(tx) : [];
       let count = 0;
       for (const debt of entropy.slice(0, 8)) {
         const kind = debt.dimension === 'orphan_knowledge_nodes' ? 'orphan_page' : 'coverage_gap';
@@ -419,12 +424,17 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       : eventKind === 'on_attempt_assessed' ? 'on_attempt_assessed' : eventKind ? 'on_watch_triggered' : 'on_entropy_sweep';
     if (signal.aborted) return wait();
 
+    const configuredBudgetUsd = deps.cruiseBudgetUsd ?? 0;
+    const directiveIds = request.wakeHint?.directiveIds ?? [];
+    const batchCount = Math.max(1, Math.ceil(directiveIds.length / MAX_NOW));
+    const split = beatBudgetSplit(beat, configuredBudgetUsd > 0 ? configuredBudgetUsd : 1);
     const phase1 = await host.snapshot(async tx => {
       const [entropy, watches, backlog, allDirectives, revisitCandidates, dismissedKeys] = await Promise.all([
-        scanDataEntropy(tx, nowMs), listPendingWatches(tx), listInquiryBacklog(tx), listStandingDirectives(tx),
+        scanDataEntropy(tx, nowMs), listPendingWatches(tx), listInquiryBacklog(tx),
+        directiveIds.length ? listStandingDirectives(tx) : [],
         beat === 'fast' ? Promise.resolve([]) : listRevisitCandidates(tx), listActiveDismissals(tx, nowMs),
       ]);
-      const matchedIds = new Set(request.wakeHint?.directiveIds ?? []);
+      const matchedIds = new Set(directiveIds);
       const directives = allDirectives.filter(r => matchedIds.has(r.id) && r.directive.status === 'active');
       const dueWatches = watches.filter(({ watch }) => {
         const at = watchWakeAtMs(watch);
@@ -432,11 +442,11 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
           (eventKind !== undefined && watchMatchesEvent(watch, { kind: eventKind }, wallNow));
       });
       const dueIds = new Set(dueWatches.map(r => r.id));
-      const split = beatBudgetSplit(beat, deps.cruiseBudgetUsd ?? 0);
       const openBacklog = backlog.filter(r => r.entry.status !== 'verified' && r.entry.status !== 'dismissed');
       const input: FacultyCruiseInput = {
         beat, currentDate: new Date(nowMs).toISOString().slice(0, 10), nowMs,
-        maintenanceUsd: split.maintenanceUsd, explorationUsd: split.explorationUsd, mandateTexts: [],
+        maintenanceUsd: split.maintenanceUsd / (2 * batchCount),
+        explorationUsd: split.explorationUsd / (2 * batchCount), mandateTexts: [],
         overview: {
           pendingTodos: [], dismissedKeys, revisitCandidates,
           recentSignals: eventKind ? [{ kind: eventKind, summary: eventKind }] : [],
@@ -462,11 +472,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     return withActivityProgressPulse(async () => {
       if (beat !== 'fast') await runDreamingCycle(nowMs, phase1.entropy, signal);
 
-      const configuredBudgetUsd = deps.cruiseBudgetUsd ?? 0;
-      const activeProvider = await resolveAuthorizedProvider({
-        task: 'background', background: true, loadProvider: deps.loadProvider,
-      }).catch(() => undefined);
-      const localZeroCost = Boolean(activeProvider && isLocalZeroCostProvider(activeProvider.provider));
+      const localZeroCost = configuredBudgetUsd <= 0 && await localRouteAvailable('background');
       const allowLlmCruise = configuredBudgetUsd > 0 || localZeroCost;
 
       let [spawnedChildren, advanced] = [0, false];
@@ -474,30 +480,25 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       const signalResult = await dispatchFacultySignals({
         db, ...(deps.jobs ? { jobs: deps.jobs } : {}), cruiseKey,
         dismissedKeys: phase1.input.overview.dismissedKeys, inquiryBacklog: phase1.backlogForSignals,
-        allowLlmDispatch: allowLlmCruise, budgetUsd: configuredBudgetUsd, zeroCostOnly: configuredBudgetUsd <= 0 && localZeroCost,
-        emit: (tx, type, body, requestId) => emit(tx, type, body, requestId), signal,
+        allowLlmDispatch: allowLlmCruise, budgetUsd: configuredBudgetUsd, zeroCostOnly: localZeroCost,
+        emit, signal,
       }).catch(() => ({
         classroomPrepDispatched: 0, adversarialDispatched: 0, conceptualSurgeryRecorded: 0, livingMineDispatched: 0,
       }));
       spawnedChildren += signalResult.classroomPrepDispatched + signalResult.adversarialDispatched + signalResult.livingMineDispatched;
       advanced ||= signalResult.conceptualSurgeryRecorded > 0;
 
-      const directiveIds = request.wakeHint?.directiveIds ?? [];
-      const batches = Array.from({ length: Math.max(1, Math.ceil(directiveIds.length / MAX_NOW)) }, (_, i) =>
-        directiveIds.slice(i * MAX_NOW, (i + 1) * MAX_NOW),
-      );
-
-      for (const [batchIndex, batch] of batches.entries()) {
+      for (let batchIndex = 0; batchIndex < batchCount; batchIndex++) {
         if (signal.aborted || !allowLlmCruise) break;
+        const batch = directiveIds.slice(batchIndex * MAX_NOW, (batchIndex + 1) * MAX_NOW);
         reportActivityProgress();
         const resolved = await runAuthorizedModelRoute('background', async (route, audit) => {
           const routeLocalFree = isLocalZeroCostProvider(route.provider);
           if (configuredBudgetUsd <= 0 && !routeLocalFree) {
             throw requestError(409, '后台付费巡航额度为零，跳过云端模型调用。', 'cruise_budget_zero');
           }
-          const effectivePlanSplit = configuredBudgetUsd > 0 ? beatBudgetSplit(beat, configuredBudgetUsd) : beatBudgetSplit(beat, 1);
           const cruiseBudget = facultyModelBudget(
-            configuredBudgetUsd > 0 ? (configuredBudgetUsd * 0.5 ** (audit(undefined).fallbackHop + 1)) / (2 * batches.length) : 0,
+            configuredBudgetUsd > 0 ? (configuredBudgetUsd * 0.5 ** (audit(undefined).fallbackHop + 1)) / (2 * batchCount) : 0,
           );
           const live = async (tx: ReadTransaction) => {
             signal.throwIfAborted();
@@ -524,11 +525,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
             }
             return {
               facts,
-              input: {
-                ...phase1.input, maintenanceUsd: effectivePlanSplit.maintenanceUsd / (2 * batches.length),
-                explorationUsd: effectivePlanSplit.explorationUsd / (2 * batches.length),
-                overview: { ...phase1.input.overview, revisitCandidates }, mandates,
-              },
+              input: { ...phase1.input, overview: { ...phase1.input.overview, revisitCandidates }, mandates },
             };
           });
           const authorize = async (tx: ReadTransaction) => {
@@ -657,12 +654,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       return withActivityProgressPulse(async () => {
         const raw = ctx.input as unknown as FacultyChildStepInput;
         const configuredBudget = deps.cruiseBudgetUsd ?? 0;
-        const resolvedAuthor = configuredBudget <= 0
-          ? await resolveAuthorizedProvider({ task: 'authoring', background: true, loadProvider: deps.loadProvider }).catch(() => undefined)
-          : undefined;
-        const allowZeroCost =
-          configuredBudget <= 0 &&
-          (raw.zeroCostOnly === true || Boolean(resolvedAuthor && isLocalZeroCostProvider(resolvedAuthor.provider)));
+        const allowZeroCost = configuredBudget <= 0 && (raw.zeroCostOnly === true || await localRouteAvailable('authoring'));
         const budgetUsd = configuredBudget > 0 ? Math.min(raw.budgetUsd, configuredBudget) : 0;
         const input = { ...raw, budgetUsd, ...(allowZeroCost ? { zeroCostOnly: true } : {}) };
         const runId = `run-${ctx.requestId}`;

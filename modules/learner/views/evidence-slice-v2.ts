@@ -128,7 +128,10 @@ function compareEventTime(left: EvidenceEventV2, right: EvidenceEventV2): number
     compareId(left.ref, right.ref) || compareId(JSON.stringify(left), JSON.stringify(right));
 }
 
-const normalizeEvent = (event: EvidenceEventV2): EvidenceEventV2 => ({
+type SliceEvent = EvidenceEventV1 & Partial<Pick<
+  EvidenceEventV2, 'fact_ref' | 'attribution_status' | 'criteria' | 'item_id' | 'item_model'
+>>;
+const normalizeEvent = (event: SliceEvent): EvidenceEventV2 => ({
   ...event,
   fact_ref: eventFactRef(event),
   attribution_status: event.attribution_status ?? eventAttributionStatus(event),
@@ -187,13 +190,13 @@ export function projectCognitiveRebuttalsIntoEvents(
 }
 
 /** Assemble a deterministic CanonicalEvidenceSliceV2 with canonical ordering and deduplicated concept graph. */
-export function buildCanonicalEvidenceSliceV2(input: CanonicalEvidenceSliceV2Input): CanonicalEvidenceSliceV2 {
+export function buildCanonicalEvidenceSliceV2(
+  input: Omit<CanonicalEvidenceSliceV2Input, 'events'> & { readonly events: readonly SliceEvent[] },
+): CanonicalEvidenceSliceV2 {
   const baseEvents = input.events.map(normalizeEvent).sort(compareEventTime);
-  const events = (
-    input.rebuttals?.length
-      ? projectCognitiveRebuttalsIntoEvents(baseEvents, input.rebuttals, input.as_of_at)
-      : baseEvents
-  ).sort(compareEventTime);
+  const events = input.rebuttals?.length
+    ? projectCognitiveRebuttalsIntoEvents(baseEvents, input.rebuttals, input.as_of_at).sort(compareEventTime)
+    : baseEvents;
   let conceptGraph: CanonicalEvidenceSliceV2['concept_graph'];
   if (input.concept_graph) {
     const nodesById = new Map<string, ConceptGraphNodeV2>();
@@ -241,7 +244,7 @@ export function adaptV1SliceToV2(slice: CanonicalEvidenceSliceV1, authorization:
     clock_watermark: slice.clock_watermark,
     as_of_at: slice.as_of_at,
     authorization,
-    events: slice.events.map(event => normalizeEvent(event as unknown as EvidenceEventV2)),
+    events: slice.events,
     ...(slice.omissions?.length ? { omissions: slice.omissions as readonly SliceOmission[] } : {}),
     constraints: slice.constraints,
     candidate_pool: slice.candidate_pool,

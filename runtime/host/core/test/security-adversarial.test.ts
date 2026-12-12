@@ -129,6 +129,10 @@ describe('HTTP authentication and browser request guards', () => {
       const response = await send('POST', session, jsonType, ['{}']);
       expectHttp(response, 200, { authenticated: true, required: false });
       expect(response.headers['set-cookie']).toBeUndefined();
+      expectHttp(await send('POST', session, jsonType, ['null']), 400, { error: '请求格式无效。' });
+      const logout = await send('DELETE', session);
+      expectHttp(logout, 200, { authenticated: false, required: false });
+      expect(logout.headers['set-cookie']?.[0]).toContain('Max-Age=0');
       expectHttp(await send('GET', protectedPath), 200, { open: true });
     }, kit => kit.get(protectedPath, () => ({ open: true })), ''));
 

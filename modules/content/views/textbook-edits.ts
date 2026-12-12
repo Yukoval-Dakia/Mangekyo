@@ -173,13 +173,14 @@ export function parseSavePage(input: Record<string, unknown>) {
 
 function applyEdit(blocks: readonly TextbookBlock[], edit: TextbookEdit): readonly TextbookBlock[] {
   const existing = blocks.find(block => block.id === edit.blockId);
-  if (edit.kind === 'delete_block') {
+  if (existing && (edit.kind === 'insert' || edit.kind === 'insert_after')) throw new Error(`教材块已存在：${edit.blockId}`);
+  if (edit.kind === 'delete_block' || edit.kind === 'rewrite') {
     if (!existing) throw new Error(`教材块不存在：${edit.blockId}`);
+    if (edit.kind === 'rewrite') return blocks.map(block => block === existing ? { ...block, body: edit.body } : block);
     if (blocks.some(block => block.parentId === edit.blockId)) throw new Error('教材块仍有子块，请先移出或删除子块。');
     return blocks.filter(block => block !== existing);
   }
   if (edit.kind === 'insert_after') {
-    if (existing) throw new Error(`教材块已存在：${edit.blockId}`);
     const index = blocks.findIndex(block => block.id === edit.afterId);
     const anchor = blocks[index];
     if (!anchor) throw new Error(`教材插入锚点不存在：${edit.afterId}`);
@@ -196,11 +197,6 @@ function applyEdit(blocks: readonly TextbookBlock[], edit: TextbookEdit): readon
     });
     return blocks.map(block => (block === existing ? { ...block, body } : block));
   }
-  if (edit.kind === 'rewrite') {
-    if (!existing) throw new Error(`教材块不存在：${edit.blockId}`);
-    return blocks.map(block => (block === existing ? { ...block, body: edit.body } : block));
-  }
-  if (edit.kind === 'insert' && existing) throw new Error(`教材块已存在：${edit.blockId}`);
   const body = edit.kind === 'insert' ? edit.body : existing?.body;
   if (!body) throw new Error(`教材块不存在：${edit.blockId}`);
   const next = blocks.filter(block => block !== existing);
@@ -345,15 +341,12 @@ export function selectTextbookEdits(
   };
 }
 
-export function checkTargets(
-  base: ReturnType<typeof textbookPageFrom>, current: ReturnType<typeof textbookPageFrom>,
-  edits: TextbookRevision['edits'],
-) {
-  if (current.archived) throw new Error('教材已归档。');
+function targetCheck(base: TextbookPage, current: TextbookPage) {
   const baseById = new Map(base.blocks.map(b => [b.id, b]));
   const currentById = new Map(current.blocks.map(b => [b.id, b]));
   const inserted = new Set<string>();
-  for (const edit of edits) {
+  return (edit: TextbookEdit) => {
+    if (current.archived) throw new Error('教材已归档。');
     const isInsert = edit.kind === 'insert' || edit.kind === 'insert_after';
     if (JSON.stringify(baseById.get(edit.blockId)) !== JSON.stringify(currentById.get(edit.blockId)) ||
         (edit.kind === 'move' && !sameTextbookBlockPosition(base, current, edit.blockId)) ||
@@ -367,7 +360,12 @@ export function checkTargets(
       if (!original || !latest || original.parentId !== latest.parentId) throw new Error(`教材差异的位置已变更：${id}`);
     }
     if (isInsert) inserted.add(edit.blockId);
-  }
+  };
+}
+
+export function checkTargets(base: TextbookPage, current: TextbookPage, edits: TextbookRevision['edits']) {
+  if (current.archived) throw new Error('教材已归档。');
+  edits.forEach(targetCheck(base, current));
 }
 
 export function rebaseTextbookProposal(
@@ -383,22 +381,18 @@ export function filterRebasedPreviewItems(
   base: ReturnType<typeof textbookPageFrom>, current: ReturnType<typeof textbookPageFrom>,
   items: Awaited<ReturnType<typeof previewTextbookRevision>>['items'],
 ) {
-  const byId = new Map(items.map(item => [item.edit.blockId, item]));
-  const updated = new Map(byId);
-  for (const group of groupTextbookEdits(items.map(item => item.edit))) {
-    const checked: TextbookRevision['edits'][number][] = [];
-    for (const edit of group) {
-      const item = byId.get(edit.blockId)!;
-      if (item.state !== 'ready') continue;
-      try {
-        checkTargets(base, current, [...checked, edit]);
-        checked.push(edit);
-      } catch (error) {
-        updated.set(edit.blockId, { edit, before: item.before, state: 'invalid', reason: error instanceof Error ? error.message : '教材已更新。' });
-      }
+  // Revision IDs are unique. Only earlier successful insertions can satisfy a missing anchor.
+  const check = targetCheck(base, current);
+  const next = items.map((item): EditReview => {
+    if (item.state !== 'ready') return item;
+    try {
+      check(item.edit);
+      return item;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : '教材已更新。';
+      return { edit: item.edit, before: item.before, state: 'invalid', reason };
     }
-  }
-  const next = items.map(item => updated.get(item.edit.blockId)!);
+  });
   return { items: next, rebaseable: next.some(item => item.state === 'ready') };
 }
 

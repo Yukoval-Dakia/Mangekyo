@@ -15,8 +15,9 @@ import { ChangedEvidence, classifyTeachingFailure, terminalRecoveryFailure } fro
 import { createTurnWitnessLedger } from '@mangekyo/teaching/turn-witness';
 import { canonicalJsonString, manifestFactInputs, storeSettledValue } from '@mangekyo/kernel';
 import {
-  derivationId, factId, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError, listEffectLabels, listFactIds,
-  listLiveFactRows, parseManifest, readDerivationSlot, readEffectiveDerivation, readFactOrigin,
+  bindSessionPayloadSources, derivationId, factId, failWork, finishWork, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError,
+  listEffectLabels, listFactIds, listLiveFactRows, parseManifest, readDerivationSlot, readEffectiveDerivation, readFactOrigin,
+  readReadyWork, readWork, recordLocalRead, runEffect, snapshotFactReaders, type WorkRef,
   recipientId as makeRecipientId, revalidateManifest, stableId, turnOnlyPurpose, type Db, type DbTransaction,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type Json, type Manifest, type ReadTransaction,
   type StudyMethodTemplateWire, type Tick,
@@ -26,9 +27,6 @@ import { buildForegroundDigest } from '@mangekyo/module-activity/views/foregroun
 import { averageSpeed, ridingLesson } from '@mangekyo/module-activity/views/starter';
 import { studyRecord, studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-values';
-import { recordLocalRead } from '@mangekyo/kernel/host-api';
-import { failWork, finishWork, readReadyWork, readWork, runEffect, type WorkRef } from '@mangekyo/kernel/host-api';
-import { bindSessionPayloadSources } from '@mangekyo/kernel/host-api';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import { turnClaimWitness } from '@mangekyo/module-companion/views/claim';
 import { isModelCompetitionOutput, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
@@ -109,13 +107,9 @@ async function activeRefusal(tx: ReadTransaction, jit: boolean, now: number): Pr
     if (data.category !== 'refusal' || data.authority !== 'directive' || data.action === 'forget') return false;
     if (replaced.has(id)) return false;
     const validUntil = asStr(data.valid_until);
-    if (validUntil !== undefined && (!Number.isFinite(Date.parse(validUntil)) || Date.parse(validUntil) <= now)) return false;
+    if (validUntil !== undefined && !(Date.parse(validUntil) > now)) return false;
     const reopen = asObj(asObj(data.refusal).reopen_condition);
-    if (reopen.kind === 'at') {
-      const parsed = asStr(reopen.at) === undefined ? NaN : Date.parse(asStr(reopen.at)!);
-      return Number.isFinite(parsed) && parsed > now;
-    }
-    return true;
+    return reopen.kind !== 'at' || (typeof reopen.at === 'string' && Date.parse(reopen.at) > now);
   });
 }
 
@@ -125,21 +119,21 @@ async function reentry(tx: ReadTransaction, slotKey: string, historyLength: numb
     types: ['activity.workbookAttempt', 'activity.studyRecord', 'activity.retentionPosttestSubmission'],
     order: 'created_desc_id_desc',
   });
-  const latest = attempts
-    .filter(row => row.id !== slotKey)
-    .map(row => ({ id: row.id, at: asStr(asObj(row.data).submittedAt) }))
-    .filter((e): e is { id: FactId; at: string } => e.at !== undefined)
-    .slice(0, 8)
-    .map(e => ({ id: e.id, ms: Date.parse(e.at) }))
-    .filter(e => Number.isFinite(e.ms))
-    .sort((a, b) => b.ms - a.ms)[0];
+  let latest: { id: FactId; ms: number } | undefined;
+  let considered = 0;
+  for (const { id, data } of attempts) {
+    const at = asStr(asObj(data).submittedAt);
+    if (id === slotKey || at === undefined) continue;
+    const ms = Date.parse(at);
+    if (Number.isFinite(ms) && (!latest || ms > latest.ms)) latest = { id, ms };
+    if (++considered === 8) break;
+  }
   if (!latest || now - latest.ms < 7 * 24 * 60 * 60 * 1000) return false;
   const latestOrigin = await readFactOrigin(tx, latest.id);
   if (!latestOrigin) return false;
-  const latestTurns = (await listFactIds(tx, { types: ['activity.studyTurn'], order: 'created_desc_id_desc', limit: 2 })).filter(
-    id => id !== slotKey,
-  );
-  const turnOrigin = latestTurns[0] ? await readFactOrigin(tx, latestTurns[0]) : undefined;
+  const turns = await listFactIds(tx, { types: ['activity.studyTurn'], order: 'created_desc_id_desc', limit: 2 });
+  const prior = turns.find(id => id !== slotKey);
+  const turnOrigin = prior ? await readFactOrigin(tx, prior) : undefined;
   return !turnOrigin || BigInt(turnOrigin.tick) <= BigInt(latestOrigin.tick);
 }
 
@@ -175,13 +169,13 @@ async function classroomTemplate(
 async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly string[]): Promise<TeachingCraftHostSignals> {
   const ids = [...new Set(referenceIds)].slice(0, 16);
   if (!ids.length) return {};
-  const read = teachingRead(tx);
+  const read = snapshotFactReaders(tx)(purpose, () => true);
+  await read.preloadFollowing(ids.map(id => factId(id)));
   const open = (id: string) =>
     read.fact(factId(id), { mode: 'following' }).catch(error => (isUnavailable(error) ? undefined : Promise.reject(error)));
   const titleOf = (v: unknown) => asStr(asObj(v).title)?.trim() || asStr(asObj(v).canonicalName)?.trim();
   const facts = (await Promise.all(ids.map(open))).filter((f): f is NonNullable<typeof f> => Boolean(f));
   const conceptIds = new Set<string>(ids.slice(0, 8));
-  const titles = new Map<string, string>();
   const out: {
     hasCompetingModel?: true; conceptualSurgery?: ConceptualSurgeryInput; hasMisconception?: true;
     hasOldMistake?: true; hasBridgeEvidence?: true; wantsExamSpecIntel?: true;
@@ -199,11 +193,7 @@ async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly str
     } else if (fact.type === 'activity.workbookCorrection') out.hasOldMistake = true;
     else if (fact.type === 'activity.organizerNote') out.hasBridgeEvidence = true;
     else if (fact.type === 'content.examSpec') out.wantsExamSpecIntel = true;
-    else if (fact.type === 'content.asset') {
-      const title = titleOf(data);
-      if (title) titles.set(fact.ref.id, title);
-      conceptIds.add(fact.ref.id);
-    }
+    else if (fact.type === 'content.asset') conceptIds.add(fact.ref.id);
   }
   const ok = (v: Awaited<ReturnType<typeof revalidateManifest>>) => v.kind === 'valid' && v.freshness === 'current';
   let best: { conceptId: string; competition: ConceptualSurgeryInput['competition']; score: number } | undefined;
@@ -217,7 +207,7 @@ async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly str
     if (!best || score > best.score) best = { conceptId: cid, competition: row.value, score };
   }
   if (best) {
-    const conceptTitle = titles.get(best.conceptId) || titleOf((await open(best.conceptId))?.value) || '当前核心概念';
+    const conceptTitle = titleOf((await open(best.conceptId))?.value) || '当前核心概念';
     out.hasCompetingModel = true;
     out.conceptualSurgery = { conceptTitle, competition: best.competition };
   }
@@ -301,12 +291,6 @@ export async function teach(
     stepKey: string, label: string, input: Json,
     readFn: (tx: ReadTransaction) => Promise<string>, authorize: (tx: DbTransaction) => Promise<void>,
   ) => recordLocalRead(db, { ...host.scope, ownerKind: 'session', ownerId: slotKey, stepKey, label, input }, readFn, authorize);
-  const read = (id: string) =>
-    host.snapshot(async tx => {
-      const fact = await host.read(tx, purpose).fact(factId(id), { mode: 'following' });
-      ledger.trackFact(id, fact);
-      return fact.value;
-    });
   const priorTurn = (id: string) =>
     host.snapshot(async tx => {
       const fact = await readOwnStudyTurn(tx, id);
@@ -473,14 +457,14 @@ export async function teach(
         if (submission.workspaceRevision) await checkWorkspaceRoute();
       };
       let expandedMemoryRegion = false;
-      type MemoryGatewayCallArgs = Omit<
-        Parameters<typeof readMemoryGateway>[0], 'db' | 'scope' | 'intent' | 'maySend' | 'ownTurn' | 'authorize'
-      > & Partial<Pick<Parameters<typeof readMemoryGateway>[0], 'scope' | 'intent'>>;
-      const memoryGateway = async (overrides: MemoryGatewayCallArgs, required = true) => {
+      type MemoryOptions = Partial<Pick<Parameters<typeof readMemoryGateway>[0],
+        'intent' | 'expand' | 'query' | 'beliefTools' | 'scene' | 'retrievalQuery' | 'retrievalAnchors'>>;
+      const memoryGateway = async (step: string, overrides: MemoryOptions, required = true) => {
         if (overrides.expand && expandedMemoryRegion) return undefined;
         if (overrides.expand) expandedMemoryRegion = true;
         const packet = await readMemoryGateway({
           db, scope: memoryScopeForObject(currentObject), intent: 'tutoring', maySend,
+          owner: { kind: 'session', id: slotKey, step }, maxBytes: overrides.expand ? 16_384 : 8192,
           ...(memoryTurn ? { ownTurn: memoryTurn } : {}), authorize: authorizeMemory, ...overrides,
         });
         if (!packet && required) stale();
@@ -547,10 +531,9 @@ export async function teach(
             const labels = await host.snapshot(tx => listEffectLabels(tx, 'session', slotKey));
             if (((jit && learningV1) || labels.has('teaching-model')) && !labels.has('local:learning-memory')) return undefined;
             memoryScene = submission.classroom?.mode === 'start' ? 'classroom_prep' : 'companion_turn';
-            learningMemory = await memoryGateway({
-              maxBytes: 8192, scene: memoryScene, retrievalQuery: submission.answer ?? '',
+            learningMemory = await memoryGateway('memory', {
+              scene: memoryScene, retrievalQuery: submission.answer ?? '',
               retrievalAnchors: currentObject?.basis.filter(r => r.type === 'content.asset').map(r => r.id) ?? [],
-              owner: { kind: 'session', id: slotKey, step: 'memory' },
             });
             return learningMemory;
           },
@@ -606,7 +589,7 @@ export async function teach(
               }),
             ),
           expandLearningMemory: (expand, step) =>
-            memoryGateway({ maxBytes: 16_384, expand, owner: { kind: 'session', id: slotKey, step: `memory-region:${step}` } }, false),
+            memoryGateway(`memory-region:${step}`, { expand }, false),
           withHistoryRead: fn =>
             confirmExternalSourceRead(db, learner, (tx, check) =>
               fn({
@@ -645,9 +628,8 @@ export async function teach(
               authorize: authorizeMemory,
               ...(beliefTools ? { belief: { maySend, opened: citation => workspace?.openedBeliefEvidence(citation) ?? false } } : {}),
               retrieve: (query, step) =>
-                memoryGateway({
-                  intent: 'management', maxBytes: 8192, ...(beliefTools ? { beliefTools } : {}),
-                  ...(query ? { query } : {}), owner: { kind: 'session', id: slotKey, step: `retrieve-memory:${step}` },
+                memoryGateway(`retrieve-memory:${step}`, {
+                  intent: 'management', ...(beliefTools ? { beliefTools } : {}), ...(query ? { query } : {}),
                 }).then(packet => packet!),
             }),
           recordLearningTracking: async () => {
@@ -673,13 +655,9 @@ export async function teach(
                 ),
               onDelivered: turnMemory.onDelivered, saveBelief: (args, step) => turnMemory.execute('save_belief', args, step),
               async readContext(intent, step, expand, query) {
-                const packet = await memoryGateway(
-                  {
-                    intent, maxBytes: expand ? 16_384 : 8192, beliefTools: true, ...(expand ? { expand } : {}),
-                    ...(query ? { query } : {}), owner: { kind: 'session', id: slotKey, step: `context-v1:${step}` },
-                  },
-                  false,
-                );
+                const packet = await memoryGateway(`context-v1:${step}`, {
+                  intent, beliefTools: true, ...(expand ? { expand } : {}), ...(query ? { query } : {}),
+                }, false);
                 if (!packet) return;
                 if (intent === 'management') turnMemory.offerManagement(step, packet);
                 packet.receipt.basis.forEach(ledger.keepLearningBasis);
@@ -713,10 +691,13 @@ export async function teach(
               loadParentReply: (p: string) => Promise<infer R>;
             } ? R : never;
           },
-          readEvidenceRecord: async id => {
-            const { title, text } = studyRecord(await read(sourceId(selected, id)));
+          readEvidenceRecord: id => host.snapshot(async tx => {
+            const source = sourceId(selected, id);
+            const fact = await host.read(tx, purpose).fact(source, { mode: 'following' });
+            ledger.trackFact(source, fact);
+            const { title, text } = studyRecord(fact.value);
             return { id, title, text };
-          },
+          }),
         },
       );
     }

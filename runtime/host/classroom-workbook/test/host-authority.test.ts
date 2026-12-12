@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type InteractiveArtifactV2 } from '../../../../surfaces/shared/presentation/index.ts';
-import { verifyBridgeStatePatch, verifyBridgeSubmitPayload } from '../host-authority.ts';
+import { learnerId } from '@mangekyo/kernel';
+import { handleArtifactIntent, projectArtifactMountState, verifyBridgeStatePatch, verifyBridgeSubmitPayload } from '../host-authority.ts';
 
 const view: InteractiveArtifactV2 = {
   version: 2,
@@ -57,4 +58,38 @@ describe('MangekyoBridge host validation', () => {
     expect(verifyBridgeStatePatch(view, { note: '测'.repeat(6000) }).ok).toBe(false);
     expect(verifyBridgeSubmitPayload(view, { note: '测'.repeat(6000) }).ok).toBe(false);
   });
+});
+
+it('逐步核对步进来源、选项与终值，截断只放宽未知的初值', async () => {
+  const { mount, grant } = projectArtifactMountState({
+    version: 1, id: 'lab', revision: 'r1', title: '量筒', fallback: '记录体积',
+    sections: [{ id: 'bench', title: '实验台', layout: 'stack', nodes: [
+      { kind: 'range', id: 'v', label: '体积', values: [0, 5, 10], initial: 0, unit: 'ml' },
+      { kind: 'scene', id: 'apparatus', label: '器材', description: '加水', width: 220, height: 180, objects: [
+        { kind: 'stepTarget', id: 'tap', label: '加水', source: 'v', x: 80, y: 60 },
+      ] },
+      { kind: 'selection', id: 's', label: '选择', layout: 'beats', selected: ['a'], tail: '',
+        items: [{ id: 'a', label: '甲' }, { id: 'b', label: '乙' }] },
+      { kind: 'action', id: 'log', label: '记录', intent: 'explore', inputs: ['v', 's'] },
+    ] }],
+  }, null, [], { learnerId: learnerId('01KFS4AAA00000000000000000'), sessionId: 'session', turnId: 'turn', mountId: 'mount' });
+  const replay = (steps: unknown[], omitted = 0) => handleArtifactIntent(mount, grant, {
+    version: 1, requestId: 'request1', mountId: mount.mountId, baseStateRev: 0,
+    action: {
+      version: 1, artifactId: 'lab', revision: 'r1', nodeId: 'log', intent: 'explore', trace: { omitted, steps },
+      answers: { v: { kind: 'quantity', value: 10, unit: 'ml' }, s: { kind: 'selection', ids: ['b'] } },
+    },
+  });
+  const add = { kind: 'adjust', nodeId: 'v', objectId: 'tap', value: 5, unit: 'ml' };
+  const full = { ...add, value: 10 };
+  const off = { kind: 'toggle', nodeId: 's', objectId: 'a', selected: false };
+  const on = { ...off, objectId: 'b', selected: true };
+  expect(await replay([add, full, off, on])).toMatchObject({ ok: true, request: { traceStatus: 'reported' } });
+  expect(await replay([full, on], 2)).toMatchObject({ ok: true, request: { traceStatus: 'truncated' } });
+  for (const steps of [[full, off, on], [add, full, on], [add, off, on], [add, full, off, off, on]]) {
+    expect(await replay(steps)).toEqual({ ok: false, code: 'invalid-trace' });
+  }
+  for (const steps of [[{ ...full, objectId: 'fake' }], [add], [on, on], [{ ...off, selected: true }], [full, full]]) {
+    expect(await replay(steps, 1)).toEqual({ ok: false, code: 'invalid-trace' });
+  }
 });

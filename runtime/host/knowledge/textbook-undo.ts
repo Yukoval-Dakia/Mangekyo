@@ -1,4 +1,6 @@
-import { commandId, isJson, type CommandId, type CommandReceipt, type FactId, type Json, type LearnerId, type ReadContext, type Revision } from '@mangekyo/kernel';
+import {
+  commandId, isJson, stableId, type CommandId, type CommandReceipt, type FactId, type Json, type LearnerId, type ReadContext, type Revision,
+} from '@mangekyo/kernel';
 import { bindGroupUndoJournal, nestedCommandInput, type UndoJournal } from '@mangekyo/module-content/views/textbook-undo-journal';
 import { isPlainObject, jsonDeepEqual } from '@mangekyo/module-content/views/parse';
 import { changesTextbookPosition, groupTextbookEdits, parseTextbookRevision, type TextbookRevision } from '@mangekyo/module-content/views/textbook-edits';
@@ -20,11 +22,6 @@ function writtenTextbookPage(receipt: CommandReceipt, learner: LearnerId, page: 
   const [ref] = receipt.wrote;
   if (receipt.state !== 'done' || receipt.wrote.length !== 1 || ref?.learner !== learner || ref.id !== page) throw new Error(missingUndoMsg);
   return ref;
-}
-
-async function undoCommandId(token: CommandId) {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(['undo-textbook-write', token]))));
-  return commandId(Array.from(digest.subarray(0, 13), byte => byte.toString(16).padStart(2, '0')).join('').toUpperCase());
 }
 
 export async function undoTextbookReceipt(scope: TextbookUndoScope, {
@@ -71,7 +68,7 @@ export async function undoTextbookReceipt(scope: TextbookUndoScope, {
     throw new Error(missingUndoMsg);
   }
 
-  const id = await undoCommandId(token);
+  const id = commandId(stableId('undo-textbook-write', token));
   const priorRev = applied.rev === 1 ? null : (applied.rev - 1) as Revision;
   let bindRead: ((read: ReadContext) => ReadContext) | undefined;
   let input: Json = { id: page, expectedRev: applied.rev, priorRev };

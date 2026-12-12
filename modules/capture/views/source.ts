@@ -1,6 +1,8 @@
 import { factId, isJson, isRecord, type Asset as KernelAsset, type FactId, type FactSnapshot, type JsonObject } from '@mangekyo/kernel';
 import { parseAssetBlocks, type Block as AssetBlock, type ContentUnit } from '@mangekyo/module-content/views/asset-contract';
-import { captureId, captureInt, captureObject as object, captureText as text, compact, onlyKeys, opt, paperAssignment, sha256 } from './parse.ts';
+import {
+  captureId, captureInt, captureObject as object, captureRev, captureText as text, compact, onlyKeys, opt, paperAssignment, sha256,
+} from './parse.ts';
 import { externalEpoch, externalRoot } from './external-selection.ts';
 import type { ExternalRoot } from './external-values.ts';
 import { paperProcessPages, type PaperProcessPage } from './paper-process.ts';
@@ -13,14 +15,17 @@ export const appendPaperRevisionCommand = 'capture.appendPaperRevision';
 export const confirmSourceCommand = 'capture.confirmSource';
 const sourceKinds = ['photo', 'pdf', 'text', 'document', 'url', 'voice', 'anki', 'external', 'paper-return'] as const;
 const blockLayers = ['source', 'material', 'prompt', 'handwriting', 'correction', 'annotation', 'reference-answer', 'rubric'] as const;
-const localSourceKinds = new Set<string>(['photo', 'pdf', 'text', 'document', 'url', 'voice', 'anki', 'paper-return']);
+const localSourceKinds = new Set<string>(sourceKinds.filter(kind => kind !== 'external'));
 const workbookAttachmentMediaTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const workbookItemPattern = /^[A-Za-z0-9_-]{1,40}$/;
 
-const isExternalSourceKind = (kind: unknown) => kind === 'external' || (typeof kind === 'string' && kind.length > 0 && !localSourceKinds.has(kind));
+const hasExternalIdentifier = (row: Record<string, unknown>) =>
+  typeof row.sourceSelectionId === 'string' || typeof row.connectorId === 'string';
 
 export function isExternalSourceData(value: unknown): boolean {
-  return isRecord(value) && (isExternalSourceKind(value.kind) || typeof value.sourceSelectionId === 'string' || typeof value.connectorId === 'string');
+  if (!isRecord(value)) return false;
+  const { kind } = value;
+  return (typeof kind === 'string' && kind.length > 0 && !localSourceKinds.has(kind)) || hasExternalIdentifier(value);
 }
 
 type SourceKind = (typeof sourceKinds)[number];
@@ -65,9 +70,11 @@ function parseWorkbookAttachment(input: unknown, kind: SourceKind, originals: re
   return { paperId: captureId(paperId, '试卷标识'), scope, ...compact({ itemId: parsedItemId }) };
 }
 
-function timestamp(value: unknown): string {
+function timestamp(value: unknown, kind: SourceKind): string | null {
+  if (value === null && kind !== 'external') return null;
   const iso = text(value, '原件时间', 24);
-  if (!Number.isFinite(Date.parse(iso)) || new Date(iso).toISOString() !== iso) throw new Error('原件时间无效。');
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime()) || date.toISOString() !== iso) throw new Error('原件时间无效。');
   return iso;
 }
 
@@ -93,9 +100,9 @@ function cropRef(input: unknown): Crop {
   return { original, page, bbox: [left, top, right, bottom] };
 }
 
-function legacyField(row: Record<string, unknown>, primary: string, suffix: string, exclude?: string): unknown {
+function legacyField(row: Record<string, unknown>, primary: string, suffix: string): unknown {
   if (row[primary] !== undefined) return row[primary];
-  return Object.entries(row).find(([key, value]) => key !== exclude && key.endsWith(suffix) && value !== undefined)?.[1];
+  return Object.entries(row).find(([key, value]) => key.endsWith(suffix) && value !== undefined)?.[1];
 }
 
 function captureBlockBody(input: unknown): CaptureBlockBody {
@@ -110,7 +117,7 @@ function captureBlockBody(input: unknown): CaptureBlockBody {
     crop_ref: opt(row.crop_ref, cropRef),
   });
   if (location.slotId && !location.itemId) throw new Error('作答位必须关联题目。');
-  const rawExternalBody = legacyField(row, 'externalBody', 'Body', 'body');
+  const rawExternalBody = legacyField(row, 'externalBody', 'Body');
   if (row.status === 'unknown') {
     if (!location.crop_ref || row.text !== undefined || row.sticky !== undefined || row.author !== undefined || rawExternalBody !== undefined) {
       throw new Error('未知内容必须保留局部原图，不得附确定文字。');
@@ -124,16 +131,15 @@ function captureBlockBody(input: unknown): CaptureBlockBody {
       clarification: row.clarification ?? 'pending',
     };
   }
-  if (row.status !== 'known' || (row.sticky !== undefined && (row.sticky !== true || row.author !== 'learner')) ||
-      (row.author !== undefined && (row.author !== 'learner' || row.sticky !== true))) {
+  const edited = row.sticky !== undefined || row.author !== undefined;
+  if (row.status !== 'known' || (edited && (row.sticky !== true || row.author !== 'learner'))) {
     throw new Error('内容块状态或作者无效。');
   }
   const externalBody = opt(rawExternalBody, object);
   if (externalBody !== undefined && !isJson(externalBody)) throw new Error('外部原块语义无效。');
   return compact({
     ...location, status: 'known' as const, text: text(row.text, '块正文', 2_000_000, true),
-    sticky: row.sticky === true ? true as const : undefined,
-    author: row.sticky === true ? 'learner' as const : undefined,
+    ...(edited ? { sticky: true, author: 'learner' } as const : {}),
     externalBody,
   });
 }
@@ -163,30 +169,34 @@ export function requireSourceCropPage(crop: Crop | undefined, originals: readonl
   if (!validSourceCropPage(crop, originals)) throw new Error('单幅图片只支持原图第 1 页。');
 }
 
+const hasLearnerEdit = ({ body }: Block) => body.status === 'known' ? body.sticky : body.clarification === 'asked';
+
 function parsePaperAnswerEdits(input: unknown, kind: SourceKind, originals: readonly Original[]) {
   if (kind !== 'paper-return' || !Array.isArray(input)) throw new Error('纸卷作答更正无效。');
   return input.map(entry => {
     const { runId, block: raw } = object(entry);
     const [block] = sourceBlocks([raw], kind, originals);
-    const body = block?.body;
-    if (!block || !body || body.layer !== 'handwriting' || !body.itemId || !body.slotId ||
-        (body.status === 'known' ? !body.sticky : body.clarification !== 'asked')) {
+    if (!block || block.body.layer !== 'handwriting' || !block.body.itemId || !block.body.slotId || !hasLearnerEdit(block)) {
       throw new Error('纸卷作答更正缺少本人修订或题位。');
     }
     return { runId: captureId(runId, '作答标识'), block };
   });
 }
 
+function consent(value: unknown, required: boolean, message: string): true | undefined {
+  if (required && value !== true) throw new Error(message);
+  return value === true ? true : undefined;
+}
+
 export function sourceEnvelope(input: unknown): SourceEnvelope {
   const row = object(input);
-  const rawKind = row.kind;
-  const legacyExternal = typeof rawKind === 'string' && !sourceKinds.includes(rawKind as SourceKind) &&
-    (typeof row.sourceSelectionId === 'string' || typeof row.connectorId === 'string');
-  const kind = (legacyExternal ? 'external' : rawKind) as SourceKind;
-  const connectorId = typeof row.connectorId === 'string' && row.connectorId.trim()
-    ? text(row.connectorId, '连接器标识', 64)
-    : legacyExternal ? text(rawKind, '连接器标识', 64) : undefined;
-  if (!sourceKinds.includes(kind) || row.retentionPolicy !== 'retained' || !Array.isArray(row.originals)) {
+  const { kind: rawKind, connectorId: explicit } = row;
+  const knownKind = sourceKinds.find(kind => kind === rawKind);
+  const legacyExternal = !knownKind && typeof rawKind === 'string' && hasExternalIdentifier(row);
+  const kind = legacyExternal ? 'external' : knownKind;
+  const connector = typeof explicit === 'string' && explicit.trim() ? explicit : legacyExternal ? rawKind : undefined;
+  const connectorId = opt(connector, value => text(value, '连接器标识', 64));
+  if (!kind || row.retentionPolicy !== 'retained' || !Array.isArray(row.originals)) {
     throw new Error('原件类型或留存策略无效。');
   }
   const originals = row.originals.map(intakeBlob);
@@ -218,67 +228,61 @@ export function sourceEnvelope(input: unknown): SourceEnvelope {
   }
   if (kind === 'external' && (!externalId || !sourceSelectionId)) throw new Error('外部快照缺少获准来源标识。');
   const externalBlockRevisions = opt(legacyField(row, 'externalBlockRevisions', 'BlockRevisions'), object);
-  if (externalBlockRevisions && (kind !== 'external' || Object.keys(externalBlockRevisions).length !== unit.blocks.length ||
-      unit.blocks.some(({ id }) => {
-        const rev = externalBlockRevisions[id];
-        return typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1;
-      }))) {
-    throw new Error('外部块版本见证无效。');
+  if (externalBlockRevisions) {
+    const message = '外部块版本见证无效。';
+    if (kind !== 'external' || Object.keys(externalBlockRevisions).length !== unit.blocks.length) throw new Error(message);
+    for (const { id } of unit.blocks) captureRev(externalBlockRevisions[id], message);
   }
   if (['photo', 'pdf', 'document', 'paper-return'].includes(kind) && originals.length === 0) throw new Error('没有保存原件。');
+  let retainAudio: true | undefined;
+  let urlReadConfirmed: true | undefined;
   if (kind === 'voice') {
-    if (row.transcriptConfirmed !== true || !unit.blocks.some(({ body: block }) => block.status === 'known' && block.layer === 'source' && block.text.trim())) {
+    if (row.transcriptConfirmed !== true ||
+        !unit.blocks.some(({ body }) => body.status === 'known' && body.layer === 'source' && body.text.trim())) {
       throw new Error('请先确认口述转写。');
     }
-    if (originals.length && row.retainAudio !== true) throw new Error('保存录音须单独同意。');
+    retainAudio = consent(row.retainAudio, originals.length > 0, '保存录音须单独同意。');
   }
   let url: string | undefined;
   if (kind === 'url') {
     url = text(row.url, '原始链接', 4000);
     const parsed = new URL(url);
     if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('链接格式无效。');
-    if ((originals.length || unit.blocks.length) && row.urlReadConfirmed !== true) throw new Error('读取链接须单独同意。');
+    urlReadConfirmed = consent(row.urlReadConfirmed, originals.length + unit.blocks.length > 0, '读取链接须单独同意。');
   }
   return compact({
     kind, retentionPolicy: 'retained' as const, originals, unit,
-    occurredAt: row.occurredAt === null && kind !== 'external' ? null : timestamp(row.occurredAt),
-    recordedAt: row.recordedAt === null && kind !== 'external' ? null : timestamp(row.recordedAt),
-    connectorId, externalId, sourceSelectionId,
-    sourceRoot: sourceRoot && sourceSelectionEpoch ? sourceRoot : undefined,
-    sourceSelectionEpoch: sourceRoot && sourceSelectionEpoch ? sourceSelectionEpoch : undefined,
+    occurredAt: timestamp(row.occurredAt, kind),
+    recordedAt: timestamp(row.recordedAt, kind),
+    connectorId, externalId, sourceSelectionId, sourceRoot, sourceSelectionEpoch,
     externalBlockRevisions: externalBlockRevisions as Record<string, number> | undefined,
     url, paperReturn, paperProcess, paperAnswerEdits, workbookAttachment,
     pdfReturn: pdfReturn ? compact({ warped: pdfReturn.warped === true, strokeTrace, diagnostic }) : undefined,
     transcriptConfirmed: kind === 'voice' ? true as const : undefined,
-    retainAudio: kind === 'voice' && row.retainAudio === true ? true as const : undefined,
-    urlReadConfirmed: kind === 'url' && row.urlReadConfirmed === true ? true as const : undefined,
+    retainAudio, urlReadConfirmed,
   });
-}
-
-function createSourceWrite(id: string, envelope: unknown, purpose: readonly string[] = ['storage']) {
-  const data = sourceEnvelope(envelope);
-  if (data.paperAnswerEdits !== undefined) throw new Error('初次交入不能指定作答更正。');
-  for (const { body } of data.unit.blocks) requireSourceCropPage(body.crop_ref, data.originals);
-  if (data.externalBlockRevisions !== undefined) throw new Error('初次交入不能指定外部块版本。');
-  if (!purpose.includes('storage') || purpose.includes('all')) throw new Error('原件用途须显式指定。');
-  if (data.kind === 'url' && data.urlReadConfirmed && !purpose.includes('learning') && !purpose.includes('teaching')) {
-    throw new Error('仅保存的链接不能抓取正文。');
-  }
-  if (data.workbookAttachment?.scope === 'once' && purpose.some(use => use === 'background-research' || use === 'teaching' || use === 'learning')) {
-    throw new Error('仅本次使用的单题照片不能授予后台教研或教学用途。');
-  }
-  if (data.unit.blocks.some(({ body: block }) => (block.status === 'unknown' ? block.clarification === 'asked' : block.sticky))) {
-    throw new Error('创建原件不能声明已澄清或手改。');
-  }
-  return { kind: 'create' as const, id: factId(id), factType: captureSourceType, data, purpose };
 }
 
 export function sourceInputWrite(input: unknown, confirmed: boolean) {
   const row = object(input);
   if (row.purpose !== undefined && !Array.isArray(row.purpose)) throw new Error('原件用途无效。');
   const envelope = row.paperReturn === undefined ? row.envelope : { ...object(row.envelope), paperReturn: row.paperReturn };
-  const write = createSourceWrite(text(row.id, '原件标识', 26), envelope, row.purpose?.map(value => text(value, '原件用途', 100)));
-  const needsConfirmation = write.data.kind === 'voice' || (write.data.kind === 'url' && write.data.urlReadConfirmed === true);
+  const id = text(row.id, '原件标识', 26);
+  const purpose: readonly string[] = row.purpose?.map(value => text(value, '原件用途', 100)) ?? ['storage'];
+  const data = sourceEnvelope(envelope);
+  if (data.paperAnswerEdits !== undefined) throw new Error('初次交入不能指定作答更正。');
+  for (const { body } of data.unit.blocks) requireSourceCropPage(body.crop_ref, data.originals);
+  if (data.externalBlockRevisions !== undefined) throw new Error('初次交入不能指定外部块版本。');
+  if (!purpose.includes('storage') || purpose.includes('all')) throw new Error('原件用途须显式指定。');
+  if (data.urlReadConfirmed && !purpose.includes('learning') && !purpose.includes('teaching')) {
+    throw new Error('仅保存的链接不能抓取正文。');
+  }
+  if (data.workbookAttachment?.scope === 'once' && purpose.some(use => use === 'background-research' || use === 'teaching' || use === 'learning')) {
+    throw new Error('仅本次使用的单题照片不能授予后台教研或教学用途。');
+  }
+  if (data.unit.blocks.some(hasLearnerEdit)) throw new Error('创建原件不能声明已澄清或手改。');
+  const write = { kind: 'create' as const, id: factId(id), factType: captureSourceType, data, purpose };
+  const needsConfirmation = data.transcriptConfirmed === true || data.urlReadConfirmed === true;
   if (needsConfirmation !== confirmed) {
     throw new Error(needsConfirmation ? '请由学习者确认转写或读取链接后保存。' : '本次交入无需确认，请直接保存原件。');
   }

@@ -35,7 +35,8 @@ export type AssessmentRelease = { readonly releaseRef: AssessmentRevisionRef; re
 
 const answerKinds = ['numeric', 'text', 'attachment', 'trace', 'structured'] as const;
 
-function strictRecord(value: unknown, label: string, allowed: readonly string[]): Record<string, unknown> {
+// Publication and submission use the same field grammar.
+export function strictRecord(value: unknown, label: string, allowed: readonly string[]): Record<string, unknown> {
   if (!isStrictPlainObject(value) || Object.keys(value).some(k => !allowed.includes(k))) throw new Error(`${label}字段无效。`);
   return value;
 }
@@ -43,25 +44,31 @@ function nonEmptyList(value: unknown, label: string): unknown[] {
   if (!Array.isArray(value) || !value.length) throw new Error(`${label}必须是列表。`);
   return Array.from(value);
 }
-function nonEmptyText(value: unknown, label: string): string {
+export function nonEmptyText(value: unknown, label: string): string {
   if (!storable(value) || !value.trim()) throw new Error(`${label}必须是非空文字。`);
   return value;
 }
-function token(value: unknown, label: string): string {
+export function token(value: unknown, label: string): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/.test(value)) throw new Error(`${label}无效。`);
   return value;
 }
-function pointer(value: unknown): string {
+export function pointer(value: unknown): string {
   if (!storable(value) || !/^(?:\/(?:[^~/]|~0|~1)*)*$/.test(value)) throw new Error('作答或来源路径必须是 JSON Pointer。');
   return value;
 }
-function revisionRef(value: unknown, label: string): AssessmentRevisionRef {
+export function revisionRef(value: unknown, label: string): AssessmentRevisionRef {
   const { id, rev } = strictRecord(value, label, ['id', 'rev']);
   if (typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1) throw new Error(`${label}须有固定修订。`);
   return { id: factId(nonEmptyText(id, label)), rev: rev as Revision };
 }
 
-function parseJson(value: unknown, ancestors = new Set<object>()): Json {
+export function parseAssessmentJson(value: readonly unknown[] | Record<string, unknown>): readonly Json[] | JsonObject;
+export function parseAssessmentJson(value: unknown): Json;
+export function parseAssessmentJson(value: unknown): Json {
+  return parseJson(value, new Set());
+}
+
+function parseJson(value: unknown, ancestors: Set<object>): Json {
   if (value === null || typeof value === 'boolean' || storable(value) || (typeof value === 'number' && Number.isFinite(value))) return value;
   if (!isStrictPlainObject(value) && !Array.isArray(value)) throw new Error('须提供可保存的 JSON 值。');
   if (ancestors.has(value)) throw new Error('JSON 值不能循环引用。');
@@ -113,7 +120,7 @@ function parseCriterion(value: unknown, slots: readonly AnswerSlot[]): Assessmen
   if (maximum !== null && maximum <= 0) throw new Error('标准满分必须为正数，无分值标准须明确为 null。');
   return compact({
     criterionId, inputs, evaluator: { id: token(evaluator.id, '判定器标识'), version: token(evaluator.version, '判定器版本') },
-    parameters: parseJson(row.parameters),
+    parameters: parseAssessmentJson(row.parameters),
     source: compact({ kind: choice(source.kind, ['school-rubric', 'product-rubric'] as const, '规则来源类型'), ref: revisionRef(source.ref, '规则来源'), path: opt(source.path, pointer) }),
     maximum, missingEvidence: choice(row.missingEvidence, ['insufficient-evidence', 'allow-qualitative'] as const, '缺证据政策'),
     kcLinks: opt(row.kcLinks, parseAssessmentKcLinks),

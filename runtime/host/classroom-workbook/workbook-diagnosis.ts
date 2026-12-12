@@ -1,6 +1,7 @@
 import * as k from '@mangekyo/kernel/host-api';
 import {
-  mapConceptForecastInputs,
+  conceptForecastSignals,
+  matchConceptLinks,
   readConceptAttemptEvidence,
   type ConceptEvidenceRow,
 } from '@mangekyo/module-activity/views/concept-evidence';
@@ -10,61 +11,35 @@ import { readActivityHelpEvents } from '@mangekyo/module-activity/views/learning
 import { sourceReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import * as wb from '@mangekyo/module-activity/views/workbook-values';
 import { workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
+import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { formalDiagnosisSummary, workbookDiagnosisView, type WorkbookDiagnosisContext } from '@mangekyo/module-activity/views/workbook-views';
 import { intakeTextOf } from '@mangekyo/module-activity/views/workspace';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { diagnosisCrystals, readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { readAuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
-  extractProbabilisticForecastInputs,
   filterValidDiagnosisSignals,
-  indexLinksByQuestionRev,
   projectDiagnosisConceptHistory,
   projectDiagnosisMastery,
   projectDiagnosisRetention,
 } from '@mangekyo/module-learner/views/diagnosis-slice';
-import { extractConceptForecastSignals, projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
-import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
+import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { purpose, teachingRead } from '../core/index.ts';
-import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
-import { resolveSource } from '../knowledge/source-read.ts';
+import { createKnowledgeGraphAccess, resolveSource } from '../knowledge/source-read.ts';
 import { readAuthorizedRetention } from '../knowledge/learner-radar.ts';
 import { readWorkspaceAttemptAssessments } from '../knowledge/workspace-read.ts';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 export type { StudioDiagnosisAccess as WorkbookDiagnosisAccess };
 
-const diagnosisSourceUnavailable = (error: unknown) => k.isFactUnavailable(error) || error instanceof wb.WorkbookSourceMismatch;
 const ifAvailable = <T>(run: () => Promise<T>) =>
-  run().catch(error => (diagnosisSourceUnavailable(error) ? undefined : Promise.reject(error)));
+  run().catch(error => (isWorkbookUnavailable(error) ? undefined : Promise.reject(error)));
 const noImage = { state: 'unavailable', reason: 'no-source-image' } as const;
 const noLinks = { state: 'unknown', reason: 'no-linked-concepts' } as const;
 
-function trackingReader(tx: k.ReadTransaction, access: StudioDiagnosisAccess, use: string): k.ReadContext {
-  const reader = k.createAuthorizedFactReader(tx, use, access.maySend);
-  return {
-    ...k.createCommandReadContext(tx, use),
-    fact: async <Value>(...args: Parameters<k.ReadContext['fact']>) => {
-      const [id, options] = args;
-      const opened = await reader.fact(id, options);
-      access.track(opened, options.mode ?? 'following');
-      return opened as k.FactSnapshot<Value>;
-    },
-  };
-}
-
-async function verifyEvidence(reader: k.ReadContext, refs: ConceptEvidenceRow['basisRefs']) {
-  try {
-    for (const ref of refs) await reader.fact(k.factId(ref.id), { mode: 'pinned', rev: ref.rev as k.Revision });
-    return true;
-  } catch (error) {
-    if (!k.isFactUnavailable(error)) throw error;
-    return false;
-  }
-}
-
 async function diagnosisImageCrop(
   tx: k.ReadTransaction,
+  read: k.ReadContext,
   attempt: wb.WorkbookAttempt,
   access: StudioDiagnosisAccess,
 ): Promise<WorkbookDiagnosisContext['imageCrop']> {
@@ -72,7 +47,6 @@ async function diagnosisImageCrop(
   const source = await resolveSource(tx, attempt.paper.materialId, { ...access, recipient: 'workspace' });
   const document = sourceRefV1(source?.sourceRef)?.textFact;
   if (!source || !document || document.type !== intakeFactType) return noImage;
-  const read = trackingReader(tx, access, access.purpose ?? purpose);
   const fact = await read.fact(k.factId(document.id), { mode: 'pinned', rev: document.rev as k.Revision });
   const mediaType = intakeTextOf(fact).original.mediaType;
   if (mediaType !== 'image/png' && mediaType !== 'image/jpeg') return noImage;
@@ -89,46 +63,28 @@ async function readDiagnosisContext(
   attempt: wb.WorkbookAttempt,
   access: StudioDiagnosisAccess,
 ): Promise<WorkbookDiagnosisContext> {
-  let image: WorkbookDiagnosisContext['imageCrop'] = noImage;
-  try {
-    image = await diagnosisImageCrop(tx, attempt, access);
-  } catch (error) {
-    if (!k.isFactUnavailable(error)) throw error;
-  }
+  const use = access.purpose ?? purpose;
+  const facts = k.snapshotFactReaders(tx)(use, access.maySend, { onRead: (fact, mode) => access.track(fact, mode) });
+  const reader = { ...k.createCommandReadContext(tx, use), fact: facts.fact as k.ReadContext['fact'] };
+  const verifyEvidence = (refs: ConceptEvidenceRow['basisRefs']) => k.readAvailable(async () => {
+    for (const ref of refs) await reader.fact(k.factId(ref.id), { mode: 'pinned', rev: ref.rev as k.Revision });
+    return true;
+  });
+  const image = await k.readAvailable(() => diagnosisImageCrop(tx, reader, attempt, access)) ?? noImage;
   const unknown = { imageCrop: image, conceptHistory: noLinks, mastery: noLinks, retention: noLinks };
   try {
-    const use = access.purpose ?? purpose;
-    const reader = trackingReader(tx, access, use);
-    const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, reader, use));
-    const byQuestion = indexLinksByQuestionRev(graph.questionConceptLinks);
+    const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, reader, use, undefined, facts.preloadFollowing));
+    const match = matchConceptLinks(reader, graph.questionConceptLinks, k.isFactUnavailable);
     const links: QuestionConceptLink[] = [];
-    for (const { sourceQuestionRef } of attempt.paper.questions) {
-      const revisions = sourceQuestionRef && byQuestion.get(sourceQuestionRef.id);
-      if (!sourceQuestionRef || !revisions) continue;
-      const matched = revisions.get(sourceQuestionRef.rev) ?? [];
-      if (matched.length) links.push(...matched);
-      else {
-        for (const [rev, candidates] of revisions) {
-          if (
-            rev > sourceQuestionRef.rev &&
-            (await widenedRevOr(reader, k.factId(sourceQuestionRef.id), sourceQuestionRef.rev, rev, k.isFactUnavailable))
-          ) {
-            links.push(...candidates);
-          }
-        }
-      }
-    }
-    const concepts = new Map<k.FactId, string>();
-    for (const link of links) {
-      const node = graph.nodes.find(item => item.id === link.conceptId);
-      if (node) concepts.set(link.conceptId, node.title);
-    }
+    for (const { sourceQuestionRef } of attempt.paper.questions) links.push(...await match(sourceQuestionRef, 'all'));
+    const linked = new Set(links.map(link => link.conceptId));
+    const concepts = new Map(graph.nodes.filter(node => linked.has(node.id)).map(node => [node.id, node.title]));
     const conceptIds = [...concepts.keys()].sort();
     if (!conceptIds.length) return unknown;
     const evidence = await readConceptAttemptEvidence(tx, reader, links, k.isFactUnavailable);
     const attempts: ConceptEvidenceRow[] = [];
     for (const row of evidence.attempts) {
-      if (await verifyEvidence(reader, [row.submission, ...row.basisRefs])) attempts.push(row);
+      if (await verifyEvidence([row.submission, ...row.basisRefs])) attempts.push(row);
     }
     const conceptHistory = projectDiagnosisConceptHistory(conceptIds, concepts, attempts);
     const retentionRows = await readAuthorizedRetention(tx, { callerPurpose: use, maySend: access.maySend }, async fact => {
@@ -136,14 +92,8 @@ async function readDiagnosisContext(
       access.track(fact, 'following');
       return true;
     });
-    const mapped = mapConceptForecastInputs(
-      extractProbabilisticForecastInputs(
-        retentionRows.forecasts as Parameters<typeof extractProbabilisticForecastInputs>[0],
-      ) as unknown as Parameters<typeof mapConceptForecastInputs>[0],
-      graph.questionConceptLinks,
-    );
     const signals = filterValidDiagnosisSignals(
-      extractConceptForecastSignals(mapped.rows, new Set(conceptIds), mapped.conceptsByQuestion),
+      conceptForecastSignals(retentionRows.forecasts, graph.questionConceptLinks, conceptIds),
       concepts,
     );
     const retention = projectDiagnosisRetention(conceptIds, concepts, signals);
@@ -159,7 +109,7 @@ async function readDiagnosisContext(
       const value = masteryValues.get(id)!;
       const identity = { conceptId: id, title: concepts.get(id) };
       masteryConcepts.push(
-        (await verifyEvidence(reader, value.basisRefs))
+        (await verifyEvidence(value.basisRefs))
           ? { ...identity, status: value.status, retrievability: value.retrievability, independentCount: value.independentCount }
           : { ...identity, status: 'unknown' as const, retrievability: null, independentCount: 0 },
       );

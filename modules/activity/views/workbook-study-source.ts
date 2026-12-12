@@ -11,7 +11,7 @@ import { openWorkbookCorrectionSource } from './workbook-correction.ts';
 import { feedbackOf, isWorkbookUnavailable, questionOf } from './workbook-read-helpers.ts';
 import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
-  type WorkbookPaper, type WorkbookQuestion,
+  type WorkbookAttempt, type WorkbookPaper,
 } from './workbook-values.ts';
 
 type Read = { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> };
@@ -33,45 +33,89 @@ export async function openWorkbookStudySource(
   }, isWorkbookUnavailable);
 }
 
+export function workbookStudyReaders(tx: ReadTransaction, storage: ReadContext, teaching: ReadContext) {
+  // 只保留本快照最近一卷，不按标词数量累积作答、题面和来源事实。
+  let last: { paperId: string; rev: number; attemptId: string | undefined; pending: ReturnType<typeof openFrozenPaper> } | undefined;
+  async function questionSource(paperId: string, rev: number, questionId: string, attemptId: string | undefined) {
+    if (!last || last.paperId !== paperId || last.rev !== rev || last.attemptId !== attemptId) {
+      last = { paperId, rev, attemptId, pending: openFrozenPaper(tx, storage, teaching, paperId, rev, attemptId) };
+    }
+    return (await last.pending)?.question(questionId);
+  }
+  async function answer(attemptId: string, questionId: string) {
+    const current = await last?.pending;
+    if (current?.submitted !== attemptId || !current.authorized.has(questionId)) return;
+    return submittedFeedback(current.attempt, questionId);
+  }
+  return { material: teaching, question: { fact: storage.fact, questionSource }, answer };
+}
+
 export async function readFrozenQuestionText(
   scope: ReadTransaction, read: Read, teaching: Pick<ReadContext, 'fact'>,
   paperId: string, paperRev: number, questionId: string, attemptId: string | undefined,
 ): Promise<{ title: string; text: string } | undefined> {
-  const verify = (paper: WorkbookPaper, question: WorkbookQuestion) => catchUnavailable(async () => {
-    if (paper.materialId !== null && (await teaching.fact(factId(paper.materialId), { mode: 'following', requirePurpose: 'teaching' })).type !== materialType) {
-      throw new WorkbookSourceMismatch('来源材料当前不可读取。');
-    }
-    await readFrozenWorkbookBank(teaching, paper);
-    if (question.kind !== 'bank' && question.sourceQuestionRef) {
-      const source = await withWorkbookWorkspaceBasis(teaching).fact(factId(question.sourceQuestionRef.id), {
-        mode: 'pinned', rev: question.sourceQuestionRef.rev, requirePurpose: 'teaching',
-      });
-      if (source.type !== 'content.asset' && source.type !== 'activity.workspaceEntry') throw new WorkbookSourceMismatch('来源题目当前不可读取。');
-    }
-    return { title: paper.title, text: question.prompt };
-  }, isWorkbookUnavailable);
-  const submitted = attemptId ? factId(attemptId)
-    : (await listFactIds(scope, { types: [workbookAttemptType], purpose: 'storage', jsonField: ['paperId', paperId], order: 'created_desc', limit: 1 }))[0];
-  let paper: WorkbookPaper | undefined;
-  if (submitted) {
-    const fact = await readable(() => read.fact(submitted, { mode: 'following' }));
-    const attempt = fact?.type === workbookAttemptType ? workbookAttempt(fact.value) : undefined;
-    paper = attempt?.paperId === paperId ? attempt.paper : undefined;
-  } else {
-    const fact = await readable(() => read.fact(factId(paperId), { mode: 'pinned', rev: paperRev as Revision }));
-    paper = fact?.type === workbookPaperType ? workbookPaper(fact.value) : undefined;
-  }
-  const question = paper && questionOf(paper, questionId);
-  return paper && question ? verify(paper, question) : undefined;
+  const source = await openFrozenPaper(scope, read, teaching, paperId, paperRev, attemptId);
+  return source?.question(questionId);
 }
 
-export async function readSubmittedFeedback(
-  read: Read, attemptId: string, questionId: string,
-): Promise<{ readonly state: 'correct' | 'incorrect' | 'partial' | 'pending' | 'unknown' | 'unsubmitted'; readonly text: string | null } | undefined> {
-  const fact = await readable(() => read.fact(factId(attemptId), { mode: 'following' }));
-  const feedback = fact?.type === workbookAttemptType ? feedbackOf(workbookAttempt(fact.value), questionId) : undefined;
+async function readAttempt(read: Read, id: FactId) {
+  const fact = await readable(() => read.fact(id, { mode: 'following' }));
+  return fact?.type === workbookAttemptType ? workbookAttempt(fact.value) : undefined;
+}
+
+async function openFrozenPaper(
+  scope: ReadTransaction, read: Read, teaching: Pick<ReadContext, 'fact'>,
+  paperId: string, paperRev: number, attemptId: string | undefined,
+) {
+  const submitted = attemptId ? factId(attemptId) : (await listFactIds(scope, {
+    types: [workbookAttemptType], purpose: 'storage', jsonField: ['paperId', paperId], order: 'created_desc', limit: 1,
+  }))[0];
+  const attempt = submitted ? await readAttempt(read, submitted) : undefined;
+  let paper: WorkbookPaper;
+  if (submitted) {
+    if (attempt?.paperId !== paperId) return;
+    paper = attempt.paper;
+  } else {
+    const fact = await readable(() => read.fact(factId(paperId), { mode: 'pinned', rev: paperRev as Revision }));
+    if (fact?.type !== workbookPaperType) return;
+    paper = workbookPaper(fact.value);
+  }
+  async function verifyPaper() {
+    if (paper.materialId !== null) {
+      const material = await teaching.fact(factId(paper.materialId), { mode: 'following', requirePurpose: 'teaching' });
+      if (material.type !== materialType) throw new WorkbookSourceMismatch('来源材料当前不可读取。');
+    }
+    await readFrozenWorkbookBank(teaching, paper);
+  }
+  let verified: Promise<void> | undefined;
+  const authorized = new Set<string>();
+  const question = (id: string) => catchUnavailable(async () => {
+    const item = questionOf(paper, id);
+    if (!item) return;
+    await (verified ??= verifyPaper());
+    if (!authorized.has(id) && item.kind !== 'bank' && item.sourceQuestionRef) {
+      const source = await withWorkbookWorkspaceBasis(teaching).fact(factId(item.sourceQuestionRef.id), {
+        mode: 'pinned', rev: item.sourceQuestionRef.rev, requirePurpose: 'teaching',
+      });
+      if (source.type !== 'content.asset' && source.type !== 'activity.workspaceEntry') {
+        throw new WorkbookSourceMismatch('来源题目当前不可读取。');
+      }
+    }
+    authorized.add(id);
+    return { title: paper.title, text: item.prompt };
+  }, isWorkbookUnavailable);
+  return { submitted, attempt, question, authorized };
+}
+
+export async function readSubmittedFeedback(read: Read, attemptId: string, questionId: string) {
+  return submittedFeedback(await readAttempt(read, factId(attemptId)), questionId);
+}
+
+function submittedFeedback(attempt: WorkbookAttempt | undefined, questionId: string) {
+  const feedback = attempt && feedbackOf(attempt, questionId);
   if (!feedback) return;
   const known = ['correct', 'incorrect', 'partial', 'pending'] as const;
-  const state = feedback.answer == null ? 'unsubmitted' : (known as readonly string[]).includes(feedback.result) ? feedback.result as (typeof known)[number] : 'unknown';
-  return { state, text: feedback.answer == null ? null : String(feedback.answer) };
+  if (feedback.answer == null) return { state: 'unsubmitted', text: null } as const;
+  const state = known.find(result => result === feedback.result) ?? 'unknown';
+  return { state, text: String(feedback.answer) } as const;
 }

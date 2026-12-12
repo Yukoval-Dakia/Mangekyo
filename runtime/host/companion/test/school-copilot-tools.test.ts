@@ -55,22 +55,21 @@ it('executes manage_activity reconcile_schoolwork and report_overload, persists 
       const day = '2026-12-07';
       await db.tx({ learner: studioLearner }, tx =>
         tx.withLearnerWrite(async tick => {
-          await seedStudioFact(
-            tx,
-            tick,
-            stableId('man46', 'crystal-auth'),
-            'companion.mistakeCrystal',
-            { rule: '导数单调性大卷讨论参数时要先核对定义域端点' },
-            ['teaching', 'storage'],
-          );
-          await seedStudioFact(
-            tx,
-            tick,
-            stableId('man46', 'crystal-private'),
-            'companion.mistakeCrystal',
-            { rule: '导数单调性大卷仅存不教秘密提示' },
-            ['storage'],
-          );
+          const attempts = ['first', 'second', 'third'].map(key => stableId('man46', 'attempt', key));
+          const sourceRefs = attempts.map(id => ({ id, rev: 1, accessEpoch: '0', itemId: 'q' }));
+          for (const id of attempts) {
+            await seedStudioFact(tx, tick, id, 'activity.workbookAttempt', { feedback: [{ questionId: 'q', result: 'incorrect' }] });
+          }
+          const basis = { conceptId: stableId('man46', 'concept'), patternKey: 'domain', sourceRefs };
+          await seedStudioFact(tx, tick, stableId('man46', 'crystal-auth'), 'companion.mistakeCrystal', {
+            ...basis, rule: '导数单调性大卷讨论参数时要先核对定义域端点',
+          }, ['teaching', 'storage']);
+          await seedStudioFact(tx, tick, stableId('man46', 'crystal-private'), 'companion.mistakeCrystal', {
+            ...basis, rule: '导数单调性大卷仅存不教秘密提示',
+          }, ['storage']);
+          await seedStudioFact(tx, tick, stableId('man46', 'crystal-unsupported'), 'companion.mistakeCrystal', {
+            rule: '导数单调性大卷没有可核对来源的提示',
+          }, ['teaching', 'storage']);
         }),
       );
 
@@ -174,6 +173,7 @@ it('executes manage_activity reconcile_schoolwork and report_overload, persists 
           }),
         ),
       );
+      expect(c5Signals.mistakeCrystals.map(item => item.rule)).toEqual(['导数单调性大卷讨论参数时要先核对定义域端点']);
       const extras = projectTodayCopilotExtras({
         now: `${day}T12:00:00.000Z`,
         timeZone: 'Asia/Shanghai',

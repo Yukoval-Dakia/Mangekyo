@@ -1,6 +1,6 @@
 import type { JsonObject } from '@mangekyo/kernel';
 import { parseAsset, questionPrompt, type Asset, type Block, type QuestionAsset } from './asset-contract.ts';
-import { compact, isPlainObject } from './parse.ts';
+import { compact, isPlainObject, jsonText } from './parse.ts';
 
 export type QuestionSolutionFields = { readonly answer?: string; readonly rubric?: string };
 export type QuickPaperDraftQuestion = {
@@ -26,8 +26,8 @@ const compactExcerpt = (raw: string, limit = 240): string => {
 };
 const blockPlainText = (block: Block): string =>
   block.body.kind === 'text' ? block.body.text : block.body.kind === 'formula' ? block.body.latex : '';
-const renderAssetBlocks = (blocks: readonly Block[]): string => blocks.flatMap(({ body }) =>
-  body.kind === 'text' ? [body.text] : body.kind === 'formula' ? [body.latex] : body.kind === 'table' ? body.rows.map(r => r.join(' ｜ ')) : [],
+const renderAssetBlocks = (blocks: readonly Block[]): string => blocks.flatMap(block =>
+  block.body.kind === 'table' ? block.body.rows.map(r => r.join(' ｜ ')) : blockPlainText(block),
 ).filter(Boolean).join('\n\n');
 
 export function assetSummary(asset: Pick<Asset, 'blocks'>, limit = 200): string | null {
@@ -86,9 +86,6 @@ export function questionSolutionFields(asset: QuestionAsset): QuestionSolutionFi
     rubric: rubricParts.join('\n').trim().slice(0, 8000) || undefined,
   });
 }
-
-const jsonText = (v: unknown): string | undefined =>
-  v == null ? undefined : typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v);
 
 export function questionContractHints(asset: QuestionAsset) {
   const base = questionSolutionFields(asset);

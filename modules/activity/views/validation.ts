@@ -1,5 +1,5 @@
 import {
-  canonicalJsonString, factId, isFactUnavailable, readLearnerClock,
+  canonicalJsonString, factId, isFactUnavailable, isRecord, readLearnerClock,
   type BusWitness, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 
@@ -42,7 +42,7 @@ export const sameRevisionRef = (
   expected: { readonly id: string; readonly rev: number },
 ): boolean => actual?.id === expected.id && actual.rev === expected.rev;
 export const optionalRecord = (input: unknown): Record<string, unknown> | undefined =>
-  input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : undefined;
+  isRecord(input) ? input : undefined;
 export const recordAt = (input: unknown, ...keys: readonly string[]): Record<string, unknown> | undefined =>
   keys.reduce<Record<string, unknown> | undefined>((cur, key) => optionalRecord(cur?.[key]), optionalRecord(input));
 export const asRecords = (value: unknown): Record<string, unknown>[] =>
@@ -68,8 +68,8 @@ export function textValue(value: unknown, invalid: TextErrorFactory, options: Te
   if ((options.requireNonempty ?? true) && !result.trim()) throw invalid('invalid');
   const tooLong = options.limit !== undefined && result.length > options.limit;
   const unstorable = (options.storable ?? true) && !isStorable(options.trimBeforeStorage ? result : value);
-  if (options.storageBeforeLength === true ? unstorable : tooLong) throw invalid(options.storageBeforeLength === true ? 'storage' : 'length');
-  if (options.storageBeforeLength === true ? tooLong : unstorable) throw invalid(options.storageBeforeLength === true ? 'length' : 'storage');
+  if (unstorable && (!tooLong || options.storageBeforeLength === true)) throw invalid('storage');
+  if (tooLong) throw invalid('length');
   return result;
 }
 
@@ -113,12 +113,10 @@ export const isFactUnavailableOrDenied = (error: unknown): boolean =>
   isFactUnavailable(error) ||
   isDenialReason(error) ||
   (error instanceof Error && (error.name === 'FactReadDeniedError' || error.name === 'FactNotFoundError'));
-export const checkedRecordParser =
-  (invalidRecord: ErrorFactory, invalidFields: ErrorFactory = invalidRecord) =>
-  (input: unknown, allowed: readonly string[]): Record<string, unknown> => {
-    const row = optionalRecord(input);
-    if (!row) throw invalidRecord();
-    if (Object.keys(row).some(key => !allowed.includes(key))) throw invalidFields();
+export const checkedRecordParser = (invalidRecord: ErrorFactory, invalidFields: ErrorFactory = invalidRecord) =>
+  (input: unknown, allowed: readonly string[]) => {
+    const row = recordParser(invalidRecord)(input);
+    unknownFieldsParser(invalidFields)(row, allowed);
     return row;
   };
 export function parseUniqueList<T>(
@@ -187,8 +185,9 @@ export const busWitnessOf = (
   fact: Pick<FactSnapshot<unknown>, 'ref' | 'accessEpoch' | 'type'>, mode: 'pinned' | 'following' = 'following',
 ): BusWitness => ({ learner: fact.ref.learner, id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, type: fact.type, mode });
 export function witnessCollector(initial: readonly BusWitness[] = []) {
-  const map = new Map(initial.map(w => [JSON.stringify([w.learner, w.id, w.rev, w.accessEpoch, w.type, w.mode]), w]));
-  const add = (w: BusWitness) => { map.set(JSON.stringify([w.learner, w.id, w.rev, w.accessEpoch, w.type, w.mode]), w); };
+  const key = (w: BusWitness) => JSON.stringify([w.learner, w.id, w.rev, w.accessEpoch, w.type, w.mode]);
+  const map = new Map(initial.map(w => [key(w), w]));
+  const add = (w: BusWitness) => { map.set(key(w), w); };
   return {
     add,
     track: (fact: Pick<FactSnapshot<unknown>, 'ref' | 'accessEpoch' | 'type'>, mode: 'pinned' | 'following' = 'following') =>
@@ -215,10 +214,11 @@ export function scoreReleaseItem(
   }
   let earned = 0;
   let maximum = 0;
+  const byCriterion = Map.groupBy(itemOutcomes, outcome => outcome.criterionId);
   for (const c of criteria) {
-    const matched = itemOutcomes.filter(o => o.criterionId === c.criterionId);
-    const o = matched.length === 1 ? matched[0] : undefined;
-    if (!o) return undefined;
+    const matched = byCriterion.get(c.criterionId);
+    if (matched?.length !== 1) return undefined;
+    const o = matched[0]!;
     if (c.maximum === null) {
       if (o.state !== 'qualitative') return undefined;
       continue;

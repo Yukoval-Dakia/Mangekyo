@@ -1,4 +1,5 @@
 import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import { memoAsync } from '@mangekyo/module-activity/views/validation';
 import { trySync } from '../core/read-support.ts';
 import { memoryAssertion, memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import type { KeypointCandidate } from '@mangekyo/module-companion/views/memory-keypoints';
@@ -24,17 +25,12 @@ type RetrievalAccessOverride = {
 };
 
 type IndexCandidate = { id: string; rev: number; epoch: string; type: string; concepts: readonly string[]; basis: readonly string[]; examId: string | null };
-type GraphNode = { id: string; concept: boolean; label?: string; witnesses: readonly GatewayWitness[] };
 type SoftPoint = KeypointCandidate & { lane: 'soft'; topic: 'misconception' | 'mastery' | 'confusion' | 'attempt' | 'context' };
-type Driver = (tx: ReadTransaction, input: RetrievalInput, ports: {
-  readonly now: Date; readonly held: ReadonlySet<string>;
-  readonly openNode: (id: string) => Promise<GraphNode | undefined>;
-  readonly openEdge: RetrievalAccessOverride['openEdge'];
-  readonly openCandidate: (row: IndexCandidate) => Promise<{ point: SoftPoint; witnesses: readonly GatewayWitness[]; pedagogy: number; cluster?: string } | undefined>;
-}) => Promise<{ items: readonly RankedPoint[]; graph: { nodeCount: number; edgeCount: number; capped: boolean } }>;
+type Driver = (
+  tx: ReadTransaction, input: RetrievalInput, ports: Awaited<ReturnType<typeof openStudioRetrieval>>,
+) => Promise<{ items: readonly RankedPoint[]; graph: { nodeCount: number; edgeCount: number; capped: boolean } }>;
 
-const witness = (fact: FactSnapshot): GatewayWitness =>
-  ({ id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type, mode: 'following' });
+const witness = (fact: FactSnapshot): GatewayWitness => toWitness(fact, 'following');
 const CONCEPTS = new Set(['concept', 'method', 'archetype']);
 const AUTHORS = new Set(['observation', 'misconception', 'state']);
 const record = (fact: FactSnapshot) => fact.value as Record<string, unknown>;
@@ -62,51 +58,38 @@ export async function openStudioRetrieval(
 ) {
   const access = resolveAccess(tx, recipient);
   const held = heldTargets ?? await listMemoryHolds(tx);
-  const reads = new Map<string, Promise<FactSnapshot | undefined>>();
-  const open = (id: string) => {
-    if (!isUlidToken(id) || held.has(id)) return Promise.resolve(undefined);
-    let read = reads.get(id);
-    if (!read) {
-      read = readAvailable(async () => {
-        const fact = await access.reader.fact(factId(id), { mode: 'following' });
-        await access.checkRecipient(fact);
-        return fact;
-      });
-      reads.set(id, read);
-    }
-    return read;
-  };
-  const nodes = new Map<string, Promise<GraphNode | undefined>>();
-  const openNode = (id: string) => {
-    let pending = nodes.get(id);
-    if (!pending) {
-      pending = (async () => {
-        const fact = await open(id);
-        if (!fact) return undefined;
-        const data = record(fact);
-        const concept = isConcept(fact, data);
-        if (concept && typeof data.merged_into === 'string') return undefined;
-        const label = concept ? short(data.title, 24) : undefined;
-        const witnesses = [witness(fact)];
-        if (concept && !await access.openSource(id, basis => witnesses.push(witness(basis)))) return undefined;
-        return { id, concept, witnesses, ...(label ? { label } : {}) };
-      })();
-      nodes.set(id, pending);
-    }
-    return pending;
-  };
+  const open = memoAsync(async (id: string) => {
+    if (!isUlidToken(id) || held.has(id)) return;
+    return readAvailable(async () => {
+      const fact = await access.reader.fact(factId(id), { mode: 'following' });
+      await access.checkRecipient(fact);
+      return fact;
+    });
+  });
+  const openNode = memoAsync(async (id: string) => {
+    const fact = await open(id);
+    if (!fact) return;
+    const data = record(fact);
+    const concept = isConcept(fact, data);
+    if (concept && typeof data.merged_into === 'string') return;
+    const label = concept ? short(data.title, 24) : undefined;
+    const witnesses = [witness(fact)];
+    if (concept && !await access.openSource(id, basis => witnesses.push(witness(basis)))) return;
+    return { id, concept, witnesses, ...(label ? { label } : {}) };
+  });
+  async function openMatching(ref: Pick<GatewayWitness, 'id' | 'type' | 'rev' | 'epoch'>) {
+    const fact = await open(ref.id);
+    return fact?.type === ref.type && fact.ref.rev === ref.rev && fact.accessEpoch === ref.epoch ? fact : undefined;
+  }
   async function openEdge(id: string) {
     const basis = await access.openEdge(id);
     if (!basis?.length || !basis.some(ref => ref.id === id)) return;
-    for (const ref of basis) {
-      const fact = await open(ref.id);
-      if (!fact || fact.type !== ref.type || fact.ref.rev !== ref.rev || fact.accessEpoch !== ref.epoch) return;
-    }
+    for (const ref of basis) if (!await openMatching(ref)) return;
     return basis;
   }
   async function openCandidate(row: IndexCandidate) {
-    const fact = await open(row.id);
-    if (!fact || fact.ref.rev !== row.rev || fact.accessEpoch !== row.epoch || fact.type !== row.type) return;
+    const fact = await openMatching(row);
+    if (!fact) return;
     const data = record(fact);
     const basis = [witness(fact)];
     if (row.examId) {
@@ -167,9 +150,8 @@ export async function openStudioRetrieval(
       pedagogy = topic === 'misconception' ? 1 : 0.7;
       cluster = row.concepts[0];
     } else if (fact.type === mistakeCrystalType) {
-      let crystal: ReturnType<typeof mistakeCrystal>;
-      try { crystal = mistakeCrystal(fact.value); } catch { return; }
-      if (crystal.withdrawn || held.has(crystal.conceptId) || crystal.sourceRefs.length < CRYSTAL_MIN_SOURCES) return;
+      const crystal = trySync(() => mistakeCrystal(fact.value));
+      if (!crystal || crystal.withdrawn || held.has(crystal.conceptId) || crystal.sourceRefs.length < CRYSTAL_MIN_SOURCES) return;
       for (const ref of crystal.sourceRefs) {
         const source = await open(ref.id);
         if (!source || source.ref.rev !== ref.rev || source.accessEpoch !== ref.accessEpoch) return;

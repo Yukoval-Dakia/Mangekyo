@@ -58,6 +58,23 @@ it('maps states, evidence, proof witnesses and deduped nodes with zero N+1', asy
   expect(view.concepts[0]!.recentEvidenceRefs[0]).toMatchObject({ itemId: id(1), href: `/${id(1)}` });
 });
 
+it('同一提交有显式题项时不按位置补齐缺失题项，重复锚点使整组不可用', async () => {
+  const first = { ...event('a', 1, 'correct'), item_id: 'q2' };
+  const second = event('b', 1, 'incorrect');
+  const { evaluator, counts } = host([first, second]);
+  const request = { ...scope, concepts: [{ conceptId: 'a' }, { conceptId: 'b' }] };
+  const project = (items: string[]) => projectGraphConceptMastery(request, {
+    slice: sliceOf(scope, [first, second]),
+    anchors: items.map(item => anchor(first, watermark, item)),
+  }, evaluator);
+  const view = await project(['q1', 'q2']);
+  expect(view.concepts[0]?.recentEvidenceRefs[0]?.itemId).toBe('q2');
+  expect(view.concepts[1]).toMatchObject({ status: 'unknown', independentAttempts: 0 });
+  const ambiguous = await project(['q2', 'q2']);
+  expect(ambiguous.concepts.map(c => c.status)).toEqual(['unknown', 'unknown']);
+  expect(counts.derive).toBe(1);
+});
+
 it('fails closed for non-independent, omitted, revoked, future-epoch or foreign-learner evidence', async () => {
   const { evidenceFor, evaluator } = host([event('helped', 1, 'correct', 'hinted'), event('omitted', 2, 'correct'), event('revoked', 3, 'correct'), event('future', 4, 'correct')],
     [{ ref: { id: id(2), rev: 1 }, reason: 'withheld' }], use(3, 'activity.workbookAttempt').id);

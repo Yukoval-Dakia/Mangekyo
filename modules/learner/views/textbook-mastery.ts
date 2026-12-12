@@ -1,9 +1,9 @@
-import type { BusWitness, CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, EvidenceEventV1, EvidenceEventV2, LearnerId, Tick } from '@mangekyo/kernel';
-import { buildCanonicalEvidenceSliceV2, eventAttributionStatus } from './evidence-slice-v2.ts';
+import type { BusWitness, CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, EvidenceEventV1, LearnerId, Tick } from '@mangekyo/kernel';
+import { buildCanonicalEvidenceSliceV2 } from './evidence-slice-v2.ts';
 import { isAttemptEvidenceType } from './memory-evidence.ts';
 import {
   eventAttributedKcIds, eventHasPositiveKcLink, eventHasScoredKcOutcome, eventIsOmitted, eventKcIsWeak,
-  omissionMatchesEvent, parseEventRefKey, type SliceOmission,
+  omissionMatchesEvent, type SliceOmission,
 } from './evidence-refs.ts';
 import {
   defaultRetentionMethod, readPythonRetentionMethod, type CognitionControlState, type CognitionEnvPolicy,
@@ -104,35 +104,25 @@ function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMas
       !Number.isFinite(cutoff) || !DECIMAL_TICK_RE.test(scope.clockWatermark)) return null;
 
   const omissions = (slice.omissions ?? []) as readonly SliceOmission[];
-  const anchorsByKey = new Map<string, TextbookMasteryEvidenceAnchor[] | null>();
-  for (const anchor of batch.anchors) {
-    const key = eventKey(anchor.submission.id, anchor.submission.rev);
-    if (!validAnchor(anchor, scope, cutoff)) { anchorsByKey.set(key, null); continue; }
-    const held = anchorsByKey.get(key);
-    if (held === null) continue;
-    anchorsByKey.set(key, held?.some(p => p.itemId === anchor.itemId) ? null : [...(held ?? []), anchor]);
-  }
-
-  const eventCoords = new Map<EvidenceEventV1, ReturnType<typeof extractEventCoordinates>>();
-  const eventsByKey = new Map<string, EvidenceEventV1[]>();
-  for (const event of slice.events) {
-    const coords = extractEventCoordinates(event as EvidenceEventV1 & { fact_ref?: { id?: unknown; rev?: unknown }; item_id?: unknown });
-    eventCoords.set(event, coords);
-    const key = eventKey(coords.baseId, coords.rev);
-    eventsByKey.set(key, [...(eventsByKey.get(key) ?? []), event]);
-  }
-
-  const pairing = new Map<EvidenceEventV1, TextbookMasteryEvidenceAnchor | null>();
+  const anchorsByKey = Map.groupBy(batch.anchors, ({ submission }) => eventKey(submission.id, submission.rev));
+  const eventsByKey = Map.groupBy(
+    slice.events.map(event => ({ event, ...extractEventCoordinates(event) })),
+    ({ baseId, rev }) => eventKey(baseId, rev),
+  );
+  const pairing = new Map<EvidenceEventV1, Attempt>();
   for (const [key, list] of eventsByKey) {
     const anchors = anchorsByKey.get(key);
-    if (!anchors) { for (const e of list) pairing.set(e, null); continue; }
+    if (!anchors?.every(a => validAnchor(a, scope, cutoff))) continue;
     const byItem = new Map(anchors.map(a => [a.itemId, a]));
-    if (list.some(e => eventCoords.get(e)!.itemId !== null)) {
-      for (const e of list) pairing.set(e, byItem.get(eventCoords.get(e)!.itemId ?? '') ?? null);
-    } else if (list.length === anchors.length) {
-      list.forEach((e, i) => pairing.set(e, anchors[i] ?? null));
-    } else {
-      for (const e of list) pairing.set(e, null);
+    if (byItem.size !== anchors.length) continue;
+    // 一旦有题项坐标就只按题项对齐。旧版无坐标的整组必须等长才能按位置对齐。
+    const explicit = list.some(e => e.itemId !== null);
+    if (!explicit && list.length !== anchors.length) continue;
+    for (const [index, { event, itemId }] of list.entries()) {
+      const anchor = explicit ? byItem.get(itemId ?? '') : anchors[index];
+      if (!anchor || event.help_level !== 'independent') continue;
+      const ref = explicit || anchors.length > 1 ? JSON.stringify([anchor.submission.id, anchor.itemId]) : event.ref;
+      pairing.set(event, { anchor, event: ref === event.ref ? event : { ...event, ref } });
     }
   }
 
@@ -154,16 +144,14 @@ function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMas
       continue;
     }
     if (event.help_level !== 'independent' || event.exam_pacing || event.exam_pacing_item) continue;
-    const anchor = pairing.get(event) ?? null;
-    const coords = eventCoords.get(event)!;
-    const compositeKey = coords.itemId !== null || (anchorsByKey.get(eventKey(coords.baseId, coords.rev))?.length ?? 0) > 1;
-    const calcEvent: ScoredEvent = anchor && compositeKey ? { ...event, ref: JSON.stringify([anchor.submission.id, anchor.itemId]) } : event;
-    const dimension = bucketKey(calcEvent.item_novelty, calcEvent.representation, calcEvent.context, calcEvent.method);
-    const ctxKey = contextKey(calcEvent.representation, calcEvent.context, calcEvent.method);
+    const attempt = pairing.get(event);
+    const dimension = bucketKey(event.item_novelty, event.representation, event.context, event.method);
+    const ctxKey = contextKey(event.representation, event.context, event.method);
 
     for (const concept of attributed) {
       if (!concepts.has(concept) || !eventHasPositiveKcLink(event, concept)) continue;
-      if (!eventHasScoredKcOutcome(event, concept) || !anchor) { buckets.set(concept, null); continue; }
+      if (!eventHasScoredKcOutcome(event, concept) || !attempt) { buckets.set(concept, null); continue; }
+      const calcEvent = attempt.event;
       let byDimension = buckets.get(concept);
       if (byDimension === null) continue;
       if (!byDimension) { byDimension = new Map(); buckets.set(concept, byDimension); }
@@ -176,7 +164,7 @@ function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMas
       const prior = bucket.attempts.get(calcEvent.ref);
       if (prior && JSON.stringify(prior.event) !== JSON.stringify(calcEvent)) { buckets.set(concept, null); continue; }
       refs.set(calcEvent.ref, dimension);
-      bucket.attempts.set(calcEvent.ref, { event: calcEvent, anchor });
+      bucket.attempts.set(calcEvent.ref, attempt);
     }
   }
   return buckets;
@@ -313,44 +301,33 @@ export async function readConceptMastery(
     }
   }
 
-  const events = [...eventConcepts].map(([event, concept_ids]) => {
+  const events = [...eventConcepts];
+  const assistedOmissions = (batch?.slice.omissions ?? []) as readonly SliceOmission[];
+  const cutoff = Date.parse(scope.asOf);
+  for (const ev of batch?.slice.events ?? []) {
+    if (ev.help_level === 'independent' || ev.help_level === 'unknown' || ev.exam_pacing || ev.exam_pacing_item ||
+        !(Date.parse(ev.occurred_at) <= cutoff) || eventIsOmitted(ev, assistedOmissions)) continue;
+    const linked = (eventAttributedKcIds(ev) ?? ev.concept_ids).filter(id => Boolean(buckets.get(id)?.size));
+    if (linked.length) events.push([ev, linked]);
+  }
+
+  const calculationWitnesses = uniqueWitnesses(usedWitnesses);
+  const batchV2 = batch?.slice as Partial<CanonicalEvidenceSliceV2> | undefined;
+  const projectedEvents: EvidenceEventV1[] = events.map(([event, concept_ids]) => {
     const originalCount = new Set(event.concept_ids).size;
     return eventAttributedKcIds(event) !== null || originalCount <= 1
       ? { ...event, concept_ids }
       : { ...event, concept_ids, criteria: [buildFallbackCriterion(event, concept_ids, 1 / originalCount)] };
   });
-  const assistedOmissions = (batch?.slice.omissions ?? []) as readonly SliceOmission[];
-  const assistedEvents: (ScoredEvent & { readonly criteria?: readonly Record<string, unknown>[] })[] = [];
-  for (const ev of batch?.slice.events ?? []) {
-    if (ev.help_level === 'independent' || ev.help_level === 'unknown' || ev.exam_pacing || ev.exam_pacing_item ||
-        !(Date.parse(ev.occurred_at) <= Date.parse(scope.asOf)) || eventIsOmitted(ev, assistedOmissions)) continue;
-    const linked = (eventAttributedKcIds(ev) ?? ev.concept_ids).filter(id => Boolean(buckets.get(id)?.size));
-    if (!linked.length) continue;
-    const origCount = new Set(ev.concept_ids).size;
-    assistedEvents.push(eventAttributedKcIds(ev) !== null || origCount <= 1
-      ? { ...ev, concept_ids: linked }
-      : { ...ev, concept_ids: linked, criteria: [buildFallbackCriterion(ev, linked, 1 / origCount)] });
-  }
-
-  const calculationWitnesses = uniqueWitnesses(usedWitnesses);
-  const batchV2 = batch?.slice as Partial<CanonicalEvidenceSliceV2> | undefined;
-  const v2Events: EvidenceEventV2[] = [...events, ...assistedEvents].map(ev => {
-    const ext = ev as ScoredEvent & Partial<Pick<EvidenceEventV2, 'fact_ref' | 'attribution_status' | 'criteria' | 'item_id' | 'item_model'>>;
-    return {
-      ...ev,
-      fact_ref: ext.fact_ref ?? { id: parseEventRefKey(ev.ref).baseId, rev: ev.rev },
-      attribution_status: ext.attribution_status ?? eventAttributionStatus({ concept_ids: ev.concept_ids, ...(ext.criteria ? { criteria: ext.criteria } : {}) }),
-    } as EvidenceEventV2;
-  });
-
   const wireSlice = buildCanonicalEvidenceSliceV2({
     as_of_at: scope.asOf, clock_watermark: scope.clockWatermark,
     authorization: batchV2?.authorization ?? { purpose: [scope.purpose], recipient_id: scope.recipientId, inputs: [] },
     ...(batchV2?.concept_graph ? { concept_graph: batchV2.concept_graph } : {}),
-    events: v2Events, constraints: batch?.slice.constraints ?? { budget_min: null, locks: [], deadlines: [] },
+    events: projectedEvents,
+    constraints: batch?.slice.constraints ?? { budget_min: null, locks: [], deadlines: [] },
     candidate_pool: batch?.slice.candidate_pool ?? [],
   });
-  const result = batch && method && events.length
+  const result = batch && method && eventConcepts.size
     ? await evaluator.derive(scope, method, wireSlice as unknown as CanonicalEvidenceSliceV1, calculationWitnesses) : null;
   const beliefsByKc = indexBeliefsByKc(result);
   const witnesses = uniqueWitnesses([...displayWitnesses, ...calculationWitnesses, ...stabilityWitnesses]);

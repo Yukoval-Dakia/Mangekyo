@@ -45,9 +45,9 @@ it('uses each concept’s rubric score when forecasting an exam', async () => {
   }));
   const attempts = submissions.flatMap(submission => concepts.map(({ ref: { id } }) => ({
     conceptId: id, submission: { ...submission.ref, type: submission.type }, questionId, itemId: 'item', occurredAt,
-    outcome: 'partial' as const, exposure: 'independent', scoreNorm: 0.5, criteria, basisRefs: [],
+    outcome: 'partial' as const, exposure: 'independent' as const, scoreNorm: 0.5, criteria, basisRefs: [],
   })));
-  const nodes = concepts.map(({ ref, type }, index) => ({ id: ref.id, rev, factType: type, title: index === 0 ? 'A' : 'B', aliases: [] }));
+  const nodes = concepts.map(({ ref }, index) => ({ id: ref.id, rev, factType: 'content.asset' as const, title: index === 0 ? 'A' : 'B', aliases: [] }));
   const reconciliations = nodes.map(({ id }, index) => {
     const key = stableId('reconciliation', String(index));
     return {

@@ -9,11 +9,11 @@ import {
 import { learningPythonReadLabel, questionExposureReceiptVersion } from '@mangekyo/teaching/question-read-receipts';
 import { canonicalJsonString, parseManifest, revalidateManifest } from '@mangekyo/kernel';
 import {
-  commandId, factId, isFactUnavailable, readLearnerClock, type Db, type FactSnapshot, type Json, type ReadTransaction,
+  commandId, factId, isFactUnavailable, readLearnerClock, recordLocalRead, snapshotFactReaders,
+  type Db, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { todaySettings } from '@mangekyo/module-activity/views/today-values';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
-import { recordLocalRead } from '@mangekyo/kernel/host-api';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { memoryRetrieveQuery } from '@mangekyo/module-companion/views/belief';
 import { ClaimInputError } from '@mangekyo/module-companion/views/claim';
@@ -39,6 +39,9 @@ import { retrieveStudioContext } from '../knowledge/studio-retrieval.ts';
 import type { openWorkspaceTools } from './workspace-agent.ts';
 
 const intents = ['tutoring', 'planning', 'execution', 'history'] as const satisfies readonly MemoryIntent[];
+const contextRetry = (intent: MemoryIntent | 'radar', query?: string) => ({
+  tool: 'read_context', args: { intent, ...(query ? { query } : {}) },
+});
 const allowedReadKeys = new Set(['intent', 'horizon_hours', 'expand', 'query']);
 
 function canonicalWriteRef(value: unknown): string | undefined {
@@ -77,12 +80,13 @@ export function openLearningTools(options: {
   const validateReadBasis = (facts: readonly WorkspaceWitness[], retention: readonly RetentionBasis[]) =>
     confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
       await authorize(tx);
-      const manifest = parseManifest({
-        version: 1, learner: tx.learner, purpose, gatherTick: await readLearnerClock(tx), inputs: facts.map(workspaceInput),
-      });
+      const inputs = facts.map(workspaceInput);
+      const manifest = parseManifest({ version: 1, learner: tx.learner, purpose, gatherTick: await readLearnerClock(tx), inputs });
       if ((await revalidateManifest(tx, manifest)).kind !== 'valid' || !(await questionReceiptsCurrent(tx, turn, 'dispatch'))) return false;
-      const read = createExternalSourceReader(tx, { purpose, recipient: maySend, check });
-      for (const witness of facts) await read.reopen({ ...workspaceInput(witness), type: witness.type });
+      const base = snapshotFactReaders(tx)(purpose, maySend);
+      await base.preloadFollowing(inputs.filter(input => input.mode === 'following').map(input => input.id));
+      const read = createExternalSourceReader(tx, { purpose, base, recipient: maySend, check });
+      for (const [i, input] of inputs.entries()) await read.reopen({ ...input, type: facts[i]!.type });
       return verifyRetentionBases(tx, retention, maySend);
     });
 
@@ -147,10 +151,8 @@ export function openLearningTools(options: {
     } catch (error) {
       return toolFailure('invalid_args', error instanceof Error ? error.message : '过载或缺课说明无效。', retry, 'sentence');
     }
-    const { rule, severity, date, until, note, relievedExtraMinutes, summary } = storm;
-    return commitPlanRule('companion-storm', step, async () => ({
-      data: rule, payload: { severity, date, until, note, relievedExtraMinutes, summary },
-    }));
+    const { rule: data, ...payload } = storm;
+    return commitPlanRule('companion-storm', step, async () => ({ data, payload }));
   }
 
   return {
@@ -188,7 +190,7 @@ export function openLearningTools(options: {
       if (name === 'save_belief') {
         if (options.manageBeliefs && (args.action === 'update' || args.action === 'forget') && args.supersedes === undefined) {
           return toolFailure(
-            'invalid_args', '请先查找要更正或忘记的原条目。', { tool: 'read_context', args: { intent: 'management' } }, 'supersedes',
+            'invalid_args', '请先查找要更正或忘记的原条目。', contextRetry('management'), 'supersedes',
           );
         }
         return adapt(await options.saveBelief(args, step));
@@ -204,11 +206,8 @@ export function openLearningTools(options: {
           return toolFailure(
             'invalid_args', 'manage_activity 支持 mount_artifact、reconcile_schoolwork 或 report_overload。', learningToolFallback(name),
           );
-        return adapt(
-          await workspace.execute(
-            'mount_artifact', enrichMountArgsWithCalcBindings(name === 'manage_activity' ? work : args, calcArtifacts), step,
-          ),
-        );
+        const mount = enrichMountArgsWithCalcBindings(name === 'manage_activity' ? work : args, calcArtifacts);
+        return adapt(await workspace.execute('mount_artifact', mount, step));
       }
       if (name === 'query_learner_model') {
         const question = typeof args.question === 'string' ? args.question.trim() : '';
@@ -239,38 +238,36 @@ export function openLearningTools(options: {
           return toolFailure(
             'invalid_args',
             `不支持的参数：${unknownKeys.join('、')}。仅支持 intent（及 radar 的 horizon_hours、management 的 query、分页 expand）。`,
-            { tool: 'read_context', args: { intent: 'tutoring' } },
+            contextRetry('tutoring'),
           );
         }
         if (args.intent === 'radar') {
           if (args.expand !== undefined)
             return toolFailure(
               'invalid_args', 'radar 视点不支持 expand，请直接传 { intent: "radar" }。',
-              { tool: 'read_context', args: { intent: 'radar' } }, 'expand',
+              contextRetry('radar'), 'expand',
             );
-          return adapt(
-            await workspace.execute(
-              'read_learner_radar', args.horizon_hours === undefined ? {} : { horizon_hours: args.horizon_hours }, step,
-            ),
-          );
+          const horizon = args.horizon_hours === undefined ? {} : { horizon_hours: args.horizon_hours };
+          return adapt(await workspace.execute('read_learner_radar', horizon, step));
         }
         const intent = args.intent === 'conversation' ? 'tutoring' : allowedIntents.find(v => v === args.intent);
         if (!intent)
-          return toolFailure('not_found', '此上下文意图尚无授权的生产读取。', { tool: 'read_context', args: { intent: 'tutoring' } });
+          return toolFailure('not_found', '此上下文意图尚无授权的生产读取。', contextRetry('tutoring'));
         let query: string | undefined;
-        if (options.manageBeliefs && args.intent === 'management') {
+        if (intent === 'management') {
           try {
             query = memoryRetrieveQuery({ query: args.query });
           } catch (error) {
             if (error instanceof ClaimInputError)
-              return toolFailure('invalid_args', error.message, { tool: 'read_context', args: { intent } }, 'query');
+              return toolFailure('invalid_args', error.message, contextRetry(intent), 'query');
             throw error;
           }
         }
-        const next = { tool: 'read_context', args: { intent, ...(query ? { query } : {}) } };
-        const expand = args.expand === undefined ? undefined : pages.get(canonicalJsonString(args.expand));
-        if (args.expand !== undefined && !expand) return toolFailure('not_found', '请传本轮已返回的展开位置。', next, 'expand');
-        if (expand) {
+        const next = contextRetry(intent, query);
+        let expand: RegionPage | undefined;
+        if (args.expand !== undefined) {
+          expand = pages.get(canonicalJsonString(args.expand));
+          if (!expand) return toolFailure('not_found', '请传本轮已返回的展开位置。', next, 'expand');
           try {
             recallRegions(intent, 8192, expand);
           } catch {

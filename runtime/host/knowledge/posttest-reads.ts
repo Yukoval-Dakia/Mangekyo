@@ -1,9 +1,8 @@
 import {
   createCommandReadContext, factId, FactReadDeniedError, stableId,
-  type DerivationId, type ExternalSourceCheck, type FactId, type FactRef, type FactSnapshot, type ReadContext, type ReadTransaction,
-  type Tick,
+  type DerivationId, type ExternalSourceCheck, type FactId, type FactRef, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel';
-import { readPosttestIssuanceBirth } from '@mangekyo/module-activity/views/evidence-read';
+import type { ActivityFactReader } from '@mangekyo/module-activity/views/evidence-read';
 import type { HelpRef } from '@mangekyo/module-activity/views/help-exposure-values';
 import { reopenControlledHelpBasis } from '@mangekyo/module-activity/views/help-exposure-basis';
 import type { SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
@@ -24,17 +23,12 @@ import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts
 
 export const retentionPurpose = retentionTeachingPurpose;
 
-export type PosttestFactReader = { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> };
+export type PosttestFactReader = ActivityFactReader;
 
 export const posttestIdFor = (forecast: string) => factId(stableId('retention-posttest', forecast));
 export const posttestAttemptFor = (issuance: string) => factId(stableId('retention-posttest-attempt', issuance));
 
-export const readPosttestIssuance = (
-  tx: ReadTransaction,
-  read: PosttestFactReader,
-  id: FactId,
-  readBirth = readPosttestIssuanceBirth,
-) => wer.readWorkbookPosttestIssuance(tx, read, id, readBirth);
+export const readPosttestIssuance = wer.readWorkbookPosttestIssuance<ReadTransaction>;
 
 export const requestInput = <T>(parse: () => T): T => parseRequest(parse, '保持预测请求格式无效。');
 
@@ -118,17 +112,17 @@ const legacyObservation = <T extends { readonly result: 'correct' | 'incorrect' 
 export function studioWorkbookEvidence(
   as: string,
   maySend: WorkspaceSourceRecipient,
-  readIssuance: typeof readPosttestIssuance = (...args) => readPosttestIssuance(...args),
+  readIssuance: typeof readPosttestIssuance = readPosttestIssuance,
   questionType: string | readonly string[] = [workspaceEntryType, assetType],
 ) {
   const resolveTarget = studioWorkbookSourceResolver(as, maySend);
   const openEdge = (tx: ReadTransaction, id: FactId) => openKnowledgeEdge(tx, id, { recipient: 'workspace', purpose: as, maySend });
-  const readFormal: wer.WorkbookFormalAssessmentReader<ReadTransaction> = (tx, release, submission, source, cutoff) =>
-    readSavedWorkbookAssessment(tx, release, submission, source, cutoff);
   const readEvidence = (
     tx: ReadTransaction, read: PosttestFactReader, opened: wer.OpenedRetentionTarget, id: FactId,
     expectedForecast?: DerivationId, cutoff?: Tick,
-  ) => wer.readWorkbookEvidence(tx, read, as, opened, id, resolveTarget, questionType, readFormal, expectedForecast, cutoff, readIssuance);
+  ) => wer.readWorkbookEvidence(
+    tx, read, as, opened, id, resolveTarget, questionType, readSavedWorkbookAssessment, expectedForecast, cutoff, readIssuance,
+  );
   return {
     openRetentionTarget: (tx: ReadTransaction, read: PosttestFactReader, paperId: FactId, itemId: string) =>
       wer.openRetentionTarget(tx, read, paperId, itemId, resolveTarget, questionType),
@@ -144,7 +138,7 @@ export function studioWorkbookEvidence(
       tx: ReadTransaction, read: PosttestFactReader, target: wer.OpenedRetentionTarget, id: FactId, cutoff: Tick,
     ) => {
       const evidence = await wer.readComparableWorkbookEvidence(
-        tx, read, as, target, id, cutoff, resolveTarget, eid => openEdge(tx, eid), questionType, readFormal, readIssuance,
+        tx, read, as, target, id, cutoff, resolveTarget, eid => openEdge(tx, eid), questionType, readSavedWorkbookAssessment, readIssuance,
       );
       return { ...evidence, evidence: { ...evidence.evidence, observation: legacyObservation(evidence.evidence.observation) } };
     },
@@ -152,10 +146,7 @@ export function studioWorkbookEvidence(
       tx: ReadTransaction, read: PosttestFactReader, source: WorkbookSourceQuestionRef | undefined, cutoff: Tick,
       open?: (id: FactId) => Promise<wer.OpenedWorkbookEdge | undefined>,
     ) => wer.readItemDimensions(tx, read, source, cutoff, open ?? (id => openEdge(tx, id))),
-    readItemConceptLinks: (
-      tx: ReadTransaction, source: WorkbookSourceQuestionRef | undefined, cutoff: Tick,
-      open: (id: FactId) => Promise<wer.OpenedWorkbookEdge | undefined>,
-    ) => wer.readItemConceptLinks(tx, source, cutoff, open),
+    readItemConceptLinks: wer.readItemConceptLinks<ReadTransaction>,
     readPreSubmitIndependence: (tx: ReadTransaction, paper: HelpRef, itemId: string, submission: FactRef, cutoff: Tick) =>
       wer.readPreSubmitIndependence(tx, as, paper, itemId, submission, cutoff),
   };

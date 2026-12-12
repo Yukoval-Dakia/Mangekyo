@@ -1,5 +1,5 @@
 import {
-  factId, listRevisionProvenance, readAvailable, type FactSnapshot, type ReadTransaction,
+  factId, listRevisionProvenance, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
@@ -13,6 +13,7 @@ import { extractedUnderstanding, isExtractedUnderstanding } from '@mangekyo/modu
 import { purposeReader, toWitness } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
 import { textSlice } from '../core/reading.ts';
+import { matchesRef, openFactWith } from './claim-evidence.ts';
 import { openHypothesisObject } from './current-learning-object.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { openUnderstandingCitations } from './understanding-read.ts';
@@ -20,8 +21,7 @@ import { openUnderstandingCitations } from './understanding-read.ts';
 export async function openMemoryAnswer(
   tx: ReadTransaction, source: { id: string; itemId: string }, maySend: WorkspaceSourceRecipient,
 ) {
-  const read = purposeReader(tx, maySend);
-  const fact = await readAvailable(() => read.fact(factId(source.id), { mode: 'following' }));
+  const fact = await openFactWith(purposeReader(tx, maySend), factId(source.id));
   if (fact?.type !== workbookAttemptType) return undefined;
   const { submittedAt, gradingVersion, feedback } = workbookAttempt(fact.value);
   const ref = sourceReference(fact, { kind: 'answer-slot', itemId: source.itemId, slotId: 'answer' });
@@ -29,7 +29,7 @@ export async function openMemoryAnswer(
   const projection = await resolveSource(tx, ref, {
     recipient: 'workspace', maySend, track: o => basis.push(toWitness(o, 'following')),
   }, 'following');
-  if (!projection || projection.content === null || projection.content === '' || projection.content === undefined) return undefined;
+  if (projection?.content == null || projection.content === '') return undefined;
   const content = typeof projection.content === 'string' ? textSlice(projection.content, 0, 600).content : projection.content;
   const sourceWitness: SentWitness<GatewayWitness> = {
     ...toWitness(fact, 'following'),
@@ -47,7 +47,7 @@ export async function openReviewedMemory(
   const originals = [];
   for (const ref of memory.evidence) {
     const item = await openMemoryAnswer(tx, ref, maySend);
-    if (!item || item.fact.ref.rev !== ref.rev || item.fact.accessEpoch !== ref.accessEpoch) return;
+    if (!item || !matchesRef(item.fact, ref)) return;
     originals.push(item);
   }
   const provenance = await listRevisionProvenance(tx, originals.map(item => item.fact.ref));

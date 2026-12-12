@@ -106,4 +106,5 @@ it('MAN-233 limits fallback to witnessed solid topics in the nearest exam scope'
   ];
   expect(stableExamAssetTopics(quiet, assets)).toEqual(['力学', '折射', '干涉']);
   expect(stableExamAssetTopics(quiet, [])).toEqual([]);
+  expect(stableExamAssetTopics(quiet, assets, ['力学'])).not.toContain('力学');
 });

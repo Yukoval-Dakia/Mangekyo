@@ -4,12 +4,16 @@ import {
   type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import type { QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { indexLinksByQuestionRev } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
+import { extractConceptForecastSignals } from '@mangekyo/module-learner/views/knowledge-mastery';
+import { masteryCrossing } from '@mangekyo/module-learner/views/mastery';
+import type { RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
 import type { FormalAssessmentValue } from './assessment-values.ts';
 import {
-  factBirthTick, openMountedWorkbookItems, readActivitySubmissionBirth, readControlledWorkbookHelp,
-  type ActivityEvidenceReadScope, type ActivityFactReader, type WorkbookItemHelpProcess,
+  factBirthTick, openMountedWorkbookItems, readControlledWorkbookHelp, verifiedWorkbookBirth,
+  type ActivityEvidenceReadScope, type ActivityFactReader,
 } from './evidence-read.ts';
 import { reopenControlledHelpBasis } from './help-exposure-basis.ts';
 import { querySlotDerivations } from './learning-attempt-read.ts';
@@ -18,14 +22,15 @@ import {
   retentionPaperType, workbookRetentionTarget,
 } from './retention-posttest.ts';
 import {
-  asReadTx, catchUnavailable, compareTicks, factRefMeta, isFactUnavailableOrDenied, openFactOrNull, optionalRecord, pushToMap, tryOr,
+  asReadTx, catchUnavailable, compareTicks, factRefMeta, isFactUnavailableOrDenied, memoAsync, openFactOrNull,
+  optionalRecord, pushToMap, tryOr,
 } from './validation.ts';
 import type { ActivityEvidenceObservation } from './evidence.ts';
 import { matchingRubricAssessment, sameAssessmentRef } from './workbook-assessment-values.ts';
-import { feedbackOf, releaseItemOf } from './workbook-read-helpers.ts';
+import { feedbackOutcome, questionOf, releaseItemOf } from './workbook-read-helpers.ts';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookFormalAssessmentType,
-  workbookPaper, workbookPaperType, workbookRubricAssessment, workbookRubricAssessmentType, type WorkbookAttempt, type WorkbookQuestion,
+  workbookPaper, workbookPaperType, workbookRubricAssessment, workbookRubricAssessmentType, type WorkbookQuestion,
 } from './workbook-values.ts';
 import { workbookCorrection, workbookCorrectionType } from './workbook-correction-values.ts';
 import { sameWorkbookCorrectionAttempt } from './workbook-correction.ts';
@@ -61,7 +66,7 @@ async function verifyPinnedManifestInputs(
   read: ActivityFactReader, rawManifest: unknown, unavailable: (error: unknown) => boolean, exactCount?: number,
 ): Promise<boolean> {
   const manifest = tryOr(() => parseManifest(rawManifest));
-  const factInputs = manifest?.inputs.filter((input): input is Extract<typeof input, { kind: 'fact' }> => input.kind === 'fact') ?? [];
+  const factInputs = manifest?.inputs.filter(input => input.kind === 'fact') ?? [];
   if (!manifest || (exactCount !== undefined ? factInputs.length !== exactCount : !factInputs.length)) return false;
   for (const input of factInputs) {
     const fact = await openFactOrNull(read, input.id, { mode: 'pinned', rev: input.rev as Revision }, unavailable);
@@ -70,9 +75,36 @@ async function verifyPinnedManifestInputs(
   return true;
 }
 
-function feedbackOutcome(attempt: WorkbookAttempt, id: string) {
-  const result = feedbackOf(attempt, id)?.result;
-  return result === 'correct' || result === 'incorrect' ? result : 'unknown';
+export function matchConceptLinks(
+  read: ActivityFactReader, links: readonly QuestionConceptLink[], unavailable: (error: unknown) => boolean,
+) {
+  const byQuestion = indexLinksByQuestionRev(links);
+  return async (ref: WorkbookQuestion['sourceQuestionRef'], widened: 'first' | 'all' = 'first') => {
+    const byRev = ref && byQuestion.get(ref.id);
+    if (!ref || !byRev) return [];
+    const exact = byRev.get(ref.rev);
+    if (exact) return exact;
+    // 证据只归属一组，诊断收集所有可核对的后续版本。每次匹配都重验授权链。
+    const matches: QuestionConceptLink[] = [];
+    for (const [rev, group] of byRev) {
+      if (rev <= ref.rev || !await widenedRevOr(read, factId(ref.id), ref.rev, rev, unavailable)) continue;
+      if (widened === 'first') return group;
+      matches.push(...group);
+    }
+    return matches;
+  };
+}
+
+function appendEvidence(
+  rows: ConceptEvidenceRow[], links: readonly QuestionConceptLink[],
+  row: Omit<ConceptEvidenceRow, 'conceptId' | 'questionId' | 'questionRev'>,
+) {
+  const attributed = eventAttributedKcIds(row);
+  for (const { conceptId, questionId, questionRev, edgeRef } of links) {
+    const outcome = attributed ? eventKcOutcome(row, conceptId) : row.outcome;
+    if (attributed && outcome === 'unknown') continue;
+    rows.push({ conceptId, questionId, questionRev, ...row, outcome, basisRefs: [...row.basisRefs, edgeRef] });
+  }
 }
 
 async function verifiedFormalItems(
@@ -107,89 +139,91 @@ async function verifiedFormalItems(
   return undefined;
 }
 
+async function authorizeConceptTargets(
+  following: (id: string) => Promise<FactSnapshot | undefined>, matched: QuestionConceptLink[], question: WorkbookQuestion,
+  paper: FactSnapshot['ref'], outcome: ConceptEvidenceRow['outcome'], criteria: ConceptEvidenceRow['criteria'],
+) {
+  const attributed = eventAttributedKcIds({ criteria });
+  if (outcome === 'unknown' && !attributed) return;
+  const targets = [...matched];
+  const authorizedKcIds = new Set<string>(matched.map(link => link.conceptId));
+  const ref = question.sourceQuestionRef ?? paper;
+  for (const kcId of new Set([...(attributed ?? []), ...(question.conceptIds ?? [])])) {
+    if (authorizedKcIds.has(kcId) || (attributed?.includes(kcId) && eventKcOutcome({ criteria }, kcId) === 'unknown')) continue;
+    const fact = await following(kcId);
+    if (!fact || fact.ref.id !== kcId) continue;
+    authorizedKcIds.add(fact.ref.id);
+    targets.push({ conceptId: fact.ref.id, questionId: factId(ref.id), questionRev: ref.rev, edgeRef: factRefMeta(fact) });
+  }
+  const authorizedCriteria = criteria?.flatMap(c => {
+    if (!c.kc_links.length) return [c];
+    const kept = c.kc_links.filter(link => authorizedKcIds.has(link.kc_id));
+    return kept.length ? [{ ...c, kc_links: kept }] : [];
+  });
+  if (attributed && !eventAttributedKcIds({ criteria: authorizedCriteria })) return;
+  return { targets, authorizedCriteria };
+}
+
 export async function readConceptAttemptEvidence(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, links: readonly QuestionConceptLink[], isUnavailable: (error: unknown) => boolean,
 ): Promise<{ readonly attempts: readonly ConceptEvidenceRow[]; readonly incompleteConceptIds: ReadonlySet<string> }> {
   const unavailable = (error: unknown) => isFactUnavailableOrDenied(error) || isUnavailable(error);
   const incompleteConceptIds = new Set<string>();
-  const linksByQuestion = new Map(
-    [...Map.groupBy(links, link => link.questionId)].map(([id, group]) => [id, Map.groupBy(group, link => link.questionRev)]),
-  );
+  const match = matchConceptLinks(read, links, unavailable);
+  const following = (id: string) => openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
+  const paperTick = memoAsync((id: FactId) => factBirthTick(tx, id));
   const [submissionIds, correctionIds] = await Promise.all([
     listFactIds(asReadTx(tx), {
       types: links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType], order: 'created_desc', limit: 256,
     }),
     listFactIds(asReadTx(tx), { types: [workbookCorrectionType], order: 'created_desc', limit: 256 }),
   ]);
-  const correctionsByAttempt = new Map<FactId, { fact: FactSnapshot; data: ReturnType<typeof workbookCorrection> }[]>();
+  const corrections = [];
   for (const cid of correctionIds) {
-    const corrFact = await openFactOrNull(read, factId(cid), { mode: 'following' }, unavailable);
+    const corrFact = await following(cid);
     if (!corrFact || corrFact.type !== workbookCorrectionType) continue;
     const corrData = tryOr(() => workbookCorrection(corrFact.value));
     if (!corrData || (corrData.verdict !== 'correct' && corrData.verdict !== 'incorrect' && corrData.verdict !== 'partial')) continue;
-    pushToMap(correctionsByAttempt, corrData.attempt.id, { fact: corrFact, data: corrData });
+    corrections.push({ fact: corrFact, data: { ...corrData, id: corrFact.ref.id, verdict: corrData.verdict } });
   }
+  const correctionsByAttempt = Map.groupBy(corrections, c => c.data.attempt.id);
   const readItem = openMountedWorkbookItems(tx, read, unavailable);
   const attempts: ConceptEvidenceRow[] = [];
   for (const rawId of submissionIds) {
-    const submission = await openFactOrNull(read, factId(rawId), { mode: 'following' }, unavailable);
+    const submission = await following(rawId);
     if (!submission || (submission.type !== posttestSubmissionType && submission.type !== workbookAttemptType)) continue;
     const attempt = tryOr(() => workbookAttempt(submission.value));
     if (!attempt) continue;
-    const matchedQuestions: { question: WorkbookQuestion; matched: QuestionConceptLink[]; directConceptIds: readonly FactId[] }[] = [];
+    const matchedQuestions = [];
     for (const question of attempt.paper.questions) {
-      const hasCritKcs = releaseItemOf(attempt.paper, question.id)?.criteria.some(c => Boolean(c.kcLinks?.length)) ?? false;
-      const ref = question.sourceQuestionRef;
-      const byRev = ref ? linksByQuestion.get(factId(ref.id)) : undefined;
-      let matched = ref ? (byRev?.get(ref.rev) ?? []) : [];
-      if (ref && byRev && !matched.length) {
-        for (const rev of byRev.keys()) {
-          if (rev > ref.rev && (await widenedRevOr(read, factId(ref.id), ref.rev, rev, unavailable))) {
-            matched = byRev.get(rev)!;
-            break;
-          }
-        }
+      const matched = await match(question.sourceQuestionRef);
+      const releaseCriteria = releaseItemOf(attempt.paper, question.id)?.criteria;
+      if (matched.length || question.conceptIds?.length || releaseCriteria?.some(c => c.kcLinks?.length)) {
+        matchedQuestions.push({ question, matched, releaseCriteria });
       }
-      const directConceptIds = question.conceptIds ?? [];
-      if (matched.length || hasCritKcs || directConceptIds.length) matchedQuestions.push({ question, matched, directConceptIds });
     }
     if (!matchedQuestions.length) continue;
-    const markIncomplete = () => matchedQuestions.forEach(({ matched }) => matched.forEach(link => incompleteConceptIds.add(link.conceptId)));
-    const birth = await readActivitySubmissionBirth(tx, submission.ref, submission.type);
-    if (!birth?.unchanged || birth.submittedAt !== attempt.submittedAt) {
-      if (submission.type === posttestSubmissionType) markIncomplete();
+    const birth = await verifiedWorkbookBirth(tx, submission, attempt.submittedAt);
+    const markIncomplete = (items: { matched: QuestionConceptLink[] }[]) => {
+      for (const { matched } of items) for (const link of matched) incompleteConceptIds.add(link.conceptId);
+    };
+    if (!birth) {
+      if (submission.type === posttestSubmissionType) markIncomplete(matchedQuestions);
       continue;
     }
-    const pushRows = (
-      matched: QuestionConceptLink[], process: WorkbookItemHelpProcess, outcome: ConceptEvidenceRow['outcome'],
-      extra: Pick<ConceptEvidenceRow, 'itemId' | 'scoreNorm' | 'errorStage' | 'criteria'> & { recordedTick?: Tick },
-      ...prefix: ConceptEvidenceRow['basisRefs']
-    ) => {
-      const { recordedTick = birth.tick, ...detail } = extra;
-      const exposure = process.exposure.kind;
-      const attributed = eventAttributedKcIds(detail);
-      for (const link of matched) {
-        const linkOutcome = attributed !== null ? eventKcOutcome(detail, link.conceptId) : outcome;
-        if (attributed !== null && linkOutcome === 'unknown') continue;
-        attempts.push({
-          conceptId: link.conceptId, questionId: link.questionId, questionRev: link.questionRev,
-          submission: factRefMeta(submission), occurredAt: attempt.submittedAt, recordedTick, ...detail,
-          outcome: linkOutcome, exposure, helpLevel: process.helpLevel, basisRefs: [...prefix, link.edgeRef],
-        });
-      }
-    };
+    const original = { submission: factRefMeta(submission), occurredAt: attempt.submittedAt, recordedTick: birth.tick };
     if (submission.type === posttestSubmissionType) {
-      let skipped = false;
       const opened = await catchUnavailable(async () => {
         const issuanceFact = await read.fact(factId(attempt.paperId), { mode: 'following' });
-        if (issuanceFact.type !== posttestIssuanceType) { skipped = true; return; }
+        if (issuanceFact.type !== posttestIssuanceType) return null;
         const issuance = posttestIssuance(issuanceFact.value);
         const paperFact = await read.fact(issuance.paper.id, { mode: 'following' });
-        if (paperFact.type !== retentionPaperType || paperFact.ref.rev !== issuance.paper.rev || paperFact.accessEpoch !== issuance.paperEpoch) return;
+        if (paperFact.type !== retentionPaperType || paperFact.ref.rev !== issuance.paper.rev ||
+            paperFact.accessEpoch !== issuance.paperEpoch) return;
         return { issuanceFact, issuance, paperFact, paper: await issuedPosttestPaper(read, issuance) };
       }, unavailable);
       if (!opened) {
-        if (!skipped) markIncomplete();
+        if (opened === undefined) markIncomplete(matchedQuestions);
         continue;
       }
       const { issuanceFact, issuance, paperFact, paper } = opened;
@@ -198,7 +232,7 @@ export async function readConceptAttemptEvidence(
       const { question, matched } = targetMatch;
       const issuedBirth = await factBirthTick(tx, issuanceFact.ref.id);
       if (!issuedBirth) {
-        matched.forEach(link => incompleteConceptIds.add(link.conceptId));
+        markIncomplete([targetMatch]);
         continue;
       }
       const process = await readControlledWorkbookHelp(
@@ -207,35 +241,32 @@ export async function readConceptAttemptEvidence(
           target: workbookRetentionTarget(paper, { id: paperFact.ref.id, rev: issuance.paper.rev }, issuance.itemId),
           submission: submission.ref, issuanceId: issuanceFact.ref.id, started: issuedBirth, cutoff: birth.tick,
         },
-        async releaseId => {
-          const earlier = await openFactOrNull(read, releaseId, { mode: 'following' }, unavailable);
-          return earlier && { id: earlier.ref.id, rev: earlier.ref.rev };
-        },
+        async releaseId => (await following(releaseId))?.ref,
         async (_, presentation) =>
           presentation.controlledBasis
             ? reopenControlledHelpBasis(read, tx.learner, presentation.controlledBasis)
             : (await read.fact(presentation.content.id, { mode: 'pinned', rev: presentation.content.rev }), true),
         unavailable,
       );
-      pushRows(matched, process, feedbackOutcome(attempt, question.id), { itemId: question.id },
-        factRefMeta(issuanceFact), factRefMeta(paperFact));
+      appendEvidence(attempts, matched, {
+        ...original, itemId: question.id, outcome: feedbackOutcome(attempt, question.id),
+        exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs: [factRefMeta(issuanceFact), factRefMeta(paperFact)],
+      });
       continue;
     }
-    const paperFact = await openFactOrNull(read, factId(attempt.paperId), { mode: 'following' }, unavailable);
+    const paperFact = await following(attempt.paperId);
     if (!paperFact || paperFact.type !== workbookPaperType || !sameWorkbookJson(workbookPaper(paperFact.value), attempt.paper)) continue;
-    const paperBirth = await factBirthTick(tx, paperFact.ref.id);
+    const paperBirth = await paperTick(paperFact.ref.id);
     if (!paperBirth) continue;
     const formal = await verifiedFormalItems(tx, read, submission, attempt.paper.assessmentRelease?.releaseRef, unavailable);
     const questionCorrections = Map.groupBy(correctionsByAttempt.get(submission.ref.id) ?? [], c => c.data.itemId);
     let rubricRows: ReturnType<typeof querySlotDerivations> | undefined;
-    for (const { question, matched, directConceptIds } of matchedQuestions) {
+    for (const { question, matched, releaseCriteria } of matchedQuestions) {
       const { process } = await readItem(submission.ref, paperFact.ref, question.id, birth.tick, paperBirth);
       if (process.exposure.kind === 'unknown') continue;
-      const releaseCriteria = releaseItemOf(attempt.paper, question.id)?.criteria;
       const appeal = await readWorkbookAppealGrade(read, attempt.paperId, submission.ref, question.id);
       const projected = appeal ? undefined : formal?.(question.id, releaseCriteria);
       const scoreNorm = appeal?.score ? appeal.score.earned / appeal.score.maximum : projected?.scoreNorm;
-      const criteria = projected?.criteria;
       let outcome = appeal?.verdict ?? projected?.outcome ?? feedbackOutcome(attempt, question.id);
       if (appeal) {
         const matchedIds = new Set(matched.map(link => link.conceptId));
@@ -254,47 +285,26 @@ export async function readConceptAttemptEvidence(
           break;
         }
       }
-      const attributed = criteria?.length ? eventAttributedKcIds({ criteria }) : null;
-      if (outcome === 'unknown' && attributed === null) continue;
-      const targets = [...matched];
-      const authorizedKcIds = new Set<string>(matched.map(link => link.conceptId));
-      const ref = question.sourceQuestionRef ?? paperFact.ref;
-      for (const kcId of new Set([...(attributed ?? []), ...directConceptIds])) {
-        if (authorizedKcIds.has(kcId) || (attributed?.includes(kcId) && eventKcOutcome({ criteria }, kcId) === 'unknown')) continue;
-        const fact = await openFactOrNull(read, factId(kcId), { mode: 'following' }, unavailable);
-        if (!fact || fact.ref.id !== kcId) continue;
-        authorizedKcIds.add(fact.ref.id);
-        targets.push({ conceptId: fact.ref.id, questionId: factId(ref.id), questionRev: ref.rev, edgeRef: factRefMeta(fact) });
-      }
-      const authorizedCriteria = criteria?.flatMap(c => {
-        if (!c.kc_links.length) return [c];
-        const kept = c.kc_links.filter(link => authorizedKcIds.has(link.kc_id));
-        return kept.length ? [{ ...c, kc_links: kept }] : [];
+      const authorized = await authorizeConceptTargets(following, matched, question, paperFact.ref, outcome, projected?.criteria);
+      if (!authorized) continue;
+      const { targets, authorizedCriteria } = authorized;
+      const basisRefs = [factRefMeta(paperFact)];
+      if (appeal) basisRefs.push({ ...appeal.ref, type: 'learner.workbookAppealGrade' }, ...appeal.basisRefs);
+      appendEvidence(attempts, targets, {
+        ...original, itemId: question.id, outcome, exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs,
+        ...(scoreNorm != null ? { scoreNorm } : {}),
+        ...(projected?.errorStage ? { errorStage: projected.errorStage } : {}),
+        ...(authorizedCriteria?.length ? { criteria: authorizedCriteria } : {}),
+        ...(appeal ? { recordedTick: (await listRevisionProvenance(tx, [appeal.ref]))[0]?.tick ?? birth.tick } : {}),
       });
-      if (attributed && !eventAttributedKcIds({ criteria: authorizedCriteria })) continue;
-      pushRows(
-        targets, process, outcome,
-        {
-          itemId: question.id,
-          ...(scoreNorm != null ? { scoreNorm } : {}),
-          ...(projected?.errorStage ? { errorStage: projected.errorStage } : {}),
-          ...(authorizedCriteria?.length ? { criteria: authorizedCriteria } : {}),
-          ...(appeal ? { recordedTick: (await listRevisionProvenance(tx, [appeal.ref]))[0]?.tick ?? birth.tick } : {}),
-        },
-        factRefMeta(paperFact),
-        ...(appeal ? [{ ...appeal.ref, type: 'learner.workbookAppealGrade' }, ...appeal.basisRefs] : []),
-      );
-      for (const { fact: corrFact, data: corr } of questionCorrections.get(question.id) ?? []) {
-        if (!sameWorkbookCorrectionAttempt({ ...corr, id: corrFact.ref.id }, submission)) continue;
-        const corrTick = (await factBirthTick(tx, corrFact.ref.id)) ?? birth.tick;
-        for (const link of targets) {
-          attempts.push({
-            conceptId: link.conceptId, questionId: link.questionId, questionRev: link.questionRev,
-            submission: factRefMeta(corrFact), itemId: question.id, occurredAt: corr.correctedAt, recordedTick: corrTick,
-            outcome: corr.verdict as 'correct' | 'incorrect' | 'partial', exposure: 'exposed', helpLevel: 'solution_seen',
-            evidenceKind: 'correction', basisRefs: [factRefMeta(paperFact), factRefMeta(submission), link.edgeRef],
-          });
-        }
+      for (const { fact, data } of questionCorrections.get(question.id) ?? []) {
+        if (!sameWorkbookCorrectionAttempt(data, submission)) continue;
+        appendEvidence(attempts, targets, {
+          submission: factRefMeta(fact), itemId: question.id, occurredAt: data.correctedAt,
+          recordedTick: (await factBirthTick(tx, fact.ref.id)) ?? birth.tick, outcome: data.verdict,
+          exposure: 'exposed', helpLevel: 'solution_seen', evidenceKind: 'correction',
+          basisRefs: [factRefMeta(paperFact), original.submission],
+        });
       }
     }
   }
@@ -321,27 +331,30 @@ export async function countPaperConceptQuestions(
   return byConcept;
 }
 
-export function mapConceptForecastInputs(
-  forecasts: readonly {
-    readonly effectiveTick: Tick; readonly observedThrough: Tick; readonly probability: number;
-    readonly crossingAt?: string; readonly kcId?: string; readonly paperId: FactId;
-    readonly itemId: string; readonly facts: readonly { readonly fact: FactSnapshot }[];
+export function conceptForecastSignals(
+  entries: readonly {
+    readonly view: { readonly kind: string; readonly effectiveTick: Tick };
+    readonly forecast: RetentionForecast;
+    readonly facts: readonly { readonly fact: FactSnapshot }[];
   }[],
   links: readonly QuestionConceptLink[],
+  conceptIds: readonly FactId[],
 ) {
   const conceptsByQuestion = new Map<string, FactId[]>();
   for (const link of links) pushToMap(conceptsByQuestion, `${link.questionId}:${link.questionRev}`, link.conceptId);
-  return {
-    conceptsByQuestion,
-    rows: forecasts.map(entry => {
-      const paperFact = entry.facts.find(({ fact }) => (fact.type === workbookPaperType || fact.type === retentionPaperType) && fact.ref.id === entry.paperId)?.fact;
-      const question = paperFact ? workbookPaper(paperFact.value).questions.find(q => q.id === entry.itemId) : undefined;
-      return {
-        effectiveTick: entry.effectiveTick, observedThrough: entry.observedThrough, probability: entry.probability,
-        ...(entry.crossingAt ? { crossingAt: entry.crossingAt } : {}), ...(entry.kcId ? { kcId: entry.kcId } : {}),
-        paperQuestionIds: question?.sourceQuestionRef ? [`${question.sourceQuestionRef.id}:${question.sourceQuestionRef.rev}`] : [],
-        basisRefs: entry.facts.map(({ fact }) => factRefMeta(fact)),
-      };
-    }),
-  };
+  const rows = entries.flatMap(({ view, forecast: { estimate, input }, facts }) => {
+    if (view.kind !== 'forecast' || estimate.kind !== 'probabilistic') return [];
+    const { paper, itemId } = input.target;
+    const source = facts.find(({ fact }) =>
+      (fact.type === workbookPaperType || fact.type === retentionPaperType) && fact.ref.id === paper.id);
+    const ref = source && questionOf(workbookPaper(source.fact.value), itemId)?.sourceQuestionRef;
+    const crossingAt = masteryCrossing(estimate.crossingAt, estimate.controlState?.r_mrr);
+    return [{
+      effectiveTick: view.effectiveTick, observedThrough: input.observedThrough, probability: estimate.probability,
+      ...(crossingAt ? { crossingAt } : {}), ...(estimate.bucket?.kcId ? { kcId: estimate.bucket.kcId } : {}),
+      paperQuestionIds: ref ? [`${ref.id}:${ref.rev}`] : [],
+      basisRefs: facts.map(({ fact }) => factRefMeta(fact)),
+    }];
+  });
+  return extractConceptForecastSignals(rows, new Set(conceptIds), conceptsByQuestion);
 }

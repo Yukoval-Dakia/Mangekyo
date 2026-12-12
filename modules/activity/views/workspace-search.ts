@@ -124,7 +124,7 @@ export function fuseWorkspaceCandidates(lexical: readonly LexicalCandidate[], se
 
 export function projectWorkspaceSearchResult<Ref>(
   source: SearchableWorkspaceSource<Ref>, fact: FactSnapshot, filters: SearchFilters,
-  excerptOf: (fact: FactSnapshot, content: string | number | null) => string,
+  excerptOf = sourceSearchExcerpt,
 ) {
   const kind = source.kind ?? workspaceRecordKind(fact.type) ?? fact.type;
   const tags = source.tags ?? [];
@@ -171,7 +171,7 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
     const opened = await resolve(candidate.id);
     if (!opened?.source || !opened.fact || opened.fact.type !== candidate.type || opened.fact.ref.rev !== candidate.rev || opened.fact.accessEpoch !== candidate.accessEpoch ||
         (criteria.related && !related?.links?.includes(candidate.id) && !opened.source.links?.includes(criteria.related))) continue;
-    const result = projectWorkspaceSearchResult<Source['sourceRef']>(opened.source, opened.fact, criteria, sourceSearchExcerpt);
+    const result = projectWorkspaceSearchResult<Source['sourceRef']>(opened.source, opened.fact, criteria);
     if (!result) continue;
     const position = `${fingerprint}:${await shortSha256Hex(candidateKey(candidate))}`;
     if (!afterCursor) {

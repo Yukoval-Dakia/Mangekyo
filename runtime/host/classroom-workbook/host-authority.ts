@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  canonicalJsonString, commandId, factId, type CommandId, type CommandReceipt, type FactId, type JsonObject,
+  canonicalJsonString, commandId, factId, stableId, type CommandId, type CommandReceipt, type FactId, type JsonObject,
   type LearnerId, type Revision,
 } from '@mangekyo/kernel';
 import {
@@ -19,11 +19,8 @@ import {
 } from '../../../surfaces/shared/presentation/index.ts';
 import { isRecord } from '@mangekyo/contracts/presentation';
 
-const stableIntentId = (...parts: string[]) =>
-  createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 26).toUpperCase();
-
 export function artifactIntentCommandId(requestId: string) {
-  return commandId(stableIntentId('artifact-intent-v1', requestId));
+  return commandId(stableId('artifact-intent-v1', requestId));
 }
 
 /**
@@ -138,13 +135,7 @@ function jsonCopy(value: unknown): unknown {
 
 type AnyArtifactNode = ViewNode | InteractiveNodeV2;
 
-function allNodes(view: InteractiveArtifact): readonly AnyArtifactNode[] {
-  const out: AnyArtifactNode[] = [];
-  for (const section of view.sections) {
-    for (const node of section.nodes) out.push(node);
-  }
-  return out;
-}
+const allNodes = (view: InteractiveArtifact) => view.sections.flatMap<AnyArtifactNode>(section => section.nodes);
 
 export function artifactViewDigest(view: InteractiveArtifact): string {
   return createHash('sha256').update(canonicalJsonString(view)).digest('hex');
@@ -217,11 +208,13 @@ export function projectArtifactMountState<Event extends { action: ArtifactAction
       : undefined;
   const locks = operationLocks(view, base, hostState);
   const unavailable: Record<string, string> = {};
+  const actions: ArtifactGrantV1['actions'][number][] = [];
   for (const node of allNodes(view)) {
     if (node.kind !== 'action') continue;
     if (node.intent === 'requestHelp' || node.intent === 'requestReveal')
       unavailable[node.id] = '此作品尚未绑定帮助或揭示命令。';
     else if (node.inputs.some((id) => locks.has(id))) unavailable[node.id] = '所需输入尚未开放。';
+    else if (!locks.has(node.id)) actions.push({ nodeId: node.id, intent: node.intent, inputs: node.inputs });
   }
   const submissionEvent = history.find((e) => e.action.intent === 'submit');
   const submitted = Boolean(submissionEvent);
@@ -236,11 +229,7 @@ export function projectArtifactMountState<Event extends { action: ArtifactAction
     phase: 'exercise' as const,
     viewDigest: artifactViewDigest(view),
     assets,
-    actions: allNodes(view).flatMap((n) =>
-      n.kind === 'action' && !locks.has(n.id) && !Object.hasOwn(unavailable, n.id)
-        ? [{ nodeId: n.id, intent: n.intent, inputs: n.inputs }]
-        : [],
-    ),
+    actions,
   };
   const projected = projectArtifactSnapshot(mount, grant);
   return { mount, grant, projected, hostState, submitted, predicting, unavailable, prediction, submissionEvent };
@@ -251,7 +240,7 @@ function fields(value: unknown, required: readonly string[], optional?: string):
     Object.keys(value).every(key => required.includes(key) || key === optional);
 }
 
-function answerFor(node: ViewNode | InteractiveNodeV2 | undefined, answer: unknown): answer is Answer {
+function answerFor(node: AnyArtifactNode | undefined, answer: unknown): answer is Answer {
   if (node?.kind === 'range') {
     return fields(answer, ['kind', 'value', 'unit']) && answer.kind === 'quantity' &&
       answer.unit === node.unit && typeof answer.value === 'number' && node.values.includes(answer.value);
@@ -265,7 +254,7 @@ function answerFor(node: ViewNode | InteractiveNodeV2 | undefined, answer: unkno
     typeof answer.text === 'string' && answer.text.length <= 4096;
 }
 
-function readAnswers(raw: unknown, action: ActionNode, nodes: ReadonlyMap<string, ViewNode | InteractiveNodeV2>) {
+function readAnswers(raw: unknown, action: ActionNode, nodes: ReadonlyMap<string, AnyArtifactNode>) {
   if (!fields(raw, action.inputs)) return undefined;
   const answers: [string, Answer][] = [];
   for (const id of action.inputs) {
@@ -279,19 +268,25 @@ function readAnswers(raw: unknown, action: ActionNode, nodes: ReadonlyMap<string
 function traceMatches(
   trace: unknown,
   answers: Record<string, Answer>,
-  nodes: ReadonlyMap<string, ViewNode | InteractiveNodeV2>,
+  nodes: ReadonlyMap<string, AnyArtifactNode>,
 ): trace is ArtifactAction['trace'] {
   if (!fields(trace, ['omitted', 'steps']) || !counter(trace.omitted) ||
     !Array.isArray(trace.steps) || trace.steps.length > 128) return false;
   const startKnown = trace.omitted === 0;
   const positions = new Map<string, number>();
-  const selected = new Map<string, boolean>();
+  const selections = new Map<string, { nodeId: string; on: boolean | undefined; expected: boolean }>();
   const stepTargets = new Map<string, string>();
   for (const node of nodes.values()) {
     if (node.kind === 'scene') {
-      for (const object of node.objects) {
-        if (object.kind === 'stepTarget') stepTargets.set(object.id, object.source);
-      }
+      for (const object of node.objects) if (object.kind === 'stepTarget') stepTargets.set(object.id, object.source);
+    } else if (node.kind === 'range' && startKnown && Object.hasOwn(answers, node.id)) {
+      positions.set(node.id, node.initial);
+    } else if (node.kind === 'selection' && Object.hasOwn(answers, node.id)) {
+      const answer = answers[node.id];
+      if (answer?.kind !== 'selection') return false;
+      const expected = new Set(answer.ids);
+      const initial = startKnown ? new Set(node.selected) : undefined;
+      for (const { id } of node.items) selections.set(id, { nodeId: node.id, on: initial?.has(id), expected: expected.has(id) });
     }
   }
   for (const step of trace.steps) {
@@ -303,34 +298,25 @@ function traceMatches(
       const position = node.values.indexOf(step.value);
       if (position < 0) return false;
       if (Object.hasOwn(step, 'objectId')) {
-        const before = positions.get(node.id) ?? (startKnown ? node.initial : undefined);
+        const before = positions.get(node.id);
         if (typeof step.objectId !== 'string' || stepTargets.get(step.objectId) !== node.id ||
           position === 0 || (before !== undefined && position !== before + 1)) return false;
       }
       positions.set(node.id, position);
     } else if (step.kind === 'toggle' && node?.kind === 'selection') {
       if (!fields(step, ['kind', 'nodeId', 'objectId', 'selected']) ||
-        typeof step.objectId !== 'string' || typeof step.selected !== 'boolean' ||
-        !node.items.some(item => item.id === step.objectId)) return false;
-      const before = selected.get(step.objectId) ?? (startKnown ? node.selected.includes(step.objectId) : undefined);
-      if (before === step.selected) return false;
-      selected.set(step.objectId, step.selected);
+        typeof step.objectId !== 'string' || typeof step.selected !== 'boolean') return false;
+      const item = selections.get(step.objectId);
+      if (!item || item.nodeId !== node.id || item.on === step.selected) return false;
+      item.on = step.selected;
     } else return false;
   }
-  for (const [id, answer] of Object.entries(answers)) {
+  for (const [id, position] of positions) {
     const node = nodes.get(id);
-    if (answer.kind === 'quantity' && node?.kind === 'range') {
-      const position = positions.get(id) ?? (startKnown ? node.initial : undefined);
-      if (position !== undefined && answer.value !== node.values[position]) return false;
-    }
-    if (answer.kind === 'selection' && node?.kind === 'selection') {
-      const answerIds = new Set(answer.ids);
-      for (const item of node.items) {
-        const on = selected.get(item.id) ?? (startKnown ? node.selected.includes(item.id) : undefined);
-        if (on !== undefined && on !== answerIds.has(item.id)) return false;
-      }
-    }
+    const answer = answers[id];
+    if (node?.kind !== 'range' || answer?.kind !== 'quantity' || answer.value !== node.values[position]) return false;
   }
+  for (const { on, expected } of selections.values()) if (on !== undefined && on !== expected) return false;
   return true;
 }
 
@@ -500,7 +486,7 @@ export function verifyBridgeSubmitPayload(
   if (!parsed) return { ok: false, code: 'invalid-bridge-submit' };
   if (view.version === 2 && view.capture) {
     for (const slot of view.capture.slots) {
-      if (slot.required && (!Object.hasOwn(parsed, slot.id) || parsed[slot.id] === undefined || parsed[slot.id] === null || parsed[slot.id] === '')) {
+      if (slot.required && (!Object.hasOwn(parsed, slot.id) || parsed[slot.id] == null || parsed[slot.id] === '')) {
         return { ok: false, code: 'invalid-bridge-submit' };
       }
     }

@@ -71,6 +71,8 @@ async function undo(history: 'complete' | 'gap' | 'foreign' | 'unbound' | 'noJou
     },
     ...(history === 'noJournal' ? {} : { revisionCommands: async () => history === 'gap' ? [] : [later] }),
     async send(request, bindRead) {
+      // Fixed digest from the original undo journal. Persisted commands must remain replayable.
+      expect(request.id).toBe('A12FEEEE31D50BCF4A85FA4758');
       expect(request).toMatchObject({ type: 'content.undoTextbookWrite', actor: 'learner', purpose: 'storage', learner });
       const command = (await studioModule('content')).commands.get(request.type) as CommandDefinition;
       const scoped = history === 'unbound' ? read : bindRead!(read);

@@ -44,6 +44,26 @@ function submitOne(release: ReturnType<typeof assessmentRelease>, value: unknown
 }
 
 describe('frozen assessment values', () => {
+  it('applies the same JSON grammar to publication and submission without rejecting shared subtrees', () => {
+    const publish = (parameters: unknown) =>
+      assessmentRelease({ releaseRef, items: [{ ...calculation, criteria: [{ ...numeric, parameters }] }] });
+    const submit = (value: unknown) => assessmentSubmission({
+      releaseRef, submissionRef,
+      answers: [{ itemId: 'titration', ...selection, schemaVersion: 'reading-v2', value: { kind: 'structured', value } }],
+    }, assessmentRelease(draft));
+    const repeated = { value: ' 保留空格 ' };
+    const cycle: unknown[] = [];
+    cycle.push(cycle);
+    for (const parse of [publish, submit]) {
+      expect(() => parse([repeated, repeated])).not.toThrow();
+      expect(() => parse(cycle)).toThrow('JSON 值不能循环引用。');
+      expect(() => parse({ ['bad\0key']: 1 })).toThrow('JSON 字段名无效。');
+      for (const invalid of [Infinity, undefined, new Date(), '\uD800']) {
+        expect(() => parse({ invalid })).toThrow('须提供可保存的 JSON 值。');
+      }
+    }
+  });
+
   it('keeps equivalent input forms, open work and stable refs across serialization', () => {
     const release = assessmentRelease(JSON.parse(JSON.stringify(draft)));
     for (const [index, { value, unit }] of numeric.parameters.equivalentAnswers.entries()) {

@@ -5,6 +5,7 @@ import {
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { listLiveFacts, parseLiveFacts, readLiveFact } from '../research-shared.ts';
+import { readExamForecastTarget } from '../transparency.ts';
 
 const id = (key: string) => factId(stableId('live-research', key));
 const type = 'activity.classroom';
@@ -72,5 +73,51 @@ studioPgTest('研究读取同一快照一次取齐当前修订，先按用途和
     expect(await readLiveFact(tx, id('retracted'))).toBeNull();
     expect.soft(await readLiveFact(tx, id('erased'))).toBeNull();
     expect((await listLiveFacts(tx, { types: [type] })).map(row => row.id)).not.toContain(id('erased'));
+  });
+});
+
+studioPgTest('考试预测按日期和标识选可读规则，修订用途和撤销生效，按批读取规则', async db => {
+  const day = '2026-12-12';
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    for (const key of ['past', 'denied', 'removed', 'next-a', 'next-b', 'later']) {
+      const date = key === 'past' ? '2026-12-11' : key.startsWith('next') ? '2026-12-13' : day;
+      await seedStudioFact(tx, tick, id(key), 'plan.rule', {
+        kind: 'exam', date: key === 'later' ? '2026-12-14' : date, scope: ['力学'], weights: [],
+      }, ['storage']);
+    }
+    await tx.query("UPDATE fact_revs SET purpose='{teaching}' WHERE fact_id=$1", [id('denied')]);
+    await tx.query('UPDATE facts SET retracted_rev=current_rev WHERE id=$1', [id('removed')]);
+  }));
+  await db.snapshot({ learner: studioLearner }, async tx => {
+    let calls = 0;
+    const target = await readExamForecastTarget({
+      ...tx, query(sql, args) {
+        calls++;
+        return tx.query(sql, args);
+      },
+    }, day);
+    expect(target?.fact.ref).toMatchObject({ id: [id('next-a'), id('next-b')].sort()[0], rev: 1 });
+    expect(target?.exam.date).toBe('2026-12-13');
+    expect(calls).toBeLessThanOrEqual(2);
+    expect(await readExamForecastTarget(tx, '2026-12-15')).toBeUndefined();
+  });
+  const keys = Array.from({ length: 130 }, (_, i) => id('batch-' + i)).sort();
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    for (const key of keys) {
+      await seedStudioFact(tx, tick, key, 'plan.rule', {
+        kind: 'exam', date: key === keys.at(-1) ? day : '2026-12-14', scope: ['力学'], weights: [],
+      }, ['storage']);
+    }
+  }));
+  await db.snapshot({ learner: studioLearner }, async tx => {
+    const batches: number[] = [];
+    const target = await readExamForecastTarget({
+      ...tx, query(sql, args) {
+        if (sql.includes('equivalent_rev') && Array.isArray(args?.[1])) batches.push(args[1].length);
+        return tx.query(sql, args);
+      },
+    }, day);
+    expect(target?.fact.ref.id).toBe(keys.at(-1));
+    expect(batches).toEqual([128, 6]);
   });
 });

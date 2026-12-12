@@ -66,6 +66,9 @@ it('serves fixed pairs and grounded patches in read-only snapshots, and suppress
     }
     vi.mocked(readConceptAttemptEvidence).mockResolvedValue({ attempts: [{ ...answer, exposure: 'unknown' }], incompleteConceptIds: new Set() }); expect((await call()).prerequisites).toEqual([]);
     expect(links.comparison.map((ref: string) => decodePassageRef(ref)?.rev)).toEqual([1, 1]);
+    const pinned = decodePassageRef(links.comparison[0])!;
+    expect(pinned).toMatchObject({ b: 'b', g: 'passage', s: 0, e: claim('10 m/s').length, occ: 0 });
+    expect((await call(pair)).comparison.passages[0].quote).toBe(claim('10 m/s'));
     await put(other, 'content.textbookPage', page(claim('19 m/s')), 2);
     snapshots.mockClear(); expect((await call(pair)).comparison.passages.map((p: { rev: number; latestRev: number }) => [p.rev, p.latestRev])).toEqual([[1, 1], [1, 2]]);
     expect(snapshots).toHaveBeenCalledTimes(1); expect((await call(pair + 'x')).comparison).toBeNull();

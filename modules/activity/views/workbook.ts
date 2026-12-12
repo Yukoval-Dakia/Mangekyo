@@ -11,8 +11,8 @@ import {
 import type { HelpTarget } from './help-exposure-values.ts';
 import type { PracticeView } from './practice.ts';
 import type { SourceRefV1 } from './source-values.ts';
-import { sameRevisionRef, scoreReleaseItem } from './validation.ts';
-import { questionOf, releaseItemOf } from './workbook-read-helpers.ts';
+import { sameRevisionRef } from './validation.ts';
+import { itemFormalScore, questionOf, releaseItemOf } from './workbook-read-helpers.ts';
 import type {
   WorkbookAttempt, WorkbookAttemptView, WorkbookExpected, WorkbookFeedback, WorkbookPaper,
   WorkbookQuestion, WorkbookQuestionView, WorkbookRubricAssessmentView, WorkbookSourceView, WorkbookSummary,
@@ -96,7 +96,7 @@ export const scoredFormalOutcome = (
   paper: WorkbookPaper, itemId: string, outcomes: AssessmentResult['outcomes'],
 ): { earned: number; maximum: number } | undefined => {
   const criteria = releaseItemOf(paper, itemId)?.criteria;
-  return criteria ? scoreReleaseItem(criteria, outcomes, itemId, 'scored-only') : undefined;
+  return criteria && itemFormalScore(criteria, outcomes, itemId, 'scored-only');
 };
 
 export function currentWorkbookScore(
@@ -122,7 +122,7 @@ export function formalItemOutcome(
   if (!release || !formal || formal.state !== 'complete' || !formal.result || !item ||
     !sameRevisionRef(release.releaseRef, formal.releaseRef)) return;
   const projected = formalItemCriteriaV2(formal.result.outcomes.filter(o => o.itemId === itemId), item.criteria);
-  return projected && {
+  return {
     result: projected.outcome,
     ...(projected.scoreNorm === null ? {} : { scoreNorm: projected.scoreNorm }),
     ...(projected.errorStage === undefined ? {} : { errorStage: projected.errorStage }),
@@ -134,29 +134,28 @@ export function workbookAttemptView(
   formal?: AssessmentResult, appeals?: WorkbookAppealGrades,
 ): WorkbookAttemptView {
   const bank = new Set(attempt.paper.questions.filter(q => q.kind === 'bank').map(q => q.id));
+  const byItem = Map.groupBy(formal?.outcomes ?? [], o => o.itemId);
   const feedback = attempt.feedback.map(item => {
     const appeal = appeals?.get(item.questionId);
     if (appeal) {
       const { errorStage: _stage, ...previous } = item;
       return { ...previous, result: appeal.verdict };
     }
-    const sandboxOutcome = formal?.outcomes.find(
-      o => o.itemId === item.questionId && (o.state === 'scored' || o.state === 'partial') && o.sandboxResult !== undefined,
-    );
-    const sandbox = sandboxOutcome && 'sandboxResult' in sandboxOutcome && sandboxOutcome.sandboxResult !== undefined
-      ? { sandboxResult: sandboxOutcome.sandboxResult } : {};
+    const outcomes = byItem.get(item.questionId) ?? [];
+    const sandboxOutcome = outcomes.find(o => (o.state === 'scored' || o.state === 'partial') && o.sandboxResult !== undefined);
+    const sandboxResult = sandboxOutcome && 'sandboxResult' in sandboxOutcome ? sandboxOutcome.sandboxResult : undefined;
+    const sandbox = sandboxResult === undefined ? {} : { sandboxResult };
     if (item.result === 'unanswered') return { ...item, expected: null, explanation: null, ...sandbox };
-    const formalStage = formalItemErrorStage(formal?.outcomes, item.questionId);
+    const formalStage = formalItemErrorStage(outcomes, item.questionId);
     const rubric = assessments.find(v => v.questionId === item.questionId);
     const rubricStage = rubric && (rubric.verdict === 'incorrect' || rubric.verdict === 'partial') ? rubric.errorStage : undefined;
     if (item.result !== 'pending' || !bank.has(item.questionId) || !formal) {
       const stage = item.result === 'correct' ? undefined : (formalStage ?? rubricStage);
       return { ...item, ...(stage ? { errorStage: stage } : {}), ...sandbox };
     }
-    const outcomes = formal.outcomes.filter(o => o.itemId === item.questionId);
     const criteria = releaseItemOf(attempt.paper, item.questionId)?.criteria;
     const projected = criteria && outcomes.every(o => o.state === 'scored') ? formalItemCriteriaV2(outcomes, criteria) : undefined;
-    if (!projected || projected.outcome === 'unknown') return Object.keys(sandbox).length ? { ...item, ...sandbox } : item;
+    if (!projected || projected.outcome === 'unknown') return sandboxResult === undefined ? item : { ...item, ...sandbox };
     const result = projected.outcome;
     return { ...item, ...(result !== 'correct' && formalStage ? { errorStage: formalStage } : {}), result, ...sandbox };
   });
@@ -204,12 +203,14 @@ export function workbookMistakes(
   seen: Set<string>, formal?: AssessmentResult, appeals?: WorkbookAppealGrades,
 ): ReviewEntry[] {
   const result: ReviewEntry[] = [];
+  const byItem = Map.groupBy(formal?.outcomes ?? [], o => o.itemId);
   for (const f of attempt.feedback) {
+    const outcomes = byItem.get(f.questionId) ?? [];
     const key = `${attempt.paperId}/${f.questionId}`;
     const grade = assessments.find(v => v.questionId === f.questionId);
     const criteria = releaseItemOf(attempt.paper, f.questionId)?.criteria;
     const projected = !grade && f.result === 'pending' && formal && criteria
-      ? formalItemCriteriaV2(formal.outcomes.filter(o => o.itemId === f.questionId), criteria) : undefined;
+      ? formalItemCriteriaV2(outcomes, criteria) : undefined;
     const formalVerdict = projected && projected.outcome !== 'unknown' ? projected.outcome : undefined;
     const appeal = appeals?.get(f.questionId);
     const verdict = appeal?.verdict ?? grade?.verdict ?? formalVerdict ?? f.result;
@@ -218,9 +219,8 @@ export function workbookMistakes(
     if (verdict !== 'incorrect' && verdict !== 'partial') continue;
     const q = questionOf(attempt.paper, f.questionId);
     if (!q || (!f.expected && !appeal)) continue;
-    const errorStage = appeal ? undefined : (grade?.errorStage ?? formalItemErrorStage(formal?.outcomes, f.questionId));
-    const formalFeedback =
-      formal?.outcomes.flatMap(o => (o.itemId === f.questionId && 'feedback' in o && o.feedback ? [o.feedback] : [])).join('\n') || null;
+    const errorStage = appeal ? undefined : (grade?.errorStage ?? formalItemErrorStage(outcomes, f.questionId));
+    const formalFeedback = outcomes.flatMap(o => 'feedback' in o && o.feedback ? [o.feedback] : []).join('\n') || null;
     result.push({
       paperId: attempt.paperId, title: attempt.paper.title, questionId: q.id, prompt: q.prompt, answer: String(f.answer),
       expected: f.expected ? formatWorkbookExpected(f.expected) : '',

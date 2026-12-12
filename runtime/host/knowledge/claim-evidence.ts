@@ -1,15 +1,16 @@
 import {
-  readAvailable, readFactOrigin, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction,
+  readAvailable, readFactOrigin, type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { recallClaimEvidence } from '@mangekyo/module-companion/views/belief';
 import {
   ClaimInputError, claimType, claimValue, matchesClaimEvidence, type ClaimRef,
 } from '@mangekyo/module-companion/views/claim';
 import { teachingRead } from '../core/identity.ts';
+import type { FactReader } from '../core/read-support.ts';
 
 export const matchesRef = (fact: FactSnapshot | undefined, ref: { rev: number; accessEpoch: string }) =>
   Boolean(fact && fact.ref.rev === ref.rev && fact.accessEpoch === ref.accessEpoch);
-export const openFactWith = (read: Pick<ReadContext, 'fact'>, id: FactId) => readAvailable(() => read.fact(id, { mode: 'following' }));
+export const openFactWith = (read: FactReader, id: FactId) => readAvailable(() => read.fact(id, { mode: 'following' }));
 
 export function parseStoredClaim(value: unknown) {
   try {
@@ -40,7 +41,7 @@ export async function readMemoryClaimOrigin(
 }
 
 export async function openEvidenceWith(
-  tx: ReadTransaction, read: Pick<ReadContext, 'fact'>, ref: ClaimRef, excerpt: string, start = 0,
+  tx: ReadTransaction, read: FactReader, ref: ClaimRef, excerpt: string, start = 0,
 ) {
   const fact = await openFactWith(read, ref.id);
   if (!fact || !matchesClaimEvidence(fact, ref, excerpt, start)) return undefined;

@@ -162,7 +162,7 @@ export async function materialIntakeLink(tx: ReadTransaction, materialId: FactId
   const [status] = await listFactsStatus(tx, [id]);
   if (!status) return undefined;
   if (status.retractedRev !== null) return { id, purpose: [] as string[], matches: false };
-  const live = (await listLiveFactRows(tx, { types: [status.type] })).find(row => row.id === id);
+  const [live] = await listLiveFactRows(tx, { types: [status.type], ids: [id] });
   if (!live) return { id, purpose: [] as string[], matches: false };
   return {
     id,

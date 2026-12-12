@@ -72,15 +72,19 @@ function validCropBranches(source: SourceEnvelope, blocks: readonly Block[]) {
   });
 }
 
-function extractionForSource(fact: FactSnapshot, source: SourceEnvelope, outcome: Outcome<LayeredExtractionValue> | null) {
+export function layeredBlocks(fact: FactSnapshot, source: SourceEnvelope, outcome: Outcome<LayeredExtractionValue> | null) {
   const blocks = parsedExtractionForSource(fact, source, outcome);
-  return blocks && validCropBranches(source, blocks);
+  if (!blocks) return null;
+  const candidate = validCropBranches(source, blocks);
+  return { candidate, merged: mergeExtraction(source, candidate) };
 }
 
 // Only paper projection can reconstruct the old printable text from these blocks.
-export function frozenPaperBlocks(fact: FactSnapshot, source: SourceEnvelope, outcome: Outcome<LayeredExtractionValue>) {
+export function frozenPaperBlocks(
+  fact: FactSnapshot, source: SourceEnvelope, outcome: Outcome<LayeredExtractionValue>, mismatch = '分层抽取未获准用于此卷。',
+) {
   const all = parsedExtractionForSource(fact, source, outcome);
-  if (!all) throw new Error('分层抽取未获准用于此卷。');
+  if (!all) throw new Error(mayExtract(fact) ? mismatch : '分层抽取未获准用于此卷。');
   const valid = validCropBranches(source, all);
   return { current: () => mergeExtraction(source, valid), historical: valid.length === all.length ? null : () => mergeExtraction(source, all) };
 }
@@ -90,8 +94,9 @@ export const mayExtract = (fact: FactSnapshot) => fact.purpose.includes('teachin
 export function mergeLayeredSource(fact: FactSnapshot, outcome: Outcome<LayeredExtractionValue> | null) {
   if (fact.type !== captureSourceType) throw new Error('不是捕获原件。');
   const source = sourceEnvelope(fact.value);
-  const candidate = extractionForSource(fact, source, outcome);
-  if (!candidate) return { source, differences: [] };
+  const layered = layeredBlocks(fact, source, outcome);
+  if (!layered) return { source, differences: [] };
+  const { candidate, merged } = layered;
   const byId = new Map(candidate.map(block => [block.id, block]));
   const byCrop = new Map(candidate.map(block => [cropKey(block), block]));
   const differences = source.unit.blocks.flatMap(previous => {
@@ -102,7 +107,7 @@ export function mergeLayeredSource(fact: FactSnapshot, outcome: Outcome<LayeredE
         next.body.itemId === previous.body.itemId && next.body.slotId === previous.body.slotId) return [];
     return [{ blockId: previous.id, candidate: next?.body ?? null }];
   });
-  return { source: { ...source, unit: { ...source.unit, blocks: mergeExtraction(source, candidate) } }, differences };
+  return { source: { ...source, unit: { ...source.unit, blocks: merged } }, differences };
 }
 
 function parseExtractionBlocks(source: VisualSource, input: unknown): readonly Block[] {
@@ -250,9 +255,9 @@ const waitingAnswerSlots = (blocks: readonly Block[]) => blocks.flatMap(({ id, b
 export function clarificationRegions(fact: FactSnapshot, outcome: Outcome<LayeredExtractionValue> | null) {
   if (fact.type !== captureSourceType || !mayExtract(fact)) return [];
   const source = sourceEnvelope(fact.value);
-  const candidate = extractionForSource(fact, source, outcome);
+  const blocks = layeredBlocks(fact, source, outcome)?.merged ?? source.unit.blocks;
   const seen = new Set<string>();
-  return (candidate ? mergeExtraction(source, candidate) : source.unit.blocks).flatMap(block => {
+  return blocks.flatMap(block => {
     const { body } = block;
     if (body.status !== 'unknown' || !validSourceCropPage(body.crop_ref, source.originals)) return [];
     const key = cropKey(block)!;
@@ -344,10 +349,10 @@ export async function openCapturedAssessment(
     ? (await read.slot<LayeredExtractionValue>({ learner: fact.ref.learner, type: layeredExtractionSlot, key: sourceId }, { mode: 'following' })).outcome
     : null;
   if (outcome?.kind === 'unknown') return waiting(outcome.reason);
-  const candidate = extractionForSource(fact, source, outcome);
-  if (outcome && !candidate) return waiting('分层识别与当前原件或授权不匹配。');
+  const layered = layeredBlocks(fact, source, outcome);
+  if (outcome && !layered) return waiting('分层识别与当前原件或授权不匹配。');
   const { blocks: saved } = source.unit;
-  const blocks = candidate ? mergeExtraction(source, candidate) : saved;
+  const blocks = layered?.merged ?? saved;
   const visible = questionBlocks(blocks, itemId);
   if (!visible.some(({ body }) => body.layer === 'prompt' && body.itemId === itemId)) return waiting('尚未识别到此题的题干。');
   const passages: { blockId: string; text: string }[] = [];

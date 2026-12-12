@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readCurrentSlotOutcome, readCurrentValueDerivations } from '@mangekyo/kernel/host-api';
 import {
+  readCurrentSlotOutcome, readCurrentValueDerivations,
   listLiveFactRows, manifestFactInputs, parseManifest, readAvailable, revalidateManifest, snapshotFactReaders,
   SURFACE_BLOCK_MASKS, type AssembleLearnerContextInput, type AssembledLearnerContext, type ContextBlockId,
   type ContextSurface, type Db, type FactId, type FactSnapshot, type Json, type LearnerContextAssemblerPort,
@@ -9,7 +9,7 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { applySurfaceMask, type ContextCandidateItem } from '@mangekyo/module-companion/views/learner-context-assembler';
-import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
+import { openMistakeCrystals, readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { formatPersonaPrompt } from '@mangekyo/module-companion/views/persona';
 import { inferConclusionTier } from '@mangekyo/module-companion/views/understanding';
 import {
@@ -21,26 +21,22 @@ import {
 import { witness } from '@mangekyo/module-learner/views/memory-evidence';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { assertionSupport } from './assertion-evidence.ts';
-import { activeClaimSupport } from './claim-evidence.ts';
-import { studioLearner, toWitness, ulidExact } from '../core/identity.ts';
+import { activeClaimSupport, openFactWith } from './claim-evidence.ts';
+import { studioLearner, toWitness, ulidExact, type purposeReader } from '../core/identity.ts';
 import { purposeAllows } from '../core/read-support.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
-const CONTEXT_FACT_TYPES = new Set([
-  'companion.carePause', 'companion.persona', 'companion.claim', 'companion.mistakeCrystal', 'companion.memoryAssertion',
-  'learner.preference', 'learner.playbook', 'plan.goal', 'activity.studyGoal', 'plan.rule',
-  'content.disciplineContext', 'content.studyMethodTemplate', 'content.externalSource',
-]);
-
 const WATERMARK_RAW_TYPES = new Set(['activity.studyTurn', 'activity.workbookAttempt', 'learner.preference', 'companion.claim']);
 const WATERMARK_CONSOLIDATED_TYPES = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal']);
-const ASSEMBLY_TYPES = [...new Set([...CONTEXT_FACT_TYPES, ...WATERMARK_RAW_TYPES, ...WATERMARK_CONSOLIDATED_TYPES])];
-
 const STATIC_BLOCKS: Partial<Record<string, ContextBlockId>> = {
   'companion.persona': 'B1', 'learner.preference': 'B2', 'plan.goal': 'B3', 'activity.studyGoal': 'B3', 'plan.rule': 'B3',
   'content.disciplineContext': 'B3', 'learner.playbook': 'B5', 'content.studyMethodTemplate': 'B5', 'content.externalSource': 'B8',
 };
+
+const MEMORY_TYPES = new Set(['companion.claim', ...WATERMARK_CONSOLIDATED_TYPES]);
+const CONTEXT_FACT_TYPES = new Set([...Object.keys(STATIC_BLOCKS), 'companion.carePause', ...MEMORY_TYPES]);
+const ASSEMBLY_TYPES = [...new Set([...CONTEXT_FACT_TYPES, ...WATERMARK_RAW_TYPES])];
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const asRec = (v: unknown): Record<string, unknown> =>
@@ -166,8 +162,19 @@ function candidateFromFact(row: LiveFactRow, blockId: ContextBlockId): ContextCa
 }
 
 function contextWindow(authorized: readonly LiveFactRow[], allLive: readonly LiveFactRow[], nowMs: number) {
-  const authorizedIds = new Set(authorized.map(r => r.id));
   const superseded = collectSupersededClaimIds(allLive);
+  // The watermark covers all authorized rows, including turns outside the context window.
+  const authorizedIds = new Set<string>();
+  const rows: LiveFactRow[] = [];
+  let rawMax = 0n, consolidatedMax = 0n;
+  for (const row of authorized) {
+    const tick = BigInt(row.createdTick);
+    if (WATERMARK_RAW_TYPES.has(row.type) && tick > rawMax) rawMax = tick;
+    if (WATERMARK_CONSOLIDATED_TYPES.has(row.type) && tick > consolidatedMax) consolidatedMax = tick;
+    if (!CONTEXT_FACT_TYPES.has(row.type)) continue;
+    authorizedIds.add(row.id);
+    if (rows.length < 160 && !superseded.get(row.type)?.has(row.id)) rows.push(row);
+  }
   const counts = new Map<string, { blockId: ContextBlockId; cause: 'save_only' | 'purpose_denied'; count: number }>();
   const claimTurns = new Set<string>();
   for (const row of allLive) {
@@ -187,36 +194,19 @@ function contextWindow(authorized: readonly LiveFactRow[], allLive: readonly Liv
     if (prev) prev.count++;
     else counts.set(key, { blockId, cause, count: 1 });
   }
-  const rows: LiveFactRow[] = [];
-  for (const row of authorized) {
-    if (CONTEXT_FACT_TYPES.has(row.type) && !superseded.get(row.type)?.has(row.id)) rows.push(row);
-    if (rows.length === 160) break;
-  }
   const preOmissions: OmissionLedgerEntry[] = [...counts.values()];
-  return { rows, preOmissions, claimTurns };
-}
-
-function memoryWatermark(authorized: readonly LiveFactRow[], claimTurns: ReadonlySet<string>) {
-  // Raw turns count toward the watermark independently of the 160 context slots.
-  let [rawMax, consolidatedMax] = [0n, 0n];
-  for (const row of authorized) {
-    const tick = BigInt(row.createdTick);
-    if (WATERMARK_RAW_TYPES.has(row.type) && tick > rawMax) rawMax = tick;
-    if (WATERMARK_CONSOLIDATED_TYPES.has(row.type) && tick > consolidatedMax) consolidatedMax = tick;
-  }
   const stale = rawMax > consolidatedMax;
   const watermark: StalenessWatermarkCheck = {
     scopeKey: 'learner_memory', consolidatedTick: String(consolidatedMax), latestRawTick: String(rawMax), stale,
   };
-  if (!stale) return { watermark, freshRaw: [] };
-  const freshRaw = authorized
+  const freshRaw = !stale ? [] : authorized
     .filter(
       r => (r.type === 'activity.studyTurn' || r.type === 'activity.workbookAttempt') &&
         !claimTurns.has(r.id) && BigInt(r.createdTick) > consolidatedMax,
     )
     .sort((a, b) => compareBigIntDesc(a.createdTick, b.createdTick) || compareIdAsc(a.id, b.id))
     .slice(0, 3);
-  return { watermark, freshRaw };
+  return { rows, preOmissions, watermark, freshRaw };
 }
 
 function rawEvidenceText(row: LiveFactRow) {
@@ -225,6 +215,50 @@ function rawEvidenceText(row: LiveFactRow) {
   if (!Array.isArray(data.feedback)) return '';
   return data.feedback.map(asRec).filter(f => f.result === 'incorrect' || f.result === 'partial')
     .map(f => asStr(f.note || f.questionId, 60)).filter(Boolean).slice(0, 2).join('；');
+}
+
+export async function openCrystalWitnesses(
+  snapshot: FactSnapshot, read: ReturnType<typeof purposeReader>, held: ReadonlySet<string>,
+): Promise<FactSnapshot[] | undefined> {
+  const sources: FactSnapshot[] = [];
+  const { crystals: [crystal] } = await openMistakeCrystals(async () => [snapshot], async ref => {
+    const source = await read.reopen({
+      id: ref.id as FactId, rev: ref.rev, accessEpoch: ref.accessEpoch as Tick, mode: 'pinned', type: 'activity.workbookAttempt',
+    });
+    if (!held.has(ref.id)) sources.push(source);
+    return source;
+  });
+  // A context witness covers the entire rule, even when three other sources are still live.
+  return crystal && !held.has(crystal.value.conceptId) && sources.length === crystal.value.sourceRefs.length ? sources : undefined;
+}
+
+async function memoryBasis(
+  tx: ReadTransaction, snapshot: FactSnapshot, input: AssembleLearnerContextInput, nowMs: number,
+  purposes: readonly string[], held: ReadonlySet<string>, readers: ReturnType<typeof snapshotFactReaders>,
+) {
+  const current = input.currentObject?.id;
+  const accepted = async (facts: readonly (FactSnapshot | undefined)[]) =>
+    (await Promise.all(facts.map(f => f && input.recipientCheck(f)))).every(Boolean);
+  if (snapshot.type === 'companion.claim') {
+    const support = await activeClaimSupport(tx, snapshot, nowMs, current, held);
+    if (!support || !purposes.some(p => [snapshot, ...support].every(f => purposeAllows(f.purpose, p)))) return;
+    if (await accepted(support)) return support.map(f => toWitness(f, 'following'));
+    return;
+  }
+  for (const purpose of purposes) {
+    if (!purposeAllows(snapshot.purpose, purpose)) continue;
+    if (snapshot.type === 'companion.mistakeCrystal') {
+      const sources = await openCrystalWitnesses(snapshot, readers(purpose, fact => !held.has(fact.ref.id)), held);
+      if (sources && await accepted(sources)) return sources.map(f => toWitness(f, 'pinned'));
+      continue;
+    }
+    const basis = await assertionSupport(tx, snapshot, purpose, current, input.now);
+    if (!basis?.length || basis.some(ref => held.has(ref.id))) continue;
+    const reader = readers(purpose, () => true);
+    const opened = await Promise.all(basis.map(ref => readAvailable(() => reader.reopen({ ...workspaceInput(ref), type: ref.type }))));
+    if (await accepted(opened)) return basis;
+  }
+  return undefined;
 }
 
 export function createLearnerContextAssembler(
@@ -238,16 +272,16 @@ export function createLearnerContextAssembler(
       const heldFactIds = await listMemoryHolds(tx);
       const nowMs = Date.parse(input.now) || Date.now();
       const mask = SURFACE_BLOCK_MASKS[input.surface];
-      const effectivePurposeMask = input.purposeMask.length ? input.purposeMask : mask.defaultPurposeMask;
+      const effectivePurposeMask = [...new Set(input.purposeMask.length ? input.purposeMask : mask.defaultPurposeMask)];
 
       const [authorized, allLive] = await Promise.all([
         listLiveFactRows(tx, {
-          types: ASSEMBLY_TYPES, purposes: effectivePurposeMask.length ? [...new Set(effectivePurposeMask)] : ['teaching'],
+          types: ASSEMBLY_TYPES, purposes: effectivePurposeMask.length ? effectivePurposeMask : ['teaching'],
           order: 'changed_desc',
         }),
         listLiveFactRows(tx, { types: [...CONTEXT_FACT_TYPES] }),
       ]);
-      const { rows, claimTurns, preOmissions } = contextWindow(authorized, allLive, nowMs);
+      const { rows, watermark, freshRaw, preOmissions } = contextWindow(authorized, allLive, nowMs);
       const candidates: ContextCandidateItem[] = [];
       const playbooks: (ContextCandidateItem & { antiPattern: boolean; pinned: boolean; legacy: boolean })[] = [];
       const factReaders = snapshotFactReaders(tx);
@@ -266,37 +300,6 @@ export function createLearnerContextAssembler(
         const snapshot = toSnapshot(tx, row);
         if (!(await input.recipientCheck(snapshot))) {
           preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
-          continue;
-        }
-        if (row.type === 'companion.memoryAssertion') {
-          const assertion = candidateFromFact(row, blockId);
-          if (!assertion) continue;
-          let admitted = false;
-          for (const purpose of effectivePurposeMask) {
-            if (!purposeAllows(row.purpose, purpose)) continue;
-            const basis = await assertionSupport(tx, snapshot, purpose, input.currentObject?.id, input.now);
-            if (!basis?.length || basis.some(ref => heldFactIds.has(ref.id))) continue;
-            const reader = factReaders(purpose, () => true);
-            const opened = await Promise.all(basis.map(ref => readAvailable(() =>
-              reader.reopen({ ...workspaceInput(ref), type: ref.type }),
-            )));
-            if (!(await Promise.all(opened.map(f => f && input.recipientCheck(f)))).every(Boolean)) continue;
-            candidates.push({ ...assertion, basis });
-            admitted = true;
-            break;
-          }
-          if (!admitted) preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
-          continue;
-        }
-        if (row.type === 'companion.claim') {
-          const support = await activeClaimSupport(tx, snapshot, nowMs, input.currentObject?.id, heldFactIds);
-          if (!support || !effectivePurposeMask.some(p => [snapshot, ...support].every(f => purposeAllows(f.purpose, p))) ||
-              !(await Promise.all(support.map(f => input.recipientCheck(f)))).every(Boolean)) {
-            preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
-            continue;
-          }
-          const claim = candidateFromFact(row, blockId);
-          if (claim) candidates.push({ ...claim, basis: support.map(f => toWitness(f, 'following')) });
           continue;
         }
         if (row.type === 'learner.playbook') {
@@ -329,7 +332,12 @@ export function createLearnerContextAssembler(
           continue;
         }
         const candidate = candidateFromFact(row, blockId);
-        if (candidate) candidates.push(candidate);
+        if (!candidate && row.type !== 'companion.claim') continue;
+        const basis = MEMORY_TYPES.has(row.type)
+          ? await memoryBasis(tx, snapshot, input, nowMs, effectivePurposeMask, heldFactIds, factReaders)
+          : [];
+        if (!basis) preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
+        else if (candidate) candidates.push({ ...candidate, basis });
       }
       const selected = pickPlaybookRecall(playbooks);
       if (selected.length < playbooks.length)
@@ -351,11 +359,11 @@ export function createLearnerContextAssembler(
           if (!ulidExact.test(rawId)) continue;
           let fact: FactSnapshot | undefined;
           for (const p of effectivePurposeMask) {
-            fact = await readAvailable(() => factReaders(p, () => true).fact(rawId as FactId, { mode: 'following' }));
+            fact = await openFactWith(factReaders(p, () => true), rawId as FactId);
             if (fact) break;
           }
           if (!fact) continue;
-          if (fact.type === 'companion.claim' || fact.type === 'companion.memoryAssertion') continue;
+          if (MEMORY_TYPES.has(fact.type)) continue;
           matched += 1;
           if (!(await input.recipientCheck(fact))) continue;
           const d = asRec(fact.value);
@@ -367,7 +375,6 @@ export function createLearnerContextAssembler(
         }
       }
 
-      const { watermark, freshRaw } = memoryWatermark(authorized, claimTurns);
       for (const row of freshRaw) {
         if (heldFactIds.has(row.id) || !(await input.recipientCheck(toSnapshot(tx, row)))) continue;
         const text = rawEvidenceText(row);
@@ -445,12 +452,13 @@ export async function loadAuthoringBasis(
   ]);
   const context = buildAuthoringBasis({
     ...input, snap, heldFactIds, mistakeCrystals: mistakeCrystalBasisInputs(crystals, heldFactIds),
-    ...(assembledContext ? { assembledContext } : {}),
+    assembledContext,
   });
   const witnessIds = new Set(context.witnessFactIds);
-  const basisFacts = [...snapshots, ...crystals.map(({ fact }) => [fact.ref.id, fact] as const)]
-    .filter(([id]) => snapshots.has(id) || witnessIds.has(id));
-  return { context, snapshots: new Map([...basisFacts, ...craft.facts.map(f => [f.ref.id, f] as const)]), craftPlaybooks: craft.playbooks };
+  const basis = new Map(snapshots);
+  for (const { fact } of crystals) if (basis.has(fact.ref.id) || witnessIds.has(fact.ref.id)) basis.set(fact.ref.id, fact);
+  for (const fact of craft.facts) basis.set(fact.ref.id, fact);
+  return { context, snapshots: basis, craftPlaybooks: craft.playbooks };
 }
 
 const recallTextList = (value: unknown) =>
@@ -609,7 +617,7 @@ async function collectCognitionB6Signals(
         ctx.factReaders(validPurpose!, () => true).reopen({ id: bi.id, rev: bi.rev, accessEpoch: bi.accessEpoch, mode: bi.mode }),
       );
       if (!opened || !(await ctx.recipientCheck(opened))) { basisOk = false; break; }
-      basis.push({ id: opened.ref.id, rev: opened.ref.rev, epoch: opened.accessEpoch, type: opened.type, mode: bi.mode });
+      basis.push(toWitness(opened, bi.mode));
     }
     if (!basisOk) { omissions.push({ cause: 'purpose_denied', blockId: 'B6', count: 1 }); continue; }
     const recordStopping = (raw: unknown) => {
@@ -662,7 +670,7 @@ async function collectCognitionB6Signals(
     let label = kcId.slice(0, 12);
     if (ulidExact.test(kcId) && !ctx.heldFactIds.has(kcId)) {
       for (const p of ctx.effectivePurposeMask) {
-        const snap = await readAvailable(() => ctx.factReaders(p, () => true).fact(kcId as FactId, { mode: 'following' }));
+        const snap = await openFactWith(ctx.factReaders(p, () => true), kcId as FactId);
         if (snap && (await ctx.recipientCheck(snap))) {
           const title = asStr(asRec(snap.value).title, 20) || asStr(asRec(snap.value).canonicalName, 20);
           if (title) label = title;

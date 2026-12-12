@@ -1,3 +1,4 @@
+import { matchesC5Refusal } from './today-c5-signals.ts';
 import type { PlanRule } from './rules.ts';
 import type { PlanCandidate } from './today.ts';
 
@@ -63,8 +64,10 @@ export function stableExamAssetTopics(policy: ExamTaperPolicy, assets: readonly 
   readonly subject?: string;
   readonly masteryLevel: string;
   readonly retrievability: number | null;
-}[]) {
-  return [...new Set(assets.filter(asset => asset.masteryLevel === 'solid' && (asset.retrievability === null || asset.retrievability >= 0.7) &&
+}[], refusedTopics: readonly string[] = []) {
+  return [...new Set(assets.filter(asset => asset.masteryLevel === 'solid' &&
+    !matchesC5Refusal({ title: asset.title, topic: asset.subject ?? '' }, refusedTopics) &&
+    (asset.retrievability === null || asset.retrievability >= 0.7) &&
     (!policy.scope.length || policy.scope.includes(asset.title) || (asset.subject !== undefined && policy.scope.includes(asset.subject))))
     .map(asset => asset.title))].slice(0, 3);
 }

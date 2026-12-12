@@ -1,6 +1,8 @@
 import { derivationId, factId, type DerivationId, type FactSnapshot, type ReadContext, type Tick } from '@mangekyo/kernel';
 import { helpRef } from './help-exposure-values.ts';
-import { isTick, ITEM_ID_PATTERN, parseUniqueList, sameRevisionRef, utcTimestamp } from './validation.ts';
+import {
+  factIdParser, isTick, ITEM_ID_PATTERN, parseEnum, parseUniqueList, patternParser, sameRevisionRef, utcTimestamp,
+} from './validation.ts';
 import { object } from './study-values.ts';
 import {
   sameWorkbookJson, workbookGradingVersion, workbookPaper, workbookRequestId, workbookRubricGradingVersion,
@@ -73,24 +75,20 @@ export const matchesControlledSubmission = (
 export const insideFrozenPosttestWindow = (observation: { admittedAt: Tick; submittedAt: string }, window: RetentionWindow, effectiveTick: Tick) =>
   BigInt(observation.admittedAt) > BigInt(effectiveTick) && observation.submittedAt >= posttestOpensAt(window) && observation.submittedAt <= window.through;
 
+const invalidForecast = () => new Error('保持预测请求格式无效。');
+const forecastItem = patternParser(ITEM_ID_PATTERN, invalidForecast);
+const priorAttempt = factIdParser(() => new Error('需要记录标识。'));
+
 export function retentionFreezeRequest(input: Record<string, unknown>) {
-  const { requestId, itemId, priorAttemptIds = [], through, condition = 'same-item' } = input;
-  if (typeof itemId !== 'string' || !ITEM_ID_PATTERN.test(itemId) || (condition !== 'same-item' && condition !== 'variant')) {
-    throw new Error('保持预测请求格式无效。');
-  }
-  const ids = parseUniqueList(
-    priorAttemptIds, 10,
-    id => { if (typeof id !== 'string') throw new Error('需要记录标识。'); return factId(id); },
-    id => id, () => new Error('保持预测请求格式无效。'),
-  ).sort();
-  return {
-    requestId: workbookRequestId(requestId), itemId, priorAttemptIds: ids, through: retentionDeadline(through),
-    condition: condition === 'variant' ? ('variant' as const) : ('same-item' as const),
-  };
+  const { requestId, priorAttemptIds = [], through, condition: requested = 'same-item' } = input;
+  const itemId = forecastItem(input.itemId);
+  const condition = parseEnum(requested, ['same-item', 'variant'], invalidForecast);
+  const ids = parseUniqueList(priorAttemptIds, 10, priorAttempt, id => id, invalidForecast).sort();
+  return { requestId: workbookRequestId(requestId), itemId, priorAttemptIds: ids, through: retentionDeadline(through), condition };
 }
 
 export function retentionFollowupRequest(input: Record<string, unknown>) {
-  if (Object.keys(input).length !== 2) throw new Error('保持预测请求格式无效。');
+  if (Object.keys(input).length !== 2) throw invalidForecast();
   const scheduledAt = retentionDeadline(input.scheduledAt);
   return {
     requestId: workbookRequestId(input.requestId), scheduledAt,

@@ -1,4 +1,6 @@
-import { readFactsWithRevs, readFactOrigin, searchFactsLexical, type FactId, type ReadTransaction } from '@mangekyo/kernel';
+import {
+  listRevisionProvenance, readFactsWithRevs, searchFactsLexical, type FactId, type ReadTransaction, type Revision,
+} from '@mangekyo/kernel';
 
 export type WorkspaceAccessRow = Pick<Awaited<ReturnType<typeof searchFactsLexical>>['rows'][number],
   'id' | 'type' | 'rev' | 'purpose' | 'createdTick' | 'author'>;
@@ -28,8 +30,21 @@ export async function workspaceAccessCatalog(tx: ReadTransaction, criteria: Work
   });
 }
 
+export async function readWorkspaceAccessRows(tx: ReadTransaction, ids: readonly FactId[]) {
+  const result = new Map<string, WorkspaceAccessRow>();
+  if (!ids.length) return result;
+  const [rows, origins] = await Promise.all([
+    readFactsWithRevs(tx, { ids }),
+    listRevisionProvenance(tx, ids.map(id => ({ id, rev: 1 as Revision }))),
+  ]);
+  const authors = new Map(origins.map(row => [row.id, row.author]));
+  for (const { id, type, currentRev: rev, purpose, createdTick } of rows) {
+    const author = authors.get(id);
+    if (author !== undefined) result.set(id, { id, type, rev, purpose, createdTick, author });
+  }
+  return result;
+}
+
 export async function readWorkspaceAccessRow(tx: ReadTransaction, id: FactId): Promise<WorkspaceAccessRow | null> {
-  const [[row], origin] = await Promise.all([readFactsWithRevs(tx, { ids: [id] }), readFactOrigin(tx, id)]);
-  if (!row || !origin) return null;
-  return { id, type: row.type, rev: row.currentRev, purpose: row.purpose, createdTick: row.createdTick, author: origin.author };
+  return (await readWorkspaceAccessRows(tx, [id])).get(id) ?? null;
 }

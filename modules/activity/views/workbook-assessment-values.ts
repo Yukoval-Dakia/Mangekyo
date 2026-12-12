@@ -8,7 +8,7 @@ import {
 } from './assessment-values.ts';
 import { frozenWorkbookSubmission } from './question-assessment.ts';
 import formalAssessmentSlot from '../slots/workbook-formal-assessment.ts';
-import { openAttachmentReader, optionalRecord, sameJsonValue, sameRevisionRef } from './validation.ts';
+import { openAttachmentReader, optionalRecord, recordParser, sameJsonValue, sameRevisionRef } from './validation.ts';
 import { readWorkbookQuestionAttachments, type WorkbookAttachmentEvidence } from './workbook-attachments.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import {
@@ -38,8 +38,10 @@ export const workbookAssessmentPolicyFor = (paper: WorkbookPaper) =>
 
 export function checkWorkbookPublication(paper: WorkbookPaper, evidence?: ReadVerifiedAssessmentPublicationEvidence) {
   const release = paper.assessmentRelease;
-  const items = release?.items.filter(item => !paper.questions.some(q => q.id === item.itemId && q.kind === 'bank'));
-  if (!release || !items?.length) return;
+  if (!release) return;
+  const bank = new Set(paper.questions.filter(q => q.kind === 'bank').map(q => q.id));
+  const items = release.items.filter(item => !bank.has(item.itemId));
+  if (!items.length) return;
   return checkAssessmentPublication({ ...release, items }, [workbookTextEvaluator], evidence ?? (() => null));
 }
 
@@ -96,8 +98,7 @@ export function matchingRubricAssessment(
 export function prepareWorkbookRelease(
   value: unknown, paperId: FactId, draft: WorkbookDraft, digest: (text: string) => string,
 ): AssessmentRelease {
-  const row = optionalRecord(value);
-  if (!row) throw new Error('冻结发放格式无效。');
+  const row = recordParser(() => new Error('冻结发放格式无效。'))(value);
   const releaseRef = { id: paperId, rev: 1 as Revision };
   const release = assessmentRelease({ releaseRef, ...row });
   if (!sameRevisionRef(release.releaseRef, releaseRef)) throw new Error('冻结发放须引用本次保存的试卷修订。');
@@ -130,19 +131,18 @@ export function prepareWorkbookRelease(
 }
 
 function parseWorkbookReply(value: unknown, checkLinkBudget: boolean) {
-  const reply = optionalRecord(value);
-  if (!reply || !text(reply.reportedModel, 256)) return null;
-  const { state, reportedModel, feedback, quote, earned, error_stage, materialEvidence: links } = reply;
+  const { state, reportedModel, feedback, quote, earned, error_stage, materialEvidence: links } = optionalRecord(value) ?? {};
+  if (!text(reportedModel, 256)) return null;
   if (
     (error_stage != null && !isAssessmentErrorStage(error_stage)) ||
     (checkLinkBudget && links !== undefined && (!Array.isArray(links) || links.length > 100 || JSON.stringify(links).length > 150_000))
   ) return null;
   if (state === 'insufficient-evidence') return { state, reportedModel } as const;
   if (!text(feedback, 1500) || !text(quote, 500)) return null;
-  const stage = isAssessmentErrorStage(error_stage) ? { error_stage } : {};
-  if (state === 'qualitative') return { state, reportedModel, feedback, quote, ...stage, ...(links !== undefined ? { materialEvidence: links } : {}) } as const;
+  const details = { ...(error_stage == null ? {} : { error_stage }), ...(links === undefined ? {} : { materialEvidence: links }) };
+  if (state === 'qualitative') return { state, reportedModel, feedback, quote, ...details } as const;
   return state === 'scored' && typeof earned === 'number' && Number.isFinite(earned)
-    ? ({ state, reportedModel, feedback, quote, earned, ...stage, ...(links !== undefined ? { materialEvidence: links } : {}) } as const)
+    ? ({ state, reportedModel, feedback, quote, earned, ...details } as const)
     : null;
 }
 
@@ -165,35 +165,36 @@ export function workbookEvaluation(
     state: 'failed' | 'blocked' | 'insufficient-evidence', reason: string, rcpt: WorkbookEvaluation['receipt'] = trace,
   ): WorkbookEvaluation => ({ outcome: { ...key, state, reason }, receipt: rcpt });
   if (receipt.denied) return fail('blocked', '自动评估额度不足。');
+  const mismatch = () => fail('failed', '评估结论、分值或引文无法与冻结标准和作答核对。');
   const reply = parseWorkbookReply(receipt.result, false);
-  if (!reply) return fail('failed', '评估结论、分值或引文无法与冻结标准和作答核对。');
+  if (!reply) return mismatch();
   const observed = { ...trace, reportedModel: reply.reportedModel };
   if (reply.state === 'insufficient-evidence') return fail('insufficient-evidence', '作答无法支持该标准的正式判断。', observed);
-  if (!answer.includes(reply.quote) && !hasAttachments) return fail('failed', '评估结论、分值或引文无法与冻结标准和作答核对。');
+  if (!answer.includes(reply.quote) && !hasAttachments) return mismatch();
   const pairs = new Map<string, { quote: string; materialQuote: string }>();
-  if (reply.materialEvidence !== undefined) {
-    if (!Array.isArray(reply.materialEvidence)) return fail('failed', '评阅引文无法与作答和原文核对。');
-    for (const link of reply.materialEvidence) {
-      const ref = constraints?.criterionRef?.[link?.criterionRef];
-      if (
-        !ref || !text(link.criterionRef, 100) || pairs.has(link.criterionRef) || ref.paragraphId !== link.paragraphId ||
-        !sameJsonValue(ref.charSpan, link.charSpan) || !text(link.quote, 500) || !text(link.materialQuote, 500) ||
-        !answer.includes(link.quote) || !constraints?.paragraphs?.[ref.paragraphId]?.slice(...ref.charSpan).includes(link.materialQuote)
-      ) return fail('failed', '评阅引文无法与作答和原文核对。');
-      pairs.set(link.criterionRef, { quote: link.quote, materialQuote: link.materialQuote });
-    }
+  const { materialEvidence = [] } = reply;
+  if (!Array.isArray(materialEvidence)) return fail('failed', '评阅引文无法与作答和原文核对。');
+  for (const link of materialEvidence) {
+    const ref = constraints?.criterionRef?.[link?.criterionRef];
+    if (
+      !ref || !text(link.criterionRef, 100) || pairs.has(link.criterionRef) || ref.paragraphId !== link.paragraphId ||
+      !sameJsonValue(ref.charSpan, link.charSpan) || !text(link.quote, 500) || !text(link.materialQuote, 500) ||
+      !answer.includes(link.quote) || !constraints?.paragraphs?.[ref.paragraphId]?.slice(...ref.charSpan).includes(link.materialQuote)
+    ) return fail('failed', '评阅引文无法与作答和原文核对。');
+    pairs.set(link.criterionRef, { quote: link.quote, materialQuote: link.materialQuote });
   }
   const links = pairs.size ? { materialEvidence: Object.fromEntries(pairs) } : {};
-  const verified = { ...observed, quote: reply.quote };
+  const verified = { receipt: { ...observed, quote: reply.quote }, ...links };
+  const feedback = { feedback: reply.feedback, evidence: criterion.inputs };
   const stage = reply.error_stage ? { errorStage: reply.error_stage } : {};
   if (reply.state === 'qualitative' && criterion.maximum === null) {
-    return { outcome: { ...key, state: 'qualitative', feedback: reply.feedback, evidence: criterion.inputs, ...stage }, receipt: verified, ...links };
+    return { outcome: { ...key, state: 'qualitative', ...feedback, ...stage }, ...verified };
   }
   if (reply.state === 'scored' && criterion.maximum !== null && reply.earned >= 0 && reply.earned <= criterion.maximum) {
-    const scored = { ...key, state: 'scored' as const, earned: reply.earned, feedback: reply.feedback, evidence: criterion.inputs };
-    return { outcome: reply.earned < criterion.maximum ? { ...scored, ...stage } : scored, receipt: verified, ...links };
+    const scored = { ...key, state: 'scored' as const, earned: reply.earned, ...feedback };
+    return { outcome: reply.earned < criterion.maximum ? { ...scored, ...stage } : scored, ...verified };
   }
-  return fail('failed', '评估结论、分值或引文无法与冻结标准和作答核对。');
+  return mismatch();
 }
 
 async function readAssessmentAttempt(read: Pick<ReadContext, 'fact'>, scope: WorkbookAssessmentScope) {
@@ -225,6 +226,7 @@ export async function gatherWorkbookAssessment(
     catch { throw new AssessmentInputUnavailable(); }
   }
   const openAttachment = openAttachmentReader(read, unavailable);
+  const byItem = new Map(release.items.map(item => [item.itemId, item]));
   const attachmentEntries: [string, readonly WorkbookAttachmentEvidence[]][] = [];
   for (const item of release.items) {
     const expected = attempt.questionAttachments?.[item.itemId];
@@ -236,13 +238,11 @@ export async function gatherWorkbookAssessment(
   const input: FrozenWorkbookAssessmentInputs = {
     release,
     submission: frozenWorkbookSubmission(release, submissionRef, attempt.answers, attempt.questionAttachments),
-    questions: Object.fromEntries(
-      paper.questions.flatMap(q => {
-        const item = releaseItemOf(paper, q.id);
-        const rubric = !item ? undefined : q.kind === 'bank' ? bankTextRubric(item) : q.kind === 'rubric' ? q.rubric : undefined;
-        return rubric ? [[q.id, { prompt: formatQuestionPromptWithSharedMaterials(q), rubric }]] : [];
-      }),
-    ),
+    questions: Object.fromEntries(paper.questions.flatMap(q => {
+      const item = byItem.get(q.id);
+      const rubric = !item ? undefined : q.kind === 'bank' ? bankTextRubric(item) : q.kind === 'rubric' ? q.rubric : undefined;
+      return rubric ? [[q.id, { prompt: formatQuestionPromptWithSharedMaterials(q), rubric }]] : [];
+    })),
     ...(attachmentEntries.length ? { questionAttachments: Object.fromEntries(attachmentEntries) } : {}),
     independent: independentlyAuthoredPaper(paper) && independentlyAuthoredPaper(attempt.paper),
     consent: attempt.assessmentConsent === workbookAssessmentConsent ? true : (attempt.assessmentConsent ?? false),

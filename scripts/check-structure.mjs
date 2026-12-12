@@ -1594,6 +1594,26 @@ function isServiceBag(slots, members, declarations) {
   return operations.every(s => s.primitiveInputs) && (callbacksOnly || operations.some(s => s.returnsVoid || s.asynchronous));
 }
 
+// A string-indexed any parameter can supply arbitrarily many callbacks without declaring a single one.
+function untypedDictionary(type, declarations, seen = new Set()) {
+  if (!type || seen.has(type)) return false;
+  seen.add(type);
+  if (ts.isParenthesizedTypeNode(type)) return untypedDictionary(type.type, declarations, seen);
+  if (ts.isUnionTypeNode(type) || ts.isIntersectionTypeNode(type)) {
+    return type.types.some(part => untypedDictionary(part, declarations, seen));
+  }
+  if (ts.isTypeReferenceNode(type)) {
+    const name = type.typeName.text;
+    const [key, value] = type.typeArguments ?? [];
+    if (name === 'Record') return key?.kind === ts.SyntaxKind.StringKeyword && value?.kind === ts.SyntaxKind.AnyKeyword;
+    if (['Readonly', 'Required', 'Partial'].includes(name)) return untypedDictionary(key, declarations, seen);
+    return untypedDictionary(declarations.get(name), declarations, seen);
+  }
+  if (ts.isTypeAliasDeclaration(type)) return untypedDictionary(type.type, declarations, seen);
+  return bagMembers(type, declarations).some(m => ts.isIndexSignatureDeclaration(m) &&
+    m.parameters[0]?.type?.kind === ts.SyntaxKind.StringKeyword && m.type?.kind === ts.SyntaxKind.AnyKeyword);
+}
+
 function findModulePortsBags(relToRoot, sourceFile) {
   const hits = [];
   const declarations = new Map();
@@ -1608,6 +1628,10 @@ function findModulePortsBags(relToRoot, sourceFile) {
     if (iface || ts.isTypeAliasDeclaration(node) || (inline && node.type)) {
       const name = inline ? '' : node.name.text;
       const type = iface ? node : node.type;
+      if (inline && untypedDictionary(type, declarations)) {
+        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: untyped parameter dictionary`);
+        return;
+      }
       // Different union alternatives never supply services to one another.
       for (const part of ts.isUnionTypeNode(type) ? type.types : [type]) {
         const members = bagMembers(part, declarations);

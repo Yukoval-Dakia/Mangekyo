@@ -1,12 +1,11 @@
 import {
-  requestCompletion, TeachingError, type CompletionTransport, type ProviderHooks, type TeachingProvider,
+  requestCompletion, TeachingError, type CompletionTransport,
 } from '@mangekyo/executor-llm-transport';
 import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import {
   createAuthorizedFactReader,
   isFactUnavailable,
   listLiveFactRows,
-  listFactsStatus,
   readAvailable,
   type Db,
   type FactId,
@@ -24,10 +23,7 @@ import { resolveSource } from '../knowledge/source-read.ts';
 export function facultyModelBudget(usd: number) {
   let remaining = Math.floor(usd * 1_000_000);
   return (routeId: string, authorize: () => Promise<void>): CompletionTransport => {
-    const transport: CompletionTransport = async (
-      endpoint: string, body: string, key: string | undefined, requestId: string,
-      hooks: ProviderHooks, provider: TeachingProvider, signal?: AbortSignal,
-    ) => {
+    const transport: CompletionTransport = async (endpoint, body, key, requestId, hooks, provider, signal) => {
       const rates = JSON.parse(process.env.MANGEKYO_FACULTY_MODEL_RATES ?? '{}') as Record<
         string,
         { model: string; inputPerMillion: number; outputPerMillion: number }
@@ -94,10 +90,7 @@ export const isResearchUnavailable = (error: unknown, statuses?: readonly number
 
 export { trySync } from '../core/read-support.ts';
 
-export const safeInstant = (value: string): number => {
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : Number.NaN;
-};
+export const safeInstant = (value: string): number => Date.parse(value);
 
 export const canonicalInstant = (value: string, message = '实证时刻无效。'): number => {
   const ms = Date.parse(value);
@@ -132,8 +125,6 @@ export async function readLiveFact(tx: ReadTransaction, id: FactId, type?: strin
   const [row] = await listLiveFactRows(tx, { ids: [id], ...(type !== undefined && { types: [type] }) });
   return row ? liveRow(row) : null;
 }
-
-export const factExists = async (tx: ReadTransaction, id: FactId): Promise<boolean> => (await listFactsStatus(tx, [id])).length > 0;
 
 export async function recheckFactBasis(
   tx: ReadTransaction,

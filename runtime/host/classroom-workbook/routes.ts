@@ -1,7 +1,7 @@
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { readFactCollection } from '@mangekyo/kernel/host-api';
 import {
-  canonicalJsonString, commandId, createCommandReadContext, factId, isFactUnavailable, LifecycleError,
+  canonicalJsonString, createCommandReadContext, factId, isFactUnavailable, LifecycleError,
   listActiveFactsByTypes, mapKernelError, parseManifest, readEffectiveDerivation, readFactCommandBirth, snapshotFactReaders,
   type CanonicalEvidenceSliceV1, type CommandHooks, type Db, type DurableJobManager, type ExternalSourceCheck,
   type FactId, type ModelCompetitionOutputV1, type ReadTransaction,
@@ -18,7 +18,6 @@ import {
 } from '@mangekyo/module-activity/views/node-practice-candidates';
 import {
   practiceInput, practiceSubmission, ridingPaper, ridingPracticeCommand, ridingPracticePurpose, ridingPracticeType,
-  type PracticeInput,
 } from '@mangekyo/module-activity/views/practice-values';
 import type { PracticeAttempt, PracticeView } from '@mangekyo/module-activity/views/practice';
 import {
@@ -54,7 +53,8 @@ import {
   finalizeNodePracticeSelection, nodePracticeRequest, quickPaperReceipt, readNodeQuickPaperReplay, selectQuestionsForConceptNode,
 } from '@mangekyo/module-plan/views/node-practice';
 import {
-  captureBlindDrop, clientRequest, createExternalSourceReader, createStudioCommandHooks, endpointFactId, intakeIdFor,
+  captureBlindDrop, createExternalSourceReader, createStudioCommandHooks, endpointCommand, endpointFactId, endpointRequestId,
+  intakeIdFor, parseRequest,
   loadAuthorizedRecordFlowSnapshot, openStudioEndpointHost, readBody, readJsonBody, RequestError, runAbortable,
   sendJson, stableId, storageRead, studioHost, studyMethodRoutePack, submittedWatermark,
   type openIntake, type RoutePack, type StudioRouteKit,
@@ -144,9 +144,8 @@ export function readWorkbookDisplayAccess(db: Db, paper: string, attempt: string
   const host = studioHost(db);
   const unavailableMsg = '找不到这次作答的展示记录。';
   return host.snapshot(async tx => {
-    const read = host.read(tx, 'storage');
     try {
-      const { attempt: work } = await loadWorkbookAttempt(read, factId(paper), factId(attempt), unavailableMsg);
+      const { attempt: work } = await loadWorkbookAttempt(storageRead(tx), factId(paper), factId(attempt), unavailableMsg);
       const items: { id: FactId; rev: number; teaching: boolean; paperRev: number; numbers: number[] }[] = [];
       let hasMore = false;
       let cursor = after ? factId(after) : undefined;
@@ -158,6 +157,8 @@ export function readWorkbookDisplayAccess(db: Db, paper: string, attempt: string
           limit: 100,
         });
         if (!rows.length) break;
+        const read = snapshotFactReaders(tx)('storage', () => true);
+        await read.preloadFollowing(rows.map(row => row.id));
         for (const { id } of rows) {
           const fact = await read.fact(id, { mode: 'following' });
           let display: ReturnType<typeof workbookPresentation>;
@@ -223,7 +224,7 @@ const faultBacktraces = (attemptId: string, data: unknown): FaultBacktraceMistak
 
 export async function loadFaultPatternsForLearner(db: Db, conceptId?: string) {
   return openStudioEndpointHost(db).snapshot(async tx => {
-    const read = openStudioEndpointHost(db).read(tx, storagePurpose);
+    const read = snapshotFactReaders(tx)(storagePurpose, () => true);
     const crystals: FaultMistakeCrystalSource[] = [];
     const attributed = new Set<string>();
     for await (const snap of scanTypedFacts(tx, read, mistakeCrystalType, {
@@ -315,9 +316,9 @@ export async function issueGraphQuickPaperResponse(
     const gated = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true, base: read });
     const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing));
     if (!graph.nodes.some(node => node.id === nodeId)) throw new RequestError(404, '找不到这个知识点。');
-    const prereqIds = new Set(graph.edges.filter(e => e.kind === 'prereq_of' && e.toId === nodeId).map(e => e.fromId));
+    const prereqIds = graph.edges.filter(e => e.kind === 'prereq_of' && e.toId === nodeId).map(e => e.fromId);
     const targetScopeIds = new Set<FactId>([nodeId, ...prereqIds]);
-    const links = [...graph.questionConceptLinks.filter(l => targetScopeIds.has(l.conceptId))];
+    const links = graph.questionConceptLinks.filter(l => targetScopeIds.has(l.conceptId));
     const seenLinkKeys = new Set(links.map(l => `${l.questionId}:${l.conceptId}`));
     const assetRows = await listActiveFactsByTypes(tx, { types: ['content.asset'], purpose: 'storage', limit: 256 });
     for (const row of assetRows.rows) {
@@ -335,7 +336,6 @@ export async function issueGraphQuickPaperResponse(
         }
       }
     }
-    const graphWithKcLinks = { ...graph, questionConceptLinks: links };
     const replay = await readNodeQuickPaperReplay(paperIds, links, id =>
       workbook.readPaperSnapshot(tx, factId(id)).then(
         snapshot => snapshot.paper,
@@ -345,19 +345,22 @@ export async function issueGraphQuickPaperResponse(
     if (replay?.conflict) throw new RequestError(409, '原组题依据已撤回。');
     if (replay?.body) return { kind: 'replay' as const, body: replay.body };
     const questions: NodePracticeQuestion[] = [];
-    const seenQuestions = new Set<FactId>();
+    const byQuestion = Map.groupBy(links, link => link.questionId);
     const materialIds = new Set<FactId>();
     const solutions = new Map<FactId, { readonly answer?: string; readonly rubric?: string }>();
     const verifiedQuestionIds = new Set<FactId>();
     const slotReader = readCurrentQuestionVerification(tx);
-    for (const link of links) {
-      if (seenQuestions.has(link.questionId)) continue;
-      const opened = await openFact(gated, link.questionId);
-      const conceptIds = [...new Set(links.filter(l => l.questionId === link.questionId).map(l => l.conceptId))];
+    for (const [id, related] of byQuestion) {
+      const opened = await openFact(gated, id);
+      if (!opened) continue;
+      const conceptIds = [...new Set(related.map(link => link.conceptId))];
+      const source = { id, rev: opened.ref.rev, conceptIds };
       if (opened?.type === 'content.asset') {
         const asset = parseAsset(opened.value);
         for (const source of asset.basis ?? []) if (source.type === 'activity.textMaterial') materialIds.add(source.id);
-        if (asset.kind === 'question' && questionPrompt(asset).trim()) {
+        if (asset.kind === 'question') {
+          const prompt = questionPrompt(asset);
+          if (!prompt.trim()) continue;
           const sharedMaterials = await resolveQuestionSharedMaterials(gated, asset);
           if (sharedMaterials.length !== asset.blocks.filter(block => block.body.kind === 'sharedMaterial').length) continue;
           const { answer, rubric } = questionContractHints(asset);
@@ -367,18 +370,13 @@ export async function issueGraphQuickPaperResponse(
             { mode: 'following' },
           ).catch(() => null);
           if (verSlot?.outcome.kind === 'value' && verSlot.outcome.value.status === 'ready') verifiedQuestionIds.add(opened.ref.id);
-          seenQuestions.add(opened.ref.id);
-          questions.push({
-            id: opened.ref.id, rev: opened.ref.rev, kind: 'content.asset', prompt: questionPrompt(asset), conceptIds,
-            ...(sharedMaterials.length ? { sharedMaterials } : {}),
-          });
+          questions.push({ ...source, kind: opened.type, prompt, ...(sharedMaterials.length ? { sharedMaterials } : {}) });
         }
       } else if (opened?.type === 'activity.workspaceEntry') {
         const value = workspaceEntry(opened.value);
         if (value.kind === 'question' && value.body.trim()) {
-          seenQuestions.add(opened.ref.id);
           questions.push({
-            id: opened.ref.id, rev: opened.ref.rev, kind: 'activity.workspaceEntry', prompt: value.body, conceptIds,
+            ...source, kind: opened.type, prompt: value.body,
             ...(value.answer !== undefined ? { answer: value.answer } : {}),
             ...(value.rubric !== undefined ? { rubric: value.rubric } : {}),
           });
@@ -399,7 +397,7 @@ export async function issueGraphQuickPaperResponse(
       activeMisconceptionConceptIds: new Set(),
     });
     const legacyInput = buildNodePracticeInput({
-      graph: graphWithKcLinks,
+      graph: { ...graph, questionConceptLinks: links },
       nodeId,
       masteryByConcept: mastery,
       attempts: evidence.attempts,
@@ -417,7 +415,7 @@ export async function issueGraphQuickPaperResponse(
           rev: q.rev,
           title: q.prompt.slice(0, 80),
           prompt: q.prompt,
-          conceptIds: links.filter(link => link.questionId === q.id).map(link => link.conceptId),
+          conceptIds: byQuestion.get(q.id)!.map(link => link.conceptId),
         })),
       },
     );
@@ -434,10 +432,8 @@ export async function issueGraphQuickPaperResponse(
   const selectionPlan: QuestionSelectionPlan | undefined = pythonHost
     ? finalizeQuestionSelection({
         request: { conceptIds: [nodeId], ...(durationMinutes !== undefined ? { durationMinutes } : {}) },
-        candidates: prepared.selectionInput.candidates,
-        exposureLocks: prepared.selectionInput.exposureLocks,
+        ...prepared.selectionInput,
         infoGain: { kind: 'unavailable', reason: 'information-gain deriver retired' },
-        snap: prepared.selectionInput.snap,
         ...(count !== undefined ? { maxSelected: count } : {}),
       })
     : undefined;
@@ -658,6 +654,7 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
 export function openPractice(db: Db, activity: LoadedModule, hooks: CommandHooks = createStudioCommandHooks()) {
   const host = studioHost(db);
   const handle = host.boundHandler([activity], hooks);
+  const denied = () => new RequestError(403, '这份练习记录当前不可读取。');
   const read = (selected?: FactId): Promise<PracticeView> =>
     host.snapshot(async tx => {
       const history: PracticeAttempt[] = [];
@@ -665,70 +662,50 @@ export function openPractice(db: Db, activity: LoadedModule, hooks: CommandHooks
         history.push({ id: fact.ref.id, ...practiceSubmission(fact.value) });
       }
       const submission = selected ? history.find(({ id }) => id === selected) : history.at(-1);
-      if (selected && !submission) throw new RequestError(403, '这份练习记录当前不可读取。');
+      if (selected && !submission) throw denied();
       return { paper: ridingPaper, submission: submission ?? null, history };
     });
 
   async function replay(attemptId: FactId, input: unknown): Promise<PracticeView | null> {
-    let archived;
-    try {
-      archived = await host.snapshot(async tx => {
-        await assertUnburned(tx, 'fact', [attemptId]);
-        await assertDeletionWatermark(tx, submittedWatermark(input));
-        return practiceSubmission((await createCommandReadContext(tx, ridingPracticePurpose).fact(attemptId, { mode: 'following' })).value);
-      });
-    } catch (error) {
-      return mapKernelError(error, {
-        not_found: () => null,
-        denied: () => {
-          throw new RequestError(403, '这份练习记录当前不可读取。');
-        },
-      });
-    }
-    let data: PracticeInput;
+    const archived = await host.snapshot(async tx => {
+      await assertUnburned(tx, 'fact', [attemptId]);
+      await assertDeletionWatermark(tx, submittedWatermark(input));
+      const fact = await host.read(tx, ridingPracticePurpose).fact(attemptId, { mode: 'following' });
+      return practiceSubmission(fact.value);
+    }).catch(error => mapKernelError(error, {
+      not_found: () => null,
+      denied: () => { throw denied(); },
+    }));
+    if (!archived) return null;
+    const conflict = () => new RequestError(409, '同一个提交标识已经用于不同的作答。');
+    let data;
     try {
       data = practiceInput(input, archived.paper);
     } catch {
-      throw new RequestError(409, '同一个提交标识已经用于不同的作答。');
+      throw conflict();
     }
-    if (archived.feedback.some(({ questionId, answer }) => data.answers[questionId] !== answer))
-      throw new RequestError(409, '同一个提交标识已经用于不同的作答。');
+    if (archived.feedback.some(({ questionId, answer }) => data.answers[questionId] !== answer)) throw conflict();
     return read(attemptId);
   }
 
   return {
     read: () => read(),
     submit: async (input: unknown): Promise<PracticeView> => {
-      const attemptId = factId(stableId('starter-practice', 'riding', clientRequest((input as { requestId?: unknown } | null)?.requestId)));
+      const attemptId = factId(stableId('starter-practice', 'riding', endpointRequestId(input)));
       const prior = await replay(attemptId, input);
       if (prior) return prior;
-      const run = async <T>(work: () => T | Promise<T>, onFail?: (e: unknown) => never) => {
-        try {
-          return await work();
-        } catch (error) {
-          if (error instanceof LifecycleError) throw error;
-          const accepted = await replay(attemptId, input);
-          if (accepted) return accepted;
-          if (onFail) onFail(error);
-          throw error;
-        }
-      };
-      const data = await run(
-        () => practiceInput(input),
-        error => {
-          throw new RequestError(400, error instanceof Error ? error.message : '练习提交格式无效。');
-        },
-      );
-      if ('submission' in data) return data;
-      await run(() =>
-        handle({
-          purpose: ridingPracticePurpose,
-          type: ridingPracticeCommand,
-          id: commandId(stableId('submit-starter-practice', attemptId)),
-          deletionWatermark: submittedWatermark(input),
-          input: { id: attemptId, data },
-        }),
-      );
+      try {
+        const data = parseRequest(() => practiceInput(input), '练习提交格式无效。');
+        await handle(endpointCommand(
+          ridingPracticePurpose, ridingPracticeCommand, stableId('submit-starter-practice', attemptId),
+          { id: attemptId, data }, submittedWatermark(input),
+        ));
+      } catch (error) {
+        if (error instanceof LifecycleError) throw error;
+        const accepted = await replay(attemptId, input);
+        if (accepted) return accepted;
+        throw error;
+      }
       return read(attemptId);
     },
   };

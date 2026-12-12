@@ -35,7 +35,7 @@ import { playbookType } from '@mangekyo/module-learner/views/playbook';
 import { learnerPreferenceType } from '@mangekyo/module-learner/views/preference-values';
 import { preferenceUnderstanding } from '@mangekyo/module-learner/views/understanding';
 import { classifyMasteryState, DAY_MS, masteryCrossing, num, toConceptMasteryStatus } from '@mangekyo/module-learner/views/mastery';
-import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { forecastType, type CognitionPriorBeliefMeta, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import {
   projectWeaknessAndErrorSummary, type WeaknessAndErrorSummaryView, type WeaknessErrorSample,
@@ -101,12 +101,7 @@ type MemoryOverviewItem = RefHead & {
 };
 export type MemoryOverviewResponse = Awaited<ReturnType<typeof readMemoryOverview>>;
 
-const EMPTY_FLOW_SNAP: FlowGraphSnapshot = {
-  factsById: new Map(), neighborsById: new Map(), upstreamById: new Map(), downstreamById: new Map(),
-  onboardingTaggedIds: new Set(), attemptsByFact: new Map(), assessmentsByKey: new Map(),
-  assertionsByRef: new Map(), turnsByRef: new Map(), feedbackByTurnId: new Map(),
-  paperIdsByQuestion: new Map(), paperIdsByMaterial: new Map(),
-};
+const EMPTY_FLOW_SNAP = indexRecordFlowSnapshot([], []);
 const asRecord = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
 const parseJsonInput = (v: unknown) => asRecord(typeof v === 'string' ? JSON.parse(v) : v);
 const cmpKey = (a: string | bigint, b: string | bigint) => (a < b ? -1 : a > b ? 1 : 0);
@@ -291,14 +286,13 @@ function collectAttemptEvidence({ attempts, concepts, qConcepts }: GlassBoxInput
 
   for (const { fact, attempt } of attempts) {
     const rawHelp = asRecord(fact.value)?.helpLevel;
-    const fbByItem = new Map(attempt.feedback.map(f => [f.questionId, f]));
     const submittedMs = Date.parse(attempt.submittedAt) || 0;
     const href = `/papers/${attempt.paperId}`;
     const ref = { id: fact.ref.id, rev: fact.ref.rev, href };
-    for (const q of attempt.paper.questions) {
+    for (const [index, q] of attempt.paper.questions.entries()) {
       const linked = qConcepts.get(q.sourceQuestionRef?.id ?? q.id);
       if (!linked) continue;
-      const fb = fbByItem.get(q.id);
+      const fb = attempt.feedback[index]; // workbookAttempt restores feedback to paper order.
       const outcome = fb?.result === 'correct' || fb?.result === 'incorrect' || fb?.result === 'partial' ? fb.result : 'unknown';
       const itemHelp = asRecord(fb)?.helpLevel;
       const helpStr = typeof itemHelp === 'string' ? itemHelp : typeof rawHelp === 'string' ? rawHelp : '';
@@ -623,7 +617,7 @@ export async function readMemoryOverview(tx: ReadTransaction, asOf: string, opti
 }
 
 export async function readActiveMisconceptionConceptIds(
-  tx: ReadTransaction, readStorage: Pick<ReadContext, 'fact'>, check: ExternalSourceCheck,
+  tx: ReadTransaction, readStorage: OverviewReader, check: ExternalSourceCheck,
 ): Promise<ReadonlySet<string>> {
   const active = new Set<string>();
   const live = await listLiveFactRows(tx, { types: [memoryAssertionType], order: 'changed_desc' });
@@ -632,13 +626,13 @@ export async function readActiveMisconceptionConceptIds(
     const d = asRecord(r.data);
     return Boolean(d && String(d.version) === '2' && d.kind === 'misconception' && 'belief' in d);
   });
-  for (const row of rows.slice(0, 64)) {
-    if (superseded?.has(row.id)) continue;
-    const fact = await openFactWith(readStorage, row.id);
-    const data = fact ? trySync(() => extractedUnderstanding(fact.value)) : undefined;
-    if (!fact || !data || !data.belief || data.belief.forgotten || data.scope.kind !== 'object') continue;
+  const current = rows.slice(0, 64).filter(row => !superseded?.has(row.id));
+  const verify = overviewSourceCheck(check);
+  for await (const { fact } of openOverviewFacts(readStorage, current)) {
+    const data = trySync(() => extractedUnderstanding(fact.value));
+    if (!data?.belief || data.belief.forgotten || data.scope.kind !== 'object') continue;
     if (hypothesisStatus(data) === 'disputed') continue;
-    const evidence = await openUnderstandingEvidence(tx, data, overviewSourceCheck(check));
+    const evidence = await openUnderstandingEvidence(tx, data, verify);
     if (!evidence) continue;
     const reviewed = reviewUnderstanding(fact.ref.id, data, evidence.sources);
     if (reviewed.kind === 'value' && reviewed.value.outcome.kind === 'supported') active.add(data.scope.object);

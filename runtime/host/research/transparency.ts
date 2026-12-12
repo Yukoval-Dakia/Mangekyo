@@ -1,11 +1,11 @@
 import {
-  createCommandReadContext, createPropagationHooks, derivationId, factId, isFactUnavailable, listFactIds, parseManifest,
+  createPropagationHooks, derivationId, factId, isFactUnavailable, listFactIds, parseManifest,
   readable, readEffectiveDerivation, readLearnerClock, revalidateManifest, snapshotFactReaders, stableId, storeSettledValue,
-  type BusWitness, type CriterionObservationV2, type Db, type DbTransaction, type ExternalSourceCheck, type FactId,
-  type FactSnapshot, type LearnerId, type ManifestInput, type ReadContext, type ReadTransaction, type Revision,
+  type BusWitness, type Db, type DbTransaction, type ExternalSourceCheck, type FactId,
+  type FactSnapshot, type LearnerId, type ManifestInput, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
-  countPaperConceptQuestions, mapConceptForecastInputs, readConceptAttemptEvidence, type ConceptEvidenceRow,
+  conceptForecastSignals, countPaperConceptQuestions, matchConceptLinks, readConceptAttemptEvidence, type ConceptEvidenceRow,
 } from '@mangekyo/module-activity/views/concept-evidence';
 import { projectGraphMastery, withCapturedPaperReview } from '@mangekyo/module-activity/views/graph-mastery-evidence';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
@@ -19,20 +19,19 @@ import { projectPastWorkContrastPairs } from '@mangekyo/module-content/views/arc
 import {
   composeKnowledgeGraphResponse, readAuthorizedKnowledgeGraph, type KnowledgeGraphNodeDraft, type QuestionConceptLink,
 } from '@mangekyo/module-content/views/knowledge-graph-overview';
-import { extractProbabilisticForecastInputs } from '@mangekyo/module-learner/views/diagnosis-slice';
 import {
-  extractConceptForecastSignals, projectBatchConceptMastery, projectCalibrationSummary,
-  type CalibrationInputRecord, type ConceptMasteryView,
+  projectBatchConceptMastery, projectCalibrationSummary,
+  type ConceptMasteryView,
 } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { eventAttributedKcIds, eventKcPartialScore } from '@mangekyo/module-learner/views/evidence-slice-v2';
-import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
+import { pushToMap } from '@mangekyo/module-activity/views/validation';
 import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '@mangekyo/module-learner/views/weakness-error-summary';
 import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '@mangekyo/module-plan/views/archetype-folding-input';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '@mangekyo/module-plan/views/exam-score-forecast';
 import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '@mangekyo/module-plan/views/fire-credit';
 import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay } from '@mangekyo/module-plan/views/knowledge-graph-motif';
 import { projectMetacognitivePatterns } from '@mangekyo/module-plan/views/metacognitive-patterns';
-import { planRule, planRuleType } from '@mangekyo/module-plan/views/rules';
+import { planRule, planRuleType, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { openMemoryNetwork, type MemoryNetworkView } from './memory-network.ts';
@@ -68,11 +67,7 @@ export async function gatherWeaknessOverview(
   const uncorrectedRefsByConcept = new Map<FactId, WeaknessEvidenceRef[]>();
   const paperBySubmission = new Map<string, FactId>();
   const seen = new Set<string>();
-  const conceptByQuestion = new Map<FactId, Map<Revision, FactId[]>>();
-  for (const { questionId, questionRev, conceptId } of input.links) {
-    const byRev = conceptByQuestion.get(questionId) ?? conceptByQuestion.set(questionId, new Map()).get(questionId)!;
-    (byRev.get(questionRev) ?? byRev.set(questionRev, []).get(questionRev)!).push(conceptId);
-  }
+  const match = matchConceptLinks(input.read, input.links, isFactUnavailable);
   for (const { id, rev, attempt, fact, appeals } of attemptFacts) {
     paperBySubmission.set(id, factId(attempt.paperId));
     const formal = attempt.paper.assessmentRelease
@@ -102,26 +97,13 @@ export async function gatherWeaknessOverview(
     for (const itemId of eligible) {
       if (corrected.has(itemId)) continue;
       const q = byItem.get(itemId)!;
-      const source = q.sourceQuestionRef;
-      const byRev = source ? conceptByQuestion.get(factId(source.id)) : undefined;
-      let conceptIds = source ? (byRev?.get(source.rev) ?? []) : [];
-      if (source && byRev) {
-        for (const r of byRev.keys()) {
-          if (!conceptIds.length && r > source.rev && (await widenedRevOr(input.read, factId(source.id), source.rev, r, isFactUnavailable))) {
-            conceptIds = byRev.get(r)!;
-          }
-        }
-      }
-      const allConceptIds = [...new Set([...conceptIds, ...(q.conceptIds ?? [])])];
-      for (const conceptId of allConceptIds) {
+      const matched = await match(q.sourceQuestionRef);
+      for (const conceptId of new Set([...matched.map(link => link.conceptId), ...(q.conceptIds ?? [])])) {
         if (!counted.has(conceptId)) {
           counted.add(conceptId);
           uncorrectedByConcept.set(conceptId, (uncorrectedByConcept.get(conceptId) ?? 0) + 1);
         }
-        uncorrectedRefsByConcept.set(conceptId, [
-          ...(uncorrectedRefsByConcept.get(conceptId) ?? []),
-          { id, rev, itemId, href: `/papers/${attempt.paperId}` },
-        ]);
+        pushToMap(uncorrectedRefsByConcept, conceptId, { id, rev, itemId, href: `/papers/${attempt.paperId}` });
       }
     }
   }
@@ -176,22 +158,11 @@ const examReconciliationSlot = 'predict.reconciliation';
 const examForecastMethod = 'plan/weighted-exam-score@1';
 const examHooks = createPropagationHooks([]);
 
-type BasisRef = { id: FactId; rev: Revision; type: string };
 type ExamEvidence = {
-  read: Pick<ReturnType<typeof createCommandReadContext>, 'fact'>;
-  graph: { nodes: readonly { id: FactId; rev: Revision; factType: string; title: string; aliases: readonly string[] }[] };
-  attempts: readonly {
-    conceptId: FactId;
-    submission: BasisRef;
-    questionId: FactId;
-    itemId?: string;
-    occurredAt: string;
-    outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
-    scoreNorm?: number;
-    exposure: string;
-    criteria?: readonly CriterionObservationV2[];
-    basisRefs: readonly BasisRef[];
-  }[];
+  read: Pick<ReadContext, 'fact'>;
+  graph: { nodes: readonly Pick<KnowledgeGraphNodeDraft, 'id' | 'rev' | 'factType' | 'title' | 'aliases'>[] };
+  attempts: readonly Pick<ConceptEvidenceRow, 'conceptId' | 'submission' | 'questionId' | 'itemId' | 'occurredAt'
+    | 'outcome' | 'scoreNorm' | 'exposure' | 'criteria' | 'basisRefs'>[];
   mastery: ReadonlyMap<FactId, { status: string }>;
   retention: {
     reconciliations: readonly {
@@ -214,18 +185,27 @@ type ExamEvidence = {
   };
 };
 
+type ExamTarget = { exam: Extract<PlanRule, { kind: 'exam' }>; fact: FactSnapshot };
+
 export async function readExamForecastTarget(tx: ReadTransaction, day: string) {
-  const read = createCommandReadContext(tx, 'storage');
-  const exams = [];
-  for (const id of await listFactIds(tx, { types: [planRuleType], purpose: 'storage' })) {
-    const fact = await readable(() => read.fact(id, { mode: 'following' }));
-    const exam = fact?.type === planRuleType ? planRule(fact.value) : undefined;
-    if (exam?.kind === 'exam' && exam.date >= day) exams.push({ exam, fact: fact! });
+  const ids = await listFactIds(tx, { types: [planRuleType], purpose: 'storage' });
+  let target: ExamTarget | undefined;
+  const batchSize = 128;
+  for (let start = 0; start < ids.length; start += batchSize) {
+    const read = snapshotFactReaders(tx)('storage', () => true);
+    const batch = ids.slice(start, start + batchSize);
+    await read.preloadFollowing(batch);
+    for (const id of batch) {
+      const fact = await readable(() => read.fact(id, { mode: 'following' }));
+      if (fact?.type !== planRuleType) continue;
+      const exam = planRule(fact.value);
+      if (exam.kind !== 'exam' || exam.date < day) continue;
+      if (!target || (exam.date.localeCompare(target.exam.date) || id.localeCompare(target.fact.ref.id)) < 0) target = { exam, fact };
+    }
   }
-  return exams.sort((a, b) => a.exam.date.localeCompare(b.exam.date) || a.fact.ref.id.localeCompare(b.fact.ref.id))[0];
+  return target;
 }
 
-type ExamTarget = NonNullable<Awaited<ReturnType<typeof readExamForecastTarget>>>;
 const factBasis = (fact: FactSnapshot, mode: 'following' | 'pinned'): ManifestInput => ({
   kind: 'fact',
   id: fact.ref.id,
@@ -233,20 +213,6 @@ const factBasis = (fact: FactSnapshot, mode: 'following' | 'pinned'): ManifestIn
   accessEpoch: fact.accessEpoch,
   mode,
 });
-
-const conceptForecastSignals = (
-  forecasts: unknown,
-  links: Parameters<typeof mapConceptForecastInputs>[1],
-  conceptIds: readonly FactId[],
-) => {
-  const { rows, conceptsByQuestion } = mapConceptForecastInputs(
-    extractProbabilisticForecastInputs(forecasts as Parameters<typeof extractProbabilisticForecastInputs>[0]) as unknown as Parameters<
-      typeof mapConceptForecastInputs
-    >[0],
-    links,
-  );
-  return extractConceptForecastSignals(rows, new Set(conceptIds), conceptsByQuestion);
-};
 
 export async function gatherExamScoreForecast(
   tx: ReadTransaction,
@@ -268,6 +234,8 @@ export async function gatherExamScoreForecast(
   const conceptIds = new Set(scope.filter(r => weightedTopics.has(r.topic)).flatMap(r => r.conceptIds));
   const witnesses: ManifestInput[] = [factBasis(fact, 'following')];
   const mastery: ExamScoreForecastInput['mastery'][number][] = [];
+  const byConcept = Map.groupBy(evidence.attempts, row => row.conceptId);
+  const cutoff = Date.parse(asOf);
   for (const id of conceptIds) {
     const status = evidence.mastery.get(id)?.status;
     if (!status || status === 'unknown') continue;
@@ -275,14 +243,8 @@ export async function gatherExamScoreForecast(
     const concept = await readable(() => evidence.read.fact(id, { mode: 'following' }));
     if (!concept || concept.ref.rev !== node.rev || concept.type !== node.factType) continue;
     const attempts = new Map<string, number>();
-    for (const row of evidence.attempts) {
-      if (
-        row.conceptId !== id ||
-        row.exposure !== 'independent' ||
-        !(Date.parse(row.occurredAt) <= Date.parse(asOf)) ||
-        row.outcome === 'unknown'
-      )
-        continue;
+    for (const row of byConcept.get(id) ?? []) {
+      if (row.exposure !== 'independent' || !(Date.parse(row.occurredAt) <= cutoff) || row.outcome === 'unknown') continue;
       const score =
         row.outcome === 'correct'
           ? 1
@@ -427,9 +389,8 @@ export function openTransparency(
   ) {
     const readers = snapshotFactReaders(tx);
     const read = gatedReader(tx, readers, use, check);
-    const readCtx = { ...createCommandReadContext(tx, use), fact: read.fact };
     const graphRaw = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing));
-    const paperQuestionsByConcept = await countPaperConceptQuestions(tx, readCtx, isFactUnavailable);
+    const paperQuestionsByConcept = await countPaperConceptQuestions(tx, read, isFactUnavailable);
     const linkedQByConcept = new Map<FactId, Set<string>>();
     for (const link of graphRaw.questionConceptLinks) {
       const set = linkedQByConcept.get(link.conceptId) ?? linkedQByConcept.set(link.conceptId, new Set()).get(link.conceptId)!;
@@ -446,7 +407,7 @@ export function openTransparency(
       }),
     };
     const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check);
-    const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, readCtx, graph.questionConceptLinks, isFactUnavailable);
+    const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable);
     const retention = await readRetention(tx, check, retentionUse);
     const conceptIds = graph.nodes.map(n => n.id);
     const mastery = pulseHost
@@ -472,8 +433,10 @@ export function openTransparency(
           incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
         });
     return {
-      readers, read, readCtx, graph, attempts, retention,
-      mastery: await withCapturedPaperReview(tx, { ...readCtx, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery),
+      readers, read, graph, attempts, retention,
+      mastery: await withCapturedPaperReview(
+        tx, { ...read, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery,
+      ),
     };
   }
 
@@ -488,7 +451,7 @@ export function openTransparency(
           tx,
           asOf,
           await readExamForecastTarget(tx, microDrillDayFor(asOf)),
-          async () => (await readMasterySnapshot(tx, 'storage', check, asOf, 'storage')) as unknown as ExamEvidence,
+          () => readMasterySnapshot(tx, 'storage', check, asOf, 'storage'),
         );
       return externalSourceReadScope(db, learner).read(gather, async (tx, check) =>
         freezeExamScoreForecast(tx, asOf, await gather(tx, check)),
@@ -550,10 +513,12 @@ export function openTransparency(
             : String(a.helpLevel).includes('hint') ? 'hinted' : 'unknown',
         }));
         const snapshots = new Map<string, FactSnapshot>();
-        for (const id of await listFactIds(tx, {
+        const ids = await listFactIds(tx, {
           types: ['content.asset', 'content.knowledgeEdge', 'activity.intakeDocument', 'activity.workbookPaper'],
           purpose: usePurpose, limit: 512,
-        })) {
+        });
+        await read.preloadFollowing(ids);
+        for (const id of ids) {
           const snap = await readable(() => read.fact(id, { mode: 'following' }));
           if (snap) snapshots.set(snap.ref.id, snap);
         }
@@ -574,13 +539,13 @@ export function openTransparency(
     memoryOverview: () =>
       readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
-        const { readers, read: readStorage, readCtx: storageCtx, graph, attempts, retention, mastery } =
+        const { readers, read: readStorage, graph, attempts, retention, mastery } =
           await readMasterySnapshot(tx, 'storage', check, asOf);
         const weaknessSummary = await gatherWeaknessOverview(tx, {
-          asOf, read: storageCtx, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery,
+          asOf, read: readStorage, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery,
         });
         const calibration = projectCalibrationSummary(
-          retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view as CalibrationInputRecord] : [])),
+          retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view] : [])),
         );
         const overview = await readMemoryOverview(tx, asOf, {
           readStorage, readTeaching: gatedReader(tx, readers, teachingPurpose, check), check, calibration,

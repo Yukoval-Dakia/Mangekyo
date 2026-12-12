@@ -20,6 +20,7 @@ import {
   mayAssessItem,
   workbookAttempt,
   workbookAttemptType,
+  workbookFormalAssessmentType,
   workbookPaper,
   workbookPaperType,
   type WorkbookDraft,
@@ -127,7 +128,7 @@ export function createDefaultWorkbookAssessmentHost(): WorkbookAssessmentHost {
   };
 }
 
-export const workbookAssessmentSlot = 'activity.workbookFormalAssessment';
+export const workbookAssessmentSlot = workbookFormalAssessmentType;
 export const workbookTextEvaluator = wb.workbookTextEvaluator;
 export { frozenWorkbookSubmission as frozenSubmission };
 
@@ -211,35 +212,23 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
     );
     if (!scope) throw new Error('Assessment work is missing its frozen scope');
     const isBank = activePolicy === wb.workbookBankAssessmentPolicy;
-    const checkedDb: k.Db = isBank
-      ? {
-          ...db,
-          snapshot: (s, read, options) =>
-            db.snapshot(
-              s,
-              async tx => {
-                await authorizeBankBasis(tx, scope.releaseRef);
-                return read(tx);
-              },
-              options,
-            ),
-          tx: (s, run) =>
-            db.tx(s, async tx => {
-              await k.lockLearner(tx, tx.learner);
-              await authorizeBankBasis(tx, scope.releaseRef);
-              return run(tx);
-            }),
-        }
-      : db;
-    const submit = (policy: CandidatePolicy, id: k.DerivationId, value: unknown) =>
-      submitCandidate(checkedDb, ref, policy, id, value, propagation);
+    const checkBank = <T extends k.ReadTransaction, R>(run: (tx: T) => Promise<R>) => async (tx: T) => {
+      await authorizeBankBasis(tx, scope.releaseRef);
+      return run(tx);
+    };
+    const checkedDb: k.Db = isBank ? {
+      ...db,
+      snapshot: (s, read, options) => db.snapshot(s, checkBank(read), options),
+      tx: (s, run) => k.withLearnerLock(db, s, checkBank(run)),
+    } : db;
     try {
       const gathered = await gatherSnapshot(checkedDb, { learner, purpose: activePolicy.purpose }, ({ read }) =>
         wb.gatherWorkbookAssessment(read, scope, isAssessmentReadFailure),
       );
       const sealed = await sealCandidate(checkedDb, ref, activePolicy, gathered);
       if (sealed.kind !== 'sealed') return;
-      if (terminalFailure) return void (await submit(activePolicy, sealed.id, { kind: 'failed', reason: assessmentExecutionFailed }));
+      const submit = (value: unknown) => submitCandidate(checkedDb, ref, activePolicy, sealed.id, value, propagation);
+      if (terminalFailure) return void (await submit({ kind: 'failed', reason: assessmentExecutionFailed }));
       const {
         release,
         submission,
@@ -255,18 +244,19 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
       const evaluated: wb.WorkbookEvaluation[] = [];
       for (const item of release.items) {
         const { itemId } = item;
+        const answer = submission.answers.find(entry => entry.itemId === itemId)?.value;
+        const attachments = questionAttachments?.[itemId];
         for (const criterion of item.criteria) {
           if (isBank && isLocalQuestionCriterion(criterion)) {
-            if (isSandboxBankCriterion(criterion)) await checkedDb.snapshot(learnerScope, authorize);
+            const sandbox = isSandboxBankCriterion(criterion);
+            if (sandbox) await db.snapshot(learnerScope, authorize);
             evaluated.push({
-              outcome: isSandboxBankCriterion(criterion)
+              outcome: sandbox
                 ? await evaluateCodeSandboxCriterion(item, criterion, submission, safeHost.runCodeSandbox)
                 : evaluateBankCriterion(item, criterion, submission),
             });
             continue;
           }
-          const answer = submission.answers.find(entry => entry.itemId === itemId)?.value;
-          const attachments = questionAttachments?.[itemId];
           const key = { itemId, criterionId: criterion.criterionId };
           if (answer?.kind !== 'text' && !(answer?.kind === 'attachment' && attachments?.length)) {
             evaluated.push({ outcome: { ...key, state: 'unsubmitted', reason: '未交此作答位。' } });
@@ -308,8 +298,7 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
               input: { ...input, evaluator: criterion.evaluator, routeId },
             },
             async (providerEffectId, checkDispatch) => {
-              const allow = await db.tx(learnerScope, async tx => {
-                await k.lockLearner(tx, learner);
+              const allow = await k.withLearnerLock(db, learnerScope, async tx => {
                 await authorizeSend(tx);
                 return route.reserve(tx, {
                   learner,
@@ -361,7 +350,7 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
           });
         }
       }
-      await submit(activePolicy, sealed.id, { kind: 'value', value: wb.workbookAssessmentValue(release, submission, evaluated) });
+      await submit({ kind: 'value', value: wb.workbookAssessmentValue(release, submission, evaluated) });
     } catch (error) {
       if (!isAssessmentReadFailure(error)) throw error;
       await failWork(db, ref, tx =>

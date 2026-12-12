@@ -149,9 +149,12 @@ it('resolves deterministic appeals offline without LLM and runs public-only code
         status: 'resolved',
         resolution: { outcome: 'upheld', verdict: 'incorrect', model: 'frozen-workbook-rules' },
       });
+      expect(await appealHost.reevaluate(paper.id, att.id, 'q1', '0')).toEqual(det);
+      expect((await workbook.get(paper.id)).attempts[0]?.rev).toBe(att.rev);
 
       const sub = await appealHost.write(paper.id, att.id, { itemId: 'q2', reason: '请复核主观分' }, 'req-appeal-sub', '0', 'appeal');
       expect(sub).toMatchObject({ status: 'pending' });
+      expect((await appealHost.get(paper.id, att.id)).appeals).toEqual({ q1: det, q2: expect.objectContaining({ status: 'pending' }) });
 
       const codePaperId = factId(stableId('man54-code-paper'));
       const codeAssetId = factId(stableId('man54-code-asset'));

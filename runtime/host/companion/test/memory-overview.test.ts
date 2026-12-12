@@ -4,7 +4,7 @@ import {
   type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { claimUndoToken, stableId } from '../../core/identity.ts';
-import { queryCurrentMemoryClaims, readMemoryOverview } from '../../research/memory-overview.ts';
+import { queryCurrentMemoryClaims, readActiveMisconceptionConceptIds, readMemoryOverview } from '../../research/memory-overview.ts';
 
 type SeedFact = {
   readonly id: FactId;
@@ -337,6 +337,22 @@ describe('readMemoryOverview glass-box pass-through', () => {
 describe('current memory window', () => {
   const type = 'companion.memoryAssertion';
   const id = (n: number) => factId(String(n).padStart(26, '0'));
+  it('preloads the current misconception window without replacing superseded or inaccessible rows', async () => {
+    const facts = Array.from({ length: 65 }, (_, i) => ({
+      id: id(i), type, data: {
+        version: 2, kind: 'misconception', belief: { supersedes: i === 64 ? { id: id(0) } : null },
+      },
+    }));
+    const { tx, readStorage, check } = createFakeOverviewDb({ facts, deniedIds: new Set([id(1)]) });
+    const preloadFollowing = vi.fn(async () => {});
+    const fact = vi.spyOn(readStorage, 'fact');
+    const active = await readActiveMisconceptionConceptIds(tx, { ...readStorage, preloadFollowing }, check);
+    const expected = facts.slice(1, 64).map(row => row.id);
+    expect(preloadFollowing.mock.calls).toEqual([[expected]]);
+    expect(fact.mock.calls.map(([key]) => key)).toEqual(expected);
+    expect(active.size).toBe(0);
+  });
+
   it('uses belief turn before citation, includes inaccessible successors in supersession and filters before paging', async () => {
     const facts = [1, 2, 3, 4, 5].map(n => ({
       id: id(n), type, purpose: n === 3 ? ['storage'] : ['all'],
