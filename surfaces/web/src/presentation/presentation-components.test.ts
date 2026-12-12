@@ -816,6 +816,20 @@ describe('GenUI 3.0 reactive bus, NativeKit 3.0, visualMode, streaming preview, 
     expect(html).toContain('sandbox="allow-scripts"');
   });
 
+  it('MAN-235 keeps only allowlisted symbol attributes in both canvas math paths', () => {
+    const tex = String.raw`a + \htmlData{sym=theta,sym-value=angle}{\theta}`;
+    const html = renderCanvasMath(tex);
+    expect(html).toContain('data-sym="theta"');
+    expect(html).toContain('data-sym-value="angle"');
+    expect(html).toContain('<math');
+    expect(hydrateCanvasMarkupMath(`<div data-tex-block="${tex}"></div>`)).toContain('data-sym="theta"');
+    for (const unsafe of [
+      String.raw`\htmlData{sym=theta,other=extra}{x}`, String.raw`\htmlData{sym=bad key}{x}`,
+      String.raw`\href{https://example.test/}{x}`, String.raw`\htmlStyle{color:red}{x}`,
+    ]) expect(renderCanvasMath(unsafe)).not.toMatch(/ (?:data-sym|data-other|href|src)=|style="color:red"/);
+    expect(BASE_CANVAS_CSS).not.toMatch(/@font-face|url\(/i);
+  });
+
   it('MAN-63 renders sectionLayout tabs/split, badge/summary, KaTeX MathML hydration, and M3E micro-canvas kit styles', () => {
     const tabbedView: InteractiveArtifactV2 = {
       version: 2,
