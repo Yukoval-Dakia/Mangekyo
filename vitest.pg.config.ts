@@ -9,6 +9,7 @@ const ISOLATED_PG_TESTS = [
   'runtime/host/companion/test/intake-vision.pg.test.ts',
   'runtime/host/companion/test/transparency.pg.test.ts',
   'runtime/host/companion/test/turn-only.pg.test.ts',
+  'runtime/host/companion/test/assembled-witnesses.pg.test.ts',
   'runtime/host/companion/test/w5-host.pg.test.ts',
   'executors/connectors/notion/notion-connector.pg.test.ts',
 ];

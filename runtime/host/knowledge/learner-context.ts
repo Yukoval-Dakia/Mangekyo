@@ -169,7 +169,10 @@ async function listAuthorizedRows(tx: ReadTransaction, types: readonly string[],
 }
 
 export function createLearnerContextAssembler(
-  tx: ReadTransaction, options: { readonly candidates?: readonly ContextCandidateItem[] } = {},
+  tx: ReadTransaction, options: {
+    readonly candidates?: readonly ContextCandidateItem[];
+    readonly alreadyInPrompt?: readonly (AssembledLearnerContext['witnesses'][number] & { readonly text: string })[];
+  } = {},
 ): LearnerContextAssemblerPort {
   return {
     async assemble(input: AssembleLearnerContextInput): Promise<AssembledLearnerContext> {
@@ -335,7 +338,15 @@ export function createLearnerContextAssembler(
 
       candidates.push(...(options.candidates ?? []));
 
-      return applySurfaceMask(input.surface, input.privacyProfile, candidates, {
+      // Compare whole entries before budgeting. A shared phrase, stale revision, or supporting witness is insufficient.
+      const unique = candidates.filter(item => {
+        if (item.blockId !== 'B2' && !(item.blockId === 'B7' && item.factType === 'activity.studyTurn')) return true;
+        return !options.alreadyInPrompt?.some(w =>
+          w.id === item.factId && w.rev === item.rev && w.epoch === item.epoch &&
+          w.type === item.factType && w.mode === 'following' && w.text === item.text,
+        );
+      });
+      return applySurfaceMask(input.surface, input.privacyProfile, unique, {
         heldFactIds, preOmissions, watermark, staleFallbackUsed, hashFn: sha256,
         ...(input.tokenBudgetOverride !== undefined ? { tokenBudgetOverride: input.tokenBudgetOverride } : {}),
         ...(input.blindRehearsal !== undefined ? { blindRehearsal: input.blindRehearsal } : {}),

@@ -154,7 +154,7 @@ async function collectRecall(
       value: { keypoints, graph: retrievedGraph, stats: { hardCount, softCount: keypoints.length - hardCount, bytes } },
       sent: [...witnesses], ...(expiresAt ? { expiresAt } : {}),
     });
-    return { results, omissions, packet };
+    return { results, omissions, packet, keypoints };
   }
 
   if (wants('experience') && isSourceFactId(scope.experienceTurn)) {
@@ -460,9 +460,18 @@ export async function readMemoryGateway(options: {
       text => createHash('sha256').update(text).digest('hex'), expand, collected.omissions, automatic,
     );
     const packet = collected.packet;
-    if (!packet) return assembled;
+    // Only the single keypoint group that survived packing will be visible in the automatic user message.
+    const sentPreferences = automatic && assembled.bundle.data.keypoints?.length === 1
+      ? (collected.keypoints ?? []).flatMap(point => {
+          if (point.topic !== 'preference' || point.lane !== 'hard' || point.truncated || !point.factRef) return [];
+          const ref = point.factRef;
+          const source = assembled.receipt.sent.find(w => w.id === ref.id && w.rev === ref.rev);
+          return source ? [{ ...source, text: point.text }] : [];
+        })
+      : [];
+    if (!packet) return { ...assembled, sentPreferences };
     const recall = { receipt: packet.receipt, degraded: packet.degraded, omissions: packet.omissions };
-    return { ...assembled, receipt: { ...assembled.receipt, recall }, audit: { ...assembled.audit, recall } };
+    return { ...assembled, sentPreferences, receipt: { ...assembled.receipt, recall }, audit: { ...assembled.audit, recall } };
   };
   let recall: Awaited<ReturnType<typeof collect>> | undefined;
   const receipt = await recordLocalRead(

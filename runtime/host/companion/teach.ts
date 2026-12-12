@@ -42,7 +42,7 @@ import {
 import { requiresAccountConfirmation, sameRoute, workspaceGrantChecker, workspaceRouteRevision } from '../core/harness.ts';
 import {
   confirmedTeachingMethod, intakeIdFor, learningToolsMethod, methodName, modelRecipientId, purpose, slotType, sourceId,
-  storageRead, studioHost, studioLearner, teachingRead,
+  storageRead, studioHost, studioLearner, teachingRead, toWitness,
 } from '../core/identity.ts';
 import { attachmentCurrent } from '../core/reading.ts';
 import { failTeachingWorkHost, isTurnCancelled, registerActiveTurn, releaseActiveTurn } from '../core/session-effects.ts';
@@ -281,6 +281,8 @@ export async function teach(
   let currentObject: OpenedCurrentLearningObject | undefined;
   let jit: Awaited<ReturnType<typeof prepareFirstTurnJit>>;
   let learningMemory: MemoryPacket | undefined;
+  // Rendered context is evidence for this reply, never an implicit source for a learner-requested write.
+  let contextInputs: readonly ReturnType<typeof workspaceInput>[] = [];
   let memoryScene: 'companion_turn' | 'classroom_prep' = 'companion_turn';
   let memoryTurn: string | undefined;
   let checkTurnAccount: (() => Promise<boolean>) | undefined;
@@ -341,9 +343,16 @@ export async function teach(
       for (const { slot } of ledger.assessments.values()) if (!(await workspaceAssessmentBasis(tx, slot, maySend))) stale();
       if (!(await verifyRetentionBases(tx, ledger.retention.values(), maySend))) stale();
     }
-    const manifest = parseManifest({
-      version: 1, learner, purpose: turnPurpose, gatherTick: await host.clock(tx), inputs: [...ledger.inputs.values()],
-    });
+    const gatherTick = await host.clock(tx);
+    const inputs = new Map([...ledger.inputs.values()].map(input => [canonicalJsonString(input), input]));
+    if (turnPurpose === purpose) {
+      for (const input of contextInputs) inputs.set(canonicalJsonString(input), input);
+    } else if (contextInputs.length) {
+      // The private turn has a distinct purpose. Recheck permitted style and safety context separately.
+      const style = parseManifest({ version: 1, learner, purpose, gatherTick, inputs: contextInputs });
+      if (!(await teachingMemoryBasis(tx, style, slotKey, maySend))) stale();
+    }
+    const manifest = parseManifest({ version: 1, learner, purpose: turnPurpose, gatherTick, inputs: [...inputs.values()] });
     const evidence = await teachingMemoryBasis(tx, manifest, slotKey, maySend);
     if (!evidence || !(await questionReceiptsCurrent(tx, slotKey, use))) stale();
     return { manifest, resources, usesRadarTodo: evidence!.usesRadarTodo };
@@ -552,8 +561,17 @@ export async function teach(
               `位置=${scratch.title}`, `区域=${scratch.cropMode === 'lasso' ? '套索局部' : '有效墨迹'}`, `笔数=${scratch.strokeCount}`,
               ...(scratch.questionId ? [`questionId=${scratch.questionId}`] : []), ...(scratch.blockId ? [`blockId=${scratch.blockId}`] : []),
             ].join('；');
-            return host.snapshot(tx =>
+            const rule = jit?.context.slots.rules?.rule;
+            const source = rule && jit?.basis.find(w => w.id === rule.ref && w.rev === rule.rev);
+            const preferences = jit
+              ? rule && source ? [{ ...source, text: rule.text }] : []
+              : learningMemory?.sentPreferences ?? [];
+            const context = await host.snapshot(tx =>
               createLearnerContextAssembler(tx, {
+                alreadyInPrompt: [
+                  ...preferences,
+                  ...(!submission.classroom && submission.answer ? [{ ...toWitness(turn, 'following'), text: submission.answer }] : []),
+                ],
                 candidates: scratch ? [{
                   blockId: 'B4', provenance: 'turn_confirmed', priority: 4, regionMaxTokens: 160, basis: [],
                   text: `临时手写草稿当步答疑上下文（${scope}）：仅围绕当前卡步提供非剧透启发引导，绝不给出完整解答或最终答案，不判分、不阻塞继续做题；临时草稿未沉淀入原件库。`,
@@ -570,6 +588,10 @@ export async function teach(
                 timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
               }),
             );
+            contextInputs = context.witnesses.map(workspaceInput);
+            if (contextInputs.length) ledger.markWorkspaceDispatch();
+            context.witnesses.forEach(ledger.trackExternal);
+            return context;
           },
           loadTeachingCraft: context =>
             host.snapshot(tx =>

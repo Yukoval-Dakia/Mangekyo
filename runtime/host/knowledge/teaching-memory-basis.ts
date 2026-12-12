@@ -28,8 +28,6 @@ export async function teachingMemoryBasis(
     if (type === slotType) turns.add(key);
   });
   const auto = await readLocalReceiptBases<readonly { id: string }[]>(tx, [...turns], 'local:learning-memory', 'refs');
-  const held = auto.some(Array.isArray) && (await listMemoryHolds(tx));
-  if (held && auto.flatMap(refs => refs ?? []).some(({ id }) => held.has(id))) return;
   type TodoBasis = NonNullable<Awaited<ReturnType<typeof readRadarTodo>>>['basis'];
   const receipts = await readLocalReceiptBases<TodoBasis>(tx, [...turns], 'local:read_learner_radar', 'todoBasis');
   for (const basis of receipts) if (!basis?.id || !isDeepStrictEqual(basis, (await readRadarTodo(tx, maySend, basis.id))?.basis)) return;
@@ -42,6 +40,14 @@ export async function teachingMemoryBasis(
   ]);
   const statusById = new Map(statuses.filter(s => s.type === claimType || s.type === memoryAssertionType).map(s => [s.id, s]));
   const liveById = new Map(live.map(row => [row.id, row]));
+  const held = await listMemoryHolds(tx);
+  if (auto.some(refs => refs?.some(({ id }) => held.has(id)))) return;
+  for (const id of uniqueIds) {
+    if (!held.has(id)) continue;
+    // Explicit refusal belongs to non-holdable B0. A pause must never suppress that guard.
+    const row = liveById.get(id);
+    if (row?.type !== claimType || asRecord(row.data)?.category !== 'refusal') return;
+  }
   const supersededByType = collectSupersededClaimIds(live, { ownTurn: turn, correctionBasisIds: new Set(uniqueIds) });
   const storage = createCommandReadContext(tx, 'storage');
 
