@@ -24,8 +24,9 @@ import { cancelWork, requestCatalogedWork, requestWork, type WorkRef } from '@ma
 import { posttestIssuance, posttestIssuanceType, posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
-  acceptInterventionLift, interventionLiftType,
-  type ExplicitPairInput, type InterventionLiftV2Input, type LiftExposureInput, type WitnessRef,
+  acceptInterventionLift, cognitionProbability, interventionLiftType, liftAttemptWindow, selectCognitionPrior,
+  type ExplicitPairInput, type InterventionLiftV2Input, type LiftAttemptObservation, type LiftExposureInput,
+  type LiftForecastRow, type WitnessRef,
 } from '@mangekyo/module-learner/views/intervention-lift';
 import {
   decideLinkBeforeCreate, linkPlaybookCommand, openReflection, playbook as parsePlaybook, playbookLiftMethod, playbookLiftSlotKey,
@@ -46,6 +47,7 @@ import {
   openRetentionTarget, readItemDimensions, readPosttestIssuance, readWorkbookObservation, studioWorkbookEvidence,
 } from '../knowledge/posttest-reads.ts';
 
+export { selectCognitionPrior, type LiftForecastRow };
 export const liftEvidencePurpose = 'background-research';
 export const liftV2Deriver = playbookLiftMethod;
 const MAX_ITEMS = 512;
@@ -60,17 +62,9 @@ const validCoExposure = (n: number) => Number.isSafeInteger(n) && n >= 1 && n <=
 const isTransferNovelty = (n: unknown): n is 'isomorphic' | 'transfer' => n === 'isomorphic' || n === 'transfer';
 const sourceWitness = (s: FactSnapshot): WitnessRef => ({ id: s.ref.id, rev: s.ref.rev, accessEpoch: s.accessEpoch });
 const sameWitness = (a: { rev: number; accessEpoch: string }, b: WitnessRef) => a.rev === b.rev && a.accessEpoch === b.accessEpoch;
-const cmpBigInt = (a: bigint, b: bigint) => (a > b ? 1 : a < b ? -1 : 0);
 const resolveAsOf = (asOf?: string, now?: () => Date) => asOf ?? (now ?? (() => new Date()))().toISOString();
 const liftComparisonKey = (t: RetentionTarget): string =>
   JSON.stringify([t.paper.id, t.paper.rev, t.itemId, t.condition, t.gradingVersion]);
-const cognitionProbability = (f: RetentionForecast): number | null =>
-  f.method.id === 'cognition' &&
-  f.method.version === '6.1' &&
-  f.estimate.kind === 'probabilistic' &&
-  finiteProbability(f.estimate.probability)
-    ? f.estimate.probability
-    : null;
 const validPlannedDelivery = (plannedAt: string | undefined, deliveredAt: string): number | null => {
   const plannedMs = plannedAt === undefined ? Number.NaN : safeInstant(plannedAt);
   const deliveredMs = safeInstant(deliveredAt);
@@ -90,12 +84,6 @@ type LiftExposureRow = {
   readonly factId: FactId; readonly rev: Revision; readonly eventSource: FactId;
   readonly recordedAt: string; readonly coExposureCount: number;
 };
-type LiftAttemptObservation = {
-  readonly submission: WitnessRef; readonly paperId: FactId; readonly paperRev: Revision; readonly itemId: string;
-  readonly submittedAt: string; readonly admittedAt: Tick; readonly result: 'correct' | 'incorrect';
-  readonly score: number; readonly novelty: 'same' | 'isomorphic' | 'transfer'; readonly concepts: readonly string[];
-};
-export type LiftForecastRow = { readonly id: DerivationId; readonly key: string; readonly forecast: RetentionForecast };
 export type LiftEvidenceReader = {
   readonly learner: LearnerId; readonly cutoff: Tick; readonly fact: ReadContext['fact'];
   readonly exposures: (playbookId: FactId, version: number, asOf: string) => Promise<readonly LiftExposureRow[]>;
@@ -162,29 +150,6 @@ const skippedResult = (
   playbookId: FactId, reason: LiftSkipReason, extra?: { readonly lanes?: LiftLanes; readonly detail?: string },
 ): LiftRecomputeSkip => ({ status: 'skipped', playbookId, reason, ...extra });
 
-export function selectCognitionPrior(
-  rows: readonly LiftForecastRow[],
-  obs: Pick<LiftAttemptObservation, 'paperId' | 'paperRev' | 'itemId' | 'submittedAt' | 'admittedAt'>,
-  triggerConcepts: readonly string[],
-): LiftForecastRow | null {
-  const [submittedMs, admittedAt] = [canonicalInstant(obs.submittedAt, 'Lift 证据时刻无效。'), BigInt(obs.admittedAt)];
-  const eligible = rows.filter(({ forecast }) => {
-    const { target, window, observedThrough } = forecast.input;
-    const requestedMs = safeInstant(window.requestedAt);
-    return (
-      cognitionProbability(forecast) !== null && target.paper.id === obs.paperId && target.paper.rev === obs.paperRev
-      && target.itemId === obs.itemId && target.condition === 'same-item' && Number.isFinite(requestedMs) && requestedMs <= submittedMs
-      && typeof observedThrough === 'string' && /^(0|[1-9][0-9]*)$/.test(observedThrough) && BigInt(observedThrough) < admittedAt
-      && (target.dimensions?.kcId === undefined || triggerConcepts.includes(target.dimensions.kcId))
-    );
-  });
-  eligible.sort((a, b) =>
-    safeInstant(b.forecast.input.window.requestedAt) - safeInstant(a.forecast.input.window.requestedAt)
-    || cmpBigInt(BigInt(b.forecast.input.observedThrough), BigInt(a.forecast.input.observedThrough))
-    || a.key.localeCompare(b.key) || a.id.localeCompare(b.id));
-  return eligible[0] ?? null;
-}
-
 async function reopenLiftEpisodes(
   reader: LiftEvidenceReader, identity: PlaybookIdentity, asOf: string,
 ): Promise<readonly LiftExposureInput[]> {
@@ -209,17 +174,14 @@ async function reopenLiftEpisodes(
     seenExposures.add(row.eventSource);
     const exposedMs = safeInstant(row.recordedAt);
     if (!validCoExposure(row.coExposureCount) || !Number.isFinite(exposedMs) || exposedMs > asOfMs) continue;
-    const [fromMs, throughMs] = [exposedMs + MS_PER_DAY, exposedMs + 21 * MS_PER_DAY];
+    const window = liftAttemptWindow(exposedMs, asOfMs, proposal.scope.triggerConcepts);
     const attempts: LiftExposureInput['attempts'][number][] = [];
-    for (const attemptId of await reader.attemptIds(new Date(fromMs).toISOString(), new Date(throughMs).toISOString())) {
+    for (const attemptId of await reader.attemptIds(window.from, window.through)) {
       if (attempts.length >= 64 || seenAttempts.has(attemptId)) continue;
       const items: LiftExposureInput['attempts'][number][] = [];
       for (const itemId of reader.attemptItems ? await reader.attemptItems(attemptId) : [undefined]) {
         const obs = await reader.observeAttempt(attemptId, itemId);
-        if (!obs) continue;
-        const occurredMs = canonicalInstant(obs.submittedAt, 'Lift 证据时刻无效。');
-        if (occurredMs < fromMs || occurredMs > throughMs || occurredMs > asOfMs) continue;
-        if (!proposal.scope.triggerConcepts.length || !obs.concepts.some(c => proposal.scope.triggerConcepts.includes(c))) continue;
+        if (!obs || !window.matches(obs)) continue;
         forecastRows ??= await reader.forecasts();
         const prior = selectCognitionPrior(forecastRows, obs, proposal.scope.triggerConcepts);
         const verified = prior && (await reader.forecast(prior.key));

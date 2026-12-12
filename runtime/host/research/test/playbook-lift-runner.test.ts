@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   assembleLane2Pairs,
   liftV2Policy,
+  reopenLiftPairs,
   resolveLiftAttemptPriors,
+  selectCognitionPrior as hostSelectCognitionPrior,
+  type LiftEvidenceReader,
+  type LiftForecastRow,
   type LiftPairAssembly,
 } from '../playbook-lift-runner.ts';
-import { reopenLiftPairs, selectCognitionPrior, type LiftEvidenceReader, type LiftForecastRow } from '../playbook-lift-runner.ts';
 import liftSlot from '@mangekyo/module-learner/slots/intervention-lift';
-import type { ExplicitPairInput } from '@mangekyo/module-learner/views/intervention-lift';
+import { liftAttemptWindow, selectCognitionPrior, type ExplicitPairInput } from '@mangekyo/module-learner/views/intervention-lift';
 import type { RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import { learnerId, type Outcome } from '@mangekyo/kernel';
 import type { FactId, Revision, Tick } from '@mangekyo/kernel/host-api';
@@ -147,6 +150,10 @@ describe('resolveLiftAttemptPriors', () => {
 });
 
 describe('selectCognitionPrior', () => {
+  it('keeps the host entry point wired to the learner selector', () => {
+    expect(hostSelectCognitionPrior).toBe(selectCognitionPrior);
+  });
+
   const forecast = (key: string, requestedAt: string, observedThrough: string, probability: number): LiftForecastRow => ({
     key,
     id: '01J00000000000000000000001' as never,
@@ -192,6 +199,62 @@ describe('selectCognitionPrior', () => {
     otherItem.forecast.input.target.itemId = 'q2';
     expect(selectCognitionPrior([otherItem], observation, [])).toBeNull();
   });
+
+  it('uses the request instant inclusively, rejecting invalid requests and throwing on an invalid submission', () => {
+    const latest = forecast('latest', '2026-01-10T09:00:00+09:00', '0', 0);
+    const earlier = forecast('earlier', '2026-01-09T23:59:59.999Z', '19', 1);
+    const invalid = forecast('invalid', 'invalid', '19', 0.9);
+    const rows = [earlier, invalid, latest];
+    expect(selectCognitionPrior(rows, observation, [])).toBe(latest);
+    expect(rows).toEqual([earlier, invalid, latest]);
+    expect(() => selectCognitionPrior([], { ...observation, submittedAt: 'invalid' }, [])).toThrow('Lift 证据时刻无效。');
+  });
+
+  it('breaks equal-key ties by derivation id after exact decimal tick ordering', () => {
+    const at = observation.submittedAt;
+    const obs = { ...observation, admittedAt: '9007199254740994' as Tick };
+    const first = forecast('b', at, '9007199254740993', 0.5);
+    const second = { ...first, id: '01J00000000000000000000002' as LiftForecastRow['id'] };
+    const older = forecast('a', at, '9007199254740992', 0.6);
+    const malformed = forecast('a', at, '09007199254740993', 0.4);
+    expect(selectCognitionPrior([older, second, malformed, first], obs, [])).toBe(first);
+  });
+
+  it('requires the frozen paper revision, same-item condition, trigger concept and a valid cognition probability', () => {
+    const row = forecast('a', observation.submittedAt, '1', 0.25);
+    const target = row.forecast.input.target;
+    target.dimensions = { kcId: 'k1' };
+    expect(selectCognitionPrior([row], observation, ['k2'])).toBeNull();
+    const select = () => selectCognitionPrior([row], observation, ['k1']);
+    expect(select()).toBe(row);
+    target.paper.rev = 2 as Revision;
+    expect(select()).toBeNull();
+    target.paper.rev = observation.paperRev;
+    target.condition = 'variant';
+    expect(select()).toBeNull();
+    target.condition = 'same-item';
+    row.forecast.method.version = '6';
+    expect(select()).toBeNull();
+    for (const probability of [NaN, -0.1, 1.1]) {
+      const invalid = forecast('a', observation.submittedAt, '1', probability);
+      expect(selectCognitionPrior([invalid], observation, [])).toBeNull();
+    }
+  });
+});
+
+it('matches only trigger concepts in the inclusive 1–21 day window through the observation cutoff', () => {
+  const exposed = Date.parse('2026-01-01T00:00:00Z');
+  const window = liftAttemptWindow(exposed, Date.parse(AS_OF), ['k1']);
+  expect(window.from).toBe('2026-01-02T00:00:00.000Z');
+  expect(window.through).toBe('2026-01-22T00:00:00.000Z');
+  expect(window.matches({ submittedAt: window.from, concepts: ['k1'] })).toBe(true);
+  expect(window.matches({ submittedAt: window.through, concepts: ['k2', 'k1'] })).toBe(true);
+  expect(window.matches({ submittedAt: window.from, concepts: ['k2'] })).toBe(false);
+  expect(window.matches({ submittedAt: '2026-01-01T23:59:59.999Z', concepts: ['k1'] })).toBe(false);
+  expect(window.matches({ submittedAt: '2026-01-22T00:00:00.001Z', concepts: ['k1'] })).toBe(false);
+  const earlier = liftAttemptWindow(exposed, Date.parse(window.from), ['k1']);
+  expect(earlier.matches({ submittedAt: window.through, concepts: ['k1'] })).toBe(false);
+  expect(() => window.matches({ submittedAt: 'invalid', concepts: [] })).toThrow('Lift 证据时刻无效。');
 });
 
 describe('reopenLiftPairs prospective linkage', () => {

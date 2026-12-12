@@ -8,7 +8,7 @@ import { recordedWorkbookForecast } from './retention-history.ts';
 import { posttestIssuanceType, posttestSubmissionType, type posttestIssuance, type RetentionWindow } from './retention-posttest.ts';
 import {
   asReadTx, asRecords, busWitnessOf, catchUnavailable, compareAscii, compareTicksDesc,
-  optionalRecord, pushToMap, recordAt, witnessCollector,
+  optionalRecord, recordAt, witnessCollector,
 } from './validation.ts';
 import { sameWorkbookJson, workbookAttempt, workbookAttemptType, type WorkbookPaper } from './workbook-values.ts';
 
@@ -64,12 +64,9 @@ export async function selectWorkbookTrace(
 ) {
   const wanted = requested && proofs.find(requested);
   if (requested && !wanted) return;
-  const groups = new Map<string, WorkbookTraceProof[]>();
   const identity = ({ content }: WorkbookTraceProof) => `${content.id}:${content.rev}`;
-  for (const proof of proofs) {
-    const key = identity(proof);
-    if (!wanted || key !== identity(wanted) || proof === wanted) pushToMap(groups, key, proof);
-  }
+  const candidates = wanted ? proofs.filter(proof => proof === wanted || identity(proof) !== identity(wanted)) : proofs;
+  const groups = Map.groupBy(candidates, identity);
   const matches = await Promise.all([...groups.values()].map(async options => {
     const ranked = await Promise.all(options.map(async proof => {
       const facts = await Promise.all(proof.witnesses.filter(w => w.type === 'capture.source').map(w =>
@@ -85,12 +82,8 @@ export async function selectWorkbookTrace(
 }
 
 export function sharedWorkbookTraceConcepts(current: readonly ConceptLink[], prior: readonly ConceptLink[]) {
-  const group = (links: readonly ConceptLink[]) => {
-    const byId = new Map<string, ConceptLink[]>();
-    links.forEach(link => pushToMap(byId, link.conceptId, link));
-    return byId;
-  };
-  const [left, right] = [group(current), group(prior)];
+  const left = Map.groupBy(current, link => link.conceptId);
+  const right = Map.groupBy(prior, link => link.conceptId);
   return [...left.keys()].filter(id => right.has(id)).sort().map(id => ({ id, current: left.get(id)!, prior: right.get(id)! }));
 }
 

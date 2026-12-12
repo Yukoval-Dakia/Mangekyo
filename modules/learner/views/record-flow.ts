@@ -684,16 +684,6 @@ function indexAppealGrades(state: FlowIndexState, facts: readonly RawFlowFact[])
   }
 }
 
-function crisisSessionIdsFrom(state: FlowIndexState): Set<string> {
-  const crisisSessionIds = new Set<string>();
-  for (const [turnId, fb] of state.feedbackByTurnId) {
-    if (!fb.isCrisis) continue;
-    const fact = state.factsById.get(turnId);
-    crisisSessionIds.add((fact?.type === 'activity.studyTurn' ? str(rec(fact.data).sessionId) : '') || turnId);
-  }
-  return crisisSessionIds;
-}
-
 function indexKnowledgeEdgeFact(state: FlowIndexState, fact: RawFlowFact, data: Record<string, unknown>): void {
   const fromId = str(rec(rec(data.from).sourceUse).id);
   const toId = str(rec(rec(data.to).sourceUse).id);
@@ -851,14 +841,15 @@ export function indexRecordFlowSnapshot(facts: readonly RawFlowFact[], derivatio
   const state = createFlowIndex(facts);
   indexFlowDerivations(state, derivations);
   indexAppealGrades(state, facts);
-  indexFlowFacts(state, facts, crisisSessionIdsFrom(state));
-  return {
+  const snapshot: FlowGraphSnapshot = {
     factsById: state.factsById, neighborsById: state.neighborsById, upstreamById: state.upstreamById, downstreamById: state.downstreamById,
     onboardingTaggedIds: state.onboardingTaggedIds, attemptsByFact: state.attemptsByFact, assessmentsByKey: state.assessmentsByKey,
     assertionsByRef: state.assertionsByRef, turnsByRef: state.turnsByRef, feedbackByTurnId: state.feedbackByTurnId,
     paperIdsByQuestion: state.paperIdsByQuestion, paperIdsByMaterial: state.paperIdsByMaterial,
     masteryByConcept: new Map<string, RecordFlowMastery>([...state.rankedMastery].map(([k, v]) => [k, v.mastery])),
   };
+  indexFlowFacts(state, facts, crisisScopeFromSnap(snapshot).sessionIds);
+  return snapshot;
 }
 
 function collectAttempts(targetId: string, relatedIds: ReadonlySet<string>, snap: FlowGraphSnapshot): RecordFlowAttempt[] {

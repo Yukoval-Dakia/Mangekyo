@@ -4,7 +4,9 @@ import { workspaceEntry } from '@mangekyo/module-activity/views/workspace-entry-
 import { parseAsset, parseTextbookPage } from '@mangekyo/module-content/views/asset-contract';
 import { textMaterial } from '@mangekyo/module-content/views/text-material';
 import { createStudioRouteKit } from '../../core/endpoint-kit.ts';
-import { createBusSurfaceRoutePack, queryBusSurface, rankBusItems, resolveBusPreview, stripSpoilerFields } from '../bus-surface.ts';
+import {
+  createBusSurfaceRoutePack, issueBusCitation, queryBusSurface, rankBusItems, resolveBusPassage, resolveBusPreview, stripSpoilerFields,
+} from '../bus-surface.ts';
 
 type StoredFact = {
   id: string; type: string; rev: number; retracted?: boolean; purpose?: string[]; data: Record<string, unknown>;
@@ -59,6 +61,72 @@ describe('bus-surface spoiler stripping & query ranking', () => {
     for (const k of [...FORBIDDEN, 'answer', 'hints']) expect(wire).not.toContain(k);
     expect(clean.prompt).toBe('求导数 f(x)=x^2');
     expect((clean.nested as { title: string }).title).toBe('safe');
+  });
+
+  it('MAN-91 removes private blocks and nested answer variants without rewriting public text or the source', async () => {
+    const text = '  原文  🧭\n  第二行  ';
+    const publicBlock = { id: 'intro', body: { text } };
+    const data = {
+      title: '课堂笔记',
+      blocks: [
+        { ...publicBlock, body: { text, answer_key: '甲', equivalentAnswers: [{ value: '乙' }] } },
+        { id: 'WoRkEd_ExAmPlE', body: { text: '例解' } },
+        { id: 'next', details: [[null, 0, { correctAnswer: '丙', reference_answer: '丁', prompt: text }]] },
+      ],
+      related: { preview: { id: 'SOLUTION', body: { text: '解答' } } },
+    };
+    const original = structuredClone(data);
+    const expected = {
+      title: data.title,
+      blocks: [publicBlock, { id: 'next', details: [[null, 0, { prompt: text }]] }],
+      related: {},
+    };
+    expect(stripSpoilerFields(data)).toEqual(expected);
+    expect(stripSpoilerFields(data.related.preview)).toEqual({});
+    const capture = (view: unknown) => parseAsset({
+      kind: 'capture', title: '课堂讲义',
+      blocks: [{ id: 'slide', parentId: null, body: { kind: 'interaction', view } }],
+    });
+    const db = fakeDb([{ id: CAPTURE_ID, type: 'content.asset', rev: 1, data: capture(data) }]);
+    const preview = await resolveBusPreview(db, CAPTURE_ID);
+    expect(preview.hidden ? undefined : preview.payload).toEqual(capture(expected));
+    expect(data).toEqual(original);
+  });
+
+  it('MAN-91 ignores a private promptBlockId in question previews and search results', async () => {
+    const data = parseAsset({
+      kind: 'question', title: '导数题', promptBlockId: 'solution',
+      blocks: [
+        { id: 'solution', parentId: null, body: { kind: 'text', text: '秘密答案' } },
+        { id: 'prompt', parentId: 'solution', body: { kind: 'text', text: '秘密详解' } },
+      ],
+    });
+    const db = fakeDb([{ id: Q_ID, type: 'content.asset', rev: 1, data }]);
+    const preview = await resolveBusPreview(db, Q_ID);
+    expect(preview.hidden ? undefined : preview.payload).toEqual({ kind: 'question', title: '导数题' });
+    const { items } = await queryBusSurface(db, '导数', 1, { kinds: ['question'] });
+    expect(items[0]?.subtitle).toBe('导数题');
+  });
+
+  it('MAN-91 only cites public question blocks, preserving whitespace and UTF-16 offsets', async () => {
+    const quote = '  🧭\n  求导数  ';
+    const data = parseAsset({
+      kind: 'question', title: '导数题', promptBlockId: 'stem',
+      blocks: [
+        { id: 'stem', parentId: null, body: { kind: 'text', text: '题干' + quote + '。' } },
+        { id: 'solution', parentId: 'stem', body: { kind: 'text', text: '秘密答案' } },
+        { id: 'detail', parentId: 'solution', body: { kind: 'text', text: '秘密详解' } },
+      ],
+    });
+    const db = fakeDb([{ id: Q_ID, type: 'content.asset', rev: 1, data }]);
+    const { ref } = await issueBusCitation(db, { id: Q_ID, blockId: 'stem', quote });
+    expect(await resolveBusPassage(db, ref)).toMatchObject({
+      hidden: false, passage: { quote, start: 2, end: 2 + quote.length, prefix: '题干', suffix: '。' },
+    });
+    for (const hidden of ['秘密答案', '秘密详解']) {
+      await expect(issueBusCitation(db, { id: Q_ID, quote: hidden }))
+        .rejects.toMatchObject({ status: 422, responseCode: 'passage_unverified' });
+    }
   });
 
   it('resolveBusPreview enforces spoiler-safe output and hides revoked facts', async () => {

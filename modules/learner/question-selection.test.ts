@@ -1,7 +1,10 @@
 import { expect, it } from 'vitest';
 import type { EvidenceEventV1 } from '@mangekyo/kernel';
 import { indexRecordFlowSnapshot, type RawFlowFact } from './views/record-flow.ts';
-import { buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates, type QuestionSelectionPlan } from './views/question-selection.ts';
+import {
+  assignSelectionEventNovelty, buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection,
+  recallSelectionCandidates, type QuestionSelectionPlan,
+} from './views/question-selection.ts';
 const use = (id: string) => ({ sourceUse: { id } });
 const fact = (id: string, type: string, tick: string, data: unknown): RawFlowFact => ({ id, type, rev: 1, author: 'test', createdTick: tick, data });
 const edge = (id: string, tick: string, kind: string, fromKind: string, from: string, toKind: string, to: string, extra: Record<string, unknown> = {}) =>
@@ -13,6 +16,38 @@ const facts = [
   fact('m1', 'companion.memoryAssertion', '7', { errorStage: 'execution', links: [{ id: 'c1' }], evidence: [] }),
 ];
 const snap = indexRecordFlowSnapshot(facts, []); const questions = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q9'].map(id => ({ id, rev: 1, title: `${id} 均速`, prompt: `${id} 速度时间加权`, ...(id === 'q9' ? { status: 'restricted' } : {}), ...(id === 'q6' ? {} : { conceptIds: id === 'q2' ? ['c1', 'c2'] : ['c1'] }), ...(id === 'q3' ? { estMin: 3 } : id === 'q4' ? { estMin: 6 } : id === 'q5' ? { estMin: 4 } : {}) }));
+
+it('resolves help exposure across mount, target and answer target, including issuance and direct item ids', () => {
+  const papers = ['a', 'b', 'c', 'd'].map(id => fact(id, 'activity.workbookPaper', '1', {
+    questions: [{ id, sourceQuestionRef: { id: `source-${id}` } }],
+  }));
+  const help = fact('help', 'activity.helpExposure', '2', {
+    kind: 'displayed', itemId: 'd',
+    mount: { activityId: 'a', item: { itemId: 'a' } },
+    target: { activityId: 'a', issuance: { id: 'b' }, item: { itemId: 'b' } },
+    answer: { target: { activityId: 'c', issuance: { id: 'd' }, item: { itemId: 'c' } } },
+  });
+  const rows = ['a', 'b', 'c', 'd', 'other'].map(id => ({
+    questionId: `source-${id}`, occurredAt: '2026-11-21T00:00:00Z', recordedTick: '3',
+  }));
+  expect(assignSelectionEventNovelty(rows, indexRecordFlowSnapshot([...papers, help], [])))
+    .toEqual(['same', 'same', 'same', 'same', 'transfer']);
+});
+
+it('accepts canonical UTC seconds and fractions through the cutoff and ignores invalid dates and offsets', () => {
+  const attempts = [
+    '2026-11-20T01:00:00Z', '2026-11-20T01:00:00.1Z', '2026-11-20T01:00:00.12Z', '2026-11-20T01:00:00.123Z',
+    '2026-11-20T01:00:00.124Z', '2026-02-29T01:00:00Z', '2026-11-20T01:00:00+00:00', '2026-11-20T01:00:00.1000Z',
+  ].map((submittedAt, i) => fact(`utc-${i}`, 'activity.workbookAttempt', String(10 + i), {
+    paperId: 'p1', submittedAt, helpLevel: 'independent', feedback: [{ questionId: 'i1', result: 'correct' }],
+  }));
+  const { slice } = buildSelectionEvidenceSlice({
+    clockWatermark: '20', asOfAt: '2026-11-20T01:00:00.123Z', exposureLocks: [], candidates: [],
+    snap: indexRecordFlowSnapshot([...facts, ...attempts], []),
+  });
+  expect(slice.events.map(event => event.ref)).toEqual(['utc-0#i1', 'utc-1#i1', 'utc-2#i1', 'utc-3#i1']);
+});
+
 const metas = new Map([['q4', { tags: [{ kind: 'target_skill' as const, term: '时间加权' }, { kind: 'discriminator' as const, term: '最小条件改变', scope: '时间加权' }], solutions: [{ method: '面积法' }], estimatedMinutes: 6, representation: '图像', context: '行程' }]]); const request = { need: '时间加权', coverage: ['时间加权'], conceptIds: ['c1', 'c2', 'c9'], durationMinutes: 4, errorStageFocus: ['execution'] } as const;
 const candidates = recallSelectionCandidates(request, { snap, questions, questionMetas: metas }); it.each([['q1', '直接命中目标概念'], ['q3', '同族安全变式题'], ['q4', '语义标签命中辨别条件'], ['q5', '题面自由词项命中']] as const)('recalls %s', (id, reason) => expect(candidates.find(c => c.id === id)?.matchReasons).toContain(reason));
 it('recalls, locks, and slices safely', () => { expect(candidates.map(c => c.id)).not.toContain('q9'); expect(candidates.find(c => c.id === 'q3')).toMatchObject({ novelty: 'isomorphic', conceptIds: ['c1'] }); expect(candidates.find(c => c.id === 'q4')).toMatchObject({ method: '面积法', representation: '图像', estMin: 6 }); const locks = buildUnifiedExposureLocks({ snap }); expect(locks.lockById.get('q1')?.reason).toBe('attempted'); expect(locks.lockById.get('q2')).toMatchObject({ reason: 'variant_spoiled', spoiledBy: 'q1', reasonLabel: '同族题解法已剧透' }); expect(locks.lockIds).not.toContain('q3');

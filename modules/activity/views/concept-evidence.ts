@@ -62,12 +62,9 @@ export async function readConceptAttemptEvidence(
 ): Promise<{ readonly attempts: readonly ConceptEvidenceRow[]; readonly incompleteConceptIds: ReadonlySet<string> }> {
   const unavailable = (error: unknown) => isFactUnavailableOrDenied(error) || isUnavailable(error);
   const incompleteConceptIds = new Set<string>();
-  const linksByQuestion = new Map<FactId, Map<Revision, QuestionConceptLink[]>>();
-  for (const link of links) {
-    let byRev = linksByQuestion.get(link.questionId);
-    if (!byRev) linksByQuestion.set(link.questionId, (byRev = new Map()));
-    pushToMap(byRev, link.questionRev, link);
-  }
+  const linksByQuestion = new Map(
+    [...Map.groupBy(links, link => link.questionId)].map(([id, group]) => [id, Map.groupBy(group, link => link.questionRev)]),
+  );
   const [submissionIds, correctionIds] = await Promise.all([
     listFactIds(asReadTx(tx), {
       types: links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType], order: 'created_desc', limit: 256,

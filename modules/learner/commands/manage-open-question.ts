@@ -35,32 +35,17 @@ export default defineCommand({
       throw new Error('常伴问题版本已变化。');
     }
     const existing = parseOpenQuestion(current.value);
-    if (input.action === 'archive') {
-      return [
-        {
-          kind: 'correct',
-          id: input.id,
-          expectedRev: input.expectedRev,
-          data: {
-            ...existing,
-            status: 'archived',
-            updatedAt: input.now,
-          },
-        },
-      ];
-    }
+    const changes = input.action === 'archive' ? { status: 'archived' } : {
+      ...(input.question ? { question: input.question } : {}),
+      ...(input.domain ? { domain: input.domain } : {}),
+      ...(input.notes ? { notes: input.notes } : {}),
+    };
     return [
       {
         kind: 'correct',
         id: input.id,
         expectedRev: input.expectedRev,
-        data: {
-          ...existing,
-          ...(input.question ? { question: input.question } : {}),
-          ...(input.domain ? { domain: input.domain } : {}),
-          ...(input.notes ? { notes: input.notes } : {}),
-          updatedAt: input.now,
-        },
+        data: { ...existing, ...changes, updatedAt: input.now },
       },
     ];
   },

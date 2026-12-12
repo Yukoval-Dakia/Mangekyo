@@ -11,7 +11,7 @@ import {
 } from '@mangekyo/module-plan/views/dual-backtrace';
 import { factBirthTick, frozenWorkbookRevision, mountedWorkbookItemProcess, readActivitySubmissionBirth, type ActivityEvidenceReadScope } from './evidence-read.ts';
 import { helpExposure, helpExposureType } from './help-exposure-values.ts';
-import { asReadTx, catchUnavailable, isInt32Revision, optionalRecord, tryFactId, tryOr } from './validation.ts';
+import { asReadTx, catchUnavailable, isInt32Revision, memoAsync, optionalRecord, tryFactId, tryOr } from './validation.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { feedbackOf, isWorkbookUnavailable, questionOf } from './workbook-read-helpers.ts';
 import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './workbook-values.ts';
@@ -200,17 +200,14 @@ export async function loadPaperItemBacktrace(input: {
   if (input.practice) {
     return { kind: 'practice', result: { target: { ...(questionId !== undefined ? { questionId } : {}) }, similarMistakes: [], independentSuccesses: [], excludedRevokedCount: 0 } };
   }
-  const bankChecked = new Map<string, boolean>();
+  const canReadBank = memoAsync(async (id: string) => {
+    const snap = input.snapshots.get(id);
+    if (snap?.type !== workbookAttemptType) return false;
+    return readFrozenWorkbookBank(input.read, workbookAttempt(snap.value).paper).then(() => true, () => false);
+  });
   const rows: BacktraceItemRow[] = [];
   for (const row of collectBacktraceRows(input.snap)) {
-    const id = row.input.attemptId;
-    let ok = bankChecked.get(id);
-    if (ok === undefined) {
-      const snap = input.snapshots.get(id);
-      ok = snap?.type === workbookAttemptType ? await readFrozenWorkbookBank(input.read, workbookAttempt(snap.value).paper).then(() => true, () => false) : false;
-      bankChecked.set(id, ok);
-    }
-    if (ok) rows.push(row);
+    if (await canReadBank(row.input.attemptId)) rows.push(row);
   }
   const levels = await scanBacktraceHelpLevels(input.tx, input.read, rows, input.snapshots, input.unavailable);
   const errorStage = latestItemErrorStage(input.snap, input.paperId, input.itemId);

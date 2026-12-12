@@ -1,25 +1,25 @@
 import {
   createCommandReadContext, factId, isFactUnavailable, listFactIds, listFactsStatus, listLiveFactRows,
   listRevisionProvenance, readCurrentFactValues, readFactCommandBirth, readFactOrigin, revisionsOnlyChangeGrants,
-  type FactId, type FactRef, type FactSnapshot, type LearnerId, type ReadContext, type ReadTransaction, type Revision, type Tick,
+  type FactId, type FactRef, type FactSnapshot, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { activityHelpProcess, controlledWorkbookHelp, projectMountedHelpProcess } from './evidence.ts';
 import type { AdmittedHelpEvent } from './help-exposure.ts';
 import { helpAppliesTo, helpExposure, helpExposureType, recordHelpExposureCommand, type HelpPresentation, type HelpRef, type HelpTarget } from './help-exposure-values.ts';
 import { issuePosttestCommand, posttestIssuanceType, posttestSubmissionType, retentionPaperType } from './retention-posttest.ts';
 import { releasePracticeFeedbackCommand } from './practice-custody-values.ts';
-import { allowsPurpose, asReadTx, asRecords, asText, catchUnavailable, denialReasonOf, openFactOrNull, optionalRecord, pushToMap, recordAt, sameJsonValue, tryFactId } from './validation.ts';
+import {
+  allowsPurpose, asReadTx, asRecords, asText, catchUnavailable, denialReasonOf, memoAsync,
+  openFactOrNull, optionalRecord, recordAt, sameJsonValue, tryFactId,
+} from './validation.ts';
 import { recordWorkbookPresentationCommand, workbookPresentationType } from './workbook-presentation-values.ts';
 import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookAttemptType, workbookPaperType, type WorkbookSourceQuestionRef } from './workbook-values.ts';
-import { readRevisionData } from './revision-data.ts';
+import { birthOf, readRevisionData } from './revision-data.ts';
+import type { ActivityEvidenceReadScope } from './submission-birth.ts';
 
-export { readActivitySubmissionBirth } from './submission-birth.ts';
+export { readActivitySubmissionBirth, type ActivityEvidenceReadScope } from './submission-birth.ts';
 export { readRevisionData } from './revision-data.ts';
 
-export type ActivityEvidenceReadScope = {
-  learner: LearnerId;
-  query<Row>(sql: string, params: readonly (string | number | null | readonly string[])[]): Promise<{ rows: readonly Row[] }>;
-};
 export type ActivityFactReader = { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> };
 export type WorkbookHistoryTarget = { paper: HelpRef; itemId: string };
 export type WorkbookItemHelpProcess = ReturnType<typeof activityHelpProcess>;
@@ -32,8 +32,6 @@ const rev1 = 1 as Revision;
 const hasItem = (list: unknown, item: string) => Array.isArray(list) && list.includes(item);
 const hasFeedbackFor = (data: Record<string, unknown>, itemId: string) =>
   asRecords(data.feedback).some(b => b.questionId === itemId && b.result !== 'unanswered');
-const birthOf = (tx: ReadTransaction, id: FactId, factType: string, commandTypes: readonly string[], author?: string) =>
-  readFactCommandBirth(tx, id, { rev: 1, factType, commandTypes, ...(author ? { author } : {}) });
 
 export function jsonContains(target: unknown, needle: unknown): boolean {
   if (needle === null || typeof needle !== 'object') return target === needle;
@@ -158,14 +156,10 @@ export async function workbookAnswerDisplayCandidates(
   ]);
   const paperById = new Map(papers.map(row => [row.id, row]));
   const attemptById = new Map(attempts.map(row => [row.id, row]));
-  const pinnedCache = new Map<number, boolean>();
-  const matchesPinned = async (rev: number) => {
-    if (pinnedCache.has(rev)) return pinnedCache.get(rev)!;
+  const matchesPinned = memoAsync(async (rev: number) => {
     const data = rev === source.rev ? questionData : await readRevisionData(readTx, sourceId, rev as Revision, sourceStatus.currentRev, sourceStatus.retractedRev);
-    const ok = data != null && sameJsonValue(data, questionData);
-    pinnedCache.set(rev, ok);
-    return ok;
-  };
+    return data != null && sameJsonValue(data, questionData);
+  });
   const out: { display_id: FactId; paper_id: FactId; attempt_id: FactId }[] = [];
   for (const d of displays) {
     if (out.length >= limit) break;
@@ -254,15 +248,10 @@ export async function workbookItemHistory(
     const batch = paperStatuses.filter(s => s.currentRev >= rev).map(s => ({ id: s.id, rev: rev as Revision }));
     for (const row of await listRevisionProvenance(readTx, batch)) revTicks.set(`${row.id}:${rev}`, row.tick);
   }
-  const paperRevCache = new Map<string, unknown>();
-  const getPaperRevData = async (id: FactId, rev: Revision) => {
-    const key = `${id}:${rev}`;
-    if (paperRevCache.has(key)) return paperRevCache.get(key);
+  const getPaperRevData = memoAsync(async (id: FactId, rev: Revision) => {
     const status = paperStatusById.get(id) ?? (await listFactsStatus(readTx, [id]))[0];
-    const data = status ? await readRevisionData(readTx, id, rev, status.currentRev, status.retractedRev, paperCurrentById.get(id)) : undefined;
-    paperRevCache.set(key, data);
-    return data;
-  };
+    return status ? readRevisionData(readTx, id, rev, status.currentRev, status.retractedRev, paperCurrentById.get(id)) : undefined;
+  });
   type ReleaseMatch = { paperId: string; mountId: string; mountRev: number; controlled: boolean; itemId: string };
   const matches: ReleaseMatch[] = [];
   const matchesTarget = (paperId: string, itemId: string, qSource: string | null) =>
@@ -292,12 +281,8 @@ export async function workbookItemHistory(
   let seen = matches.some(m => m.controlled);
   let crossHelp = false;
   const winStart = windowStart === undefined ? undefined : BigInt(windowStart);
-  const matchesByMount = new Map<string, ReleaseMatch[]>();
-  const matchesByMountRev = new Map<string, ReleaseMatch[]>();
-  for (const m of matches) {
-    pushToMap(matchesByMount, m.mountId, m);
-    pushToMap(matchesByMountRev, `${m.mountId}:${m.mountRev}`, m);
-  }
+  const matchesByMount = Map.groupBy(matches, m => m.mountId);
+  const matchesByMountRev = Map.groupBy(matches, m => `${m.mountId}:${m.mountRev}`);
   for (const row of rev1Rows) {
     const data = BigInt(row.tick) < fence ? optionalRecord(row.data) : undefined;
     if (!data) continue;

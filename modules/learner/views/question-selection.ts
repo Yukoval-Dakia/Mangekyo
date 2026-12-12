@@ -1,6 +1,7 @@
 import type { CanonicalEvidenceSliceV1, CriterionObservationV2, EvidenceEventV1, EvidenceEventV2 } from '@mangekyo/kernel';
 import { crisisScopeFromSnap, FLOW_FACT_TYPES, type FlowGraphSnapshot } from './record-flow.ts';
 import type { SliceOmission } from './evidence-refs.ts';
+import { evidenceTime } from './memory-evidence.ts';
 import {
   cognitiveRebuttal, cognitiveRebuttalType, eventAttributionStatus, eventKcOutcome, eventKcPartialScore, formalItemCriteriaV2,
   projectCognitiveRebuttalsIntoEvents, type CognitiveRebuttalRecord,
@@ -503,26 +504,12 @@ function snapPriorExposures(snap: FlowGraphSnapshot | undefined) {
       if (['prepared', 'offered', 'released'].includes(str(data.kind)) || str(data.phase) === 'permit') continue;
       const ms = parseMs(str(data.occurredAt) || str(data.submittedAt) || str(data.recordedAt) || str(data.displayedAt));
       if (ms === null && tick === null) continue;
-      const actIds = [
-        ...new Set(
-          [
-            str(rec(data.mount).activityId),
-            str(rec(data.target).activityId),
-            str(rec(rec(data.answer).target).activityId),
-            str(rec(rec(data.mount).issuance).id),
-            str(rec(rec(data.target).issuance).id),
-            str(rec(rec(rec(data.answer).target).issuance).id),
-          ].filter(Boolean),
-        ),
-      ];
-      const rawItems = new Set<string>(
-        [
-          str(data.itemId),
-          str(rec(rec(data.mount).item).itemId),
-          str(rec(rec(data.target).item).itemId),
-          str(rec(rec(rec(data.answer).target).item).itemId),
-        ].filter(Boolean),
-      );
+      const targets = [data.mount, data.target, rec(data.answer).target].map(rec);
+      const actIds = [...new Set([
+        ...targets.map(target => str(target.activityId)),
+        ...targets.map(target => str(rec(target.issuance).id)),
+      ].filter(Boolean))];
+      const rawItems = new Set([str(data.itemId), ...targets.map(target => str(rec(target.item).itemId))].filter(Boolean));
       if (!rawItems.size)
         for (const actId of actIds)
           if (str(rec(snap.factsById.get(actId)?.data).itemId)) rawItems.add(str(rec(snap.factsById.get(actId)?.data).itemId));
@@ -601,14 +588,6 @@ export function assignSelectionEventNovelty(
     cursor = end;
   }
   return novelties;
-}
-
-function isIsoUtc(value: string): boolean {
-  const parts = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,3}))?Z$/.exec(value);
-  if (!parts || parts[0] !== value || value.startsWith('0000')) return false;
-  const normalized = `${parts[1]}.${(parts[2] ?? '').padEnd(3, '0')}Z`;
-  const parsed = new Date(normalized);
-  return Number.isFinite(parsed.getTime()) && parsed.toISOString() === normalized;
 }
 
 function scoreNormOf(scoreText: string | undefined, row: Record<string, unknown>, assessmentOverridesVerdict: boolean): number | null {
@@ -732,8 +711,8 @@ function deriveEventsFromSnap(snap: FlowGraphSnapshot | undefined, asOfAt: strin
 
   forEachAuthorizedAttemptFeedback(snap, ({ fact, data, paperData, row, itemId, questionId }) => {
     const occurredAt = str(data.submittedAt) || str(data.occurredAt) || str(data.recordedAt);
-    const occurredMs = Date.parse(occurredAt);
-    if (!occurredAt || !isIsoUtc(occurredAt) || !Number.isFinite(occurredMs) || (Number.isFinite(asOfMs) && occurredMs > asOfMs)) return;
+    const occurredMs = evidenceTime(occurredAt);
+    if (!Number.isFinite(occurredMs) || (Number.isFinite(asOfMs) && occurredMs > asOfMs)) return;
     let releaseCriteriaByItem = releaseCache.get(paperData);
     if (!releaseCriteriaByItem) {
       releaseCriteriaByItem = extractReleaseCriteriaByItem(paperData);

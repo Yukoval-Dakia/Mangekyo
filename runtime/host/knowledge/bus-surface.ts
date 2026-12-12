@@ -6,6 +6,7 @@ import {
   readRecordedCommand, snapshotFactReaders,
   type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
+import { isSpoilerBlockId, publicBusQuestionBlocks, stripSpoilerFields } from '@mangekyo/module-activity/views/bus-preview';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import annotationFact from '@mangekyo/module-activity/facts/passage-annotation';
 import { classroomType } from '@mangekyo/module-activity/views/classroom-values';
@@ -33,6 +34,8 @@ import { endpointDigest, RequestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
 import { stableId, storageRead, studioHost, studioLearner, studioModule, teachingRead, ulidExact } from '../core/identity.ts';
 import { isMaterialIntakePair, materialIntakeLink } from '../core/reading.ts';
+
+export { stripSpoilerFields };
 
 type PassageGranularity = 'passage' | 'block' | 'page' | 'document';
 type PassageRefPayload = {
@@ -70,14 +73,6 @@ type ReadingAids = {
   readonly prerequisites: readonly ReadingPrerequisite<ReadingAidPassage>[];
 };
 
-const SPOILER_KEYS = new Set([
-  'expected', 'gradingkey', 'rubric', 'solution', 'solutions', 'assessmentcontract', 'masterfirst30s', 'answer', 'answers',
-  'referenceanswer', 'explanation', 'hints', 'hint', 'hintladder', 'workedexample', 'verification', 'tolerance', 'criteria',
-  'keypoints', 'correct', 'iscorrect', 'canonicalanswer', 'modelanswer', 'gradingnotes',
-]);
-const SPOILER_BLOCK_IDS = new Set([
-  'answer', 'solution', 'solutions', 'hints', 'hint', 'rubric', 'explanation', 'grading', 'worked_example',
-]);
 const ANNOTATION_OWNER = stableId('bus-passage-annotations-v1', studioLearner);
 const ANNOTATION_LABEL = 'bus-passage-annotation';
 const annotationCommand = 'activity.savePassageAnnotation';
@@ -177,6 +172,7 @@ export function decodePassageRef(handle: string): PassageRefPayload | undefined 
 function mapRawBlocks(entries: readonly unknown[], knownOnly: boolean): PassageTextBlock[] {
   return entries.flatMap((entry, index) => {
     const row = objVal(entry);
+    if (isSpoilerBlockId(row.id)) return [];
     const body = objVal(row.body);
     const text = knownOnly && body.status !== 'known'
       ? ''
@@ -193,6 +189,7 @@ function mapRawBlocks(entries: readonly unknown[], knownOnly: boolean): PassageT
 
 export function extractPassageBlocks(fact: FactSnapshot): readonly PassageTextBlock[] {
   const value = objVal(fact.value);
+  if (fact.type === assetType && value.kind === 'question') return mapRawBlocks(publicBusQuestionBlocks(value), false);
   const blocks = mapRawBlocks(toList(value.blocks), false);
   if (blocks.length) return blocks;
   const unitBlocks = mapRawBlocks(toList(objVal(value.unit).blocks), true);
@@ -352,20 +349,6 @@ const citationInputObject = (input: Record<string, unknown>): JsonObject =>
 const recordSourceHref = (fact: FactSnapshot, ref: Parameters<typeof sourceReference>[1]) =>
   `/materials/records/${encodeURIComponent(fact.ref.id)}?${new URLSearchParams({ ref: JSON.stringify(sourceReference(fact, ref)) })}`;
 
-export function stripSpoilerFields<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value
-      .filter(i => typeof objVal(i).id !== 'string' || !SPOILER_BLOCK_IDS.has((objVal(i).id as string).toLowerCase()))
-      .map(stripSpoilerFields) as T;
-  }
-  if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
-      .filter(([k]) => !SPOILER_KEYS.has(k.toLowerCase().replace(/_/g, '')))
-      .map(([k, v]) => [k, stripSpoilerFields(v)]),
-  ) as T;
-}
-
 function busFactRule(fact: FactSnapshot) {
   const variant = objVal(fact.value).kind;
   return BUS_FACT_RULES.find(rule => rule.type === fact.type && rule.variant === variant)
@@ -381,8 +364,7 @@ function projectFact(fact: FactSnapshot) {
   const promptBlockId = typeof raw.promptBlockId === 'string' ? raw.promptBlockId : 'prompt';
   const prompt = spoilerProtected
     ? str(raw.prompt, 400) ||
-      (toList(raw.blocks).map(objVal).filter(b => b.id === promptBlockId || b.id === 'prompt')
-        .map(b => str(objVal(b.body).text ?? objVal(b.body).latex, 400)).find(Boolean) ?? '')
+      str(extractPassageBlocks(fact).find(b => b.id === promptBlockId || b.id === 'prompt')?.text, 400)
     : '';
   const safe = spoilerProtected
     ? Object.fromEntries([
@@ -670,7 +652,7 @@ export async function readReadingAids(
           const mp = await readMaterialPassage(tx, id, 'teaching', targetRev, true);
           if (mp.sources.some(s => objVal(s.value).purposePreset === 'turn_only')) return;
         } else if (fact.type !== captureSourceType) return;
-        if (SPOILER_BLOCK_IDS.has(bId.toLowerCase()) || isScanLikeWithoutCoordinates(fact)) return;
+        if (isSpoilerBlockId(bId) || isScanLikeWithoutCoordinates(fact)) return;
         const blocks = extractPassageBlocks(fact);
         const block = blocks.find(r => r.id === bId);
         const located = block && block.text.length <= 4000

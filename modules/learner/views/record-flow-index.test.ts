@@ -82,6 +82,21 @@ const targets = (map: ReadonlyMap<string, readonly { readonly targetId: string }
   (map.get(id) ?? []).map(entry => entry.targetId).sort();
 
 describe('record-flow snapshot index characterization (MAN-167)', () => {
+  it('omits private ranks and excludes the full care-pause session from references and provenance', () => {
+    const turn = (id: string, sessionId: string) => flowFact(id, 'activity.studyTurn', '1', {
+      sessionId, currentObject: { id: 'concept' },
+    });
+    const snapshot = indexRecordFlowSnapshot([
+      turn('paused', 'private'), turn('sibling', 'private'), turn('other', 'public'),
+    ], [
+      { id: 'fb1', slotKey: 'paused', slotType: 'activity.teachingFeedback', value: { carePause: true } },
+      { id: 'fb2', slotKey: 'sibling', slotType: 'activity.teachingFeedback', value: { writes: [{ id: 'note' }] } },
+    ]);
+    expect(snapshot).not.toHaveProperty('rankedMastery');
+    expect(snapshot.turnsByRef.get('concept')?.map(turn => turn.id)).toEqual(['other']);
+    expect(snapshot.upstreamById.has('note')).toBe(false);
+  });
+
   const snap = indexRecordFlowSnapshot(indexFixture, indexDerivations);
 
   it('indexes fact ownership, paper/question/material lookups and onboarding tags', () => {
