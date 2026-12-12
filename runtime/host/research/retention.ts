@@ -584,18 +584,16 @@ async function frozenComparisonValue<T>(tx: ReadTransaction, slotType: string, s
   return val.value as T;
 }
 
-async function validComparisonPlan(tx: ReadTransaction, plan: RetentionComparisonPlan, manifest = parseManifest(plan.manifest)) {
-  if ((await revalidateManifest(tx, manifest, retentionPurpose)).kind !== 'valid') return false;
+async function readValidatedComparisons(tx: ReadTransaction, plan: RetentionComparisonPlan, manifest = parseManifest(plan.manifest)) {
+  if ((await revalidateManifest(tx, manifest, retentionPurpose)).kind !== 'valid') return;
+  const checked = [];
   for (const pair of plan.pairs) {
-    const { observation } = await frozenComparisonValue<{ observation: RetentionObservation }>(
-      tx,
-      reconciliationType,
-      pair.reconciliationKey,
-      pair.reconciliationId,
-    );
-    if (!(await retentionHistoryValid(tx, pair.forecastId, observation))) return false;
+    const { reconciliationKey, reconciliationId } = pair;
+    const outcome = await frozenComparisonValue<RetentionReconciliation>(tx, reconciliationType, reconciliationKey, reconciliationId);
+    if (!(await retentionHistoryValid(tx, pair.forecastId, outcome.observation))) return;
+    checked.push({ pair, outcome });
   }
-  return true;
+  return checked;
 }
 
 export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) {
@@ -604,7 +602,7 @@ export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) 
     host.snapshot(async tx => {
       const job = await readComparisonPlan(tx, key);
       if (!job) throw new RequestError(404, '找不到保持方法对照。');
-      const valid = await validComparisonPlan(tx, job.plan);
+      const valid = Boolean(await readValidatedComparisons(tx, job.plan));
       const [shadow] =
         valid && job.state === 'satisfied'
           ? await readSlotDerivations(tx, { id: key, slotTypes: [retentionComparisonType], isShadow: true, limit: 1 })
@@ -638,7 +636,7 @@ export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) 
           const manifest = parseManifest({
             version: 1, learner: tx.learner, purpose: retentionPurpose, gatherTick: tick, inputs: pairs.flatMap(frozenComparisonInputs),
           });
-          if (!(await validComparisonPlan(tx, { method, priorBundle, pairs, manifest })))
+          if (!(await readValidatedComparisons(tx, { method, priorBundle, pairs, manifest })))
             throw new RequestError(409, '保持对账的依据已变化。');
           await tx.insert('slot_state', {
             learner_id: tx.learner, slot_type: retentionComparisonWork, slot_key: key,
@@ -655,14 +653,18 @@ export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) 
           const job = await readComparisonPlan(tx, key);
           if (!job) throw new Error('Retention comparison plan missing');
           const manifest = parseManifest(job.plan.manifest);
-          if (!(await validComparisonPlan(tx, job.plan, manifest))) return;
+          const checked = await readValidatedComparisons(tx, job.plan, manifest);
+          if (!checked) return;
           const method = readAnyRetentionMethod(job.plan.method);
           if (!method) throw new Error('Retention comparison method missing');
-          const pairs = await Promise.all(job.plan.pairs.map(async pair => ({
-            pair,
-            recorded: await frozenComparisonValue<RetentionForecast>(tx, forecastType, pair.forecastKey, pair.forecastId),
-            outcome: await frozenComparisonValue<RetentionReconciliation>(tx, reconciliationType, pair.reconciliationKey, pair.reconciliationId),
-          })));
+          const forecasts = new Map<string, Promise<RetentionForecast>>();
+          const pairs = await Promise.all(checked.map(async ({ pair, outcome }) => {
+            const { forecastKey, forecastId } = pair;
+            const id = JSON.stringify([forecastKey, forecastId]);
+            const forecast = forecasts.get(id) ?? frozenComparisonValue<RetentionForecast>(tx, forecastType, forecastKey, forecastId);
+            forecasts.set(id, forecast);
+            return { pair, outcome, recorded: await forecast };
+          }));
           return { manifest, method, pairs, plan: job.plan };
         });
         if (!frozen) return finishWork(db, ref);
@@ -681,7 +683,7 @@ export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) 
           priorBundle,
         };
         return finishWork(db, ref, async tx => {
-          if (!(await validComparisonPlan(tx, frozen.plan, frozen.manifest))) return;
+          if (!(await readValidatedComparisons(tx, frozen.plan, frozen.manifest))) return;
           await tx.insert('derivations', {
             learner_id: tx.learner, id: derivationId(key), slot_type: retentionComparisonType, slot_key: key,
             deriver: comparisonDeriver, scope_keys: '{}', value: canonicalJsonString(report),

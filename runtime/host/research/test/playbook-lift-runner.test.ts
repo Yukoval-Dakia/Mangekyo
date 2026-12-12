@@ -263,3 +263,23 @@ describe('reopenLiftPairs prospective linkage', () => {
     expect(await reopenLiftPairs(reader, [])).toBeNull();
   });
 });
+
+it('keeps the first valid linkage, sorts identities, and scores closed boundaries independently', () => {
+  const deliveredAt = '2026-01-10T00:00:00Z';
+  const baseline = { submission: ref(), occurredAt: deliveredAt, score: .5, independent: true };
+  const posttest = { ...baseline, submission: ref(), occurredAt: '2026-01-13T00:00:00Z', novelty: 'isomorphic' as const };
+  const first = pair({ deliveredAt, baseline, posttest });
+  const second = pair({ deliveredAt, baseline: null, posttest: { ...posttest, occurredAt: '2026-01-24T00:00:00Z' } });
+  const wrong = { ...first, posttest: { ...posttest, comparisonKey: 'other' } };
+  const duplicate = { ...first, posttest: null };
+  const result = assembleLane2Pairs([second, wrong, first, duplicate], AS_OF);
+  expect(result).toEqual([
+    { intervention: first.intervention, deliveredAt, baseline: { ...baseline, score: null }, posttest },
+    { intervention: second.intervention, deliveredAt, baseline: null, posttest: second.posttest },
+  ]);
+  for (const occurredAt of ['2026-01-12T23:59:59.999Z', '2026-01-24T00:00:00.001Z', 'bad']) {
+    const [out] = assembleLane2Pairs([{ ...first, posttest: { ...posttest, occurredAt } }], AS_OF);
+    expect(out?.posttest?.score).toBeNull();
+  }
+  expect(() => assembleLane2Pairs([], 'bad')).toThrow('实证时刻无效。');
+});

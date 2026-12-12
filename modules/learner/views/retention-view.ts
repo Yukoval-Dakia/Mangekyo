@@ -1,6 +1,6 @@
 import type { EvidenceEventV1, FactSnapshot, Outcome, Tick } from '@mangekyo/kernel';
 import { reconcileRetention, type RetentionForecast, type RetentionInput, type RetentionObservation, type RetentionTarget } from './retention.ts';
-import { compareRetentionObservations, retentionBaseline, summarizeRetentionReplay } from './retention-replay.ts';
+import { compareRetentionObservations, retentionBaseline, selectReplayCases, summarizeRetentionReplay } from './retention-replay.ts';
 import { nearFlashCrossing } from './mastery.ts';
 
 export { nearFlashCrossing } from './mastery.ts';
@@ -142,17 +142,13 @@ export function retentionComparisonReport<T extends ReturnType<typeof retentionC
   cases: readonly T[],
   hardGates?: { readonly tristateMislabelCount: number; readonly assistedContaminationCount: number; readonly f37DriftCount: number },
 ) {
-  const selected = new Map<string, T>();
-  for (const row of cases) {
-    const prior = selected.get(row.forecastId);
-    if (!prior || compareRetentionObservations({ observation: row.observation, status: row.recorded.status },
-      { observation: prior.observation, status: prior.recorded.status }) < 0) selected.set(row.forecastId, row);
-  }
+  const ordered = (row: T) => ({ observation: row.observation, status: row.recorded.status });
+  const selected = selectReplayCases(cases, (a, b) => compareRetentionObservations(ordered(a), ordered(b)));
   return {
     kind: 'prospective-replay', method: { id: method.id, version: method.version },
     cases: cases.map(({ observation: _o, ...row }) => row),
     ...(hardGates ? { hardGates } : {}),
-    ...summarizeRetentionReplay([...selected.values()]),
+    ...summarizeRetentionReplay(selected),
   };
 }
 

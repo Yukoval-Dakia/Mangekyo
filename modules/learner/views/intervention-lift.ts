@@ -99,6 +99,10 @@ export function selectCognitionPrior(
 // independent pairs closing inside 3–14 days after delivery, >= 8 eligible
 // independent pairs, missing bounds counted pessimistically. Pairs may share
 // the evidence floor with residues but never replace it.
+export const isTransferNovelty = (value: unknown): value is 'isomorphic' | 'transfer' =>
+  value === 'isomorphic' || value === 'transfer';
+export const inLiftPosttestWindow = (start: number, at: number) => at >= start + 3 * dayMs && at <= start + 14 * dayMs;
+
 export type ExplicitPairInput = {
   readonly intervention: WitnessRef;
   readonly deliveredAt: string;
@@ -174,10 +178,8 @@ export function measureInterventionLift(input: LiftInput): import('@mangekyo/ker
       before.independence === 'independent' && after.independence === 'independent' &&
       before.score !== null && after.score !== null && Number.isFinite(before.score) && Number.isFinite(after.score) &&
       before.score >= 0 && before.score <= 1 && after.score >= 0 && after.score <= 1 &&
-      (after.novelty === 'isomorphic' || after.novelty === 'transfer') &&
-      instantOf(before.occurredAt) < start &&
-      instantOf(after.occurredAt) >= start + 3 * dayMs &&
-      instantOf(after.occurredAt) <= start + 14 * dayMs;
+      isTransferNovelty(after.novelty) && instantOf(before.occurredAt) < start &&
+      inLiftPosttestWindow(start, instantOf(after.occurredAt));
     if (!valid) { unresolved++; continue; }
     for (const ref of [before.submission, after.submission]) {
       if (submissions.has(ref.id) || interventions.has(ref.id))

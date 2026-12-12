@@ -25,3 +25,21 @@ describe('shadow calibration PK read model', () => {
     expect((await readShadowCalibrationPkFromKeys(['multi'], async () => ({ state: 'complete', value: { method: { id: 'cognition', version: '3' }, cases: [awaiting, row(0, .8, .9)], hardGates: zeroGates } }))).shadow.eligible).toBe(1);
   });
 });
+
+it('selects the first independent row per report and never replaces it from an older report', async () => {
+  const stale = { ...row(0, .4, .1), observed: 'unknown' };
+  const newest = [stale, row(0, .4, .9), row(0, .4, .2), row(1, .4, .9, true)];
+  const older = [row(0, .4, .3), row(1, .4, .1)];
+  const report = await readShadowCalibrationPkFromKeys(['broken', 'new', 'old'], async key => ({
+    state: 'complete',
+    value: {
+      cases: key === 'broken' ? [row(9, 2, .2)] : key === 'new' ? newest : older,
+      hardGates: { tristateMislabelCount: 0, assistedContaminationCount: 0, f37DriftCount: key === 'old' ? 1 : 0 },
+    },
+  }));
+  expect(report.shadow.eligible).toBe(1);
+  expect(report.shadow.brier).toBeCloseTo(.01);
+  expect(report.contaminatedCount).toBe(1);
+  expect(report.hardGatesAudited).toBe(true);
+  expect(report.hardGates.f37DriftCount).toBe(0);
+});

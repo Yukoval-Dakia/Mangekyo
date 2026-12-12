@@ -197,21 +197,27 @@ function isSnapQuestionAuthorized(snap: FlowGraphSnapshot, questionId: string, c
   return true;
 }
 
-function conceptsByQuestionMap(snap: FlowGraphSnapshot | undefined): Map<string, Set<string>> {
+function selectionQuestions(snap: FlowGraphSnapshot | undefined) {
   const byQ = new Map<string, Set<string>>();
-  if (!snap) return byQ;
-  const checkQuestions = snapHasQuestionFacts(snap);
+  const decisions = new Map<string, boolean>();
+  const checkQuestions = snap !== undefined && snapHasQuestionFacts(snap);
+  const authorized = (id: string) => {
+    if (!snap) return false;
+    if (!decisions.has(id)) decisions.set(id, isSnapQuestionAuthorized(snap, id, checkQuestions));
+    return decisions.get(id)!;
+  };
+  if (!snap) return { byQ, authorized };
   for (const fact of snap.factsById.values()) {
     if (fact.type !== 'content.knowledgeEdge') continue;
     const data = rec(fact.data);
     if (str(data.kind) !== 'targets_concept') continue;
     const questionId = str(rec(rec(data.from).sourceUse).id);
     const conceptId = str(rec(rec(data.to).sourceUse).id);
-    if (questionId && conceptId && snap.factsById.has(conceptId) && isSnapQuestionAuthorized(snap, questionId, checkQuestions)) {
+    if (questionId && conceptId && snap.factsById.has(conceptId) && authorized(questionId)) {
       addToSetMap(byQ, questionId, conceptId);
     }
   }
-  return byQ;
+  return { byQ, authorized };
 }
 
 /** Four-dimension deterministic semantic recall over an authorized question bank snapshot. */
@@ -229,7 +235,7 @@ export function recallSelectionCandidates(
   const targetConcepts = uniqueSorted((request.conceptIds ?? []).map(str));
   const targetSet = new Set(targetConcepts);
   const targetTitles = targetConcepts.map(id => normalize(conceptTitle(input.snap, id))).filter(Boolean);
-  const graphConceptIds = conceptsByQuestionMap(input.snap);
+  const graphConceptIds = selectionQuestions(input.snap).byQ;
   const conceptOf = (q: SelectionBankQuestion) => uniqueSorted([...(q.conceptIds ?? []).map(str), ...(graphConceptIds.get(q.id) ?? [])]);
 
   const neighborIds = new Set<string>(
@@ -429,7 +435,6 @@ function snapPriorExposures(snap: FlowGraphSnapshot | undefined) {
   const scope = crisisScopeFromSnap(snap);
   const exposures: { questionId: string; ms: number | null; tick: bigint | null }[] = [];
   const paperFallbackById = new Map<string, Record<string, unknown>>();
-  const issuancePaperById = new Map<string, { readonly id: string; readonly data: Record<string, unknown> }>();
 
   for (const fact of snap.factsById.values()) {
     if (fact.type !== 'activity.retentionPosttestSubmission') continue;
@@ -437,22 +442,20 @@ function snapPriorExposures(snap: FlowGraphSnapshot | undefined) {
     const pid = str(data.paperId) || str(rec(data.paper).id);
     if (pid && arr(rec(data.paper).questions).length) paperFallbackById.set(pid, rec(data.paper));
   }
-  for (const fact of snap.factsById.values()) {
-    if (fact.type !== 'activity.retentionPosttest') continue;
-    const pid = str(rec(rec(fact.data).paper).id);
-    if (!pid) continue;
-    const directData = snap.factsById.get(pid) ? rec(snap.factsById.get(pid)!.data) : undefined;
-    const pData = directData && arr(directData.questions).length ? directData : (paperFallbackById.get(pid) ?? directData);
-    if (pData) issuancePaperById.set(fact.id, { id: pid, data: pData });
-  }
+  const paperDataFor = (id: string, fact = snap.factsById.get(id)) => {
+    const direct = fact && rec(fact.data);
+    return direct && arr(direct.questions).length ? direct : paperFallbackById.get(id) ?? direct;
+  };
   const resolvePaper = (id: string) => {
-    if (!id) return undefined;
-    const directData = snap.factsById.get(id) ? rec(snap.factsById.get(id)!.data) : undefined;
-    if (directData && arr(directData.questions).length) return { id, data: directData };
-    return (
-      issuancePaperById.get(id) ??
-      (paperFallbackById.has(id) ? { id, data: paperFallbackById.get(id)! } : directData ? { id, data: directData } : undefined)
-    );
+    if (!id) return;
+    const fact = snap.factsById.get(id);
+    if (fact?.type === 'activity.retentionPosttest' && !arr(rec(fact.data).questions).length) {
+      const paperId = str(rec(rec(fact.data).paper).id);
+      const data = paperId && paperDataFor(paperId);
+      if (data) return { id: paperId, data };
+    }
+    const data = paperDataFor(id, fact);
+    return data && { id, data };
   };
   const resolvePaperItem = (paperOrIssuanceId: string, itemId: string) => {
     const paper = resolvePaper(paperOrIssuanceId);
@@ -547,47 +550,37 @@ export function assignSelectionEventNovelty(
   snap?: FlowGraphSnapshot,
 ): readonly Novelty[] {
   const familyOf = buildQuestionFamilyLookup(snap);
-  const priorExposures = snapPriorExposures(snap);
-  const sorted = rows
-    .map((row, index) => ({
-      questionId: row.questionId,
-      family: familyOf(row.questionId),
-      ms: parseMs(row.occurredAt),
-      tick: parseTick(row.recordedTick),
-      index,
-    }))
-    .sort((a, b) => (a.ms ?? 0) - (b.ms ?? 0) || a.index - b.index);
-  const novelties = new Array<Novelty>(rows.length).fill('transfer');
-  const seenQuestions = new Set<string>();
-  const seenFamilies = new Set<string>();
-  for (let cursor = 0; cursor < sorted.length; ) {
-    const nextGroup = sorted.findIndex((row, i) => i > cursor && (row.ms ?? 0) !== (sorted[cursor]!.ms ?? 0));
-    const end = nextGroup === -1 ? sorted.length : nextGroup;
-    const batch = sorted.slice(cursor, end);
-    for (const row of batch) {
-      let seenSame = seenQuestions.has(row.questionId);
-      let seenFamily = seenSame || seenFamilies.has(row.family);
-      if (!seenSame) {
-        for (const exp of priorExposures) {
-          const earlier =
-            exp.ms !== null && row.ms !== null ? exp.ms < row.ms : exp.tick !== null && row.tick !== null ? exp.tick < row.tick : false;
-          if (!earlier) continue;
-          if (exp.questionId === row.questionId) {
-            seenSame = true;
-            break;
-          }
-          if (!seenFamily && familyOf(exp.questionId) === row.family) seenFamily = true;
-        }
-      }
-      novelties[row.index] = seenSame ? 'same' : seenFamily ? 'isomorphic' : 'transfer';
-    }
-    for (const row of batch) {
-      seenQuestions.add(row.questionId);
-      seenFamilies.add(row.family);
-    }
-    cursor = end;
+  // Event ties stay unseen. Snapshot exposures use ticks only when either instant is missing.
+  type First = { event?: number; exposure?: number; tick?: bigint; undatedTick?: bigint };
+  const questions = new Map<string, First>();
+  const families = new Map<string, First>();
+  function first(index: Map<string, First>, id: string): First {
+    if (!index.has(id)) index.set(id, {});
+    return index.get(id)!;
   }
-  return novelties;
+  const indexes = (id: string) => [first(questions, id), first(families, familyOf(id))] as const;
+  for (const { questionId, ms, tick } of snapPriorExposures(snap)) {
+    for (const entry of indexes(questionId)) {
+      if (ms !== null) entry.exposure = Math.min(ms, entry.exposure ?? Infinity);
+      if (tick === null) continue;
+      if (entry.tick === undefined || tick < entry.tick) entry.tick = tick;
+      if (ms === null && (entry.undatedTick === undefined || tick < entry.undatedTick)) entry.undatedTick = tick;
+    }
+  }
+  const events = rows.map(row => {
+    const ms = parseMs(row.occurredAt);
+    const [question, family] = indexes(row.questionId);
+    for (const entry of [question, family]) entry.event = Math.min(ms ?? 0, entry.event ?? Infinity);
+    return { question, family, ms, tick: parseTick(row.recordedTick) };
+  });
+  return events.map(({ question, family, ms, tick }) => {
+    const earlier = (entry: First) => {
+      const fallback = ms === null ? entry.tick : entry.undatedTick;
+      return entry.event! < (ms ?? 0) || (ms !== null && (entry.exposure ?? Infinity) < ms) ||
+        (tick !== null && fallback !== undefined && fallback < tick);
+    };
+    return earlier(question) ? 'same' : earlier(family) ? 'isomorphic' : 'transfer';
+  });
 }
 
 function scoreNormOf(scoreText: string | undefined, row: Record<string, unknown>, assessmentOverridesVerdict: boolean): number | null {
@@ -605,20 +598,8 @@ function scoreNormOf(scoreText: string | undefined, row: Record<string, unknown>
   return earned !== null && maximum !== null && maximum > 0 && earned >= 0 && earned <= maximum ? earned / maximum : null;
 }
 
-function forEachAuthorizedAttemptFeedback(
-  snap: FlowGraphSnapshot,
-  onRow: (ctx: {
-    fact: { readonly id: string; readonly rev: number; readonly createdTick?: string };
-    data: Record<string, unknown>;
-    paperId: string;
-    paperData: Record<string, unknown>;
-    row: Record<string, unknown>;
-    itemId: string;
-    questionId: string;
-  }) => void,
-) {
+function* authorizedAttemptFeedback(snap: FlowGraphSnapshot, authorized: (id: string) => boolean) {
   const scope = crisisScopeFromSnap(snap);
-  const checkQuestions = snapHasQuestionFacts(snap);
   for (const fact of snap.factsById.values()) {
     if (fact.type !== 'activity.workbookAttempt') continue;
     const data = rec(fact.data);
@@ -630,8 +611,8 @@ function forEachAuthorizedAttemptFeedback(
       const row = rec(rawRow);
       const itemId = str(row.questionId);
       const questionId = itemId ? sourceByItem.get(itemId) : undefined;
-      if (itemId && questionId && isSnapQuestionAuthorized(snap, questionId, checkQuestions)) {
-        onRow({ fact, data, paperId, paperData, row, itemId, questionId });
+      if (itemId && questionId && authorized(questionId)) {
+        yield { fact, data, paperData, row, itemId, questionId };
       }
     }
   }
@@ -648,13 +629,7 @@ export type SelectionEvidenceAttempt = {
 };
 
 export function selectionEvidenceRows(attempts: readonly SelectionEvidenceAttempt[], snap?: FlowGraphSnapshot) {
-  const groups = new Map<string, SelectionEvidenceAttempt[]>();
-  for (const row of attempts) {
-    const key = `${row.submission.id}:${row.submission.rev}:${row.itemId ?? row.questionId}`;
-    const held = groups.get(key);
-    if (held) held.push(row);
-    else groups.set(key, [row]);
-  }
+  const groups = Map.groupBy(attempts, row => `${row.submission.id}:${row.submission.rev}:${row.itemId ?? row.questionId}`);
   const grouped = [...groups.values()];
   const novelties = assignSelectionEventNovelty(
     grouped.map(([first]) => {
@@ -705,14 +680,14 @@ export function selectionEvidenceRows(attempts: readonly SelectionEvidenceAttemp
 function deriveEventsFromSnap(snap: FlowGraphSnapshot | undefined, asOfAt: string) {
   if (!snap) return { events: [] as LearnerEvidenceEvent[], omissions: [] as SliceOmission[] };
   const asOfMs = Date.parse(asOfAt);
-  const conceptsByQuestion = conceptsByQuestionMap(snap);
+  const { byQ: conceptsByQuestion, authorized } = selectionQuestions(snap);
   const releaseCache = new Map<Record<string, unknown>, ReturnType<typeof extractReleaseCriteriaByItem>>();
   const rows: SelectionEvidenceAttempt[] = [];
 
-  forEachAuthorizedAttemptFeedback(snap, ({ fact, data, paperData, row, itemId, questionId }) => {
+  for (const { fact, data, paperData, row, itemId, questionId } of authorizedAttemptFeedback(snap, authorized)) {
     const occurredAt = str(data.submittedAt) || str(data.occurredAt) || str(data.recordedAt);
     const occurredMs = evidenceTime(occurredAt);
-    if (!Number.isFinite(occurredMs) || (Number.isFinite(asOfMs) && occurredMs > asOfMs)) return;
+    if (!Number.isFinite(occurredMs) || (Number.isFinite(asOfMs) && occurredMs > asOfMs)) continue;
     let releaseCriteriaByItem = releaseCache.get(paperData);
     if (!releaseCriteriaByItem) {
       releaseCriteriaByItem = extractReleaseCriteriaByItem(paperData);
@@ -744,7 +719,7 @@ function deriveEventsFromSnap(snap: FlowGraphSnapshot | undefined, asOfAt: strin
         scoreNorm: score ?? undefined, criteria: assessed ? authorizedCriteria : undefined,
       });
     }
-  });
+  }
   const { events, omissions } = selectionEvidenceRows(rows, snap);
   const rebuttals: CognitiveRebuttalRecord[] = [];
   for (const fact of snap.factsById.values()) {
@@ -870,8 +845,7 @@ function errorStageWeakConcepts(snap: FlowGraphSnapshot | undefined): ReadonlyMa
       for (const link of arr(data.links)) if (str(rec(link).id) && snap.factsById.has(str(rec(link).id))) add(stage, str(rec(link).id));
     }
   }
-  const conceptsByQuestion = conceptsByQuestionMap(snap);
-  const checkQuestions = snapHasQuestionFacts(snap);
+  const { byQ: conceptsByQuestion, authorized } = selectionQuestions(snap);
   const scope = crisisScopeFromSnap(snap);
   for (const [key, assessment] of snap.assessmentsByKey) {
     const [attemptId, itemId] = key.split(':');
@@ -893,7 +867,7 @@ function errorStageWeakConcepts(snap: FlowGraphSnapshot | undefined): ReadonlyMa
           .filter(Boolean),
       ),
     ];
-    if (srcIds.length > 0 && !srcIds.every(srcId => isSnapQuestionAuthorized(snap, srcId, checkQuestions))) continue;
+    if (!srcIds.every(authorized)) continue;
     if (assessment.projectedCriteria?.some(c => c.kc_links.length > 0)) {
       for (const c of assessment.projectedCriteria) {
         if ((c.outcome === 'incorrect' || c.outcome === 'partial') && c.error_stage) {
@@ -1092,7 +1066,7 @@ export function sanitizeSelectionPlan(
   authorizedSelectedIds?: ReadonlySet<string> | ReadonlyMap<string, number>,
   authorizedQuestionIds?: ReadonlySet<string> | ReadonlyMap<string, number>,
 ): QuestionSelectionPlan {
-  const graphConceptIds = conceptsByQuestionMap(snap);
+  const graphConceptIds = selectionQuestions(snap).byQ;
   const knownRevs = new Map<string, number>([
     ...Object.entries(plan.revalidation?.candidateRevs ?? {}),
     ...[...plan.selected, ...plan.eliminated].map(item => [item.id, item.rev] as const),
