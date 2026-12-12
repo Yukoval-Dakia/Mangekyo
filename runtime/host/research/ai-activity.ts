@@ -4,7 +4,7 @@ import {
   listWorkByFamily, manifestFactInputs, parseManifest, readable, revalidateManifest, snapshotFactReaders, stableId,
   type ExternalSourceCheck, type FactId, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { readAuthorizedForegroundDigests } from '@mangekyo/module-activity/views/foreground-digest';
+import { readAuthorizedForegroundDigests, type ForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
 import { inspectBankQuestion } from '@mangekyo/module-activity/views/iqdb-selection';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { effectBudgetUsage } from '@mangekyo/kernel/host-api';
@@ -13,7 +13,7 @@ import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-c
 import { researchPurpose, researchSettings } from '@mangekyo/module-companion/views/research';
 import { isUlidToken } from '@mangekyo/module-companion/views/recall-budget';
 import {
-  graphProposalCommands,
+  graphProposalCommands, type KnowledgeGraphProposal,
   openPendingTextbookProposal,
   readAuthorizedKnowledgeGraph,
 } from '@mangekyo/module-content/views/knowledge-graph-overview';
@@ -25,7 +25,6 @@ import { readAuthorizedRetention } from '../knowledge/learner-radar.ts';
 import { listAiActivityEffects, listAiActivityFeedback, listAiActivityWork } from './research-reads.ts';
 import { isRecord, trySync } from './research-shared.ts';
 import { readWorksheetById } from './research-sources.ts';
-import { researchReader } from '../knowledge/research-settings.ts';
 
 type AiProposalAction = { readonly method: 'POST'; readonly path: string; readonly body?: Record<string, unknown> };
 type AiProposalActions = {
@@ -42,7 +41,8 @@ export type AiHandoffItem = {
 const tokenCount = (v: unknown): number | null => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null);
 const firstToken = (...vals: unknown[]) => vals.reduce<number | null>((acc, v) => acc ?? tokenCount(v), null);
 const unavailable = (error: unknown) => error instanceof FactNotFoundError || isFactUnavailable(error);
-const openFollowing = (read: Pick<ReadContext, 'fact'>, id: FactId) => readable(() => read.fact(id, { mode: 'following' }));
+type SnapshotReader = ReturnType<ReturnType<typeof snapshotFactReaders>>;
+const openFollowing = (read: Pick<SnapshotReader, 'fact'>, id: FactId) => readable(() => read.fact(id, { mode: 'following' }));
 const compareTickDesc = (l: Tick, r: Tick) => (BigInt(r) > BigInt(l) ? 1 : BigInt(r) < BigInt(l) ? -1 : 0);
 
 function classifySlot(slot: string) {
@@ -132,7 +132,18 @@ export function projectRetentionHandoff(item: {
   };
 }
 
-async function authorizeResearchTodoSpec(tx: ReadTransaction, rawSpec: unknown, check: ExternalSourceCheck) {
+async function collectVisible<Row, Item>(rows: readonly Row[], fn: (row: Row) => Promise<Item | undefined>) {
+  const out: Item[] = [];
+  for (const row of rows) {
+    const item = await fn(row);
+    if (item !== undefined) out.push(item);
+  }
+  return out;
+}
+
+async function authorizeResearchTodoSpec(
+  tx: ReadTransaction, readResearch: SnapshotReader, check: ExternalSourceCheck, rawSpec: unknown,
+) {
   if (!isRecord(rawSpec)) return undefined;
   const spec = rawSpec as {
     goal?: unknown; workerProfile?: unknown; settingsRevision?: unknown;
@@ -140,7 +151,6 @@ async function authorizeResearchTodoSpec(tx: ReadTransaction, rawSpec: unknown, 
     refs?: { id: string; revision: number; accessEpoch: string }[];
   };
   if (typeof spec.goal !== 'string' || typeof spec.workerProfile !== 'string' || !spec.sourceFactRev) return undefined;
-  const readResearch = researchReader(tx);
   const settingsFact = await openFollowing(readResearch, factId(stableId('research-settings', tx.learner)));
   if (!settingsFact || settingsFact.ref.rev !== spec.settingsRevision) return undefined;
   if (!trySync(() => researchSettings(settingsFact.value).enabled)) return undefined;
@@ -155,32 +165,12 @@ async function authorizeResearchTodoSpec(tx: ReadTransaction, rawSpec: unknown, 
   return { goal: spec.goal, workerProfile: spec.workerProfile };
 }
 
-export async function readAiActivity(tx: ReadTransaction, asOf: string, check: ExternalSourceCheck) {
-  const readers = snapshotFactReaders(tx);
-  const readStorage = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true, base: readers('storage', () => true) });
-  const readTeaching = createExternalSourceReader(tx, {
-    purpose: teachingPurpose,
-    check,
-    remoteOnly: true,
-    base: readers(teachingPurpose, () => true),
-  });
-  const readBankQuestion: ReadContext = {
-    ...createCommandReadContext(tx, teachingPurpose),
-    fact: readTeaching.fact,
-    slot: readCurrentQuestionVerification(tx),
-  };
-
-  const factVisible = async (read: Pick<ReadContext, 'fact'>, id: FactId) => Boolean(await openFollowing(read, id));
-  const validateTurnManifest = async (rawManifest: unknown) => {
-    const manifest = await readable(async () => parseManifest(rawManifest)).catch(() => undefined);
-    if (!manifest || (await revalidateManifest(tx, manifest, teachingPurpose)).kind !== 'valid') return undefined;
-    for (const w of await savedExternalSourceWitnesses(tx, manifest.inputs)) {
-      const f = await readable(() => readTeaching.fact(factId(w.id), { mode: 'pinned', rev: w.rev as Revision }));
-      if (!f || f.accessEpoch !== w.epoch) return undefined;
-    }
-    return (await manifestFactInputs(tx, manifest.inputs)).map(input => input.id);
-  };
-
+async function readWorkActivity(
+  tx: ReadTransaction, readStorage: ReadContext, readTeaching: ReadContext, readResearch: SnapshotReader, check: ExternalSourceCheck,
+) {
+  const authorize = (spec: unknown) => authorizeResearchTodoSpec(tx, readResearch, check, spec);
+  const visible = async (id: FactId, first: ReadContext, fallback: ReadContext) =>
+    (await openFollowing(first, id)) ?? openFollowing(fallback, id);
   const workRows = await listAiActivityWork(tx, slotType);
   const completedTodoRows = await listWorkByFamily(tx, {
     families: ['todo', 'routed_todo'],
@@ -188,119 +178,53 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     limit: 24,
     order: 'coalesced',
   });
-  const feedbackRows = await listAiActivityFeedback(tx, slotType);
-  const effectRows = await listAiActivityEffects(tx);
-  const proposalRows = await listPendingProposals(tx, 128);
-  const worksheetRows = await listLiveFactRows(tx, { types: ['companion.researchWorksheet'], order: 'changed_desc', limit: 12 });
-  const externalRows = await listLiveFactRows(tx, { types: ['capture.externalSelection'], order: 'changed_desc', limit: 16 });
-  const digestResult = await readAuthorizedForegroundDigests(
-    tx, slotType, '0', readTeaching, async raw => Boolean(await validateTurnManifest(raw)),
-  );
-  const retentionData = await readAuthorizedRetention(tx, { callerPurpose: teachingPurpose, maySend: () => true }, async fact =>
-    Boolean(await readable(() => verifyExternalSourceFact(tx, fact, teachingPurpose, check, true))),
-  );
-  const retentionHandoffs = [...retentionData.forecasts, ...retentionData.reconciliations].map(({ view }) => projectRetentionHandoff(view));
-  const budgetUsage = await effectBudgetUsage(tx);
-  const graphProposals = (
-    await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, readStorage, 'storage', check, readStorage.preloadFollowing))
-  ).pendingProposals;
-  const intakeIds = await listFactIds(tx, { types: [intakeFactType], order: 'changed_desc' });
-
-  const intakeDecisions: {
-    readonly id: string;
-    readonly revision: number;
-    readonly title: string;
-    readonly summary: string;
-    readonly href: string;
-  }[] = [];
-  for (const id of intakeIds) {
-    const fact = await openFollowing(readStorage, id);
-    if (!fact) continue;
-    const doc = intakeDocument(fact.value);
-    const { mediaType } = doc.original;
-    if (doc.purposePreset !== 'learning' || !(mediaType.startsWith('image/') || mediaType === 'application/pdf')) continue;
-    const { status, drafts, pageExtractions } = doc.extraction;
-    const unclear = drafts?.questions.reduce((c, q) => c + q.unclearSegments.length, 0) ?? 0;
-    const failedPage = pageExtractions?.some(p => p.status === 'failed');
-    if (status === 'corrected' || status === 'pending' || !(status === 'failed' || failedPage || unclear)) continue;
-    const material = await openFollowing(readStorage, doc.materialId);
-    if (material?.type !== materialType) continue;
-    intakeDecisions.push({
-      id: material.ref.id,
-      revision: fact.ref.rev,
-      title: `核对《${doc.title}》`,
-      summary: unclear ? `有 ${unclear} 处识别结果需要核对。` : '有内容未能识别，请对照原件补全。',
-      href: `/materials/saved/${material.ref.id}`,
-    });
-  }
-
-  const running = [];
-  for (const row of workRows.rows) {
+  type Work = typeof workRows.rows[number];
+  const stateOf = (row: Work): 'queued' | 'running' | 'waiting' | 'blocked' => {
+    if (row.state === 'blocked') return 'blocked';
+    if (row.state === 'waiting' || row.pending === 'waiting') return 'waiting';
+    return row.pending === 'running' ? 'running' : 'queued';
+  };
+  const running = await collectVisible(workRows.rows, async row => {
     const { kind, label } = classifySlot(row.slot_type);
     let title = label;
     let workerProfile: string | null = null;
     if (row.slot_type === slotType) {
-      if (!isUlidToken(row.slot_key)) continue;
+      if (!isUlidToken(row.slot_key)) return;
       const id = factId(row.slot_key);
-      if (!(await factVisible(readTeaching, id)) && !(await factVisible(readStorage, id))) continue;
+      if (!(await visible(id, readTeaching, readStorage))) return;
     } else if (row.slot_type === 'working.todo') {
-      const authorized = await authorizeResearchTodoSpec(tx, row.spec, check);
-      if (!authorized) continue;
+      const authorized = await authorize(row.spec);
+      if (!authorized) return;
       title = authorized.goal;
       workerProfile = authorized.workerProfile;
     } else if (row.slot_type === 'capture.cloudIntake') {
-      if (!isUlidToken(row.slot_key) || !(await factVisible(readStorage, factId(row.slot_key)))) continue;
+      if (!isUlidToken(row.slot_key) || !(await openFollowing(readStorage, factId(row.slot_key)))) return;
     } else {
       const scope = isRecord(row.scope_keys) ? row.scope_keys : null;
       const refs = scope
         ? (['paperId', 'attemptId', 'questionId', 'sourceId'] as const).flatMap(k => (isUlidToken(scope[k]) ? [factId(scope[k])] : []))
         : [];
-      let ok = true;
-      for (const ref of refs) {
-        if (!(await factVisible(readStorage, ref)) && !(await factVisible(readTeaching, ref))) {
-          ok = false;
-          break;
-        }
-      }
-      if (!ok) continue;
+      for (const ref of refs) if (!(await visible(ref, readStorage, readTeaching))) return;
     }
-    const state = (
-      row.state === 'blocked'
-        ? 'blocked'
-        : row.state === 'waiting' || row.pending === 'waiting'
-          ? 'waiting'
-          : row.pending === 'running'
-            ? 'running'
-            : 'queued'
-    ) as 'queued' | 'running' | 'waiting' | 'blocked';
-    running.push({
+    return {
       id: row.id,
       kind,
       slotType: row.slot_type,
       slotKey: row.slot_key,
       deriver: row.deriver,
-      state,
+      state: stateOf(row),
       title,
       requestedTick: row.requested_tick,
       generation: row.generation,
       workerProfile,
       chainId: row.chain_id,
       hopCount: row.hop_count,
-    });
-  }
-
-  const collectHandoffs = async <Row>(rows: readonly Row[], fn: (row: Row) => Promise<AiHandoffItem | undefined>) => {
-    const out: AiHandoffItem[] = [];
-    for (const row of rows) {
-      const item = await fn(row);
-      if (item) out.push(item);
-    }
-    return out;
-  };
-  const todoHandoffs = await collectHandoffs(completedTodoRows.rows, async row => {
-    const auth = await authorizeResearchTodoSpec(tx, row.spec, check);
+    };
+  });
+  const todoHandoffs = await collectVisible(completedTodoRows.rows, async (row): Promise<AiHandoffItem | undefined> => {
+    const auth = await authorize(row.spec);
     if (!auth) return;
-    const channel = auth.workerProfile === 'deep_analyst' ? ('research' as const) : ('night_chain' as const);
+    const channel = auth.workerProfile === 'deep_analyst' ? 'research' : 'night_chain';
     return {
       id: row.id,
       channel,
@@ -312,50 +236,55 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
       href: null,
     };
   });
-  const researchHandoffs = await collectHandoffs(worksheetRows, async row => {
-    const opened = isUlidToken(row.id) ? await readWorksheetById(tx, factId(row.id)) : undefined;
-    if (!opened) return;
-    const href = opened.source ? `/api/papers/${opened.source.paperId}/attempts/${opened.worksheet.source.attemptId}/research` : null;
+  return { running, todoHandoffs };
+}
+
+async function readIntakeDecisions(tx: ReadTransaction, readStorage: ReadContext & SnapshotReader) {
+  const intakeIds = await listFactIds(tx, { types: [intakeFactType], order: 'changed_desc' });
+  await readStorage.preloadFollowing(intakeIds);
+  type Decision = Readonly<{ id: string; revision: number; title: string; summary: string; href: string }>;
+  return collectVisible(intakeIds, async (id): Promise<Decision | undefined> => {
+    const fact = await openFollowing(readStorage, id);
+    if (!fact) return;
+    const doc = intakeDocument(fact.value);
+    const { mediaType } = doc.original;
+    if (doc.purposePreset !== 'learning' || !(mediaType.startsWith('image/') || mediaType === 'application/pdf')) return;
+    const { status, drafts, pageExtractions } = doc.extraction;
+    const unclear = drafts?.questions.reduce((c, q) => c + q.unclearSegments.length, 0) ?? 0;
+    const failedPage = pageExtractions?.some(p => p.status === 'failed');
+    if (status === 'corrected' || status === 'pending' || !(status === 'failed' || failedPage || unclear)) return;
+    const material = await openFollowing(readStorage, doc.materialId);
+    if (material?.type !== materialType) return;
     return {
-      id: row.id,
-      channel: 'research',
-      status: 'ready',
-      title: opened.worksheet.title,
-      summary: opened.worksheet.steps[0] ?? '后台教研复习单已就绪',
-      tick: row.changedTick,
-      basisCount: 1,
-      href: href?.replace(/^\/api\/papers\/([^/]+)\/attempts\/([^/]+)\/research$/, '/papers/$1?attempt=$2') ?? null,
+      id: material.ref.id,
+      revision: fact.ref.rev,
+      title: `核对《${doc.title}》`,
+      summary: unclear ? `有 ${unclear} 处识别结果需要核对。` : '有内容未能识别，请对照原件补全。',
+      href: `/materials/saved/${material.ref.id}`,
     };
   });
-  const externalHandoffs = await collectHandoffs(externalRows, async row => {
-    const selId = isRecord(row.data) && typeof row.data.id === 'string' ? row.data.id : null;
-    const opened = selId
-      ? await readActiveExternalSelectionSummary(
-          tx,
-          createCommandReadContext(tx, 'storage'),
-          id => readable(() => readStorage.fact(id, { mode: 'following' })),
-          selId,
-        )
-      : undefined;
-    if (!opened) return;
-    return {
-      id: row.id,
-      channel: 'external_source',
-      status: 'synced',
-      title: opened.title,
-      summary: opened.summary,
-      tick: row.changedTick,
-      basisCount: opened.sourceCount,
-      href: '/materials',
-    };
-  });
-  const foregroundHandoffs = await collectHandoffs(digestResult.digests, async item => {
-    let href = '/companion';
-    if (isUlidToken(item.id)) {
-      const turnFact = await openFollowing(readTeaching, factId(item.id));
-      const turn = turnFact?.type === 'activity.studyTurn' ? trySync(() => studyTurn(turnFact.value)) : undefined;
-      if (turn?.classroom) href = `/classroom/${turn.sessionId}`;
+}
+
+function turnReader(tx: ReadTransaction, readTeaching: ReadContext) {
+  const openTurn = async (id: FactId) => {
+    const fact = await openFollowing(readTeaching, id);
+    return fact?.type === 'activity.studyTurn' ? trySync(() => studyTurn(fact.value)) : undefined;
+  };
+  const validateTurnManifest = async (rawManifest: unknown) => {
+    const manifest = trySync(() => parseManifest(rawManifest));
+    if (!manifest || (await revalidateManifest(tx, manifest, teachingPurpose)).kind !== 'valid') return undefined;
+    // 先展开一次。见证筛选只遍历事实，避免沿嵌套槽位再次查库。
+    const facts = await manifestFactInputs(tx, manifest.inputs);
+    for (const w of await savedExternalSourceWitnesses(tx, facts)) {
+      const f = await readable(() => readTeaching.fact(factId(w.id), { mode: 'pinned', rev: w.rev as Revision }));
+      if (!f || f.accessEpoch !== w.epoch) return undefined;
     }
+    return facts.map(input => input.id);
+  };
+
+  const handoff = async (item: ForegroundDigest & { tick: Tick }): Promise<AiHandoffItem> => {
+    const turn = isUlidToken(item.id) ? await openTurn(factId(item.id)) : undefined;
+    const href = turn?.classroom ? `/classroom/${turn.sessionId}` : '/companion';
     return {
       id: item.id,
       channel: 'night_chain',
@@ -366,51 +295,14 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
       basisCount: item.sourceRefs.length,
       href,
     };
-  });
-  const maintenanceHandoffs = await collectHandoffs(effectRows.rows, async row => {
-    if (row.state !== 'done' || row.fact_erased || row.fact_retracted || row.label !== 'knowledge-maintenance-v1') return;
-    const receipt = parseEffectResult(row.result);
-    const noteId = receipt?.prepNoteId;
-    if (!isUlidToken(noteId)) return;
-    const note = await openFollowing(readStorage, factId(noteId));
-    if (
-      !note || note.type !== 'activity.workspaceEntry' ||
-      !isRecord(note.value) || typeof note.value.title !== 'string' || !note.value.title.trim()
-    )
-      return;
-    const ranAt = receipt?.ranAtMs;
-    return {
-      id: noteId,
-      channel: 'research',
-      status: 'ready',
-      tick: row.ended_tick ?? row.started_tick,
-      title: `整理好了《${note.value.title}》`,
-      summary: '可以打开这份学习笔记。',
-      basisCount: 0,
-      href: `/materials/records/${noteId}`,
-      ...(typeof ranAt === 'number' && Math.abs(ranAt) <= 8.64e15 ? { occurredAt: new Date(ranAt).toISOString() } : {}),
-    };
-  });
-
-  const handoffs = [
-    ...foregroundHandoffs,
-    ...researchHandoffs,
-    ...retentionHandoffs,
-    ...externalHandoffs,
-    ...todoHandoffs,
-    ...new Map(maintenanceHandoffs.map(i => [i.id, i])).values(),
-  ]
-    .sort((l, r) => compareTickDesc(l.tick, r.tick) || r.id.localeCompare(l.id))
-    .slice(0, 24);
-
-  const recentTools = [];
-  for (const row of feedbackRows.rows) {
-    if (!isUlidToken(row.slot_key)) continue;
+  };
+  const tool = async (row: Awaited<ReturnType<typeof listAiActivityFeedback>>['rows'][number]) => {
+    if (!isUlidToken(row.slot_key)) return;
     const turnId = factId(row.slot_key);
     const manifestFactIds = await validateTurnManifest(row.manifest);
-    const turnFact = manifestFactIds ? await openFollowing(readTeaching, turnId) : undefined;
-    const parsed = manifestFactIds && turnFact?.type === 'activity.studyTurn' ? trySync(() => studyTurn(turnFact.value)) : undefined;
-    if (!manifestFactIds || !parsed) continue;
+    if (!manifestFactIds) return;
+    const parsed = await openTurn(turnId);
+    if (!parsed) return;
     const view = projectTurnToolSummary({
       turnId,
       sessionId: factId(parsed.sessionId),
@@ -419,11 +311,17 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
       value: row.value,
       manifestFactIds,
     });
-    if (view) recentTools.push({ ...view, tick: row.effective_tick });
-  }
+    return view ? { ...view, tick: row.effective_tick } : undefined;
+  };
+  const isManifestValid = async (raw: unknown) => Boolean(await validateTurnManifest(raw));
+  return { handoff, tool, isManifestValid };
+}
 
+async function readEffectActivity(tx: ReadTransaction, readStorage: ReadContext) {
+  const maintenance = new Map<string, AiHandoffItem>();
   const recentCalls = [];
-  for (const row of effectRows.rows) {
+  const { rows } = await listAiActivityEffects(tx);
+  for (const row of rows) {
     if (row.fact_erased || row.fact_retracted) continue;
     const result = parseEffectResult(row.result);
     const served = result ? (result.servedModel ?? result.reportedModel ?? result.model) : undefined;
@@ -441,9 +339,41 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
       startedTick: row.started_tick,
       endedTick: row.ended_tick,
     });
+    if (row.state !== 'done' || row.label !== 'knowledge-maintenance-v1') continue;
+    const noteId = result?.prepNoteId;
+    if (!isUlidToken(noteId)) continue;
+    const note = await openFollowing(readStorage, factId(noteId));
+    if (
+      !note || note.type !== 'activity.workspaceEntry' ||
+      !isRecord(note.value) || typeof note.value.title !== 'string' || !note.value.title.trim()
+    )
+      continue;
+    const ranAt = result?.ranAtMs;
+    maintenance.set(noteId, {
+      id: noteId,
+      channel: 'research',
+      status: 'ready',
+      tick: row.ended_tick ?? row.started_tick,
+      title: `整理好了《${note.value.title}》`,
+      summary: '可以打开这份学习笔记。',
+      basisCount: 0,
+      href: `/materials/records/${noteId}`,
+      ...(typeof ranAt === 'number' && Math.abs(ranAt) <= 8.64e15 ? { occurredAt: new Date(ranAt).toISOString() } : {}),
+    });
   }
+  const settledMicros = Number((await effectBudgetUsage(tx)).settled);
+  return {
+    maintenance,
+    usage: { currency: 'USD_MICROS', spentMicros: settledMicros, settledMicros, recentCalls: recentCalls.slice(0, 20) },
+  };
+}
 
-  const settledMicros = Number(budgetUsage.settled);
+const graphCommandSet = new Set<string>(graphProposalCommands);
+async function readProposals(
+  tx: ReadTransaction, readStorage: ReadContext, readTeaching: ReadContext, graphProposals: readonly KnowledgeGraphProposal[],
+) {
+  const readBankQuestion: ReadContext = { ...readTeaching, slot: readCurrentQuestionVerification(tx) };
+  const proposalRows = await listPendingProposals(tx, 128);
   type PendingPropKind =
     | 'knowledge_edge' | 'graph_evolution' | 'knowledge_entity' | 'textbook_patch' | 'question_draft' | 'question_meta' | 'other';
   const pendingProposals: {
@@ -455,7 +385,6 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     id: FactId | string, kind: PendingPropKind, commandType: string, title: string, summary: string,
     targetId: FactId | null, createdTick: Tick, actions: AiProposalActions = {},
   ) => pendingProposals.push({ id, kind, commandType, status: 'pending', title, summary, targetId, createdTick, actions });
-  const graphCommandSet = new Set<string>(graphProposalCommands);
 
   for (const entry of graphProposals) {
     if (entry.commandType === 'content.createKnowledgeEdge' || entry.commandType === 'content.createKnowledgeEntity') continue;
@@ -518,13 +447,79 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     }
   }
   pendingProposals.sort((l, r) => compareTickDesc(l.createdTick, r.createdTick) || r.id.localeCompare(l.id));
-  return {
-    asOf,
-    running,
-    handoffs,
-    recentTools,
-    usage: { currency: 'USD_MICROS', spentMicros: settledMicros, settledMicros, recentCalls: recentCalls.slice(0, 20) },
-    pendingProposals,
-    intakeDecisions,
-  };
+  return pendingProposals;
+}
+
+async function readSourceHandoffs(tx: ReadTransaction, readStorage: ReadContext) {
+  const worksheetRows = await listLiveFactRows(tx, { types: ['companion.researchWorksheet'], order: 'changed_desc', limit: 12 });
+  const externalRows = await listLiveFactRows(tx, { types: ['capture.externalSelection'], order: 'changed_desc', limit: 16 });
+  const researchHandoffs = await collectVisible(worksheetRows, async (row): Promise<AiHandoffItem | undefined> => {
+    const opened = isUlidToken(row.id) ? await readWorksheetById(tx, factId(row.id)) : undefined;
+    if (!opened) return;
+    const href = opened.source ? `/api/papers/${opened.source.paperId}/attempts/${opened.worksheet.source.attemptId}/research` : null;
+    return {
+      id: row.id,
+      channel: 'research',
+      status: 'ready',
+      title: opened.worksheet.title,
+      summary: opened.worksheet.steps[0] ?? '后台教研复习单已就绪',
+      tick: row.changedTick,
+      basisCount: 1,
+      href: href?.replace(/^\/api\/papers\/([^/]+)\/attempts\/([^/]+)\/research$/, '/papers/$1?attempt=$2') ?? null,
+    };
+  });
+  const selectionRead = createCommandReadContext(tx, 'storage');
+  const externalHandoffs = await collectVisible(externalRows, async (row): Promise<AiHandoffItem | undefined> => {
+    if (!isRecord(row.data) || typeof row.data.id !== 'string' || !row.data.id) return;
+    const opened = await readActiveExternalSelectionSummary(tx, selectionRead, id => openFollowing(readStorage, id), row.data.id);
+    if (!opened) return;
+    return {
+      id: row.id,
+      channel: 'external_source',
+      status: 'synced',
+      title: opened.title,
+      summary: opened.summary,
+      tick: row.changedTick,
+      basisCount: opened.sourceCount,
+      href: '/materials',
+    };
+  });
+  return { researchHandoffs, externalHandoffs };
+}
+
+export async function readAiActivity(tx: ReadTransaction, asOf: string, check: ExternalSourceCheck) {
+  const readers = snapshotFactReaders(tx);
+  const reader = (purpose: string) => createExternalSourceReader(tx, {
+    purpose, check, remoteOnly: true, base: readers(purpose, () => true),
+  });
+  const readStorage = reader('storage');
+  const readTeaching = reader(teachingPurpose);
+  const turns = turnReader(tx, readTeaching);
+  const feedback = await listAiActivityFeedback(tx, slotType);
+  const { digests } = await readAuthorizedForegroundDigests(tx, slotType, '0', readTeaching, turns.isManifestValid);
+  const retentionData = await readAuthorizedRetention(tx, { callerPurpose: teachingPurpose, maySend: () => true }, async fact =>
+    Boolean(await readable(() => verifyExternalSourceFact(tx, fact, teachingPurpose, check, true))),
+  );
+  const retentionHandoffs = [...retentionData.forecasts, ...retentionData.reconciliations].map(({ view }) => projectRetentionHandoff(view));
+  const access = createKnowledgeGraphAccess(tx, readStorage, 'storage', check);
+  const { pendingProposals: graphProposals } = await readAuthorizedKnowledgeGraph(tx, access);
+  const intakeDecisions = await readIntakeDecisions(tx, readStorage);
+  const { running, todoHandoffs } = await readWorkActivity(tx, readStorage, readTeaching, readers(researchPurpose, () => true), check);
+  const { researchHandoffs, externalHandoffs } = await readSourceHandoffs(tx, readStorage);
+  const foregroundHandoffs = await collectVisible(digests, turns.handoff);
+  const { maintenance, usage } = await readEffectActivity(tx, readStorage);
+  const recentTools = await collectVisible(feedback.rows, turns.tool);
+  const pendingProposals = await readProposals(tx, readStorage, readTeaching, graphProposals);
+  const handoffs = [
+    ...foregroundHandoffs,
+    ...researchHandoffs,
+    ...retentionHandoffs,
+    ...externalHandoffs,
+    ...todoHandoffs,
+    ...maintenance.values(),
+  ]
+    .sort((l, r) => compareTickDesc(l.tick, r.tick) || r.id.localeCompare(l.id))
+    .slice(0, 24);
+
+  return { asOf, running, handoffs, recentTools, usage, pendingProposals, intakeDecisions };
 }
