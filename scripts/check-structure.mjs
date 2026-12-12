@@ -1837,6 +1837,9 @@ export async function checkStructure(root, { baseRef } = {}) {
     presentationRuntimeFiles: 0,
     presentationRuntimeLines: 0,
     moduleFiles: 0,
+    viewFiles: 0,
+    viewLines: {},
+    hostLayerLines: {},
     executorFiles: 0,
     runtimeFiles: 0,
     runtimeLines: 0,
@@ -2004,6 +2007,15 @@ export async function checkStructure(root, { baseRef } = {}) {
       if (budgeted) {
         totalLines += lines;
         stats[`${group.kind}Files`] += 1;
+        if (group.kind === 'module' && relToRoot.startsWith(`modules/${group.name}/views/`)) {
+          stats.viewFiles++;
+          stats.viewLines[group.name] = (stats.viewLines[group.name] ?? 0) + lines;
+        }
+        if (group.kind === 'runtime' && relToRoot.startsWith('runtime/host/')) {
+          const parts = relToRoot.split('/');
+          const layer = parts.length > 3 ? parts[2] : 'entry';
+          stats.hostLayerLines[layer] = (stats.hostLayerLines[layer] ?? 0) + lines;
+        }
       }
 
       if (lines > singleFileMax) {
@@ -2710,6 +2722,11 @@ async function main() {
   const result = await checkStructure(root);
   if (result.ok) {
     const r = result.stats.semanticRatchets;
+    const { viewFiles, viewLines, hostLayerLines } = result.stats;
+    const totals = groups => Object.values(groups).reduce((sum, lines) => sum + lines, 0);
+    const breakdown = groups => Object.entries(groups).sort().map(([name, count]) => `${name}=${count}`).join(' ');
+    console.log(`check-structure: views ${viewFiles} files / ${totals(viewLines)}L  ${breakdown(viewLines)}`);
+    console.log(`check-structure: host ${totals(hostLayerLines)}L  ${breakdown(hostLayerLines)}`);
     console.log(
       `check-structure: OK (${result.stats.kernelFiles} kernel / ${result.stats.kernelLines}L, ` +
       `${result.stats.contractsFiles} contracts / ${result.stats.contractsLines}L, ` +

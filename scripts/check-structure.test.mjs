@@ -98,6 +98,25 @@ describe('check-structure Gate v2', () => {
     expect(approvedTypeOnly.ok).toBe(true);
   });
 
+  it('reports host layers and domain views using the production line budget filter', async () => {
+    const { stats } = await check({
+      'runtime/host/knowledge/reader.ts': 'export const a = 1;\nexport const b = 2;\n',
+      'runtime/host/core/identity.ts': 'export const learner = 1;',
+      'runtime/host/server.ts': 'export const app = 1;',
+      'runtime/host/core/test/identity.ts': 'export const testOnly = 1;',
+      'modules/content/views/reader.ts': 'export const c = 1;\nexport const d = 2;',
+      'modules/content/views/reader.test.ts': 'export const testOnly = 2;',
+      'modules/content/facts/page.ts': 'export const page = 1;\n',
+      'modules/plan/views/today.ts': 'export const today = 1;\n',
+      'modules/plan/views/fixtures/input.ts': 'export const fixture = 1;',
+    });
+    expect(stats.runtimeLines).toBe(4);
+    expect(stats.hostLayerLines).toEqual({ knowledge: 2, core: 1, entry: 1 });
+    expect(stats.viewFiles).toBe(2);
+    expect(stats.viewLines).toEqual({ content: 2, plan: 1 });
+    expect(stats.moduleLines).toEqual({ content: 3, plan: 1 });
+  });
+
   it('does not swallow exam-spec.ts as a test file and counts CSS in surfaces/web totals', async () => {
     const contentRootBaseline = JSON.stringify({
       version: 2,
