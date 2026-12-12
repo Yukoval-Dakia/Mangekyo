@@ -128,6 +128,41 @@ describe('check-structure Gate v2', () => {
     expect(badExamSpec.violations.some(v => v.includes('modules/content/exam-spec.ts'))).toBe(true);
   });
 
+  it('MAN-232 blocks remain optional but require a real production consumer when present', async () => {
+    const block = { 'modules/demo/blocks/card.ts': 'export const card = 1;' };
+    const orphan = await check({
+      ...block,
+      'modules/demo/blocks/other.ts': "import { card } from './card.ts'; export const other = card;",
+      'modules/demo/module.ts': "export * from './blocks/card.ts';",
+      'modules/demo/views/unused.ts': "import { card } from '../blocks/card.ts'; export const ghost = card;",
+      'modules/demo/card.test.ts': "import { card } from './blocks/card.ts'; expect(card).toBe(1);",
+    });
+    expect(orphan.violations.join(' ')).toContain('[block]: modules/demo/blocks/card.ts');
+    for (const binding of ["import type { card } from './blocks/card.ts';", "import { card } from './blocks/card.ts';"]) {
+      const bad = await check({ ...block, 'modules/demo/module.ts': binding });
+      expect(bad.violations.join(' ')).toContain('no-orphan-wiring [block]');
+    }
+    const shadowed = await check({
+      ...block,
+      'modules/demo/module.ts': "import { card } from './blocks/card.ts'; export function show(card: string) { return card; }",
+    });
+    expect(shadowed.violations.join(' ')).toContain('no-orphan-wiring [block]');
+    const good = await check({
+      ...block,
+      'modules/demo/views/ui.ts': "import { card as value } from '../blocks/card.ts'; export const render = () => value;",
+      'modules/demo/module.ts': "import { render } from './views/ui.ts'; export const module = { render };",
+    });
+    expect(good.ok).toBe(true);
+  });
+
+  it('MAN-232 flags missing concrete and empty wildcard export targets', async () => {
+    const broken = await check({
+      'modules/demo/package.json': JSON.stringify({ exports: { './slots/*': './slots/*.ts', './views/x': './views/x.ts' } }),
+      'modules/demo/slots/ghost.test.ts': 'export const ghost = 1;',
+    });
+    expect(broken.stats.semanticRatchets.fakeModuleExports).toBe(2);
+  });
+
   it('blocks fake five-construct module exports', async () => {
     const fakeFacts = await check({
       'modules/demo/package.json': JSON.stringify({
@@ -178,6 +213,7 @@ describe('check-structure Gate v2', () => {
       'modules/demo/commands/d.ts': 'export const d = 4;',
       'modules/demo/derivers/e.ts': 'export const e = 5;',
       'modules/demo/blocks/f.ts': 'export const f = 6;',
+      'modules/demo/module.ts': "import { f } from './blocks/f.ts'; export const blocks = [f];",
     });
     expect(valid.ok).toBe(true);
     expect(valid.stats.semanticRatchets.fakeModuleExports).toBe(0);

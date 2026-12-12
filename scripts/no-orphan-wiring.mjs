@@ -130,10 +130,35 @@ function collectImports(sf) {
   return imports;
 }
 
-// Resolve literal relative or module-package import/export/dynamic-import specifiers to
-// known production files. Used to prove default-imported derivers are wired even when no
-// name/slot literal appears.
-function collectLocalImportTargets(filePath, sf, prodFiles, rootDir) {
+// Compare binding identities: a shadowing parameter, property name or type
+// reference cannot prove that the imported value is being used.
+function valueReferences(file, checker) {
+  const refs = new Set();
+  const visit = node => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isTypeNode(node)) return;
+    if (ts.isShorthandPropertyAssignment(node)) refs.add(checker.getShorthandAssignmentValueSymbol(node));
+    else if (ts.isIdentifier(node)) refs.add(checker.getSymbolAtLocation(node));
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  refs.delete(undefined);
+  return name => refs.has(checker.getSymbolAtLocation(name));
+}
+
+function usesImport(statement, referenced) {
+  if (!ts.isImportDeclaration(statement)) return false;
+  const clause = statement.importClause;
+  if (!clause || clause.isTypeOnly) return false;
+  if (clause.name && referenced(clause.name)) return true;
+  const bindings = clause.namedBindings;
+  if (!bindings) return false;
+  return ts.isNamespaceImport(bindings) ? referenced(bindings.name)
+    : bindings.elements.some(binding => !binding.isTypeOnly && referenced(binding.name));
+}
+
+// Deriver wiring accepts re-exports and dynamic imports. Optional blocks
+// additionally need a static path with a value use at every hop.
+function collectLocalImportTargets(filePath, sf, prodFiles, rootDir, checker = undefined) {
   const targets = new Set();
   const record = spec => {
     if (spec.startsWith('./') || spec.startsWith('../')) {
@@ -146,14 +171,14 @@ function collectLocalImportTargets(filePath, sf, prodFiles, rootDir) {
       }
       return;
     }
-    // A module's exported deriver subpath is the package form of the same wiring:
-    // @mangekyo/module-<name>/derivers/<file> resolves to modules/<name>/derivers/<file>.ts.
-    const packageDeriver = /^@mangekyo\/module-([a-z0-9-]+)\/derivers\/([a-z0-9-]+)$/.exec(spec);
-    if (!packageDeriver) return;
-    const target = path.join(rootDir, 'modules', packageDeriver[1], 'derivers', `${packageDeriver[2]}.ts`);
+    const subpath = /^@mangekyo\/module-([a-z0-9-]+)\/(derivers|views|facts|slots|blocks)\/([a-z0-9-]+)$/.exec(spec);
+    if (!subpath || (!checker && subpath[2] !== 'derivers')) return;
+    const target = path.join(rootDir, 'modules', subpath[1], subpath[2], `${subpath[3]}.ts`);
     if (prodFiles.has(target)) targets.add(target);
   };
+  const references = checker ? valueReferences(sf, checker) : null;
   for (const stmt of sf.statements) {
+    if (references && !usesImport(stmt, references)) continue;
     if (ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt)) {
       const spec = stringLiteralText(stmt.moduleSpecifier);
       if (spec) record(spec);
@@ -166,7 +191,7 @@ function collectLocalImportTargets(filePath, sf, prodFiles, rootDir) {
     }
     ts.forEachChild(node, visit);
   };
-  visit(sf);
+  if (!checker) visit(sf);
   return targets;
 }
 
@@ -390,7 +415,7 @@ function extractExportedRoutePackNames(sf) {
  */
 export async function checkNoOrphanWiring(rootDir) {
   const violations = [];
-  const stats = { commands: 0, derivers: 0, tools: 0, routes: 0 };
+  const stats = { commands: 0, derivers: 0, tools: 0, routes: 0, blocks: 0 };
 
   const [moduleFiles, executorFiles, opsFiles, runtimeFiles, webFiles, sharedFiles] = await Promise.all([
     listFiles(path.join(rootDir, 'modules')),
@@ -413,6 +438,26 @@ export async function checkNoOrphanWiring(rootDir) {
   );
 
   const constCache = new Map();
+
+  // Optional blocks must be consumed by production code. A barrel, a test, or a
+  // cycle of unused helpers does not establish a path from a module or host entry.
+  const rel = file => path.relative(rootDir, file).split(path.sep).join('/');
+  const blocks = moduleFiles.filter(file => /^modules\/[^/]+\/blocks\//.test(rel(file)));
+  stats.blocks = blocks.length;
+  if (blocks.length) {
+    const roots = /^(?:modules\/[^/]+\/module\.ts|runtime\/host\/server\.ts|surfaces\/web\/src\/main\.tsx)$/;
+    const program = ts.createProgram(allProdFiles, { noResolve: true, noLib: true, types: [], allowJs: true, noEmit: true });
+    const checker = program.getTypeChecker();
+    const reachable = new Set(allProdFiles.filter(file => roots.test(rel(file))));
+    for (const file of reachable) {
+      const sf = program.getSourceFile(file);
+      if (!sf) continue;
+      for (const target of collectLocalImportTargets(file, sf, prodFileSet, rootDir, checker)) reachable.add(target);
+    }
+    for (const file of blocks) {
+      if (!reachable.has(file)) violations.push(`no-orphan-wiring [block]: ${rel(file)} has no reachable production consumer`);
+    }
+  }
 
   // 1. Audit module commands (modules/*/commands/*.ts)
   const commandFiles = moduleFiles.filter(f => {

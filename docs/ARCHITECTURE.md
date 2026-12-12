@@ -54,7 +54,7 @@ packages/contracts              ← @mangekyo/contracts：零外部依赖的跨�
 | **命令（Command）** | `commands/*.ts`（`defineCommand`） | `destructive: boolean` 必填；写入事实的唯一合法声明 |
 | **推导器与槽位（Deriver & Slot）** | `slots/*.ts`、`derivers/*.ts`（`defineSlot` / `defineDeriver`） | 槽位属推导器构件；`gather`（受控记录读）与 `derive`（纯函数）硬分离（[ADR-0006](adr/0006-gather-derive-split.md)） |
 | **只读视图（View）** | `views/*.ts` | 纯函数只读投影，仅消费公开 `./facts/*`、`./slots/*`、`./views/*`；零 DB、零网络、零副作用，供 UI 与 AI 同伴共用 |
-| **块（Block）** | `blocks/*` | 渲染某类槽位内容的界面片段契约 |
+| **块（Block，可选）** | `blocks/*` | 渲染某类槽位内容的界面片段契约。按需实现，生产入口必须能通过值引用到达实现。仅转发、类型导入或测试引用均不计入。 |
 
 - **每类状态唯一写入者**：
   - **领域事实**：仅由命令经内核事务写入（修订、用途、提议、撤销统一由内核执行）。

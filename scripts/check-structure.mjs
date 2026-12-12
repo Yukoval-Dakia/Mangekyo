@@ -879,6 +879,7 @@ async function scanFakeModuleExports(moduleDirs) {
     }
     const exportsField = manifest?.exports;
     if (!exportsField || typeof exportsField !== 'object') continue;
+    const files = (await listSourceFiles(dir, dir, isBudgetSourceFile)).map(file => './' + normalizeRel(path.relative(dir, file)));
     for (const [exportKey, exportVal] of Object.entries(exportsField)) {
       const targets = [];
       collectExportTargets(exportVal, targets);
@@ -893,7 +894,11 @@ async function scanFakeModuleExports(moduleDirs) {
       if (!info) continue;
       const valid = info.keyStaysInside && targets.length > 0 && targets.every(target => (
         target.startsWith('./') && path.posix.normalize(target).startsWith(`${info.expectedDir}/`) &&
-        !isTestSupportTarget(target)
+        !isTestSupportTarget(target) && files.some(file => {
+          if (!target.includes('*')) return target === file;
+          const [before, after, extra] = target.split('*');
+          return extra === undefined && file.startsWith(before) && file.endsWith(after) && file.length > before.length + after.length;
+        })
       ));
       if (!valid) {
         hits.push(`modules/${name}/package.json: export "${exportKey}" -> ${JSON.stringify(exportVal)}`);
@@ -1580,6 +1585,7 @@ export async function checkStructure(root) {
     },
     auditedCommands: 0,
     auditedDerivers: 0,
+    auditedBlocks: 0,
     auditedTools: 0,
     auditedRoutes: 0,
     testFilesAudited: 0,
@@ -1960,6 +1966,7 @@ export async function checkStructure(root) {
   for (const v of wiring.violations) violations.push(v);
   stats.auditedCommands = wiring.stats.commands;
   stats.auditedDerivers = wiring.stats.derivers;
+  stats.auditedBlocks = wiring.stats.blocks;
   stats.auditedTools = wiring.stats.tools;
   stats.auditedRoutes = wiring.stats.routes;
 
@@ -2398,7 +2405,7 @@ async function main() {
       `${r.hostDeepInternalImports.executors}/${r.hostDeepInternalImports.kernel}, ` +
       `testLayers=${result.stats.testLayerInversions}/${result.stats.testFilesAudited}; ` +
       `testSupportImports=${result.stats.testSupportImports}; ` +
-      `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ` +
+      `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ${result.stats.auditedBlocks} blocks, ` +
       `${result.stats.auditedTools} tools, ${result.stats.auditedRoutes} routes)`,
     );
     process.exit(0);
