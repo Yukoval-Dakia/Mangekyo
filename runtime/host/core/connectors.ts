@@ -1,17 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
-import { createConnectorRegistry, createCredentialVault, registerBuiltinConnectors, type ConnectorFieldSchema, type ConnectorRegistry, type CredentialVault, type SourceConnector } from '@mangekyo/executor-connectors';
+import type { ConnectorFieldSchema, ConnectorRegistry, SourceConnector } from '@mangekyo/executor-connectors';
 import type { RoutePack } from './context.ts';
 import { RequestError, requestError, sendJson } from './endpoint-kit.ts';
 import type { ExternalSourceHost } from './external-source-host.ts';
 
 export interface ConnectorRouteDeps { readonly registry: ConnectorRegistry; readonly externalSourceHost?: ExternalSourceHost; readonly mountLegacyAliases?: boolean }
 
-export function createDefaultConnectorRegistry(vault: CredentialVault = createCredentialVault()): ConnectorRegistry {
-  const registry = createConnectorRegistry();
-  registerBuiltinConnectors(registry, vault);
-  return registry;
-}
+export { createDefaultConnectorRegistry } from './external-source-host.ts';
 
 export function connectorOAuthCallbackPaths(registry: ConnectorRegistry): readonly string[] {
   const paths = new Set<string>();

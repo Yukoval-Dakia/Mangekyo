@@ -1,11 +1,11 @@
+import { clarificationRegions, openCapturedAssessment } from '../views/extraction.ts';
 import * as verification from '@mangekyo/module-content/views/question-verification';
 import { bindFixtureVerifiers } from '../../content/samples/fixtures/question.ts';
 
 export default async function ({
-  learner, stableId, load, send, assert, current, gatherValue, publish, extract, confirmExtraction,
+  learner, stableId, send, assert, current, gatherValue, publish, extract, confirmExtraction,
   captureBlock, ingestVisual, jpeg, numericQuestion,
 }) {
-  const { clarificationRegions, openCapturedAssessment } = await load('modules/capture/views/extraction.ts');
   const sourceId = stableId('four-page-capture');
   const questionId = stableId('captured-distance-item');
   const currentSource = () => current(sourceId, 'teaching');

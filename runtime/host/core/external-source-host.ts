@@ -1,4 +1,7 @@
-import type { ConnectorRegistry, ConnectorRoot, SourceConnector } from '@mangekyo/executor-connectors';
+import {
+  createConnectorRegistry, createCredentialVault, registerBuiltinConnectors,
+  type ConnectorRegistry, type ConnectorRoot, type CredentialVault, type SourceConnector,
+} from '@mangekyo/executor-connectors';
 import type { ExternalSourceReadHostOutcome, ExternalSourceReadInput } from '@mangekyo/teaching/external-source-read-tool';
 import type { WorkFailureCause } from '@mangekyo/temporal/work-failure';
 import {
@@ -46,9 +49,8 @@ import { externalSelectionId } from '@mangekyo/module-capture/views/external-val
 import { captureSourceCommand, captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { clientRequest, RequestError, submittedWatermark } from '@mangekyo/module-capture/views/request';
 import { createStudioCommandHooks } from './command-hooks.ts';
-import { createDefaultConnectorRegistry } from './connectors.ts';
-import { registerExternalSourceGuardProvider, type ExternalSourceGuardPort } from './context.ts';
-import { externalSourceRecipient } from './endpoint-kit.ts';
+import type { ExternalSourceGuardPort } from './context.ts';
+import { recipientId as makeRecipientId } from '@mangekyo/kernel/host-api';
 import {
   modelRecipientKey, parseRequest, purposeReader, slotType as teachingSlotType,
   stableId, storageRead, studioHost, studioLearner,
@@ -77,6 +79,15 @@ type ResolvedResource = {
   readonly connectorId: string; readonly selectionId: string; readonly selectionEpoch: string;
   readonly root: ConnectorRoot; readonly resourceId: string; readonly remote?: string; readonly watermark: string;
 };
+
+export function createDefaultConnectorRegistry(vault: CredentialVault = createCredentialVault()): ConnectorRegistry {
+  const registry = createConnectorRegistry();
+  registerBuiltinConnectors(registry, vault);
+  return registry;
+}
+
+export const externalSourceRecipient = (id?: string, maySend: (fact: FactSnapshot) => boolean = () => true): ExternalSourceRecipient =>
+  id ? Object.assign(maySend, { recipientId: makeRecipientId(id) }) : maySend;
 
 let defaultRegistryCache: ConnectorRegistry | undefined;
 const defaultRegistry = (): ConnectorRegistry => (defaultRegistryCache ??= createDefaultConnectorRegistry());
@@ -372,7 +383,7 @@ const errorPredicates = {
   isUncheckedError: (error: unknown) => error instanceof ExternalSourceUncheckedError,
 };
 
-function createStudioExternalSourceGuard(db: Db, registry = defaultRegistry()): ExternalSourceGuard & ExternalSourceGuardPort {
+export function createStudioExternalSourceGuard(db: Db, registry = defaultRegistry()): ExternalSourceGuard & ExternalSourceGuardPort {
   async function verifyRemoteResource(
     resolved: ResolvedResource,
     learner: LearnerId,
@@ -488,15 +499,6 @@ export const confirmExternalSourceRead = <T>(
 export const confirmExternalSourceDispatch = (
   db: Db, resources: readonly ExternalSourceResourceAuthority[], learner: LearnerId = studioLearner,
 ) => createStudioExternalSourceGuard(db).confirmDispatch(resources, learner);
-
-registerExternalSourceGuardProvider({
-  ...errorPredicates,
-  forDb: db => createStudioExternalSourceGuard(db),
-  sendBasis: externalSourceSendBasis,
-  recipientOf: externalSourceRecipient,
-  checkFact: checkStudioExternalFact,
-  verifyFact: verifyExternalSourceFact,
-});
 
 const isLiveDerivation = (d: { lifecycle: string; effectiveTick: Tick | null }) =>
   d.lifecycle === 'candidate' || ((d.lifecycle === 'effective' || d.lifecycle === 'superseded') && d.effectiveTick !== null);

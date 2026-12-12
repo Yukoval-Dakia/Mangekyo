@@ -41,7 +41,8 @@ import {
   governPlaybookCommand, openReflection, playbook, playbookType, playbookValidUntil, retirePlaybookCommand, statusFromLift,
 } from '@mangekyo/module-learner/views/playbook';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
-import { createExternalSourceGuard, type ExternalSourceRecipient } from '../core/context.ts';
+import type { ExternalSourceRecipient } from '../core/context.ts';
+import { createStudioExternalSourceGuard } from '../core/external-source-host.ts';
 import {
   clientRequest, confirmedEndpointCall, isRequestError, requestError, resolveAuthorizedProvider, runAuthorizedModelRoute,
 } from '../core/endpoint-kit.ts';
@@ -819,7 +820,7 @@ export function openPlaybookEffectiveness(db: Db, learner: LoadedModule) {
   const command = host.boundHandler([learner], createStudioCommandHooks());
   return {
     read: () => {
-      const guard = createExternalSourceGuard(db);
+      const guard = createStudioExternalSourceGuard(db);
       return guard.readScope(studioLearner, { readOnly: true }).read(async (tx, check) => {
         const first = host.read(tx, 'storage');
         const authorized: ReadContext = {

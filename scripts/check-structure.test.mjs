@@ -944,6 +944,28 @@ describe('check-structure Gate v2', () => {
     expect(aliases.violations.some(v => v.includes('forbidden runtime access "process.argv"'))).toBe(true);
   });
 
+  it('MAN-205 detects a mutable host provider behind renamed public setters and getters', async () => {
+    const report = await check({
+      'runtime/host/core/context.ts': [
+        'let installed: Provider | undefined;',
+        'export function bindAdapter(next: Provider) { installed = next; }',
+        'export function activeAdapter() { if (!installed) throw new Error(); return installed; }',
+      ].join('\n'),
+      'runtime/host/core/consumer.ts': [
+        "import { bindAdapter as bind, activeAdapter } from './context.ts';",
+        "bind(next); activeAdapter();",
+      ].join('\n'),
+      'runtime/host/core/normal.ts': [
+        'export function createLocal() {',
+        '  let current: Provider | undefined;',
+        '  return { set(next: Provider) { current = next; }, get() { return current; } };',
+        '}',
+      ].join('\n'),
+    });
+    expect(report.stats.semanticRatchets.studioServiceLocatorCalls).toBe(2);
+    expect(report.violations.join(' ')).toContain('installed');
+  });
+
   it('catches camelCase *Host files and service-locator import aliases', async () => {
     const camelHost = await check({
       'modules/demo/views/fooHost.ts': 'export const leaked = 1;\n',
@@ -1438,6 +1460,18 @@ describe('test-layer inversion gate (MAN-196)', () => {
     expect(sharedToModules.violations.some(v => v.includes('test-layer inversion shared -> modules'))).toBe(true);
   });
 
+  it('MAN-207 审计未解析的加载、模块目录与伪装成测试的上层实现', async () => {
+    const found = await check({
+      'kernel/src/load.test.ts': "const dir = new URL('../../modules/learner', import.meta.url); await loadModuleDirectory(dir);",
+      'modules/demo/views/runtime.test.mjs': 'await import(pathToModule);',
+      'surfaces/shared/example.test.ts': "import '../../modules/demo/fixtures/not-approved.ts';",
+      'modules/demo/exports.test.ts': "export * from '../../runtime/host/core/test/relay.ts';",
+    });
+    expect(found.stats.testLayerInversions).toBe(4);
+    expect(found.violations.join(' ')).toContain('non-literal');
+    expect(found.violations.join(' ')).toContain('kernel -> modules');
+  });
+
   it('allows downward test dependencies and fixture/helper targets', async () => {
     const downward = await check({
       'modules/plan/forecast.test.ts': "import { kernel } from '../../kernel/src/index.ts';\nimport { sandbox } from '../../executors/code-sandbox/index.ts';\nexport const x = kernel ?? sandbox;",
@@ -1449,7 +1483,7 @@ describe('test-layer inversion gate (MAN-196)', () => {
 
     const fixtureWhitelist = await check({
       'kernel/src/counterexample.test.ts': "import { load } from '../../runtime/host/companion/test/modules.ts';\nexport const x = load;",
-      'modules/plan/forecast.test.ts': "import { fixture } from '../../runtime/host/research/fixtures/retention.ts';\nexport const x = fixture;",
+      'modules/plan/forecast.test.ts': "import { fixture } from '../../runtime/host/companion/test/fixtures/correction-micro-variant.ts';\nexport const x = fixture;",
     });
     expect(fixtureWhitelist.ok).toBe(true);
     expect(fixtureWhitelist.stats.testFilesAudited).toBe(2);

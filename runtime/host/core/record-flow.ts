@@ -29,7 +29,8 @@ import {
   workbookAppealGrade,
   workbookAppealGradeType,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
-import { requireExternalSourceGuardProvider, type ExternalSourceGuardPort, type ExternalSourceRecipient } from './context.ts';
+import type { ExternalSourceGuardPort, ExternalSourceRecipient } from './context.ts';
+import { checkStudioExternalFact } from './external-source-host.ts';
 
 export const authoringWitnesses = (snapshots: ReadonlyMap<string, FactSnapshot>, ids: Iterable<string>): AuthoringWitnessInput[] =>
   [...new Set(ids)].flatMap(id => {
@@ -66,7 +67,8 @@ async function checkExternalFact(
   sourceGuard?: Pick<ExternalSourceGuardPort, 'checkFact'>,
 ) {
   if (fact.type === captureSourceType && isExternalSourceData(sourceEnvelope(fact.value))) {
-    await (sourceGuard ?? requireExternalSourceGuardProvider()).checkFact(tx, fact, use, recipient);
+    if (sourceGuard) await sourceGuard.checkFact(tx, fact, use, recipient);
+    else await checkStudioExternalFact(tx, fact, use, recipient);
   }
 }
 

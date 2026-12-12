@@ -10,6 +10,7 @@ export default defineConfig({
       'executors/**/*.test.ts',
       'ops/**/*.test.ts',
       'runtime/**/test/**/*.test.ts',
+      'runtime/**/test/**/*.test.mjs',
       'scripts/**/*.test.mjs',
       'surfaces/shared/**/*.test.mjs',
       'surfaces/shared/**/*.test.ts',

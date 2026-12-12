@@ -143,9 +143,11 @@ function isTestFilePath(relPath) {
   return TEST_FILE_PATTERN.test(normalized) && !GENERATED_DIR_PATTERN.test(normalized) && !normalized.endsWith('.d.ts');
 }
 
-function isFixtureOrTestSupportPath(relPath) {
-  return TEST_FILE_PATTERN.test(normalizeRel(relPath));
-}
+// ADR-0029 permits helpers only. A tests/ or fixtures/ directory alone says nothing about a target.
+const TEST_LAYER_HELPERS = new Set([
+  'runtime/host/companion/test/modules.ts',
+  'runtime/host/companion/test/fixtures/correction-micro-variant.ts',
+]);
 
 // MAN-206: `.d.ts` is declaration output, not test scaffolding, and package exports
 // legitimately point at it for types. Everything else matched by TEST_SUPPORT is test-only.
@@ -214,7 +216,34 @@ async function scanTestLayerInversions({
     if (!forbiddenTargets) continue;
     const source = await fs.readFile(file, 'utf8');
     const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-    for (const { text, line } of scanSpecifiers(sourceFile).locations) {
+    const { locations, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
+    const constants = new Map();
+    function moduleDirectory(node, seen = new Set()) {
+      if (!node || seen.has(node)) return null;
+      seen.add(node);
+      if (ts.isIdentifier(node)) return moduleDirectory(constants.get(node.text), seen);
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'fileURLToPath')
+        return moduleDirectory(node.arguments[0], seen);
+      if (ts.isNewExpression(node) && node.expression.getText() === 'URL' && node.arguments?.[1]?.getText() === 'import.meta.url')
+        return literalText(node.arguments[0]);
+      return null;
+    }
+    function visit(node) {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer &&
+          ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const)) {
+        constants.set(node.name.text, constants.has(node.name.text) ? null : node.initializer);
+      }
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'loadModuleDirectory') {
+        const text = moduleDirectory(node.arguments[0]);
+        if (text === null) dynamicUnknownNodes.push(node);
+        else locations.push({ text, line: lineOf(sourceFile, node) });
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(sourceFile);
+    for (const node of dynamicUnknownNodes)
+      hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: test-layer inversion check cannot resolve non-literal module target`);
+    for (const { text, line } of locations) {
       const target = testTargetLayerOf({
         specifier: text,
         fromFile: file,
@@ -225,7 +254,7 @@ async function scanTestLayerInversions({
         surfaceNames,
       });
       if (!target || !forbiddenTargets.has(target.layer)) continue;
-      if (isFixtureOrTestSupportPath(target.target)) continue;
+      if (TEST_LAYER_HELPERS.has(target.target)) continue;
       hits.push(
         `${relToRoot}:${line}: test-layer inversion ${fromLayer} -> ${target.layer} ("${text}"); move the test to the ${target.layer} layer or import a fixture/helper instead`,
       );
@@ -1315,9 +1344,41 @@ function findModulePortsBags(relToRoot, sourceFile) {
   return hits;
 }
 
-const SERVICE_LOCATOR_NAMES = new Set(['registerStudioService', 'requireService']);
+const SERVICE_LOCATOR_NAMES = new Set(['registerStudioService', 'requireService', 'createExternalSourceGuard']);
 
-function findServiceLocatorCalls(relToRoot, sourceFile) {
+// Match top-level mutable slots published through separate public functions, independent of naming.
+function mutableServiceSlots(sourceFile) {
+  const slots = new Map(), setters = new Map(), getters = new Map();
+  for (const statement of sourceFile.statements) {
+    if (!ts.isVariableStatement(statement) || statement.declarationList.flags & ts.NodeFlags.Const) continue;
+    for (const decl of statement.declarationList.declarations)
+      if (ts.isIdentifier(decl.name)) slots.set(decl.name.text, decl);
+  }
+  if (!slots.size) return [];
+  for (const statement of sourceFile.statements) {
+    if (!statement.modifiers?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword)) continue;
+    const functions = ts.isFunctionDeclaration(statement) ? [[statement.name, statement]]
+      : ts.isVariableStatement(statement) ? statement.declarationList.declarations.map(d => [d.name, d.initializer]) : [];
+    for (const [name, fn] of functions) {
+      if (!name || !ts.isIdentifier(name) || !fn || !ts.isFunctionLike(fn) || !fn.body) continue;
+      const params = new Set(fn.parameters.filter(p => ts.isIdentifier(p.name)).map(p => p.name.text));
+      const visit = node => {
+        if (ts.isFunctionLike(node)) return;
+        if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+            ts.isIdentifier(node.left) && ts.isIdentifier(node.right) && params.has(node.right.text))
+          setters.set(node.left.text, name.text);
+        const returned = ts.isReturnStatement(node) ? node.expression : node === fn.body && ts.isArrowFunction(fn) ? node : null;
+        if (returned && ts.isIdentifier(unwrapRuntimeExpression(returned))) getters.set(unwrapRuntimeExpression(returned).text, name.text);
+        ts.forEachChild(node, visit);
+      };
+      visit(fn.body);
+    }
+  }
+  return [...slots.keys()].filter(key => setters.has(key) && getters.has(key))
+    .map(key => ({ key, setter: setters.get(key), getter: getters.get(key) }));
+}
+
+function findServiceLocatorCalls(relToRoot, sourceFile, providers) {
   const hits = [];
   const importAliases = new Map();
   const collectImportAliases = node => {
@@ -1327,7 +1388,7 @@ function findServiceLocatorCalls(relToRoot, sourceFile) {
         for (const element of bindings.elements) {
           if (element.isTypeOnly) continue;
           const importedName = (element.propertyName ?? element.name).text;
-          if (SERVICE_LOCATOR_NAMES.has(importedName)) importAliases.set(element.name.text, importedName);
+          importAliases.set(element.name.text, importedName);
         }
       }
     }
@@ -1343,8 +1404,12 @@ function findServiceLocatorCalls(relToRoot, sourceFile) {
       else if (ts.isElementAccessExpression(node.expression)) {
         calleeName = literalText(node.expression.argumentExpression);
       }
-      if (calleeName === 'registerStudioService' || calleeName === 'requireService') {
-        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: ${calleeName}()`);
+      const provider = providers.get(calleeName);
+      // A frozen declaration alone does not install a provider. Reject every install
+      // (even in the declaring module), every external lookup and the old DB factory.
+      if (SERVICE_LOCATOR_NAMES.has(calleeName) || (provider && (provider.setter === calleeName || provider.file !== relToRoot))) {
+        const detail = provider ? ` uses mutable service slot "${provider.key}"` : '';
+        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: ${calleeName}()${detail}`);
       }
     }
     ts.forEachChild(node, visit);
@@ -1637,6 +1702,7 @@ export async function checkStructure(root) {
     htmlSinkWrites: [],
   };
 
+  const runtimeSources = new Map(), providers = new Map();
   for (const group of groups) {
     const files = await listSourceFiles(group.dir);
     let totalLines = 0;
@@ -1714,7 +1780,11 @@ export async function checkStructure(root) {
         semanticHits.modulePortsBags.push(...findModulePortsBags(relToRoot, sourceFile));
       }
       if (group.kind === 'runtime') {
-        semanticHits.studioServiceLocatorCalls.push(...findServiceLocatorCalls(relToRoot, sourceFile));
+        runtimeSources.set(relToRoot, sourceFile);
+        for (const pair of mutableServiceSlots(sourceFile)) {
+          providers.set(pair.setter, { ...pair, file: relToRoot });
+          providers.set(pair.getter, { ...pair, file: relToRoot });
+        }
         semanticHits.runtimeHostLayerViolations.push(
           ...findRuntimeHostLayerViolations(relToRoot, file, rootDir, specifiers),
         );
@@ -1783,6 +1853,9 @@ export async function checkStructure(root) {
       }
     }
   }
+
+  for (const [file, source] of runtimeSources)
+    semanticHits.studioServiceLocatorCalls.push(...findServiceLocatorCalls(file, source, providers));
 
   // Merged runtime/ ceiling across ALL runtime subpackages (eliminates per-subpackage splitting loophole).
   if (stats.runtimeLines > runtimeTotalLimit) {

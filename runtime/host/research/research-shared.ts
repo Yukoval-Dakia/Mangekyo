@@ -16,7 +16,7 @@ import {
   type Json,
   type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import type { createExternalSourceGuard, ExternalSourceRecipient } from '../core/context.ts';
+import type { ExternalSourceGuardPort, ExternalSourceRecipient } from '../core/context.ts';
 import { RequestError, runConfirmedEndpointEffect } from '../core/endpoint-kit.ts';
 import { stableId, studioHost } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
@@ -190,7 +190,7 @@ export function runBudgetedFacultyEffect<T extends { readonly usage: { readonly 
     readonly audit: (reportedModel?: string) => unknown;
     readonly checkActive: (tx: ReadTransaction) => Promise<void>;
     readonly staleMessage?: string;
-    readonly sourceGuard?: ReturnType<typeof createExternalSourceGuard>;
+    readonly sourceGuard?: ExternalSourceGuardPort;
     readonly missing: () => Error;
   },
   invoke: (requestId: string, transport: ReturnType<ReturnType<typeof facultyModelBudget>>) => Promise<T>,
