@@ -197,7 +197,9 @@ it('生产链路: 4-KC formal assessment 零污染 + selectionEvidenceRows novel
             ? [{ id: 'pres-1', type: 'activity.workbookPresentation', currentRev: 1, retractedRev: null, accessEpoch: '9' }]
             : id === subId ? [{ id: subId, type: 'activity.workbookAttempt', currentRev: 1, retractedRev: null, accessEpoch: '9' }] : [])
         )
-        : sql.includes('FROM fact_revs source') ? types.map(id => ({ fact_id: id, author: 'learner', tick: id === 'pres-1' ? '2' : id === paperId ? '1' : '3' }))
+        : sql.includes('FROM fact_revs source') ? types.map((id, index) => ({
+          id, rev: Number((params[2] as string[])[index]), author: 'learner', tick: id === 'pres-1' ? '2' : id === paperId ? '1' : '3',
+        }))
         : sql.includes('r.data AS value') ? types.flatMap((id): { id: string; value: unknown }[] => id === 'pres-1' ? [{ id: 'pres-1', value: presData }] : id === subId ? [{ id: subId, value: attObj }] : [])
         : sql.includes('FROM facts f JOIN fact_revs r') ? (
           types.includes('activity.workbookPresentation')

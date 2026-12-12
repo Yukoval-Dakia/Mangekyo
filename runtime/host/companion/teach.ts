@@ -16,7 +16,7 @@ import { createTurnWitnessLedger } from '@mangekyo/teaching/turn-witness';
 import { canonicalJsonString, manifestFactInputs, storeSettledValue } from '@mangekyo/kernel';
 import {
   derivationId, factId, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError, listEffectLabels, listFactIds,
-  parseManifest, readCurrentFactValues, readDerivationSlot, readEffectiveDerivation, readFactOrigin,
+  listLiveFactRows, parseManifest, readDerivationSlot, readEffectiveDerivation, readFactOrigin,
   recipientId as makeRecipientId, revalidateManifest, stableId, turnOnlyPurpose, type Db, type DbTransaction,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type Json, type Manifest, type ReadTransaction,
   type StudyMethodTemplateWire, type Tick,
@@ -100,11 +100,14 @@ const asStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
 
 async function activeRefusal(tx: ReadTransaction, jit: boolean, now: number): Promise<boolean> {
   if (jit) return true;
-  const ids = await listFactIds(tx, { types: ['companion.claim'] });
-  const claims = ids.length ? (await readCurrentFactValues(tx, ids)).map(r => ({ id: r.id, data: asObj(r.value) })) : [];
+  const claims = (await listLiveFactRows(tx, { types: ['companion.claim'] })).map(r => ({ id: r.id, data: asObj(r.data) }));
+  const replaced = new Set(claims.flatMap(({ id, data }) => {
+    const previous = asStr(asObj(data.supersedes).id);
+    return previous && previous !== id ? [previous] : [];
+  }));
   return claims.some(({ id, data }) => {
     if (data.category !== 'refusal' || data.authority !== 'directive' || data.action === 'forget') return false;
-    if (claims.some(sf => sf.id !== id && asStr(asObj(sf.data.supersedes).id) === id)) return false;
+    if (replaced.has(id)) return false;
     const validUntil = asStr(data.valid_until);
     if (validUntil !== undefined && (!Number.isFinite(Date.parse(validUntil)) || Date.parse(validUntil) <= now)) return false;
     const reopen = asObj(asObj(data.refusal).reopen_condition);
@@ -118,16 +121,13 @@ async function activeRefusal(tx: ReadTransaction, jit: boolean, now: number): Pr
 
 async function reentry(tx: ReadTransaction, slotKey: string, historyLength: number, now: number): Promise<boolean> {
   if (historyLength > 0) return false;
-  const ids = (
-    await listFactIds(tx, {
-      types: ['activity.workbookAttempt', 'activity.studyRecord', 'activity.retentionPosttestSubmission'],
-      order: 'created_desc_id_desc',
-    })
-  ).filter(id => id !== slotKey);
-  if (!ids.length) return false;
-  const values = new Map((await readCurrentFactValues(tx, ids)).map(r => [r.id, asStr(asObj(r.value).submittedAt)]));
-  const latest = ids
-    .map(id => ({ id, at: values.get(id) }))
+  const attempts = await listLiveFactRows(tx, {
+    types: ['activity.workbookAttempt', 'activity.studyRecord', 'activity.retentionPosttestSubmission'],
+    order: 'created_desc_id_desc',
+  });
+  const latest = attempts
+    .filter(row => row.id !== slotKey)
+    .map(row => ({ id: row.id, at: asStr(asObj(row.data).submittedAt) }))
     .filter((e): e is { id: FactId; at: string } => e.at !== undefined)
     .slice(0, 8)
     .map(e => ({ id: e.id, ms: Date.parse(e.at) }))
@@ -229,22 +229,21 @@ export async function loadTeachingCraft(tx: ReadTransaction, input: TeachingCraf
   const carePaused = input.carePause?.paused
     ? await input.carePause.paused(tx)
     : (await readCarePause(storageRead(tx), factId(input.carePauseId))).active;
+  const mayStartCold = input.historyLength === 0 && !input.hasCurrentObject && !input.hasContextMaterial && !input.hasJitEvidence;
   const [sealed, refusal, returned, noHistory, studyMethodTemplate, evidence] = await Promise.all([
     sealedAssessment(tx, input.referenceIds, { includeClassroom: false, filterUlids: false }),
     activeRefusal(tx, input.hasJitRefusal, now),
     carePaused ? false : reentry(tx, input.slotKey, input.historyLength, now),
-    emptyHistory(tx, input.slotKey),
+    mayStartCold && emptyHistory(tx, input.slotKey),
     input.classroom ? classroomTemplate(tx, input.classroomId, input.sessionId) : undefined,
     loadCraftEvidence(tx, input.referenceIds),
   ]);
-  const coldStart =
-    input.historyLength === 0 && !input.hasCurrentObject && !input.hasContextMaterial && !input.hasJitEvidence && noHistory;
   return {
     ...(carePaused ? { carePaused: true } : {}),
     ...(sealed ? { sealedAssessment: true } : {}),
     ...(refusal ? { hasActiveRefusal: true } : {}),
     ...(returned ? { reentryTriggered: true } : {}),
-    coldStartEmpty: coldStart, hasCurrentObject: input.hasCurrentObject, historyTurnCount: input.historyLength,
+    coldStartEmpty: noHistory, hasCurrentObject: input.hasCurrentObject, historyTurnCount: input.historyLength,
     ...(studyMethodTemplate ? { studyMethodTemplate } : {}),
     ...evidence,
   };

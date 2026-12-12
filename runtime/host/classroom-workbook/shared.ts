@@ -100,12 +100,9 @@ export function sendPrivateBinary(
   res.end(bytes);
 }
 export async function listCurrentFactsByRevDesc(tx: k.ReadTransaction, type: string, limit?: number) {
-  const ids = await k.listFactIds(tx, { types: [type] });
-  if (!ids.length) return [];
-  const [statuses, values] = await Promise.all([k.listFactsStatus(tx, ids, type), k.readCurrentFactValues(tx, ids)]);
-  const revById = new Map(statuses.map(status => [status.id, status.currentRev]));
-  const rows = values.map(entry => ({ id: entry.id, rev: revById.get(entry.id) ?? 0, value: entry.value })).sort((a, b) => b.rev - a.rev);
-  return limit === undefined ? rows : rows.slice(0, limit);
+  const rows = await k.listLiveFactRows(tx, { types: [type], order: 'id' });
+  return rows.toSorted((a, b) => b.currentRev - a.currentRev).slice(0, limit)
+    .map(({ id, currentRev, data }) => ({ id, rev: currentRev, value: data }));
 }
 export function createWitnessTracker(
   tx: k.ReadTransaction,

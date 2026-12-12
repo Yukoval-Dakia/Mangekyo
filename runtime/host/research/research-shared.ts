@@ -5,10 +5,9 @@ import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import {
   createAuthorizedFactReader,
   isFactUnavailable,
-  listFactIds,
+  listLiveFactRows,
   listFactsStatus,
   readAvailable,
-  readCurrentFactValues,
   type Db,
   type FactId,
   type FactIdsQuery,
@@ -87,7 +86,7 @@ export type LiveFactRow = { readonly id: FactId; readonly rev: number; readonly 
 
 export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 export const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-export const purposeAllows = (purposes: readonly string[], required: string) => purposes.includes(required) || purposes.includes('all');
+export { purposeAllows } from '../core/read-support.ts';
 export const finiteProbability = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
 export const isResearchUnavailable = (error: unknown, statuses?: readonly number[]): boolean =>
@@ -106,21 +105,17 @@ export const canonicalInstant = (value: string, message = '实证时刻无效。
   return ms;
 };
 
-export async function listLiveFacts(tx: ReadTransaction, q: FactIdsQuery): Promise<LiveFactRow[]> {
-  const ids = await listFactIds(tx, q);
-  if (!ids.length) return [];
-  const [statuses, values] = await Promise.all([listFactsStatus(tx, ids), readCurrentFactValues(tx, ids)]);
-  const revById = new Map(statuses.map(r => [r.id, r.currentRev]));
-  const valById = new Map(values.map(r => [r.id, r.value]));
-  return ids.flatMap(id => {
-    const rev = revById.get(id);
-    return rev !== undefined && valById.has(id) ? [{ id, rev, value: valById.get(id) }] : [];
-  });
+type LiveFilter = Omit<FactIdsQuery, 'includeRetracted' | 'matchHistoricalRevisions'>;
+const liveRow = (row: { id: FactId; currentRev: number; data: unknown }): LiveFactRow =>
+  ({ id: row.id, rev: row.currentRev, value: row.data });
+
+export async function listLiveFacts(tx: ReadTransaction, q: LiveFilter) {
+  return (await listLiveFactRows(tx, { order: 'id', ...q })).map(liveRow);
 }
 
 export async function parseLiveFacts<T>(
   tx: ReadTransaction,
-  q: FactIdsQuery,
+  q: LiveFilter,
   parse: (value: unknown) => T,
   opts?: { reverse?: boolean; limit?: number },
 ): Promise<{ readonly id: FactId; readonly rev: number; readonly parsed: T }[]> {
@@ -134,10 +129,8 @@ export async function parseLiveFacts<T>(
 }
 
 export async function readLiveFact(tx: ReadTransaction, id: FactId, type?: string): Promise<LiveFactRow | null> {
-  const [status] = await listFactsStatus(tx, [id], type);
-  if (!status || status.retractedRev !== null) return null;
-  const [row] = await readCurrentFactValues(tx, [id]);
-  return row ? { id: status.id, rev: status.currentRev, value: row.value } : null;
+  const [row] = await listLiveFactRows(tx, { ids: [id], ...(type !== undefined && { types: [type] }) });
+  return row ? liveRow(row) : null;
 }
 
 export const factExists = async (tx: ReadTransaction, id: FactId): Promise<boolean> => (await listFactsStatus(tx, [id])).length > 0;

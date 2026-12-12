@@ -7,7 +7,9 @@ const FACT_REV_JOIN = 'FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,
 const IS_TOMBSTONED = "EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)";
 const NOT_TOMBSTONED = `NOT ${IS_TOMBSTONED}`;
 const FACT_BASE_COLS = `f.id, f.type, f.current_rev::int AS "currentRev", f.access_epoch::text AS "accessEpoch",
-  f.purpose, f.created_tick::text AS "createdTick", f.changed_tick::text AS "changedTick", r.data`;
+  f.created_tick::text AS "createdTick", f.changed_tick::text AS "changedTick", r.data`;
+const LIVE_PURPOSE = `CASE WHEN f.purpose=r.purpose OR 'all'=ANY(r.purpose) THEN f.purpose
+  WHEN 'all'=ANY(f.purpose) THEN r.purpose ELSE ARRAY(SELECT p FROM unnest(f.purpose) p WHERE p=ANY(r.purpose)) END`;
 const SCHEMA_RE = /^[a-z][a-z0-9_]{0,62}$/;
 const SEARCH_DOC = `concat_ws(' ', r.data->>'title', r.data->>'body', r.data->>'text', r.data->>'markdown',
   r.data#>>'{paper,title}', r.data#>>'{extraction,text}', r.data->'tags',
@@ -22,12 +24,11 @@ export type LiveFactRow = Readonly<{
   id: FactId; type: string; currentRev: number; accessEpoch: Tick;
   purpose: readonly string[]; createdTick: Tick; changedTick: Tick; data: unknown;
 }>;
-export type LiveFactRowsQuery = Readonly<{
-  types?: readonly string[]; purpose?: string; purposes?: readonly string[];
-  stickyOnly?: boolean; order?: keyof typeof factOrderSql; limit?: number;
+export type LiveFactRowsQuery = Pick<FactIdsQuery, 'purpose' | 'jsonField' | 'order' | 'limit'> & Readonly<{
+  types?: readonly string[]; ids?: readonly string[]; purposes?: readonly string[]; stickyOnly?: boolean;
 }>;
 export type FactsWithRevsQuery = LiveFactRowsQuery & Readonly<{
-  learnerId?: string; ids?: readonly string[]; includeRetracted?: boolean;
+  learnerId?: string; includeRetracted?: boolean;
   includeTombstoned?: boolean; afterChangedTick?: Tick; includeAnyLearnerRev?: boolean;
 }>;
 export type FactRevHistoryQuery = Readonly<{
@@ -53,7 +54,7 @@ export type FactCommandBirthRow = Readonly<{
   rev: number; priorRev: number | null; author: string; data: unknown;
   commandId: CommandId; commandType: string; commandInput: unknown;
 }>;
-export type FactRevisionProvenance = Readonly<{ id: FactId; author: string; tick: Tick }>;
+export type FactRevisionProvenance = Readonly<{ id: FactId; rev: Revision; author: string; tick: Tick }>;
 export type EffectiveDerivationQuery = Readonly<{ slotType: string; slotKey: string; id?: string; requireCurrent?: boolean }>;
 export type EffectiveDerivationRow = Readonly<{ id: string; value: unknown; manifest: unknown }>;
 export type SlotDerivationQuery = Readonly<{
@@ -93,11 +94,13 @@ function buildFactWhere(learner: string, q: FactsWithRevsQuery) {
     raw: [!q.includeRetracted && 'f.retracted_rev IS NULL', !q.includeTombstoned && NOT_TOMBSTONED, q.stickyOnly && 'f.sticky=TRUE'],
   });
   if (!b) return null;
-  const purposes = q.purpose ? [q.purpose] : q.purposes;
-  if (purposes?.length) {
-    const p = b.params.push([...purposes, 'all']);
-    b.where.push("r.kind='value'", `f.purpose && $${p}::text[]`, `r.purpose && $${p}::text[]`);
+  if (q.jsonField) {
+    const [key, value] = q.jsonField;
+    b.where.push(`r.data->>$${b.params.push(key)}=$${b.params.push(value)}`);
   }
+  const purposes = q.purpose === undefined ? q.purposes : [q.purpose];
+  if (purposes && (!purposes.length || purposes.some(p => !p))) return null;
+  if (purposes) b.where.push("r.kind='value'", `(${LIVE_PURPOSE}) && $${b.params.push([...purposes, 'all'])}::text[]`);
   return { tail: b.tail(factOrderSql[q.order ?? 'changed_desc'], q.limit), params: b.params };
 }
 export const listActiveFactsByTypes = (tx: ReadTransaction, q: ActiveFactsQuery) => tx.query<{ id: FactId }>(
@@ -107,8 +110,9 @@ export const listActiveFactsByTypes = (tx: ReadTransaction, q: ActiveFactsQuery)
   [tx.learner, q.types, q.purpose, q.afterId ?? null, q.limit ?? 100],
 );
 export function listLiveFactRows(tx: ReadTransaction, q: LiveFactRowsQuery): Promise<readonly LiveFactRow[]> {
-  const built = buildFactWhere(tx.learner, q);
-  return built ? queryRows<LiveFactRow>(tx, `SELECT ${FACT_BASE_COLS} ${FACT_REV_JOIN} ${built.tail}`, built.params) : Promise.resolve([]);
+  const built = buildFactWhere(tx.learner, { ...q, includeRetracted: false, includeTombstoned: false });
+  if (!built) return Promise.resolve([]);
+  return queryRows<LiveFactRow>(tx, `SELECT ${FACT_BASE_COLS}, ${LIVE_PURPOSE} AS purpose ${FACT_REV_JOIN} ${built.tail}`, built.params);
 }
 export function readFactsWithRevs(tx: MaybeLearnerQuery, q: FactsWithRevsQuery = {}) {
   type Row = LiveFactRow & Readonly<{
@@ -118,7 +122,7 @@ export function readFactsWithRevs(tx: MaybeLearnerQuery, q: FactsWithRevsQuery =
   if (!built) return Promise.resolve([] as readonly Row[]);
   const anyLearner = q.includeAnyLearnerRev
     ? "EXISTS (SELECT 1 FROM fact_revs lr WHERE lr.learner_id=f.learner_id AND lr.fact_id=f.id AND lr.author='learner')" : 'false';
-  return queryRows<Row>(tx, `SELECT ${FACT_BASE_COLS}, f.retracted_rev AS "retractedRev", f.sticky, r.author,
+  return queryRows<Row>(tx, `SELECT ${FACT_BASE_COLS}, f.purpose, f.retracted_rev AS "retractedRev", f.sticky, r.author,
     ${anyLearner} AS "anyLearnerRev", ${IS_TOMBSTONED} AS tombstoned ${FACT_REV_JOIN} ${built.tail}`, built.params);
 }
 export function readFactRevHistory(tx: MaybeLearnerQuery, q: FactRevHistoryQuery = {}) {
@@ -156,13 +160,11 @@ export async function listFactIds(tx: ReadTransaction, q: FactIdsQuery): Promise
   const b = buildWhere('f.learner_id', tx.learner, { raw: [!q.includeRetracted && 'f.retracted_rev IS NULL'] })!;
   b.where.push(`f.type=ANY($${b.params.push(q.types)}::text[])`);
   const pIdx = q.purpose ? b.params.push(q.purpose) : 0;
+  const from = pIdx ? FACT_REV_JOIN : 'FROM facts f';
   if (pIdx) {
-    const val = q.includeRetracted ? '' : "AND r.kind='value' ";
-    b.where.push(
-      `f.purpose && ARRAY[$${pIdx},'all']::text[]`,
-      `EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) ` +
-        `${val}AND r.purpose && ARRAY[$${pIdx},'all']::text[])`, NOT_TOMBSTONED,
-    );
+    const mask = `ARRAY[$${pIdx},'all']::text[]`;
+    b.where.push(`f.purpose && ${mask}`, `r.purpose && ${mask}`, NOT_TOMBSTONED);
+    if (!q.includeRetracted) b.where.push("r.kind='value'");
   }
   if (q.jsonField) {
     const [k, v] = [b.params.push(q.jsonField[0]), b.params.push(q.jsonField[1])];
@@ -171,7 +173,7 @@ export async function listFactIds(tx: ReadTransaction, q: FactIdsQuery): Promise
     b.where.push(`EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id)=(f.learner_id,f.id) ` +
       `${rev}${purp}AND r.data->>$${k}=$${v})`);
   }
-  return (await queryRows<{ id: FactId }>(tx, `SELECT f.id FROM facts f ${b.tail(factOrderSql[q.order ?? 'id'], q.limit)}`, b.params))
+  return (await queryRows<{ id: FactId }>(tx, `SELECT f.id ${from} ${b.tail(factOrderSql[q.order ?? 'id'], q.limit)}`, b.params))
     .map(r => r.id);
 }
 export const listFactsStatus = (tx: ReadTransaction, ids: readonly string[], type?: string): Promise<readonly FactStatusRow[]> =>
@@ -200,12 +202,9 @@ export async function readLearnerClock(tx: ReadTransaction): Promise<Tick> {
   if (!row) throw new Error('Learner clock missing');
   return row.clock;
 }
-export async function readFactOrigin(tx: ReadTransaction, id: FactId, rev: Revision = 1 as Revision) {
-  const row = await queryOne<{ tick: string | bigint | number; author: string }>(
-    tx, 'SELECT tick,author FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3', [tx.learner, id, rev],
-  );
-  return row && { author: row.author, tick: String(row.tick) as Tick };
-}
+export const readFactOrigin = (tx: ReadTransaction, id: FactId, rev: Revision = 1 as Revision) =>
+  queryOne<{ tick: Tick; author: string }>(tx,
+    'SELECT tick::text AS tick, author FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3', [tx.learner, id, rev]);
 export const readRevisionManifestTick = async (tx: ReadTransaction, id: FactId, rev: Revision = 1 as Revision) =>
   (await queryOne<{ tick: string | null }>(
     tx, "SELECT data->'manifest'->>'gatherTick' AS tick FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3",
@@ -219,13 +218,12 @@ export async function listRevisionProvenance(
   refs: readonly { id: FactId; rev: Revision }[],
 ) {
   if (!refs.length) return [] as FactRevisionProvenance[];
-  const { rows } = await tx.query<{ fact_id: FactId; author: string; tick: string | bigint | number }>(
-    `SELECT original.fact_id,original.author,source.tick FROM fact_revs source
+  return (await tx.query<FactRevisionProvenance>(
+    `SELECT source.fact_id AS id, source.rev, original.author, source.tick::text AS tick FROM fact_revs source
      JOIN fact_revs original ON (original.learner_id,original.fact_id,original.rev)=(source.learner_id,source.fact_id,1)
      JOIN unnest($2::text[],$3::int[]) chosen(id,rev) ON (source.fact_id,source.rev)=(chosen.id,chosen.rev) WHERE source.learner_id=$1`,
     [tx.learner, refs.map(ref => ref.id), refs.map(ref => String(ref.rev))],
-  );
-  return rows.map(row => ({ id: row.fact_id, author: row.author, tick: String(row.tick) as Tick }));
+  )).rows;
 }
 export const readSlotStatus = async <Scope = unknown>(tx: ReadTransaction, slotType: string, slotKey: string) => {
   const [row] = await listSlotStates(tx, { slotTypes: [slotType], slotKey, limit: 1 });

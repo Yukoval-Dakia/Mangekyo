@@ -5,7 +5,7 @@ import {
 } from '@mangekyo/teaching/skills/studio-critique-skill';
 import { readCurrentValueDerivations, revalidateManifest } from '@mangekyo/kernel/host-api';
 import {
-  commandId, factId, listActiveFactsByTypes, listEffectReceipts, parseManifest, readCurrentFactValues, recordCompletedEffect,
+  commandId, factId, listLiveFactRows, listEffectReceipts, parseManifest, recordCompletedEffect,
   type Db, type DbTransaction, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-values';
@@ -197,27 +197,25 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
     }
   }
 
-  const readFactVals = async (types: readonly string[], limit = 20) => {
-    const { rows } = await listActiveFactsByTypes(tx, { types, purpose: 'storage', limit });
-    return rows.length ? readCurrentFactValues(tx, rows.map(r => r.id)) : [];
-  };
+  const readFactVals = (types: readonly string[], limit: number) =>
+    listLiveFactRows(tx, { types, purpose: 'storage', order: 'id', limit });
   const [careRows, goalRows, tacticRows, attemptRows] = await Promise.all([
     readFactVals(['companion.carePause'], 5), readFactVals(['plan.goal', 'activity.studyGoal'], 10),
     readFactVals([playbookType, ownWordsClaimType], 20), readFactVals([workbookAttemptType], 12),
   ]);
   const carePaused = careRows.some(r => {
-    const d = r.value as { active?: unknown; resumedAt?: unknown } | null;
+    const d = r.data as { active?: unknown; resumedAt?: unknown } | null;
     return d?.active !== false && !d?.resumedAt;
   });
   const examHours = goalRows
-    .map(r => r.value as { deadline?: unknown; targetDate?: unknown; examDate?: unknown } | null)
+    .map(r => r.data as { deadline?: unknown; targetDate?: unknown; examDate?: unknown } | null)
     .map(d => [d?.examDate, d?.deadline, d?.targetDate].find((v): v is string => typeof v === 'string' && Boolean(v.trim())))
     .map(raw => (raw ? Date.parse(raw) : Number.NaN))
     .filter(ts => Number.isFinite(ts) && ts > nowMs)
     .map(ts => (ts - nowMs) / 3_600_000);
   const hoursToExam = examHours.length ? Math.min(...examHours) : null;
   const tactics = tacticRows.flatMap(r => {
-    const d = r.value as { strategy_steps?: unknown; text?: unknown } | null;
+    const d = r.data as { strategy_steps?: unknown; text?: unknown } | null;
     const step = Array.isArray(d?.strategy_steps) && typeof d.strategy_steps[0] === 'string' ? d.strategy_steps[0].trim() : '';
     const txt = step || (typeof d?.text === 'string' ? d.text.trim() : '');
     return txt ? [txt] : [];
@@ -233,7 +231,7 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
   }
   for (const r of attemptRows) {
     let parsed: ReturnType<typeof workbookAttempt> | null = null;
-    try { parsed = workbookAttempt(r.value); } catch { continue; }
+    try { parsed = workbookAttempt(r.data); } catch { continue; }
     for (const fb of parsed.feedback) {
       if (fb.result === 'incorrect' || fb.result === 'partial') {
         pushFlaw(fb.errorStage, `${r.id}:${fb.questionId}`, `${parsed.paper.title} · ${fb.questionId}`);
@@ -364,9 +362,8 @@ export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): Ro
 
     kit.get('/api/me/open-questions', () =>
       host.snapshot(async tx => {
-        const { rows } = await listActiveFactsByTypes(tx, { types: [openQuestionType], purpose: CURIOSITY_PURPOSE, limit: 20 });
-        const values = await readCurrentFactValues(tx, rows.map(row => row.id));
-        return { purpose: CURIOSITY_PURPOSE, questions: values.map(row => ({ id: row.id, ...parseOpenQuestion(row.value) })) };
+        const rows = await listLiveFactRows(tx, { types: [openQuestionType], purpose: CURIOSITY_PURPOSE, order: 'id', limit: 20 });
+        return { purpose: CURIOSITY_PURPOSE, questions: rows.map(row => ({ id: row.id, ...parseOpenQuestion(row.data) })) };
       }),
     );
     kit.post('/api/me/open-questions', async input => {

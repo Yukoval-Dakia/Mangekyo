@@ -560,9 +560,8 @@ function attachBindings(view: k.JsonObject, rawBindings: unknown): readonly cb.C
 export async function readExistingMountCalcBindings(
   tx: k.ReadTransaction, mountId: k.FactId, view: k.JsonObject, rawBindings: unknown,
 ): Promise<readonly cb.CalcArtifactBinding[] | undefined> {
-  const status = (await k.listFactsStatus(tx, [mountId], sh.mountedArtifactType))[0];
-  const value = status && status.retractedRev === null ? (await k.readCurrentFactValues(tx, [mountId]))[0]?.value : undefined;
-  const stored = parseFrozenBindings(asRecord(value).calcBindings);
+  const [mount] = await k.listLiveFactRows(tx, { ids: [mountId], types: [sh.mountedArtifactType] });
+  const stored = parseFrozenBindings(asRecord(mount?.data).calcBindings);
   if (!calcBindingsNeeded(view, rawBindings)) {
     if (stored !== undefined) throw new CalcBindingUnavailableError('同一作品位的验算绑定与已保存内容不一致。');
     return undefined;
