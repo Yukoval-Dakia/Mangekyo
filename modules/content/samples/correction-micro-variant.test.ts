@@ -1,7 +1,10 @@
 import { FactNotFoundError, type FactId, type ReadContext, type Tick } from '@mangekyo/kernel';
-import { readCorrectionMicroVariant } from '../views/correction-micro-variant.ts';
+import { readCorrectionMicroVariant, type ReadVariantExposure } from '../views/correction-micro-variant.ts';
 import { readArchetypeCoverage, readFrozenGradeQuestion } from '../views/knowledge-reads.ts';
-import { readTextbookBlockConcepts, readTextbookPulseQuestion, type TextbookPulseBlockProof, type TextbookPulseQuestionAccess } from '../views/textbook-mastery-pulse.ts';
+import {
+  readTextbookBlockConcepts, readTextbookPulseQuestion, type ReadPulseDuration,
+  type TextbookPulseBlockProof, type TextbookPulseQuestionAccess,
+} from '../views/textbook-mastery-pulse.ts';
 import { expect, test } from 'vitest';
 import { createAuthorizedFactReader, createCommandReadContext, FactReadDeniedError } from '../../../kernel/src/commands/reads.ts';
 import { readEffectiveSlotVersion } from '../../../kernel/src/derivations/revalidate.ts';
@@ -76,6 +79,7 @@ test('selects one current unexposed numbers-only variant using a read-only snaps
       cutoff?: Tick;
       failSlots?: boolean;
       pulse?: number | 'absent' | 'stale';
+      reads?: string[];
     } = {}, patch: Partial<Parameters<typeof readCorrectionMicroVariant>[1]> = {}) => db.snapshot({ learner }, async tx => {
       expect((await tx.query('SHOW transaction_read_only')).rows).toEqual([{ transaction_read_only: 'on' }]);
       const cutoff = options.cutoff ?? String(BigInt(displayTick) + 1n) as Tick;
@@ -89,26 +93,30 @@ test('selects one current unexposed numbers-only variant using a read-only snaps
           if (!slot) throw new FactNotFoundError('No current verification');
           return slot.snapshot;
         } },
-        async readExposure({ candidate, archetype, familyId }) {
-          expect(archetype).toEqual({ learner, ...fixture.archetype });
-          expect(familyId).toBe('average-speed');
-          const target = fixture.target(candidate);
-          const read = { ...createCommandReadContext(tx, 'storage'), fact: readFact('storage') };
-          const { events, omitted } = await readActivityHelpEvents(tx, read, {
-            activities: [target.activityId], mode: 'following', cutoff,
-          }, undefined, unavailable);
-          return projectHelpExposure({ submission: { ref: candidate, target, cutoff }, events,
-            coverage: options.coverage !== false && !omitted ? { submission: candidate, target, through: cutoff } : null });
-        },
-        async readDuration(question) {
-          if (options.pulse === 'absent') return undefined;
-          if (options.pulse === 'stale') return { question: { ...question, accessEpoch: '1' as Tick }, upperMs: 1000 };
-          return { question, upperMs: question.id === first.id ? options.pulse ?? 1000 : 120_000 };
-        },
+      };
+      const readExposure: ReadVariantExposure = async ({ candidate, archetype, familyId }) => {
+        options.reads?.push(`exposure:${candidate.id}`);
+        expect(archetype).toEqual({ learner, ...fixture.archetype });
+        expect(familyId).toBe('average-speed');
+        const target = fixture.target(candidate);
+        const read = { ...createCommandReadContext(tx, 'storage'), fact: readFact('storage') };
+        const { events, omitted } = await readActivityHelpEvents(tx, read, {
+          activities: [target.activityId], mode: 'following', cutoff,
+        }, undefined, unavailable);
+        return projectHelpExposure({ submission: { ref: candidate, target, cutoff }, events,
+          coverage: options.coverage !== false && !omitted ? { submission: candidate, target, through: cutoff } : null });
+      };
+      const readDuration: ReadPulseDuration = async question => {
+        options.reads?.push(`duration:${question.id}`);
+        if (options.pulse === 'absent') return undefined;
+        if (options.pulse === 'stale') return { question: { ...question, accessEpoch: '1' as Tick }, upperMs: 1000 };
+        return { question, upperMs: question.id === first.id ? options.pulse ?? 1000 : 120_000 };
       };
       const { source, ...edges } = { ...input, ...patch };
-      return options.pulse === undefined ? readCorrectionMicroVariant(access, { source, ...edges })
-        : readTextbookPulseQuestion(access, { ...edges, complete: true, conceptId: fixture.concept, targetEdges: fixture.targetEdges });
+      return options.pulse === undefined ? readCorrectionMicroVariant(access, { source, ...edges }, readExposure)
+        : readTextbookPulseQuestion(access, {
+          ...edges, complete: true, conceptId: fixture.concept, targetEdges: fixture.targetEdges,
+        }, readExposure, readDuration);
     });
 
     const [firstEdge, secondEdge] = input.variantEdgeIds;
@@ -116,13 +124,18 @@ test('selects one current unexposed numbers-only variant using a read-only snaps
     expect(await open({ cutoff: displayTick })).toEqual(first);
     expect(await open({ cutoff: displayTick }, { variantEdgeIds: [secondEdge, firstEdge] })).toEqual(first);
     expect(await open()).toEqual(second);
+    const reads: string[] = [];
     const started = performance.now();
-    expect(await open({ cutoff: displayTick, pulse: 120_001 })).toEqual(second);
+    expect(await open({ cutoff: displayTick, pulse: 120_001, reads })).toEqual(second);
     expect(performance.now() - started).toBeLessThan(150);
+    expect(reads).toEqual([`duration:${first.id}`, `duration:${second.id}`, `exposure:${second.id}`]);
     for (const pulse of ['absent', 'stale'] as const) expect(await open({ pulse })).toBeUndefined();
     expect(await open({ pulse: 1000, coverage: false })).toBeUndefined();
     expect(await open({}, onlyFirst)).toBeUndefined();
     expect(await open({ deny: second.id })).toBeUndefined();
+    const deniedReads: string[] = [];
+    expect(await open({ deny: input.archetypeEdgeIds[2], reads: deniedReads }, { variantEdgeIds: [secondEdge] })).toBeUndefined();
+    expect(deniedReads).toEqual([]);
     expect(await open({ deny: input.archetypeEdgeIds[2] })).toBeUndefined();
     expect(await open({ coverage: false })).toBeUndefined();
     expect(await open({ deny: display.id }, onlyFirst)).toBeUndefined();

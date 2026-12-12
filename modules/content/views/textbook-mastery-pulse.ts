@@ -3,7 +3,7 @@ import {
   assetType, checkTextbookBasis, frozenBankQuestionBasis, locateTextbookBlock, parseAsset,
   textbookPageFrom, textbookPageType, verifyAssetBlockReference,
 } from './asset-contract.ts';
-import { readUnexposedArchetypeVariant, type CorrectionMicroVariantAccess } from './correction-micro-variant.ts';
+import { readUnexposedArchetypeVariant, type CorrectionMicroVariantAccess, type ReadVariantExposure } from './correction-micro-variant.ts';
 import {
   canUseDistinguishingVariant, knowledgeEndpointKind, knowledgeUseKey, openKnowledgeWalkEdge,
   openKnowledgeWalkRoot, readKnowledgeUse, walkKnowledgeEdges,
@@ -263,12 +263,9 @@ export async function readTextbookPulseHistory(
   return undefined;
 }
 
-export type TextbookPulseQuestionAccess = CorrectionMicroVariantAccess &
-  ProofDependencyAccess & {
-    readonly readDuration: (
-      question: QuestionWitness,
-    ) => Promise<{ readonly question: QuestionWitness; readonly upperMs: number } | undefined>;
-  };
+export type TextbookPulseQuestionAccess = CorrectionMicroVariantAccess & ProofDependencyAccess;
+export type ReadPulseDuration = (question: QuestionWitness) =>
+  Promise<{ readonly question: QuestionWitness; readonly upperMs: number } | undefined>;
 
 export async function readTextbookPulseQuestion(
   access: TextbookPulseQuestionAccess,
@@ -279,6 +276,8 @@ export async function readTextbookPulseQuestion(
     readonly variantEdgeIds: readonly FactId[];
     readonly archetypeEdgeIds: readonly FactId[];
   },
+  readExposure: ReadVariantExposure,
+  readDuration: ReadPulseDuration,
   onProof?: TrackPulseFacts,
 ) {
   if (
@@ -300,6 +299,7 @@ export async function readTextbookPulseQuestion(
       const candidate = await readUnexposedArchetypeVariant(
         scoped,
         { ...input, source },
+        readExposure,
         edge => {
           const relation = edge.variant?.relation;
           if (relation === 'numbers_only' || relation === 'single_condition')
@@ -311,7 +311,7 @@ export async function readTextbookPulseQuestion(
         },
         async witness => {
           if (witness.id === input.excludeQuestionId) return false;
-          const d = await access.readDuration(witness);
+          const d = await readDuration(witness);
           return Boolean(
             d &&
               d.question.learner === access.learner &&

@@ -14,11 +14,12 @@ type QuestionWitness = FactRef & Pick<FactSnapshot, 'accessEpoch'>;
 export type CorrectionMicroVariantAccess = {
   readonly learner: FactRef['learner']; readonly purpose: string; readonly recipient: string;
   readonly releaseUses: readonly string[]; readonly read: Pick<ReadContext, 'fact' | 'slot'>;
-  readonly readExposure: (query: {
-    readonly candidate: FactRef; readonly archetype: FactRef; readonly familyId: string;
-  }) => Promise<{ readonly kind: 'unexposed' | 'exposed' | 'unknown' }>;
   readonly isUnavailable: (error: unknown) => boolean;
 };
+
+export type ReadVariantExposure = (query: {
+  readonly candidate: FactRef; readonly archetype: FactRef; readonly familyId: string;
+}) => Promise<{ readonly kind: 'unexposed' | 'exposed' | 'unknown' }>;
 
 const matchesQuestion = (endpoint: KnowledgeEndpoint, question: KnowledgeEndpoint) =>
   endpoint.kind === 'question' && endpoint.blockId === undefined &&
@@ -60,14 +61,18 @@ async function releaseCurrent(access: CorrectionMicroVariantAccess, question: Qu
   }
 }
 
-export const readCorrectionMicroVariant = (access: CorrectionMicroVariantAccess, input: {
-  readonly source: QuestionWitness; readonly variantEdgeIds: readonly FactId[]; readonly archetypeEdgeIds: readonly FactId[];
-}): Promise<QuestionRef | undefined> =>
-  readUnexposedArchetypeVariant(access, input, edge => canUseDistinguishingVariant(edge, input.source.id, 'solution_seen', 'numbers_only'));
+export const readCorrectionMicroVariant = (
+  access: CorrectionMicroVariantAccess,
+  input: { readonly source: QuestionWitness; readonly variantEdgeIds: readonly FactId[]; readonly archetypeEdgeIds: readonly FactId[] },
+  readExposure: ReadVariantExposure,
+): Promise<QuestionRef | undefined> =>
+  readUnexposedArchetypeVariant(access, input, readExposure,
+    edge => canUseDistinguishingVariant(edge, input.source.id, 'solution_seen', 'numbers_only'));
 
 export async function readUnexposedArchetypeVariant(
   access: CorrectionMicroVariantAccess,
   input: Parameters<typeof readCorrectionMicroVariant>[1],
+  readExposure: ReadVariantExposure,
   acceptVariant: (edge: KnowledgeEdge) => boolean,
   acceptCurrent?: (question: QuestionWitness) => Promise<boolean>,
 ): Promise<QuestionRef | undefined> {
@@ -105,7 +110,7 @@ export async function readUnexposedArchetypeVariant(
         if (!question) continue;
         const candidate = { learner: access.learner, ...question };
         if (acceptCurrent && !await acceptCurrent({ ...candidate, accessEpoch })) continue;
-        const exposure = await access.readExposure({
+        const exposure = await readExposure({
           candidate, archetype: { learner: access.learner, id: archetype.id, rev: archetype.rev }, familyId: edge.variant.familyId,
         });
         if (exposure.kind === 'unexposed') return question;
