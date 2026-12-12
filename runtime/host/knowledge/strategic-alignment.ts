@@ -262,13 +262,15 @@ export function openStrategicAlignment(db: Db, options: { readonly learner?: Lea
   const [learner, nowFn] = [options.learner ?? studioLearner, options.now ?? (() => new Date().toISOString())];
   const [host, hooks] = [studioHost(db, { learner }), createStudioCommandHooks()];
   const singletonId = (type: string) => stableId('strategic-singleton', learner, type);
-  const loadSnapshotInTx = async (tx: ReadTransaction, params?: URLSearchParams): Promise<StrategicAlignmentHostSnapshot> => {
+  const loadSnapshotInTx = async (
+    tx: ReadTransaction, params?: URLSearchParams, at?: string,
+  ): Promise<StrategicAlignmentHostSnapshot> => {
     const [rows, ingests, graphRows, cognitionRows, forecastRows] = await Promise.all([
       queryFacts(tx, FACT_TYPES), queryFacts(tx, INGEST_TYPES, 'storage'), queryFacts(tx, GRAPH_TYPES, 'storage'),
       readCurrentValueDerivations<unknown>(tx, 'learner.cognition', 8).catch(() => []),
       readCurrentValueDerivations<unknown>(tx, 'predict.forecast', 24).catch(() => []),
     ]);
-    const [s, now, timeZone] = [extractStrategicStateFromFacts(rows, []), nowFn(), params?.get('timeZone') ?? undefined];
+    const [s, now, timeZone] = [extractStrategicStateFromFacts(rows, []), at ?? nowFn(), params?.get('timeZone') ?? undefined];
     const analyzed = analyzeSchoolIngests(ingests);
     const pulse = buildPulseAdditions(analyzed, graphRows, cognitionRows, forecastRows, now);
     const campaign = {
@@ -360,6 +362,7 @@ export function openStrategicAlignment(db: Db, options: { readonly learner?: Lea
   };
   return {
     getAlignment: loadSnapshot,
+    getAlignmentInTx: loadSnapshotInTx,
     readStrategicBlankScopes: (tx?: ReadTransaction): Promise<ReadonlySet<string>> => {
       const readBlank = async (readTx: ReadTransaction) =>
         getStrategicBlankScopeIds(extractStrategicStateFromFacts(await queryFacts(readTx, [triagePolicyType]), []).triagePolicy);

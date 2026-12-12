@@ -1,4 +1,5 @@
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
+import todayDeriver from '@mangekyo/module-plan/derivers/today';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
@@ -65,6 +66,22 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
     reviews: [{ title: first.items[0]?.candidate.title, open: { kind: 'activity', id: paperId, rev: 1 } }],
   });
 
+  const snapshots = vi.spyOn(db, 'snapshot');
+  const derive = vi.spyOn(todayDeriver, 'derive');
+  try {
+    expect(examToday.examTaper?.pocketTopics).toEqual(['订正卷']);
+    const sheet = await organizer.pocketCheatsheet(localTzParams());
+    expect(sheet.data.panels.flatMap(panel => panel.items).filter(item => item.tag === '考前防雷').map(item => item.title))
+      .toEqual(examToday.examTaper?.pocketTopics);
+    const audio = await organizer.commuteAudio(localTzParams());
+    expect(audio.segments.some(segment => segment.spokenText.includes('订正卷'))).toBe(true);
+    expect(derive).not.toHaveBeenCalled();
+    expect(snapshots).toHaveBeenCalledTimes(2);
+  } finally {
+    derive.mockRestore();
+    snapshots.mockRestore();
+  }
+
   for (const [key, itemId] of [['correction', 'q1'], ['correction-rubric', 'q2']] as const) {
     await send('activity.recordWorkbookCorrection', key, {
       id: stableId('wb-correction', key), data: { paperId, attempt: { id: attempt.id, rev: attempt.rev }, itemId },
@@ -73,6 +90,8 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
   const corrected = await today();
   expect(corrected.items.every(item => !item.candidate.id.startsWith('correction:'))).toBe(true);
   expect(corrected.examTaper?.reviews.some(review => review.open.id === paperId)).toBe(false);
+  const updated = await organizer.pocketCheatsheet(localTzParams());
+  expect(updated.data.panels.flatMap(panel => panel.items).some(item => item.tag === '考前防雷')).toBe(false);
 });
 
 studioPgTest('empty today enables builtin pack when noModel probe is true or debugPack=1, omits when model available, and yesterday completion resumes', async db => {
