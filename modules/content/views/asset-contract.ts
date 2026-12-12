@@ -152,14 +152,18 @@ export function parseTextbookBasis(input: unknown): readonly TextbookBasis[] {
   return basis;
 }
 
-export async function checkTextbookBasis(read: AssetReader, basis: readonly AssetBasis[]) {
-  for (const { id, rev, epoch, type } of basis) {
-    const fact = await read.fact(id, { mode: 'pinned', rev });
-    if (fact.type !== type || fact.accessEpoch !== epoch) {
-      const widened = await isPurposeWidenedContinuation(read, fact, epoch);
-      if (!widened || widened.type !== type) throw new AssetBasisError('教材依据已变更。');
-    }
+async function readBasisFact(read: AssetReader, { id, rev, type, epoch }: AssetBasis, current?: FactSnapshot) {
+  const fact = await read.fact(id, { mode: 'pinned', rev });
+  if (fact.type !== type || fact.accessEpoch !== epoch) {
+    const head = current ?? await read.fact(fact.ref.id, { mode: 'following' });
+    const widened = await verifyPurposeWidening(read, fact, epoch, head);
+    if (!widened || widened.type !== type) throw new AssetBasisError('教材依据已变更。');
   }
+  return fact;
+}
+
+export async function checkTextbookBasis(read: AssetReader, basis: readonly AssetBasis[]) {
+  for (const source of basis) await readBasisFact(read, source);
 }
 
 export const strictlyWidens = (prev: readonly string[], next: readonly string[]): boolean =>
@@ -171,7 +175,10 @@ export async function isPurposeWidenedContinuation(
   pinned: FactSnapshot,
   expectedEpoch: string,
 ): Promise<FactSnapshot | undefined> {
-  const current = await read.fact(pinned.ref.id, { mode: 'following' });
+  return verifyPurposeWidening(read, pinned, expectedEpoch, await read.fact(pinned.ref.id, { mode: 'following' }));
+}
+
+async function verifyPurposeWidening(read: AssetReader, pinned: FactSnapshot, expectedEpoch: string, current: FactSnapshot) {
   const steps = current.ref.rev - pinned.ref.rev;
   if (
     current.ref.learner !== pinned.ref.learner ||
@@ -428,11 +435,14 @@ export function textbookPageFrom(fact: FactSnapshot): TextbookPage {
 export function locateTextbookBlock<Body extends BlockBody>(blocks: readonly Block<Body>[], blockId: string) {
   const index = blocks.findIndex(block => block.id === blockId);
   const block = blocks[index];
-  return block ? { block, siblingIndex: blocks.slice(0, index).filter(s => s.parentId === block.parentId).length } : null;
+  if (!block) return null;
+  let siblingIndex = 0;
+  for (let i = 0; i < index; i++) if (blocks[i]!.parentId === block.parentId) siblingIndex++;
+  return { block, siblingIndex };
 }
 
-function blockAt(fact: FactSnapshot, blockId: string) {
-  const position = locateTextbookBlock(textbookPageFrom(fact).blocks, blockId);
+function blockAt(fact: FactSnapshot, blockId: string, page = textbookPageFrom(fact)) {
+  const position = locateTextbookBlock(page.blocks, blockId);
   if (!position) throw new Error(`教材块不存在：${blockId}`);
   return { ...position, ref: fact.ref, accessEpoch: fact.accessEpoch };
 }
@@ -452,8 +462,9 @@ export async function openTextbookBlock(read: AssetReader, ref: FactRef, blockId
   while (!seen.has(`${id}:${blockId}`)) {
     seen.add(`${id}:${blockId}`);
     const current = await read.fact(id, { mode: 'following' });
-    const move = textbookPageFrom(current).movedBlocks?.find(item => item.blockId === blockId);
-    if (!move) return blockAt(current, blockId);
+    const page = textbookPageFrom(current);
+    const move = page.movedBlocks?.find(item => item.blockId === blockId);
+    if (!move) return blockAt(current, blockId, page);
     id = move.pageId;
     blockId = move.targetBlockId ?? blockId;
   }
@@ -539,42 +550,41 @@ function frozenWorkbookBasis(value: unknown): AssetBasis[] {
   });
 }
 
-function questionSources(fact: FactSnapshot): QuestionSource[] {
-  if (fact.type === 'activity.workspaceEntry') {
-    return list(record(fact.value).basis).map(input => ({ mode: 'following', ...parseFactRevisionBasis(input) }));
+const pinnedSources = (basis: readonly AssetBasis[] = []): QuestionSource[] =>
+  basis.map(source => ({ mode: 'pinned', ...source }));
+
+function questionSources(fact: FactSnapshot, invalid: () => AssetBasisError): QuestionSource[] {
+  try {
+    if (fact.type === 'activity.workspaceEntry') {
+      return list(record(fact.value).basis).map(input => ({ mode: 'following', ...parseFactRevisionBasis(input) }));
+    }
+    if (fact.type === assetType) return pinnedSources(parseAsset(fact.value).basis);
+    if (fact.type === textbookPageType) return pinnedSources(textbookPageFrom(fact).basis);
+    if (fact.type === 'activity.workbookPaper') return pinnedSources(frozenWorkbookBasis(fact.value));
+    if (fact.type === 'activity.workbookAttempt') return pinnedSources(frozenWorkbookBasis(record(fact.value).paper));
+    return [];
+  } catch {
+    throw invalid();
   }
-  const basis =
-    fact.type === assetType
-      ? parseAsset(fact.value).basis
-      : fact.type === textbookPageType
-        ? textbookPageFrom(fact).basis
-        : fact.type === 'activity.workbookPaper'
-          ? frozenWorkbookBasis(fact.value)
-          : fact.type === 'activity.workbookAttempt'
-            ? frozenWorkbookBasis(record(fact.value).paper)
-            : undefined;
-  return (basis ?? []).map(source => ({ mode: 'pinned', ...source }));
 }
 
 export async function checkSharedMaterialProvenance(read: AssetReader, witnesses: readonly AssetBasis[]) {
   const pending = [...witnesses];
   const checked = new Set<string>();
+  const revisions = new Set<string>();
   while (pending.length) {
     const witness = pending.pop()!;
-    const k = `${witness.id}:${witness.rev}`;
-    if (checked.has(k)) continue;
-    if (checked.size >= assetBasisLimit) throw new AssetBasisError('共享材料来源层级超过上限。');
-    checked.add(k);
-    if ((await read.fact(witness.id, { mode: 'following' })).type !== witness.type) throw new AssetBasisError('共享材料来源已变更。');
-    await checkTextbookBasis(read, [witness]);
-    const pinned = await read.fact(witness.id, { mode: 'pinned', rev: witness.rev });
-    let parents: QuestionSource[];
-    try {
-      parents = questionSources(pinned);
-    } catch {
-      throw new AssetBasisError('共享材料上游依据无效。');
-    }
-    for (const parent of parents) {
+    const revision = `${witness.id}:${witness.rev}`;
+    const key = `${revision}:${witness.epoch}:${witness.type}`;
+    if (checked.has(key)) continue;
+    checked.add(key);
+    if (!revisions.has(revision) && revisions.size >= assetBasisLimit) throw new AssetBasisError('共享材料来源层级超过上限。');
+    const current = await read.fact(witness.id, { mode: 'following' });
+    if (current.type !== witness.type) throw new AssetBasisError('共享材料来源已变更。');
+    const pinned = await readBasisFact(read, witness, current);
+    if (revisions.has(revision)) continue;
+    revisions.add(revision);
+    for (const parent of questionSources(pinned, () => new AssetBasisError('共享材料上游依据无效。'))) {
       if (parent.mode === 'pinned') pending.push(parent);
       else {
         const opened = await read.fact(parent.id, { mode: 'following' });
@@ -589,7 +599,7 @@ export async function checkQuestionTeachingSources(
   asset: Pick<QuestionAsset, 'basis'>,
   grantOnly?: (id: FactId, before: Revision, after: Revision) => Promise<boolean>,
 ) {
-  const pending: QuestionSource[] = (asset.basis ?? []).map(source => ({ mode: 'pinned', ...source }));
+  const pending = pinnedSources(asset.basis);
   const checked = new Map<string, FactSnapshot>();
   const unavailable = () => new AssetBasisError('题目来源未授权教学用途或依据已变化。');
   while (pending.length) {
@@ -625,11 +635,7 @@ export async function checkQuestionTeachingSources(
       throw unavailable();
     if (previous) continue;
     checked.set(k, fact);
-    try {
-      pending.push(...questionSources(fact));
-    } catch {
-      throw unavailable();
-    }
+    pending.push(...questionSources(fact, unavailable));
   }
 }
 
@@ -656,7 +662,7 @@ export const refreshPurposeOnlyTeachingSources = (
   );
 
 export function questionPrompt(asset: QuestionAsset) {
-  const body = locateTextbookBlock(asset.blocks, asset.promptBlockId)?.block.body;
+  const body = asset.blocks.find(block => block.id === asset.promptBlockId)?.body;
   if (body?.kind !== 'text') throw new Error('题目缺少题干。');
   return body.text;
 }
@@ -699,10 +705,7 @@ export async function resolveQuestionSharedMaterials(read: AssetReader, asset: Q
     const basis = asset.basis?.find(entry => entry.id === ref.id && entry.rev === ref.rev && entry.type === type);
     if (!basis || type !== assetType) continue;
     try {
-      const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
-      if (fact.type !== assetType || (fact.accessEpoch !== basis.epoch && !(await isPurposeWidenedContinuation(read, fact, basis.epoch))))
-        continue;
-      const material = parseAsset(fact.value);
+      const material = parseAsset((await readBasisFact(read, basis)).value);
       if (material.kind !== 'question' || anchor.kind === 'path' || (anchor.kind === 'block' && anchor.blockId !== material.promptBlockId))
         continue;
       const textValue = questionPrompt(material).trim();
