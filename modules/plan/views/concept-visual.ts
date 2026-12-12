@@ -1,6 +1,8 @@
+import type { Artifact, Drawing, FactRef, InteractiveSectionV1, ViewNode } from '@mangekyo/kernel';
+
 export type ConceptFormulaCard = { readonly id: string; readonly title: string; readonly latex: string; readonly condition: string };
 export type ConceptComparison = { readonly wrong: string; readonly correct: string };
-export type ConceptVisualObjectRef = { readonly id: string; readonly rev: number };
+export type ConceptVisualObjectRef = Pick<FactRef, 'id' | 'rev'>;
 export type ConceptVisualEnhancement = {
   readonly template: 'magnetic-circular-motion' | 'derivative-monotonicity' | 'acid-base-titration';
   readonly source: 'builtin-reference';
@@ -8,16 +10,17 @@ export type ConceptVisualEnhancement = {
   readonly guidance: string;
   readonly formulas: readonly ConceptFormulaCard[];
   readonly comparison: ConceptComparison;
-  readonly artifact: Record<string, unknown>;
+  readonly artifact: Artifact;
   readonly response?: ScalarResponse;
 };
 
-type RangeNode = { kind: 'range'; id: string; label: string; unit: string; values: readonly number[]; initial: number };
-type SceneObject = Record<string, unknown>;
+type RangeNode = Extract<ViewNode, { kind: 'range' }>;
+type SceneObject = Exclude<Drawing, { kind: 'stepTarget' }>;
 type ScalarFrame = { readouts: string[]; objects: SceneObject[] };
 type ScalarResponse = { sceneId: string; ranges: string[]; frames: ScalarFrame[] };
-type Palette = 'ink' | 'muted' | 'liquid' | 'paper' | 'none';
-type BoundNum = number | { source: string; values: readonly number[] };
+type Rectangle = Extract<Drawing, { kind: 'rect' }>;
+type Palette = Rectangle['fill'];
+type BoundNum = Rectangle['height'];
 
 function scalarResponseStage(sceneId: string, controls: readonly RangeNode[], sample: (values: Map<string, number>) => ScalarFrame): ScalarResponse {
   const combinations = controls.reduce<number[][]>((rows, c) => rows.flatMap(row => c.values.map(v => [...row, v])), [[]]);
@@ -29,20 +32,20 @@ function scalarResponseStage(sceneId: string, controls: readonly RangeNode[], sa
 }
 
 const range = (id: string, label: string, unit: string, values: readonly number[], initial: number): RangeNode =>
-  ({ kind: 'range', id, label, unit, values, initial });
+  ({ kind: 'range', id, label, unit, values: [...values], initial });
 const reading = (id: string, x: number, y: number, source: string): SceneObject => ({ kind: 'reading', id, x, y, source });
 const label = (id: string, x: number, y: number, text: string): SceneObject => ({ kind: 'label', id, x, y, text });
 const rect = (id: string, x: BoundNum, y: BoundNum, width: number, height: BoundNum, fill: Palette, stroke: Palette): SceneObject =>
   ({ kind: 'rect', id, x, y, width, height, fill, stroke });
-const artifact = (id: string, title: string, fallback: string, sections: readonly Record<string, unknown>[]): Record<string, unknown> =>
+const artifact = (id: string, title: string, fallback: string, sections: InteractiveSectionV1[]): Artifact =>
   ({ version: 1, id, revision: 'wave-c-r1', title, fallback, sections });
-const section = (id: string, title: string, layout: 'stack' | 'columns', nodes: readonly Record<string, unknown>[]) =>
+const section = (id: string, title: string, layout: InteractiveSectionV1['layout'], nodes: ViewNode[]): InteractiveSectionV1 =>
   ({ id, title, layout, nodes });
-const text = (id: string, value: string) => ({ kind: 'text', id, text: value });
-const scene = (id: string, labelText: string, description: string, width: number, height: number, objects: readonly SceneObject[]) =>
+const text = (id: string, value: string): ViewNode => ({ kind: 'text', id, text: value });
+const scene = (id: string, labelText: string, description: string, width: number, height: number, objects: SceneObject[]): ViewNode =>
   ({ kind: 'scene', id, label: labelText, description, width, height, objects });
-const curve = (id: string, labelText: string, source: string, unit: string, values: readonly number[]) =>
-  ({ kind: 'curve', id, label: labelText, source, unit, values });
+const curve = (id: string, labelText: string, source: string, unit: string, values: readonly number[]): ViewNode =>
+  ({ kind: 'curve', id, label: labelText, source, unit, values: [...values] });
 
 const circle = (id: string, cx: number, cy: number, radius: number, stroke: Palette): SceneObject => ({
   kind: 'polygon', id, fill: 'none', stroke,
@@ -205,9 +208,7 @@ const TEMPLATES: Readonly<Record<ConceptVisualEnhancement['template'], () => Bui
 
 const hasAll = (haystack: string, needles: readonly string[]) => needles.every(needle => haystack.includes(needle));
 
-export function conceptVisualEnhancementFor(input: {
-  readonly id: string;
-  readonly rev: number;
+export function conceptVisualEnhancementFor(input: ConceptVisualObjectRef & {
   readonly title: string;
   readonly text: string;
 }): ConceptVisualEnhancement | undefined {

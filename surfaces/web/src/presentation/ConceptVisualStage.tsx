@@ -1,6 +1,9 @@
 import { useId, useMemo, useState } from 'react';
-import { isRecord, type Artifact, type InteractiveArtifact, type ViewNode } from '@mangekyo/contracts/presentation';
-import { compileArtifact } from '../../../shared/presentation/index.ts';
+import {
+  choice, id, isRecord, list, obj, word, type Artifact, type InteractiveArtifact, type Schema, type ViewNode, type Wire,
+} from '@mangekyo/contracts/presentation';
+import { checkShape } from '@mangekyo/presentation-runtime';
+import { compileConceptArtifact } from '../../../shared/presentation/concept-visual.ts';
 import { isUlid } from '../shared/safe-values';
 import { Disclosure } from '../ui/Disclosure';
 import MathText from '../math-text';
@@ -8,90 +11,87 @@ import { ArtifactView } from './ArtifactView';
 import './concept-visual-stage.css';
 
 type ObjectRef = { readonly id: string; readonly rev: number };
-type FormulaCard = { readonly id: string; readonly title: string; readonly latex: string; readonly condition: string };
-type Enhancement = {
-  readonly objectRef: ObjectRef; readonly guidance: string; readonly formulas: readonly FormulaCard[];
-  readonly comparison?: { readonly wrong: string; readonly correct: string };
-  readonly artifact: unknown; readonly response: unknown;
+const builtinFields = obj({
+  template: choice('magnetic-circular-motion', 'derivative-monotonicity', 'acid-base-titration'),
+  guidance: word(2048),
+  formulas: list(obj({ id, title: word(120), latex: word(600), condition: word(240) }), 8),
+  comparison: obj({ wrong: word(2048), correct: word(2048) }),
+});
+const responseFields = obj({
+  sceneId: id,
+  ranges: list(id, 3),
+  // Only the selected frame joins the scene. The artifact compiler checks its drawings and bindings together.
+  frames: list(obj({ readouts: list(word(120), 4, 0), objects: list({}, 24, 0) }), 512),
+});
+export type BuiltinConceptVisual = Wire<typeof builtinFields> & {
+  readonly source: 'builtin-reference';
+  readonly objectRef: ObjectRef;
+  readonly artifact: Artifact;
+  readonly response?: Wire<typeof responseFields>;
+};
+export type ConceptVisualMessage = BuiltinConceptVisual | {
+  readonly source: 'embedded-artifact';
+  readonly objectRef: ObjectRef;
+  readonly artifact: InteractiveArtifact;
 };
 
-function readFormula(v: unknown): FormulaCard | undefined {
-  if (!isRecord(v)) return undefined;
-  const { id, title, latex, condition } = v;
-  if (typeof id !== 'string' || typeof title !== 'string' || typeof latex !== 'string' || typeof condition !== 'string') return undefined;
-  if (id.length > 64 || title.length > 120 || latex.length > 600 || condition.length > 240) return undefined;
-  return { id, title, latex, condition };
-}
+const matches = <T,>(schema: Schema<T>, value: unknown): value is T => !checkShape(schema, value, 'conceptVisual');
 
-function readConceptVisualEnhancement(v: unknown): Enhancement | undefined {
-  if (!isRecord(v) || !isRecord(v.objectRef) || typeof v.objectRef.id !== 'string' || !Number.isSafeInteger(v.objectRef.rev) || (v.objectRef.rev as number) < 1) {
-    return undefined;
+function readResponse(view: Artifact, value: unknown) {
+  if (!matches(responseFields, value)) return undefined;
+  const { sceneId, ranges, frames } = value;
+  const nodes = view.sections.flatMap(section => section.nodes);
+  if (!nodes.some(node => node.kind === 'scene' && node.id === sceneId) || new Set(ranges).size !== ranges.length) return undefined;
+  const controls: Extract<ViewNode, { kind: 'range' }>[] = [];
+  for (const id of ranges) {
+    const node = nodes.find(node => node.id === id);
+    if (node?.kind !== 'range') return undefined;
+    controls.push(node);
   }
-  const objectRef = { id: v.objectRef.id, rev: v.objectRef.rev as number };
-  if (v.source === 'embedded-artifact') {
-    return { objectRef, formulas: [], guidance: '调节图中的参数，观察变化。', artifact: v.artifact, response: undefined };
-  }
-  const cmp = v.comparison;
-  if (v.source !== 'builtin-reference' || typeof v.guidance !== 'string' || !Array.isArray(v.formulas) || !isRecord(cmp)) return undefined;
-  if (typeof cmp.wrong !== 'string' || typeof cmp.correct !== 'string') return undefined;
-  const formulas = v.formulas.map(readFormula);
-  if (!formulas.length || formulas.length > 8 || formulas.some(e => !e)) return undefined;
-  return {
-    objectRef, guidance: v.guidance, formulas: formulas as FormulaCard[],
-    comparison: { wrong: cmp.wrong, correct: cmp.correct }, artifact: v.artifact, response: v.response,
+  if (controls.reduce((count, range) => count * range.values.length, 1) !== frames.length) return undefined;
+  return (selection: Record<string, number>) => {
+    const index = controls.reduce((acc, range) => acc * range.values.length + (selection[range.id] ?? range.initial), 0);
+    const frame = frames[index];
+    if (!frame) return undefined;
+    const projected = compileConceptArtifact({
+      ...view,
+      sections: view.sections.map(section => ({
+        ...section,
+        nodes: section.nodes.map(node =>
+          node.kind === 'scene' && node.id === sceneId ? { ...node, objects: [...node.objects, ...frame.objects] } : node,
+        ),
+      })),
+    });
+    return projected ? { view: projected, readouts: frame.readouts } : undefined;
   };
 }
 
-type Range = Extract<ViewNode, { kind: 'range' }>;
-
-function projectResponse(view: Artifact, response: unknown, selection: Record<string, number>) {
-  if (!isRecord(response) || !Array.isArray(response.ranges) || !Array.isArray(response.frames)) return undefined;
-  if (response.ranges.length < 1 || response.ranges.length > 3 || response.frames.length > 512) return undefined;
-  const nodes = view.sections.flatMap(s => s.nodes);
-  const ranges = response.ranges.map(id => nodes.find((n): n is Range => n.kind === 'range' && n.id === id));
-  if (ranges.some(r => !r) || new Set(response.ranges).size !== ranges.length || !nodes.some(n => n.kind === 'scene' && n.id === response.sceneId)) {
-    return undefined;
+function readConceptVisualEnhancement(value: unknown, object: ObjectRef) {
+  if (!isRecord(value) || !isUlid(object.id) || !Number.isSafeInteger(object.rev) || object.rev < 1) return undefined;
+  const { source, objectRef, artifact: raw, response, ...fields } = value;
+  if (!isRecord(objectRef) || objectRef.id !== object.id || objectRef.rev !== object.rev) return undefined;
+  if (source !== 'embedded-artifact' && source !== 'builtin-reference') return undefined;
+  const artifact = compileConceptArtifact(raw);
+  if (!artifact) return undefined;
+  if (source === 'embedded-artifact') {
+    if (response !== undefined || Object.keys(fields).length) return undefined;
+    return { artifact, guidance: '调节图中的参数，观察变化。', formulas: [], comparison: undefined, project: undefined };
   }
-  const idx = (ranges as Range[]).reduce((acc, r) => acc * r.values.length + (selection[r.id] ?? r.initial), 0);
-  const frame: unknown = response.frames[idx];
-  if (!isRecord(frame) || !Array.isArray(frame.objects) || frame.objects.length > 24 || !Array.isArray(frame.readouts) || frame.readouts.length > 4) {
-    return undefined;
-  }
-  if (!frame.readouts.every(x => typeof x === 'string' && x.length <= 120)) return undefined;
-  const projected = compileArtifact({
-    ...view,
-    sections: view.sections.map(s => ({
-      ...s,
-      nodes: s.nodes.map(n =>
-        n.kind === 'scene' && n.id === response.sceneId ? { ...n, objects: [...n.objects, ...(frame.objects as unknown[])] } : n,
-      ),
-    })),
-  });
-  return projected.ok && projected.view.version === 1
-    && projected.view.sections.every(s => s.nodes.every(n => n.kind !== 'scene' || n.objects.every(o => o.kind !== 'stepTarget')))
-    ? { view: projected.view, readouts: frame.readouts as string[] } : undefined;
+  if (!matches(builtinFields, fields) || artifact.version !== 1 || artifact.id !== `concept-visual-${fields.template}`) return undefined;
+  if (new Set(fields.formulas.map(card => card.id)).size !== fields.formulas.length) return undefined;
+  const project = response === undefined ? undefined : readResponse(artifact, response);
+  if (response !== undefined && !project) return undefined;
+  return { ...fields, artifact, project };
 }
+
+type Enhancement = NonNullable<ReturnType<typeof readConceptVisualEnhancement>>;
 
 function Stage({ data, mountId }: { data: Enhancement; mountId: string }) {
   const titleId = useId();
   const [selection, setSelection] = useState<Record<string, number>>({});
-  const result = useMemo(() => compileArtifact(data.artifact), [data.artifact]);
-  const base: InteractiveArtifact | undefined = useMemo(() => {
-    if (!result.ok || result.view.interaction) return undefined;
-    if (result.view.version === 2) return result.view;
-    return result.view.sections.every(s =>
-      s.nodes.every(
-        n => ['range', 'curve', 'scene', 'text'].includes(n.kind) && (n.kind !== 'scene' || n.objects.every(o => o.kind !== 'stepTarget')),
-      ),
-    )
-      ? result.view
-      : undefined;
-  }, [result]);
-  const response = useMemo(
-    () => (base?.version === 1 ? projectResponse(base, data.response, selection) : undefined),
-    [base, data.response, selection],
-  );
-  const view = base?.version === 2 || data.response === undefined ? base : response?.view;
+  const base = data.artifact;
+  const response = useMemo(() => data.project?.(selection), [data.project, selection]);
+  const view = data.project ? response?.view : base;
 
   return (
     <>
@@ -109,7 +109,7 @@ function Stage({ data, mountId }: { data: Enhancement; mountId: string }) {
       <section className="concept-visual-stage" aria-labelledby={titleId}>
         <div className="concept-visual-head">
           <span className="m3e-tonal-chip m3e-tonal-chip--strong">直觉演示 · 交互图解</span>
-          <h2 id={titleId}>{base?.title ?? '图解结论'}</h2>
+          <h2 id={titleId}>{base.title}</h2>
           <p>{data.guidance}</p>
           {response && (
             <div className="concept-stage-readouts" aria-label="实时读数">
@@ -123,9 +123,7 @@ function Stage({ data, mountId }: { data: Enhancement; mountId: string }) {
             onRangeChange={(id, i) => setSelection(p => ({ ...p, [id]: i }))} onAction={() => undefined}
           />
         ) : <p role="status">互动图解暂不可用。</p>}
-        {base && (
-          <Disclosure className="concept-stage-conclusion" variant="inline" summary="查看图解结论"><p>{base.fallback}</p></Disclosure>
-        )}
+        <Disclosure className="concept-stage-conclusion" variant="inline" summary="查看图解结论"><p>{base.fallback}</p></Disclosure>
       </section>
       {data.comparison && (
         <article className="concept-comparison-card" aria-label="易错对比">
@@ -143,9 +141,12 @@ function Stage({ data, mountId }: { data: Enhancement; mountId: string }) {
   );
 }
 
-export function ConceptVisualStage({ enhancement, object }: { readonly enhancement: unknown; readonly object: ObjectRef }) {
-  const parsed = readConceptVisualEnhancement(enhancement);
-  if (!parsed || !isUlid(object.id) || parsed.objectRef.id !== object.id || parsed.objectRef.rev !== object.rev) return null;
+export function ConceptVisualStage({ enhancement, object }: {
+  readonly enhancement: ConceptVisualMessage | undefined;
+  readonly object: ObjectRef;
+}) {
+  const parsed = useMemo(() => readConceptVisualEnhancement(enhancement, object), [enhancement, object.id, object.rev]);
+  if (!parsed) return null;
   const mountId = `concept-${object.id}-${object.rev}`;
   return <Stage key={mountId} mountId={mountId} data={parsed} />;
 }

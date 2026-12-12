@@ -21,7 +21,7 @@ import { activityQuestions } from '@mangekyo/module-activity/views/workspace';
 import { displayOf } from '@mangekyo/module-activity/views/workspace';
 import { setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType, WorkspaceInputError, workspaceTeachingUse } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
-import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import {
@@ -30,10 +30,9 @@ import {
   type TeachingFailureReason,
 } from '@mangekyo/module-content/views/workspace-slice';
 import { summarizeRecordFlowForList } from '@mangekyo/module-learner/views/record-flow';
-import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
 import { goalType } from '@mangekyo/module-plan/views/goal-values';
 import { organizerTaskType } from '@mangekyo/module-plan/views/organizer-task-values';
-import { compileArtifact } from '../../../surfaces/shared/presentation/index.ts';
+import { enhanceRecordPage } from './concept-visual.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { isRequestError, requestError } from '../core/endpoint-kit.ts';
 import { confirmExternalSourceRead } from '../core/external-source-host.ts';
@@ -70,24 +69,6 @@ async function resolveLearnerSources(
   if (!res) return undefined;
   for (const fact of sources) await check(fact);
   return res;
-}
-
-function enhanceRecordPage(page: ReturnType<typeof workspaceRecordPage>, fact: FactSnapshot) {
-  const objectRef = { id: fact.ref.id, rev: fact.ref.rev };
-  const embedded = fact.type === assetType ? parseAsset(fact.value).blocks.find(b => b.body.kind === 'interaction')?.body : undefined;
-  const artifact = embedded?.kind === 'interaction' ? compileArtifact(embedded.view) : undefined;
-  const staticV1 =
-    artifact?.ok && !artifact.view.interaction &&
-    artifact.view.sections.every(s =>
-      s.nodes.every(n =>
-        n.kind === 'text' || n.kind === 'range' || n.kind === 'curve' ||
-        (n.kind === 'scene' && n.objects.every(o => o.kind !== 'stepTarget')),
-      ),
-    );
-  if (artifact?.ok && (artifact.view.version === 2 || staticV1))
-    return { ...page, conceptVisual: { source: 'embedded-artifact', objectRef, artifact: artifact.view } };
-  const conceptVisual = conceptVisualEnhancementFor({ ...objectRef, title: String(page.title), text: String(page.text) });
-  return conceptVisual ? { ...page, conceptVisual } : page;
 }
 
 export function openWorkspaceAccess(
