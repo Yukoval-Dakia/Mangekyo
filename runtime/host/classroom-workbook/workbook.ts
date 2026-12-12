@@ -444,13 +444,15 @@ export function openWorkbook(
         tx, paperId, await readPaperSnapshot(tx, paperId),
         capsules.questions(tx), (frozen, ref) => formalAssessment(tx, frozen, ref),
       )) as WorkbookDetailWithAssessment;
-      const hints = await loadPaperHintsAndTakeaways(tx, paperId, base.questions);
+      const submitted = new Set(base.attempts.flatMap(attempt =>
+        attempt.paperRev === base.revision && attempt.submittedAt ? attempt.questions.map(q => q.id) : [],
+      ));
+      const hints = await loadPaperHintsAndTakeaways(tx, paperId, base.sealedPractice ? [] : base.questions, submitted);
       const detail = {
         ...base,
         ...(Object.keys(hints.l0Sources).length ? { l0Sources: hints.l0Sources } : {}),
         ...(Object.keys(hints.hintLadders).length ? { hintLadders: hints.hintLadders } : {}),
-        ...(!base.sealedPractice && base.attempts.length > 0 && Object.keys(hints.masterFirst30s).length
-          ? { masterFirst30s: hints.masterFirst30s } : {}),
+        ...(Object.keys(hints.masterFirst30s).length ? { masterFirst30s: hints.masterFirst30s } : {}),
       } as WorkbookDetailWithAssessment;
       const bundles = new Map<string, AuthorizedExamTimeValueBundle>();
       if (!detail.sealedPractice) {

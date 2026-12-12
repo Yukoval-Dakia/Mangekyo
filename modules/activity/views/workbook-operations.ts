@@ -60,7 +60,7 @@ function fail(status: number, message: string): never {
 }
 const storageRead = (tx: ReadTransaction) => createCommandReadContext(tx, storagePurpose);
 const factTypeOf = async (tx: ReadTransaction, id: FactId): Promise<string | null> => (await listFactsStatus(tx, [id]))[0]?.type ?? null;
-const isPracticeWorkbookTx = async (tx: ReadTransaction, paperId: FactId): Promise<boolean> =>
+export const isPracticeWorkbookTx = async (tx: ReadTransaction, paperId: FactId): Promise<boolean> =>
   (await readPracticeCustody(storageRead(tx), await practiceCustodyId(paperId)))?.value.paper.id === paperId;
 const isCommandConflict = (error: unknown) =>
   error instanceof Error && error.message === 'Command ID already used with a different command identity';

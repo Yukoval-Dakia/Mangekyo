@@ -232,7 +232,7 @@ function readSplitPref(key: string, fallback: boolean): boolean {
 function HintLadderDisclosure({ paperId, paperRev, itemId, ladder, disabled }: {
   readonly paperId: string; readonly paperRev: number; readonly itemId: string; readonly ladder: HintLadder; readonly disabled: boolean;
 }) {
-  const [revealed, setRevealed] = useState<{ l1?: boolean; l2?: boolean; solution?: boolean }>({});
+  const [revealed, setRevealed] = useState<HintLadder>({});
   const [busyLevel, setBusyLevel] = useState<string | null>(null);
   const [error, setError] = useState('');
   async function unlock(rung: (typeof HINT_RUNGS)[number]) {
@@ -240,24 +240,27 @@ function HintLadderDisclosure({ paperId, paperRev, itemId, ladder, disabled }: {
     setBusyLevel(rung.level);
     setError('');
     try {
-      await recordHintExposure(paperId, { paperRev, itemId, level: rung.level });
-      setRevealed(prev => ({ ...prev, [rung.key]: true }));
+      const result = await recordHintExposure(paperId, { paperRev, itemId, level: rung.level });
+      if (!result.recorded || result.paperRev !== paperRev || result.itemId !== itemId || result.level !== rung.level || !result.text)
+        throw new Error('提示回执与本题不符。');
+      setRevealed(prev => ({ ...prev, [rung.key]: result.text }));
     } catch { setError('提示记录未能写入，请稍后重试。'); } finally { setBusyLevel(null); }
   }
-  const canOpen = (key: (typeof HINT_RUNGS)[number]['key']) =>
-    key === 'l1' || (key === 'l2' ? !ladder.l1 || revealed.l1 : !ladder.l2 || revealed.l2);
+  const next = HINT_RUNGS.find(({ key }) =>
+    !revealed[key] && (ladder[key] || (key !== 'l1' && ladder.available?.includes(key))),
+  );
   return (
     <section className="wbv2-hint-ladder" aria-label="分级提示">
       <div className="wbv2-hint-ladder-actions">
-        {HINT_RUNGS.map(rung => ladder[rung.key] && canOpen(rung.key) && !revealed[rung.key] && (
+        {HINT_RUNGS.map(rung => rung === next && (
           <Button key={rung.key} variant="text" size="sm" disabled={disabled || busyLevel !== null} onClick={() => void unlock(rung)}>
             {busyLevel === rung.level ? '正在记录提示…' : rung.button}
           </Button>
         ))}
       </div>
       {error && <p className="wbv2-error" role="alert">{error}</p>}
-      {HINT_RUNGS.map(rung => revealed[rung.key] && ladder[rung.key] && (
-        <div key={rung.key} className="wbv2-hint-rung"><strong>{rung.heading}</strong><MathText text={ladder[rung.key]!} /></div>
+      {HINT_RUNGS.map(rung => revealed[rung.key] && (
+        <div key={rung.key} className="wbv2-hint-rung"><strong>{rung.heading}</strong><MathText text={revealed[rung.key]!} /></div>
       ))}
     </section>
   );
@@ -637,7 +640,7 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
             initialOpened={props.openedHint}
             onOpenedChange={props.onOpenedHintChange ? next => props.onOpenedHintChange!(question.id, next) : undefined} />
           {hintLadder && (hintLadder.l1 || hintLadder.l2 || hintLadder.solution) && (
-            <HintLadderDisclosure paperId={paperId} paperRev={paperRev ?? 1} itemId={question.id} ladder={hintLadder}
+            <HintLadderDisclosure key={JSON.stringify([paperId, paperRev, question.id])} paperId={paperId} paperRev={paperRev ?? 1} itemId={question.id} ladder={hintLadder}
               disabled={Boolean(disabled)} />
           )}
         </>

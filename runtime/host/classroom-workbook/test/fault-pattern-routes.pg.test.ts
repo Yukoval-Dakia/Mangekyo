@@ -34,7 +34,7 @@ it('persists lateral_intuition independently, projects masterFirst30s, and proje
       });
 
       await seedFacts([
-        { id: paperId, type: workbookPaperType, data: { title: '惯性卷', materialId: null, savedAt: '2026-12-01T00:00:00Z', questions: [{ id: 'q1', kind: 'exact', prompt: '惯性判断', answers: ['匀速'], selfCheck: false, explanation: null }] } },
+        { id: paperId, type: workbookPaperType, data: { title: '惯性卷', materialId: null, savedAt: '2026-12-01T00:00:00.000Z', questions: [{ id: 'q1', kind: 'exact', prompt: '惯性判断', answers: ['匀速'], selfCheck: false, explanation: null }] } },
         wrongAttempt(a1),
       ]);
       const first = await loadFaultPatternsForLearner(db, conceptId);
@@ -51,7 +51,7 @@ it('persists lateral_intuition independently, projects masterFirst30s, and proje
       expect(lat).toMatchObject({ recorded: true, itemId: 'q1', level: 'lateral_intuition', order: 2 });
 
       const hints = await host.snapshot(tx =>
-        loadPaperHintsAndTakeaways(tx, paperId, [{ id: 'q1', prompt: '求导', explanation: '先看复合结构。再用链式法则。' }]),
+        loadPaperHintsAndTakeaways(tx, paperId, [{ id: 'q1', prompt: '求导', explanation: '先看复合结构。再用链式法则。' }], new Set(['q1'])),
       );
       expect(hints.masterFirst30s.q1?.problemEye).toContain('复合结构');
 

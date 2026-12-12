@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  buildFallbackMasterFirst30s, parseMasterFirst30s, type MasterFirst30sCard,
+  buildFallbackMasterFirst30s, type MasterFirst30sCard,
 } from '@mangekyo/teaching/skills/master-teacher-craft';
 import { readRecordedCommand } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
@@ -16,7 +16,9 @@ import { formalItemErrorStage } from '@mangekyo/module-activity/views/assessment
 import { scoredFormalOutcome } from '@mangekyo/module-activity/views/workbook';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { openWorkbookStudySource } from '@mangekyo/module-activity/views/workbook-study-source';
-import { questionMetaDraftId, questionMetaDraftType } from '@mangekyo/module-content/views/question-state';
+import { isPracticeWorkbookTx, readWorkbookPaperSnapshot } from '@mangekyo/module-activity/views/workbook-operations';
+import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
+import { openQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType } from '@mangekyo/module-content/views/question-state';
 import { createStudioCommandHooks, purpose, RequestError, requestError as reject, stableId, studioHost } from '../core/index.ts';
 import {
   asRecord, assertDone, listCurrentFactsByRevDesc, openFact, parseRev, scanTypedFacts, verdictFromScore, type FactReader,
@@ -284,6 +286,12 @@ export function openTakeaway(db: k.Db, activity: LoadedModule, hooks: k.CommandH
         if (level !== 'hint_l1' && level !== 'hint_l2' && level !== 'solution' && level !== 'lateral_intuition')
           throw reject(400, '提示阶次无效，应为 hint_l1、hint_l2、solution 或 lateral_intuition。');
         const paperRev = value.paperRev === undefined ? (1 as k.Revision) : parseRev(value.paperRev);
+        const snapshot = await readWorkbookPaperSnapshot(tx, pid, ids => k.assertUnburned(tx, 'fact', ids));
+        const item = snapshot.paper.questions.find(q => q.id === itemId);
+        if (!item || snapshot.revision !== paperRev || snapshot.pending || await isPracticeWorkbookTx(tx, pid))
+          throw reject(409, '本次试卷或题项不可用。');
+        const text = level === 'lateral_intuition' || value.companionPrompt === true ? undefined
+          : await readHintText(tx, item.sourceQuestionRef, level);
         const order = level === 'lateral_intuition'
           ? value.channel === 'geometric_picture' || value.channel === 2
             ? 2 : value.channel === 'life_analogy' || value.channel === 3 ? 3 : 1
@@ -295,7 +303,9 @@ export function openTakeaway(db: k.Db, activity: LoadedModule, hooks: k.CommandH
           kind: 'displayed', mount: { activityId: pid, issuance: { id: pid, rev: 1 as k.Revision }, item: { itemId } },
           alsoAppliesTo: [], content: { id: pid, rev: paperRev }, step: { kind: level, order }, learnerRequested: true,
         })), '分级提示记录未完成。');
-        return { recorded: true, id: exposureId, itemId, level, ...(level === 'lateral_intuition' ? { order } : {}) };
+        await host.read(tx, storagePurpose).fact(exposureId, { mode: 'following' });
+        return { recorded: true, id: exposureId, itemId, level, paperRev, ...(text ? { text } : {}),
+          ...(level === 'lateral_intuition' ? { order } : {}) };
       })),
     read: (paperId: string, attemptId: string, itemId: string) =>
       asRequest(() => host.snapshot(tx =>
@@ -309,15 +319,37 @@ type PaperHintQuestionRef = string | {
   readonly explanation?: string | null; readonly sourceQuestionRef?: { readonly id: string; readonly rev: number };
 };
 
+type HintSource = { readonly id: string; readonly rev: number };
+type PaperLadder = { l1: string; l2: string; solution: string } | { l1: string; available: readonly ['l2', 'solution'] };
+
+async function openPaperLadder(tx: k.ReadTransaction, source: HintSource) {
+  try {
+    const { draft } = await openQuestionMetaDraft(k.createCommandReadContext(tx, purpose), {
+      learner: tx.learner, id: k.factId(source.id), rev: source.rev as k.Revision,
+    });
+    return draft.append_metadata?.hint_ladder;
+  } catch (error) {
+    if (k.isFactUnavailable(error) || error instanceof AssetBasisError) return undefined;
+    throw error;
+  }
+}
+
+async function readHintText(tx: k.ReadTransaction, source: HintSource | undefined, level: 'hint_l1' | 'hint_l2' | 'solution') {
+  const hints = source && await openPaperLadder(tx, source);
+  if (!hints) throw reject(409, '本题的提示已不可用。');
+  return level === 'hint_l1' ? hints.l1 : level === 'hint_l2' ? hints.l2 : hints.l3;
+}
+
 export async function loadPaperHintsAndTakeaways(
   tx: k.ReadTransaction, paperId: k.FactId, questions: readonly PaperHintQuestionRef[],
+  submitted: ReadonlySet<string> = new Set(),
 ): Promise<{
   readonly l0Sources: Record<string, { sourcePaperId: string; sourceAttempt: { id: string; rev: number }; sourceItemId: string }>;
-  readonly hintLadders: Record<string, { l1?: string; l2?: string; solution?: string }>;
+  readonly hintLadders: Record<string, PaperLadder>;
   readonly masterFirst30s: Record<string, MasterFirst30sCard>;
 }> {
   const l0Sources: Record<string, { sourcePaperId: string; sourceAttempt: { id: string; rev: number }; sourceItemId: string }> = {};
-  const hintLadders: Record<string, { l1?: string; l2?: string; solution?: string }> = {};
+  const hintLadders: Record<string, PaperLadder> = {};
   const masterFirst30s: Record<string, MasterFirst30sCard> = {};
   if (!questions.length) return { l0Sources, hintLadders, masterFirst30s };
   const items = questions.map(q => (typeof q === 'string' ? { id: q } : q));
@@ -345,58 +377,21 @@ export async function loadPaperHintsAndTakeaways(
     if (!srcQId) continue;
     for (const targetId of sourceRefToItems.get(srcQId) ?? []) if (!l0Sources[targetId]) l0Sources[targetId] = source;
   }
-  const draftIdToItems = new Map<string, string[]>();
-  const sourceIdToItems = new Map<string, { itemId: string; rev?: number }[]>();
-  for (const item of items) {
-    const src = item.sourceQuestionRef;
-    pushMap(sourceIdToItems, src?.id ?? item.id, { itemId: item.id, ...(src ? { rev: src.rev } : {}) });
-    if (src) {
-      const draftId = await questionMetaDraftId({ learner: tx.learner, id: k.factId(src.id), rev: src.rev as k.Revision });
-      pushMap(draftIdToItems, draftId, item.id);
-    }
+  const drafts = new Map<string, k.FactId>();
+  for (const { id, sourceQuestionRef: src } of items) {
+    if (src) drafts.set(id, await questionMetaDraftId({ learner: tx.learner, id: k.factId(src.id), rev: src.rev as k.Revision }));
   }
-  const [exactLadder, exactCraft] = [new Set<string>(), new Set<string>()];
-  const trim = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-  for (const row of await listCurrentFactsByRevDesc(tx, questionMetaDraftType)) {
-    const rec = row.value as Record<string, unknown> | null;
-    if (!rec) continue;
-    const expectedRev = typeof rec.expectedRev === 'number' ? rec.expectedRev : undefined;
-    const matches = [
-      ...(draftIdToItems.get(row.id) ?? []).map(id => [id, true] as const),
-      ...(typeof rec.id === 'string' ? (sourceIdToItems.get(rec.id) ?? []) : []).map(
-        e => [e.itemId, e.rev !== undefined && expectedRev === e.rev] as const,
-      ),
-    ];
-    if (!matches.length) continue;
-    const assign = <T>(target: Record<string, T>, exact: Set<string>, val: T) => {
-      for (const [id, isExact] of matches) {
-        if (exact.has(id) || (!isExact && target[id])) continue;
-        target[id] = val;
-        if (isExact) exact.add(id);
-      }
-    };
-    const appendMeta = rec.append_metadata as Record<string, unknown> | null | undefined;
-    const rawLadder = (appendMeta?.hint_ladder ?? rec.hintLadder ?? rec.hint_ladder) as Record<string, unknown> | undefined;
-    const craft = parseMasterFirst30s(
-      appendMeta?.master_first_30s ?? rawLadder?.master_first_30s ?? rec.master_first_30s ?? rec.masterFirst30s,
-    );
-    if (craft) assign(masterFirst30s, exactCraft, craft);
-    if (!rawLadder || typeof rawLadder !== 'object') continue;
-    const [l1, l2, solution] = [
-      trim(rawLadder.l1) || trim(rawLadder.hint_l1),
-      trim(rawLadder.l2) || trim(rawLadder.hint_l2),
-      trim(rawLadder.l3) || trim(rawLadder.solution),
-    ];
-    if (l1 || l2 || solution) {
-      assign(hintLadders, exactLadder, { ...(l1 ? { l1 } : {}), ...(l2 ? { l2 } : {}), ...(solution ? { solution } : {}) });
-    }
-  }
+  const candidates = new Set((await k.readFactsWithRevs(tx, {
+    ids: [...drafts.values()], types: [questionMetaDraftType], purpose,
+  })).filter(row => (row.data as { append_metadata?: unknown } | null)?.append_metadata).map(row => row.id));
   for (const item of items) {
-    if (masterFirst30s[item.id]) continue;
-    const fallback = buildFallbackMasterFirst30s({
-      ...(item.prompt ? { prompt: item.prompt } : {}), ...(item.rubric ? { rubric: item.rubric } : {}),
-      explanation: item.explanation ?? hintLadders[item.id]?.solution ?? null,
-    });
+    const draftId = drafts.get(item.id);
+    const ladder = item.sourceQuestionRef && draftId && candidates.has(draftId) && await openPaperLadder(tx, item.sourceQuestionRef);
+    if (ladder) hintLadders[item.id] = submitted.has(item.id)
+      ? { l1: ladder.l1, l2: ladder.l2, solution: ladder.l3 }
+      : { l1: ladder.l1, available: ['l2', 'solution'] };
+    if (!submitted.has(item.id)) continue;
+    const fallback = buildFallbackMasterFirst30s(item);
     if (fallback) masterFirst30s[item.id] = fallback;
   }
   return { l0Sources, hintLadders, masterFirst30s };

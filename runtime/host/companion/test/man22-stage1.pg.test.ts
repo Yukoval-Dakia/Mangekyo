@@ -142,9 +142,13 @@ studioPgTest('C5 LearnerContextAssembler enforces memoryHold, surface masks, tur
       for (let i = 1; i <= 4; i++) {
         await seedStudioFact(tx, tick, id(`pb-extra-${i}`), 'learner.playbook', { strategyId: `extra-${i}`, strategy_steps: [`学法步骤${i}`] }, ['storage', 'teaching']);
       }
+      await seedStudioFact(tx, tick, qSrcId, 'content.asset', {
+        kind: 'question', title: '求导', promptBlockId: 'p',
+        blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: '求导' } }],
+      }, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, draftId, questionMetaDraftType, {
-        id: qSrcId, expectedRev: 1, basis: [], sticky: true,
-        append_metadata: { tags: [], solutions: [], hint_ladder: { l1: '一级提示', l2: '二级提示', l3: '完整思路' } },
+        id: qSrcId, expectedRev: 1, basis: [{ id: qSrcId, rev: 1, epoch: '0', type: 'content.asset' }], sticky: true,
+        append_metadata: { tags: [], solutions: [], hint_ladder: { l1: '一级提示', l2: '二级提示', l3: '完整思路', source_ref: qSrcId } },
       }, ['storage', 'teaching']);
       const turnOnlySessionId = id('turn-only-sess');
       await seedStudioFact(tx, tick, turnOnlyTurnId, 'activity.studyTurn', {
@@ -170,7 +174,7 @@ studioPgTest('C5 LearnerContextAssembler enforces memoryHold, surface masks, tur
 
   // 6. R2 Fix #3: loadPaperHintsAndTakeaways resolves content.questionMetaDraft by sourceQuestionRef -> paper question.id
   const hints = await db.snapshot({ learner: studioLearner }, tx =>
-    loadPaperHintsAndTakeaways(tx, paperId, [{ id: 'q1', sourceQuestionRef: { id: qSrcId, rev: 1 } }]),
+    loadPaperHintsAndTakeaways(tx, paperId, [{ id: 'q1', sourceQuestionRef: { id: qSrcId, rev: 1 } }], new Set(['q1'])),
   );
   expect(hints.hintLadders.q1).toEqual({ l1: '一级提示', l2: '二级提示', solution: '完整思路' });
 
