@@ -4,17 +4,17 @@ import { intakeIdFor } from '../core/intake-lifecycle.ts';
 import { stableId, studioHost, ulidExact } from '../core/identity.ts';
 
 // Only an explicit first-person correction, never a request for the correct solution.
-const correction = /^第\s*(\d{1,4})\s*题[，,：:\s]*(?:我当时(?:选|填|写)的(?:是|应是)|(?:我的?)?原答(?:案)?(?:应是|应该是|是|改成|改为))[：:\s]*/u;
-const values = /^([a-h]|[+-]?\d+(?:\.\d+)?)(?:[，,\s]+不是\s*([a-h]|[+-]?\d+(?:\.\d+)?))?(?:[，,\s]+(?:请)?帮我改(?:过来|一下))?[。.!！]?$/iu;
+const correction = /^第\s*(\d{1,4})\s*题[，,：:\s]*(?:(?<choice>我选的是)|我当时(?:选|填|写)的(?:是|应是)|(?:我的?)?原答(?:案)?(?:应是|应该是|是|改成|改为))[：:\s]*/u;
+const values = /^([A-H]|[+-]?\d+(?:\.\d+)?)(?:[，,\s]*不是\s*([A-H]|[+-]?\d+(?:\.\d+)?))?(?:[，,\s]+(?:请)?帮我改(?:过来|一下))?[。.!！]?$/u;
 
 export function requestedOriginalAnswer(value: unknown) {
   if (typeof value !== 'string' || value.length > 4000) return null;
   const text = value.trim().normalize('NFKC');
   const match = correction.exec(text);
   if (!match) return null;
-  const answer = values.exec(text.slice(match[0].length));
-  if (!answer) return null;
-  return { number: match[1]!, text: answer[1]!.toUpperCase(), previous: answer[2]?.toUpperCase() };
+  const answer = values.exec(text.slice(match[0].length).toUpperCase());
+  if (!answer || (match.groups?.choice && !answer[2]) || answer[1] === answer[2]) return null;
+  return { number: match[1]!, text: answer[1]!, previous: answer[2] };
 }
 
 export const correctionUnavailable = (message = '请打开原卷，在对应题卡上核对并更正原答。') =>

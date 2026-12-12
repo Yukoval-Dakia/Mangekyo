@@ -8,6 +8,7 @@ export type FreshMaterialSource = {
   id: string; rev: number; title: string; topic?: string; savedAt: string;
   hasDerivedActivity: boolean; questionCount?: number; redPenErrorCount?: number; goalId?: string;
   firstCut?: FirstCutProjection | null;
+  correction?: { numbers: string; intakeRef: string };
 };
 export type FreshMaterialSummary = { savedAt: string; questionCount?: number; redPenErrorCount?: number };
 
@@ -22,6 +23,7 @@ export function freshMaterialSummary(input: unknown): FreshMaterialSummary {
 
 function parseSource(input: unknown): FreshMaterialSource {
   const row = object(input);
+  const correction = row.correction === undefined ? undefined : object(row.correction);
   if (typeof row.hasDerivedActivity !== 'boolean') throw new Error('材料衍生状态无效。');
   return {
     id: text(row.id),
@@ -29,6 +31,7 @@ function parseSource(input: unknown): FreshMaterialSource {
     title: text(row.title),
     ...(row.topic === undefined ? {} : { topic: text(row.topic) }),
     hasDerivedActivity: row.hasDerivedActivity,
+    ...(correction ? { correction: { numbers: text(correction.numbers), intakeRef: text(correction.intakeRef) } } : {}),
     ...(row.goalId === undefined ? {} : { goalId: text(row.goalId) }),
     ...(row.firstCut === undefined || row.firstCut === null ? {} : { firstCut: row.firstCut as FirstCutProjection }),
     ...freshMaterialSummary(row),
@@ -88,10 +91,12 @@ export function projectFreshMaterialCandidates(
         : '刚交入原件尚无作答估时，暂按 6 分钟快速梳理估算。',
       input: 'tap',
       open: { kind: 'material', id: s.id, rev: s.rev },
-      reason: cut?.anchorReason ?? (errN > 0 ? `刚交入的材料标出 ${errN} 处错题且尚未生成练习或对话，直接从原件切入复盘。`
+      reason: s.correction
+        ? `因为你更正了第 ${s.correction.numbers} 题，原答已核验判对，这次不再安排回练。${cut?.anchorReason ?? '先梳理这份原件。'}`
+        : cut?.anchorReason ?? (errN > 0 ? `刚交入的材料标出 ${errN} 处错题且尚未生成练习或对话，直接从原件切入复盘。`
         : qN > 0 ? `刚交入这份含 ${qN} 题的原件且尚未生成练习或课堂，先快速梳理再决定下一步。`
         : '刚交入的新材料尚未生成练习、课堂或对话，先从这份原件接着学。'),
-      evidence: [ref],
+      evidence: s.correction ? [ref, s.correction.intakeRef] : [ref],
       delayImpact: '推迟后，刚交入的原件会沉淀在材料库里，容易错过趁热梳理与切入练习的窗口。',
       ...(s.goalId === undefined ? {} : { goalId: s.goalId }),
       ...(cut ? { firstCut: { href: firstCutHref(s.id, cut) } } : {}),

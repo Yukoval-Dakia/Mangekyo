@@ -94,6 +94,7 @@ type PendingCorrectionItem = {
 export type FreshMaterialSource = {
   readonly id: string; readonly rev: number; readonly title: string; readonly savedAt: string;
   readonly hasDerivedActivity: boolean; readonly questionCount?: number; readonly redPenErrorCount?: number;
+  readonly correction?: { numbers: string; intakeRef: string };
 };
 
 export async function collectPendingCorrectionSources(
@@ -169,7 +170,8 @@ export function collectFreshMaterialSources(
     } else if (fact.type === intakeFactType) {
       const doc = intakeDocument(fact.value);
       if (!allowsPurpose(fact.purpose, 'teaching')) blocked.add(doc.materialId);
-      intakes.set(doc.materialId, extractIntakeFreshMaterialHints(doc, confirmedCorrectDrafts?.get(doc.materialId)));
+      const ref = `${fact.ref.id}@${fact.ref.rev}`;
+      intakes.set(doc.materialId, extractIntakeFreshMaterialHints(doc, confirmedCorrectDrafts?.get(ref), ref));
     } else if (fact.type === workbookPaperType) {
       const paper = workbookPaper(fact.value);
       if (paper.materialId !== null) derived.add(paper.materialId);
@@ -220,9 +222,10 @@ export async function capturedPaperPlanning(facts: readonly FactSnapshot[], read
     const material = materials.get(source.materialId);
     if (!material || !source.extraction.drafts?.questions.length) continue;
     const grades = await readCapturedPaperGrades(read, fact.ref.id);
-    if (!grades.items.length) continue;
+    if (!grades.items.length || grades.intake.rev !== fact.ref.rev || grades.intake.id !== fact.ref.id) continue;
     const checked = new Set(grades.items.map(i => i.draftId));
-    confirmedCorrectDrafts.set(source.materialId, new Set(grades.items.filter(i => i.verdict === 'correct').map(i => i.draftId)));
+    const correct = grades.items.filter(i => i.verdict === 'correct').map(i => i.draftId);
+    confirmedCorrectDrafts.set(`${fact.ref.id}@${fact.ref.rev}`, new Set(correct));
     const wrong = grades.items.filter(i => i.verdict === 'incorrect');
     const unchecked = projectIntakeQuestionCards(source).filter(card => card.isRedPenError && !checked.has(card.draftId));
     if (wrong.length || unchecked.length) {

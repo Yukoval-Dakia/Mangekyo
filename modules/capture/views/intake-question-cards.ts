@@ -81,13 +81,19 @@ function cardsFromDocument(parsed: IntakeDocument): readonly IntakeQuestionCard[
 
 export const projectIntakeQuestionCards = (intake: IntakeDocument | unknown): readonly IntakeQuestionCard[] => cardsFromDocument(intakeDocument(intake));
 
-export function extractIntakeFreshMaterialHints(intake: IntakeDocument | unknown, confirmedCorrectDrafts?: ReadonlySet<string>) {
+export function extractIntakeFreshMaterialHints(
+  intake: IntakeDocument | unknown, confirmedCorrectDrafts?: ReadonlySet<string>, intakeRef?: string,
+) {
   const parsed = intakeDocument(intake);
   const questions = parsed.extraction.drafts?.questions;
   if (!questions?.length) return {};
+  const cards = cardsFromDocument(parsed);
+  const corrected = cards.filter(card => card.studentAnswer.learnerCorrected && confirmedCorrectDrafts?.has(card.draftId));
+  const numbers = corrected.slice(0, 5).map(card => card.number).join('、');
   return {
     questionCount: questions.length,
-    redPenErrorCount: cardsFromDocument(parsed).filter(card => card.isRedPenError && !confirmedCorrectDrafts?.has(card.draftId)).length,
+    redPenErrorCount: cards.filter(card => card.isRedPenError && !confirmedCorrectDrafts?.has(card.draftId)).length,
+    ...(intakeRef && numbers ? { correction: { numbers, intakeRef } } : {}),
   };
 }
 

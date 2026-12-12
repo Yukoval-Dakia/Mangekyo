@@ -92,7 +92,16 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
     expect((await todayCandidates()).find(item => item.open?.id === material.id)).toMatchObject({ title: '复盘刚拍《fresh》里的 1 道错题', open: { rev: 2 }, freshMaterial: { questionCount: 1, redPenErrorCount: 1 } });
     const draftId = material.receipt.questionCards![0]!.draftId;
     expect((await post(material.id, { requestId: 'fresh-fix-answer', draftId, expectedRev: 2, text: '2' }, 'correction')).status).toBe(200);
-    expect((await todayCandidates()).find(item => item.open?.id === material.id)).toMatchObject({ open: { rev: 3 }, freshMaterial: { redPenErrorCount: 1 } });
+    const after = (await todayCandidates()).find(item => item.open?.id === material.id);
+    expect(after).toMatchObject({ open: { rev: 3 }, freshMaterial: { redPenErrorCount: 1 } });
+    expect(after?.reason).not.toContain('因为你更正');
+    const [activity, plan] = await loadStudioTestModules('activity', 'plan');
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
+    const nextDay = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => tomorrow);
+    const scheduled = (await nextDay.today(new URLSearchParams({ timeZone: 'UTC' }))).items
+      .find(entry => entry.candidate.open?.id === material.id);
+    expect(scheduled?.candidate.freshMaterial).toMatchObject({ redPenErrorCount: 1 });
+    expect(scheduled?.why[0]).not.toContain('因为你更正');
     const paperId = String((await post(material.id, { requestId: 'fresh-checked-paper', mode: 'workbook', expectedIntakeRev: 3, items: [{ draftId, confirmedAnswer: 2 }] })).body.paperId);
     const paper = await workbook.get(paperId);
     expect(paper).toMatchObject({ id: paperId });
