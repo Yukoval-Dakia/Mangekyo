@@ -562,7 +562,7 @@ export function openOrganizer(
             receipts: returnReceipts, corrections: examCorrections,
           }),
           ...projectTodayCopilotExtras({
-            now: restSettings.now, timeZone: restSettings.timeZone, day: outcome.value.day, rules: rules.map(r => r.data),
+            now: restSettings.now, timeZone: restSettings.timeZone, day: outcome.value.day, rules,
             queryMode: rawMode, c5Signals, protectedItems: outcome.value.protectedItems, items: outcome.value.items,
             schoolPulse: alignment?.schoolPulse ?? null,
           }),

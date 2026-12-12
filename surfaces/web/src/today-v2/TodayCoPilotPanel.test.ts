@@ -1,3 +1,5 @@
+// @vitest-environment happy-dom
+import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
@@ -28,9 +30,9 @@ it('renders active storm protection banner with one-click retract and zero input
     data: { kind: 'storm', date: '2026-12-07', until: '2026-12-08', note: '发烧缺课两天', severity: 'missed_class' as const },
   };
   const html = renderPanel({
-    schoolStorm: { kind: 'storm', date: '2026-12-07', until: '2026-12-08', note: '发烧缺课两天', severity: 'missed_class' },
-    stormRule,
-    onRetractStorm: () => {},
+    schoolStorm: { id: stormRule.id, rev: stormRule.rev, kind: 'storm', date: '2026-12-07', until: '2026-12-08', note: '发烧缺课两天', severity: 'missed_class' },
+    schoolRules: [stormRule],
+    onRetractSchoolRule: () => {},
   });
   expect(html).not.toMatch(/<form\b/i);
   expect(html).not.toMatch(/<input\b/i);
@@ -56,4 +58,46 @@ it('renders quiet active schoolwork chips, companion handoff prompt, and pre-cla
   expect(html).toContain('和同伴说一声');
   expect(html).toContain('课前 90 秒抓手');
   expect(html).toContain('函数极值');
+});
+
+it('only offers withdrawal for the exact rule and revision behind the schoolwork receipt', () => {
+  const item = { id: 'report', rev: 2, topic: '代数', minutes: 25 };
+  const display = (rev: number) => renderPanel({
+    homeworkTriage: { activeSchoolwork: [item] },
+    schoolRules: [{ id: 'report', rev, data: { kind: 'schoolwork', date: baseProps.day } }],
+    onRetractSchoolRule: () => {},
+  });
+  expect(display(2)).toContain('撤回核销');
+  expect(display(3)).not.toContain('撤回核销');
+});
+
+it('同日多条保护和同名作业分别撤回，提交中禁用撤回', async () => {
+  const storm = {
+    id: 'later', rev: 2,
+    data: { kind: 'storm' as const, date: baseProps.day, until: baseProps.day, note: '今日过载', severity: 'overload' as const },
+  };
+  const schoolwork = {
+    id: 'homework', rev: 1, data: { kind: 'schoolwork', date: baseProps.day, topic: '代数', minutes: 25 },
+  };
+  const duplicate = { ...schoolwork, id: 'other', rev: 3 };
+  const selected: unknown[] = [];
+  const panel = (locked: boolean) => createElement(TodayCoPilotPanel, {
+    ...baseProps, locked, paperPageRoutes: [],
+    schoolStorm: { ...storm.data, id: storm.id, rev: storm.rev },
+    schoolRules: [{ ...storm, id: 'earlier' }, storm, schoolwork, duplicate],
+    homeworkTriage: { activeSchoolwork: [schoolwork, duplicate].map(({ id, rev, data }) => ({ id, rev, ...data })) },
+    onRetractSchoolRule: rule => { selected.push(rule); },
+  });
+  const view = await mountComponent(panel(false));
+  const buttons = (text: string) => [...view.container.querySelectorAll('button')].filter(b => b.textContent === text);
+  try {
+    await clickElement(buttons('解除保护')[0]!);
+    await clickElement(buttons('撤回核销')[1]!);
+    expect(selected).toEqual([storm, duplicate]);
+    await view.rerender(panel(true));
+    expect(buttons('解除保护')[0]?.disabled).toBe(true);
+    expect(buttons('撤回核销').map(b => b.disabled)).toEqual([true, true]);
+  } finally {
+    await view.unmount();
+  }
 });

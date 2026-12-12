@@ -18,7 +18,6 @@ import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { memoryRetrieveQuery } from '@mangekyo/module-companion/views/belief';
 import { ClaimInputError } from '@mangekyo/module-companion/views/claim';
 import { recallRegions, type ContextBundle, type MemoryIntent, type RegionPage } from '@mangekyo/module-companion/views/recall-packet';
-import saveRule from '@mangekyo/module-plan/commands/save-rule';
 import { planRule } from '@mangekyo/module-plan/views/rules';
 import { buildHomeworkTriage, parseHomeworkTriageInput, parseStormDeclaration } from '@mangekyo/module-plan/views/school-copilot';
 import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';
@@ -89,16 +88,19 @@ export function openLearningTools(options: {
 
   async function commitPlanRule(
     prefix: string, step: number,
-    build: (tx: ReadTransaction) => Promise<{ data: unknown; payload: Record<string, unknown> }>,
+    build: (tx: ReadTransaction) => Promise<{ data: Json; payload: Record<string, unknown> }>,
   ) {
-    const host = studioHost(db);
+    const host = studioHost(db, { actor: 'companion' });
     const cmdId = commandId(stableId(prefix, turn, String(step)));
     const id = factId(stableId('plan-rule', cmdId));
     return host.lockedCommand([await studioModule('plan')], createStudioCommandHooks(), async (tx, handle) => {
       await authorize(tx);
       const { data, payload } = await build(tx);
-      const input = saveRule.schema.parse({ id, expectedRev: null, data });
-      const written = (await host.runCommand(handle, { id: cmdId, type: saveRule.type, purpose: 'storage', input })).wrote[0]!;
+      const receipt = await host.runCommand(handle, {
+        id: cmdId, type: 'plan.recordSchoolRule', purpose: 'storage', input: { id, expectedRev: null, data },
+      });
+      const written = receipt.wrote[0];
+      if (receipt.state !== 'done' || written?.id !== id) throw new Error('校园安排未写入。');
       return { ok: true as const, data: { status: 'saved', ruleId: written.id, rev: written.rev, undo_token: cmdId, ...payload } };
     });
   }

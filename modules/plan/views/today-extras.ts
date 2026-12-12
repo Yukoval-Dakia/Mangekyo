@@ -45,10 +45,11 @@ export type PostExamLossAttributionView = {
   readonly plannedConcessions: readonly PostExamLossAttributionItem[];
   readonly unexpectedGaps: readonly PostExamLossAttributionItem[]; readonly summary: string;
 };
+type RuleRef = { id: string; rev: number };
 export type TodayCopilotExtras = {
-  readonly roamMode: RoamModeState; readonly schoolStorm: StormRule | null; readonly signOffCard: DignifiedSignOffCard;
+  readonly roamMode: RoamModeState; readonly schoolStorm: (StormRule & RuleRef) | null; readonly signOffCard: DignifiedSignOffCard;
   readonly preClassHook: PreClassHook | null;
-  readonly homeworkTriage: { readonly activeSchoolwork: readonly { readonly topic: string; readonly minutes: number }[] };
+  readonly homeworkTriage: { readonly activeSchoolwork: readonly (RuleRef & { topic: string; minutes: number })[] };
   readonly c5Summary: TodayC5Summary; readonly examLossAttribution?: PostExamLossAttributionView;
 };
 
@@ -322,7 +323,7 @@ export function projectTodayCopilotExtras(input: {
   readonly now: string;
   readonly timeZone: string;
   readonly day: string;
-  readonly rules: readonly PlanRule[];
+  readonly rules: readonly (RuleRef & { data: PlanRule })[];
   readonly queryMode?: string | null;
   readonly c5Signals: TodayC5Signals;
   readonly protectedItems: readonly { readonly title: string; readonly state?: string; readonly date?: string; readonly minutes: number }[];
@@ -331,8 +332,9 @@ export function projectTodayCopilotExtras(input: {
   readonly triagePolicy?: TriagePolicy | null;
   readonly examLossScopes?: readonly { readonly scopeId: string; readonly label?: string }[];
 }): TodayCopilotExtras {
-  const roamMode = isRoamModeActive(input.rules, input.day, input.queryMode, input.c5Signals);
-  const schoolStorm = activeStormRule(input.rules, input.day);
+  const rules = input.rules.map(({ data, id, rev }) => ({ ...data, id, rev }));
+  const roamMode = isRoamModeActive(rules, input.day, input.queryMode, input.c5Signals);
+  const schoolStorm = activeStormRule(rules, input.day);
   const completedToday = input.protectedItems.filter(i => i.state === 'completed' && i.date === input.day);
   const examLossAttribution =
     input.triagePolicy && input.examLossScopes?.length
@@ -356,12 +358,11 @@ export function projectTodayCopilotExtras(input: {
       schoolPulse: input.schoolPulse ?? null,
       mistakeCrystals: input.c5Signals.mistakeCrystals,
       activeTopic: input.items[0]?.candidate.topic ?? null,
-      progressTopics: input.rules.filter(r => r.kind === 'progress').map(r => r.topic),
+      progressTopics: rules.filter(r => r.kind === 'progress').map(r => r.topic),
     }),
     homeworkTriage: {
-      activeSchoolwork: input.rules
-        .filter((r): r is Extract<PlanRule, { kind: 'schoolwork' }> => r.kind === 'schoolwork' && r.date === input.day)
-        .map(r => ({ topic: r.topic, minutes: r.minutes })),
+      activeSchoolwork: rules.flatMap(r => r.kind === 'schoolwork' && r.date === input.day
+        ? [{ id: r.id, rev: r.rev, topic: r.topic, minutes: r.minutes }] : []),
     },
     c5Summary: summarizeTodayC5Signals(input.c5Signals),
     ...(examLossAttribution ? { examLossAttribution } : {}),

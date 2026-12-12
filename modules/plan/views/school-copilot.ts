@@ -109,8 +109,8 @@ export function isRoamModeActive(
   };
 }
 
-export function activeStormRule(rules: readonly PlanRule[], day: string): StormRule | null {
-  return rules.findLast((r): r is StormRule => r.kind === 'storm' && r.date <= day && day <= r.until) ?? null;
+export function activeStormRule<T extends PlanRule>(rules: readonly T[], day: string): (T & StormRule) | null {
+  return rules.findLast((r): r is T & StormRule => r.kind === 'storm' && r.date <= day && day <= r.until) ?? null;
 }
 
 export function applyRoamMode<
@@ -235,7 +235,7 @@ export function buildHomeworkTriage(input: HomeworkTriageInput): HomeworkTriageR
   return {
     topic,
     writeOffRule: { kind: 'schoolwork', date: input.day, topic, minutes },
-    writeOffSummary: `已核销今日校内作业「${topic}」（${minutes} 分钟），同主题课外重复刷题已自动免除。`,
+    writeOffSummary: `已核销今日校内作业「${topic}」（${minutes} 分钟），已免除同主题可选刷题，保留锁定项、订正和到期任务。`,
     unstuckTrigger: {
       sentence,
       spoilerProtected: true,

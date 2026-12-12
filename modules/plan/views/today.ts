@@ -337,8 +337,8 @@ function deriveBudgetPlan(
 
 function deriveSchoolwork(rules: readonly PlanRule[], day: string, taper: ExamTaper | null) {
   const upcomingSchoolwork = rules.filter(
-    (r): r is SchoolworkRule => r.kind === 'schoolwork' && days(day, r.date) >= 0 && days(day, r.date) <= 7,
-  );
+    (r): r is SchoolworkRule => r.kind === 'schoolwork' && r.date >= day && days(day, r.date) <= 7,
+  ).sort((a, b) => a.date.localeCompare(b.date));
   const homework = taper?.practice === 'none' ? [] : upcomingSchoolwork.filter(r => r.date === day);
   const schoolMinutes = homework.reduce((sum, r) => sum + r.minutes, 0);
   return { upcomingSchoolwork, homework, schoolMinutes };
@@ -527,16 +527,18 @@ function scoreEvidence(candidate: PlanCandidate, info: number, ctx: ScoringConte
 }
 
 function scoreSchoolwork(candidate: PlanCandidate, ctx: ScoringContext, add: AddScore, tradeoffs: Tradeoff[]) {
-  const school = ctx.upcomingSchoolwork.filter(h => h.topic === candidate.topic).sort((a, b) => a.date.localeCompare(b.date))[0];
-  const dueBeforeSchool =
-    school &&
-    ctx.deadlines.some(d => [candidate.id, candidate.goalId, candidate.topic].includes(d.ref) && d.day >= ctx.day && d.day < school.date);
-  if (school && !dueBeforeSchool) {
-    const reason = `${school.date} 的学校作业已覆盖「${school.topic}」，可留到作业时再检验。`;
-    add(-32, reason);
+  const school = ctx.upcomingSchoolwork.find(h => h.topic === candidate.topic);
+  const dueBySchool = school && ctx.deadlines.some(d =>
+    [candidate.id, candidate.goalId, candidate.topic].includes(d.ref) && d.day >= ctx.day && (d.day < school.date || d.day === ctx.day));
+  if (school && !dueBySchool) {
+    const reason = `${school.date} 的学校作业已覆盖「${school.topic}」。`;
     tradeoffs.push({ activityId: candidate.id, reason });
+    if (school.date === ctx.day && candidate.kind === 'review' && candidate.open?.kind === 'activity' &&
+        !candidate.pendingCorrection && !candidate.examPrep && !ctx.preferred.has(candidate.id)) return 'covered';
+    add(-32, reason);
   }
   if (ctx.rules.some(r => r.kind === 'progress' && r.topic === candidate.topic)) add(8, '衔接当前校内进度或本人预习安排。');
+  return 'eligible';
 }
 
 function scoreCampaign(candidate: PlanCandidate, ctx: ScoringContext, add: AddScore) {
@@ -607,7 +609,7 @@ function rankCandidate(candidate: PlanCandidate, ctx: ScoringContext, tradeoffs:
     if (note) why.push(note);
   };
   scoreEvidence(candidate, info, ctx, add);
-  scoreSchoolwork(candidate, ctx, add, tradeoffs);
+  if (scoreSchoolwork(candidate, ctx, add, tradeoffs) === 'covered') return null;
   scoreCampaign(candidate, ctx, add);
   scoreModality(candidate, ctx, add);
   scorePersonalization(candidate, ctx, add);
