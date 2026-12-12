@@ -56,6 +56,21 @@ export function claimDeadline(claim: ReturnType<typeof claimValue>) {
   return reopen?.kind === 'at' ? reopen.at : claim.valid_until;
 }
 
+export async function openClaimScope(
+  claim: ReturnType<typeof claimValue>, open: (id: FactId) => Promise<FactSnapshot | undefined>,
+  allowed?: (fact: FactSnapshot) => Promise<unknown>,
+) {
+  const basis: FactSnapshot[] = [];
+  if (claim.version === 1 && claim.scope.kind === 'object') {
+    for (const ref of claim.scope.basis) {
+      const fact = await open(ref.id);
+      if (!fact || !matchesRef(fact, ref) || (allowed && !(await allowed(fact)))) return;
+      basis.push(fact);
+    }
+  }
+  return basis;
+}
+
 // Reading the latest claim alone does not establish access to a learner's words.
 export async function openClaimBasis(
   tx: ReadTransaction, claim: ReturnType<typeof claimValue>, open: (id: FactId) => Promise<FactSnapshot | undefined>,
@@ -67,15 +82,10 @@ export async function openClaimBasis(
   if (!evidence || !excerpt) return { cause: 'revoked' } as const;
   const source = await openClaimEvidence(tx, evidence, excerpt, start);
   if (!source) return { cause: 'revoked' } as const;
-  const basis: FactSnapshot[] = [];
-  if (claim.version === 1 && claim.scope.kind === 'object') {
-    if (!management && currentObject !== claim.scope.object) return { cause: 'basis_stale' } as const;
-    for (const ref of claim.scope.basis) {
-      const fact = await open(ref.id);
-      if (!fact || !matchesRef(fact, ref)) return { cause: 'basis_stale' } as const;
-      basis.push(fact);
-    }
-  }
+  if (!management && claim.version === 1 && claim.scope.kind === 'object' && currentObject !== claim.scope.object)
+    return { cause: 'basis_stale' } as const;
+  const basis = await openClaimScope(claim, open);
+  if (!basis) return { cause: 'basis_stale' } as const;
   basis.push(...lineage.basis);
   return { source, evidence, excerpt, start, basis } as const;
 }

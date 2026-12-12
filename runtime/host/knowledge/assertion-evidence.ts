@@ -55,6 +55,15 @@ export async function openReviewedMemory(
   return value && { value, originals };
 }
 
+export async function openHypothesisEvidence(
+  tx: ReadTransaction, data: ReturnType<typeof extractedUnderstanding>, purpose: string, maySend: WorkspaceSourceRecipient,
+) {
+  const sources = await openObjectiveCitations(tx, data.evidence_refs, purpose, maySend);
+  if (sources.length !== data.evidence_refs.length) return;
+  const objectBasis = await openHypothesisObject(tx, data, maySend);
+  return objectBasis && { objectBasis, sources };
+}
+
 export async function assertionSupport(
   tx: ReadTransaction, fact: FactSnapshot, purpose: string, current: string | undefined, at: string,
 ): Promise<readonly GatewayWitness[] | undefined> {
@@ -83,10 +92,8 @@ export async function assertionSupport(
   const refs = data.evidence_refs;
   if (!refs.length) return;
   if (data.belief) {
-    const cited = await openObjectiveCitations(tx, refs, purpose, () => true);
-    if (cited.length !== refs.length) return;
-    const scope = await openHypothesisObject(tx, data, () => true);
-    return scope && [...scope, ...cited.map(c => toWitness(c.fact, 'following'))];
+    const evidence = await openHypothesisEvidence(tx, data, purpose, () => true);
+    return evidence && [...evidence.objectBasis, ...evidence.sources.map(c => toWitness(c.fact, 'following'))];
   }
   const citations = await openUnderstandingCitations(tx, refs, purpose, () => true);
   return citations.length === refs.length ? citations.flatMap(c => c.basis) : undefined;

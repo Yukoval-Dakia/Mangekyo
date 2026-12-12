@@ -1,6 +1,7 @@
 import { expect, vi } from 'vitest';
 import { parseManifest } from '@mangekyo/kernel';
 import { readLearnerClock } from '@mangekyo/kernel/host-api';
+import { listScopedUnderstandingIds } from '../../research/research-reads.ts';
 import { teachingMemoryBasis } from '../../knowledge/teaching-memory-basis.ts';
 import { workspaceInput } from '../workspace-agent.ts';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
@@ -103,6 +104,9 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
       undo_token: id('state-undo'),
       evidence_refs: [{ id: turnId, rev: 1, accessEpoch: '0', anchor: 'message', excerpt: openClaim, direction: 'support' }],
     }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, id('string-version'), 'companion.memoryAssertion', {
+      version: '2', kind: 'state', text: '字符串版本', scope: { kind: 'general' }, ttl: expires,
+    }, ['storage', 'teaching']);
     await seedStudioFact(tx, tick, heldIds.hypothesis, 'companion.memoryAssertion', {
       version: 2, kind: 'observation', text: heldHypothesis, scope: { kind: 'general' }, ttl: null, sticky: false,
       undo_token: id('hypothesis-held-undo'),
@@ -113,6 +117,11 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
     for (const [key, target] of Object.entries(heldIds))
       await seedStudioFact(tx, tick, id(`hold-${key}`), memoryHoldType, { target, held: true }, ['storage']);
   }));
+
+  await db.snapshot({ learner: studioLearner }, async tx => {
+    const result = await listScopedUnderstandingIds(tx, 'companion.memoryAssertion', null);
+    expect(result.rows).toEqual([{ id: id('state-open') }]);
+  });
 
   let sequence = 0;
   const gateway = (intent: MemoryIntent, extra: GatewayExtra = {}) => readMemoryGateway({
@@ -139,6 +148,13 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
 
   const history = bundleOf(await gateway('history'));
   expect(regionText(history, 'memory')).toContain(openMemory);
+  expect(regionText(history, 'memory')).toContain('只在今天生效的临时状态');
+  vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(Date.parse(expires));
+  try {
+    noHeldText(bundleOf(await gateway('history')), '只在今天生效的临时状态');
+  } finally {
+    vi.useRealTimers();
+  }
   expect(regionText(history, 'memory')).not.toContain(heldMemory);
   noHeldText(history, heldMemory, '缺少范围的旧断言');
   heldOmission(history);

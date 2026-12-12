@@ -6,7 +6,7 @@ import type {
 import { factId, stableId } from '@mangekyo/kernel';
 import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import {
-  addSetValue, compareText, entityRedirectTarget, indexLatestById, parseIsoMs, parseOptionalIsoMs, purposeAllowed,
+  addSetValue, compareText, entityRedirectTarget, getOrInit, indexLatestById, parseIsoMs, parseOptionalIsoMs, purposeAllowed, pushMapValue,
 } from '@mangekyo/module-content/views/content-guard';
 import {
   findDuplicateEntityCandidates, followEntityRedirect,
@@ -17,18 +17,15 @@ import { evolveGraphCommand } from '@mangekyo/module-content/views/graph-evoluti
 export type KbEntityAssetInput = ResolvableEntityInput & {
   readonly sticky?: boolean; readonly updatedAt?: string; readonly learnerAuthored?: boolean; readonly hasDefinition?: boolean;
 };
-export type KbTextbookPageInput = {
+type KbAsset = {
   readonly id: FactId; readonly title: string; readonly rev?: Revision; readonly updatedAt?: string;
-  readonly purpose?: readonly string[]; readonly sticky?: boolean; readonly userAuthoredBlockIds?: readonly string[];
-  readonly status?: 'draft' | 'active' | 'archived'; readonly referenceCount?: number;
+  readonly purpose?: readonly string[]; readonly sticky?: boolean; readonly referenceCount?: number;
   readonly referencedIds?: readonly FactId[]; readonly conceptIds?: readonly FactId[];
 };
-export type KbQuestionInput = {
-  readonly id: FactId; readonly title: string; readonly rev?: Revision; readonly updatedAt?: string;
-  readonly purpose?: readonly string[]; readonly sticky?: boolean; readonly status?: 'draft' | 'active';
-  readonly attemptCount?: number; readonly referenceCount?: number;
-  readonly referencedIds?: readonly FactId[]; readonly conceptIds?: readonly FactId[];
+export type KbTextbookPageInput = KbAsset & {
+  readonly userAuthoredBlockIds?: readonly string[]; readonly status?: 'draft' | 'active' | 'archived';
 };
+export type KbQuestionInput = KbAsset & { readonly status?: 'draft' | 'active'; readonly attemptCount?: number };
 export type KbEdgeInput = {
   readonly id: FactId; readonly kind: string; readonly fromId: FactId; readonly toId: FactId;
   readonly sticky?: boolean; readonly purpose?: readonly string[]; readonly verified?: boolean;
@@ -38,7 +35,9 @@ export type KbMistakeSignal = {
   readonly evidence: readonly { id: FactId; rev: number; epoch: string; itemId: string; direction: string }[];
   readonly forgotten?: boolean; readonly superseded?: boolean; readonly purpose?: readonly string[]; readonly errorStage?: string;
 };
-export type KbAttemptOutcome = { readonly id: FactId; readonly rev: number; readonly epoch: string; readonly incorrectItems: readonly string[]; readonly purpose: readonly string[] };
+export type KbAttemptOutcome = Pick<KbMistakeSignal, 'id' | 'rev' | 'epoch'> & {
+  readonly incorrectItems: readonly string[]; readonly purpose: readonly string[];
+};
 export type KbCrystalInput = {
   readonly id: FactId; readonly rev: number; readonly conceptId: FactId; readonly patternKey: string; readonly rule: string;
   readonly sourceRefs: readonly { id: FactId; rev: number; epoch: string }[]; readonly withdrawn?: 'learner' | 'revoked';
@@ -71,8 +70,10 @@ export type KbCompressionCandidate = {
   readonly noteSummaries: readonly string[]; readonly recommendedArtifact: 'emergency_card' | 'decision_tree';
   readonly hasUserAuthoredPage: boolean; readonly sticky: boolean;
 };
-export type KbCoarseConceptCandidate = { readonly conceptId: FactId; readonly title: string; readonly linkedQuestionCount: number; readonly sticky: boolean };
-export type KbEntropyRadarReport = Omit<KbEntropyRadarWire, 'duplicateConcepts' | 'danglingReferences' | 'staleUnusedDrafts' | 'compressionCandidates' | 'coarseConcepts'> & {
+export type KbCoarseConceptCandidate = {
+  readonly conceptId: FactId; readonly title: string; readonly linkedQuestionCount: number; readonly sticky: boolean;
+};
+export type KbEntropyRadarReport = Pick<KbEntropyRadarWire, 'scannedAt' | 'excludedCount'> & {
   readonly duplicateConcepts: readonly DuplicateEntityCandidate[]; readonly danglingReferences: readonly KbDanglingReference[];
   readonly staleUnusedDrafts: readonly KbStaleUnusedDraft[]; readonly compressionCandidates: readonly KbCompressionCandidate[];
   readonly coarseConcepts: readonly KbCoarseConceptCandidate[];
@@ -82,6 +83,7 @@ export type GardeningGreenActionKind =
   | 'normalize_equivalent_alias' | 'retire_invalid_edge' | 'publish_mistake_crystal' | 'retire_mistake_crystal';
 export type GardeningGreenAction = {
   readonly actionId: string; readonly tier: 'green'; readonly actionKind: GardeningGreenActionKind;
+  readonly executed?: boolean;
   readonly targetKind: 'edge' | 'textbook_page' | 'question' | 'entity' | 'crystal'; readonly targetId: FactId;
   readonly title: string; readonly reason: string; readonly reversible: true; readonly undo_token: string;
   readonly preview: {
@@ -99,7 +101,8 @@ export type GardeningYellowProposalKind =
 export type GardeningYellowProposal = {
   readonly proposalId: string; readonly tier: 'yellow'; readonly proposalKind: GardeningYellowProposalKind;
   readonly title: string; readonly summary: string; readonly requiresApproval: true; readonly appendOnly?: boolean;
-  readonly suggestedCommand: 'content.evolveGraph' | 'content.createTextbookPage' | 'content.proposeTextbookRevision' | 'content.cleanupReference';
+  readonly suggestedCommand:
+    | 'content.evolveGraph' | 'content.createTextbookPage' | 'content.proposeTextbookRevision' | 'content.cleanupReference';
   readonly targetIds: readonly FactId[]; readonly targetRevisions?: readonly number[];
   readonly detail: {
     readonly keepEntityId?: FactId; readonly mergeEntityId?: FactId; readonly keepEntityName?: string; readonly mergeEntityName?: string;
@@ -122,11 +125,12 @@ export type GardeningInboxPlan = Omit<KbGardeningPlanWire, 'radar' | 'green' | '
 };
 
 const MS_PER_DAY = 86_400_000;
-const entityNames = (e: KbEntityAssetInput | undefined) => (e ? [e.canonicalName, ...(e.aliases ?? [])].map(normalizeKnowledgeName).filter(Boolean) : []);
-const exactlyEquivalent = (l: KbEntityAssetInput | undefined, r: KbEntityAssetInput | undefined) => Boolean(
-  l && r && l.kind === r.kind && entityRedirectTarget(l) === null && entityRedirectTarget(r) === null &&
-  !(l.hasDefinition && r.hasDefinition) && entityNames(l).some(n => entityNames(r).includes(n)),
-);
+// 候选已由实体解析器限制为同类、未重定向的实体。
+function exactlyEquivalent(l: KbEntityAssetInput, r: KbEntityAssetInput) {
+  if (l.hasDefinition && r.hasDefinition) return false;
+  const names = new Set([r.canonicalName, ...(r.aliases ?? [])].map(normalizeKnowledgeName).filter(Boolean));
+  return [l.canonicalName, ...(l.aliases ?? [])].some(n => names.has(normalizeKnowledgeName(n)));
+}
 const edgeKey = (e: KbEdgeInput) => JSON.stringify([e.kind, e.fromId, e.toId]);
 function charBigrams(text: string): ReadonlySet<string> {
   const chars = [...text];
@@ -166,7 +170,9 @@ function createKbIndex(snapshot: KbGardeningSnapshot) {
   const questionById = indexLatestById(snapshot.questions);
   const edgeById = indexLatestById(snapshot.edges);
   const isRevoked = (id: FactId): boolean => snapshot.revokedIds?.has(id) === true || entityById.get(id)?.revoked === true;
-  const resolveRedirect = (startId: FactId) => {
+  const allowed = (item: { purpose?: readonly string[] }) => purposeAllowed(item.purpose, requiredPurpose);
+  const visible = (item: { id: FactId; purpose?: readonly string[] }) => !isRevoked(item.id) && allowed(item);
+  const resolve = (startId: FactId) => {
     const resolved = followEntityRedirect(startId, entityById);
     const chainIds = [...resolved.redirectChain, ...(resolved.finalId !== null ? [resolved.finalId] : [])];
     const anyRevoked = chainIds.some(isRevoked) || (resolved.missingTargetId !== undefined && isRevoked(resolved.missingTargetId));
@@ -174,24 +180,21 @@ function createKbIndex(snapshot: KbGardeningSnapshot) {
       chainIds.every(id => purposeAllowed(entityById.get(id)?.purpose, requiredPurpose));
     return { resolved, anyRevoked, allAuthorized };
   };
-  return { requiredPurpose, entityById, pageById, questionById, edgeById, isRevoked, resolveRedirect };
+  const redirects = new Map<FactId, ReturnType<typeof resolve>>();
+  const resolveRedirect = (id: FactId) => getOrInit(redirects, id, () => resolve(id));
+  return { requiredPurpose, entityById, pageById, questionById, edgeById, isRevoked, resolveRedirect, visible, allowed };
 }
 
-function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: ReturnType<typeof createKbIndex>): KbEntropyRadarReport {
-  const { requiredPurpose, entityById, pageById, questionById, edgeById, isRevoked, resolveRedirect } = ctx;
+type KbIndex = ReturnType<typeof createKbIndex>;
+const authored = (page?: KbTextbookPageInput) => Boolean(page?.userAuthoredBlockIds?.length);
+function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex, verified?: Map<string, FactId>): KbEntropyRadarReport {
+  const { requiredPurpose, entityById, pageById, questionById, edgeById, isRevoked, resolveRedirect, visible, allowed } = ctx;
   const nowMs = parseIsoMs(snapshot.nowIso, 'nowIso');
   const staleDraftDays = Math.max(1, Math.floor(snapshot.thresholds?.staleDraftDays ?? 30));
-  const compressionMinNotes = Math.max(1, Math.floor(snapshot.thresholds?.compressionMinNotes ?? 3));
   const coarseMin = Math.max(1, Math.floor(snapshot.thresholds?.coarseConceptMinQuestions ?? 25));
 
   let excludedCount = 0;
-  for (const e of entityById.values()) if (isRevoked(e.id) || !purposeAllowed(e.purpose, requiredPurpose)) excludedCount += 1;
-
-  const liveIds = new Set<FactId>();
-  const addLive = (id: FactId) => { if (!isRevoked(id)) liveIds.add(id); };
-  for (const id of snapshot.knownLiveIds ?? []) addLive(id);
-  for (const e of entityById.values()) if (entityRedirectTarget(e) === null) addLive(e.id);
-  for (const item of [...pageById.values(), ...questionById.values(), ...edgeById.values()]) addLive(item.id);
+  for (const e of entityById.values()) if (!visible(e)) excludedCount += 1;
 
   const duplicateConcepts = findDuplicateEntityCandidates(snapshot.entities ?? [], {
     minScore: snapshot.thresholds?.duplicateMinScore ?? 0.72,
@@ -199,121 +202,128 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: ReturnType<typeof cre
     ...(snapshot.revokedIds !== undefined ? { revokedIds: snapshot.revokedIds } : {}),
   });
 
-  const incomingRefCount = new Map<FactId, number>();
-  const bump = (ids: Iterable<FactId> | undefined) => {
-    for (const id of ids ?? []) incomingRefCount.set(id, (incomingRefCount.get(id) ?? 0) + 1);
-  };
-  for (const edge of edgeById.values()) if (!isRevoked(edge.id)) bump([edge.fromId, edge.toId]);
-  for (const page of pageById.values()) if (!isRevoked(page.id) && page.status !== 'archived') { bump(page.referencedIds); bump(page.conceptIds); }
-  for (const q of questionById.values()) if (!isRevoked(q.id)) { bump(q.referencedIds); bump(q.conceptIds); }
-
+  const referenced = new Set<FactId>();
+  const authoredConcepts = new Set<FactId>();
   const danglingById = new Map<string, KbDanglingReference>();
   const inspectRef = (
-    holderKind: KbDanglingReference['holderKind'], holderId: FactId, holderTitle: string | undefined,
+    holderKind: KbDanglingReference['holderKind'], holderId: FactId, holderTitle: string,
     field: KbDanglingReference['field'], targetId: FactId, sticky: boolean, hasUserAuthoredContent = false,
   ) => {
     const id = `${holderKind}:${holderId}:${field}:${targetId}`;
     if (danglingById.has(id)) return;
-    const put = (reason: KbDanglingReferenceReason, resolvedTargetId?: FactId, redirectChain?: readonly FactId[]) =>
+    const put = (reason: KbDanglingReferenceReason, redirect?: Pick<KbDanglingReference, 'resolvedTargetId' | 'redirectChain'>) =>
       danglingById.set(id, {
-        id, holderKind, holderId, field, targetId, reason, sticky,
-        ...(holderTitle !== undefined ? { holderTitle } : {}),
-        ...(resolvedTargetId !== undefined ? { resolvedTargetId } : {}),
-        ...(redirectChain !== undefined ? { redirectChain } : {}),
+        id, holderKind, holderId, field, targetId, reason, sticky, holderTitle, ...redirect,
         ...(hasUserAuthoredContent ? { hasUserAuthoredContent: true } : {}),
       });
     if (isRevoked(targetId)) { put('revoked'); return; }
     const targetEntity = entityById.get(targetId);
-    if (targetEntity !== undefined && entityRedirectTarget(targetEntity) !== null) {
+    if (targetEntity && entityRedirectTarget(targetEntity) !== null) {
       const { resolved, anyRevoked, allAuthorized } = resolveRedirect(targetId);
-      if (allAuthorized && resolved.finalId !== null) put('redirected_entity', resolved.finalId, resolved.redirectChain);
-      else put(anyRevoked ? 'revoked' : 'missing');
+      if (!allAuthorized || resolved.finalId === null) put(anyRevoked ? 'revoked' : 'missing');
+      else put('redirected_entity', { resolvedTargetId: resolved.finalId, redirectChain: resolved.redirectChain });
       return;
     }
-    if (!liveIds.has(targetId)) put('missing');
+    if (!targetEntity && !pageById.has(targetId) && !questionById.has(targetId) && !edgeById.has(targetId) &&
+        !snapshot.knownLiveIds?.has(targetId)) put('missing');
   };
-  const inspectList = (
-    kind: 'textbook_page' | 'question', id: FactId, title: string, field: 'referencedIds' | 'conceptIds',
-    targets: readonly FactId[] | undefined, sticky: boolean, userAuthored = false,
-  ) => {
-    for (const targetId of targets ?? []) inspectRef(kind, id, title, field, targetId, sticky, userAuthored);
-  };
-
   const conceptQuestionIds = new Map<FactId, Set<FactId>>();
   const recordConceptQuestion = (conceptId: FactId, questionId: FactId) => {
     const target = entityById.get(conceptId);
-    if (target?.kind === 'concept' && !isRevoked(conceptId) && entityRedirectTarget(target) === null) addSetValue(conceptQuestionIds, conceptId, questionId);
+    if (target?.kind === 'concept' && !isRevoked(conceptId) && entityRedirectTarget(target) === null)
+      addSetValue(conceptQuestionIds, conceptId, questionId);
   };
   for (const edge of edgeById.values()) {
-    if (!purposeAllowed(edge.purpose, requiredPurpose)) { excludedCount += 1; continue; }
+    const revoked = isRevoked(edge.id);
+    if (!revoked) {
+      if (verified && edge.verified) getOrInit(verified, edgeKey(edge), () => edge.id);
+      referenced.add(edge.fromId);
+      referenced.add(edge.toId);
+    }
+    if (!allowed(edge)) { excludedCount += 1; continue; }
     const title = `${edge.kind} (${edge.id})`;
     inspectRef('edge', edge.id, title, 'fromId', edge.fromId, edge.sticky === true);
     inspectRef('edge', edge.id, title, 'toId', edge.toId, edge.sticky === true);
-    if (isRevoked(edge.id)) { excludedCount += 1; continue; }
+    if (revoked) { excludedCount += 1; continue; }
     if (edge.kind === 'targets_concept' && !isRevoked(edge.fromId)) {
       const fromQuestion = questionById.get(edge.fromId);
-      if (fromQuestion === undefined || purposeAllowed(fromQuestion.purpose, requiredPurpose)) recordConceptQuestion(edge.toId, edge.fromId);
+      if (!fromQuestion || allowed(fromQuestion)) recordConceptQuestion(edge.toId, edge.fromId);
     }
   }
-  for (const page of pageById.values()) {
-    if (isRevoked(page.id) || !purposeAllowed(page.purpose, requiredPurpose)) { excludedCount += 1; continue; }
-    if (page.status === 'archived') continue;
-    const ua = (page.userAuthoredBlockIds?.length ?? 0) > 0;
-    inspectList('textbook_page', page.id, page.title, 'referencedIds', page.referencedIds, page.sticky === true, ua);
-    inspectList('textbook_page', page.id, page.title, 'conceptIds', page.conceptIds, page.sticky === true, ua);
-  }
-  for (const q of questionById.values()) {
-    if (isRevoked(q.id) || !purposeAllowed(q.purpose, requiredPurpose)) { excludedCount += 1; continue; }
-    inspectList('question', q.id, q.title, 'referencedIds', q.referencedIds, q.sticky === true);
-    inspectList('question', q.id, q.title, 'conceptIds', q.conceptIds, q.sticky === true);
-    for (const cId of q.conceptIds ?? []) recordConceptQuestion(cId, q.id);
-  }
-
-  const staleUnusedDrafts: KbStaleUnusedDraft[] = [];
-  const collectDraft = (assetKind: 'textbook_page' | 'question', item: KbTextbookPageInput | KbQuestionInput, attemptCount: number, hasUserAuthoredContent: boolean) => {
-    if (isRevoked(item.id) || !purposeAllowed(item.purpose, requiredPurpose) || item.status !== 'draft') return;
-    if (Math.max(item.referenceCount ?? 0, incomingRefCount.get(item.id) ?? 0) > 0 || attemptCount > 0) return;
+  const staleCandidates: KbStaleUnusedDraft[] = [];
+  const inspectAsset = (assetKind: 'textbook_page' | 'question', item: KbTextbookPageInput | KbQuestionInput) => {
+    const revoked = isRevoked(item.id);
+    const readable = !revoked && allowed(item);
+    if (!readable) excludedCount += 1;
+    if (revoked || item.status === 'archived') return;
+    const hasUserAuthoredContent = assetKind === 'textbook_page' && authored(item);
+    // 用途不足的持有者仍保护被引用草稿和原创内容，但不展示其引用。
+    for (const field of ['referencedIds', 'conceptIds'] as const) {
+      for (const id of item[field] ?? []) {
+        referenced.add(id);
+        if (field === 'conceptIds' && hasUserAuthoredContent) authoredConcepts.add(id);
+        if (!readable) continue;
+        inspectRef(assetKind, item.id, item.title, field, id, item.sticky === true, hasUserAuthoredContent);
+        if (assetKind === 'question' && field === 'conceptIds') recordConceptQuestion(id, item.id);
+      }
+    }
+    if (!readable || item.status !== 'draft' || (item.referenceCount ?? 0) > 0) return;
+    if (assetKind === 'question' && 'attemptCount' in item && item.attemptCount > 0) return;
     const updatedMs = parseOptionalIsoMs(item.updatedAt);
     if (updatedMs === null || nowMs - updatedMs < staleDraftDays * MS_PER_DAY) return;
-    staleUnusedDrafts.push({
+    staleCandidates.push({
       assetKind, assetId: item.id, title: item.title, ageDays: Math.floor((nowMs - updatedMs) / MS_PER_DAY),
       sticky: item.sticky === true, hasUserAuthoredContent,
       ...(item.rev !== undefined ? { rev: item.rev } : {}),
       ...(item.updatedAt !== undefined ? { updatedAt: item.updatedAt } : {}),
     });
   };
-  for (const page of pageById.values()) collectDraft('textbook_page', page, 0, (page.userAuthoredBlockIds?.length ?? 0) > 0);
-  for (const q of questionById.values()) collectDraft('question', q, q.attemptCount ?? 0, false);
+  for (const page of pageById.values()) inspectAsset('textbook_page', page);
+  for (const q of questionById.values()) inspectAsset('question', q);
+  const staleUnusedDrafts = staleCandidates.filter(d => !referenced.has(d.assetId));
   staleUnusedDrafts.sort((l, r) => r.ageDays - l.ageDays || compareText(l.assetKind, r.assetKind) || compareText(l.assetId, r.assetId));
 
-  const notesByTarget = new Map<string, { targetKind: 'chapter' | 'concept'; targetId: FactId; notes: KbMistakeNoteInput[] }>();
-  for (const note of indexLatestById(snapshot.mistakeNotes).values()) {
-    if (isRevoked(note.id) || isRevoked(note.targetId) || !purposeAllowed(note.purpose, requiredPurpose)) { excludedCount += 1; continue; }
-    let targetId = note.targetId;
-    if (note.targetKind === 'concept') {
-      const targetEntity = entityById.get(note.targetId);
-      if (targetEntity !== undefined && entityRedirectTarget(targetEntity) !== null) {
-        const { resolved, allAuthorized } = resolveRedirect(note.targetId);
-        if (!allAuthorized || resolved.finalId === null) { excludedCount += 1; continue; }
-        targetId = resolved.finalId;
-      }
-    }
-    const key = `${note.targetKind}:${targetId}`;
-    const group = notesByTarget.get(key) ?? { targetKind: note.targetKind, targetId, notes: [] };
-    notesByTarget.set(key, group);
-    group.notes.push(note);
+  const compression = collectCompression(snapshot, ctx, authoredConcepts);
+  const coarseConcepts: KbCoarseConceptCandidate[] = [];
+  for (const [conceptId, linked] of conceptQuestionIds) {
+    if (linked.size < coarseMin) continue;
+    const concept = entityById.get(conceptId);
+    if (!concept || !allowed(concept)) continue;
+    coarseConcepts.push({ conceptId, title: concept.canonicalName, linkedQuestionCount: linked.size, sticky: concept.sticky === true });
   }
+  coarseConcepts.sort((l, r) => r.linkedQuestionCount - l.linkedQuestionCount || compareText(l.conceptId, r.conceptId));
 
+  return {
+    scannedAt: snapshot.nowIso, duplicateConcepts,
+    danglingReferences: [...danglingById.values()].sort((l, r) => compareText(l.id, r.id)),
+    staleUnusedDrafts, compressionCandidates: compression.candidates, coarseConcepts,
+    excludedCount: excludedCount + compression.excludedCount,
+  };
+}
+
+function collectCompression(snapshot: KbGardeningSnapshot, ctx: KbIndex, authoredConcepts: ReadonlySet<FactId>) {
+  const { entityById, pageById, visible, isRevoked, resolveRedirect } = ctx;
+  const compressionMinNotes = Math.max(1, Math.floor(snapshot.thresholds?.compressionMinNotes ?? 3));
+  let excludedCount = 0;
+  const notesByTarget = new Map<string, KbMistakeNoteInput[]>();
+  for (const note of indexLatestById(snapshot.mistakeNotes).values()) {
+    if (!visible(note) || isRevoked(note.targetId)) { excludedCount += 1; continue; }
+    const target = note.targetKind === 'concept' && entityById.get(note.targetId);
+    const redirect = target && entityRedirectTarget(target) !== null ? resolveRedirect(note.targetId) : undefined;
+    if (redirect && !redirect.allAuthorized) { excludedCount += 1; continue; }
+    const targetId = redirect?.resolved.finalId ?? note.targetId;
+    pushMapValue(notesByTarget, `${note.targetKind}:${targetId}`, redirect ? { ...note, targetId } : note);
+  }
   const compressionCandidates: KbCompressionCandidate[] = [];
-  for (const [candidateKey, { targetKind, targetId, notes }] of notesByTarget) {
+  for (const [candidateKey, notes] of notesByTarget) {
     if (notes.length < compressionMinNotes) continue;
-    const sorted = [...notes].sort((l, r) => compareText(l.id, r.id));
+    const sorted = notes.sort((l, r) => compareText(l.id, r.id));
+    const { targetId, targetKind } = sorted[0]!;
     const page = pageById.get(targetId);
     const entity = entityById.get(targetId);
-    const pageTitle = page && !isRevoked(page.id) && purposeAllowed(page.purpose, requiredPurpose) ? page.title : undefined;
-    const entityTitle = entity && !isRevoked(entity.id) && purposeAllowed(entity.purpose, requiredPurpose) ? entity.canonicalName : undefined;
-    const hasUserAuthoredPage = (page?.userAuthoredBlockIds?.length ?? 0) > 0 || (targetKind === 'concept' &&
-      [...pageById.values()].some(p => !isRevoked(p.id) && p.status !== 'archived' && (p.conceptIds ?? []).includes(targetId) && (p.userAuthoredBlockIds?.length ?? 0) > 0));
+    const pageTitle = page && visible(page) ? page.title : undefined;
+    const entityTitle = entity && visible(entity) ? entity.canonicalName : undefined;
+    const hasUserAuthoredPage = authored(page) || (targetKind === 'concept' && authoredConcepts.has(targetId));
     compressionCandidates.push({
       candidateKey, targetKind, targetId, targetTitle: sorted[0]!.targetTitle?.trim() || pageTitle || entityTitle || targetId,
       noteCount: sorted.length, noteIds: sorted.map(n => n.id), noteSummaries: sorted.map(n => n.summary),
@@ -323,20 +333,7 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: ReturnType<typeof cre
   }
   compressionCandidates.sort((l, r) => r.noteCount - l.noteCount || compareText(l.candidateKey, r.candidateKey));
 
-  const coarseConcepts: KbCoarseConceptCandidate[] = [];
-  for (const [conceptId, linked] of conceptQuestionIds) {
-    if (linked.size < coarseMin) continue;
-    const concept = entityById.get(conceptId);
-    if (!concept || !purposeAllowed(concept.purpose, requiredPurpose)) continue;
-    coarseConcepts.push({ conceptId, title: concept.canonicalName, linkedQuestionCount: linked.size, sticky: concept.sticky === true });
-  }
-  coarseConcepts.sort((l, r) => r.linkedQuestionCount - l.linkedQuestionCount || compareText(l.conceptId, r.conceptId));
-
-  return {
-    scannedAt: snapshot.nowIso, duplicateConcepts,
-    danglingReferences: [...danglingById.values()].sort((l, r) => compareText(l.id, r.id)),
-    staleUnusedDrafts, compressionCandidates, coarseConcepts, excludedCount,
-  };
+  return { candidates: compressionCandidates, excludedCount };
 }
 
 /** 0-token pure domain entropy radar over knowledge entities, textbook pages, questions, edges, and mistake notes. */
@@ -344,16 +341,132 @@ export function scanKbEntropyRadar(snapshot: KbGardeningSnapshot): KbEntropyRada
   return scanWithIndex(snapshot, createKbIndex(snapshot));
 }
 
+function groupMistakes(snapshot: KbGardeningSnapshot, { resolveRedirect }: KbIndex) {
+  // Mistake crystals: one rebuildable rule per concept + fuzzy error cluster, grounded in >= 3 graded attempts.
+  const minAttempts = Math.max(3, Math.floor(snapshot.thresholds?.crystalMinAttempts ?? 3));
+  const outcomes = indexLatestById(snapshot.attemptOutcomes);
+  const crystals = indexLatestById(snapshot.crystals);
+  type Ref = { id: FactId; rev: number; epoch: string; itemId: string };
+  type CrystalGroup = {
+    conceptId: FactId; patternKey: string; grams: ReadonlySet<string>; text: string;
+    stages: Set<string>; anchored: boolean; attempts: Map<FactId, Ref>;
+  };
+  const groups = new Map<string, CrystalGroup>();
+  const clustersByConcept = new Map<FactId, CrystalGroup[]>();
+  const registerGroup = (conceptId: FactId, patternKey: string, grams: ReadonlySet<string>, anchored: boolean) => {
+    const group: CrystalGroup = { conceptId, patternKey, grams, anchored, text: '', stages: new Set(), attempts: new Map() };
+    groups.set(`${conceptId}|${patternKey}`, group);
+    pushMapValue(clustersByConcept, conceptId, group);
+    return group;
+  };
+  for (const c of [...crystals.values()].sort((l, r) => compareText(l.patternKey, r.patternKey) || compareText(l.id, r.id))) {
+    if (c.withdrawn === 'revoked' || !c.patternKey || groups.has(`${c.conceptId}|${c.patternKey}`)) continue;
+    registerGroup(c.conceptId, c.patternKey, charBigrams(c.patternKey), true);
+  }
+  type CandidateSignal = Pick<CrystalGroup, 'conceptId' | 'patternKey' | 'grams' | 'text'> & {
+    stage: string | undefined; validRefs: Ref[];
+  };
+  const attach = (group: CrystalGroup, item: CandidateSignal) => {
+    if (!group.text) group.text = item.text;
+    if (item.stage) group.stages.add(item.stage);
+    for (const ref of item.validRefs) group.attempts.set(ref.id, ref);
+  };
+  const fuzzyQueue: CandidateSignal[] = [];
+  for (const signal of [...(snapshot.mistakeSignals ?? [])].sort((l, r) => compareText(l.id, r.id))) {
+    if (signal.forgotten || signal.superseded || !purposeAllowed(signal.purpose, 'teaching') || !signal.text.trim()) continue;
+    let supportMargin = 0;
+    const validRefs: Ref[] = [];
+    for (const ref of signal.evidence) {
+      if (ref.direction === 'contradict') { supportMargin -= 1; continue; }
+      if (ref.direction !== 'support') continue;
+      supportMargin += 1;
+      const outcome = outcomes.get(ref.id);
+      if (outcome && purposeAllowed(outcome.purpose, 'teaching') && outcome.rev >= ref.rev && outcome.incorrectItems.includes(ref.itemId)) {
+        validRefs.push({ id: ref.id, rev: outcome.rev, epoch: outcome.epoch, itemId: ref.itemId });
+      }
+    }
+    const patternKey = patternKeyOf(signal.text);
+    if (supportMargin <= 0 || !validRefs.length || !patternKey) continue;
+    const grams = charBigrams(patternKey);
+    const stage = signal.errorStage?.trim() || undefined;
+    for (const rawConcept of signal.conceptIds) {
+      const { resolved, allAuthorized } = resolveRedirect(rawConcept);
+      if (!allAuthorized || resolved.finalId === null) continue;
+      const item = { conceptId: resolved.finalId, patternKey, grams, text: signal.text, stage, validRefs };
+      const exact = groups.get(`${item.conceptId}|${patternKey}`);
+      if (exact) attach(exact, item);
+      else fuzzyQueue.push(item);
+    }
+  }
+  for (const item of fuzzyQueue) {
+    let best: CrystalGroup | undefined;
+    let bestScore = -1;
+    for (const cluster of clustersByConcept.get(item.conceptId) ?? []) {
+      const score = bigramDice(item.grams, cluster.grams);
+      if (score < 0.55 && !(item.stage && cluster.stages.has(item.stage) && score >= 0.35)) continue;
+      const preferred = best && Math.abs(score - bestScore) <= 1e-9 &&
+        (cluster.anchored !== best.anchored ? cluster.anchored : compareText(cluster.patternKey, best.patternKey) < 0);
+      if (score > bestScore + 1e-9 || preferred) [best, bestScore] = [cluster, score];
+    }
+    attach(best ?? registerGroup(item.conceptId, item.patternKey, item.grams, false), item);
+  }
+  return { groups, crystals, minAttempts };
+}
+
+function greenActions(green: GardeningGreenAction[]) {
+  return (
+    actionId: string, actionKind: GardeningGreenActionKind, targetKind: GardeningGreenAction['targetKind'],
+    targetId: FactId, title: string, reason: string, undo_token: string, preview: GardeningGreenAction['preview'], suggestedCommand: string,
+  ) => green.push({
+    actionId, tier: 'green', actionKind, targetKind, targetId, title, reason, reversible: true, undo_token, preview, suggestedCommand,
+  });
+}
+
+function planCrystals(snapshot: KbGardeningSnapshot, ctx: KbIndex, addGreen: ReturnType<typeof greenActions>) {
+  const { crystals, groups, minAttempts } = groupMistakes(snapshot, ctx);
+  for (const group of groups.values()) {
+    if (group.attempts.size < minAttempts) continue;
+    const rule = crystalRule(ctx.entityById.get(group.conceptId)?.canonicalName ?? '这个概念', group.attempts.size, group.text);
+    if (!rule) continue;
+    const crystalId = factId(stableId('mistake-crystal', group.conceptId, group.patternKey));
+    const existing = crystals.get(crystalId);
+    const sourceRefs = [...group.attempts.values()].sort((l, r) => compareText(l.id, r.id)).slice(0, 8);
+    const sameSet = Boolean(existing && existing.sourceRefs.length === sourceRefs.length &&
+      sourceRefs.every(ref => existing.sourceRefs.some(s => s.id === ref.id && s.rev === ref.rev && s.epoch === ref.epoch)));
+    if ((existing?.withdrawn === 'learner' && sameSet) || (existing && !existing.withdrawn && sameSet && existing.rule === rule)) continue;
+    addGreen(`green:crystal:${crystalId}:${existing?.rev ?? 'new'}`, 'publish_mistake_crystal', 'crystal', crystalId,
+      existing ? '更新一条错因规律' : '整理出一条错因规律',
+      `同一概念下已有 ${group.attempts.size} 次同模式失分作答，已凝练成可重建的错因规律（可 7 天内撤销）`,
+      `undo:kb-garden:publish_mistake_crystal:${crystalId}`,
+      { crystalId, conceptId: group.conceptId, patternKey: group.patternKey, rule, sourceRefs,
+        ...(existing ? { expectedRev: existing.rev } : {}) },
+      'companion.publishMistakeCrystal');
+  }
+  for (const crystal of crystals.values()) {
+    if (crystal.withdrawn) continue;
+    const group = groups.get(`${crystal.conceptId}|${crystal.patternKey}`);
+    if (group && group.attempts.size >= minAttempts) continue;
+    addGreen(`green:retire_crystal:${crystal.id}`, 'retire_mistake_crystal', 'crystal', crystal.id, '退库一条失去足够依据的错因规律',
+      '支撑这条规律的原始作答已不足三次，已退出使用并保留溯源（来源撤权导致的退库不可撤销）',
+      `undo:kb-garden:retire_mistake_crystal:${crystal.id}`, { crystalId: crystal.id, expectedRev: crystal.rev },
+      'companion.publishMistakeCrystal');
+  }
+}
+
 /** Build deterministic green/yellow/red autonomy gardening plan from snapshot with strict sticky & user-textbook guardrails. */
 export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningInboxPlan {
   const ctx = createKbIndex(snapshot);
-  const { entityById, edgeById, isRevoked, resolveRedirect } = ctx;
-  const radar = scanWithIndex(snapshot, ctx);
+  const { entityById, edgeById, isRevoked } = ctx;
+  const verified = new Map<string, FactId>();
+  const radar = scanWithIndex(snapshot, ctx, verified);
   const green: GardeningGreenAction[] = [];
   const yellow: GardeningYellowProposal[] = [];
   const red: GardeningRedGuard[] = [];
 
-  const addRed = (guardId: string, rule: GardeningRedRule, assetKind: GardeningRedGuard['assetKind'], assetId: FactId, title: string, blockedAction: string, reason: string) =>
+  const addRed = (
+    guardId: string, rule: GardeningRedRule, assetKind: GardeningRedGuard['assetKind'], assetId: FactId,
+    title: string, blockedAction: string, reason: string,
+  ) =>
     red.push({ guardId, tier: 'red', rule, blocked: true, assetKind, assetId, title, blockedAction, reason });
   const addYellow = (
     proposalId: string, proposalKind: GardeningYellowProposalKind, title: string, summary: string,
@@ -363,23 +476,19 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
     proposalId, tier: 'yellow', proposalKind, title, summary, requiresApproval: true,
     suggestedCommand, targetIds, detail, ...(appendOnly ? { appendOnly: true } : {}),
   });
-  const addGreen = (
-    actionId: string, actionKind: GardeningGreenActionKind, targetKind: GardeningGreenAction['targetKind'],
-    targetId: FactId, title: string, reason: string, undo_token: string, preview: GardeningGreenAction['preview'], suggestedCommand: string,
-  ) => green.push({ actionId, tier: 'green', actionKind, targetKind, targetId, title, reason, reversible: true, undo_token, preview, suggestedCommand });
+  const addGreen = greenActions(green);
 
   for (const dup of radar.duplicateConcepts) {
-    const mergeName = dup.recommendedMergeId === dup.leftId ? dup.leftName : dup.rightName;
-    const keepName = dup.recommendedKeepId === dup.leftId ? dup.leftName : dup.rightName;
-    const keepEntity = entityById.get(dup.recommendedKeepId);
-    const mergeEntity = entityById.get(dup.recommendedMergeId);
-    if (mergeEntity?.sticky === true) {
+    const keepEntity = entityById.get(dup.recommendedKeepId)!;
+    const mergeEntity = entityById.get(dup.recommendedMergeId)!;
+    const [mergeName, keepName] = [mergeEntity.canonicalName, keepEntity.canonicalName];
+    if (mergeEntity.sticky === true) {
       addRed(`red:sticky_merge:${dup.pairKey}`, 'sticky_protected', 'entity', dup.recommendedMergeId, mergeName,
         'merge_duplicate_concepts', `重复概念候选「${mergeName}」已设置 sticky 保护，严禁自动或批量合出`);
       continue;
     }
-    if (exactlyEquivalent(mergeEntity, keepEntity) && mergeEntity?.learnerAuthored === false) {
-      const addAlias = keepEntity?.sticky !== true && keepEntity?.learnerAuthored === false;
+    if (exactlyEquivalent(mergeEntity, keepEntity) && mergeEntity.learnerAuthored === false) {
+      const addAlias = keepEntity.sticky !== true && keepEntity.learnerAuthored === false;
       addGreen(`green:alias:${dup.pairKey}`, 'normalize_equivalent_alias', 'entity', dup.recommendedMergeId,
         addAlias ? '归并等价名称并补入别名' : '归并等价名称',
         '两个概念的名称规范化后完全等价，已静默归并为同一概念（可 7 天内撤销）',
@@ -387,9 +496,10 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
         { keepId: dup.recommendedKeepId, alias: mergeName, addAlias }, 'content.normalizeEquivalentEntity');
       continue;
     }
+    const protection = keepEntity.sticky === true ? '（保留侧已置顶保护）' : '';
     const targetIds: KbGardeningDuplicateTargetIds = [dup.recommendedMergeId, dup.recommendedKeepId];
     addYellow(`yellow:merge:${dup.pairKey}`, 'merge_duplicate_concepts', `合并重复概念：「${mergeName}」→「${keepName}」`,
-      `检测到跨源/同源重复${dup.kind}（相似度 ${dup.score.toFixed(3)}），建议将「${mergeName}」并入「${keepName}」${keepEntity?.sticky === true ? '（保留侧已置顶保护）' : ''}`,
+      `检测到跨源/同源重复${dup.kind}（相似度 ${dup.score.toFixed(3)}），建议将「${mergeName}」并入「${keepName}」${protection}`,
       evolveGraphCommand, targetIds, {
         keepEntityId: dup.recommendedKeepId, mergeEntityId: dup.recommendedMergeId,
         keepEntityName: keepName, mergeEntityName: mergeName,
@@ -418,7 +528,7 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
       addGreen(`green:repoint:${f.id}`, 'repoint_redirected_reference', f.holderKind, f.holderId, `改指已合并引用：${title}`,
         `${refPath} 指向已合并实体 ${f.targetId}，可安全可逆改指至 ${f.resolvedTargetId}`,
         `undo:kb-garden:repoint_redirected_reference:${f.holderKind}:${f.holderId}:${f.field}:${f.targetId}->${f.resolvedTargetId}`,
-        { fromTargetId: f.targetId, toTargetId: f.resolvedTargetId, ...(f.redirectChain !== undefined ? { redirectChain: f.redirectChain } : {}) },
+        { fromTargetId: f.targetId, toTargetId: f.resolvedTargetId, ...(f.redirectChain ? { redirectChain: f.redirectChain } : {}) },
         'content.repointReference');
     } else {
       addYellow(`yellow:dangling:${f.id}`, 'cleanup_dangling_reference', `清理悬空引用：${title}`,
@@ -429,115 +539,14 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
 
   for (const edge of edgeById.values()) {
     if (edge.verified || edge.sticky || isRevoked(edge.id)) continue;
-    const stronger = [...edgeById.values()].find(c => c.verified && !isRevoked(c.id) && edgeKey(c) === edgeKey(edge));
-    if (!stronger) continue;
+    const supersededBy = verified.get(edgeKey(edge));
+    if (!supersededBy) continue;
     addGreen(`green:supersede_edge:${edge.id}`, 'retire_invalid_edge', 'edge', edge.id, '用更新的实证关系替代旧关系',
       '同一对概念之间已有更强的实证边，旧边已标为被替代并保留历史（可 7 天内撤销）',
-      `undo:kb-garden:retire_invalid_edge:${edge.id}`, { supersededBy: stronger.id, reasonCode: 'superseded' }, 'content.withdrawKnowledgeEdge');
+      `undo:kb-garden:retire_invalid_edge:${edge.id}`, { supersededBy, reasonCode: 'superseded' }, 'content.withdrawKnowledgeEdge');
   }
 
-  // Mistake crystals: one rebuildable rule per concept + fuzzy error cluster, grounded in >= 3 graded attempts.
-  const minAttempts = Math.max(3, Math.floor(snapshot.thresholds?.crystalMinAttempts ?? 3));
-  const outcomes = new Map((snapshot.attemptOutcomes ?? []).map(o => [o.id, o] as const));
-  const crystals = indexLatestById(snapshot.crystals ?? []);
-  type CrystalGroup = {
-    conceptId: FactId; patternKey: string; grams: ReadonlySet<string>; text: string;
-    stages: Set<string>; anchored: boolean; attempts: Map<string, { id: FactId; rev: number; epoch: string; itemId: string }>;
-  };
-  const groups = new Map<string, CrystalGroup>();
-  const clustersByConcept = new Map<FactId, CrystalGroup[]>();
-  const registerGroup = (group: CrystalGroup) => {
-    groups.set(`${group.conceptId}|${group.patternKey}`, group);
-    const list = clustersByConcept.get(group.conceptId) ?? [];
-    list.push(group);
-    clustersByConcept.set(group.conceptId, list);
-    return group;
-  };
-  for (const c of [...crystals.values()].sort((l, r) => compareText(l.patternKey, r.patternKey) || compareText(l.id, r.id))) {
-    if (c.withdrawn === 'revoked' || !c.patternKey || groups.has(`${c.conceptId}|${c.patternKey}`)) continue;
-    registerGroup({ conceptId: c.conceptId, patternKey: c.patternKey, grams: charBigrams(c.patternKey), text: '', stages: new Set(), anchored: true, attempts: new Map() });
-  }
-  type CandidateSignal = {
-    conceptId: FactId; patternKey: string; grams: ReadonlySet<string>; text: string; stage?: string;
-    validRefs: readonly { id: FactId; rev: number; epoch: string; itemId: string }[];
-  };
-  const pendingSignals: CandidateSignal[] = [];
-  for (const signal of [...(snapshot.mistakeSignals ?? [])].sort((l, r) => compareText(l.id, r.id))) {
-    if (signal.forgotten || signal.superseded || !purposeAllowed(signal.purpose, 'teaching') || !signal.text.trim()) continue;
-    let supportCount = 0;
-    let contradictCount = 0;
-    const validRefs: { id: FactId; rev: number; epoch: string; itemId: string }[] = [];
-    for (const ref of signal.evidence) {
-      if (ref.direction === 'contradict') { contradictCount += 1; continue; }
-      if (ref.direction !== 'support') continue;
-      supportCount += 1;
-      const outcome = outcomes.get(ref.id);
-      if (outcome && purposeAllowed(outcome.purpose, 'teaching') && outcome.rev >= ref.rev && outcome.incorrectItems.includes(ref.itemId)) {
-        validRefs.push({ id: ref.id, rev: outcome.rev, epoch: outcome.epoch, itemId: ref.itemId });
-      }
-    }
-    const patternKey = patternKeyOf(signal.text);
-    if (contradictCount >= supportCount || !validRefs.length || !patternKey) continue;
-    const grams = charBigrams(patternKey);
-    const stage = signal.errorStage?.trim() || undefined;
-    for (const rawConcept of signal.conceptIds) {
-      const { resolved, allAuthorized } = resolveRedirect(rawConcept);
-      if (allAuthorized && resolved.finalId !== null) {
-        pendingSignals.push({ conceptId: resolved.finalId, patternKey, grams, text: signal.text, ...(stage ? { stage } : {}), validRefs });
-      }
-    }
-  }
-  const attach = (group: CrystalGroup, item: CandidateSignal) => {
-    if (!group.text) group.text = item.text;
-    if (item.stage) group.stages.add(item.stage);
-    for (const ref of item.validRefs) group.attempts.set(ref.id, ref);
-  };
-  const fuzzyQueue: CandidateSignal[] = [];
-  for (const item of pendingSignals) {
-    const exact = groups.get(`${item.conceptId}|${item.patternKey}`);
-    if (exact) attach(exact, item);
-    else fuzzyQueue.push(item);
-  }
-  for (const item of fuzzyQueue) {
-    let best: CrystalGroup | undefined;
-    let bestScore = -1;
-    for (const cluster of clustersByConcept.get(item.conceptId) ?? []) {
-      const score = bigramDice(item.grams, cluster.grams);
-      if (score < 0.55 && !(item.stage && cluster.stages.has(item.stage) && score >= 0.35)) continue;
-      const better = score > bestScore + 1e-9 || (Math.abs(score - bestScore) <= 1e-9 && best !== undefined &&
-        ((cluster.anchored && !best.anchored) || (cluster.anchored === best.anchored && compareText(cluster.patternKey, best.patternKey) < 0)));
-      if (better) { best = cluster; bestScore = score; }
-    }
-    attach(best ?? registerGroup({
-      conceptId: item.conceptId, patternKey: item.patternKey, grams: item.grams,
-      text: item.text, stages: new Set(item.stage ? [item.stage] : []), anchored: false, attempts: new Map(),
-    }), item);
-  }
-  for (const group of groups.values()) {
-    if (group.attempts.size < minAttempts) continue;
-    const rule = crystalRule(entityById.get(group.conceptId)?.canonicalName ?? '这个概念', group.attempts.size, group.text);
-    if (!rule) continue;
-    const crystalId = factId(stableId('mistake-crystal', group.conceptId, group.patternKey));
-    const existing = crystals.get(crystalId);
-    const sourceRefs = [...group.attempts.values()].sort((l, r) => compareText(l.id, r.id)).slice(0, 8);
-    const sameSet = Boolean(existing && existing.sourceRefs.length === sourceRefs.length &&
-      sourceRefs.every(ref => existing.sourceRefs.some(s => s.id === ref.id && s.rev === ref.rev && s.epoch === ref.epoch)));
-    if ((existing?.withdrawn === 'learner' && sameSet) || (existing && !existing.withdrawn && sameSet && existing.rule === rule)) continue;
-    addGreen(`green:crystal:${crystalId}:${existing?.rev ?? 'new'}`, 'publish_mistake_crystal', 'crystal', crystalId,
-      existing ? '更新一条错因规律' : '整理出一条错因规律',
-      `同一概念下已有 ${group.attempts.size} 次同模式失分作答，已凝练成可重建的错因规律（可 7 天内撤销）`,
-      `undo:kb-garden:publish_mistake_crystal:${crystalId}`,
-      { crystalId, conceptId: group.conceptId, patternKey: group.patternKey, rule, sourceRefs, ...(existing ? { expectedRev: existing.rev } : {}) },
-      'companion.publishMistakeCrystal');
-  }
-  for (const crystal of crystals.values()) {
-    if (crystal.withdrawn) continue;
-    const group = groups.get(`${crystal.conceptId}|${crystal.patternKey}`);
-    if (group && group.attempts.size >= minAttempts) continue;
-    addGreen(`green:retire_crystal:${crystal.id}`, 'retire_mistake_crystal', 'crystal', crystal.id, '退库一条失去足够依据的错因规律',
-      '支撑这条规律的原始作答已不足三次，已退出使用并保留溯源（来源撤权导致的退库不可撤销）',
-      `undo:kb-garden:retire_mistake_crystal:${crystal.id}`, { crystalId: crystal.id, expectedRev: crystal.rev }, 'companion.publishMistakeCrystal');
-  }
+  planCrystals(snapshot, ctx, addGreen);
 
   for (const draft of radar.staleUnusedDrafts) {
     if (draft.sticky) {

@@ -198,15 +198,16 @@ export function reviewMemoryEvidence(input: MemoryReviewRequest): Outcome<Memory
     i => i.duplicateOf !== null && !originals.has(i.duplicateOf) && compatS(request.assertion.scope, i.scope),
   );
   const usable = deduped.filter(i => originals.has(i.eventId) && compatS(request.assertion.scope, i.scope));
-  const scoped = usable.filter(i => sameS(request.assertion.scope, i.scope));
-  const broader = usable.filter(i => !sameS(request.assertion.scope, i.scope));
-  const supporting = scoped.filter(i => i.direction === 'support');
-  const contradicting = scoped.filter(i => i.direction === 'contradict');
+  const { scoped = [], broader = [] } = Object.groupBy(usable, i => sameS(request.assertion.scope, i.scope) ? 'scoped' : 'broader');
+  const { support: supporting = [], contradict: contradicting = [], unresolved = [] } = Object.groupBy(scoped, i => i.direction);
   const fnd = (kind: MemoryReviewFinding['kind'], ids: readonly string[], reason: string): MemoryReviewFinding => ({
     kind,
     eventIds: [...new Set(ids)].sort(),
     reason,
   });
+
+  const groupedFinding = (items: MemoryReviewEvidence[], reason: string) =>
+    items.length ? [fnd(items[0]!.direction, items.map(item => item.eventId), reason)] : [];
 
   const independent = supporting.filter(
     i => i.help.exposed === false && i.help.order !== 'before_submission' && i.help.order !== 'unknown',
@@ -234,26 +235,10 @@ export function reviewMemoryEvidence(input: MemoryReviewRequest): Outcome<Memory
       outcome,
       sources,
       findings: {
-        supporting: supporting.length
-          ? [
-              fnd(
-                'support',
-                supporting.map(i => i.eventId),
-                '同一适用范围内的支持证据。',
-              ),
-            ]
-          : [],
-        contradicting: contradicting.length
-          ? [
-              fnd(
-                'contradict',
-                contradicting.map(i => i.eventId),
-                '同一适用范围内的相反证据；保留双方。',
-              ),
-            ]
-          : [],
+        supporting: groupedFinding(supporting, '同一适用范围内的支持证据。'),
+        contradicting: groupedFinding(contradicting, '同一适用范围内的相反证据；保留双方。'),
         unresolved: [
-          ...scoped.filter(i => i.direction === 'unresolved').map(i => fnd('unresolved', [i.eventId], '证据方向仍未决。')),
+          ...unresolved.map(i => fnd('unresolved', [i.eventId], '证据方向仍未决。')),
           ...broader.map(i => fnd('unresolved', [i.eventId], '范围相容但不完全相同，需要区分条件。')),
           ...missingOriginals.map(i => fnd('unresolved', [i.eventId], '只有转述，需要打开原始证据。')),
         ],
@@ -468,32 +453,26 @@ export function extractedUnderstanding(value: unknown): ExtractedUnderstanding {
   };
 }
 
+export function claimUnderstanding(v: ReturnType<typeof claimValue>) {
+  if (v.version === 1)
+    return { kind: v.category, text: v.text, scope: v.scope, ttl: v.valid_until, sticky: v.sticky, evidence_refs: v.evidence_refs };
+  return {
+    kind: 'claim', text: v.quote, scope: { kind: 'unknown' }, ttl: null, sticky: true,
+    evidence_refs: v.source ? [{ ...v.source, excerpt: v.quote }] : [],
+  } as const;
+}
+
+export function workbookUnderstanding(v: ReturnType<typeof memoryAssertion>) {
+  return {
+    kind: 'observation', text: v.text, scope: v.scope, ttl: v.scope.validUntil ?? null, evidence_refs: v.evidence, sticky: true,
+  } as const;
+}
+
 export function understandingProjection(fact: FactSnapshot) {
   if (fact.type === 'learner.preference') return preferenceUnderstanding(fact.value);
-  if (fact.type === claimType) {
-    const v = claimValue(fact.value);
-    return v.version === 0
-      ? ({
-          kind: 'claim',
-          text: v.quote,
-          scope: { kind: 'unknown' },
-          ttl: null,
-          sticky: true,
-          evidence_refs: v.source ? [{ ...v.source, excerpt: v.quote }] : [],
-        } as const)
-      : { kind: v.category, text: v.text, scope: v.scope, ttl: v.valid_until, sticky: v.sticky, evidence_refs: v.evidence_refs };
-  }
+  if (fact.type === claimType) return claimUnderstanding(claimValue(fact.value));
   if (fact.type !== memoryAssertionType) return;
-  if (isExtractedUnderstanding(fact.value)) return extractedUnderstanding(fact.value);
-  const v = memoryAssertion(fact.value);
-  return {
-    kind: 'observation',
-    text: v.text,
-    scope: v.scope,
-    ttl: v.scope.validUntil ?? null,
-    evidence_refs: v.evidence,
-    sticky: true,
-  } as const;
+  return isExtractedUnderstanding(fact.value) ? extractedUnderstanding(fact.value) : workbookUnderstanding(memoryAssertion(fact.value));
 }
 
 export function citationExcerpt(source: Source, ref: ActivityCitation) {

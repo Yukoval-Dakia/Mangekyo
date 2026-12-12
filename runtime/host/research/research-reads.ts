@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { isExtractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import {
   listEffectRows, listFactsStatus, listLiveFactRows, listTombstonedIds, listWorkByFamily, listWorkRows,
   readFactCommandBirth, readFactOrigin, readFactsWithRevs, readFactWatermarkState, readSlotDerivations,
@@ -71,7 +72,8 @@ export const listScopedUnderstandingIds = async (tx: ReadTransaction, factType: 
     .filter(r => {
       const d = asObj(r.data);
       const scope = asObj(d?.scope);
-      return d?.version === '2' && !('belief' in d) && (scope?.kind === 'general' || (typeof scope?.object === 'string' && targets.has(scope.object)));
+      if (!d || !isExtractedUnderstanding(d) || 'belief' in d) return false;
+      return scope?.kind === 'general' || (scope?.kind === 'object' && typeof scope.object === 'string' && targets.has(scope.object));
     })
     .slice(0, 24)
     .map(r => ({ id: r.id as string }));
