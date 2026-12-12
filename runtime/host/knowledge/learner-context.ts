@@ -22,15 +22,15 @@ import { studioLearner, ulidExact } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
-const CONTEXT_FACT_TYPES = [
+const CONTEXT_FACT_TYPES = new Set([
   'companion.carePause', 'companion.persona', 'companion.claim', 'companion.mistakeCrystal', 'companion.memoryAssertion',
   'learner.preference', 'learner.playbook', 'plan.goal', 'activity.studyGoal', 'plan.rule',
   'content.disciplineContext', 'content.studyMethodTemplate', 'content.externalSource',
-] as const;
+]);
 
 const WATERMARK_RAW_TYPES = new Set(['activity.studyTurn', 'activity.workbookAttempt', 'learner.preference', 'companion.claim']);
 const WATERMARK_CONSOLIDATED_TYPES = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal']);
-const WATERMARK_ALL_TYPES = [...WATERMARK_RAW_TYPES, ...WATERMARK_CONSOLIDATED_TYPES] as const;
+const ASSEMBLY_TYPES = [...new Set([...CONTEXT_FACT_TYPES, ...WATERMARK_RAW_TYPES, ...WATERMARK_CONSOLIDATED_TYPES])];
 
 const STATIC_BLOCKS: Partial<Record<string, ContextBlockId>> = {
   'companion.persona': 'B1', 'learner.preference': 'B2', 'plan.goal': 'B3', 'activity.studyGoal': 'B3', 'plan.rule': 'B3',
@@ -178,13 +178,13 @@ export function createLearnerContextAssembler(
       const mask = SURFACE_BLOCK_MASKS[input.surface];
       const effectivePurposeMask = input.purposeMask.length ? input.purposeMask : mask.defaultPurposeMask;
 
-      const [authorized, allLive, watermarkRows] = await Promise.all([
-        listAuthorizedRows(tx, CONTEXT_FACT_TYPES, effectivePurposeMask),
+      const [authorized, allLive] = await Promise.all([
+        listAuthorizedRows(tx, ASSEMBLY_TYPES, effectivePurposeMask),
         listLiveFactRows(tx, { types: [...CONTEXT_FACT_TYPES] }),
-        listAuthorizedRows(tx, WATERMARK_ALL_TYPES, effectivePurposeMask),
       ]);
       const authorizedIds = new Set(authorized.map(r => r.id));
-      const rows = authorized.slice(0, 160);
+      // Raw turns must not displace context facts. The watermark still covers the full authorized history.
+      const rows = authorized.filter(row => CONTEXT_FACT_TYPES.has(row.type)).slice(0, 160);
 
       const omissionCounts = new Map<string, { blockId: ContextBlockId; cause: 'save_only' | 'purpose_denied'; count: number }>();
       for (const row of allLive) {
@@ -287,7 +287,8 @@ export function createLearnerContextAssembler(
       }
 
       let [rawMax, consolidatedMax] = [0n, 0n];
-      for (const r of watermarkRows) {
+      for (const r of authorized) {
+        if (!WATERMARK_RAW_TYPES.has(r.type) && !WATERMARK_CONSOLIDATED_TYPES.has(r.type)) continue;
         const t = BigInt(r.createdTick);
         if (WATERMARK_RAW_TYPES.has(r.type) && t > rawMax) rawMax = t;
         if (WATERMARK_CONSOLIDATED_TYPES.has(r.type) && t > consolidatedMax) consolidatedMax = t;
@@ -298,7 +299,7 @@ export function createLearnerContextAssembler(
       }];
 
       if (staleFallbackUsed) {
-        const freshRaw = watermarkRows
+        const freshRaw = authorized
           .filter(
             r => (r.type === 'activity.studyTurn' || r.type === 'activity.workbookAttempt') && BigInt(r.createdTick) > consolidatedMax,
           )

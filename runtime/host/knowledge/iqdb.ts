@@ -200,12 +200,10 @@ function resolveProposalConceptIds(
     if (!title) continue;
     const rawMerged = typeof d.merged_into === 'string' ? d.merged_into : typeof d.mergedInto === 'string' ? d.mergedInto : undefined;
     if (rawMerged) parentById.set(id, rawMerged);
+    // 提案只按名称查询，单侧的实体向量无法计算相似度。
     concepts.push({
       id: factId(id), kind: 'concept', canonicalName: title,
       aliases: Array.isArray(d.aliases) ? d.aliases.filter((a): a is string => typeof a === 'string') : [],
-      ...(d.embedding && typeof d.embedding === 'object'
-        ? { embedding: d.embedding as NonNullable<ResolvableEntityInput['embedding']> }
-        : {}),
       ...(rawMerged ? { merged_into: factId(rawMerged) } : {}),
     });
   }
@@ -637,7 +635,7 @@ export function openIqdb(
         const { snapshots, context } = await loadAuthoringBasis(tx, {
           mode, ...(conceptId ? { conceptId } : {}), ...(topic ? { topic } : {}),
           ...(sourceQuestionId ? { sourceQuestionId } : {}), ...(attemptId ? { attemptId } : {}),
-          scene: 'today_practice', surface: 'copilot',
+          surface: 'copilot',
         }, resolution.maySend);
         if (mode === 'mistake_variant' && raw.forceGenerate !== true && context.sourceQuestion?.id) {
           const edges: { id: FactId; edge: ReturnType<typeof parseKnowledgeEdge> }[] = [];

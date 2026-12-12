@@ -55,9 +55,9 @@ function resolveAccess(tx: ReadTransaction, recipient: WorkspaceSourceRecipient 
   };
 }
 
-export async function retrieveStudioContext(
-  tx: ReadTransaction, input: RetrievalInput, recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride, driver: Driver,
-  hard?: readonly HardStudyPoint[], now = new Date(), heldTargets?: ReadonlySet<string>,
+export async function openStudioRetrieval(
+  tx: ReadTransaction, anchors: readonly string[], recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride,
+  now = new Date(), heldTargets?: ReadonlySet<string>,
 ) {
   const access = resolveAccess(tx, recipient);
   const held = heldTargets ?? await listMemoryHolds(tx);
@@ -154,7 +154,7 @@ export async function retrieveStudioContext(
         topic = assertion.kind === 'misconception' ? 'misconception' : 'mastery';
       } else {
         const assertion = memoryAssertion(fact.value);
-        if (!matchesMemoryAssertionScope(assertion, now.toISOString(), undefined, input.anchors)) return;
+        if (!matchesMemoryAssertionScope(assertion, now.toISOString(), undefined, anchors)) return;
         if (!assertion.evidence.every(item => basis.some(ref => ref.id === item.id && ref.rev === item.rev && ref.epoch === item.accessEpoch))) return;
         text = short(assertion.text, 60);
         topic = 'misconception';
@@ -200,15 +200,23 @@ export async function retrieveStudioContext(
     return { point, witnesses: unique, pedagogy, ...(cluster ? { cluster } : {}) };
   }
 
+  return { held, now, openNode, openEdge, openCandidate };
+}
+
+export async function retrieveStudioContext(
+  tx: ReadTransaction, input: RetrievalInput, recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride, driver: Driver,
+  hard?: readonly HardStudyPoint[], now = new Date(), heldTargets?: ReadonlySet<string>,
+) {
+  const ports = await openStudioRetrieval(tx, input.anchors, recipient, now, heldTargets);
   let graph = { nodeCount: 0, edgeCount: 0, capped: false };
   const result = await retrieveStudyContext(
     tx, input,
     async (inner, request) => {
-      const recalled = await driver(inner, request, { held, now, openNode, openEdge, openCandidate });
+      const recalled = await driver(inner, request, ports);
       graph = recalled.graph;
       return recalled.items;
     },
-    held, hard,
+    ports.held, hard,
   );
   return { ...result, graph };
 }

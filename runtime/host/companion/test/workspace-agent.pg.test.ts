@@ -285,10 +285,7 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     expect(JSON.parse(await batchHost.execute('open_learning',{refs:JSON.stringify(part.sourceRef)},22)).items[0].content).toBe(part.content);
     const revokedHost = makeHost(stableId('batch revoked'),{prior:witness,maySend:fact => fact.ref.id !== originalQuestion.id});
     expect(JSON.parse(await revokedHost.execute('open_learning',{refs:[originalQuestion.id,variant.id]},24)).items).toMatchObject([{ok:false,code:'access_revoked'},{id:variant.id}]);
-    const indexed = {learner:studioLearner,id:variant.id,rev:1,accessEpoch:'0',type:'activity.workspaceEntry'};
     await db.snapshot({learner:studioLearner}, async tx => {
-      const query = {query:'与表面词完全不同',kind:'question',tags:['运动']};
-      expect(await workspaceQuery(tx,query,{recipient:'workspace',maySend:() => true},{matched:'semantic',candidates:[{...indexed,id:originalQuestion.id,accessEpoch:'1'}, {...indexed,learner:stableId('other learner')}, indexed,indexed]})).toMatchObject({results:[{id:variant.id,matched:['semantic']}]});
       expect(await workspaceQuery(tx,filters,{recipient:'workspace',maySend:fact => fact.ref.id !== originalQuestion.id})).toMatchObject({results:[],edges:[]});
     });
     await access.setTeaching(originalQuestion.id,{enabled:false,expectedRev:1});

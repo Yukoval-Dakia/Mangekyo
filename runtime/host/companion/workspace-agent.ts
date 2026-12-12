@@ -608,7 +608,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
         if (!actual || canonicalJsonString(actual) !== canonicalJsonString(basis)) return false;
       }
       if (!(await verifyRetentionBases(tx, retentionBasis, maySend))) return false;
-      const directOpen = name === 'open_learning' || (name === 'read_workspace' && value.sourceRef);
+      const directOpen = name === 'search_workspace' || name === 'open_learning' || (name === 'read_workspace' && value.sourceRef);
       for (const w of witnesses)
         options.track(w, w.id === todoBasis?.source.id || pythonAttempts || derivedSource || intakeImage || directOpen ? true : undefined);
       for (const w of bankWitnesses) options.track(w, true);
