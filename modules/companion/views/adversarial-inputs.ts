@@ -61,7 +61,7 @@ export function parseAdversarialInput(raw: unknown): AdversarialRequestInput {
   };
 }
 
-export function prepareAdversarialInput(snap: FlowGraphSnapshot, request: AdversarialRequestInput): PreparedAdversarialInput {
+export function prepareAdversarialInput(snap: FlowGraphSnapshot, request: AdversarialRequestInput, asOfAt: string): PreparedAdversarialInput {
   if (request.kind === 'spot_the_flaw') {
     const extracted = extractSpotTheFlawInput(snap, {
       ...(request.questionId !== undefined ? { questionId: request.questionId } : {}),
@@ -72,7 +72,7 @@ export function prepareAdversarialInput(snap: FlowGraphSnapshot, request: Advers
     return { kind: 'spot_the_flaw', input: extracted };
   }
   if (request.targetConceptId === undefined) throw new RequestError(400, '桥接类比需要目标概念标识。', 'invalid_input');
-  const bridge = extractMasteryBridgeInput(snap, { targetConceptId: request.targetConceptId });
+  const bridge = extractMasteryBridgeInput(snap, request.targetConceptId, independentConceptMasteryFromSnap(snap, asOfAt));
   if (!bridge) throw new RequestError(404, '目标概念不存在或当前不可授权读取。', 'invalid_input');
   if (!bridge.masteredAnchors.length) throw new RequestError(400, '缺少已彻底掌握（掌握度 ≥ 0.8）的旧稳锚点，无法生成个性化桥接类比。', 'invalid_input');
   return { kind: 'mastery_bridge', input: { ...bridge, ...(request.learnerStickingPoint !== undefined ? { learnerStickingPoint: request.learnerStickingPoint } : {}) } };
@@ -161,20 +161,21 @@ export function extractSpotTheFlawInput(
   };
 }
 
-export function extractMasteryBridgeInput(snap: FlowGraphSnapshot, options: { targetConceptId: string }): MasteryBridgeTarget | undefined {
-  const targetFact = snap.factsById.get(options.targetConceptId);
+export function extractMasteryBridgeInput(
+  snap: FlowGraphSnapshot, targetConceptId: string, masteryByConcept: ReadonlyMap<string, number>,
+): MasteryBridgeTarget | undefined {
+  const targetFact = snap.factsById.get(targetConceptId);
   const targetTitle = targetFact && entityKind(targetFact.data) === 'concept' ? factTitleOf(targetFact.data) : undefined;
   if (!targetTitle) return undefined;
-  const masteryByConcept = independentConceptMasteryFromSnap(snap);
   const anchors: { id: string; kind: 'concept'; title: string; mastery: number }[] = [];
   for (const fact of snap.factsById.values()) {
-    if (fact.id === options.targetConceptId || entityKind(fact.data) !== 'concept') continue;
+    if (fact.id === targetConceptId || entityKind(fact.data) !== 'concept') continue;
     const score = masteryByConcept.get(fact.id);
     const title = score !== undefined && score >= 0.8 ? factTitleOf(fact.data) : undefined;
     if (title) anchors.push({ id: fact.id, kind: 'concept', title, mastery: Math.round(score! * 1000) / 1000 });
   }
   return {
-    targetConceptId: options.targetConceptId,
+    targetConceptId,
     targetConceptTitle: targetTitle,
     masteredAnchors: anchors.sort((a, b) => b.mastery - a.mastery || a.id.localeCompare(b.id)).slice(0, 8),
   };

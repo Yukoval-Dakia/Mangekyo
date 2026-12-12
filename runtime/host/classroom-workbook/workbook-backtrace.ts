@@ -222,8 +222,10 @@ export function createAdversarialActivity(db: k.Db, deps: Omit<W3Deps, 'jobs'> =
     const request = parseAdversarialInput(raw);
     const resolution = (await hc.resolveAuthorizedProvider({ task: 'authoring', loadProvider: deps.loadProvider }))!;
     const { preparedInput, snapshots } = await host.snapshot(async tx => {
-      const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose, maySend: resolution.maySend });
-      return { preparedInput: prepareAdversarialInput(snap, request), snapshots };
+      const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, {
+        purpose: hc.purpose, maySend: resolution.maySend, workbookEvidence: request.kind === 'mastery_bridge',
+      });
+      return { preparedInput: prepareAdversarialInput(snap, request, new Date().toISOString()), snapshots };
     });
     return hc.runConfirmedEndpointEffect(
       db,

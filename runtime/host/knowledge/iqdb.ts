@@ -10,7 +10,7 @@ import {
   commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess, isFactNotFound, isFactReadDenied,
   listCompletedEffects, listLiveFactRows, readAvailable, readFactRevHistory, readFactsWithRevs, readLearnerClock,
   readSlotStatus, revalidateManifest, stableId,
-  type CommandHooks, type Db, type DbTransaction, type EvidenceEventV1, type FactId, type Json, type ReadContext,
+  type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type ReadContext,
   type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
@@ -58,7 +58,7 @@ import {
 } from '@mangekyo/module-content/views/question-state';
 import { findUnexposedVariantInPool } from '@mangekyo/module-content/views/variant-pool';
 import {
-  assignSelectionEventNovelty, buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection,
+  buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection,
   recallSelectionCandidates, sanitizeSelectionPlan,
   type QuestionSelectionPlan, type SelectionProbeSource, type SelectionQuestionMeta,
 } from '@mangekyo/module-learner/views/question-selection';
@@ -96,16 +96,6 @@ export type IqdbAuthoringDeps = {
   examSpec?: ExamSpecProfile;
   groundedPassageText?: string;
 };
-export type SelectionEvidenceAttempt = {
-  readonly submission: { readonly id: string; readonly rev: number };
-  readonly itemId?: string | undefined; readonly questionId: string;
-  readonly basisRefs: readonly { readonly id: string; readonly type?: string | undefined }[];
-  readonly occurredAt: string; readonly recordedTick: Tick; readonly helpLevel: string; readonly conceptId: string;
-  readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
-  readonly scoreNorm?: number | undefined; readonly errorStage?: string | undefined;
-  readonly criteria?: readonly unknown[] | undefined; readonly [key: string]: unknown;
-};
-
 const rec = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 const hasTeaching = (p: readonly string[]) => p.includes('teaching') || p.includes('all');
@@ -124,63 +114,6 @@ const tryParseQuestion = (fact: { type: string; value: Json } | undefined): Ques
         return asset.kind === 'question' ? asset : null;
       })
     : null;
-
-export function selectionEvidenceRows(attempts: readonly SelectionEvidenceAttempt[], snap?: FlowGraphSnapshot) {
-  const groups = new Map<string, SelectionEvidenceAttempt[]>();
-  for (const row of attempts) {
-    const key = `${row.submission.id}:${row.submission.rev}:${row.itemId ?? row.questionId}`;
-    const held = groups.get(key);
-    if (held) held.push(row);
-    else groups.set(key, [row]);
-  }
-  const grouped = [...groups.values()];
-  const novelties = assignSelectionEventNovelty(
-    grouped.map(([first]) => {
-      const type = first!.basisRefs.find(r => r.id === first!.questionId)?.type ?? snap?.factsById.get(first!.questionId)?.type ?? '';
-      const questionId = first!.itemId && (type === 'activity.workbookPaper' || type === 'activity.retentionPaper')
-        ? `${first!.questionId}#${first!.itemId}`
-        : first!.questionId;
-      return { questionId, occurredAt: first!.occurredAt, recordedTick: first!.recordedTick };
-    }),
-    snap,
-  );
-  const witnessedSubs = new Set(
-    grouped.filter(([r]) => r!.helpLevel !== 'unknown').map(([r]) => `${r!.submission.id}:${r!.submission.rev}`),
-  );
-  const events: EvidenceEventV1[] = [];
-  const omissions = new Map<
-    string,
-    { readonly ref: { readonly id: string; readonly rev: number }; readonly item_id?: string; readonly reason: string }
-  >();
-  grouped.forEach((rows, index) => {
-    const first = rows[0]!;
-    const itemId = first.itemId ?? first.questionId;
-    const subKey = `${first.submission.id}:${first.submission.rev}`;
-    if (first.helpLevel === 'unknown') {
-      const omitItem = first.itemId ?? (witnessedSubs.has(subKey) ? first.questionId : undefined);
-      omissions.set(`${subKey}:${omitItem ?? ''}`, {
-        ref: { id: first.submission.id, rev: first.submission.rev },
-        ...(omitItem ? { item_id: omitItem } : {}),
-        reason: 'unwitnessed-independence',
-      });
-      return;
-    }
-    events.push({
-      ref: `${first.submission.id}#${itemId}`, rev: first.submission.rev,
-      fact_ref: { id: first.submission.id, rev: first.submission.rev },
-      item_id: itemId, occurred_at: first.occurredAt,
-      concept_ids: [...new Set(rows.map(r => r.conceptId))].sort(),
-      item_novelty: novelties[index]!, help_level: first.helpLevel, outcome: first.outcome, claim_ids: [],
-      ...(first.scoreNorm === undefined ? {} : { score_norm: first.scoreNorm }),
-      ...((first.outcome === 'incorrect' || first.outcome === 'partial') && first.errorStage !== undefined
-        ? { error_stage: first.errorStage }
-        : {}),
-      ...(first.criteria?.length ? { criteria: first.criteria } : {}),
-    } as EvidenceEventV1);
-  });
-  events.sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at) || a.ref.localeCompare(b.ref));
-  return { events, omissions: [...omissions.values()] };
-}
 
 export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<ReadonlySet<string>> {
   const [teachingRows, assessmentPapers] = await Promise.all([
@@ -436,7 +369,7 @@ export function openIqdb(
       if (!input.questionRefs.length) {
         const prepared = await host.snapshot(async tx => {
           await assertDeletionWatermark(tx, watermark);
-          const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose });
+          const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose, workbookEvidence: Boolean(authoring?.pythonHost) });
           const questions = await listQuestions(tx, true);
           const authQ = new Set<string>(questions.map(q => q.id));
           const authorizedSnap: FlowGraphSnapshot = {

@@ -57,7 +57,7 @@ import {
   violatesTextbookBlockAnchor,
 } from '@mangekyo/module-content/views/workspace-slice';
 import type { ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
-import { projectRecordFlow, projectTextbookShelf } from '@mangekyo/module-learner/views/record-flow';
+import { projectTextbookShelf, recordFlowAttempts } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
 import type { TextbookMasteryScope } from '@mangekyo/module-learner/views/textbook-mastery';
 import {
@@ -315,11 +315,11 @@ async function readTransitionPrimer(
       neighbor.direction === 'out' && (neighbor.relation === 'prereq_of' || neighbor.relation === 'prerequisite') && linked.has(neighbor.targetId));
     const interleaved = neighbors.some(neighbor =>
       isLinkEdgeKind(neighbor.relation) && neighbor.targetId !== page.id && snap.factsById.get(neighbor.targetId)?.type === textbookPageType);
-    const lastTouch = projectRecordFlow(concept.conceptId, snap)?.attempts
-      .map(attempt => attempt.occurredAt).filter((at): at is string => at !== null).sort().at(-1);
-    const days = lastTouch ? Math.floor((Date.now() - Date.parse(lastTouch)) / DAY_MS) : Number.NaN;
     const relation = prereq ? 'prerequisite' : interleaved ? 'cross_chapter_interleaving' : null;
-    if (relation) concepts.push({ ...concept, daysSinceLastTouch: days, relation });
+    if (!relation) continue;
+    const lastTouch = recordFlowAttempts(concept.conceptId, snap).find(attempt => attempt.occurredAt)?.occurredAt;
+    const days = lastTouch ? Math.floor((Date.now() - Date.parse(lastTouch)) / DAY_MS) : Number.NaN;
+    concepts.push({ ...concept, daysSinceLastTouch: days, relation });
   }
   return selectTransitionPrimer({ ...(campaignPhase !== undefined ? { campaignPhase } : {}), openingTitle: page.title, concepts });
 }

@@ -2,6 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { expect } from 'vitest';
 import { commandId, factId, type FactId, type Revision, type Tick } from '../../../../kernel/src/declarations/ids.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
+import { readLearnerClock } from '@mangekyo/kernel/host-api';
+import { buildSelectionEvidenceSlice } from '@mangekyo/module-learner/views/question-selection';
+import { loadAuthorizedRecordFlowSnapshot } from '../../core/record-flow.ts';
 import { openIqdb } from '../../knowledge/iqdb.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { openTransparency } from '../../research/transparency.ts';
@@ -63,9 +66,13 @@ studioPgTest('W3 host: today campaign/reentry, metacognition, folding, backtrace
   const injectedProvider = { ...mockProviderSettings({ id: 'w3-mock', baseUrl: 'http://127.0.0.1:3425/v1', model: 'w3-mock-model', reasoningEffort: 'low', apiKey: '' }), allowSearch: false };
   const spotPayload = { title: '找漏洞', flawedSteps: [{ statement: '第一步代入' }, { statement: '第二步错用连续性' }], plausibleConclusion: '结论 1', checkpoint: { flawedStepNumber: 2, divergencePoint: '第二步', hiddenTrapReason: '连续性未验证', correctionDirection: '先验证连续性' }, sourceIds: [q1] };
   const bridgePayload = { anchorId: cSolid, headline: '用除法理解极限比值', bridgeExplanation: '先看整数除法再过渡到极限比值', structuralMappings: [{ anchorElement: '被除数', targetElement: '分子', whyItMaps: '同作比值上项' }, { anchorElement: '除数', targetElement: '分母', whyItMaps: '同作比值下项' }], analogyLimits: ['分母趋零不能直接代入'], quickCheckPrompt: 'sin(x)/x 在 x=0 处能否直接代入？' };
+  const bridgeRequests: string[] = [];
   let providerAvailable = true, isPaused = false;
   const organizer = openOrganizer(db, activity, plan, createStudioCommandHooks(), { paused: async () => isPaused }), transparency = openTransparency(db), iqdb = openIqdb(db, false, wb.issueBank, content, createStudioCommandHooks(), activity, capture);
-  const pack = w3RoutePack(db, wb.issueBank, { loadProvider: async () => (providerAvailable ? injectedProvider : null), transport: async (_url, reqBody) => ({ content: JSON.stringify(reqBody.includes('masteredAnchors') ? bridgePayload : spotPayload) }) });
+  const pack = w3RoutePack(db, wb.issueBank, { loadProvider: async () => (providerAvailable ? injectedProvider : null), transport: async (_url, reqBody) => {
+    if (reqBody.includes('masteredAnchors')) bridgeRequests.push(reqBody);
+    return { content: JSON.stringify(reqBody.includes('masteredAnchors') ? bridgePayload : spotPayload) };
+  } });
   const { origin: base, close } = await startStudioHttp(db, { organizer, transparency, iqdb, routePacks: [pack] });
   const api = studioJsonApi<Record<string, unknown>>(base, { strict: true }), get = (path: string) => api('GET', path), post = (path: string, input: unknown) => api('POST', path, input);
   try {
@@ -131,14 +138,55 @@ studioPgTest('W3 host: today campaign/reentry, metacognition, folding, backtrace
     providerAvailable = false;
     expect((await adv({ requestId: 'w3-adv-noprov', kind: 'spot_the_flaw', questionId: q1 })).status).toBe(503);
     providerAvailable = true;
+    const bridge = (requestId: string) => adv({ requestId, kind: 'mastery_bridge', targetConceptId: c1 });
+    const independent = () => db.snapshot({ learner: studioLearner }, async tx => {
+      const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'teaching', workbookEvidence: true });
+      const { slice } = buildSelectionEvidenceSlice({
+        clockWatermark: await readLearnerClock(tx), asOfAt: new Date().toISOString(), exposureLocks: [], candidates: [], snap,
+      });
+      return slice.events.filter(e => e.concept_ids.includes(cSolid) && e.help_level === 'independent').map(e => e.ref);
+    });
+    expect(await independent()).toEqual([]);
+    // The two correct itA submissions above lack a displayed-question receipt.
+    expect((await bridge('unwitnessed')).status).toBe(400);
+    expect(bridgeRequests).toHaveLength(0);
+    for (const [index, prompt, answer] of [[1, '计算 8/2', 4], [2, '计算 15/3', 5]] as const) {
+      const q = id('anchor-question-' + index), paper = id('anchor-paper-' + index), attempt = id('anchor-attempt-' + index);
+      await send('content.saveQuestion', q, { id: q, purpose: 'teaching', asset: questionAsset(prompt, prompt) }, 'teaching');
+      const from = await use(q);
+      await send('content.createKnowledgeEdge', 'link-' + index, {
+        id: id('anchor-edge-' + index), purpose: 'teaching', edge: {
+          kind: 'targets_concept', scope: 'arith', from: { kind: 'question', sourceUse: from },
+          to: { kind: 'concept', sourceUse: cSolidUse }, sourceUses: [from, cSolidUse],
+        },
+      }, 'teaching');
+      await send('activity.saveWorkbookPaper', paper, {
+        id: paper, data: { title: prompt, materialId: null, savedAt: dayAt(1, 13), questions: [numQ('n', prompt, answer, q)] },
+      }, 'storage');
+      const granted = await send('activity.setWorkspaceTeaching', 'teach-' + paper, { id: paper, expectedRev: 1, enabled: true }, 'storage');
+      await displayPaperItems(wb, paper, granted.wrote[0]!.rev, ['n']);
+      await send('activity.submitWorkbookAttempt', attempt, {
+        id: attempt, data: { paperId: paper, requestId: 'displayed-' + index, submittedAt: dayAt(1, 14, index), answers: { n: String(answer) } },
+      }, 'storage');
+      await send('activity.setWorkspaceTeaching', 'teach-' + attempt, { id: attempt, expectedRev: 1, enabled: true }, 'storage');
+      expect(await independent()).toHaveLength(index);
+      if (index === 1) expect((await bridge('only-one-independent')).status).toBe(400);
+    }
     expect(await adv({ requestId: 'w3-adv-bridge-ok', kind: 'mastery_bridge', targetConceptId: c1, learnerStickingPoint: '不懂极限比值' })).toMatchObject({ status: 200, body: { analogy: { kind: 'mastery_bridge', anchorId: cSolid } } });
     expect((await adv({ requestId: 'w3-adv-bridge-ok', kind: 'mastery_bridge', targetConceptId: c1, learnerStickingPoint: '改了卡点' })).status).toBe(409);
+    expect(bridgeRequests).toHaveLength(1);
+    expect(bridgeRequests[0]).toContain('整数除法');
     expect((await adv({ requestId: 'w3-adv-bridge-none', kind: 'mastery_bridge', targetConceptId: cSolid })).status).toBe(400);
     expect(await adv({ requestId: 'w3-adv-spot-1', kind: 'spot_the_flaw', questionId: q1 })).toMatchObject({ status: 200, body: { activity: { kind: 'spot_the_flaw', title: '找漏洞', checkpoint: { flawedStepNumber: 2 } } } });
     expect((await adv({ requestId: 'w3-adv-spot-1', kind: 'spot_the_flaw', questionId: q1 })).status).toBe(200);
     expect((await adv({ requestId: 'w3-adv-spot-1', kind: 'mastery_bridge', targetConceptId: c1 })).status).toBe(409);
     expect((await adv({ requestId: 'w3-adv-spot-1', kind: 'spot_the_flaw', questionId: q3 })).status).toBe(409);
     expect([400, 404]).toContain((await adv({ requestId: 'w3-adv-missing', kind: 'spot_the_flaw', questionId: '0000000000000000000000000Z' })).status);
+
+    await mutateFactAccess(db, id('anchor-attempt-2'), { purpose: ['storage'] });
+    expect(await independent()).toEqual([id('anchor-attempt-1') + '#n']);
+    expect((await bridge('revoked')).status).toBe(400);
+    expect(bridgeRequests).toHaveLength(1);
 
     const nm = (p: string, body: unknown) => post(`/api/papers/${p}/items/it1/near-miss-verify`, body);
     expect((await nm(paper1, { kind: 'x' })).status).toBe(400);

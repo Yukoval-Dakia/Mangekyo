@@ -2,7 +2,7 @@ import type { CanonicalEvidenceSliceV1, CriterionObservationV2, EvidenceEventV1,
 import { crisisScopeFromSnap, FLOW_FACT_TYPES, type FlowGraphSnapshot } from './record-flow.ts';
 import type { SliceOmission } from './evidence-refs.ts';
 import {
-  cognitiveRebuttal, cognitiveRebuttalType, eventAttributionStatus, formalItemCriteriaV2,
+  cognitiveRebuttal, cognitiveRebuttalType, eventAttributionStatus, eventKcOutcome, eventKcPartialScore, formalItemCriteriaV2,
   projectCognitiveRebuttalsIntoEvents, type CognitiveRebuttalRecord,
 } from './evidence-slice-v2.ts';
 import type { CognitionRankedProbe } from './retention.ts';
@@ -107,6 +107,7 @@ const FLOW_FACT_TYPE_SET = new Set<string>(FLOW_FACT_TYPES);
 const EXPOSED_ELIM = new Set<EliminatedQuestionPlanItem['reasonCode']>(['exposed_attempted', 'exposed_posttest', 'exposed_help', 'variant_spoiled']);
 const VALID_STAGES = new Set<string>(ERROR_STAGE_ORDER);
 const VALID_HELP = new Set(['independent', 'hinted', 'hint_l1', 'hint_l2', 'solution_seen']);
+const witnessedHelp = (level: string): level is Exclude<EvidenceEventV1['help_level'], 'unknown'> => VALID_HELP.has(level);
 const SPOIL_MASK: Readonly<Record<SpoilsNext, number>> = { none: 0, latter: 1, former: 2, both: 3, unknown: 3 };
 const WEAKNESS_BY_LEVEL: Readonly<Record<string, number>> = { unknown: 0.15, fragile: 0.3, developing: 0.18 };
 const TAG_META = {
@@ -657,27 +658,77 @@ function forEachAuthorizedAttemptFeedback(
   }
 }
 
+export type SelectionEvidenceAttempt = {
+  readonly submission: { readonly id: string; readonly rev: number };
+  readonly itemId?: string | undefined; readonly questionId: string;
+  readonly basisRefs: readonly { readonly id: string; readonly type?: string | undefined }[];
+  readonly occurredAt: string; readonly recordedTick?: string; readonly helpLevel: string; readonly conceptId: string;
+  readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
+  readonly scoreNorm?: number | undefined; readonly errorStage?: string | undefined;
+  readonly criteria?: readonly CriterionObservationV2[] | undefined; readonly [key: string]: unknown;
+};
+
+export function selectionEvidenceRows(attempts: readonly SelectionEvidenceAttempt[], snap?: FlowGraphSnapshot) {
+  const groups = new Map<string, SelectionEvidenceAttempt[]>();
+  for (const row of attempts) {
+    const key = `${row.submission.id}:${row.submission.rev}:${row.itemId ?? row.questionId}`;
+    const held = groups.get(key);
+    if (held) held.push(row);
+    else groups.set(key, [row]);
+  }
+  const grouped = [...groups.values()];
+  const novelties = assignSelectionEventNovelty(
+    grouped.map(([first]) => {
+      const type = first!.basisRefs.find(r => r.id === first!.questionId)?.type ?? snap?.factsById.get(first!.questionId)?.type ?? '';
+      const questionId = first!.itemId && (type === 'activity.workbookPaper' || type === 'activity.retentionPaper')
+        ? `${first!.questionId}#${first!.itemId}`
+        : first!.questionId;
+      return { questionId, occurredAt: first!.occurredAt, ...(first!.recordedTick && { recordedTick: first!.recordedTick }) };
+    }),
+    snap,
+  );
+  const witnessedSubs = new Set(
+    grouped.filter(([r]) => VALID_HELP.has(r!.helpLevel)).map(([r]) => `${r!.submission.id}:${r!.submission.rev}`),
+  );
+  const events: LearnerEvidenceEvent[] = [];
+  const omissions = new Map<string, SliceOmission>();
+  grouped.forEach((rows, index) => {
+    const first = rows[0]!;
+    const itemId = first.itemId ?? first.questionId;
+    const subKey = `${first.submission.id}:${first.submission.rev}`;
+    if (!rows.every(r => r.helpLevel === first.helpLevel) || !witnessedHelp(first.helpLevel)) {
+      const omitItem = first.itemId ?? (witnessedSubs.has(subKey) ? first.questionId : undefined);
+      omissions.set(`${subKey}:${omitItem ?? ''}`, {
+        ref: { id: first.submission.id, rev: first.submission.rev },
+        ...(omitItem ? { item_id: omitItem } : {}),
+        reason: 'unwitnessed-independence',
+      });
+      return;
+    }
+    const concept_ids = uniqueSorted(rows.map(r => r.conceptId));
+    const { outcome, criteria, errorStage } = first;
+    events.push({
+      ref: `${first.submission.id}#${itemId}`, rev: first.submission.rev,
+      fact_ref: { id: first.submission.id, rev: first.submission.rev },
+      item_id: itemId, occurred_at: first.occurredAt, concept_ids,
+      item_novelty: novelties[index]!, help_level: first.helpLevel, outcome, claim_ids: [],
+      ...(first.scoreNorm === undefined ? {} : { score_norm: first.scoreNorm }),
+      ...((outcome === 'incorrect' || outcome === 'partial') && errorStage && VALID_STAGES.has(errorStage)
+        ? { error_stage: errorStage as NonNullable<EvidenceEventV1['error_stage']> } : {}),
+      ...(criteria?.length ? { criteria } : {}),
+      attribution_status: eventAttributionStatus({ concept_ids, ...(criteria?.length ? { criteria } : {}) }),
+    });
+  });
+  events.sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at) || compareId(a.ref, b.ref));
+  return { events, omissions: [...omissions.values()] };
+}
+
 function deriveEventsFromSnap(snap: FlowGraphSnapshot | undefined, asOfAt: string) {
   if (!snap) return { events: [] as LearnerEvidenceEvent[], omissions: [] as SliceOmission[] };
   const asOfMs = Date.parse(asOfAt);
   const conceptsByQuestion = conceptsByQuestionMap(snap);
   const releaseCache = new Map<Record<string, unknown>, ReturnType<typeof extractReleaseCriteriaByItem>>();
-  const omissions: SliceOmission[] = [];
-  const omittedKeys = new Set<string>();
-  const rows: {
-    fact: { readonly id: string; readonly createdTick?: string };
-    itemId: string;
-    questionId: string;
-    conceptIds: readonly string[];
-    occurredAt: string;
-    occurredMs: number;
-    helpRaw: string | null;
-    verdict: string;
-    stageRaw: string;
-    scoreNorm: number | null;
-    factRev: number;
-    criteria?: readonly CriterionObservationV2[];
-  }[] = [];
+  const rows: SelectionEvidenceAttempt[] = [];
 
   forEachAuthorizedAttemptFeedback(snap, ({ fact, data, paperData, row, itemId, questionId }) => {
     const occurredAt = str(data.submittedAt) || str(data.occurredAt) || str(data.recordedAt);
@@ -696,125 +747,57 @@ function deriveEventsFromSnap(snap: FlowGraphSnapshot | undefined, asOfAt: strin
       const kept = c.kc_links.filter(l => snap.factsById.has(l.kc_id));
       return kept.length ? [{ ...c, kc_links: kept }] : [];
     });
-    const criterionKcs = authorizedCriteria ? authorizedCriteria.flatMap(c => c.kc_links.map(l => l.kc_id)) : [];
-    const conceptIds = formalHasKcLinks
-      ? uniqueSorted(criterionKcs)
-      : uniqueSorted([...(conceptsByQuestion.get(questionId) ?? []), ...criterionKcs]);
-    const helpRaw = str(row.helpLevel) || str(data.helpLevel);
-
-    if (!VALID_HELP.has(helpRaw) || !conceptIds.length) {
-      if (!VALID_HELP.has(helpRaw) && conceptIds.length) {
-        const key = `${fact.id}:${fact.rev}:${itemId}`;
-        if (!omittedKeys.has(key)) {
-          omittedKeys.add(key);
-          omissions.push({ ref: { id: fact.id, rev: fact.rev }, item_id: itemId, reason: 'unwitnessed-independence' });
-        }
-      }
+    const criterionKcs = authorizedCriteria?.flatMap(c => c.kc_links.map(l => l.kc_id)) ?? [];
+    const mapped = formalHasKcLinks ? criterionKcs : [...(conceptsByQuestion.get(questionId) ?? []), ...criterionKcs];
+    const witness = snap.workbookEvidence?.get(`${fact.id}:${fact.rev}:${itemId}`);
+    const helpLevel = snap.workbookEvidence ? witness?.helpLevel ?? 'unknown' : str(row.helpLevel) || str(data.helpLevel);
+    const assessed = assessment?.hasFormalOutcomes ? formal : undefined;
+    const av = str(assessment?.verdict), rv = str(row.result);
+    const verdict = assessed?.outcome ?? (av || rv);
+    const score = assessed ? assessed.scoreNorm : scoreNormOf(assessment?.scoreText, row, Boolean(av) && av !== rv);
+    for (const conceptId of uniqueSorted(mapped)) {
+      if (witness && !witness.concepts.has(conceptId)) continue;
       rows.push({
-        fact,
-        itemId,
-        questionId,
-        conceptIds,
-        occurredAt,
-        occurredMs,
-        helpRaw: null,
-        factRev: fact.rev,
-        verdict: '',
-        stageRaw: '',
-        scoreNorm: null,
+        submission: { id: fact.id, rev: fact.rev }, basisRefs: [], itemId, questionId, occurredAt, conceptId, helpLevel,
+        ...(fact.createdTick ? { recordedTick: fact.createdTick } : {}),
+        outcome: verdict === 'correct' || verdict === 'incorrect' || verdict === 'partial' ? verdict : 'unknown',
+        errorStage: assessed ? assessed.errorStage : str(assessment?.errorStage) || str(row.errorStage),
+        scoreNorm: score ?? undefined, criteria: assessed ? authorizedCriteria : undefined,
       });
-      return;
     }
-    const baseRow = { fact, itemId, questionId, conceptIds, occurredAt, occurredMs, helpRaw, factRev: fact.rev };
-    if (assessment?.hasFormalOutcomes && formal) {
-      rows.push({
-        ...baseRow, verdict: formal.outcome, stageRaw: formal.errorStage ?? '',
-        scoreNorm: formal.scoreNorm, criteria: authorizedCriteria ?? [],
-      });
-      return;
-    }
-    const av = str(assessment?.verdict);
-    const rv = str(row.result);
-    rows.push({
-      ...baseRow, verdict: av || rv, stageRaw: str(assessment?.errorStage) || str(row.errorStage),
-      scoreNorm: scoreNormOf(assessment?.scoreText, row, Boolean(av) && av !== rv),
-    });
   });
-
-  rows.sort((a, b) => a.occurredMs - b.occurredMs || compareId(a.fact.id, b.fact.id) || compareId(a.itemId, b.itemId));
-  const novelties = assignSelectionEventNovelty(
-    rows.map(r => ({
-      questionId: r.questionId, occurredAt: r.occurredAt, ...(r.fact.createdTick ? { recordedTick: r.fact.createdTick } : {}),
-    })),
-    snap,
-  );
-  const events: LearnerEvidenceEvent[] = [];
-  rows.forEach((row, index) => {
-    if (row.helpRaw === null || !row.conceptIds.length) return;
-    const outcome: LearnerEvidenceEvent['outcome'] =
-      row.verdict === 'correct' ? 'correct' : row.verdict === 'incorrect' ? 'incorrect' : row.verdict === 'partial' ? 'partial' : 'unknown';
-    const criteria = row.criteria?.length ? row.criteria : undefined;
-    events.push({
-      ref: `${row.fact.id}#${row.itemId}`, rev: row.factRev, fact_ref: { id: row.fact.id, rev: row.factRev },
-      item_id: row.itemId, occurred_at: row.occurredAt, concept_ids: row.conceptIds, item_novelty: novelties[index]!,
-      help_level: row.helpRaw as Exclude<EvidenceEventV1['help_level'], 'unknown'>, outcome, claim_ids: [],
-      ...(row.scoreNorm !== null ? { score_norm: row.scoreNorm } : {}),
-      ...((outcome === 'incorrect' || outcome === 'partial') && VALID_STAGES.has(row.stageRaw)
-        ? { error_stage: row.stageRaw as NonNullable<EvidenceEventV1['error_stage']> } : {}),
-      ...(criteria ? { criteria } : {}),
-      attribution_status: eventAttributionStatus({ concept_ids: row.conceptIds, ...(criteria ? { criteria } : {}) }),
-    });
-  });
+  const { events, omissions } = selectionEvidenceRows(rows, snap);
   const rebuttals: CognitiveRebuttalRecord[] = [];
   for (const fact of snap.factsById.values()) {
     if (fact.type !== cognitiveRebuttalType) continue;
     try { rebuttals.push({ id: fact.id, rev: fact.rev, data: cognitiveRebuttal(fact.data) }); } catch { continue; }
   }
-  const projected = rebuttals.length
-    ? (projectCognitiveRebuttalsIntoEvents(events as unknown as EvidenceEventV2[], rebuttals, asOfAt) as unknown as LearnerEvidenceEvent[])
-    : events;
+  if (!rebuttals.length) return { events, omissions };
+  const projected = projectCognitiveRebuttalsIntoEvents(events as unknown as EvidenceEventV2[], rebuttals, asOfAt);
   projected.sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at) || compareId(a.ref, b.ref));
-  return { events: projected, omissions };
+  return { events: projected as unknown as LearnerEvidenceEvent[], omissions };
 }
 
-/** Unassisted concept mastery scores derived from authorized workbook attempts. */
-export function independentConceptMasteryFromSnap(snap: FlowGraphSnapshot): ReadonlyMap<string, number> {
-  const conceptsByQuestion = conceptsByQuestionMap(snap);
-  const helpedItems = new Set<string>();
-  for (const fact of snap.factsById.values()) {
-    if (fact.type !== 'activity.helpExposure') continue;
-    const data = rec(fact.data);
-    const stepKind = str(rec(data.step).kind);
-    const mount = rec(data.mount);
-    const paperId = str(mount.activityId) || str(rec(mount.issuance).id);
-    const itemId = str(rec(mount.item).itemId);
-    if (str(data.kind) === 'displayed' && stepKind && stepKind !== 'question' && paperId && itemId) helpedItems.add(`${paperId}:${itemId}`);
-  }
-  const totals = new Map<string, { sum: number; count: number }>();
-  forEachAuthorizedAttemptFeedback(snap, ({ fact, data, paperId, row, itemId, questionId }) => {
-    if (paperId && helpedItems.has(`${paperId}:${itemId}`)) return;
-    const helpRaw = str(row.helpLevel) || str(data.helpLevel);
-    if (helpRaw && helpRaw !== 'independent') return;
-    const assessment = snap.assessmentsByKey.get(`${fact.id}:${itemId}`);
-    const formal = assessment?.criteria?.length ? formalItemCriteriaV2(assessment.criteria) : undefined;
-    const verdict = formal?.outcome ?? assessment?.verdict ?? str(row.result);
-    const score =
-      typeof formal?.scoreNorm === 'number' && Number.isFinite(formal.scoreNorm)
-        ? clamp(formal.scoreNorm, 0, 1)
-        : verdict === 'correct'
-          ? 1
-          : verdict === 'incorrect'
-            ? 0
-            : null;
-    if (score === null) return;
-    for (const conceptId of conceptsByQuestion.get(questionId) ?? []) {
-      const prev = totals.get(conceptId) ?? { sum: 0, count: 0 };
-      prev.sum += score;
-      prev.count += 1;
-      totals.set(conceptId, prev);
+// A bridge needs two distinct independent responses. Use the same item, rubric,
+// authorization and omission rules as selection before scoring the anchor.
+export function independentConceptMasteryFromSnap(snap: FlowGraphSnapshot, asOfAt: string): ReadonlyMap<string, number> {
+  if (!snap.workbookEvidence) return new Map();
+  const totals = new Map<string, Map<string, number>>();
+  for (const event of deriveEventsFromSnap(snap, asOfAt).events) {
+    if (event.help_level !== 'independent' || event.claim_ids.length) continue;
+    for (const conceptId of event.concept_ids) {
+      const outcome = eventKcOutcome(event, conceptId);
+      if (outcome === 'unknown') continue;
+      const scores = totals.get(conceptId) ?? new Map<string, number>();
+      scores.set(event.ref, outcome === 'partial' ? eventKcPartialScore(event, conceptId) : Number(outcome === 'correct'));
+      totals.set(conceptId, scores);
     }
-  });
-  return new Map([...totals].filter(([, agg]) => agg.count >= 2).map(([cid, agg]) => [cid, agg.sum / agg.count]));
+  }
+  const result = new Map<string, number>();
+  for (const [id, scores] of totals) {
+    if (scores.size >= 2) result.set(id, [...scores.values()].reduce((a, b) => a + b, 0) / scores.size);
+  }
+  return result;
 }
 
 const isLockResult = (input: readonly ExposureLock[] | readonly string[] | UnifiedExposureLockResult): input is UnifiedExposureLockResult =>

@@ -11,6 +11,7 @@ import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import { independentConceptMasteryFromSnap } from '@mangekyo/module-learner/views/question-selection';
 import { extractMasteryBridgeInput, extractSpotTheFlawInput } from '@mangekyo/module-companion/views/adversarial-inputs';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
@@ -75,7 +76,7 @@ export async function dispatchFacultySignals(input: {
       listLiveFacts(tx, { types: ['activity.classroom'], jsonField: ['status', 'active'], limit: 24 }),
       listLiveFacts(tx, { types: [blackboardEntryType], jsonField: ['kind', 'finding'], limit: 60 }),
       scanStickyFactIds(tx),
-      loadAuthorizedRecordFlowSnapshot(tx, { purpose: PURPOSE }),
+      loadAuthorizedRecordFlowSnapshot(tx, { purpose: PURPOSE, workbookEvidence: true }),
     ]);
     const read = createAuthorizedFactReader(tx, PURPOSE, () => true);
     const activeTopics = new Set<string>();
@@ -165,9 +166,10 @@ export async function dispatchFacultySignals(input: {
       }
     }
     if (!adversarial) {
+      const mastery = independentConceptMasteryFromSnap(flow.snap, new Date().toISOString());
       for (const candidate of weakTopics) {
         if (!candidate.conceptId) continue;
-        const bridge = extractMasteryBridgeInput(flow.snap, { targetConceptId: candidate.conceptId });
+        const bridge = extractMasteryBridgeInput(flow.snap, candidate.conceptId, mastery);
         const dedupKey = `adv-bridge-${candidate.conceptId}`;
         if (bridge && bridge.masteredAnchors.length > 0 && !dismissed.has(dedupKey)) {
           adversarial = {

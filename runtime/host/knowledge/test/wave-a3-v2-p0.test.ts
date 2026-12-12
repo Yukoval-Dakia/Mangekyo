@@ -6,7 +6,7 @@ import { isCanonicalEvidenceSlice, isCanonicalEvidenceSliceV2 } from '../../../.
 import { readConceptAttemptEvidence } from '../../../../modules/activity/views/concept-evidence.ts';
 import { buildGraphMasteryBatch, graphMasteryEvaluator } from '../../../../modules/activity/views/graph-mastery-evidence.ts';
 import { conceptLinksFromSnap } from '@mangekyo/module-content/views/knowledge-edge';
-import { selectionEvidenceRows } from '../iqdb.ts';
+import { selectionEvidenceRows } from '@mangekyo/module-learner/views/question-selection';
 import { buildCanonicalEvidenceSliceV2, adaptV1SliceToV2, adaptV2SliceToV1, formalItemCriteriaV2 } from '../../../../modules/learner/views/evidence-slice-v2.ts';
 import { extractConceptForecastSignals, projectBatchConceptMastery } from '../../../../modules/learner/views/knowledge-mastery.ts';
 import { buildSelectionEvidenceSlice, finalizeQuestionSelection, recallSelectionCandidates, sanitizeSelectionPlan } from '../../../../modules/learner/views/question-selection.ts';
