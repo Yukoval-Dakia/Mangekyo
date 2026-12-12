@@ -112,7 +112,7 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
       confirmedByLearner: true, purpose: 'teaching', items: [item] })).status).toBe(201);
     const cards = async () => (await intake.questionCards(material.id)).questionCards[0];
     const [activity] = await loadStudioTestModules('activity');
-    const app = await startStudioHttp(db, {}, { sessions: await openStudio(db, activity) });
+    const app = await startStudioHttp(db, { intake, workbook }, { sessions: await openStudio(db, activity) });
     try {
       const session = studioJsonApi<Record<string, any>>(app.origin);
       const ask = (question: string, key: string, extra = {}) => session('POST', '/api/sessions', {
@@ -128,7 +128,7 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
       expect(stale.body.proposal.edit.text).toBe('C');
       expect(await cards()).toMatchObject({ studentAnswer: { text: 'D' }, historicalGrade: { verdict: 'incorrect' } });
       expect((await ask('第3题我当时选的是 B，不是 A，帮我改过来。', 'mismatch')).body.proposal).toBeUndefined();
-      const save = (data: unknown) => post(material.id, data, 'correction');
+      const save = (data: unknown) => session('POST', `/api/materials/${material.id}/correction`, data);
       expect((await Promise.all([save(edit), save(edit)])).map(x => x.status)).toEqual([200, 200]);
       expect((await save(stale.body.proposal.edit)).status).toBe(409);
       expect(await cards()).toMatchObject({ studentAnswer: { text: 'B', learnerCorrected: true }, historicalGrade: { verdict: 'correct' } });
