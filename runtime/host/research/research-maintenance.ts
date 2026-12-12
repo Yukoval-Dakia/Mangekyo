@@ -9,7 +9,7 @@ import { gardenQuestionMetadataWithModel } from '@mangekyo/teaching/skills/quest
 import { verifyAuthoredQuestionDraft } from '@mangekyo/teaching/skills/question-verifier-skill';
 import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
-import { applyFactWrites } from '@mangekyo/kernel/host-api';
+import { readRecordedCommand } from '@mangekyo/kernel/host-api';
 import { isUneditedCompanionDraft } from '@mangekyo/kernel/host-api';
 import {
   commandId, createAuthorizedFactReader, factId, isFactNotFound, listEffectRows, listFactIds, listLiveFactRows,
@@ -48,13 +48,13 @@ import {
 } from '@mangekyo/module-plan/views/question-meta-gardening';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { confirmedEndpointCall, RequestError, resolveAuthorizedProvider, type EndpointFailure } from '../core/endpoint-kit.ts';
-import { storageRead, studioHost } from '../core/identity.ts';
+import { storageRead, studioHost, studioModule } from '../core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import type { LiftRecomputeResult } from './playbook-lift-runner.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
-import { factExists, isRecord, purposeAllows, recheckFactBasis } from './research-shared.ts';
+import { isRecord, purposeAllows, recheckFactBasis } from './research-shared.ts';
 import { currentResearchSettings, initialResearchSettings } from '../knowledge/research-settings.ts';
 
 export const MAINTENANCE_LABEL = 'knowledge-maintenance-v1';
@@ -70,7 +70,7 @@ const ZERO_COUNTS = {
   authoredTextbookPages: 0, authoredQuestions: 0, gardenedQuestionMeta: 0,
 };
 const EMPTY_ADDONS: LivingMineMaintenanceAddons = {
-  compressedEmergencyCards: 0, reinterpretedAttempts: 0, liveOverlayProposals: [],
+  compressedEmergencyCards: 0, liveOverlayProposals: [],
 };
 
 export const skipMaintenance = (reason: string, extra?: { readonly basisDigest?: string; readonly failureCodes?: readonly string[] }) => ({
@@ -105,7 +105,6 @@ export type MaintenanceCompressionCandidate = Required<
 export type ReinterpretationEvidence = RetroactiveReinterpretationInput;
 export type LivingMineMaintenanceAddons = {
   readonly compressedEmergencyCards: number;
-  readonly reinterpretedAttempts: number;
   readonly liveOverlayProposals: readonly Record<string, unknown>[];
 };
 type FlowSnapshotFact = {
@@ -260,7 +259,6 @@ export async function runLivingMineMaintenanceAddons(input: {
   readonly buildCommands: typeof buildAuthoredTextbookCommands;
 }): Promise<LivingMineMaintenanceAddons> {
   let compressedEmergencyCards = 0;
-  let reinterpretedAttempts = 0;
   const liveOverlayProposals: Record<string, unknown>[] = [];
   const candidate = gatherCompressionCandidates(input.snapshots, input.purpose, input.stickyIds).find(compressionCandidateAllowed);
   if (candidate && input.compress) {
@@ -302,7 +300,7 @@ export async function runLivingMineMaintenanceAddons(input: {
       if (effect?.outcome === 'ok') {
         for (const p of (effect.value as { proposals: readonly Record<string, unknown>[] }).proposals) {
           if (p.targetLayer !== 'live_overlay' || p.mutatesFrozenAttempt !== false || p.preservesSticky !== true) continue;
-          reinterpretedAttempts += 1;
+          if (!evidence.attempts.some(a => a.attemptId === p.attemptId)) continue;
           liveOverlayProposals.push(p);
         }
       }
@@ -310,7 +308,7 @@ export async function runLivingMineMaintenanceAddons(input: {
       /* frozen attempts are never touched */
     }
   }
-  return { compressedEmergencyCards, reinterpretedAttempts, liveOverlayProposals };
+  return { compressedEmergencyCards, liveOverlayProposals };
 }
 
 export function extractAttemptItemDurations(snapshots: Iterable<FactSnapshot>, questionId: FactId): number[] {
@@ -861,28 +859,31 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
               (deps.reinterpretAttempts ?? runRetroactiveReinterpretation)(e, { provider, requestId: opts.requestId }),
             buildCommands: buildAuthoredTextbookCommands,
           });
+    const completedAttempts = new Set<string>();
     if (addons.liveOverlayProposals.length) {
-      await host
-        .lockedTx(tx =>
-          tx.withLearnerWrite(async tick => {
-            for (const [idx, proposal] of addons.liveOverlayProposals.entries()) {
-              const propId = factId(stableId('live-overlay-proposal', runKey, String(idx)));
-              if (await factExists(tx, propId)) continue;
-              await applyFactWrites(
-                tx, tick,
-                [{
-                  kind: 'create', id: propId, factType: 'companion.liveOverlayProposal',
-                  data: { ...proposal, runKey, createdAt: new Date(nowMs).toISOString() } as unknown as Json,
-                  purpose: ['storage', readPurpose],
-                }],
-                { actor: 'companion', purpose: readPurpose, commandId: commandId(stableId('live-overlay-cmd', runKey, String(idx))) },
-                type => ({ type, schema: { parse: (v: Json) => v } }),
-              );
-            }
-          }),
-        )
-        .catch(() => undefined);
+      const companion = await studioModule('companion');
+      await host.lockedTx(async tx => {
+        await live(tx, force, clock().getTime(), settingsRevision, signal);
+        await recheckFacts(tx, snapshots.values(), maySend);
+        const sticky = await scanStickyFactIds(tx);
+        const propose = host.boundHandler([companion], hooks, tx);
+        for (const [idx, proposal] of addons.liveOverlayProposals.entries()) {
+          const attemptId = proposal.attemptId;
+          if (typeof attemptId !== 'string' || sticky.has(attemptId)) continue;
+          const id = factId(stableId('live-overlay-proposal', runKey, String(idx)));
+          const key = commandId(stableId('live-overlay-cmd', runKey, String(idx)));
+          const prior = (await readRecordedCommand(tx, key))?.input as { input?: { data?: { createdAt?: string } } } | undefined;
+          const createdAt = prior?.input?.data?.createdAt ?? new Date(nowMs).toISOString();
+          const receipt = await propose({
+            actor: 'companion', purpose: readPurpose, type: 'companion.proposeLiveOverlay', id: key,
+            input: { id, data: { ...proposal, runKey, createdAt } as Json },
+          });
+          if (receipt.state !== 'done' || !receipt.wrote.some(r => r.id === id)) throw new Error('再解读提议未保存。');
+          completedAttempts.add(attemptId);
+        }
+      });
     }
+    const progress = { compressedEmergencyCards: addons.compressedEmergencyCards, reinterpretedAttempts: completedAttempts.size };
 
     const gardenMeta = deps.gardenMeta ?? gardenQuestionMetadataWithModel;
     for (const selected of selectQuestionsForMetaGardening(gardenCandidates, { requireTeaching: force, limit: 2 })) {
@@ -919,7 +920,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const durableOutputs =
       counts.proposedEdges + counts.proposedTextbookUpdates +
       counts.authoredTextbookPages + counts.authoredQuestions + counts.gardenedQuestionMeta +
-      addons.compressedEmergencyCards + addons.reinterpretedAttempts + addons.liveOverlayProposals.length;
+      progress.compressedEmergencyCards + progress.reinterpretedAttempts;
     const hadSubstantiveProgress = durableOutputs > 0 && failureCodes.length === 0;
     const zeroOutputStreak = hadSubstantiveProgress ? 0 : lastBasisDigest === context.basisDigest ? lastZeroOutputStreak + 1 : 1;
     const { model, reportedModel, inputTokens, outputTokens, durationMs } = result.usage;
@@ -938,7 +939,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
             durationMs: durationMs + gardenUsage.durationMs, route: 'knowledge-maintenance', ranAtMs: nowMs,
             trigger: context.trigger, basisDigest: context.basisDigest, zeroOutputStreak, failureCodes,
             ...(failureCodes[0] ? { failureReason: failureCodes[0] } : {}),
-            ...(eventTrigger ? { eventTrigger } : {}), ...counts, ...addons,
+            ...(eventTrigger ? { eventTrigger } : {}), ...counts, ...progress,
           } as Json,
         }),
       ),
@@ -946,7 +947,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     return {
       ran: true as const, reason: context.trigger, basisDigest: context.basisDigest, zeroOutputStreak, failureCodes,
       rationale: plan.rationale, ...counts,
-      compressedEmergencyCards: addons.compressedEmergencyCards, reinterpretedAttempts: addons.reinterpretedAttempts,
+      ...progress,
     };
   };
 

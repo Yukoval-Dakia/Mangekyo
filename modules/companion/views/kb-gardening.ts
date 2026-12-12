@@ -1,3 +1,4 @@
+import { patternKeyOf } from './mistake-crystal-def.ts';
 import type {
   FactId, KbDanglingReferenceWire, KbEntropyRadarWire, KbGardeningDuplicateTargetIdsWire,
   KbGardeningPlanWire, KbStaleUnusedDraftWire, Revision,
@@ -127,8 +128,6 @@ const exactlyEquivalent = (l: KbEntityAssetInput | undefined, r: KbEntityAssetIn
   !(l.hasDefinition && r.hasDefinition) && entityNames(l).some(n => entityNames(r).includes(n)),
 );
 const edgeKey = (e: KbEdgeInput) => JSON.stringify([e.kind, e.fromId, e.toId]);
-const patternKeyOf = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '').slice(0, 120);
-
 function charBigrams(text: string): ReadonlySet<string> {
   const chars = [...text];
   const grams = new Set<string>();

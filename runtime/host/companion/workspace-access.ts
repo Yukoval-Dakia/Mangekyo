@@ -121,9 +121,6 @@ export function openWorkspaceAccess(
       throw error;
     }
   };
-  const currentRow = async (tx: ReadTransaction, id: FactId): Promise<WorkspaceAccessRow | null> =>
-    (await readWorkspaceAccessRow(tx, id)).rows[0] ?? null;
-
   async function readDisplay(tx: ReadTransaction, row: WorkspaceAccessRow, check: ExternalSourceCheck) {
     const purposes = purposesOf(row.purpose);
     if (!purposes[0]) return null;
@@ -259,7 +256,7 @@ export function openWorkspaceAccess(
       }
       const { offset, limit } = catalogInput(workspaceCatalogPage, params);
       return confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
-        const row = await currentRow(tx, itemId);
+        const row = await readWorkspaceAccessRow(tx, itemId);
         if (!isVisibleRow(row)) throw requestError(404, '找不到这条学习记录。');
         const read = await readDisplay(tx, row, check);
         if (!read) throw requestError(403, '这条学习记录当前不可读取。');
@@ -268,7 +265,7 @@ export function openWorkspaceAccess(
           ? enhanceRecordPage(page, read.fact) : page;
         const related: { id: string; title: string }[] = [];
         for (const linkedId of read.display.links ?? []) {
-          const linked = await currentRow(tx, factId(linkedId));
+          const linked = await readWorkspaceAccessRow(tx, factId(linkedId));
           const target = isVisibleRow(linked) ? await readDisplay(tx, linked, check) : null;
           if (target) related.push({ id: linkedId, title: target.display.title });
         }
@@ -283,7 +280,7 @@ export function openWorkspaceAccess(
       if (!requested.ok) throw teachingFailure(requested.reason);
       const { use, expectedRev, enabled } = requested;
       const { row, link } = await host.snapshot(async tx => {
-        const current = await currentRow(tx, itemId);
+        const current = await readWorkspaceAccessRow(tx, itemId);
         return {
           row: current,
           link: use === 'teaching' && current?.type === materialType ? await materialIntakeLink(tx, itemId) : undefined,
@@ -309,7 +306,7 @@ export function openWorkspaceAccess(
         });
         const ref = receipt.wrote.find(w => w.id === current.id);
         if (!ref && !(link && receipt.wrote.some(w => w.id === link.id))) throw requestError(500, '这次设置没有返回记录。');
-        return { id: current.id, rev: ref?.rev ?? current.current_rev, ...flags, changed: true };
+        return { id: current.id, rev: ref?.rev ?? current.rev, ...flags, changed: true };
       } catch (error) {
         throw translate(error);
       }

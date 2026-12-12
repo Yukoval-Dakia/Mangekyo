@@ -40,17 +40,12 @@ export type MemoryReviewEvidence = {
 };
 export type MemoryReviewRequest = {
   readonly requestId: string;
-  readonly assertion: { readonly id: string; readonly text: string; readonly scope: MemoryReviewScope };
+  readonly assertion: MemoryReviewAssertion;
   readonly evidence: readonly MemoryReviewEvidence[];
 };
 export type MemoryReviewAssertion = { readonly id: string; readonly text: string; readonly scope: MemoryReviewScope };
-export type MemoryReviewSource = {
-  readonly eventId: string;
-  readonly assertionId: string;
-  readonly witness: MemoryReviewWitness;
-  readonly scope: MemoryReviewScope;
-  readonly occurredAt: string;
-  readonly recordedAt: string;
+export type MemoryReviewSource = Pick<MemoryReviewEvidence,
+  'eventId' | 'assertionId' | 'witness' | 'scope' | 'occurredAt' | 'recordedAt'> & {
   readonly helpExposed: boolean | 'unknown';
   readonly helpOrder: 'before_submission' | 'after_submission' | 'unknown';
   readonly submissionOrder: number | null;

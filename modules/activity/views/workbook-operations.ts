@@ -161,11 +161,14 @@ export async function readWorkbookAttemptOrNull(tx: ReadTransaction, id: FactId)
   }
 }
 
+export const workbookBankPaperId = (requestId: unknown) =>
+  factId(stableId('workbook-paper', parseOrInvalid(() => workbookRequestId(requestId), '题库请求标识无效。')));
+
 export function prepareWorkbookBankSave(input: unknown) {
   if (!isJson(input) || !optionalRecord(input)) fail(400, '题库组卷格式无效。');
   const { requestId, title, questions, materialId, assessmentRelease } = input as JsonObject;
   if (assessmentRelease !== undefined) fail(400, '题库题项的评估契约由服务器冻结。');
-  const paperId = factId(stableId('workbook-paper', parseOrInvalid(() => workbookRequestId(requestId), '题库请求标识无效。')));
+  const paperId = workbookBankPaperId(requestId);
   const bankDraft = { title, questions, materialId: materialId ?? null };
   if (!isJson(bankDraft)) fail(400, '题库组卷格式无效。');
   const refIds = Array.isArray(questions) ? questions.map(workbookBankReference).flatMap(r => (r ? [r.id] : [])) : [];

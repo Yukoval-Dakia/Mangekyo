@@ -141,7 +141,8 @@ bindTtsCarePause(async () => (await carePause.read()).active);
 const silentGardening = openSilentGardening(db, {
   carePause, content, learner, companion, masterySnapshot: openTransparency(db).masterySnapshot,
 });
-const research = openResearch(db, activity, companion, understandingTransport, createDefaultCorrectionAuthority(), carePause);
+const research = openResearch(db, activity, companion, understandingTransport,
+  createDefaultCorrectionAuthority((tx, id, question) => workbook.issueCorrectionPractice(tx, id, question)), carePause);
 const embeddingSync = createEmbeddingSyncScheduler(db, studioLearner, {
   onSynced: r => console.log(`[embeddings] synced ${r.indexed} facts for ${r.model} (${r.dim}d, remaining=${r.remaining})`),
 });

@@ -380,7 +380,7 @@ export function openWorkbook(
     (await factType(tx, id)) === wb.workbookPaperType ? readPaper(tx, id) : null;
   const sourceView = (read: k.ReadContext, id: string) => ops.readWorkbookSourceView(read, id);
 
-  const saveBank = async (tx: k.DbTransaction, input: unknown): Promise<{ id: k.FactId }> => {
+  const saveBank = async (tx: k.DbTransaction, input: unknown, actor: 'learner' | 'companion' = 'learner') => {
     const prep = ops.prepareWorkbookBankSave(input);
     await assertUnburned(tx, 'fact', prep.unburnedIds);
     const previous = (
@@ -391,7 +391,7 @@ export function openWorkbook(
       const edges = previous ? previous.bankDraft?.partEdges : await workbookPartEdges(tx, prep.refIds);
       const draft = edges && Object.keys(edges).length ? { ...prep.bankDraft, partEdges: edges } : prep.bankDraft;
       const receipt = await boundActivity(tx, true)({
-        purpose: storagePurpose, id: prep.commandKey, type: wb.saveWorkbookPaperCommand,
+        actor, purpose: storagePurpose, id: prep.commandKey, type: wb.saveWorkbookPaperCommand,
         deletionWatermark: prep.deletionWatermark,
         input: { id: prep.paperId, bankDraft: draft, savedAt: previous?.savedAt ?? new Date().toISOString() },
       });
@@ -492,6 +492,10 @@ export function openWorkbook(
         );
       });
     },
+    issueCorrectionPractice: async (tx: k.DbTransaction, requestId: string, sourceQuestionRef: { id: k.FactId; rev: k.Revision }) =>
+      saveBank(tx, {
+        requestId, title: '订正后换数练习', deletionWatermark: await readDeletionWatermark(tx), questions: [{ sourceQuestionRef }],
+      }, 'companion'),
     issueBank: (
       tx: k.DbTransaction,
       input: { requestId: string; questionRefs: readonly { id: k.FactId; rev: k.Revision }[]; deletionWatermark?: string },

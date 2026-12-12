@@ -112,6 +112,12 @@ studioPgTest('C5 LearnerContextAssembler enforces memoryHold, surface masks, tur
   // 4. @calc_* PG persistence & readback + save_page content/blocks/patch + erasure requests list
   const savedCalc = await persistTurnCalcArtifacts(db, 'turn-calc-1', 1, [{ name: 'plot.png', value: Buffer.from('pngbytes').toString('base64'), mediaType: 'image/png' }]);
   expect(savedCalc).toHaveLength(1);
+  const retry = await persistTurnCalcArtifacts(db, 'turn-calc-1', 1, [{ name: 'plot.png', value: Buffer.from('pngbytes').toString('base64'), mediaType: 'image/png' }]);
+  expect(retry[0]?.artifactId).toBe(savedCalc[0]!.artifactId);
+  expect((await db.query(
+    `SELECT c.type,r.author FROM fact_revs r JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
+     WHERE r.learner_id=$1 AND r.fact_id=$2`, [studioLearner, savedCalc[0]!.artifactId],
+  )).rows).toEqual([{ type: 'activity.recordCalcArtifact', author: 'companion' }]);
   const readBack = await readCalcArtifactById(db, savedCalc[0]!.artifactId);
   expect(readBack.mediaType).toBe('image/png');
   expect(readBack.outputSha256).toBe(savedCalc[0]!.outputSha256);

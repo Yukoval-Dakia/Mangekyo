@@ -17,6 +17,11 @@ export function isNonNegInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+export function parseRevision(value: unknown, minimum: number, message: string): Revision {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) throw new Error(message);
+  return value as Revision;
+}
+
 export function optionalRev(value: unknown): Revision | undefined {
   return isPosInt(value) ? (value as Revision) : undefined;
 }

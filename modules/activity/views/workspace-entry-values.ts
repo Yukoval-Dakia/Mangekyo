@@ -60,7 +60,7 @@ export function workspaceTeachingUse(value: unknown) {
 }
 
 export function validateWorkspaceTeachingRequest(input: {
-  readonly row: { readonly id: string; readonly type: string; readonly current_rev: number; readonly purpose: unknown };
+  readonly row: { readonly id: string; readonly type: string; readonly rev: number; readonly purpose: unknown };
   readonly purposes: readonly string[]; readonly allowedType: boolean; readonly synthetic: boolean;
   readonly use: 'teaching' | typeof turnResearchPurpose; readonly expectedRev: Revision; readonly enabled: boolean;
   readonly link?: { readonly matches: boolean; readonly purpose: readonly string[] } | undefined;
@@ -70,12 +70,12 @@ export function validateWorkspaceTeachingRequest(input: {
   if (use === turnResearchPurpose && ![workspaceEntryType, workbookPaperType, textbookPageType].includes(row.type)) {
     return { ok: false as const, reason: 'source-type' as const };
   }
-  if (row.current_rev !== input.expectedRev) return { ok: false as const, reason: 'conflict' as const };
+  if (row.rev !== input.expectedRev) return { ok: false as const, reason: 'conflict' as const };
   if (link && !link.matches) return { ok: false as const, reason: 'intake-mismatch' as const };
   if (purposes.includes('all')) return { ok: false as const, reason: 'all-purposes' as const };
   const flags = use === 'teaching' ? { teaching: enabled } : { teaching: purposes.includes('teaching'), research: enabled };
   if (purposes.includes(use) === enabled && (!link || link.purpose.includes(use) === enabled)) {
-    return { ok: true as const, changed: false as const, id: row.id, rev: row.current_rev, ...flags };
+    return { ok: true as const, changed: false as const, id: row.id, rev: row.rev, ...flags };
   }
   return purposes[0]
     ? { ok: true as const, changed: true as const, purpose: purposes[0], flags, row }

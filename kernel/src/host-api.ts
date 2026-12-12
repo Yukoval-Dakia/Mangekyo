@@ -3,7 +3,7 @@
 export { type CrossModuleWrites } from './commands/contracts.ts';
 export { readFactCollection, readFactType, readValueRevisions } from './commands/fact-collection.ts';
 export { readCommandProposals, readProposalById, readRecordedCommand, undoCommand } from './commands/handle.ts';
-export { applyFactWrites, isUneditedCompanionDraft } from './commands/writes.ts';
+export { isUneditedCompanionDraft } from './commands/writes.ts';
 export {
   attachPgNotificationListener, getDbNotificationBus, hasPgNotificationListener, TURN_STREAM_CHANNEL, WORK_OUTBOX_CHANNEL
 } from './db/notifications.ts';
