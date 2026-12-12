@@ -208,6 +208,8 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 
 ### 跨包冻结契约（`.swarm-contracts/FROZEN.sha256`）
 
+MAN-239 保留现有签名范围。`packages/contracts` 内的 `index`、`answer-control`、`skill-spec`、`agent-harness`、`json-repair` 和 `source-ref` 是尚未冻结的六个源文件。检查单列实际缺口，新增源文件须冻结，禁止把已有缺口换名、另设别名或通过条件导出指向包外。
+
 由 `pnpm check:contracts` 强制校验（29 份核心跨包协议，含 8 份 `packages/contracts/*` 真实契约源文件，自动拒绝未冻结底层目标的纯重导空壳；变更须经正式契约评审与重签）：
 - **C1 认知边界**：`cognition@6.1` 输入/输出契约与三态信念（`observed | prior_belief | unknown`）
 - **C2 呈现与判分桥**：`InteractiveArtifact` / GenUI 3.7 与 `MangekyoBridge` 载荷
