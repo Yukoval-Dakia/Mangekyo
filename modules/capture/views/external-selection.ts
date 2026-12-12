@@ -102,11 +102,12 @@ export function externalSelectionFromSnapshot(snapshot: FactSnapshot): ExternalS
 }
 
 export async function readExternalSelectionRecord(
-  read: ExternalFactReader, learner: LearnerId, selectionId: string, connectorId?: string, legacyFactId?: FactId,
+  read: ExternalFactReader, learner: LearnerId, selectionId: string, connectorId?: string | readonly string[], legacyFactId?: FactId,
 ): Promise<{ readonly id: FactId; readonly type: string; readonly selection: ExternalSelection } | null> {
   const candidates = new Set<FactId>([await externalSelectionFactId(learner, selectionId)]);
   if (legacyFactId) candidates.add(legacyFactId);
-  if (connectorId) candidates.add(await externalSelectionFactId(learner, selectionId, `capture.${connectorId}Selection`));
+  const connectors = typeof connectorId === 'string' ? [connectorId] : connectorId ?? [];
+  for (const id of connectors) if (id) candidates.add(await externalSelectionFactId(learner, selectionId, `capture.${id}Selection`));
   for (const id of candidates) {
     let snapshot: FactSnapshot;
     try { snapshot = await read.fact(id, { mode: 'following' }); }

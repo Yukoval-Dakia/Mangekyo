@@ -3,7 +3,7 @@ import { summarizeStrokeHotspots } from './anchored-pdf-strokes.ts';
 import { clarificationRegion, cropKey, firstAnswerBlocks, layeredExtractionSlot, mayExtract, mergeLayeredSource,
   type LayeredExtractionValue } from './extraction.ts';
 import { reconcileAnswerRegions } from './paper-answer-regions.ts';
-import { defaultPaperRunId, openIssuedPaper, paperRun, paperRunType } from './paper.ts';
+import { defaultPaperRunId, openIssuedPaper, paperRun, paperRunType, readIssuedPaperBasis } from './paper.ts';
 import { projectPdfProcess } from './pdf-process-diagnostic.ts';
 import { captureId, captureInt, captureObject as object, captureRef, captureText as text, compact, sha256 } from './parse.ts';
 import { captureSourceType, sourceEnvelope, validSourceCropPage, type Block } from './source.ts';
@@ -20,7 +20,8 @@ async function openRun(read: ReadContext, req: PaperRunRequest, allowUnsubmitted
   check(!fact || fact.type === paperRunType, '找不到纸卷作答。');
   const run: ReturnType<typeof paperRun> = fact ? paperRun(fact.value) : { issuanceId: req.issuanceId, pages: [] };
   check(run.issuanceId === req.issuanceId, '回收与发卷不匹配。');
-  return { id, run, printed: await openIssuedPaper(read, run.issuanceId), revision: fact?.ref.rev ?? null };
+  const { issue, print } = await readIssuedPaperBasis(read, run.issuanceId);
+  return { id, run, issuingSource: issue.source, printed: await print(), revision: fact?.ref.rev ?? null };
 }
 async function openPage(
   read: ReadContext, page: CollectedPage, runId: FactId, questions: readonly QuestionAnchor[], extraction: PaperRunRequest['extraction'],
@@ -51,7 +52,7 @@ async function openPage(
   return { fact, source, blocks: reconcileAnswerRegions([...blocks.values()], edits), basis };
 }
 export async function readPaperProcessRun(read: ReadContext, request: PaperRunRequest) {
-  const { id, run, printed, revision } = await openRun(read, request, true), pages = [];
+  const { id, run, printed, revision, issuingSource } = await openRun(read, request, true), pages = [];
   for (const page of sorted(run)) {
     const fact = await read.fact(page.source.id, { mode: 'following' });
     if (fact.type !== captureSourceType || fact.ref.rev < page.source.rev || !mayExtract(fact)) continue;
@@ -70,7 +71,7 @@ export async function readPaperProcessRun(read: ReadContext, request: PaperRunRe
   }
   const recognized = new Set(pages.filter(p => p.process.state === 'ready').map(p => p.process.page));
   return compact({
-    runId: id, revision, issuanceId: run.issuanceId, pages, questionAnchors: printed.questionAnchors,
+    runId: id, revision, issuanceId: run.issuanceId, issuingSource, pages, questionAnchors: printed.questionAnchors,
     expected: printed.questionAnchors.map(q => q.number), complete: printed.pages.every(p => recognized.has(p.number)), review: run.review,
   });
 }

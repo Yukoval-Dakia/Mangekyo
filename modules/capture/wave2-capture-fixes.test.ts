@@ -4,7 +4,8 @@ import { pageLayoutManifest } from './views/anchored-pdf.ts';
 import correctIntake from './commands/intake-correction.ts';
 import issuePaper from './commands/issue-paper.ts';
 import { examPostmortem } from './views/exam-postmortem.ts';
-import { prepareIntakeCorrection } from './views/intake-operations.ts';
+import { projectIntakeQuestionCards } from './views/intake-question-cards.ts';
+import { prepareIntakeCorrection, projectIntakeFacts } from './views/intake-operations.ts';
 import { openIssuedPaper, paperIssuance, paperIssuanceType, projectNewPaper } from './views/paper.ts';
 import { RequestError } from './views/request.ts';
 import { capturedPaperProcessRun } from './views/paper-process-intake.ts';
@@ -147,4 +148,18 @@ it('rejects a pinned issuance dispatched without an authorized extraction reader
   await expect(issuePaper.write({ learner, read } as CommandContext, input, undefined)).rejects.toMatchObject({
     status: 409, message: '分层发卷需要经过授权的抽取读入口。',
   });
+});
+
+it('projects the saved title, current permission and retry pages alongside the same question draft', () => {
+  const doc = photoDocument({ ...extraction, pageExtractions: [pageExtraction, {
+    ...pageExtraction, page: 2, status: 'failed', questionCount: 0, text: '', error: '未识别',
+  }] });
+  const material = { title: '归档卷', text: '原件' };
+  const view = projectIntakeFacts(materialId, material, doc, 3, ['storage']);
+  expect(view).toMatchObject({
+    title: '归档卷', revision: 3, backgroundResearch: 'private', retryableVisionPages: [2], canRetryVision: true,
+  });
+  expect(view.questionCards).toEqual(projectIntakeQuestionCards(doc));
+  expect(view.questionCards).toMatchObject([{ draftId: view.drafts!.questions[0]!.draftId, stem: '题干' }]);
+  expect(() => projectIntakeFacts(intakeId, material, doc, 3, ['all'])).toThrow('不匹配');
 });

@@ -1,0 +1,78 @@
+import { expect, it, vi } from 'vitest';
+import {
+  factId, learnerId, type CommandHooks, type Db, type FactSnapshot, type LoadedModule, type ReadContext,
+} from '@mangekyo/kernel/host-api';
+import { paperIssuance, paperIssuanceType, paperRunType, projectNewPaper } from '@mangekyo/module-capture/views/paper';
+import { openCapturePapers } from '../capture-papers.ts';
+
+const learner = learnerId('A'.repeat(26));
+const workbook = factId('B'.repeat(26));
+const runId = factId('C'.repeat(26));
+const prior = factId('D'.repeat(26));
+const later = factId('E'.repeat(26));
+const facts = new Map<string, FactSnapshot>();
+const fact = vi.fn(async (id: string) => facts.get(id)!);
+const read = { fact, slot: vi.fn(), range: vi.fn() };
+vi.mock('@mangekyo/kernel/host-api', async original => ({
+  ...await original<typeof import('@mangekyo/kernel/host-api')>(),
+  listFactIds: async () => [later, runId, prior],
+  createCommandReadContext: () => read,
+}));
+vi.mock('../../core/index.ts', async original => ({
+  ...await original<typeof import('../../core/index.ts')>(),
+  storageRead: () => read,
+  studioHost: () => ({}),
+}));
+vi.mock('../classroom.ts', () => ({ openClassrooms: () => ({}) }));
+vi.mock('../../knowledge/posttest-reads.ts', () => ({ retentionPurpose: 'teaching', selectedWorkbookRead: () => read }));
+vi.mock('../shared.ts', () => ({
+  openFact: (_: unknown, id: string) => fact(id),
+  externalScope: () => ({ read: (fn: (tx: unknown) => unknown) => fn({ learner }) }),
+}));
+
+it('counts current and older PDF hotspots, retains overlays, and drops revoked page evidence', async () => {
+  const save = (id: string, type: string, value: unknown, purpose = ['storage', 'teaching']) =>
+    facts.set(id, { ref: { learner, id, rev: 1 }, accessEpoch: '0', type, value, purpose } as unknown as FactSnapshot);
+  save(workbook, 'activity.workbookPaper', { title: '卷', questions: [{ id: 'q1', prompt: '1+2' }] });
+  const issue = paperIssuance({ source: { id: workbook, rev: 1 }, epoch: '0', layout: { lines: 40, columns: 40, pdf: 'anchored-pdf-v1' } });
+  const { issuanceId, pageLayoutManifest } = await projectNewPaper(read as unknown as ReadContext, issue);
+  save(issuanceId, paperIssuanceType, { ...issue, edition: 'anchored-print-content-v1', pdfSnapshot: pageLayoutManifest });
+  const [x, y] = pageLayoutManifest!.pages[0]!.slots[0]!.bbox;
+  const sourceId = factId('F'.repeat(26));
+  for (const [run, id, hash] of [[runId, sourceId, 'a'.repeat(64)], [prior, factId('G'.repeat(26)), 'b'.repeat(64)]] as const) {
+    save(run, paperRunType, { issuanceId, pages: [{ number: 1, original: 0, source: { id, rev: 1 }, hash }] });
+    save(id, 'capture.source', {
+      kind: 'paper-return', retentionPolicy: 'retained', occurredAt: null, recordedAt: null,
+      originals: [{ blobRef: id, mediaType: 'image/png', name: '卷.png', size: 5, sha256: hash }],
+      unit: { kind: 'capture', title: '回收', blocks: [] },
+      paperReturn: { issuanceId, page: 1, original: 0 },
+      paperProcess: [{ page: 1, sha256: hash, width: 800, height: 1000, state: 'ready', questions: [] }],
+      pdfReturn: { warped: false, strokeTrace: { version: 1, pages: [{
+        page: 1, intervals: [{ kind: 'pause', start: 100, end: 3600 }], strokes: [{ ink: 'black', points: [{ x, y, t: 100 }] }],
+      }] } },
+    });
+  }
+  const papers = openCapturePapers({} as Db, {} as LoadedModule, {} as LoadedModule, {} as CommandHooks);
+  fact.mockClear();
+  const basis = await papers.pdfBasis(issuanceId);
+  expect(basis.printed.questionAnchors).toEqual([{ itemId: 'q1', number: 1, pages: [1] }]);
+  expect(fact.mock.calls).toEqual([[issuanceId, { mode: 'following' }], [workbook, { mode: 'pinned', rev: 1 }]]);
+  fact.mockClear();
+  const result = await papers.review({ runId, issuanceId });
+  expect(result.pages[0]).toMatchObject({
+    assessment: { competence_evidence: [], processSignals: ['hesitation_hotspot'] }, feedback: expect.stringContaining('较长停顿'),
+    strokeHotspots: [{ durationMs: 3500 }], slots: [{ cleanRef: `/api/papers/return-pdf/${sourceId}?slot=0&layer=clean` }],
+    passes: [{ kind: 'black', sha256: 'a'.repeat(64) }],
+  });
+  expect(result.execution_fingerprint.processSignals).toMatchObject([{ signal: 'hesitation_hotspot', papers: 2 }]);
+  const opened = fact.mock.calls.map(([id]) => id);
+  expect(opened).not.toContain(later);
+  expect(opened.filter(id => id === issuanceId)).toHaveLength(2);
+  save(sourceId, 'capture.source', facts.get(sourceId)!.value, ['storage']);
+  const revoked = await papers.review({ runId, issuanceId });
+  expect(revoked.pages).toEqual([]);
+  expect(revoked.execution_fingerprint.processSignals).toMatchObject([{ signal: 'hesitation_hotspot', papers: 1 }]);
+  const old = facts.get(workbook)!;
+  facts.set(workbook, { ...old, accessEpoch: '1' as FactSnapshot['accessEpoch'] });
+  await expect(papers.pdfBasis(issuanceId)).rejects.toMatchObject({ status: 409 });
+});

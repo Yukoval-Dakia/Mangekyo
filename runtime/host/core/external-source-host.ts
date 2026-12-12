@@ -136,14 +136,8 @@ function denialOwners(selectionId: string, since: string, epoch: string, connect
   return [...owners];
 }
 
-async function selectionRecordAt(tx: ReadTransaction, id: string, connectorId?: string, registry = defaultRegistry()) {
-  const read = storageRead(tx);
-  for (const cid of [connectorId, ...sourceConnectorIds(registry, connectorId)]) {
-    const found = await readExternalSelectionRecord(read, tx.learner, id, cid);
-    if (found) return found;
-  }
-  return null;
-}
+const selectionRecordAt = (tx: ReadTransaction, id: string, connectorId?: string, registry = defaultRegistry()) =>
+  readExternalSelectionRecord(storageRead(tx), tx.learner, id, sourceConnectorIds(registry, connectorId));
 const selectionAt = async (tx: ReadTransaction, id: string, connectorId?: string, registry = defaultRegistry()) =>
   (await selectionRecordAt(tx, id, connectorId, registry))?.selection ?? null;
 
@@ -784,31 +778,30 @@ export function openStudioExternalSourceHost(
     return result;
   }
 
-  const externalSourcesFor = async (tx: ReadTransaction, selection: ExternalSelection) => {
-    const liveRows = await listLiveFactRows(tx, { types: [captureSourceType, externalResourceObservationType] });
-    const obsBySource = new Map<string, string>();
-    for (const row of liveRows) {
-      if (row.type !== externalResourceObservationType) continue;
-      const d = row.data as { sourceId?: unknown; selectionEpoch?: unknown; lastEditedTime?: unknown } | null;
-      if (typeof d?.sourceId === 'string' && d.selectionEpoch === selection.selectionEpoch && typeof d.lastEditedTime === 'string') {
-        const prev = obsBySource.get(d.sourceId);
-        if (!prev || d.lastEditedTime > prev) obsBySource.set(d.sourceId, d.lastEditedTime);
+  async function indexExternalSources(tx: ReadTransaction) {
+    const rows = await listLiveFactRows(tx, { types: [captureSourceType, externalResourceObservationType] });
+    const observed = new Map<string, string>();
+    const sources = new Map<string, { id: FactId; rev: number; pageId: string; occurredAt: string }[]>();
+    for (const { type, id, data, currentRev } of rows) {
+      const d = data as Record<string, unknown> | null;
+      if (type === externalResourceObservationType) {
+        if (typeof d?.sourceId !== 'string' || typeof d.selectionEpoch !== 'string' || typeof d.lastEditedTime !== 'string') continue;
+        const key = JSON.stringify([d.sourceId, d.selectionEpoch]);
+        if (d.lastEditedTime > (observed.get(key) ?? '')) observed.set(key, d.lastEditedTime);
+      } else if (type === captureSourceType && typeof d?.sourceSelectionId === 'string' && typeof d.sourceSelectionEpoch === 'string') {
+        const key = JSON.stringify([d.sourceSelectionId, d.sourceSelectionEpoch]);
+        const group = sources.get(key) ?? [];
+        group.push({ id, rev: currentRev, pageId: strOrNull(d.externalId) ?? '', occurredAt: strOrNull(d.occurredAt) ?? '' });
+        sources.set(key, group);
       }
     }
-    const out: { id: string; rev: number; pageId: string; lastEditedTime: string }[] = [];
-    for (const row of liveRows) {
-      if (row.type !== captureSourceType) continue;
-      const d = row.data as Record<string, unknown> | null;
-      if (!d || d.sourceSelectionId !== selection.id || d.sourceSelectionEpoch !== selection.selectionEpoch) continue;
-      const occ = typeof d.occurredAt === 'string' ? d.occurredAt : '';
-      const obs = obsBySource.get(row.id) ?? '';
-      out.push({
-        id: row.id, rev: row.currentRev, pageId: typeof d.externalId === 'string' ? d.externalId : '',
-        lastEditedTime: obs > occ ? obs : occ,
-      });
-    }
-    return out.sort((a, b) => cmpDesc(a.lastEditedTime, b.lastEditedTime) || cmpDesc(a.pageId, b.pageId));
-  };
+    return ({ id, selectionEpoch }: ExternalSelection) => (sources.get(JSON.stringify([id, selectionEpoch])) ?? [])
+      .map(({ occurredAt, ...row }) => {
+        const last = observed.get(JSON.stringify([row.id, selectionEpoch])) ?? '';
+        return { ...row, lastEditedTime: last > occurredAt ? last : occurredAt };
+      })
+      .sort((a, b) => cmpDesc(a.lastEditedTime, b.lastEditedTime) || cmpDesc(a.pageId, b.pageId));
+  }
 
   const recordReceipt = (tx: DbTransaction, requestId: string, input: Json, run: () => Promise<string>, authorize: () => Promise<void>) =>
     recordLocalRead(
@@ -826,7 +819,7 @@ export function openStudioExternalSourceHost(
     const { selection, existing, cursor } = await host.snapshot(async tx => {
       const sel = await live(tx, selectionId, epoch, watermark);
       if (sel.remote === 'mcp') throw new RequestError(400, 'MCP 模式仅支持按页核实。');
-      const rows = await externalSourcesFor(tx, sel);
+      const rows = (await indexExternalSources(tx))(sel);
       return {
         selection: sel,
         existing: new Map(rows.map(r => [r.pageId, factId(r.id)])),
@@ -878,9 +871,11 @@ export function openStudioExternalSourceHost(
         availablePresets(),
         host.snapshot(async tx => {
           const wm = await deletionWatermark(tx);
+          const records = await listConnectorSelections(tx, connectorId);
+          const sourcesFor = records.some(row => row.selection.active) ? await indexExternalSources(tx) : () => [];
           const selections = await Promise.all(
-            (await listConnectorSelections(tx, connectorId)).map(async ({ selection: sel }) => {
-              const rows = sel.active ? await externalSourcesFor(tx, sel) : [];
+            records.map(async ({ selection: sel }) => {
+              const rows = sel.active ? sourcesFor(sel) : [];
               const sources = (
                 await Promise.all(
                   rows.map(async s => {

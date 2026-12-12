@@ -9,6 +9,7 @@ import {
   learnerNoteText, materialType, maxIntakePhotoPages, retainedWithoutExtraction, retryVisionIntakeCommand,
   retryVisionIntakeInput, setIntakeResearchCommand, type IntakeExtraction, type IntakeOriginal, type IntakePageOriginal,
 } from './intake-document.ts';
+import { cardsFromDocument } from './intake-question-cards.ts';
 import { projectIntakeMetadata, type IntakeMetadata } from './intake-view.ts';
 import { visionOcrSupports } from './vision-paper-ocr.ts';
 import { paperReturnSelection } from './paper.ts';
@@ -316,10 +317,9 @@ export function prepareIntakeAppendPages<D extends DetectedDocument, B extends U
   return { materialId, requestId, data, pages: prepared };
 }
 
-function translateIntakeCommandError(
-  error: unknown, isDenied: boolean,
+const translateWith = (
   opts: { readonly conflict?: (error: unknown) => string | null; readonly revConflict?: string; readonly duplicateCommand?: string },
-): unknown {
+) => (error: unknown, isDenied = false): unknown => {
   const custom = opts.conflict?.(error);
   if (custom) return new RequestError(409, custom);
   const { kind } = classifyKernelError(error);
@@ -327,10 +327,7 @@ function translateIntakeCommandError(
   if (isDenied || kind === 'not_found' || kind === 'denied') return new RequestError(404, '找不到这份原件。');
   if (opts.duplicateCommand && kind === 'duplicate_command') return new RequestError(409, opts.duplicateCommand);
   return error;
-}
-const translateWith = (
-  opts: { readonly conflict?: (error: unknown) => string | null; readonly revConflict?: string; readonly duplicateCommand?: string },
-) => (error: unknown, isDenied = false): unknown => translateIntakeCommandError(error, isDenied, opts);
+};
 export const translateIntakeAppendPagesError = translateWith({
   conflict: err => (err instanceof IntakeAppendPagesConflict ? err.message : null),
   revConflict: '原文版本已经变更，请刷新后再续拍加页。', duplicateCommand: '同一个续拍标识已经用于不同照片。',
@@ -380,11 +377,11 @@ export function resolvePaperReturnSelection(
 }
 export function projectIntakeFacts(
   materialId: FactId, materialValue: unknown, documentValue: unknown, documentRev: number, documentPurpose: readonly string[],
-): IntakeMetadata {
+) {
   const material = materialFact.schema.parse(materialValue);
   const document = intakeDocument(documentValue);
   if (document.materialId.toString() !== materialId) throw new RequestError(404, '这份材料的交入记录不匹配。');
-  return projectIntakeMetadata(document, material, documentRev, documentPurpose);
+  return { ...projectIntakeMetadata(document, material, documentRev, documentPurpose), questionCards: cardsFromDocument(document) };
 }
 const intakeEraseCommands = [
   captureIntakeCommand, correctIntakeCommand, completeCloudIntakeCommand, completeVisionIntakeCommand,

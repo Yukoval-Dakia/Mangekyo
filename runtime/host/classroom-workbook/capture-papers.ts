@@ -25,7 +25,6 @@ import {
 import { readPaperProcessRun } from '@mangekyo/module-capture/views/paper-answers';
 import { resolvePdfQuestionImage } from '@mangekyo/module-capture/views/paper-pdf-content';
 import { projectPaperProcessReview } from '@mangekyo/module-capture/views/paper-process-assessment-view';
-import { assessPaperProcess, executionFingerprint, wisePaperFeedback } from '@mangekyo/module-capture/views/paper-process-assessment';
 import { capturedPaperProcessRun } from '@mangekyo/module-capture/views/paper-process-intake';
 import {
   intakePaperReviewInput, paperProcessReviewInput, recordIntakePaperReview, recordPaperProcessReview,
@@ -97,8 +96,8 @@ export function openCapturePapers(
   const learnerRead = (tx: k.ReadTransaction, check?: k.ExternalSourceCheck) => bindRead(tx, 'storage', hc.storageRead(tx), check);
   const snapshot = <T>(run: (tx: k.ReadTransaction, read: k.ReadContext) => Promise<T>) =>
     externalScope(db, { readOnly: true }).read((tx, check) => run(tx, learnerRead(tx, check)));
-  async function admitSource(tx: k.ReadTransaction, read: k.ReadContext, { source }: paperOps.PaperIssuance) {
-    const fact = await read.fact(source.id, { mode: 'pinned', rev: source.rev });
+  async function admitSource(tx: k.ReadTransaction, read: k.ReadContext, { source }: paperOps.PaperIssuance, pinned?: k.FactSnapshot) {
+    const fact = pinned ?? await read.fact(source.id, { mode: 'pinned', rev: source.rev });
     if (fact.type === retentionPaperType) throw new hc.RequestError(404, '后测卷尚无可用的发放题项。');
     if (fact.type === posttestIssuanceType) {
       const { issuance, fact: released } = await readPosttestIssuance(tx, read, source.id);
@@ -110,13 +109,14 @@ export function openCapturePapers(
   async function readIssuance(tx: k.ReadTransaction, read: k.ReadContext, id: k.FactId, fact?: k.FactSnapshot) {
     const stored = fact ?? (await read.fact(id, { mode: 'following' }));
     if (stored.type !== paperOps.paperIssuanceType) throw new hc.RequestError(404, '找不到已发行纸卷。');
-    const issue = await paperOps.checkedPaperIssuance(stored, id);
-    return { id, issue, source: await admitSource(tx, read, issue) };
+    const basis = await paperOps.readIssuedPaperBasis(read, id, stored);
+    await admitSource(tx, read, basis.issue, basis.source);
+    return basis;
   }
-  const openIssued = async (tx: k.ReadTransaction, read: k.ReadContext, id: k.FactId, fact?: k.FactSnapshot) => ({
-    ...(await readIssuance(tx, read, id, fact)),
-    printed: await paperOps.openIssuedPaper(read, id),
-  });
+  async function openIssued(tx: k.ReadTransaction, read: k.ReadContext, id: k.FactId, fact?: k.FactSnapshot) {
+    const { issue, source, print } = await readIssuance(tx, read, id, fact);
+    return { issue, source, printed: await print() };
+  }
   async function printedBasis(tx: k.ReadTransaction, read: k.ReadContext, issuanceId: k.FactId, page: number) {
     const issued = await read.fact(issuanceId, { mode: 'following' });
     const { source, printed } = await openIssued(tx, read, issuanceId, issued);
@@ -276,9 +276,9 @@ export function openCapturePapers(
     pdfFreeze: (id: k.FactId, layoutHash: string, sha256: string, data: string) =>
       write(
         async (read, command, tx) => {
-          const { issue } = await readIssuance(tx, read, id);
+          const { issue, print } = await readIssuance(tx, read, id);
           if (issue.cleanPdf) {
-            await paperOps.openIssuedPaper(read, id);
+            await print();
             return issue.cleanPdf;
           }
           await command(freezeAnchoredPdf, { issuanceId: id, layoutHash, sha256 });
@@ -321,7 +321,7 @@ export function openCapturePapers(
         const result = await diagnosePdfReturnPage(db, async tx => {
           const read = learnerRead(tx, scope.check(tx));
           const basis = await readPdfDiagnosticPage(read, request);
-          await admitSource(tx, read, basis.issue);
+          await admitSource(tx, read, basis.issue, basis.issuingSource);
           await paperOps.openIssuedPaper(read, request.issuanceId);
           return basis;
         }, signal);
@@ -513,10 +513,7 @@ async function linkedPaperCompetence(
   asOf: string,
 ): Promise<Parameters<typeof projectPaperProcessReview>[3]> {
   if (!current.pages.length) return;
-  const { source } = await paperOps.checkedPaperIssuance(
-    await paperRead.fact(current.issuanceId, { mode: 'following' }),
-    current.issuanceId,
-  );
+  const source = current.issuingSource;
   const read = selectedWorkbookRead(tx, retentionPurpose, k.createCommandReadContext(tx, retentionPurpose));
   try {
     const release = await read.fact(source.id, { mode: 'following' });
@@ -609,29 +606,13 @@ async function readPaperReview({ tx, read, input }: OpenReview) {
       }] : []),
       ...readPdfCorrectionPasses(meta.pdfMeta.source).map(c => ({ kind: 'red' as const, sha256: c.sha256, recordedAt: c.recordedAt })),
     ] : undefined;
-    const hotspots = meta?.strokeHotspots;
-    const enriched = hotspots?.length
-      ? assessPaperProcess(meta!.process, { choices: view.review.choices, strokeHotspots: hotspots }) : undefined;
-    const assessment = enriched ? { ...enriched, competence_evidence: page.assessment.competence_evidence } : page.assessment;
     return {
-      ...page, assessment, feedback: enriched ? (wisePaperFeedback(assessment) ?? null) : page.feedback,
+      ...page,
       ...(meta?.canDiagnosePdf ? { canDiagnosePdf: true } : {}),
-      ...(slots ? { slots } : {}), ...(passes?.length ? { passes } : {}), ...(hotspots?.length ? { strokeHotspots: hotspots } : {}),
+      ...(slots ? { slots } : {}), ...(passes?.length ? { passes } : {}),
     };
   });
-  const hasHotspots = pages.some(p => p.strokeHotspots?.length) || earlier.some(r => r.pages.some(p => p.strokeHotspots?.length));
-  const priorRuns = earlier.map(r => ({
-    id: r.runId,
-    pages: r.pages.map(p => assessPaperProcess(p.process, {
-      ...(r.review ? { choices: r.review.choices } : {}),
-      ...(p.strokeHotspots ? { strokeHotspots: p.strokeHotspots } : {}),
-    })),
-  }));
-  const clock = view.review.examAt === undefined ? undefined : { now, examAt: view.review.examAt };
-  const execution_fingerprint = hasHotspots
-    ? executionFingerprint([{ id: current.runId, pages: pages.map(p => p.assessment) }, ...priorRuns], clock)
-    : view.execution_fingerprint;
-  return { ...view, pages, execution_fingerprint };
+  return { ...view, pages };
 }
 
 async function planPaperReviewImage(

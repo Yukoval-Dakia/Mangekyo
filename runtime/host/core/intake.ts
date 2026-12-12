@@ -18,7 +18,7 @@ import gradeSlot from '@mangekyo/module-activity/slots/captured-paper-grade';
 import type { CapturedPaperGrades, deriveCapturedPaperGrade } from '@mangekyo/module-activity/views/captured-paper-grade';
 import * as intakeOps from '@mangekyo/module-capture/views/intake-operations';
 import {
-  buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards, type IntakeWorkbookSelection,
+  buildWorkbookDraftFromIntakeSelection, type IntakeWorkbookSelection,
 } from '@mangekyo/module-capture/views/intake-question-cards';
 import {
   appendIntakePagesCommand, captureIntakeCommand, completeCloudIntakeCommand, completeMineruExtraction,
@@ -39,6 +39,7 @@ import { questionMetaDraftType, questionStateType } from '@mangekyo/module-conte
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { IntakePaperIngestor } from './context.ts';
+import { grantsPurpose } from './read-support.ts';
 import { readHttpBody, sendHttpJson } from './http-kit.ts';
 import { loadedDeriver, parseRequest, stableId, studioHost, studioLearner, studioModule, ulidPattern } from './identity.ts';
 import {
@@ -145,16 +146,11 @@ export function openIntake(
     factsFor(materialId, watermark).catch(e => {
       throw intakeOps.translateIntakeReadError(e, e instanceof LifecycleError, isFactUnavailable(e));
     });
-  const metadataFor = async (
-    materialId: string,
-    watermark?: string,
-  ): Promise<IntakeMetadata & { teaching: boolean; questionCards: ReturnType<typeof projectIntakeQuestionCards> }> => {
+  const projectFacts = (f: Awaited<ReturnType<typeof readFacts>>) =>
+    intakeOps.projectIntakeFacts(f.id, f.material.value, f.document.value, f.document.ref.rev, f.document.purpose);
+  const metadataFor = async (materialId: string, watermark?: string) => {
     const f = await readFacts(materialId, watermark);
-    return {
-      ...intakeOps.projectIntakeFacts(f.id, f.material.value, f.document.value, f.document.ref.rev, f.document.purpose),
-      teaching: [f.material, f.document].every(row => row.purpose.includes('teaching') || row.purpose.includes('all')),
-      questionCards: projectIntakeQuestionCards(f.document.value),
-    };
+    return { ...projectFacts(f), teaching: [f.material, f.document].every(row => grantsPurpose(row.purpose, 'teaching')) };
   };
   const metadataOrNull = (materialId: string, watermark: string) =>
     metadataFor(materialId, watermark).catch(e => (e instanceof RequestError && e.status === 404 ? null : Promise.reject(e)));
@@ -552,13 +548,10 @@ export function openIntake(
     },
     questionCards: (id: string) =>
       gradeIntakeView(
-        readFacts(id).then(f => ({
-          materialId: f.id,
-          materialRev: f.material.ref.rev,
-          intakeRev: f.document.ref.rev,
-          title: intakeOps.projectIntakeFacts(f.id, f.material.value, f.document.value, f.document.ref.rev, f.document.purpose).title,
-          questionCards: projectIntakeQuestionCards(f.document.value),
-        })),
+        readFacts(id).then(f => {
+          const { title, questionCards, revision } = projectFacts(f);
+          return { materialId: f.id, materialRev: f.material.ref.rev, intakeRev: revision, title, questionCards };
+        }),
         view => grades(intakeIdFor(factId(id)), view.intakeRev),
       ),
     completeCloud: (ref: WorkRef, input: CloudIntakeInput, extraction: IntakeExtraction) =>

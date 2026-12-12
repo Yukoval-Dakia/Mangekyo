@@ -57,7 +57,7 @@ export async function readIntakeWorkbookDiagram(
 export const isRedPenError = (redInk: StructuredPaperRedInk): boolean =>
   redInk.verdict === 'wrong' || redInk.verdict === 'partial' || redInk.correction !== null;
 
-function cardsFromDocument(parsed: IntakeDocument): readonly IntakeQuestionCard[] {
+export function cardsFromDocument(parsed: IntakeDocument): readonly IntakeQuestionCard[] {
   return parsed.extraction.drafts?.questions.map(question => {
     const error = isRedPenError(question.redInk) || (question.parts?.some(part => part.redInk && isRedPenError(part.redInk)) ?? false);
     const notices = [
