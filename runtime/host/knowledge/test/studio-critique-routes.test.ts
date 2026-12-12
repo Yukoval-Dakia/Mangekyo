@@ -108,6 +108,54 @@ it('removes hardcoded autonomy mocks and derives readiness strictly from real co
   }, { postgres: false });
 }, 25_000);
 
+it('keeps edits made during provider lookup and skips model calls for explicit pressure questions', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const path = '/api/studio-critique/projects';
+    const manual = mountHandlers({ db, loadProvider: async () => null });
+    const id = 'concurrent-project';
+    const snapshots = vi.spyOn(db, 'snapshot');
+    await manual.post(path, { op: 'create', id, title: '并发修改', goal: '保留手动问题' });
+    const loadProvider = vi.fn(async () => {
+      await manual.post(path, { op: 'pressure_test', id, question: '先保留这条问题？' });
+      return null;
+    });
+    const api = mountHandlers({ db, loadProvider });
+    const result = await api.post(path, { op: 'pressure_test', id, question: '  ' });
+    expect(result).toMatchObject({
+      skillSource: 'fallback', degraded: true, degradedReason: expect.stringContaining('未配置'),
+      project: { brief: { pressureTestQuestions: ['先保留这条问题？', expect.stringContaining('保留手动问题')] } },
+    });
+    await expect(api.post(path, { op: 'pressure_test', id, question: '第三条？' })).rejects.toMatchObject({ status: 400 });
+    expect(loadProvider).toHaveBeenCalledTimes(1);
+    expect(snapshots).toHaveBeenCalledTimes(1);
+    await expect(api.get(path)).resolves.toMatchObject({ projects: [(result as { project: unknown }).project], habits: [] });
+  }, { postgres: false });
+}, 25_000);
+
+it('同一毫秒内连续写入的压测、主干和草稿按学习者时钟逐次保留', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const path = '/api/studio-critique/projects';
+    const api = mountHandlers({ db, loadProvider: async () => null });
+    const id = 'same-millisecond';
+    vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(Date.parse('2026-12-12T00:00:00Z'));
+    try {
+      await api.post(path, { op: 'create', id, title: '并发修改', goal: '保留每一步' });
+      await api.post(path, { op: 'pressure_test', id, question: '谁负责收尾？' });
+      await api.post(path, { op: 'pressure_test', id, question: '如何保留修改？' });
+      await api.post(path, { op: 'lock_spine', id, thesis: '边界', structureNodes: ['开始', '结束'] });
+      await api.post(path, { op: 'draft', id, body: '同一毫秒内的草稿' });
+      await expect(api.get(path)).resolves.toMatchObject({
+        projects: [{
+          id, stage: 'draft', brief: { pressureTestQuestions: ['谁负责收尾？', '如何保留修改？'] },
+          spine: { pinned: true }, drafts: [{ body: '同一毫秒内的草稿' }],
+        }],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  }, { postgres: false });
+}, 25_000);
+
 it('wires real lock_spine and studio-critique-skill with clean unconfigured fallback and real LLM path', async () => {
   const cfg = openStudioTestConfig('mangekyo-man54-sc-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
   try {
