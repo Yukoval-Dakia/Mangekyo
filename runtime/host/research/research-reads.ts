@@ -107,12 +107,9 @@ export async function listScopedMemoryIds(
     if (!matches) continue;
     const count = (counts.get(row.type) ?? 0) + 1;
     counts.set(row.type, count);
-    if (count <= 24) picked.push({ id: row.id, type: row.type, changedTick: row.changedTick });
+    if (count <= 24) picked.push(row);
   }
-  picked.sort((a, b) => {
-    const diff = BigInt(b.changedTick) - BigInt(a.changedTick);
-    return diff !== 0n ? (diff > 0n ? 1 : -1) : compareIdAsc(a.id, b.id);
-  });
+  picked.sort((a, b) => compareTickDesc(a.changedTick, b.changedTick) || compareIdAsc(a.id, b.id));
   return { rows: picked.map(({ id, type }) => ({ id, type })) };
 }
 
@@ -182,10 +179,7 @@ export async function listResearchDeltas(
     ranks.set(row.type, rank);
     if (rank <= limit) picked.push({ id: row.id, type: row.type, rank, changedTick: row.changedTick });
   }
-  picked.sort((a, b) => {
-    const diff = BigInt(a.changedTick) - BigInt(b.changedTick);
-    return diff !== 0n ? (diff < 0n ? -1 : 1) : compareIdAsc(a.id, b.id);
-  });
+  picked.sort((a, b) => compareTickDesc(b.changedTick, a.changedTick) || compareIdAsc(a.id, b.id));
   return { rows: picked.map(({ id, type, rank }) => ({ id, type, rank })) };
 }
 
@@ -216,7 +210,8 @@ export async function findResearchReviewWork(
   const todos = (await listWorkByFamily(tx, { families: ['todo'], states: ALL_WORK_STATES, limit: 1000 })).rows;
   const matched = todos.some(row => {
     const spec = asObj(row.spec);
-    return spec?.dedupKey === dedupKey && String(spec.settingsRevision ?? '') === settingsRevision && isDeepStrictEqual(spec.sourceFactRev, expectedSource);
+    return spec?.dedupKey === dedupKey && String(spec.settingsRevision ?? '') === settingsRevision
+      && isDeepStrictEqual(spec.sourceFactRev, expectedSource);
   });
   return { rowCount: matched ? 1 : 0, rows: matched ? [{ '?column?': 1 }] : [] };
 }

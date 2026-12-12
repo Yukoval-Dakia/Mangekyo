@@ -1,4 +1,4 @@
-import type { GoalStatus } from './goal-values.ts';
+import { hasActiveGoal, type PlanGoal } from './goal-values.ts';
 import type { Campaign, PlanRule } from './rules.ts';
 import { dayDistance, isValidIsoDay, localDay, safeTimeZone, trimmedStr } from './validation.ts';
 
@@ -10,7 +10,7 @@ export type CampaignStateInput = {
   readonly timeZone?: string;
   readonly rules?: readonly PlanRule[];
   readonly deadlines?: readonly { readonly ref: string; readonly at: string; readonly title?: string }[];
-  readonly goals?: readonly { readonly id: string; readonly text: string | null; readonly status: GoalStatus }[];
+  readonly goals?: readonly Readonly<PlanGoal>[];
   readonly manualOverride?: CampaignPhase | 'recovery' | null;
   readonly sprintWindowDays?: number;
   readonly decompressWindowDays?: number;
@@ -116,7 +116,7 @@ function examDates(input: CampaignStateInput, timeZone: string): ExamDate[] {
     if (date) add({ date, ref: trimmedStr(d.ref) || `deadline:${date}`, priority: 2 });
   }
   for (const g of input.goals ?? []) {
-    if (g.status !== 'active' || !g.text) continue;
+    if (!hasActiveGoal(g)) continue;
     const date = g.text.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0];
     if (date && isValidIsoDay(date)) add({ date, ref: `goal:${g.id || date}`, priority: 1 });
   }
@@ -137,14 +137,20 @@ export function campaignWindow(
   return recovering ? { phase: 'decompress', source: 'deadline' } : { phase: 'steady', source: 'default' };
 }
 
-export function resolveCampaignState(input: CampaignStateInput): CampaignStateView {
-  const timeZone = safeTimeZone(input.timeZone, 'Asia/Shanghai');
-  const today = localDay(input.now, timeZone);
-  const dates = examDates(input, timeZone);
+// 调用方已按日期升序排列。保留同日考试的顺序，待考取首场，已考取末场。
+export function examClock<T extends { date: string }>(dates: readonly T[], today: string | undefined) {
   const upcoming = today ? dates.find(e => e.date >= today) : undefined;
   const previous = today ? dates.findLast(e => e.date < today) : undefined;
   const daysToExam = today && upcoming ? dayDistance(today, upcoming.date) : null;
   const daysSinceExam = today && previous ? dayDistance(previous.date, today) : null;
+  return { upcoming, previous, daysToExam, daysSinceExam };
+}
+
+export function resolveCampaignState(input: CampaignStateInput): CampaignStateView {
+  const timeZone = safeTimeZone(input.timeZone, 'Asia/Shanghai');
+  const today = localDay(input.now, timeZone);
+  const dates = examDates(input, timeZone);
+  const { upcoming, previous, daysToExam, daysSinceExam } = examClock(dates, today);
   // 冲刺状态只在没有下场考试时减压。今天的排程在远期考试前仍可安排考后复盘。
   const { phase, source } = campaignWindow(input, daysToExam, upcoming ? null : daysSinceExam);
   const inTaperWindow = daysToExam !== null && daysToExam <= 3;

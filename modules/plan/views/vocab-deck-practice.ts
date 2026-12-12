@@ -8,6 +8,7 @@ export type { MemorizeCardKind, MemorizeSourceContext };
 type PracticeWord = {
   readonly key: string; readonly head: string; readonly lang: 'en' | 'zh'; readonly origin: string;
   readonly dueLevel?: number; readonly deckKind?: MemorizeDeckKind; readonly deckTitle?: string;
+  readonly schedule?: SessionSchedule; readonly lapseStreak?: number;
 };
 export type SessionSchedule = {
   readonly level: number; readonly dueDay: string; readonly lapseStreak?: number;
@@ -37,42 +38,45 @@ function createContextMatcher(contextHits: readonly string[] | undefined) {
     return hits.some(hit => re.test(hit));
   };
 }
-function mixByRatio<T>(due: readonly T[], fresh: readonly T[], size: number, seed: readonly T[] = []): T[] {
-  const taken = seed.slice(0, size);
-  const seen = new Set<T>(taken);
-  const take = (pool: readonly T[], cap: number) => {
-    for (const item of pool) {
-      if (taken.length >= cap) break;
-      if (seen.has(item)) continue;
-      seen.add(item);
-      taken.push(item);
-    }
-  };
-  for (const [pool, cap] of [[due, Math.min(size, taken.length + Math.ceil((size - taken.length) * 0.6))], [fresh, size], [due, size]] as const)
-    take(pool, cap);
-  return taken;
+function chooseWords<T extends PracticeWord>(
+  rows: readonly T[], day: string, size: number, contextHits?: readonly string[], schedules?: ReadonlyMap<string, SessionSchedule>,
+) {
+  const match = createContextMatcher(contextHits);
+  const ranked = rows.map(row => {
+    const schedule = schedules?.get(row.key) ?? row.schedule;
+    const due = schedule ? isVocabScheduleDue(schedule, day) : row.dueLevel !== undefined;
+    const { rLong, rMrr, lapseStreak = row.lapseStreak ?? 0 } = schedule ?? {};
+    const gap = typeof rLong === 'number' && typeof rMrr === 'number' ? rLong - rMrr : 0;
+    return { row, schedule, due, gap, lapseStreak, hit: match?.(row) };
+  });
+  const byUrgency = (a: typeof ranked[number], b: typeof ranked[number]) =>
+    Number(b.due) - Number(a.due) || a.gap - b.gap || b.lapseStreak - a.lapseStreak;
+  const hits = ranked.filter(c => c.hit).sort(byUrgency);
+  const due = ranked.filter(c => c.due && !c.hit).sort(byUrgency);
+  const fresh = ranked.filter(c => !c.schedule && !c.due && !c.hit);
+  const count = Math.min(size, hits.length);
+  const quota = Math.ceil((size - count) * 0.6);
+  const chosen = hits.concat(due.slice(0, quota), fresh, due.slice(quota)).slice(0, size);
+  return { chosen, count };
 }
 /** 今日 5 分钟记忆编排：交集命中优先最多 8；其余按 60% 到期 + 40% 新卡补足；不足 3 不投影。 */
 export function projectVocabDeckPractice(input: {
   readonly words: readonly PracticeWord[]; readonly contextHits: readonly string[]; readonly day: string;
 }): PlanCandidate | undefined {
-  const matcher = createContextMatcher(input.contextHits);
-  const [hits, due, fresh]: [PracticeWord[], PracticeWord[], PracticeWord[]] = [[], [], []];
-  for (const w of input.words) (matcher?.(w) ? hits : w.dueLevel !== undefined ? due : fresh).push(w);
-  const chosen = mixByRatio(due, fresh, 8, hits);
+  const { chosen: selection, count } = chooseWords(input.words, input.day, 8, input.contextHits);
+  const chosen = selection.map(c => c.row);
   if (chosen.length < 3) return undefined;
-  const count = Math.min(hits.length, chosen.length);
   const qaWords = chosen.filter(w => w.deckKind === 'qa' || isQaMemorizeCard(w));
   const isQa = qaWords.length > 0;
   const qaTitles = [...new Set(qaWords.map(w => w.deckTitle?.trim()).filter((t): t is string => Boolean(t)))];
+  const action = `${isQa ? '复习' : '背'} ${chosen.length} `;
+  const total = action + (isQa ? '张记忆卡' : '个词');
   return {
     id: `vocab-deck:${input.day}`, topic: isQa ? (qaTitles.length === 1 ? qaTitles[0]! : '记忆卡复习') : '词汇记忆',
     kind: 'review', minutes: 5, input: 'tap',
-    title: count === 0
-      ? `${isQa ? '复习' : '背'} ${chosen.length} ${isQa ? '张记忆卡' : '个词'}（5 分钟一组）`
-      : count === chosen.length
-        ? `${isQa ? '复习' : '背'} ${chosen.length} ${isQa ? '张关联记忆卡' : '个刚在阅读/错题里遇到的词'}`
-        : `${isQa ? '复习' : '背'} ${chosen.length} ${isQa ? '张记忆卡' : '个词'}（含 ${count} ${isQa ? '张' : '个'}刚在阅读/错题里遇到的${isQa ? '卡片' : ''}）`,
+    title: count === 0 ? `${total}（5 分钟一组）`
+      : count === chosen.length ? action + (isQa ? '张关联记忆卡' : '个刚在阅读/错题里遇到的词')
+      : `${total}（含 ${count} ${isQa ? '张' : '个'}刚在阅读/错题里遇到的${isQa ? '卡片' : ''}）`,
     durationBasis: '一组记忆卡约 5 分钟，按客观表现排程。', open: { kind: 'vocab', id: 'session', rev: 1 },
     reason: count > 0 ? `${count} ${isQa ? '张卡片' : '个词'}刚出现在你的阅读或错题里。` : `按记忆排程到期与新${isQa ? '卡' : '词'}混合编排。`,
     evidence: chosen.map(w => w.key), delayImpact: '',
@@ -125,21 +129,18 @@ export function composeMemorizeSession(
   rows: readonly EnrichedSessionRow[], schedules: ReadonlyMap<string, SessionSchedule>,
   day: string, size: number, options?: MemorizeSessionOptions,
 ): readonly EnrichedSessionCard[] {
-  const matcher = createContextMatcher(options?.contextHits);
-  const ranked = rows.map(row => {
-    const s = schedules.get(row.key);
-    const [level, lapseStreak] = [s?.level ?? 0, s?.lapseStreak ?? row.lapseStreak];
+  const { chosen } = chooseWords(rows, day, size, options?.contextHits, schedules);
+  let pools: DistractorPool | undefined;
+  return chosen.map(({ row, schedule, lapseStreak }) => {
+    const level = schedule?.level ?? 0;
     const qaCard = isQaMemorizeCard(row) || (row.origin === 'imported' && (row.kind === 'formula' || row.kind === 'fact'));
-    const mode: MemorizeTaskMode = qaCard ? 'recall' : level >= 4 && row.backtrace ? 'transfer' : level >= 3 && row.audioKey ? 'shadow' : level >= 2 && (row.example || row.cloze) ? 'cloze' : 'recognize';
-    const urgencyGap = s && typeof s.rLong === 'number' && typeof s.rMrr === 'number' ? s.rLong - s.rMrr : 0;
-    return { ...row, mode, ...(lapseStreak && lapseStreak > 0 ? { lapseStreak } : {}), isDue: Boolean(s && isVocabScheduleDue(s, day)), urgencyGap, isNew: s === undefined, hit: Boolean(matcher?.(row)) };
+    const mode: MemorizeTaskMode = qaCard ? 'recall'
+      : level >= 4 && row.backtrace ? 'transfer'
+      : level >= 3 && row.audioKey ? 'shadow'
+      : level >= 2 && (row.example || row.cloze) ? 'cloze' : 'recognize';
+    const card = { ...row, mode, ...(lapseStreak > 0 ? { lapseStreak } : {}) };
+    if (mode !== 'recognize' || !row.gloss) return card;
+    pools ??= buildDistractorPools(rows);
+    return { ...card, distractors: memorizeDistractors(rows, row.key, row.lang, options?.confusableMap, row, pools) };
   });
-  const byUrgency = (a: (typeof ranked)[number], b: (typeof ranked)[number]) =>
-    Number(b.isDue) - Number(a.isDue) || a.urgencyGap - b.urgencyGap || (b.lapseStreak ?? 0) - (a.lapseStreak ?? 0);
-  const seed = matcher ? ranked.filter(c => c.hit).sort(byUrgency) : [];
-  const chosen = mixByRatio(ranked.filter(c => c.isDue && !c.hit).sort(byUrgency), ranked.filter(c => c.isNew && !c.hit), size, seed);
-  const pools = chosen.some(c => c.mode === 'recognize' && c.gloss) ? buildDistractorPools(rows) : undefined;
-  return chosen.map(({ isDue: _d, isNew: _n, urgencyGap: _u, hit: _h, ...card }) =>
-    card.mode === 'recognize' && card.gloss ? { ...card, distractors: memorizeDistractors(rows, card.key, card.lang, options?.confusableMap, card, pools) } : card,
-  );
 }

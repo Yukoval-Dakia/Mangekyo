@@ -1,4 +1,6 @@
 import type { CanonicalEvidenceSliceV1, CriterionObservationV2, EvidenceEventV1, EvidenceEventV2 } from '@mangekyo/kernel';
+import { questionFamilyIndex } from '@mangekyo/module-content/views/archetype-folding';
+import { addSetValue, getOrInit } from '@mangekyo/module-content/views/content-guard';
 import { crisisScopeFromSnap, FLOW_FACT_TYPES, type FlowGraphSnapshot } from './record-flow.ts';
 import type { SliceOmission } from './evidence-refs.ts';
 import { evidenceTime } from './memory-evidence.ts';
@@ -146,15 +148,13 @@ const normalizeSpoils = (value: unknown): SpoilsNext => {
   const raw = str(value);
   return raw === 'none' || raw === 'former' || raw === 'latter' || raw === 'both' ? raw : 'unknown';
 };
-const addToSetMap = (map: Map<string, Set<string>>, key: string, value: string) => {
-  const held = map.get(key) ?? new Set<string>();
-  held.add(value);
-  map.set(key, held);
-};
 const parseMs = (raw: string) => {
   const parsed = raw ? Date.parse(raw) : Number.NaN;
   return Number.isFinite(parsed) ? parsed : null;
 };
+
+const edgeIds = (edge: Record<string, unknown>) =>
+  [str(rec(rec(edge.from).sourceUse).id), str(rec(rec(edge.to).sourceUse).id)] as const;
 
 function snapVariantEdges(snap: FlowGraphSnapshot | undefined): RawVariantEdge[] {
   const edges: RawVariantEdge[] = [];
@@ -162,8 +162,7 @@ function snapVariantEdges(snap: FlowGraphSnapshot | undefined): RawVariantEdge[]
     if (fact.type !== 'content.knowledgeEdge') continue;
     const data = rec(fact.data);
     if (str(data.kind) !== 'variant_of') continue;
-    const fromId = str(rec(rec(data.from).sourceUse).id);
-    const toId = str(rec(rec(data.to).sourceUse).id);
+    const [fromId, toId] = edgeIds(data);
     if (fromId && toId) edges.push({ fromId, toId, spoilsNext: normalizeSpoils(rec(data.variant).spoilsNext) });
   }
   return edges;
@@ -211,10 +210,9 @@ function selectionQuestions(snap: FlowGraphSnapshot | undefined) {
     if (fact.type !== 'content.knowledgeEdge') continue;
     const data = rec(fact.data);
     if (str(data.kind) !== 'targets_concept') continue;
-    const questionId = str(rec(rec(data.from).sourceUse).id);
-    const conceptId = str(rec(rec(data.to).sourceUse).id);
+    const [questionId, conceptId] = edgeIds(data);
     if (questionId && conceptId && snap.factsById.has(conceptId) && authorized(questionId)) {
-      addToSetMap(byQ, questionId, conceptId);
+      addSetValue(byQ, questionId, conceptId);
     }
   }
   return { byQ, authorized };
@@ -251,7 +249,7 @@ export function recallSelectionCandidates(
   const dimsById = new Map<string, SemanticDims>();
   const bump = (id: string, amount: number, reason: string) => {
     scores.set(id, (scores.get(id) ?? 0) + amount);
-    addToSetMap(reasons, id, reason);
+    addSetValue(reasons, id, reason);
   };
   const noExplicitTarget = terms.length === 0 && targetConcepts.length === 0;
 
@@ -275,7 +273,7 @@ export function recallSelectionCandidates(
         const matches = (needles: readonly string[]) => needles.some(n => haystacks.some(h => tokenIncludes(h, n) || tokenIncludes(n, h)));
         if (matches(terms) || matches(targetTitles) || conceptIds.some(id => targetSet.has(id) && tag.kind === 'target_skill')) {
           metaScore += TAG_META[tag.kind].weight;
-          addToSetMap(reasons, q.id, TAG_META[tag.kind].reason);
+          addSetValue(reasons, q.id, TAG_META[tag.kind].reason);
         }
       }
       if (metaScore > 0) scores.set(q.id, (scores.get(q.id) ?? 0) + Math.min(1.6, metaScore));
@@ -292,17 +290,14 @@ export function recallSelectionCandidates(
     }
   }
 
-  const directMatched = [...scores.keys()];
-  for (const edge of snapVariantEdges(input.snap)) {
-    for (const srcId of directMatched) {
-      const candId =
-        edge.fromId === srcId && (edge.spoilsNext === 'none' || edge.spoilsNext === 'former')
-          ? edge.toId
-          : edge.toId === srcId && (edge.spoilsNext === 'none' || edge.spoilsNext === 'latter')
-            ? edge.fromId
-            : undefined;
-      if (candId && candId !== srcId && ids.has(candId)) bump(candId, scores.has(candId) ? 0.08 : 0.42, '同族安全变式题');
-    }
+  const directMatched = new Set(scores.keys());
+  const recallVariant = (from: string, to: string) => {
+    if (from !== to && directMatched.has(from) && ids.has(to)) bump(to, scores.has(to) ? 0.08 : 0.42, '同族安全变式题');
+  };
+  for (const { fromId, toId, spoilsNext } of snapVariantEdges(input.snap)) {
+    const mask = SPOIL_MASK[spoilsNext];
+    if (!(mask & 1)) recallVariant(fromId, toId);
+    if (!(mask & 2)) recallVariant(toId, fromId);
   }
 
   const excluded = new Set((request.excludeQuestionIds ?? []).map(str).filter(Boolean));
@@ -345,26 +340,21 @@ export function buildUnifiedExposureLocks(input: {
   const locks = new Map<string, ExposureLock>();
   const putLock = (questionId: string, reason: ExposureLockReason, spoiledBy?: string) => {
     if (!questionId) return;
-    const next: ExposureLock = { questionId, reason, reasonLabel: LOCK_META[reason].label, ...(spoiledBy ? { spoiledBy } : {}) };
     const held = locks.get(questionId);
-    if (
-      !held ||
-      LOCK_META[reason].rank < LOCK_META[held.reason].rank ||
-      (LOCK_META[reason].rank === LOCK_META[held.reason].rank && compareId(next.spoiledBy ?? '', held.spoiledBy ?? '') < 0)
-    ) {
-      locks.set(questionId, next);
-    }
+    if (held && LOCK_META[held.reason].rank <= LOCK_META[reason].rank) return;
+    locks.set(questionId, { questionId, reason, reasonLabel: LOCK_META[reason].label, ...(spoiledBy ? { spoiledBy } : {}) });
   };
 
-  const snapAttempted = [...(input.snap?.factsById.values() ?? [])]
-    .filter(f => f.type === 'activity.workbookAttempt')
-    .flatMap(f =>
-      arr(rec(input.snap!.factsById.get(str(rec(f.data).paperId))?.data).questions)
-        .map(q => str(rec(rec(q).sourceQuestionRef).id))
-        .filter(Boolean),
-    );
-  const exposedIds = input.exposedQuestionIds instanceof Set ? [...input.exposedQuestionIds] : [...(input.exposedQuestionIds ?? [])];
-  for (const id of [...exposedIds, ...(input.sources?.attempted ?? []), ...snapAttempted].map(str)) putLock(id, 'attempted');
+  const paperIds = new Set<string>();
+  for (const fact of input.snap?.factsById.values() ?? []) {
+    if (fact.type === 'activity.workbookAttempt') paperIds.add(str(rec(fact.data).paperId));
+  }
+  for (const id of paperIds) {
+    const paper = rec(input.snap?.factsById.get(id)?.data);
+    for (const item of arr(paper.questions)) putLock(str(rec(rec(item).sourceQuestionRef).id), 'attempted');
+  }
+  for (const id of input.exposedQuestionIds ?? []) putLock(str(id), 'attempted');
+  for (const id of input.sources?.attempted ?? []) putLock(str(id), 'attempted');
   for (const id of (input.sources?.posttest ?? []).map(str)) putLock(id, 'posttest');
   for (const id of (input.sources?.helpExposed ?? []).map(str)) putLock(id, 'help_exposed');
 
@@ -375,59 +365,44 @@ export function buildUnifiedExposureLocks(input: {
   ]) {
     if (!edge.fromId || !edge.toId || edge.fromId === edge.toId) continue;
     const mask = SPOIL_MASK[edge.spoilsNext];
-    if (mask & 1) addToSetMap(adjacency, edge.fromId, edge.toId);
-    if (mask & 2) addToSetMap(adjacency, edge.toId, edge.fromId);
+    if (mask & 1) addSetValue(adjacency, edge.fromId, edge.toId);
+    if (mask & 2) addSetValue(adjacency, edge.toId, edge.fromId);
   }
 
-  const sources = [...locks.keys()].filter(id => locks.get(id)?.reason !== 'variant_spoiled').sort(compareId);
-  const spoiledOrigin = new Map<string, string>();
-  const visited = new Set<string>(sources);
-  const queue = sources.map(id => ({ id, origin: id }));
-  while (queue.length) {
-    const { id, origin } = queue.shift()!;
-    for (const next of [...(adjacency.get(id) ?? [])].sort(compareId)) {
-      if (visited.has(next)) continue;
-      visited.add(next);
-      spoiledOrigin.set(next, origin);
+  const queue = [...locks.keys()].sort(compareId).map(id => ({ id, origin: id }));
+  for (let head = 0; head < queue.length; head++) {
+    const { id, origin } = queue[head]!;
+    for (const next of adjacency.get(id) ?? []) {
+      if (locks.has(next)) continue;
+      putLock(next, 'variant_spoiled', origin);
       queue.push({ id: next, origin });
     }
   }
-  for (const [spoiledId, origin] of [...spoiledOrigin.entries()].sort(([a], [b]) => compareId(a, b)))
-    putLock(spoiledId, 'variant_spoiled', origin);
   for (const id of (input.sources?.explicitExclude ?? []).map(str)) putLock(id, 'explicit_exclude');
 
-  const ordered = [...locks.values()].sort(
-    (a, b) => compareId(a.questionId, b.questionId) || LOCK_META[a.reason].rank - LOCK_META[b.reason].rank,
-  );
+  const ordered = [...locks.values()].sort((a, b) => compareId(a.questionId, b.questionId));
   return { locks: ordered, lockIds: ordered.map(l => l.questionId), lockById: new Map(ordered.map(l => [l.questionId, l])) };
 }
 
 function buildQuestionFamilyLookup(snap: FlowGraphSnapshot | undefined): (questionId: string) => string {
-  const parent = new Map<string, string>();
-  const findRoot = (id: string): string => {
-    let root = parent.get(id) ?? id;
-    if (root !== id) root = findRoot(root);
-    parent.set(id, root);
-    return root;
-  };
-  const union = (a: string, b: string) => parent.set(findRoot(a), findRoot(b));
-  for (const edge of snapVariantEdges(snap)) union(edge.fromId, edge.toId);
+  const { familyOf, link } = questionFamilyIndex();
   for (const fact of snap?.factsById.values() ?? []) {
     const data = rec(fact.data);
     if (fact.type === 'content.knowledgeEdge') {
-      const tag = str(data.kind) === 'variant_of' ? str(rec(data.variant).familyId) : '';
-      if (!tag) continue;
-      for (const endId of [str(rec(rec(data.from).sourceUse).id), str(rec(rec(data.to).sourceUse).id)])
-        if (endId) union(endId, `family:${tag}`);
+      if (str(data.kind) !== 'variant_of') continue;
+      const [from, to] = edgeIds(data);
+      if (from && to) link(from, to);
+      const tag = str(rec(data.variant).familyId);
+      if (tag && (from || to)) link(from || to, `family:${tag}`);
       continue;
     }
-    if (str(data.familyId)) union(fact.id, `family:${str(data.familyId)}`);
+    if (str(data.familyId)) link(fact.id, `family:${str(data.familyId)}`);
     for (const key of ['variantOf', 'variant_of']) {
       const target = str(data[key]) || str(rec(data[key]).id);
-      if (target) union(fact.id, target);
+      if (target) link(fact.id, target);
     }
   }
-  return (questionId: string) => (parent.has(questionId) ? findRoot(questionId) : questionId);
+  return familyOf;
 }
 
 function snapPriorExposures(snap: FlowGraphSnapshot | undefined) {
@@ -482,40 +457,33 @@ function snapPriorExposures(snap: FlowGraphSnapshot | undefined) {
         const srcId = str(rec(q.sourceQuestionRef).id) || (paperId && qItemId ? `${paperId}#${qItemId}` : '');
         if (qItemId && srcId) sourceByItem.set(qItemId, srcId);
       }
-      const feedbackRows = arr(data.feedback);
-      const answersRec = rec(data.answers);
-      const attachRec = rec(data.questionAttachments);
-      const itemIds = new Set<string>(
-        [
-          ...feedbackRows
-            .map(rec)
-            .filter(r => str(r.result) !== 'unanswered')
-            .map(r => str(r.questionId)),
-          ...Object.entries(answersRec)
-            .filter(([, v]) => (typeof v === 'string' ? v.trim().length > 0 : Array.isArray(v) ? v.length > 0 : v != null))
-            .map(([k]) => k),
-          ...Object.entries(attachRec)
-            .filter(([, files]) => arr(files).length > 0)
-            .map(([k]) => k),
-        ].filter(Boolean),
-      );
-      if (!itemIds.size && !feedbackRows.length && !Object.keys(answersRec).length && !Object.keys(attachRec).length) {
-        for (const qItemId of sourceByItem.keys()) itemIds.add(qItemId);
+      const feedback = arr(data.feedback).map(rec);
+      const answers = Object.entries(rec(data.answers));
+      const attachments = Object.entries(rec(data.questionAttachments));
+      const itemIds = new Set(feedback.filter(row => str(row.result) !== 'unanswered').map(row => str(row.questionId)));
+      for (const [id, value] of answers) {
+        if (typeof value === 'string' ? value.trim() : Array.isArray(value) ? value.length : value != null) itemIds.add(id);
       }
-      for (const itemId of itemIds) if (sourceByItem.has(itemId)) exposures.push({ questionId: sourceByItem.get(itemId)!, ms, tick });
+      for (const [id, files] of attachments) if (arr(files).length) itemIds.add(id);
+      const exposed = feedback.length || answers.length || attachments.length ? itemIds : sourceByItem.keys();
+      for (const item of exposed) {
+        const questionId = sourceByItem.get(item);
+        if (questionId) exposures.push({ questionId, ms, tick });
+      }
     } else if (fact.type === 'activity.helpExposure') {
       if (['prepared', 'offered', 'released'].includes(str(data.kind)) || str(data.phase) === 'permit') continue;
       const ms = parseMs(str(data.occurredAt) || str(data.submittedAt) || str(data.recordedAt) || str(data.displayedAt));
       if (ms === null && tick === null) continue;
       const targets = [data.mount, data.target, rec(data.answer).target].map(rec);
-      const actIds = [...new Set([
-        ...targets.map(target => str(target.activityId)),
-        ...targets.map(target => str(rec(target.issuance).id)),
-      ].filter(Boolean))];
+      const activityIds = (target: Record<string, unknown>) => [str(target.activityId), str(rec(target.issuance).id)];
+      const actIds = uniqueSorted(targets.flatMap(activityIds));
       const rawItems = new Set([str(data.itemId), ...targets.map(target => str(rec(target.item).itemId))].filter(Boolean));
-      if (!rawItems.size)
-        for (const actId of actIds)
-          if (str(rec(snap.factsById.get(actId)?.data).itemId)) rawItems.add(str(rec(snap.factsById.get(actId)?.data).itemId));
+      if (!rawItems.size) {
+        for (const id of actIds) {
+          const item = str(rec(snap.factsById.get(id)?.data).itemId);
+          if (item) rawItems.add(item);
+        }
+      }
       const resolvedIds = new Set<string>();
       const resolveFor = (item: string, ids: readonly string[]) => {
         const mapped = ids.map(id => resolvePaperItem(id, item)).filter(Boolean) as string[];
@@ -526,19 +494,17 @@ function snapPriorExposures(snap: FlowGraphSnapshot | undefined) {
       for (const rawEntry of arr(data.alsoAppliesTo)) {
         const e = rec(rawEntry);
         if (!str(e.itemId)) continue;
-        const entryActIds = [...new Set([str(e.activityId), str(rec(e.issuance).id)].filter(Boolean))];
+        const entryActIds = uniqueSorted(activityIds(e));
         resolveFor(str(e.itemId), entryActIds.length ? entryActIds : actIds);
       }
-      if (!resolvedIds.size && str(rec(data.content).id) && snap.factsById.has(str(rec(data.content).id)))
-        resolvedIds.add(str(rec(data.content).id));
+      const contentId = str(rec(data.content).id);
+      if (!resolvedIds.size && contentId && snap.factsById.has(contentId)) resolvedIds.add(contentId);
       for (const questionId of resolvedIds) exposures.push({ questionId, ms, tick });
     } else if (fact.type === 'activity.recallSubmission') {
       const ms = parseMs(str(data.occurredAt) || str(data.submittedAt) || str(data.recordedAt));
       if (ms === null && tick === null) continue;
-      const resolved =
-        (str(rec(data.issuance).id) && str(data.itemId) ? resolvePaperItem(str(rec(data.issuance).id), str(data.itemId)) : undefined) ||
-        str(data.itemId);
-      if (resolved) exposures.push({ questionId: resolved, ms, tick });
+      const itemId = str(data.itemId);
+      if (itemId) exposures.push({ questionId: resolvePaperItem(str(rec(data.issuance).id), itemId) || itemId, ms, tick });
     }
   }
   return exposures;
@@ -554,11 +520,9 @@ export function assignSelectionEventNovelty(
   type First = { event?: number; exposure?: number; tick?: bigint; undatedTick?: bigint };
   const questions = new Map<string, First>();
   const families = new Map<string, First>();
-  function first(index: Map<string, First>, id: string): First {
-    if (!index.has(id)) index.set(id, {});
-    return index.get(id)!;
-  }
-  const indexes = (id: string) => [first(questions, id), first(families, familyOf(id))] as const;
+  const indexes = (id: string) => [
+    getOrInit(questions, id, (): First => ({})), getOrInit(families, familyOf(id), (): First => ({})),
+  ] as const;
   for (const { questionId, ms, tick } of snapPriorExposures(snap)) {
     for (const entry of indexes(questionId)) {
       if (ms !== null) entry.exposure = Math.min(ms, entry.exposure ?? Infinity);
@@ -835,7 +799,7 @@ function errorStageWeakConcepts(snap: FlowGraphSnapshot | undefined): ReadonlyMa
   const byStage = new Map<string, Set<string>>();
   const add = (stage: string, conceptId: string) => {
     const key = canonicalErrorStage(stage);
-    if (key && conceptId) addToSetMap(byStage, key, conceptId);
+    if (key && conceptId) addSetValue(byStage, key, conceptId);
   };
   if (!snap) return byStage;
   for (const fact of snap.factsById.values()) {
@@ -890,6 +854,55 @@ const makeGap = (
   suggestedAction: kind === 'zero_question_concept' ? 'author_concept_gap' : 'author_mistake_variant',
 });
 
+function selectionCoverage(
+  request: QuestionSelectionRequest, snap: FlowGraphSnapshot | undefined, candidates: readonly RecalledSelectionCandidate[],
+  selected: readonly SelectedQuestionPlanItem[], lockById: ReadonlyMap<string, ExposureLock>,
+) {
+  const targets = [
+    ...[...new Set((request.conceptIds ?? []).map(str).filter(Boolean))]
+      .map(id => ({ target: id, kind: 'concept' as const, label: conceptTitle(snap, id) || id })),
+    ...[...new Set((request.coverage ?? []).map(str).filter(Boolean))]
+      .map(text => ({ target: text, kind: 'coverage' as const, label: text })),
+  ];
+  const coverageReport: SelectionCoverageReportEntry[] = [];
+  const gaps: SelectionGap[] = [];
+  const exposedByTarget: Record<string, readonly { readonly id: string; readonly rev: number }[]> = {};
+  for (const t of targets) {
+    const key = `${t.kind}:${t.target}`;
+    const needle = normalize(t.target);
+    const relevant = candidates.filter(c =>
+      t.kind === 'concept' ? c.conceptIds.includes(t.target)
+        : [c.title, c.prompt, ...c.matchReasons].some(value => tokenIncludes(normalize(value), needle)),
+    );
+    const lockedRelevant = relevant.filter(c => lockById.has(c.id)).map(c => ({ id: c.id, rev: c.rev }));
+    if (lockedRelevant.length) exposedByTarget[key] = lockedRelevant;
+    const relIds = new Set(relevant.map(c => c.id));
+    const covering = selected.filter(item => relIds.has(item.id));
+    const base = { target: t.target, ...(t.kind === 'concept' ? { conceptId: t.target } : {}), kind: t.kind, label: t.label };
+    if (covering.length) {
+      const ids = covering.map(item => item.id);
+      coverageReport.push({
+        ...base, ...(covering.some(i => (i.infoGain ?? 0) >= 0.25) ? COVERED_COPY.high : COVERED_COPY.low),
+        matchedQuestionIds: ids, selectedQuestionIds: ids,
+      });
+    } else if (!relevant.length) {
+      coverageReport.push({ ...base, ...COVERED_COPY.none, matchedQuestionIds: [], selectedQuestionIds: [] });
+      gaps.push(makeGap('zero_question_concept', t.target, t.label, t.kind));
+    } else {
+      const allLocked = lockedRelevant.length === relevant.length;
+      coverageReport.push({
+        ...base, status: allLocked ? 'uncovered_all_exposed' : 'uncovered_no_question',
+        statusLabel: allLocked ? '题库均已曝光，建议出变式' : '有候选但受预算或增益约束未纳入',
+        matchedQuestionIds: allLocked ? [] : relevant.map(c => c.id).slice(0, 8), selectedQuestionIds: [],
+        detail: allLocked ? '现有相关题均已作答、复测或看过解析，无法独立检验。'
+          : '存在相关候选题，但受时长预算、名额或增益排序约束未纳入本次选排，并非题库缺口。',
+      });
+      if (allLocked) gaps.push(makeGap('all_exposed_need_variant', t.target, t.label, t.kind));
+    }
+  }
+  return { coverageReport, gaps, exposedByTarget };
+}
+
 /** Deterministic greedy selection consuming cognition@6.1 `ranked_probes` with honest semantic fallback. */
 export function finalizeQuestionSelection(input: {
   readonly request: QuestionSelectionRequest; readonly candidates: readonly RecalledSelectionCandidate[];
@@ -908,19 +921,16 @@ export function finalizeQuestionSelection(input: {
       if ((probeById.get(p.ref)?.mi_per_min ?? -Infinity) < p.mi_per_min) probeById.set(p.ref, p);
     }
   }
-  const weakConceptsByStage = errorStageWeakConcepts(input.snap);
   const errorFocus = new Set((input.request.errorStageFocus ?? []).map(str).filter(Boolean).map(canonicalErrorStage));
+  const weakConceptsByStage = errorStageWeakConcepts(errorFocus.size ? input.snap : undefined);
   const focusedWeak = new Set<string>([...errorFocus].flatMap(stage => [...(weakConceptsByStage.get(stage) ?? [])]));
 
   const eliminated: EliminatedQuestionPlanItem[] = [];
-  const eliminatedIds = new Set<string>();
-  const budgetShortfalls = new Set<string>();
+  const budgetShortfalls: RecalledSelectionCandidate[] = [];
   const pushEliminated = (
     c: RecalledSelectionCandidate, reasonCode: EliminatedQuestionPlanItem['reasonCode'],
     reasonLabel: string, detail: string, exposedBy?: string,
   ) => {
-    if (eliminatedIds.has(c.id)) return;
-    eliminatedIds.add(c.id);
     eliminated.push({
       id: c.id, rev: c.rev, title: c.title, reasonCode, reasonLabel, detail, estMin: c.estMin,
       ...(probesOk ? { infoGain: probeById.get(c.id)?.mi_per_min ?? null } : {}),
@@ -928,7 +938,7 @@ export function finalizeQuestionSelection(input: {
     });
   };
 
-  const eligible: RecalledSelectionCandidate[] = [];
+  const remaining: RecalledSelectionCandidate[] = [];
   for (const c of candidates) {
     const lock = lockById.get(c.id);
     if (lock) {
@@ -940,27 +950,24 @@ export function finalizeQuestionSelection(input: {
       );
     } else if (!c.conceptIds.length) {
       pushEliminated(c, 'unmapped_concepts', '缺少知识点映射', '候选题没有可用概念映射，无法进入信息增益评估与覆盖核算。');
-    } else eligible.push(c);
+    } else remaining.push(c);
   }
 
   const selected: SelectedQuestionPlanItem[] = [];
-  const selectedIds = new Set<string>();
   const coveredConcepts = new Set<string>();
   const valueOf = (c: RecalledSelectionCandidate) =>
     (probesOk ? (probeById.get(c.id)?.mi_per_min ?? 0) * 3 + c.semanticScore : c.semanticScore * 2) +
-    (errorFocus.size > 0 && c.conceptIds.some(id => focusedWeak.has(id)) ? 0.18 : 0) +
+    (c.conceptIds.some(id => focusedWeak.has(id)) ? 0.18 : 0) +
     (input.request.targetNovelty !== undefined && c.novelty === input.request.targetNovelty ? 0.08 : 0) +
     (c.conceptIds.some(id => !coveredConcepts.has(id)) ? 0.18 : 0);
 
   let usedMinutes = 0;
-  const remaining = [...eligible];
   while (selected.length < maxSelected && remaining.length) {
     remaining.sort((a, b) => valueOf(b) - valueOf(a) || b.semanticScore - a.semanticScore || compareId(a.id, b.id));
     const c = remaining.shift()!;
     if (budget !== null && usedMinutes + c.estMin > budget) {
       pushEliminated(c, 'over_budget', '超出时长预算', `预计用时 ${c.estMin} 分钟，加入后将超出本次 ${budget} 分钟预算。`);
-      if ((probesOk && (probeById.get(c.id)?.mi_per_min ?? 0) >= 0.25) || (!probesOk && c.semanticScore >= 0.35))
-        budgetShortfalls.add(c.id);
+      if (probesOk ? (probeById.get(c.id)?.mi_per_min ?? 0) >= 0.25 : c.semanticScore >= 0.35) budgetShortfalls.push(c);
       continue;
     }
     const probe = probeById.get(c.id);
@@ -977,12 +984,10 @@ export function finalizeQuestionSelection(input: {
       ...(c.representation ? { representation: c.representation } : {}),
       ...(c.context ? { context: c.context } : {}), ...(c.method ? { method: c.method } : {}),
     });
-    selectedIds.add(c.id);
     usedMinutes += c.estMin;
     for (const cid of c.conceptIds) coveredConcepts.add(cid);
   }
   for (const c of remaining) {
-    if (selectedIds.has(c.id) || eliminatedIds.has(c.id)) continue;
     const dup = c.conceptIds.every(id => coveredConcepts.has(id));
     pushEliminated(
       c, dup ? 'duplicate_coverage' : 'low_info_gain', dup ? '知识点已覆盖' : '信息增益较低',
@@ -990,70 +995,22 @@ export function finalizeQuestionSelection(input: {
     );
   }
 
-  const targets = [
-    ...(input.request.conceptIds ?? []).map(str).filter(Boolean)
-      .map(id => ({ target: id, kind: 'concept' as const, label: conceptTitle(input.snap, id) || id })),
-    ...(input.request.coverage ?? []).map(str).filter(Boolean)
-      .map(text => ({ target: text, kind: 'coverage' as const, label: text })),
-  ];
-  const coverageReport: SelectionCoverageReportEntry[] = [];
-  const gaps: SelectionGap[] = [];
-  const seenTargets = new Set<string>();
-  const exposedByTarget: Record<string, readonly { readonly id: string; readonly rev: number }[]> = {};
-  for (const t of targets) {
-    const key = `${t.kind}:${t.target}`;
-    if (seenTargets.has(key)) continue;
-    seenTargets.add(key);
-    const needle = normalize(t.target);
-    const relevant = candidates.filter(c =>
-      t.kind === 'concept' ? c.conceptIds.includes(t.target)
-        : Boolean(needle) && (tokenIncludes(normalize(c.title), needle) || tokenIncludes(normalize(c.prompt), needle) ||
-          c.matchReasons.some(r => tokenIncludes(normalize(r), needle))),
-    );
-    const lockedRelevant = relevant.filter(c => lockById.has(c.id)).map(c => ({ id: c.id, rev: c.rev }));
-    if (lockedRelevant.length) exposedByTarget[key] = lockedRelevant;
-    const relIds = new Set(relevant.map(c => c.id));
-    const covering = selected.filter(item => relIds.has(item.id));
-    const base = { target: t.target, ...(t.kind === 'concept' ? { conceptId: t.target } : {}), kind: t.kind, label: t.label };
-    if (covering.length) {
-      const ids = covering.map(item => item.id);
-      coverageReport.push({
-        ...base, ...(probesOk && covering.some(i => (i.infoGain ?? 0) >= 0.25) ? COVERED_COPY.high : COVERED_COPY.low),
-        matchedQuestionIds: ids, selectedQuestionIds: ids,
-      });
-    } else if (!relevant.length) {
-      coverageReport.push({ ...base, ...COVERED_COPY.none, matchedQuestionIds: [], selectedQuestionIds: [] });
-      gaps.push(makeGap('zero_question_concept', t.target, t.label, t.kind));
-    } else {
-      const allLocked = relevant.every(c => lockById.has(c.id));
-      const allElim = relevant.every(c => eliminatedIds.has(c.id));
-      coverageReport.push({
-        ...base, status: allLocked ? 'uncovered_all_exposed' : 'uncovered_no_question',
-        statusLabel: allLocked ? '题库均已曝光，建议出变式' : allElim ? '有候选但受预算或增益约束未纳入' : COVERED_COPY.none.statusLabel,
-        matchedQuestionIds: allLocked ? [] : relevant.map(c => c.id).slice(0, 8), selectedQuestionIds: [],
-        detail: allLocked ? '现有相关题均已作答、复测或看过解析，无法独立检验。'
-          : allElim ? '存在相关候选题，但受时长预算、名额或增益排序约束未纳入本次选排，并非题库缺口。'
-            : '相关候选未能在预算与名额内形成有效覆盖。',
-      });
-      if (allLocked) gaps.push(makeGap('all_exposed_need_variant', t.target, t.label, t.kind));
-    }
-  }
+  const { coverageReport, gaps, exposedByTarget } = selectionCoverage(input.request, input.snap, candidates, selected, lockById);
   for (const stage of errorFocus) {
     const stageWeak = [...(weakConceptsByStage.get(stage) ?? [])];
-    if (stageWeak.length > 0 && !stageWeak.some(id => candidates.some(c => c.conceptIds.includes(id)) && coveredConcepts.has(id))) {
+    if (stageWeak.length && !stageWeak.some(id => coveredConcepts.has(id))) {
       gaps.push({ kind: 'error_stage_unaddressed', detail: `本次选排尚未覆盖与「${formatErrorStageLabel(stage)}」相关的薄弱概念。`, errorStage: stage });
     }
   }
-  for (const id of [...budgetShortfalls].sort()) {
-    const c = candidates.find(item => item.id === id);
-    if (!c || (c.conceptIds.some(cid => coveredConcepts.has(cid)) && gaps.some(g => g.kind === 'budget_shortfall'))) continue;
-    gaps.push({ kind: 'budget_shortfall', detail: `高价值候选「${c.title}」预计 ${c.estMin} 分钟，因时长预算不足未纳入。`, target: id });
+  for (const c of budgetShortfalls.sort((a, b) => compareId(a.id, b.id))) {
+    if (c.conceptIds.some(cid => coveredConcepts.has(cid)) && gaps.some(g => g.kind === 'budget_shortfall')) continue;
+    gaps.push({ kind: 'budget_shortfall', detail: `高价值候选「${c.title}」预计 ${c.estMin} 分钟，因时长预算不足未纳入。`, target: c.id });
   }
   if (!probesOk) {
     gaps.push({ kind: 'deriver_unavailable', detail: `信息增益引擎不可用：${input.infoGain.reason}；已按语义、图谱覆盖与时长预算诚实降级。` });
   }
   return {
-    selected, eliminated: eliminated.slice(0, 16), estimatedMinutes: selected.reduce((sum, item) => sum + item.estMin, 0),
+    selected, eliminated: eliminated.slice(0, 16), estimatedMinutes: usedMinutes,
     coverageReport, gaps, exposureLockCount: lockById.size,
     deriverStatus: probesOk ? { kind: 'ok', methodVersion: input.infoGain.method_version } : { kind: 'unavailable', reason: input.infoGain.reason },
     revalidation: { candidateRevs: Object.fromEntries(candidates.map(c => [c.id, c.rev])), exposedByTarget },
@@ -1071,24 +1028,21 @@ export function sanitizeSelectionPlan(
     ...Object.entries(plan.revalidation?.candidateRevs ?? {}),
     ...[...plan.selected, ...plan.eliminated].map(item => [item.id, item.rev] as const),
   ]);
-  const matchesAuth = (auth: ReadonlySet<string> | ReadonlyMap<string, number>, id: string, rev?: number) => {
-    if (typeof (auth as ReadonlyMap<string, number>).get !== 'function') return (auth as ReadonlySet<string>).has(id);
-    const authRev = (auth as ReadonlyMap<string, number>).get(id);
-    const expected = rev ?? knownRevs.get(id);
-    return authRev !== undefined && (expected === undefined || authRev === expected);
+  type Authorization = ReadonlySet<string> | ReadonlyMap<string, number>;
+  const matchesAuth = (auth: Authorization, id: string, rev: number | undefined) => {
+    if (!('get' in auth)) return auth.has(id);
+    const current = auth.get(id);
+    return current !== undefined && (rev === undefined || current === rev);
   };
-  const isAuthQ = (id: string, rev?: number) => {
-    const expected = rev ?? knownRevs.get(id);
-    if (authorizedQuestionIds) {
-      return matchesAuth(authorizedQuestionIds, id, expected) ||
-        Boolean(authorizedSelectedIds && matchesAuth(authorizedSelectedIds, id, expected));
-    }
+  const isAuthQ = (id: string, rev = knownRevs.get(id)) => {
+    if (authorizedQuestionIds) return matchesAuth(authorizedQuestionIds, id, rev) ||
+      Boolean(authorizedSelectedIds && matchesAuth(authorizedSelectedIds, id, rev));
     const fact = snap.factsById.get(id);
-    return Boolean(fact && (expected === undefined || fact.rev === expected));
+    return Boolean(fact && (rev === undefined || fact.rev === rev));
   };
-  const isAuthRef = (id: string, rev?: number) => {
+  const isAuthRef = (id: string) => {
     const fact = snap.factsById.get(id);
-    return Boolean(fact && (fact.type === 'content.asset' && str(rec(fact.data).kind) === 'question' ? isAuthQ(id, rev ?? knownRevs.get(id)) : true));
+    return Boolean(fact && (fact.type !== 'content.asset' || str(rec(fact.data).kind) !== 'question' || isAuthQ(id)));
   };
   const allowedConcepts = (qId: string, ids: readonly string[]) =>
     ids.filter(c => snap.factsById.has(c) && (graphConceptIds.get(qId)?.has(c) ?? false));
@@ -1099,16 +1053,16 @@ export function sanitizeSelectionPlan(
   const selectedById = new Map(selected.map(item => [item.id, item]));
   const eliminated = plan.eliminated.filter(item => isAuthQ(item.id, item.rev)).map(item => {
     const conceptIds = allowedConcepts(item.id, item.conceptIds);
-    if (!item.exposedBy || isAuthRef(item.exposedBy, knownRevs.get(item.exposedBy))) return { ...item, conceptIds };
+    if (!item.exposedBy || isAuthRef(item.exposedBy)) return { ...item, conceptIds };
     const { exposedBy, ...rest } = item;
     const detail = rest.detail.includes(exposedBy) ? rest.detail.replaceAll(exposedBy, '').replace(/\s{2,}/g, ' ').trim() : rest.detail;
     return { ...rest, detail, conceptIds };
   });
 
   const gaps: SelectionGap[] = plan.gaps.filter(g =>
-    g.kind === 'budget_shortfall' ? Boolean(g.target && isAuthQ(g.target, knownRevs.get(g.target)))
+    g.kind === 'budget_shortfall' ? Boolean(g.target && isAuthQ(g.target))
       : (!g.conceptId || snap.factsById.has(g.conceptId)) &&
-        (!g.target || !ULID_RE.test(g.target) || isAuthRef(g.target, knownRevs.get(g.target))),
+        (!g.target || !ULID_RE.test(g.target) || isAuthRef(g.target)),
   );
   const seenGaps = new Set(gaps.map(g => `${g.kind}:${g.conceptId ?? g.target ?? ''}`));
   const addZeroGap = (e: SelectionCoverageReportEntry, targetConcept: string, detail?: string) => {
@@ -1134,7 +1088,7 @@ export function sanitizeSelectionPlan(
       const tc = e.conceptId ?? e.target;
       const tKey = `${e.kind}:${e.kind === 'concept' ? tc : e.target}`;
       const matchedQuestionIds = e.matchedQuestionIds.filter(
-        qId => isAuthQ(qId, knownRevs.get(qId)) && (e.kind !== 'concept' || (graphConceptIds.get(qId)?.has(tc) ?? false)),
+        qId => isAuthQ(qId) && (e.kind !== 'concept' || (graphConceptIds.get(qId)?.has(tc) ?? false)),
       );
       const selectedQuestionIds = e.selectedQuestionIds.filter(
         qId => selectedById.has(qId) && (e.kind !== 'concept' || selectedById.get(qId)!.conceptIds.includes(tc)),

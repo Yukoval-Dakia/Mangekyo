@@ -56,8 +56,9 @@ import {
   parseSetQuestionTeachingInput, questionKey, questionMetaDraftId, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
 import { addSetValue, getOrInit } from '@mangekyo/module-content/views/content-guard';
-import { hasPurpose } from '@mangekyo/module-content/views/parse';
+import { compact, hasPurpose, jsonText } from '@mangekyo/module-content/views/parse';
 import { findUnexposedVariantInPool } from '@mangekyo/module-content/views/variant-pool';
+import { arr, rec, str } from '@mangekyo/module-learner/views/mastery';
 import {
   buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection,
   recallSelectionCandidates, sanitizeSelectionPlan,
@@ -97,13 +98,9 @@ export type IqdbAuthoringDeps = {
   examSpec?: ExamSpecProfile;
   groundedPassageText?: string;
 };
-const rec = (v: unknown): Record<string, unknown> =>
-  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 const hasTeaching = (purposes: readonly string[]) => hasPurpose(purposes, purpose);
 const recordHref = (id: string) => `/materials/records/${encodeURIComponent(id)}`;
 const paperHref = (id: string) => `/papers/${encodeURIComponent(id)}`;
-const jsonText = (v: unknown): string | undefined =>
-  v == null ? undefined : typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v);
 const tryOrNull = <T,>(read: () => T): T | null => {
   try { return read(); } catch { return null; }
 };
@@ -113,7 +110,7 @@ const tryParseQuestion = (fact: { type: string; value: Json } | undefined): Ques
 
 export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<ReadonlySet<string>> {
   const [teachingRows, assessmentPapers] = await Promise.all([
-    readFactsWithRevs(tx, { types: EXPOSED_TEACHING_TYPES, purpose: 'teaching' }),
+    listLiveFactRows(tx, { types: EXPOSED_TEACHING_TYPES, purpose: 'teaching' }),
     readFactsWithRevs(tx, { types: ['activity.workbookPaper'], purpose: 'workbook-assessment' }),
   ]);
   const exposed = new Set<string>();
@@ -121,17 +118,15 @@ export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<Reado
     const id = jsonText(v);
     if (id !== undefined) exposed.add(id);
   };
-  const addQs = (qs: unknown, match?: (q: Record<string, unknown>) => boolean) => {
-    if (!Array.isArray(qs)) return;
-    for (const q of qs) if (!match || match(rec(q))) add(rec(rec(q).sourceQuestionRef).id);
-  };
-  const teachingPapers = new Map<string, unknown>();
-  for (const row of teachingRows) {
-    if (row.type === 'activity.workbookPaper') {
-      teachingPapers.set(row.id, row.data);
-      addQs(rec(row.data).questions);
+  const addQs = (qs: unknown, items?: ReadonlySet<string>) => {
+    for (const value of arr(qs)) {
+      const q = rec(value);
+      const id = items && jsonText(q.id);
+      if (!items || (id !== undefined && items.has(id))) add(rec(q.sourceQuestionRef).id);
     }
-  }
+  };
+  // Every current teaching paper already exposes all its source questions, including mounted items.
+  for (const row of teachingRows) if (row.type === 'activity.workbookPaper') addQs(rec(row.data).questions);
   for (const row of assessmentPapers) {
     const data = rec(row.data);
     if (row.purpose.includes('workbook-assessment') && Object.hasOwn(data, 'assessmentRelease')) addQs(data.questions);
@@ -142,18 +137,17 @@ export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<Reado
     if (row.type === 'activity.workbookAttempt' || row.type === 'activity.retentionPosttestSubmission') {
       addQs(rec(data.paper).questions);
     } else if (row.type === 'activity.helpExposure' || row.type === 'activity.recallSubmission') {
+      if (row.type === 'activity.helpExposure' &&
+          (['prepared', 'offered', 'released'].includes(str(data.kind)) || str(data.phase) === 'permit')) continue;
       if (Object.hasOwn(data, 'itemId')) add(data.itemId);
       if (Object.hasOwn(data, 'content')) add(rec(data.content).id);
-      const [m, t, a] = [rec(data.mount), rec(data.target), rec(rec(data.answer).target)];
-      const itemId = jsonText(rec(m.item).itemId) ?? jsonText(rec(t.item).itemId) ?? jsonText(rec(a.item).itemId);
-      const actId = jsonText(m.activityId) ?? jsonText(t.activityId) ?? jsonText(a.activityId);
-      if (itemId !== undefined) exposed.add(itemId);
-      if (actId !== undefined && itemId !== undefined) addQs(rec(teachingPapers.get(actId)).questions, q => jsonText(q.id) === itemId);
+      const itemId = (target: unknown) => jsonText(rec(rec(target).item).itemId);
+      add(itemId(data.mount) ?? itemId(data.target) ?? itemId(rec(data.answer).target));
     } else if (row.type === 'activity.workbookPresentation') {
-      if (jsonText(data.kind) !== 'question' || (jsonText(data.phase) ?? '') === 'permit') continue;
+      if (data.kind !== 'question' || data.phase === 'permit') continue;
       const paper = rec(data.paper);
       const [paperId, revText] = [jsonText(paper.id), jsonText(paper.rev)];
-      const items = new Set((Array.isArray(data.items) ? data.items : []).map(jsonText).filter((v): v is string => v !== undefined));
+      const items = new Set(arr(data.items).map(jsonText).filter((v): v is string => v !== undefined));
       if (paperId && revText && /^[1-9][0-9]{0,8}$/.test(revText) && items.size) {
         presentations.push({ paperId, rev: Number(revText), items });
       }
@@ -163,17 +157,12 @@ export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<Reado
     const paperIds = [...new Set(presentations.map(p => p.paperId))];
     const [paperFacts, paperRevs] = await Promise.all([
       readFactsWithRevs(tx, { ids: paperIds }),
-      readFactRevHistory(tx, { factIds: paperIds, kind: 'value' }),
+      readFactRevHistory(tx, { factIds: paperIds, revs: [...new Set(presentations.map(p => p.rev))], kind: 'value' }),
     ]);
     const liveTeaching = new Set<string>(paperFacts.filter(f => hasTeaching(f.purpose)).map(f => f.id));
     const revData = new Map(paperRevs.filter(r => hasTeaching(r.purpose)).map(r => [`${r.factId}:${r.rev}`, r.data]));
     for (const p of presentations) {
-      if (liveTeaching.has(p.paperId)) {
-        addQs(rec(revData.get(`${p.paperId}:${p.rev}`)).questions, q => {
-          const qId = jsonText(q.id);
-          return qId !== undefined && p.items.has(qId);
-        });
-      }
+      if (liveTeaching.has(p.paperId)) addQs(rec(revData.get(`${p.paperId}:${p.rev}`)).questions, p.items);
     }
   }
   return exposed;
@@ -619,13 +608,13 @@ export function openIqdb(
         throw requestError(400, '题型格式无效。');
       const topic = typeof raw.topic === 'string' && raw.topic.trim() ? raw.topic.trim().slice(0, 200) : undefined;
       const issuePaper = raw.issuePaper === true;
+      const topicInput = compact({ conceptId, topic, sourceQuestionId, attemptId });
+      const authorOptions = compact({ count, format } as const);
 
       const resolution = (await resolveAuthorizedProvider({ task: 'authoring', loadProvider: authoring?.loadProvider }))!;
       const prepared = await host.snapshot(async tx => {
         const { snapshots, context } = await loadAuthoringBasis(tx, {
-          mode, ...(conceptId ? { conceptId } : {}), ...(topic ? { topic } : {}),
-          ...(sourceQuestionId ? { sourceQuestionId } : {}), ...(attemptId ? { attemptId } : {}),
-          surface: 'copilot',
+          mode, ...topicInput, surface: 'copilot',
         }, resolution.maySend);
         if (mode === 'mistake_variant' && raw.forceGenerate !== true && context.sourceQuestion?.id) {
           const edges: { id: FactId; edge: ReturnType<typeof parseKnowledgeEdge> }[] = [];
@@ -677,15 +666,14 @@ export function openIqdb(
         {
           scope: 'iqdb-author', requestId, facts: prepared.snapshots, maySend: resolution.maySend, purpose, signal,
           input: {
-            mode, ...(conceptId ? { conceptId } : {}), ...(topic ? { topic } : {}), ...(sourceQuestionId ? { sourceQuestionId } : {}),
-            ...(attemptId ? { attemptId } : {}), ...(count ? { count } : {}), ...(format ? { format } : {}),
+            mode, ...topicInput, ...authorOptions,
             ...(issuePaper ? { issuePaper } : {}), provider: resolution.provider.model,
           } as Json,
           missing: () => new Error('出题模型未给出确定回执。'),
         },
         providerEffectId =>
           authorFn(prepared.context, {
-            mode, ...(count !== undefined ? { count } : {}), ...(format !== undefined ? { format } : {}),
+            mode, ...authorOptions,
             provider: resolution.provider, requestId: providerEffectId, verify: true,
             ...(signal ? { signal } : {}), ...(authoring?.pythonVerifier ? { pythonVerifier: authoring.pythonVerifier } : {}),
           }),
@@ -724,8 +712,9 @@ export function openIqdb(
           actor: 'companion', purpose, type: cmd.type,
           id: commandId(stableId('iqdb-author', requestId, cmd.key)), input: cmd.input,
         });
-        if (cmd.type === 'content.saveQuestion' && verifiedIds.has(factId(String(cmd.input.id)))) {
+        if (cmd.type === 'content.saveQuestion') {
           const qId = factId(String(cmd.input.id));
+          if (!verifiedIds.has(qId)) continue;
           savedAssets.push({
             id: qId, rev: receipt.wrote.find(w => w.id === qId)?.rev ?? 1, asset: questionAsset(cmd.input.asset),
           });
@@ -896,13 +885,16 @@ type AuthorizedAssetReader = (id: string, rev: Revision) => Promise<QuestionAsse
 
 async function loadPartOfLinks(tx: ReadTransaction, ids: readonly string[]) {
   const idSet = new Set(ids);
-  const rows = ids.length ? await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose: 'teaching', order: 'id' }) : [];
-  const links = new Map<string, { id: FactId; edge: ReturnType<typeof parseKnowledgeEdge> }>();
+  const rows = ids.length ? await listLiveFactRows(tx, {
+    types: [knowledgeEdgeType], purpose: 'teaching', jsonField: ['kind', 'part_of'], order: 'id',
+  }) : [];
+  const links = new Map<string, QuestionRefItem & { edge: ReturnType<typeof parseKnowledgeEdge> }>();
   for (const row of rows) {
-    const raw = rec(row.data);
-    if (raw.kind !== 'part_of' || !idSet.has(String(rec(rec(raw.from).sourceUse).id ?? ''))) continue;
+    const sourceId = rec(rec(rec(row.data).from).sourceUse).id;
+    if (typeof sourceId !== 'string' || !idSet.has(sourceId)) continue;
     const edge = tryParseEdge(row.data);
-    if (edge && isQuestionPartEdge(edge)) links.set(questionKey(edge.from.sourceUse), { id: row.id, edge });
+    if (!edge || !isQuestionPartEdge(edge)) continue;
+    links.set(questionKey(edge.from.sourceUse), { id: row.id, rev: row.currentRev as Revision, edge });
   }
   return links;
 }
@@ -955,14 +947,14 @@ export async function projectQuestionBankStructure(
   }
   const edgeByPart = new Map<string, NonNullable<StructureBankRow['partOf']>>();
   const restricted = new Set<string>();
-  for (const { edge, id } of partLinks.values()) {
+  for (const { edge, id, rev } of partLinks.values()) {
     const [child, parent] = [edge.from.sourceUse, edge.to.sourceUse];
     const part = allowed.get(child.id);
     if (part?.rev !== child.rev) continue;
     if (!part.parent) restricted.add(child.id);
     if (allowed.get(parent.id)?.rev !== parent.rev) continue;
     try {
-      await readQuestionPartMaterial(sources, child, (await sources.fact(id, { mode: 'following' })).ref);
+      await readQuestionPartMaterial(sources, child, { id, rev });
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       continue;

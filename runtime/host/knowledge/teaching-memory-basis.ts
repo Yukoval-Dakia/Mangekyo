@@ -1,17 +1,17 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
-  createCommandReadContext, listFactsStatus, listLiveFactRows, readAvailable, revalidateManifest,
+  listFactsStatus, listLiveFactRows, readAvailable, revalidateManifest,
   type Manifest, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
-import { manifestFactInputs } from '@mangekyo/kernel/host-api';
-import { readLocalReceiptBases } from '@mangekyo/kernel/host-api';
+import { manifestFactInputs, readLocalReceiptBases } from '@mangekyo/kernel/host-api';
 import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { extractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
+import { dedupeWitnesses } from '@mangekyo/module-companion/views/recall-budget';
 import { claimDeadline, parseStoredClaim } from './claim-evidence.ts';
-import { slotType } from '../core/identity.ts';
+import { slotType, storageRead } from '../core/identity.ts';
 import { openHypothesisObject } from './current-learning-object.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { readRadarTodo } from './understanding-read.ts';
@@ -33,13 +33,13 @@ export async function teachingMemoryBasis(
   const receipts = await readLocalReceiptBases<TodoBasis>(tx, [...turns], 'local:read_learner_radar', 'todoBasis');
   for (const basis of receipts) if (!basis?.id || !isDeepStrictEqual(basis, (await readRadarTodo(tx, maySend, basis.id))?.basis)) return;
 
-  const uniquePairs = [...new Map(facts.map(f => [`${f.id}:${f.rev}`, f])).values()];
-  const uniqueIds = [...new Set(uniquePairs.map(f => f.id))];
-  const [statuses, live] = await Promise.all([
-    listFactsStatus(tx, uniqueIds),
-    listLiveFactRows(tx, { types: [claimType, memoryAssertionType] }),
-  ]);
-  const statusById = new Map(statuses.filter(s => s.type === claimType || s.type === memoryAssertionType).map(s => [s.id, s]));
+  const uniquePairs = dedupeWitnesses(facts);
+  const uniqueIds = new Set(uniquePairs.map(f => f.id));
+  const statuses = await listFactsStatus(tx, [...uniqueIds]);
+  const memory = statuses.filter(s => s.type === claimType || s.type === memoryAssertionType);
+  const statusById = new Map(memory.map(s => [s.id, s]));
+  // Superseding rows may be outside the manifest, but must have the same type as their predecessor.
+  const live = memory.length ? await listLiveFactRows(tx, { types: [...new Set(memory.map(s => s.type))] }) : [];
   const liveById = new Map(live.map(row => [row.id, row]));
   const held = await listMemoryHolds(tx);
   if (auto.some(refs => refs?.some(({ id }) => held.has(id)))) return;
@@ -49,8 +49,8 @@ export async function teachingMemoryBasis(
     const row = liveById.get(id);
     if (row?.type !== claimType || asRecord(row.data)?.category !== 'refusal') return;
   }
-  const supersededByType = collectSupersededClaimIds(live, { ownTurn: turn, correctionBasisIds: new Set(uniqueIds) });
-  const storage = createCommandReadContext(tx, 'storage');
+  const supersededByType = collectSupersededClaimIds(live, { ownTurn: turn, correctionBasisIds: uniqueIds });
+  const storage = storageRead(tx);
 
   const ids = new Set<string>();
   const objects: StudyObjectWitness[] = [];

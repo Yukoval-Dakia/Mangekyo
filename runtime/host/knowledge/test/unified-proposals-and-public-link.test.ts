@@ -181,9 +181,11 @@ describe('unified /api/proposals/:id/{accept,reject}, retire_playbook fix, and m
       // 5) retire_playbook via gardening ID (`yellow:retire_playbook:...`) + sticky 403 + idempotent replay (no 409!)
       const pbId = factId(stableId('uprop-pb-1'));
       const stickyPbId = factId(stableId('uprop-pb-sticky'));
+      const governedId = factId(stableId('uprop-pb-governed'));
       await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-        for (const [id, sticky] of [[pbId, false], [stickyPbId, true]] as const) {
-          const data = { version: 1, title: '旧策略', scope: 'math', strategy: '试错', governance: { sticky } };
+        for (const id of [pbId, stickyPbId, governedId]) {
+          const sticky = id === stickyPbId;
+          const data = { version: 1, title: '旧策略', scope: 'math', strategy: '试错', governance: { sticky: id === governedId } };
           await tx.insert('facts', {
             learner_id: studioLearner, id, type: 'learner.playbook', current_rev: 1, access_epoch: 0,
             purpose: ['storage', 'background-research'], sticky, retracted_rev: null, created_tick: tick, changed_tick: tick,
@@ -195,10 +197,12 @@ describe('unified /api/proposals/:id/{accept,reject}, retire_playbook fix, and m
           });
         }
       }));
-      const stickyProposal = encodeURIComponent(`yellow:retire_playbook:retire-playbook/${stickyPbId}/1`);
-      const stickyRes = await api.post(`/api/proposals/${stickyProposal}/accept`, {});
-      expect(stickyRes.status).toBe(403);
-      expect(stickyRes.body.error).toMatch(/sticky/);
+      for (const protectedId of [stickyPbId, governedId]) {
+        const stickyProposal = encodeURIComponent(`yellow:retire_playbook:retire-playbook/${protectedId}/1`);
+        const stickyRes = await api.post(`/api/proposals/${stickyProposal}/accept`, {});
+        expect(stickyRes.status).toBe(403);
+        expect(stickyRes.body.error).toMatch(/sticky/);
+      }
 
       const retireProposal = encodeURIComponent(`yellow:retire_playbook:retire-playbook/${pbId}/1`);
       const retireReject = await api.post(`/api/proposals/${retireProposal}/reject`, {});

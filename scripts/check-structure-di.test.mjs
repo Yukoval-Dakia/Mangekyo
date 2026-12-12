@@ -64,6 +64,22 @@ describe('MAN-205 module callback bags', () => {
     expect(report.stats.semanticRatchets.modulePortsBags).toBe(4);
   });
 
+  it('rejects untyped service dictionaries at module entry points while permitting unknown wire data', async () => {
+    const report = await checkModule(`
+      type Local = Readonly<Record<string, any>>;
+      export function radar(deps: Record<string, any>) {
+        const { load, check, project } = deps;
+        return project(check(load()));
+      }
+      export const implicit = (services: Local) => services.project(services.check(services.load()));
+      export const indexed = (ctx: { [key: string]: any }) => ctx.project(ctx.check(ctx.load()));
+      export const parse = (data: Record<string, unknown>) => typeof data.title === 'string';
+      export const labels = (data: Record<string, string>) => data.title;
+    `);
+    expect(report.stats.semanticRatchets.modulePortsBags).toBe(3);
+    expect(report.violations.join(' ')).toContain('untyped parameter dictionary');
+  });
+
   it('preserves ordinary domain values, predicates, overloads, and optional visitors', async () => {
     const report = await checkModule(`interface Slice {
       readonly id: FactId;

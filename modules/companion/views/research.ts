@@ -3,7 +3,6 @@ import { derivationId, factId, parseFactRevisionBasis, type FactRevisionBasis, t
 
 export const researchPurpose = 'background-research';
 export const researchSettingsType = 'companion.researchSettings';
-export const researchOrderType = 'companion.researchOrder';
 export const researchWorksheetType = 'companion.researchWorksheet';
 export const retentionReviewPermissionType = 'companion.retentionReviewPermission';
 export const allowRetentionReview = 'companion.allowRetentionReview';

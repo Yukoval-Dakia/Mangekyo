@@ -187,7 +187,7 @@ function createKbIndex(snapshot: KbGardeningSnapshot) {
 
 type KbIndex = ReturnType<typeof createKbIndex>;
 const authored = (page?: KbTextbookPageInput) => Boolean(page?.userAuthoredBlockIds?.length);
-function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex, verified?: Map<string, FactId>): KbEntropyRadarReport {
+function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex, verified: Map<string, FactId>): KbEntropyRadarReport {
   const { requiredPurpose, entityById, pageById, questionById, edgeById, isRevoked, resolveRedirect, visible, allowed } = ctx;
   const nowMs = parseIsoMs(snapshot.nowIso, 'nowIso');
   const staleDraftDays = Math.max(1, Math.floor(snapshot.thresholds?.staleDraftDays ?? 30));
@@ -236,7 +236,7 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex, verified?: M
   for (const edge of edgeById.values()) {
     const revoked = isRevoked(edge.id);
     if (!revoked) {
-      if (verified && edge.verified) getOrInit(verified, edgeKey(edge), () => edge.id);
+      if (edge.verified) getOrInit(verified, edgeKey(edge), () => edge.id);
       referenced.add(edge.fromId);
       referenced.add(edge.toId);
     }
@@ -334,11 +334,6 @@ function collectCompression(snapshot: KbGardeningSnapshot, ctx: KbIndex, authore
   compressionCandidates.sort((l, r) => r.noteCount - l.noteCount || compareText(l.candidateKey, r.candidateKey));
 
   return { candidates: compressionCandidates, excludedCount };
-}
-
-/** 0-token pure domain entropy radar over knowledge entities, textbook pages, questions, edges, and mistake notes. */
-export function scanKbEntropyRadar(snapshot: KbGardeningSnapshot): KbEntropyRadarReport {
-  return scanWithIndex(snapshot, createKbIndex(snapshot));
 }
 
 function groupMistakes(snapshot: KbGardeningSnapshot, { resolveRedirect }: KbIndex) {

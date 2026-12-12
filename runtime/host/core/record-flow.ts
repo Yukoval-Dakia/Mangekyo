@@ -1,7 +1,7 @@
 import {
   createAuthorizedFactReader, factId, FactReadDeniedError, listLiveFactRows, listRevisionProvenance,
   manifestFactInputs, parseManifest, readSlotDerivations, revalidateManifest, revalidateSnapshotManifest,
-  type FactSnapshot, type ReadTransaction, type Revision, type Tick,
+  type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isFactUnavailable } from '@mangekyo/kernel';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
@@ -35,29 +35,14 @@ import { checkStudioExternalFact } from './external-source-host.ts';
 export const authoringWitnesses = (snapshots: ReadonlyMap<string, FactSnapshot>, ids: Iterable<string>): AuthoringWitnessInput[] =>
   [...new Set(ids)].flatMap(id => {
     const s = snapshots.get(id);
-    const v = (s?.value ?? {}) as Record<string, unknown>;
-    return s
-      ? [
-          {
-            id: s.ref.id,
-            rev: s.ref.rev,
-            accessEpoch: s.accessEpoch,
-            type: s.type,
-            ...(typeof v.kind === 'string' ? { kind: v.kind } : {}),
-            ...(typeof v.title === 'string' ? { title: v.title } : {}),
-          },
-        ]
-      : [];
+    if (!s) return [];
+    const v = (s.value ?? {}) as Record<string, unknown>;
+    return [{
+      id: s.ref.id, rev: s.ref.rev, accessEpoch: s.accessEpoch, type: s.type,
+      ...(typeof v.kind === 'string' ? { kind: v.kind } : {}),
+      ...(typeof v.title === 'string' ? { title: v.title } : {}),
+    }];
   });
-
-type FactRow = RawFlowFact & { purpose: string[]; accessEpoch: string };
-const toSnapshot = (tx: ReadTransaction, r: FactRow): FactSnapshot => ({
-  ref: { learner: tx.learner, id: factId(r.id), rev: r.rev as Revision },
-  type: r.type,
-  value: r.data as FactSnapshot['value'],
-  purpose: r.purpose,
-  accessEpoch: r.accessEpoch as Tick,
-});
 
 async function checkExternalFact(
   tx: ReadTransaction,
@@ -92,24 +77,10 @@ async function loadRecordFlow(
     listLiveFactRows(tx, { types: [...FLOW_FACT_TYPES], purpose: use }),
     readSlotDerivations(tx, { slotTypes: [...FLOW_DERIVATION_SLOT_TYPES], lifecycles: ['effective'], onlyLive: true, currentOnly: true }),
   ]);
-  const authors = new Map(
-    (
-      await listRevisionProvenance(
-        tx,
-        liveFacts.map(r => ({ id: r.id, rev: r.currentRev as Revision })),
-      )
-    ).map(p => [p.id, p.author]),
-  );
-  const factRows: FactRow[] = liveFacts.map(r => ({
-    id: r.id,
-    type: r.type,
-    rev: r.currentRev,
-    author: authors.get(r.id) ?? '',
-    createdTick: r.createdTick,
-    purpose: [...r.purpose],
-    accessEpoch: r.accessEpoch,
-    data: r.data,
-  }));
+  const { excludedIds } = options;
+  const candidates = excludedIds?.size ? liveFacts.filter(r => !excludedIds.has(r.id)) : liveFacts;
+  const refs = candidates.map(r => ({ id: r.id, rev: r.currentRev as Revision }));
+  const authors = new Map((await listRevisionProvenance(tx, refs)).map(p => [p.id, p.author]));
   const snapshots = new Map<string, FactSnapshot>();
   const allowed: RawFlowFact[] = [];
   const gradeReader = createAuthorizedFactReader(
@@ -124,9 +95,11 @@ async function loadRecordFlow(
     await checkExternalFact(tx, fact, use, recipient, options.sourceGuard);
     return fact;
   };
-  for (const row of factRows) {
-    if (options.excludedIds?.has(row.id)) continue;
-    const snapshot = toSnapshot(tx, row);
+  for (const row of candidates) {
+    const snapshot: FactSnapshot = {
+      ref: { learner: tx.learner, id: factId(row.id), rev: row.currentRev as Revision },
+      type: row.type, value: row.data as FactSnapshot['value'], purpose: [...row.purpose], accessEpoch: row.accessEpoch,
+    };
     if (options.maySend && !options.maySend(snapshot)) continue;
     if (options.include && !(await options.include(tx, snapshot).catch(() => false))) continue;
     try {
@@ -152,7 +125,11 @@ async function loadRecordFlow(
         continue;
     }
     snapshots.set(row.id, snapshot);
-    allowed.push(row);
+    const { id, type, createdTick, data, accessEpoch } = row;
+    const fact = {
+      id, type, rev: row.currentRev, author: authors.get(id) ?? '', createdTick, purpose: snapshot.purpose, accessEpoch, data,
+    };
+    allowed.push(fact);
   }
   const derivations: RawFlowDerivation[] = [];
   for (const derivation of rawDerivs) {

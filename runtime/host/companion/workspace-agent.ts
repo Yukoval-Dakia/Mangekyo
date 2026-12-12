@@ -9,10 +9,10 @@ import {
   type StudyImage, type WorkspaceWriteReceipt,
 } from '@mangekyo/teaching/workspace-tools';
 import { canonicalJsonString } from '@mangekyo/kernel';
-import { isUneditedCompanionDraft } from '@mangekyo/kernel/host-api';
+import { trySync } from '../core/read-support.ts';
 import {
-  commandId, createAuthorizedFactReader, factId, isFactNotFound, isFactReadDenied, isFactUnavailable, isJson,
-  isKernelErrorKind, readable, stableId, type Db, type ExternalSourceRecipient, type FactId, type FactSnapshot,
+  commandId, createAuthorizedFactReader, factId, isFactNotFound, isFactReadDenied, isFactUnavailable, isJson, isUneditedCompanionDraft,
+  isKernelErrorKind, readable, recordLocalRead, stableId, type Db, type ExternalSourceRecipient, type FactId, type FactSnapshot,
   type Json, type Manifest, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { LearnerHost } from '../core/learner-host.ts';
@@ -20,9 +20,10 @@ import { validateInteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-values';
 import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
-import { recordLocalRead } from '@mangekyo/kernel/host-api';
+import { catchUnavailable, optionalRecord, recordAt, tryFactId } from '@mangekyo/module-activity/views/validation';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
-import { workbookAttemptType, workbookPaperType, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
+import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
+import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
 import { projectOpenedLearning, type OpenedLearningRecord } from '@mangekyo/module-activity/views/workspace';
 import { workspaceAttemptTypes, workspaceEntry, workspaceEntryType, workspaceInput, WorkspaceInputError, workspaceProofKey, type WorkspaceWitness } from '@mangekyo/module-activity/views/workspace-entry-values';
@@ -51,7 +52,10 @@ import { openWorkspaceRelation } from '../knowledge/organizer.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openWorkspaceTextbook } from '../knowledge/textbook.ts';
 import { readLearnerRadar, verifyRetentionBases, type RetentionBasis } from '../knowledge/learner-radar.ts';
-import { workspaceAssessmentBasis, workspaceRead, workspaceSearch, type WorkspaceAssessmentBasis } from '../knowledge/workspace-read.ts';
+import {
+  readWorkspaceReference, workspaceAssessmentBasis, workspaceRead, workspaceSearch, workspaceToolError as toolError,
+  type WorkspaceAssessmentBasis,
+} from '../knowledge/workspace-read.ts';
 import type { OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import { readPythonAttempts } from './learning-sdk.ts';
 
@@ -138,7 +142,7 @@ async function openLearningBatch(
     currentObject?: { alias: string; sourceRef: SourceRefV1 } | undefined;
     trackAssessment?: ((basis: WorkspaceAssessmentBasis) => void) | undefined;
   },
-  read: (id: string, track: SourceTrack) => Promise<string>,
+  read: (ref: string | SourceRefV1, track: SourceTrack) => Promise<OpenedLearningRecord | undefined>,
 ) {
   let flowSnapPromise: ReturnType<typeof loadAuthorizedRecordFlowSnapshot> | undefined;
   const getFlowSnap = () => (flowSnapPromise ??= loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: access.maySend }));
@@ -160,8 +164,8 @@ async function openLearningBatch(
       for (const witness of witnesses) access.track(...witness);
       return { ok: true as const, ...diagnosis };
     }
-    const value = JSON.parse(await read(current ? JSON.stringify(current) : input, track)) as OpenedLearningRecord;
-    if (value.error || !value.sourceRef) return unreadable(tx, id, access.known(id), access.maySend);
+    const value = await read(ref, track);
+    if (!value?.sourceRef || value.error) return unreadable(tx, id, access.known(id), access.maySend);
     const root = witnesses.find(([fact]) => fact.ref.id === id && fact.ref.rev === value.sourceRef?.fact.rev)?.[0];
     const result = root
       ? (projectOpenedLearning(value, root, args.part) ??
@@ -191,16 +195,8 @@ async function openLearningBatch(
 }
 
 function parseQuestionRefId(ref: string): FactId {
-  try {
-    return factId(ref);
-  } catch {
-    try {
-      const wire = JSON.parse(ref) as { fact?: { id?: unknown } };
-      if (typeof wire.fact?.id === 'string') return factId(wire.fact.id);
-    } catch {
-      /* invalid wire json */
-    }
-  }
+  const id = tryFactId(ref) ?? trySync(() => tryFactId(recordAt(JSON.parse(ref), 'fact')?.id));
+  if (id) return id;
   throw new QuestionAuthoringError('invalid_args', 'ref', '题目标识无效。');
 }
 
@@ -256,10 +252,7 @@ function openWorkspaceQuestion(
               .fact(await questionMetaDraftId({ learner: studioLearner, id, rev: parsed.expected_rev }), { mode: 'following' })
               .catch(e => (isFactNotFound(e) ? undefined : Promise.reject(e)))
           : undefined;
-        const targetTitle =
-          typeof targetFact.value === 'object' && targetFact.value !== null
-            ? String((targetFact.value as { title?: unknown }).title ?? '题目草稿')
-            : '题目草稿';
+        const targetTitle = String(optionalRecord(targetFact.value)?.title ?? '题目草稿');
         return {
           pins: reopened, commandPurpose,
           target: { epoch: targetFact.accessEpoch, targetTitle, ...(metaSnap ? { expectedMetaRev: metaSnap.ref.rev } : {}) },
@@ -290,7 +283,7 @@ function openWorkspaceQuestion(
         },
       );
       await host.snapshot(authorize);
-      const commands = buildWorkspaceQuestionCommands(parsed, {
+      const { commands } = buildWorkspaceQuestionCommands(parsed, {
         id, learner: studioLearner, basis: opened.pins.filter(w => w.id !== id),
         ...(opened.target?.epoch === undefined ? {} : { questionEpoch: opened.target.epoch }),
         ...(opened.target?.expectedMetaRev === undefined ? {} : { expectedMetaRev: opened.target.expectedMetaRev as Revision }),
@@ -298,19 +291,18 @@ function openWorkspaceQuestion(
       const cmdKey = (k: string) => commandId(stableId('learning-question-command', turn, String(step), k));
       let rev = parsed.kind === 'revise' ? parsed.expected_rev : 1;
       let metaProposalId: string | undefined;
-      let executedKey: string | undefined;
-      for (const command of commands.commands) {
+      const primary = commands.find(c => c.type === 'content.saveQuestion') ?? commands[0];
+      const primaryId = cmdKey(primary?.key ?? 'question');
+      for (const command of commands) {
         const receipt = await handle({
           actor: 'companion', purpose: commandPurpose, id: cmdKey(command.key), type: command.type, input: command.input,
         });
         rev = receipt.wrote.find(w => w.id === id)?.rev ?? rev;
         if (command.type === 'content.proposeQuestionMeta' && receipt.state === 'proposed') metaProposalId = receipt.commandId;
-        if (command.key === 'question' || executedKey === undefined) executedKey = command.key;
       }
-      const qCmd = commands.commands.find(c => c.type === 'content.saveQuestion');
       const question =
-        qCmd && executedKey === qCmd.key
-          ? { status: 'saved' as const, undo_token: cmdKey(qCmd.key) }
+        primary?.type === 'content.saveQuestion'
+          ? { status: 'saved' as const, undo_token: primaryId }
           : metaProposalId
             ? { status: 'proposed' as const, proposalId: metaProposalId }
             : undefined;
@@ -321,7 +313,7 @@ function openWorkspaceQuestion(
       return {
         ok: true as const,
         data: {
-          status: 'draft', ref: id, rev, commandId: cmdKey(executedKey ?? 'question'),
+          status: 'draft', ref: id, rev, commandId: primaryId,
           ...(metaProposalId ? { metaProposalId } : {}),
         },
       };
@@ -396,11 +388,6 @@ function normalizeMountArtifactArgs(
   }
   return { ok: true, args: out };
 }
-
-const toolError = (
-  code: Parameters<typeof learningToolError>[0], field: string | undefined, message: string,
-  next?: { tool: string; args: Record<string, unknown>; why: string },
-) => JSON.stringify(learningToolError(code, field, message, next));
 
 const isWholeNoteItem = (item: { sourceRef?: unknown }) => {
   const ref = sourceRefV1(item.sourceRef);
@@ -498,10 +485,9 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     if (openedAnswer) openedAnswers.set(root.id, root);
   }
 
-  async function readPosttestSlot(tx: ReadTransaction, id: string, itemTrack: (fact: FactSnapshot, mode?: 'pinned' | 'following') => void) {
-    const ref = parseLearningReference(id);
+  async function readPosttestSlot(tx: ReadTransaction, ref: string | SourceRefV1, itemTrack: SourceTrack) {
     if (
-      !options.beliefTools || !ref || typeof ref === 'string' || ref.fact.type !== posttestSubmissionType ||
+      !options.beliefTools || typeof ref === 'string' || ref.fact.type !== posttestSubmissionType ||
       ref.anchor.kind !== 'answer-slot' || ref.anchor.slotId !== 'answer' || ref.anchor.path?.length
     )
       return undefined;
@@ -510,10 +496,10 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     const fragment = source?.ref.rev === ref.fact.rev ? source.fragments.find(i => i.anchor === itemId) : undefined;
     if (!source || !fragment) return undefined;
     itemTrack(source.fact, 'following');
-    return JSON.stringify({
+    return {
       id: source.ref.id, rev: source.ref.rev, title: '后测原答',
       content: fragment.text.slice(0, 600).toWellFormed(), sourceRef: sourceReference(source.fact, ref.anchor),
-    });
+    };
   }
 
   async function read(
@@ -533,16 +519,15 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
         const assessmentBasis: WorkspaceAssessmentBasis[] = [];
         const retentionBasis: RetentionBasis[] = [];
         const trackAssessment = options.trackAssessment ? (b: WorkspaceAssessmentBasis) => assessmentBasis.push(b) : undefined;
-        const known = (id: string) => sources.has(id);
+        const access = { known: (id: string) => sources.has(id), track, maySend };
         let text: string;
         let intakeImage: IntakeImage | undefined;
         let todoBasis: { source: { id: string } } | undefined;
         if (name === 'open_learning') {
           const parsed = parseOpenLearningArgs(args);
-          const access = { known, track, ...(trackAssessment ? { trackAssessment } : {}) };
           if ('ok' in parsed) text = JSON.stringify(parsed);
           else if (parsed.part.kind === 'image_crop') {
-            const plan = await planIntakeImage(tx, parsed.refs[0]!, parsed.part.crop, { ...access, maySend });
+            const plan = await planIntakeImage(tx, parsed.refs[0]!, parsed.part.crop, access);
             if ('ok' in plan) text = JSON.stringify(plan);
             else {
               intakeImage = plan;
@@ -551,11 +536,10 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
           } else {
             text = JSON.stringify(
               await openLearningBatch(
-                tx, parsed as Parameters<typeof openLearningBatch>[1],
-                { ...access, maySend, currentObject: options.currentObject?.view },
-                async (id, itemTrack) =>
-                  (await readPosttestSlot(tx, id, itemTrack)) ??
-                  workspaceRead(tx, { id }, itemTrack, maySend, parsed.part.kind === 'assessment' ? trackAssessment : undefined),
+                tx, parsed as OpenLearningArgs, { ...access, trackAssessment, currentObject: options.currentObject?.view },
+                async (ref, itemTrack) =>
+                  (await readPosttestSlot(tx, ref, itemTrack)) ??
+                  readWorkspaceReference(tx, ref, itemTrack, maySend, parsed.part.kind === 'assessment' ? trackAssessment : undefined),
               ),
             );
           }
@@ -564,7 +548,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
           const radar = await readLearnerRadar(tx, args, maySend, track, options.trackRetention ? b => retentionBasis.push(b) : undefined);
           text = JSON.stringify(radar.view);
           todoBasis = radar.todoBasis;
-        } else if (pythonAttempts) text = JSON.stringify(await readPythonAttempts(tx, args, { known, track, maySend }));
+        } else if (pythonAttempts) text = JSON.stringify(await readPythonAttempts(tx, args, access));
         else text = await workspaceSearch(tx, args, track, maySend);
         return JSON.stringify({
           text, witnesses: [...witnesses.values()], assessmentBasis, intakeImage, todoBasis, sourceProjection: 1,
@@ -593,14 +577,9 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
 
     const current = await host.snapshot(async tx => {
       if (legacyWorkbookRead || (pythonAttempts && pythonAttemptsProjection !== 1)) return false;
-      let bankWitnesses: WorkspaceWitness[] = [];
-      let derivedSource = false;
-      try {
-        ({ bankWitnesses, derivedSource } = await reopenWorkspaceBasis(host, tx, witnesses, maySend));
-      } catch (error) {
-        if (isFactUnavailable(error) || error instanceof WorkbookSourceMismatch) return false;
-        throw error;
-      }
+      const reopened = await catchUnavailable(() => reopenWorkspaceBasis(host, tx, witnesses, maySend), isWorkbookUnavailable);
+      if (!reopened) return false;
+      const { bankWitnesses, derivedSource } = reopened;
       if (derivedSource && sourceProjection !== 1) throw new TeachingError('evidence_scope', '观察的题源须重新核对，请重新发送。');
       if ((assessmentBasis.length && !options.trackAssessment) || (retentionBasis.length && !options.trackRetention)) return false;
       for (const basis of assessmentBasis) {

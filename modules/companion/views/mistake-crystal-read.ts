@@ -1,4 +1,6 @@
-import { createAuthorizedFactReader, factId, listFactIds, readAvailable, type FactSnapshot, type ReadTransaction, type Revision, type Tick } from '@mangekyo/kernel';
+import {
+  factId, listFactIds, readAvailable, snapshotFactReaders, type FactSnapshot, type ReadTransaction, type Revision, type Tick,
+} from '@mangekyo/kernel';
 import { CRYSTAL_MIN_SOURCES, mistakeCrystal, mistakeCrystalType, type MistakeCrystal } from './mistake-crystal-def.ts';
 
 export type OpenedCrystal = { readonly fact: FactSnapshot; readonly value: MistakeCrystal };
@@ -30,19 +32,14 @@ export async function openMistakeCrystals(
 
 /** Crystals for a concept scope, every pinned source reopened under the caller's recipient. */
 export async function readMistakeCrystals(tx: ReadTransaction, maySend: (fact: FactSnapshot) => boolean, conceptIds?: readonly string[]) {
-  const read = createAuthorizedFactReader(tx, 'teaching', maySend);
+  const read = snapshotFactReaders(tx)('teaching', maySend);
   const ids = await listFactIds(tx, { types: [mistakeCrystalType] });
-  const list = async () => (await Promise.all(ids.map(id => read.fact(id, { mode: 'following' }).catch(() => undefined))))
+  await read.preloadFollowing(ids);
+  const list = async () => (await Promise.all(ids.map(id => readAvailable(() => read.fact(id, { mode: 'following' })))))
     .filter((fact): fact is FactSnapshot => Boolean(fact));
-  return openMistakeCrystals(list, ref => read.reopen({ id: factId(ref.id), rev: ref.rev as Revision, accessEpoch: ref.accessEpoch as Tick, mode: 'pinned' }), conceptIds);
-}
-
-/** Consumer seam shared by textbook authoring and the diagnosis lens: bounded rules only, ids added to the allowed witness set. */
-export function withMistakeCrystals<T extends { readonly concept?: { readonly id: string } | null; readonly mistakes?: readonly unknown[]; readonly witnessFactIds?: readonly string[] }>(
-  crystals: readonly OpenedCrystal[], context: T): T {
-  const chosen = crystals.filter(({ value }) => !context.concept || value.conceptId === context.concept.id).slice(0, 4);
-  return { ...context, mistakes: [...(context.mistakes ?? []), ...chosen.map(({ value }) => ({ summary: value.rule }))],
-    witnessFactIds: [...(context.witnessFactIds ?? []), ...chosen.map(({ fact }) => fact.ref.id)] };
+  return openMistakeCrystals(list, ref => read.reopen({
+    id: factId(ref.id), rev: ref.rev as Revision, accessEpoch: ref.accessEpoch as Tick, mode: 'pinned',
+  }), conceptIds);
 }
 
 export function diagnosisCrystals(diagnosis: { readonly concept_history?: unknown }, crystals: readonly OpenedCrystal[]) {

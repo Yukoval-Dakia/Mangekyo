@@ -65,6 +65,38 @@ describe('memorizeDistractors & composeMemorizeSession', () => {
     expect(cards[0]).toMatchObject({ conceptId: 'kc-anti', dripId: 'drip:att1:kc-anti' });
   });
 
+  it.each([
+    { name: '到期且连续遗忘两次', dueDay: '2026-12-08', lapseStreak: 2, contextHits: [] },
+    { name: '未到期但命中上下文', dueDay: '2026-12-09', lapseStreak: 0, contextHits: ['An ANT.'] },
+  ])('九词中 ant $name 时，计划与首组都优先选入', ({ dueDay, lapseStreak, contextHits }) => {
+    const day = '2026-12-08';
+    const rows = ['ibis', 'hen', 'goat', 'fox', 'elk', 'dog', 'cat', 'bee', 'ant'].map(key => row(key, key));
+    const schedules = new Map(rows.map(({ key }) => [key, {
+      level: 0, dueDay: key === 'ant' ? dueDay : day, lapseStreak: key === 'ant' ? lapseStreak : 0,
+    }]));
+    const words = rows.map(r => ({ ...r, schedule: schedules.get(r.key)! }));
+    const keys = composeMemorizeSession(rows, schedules, day, 8, { contextHits }).map(c => c.key);
+    expect(keys).toEqual(['ant', 'ibis', 'hen', 'goat', 'fox', 'elk', 'dog', 'cat']);
+    expect(projectVocabDeckPractice({ words, contextHits, day })?.evidence).toEqual(keys);
+    if (dueDay > day) {
+      expect(projectVocabDeckPractice({ words: words.slice(-3), contextHits: [], day })).toBeUndefined();
+    }
+  });
+
+  it('命中组内先到期，保持率差优先于遗忘次数，新词不足再补到期词', () => {
+    const day = '2026-12-08';
+    const rows = ['later', 'lapses', 'urgent', 'hit', 'cat', 'dog', 'elk', 'fox', 'new'].map(k => row(k, k));
+    const schedules = new Map(rows.slice(0, -1).map(({ key }) => [key, {
+      level: 1, dueDay: key === 'later' ? '2026-12-09' : day, lapseStreak: key === 'lapses' ? 3 : 0,
+      rLong: key === 'urgent' ? 0.3 : 0.7, rMrr: 0.7,
+    }]));
+    const contextHits = ['Later hit.'];
+    const words = rows.map(r => schedules.has(r.key) ? { ...r, schedule: schedules.get(r.key)! } : r);
+    const expected = ['hit', 'later', 'urgent', 'lapses', 'cat', 'dog', 'new', 'elk'];
+    expect(projectVocabDeckPractice({ words, contextHits, day })?.evidence).toEqual(expected);
+    expect(composeMemorizeSession(rows, schedules, day, 8, { contextHits }).map(c => c.key)).toEqual(expected);
+  });
+
   it('MAN-114: 混合来源词组的标题与理由分别标明总数 8 和阅读/错题命中数 3', () => {
     const words = Array.from({ length: 8 }, (_, index) => ({ key: `word${index}`, head: `word${index}`, lang: 'en' as const, origin: 'imported' }));
     const today = projectVocabDeckPractice({ words, contextHits: ['word0 word1 word2'], day: '2026-12-09' });
@@ -86,6 +118,7 @@ describe('memorizeDistractors & composeMemorizeSession', () => {
     const elapsedMs = performance.now() - start;
     expect(today?.evidence.slice(0, 2)).toEqual(['vocab2500', 'vocab4999']);
     expect(session).toHaveLength(8);
+    expect(today?.evidence).toEqual(session.map(c => c.key));
     expect(session.slice(0, 2).map(c => c.key)).toEqual(['vocab2500', 'vocab4999']);
     expect(session[0]?.distractors).toHaveLength(3);
     expect(elapsedMs).toBeLessThan(150);

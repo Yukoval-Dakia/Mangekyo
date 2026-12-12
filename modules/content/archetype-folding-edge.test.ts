@@ -106,3 +106,22 @@ describe('MAN-11 content: edge semantics and preserved contrast', () => {
     });
   });
 });
+
+it('keeps equidistant variants standalone and ignores withdrawn anchors before tracing families', () => {
+  const [a, b, left, mid, right, extra, withdrawn] = [id('20'), id('21'), id('22'), id('23'), id('24'), id('25'), id('26')];
+  const questions = [left, mid, right, extra].map(key => ({ id: key, title: key }));
+  const edges = [
+    { kind: 'instance_of', fromId: left, toId: a },
+    { kind: 'instance_of', fromId: right, toId: b },
+    { kind: 'variant_of', fromId: left, toId: mid, changed: ['左'] },
+    { kind: 'variant_of', fromId: mid, toId: right, changed: ['右'] },
+    { kind: 'variant_of', fromId: right, toId: extra, changed: ['条件'] },
+    { id: withdrawn, kind: 'instance_of', fromId: mid, toId: a },
+    { id: withdrawn, kind: 'instance_of', fromId: mid, toId: a, retracted: true },
+  ] as const;
+  const projected = foldArchetypeClusters({ questions, edges });
+  expect(projected.standaloneQuestionIds).toEqual([mid]);
+  expect(projected.cards.map(card => [card.archetypeId, card.coveredQuestionIds, card.variationDimensions]))
+    .toEqual([[b, [right, extra], ['条件']], [a, [left], []]]);
+  expect(foldArchetypeClusters({ questions, edges: [...edges].reverse() })).toEqual(projected);
+});

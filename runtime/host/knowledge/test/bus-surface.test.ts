@@ -24,7 +24,7 @@ const CAPTURE_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB3';
 const ENTRY_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB4';
 const NOTE_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB5';
 
-function fakeDb(facts: readonly StoredFact[]): Db {
+function fakeDb(facts: readonly StoredFact[], observe?: (params: readonly unknown[]) => void): Db {
   const byId = new Map(facts.map(f => [f.id, f]));
   const row = (f: StoredFact) => ({
     id: f.id, type: f.type, current_rev: f.rev, access_epoch: '1', purpose: f.purpose ?? ['all'],
@@ -34,6 +34,7 @@ function fakeDb(facts: readonly StoredFact[]): Db {
   const snapshot: Db['snapshot'] = async ({ learner }, run) => run({
     learner,
     query: async (sql: string, params: readonly unknown[] = []) => {
+      observe?.(params);
       if (sql.includes('SELECT f.id FROM facts')) {
         const types = new Set(params[1] as string[]);
         const needle = sql.includes('jsonb_path_query') ? String(params[3]) : '';
@@ -51,6 +52,24 @@ function fakeDb(facts: readonly StoredFact[]): Db {
 }
 
 describe('bus-surface spoiler stripping & query ranking', () => {
+  it('MAN-91 同一快照内只打开一次固定引文，当前材料仍须通过教学授权', async () => {
+    const material = { id: CAPTURE_ID, type: 'activity.textMaterial', rev: 1, data: { title: '材料', text: '固定段落' } };
+    const reads: unknown[] = [];
+    const db = fakeDb([material], params => {
+      if (params[1] === CAPTURE_ID) reads.push(params[2]);
+    });
+    const { ref } = await issueBusCitation(db, { id: CAPTURE_ID, quote: '段落' });
+    const issued = reads.splice(0);
+    expect(await resolveBusPassage(db, ref)).toMatchObject({
+      hidden: false, rev: 1, pinnedRev: 1, passage: { quote: '段落', staleRevision: false },
+      witnesses: [{ id: CAPTURE_ID, rev: 1, type: material.type }],
+    });
+    const revoked = fakeDb([{ ...material, purpose: ['storage'] }]);
+    expect(await resolveBusPassage(revoked, ref)).toEqual({ hidden: true, reason: 'revoked' });
+    // 总线扩边和材料入口各自检验当前授权。
+    expect({ issued, reads }).toEqual({ issued: [null], reads: [1, null, null] });
+  });
+
   it('strips all spoiler fields recursively from payloads', () => {
     const clean = stripSpoilerFields({
       prompt: '求导数 f(x)=x^2', expected: '2x', gradingKey: 'power-rule', rubric: [{ step: '2x' }],

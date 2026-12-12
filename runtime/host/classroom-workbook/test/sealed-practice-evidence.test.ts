@@ -70,6 +70,22 @@ it('只有显式允许非 ULID 时才展开非标准目标的卷面关联', asyn
   expect(await sealedAssessment(tx, ['legacy'], { filterUlids: false })).toBe(true);
 });
 
+it('按后测 ID 和卷 ID 识别交卷，撤回后重新封闭，缺正文仍按卷 ID 封闭', async () => {
+  rows.length = 0;
+  rows.push(
+    { id: paper, type: 'activity.retentionPaper', data: undefined, tick: '1' },
+    { id: other, type: 'activity.retentionPosttest', data: { paper: { id: paper } }, tick: '2' },
+    { id: attempt, type: 'activity.retentionPosttestSubmission', data: { paperId: other }, tick: '3' },
+  );
+  expect(await sealedAssessment(tx, [paper])).toBe(false);
+  rows[2]!.data = { paperId: paper };
+  expect(await sealedAssessment(tx, [other])).toBe(false);
+  rows[2]!.retracted = true;
+  expect(await sealedAssessment(tx, [paper])).toBe(true);
+  rows[1]!.retracted = true;
+  expect(await sealedAssessment(tx, [paper])).toBe(true);
+});
+
 it('历史保留撤回前的作答、顺序和当前值，跨卷反馈受截止刻度与窗口约束', async () => {
   rows[2] = { ...rows[2]!, retracted: true, data: null, first: submitted };
   const history = await readRev1Facts(tx, ['activity.workbookPaper', 'activity.workbookAttempt']);

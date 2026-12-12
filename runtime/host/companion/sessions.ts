@@ -9,14 +9,12 @@ import {
   projectStaleWorkspaceWrite, revokedReplyWriteReceipts, workspaceWriteNeedsCurrentFact,
   type WorkspaceWriteReceipt, type WorkspaceWriteView,
 } from '@mangekyo/teaching/workspace-tools';
-import { readRecordedCommand } from '@mangekyo/kernel/host-api';
 import {
-  ensureLearnerRow, factId, listFactsStatus, readAvailable,
+  ensureLearnerRow, factId, listFactsStatus, listLiveFactRows, readAvailable, readRecordedCommand, recordCompletedEffect, requestWork,
+  type CommandId, type LoadedModule,
   type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import type { ForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
-import { recordCompletedEffect, requestWork } from '@mangekyo/kernel/host-api';
 import {
   isStudyCaseId, matchesStudyTurnReplay, requestedStudyBackgroundUnderstanding, studyCurrentObjectRequest,
   studyTurnForRouting, turnResearchAccess, type StudyTurnReplay,
@@ -41,7 +39,7 @@ import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTur
 import { blockUnconfirmedTeachingWork, cancelPendingTurnWork, readSubmittedTurnReplay } from '../core/session-effects.ts';
 import { checkProviderAccount, loadSettings, providerAccount } from '../core/settings.ts';
 import { publishTurnStreamActivity } from '../core/stream-kit.ts';
-import { checkMemoryClaimsCurrent } from '@mangekyo/module-companion/views/memory-claims';
+import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { listRecentStudyConversations } from '@mangekyo/module-activity/views/study-conversations';
 import { listPriorTeachingWrites } from '@mangekyo/module-companion/views/teaching-writes';
 import { listPinnedTeachingMetadata } from '@mangekyo/module-companion/views/teaching-metadata';
@@ -164,19 +162,12 @@ export { RequestError };
 const confirmAccount = () =>
   new RequestError(409, '请重新选择材料或开始新对话，并确认当前模型账户。', 'provider_account_confirmation_required');
 const basisKey = (w: { id: string; rev: number; epoch: string }) => `${w.id}:${w.rev}:${w.epoch}`;
-const routeCheckOf = (r: {
-  activeProviderId?: string;
-  providerId?: string;
-  protocol?: string;
-  baseUrl: string;
-  model: string;
-  reasoningEffort?: string;
-}) => ({
-  activeProviderId: r.activeProviderId ?? r.providerId ?? 'default',
-  protocol: (r.protocol === 'anthropic' ? 'anthropic' : 'openai') as 'anthropic' | 'openai',
-  baseUrl: r.baseUrl,
-  model: r.model,
-  reasoningEffort: r.reasoningEffort ?? 'high',
+const storedRoute = (turn: ReturnType<typeof studyTurn>) => ({
+  activeProviderId: turn.providerId ?? 'default',
+  protocol: (turn.protocol === 'anthropic' ? 'anthropic' : 'openai') as 'anthropic' | 'openai',
+  baseUrl: turn.baseUrl,
+  model: turn.model,
+  reasoningEffort: turn.reasoningEffort ?? 'high',
 });
 const readOriginTurn = async (tx: ReadTransaction, session: string) =>
   studyTurnForRouting(studyTurn((await readOwnStudyTurn(tx, session)).value));
@@ -212,19 +203,19 @@ async function projectWrites(tx: ReadTransaction, writes: readonly WorkspaceWrit
   const ids = writes.filter(workspaceWriteNeedsCurrentFact).map(w => w.id);
   if (!ids.length) return writes as unknown as WorkspaceWriteView[];
   const facts = new Map((await listFactsStatus(tx, ids)).map(row => [row.id, row]));
+  const memoryTypes = new Set<string>();
+  const pending = writes.map(write => {
+    const fact = facts.get(factId(write.id));
+    const savedPage = write.page?.status === 'saved' ? write.page : undefined;
+    const current = fact?.retractedRev === null && fact.currentRev === write.rev;
+    const memoryType = current && write.memory && !savedPage && write.relation?.status !== 'saved' ? fact.type : undefined;
+    if (memoryType) memoryTypes.add(memoryType);
+    return { write, fact, savedPage, current, memoryType };
+  });
+  const replaced = collectSupersededClaimIds(memoryTypes.size ? await listLiveFactRows(tx, { types: [...memoryTypes] }) : []);
   return Promise.all(
-    writes.map(async write => {
-      const fact = facts.get(factId(write.id));
-      const savedPage = write.page?.status === 'saved' ? write.page : undefined;
-      const checkMemory = write.memory && !savedPage && write.relation?.status !== 'saved';
-      if (
-        fact &&
-        fact.retractedRev === null &&
-        fact.currentRev === write.rev &&
-        (!checkMemory || (await checkMemoryClaimsCurrent(tx, [write.id], undefined, undefined, false, fact.type)))
-      ) {
-        return write as unknown as WorkspaceWriteView;
-      }
+    pending.map(async ({ write, fact, savedPage, current, memoryType }) => {
+      if (current && (!memoryType || !replaced.get(memoryType)?.has(write.id))) return write as unknown as WorkspaceWriteView;
       const undone = Boolean(savedPage && (await readRecordedCommand(tx, textbookUndoId(savedPage.undo_token)))?.state === 'done');
       return projectStaleWorkspaceWrite(write, Boolean(fact?.retractedRev), undone);
     }),
@@ -346,8 +337,6 @@ export const sessionMountPermissions = (db: Db, session: string) =>
     const turns = [...(await readableTurnMounts(tx, session, await readSessionHistory(tx, session, check), check)).values()];
     return { authorizedMountIds: turns.flatMap(t => t.snapshots.map(a => a.mountId)), unconfirmed: turns.flatMap(t => t.unconfirmed) };
   });
-export const readClassroomSession = (tx: ReadTransaction, session: string, check: ExternalSourceCheck) =>
-  readSessionView(tx, session, check, new Set());
 export const getSession = (
   db: Db,
   session: string,
@@ -366,7 +355,10 @@ export const getSession = (
   );
 };
 
-type TurnRequest = StudyTurnReplay & { selected?: CaseId; req: string; requestedRoute: unknown };
+const isAgentCase = (selected: CaseId) => selected === 'companion' || selected === 'riding';
+type TurnRequest = StudyTurnReplay & { id: FactId; command: CommandId; requestedRoute: unknown };
+const effectiveRequest = (request: TurnRequest, turnOnly?: boolean): TurnRequest =>
+  turnOnly ? { ...request, grants: [], currentObject: undefined, allowBackgroundUnderstanding: false } : request;
 const requestedAccount = (route: unknown) =>
   route && typeof route === 'object' && 'accountRevision' in route ? (route as { accountRevision?: unknown }).accountRevision : undefined;
 const requireText = (value: unknown, message: string) => {
@@ -416,7 +408,7 @@ export function clearEphemeralScratchDraft(turnId: string): void { ephemeralScra
 
 function buildTurnRequest(
   req: string, session: string, parent: string | null, answer: string | null,
-  requestedMcp?: unknown, requestedRoute?: unknown, requestedObject?: unknown, requestedBackground?: unknown, attachment?: TurnRequest['attachment'],
+  [requestedMcp, requestedRoute, requestedObject, requestedBackground]: unknown[], attachment?: TurnRequest['attachment'],
 ): TurnRequest {
   let grants;
   try { grants = studyMcpGrants(requestedMcp); } catch { throw new RequestError(400, '本轮 MCP 工具选择无效。'); }
@@ -424,7 +416,8 @@ function buildTurnRequest(
   if (currentObject === null) throw new RequestError(400, '当前学习对象须包含类型、ID 和版本。');
   if (requestedBackground !== undefined && typeof requestedBackground !== 'boolean') throw new RequestError(400, '本轮后台理解授权无效。');
   return {
-    req, session, parent, answer, ...(attachment ? { attachment } : {}),
+    id: parent ? nextTurn(session, parent) : factId(session), command: requestCommand(req),
+    session, parent, answer, ...(attachment ? { attachment } : {}),
     requestedRoute, grants, currentObject, allowBackgroundUnderstanding: requestedStudyBackgroundUnderstanding(requestedBackground),
   };
 }
@@ -484,48 +477,50 @@ export async function openStudio(
   const isJitEnabled = typeof enableJit === 'function' ? enableJit : async () => enableJit;
   const steerReqs = new Map<string, { turnId: string; text: string }>();
   const loadSession = (session: string) => getSession(db, session, projectRecall);
+  async function lastTurn(session: string) {
+    const last = (await loadHistory(db, session)).at(-1);
+    if (!last) throw new RequestError(404, '学习会话不存在。');
+    return last;
+  }
   const sessionReply = async (session: string, turnOnly?: boolean) => ({
     ...(await loadSession(session)),
     ...(turnOnly ? { privacyProfile: 'turn_only' as const } : {}),
   });
 
   async function submit(request: TurnRequest, selected: CaseId) {
-    const { session, parent, answer, req, grants, requestedRoute, currentObject, allowBackgroundUnderstanding } = request;
-    if (allowBackgroundUnderstanding === true && selected !== 'companion')
+    const { id, session, parent, answer, requestedRoute, attachment: requested } = request;
+    if (request.allowBackgroundUnderstanding && selected !== 'companion')
       throw new RequestError(400, '本轮后台理解授权仅用于普通同伴对话。');
-    const id = parent ? nextTurn(session, parent) : firstTurn(req);
     const origin = parent ? await host.snapshot(tx => readOriginTurn(tx, session)) : undefined;
-    const requested = request.attachment;
-    const attachmentInfo =
-      requested &&
-      (await host.snapshot(async tx => {
-        const bad = (): never => {
-          throw new RequestError(400, '选段须出自所选材料，请重新打开原文。');
-        };
-        const resolved =
-          'text' in requested
-            ? requested
-            : await readMaterialText(tx, requested.id).then(s =>
-                s ? { id: requested.id, title: s.title, text: textSlice(s.text, 0, 16_000).content, mode: requested.mode } : bad(),
-              );
-        const basis = await attachmentSources(tx, resolved, !parent && selected === 'companion' ? { id, phase: 'bind' } : undefined);
-        return basis ? { attachment: resolved, basis } : bad();
-      }));
-    const attachment = attachmentInfo?.attachment;
-    const turnOnly = attachmentInfo?.basis.turnOnly;
-    if (turnOnly && attachment?.mode !== 'ask') throw new RequestError(400, '仅本轮材料只可用于本轮提问，暂不支持备课模式。');
-    const effectiveGrants = turnOnly ? undefined : grants;
-    const effectiveCurrentObject = turnOnly ? undefined : currentObject;
-    const effectiveAllowBackground = turnOnly ? false : allowBackgroundUnderstanding;
-    if (requested && attachment) request.attachment = attachment;
-    const settings = await loadSettings(turnTask(selected, (origin?.attachment ?? attachment)?.mode === 'prepare'));
-    if (effectiveGrants?.length) {
-      if (selected !== 'companion' && selected !== 'riding') throw new RequestError(400, '此活动未开放 MCP 工具。');
+    const material = requested && await host.snapshot(async tx => {
+      const invalidSelection = () => new RequestError(400, '选段须出自所选材料，请重新打开原文。');
+      let attachment;
+      if ('text' in requested) attachment = requested;
+      else {
+        const source = await readMaterialText(tx, requested.id);
+        if (!source) throw invalidSelection();
+        attachment = { id: requested.id, title: source.title, text: textSlice(source.text, 0, 16_000).content, mode: requested.mode };
+      }
+      const basis = await attachmentSources(tx, attachment, !parent && selected === 'companion' ? { id, phase: 'bind' } : undefined);
+      if (!basis) throw invalidSelection();
+      if (basis.turnOnly && attachment.mode !== 'ask') throw new RequestError(400, '仅本轮材料只可用于本轮提问，暂不支持备课模式。');
+      return { attachment, attachmentBasis: basis.digest, ...(basis.turnOnly ? { turnOnly: true } : {}) };
+    });
+    if (material) request.attachment = material.attachment;
+    const turnOnly = material?.turnOnly;
+    const attachment = origin?.attachment ?? material?.attachment;
+    const { grants, currentObject, allowBackgroundUnderstanding } = effectiveRequest(request, turnOnly);
+    const settings = await loadSettings(turnTask(selected, attachment?.mode === 'prepare'));
+    const agent = !turnOnly && isAgentCase(selected);
+    let mcp;
+    if (grants.length) {
+      if (!agent) throw new RequestError(400, '此活动未开放 MCP 工具。');
       try {
-        resolveMcpGrants(effectiveGrants, settings);
+        resolveMcpGrants(grants, settings);
       } catch {
         throw new RequestError(409, 'MCP 设置已变化，请重新选择本轮工具。');
       }
+      mcp = { mcpGrants: grants, mcpRevision: mcpRevision(grants, settings) };
     }
     const workspaceRevision =
       !turnOnly && selected === 'companion' && !(origin?.attachment && !origin.workspaceRevision)
@@ -537,73 +532,64 @@ export async function openStudio(
       account && !parent && workspaceRevision && !attachment && (await isJitEnabled())
         ? studioJitCounter(jitCounters, settings)
         : undefined;
-    const learningToolsVersion =
-      workspaceRevision && account && supplied === account.accountRevision && (!origin || origin.learningToolsVersion === 1)
-        ? 1
-        : undefined;
-    const accountRevision = attachment || jitCounter || learningToolsVersion ? account?.accountRevision : origin?.accountRevision;
-    const protectedTurn = origin?.attachment || origin?.jitContextVersion || attachment || jitCounter || accountRevision;
-    const routeCheck = routeCheckOf(settings);
-    if (protectedTurn || supplied !== undefined) {
-      if (
-        !account ||
-        supplied !== account.accountRevision ||
-        (protectedTurn && origin && !origin.accountConfirmation) ||
-        !routeMatchesInput(requestedRoute, routeCheck) ||
-        (origin && !sameRoute(origin, settings))
-      )
-        throw confirmAccount();
-    } else if (!routeMatchesInput(requestedRoute, routeCheck)) throw new RequestError(409, '模型配置已更改，请重新确认。');
-    else if (origin && !sameRoute(origin, settings)) throw new RequestError(422, '这次对话已绑定原模型配置，请切回该配置或新建对话。');
+    const confirmed = account && supplied === account.accountRevision;
+    const learningTools = workspaceRevision && confirmed && (!origin || origin.learningToolsVersion === 1);
+    const bindAccount = material || jitCounter || learningTools;
+    const protectedTurn = bindAccount || (origin && requiresAccountConfirmation(origin));
+    const needsConfirmation = protectedTurn || supplied !== undefined;
+    if ((needsConfirmation && !confirmed) || (protectedTurn && origin && !origin.accountConfirmation)) throw confirmAccount();
+    const accountRevision = bindAccount ? account?.accountRevision : origin?.accountRevision;
+    if (!routeMatchesInput(requestedRoute, settings))
+      throw needsConfirmation ? confirmAccount() : new RequestError(409, '模型配置已更改，请重新确认。');
+    if (origin && !sameRoute(origin, settings))
+      throw needsConfirmation ? confirmAccount() : new RequestError(422, '这次对话已绑定原模型配置，请切回该配置或新建对话。');
 
     let boundObject;
-    if (effectiveCurrentObject) {
-      if (selected !== 'companion' || origin?.attachment || attachment)
+    if (currentObject) {
+      if (selected !== 'companion' || attachment)
         throw new RequestError(400, '当前学习对象只用于未附选段的自由对话。');
       if (!workspaceRevision) throw new RequestError(403, '此模型未获准访问学习工作区。');
       const opened = await host.snapshot(tx =>
-        readCurrentLearningObject(tx, effectiveCurrentObject, externalSourceRecipient(modelRecipientId(settings, workspaceRevision))),
+        readCurrentLearningObject(tx, currentObject, externalSourceRecipient(modelRecipientId(settings, workspaceRevision))),
       );
       if (!opened) throw new RequestError(403, '无法为本轮打开该版本及所需依据。请核对教学用途和版本。');
-      boundObject = { ...effectiveCurrentObject, basisDigest: opened.basisDigest };
+      boundObject = { ...currentObject, basisDigest: opened.basisDigest };
     }
 
     const data = {
       caseId: selected, sessionId: session, parentId: parent, answer,
-      ...(turnOnly ? { turnOnly: true } : {}),
-      ...(effectiveAllowBackground ? { allowBackgroundUnderstanding: true } : {}),
-      ...(attachmentInfo ? { attachment: attachmentInfo.attachment, attachmentBasis: attachmentInfo.basis.digest } : {}),
+      ...material,
+      ...(allowBackgroundUnderstanding ? { allowBackgroundUnderstanding: true } : {}),
       ...(boundObject ? { currentObject: boundObject } : {}),
-      ...(learningToolsVersion ? { learningToolsVersion } : {}),
+      ...(learningTools ? { learningToolsVersion: 1 } : {}),
       ...(jitCounter ? { jitContextVersion: 1, jitCounterId: jitCounter.id } : {}),
       ...(accountRevision ? { accountRevision, accountConfirmation: 1 } : {}),
-      ...(!turnOnly && (selected === 'companion' || selected === 'riding')
-        ? { agentVersion: workspaceRevision ? 2 : 1, allowSearch: settings.allowSearch } : {}),
+      ...(agent ? { agentVersion: workspaceRevision ? 2 : 1, allowSearch: settings.allowSearch } : {}),
       ...(workspaceRevision ? { workspaceRevision, memoryVersion: 1 } : {}),
       model: settings.model, reasoningEffort: settings.reasoningEffort, providerId: settings.activeProviderId,
       protocol: settings.protocol, baseUrl: settings.baseUrl,
-      ...(effectiveGrants?.length ? { mcpGrants: effectiveGrants, mcpRevision: mcpRevision(effectiveGrants, settings) } : {}),
+      ...mcp,
     };
-    await handleSubmit({ purpose: turnOnly ? 'storage' : purpose, id: requestCommand(req), type: 'activity.submitTurn', input: { id, data } as Json });
+    await handleSubmit({
+      purpose: turnOnly ? 'storage' : purpose, id: request.command, type: 'activity.submitTurn', input: { id, data } as Json,
+    });
     return sessionReply(session, turnOnly);
   }
 
   async function replay(request: TurnRequest) {
-    const row = await readSubmittedTurnReplay(db, studioLearner, requestCommand(request.req));
+    const row = await readSubmittedTurnReplay(db, studioLearner, request.command);
     if (!row) return null;
     const existing = studyTurn(row.data);
     if (existing.accountConfirmation && requestedAccount(request.requestedRoute) !== existing.accountRevision) throw confirmAccount();
-    const replayRequest = existing.turnOnly
-      ? { ...request, grants: [], currentObject: undefined, allowBackgroundUnderstanding: false }
-      : request;
-    if (!matchesStudyTurnReplay(existing, replayRequest) || !routeMatchesInput(request.requestedRoute, routeCheckOf(existing)))
+    const replayRequest = effectiveRequest(request, existing.turnOnly);
+    if (!matchesStudyTurnReplay(existing, replayRequest) || !routeMatchesInput(request.requestedRoute, storedRoute(existing)))
       throw new RequestError(409, '同一个提交标识已经用于不同内容。');
     return sessionReply(request.session, existing.turnOnly);
   }
 
   async function submitOrReplay(request: TurnRequest, selected: string) {
     try {
-      return await submit(request, request.selected ?? caseId(selected));
+      return await submit(request, caseId(selected));
     } catch (error) {
       const prior = await replay(request);
       if (prior) return prior;
@@ -616,7 +602,7 @@ export async function openStudio(
   return {
     classrooms: openClassrooms(db, activity, hooks),
     start: async (selected: CaseId, reqId: string, question?: unknown, shared?: unknown, ...rest: unknown[]) => {
-      const answer = selected === 'companion' || selected === 'riding' ? requireText(question, '请输入 1 至 4000 字的问题。') : null;
+      const answer = isAgentCase(selected) ? requireText(question, '请输入 1 至 4000 字的问题。') : null;
       let attachment;
       if (shared !== undefined) {
         if (selected !== 'companion') throw new RequestError(400, '请在自由对话中使用个人材料。');
@@ -626,38 +612,34 @@ export async function openStudio(
           throw new RequestError(400, '请选择材料或其片段。');
         }
       }
-      const req = buildTurnRequest(reqId, firstTurn(reqId), null, answer, rest[0], rest[1], rest[2], rest[3], attachment);
-      if (selected === 'companion' && rest[4] !== undefined) rememberEphemeralScratchDraft(req.session, rest[4]);
+      const req = buildTurnRequest(reqId, firstTurn(reqId), null, answer, rest, attachment);
+      if (selected === 'companion') rememberEphemeralScratchDraft(req.id, rest[4]);
       return (await replay(req)) ?? submitOrReplay(req, selected);
     },
     answer: async (session: string, parent: unknown, input: unknown, reqId: string, ...rest: unknown[]) => {
       const text = requireText(input, '请输入 1 至 4000 字的回答。');
       if (typeof parent !== 'string' || !ulidExact.test(parent)) throw new RequestError(400, '提交时须指明当前问题。');
-      const req = buildTurnRequest(reqId, session, parent, text, rest[0], rest[1], rest[2], rest[3]);
-      if (rest[4] !== undefined) rememberEphemeralScratchDraft(nextTurn(session, parent), rest[4]);
+      const req = buildTurnRequest(reqId, session, parent, text, rest);
+      rememberEphemeralScratchDraft(req.id, rest[4]);
       const prior = await replay(req);
       if (prior) return prior;
-      const last = (await loadHistory(db, session)).at(-1);
-      if (!last) throw new RequestError(404, '学习会话不存在。');
+      const last = await lastTurn(session);
       if (last.submission.classroom) throw new RequestError(409, '请在课堂步骤内完成学习活动。');
       if (last.id !== parent) throw new RequestError(409, '此题已有回答，请刷新后查看下一步。');
-      if (last.status === 'pending' && last.submission.caseId === 'companion') {
-        const existing = steerReqs.get(reqId);
-        if (existing) {
-          if (existing.turnId !== last.id || existing.text !== text) throw new RequestError(409, '同一个提交标识已经用于不同内容。');
-        } else {
-          steerReqs.set(reqId, { turnId: last.id, text });
-          await globalTurnSteeringRegistry.enqueueSteer(last.id, reqId, text, { allowPreRegister: true });
-          await publishTurnStreamActivity(db, session, last.id, { kind: 'steer', delta: text }, studioLearner);
-        }
-        return loadSession(session);
+      if (last.status !== 'pending') return submitOrReplay(req, last.submission.caseId);
+      if (last.submission.caseId !== 'companion') throw new RequestError(409, '请先等同伴完成这一轮。');
+      const existing = steerReqs.get(reqId);
+      if (existing) {
+        if (existing.turnId !== last.id || existing.text !== text) throw new RequestError(409, '同一个提交标识已经用于不同内容。');
+      } else {
+        steerReqs.set(reqId, { turnId: last.id, text });
+        await globalTurnSteeringRegistry.enqueueSteer(last.id, reqId, text, { allowPreRegister: true });
+        await publishTurnStreamActivity(db, session, last.id, { kind: 'steer', delta: text }, studioLearner);
       }
-      if (last.status === 'pending') throw new RequestError(409, '请先等同伴完成这一轮。');
-      return submitOrReplay(req, last.submission.caseId);
+      return loadSession(session);
     },
     cancel: async (session: string) => {
-      const last = (await loadHistory(db, session)).at(-1);
-      if (!last) throw new RequestError(404, '学习会话不存在。');
+      const last = await lastTurn(session);
       const cancelled = last.status === 'pending' && (await cancelPendingTurnWork({
         db, learner: studioLearner, slotType, purpose, turnId: last.id,
         model: last.submission.model, turnOnly: last.submission.turnOnly,

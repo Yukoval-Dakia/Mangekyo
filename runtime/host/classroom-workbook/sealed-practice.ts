@@ -3,7 +3,7 @@ import {
   type CommandHooks, type CommandRequest, type Db, type FactId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { assertUnburned } from '@mangekyo/kernel/host-api';
-import { asRecords, optionalRecord, recordAt } from '@mangekyo/module-activity/views/validation';
+import { asRecords, optionalRecord, recordAt, tryOr } from '@mangekyo/module-activity/views/validation';
 import { readActivityFactHeads } from '@mangekyo/module-activity/views/evidence-read';
 import { classroomFact, classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import { classroomPaperId, unansweredHandoutQuestions } from '@mangekyo/module-activity/views/classroom-handout';
@@ -37,9 +37,8 @@ function classroomHasUnansweredTarget(
   classrooms: readonly { id: FactId; data: Record<string, unknown> }[], targets: ReadonlySet<string>,
 ): boolean {
   for (const row of classrooms) {
-    let room: ReturnType<typeof classroomFact>;
-    try { room = classroomFact(row.data); } catch { continue; }
-    if (room.status !== 'active' || !room.handout) continue;
+    const room = tryOr(() => classroomFact(row.data));
+    if (room?.status !== 'active' || !room.handout) continue;
     const unanswered = unansweredHandoutQuestions(room.handout);
     if (!unanswered.length) continue;
     if (targets.has(row.id) || targets.has(room.sessionId)) return true;
@@ -97,7 +96,8 @@ export async function sealedAssessment(
   const paperMap = new Map<string, Record<string, unknown>>(
     [...ofType('activity.workbookPaper'), ...ofType('activity.retentionPaper')].map(p => [p.id, p.data]),
   );
-  const posttests = ofType('activity.retentionPosttest');
+  const posttests = ofType('activity.retentionPosttest').map(({ id, data }) => ({ id, pid: asStr(asObj(data.paper).id) }));
+  const completedPapers = new Set(posttests.filter(pt => submitted.has(pt.id)).map(pt => pt.pid));
   const hasQuestionTarget = (questions: unknown) => questionRefIds(questions).some(q => targets.has(q));
   return (
     ofType('activity.practiceCustody').some(
@@ -108,13 +108,12 @@ export async function sealedAssessment(
       p => !attemptedWorkbooks.has(p.id) &&
         (targets.has(p.id) || targets.has(asStr(p.data.materialId) ?? '') || hasQuestionTarget(p.data.questions)),
     ) ||
-    posttests.some(pt => {
-      const pid = asStr(asObj(pt.data.paper).id);
-      return !submitted.has(pt.id) && !(pid && submitted.has(pid)) &&
-        (targets.has(pt.id) || Boolean(pid && targets.has(pid)) || Boolean(pid && hasQuestionTarget(paperMap.get(pid)?.questions)));
-    }) ||
+    posttests.some(({ id, pid }) =>
+      !submitted.has(id) && !(pid && submitted.has(pid)) &&
+        (targets.has(id) || Boolean(pid && (targets.has(pid) || hasQuestionTarget(paperMap.get(pid)?.questions)))),
+    ) ||
     ofType('activity.retentionPaper').some(
-      rp => !submitted.has(rp.id) && !posttests.some(pt => asStr(asObj(pt.data.paper).id) === rp.id && submitted.has(pt.id)) &&
+      rp => !submitted.has(rp.id) && !completedPapers.has(rp.id) &&
         (targets.has(rp.id) || hasQuestionTarget(rp.data.questions)),
     ) ||
     (includeClassroom && classroomHasUnansweredTarget(ofType(classroomType), targets))

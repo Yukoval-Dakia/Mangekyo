@@ -39,7 +39,7 @@ export type AssembleBlockOptions = {
 };
 
 const ALL_SURFACES = Object.keys(SURFACE_BLOCK_MASKS) as readonly ContextSurface[];
-const BLOCK_ORDER: readonly ContextBlockId[] = ['B0', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8', 'B9'];
+const BLOCK_ORDER = Object.keys(CONTEXT_BLOCK_CATALOG) as ContextBlockId[];
 const CORE_PROFILE_BLOCKS = new Set<ContextBlockId>(['B0', 'B1', 'B2']);
 const TURN_ONLY_KEEP = new Set<ContextBlockId>(['B0', 'B1', 'B4', 'B9']);
 
@@ -73,30 +73,34 @@ export function applyTurnOnlySandbox(
   };
 }
 
-function fitB1Line(item: ContextCandidateItem, maxLineBudget: number): string | null {
-  const guardIdx = item.text.lastIndexOf('(仅调表达');
-  const suffix = guardIdx >= 0 ? item.text.slice(guardIdx) : '';
-  const body = guardIdx >= 0 ? item.text.slice(0, guardIdx) : item.text;
-  const noteIdx = body.indexOf('|注:');
-  const baseHead = noteIdx >= 0 ? body.slice(0, noteIdx) : body;
-  const noteBody = noteIdx >= 0 ? [...body.slice(noteIdx + 3)] : [];
-  for (let len = noteBody.length - 1; len >= 1; len -= 1) {
-    const candidateText = `${baseHead}|注:${noteBody.slice(0, len).join('')}…${suffix}`;
-    if (estimateBlockTokens(`- (${item.sourceLabel}) ${candidateText}`) <= maxLineBudget) return candidateText;
-  }
-  const baseOnly = `${baseHead}${suffix}`;
-  return estimateBlockTokens(`- (${item.sourceLabel}) ${baseOnly}`) <= maxLineBudget ? baseOnly : null;
-}
+function fitLine(item: ContextCandidateItem, remaining: number) {
+  const max = Math.min(remaining, item.regionMaxTokens ?? Infinity);
+  const measure = (text: string) => {
+    const line = `- (${item.sourceLabel}) ${text}`;
+    return { text, line, tokens: estimateBlockTokens(line) };
+  };
+  const full = measure(item.text);
+  if (!(full.tokens > max)) return full;
+  const persona = item.blockId === 'B1';
+  if (max <= 0 || (!persona && item.regionMaxTokens === undefined)) return;
 
-function fitItemLine(item: ContextCandidateItem, maxLineBudget: number): string | null {
-  const points = [...item.text];
-  let low = 0, high = points.length;
+  // Only the persona note is optional. Its safety suffix must survive every cut.
+  const guard = persona ? item.text.lastIndexOf('(仅调表达') : -1;
+  const suffix = guard < 0 ? '' : item.text.slice(guard);
+  const body = guard < 0 ? item.text : item.text.slice(0, guard);
+  const note = persona ? body.indexOf('|注:') : -1;
+  const head = persona ? body.slice(0, note < 0 ? body.length : note) : '';
+  const points = [...body.slice(head.length + (note < 0 ? 0 : 3))];
+  const prefix = persona ? `${head}|注:` : '';
+  let low = 0, high = points.length - 1;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (estimateBlockTokens(`- (${item.sourceLabel}) ${points.slice(0, mid).join('')}…`) <= maxLineBudget) low = mid;
+    if (measure(`${prefix}${points.slice(0, mid).join('')}…${suffix}`).tokens <= max) low = mid;
     else high = mid - 1;
   }
-  return low > 0 ? `${points.slice(0, low).join('')}…` : null;
+  if (low) return measure(`${prefix}${points.slice(0, low).join('')}…${suffix}`);
+  const base = measure(head + suffix);
+  return persona && base.tokens <= max ? base : undefined;
 }
 
 function renderOmissionLedger(omissions: readonly OmissionLedgerEntry[], budget: number) {
@@ -118,6 +122,31 @@ function renderOmissionLedger(omissions: readonly OmissionLedgerEntry[], budget:
   return { text: '', tokens: 0 };
 }
 
+function groupCandidates(
+  surface: ContextSurface, privacy: PrivacyProfile, candidates: readonly ContextCandidateItem[], options: AssembleBlockOptions,
+  omit: (cause: OmissionCause, blockId: ContextBlockId, count?: number, reason?: string) => void,
+) {
+  const mask = SURFACE_BLOCK_MASKS[surface];
+  const sandbox = privacy === 'turn_only' ? applyTurnOnlySandbox(candidates) : undefined;
+  for (const o of sandbox?.omissions ?? []) omit(o.cause, o.blockId, o.count, o.reason);
+  const admitted: ContextCandidateItem[] = [];
+  for (const item of sandbox?.kept ?? candidates) {
+    const { blockId, factId } = item;
+    const text = item.text.trim();
+    if (!text) continue;
+    if (blockId === 'B1' && (mask.stripPersona || options.blindRehearsal === true))
+      omit('surface_masked', blockId, 1, '盲排/结构化场景屏蔽同伴人格');
+    else if (!mask.staticBlocks.includes(blockId) && !mask.dynamicBlocks.includes(blockId))
+      omit('surface_masked', blockId, 1, OMISSION_LABELS.surface_masked);
+    else if (CORE_PROFILE_BLOCKS.has(blockId) && item.conclusionTier === 'inductive')
+      omit('purpose_denied', blockId, 1, '核心画像禁止由跨会话归纳直接覆写');
+    else if (CONTEXT_BLOCK_CATALOG[blockId].holdable && factId && options.heldFactIds.has(factId))
+      omit('held', blockId, 1, OMISSION_LABELS.held);
+    else admitted.push({ ...item, text });
+  }
+  return Map.groupBy(admitted, item => item.blockId);
+}
+
 export function applySurfaceMask(
   surface: ContextSurface,
   privacyProfile: PrivacyProfile,
@@ -125,57 +154,22 @@ export function applySurfaceMask(
   options: AssembleBlockOptions,
 ): AssembledLearnerContext {
   const mask = SURFACE_BLOCK_MASKS[surface];
-  const effectiveStripPersona = mask.stripPersona || options.blindRehearsal === true;
-  const staticSet = new Set<ContextBlockId>(mask.staticBlocks);
-  const allowed = new Set<ContextBlockId>([...mask.staticBlocks, ...mask.dynamicBlocks]);
-
   const omissionCounts = new Map<string, OmissionLedgerEntry>();
   const recordOmission = (cause: OmissionCause, blockId: ContextBlockId, count = 1, reason?: string) => {
     if (count <= 0) return;
     const key = `${cause}:${blockId}`;
     const existing = omissionCounts.get(key);
     const nextReason = reason ?? existing?.reason;
-    omissionCounts.set(key, { cause, blockId, count: (existing?.count ?? 0) + count, ...(nextReason !== undefined ? { reason: nextReason } : {}) });
+    omissionCounts.set(key, {
+      cause, blockId, count: (existing?.count ?? 0) + count, ...(nextReason !== undefined ? { reason: nextReason } : {}),
+    });
   };
   for (const pre of options.preOmissions ?? []) recordOmission(pre.cause, pre.blockId, pre.count, pre.reason);
-
-  let working = candidates;
-  if (privacyProfile === 'turn_only') {
-    const sandboxed = applyTurnOnlySandbox(candidates);
-    working = sandboxed.kept;
-    for (const o of sandboxed.omissions) recordOmission(o.cause, o.blockId, o.count, o.reason);
-  }
-
-  const grouped = new Map<ContextBlockId, ContextCandidateItem[]>();
-  for (const item of working) {
-    const text = item.text.trim();
-    if (!text) continue;
-    if (effectiveStripPersona && item.blockId === 'B1') {
-      recordOmission('surface_masked', 'B1', 1, '盲排/结构化场景屏蔽同伴人格');
-      continue;
-    }
-    if (!allowed.has(item.blockId)) {
-      recordOmission('surface_masked', item.blockId, 1, OMISSION_LABELS.surface_masked);
-      continue;
-    }
-    if (CORE_PROFILE_BLOCKS.has(item.blockId) && item.conclusionTier === 'inductive') {
-      recordOmission('purpose_denied', item.blockId, 1, '核心画像禁止由跨会话归纳直接覆写');
-      continue;
-    }
-    if (CONTEXT_BLOCK_CATALOG[item.blockId].holdable && item.factId && options.heldFactIds.has(item.factId)) {
-      recordOmission('held', item.blockId, 1, OMISSION_LABELS.held);
-      continue;
-    }
-    const list = grouped.get(item.blockId) ?? [];
-    list.push({ ...item, text });
-    grouped.set(item.blockId, list);
-  }
-
-  const totalBudget = options.tokenBudgetOverride ?? mask.totalTokenBudget;
-  const zeroTokenStructured = totalBudget === 0;
-  let remainingTotal = zeroTokenStructured ? 0 : totalBudget;
-  const b9Reserve = zeroTokenStructured || !allowed.has('B9') ? 0 : Math.min(mask.blockBudgets.B9 ?? remainingTotal, remainingTotal);
-  remainingTotal = Math.max(0, remainingTotal - b9Reserve);
+  const grouped = groupCandidates(surface, privacyProfile, candidates, options, recordOmission);
+  const total = options.tokenBudgetOverride ?? mask.totalTokenBudget;
+  const hasLedger = mask.dynamicBlocks.includes('B9') || mask.staticBlocks.includes('B9');
+  const b9Reserve = hasLedger ? Math.min(mask.blockBudgets.B9 ?? total, total) : 0;
+  let remainingTotal = Math.max(0, total - b9Reserve);
   const blocks: AssembledContextBlock[] = [];
   const witnessMap = new Map<string, ContextWitness>();
 
@@ -183,45 +177,27 @@ export function applySurfaceMask(
     if (blockId === 'B9') continue;
     const rawItems = grouped.get(blockId);
     if (!rawItems?.length) continue;
-    const deduped = dedupeByKey(
-      [...rawItems].sort((a, b) => (a.priority ?? 50) - (b.priority ?? 50) || (a.factId ?? '').localeCompare(b.factId ?? '') || a.text.localeCompare(b.text)),
-      item => item.text,
-    );
-    const blockBudget = mask.blockBudgets[blockId] ?? remainingTotal;
-    const kept: ContextCandidateItem[] = [];
-    const lines: string[] = [];
+    rawItems.sort((a, b) => (a.priority ?? 50) - (b.priority ?? 50)
+      || (a.factId ?? '').localeCompare(b.factId ?? '') || a.text.localeCompare(b.text));
+    const deduped = dedupeByKey(rawItems, item => item.text);
     const header = `[${blockId}:${CONTEXT_BLOCK_CATALOG[blockId].name}]`;
-    let usedTokens = zeroTokenStructured ? 0 : estimateBlockTokens(header);
-
-    for (const item of deduped) {
-      if (zeroTokenStructured) {
-        kept.push(item);
-        continue;
+    const kept: ContextCandidateItem[] = total === 0 ? deduped : [];
+    const lines: string[] = [];
+    let usedTokens = 0;
+    if (total !== 0) {
+      const budget = Math.min(mask.blockBudgets[blockId] ?? remainingTotal, remainingTotal);
+      usedTokens = estimateBlockTokens(header);
+      for (const item of deduped) {
+        const fitted = fitLine(item, budget - usedTokens);
+        if (!fitted) continue;
+        usedTokens += fitted.tokens;
+        lines.push(fitted.line);
+        kept.push({ ...item, text: fitted.text });
       }
-      let effectiveItem = item;
-      let line = `- (${item.sourceLabel}) ${item.text}`;
-      let lineTokens = estimateBlockTokens(line);
-      const maxLineBudget = Math.min(blockBudget, remainingTotal) - usedTokens;
-      const itemMax = item.regionMaxTokens === undefined ? maxLineBudget : Math.min(maxLineBudget, item.regionMaxTokens);
-      if (lineTokens > itemMax && itemMax > 0) {
-        const fitted = blockId === 'B1' ? fitB1Line(item, itemMax)
-          : item.regionMaxTokens === undefined ? null : fitItemLine(item, itemMax);
-        if (fitted) {
-          effectiveItem = { ...item, text: fitted };
-          line = `- (${item.sourceLabel}) ${fitted}`;
-          lineTokens = estimateBlockTokens(line);
-        }
-      }
-      if (lineTokens > itemMax) {
-        recordOmission('budget', blockId, 1, OMISSION_LABELS.budget);
-        continue;
-      }
-      usedTokens += lineTokens;
-      lines.push(line);
-      kept.push(effectiveItem);
+      recordOmission('budget', blockId, deduped.length - kept.length, OMISSION_LABELS.budget);
+      if (!kept.length) continue;
+      remainingTotal -= usedTokens;
     }
-    if (!kept.length) continue;
-    if (!zeroTokenStructured) remainingTotal = Math.max(0, remainingTotal - usedTokens);
 
     for (const item of kept) {
       for (const ref of item.basis ?? []) witnessMap.set(`${ref.id}:${ref.rev}:${ref.epoch}`, ref);
@@ -234,7 +210,7 @@ export function applySurfaceMask(
     }
     blocks.push({
       id: blockId,
-      cache: staticSet.has(blockId) ? 'static' : 'dynamic',
+      cache: mask.staticBlocks.includes(blockId) ? 'static' : 'dynamic',
       provenance: kept[0]!.provenance,
       items: kept.map(item => ({
         ...(item.factId ? { factId: item.factId } : {}),
@@ -244,15 +220,15 @@ export function applySurfaceMask(
         ...(item.conclusionTier ? { conclusionTier: item.conclusionTier } : {}),
         surfacesVisible: item.surfacesVisible ?? visibleSurfacesForBlock(blockId, item.isStyleOnly),
       })),
-      renderedText: zeroTokenStructured ? '' : `${header}\n${lines.join('\n')}`,
-      estimatedTokens: zeroTokenStructured ? 0 : usedTokens,
+      renderedText: total === 0 ? '' : `${header}\n${lines.join('\n')}`,
+      estimatedTokens: usedTokens,
     });
   }
 
   if (options.staleFallbackUsed) recordOmission('stale_fallback', 'B7', 1, OMISSION_LABELS.stale_fallback);
   const omissions = [...omissionCounts.values()].sort((a, b) => a.blockId.localeCompare(b.blockId) || a.cause.localeCompare(b.cause));
 
-  if (omissions.length > 0 && allowed.has('B9')) {
+  if (omissions.length > 0 && hasLedger) {
     const ledger = renderOmissionLedger(omissions, b9Reserve);
     blocks.push({
       id: 'B9', cache: 'dynamic', provenance: 'system_guard',

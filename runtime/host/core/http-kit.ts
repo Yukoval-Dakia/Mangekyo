@@ -288,7 +288,7 @@ const authSessionCookie = (value: string, secure: boolean, clear = false): strin
   return `mangekyo_token=${value}; HttpOnly; SameSite=Lax; Path=/; ${lifetime}${secure ? '; Secure' : ''}`;
 };
 
-export function createLocalSpaHttpServer(options: {
+export type SpaServerOptions = {
   readonly port: number; readonly allowedHostsEnv?: string | undefined; readonly accessToken?: string | undefined;
   readonly webDistRoot: string; readonly spaPages: ReadonlySet<string>; readonly spaPageRegex: RegExp;
   readonly oauthCallbackPath?: string; readonly oauthCallbackPaths?: readonly string[]; readonly oauthCallbackPattern?: RegExp;
@@ -297,7 +297,9 @@ export function createLocalSpaHttpServer(options: {
   readonly makeError: HttpStatusErrorFactory;
   readonly customErrorResponse?: (error: unknown) => { status: number; body: unknown } | undefined;
   readonly isExpectedRequestError: (error: unknown) => { status: number; message: string; responseCode?: string } | undefined;
-}) {
+};
+
+export function createLocalSpaHttpServer(options: SpaServerOptions) {
   const extraHosts = new Set((options.allowedHostsEnv ?? '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean));
   const accessToken = (options.accessToken ?? process.env.MANGEKYO_ACCESS_TOKEN)?.trim() ?? '';
   const hosts = new Set([...['localhost', '127.0.0.1', '[::1]'].map(host => `${host}:${options.port}`), ...extraHosts]);
@@ -348,57 +350,90 @@ export function createLocalSpaHttpServer(options: {
     };
   }
 
+  function checkRequest(req: IncomingMessage) {
+    const { method } = req;
+    const host = req.headers.host?.toLowerCase();
+    const origin = req.headers.origin?.toLowerCase();
+    if (!host || !hosts.has(host)) throw denyLocalOnly('host', { method: req.method, path: (req.url ?? '/').split('?', 1)[0], host });
+    const url = new URL(req.url ?? '/', 'http://' + host);
+    const { pathname: path } = url;
+    const isApi = path === '/api' || path.startsWith('/api/');
+    const isOAuth = path === options.oauthCallbackPath || options.oauthCallbackPaths?.includes(path)
+      || options.oauthCallbackPattern?.test(path);
+    const canRead = method === 'GET' || method === 'HEAD';
+    const isPageGet = canRead && (!isApi || isOAuth);
+    if (origin && origin !== 'http://' + host && !(isPageGet && origin === 'null')
+      && !(extraHosts.has(host) && origin === 'https://' + host)) {
+      throw denyLocalOnly('origin', { method, path, host, origin });
+    }
+    const { 'sec-fetch-site': secSite, 'sec-fetch-mode': secMode, 'sec-fetch-dest': secDest } = req.headers;
+    if (secSite && secSite !== 'same-origin' && secSite !== 'none'
+      && !(isPageGet && (secMode === 'navigate' || (!secMode && !secDest)))) {
+      throw denyLocalOnly('fetch-site', { method, path, secSite, secMode, secDest });
+    }
+    return { url, path, origin, isApi, isOAuth, canRead };
+  }
+
+  const authenticated = (req: IncomingMessage) => !accessToken || tokenMatches(extractRequestToken(req), accessToken);
+  async function handleSession(req: IncomingMessage, res: ServerResponse, origin?: string) {
+    const reply = (active: boolean) => sendHttpJson(res, 200, { authenticated: active, required: Boolean(accessToken) });
+    if (req.method === 'GET') return reply(authenticated(req));
+    const secure = isHttpsRequest(req, origin);
+    if (req.method === 'DELETE') {
+      res.setHeader('Set-Cookie', authSessionCookie('', secure, true));
+      return reply(false);
+    }
+    if (req.method !== 'POST') throw options.makeError(405, '这个入口只接受指定操作。');
+    const body = await readHttpJsonObject(req, options.makeError, 4096);
+    if (accessToken) {
+      if (typeof body.token !== 'string' || !tokenMatches(body.token.trim(), accessToken)) {
+        throw options.makeError(401, '配对令牌不正确，请核对后重试。', 'auth_invalid_token');
+      }
+      res.setHeader('Set-Cookie', authSessionCookie(encodeURIComponent(accessToken), secure));
+    }
+    reply(true);
+  }
+
+  async function serveStatic(req: IncomingMessage, res: ServerResponse, path: string) {
+    let decodedPath: string;
+    try { decodedPath = decodeURIComponent(path); } catch { throw options.makeError(400, '请求路径无效。'); }
+    const isKnownSpa = options.spaPages.has(path) || options.spaPageRegex.test(path);
+    let asset = await resolveStatic(isKnownSpa ? '/index.html' : decodedPath);
+    if (!asset) {
+      const accept = (req.headers.accept ?? '').toLowerCase();
+      const wantsSpa = !path.startsWith('/assets/')
+        && (accept.includes('text/html') || (!extname(decodedPath) && !accept.includes('application/json')));
+      if (!wantsSpa) throw options.makeError(404, isKnownSpa ? '找不到页面，请先构建界面。' : '找不到页面。');
+      asset = await resolveStatic('/index.html');
+      if (!asset) throw options.makeError(404, '找不到页面，请先构建界面。');
+    }
+    const { entry } = asset;
+    const compressible = compressibleExts.has(asset.ext) && entry.raw.length >= 256;
+    const encoding = compressible ? selectEncoding(req.headers['accept-encoding']) : undefined;
+    const etag = encoding ? `${entry.etag.slice(0, -1)}-${encoding}"` : entry.etag;
+    const webCommit = process.env.MANGEKYO_COMMIT_SHA?.trim();
+    const headers: Record<string, string | number> = {
+      'Content-Type': asset.mime, 'Cache-Control': staticCacheControl(asset.rel), ETag: etag,
+      ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
+      ...(webCommit ? { 'X-Mangekyo-Web-Commit': webCommit } : {}),
+    };
+    if (etagMatches(req.headers['if-none-match'], etag)) return void res.writeHead(304, headers).end();
+    const payload = encoding === 'br'
+      ? (entry.br ??= brotliCompressSync(entry.raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } }))
+      : encoding === 'gzip' ? (entry.gzip ??= gzipSync(entry.raw, { level: 6 })) : entry.raw;
+    if (encoding) headers['Content-Encoding'] = encoding;
+    headers['Content-Length'] = payload.length;
+    res.writeHead(200, headers).end(req.method === 'HEAD' ? undefined : payload);
+  }
+
   const server = createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff').setHeader('Referrer-Policy', 'no-referrer').setHeader('Content-Security-Policy', defaultCsp);
     try {
-      const host = req.headers.host?.toLowerCase();
-      const origin = req.headers.origin?.toLowerCase();
-      if (!host || !hosts.has(host)) throw denyLocalOnly('host', { method: req.method, path: (req.url ?? '/').split('?', 1)[0], host });
-      const url = new URL(req.url ?? '/', 'http://' + host);
-      const { pathname: path } = url;
+      const { url, path, origin, isApi, isOAuth, canRead } = checkRequest(req);
       const { method } = req;
-      const isApi = path === '/api' || path.startsWith('/api/');
-      const isOAuth = path === options.oauthCallbackPath || Boolean(options.oauthCallbackPaths?.includes(path)) || Boolean(options.oauthCallbackPattern?.test(path));
-      const isPageGet = (method === 'GET' || method === 'HEAD') && (!isApi || isOAuth);
-      if (origin && origin !== 'http://' + host && !(isPageGet && origin === 'null') && !(extraHosts.has(host) && origin === 'https://' + host)) {
-        throw denyLocalOnly('origin', { method, path, host, origin });
-      }
-      const { 'sec-fetch-site': secSite, 'sec-fetch-mode': secMode, 'sec-fetch-dest': secDest } = req.headers;
-      if (secSite && secSite !== 'same-origin' && secSite !== 'none' && !(isPageGet && (secMode === 'navigate' || (!secMode && !secDest)))) {
-        throw denyLocalOnly('fetch-site', { method, path, secSite, secMode, secDest });
-      }
-      if (path === '/api/auth/session') {
-        const secure = isHttpsRequest(req, origin);
-        if (method === 'GET') {
-          const authenticated = !accessToken || tokenMatches(extractRequestToken(req), accessToken);
-          sendHttpJson(res, 200, { authenticated, required: Boolean(accessToken) });
-          return;
-        }
-        if (method === 'POST') {
-          const body = await readHttpJsonObject(req, options.makeError, 4096);
-          if (!accessToken) {
-            sendHttpJson(res, 200, { authenticated: true, required: false });
-            return;
-          }
-          const candidate = typeof body.token === 'string' ? body.token.trim() : '';
-          if (!tokenMatches(candidate, accessToken)) {
-            throw options.makeError(401, '配对令牌不正确，请核对后重试。', 'auth_invalid_token');
-          }
-          res.setHeader('Set-Cookie', authSessionCookie(encodeURIComponent(accessToken), secure));
-          sendHttpJson(res, 200, { authenticated: true, required: true });
-          return;
-        }
-        if (method === 'DELETE') {
-          res.setHeader('Set-Cookie', authSessionCookie('', secure, true));
-          sendHttpJson(res, 200, { authenticated: false, required: Boolean(accessToken) });
-          return;
-        }
-        throw options.makeError(405, '这个入口只接受指定操作。');
-      }
-      if (accessToken && isApi && !isOAuth && !tokenMatches(extractRequestToken(req), accessToken)) {
-        throw options.makeError(401, '需要有效访问令牌。', 'auth_required');
-      }
-      if (path === '/sandbox/micro-canvas' && (method === 'GET' || method === 'HEAD')) {
+      if (path === '/api/auth/session') return await handleSession(req, res, origin);
+      if (isApi && !isOAuth && !authenticated(req)) throw options.makeError(401, '需要有效访问令牌。', 'auth_required');
+      if (path === '/sandbox/micro-canvas' && canRead) {
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
           'Content-Security-Policy': microCanvasShellCsp, 'Content-Length': microCanvasShellBuf.length,
@@ -410,35 +445,8 @@ export function createLocalSpaHttpServer(options: {
         const params = route.method === method ? route.match(path) : undefined;
         if (params) return await route.action(req, res, params, url);
       }
-      const isHead = method === 'HEAD';
-      if ((method !== 'GET' && !isHead) || isApi) throw options.makeError(404, '这个入口不存在。');
-      let decodedPath: string;
-      try { decodedPath = decodeURIComponent(path); } catch { throw options.makeError(400, '请求路径无效。'); }
-      const isKnownSpa = options.spaPages.has(path) || options.spaPageRegex.test(path);
-      let asset = await resolveStatic(isKnownSpa ? '/index.html' : decodedPath);
-      if (!asset) {
-        const accept = (req.headers.accept ?? '').toLowerCase();
-        const wantsSpa = !path.startsWith('/assets/') && (accept.includes('text/html') || (!extname(decodedPath) && !accept.includes('application/json')));
-        if (!wantsSpa) throw options.makeError(404, isKnownSpa ? '找不到页面，请先构建界面。' : '找不到页面。');
-        asset = await resolveStatic('/index.html');
-        if (!asset) throw options.makeError(404, '找不到页面，请先构建界面。');
-      }
-      const compressible = compressibleExts.has(asset.ext) && asset.entry.raw.length >= 256;
-      const encoding = compressible ? selectEncoding(req.headers['accept-encoding']) : undefined;
-      const etag = encoding ? `${asset.entry.etag.slice(0, -1)}-${encoding}"` : asset.entry.etag;
-      const webCommit = process.env.MANGEKYO_COMMIT_SHA?.trim();
-      const headers: Record<string, string | number> = {
-        'Content-Type': asset.mime, 'Cache-Control': staticCacheControl(asset.rel), ETag: etag,
-        ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
-        ...(webCommit ? { 'X-Mangekyo-Web-Commit': webCommit } : {}),
-      };
-      if (etagMatches(req.headers['if-none-match'], etag)) return void res.writeHead(304, headers).end();
-      const payload = encoding === 'br'
-        ? (asset.entry.br ??= brotliCompressSync(asset.entry.raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } }))
-        : encoding === 'gzip' ? (asset.entry.gzip ??= gzipSync(asset.entry.raw, { level: 6 })) : asset.entry.raw;
-      if (encoding) headers['Content-Encoding'] = encoding;
-      headers['Content-Length'] = payload.length;
-      res.writeHead(200, headers).end(isHead ? undefined : payload);
+      if (!canRead || isApi) throw options.makeError(404, '这个入口不存在。');
+      await serveStatic(req, res, path);
     } catch (error) {
       if (!req.complete) {
         res.setHeader('Connection', 'close');

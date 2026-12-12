@@ -354,18 +354,13 @@ export function resolveCaptureExtraction(
   extraction: unknown, mediaType: string, mineruSupports: (mediaType: string) => boolean,
   options?: { readonly asyncPhotoDefault?: boolean },
 ): { readonly requested: 'local' | 'mineru' | 'vision_llm'; readonly cloud: boolean; readonly asyncVision: boolean } {
-  const requested = extraction ?? 'local';
+  const autoVision = extraction === undefined && options?.asyncPhotoDefault === true && visionOcrSupports(mediaType);
+  const requested = autoVision ? 'vision_llm' : extraction ?? 'local';
   if (requested !== 'local' && requested !== 'mineru' && requested !== 'vision_llm') throw new RequestError(400, '请选择有效的识别方式。');
-  if (requested === 'vision_llm') {
-    if (!visionOcrSupports(mediaType) && mediaType !== 'application/pdf') throw new RequestError(415, '强视觉识别支持照片和 PDF。');
-    return { requested: 'vision_llm', cloud: false, asyncVision: true };
-  }
-  const cloud = requested === 'mineru';
-  if (cloud && !mineruSupports(mediaType)) throw new RequestError(415, 'MinerU 支持 PDF、PNG 和 JPEG。');
-  if (!cloud && extraction === undefined && options?.asyncPhotoDefault === true && visionOcrSupports(mediaType)) {
-    return { requested: 'vision_llm', cloud: false, asyncVision: true };
-  }
-  return { requested, cloud, asyncVision: false };
+  if (requested === 'vision_llm' && !visionOcrSupports(mediaType) && mediaType !== 'application/pdf')
+    throw new RequestError(415, '强视觉识别支持照片和 PDF。');
+  if (requested === 'mineru' && !mineruSupports(mediaType)) throw new RequestError(415, 'MinerU 支持 PDF、PNG 和 JPEG。');
+  return { requested, cloud: requested === 'mineru', asyncVision: requested === 'vision_llm' };
 }
 export function resolvePaperReturnSelection(
   input: Parameters<typeof paperReturnSelection>[0] & { readonly extraction?: unknown }, materialId: FactId, detectedKind: string,

@@ -5,16 +5,13 @@ import {
 import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
 import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
 import { digest } from '@mangekyo/executor-document-extraction/original';
-import { readProposalById, readRecordedCommand } from '@mangekyo/kernel/host-api';
-import { gatherSnapshot, sealCandidate, submitCandidate, type CandidateHooks } from '@mangekyo/kernel/host-api';
-import { readCurrentSlotOutcome } from '@mangekyo/kernel/host-api';
 import {
-  commandId, createCommandReadContext, createPropagationHooks, factId, FactNotFoundError, FactReadDeniedError, isFactUnavailable,
-  listLiveFactRows, mapKernelError, type Db, type DbTransaction, type DurableJobManager, type EffectReceipt, type FactSnapshot,
+  commandId, createCommandReadContext, createPropagationHooks, enqueueWork, factId, FactNotFoundError, FactReadDeniedError,
+  gatherSnapshot, isFactUnavailable, isRecord, mapKernelError, readCurrentSlotOutcome, readFactsWithRevs, readProposalById,
+  readRecordedCommand, runEffect, sealCandidate, submitCandidate,
+  type CandidateHooks, type Db, type DbTransaction, type DurableJobManager, type EffectReceipt, type FactSnapshot,
   type Json, type LearnerId, type ReadTransaction, type SlotRef,
 } from '@mangekyo/kernel/host-api';
-import { runEffect } from '@mangekyo/kernel/host-api';
-import { enqueueWork } from '@mangekyo/kernel/host-api';
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   consumePublicLink, openPublicLink, publicLinkTextLimit, publicLinkWorkKey,
@@ -176,12 +173,11 @@ async function handleGardeningPlaybookRetire(
   const state = await host.snapshot(async tx => {
     const recorded = await readRecordedCommand(tx, decisionId);
     if (recorded?.state === 'done') return { replayed: recorded.receipt as { commandId?: string; wrote?: unknown } };
-    const [row] = (await listLiveFactRows(tx, { types: ['learner.playbook'] })).filter(r => r.id === playbookId);
+    const [row] = await readFactsWithRevs(tx, { types: ['learner.playbook'], ids: [playbookId] });
     if (!row) return null;
-    const sticky = (await listLiveFactRows(tx, { types: ['learner.playbook'], stickyOnly: true })).some(r => r.id === playbookId);
-    const data = row.data && typeof row.data === 'object' ? (row.data as Record<string, unknown>) : {};
-    const gov = data.governance && typeof data.governance === 'object' ? (data.governance as Record<string, unknown>) : {};
-    return { rev: row.currentRev, version: typeof data.version === 'number' ? data.version : 1, sticky: sticky || gov.sticky === true };
+    const { version, governance } = isRecord(row.data) ? row.data : {};
+    const sticky = row.sticky || (isRecord(governance) && governance.sticky === true);
+    return { rev: row.currentRev, version: typeof version === 'number' ? version : 1, sticky };
   });
   if (!state) throw requestError(404, '找不到待退场策略或策略已退场。', 'proposal_not_found');
   const confirmed = (cid: string, wrote: unknown) => ({
@@ -210,8 +206,9 @@ export async function handleUnifiedProposalDecision(
   const proposal = await host.snapshot(tx => readProposalById(tx, commandId(proposalId)));
   if (!proposal) throw requestError(404, '找不到该提议。', 'proposal_not_found');
   if (proposal.type === 'content.createKnowledgeEdge') return handlers.relationReview[action](proposalId);
+  const input = isRecord(proposal.input) ? proposal.input : {};
   if (proposal.type === 'content.reviseTextbookPage') {
-    const pageId = proposal.input && typeof proposal.input === 'object' ? (proposal.input as { id?: unknown }).id : undefined;
+    const pageId = input.id;
     if (typeof pageId !== 'string' || !ulidExact.test(pageId)) throw requestError(400, '教材提议缺少有效页标识。');
     const tbScope = { learner: studioLearner, id: pageId };
     const blockIds = action === 'reject'
@@ -221,9 +218,7 @@ export async function handleUnifiedProposalDecision(
   const modName = proposal.type.split('.')[0] ?? '';
   if (!PROPOSAL_MODULES.has(modName)) throw requestError(400, `暂不支持审批该类提议：${proposal.type}`);
   const handle = host.commandHandler([await studioModule(modName)], createStudioCommandHooks({}));
-  const inputObj = proposal.input && typeof proposal.input === 'object' && !Array.isArray(proposal.input)
-    ? (proposal.input as Record<string, unknown>) : {};
-  const purpose = proposal.type === 'learner.retirePlaybook' && inputObj.liftId != null
+  const purpose = proposal.type === 'learner.retirePlaybook' && input.liftId != null
     ? 'background-research' : (proposal.purpose || 'storage');
   const receipt = await handle.decideProposal({
     learner: studioLearner, id: commandId(stableId('proposal-decision', action, proposalId)),
@@ -333,10 +328,10 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     createStudioCritiqueRoutePack({ db })(kit);
     createBusSurfaceRoutePack(db)(kit);
     post('/api/materials/:ulid/public-link', (input, [sourceId]) => handlePublicLinkRead(db, { ...input, sourceId }, deps.publicLinkDeps));
-    post('/api/proposals/:seg/accept', (input, [id]) =>
-      handleUnifiedProposalDecision(db, { relationReview, textbook }, decodeURIComponent(id!), 'accept', input));
-    post('/api/proposals/:seg/reject', (input, [id]) =>
-      handleUnifiedProposalDecision(db, { relationReview, textbook }, decodeURIComponent(id!), 'reject', input));
+    for (const decision of ['accept', 'reject'] as const) {
+      postOne(`/api/proposals/:seg/${decision}`, (id, input) =>
+        handleUnifiedProposalDecision(db, deps, decodeURIComponent(id), decision, input));
+    }
     get('/api/me/context-preview', (_p, { searchParams: sp }) => {
       const p = sp.get('privacyProfile');
       const query = sp.get('query') ?? undefined;

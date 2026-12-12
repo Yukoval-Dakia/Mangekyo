@@ -19,6 +19,7 @@ import {
 import { matchingRubricAssessment, scoredFormalOutcome, workbookGradingConstraints } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { bankTextRubric } from '@mangekyo/module-activity/views/workbook-grading-rules';
+import { feedbackOf, questionOf, releaseItemOf } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import {
   gradeWorkbook, mayAssessItem, sharedMaterialWitnesses, workbookAssessmentPurpose, workbookFormalAssessmentType,
   workbookPaper, workbookPaperType, workbookRubricAssessmentType, type WorkbookAssessmentVerdict,
@@ -86,10 +87,10 @@ export function openWorkbookAppealHost(
 
   async function loadItem(read: FactReader, target: rev.WorkbookReviewTarget) {
     const { attempt, attemptRef } = await loadWorkbookAttempt(read, target.paperId, target.attemptId, unavailableMessage, true);
-    const question = attempt.paper.questions.find(entry => entry.id === target.itemId);
-    const feedback = attempt.feedback.find(entry => entry.questionId === target.itemId);
+    const question = questionOf(attempt.paper, target.itemId);
+    const feedback = feedbackOf(attempt, target.itemId);
     if (!question || !feedback) return fail(404, '找不到这次作答的该题。');
-    return { attempt, attemptRef, question, feedback };
+    return { attempt, attemptRef, question, feedback, rule: releaseItemOf(attempt.paper, target.itemId) };
   }
 
   async function readTeachingBasis(
@@ -103,24 +104,18 @@ export function openWorkbookAppealHost(
     const paperPurpose = consentedBankReview ? workbookAssessmentPurpose : 'teaching';
     const tracker = createWitnessTracker(tx, host, consentedBankReview ? 'storage' : 'teaching', maySend);
     const { read, facts, inputs } = tracker;
-    const { attempt, question } = await loadItem(read, target);
+    const { attempt, question, rule } = await loadItem(read, target);
     const grantOnly = renewed
       ? (id: k.FactId, before: k.Revision, after: k.Revision) => k.revisionsOnlyChangeGrants(tx, id, before, after)
       : undefined;
 
+    const isSubmissionOrPaper = (id: k.FactId) => id === target.paperId || id === target.attemptId;
     const checkUpstream = async (source: k.FactSnapshot) => {
-      if (source.ref.id !== target.paperId && source.ref.id !== target.attemptId) {
-        await checkQuestionTeachingSources(
-          read,
-          { basis: [{ id: source.ref.id, rev: source.ref.rev, epoch: source.accessEpoch, type: source.type }] },
-          grantOnly,
-        );
-      }
+      if (!isSubmissionOrPaper(source.ref.id)) await checkQuestionTeachingSources(read, { basis: [hc.toWitness(source)] }, grantOnly);
     };
     if (question.kind === 'bank') await readFrozenWorkbookBank(read, { ...attempt.paper, questions: [question] });
     else await checkQuestionTeachingSources(read, { basis: sharedMaterialWitnesses(question.sharedMaterials) }, grantOnly);
     if (attempt.paper.materialId !== null) await checkUpstream(await read.fact(k.factId(attempt.paper.materialId), { mode: 'following' }));
-    const rule = attempt.paper.assessmentRelease?.items.find(entry => entry.itemId === target.itemId);
     for (const ref of [
       question.sourceQuestionRef,
       rule?.promptRef,
@@ -172,10 +167,11 @@ export function openWorkbookAppealHost(
     const manifest = await tracker.buildManifest();
 
     const verify = async (inner: k.ReadTransaction) => {
-      const reader = k.createAuthorizedFactReader(inner, 'teaching', maySend);
-      const paperReader = consentedBankReview ? k.createAuthorizedFactReader(inner, paperPurpose, maySend) : reader;
+      const readers = k.snapshotFactReaders(inner);
+      const reader = readers('teaching', maySend);
+      const paperReader = consentedBankReview ? readers(paperPurpose, maySend) : reader;
       for (const witness of inputs.values())
-        await (witness.id === target.paperId || witness.id === target.attemptId ? paperReader : reader).reopen(witness);
+        await (isSubmissionOrPaper(witness.id) ? paperReader : reader).reopen(witness);
       if (priorWitness && !(await manifestValid(inner, { ...manifest, purpose: paperPurpose, inputs: [priorWitness] })))
         throw new Error(teachingPending);
     };
@@ -227,9 +223,9 @@ export function openWorkbookAppealHost(
     attemptRef,
     question,
     feedback,
+    rule,
   }: Awaited<ReturnType<typeof loadItem>>): Promise<Evaluation | undefined> {
     const release = attempt.paper.assessmentRelease;
-    const rule = release?.items.find(entry => entry.itemId === question.id);
     if (question.kind === 'bank' && release && rule && rule.criteria.every(isLocalQuestionCriterion)) {
       const submission = frozenWorkbookSubmission(release, attemptRef, attempt.answers, attempt.questionAttachments);
       const isSandbox = rule.criteria.some(isCodeTestSuiteCriterion);
@@ -341,31 +337,29 @@ export function openWorkbookAppealHost(
       await host.assertDeletionWatermark(tx, watermark);
       const storageRead = host.read(tx, 'storage');
       const { fact: existing, appeal: previous } = await requireAppeal(storageRead, id);
-      const liveItem = await loadItem(storageRead, target);
-      const applies =
-        previous.attemptRef.rev === liveItem.attemptRef.rev && (await appealApplies(storageRead, previous, target, liveItem.attemptRef));
+      let tracker = createWitnessTracker(tx, host, 'storage');
+      let item = await loadItem(tracker.read, target);
       if (previous.status === 'resolved') {
-        if (applies || previous.attemptRef.rev !== liveItem.attemptRef.rev || expectedReason !== undefined)
-          return { view: appealView(existing, previous, liveItem.attemptRef.rev, undefined, applies) };
+        const sameRevision = previous.attemptRef.rev === item.attemptRef.rev;
+        const applies = sameRevision && await appealApplies(storageRead, previous, target, item.attemptRef);
+        if (applies || !sameRevision || expectedReason !== undefined)
+          return { view: appealView(existing, previous, item.attemptRef.rev, undefined, applies) };
         await runReviewCommand(
           tx,
           {
             ...target,
-            attemptRef: liveItem.attemptRef,
+            attemptRef: item.attemptRef,
             now: new Date().toISOString(),
-            prior: await originalAssessment(tx, target, liveItem),
+            prior: await originalAssessment(tx, target, item),
           },
-          {
-            type: rev.submitWorkbookAppeal,
-            purpose: 'storage',
-            deletionWatermark: watermark,
-            id: k.commandId(k.stableId(rev.submitWorkbookAppeal, id, String(existing.ref.rev))),
-            input: { ...target, reason: previous.reason },
-          },
+          hc.endpointCommand(
+            'storage', rev.submitWorkbookAppeal, k.stableId(rev.submitWorkbookAppeal, id, String(existing.ref.rev)),
+            { ...target, reason: previous.reason }, watermark,
+          ),
         );
+        tracker = createWitnessTracker(tx, host, 'storage');
+        item = await loadItem(tracker.read, target);
       }
-      const tracker = createWitnessTracker(tx, host, 'storage');
-      const item = await loadItem(tracker.read, target);
       const { fact, appeal } = await requireAppeal(tracker.read, id);
       return { item, fact, appeal, manifest: await tracker.buildManifest() };
     });
@@ -405,13 +399,12 @@ export function openWorkbookAppealHost(
         return { pending: teachingPending };
       }
     };
-    const { question, feedback, attempt } = item;
+    const { question, feedback, attempt, rule } = item;
     if (question.kind === 'exact' && question.selfCheck) return current('原卷只提供自查参考，当前缺少正式评分规则，申诉待复核。');
     const local = await localEvaluation(item);
     if (!local && question.kind === 'bank' && !mayAssessItem(attempt.assessmentConsent, question.id))
       return current('本题缺少外发评阅授权，申诉待复核。');
     if (local && appeal.attemptRef.rev !== item.attemptRef.rev) return current(revisionPending);
-    const rule = attempt.paper.assessmentRelease?.items.find(entry => entry.itemId === target.itemId);
     if (!local && (feedback.answer === null || attempt.questionAttachments?.[target.itemId]?.length))
       return current('现有作答需按原卷核对附件或缺失证据，申诉待复核。');
     const maximum =
@@ -457,13 +450,7 @@ export function openWorkbookAppealHost(
         runReviewCommand(
           tx,
           { ...target, attemptRef: item.attemptRef, now, resolution, ...(includeBasis ? { assessmentBasis } : {}) },
-          {
-            type,
-            purpose: 'storage',
-            deletionWatermark: watermark,
-            id: k.commandId(k.stableId(type, id, String(fact.ref.rev))),
-            input: cmdInput,
-          },
+          hc.endpointCommand('storage', type, k.stableId(type, id, String(fact.ref.rev)), cmdInput, watermark),
         );
       await commitCmd(rev.resolveWorkbookAppeal, { ...target, expectedRev: fact.ref.rev }, true);
       const grade = await read.fact(workbookAppealGradeId(target, item.attemptRef.rev), { mode: 'following' });
@@ -484,20 +471,26 @@ export function openWorkbookAppealHost(
   return {
     get: (paperId: string, attemptId: string) =>
       host.snapshot(async tx => {
-        const read = host.read(tx, 'storage');
+        const read = k.snapshotFactReaders(tx)('storage', () => true);
         const ids = { paperId: k.factId(paperId), attemptId: k.factId(attemptId) };
         const { attempt, attemptRef } = await loadWorkbookAttempt(read, ids.paperId, ids.attemptId, unavailableMessage, true);
         const selfEvaluations = [];
         const appeals = [];
-        for (const question of attempt.paper.questions) {
-          const target = { ...ids, itemId: question.id };
-          const self = await optionalFact(read, rev.workbookReviewId(rev.workbookSelfEvaluationType, target));
-          if (self?.type === rev.workbookSelfEvaluationType) selfEvaluations.push([question.id, rev.workbookSelfEvaluation(self.value)]);
-          const fact = await optionalFact(read, rev.workbookReviewId(rev.workbookGradeAppealType, target));
+        const targets = attempt.paper.questions.map(({ id: itemId }) => {
+          const target = { ...ids, itemId };
+          const selfId = rev.workbookReviewId(rev.workbookSelfEvaluationType, target);
+          const appealId = rev.workbookReviewId(rev.workbookGradeAppealType, target);
+          return { target, selfId, appealId };
+        });
+        await read.preloadFollowing(targets.flatMap(({ selfId, appealId }) => [selfId, appealId]));
+        for (const { target, selfId, appealId } of targets) {
+          const self = await optionalFact(read, selfId);
+          if (self?.type === rev.workbookSelfEvaluationType) selfEvaluations.push([target.itemId, rev.workbookSelfEvaluation(self.value)]);
+          const fact = await optionalFact(read, appealId);
           if (fact?.type === rev.workbookGradeAppealType) {
             const appeal = revEval.workbookGradeAppeal(fact.value);
             appeals.push([
-              question.id,
+              target.itemId,
               appealView(fact, appeal, attemptRef.rev, undefined, await appealApplies(read, appeal, target, attemptRef)),
             ]);
           }
@@ -552,7 +545,7 @@ export function openWorkbookAppealHost(
         const fact = await optionalFact(host.read(tx, 'storage'), pid);
         if (!fact || fact.type !== workbookPaperType) return fail(404, '找不到这份试卷。');
         const paper = workbookPaper(fact.value);
-        const rule = paper.assessmentRelease?.items.find(entry => entry.itemId === itemId);
+        const rule = releaseItemOf(paper, itemId);
         const criterion = rule?.criteria.find(isCodeTestSuiteCriterion);
         if (!paper.assessmentRelease || !rule || !criterion) return fail(404, '该题未配置代码测试套件。');
         return { rev: fact.ref.rev, release: paper.assessmentRelease, rule, criterion };
@@ -571,13 +564,7 @@ export function openWorkbookAppealHost(
         () => frozenWorkbookSubmission(opened.release, { id: pid, rev: opened.rev }, { [itemId]: answer }),
         '代码作答格式无效。',
       );
-      const isJsonRecord = (v: unknown): v is Readonly<Record<string, k.Json>> =>
-        typeof v === 'object' && v !== null && !Array.isArray(v);
-      const rawParams = isJsonRecord(opened.criterion.parameters) ? opened.criterion.parameters : {};
-      const rawCases = Array.isArray(rawParams.cases)
-        ? rawParams.cases.filter(entry => !(isJsonRecord(entry) && entry.hidden === true))
-        : [];
-      const publicCriterion = { ...opened.criterion, parameters: { ...rawParams, cases: rawCases } };
+      const publicCriterion = { ...opened.criterion, parameters: { ...suite, cases: publicCases } };
       const outcome = await evaluateCodeSandboxCriterion(
         { ...opened.rule, criteria: [publicCriterion] },
         publicCriterion,

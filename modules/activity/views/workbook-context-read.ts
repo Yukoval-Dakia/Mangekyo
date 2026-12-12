@@ -1,5 +1,5 @@
 import {
-  isFactUnavailable, listLiveFactRows, readFactCommandBirth,
+  listLiveFactRows, readFactCommandBirth,
   type FactId, type FactSnapshot, type LearnerId, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { discoverPaperCapsules, verifyPaperCapsule } from '@mangekyo/module-content/views/paper-capsules';
@@ -14,7 +14,7 @@ import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType } from './workbook-presentation-values.ts';
 import { isWorkbookUnavailable } from './workbook-read-helpers.ts';
 import {
-  sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, type WorkbookPaper,
+  sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, type WorkbookAttempt, type WorkbookPaper,
 } from './workbook-values.ts';
 import { workspaceEntry, workspaceEntryType, WorkspaceInputError } from './workspace-entry-values.ts';
 import { verifyWorkspaceEntryBasis } from './workspace-values.ts';
@@ -29,8 +29,7 @@ export type BoundWorkbookMount = {
 type ReadFact = (...args: Parameters<ReadContext['fact']>) => Promise<FactSnapshot>;
 
 export function memoWorkbookFacts(read: ReadFact): Pick<ReadContext, 'fact'> {
-  const fact = memoAsync(read);
-  return { fact: <Value>(...args: Parameters<ReadFact>) => fact(...args) as Promise<FactSnapshot<Value>> };
+  return { fact: memoAsync(read) as ReadContext['fact'] };
 }
 
 export function withWorkbookWorkspaceBasis(read: Pick<ReadContext, 'fact'>) {
@@ -45,7 +44,13 @@ export async function historicalWorkbookMount(
   tx: ActivityEvidenceReadScope, paperId: FactId, submission: FactSnapshot,
   read: { fact: ReadFact }, unavailable: (error: unknown) => boolean,
 ): Promise<BoundWorkbookMount | null> {
-  const attempt = workbookAttempt(submission.value);
+  return mountAttempt(tx, paperId, submission, workbookAttempt(submission.value), read, unavailable);
+}
+
+async function mountAttempt(
+  tx: ActivityEvidenceReadScope, paperId: FactId, submission: FactSnapshot, attempt: WorkbookAttempt,
+  read: { fact: ReadFact }, unavailable: (error: unknown) => boolean,
+): Promise<BoundWorkbookMount | null> {
   const birth = await readActivitySubmissionBirth(tx, submission.ref, workbookAttemptType);
   if (!birth?.unchanged || attempt.paperId !== paperId) return null;
   const rev = attempt.paperRev ?? attempt.paper.assessmentRelease?.releaseRef.rev
@@ -110,26 +115,25 @@ export async function resolveWorkbookMount(
   const surface = await read.fact(id, { mode: 'following' });
   if (surface.type === posttestIssuanceType && !attemptRef) {
     const bound = await issuedMount();
-    if (bound.mount.paper.rev === paperRev) return bound;
+    return bound.mount.paper.rev === paperRev ? bound : null;
   }
-  if (surface.type === workbookPaperType) {
-    if (!attemptRef && surface.ref.rev === paperRev) {
-      const paper = workbookPaper(surface.value);
-      await readFrozenWorkbookBank(read, paper);
-      return { mount: { paper: { id, rev: surface.ref.rev }, epoch: surface.accessEpoch }, paper };
-    }
-    if (attemptRef) {
-      const submitted = await read.fact(attemptRef.id, { mode: 'pinned', rev: attemptRef.rev });
-      if (submitted.type !== workbookAttemptType) return null;
-      const mount = await historicalWorkbookMount(tx, id, submitted, read, isWorkbookUnavailable);
-      if (mount?.paper.rev === paperRev) {
-        const paper = workbookAttempt(submitted.value).paper;
-        await readFrozenWorkbookBank(read, paper);
-        return { mount, paper };
-      }
-    }
+  if (surface.type !== workbookPaperType) return null;
+  let mount: BoundWorkbookMount | null;
+  let paper: WorkbookPaper;
+  if (attemptRef) {
+    const submitted = await read.fact(attemptRef.id, { mode: 'pinned', rev: attemptRef.rev });
+    if (submitted.type !== workbookAttemptType) return null;
+    const attempt = workbookAttempt(submitted.value);
+    mount = await mountAttempt(tx, id, submitted, attempt, read, isWorkbookUnavailable);
+    if (mount?.paper.rev !== paperRev) return null;
+    paper = attempt.paper;
+  } else {
+    if (surface.ref.rev !== paperRev) return null;
+    mount = { paper: { id, rev: surface.ref.rev }, epoch: surface.accessEpoch };
+    paper = workbookPaper(surface.value);
   }
-  return null;
+  await readFrozenWorkbookBank(read, paper);
+  return { mount, paper };
 }
 
 export async function verifyWorkbookDisplayedOpening(

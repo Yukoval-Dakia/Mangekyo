@@ -29,7 +29,7 @@ import {
   gradeWorkbookCorrectionAnswer, openWorkbookCorrectionSource, openWorkbookCorrectionTarget, readWorkbookCorrections,
   sameWorkbookCorrectionAttempt, workbookCorrectionItems,
 } from './workbook-correction.ts';
-import { workbookCorrectionTarget, workbookCorrectionType } from './workbook-correction-values.ts';
+import { workbookCorrectionTarget, workbookCorrectionType, type SavedCorrection } from './workbook-correction-values.ts';
 import { authorizeWorkbookPresentation } from './workbook-presentation.ts';
 import { recordWorkbookPresentationCommand, workbookPresentation, WorkbookPresentationError } from './workbook-presentation-values.ts';
 import { isWorkbookUnavailable } from './workbook-read-helpers.ts';
@@ -216,6 +216,13 @@ export function assertSameWorkbookDraft(existing: WorkbookPaper, draft: Workbook
   if (!sameWorkbookDraft(existing, draft)) fail(409, '同一个请求标识已经用于不同的试卷。');
 }
 
+function correctionReceipt({ id, correctedAnswer, verdict, note }: Pick<SavedCorrection, 'id' | 'correctedAnswer' | 'verdict' | 'note'>) {
+  return {
+    id, ...(correctedAnswer !== undefined ? { correctedAnswer } : {}),
+    ...(verdict !== undefined ? { verdict } : {}), ...(note !== undefined ? { note } : {}),
+  };
+}
+
 export async function loadWorkbookDetail<
   TQuestion extends WorkbookQuestionView,
   TFormal extends { releaseRef?: unknown; score?: { earned: number; maximum: number } | null },
@@ -261,12 +268,8 @@ export async function loadWorkbookDetail<
       .filter(saved => sameWorkbookCorrectionAttempt(saved, fact) && correctionItemIds.includes(saved.itemId))
       .map(saved => [saved.itemId, saved]));
     const correctedItemIds = correctionItemIds.filter(item => latest.has(item) && latest.get(item)?.verdict !== 'incorrect');
-    const summary = Object.fromEntries([...latest].map(([item, saved]) => [item, {
-      id: saved.id, correctedAt: saved.correctedAt,
-      ...(saved.correctedAnswer !== undefined ? { correctedAnswer: saved.correctedAnswer } : {}),
-      ...(saved.verdict !== undefined ? { verdict: saved.verdict } : {}),
-      ...(saved.note !== undefined ? { note: saved.note } : {}),
-    }]));
+    const summary = Object.fromEntries([...latest].map(([item, saved]) =>
+      [item, { ...correctionReceipt(saved), correctedAt: saved.correctedAt }]));
     const formalAssessmentView = formal && appeals?.size
       ? { ...formal.view, score: currentWorkbookScore(attempt.paper, formal.result, formal.view.score, appeals) ?? null }
       : formal?.view;
@@ -320,21 +323,12 @@ export async function runWorkbookCorrection(
         ? true
         : sameJsonValue(r.correctedAnswer ?? null, graded?.correctedAnswer ?? null) && (r.note ?? null) === (data.note ?? null),
     );
-    if (matched) {
-      return {
-        id: matched.id, ...(matched.verdict !== undefined ? { verdict: matched.verdict } : {}),
-        ...(matched.correctedAnswer !== undefined ? { correctedAnswer: matched.correctedAnswer } : {}),
-        ...(matched.note !== undefined ? { note: matched.note } : {}),
-      };
-    }
+    if (matched) return correctionReceipt(matched);
     const keyParts = [original.ref.id, String(original.ref.rev), String(original.accessEpoch), data.itemId];
     if (priorList.length) keyParts.push(JSON.stringify([graded?.correctedAnswer ?? null, data.note ?? null]));
     const id = factId(stableId('workbook-correction', ...keyParts));
     if ((await recordCorrection(id, data)).state !== 'done') fail(409, '原订正记录当前不可使用。');
-    return {
-      id, ...(graded ? { verdict: graded.verdict, correctedAnswer: graded.correctedAnswer } : {}),
-      ...(data.note !== undefined ? { note: data.note } : {}),
-    };
+    return correctionReceipt({ id, ...graded, ...(data.note !== undefined ? { note: data.note } : {}) });
   } catch (error) {
     mapWorkbookReadFailure(error, '找不到订正对应的作答。', '订正对应的卷面或作答已不可用。');
   }
@@ -463,7 +457,7 @@ export async function verifyWorkbookSubmit(
     for (const attachmentId of attachmentIds) {
       if (parseWorkbookAttachmentSource(await read.fact(attachmentId, { mode: 'following' }), paperId)?.scope === 'once') onceIds.push(attachmentId);
     }
-    if (onceIds.length && (await hasWorkbookOnceAttachmentReuse(tx, attemptId, onceIds))) {
+    if (await hasWorkbookOnceAttachmentReuse(tx, attemptId, onceIds)) {
       fail(409, '仅本次使用的图片附件已绑定到其他作答，请重新上传。');
     }
   }

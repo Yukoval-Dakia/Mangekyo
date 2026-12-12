@@ -126,6 +126,16 @@ describe('cloud TTS settings', () => {
       backup: { enabled: true, baseUrl: 'https://api.backup.example/v1', credentialRevision: 'backup-stale' },
     });
     expect(await resolveTtsRuntimeConfig()).toMatchObject({ source: 'inherited', baseUrl: 'https://api.primary.example/v1' });
+    await withServer(fetchImpl, async origin => {
+      const request = { text: '撤权后不得读取已有缓存' };
+      expect((await speak(origin, request)).headers.get('x-tts-cache')).toBe('miss');
+      expect((await speak(origin, request)).headers.get('x-tts-cache')).toBe('hit');
+      writeGrants({});
+      const denied = await speak(origin, request);
+      expect(denied.status).toBe(503);
+      expect(await denied.json()).toMatchObject({ code: 'tts_unconfigured' });
+      expect(calls).toBe(1);
+    });
   });
 });
 

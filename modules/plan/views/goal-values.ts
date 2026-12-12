@@ -3,6 +3,12 @@ import { oneOf } from './validation.ts';
 export const goalStatus = (value: unknown) => oneOf(value, ['active', 'paused', 'completed', 'exited']);
 export type GoalStatus = ReturnType<typeof goalStatus>;
 
+export type PlanGoal = { id: string; text: string | null; status: GoalStatus };
+
+export function hasActiveGoal(goal: PlanGoal | undefined): goal is PlanGoal & { text: string } {
+  return goal?.status === 'active' && Boolean(goal.text);
+}
+
 export const goalType = 'activity.studyGoal';
 export const setStudyGoal = 'activity.setStudyGoal';
 

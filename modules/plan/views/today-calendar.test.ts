@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { resolveCampaignState } from './campaign-and-micro.ts';
 import { deriveExamTaper } from './exam-taper.ts';
 import type { PlanRule } from './rules.ts';
-import { planToday } from './today.ts';
+import { planToday, type PlanCandidate } from './today.ts';
 import { applyMicroFilter, collectTrackCompletionFromFact, resolveTodayHostView } from './today-extras.ts';
 
 const clock = { now: '2026-12-10T15:00:00Z', timeZone: 'Asia/Tokyo' };
@@ -83,4 +83,36 @@ it('无时长桶时只过滤单手输入和考后重任务，保留原顺序及�
     { id: 'voice', minutes: 6, input: 'voice' },
   ], view);
   expect(kept.map(item => item.id)).toEqual(['invalid', 'voice']);
+});
+
+it('同主题作业逐笔占时，按最近期限让位，逾期或暂停目标不能放行', () => {
+  const review: PlanCandidate = {
+    id: 'a', title: '速度', topic: '力学', kind: 'review', minutes: 3, input: 'tap', durationBasis: '估算',
+    open: { kind: 'activity', id: 'a', rev: 1 }, reason: '错题', evidence: ['e'], delayImpact: '', goalId: 'goal',
+  };
+  const rules: PlanRule[] = [
+    { kind: 'schoolwork', date: '2026-12-14', topic: '力学', minutes: 60 },
+    { kind: 'schoolwork', date: '2026-12-11', topic: '力学', minutes: 7 },
+    { kind: 'schoolwork', date: '2026-12-11', topic: '力学', minutes: 5 },
+    { kind: 'progress', topic: '力学', stage: 'preview' },
+  ];
+  const run = (withDeadline: boolean, status: 'active' | 'paused' = 'active') => planToday({
+    ...clock, rules, candidates: [review], includeBuiltinPacks: false,
+    goal: { id: 'goal', text: '复习', status },
+    constraints: {
+      budget_min: 15, locks: [],
+      deadlines: [
+        { ref: 'a', at: '2026-12-10T14:59:59Z' },
+        { ref: 'goal', at: '2026-12-15T00:00:00Z' },
+        ...(withDeadline ? [{ ref: 'goal', at: '2026-12-10T15:00:00Z' }] : []),
+        { ref: '力学', at: '2026-12-12T00:00:00Z' },
+      ],
+    },
+  });
+  expect(run(false)).toMatchObject({ schoolMinutes: 12, items: [], tradeoffs: [{ activityId: 'a' }] });
+  expect(run(true)).toMatchObject({
+    schoolMinutes: 12, tradeoffs: [],
+    items: [{ why: ['错题', '对应当前学习目标。', '衔接当前校内进度或本人预习安排。', '对应期限在七天内。'] }],
+  });
+  expect(run(true, 'paused')).toMatchObject({ activeGoal: null, items: [], shortlist: [] });
 });

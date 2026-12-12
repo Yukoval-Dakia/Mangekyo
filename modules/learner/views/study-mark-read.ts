@@ -1,4 +1,4 @@
-import { factId, listFactIds, readable, type ReadTransaction } from '@mangekyo/kernel';
+import { factId, listFactIds, listLiveFactRows, readable, type ReadTransaction } from '@mangekyo/kernel';
 
 import { studyMark, studyMarkType, type StudyMark } from './study-mark-values.ts';
 import { readStudySource, studySentence, studySlice, type StudyReaders } from './study-mark.ts';
@@ -8,7 +8,7 @@ export type StudyOccurrence = {
   readonly id: string; readonly rev: number; readonly mark: StudyMark;
   readonly title: string; readonly text: string; readonly questionId?: string; readonly questionTitle?: string;
   readonly sentence: string; readonly wordIndex: number;
-  readonly answer?: { readonly state: 'correct' | 'incorrect' | 'partial' | 'pending' | 'unknown' | 'unsubmitted'; readonly text: string | null };
+  readonly answer?: SubmittedFeedback;
 };
 export type StudyEntry = {
   readonly key: string; readonly language: 'en' | 'zh'; readonly head: string;
@@ -26,30 +26,56 @@ export async function readStudyOccurrence(tx: ReadTransaction, readers: StudyRea
   const fact = await readable(() => readers.question.fact(factId(id), { mode: 'following' }));
   if (!fact || fact.type !== studyMarkType) return;
   const mark = studyMark(fact.value);
+  const opened = await openStudyMark(tx, readers, mark, answer);
+  if (!opened) return;
+  const { source, feedback } = opened;
+  const excerpt = studySentence(source.text, mark.start, mark.end);
+  return {
+    id: fact.ref.id, rev: fact.ref.rev, mark, title: source.title, text: source.text, ...excerpt,
+    ...(mark.kind === 'question' ? { questionId: mark.questionId, questionTitle: `第 ${mark.questionId.replace(/^q/, '')} 题` } : {}),
+    ...(feedback && { answer: feedback }),
+  };
+}
+
+async function openStudyMark(tx: ReadTransaction, readers: StudyReaders, mark: StudyMark, answer: AnswerReader) {
   // 撤回是 correct 而非墓碑：读到 withdrawn 直接视为不存在，绝不渲染原句/标题/作答。
   if (mark.withdrawn === true) return;
   const source = await readStudySource(readers, mark);
   if (!source || !studySlice(source.text, mark)) return;
-  const excerpt = studySentence(source.text, mark.start, mark.end);
-  const occurrence: StudyOccurrence = { id: fact.ref.id, rev: fact.ref.rev, mark, title: source.title, text: source.text, sentence: excerpt.sentence, wordIndex: excerpt.wordIndex,
-    ...(mark.kind === 'question' ? { questionId: mark.questionId, questionTitle: `第 ${mark.questionId.replace(/^q/, '')} 题` } : {}) };
-  if (mark.kind !== 'question') return occurrence;
+  if (mark.kind !== 'question') return { source };
   const [attemptId] = mark.attemptId ? [mark.attemptId] : await listFactIds(tx, {
     types: ['activity.workbookAttempt'], purpose: 'storage', jsonField: ['paperId', mark.paperId], order: 'created_desc', limit: 1,
   });
   const judged = attemptId ? await answer(attemptId, mark.questionId) : undefined;
   if (attemptId && !judged) return;
-  return { ...occurrence, answer: judged ?? { state: 'unsubmitted', text: null } };
+  return { source, feedback: judged ?? { state: 'unsubmitted' as const, text: null } };
+}
+
+/** 计划只取可从原文重新定位的词，按教学用途批量读取标记，不把题面或作答带入候选。 */
+export async function readPracticeStudyMarks(tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader) {
+  const marks: StudyMark[] = [];
+  const rows = await listLiveFactRows(tx, { types: [studyMarkType], purpose: 'teaching', order: 'changed_desc' });
+  for (const row of rows) {
+    if (!row.purpose.includes('storage') && !row.purpose.includes('all')) continue;
+    let mark: StudyMark;
+    try {
+      mark = studyMark(row.data);
+    } catch {
+      continue;
+    }
+    if (await openStudyMark(tx, readers, mark, answer)) marks.push(mark);
+  }
+  return marks;
 }
 
 export async function readStudyEntries(tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader): Promise<StudyEntry[]> {
   const ids = await listFactIds(tx, { types: [studyMarkType], purpose: 'storage', order: 'changed_desc' });
-  const entries = new Map<string, StudyOccurrence[]>();
+  const occurrences: StudyOccurrence[] = [];
   for (const id of ids) {
     const occurrence = await readStudyOccurrence(tx, readers, id, answer);
-    if (!occurrence) continue;
-    entries.set(occurrence.mark.key, [...(entries.get(occurrence.mark.key) ?? []), occurrence]);
+    if (occurrence) occurrences.push(occurrence);
   }
+  const entries = Map.groupBy(occurrences, occurrence => occurrence.mark.key);
   return [...entries].map(([key, marks]) => ({
     key, language: marks[0]!.mark.language, head: marks[0]!.mark.head, occurrences: marks,
   }));

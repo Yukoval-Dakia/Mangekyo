@@ -4,10 +4,6 @@ export function isUlidToken(value: unknown): value is string {
   return typeof value === 'string' && ULID_PATTERN.test(value);
 }
 
-export function cappedInt(value: number | undefined, max: number): number {
-  return Number.isSafeInteger(value) ? Math.min(Math.max(0, value!), max) : max;
-}
-
 export function estimateBlockTokens(text: string): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;

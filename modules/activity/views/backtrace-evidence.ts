@@ -10,7 +10,7 @@ import {
   type DualBacktraceHelpExposure, type DualBacktraceResult,
 } from '@mangekyo/module-plan/views/dual-backtrace';
 import {
-  factBirthTick, frozenWorkbookRevision, openMountedWorkbookItems, readActivitySubmissionBirth, type ActivityEvidenceReadScope,
+  factBirthTick, frozenWorkbookRevision, openMountedWorkbookItems, verifiedWorkbookBirth, type ActivityEvidenceReadScope,
 } from './evidence-read.ts';
 import { helpExposure, helpExposureType } from './help-exposure-values.ts';
 import { asReadTx, catchUnavailable, isInt32Revision, memoAsync, optionalRecord, tryFactId, tryOr } from './validation.ts';
@@ -26,7 +26,7 @@ const exposureRank: Readonly<Record<DualBacktraceHelpExposure, number>> = {
   none: 0, unexposed: 0, unknown: 1, hint: 2, worked_example: 3, assisted: 4, solution_seen: 5,
 };
 type BacktraceItemRow = {
-  readonly paperId: FactId; readonly paperRev: Revision; readonly itemId: string;
+  readonly paperId: FactId; readonly itemId: string;
   readonly cutoffTick: string; readonly input: Omit<DualBacktraceAttemptInput, 'helpExposure'>;
 };
 
@@ -34,10 +34,9 @@ function collectBacktraceRows(snap: FlowGraphSnapshot, limit = 500): readonly Ba
   const rows: BacktraceItemRow[] = [];
   for (const fact of snap.factsById.values()) {
     const attempt = fact.type === workbookAttemptType ? tryOr(() => workbookAttempt(fact.data)) : undefined;
-    const paperFact = attempt ? snap.factsById.get(attempt.paperId) : undefined;
-    const paperRev = paperFact && isInt32Revision(paperFact.rev) ? paperFact.rev as Revision : undefined;
-    const paperId = paperRev !== undefined ? tryFactId(attempt!.paperId) : undefined;
-    if (!attempt || !paperId || paperRev === undefined) continue;
+    if (!attempt || !isInt32Revision(snap.factsById.get(attempt.paperId)?.rev)) continue;
+    const paperId = tryFactId(attempt.paperId);
+    if (!paperId) continue;
     for (const feedback of attempt.feedback) {
       const question = questionOf(attempt.paper, feedback.questionId);
       const source = question?.sourceQuestionRef;
@@ -51,7 +50,7 @@ function collectBacktraceRows(snap: FlowGraphSnapshot, limit = 500): readonly Ba
       const [title, answer] = [clip(question.prompt, 120), typeof feedback.answer === 'string' ? clip(feedback.answer, 240) : undefined];
       const purpose = (fact as { purpose?: readonly string[] }).purpose;
       rows.push({
-        paperId, paperRev, itemId: question.id, cutoffTick: fact.createdTick,
+        paperId, itemId: question.id, cutoffTick: fact.createdTick,
         input: {
           attemptId: fact.id as FactId, attemptRev: fact.rev as Revision, questionId: sourceId, questionRev: source.rev, verdict,
           ...(title !== undefined ? { questionTitle: title } : {}), ...(answer !== undefined ? { learnerAnswer: answer } : {}),
@@ -92,6 +91,7 @@ async function scanBacktraceHelpLevels(
   tx: ActivityEvidenceReadScope, read: Pick<ReadContext, 'fact'>, rows: readonly BacktraceItemRow[],
   snapshots: ReadonlyMap<string, FactSnapshot>, unavailable: (error: unknown) => boolean,
 ): Promise<ReadonlyMap<string, DualBacktraceHelpExposure>> {
+  if (!rows.length) return new Map();
   const readTx = asReadTx(tx);
   const cutoff = rows.reduce((max, row) => bigTick(row.cutoffTick) > max ? bigTick(row.cutoffTick) : max, 0n) + 1n;
   const events: { activityId: string; itemId: string; level: DualBacktraceHelpExposure; tick: bigint }[] = [];
@@ -101,40 +101,38 @@ async function scanBacktraceHelpLevels(
     const data = row.currentRev === 1 ? row.data : (await readFactCommandBirth(readTx, row.id, { rev: 1 }))?.data ?? row.data;
     for (const parsed of exposureEventLevels(data)) events.push({ ...parsed, tick });
   }
+  const byItem = Map.groupBy(events, event => `${event.activityId}:${event.itemId}`);
   const levels = new Map<string, DualBacktraceHelpExposure>();
   const readItem = openMountedWorkbookItems(tx, read, unavailable);
+  const openAttempt = memoAsync(async (id: FactId, paperId: FactId) => {
+    const submission = snapshots.get(id);
+    const paper = snapshots.get(paperId);
+    if (submission?.type !== workbookAttemptType || paper?.type !== workbookPaperType) return;
+    const attempt = workbookAttempt(submission.value);
+    if (!sameWorkbookJson(workbookPaper(paper.value), attempt.paper)) return;
+    const birth = await verifiedWorkbookBirth(tx, submission, attempt.submittedAt);
+    if (!birth) return;
+    const [start, frozen] = await Promise.all([factBirthTick(tx, paperId), frozenWorkbookRevision(tx, paperId, birth.tick, null)]);
+    if (!start || !frozen) return;
+    return (item: string) => readItem(submission.ref, { id: paperId, rev: frozen.rev }, item, birth.tick, start);
+  });
   let witnessed = 0;
   for (const row of rows) {
     const key = `${row.input.attemptId}:${row.itemId}`;
     const rowCutoff = bigTick(row.cutoffTick);
     let hit: DualBacktraceHelpExposure | undefined;
-    for (const event of events) {
-      if (event.activityId === row.paperId && event.itemId === row.itemId && event.tick < rowCutoff &&
-          (hit === undefined || exposureRank[event.level] > exposureRank[hit])) hit = event.level;
+    for (const event of byItem.get(`${row.paperId}:${row.itemId}`) ?? []) {
+      if (event.tick < rowCutoff && (!hit || exposureRank[event.level] > exposureRank[hit])) hit = event.level;
     }
-    if (hit !== undefined) {
-      levels.set(key, hit);
-      continue;
+    if (hit) levels.set(key, hit);
+    else if (row.input.verdict === 'correct' && witnessed < 40) {
+      witnessed += 1;
+      const found = await catchUnavailable(async () => (await openAttempt(row.input.attemptId, row.paperId))?.(row.itemId), unavailable);
+      const level = found?.process.helpLevel;
+      if (level === 'independent') levels.set(key, 'none');
+      if (level === 'solution_seen') levels.set(key, level);
+      if (level === 'hint_l1' || level === 'hint_l2' || level === 'hinted') levels.set(key, 'hint');
     }
-    if (row.input.verdict !== 'correct' || witnessed >= 40) {
-      levels.set(key, 'unknown');
-      continue;
-    }
-    witnessed += 1;
-    let level: DualBacktraceHelpExposure = 'unknown';
-    await catchUnavailable(async () => {
-      const [attemptSnap, paperSnap] = [snapshots.get(row.input.attemptId), snapshots.get(row.paperId)];
-      if (attemptSnap?.type !== workbookAttemptType || paperSnap?.type !== workbookPaperType) return;
-      const attempt = workbookAttempt(attemptSnap.value);
-      const birth = sameWorkbookJson(workbookPaper(paperSnap.value), attempt.paper) ? await readActivitySubmissionBirth(tx, attemptSnap.ref, attemptSnap.type) : undefined;
-      if (!birth?.unchanged || birth.submittedAt !== attempt.submittedAt) return;
-      const [paperBirth, frozenRev] = await Promise.all([factBirthTick(tx, row.paperId), frozenWorkbookRevision(tx, row.paperId, birth.tick, null)]);
-      if (!paperBirth || !frozenRev) return;
-      const { process } = await readItem(attemptSnap.ref, { id: row.paperId, rev: frozenRev.rev }, row.itemId, birth.tick, paperBirth);
-      level = process.helpLevel === 'independent' ? 'none' : process.helpLevel === 'solution_seen' ? 'solution_seen'
-        : process.helpLevel === 'hint_l1' || process.helpLevel === 'hint_l2' || process.helpLevel === 'hinted' ? 'hint' : 'unknown';
-    }, unavailable);
-    levels.set(key, level);
   }
   return levels;
 }

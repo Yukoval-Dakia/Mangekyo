@@ -125,3 +125,16 @@ it('keeps authorization local to the selection snapshot even when the same quest
   expect(events([...selected, fact(basisId, 'content.asset', '1', {})])).toEqual([['c1', 'c2']]);
   expect(events(selected)).toEqual([]);
 });
+
+it('uses transitive family links for novelty without propagating exposure against the spoil direction', () => {
+  const snapshot = indexRecordFlowSnapshot([
+    fact('alias', 'content.asset', '1', { kind: 'question', variantOf: { id: 'end' } }),
+    fact('end', 'content.asset', '2', { kind: 'question', familyId: 'A' }),
+    edge('v', '3', 'variant_of', 'question', 'q', 'question', 'x', { variant: { familyId: 'A', spoilsNext: 'former' } }),
+    fact('seen', 'activity.recallSubmission', '4', { itemId: 'q', occurredAt: '2026-12-01T00:00:00Z' }),
+  ], []);
+  const rows = ['q', 'alias', 'x', 'new'].map(questionId => ({ questionId, occurredAt: '2026-12-01T00:00:01Z' }));
+  expect(assignSelectionEventNovelty(rows, snapshot)).toEqual(['same', 'isomorphic', 'isomorphic', 'transfer']);
+  expect(buildUnifiedExposureLocks({ snap: snapshot, exposedQuestionIds: ['q'] }).lockIds).toEqual(['q']);
+  expect(buildUnifiedExposureLocks({ snap: snapshot, exposedQuestionIds: ['x'] }).lockIds).toEqual(['q', 'x']);
+});

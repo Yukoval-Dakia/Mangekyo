@@ -1,20 +1,15 @@
 import type { FactId, Manifest, Revision } from '@mangekyo/kernel';
 import type { ConceptForecastSignal } from './knowledge-mastery.ts';
 import type { PreSubmitPitfall, PreSubmitPitfallInput } from './pre-submit-pitfalls.ts';
-import { masteryCrossing, ULID_RE } from './mastery.ts';
+import { ULID_RE } from './mastery.ts';
 
 export const ulidCursorPattern = ULID_RE;
 
 export function indexLinksByQuestionRev<T extends { readonly questionId: string; readonly questionRev: Revision }>(
   links: readonly T[],
 ): Map<string, Map<Revision, T[]>> {
-  const byQuestion = new Map<string, Map<Revision, T[]>>();
-  for (const link of links) {
-    const revisions = byQuestion.get(link.questionId) ?? new Map<Revision, T[]>();
-    byQuestion.set(link.questionId, revisions);
-    revisions.set(link.questionRev, [...(revisions.get(link.questionRev) ?? []), link]);
-  }
-  return byQuestion;
+  const byQuestion = Map.groupBy(links, link => link.questionId);
+  return new Map([...byQuestion].map(([id, rows]) => [id, Map.groupBy(rows, link => link.questionRev)]));
 }
 
 export function projectDiagnosisConceptHistory<T extends {
@@ -23,8 +18,7 @@ export function projectDiagnosisConceptHistory<T extends {
   readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown'; readonly exposure: 'independent' | 'exposed' | 'unknown';
 }>(conceptIds: readonly FactId[], titles: ReadonlyMap<FactId, string>, attempts: readonly T[]) {
   if (!attempts.length) return { state: 'unknown' as const, reason: 'no-attempt-history' as const, conceptIds: [...conceptIds] };
-  const byConcept = new Map<string, T[]>();
-  for (const row of attempts) byConcept.set(row.conceptId, [...(byConcept.get(row.conceptId) ?? []), row]);
+  const byConcept = Map.groupBy(attempts, row => row.conceptId);
   const recent = (rows: readonly T[]) => [...rows].sort((a, b) => {
     const timeDiff = Date.parse(b.occurredAt) - Date.parse(a.occurredAt);
     if (timeDiff) return timeDiff;
@@ -105,28 +99,7 @@ export function projectFormalAssessmentFallback<TRefs extends Record<string, unk
   return slot ? { ...refs, state: 'queued' as const, score: null } : { ...refs, state: 'blocked' as const, reason: '缺少自动评估工作记录。', score: null };
 }
 
-export const mapDisplayedQuestionNumbers = (questions: readonly { readonly id: string }[], displayedItemIds: readonly string[]): number[] =>
-  questions.flatMap((item, index) => (displayedItemIds.includes(item.id) ? [index + 1] : []));
-
-export function extractProbabilisticForecastInputs<TFact, TTick extends string = string, TPaper extends string = string>(
-  entries: readonly {
-    readonly view: { readonly kind: string; readonly effectiveTick?: TTick };
-    readonly forecast: {
-      readonly estimate: {
-        readonly kind: string; readonly probability?: number; readonly crossingAt?: string;
-        readonly bucket?: { readonly kcId?: string }; readonly controlState?: { readonly r_mrr?: number };
-      };
-      readonly input: { readonly observedThrough: TTick; readonly target: { readonly paper: { readonly id: TPaper }; readonly itemId: string } };
-    };
-    readonly facts: TFact;
-  }[],
-) {
-  return entries.flatMap(({ view, forecast, facts }) =>
-    view.kind === 'forecast' && forecast.estimate.kind === 'probabilistic' ? [{
-      effectiveTick: view.effectiveTick!, observedThrough: forecast.input.observedThrough, probability: forecast.estimate.probability!,
-      ...(masteryCrossing(forecast.estimate.crossingAt, forecast.estimate.controlState?.r_mrr)
-        ? { crossingAt: forecast.estimate.crossingAt! } : {}),
-      ...(forecast.estimate.bucket?.kcId ? { kcId: forecast.estimate.bucket.kcId } : {}),
-      paperId: forecast.input.target.paper.id, itemId: forecast.input.target.itemId, facts,
-    }] : []);
+export function mapDisplayedQuestionNumbers(questions: readonly { readonly id: string }[], displayedItemIds: readonly string[]): number[] {
+  const displayed = new Set(displayedItemIds);
+  return questions.flatMap((item, index) => (displayed.has(item.id) ? [index + 1] : []));
 }

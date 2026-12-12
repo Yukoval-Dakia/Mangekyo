@@ -1,4 +1,3 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import type { Db, DeclarationSurface, DurableJobManager } from '@mangekyo/kernel/host-api';
@@ -25,7 +24,7 @@ import {
   type RoutePack,
 } from '../core/endpoint-kit.ts';
 import type { ExternalSourceHost } from '../core/external-source-host.ts';
-import { createLocalSpaHttpServer } from '../core/http-kit.ts';
+import { createLocalSpaHttpServer, type SpaServerOptions } from '../core/http-kit.ts';
 import { ulidPattern } from '../core/identity.ts';
 import { handleIntakeRequest, type openIntake } from '../core/intake.ts';
 import type { openOnboarding } from '../core/onboarding.ts';
@@ -89,21 +88,11 @@ const studioSpaPages = new Set([
 ]);
 const studioSpaPageRegex = new RegExp(`^/(?:(?:classroom|papers)/${ulidPattern}(?:/print)?|materials/(?:saved|records)/${ulidPattern})$`);
 
-export function createHostCoreHttp(options: {
-  readonly port: number;
-  readonly routePacks: readonly RoutePack[];
-  readonly allowedHostsEnv?: string | undefined;
-  readonly webDistRoot?: string;
-  readonly spaPages?: ReadonlySet<string>;
-  readonly spaPageRegex?: RegExp;
-  readonly oauthCallbackPath?: string;
-  readonly oauthCallbackPaths?: readonly string[];
-  readonly customErrorResponse?: (error: unknown) => { readonly status: number; readonly body: unknown } | undefined;
-  readonly isExpectedRequestError?: (
-    error: unknown,
-  ) => { readonly status: number; readonly message: string; readonly responseCode?: string } | undefined;
-  readonly beforeRoutes?: (req: IncomingMessage, res: ServerResponse, path: string, method: string | undefined) => Promise<boolean>;
-}) {
+type StudioHttpOptions = Pick<SpaServerOptions, 'port' | 'allowedHostsEnv' | 'oauthCallbackPath' | 'oauthCallbackPaths'
+  | 'customErrorResponse' | 'beforeRoutes'> &
+  Partial<Pick<SpaServerOptions, 'webDistRoot' | 'spaPages' | 'spaPageRegex' | 'isExpectedRequestError'>>;
+
+export function createHostCoreHttp(options: StudioHttpOptions & { readonly routePacks: readonly RoutePack[] }) {
   const kit = createStudioRouteKit([]);
   for (const pack of options.routePacks) pack(kit);
   return createLocalSpaHttpServer({

@@ -92,16 +92,20 @@ export const textbookText = (body: TextbookBlockBody, tableSep = ' | '): string 
 const textbookBlocksText = (blocks: readonly { readonly body: TextbookBlockBody }[], tableSep = ' | ') =>
   blocks.map(({ body }) => textbookText(body, tableSep)).filter(Boolean).join('\n\n');
 
-export function activityQuestions(fact: FactSnapshot): readonly { id: string; prompt: string }[] | undefined {
-  if (fact.type === workbookPaperType) return workbookPaper(fact.value).questions.map(({ id, prompt }) => ({ id, prompt }));
-  if (fact.type === workbookAttemptType) return workbookAttempt(fact.value).paper.questions.map(({ id, prompt }) => ({ id, prompt }));
-  if (fact.type === ridingPracticeType) return practiceSubmission(fact.value).paper.questions.map(({ id, prompt }) => ({ id, prompt }));
+function questionSet(fact: FactSnapshot) {
+  if (fact.type === workbookPaperType) return workbookPaper(fact.value);
+  if (fact.type === workbookAttemptType) return workbookAttempt(fact.value).paper;
+  if (fact.type === ridingPracticeType) return practiceSubmission(fact.value).paper;
   if (fact.type === workspaceEntryType) {
-    const entry = workspaceEntry(fact.value);
-    if (entry.kind === 'question') return [{ id: 'question', prompt: entry.body }];
+    const { kind, title, body } = workspaceEntry(fact.value);
+    if (kind === 'question') return { title, questions: [{ id: 'question', prompt: body }] };
   }
   return undefined;
 }
+
+export const activityQuestions = (fact: FactSnapshot): readonly { id: string; prompt: string }[] | undefined =>
+  questionSet(fact)?.questions.map(({ id, prompt }) => ({ id, prompt }));
+
 const formatQuestions = (
   questions: readonly { readonly id: string; readonly prompt: string }[],
   numberSingle: boolean,
@@ -121,7 +125,7 @@ export function openedQuestionText(fact: FactSnapshot) {
     const { paper, feedback } = practiceSubmission(fact.value);
     return formatQuestions(paper.questions, false, (_q, i) => feedback[i]?.answer);
   }
-  return formatQuestions(activityQuestions(fact) ?? [], false);
+  return formatQuestions(questionSet(fact)?.questions ?? [], false);
 }
 
 function formatAttemptQuestions(attempt: WorkbookAttempt, detailed: boolean): string {
@@ -263,7 +267,7 @@ export const sourceQuestions = (fact: FactSnapshot) => activityQuestions(fact) ?
 
 export const sourceSearchExcerpt = (fact: FactSnapshot, content: SourceProjection['content']): string =>
   tryOr(() => {
-    const qs = fact.type !== workspaceEntryType ? activityQuestions(fact) : undefined;
+    const qs = fact.type !== workspaceEntryType ? questionSet(fact)?.questions : undefined;
     const raw = qs
       ? qs.map(q => q.prompt).join(' ')
       : fact.type === goalFact.type
@@ -277,6 +281,13 @@ export const sourceSearchExcerpt = (fact: FactSnapshot, content: SourceProjectio
     return text.length <= 240 ? text : `${textSlice(text, 0, 239).content}…`;
   }) ?? '';
 
+function textbookBlock(fact: FactSnapshot, blockId: string) {
+  if (fact.type !== textbookPageType) return;
+  const { title, blocks } = textbookPageFrom(fact);
+  const block = blocks.find(b => b.id === blockId);
+  return block && { kind: 'page', title, content: textbookText(block.body) };
+}
+
 export const projectSource = (
   fact: FactSnapshot,
   anchor: SourceAnchorV1,
@@ -284,14 +295,12 @@ export const projectSource = (
 ): SourceProjection | undefined =>
   tryOr(() => {
     if (anchor.kind === 'question') {
-      const question = sourceQuestions(fact).find(item => item.id === anchor.itemId);
-      return question && { title: displayOf(fact.type, fact.value).title, content: question.prompt };
+      const paper = questionSet(fact);
+      const item = paper?.questions.find(question => question.id === anchor.itemId);
+      return paper && item && { title: paper.title, content: item.prompt };
     }
     if (anchor.kind === 'block') {
-      if (fact.type !== textbookPageType) return;
-      const page = textbookPageFrom(fact);
-      const block = page.blocks.find(b => b.id === anchor.blockId);
-      return block && { kind: 'page', title: page.title, content: textbookText(block.body) };
+      return textbookBlock(fact, anchor.blockId);
     }
     if (anchor.kind === 'answer-slot') {
       if (fact.type !== workbookAttemptType || anchor.slotId !== 'answer' || anchor.path?.length) return;
@@ -330,15 +339,8 @@ export const projectSource = (
       const attempt = workbookAttempt(fact.value);
       return { title: attempt.paper.title, content: formatAttemptQuestions(attempt, false) };
     }
-    const { title, text, kind, links, tags, question } = displayOf(fact.type, fact.value);
-    return {
-      title,
-      content: text,
-      ...(kind ? { kind } : {}),
-      ...(tags ? { tags } : {}),
-      ...(links ? { links } : {}),
-      ...(question ? { question } : {}),
-    };
+    const { text: content, excerpt: _excerpt, ...display } = displayOf(fact.type, fact.value);
+    return { ...display, content };
   });
 
 export function projectOpenedLearning(
@@ -349,22 +351,14 @@ export function projectOpenedLearning(
   const { sourceRef, question, nextOffset, ...body } = value;
   if (!sourceRef) return value;
   if (part.kind === 'block') {
-    const block =
-      fact.type === textbookPageType && sourceRef.anchor.kind === 'whole'
-        ? textbookPageFrom(fact).blocks.find(b => b.id === part.blockId)
-        : undefined;
+    const block = sourceRef.anchor.kind === 'whole' ? textbookBlock(fact, part.blockId) : undefined;
     return block && {
-      id: sourceRef.fact.id,
-      rev: sourceRef.fact.rev,
-      kind: 'page',
-      title: value.title,
-      content: textbookText(block.body),
-      part,
-      sourceRef: { ...sourceRef, anchor: part },
+      id: sourceRef.fact.id, rev: sourceRef.fact.rev, ...block, title: value.title, part, sourceRef: { ...sourceRef, anchor: part },
     };
   }
   if (part.kind === 'question') {
-    const item = sourceRef.anchor.kind === 'whole' ? sourceQuestions(fact)[part.index - 1] : undefined;
+    if (sourceRef.anchor.kind !== 'whole') return;
+    const item = questionSet(fact)?.questions[part.index - 1];
     if (!item) return;
     const { assessments: _a, ...record } = body;
     return { ...record, content: item.prompt, part, sourceRef: { ...sourceRef, anchor: { kind: 'question', itemId: item.id } } };
@@ -372,11 +366,10 @@ export function projectOpenedLearning(
   if (part.kind === 'assessment') {
     return { id: sourceRef.fact.id, rev: sourceRef.fact.rev, title: value.title, sourceRef, part, assessments: value.assessments ?? [] };
   }
-  if (
-    sourceRef.anchor.kind === 'whole' &&
-    (question || fact.type === workbookPaperType || fact.type === workbookAttemptType || fact.type === ridingPracticeType)
-  ) {
-    return { ...body, sourceRef, content: openedQuestionText(fact) };
+  if (sourceRef.anchor.kind === 'whole') {
+    if (question && fact.type === workspaceEntryType) return { ...body, sourceRef, content: question.prompt };
+    if (question || fact.type === workbookPaperType || fact.type === workbookAttemptType || fact.type === ridingPracticeType)
+      return { ...body, sourceRef, content: openedQuestionText(fact) };
   }
   return { ...body, sourceRef, ...(nextOffset !== undefined ? { nextOffset } : {}) };
 }

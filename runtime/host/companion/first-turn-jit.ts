@@ -5,23 +5,21 @@ import {
 } from '@mangekyo/teaching/first-turn-jit';
 import { canonicalJsonString } from '@mangekyo/kernel';
 import {
-  factId, listFactIds, listFactsStatus, listLiveFactRows, listRevisionProvenance, readAvailable, readFactOrigin,
-  type Db, type FactSnapshot, type ReadTransaction, type Revision,
+  factId, listFactIds, listFactsStatus, listLiveFactRows, listRevisionProvenance, readAvailable, readFactOrigin, recordLocalRead,
+  snapshotFactReaders, type Db, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import type { studyTurn } from '@mangekyo/module-activity/views/turn-values';
-import { recordLocalRead } from '@mangekyo/kernel/host-api';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
-import { openWorkbookQuestionSources } from '../knowledge/source-read.ts';
+import { openWorkbookQuestionSources, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { purpose, purposeReader, studioHost, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
 import { pickPlaybookRecall } from '@mangekyo/module-learner/views/playbook';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
-import { activeClaimSupport } from '../knowledge/claim-evidence.ts';
-import { readPlaybookRecall } from '../knowledge/learner-context.ts';
-import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { activeClaimSupport, openFactWith } from '../knowledge/claim-evidence.ts';
+import { openCrystalWitnesses, readPlaybookRecall } from '../knowledge/learner-context.ts';
 import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
 import { readCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 
@@ -38,7 +36,7 @@ const defaultTokenizer: FirstTurnJitTokenizer = {
   countInputTokens: f => f.reduce((s, m) => s + boundTokens(m.content) + 12, 8),
 };
 const jitCandidateTypes = ['companion.mistakeCrystal', 'learner.playbook', 'companion.claim', 'learner.preference'] as const;
-const witness = (fact: Parameters<WorkspaceSourceRecipient>[0], mode: WorkspaceWitness['mode'] = 'following'): WorkspaceWitness =>
+const witness = (fact: FactSnapshot, mode: WorkspaceWitness['mode'] = 'following'): WorkspaceWitness =>
   toWitness(fact, mode);
 
 export function studioJitCounter(counters: readonly StudioJitCounter[], settings: RouteSettings) {
@@ -53,34 +51,36 @@ export function studioJitCounter(counters: readonly StudioJitCounter[], settings
       };
 }
 
-async function oldMistake(tx: ReadTransaction, turn: string, current: WorkspaceWitness, maySend: WorkspaceSourceRecipient) {
-  const read = purposeReader(tx, maySend);
-  const open = (id: string) => {
+async function oldMistake(
+  tx: ReadTransaction, turnTick: bigint, current: WorkspaceWitness, maySend: WorkspaceSourceRecipient,
+  read: ReturnType<typeof purposeReader>,
+) {
+  const open = (id: string, reader: ReturnType<typeof purposeReader>) => {
     const basis: WorkspaceWitness[] = [];
     return readAvailable(async () => {
-      const fact = await read.fact(factId(id), { mode: 'following' });
+      const fact = await reader.fact(factId(id), { mode: 'following' });
       if (fact.type !== workbookAttemptType) return;
       const source = await openWorkbookQuestionSources(tx, fact, { maySend, track: (ref, mode) => basis.push(witness(ref, mode)) });
       return source && { ...source, fact, basis: [witness(fact), ...basis] };
     });
   };
-  const attempt = await open(current.id);
+  const attempt = await open(current.id, read);
   const question = attempt?.attempt.paper.questions[0];
   if (
     !attempt || attempt.fact.ref.rev !== current.rev || !question || attempt.attempt.paper.questions.length !== 1
     || attempt.attempt.paper.assessmentRelease || question.kind === 'rubric'
   ) return;
-  const turnOrigin = await readFactOrigin(tx, factId(turn));
-  if (!turnOrigin) return;
-  const [turnTick, attemptTick] = [BigInt(turnOrigin.tick), BigInt(attempt.birth.tick)];
+  const attemptTick = BigInt(attempt.birth.tick);
   const ids = (
     await listFactIds(tx, { types: [workbookAttemptType], purpose, jsonField: ['paperId', attempt.paper.id], order: 'created_desc' })
   ).filter(id => id !== current.id);
+  // A run of correct answers can span the whole history. Only cache the current attempt.
+  const history = purposeReader(tx, maySend);
   let checked = 0;
   for (const id of ids) {
-    const older = await open(id);
-    if (!older || BigInt(older.birth.tick) >= attemptTick || !older.attempt.feedback.some(i => i.questionId === question.id && i.result === 'incorrect'))
-      continue;
+    const older = await open(id, history);
+    if (!older || BigInt(older.birth.tick) >= attemptTick) continue;
+    if (!older.attempt.feedback.some(i => i.questionId === question.id && i.result === 'incorrect')) continue;
     const revOrigin = await readFactOrigin(tx, older.fact.ref.id, older.fact.ref.rev);
     if (!revOrigin || BigInt(revOrigin.tick) >= turnTick) continue;
     const answer = older.birth.unchanged && older.paper.rev === attempt.paper.rev ? older.attempt.answers[question.id] : undefined;
@@ -95,6 +95,34 @@ async function oldMistake(tx: ReadTransaction, turn: string, current: WorkspaceW
   return undefined;
 }
 
+const textLimits = { misconception: 36, refusal: 24, claimRule: 28, prefRule: 28 };
+
+function candidateSlot({ type, ref, value }: FactSnapshot, held: ReadonlySet<string>) {
+  const data = (value ?? {}) as Record<string, unknown>;
+  const refusal = type === 'companion.claim' && data.category === 'refusal';
+  if (!refusal && held.has(ref.id)) return;
+  if (type === 'learner.playbook') return { slot: 'playbook' } as const;
+  const text = type === 'companion.mistakeCrystal' ? data.rule : data.text;
+  if (typeof text !== 'string' || !text.trim()) return;
+  if (type === 'learner.preference') return { slot: 'prefRule', text } as const;
+  if (type === 'companion.mistakeCrystal' && !data.withdrawn) return { slot: 'misconception', text } as const;
+  if (type === 'companion.claim' && data.authority === 'directive' && data.valid_until == null && data.action !== 'forget')
+    return { slot: refusal ? 'refusal' : 'claimRule', text } as const;
+  return undefined;
+}
+
+async function priorCandidates(tx: ReadTransaction, turnTick: bigint) {
+  const ids = await listFactIds(tx, { types: jitCandidateTypes, purpose, order: 'changed_desc' });
+  const statuses = await listFactsStatus(tx, ids);
+  const refs = statuses.map(s => ({ id: s.id, rev: s.currentRev as Revision }));
+  const provenance = await listRevisionProvenance(tx, refs);
+  const prior = new Set(provenance.filter(p => BigInt(p.tick) < turnTick).map(p => p.id));
+  if (!prior.size) return [];
+  const claims = await listLiveFactRows(tx, { types: ['companion.claim'] });
+  const replaced = collectSupersededClaimIds(claims).get('companion.claim');
+  return ids.filter(id => prior.has(id) && !replaced?.has(id)).slice(0, 24);
+}
+
 export async function prepareFirstTurnJit(
   db: Db, learner: ReadTransaction['learner'], turn: string, submission: Turn,
   settings: RouteSettings, counter: StudioJitCounter, access: Access,
@@ -104,22 +132,20 @@ export async function prepareFirstTurnJit(
     const selection = submission.currentObject;
     const current = selection && (await readCurrentLearningObject(tx, selection, access.maySend));
     if (selection && (!current || current.basisDigest !== selection.basisDigest)) return;
-    const older = current && selection?.kind === 'attempt' ? await oldMistake(tx, turn, current.root, access.maySend) : undefined;
-    const read = purposeReader(tx, access.maySend);
+    const turnOrigin = await readFactOrigin(tx, factId(turn));
+    const turnTick = turnOrigin && BigInt(turnOrigin.tick);
+    const readers = snapshotFactReaders(tx);
+    const read = readers(purpose, access.maySend);
     const extraBasis: WorkspaceWitness[] = [];
     const concepts = new Set(current?.basis.map(ref => ref.id) ?? []);
+    let older;
     if (current && selection?.kind === 'attempt') {
-      const evidence = studioWorkbookEvidence(purpose, access.maySend);
-      const attemptFact = await readAvailable(() => read.fact(factId(current.root.id), { mode: 'following' }));
+      if (turnTick !== undefined) older = await oldMistake(tx, turnTick, current.root, access.maySend, read);
+      const attemptFact = await openFactWith(read, factId(current.root.id));
       if (attemptFact?.type === workbookAttemptType) {
         const attempt = workbookAttempt(attemptFact.value);
-        const tracked = {
-          async fact(...args: Parameters<typeof read.fact>) {
-            const fact = await read.fact(...args);
-            extraBasis.push(witness(fact, args[1].mode === 'pinned' ? 'pinned' : 'following'));
-            return fact;
-          },
-        };
+        const evidence = studioWorkbookEvidence(purpose, access.maySend);
+        const tracked = readers(purpose, access.maySend, { onRead: (fact, mode) => extraBasis.push(witness(fact, mode)) });
         const cutoff = await studioHost(db).clock(tx);
         for (const itemId of new Set(attempt.feedback.map(i => i.questionId))) {
           if (!itemId) continue;
@@ -131,99 +157,76 @@ export async function prepareFirstTurnJit(
         }
       }
     }
-    const [held, turnOrigin] = await Promise.all([listMemoryHolds(tx), readFactOrigin(tx, factId(turn))]);
-    const allIds = turnOrigin ? await listFactIds(tx, { types: jitCandidateTypes, purpose, order: 'changed_desc' }) : [];
-    const statuses = await listFactsStatus(tx, allIds);
-    const tickById = new Map(
-      (
-        await listRevisionProvenance(
-          tx,
-          statuses.map(s => ({ id: s.id, rev: s.currentRev as Revision })),
-        )
-      ).map(p => [p.id, BigInt(p.tick)]),
-    );
-    const turnTick = turnOrigin ? BigInt(turnOrigin.tick) : 0n;
-    const claims = await listLiveFactRows(tx, { types: ['companion.claim'] });
-    const replaced = collectSupersededClaimIds(claims).get('companion.claim');
-    const candidateIds = allIds.filter(id => !replaced?.has(id) && (tickById.get(id) ?? turnTick) < turnTick).slice(0, 24);
-
-    let misconception: JitEvidence | undefined;
-    let refusal: JitEvidence | undefined;
-    let claimRule: JitEvidence | undefined;
-    let prefRule: JitEvidence | undefined;
-    const playbookCandidates: {
-      evidence: JitEvidence; basis: WorkspaceWitness[]; antiPattern: boolean; pinned: boolean; legacy: boolean; trial: boolean;
-    }[] = [];
-    const capture = (fact: FactSnapshot, text: string, len: number): JitEvidence => {
-      extraBasis.push(witness(fact));
-      return { ref: fact.ref.id, rev: fact.ref.rev, text: textSlice(text, 0, len).content };
+    const candidateIds = turnTick === undefined ? [] : await priorCandidates(tx, turnTick);
+    const held = candidateIds.length ? await listMemoryHolds(tx) : new Set<string>();
+    await read.preloadFollowing(candidateIds);
+    const captured: Partial<Record<keyof typeof textLimits, JitEvidence>> = {};
+    // Keep only witnesses across candidates. Their source snapshots can dwarf the candidate window.
+    const sources = purposeReader(tx, access.maySend);
+    const playbookCandidates = [];
+    const trialConcepts = [...concepts];
+    const readPlaybook = async (fact: FactSnapshot) => {
+      const recall = await readPlaybookRecall(
+        fact, Date.now(), async ref => held.has(ref.id) ? undefined : sources.reopen({ ...ref, mode: 'following' }),
+        tx, trialConcepts,
+      );
+      return recall && { ...recall, root: witness(fact), basis: recall.basis.map(s => witness(s)) };
     };
     for (const id of candidateIds) {
-      const fact = await readAvailable(() => read.fact(factId(id), { mode: 'following' }));
+      const fact = await openFactWith(read, id);
       if (!fact) continue;
-      const d = (fact.value ?? {}) as Record<string, unknown>;
-      if (!(fact.type === 'companion.claim' && d.category === 'refusal') && held.has(fact.ref.id)) continue;
-      if (!misconception && fact.type === 'companion.mistakeCrystal' && !d.withdrawn && typeof d.rule === 'string' && d.rule.trim()) {
-        misconception = capture(fact, d.rule, 36);
-      } else if (fact.type === 'learner.playbook') {
-        const recall = await readPlaybookRecall(
-          fact, Date.now(), ref => (held.has(ref.id) ? Promise.resolve(undefined) : read.reopen({ ...ref, mode: 'following' })), tx, [...concepts],
-        );
-        if (!recall) continue;
-        const { antiPattern, legacy, pinned, title, steps, counters, basis, trial } = recall;
-        const text = [
-          pinned ? '你的偏好' : trial ? '试用教法' : '', antiPattern ? '避免' : '', title && title !== fact.ref.id ? title : '',
-          ...(antiPattern && counters.length ? counters : steps).slice(0, 2),
-        ].filter(Boolean).join('：');
-        playbookCandidates.push({
-          evidence: { ref: fact.ref.id, rev: fact.ref.rev, text: textSlice(text, 0, 28).content },
-          basis: [witness(fact), ...basis.map(s => witness(s))], antiPattern, pinned, legacy, trial,
-        });
-      } else if (
-        fact.type === 'companion.claim' && d.action !== 'forget' && d.authority === 'directive' && d.valid_until == null
-        && typeof d.text === 'string' && d.text.trim()
-      ) {
-        if (d.category === 'refusal' ? refusal : claimRule) continue;
-        const support = await activeClaimSupport(tx, fact, Date.now(), selection?.id, held);
-        if (!support || !support.every(f => access.maySend(f))) continue;
-        extraBasis.push(...support.map(f => witness(f)));
-        if (d.category === 'refusal') refusal = capture(fact, d.text, 24);
-        else claimRule = capture(fact, d.text, 28);
-      } else if (!prefRule && fact.type === 'learner.preference' && typeof d.text === 'string' && d.text.trim()) {
-        prefRule = capture(fact, d.text, 28);
+      const candidate = candidateSlot(fact, held);
+      if (!candidate) continue;
+      const { slot } = candidate;
+      if (slot === 'playbook') {
+        const playbook = await readPlaybook(fact);
+        if (playbook) playbookCandidates.push(playbook);
+        continue;
       }
+      if (captured[slot]) continue;
+      if (slot === 'misconception') {
+        const attempts = await openCrystalWitnesses(fact, sources, held);
+        if (!attempts) continue;
+        extraBasis.push(...attempts.map(s => witness(s, 'pinned')));
+      } else if (fact.type === 'companion.claim') {
+        const support = await activeClaimSupport(tx, fact, Date.now(), selection?.id, held);
+        if (!support?.every(f => access.maySend(f))) continue;
+        extraBasis.push(...support.map(f => witness(f)));
+      }
+      extraBasis.push(witness(fact));
+      captured[slot] = { ref: id, rev: fact.ref.rev, text: textSlice(candidate.text, 0, textLimits[slot]).content };
     }
-    const selected = pickPlaybookRecall(playbookCandidates);
-    for (const item of selected) extraBasis.push(...item.basis);
+    const selected = pickPlaybookRecall(playbookCandidates).map(({ root, pinned, trial, antiPattern, title, counters, steps, basis }) => {
+      extraBasis.push(root, ...basis);
+      const text = [
+        pinned ? '你的偏好' : trial ? '试用教法' : '', antiPattern ? '避免' : '', title !== root.id ? title : '',
+        ...(antiPattern && counters.length ? counters : steps).slice(0, 2),
+      ].filter(Boolean).join('：');
+      return { antiPattern, evidence: { ref: root.id, rev: root.rev, text: textSlice(text, 0, 28).content } };
+    });
     const playbooks = selected.map(item => item.evidence);
-    const rule: JitEvidence | undefined =
-      claimRule && prefRule
-        ? { ref: prefRule.ref, rev: prefRule.rev, text: textSlice(`${prefRule.text}；${claimRule.text}`, 0, 48).content }
-        : (prefRule ?? claimRule);
-    const sentPreferences = [prefRule, claimRule].flatMap(item => {
-      if (!item || !rule) return [];
-      if (item === claimRule && prefRule && rule.text !== prefRule.text + '；' + item.text) return [];
+    const { misconception, refusal, prefRule, claimRule } = captured;
+    const rules = [prefRule, claimRule].filter(item => item !== undefined);
+    const joined = textSlice(rules.map(item => item.text).join('；'), 0, 48);
+    const rule = rules[0] && { ...rules[0], text: joined.content };
+    const sentPreferences = (joined.nextOffset === null ? rules : rules.slice(0, 1)).flatMap(item => {
       const source = extraBasis.find(w => w.id === item.ref && w.rev === item.rev);
       return source ? [{ ...source, text: item.text }] : [];
     });
     const slots: FirstTurnJitSlots = {
-      ...(current && {
-        anchor: { version: { ref: current.root.id, rev: current.root.rev, text: current.view.alias + ' · ' + textSlice(current.view.title, 0, 40).content } },
-      }),
+      ...(current && { anchor: { version: {
+        ref: current.root.id, rev: current.root.rev, text: current.view.alias + ' · ' + textSlice(current.view.title, 0, 40).content,
+      } } }),
       ...(misconception && { misconception }),
       ...(older && { bridge: { oldMistake: older.evidence } }),
       ...((playbooks.length || refusal) && { pedagogy: { ...(playbooks.length && { playbooks }), ...(refusal && { refusal }) } }),
       ...(rule && { rules: { rule } }),
     };
-    const basis = [
-      ...new Map(
-        [...(current?.basis ?? []), ...(older?.basis ?? []), ...extraBasis].map(item => [canonicalJsonString(workspaceInput(item)), item]),
-      ).values(),
-    ];
+    const witnesses = [...(current?.basis ?? []), ...(older?.basis ?? []), ...extraBasis];
+    const basis = [...new Map(witnesses.map(item => [canonicalJsonString(workspaceInput(item)), item])).values()];
     const context = { version: 1 as const, slots, tokenizer: counter.tokenizer };
-    const digest = createHash('sha256')
-      .update(canonicalJsonString(firstTurnJitMessages(context, settings)))
-      .digest('hex');
+    const messages = firstTurnJitMessages(context, settings);
+    const digest = createHash('sha256').update(canonicalJsonString(messages)).digest('hex');
     return {
       context, sentPreferences,
       receipt: JSON.stringify({ digest, basis }),

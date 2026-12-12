@@ -42,7 +42,7 @@ import {
 import {
   ExternalSelectionUnavailable, ExternalSourceChanged, ExternalSourceUnavailable, externalRefreshHasChanges,
   externalResourceObservationType, externalRevisionDiff, externalSourceTarget, openSelectedExternalSource,
-  prepareExternalIngest, prepareExternalRefreshInput, prepareExternalRevision, refreshExternalSourceCommand,
+  prepareExternalIngest, prepareExternalRefreshInput, prepareExternalRevision, readSelectedExternalSource, refreshExternalSourceCommand,
   revokeExternalSourceCommand, setExternalPurposeCommand, UnchangedExternalSourceError,
 } from '@mangekyo/module-capture/views/external-source';
 import { externalSelectionId } from '@mangekyo/module-capture/views/external-values';
@@ -110,20 +110,15 @@ const selectionFactTypes = (registry: ConnectorRegistry, connectorId?: string) =
 ];
 const strOrNull = (v: unknown) => (typeof v === 'string' ? v : null);
 const cmpDesc = (a: string, b: string) => (b < a ? -1 : b > a ? 1 : 0);
-const mapBlocks = (source: ReturnType<typeof sourceEnvelope>, wanted?: Set<string>) =>
-  source.unit.blocks
+type SelectedSource = Awaited<ReturnType<typeof readSelectedExternalSource>>;
+const formatSourceBlocks = ({ fact, source }: SelectedSource, wanted?: Set<string>) => ({
+  rev: fact.ref.rev,
+  accessEpoch: fact.accessEpoch,
+  title: source.unit.title,
+  blocks: source.unit.blocks
     .filter(b => !wanted || wanted.has(b.id))
-    .map(b => ({ id: b.id, parentId: b.parentId, text: b.body.status === 'known' ? b.body.text : '' }));
-const formatSourceBlocks = (fact: FactSnapshot, wanted?: Set<string>) => {
-  const source = sourceEnvelope(fact.value);
-  return {
-    source,
-    rev: fact.ref.rev,
-    accessEpoch: fact.accessEpoch,
-    title: source.unit.title,
-    blocks: mapBlocks(source, wanted),
-  };
-};
+    .map(b => ({ id: b.id, parentId: b.parentId, text: b.body.status === 'known' ? b.body.text : '' })),
+});
 
 function denialOwners(selectionId: string, since: string, epoch: string, connectorIds: readonly string[]): string[] {
   const owners = new Set<string>();
@@ -154,19 +149,8 @@ async function checkDenials(
   if (steps.has('root') || (resourceId && steps.has(resourceId))) throw new RequestError(403, '外部来源已撤回访问权限，请重新确认选源。');
 }
 
-const resolveConnectorId = (
-  source: ReturnType<typeof sourceEnvelope>,
-  selection: ExternalSelection | null,
-  registry: ConnectorRegistry,
-): string => {
-  const candidate = source.connectorId ?? selection?.connectorId;
-  return (
-    (candidate && registry.get(candidate) ? candidate : undefined) ??
-    candidate ??
-    registry.list().find(c => c.descriptor.kind === 'source')?.descriptor.id ??
-    'external'
-  );
-};
+const resolveConnectorId = (source: ReturnType<typeof sourceEnvelope>, selection: ExternalSelection, registry: ConnectorRegistry) =>
+  source.connectorId ?? selection.connectorId ?? registry.list().find(c => c.descriptor.kind === 'source')?.descriptor.id ?? 'external';
 
 const selectedAccess = (tx: ReadTransaction, access: Access, requireCurrent = false, registry = defaultRegistry()) => ({
   learner: tx.learner,
@@ -754,7 +738,7 @@ export function openStudioExternalSourceHost(
       type, id: commandId(stableId(...idParts)), input: input as Json, deletionWatermark: watermark,
     });
   const openFollowing = (tx: ReadTransaction, id: FactId, access: Access) =>
-    readStudioExternalSource(tx, id, { mode: 'following' }, access, registry);
+    readSelectedExternalSource(selectedAccess(tx, access, false, registry), id, { mode: 'following' });
   const live = (tx: ReadTransaction, selectionId: string, epoch: string, watermark: string, resourceId?: string, connectorId?: string) =>
     assertLiveSelection(tx, selectionId, epoch, watermark, resourceId, connectorId, registry);
   const fetchFromConnector = (
@@ -836,17 +820,17 @@ export function openStudioExternalSourceHost(
       await live(tx, selectionId, epoch, watermark);
       const refs: { id: string; rev: number }[] = [];
       for (const item of prepared) {
-        const fact = existing.has(item.envelope.externalId) ? await openFollowing(tx, item.id, ownerAccess).catch(() => null) : null;
+        const prior = existing.has(item.envelope.externalId) ? await openFollowing(tx, item.id, ownerAccess).catch(() => null) : null;
         const idParts = ['external-sync-row', requestId, item.id];
-        if (!fact) {
+        if (!prior) {
           const saved = await runCmd(tx, captureSourceCommand, idParts, item, watermark);
           refs.push({ id: item.id, rev: saved.wrote[0]?.rev ?? 1 });
           continue;
         }
+        const { fact, source } = prior;
         const refresh = await prepareExternalRefreshInput(
           { id: item.id, expectedRev: fact.ref.rev, accessEpoch: fact.accessEpoch, selectionId },
-          sourceEnvelope(fact.value),
-          item.envelope,
+          source, item.envelope,
         );
         const saved = await runCmd(tx, refreshExternalSourceCommand, idParts, refresh, watermark).catch(e =>
           Promise.reject(e instanceof Error && e.message.includes('已过时') ? stale() : e),
@@ -879,7 +863,7 @@ export function openStudioExternalSourceHost(
               const sources = (
                 await Promise.all(
                   rows.map(async s => {
-                    const f = await openFollowing(tx, factId(s.id), ownerAccess).catch(() => null);
+                    const f = (await openFollowing(tx, s.id, ownerAccess).catch(() => null))?.fact;
                     return f && {
                       id: f.ref.id, rev: f.ref.rev, accessEpoch: f.accessEpoch, purpose: [...f.purpose],
                       pageId: s.pageId, lastEditedTime: s.lastEditedTime,
@@ -919,9 +903,9 @@ export function openStudioExternalSourceHost(
           const saved = await recordReceipt(
             tx, requestId, { action, target, expectedEpoch, watermark },
             async () => {
-              const fact = await openFollowing(tx, target.id, ownerAccess);
+              const { fact, source } = await openFollowing(tx, target.id, ownerAccess);
               if (
-                sourceEnvelope(fact.value).sourceSelectionId !== selectionId ||
+                source.sourceSelectionId !== selectionId ||
                 fact.ref.rev !== expectedRev || fact.accessEpoch !== accessEpoch
               )
                 throw stale();
@@ -941,7 +925,7 @@ export function openStudioExternalSourceHost(
             if (!row || String(row.retractedRev) !== saved) throw stale();
             return { id: sourceId, rev: row.retractedRev, accessEpoch: row.accessEpoch, retracted: true };
           }
-          const fact = await openFollowing(tx, target.id, ownerAccess);
+          const { fact } = await openFollowing(tx, target.id, ownerAccess);
           if (String(fact.ref.rev) !== saved || fact.purpose.length !== 1 || fact.purpose[0] !== 'storage') throw stale();
           return { id: sourceId, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, purpose: fact.purpose };
         });
@@ -987,10 +971,9 @@ export function openStudioExternalSourceHost(
       try {
         send(
           await guard.readScope(studioLearner, { readOnly: true }).read(async (tx, check) => {
-            const fact = await openFollowing(tx, factId(id), view === null ? ownerAccess : learningAccess);
-            await check(fact);
-            const { source, rev, accessEpoch, title, blocks } = formatSourceBlocks(fact);
-            return { id: fact.ref.id, rev, accessEpoch, connectorId: source.connectorId ?? connectorId, title, blocks };
+            const selected = await openFollowing(tx, factId(id), view === null ? ownerAccess : learningAccess);
+            await check(selected.fact);
+            return { id: selected.fact.ref.id, connectorId: selected.source.connectorId ?? connectorId, ...formatSourceBlocks(selected) };
           }),
         );
       } catch (error) {
@@ -1033,35 +1016,25 @@ export function openStudioExternalSourceHost(
       const sourceId = factId(input.sourceId);
       const open = (tx: ReadTransaction) => openFollowing(tx, sourceId, access);
       const wanted = input.blockIds ? new Set(input.blockIds) : undefined;
-      const snapshotOf = (fact: FactSnapshot) => {
-        const { source: _s, ...rest } = formatSourceBlocks(fact, wanted);
-        return { sourceId: fact.ref.id, ...rest };
-      };
+      const snapshotOf = (selected: SelectedSource) => ({ sourceId: selected.fact.ref.id, ...formatSourceBlocks(selected, wanted) });
       const emit = (
-        fact: FactSnapshot,
-        status: 'refreshed' | 'unchanged',
+        selected: SelectedSource,
         diff: ReturnType<typeof externalRevisionDiff> = { added: [], removed: [], edited: [], moved: [] },
-      ) => ({ ...snapshotOf(fact), status, diff });
+      ) => ({ ...snapshotOf(selected), status: 'refreshed' as const, diff });
       const scope = guard.readScope(studioLearner);
-      let lastFact: FactSnapshot | undefined;
+      let last: SelectedSource | undefined;
       const readChecked = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
         await authorize(tx);
         const found = await open(tx);
-        await check(found);
-        return (lastFact = found);
+        await check(found.fact);
+        return (last = found);
       };
       try {
-        const { fact, selection, watermark } = await scope.read(async (tx, check) => {
-          const found = await readChecked(tx, check);
-          const src = sourceEnvelope(found.value);
-          return {
-            fact: found,
-            selection: (await selectionAt(tx, src.sourceSelectionId!, src.connectorId, registry))!,
-            watermark: await deletionWatermark(tx),
-          };
-        });
-        if (!input.refresh) return { ok: true, data: emit(fact, 'refreshed') };
-        const previous = sourceEnvelope(fact.value);
+        const { selected, watermark } = await scope.read(async (tx, check) => ({
+          selected: await readChecked(tx, check), watermark: await deletionWatermark(tx),
+        }));
+        if (!input.refresh) return { ok: true, data: emit(selected) };
+        const { fact, selection, source: previous } = selected;
         const connectorId = resolveConnectorId(previous, selection, registry);
         const connector = registry.require(connectorId);
         if (!connector.fetchSelectionResources) return { ok: false, kind: 'unconfirmed', message: '该连接器不支持来源刷新。' };
@@ -1071,13 +1044,13 @@ export function openStudioExternalSourceHost(
         );
         if (!fetched) return { ok: false, kind: 'not_found', message: '未找到获准的外部来源。' };
         const received = await prepareExternalRevision(selection, fetched, new Date().toISOString(), connectorId);
-        if (!externalRefreshHasChanges(previous, received)) return { ok: false, kind: 'unchanged', snapshot: snapshotOf(fact) };
+        if (!externalRefreshHasChanges(previous, received)) return { ok: false, kind: 'unchanged', snapshot: snapshotOf(selected) };
         const refresh = await prepareExternalRefreshInput(
           { id: input.sourceId, expectedRev: fact.ref.rev, accessEpoch: fact.accessEpoch, selectionId: selection.id },
           previous, received,
         );
         const ensureSame = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
-          const current = await readChecked(tx, check);
+          const { fact: current } = await readChecked(tx, check);
           if (current.ref.rev !== fact.ref.rev || current.accessEpoch !== fact.accessEpoch) throw stale();
           return current;
         };
@@ -1089,12 +1062,13 @@ export function openStudioExternalSourceHost(
               tx, refreshExternalSourceCommand, ['external-read-refresh', input.sourceId, String(step), String(fact.ref.rev)],
               refresh, watermark, { actor: 'companion' },
             );
-            return emit((lastFact = await open(tx)), 'refreshed', externalRevisionDiff(previous, sourceEnvelope(lastFact.value)));
+            last = await open(tx);
+            return emit(last, externalRevisionDiff(previous, last.source));
           }),
         };
       } catch (error) {
-        if (error instanceof UnchangedExternalSourceError && lastFact)
-          return { ok: false, kind: 'unchanged', snapshot: snapshotOf(lastFact) };
+        if (error instanceof UnchangedExternalSourceError && last)
+          return { ok: false, kind: 'unchanged', snapshot: snapshotOf(last) };
         const kind = error instanceof RequestError
           ? error.status === 403 ? 'withdrawn' : 'unconfirmed'
           : (classifyAccessError(error) ?? 'unconfirmed');

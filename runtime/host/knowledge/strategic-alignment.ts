@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readRecordedCommand } from '@mangekyo/kernel/host-api';
-import { readCurrentValueDerivations } from '@mangekyo/kernel/host-api';
 import {
-  commandId, isKernelErrorKind, listFactIds, listFactsStatus, listLiveFactRows, readCurrentFactValues,
+  commandId, isKernelErrorKind, listLiveFactRows, readCurrentValueDerivations, readRecordedCommand,
   type CommandReceipt, type Db, type Json, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
@@ -23,6 +21,7 @@ import {
   ALIGNMENT_UNDO_WINDOW_MS, alignmentDecisionType, extractStrategicStateFromFacts, projectStrategicAlignment,
   StrategicInputError, type RawStrategicFactRow, type StrategicAlignmentAction, type StrategicAlignmentSnapshot,
 } from '@mangekyo/module-plan/views/strategic-alignment';
+import { asRecord as asObj, DAY_MS, trimmedStr as str } from '@mangekyo/module-plan/views/validation';
 import { getStrategicBlankScopeIds, triagePolicyType } from '@mangekyo/module-plan/views/triage-policy';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
@@ -30,8 +29,8 @@ import { RequestError } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
 import { buildPaperPageRouteSummary, type PaperPageRouteSummaryItem } from './packet-triage.ts';
 
-const [saveCommand, undoCommand, DAY_MS] = ['plan.saveStrategicAlignment', 'plan.undoStrategicAlignment', 86_400_000] as const;
-const FACT_TYPES = [campaignArcType, triagePolicyType, subjectPostureType, alignmentDecisionType, planRuleType] as const;
+const [saveCommand, undoCommand] = ['plan.saveStrategicAlignment', 'plan.undoStrategicAlignment'] as const;
+const FACT_TYPES = new Set<string>([campaignArcType, triagePolicyType, subjectPostureType, alignmentDecisionType, planRuleType]);
 const INGEST_TYPES = [captureSourceType, intakeFactType, materialType, workbookPaperType, workbookAttemptType] as const;
 const GRAPH_TYPES = new Set<string>([knowledgeEdgeType, textbookPageType, assetType]);
 export type SchoolPaperPageRoute = PaperPageRouteSummaryItem & {
@@ -47,90 +46,83 @@ type RouteSource = {
   readonly materialId: string; readonly title: string; readonly chapterId: string; readonly ingestedAt: string;
   readonly routes: readonly PaperPageRouteEntry[]; readonly questions: readonly Record<string, unknown>[];
 };
-const asObj = (v: unknown): Record<string, unknown> =>
-  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
-const countOf = (v: unknown): number | undefined => (Array.isArray(v) && v.length > 0 ? v.length : undefined);
 const arr = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
 const SCENE_SOURCE_KIND = { homework_sheet: 'homework', blackboard: 'notes', exam_paper: 'paper' } as const;
-function analyzeSchoolIngests(rows: readonly RawStrategicFactRow[]) {
+function* schoolSources(rows: readonly RawStrategicFactRow[]) {
   const intakeByMat = new Map<string, Record<string, unknown>>();
-  const [matIds, attemptedPaperIds, paperMatIds] = [new Set<string>(), new Set<string>(), new Set<string>()];
-  for (const row of rows) {
-    const d = asObj(row.data);
-    if (row.type === intakeFactType && str(d.materialId)) intakeByMat.set(str(d.materialId), d);
-    else if (row.type === materialType) matIds.add(row.id);
-    else if (row.type === workbookAttemptType) {
-      if (str(d.paperId)) attemptedPaperIds.add(str(d.paperId));
-      if (str(asObj(d.paper).materialId)) paperMatIds.add(str(asObj(d.paper).materialId));
-    } else if (row.type === workbookPaperType && str(d.materialId)) paperMatIds.add(str(d.materialId));
+  const materialIds = new Set<string>();
+  const attempted = new Set<string>();
+  const paperMaterials = new Set<string>();
+  for (const { id, type, data } of rows) {
+    const d = asObj(data);
+    if (type === intakeFactType && str(d.materialId)) intakeByMat.set(str(d.materialId), d);
+    if (type === materialType) materialIds.add(id);
+    if (type === workbookAttemptType && str(d.paperId)) attempted.add(str(d.paperId));
+    if (type === workbookPaperType || type === workbookAttemptType) {
+      const paper = type === workbookPaperType ? d : asObj(d.paper);
+      if (str(paper.materialId)) paperMaterials.add(str(paper.materialId));
+    }
   }
-  const [recent, routeSources, seenRouteMat] = [[] as RecentSchoolIngest[], [] as RouteSource[], new Set<string>()];
+  for (const { id, type, data } of rows) {
+    const d = asObj(data);
+    const mat = type === intakeFactType ? str(d.materialId) : '';
+    if (type === workbookPaperType && attempted.has(id)) continue;
+    if (type === materialType && paperMaterials.has(id)) continue;
+    if (mat && (materialIds.has(mat) || paperMaterials.has(mat))) continue;
+    const intake = type === materialType ? intakeByMat.get(id) : undefined;
+    const paper = type === workbookAttemptType ? asObj(d.paper) : type === workbookPaperType ? d : undefined;
+    const envelope = type === intakeFactType ? asObj(d.envelope) : type === captureSourceType ? d : undefined;
+    const title = str(d.title) || str(paper?.title) || str(intake?.title) || str(asObj(envelope?.unit).title);
+    const ingestedAt = str(d.ingestedAt) || str(d.createdAt) || str(d.savedAt) ||
+      (type === workbookAttemptType ? str(d.submittedAt) : str(envelope?.recordedAt) || str(envelope?.occurredAt));
+    const sourceKind = paper ? 'paper' : type === captureSourceType ? (d.kind === 'paper-return' ? 'paper' : 'handout')
+      : type === materialType || type === intakeFactType ? 'notes' : undefined;
+    const feedback = type === workbookAttemptType ? arr(d.feedback) : [];
+    yield { id, d, matId: mat || id, intake, paper, title, ingestedAt, sourceKind, feedback } as const;
+  }
+}
+
+function analyzeSchoolIngests(rows: readonly RawStrategicFactRow[]) {
+  const recent: RecentSchoolIngest[] = [];
+  const routes = new Map<string, RouteSource>();
   const attemptStats = new Map<string, { ok: number; total: number }>();
   let chapterSequence: readonly SchoolChapterEntry[] = [];
-  for (const row of rows) {
-    const d = asObj(row.data);
-    let [title, ingestedAt] = [str(d.title), str(d.ingestedAt) || str(d.createdAt) || str(d.savedAt)];
-    let sourceKind: RecentSchoolIngest['sourceKind'];
-    let [itemCount, intake]: [number | undefined, Record<string, unknown> | undefined] = [undefined, undefined];
-    if (row.type === workbookAttemptType) {
-      const paper = asObj(d.paper);
-      title ||= str(paper.title);
-      ingestedAt ||= str(d.submittedAt);
-      itemCount = countOf(paper.questions) ?? countOf(d.feedback);
-      sourceKind = 'paper';
-      const topic = str(paper.chapterId) || str(paper.topic) || title;
-      const fb = arr(d.feedback).map(f => str(asObj(f).result)).filter(r => r === 'correct' || r === 'incorrect' || r === 'partial');
-      if (topic && fb.length) {
-        const prev = attemptStats.get(topic) ?? { ok: 0, total: 0 };
-        attemptStats.set(topic, { ok: prev.ok + fb.filter(r => r === 'correct').length, total: prev.total + fb.length });
+  for (const entry of schoolSources(rows)) {
+    const { id, d, matId, intake, paper, title, ingestedAt, feedback } = entry;
+    if (feedback.length) {
+      const topic = str(paper?.chapterId) || str(paper?.topic) || title;
+      const stats = attemptStats.get(topic) ?? { ok: 0, total: 0 };
+      for (const item of feedback) {
+        const result = str(asObj(item).result);
+        if (result === 'correct') stats.ok++;
+        if (result === 'correct' || result === 'incorrect' || result === 'partial') stats.total++;
       }
-    } else if (row.type === workbookPaperType) {
-      if (attemptedPaperIds.has(row.id)) continue;
-      itemCount = countOf(d.questions);
-      sourceKind = 'paper';
-    } else if (row.type === captureSourceType) {
-      title ||= str(asObj(d.unit).title);
-      ingestedAt ||= str(d.recordedAt) || str(d.occurredAt);
-      sourceKind = d.kind === 'paper-return' ? 'paper' : 'handout';
-    } else if (row.type === materialType) {
-      if (paperMatIds.has(row.id)) continue;
-      intake = intakeByMat.get(row.id);
-      title ||= str(intake?.title);
-      sourceKind = 'notes';
-    } else if (row.type === intakeFactType) {
-      const matId = str(d.materialId);
-      if (matId && (matIds.has(matId) || paperMatIds.has(matId))) continue;
-      const env = asObj(d.envelope);
-      title ||= str(asObj(env.unit).title);
-      ingestedAt ||= str(env.recordedAt) || str(env.occurredAt);
-      sourceKind = 'notes';
+      if (topic && stats.total) attemptStats.set(topic, stats);
     }
     const ext = asObj(intake?.extraction ?? d.extraction);
     const drafts = asObj(ext.drafts);
     const questions = arr(drafts.questions).map(asObj);
-    const blocks = arr(asObj(d.unit).blocks).map(b => str(asObj(asObj(b).body).text)).filter(Boolean).join('\n');
-    const body = str(ext.text) || str(d.text) || blocks;
+    const body = str(ext.text) || str(d.text) ||
+      arr(asObj(d.unit).blocks).map(b => str(asObj(asObj(b).body).text)).filter(Boolean).join('\n');
     const meta = normalizeSchoolPulseMeta({ ...drafts, ...ext }, inferSchoolPulseMetadataFromText(title, body));
     if (!chapterSequence.length && meta.chapterSequence?.length) chapterSequence = meta.chapterSequence;
-    const firstTag = [...arr(ext.conceptTags).map(str), ...questions.flatMap(q => arr(q.conceptTags).map(str))].find(Boolean) ?? '';
-    const chapterId = str(d.chapterId) || meta.chapterId || str(d.topic) || firstTag || title;
-    const matId = row.type === intakeFactType ? str(d.materialId) || row.id : row.id;
-    if (meta.paperPageRoute?.length && !seenRouteMat.has(matId)) {
-      seenRouteMat.add(matId);
-      const routeTitle = title || chapterId || '拍照作业';
-      routeSources.push({ materialId: matId, title: routeTitle, chapterId, ingestedAt, routes: meta.paperPageRoute, questions });
+    const chapterId = str(d.chapterId) || meta.chapterId || str(d.topic) || arr(ext.conceptTags).map(str).find(Boolean) ||
+      questions.flatMap(q => arr(q.conceptTags).map(str)).find(Boolean) || title;
+    if (meta.paperPageRoute?.length && !routes.has(matId)) {
+      routes.set(matId, {
+        materialId: matId, title: title || chapterId || '拍照作业', chapterId, ingestedAt, routes: meta.paperPageRoute, questions,
+      });
     }
     if (meta.schoolScene === 'syllabus_toc' || !chapterId || !ingestedAt) continue;
-    if (meta.schoolScene && meta.schoolScene in SCENE_SOURCE_KIND) sourceKind = SCENE_SOURCE_KIND[meta.schoolScene];
-    const routeCount = meta.paperPageRoute?.reduce((n, r) => n + r.items.length, 0) ?? 0;
-    itemCount ??= countOf(questions) ?? (routeCount > 0 ? routeCount : undefined);
+    const sourceKind = meta.schoolScene ? SCENE_SOURCE_KIND[meta.schoolScene] : entry.sourceKind;
+    const itemCount = arr(paper?.questions).length || feedback.length || questions.length ||
+      meta.paperPageRoute?.reduce((n, r) => n + r.items.length, 0);
     recent.push({
-      id: row.id, chapterId, ingestedAt, chapterLabel: meta.chapterTitle || title || chapterId,
-      ...(sourceKind ? { sourceKind } : {}), ...(itemCount !== undefined ? { itemCount } : {}),
+      id, chapterId, ingestedAt, chapterLabel: meta.chapterTitle || title || chapterId,
+      ...(sourceKind ? { sourceKind } : {}), ...(itemCount ? { itemCount } : {}),
     });
   }
-  return { recentIngests10d: recent, chapterSequence, routeSources, attemptStats };
+  return { recentIngests10d: recent, chapterSequence, routeSources: [...routes.values()], attemptStats };
 }
 
 export const extractRecentSchoolIngests = (rows: readonly RawStrategicFactRow[]): readonly RecentSchoolIngest[] =>
@@ -251,12 +243,8 @@ function resolveExplicitDecisionWrite(input: Record<string, unknown>, singletonI
   return m.phase !== undefined ? { type: campaignArcType, id: singletonId(campaignArcType), patch: { phase: m.phase } } : null;
 }
 async function queryFacts(tx: ReadTransaction, types: readonly string[]): Promise<readonly RawStrategicFactRow[]> {
-  const ids = await listFactIds(tx, { types, order: 'changed_desc' });
-  if (!ids.length) return [];
-  const [statuses, values] = await Promise.all([listFactsStatus(tx, ids), readCurrentFactValues(tx, ids)]);
-  const typeById = new Map(statuses.map(r => [r.id, r.type]));
-  const valueById = new Map(values.map(r => [r.id, r.value as Record<string, unknown>]));
-  return ids.flatMap(id => (typeById.has(id) && valueById.has(id) ? [{ id, type: typeById.get(id)!, data: valueById.get(id)! }] : []));
+  const rows = await listLiveFactRows(tx, { types, purpose: 'storage', order: 'changed_desc' });
+  return rows.map(({ id, type, data }) => ({ id, type, data: asObj(data) }));
 }
 export function openStrategicAlignment(db: Db, options: { readonly learner?: LearnerId; readonly now?: () => string } = {}) {
   const [learner, nowFn] = [options.learner ?? studioLearner, options.now ?? (() => new Date().toISOString())];
@@ -265,17 +253,14 @@ export function openStrategicAlignment(db: Db, options: { readonly learner?: Lea
   const loadSnapshotInTx = async (
     tx: ReadTransaction, params?: URLSearchParams, at?: string,
   ): Promise<StrategicAlignmentHostSnapshot> => {
-    const [rows, school, cognitionRows, forecastRows] = await Promise.all([
-      queryFacts(tx, FACT_TYPES),
-      listLiveFactRows(tx, { types: [...INGEST_TYPES, ...GRAPH_TYPES], purpose: 'storage', order: 'changed_desc' }),
+    const [facts, cognitionRows, forecastRows] = await Promise.all([
+      queryFacts(tx, [...FACT_TYPES, ...INGEST_TYPES, ...GRAPH_TYPES]),
       readCurrentValueDerivations<unknown>(tx, 'learner.cognition', 8).catch(() => []),
       readCurrentValueDerivations<unknown>(tx, 'predict.forecast', 24).catch(() => []),
     ]);
+    const { rows = [], ingests = [], graphRows = [] } = Object.groupBy(facts, ({ type }) =>
+      FACT_TYPES.has(type) ? 'rows' : GRAPH_TYPES.has(type) ? 'graphRows' : 'ingests');
     const [s, now, timeZone] = [extractStrategicStateFromFacts(rows, []), at ?? nowFn(), params?.get('timeZone') ?? undefined];
-    const { ingests = [], graphRows = [] } = Object.groupBy(
-      school.map(({ id, type, data }) => ({ id, type, data: asObj(data) })),
-      row => GRAPH_TYPES.has(row.type) ? 'graphRows' : 'ingests',
-    );
     const analyzed = analyzeSchoolIngests(ingests);
     const pulse = buildPulseAdditions(analyzed, graphRows, cognitionRows, forecastRows, now);
     const campaign = {

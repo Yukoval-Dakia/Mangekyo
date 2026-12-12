@@ -149,6 +149,9 @@ export function choice<T extends string>(value: unknown, allowed: readonly T[], 
   if (match === undefined) throw new Error(`${label}无效。`);
   return match;
 }
+export const jsonText = (value: unknown): string | undefined =>
+  value == null ? undefined : ['string', 'number', 'boolean'].includes(typeof value) ? String(value) : JSON.stringify(value);
+
 export function jsonDeepEqual(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;

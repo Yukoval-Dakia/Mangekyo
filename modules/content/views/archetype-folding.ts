@@ -1,5 +1,5 @@
 import type { ArchetypeClusterProjectionWire, FactId } from '@mangekyo/kernel';
-import { addSetValue, compareText, getOrInit, indexLatestById, purposeAllowed, pushMapValue } from './content-guard.ts';
+import { addSetValue, compareText, getOrInit, indexLatestById, purposeAllowed } from './content-guard.ts';
 import { compact, dedupeBy, dedupeStrings } from './parse.ts';
 
 export type ArchetypeFoldingMastery = 'steady' | 'due' | 'weak' | 'unknown';
@@ -64,7 +64,7 @@ function filterLatestActive<T extends { readonly id: FactId; readonly purpose?: 
 }
 
 type ClusterBucket = {
-  readonly archetypeId: FactId; title?: string; readonly members: Map<FactId, ArchetypeClusterMember['via']>;
+  readonly archetypeId: FactId; readonly members: Map<FactId, ArchetypeClusterMember['via']>;
   readonly variationDimensions: Set<string>; readonly preservedInvariants: Set<string>; readonly contrastEdges: ArchetypeClusterEdgeInput[];
 };
 
@@ -94,28 +94,53 @@ function buildContrastPairs(
     .sort((a, b) => compareText(a.leftQuestionId, b.leftQuestionId) || compareText(a.rightQuestionId, b.rightQuestionId) || compareText(a.changedCondition, b.changedCondition));
 }
 
-/** Pure data projection that folds school-paper questions into traceable archetype cluster cards. */
-export function foldArchetypeClusters(input: FoldArchetypeClustersInput): ArchetypeClusterProjection {
+/** Callers supply their own question and family keys, independently of directed spoiler rules. */
+export function questionFamilyIndex() {
+  const parent = new Map<string, string>();
+  const familyOf = (id: string): string => {
+    while (parent.has(id)) {
+      const next = parent.get(id)!;
+      const root = parent.get(next) ?? next;
+      parent.set(id, root);
+      id = root;
+    }
+    return id;
+  };
+  const link = (a: string, b: string) => {
+    const left = familyOf(a);
+    const right = familyOf(b);
+    if (left < right) parent.set(right, left);
+    if (left > right) parent.set(left, right);
+  };
+  return { familyOf, link };
+}
+
+function activeClusterInputs(input: FoldArchetypeClustersInput) {
   const requiredPurpose = input.requiredPurpose?.trim() || undefined;
   const revoked = (id: string | undefined) => id !== undefined && input.revokedIds?.has(id) === true;
-  const { active: activeQuestions, excluded: excludedQuestions } = filterLatestActive(input.questions, requiredPurpose, q => revoked(q.id) || revoked(q.sourcePaperId));
-  const { active: activeArchetypes, excluded: excludedArchetypes } = filterLatestActive(input.archetypes, requiredPurpose, a => revoked(a.id));
+  const questions = filterLatestActive(input.questions, requiredPurpose, q => revoked(q.id) || revoked(q.sourcePaperId));
+  const archetypes = filterLatestActive(input.archetypes, requiredPurpose, a => revoked(a.id));
   const retractedEdgeIds = new Set(input.edges.filter(e => e.id !== undefined && e.retracted === true).map(e => e.id!));
   const activeEdges = input.edges.filter(e =>
     e.retracted !== true && (e.id === undefined || !retractedEdgeIds.has(e.id)) && !revoked(e.id) &&
-    ![e.fromId, e.toId].some(id => revoked(id) || excludedQuestions.has(id) || excludedArchetypes.has(id)));
+    ![e.fromId, e.toId].some(id => revoked(id) || questions.excluded.has(id) || archetypes.excluded.has(id)));
+  return { activeQuestions: questions.active, activeArchetypes: archetypes.active, activeEdges, revoked };
+}
 
+/** Pure data projection that folds school-paper questions into traceable archetype cluster cards. */
+export function foldArchetypeClusters(input: FoldArchetypeClustersInput): ArchetypeClusterProjection {
+  const { activeQuestions, activeArchetypes, activeEdges, revoked } = activeClusterInputs(input);
   const buckets = new Map<FactId, ClusterBucket>();
   const ensureBucket = (archetypeId: FactId): ClusterBucket => getOrInit(buckets, archetypeId, () => {
     const arch = activeArchetypes.get(archetypeId);
     return {
       archetypeId, members: new Map(), variationDimensions: new Set(),
       preservedInvariants: new Set(cleanTokens(arch?.preserved)), contrastEdges: [],
-      ...compact({ title: arch?.title ?? activeQuestions.get(archetypeId)?.title }),
     };
   });
+  const memberships = new Map<FactId, Set<FactId>>();
   const addMember = (bucket: ClusterBucket, questionId: FactId, via: ArchetypeClusterMember['via']) => {
-    if (!activeQuestions.has(questionId)) return;
+    addSetValue(memberships, questionId, bucket.archetypeId);
     const prev = bucket.members.get(questionId);
     if (prev === undefined || clusterViaPriority[via] < clusterViaPriority[prev]) bucket.members.set(questionId, via);
   };
@@ -126,31 +151,21 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
   };
   for (const archetypeId of activeArchetypes.keys()) ensureBucket(archetypeId);
 
-  const layer1ByQuestion = new Map<FactId, Set<FactId>>();
   for (const edge of activeEdges) {
     if ((edge.kind !== 'instance_of' && edge.kind !== 'canonical_archetype') || !activeQuestions.has(edge.fromId)) continue;
     const bucket = ensureBucket(edge.toId);
-    addMember(bucket, edge.fromId, 'instance_of');
     collectEdgeMeta(bucket, edge);
-    addSetValue(layer1ByQuestion, edge.fromId, edge.toId);
-    if (activeQuestions.has(edge.toId)) {
-      addMember(bucket, edge.toId, 'instance_of');
-      addSetValue(layer1ByQuestion, edge.toId, edge.toId);
+    for (const id of [edge.fromId, edge.toId]) {
+      if (!activeQuestions.has(id)) continue;
+      addMember(bucket, id, 'instance_of');
     }
   }
 
   const variantEdges = activeEdges.filter(edge => edge.kind === 'variant_of' && edge.fromId !== edge.toId);
-  const parent = new Map<string, string>();
-  const find = (node: string): string => {
-    const cur = parent.get(node) ?? node;
-    const root = cur === node ? node : find(cur);
-    parent.set(node, root);
-    return root;
-  };
+  const families = questionFamilyIndex();
   const adjacency = new Map<string, Set<string>>();
   const link = (left: string, right: string) => {
-    const [lr, rr] = [find(left), find(right)];
-    if (lr !== rr) parent.set(compareText(lr, rr) < 0 ? rr : lr, compareText(lr, rr) < 0 ? lr : rr);
+    families.link(left, right);
     addSetValue(adjacency, left, right);
     addSetValue(adjacency, right, left);
   };
@@ -163,51 +178,36 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
       link(tk, `f:${family}`);
     }
   }
-  const componentNodes = new Map<string, Set<string>>();
-  for (const node of parent.keys()) addSetValue(componentNodes, find(node), node);
-  const componentEdges = new Map<string, ArchetypeClusterEdgeInput[]>();
-  for (const edge of variantEdges) pushMapValue(componentEdges, find(`q:${edge.fromId}`), edge);
+  const componentNodes = Map.groupBy(adjacency.keys(), families.familyOf);
+  const componentEdges = Map.groupBy(variantEdges, edge => families.familyOf(`q:${edge.fromId}`));
 
   for (const root of [...componentNodes.keys()].sort(compareText)) {
     const nodes = componentNodes.get(root)!;
     const edgesInComp = componentEdges.get(root) ?? [];
     const compQuestions: FactId[] = [];
     const touched = new Set<FactId>();
+    const nearest = new Map<string, Set<FactId>>();
     for (const node of nodes) {
       if (!node.startsWith('q:')) continue;
       const id = node.slice(2) as FactId;
-      if (activeQuestions.has(id)) {
-        compQuestions.push(id);
-        for (const archId of layer1ByQuestion.get(id) ?? []) touched.add(archId);
-      }
-      if (activeArchetypes.has(id) || buckets.has(id)) touched.add(id);
+      if (activeQuestions.has(id)) compQuestions.push(id);
+      const direct = memberships.get(id);
+      if (buckets.has(id)) touched.add(id);
+      for (const archId of direct ?? []) touched.add(archId);
+      if (direct?.size === 1) nearest.set(node, new Set(direct));
+      else if (!direct && buckets.has(id)) nearest.set(node, new Set([id]));
     }
     compQuestions.sort(compareText);
     if (!compQuestions.length) continue;
     if (touched.size <= 1) {
       if (touched.size === 0 && compQuestions.length < 2) continue;
-      const archId = touched.size === 1 ? [...touched][0]! : compQuestions[0]!;
-      const bucket = ensureBucket(archId);
-      if (touched.size === 0) bucket.title ??= activeQuestions.get(archId)!.title;
+      const bucket = ensureBucket(touched.values().next().value ?? compQuestions[0]!);
       for (const qId of compQuestions) addMember(bucket, qId, 'variant_of');
       for (const edge of edgesInComp) collectEdgeMeta(bucket, edge);
       continue;
     }
-    const distance = new Map<string, number>();
-    const nearest = new Map<string, Set<FactId>>();
-    const queue: string[] = [];
-    const seed = (nodeKey: string, archIds: Iterable<FactId>) => {
-      if (distance.has(nodeKey)) return;
-      distance.set(nodeKey, 0);
-      nearest.set(nodeKey, new Set(archIds));
-      queue.push(nodeKey);
-    };
-    for (const qId of compQuestions) if (layer1ByQuestion.get(qId)?.size === 1) seed(`q:${qId}`, layer1ByQuestion.get(qId)!);
-    for (const node of [...nodes].sort(compareText)) {
-      if (!node.startsWith('q:')) continue;
-      const id = node.slice(2) as FactId;
-      if (!layer1ByQuestion.has(id) && (activeArchetypes.has(id) || buckets.has(id))) seed(node, [id]);
-    }
+    const queue = [...nearest.keys()];
+    const distance = new Map(queue.map(node => [node, 0]));
     for (let head = 0; head < queue.length; head++) {
       const cur = queue[head]!;
       const [nextDist, curArchs] = [distance.get(cur)! + 1, nearest.get(cur)!];
@@ -221,37 +221,45 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
       }
     }
     for (const qId of compQuestions) {
-      const matched = layer1ByQuestion.has(qId) ? undefined : nearest.get(`q:${qId}`);
+      const matched = memberships.has(qId) ? undefined : nearest.get(`q:${qId}`);
       if (matched?.size === 1) addMember(ensureBucket([...matched][0]!), qId, 'variant_of');
     }
     for (const edge of edgesInComp) {
-      for (const bucket of buckets.values()) {
-        const has = (id: FactId) => bucket.members.has(id) || id === bucket.archetypeId;
-        if (has(edge.fromId) && has(edge.toId)) collectEdgeMeta(bucket, edge);
+      const from = memberships.get(edge.fromId);
+      for (const id of from?.has(edge.fromId) ? from : [edge.fromId, ...(from ?? [])]) {
+        const bucket = buckets.get(id);
+        if (bucket && (edge.toId === id || bucket.members.has(edge.toId))) collectEdgeMeta(bucket, edge);
       }
     }
   }
 
-  const conceptsByNode = new Map<FactId, Set<FactId>>();
-  for (const node of [...activeQuestions.values(), ...activeArchetypes.values()]) {
-    for (const cId of node.conceptIds ?? []) if (!revoked(cId)) addSetValue(conceptsByNode, node.id, cId);
-  }
-  for (const edge of activeEdges) if (edge.kind === 'targets_concept') addSetValue(conceptsByNode, edge.fromId, edge.toId);
-  const assigned = new Set<FactId>();
-  const clusterConcepts = new Map<FactId, Set<FactId>>();
-  for (const bucket of buckets.values()) {
-    const concepts = new Set<FactId>(conceptsByNode.get(bucket.archetypeId) ?? []);
-    for (const memberId of bucket.members.keys()) {
-      assigned.add(memberId);
-      for (const cId of conceptsByNode.get(memberId) ?? []) concepts.add(cId);
+  assignSharedConcepts();
+  function assignSharedConcepts() {
+    const conceptsByNode = new Map<FactId, Set<FactId>>();
+    for (const node of [...activeQuestions.values(), ...activeArchetypes.values()]) {
+      for (const cId of node.conceptIds ?? []) if (!revoked(cId)) addSetValue(conceptsByNode, node.id, cId);
     }
-    if (concepts.size) clusterConcepts.set(bucket.archetypeId, concepts);
-  }
-  for (const qId of [...activeQuestions.keys()].sort(compareText)) {
-    const qConcepts = assigned.has(qId) ? undefined : conceptsByNode.get(qId);
-    if (!qConcepts?.size) continue;
-    const matched = [...clusterConcepts].filter(([, cs]) => [...qConcepts].some(c => cs.has(c))).map(([id]) => id);
-    if (matched.length === 1) addMember(buckets.get(matched[0]!)!, qId, 'shared_concept');
+    for (const edge of activeEdges) if (edge.kind === 'targets_concept') addSetValue(conceptsByNode, edge.fromId, edge.toId);
+    // Freeze ownership before assigning residual questions. Null means multiple families share a concept.
+    const owner = new Map<FactId, ClusterBucket | null>();
+    for (const bucket of buckets.values()) {
+      for (const id of [bucket.archetypeId, ...bucket.members.keys()]) {
+        for (const concept of conceptsByNode.get(id) ?? []) {
+          const previous = owner.get(concept);
+          owner.set(concept, previous === undefined || previous === bucket ? bucket : null);
+        }
+      }
+    }
+    residual: for (const [qId, concepts] of conceptsByNode) {
+      if (memberships.has(qId) || !activeQuestions.has(qId)) continue;
+      let candidate: ClusterBucket | undefined;
+      for (const concept of concepts) {
+        const match = owner.get(concept);
+        if (match === null || (match && candidate && match !== candidate)) continue residual;
+        candidate ??= match;
+      }
+      if (candidate) addMember(candidate, qId, 'shared_concept');
+    }
   }
 
   const cards: ArchetypeClusterCard[] = [];
@@ -264,7 +272,8 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
       const q = activeQuestions.get(qId)!;
       return { id: q.id, title: q.title, mastery: q.mastery ?? 'unknown', via: bucket.members.get(qId)!, ...compact({ sourcePaperId: q.sourcePaperId, sourcePaperTitle: q.sourcePaperTitle }) };
     });
-    const title = activeArchetypes.get(bucket.archetypeId)?.title ?? activeQuestions.get(bucket.archetypeId)?.title ?? bucket.title ?? coveredQuestions[0]!.title;
+    const title = activeArchetypes.get(bucket.archetypeId)?.title ??
+      activeQuestions.get(bucket.archetypeId)?.title ?? coveredQuestions[0]!.title;
     const preservedInvariants = [...bucket.preservedInvariants].sort(compareText);
     const contrastPairs = buildContrastPairs(bucket, title, preservedInvariants, activeQuestions);
     allContrastPairs.push(...contrastPairs);

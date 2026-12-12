@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import {
   configureSpeechPause,
@@ -17,13 +16,11 @@ import {
   synthesizeSpeechStream,
   ttsBaseUrl,
   type SynthesisTransportOptions,
-  type TtsAudioFormat,
   type TtsResolvedProtocol,
   type TtsStoredSettings,
 } from '@mangekyo/executor-llm-transport';
-import type { ProviderProfile } from '@mangekyo/executor-llm-transport/settings';
 import type { RoutePack } from '../core/context.ts';
-import { RequestError, sendJson } from '../core/endpoint-kit.ts';
+import { RequestError, requestError, sendJson } from '../core/endpoint-kit.ts';
 import { readHttpJsonObject } from '../core/http-kit.ts';
 import { readSpeechSettings, readWorkspaceAccess, updateSpeechSettings, workspaceGrantRevision } from '../core/settings.ts';
 import {
@@ -52,40 +49,37 @@ const readGrantedRoutes = async (): Promise<WorkspaceRoutes> =>
 function runtimeTtsConfig(
   { settings, ttsApiKey }: Awaited<ReturnType<typeof readSpeechSettings>>,
   grantedRoutes: WorkspaceRoutes,
-): TtsRuntimeConfig {
+): TtsRuntimeConfig | TtsUnavailableError['code'] {
   const stored = settings.tts ?? defaultTtsSettings();
-  if (!stored.enabled) throw new TtsUnavailableError('tts_disabled');
+  if (!stored.enabled) return 'tts_disabled';
+  const resolve = (source: TtsRuntimeConfig['source'], label: string, baseUrl: string, apiKey: string, model = stored.model) => {
+    const next = { ...stored, baseUrl, model };
+    return { ...next, apiKey, source, label, resolvedProtocol: resolveTtsProtocol(next) };
+  };
   const custom = stored.mode === 'custom';
   const baseUrl = process.env.MANGEKYO_TTS_BASE_URL?.trim() || (custom ? stored.baseUrl : '');
   const apiKey = (custom ? ttsApiKey : '') || process.env.MANGEKYO_TTS_API_KEY?.trim();
-  if (baseUrl && apiKey) {
-    const next = { ...stored, baseUrl: ttsBaseUrl(baseUrl) };
-    return {
-      ...next,
-      apiKey,
-      resolvedProtocol: resolveTtsProtocol(next),
-      source: custom ? 'custom' : 'env',
-      label: custom ? '自定义语音服务' : '环境变量语音服务',
-    };
+  if (baseUrl && apiKey)
+    return resolve(custom ? 'custom' : 'env', custom ? '自定义语音服务' : '环境变量语音服务', ttsBaseUrl(baseUrl), apiKey);
+  if (stored.mode !== 'inherit') return 'tts_unconfigured';
+  const selected = settings.routes?.tts;
+  const active = settings.providers.find(p => p.id === settings.activeProviderId);
+  const candidates = selected ? [active] : [active, ...settings.providers.filter(p => p !== active)];
+  for (const p of candidates) {
+    if (p?.protocol !== 'openai' || !p.baseUrl.trim() || !p.apiKey.trim()) continue;
+    // 继承的模型只读取已获准访问学习记录的 provider，撤权或未授权一律不发送朗读文本。
+    if (workspaceGrantRevision(grantedRoutes, p))
+      return resolve('inherited', p.label, p.baseUrl, p.apiKey, selected ? p.model : stored.model);
   }
-  if (stored.mode === 'inherit') {
-    const selected = settings.routes?.tts;
-    const active = settings.providers.find(p => p.id === settings.activeProviderId);
-    const candidates: (ProviderProfile | undefined)[] = selected ? [active] : [active, ...settings.providers.filter(p => p !== active)];
-    for (const p of candidates) {
-      if (!p || p.protocol !== 'openai' || !p.baseUrl.trim() || !p.apiKey.trim()) continue;
-      // 继承的模型只读取已获准访问学习记录的 provider，撤权或未授权一律不发送朗读文本。
-      if (!workspaceGrantRevision(grantedRoutes, p)) continue;
-      const next = { ...stored, baseUrl: p.baseUrl, model: selected ? p.model : stored.model };
-      return { ...next, apiKey: p.apiKey, source: 'inherited', resolvedProtocol: resolveTtsProtocol(next), label: p.label };
-    }
-  }
-  throw new TtsUnavailableError('tts_unconfigured');
+  return 'tts_unconfigured';
 }
 
 export { defaultTtsSettings };
-export const resolveTtsRuntimeConfig = async (): Promise<TtsRuntimeConfig> =>
-  runtimeTtsConfig(await readSpeechSettings(), await readGrantedRoutes());
+export const resolveTtsRuntimeConfig = async (): Promise<TtsRuntimeConfig> => {
+  const config = runtimeTtsConfig(await readSpeechSettings(), await readGrantedRoutes());
+  if (typeof config === 'string') throw new TtsUnavailableError(config);
+  return config;
+};
 export const getTtsSettings = async () => publicSpeech(await readSpeechSettings(), await readGrantedRoutes());
 
 const voiceConfigId = (c: TtsRuntimeConfig) =>
@@ -95,12 +89,8 @@ const voiceConfigId = (c: TtsRuntimeConfig) =>
 
 function publicSpeech(loaded: Awaited<ReturnType<typeof readSpeechSettings>>, grantedRoutes: WorkspaceRoutes) {
   const stored = loaded.settings.tts ?? defaultTtsSettings();
-  let resolved: TtsRuntimeConfig | undefined;
-  try {
-    resolved = runtimeTtsConfig(loaded, grantedRoutes);
-  } catch (error) {
-    if (!(error instanceof TtsUnavailableError)) throw error;
-  }
+  const config = runtimeTtsConfig(loaded, grantedRoutes);
+  const resolved = typeof config === 'string' ? undefined : config;
   return {
     ...stored,
     hasApiKey: Boolean(loaded.ttsApiKey),
@@ -191,39 +181,34 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
   const cacheDir = options.cacheDir ?? DEFAULT_TTS_CACHE_DIR;
   rememberTtsCacheDir(cacheDir);
   return kit => {
-    kit.get('/api/tts/settings', async () => publicSpeech(await readSpeechSettings(), await readGrantedRoutes()));
-    kit.post('/api/tts/settings', input => saveTtsSettings(input));
-    kit.raw('POST', '/api/tts/speak', async (req, res: ServerResponse) => {
+    kit.get('/api/tts/settings', getTtsSettings);
+    kit.post('/api/tts/settings', saveTtsSettings);
+    kit.raw('POST', '/api/tts/speak', async (req, res) => {
       const controller = new AbortController();
       const close = () => controller.abort();
       res.once('close', close);
       try {
-        const input = await readHttpJsonObject(req, (status, message, code) => new RequestError(status, message, code), 32_768);
+        const input = await readHttpJsonObject(req, requestError, 32_768);
         const turnOnly = input.purpose === 'turn_only';
-        if (
-          (input.purpose !== undefined && input.purpose !== 'learning' && !turnOnly) ||
-          input.sourceId !== undefined ||
-          input.turnId !== undefined ||
-          input.segmentId !== undefined
-        ) {
+        const hasReference = ['sourceId', 'turnId', 'segmentId'].some(key => input[key] !== undefined);
+        if (hasReference || (input.purpose !== undefined && input.purpose !== 'learning' && !turnOnly))
           throw new RequestError(403, '此素材的朗读用途无法确认。', 'tts_purpose_denied');
-        }
         const text = typeof input.text === 'string' ? input.text.trim() : '';
         if (!text || text.length > 4096) throw new RequestError(400, '朗读文本须为 1–4096 个字符。', 'invalid_tts_text');
-        if (input.voice !== undefined && (typeof input.voice !== 'string' || !input.voice.trim() || input.voice.trim().length > 80))
+        const requestedVoice = typeof input.voice === 'string' ? input.voice.trim() : input.voice;
+        if (requestedVoice !== undefined && (typeof requestedVoice !== 'string' || !requestedVoice || requestedVoice.length > 80))
           throw new RequestError(400, '声音名称须为 1–80 个字符。');
         if (input.instructions !== undefined && (typeof input.instructions !== 'string' || input.instructions.length > 400))
           throw new RequestError(400, '朗读风格指令不能超过 400 个字符。');
         await checkPause();
-        const config = runtimeTtsConfig(await readSpeechSettings(), await readGrantedRoutes());
-        const voice = typeof input.voice === 'string' ? input.voice.trim() : config.voice;
-        const speed = input.speed === undefined ? config.speed : input.speed;
+        const config = await resolveTtsRuntimeConfig();
+        const voice = requestedVoice ?? config.voice;
+        const { speed = config.speed, format = config.format } = input;
         if (typeof speed !== 'number' || !Number.isFinite(speed) || speed < 0.5 || speed > 2)
           throw new RequestError(400, '语速须为 0.5–2.0。');
-        const format = (input.format === undefined ? config.format : input.format) as TtsAudioFormat;
         if (format !== 'mp3' && format !== 'opus' && format !== 'wav') throw new RequestError(400, '音频格式须为 mp3、opus 或 wav。');
-        const instructions = typeof input.instructions === 'string' ? input.instructions : config.instructions;
-        const request = { ...config, protocol: config.resolvedProtocol, text, voice, format, speed, instructions };
+        const instructions = input.instructions ?? config.instructions;
+        const request = { ...config, protocol: config.resolvedProtocol, text, voice, format, speed, instructions } as const;
         const pcm = acceptsPcm(req.headers.accept) && supportsPcmSpeech(request);
         if (turnOnly && !pcm) throw new RequestError(409, '仅本轮朗读需要流式语音配置。', 'tts_pcm_required');
         const cacheable = !turnOnly && input.cacheAudio !== false;
@@ -241,8 +226,9 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
             audio = { bytes: cached, format: speechOutputFormat(config.resolvedProtocol, format), protocol: config.resolvedProtocol };
         }
         const cacheHit = Boolean(audio);
+        if (!audio) await checkPause();
+        const transport = { ...options, signal: controller.signal };
         if (!audio && pcm) {
-          await checkPause();
           let nextCareCheck = 0;
           await synthesizeSpeechStream(
             request,
@@ -263,14 +249,13 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
               if (bytes.length + 5 > maxPcmFrameBytes) throw new Error('Oversized PCM chunk');
               if (!res.write(pcmFrame(0, bytes))) await once(res, 'drain', { signal });
             },
-            { ...options, signal: controller.signal },
+            transport,
           );
           res.end(pcmFrame(1));
           return;
         }
         if (!audio) {
-          await checkPause();
-          audio = await synthesizeSpeech(request, { ...options, signal: controller.signal });
+          audio = await synthesizeSpeech(request, transport);
           if (cacheable) {
             putCachedSpeech(key, audio);
             await mkdir(cacheDir, { recursive: true, mode: 0o700 }).catch(() => {});

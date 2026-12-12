@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { providerIdentifier, providerViews, type StoredRoute } from '@mangekyo/teaching/workspace-provider-grants';
 import {
-  commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied, isFactUnavailable, mapKernelError,
+  commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied, mapKernelError,
   readFactCommandBirth, stableId, type CommandHooks, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot,
   type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -12,13 +12,11 @@ import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookPresentationType } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
-import { WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
+import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import {
-  allowedTypes, categories, encodeCursor, itemOf, purposesOf, workspaceCatalogPage, workspaceCatalogQuery,
+  activityQuestions, allowedTypes, categories, displayOf, encodeCursor, itemOf, purposesOf, workspaceCatalogPage, workspaceCatalogQuery,
   WorkspaceCatalogInputError, workspaceRecordPage,
 } from '@mangekyo/module-activity/views/workspace';
-import { activityQuestions } from '@mangekyo/module-activity/views/workspace';
-import { displayOf } from '@mangekyo/module-activity/views/workspace';
 import { setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType, WorkspaceInputError, workspaceTeachingUse } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
@@ -40,34 +38,28 @@ import { studioHost, studioLearner, syntheticStudyRecords, ulidExact } from '../
 import { materialIntakeLink } from '../core/reading.ts';
 import { loadRecordFlowSnapshot, readWorkspaceRecordFlow } from '../core/record-flow.ts';
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from '../core/settings.ts';
-import { readWorkspaceAccessRow, workspaceAccessCatalog, type WorkspaceAccessRow } from '@mangekyo/module-activity/views/workspace-catalog';
+import {
+  readWorkspaceAccessRow, readWorkspaceAccessRows, workspaceAccessCatalog, type WorkspaceAccessRow,
+} from '@mangekyo/module-activity/views/workspace-catalog';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence, resolveSource } from '../knowledge/source-read.ts';
+import { trySync } from '../core/read-support.ts';
 import { workspaceQuery } from '../knowledge/workspace-read.ts';
 
 export { workspaceGrantRevision, type WorkspaceProviderView } from '@mangekyo/teaching/workspace-provider-grants';
-export { displayOf } from '@mangekyo/module-activity/views/workspace';
-export { syntheticStudyRecords } from '../core/identity.ts';
+export { displayOf, syntheticStudyRecords };
 export { externalTeachingRecipients, loadWorkspaceAccessRoutes } from '../core/settings.ts';
 
-
-async function loadProviderViews() {
-  const [settings, stored] = await Promise.all([loadSettings(), readWorkspaceAccess()]);
-  return { settings, stored, providers: providerViews(settings, stored) };
-}
 
 async function resolveLearnerSources(
   tx: ReadTransaction, target: unknown, check: ExternalSourceCheck, track?: (fact: FactSnapshot) => void,
 ) {
   const sources: FactSnapshot[] = [];
-  const res = await resolveSource(tx, target, {
-    recipient: 'learner',
-    track(fact) {
-      sources.push(fact);
-      track?.(fact);
-    },
-  });
-  if (!res) return undefined;
-  for (const fact of sources) await check(fact);
+  const res = await resolveSource(tx, target, { recipient: 'learner', track: fact => sources.push(fact) });
+  if (!res) return;
+  for (const fact of sources) {
+    track?.(fact);
+    await check(fact);
+  }
   return res;
 }
 
@@ -115,12 +107,12 @@ export function openWorkspaceAccess(
         return null;
       return { display: displayOf(row.type, snapshot.value), purposes, fact: snapshot };
     } catch (error) {
-      if (isFactUnavailable(error) || error instanceof WorkbookSourceMismatch) return null;
+      if (isWorkbookUnavailable(error)) return null;
       throw error;
     }
   }
 
-  const isVisibleRow = (row: WorkspaceAccessRow | null): row is WorkspaceAccessRow =>
+  const isVisibleRow = (row: WorkspaceAccessRow | null | undefined): row is WorkspaceAccessRow =>
     Boolean(row && allowedTypes.has(row.type) && !(row.type === studyRecordType && syntheticStudyRecords.has(row.id)));
   const translate = (error: unknown): Error =>
     isRequestError(error)
@@ -139,8 +131,8 @@ export function openWorkspaceAccess(
             });
 
   const providerList = async () => {
-    const { settings, providers } = await loadProviderViews();
-    return { activeProviderId: settings.activeProviderId, providers };
+    const [settings, stored] = await Promise.all([loadSettings(), readWorkspaceAccess()]);
+    return { activeProviderId: settings.activeProviderId, providers: providerViews(settings, stored) };
   };
 
   return {
@@ -183,7 +175,8 @@ export function openWorkspaceAccess(
             syntheticRecords: [...syntheticStudyRecords],
           });
           const visible: { row: WorkspaceAccessRow; read: NonNullable<Awaited<ReturnType<typeof readDisplay>>> }[] = [];
-          for (const row of rows.slice(0, limit)) {
+          const page = rows.slice(0, limit);
+          for (const row of page) {
             const read = await readDisplay(tx, row, check);
             if (read) visible.push({ row, read });
           }
@@ -191,7 +184,7 @@ export function openWorkspaceAccess(
             ? summarizeRecordFlowForList(visible.map(v => v.row.id), await loadRecordFlowSnapshot(tx, syntheticStudyRecords))
             : {};
           return {
-            rows: visible, flowSummaries, last: rows.slice(0, limit).at(-1), hasMore: rows.length > limit,
+            rows: visible, flowSummaries, last: page.at(-1), hasMore: rows.length > limit,
             trigramUnavailable: Boolean(query && trigramUnavailable),
           };
         }),
@@ -214,12 +207,7 @@ export function openWorkspaceAccess(
       const itemId = requireFactId(id);
       const rawRef = params.get('ref');
       if (rawRef !== null) {
-        let ref: ReturnType<typeof sourceRefV1>;
-        try {
-          ref = sourceRefV1(JSON.parse(rawRef));
-        } catch {
-          throw requestError(400, '工作区版本引用无效。');
-        }
+        const ref = trySync(() => sourceRefV1(JSON.parse(rawRef)));
         if (ref?.fact.id !== itemId) throw requestError(400, '工作区版本引用无效。');
         const record = await confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
           if (ref.fact.type === knowledgeEdgeType) return (await openKnowledgeEdge(tx, ref, { recipient: 'learner' }))?.value;
@@ -245,8 +233,10 @@ export function openWorkspaceAccess(
         const visual = offset === 0 && page.kind === 'concept' && (await resolveLearnerSources(tx, read.fact.ref.id, check))
           ? enhanceRecordPage(page, read.fact) : page;
         const related: { id: string; title: string }[] = [];
-        for (const linkedId of read.display.links ?? []) {
-          const linked = await readWorkspaceAccessRow(tx, factId(linkedId));
+        const links = (read.display.links ?? []).map(id => factId(id));
+        const rows = await readWorkspaceAccessRows(tx, links);
+        for (const linkedId of links) {
+          const linked = rows.get(linkedId);
           const target = isVisibleRow(linked) ? await readDisplay(tx, linked, check) : null;
           if (target) related.push({ id: linkedId, title: target.display.title });
         }

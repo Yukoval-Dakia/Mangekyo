@@ -157,3 +157,16 @@ describe('modules/learner/views/authoring-basis', () => {
     expect(mistake.concept).toBeUndefined();
   });
 });
+
+it('preserves prompt order and deduplicates before capping, excluding held papers and their snippets', () => {
+  const papers = [P_LENZ, id('B3')].map((paperId, index) => flowFact(paperId, 'activity.workbookPaper', '14', {
+    title: '电磁练习卷',
+    questions: Array.from({ length: 16 }, (_, i) => ({ id: String(i), prompt: index ? '封存题' : '电磁题' + Math.max(0, i - 1) })),
+  }));
+  const result = buildAuthoringBasis({
+    topic: '电磁练习卷', snap: indexRecordFlowSnapshot(papers, []), heldFactIds: new Set([id('B3')]),
+  });
+  expect(result.existingQuestionPrompts).toEqual(Array.from({ length: 12 }, (_, i) => '电磁题' + i));
+  expect(result.sourceSnippets.map(item => item.id)).toEqual([P_LENZ]);
+  expect(result.witnessFactIds).toEqual([P_LENZ]);
+});

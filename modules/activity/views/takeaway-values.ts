@@ -1,7 +1,8 @@
-import { commandId, factId, type CommandId, type FactId, type Tick } from '@mangekyo/kernel';
+import { commandId, factId, type FactId, type Tick } from '@mangekyo/kernel';
 import { helpRef, type HelpRef } from './help-exposure-values.ts';
 import {
-  isPositiveRevision, isTick, ITEM_ID_PATTERN, optionalRecord, patternParser, REQUEST_ID_PATTERN, textValue, tryOr, utcTimestamp,
+  isNonEmptyString, isPositiveRevision, isTick, ITEM_ID_PATTERN, optionalRecord, patternParser, REQUEST_ID_PATTERN,
+  textValue, tryOr, utcTimestamp,
 } from './validation.ts';
 import { object } from './study-values.ts';
 
@@ -76,13 +77,12 @@ export function isOwnWordsClaim(
     const scope = object(row.scope);
     const basis = Array.isArray(scope.basis) ? scope.basis : [];
     const anchor = optionalRecord(scope.anchor);
-    const objectId = scope.object === undefined || typeof scope.object === 'string' ? scope.object as string | undefined : undefined;
-    if (scope.object !== undefined && objectId === undefined) return false;
-    const validSavedAt = row.savedAt === undefined || Boolean(utcTimestamp(row.savedAt, () => new Error('invalid'), true));
-    return validSavedAt && row.version === 1 && row.authority === 'directive' && row.category === 'claim' &&
+    const objectId = scope.object;
+    if (objectId !== undefined && typeof objectId !== 'string') return false;
+    if (row.savedAt !== undefined) utcTimestamp(row.savedAt, () => new Error('口诀保存时间无效。'), true);
+    return row.version === 1 && row.authority === 'directive' && row.category === 'claim' &&
       row.origin === 'learner' && row.action === 'remember' && row.sticky === true &&
-      row.valid_until === null && typeof row.text === 'string' && row.text.trim() !== '' &&
-      row.text.length <= takeawayTextLimit && Array.isArray(row.evidence_refs) &&
+      row.valid_until === null && isNonEmptyString(row.text) && row.text.length <= takeawayTextLimit && Array.isArray(row.evidence_refs) &&
       row.evidence_refs.length === 0 && row.supersedes === null && scope.kind === 'object' &&
       (!conceptId || objectId === conceptId) &&
       (targetItemId === undefined || (anchor?.itemId === targetItemId && anchor?.paperId === paperId)) &&

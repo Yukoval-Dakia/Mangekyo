@@ -147,7 +147,7 @@ export function openCapturePapers(
     kind: 'workbook' | 'posttest' | 'question' | 'textbook' | 'photo' | 'pdf',
   ) {
     const definition = { source: { id: fact.ref.id, rev: fact.ref.rev }, epoch: fact.accessEpoch, layout: { lines: 60, columns: 80 } };
-    await admitSource(tx, read, definition);
+    await admitSource(tx, read, definition, fact);
     const project = async ({ layout, ...ref }: paperOps.PaperIssuance) => ({
       kind, title: (await paperOps.projectNewPaper(read, { layout, ...ref })).title, ...ref,
     });
@@ -196,8 +196,10 @@ export function openCapturePapers(
     await command('capture.collectPaper', data as k.Json);
     if ((await paperOps.collectPaperWrites(read, data)).length) throw stale();
     const run = await read.fact(runId, { mode: 'following' });
-    if (run.type !== paperOps.paperRunType || paperOps.paperRun(run.value).issuanceId !== data.issuanceId) throw stale();
-    return { run, receipt: paperOps.paperCollectionReceipt(data, runId, run.ref.rev) };
+    if (run.type !== paperOps.paperRunType) throw stale();
+    const collected = paperOps.paperRun(run.value);
+    if (collected.issuanceId !== data.issuanceId) throw stale();
+    return { collected, receipt: paperOps.paperCollectionReceipt(data, runId, run.ref.rev) };
   }
   async function present(tx: k.ReadTransaction, read: k.ReadContext, command: PaperStudioCommand, id: k.FactId, permit?: k.FactId) {
     const { issue, source, printed } = await openIssued(tx, read, id);
@@ -404,10 +406,8 @@ export function openCapturePapers(
         await assertUnburned(tx, 'command', [upload.command]);
       };
       const scope = externalScope(db, { readOnly: true });
-      const reviewBasis = async (tx: k.ReadTransaction, external = scope.check(tx)) => {
-        await check(tx);
-        return printedBasis(tx, learnerRead(tx, external), assignment.issuanceId, assignment.page);
-      };
+      const reviewBasis = (tx: k.ReadTransaction, external = scope.check(tx)) =>
+        printedBasis(tx, learnerRead(tx, external), assignment.issuanceId, assignment.page);
       const basis =
         upload.bytes && (selectedPurpose === 'learning' || selectedPurpose === 'teaching')
           ? await paperRequest(() =>
@@ -425,11 +425,12 @@ export function openCapturePapers(
       const bytes = upload.bytes;
       const extracted = syncVision && basis && bytes && visionConfig
         ? await paperRequest(() => vision.extract({ ...upload.original, bytes }, visionConfig, assignment.page, basis.allowed, async tx => {
+            await check(tx);
             await authorize(tx);
             if (await readRecordedCommand(tx, upload.command)) throw stale();
           }, upload.signal))
         : undefined;
-      const persisted = await write(
+      return write(
         async (read, command, tx) => {
           await check(tx);
           const prior = await readRecordedCommand(tx, upload.command);
@@ -448,8 +449,8 @@ export function openCapturePapers(
             upload.deletionWatermark,
           );
           await readIssuance(tx, read, assignment.issuanceId);
-          const { run, receipt } = await collect(read, command, { ...assignment, source });
-          const target = paperOps.paperRun(run.value).pages.find(page => page.number === assignment.page);
+          const { collected, receipt } = await collect(read, command, { ...assignment, source });
+          const target = collected.pages.find(page => page.number === assignment.page);
           if (target?.source.id !== id || target.source.rev !== sourceRev) {
             throw new hc.RequestError(409, '这页已回收。请使用原请求或另起一次作答。');
           }
@@ -462,7 +463,6 @@ export function openCapturePapers(
         },
         { issuances: [assignment.issuanceId] },
       );
-      return persisted;
     },
     collect: (body: Record<string, unknown>) => {
       const data = parseInput(() => paperOps.collectPaperInput(body));

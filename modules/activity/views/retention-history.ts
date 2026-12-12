@@ -10,7 +10,7 @@ import type { HelpRef } from './help-exposure-values.ts';
 import {
   insideFrozenPosttestWindow, posttestOpensAt, retentionPaperType, type posttestIssuance, type RetentionWindow,
 } from './retention-posttest.ts';
-import { asReadTx, optionalRecord, recordAt } from './validation.ts';
+import { asReadTx, memoAsync, optionalRecord, recordAt, sameRevisionRef } from './validation.ts';
 import type { ActivityEvidenceObservation, activityHelpProcess } from './evidence.ts';
 import { sameWorkbookJson } from './workbook-values.ts';
 
@@ -40,7 +40,7 @@ class FrozenWorkbookWitnessUnavailable extends Error {}
 
 export async function recordedWorkbookForecast(tx: ActivityEvidenceReadScope, slotType: string, id: DerivationId) {
   const [d] = await readSlotDerivations(asReadTx(tx), { slotTypes: [slotType], id, isShadow: false, limit: 1 });
-  const value = d?.effectiveTick !== null ? (d?.value as Outcome<RecordedForecast> | undefined) : undefined;
+  const value = d?.value as Outcome<RecordedForecast> | undefined;
   if (!d || d.effectiveTick === null || value?.kind !== 'value') return undefined;
   const scopeKeys = (d.scopeKeys ?? null) as Record<string, unknown> | null;
   const ev = optionalRecord(scopeKeys)?.evidenceThrough;
@@ -58,12 +58,16 @@ export function validWorkbookMethod({ method, input }: RecordedForecast, lookup:
 
 function frozenWorkbookReader(tx: ActivityEvidenceReadScope, base: ReadContext, inputs: readonly (Witness | { kind: 'slot' | 'range' })[], cutoff: Tick): ReadContext {
   const witnesses = new Map(inputs.flatMap(w => w.kind === 'fact' ? [[`${w.id}/${w.rev}/${w.mode}`, w] as const] : []));
+  // 同一冻结窗口内只复用不可变的修订出处，每次仍重开事实并核对授权代次。
+  const withinCutoff = memoAsync((id: FactId, rev: Revision) => workbookWitnessesBy(tx, [{ id, rev }], cutoff));
   return {
     ...base,
     async fact<Value = Json>(id: FactId, options: Parameters<ReadContext['fact']>[1]) {
       const snapshot = await base.fact<Value>(id, options);
       const witness = witnesses.get(`${id}/${snapshot.ref.rev}/${options.mode}`);
-      if (!witness || witness.accessEpoch !== snapshot.accessEpoch || !await workbookWitnessesBy(tx, [snapshot.ref], cutoff)) throw new FrozenWorkbookWitnessUnavailable();
+      if (!witness || witness.accessEpoch !== snapshot.accessEpoch || !await withinCutoff(snapshot.ref.id, snapshot.ref.rev)) {
+        throw new FrozenWorkbookWitnessUnavailable();
+      }
       return snapshot;
     },
   };
@@ -79,8 +83,9 @@ export async function verifiesOriginalSitting(
   const own = await recordedWorkbookForecast(tx, slotType, issuance.forecastId);
   if (!own || !validWorkbookMethod(own.forecast, lookup) || fact.ref.id !== issuanceFor(issuance.forecastId) || observation.submission.id !== attemptFor(fact.ref.id)) return false;
   const { target, window } = own.forecast.input;
-  if (own.slot_key !== issuance.forecastKey || own.effective_tick !== issuance.effectiveTick || target.paper.id !== issuance.paper.id ||
-      target.paper.rev !== issuance.paper.rev || target.itemId !== issuance.itemId || target.gradingVersion !== issuance.gradingVersion ||
+  if (own.slot_key !== issuance.forecastKey || own.effective_tick !== issuance.effectiveTick ||
+      !sameRevisionRef(target.paper, issuance.paper) || target.itemId !== issuance.itemId ||
+      target.gradingVersion !== issuance.gradingVersion ||
       window.through !== issuance.through || issuance.startedAt < posttestOpensAt(window) || !insideFrozenPosttestWindow(observation, window, own.effective_tick)) return false;
   return validatesWorkbookHistory(tx, target, observation.admittedAt, fact.ref.id, process.helpLevel === 'independent', (await readPosttestIssuanceBirth(tx, fact.ref.id))?.tick);
 }

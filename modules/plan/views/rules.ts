@@ -164,6 +164,16 @@ export function warmupTimeZone(value: unknown) {
   return zone;
 }
 
+export function savedRecipe(rules: readonly PlanRule[]) {
+  return rules.findLast(r => r.kind === 'recipe')?.recipe ?? null;
+}
+
+export function isProtectedToday(
+  item: { id: string; state?: string; date?: string }, locked: ReadonlySet<string>, day: string | undefined,
+) {
+  return locked.has(item.id) || item.state === 'in-progress' || (item.state === 'completed' && item.date === day);
+}
+
 export function sameWarmupOpen(a: { kind: string; id: string; rev: number } | null, b: WarmupOpen) {
   return a !== null && a.kind === b.kind && a.id === b.id && a.rev === b.rev;
 }

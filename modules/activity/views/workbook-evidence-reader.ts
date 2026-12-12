@@ -7,7 +7,7 @@ import { RequestError } from '@mangekyo/module-capture/views/request';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import type { AssessmentResult, AssessmentRevisionRef } from './assessment-values.ts';
 import {
-  openMountedWorkbookItems, readActivityHelpEvents, readActivitySubmissionBirth,
+  openMountedWorkbookItems, readActivityHelpEvents, verifiedWorkbookBirth,
   readControlledWorkbookHelp, readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy,
   type ActivityEvidenceReadScope, type ActivityFactReader,
 } from './evidence-read.ts';
@@ -21,7 +21,7 @@ import { asReadTx, catchUnavailable } from './validation.ts';
 import { activityHelpProcess } from './evidence.ts';
 import { projectHelpExposure } from './help-exposure.ts';
 import { formalItemOutcome } from './workbook.ts';
-import { feedbackOf, questionOf, releaseItemOf } from './workbook-read-helpers.ts';
+import { feedbackOutcome, questionOf, releaseItemOf } from './workbook-read-helpers.ts';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
   type WorkbookAttempt, type WorkbookSourceQuestionRef,
@@ -149,8 +149,8 @@ export async function readWorkbookEvidence<Tx extends ActivityEvidenceReadScope>
   const controlled = submission.type === posttestSubmissionType;
   if (!controlled && submission.type !== workbookAttemptType) throw new RequestError(422, '需要正式交卷记录。');
   const attempt = workbookAttempt(submission.value);
-  const birth = await readActivitySubmissionBirth(tx, submission.ref, submission.type);
-  if (!birth?.unchanged || birth.submittedAt !== attempt.submittedAt || controlled !== opened.sealed) {
+  const birth = await verifiedWorkbookBirth(tx, submission, attempt.submittedAt);
+  if (!birth || controlled !== opened.sealed) {
     throw new RequestError(422, '交卷和冻结卷面的题项或判分条件不一致。');
   }
   const release = controlled
@@ -209,10 +209,9 @@ export async function readWorkbookEvidence<Tx extends ActivityEvidenceReadScope>
     );
     formal = formalItemOutcome(paper, target.itemId, saved);
   }
-  const rawResult = feedbackOf(attempt, target.itemId)?.result;
   const result = appeal
     ? appeal.verdict === 'correct' ? ('correct' as const) : ('incorrect' as const)
-    : formal ? formal.result : rawResult === 'correct' || rawResult === 'incorrect' ? rawResult : ('unknown' as const);
+    : formal?.result ?? feedbackOutcome(attempt, target.itemId);
   const scoreNorm = appeal?.score ? appeal.score.earned / appeal.score.maximum : formal?.scoreNorm;
   return {
     observation: {

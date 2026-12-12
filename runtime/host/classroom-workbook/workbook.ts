@@ -31,7 +31,9 @@ import {
   buildDerivationEcfView, buildStepRepairRevisionInput, revalidateRepairedChain,
 } from '@mangekyo/module-activity/views/derivation-ecf';
 import { posttestIssuanceType } from '@mangekyo/module-activity/views/retention-posttest';
-import { isWorkbookUnavailable as isContextUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
+import {
+  feedbackOf, isWorkbookUnavailable as isContextUnavailable, questionOf,
+} from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { scoredFormalOutcome } from '@mangekyo/module-activity/views/workbook';
 import { selectWorkbookTrace, type WorkbookTraceProof } from '@mangekyo/module-activity/views/workbook-backtrace-values';
 import { includesBankReferences } from '@mangekyo/module-activity/views/workbook-bank';
@@ -228,7 +230,7 @@ export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.C
       const prepare = async (tx: k.ReadTransaction, check: k.ExternalSourceCheck, collect: boolean) => {
         const read = hc.storageRead(tx);
         const { mount, paper } = await resolveMount(tx, read, id, event.paperRev, event.attemptRef);
-        const item = paper.questions.find(question => question.id === event.itemId);
+        const item = questionOf(paper, event.itemId);
         if (!item || (event.phase === 'opened' && !(await cr.verifyWorkbookQuestionPermit(tx, read, event.permit, mount, item.id))))
           return denied();
         const { card } = await discover(
@@ -377,7 +379,6 @@ export function openWorkbook(
   const readPaper = async (tx: k.ReadTransaction, id: k.FactId) => (await readPaperSnapshot(tx, id)).paper;
   const readPaperOrNull = async (tx: k.ReadTransaction, id: k.FactId): Promise<wb.WorkbookPaper | null> =>
     (await factType(tx, id)) === wb.workbookPaperType ? readPaper(tx, id) : null;
-  const sourceView = (read: k.ReadContext, id: string) => ops.readWorkbookSourceView(read, id);
 
   const saveBank = async (tx: k.DbTransaction, input: unknown, actor: 'learner' | 'companion' = 'learner') => {
     const prep = ops.prepareWorkbookBankSave(input);
@@ -507,7 +508,7 @@ export function openWorkbook(
       const read = hc.storageRead(tx);
       return readWorkbookSummaries(
         await ops.listWorkbookPaperIds(tx), await readWorkbookAttempts(tx, read, k.isFactUnavailable),
-        id => readPaper(tx, id), id => sourceView(read, id), workbookUnavailable,
+        id => readPaper(tx, id), id => ops.readWorkbookSourceView(read, id), workbookUnavailable,
       );
     }),
     preSubmitPitfalls: (id: string, options: WorkbookPreSubmitReadOptions = {}) =>
@@ -559,19 +560,22 @@ export function openWorkbook(
       const use = preSubmit?.purpose ?? storagePurpose;
       const maySend: WorkspaceSourceRecipient = preSubmit?.maySend ?? (() => true);
       const scope: RecurringErrorRead['scope'] = { learner: tx.learner, purpose: use, recipient: preSubmit?.recipient ?? 'learner' };
-      const authorized = k.createAuthorizedFactReader(tx, use, maySend);
+      const authorized = k.snapshotFactReaders(tx)(use, maySend);
       const observedThrough = await k.readLearnerClock(tx);
       const asOfAt = new Date().toISOString();
       const evidence = studioWorkbookEvidence(use, maySend);
       const paperTitles = new Map(attempts.map(a => [a.attempt.paperId, a.attempt.paper.title]));
       const latestByKey = new Map<string, (typeof attempts)[number]>();
-      for (const a of attempts) for (const f of a.attempt.feedback) {
-        const key = `${a.attempt.paperId}/${f.questionId}`;
-        if (!latestByKey.has(key)) latestByKey.set(key, a);
+      const defaultHistory: RecurringErrorItemRef[] = [];
+      for (const a of attempts) {
+        const submission = busWitnessOf(a.fact, 'pinned');
+        for (const { questionId: itemId } of a.attempt.feedback) {
+          const key = `${a.attempt.paperId}/${itemId}`;
+          if (!latestByKey.has(key)) latestByKey.set(key, a);
+          defaultHistory.push({ submission, itemId });
+        }
       }
-      const defaultHistory: RecurringErrorItemRef[] = attempts.flatMap(a =>
-        a.attempt.feedback.map(f => ({ submission: busWitnessOf(a.fact, 'pinned'), itemId: f.questionId })),
-      );
+      const birthOf = cr.memoWorkbookRead((ref: k.FactSnapshot['ref']) => readActivitySubmissionBirth(tx, ref, wb.workbookAttemptType));
       const misconceptionFacts = preSubmit?.openItem ? [] : (await Promise.all(
         (await k.listActiveFactsByTypes(tx, { types: ['companion.memoryAssertion'], purpose: use, limit: 40 }))
           .rows.map(r => openFact(authorized, r.id)),
@@ -579,11 +583,12 @@ export function openWorkbook(
       const openItem: RecurringErrorRead['openItem'] =
         preSubmit?.openItem ?? (async (_scope, item, cutoff): Promise<RecurringErrorEvidence | undefined> => {
         const row = attemptById.get(item.submission.id);
-        const q = row?.attempt.paper.questions.find(x => x.id === item.itemId);
-        const fb = row?.attempt.feedback.find(x => x.questionId === item.itemId);
-        if (!row || !q || !fb) return undefined;
+        if (!row) return undefined;
+        const q = questionOf(row.attempt.paper, item.itemId);
+        const fb = feedbackOf(row.attempt, item.itemId);
+        if (!q || !fb) return undefined;
         const paperFact = await openFact(authorized, k.factId(row.attempt.paperId));
-        const birth = paperFact ? await readActivitySubmissionBirth(tx, row.fact.ref, wb.workbookAttemptType) : undefined;
+        const birth = paperFact ? await birthOf(row.fact.ref) : undefined;
         if (!paperFact || !birth) return undefined;
         const indep = await evidence.readPreSubmitIndependence(
           tx, { id: paperFact.ref.id, rev: (row.attempt.paperRev ?? paperFact.ref.rev) as k.Revision },
@@ -655,8 +660,10 @@ export function openWorkbook(
         ops.assertSameWorkbookDraft(existing, draft);
         return get(paperId);
       }
-      if (draft.materialId !== null && !(await host.snapshot(async tx => (await sourceView(hc.storageRead(tx), draft.materialId!)).available))) {
-        throw new hc.RequestError(400, '来源材料不存在或当前不可读取。');
+      const { materialId } = draft;
+      if (materialId !== null) {
+        const source = await host.snapshot(tx => ops.readWorkbookSourceView(hc.storageRead(tx), materialId));
+        if (!source.available) throw new hc.RequestError(400, '来源材料不存在或当前不可读取。');
       }
       try {
         await handle({

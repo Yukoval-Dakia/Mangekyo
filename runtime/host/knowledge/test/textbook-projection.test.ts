@@ -37,7 +37,7 @@ vi.mock('@mangekyo/kernel/host-api', async original => ({
   ...await original<typeof import('@mangekyo/kernel/host-api')>(),
   listLiveFactRows: async (_tx: unknown, query: { purpose: string; order: string }) => {
     expect(query).toMatchObject({ purpose: 'teaching', order: 'changed_desc', types: [knowledgeEdgeType] });
-    return edges.map(id => ({ id, data: facts.get(id)!.value, currentRev: 1 }));
+    return edges.map(id => ({ id, data: facts.get(id)!.value, currentRev: facts.get(id)!.ref.rev }));
   },
   snapshotFactReaders: () => (purpose: string) => ({
     fact: (id: FactId, opts: { mode: string }) => openFact(id, opts, purpose), preloadFollowing: async () => {},
@@ -76,6 +76,7 @@ it('keeps the newest link per resolved concept and block, worst mastery and exte
   });
   const shared = { id: concept, title: '代入', summary: '方法 一', masteryState: 'fragile' };
   expect(linked).toEqual([{ ...shared, edgeId: id(8), edgeRev: 3 }, { ...shared, edgeId: id(5), edgeRev: 1, blockId: 'a' }]);
+  expect(openFact.mock.calls.some(([id]) => edges.includes(id))).toBe(false);
   expect(check.mock.calls.map(([fact]) => fact.ref.id)).toContain(denied);
   await expect(readTextbookLinkedConcepts(tx, async () => { throw new Error('远端失败'); }, {
     id: page, purpose: 'teaching',

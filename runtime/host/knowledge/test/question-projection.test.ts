@@ -5,7 +5,7 @@ import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts
 import { assetType, type Block, type QuestionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { stableId } from '../../core/identity.ts';
-import { projectQuestionBankStructure } from '../iqdb.ts';
+import { loadExposedQuestionIds, projectQuestionBankStructure } from '../iqdb.ts';
 
 const P = '01KFS4AAA00000000000000009', A = '01KFS4AAA00000000000000001', B = '01KFS4AAA00000000000000002', X = '01KFS4AAA00000000000000003';
 const learner = learnerId('01KFS4AAA00000000000000000');
@@ -49,6 +49,10 @@ it('projects one compound card for a parent stem with two parts and leaves loose
     const result = await projectQuestionBankStructure(tx, entries);
 
     expect(query.mock.calls[0]?.[1]?.[1]).toEqual([knowledgeEdgeType]);
+    for (const edge of [partOfEdge(B, P, 2), partOfEdge(A, P, 1)]) {
+      const reads = query.mock.calls.filter(([, params]) => params?.[1] === edge.id);
+      expect(reads.map(([, params]) => params?.[2])).toEqual([1]);
+    }
     expect(result.rows.map(row => row.id)).toEqual([P, X]);
     expect(result.groupedIds.has(A)).toBe(true);
     expect(result.groupedIds.has(X)).toBe(false);
@@ -149,4 +153,21 @@ it('keeps stale edges, missing assets and revoked children out of the parent car
   expect(read).not.toContain(X);
   expect(projection.rows.map(row => row.id)).toEqual([A, B, X, P]);
   expect(projection.rows.every(row => !row.compound && !row.partOf)).toBe(true);
+});
+
+it('counts only presented historical items while their paper still permits teaching', async () => {
+  await withLearnerDatabase(learner, async db => {
+    const write = factWriter(db, { learner, purpose: 'storage' });
+    const purpose = ['storage', 'teaching'];
+    const paper = (...ids: string[]) => ({ questions: ids.map(id => ({ id, sourceQuestionRef: { id } })) });
+    await write([
+      { kind: 'create', id: factId(P), factType: 'activity.workbookPaper', data: paper(A, B), purpose },
+      { kind: 'create', id: factId(B), factType: 'activity.workbookPresentation', purpose,
+        data: { kind: 'question', paper: { id: P, rev: 1 }, items: [A] } },
+    ], 1);
+    await write([{ kind: 'correct', id: factId(P), expectedRev: 1 as Revision, data: paper(X) }], 2);
+    expect(await db.snapshot({ learner }, loadExposedQuestionIds)).toEqual(new Set([X, A]));
+    await write([{ kind: 'set_purpose', id: factId(P), expectedRev: 2 as Revision, purpose: ['storage'] }], 3);
+    expect(await db.snapshot({ learner }, loadExposedQuestionIds)).toEqual(new Set());
+  }, { postgres: false });
 });

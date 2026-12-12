@@ -30,7 +30,7 @@ import {
   createKnowledgeEdgeCommand, knowledgeEdgeType, parseEdgeWrite, withdrawKnowledgeEdgeCommand,
 } from '@mangekyo/module-content/views/knowledge-edge';
 import { normalizeKnowledgeName, openKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
-import { editSequence, key, pageId, revision, sourceUseOf } from '@mangekyo/module-content/views/parse';
+import { editSequence, hasPurpose, key, pageId, revision, sourceUseOf } from '@mangekyo/module-content/views/parse';
 import { buildAuthoredTextbookCommands } from '@mangekyo/module-content/views/textbook-authoring';
 import {
   applyClassroomDistillPatch, distillClassroomBlocks, type ClassroomDistillCandidate,
@@ -84,6 +84,7 @@ import { readCurrentQuestionVerification } from './iqdb.ts';
 import { assembleTeachingContext, loadAuthoringBasis } from './learner-context.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
+import { nestedCommandInput } from '@mangekyo/module-content/views/textbook-undo-journal';
 import { undoTextbookReceipt } from './textbook-undo.ts';
 
 export { TextbookConflictError, type TextbookMinefieldPayload };
@@ -102,7 +103,7 @@ const STORAGE = 'storage';
 const MASTERY_RANK: Readonly<Record<MasteryState, number>> = { unknown: 0, steady: 1, decaying: 2, fragile: 3 };
 const ownFact = (tx: ReadTransaction) => (fact: { ref: { learner: string } }) => fact.ref.learner === tx.learner;
 const preferredPurpose = (purposes: readonly string[]): 'storage' | 'teaching' =>
-  purposes.includes(teaching) || purposes.includes('all') ? teaching : STORAGE;
+  hasPurpose(purposes, teaching) ? teaching : STORAGE;
 const extractConceptTitle = (value: Record<string, unknown>, fallback: string) =>
   (typeof value.title === 'string' && value.title.trim()) ||
   (typeof value.canonicalName === 'string' && value.canonicalName.trim()) || fallback;
@@ -113,9 +114,14 @@ const extractConceptSummary = (value: Record<string, unknown>): string | undefin
   const raw = text.replace(/\s+/g, ' ').trim();
   return raw ? (raw.length > 120 ? `${raw.slice(0, 119)}…` : raw) : undefined;
 };
-async function chapterEdgeIds(tx: ReadTransaction, page: string, purpose: string, order: 'changed_desc' | 'id') {
+async function chapterEdges(tx: ReadTransaction, page: string, purpose: string, order: 'changed_desc' | 'id') {
   const rows = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, order });
-  return rows.flatMap(({ id, data }) => chapterConceptPair(data as EdgeShapeLike, page)?.concept.sourceUse?.id ? [id] : []);
+  return rows.flatMap(({ id, data, currentRev }) => {
+    const edge = data as EdgeShapeLike;
+    const pair = chapterConceptPair(edge, page);
+    const conceptId = pair?.concept.sourceUse?.id;
+    return pair && conceptId ? [{ edgeId: id, edgeRev: currentRev, kind: edge?.kind, blockId: pair.chapter.blockId, conceptId }] : [];
+  });
 }
 type SnapshotReader = ReturnType<ReturnType<typeof snapshotFactReaders>>;
 type PageReadTarget = {
@@ -243,8 +249,8 @@ export async function readTextbookLinkedConcepts(
   pageRef: { readonly id: string; readonly purpose?: string }, masteryPulse?: MasteryPulseView,
 ): Promise<readonly TextbookLinkedConcept[]> {
   const readPurpose = pageRef.purpose ?? STORAGE;
-  const edgeIds = await chapterEdgeIds(tx, pageRef.id, readPurpose, 'changed_desc');
-  if (!edgeIds.length) return [];
+  const edges = await chapterEdges(tx, pageRef.id, readPurpose, 'changed_desc');
+  if (!edges.length) return [];
   const masteryByConcept = new Map<string, MasteryState>();
   for (const blk of masteryPulse?.blocks ?? []) {
     for (const c of blk.concepts ?? []) {
@@ -253,14 +259,10 @@ export async function readTextbookLinkedConcepts(
     }
   }
   const read = snapshotFactReaders(tx)(readPurpose, ownFact(tx));
-  await read.preloadFollowing(edgeIds);
   const byKey = new Map<string, TextbookLinkedConcept>();
-  for (const edgeId of edgeIds) {
+  for (const { edgeId, edgeRev, conceptId, blockId: anchor } of edges) {
     try {
-      const edgeFact = await read.fact(edgeId, { mode: 'following' });
-      const matched = chapterConceptPair(edgeFact.value as EdgeShapeLike, pageRef.id);
-      if (!matched?.concept.sourceUse?.id) continue;
-      let conceptFact = await read.fact(factId(matched.concept.sourceUse.id), { mode: 'following' });
+      let conceptFact = await read.fact(factId(conceptId), { mode: 'following' });
       const seen = new Set<string>([conceptFact.ref.id]);
       while (conceptFact.type === assetType && typeof (conceptFact.value as Record<string, unknown> | null)?.merged_into === 'string') {
         const nextId = (conceptFact.value as { merged_into: string }).merged_into;
@@ -272,12 +274,12 @@ export async function readTextbookLinkedConcepts(
       await check(conceptFact);
       const cVal = conceptFact.value && typeof conceptFact.value === 'object' ? (conceptFact.value as Record<string, unknown>) : null;
       if (conceptFact.type !== assetType || cVal?.kind !== 'concept') continue;
-      const blockId = typeof matched.chapter.blockId === 'string' && matched.chapter.blockId ? matched.chapter.blockId : undefined;
+      const blockId = typeof anchor === 'string' && anchor ? anchor : undefined;
       const dedupeKey = `${conceptFact.ref.id}\0${blockId ?? ''}`;
       if (byKey.has(dedupeKey)) continue;
       const [summary, masteryState] = [extractConceptSummary(cVal), masteryByConcept.get(conceptFact.ref.id)];
       byKey.set(dedupeKey, {
-        id: conceptFact.ref.id, title: extractConceptTitle(cVal, conceptFact.ref.id), edgeId: edgeFact.ref.id, edgeRev: edgeFact.ref.rev,
+        id: conceptFact.ref.id, title: extractConceptTitle(cVal, conceptFact.ref.id), edgeId, edgeRev,
         ...(blockId ? { blockId } : {}), ...(summary ? { summary } : {}), ...(masteryState ? { masteryState } : {}),
       });
     } catch (error) {
@@ -627,18 +629,6 @@ export function openTextbook(
     },
     undo: async (input: { learner: unknown; id: unknown; nowIso?: string }, token: unknown) => {
       const [learner, id] = [scopedLearner(input.learner), parsedPageId(input.id)];
-      const runUndoWrite = async (
-        tx: DbTransaction, scope: string, tokenKey: string, priorRev: number, appliedRev: number, blockIds: readonly string[],
-      ) => {
-        const head = await createCommandReadContext(tx, STORAGE).fact(id, { mode: 'following' });
-        const undoInput = head.ref.rev === appliedRev
-          ? { id, expectedRev: appliedRev, priorRev }
-          : { id, expectedRev: head.ref.rev, priorRev, appliedRev, blockIds };
-        return sendContent(learner, tx, {
-          actor: 'learner', purpose: STORAGE, type: undoTextbookCommand,
-          id: commandId(stableId(scope, learner, id, tokenKey)), input: undoInput,
-        });
-      };
       if (typeof token === 'string' && token.startsWith(classroomUndoPrefix)) {
         const parts = token.slice(classroomUndoPrefix.length).split(':');
         const expMs = parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : NaN;
@@ -648,9 +638,7 @@ export function openTextbook(
         const restoredBlockIds = await hostFor(learner).snapshot(async tx => {
           if (signClassroomUndo(await workerStorage(tx), learner, id, l1CmdId, expMs) !== token) throw requestError(400, '撤销令牌无效。');
           const rec = await readRecordedCommand(tx, l1CmdId);
-          const recIn = rec && typeof rec.input === 'object' && rec.input && 'input' in rec.input
-            ? (rec.input as { input?: { id?: string; edits?: readonly { blockId?: string }[] } }).input
-            : undefined;
+          const recIn = nestedCommandInput(rec ?? undefined) as TextbookRevision | undefined;
           const applied = (rec?.receipt as CommandReceipt | undefined)?.wrote?.[0];
           const okState = rec?.state === 'done' || rec?.state === 'undone';
           if (!rec || rec.type !== reviseTextbookCommand || !okState || applied?.id !== id || recIn?.id !== id) {
@@ -671,21 +659,27 @@ export function openTextbook(
       const undoToken = parseInput(() => commandId(key(token)));
       return hostFor(learner).lockedTx(async tx => {
         const rec = await readRecordedCommand(tx, undoToken);
-        const recIn = rec && typeof rec.input === 'object' && rec.input && 'input' in rec.input
-          ? (rec.input as { input?: { id?: string; expectedRev?: number; edits?: readonly { kind?: string; blockId?: string }[] } }).input
-          : undefined;
+        const recIn = nestedCommandInput(rec ?? undefined) as TextbookRevision | undefined;
         const applied = (rec?.receipt as CommandReceipt | undefined)?.wrote?.[0];
         const edit0 = recIn?.edits?.length === 1 ? recIn.edits[0] : undefined;
         if (
           rec?.state === 'done' && rec.type === reviseTextbookCommand && applied?.id === id && recIn?.id === id &&
           edit0?.kind === 'insert_after' && edit0.blockId?.startsWith('assist-') && typeof recIn.expectedRev === 'number'
         ) {
-          const receipt = await runUndoWrite(tx, 'textbook-assist-undo', undoToken, recIn.expectedRev, applied.rev, [edit0.blockId]);
+          const head = await createCommandReadContext(tx, STORAGE).fact(id, { mode: 'following' });
+          const receipt = await sendContent(learner, tx, {
+            actor: 'learner', purpose: STORAGE, type: undoTextbookCommand,
+            id: commandId(stableId('textbook-assist-undo', learner, id, undoToken)),
+            input: {
+              id, expectedRev: head.ref.rev, priorRev: recIn.expectedRev,
+              ...(head.ref.rev === applied.rev ? {} : { appliedRev: applied.rev, blockIds: [edit0.blockId] }),
+            },
+          });
           return { status: 'reverted' as const, ref: receipt.wrote[0]! };
         }
         return undoTextbookReceipt({
           read: createCommandReadContext(tx, STORAGE),
-          recorded: async cmdId => (await readRecordedCommand(tx, cmdId)) ?? undefined,
+          recorded: async cmdId => (cmdId === undoToken ? rec : await readRecordedCommand(tx, cmdId)) ?? undefined,
           revisionCommands: async (page, after, through) => {
             const revs = Array.from({ length: through - after }, (_, i) => after + i + 1);
             const history = await readFactRevHistory(tx, {
@@ -1005,13 +999,9 @@ export function openTextbook(
           }
         }
         const conceptTitle = extractConceptTitle(conceptFact.value as Record<string, unknown>, rawTitle || conceptFact.ref.id);
-        for (const eid of await chapterEdgeIds(tx, id, STORAGE, 'id')) {
-          const ef = await read.fact(eid, { mode: 'following' }).catch(() => undefined);
-          const raw = ef?.value as EdgeShapeLike;
-          const matched = raw?.kind === 'explains' ? chapterConceptPair(raw, id) : undefined;
-          if (ef && matched?.concept.sourceUse?.id === conceptFact.ref.id && (matched.chapter.blockId ?? undefined) === blockId)
-            return { conceptId: conceptFact.ref.id, conceptTitle, edgeId: ef.ref.id, edgeRev: ef.ref.rev };
-        }
+        const existing = (await chapterEdges(tx, id, STORAGE, 'id')).find(edge =>
+          edge.kind === 'explains' && edge.conceptId === conceptFact.ref.id && (edge.blockId ?? undefined) === blockId);
+        if (existing) return { conceptId: conceptFact.ref.id, conceptTitle, edgeId: existing.edgeId, edgeRev: existing.edgeRev };
         const conceptUse = sourceUseOf(conceptFact);
         const linkPurpose: 'storage' | 'teaching' =
           entityPurpose === teaching && preferredPurpose(conceptFact.purpose) === teaching ? teaching : STORAGE;

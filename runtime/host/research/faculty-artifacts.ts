@@ -9,7 +9,7 @@ import { compressChapterEmergencyCard, runRetroactiveReinterpretation } from '@m
 import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import {
-  commandId, createAuthorizedFactReader, factId, listFactIds, readAvailable,
+  commandId, factId, listFactIds, readAvailable, snapshotFactReaders,
   type CommandHooks, type Db, type DurableJobManager, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { blackboardEntry, blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
@@ -42,10 +42,11 @@ export type FacultyDraft = {
 type RunContext = { readonly runId: string; readonly signal: AbortSignal };
 export type FacultyReviewPort = (step: FacultyChildStepInput, draft: FacultyDraft, ctx: RunContext) => Promise<BlindRehearsalVerdict>;
 
-async function openDraftBasis(tx: ReadTransaction, draft: FacultyDraft, maySend: ExternalSourceRecipient) {
-  const read = createAuthorizedFactReader(tx, purpose, maySend);
-  const basis = parseTextbookPage(draft.input.page).basis ?? [];
+async function openDraftBasis(tx: ReadTransaction, page: ReturnType<typeof parseTextbookPage>, maySend: ExternalSourceRecipient) {
+  const basis = page.basis ?? [];
   if (!basis.length) throw requestError(409, '缺少可核对的原作。', 'basis_stale');
+  const read = snapshotFactReaders(tx)(purpose, maySend);
+  await read.preloadFollowing(basis.map(w => w.id));
   return Promise.all(basis.map(async w => {
     const fact = await read.fact(w.id, { mode: 'following' });
     if (fact.type !== w.type || fact.ref.rev !== w.rev || fact.accessEpoch !== w.epoch)
@@ -55,9 +56,10 @@ async function openDraftBasis(tx: ReadTransaction, draft: FacultyDraft, maySend:
 }
 
 async function checkLearnerDraftBasis(tx: ReadTransaction, guard: ReturnType<typeof createStudioExternalSourceGuard>, draft: FacultyDraft) {
-  const basis = await openDraftBasis(tx, draft, () => true);
+  const page = parseTextbookPage(draft.input.page);
+  const basis = await openDraftBasis(tx, page, () => true);
   for (const fact of basis) await guard.checkFact(tx, fact, purpose, 'learner');
-  return basis;
+  return { page, basis };
 }
 
 async function collectSourceSnippets(
@@ -83,13 +85,14 @@ export async function readFacultyDraft(db: Db, id: string) {
   const host = studioHost(db);
   const guard = createStudioExternalSourceGuard(db);
   return host.snapshot(async tx => {
-    const fact = await readAvailable(() => host.read(tx, purpose).fact(factId(id), { mode: 'following' }));
+    const fact = await host.readOrNull(tx, purpose, factId(id), { mode: 'following' });
     const entry = fact?.type === blackboardEntryType ? blackboardEntry(fact.value) : undefined;
     if (!entry?.draft) return undefined;
     const draft = { id: entry.draft.pageId, input: entry.draft.input };
-    if (!(await readAvailable(() => checkLearnerDraftBasis(tx, guard, draft)))?.length) return undefined;
-    const published = await readAvailable(() => host.read(tx, 'storage').fact(factId(draft.id), { mode: 'following' }));
-    return published ? undefined : { draft, page: parseTextbookPage(draft.input.page), status: '已有草稿，待复查' };
+    const checked = await readAvailable(() => checkLearnerDraftBasis(tx, guard, draft));
+    if (!checked) return undefined;
+    const published = await host.readOrNull(tx, 'storage', factId(draft.id), { mode: 'following' });
+    return published ? undefined : { draft, page: checked.page, status: '已有草稿，待复查' };
   });
 }
 
@@ -197,7 +200,7 @@ export function openFacultyArtifacts(
     const id = stableId('faculty-draft', draft.id);
     return host.lockedTx(async tx => {
       await checkActive(tx, ctx.signal);
-      const basis = await checkLearnerDraftBasis(tx, guard, draft);
+      const { basis } = await checkLearnerDraftBasis(tx, guard, draft);
       const receipt = await host.boundHandler([companion], hooks, tx)({
         actor: 'companion', purpose, type: recordBlackboardCommand, id: commandId(stableId('retain', draft.id)),
         input: {
@@ -225,16 +228,13 @@ export function openFacultyArtifacts(
       return runPulsed('authoring', ctx.signal, async (route, audit) => {
         const { snapshots, candidate, evidence } = await host.snapshot(async tx => {
           await checkActive(tx, ctx.signal);
-          const [flow, stickyIds] = await Promise.all([
+          const [{ snapshots }, stickyIds] = await Promise.all([
             loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: route.maySend }), scanStickyFactIds(tx),
           ]);
-          const lite = new Map(
-            [...flow.snapshots.entries()].map(([k, s]) => [k, { ref: s.ref, type: s.type, value: s.value, purpose: s.purpose }]),
-          );
           return {
-            snapshots: flow.snapshots,
-            candidate: gatherCompressionCandidates(lite, purpose, stickyIds).find(compressionCandidateAllowed),
-            evidence: gatherReinterpretationEvidence(lite, purpose, stickyIds),
+            snapshots,
+            candidate: gatherCompressionCandidates(snapshots, purpose, stickyIds).find(compressionCandidateAllowed),
+            evidence: gatherReinterpretationEvidence(snapshots, purpose, stickyIds),
           };
         });
         if (step.livingMineKind === 'reinterpretation' || (!candidate && evidence)) {
@@ -317,7 +317,7 @@ export function openFacultyArtifacts(
   };
 
   async function openReviewContext(tx: ReadTransaction, recipient: ExternalSourceRecipient) {
-    const read = createAuthorizedFactReader(tx, purpose, recipient);
+    const read = snapshotFactReaders(tx)(purpose, recipient);
     const [craft, overlayIds] = await Promise.all([
       collectCraftPlaybookSignals(tx, purpose, recipient),
       listFactIds(tx, { types: ['content.localRubricOverlay'], purpose, order: 'changed_desc', limit: 24 }),
@@ -327,6 +327,7 @@ export function openFacultyArtifacts(
       id: p.id, summary: [p.title, ...(p.counterexamples?.length ? p.counterexamples : p.actionHow)].join('；').slice(0, 400),
     }));
     const localRubricOverlays: { readonly id: string; readonly disciplineId: string; readonly rule: string }[] = [];
+    await read.preloadFollowing(overlayIds);
     for (const id of overlayIds) {
       const fact = await readAvailable(() => read.fact(id, { mode: 'following' }));
       if (!fact || !isRecord(fact.value) || typeof fact.value.disciplineId !== 'string' || typeof fact.value.rule !== 'string') continue;
@@ -342,19 +343,19 @@ export function openFacultyArtifacts(
     if (text.length > 24_000) return { verdict: 'rework', findings: [], summary: '稿件超过盲审上限，请缩短。' };
     const budget = facultyModelBudget(step.zeroCostOnly ? 0 : step.retainedDraftId ? step.budgetUsd : step.budgetUsd / 2);
     return runPulsed('assessment', ctx.signal, async (route, audit) => {
-      const { basis, context, sources, mandate } = await host.snapshot(async tx => {
+      const { facts, context, sources } = await host.snapshot(async tx => {
         await checkActive(tx, ctx.signal);
-        const basis = await openDraftBasis(tx, draft, route.maySend);
-        const known = new Map<string, FactSnapshot>(basis.map(f => [f.ref.id, f]));
-        const sources = (await collectSourceSnippets(tx, basis.map(f => f.ref.id), route.maySend, known))
+        const basis = await openDraftBasis(tx, page, route.maySend);
+        const facts = new Map<string, FactSnapshot>(basis.map(f => [f.ref.id, f]));
+        const sources = (await collectSourceSnippets(tx, basis.map(f => f.ref.id), route.maySend, facts))
           .map(({ id, title, excerpt }) => ({ id, title, excerpt }));
-        return {
-          basis: [...known.values()], context: await openReviewContext(tx, route.maySend),
-          sources, mandate: await mandateForStep(tx, step, route.maySend),
-        };
+        const context = await openReviewContext(tx, route.maySend);
+        for (const fact of context.facts) facts.set(fact.ref.id, fact);
+        const mandate = await mandateForStep(tx, step, route.maySend);
+        if (mandate) facts.set(mandate.ref.id, mandate);
+        return { facts, context, sources };
       });
       if (!sources.length) throw requestError(409, '盲审缺少可核对的原作。', 'basis_stale');
-      const facts = new Map([...basis, ...context.facts, ...(mandate ? [mandate] : [])].map(f => [f.ref.id, f]));
       const reviewed = await runArtifactEffect(
         'faculty-blind-review-v1', ctx, budget, route, audit, facts,
         { draft: endpointDigest(draft.input), witnesses: endpointDigest(authoringWitnesses(facts, facts.keys()) as unknown as Json) },

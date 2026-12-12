@@ -43,7 +43,11 @@ const CURIOSITY_OWNER = stableId('curiosity-wilderness-v1', studioLearner);
 
 const appendEffect = (tx: DbTransaction, ownerId: string, stepKey: string, label: string, payload: unknown) =>
   tx.withLearnerWrite(tick =>
-    recordCompletedEffect(tx, tick, { ownerKind: 'session', ownerId, stepKey, label, input: payload as Json, result: payload as Json }),
+    recordCompletedEffect(tx, tick, {
+      ownerKind: 'session', ownerId, label, input: payload as Json, result: payload as Json,
+      // Project revisions can share a wall-clock millisecond. Each committed edit owns a learner tick.
+      stepKey: label === 'studio-project' ? `${stepKey}:${tick}` : stepKey,
+    }),
   );
 const readEffects = async <T>(tx: ReadTransaction, ownerId: string, label: string): Promise<readonly T[]> =>
   [...(await listEffectReceipts(tx, { ownerKind: 'session', ownerId, labels: [label] }))].reverse().map(row => row.result as T);
@@ -59,13 +63,9 @@ const enrichProject = (project: StudioProject) => ({
   allowedNextLayers: allowedNextCritiqueLayers(project),
 });
 
-async function loadStudioState(tx: ReadTransaction) {
-  const [rawProjects, habits] = await Promise.all([
-    readEffects<unknown>(tx, STUDIO_OWNER, 'studio-project'),
-    readEffects<VoiceHabitRecord>(tx, STUDIO_OWNER, 'voice-habit'),
-  ]);
-  const byId = new Map(rawProjects.map(parseStudioProject).map(project => [project.id, project] as const));
-  return { projects: [...byId.values()].map(enrichProject), habits };
+async function readProjects(tx: ReadTransaction) {
+  const history = await readEffects<unknown>(tx, STUDIO_OWNER, 'studio-project');
+  return new Map(history.map(parseStudioProject).map(project => [project.id, project] as const));
 }
 
 const CRITIQUE_FALLBACK: Record<CritiqueLayer, { obs: string; q: string }> = {
@@ -82,18 +82,6 @@ function buildSafeAnchor(
   return { id, layer, quote, observation: obs.slice(0, 22), promptQuestion: q.slice(0, 24) };
 }
 
-function fitAnnotationsToRewriteGuard(
-  draftBody: string, layer: CritiqueLayer, title: string, annotations: readonly StudioAnchorAnnotation[],
-): { annotations: StudioAnchorAnnotation[]; degraded: boolean } {
-  const combined = annotations.map(a => `${a.observation} ${a.promptQuestion}`).join('\n');
-  const ok =
-    annotations.length > 0 &&
-    noFullRewriteGuard(draftBody, combined).allowed &&
-    annotations.every(a => noFullRewriteGuard(draftBody, `${a.observation} ${a.promptQuestion}`).allowed);
-  if (ok) return { annotations: [...annotations], degraded: false };
-  const first = annotations[0];
-  return { degraded: true, annotations: [buildSafeAnchor(layer, draftBody, title, first?.id || `anchor-${layer}-1`, first?.quote)] };
-}
 const LENS_NAMES: Record<ReaderLens, string> = { reviewer: '审稿人', layperson: '外行读者', future_maintainer: '半年后维护者' };
 
 function buildFallbackSkillOutput(input: StudioCritiqueSkillInput): StudioCritiqueSkillOutput {
@@ -103,8 +91,8 @@ function buildFallbackSkillOutput(input: StudioCritiqueSkillInput): StudioCritiq
   }
   if (input.action === 'layered_critique') {
     const layer = input.critiqueLayer ?? 'macro';
-    const { id, quote, observation, promptQuestion } = buildSafeAnchor(layer, input.draftBody ?? '', input.title, `fallback-${layer}-1`);
-    return { action: 'layered_critique', layer, annotations: [{ id, quote, observation, promptQuestion }] };
+    const anchor = buildSafeAnchor(layer, input.draftBody ?? '', input.title, `fallback-${layer}-1`);
+    return { action: 'layered_critique', layer, annotations: [anchor] };
   }
   if (input.action === 'specimen_dissection') {
     return {
@@ -118,22 +106,16 @@ function buildFallbackSkillOutput(input: StudioCritiqueSkillInput): StudioCritiq
   return { action: 'reader_lens', readerLensNote: `以${lens}视角回读：请重点核对主干目标「${spine}」是否在首尾都能被一眼看懂。` };
 }
 
-type SkillCallResult = { output: StudioCritiqueSkillOutput; skillSource: 'llm' | 'fallback'; degraded: boolean; degradedReason?: string };
-const skillMetaOf = (res: SkillCallResult, extra?: Record<string, unknown>) => ({
-  skillSource: res.skillSource, degraded: res.degraded, ...(res.degradedReason ? { degradedReason: res.degradedReason } : {}), ...extra,
-});
 const wrapProjectOp = <T>(fn: () => Promise<T>): Promise<T> =>
   fn().catch(error => {
     throw error instanceof RequestError ? error : new RequestError(400, error instanceof Error ? error.message : '作品操作无效。');
   });
 
-async function invokeStudioSkill(deps: StudioCritiqueRouteDeps, input: StudioCritiqueSkillInput): Promise<SkillCallResult> {
-  const fallback = (degradedReason: string): SkillCallResult => ({
+async function invokeStudioSkill(deps: StudioCritiqueRouteDeps, input: StudioCritiqueSkillInput) {
+  const fallback = (degradedReason: string) => ({
     output: buildFallbackSkillOutput(input), skillSource: 'fallback', degraded: true, degradedReason,
   });
-  const route = await resolveAuthorizedProvider({
-    task: 'companion', ...(deps.loadProvider ? { loadProvider: deps.loadProvider } : {}),
-  }).catch(() => null);
+  const route = await resolveAuthorizedProvider({ task: 'companion', loadProvider: deps.loadProvider }).catch(() => null);
   if (!route) return fallback('未配置可用教学模型，已干净降级为本地结构检查。');
   try {
     const output = await runStudioCritiqueSkill(input, {
@@ -144,6 +126,75 @@ async function invokeStudioSkill(deps: StudioCritiqueRouteDeps, input: StudioCri
     const detail = error instanceof Error ? `（${error.message}）` : '';
     return fallback(`模型精评暂不可用${detail}，已降级为本地结构检查。`);
   }
+}
+
+async function assistProject(
+  deps: StudioCritiqueRouteDeps, op: string, input: Record<string, unknown>, now: string,
+  load: () => Promise<ReturnType<typeof enrichProject> | undefined>,
+) {
+  const spec = (input.specimen ?? {}) as Record<string, unknown>;
+  const needsSkill = (op === 'pressure_test' && (!input.question || !String(input.question).trim()))
+    || (op === 'critique' && (!Array.isArray(input.annotations) || !input.annotations.length))
+    || (op === 'lens' && input.lens != null)
+    || (op === 'specimen' && (!spec.structuralContrast || !spec.counterfactualPrompt));
+  if (!needsSkill || typeof input.id !== 'string') return {};
+  const project = await load();
+  if (!project) return {};
+  const base = { projectKind: project.kind, title: project.title, briefGoal: project.brief.goal, now };
+  const draft = project.drafts.at(-1);
+  if (op === 'pressure_test') {
+    const { output, ...meta } = await invokeStudioSkill(deps, { ...base, action: 'pressure_test' });
+    input.question = output.pressureTestQuestions?.[0] ?? '';
+    return meta;
+  }
+  if (op === 'specimen') {
+    const mentorExcerpt = String(spec.mentorExcerpt ?? input.mentorExcerpt ?? '');
+    const learnerStuckExcerpt = String(spec.learnerStuckExcerpt ?? input.learnerStuckExcerpt ?? draft?.body ?? '');
+    const { output, ...meta } = await invokeStudioSkill(deps, {
+      ...base, action: 'specimen_dissection', mentorExcerpt, learnerStuckExcerpt,
+    });
+    input.specimen = {
+      specimenId: String(spec.specimenId ?? stableId('specimen', now)),
+      specimenTitle: String(spec.specimenTitle ?? '范本解剖'),
+      mentorExcerpt, learnerStuckExcerpt, tag: 'mentor_specimen',
+      structuralContrast: output.structuralContrast ?? '', counterfactualPrompt: output.counterfactualPrompt ?? '',
+    };
+    return meta;
+  }
+  if (!draft) {
+    if (op === 'lens') return {};
+    throw new RequestError(400, '尚无草稿版本，无法附加分层红笔批注。');
+  }
+  const spine = project.spine?.thesisOrGoal ? { spineSummary: project.spine.thesisOrGoal } : {};
+  if (op === 'lens') {
+    const { output, ...meta } = await invokeStudioSkill(deps, {
+      ...base, action: 'reader_lens', draftBody: draft.body, readerLens: String(input.lens) as ReaderLens, ...spine,
+    });
+    return { ...meta, readerLensNote: output.readerLensNote };
+  }
+  const allowed = project.allowedNextLayers;
+  const layer = (typeof input.layer === 'string' ? input.layer : allowed[0] ?? 'macro') as CritiqueLayer;
+  if (!allowed.includes(layer)) {
+    throw new RequestError(400, `分层红笔须遵循 Macro → Meso → Micro 顺序，当前可选：${allowed.join(' / ')}。`);
+  }
+  const { output, ...meta } = await invokeStudioSkill(deps, {
+    ...base, action: 'layered_critique', draftBody: draft.body, critiqueLayer: layer, ...spine,
+    ...(draft.codeSandbox ? { codeSandboxReport: draft.codeSandbox } : {}),
+  });
+  const annotations = output.annotations ?? [];
+  const feedback = annotations.map(a => `${a.observation} ${a.promptQuestion}`);
+  const safe = (text: string) => noFullRewriteGuard(draft.body, text).allowed;
+  const allowedFeedback = feedback.length > 0 && safe(feedback.join('\n')) && feedback.every(safe);
+  const first = annotations[0];
+  input.layer = layer;
+  input.annotations = allowedFeedback
+    ? annotations.map(a => ({ ...a, layer }))
+    : [buildSafeAnchor(layer, draft.body, project.title, first?.id || `anchor-${layer}-1`, first?.quote)];
+  return {
+    ...meta, ...(!allowedFeedback ? { rewriteGuardDegraded: true } : {}),
+    ...(output.codeSandboxSummary ? { codeSandboxSummary: output.codeSandboxSummary } : {}),
+    ...(output.readabilityNotes ? { readabilityNotes: output.readabilityNotes } : {}),
+  };
 }
 
 const STAGE_TO_FLAW: Partial<Record<string, { kind: SelfCheckFlawInput['kind']; hint: string }>> = {
@@ -173,13 +224,10 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
     }
   }
   const sortedObs = [...indepObs.values()].sort((a, b) => a.at.localeCompare(b.at));
-  const revObs = [...sortedObs].reverse();
-  const countLeading = (target: 'correct' | 'incorrect') => {
-    const idx = revObs.findIndex(o => o.result !== target);
-    return idx === -1 ? revObs.length : idx;
-  };
-  let streak = countLeading('correct');
-  const consecutiveFailures = countLeading('incorrect');
+  const runLength = (target: 'correct' | 'incorrect') =>
+    sortedObs.length - 1 - sortedObs.findLastIndex(o => o.result !== target);
+  let streak = runLength('correct');
+  const consecutiveFailures = runLength('incorrect');
   const recent = sortedObs.slice(-12);
   let recentCount = recent.length;
   let recentAccuracy = recentCount > 0 ? recent.filter(o => o.result === 'correct').length / recentCount : 0;
@@ -247,7 +295,10 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
 export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): RoutePack {
   const host = studioHost(deps.db);
   return kit => {
-    kit.get('/api/studio-critique/projects', () => host.snapshot(loadStudioState));
+    kit.get('/api/studio-critique/projects', () => host.snapshot(async tx => {
+      const [projects, habits] = await Promise.all([readProjects(tx), readEffects<VoiceHabitRecord>(tx, STUDIO_OWNER, 'voice-habit')]);
+      return { projects: [...projects.values()].map(enrichProject), habits };
+    }));
     kit.post('/api/studio-critique/projects', async input => {
       const nowIso = new Date().toISOString();
       const op = String(input.op ?? 'create');
@@ -264,74 +315,26 @@ export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): Ro
         }));
       }
 
-      const existing = typeof input.id === 'string'
-        ? await host.snapshot(async tx => (await loadStudioState(tx)).projects.find(p => p.id === input.id))
-        : undefined;
-      let normalizedInput: Record<string, unknown> = { ...input };
-      let skillMeta: Record<string, unknown> = {};
-      const base = existing ? { projectKind: existing.kind, title: existing.title, briefGoal: existing.brief.goal, now: nowIso } : null;
-
+      const currentProject = async (tx: ReadTransaction) => {
+        if (typeof input.id !== 'string') return;
+        const project = (await readProjects(tx)).get(input.id);
+        return project && enrichProject(project);
+      };
+      const normalizedInput = { ...input };
       if (op === 'lock_spine') {
-        normalizedInput = {
-          ...input, op: 'lock_spine', thesisOrGoal: String(input.thesisOrGoal ?? input.thesis ?? ''),
-          structureNodes: toStringList(input.structureNodes), counterTensions: toStringList(input.counterTensions),
-        };
-      } else if (op === 'pressure_test' && existing && base && (!input.question || !String(input.question).trim())) {
-        const res = await invokeStudioSkill(deps, { ...base, action: 'pressure_test' });
-        normalizedInput = { ...input, question: res.output.pressureTestQuestions?.[0] ?? '' };
-        skillMeta = skillMetaOf(res);
-      } else if (op === 'critique' && existing && base && (!Array.isArray(input.annotations) || input.annotations.length === 0)) {
-        const latestDraft = existing.drafts.at(-1);
-        if (!latestDraft) throw new RequestError(400, '尚无草稿版本，无法附加分层红笔批注。');
-        const allowed = allowedNextCritiqueLayers(existing);
-        const layer = (typeof input.layer === 'string' ? input.layer : allowed[0] ?? 'macro') as CritiqueLayer;
-        if (!allowed.includes(layer)) {
-          throw new RequestError(400, `分层红笔须遵循 Macro → Meso → Micro 顺序，当前可选：${allowed.join(' / ')}。`);
-        }
-        const res = await invokeStudioSkill(deps, {
-          ...base, action: 'layered_critique', draftBody: latestDraft.body, critiqueLayer: layer,
-          ...(existing.spine?.thesisOrGoal ? { spineSummary: existing.spine.thesisOrGoal } : {}),
-          ...(latestDraft.codeSandbox ? { codeSandboxReport: latestDraft.codeSandbox } : {}),
-        });
-        const rawAnnotations: StudioAnchorAnnotation[] = (res.output.annotations ?? []).map(a => ({ ...a, layer }));
-        const fitted = fitAnnotationsToRewriteGuard(latestDraft.body, layer, existing.title, rawAnnotations);
-        normalizedInput = { ...input, layer, annotations: fitted.annotations };
-        skillMeta = skillMetaOf(res, {
-          ...(fitted.degraded ? { rewriteGuardDegraded: true } : {}),
-          ...(res.output.codeSandboxSummary ? { codeSandboxSummary: res.output.codeSandboxSummary } : {}),
-          ...(res.output.readabilityNotes ? { readabilityNotes: res.output.readabilityNotes } : {}),
-        });
-      } else if (op === 'lens' && existing && base && input.lens != null && existing.drafts.length > 0) {
-        const res = await invokeStudioSkill(deps, {
-          ...base, action: 'reader_lens', draftBody: existing.drafts.at(-1)!.body, readerLens: String(input.lens) as ReaderLens,
-          ...(existing.spine?.thesisOrGoal ? { spineSummary: existing.spine.thesisOrGoal } : {}),
-        });
-        skillMeta = skillMetaOf(res, { readerLensNote: res.output.readerLensNote });
-      } else if (op === 'specimen' && existing && base) {
-        const spec = (input.specimen ?? {}) as Record<string, unknown>;
-        if (!spec.structuralContrast || !spec.counterfactualPrompt) {
-          const mentorExcerpt = String(spec.mentorExcerpt ?? input.mentorExcerpt ?? '');
-          const learnerStuckExcerpt = String(spec.learnerStuckExcerpt ?? input.learnerStuckExcerpt ?? existing.drafts.at(-1)?.body ?? '');
-          const res = await invokeStudioSkill(deps, { ...base, action: 'specimen_dissection', mentorExcerpt, learnerStuckExcerpt });
-          normalizedInput = {
-            ...input,
-            specimen: {
-              specimenId: String(spec.specimenId ?? stableId('specimen', nowIso)),
-              specimenTitle: String(spec.specimenTitle ?? '范本解剖'),
-              mentorExcerpt, learnerStuckExcerpt, tag: 'mentor_specimen',
-              structuralContrast: res.output.structuralContrast ?? '', counterfactualPrompt: res.output.counterfactualPrompt ?? '',
-            },
-          };
-          skillMeta = skillMetaOf(res);
-        }
+        normalizedInput.thesisOrGoal = String(input.thesisOrGoal ?? input.thesis ?? '');
+        normalizedInput.structureNodes = toStringList(input.structureNodes);
+        normalizedInput.counterTensions = toStringList(input.counterTensions);
       }
+      const skillMeta = await assistProject(deps, op, normalizedInput, nowIso, () => host.snapshot(currentProject));
 
+      // 模型调用期间作品可能已更新，写入时必须在锁内重读。
       return host.lockedTx(tx => wrapProjectOp(async () => {
-        const current = typeof input.id === 'string' ? (await loadStudioState(tx)).projects.find(p => p.id === input.id) : undefined;
+        const current = await currentProject(tx);
         const updated = applyStudioProjectAction(
           current, normalizedInput, nowIso, stableId('studio-proj', nowIso, String(input.title ?? '')),
         );
-        await appendEffect(tx, STUDIO_OWNER, `proj:${updated.id}:${nowIso}`, 'studio-project', updated);
+        await appendEffect(tx, STUDIO_OWNER, `proj:${updated.id}`, 'studio-project', updated);
         return { project: enrichProject(updated), ...(op === 'lock_spine' ? { spine: updated.spine } : {}), ...skillMeta };
       }));
     }, 201);

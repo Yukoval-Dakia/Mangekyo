@@ -6,10 +6,14 @@ import {
   deriveLapseStreaks,
   mergeMistakeMicrocardRows,
   projectMemorizeEvidenceForCognition,
+  readMemorizeSessionRows,
+  readVocabEncounterSchedules,
   readVocabPracticeWords,
 } from './views/memorize-read.ts';
+import { studyMark, studyMarkType } from './views/study-mark-values.ts';
 import {
-  classifyMemorizeCardKind, classifyMemorizeDeck, isQaMemorizeCard, isVocabScheduleDue, vocabEncounter, type VocabEncounter,
+  classifyMemorizeCardKind, classifyMemorizeDeck, isQaMemorizeCard, isVocabScheduleDue, vocabEncounter, vocabEncounterType,
+  type VocabEncounter,
 } from './views/vocab-encounter.ts';
 
 const enc = (key: string, outcome: 'correct' | 'incorrect' | 'revealed', extra: Partial<VocabEncounter['signal']> = {}, createdAt = '2026-01-01T10:00:00.000Z'): VocabEncounter => ({
@@ -18,6 +22,107 @@ const enc = (key: string, outcome: 'correct' | 'incorrect' | 'revealed', extra: 
 });
 
 describe('projectMemorizeEvidenceForCognition & mistake microcard merge', () => {
+  it('按教学用途一次读取排程，时间相同时按见证 ID 排序，跳过残缺记录', async () => {
+    const calls: unknown[][] = [];
+    const rows = [
+      { id: 'a', data: enc('word', 'correct') },
+      { id: 'b', data: enc('word', 'revealed') },
+      { id: 'c', data: { key: 'missing' } },
+    ];
+    const tx = {
+      learner: 'L1',
+      query: async (_sql: string, params: unknown[]) => {
+        calls.push(params);
+        return { rows: rows.map(row => ({ ...row, value: row.data })) };
+      },
+    } as unknown as ReadTransaction;
+    let derived: unknown;
+    const schedules = await readVocabEncounterSchedules(tx, {
+      asOf: '2025-12-01T10:00:00.000Z',
+      derive: async slice => {
+        derived = [slice.as_of_at, slice.events.map(e => e.ref)];
+        return null;
+      },
+    });
+    expect(derived).toEqual(['2026-01-01T10:00:00.000Z', ['a', 'b']]);
+    expect([...schedules]).toEqual([['word', expect.objectContaining({ level: 0, encounters: 2, lapseStreak: 1 })]]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContainEqual(['teaching', 'all']);
+  });
+
+  it.each([
+    { name: '同优先级新词', history: [] },
+    { name: 'ant 到期且连续遗忘两次', history: [enc('ant', 'incorrect'), enc('ant', 'revealed')] },
+    { name: 'ant 未到期也保留排程供上下文匹配', history: [enc('ant', 'correct', {}, '2026-12-08T10:00:00.000Z')] },
+  ])('九词按最近修改优先，计划与实际背诵候选一致 · $name', async ({ history }) => {
+    const paperId = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
+    const words = ['ant', 'bee', 'cat', 'dog', 'elk', 'fox', 'goat', 'hen', 'ibis', 'withdrawn', 'missing', 'changed', 'denied'];
+    const marks = words.map((head, index) => ({
+      id: factId(`01ARZ3NDEKTSV4RRFFQ69G5FA${index.toString(16).toUpperCase()}`),
+      purpose: ['storage', 'teaching'],
+      data: studyMark({
+        kind: 'question', paperId, paperRev: 1, questionId: head, region: 'stem',
+        ...(head === 'denied' && { attemptId: '01ARZ3NDEKTSV4RRFFQ69G5FAA' }),
+        language: 'en', head, start: 0, end: head.length, withdrawn: head === 'withdrawn',
+      }),
+    }));
+    const tx = {
+      learner: 'L1',
+      query: async (sql: string, params: unknown[]) => {
+        const types = params.find(Array.isArray);
+        if (types?.includes(vocabEncounterType)) return { rows: history.map((data, i) => ({ id: String(i), data })) };
+        if (!types?.includes(studyMarkType)) return { rows: [] };
+        return { rows: sql.includes('f.changed_tick DESC') ? marks.toReversed() : marks };
+      },
+    } as unknown as ReadTransaction;
+    const read = {
+      fact: async (id: FactId) => {
+        if (id === paperId) return { value: { materialId: null } };
+        return { ref: { id, rev: 1 }, type: studyMarkType, value: marks.find(m => m.id === id)?.data };
+      },
+    } as unknown as ReadContext;
+    const questionSource = async (_id: string, _rev: number, text: string) =>
+      text === 'missing' ? undefined : { title: '试卷', text: text === 'changed' ? 'edited' : text };
+    const readers = { material: read, question: { fact: read.fact, questionSource } };
+    const plan = await readVocabPracticeWords(tx, readers, read, async () => undefined, '2026-12-08');
+    const session = await readMemorizeSessionRows(tx, readers, read, async () => undefined, {});
+    const keys = session?.rows.map(row => row.key);
+    expect(keys).toEqual(['ibis', 'hen', 'goat', 'fox', 'elk', 'dog', 'cat', 'bee', 'ant']);
+    expect(plan.map(word => word.key)).toEqual(keys);
+    expect(plan.at(-1)?.schedule).toEqual(session?.schedules.get('ant'));
+    expect(plan.at(-1)?.dueLevel).toBe(history.length === 2 ? 0 : undefined);
+  });
+
+  it('指定词书可单独复习已停用的书，且不打开其他词书或分块', async () => {
+    const selected = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
+    const other = factId('01ARZ3NDEKTSV4RRFFQ69G5FAW');
+    const opened: FactId[] = [];
+    const tx = {
+      learner: 'L1',
+      query: async (_sql: string, params: unknown[]) => ({
+        rows: params.find(Array.isArray)?.includes(vocabDeckType) ? [{ id: other }, { id: selected }] : [],
+      }),
+    } as unknown as ReadTransaction;
+    const read = {
+      fact: async (id: FactId) => {
+        opened.push(id);
+        if (id === selected || id === other) return {
+          ref: { id, rev: 1 }, type: vocabDeckType,
+          value: {
+            title: id, lang: 'en', entryCount: 1, mediaCount: 0, enabled: id === other,
+            importedAt: '2026-01-01T00:00:00Z', mediaManifest: [],
+          },
+        };
+        return { value: { entries: [{ head: 'word', lang: 'en', gloss: '词', mediaKeys: [] }] } };
+      },
+    } as unknown as ReadContext;
+    const session = await readMemorizeSessionRows(tx, { material: read, question: read }, read, async () => undefined, {
+      deckId: selected,
+    });
+    expect(session?.rows.map(row => row.deckId)).toEqual([selected]);
+    expect(opened).toEqual([selected, vocabDeckChunkId(selected, 0)]);
+  });
+
   it('规范投影 memory_discrimination 证据，受助与揭晓严格标 hinted/solution_seen 零污染', () => {
     const projected = projectMemorizeEvidenceForCognition([
       { ref: { id: 'e2', rev: 1 }, value: enc('mitigate', 'correct', { hintUsed: true, taskMode: 'cloze' }, '2026-01-02T09:00:00.000Z'), conceptId: 'kc-1' },
@@ -105,7 +210,8 @@ describe('projectMemorizeEvidenceForCognition & mistake microcard merge', () => 
       },
     } as unknown as ReadContext;
     const start = performance.now();
-    const words = await readVocabPracticeWords(tx, read, '2026-12-08');
+    const readers = { material: read, question: read };
+    const words = await readVocabPracticeWords(tx, readers, read, async () => undefined, '2026-12-08');
     const elapsedMs = performance.now() - start;
     expect(words).toHaveLength(total);
     expect(elapsedMs).toBeLessThan(150);

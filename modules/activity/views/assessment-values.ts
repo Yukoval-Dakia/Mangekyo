@@ -1,9 +1,10 @@
-import { factId, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
-import type {
-  AssessmentAnswerValue, AssessmentCriterion, AssessmentInputAddress, AssessmentRelease, AssessmentRevisionRef,
+import type { Json } from '@mangekyo/kernel';
+import {
+  nonEmptyText as text, parseAssessmentJson, pointer, revisionRef, strictRecord as record, token,
+  type AssessmentAnswerValue, type AssessmentCriterion, type AssessmentInputAddress, type AssessmentRelease, type AssessmentRevisionRef,
 } from '@mangekyo/module-content/views/assessment';
-import { numericAnswerRational } from '@mangekyo/module-content/views/parse';
-import { isPlainObject as plainObject, isPositiveRevision, isStorable as storable, parseEnum, parseFinite, parseUniqueList, sameRevisionRef, scoreReleaseItem, textValue } from './validation.ts';
+import { choice, numericAnswerRational } from '@mangekyo/module-content/views/parse';
+import { isPlainObject as plainObject, parseFinite, parseUniqueList, sameRevisionRef, scoreReleaseItem } from './validation.ts';
 
 export {
   buildDerivationEcfView, buildStepRepairRevisionInput, type DerivationStepInput, type StepVerdict,
@@ -75,30 +76,7 @@ export type FormalAssessmentValue = {
   receipts: { itemId: string; criterionId: string; effectId: string; routeId: string; reportedModel?: string; quote?: string }[];
 };
 
-const record = (value: unknown, label: string, fields: readonly string[]): Record<string, unknown> => {
-  if (!plainObject(value) || Object.keys(value).some(key => !fields.includes(key))) throw new Error(`${label}字段无效。`);
-  return value;
-};
-const text = (value: unknown, label: string): string =>
-  textValue(value, () => new Error(`${label}必须是非空文字。`), { preserveWhitespace: true, storageBeforeLength: true });
-const token = (value: unknown, label: string): string => {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/.test(value)) throw new Error(`${label}无效。`);
-  return value;
-};
-const choice = <T extends string>(value: unknown, choices: readonly T[], label: string): T =>
-  parseEnum(value, choices, () => new Error(`${label}无效。`));
 const finite = (value: unknown, label: string): number => parseFinite(value, () => new Error(`${label}必须是有限数值。`));
-const pointer = (value: unknown): string => {
-  if (typeof value !== 'string' || !storable(value) || !/^(?:\/(?:[^~/]|~0|~1)*)*$/.test(value)) {
-    throw new Error('作答或来源路径必须是 JSON Pointer。');
-  }
-  return value;
-};
-const revisionRef = (value: unknown, label: string): AssessmentRevisionRef => {
-  const { id, rev } = record(value, label, ['id', 'rev']);
-  if (!isPositiveRevision(rev)) throw new Error(`${label}须有固定修订。`);
-  return { id: factId(text(id, label)), rev: rev as Revision };
-};
 const matchRef = (actual: AssessmentRevisionRef, expected: AssessmentRevisionRef, label: string): void => {
   if (!sameRevisionRef(actual, expected)) throw new Error(`${label}修订不匹配。`);
 };
@@ -109,26 +87,6 @@ const uniqueList = <T>(
     Array.isArray(value) ? Array.from(value) : value, Number.MAX_SAFE_INTEGER, parseItem, key,
     () => new Error(`${listLabel}必须是列表。`), () => new Error(`${dupLabel}重复。`), allowEmpty,
   );
-
-function json(value: readonly unknown[], ancestors?: Set<object>): readonly Json[];
-function json(value: Record<string, unknown>, ancestors?: Set<object>): JsonObject;
-function json(value: unknown, ancestors?: Set<object>): Json;
-function json(value: unknown, ancestors = new Set<object>()): Json {
-  if (value === null || typeof value === 'boolean' || (typeof value === 'string' && storable(value)) || (typeof value === 'number' && Number.isFinite(value))) {
-    return value;
-  }
-  if (!plainObject(value) && !Array.isArray(value)) throw new Error('须提供可保存的 JSON 值。');
-  if (ancestors.has(value)) throw new Error('JSON 值不能循环引用。');
-  ancestors.add(value);
-  const parsed = Array.isArray(value)
-    ? Array.from(value, entry => json(entry, ancestors))
-    : Object.fromEntries(Object.entries(value).map(([k, entry]) => {
-        if (!storable(k)) throw new Error('JSON 字段名无效。');
-        return [k, json(entry, ancestors)];
-      }));
-  ancestors.delete(value);
-  return parsed;
-}
 
 const inputAddress = (value: Record<string, unknown>): AssessmentInputAddress => ({
   slotId: token(value.slotId, '作答位标识'), path: pointer(value.path),
@@ -153,13 +111,13 @@ function answerValue(value: unknown, kind: AnswerKind): AssessmentAnswerValue {
     if (!Array.isArray(row.steps) || !row.steps.length) throw new Error('过程步骤必须是列表。');
     const steps = Array.from(row.steps, entry => {
       const item = record(entry, '过程步骤项', ['step', 'value']);
-      return { step: text(item.step, '步骤说明'), ...(item.value === undefined ? {} : { value: json(item.value) }) };
+      return { step: text(item.step, '步骤说明'), ...(item.value === undefined ? {} : { value: parseAssessmentJson(item.value) }) };
     });
     return { kind, steps, ...(row.ref === undefined ? {} : { ref: revisionRef(row.ref, '受控引用') }) };
   }
   const data = record(value, '结构化作答', ['kind', 'value']).value;
   if (!Array.isArray(data) && !plainObject(data)) throw new Error('结构化作答须为 JSON 对象或列表。');
-  return { kind, value: Array.isArray(data) ? json(data) : json(data) };
+  return { kind, value: parseAssessmentJson(data) };
 }
 
 export function assessmentSubmission(
@@ -231,7 +189,7 @@ function outcome(value: unknown, release: AssessmentRelease, submission: Assessm
   const evidence = addresses(row.evidence, '作答证据');
   if (!evidence.every(e => available.has(inputKey(e)))) throw new Error('证据须指向该标准已提交的输入。');
   const inputsComplete = available.size === criterion.inputs.length;
-  const sandbox = row.sandboxResult === undefined ? {} : { sandboxResult: json(row.sandboxResult) };
+  const sandbox = row.sandboxResult === undefined ? {} : { sandboxResult: parseAssessmentJson(row.sandboxResult) };
   const stageOf = (fullCredit: boolean) => {
     if (row.errorStage === undefined) return {};
     if (fullCredit || !evidence.length) throw new Error('错步分类须有错答的作答见证。');

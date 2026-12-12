@@ -45,14 +45,15 @@ import {
 import type { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import {
-  sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
+  sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
   type WorkbookAttempt,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { readFrozenWorkbookRecord, readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { frozenWorkbookRevision, licensedQuestionCopy } from '@mangekyo/module-activity/views/evidence-read';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/learning-attempt-read';
 import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diagnosis-contracts';
-import { memoWorkbookRead } from '@mangekyo/module-activity/views/workbook-context-read';
+import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
+import { catchUnavailable, memoAsync, recordAt, tryOr } from '@mangekyo/module-activity/views/validation';
 import { projectSource as project } from '@mangekyo/module-activity/views/workspace';
 import {
   workspaceEntry, workspaceEntryType, WorkspaceInputError, workspaceShareableTypes,
@@ -133,14 +134,6 @@ const whole: SourceAnchorV1 = { kind: 'whole' };
 const widenedBasis = new AsyncLocalStorage<ReadonlyMap<string, string>>();
 const isEndpointType = (type: string) => type === workspaceEntryType || type === assetType;
 const graphReadUnavailable = (error: unknown) => isFactUnavailable(error) || error instanceof KnowledgeEdgeBasisError;
-const tryGraphRead = async <T>(fn: () => Promise<T>): Promise<T | undefined> => {
-  try {
-    return await fn();
-  } catch (error) {
-    if (graphReadUnavailable(error)) return undefined;
-    throw error;
-  }
-};
 
 export const sourcePurpose = (access: SourceAccess) =>
   access.recipient === 'learner' ? storagePurpose : (access.purpose ?? teachingPurpose);
@@ -306,8 +299,7 @@ async function resolveSourceInner(
     }
     if (fact.type !== materialType) return fact;
     const documentId = relatedIntakeId(fact.ref.id);
-    const current = await reader.fact(documentId, { mode: 'following' })
-      .catch(e => isFactNotFound(e) ? undefined : Promise.reject(e));
+    const current = await catchUnavailable(() => reader.fact(documentId, { mode: 'following' }), isFactNotFound);
     if (!current) return text ? undefined : fact;
     if (!isMaterialIntakePair(fact.ref.id, current)) return;
     const doc = pinned?.textFact ? await readPinned(reader, pinned.textFact) : current;
@@ -339,7 +331,7 @@ async function resolveSourceInner(
     const sourceRef = body === fact ? sourceReference(fact, target) : materialIntakeReference(fact, body, target);
     return { ...projection, id: fact.ref.id, rev: fact.ref.rev, sourceRef };
   } catch (error) {
-    if (workbookSourceUnavailable(error) || error instanceof WorkspaceInputError) return;
+    if (isWorkbookUnavailable(error) || error instanceof WorkspaceInputError) return;
     throw error;
   }
 }
@@ -391,21 +383,23 @@ export function createKnowledgeGraphAccess(
   };
 }
 
+async function graphSource(tx: ReadTransaction, ref: string | SourceRefV1, access: SourceAccess, reader: SourceReader) {
+  const opened: Parameters<SourceTrack>[] = [];
+  const source = await resolveSource(tx, ref, { ...access, track: (...w) => opened.push(w) }, 'pinned', reader);
+  return { source, opened };
+}
+
 function graphReads(tx: ReadTransaction, access: SourceAccess, scoped?: ReturnType<typeof snapshotFactReaders>) {
-  const [use, recipient] = [sourcePurpose(access), (fact: FactSnapshot) => sourceMaySend(access, fact)];
-  const reader = scoped ? scoped(use, recipient) : createAuthorizedFactReader(tx, use, recipient);
-  const source = async (ref: SourceRefV1) => {
-    const opened: Parameters<SourceTrack>[] = [];
-    return { source: await resolveSource(tx, ref, { ...access, track: (...w) => opened.push(w) }, 'pinned', reader), opened };
-  };
-  return { reader, source: scoped ? memoWorkbookRead(source) : source };
+  // 同一快照只复用事实行。重开见证和解析来源仍分别检查接收人。
+  const reader: SourceReader = (scoped ?? snapshotFactReaders(tx))(sourcePurpose(access), fact => sourceMaySend(access, fact));
+  const source = (ref: SourceRefV1) => graphSource(tx, ref, access, reader);
+  return { reader, source: scoped ? memoAsync(source) : source };
 }
 
 async function openTypedFact(reader: SourceReader, input: string | SourceRefV1, expectedType: string) {
   if (typeof input !== 'string' && (input.fact.type !== expectedType || input.anchor.kind !== 'whole' || input.textFact)) return;
-  const id = factId(typeof input === 'string' ? input : input.fact.id);
-  const fact = await (typeof input === 'string' ? reader.fact(id, { mode: 'following' }) : readPinned(reader, input.fact));
-  return fact.type === expectedType ? { id, fact } : undefined;
+  const fact = await (typeof input === 'string' ? reader.fact(factId(input), { mode: 'following' }) : readPinned(reader, input.fact));
+  return fact.type === expectedType ? fact : undefined;
 }
 
 export async function readKnowledgeSources(tx: ReadTransaction, edge: KnowledgeEdge, access: SourceAccess, reads = graphReads(tx, access)) {
@@ -421,107 +415,75 @@ export async function readKnowledgeSources(tx: ReadTransaction, edge: KnowledgeE
       external.push(sourceReference(auth, whole));
       continue;
     }
-    const sourceReader =
-      access.recipient === 'learner' && snapshot.type === assetType && conceptAsset(parseAssetFact(snapshot))
-        ? graphReads(tx, { ...access, rootType: assetType })
-        : reads;
-    const resolved = await sourceReader.source(sourceReference(snapshot, whole));
+    const ref = sourceReference(snapshot, whole);
+    const resolved = access.recipient === 'learner' && snapshot.type === assetType && conceptAsset(parseAssetFact(snapshot))
+      ? await graphSource(tx, ref, { ...access, rootType: assetType }, reads.reader)
+      : await reads.source(ref);
     opened.push(...resolved.opened);
     if (!resolved.source) throw new KnowledgeEdgeBasisError('来源或其依据当前不可用。');
     sources.set(knowledgeUseKey(use), resolved.source);
   }
-  const [from, to] = [sources.get(knowledgeUseKey(edge.from.sourceUse)), sources.get(knowledgeUseKey(edge.to.sourceUse))];
-  if (
-    !from ||
-    !to ||
-    !isEndpointType(from.sourceRef.fact.type) ||
-    !isEndpointType(to.sourceRef.fact.type) ||
-    from.kind !== edge.from.kind ||
-    to.kind !== edge.to.kind
-  ) {
-    throw new KnowledgeEdgeBasisError('概念或题目端点类型不符。');
-  }
-  return { from, to, sources: [...[...sources.values()].map(s => s.sourceRef), ...external], opened };
+  const endpoint = ({ sourceUse, kind }: KnowledgeEdge['from']) => {
+    const source = sources.get(knowledgeUseKey(sourceUse));
+    if (!source || !isEndpointType(source.sourceRef.fact.type) || source.kind !== kind)
+      throw new KnowledgeEdgeBasisError('概念或题目端点类型不符。');
+    return source;
+  };
+  const refs = Array.from(sources.values(), s => s.sourceRef);
+  return { from: endpoint(edge.from), to: endpoint(edge.to), sources: [...refs, ...external], opened };
+}
+
+function edgeProjection(fact: FactSnapshot, edge: KnowledgeEdge, refs: Awaited<ReturnType<typeof readKnowledgeSources>>) {
+  return {
+    id: fact.ref.id, rev: fact.ref.rev, sourceRef: sourceReference(fact, whole),
+    kind: edge.kind, scope: edge.scope, from: refs.from.sourceRef, to: refs.to.sourceRef,
+    sources: refs.sources, ...(edge.variant ? { variant: edge.variant } : {}),
+  };
 }
 
 export const openKnowledgeEdgeEvidence = (tx: ReadTransaction, input: string | SourceRefV1, access: SourceAccess) =>
-  tryGraphRead(async () => {
-    const openedFact = await openTypedFact(
-      createAuthorizedFactReader(tx, sourcePurpose(access), f => sourceMaySend(access, f)),
-      input,
-      knowledgeEdgeEvidenceType,
-    );
-    if (!openedFact) return;
-    const { id, fact: proof } = openedFact;
+  catchUnavailable(async () => {
+    const reads = graphReads(tx, access);
+    const proof = await openTypedFact(reads.reader, input, knowledgeEdgeEvidenceType);
+    if (!proof) return;
     const { method, edge } = parseEdgeEvidence(proof.value);
-    const { from, to, sources, opened } = await readKnowledgeSources(tx, edge, access);
-    opened.forEach(w => access.track?.(...w));
+    const refs = await readKnowledgeSources(tx, edge, access, reads);
+    refs.opened.forEach(w => access.track?.(...w));
     access.track?.(proof, 'pinned');
-    return {
-      id,
-      rev: proof.ref.rev,
-      sourceRef: sourceReference(proof, whole),
-      title: '有向边核验证明',
-      method,
-      kind: edge.kind,
-      scope: edge.scope,
-      from: from.sourceRef,
-      to: to.sourceRef,
-      sources,
-      ...(edge.variant ? { variant: edge.variant } : {}),
-    };
-  });
-
-const tryParse = <T>(fn: () => T): T | undefined => {
-  try {
-    return fn();
-  } catch {
-    return undefined;
-  }
-};
+    return { ...edgeProjection(proof, edge, refs), title: '有向边核验证明', method };
+  }, graphReadUnavailable);
 
 export const openKnowledgeEdge = (tx: ReadTransaction, input: string | SourceRefV1, access: SourceAccess, reads = graphReads(tx, access)) =>
-  tryGraphRead(async () => {
-    const openedFact = await openTypedFact(reads.reader, input, knowledgeEdgeType);
-    if (!openedFact) return;
-    const { id, fact } = openedFact;
-    const edge = tryParse(() => parseKnowledgeEdge(fact.value));
+  catchUnavailable(async () => {
+    const fact = await openTypedFact(reads.reader, input, knowledgeEdgeType);
+    if (!fact) return;
+    const edge = tryOr(() => parseKnowledgeEdge(fact.value));
     if (!edge) return;
-    const { from, to, sources, opened } = await readKnowledgeSources(tx, edge, access, reads);
+    const refs = await readKnowledgeSources(tx, edge, access, reads);
     let verification;
     if (edge.verification) {
       const proof = await reads.reader.reopen({ ...edge.verification, mode: 'pinned', type: knowledgeEdgeEvidenceType });
       const { verification: _, ...claim } = edge;
-      const evidence = tryParse(() => matchingKnowledgeEdgeEvidence(proof, claim));
+      const evidence = tryOr(() => matchingKnowledgeEdgeEvidence(proof, claim));
       if (!evidence) return;
       verification = { method: evidence.method, sourceRef: sourceReference(proof, whole) };
-      opened.push([proof, 'pinned']);
+      refs.opened.push([proof, 'pinned']);
     }
-    const birth = await readFactOrigin(tx, id);
-    opened.push([fact, typeof input === 'string' ? 'following' : 'pinned']);
+    const birth = await readFactOrigin(tx, fact.ref.id);
+    refs.opened.push([fact, typeof input === 'string' ? 'following' : 'pinned']);
     return {
       value: {
-        id,
-        rev: fact.ref.rev,
-        sourceRef: sourceReference(fact, whole),
-        kind: edge.kind,
-        scope: edge.scope,
+        ...edgeProjection(fact, edge, refs),
         author: birth?.author ?? 'unknown',
-        from: from.sourceRef,
-        to: to.sourceRef,
-        sources,
-        ...(edge.variant ? { variant: edge.variant } : {}),
         ...(verification ? { verification } : {}),
       },
-      from,
-      to,
-      opened,
+      from: refs.from, to: refs.to, opened: refs.opened,
     };
-  });
+  }, graphReadUnavailable);
 
 export const scopedKnowledgeEdges = (tx: ReadTransaction, access: SourceAccess, facts: ReturnType<typeof snapshotFactReaders>) => {
   const reads = graphReads(tx, access, facts);
-  return memoWorkbookRead((id: string) => openKnowledgeEdge(tx, id, access, reads));
+  return memoAsync((id: string) => openKnowledgeEdge(tx, id, access, reads));
 };
 
 export async function readKnowledgeGraph<Result>(
@@ -531,8 +493,7 @@ export async function readKnowledgeGraph<Result>(
   select: (source: ResolvedWorkspaceSource, fact: FactSnapshot, hop: number) => Result | undefined,
   fits?: (edge: EdgeHit, node: Result) => boolean,
 ) {
-  const rootWitnesses: Parameters<SourceTrack>[] = [];
-  const concept = await resolveSource(tx, query.conceptId, { ...access, track: (...w) => rootWitnesses.push(w) });
+  const { source: concept, opened: rootWitnesses } = await graphSource(tx, query.conceptId, access, graphReads(tx, access).reader);
   const root = rootWitnesses.find(([fact]) => fact.ref.id === query.conceptId)?.[0];
   if (concept?.kind !== 'concept' || !root || !isEndpointType(root.type)) return;
   rootWitnesses.forEach(w => access.track?.(...w));
@@ -547,6 +508,7 @@ export async function readKnowledgeGraph<Result>(
       );
       for (const { id } of rows) {
         if (seen.has(id)) continue;
+        // Rejected edges do not count toward the traversal limit. Release their endpoints after each edge.
         const opened = await openKnowledgeEdge(tx, id, access);
         if (opened) yield opened;
       }
@@ -606,7 +568,7 @@ const objRec = (v: unknown): Record<string, unknown> =>
 function isPhaticTeachingReply(state: string, result: unknown): boolean {
   if (state !== 'done' || result == null) return false;
   const raw = objRec(result).reply ?? result;
-  return objRec(typeof raw === 'string' ? tryParse(() => JSON.parse(raw)) : raw).phaticExchangeV1 === true;
+  return objRec(typeof raw === 'string' ? tryOr(() => JSON.parse(raw)) : raw).phaticExchangeV1 === true;
 }
 
 export async function questionNegativeCurrent(tx: ReadTransaction, id: FactId, turn: string, beforeReply: boolean) {
@@ -619,10 +581,11 @@ export async function questionNegativeCurrent(tx: ReadTransaction, id: FactId, t
     readCommandsLog(tx, { ids: [birthRev.commandId], types: ['content.saveQuestion'], states: ['done'], limit: 1 }),
     listEffectRows(tx, { ownerId: turn, label: companionReplyTrackingLabel }),
   ]);
-  const cmdInput = birthCmd && (typeof birthCmd.input === 'string' ? tryParse(() => JSON.parse(birthCmd.input as string)) : birthCmd.input);
+  const raw = birthCmd?.input;
+  const cmdInput = typeof raw === 'string' ? tryOr(() => JSON.parse(raw)) : raw;
   if (
     !birthCmd ||
-    objRec(objRec(objRec(cmdInput).input).arithmeticPractice).generation !== independentArithmeticV1 ||
+    recordAt(cmdInput, 'input', 'arithmeticPractice')?.generation !== independentArithmeticV1 ||
     !trackEffects.some(e => e.result === 'tracked')
   )
     return false;
@@ -690,10 +653,6 @@ export async function questionReceiptsCurrent(tx: ReadTransaction, turn: string,
   return true;
 }
 
-const workbookSourceUnavailable = (error: unknown) => isFactUnavailable(error) || error instanceof WorkbookSourceMismatch;
-const ifWorkbookAvailable = <T>(run: () => Promise<T>) =>
-  run().catch(error => (workbookSourceUnavailable(error) ? undefined : Promise.reject(error)));
-
 async function openFrozenPaper(tx: ReadTransaction, attempt: WorkbookAttempt, cutoff: Tick, access: StudioDiagnosisAccess) {
   const id = factId(attempt.paperId);
   const ref = attempt.paper.assessmentRelease?.releaseRef;
@@ -727,18 +686,28 @@ export async function openWorkbookQuestionSources(
   const attempt = workbookAttempt(submission.value);
   const birth = await readActivitySubmissionBirth(tx, submission.ref, workbookAttemptType);
   if (!birth?.unchanged || birth.submittedAt !== attempt.submittedAt) return;
-  return ifWorkbookAvailable(async () => {
+  return catchUnavailable(async () => {
     const paper = await openFrozenPaper(tx, attempt, birth.tick, access);
     if (!paper) return;
     const sourceAccess = { ...access, recipient: 'workspace' as const, purpose: access.purpose ?? teachingPurpose };
+    if (!await verifyPaperSources(tx, attempt.paper, sourceAccess, itemId)) return;
+    return { attempt, birth, paper, sourceAccess };
+  }, isWorkbookUnavailable);
+}
+
+export function verifyPaperSources(
+  tx: ReadTransaction, paper: WorkbookAttempt['paper'],
+  sourceAccess: Extract<SourceAccess, { recipient: 'workspace' }> & { purpose: string }, itemId?: string,
+) {
+  return catchUnavailable(async () => {
     if (
-      attempt.paper.materialId !== null &&
-      (await resolveSource(tx, attempt.paper.materialId, sourceAccess))?.sourceRef.fact.type !== materialType
+      paper.materialId !== null &&
+      (await resolveSource(tx, paper.materialId, sourceAccess))?.sourceRef.fact.type !== materialType
     )
       return;
-    const questions = itemId === undefined ? attempt.paper.questions : attempt.paper.questions.filter(q => q.id === itemId);
-    const read = createAuthorizedFactReader(tx, sourceAccess.purpose, access.maySend);
-    await readFrozenWorkbookBank(read, { ...attempt.paper, questions }, access.track);
+    const questions = itemId === undefined ? paper.questions : paper.questions.filter(q => q.id === itemId);
+    const read = createAuthorizedFactReader(tx, sourceAccess.purpose, sourceAccess.maySend);
+    await readFrozenWorkbookBank(read, { ...paper, questions }, sourceAccess.track);
     for (const { kind, sourceQuestionRef, prompt } of questions) {
       if (kind === 'bank' || !sourceQuestionRef) continue;
       const readable = await licensedQuestionCopy(tx, sourceQuestionRef, sourceAccess.purpose);
@@ -750,6 +719,6 @@ export async function openWorkbookQuestionSources(
       )
         return;
     }
-    return { attempt, birth, paper, sourceAccess };
-  });
+    return true;
+  }, isWorkbookUnavailable);
 }
