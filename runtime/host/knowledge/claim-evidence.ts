@@ -1,0 +1,95 @@
+import {
+  readAvailable, readFactOrigin, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction,
+} from '@mangekyo/kernel/host-api';
+import { recallClaimEvidence } from '@mangekyo/module-companion/views/belief';
+import {
+  ClaimInputError, claimType, claimValue, matchesClaimEvidence, type ClaimRef,
+} from '@mangekyo/module-companion/views/claim';
+import { teachingRead } from '../core/identity.ts';
+
+export const matchesRef = (fact: FactSnapshot | undefined, ref: { rev: number; accessEpoch: string }) =>
+  Boolean(fact && fact.ref.rev === ref.rev && fact.accessEpoch === ref.accessEpoch);
+export const openFactWith = (read: Pick<ReadContext, 'fact'>, id: FactId) => readAvailable(() => read.fact(id, { mode: 'following' }));
+
+export function parseStoredClaim(value: unknown) {
+  try {
+    return claimValue(value);
+  } catch (error) {
+    if (!(error instanceof ClaimInputError)) throw error;
+    return undefined;
+  }
+}
+
+export async function readMemoryClaimOrigin(
+  claim: NonNullable<ReturnType<typeof parseStoredClaim>>,
+  open: (id: FactId) => Promise<FactSnapshot | undefined>,
+) {
+  const basis: FactSnapshot[] = [];
+  let origin = claim;
+  while (origin.version === 1 && origin.origin === 'learner' && origin.supersedes) {
+    const expected = origin.supersedes;
+    if (basis.length === 12 || basis.some(fact => fact.ref.id === expected.id)) return;
+    const previous = await open(expected.id);
+    if (!previous || !matchesRef(previous, expected) || previous.type !== claimType) return;
+    const parsed = parseStoredClaim(previous.value);
+    if (!parsed) return;
+    basis.push(previous);
+    origin = parsed;
+  }
+  return { origin, basis };
+}
+
+export async function openEvidenceWith(
+  tx: ReadTransaction, read: Pick<ReadContext, 'fact'>, ref: ClaimRef, excerpt: string, start = 0,
+) {
+  const fact = await openFactWith(read, ref.id);
+  if (!fact || !matchesClaimEvidence(fact, ref, excerpt, start)) return undefined;
+  return (await readFactOrigin(tx, ref.id, ref.rev))?.author === 'learner' ? fact : undefined;
+}
+
+export const openClaimEvidence = (tx: ReadTransaction, ref: ClaimRef, excerpt: string, start = 0) =>
+  openEvidenceWith(tx, teachingRead(tx), ref, excerpt, start);
+
+export function claimDeadline(claim: ReturnType<typeof claimValue>) {
+  if (claim.version === 0) return;
+  const reopen = claim.refusal?.reopen_condition;
+  return reopen?.kind === 'at' ? reopen.at : claim.valid_until;
+}
+
+// Reading the latest claim alone does not establish access to a learner's words.
+export async function openClaimBasis(
+  tx: ReadTransaction, claim: ReturnType<typeof claimValue>, open: (id: FactId) => Promise<FactSnapshot | undefined>,
+  currentObject?: string | undefined, management = false,
+) {
+  const lineage = await readMemoryClaimOrigin(claim, open);
+  if (!lineage) return { cause: 'basis_stale' } as const;
+  const { evidence, excerpt, start } = recallClaimEvidence(lineage.origin);
+  if (!evidence || !excerpt) return { cause: 'revoked' } as const;
+  const source = await openClaimEvidence(tx, evidence, excerpt, start);
+  if (!source) return { cause: 'revoked' } as const;
+  const basis: FactSnapshot[] = [];
+  if (claim.version === 1 && claim.scope.kind === 'object') {
+    if (!management && currentObject !== claim.scope.object) return { cause: 'basis_stale' } as const;
+    for (const ref of claim.scope.basis) {
+      const fact = await open(ref.id);
+      if (!fact || !matchesRef(fact, ref)) return { cause: 'basis_stale' } as const;
+      basis.push(fact);
+    }
+  }
+  basis.push(...lineage.basis);
+  return { source, evidence, excerpt, start, basis } as const;
+}
+
+export async function activeClaimSupport(
+  tx: ReadTransaction, fact: FactSnapshot, now: number, currentObject: string | undefined, held: ReadonlySet<string>,
+) {
+  const claim = parseStoredClaim(fact.value);
+  if (!claim || claim.version !== 1 || claim.action === 'forget') return;
+  const deadline = claimDeadline(claim);
+  if (deadline && Date.parse(deadline) <= now) return;
+  const read = teachingRead(tx);
+  const basis = await openClaimBasis(tx, claim, id => openFactWith(read, id), currentObject);
+  if (basis.cause) return;
+  const support = [basis.source, ...basis.basis];
+  return support.some(item => held.has(item.ref.id)) ? undefined : support;
+}

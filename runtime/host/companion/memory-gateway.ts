@@ -2,15 +2,15 @@ import { createHash } from 'node:crypto';
 import type { RecallPacket } from '@mangekyo/contracts/recall';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import {
-  factId, isFactReadDenied, listRevisionProvenance, readAvailable, readFactOrigin, readSlotStatus,
-  type Db, type FactId, type FactSnapshot, type ReadTransaction,
+  factId, isFactReadDenied, readAvailable, readFactOrigin, readSlotStatus,
+  type Db, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readLearningOverview } from '@mangekyo/module-activity/views/learning-overview';
-import { isSourceFactId, sourceReference } from '@mangekyo/module-activity/views/source-values';
+import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
 import { recordLocalRead } from '@mangekyo/kernel/host-api';
 import type { StudioMemoryScope } from '@mangekyo/module-activity/views/current-object';
-import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import { claimRecallValue, recallClaimEvidence, workbookRecallValue } from '@mangekyo/module-companion/views/belief';
+import { openMemoryAnswer, openReviewedMemory } from '../knowledge/assertion-evidence.ts';
+import { claimRecallValue } from '@mangekyo/module-companion/views/belief';
 import { memoryAssertion, memoryAssertionType, type MemoryLink } from '@mangekyo/module-companion/views/memory-assertion';
 import { compressKeypointText, type OmissionCause } from '@mangekyo/module-companion/views/memory-keypoints';
 import {
@@ -24,6 +24,7 @@ import type { GatewayWitness } from '@mangekyo/module-companion/views/study-cont
 import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '@mangekyo/module-companion/views/understanding';
 import { learnerPreferenceType } from '@mangekyo/module-learner/views/preference-values';
 import { projectLearnerModelFlowSignals } from '@mangekyo/module-learner/views/record-flow';
+import { trySync } from '../core/read-support.ts';
 import { purpose, purposeReader, slotType, studioHost, studioLearner, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
@@ -34,7 +35,8 @@ import { listScopedMemoryIds, listScopedUnderstandingIds } from '../research/res
 import { openUnderstandingCitations } from '../knowledge/understanding-read.ts';
 import { openHypothesisObject } from '../knowledge/current-learning-object.ts';
 import { hardKeypointCandidates, type HardMemoryInput } from '../research/memory-network.ts';
-import { openClaimEvidence, parseStoredClaim, queryCurrentMemoryClaims, readMemoryClaimOrigin } from '../research/memory-overview.ts';
+import { claimDeadline, openClaimBasis, parseStoredClaim } from '../knowledge/claim-evidence.ts';
+import { queryCurrentMemoryClaims } from '../research/memory-overview.ts';
 import { retrieveStudioContext } from '../knowledge/studio-retrieval.ts';
 
 export type { GatewayWitness, MemoryIntent, RegionPage };
@@ -170,73 +172,52 @@ async function collectRecall(
     for (const row of await queryCurrentMemoryClaims(tx, options)) {
       const fact = await open(row.id);
       const claim = fact && parseStoredClaim(fact.value);
-      const provenance = claim ? await readMemoryClaimOrigin(claim, open) : undefined;
-      if (!fact || !claim || !provenance) {
-        dropKeypoint(!fact || !claim ? 'revoked' : 'basis_stale');
+      if (!fact || !claim) {
+        dropKeypoint('revoked');
         continue;
       }
-      const { origin, basis: predecessors } = provenance;
-      const { evidence, excerpt, start } = recallClaimEvidence(origin);
+      const opened = await openClaimBasis(tx, claim, open, scope.preference.context, options.management);
+      if (opened.cause) {
+        dropKeypoint(opened.cause);
+        continue;
+      }
+      const { source, evidence, excerpt, start } = opened;
       const legacy = claim.version === 0;
-      const source = evidence && excerpt ? await openClaimEvidence(tx, evidence, excerpt, start) : undefined;
-      if (!source) {
-        dropKeypoint('revoked');
+      const expiresAt = claimDeadline(claim);
+      if (expiresAt && expiresAt <= at && !options.management) {
+        dropKeypoint('expired');
         continue;
       }
       const region = maySend(source) ? resolveClaimRecallRegion(claim, !!options.management, at, requested) : undefined;
       if (!region) {
         if (!legacy && claim.action === 'forget') dropKeypoint('revoked');
-        else if (!legacy && claim.valid_until && claim.valid_until <= at) dropKeypoint('expired');
+        else if (expiresAt && expiresAt <= at) dropKeypoint('expired');
         continue;
       }
-      const scopeBasis: GatewayWitness[] = [];
-      if (!legacy && claim.scope.kind === 'object') {
-        const objects =
-          options.management || claim.scope.object === scope.preference.context
-            ? await Promise.all(
-                claim.scope.basis.map(async ref => {
-                  const o = await open(ref.id);
-                  return o && o.ref.rev === ref.rev && o.accessEpoch === ref.accessEpoch ? witness(o) : undefined;
-                }),
-              )
-            : [];
-        if (objects.length !== claim.scope.basis.length || objects.some(o => !o)) {
-          dropKeypoint('basis_stale');
-          continue;
-        }
-        scopeBasis.push(...(objects as GatewayWitness[]));
-      }
-      scopeBasis.push(...predecessors.map(witness));
+      const scopeBasis = opened.basis.map(witness);
       if (heldBlocked(fact.ref.id, [source.ref.id, ...scopeBasis.map(item => item.id)])) {
         drop('held');
         continue;
       }
       if (wantsKeypoints && !legacy && claim.action !== 'forget' && claim.text) {
         if (claim.category === 'refusal' || (claim.category === 'preference' && (claim.sticky || claim.authority === 'directive'))) {
-          const reopenAt = claim.refusal?.reopen_condition.kind === 'at' ? claim.refusal.reopen_condition.at : undefined;
-          if (reopenAt && reopenAt <= at) {
-            drop('expired');
-            continue;
-          }
           recordHard(fact, claim.category === 'refusal' ? 'refusal' : 'preference', claim.text, {
             support: [witness(source), ...scopeBasis],
-            expiresAt: reopenAt ?? claim.valid_until,
+            expiresAt: expiresAt ?? null,
           });
         }
       }
       add(region, {
-        value: claimRecallValue(fact, claim, row.tick, excerpt!, !!options.beliefTools),
+        value: claimRecallValue(fact, claim, row.tick, excerpt, !!options.beliefTools),
         sent: [
           witness(fact),
           {
-            ...witness(source),
-            rev: evidence!.rev,
-            epoch: evidence!.accessEpoch,
-            fragment: { field: 'answer', start, end: start + excerpt!.length },
+            ...witness(source), rev: evidence.rev, epoch: evidence.accessEpoch,
+            fragment: { field: 'answer', start, end: start + excerpt.length },
           },
         ],
         basis: scopeBasis,
-        ...(!legacy && claim.valid_until ? { expiresAt: claim.valid_until } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
       });
     }
   }
@@ -245,7 +226,8 @@ async function collectRecall(
     for (const { id } of await queryCurrentMemoryClaims(tx, { ...options, type: memoryAssertionType })) {
       const fact = await open(id);
       if (!fact) continue;
-      const data = extractedUnderstanding(fact.value);
+      const data = trySync(() => extractedUnderstanding(fact.value));
+      if (!data?.belief) continue;
       const sources = await openObjectiveCitations(tx, data.evidence_refs, purpose, maySend);
       const objectBasis = sources.length === data.evidence_refs.length ? await openHypothesisObject(tx, data, maySend) : undefined;
       if (objectBasis) {
@@ -267,7 +249,7 @@ async function collectRecall(
     for (const { id } of rows) {
       const fact = await open(id);
       if (!fact) continue;
-      const value = extractedUnderstanding(fact.value);
+      const value = trySync(() => extractedUnderstanding(fact.value));
       if (!value) {
         dropKeypoint('revoked');
         continue;
@@ -302,27 +284,8 @@ async function collectRecall(
 
   if (!wantsMemory && !wantsPreferences && !wants('course_knowledge') && !wants('current_answer')) return finalize();
 
-  async function openAnswer(source: { id: string; itemId: string }) {
-    const fact = await open(source.id);
-    if (fact?.type !== workbookAttemptType) return undefined;
-    const { submittedAt, gradingVersion, feedback } = workbookAttempt(fact.value);
-    const ref = sourceReference(fact, { kind: 'answer-slot', itemId: source.itemId, slotId: 'answer' });
-    const basis: GatewayWitness[] = [];
-    const projection = await resolveSource(tx, ref, { ...access, track: o => basis.push(witness(o)) }, 'following');
-    if (!projection || projection.content === null || projection.content === '' || projection.content === undefined) return undefined;
-    const content = typeof projection.content === 'string' ? textSlice(projection.content, 0, 600).content : projection.content;
-    const sourceWitness: SentWitness<GatewayWitness> = {
-      ...witness(fact),
-      fragment: { itemId: source.itemId, slotId: 'answer', ...(typeof content === 'string' ? { end: content.length } : {}) },
-    };
-    return {
-      fact, ref, content: content as string | number, submittedAt, gradingVersion, witness: sourceWitness, basis,
-      result: feedback?.find(e => e.questionId === source.itemId)?.result,
-    };
-  }
-
   const matched = new Map<string, { link: MemoryLink; basis: GatewayWitness[] }>();
-  const current = scope.attempt && (wants('current_answer') || wantsMemory) ? await openAnswer(scope.attempt) : undefined;
+  const current = scope.attempt && (wants('current_answer') || wantsMemory) ? await openMemoryAnswer(tx, scope.attempt, maySend) : undefined;
   if (scope.attempt && !current) dropKeypoint('revoked');
   if (current && wants('current_answer')) {
     const origin = await readFactOrigin(tx, current.fact.ref.id);
@@ -392,7 +355,8 @@ async function collectRecall(
       continue;
     }
     if (isExtractedUnderstanding(fact.value)) continue;
-    const memory = memoryAssertion(fact.value);
+    const memory = trySync(() => memoryAssertion(fact.value));
+    if (!memory) continue;
     const link = matchesMemoryAssertionScope(memory, at, scope.preference.context, scope.conditions)
       ? memory.links.map(l => matched.get(`${l.kind}:${l.id}`)).find(Boolean)
       : undefined;
@@ -405,22 +369,9 @@ async function collectRecall(
       drop('held');
       continue;
     }
-    const opened = await Promise.all(memory.evidence.map(item => openAnswer(item)));
-    if (
-      !opened.every(
-        (item, i) => item && item.fact.ref.rev === memory.evidence[i]?.rev && item.fact.accessEpoch === memory.evidence[i]?.accessEpoch,
-      )
-    )
-      continue;
-    const originals = opened as NonNullable<(typeof opened)[number]>[];
-    const provenance = (
-      await listRevisionProvenance(
-        tx,
-        originals.map(item => ({ id: item.fact.ref.id, rev: item.fact.ref.rev }) as { id: FactId; rev: FactSnapshot['ref']['rev'] }),
-      )
-    ).map(r => ({ fact_id: r.id, author: r.author, tick: r.tick }));
-    const value = workbookRecallValue(fact, memory, originals, provenance);
-    if (value) {
+    const reviewed = await openReviewedMemory(tx, fact, memory, maySend);
+    if (reviewed) {
+      const { originals, value } = reviewed;
       add('memory', {
         value, sent: [witness(fact), ...originals.map(i => i.witness)],
         basis: [...link.basis, ...originals.flatMap(i => i.basis)],

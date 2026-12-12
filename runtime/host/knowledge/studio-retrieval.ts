@@ -1,4 +1,5 @@
 import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import { trySync } from '../core/read-support.ts';
 import { memoryAssertion, memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import type { KeypointCandidate } from '@mangekyo/module-companion/views/memory-keypoints';
 import { matchesMemoryAssertionScope } from '@mangekyo/module-companion/views/memory-slice';
@@ -144,7 +145,8 @@ export async function openStudioRetrieval(
       pedagogy = 0.65;
     } else if (fact.type === memoryAssertionType) {
       if (isExtractedUnderstanding(fact.value)) {
-        const assertion = extractedUnderstanding(fact.value);
+        const assertion = trySync(() => extractedUnderstanding(fact.value));
+        if (!assertion) return;
         if (assertion.belief?.forgotten || !AUTHORS.has(assertion.kind) || (assertion.ttl && Date.parse(assertion.ttl) <= now.getTime())) return;
         const citations = await access.openCitations(assertion.evidence_refs);
         const scope = citations.length === assertion.evidence_refs.length && citations.length ? await access.openObject(assertion) : undefined;
@@ -153,7 +155,8 @@ export async function openStudioRetrieval(
         text = short(assertion.text, 60);
         topic = assertion.kind === 'misconception' ? 'misconception' : 'mastery';
       } else {
-        const assertion = memoryAssertion(fact.value);
+        const assertion = trySync(() => memoryAssertion(fact.value));
+        if (!assertion) return;
         if (!matchesMemoryAssertionScope(assertion, now.toISOString(), undefined, anchors)) return;
         if (!assertion.evidence.every(item => basis.some(ref => ref.id === item.id && ref.rev === item.rev && ref.epoch === item.accessEpoch))) return;
         text = short(assertion.text, 60);

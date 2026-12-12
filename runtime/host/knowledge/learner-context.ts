@@ -7,6 +7,7 @@ import {
   type LiveFactRow, type OmissionLedgerEntry, type PrivacyProfile, type ReadTransaction, type Revision,
   type StalenessWatermarkCheck, type Tick,
 } from '@mangekyo/kernel/host-api';
+import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { applySurfaceMask, type ContextCandidateItem } from '@mangekyo/module-companion/views/learner-context-assembler';
 import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { formatPersonaPrompt } from '@mangekyo/module-companion/views/persona';
@@ -18,7 +19,11 @@ import {
   buildAuthoringBasis, mistakeCrystalBasisInputs, type AuthoringBasisInput,
 } from '@mangekyo/module-learner/views/authoring-basis';
 import { witness } from '@mangekyo/module-learner/views/memory-evidence';
-import { studioLearner, ulidExact } from '../core/identity.ts';
+import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
+import { assertionSupport } from './assertion-evidence.ts';
+import { activeClaimSupport } from './claim-evidence.ts';
+import { studioLearner, toWitness, ulidExact } from '../core/identity.ts';
+import { purposeAllows } from '../core/read-support.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
@@ -187,7 +192,17 @@ export function createLearnerContextAssembler(
       ]);
       const authorizedIds = new Set(authorized.map(r => r.id));
       // Raw turns must not displace context facts. The watermark still covers the full authorized history.
-      const rows = authorized.filter(row => CONTEXT_FACT_TYPES.has(row.type)).slice(0, 160);
+      const superseded = collectSupersededClaimIds(allLive);
+      // A claim's raw source must not re-enter B7 when the claim is forgotten, held, expired or corrected.
+      const claimTurns = new Set<string>();
+      for (const row of allLive) {
+        if (row.type !== 'companion.claim') continue;
+        const data = asRec(row.data);
+        const source = Array.isArray(data.evidence_refs) ? data.evidence_refs[0] : data.source;
+        const id = asRec(source).id;
+        if (typeof id === 'string') claimTurns.add(id);
+      }
+      const rows = authorized.filter(row => CONTEXT_FACT_TYPES.has(row.type) && !superseded.get(row.type)?.has(row.id)).slice(0, 160);
 
       const omissionCounts = new Map<string, { blockId: ContextBlockId; cause: 'save_only' | 'purpose_denied'; count: number }>();
       for (const row of allLive) {
@@ -220,6 +235,37 @@ export function createLearnerContextAssembler(
         const snapshot = toSnapshot(tx, row);
         if (!(await input.recipientCheck(snapshot))) {
           preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
+          continue;
+        }
+        if (row.type === 'companion.memoryAssertion') {
+          const assertion = candidateFromFact(row, blockId);
+          if (!assertion) continue;
+          let admitted = false;
+          for (const purpose of effectivePurposeMask) {
+            if (!purposeAllows(row.purpose, purpose)) continue;
+            const basis = await assertionSupport(tx, snapshot, purpose, input.currentObject?.id, input.now);
+            if (!basis?.length || basis.some(ref => heldFactIds.has(ref.id))) continue;
+            const reader = factReaders(purpose, () => true);
+            const opened = await Promise.all(basis.map(ref => readAvailable(() =>
+              reader.reopen({ ...workspaceInput(ref), type: ref.type }),
+            )));
+            if (!(await Promise.all(opened.map(f => f && input.recipientCheck(f)))).every(Boolean)) continue;
+            candidates.push({ ...assertion, basis });
+            admitted = true;
+            break;
+          }
+          if (!admitted) preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
+          continue;
+        }
+        if (row.type === 'companion.claim') {
+          const support = await activeClaimSupport(tx, snapshot, nowMs, input.currentObject?.id, heldFactIds);
+          if (!support || !effectivePurposeMask.some(p => [snapshot, ...support].every(f => purposeAllows(f.purpose, p))) ||
+              !(await Promise.all(support.map(f => input.recipientCheck(f)))).every(Boolean)) {
+            preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
+            continue;
+          }
+          const claim = candidateFromFact(row, blockId);
+          if (claim) candidates.push({ ...claim, basis: support.map(f => toWitness(f, 'following')) });
           continue;
         }
         if (row.type === 'learner.playbook') {
@@ -278,6 +324,7 @@ export function createLearnerContextAssembler(
             if (fact) break;
           }
           if (!fact) continue;
+          if (fact.type === 'companion.claim' || fact.type === 'companion.memoryAssertion') continue;
           matched += 1;
           if (!(await input.recipientCheck(fact))) continue;
           const d = asRec(fact.value);
@@ -304,7 +351,8 @@ export function createLearnerContextAssembler(
       if (staleFallbackUsed) {
         const freshRaw = authorized
           .filter(
-            r => (r.type === 'activity.studyTurn' || r.type === 'activity.workbookAttempt') && BigInt(r.createdTick) > consolidatedMax,
+            r => (r.type === 'activity.studyTurn' || r.type === 'activity.workbookAttempt') &&
+              !claimTurns.has(r.id) && BigInt(r.createdTick) > consolidatedMax,
           )
           .sort((a, b) => compareBigIntDesc(a.createdTick, b.createdTick) || compareIdAsc(a.id, b.id))
           .slice(0, 3);

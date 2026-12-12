@@ -22,7 +22,7 @@ import { createLearnerContextAssembler, previewLearnerContext } from '../../know
 import { prepareFirstTurnJit, studioJitCounter } from '../first-turn-jit.ts';
 import { getSession } from '../sessions.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
-import { loadStudioTestModules } from './modules.ts';
+import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
 
 it('find_tools never hijacks exa_search or external_source_read with resident hints', async () => {
   const reg = new ToolRegistry({ residentHints: residentTaskHints });
@@ -37,17 +37,18 @@ it('find_tools never hijacks exa_search or external_source_read with resident hi
 
 studioPgTest('C5 LearnerContextAssembler enforces memoryHold, surface masks, turn_only, N1 onboarding, N3 cascade cancel, and calc persistence on PG18', async db => {
   await ensureRoutedTodoTrigger(db);
-  const [plan, content, companion, learnerMod] = await loadStudioTestModules('plan', 'content', 'companion', 'learner');
+  const [plan, content, companion, learnerMod, activity] = await loadStudioTestModules('plan', 'content', 'companion', 'learner', 'activity');
   const id = (k: string) => factId(stableId('man22-pg', k));
   const heldPrefId = id('held-pref'), openPrefId = id('open-pref'), refusalId = id('refusal'), personaId = id('persona'), pbId = id('playbook'), srcId = id('n3-src'), settingsId = id('n3-set');
 
+  const { sendAs } = studioTestCommands(db, [activity, companion], 'man22-directive', 'teaching');
+  await saveTurnDirective(sendAs, refusalId, '不要布置限时冲刺', { kind: 'learner_request' });
   await db.tx({ learner: studioLearner }, async tx => {
     await lockLearner(tx, studioLearner);
     await tx.withLearnerWrite(async tick => {
       await seedStudioFact(tx, tick, heldPrefId, 'learner.preference', { text: '隐私偏好不应泄漏', tags: [], scope: {} }, ['storage', 'teaching', 'background-research']);
       await seedStudioFact(tx, tick, openPrefId, 'learner.preference', { text: '讲解多举反例', tags: [], scope: {} }, ['storage', 'teaching', 'background-research']);
       await seedStudioFact(tx, tick, id('hold-1'), memoryHoldType, { target: heldPrefId, held: true }, ['storage']);
-      await seedStudioFact(tx, tick, refusalId, 'companion.claim', { category: 'refusal', authority: 'directive', action: 'remember', text: '不要布置限时冲刺' }, ['storage', 'teaching', 'background-research']);
       await seedStudioFact(tx, tick, id('hold-refusal'), memoryHoldType, { target: refusalId, held: true }, ['storage']);
       await seedStudioFact(tx, tick, personaId, 'companion.persona', { voice: '温和克制导师' }, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, pbId, 'learner.playbook', { strategyId: 'check-units', strategy_steps: ['先核对量纲'], counterexamples: ['勿忘单位换算'] }, ['storage', 'teaching', 'background-research']);
@@ -196,6 +197,7 @@ studioPgTest('C5 LearnerContextAssembler enforces memoryHold, surface masks, tur
   expect(appealed).toMatchObject({ status: 'resolved', resolution: { verdict: 'correct', model: 'code-sandbox', score: { earned: 10, maximum: 10 } } });
 
   // 9. R3/R4 regression (R2-01 & R3-01): prepareFirstTurnJit accepts 5 max-length CJK playbooks + refusal + 48-char combined rules while filtering held ones
+  await saveTurnDirective(sendAs, id('long-dir-r4'), '每次推导先给出反例直觉再补齐严谨证明并标出易错临界边界条件不要跳步');
   const heldPbId = id('pb-held-1'), jitTurnId = id('jit-turn-5pb');
   await db.tx({ learner: studioLearner }, async tx => {
     await lockLearner(tx, studioLearner);
@@ -203,7 +205,6 @@ studioPgTest('C5 LearnerContextAssembler enforces memoryHold, surface masks, tur
       for (let i = 1; i <= 5; i++) {
         await seedStudioFact(tx, tick, id(`pb-cjk-${i}`), 'learner.playbook', { strategyId: `教法${i}`, strategy_steps: [`先画受力分析图再列正交分解方程检查边界条件与量纲一致性步骤${i}`] }, ['storage', 'teaching']);
       }
-      await seedStudioFact(tx, tick, id('long-dir-r4'), 'companion.claim', { category: 'preference', authority: 'directive', action: 'keep', text: '每次推导先给出反例直觉再补齐严谨证明并标出易错临界边界条件不要跳步' }, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, heldPbId, 'learner.playbook', { strategyId: 'held-pb', strategy_steps: ['不应泄漏的已暂停教法'] }, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, id('hold-pb-1'), memoryHoldType, { target: heldPbId, held: true }, ['storage']);
     });
@@ -227,5 +228,7 @@ studioPgTest('C5 LearnerContextAssembler enforces memoryHold, surface masks, tur
   expect(jitRes?.context.slots.pedagogy?.playbooks?.length).toBe(5);
   const jitText = firstTurnJitMessages(jitRes!.context, jitRoute).map(m => m.content).join('\n');
   expect(jitText).toContain('教法5');
+  expect(jitText).toContain('不要布置限时冲刺');
+  expect(jitText).toContain('每次推导先给出反例');
   expect(jitText).not.toContain('不应泄漏的已暂停教法');
 });

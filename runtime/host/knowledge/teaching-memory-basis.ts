@@ -10,6 +10,7 @@ import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { extractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
+import { claimDeadline, parseStoredClaim } from './claim-evidence.ts';
 import { slotType } from '../core/identity.ts';
 import { openHypothesisObject } from './current-learning-object.ts';
 import { listMemoryHolds } from './memory-holds.ts';
@@ -64,6 +65,9 @@ export async function teachingMemoryBasis(
         ? liveRow.data
         : (await readAvailable(() => storage.fact(input.id, { mode: 'pinned', rev: input.rev as Revision })))?.value;
     const obj = asRecord(data);
+    const claim = status.type === claimType ? parseStoredClaim(data) : undefined;
+    const deadline = claim ? claimDeadline(claim) : obj?.ttl ?? asRecord(obj?.scope)?.validUntil;
+    if (typeof deadline === 'string' && Date.parse(deadline) <= Date.now()) return;
     if (obj && 'belief' in obj && (obj.scope as { kind?: unknown } | undefined)?.kind === 'object') {
       const basis = await openHypothesisObject(tx, extractedUnderstanding(data), maySend);
       if (!basis) return;

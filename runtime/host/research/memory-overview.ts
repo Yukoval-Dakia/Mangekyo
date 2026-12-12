@@ -1,7 +1,10 @@
+import {
+  matchesRef, openFactWith, openClaimEvidence, openEvidenceWith, parseStoredClaim, readMemoryClaimOrigin,
+} from '../knowledge/claim-evidence.ts';
 import { readCurrentValueDerivations } from '@mangekyo/kernel/host-api';
 import {
   createCommandReadContext, factId, isFactUnavailable, listLiveFactRows, parseManifest, readable,
-  readAvailable, readCommandsLog, readFactCommandBirth, readFactOrigin, readFactRevHistory, readFactsWithRevs,
+  readAvailable, readCommandsLog, readFactCommandBirth, readFactRevHistory, readFactsWithRevs,
   revalidateManifest, type ConclusionTier, type ExternalSourceCheck, type FactId, type FactSnapshot,
   type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -10,7 +13,7 @@ import { posttestSubmissionType } from '@mangekyo/module-activity/views/retentio
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { hypothesisStatus, managedUnderstanding, saveBeliefCommand, type memoryReceipt } from '@mangekyo/module-companion/views/belief';
 import {
-  ClaimInputError, claimType, claimValue, manageClaimCommand, matchesClaimEvidence, type ClaimRef,
+  ClaimInputError, claimType, manageClaimCommand, type ClaimRef,
 } from '@mangekyo/module-companion/views/claim';
 import {
   hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertion, memoryAssertionType,
@@ -102,9 +105,6 @@ const EMPTY_FLOW_SNAP: FlowGraphSnapshot = {
 const asRecord = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
 const parseJsonInput = (v: unknown) => asRecord(typeof v === 'string' ? JSON.parse(v) : v);
 const cmpKey = (a: string | bigint, b: string | bigint) => (a < b ? -1 : a > b ? 1 : 0);
-const matchesRef = (fact: FactSnapshot | undefined, ref: { rev: number; accessEpoch: string }) =>
-  Boolean(fact && fact.ref.rev === ref.rev && fact.accessEpoch === ref.accessEpoch);
-const openFactWith = (read: Pick<ReadContext, 'fact'>, id: FactId) => readAvailable(() => read.fact(id, { mode: 'following' }));
 const claimAction = (id: FactId, action: string, extra: Record<string, unknown> = {}): MemoryActionSpec => ({
   method: 'POST', path: `/api/memory/claims/${id}`, body: { action, ...extra },
 });
@@ -161,34 +161,6 @@ export async function queryCurrentMemoryClaims(
   return filtered.slice(0, learner || management ? 51 : 24).map(row => ({ id: row.id as ClaimRef['id'], tick: row.createdTick }));
 }
 
-export function parseStoredClaim(value: unknown) {
-  try {
-    return claimValue(value);
-  } catch (error) {
-    if (!(error instanceof ClaimInputError)) throw error;
-    return undefined;
-  }
-}
-
-export async function readMemoryClaimOrigin(
-  claim: NonNullable<ReturnType<typeof parseStoredClaim>>,
-  open: (id: FactId) => Promise<FactSnapshot | undefined>,
-) {
-  const basis: FactSnapshot[] = [];
-  let origin = claim;
-  while (origin.version === 1 && origin.origin === 'learner' && origin.supersedes) {
-    const expected = origin.supersedes;
-    if (basis.length === 12 || basis.some(fact => fact.ref.id === expected.id)) return;
-    const previous = await open(expected.id);
-    if (!previous || !matchesRef(previous, expected) || previous.type !== claimType) return;
-    const parsed = parseStoredClaim(previous.value);
-    if (!parsed) return;
-    basis.push(previous);
-    origin = parsed;
-  }
-  return { origin, basis };
-}
-
 const hypothesisObjectFor = (tx: ReadTransaction, data: ExtractedUnderstanding, check: ExternalSourceCheck) =>
   openHypothesisObject(tx, data, () => true, async (fact: FactSnapshot) => {
     if (hasRemoteExternalSource()) await check(fact);
@@ -201,14 +173,6 @@ async function openUnderstandingEvidence(tx: ReadTransaction, data: ExtractedUnd
     ? await openObjectiveCitations(tx, data.evidence_refs, teachingPurpose, () => true)
     : await openUnderstandingCitations(tx, data.evidence_refs, 'storage');
   return sources.length === data.evidence_refs.length ? { objectBasis, sources } : null;
-}
-
-async function openEvidenceWith(
-  tx: ReadTransaction, read: Pick<ReadContext, 'fact'>, ref: ClaimRef, excerpt: string, start = 0,
-) {
-  const fact = await openFactWith(read, ref.id);
-  if (!fact || !matchesClaimEvidence(fact, ref, excerpt, start)) return undefined;
-  return (await readFactOrigin(tx, ref.id, ref.rev))?.author === 'learner' ? fact : undefined;
 }
 
 async function readGlassBoxOverview(
@@ -712,9 +676,6 @@ export const claimWitness = (fact: FactSnapshot): ClaimRef => ({ id: fact.ref.id
 export const turnMemoryKey = (turn: string, belief: boolean) => stableId(belief ? 'turn-belief-command' : 'turn-memory-command', turn);
 export const openClaimFact = (tx: ReadTransaction, id: ClaimRef['id'], callerPurpose = teachingPurpose) =>
   openFactWith(createCommandReadContext(tx, callerPurpose), id);
-export const openClaimEvidence = (tx: ReadTransaction, ref: ClaimRef, excerpt: string, start = 0) =>
-  openEvidenceWith(tx, createCommandReadContext(tx, teachingPurpose), ref, excerpt, start);
-
 export async function managedClaimEvidence(tx: ReadTransaction, claim: ReturnType<typeof parseStoredClaim>) {
   if (!claim) return 'unknown';
   if (claim.version === 0) return 'unavailable';

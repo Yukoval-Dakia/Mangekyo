@@ -71,13 +71,12 @@ import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openUnderstandingCitations } from '../knowledge/understanding-read.ts';
 import { openHypothesisObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import { readMemoryGateway } from './memory-gateway.ts';
+import { openClaimEvidence, parseStoredClaim } from '../knowledge/claim-evidence.ts';
 import {
   claimUndoToken,
   claimWitness,
   managedClaimEvidence,
-  openClaimEvidence,
   openClaimFact,
-  parseStoredClaim,
   queryCurrentMemoryClaims,
   readHiddenAssertionUndo,
   turnMemoryKey,

@@ -24,6 +24,7 @@ import { loadExposedQuestionIds } from '../../knowledge/iqdb.ts';
 import { createLearnerContextAssembler } from '../../knowledge/learner-context.ts';
 import { createTtsRoutePack } from '../../knowledge/tts-route.ts';
 import { FACULTY_CRUISE_EFFECT_LABEL } from '../../research/faculty-orchestrator.ts';
+import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 
 function unitVector(dim: number, hotIndex: number): number[] {
@@ -64,6 +65,9 @@ studioPgTest(
     const restrictedExternalId = id('dialectic-external-restricted');
     const assertionId = id('dialectic-assertion');
     let allowedRawTick = '0';
+    const modules = await loadStudioTestModules('activity', 'companion');
+    const { sendAs } = studioTestCommands(db, modules, 'privacy-directive', 'teaching');
+    const origin = await saveTurnDirective(sendAs, allowedDirectiveId, '合法教学指令_先给几何直觉');
 
     await db.tx({ learner: studioLearner }, async tx => {
       await lockLearner(tx, studioLearner);
@@ -85,14 +89,6 @@ studioPgTest(
           allowedGoalId,
           'plan.goal',
           { title: '合法教学目标_高数期末' },
-          ['storage', 'teaching'],
-        );
-        await seedStudioFact(
-          tx,
-          tick,
-          allowedDirectiveId,
-          'companion.claim',
-          { category: 'preference', authority: 'directive', action: 'keep', text: '合法教学指令_先给几何直觉' },
           ['storage', 'teaching'],
         );
         await seedStudioFact(
@@ -349,6 +345,8 @@ studioPgTest(
       expect(rendered).toContain('合法教学偏好_3');
       expect(rendered).toContain('合法教学目标_高数期末');
       expect(rendered).toContain('合法教学指令_先给几何直觉');
+      expect(assembled.witnesses).toContainEqual(expect.objectContaining({ id: origin, rev: 1 }));
+      expect(rendered).not.toContain('复合函数求导容易漏掉内层链式因子');
       expect(rendered).not.toContain('SECRET_SAVE_ONLY_');
       expect(rendered).not.toContain('SECRET_TOMBSTONED_');
       expect(assembled.omissions).toContainEqual(

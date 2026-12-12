@@ -561,11 +561,7 @@ export async function teach(
               `位置=${scratch.title}`, `区域=${scratch.cropMode === 'lasso' ? '套索局部' : '有效墨迹'}`, `笔数=${scratch.strokeCount}`,
               ...(scratch.questionId ? [`questionId=${scratch.questionId}`] : []), ...(scratch.blockId ? [`blockId=${scratch.blockId}`] : []),
             ].join('；');
-            const rule = jit?.context.slots.rules?.rule;
-            const source = rule && jit?.basis.find(w => w.id === rule.ref && w.rev === rule.rev);
-            const preferences = jit
-              ? rule && source ? [{ ...source, text: rule.text }] : []
-              : learningMemory?.sentPreferences ?? [];
+            const preferences = jit?.sentPreferences ?? learningMemory?.sentPreferences ?? [];
             const context = await host.snapshot(tx =>
               createLearnerContextAssembler(tx, {
                 alreadyInPrompt: [
