@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readRecordedCommand } from '@mangekyo/kernel/host-api';
 import { readCurrentValueDerivations } from '@mangekyo/kernel/host-api';
 import {
-  commandId, isKernelErrorKind, listFactIds, listFactsStatus, readCurrentFactValues,
+  commandId, isKernelErrorKind, listFactIds, listFactsStatus, listLiveFactRows, readCurrentFactValues,
   type CommandReceipt, type Db, type Json, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
@@ -33,7 +33,7 @@ import { buildPaperPageRouteSummary, type PaperPageRouteSummaryItem } from './pa
 const [saveCommand, undoCommand, DAY_MS] = ['plan.saveStrategicAlignment', 'plan.undoStrategicAlignment', 86_400_000] as const;
 const FACT_TYPES = [campaignArcType, triagePolicyType, subjectPostureType, alignmentDecisionType, planRuleType] as const;
 const INGEST_TYPES = [captureSourceType, intakeFactType, materialType, workbookPaperType, workbookAttemptType] as const;
-const GRAPH_TYPES = [knowledgeEdgeType, textbookPageType, assetType] as const;
+const GRAPH_TYPES = new Set<string>([knowledgeEdgeType, textbookPageType, assetType]);
 export type SchoolPaperPageRoute = PaperPageRouteSummaryItem & {
   readonly materialId: string; readonly triageId: string; readonly title: string;
 };
@@ -250,8 +250,8 @@ function resolveExplicitDecisionWrite(input: Record<string, unknown>, singletonI
   }
   return m.phase !== undefined ? { type: campaignArcType, id: singletonId(campaignArcType), patch: { phase: m.phase } } : null;
 }
-async function queryFacts(tx: ReadTransaction, types: readonly string[], purpose?: 'storage'): Promise<readonly RawStrategicFactRow[]> {
-  const ids = await listFactIds(tx, { types, order: 'changed_desc', ...(purpose ? { purpose } : {}) });
+async function queryFacts(tx: ReadTransaction, types: readonly string[]): Promise<readonly RawStrategicFactRow[]> {
+  const ids = await listFactIds(tx, { types, order: 'changed_desc' });
   if (!ids.length) return [];
   const [statuses, values] = await Promise.all([listFactsStatus(tx, ids), readCurrentFactValues(tx, ids)]);
   const typeById = new Map(statuses.map(r => [r.id, r.type]));
@@ -265,12 +265,17 @@ export function openStrategicAlignment(db: Db, options: { readonly learner?: Lea
   const loadSnapshotInTx = async (
     tx: ReadTransaction, params?: URLSearchParams, at?: string,
   ): Promise<StrategicAlignmentHostSnapshot> => {
-    const [rows, ingests, graphRows, cognitionRows, forecastRows] = await Promise.all([
-      queryFacts(tx, FACT_TYPES), queryFacts(tx, INGEST_TYPES, 'storage'), queryFacts(tx, GRAPH_TYPES, 'storage'),
+    const [rows, school, cognitionRows, forecastRows] = await Promise.all([
+      queryFacts(tx, FACT_TYPES),
+      listLiveFactRows(tx, { types: [...INGEST_TYPES, ...GRAPH_TYPES], purpose: 'storage', order: 'changed_desc' }),
       readCurrentValueDerivations<unknown>(tx, 'learner.cognition', 8).catch(() => []),
       readCurrentValueDerivations<unknown>(tx, 'predict.forecast', 24).catch(() => []),
     ]);
     const [s, now, timeZone] = [extractStrategicStateFromFacts(rows, []), at ?? nowFn(), params?.get('timeZone') ?? undefined];
+    const { ingests = [], graphRows = [] } = Object.groupBy(
+      school.map(({ id, type, data }) => ({ id, type, data: asObj(data) })),
+      row => GRAPH_TYPES.has(row.type) ? 'graphRows' : 'ingests',
+    );
     const analyzed = analyzeSchoolIngests(ingests);
     const pulse = buildPulseAdditions(analyzed, graphRows, cognitionRows, forecastRows, now);
     const campaign = {

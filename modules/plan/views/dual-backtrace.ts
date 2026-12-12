@@ -64,10 +64,7 @@ const BASIS_WEIGHTS: Readonly<Record<DualBacktraceMistakeMatchBasis, number>> = 
 };
 
 const normalizeStage = (stage: string | null | undefined): string | null => stage?.trim() || null;
-const isIndependentHelp = (help: DualBacktraceHelpExposure): help is DualBacktraceIndependentHelpExposure => help === 'none' || help === 'unexposed';
-const intersects = (a: ReadonlySet<FactId>, b: ReadonlySet<FactId>) => [...a].some(item => b.has(item));
 const scoreBasis = (basis: readonly DualBacktraceMistakeMatchBasis[]) => basis.reduce((s, item) => s + BASIS_WEIGHTS[item], 0);
-const firstSorted = (values: ReadonlySet<FactId> | undefined): FactId | undefined => (values?.size ? [...values].sort(compareText)[0] : undefined);
 
 function compareSubmittedAtDesc(left: string | undefined, right: string | undefined): number {
   if (left === right) return 0;
@@ -91,7 +88,8 @@ function buildEvidence<Help extends DualBacktraceHelpExposure>(
     ...(attempt.submittedAt !== undefined ? { submittedAt: attempt.submittedAt } : {}),
     ...(attempt.durationMs !== undefined ? { durationMs: attempt.durationMs } : {}),
     ...(chapterId !== undefined ? { chapterId } : {}),
-    ...(attempt.chapterId !== undefined && chapterId === attempt.chapterId && attempt.chapterTitle !== undefined ? { chapterTitle: attempt.chapterTitle } : {}),
+    ...(chapterId !== undefined && chapterId === attempt.chapterId && attempt.chapterTitle !== undefined
+      ? { chapterTitle: attempt.chapterTitle } : {}),
     ...(attempt.textbookPageId !== undefined && !revokedIds?.has(attempt.textbookPageId) ? { textbookPageId: attempt.textbookPageId } : {}),
     ...(attempt.sourceImageRef !== undefined && !revokedIds?.has(attempt.sourceImageRef) ? { sourceImageRef: attempt.sourceImageRef } : {}),
   };
@@ -121,172 +119,174 @@ function compareRanked<T extends {
     compareText(a.evidence.attemptId, b.evidence.attemptId);
 }
 
-/** Pure domain retrieval and isolation projection for dual-channel backtrace (similarMistakes vs independentSuccesses). */
-export function buildDualBacktrace(input: BuildDualBacktraceInput): DualBacktraceResult {
-  const requiredPurpose = input.requiredPurpose?.trim() || undefined;
-  const revoked = (id: string | undefined) => id !== undefined && input.revokedIds?.has(id) === true;
-  const limit = input.limit !== undefined && Number.isFinite(input.limit) ? Math.max(0, Math.floor(input.limit)) : 5;
-  const addAllowed = (set: Set<FactId>, ids: Iterable<FactId> | undefined) => {
-    for (const id of ids ?? []) if (!revoked(id)) set.add(id);
-  };
-  const attemptKey = (a: { readonly attemptId: FactId; readonly questionId: FactId }) => `${a.attemptId}\0${a.questionId}`;
-
-  const latestAttempts = new Map<string, DualBacktraceAttemptInput>();
-  const retractedIds = new Set<FactId>();
+function eligibleAttempts(input: BuildDualBacktraceInput) {
+  const latest = new Map<string, DualBacktraceAttemptInput>();
+  const retracted = new Set<FactId>();
   for (const a of input.attempts) {
-    if (a.retracted === true) retractedIds.add(a.attemptId);
-    latestAttempts.set(attemptKey(a), a);
+    if (a.retracted === true) retracted.add(a.attemptId);
+    latest.set(`${a.attemptId}\0${a.questionId}`, a);
   }
-  let excludedRevokedCount = 0;
-  const activeAttempts: DualBacktraceAttemptInput[] = [];
-  for (const a of latestAttempts.values()) {
-    if (retractedIds.has(a.attemptId) || revoked(a.attemptId) || revoked(a.questionId) || !purposeAllowed(a.purpose, requiredPurpose)) {
-      excludedRevokedCount += 1;
-    } else activeAttempts.push(a);
+  const active: DualBacktraceAttemptInput[] = [];
+  const targetHistory: DualBacktraceAttemptInput[] = [];
+  let excluded: DualBacktraceAttemptInput | undefined;
+  for (const a of latest.values()) {
+    if (retracted.has(a.attemptId) || input.revokedIds?.has(a.attemptId) || input.revokedIds?.has(a.questionId)) continue;
+    if (!purposeAllowed(a.purpose, input.requiredPurpose)) continue;
+    active.push(a);
+    if (a.questionId === input.target.questionId) targetHistory.push(a);
+    if (a.attemptId === input.target.excludeAttemptId) excluded ??= a;
   }
+  return { active, targetHistory, excluded, excludedRevokedCount: latest.size - active.length };
+}
 
+function recordChapter(index: Map<FactId, FactId>, id: FactId, chapter: FactId) {
+  const current = index.get(id);
+  if (current === undefined || compareText(chapter, current) < 0) index.set(id, chapter);
+}
+
+function backtraceGraph({ edges, revokedIds }: BuildDualBacktraceInput) {
   const questionConcepts = new Map<FactId, Set<FactId>>();
   const questionArchetypes = new Map<FactId, Set<FactId>>();
-  const variantAdjacency = new Map<FactId, Set<FactId>>();
-  const mapsToChapter = new Map<FactId, Set<FactId>>();
-  const explainedByChapter = new Map<FactId, Set<FactId>>();
-  for (const edge of input.edges ?? []) {
-    if (edge.retracted === true || revoked(edge.fromId) || revoked(edge.toId)) continue;
-    if (edge.kind === 'targets_concept') addSetValue(questionConcepts, edge.fromId, edge.toId);
-    else if (edge.kind === 'instance_of' || edge.kind === 'canonical_archetype') {
-      addSetValue(questionArchetypes, edge.fromId, edge.toId);
-      addSetValue(questionArchetypes, edge.toId, edge.toId);
-    } else if (edge.kind === 'variant_of' && edge.fromId !== edge.toId) {
-      addSetValue(variantAdjacency, edge.fromId, edge.toId);
-      addSetValue(variantAdjacency, edge.toId, edge.fromId);
-    } else if (edge.kind === 'maps_to_chapter') addSetValue(mapsToChapter, edge.fromId, edge.toId);
-    else if (edge.kind === 'explains') addSetValue(explainedByChapter, edge.toId, edge.fromId);
+  const variants = new Map<FactId, Set<FactId>>();
+  const mapped = new Map<FactId, FactId>();
+  const explained = new Map<FactId, FactId>();
+  for (const { kind, fromId, toId, retracted } of edges ?? []) {
+    if (retracted === true || revokedIds?.has(fromId) || revokedIds?.has(toId)) continue;
+    if (kind === 'targets_concept') addSetValue(questionConcepts, fromId, toId);
+    else if (kind === 'instance_of' || kind === 'canonical_archetype') {
+      addSetValue(questionArchetypes, fromId, toId);
+      addSetValue(questionArchetypes, toId, toId);
+    } else if (kind === 'variant_of' && fromId !== toId) {
+      addSetValue(variants, fromId, toId);
+      addSetValue(variants, toId, fromId);
+    } else if (kind === 'maps_to_chapter') recordChapter(mapped, fromId, toId);
+    else if (kind === 'explains') recordChapter(explained, toId, fromId);
   }
 
-  const attemptConceptSets = new Map<string, Set<FactId>>();
-  const attemptArchetypeSets = new Map<string, Set<FactId>>();
-  for (const a of activeAttempts) {
-    const concepts = new Set<FactId>(questionConcepts.get(a.questionId) ?? []);
-    const archetypes = new Set<FactId>(questionArchetypes.get(a.questionId) ?? []);
-    addAllowed(concepts, a.conceptIds);
-    addAllowed(archetypes, a.archetypeIds);
-    for (const archId of archetypes) addAllowed(concepts, questionConcepts.get(archId));
-    const key = attemptKey(a);
-    attemptConceptSets.set(key, concepts);
-    attemptArchetypeSets.set(key, archetypes);
-  }
-
-  const targetConcepts = new Set<FactId>();
-  const targetArchetypes = new Set<FactId>();
-  addAllowed(targetConcepts, input.target.conceptIds);
-  addAllowed(targetArchetypes, input.target.archetypeIds);
-  const targetQId = input.target.questionId;
-  const targetVariantFamily = new Set<FactId>();
-  if (targetQId !== undefined && !revoked(targetQId)) {
-    addAllowed(targetConcepts, questionConcepts.get(targetQId));
-    addAllowed(targetArchetypes, questionArchetypes.get(targetQId));
-    for (const a of activeAttempts) {
-      if (a.questionId !== targetQId) continue;
-      addAllowed(targetConcepts, attemptConceptSets.get(attemptKey(a)));
-      addAllowed(targetArchetypes, attemptArchetypeSets.get(attemptKey(a)));
+  function linksFor(subject: DualBacktraceTarget, history?: readonly DualBacktraceAttemptInput[]) {
+    const { questionId } = subject;
+    const concepts = new Set(questionId === undefined ? undefined : questionConcepts.get(questionId));
+    const archetypes = new Set(questionId === undefined ? undefined : questionArchetypes.get(questionId));
+    function include(source: DualBacktraceTarget) {
+      for (const id of source.conceptIds ?? []) if (!revokedIds?.has(id)) concepts.add(id);
+      for (const id of source.archetypeIds ?? []) if (!revokedIds?.has(id)) archetypes.add(id);
     }
-    const visited = new Set<FactId>([targetQId]);
-    const queue: FactId[] = [targetQId];
-    for (let head = 0; head < queue.length; head += 1) {
-      for (const next of variantAdjacency.get(queue[head]!) ?? []) {
-        if (visited.has(next)) continue;
-        visited.add(next);
-        targetVariantFamily.add(next);
-        queue.push(next);
-      }
+    include(subject);
+    // Only the target inherits other active attempts on the same question, including the excluded attempt.
+    for (const a of history ?? []) include(a);
+    for (const arch of archetypes) {
+      for (const id of questionConcepts.get(arch) ?? []) concepts.add(id);
     }
+    return { concepts, archetypes };
   }
-  for (const archId of targetArchetypes) addAllowed(targetConcepts, questionConcepts.get(archId));
 
-  const firstFrom = (ids: readonly FactId[], map: Map<FactId, Set<FactId>>) => {
-    for (const id of ids) {
-      const hit = firstSorted(map.get(id));
+  const direct = (id: FactId) => mapped.get(id) ?? explained.get(id);
+  function chapterFor(
+    { chapterId, questionId }: DualBacktraceTarget, { concepts, archetypes }: ReturnType<typeof linksFor>, textbookPageId?: FactId,
+  ) {
+    if (chapterId !== undefined && !revokedIds?.has(chapterId)) return chapterId;
+    const question = questionId === undefined ? undefined : direct(questionId);
+    if (question !== undefined) return question;
+    if (textbookPageId !== undefined && mapped.has(textbookPageId)) return mapped.get(textbookPageId);
+    // Concept mappings outrank all explanations. Archetypes instead resolve both per ID.
+    const ordered = [...concepts].sort(compareText);
+    for (const index of [mapped, explained]) {
+      for (const id of ordered) if (index.has(id)) return index.get(id);
+    }
+    for (const id of [...archetypes].sort(compareText)) {
+      const hit = direct(id);
       if (hit !== undefined) return hit;
     }
     return undefined;
-  };
-  const firstFromEither = (id: FactId | undefined) =>
-    id !== undefined && !revoked(id) ? firstSorted(mapsToChapter.get(id)) ?? firstSorted(explainedByChapter.get(id)) : undefined;
-  const resolveChapterId = (
-    explicitId: FactId | undefined, questionId: FactId | undefined, concepts: ReadonlySet<FactId>, archetypes: ReadonlySet<FactId>, pageId: FactId | undefined,
-  ): FactId | undefined => {
-    if (explicitId !== undefined && !revoked(explicitId)) return explicitId;
-    const direct = firstFromEither(questionId) ?? (pageId !== undefined && !revoked(pageId) ? firstSorted(mapsToChapter.get(pageId)) : undefined);
-    if (direct !== undefined) return direct;
-    const sortedConcepts = [...concepts].sort(compareText);
-    const fromConcept = firstFrom(sortedConcepts, mapsToChapter) ?? firstFrom(sortedConcepts, explainedByChapter);
-    if (fromConcept !== undefined) return fromConcept;
-    for (const archId of [...archetypes].sort(compareText)) {
-      const hit = firstFromEither(archId);
-      if (hit !== undefined) return hit;
-    }
-    return undefined;
-  };
-
-  let targetChapterId = resolveChapterId(input.target.chapterId, targetQId, targetConcepts, targetArchetypes, undefined);
-  if (targetChapterId === undefined && input.target.excludeAttemptId !== undefined) {
-    const excluded = activeAttempts.find(a => a.attemptId === input.target.excludeAttemptId);
-    if (excluded?.chapterId !== undefined && !revoked(excluded.chapterId)) targetChapterId = excluded.chapterId;
   }
-  const targetErrorStage = normalizeStage(input.target.errorStage);
+  return { linksFor, chapterFor, variants };
+}
+
+function variantFamily(questionId: FactId | undefined, variants: ReadonlyMap<FactId, Set<FactId>>) {
+  const family = new Set<FactId>();
+  if (questionId === undefined) return family;
+  family.add(questionId);
+  // Set iteration visits newly inserted neighbors once, even in cycles.
+  for (const id of family) {
+    for (const neighbor of variants.get(id) ?? []) family.add(neighbor);
+  }
+  family.delete(questionId);
+  return family;
+}
+
+function intersects(left: ReadonlySet<FactId>, right: ReadonlySet<FactId>) {
+  for (const id of left) if (right.has(id)) return true;
+  return false;
+}
+
+function classifyAttempt(attempt: DualBacktraceAttemptInput, targetStage: string | null, sameBlocked: boolean) {
+  if (attempt.verdict === 'incorrect' || attempt.verdict === 'partial') {
+    const stage = normalizeStage(attempt.errorStage);
+    return targetStage === null || stage === targetStage ? { kind: 'mistake' as const, stage } : null;
+  }
+  const help = attempt.helpExposure;
+  if (attempt.verdict !== 'correct' || sameBlocked || attempt.independent === false) return null;
+  return help === 'none' || help === 'unexposed' ? { kind: 'success', help } as const : null;
+}
+
+export function buildDualBacktrace(input: BuildDualBacktraceInput): DualBacktraceResult {
+  const { target, revokedIds } = input;
+  const { active, targetHistory, excluded, excludedRevokedCount } = eligibleAttempts(input);
+  const { linksFor, chapterFor, variants } = backtraceGraph(input);
+  const targetLinks = linksFor(target, targetHistory);
+  const family = variantFamily(target.questionId, variants);
+  const fallback = excluded?.chapterId;
+  const targetChapterId = chapterFor(target, targetLinks) ?? (fallback !== undefined && !revokedIds?.has(fallback) ? fallback : undefined);
+  const targetStage = normalizeStage(target.errorStage);
   const similarMistakes: DualBacktraceSimilarMistake[] = [];
   const independentSuccesses: DualBacktraceIndependentSuccess[] = [];
 
-  for (const attempt of activeAttempts) {
-    if (attempt.attemptId === input.target.excludeAttemptId) continue;
-    const key = attemptKey(attempt);
-    const concepts = attemptConceptSets.get(key)!;
-    const archetypes = attemptArchetypeSets.get(key)!;
-    const sameQ = targetQId !== undefined && attempt.questionId === targetQId;
-    const structuralFlags = [
-      intersects(archetypes, targetArchetypes) ? 'archetype' : null,
-      !sameQ && targetVariantFamily.has(attempt.questionId) ? 'variant_family' : null,
-      intersects(concepts, targetConcepts) ? 'concept' : null,
-    ].filter((v): v is DualBacktraceSuccessMatchBasis => v !== null);
-    const attemptChapterId = resolveChapterId(attempt.chapterId, attempt.questionId, concepts, archetypes, attempt.textbookPageId);
-    const crossChapter = targetChapterId !== undefined && attemptChapterId !== undefined && attemptChapterId !== targetChapterId;
+  for (const attempt of active) {
+    if (attempt.attemptId === target.excludeAttemptId) continue;
+    const sameQ = attempt.questionId === target.questionId;
+    const match = classifyAttempt(attempt, targetStage, sameQ && input.allowSameQuestionSuccess !== true);
+    if (!match) continue;
+    const links = linksFor(attempt);
+    const structural: DualBacktraceSuccessMatchBasis[] = [];
+    if (intersects(links.archetypes, targetLinks.archetypes)) structural.push('archetype');
+    if (family.has(attempt.questionId)) structural.push('variant_family');
+    if (intersects(links.concepts, targetLinks.concepts)) structural.push('concept');
+    if (sameQ) structural.push('same_question');
+    if (!structural.length && (match.kind === 'success' || targetStage === null)) continue;
 
-    if (attempt.verdict === 'incorrect' || attempt.verdict === 'partial') {
-      const attemptStage = normalizeStage(attempt.errorStage);
-      const stageMatched = targetErrorStage !== null && attemptStage === targetErrorStage;
-      const structural = sameQ ? [...structuralFlags, 'same_question' as const] : structuralFlags;
-      if (targetErrorStage !== null ? !stageMatched : !structural.length) continue;
-      const matchBasis: DualBacktraceMistakeMatchBasis[] = stageMatched ? ['error_stage', ...structural] : structural;
+    const chapter = chapterFor(attempt, links, attempt.textbookPageId);
+    const crossChapter = targetChapterId !== undefined && chapter !== undefined && chapter !== targetChapterId;
+    if (match.kind === 'mistake') {
+      const { stage } = match;
+      const matchBasis: DualBacktraceMistakeMatchBasis[] = targetStage === null ? structural : ['error_stage', ...structural];
       similarMistakes.push({
-        evidence: buildEvidence(attempt, attempt.helpExposure, attemptChapterId, input.revokedIds),
+        evidence: buildEvidence(attempt, attempt.helpExposure, chapter, revokedIds),
         inference: {
-          errorStage: attemptStage,
-          mechanismSummary: describeMechanism(attemptStage, attempt.errorSummary, matchBasis),
+          errorStage: stage,
+          mechanismSummary: describeMechanism(stage, attempt.errorSummary, matchBasis),
           matchBasis,
           matchStrength: structural.length > 0 ? 'same_cause' : 'similar_clue',
           crossChapter,
           provenance: 'system_inference',
         },
       });
-      continue;
+    } else {
+      const titlePart = attempt.questionTitle?.trim() ? `「${attempt.questionTitle.trim()}」` : '该相似结构题';
+      const matched = structural.map(m => BASIS_LABELS[m]).join('、');
+      independentSuccesses.push({
+        evidence: buildEvidence(attempt, match.help, chapter, revokedIds),
+        inference: {
+          transferBridge: `${crossChapter ? '跨章节' : ''}${matched}可迁移先例：你曾独立解出${titlePart}，可迁移复用当时的解题脚手架`,
+          matchBasis: structural,
+          crossChapter,
+          provenance: 'system_inference',
+        },
+      });
     }
-    const allowSame = sameQ && input.allowSameQuestionSuccess === true;
-    if (attempt.verdict !== 'correct' || !isIndependentHelp(attempt.helpExposure) || attempt.independent === false || (sameQ && !allowSame)) continue;
-    const matchBasis = allowSame ? [...structuralFlags, 'same_question' as const] : structuralFlags;
-    if (!matchBasis.length) continue;
-    const titlePart = attempt.questionTitle?.trim() ? `「${attempt.questionTitle.trim()}」` : '该相似结构题';
-    independentSuccesses.push({
-      evidence: buildEvidence(attempt, attempt.helpExposure, attemptChapterId, input.revokedIds),
-      inference: {
-        transferBridge: `${crossChapter ? '跨章节' : ''}${matchBasis.map(m => BASIS_LABELS[m]).join('、')}可迁移先例：你曾独立解出${titlePart}，可迁移复用当时的解题脚手架`,
-        matchBasis,
-        crossChapter,
-        provenance: 'system_inference',
-      },
-    });
   }
+  const limit = input.limit !== undefined && Number.isFinite(input.limit) ? Math.max(0, Math.floor(input.limit)) : 5;
   return {
-    target: input.target,
+    target,
     similarMistakes: similarMistakes.sort(compareRanked).slice(0, limit),
     independentSuccesses: independentSuccesses.sort(compareRanked).slice(0, limit),
     excludedRevokedCount,

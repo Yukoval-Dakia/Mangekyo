@@ -120,40 +120,34 @@ function examDates(input: CampaignStateInput, timeZone: string): ExamDate[] {
     const date = g.text.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0];
     if (date && isValidIsoDay(date)) add({ date, ref: `goal:${g.id || date}`, priority: 1 });
   }
-  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date) || b.priority - a.priority || a.ref.localeCompare(b.ref));
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export function campaignWindow(
+  input: Pick<CampaignStateInput, 'rules' | 'manualOverride' | 'sprintWindowDays' | 'decompressWindowDays'>,
+  daysToExam: number | null, daysSinceExam: number | null,
+): Pick<CampaignStateView, 'phase' | 'source'> {
+  if (input.manualOverride != null) return { phase: phaseOf(input.manualOverride), source: 'manual' };
+  const saved = input.rules?.findLast(r => r.kind === 'campaign')?.campaign;
+  const recovering = daysSinceExam !== null && daysSinceExam >= 1 && daysSinceExam <= windowDays(input.decompressWindowDays, 2);
+  const stale = (daysToExam !== null && daysToExam <= 3 && saved === 'steady') ||
+    (daysToExam === null && recovering && saved === 'sprint');
+  if (saved && !stale) return { phase: phaseOf(saved), source: 'rule' };
+  if (daysToExam !== null && daysToExam <= windowDays(input.sprintWindowDays, 14)) return { phase: 'sprint', source: 'deadline' };
+  return recovering ? { phase: 'decompress', source: 'deadline' } : { phase: 'steady', source: 'default' };
 }
 
 export function resolveCampaignState(input: CampaignStateInput): CampaignStateView {
   const timeZone = safeTimeZone(input.timeZone, 'Asia/Shanghai');
   const today = localDay(input.now, timeZone);
   const dates = examDates(input, timeZone);
-  const upcoming = today ? dates.filter(e => e.date >= today).sort((a, b) => a.date.localeCompare(b.date))[0] : undefined;
-  const previous = today ? dates.filter(e => e.date < today).sort((a, b) => b.date.localeCompare(a.date))[0] : undefined;
+  const upcoming = today ? dates.find(e => e.date >= today) : undefined;
+  const previous = today ? dates.findLast(e => e.date < today) : undefined;
   const daysToExam = today && upcoming ? dayDistance(today, upcoming.date) : null;
   const daysSinceExam = today && previous ? dayDistance(previous.date, today) : null;
-
-  let phase: CampaignPhase = 'steady';
-  let source: CampaignStateView['source'] = 'default';
-  const campaignRule = (input.rules ?? []).findLast((r): r is Extract<PlanRule, { kind: 'campaign' }> => r.kind === 'campaign');
+  // 冲刺状态只在没有下场考试时减压。今天的排程在远期考试前仍可安排考后复盘。
+  const { phase, source } = campaignWindow(input, daysToExam, upcoming ? null : daysSinceExam);
   const inTaperWindow = daysToExam !== null && daysToExam <= 3;
-  const inDecompressWindow =
-    daysToExam === null && daysSinceExam !== null && daysSinceExam >= 1 && daysSinceExam <= windowDays(input.decompressWindowDays, 2);
-  const overriddenByWindow =
-    (inTaperWindow && campaignRule?.campaign === 'steady') || (inDecompressWindow && campaignRule?.campaign === 'sprint');
-  if (input.manualOverride != null) {
-    phase = phaseOf(input.manualOverride);
-    source = 'manual';
-  } else if (campaignRule && !overriddenByWindow) {
-    phase = phaseOf(campaignRule.campaign);
-    source = 'rule';
-  } else if (daysToExam !== null && daysToExam <= windowDays(input.sprintWindowDays, 14)) {
-    phase = 'sprint';
-    source = 'deadline';
-  } else if (inDecompressWindow) {
-    phase = 'decompress';
-    source = 'deadline';
-  }
-
   const active = phase === 'sprint' ? upcoming : phase === 'decompress' ? previous : (upcoming ?? previous);
   const meta = phase === 'sprint' && inTaperWindow ? (daysToExam <= 1 ? TAPER_META.quiet : TAPER_META.taper) : PHASE_META[phase];
   return {
@@ -215,14 +209,14 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
 
 export function filterMicroActivities<T extends MicroActivityCandidate>(
   candidates: readonly T[],
-  filter: { readonly bucket: MicroTimeBucket; readonly inputMode: MicroInputMode; readonly campaignPhase?: CampaignPhase },
+  filter: { readonly bucket?: MicroTimeBucket; readonly inputMode: MicroInputMode; readonly campaignPhase?: CampaignPhase },
 ) {
   const limit = filter.bucket === '3min' ? 3 : filter.bucket === '15min' ? 15 : Number.POSITIVE_INFINITY;
   const filteredOut: { id: string; reason: 'over_duration' | 'requires_writing' | 'paused_by_decompress'; reasonLabel: string }[] = [];
   const admitted: T[] = [];
   for (const c of candidates) {
     const reason =
-      !Number.isFinite(c.minutes) || c.minutes <= 0
+      filter.bucket !== undefined && (!Number.isFinite(c.minutes) || c.minutes <= 0)
         ? { reason: 'over_duration' as const, reasonLabel: '时长无效' }
         : filter.bucket === '45min+' && c.minutes < 45
           ? { reason: 'over_duration' as const, reasonLabel: '不足 45 分钟长时段' }
@@ -239,7 +233,8 @@ export function filterMicroActivities<T extends MicroActivityCandidate>(
   return {
     admitted,
     filteredOut,
-    bucketLabel: filter.bucket === '3min' ? '3 分钟碎片' : filter.bucket === '15min' ? '15 分钟碎片' : '45 分钟以上',
+    bucketLabel: filter.bucket === undefined ? '不限时长'
+      : filter.bucket === '3min' ? '3 分钟碎片' : filter.bucket === '15min' ? '15 分钟碎片' : '45 分钟以上',
     inputModeLabel: filter.inputMode === 'one_hand' ? '单手点选/口述' : '不限输入方式',
   };
 }

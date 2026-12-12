@@ -14,22 +14,25 @@ export type ExamTaperPolicy = (typeof stages)[keyof typeof stages] & {
   readonly scope: readonly string[];
 };
 
+export function orderedExams(rules: readonly PlanRule[]): ExamRule[] {
+  return rules.filter(rule => rule.kind === 'exam').sort((a, b) => a.date.localeCompare(b.date));
+}
+
 export function deriveExamTaper(rules: readonly PlanRule[], day: string): ExamTaperPolicy | null {
-  const exam = rules
-    .filter((rule): rule is ExamRule => rule.kind === 'exam' && rule.date >= day)
-    .sort((a, b) => a.date.localeCompare(b.date) || (a.title ?? '').localeCompare(b.title ?? ''))[0];
+  const exams = orderedExams(rules);
+  return taperForExam(exams, exams.find(e => e.date >= day), day);
+}
+
+export function taperForExam(exams: readonly ExamRule[], exam: ExamRule | undefined, day: string): ExamTaperPolicy | null {
   if (!exam) return null;
   // Exam rules have a calendar date and no start time. T-72h and T-24h
   // begin at the learner's local midnight, including across offset changes.
   const days = (Date.parse(exam.date) - Date.parse(day)) / 86_400_000;
   const stage = days === 0 ? stages.exam_day : days === 1 ? stages.quiet : days <= 3 ? stages.steady : null;
   if (!stage) return null;
-  const scope = new Set<string>();
-  const sameDay = rules.filter((rule): rule is ExamRule => rule.kind === 'exam' && rule.date === exam.date);
-  if (sameDay.every(rule => rule.scope.length)) for (const rule of sameDay) {
-    for (const topic of rule.scope) scope.add(topic);
-  }
-  return { ...stage, date: exam.date, title: sameDay.length === 1 ? exam.title : undefined, scope: [...scope] };
+  const sameDay = exams.filter(rule => rule.date === exam.date);
+  const scope = sameDay.every(rule => rule.scope.length) ? [...new Set(sameDay.flatMap(rule => rule.scope))] : [];
+  return { ...stage, date: exam.date, title: sameDay.length === 1 ? exam.title : undefined, scope };
 }
 
 function eligible(policy: ExamTaperPolicy, candidate: PlanCandidate) {

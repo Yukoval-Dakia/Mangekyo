@@ -38,3 +38,36 @@ describe('Wave Feature-3 W3-B: archetype clustering & dual backtrace', () => {
     expect([folded.cards.map(c => [c.archetypeId, c.coveredQuestionIds, c.variationDimensions]).sort(), folded.standaloneQuestionIds]).toEqual([[[a1, [q1], ['系数']], [a2, [q2, qMid], []]], []]);
   });
 });
+
+it('MAN-212 仅由有效同题作答扩展目标，撤回覆盖整份作答，变式环与章节按原优先级回溯', () => {
+  const id = (tail: string) => factId(`01KFS4W3B000000000000000${tail}`);
+  const base: DualBacktraceAttemptInput = {
+    attemptId: id('01'), questionId: id('10'), verdict: 'correct', helpExposure: 'none', purpose: ['teaching'],
+  };
+  const out = buildDualBacktrace({
+    requiredPurpose: 'teaching', allowSameQuestionSuccess: true, revokedIds: new Set([id('39')]),
+    target: { questionId: id('10'), excludeAttemptId: id('01') },
+    attempts: [
+      { ...base, archetypeIds: [id('20')], chapterId: id('40') },
+      { ...base, attemptId: id('02'), conceptIds: [id('39')] },
+      { ...base, attemptId: id('03'), questionId: id('12'), conceptIds: [id('30'), id('31'), id('32')] },
+      { ...base, attemptId: id('04'), conceptIds: [id('33')], retracted: true },
+      { ...base, attemptId: id('04'), questionId: id('13'), conceptIds: [id('30')] },
+      { ...base, attemptId: id('05'), questionId: id('14'), conceptIds: [id('33'), id('39')] },
+    ],
+    edges: [
+      { kind: 'variant_of', fromId: id('10'), toId: id('11') },
+      { kind: 'variant_of', fromId: id('12'), toId: id('11') },
+      { kind: 'targets_concept', fromId: id('20'), toId: id('30') },
+      { kind: 'explains', fromId: id('41'), toId: id('31') },
+      { kind: 'maps_to_chapter', fromId: id('32'), toId: id('43') },
+      { kind: 'maps_to_chapter', fromId: id('32'), toId: id('42') },
+    ],
+  });
+  expect(out.excludedRevokedCount).toBe(2);
+  expect(out.independentSuccesses.map(s => [s.evidence.attemptId, s.evidence.chapterId, s.inference.matchBasis])).toEqual([
+    [id('03'), id('42'), ['variant_family', 'concept']],
+    [id('02'), undefined, ['same_question']],
+  ]);
+  expect(out.independentSuccesses[0]?.inference.crossChapter).toBe(true);
+});
