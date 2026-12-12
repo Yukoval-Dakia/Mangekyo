@@ -198,6 +198,10 @@ describe('body limits and client-safe errors', () => {
       const exact = '{"note":"' + 'a'.repeat(limit - 14) + '界"}';
       expect(Buffer.byteLength(exact)).toBe(limit);
       const oversized = exact.replace('界', '界a');
+      // A client waiting for the rejection without uploading must also get a response.
+      expectHttp(await send('POST', protectedPath, { ...json, 'content-length': limit + 1 }), 413, {
+        error: '请求内容过长。',
+      });
       expectHttp(await send('POST', protectedPath, { ...json, 'content-length': limit + 1 }, [oversized]), 413, {
         error: '请求内容过长。',
       });
