@@ -999,14 +999,55 @@ function checkPrivateImplementations(candidates, violations) {
   const checker = program.getTypeChecker();
   const imports = new Map();
   const roots = [];
-  const remaining = new Set();
+  const helpers = new Map();
+  const consumers = new Map();
+  const isReference = node => ts.isIdentifier(node) || ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+  // Index local implementations by declaration identity, including local export
+  // aliases. A forwarded value cannot stand in for a shared implementation.
+  const indexHelper = (file, source) => {
+    const local = new Map();
+    const names = new Map();
+    for (const statement of source.statements) {
+      if (ts.isExportDeclaration(statement)) {
+        if (pureExport(statement)) continue;
+        if (statement.moduleSpecifier) {
+          violations.push(`${file}:${lineOf(source, statement)}: private implementation may not re-export values`);
+        } else for (const item of statement.exportClause.elements) {
+          if (!item.isTypeOnly) names.set(item.name.text, (item.propertyName ?? item.name).text);
+        }
+        continue;
+      }
+      const exported = statement.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword);
+      const declarations = ts.isVariableStatement(statement) ? statement.declarationList.declarations : [statement];
+      for (const decl of declarations) {
+        const fn = ts.isFunctionDeclaration(decl) ? decl : decl.initializer && unwrapRuntimeExpression(decl.initializer);
+        if (!fn || !decl.name || !ts.isIdentifier(decl.name)) continue;
+        const name = decl.name.text;
+        if (ts.isFunctionLike(fn) && fn.body) local.set(name, decl);
+        else if (!isReference(fn)) continue;
+        if (exported) names.set(name, ts.isIdentifier(fn) ? fn.text : name);
+      }
+    }
+    const values = new Map();
+    for (const [name, original] of names) {
+      const decl = local.get(original);
+      if (!decl) {
+        violations.push(`${file}: private implementation may not re-export "${name}"`);
+        continue;
+      }
+      values.set(name, decl);
+      consumers.set(decl, { file, name, count: 0 });
+    }
+    if (!values.size) violations.push(`${file}: private implementation has no exported function for production consumers`);
+    helpers.set(file, values);
+  };
   for (const [file, { filename, targets }] of candidates) {
     const source = program.getSourceFile(filename);
     const bindings = privateImportBindings(source, targets);
     const [, owner, section] = file.split('/');
-    if (PRIVATE_IMPLEMENTATIONS.has(file)) remaining.add(file);
+    if (PRIVATE_IMPLEMENTATIONS.has(file)) indexHelper(file, source);
     else {
-      if (isTestFilePath(file)) continue;
+      if (isTestFilePath(file) || !/^modules\/[^/]+\/commands\/[^/]+\.ts$/.test(file)) continue;
       const declaration = declarationRoot(source, section, checker);
       if (declaration) roots.push(declaration);
     }
@@ -1017,34 +1058,44 @@ function checkPrivateImplementations(candidates, violations) {
       imports.set(decl, binding);
     }
   }
-  // Start at the loaded default. Follow referenced
-  // local definitions and the specific helper export, not unrelated dead siblings.
+  // Start at each loaded default. Follow the specific helper export and any
+  // local definitions it uses, counting each declaration once per command file.
   const seen = new Set();
   const visit = node => {
     if (seen.has(node) || ts.isTypeNode(node) || ts.isVoidExpression(node) || ts.isExportDeclaration(node)) return;
     seen.add(node);
+    const usage = consumers.get(node);
+    if (usage) usage.count++;
     if (ts.isIdentifier(node) || ts.isShorthandPropertyAssignment(node)) {
       const symbol = ts.isIdentifier(node) ? checker.getSymbolAtLocation(node)
         : checker.getShorthandAssignmentValueSymbol(node);
       for (const decl of symbol?.declarations ?? []) {
         if (ts.isFunctionDeclaration(decl) || ts.isVariableDeclaration(decl)) visit(decl);
         const binding = imports.get(decl);
-        if (!binding || !PRIVATE_IMPLEMENTATIONS.has(binding.target)) continue;
-        const helper = candidates.get(binding.target);
-        if (!helper) continue;
-        const module = checker.getSymbolAtLocation(program.getSourceFile(helper.filename));
+        if (!binding) continue;
         const name = binding.name === '*' ? runtimeMemberName(node.parent) : binding.name;
-        const value = module && checker.getExportsOfModule(module).find(item => item.name === name)?.valueDeclaration;
-        if (!value) continue;
-        remaining.delete(binding.target);
-        visit(value);
+        const value = helpers.get(binding.target)?.get(name);
+        if (value) visit(value);
       }
       return;
     }
-    ts.forEachChild(node, visit);
+    ts.forEachChild(node, child => {
+      // Follow nested functions and aliases only when their bindings are used.
+      if (ts.isFunctionDeclaration(child)) return;
+      if (ts.isVariableDeclaration(child) && child.initializer) {
+        const value = unwrapRuntimeExpression(child.initializer);
+        if (ts.isFunctionLike(value) || isReference(value)) return;
+      }
+      visit(child);
+    });
   };
-  for (const root of roots) visit(root);
-  for (const file of remaining) violations.push(`${file}: private implementation has no production value consumer`);
+  for (const root of roots) {
+    seen.clear();
+    visit(root);
+  }
+  for (const { file, name, count } of consumers.values()) {
+    if (count < 2) violations.push(`${file}: "${name}" has ${count} production command consumer(s), expected at least 2`);
+  }
 }
 
 async function scanFakeModuleExports(moduleDirs, violations) {

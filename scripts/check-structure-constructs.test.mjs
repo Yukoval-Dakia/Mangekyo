@@ -27,6 +27,14 @@ const command = 'modules/content/commands/save-question.ts';
 const declaration = `import { defineCommand as make } from '@mangekyo/kernel';
 import { writeQuestion as run } from './question/writes.ts';
 export default make({ type: 'content.saveQuestion', write: run });`;
+const correct = 'modules/content/commands/correct-question.ts';
+const shared = {
+  [command]: declaration,
+  [correct]: `import * as impl from './question/writes.ts';
+const correct = defineCommand({ type: 'content.correctQuestion', write: impl.writeQuestion });
+export default correct;`,
+  [host]: "export const names = ['content.saveQuestion', 'content.correctQuestion'];",
+};
 
 async function rejects(files, file, reason) {
   const { ok, violations } = await check(files);
@@ -195,7 +203,7 @@ describe('MAN-218 loader boundaries', () => {
     "export default defineSlot({});",
     "import * as k from '@mangekyo/kernel';\nexport const extra = k['define' + 'Command']({});",
   ])('a consumed helper cannot declare another construct %s', async extra => {
-    await rejects({ [helper]: write + '\n' + extra, [command]: declaration }, helper, 'declaration');
+    await rejects({ [helper]: write + '\n' + extra, ...shared }, helper, 'declaration');
   });
 
   it.each([
@@ -210,10 +218,68 @@ describe('MAN-218 loader boundaries', () => {
   ])('requires a live value use %s', async source => {
     await rejects({
       [helper]: write,
+      ...shared,
       [command]: source + "\nexport default defineCommand({ type: 'content.saveQuestion', write: () => [] });",
-      [host]: "export const type = 'content.saveQuestion';",
       'modules/content/test/mock.ts': "import { writeQuestion } from '../commands/question/writes.ts';\nwriteQuestion();",
     }, helper, 'consumer');
+  });
+
+  it('counts independent loaded command files, not references in the same command', async () => {
+    await rejects({
+      [helper]: write,
+      [command]: declaration.replace('write: run', 'write: () => [run(), run()]'),
+    }, helper, '"writeQuestion" has 1');
+  });
+
+  it.each([
+    'export function unused() { return []; }',
+    'export const unused = () => [];',
+    'const dead = function () { return []; };\nexport { dead as unused };',
+  ])('rejects an unused export beside a shared sibling %s', async extra => {
+    await rejects({ ...shared, [helper]: write + '\n' + extra }, helper, '"unused" has 0');
+  });
+
+  it('only credits commands that reach each function through live local references', async () => {
+    await rejects({
+      ...shared,
+      [helper]: write + '\nexport async function once() { return []; }',
+      [command]: `import { writeQuestion, once } from './question/writes.ts';
+export default defineCommand({ type: 'content.saveQuestion', write: () => [writeQuestion(), once()] });`,
+      [correct]: `import { writeQuestion, once } from './question/writes.ts';
+function correct() {
+  function unused() { return once(); }
+  const unusedFn = () => once();
+  const unusedAlias = once;
+  type Output = ReturnType<typeof once>;
+  return writeQuestion();
+}
+export default defineCommand({ type: 'content.correctQuestion', write: correct });`,
+    }, helper, '"once" has 1');
+  });
+
+  it.each([
+    "export * from '../../views/question-writes.ts';",
+    "export { parse } from '../../views/question-writes.ts';",
+    "import { parse } from '../../views/question-writes.ts';\nexport { parse as other };",
+    "import { parse } from '../../views/question-writes.ts';\nexport const other = parse;",
+    "import * as view from '../../views/question-writes.ts';\nexport const other = view.parse;",
+  ])('rejects value re-exports beside a live implementation %s', async extra => {
+    await rejects({ ...shared, [helper]: write + '\n' + extra }, helper, 're-export');
+  });
+
+  it('follows internal calls from both defaults and ignores type exports', async () => {
+    const result = await check({
+      ...shared,
+      [helper]: `export interface Options { id: string }
+export type { Input } from '../../views/question-writes.ts';
+export const create = () => [];
+function prepare() {
+  const run = create;
+  return run();
+}
+export function writeQuestion() { return prepare(); }`,
+    });
+    expect(result.violations).toEqual([]);
   });
 
   it('rejects private helper cycles without an entry', async () => {
@@ -226,7 +292,7 @@ describe('MAN-218 loader boundaries', () => {
   it('accepts a chain only along a referenced export of another live helper', async () => {
     const nested = 'modules/content/commands/textbook/writes.ts';
     const files = {
-      [command]: declaration,
+      ...shared,
       [nested]: 'export const other = () => [];',
       [helper]: "import { other } from '../textbook/writes.ts';\nexport const writeQuestion = () => other();",
     };
@@ -234,13 +300,11 @@ describe('MAN-218 loader boundaries', () => {
     await rejects({ ...files, [helper]: files[helper].replace('writeQuestion', 'unused') + '\n' + write }, nested, 'consumer');
   });
 
-  it('accepts a named default declaration and a namespace member used by that declaration', async () => {
+  it('accepts a local export alias used by named and namespace imports in loaded defaults', async () => {
     const result = await check({
-      [helper]: write,
-      [command]: `import { defineCommand as make } from '@mangekyo/kernel';
-import * as impl from './question/writes.ts';
-const save = make({ type: 'content.saveQuestion', write: impl.writeQuestion });
-export default save;`,
+      [helper]: `const run = function () { return []; };
+export { run as writeQuestion };`,
+      ...shared,
     });
     expect(result.violations).toEqual([]);
   });
@@ -268,15 +332,17 @@ export default save;`,
   it('accepts actual declaration values, local calls and removal', async () => {
     const result = await check({
       [helper]: write,
-      [command]: declaration,
+      ...shared,
       'modules/content/commands/textbook/writes.ts': 'export const prune = () => [];',
+      'modules/content/commands/prune.ts': `import { prune } from './textbook/writes.ts';
+export default defineCommand({ type: 'content.prune', write: prune });`,
       'modules/content/commands/undo.ts': `import { prune } from './textbook/writes.ts';
 function undo() { return prune(); }
 export default defineCommand({ type: 'content.undo', write: undo });`,
       'modules/content/derivers/meta.ts': `export default defineDeriver({ name: 'content.meta', gather: () => [] });`,
       'modules/content/views/summary.ts': 'export const count = 1;',
       [manifest]: pkg({ './views/*': './views/*.ts' }),
-      [host]: "export const names = ['content.saveQuestion', 'content.undo', 'content.meta'];",
+      [host]: "export const names = ['content.saveQuestion', 'content.correctQuestion', 'content.undo', 'content.prune', 'content.meta'];",
     });
     expect(result.violations).toEqual([]);
   });
