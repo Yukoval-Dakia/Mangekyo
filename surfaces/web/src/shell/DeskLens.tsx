@@ -320,7 +320,8 @@ export function CompanionCorePane({
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (canSteer) return void submitSteer();
-    if (proposal || pending || sendBlocked || fatalLock || !canSendContent || messageTooLong || chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
+    if (proposal || pending || sendBlocked || fatalLock || !canSendContent || messageTooLong ||
+        chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
     pinToBottom();
     const effectiveRecord = isTurnOnly ? undefined : (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
     let ok = false;
@@ -374,7 +375,10 @@ export function CompanionCorePane({
   const steerBtn = <SmBtn type="submit" v="filled" title="中途插话转向（⌘ / Ctrl + Enter）" trailingIcon={<Icon name="send" />} disabled={steerDisabled}>{steer.sending ? '发送中…' : '插话'}</SmBtn>;
   const sendControl = canSteer ? <div className="companion-steer-actions">{steerBtn}{stopBtn}</div> : pending && sessionId ? stopBtn : (
     <Button type="submit" variant="filled" size={isPage ? undefined : 'sm'} title="发送（⌘ / Ctrl + Enter）" trailingIcon={<Icon name="send" />}
-      disabled={Boolean(proposal) || sendBlocked || (!sessionId && !excerptValid) || !canSendContent || messageTooLong || inputLocked || chat.refreshingConflict || chat.outdatedDraft}>{reviewingRoute ? '确认发送' : '发送'}</Button>
+      disabled={Boolean(proposal) || sendBlocked || (!sessionId && !excerptValid) || !canSendContent || messageTooLong ||
+        inputLocked || chat.refreshingConflict || chat.outdatedDraft}>
+      {reviewingRoute ? '确认发送' : '发送'}
+    </Button>
   );
   const interruptedAction = <><SmBtn type="button" onClick={() => void copySource(interruptedReply!, '已复制已生成内容')}>复制已生成</SmBtn><SmBtn type="button" onClick={chat.retry}>重试</SmBtn></>;
   const problemAction = chat.retryOperation || chat.problem?.source === 'read' ? <SmBtn onClick={chat.retry}>{chat.retryOperation ? '重试原请求' : '重试'}</SmBtn> : undefined;

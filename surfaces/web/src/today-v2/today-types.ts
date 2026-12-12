@@ -87,7 +87,9 @@ export type TodayPreClassHook = {
   readonly headline: string;
   readonly bullets: readonly { readonly kind: 'turning_point' | 'trap'; readonly text: string }[];
 };
-export type TodayHomeworkTriageState = { readonly activeSchoolwork: readonly (Partial<SchoolRuleRef> & { readonly topic: string; readonly minutes: number })[] };
+export type TodayHomeworkTriageState = {
+  readonly activeSchoolwork: readonly (Partial<SchoolRuleRef> & { readonly topic: string; readonly minutes: number })[];
+};
 export type TodayStormResponse = { readonly summary: string };
 export type PocketCheatSheetData = {
   readonly title: string;

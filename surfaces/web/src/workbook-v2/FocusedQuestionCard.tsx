@@ -640,7 +640,8 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
             initialOpened={props.openedHint}
             onOpenedChange={props.onOpenedHintChange ? next => props.onOpenedHintChange!(question.id, next) : undefined} />
           {hintLadder && (hintLadder.l1 || hintLadder.l2 || hintLadder.solution) && (
-            <HintLadderDisclosure key={JSON.stringify([paperId, paperRev, question.id])} paperId={paperId} paperRev={paperRev ?? 1} itemId={question.id} ladder={hintLadder}
+            <HintLadderDisclosure key={JSON.stringify([paperId, paperRev, question.id])}
+              paperId={paperId} paperRev={paperRev ?? 1} itemId={question.id} ladder={hintLadder}
               disabled={Boolean(disabled)} />
           )}
         </>

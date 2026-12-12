@@ -239,9 +239,9 @@ MAN-239 保留现有签名范围。`packages/contracts` 内的 `index`、`answer
   2. `nonKernelRawSqlCalls`：`modules/*`、`runtime/*`、`executors/*` 内的裸 `.query(...)` 调用。
   3. `nonKernelCoreDmlWrites`：内核外对 `facts / fact_revs / derivations / slot_state / effects / work` 的直接 DML 写入。
   4. `smuggledHostFiles`：伪装塞入 `modules/*` 或 `kernel/src/` 的 `*-host*` / `studio-*` 文件。
-  5. `modulePortsBags`：模块内引入 `*Ports` / `*Deps` 多回调 DI 袋。
+  5. `modulePortsBags`：模块内禁止 `*Ports` / `*Deps`，并按声明、接口继承、文件内别名与匿名参数检查多回调依赖袋，含读取上下文混装独立服务的双回调形状。
   6. `studioServiceLocatorCalls`：`runtime/*` 内的全局服务定位器调用。
-  7. `overlongCodeLines`：全层生产代码（含 `surfaces/web`）超过 220 字符的水平压缩代码行（AST 排除注释与单段长提示词字面量）。
+  7. `overlongCodeLines`：全层生产代码（含 `surfaces/web`）按 AST 排除注释与字面量。新增或修改代码遵守 Biome 行宽（至多 140 字符），同文件完全相同的旧行只能按原次数抵扣。沿用基线方向的比较点，明确指定的基点或推送旧提交不可读时失败。无比较点时用本地 HEAD 检查工作区。无 Git 的源码包仅执行全量 220 字符硬上限。
   8. `runtimeHostLayerViolations`：`runtime/host/{core,knowledge,research,classroom-workbook,companion}` 内部违反 `core → knowledge → research / classroom-workbook → companion` 拓扑的反向或同 rank 跨层互导；相对路径与 `@mangekyo/runtime-host/<layer>/*` 自包子路径均解析回 `runtime/host/` 内部文件后按同一 rank 规则判定，外部 `@mangekyo/runtime-*` 包不误伤。测试、fixture 与生成物对该生产棘轮显式豁免（`isSourceFile` 仅审计生产源文件）：`runtime/host/**/test/**` 的跨层 import 属测试场景搭建，不计入本棘轮；跨层测试依赖改由独立零容忍 `testLayerInversions` 门禁审计（见 [ADR-0029](adr/0029-test-architecture-gates.md)），不在本棘轮计分。
   9. `moduleRootSubpathExports`：`modules/*/package.json` 暴露在五构件（`./facts/*`、`./commands/*`、`./slots/*`、`./derivers/*`、`./views/*`、`./blocks/*`）及包根 `.` 之外的非规范 subpath 导出。
   10. `webRawFetchCalls`：`surfaces/web/src/` 中绕过唯一传输层 `surfaces/web/src/api.ts` 的散落裸 `fetch()` 调用。

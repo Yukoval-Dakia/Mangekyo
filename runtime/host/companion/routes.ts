@@ -76,7 +76,9 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
       const intent = selected === 'companion' && requestedOriginalAnswer(i.question);
       if (intent && i.scratchDraft) throw new RequestError(409, '请先保留草稿，再打开原卷更正原答。');
       if (intent) return i.currentObject ? correctionUnavailable() : previewOriginalAnswer(db, req, intent, i.attachment);
-      return studio.start(selected, req, i.question, i.attachment, i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding, i.scratchDraft);
+      return studio.start(
+        selected, req, i.question, i.attachment, i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding, i.scratchDraft,
+      );
     }, 202);
     raw('GET', '/api/sessions/:ulid/events', (_req, res, [id], url) =>
       serveSessionEvents(db, id!, url.searchParams.get('watchMounts') === '1', res, recall.project, knownMountIds(url.searchParams), {

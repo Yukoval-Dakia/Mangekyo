@@ -61,13 +61,11 @@ export function parseAdversarialInput(raw: unknown): AdversarialRequestInput {
   };
 }
 
-export function prepareAdversarialInput(snap: FlowGraphSnapshot, request: AdversarialRequestInput, asOfAt: string): PreparedAdversarialInput {
+export function prepareAdversarialInput(
+  snap: FlowGraphSnapshot, request: AdversarialRequestInput, asOfAt: string,
+): PreparedAdversarialInput {
   if (request.kind === 'spot_the_flaw') {
-    const extracted = extractSpotTheFlawInput(snap, {
-      ...(request.questionId !== undefined ? { questionId: request.questionId } : {}),
-      ...(request.attemptId !== undefined ? { attemptId: request.attemptId } : {}),
-      ...(request.conceptId !== undefined ? { conceptId: request.conceptId } : {}),
-    });
+    const extracted = extractSpotTheFlawInput(snap, request);
     if (!extracted) throw new RequestError(404, '缺少可授权读取的题目与作答依据。', 'invalid_input');
     return { kind: 'spot_the_flaw', input: extracted };
   }

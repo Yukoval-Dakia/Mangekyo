@@ -70,7 +70,9 @@ export function openPaperReturnVision(
       await authorize(tx);
       await checkTarget(target);
     }, combined, stopped, send);
-    return extractProcess(original, { page, allowedIndices, visionConfig: target.config, signal: combined, fetch, decode: paperProcessDecoders });
+    return extractProcess(original, {
+      page, allowedIndices, visionConfig: target.config, signal: combined, fetch, decode: paperProcessDecoders,
+    });
   }
 
   async function pageBasis(tx: k.ReadTransaction, id: k.FactId, target: hc.VisionTarget) {
@@ -129,7 +131,9 @@ export function openPaperReturnVision(
       const row = await visionWork(tx, id);
       if (row?.id !== ref.workId || row.generation !== ref.generation || row.state !== 'ready') throw stale();
       const page = await pageBasis(tx, id, config);
-      if (!k.isRecord(row.slotScopeKeys) || page.fingerprint !== row.slotScopeKeys.fingerprint || page.env.paperProcess?.length) throw stale();
+      if (!k.isRecord(row.slotScopeKeys) || page.fingerprint !== row.slotScopeKeys.fingerprint || page.env.paperProcess?.length) {
+        throw stale();
+      }
       return page;
     };
     const authorize = async (tx: k.ReadTransaction) => {

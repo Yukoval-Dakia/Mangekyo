@@ -162,7 +162,8 @@ export function ExamDecayTimelineBar({
       <div className="mc-row-head">
         <label className="mc-slider-label">
           <span>保持率预览 · {targetDateLabel ?? `+${dayOffset} 天`}</span>
-          <input type="range" disabled={maxDays === 0} min={0} max={maxDays} step={1} value={dayOffset} onChange={e => onDayOffsetChange(Number(e.target.value))} />
+          <input type="range" disabled={maxDays === 0} min={0} max={maxDays} step={1} value={dayOffset}
+            onChange={e => onDayOffsetChange(Number(e.target.value))} />
         </label>
         <div className="mc-chip-row">
           {calmShieldActive

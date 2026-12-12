@@ -383,6 +383,15 @@ describe('check-baseline-direction', () => {
     });
   });
 
+  it('MAN-205 fails closed when a push declares a base that cannot be read', async () => {
+    await withTempGitRepo(async root => {
+      await writeBaseline(root, { lineBudgets: { kernel: 100 } });
+      commitAll(root, 'only commit');
+      const env = { GITHUB_ACTIONS: 'true', GITHUB_EVENT_BEFORE: 'a'.repeat(40) };
+      expect(await checkBaselineDirection({ root, env })).toMatchObject({ ok: false, skipped: false });
+    });
+  });
+
   it('skips in GitHub Actions when the event has no before commit', async () => {
     await withTempGitRepo(async root => {
       await writeBaseline(root, { lineBudgets: { kernel: 100 } });

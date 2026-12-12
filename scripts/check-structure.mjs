@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { createWidthCheck } from './changed-line-width.mjs';
 import { planReleaseHistory } from './ratchet-history.mjs';
 import { checkNoOrphanWiring } from './no-orphan-wiring.mjs';
 
@@ -13,7 +14,6 @@ const DEFAULT_MAX_WEB_LINES = 48_000;
 const DEFAULT_MAX_WEB_FILE_LINES = 1_650;
 const DEFAULT_MAX_CONTRACTS_LINES = 4_000;
 const DEFAULT_MAX_PRESENTATION_RUNTIME_LINES = 2_000;
-const MAX_CODE_LINE_LENGTH = 220;
 
 // ADR-0020 (MAN-180): release tightening keeps headroom on every line bucket so a
 // shrink pass can never recreate the mirror ratchet (ceiling == actual).
@@ -698,100 +698,6 @@ function findPackedExecutableStatements(relToRoot, sourceFile) {
   return packed;
 }
 
-// Comment ranges are trivia, not AST nodes. Collect them from every token's leading and
-// trailing trivia so a line that merely starts with `/*` is not treated as comment-only.
-function collectCommentRanges(sourceFile) {
-  const source = sourceFile.text;
-  const ranges = [];
-  const seen = new Set();
-  const add = commentRanges => {
-    for (const range of commentRanges ?? []) {
-      const key = `${range.pos}:${range.end}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      ranges.push([range.pos, range.end]);
-    }
-  };
-  const visit = node => {
-    add(ts.getLeadingCommentRanges(source, node.getFullStart()));
-    add(ts.getTrailingCommentRanges(source, node.getFullStart()));
-    add(ts.getLeadingCommentRanges(source, node.getStart(sourceFile)));
-    add(ts.getTrailingCommentRanges(source, node.getStart(sourceFile)));
-    add(ts.getTrailingCommentRanges(source, node.end));
-    for (const child of node.getChildren(sourceFile)) visit(child);
-  };
-  visit(sourceFile);
-  return ranges;
-}
-
-// AST-aware anti-compression check: a line is overlong only when its code (everything that is
-// not comment trivia or a single literal token) exceeds the ceiling. This keeps long prompt
-// strings/comments legal without letting either material hide compressed executable code.
-function findOverlongCodeLines(relToRoot, sourceFile, source, limit = MAX_CODE_LINE_LENGTH) {
-  const lines = source.split('\n');
-  const candidateLines = new Set();
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].length > limit) candidateLines.add(i);
-  }
-  if (candidateLines.size === 0) return [];
-
-  const exemptRanges = collectCommentRanges(sourceFile);
-  const visit = node => {
-    if (
-      ts.isStringLiteral(node) ||
-      ts.isNoSubstitutionTemplateLiteral(node) ||
-      ts.isTemplateHead(node) ||
-      ts.isTemplateMiddle(node) ||
-      ts.isTemplateTail(node) ||
-      ts.isRegularExpressionLiteral(node) ||
-      ts.isJsxText(node)
-    ) {
-      exemptRanges.push([node.getStart(sourceFile), node.getEnd()]);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-
-  const intervalsByLine = new Map();
-  for (const [start, end] of exemptRanges) {
-    if (end <= start) continue;
-    const startLoc = sourceFile.getLineAndCharacterOfPosition(start);
-    const endLoc = sourceFile.getLineAndCharacterOfPosition(end);
-    for (let ln = startLoc.line; ln <= endLoc.line; ln += 1) {
-      if (!candidateLines.has(ln)) continue;
-      const startCol = ln === startLoc.line ? startLoc.character : 0;
-      const endCol = ln === endLoc.line ? endLoc.character : lines[ln].length;
-      if (endCol <= startCol) continue;
-      const intervals = intervalsByLine.get(ln) ?? [];
-      intervals.push([startCol, endCol]);
-      intervalsByLine.set(ln, intervals);
-    }
-  }
-
-  const hits = [];
-  for (const ln of candidateLines) {
-    const intervals = (intervalsByLine.get(ln) ?? []).sort((a, b) => a[0] - b[0]);
-    let covered = 0;
-    let currentStart = -1;
-    let currentEnd = -1;
-    for (const [start, end] of intervals) {
-      if (start > currentEnd) {
-        if (currentEnd > currentStart) covered += currentEnd - currentStart;
-        currentStart = start;
-        currentEnd = end;
-      } else if (end > currentEnd) {
-        currentEnd = end;
-      }
-    }
-    if (currentEnd > currentStart) covered += currentEnd - currentStart;
-    const codeLength = Math.max(0, lines[ln].length - covered);
-    if (codeLength > limit) {
-      hits.push(`${relToRoot}:${ln + 1}: ${lines[ln].length} chars exceeds ${limit}-char code line ceiling`);
-    }
-  }
-  return hits;
-}
-
 // MAN-174 P3 / MAN-237: raw HTML injection is gated to audited presentation paths.
 // Detect JSX attributes, object-literal props (literal, shorthand, or computed names),
 // property reads, and element-access reads named dangerouslySetInnerHTML.
@@ -1283,65 +1189,114 @@ function findCoreDmlWrites(relToRoot, sourceFile) {
   return hits;
 }
 
-function isFunctionTypeNode(typeNode) {
-  if (!typeNode) return false;
-  if (ts.isFunctionTypeNode(typeNode)) return true;
-  if (ts.isParenthesizedTypeNode(typeNode)) return isFunctionTypeNode(typeNode.type);
-  if (ts.isUnionTypeNode(typeNode)) return typeNode.types.some(part => isFunctionTypeNode(part));
-  return false;
+function callbackSignature(type, declarations, seen = new Set()) {
+  if (!type || seen.has(type)) return;
+  seen.add(type);
+  if (ts.isFunctionTypeNode(type)) return type;
+  if (ts.isTypeLiteralNode(type) || ts.isInterfaceDeclaration(type)) return type.members.find(ts.isCallSignatureDeclaration);
+  if (ts.isParenthesizedTypeNode(type)) return callbackSignature(type.type, declarations, seen);
+  if (ts.isUnionTypeNode(type) || ts.isIntersectionTypeNode(type)) {
+    for (const part of type.types) {
+      const signature = callbackSignature(part, declarations, seen);
+      if (signature) return signature;
+    }
+  }
+  if (ts.isTypeReferenceNode(type)) {
+    return callbackSignature(declarations.get(type.typeName.text), declarations, seen);
+  }
+  if (ts.isTypeAliasDeclaration(type)) return callbackSignature(type.type, declarations, seen);
 }
 
-function countFunctionMembers(members) {
-  let count = 0;
+// Expand local fragments when composing a shape, not at every use of a named parameter.
+function bagMembers(type, declarations, seen = new Set(), expand = false) {
+  if (!type || seen.has(type)) return [];
+  seen.add(type);
+  if (ts.isTypeLiteralNode(type)) return type.members;
+  if (ts.isInterfaceDeclaration(type)) {
+    const bases = type.heritageClauses?.flatMap(clause => clause.types) ?? [];
+    return [...type.members, ...bases.flatMap(base => bagMembers(declarations.get(base.expression.text), declarations, seen))];
+  }
+  if (ts.isTypeAliasDeclaration(type)) return bagMembers(type.type, declarations, seen, true);
+  if (ts.isParenthesizedTypeNode(type)) return bagMembers(type.type, declarations, seen, expand);
+  if (ts.isIntersectionTypeNode(type)) return type.types.flatMap(part => bagMembers(part, declarations, seen, true));
+  if (ts.isTypeReferenceNode(type)) {
+    if (['Readonly', 'Partial', 'Required'].includes(type.typeName.text)) {
+      return bagMembers(type.typeArguments?.[0], declarations, seen, expand);
+    }
+    if (expand) return bagMembers(declarations.get(type.typeName.text), declarations, seen, true);
+  }
+  return [];
+}
+
+function isReadCapability(type, declarations, seen = new Set()) {
+  if (!type || !ts.isTypeReferenceNode(type) || seen.has(type)) return false;
+  seen.add(type);
+  const name = type.typeName.text;
+  if (['Pick', 'Omit', 'Readonly'].includes(name)) return isReadCapability(type.typeArguments?.[0], declarations, seen);
+  return name === 'ReadContext' || isReadCapability(declarations.get(name)?.type, declarations, seen);
+}
+
+function callbackSlots(node, members, declarations) {
+  const callbacks = new Map();
   for (const member of members) {
-    if (ts.isMethodSignature(member)) count += 1;
-    else if (ts.isPropertySignature(member) && isFunctionTypeNode(member.type)) count += 1;
+    const signature = ts.isMethodSignature(member) ? member :
+      ts.isPropertySignature(member) && callbackSignature(member.type, declarations);
+    if (!signature) continue;
+    const { type, parameters } = signature;
+    const asynchronous = type && ts.isTypeReferenceNode(type) && type.typeName.text === 'Promise';
+    callbacks.set(member.name.getText(), {
+      declaredHere: signature.pos >= node.pos && signature.end <= node.end,
+      required: !member.questionToken,
+      noInputs: !parameters.length,
+      primitiveInputs: parameters.every(p => !p.type || ts.isToken(p.type)),
+      asynchronous,
+      returnsVoid: (asynchronous ? type.typeArguments?.[0] : type)?.kind === ts.SyntaxKind.VoidKeyword,
+    });
   }
-  return count;
+  return [...callbacks.values()];
 }
 
-function countFunctionPropsInType(typeNode) {
-  if (!typeNode) return 0;
-  if (ts.isTypeLiteralNode(typeNode)) return countFunctionMembers(typeNode.members);
-  if (ts.isParenthesizedTypeNode(typeNode)) return countFunctionPropsInType(typeNode.type);
-  if (ts.isIntersectionTypeNode(typeNode)) {
-    return typeNode.types.reduce((sum, part) => sum + countFunctionPropsInType(part), 0);
+function isServiceBag(slots, members, declarations) {
+  if (slots.length < 2) return false;
+  const required = slots.filter(s => s.required);
+  // Keep the original three-callback rule for direct declarations. Expanding aliases can
+  // also surface optional observers on a typed domain protocol; don't count those as services.
+  if (slots.filter(s => s.declaredHere).length >= 3 || required.length >= 3) return true;
+  const callbacksOnly = slots.length === members.length;
+  if (required.length >= 2 && required.some(s => s.asynchronous)) {
+    // A scoped reader carrying extra services, or a standalone reader and failure policy.
+    if (members.some(m => isReadCapability(m.type, declarations))) return true;
+    if (required.some(s => !s.asynchronous && s.primitiveInputs) && (callbacksOnly || required.every(s => s.primitiveInputs))) return true;
   }
-  if (
-    ts.isTypeReferenceNode(typeNode) &&
-    ts.isIdentifier(typeNode.typeName) &&
-    ['Readonly', 'Partial', 'Required'].includes(typeNode.typeName.text) &&
-    typeNode.typeArguments?.length === 1
-  ) {
-    return countFunctionPropsInType(typeNode.typeArguments[0]);
-  }
-  return 0;
-}
-
-function isExecutableFunctionLike(node) {
-  return ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) ||
-    ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node);
+  // Two ambient operations or a read/write pair. Keep plain domain getters and typed observers legal.
+  const operations = slots.filter(s => s.asynchronous || s.noInputs || (s.required && s.returnsVoid));
+  if (operations.length < 2) return false;
+  if (operations.some(s => s.returnsVoid) && operations.some(s => s.asynchronous)) return true;
+  return operations.every(s => s.primitiveInputs) && (callbacksOnly || operations.some(s => s.returnsVoid || s.asynchronous));
 }
 
 function findModulePortsBags(relToRoot, sourceFile) {
   const hits = [];
+  const declarations = new Map();
+  for (const statement of sourceFile.statements) {
+    if (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement)) {
+      declarations.set(statement.name.text, statement);
+    }
+  }
   const visit = node => {
-    if (ts.isInterfaceDeclaration(node)) {
-      const name = node.name.text;
-      const fnCount = countFunctionMembers(node.members);
-      if (/(?:Ports|Deps)$/.test(name) || fnCount >= 3) {
-        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: interface ${name} (${fnCount} fns)`);
-      }
-    } else if (ts.isTypeAliasDeclaration(node)) {
-      const name = node.name.text;
-      const fnCount = countFunctionPropsInType(node.type);
-      if (/(?:Ports|Deps)$/.test(name) || fnCount >= 3) {
-        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: type ${name} (${fnCount} fns)`);
-      }
-    } else if (ts.isParameter(node) && isExecutableFunctionLike(node.parent) && node.type) {
-      const fnCount = countFunctionPropsInType(node.type);
-      if (fnCount >= 3) {
-        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: inline parameter bag (${fnCount} fns)`);
+    const iface = ts.isInterfaceDeclaration(node);
+    const inline = ts.isParameter(node);
+    if (iface || ts.isTypeAliasDeclaration(node) || (inline && node.type)) {
+      const name = inline ? '' : node.name.text;
+      const type = iface ? node : node.type;
+      // Different union alternatives never supply services to one another.
+      for (const part of ts.isUnionTypeNode(type) ? type.types : [type]) {
+        const members = bagMembers(part, declarations);
+        const slots = callbackSlots(node, members, declarations);
+        if (!/(?:Ports|Deps)$/.test(name) && !isServiceBag(slots, members, declarations)) continue;
+        const label = inline ? 'inline parameter bag' : `${iface ? 'interface' : 'type'} ${name}`;
+        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: ${label} (${slots.length} fns)`);
+        break;
       }
     }
     ts.forEachChild(node, visit);
@@ -1527,11 +1482,19 @@ function formatRatchetBreach(metricName, actual, limit, hits) {
   return `ratchet [${metricName}]: ${actual} exceeds shrink-only ceiling ${limit}${sample ? ` (${sample}${suffix})` : ''}`;
 }
 
-export async function checkStructure(root) {
+export async function checkStructure(root, { baseRef } = {}) {
   const rootDir = path.resolve(root);
   const violations = [];
   const ratchetFile = await loadRatchetBaselines(rootDir);
   const baselines = ratchetFile.data;
+  let checkWidth;
+  try {
+    const checkout = await fileExists(path.join(rootDir, '.git'));
+    checkWidth = await createWidthCheck(rootDir, { baseRef, checkout });
+  } catch (error) {
+    violations.push(`cannot verify production code width: ${error.message}`);
+    checkWidth = () => [];
+  }
 
   if (!ratchetFile.exists && await fileExists(path.join(rootDir, 'pnpm-workspace.yaml'))) {
     violations.push(`missing ${RATCHET_REL_PATH}: workspace root requires shrink-only ratchet baselines`);
@@ -1774,7 +1737,7 @@ export async function checkStructure(root) {
       }
       if (['kernel', 'contracts', 'presentationRuntime', 'module', 'executor', 'runtime', 'shared'].includes(group.kind)) {
         for (const v of findPackedExecutableStatements(relToRoot, sourceFile)) violations.push(v);
-        semanticHits.overlongCodeLines.push(...findOverlongCodeLines(relToRoot, sourceFile, source));
+        semanticHits.overlongCodeLines.push(...checkWidth(relToRoot, sourceFile));
       }
 
       if (['module', 'runtime', 'executor'].includes(group.kind)) {
@@ -1908,7 +1871,7 @@ export async function checkStructure(root) {
       for (const v of findPackedExecutableStatements(relToRoot, sourceFile)) {
         violations.push(v);
       }
-      semanticHits.overlongCodeLines.push(...findOverlongCodeLines(relToRoot, sourceFile, source));
+      semanticHits.overlongCodeLines.push(...checkWidth(relToRoot, sourceFile));
       for (const v of webBoundaryViolations(file, sourceFile, rootDir, contractsNames, presentationRuntimeNames)) {
         violations.push(v);
       }
