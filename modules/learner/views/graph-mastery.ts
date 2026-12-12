@@ -4,7 +4,7 @@ import {
   isLocalMasteryWitness, readConceptMastery,
   type TextbookMasteryEvaluator, type TextbookMasteryEvidenceBatch, type TextbookMasteryScope,
 } from './textbook-mastery.ts';
-import { DECIMAL_TICK_RE, toGraphMasteryStatus, type GraphMasteryStatus } from './mastery.ts';
+import { DECIMAL_TICK_RE, masteryCrossing, toGraphMasteryStatus, type GraphMasteryStatus } from './mastery.ts';
 
 export type GraphConceptNodeInput = {
   readonly conceptId: string;
@@ -28,6 +28,7 @@ export type GraphConceptMasteryNode = {
   readonly conceptId: string;
   readonly status: GraphMasteryStatus;
   readonly retrievability: number | null;
+  readonly masteryCrossingAt?: string;
   readonly independentAttempts: number;
   readonly lastEvidenceAt: string | null;
   readonly recentEvidenceRefs: readonly GraphConceptEvidenceRef[];
@@ -70,12 +71,14 @@ export async function projectGraphConceptMastery(
       const projection = read.concept(conceptId);
       const detail = read.detail(conceptId);
       if (projection.state === 'unknown' || !detail) return emptyNode(conceptId);
+      const crossingAt = masteryCrossing(detail.crossingAt, detail.controlState?.r_mrr);
       const attempts = [...detail.attempts].sort((a, b) =>
         evidenceTime(b.event.occurred_at) - evidenceTime(a.event.occurred_at) || a.event.ref.localeCompare(b.event.ref));
       return {
         conceptId,
         status: toGraphMasteryStatus(projection.state),
         retrievability: detail.retrievability,
+        ...(crossingAt ? { masteryCrossingAt: crossingAt } : {}),
         independentAttempts: attempts.length,
         lastEvidenceAt: attempts[0]?.event.occurred_at ?? null,
         recentEvidenceRefs: attempts.slice(0, 3).map(({ event, anchor }) => ({

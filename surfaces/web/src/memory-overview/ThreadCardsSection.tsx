@@ -112,8 +112,12 @@ function ThreadCard({
 
   const rawProj = decayNode?.projectedRetrievability ?? profile?.examProjectedRetrievability ?? null;
   const projPct = rawProj != null ? Math.round(rawProj * 100) : null;
-  const willCross = (decayNode?.willCrossBeforeTarget ?? profile?.examWillCrossBeforeTarget ?? false) &&
-    !(decayNode?.suppressedByCalmShield ?? false);
+  const crossing = decayNode ? decayNode.willCrossBeforeTarget : profile?.examWillCrossBeforeTarget;
+  const visible = !decayNode?.suppressedByCalmShield && !decayNode?.suppressedByStrategicBlank;
+  const willCross = crossing === true && visible;
+  const forecast = projPct === null && visible && (profile || decayNode)
+    ? crossing == null ? '考前保持率未知' : crossing ? '考前预计降至 60% 或以下' : '考前预计高于 60%'
+    : null;
 
   return (
     <SurfaceCard as="article" className={`mn-thread is-${thread.status}`} id={`mn-node-${thread.conceptId}`}>
@@ -128,7 +132,7 @@ function ThreadCard({
         {beliefState === 'prior_belief' ? '由关联题与先修关系推估，尚未经本题独立实测；你可随时原位纠正。' : thread.statusText}
       </p>
 
-      {(stabilityDays !== null || projPct !== null || effectiveFire) && (
+      {(stabilityDays !== null || projPct !== null || effectiveFire || forecast) && (
         <div className="mn-meta-strip">
           {stabilityDays !== null && <span className="mn-tag">记忆稳态约 {Math.round(stabilityDays)} 天</span>}
           {projPct !== null && (
@@ -136,6 +140,7 @@ function ThreadCard({
               {willCross ? `考前预计回落至 ${projPct}%` : `考前预计保持 ${projPct}%`}
             </span>
           )}
+          {forecast && <span className={`mn-tag${willCross ? ' is-warn' : ''}`}>{forecast}</span>}
           {effectiveFire && <span className="mn-tag">{effectiveFire}</span>}
         </div>
       )}

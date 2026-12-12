@@ -33,7 +33,6 @@ import { useEditor } from './useEditor.ts';
 import './textbook.css';
 
 type PageRef = { id: string; title: string };
-const STATE_RETENTION = { steady: 0.85, decaying: 0.55, fragile: 0.25 } as const;
 const ASSIST_MSG: Record<TextbookAssistAction, string> = {
   analogy: '已补充直觉例子', interactive_lab: '已插入互动图解', micro_check: '已生成随读微检验',
 };
@@ -337,7 +336,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
       const entry = tocEntryText(b.body);
       return {
         id: 'tb-' + b.id, title: entry.title, ...(entry.isFormula ? { isFormula: true } : {}),
-        depth, ...(st && st !== 'unknown' ? { retention: STATE_RETENTION[st] } : {}),
+        depth, state: st ?? 'unknown',
       };
     });
     return {

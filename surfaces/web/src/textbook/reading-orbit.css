@@ -30,9 +30,9 @@
   .ro-toc-title p, .ro-toc-title .katex-display { margin: 0; display: inline; }
   .ro-toc-title .katex { font-size: 0.94em; }
   .ro-dot { flex: none; width: 7px; height: 7px; border-radius: var(--shape-full); background: var(--outline); }
-  .ro-dot.is-high { background: var(--primary); }
-  .ro-dot.is-mid { background: color-mix(in srgb, var(--primary) 48%, var(--outline)); }
-  .ro-dot.is-low { background: var(--tertiary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tertiary) 22%, transparent); }
+  .ro-dot.is-steady { background: var(--primary); }
+  .ro-dot.is-decaying { background: color-mix(in srgb, var(--primary) 48%, var(--outline)); }
+  .ro-dot.is-fragile { background: var(--tertiary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tertiary) 22%, transparent); }
   @media (max-width: 1079px) {
     .tb-reading-layout { flex-direction: column; align-items: stretch; gap: 16px; padding: 16px 16px 76px; }
     .tb-reading-layout > main { flex: none; width: 100%; }

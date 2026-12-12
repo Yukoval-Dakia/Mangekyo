@@ -142,14 +142,16 @@ export function MotifConstellationPanel({ motifs, onSelectNode }: {
 
 export function ExamDecayTimelineBar({
   dayOffset, maxDays = 30, targetDateLabel, calmShieldActive, calmShieldNotice,
-  crossingCount, fireEdgeCount = 0, dimStrategicBlanks = true, onDayOffsetChange, onToggleDimStrategicBlanks,
+  crossingCount, unknownCount, onReset, fireEdgeCount = 0, dimStrategicBlanks = true, onDayOffsetChange, onToggleDimStrategicBlanks,
 }: {
   readonly dayOffset: number;
   readonly maxDays?: number;
   readonly targetDateLabel?: string;
   readonly calmShieldActive: boolean;
   readonly calmShieldNotice?: string | null;
-  readonly crossingCount: number;
+  readonly crossingCount: number | null;
+  readonly unknownCount: number;
+  readonly onReset?: (() => void) | undefined;
   readonly fireEdgeCount?: number;
   readonly dimStrategicBlanks?: boolean;
   readonly onDayOffsetChange: (days: number) => void;
@@ -159,13 +161,16 @@ export function ExamDecayTimelineBar({
     <SurfaceCard tone="low" pad="compact" className={`mc-card${calmShieldActive ? ' mc-decay-calm' : ''}`} aria-label="考日衰减时间轴预览">
       <div className="mc-row-head">
         <label className="mc-slider-label">
-          <span>考日衰减预览：+{dayOffset} 天{targetDateLabel ? `（${targetDateLabel}）` : ''}</span>
-          <input type="range" min={0} max={maxDays} step={1} value={dayOffset} onChange={e => onDayOffsetChange(Number(e.target.value))} />
+          <span>保持率预览 · {targetDateLabel ?? `+${dayOffset} 天`}</span>
+          <input type="range" disabled={maxDays === 0} min={0} max={maxDays} step={1} value={dayOffset} onChange={e => onDayOffsetChange(Number(e.target.value))} />
         </label>
         <div className="mc-chip-row">
           {calmShieldActive
             ? <Chip tone="sage">考前 48h 冷静护盾</Chip>
-            : <Chip tone={crossingCount > 0 ? 'amber' : 'sage'}>预计跌破线：{crossingCount} 项</Chip>}
+            : crossingCount === null ? <Chip>保持率预测未知</Chip>
+              : <Chip tone={crossingCount > 0 ? 'amber' : 'sage'}>预计降至 60% 或以下 {crossingCount} 项</Chip>}
+          {!calmShieldActive && crossingCount !== null && unknownCount > 0 && <Chip>另有 {unknownCount} 项未知</Chip>}
+          {onReset && <Button variant="outlined" size="sm" onClick={onReset}>回到目标日</Button>}
           {fireEdgeCount > 0 && <Chip tone="sage">练大题自动保鲜基础：{fireEdgeCount}</Chip>}
           {onToggleDimStrategicBlanks && (
             <Button variant={dimStrategicBlanks ? 'tonal' : 'outlined'} size="sm" aria-pressed={dimStrategicBlanks} onClick={() => onToggleDimStrategicBlanks(!dimStrategicBlanks)}>

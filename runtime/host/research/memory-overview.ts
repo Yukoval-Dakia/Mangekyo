@@ -25,7 +25,7 @@ import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/
 import type { CalibrationSummary } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { projectQuietMasteryMirror, type MirrorPastWitness, type MirrorPresentWitness } from '@mangekyo/module-learner/views/mastery-mirror';
 import type { RefusalBoundary } from '@mangekyo/module-learner/views/cognition';
-import { DAY_MS } from '@mangekyo/module-learner/views/mastery';
+import { classifyMasteryState, DAY_MS, masteryCrossing, toConceptMasteryStatus } from '@mangekyo/module-learner/views/mastery';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { forecastType, type CognitionPriorBeliefMeta, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import {
@@ -55,7 +55,7 @@ export type ConceptBeliefProfile = {
   readonly priorBelief: CognitionPriorBeliefMeta | null; readonly stabilityDays: number | null;
   readonly retrievability: number | null; readonly crossingAt: string | null; readonly independentCount: number;
   readonly fireBadge: string | null; readonly examProjectedRetrievability: number | null;
-  readonly examWillCrossBeforeTarget: boolean;
+  readonly examWillCrossBeforeTarget: boolean | null;
   readonly evidenceRefs: readonly { readonly id: string; readonly rev: number; readonly href?: string }[];
 };
 type MemoryCategory = 'preference' | 'claim' | 'state' | 'refusal';
@@ -290,7 +290,7 @@ async function readGlassBoxOverview(
       forecasts.set(kcId, {
         beliefState: 'observed', priorBelief: null, retrievability: est.probability,
         stabilityDays: typeof est.stabilityDays === 'number' && Number.isFinite(est.stabilityDays) ? est.stabilityDays : null,
-        crossingAt: est.crossingAt ?? null,
+        crossingAt: masteryCrossing(est.crossingAt, est.controlState?.r_mrr) ?? null,
       });
     } else if (est.kind === 'unknown' && est.priorBelief) {
       forecasts.set(kcId, {
@@ -382,17 +382,11 @@ async function readGlassBoxOverview(
             basisRefs: credit!.sources.map(s => ({ id: s.submissionId, rev: 1 })),
           })
         : null;
-    const retrievability = fc?.retrievability ?? priorBelief?.probability ?? null;
-    let stabilityDays = fc?.stabilityDays ?? null;
-    if (stabilityDays === null && fc?.crossingAt && retrievability !== null && retrievability > 0.7) {
-      const deltaDays = (Date.parse(fc.crossingAt) - nowMs) / DAY_MS;
-      const denom = -Math.log(0.7 / retrievability);
-      if (deltaDays > 0 && denom > 0) stabilityDays = Number((deltaDays / denom).toFixed(1));
-    }
-    const status: 'steady' | 'fading' | 'fragile' | 'unknown' =
-      beliefState !== 'observed' ? 'unknown'
-        : st?.latestOutcome === 'incorrect' ? 'fragile'
-          : retrievability !== null && retrievability < 0.6 ? 'fading' : 'steady';
+    const retrievability = fc?.beliefState === 'observed' ? fc.retrievability : null;
+    const stabilityDays = fc?.stabilityDays ?? null;
+    const status = retrievability === null ? 'unknown' : toConceptMasteryStatus(classifyMasteryState({
+      isWeak: st?.latestOutcome === 'incorrect', retrievability, nowMs, crossingAt: fc?.crossingAt ?? undefined,
+    }));
     const info = concepts.get(id);
     decayInputs.push({
       id, title: info?.title ?? id, entityKind: info?.entityKind ?? 'concept',
@@ -411,7 +405,7 @@ async function readGlassBoxOverview(
   const conceptProfiles: ConceptBeliefProfile[] = drafts.map(({ status: _s, ...d }) => ({
     ...d,
     examProjectedRetrievability: decayById.get(d.conceptId)?.projectedRetrievability ?? null,
-    examWillCrossBeforeTarget: decayById.get(d.conceptId)?.willCrossBeforeTarget ?? false,
+    examWillCrossBeforeTarget: decayById.get(d.conceptId)?.willCrossBeforeTarget ?? null,
   }));
   const weaknessSummary = overrides.weaknessSummary ?? projectWeaknessAndErrorSummary({
     asOf, errorSamples: weaknessSamples,

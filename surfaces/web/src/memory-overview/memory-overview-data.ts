@@ -94,7 +94,7 @@ const sanitizeConceptProfiles = (raw: unknown): ConceptBeliefProfile[] =>
         crossingAt: typeof p.crossingAt === 'string' ? p.crossingAt : null,
         independentCount: num(p.independentCount), fireBadge: typeof p.fireBadge === 'string' ? p.fireBadge : null,
         examProjectedRetrievability: finiteNum(p.examProjectedRetrievability),
-        examWillCrossBeforeTarget: Boolean(p.examWillCrossBeforeTarget),
+        examWillCrossBeforeTarget: typeof p.examWillCrossBeforeTarget === 'boolean' ? p.examWillCrossBeforeTarget : null,
         evidenceRefs: sanitizeWeakRefs(p.evidenceRefs).map(({ id, rev, href }) => ({ id, rev, ...(href ? { href } : {}) })),
       };
     });

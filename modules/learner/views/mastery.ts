@@ -6,6 +6,10 @@ import type { CognitionBeliefSummary, CognitionEnvPolicy, CognitionOutput, Cogni
 
 export const DAY_MS = 86_400_000;
 export const MASTERY_CROSSING_PROBABILITY = 0.60;
+// The scheduler's variable r_mrr is not necessarily the mastery threshold.
+export const masteryCrossing = (at?: string, target?: number) =>
+  target === MASTERY_CROSSING_PROBABILITY && at && Number.isFinite(Date.parse(at)) ? at : undefined;
+
 export const MASTERY_HALF_LIFE_DAYS = 7;
 export const DECIMAL_TICK_RE = /^(0|[1-9][0-9]*)$/u;
 export const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;

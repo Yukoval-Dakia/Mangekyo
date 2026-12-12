@@ -189,7 +189,7 @@ describe('readMemoryOverview glass-box pass-through', () => {
             method: { id: 'cognition', version: '6.1' },
             estimate: {
               kind: 'probabilistic', probability: 0.86, interval: [0.76, 0.93], uncertainty: 0.12, effectiveEvidence: 3,
-              stabilityDays: 18.5, crossingAt: '2026-11-28T08:00:00.000Z',
+              stabilityDays: 18.5, crossingAt: '2026-11-28T08:00:00.000Z', controlState: { r_mrr: 0.6 },
               bucket: { kcId: cHigh, representation: 'symbolic', context: 'practice', method: 'direct' }, basis: null,
             },
             input: {
@@ -247,6 +247,7 @@ describe('readMemoryOverview glass-box pass-through', () => {
     });
     expect(prereqProfile).toMatchObject({
       beliefState: 'prior_belief', priorBelief: { priorReason: 'fire' }, stabilityDays: null,
+      retrievability: null, examProjectedRetrievability: null, examWillCrossBeforeTarget: null,
     });
     expect(prereqProfile?.fireBadge).toContain('FIRe');
     expect(graphPriorProfile).toMatchObject({
@@ -257,6 +258,7 @@ describe('readMemoryOverview glass-box pass-through', () => {
     expect(result.fireEdges[0]).toMatchObject({ prereqConceptId: cPrereq, higherConceptId: cHigh, promotesToObserved: false });
     expect(result.examDecay.targetDateIso).toBe('2026-11-30T09:00:00.000Z');
     expect(result.examDecay.crossingBeforeTargetCount).toBe(1);
+    expect(highProfile?.examProjectedRetrievability).toBeNull();
     expect(result.weaknessSummary.status).toBe('insufficient_evidence');
     expect(result.metacognitivePatterns).toMatchObject({ metacognitiveHabits: [], masteryIllusionAlerts: [] });
     expect(result.quietMasteryMirror.status).toBe('ready');

@@ -89,10 +89,18 @@ export type GraphHubKind = 'concept' | 'archetype' | 'method';
 export type GraphMeta = {
   entityKind?: GraphHubKind;
   visualRole?: 'active' | 'strategic_blank';
-  stabilityDays?: number | null;
   shellStrip?: ShellStripView | null;
 };
+type DecayCount = { count: number | null; unknown: number };
+const nonnegativeInt = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
+const decayCount = (row: unknown): DecayCount => ({
+  count: isRecord(row) ? nonnegativeInt(row.crossingBeforeTargetCount) : null,
+  unknown: isRecord(row) ? nonnegativeInt(row.unknownCount) ?? 0 : 0,
+});
 export type GraphExtras = {
+  target: DecayCount;
+  daily: readonly DecayCount[];
+  targetOffset: number;
   motifs: readonly MotifCardView[];
   pairs: readonly ContrastPairView[];
   fireCount: number;
@@ -102,6 +110,7 @@ export type GraphExtras = {
   meta: ReadonlyMap<string, GraphMeta>;
 };
 export const EMPTY_EXTRAS: GraphExtras = {
+  target: decayCount(null), daily: [], targetOffset: 0,
   motifs: [], pairs: [], fireCount: 0, calmShield: false, shieldNotice: null, targetDate: undefined, meta: new Map(),
 };
 
@@ -113,7 +122,12 @@ export function readGraphExtras(raw: unknown): GraphExtras {
       if (isRecord(n) && typeof n.id === 'string') meta.set(n.id, n as GraphMeta);
     }
   }
+  const timeline = isRecord(r.examDecay) && r.examDecay.methodVersion === 'plan/exam-decay-timeline@2' ? r.examDecay : null;
+  const days = timeline?.daysToTarget;
   return {
+    target: decayCount(timeline),
+    daily: Array.isArray(timeline?.daily) ? timeline.daily.slice(0, 31).map(decayCount) : [],
+    targetOffset: typeof days === 'number' && Number.isFinite(days) ? Math.min(30, Math.max(0, Math.round(days))) : 0,
     motifs: Array.isArray(r.crossDomainMotifs) ? (r.crossDomainMotifs as readonly MotifCardView[]) : [],
     pairs: Array.isArray(r.contrastPairs) ? (r.contrastPairs as readonly ContrastPairView[]) : [],
     fireCount: Array.isArray(r.fireEdges) ? r.fireEdges.length : 0,

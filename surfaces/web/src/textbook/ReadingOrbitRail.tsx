@@ -3,12 +3,12 @@ import { readReadingAids, type ReadingAidAddress, type ReadingAidLinks, type Rea
 import MathText from '../math-text';
 import { openReferenceWorkslot } from '../shell/AppShell';
 import { captureReadingReturn } from '../shell/ReferenceWorkslot';
+import { pulseLabels, type PulseConcept } from './pulse-projection';
 import './reading-orbit.css';
 
 export interface TocHeading {
-  readonly id: string; readonly title: string; readonly isFormula?: boolean; readonly depth?: number; readonly retention?: number;
+  readonly id: string; readonly title: string; readonly isFormula?: boolean; readonly depth?: number; readonly state?: PulseConcept['state'];
 }
-const pulseTone = (r?: number) => (r === undefined ? 'steady' : r >= 0.75 ? 'high' : r >= 0.45 ? 'mid' : 'low');
 const FONT_LABELS = { sm: ['A-', '缩小字号'], md: ['A', '标准字号'], lg: ['A+', '放大字号'] } as const;
 
 export function useReadingAidBlock(container: RefObject<HTMLElement | null>, enabled: boolean, sourceKey: string, selected?: string) {
@@ -96,7 +96,8 @@ export function ReadingTocRail({ items, activeId, fontSize, narrow, onFontSize, 
         <li key={item.id} data-depth={Math.min(2, item.depth ?? 0)}>
           <a href={`#${encodeURIComponent(item.id)}`} aria-current={activeId === item.id ? 'location' : undefined}
             onClick={() => document.getElementById(item.id)?.focus()}>
-            <i className={`ro-dot is-${pulseTone(item.retention)}`} aria-hidden="true" />
+            <i className={`ro-dot is-${item.state ?? 'unknown'}`} role="img"
+              aria-label={item.state && item.state !== 'unknown' ? pulseLabels[item.state] : '掌握度未知'} />
             <div className="ro-toc-title"><MathText text={item.isFormula ? `$${item.title}$` : item.title} /></div>
           </a>
         </li>

@@ -312,7 +312,12 @@ describe('MAN-61 Living Textbook 2.0: Pedagogical callout parser & renderers', (
 
     const tocHtml = renderToStaticMarkup(
       createElement(ReadingTocRail, {
-        items: [{ id: 'tb-b1', title: '动量守恒', retention: 0.85 }],
+        items: [
+          { id: 'tb-b1', title: '动量守恒', state: 'steady' },
+          { id: 'tb-b2', title: '碰撞', state: 'decaying' },
+          { id: 'tb-b3', title: '冲量', state: 'fragile' },
+          { id: 'tb-b4', title: '反冲' },
+        ],
         fontSize: 'md',
         narrow: false,
         onFontSize: () => undefined,
@@ -320,6 +325,8 @@ describe('MAN-61 Living Textbook 2.0: Pedagogical callout parser & renderers', (
       }),
     );
     expect(tocHtml).toContain('本章脉络');
+    for (const state of ['steady', 'decaying', 'fragile', 'unknown']) expect(tocHtml).toContain('ro-dot is-' + state);
+    expect(tocHtml).toContain('掌握度未知');
     expect(tocHtml).toContain('A-');
     expect(tocHtml).toContain('A+');
     expect(tocHtml).toContain('窄栏');
