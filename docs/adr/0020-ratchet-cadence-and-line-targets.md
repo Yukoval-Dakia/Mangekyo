@@ -2,7 +2,7 @@
 
 2026-12-09｜**已采用（Accepted，2026-12-10 Owner 定稿，选 B）**（关联 `MAN-180`；承接 `MAN-167`、`MAN-174`，部分修订 [ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md) 的节奏与 `lineTargets` 部分）。
 
-> **状态说明**：本 ADR 已于 2026-12-10 由 Owner 定稿并采用（选 B）。D2 的 `max(50, ceil(actual×5%))` 余量与 release-only 收紧已在 `scripts/check-structure.mjs` 落地，`lineTargets` 已从基线删除。`MAN-217` 已落地显式更新模式、基线冻结、`release:prepare` 与 CI release 注入（release PR 按 `release/` 分支前缀注入；合并后的 main push 仅对纯数值下调放行）。余下工作仅 `settled` 收敛：其历史载体、发版周期边界与 `MAN-*` 重开机制尚无定义，未实现。ADR-0017 记录的一次性重设与 `MAN-167` 继续有效；其中 `3,093L` 机械还款义务已由 [ADR-0023](0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏。
+> **状态说明**：本 ADR 已于 2026-12-10 由 Owner 定稿并采用（选 B）。D2 的 `max(50, ceil(actual×5%))` 余量与 release-only 收紧已在 `scripts/check-structure.mjs` 落地，`lineTargets` 已从基线删除。`MAN-217` 已落地显式更新模式、基线冻结、`release:prepare` 与 CI release 注入（release PR 按 `release/` 分支前缀注入；合并后的 main push 仅对纯数值下调放行）。MAN-224 的收敛历史、周期和重开方式见下文 D3。ADR-0017 记录的一次性重设与 `MAN-167` 继续有效；其中 `3,093L` 机械还款义务已由 [ADR-0023](0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏。
 >
 > **2026-12-10 Owner 定稿（收敛本文未决项）**：
 > 1. **D3 选 B：删除 `lineTargets`**。不再把 `12,000` / `6,000` / `35,000` 的任何形式当作目标、承诺或验收；由 R1 工具从 `scripts/ratchet-baselines.json` 删键。下文选项 A 仅保留为历史记录，被否决。
@@ -125,6 +125,8 @@ Shrink-Only 的目标不能永远是「越低越好」，否则它必然被压�
 
 - 从 `scripts/ratchet-baselines.json` 删除 `lineTargets`，从 `ARCHITECTURE.md` §6.1 删除「长期目标」措辞；不再保留任何绝对规模目标。
 - 「够低了」改由**收敛规则**定义：某个桶连续两个发版周期的实际值下降都小于 `max(1%, 20L)`，就在发版报告中标记为 `settled`，之后不再自动收紧；要恢复收紧，必须由一张 `MAN-*` 票显式重新打开。该状态记录在发版报告或独立的历史文件，不写入 `ratchet-baselines.json` 的 ceiling。
+- MAN-224 将发版周期定义为 `release-meta.json` 中相邻的两个版本。仅发版更新在 `scripts/ratchet-release-history.json` 记录各桶实际行数与重开票号，首次运行只采样，同版本复跑替换最新样本，回退版本或历史损坏则拒绝写入。普通检查和语义收紧不写历史。发版提交应包含本次历史。
+- 相邻样本下降量为上次实际值减本次实际值，门槛按上次实际值计算。连续两次严格小于门槛时，从本次起保留原行数上限，命令输出列出已收敛的桶。仍检查超限，语义项独立收紧。发版准备时可对已收敛桶使用 `node scripts/check-structure.mjs --update-ratchet --release --reopen=modules.plan:MAN-224`，换成获批的桶与票号。该版本作为重新采样起点。
 - **代价**：实现比 A 多一步（需要保存/比较上一发版的实际值或 settled 标记），且失去了一个简单的长期里程碑；「settled」是过程判断，不如目标线客观。
 - **收益**：最诚实，彻底避免再造一个无依据的规模目标；与「行数只是护栏」的定位最一致。
 

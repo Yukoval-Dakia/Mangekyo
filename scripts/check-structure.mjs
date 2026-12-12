@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { planReleaseHistory } from './ratchet-history.mjs';
 import { checkNoOrphanWiring } from './no-orphan-wiring.mjs';
 
 const DEFAULT_MAX_SOURCE_LINES = 15_000;
@@ -2185,7 +2186,7 @@ function checkImport({
 // - `release: true` (CLI `--release`): additionally shrink
 //   `approvedPackages` and `lineBudgets`, keeping max(50, ceil(actual * 5%)) headroom per
 //   line bucket so ceilings never mirror actuals. Release preparation only.
-export async function updateRatchetBaselines(root, { release = false } = {}) {
+export async function updateRatchetBaselines(root, { release = false, reopen = [] } = {}) {
   const rootDir = path.resolve(root);
   const ratchetFile = await loadRatchetBaselines(rootDir);
   if (!ratchetFile.exists || !ratchetFile.data) {
@@ -2238,57 +2239,54 @@ export async function updateRatchetBaselines(root, { release = false } = {}) {
   if (release && !current.lineBudgets) {
     violations.push(`cannot update ratchet: missing lineBudgets in ${RATCHET_REL_PATH}`);
   }
+  let history;
+  if (reopen.length && !release) violations.push('--reopen requires --release');
   if (release && current.lineBudgets) {
-    const shrinkScalar = (field, actual) => {
-      const ceiling = current.lineBudgets[field];
-      if (typeof ceiling !== 'number') {
-        violations.push(
-          `cannot update ratchet: missing lineBudgets.${field} in ${RATCHET_REL_PATH}; ` +
-            'add the measured ceiling so --release cannot silently skip the bucket',
-        );
+    const actual = {};
+    const buckets = [];
+    const measure = (group, field, lines, key = field) => {
+      if (typeof group[field] !== 'number') {
+        violations.push(`cannot update ratchet: missing lineBudgets.${key} in ${RATCHET_REL_PATH}`);
         return;
       }
-      const next = nextLineCeiling(ceiling, actual);
-      if (next < ceiling) {
-        changes.push(`lineBudgets.${field}: ${ceiling} -> ${next}`);
-        current.lineBudgets[field] = next;
-      }
+      actual[key] = lines;
+      buckets.push({ group, field, key });
     };
-    shrinkScalar('kernel', stats.kernelLines);
-    shrinkScalar('packagesContracts', stats.contractsLines);
-    shrinkScalar('packagesPresentationRuntime', stats.presentationRuntimeLines);
-    shrinkScalar('runtimeTotal', stats.runtimeLines);
-    shrinkScalar('surfacesShared', stats.sharedLines);
-    shrinkScalar('surfacesWeb', stats.webLines);
-
-    if (current.lineBudgets.modules && typeof current.lineBudgets.modules === 'object') {
-      const nextModules = {};
-      for (const [name, ceiling] of Object.entries(current.lineBudgets.modules)) {
-        if (!(name in stats.moduleLines)) {
-          changes.push(`lineBudgets.modules.${name}: removed (${ceiling} -> deleted)`);
-          continue;
+    const limits = current.lineBudgets;
+    measure(limits, 'kernel', stats.kernelLines);
+    measure(limits, 'packagesContracts', stats.contractsLines);
+    measure(limits, 'packagesPresentationRuntime', stats.presentationRuntimeLines);
+    measure(limits, 'runtimeTotal', stats.runtimeLines);
+    measure(limits, 'surfacesShared', stats.sharedLines);
+    measure(limits, 'surfacesWeb', stats.webLines);
+    for (const [prefix, counts] of [['modules', stats.moduleLines], ['executors', stats.executorLines]]) {
+      const group = limits[prefix];
+      for (const name of Object.keys(group ?? {})) {
+        const key = `${prefix}.${name}`;
+        if (Object.hasOwn(counts, name)) measure(group, name, counts[name], key);
+        else {
+          changes.push(`lineBudgets.${key}: removed (${group[name]} -> deleted)`);
+          delete group[name];
         }
-        const actual = stats.moduleLines[name];
-        const nextVal = nextLineCeiling(ceiling, actual);
-        if (nextVal < ceiling) changes.push(`lineBudgets.modules.${name}: ${ceiling} -> ${nextVal}`);
-        nextModules[name] = nextVal;
       }
-      current.lineBudgets.modules = nextModules;
     }
-
-    if (current.lineBudgets.executors && typeof current.lineBudgets.executors === 'object') {
-      const nextExecutors = {};
-      for (const [name, ceiling] of Object.entries(current.lineBudgets.executors)) {
-        if (!(name in stats.executorLines)) {
-          changes.push(`lineBudgets.executors.${name}: removed (${ceiling} -> deleted)`);
-          continue;
-        }
-        const actual = stats.executorLines[name];
-        const nextVal = nextLineCeiling(ceiling, actual);
-        if (nextVal < ceiling) changes.push(`lineBudgets.executors.${name}: ${ceiling} -> ${nextVal}`);
-        nextExecutors[name] = nextVal;
+    if (!violations.length) {
+      try {
+        history = await planReleaseHistory(rootDir, actual, reopen);
+      } catch (error) {
+        violations.push(`cannot update release history: ${error.message}`);
       }
-      current.lineBudgets.executors = nextExecutors;
+    }
+    if (history) {
+      for (const { group, field, key } of buckets) {
+        if (history.settled.has(key)) continue;
+        const ceiling = group[field];
+        const next = nextLineCeiling(ceiling, actual[key]);
+        if (next < ceiling) {
+          changes.push(`lineBudgets.${key}: ${ceiling} -> ${next}`);
+          group[field] = next;
+        }
+      }
     }
   }
 
@@ -2338,11 +2336,16 @@ export async function updateRatchetBaselines(root, { release = false } = {}) {
     await fs.writeFile(ratchetFile.path, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
   }
 
-  return { ok: true, changed: changes.length > 0, changes, baselines: current, violations: [] };
+  if (history?.changed) {
+    await fs.writeFile(history.file, history.text, 'utf8');
+    changes.push(`recorded release ${history.version} in scripts/ratchet-release-history.json`);
+  }
+  const settled = [...(history?.settled ?? [])];
+  return { ok: true, changed: changes.length > 0, changes, baselines: current, violations: [], settled };
 }
 
 const USAGE = 'Usage: node scripts/check-structure.mjs [root]\n' +
-  '       node scripts/check-structure.mjs [root] --update-ratchet (--release | --semantic-only)';
+  '       node scripts/check-structure.mjs [root] --update-ratchet (--release | --semantic-only) [--reopen=bucket:MAN-123]';
 
 async function main() {
   const args = process.argv.slice(2);
@@ -2352,6 +2355,11 @@ async function main() {
   if (args.includes('--help')) {
     console.log(USAGE);
     return;
+  }
+  const reopen = args.filter(arg => arg.startsWith('--reopen=')).map(arg => arg.slice('--reopen='.length));
+  if (args.includes('--reopen') || (reopen.length && (!release || !updateRatchet))) {
+    console.error(USAGE);
+    process.exit(1);
   }
   if (updateRatchet && release === semanticOnly) {
     console.error('check-structure: --update-ratchet requires exactly one of --release or --semantic-only');
@@ -2365,12 +2373,13 @@ async function main() {
 
   if (updateRatchet) {
     const mode = release ? '--update-ratchet --release' : '--update-ratchet --semantic-only';
-    const updated = await updateRatchetBaselines(root, { release });
+    const updated = await updateRatchetBaselines(root, { release, reopen });
     if (!updated.ok) {
       console.error(`check-structure ${mode}: FAIL`);
       for (const violation of updated.violations) console.error(`  ${violation}`);
       process.exit(1);
     }
+    if (release) console.log(`  settled: ${updated.settled.join(', ') || 'none'}`);
     if (updated.changed) {
       console.log(`check-structure ${mode}: RATCHETED DOWN`);
       for (const change of updated.changes) console.log(`  ${change}`);

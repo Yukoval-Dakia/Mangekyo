@@ -617,7 +617,7 @@ describe('check-structure Gate v2', () => {
       semanticRatchets: { fakeModuleExports: 1 },
     };
     const original = JSON.stringify(baseline, null, 2);
-    await withTempRepo({ [baselinePath]: original }, async root => {
+    await withTempRepo({ [baselinePath]: original, 'release-meta.json': '{"version":"1.0.0"}' }, async root => {
       const script = fileURLToPath(new URL('./check-structure.mjs', import.meta.url));
       const persisted = () => fs.readFile(path.join(root, baselinePath), 'utf8');
       const run = (...flags) => spawnSync(process.execPath, [script, root, '--update-ratchet', ...flags], {
@@ -642,6 +642,52 @@ describe('check-structure Gate v2', () => {
       const release = run('--release');
       expect(release.status).toBe(0);
       expect(JSON.parse(await persisted()).lineBudgets.surfacesWeb).toBe(50);
+    });
+  });
+
+  it('MAN-224 counts consecutive release intervals once and requires a ticket to reopen settled lines', async () => {
+    const baseline = {
+      version: 2,
+      lineBudgets: {
+        kernel: 5000, packagesContracts: 5000, packagesPresentationRuntime: 5000,
+        runtimeTotal: 5000, surfacesShared: 5000, surfacesWeb: 5000, modules: { demo: 5000 },
+      },
+    };
+    await withTempRepo({ 'scripts/ratchet-baselines.json': JSON.stringify(baseline) }, async root => {
+      const file = path.join(root, 'scripts/ratchet-release-history.json');
+      const release = async (version, count, reopen = []) => {
+        await fs.writeFile(path.join(root, 'release-meta.json'), JSON.stringify({ version }));
+        await fs.mkdir(path.join(root, 'modules/demo/views'), { recursive: true });
+        await fs.writeFile(path.join(root, 'modules/demo/views/a.ts'), 'export {};\n'.repeat(count));
+        return updateRatchetBaselines(root, { release: true, reopen });
+      };
+      const history = async () => JSON.parse(await fs.readFile(file, 'utf8'));
+      await updateRatchetBaselines(root);
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      await release('1.0.0', 200);
+      const first = await release('1.0.1', 195);
+      expect(first.baselines.lineBudgets.modules.demo).toBe(245);
+      await release('1.0.1', 195);
+      expect((await history()).releases).toHaveLength(2);
+      const second = await release('1.0.2', 185);
+      expect(second.settled).toContain('modules.demo');
+      expect(second.baselines.lineBudgets.modules.demo).toBe(245);
+      expect((await release('1.0.3', 80)).baselines.lineBudgets.modules.demo).toBe(245);
+      const before = await fs.readFile(file, 'utf8');
+      expect((await release('1.0.4', 70, ['modules.demo:bad'])).ok).toBe(false);
+      expect(await fs.readFile(file, 'utf8')).toBe(before);
+      const opened = await release('1.0.4', 70, ['modules.demo:MAN-224']);
+      expect(opened.baselines.lineBudgets.modules.demo).toBe(120);
+      expect(opened.settled).not.toContain('modules.demo');
+      expect((await history()).releases.at(-1).reopened).toEqual({ 'modules.demo': 'MAN-224' });
+      expect((await release('1.0.4', 70)).settled).not.toContain('modules.demo');
+      expect((await release('1.0.5', 50)).settled).not.toContain('modules.demo');
+      expect((await release('1.0.3', 50)).ok).toBe(false);
+      const broken = await history();
+      broken.releases.at(-1).actual.kernel = -1;
+      await fs.writeFile(file, JSON.stringify(broken));
+      expect((await release('1.0.5', 50)).ok).toBe(false);
+      expect(await history()).toEqual(broken);
     });
   });
 
@@ -672,6 +718,7 @@ describe('check-structure Gate v2', () => {
     await withTempRepo(
       {
         'scripts/ratchet-baselines.json': JSON.stringify(initialBaselines, null, 2),
+        'release-meta.json': '{"version":"1.0.0"}',
         'kernel/a.ts': lines(2000),
         'modules/demo/a.ts': lines(100),
         'runtime/companion/a.ts': lines(100),
@@ -763,6 +810,7 @@ describe('check-structure Gate v2', () => {
         expect('lineTargets' in persisted).toBe(false);
         expect('semanticTargets' in persisted).toBe(false);
 
+        await fs.writeFile(path.join(root, 'release-meta.json'), '{"version":"1.0.0"}');
         const release = await updateRatchetBaselines(root, { release: true });
         expect(release.ok).toBe(true);
         persisted = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
