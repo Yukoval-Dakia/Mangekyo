@@ -68,30 +68,40 @@ function supportRows(value: unknown, basis: readonly BusWitness[]) {
   return cited;
 }
 
+function turnQuote(value: Readonly<Record<string, unknown>>, text: string) {
+  if (value.origin !== 'turn' || value.action !== 'correct' || !Array.isArray(value.evidence_refs) ||
+      value.evidence_refs.length !== 1) return;
+  const { id, rev, accessEpoch, start, excerpt } = fields(value.evidence_refs[0]) ?? {};
+  if (typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1 ||
+      typeof accessEpoch !== 'string' || !/^(0|[1-9]\d*)$/.test(accessEpoch) ||
+      typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0 ||
+      typeof excerpt !== 'string' || !excerpt.length || excerpt.trim() !== text.trim()) return;
+  return { id, rev, accessEpoch, start, excerpt };
+}
+
+function confirmsQuote(turn: FactSnapshot, quote: NonNullable<ReturnType<typeof turnQuote>>, purpose: string, mode: BusWitness['mode']) {
+  const delta = turn.ref.rev - quote.rev;
+  const floor = turn.equivalentSince;
+  if (delta < 0 || (delta > 0 && (purpose !== 'teaching' || mode !== 'following' ||
+      floor?.purpose !== purpose || floor.rev > quote.rev)) ||
+      BigInt(turn.accessEpoch) - BigInt(quote.accessEpoch) !== BigInt(delta)) return false;
+  const source = fields(turn.value);
+  return source?.caseId === 'companion' && source.memoryVersion === 1 && typeof source.workspaceRevision === 'string' &&
+    typeof source.answer === 'string' && source.answer.startsWith(quote.excerpt, quote.start);
+}
+
 async function isCurrentSticky(fact: FactSnapshot, value: Readonly<Record<string, unknown>>, basis: readonly BusWitness[],
   purpose: string, open: ReturnType<typeof scopedWitnessReader>['open']) {
   if (fact.type !== 'companion.claim' || value.version !== 1 || value.authority !== 'directive' ||
       value.sticky !== true || value.category !== 'claim' || typeof value.text !== 'string' || value.valid_until !== null) return false;
   if (value.origin === 'learner') return value.action === 'remember' || value.action === 'correct';
-  if (value.origin !== 'turn' || value.action !== 'correct' || !Array.isArray(value.evidence_refs) ||
-      value.evidence_refs.length !== 1) return false;
-  const quote = fields(value.evidence_refs[0]);
-  if (!quote || typeof quote.rev !== 'number' || !Number.isSafeInteger(quote.rev) || quote.rev < 1 ||
-      typeof quote.accessEpoch !== 'string' || !/^(0|[1-9]\d*)$/.test(quote.accessEpoch) ||
-      typeof quote.start !== 'number' || !Number.isSafeInteger(quote.start) || quote.start < 0 ||
-      typeof quote.excerpt !== 'string' || !quote.excerpt.length || quote.excerpt.trim() !== value.text.trim()) return false;
+  const quote = turnQuote(value, value.text);
+  if (!quote) return false;
+
   for (const witness of basis) {
     if (witness.type !== 'activity.studyTurn' || witness.id !== quote.id) continue;
     const turn = await open(witness);
-    if (!turn) continue;
-    const delta = turn.ref.rev - quote.rev;
-    const floor = turn.equivalentSince;
-    if (delta < 0 || (delta > 0 && (purpose !== 'teaching' || witness.mode !== 'following' ||
-        floor?.purpose !== purpose || floor.rev > quote.rev)) ||
-        BigInt(turn.accessEpoch) - BigInt(quote.accessEpoch) !== BigInt(delta)) continue;
-    const source = fields(turn.value);
-    if (source?.caseId === 'companion' && source.memoryVersion === 1 && typeof source.workspaceRevision === 'string' &&
-        typeof source.answer === 'string' && source.answer.slice(quote.start, quote.start + quote.excerpt.length) === quote.excerpt) return true;
+    if (turn && confirmsQuote(turn, quote, purpose, witness.mode)) return true;
   }
   return false;
 }
@@ -113,36 +123,35 @@ Promise<PreSubmitPitfall[]> {
       items.some((item, index) => !item.itemId.trim() || item.number !== index + 1)) return [];
   const paperConcepts = new Set(items.flatMap(item => item.conceptIds));
 
+  // Companion persists an objective hypothesis as a v2 observation.
+  // The cross-discipline qualification belongs to the learner read model.
+  function supportsHabit(rule: PitfallRule, value: Readonly<Record<string, unknown>>) {
+    if (value.version !== 2 || value.kind !== 'observation' || fields(value.belief)?.forgotten !== false ||
+        !Array.isArray(value.evidence_refs) || !read.observeDiscipline ||
+        (scope.purpose !== 'teaching' && scope.purpose !== 'background-research')) return false;
+    const refs = new Map(rule.basis.map(w => [JSON.stringify([witnessIdentity(w), w.mode]), w]));
+    return supportsAcrossDisciplines(value.evidence_refs, {
+      learner: scope.learner, purpose: scope.purpose, observe: read.observeDiscipline.bind(read),
+      async reopen(ref, options) {
+        const witness = refs.get(JSON.stringify([witnessIdentity(ref), options.mode]));
+        return witness && open(witness);
+      },
+    }, {validAt: asOfAt, knownAt: asOfAt}, observedThrough);
+  }
+
   const rules = (await Promise.all(input.rules.map(async rule => {
     const concepts = new Set(rule.conceptIds.filter(id => paperConcepts.has(id)));
     if (!concepts.size || !Object.hasOwn(checks, rule.errorStage) || rule.ref.mode !== 'following') return;
-    if (rule.kind !== 'sticky' && (rule.stage !== 'supported' && rule.stage !== 'relapsed')) return;
+    const sticky = rule.kind === 'sticky';
+    if (!sticky && rule.stage !== 'supported' && rule.stage !== 'relapsed') return;
     const fact = await open(rule.ref);
     const value = fields(fact?.value);
     if (!fact || !value) return;
-    const cited = rule.kind === 'sticky' ? null : supportRows(value.evidence_refs, rule.basis);
-    if (rule.kind === 'sticky') {
-      if (!await isCurrentSticky(fact, value, rule.basis, scope.purpose, open)) return;
-    } else {
-      if (fact.type !== 'companion.memoryAssertion' || !cited?.size) return;
-      if (rule.kind === 'misconception' && value.kind !== 'misconception') return;
-      if (rule.kind === 'metacognitive_habit') {
-        // Companion persists an objective hypothesis as a v2 observation.
-        // The cross-discipline qualification belongs to the learner read model.
-        if (value.version !== 2 || value.kind !== 'observation' || fields(value.belief)?.forgotten !== false ||
-            !Array.isArray(value.evidence_refs) ||
-            !read.observeDiscipline || (scope.purpose !== 'teaching' && scope.purpose !== 'background-research')) return;
-        const refs = new Map(rule.basis.map(w => [JSON.stringify([witnessIdentity(w), w.mode]), w]));
-        const qualifies = await supportsAcrossDisciplines(value.evidence_refs, {
-          learner: scope.learner, purpose: scope.purpose, observe: read.observeDiscipline.bind(read),
-          async reopen(ref, options) {
-            const witness = refs.get(JSON.stringify([witnessIdentity(ref), options.mode]));
-            return witness && open(witness);
-          },
-        }, {validAt: asOfAt, knownAt: asOfAt}, observedThrough);
-        if (!qualifies) return;
-      }
-    }
+    const cited = sticky ? null : supportRows(value.evidence_refs, rule.basis);
+    if (sticky && !await isCurrentSticky(fact, value, rule.basis, scope.purpose, open)) return;
+    if (!sticky && (fact.type !== 'companion.memoryAssertion' || !cited?.size)) return;
+    if (rule.kind === 'misconception' && value.kind !== 'misconception') return;
+    if (rule.kind === 'metacognitive_habit' && !await supportsHabit(rule, value)) return;
     if (value.ttl != null && (typeof value.ttl !== 'string' || !(asOf < evidenceTime(value.ttl)))) return;
     if (!await canOpen(rule.basis)) return;
     return {rule, concepts, cited, activities: new Set<string>(), submissions: new Set<string>(), matched: new Set<string>()};
@@ -168,30 +177,30 @@ Promise<PreSubmitPitfall[]> {
     return row;
   }
 
+  function matchHistory(row: RecurringErrorEvidence | undefined) {
+    if (!row?.evaluation) return;
+    const concept = row.evaluation.concept.id;
+    const support = JSON.stringify([witnessIdentity(row.submission), row.itemId]);
+    // The current directive and the historical assignment have each
+    // reopened in their own mode. Compare the editions they identify.
+    const mentions = (ref: BusWitness) => row.event.claim_ids.includes(ref.id) &&
+      row.basis.some(w => w.learner === ref.learner && w.type === ref.type &&
+        w.id === ref.id && w.rev === ref.rev && w.accessEpoch === ref.accessEpoch);
+    for (const {rule, concepts, cited, submissions, activities, matched} of rules) {
+      if (!concepts.has(concept) || rule.errorStage !== row.event.error_stage) continue;
+      if (rule.kind === 'sticky' ? !mentions(rule.ref) : !cited?.has(support)) continue;
+      matched.add(concept);
+      if (submissions.has(row.submission.id)) continue;
+      submissions.add(row.submission.id);
+      activities.add(row.activity.id);
+    }
+  }
+
   const history = [...new Map(input.history.map(item =>
     [JSON.stringify([busWitnessKey(item.submission), item.itemId]), item])).values()];
   for (let i = 0; i < history.length; i += 16) {
     const rows = await Promise.all(history.slice(i, i + 16).map(openHistory));
-    for (const row of rows) {
-      if (!row?.evaluation) continue;
-      const concept = row.evaluation.concept.id;
-      const support = JSON.stringify([witnessIdentity(row.submission), row.itemId]);
-      for (const candidate of rules) {
-        const {rule, concepts, cited, submissions, activities, matched} = candidate;
-        if (!concepts.has(concept) || rule.errorStage !== row.event.error_stage) continue;
-        if (rule.kind === 'sticky') {
-          // The current directive and the historical assignment have each
-          // reopened in their own mode. Compare the editions they identify.
-          if (!row.event.claim_ids.includes(rule.ref.id) ||
-              !row.basis.some(w => w.learner === rule.ref.learner && w.type === rule.ref.type &&
-                w.id === rule.ref.id && w.rev === rule.ref.rev && w.accessEpoch === rule.ref.accessEpoch)) continue;
-        } else if (!cited?.has(support)) continue;
-        matched.add(concept);
-        if (submissions.has(row.submission.id)) continue;
-        submissions.add(row.submission.id);
-        activities.add(row.activity.id);
-      }
-    }
+    rows.forEach(matchHistory);
   }
 
   const ranked = rules.filter(item => item.activities.size >= 2).sort((a, b) =>

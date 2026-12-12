@@ -138,3 +138,38 @@ it('uses transitive family links for novelty without propagating exposure agains
   expect(buildUnifiedExposureLocks({ snap: snapshot, exposedQuestionIds: ['q'] }).lockIds).toEqual(['q']);
   expect(buildUnifiedExposureLocks({ snap: snapshot, exposedQuestionIds: ['x'] }).lockIds).toEqual(['q', 'x']);
 });
+
+it('正式评卷的概念撤回后，选题证据和错因均不回退到题目映射', () => {
+  const submittedAt = '2026-11-20T01:00:00Z';
+  const base = [
+    fact('c1', 'content.asset', '1', { kind: 'concept' }),
+    edge('target', '2', 'targets_concept', 'question', 'q1', 'concept', 'c1'),
+    fact('p', 'activity.workbookPaper', '3', {
+      questions: [{ id: 'i', sourceQuestionRef: { id: 'q1' } }],
+      assessmentRelease: { items: [{ itemId: 'i', criteria: [{
+        criterionId: 'k', maximum: 2, kcLinks: [{ kcId: 'c2', weight: 1, role: 'target', source: 'authored' }],
+      }] }] },
+    }),
+    fact('a', 'activity.workbookAttempt', '4', {
+      paperId: 'p', submittedAt, helpLevel: 'independent', feedback: [{ questionId: 'i', result: 'correct' }],
+    }),
+  ];
+  const read = (rows: RawFlowFact[]) => {
+    const snap = indexRecordFlowSnapshot(rows, [{
+      id: 'grade', slotType: 'activity.workbookFormalAssessment', slotKey: 'a',
+      value: { result: { submissionRef: { id: 'a' }, outcomes: [
+        { itemId: 'i', criterionId: 'k', state: 'scored', earned: 1, errorStage: 'execution' },
+      ] } },
+    }]);
+    const { slice } = buildSelectionEvidenceSlice({
+      snap, clockWatermark: '5', asOfAt: submittedAt, exposureLocks: [], candidates: [],
+    });
+    const plan = finalizeQuestionSelection({
+      snap, request: { errorStageFocus: ['execution'] }, candidates: [], exposureLocks: [], infoGain: okGain,
+    });
+    return [slice.events.map(e => [e.concept_ids, e.outcome, e.score_norm]), plan.gaps.map(g => g.errorStage)];
+  };
+  expect(read([...base, fact('c2', 'content.asset', '1', { kind: 'concept' })]))
+    .toEqual([[[['c2'], 'partial', 0.5]], ['execution']]);
+  expect(read(base)).toEqual([[], []]);
+});

@@ -188,21 +188,7 @@ function consent(value: unknown, required: boolean, message: string): true | und
   return value === true ? true : undefined;
 }
 
-export function sourceEnvelope(input: unknown): SourceEnvelope {
-  const row = object(input);
-  const { kind: rawKind, connectorId: explicit } = row;
-  const knownKind = sourceKinds.find(kind => kind === rawKind);
-  const legacyExternal = !knownKind && typeof rawKind === 'string' && hasExternalIdentifier(row);
-  const kind = legacyExternal ? 'external' : knownKind;
-  const connector = typeof explicit === 'string' && explicit.trim() ? explicit : legacyExternal ? rawKind : undefined;
-  const connectorId = opt(connector, value => text(value, '连接器标识', 64));
-  if (!kind || row.retentionPolicy !== 'retained' || !Array.isArray(row.originals)) {
-    throw new Error('原件类型或留存策略无效。');
-  }
-  const originals = row.originals.map(intakeBlob);
-  const asset = object(row.unit);
-  if (asset.kind !== 'capture') throw new Error('原件内容单元无效。');
-  const unit = { kind: 'capture' as const, title: text(asset.title, '内容标题', 240), blocks: sourceBlocks(asset.blocks, kind, originals) };
+function paperMetadata(row: Record<string, unknown>, kind: SourceKind, originals: readonly Original[]) {
   const paperReturn = opt(row.paperReturn, paperAssignment);
   if (paperReturn && (kind !== 'paper-return' || !originals[paperReturn.original])) throw new Error('回收归属缺少原图。');
   const paperProcess = opt(row.paperProcess, paperProcessPages);
@@ -216,9 +202,16 @@ export function sourceEnvelope(input: unknown): SourceEnvelope {
   }
   const process = paperProcess?.[0];
   if (pdfReturn?.diagnostic !== undefined && !process) throw new Error('PDF 诊断缺少回收页。');
-  const diagnostic = pdfReturn?.diagnostic !== undefined && process ? pdfProcessDiagnostic(pdfReturn.diagnostic, process) : undefined;
-  const paperAnswerEdits = opt(row.paperAnswerEdits, value => parsePaperAnswerEdits(value, kind, originals));
-  const workbookAttachment = opt(row.workbookAttachment, value => parseWorkbookAttachment(value, kind, originals));
+  const diagnostic = process && opt(pdfReturn?.diagnostic, value => pdfProcessDiagnostic(value, process));
+  return {
+    paperReturn, paperProcess,
+    paperAnswerEdits: opt(row.paperAnswerEdits, value => parsePaperAnswerEdits(value, kind, originals)),
+    workbookAttachment: opt(row.workbookAttachment, value => parseWorkbookAttachment(value, kind, originals)),
+    pdfReturn: pdfReturn ? compact({ warped: pdfReturn.warped === true, strokeTrace, diagnostic }) : undefined,
+  };
+}
+
+function externalMetadata(row: Record<string, unknown>, kind: SourceKind, blocks: readonly Block[]) {
   const externalId = opt(row.externalId, value => text(value, '外部来源标识', 200));
   const sourceSelectionId = opt(row.sourceSelectionId, value => text(value, '选源标识', 200));
   const sourceSelectionEpoch = opt(row.sourceSelectionEpoch, externalEpoch);
@@ -227,25 +220,40 @@ export function sourceEnvelope(input: unknown): SourceEnvelope {
     throw new Error('原件选源见证无效。');
   }
   if (kind === 'external' && (!externalId || !sourceSelectionId)) throw new Error('外部快照缺少获准来源标识。');
-  const externalBlockRevisions = opt(legacyField(row, 'externalBlockRevisions', 'BlockRevisions'), object);
-  if (externalBlockRevisions) {
+  const externalBlockRevisions = opt(legacyField(row, 'externalBlockRevisions', 'BlockRevisions'), value => {
+    const revisions = object(value);
     const message = '外部块版本见证无效。';
-    if (kind !== 'external' || Object.keys(externalBlockRevisions).length !== unit.blocks.length) throw new Error(message);
-    for (const { id } of unit.blocks) captureRev(externalBlockRevisions[id], message);
-  }
+    if (kind !== 'external' || Object.keys(revisions).length !== blocks.length) throw new Error(message);
+    for (const { id } of blocks) captureRev(revisions[id], message);
+    return revisions as Record<string, number>;
+  });
+  return { externalId, sourceSelectionId, sourceRoot, sourceSelectionEpoch, externalBlockRevisions };
+}
+
+export function sourceEnvelope(input: unknown): SourceEnvelope {
+  const row = object(input);
+  const { kind: rawKind, connectorId: explicit } = row;
+  const knownKind = sourceKinds.find(kind => kind === rawKind);
+  const legacyExternal = !knownKind && typeof rawKind === 'string' && hasExternalIdentifier(row);
+  const kind = legacyExternal ? 'external' : knownKind;
+  const connector = typeof explicit === 'string' && explicit.trim() ? explicit : legacyExternal ? rawKind : undefined;
+  const connectorId = opt(connector, value => text(value, '连接器标识', 64));
+  if (!kind || row.retentionPolicy !== 'retained' || !Array.isArray(row.originals)) throw new Error('原件类型或留存策略无效。');
+  const originals = row.originals.map(intakeBlob);
+  const asset = object(row.unit);
+  if (asset.kind !== 'capture') throw new Error('原件内容单元无效。');
+  const unit = { kind: 'capture' as const, title: text(asset.title, '内容标题', 240), blocks: sourceBlocks(asset.blocks, kind, originals) };
+  const paper = paperMetadata(row, kind, originals);
+  const external = externalMetadata(row, kind, unit.blocks);
   if (['photo', 'pdf', 'document', 'paper-return'].includes(kind) && originals.length === 0) throw new Error('没有保存原件。');
-  let retainAudio: true | undefined;
-  let urlReadConfirmed: true | undefined;
-  if (kind === 'voice') {
-    if (row.transcriptConfirmed !== true ||
-        !unit.blocks.some(({ body }) => body.status === 'known' && body.layer === 'source' && body.text.trim())) {
-      throw new Error('请先确认口述转写。');
-    }
-    retainAudio = consent(row.retainAudio, originals.length > 0, '保存录音须单独同意。');
+  if (kind === 'voice' && (row.transcriptConfirmed !== true ||
+      !unit.blocks.some(({ body }) => body.status === 'known' && body.layer === 'source' && body.text.trim()))) {
+    throw new Error('请先确认口述转写。');
   }
-  let url: string | undefined;
-  if (kind === 'url') {
-    url = text(row.url, '原始链接', 4000);
+  const retainAudio = kind === 'voice' ? consent(row.retainAudio, originals.length > 0, '保存录音须单独同意。') : undefined;
+  const url = kind === 'url' ? text(row.url, '原始链接', 4000) : undefined;
+  let urlReadConfirmed: true | undefined;
+  if (url) {
     const parsed = new URL(url);
     if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('链接格式无效。');
     urlReadConfirmed = consent(row.urlReadConfirmed, originals.length + unit.blocks.length > 0, '读取链接须单独同意。');
@@ -254,10 +262,7 @@ export function sourceEnvelope(input: unknown): SourceEnvelope {
     kind, retentionPolicy: 'retained' as const, originals, unit,
     occurredAt: timestamp(row.occurredAt, kind),
     recordedAt: timestamp(row.recordedAt, kind),
-    connectorId, externalId, sourceSelectionId, sourceRoot, sourceSelectionEpoch,
-    externalBlockRevisions: externalBlockRevisions as Record<string, number> | undefined,
-    url, paperReturn, paperProcess, paperAnswerEdits, workbookAttachment,
-    pdfReturn: pdfReturn ? compact({ warped: pdfReturn.warped === true, strokeTrace, diagnostic }) : undefined,
+    connectorId, ...external, url, ...paper,
     transcriptConfirmed: kind === 'voice' ? true as const : undefined,
     retainAudio, urlReadConfirmed,
   });

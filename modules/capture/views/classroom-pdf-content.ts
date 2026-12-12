@@ -118,54 +118,46 @@ function printMount({ view, saved }: Mount): PdfContent[] {
   return [prose(view.title), ...view.sections.flatMap(section => [prose(section.title), ...section.nodes.flatMap(printNode)])];
 }
 
+function handoutContent(block: Record<string, unknown>): PdfContent[] {
+  if (block.kind === 'explanation' && typeof block.markdown === 'string' && block.markdown.trim()) return [prose(block.markdown)];
+  if (block.kind !== 'question' || !isRecord(block.snapshot) || typeof block.snapshot.prompt !== 'string') return [];
+  const content = [prose(block.snapshot.prompt)];
+  if (!isRecord(block.answerState)) return content;
+  const { answer, result, expected } = block.answerState;
+  if (typeof answer === 'string' && answer.trim()) content.push(prose(`作答：${answer}`));
+  if (typeof result === 'string') {
+    const verdict = { correct: '正确', incorrect: '待订正', partial: '部分正确', 'self-check': '自评' }[result] ?? result;
+    const reference = typeof expected === 'string' && expected.trim() ? ` · 参考：${expected}` : '';
+    content.push(prose(`结果：${verdict}${reference}`));
+  }
+  return content;
+}
+
 export function classroomPdfContent({ classroom, session }: PrintSnapshot) {
-  if (!isRecord(session) || session.id !== classroom.sessionId) return undefined;
-  const turns = list(session.turns).filter(isRecord);
-  if (classroom.carePause || turns.some(turn => isRecord(turn.carePause) && (turn.carePause.triggered || turn.carePause.active))) return undefined;
-  const turnMounts = (turnId: string | undefined) => {
-    const turn = turnId ? turns.find(item => item.turnId === turnId) : undefined;
-    const artifacts = turnId
-      ? mounts(session.status === 'pending' && session.currentTurnId === turnId
-        ? [...list(turn?.artifacts), ...list(session.artifacts)] : turn?.artifacts, classroom.sessionId, turnId)
-      : [];
-    return { turn, artifacts };
-  };
-  const pieces: PdfPrintPiece[] = [];
-  const printableHandout = classroom.handout && Array.isArray(classroom.handout.blocks)
-    ? classroom.handout.blocks.filter(isRecord).filter(block => block.status === 'presented' || block.status === 'answered')
-    : undefined;
-  if (printableHandout?.length) {
-    for (const block of printableHandout) {
-      if (typeof block.id !== 'string' || typeof block.title !== 'string') continue;
-      const step = classroom.steps.find(item => item.id === block.id);
-      const content: PdfContent[] = [];
-      if (block.kind === 'explanation' && typeof block.markdown === 'string' && block.markdown.trim()) {
-        content.push(prose(block.markdown));
-      } else if (block.kind === 'question' && isRecord(block.snapshot) && typeof block.snapshot.prompt === 'string') {
-        content.push(prose(block.snapshot.prompt));
-        if (isRecord(block.answerState)) {
-          const { answer, result, expected } = block.answerState;
-          if (typeof answer === 'string' && answer.trim()) content.push(prose(`作答：${answer}`));
-          if (typeof result === 'string') {
-            const verdict = { correct: '正确', incorrect: '待订正', partial: '部分正确', 'self-check': '自评' }[result] ?? result;
-            content.push(prose(`结果：${verdict}${typeof expected === 'string' && expected.trim() ? ` · 参考：${expected}` : ''}`));
-          }
-        }
-      }
-      const { turn, artifacts } = turnMounts(step?.turnId);
-      if (!content.length && typeof turn?.message === 'string' && turn.message) content.push(prose(turn.message));
-      content.push(...artifacts);
-      pieces.push({ itemId: block.id, blockId: block.id, text: block.title, pdfContent: content });
+  if (!isRecord(session) || session.id !== classroom.sessionId || classroom.carePause) return undefined;
+  const turns = new Map<string, Record<string, unknown>>();
+  for (const turn of list(session.turns)) {
+    if (!isRecord(turn)) continue;
+    if (isRecord(turn.carePause) && (turn.carePause.triggered || turn.carePause.active)) return undefined;
+    if (typeof turn.turnId === 'string' && !turns.has(turn.turnId)) turns.set(turn.turnId, turn);
+  }
+  const piece = (id: string, text: string, turnId: string | undefined, pdfContent: PdfContent[] = []): PdfPrintPiece => {
+    if (turnId) {
+      const turn = turns.get(turnId);
+      if (!pdfContent.length && typeof turn?.message === 'string' && turn.message) pdfContent.push(prose(turn.message));
+      const rows = session.status === 'pending' && session.currentTurnId === turnId
+        ? [...list(turn?.artifacts), ...list(session.artifacts)] : turn?.artifacts;
+      pdfContent.push(...mounts(rows, classroom.sessionId, turnId));
     }
-    return { rev: classroom.rev, title: classroom.topic, pieces };
-  }
-  for (const step of classroom.steps) {
-    if (step.status !== 'active' && step.status !== 'presented') continue;
-    const { turn, artifacts } = turnMounts(step.turnId);
-    pieces.push({
-      itemId: step.id, blockId: step.id, text: step.title,
-      pdfContent: [...(typeof turn?.message === 'string' && turn.message ? [prose(turn.message)] : []), ...artifacts],
-    });
-  }
+    return { itemId: id, blockId: id, text, pdfContent };
+  };
+  const handout = list(classroom.handout?.blocks).filter(isRecord)
+    .filter(block => block.status === 'presented' || block.status === 'answered');
+  const pieces = handout.length ? handout.flatMap(block => {
+    if (typeof block.id !== 'string' || typeof block.title !== 'string') return [];
+    const step = classroom.steps.find(item => item.id === block.id);
+    return [piece(block.id, block.title, step?.turnId, handoutContent(block))];
+  }) : classroom.steps.flatMap(step =>
+    step.status === 'active' || step.status === 'presented' ? [piece(step.id, step.title, step.turnId)] : []);
   return { rev: classroom.rev, title: classroom.topic, pieces };
 }

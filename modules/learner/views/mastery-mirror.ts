@@ -1,4 +1,4 @@
-import { DAY_MS } from './mastery.ts';
+import { compareId, DAY_MS } from './mastery.ts';
 
 export type MirrorPastWitness = {
   readonly workRefId: string;
@@ -47,6 +47,40 @@ function sanitizeText(input: string): string {
     .trim();
 }
 
+function matchWitnesses(previous: readonly MirrorPastWitness[], current: readonly MirrorPresentWitness[], nowMs: number) {
+  const earliestPast = new Map<string, { witness: MirrorPastWitness; ms: number; excerpt: string }>();
+  for (const past of previous) {
+    const ms = Date.parse(past.occurredAt);
+    const excerpt = sanitizeText(past.stuckExcerpt);
+    if (!Number.isFinite(ms) || ms > nowMs || !excerpt) continue;
+    const prev = earliestPast.get(past.conceptId);
+    if (!prev || ms < prev.ms || (ms === prev.ms && past.workRefId < prev.witness.workRefId)) {
+      earliestPast.set(past.conceptId, { witness: past, ms, excerpt });
+    }
+  }
+
+  let reason: Extract<MasteryMirrorResult, { status: 'no_eligible_pair' }>['reason'] = 'missing_witness';
+  let best: {
+    past: MirrorPastWitness; present: MirrorPresentWitness; presentMs: number; spanMs: number;
+    stuckExcerpt: string; independentStepExcerpt: string;
+  } | undefined;
+  for (const present of current) {
+    const pastEntry = earliestPast.get(present.conceptId);
+    if (!pastEntry) continue;
+    if (reason === 'missing_witness') reason = 'not_unprompted';
+    if (!present.unprompted) continue;
+    reason = 'gap_too_short';
+    const presentMs = Date.parse(present.occurredAt);
+    const independentStepExcerpt = sanitizeText(present.independentStepExcerpt);
+    const spanMs = presentMs - pastEntry.ms;
+    if (!Number.isFinite(presentMs) || presentMs > nowMs || !independentStepExcerpt || spanMs < 14 * DAY_MS) continue;
+    if (!best || (presentMs - best.presentMs || spanMs - best.spanMs || compareId(best.present.conceptId, present.conceptId)) > 0) {
+      best = { past: pastEntry.witness, present, presentMs, spanMs, stuckExcerpt: pastEntry.excerpt, independentStepExcerpt };
+    }
+  }
+  return { best, reason };
+}
+
 export function projectQuietMasteryMirror(input: {
   readonly pastWitnesses: readonly MirrorPastWitness[];
   readonly presentWitnesses: readonly MirrorPresentWitness[];
@@ -60,67 +94,34 @@ export function projectQuietMasteryMirror(input: {
   const cooldownDays = input.cooldownDays === undefined || !Number.isFinite(input.cooldownDays)
     ? 21 : Math.min(28, Math.max(14, Math.round(input.cooldownDays)));
   if (input.lastShownAt) {
-    const lastMs = Date.parse(input.lastShownAt);
-    const nextMs = lastMs + cooldownDays * DAY_MS;
-    if (Number.isFinite(lastMs) && nowMs < nextMs) {
-      return { status: 'cooldown', nextEligibleAt: new Date(nextMs).toISOString(), remainingDays: Math.max(1, Math.ceil((nextMs - nowMs) / DAY_MS)) };
+    const nextMs = Date.parse(input.lastShownAt) + cooldownDays * DAY_MS;
+    if (nowMs < nextMs) {
+      return { status: 'cooldown', nextEligibleAt: new Date(nextMs).toISOString(), remainingDays: Math.ceil((nextMs - nowMs) / DAY_MS) };
     }
   }
   if (!input.pastWitnesses.length || !input.presentWitnesses.length) return { status: 'no_eligible_pair', reason: 'missing_witness' };
-
-  const earliestPast = new Map<string, { witness: MirrorPastWitness; ms: number; excerpt: string }>();
-  for (const past of input.pastWitnesses) {
-    const ms = Date.parse(past.occurredAt);
-    const excerpt = sanitizeText(past.stuckExcerpt);
-    if (!Number.isFinite(ms) || ms > nowMs || !excerpt) continue;
-    const prev = earliestPast.get(past.conceptId);
-    if (!prev || ms < prev.ms || (ms === prev.ms && past.workRefId < prev.witness.workRefId)) {
-      earliestPast.set(past.conceptId, { witness: past, ms, excerpt });
-    }
-  }
-
-  let sawMatching = false;
-  let sawUnprompted = false;
-  let best: { past: MirrorPastWitness; pastExcerpt: string; present: MirrorPresentWitness; presentExcerpt: string; presentMs: number; spanMs: number } | undefined;
-
-  for (const present of input.presentWitnesses) {
-    const pastEntry = earliestPast.get(present.conceptId);
-    if (!pastEntry) continue;
-    sawMatching = true;
-    if (!present.unprompted) continue;
-    sawUnprompted = true;
-    const presentMs = Date.parse(present.occurredAt);
-    const presentExcerpt = sanitizeText(present.independentStepExcerpt);
-    const spanMs = presentMs - pastEntry.ms;
-    if (!Number.isFinite(presentMs) || presentMs > nowMs || !presentExcerpt || spanMs < 14 * DAY_MS) continue;
-    if (!best || presentMs > best.presentMs ||
-        (presentMs === best.presentMs && (spanMs > best.spanMs || (spanMs === best.spanMs && present.conceptId < best.present.conceptId)))) {
-      best = { past: pastEntry.witness, pastExcerpt: pastEntry.excerpt, present, presentExcerpt, presentMs, spanMs };
-    }
-  }
-
-  if (!best) {
-    return { status: 'no_eligible_pair', reason: !sawMatching ? 'missing_witness' : !sawUnprompted ? 'not_unprompted' : 'gap_too_short' };
-  }
+  const { best, reason } = matchWitnesses(input.pastWitnesses, input.presentWitnesses, nowMs);
+  if (!best) return { status: 'no_eligible_pair', reason };
+  const { past, present } = best;
   const weeksAgo = Math.max(2, Math.round(best.spanMs / (7 * DAY_MS)));
   return {
     status: 'ready',
     card: {
-      id: `mirror:${best.past.conceptId}:${best.past.workRefId}:${best.present.workRefId}`,
-      conceptId: best.past.conceptId,
-      conceptTitle: sanitizeText(best.past.conceptTitle) || best.past.conceptId,
+      id: `mirror:${past.conceptId}:${past.workRefId}:${present.workRefId}`,
+      conceptId: past.conceptId,
+      conceptTitle: sanitizeText(past.conceptTitle) || past.conceptId,
       generatedAt: input.nowIso,
       weeksAgo,
       past: {
-        workRefId: best.past.workRefId, occurredAt: best.past.occurredAt, weeksAgoLabel: `${weeksAgo} 周前卡壳原迹`,
-        stuckExcerpt: best.pastExcerpt,
-        ...(best.past.imageUrl ? { imageUrl: best.past.imageUrl } : {}),
-        ...(best.past.href ? { href: best.past.href } : {}),
+        workRefId: past.workRefId, occurredAt: past.occurredAt, weeksAgoLabel: `${weeksAgo} 周前卡壳原迹`,
+        stuckExcerpt: best.stuckExcerpt,
+        ...(past.imageUrl ? { imageUrl: past.imageUrl } : {}),
+        ...(past.href ? { href: past.href } : {}),
       },
       present: {
-        workRefId: best.present.workRefId, occurredAt: best.present.occurredAt,
-        independentStepExcerpt: best.presentExcerpt,
-        ...(best.present.href ? { href: best.present.href } : {}),
+        workRefId: present.workRefId, occurredAt: present.occurredAt,
+        independentStepExcerpt: best.independentStepExcerpt,
+        ...(present.href ? { href: present.href } : {}),
       },
       badges: [],
       toneVerified: true,

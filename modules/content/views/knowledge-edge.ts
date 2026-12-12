@@ -265,21 +265,19 @@ export async function verifyPrerequisiteEdgeDag(
   ctx: AssetReadContext, candidate: KnowledgeEdge, existingEdgeIds: readonly FactId[] = [],
 ): Promise<void> {
   if (!isPrerequisiteDagEdgeKind(candidate.kind)) return;
-  const projected: PrerequisiteDagEdgeInput = {
-    kind: candidate.kind, fromId: await canonicalDagNodeId(ctx, candidate.from), toId: await canonicalDagNodeId(ctx, candidate.to),
-  };
-  const candidateIds = new Set<FactId>(existingEdgeIds);
-  for (const use of candidate.sourceUses) {
-    if (use.id === candidate.from.sourceUse.id || use.id === candidate.to.sourceUse.id) continue;
+  const { kind, from, to, sourceUses } = candidate;
+  const projected = { kind, fromId: await canonicalDagNodeId(ctx, from), toId: await canonicalDagNodeId(ctx, to) };
+  const candidateIds = new Set(existingEdgeIds);
+  for (const { id, rev } of sourceUses) {
+    if (id === from.sourceUse.id || id === to.sourceUse.id) continue;
     try {
-      if ((await ctx.read.fact(use.id, { mode: 'pinned', rev: use.rev })).type === knowledgeEdgeType) candidateIds.add(use.id);
+      if ((await ctx.read.fact(id, { mode: 'pinned', rev })).type === knowledgeEdgeType) candidateIds.add(id);
     } catch (error) { if (!(error instanceof FactNotFoundError)) throw error; }
   }
   const existing: PrerequisiteDagEdgeInput[] = [];
   for (const edgeId of candidateIds) {
     try {
-      const { edge } = await openKnowledgeEdgeRevision(ctx, edgeId, { mode: 'following' });
-      if (isPrerequisiteDagEdgeKind(edge.kind)) existing.push(edge);
+      existing.push((await openKnowledgeEdgeRevision(ctx, edgeId, { mode: 'following' })).edge);
     } catch (error) { if (!(error instanceof FactNotFoundError || error instanceof KnowledgeEdgeBasisError)) throw error; }
   }
   assertPrerequisiteDag(existing, projected);
@@ -374,43 +372,44 @@ export async function walkKnowledgeEdges(ctx: AssetReadContext, input: {
   readonly uniquePaths?: boolean; readonly unavailable?: (error: unknown) => boolean;
 }) {
   if (input.edgeIds.length > 128 || (input.hops !== 1 && input.hops !== 2)) throw new Error('图谱展开超过上限。');
-  const projectedRoot = await openKnowledgeWalkRoot(ctx, input.root, input.mode);
-  const nodeKey = (ep: KnowledgeEndpoint) => JSON.stringify([ep.sourceUse.id, ep.sourceUse.rev, ep.blockId ?? null]);
+  const root = await openKnowledgeWalkRoot(ctx, input.root, input.mode);
+  const nodeKey = ({ sourceUse: { id, rev }, blockId }: KnowledgeEndpoint) => JSON.stringify([id, rev, blockId ?? null]);
   const rows = [];
+  const options = { mode: input.mode, classifyMalformed: Boolean(input.unavailable), ...compact({ acceptEdge: input.acceptEdge }) };
   for (const id of new Set(input.edgeIds)) {
     try {
-      const opened = await openKnowledgeWalkEdge(ctx, id, { mode: input.mode, classifyMalformed: Boolean(input.unavailable), ...compact({ acceptEdge: input.acceptEdge }) });
-      if (opened) rows.push({ ref: opened.fact.ref, edgeUse: sourceUseOf(opened.fact), edge: opened.projected });
+      const opened = await openKnowledgeWalkEdge(ctx, id, options);
+      if (!opened) continue;
+      const { fact, projected: edge } = opened;
+      if (input.direction !== 'inbound') rows.push({ fact, edge, start: nodeKey(edge.from), endpoint: edge.to });
+      if (input.direction !== 'outbound') rows.push({ fact, edge, start: nodeKey(edge.to), endpoint: edge.from });
     } catch (error) { if (!input.unavailable?.(error)) throw error; }
   }
   type Step = { endpoint: KnowledgeEndpoint; hop: number; via: FactSnapshot['ref']; edge: KnowledgeEdge; trail: readonly { readonly edge: KnowledgeSourceUse; readonly endpoint: KnowledgeEndpoint }[] };
-  const start = nodeKey(projectedRoot);
-  const [visited, paths] = [new Set([start]), [] as Step[]];
-  let frontier = new Map<string, Step['trail']>([[start, []]]);
+  const start = nodeKey(root);
+  const visited = new Set([start]);
+  const paths: Step[] = [];
+  const frontier = new Map<string, Step['trail']>([[start, []]]);
   for (let hop = 1; hop <= input.hops && frontier.size; hop++) {
     const matches = new Map<string, Step | null>();
-    for (const { ref, edgeUse, edge } of rows) {
-      const forward = input.direction !== 'inbound' ? frontier.get(nodeKey(edge.from)) : undefined;
-      const reverse = input.direction !== 'outbound' ? frontier.get(nodeKey(edge.to)) : undefined;
-      for (const { endpoint, prior } of [...(forward ? [{ endpoint: edge.to, prior: forward }] : []), ...(reverse ? [{ endpoint: edge.from, prior: reverse }] : [])]) {
-        const k = nodeKey(endpoint);
-        if (visited.has(k)) continue;
-        if (matches.has(k)) {
-          if (input.uniquePaths) matches.set(k, null);
-          continue;
-        }
-        matches.set(k, { endpoint, hop, via: ref, edge, trail: [...prior, { edge: edgeUse, endpoint }] });
-      }
+    for (const { fact, edge, start, endpoint } of rows) {
+      const prior = frontier.get(start);
+      const key = nodeKey(endpoint);
+      if (!prior || visited.has(key)) continue;
+      if (!matches.has(key)) {
+        const trail = [...prior, { edge: sourceUseOf(fact), endpoint }];
+        matches.set(key, { endpoint, hop, via: fact.ref, edge, trail });
+      } else if (input.uniquePaths) matches.set(key, null);
     }
-    frontier = new Map();
-    for (const [k, step] of matches) {
-      visited.add(k);
+    frontier.clear();
+    for (const [key, step] of matches) {
+      visited.add(key);
       if (!step) continue;
       paths.push(step);
-      frontier.set(k, step.trail);
+      frontier.set(key, step.trail);
     }
   }
-  return { root: projectedRoot, paths };
+  return { root, paths };
 }
 
 /** Following projects canonical endpoints. The snapshot and evidence keep their recorded identities. */

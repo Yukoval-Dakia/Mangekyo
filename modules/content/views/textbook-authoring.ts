@@ -128,6 +128,8 @@ export function authoringEndpointKind(witness: NormalizedWitness): KnowledgeEndp
 }
 
 function collectWitnesses(context: TextbookAuthoringContextInput) {
+  if (context.hasSufficientBasis === false || context.hasBasis === false)
+    throw new TextbookAuthoringNotFoundError('没有足够的已授权依据。');
   const [values, firstKeyById] = [new Map<string, NormalizedWitness>(), new Map<string, string>()];
   const upgrade = (key: string, type: string, kind: string | undefined) => {
     const existing = values.get(key);
@@ -152,7 +154,16 @@ function collectWitnesses(context: TextbookAuthoringContextInput) {
     else upgrade(key, witness.type, witness.kind);
     if (!firstKeyById.has(witness.id)) firstKeyById.set(witness.id, key);
   }
+  if (!values.size) throw new TextbookAuthoringNotFoundError('没有可用的来源或概念见证。');
   return [...values.values()];
+}
+
+function tableRows(table: NonNullable<AuthoredTextbookSection['table']>) {
+  if (!Array.isArray(table) || table.length > 64 || table.some(row => !Array.isArray(row) || row.length > 32))
+    invalid('表格行列无效。');
+  const width = Math.max(0, ...table.map(row => row.length));
+  if (!width) invalid('表格至少需要一个单元格。');
+  return table.map(row => [...row.map((c: string) => c.trim()), ...Array.from({ length: width - row.length }, () => '')]);
 }
 
 function sectionBlocks(section: AuthoredTextbookSection, index: number): TextbookBlock[] {
@@ -197,17 +208,8 @@ function sectionBlocks(section: AuthoredTextbookSection, index: number): Textboo
     );
   }
   if (section.table !== undefined) {
-    if (!Array.isArray(section.table) || section.table.length > 64 || section.table.some(row => !Array.isArray(row) || row.length > 32))
-      invalid('表格行列无效。');
-    const width = Math.max(0, ...section.table.map(row => row.length));
-    if (!width) invalid('表格至少需要一个单元格。');
-    blocks.push({
-      id: `${prefix}-table`, parentId: null,
-      body: {
-        kind: 'table',
-        rows: section.table.map(row => [...row.map((c: string) => c.trim()), ...Array.from({ length: width - row.length }, () => '')]),
-      },
-    });
+    const rows = tableRows(section.table);
+    blocks.push({ id: `${prefix}-table`, parentId: null, body: { kind: 'table', rows } });
   }
   return blocks;
 }
@@ -228,32 +230,45 @@ function boundedBlocks(blocks: readonly TextbookBlock[]) {
   return out;
 }
 
+function textbookBlocks(draft: AuthoredTextbookDraftInput, purpose: 'storage' | 'teaching'): readonly TextbookBlock[] {
+  if (!['full', 'cheatsheet'].includes(draft.mode) || !['storage', 'teaching'].includes(purpose))
+    invalid('教材模式或用途无效。');
+  const { sections, blocks, summary } = draft;
+  if ((sections === undefined) === (blocks === undefined) && summary === undefined) invalid('请提供教材正文或结构块。');
+  if (sections !== undefined && (!Array.isArray(sections) || !sections.length || sections.length > 64))
+    invalid('教材章节须为 1–64 节。');
+  if (blocks !== undefined) return Array.isArray(blocks) ? blocks : invalid('教材块须为列表。');
+  const intro = summary?.trim() ? [textBlock('summary', clean(summary, '摘要'))] : [];
+  return [...intro, ...(sections ?? []).flatMap(sectionBlocks)];
+}
+
+function chapterSources(draft: AuthoredTextbookDraftInput, witnesses: readonly NormalizedWitness[], explained: ReadonlySet<string>) {
+  const selected = new Set([
+    ...cleanList(draft.sourceIds, '来源引用', 128), ...(draft.sections ?? []).flatMap(s => cleanList(s.sourceIds, '章节来源引用', 128)),
+  ]);
+  const preferred: { witness: NormalizedWitness; kind: KnowledgeEndpointKind }[] = [];
+  const fallback: typeof preferred = [];
+  for (const witness of witnesses) {
+    if (explained.has(witness.id)) continue;
+    const kind = authoringEndpointKind(witness);
+    const group = selected.has(witness.id) ? preferred : fallback;
+    if (kind) group.push({ witness, kind });
+  }
+  return [...preferred, ...fallback].slice(0, 8);
+}
+
 export async function buildAuthoredTextbookCommands(input: {
   readonly requestId: string; readonly context: TextbookAuthoringContextInput;
   readonly draft: AuthoredTextbookDraftInput; readonly purpose?: 'storage' | 'teaching';
 }) {
   const requestId = clean(input.requestId, 'requestId', 128);
-  if (input.context.hasSufficientBasis === false || input.context.hasBasis === false)
-    throw new TextbookAuthoringNotFoundError('没有足够的已授权依据。');
-  const witnesses = collectWitnesses(input.context);
-  if (!witnesses.length) throw new TextbookAuthoringNotFoundError('没有可用的来源或概念见证。');
-  const { draft, purpose = 'teaching' } = input;
-  if ((draft.mode !== 'full' && draft.mode !== 'cheatsheet') || (purpose !== 'storage' && purpose !== 'teaching'))
-    invalid('教材模式或用途无效。');
-  if ((draft.sections === undefined) === (draft.blocks === undefined) && draft.summary === undefined) invalid('请提供教材正文或结构块。');
-  if (draft.sections !== undefined && (!Array.isArray(draft.sections) || !draft.sections.length || draft.sections.length > 64))
-    invalid('教材章节须为 1–64 节。');
-  const rawBlocks: TextbookBlock[] = draft.blocks !== undefined
-    ? (Array.isArray(draft.blocks) ? draft.blocks : invalid('教材块须为列表。'))
-    : [
-        ...(draft.summary?.trim() ? [textBlock('summary', clean(draft.summary, '摘要'))] : []),
-        ...(draft.sections ?? []).flatMap(sectionBlocks),
-      ];
+  const { context, draft, purpose = 'teaching' } = input;
+  const witnesses = collectWitnesses(context);
+  const rawBlocks = textbookBlocks(draft, purpose);
   const concept = witnesses.find(
-    w => authoringEndpointKind(w) === 'concept' && (input.context.concept?.id === w.id || input.context.conceptId === w.id),
+    w => authoringEndpointKind(w) === 'concept' && (context.concept?.id === w.id || context.conceptId === w.id),
   );
-  const topicKey =
-    input.context.conceptId ?? input.context.concept?.id ?? input.context.topic ?? input.context.conceptTitle ?? witnesses[0]!.id;
+  const topicKey = context.conceptId ?? context.concept?.id ?? context.topic ?? context.conceptTitle ?? witnesses[0]!.id;
   const pageId = await contentStableId('content.authoredTextbookPage', requestId, draft.mode, concept?.id ?? clean(topicKey, '主题', 240));
   const basis = parseTextbookBasis(witnesses.map(w => ({ id: w.id, rev: w.rev, epoch: w.epoch, type: w.type.split(':')[0]! })));
   const tags = [...new Set([
@@ -270,41 +285,33 @@ export async function buildAuthoredTextbookCommands(input: {
       input: { id: pageId, clientEditSeq: 0, purpose: purpose === 'teaching' ? ['storage', 'teaching'] : ['storage'], page },
     }];
     const pageUse = { id: pageId, rev: 1 as Revision, accessEpoch: '0' as Tick };
-    const chapterEdge = async (key: string, kind: string, witness: NormalizedWitness, toKind: string): Promise<TextbookCommand> => {
-      const edgeId = await contentStableId(
+    const addEdge = async (key: string, kind: 'explains' | 'derived_from', witness: NormalizedWitness, toKind: KnowledgeEndpointKind) => {
+      const id = await contentStableId(
         'content.authoredTextbookEdge', pageId, kind, witness.id, ...(kind === 'derived_from' ? [String(witness.rev)] : []),
       );
       try {
-        return {
-          key, type: 'content.createKnowledgeEdge',
-          input: parseEdgeWrite({
-            id: edgeId, purpose,
-            edge: {
-              kind, from: { kind: 'chapter', sourceUse: pageUse }, to: { kind: toKind, sourceUse: authoringSourceUse(witness) },
-              sourceUses: [pageUse, authoringSourceUse(witness)], scope: title,
-            },
-          }) as unknown as JsonObject,
+        const target = authoringSourceUse(witness);
+        const edge = {
+          kind, from: { kind: 'chapter', sourceUse: pageUse }, to: { kind: toKind, sourceUse: target },
+          sourceUses: [pageUse, target], scope: title,
         };
+        const payload = parseEdgeWrite({ id, purpose, edge }) as unknown as JsonObject;
+        commands.push({ key, type: 'content.createKnowledgeEdge', input: payload });
       } catch (error) { return invalid('知识边草稿无效。', error); }
     };
     const explained = new Set<string>();
     const addConcept = async (keyName: string, witness: NormalizedWitness) => {
       explained.add(witness.id);
-      commands.push(await chapterEdge(keyName, 'explains', witness, 'concept'));
+      await addEdge(keyName, 'explains', witness, 'concept');
     };
     if (concept) await addConcept('concept', concept);
     for (const w of witnesses) {
       if (explained.size >= 4) break;
-      if (input.context.conceptIds?.includes(w.id) && !explained.has(w.id) && authoringEndpointKind(w) === 'concept')
+      if (context.conceptIds?.includes(w.id) && !explained.has(w.id) && authoringEndpointKind(w) === 'concept')
         await addConcept(`concept-${explained.size + 1}`, w);
     }
-    const selected = new Set([
-      ...cleanList(draft.sourceIds, '来源引用', 128), ...(draft.sections ?? []).flatMap(s => cleanList(s.sourceIds, '章节来源引用', 128)),
-    ]);
-    const orderedSources = [...witnesses.filter(w => selected.has(w.id)), ...witnesses.filter(w => !selected.has(w.id))]
-      .filter(w => !explained.has(w.id) && authoringEndpointKind(w)).slice(0, 8);
-    for (const [idx, w] of orderedSources.entries())
-      commands.push(await chapterEdge(`source-${idx + 1}`, 'derived_from', w, authoringEndpointKind(w)!));
+    for (const [idx, source] of chapterSources(draft, witnesses, explained).entries())
+      await addEdge(`source-${idx + 1}`, 'derived_from', source.witness, source.kind);
     return {
       summary: { id: pageId, title: page.title, mode: draft.mode, blockCount: page.blocks.length, basisCount: basis.length },
       commands,

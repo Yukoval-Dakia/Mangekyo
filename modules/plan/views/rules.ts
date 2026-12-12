@@ -68,25 +68,46 @@ function parseRecipeRule(input: unknown): SubjectTrackRecipe {
   };
 }
 
+function parseExamRule(r: Record<string, unknown>): Extract<PlanRule, { kind: 'exam' }> {
+  if (!Array.isArray(r.scope) || !Array.isArray(r.weights)) throw new Error('需要考试范围与权重列表。');
+  const scope = r.scope.map(text);
+  const topics = new Set(scope);
+  let total = 0;
+  const weights = r.weights.map(raw => {
+    const item = object(raw);
+    const topic = text(item.topic);
+    const weight = integer(item.weight, 0, 100);
+    total += weight;
+    return { topic, weight };
+  });
+  if (total > 100 || weights.some(w => !topics.has(w.topic)) || new Set(weights.map(w => w.topic)).size !== weights.length) {
+    throw new Error('范围、权重不一致。');
+  }
+  return {
+    kind: 'exam', date: date(r.date), scope, weights,
+    ...(r.title === undefined ? {} : { title: text(r.title) }),
+    ...(r.maximumScore === undefined ? {} : { maximumScore: integer(r.maximumScore, 1, 10_000) }),
+  };
+}
+
+function parseSessionRule(r: Record<string, unknown>): Extract<PlanRule, { kind: 'session' }> {
+  const ruleDate = date(r.date);
+  const expiresAt = instant(r.expiresAt);
+  const offsetMs = Date.parse(expiresAt) - Date.parse(`${ruleDate}T00:00:00.000Z`);
+  if (offsetMs < -14 * 3_600_000 || offsetMs > 38 * 3_600_000) {
+    throw new Error('单日会话状态（session）有效期不能超过 24 小时。');
+  }
+  return {
+    kind: 'session', date: ruleDate, expiresAt, minutes: integer(r.minutes, 0, 1440),
+    condition: oneOf(r.condition, ['time', 'tired', 'anxious']),
+  };
+}
+
 export function planRule(input: unknown): PlanRule {
   const r = object(input);
   switch (r.kind) {
-    case 'exam': {
-      if (!Array.isArray(r.scope) || !Array.isArray(r.weights)) throw new Error('需要考试范围与权重列表。');
-      const scope = r.scope.map(text);
-      const weights = r.weights.map(raw => {
-        const item = object(raw);
-        return { topic: text(item.topic), weight: integer(item.weight, 0, 100) };
-      });
-      if (weights.some(w => !scope.includes(w.topic)) || new Set(weights.map(w => w.topic)).size !== weights.length || weights.reduce((s, w) => s + w.weight, 0) > 100) {
-        throw new Error('范围、权重不一致。');
-      }
-      return {
-        kind: r.kind, date: date(r.date), scope, weights,
-        ...(r.title === undefined ? {} : { title: text(r.title) }),
-        ...(r.maximumScore === undefined ? {} : { maximumScore: integer(r.maximumScore, 1, 10_000) }),
-      };
-    }
+    case 'exam':
+      return parseExamRule(r);
     case 'schoolwork':
       return { kind: r.kind, date: date(r.date), topic: text(r.topic), minutes: integer(r.minutes, 1, 1440) };
     case 'progress':
@@ -99,16 +120,8 @@ export function planRule(input: unknown): PlanRule {
       return { kind: r.kind, minutes: integer(r.minutes, 1, 720) };
     case 'rest_weekday':
       return { kind: r.kind, weekday: integer(r.weekday, 0, 6) };
-    case 'session': {
-      const ruleDate = date(r.date);
-      const expiresAt = instant(r.expiresAt);
-      const dayStartMs = Date.parse(`${ruleDate}T00:00:00.000Z`);
-      const expiresMs = Date.parse(expiresAt);
-      if (expiresMs < dayStartMs - 14 * 3_600_000 || expiresMs > dayStartMs + 38 * 3_600_000) {
-        throw new Error('单日会话状态（session）有效期不能超过 24 小时。');
-      }
-      return { kind: r.kind, date: ruleDate, expiresAt, minutes: integer(r.minutes, 0, 1440), condition: oneOf(r.condition, ['time', 'tired', 'anxious']) };
-    }
+    case 'session':
+      return parseSessionRule(r);
     case 'rest':
     case 'exception':
     case 'roam':

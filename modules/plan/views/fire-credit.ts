@@ -43,40 +43,39 @@ export type FireCreditSummary = {
 const isPropagatingKind = (kind: string): kind is FirePropagatingEdgeKind =>
   kind === 'prereq_of' || kind === 'encompasses' || kind === 'subskill_of';
 const finiteOr = (v: number | undefined, fallback: number) => (v !== undefined && Number.isFinite(v) ? v : fallback);
-const pushMap = <V>(map: Map<string, V[]>, key: string, item: V) => {
-  const list = map.get(key) ?? [];
-  list.push(item);
-  map.set(key, list);
-};
+
+function propagationLinks(edges: readonly VerifiedPrereqEdge[]) {
+  type EdgeLink = { edgeId: string; kind: FirePropagatingEdgeKind; prereqId: string; higherId: string; weight: number };
+  const bestEdges = new Map<string, EdgeLink>();
+  for (const { edgeId, kind, fromConceptId: from, toConceptId: to, verified, weight } of edges) {
+    const w = clamp(weight ?? 1, 0, 1);
+    if (!verified || !isPropagatingKind(kind) || !from || !to || from === to || w <= 0) continue;
+    const [prereqId, higherId] = kind === 'encompasses' ? [to, from] : [from, to];
+    const effW = kind === 'subskill_of' ? roundTo(w * 0.35, 4) : w;
+    const key = `${prereqId}\0${higherId}`;
+    const prev = bestEdges.get(key);
+    if (!prev || effW > prev.weight || (effW === prev.weight && edgeId.localeCompare(prev.edgeId) < 0)) {
+      bestEdges.set(key, { edgeId, kind, prereqId, higherId, weight: effW });
+    }
+  }
+  const links = [...bestEdges.values()].sort((a, b) => a.prereqId.localeCompare(b.prereqId) || a.edgeId.localeCompare(b.edgeId));
+  return { byHigher: Map.groupBy(links, link => link.higherId), byPrereq: Map.groupBy(links, link => link.prereqId) };
+}
+
+function eligibleSteps(ev: SynthesisStepEvidence) {
+  const steps = [...new Set(ev.stepIds.map(s => s.trim()).filter(Boolean))];
+  if (ev.outcome !== 'correct' || ev.helpLevel !== 'independent' || !steps.length) return null;
+  if (ev.effectiveDurationMs !== undefined && ev.speedGateMs !== undefined && ev.effectiveDurationMs > ev.speedGateMs) return null;
+  if (ev.scoreNorm !== undefined && (!Number.isFinite(ev.scoreNorm) || ev.scoreNorm < 0.85)) return null;
+  return steps;
+}
 
 export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
   const decay = clamp(input.creditDecay ?? 0.75, 0, 1);
   const threshold = Math.max(0.05, finiteOr(input.deductionThreshold, 0.5));
   const maxCredit = Math.max(0, finiteOr(input.maxCreditPerPrereq, 1));
   const blockedSet = new Set<string>(input.blockedPrereqIds ?? []);
-
-  type EdgeLink = { edge: VerifiedPrereqEdge; prereqId: string; higherId: string; weight: number };
-  const bestEdges = new Map<string, EdgeLink>();
-  for (const edge of input.edges) {
-    const w = clamp(edge.weight ?? 1, 0, 1);
-    if (!edge.verified || !isPropagatingKind(edge.kind) || !edge.fromConceptId || !edge.toConceptId || edge.fromConceptId === edge.toConceptId || w <= 0) continue;
-    const isEncompasses = edge.kind === 'encompasses';
-    const prereqId = isEncompasses ? edge.toConceptId : edge.fromConceptId;
-    const higherId = isEncompasses ? edge.fromConceptId : edge.toConceptId;
-    const effW = edge.kind === 'subskill_of' ? roundTo(w * 0.35, 4) : w;
-    const key = `${prereqId}\0${higherId}`;
-    const prev = bestEdges.get(key);
-    if (!prev || effW > prev.weight || (effW === prev.weight && edge.edgeId.localeCompare(prev.edge.edgeId) < 0)) {
-      bestEdges.set(key, { edge, prereqId, higherId, weight: effW });
-    }
-  }
-  const byHigher = new Map<string, EdgeLink[]>();
-  const byPrereq = new Map<string, EdgeLink[]>();
-  for (const item of [...bestEdges.values()].sort((a, b) => a.prereqId.localeCompare(b.prereqId) || a.edge.edgeId.localeCompare(b.edge.edgeId))) {
-    pushMap(byHigher, item.higherId, item);
-    pushMap(byPrereq, item.prereqId, item);
-  }
-
+  const { byHigher, byPrereq } = propagationLinks(input.edges);
   const buckets = new Map<string, { total: number; sources: FireCreditSource[] }>();
   const skippedEvidenceIds: string[] = [];
   const triggeredBlocks = new Set<string>();
@@ -90,26 +89,24 @@ export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
     seenSub.add(subKey);
     if (ev.outcome === 'incorrect' && ev.helpLevel === 'independent') {
       blockedSet.add(ev.conceptId);
-      for (const { edge, higherId } of byPrereq.get(ev.conceptId) ?? []) {
+      for (const { edgeId, higherId } of byPrereq.get(ev.conceptId) ?? []) {
         upwardFailureNotices.push({
-          prereqConceptId: ev.conceptId, higherConceptId: higherId, submissionId: ev.submissionId, edgeId: edge.edgeId,
+          prereqConceptId: ev.conceptId, higherConceptId: higherId, submissionId: ev.submissionId, edgeId,
           rationale: `底层先修「${labelOf(ev.conceptId, ev.conceptLabel)}」独立失误，已上行穿透提高高阶节点「${labelOf(higherId)}」不确定度并阻断向下核销。`,
         });
       }
       skippedEvidenceIds.push(ev.submissionId);
       continue;
     }
-    const steps = [...new Set(ev.stepIds.map(s => s.trim()).filter(Boolean))];
-    const speedBlocked = ev.effectiveDurationMs !== undefined && ev.speedGateMs !== undefined && ev.effectiveDurationMs > ev.speedGateMs;
-    const scoreInvalid = ev.scoreNorm !== undefined && (!Number.isFinite(ev.scoreNorm) || ev.scoreNorm < 0.85);
-    if (ev.outcome !== 'correct' || ev.helpLevel !== 'independent' || !steps.length || speedBlocked || scoreInvalid) {
+    const steps = eligibleSteps(ev);
+    if (!steps) {
       skippedEvidenceIds.push(ev.submissionId);
       continue;
     }
     const targets = byHigher.get(ev.conceptId);
     if (!targets?.length) continue;
     const factor = decay * (steps.length / Math.max(steps.length, finiteOr(ev.totalSteps, steps.length))) * (ev.referencePeek ? 0.35 : 1);
-    for (const { edge, prereqId, weight } of targets) {
+    for (const { edgeId, kind, prereqId, weight } of targets) {
       if (blockedSet.has(prereqId)) {
         triggeredBlocks.add(prereqId);
         continue;
@@ -119,7 +116,7 @@ export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
       if (applied <= 0) continue;
       bucket.total = roundTo(Math.min(maxCredit, bucket.total + applied), 4);
       bucket.sources.push({
-        submissionId: ev.submissionId, edgeId: edge.edgeId, edgeKind: edge.kind as FirePropagatingEdgeKind,
+        submissionId: ev.submissionId, edgeId, edgeKind: kind,
         advancedConceptId: ev.conceptId, advancedLabel: labelOf(ev.conceptId, ev.conceptLabel), stepIds: steps, appliedCredit: applied,
       });
       buckets.set(prereqId, bucket);

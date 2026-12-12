@@ -28,7 +28,7 @@ function externalSource(fact: FactSnapshot | null) {
   return isExternalSourceData(source) ? source : null;
 }
 
-const isRetractedSource = (fact: FactSnapshot | null): boolean => Boolean(fact && fact.type === captureSourceType && fact.value == null);
+const isRetractedSource = (fact: FactSnapshot | null): boolean => fact?.type === captureSourceType && fact.value == null;
 
 export function planExternalBlockWork(
   previous: FactSnapshot | null, current: FactSnapshot | null, purpose: ExternalBlockPurpose,
@@ -63,7 +63,7 @@ export function planExternalBlockRetirements(previous: FactSnapshot | null, curr
   return planBlockChanges(previous, current, externalBlockPurposes);
 }
 
-function planBlockChanges(previous: FactSnapshot | null, current: FactSnapshot | null, purposes: readonly ExternalBlockPurpose[]) {
+function externalTransition(previous: FactSnapshot | null, current: FactSnapshot | null, purposes: readonly ExternalBlockPurpose[]) {
   if (isRetractedSource(previous) || (previous && current && (previous.ref.learner !== current.ref.learner ||
       previous.ref.id !== current.ref.id || current.ref.rev !== previous.ref.rev + 1))) {
     throw new Error('外部块计划需要同一原件的连续修订。');
@@ -75,25 +75,29 @@ function planBlockChanges(previous: FactSnapshot | null, current: FactSnapshot |
       before?.sourceSelectionEpoch !== after?.sourceSelectionEpoch || before?.externalId !== after?.externalId)) {
     throw new Error('外部块计划需要同一原件的连续修订。');
   }
-  const retired = new Map<string, { witness: ExternalBlockWitness; purposes: ExternalBlockPurpose[] }>();
-  const rebuilt = new Map<string, ExternalBlockWitness>();
-  const sameAccess = previous?.accessEpoch === current?.accessEpoch;
   const shared = purposes.some(p => previous?.purpose.includes(p) && current?.purpose.includes(p));
   const diff = shared && before && after ? externalRevisionDiff(before, after) : null;
-  const changed = diff && changedExternalBlocks(diff);
-  const removed = new Set(diff?.removed);
+  const changed = diff ? changedExternalBlocks(diff) : new Set<string>();
+  for (const id of diff?.removed ?? []) changed.add(id);
+  return { before, after, changed };
+}
+
+function planBlockChanges(previous: FactSnapshot | null, current: FactSnapshot | null, purposes: readonly ExternalBlockPurpose[]) {
+  const { before, after, changed } = externalTransition(previous, current, purposes);
+  const retired = new Map<string, { witness: ExternalBlockWitness; purposes: ExternalBlockPurpose[] }>();
+  const rebuilt = new Map<string, ExternalBlockWitness>();
   for (const purpose of purposes) {
-    const oldUse = before && previous?.purpose.includes(purpose);
-    const newUse = after && current?.purpose.includes(purpose);
-    const continuous = sameAccess && oldUse && newUse;
+    const oldUse = previous && before && previous.purpose.includes(purpose);
+    const newUse = current && after && current.purpose.includes(purpose);
+    const continuous = oldUse && newUse && previous.accessEpoch === current.accessEpoch;
     if (oldUse) for (const { id } of before.unit.blocks) {
-      if (continuous && !changed?.has(id) && !removed.has(id)) continue;
+      if (continuous && !changed.has(id)) continue;
       const item = retired.get(id);
       if (item) item.purposes.push(purpose);
-      else retired.set(id, { witness: witness(previous!, id), purposes: [purpose] });
+      else retired.set(id, { witness: witness(previous, id), purposes: [purpose] });
     }
     if (newUse) for (const { id } of after.unit.blocks) {
-      if (!continuous || changed?.has(id)) rebuilt.set(id, witness(current!, id));
+      if (!continuous || changed.has(id)) rebuilt.set(id, witness(current, id));
     }
   }
   return { retire: [...retired.values()], rebuild: [...rebuilt.values()] };

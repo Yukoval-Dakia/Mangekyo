@@ -58,7 +58,7 @@ const sub = (a: number | null, b: number | null) => (a !== null && b !== null ? 
 
 function resolveThresholds(t?: ShadowPromotionThresholds): ResolvedShadowPromotionThresholds {
   return {
-    minEligibleSamples: Math.max(1, Math.floor(Number.isFinite(t?.minEligibleSamples ?? 20) ? (t?.minEligibleSamples ?? 20) : 20)),
+    minEligibleSamples: Math.max(1, Math.floor(nonNeg(t?.minEligibleSamples ?? 20, 20))),
     maxCoverageDrop: clamp01(t?.maxCoverageDrop ?? 0.05, 0.05),
     minBrierImprovement: nonNeg(t?.minBrierImprovement ?? 0.005, 0.005),
     minCalibrationImprovement: nonNeg(t?.minCalibrationImprovement ?? 0.005, 0.005),
@@ -74,11 +74,10 @@ function isTristateMethodRef(ref: { readonly id?: string; readonly version?: str
   return (ref.id === 'cognition' || ref.id === 'learner/cognition') && (ref.version === '6.1' || ref.version === '6' || ref.version === '4');
 }
 
-function scorecard(summary: RetentionReplaySummary['recorded']): ShadowModelScorecard {
-  const ext = summary as RetentionReplaySummary['recorded'] & { readonly logLoss?: number | null; readonly intervalCoverage?: number | null };
+function scorecard(summary: RetentionReplaySummary['recorded'], probabilityCoverage: number | null): ShadowModelScorecard {
   return {
-    eligible: summary.eligible, scored: summary.scored, probabilityCoverage: summary.probabilityCoverage,
-    brier: summary.brier, logLoss: ext.logLoss ?? null, intervalCoverage: ext.intervalCoverage ?? null,
+    eligible: summary.eligible, scored: summary.scored, probabilityCoverage,
+    brier: summary.brier, logLoss: summary.logLoss ?? null, intervalCoverage: summary.intervalCoverage ?? null,
     calibrationError: summary.calibrationError, classificationError: summary.classificationError,
   };
 }
@@ -100,82 +99,77 @@ function calibrationCurve(summary: CalibrationSummary): readonly CalibrationCurv
   });
 }
 
+const validGateCount = (value: number | null | undefined): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0;
+
+function auditHardGates(
+  summary: CalibrationSummary & { readonly method?: Parameters<typeof isTristateMethodRef>[0] },
+  force: boolean, input?: ShadowHardGatesInput,
+) {
+  const required = force || isTristateMethodRef(summary.shadowMethod) || isTristateMethodRef(summary.method) ||
+    (Array.isArray(summary.shadowMethods) && summary.shadowMethods.some(isTristateMethodRef));
+  const missing: string[] = [];
+  const failures: string[] = [];
+  const readGate = (key: keyof ShadowHardGates, label: string) => {
+    const raw = input?.[key];
+    if (!validGateCount(raw)) {
+      if (required || raw !== undefined) missing.push(`${label}计数${raw === undefined ? '' : '非法'}`);
+      return 0;
+    }
+    if (raw > 0) failures.push(`${label} ${raw} 次`);
+    return raw;
+  };
+  const hardGates = {
+    tristateMislabelCount: readGate('tristateMislabelCount', '三态误标'),
+    assistedContaminationCount: readGate('assistedContaminationCount', '受助污染'),
+    f37DriftCount: readGate('f37DriftCount', 'F37 漂移'),
+  };
+  if (missing.length) failures.unshift(`缺少必填硬门禁审计（${missing.join('、')}）`);
+  return { hardGates, failures };
+}
+
+type ScoredModel = ShadowModelScorecard & { brier: number; calibrationError: number; probabilityCoverage: number };
+
+function hasScores(card: ShadowModelScorecard, minimum: number): card is ScoredModel {
+  if (card.scored < minimum) return false;
+  return card.brier !== null && card.calibrationError !== null && card.probabilityCoverage !== null;
+}
+
 export function evaluateShadowCalibrationPk(
   replaySummary: CalibrationSummary,
   thresholds?: ShadowPromotionThresholds,
   hardGates?: ShadowHardGatesInput,
 ): ShadowCalibrationPkReport {
   const resolved = resolveThresholds(thresholds);
-  const meta = replaySummary as RetentionReplaySummary & {
-    readonly method?: { readonly id?: string; readonly version?: string } | string;
-    readonly shadowMethod?: string;
-    readonly shadowMethods?: readonly { readonly id?: string; readonly version?: string }[];
-  };
-  const hardGatesRequired = resolved.requireHardGates || isTristateMethodRef(meta.shadowMethod) ||
-    isTristateMethodRef(meta.method) || (Array.isArray(meta.shadowMethods) && meta.shadowMethods.some(isTristateMethodRef));
-
-  const missingHardGates: string[] = [];
-  const readGate = (key: keyof ShadowHardGates, label: string) => {
-    const raw = hardGates?.[key];
-    if (raw === undefined) { if (hardGatesRequired) missingHardGates.push(label); return 0; }
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && Number.isInteger(raw)) return raw;
-    missingHardGates.push(`${label}非法`);
-    return 0;
-  };
-  const resolvedGates: ShadowHardGates = {
-    tristateMislabelCount: readGate('tristateMislabelCount', '三态误标计数'),
-    assistedContaminationCount: readGate('assistedContaminationCount', '受助污染计数'),
-    f37DriftCount: readGate('f37DriftCount', 'F37 漂移计数'),
-  };
-  const hardGatePassed = missingHardGates.length === 0 && resolvedGates.tristateMislabelCount === 0 &&
-    resolvedGates.assistedContaminationCount === 0 && resolvedGates.f37DriftCount === 0;
-
-  const paired = replaySummary.paired;
-  const fullRec = scorecard(replaySummary.recorded);
-  const fullSha = scorecard(replaySummary.shadow);
-  const fullBase = scorecard(replaySummary.baseline);
-  const cmpRec = paired ? scorecard(paired.recorded) : fullRec;
-  const cmpSha = paired ? scorecard(paired.shadow) : fullSha;
-  const cmpBase = scorecard(paired?.baselineCommon.baseline ?? replaySummary.baseline);
-  const baseSha = paired ? scorecard(paired.baselineCommon.shadow) : cmpSha;
-  const recorded: ShadowModelScorecard = { ...cmpRec, probabilityCoverage: fullRec.probabilityCoverage };
-  const shadow: ShadowModelScorecard = { ...cmpSha, probabilityCoverage: fullSha.probabilityCoverage };
-  const baseline: ShadowModelScorecard = { ...cmpBase, probabilityCoverage: fullBase.probabilityCoverage };
-  const usableSamples = paired ? paired.recorded.eligible : 0;
-  const nextEvidenceNeeded = Math.max(0, resolved.minEligibleSamples - usableSamples);
-  const contaminatedCount = replaySummary.recorded.contaminated;
-  const missingIndependentCount = replaySummary.recorded.missingIndependent;
-
+  const { hardGates: resolvedGates, failures } = auditHardGates(replaySummary, resolved.requireHardGates, hardGates);
+  const { paired } = replaySummary;
+  const comparison = paired ?? replaySummary;
+  const recorded = scorecard(comparison.recorded, replaySummary.recorded.probabilityCoverage);
+  const shadow = scorecard(comparison.shadow, replaySummary.shadow.probabilityCoverage);
+  const baseline = scorecard(paired?.baselineCommon.baseline ?? replaySummary.baseline, replaySummary.baseline.probabilityCoverage);
+  const baselineShadow = paired ? paired.baselineCommon.shadow : shadow;
+  const minimum = resolved.minEligibleSamples;
+  const nextEvidenceNeeded = Math.max(0, minimum - (paired ? recorded.eligible : 0));
+  const { contaminated: contaminatedCount, missingIndependent: missingIndependentCount } = replaySummary.recorded;
   const reportBase = {
     thresholds: resolved,
     calibrationCurve: calibrationCurve(replaySummary),
     brierDelta: sub(recorded.brier, shadow.brier),
     logLossDelta: sub(recorded.logLoss, shadow.logLoss),
     eceDelta: sub(recorded.calibrationError, shadow.calibrationError),
-    coverageDelta: sub(fullSha.probabilityCoverage, fullRec.probabilityCoverage),
+    coverageDelta: sub(shadow.probabilityCoverage, recorded.probabilityCoverage),
     intervalCoverageDelta: sub(shadow.intervalCoverage, recorded.intervalCoverage),
-    baselineBeatMargin: sub(baseline.brier, baseSha.brier),
+    baselineBeatMargin: sub(baseline.brier, baselineShadow.brier),
     contaminatedCount, missingIndependentCount, nextEvidenceNeeded,
-    hardGates: resolvedGates, hardGatePassed, recorded, shadow, baseline,
+    hardGates: resolvedGates, hardGatePassed: !failures.length, recorded, shadow, baseline,
     memoryLayerBoundary: 'read_only_proposal' as const,
   };
 
-  if (!hardGatePassed) {
-    const failures = [
-      ...(missingHardGates.length ? [`缺少必填硬门禁审计（${missingHardGates.join('、')}）`] : []),
-      ...(resolvedGates.tristateMislabelCount > 0 ? [`三态误标 ${resolvedGates.tristateMislabelCount} 次`] : []),
-      ...(resolvedGates.assistedContaminationCount > 0 ? [`受助污染 ${resolvedGates.assistedContaminationCount} 次`] : []),
-      ...(resolvedGates.f37DriftCount > 0 ? [`F37 漂移 ${resolvedGates.f37DriftCount} 次`] : []),
-    ];
-    return { ...reportBase, verdict: 'keep_active', verdictReason: `硬门禁未通过（${failures.join('，')}），禁止晋升，继续保持当前线上模型。` };
+  if (failures.length) {
+    const verdictReason = `硬门禁未通过（${failures.join('，')}），禁止晋升，继续保持当前线上模型。`;
+    return { ...reportBase, verdict: 'keep_active', verdictReason };
   }
-
-  const insufficient = !paired || usableSamples < resolved.minEligibleSamples ||
-    recorded.eligible < resolved.minEligibleSamples || shadow.scored < resolved.minEligibleSamples ||
-    recorded.scored < resolved.minEligibleSamples || recorded.brier === null || shadow.brier === null ||
-    recorded.calibrationError === null || shadow.calibrationError === null ||
-    recorded.probabilityCoverage === null || shadow.probabilityCoverage === null;
-  if (insufficient) {
+  if (!paired || recorded.eligible < minimum || !hasScores(recorded, minimum) || !hasScores(shadow, minimum)) {
     const reasons = [
       ...(!paired ? ['摘要未提供成对样本交集，无法进行公平 PK 对比'] : []),
       '独立有效样本不足或评测指标尚未齐备',
@@ -185,35 +179,51 @@ export function evaluateShadowCalibrationPk(
     return { ...reportBase, verdict: 'insufficient_sample', verdictReason: `${reasons.join('，')}。` };
   }
 
-  const coverageOk = fullSha.probabilityCoverage !== null && fullRec.probabilityCoverage !== null &&
-    fullSha.probabilityCoverage >= fullRec.probabilityCoverage - resolved.maxCoverageDrop - EPS;
+  const baselineOk = baseline.brier === null || (baselineShadow.brier !== null && baselineShadow.brier <= baseline.brier + EPS);
+  return { ...reportBase, ...compareScores(recorded, shadow, baselineOk, resolved) };
+}
+
+function compareLogLoss(recorded: number | null, shadow: number | null, minimum: number) {
+  if (shadow === null || recorded === null || !Number.isFinite(shadow) || !Number.isFinite(recorded)) {
+    return { regressed: false, wins: minimum <= 0 };
+  }
+  const regressed = shadow > recorded + EPS;
+  return { regressed, wins: minimum <= 0 ? !regressed : shadow <= recorded - minimum + EPS };
+}
+
+function compareScores(
+  recorded: ScoredModel, shadow: ScoredModel, baselineOk: boolean, resolved: ResolvedShadowPromotionThresholds,
+): Pick<ShadowCalibrationPkReport, 'verdict' | 'verdictReason'> {
+  const coverageOk = shadow.probabilityCoverage >= recorded.probabilityCoverage - resolved.maxCoverageDrop - EPS;
   const intervalCoverageOk = resolved.minIntervalCoverage <= 0 ||
     (shadow.intervalCoverage !== null && shadow.intervalCoverage >= resolved.minIntervalCoverage - EPS);
   const brierWins = shadow.brier <= recorded.brier - resolved.minBrierImprovement + EPS;
-  const logLossFinite = shadow.logLoss !== null && recorded.logLoss !== null && Number.isFinite(shadow.logLoss) && Number.isFinite(recorded.logLoss);
-  const logLossRegressed = logLossFinite && shadow.logLoss > recorded.logLoss + EPS;
-  const logLossWins = resolved.minLogLossImprovement <= 0 ? !logLossRegressed : (logLossFinite && shadow.logLoss <= recorded.logLoss - resolved.minLogLossImprovement + EPS);
+  const logLoss = compareLogLoss(recorded.logLoss, shadow.logLoss, resolved.minLogLossImprovement);
   const eceWins = shadow.calibrationError <= recorded.calibrationError - resolved.minCalibrationImprovement + EPS;
-  const baselineOk = baseline.brier === null || (baseSha.brier !== null && baseSha.brier <= baseline.brier + EPS);
-
-  if (coverageOk && intervalCoverageOk && brierWins && logLossWins && !logLossRegressed && eceWins && baselineOk) {
-    return { ...reportBase, verdict: 'shadow_wins_ready', verdictReason: 'Shadow 模型的 Brier 评分与校准误差在同一样本交集上显著更优，LogLoss 未退化、覆盖率与硬门禁达标且不劣于基准模型，可以进入提议阶段。' };
+  if (coverageOk && intervalCoverageOk && brierWins && logLoss.wins && !logLoss.regressed && eceWins && baselineOk) {
+    return {
+      verdict: 'shadow_wins_ready',
+      verdictReason: 'Shadow 模型的 Brier 评分与校准误差在同一样本交集上显著更优，LogLoss 未退化、覆盖率与硬门禁达标且不劣于基准模型，可以进入提议阶段。',
+    };
   }
   const regressions = [
     ...(!coverageOk ? ['概率覆盖率下降超过允许范围'] : []),
     ...(!intervalCoverageOk ? [shadow.intervalCoverage === null ? '缺少有效区间覆盖率' : '区间覆盖率低于允许门槛'] : []),
     ...(!baselineOk ? ['Brier 评分劣于基准模型'] : []),
     ...(shadow.brier > recorded.brier + resolved.minBrierImprovement - EPS ? ['Brier 评分出现退化'] : []),
-    ...(logLossRegressed ? ['LogLoss 评分出现退化'] : []),
+    ...(logLoss.regressed ? ['LogLoss 评分出现退化'] : []),
     ...(shadow.calibrationError > recorded.calibrationError + resolved.minCalibrationImprovement - EPS ? ['校准误差出现退化'] : []),
   ];
-  if (regressions.length) return { ...reportBase, verdict: 'keep_active', verdictReason: `${regressions.join('，')}，继续保持当前线上模型。` };
+  if (regressions.length) return { verdict: 'keep_active', verdictReason: `${regressions.join('，')}，继续保持当前线上模型。` };
   const tiedReasons = [
     ...(!brierWins ? ['Brier 评分改善未达门槛'] : []),
-    ...(!logLossWins ? ['LogLoss 改善未达门槛'] : []),
+    ...(!logLoss.wins ? ['LogLoss 改善未达门槛'] : []),
     ...(!eceWins ? ['校准误差改善未达门槛'] : []),
   ];
-  return { ...reportBase, verdict: 'tied_keep_active', verdictReason: `Shadow 模型与当前线上模型尚未拉开足够优势（${tiedReasons.join('，')}），继续保持当前线上模型。` };
+  return {
+    verdict: 'tied_keep_active',
+    verdictReason: `Shadow 模型与当前线上模型尚未拉开足够优势（${tiedReasons.join('，')}），继续保持当前线上模型。`,
+  };
 }
 
 export function evaluateShadowCalibrationPkFromCases(
@@ -234,9 +244,8 @@ export function assertCognitionTristateInvariant(result: CognitionHardGateResult
   return { ok: mislabeled.size === 0, mislabeledKcIds: [...mislabeled].sort() };
 }
 
-function validateExtraGateCount(raw: number | undefined, name: string): number {
-  if (raw === undefined) return 0;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 0) {
+function validateExtraGateCount(raw = 0, name: string): number {
+  if (!validGateCount(raw)) {
     throw new RangeError(`Invalid hard gate audit count for ${name}: expected a non-negative integer`);
   }
   return raw;

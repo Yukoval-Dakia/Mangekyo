@@ -169,66 +169,6 @@ export function paidScoutInput(candidate: Json, action: ReviewAction) {
   return estimateScoutTokens(JSON.stringify(input)) <= scoutTokenCeiling ? input : undefined;
 }
 
-export function coverage(visible: number, candidates: number, limit: number) {
-  if (visible === 0) return candidates === 0 ? 'empty' : 'unavailable';
-  return candidates > limit || visible < candidates ? 'partial' : 'available';
-}
-
-export function researchTriageRequest(input: {
-  prefix: Omit<TriageSnapshot, 'events'>;
-  events: Record<string, Json>;
-  olderCandidate?: Json | undefined;
-  settingsRevision: number;
-  overview: unknown;
-  retention: { state: string };
-  recentWindow: number;
-  todoCoverage: string;
-  inventoryCoverage: string;
-  foregroundCoverage: string;
-  backgroundCoverage: string;
-  action?: ReviewAction | undefined;
-}) {
-  const { prefix, events, olderCandidate, settingsRevision, overview, retention, recentWindow, action } = input;
-  return {
-    stablePrefix: JSON.stringify({
-      ...prefix,
-      settings_revision: settingsRevision,
-      learning_overview: overview,
-      retention,
-      installed_template: {
-        id: REVIEW_TEMPLATE,
-        goal: reviewGoal,
-        worker_profile: 'deterministic_compute',
-        autonomy_tier: 1,
-        budget_cap: 0,
-      },
-      coverage: {
-        recent_attempts: recentWindow,
-        recent_todos: recentWindow,
-        todos: input.todoCoverage,
-        inventory: input.inventoryCoverage,
-        inventory_usage: 'unknown',
-        retention: retention.state,
-        preferences: 'unavailable',
-        forecasts: 'unavailable',
-        memos: 'unavailable',
-        signals: 'unavailable',
-        work: 'unavailable',
-      },
-    }),
-    deltaSuffix: JSON.stringify({
-      events,
-      older_candidate: olderCandidate,
-      wake_source: Object.values(events)
-        .map(e => (e as { kind: string }).kind)
-        .join(' '),
-      coverage: { foreground_digests: input.foregroundCoverage, background_digests: input.backgroundCoverage },
-      menu: action ? [noop, action] : [noop],
-      response_format: response(noop),
-    }),
-  };
-}
-
 function selectedAction(value: unknown, expected: ReviewAction | typeof noop) {
   if (!Array.isArray(value) || value.length !== 1) return false;
   const [action] = value;
@@ -275,32 +215,6 @@ export function researchDecisionWithMode(
 
 export function researchDecision(input: { snapshot: TriageSnapshot; action: ReviewAction | undefined }, raw?: string) {
   return researchDecisionWithMode(input, raw).decision;
-}
-
-export function projectResearchOverview(
-  {
-    goal,
-    tasks,
-  }: {
-    goal: { state: 'set'; text: string | null } | { state: 'empty' | 'unavailable' };
-    tasks: { state: string; items: readonly { title: string }[]; witnesses: readonly unknown[] } | { state: 'empty' | 'unavailable' };
-  },
-  detailLimit: number,
-  textSlice: (text: string, offset: number, limit: number) => { content: string; nextOffset: number | null },
-) {
-  const goalText = goal.state === 'set' && goal.text !== null ? textSlice(goal.text, 0, 240) : null;
-  return {
-    goal: goalText ? { ...goal, text: goalText.content, truncated: goalText.nextOffset !== null } : goal,
-    tasks:
-      'items' in tasks
-        ? {
-            state: tasks.items.length > detailLimit ? 'partial' : tasks.state,
-            items: tasks.items
-              .slice(0, detailLimit)
-              .map((task, idx) => ({ ...task, title: textSlice(task.title, 0, 80).content, witness: tasks.witnesses[idx] })),
-          }
-        : { state: tasks.state === 'empty' ? 'unknown' : tasks.state },
-  };
 }
 
 export function projectReviewTodo(todo: {

@@ -124,6 +124,31 @@ export function parseLiftVerdict(value: unknown): PlaybookLiftVerdict {
   return oneOf(value, ['verified', 'anti_verified', 'demoted', 'stale_review'], 'Lift 判定无效。');
 }
 
+function playbookScope(value: unknown = {}): Playbook['scope'] {
+  const { subject, context, triggerConcepts } = record(value);
+  return {
+    ...(typeof subject === 'string' && subject.trim() ? { subject: text(subject, 80) } : {}),
+    ...(typeof context === 'string' && context.trim() ? { context: text(context, 120) } : {}),
+    triggerConcepts: Array.isArray(triggerConcepts) ? triggerConcepts.map(i => text(i, 80)).slice(0, 16) : [],
+  };
+}
+
+function dedupMetadata(value: unknown, legacy: boolean): PlaybookDedupMeta {
+  if (value === undefined) return { origin: legacy ? 'weekly_reflection' : 'system_distilled', mergeCount: 0, conflictsWith: [] };
+  const { origin: rawOrigin, conflictsWith: conflicts = [], learnerAuthored, mergeCount } = record(value);
+  const origin = oneOf<PlaybookOrigin>(rawOrigin,
+    ['system_distilled', 'learner_explicit', 'merged', 'weekly_reflection', 'weekly_audit'], '经验来源标记无效。');
+  if (!Array.isArray(conflicts) || conflicts.length > 16) throw new Error('冲突标记列表无效。');
+  const conflictsWith = conflicts.map(item => factId(text(item, 26)));
+  if (new Set(conflictsWith).size !== conflictsWith.length) throw new Error('冲突标记重复。');
+  return {
+    origin,
+    ...(origin === 'learner_explicit' || learnerAuthored === true ? { learnerAuthored: true } : {}),
+    mergeCount: integer(mergeCount ?? 0, 0),
+    conflictsWith,
+  };
+}
+
 export function playbook(value: unknown, options?: { readonly allowStatus?: boolean }): Playbook {
   const input = record(value);
   if (Object.keys(input).some(field => !PLAYBOOK_FIELDS.has(field))) throw new Error('反思提案含未知字段。');
@@ -133,43 +158,17 @@ export function playbook(value: unknown, options?: { readonly allowStatus?: bool
 
   const reflection = record(input.reflection);
   const legacy = input.polarity === undefined;
-  const polarity: PlaybookPolarity = legacy ? 'effective' : oneOf(input.polarity, ['effective', 'anti_pattern'], '经验极性须为 effective 或 anti_pattern。');
-  const actionHow = input.action_how === undefined ? steps(input.strategy_steps) : steps(input.action_how);
-  const mirroredSteps = input.strategy_steps === undefined ? actionHow : steps(input.strategy_steps);
-  const scopeInput = input.scope === undefined ? {} : record(input.scope);
-  const scope = {
-    ...(typeof scopeInput.subject === 'string' && scopeInput.subject.trim() ? { subject: text(scopeInput.subject, 80) } : {}),
-    ...(typeof scopeInput.context === 'string' && scopeInput.context.trim() ? { context: text(scopeInput.context, 120) } : {}),
-    triggerConcepts: Array.isArray(scopeInput.triggerConcepts) ? scopeInput.triggerConcepts.map(i => text(i, 80)).slice(0, 16) : [],
-  };
+  const polarity: PlaybookPolarity = legacy ? 'effective'
+    : oneOf(input.polarity, ['effective', 'anti_pattern'], '经验极性须为 effective 或 anti_pattern。');
+  const { strategy_steps, action_how = strategy_steps, governance = {} } = input;
+  const actionHow = steps(action_how);
+  const mirroredSteps = strategy_steps === undefined ? actionHow
+    : strategy_steps === action_how ? actionHow.slice() : steps(strategy_steps);
+  const scope = playbookScope(input.scope);
   const evidenceRefs = witnessList(reflection.evidence_refs !== undefined ? reflection.evidence_refs : input.evidence_refs);
-
-  const dedupMeta: PlaybookDedupMeta = input.dedup_meta === undefined
-    ? { origin: legacy ? 'weekly_reflection' : 'system_distilled', mergeCount: 0, conflictsWith: [] }
-    : (() => {
-        const d = record(input.dedup_meta);
-        const origin = oneOf<PlaybookOrigin>(d.origin, ['system_distilled', 'learner_explicit', 'merged', 'weekly_reflection', 'weekly_audit'], '经验来源标记无效。');
-        const rawConflicts = d.conflictsWith;
-        let conflictsWith: FactId[] = [];
-        if (rawConflicts !== undefined) {
-          if (!Array.isArray(rawConflicts) || rawConflicts.length > 16) throw new Error('冲突标记列表无效。');
-          conflictsWith = rawConflicts.map(item => factId(text(item, 26)));
-          if (new Set(conflictsWith).size !== conflictsWith.length) throw new Error('冲突标记重复。');
-        }
-        return {
-          origin,
-          ...(origin === 'learner_explicit' || d.learnerAuthored === true ? { learnerAuthored: true } : {}),
-          mergeCount: integer(d.mergeCount ?? 0, 0),
-          conflictsWith,
-        };
-      })();
-
-  const govInput = input.governance === undefined ? undefined : record(input.governance);
-  const ttlUntil = govInput ? isoOrUndefined(govInput.ttlUntil) : undefined;
-  const governance: PlaybookGovernance = govInput
-    ? { ...(govInput.sticky === true ? { sticky: true } : {}), ...(govInput.learnerPin === true ? { learnerPin: true } : {}), ...(ttlUntil ? { ttlUntil } : {}) }
-    : {};
-
+  const dedupMeta = dedupMetadata(input.dedup_meta, legacy);
+  const { sticky, learnerPin, ttlUntil: rawTtl } = record(governance);
+  const ttlUntil = isoOrUndefined(rawTtl);
   const liftInput = stripStatus || input.lift === undefined ? undefined : record(input.lift);
   const lift: PlaybookLiftSummary | undefined = liftInput
     ? {
@@ -188,7 +187,8 @@ export function playbook(value: unknown, options?: { readonly allowStatus?: bool
     strategyId: text(input.strategyId, 160),
     category: 'craft',
     polarity,
-    status: stripStatus || input.status === undefined ? 'candidate' : oneOf(input.status, ['candidate', 'verified', 'disputed', 'stale_review', 'demoted'], '经验状态无效。'),
+    status: stripStatus || input.status === undefined ? 'candidate'
+      : oneOf(input.status, ['candidate', 'verified', 'disputed', 'stale_review', 'demoted'], '经验状态无效。'),
     scope,
     preconditions: steps(input.preconditions),
     trigger_when: input.trigger_when === undefined ? [] : steps(input.trigger_when, true),
@@ -198,7 +198,11 @@ export function playbook(value: unknown, options?: { readonly allowStatus?: bool
     exit_conditions: steps(input.exit_conditions),
     evidence_refs: evidenceRefs,
     dedup_meta: dedupMeta,
-    governance,
+    governance: {
+      ...(sticky === true ? { sticky } : {}),
+      ...(learnerPin === true ? { learnerPin } : {}),
+      ...(ttlUntil ? { ttlUntil } : {}),
+    },
     reflection: { rationale: text(reflection.rationale), metric: text(reflection.metric), evidence_refs: evidenceRefs },
     ...(lift ? { lift } : {}),
   };

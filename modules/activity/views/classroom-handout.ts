@@ -222,9 +222,10 @@ export function buildFallbackHandout(
   return buildHandoutFromDrafts(drafts, { presentFirst: true, ...(preparedByJobId ? { preparedByJobId } : {}) });
 }
 
-function normalizeDraftStrict(raw: unknown, fallbackId: string, op: string): HandoutBlock {
-  if (!optionalRecord(raw)) throw new ClassroomValidationError(`${op} 操作必须提供 block 对象。`);
-  try { return normalizeHandoutBlockDraft(raw, fallbackId, 'unpresented'); }
+function normalizeDraftStrict(raw: unknown, fallbackId: string, op: 'insert' | 'replace'): HandoutBlock {
+  const draft = optionalRecord(raw);
+  if (!draft) throw new ClassroomValidationError(`${op} 操作必须提供 block 对象。`);
+  try { return normalizeHandoutBlockDraft(op === 'replace' ? { ...draft, id: fallbackId } : draft, fallbackId); }
   catch (err) {
     if (err instanceof ClassroomValidationError || err instanceof ClassroomConflict) throw err;
     throw new ClassroomValidationError(err instanceof Error ? err.message : '讲义块数据无效。');
@@ -235,6 +236,15 @@ function findBlockIndex(blocks: readonly HandoutBlock[], blockId: string, missin
   const idx = blocks.findIndex(b => b.id === blockId);
   if (idx < 0) throw new ClassroomConflict(missingMessage);
   return idx;
+}
+
+const wasPresented = (block: HandoutBlock) => block.status === 'presented' || block.status === 'answered';
+function insertionIndex(blocks: readonly HandoutBlock[], anchor: unknown): number {
+  if (anchor === undefined) return blocks.length;
+  if (!isNonEmptyString(anchor)) throw new ClassroomValidationError('insert 操作的 afterBlockId 必须是非空字符串。');
+  const index = findBlockIndex(blocks, anchor, `找不到插入锚点块：${anchor}`) + 1;
+  if (blocks.findLastIndex(wasPresented) >= index) throw new ClassroomConflict('不能在已呈现或已作答的冻结块之前插入新块。');
+  return index;
 }
 
 function editableBlock<K extends HandoutBlock['kind']>(
@@ -259,15 +269,7 @@ export function applyHandoutPatch(
     const op = optionalRecord(ops[i]);
     if (!op || typeof op.op !== 'string' || !validPatchOps.has(op.op)) throw new ClassroomValidationError(`第 ${i + 1} 项讲义修订操作无效。`);
     if (op.op === 'insert') {
-      if (op.afterBlockId !== undefined && !isNonEmptyString(op.afterBlockId)) {
-        throw new ClassroomValidationError('insert 操作的 afterBlockId 必须是非空字符串。');
-      }
-      const insertAt = op.afterBlockId === undefined
-        ? blocks.length
-        : findBlockIndex(blocks, op.afterBlockId, `找不到插入锚点块：${op.afterBlockId}`) + 1;
-      if (blocks.slice(insertAt).some(b => b.status === 'presented' || b.status === 'answered')) {
-        throw new ClassroomConflict('不能在已呈现或已作答的冻结块之前插入新块。');
-      }
+      const insertAt = insertionIndex(blocks, op.afterBlockId);
       if (blocks.length >= 32) throw new ClassroomConflict('讲义块数量已达上限。');
       const rawDraftId = optionalRecord(op.block)?.id;
       const draftId = isNonEmptyString(rawDraftId) ? rawDraftId.trim() : undefined;
@@ -281,25 +283,22 @@ export function applyHandoutPatch(
     const idx = findBlockIndex(blocks, op.targetBlockId, `找不到目标讲义块：${op.targetBlockId}`);
     const target = blocks[idx]!;
     if (op.op === 'present') {
-      if (target.status === 'presented' || target.status === 'answered') continue;
+      if (wasPresented(target)) continue;
       if (target.status === 'skipped') throw new ClassroomConflict(`讲义块「${target.title}」已跳过，不可再标记呈现。`);
       blocks[idx] = { ...target, status: 'presented', frozenAtRev: nextRev };
-      changed.push(target.id);
-      continue;
-    }
-    if (target.status !== 'unpresented') throw new ClassroomConflict(`讲义块「${target.title}」已呈现或已作答，严格冻结不可修改。`);
-    if (op.op === 'delete') {
+    } else if (target.status !== 'unpresented') {
+      throw new ClassroomConflict(`讲义块「${target.title}」已呈现或已作答，严格冻结不可修改。`);
+    } else if (op.op === 'delete') {
       if (blocks.length <= 1) throw new ClassroomConflict('讲义至少保留一个块。');
       blocks.splice(idx, 1);
     } else if (op.op === 'skip') {
       blocks[idx] = { ...target, status: 'skipped', updatedByAiRev: nextRev };
     } else {
-      const replacement = optionalRecord(op.block);
-      blocks[idx] = { ...normalizeDraftStrict(replacement ? { ...replacement, id: target.id } : op.block, target.id, 'replace'), updatedByAiRev: nextRev };
+      blocks[idx] = { ...normalizeDraftStrict(op.block, target.id, 'replace'), updatedByAiRev: nextRev };
     }
     changed.push(target.id);
   }
-  return changed.length ? { handout: { ...doc, rev: nextRev, blocks }, changedBlockIds: changed } : { handout: doc, changedBlockIds: [] };
+  return { handout: changed.length ? { ...doc, rev: nextRev, blocks } : doc, changedBlockIds: changed };
 }
 
 export function presentHandoutBlock(
@@ -369,7 +368,7 @@ export function markHandoutBlockDistilled(doc: HandoutDocument, blockId: string,
 export const freezeHandoutArchive = (doc: HandoutDocument, frozenAt: string): HandoutDocument =>
   doc.archivedSnapshot ? doc : {
     ...doc,
-    blocks: doc.blocks.map(b => (b.status === 'presented' || b.status === 'answered' ? { ...b, frozenAtRev: b.frozenAtRev ?? doc.rev } : b)),
+    blocks: doc.blocks.map(b => (wasPresented(b) ? { ...b, frozenAtRev: b.frozenAtRev ?? doc.rev } : b)),
     archivedSnapshot: { frozenAt, rev: doc.rev },
   };
 
@@ -441,7 +440,7 @@ export const syncHandoutSteps = (doc: HandoutDocument, lastTurnId: FactId) =>
   doc.blocks.map(b => ({
     id: b.id, title: b.title,
     status: b.status === 'unpresented' ? ('pending' as const) : b.status === 'skipped' ? ('skipped' as const) : ('presented' as const),
-    ...(b.status === 'presented' || b.status === 'answered' ? { turnId: lastTurnId } : {}),
+    ...(wasPresented(b) ? { turnId: lastTurnId } : {}),
   }));
 
 export function composeClassroomChatPrompt(

@@ -187,7 +187,7 @@ function createKbIndex(snapshot: KbGardeningSnapshot) {
 
 type KbIndex = ReturnType<typeof createKbIndex>;
 const authored = (page?: KbTextbookPageInput) => Boolean(page?.userAuthoredBlockIds?.length);
-function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex, verified: Map<string, FactId>): KbEntropyRadarReport {
+function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex) {
   const { requiredPurpose, entityById, pageById, questionById, edgeById, isRevoked, resolveRedirect, visible, allowed } = ctx;
   const nowMs = parseIsoMs(snapshot.nowIso, 'nowIso');
   const staleDraftDays = Math.max(1, Math.floor(snapshot.thresholds?.staleDraftDays ?? 30));
@@ -202,6 +202,8 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex, verified: Ma
     ...(snapshot.revokedIds !== undefined ? { revokedIds: snapshot.revokedIds } : {}),
   });
 
+  const verified = new Map<string, FactId>();
+  const replaceable: KbEdgeInput[] = [];
   const referenced = new Set<FactId>();
   const authoredConcepts = new Set<FactId>();
   const danglingById = new Map<string, KbDanglingReference>();
@@ -237,6 +239,7 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex, verified: Ma
     const revoked = isRevoked(edge.id);
     if (!revoked) {
       if (edge.verified) getOrInit(verified, edgeKey(edge), () => edge.id);
+      else if (!edge.sticky) replaceable.push(edge);
       referenced.add(edge.fromId);
       referenced.add(edge.toId);
     }
@@ -293,12 +296,13 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex, verified: Ma
   }
   coarseConcepts.sort((l, r) => r.linkedQuestionCount - l.linkedQuestionCount || compareText(l.conceptId, r.conceptId));
 
-  return {
+  const radar: KbEntropyRadarReport = {
     scannedAt: snapshot.nowIso, duplicateConcepts,
     danglingReferences: [...danglingById.values()].sort((l, r) => compareText(l.id, r.id)),
     staleUnusedDrafts, compressionCandidates: compression.candidates, coarseConcepts,
     excludedCount: excludedCount + compression.excludedCount,
   };
+  return { radar, verified, replaceable };
 }
 
 function collectCompression(snapshot: KbGardeningSnapshot, ctx: KbIndex, authoredConcepts: ReadonlySet<FactId>) {
@@ -336,16 +340,47 @@ function collectCompression(snapshot: KbGardeningSnapshot, ctx: KbIndex, authore
   return { candidates: compressionCandidates, excludedCount };
 }
 
+type CrystalRef = Omit<KbMistakeSignal['evidence'][number], 'direction'>;
+function supportedMistake(signal: KbMistakeSignal, outcomes: ReadonlyMap<FactId, KbAttemptOutcome>) {
+  if (signal.forgotten || signal.superseded || !purposeAllowed(signal.purpose, 'teaching') || !signal.text.trim()) return;
+  let supportMargin = 0;
+  const validRefs: CrystalRef[] = [];
+  for (const { id, rev, itemId, direction } of signal.evidence) {
+    if (direction === 'contradict') supportMargin -= 1;
+    if (direction !== 'support') continue;
+    supportMargin += 1;
+    const outcome = outcomes.get(id);
+    if (outcome && purposeAllowed(outcome.purpose, 'teaching') && outcome.rev >= rev && outcome.incorrectItems.includes(itemId))
+      validRefs.push({ id, rev: outcome.rev, epoch: outcome.epoch, itemId });
+  }
+  const patternKey = patternKeyOf(signal.text);
+  if (supportMargin <= 0 || !validRefs.length || !patternKey) return;
+  return { patternKey, grams: charBigrams(patternKey), text: signal.text, stage: signal.errorStage?.trim() || undefined, validRefs };
+}
+
+type CrystalGroup = {
+  conceptId: FactId; patternKey: string; grams: ReadonlySet<string>; text: string;
+  stages: Set<string>; anchored: boolean; attempts: Map<FactId, CrystalRef>;
+};
+type CandidateSignal = NonNullable<ReturnType<typeof supportedMistake>> & { conceptId: FactId };
+function closestCluster(item: CandidateSignal, clusters: readonly CrystalGroup[] = []) {
+  let best: CrystalGroup | undefined;
+  let bestScore = -1;
+  for (const cluster of clusters) {
+    const score = bigramDice(item.grams, cluster.grams);
+    if (score < (item.stage && cluster.stages.has(item.stage) ? 0.35 : 0.55)) continue;
+    const preferred = best && Math.abs(score - bestScore) <= 1e-9 &&
+      (cluster.anchored !== best.anchored ? cluster.anchored : compareText(cluster.patternKey, best.patternKey) < 0);
+    if (score > bestScore + 1e-9 || preferred) [best, bestScore] = [cluster, score];
+  }
+  return best;
+}
+
 function groupMistakes(snapshot: KbGardeningSnapshot, { resolveRedirect }: KbIndex) {
   // Mistake crystals: one rebuildable rule per concept + fuzzy error cluster, grounded in >= 3 graded attempts.
   const minAttempts = Math.max(3, Math.floor(snapshot.thresholds?.crystalMinAttempts ?? 3));
   const outcomes = indexLatestById(snapshot.attemptOutcomes);
   const crystals = indexLatestById(snapshot.crystals);
-  type Ref = { id: FactId; rev: number; epoch: string; itemId: string };
-  type CrystalGroup = {
-    conceptId: FactId; patternKey: string; grams: ReadonlySet<string>; text: string;
-    stages: Set<string>; anchored: boolean; attempts: Map<FactId, Ref>;
-  };
   const groups = new Map<string, CrystalGroup>();
   const clustersByConcept = new Map<FactId, CrystalGroup[]>();
   const registerGroup = (conceptId: FactId, patternKey: string, grams: ReadonlySet<string>, anchored: boolean) => {
@@ -358,9 +393,6 @@ function groupMistakes(snapshot: KbGardeningSnapshot, { resolveRedirect }: KbInd
     if (c.withdrawn === 'revoked' || !c.patternKey || groups.has(`${c.conceptId}|${c.patternKey}`)) continue;
     registerGroup(c.conceptId, c.patternKey, charBigrams(c.patternKey), true);
   }
-  type CandidateSignal = Pick<CrystalGroup, 'conceptId' | 'patternKey' | 'grams' | 'text'> & {
-    stage: string | undefined; validRefs: Ref[];
-  };
   const attach = (group: CrystalGroup, item: CandidateSignal) => {
     if (!group.text) group.text = item.text;
     if (item.stage) group.stages.add(item.stage);
@@ -368,54 +400,31 @@ function groupMistakes(snapshot: KbGardeningSnapshot, { resolveRedirect }: KbInd
   };
   const fuzzyQueue: CandidateSignal[] = [];
   for (const signal of [...(snapshot.mistakeSignals ?? [])].sort((l, r) => compareText(l.id, r.id))) {
-    if (signal.forgotten || signal.superseded || !purposeAllowed(signal.purpose, 'teaching') || !signal.text.trim()) continue;
-    let supportMargin = 0;
-    const validRefs: Ref[] = [];
-    for (const ref of signal.evidence) {
-      if (ref.direction === 'contradict') { supportMargin -= 1; continue; }
-      if (ref.direction !== 'support') continue;
-      supportMargin += 1;
-      const outcome = outcomes.get(ref.id);
-      if (outcome && purposeAllowed(outcome.purpose, 'teaching') && outcome.rev >= ref.rev && outcome.incorrectItems.includes(ref.itemId)) {
-        validRefs.push({ id: ref.id, rev: outcome.rev, epoch: outcome.epoch, itemId: ref.itemId });
-      }
-    }
-    const patternKey = patternKeyOf(signal.text);
-    if (supportMargin <= 0 || !validRefs.length || !patternKey) continue;
-    const grams = charBigrams(patternKey);
-    const stage = signal.errorStage?.trim() || undefined;
+    const candidate = supportedMistake(signal, outcomes);
+    if (!candidate) continue;
     for (const rawConcept of signal.conceptIds) {
       const { resolved, allAuthorized } = resolveRedirect(rawConcept);
       if (!allAuthorized || resolved.finalId === null) continue;
-      const item = { conceptId: resolved.finalId, patternKey, grams, text: signal.text, stage, validRefs };
-      const exact = groups.get(`${item.conceptId}|${patternKey}`);
+      const item = { ...candidate, conceptId: resolved.finalId };
+      const exact = groups.get(`${item.conceptId}|${item.patternKey}`);
       if (exact) attach(exact, item);
       else fuzzyQueue.push(item);
     }
   }
   for (const item of fuzzyQueue) {
-    let best: CrystalGroup | undefined;
-    let bestScore = -1;
-    for (const cluster of clustersByConcept.get(item.conceptId) ?? []) {
-      const score = bigramDice(item.grams, cluster.grams);
-      if (score < 0.55 && !(item.stage && cluster.stages.has(item.stage) && score >= 0.35)) continue;
-      const preferred = best && Math.abs(score - bestScore) <= 1e-9 &&
-        (cluster.anchored !== best.anchored ? cluster.anchored : compareText(cluster.patternKey, best.patternKey) < 0);
-      if (score > bestScore + 1e-9 || preferred) [best, bestScore] = [cluster, score];
-    }
+    const best = closestCluster(item, clustersByConcept.get(item.conceptId));
     attach(best ?? registerGroup(item.conceptId, item.patternKey, item.grams, false), item);
   }
   return { groups, crystals, minAttempts };
 }
 
-function greenActions(green: GardeningGreenAction[]) {
-  return (
-    actionId: string, actionKind: GardeningGreenActionKind, targetKind: GardeningGreenAction['targetKind'],
-    targetId: FactId, title: string, reason: string, undo_token: string, preview: GardeningGreenAction['preview'], suggestedCommand: string,
-  ) => green.push({
-    actionId, tier: 'green', actionKind, targetKind, targetId, title, reason, reversible: true, undo_token, preview, suggestedCommand,
-  });
-}
+const greenActions = (green: GardeningGreenAction[]) => (
+  actionId: string, actionKind: GardeningGreenActionKind, targetKind: GardeningGreenAction['targetKind'],
+  targetId: FactId, title: string, reason: string, undoKey: string, preview: GardeningGreenAction['preview'], suggestedCommand: string,
+) => green.push({
+  actionId, tier: 'green', actionKind, targetKind, targetId, title, reason, reversible: true,
+  undo_token: `undo:kb-garden:${actionKind}:${undoKey}`, preview, suggestedCommand,
+});
 
 function planCrystals(snapshot: KbGardeningSnapshot, ctx: KbIndex, addGreen: ReturnType<typeof greenActions>) {
   const { crystals, groups, minAttempts } = groupMistakes(snapshot, ctx);
@@ -428,12 +437,11 @@ function planCrystals(snapshot: KbGardeningSnapshot, ctx: KbIndex, addGreen: Ret
     const sourceRefs = [...group.attempts.values()].sort((l, r) => compareText(l.id, r.id)).slice(0, 8);
     const sameSet = Boolean(existing && existing.sourceRefs.length === sourceRefs.length &&
       sourceRefs.every(ref => existing.sourceRefs.some(s => s.id === ref.id && s.rev === ref.rev && s.epoch === ref.epoch)));
-    if ((existing?.withdrawn === 'learner' && sameSet) || (existing && !existing.withdrawn && sameSet && existing.rule === rule)) continue;
+    if (existing && sameSet && (existing.withdrawn === 'learner' || (!existing.withdrawn && existing.rule === rule))) continue;
     addGreen(`green:crystal:${crystalId}:${existing?.rev ?? 'new'}`, 'publish_mistake_crystal', 'crystal', crystalId,
       existing ? '更新一条错因规律' : '整理出一条错因规律',
       `同一概念下已有 ${group.attempts.size} 次同模式失分作答，已凝练成可重建的错因规律（可 7 天内撤销）`,
-      `undo:kb-garden:publish_mistake_crystal:${crystalId}`,
-      { crystalId, conceptId: group.conceptId, patternKey: group.patternKey, rule, sourceRefs,
+      crystalId, { crystalId, conceptId: group.conceptId, patternKey: group.patternKey, rule, sourceRefs,
         ...(existing ? { expectedRev: existing.rev } : {}) },
       'companion.publishMistakeCrystal');
   }
@@ -443,7 +451,7 @@ function planCrystals(snapshot: KbGardeningSnapshot, ctx: KbIndex, addGreen: Ret
     if (group && group.attempts.size >= minAttempts) continue;
     addGreen(`green:retire_crystal:${crystal.id}`, 'retire_mistake_crystal', 'crystal', crystal.id, '退库一条失去足够依据的错因规律',
       '支撑这条规律的原始作答已不足三次，已退出使用并保留溯源（来源撤权导致的退库不可撤销）',
-      `undo:kb-garden:retire_mistake_crystal:${crystal.id}`, { crystalId: crystal.id, expectedRev: crystal.rev },
+      crystal.id, { crystalId: crystal.id, expectedRev: crystal.rev },
       'companion.publishMistakeCrystal');
   }
 }
@@ -451,9 +459,7 @@ function planCrystals(snapshot: KbGardeningSnapshot, ctx: KbIndex, addGreen: Ret
 /** Build deterministic green/yellow/red autonomy gardening plan from snapshot with strict sticky & user-textbook guardrails. */
 export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningInboxPlan {
   const ctx = createKbIndex(snapshot);
-  const { entityById, edgeById, isRevoked } = ctx;
-  const verified = new Map<string, FactId>();
-  const radar = scanWithIndex(snapshot, ctx, verified);
+  const { radar, verified, replaceable } = scanWithIndex(snapshot, ctx);
   const green: GardeningGreenAction[] = [];
   const yellow: GardeningYellowProposal[] = [];
   const red: GardeningRedGuard[] = [];
@@ -473,23 +479,22 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
   });
   const addGreen = greenActions(green);
 
-  for (const dup of radar.duplicateConcepts) {
-    const keepEntity = entityById.get(dup.recommendedKeepId)!;
-    const mergeEntity = entityById.get(dup.recommendedMergeId)!;
+  radar.duplicateConcepts.forEach(function planMerge(dup) {
+    const keepEntity = ctx.entityById.get(dup.recommendedKeepId)!;
+    const mergeEntity = ctx.entityById.get(dup.recommendedMergeId)!;
     const [mergeName, keepName] = [mergeEntity.canonicalName, keepEntity.canonicalName];
     if (mergeEntity.sticky === true) {
       addRed(`red:sticky_merge:${dup.pairKey}`, 'sticky_protected', 'entity', dup.recommendedMergeId, mergeName,
         'merge_duplicate_concepts', `重复概念候选「${mergeName}」已设置 sticky 保护，严禁自动或批量合出`);
-      continue;
+      return;
     }
     if (exactlyEquivalent(mergeEntity, keepEntity) && mergeEntity.learnerAuthored === false) {
       const addAlias = keepEntity.sticky !== true && keepEntity.learnerAuthored === false;
       addGreen(`green:alias:${dup.pairKey}`, 'normalize_equivalent_alias', 'entity', dup.recommendedMergeId,
         addAlias ? '归并等价名称并补入别名' : '归并等价名称',
         '两个概念的名称规范化后完全等价，已静默归并为同一概念（可 7 天内撤销）',
-        `undo:kb-garden:normalize_equivalent_alias:${dup.pairKey}`,
-        { keepId: dup.recommendedKeepId, alias: mergeName, addAlias }, 'content.normalizeEquivalentEntity');
-      continue;
+        dup.pairKey, { keepId: dup.recommendedKeepId, alias: mergeName, addAlias }, 'content.normalizeEquivalentEntity');
+      return;
     }
     const protection = keepEntity.sticky === true ? '（保留侧已置顶保护）' : '';
     const targetIds: KbGardeningDuplicateTargetIds = [dup.recommendedMergeId, dup.recommendedKeepId];
@@ -500,9 +505,9 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
         keepEntityName: keepName, mergeEntityName: mergeName,
         similarityScore: dup.score, crossSource: dup.crossSource, sources: dup.sources,
       });
-  }
+  });
 
-  for (const f of radar.danglingReferences) {
+  radar.danglingReferences.forEach(function planReference(f) {
     const title = f.holderTitle ?? `${f.holderKind}:${f.holderId}`;
     const action = f.reason === 'redirected_entity' ? 'repoint_redirected_reference' : 'cleanup_dangling_reference';
     if (f.sticky) {
@@ -513,16 +518,16 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
       addRed(`red:user_textbook_ref:${f.id}`, 'user_authored_textbook_protected', f.holderKind, f.holderId, title, action,
         `教材页「${title}」包含用户原创正文块，严禁自动改写或清理其引用`);
     }
-    if (f.sticky || f.hasUserAuthoredContent === true) continue;
+    if (f.sticky || f.hasUserAuthoredContent === true) return;
     const refPath = `${f.holderKind} ${f.holderId}.${f.field}`;
     if (f.holderKind === 'edge' && f.reason === 'revoked') {
       addGreen(`green:retire_edge:${f.id}`, 'retire_invalid_edge', 'edge', f.holderId, '退休一条目标已失效的知识边',
         '这条知识关系指向的目标已撤权或删除，已标为失效并保留历史（可 7 天内撤销）',
-        `undo:kb-garden:retire_invalid_edge:${f.id}`, { goneTargetId: f.targetId, reasonCode: 'revoked' }, 'content.withdrawKnowledgeEdge');
+        f.id, { goneTargetId: f.targetId, reasonCode: 'revoked' }, 'content.withdrawKnowledgeEdge');
     } else if (f.reason === 'redirected_entity' && f.resolvedTargetId !== undefined) {
       addGreen(`green:repoint:${f.id}`, 'repoint_redirected_reference', f.holderKind, f.holderId, `改指已合并引用：${title}`,
         `${refPath} 指向已合并实体 ${f.targetId}，可安全可逆改指至 ${f.resolvedTargetId}`,
-        `undo:kb-garden:repoint_redirected_reference:${f.holderKind}:${f.holderId}:${f.field}:${f.targetId}->${f.resolvedTargetId}`,
+        `${f.holderKind}:${f.holderId}:${f.field}:${f.targetId}->${f.resolvedTargetId}`,
         { fromTargetId: f.targetId, toTargetId: f.resolvedTargetId, ...(f.redirectChain ? { redirectChain: f.redirectChain } : {}) },
         'content.repointReference');
     } else {
@@ -530,15 +535,14 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
         `${refPath} 指向${f.reason === 'revoked' ? '已撤权' : '不存在的'}目标 ${f.targetId}，待人工确认清理`,
         'content.cleanupReference', [f.holderId, f.targetId], { danglingReferenceId: f.id, danglingReason: f.reason });
     }
-  }
+  });
 
-  for (const edge of edgeById.values()) {
-    if (edge.verified || edge.sticky || isRevoked(edge.id)) continue;
+  for (const edge of replaceable) {
     const supersededBy = verified.get(edgeKey(edge));
     if (!supersededBy) continue;
     addGreen(`green:supersede_edge:${edge.id}`, 'retire_invalid_edge', 'edge', edge.id, '用更新的实证关系替代旧关系',
       '同一对概念之间已有更强的实证边，旧边已标为被替代并保留历史（可 7 天内撤销）',
-      `undo:kb-garden:retire_invalid_edge:${edge.id}`, { supersededBy, reasonCode: 'superseded' }, 'content.withdrawKnowledgeEdge');
+      edge.id, { supersededBy, reasonCode: 'superseded' }, 'content.withdrawKnowledgeEdge');
   }
 
   planCrystals(snapshot, ctx, addGreen);
@@ -556,7 +560,7 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
       addGreen(`green:archive_draft:${draft.assetKind}:${draft.assetId}`, 'archive_stale_unused_draft', draft.assetKind,
         draft.assetId, `归档闲置草稿：${draft.title}`,
         `草稿「${draft.title}」已闲置 ${draft.ageDays} 天且零引用、零作答，可逆归档（非永久删除）`,
-        `undo:kb-garden:archive_stale_unused_draft:${draft.assetKind}:${draft.assetId}:${draft.rev ?? 'draft'}`,
+        `${draft.assetKind}:${draft.assetId}:${draft.rev ?? 'draft'}`,
         { previousStatus: 'draft', nextStatus: 'archived' }, 'content.archiveDraft');
     }
   }

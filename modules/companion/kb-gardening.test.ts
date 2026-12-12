@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { factId, type FactId } from '@mangekyo/kernel';
+import { factId, stableId, type FactId } from '@mangekyo/kernel';
 import { buildKbGardeningPlan } from './views/kb-gardening.ts';
 import { findDuplicateEntityCandidates, followEntityRedirect, lexicalNgramDice, resolveKnowledgeEntity, type ResolvableEntityInput } from '@mangekyo/module-content/views/entity-resolver'; 
 describe('Wave Feature-4 W4-Content: entity resolver & kb gardening', () => {
@@ -46,6 +46,29 @@ describe('园艺计划与授权边界', () => {
     expect(plan.radar.excludedCount).toBe(2);
     expect(plan.radar.coarseConcepts[0]?.linkedQuestionCount).toBe(1);
     expect(plan.radar.staleUnusedDrafts).toEqual([]);
+  });
+
+  it('先用精确命中建立阶段，再归并同阶段近似错因，只引用仍授权且判错的最新作答', () => {
+    const patternKey = 'abcde';
+    const crystalId = factId(stableId('mistake-crystal', concept.id, patternKey));
+    const signal = { rev: 1, epoch: '0', purpose: ['teaching'], errorStage: 'execution', conceptIds: [concept.id] };
+    const support = (n: number) => ({ id: id(n), rev: 1, epoch: '0', itemId: 'q1', direction: 'support' });
+    const plan = buildKbGardeningPlan({
+      nowIso, requiredPurpose: 'storage', entities: [concept],
+      crystals: [{ id: crystalId, rev: 5, conceptId: concept.id, patternKey, rule: '旧规律', sourceRefs: [] }],
+      attemptOutcomes: [3, 4, 5, 6, 7, 8].map(n => ({
+        id: id(n), rev: 2, epoch: '9', incorrectItems: n === 7 ? [] : ['q1'], purpose: n === 6 ? ['storage'] : ['teaching'],
+      })),
+      mistakeSignals: [
+        { ...signal, id: id(10), text: 'abcxy', evidence: [support(3)] },
+        { ...signal, id: id(11), text: patternKey, evidence: [4, 5, 6, 7].map(support) },
+        { ...signal, id: id(12), text: patternKey, evidence: [support(8), { ...support(3), direction: 'contradict' }] },
+      ],
+    });
+    expect(plan.green).toMatchObject([{
+      targetId: crystalId, undo_token: `undo:kb-garden:publish_mistake_crystal:${crystalId}`,
+      preview: { expectedRev: 5, patternKey, sourceRefs: [3, 4, 5].map(n => ({ id: id(n), rev: 2, epoch: '9', itemId: 'q1' })) },
+    }]);
   });
 
   it('用途不足的原创页仍阻止归档和覆写，已归档页不计引用，重定向备注按标识排序', () => {

@@ -192,6 +192,28 @@ describe('record-flow formal assessment index characterization (MAN-167)', () =>
     },
   ];
 
+  it('keeps an incomplete item pending and credits only the positively weighted concept', () => {
+    const other = u('D2');
+    const paper = flowFact(PAPER, 'activity.workbookPaper', '2', {
+      questions: [{ id: 'i1', conceptIds: [C1, other] }],
+      assessmentRelease: { items: [{ itemId: 'i1', criteria: [
+        { criterionId: 'cr1', maximum: 2, kcLinks: [{ kcId: C1, weight: 1 }, { kcId: other, weight: 0 }] },
+        { criterionId: 'cr2', maximum: 1, kcLinks: [{ kcId: other, weight: 1 }] },
+      ] }] },
+    });
+    const snap = indexRecordFlowSnapshot([
+      ...facts.filter(f => f.id !== PAPER), paper, flowFact(other, 'content.asset', '1', { kind: 'concept' }),
+    ], [{
+      id: 'incomplete', slotType: 'activity.workbookFormalAssessment', slotKey: ATTEMPT,
+      value: { result: { submissionRef: { id: ATTEMPT }, outcomes: [
+        { itemId: 'i1', criterionId: 'cr1', state: 'scored', earned: 1, errorStage: 'modeling' },
+      ] } },
+    }]);
+    expect(projectRecordFlow(ATTEMPT, snap)?.attempts).toMatchObject([{ verdict: 'pending' }]);
+    expect(projectRecordFlow(C1, snap)?.attempts).toMatchObject([{ verdict: 'partial', scoreText: '1/2', errorStage: 'modeling' }]);
+    expect(projectRecordFlow(other, snap)?.attempts).toEqual([]);
+  });
+
   it('settles formal outcomes against release criteria before later rubric updates and keeps legacy items', () => {
     const snap = indexRecordFlowSnapshot(facts, derivations);
     const formal = snap.assessmentsByKey.get(`${ATTEMPT}:i1`);

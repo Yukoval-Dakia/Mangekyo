@@ -1,4 +1,4 @@
-import { factId, type FactId } from '@mangekyo/kernel';
+import { factId, isRecord, type FactId } from '@mangekyo/kernel';
 import { compressKeypointText, dedupeWitnesses, truncateCodepoints } from './recall-budget.ts';
 
 export { compressKeypointText };
@@ -50,8 +50,8 @@ export type RecallGraphSnapshot<Ref extends { id: string; rev: number }> = {
 };
 
 export function memoryHoldValue(input: unknown): { target: FactId; held: boolean } {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('暂不带入标记格式无效。');
-  const { target, held } = input as Record<string, unknown>;
+  if (!isRecord(input)) throw new Error('暂不带入标记格式无效。');
+  const { target, held } = input;
   if (typeof target !== 'string' || typeof held !== 'boolean') throw new Error('暂不带入标记缺少目标或状态。');
   return { target: factId(target), held };
 }
@@ -65,52 +65,52 @@ export function assembleKeypointBrief(input: {
   readonly byteBudget?: number;
 }): KeypointBrief {
   const omissions = new Map<OmissionCause, number>();
-  const count = (cause: OmissionCause, n = 1) => omissions.set(cause, (omissions.get(cause) ?? 0) + n);
+  const count = (cause: OmissionCause, n = 1) => {
+    omissions.set(cause, (omissions.get(cause) ?? 0) + n);
+  };
   for (const entry of input.dropped ?? []) count(entry.cause, entry.count);
 
   const seen = new Set<string>();
-  const hard: MemoryKeypoint[] = [];
-  const soft: MemoryKeypoint[] = [];
-  let bytes = 0;
   const budget = input.byteBudget ?? Number.MAX_SAFE_INTEGER;
   const hardShare = Math.floor(budget * 0.3);
+  const lanes = {
+    hard: { points: new Array<MemoryKeypoint>(), limit: HARD_LIMIT, chars: HARD_CHARS, share: hardShare, bytes: 0 },
+    soft: { points: new Array<MemoryKeypoint>(), limit: SOFT_LIMIT, chars: SOFT_CHARS, share: budget - hardShare, bytes: 0 },
+  };
+  const { hard, soft } = lanes;
 
-  for (const candidate of [...input.candidates].sort((a, b) => a.priority - b.priority)) {
-    if (candidate.lane === 'hard' && candidate.conclusionTier === 'inductive') continue;
-    const isHard = candidate.lane === 'hard';
-    const lane = isHard ? hard : soft;
-    if (lane.length >= (isHard ? HARD_LIMIT : SOFT_LIMIT)) {
-      count('budget');
-      continue;
-    }
-    if ((candidate.factRef && input.held.has(candidate.factRef.id)) || candidate.sourceRefs.some(ref => input.held.has(ref.id))) {
-      count('held');
-      continue;
-    }
-    const compressed = compressKeypointText(candidate.text, isHard ? HARD_CHARS : SOFT_CHARS);
-    if (!compressed.text) {
-      count('budget');
-      continue;
-    }
+  const held = ({ factRef, sourceRefs }: KeypointCandidate) =>
+    (factRef && input.held.has(factRef.id)) || sourceRefs.some(ref => input.held.has(ref.id));
+  const admit = (candidate: KeypointCandidate) => {
+    const lane = lanes[candidate.lane];
+    if (lane === hard && candidate.conclusionTier === 'inductive') return;
+    if (lane.points.length >= lane.limit) return count('budget');
+    if (held(candidate)) return count('held');
+    const compressed = compressKeypointText(candidate.text, lane.chars);
+    if (!compressed.text) return count('budget');
     const digest = `${candidate.lane}:${compressed.text}`;
-    if (seen.has(digest)) continue;
+    if (seen.has(digest)) return;
     seen.add(digest);
-    const laneBytes = lane.reduce((sum, item) => sum + Buffer.byteLength(item.text), 0);
     const itemBytes = Buffer.byteLength(compressed.text);
-    if (bytes + itemBytes > budget || laneBytes + itemBytes > (isHard ? hardShare : budget - hardShare)) {
-      count('budget');
-      continue;
-    }
-    bytes += itemBytes;
+    if (hard.bytes + soft.bytes + itemBytes > budget || lane.bytes + itemBytes > lane.share) return count('budget');
+    lane.bytes += itemBytes;
     const { priority: _priority, ...point } = candidate;
-    lane.push({ ...point, text: compressed.text, truncated: candidate.truncated || compressed.truncated });
-  }
+    lane.points.push({ ...point, text: compressed.text, truncated: candidate.truncated || compressed.truncated });
+  };
+  [...input.candidates].sort((a, b) => a.priority - b.priority).forEach(admit);
   return {
-    keypoints: [...hard, ...soft],
+    keypoints: [...hard.points, ...soft.points],
     graph: input.graph ?? { nodeCount: 0, edgeCount: 0, capped: false },
     omissions: [...omissions.entries()].map(([cause, n]) => ({ cause, count: n })),
-    stats: { hardCount: hard.length, softCount: soft.length, bytes },
+    stats: { hardCount: hard.points.length, softCount: soft.points.length, bytes: hard.bytes + soft.bytes },
   };
+}
+
+function relationText(edge: RecallGraphEdge, from: string, to: string) {
+  if (edge.relation === 'targets_concept' && edge.direction === 'out') return `当前对象涉及${to}`;
+  if (edge.relation === 'study_mark' && to !== '知识点') return `本题标过「${to}」`;
+  if (edge.relation === 'prereq_of') return `${edge.direction === 'in' ? to : from}是前置概念`;
+  return edge.relation === 'contrasts_with' ? `可对照${to}辨析` : '';
 }
 
 export function walkMemoryGraph<Ref extends { id: string; rev: number }>(
@@ -128,42 +128,34 @@ export function walkMemoryGraph<Ref extends { id: string; rev: number }>(
     if (node) nodes.set(id, { labels: [node.label], refs: [node.ref] });
     else omitted += 1;
   }
-  let frontier = [...nodes.keys()];
-  for (let hop = 1; hop <= 2 && frontier.length; hop += 1) {
-    const next: string[] = [];
-    for (const id of frontier) {
-      const path = nodes.get(id)!;
-      for (const edge of (snapshot.edges.get(id) ?? []).slice(0, 24)) {
-        if (!edge.sourceId || nodes.has(edge.targetId)) continue;
-        if (nodes.size >= MAX_NODES || edgeCount >= MAX_EDGES) {
-          capped = true;
-          break;
-        }
-        const target = snapshot.nodes.get(edge.targetId);
-        const basis = target && edge.basis?.length ? edge.basis : undefined;
-        if (!target || !basis) {
-          omitted += 1;
-          continue;
-        }
-        const labels = [...path.labels, target.label];
-        const refs = [...path.refs, target.ref, ...basis];
-        nodes.set(edge.targetId, { labels, refs });
-        next.push(edge.targetId);
-        edgeCount += 1;
-        const text = edge.relation === 'targets_concept' && edge.direction === 'out' ? `当前对象涉及${target.label}`
-          : edge.relation === 'study_mark' && target.label !== '知识点' ? `本题标过「${target.label}」`
-          : edge.relation === 'prereq_of' ? `${edge.direction === 'in' ? target.label : path.labels.at(-1)}是前置概念`
-          : edge.relation === 'contrasts_with' ? `可对照${target.label}辨析` : '';
-        if (!text) continue;
-        candidates.push({
-          lane: 'soft', topic: 'confusion', priority: 20 + hop, text, path: labels,
-          state: 'context', why: '本轮对象的知识关系。',
-          sourceRefs: dedupeWitnesses(refs).map(({ id: rid, rev }) => ({ id: rid, rev })), truncated: false,
-        });
-        witnesses.push(...refs);
+  // Map visits newly appended paths in breadth-first order. Two-hop paths are leaves.
+  for (const [id, path] of nodes) {
+    const hop = path.labels.length;
+    if (hop > 2) break;
+    for (const edge of (snapshot.edges.get(id) ?? []).slice(0, 24)) {
+      if (!edge.sourceId || nodes.has(edge.targetId)) continue;
+      if (nodes.size >= MAX_NODES || edgeCount >= MAX_EDGES) {
+        capped = true;
+        break;
       }
+      const target = snapshot.nodes.get(edge.targetId);
+      if (!target || !edge.basis?.length) {
+        omitted += 1;
+        continue;
+      }
+      const labels = [...path.labels, target.label];
+      const refs = [...path.refs, target.ref, ...edge.basis];
+      nodes.set(edge.targetId, { labels, refs });
+      edgeCount += 1;
+      const text = relationText(edge, path.labels.at(-1)!, target.label);
+      if (!text) continue;
+      candidates.push({
+        lane: 'soft', topic: 'confusion', priority: 20 + hop, text, path: labels,
+        state: 'context', why: '本轮对象的知识关系。',
+        sourceRefs: dedupeWitnesses(refs).map(({ id, rev }) => ({ id, rev })), truncated: false,
+      });
+      witnesses.push(...refs);
     }
-    frontier = next;
   }
   return { nodes, candidates, witnesses, omitted, graph: { nodeCount: nodes.size, edgeCount, capped } };
 }
@@ -201,7 +193,7 @@ export function softKeypointsFromSignals(
     });
     if (!refs.length) continue;
     const title = truncateCodepoints(signal.title, 18);
-    const pathPrefix = scopeLinkIds.includes(signal.id) ? ['当前对象'] : [];
+    const path = scopeLinkIds.includes(signal.id) ? ['当前对象', title] : [title];
 
     if (signal.mastery.level !== 'solid' && signal.mastery.level !== 'unknown' && signal.mastery.evidenceCount > 0) {
       const verdicts = signal.recentAttempts.slice(0, 2)
@@ -210,7 +202,7 @@ export function softKeypointsFromSignals(
         lane: 'soft', topic: 'mastery', priority: 10,
         text: `${title}需巩固${verdicts ? `，近次作答${verdicts}` : ''}`,
         state: signal.mastery.level, why: MASTERY_WHY[signal.mastery.level] ?? MASTERY_WHY.unknown!,
-        path: [...pathPrefix, title], sourceRefs: refs, truncated: false,
+        path, sourceRefs: refs, truncated: false,
       });
     }
     for (const m of signal.misconceptions) {
@@ -218,25 +210,23 @@ export function softKeypointsFromSignals(
       candidates.push({
         lane: 'soft', topic: 'misconception', priority: 5, text: `${title}：${m.summary}`, state: m.status,
         why: m.contradictCount > 0 ? '存在反证，按可质疑理解保留。' : `有 ${m.supportCount} 条支持证据。`,
-        path: [...pathPrefix, title], sourceRefs: refs, ...(rev === undefined ? {} : { factRef: { id: m.id, rev } }), truncated: false,
+        path, sourceRefs: refs, ...(rev === undefined ? {} : { factRef: { id: m.id, rev } }), truncated: false,
       });
     }
-    const prereq = signal.graphNeighbors.find(n => n.relation === 'prereq_of' && n.direction === 'in');
-    if (prereq && admit(nodes, prereq.id, MAX_NODES, true) && admit(edges, `${signal.id}->${prereq.id}:prereq_of`, MAX_EDGES, false)) {
-      const pTitle = truncateCodepoints(prereq.title, 18);
+    const addNeighbor = (neighbor: NetworkSignal['graphNeighbors'][number] | undefined) => {
+      if (!neighbor || !admit(nodes, neighbor.id, MAX_NODES, true)) return;
+      if (!admit(edges, `${signal.id}->${neighbor.id}:${neighbor.relation}`, MAX_EDGES, false)) return;
+      const other = truncateCodepoints(neighbor.title, 18);
+      const { priority, text, why } = neighbor.relation === 'prereq_of'
+        ? { priority: 20, text: `${title}以${other}为先修`, why: '前置短板会影响当前概念的理解。' }
+        : { priority: 25, text: `${title}与${other}易混`, why: '对比混淆概念，提示时须分清。' };
       candidates.push({
-        lane: 'soft', topic: 'confusion', priority: 20, text: `${title}以${pTitle}为先修`,
-        state: 'context', why: '前置短板会影响当前概念的理解。', path: [...pathPrefix, title, pTitle], sourceRefs: refs, truncated: false,
+        lane: 'soft', topic: 'confusion', priority, text, state: 'context', why,
+        path: [...path, other], sourceRefs: refs, truncated: false,
       });
-    }
-    const contrast = signal.graphNeighbors.find(n => n.relation === 'contrasts_with');
-    if (contrast && admit(nodes, contrast.id, MAX_NODES, true) && admit(edges, `${signal.id}->${contrast.id}:contrasts_with`, MAX_EDGES, false)) {
-      const cTitle = truncateCodepoints(contrast.title, 18);
-      candidates.push({
-        lane: 'soft', topic: 'confusion', priority: 25, text: `${title}与${cTitle}易混`,
-        state: 'context', why: '对比混淆概念，提示时须分清。', path: [...pathPrefix, title, cTitle], sourceRefs: refs, truncated: false,
-      });
-    }
+    };
+    addNeighbor(signal.graphNeighbors.find(n => n.relation === 'prereq_of' && n.direction === 'in'));
+    addNeighbor(signal.graphNeighbors.find(n => n.relation === 'contrasts_with'));
   }
   return { candidates, graph: { nodeCount: nodes.size, edgeCount: edges.size, capped } };
 }

@@ -111,36 +111,38 @@ export function projectStrategicAlignment(input: StrategicAlignmentInput): Strat
   };
 }
 
-export function extractStrategicStateFromFacts(rows: readonly RawStrategicFactRow[], ingests: readonly RawStrategicFactRow[]): ExtractedStrategicState {
-  let campaign: Record<string, unknown> | null = null;
+function schoolIngests(rows: readonly RawStrategicFactRow[]) {
+  const result: RecentSchoolIngest[] = [];
+  for (const row of rows) {
+    const d = asRecord(row.data);
+    const chapterId = typeof d.chapterId === 'string' ? d.chapterId : typeof d.topic === 'string' ? d.topic : '';
+    const ingestedAt = typeof d.ingestedAt === 'string' ? d.ingestedAt : typeof d.createdAt === 'string' ? d.createdAt : '';
+    if (!chapterId || !ingestedAt) continue;
+    result.push({ id: row.id, chapterId, ingestedAt, ...(typeof d.title === 'string' ? { chapterLabel: d.title } : {}) });
+  }
+  return result;
+}
+
+export function extractStrategicStateFromFacts(
+  rows: readonly RawStrategicFactRow[], ingests: readonly RawStrategicFactRow[],
+): ExtractedStrategicState {
+  let campaign: Record<string, unknown> | undefined;
   let triagePolicy: TriagePolicy = createEmptyTriagePolicy();
   let subjects: SubjectCapacityInput[] = [];
   const ruleExams: ExamMilestone[] = [];
-  const dismissed: string[] = [];
-  let shownCountThisYear = 0;
+  const dismissedInflectionIds: string[] = [];
 
   for (const row of rows) {
     const d = asRecord(row.data);
-    if (row.type === 'plan.campaignArc' && campaign === null) campaign = d;
+    if (row.type === 'plan.campaignArc') campaign ??= d;
     else if (row.type === 'plan.triagePolicy' && !triagePolicy.entries.length && Array.isArray(d.entries)) {
       triagePolicy = { entries: d.entries as TriagePolicy['entries'], maxFocusFronts: Number(d.maxFocusFronts) || 3 };
     } else if (row.type === 'plan.subjectPosture' && !subjects.length && Array.isArray(d.subjects)) {
       subjects = d.subjects as SubjectCapacityInput[];
     } else if (row.type === alignmentDecisionType && typeof d.briefId === 'string') {
-      shownCountThisYear += 1;
-      dismissed.push(d.briefId);
+      dismissedInflectionIds.push(d.briefId);
     } else if (row.type === 'plan.rule' && d.kind === 'exam' && typeof d.date === 'string') {
       ruleExams.push({ ref: row.id, date: d.date, ...(typeof d.title === 'string' ? { title: d.title } : {}) });
-    }
-  }
-
-  const recentIngests10d: RecentSchoolIngest[] = [];
-  for (const row of ingests) {
-    const d = asRecord(row.data);
-    const chapterId = typeof d.chapterId === 'string' ? d.chapterId : typeof d.topic === 'string' ? d.topic : '';
-    const ingestedAt = typeof d.ingestedAt === 'string' ? d.ingestedAt : typeof d.createdAt === 'string' ? d.createdAt : '';
-    if (chapterId && ingestedAt) {
-      recentIngests10d.push({ id: row.id, chapterId, ingestedAt, ...(typeof d.title === 'string' ? { chapterLabel: d.title } : {}) });
     }
   }
 
@@ -151,6 +153,7 @@ export function extractStrategicStateFromFacts(rows: readonly RawStrategicFactRo
     weeklyAvailableHours: typeof campaign?.weeklyAvailableHours === 'number' ? campaign.weeklyAvailableHours : 12,
     weeksRemaining: typeof campaign?.weeksRemaining === 'number' ? campaign.weeksRemaining : 4,
     semesterSwitched: campaign?.semesterSwitched === true,
-    triagePolicy, subjects, recentIngests10d, dismissedInflectionIds: dismissed, shownCountThisYear,
+    triagePolicy, subjects, recentIngests10d: schoolIngests(ingests),
+    dismissedInflectionIds, shownCountThisYear: dismissedInflectionIds.length,
   };
 }

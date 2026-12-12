@@ -1,8 +1,10 @@
 import { assetType, parseAsset, questionPrompt, questionSolutionFields } from '@mangekyo/module-content/views/asset-contract';
 import { RequestError } from '@mangekyo/module-capture/views/request';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
-import { type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import { compact } from '@mangekyo/module-content/views/parse';
+import type { FlowGraphSnapshot, RawFlowFact } from '@mangekyo/module-learner/views/record-flow';
 import { independentConceptMasteryFromSnap } from '@mangekyo/module-learner/views/question-selection';
+import { optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { isUlidToken } from './recall-budget.ts';
 
@@ -29,13 +31,11 @@ export type PreparedAdversarialInput =
 const STAGE_LABELS: Readonly<Record<string, string>> = {
   reading: '审题漏条件', modeling: '概念模型错误', strategy: '思路卡壳', execution: '计算或执行失误', expression: '表达规范丢分',
 };
-const record = (v: unknown): Record<string, unknown> => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
-const clip = (t: string, limit: number) => t.replace(/\s+/g, ' ').trim().slice(0, limit) || undefined;
-const text = (v: unknown) => (typeof v === 'string' ? clip(v, 500) : undefined);
-const factTitleOf = (data: unknown) => (typeof record(data).title === 'string' ? clip(record(data).title as string, 120) : undefined);
-const entityKind = (data: unknown): 'concept' | 'question' | 'method' | undefined => {
-  const k = record(data).kind;
-  return k === 'concept' || k === 'question' || k === 'method' ? k : undefined;
+const text = (v: unknown, limit = 500) =>
+  typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, limit) || undefined : undefined;
+const conceptOf = (fact: RawFlowFact | undefined, id = fact?.id) => {
+  const data = optionalRecord(fact?.data);
+  return id !== undefined && data?.kind === 'concept' ? { id, title: text(data.title, 120) } : undefined;
 };
 const optionalUlid = (value: unknown, label: string): string | undefined => {
   if (value === undefined) return undefined;
@@ -44,21 +44,16 @@ const optionalUlid = (value: unknown, label: string): string | undefined => {
 };
 
 export function parseAdversarialInput(raw: unknown): AdversarialRequestInput {
-  const v = record(raw);
+  const v = optionalRecord(raw) ?? {};
   if (v.kind !== 'spot_the_flaw' && v.kind !== 'mastery_bridge') throw new RequestError(400, '活动类型无效。');
-  const questionId = optionalUlid(v.questionId, '题目标识');
-  const attemptId = optionalUlid(v.attemptId, '作答标识');
-  const conceptId = optionalUlid(v.conceptId, '概念标识');
-  const targetConceptId = optionalUlid(v.targetConceptId, '目标概念标识');
-  const learnerStickingPoint = text(v.learnerStickingPoint);
-  return {
+  return compact({
     kind: v.kind,
-    ...(questionId !== undefined ? { questionId } : {}),
-    ...(attemptId !== undefined ? { attemptId } : {}),
-    ...(conceptId !== undefined ? { conceptId } : {}),
-    ...(targetConceptId !== undefined ? { targetConceptId } : {}),
-    ...(learnerStickingPoint !== undefined ? { learnerStickingPoint } : {}),
-  };
+    questionId: optionalUlid(v.questionId, '题目标识'),
+    attemptId: optionalUlid(v.attemptId, '作答标识'),
+    conceptId: optionalUlid(v.conceptId, '概念标识'),
+    targetConceptId: optionalUlid(v.targetConceptId, '目标概念标识'),
+    learnerStickingPoint: text(v.learnerStickingPoint),
+  } as const);
 }
 
 export function prepareAdversarialInput(
@@ -73,104 +68,92 @@ export function prepareAdversarialInput(
   const bridge = extractMasteryBridgeInput(snap, request.targetConceptId, independentConceptMasteryFromSnap(snap, asOfAt));
   if (!bridge) throw new RequestError(404, '目标概念不存在或当前不可授权读取。', 'invalid_input');
   if (!bridge.masteredAnchors.length) throw new RequestError(400, '缺少已彻底掌握（掌握度 ≥ 0.8）的旧稳锚点，无法生成个性化桥接类比。', 'invalid_input');
-  return { kind: 'mastery_bridge', input: { ...bridge, ...(request.learnerStickingPoint !== undefined ? { learnerStickingPoint: request.learnerStickingPoint } : {}) } };
+  return { kind: 'mastery_bridge', input: { ...bridge, ...compact({ learnerStickingPoint: request.learnerStickingPoint }) } };
 }
 
-export function extractSpotTheFlawInput(
-  snap: FlowGraphSnapshot, options: { questionId?: string; attemptId?: string; conceptId?: string },
-): AdversarialSpotInput | undefined {
-  let questionId = options.questionId;
-  let errorStage: string | undefined;
-  let learnerAnswer: string | undefined;
-  const sourceIds: string[] = [];
+type SpotOptions = { questionId?: string; attemptId?: string; conceptId?: string };
 
-  if (options.attemptId !== undefined) {
-    const fact = snap.factsById.get(options.attemptId);
-    if (!fact || fact.type !== workbookAttemptType) return undefined;
-    let attempt: ReturnType<typeof workbookAttempt>;
-    try { attempt = workbookAttempt(fact.data); } catch { return undefined; }
-    const items = attempt.paper.questions.filter(q => q.sourceQuestionRef && (questionId === undefined || q.sourceQuestionRef.id === questionId));
-    const feedbacks = attempt.feedback.filter(f => items.some(q => q.id === f.questionId));
-    const chosen = feedbacks.find(f => f.result === 'incorrect') ?? feedbacks.find(f => f.result === 'partial')
-      ?? (items.length === 1 ? feedbacks.find(f => f.questionId === items[0]!.id) : undefined);
-    const question = chosen ? items.find(q => q.id === chosen.questionId) : undefined;
-    if (!chosen || !question?.sourceQuestionRef) return undefined;
-    questionId = question.sourceQuestionRef.id;
-    errorStage = typeof chosen.errorStage === 'string' ? chosen.errorStage : undefined;
-    if (typeof chosen.answer === 'string') learnerAnswer = clip(chosen.answer, 400);
-    sourceIds.push(fact.id);
+function spotQuestion(snap: FlowGraphSnapshot, { questionId, attemptId }: SpotOptions) {
+  if (attemptId === undefined) return questionId === undefined ? undefined : { questionId, sourceIds: [questionId], feedback: undefined };
+  const fact = snap.factsById.get(attemptId);
+  if (fact?.type !== workbookAttemptType) return undefined;
+  const attempt = tryOr(() => workbookAttempt(fact.data));
+  if (!attempt) return undefined;
+  // workbookAttempt 已按试卷题序对齐反馈。
+  const items = attempt.paper.questions.flatMap(({ sourceQuestionRef: ref }, i) =>
+    ref && (questionId === undefined || ref.id === questionId) ? [{ questionId: ref.id, feedback: attempt.feedback[i]! }] : []);
+  const chosen = items.find(item => item.feedback.result === 'incorrect') ?? items.find(item => item.feedback.result === 'partial')
+    ?? (items.length === 1 ? items[0] : undefined);
+  return chosen && { ...chosen, sourceIds: [fact.id, chosen.questionId] };
+}
+
+function linkedConcept(snap: FlowGraphSnapshot, questionId: string) {
+  let first: ReturnType<typeof conceptOf>;
+  for (const fact of snap.factsById.values()) {
+    if (fact.type !== 'content.knowledgeEdge') continue;
+    try {
+      const edge = parseKnowledgeEdge(fact.data);
+      if (edge.kind !== 'targets_concept' || edge.from.sourceUse.id !== questionId) continue;
+      const id = edge.to.sourceUse.id;
+      if (first && id.localeCompare(first.id) >= 0) continue;
+      first = conceptOf(snap.factsById.get(id), id) ?? first;
+    } catch { continue; }
   }
-  if (questionId === undefined) return undefined;
+  return first;
+}
 
-  const qFact = snap.factsById.get(questionId);
-  if (!qFact || qFact.type !== assetType) return undefined;
-  let asset: ReturnType<typeof parseAsset>;
-  try { asset = parseAsset(qFact.data); } catch { return undefined; }
-  if (asset.kind !== 'question') return undefined;
+function firstMisconception(snap: FlowGraphSnapshot, id: string) {
+  for (const fact of snap.assertionsByRef.get(id) ?? []) {
+    const data = optionalRecord(fact.data);
+    if (!data || (typeof data.status === 'string' && data.status !== 'active' && data.status !== 'observed')) continue;
+    const summary = text(data.text) ?? text(data.summary) ?? text(data.claim);
+    if (summary) return summary;
+  }
+  return undefined;
+}
+
+export function extractSpotTheFlawInput(snap: FlowGraphSnapshot, options: SpotOptions): AdversarialSpotInput | undefined {
+  const selected = spotQuestion(snap, options);
+  if (!selected) return undefined;
+  const { questionId, sourceIds, feedback } = selected;
+  const fact = snap.factsById.get(questionId);
+  if (fact?.type !== assetType) return undefined;
+  const asset = tryOr(() => parseAsset(fact.data));
+  if (asset?.kind !== 'question') return undefined;
   const prompt = questionPrompt(asset).trim();
   if (!prompt) return undefined;
-  const title = clip(asset.title, 120);
   const solution = questionSolutionFields(asset);
-  sourceIds.push(questionId);
-
-  let concept: { id: string; title?: string } | undefined;
-  if (options.conceptId !== undefined) {
-    const fact = snap.factsById.get(options.conceptId);
-    if (!fact || entityKind(fact.data) !== 'concept') return undefined;
-    const cTitle = factTitleOf(fact.data);
-    concept = { id: fact.id, ...(cTitle !== undefined ? { title: cTitle } : {}) };
-  } else {
-    const linked: { id: string; title?: string }[] = [];
-    for (const fact of snap.factsById.values()) {
-      if (fact.type !== 'content.knowledgeEdge') continue;
-      try {
-        const edge = parseKnowledgeEdge(fact.data);
-        if (edge.kind !== 'targets_concept' || edge.from.sourceUse.id !== questionId) continue;
-        const cFact = snap.factsById.get(edge.to.sourceUse.id);
-        if (!cFact || entityKind(cFact.data) !== 'concept') continue;
-        const cTitle = factTitleOf(cFact.data);
-        linked.push({ id: edge.to.sourceUse.id, ...(cTitle ? { title: cTitle } : {}) });
-      } catch { continue; }
-    }
-    concept = linked.sort((a, b) => a.id.localeCompare(b.id))[0];
-  }
+  const concept = options.conceptId === undefined ? linkedConcept(snap, questionId) : conceptOf(snap.factsById.get(options.conceptId));
+  if (options.conceptId !== undefined && !concept) return undefined;
   if (concept) sourceIds.push(concept.id);
-
-  let misconception: string | undefined;
-  for (const tid of [questionId, ...(concept ? [concept.id] : [])]) {
-    for (const fact of snap.assertionsByRef.get(tid) ?? []) {
-      const d = record(fact.data);
-      if (typeof d.status === 'string' && d.status !== 'active' && d.status !== 'observed') continue;
-      const cand = text(d.text) ?? text(d.summary) ?? text(d.claim);
-      if (cand) { misconception = cand; break; }
-    }
-    if (misconception) break;
-  }
-
-  return {
+  const errorStage = typeof feedback?.errorStage === 'string' ? feedback.errorStage : undefined;
+  return compact({
     questionId, prompt, sourceIds,
-    ...(title !== undefined ? { title } : {}),
-    ...(solution.answer ? { correctAnswer: solution.answer } : {}),
-    ...(solution.rubric ? { correctSolution: solution.rubric } : {}),
-    ...(concept !== undefined ? { conceptId: concept.id, ...(concept.title !== undefined ? { conceptTitle: concept.title } : {}) } : {}),
-    ...(errorStage !== undefined ? { errorStage, errorStageLabel: STAGE_LABELS[errorStage] ?? errorStage } : {}),
-    ...(misconception !== undefined ? { misconceptionSummary: misconception } : {}),
-    ...(learnerAnswer !== undefined ? { learnerAnswer } : {}),
-  };
+    title: text(asset.title, 120),
+    correctAnswer: solution.answer || undefined,
+    correctSolution: solution.rubric || undefined,
+    conceptId: concept?.id,
+    conceptTitle: concept?.title,
+    errorStage,
+    errorStageLabel: errorStage === undefined ? undefined : STAGE_LABELS[errorStage] ?? errorStage,
+    misconceptionSummary: firstMisconception(snap, questionId) ?? (concept && firstMisconception(snap, concept.id)),
+    learnerAnswer: text(feedback?.answer, 400),
+  });
 }
 
 export function extractMasteryBridgeInput(
   snap: FlowGraphSnapshot, targetConceptId: string, masteryByConcept: ReadonlyMap<string, number>,
 ): MasteryBridgeTarget | undefined {
-  const targetFact = snap.factsById.get(targetConceptId);
-  const targetTitle = targetFact && entityKind(targetFact.data) === 'concept' ? factTitleOf(targetFact.data) : undefined;
+  const targetTitle = conceptOf(snap.factsById.get(targetConceptId))?.title;
   if (!targetTitle) return undefined;
   const anchors: { id: string; kind: 'concept'; title: string; mastery: number }[] = [];
   for (const fact of snap.factsById.values()) {
-    if (fact.id === targetConceptId || entityKind(fact.data) !== 'concept') continue;
+    if (fact.id === targetConceptId) continue;
     const score = masteryByConcept.get(fact.id);
-    const title = score !== undefined && score >= 0.8 ? factTitleOf(fact.data) : undefined;
-    if (title) anchors.push({ id: fact.id, kind: 'concept', title, mastery: Math.round(score! * 1000) / 1000 });
+    if (score !== undefined && score >= 0.8) {
+      const title = conceptOf(fact)?.title;
+      if (title) anchors.push({ id: fact.id, kind: 'concept', title, mastery: Math.round(score * 1000) / 1000 });
+    }
   }
   return {
     targetConceptId,

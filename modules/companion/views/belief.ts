@@ -105,6 +105,20 @@ export function validateDirectiveScope(scope: unknown, hasObject: boolean) {
 
 export type TurnLinkGuardOutcome = { readonly decision: 'create' | 'merge' | 'dispute' | 'supersede_win'; readonly targetId?: string; readonly mergedSourceIds?: readonly string[] };
 
+function directiveScope(scope: unknown, object?: TurnObject, previous?: TurnClaim['scope']) {
+  if (scope === undefined && previous) return previous;
+  if (scope === 'general' || scope === 'unknown') return { kind: scope };
+  if (!object) return { kind: 'unknown' };
+  if (scope === 'current_object' && previous?.kind === 'object' && previous.object === object.id) return previous;
+  return { kind: 'object', object: object.id, basis: object.basis.map(({ id, rev, epoch }) => ({ id, rev, accessEpoch: epoch })) };
+}
+
+function linkedSourceIds(sources: readonly string[], guard?: TurnLinkGuardOutcome) {
+  const ids = new Set([...sources, ...(guard?.mergedSourceIds ?? [])]);
+  if (guard?.targetId) ids.add(guard.targetId);
+  return [...ids];
+}
+
 export function turnClaimData(args: Record<string, unknown>, input: {
   explicit: boolean; now: string; object?: TurnObject;
   quote: { id: string; rev: number; accessEpoch: string; excerpt: string; start: number };
@@ -112,10 +126,7 @@ export function turnClaimData(args: Record<string, unknown>, input: {
 }) {
   const { object, now, quote, previous, supersedes, linkGuard } = input;
   const { action, scope, valid_until: expiry } = args;
-  const usePrev = previous && (scope === undefined || (scope === 'current_object' && previous.scope.kind === 'object' && previous.scope.object === object?.id));
-  const scopeInput = usePrev ? previous.scope
-    : scope === 'general' || scope === 'unknown' ? { kind: scope }
-    : object ? { kind: 'object', object: object.id, basis: object.basis.map(({ id, rev, epoch }) => ({ id, rev, accessEpoch: epoch })) } : { kind: 'unknown' };
+  const scopeInput = directiveScope(scope, object, previous?.scope);
   const valid_until = action === 'forget' ? null : expiry === undefined && previous ? previous.valid_until : claimExpiry(expiry);
   if (valid_until && valid_until <= now) throw new ClaimInputError('有效期须晚于当前时刻。');
   if (action === 'remember' && args.kind === undefined) throw new ClaimInputError('新主权规则须指定 kind。');
@@ -127,13 +138,12 @@ export function turnClaimData(args: Record<string, unknown>, input: {
   if (category === 'state' && valid_until && Date.parse(valid_until) - Date.parse(now) > STATE_CLAIM_MAX_TTL_MS) {
     throw new ClaimInputError('短期状态有效期不能超过 24 小时。');
   }
-  const sourceIds = [...new Set([quote.id, ...(linkGuard?.mergedSourceIds ?? []), ...(linkGuard?.targetId ? [linkGuard.targetId] : [])])];
   const data = structuredClaim({
     action: action === 'update' || (action === 'remember' && supersedes) ? 'correct' : action,
-    category, text: quote.excerpt, authority: 'directive', ...(refusal ? { refusal } : {}),
+    category, text: quote.excerpt, authority: 'directive', refusal,
     origin: 'turn', scope: scopeInput, valid_until, evidence_refs: [quote], supersedes,
     conclusion_tier: linkGuard?.decision === 'dispute' ? 'contradiction' : 'explicit',
-    ...(sourceIds.length ? { source_ids: sourceIds } : {}),
+    source_ids: linkedSourceIds([quote.id], linkGuard),
   });
   if (previous) requirePreservedObjectScope(previous.scope, data.scope);
   return data;
@@ -154,7 +164,7 @@ export function turnHypothesisData(args: Record<string, unknown>, input: {
     evidence_refs: refsAll,
     conclusion_tier: isDispute ? 'contradiction' : 'deductive',
     ...(isDispute ? { cognitive_state: 'disputed' as const } : {}),
-    source_ids: [...new Set([...refsAll.map(r => r.id), ...(linkGuard?.mergedSourceIds ?? []), ...(linkGuard?.targetId ? [linkGuard.targetId] : [])])],
+    source_ids: linkedSourceIds(refsAll.map(r => r.id), linkGuard),
     undo_token: undoToken,
     belief: { turn, forgotten: args.action === 'forget', supersedes, ...(objectBasis && { objectBasis }) },
   });

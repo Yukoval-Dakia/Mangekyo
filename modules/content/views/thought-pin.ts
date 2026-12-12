@@ -1,4 +1,4 @@
-import { factId, type BusWitness, type FactId, type FactRef, type FactSnapshot, type Tick } from '@mangekyo/kernel';
+import { factId, type BusWitness, type FactId, type FactRef, type Tick } from '@mangekyo/kernel';
 import { assetType } from './asset-contract.ts';
 import {
   knowledgeEdgeType, knowledgeEndpointKind, knowledgeUseKey, readKnowledgeUse, sourceUse, walkKnowledgeEdges,
@@ -49,32 +49,18 @@ export function parseThoughtPinText(input: unknown): string {
 
 const tryParse = <T>(fn: () => T): T | undefined => { try { return fn(); } catch { return undefined; } };
 const validFactId = (input: unknown): input is FactId => typeof input === 'string' && tryParse(() => factId(input)) !== undefined;
-const isWholeConcept = (endpoint: KnowledgeEndpoint) => endpoint.kind === 'concept' && endpoint.blockId === undefined;
-const validCreatedAt = (value: unknown): value is string =>
-  typeof value === 'string' && value.isWellFormed() && !CONTROL_CHARS.test(value) && value.trim() !== '' && !Number.isNaN(Date.parse(value));
-const validGate = (input: ThoughtPinReadGate): input is Exclude<ThoughtPinReadGate, { readonly kind: 'blind' }> =>
-  isPlainObject(input) && (input.kind === 'explicit-l0' || input.kind === 'post-submit') &&
-  typeof input.authorization === 'string' && input.authorization.isWellFormed() && input.authorization.trim().length > 0 && input.authorization.length <= 200;
+const whole = (endpoint: KnowledgeEndpoint, kind: 'note' | 'concept') => endpoint.kind === kind && endpoint.blockId === undefined;
+const validText = (value: unknown): value is string => typeof value === 'string' && value.isWellFormed() && value.trim() !== '';
+const validCreatedAt = (value: unknown) => validText(value) && !CONTROL_CHARS.test(value) && !Number.isNaN(Date.parse(value));
+const witnessFor = (proof: readonly BusWitness[], ref: FactRef, mode: BusWitness['mode'], type: string) =>
+  proof.find(w => w.id === ref.id && w.rev === ref.rev && w.mode === mode && w.type === type);
 
-const witnessFor = (proof: readonly BusWitness[], ref: { readonly id: FactId; readonly rev: number; readonly mode: BusWitness['mode']; readonly type?: string }) =>
-  proof.find(w => w.id === ref.id && w.rev === ref.rev && w.mode === ref.mode && (ref.type === undefined || w.type === ref.type));
-
-function parseAuthorizedNote(
-  note: unknown, access: ThoughtPinReadAccess, use: KnowledgeSourceUse, noteFact: FactSnapshot,
-): { readonly text: string; readonly retention: ThoughtPinRetention } | undefined {
-  if (!isPlainObject(note) || !isPlainObject(note.ref)) return undefined;
-  const ref = note.ref;
-  if (ref.learner !== access.learner || ref.id !== use.id || ref.rev !== use.rev ||
-      note.accessEpoch !== use.accessEpoch || note.sticky !== true ||
-      !validPurposes(note.purpose) || !hasPurpose(note.purpose, access.purpose) ||
-      !validPurposes(noteFact.purpose) || !hasPurpose(noteFact.purpose, access.purpose) ||
-      !validCreatedAt(note.createdAt)) return undefined;
-  const text = tryParse(() => parseThoughtPinText(note.text));
-  if (text === undefined) return undefined;
-  const hasSource = note.source !== undefined && note.source !== null;
-  const source = hasSource ? tryParse(() => sourceUse(note.source)) : undefined;
-  if (hasSource && !source) return undefined;
-  return { text, retention: { createdAt: note.createdAt, ...compact({ source }) } };
+function disclosureGate(input: ThoughtPinConceptQuery) {
+  const { gate } = input;
+  if (!isPlainObject(gate) || (gate.kind !== 'explicit-l0' && gate.kind !== 'post-submit')) return;
+  if (!validText(gate.authorization) || gate.authorization.length > 200) return;
+  return validFactId(input.conceptId) && tryParse(() => sourceUse(input.concept)) && input.concept.id === input.conceptId &&
+    Array.isArray(input.edgeIds) && input.edgeIds.length <= 128 && input.edgeIds.every(validFactId) ? gate : undefined;
 }
 
 /** Read the learner's own thought pins for one concept after a real disclosure gate. Blind
@@ -87,19 +73,34 @@ export async function readThoughtPinsByConcept(
   readNote: ThoughtPinNoteReader,
   authorize?: ThoughtPinAuthorizer,
 ): Promise<readonly ThoughtPinNote[]> {
-  if (!isPlainObject(access) || !isPlainObject(input) || !isPlainObject(input.gate) || input.gate.kind === 'blind' ||
-      !validGate(input.gate) || !validFactId(input.conceptId) || tryParse(() => sourceUse(input.concept)) === undefined ||
-      input.concept.id !== input.conceptId || !Array.isArray(input.edgeIds) ||
-      input.edgeIds.length > 128 || !input.edgeIds.every(validFactId) ||
-      typeof access.purpose !== 'string' || !access.purpose.isWellFormed() || !access.purpose.trim() ||
-      typeof access.recipient !== 'string' || !access.recipient.isWellFormed() || !access.recipient.trim()) return [];
-  const authorizeConcept = (conceptId: FactId) =>
-    authorize
-      ? authorize({ conceptId, gate: input.gate as Exclude<ThoughtPinReadGate, { readonly kind: 'blind' }>, purpose: access.purpose, recipient: access.recipient })
-      : Promise.resolve(true);
+  const gate = isPlainObject(access) && isPlainObject(input) && disclosureGate(input);
+  if (!gate || !validText(access.purpose) || !validText(access.recipient)) return [];
+  const authorizeConcept = (conceptId: FactId) => authorize
+    ? authorize({ conceptId, gate, purpose: access.purpose, recipient: access.recipient }) : Promise.resolve(true);
   if (!await authorizeConcept(input.conceptId)) return [];
-  const notes: ThoughtPinNote[] = [];
-  const seen = new Set<string>();
+
+  async function openPin(
+    ctx: ThoughtPinReadAccess, use: KnowledgeSourceUse, proof: ReadonlyMap<string, BusWitness>, edge: BusWitness,
+  ): Promise<ThoughtPinNote | undefined> {
+    const fact = await readKnowledgeUse(ctx, use, access.purpose);
+    if (knowledgeEndpointKind(fact) !== 'note' || ('sticky' in fact && fact.sticky !== undefined && fact.sticky !== true)) return;
+    const basis = [...proof.values()];
+    const note = witnessFor(basis, fact.ref, 'pinned', fact.type);
+    if (!note) return;
+    const snapshot = await readNote({ source: use, purpose: access.purpose, recipient: access.recipient });
+    if (!isPlainObject(snapshot) || !isPlainObject(snapshot.ref)) return;
+    const { ref, createdAt, source } = snapshot;
+    if (ref.learner !== access.learner || ref.id !== use.id || ref.rev !== use.rev || snapshot.accessEpoch !== use.accessEpoch ||
+        snapshot.sticky !== true || ![snapshot.purpose, fact.purpose].every(p => validPurposes(p) && hasPurpose(p, access.purpose)) ||
+        !validCreatedAt(createdAt)) return;
+    return tryParse(() => ({
+      ref: fact.ref, text: parseThoughtPinText(snapshot.text),
+      retention: { createdAt, ...compact({ source: source == null ? undefined : sourceUse(source) }) },
+      proof: { note, edge, basis },
+    }));
+  }
+
+  const notes = new Map<string, ThoughtPinNote>();
   const scopedRead = proofReader(access, true);
   const rootProof = new Map<string, BusWitness>();
   const rootCtx: ThoughtPinReadAccess = { ...access, read: scopedRead(rootProof) };
@@ -109,42 +110,29 @@ export async function readThoughtPinsByConcept(
     const canonical = await openKnowledgeEntity(rootCtx.read, concept.ref.id);
     if (canonical.entity.kind !== 'concept' || canonical.snapshot.ref.learner !== access.learner) return [];
     if (canonical.snapshot.ref.id !== input.conceptId && !await authorizeConcept(canonical.snapshot.ref.id)) return [];
-    const uniqueEdgeIds = [...new Set(input.edgeIds)];
-    if (!uniqueEdgeIds.length) return [];
     const root: KnowledgeEndpoint = { kind: 'concept', sourceUse: input.concept };
-    for (const edgeId of uniqueEdgeIds) {
+    for (const edgeId of new Set(input.edgeIds)) {
       const edgeProof = new Map(rootProof);
       const edgeCtx: ThoughtPinReadAccess = { ...access, read: scopedRead(edgeProof) };
       try {
         const { paths } = await walkKnowledgeEdges(edgeCtx, {
           root, edgeIds: [edgeId], mode: 'following', direction: 'inbound', hops: 1,
           unavailable: error => isKnowledgeUnavailable(access, error),
-          acceptEdge: edge => edge.kind === 'explains' && edge.from.kind === 'note' && edge.from.blockId === undefined && isWholeConcept(edge.to),
+          acceptEdge: edge => edge.kind === 'explains' && whole(edge.from, 'note') && whole(edge.to, 'concept'),
         });
-        for (const path of paths) {
-          const noteEndpoint = path.endpoint;
-          const edge = witnessFor([...edgeProof.values()], { id: path.via.id, rev: path.via.rev, mode: 'following', type: knowledgeEdgeType });
-          if (noteEndpoint.kind !== 'note' || noteEndpoint.blockId !== undefined || !isWholeConcept(path.edge.to) || !edge) continue;
-          const use = noteEndpoint.sourceUse;
-          const key = knowledgeUseKey(use);
-          if (seen.has(key)) continue;
-          const noteFact = await readKnowledgeUse(edgeCtx, use, access.purpose);
-          const sticky = (noteFact as { readonly sticky?: unknown }).sticky;
-          if (knowledgeEndpointKind(noteFact) !== 'note' || (sticky !== undefined && sticky !== true)) continue;
-          const updatedProof = [...edgeProof.values()];
-          const noteWitness = witnessFor(updatedProof, { id: noteFact.ref.id, rev: noteFact.ref.rev, mode: 'pinned', type: noteFact.type });
-          const parsed = noteWitness
-            ? parseAuthorizedNote(await readNote({ source: use, purpose: access.purpose, recipient: access.recipient }), access, use, noteFact)
-            : undefined;
-          if (!noteWitness || !parsed) continue;
-          seen.add(key);
-          notes.push({ ref: noteFact.ref, text: parsed.text, retention: parsed.retention, proof: { note: noteWitness, edge, basis: updatedProof } });
+        for (const { endpoint, via, edge } of paths) {
+          if (!whole(endpoint, 'note') || !whole(edge.to, 'concept')) continue;
+          const witness = witnessFor([...edgeProof.values()], via, 'following', knowledgeEdgeType);
+          const key = knowledgeUseKey(endpoint.sourceUse);
+          if (!witness || notes.has(key)) continue;
+          const pin = await openPin(edgeCtx, endpoint.sourceUse, edgeProof, witness);
+          if (pin) notes.set(key, pin);
         }
       } catch (error) {
         if (!isKnowledgeUnavailable(access, error)) throw error;
       }
     }
-    return notes;
+    return [...notes.values()];
   } catch (error) {
     if (!isKnowledgeUnavailable(access, error)) throw error;
     return [];

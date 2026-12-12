@@ -92,28 +92,25 @@ function validRef(ref: WeaknessEvidenceRef | undefined): WeaknessEvidenceRef | u
   if (!ref || typeof ref !== 'object') return undefined;
   const id = cleanText(ref.id);
   if (!id || !Number.isSafeInteger(ref.rev) || ref.rev < 1) return undefined;
-  const itemId = ref.itemId === undefined ? undefined : cleanText(ref.itemId);
+  const itemId = cleanText(ref.itemId);
   if (ref.itemId !== undefined && !itemId) return undefined;
-  const href = ref.href === undefined ? undefined : cleanText(ref.href);
+  const href = cleanText(ref.href);
   if (ref.href !== undefined && (!href || !/^\/(?!\/)[^\\\s]*$/u.test(href))) return undefined;
   return { id, rev: ref.rev, ...(itemId === undefined ? {} : { itemId }), ...(href === undefined ? {} : { href }) };
 }
 
 const refKey = (ref: WeaknessEvidenceRef): string => JSON.stringify([ref.id, ref.itemId ?? '']);
 
-function uniqueRefs(refs: readonly WeaknessEvidenceRef[], limit = 5): readonly WeaknessEvidenceRef[] {
-  const seen = new Set<string>();
-  const result: WeaknessEvidenceRef[] = [];
+function uniqueRefs(refs: readonly WeaknessEvidenceRef[]) {
+  const found = new Map<string, WeaknessEvidenceRef>();
   for (const raw of refs) {
     const ref = validRef(raw);
     if (!ref) continue;
     const key = refKey(ref);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(ref);
-    if (result.length >= limit) break;
+    if (!found.has(key)) found.set(key, ref);
+    if (found.size === 5) break;
   }
-  return result;
+  return [...found.values()];
 }
 
 function conceptReason(status: 'weak' | 'fading', uncorrected: number, retrievability: number | null, action: WeaknessNextAction): string {
@@ -127,6 +124,62 @@ function conceptReason(status: 'weak' | 'fading', uncorrected: number, retrievab
   return `${parts.join('，')}，${actionText}。`;
 }
 
+function independentErrors(samples: readonly WeaknessErrorSample[], asOfMs: number, windowDays: number) {
+  const halfLifeDays = Math.max(7, windowDays / 2);
+  const sampledConceptIds = new Set<string>();
+  const independent = new Set<string>();
+  const classified = new Set<string>();
+  const byStage = new Map<ErrorStage, { occurredMs: number; weight: number; ref: WeaknessEvidenceRef }[]>();
+  for (const sample of samples) {
+    if (sample.helpLevel !== 'independent' || (sample.outcome !== 'incorrect' && sample.outcome !== 'partial')) continue;
+    const ref = validRef(sample.evidenceRef);
+    const occurredMs = evidenceTime(sample.occurredAt);
+    if (!ref || !Number.isFinite(occurredMs) || occurredMs > asOfMs) continue;
+    const key = refKey(ref);
+    const conceptId = cleanText(sample.conceptId);
+    if (conceptId !== undefined) sampledConceptIds.add(conceptId);
+    independent.add(key);
+    const stage = sample.errorStage;
+    if (!stage || !VALID_STAGE_SET.has(stage) || classified.has(key)) continue;
+    classified.add(key);
+    const ageDays = Math.max(0, (asOfMs - occurredMs) / DAY_MS);
+    const rows = byStage.get(stage) ?? [];
+    rows.push({ occurredMs, weight: 0.5 ** (ageDays / halfLifeDays), ref });
+    byStage.set(stage, rows);
+  }
+  return { sampledConceptIds, byStage, independentCount: independent.size };
+}
+
+const validCount = (n = 0) => Number.isSafeInteger(n) && n >= 0 ? n : 0;
+const probability = (r: number | null) => r !== null && Number.isFinite(r) && r >= 0 && r <= 1 ? r : null;
+
+function weakConcepts(concepts: readonly WeaknessConceptInput[]) {
+  type Candidate = Omit<PriorityConceptSummary, 'reason' | 'nextAction'> &
+    Pick<WeaknessConceptInput, 'independentAttempts' | 'hasPracticeQuestions'>;
+  const byConcept = new Map<string, Candidate>();
+  for (const row of concepts) {
+    const conceptId = cleanText(row.conceptId);
+    const title = cleanText(row.title);
+    const status = normalizeWeaknessStatus(row.status);
+    if (!conceptId || !title || !status) continue;
+    const attempts = validCount(row.independentAttempts);
+    const uncorrected = validCount(row.uncorrectedErrorCount);
+    if (!attempts && !uncorrected) continue;
+    const refs = uniqueRefs(row.evidenceRefs ?? []);
+    const prior = byConcept.get(conceptId);
+    if (prior && (status !== 'weak' || prior.status === 'weak') && uncorrected <= prior.uncorrectedErrorCount) continue;
+    byConcept.set(conceptId, {
+      conceptId, title, status: prior?.status === 'weak' ? 'weak' : status,
+      retrievability: probability(row.retrievability),
+      independentAttempts: Math.max(attempts, prior?.independentAttempts ?? 0),
+      uncorrectedErrorCount: Math.max(uncorrected, prior?.uncorrectedErrorCount ?? 0),
+      ...(row.hasPracticeQuestions !== undefined && { hasPracticeQuestions: row.hasPracticeQuestions }),
+      evidenceRefs: refs.length ? refs : (prior?.evidenceRefs ?? []),
+    });
+  }
+  return [...byConcept.values()];
+}
+
 export function projectWeaknessAndErrorSummary(input: WeaknessAndErrorSummaryInput): WeaknessAndErrorSummaryView {
   const asOf = instant(input.asOf);
   const asOfMs = evidenceTime(asOf);
@@ -135,57 +188,10 @@ export function projectWeaknessAndErrorSummary(input: WeaknessAndErrorSummaryInp
   if (!Number.isSafeInteger(neededCount) || neededCount < 2) throw new Error('最小样本门槛至少为 2。');
   if (!Number.isSafeInteger(windowDays) || windowDays < 7 || windowDays > 180) throw new Error('近期统计窗口超出范围。');
 
-  const halfLifeDays = Math.max(7, windowDays / 2);
-  const sampledConceptIds = new Set<string>();
-  const independentErrorKeys = new Set<string>();
-  const dedupedSamples = new Map<string, { readonly stage: ErrorStage; readonly occurredMs: number; readonly weight: number; readonly ref: WeaknessEvidenceRef }>();
-
-  for (const sample of input.errorSamples) {
-    if (sample.helpLevel !== 'independent' || (sample.outcome !== 'incorrect' && sample.outcome !== 'partial')) continue;
-    const ref = validRef(sample.evidenceRef);
-    const occurredMs = evidenceTime(sample.occurredAt);
-    if (!ref || !Number.isFinite(occurredMs) || occurredMs > asOfMs) continue;
-    const key = refKey(ref);
-    independentErrorKeys.add(key);
-    const conceptId = cleanText(sample.conceptId);
-    if (conceptId !== undefined) sampledConceptIds.add(conceptId);
-    if (!sample.errorStage || !VALID_STAGE_SET.has(sample.errorStage) || dedupedSamples.has(key)) continue;
-    const ageDays = Math.max(0, (asOfMs - occurredMs) / DAY_MS);
-    dedupedSamples.set(key, { stage: sample.errorStage, occurredMs, weight: 0.5 ** (ageDays / halfLifeDays), ref });
-  }
-
-  const byConcept = new Map<string, {
-    readonly conceptId: string; readonly title: string; readonly status: 'weak' | 'fading';
-    readonly retrievability: number | null; readonly independentAttempts: number;
-    readonly uncorrectedErrorCount: number; readonly hasPracticeQuestions?: boolean;
-    readonly evidenceRefs: readonly WeaknessEvidenceRef[];
-  }>();
-  for (const row of input.concepts) {
-    const conceptId = cleanText(row.conceptId);
-    const title = cleanText(row.title);
-    const status = normalizeWeaknessStatus(row.status);
-    if (!conceptId || !title || !status) continue;
-    const attempts = Number.isSafeInteger(row.independentAttempts) && row.independentAttempts >= 0 ? row.independentAttempts : 0;
-    const uncorrected = row.uncorrectedErrorCount !== undefined && Number.isSafeInteger(row.uncorrectedErrorCount) && row.uncorrectedErrorCount >= 0
-      ? row.uncorrectedErrorCount : 0;
-    if (attempts < 1 && uncorrected < 1) continue;
-    const retrievability = row.retrievability !== null && Number.isFinite(row.retrievability) && row.retrievability >= 0 && row.retrievability <= 1
-      ? row.retrievability : null;
-    const refs = uniqueRefs(row.evidenceRefs ?? []);
-    const prior = byConcept.get(conceptId);
-    if (!prior || (status === 'weak' && prior.status !== 'weak') || uncorrected > prior.uncorrectedErrorCount) {
-      byConcept.set(conceptId, {
-        conceptId, title, status: prior?.status === 'weak' ? 'weak' : status, retrievability,
-        independentAttempts: Math.max(attempts, prior?.independentAttempts ?? 0),
-        uncorrectedErrorCount: Math.max(uncorrected, prior?.uncorrectedErrorCount ?? 0),
-        ...(row.hasPracticeQuestions === undefined ? {} : { hasPracticeQuestions: row.hasPracticeQuestions }),
-        evidenceRefs: refs.length ? refs : (prior?.evidenceRefs ?? []),
-      });
-    }
-  }
-
-  const extraWeak = [...byConcept.values()].filter(c => c.independentAttempts >= 1 && !sampledConceptIds.has(c.conceptId)).length;
-  const sampleCount = independentErrorKeys.size + extraWeak;
+  const { sampledConceptIds, byStage, independentCount } = independentErrors(input.errorSamples, asOfMs, windowDays);
+  const candidates = weakConcepts(input.concepts);
+  const extraWeak = candidates.filter(c => c.independentAttempts >= 1 && !sampledConceptIds.has(c.conceptId)).length;
+  const sampleCount = independentCount + extraWeak;
   if (sampleCount < neededCount) {
     return {
       asOf, status: 'insufficient_evidence', sampleCount, neededCount, topErrorStages: [], priorityConcepts: [],
@@ -193,40 +199,30 @@ export function projectWeaknessAndErrorSummary(input: WeaknessAndErrorSummaryInp
     };
   }
 
-  const byStage = new Map<ErrorStage, { readonly stage: ErrorStage; readonly occurredMs: number; readonly weight: number; readonly ref: WeaknessEvidenceRef }[]>();
-  for (const sample of dedupedSamples.values()) {
-    const group = byStage.get(sample.stage) ?? [];
-    group.push(sample);
-    byStage.set(sample.stage, group);
-  }
   const topErrorStages: TopErrorStageSummary[] = [...byStage.entries()]
     .map(([stage, rows]) => {
-      const ordered = [...rows].sort((a, b) => b.occurredMs - a.occurredMs || refKey(a.ref).localeCompare(refKey(b.ref)));
+      const ordered = rows.sort((a, b) => b.occurredMs - a.occurredMs || refKey(a.ref).localeCompare(refKey(b.ref)));
       const { label, hint } = ERROR_STAGE_META[stage];
       return {
         stage, label, count: ordered.length,
         recentWeight: Number(ordered.reduce((sum, r) => sum + r.weight, 0).toFixed(2)),
         advice: `近期 ${ordered.length} 次独立错题集中在${label}环节，${hint}`,
-        evidenceRefs: uniqueRefs(ordered.map(r => r.ref)),
+        evidenceRefs: ordered.slice(0, 5).map(r => r.ref),
       };
     })
     .sort((a, b) => b.count - a.count || b.recentWeight - a.recentWeight || ERROR_STAGE_ORDER.indexOf(a.stage) - ERROR_STAGE_ORDER.indexOf(b.stage));
 
-  const priorityConcepts: PriorityConceptSummary[] = [...byConcept.values()]
+  const priorityConcepts: PriorityConceptSummary[] = candidates
     .sort((a, b) =>
       ((a.status === 'weak' ? 0 : 1) - (b.status === 'weak' ? 0 : 1)) ||
       (b.uncorrectedErrorCount - a.uncorrectedErrorCount) ||
       ((a.retrievability ?? 0.5) - (b.retrievability ?? 0.5)) ||
       a.conceptId.localeCompare(b.conceptId))
     .slice(0, 5)
-    .map(c => {
-      const nextAction: WeaknessNextAction = c.uncorrectedErrorCount > 0 ? 'review_mistake' : c.hasPracticeQuestions === false ? 'start_classroom' : 'quick_paper';
-      return {
-        conceptId: c.conceptId, title: c.title, status: c.status, retrievability: c.retrievability,
-        uncorrectedErrorCount: c.uncorrectedErrorCount, nextAction,
-        reason: conceptReason(c.status, c.uncorrectedErrorCount, c.retrievability, nextAction),
-        evidenceRefs: c.evidenceRefs,
-      };
+    .map(({ independentAttempts, hasPracticeQuestions, evidenceRefs, ...concept }) => {
+      const { status, uncorrectedErrorCount, retrievability } = concept;
+      const nextAction = uncorrectedErrorCount > 0 ? 'review_mistake' : hasPracticeQuestions === false ? 'start_classroom' : 'quick_paper';
+      return { ...concept, nextAction, reason: conceptReason(status, uncorrectedErrorCount, retrievability, nextAction), evidenceRefs };
     });
 
   const parts = [

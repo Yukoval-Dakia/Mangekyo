@@ -170,3 +170,15 @@ it('preserves prompt order and deduplicates before capping, excluding held paper
   expect(result.sourceSnippets.map(item => item.id)).toEqual([P_LENZ]);
   expect(result.witnessFactIds).toEqual([P_LENZ]);
 });
+
+it('按顺序保留目标和错因结晶的外部见证，封存目标和结晶来源后撤销依据', () => {
+  const snap = indexRecordFlowSnapshot([flowFact(C_LENZ, 'content.asset', '10', { kind: 'concept', title: '楞次' })], []);
+  const read = (...held: string[]) => buildAuthoringBasis({
+    snap, heldFactIds: new Set(held), conceptId: C_LENZ, goalBasis: { id: G_GOAL, title: '目标' },
+    mistakeCrystals: [{ id: M_SAFE, conceptId: C_LENZ, rule: '磁通量', sourceFactIds: [N_HELD] }],
+  });
+  expect(read()).toMatchObject({ hasSufficientBasis: true, witnessFactIds: [C_LENZ, G_GOAL, M_SAFE] });
+  expect(read(G_GOAL, N_HELD)).toMatchObject({
+    emptyReason: 'no_supporting_materials', mistakes: [], witnessFactIds: [C_LENZ],
+  });
+});

@@ -1,6 +1,8 @@
 import { isRecord, type Json } from '@mangekyo/kernel';
-import { isolatedCodeSandboxExecutorKind, parseCodeTestSuiteRule, projectCodeSandboxOutcome, replacePythonTemplateSlots,
-  type CodeLanguage, type CodeSandboxRunReport } from '@mangekyo/module-content/views/code-sandbox-contract';
+import { isolatedCodeSandboxExecutorKind, parseCodeTestSuiteRule, projectCodeSandboxOutcome,
+  pythonTemplateSlotIds, replacePythonTemplateSlots, type CodeLanguage, type CodeSandboxRunReport, type CodeSandboxProjection,
+} from '@mangekyo/module-content/views/code-sandbox-contract';
+import { compact } from '@mangekyo/module-content/views/parse';
 import type { AssessmentCriterion, AssessmentCriterionOutcome, AssessmentRelease, AssessmentSubmission } from './assessment-values.ts';
 import { isCodeTestSuiteCriterion, resolveCriterionEvidence } from './question-assessment.ts';
 import { isPositiveRevision } from './validation.ts';
@@ -31,10 +33,6 @@ export function selectMinimalFailingCounterexample(cases: readonly FailingCounte
   return best;
 }
 const unfinishedMarker = /^[ \t]*(?:#[^\n]*\bTODO\b|pass|\.\.\.)[ \t]*(?:#[^\n]*)?$/m;
-function firstMarkerLine(source: string | undefined): number | undefined {
-  if (!source) return undefined; const at = source.search(unfinishedMarker);
-  return at < 0 ? undefined : source.slice(0, at).split('\n').length;
-}
 function diagnosticLine(text: string | undefined): number | undefined {
   if (!text) return undefined;
   try {
@@ -122,43 +120,44 @@ const encodePyHarness = (source: string, answers: Record<string, string> | null,
     .replace(/[\u2028\u2029]/gu, ch => (ch === '\u2028' ? '\\u2028' : '\\u2029'));
   return pythonHarness.replace('PAYLOAD', () => payload);
 };
-function buildTemplateSource(template: string, answer: unknown, rule: Suite, trace: boolean): string | null {
-  if (!isRecord(answer) || !isRecord(answer.slotAnswers) || Object.keys(answer).some(key => key !== 'slotAnswers') || template.includes('__mangekyo_slot_')) return null;
-  const slots = answer.slotAnswers; const expressions: Record<string, string> = {};
-  const names = new Map<string, string>(); const substituted = replacePythonTemplateSlots(template, key => {
-    let id = names.get(key);
-    if (id === undefined) {
-      id = `__mangekyo_slot_${names.size}`; names.set(key, id);
-      const value = Object.hasOwn(slots, key) ? slots[key] : undefined;
-      if (typeof value === 'string' && value.trim() && value.length <= 2_000 && value.isWellFormed()) expressions[id] = value.trim();
-    }
-    return id;
-  });
-  if (!names.size || names.size > 20 || Object.keys(expressions).length !== names.size || Object.keys(slots).length !== names.size) return null;
-  return encodePyHarness(substituted, expressions, rule, trace);
+function bindTemplate(template: string, answer: unknown) {
+  if (!isRecord(answer) || !isRecord(answer.slotAnswers) || template.includes('__mangekyo_slot_')) return null;
+  if (Object.keys(answer).some(key => key !== 'slotAnswers')) return null;
+  const ids = new Map(pythonTemplateSlotIds(template).map((key, index) => [key, `__mangekyo_slot_${index}`]));
+  if (!ids.size || ids.size > 20 || Object.keys(answer.slotAnswers).length !== ids.size) return null;
+  const expressions: Record<string, string> = {};
+  for (const [key, id] of ids) {
+    const value = Object.hasOwn(answer.slotAnswers, key) ? answer.slotAnswers[key] : undefined;
+    if (typeof value !== 'string' || !value.trim() || value.length > 2_000 || !value.isWellFormed()) return null;
+    expressions[id] = value.trim();
+  }
+  return { source: replacePythonTemplateSlots(template, key => ids.get(key)!), expressions };
 }
+type TraceFrame = { caseId: string; line: number; event: 'line' | 'return'; variables: Json };
 function parseTraceFrames(stderr: string, caseId: string) {
   const markerAt = stderr.lastIndexOf(traceMarker); if (markerAt < 0) return { stderr, frames: [] };
   const diagnostics = stderr.slice(0, markerAt); try {
     const rows: unknown = JSON.parse(stderr.slice(markerAt + traceMarker.length)); if (!Array.isArray(rows) || rows.length > frameLimit) return { stderr: diagnostics, frames: [] };
-    const frames: Json[] = []; for (const row of rows as unknown[]) {
+    const frames: TraceFrame[] = [];
+    for (const row of rows as unknown[]) {
       if (!isRecord(row) || !isPositiveRevision(row.line) || (row.event !== 'line' && row.event !== 'return') || !isRecord(row.variables)) return { stderr: diagnostics, frames: [] };
       frames.push({ caseId, line: row.line, event: row.event, variables: row.variables as Json });
     }
     return { stderr: diagnostics, frames };
   } catch (error) { if (error instanceof SyntaxError) return { stderr: diagnostics, frames: [] }; throw error; }
 }
+const runnerCase = ({ caseId, input }: Suite['cases'][number]) => Object.freeze({ caseId, input });
 async function evaluateTemplate(rule: Suite, template: string, answer: unknown, run: CodeSandboxRunner) {
-  const batches = [false, true].flatMap(hidden => {
-    const cases = rule.cases.filter(c => (c.hidden === true) === hidden).map(({ caseId, input }) => Object.freeze({ caseId, input }));
-    return cases.length ? [{ cases, hidden, sourceCode: buildTemplateSource(template, answer, rule, !hidden) }] : [];
-  });
-  if (batches.some(b => b.sourceCode === null)) return null;
-  const results: CodeSandboxRunReport['results'][number][] = []; const traceFrames: Json[] = [];
+  const bound = bindTemplate(template, answer);
+  if (!bound) return null;
+  const results: CodeSandboxRunReport['results'][number][] = [];
+  const traceFrames: TraceFrame[] = [];
   const encoder = new TextEncoder(); let remainingTraceBytes = 48 * 1024;
   let compileError: string | undefined; let timedOut = false;
-  for (const { cases, hidden, sourceCode } of batches) {
-    if (sourceCode === null) return null;
+  for (const hidden of [false, true]) {
+    const cases = rule.cases.filter(c => (c.hidden === true) === hidden).map(runnerCase);
+    if (!cases.length) continue;
+    const sourceCode = encodePyHarness(bound.source, bound.expressions, rule, !hidden);
     const raw = await run({ language: rule.language, limits: rule.limits, sourceCode, cases });
     if (!isRecord(raw) || raw.executorKind !== isolatedCodeSandboxExecutorKind || raw.language !== rule.language || !Array.isArray(raw.results) ||
         (raw.timedOut !== undefined && typeof raw.timedOut !== 'boolean') || (raw.compileError !== undefined && typeof raw.compileError !== 'string')) {
@@ -179,66 +178,68 @@ async function evaluateTemplate(rule: Suite, template: string, answer: unknown, 
   }
   return { report: { executorKind: isolatedCodeSandboxExecutorKind, language: rule.language, results, timedOut, ...(compileError ? { compileError } : {}) }, traceFrames };
 }
-const ungradable = (key: { itemId: string; criterionId: string }, reason: string): AssessmentCriterionOutcome => ({ ...key, state: 'ungradable', reason });
+function diagnose(projection: CodeSandboxProjection, source: string) {
+  const { compileError, timedOut, caseOutcomes: outcomes, language, passedCount, totalCount } = projection;
+  const interrupted = compileError !== undefined || outcomes.some(c =>
+    c.status === 'syntax_error' || /SyntaxError|IndentationError/.test(c.stderr ?? ''));
+  const stalled = timedOut || outcomes.some(c => c.status === 'timeout' || /TimeoutError/.test(c.stderr ?? ''));
+  const at = interrupted || stalled || language !== 'python' ? -1 : source.search(unfinishedMarker);
+  const marker = at < 0 ? undefined : source.slice(0, at).split('\n').length;
+  const abstainReason = interrupted ? '代码在语法/缩进处中断，无法完成完整追踪：保持 unknown，不判 0 分、不扣掌握度。'
+    : stalled ? '执行超时，无法完成完整追踪：保持 unknown，不判 0 分、不扣掌握度。'
+    : marker && !passedCount ? '检测到未写完的伪代码标记（TODO/pass/...），无法判定逻辑正误：保持 unknown，不判 0 分、不扣掌握度。' : undefined;
+  const verdict = abstainReason ? 'unknown' : passedCount === totalCount ? 'passed' : 'failed';
+  const line = diagnosticLine(compileError) ?? diagnosticLine(outcomes.find(c => c.status === 'syntax_error')?.stderr) ?? marker;
+  return { verdict, abstainReason, line };
+}
+// 自由编写 Python 题在最小公开失败反例上补充受控 sys.settrace 采集（仅公开反例，隐藏用例零传入、零泄露）。
+async function traceCounterexample(rule: Suite, caseId: string, source: string, run: CodeSandboxRunner) {
+  const target = rule.cases.find(c => c.caseId === caseId && !c.hidden);
+  if (!target || !source || rule.templateCode !== undefined || rule.language !== 'python') return;
+  const traced = await run({
+    language: 'python', limits: rule.limits, sourceCode: encodePyHarness(source, null, rule, true), cases: [runnerCase(target)],
+  }).catch(() => null);
+  if (!isRecord(traced) || traced.executorKind !== isolatedCodeSandboxExecutorKind || !Array.isArray(traced.results)) return;
+  const row: unknown = traced.results.find(r => isRecord(r) && r.caseId === caseId);
+  if (!isRecord(row) || typeof row.stderr !== 'string') return;
+  const { frames } = parseTraceFrames(row.stderr, caseId);
+  return frames.length ? frames : undefined;
+}
 export async function evaluateCodeSandboxCriterion(
   item: Item, criterion: AssessmentCriterion, submission: AssessmentSubmission, run?: CodeSandboxRunner,
 ): Promise<AssessmentCriterionOutcome> {
-  const resolved = resolveCriterionEvidence(item, criterion, submission); if (!resolved.ready) return resolved.outcome;
-  const { key, answers, evidence } = resolved;
-  if (!run) return ungradable(key, '未配置隔离代码沙箱执行器，此项无法客观评分。'); const rule = parseCodeTestSuiteRule(criterion);
-  const answer = answers[0]!; let projection: ReturnType<typeof projectCodeSandboxOutcome>;
-  let traceFrames: Json[] | undefined; let sourceText: string | undefined;
+  const resolved = resolveCriterionEvidence(item, criterion, submission);
+  if (!resolved.ready) return resolved.outcome;
+  const { key, answers: [answer], evidence } = resolved;
+  const ungradable = (reason: string): AssessmentCriterionOutcome => ({ ...key, state: 'ungradable', reason });
+  if (!run) return ungradable('未配置隔离代码沙箱执行器，此项无法客观评分。');
+  const rule = parseCodeTestSuiteRule(criterion);
+  const { templateCode, language, limits, cases, entrypoint } = rule;
+  let projection: CodeSandboxProjection;
+  let traceFrames: TraceFrame[] | undefined;
+  let sourceCode = templateCode;
   try {
-    if (rule.templateCode !== undefined) {
-      sourceText = rule.templateCode;
-      const template = await evaluateTemplate(rule, rule.templateCode, answer.kind === 'structured' ? answer.value : null, run);
-      if (!template) return { ...key, state: 'scored', earned: 0, evidence, feedback: '请为冻结模板的各插槽提交表达式。' };
-      projection = projectCodeSandboxOutcome(criterion, template.report); traceFrames = template.traceFrames;
-    } else {
-      sourceText = answer.kind === 'text' ? answer.value : answer.kind === 'structured' ? JSON.stringify(answer.value) : undefined;
-      if (sourceText === undefined) return ungradable(key, '作答形态无法作为代码执行。');
-      const report = await run({ language: rule.language, sourceCode: sourceText, limits: rule.limits,
-        cases: rule.cases.map(({ caseId, input }) => Object.freeze({ caseId, input })), ...(rule.entrypoint === undefined ? {} : { entrypoint: rule.entrypoint }) });
-      projection = projectCodeSandboxOutcome(criterion, report as CodeSandboxRunReport);
-    }
-  } catch { return ungradable(key, '代码沙箱执行未能产生可信报告，此项无法客观评分。'); }
-  const outcomes = projection.caseOutcomes;
-  const interrupted = projection.compileError !== undefined || outcomes.some(c => c.status === 'syntax_error' || /SyntaxError|IndentationError/.test(c.stderr ?? ''));
-  const stalled = projection.timedOut === true || outcomes.some(c => c.status === 'timeout' || /TimeoutError/.test(c.stderr ?? ''));
-  const unfinishedAt = interrupted || stalled || rule.language !== 'python' ? undefined : firstMarkerLine(sourceText);
-  const unfinished = unfinishedAt !== undefined && projection.passedCount === 0;
-  const verdict = interrupted || stalled || unfinished ? 'unknown' : projection.passedCount === projection.totalCount ? 'passed' : 'failed';
-  const abstainReason = interrupted ? '代码在语法/缩进处中断，无法完成完整追踪：保持 unknown，不判 0 分、不扣掌握度。'
-    : stalled ? '执行超时，无法完成完整追踪：保持 unknown，不判 0 分、不扣掌握度。'
-    : unfinished ? '检测到未写完的伪代码标记（TODO/pass/...），无法判定逻辑正误：保持 unknown，不判 0 分、不扣掌握度。' : undefined;
-  let frames = traceFrames ?? [];
-  const minimal = verdict === 'unknown' ? null : selectMinimalFailingCounterexample(rule.cases.map(testCase => {
-    const outcome = outcomes.find(c => c.caseId === testCase.caseId);
-    return { caseId: testCase.caseId, hidden: testCase.hidden, passed: outcome?.passed, status: outcome?.status,
-      input: testCase.hidden === true ? undefined : testCase.input, frameCount: frames.filter(f => isRecord(f) && f.caseId === testCase.caseId).length };
-  }));
-  // 自由编写 Python 题在最小公开失败反例上补充受控 sys.settrace 采集（仅公开反例，隐藏用例零传入、零泄露）。
-  const targetCase = rule.templateCode === undefined && rule.language === 'python' && verdict === 'failed' && minimal && sourceText
-    ? rule.cases.find(c => c.caseId === minimal.caseId && c.hidden !== true) : undefined;
-  if (targetCase && sourceText) {
-    const traced = await run({
-      language: 'python', limits: rule.limits, sourceCode: encodePyHarness(sourceText, null, rule, true),
-      cases: [Object.freeze({ caseId: targetCase.caseId, input: targetCase.input })],
-    }).catch(() => null);
-    const rows = isRecord(traced) && traced.executorKind === isolatedCodeSandboxExecutorKind && Array.isArray(traced.results) ? traced.results : [];
-    const row = rows.find(r => isRecord(r) && r.caseId === targetCase.caseId);
-    const parsed = isRecord(row) && typeof row.stderr === 'string' ? parseTraceFrames(row.stderr, targetCase.caseId).frames : [];
-    if (parsed.length > 0) { frames = parsed; traceFrames = parsed; }
-  }
-  const lastFrame = frames.at(-1);
-  const breakpointLine = diagnosticLine(projection.compileError) ?? diagnosticLine(outcomes.find(c => c.status === 'syntax_error')?.stderr)
-    ?? unfinishedAt ?? diagnosticLine(outcomes.find(c => c.caseId === minimal?.caseId)?.stderr)
-    ?? (isRecord(lastFrame) && isPositiveRevision(lastFrame.line) ? lastFrame.line : undefined);
-  const sandboxResult = { ...projection, verdict, ...(abstainReason === undefined ? {} : { abstainReason }),
-    ...(breakpointLine === undefined ? {} : { breakpointLine }), ...(minimal === null ? {} : { minimalFailingCaseId: minimal.caseId }),
-    ...(traceFrames === undefined ? {} : { traceFrames }) } as unknown as Json;
-  if (verdict === 'unknown') return { ...key, state: 'partial', evidence, reason: abstainReason!, sandboxResult };
-  if (projection.state === 'ungradable') return ungradable(key, '沙箱执行未返回任何用例结果，此项无法客观评分。');
+    sourceCode ??= answer?.kind === 'text' ? answer.value : answer?.kind === 'structured' ? JSON.stringify(answer.value) : undefined;
+    if (sourceCode === undefined) return ungradable('作答形态无法作为代码执行。');
+    const result = templateCode === undefined
+      ? { report: await run(compact({ language, sourceCode, limits, cases: cases.map(runnerCase), entrypoint })), traceFrames: undefined }
+      : await evaluateTemplate(rule, sourceCode, answer?.kind === 'structured' ? answer.value : null, run);
+    if (!result) return { ...key, state: 'scored', earned: 0, evidence, feedback: '请为冻结模板的各插槽提交表达式。' };
+    projection = projectCodeSandboxOutcome(criterion, result.report as CodeSandboxRunReport);
+    traceFrames = result.traceFrames;
+  } catch { return ungradable('代码沙箱执行未能产生可信报告，此项无法客观评分。'); }
+  const { verdict, abstainReason, line } = diagnose(projection, sourceCode);
+  const outcomes = new Map(projection.caseOutcomes.map(c => [c.caseId, c]));
+  const frames = Map.groupBy(traceFrames ?? [], f => f.caseId);
+  const minimalFailingCaseId = verdict === 'failed' ? selectMinimalFailingCounterexample(cases.map(({ caseId, hidden, input }) => ({
+    ...outcomes.get(caseId), caseId, hidden, input: hidden ? undefined : input, frameCount: frames.get(caseId)?.length,
+  })))?.caseId : undefined;
+  if (minimalFailingCaseId && !traceFrames) traceFrames = await traceCounterexample(rule, minimalFailingCaseId, sourceCode, run);
+  const diagnostic = minimalFailingCaseId ? outcomes.get(minimalFailingCaseId)?.stderr : undefined;
+  const breakpointLine = line ?? diagnosticLine(diagnostic) ?? traceFrames?.at(-1)?.line;
+  const sandboxResult = compact({ ...projection, verdict, abstainReason, breakpointLine, minimalFailingCaseId, traceFrames });
+  if (abstainReason) return { ...key, state: 'partial', evidence, reason: abstainReason, sandboxResult };
+  if (projection.state === 'ungradable') return ungradable('沙箱执行未返回任何用例结果，此项无法客观评分。');
   if (projection.state === 'partial') return { ...key, state: 'partial', evidence, sandboxResult, reason: '沙箱报告缺失部分用例结果，仅能部分评分。' };
   return { ...key, state: 'scored', earned: projection.earned, evidence, sandboxResult,
     feedback: `代码测试通过 ${projection.passedCount}/${projection.totalCount} 个用例${projection.missingCaseIds.length ? '，另有缺失用例不计入' : ''}。` };

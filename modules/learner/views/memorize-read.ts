@@ -164,10 +164,20 @@ export function countStabilizedDripEncounters(
 
 function cognitionLevelFromBelief(belief: CognitionBeliefSummary | undefined, last: VocabEncounter): VocabEncounterSchedule['level'] {
   if (last.signal.outcome !== 'correct') return 0;
-  if (!belief || belief.state !== 'observed') return last.signal.hintUsed ? 0 : 1;
+  if (belief?.state !== 'observed') return last.signal.hintUsed ? 0 : 1;
   const prob = belief.probability ?? 0.5;
   const sLong = belief.control_state?.s_long ?? 0;
-  return prob < 0.45 ? 0 : sLong >= 18 && prob >= 0.85 ? 4 : sLong >= 7 && prob >= 0.75 ? 3 : sLong >= 1.65 && prob >= 0.6 ? 2 : 1;
+  if (prob < 0.45) return 0;
+  if (sLong >= 18 && prob >= 0.85) return 4;
+  if (sLong >= 7 && prob >= 0.75) return 3;
+  return sLong >= 1.65 && prob >= 0.6 ? 2 : 1;
+}
+
+function nextReviewDay(last: VocabEncounter, cs: CognitionBeliefSummary['control_state'], asOfDay?: string) {
+  if (!cs) return last.signal.outcome === 'correct' && !last.signal.hintUsed ? addDays(last.day, 1) : last.day;
+  if (cs.r_long < cs.r_mrr) return asOfDay ?? last.day;
+  if (cs.crossing_at) return cs.crossing_at.slice(0, 10);
+  return addDays(last.day, Math.max(1, Math.min(365, Math.round(cs.s_long))));
 }
 
 function projectSchedulesFromCognition(
@@ -181,12 +191,10 @@ function projectSchedulesFromCognition(
     const last = lastEntry.value;
     const belief = beliefByKc.get(lastEntry.conceptId?.trim() || `vocab:${last.lang}:${last.key}`);
     const cs = belief?.state === 'observed' ? belief.control_state : undefined;
-    const dueDay = cs
-      ? (cs.r_long < cs.r_mrr ? (asOfDay ?? last.day) : cs.crossing_at ? cs.crossing_at.slice(0, 10) : addDays(last.day, Math.max(1, Math.min(365, Math.round(cs.s_long)))))
-      : (last.signal.outcome === 'correct' && !last.signal.hintUsed ? addDays(last.day, 1) : last.day);
-    const csFields = cs
-      ? { rLong: cs.r_long, rMrr: cs.r_mrr, stabilityDays: cs.s_long, ...(cs.crossing_at ? { crossingAt: cs.crossing_at } : {}) }
-      : {};
+    const dueDay = nextReviewDay(last, cs, asOfDay);
+    const csFields = cs && {
+      rLong: cs.r_long, rMrr: cs.r_mrr, stabilityDays: cs.s_long, ...(cs.crossing_at && { crossingAt: cs.crossing_at }),
+    };
     schedules.set(key, {
       key, lang: last.lang, level: cognitionLevelFromBelief(belief, last), dueDay,
       lastOutcome: last.signal.outcome, updatedAt: last.createdAt, encounters: list.length,
@@ -203,10 +211,9 @@ async function readScheduleState(tx: ReadTransaction, options?: ScheduleOpts) {
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const row = rows[i]!;
     const v = row.data as VocabEncounter | undefined;
-    if (v && typeof v.key === 'string' && v.signal && typeof v.createdAt === 'string') {
-      if (v.createdAt > latestCreatedAt) latestCreatedAt = v.createdAt;
-      encounters.push({ ref: { id: row.id, rev: 1 }, value: v, ...(v.conceptId ? { conceptId: v.conceptId } : {}) });
-    }
+    if (!v || typeof v.key !== 'string' || !v.signal || typeof v.createdAt !== 'string') continue;
+    if (v.createdAt > latestCreatedAt) latestCreatedAt = v.createdAt;
+    encounters.push({ ref: { id: row.id, rev: 1 }, value: v, ...(v.conceptId && { conceptId: v.conceptId }) });
   }
   if (!encounters.length) return { schedules: new Map<string, VocabEncounterSchedule>() };
   const asOf = options?.asOf ?? (latestCreatedAt || new Date().toISOString());
@@ -281,34 +288,28 @@ export async function readMemorizeSessionRows(
     }
   | undefined
 > {
-  const blocks =
-    options.deckId === 'personal'
-      ? []
-      : await readVocabDeckBlocks(tx, read, options.deckId ? { id: options.deckId } : 'enabled');
-  if (options.deckId && options.deckId !== 'personal' && !blocks.length) return undefined;
+  const { deckId } = options;
+  const blocks = deckId === 'personal' ? [] : await readVocabDeckBlocks(tx, read, deckId ? { id: deckId } : 'enabled');
+  const includePersonal = !deckId || deckId === 'personal';
+  if (!includePersonal && !blocks.length) return undefined;
   const rows = new Map<string, MemorizeSessionRow>();
   const backtraces = new Map<string, readonly string[]>();
-  const includePersonal = !options.deckId || options.deckId === 'personal';
   for (const entry of await readStudyEntries(tx, readers, answer)) {
     const first = entry.occurrences[0];
     const key = vocabStudyKey(entry.language, entry.key);
     const trace = entry.occurrences.slice(0, 4).map(o => o.id);
     if (trace.length) backtraces.set(key, trace);
     if (!includePersonal) continue;
-    rows.set(key, {
-      key, head: entry.head, lang: entry.language, origin: 'personal', gloss: '',
-      ...(first
-        ? {
-            example: first.sentence, backtrace: trace,
-            sourceContext: {
-              label: first.title || (first.mark.kind === 'question' ? '原题出处' : '学习材料'),
-              href: first.mark.kind === 'question' ? `/papers/${first.mark.paperId}` : `/materials/records/${first.mark.materialId}`,
-            },
-          }
-        : {}),
-    });
+    const source = first && {
+      example: first.sentence, backtrace: trace,
+      sourceContext: first.mark.kind === 'question'
+        ? { label: first.title || '原题出处', href: `/papers/${first.mark.paperId}` }
+        : { label: first.title || '学习材料', href: `/materials/records/${first.mark.materialId}` },
+    };
+    rows.set(key, { key, head: entry.head, lang: entry.language, origin: 'personal', gloss: '', ...source });
   }
-  for (const block of blocks) {
+
+  blocks.forEach(block => {
     const audio = new Set(block.deck.mediaManifest.filter(m => m.kind === 'audio').map(m => m.key));
     const deckKind = classifyMemorizeDeck(block.entries);
     for (const entry of block.entries) {
@@ -321,22 +322,22 @@ export async function readMemorizeSessionRows(
       const kind = prev?.kind ?? classifyMemorizeCardKind(entry, deckKind);
       rows.set(key, {
         key, head: prev?.head ?? entry.head, lang: entry.lang, gloss: entry.gloss || prev?.gloss || '',
-        origin: 'imported', deckId: block.id, ...(kind !== 'vocab' ? { kind } : {}),
-        ...(phonetic !== undefined ? { phonetic } : {}),
-        ...(example !== undefined ? { example } : {}),
-        ...(entry.cloze !== undefined ? { cloze: entry.cloze } : {}),
-        ...(audioKey !== undefined ? { audioKey } : {}),
-        ...(backtrace !== undefined ? { backtrace } : {}),
-        ...(prev?.sourceContext !== undefined ? { sourceContext: prev.sourceContext } : {}),
+        origin: 'imported', deckId: block.id, ...(kind !== 'vocab' && { kind }),
+        ...(phonetic !== undefined && { phonetic }),
+        ...(example !== undefined && { example }),
+        ...(entry.cloze !== undefined && { cloze: entry.cloze }),
+        ...(audioKey !== undefined && { audioKey }),
+        ...(backtrace !== undefined && { backtrace }),
+        ...(prev?.sourceContext !== undefined && { sourceContext: prev.sourceContext }),
       });
     }
-  }
+  });
   return {
     rows: [...rows.values()],
     ...await readScheduleState(tx, options),
     source: {
-      kind: options.deckId ? 'deck' : 'today',
-      label: options.deckId === 'personal' ? '个人生词本' : (blocks[0]?.deck.title ?? '今日一组'),
+      kind: deckId ? 'deck' : 'today',
+      label: deckId === 'personal' ? '个人生词本' : (blocks[0]?.deck.title ?? '今日一组'),
     },
   };
 }
@@ -352,10 +353,12 @@ export function projectMemorizeEvidenceForCognition(encounters: readonly Memoriz
     const kcId = conceptId?.trim() || `vocab:${value.lang}:${value.key}`;
     kcIds.add(kcId);
     const { outcome: rawOutcome, hintUsed, latencyMs, taskMode } = value.signal;
+    const variant = taskMode === 'cloze' || taskMode === 'shadow' ? 'isomorphic' : 'same';
+    const assistance = hintUsed ? 'hinted' : 'independent';
     events.push({
       ref: ref.id, rev: ref.rev, fact_ref: { id: ref.id, rev: ref.rev }, occurred_at: value.createdAt, concept_ids: [kcId],
-      item_novelty: taskMode === 'transfer' ? 'transfer' : taskMode === 'cloze' || taskMode === 'shadow' ? 'isomorphic' : 'same',
-      help_level: rawOutcome === 'revealed' ? 'solution_seen' : hintUsed ? 'hinted' : 'independent',
+      item_novelty: taskMode === 'transfer' ? 'transfer' : variant,
+      help_level: rawOutcome === 'revealed' ? 'solution_seen' : assistance,
       outcome: rawOutcome === 'correct' ? 'correct' : 'incorrect', claim_ids: [], effective_duration_ms: latencyMs,
       representation: taskMode, context: 'memory_discrimination', attribution_status: 'single_kc_fallback',
     });
@@ -363,11 +366,8 @@ export function projectMemorizeEvidenceForCognition(encounters: readonly Memoriz
   events.sort((a, b) => {
     const ta = Date.parse(a.occurred_at);
     const tb = Date.parse(b.occurred_at);
-    return (
-      (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb ? ta - tb : a.occurred_at.localeCompare(b.occurred_at)) ||
-      a.ref.localeCompare(b.ref) ||
-      a.rev - b.rev
-    );
+    const order = Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb ? ta - tb : a.occurred_at.localeCompare(b.occurred_at);
+    return order || a.ref.localeCompare(b.ref) || a.rev - b.rev;
   });
   return { events, nodes: [...kcIds].sort().map(kc_id => ({ kc_id, kli_profile: 'memory_discrimination' })) };
 }
@@ -410,31 +410,27 @@ export async function readMemorizeConfusableMap(
   return new Map([...neighbors].map(([k, set]) => [k, [...set].sort()]));
 }
 
-export function mergeMistakeMicrocardRows(
-  baseRows: readonly MemorizeSessionRow[],
-  input: {
-    readonly drips?: readonly MistakeDripInput[];
-    readonly crystals?: readonly MistakeCrystalInput[];
-    readonly revokedIds?: ReadonlySet<string>;
-    readonly confusableMap?: ReadonlyMap<string, readonly string[]>;
-    readonly conceptTitles?: ReadonlyMap<string, string>;
-    readonly attemptPaperIds?: ReadonlyMap<string, string>;
-  },
-): readonly MemorizeSessionRow[] {
-  const revoked = input.revokedIds;
-  const byConcept = new Map<
-    string,
-    { head: string; gloss: string; example?: string; dripId?: string; backtrace: string[]; sourceContext: MemorizeSourceContext }
-  >();
-  const hrefFor = (attemptId?: string) =>
-    !attemptId
-      ? '/review'
-      : input.attemptPaperIds?.get(attemptId)
-        ? `/papers/${input.attemptPaperIds.get(attemptId)}`
-        : `/materials/records/${attemptId}`;
+type MistakeSources = {
+  readonly drips?: readonly MistakeDripInput[];
+  readonly crystals?: readonly MistakeCrystalInput[];
+  readonly revokedIds?: ReadonlySet<string>;
+  readonly confusableMap?: ReadonlyMap<string, readonly string[]>;
+  readonly conceptTitles?: ReadonlyMap<string, string>;
+  readonly attemptPaperIds?: ReadonlyMap<string, string>;
+};
+
+function mistakeCardsByConcept(input: MistakeSources) {
+  const revoked = (...ids: string[]) => ids.some(id => input.revokedIds?.has(id));
+  const byConcept = new Map<string, {
+    head: string; gloss: string; example?: string; dripId?: string; backtrace: string[]; sourceContext: MemorizeSourceContext;
+  }>();
+  const hrefFor = (attemptId?: string) => {
+    if (!attemptId) return '/review';
+    const paper = input.attemptPaperIds?.get(attemptId);
+    return paper ? `/papers/${paper}` : `/materials/records/${attemptId}`;
+  };
   for (const drip of input.drips ?? []) {
-    if (revoked && (revoked.has(drip.dripId) || revoked.has(drip.conceptId) || revoked.has(drip.attemptId) || revoked.has(drip.questionId)))
-      continue;
+    if (revoked(drip.dripId, drip.conceptId, drip.attemptId, drip.questionId)) continue;
     const head = input.conceptTitles?.get(drip.conceptId) ?? drip.conceptTitle.trim();
     if (!head) continue;
     const stage = STAGE_LABELS[drip.errorStage] ?? '易错点';
@@ -444,14 +440,14 @@ export function mergeMistakeMicrocardRows(
     });
   }
   for (const crystal of input.crystals ?? []) {
-    if (revoked && (revoked.has(crystal.id) || revoked.has(crystal.conceptId))) continue;
+    if (revoked(crystal.id, crystal.conceptId)) continue;
     const head = input.conceptTitles?.get(crystal.conceptId) ?? crystal.patternKey.trim();
     const rule = crystal.rule.trim();
     if (!head || !rule) continue;
     const prev = byConcept.get(crystal.conceptId);
     byConcept.set(crystal.conceptId, {
       head: prev?.head ?? head, gloss: rule, example: rule,
-      ...(prev?.dripId ? { dripId: prev.dripId } : {}),
+      ...(prev?.dripId && { dripId: prev.dripId }),
       backtrace: [...new Set([...(prev?.backtrace ?? []), ...crystal.sourceIds])].slice(0, 4),
       sourceContext: prev?.sourceContext ?? {
         label: `错因微卡 · ${Math.max(1, crystal.sourceIds.length)} 次错题归纳`,
@@ -459,38 +455,44 @@ export function mergeMistakeMicrocardRows(
       },
     });
   }
+  return byConcept;
+}
+
+export function mergeMistakeMicrocardRows(baseRows: readonly MemorizeSessionRow[], input: MistakeSources): readonly MemorizeSessionRow[] {
+  const byConcept = mistakeCardsByConcept(input);
   if (!byConcept.size) return baseRows;
   const existingByKey = new Map(baseRows.map((row, idx) => [row.key, idx]));
   const updatedBase = [...baseRows];
   const prepended: MemorizeSessionRow[] = [];
+  function classify(conceptId: string, head: string, gloss: string) {
+    const lang = /^[\x20-\x7E]+$/.test(head) && /[A-Za-z]/.test(head) ? 'en' : 'zh';
+    const key = vocabStudyKey(lang, head) || `concept:${conceptId}`;
+    const pairs = input.confusableMap;
+    const kind: MemorizeCardKind = FORMULA_HINT.test(head) || FORMULA_HINT.test(gloss) ? 'formula'
+      : pairs?.has(conceptId) || pairs?.has(head) || pairs?.has(head.toLowerCase()) ? 'concept_pair' : 'fact';
+    return { lang, key, kind } as const;
+  }
   for (const [conceptId, card] of byConcept) {
-    const lang: 'en' | 'zh' = /^[\x20-\x7E]+$/.test(card.head) && /[A-Za-z]/.test(card.head) ? 'en' : 'zh';
-    const key = vocabStudyKey(lang, card.head) || `concept:${conceptId}`;
-    const kind: MemorizeCardKind =
-      FORMULA_HINT.test(card.head) || FORMULA_HINT.test(card.gloss)
-        ? 'formula'
-        : input.confusableMap?.has(conceptId) || input.confusableMap?.has(card.head) || input.confusableMap?.has(card.head.toLowerCase())
-          ? 'concept_pair'
-          : 'fact';
+    const { lang, key, kind } = classify(conceptId, card.head, card.gloss);
     const idx = existingByKey.get(key);
-    if (idx !== undefined) {
-      const prev = updatedBase[idx]!;
-      const dripId = prev.dripId ?? card.dripId;
-      updatedBase[idx] = {
-        ...prev, kind: prev.kind ?? kind, conceptId: prev.conceptId ?? conceptId,
-        ...(dripId ? { dripId } : {}),
-        backtrace: prev.backtrace?.length ? prev.backtrace : card.backtrace,
-        sourceContext: prev.sourceContext ?? card.sourceContext,
-      };
-    } else {
+    if (idx === undefined) {
       prepended.push({
         key, head: card.head, lang, gloss: card.gloss, origin: 'personal', kind, conceptId,
-        ...(card.dripId ? { dripId: card.dripId } : {}),
-        ...(card.example ? { example: card.example } : {}),
-        ...(card.backtrace.length ? { backtrace: card.backtrace } : {}),
+        ...(card.dripId && { dripId: card.dripId }),
+        ...(card.example && { example: card.example }),
+        ...(card.backtrace.length > 0 && { backtrace: card.backtrace }),
         sourceContext: card.sourceContext,
       });
+      continue;
     }
+    const prev = updatedBase[idx]!;
+    const dripId = prev.dripId ?? card.dripId;
+    updatedBase[idx] = {
+      ...prev, kind: prev.kind ?? kind, conceptId: prev.conceptId ?? conceptId,
+      ...(dripId && { dripId }),
+      backtrace: prev.backtrace?.length ? prev.backtrace : card.backtrace,
+      sourceContext: prev.sourceContext ?? card.sourceContext,
+    };
   }
   return [...prepended, ...updatedBase];
 }

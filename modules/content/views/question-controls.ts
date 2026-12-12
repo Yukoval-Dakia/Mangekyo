@@ -6,7 +6,7 @@ import { isPlainObject } from './parse.ts';
 function publicV2AnswerControls(view: JsonObject, slots: readonly AnswerSlot[]): JsonObject | undefined {
   const normalized = normalizeArtifact(view);
   if (!normalized.ok || normalized.view.version !== 2 || !verifyArtifactSecurityAndBindings(normalized.view).ok) return undefined;
-  const expected = new Map(slots.map(slot => [slot.slotId, slot]));
+  const expected = new Set(slots.map(slot => slot.slotId));
   const controls: JsonObject[] = [];
   for (const cap of normalized.view.capture?.slots ?? []) {
     if (!expected.has(cap.id)) return undefined;
@@ -16,58 +16,58 @@ function publicV2AnswerControls(view: JsonObject, slots: readonly AnswerSlot[]):
     if (!expected.has(node.id)) continue;
     if (node.kind === 'selection') {
       if (node.selected.length > 0) return undefined;
-      controls.push({ kind: 'selection', id: node.id, label: node.label, layout: node.layout, items: node.items.map(i => ({ id: i.id, label: i.label })), tail: node.tail });
+      const { kind, id, label, layout, tail } = node;
+      controls.push({ kind, id, label, layout, items: node.items.map(i => ({ id: i.id, label: i.label })), tail });
     } else if (node.kind === 'note') controls.push({ kind: 'note', id: node.id, label: node.label });
   }
   const covered = new Set(controls.map(c => String(c.id)));
-  return expected.size > 0 && ![...expected.keys()].every(id => covered.has(id)) ? undefined : { version: 2, controls };
+  return [...expected].every(id => covered.has(id)) ? { version: 2, controls } : undefined;
+}
+
+function publicInput(node: Record<string, unknown>, expected: ReadonlyMap<string, AnswerSlot>): JsonObject | undefined {
+  const { kind, id, label, layout, tail, selected, lanes, bpm } = node;
+  if (typeof id !== 'string') return;
+  if (kind === 'listen') {
+    if (!Array.isArray(lanes) || !lanes.every(lane => typeof lane === 'string' && expected.has(lane)) ||
+        typeof bpm !== 'number' || bpm < 40 || bpm > 200) return;
+    return { kind, lanes, bpm };
+  }
+  const slot = expected.get(id);
+  if (!slot || typeof label !== 'string') return;
+  const accepts = (type: 'text' | 'structured') => slot.fields.some(f => f.path === '' && f.kind === type);
+  if (kind === 'note' && accepts('text')) return { kind, id, label };
+  if (kind !== 'selection' || !accepts('structured') || !Array.isArray(node.items) || !node.items.length ||
+      !Array.isArray(selected) || selected.length || (layout !== 'beats' && layout !== 'passage') || typeof tail !== 'string') return;
+  const items = new Map<string, JsonObject>();
+  for (const item of node.items) {
+    if (!isPlainObject(item) || typeof item.id !== 'string' || typeof item.label !== 'string' || items.has(item.id)) return;
+    items.set(item.id, { id: item.id, label: item.label });
+  }
+  return { kind, id, label, layout, items: [...items.values()], tail };
 }
 
 /** Project the choices a learner can enter, without copying view state, arbitrary text blocks or grading data. */
 export function publicAnswerControls(view: JsonObject, prompt: string, slots: readonly AnswerSlot[]): JsonObject | undefined {
   if (view.version === 2) return publicV2AnswerControls(view, slots);
-  if (view.version !== 1 || view.fallback !== prompt || view.interaction !== undefined || !Array.isArray(view.sections)) {
-    return undefined;
-  }
+  if (view.version !== 1 || view.fallback !== prompt || view.interaction !== undefined || !Array.isArray(view.sections)) return;
   const expected = new Map(slots.map(slot => [slot.slotId, slot]));
   const controls: JsonObject[] = [];
-  const inputs = new Set<string>();
-  let submission: readonly Json[] | undefined;
+  const pending = new Set(expected.keys());
+  let submitted: Set<Json> | undefined;
   for (const section of view.sections) {
     if (!isPlainObject(section) || !Array.isArray(section.nodes)) return undefined;
     for (const node of section.nodes) {
-      if (!isPlainObject(node) || typeof node.id !== 'string') return undefined;
+      if (!isPlainObject(node)) return;
       if (node.kind === 'action') {
-        if (node.intent !== 'submit' || submission || !Array.isArray(node.inputs)) return undefined;
-        submission = node.inputs as readonly Json[];
+        if (typeof node.id !== 'string' || node.intent !== 'submit' || submitted || !Array.isArray(node.inputs) ||
+            node.inputs.length !== expected.size) return;
+        submitted = new Set(node.inputs);
         continue;
       }
-      if (node.kind === 'listen') {
-        if (!Array.isArray(node.lanes) || !node.lanes.every(id => typeof id === 'string' && expected.has(id)) ||
-            typeof node.bpm !== 'number' || node.bpm < 40 || node.bpm > 200) return undefined;
-        controls.push({ kind: 'listen', lanes: node.lanes, bpm: node.bpm });
-        continue;
-      }
-      const slot = expected.get(node.id);
-      if (!slot || inputs.has(node.id) || typeof node.label !== 'string') return undefined;
-      inputs.add(node.id);
-      if (node.kind === 'note' && slot.fields.some(f => f.path === '' && f.kind === 'text')) {
-        controls.push({ kind: 'note', id: node.id, label: node.label });
-        continue;
-      }
-      if (node.kind !== 'selection' || !slot.fields.some(f => f.path === '' && f.kind === 'structured') ||
-          !Array.isArray(node.items) || !node.items.length || !Array.isArray(node.selected) || node.selected.length ||
-          (node.layout !== 'beats' && node.layout !== 'passage') || typeof node.tail !== 'string') return undefined;
-      const items: JsonObject[] = [];
-      const ids = new Set<string>();
-      for (const item of node.items) {
-        if (!isPlainObject(item) || typeof item.id !== 'string' || typeof item.label !== 'string' || ids.has(item.id)) return undefined;
-        ids.add(item.id);
-        items.push({ id: item.id, label: item.label });
-      }
-      controls.push({ kind: 'selection', id: node.id, label: node.label, layout: node.layout, items, tail: node.tail });
+      const control = publicInput(node, expected);
+      if (!control || (typeof control.id === 'string' && !pending.delete(control.id))) return;
+      controls.push(control);
     }
   }
-  return inputs.size === expected.size && submission && submission.length === inputs.size &&
-    [...inputs].every(id => submission.includes(id)) ? { controls } : undefined;
+  return !pending.size && submitted && [...expected.keys()].every(id => submitted.has(id)) ? { controls } : undefined;
 }

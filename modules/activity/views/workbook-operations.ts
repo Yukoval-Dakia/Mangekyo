@@ -424,42 +424,38 @@ export async function verifyWorkbookSubmit(
   if (sealed && versioned) fail(400, '只有普通试卷接受逐题过程。');
   if (existing && (existing.paperId !== paperId || existing.requestId !== data.requestId)) conflict();
   const envelope = { actor: 'learner' as const, purpose: storagePurpose, input: { id: attemptId, data } };
-  const sameRecordedSubmit = (saved: WorkbookAttempt, rec?: RecordedWorkbookCommand | null) =>
-    rec?.type === submitWorkbookAttemptCommand &&
-    rec.state === 'done' &&
-    sameJsonValue(rec.input, { ...envelope, input: { id: attemptId, data: { ...data, submittedAt: saved.submittedAt } } });
+  const sameRecordedSubmit = (saved: WorkbookAttempt) =>
+    recorded?.type === submitWorkbookAttemptCommand && recorded.state === 'done' &&
+    sameJsonValue(recorded.input, { ...envelope, input: { id: attemptId, data: { ...data, submittedAt: saved.submittedAt } } });
   const read = storageRead(tx);
   if (!sealed && !legacyReplay && (recorded || existing)) {
-    if (paperRev === undefined || !existing || !sameRecordedSubmit(existing, recorded)) return conflict();
+    if (paperRev === undefined || !existing || !sameRecordedSubmit(existing)) return conflict();
     await read.fact(paperId, { mode: 'pinned', rev: paperRev });
     await readFrozenWorkbookBank(read, existing.paper);
     return { kind: 'replay' as const };
   }
   if (versioned && paperRev !== snapshot.revision) throw new WorkbookRevisionMismatch('卷版已变化，请刷新后交卷。');
   const paper = existing?.paper ?? snapshot.paper;
-  const graded = parseOrInvalid(() => {
+  const gradedAnswers = parseOrInvalid(() => {
     checkWorkbookPacingItems(paper, data.pacing);
-    const out = gradeWorkbook(paper, data.answers, data.questionAttachments);
-    if (paper.assessmentRelease) checkFrozenSubmission(paper.assessmentRelease, { id: attemptId, rev: 1 as Revision }, out.answers, data.questionAttachments);
-    return out;
+    const { answers } = gradeWorkbook(paper, data.answers, data.questionAttachments);
+    const release = paper.assessmentRelease;
+    if (release) checkFrozenSubmission(release, { id: attemptId, rev: 1 as Revision }, answers, data.questionAttachments);
+    return answers;
   }, '作答格式无效。');
-  if (existing) {
-    if (
-      !sameJsonValue(existing.answers, graded.answers) ||
-      !sameJsonValue(existing.assessmentConsent ?? null, data.assessmentConsent ?? null) ||
-      !sameJsonValue(existing.questionAttachments ?? null, data.questionAttachments ?? null) ||
-      (data.preSubmitRevisions !== undefined && !sameRecordedSubmit(existing, recorded))
-    ) conflict();
-    return { kind: 'replay' as const };
+  const sameSavedAttempt = (saved: WorkbookAttempt) =>
+    sameJsonValue(saved.answers, gradedAnswers) &&
+    sameJsonValue(saved.assessmentConsent ?? null, data.assessmentConsent ?? null) &&
+    sameJsonValue(saved.questionAttachments ?? null, data.questionAttachments ?? null) &&
+    (data.preSubmitRevisions === undefined || sameRecordedSubmit(saved));
+  if (existing) return sameSavedAttempt(existing) ? { kind: 'replay' as const } : conflict();
+  const onceIds: FactId[] = [];
+  for (const id of attachmentIds) {
+    const attachment = await read.fact(id, { mode: 'following' });
+    if (parseWorkbookAttachmentSource(attachment, paperId)?.scope === 'once') onceIds.push(id);
   }
-  if (attachmentIds.length) {
-    const onceIds: FactId[] = [];
-    for (const attachmentId of attachmentIds) {
-      if (parseWorkbookAttachmentSource(await read.fact(attachmentId, { mode: 'following' }), paperId)?.scope === 'once') onceIds.push(attachmentId);
-    }
-    if (await hasWorkbookOnceAttachmentReuse(tx, attemptId, onceIds)) {
-      fail(409, '仅本次使用的图片附件已绑定到其他作答，请重新上传。');
-    }
+  if (attachmentIds.length && await hasWorkbookOnceAttachmentReuse(tx, attemptId, onceIds)) {
+    fail(409, '仅本次使用的图片附件已绑定到其他作答，请重新上传。');
   }
   return {
     kind: 'submit' as const, pending: Boolean(snapshot.pending),

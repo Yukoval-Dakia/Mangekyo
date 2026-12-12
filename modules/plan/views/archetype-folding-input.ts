@@ -1,22 +1,21 @@
-import type { FactId, FactSnapshot } from '@mangekyo/kernel';
-import { parseAsset, type Asset } from '@mangekyo/module-content/views/asset-contract';
+import type { FactSnapshot } from '@mangekyo/kernel';
+import { parseAsset, type Asset, type QuestionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import type {
   ArchetypeClusterArchetypeInput, ArchetypeClusterEdgeInput, ArchetypeClusterQuestionInput, ArchetypeFoldingMastery,
 } from '@mangekyo/module-content/views/archetype-folding';
-import { asRecord } from './validation.ts';
+import { asRecord, trimmedStr } from './validation.ts';
 
-export type QuestionPastWorkMetadata = {
-  readonly sourcePaperId?: FactId; readonly sourcePaperTitle?: string; readonly attemptId?: FactId;
-  readonly learnerAnswer?: string; readonly conclusion?: string; readonly occurredAt?: string;
-};
+export type QuestionPastWorkMetadata = Pick<ArchetypeClusterQuestionInput,
+  'sourcePaperId' | 'sourcePaperTitle' | 'attemptId' | 'learnerAnswer' | 'conclusion' | 'occurredAt'>;
 
 const INVARIANT_LINE_PREFIX = /^(?:不变条件|不变量|保留条件|保留不变|核心骨架|preserved|invariant)\s*[：:]\s*(.+)$/i;
 const INVARIANT_TAG_PREFIX = /^(?:preserved|invariant|不变条件|不变量)\s*[:：]\s*(.+)$/i;
-const CLUSTER_EDGE_KINDS = new Set(['instance_of', 'canonical_archetype', 'variant_of', 'targets_concept']);
+const isClusterEdgeKind = (kind: string): kind is ArchetypeClusterEdgeInput['kind'] =>
+  kind === 'instance_of' || kind === 'canonical_archetype' || kind === 'variant_of' || kind === 'targets_concept';
 
 const stringArray = (value: unknown): string[] =>
-  Array.isArray(value) ? value.filter((i): i is string => typeof i === 'string').map(i => i.trim()).filter(Boolean) : [];
+  Array.isArray(value) ? value.map(trimmedStr).filter(Boolean) : [];
 
 function extractArchetypePreserved(rawValue: unknown, asset: Asset): readonly string[] {
   const out = new Set<string>();
@@ -39,6 +38,23 @@ function extractArchetypePreserved(rawValue: unknown, asset: Asset): readonly st
   return [...out];
 }
 
+function questionHistory(
+  asset: QuestionAsset, snapshots: ReadonlyMap<string, FactSnapshot>, past: QuestionPastWorkMetadata | undefined,
+): QuestionPastWorkMetadata {
+  const paper = asset.basis?.find(b => b.type === 'activity.intakeDocument' || b.type === 'activity.workbookPaper');
+  const basisTitle = paper ? trimmedStr(asRecord(snapshots.get(paper.id)?.value).title) : '';
+  const sourcePaperId = past?.sourcePaperId ?? paper?.id;
+  const sourcePaperTitle = past?.sourcePaperTitle ?? (basisTitle || undefined);
+  return {
+    ...(sourcePaperId !== undefined ? { sourcePaperId } : {}),
+    ...(sourcePaperTitle !== undefined ? { sourcePaperTitle } : {}),
+    ...(past?.attemptId !== undefined ? { attemptId: past.attemptId } : {}),
+    ...(past?.learnerAnswer !== undefined ? { learnerAnswer: past.learnerAnswer } : {}),
+    ...(past?.conclusion !== undefined ? { conclusion: past.conclusion } : {}),
+    ...(past?.occurredAt !== undefined ? { occurredAt: past.occurredAt } : {}),
+  };
+}
+
 /** Fold inputs from an authorized fact snapshot map: same visibility boundary as the caller's question list. */
 export function foldingInputsFromSnapshots(
   snapshots: ReadonlyMap<string, FactSnapshot>,
@@ -56,47 +72,30 @@ export function foldingInputsFromSnapshots(
     try {
       if (snapshot.type === 'content.asset') {
         const asset = parseAsset(snapshot.value);
+        const identity = { id: snapshot.ref.id, title: asset.title, purpose: snapshot.purpose };
         if (asset.kind === 'question') {
-          const mastery = masteryByQuestionId?.get(snapshot.ref.id);
-          const past = pastWorkByQuestionId?.get(snapshot.ref.id);
-          const basisPaper = (asset.basis ?? []).find(b => b.type === 'activity.intakeDocument' || b.type === 'activity.workbookPaper');
-          const basisSnap = basisPaper ? snapshots.get(basisPaper.id) : undefined;
-          const basisTitle = basisSnap && typeof (basisSnap.value as { title?: unknown })?.title === 'string'
-            ? (basisSnap.value as { title: string }).title.trim() : undefined;
-          const sourcePaperId = past?.sourcePaperId ?? (basisPaper?.id as FactId | undefined);
-          const sourcePaperTitle = past?.sourcePaperTitle ?? (basisTitle || undefined);
+          const mastery = masteryByQuestionId?.get(identity.id);
           questions.push({
-            id: snapshot.ref.id as FactId, title: asset.title, purpose: snapshot.purpose,
-            ...(mastery ? { mastery } : {}),
-            ...(sourcePaperId !== undefined ? { sourcePaperId } : {}),
-            ...(sourcePaperTitle !== undefined ? { sourcePaperTitle } : {}),
-            ...(past?.attemptId !== undefined ? { attemptId: past.attemptId } : {}),
-            ...(past?.learnerAnswer !== undefined ? { learnerAnswer: past.learnerAnswer } : {}),
-            ...(past?.conclusion !== undefined ? { conclusion: past.conclusion } : {}),
-            ...(past?.occurredAt !== undefined ? { occurredAt: past.occurredAt } : {}),
+            ...identity, ...(mastery ? { mastery } : {}),
+            ...questionHistory(asset, snapshots, pastWorkByQuestionId?.get(identity.id)),
           });
         } else if (asset.kind === 'archetype') {
           const preserved = extractArchetypePreserved(snapshot.value, asset);
-          archetypes.push({
-            id: snapshot.ref.id as FactId, title: asset.title, purpose: snapshot.purpose,
-            ...(preserved.length ? { preserved } : {}),
-          });
+          archetypes.push(preserved.length ? { ...identity, preserved } : identity);
         }
       } else if (snapshot.type === 'content.knowledgeEdge') {
-        const edge = parseKnowledgeEdge(snapshot.value);
-        const kind = edge.kind as string;
-        if (!CLUSTER_EDGE_KINDS.has(kind)) continue;
-        const fromId = edge.from.sourceUse.id as FactId;
-        const toId = edge.to.sourceUse.id as FactId;
+        const { kind, from, to, variant } = parseKnowledgeEdge(snapshot.value);
+        if (!isClusterEdgeKind(kind)) continue;
+        const fromId = from.sourceUse.id;
+        const toId = to.sourceUse.id;
         if (!snapshots.has(fromId) || !snapshots.has(toId)) continue;
-        const v = edge.variant;
         edges.push({
-          id: snapshot.ref.id as FactId, kind: kind as ArchetypeClusterEdgeInput['kind'], fromId, toId,
-          ...(v?.changed !== undefined ? { changed: v.changed } : {}),
-          ...(v?.preserved !== undefined ? { preserved: v.preserved } : {}),
-          ...(v?.relation !== undefined ? { relation: v.relation } : {}),
-          ...(v?.spoilsNext !== undefined ? { spoilsNext: v.spoilsNext } : {}),
-          ...(v?.familyId !== undefined ? { familyId: v.familyId } : {}),
+          id: snapshot.ref.id, kind, fromId, toId,
+          ...(variant ? {
+            changed: variant.changed, preserved: variant.preserved,
+            ...(variant.relation !== undefined ? { relation: variant.relation } : {}),
+            spoilsNext: variant.spoilsNext, familyId: variant.familyId,
+          } : {}),
         });
       }
     } catch {
