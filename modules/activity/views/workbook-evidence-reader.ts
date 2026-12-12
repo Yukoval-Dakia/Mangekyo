@@ -7,7 +7,7 @@ import { RequestError } from '@mangekyo/module-capture/views/request';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import type { AssessmentResult, AssessmentRevisionRef } from './assessment-values.ts';
 import {
-  mountedWorkbookItemProcess, readActivityHelpEvents, readActivitySubmissionBirth,
+  openMountedWorkbookItems, readActivityHelpEvents, readActivitySubmissionBirth,
   readControlledWorkbookHelp, readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy,
   type ActivityEvidenceReadScope, type ActivityFactReader,
 } from './evidence-read.ts';
@@ -254,8 +254,7 @@ export async function readComparableWorkbookEvidence<Tx extends ActivityEvidence
 export async function readPreSubmitIndependence<Tx extends ActivityEvidenceReadScope>(
   tx: Tx, purpose: string, paper: HelpRef, itemId: string, submission: FactRef, cutoff: Tick,
 ) {
-  const { process } = await mountedWorkbookItemProcess(
-    tx, createCommandReadContext(asReadTx(tx), purpose), submission, paper, itemId, cutoff, isFactUnavailable,
-  );
+  const readItem = openMountedWorkbookItems(tx, createCommandReadContext(asReadTx(tx), purpose));
+  const { process } = await readItem(submission, paper, itemId, cutoff);
   return { independent: process.helpLevel === 'independent', process };
 }

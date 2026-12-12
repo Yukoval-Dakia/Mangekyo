@@ -2,7 +2,7 @@ import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workboo
 import {
   commandId, createCommandReadContext, derivationId, factId, FactNotFoundError, isFactReadDenied,
   isFactUnavailable, isJson, LifecycleError, listFactsStatus, listLiveFactRows, listTombstonedIds,
-  parseManifest, readAvailable, readFactsWithRevs, readLearnerClock, stableId,
+  parseManifest, readAvailable, readLearnerClock, stableId,
   type CommandId, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadContext,
   type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
@@ -19,13 +19,16 @@ import {
 import { completedLegacyRubric, legacyRubricInput, rubricAssessmentIdentity, sameWorkbookDraft } from './workbook-assessment-values.ts';
 import {
   buildWorkbookAttachmentSourceEnvelope, parseWorkbookAttachmentSource, prepareWorkbookAttachmentUpload,
-  readWorkbookQuestionAttachments, uniqueWorkbookAttachmentIds, workbookAttachmentErrorStatus,
+  projectWorkbookAttemptAttachments, readWorkbookQuestionAttachments, uniqueWorkbookAttachmentIds, workbookAttachmentErrorStatus,
   workbookAttachmentRecordedAt, workbookAttachmentUrl,
   type WorkbookAttachmentUploadInput, type WorkbookAttachmentUploadReceipt, type WorkbookQuestionAttachments,
 } from './workbook-attachments.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
-import { historicalWorkbookMount } from './workbook-context-read.ts';
-import { gradeWorkbookCorrectionAnswer, openWorkbookCorrectionTarget, readWorkbookCorrections, sameWorkbookCorrectionAttempt, workbookCorrectionItems } from './workbook-correction.ts';
+import { historicalWorkbookMount, memoWorkbookFacts, withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
+import {
+  gradeWorkbookCorrectionAnswer, openWorkbookCorrectionSource, openWorkbookCorrectionTarget, readWorkbookCorrections,
+  sameWorkbookCorrectionAttempt, workbookCorrectionItems,
+} from './workbook-correction.ts';
 import { workbookCorrectionTarget, workbookCorrectionType } from './workbook-correction-values.ts';
 import { authorizeWorkbookPresentation } from './workbook-presentation.ts';
 import { recordWorkbookPresentationCommand, workbookPresentation, WorkbookPresentationError } from './workbook-presentation-values.ts';
@@ -37,10 +40,11 @@ import {
   workbookPaperType, workbookQuestionsView, workbookRequestId, WorkbookRevisionMismatch,
   workbookRubricAssessmentType, workbookRubricAssessmentVersion, WorkbookSourceMismatch,
   type WorkbookAnswer, type WorkbookAssessmentRequest, type WorkbookAttempt, type WorkbookAttemptRequest,
-  type WorkbookDetail, type WorkbookDraft, type WorkbookPaper, type WorkbookQuestionView,
+  type WorkbookDraft, type WorkbookPaper, type WorkbookQuestionView,
   type WorkbookRubricQuestion, type WorkbookSourceView,
 } from './workbook-values.ts';
-import { projectWorkbookDetail, readWorkbookAttempts } from './workbook-views.ts';
+import { currentWorkbookScore, workbookAttemptView } from './workbook.ts';
+import { readWorkbookAttempts } from './workbook-views.ts';
 
 export class UncertainRubricEffect extends Error {}
 type FactRevisionRef = { id: FactId; rev: Revision };
@@ -78,9 +82,7 @@ function parseOrInvalid<T>(run: () => T, message: string): T {
 }
 
 export function workbookFactIdOf(value: unknown, message: string): FactId {
-  const id = tryFactId(value);
-  if (!id) fail(404, message);
-  return id;
+  return tryFactId(value) ?? fail(404, message);
 }
 
 export function mapWorkbookReadFailure(error: unknown, missing: string, denied: string): never {
@@ -98,7 +100,7 @@ export async function readWorkbookSourceView(read: ReadContext, id: string): Pro
 
 export async function listWorkbookPaperIds(tx: ActivityEvidenceReadScope): Promise<FactId[]> {
   const readTx = asReadTx(tx);
-  const rows = await readFactsWithRevs(readTx, { types: [workbookPaperType, practiceCustodyType], includeTombstoned: true });
+  const rows = await listLiveFactRows(readTx, { types: [workbookPaperType, practiceCustodyType] });
   const papers = rows.filter(r => r.type === workbookPaperType).map(r => ({ id: r.id as string, createdTick: r.createdTick }));
   const sealed = rows.flatMap(r => {
     const data = r.type === practiceCustodyType ? optionalRecord(r.data) : undefined;
@@ -112,11 +114,9 @@ export async function listWorkbookPaperIds(tx: ActivityEvidenceReadScope): Promi
 }
 
 export async function listWorkbookCorrectionIds(tx: ActivityEvidenceReadScope, paperId: FactId, attemptId?: FactId): Promise<FactId[]> {
-  return (await listLiveFactRows(asReadTx(tx), { types: [workbookCorrectionType] }))
-    .filter(row => {
-      const data = optionalRecord(row.data);
-      return data?.paperId === paperId && (attemptId === undefined || optionalRecord(data.attempt)?.id === attemptId);
-    })
+  const rows = await listLiveFactRows(asReadTx(tx), { types: [workbookCorrectionType], jsonField: ['paperId', paperId] });
+  return rows.filter(({ data }) => optionalRecord(data)?.paperId === paperId &&
+    (attemptId === undefined || recordAt(data, 'attempt')?.id === attemptId))
     .sort(compareCreatedId)
     .map(row => row.id);
 }
@@ -222,53 +222,78 @@ export async function loadWorkbookDetail<
 >(
   tx: ReadTransaction, paperId: FactId, snapshot: WorkbookPaperSnapshot,
   projectQuestions: (paper: WorkbookPaper, mount: PaperMount) => Promise<TQuestion[]>,
-  formalAssessment: (paper: WorkbookPaper, ref: FactRevisionRef) => Promise<{ view: TFormal; result: Parameters<typeof workbookCorrectionItems>[2] } | undefined>,
-): Promise<WorkbookDetail & {
-  assessmentReleaseRef?: TFormal['releaseRef'];
-  attempts: (WorkbookDetail['attempts'][number] & { rev: number; formalAssessment?: TFormal; paperRev?: number; questions: TQuestion[] })[];
-}> {
-  const read = storageRead(tx);
+  formalAssessment: (paper: WorkbookPaper, ref: FactRevisionRef) => Promise<{
+    view: TFormal; result: Parameters<typeof workbookCorrectionItems>[2];
+  } | undefined>,
+) {
+  const storage = storageRead(tx);
+  const read = { ...storage, ...memoWorkbookFacts(storage.fact) };
   const { paper, revision, epoch, pending } = snapshot;
-  const [sealedPractice, assessments, attempts] = await Promise.all([
-    isPracticeWorkbookTx(tx, paperId), allAssessments(tx, paperId), readWorkbookAttempts(tx, read, isFactUnavailable, paperId),
+  const [sealedPractice, assessments, submissions] = await Promise.all([
+    pending || isPracticeWorkbookTx(tx, paperId), allAssessments(tx, paperId), readWorkbookAttempts(tx, read, isFactUnavailable, paperId),
   ]);
   const source = paper.materialId === null ? null : await readWorkbookSourceView(read, paper.materialId);
-  const corrections = attempts.length
+  const corrections = submissions.length
     ? await readWorkbookCorrections(await listWorkbookCorrectionIds(tx, paperId), read, isFactUnavailable)
-    : new Map();
+    : undefined;
   const questions = pending
-    ? (workbookQuestionsView(paper) as TQuestion[])
+    ? workbookQuestionsView(paper)
     : await projectQuestions(paper, { paper: { id: paperId, rev: revision }, epoch });
-  return projectWorkbookDetail(
-    paperId, revision, paper, source, Boolean(pending) || sealedPractice,
-    { questions, attempts, assessments, corrections, read },
-    {
-      async frozenAttempt(fact, attempt) {
-        if ((await catchUnavailable(() => readFrozenWorkbookBank(read, attempt.paper).then(() => true), isWorkbookUnavailable)) === undefined) return;
-        const mount = await historicalWorkbookMount(tx, paperId, fact, read, isWorkbookUnavailable);
-        return mount
-          ? { questions: await projectQuestions(attempt.paper, mount), paperRev: mount.paper.rev }
-          : attempt.paperRev === undefined ? { questions: [] } : undefined;
-      },
-      formalAssessment,
-    },
-    isFactUnavailable,
-  );
+  const sources = withWorkbookWorkspaceBasis(read);
+  const attempts = [];
+  for (const { id, rev, attempt, fact, appeals } of submissions) {
+    const bank = await catchUnavailable(() => readFrozenWorkbookBank(read, attempt.paper).then(() => true), isWorkbookUnavailable);
+    if (!bank) continue;
+    const mount = await historicalWorkbookMount(tx, paperId, fact, read, isWorkbookUnavailable);
+    if (!mount && attempt.paperRev !== undefined) continue;
+    const frozen = mount ? { questions: await projectQuestions(attempt.paper, mount), paperRev: mount.paper.rev } : { questions: [] };
+    const formal = await formalAssessment(attempt.paper, { id, rev });
+    const view = workbookAttemptView(id, attempt, assessments.get(id) ?? [], formal?.result, appeals);
+    const questionAttachments = await projectWorkbookAttemptAttachments(read, attempt, isFactUnavailable);
+    const eligible = new Set(mount ? workbookCorrectionItems(attempt, view.assessments, formal?.result, appeals) : []);
+    const correctionItemIds: string[] = [];
+    for (const question of attempt.paper.questions) {
+      if (!eligible.has(question.id)) continue;
+      const open = () => openWorkbookCorrectionSource(sources, attempt.paper.materialId, question);
+      if (await catchUnavailable(() => open().then(() => true), isWorkbookUnavailable)) correctionItemIds.push(question.id);
+    }
+    const latest = new Map((corrections?.get(id) ?? [])
+      .filter(saved => sameWorkbookCorrectionAttempt(saved, fact) && correctionItemIds.includes(saved.itemId))
+      .map(saved => [saved.itemId, saved]));
+    const correctedItemIds = correctionItemIds.filter(item => latest.has(item) && latest.get(item)?.verdict !== 'incorrect');
+    const summary = Object.fromEntries([...latest].map(([item, saved]) => [item, {
+      id: saved.id, correctedAt: saved.correctedAt,
+      ...(saved.correctedAnswer !== undefined ? { correctedAnswer: saved.correctedAnswer } : {}),
+      ...(saved.verdict !== undefined ? { verdict: saved.verdict } : {}),
+      ...(saved.note !== undefined ? { note: saved.note } : {}),
+    }]));
+    const formalAssessmentView = formal && appeals?.size
+      ? { ...formal.view, score: currentWorkbookScore(attempt.paper, formal.result, formal.view.score, appeals) ?? null }
+      : formal?.view;
+    attempts.push({
+      ...view, ...(questionAttachments ? { questionAttachments } : {}), rev, ...frozen,
+      ...(correctionItemIds.length ? { correctionItemIds } : {}), ...(correctedItemIds.length ? { correctedItemIds } : {}),
+      ...(latest.size ? { corrections: summary } : {}), ...(formal ? { formalAssessment: formalAssessmentView } : {}),
+    });
+  }
+  return {
+    id: paperId, revision, title: paper.title, savedAt: paper.savedAt, source, questions, attempts,
+    ...(sealedPractice ? { sealedPractice: true as const } : { pacingVersion: 1 as const }),
+    ...(paper.assessmentRelease ? { assessmentReleaseRef: paper.assessmentRelease.releaseRef } : {}),
+  };
 }
 
 export const parseWorkbookCorrectionInput = (paperId: string, attemptId: string, input: Record<string, unknown>) =>
   parseOrInvalid(
     () => workbookCorrectionTarget({
       paperId, attempt: { id: attemptId, rev: input.attemptRev }, itemId: input.itemId,
-      ...(input.correctedAnswer !== undefined ? { correctedAnswer: input.correctedAnswer }
-        : input.answer !== undefined ? { answer: input.answer } : {}),
-      ...(input.note !== undefined ? { note: input.note } : {}),
+      correctedAnswer: input.correctedAnswer === undefined ? input.answer : input.correctedAnswer, note: input.note,
     }),
     '订正请求无效。',
   );
 
 export async function runWorkbookCorrection(
-  tx: ReadTransaction, data: ReturnType<typeof workbookCorrectionTarget>, attemptId: string,
+  tx: ReadTransaction, data: ReturnType<typeof workbookCorrectionTarget>,
   formalResult: (paper: WorkbookPaper, ref: FactRevisionRef) => Promise<Parameters<typeof workbookCorrectionItems>[2]>,
   recordCorrection: (id: FactId, data: ReturnType<typeof workbookCorrectionTarget>) => Promise<{ state: string }>,
 ): Promise<{ id: FactId; verdict?: string; correctedAnswer?: WorkbookAnswer; note?: string }> {
@@ -280,7 +305,7 @@ export async function runWorkbookCorrection(
     }
     const [formal, grades, appeals] = await Promise.all([
       formalResult(attempt.paper, original.ref),
-      allAssessments(tx, data.paperId).then(map => map.get(attemptId) ?? []),
+      allAssessments(tx, data.paperId).then(map => map.get(original.ref.id) ?? []),
       readWorkbookAppealGrades(read, attempt.paperId, original.ref, [{ id: data.itemId }]),
     ]);
     if (!workbookCorrectionItems(attempt, grades, formal, appeals).includes(data.itemId)) {

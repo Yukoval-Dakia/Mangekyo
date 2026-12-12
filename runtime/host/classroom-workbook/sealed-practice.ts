@@ -1,8 +1,10 @@
 import {
-  commandId, factId, listFactIds, listFactsStatus, mapKernelError, readAvailable, readCurrentFactValues,
+  commandId, factId, listFactIds, mapKernelError, readAvailable,
   type CommandHooks, type CommandRequest, type Db, type FactId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { assertUnburned } from '@mangekyo/kernel/host-api';
+import { asRecords, optionalRecord, recordAt } from '@mangekyo/module-activity/views/validation';
+import { readActivityFactHeads } from '@mangekyo/module-activity/views/evidence-read';
 import { classroomFact, classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import { classroomPaperId, unansweredHandoutQuestions } from '@mangekyo/module-activity/views/classroom-handout';
 import { arithmeticPracticePaperId, openSealedPractice, practiceCustodyId, readPracticeCustody } from '@mangekyo/module-activity/views/sealed-practice';
@@ -17,25 +19,18 @@ import { parseRequest, purpose, RequestError, stableId, storageRead, studioHost,
 import { grantsPurpose, isPositiveInt } from './shared.ts';
 
 const unavailable = () => new RequestError(404, '找不到当前可用的封闭练习。');
-const asObj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const asObj = (value: unknown) => optionalRecord(value) ?? {};
 const asStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
-const questionRefIds = (list: unknown): string[] =>
-  Array.isArray(list)
-    ? list
-        .map(q => asStr((q as { sourceQuestionRef?: { id?: unknown } } | null)?.sourceQuestionRef?.id))
-        .filter((id): id is string => Boolean(id))
-    : [];
+const questionRefIds = (list: unknown) =>
+  asRecords(list).map(q => recordAt(q, 'sourceQuestionRef')?.id).filter((id): id is string => typeof id === 'string' && !!id);
 const BASE_SEAL_TYPES = [
   'activity.practiceCustody', 'activity.workbookPaper', 'activity.workbookAttempt',
   'activity.retentionPosttest', 'activity.retentionPaper', 'activity.retentionPosttestSubmission',
 ] as const;
 
 async function readActiveFactData(tx: ReadTransaction, ids: readonly FactId[], filterUlids = true) {
-  const valid = filterUlids ? ids.filter(id => ulidExact.test(id)) : ids;
-  if (!valid.length) return [] as { id: FactId; type: string; data: Record<string, unknown> }[];
-  const [statuses, values] = await Promise.all([listFactsStatus(tx, valid), readCurrentFactValues(tx, valid)]);
-  const valMap = new Map(values.map(v => [v.id, asObj(v.value)]));
-  return statuses.filter(s => s.retractedRev === null).map(s => ({ id: s.id, type: s.type, data: valMap.get(s.id) ?? {} }));
+  const heads = await readActivityFactHeads(tx, filterUlids ? ids.filter(id => ulidExact.test(id)) : ids);
+  return [...heads.values()].filter(row => row.retractedRev === null).map(row => ({ ...row, data: asObj(row.currentData) }));
 }
 
 function classroomHasUnansweredTarget(
@@ -67,12 +62,16 @@ export async function sealedAssessment(
   if (!ids.length) return false;
   const includeClassroom = options.includeClassroom ?? true;
   const filterUlids = options.filterUlids ?? true;
-  const targets = new Set<string>(ids);
-  for (const { id, type, data } of await readActiveFactData(tx, ids as FactId[], filterUlids)) {
+  const requested = new Set(ids);
+  const targets = new Set(requested);
+  const sealTypes = includeClassroom ? [...BASE_SEAL_TYPES, classroomType] : BASE_SEAL_TYPES;
+  const candidates = new Set(await listFactIds(tx, { types: sealTypes }));
+  const active = await readActiveFactData(tx, [...new Set([...candidates, ...ids as FactId[]])], filterUlids);
+  for (const { id, type, data } of active) {
+    if (!requested.has(id)) continue;
     const paper = asObj(data.paper);
-    const links = includeClassroom
-      ? [data.paperId, data.questionId, data.materialId, data.sessionId, paper.id]
-      : [data.paperId, data.questionId, data.materialId, paper.id];
+    const links = [data.paperId, data.questionId, data.materialId, paper.id];
+    if (includeClassroom) links.push(data.sessionId);
     for (const c of links) if (typeof c === 'string') targets.add(c);
     if (includeClassroom && type === classroomType) {
       try {
@@ -91,10 +90,8 @@ export async function sealedAssessment(
       : type === 'activity.workbookAttempt' || type === 'activity.retentionPosttestSubmission' ? paper.questions : undefined;
     for (const refId of questionRefIds(list)) targets.add(refId);
   }
-  const sealTypes = includeClassroom ? [...BASE_SEAL_TYPES, classroomType] : BASE_SEAL_TYPES;
-  const facts = await readActiveFactData(tx, await listFactIds(tx, { types: sealTypes }), filterUlids);
-  if (!facts.length) return false;
-  const ofType = (type: string) => facts.filter(f => f.type === type);
+  const facts = Map.groupBy(active.filter(row => candidates.has(row.id)), row => row.type);
+  const ofType = (type: string) => facts.get(type) ?? [];
   const attemptedWorkbooks = new Set(ofType('activity.workbookAttempt').map(a => asStr(a.data.paperId)).filter(Boolean));
   const submitted = new Set(ofType('activity.retentionPosttestSubmission').map(s => asStr(s.data.paperId)).filter(Boolean));
   const paperMap = new Map<string, Record<string, unknown>>(
@@ -137,8 +134,7 @@ async function readPracticeTeaching(tx: ReadTransaction, paper: FactId) {
   return found;
 }
 
-export const isPracticeWorkbook = async (tx: ReadTransaction, paper: FactId) =>
-  (await readPracticeCustody(storageRead(tx), await practiceCustodyId(paper)))?.value.paper.id === paper;
+export { isPracticeWorkbookTx as isPracticeWorkbook } from '@mangekyo/module-activity/views/workbook-operations';
 export const sealedPracticePaper = (tx: ReadTransaction, id: FactId) => readAvailable(() => openSealedPractice(storageRead(tx), id));
 
 export function openPracticeAdmission(db: Db, content: LoadedModule, activity: LoadedModule, hooks: CommandHooks) {

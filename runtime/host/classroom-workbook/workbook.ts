@@ -31,6 +31,7 @@ import {
   buildDerivationEcfView, buildStepRepairRevisionInput, revalidateRepairedChain,
 } from '@mangekyo/module-activity/views/derivation-ecf';
 import { posttestIssuanceType } from '@mangekyo/module-activity/views/retention-posttest';
+import { isWorkbookUnavailable as isContextUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { scoredFormalOutcome } from '@mangekyo/module-activity/views/workbook';
 import { selectWorkbookTrace, type WorkbookTraceProof } from '@mangekyo/module-activity/views/workbook-backtrace-values';
 import { includesBankReferences } from '@mangekyo/module-activity/views/workbook-bank';
@@ -67,7 +68,7 @@ import { loadPaperHintsAndTakeaways } from './takeaway.ts';
 import {
   frozenSubmission, openWorkbookAssessment, prepareWorkbookRelease,
 } from './workbook-assessment.ts';
-import { readWorkbookAssessment, type WorkbookAssessmentReadAccess } from '../core/workbook-assessment-read.ts';
+import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 type FactReader = Pick<k.ReadContext, 'fact'>;
 export type WorkbookQuestionWithContext = wb.WorkbookQuestionView & { readingContext?: CapsuleHandle[] };
@@ -79,7 +80,6 @@ export type WorkbookContextAuthority = {
     target: { paper: HelpRef; itemId: string; question: HelpRef; attemptRef?: HelpRef },
   ) => Promise<readonly WorkbookTraceProof[] | null>;
 };
-const isContextUnavailable = (error: unknown) => k.isFactUnavailable(error) || error instanceof wb.WorkbookSourceMismatch;
 
 export const historicalWorkbookMount = (tx: k.ReadTransaction, id: k.FactId, fact: k.FactSnapshot, read: k.ReadContext) =>
   cr.historicalWorkbookMount(tx, id, fact, read, isContextUnavailable);
@@ -333,12 +333,11 @@ export async function verifyWorkbookPreSubmitRevision(
 const paperIdOf = (value: unknown) => ops.workbookFactIdOf(value, '找不到这份试卷。');
 const workbookUnavailable = (error: unknown) =>
   k.isFactUnavailable(error) || (error instanceof hc.RequestError && [403, 404].includes(error.status));
+type ClusterView = ReturnType<typeof formatWorkbookErrorCluster>;
 export type ReviewErrorCluster = {
-  readonly ref: string; readonly count: number;
-  readonly anchors: readonly {
-    readonly ref: string; readonly occurredAt: string; readonly sourceLabel: string;
-    readonly errorStage?: string; readonly divergenceSummary?: string;
-  }[];
+  readonly ref: string;
+  readonly count: number;
+  readonly anchors: ReadonlyArray<Readonly<ClusterView['anchors'][number]>>;
 };
 export type WorkbookReviewEntry = ReviewEntry & { readonly recurringErrorCluster?: ReviewErrorCluster };
 type FormalAssessmentView = Awaited<ReturnType<typeof readWorkbookAssessment>>;
@@ -407,15 +406,19 @@ export function openWorkbook(
     const view = await readWorkbookAssessment(tx, paper.assessmentRelease, ref);
     return { view, result: 'result' in view ? view.result : undefined };
   };
-  const readAssessmentFor = (tx: k.ReadTransaction, access?: Pick<WorkbookAssessmentReadAccess, 'purpose' | 'maySend'>) =>
-    (
-      release: Parameters<typeof readWorkbookAssessment>[1],
-      attemptRef: Parameters<typeof readWorkbookAssessment>[2],
-      epochs?: { releaseEpoch?: string; submissionEpoch?: string },
-    ) =>
-      readWorkbookAssessment(tx, release, attemptRef, {
-        ...epochs, ...(access?.purpose ? { purpose: access.purpose } : {}), ...(access?.maySend ? { maySend: access.maySend } : {}),
-      });
+  const readAssessmentFor = (
+    tx: k.ReadTransaction, { purpose, maySend }: WorkbookExamTimeValueAccess = {},
+  ): Parameters<typeof openWorkbookExamTimeValueBundle>[3] => (release, ref, epochs) =>
+    readWorkbookAssessment(tx, release, ref, { ...epochs, ...(purpose ? { purpose } : {}), ...(maySend ? { maySend } : {}) });
+
+  const recordCorrection = (tx: k.DbTransaction, data: ReturnType<typeof ops.parseWorkbookCorrectionInput>, deletionWatermark: string) =>
+    ops.runWorkbookCorrection(
+      tx, data,
+      async (paper, ref) => (await formalAssessment(tx, paper, ref))?.result,
+      (id, target) => boundActivity(tx)({
+        purpose: storagePurpose, deletionWatermark, id: k.commandId(id), type: recordWorkbookCorrection, input: { id, data: target },
+      }),
+    );
 
   async function deriveExamTimeValue(
     bundle: AuthorizedExamTimeValueBundle, maySend?: (fact: k.FactSnapshot) => boolean,
@@ -485,13 +488,7 @@ export function openWorkbook(
       const data = ops.parseWorkbookCorrectionInput(paperId, attemptId, input);
       return host.lockedTx(async tx => {
         await assertDeletionWatermark(tx, deletionWatermark);
-        return ops.runWorkbookCorrection(
-          tx, data, attemptId,
-          async (paper, ref) => (await formalAssessment(tx, paper, ref))?.result,
-          (id, target) => boundActivity(tx)({
-            purpose: storagePurpose, deletionWatermark, id: k.commandId(id), type: recordWorkbookCorrection, input: { id, data: target },
-          }),
-        );
+        return recordCorrection(tx, data, deletionWatermark);
       });
     },
     issueCorrectionPractice: async (tx: k.DbTransaction, requestId: string, sourceQuestionRef: { id: k.FactId; rev: k.Revision }) =>
@@ -548,10 +545,15 @@ export function openWorkbook(
     review: (): Promise<WorkbookReviewEntry[]> => host.snapshot(async tx => {
       const read = hc.storageRead(tx);
       const [attempts, assessments] = await Promise.all([readWorkbookAttempts(tx, read, k.isFactUnavailable), allAssessments(tx)]);
+      const attemptById = new Map(attempts.map(a => [a.id, a]));
+      const reviewResult = cr.memoWorkbookRead(async (id: k.FactId, rev: k.Revision) => {
+        const row = attemptById.get(id);
+        return row?.rev === rev ? (await formalAssessment(tx, row.attempt.paper, { id, rev }))?.result : undefined;
+      });
       const entries = await projectWorkbookReview(
         attempts, assessments,
         pid => readPaperOrNull(tx, k.factId(pid)).then(Boolean, error => (workbookUnavailable(error) ? false : Promise.reject(error))),
-        (paper, ref) => formalAssessment(tx, paper, ref).then(found => found?.result),
+        (_, ref) => reviewResult(ref.id, ref.rev),
       );
       if (!entries.length) return [];
       const use = preSubmit?.purpose ?? storagePurpose;
@@ -561,7 +563,6 @@ export function openWorkbook(
       const observedThrough = await k.readLearnerClock(tx);
       const asOfAt = new Date().toISOString();
       const evidence = studioWorkbookEvidence(use, maySend);
-      const attemptById = new Map(attempts.map(a => [a.id, a]));
       const paperTitles = new Map(attempts.map(a => [a.attempt.paperId, a.attempt.paper.title]));
       const latestByKey = new Map<string, (typeof attempts)[number]>();
       for (const a of attempts) for (const f of a.attempt.feedback) {
@@ -590,15 +591,15 @@ export function openWorkbook(
         );
         if (!indep.independent) return undefined;
         const rubric = assessments.get(row.id)?.find(v => v.questionId === item.itemId);
-        const formal = await formalAssessment(tx, row.attempt.paper, { id: row.id, rev: row.rev });
-        const scored = !rubric && fb.result === 'pending' && formal?.result
-          ? scoredFormalOutcome(row.attempt.paper, item.itemId, formal.result.outcomes) : undefined;
+        const formal = await reviewResult(row.id, row.rev);
+        const scored = !rubric && fb.result === 'pending' && formal
+          ? scoredFormalOutcome(row.attempt.paper, item.itemId, formal.outcomes) : undefined;
         const appeal = row.appeals?.get(item.itemId);
         const verdict =
           appeal?.verdict ?? rubric?.verdict ?? (scored && scored.maximum > 0 ? verdictFromScore(scored) : undefined) ?? fb.result;
         if (verdict !== 'incorrect') return undefined;
         const stage =
-          appeal ? undefined : (rubric?.errorStage ?? formalItemErrorStage(formal?.result?.outcomes, item.itemId) ?? fb.errorStage);
+          appeal ? undefined : (rubric?.errorStage ?? formalItemErrorStage(formal?.outcomes, item.itemId) ?? fb.errorStage);
         const links = q.sourceQuestionRef
           ? await evidence.readItemConceptLinks(tx, q.sourceQuestionRef, cutoff.observedThrough, edgeId =>
               openKnowledgeEdge(tx, edgeId, { recipient: 'workspace', purpose: use, maySend }),
@@ -757,16 +758,9 @@ export function openWorkbook(
         const repair = buildStepRepairRevisionInput({
           parentSubmissionId: attemptId, repairedStepIndex, originalSteps, revisedStepText,
         });
-        const correction = await ops.runWorkbookCorrection(
-          tx, ops.parseWorkbookCorrectionInput(paperValue, attemptValue, {
-            attemptRev: original.ref.rev, itemId, correctedAnswer: repair.revisionText, requestId: row.requestId,
-          }),
-          attemptId,
-          async (paper, ref) => (await formalAssessment(tx, paper, ref))?.result,
-          (id, target) => boundActivity(tx)({
-            purpose: storagePurpose, deletionWatermark, id: k.commandId(id), type: recordWorkbookCorrection, input: { id, data: target },
-          }),
-        );
+        const correction = await recordCorrection(tx, ops.parseWorkbookCorrectionInput(paperValue, attemptValue, {
+          attemptRev: original.ref.rev, itemId, correctedAnswer: repair.revisionText, requestId: row.requestId,
+        }), deletionWatermark);
         return { original, repair, correction, itemId, originalSteps };
       });
       const repairedValid = Boolean(result.correction.verdict === 'correct' || result.correction.verdict === 'partial');

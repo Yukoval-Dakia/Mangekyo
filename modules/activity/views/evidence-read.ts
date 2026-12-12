@@ -40,25 +40,30 @@ export function jsonContains(target: unknown, needle: unknown): boolean {
   return Object.entries(needle).every(([k, v]) => Object.hasOwn(target, k) && jsonContains((target as Record<string, unknown>)[k], v));
 }
 
+// 状态与当前值分开取。缺失当前值的事实仍参与封闭检查与历史版本核对。
+export async function readActivityFactHeads(tx: ActivityEvidenceReadScope, ids: readonly FactId[]) {
+  const read = asReadTx(tx);
+  const [statuses, values] = await Promise.all([listFactsStatus(read, ids), readCurrentFactValues(read, ids)]);
+  const byId = new Map(values.map(row => [row.id, row.value]));
+  return new Map(statuses.map(row => [row.id, { ...row, currentData: byId.get(row.id) }]));
+}
+
 export async function readRev1Facts(tx: ActivityEvidenceReadScope, types: readonly string[]): Promise<Rev1FactRow[]> {
   const readTx = asReadTx(tx);
   const ids = await listFactIds(readTx, { types, includeRetracted: true });
   if (!ids.length) return [];
-  const [statuses, currents, origins] = await Promise.all([
-    listFactsStatus(readTx, ids), readCurrentFactValues(readTx, ids),
-    listRevisionProvenance(readTx, ids.map(id => ({ id, rev: rev1 }))),
+  const [heads, origins] = await Promise.all([
+    readActivityFactHeads(tx, ids), listRevisionProvenance(readTx, ids.map(id => ({ id, rev: rev1 }))),
   ]);
-  const statusById = new Map(statuses.map(s => [s.id, s]));
-  const currentById = new Map(currents.map(c => [c.id, c.value]));
   const originById = new Map(origins.map(o => [o.id, o]));
   const rows: Rev1FactRow[] = [];
   for (const id of ids) {
-    const status = statusById.get(id);
+    const head = heads.get(id);
     const origin = originById.get(id);
-    if (!status || !origin) continue;
-    const currentData = currentById.get(id);
-    const data = await readRevisionData(readTx, id, rev1, status.currentRev, status.retractedRev, currentData);
-    if (data != null) rows.push({ id, type: status.type, tick: origin.tick, author: origin.author, data, currentData, currentRev: status.currentRev });
+    if (!head || !origin) continue;
+    const { type, currentRev, retractedRev, currentData } = head;
+    const data = await readRevisionData(readTx, id, rev1, currentRev, retractedRev, currentData);
+    if (data != null) rows.push({ id, author: origin.author, tick: origin.tick, type, data, currentData, currentRev });
   }
   return rows;
 }
@@ -95,20 +100,30 @@ export async function frozenWorkbookRevision(tx: ActivityEvidenceReadScope, id: 
   return undefined;
 }
 
+type HelpQuery = {
+  activities: readonly FactId[]; cutoff: Tick; mode: 'pinned' | 'following'; issuance?: HelpRef; includeOpens?: boolean;
+};
+type AdmitHelp = (fact: FactSnapshot, event: HelpPresentation) => Promise<boolean>;
+
 export async function readActivityHelpEvents(
-  tx: ActivityEvidenceReadScope, read: ActivityFactReader,
-  query: { activities: readonly FactId[]; cutoff: Tick; mode: 'pinned' | 'following'; issuance?: HelpRef; includeOpens?: boolean },
-  admit?: (fact: FactSnapshot, event: HelpPresentation) => Promise<boolean>,
+  tx: ActivityEvidenceReadScope, read: ActivityFactReader, query: HelpQuery, admit?: AdmitHelp,
   unavailable: (error: unknown) => boolean = isFactUnavailable,
+) {
+  return collectHelpEvents(tx, await readRev1Facts(tx, [helpExposureType]), read, query, admit, unavailable);
+}
+
+async function collectHelpEvents(
+  tx: ActivityEvidenceReadScope, rows: readonly Rev1FactRow[], read: ActivityFactReader, query: HelpQuery,
+  admit: AdmitHelp | undefined, unavailable: (error: unknown) => boolean,
 ) {
   const readTx = asReadTx(tx);
   const cutoff = BigInt(query.cutoff);
   const kinds = query.includeOpens ? ['opened', 'displayed'] : ['displayed'];
   const activitySet = new Set<string>(query.activities);
-  const events: AdmittedHelpEvent[] = [];
+  const events: (AdmittedHelpEvent & { value: HelpPresentation })[] = [];
   let omitted = false;
-  for (const row of await readRev1Facts(readTx, [helpExposureType])) {
-    if (BigInt(row.tick) >= cutoff) continue;
+  for (const row of rows) {
+    if (row.type !== helpExposureType || BigInt(row.tick) >= cutoff) continue;
     const data = optionalRecord(row.data);
     const mount = optionalRecord(data?.mount);
     const issuance = optionalRecord(mount?.issuance);
@@ -216,20 +231,43 @@ export async function workbookWitnessesBy(tx: ActivityEvidenceReadScope, refs: r
   return rows.length === unique.length && rows.every(row => BigInt(row.tick) <= limit);
 }
 
-export async function workbookItemHistory(
+const readWorkbookHistory = (tx: ActivityEvidenceReadScope) => readRev1Facts(tx, [
+  posttestIssuanceType, workbookAttemptType, posttestSubmissionType, helpExposureType, workbookPresentationType,
+]);
+
+export function workbookItemHistory(
   tx: ActivityEvidenceReadScope, target: WorkbookHistoryTarget, before: Tick, ownIssuance?: FactId, windowStart?: Tick,
 ) {
+  return itemHistory(tx, target, before, ownIssuance, windowStart);
+}
+
+const openPaperHistory = (tx: ActivityEvidenceReadScope) => memoAsync(async () => {
   const readTx = asReadTx(tx);
-  const [targetStatus] = await listFactsStatus(readTx, [target.paper.id]);
-  const targetData = targetStatus ? await readRevisionData(readTx, target.paper.id, target.paper.rev, targetStatus.currentRev, targetStatus.retractedRev) : undefined;
+  const paperIds = await listFactIds(readTx, { types: [workbookPaperType, retentionPaperType], includeRetracted: true });
+  const paperHeads = await readActivityFactHeads(tx, paperIds);
+  const paperStatuses = [...paperHeads.values()];
+  const refs = paperStatuses.flatMap(({ id, currentRev }) =>
+    Array.from({ length: currentRev }, (_, i) => ({ id, rev: (i + 1) as Revision })));
+  const revTicks = new Map((await listRevisionProvenance(readTx, refs)).map(row => [`${row.id}:${row.rev}`, row.tick]));
+  const getPaperRevData = memoAsync(async (id: FactId, rev: Revision) => {
+    const head = paperHeads.get(id);
+    const status = head ?? (await listFactsStatus(readTx, [id]))[0];
+    return status ? readRevisionData(readTx, id, rev, status.currentRev, status.retractedRev, head?.currentData) : undefined;
+  });
+  return { paperStatuses, revTicks, getPaperRevData };
+});
+
+async function itemHistory(
+  tx: ActivityEvidenceReadScope, target: WorkbookHistoryTarget, before: Tick,
+  ownIssuance?: FactId, windowStart?: Tick, history?: readonly Rev1FactRow[], papers = openPaperHistory(tx),
+) {
+  const readTx = asReadTx(tx);
+  const { paperStatuses, revTicks, getPaperRevData } = await papers();
+  const targetData = await getPaperRevData(target.paper.id, target.paper.rev);
   const targetQuestion = asRecords(optionalRecord(targetData)?.questions).find(q => q.id === target.itemId);
   if (!targetQuestion) return { seen: false, cross_help: false };
   const sourceId = asText(optionalRecord(targetQuestion.sourceQuestionRef)?.id);
-  const [paperIds, rev1Rows] = await Promise.all([
-    listFactIds(readTx, { types: [workbookPaperType, retentionPaperType], includeRetracted: true }),
-    readRev1Facts(readTx, [posttestIssuanceType, workbookAttemptType, posttestSubmissionType, helpExposureType, workbookPresentationType]),
-  ]);
-
+  const rev1Rows = history ?? await readWorkbookHistory(tx);
   let fence = BigInt(before);
   if (ownIssuance) {
     for (const row of rev1Rows) {
@@ -239,19 +277,6 @@ export async function workbookItemHistory(
       }
     }
   }
-  const [paperStatuses, paperCurrents] = paperIds.length
-    ? await Promise.all([listFactsStatus(readTx, paperIds), readCurrentFactValues(readTx, paperIds)]) : [[], []];
-  const paperCurrentById = new Map(paperCurrents.map(c => [c.id, c.value]));
-  const paperStatusById = new Map(paperStatuses.map(s => [s.id, s]));
-  const revTicks = new Map<string, Tick>();
-  for (let rev = 1; rev <= paperStatuses.reduce((m, s) => Math.max(m, s.currentRev), 0); rev++) {
-    const batch = paperStatuses.filter(s => s.currentRev >= rev).map(s => ({ id: s.id, rev: rev as Revision }));
-    for (const row of await listRevisionProvenance(readTx, batch)) revTicks.set(`${row.id}:${rev}`, row.tick);
-  }
-  const getPaperRevData = memoAsync(async (id: FactId, rev: Revision) => {
-    const status = paperStatusById.get(id) ?? (await listFactsStatus(readTx, [id]))[0];
-    return status ? readRevisionData(readTx, id, rev, status.currentRev, status.retractedRev, paperCurrentById.get(id)) : undefined;
-  });
   type ReleaseMatch = { paperId: string; mountId: string; mountRev: number; controlled: boolean; itemId: string };
   const matches: ReleaseMatch[] = [];
   const matchesTarget = (paperId: string, itemId: string, qSource: string | null) =>
@@ -350,58 +375,63 @@ export async function readControlledWorkbookHelp(
     ? activityHelpProcess({ kind: 'unknown', reason: 'incomplete-observation', evidenceRefs: [] }, []) : process;
 }
 
-export async function mountedWorkbookItemProcess(
-  tx: ActivityEvidenceReadScope, read: ActivityFactReader, submission: FactRef, paper: HelpRef,
-  itemId: string, cutoff: Tick, unavailable: (error: unknown) => boolean = isFactUnavailable, windowStart?: Tick,
-): Promise<{ process: WorkbookItemHelpProcess; relevant: AdmittedHelpEvent[] }> {
+export function openMountedWorkbookItems(
+  tx: ActivityEvidenceReadScope, read: ActivityFactReader, unavailable: (error: unknown) => boolean = isFactUnavailable,
+) {
   const readTx = asReadTx(tx);
-  const cutoffTick = BigInt(cutoff);
-  const [livePresentations, rev1Rows] = await Promise.all([
-    listLiveFactRows(readTx, { types: [workbookPresentationType], purposes: ['storage'] }),
-    readRev1Facts(readTx, [workbookPresentationType, workbookAttemptType]),
-  ]);
-  const livePresById = new Map(livePresentations.map(row => [row.id, row]));
-  const storageRead = createCommandReadContext(readTx, 'storage');
-  let [questionDisplayed, printed, solutionPresented, priorAttemptFeedback] = [false, false, false, false];
-  for (const row of rev1Rows) {
-    const data = BigInt(row.tick) < cutoffTick ? optionalRecord(row.data) : undefined;
-    if (!data) continue;
-    if (row.type === workbookPresentationType) {
-      const pRef = optionalRecord(data.paper);
-      if (pRef?.id !== paper.id) continue;
-      const isPrint = 'issuanceId' in data;
-      const isSolution = data.kind === 'solution' && hasItem(data.items, itemId);
-      const live = livePresById.get(row.id);
-      const isDisplay = !questionDisplayed && live !== undefined && row.author === 'learner' &&
-        data.kind === 'question' && data.phase === 'displayed' && pRef.rev === paper.rev &&
-        !isPrint && !('attemptRef' in data) && hasItem(data.items, itemId) && typeof data.permit === 'string' && sameJsonValue(row.data, live.data);
-      if (!isPrint && !isSolution && !isDisplay) continue;
-      const birth = await birthOf(readTx, row.id, workbookPresentationType, [recordWorkbookPresentationCommand]);
-      if (!birth) continue;
-      printed ||= isPrint;
-      solutionPresented ||= isSolution;
-      if (isDisplay && birth.author === 'learner') {
-        const permitId = tryFactId(data.permit);
-        const permit = permitId ? await openFactOrNull(storageRead, permitId, { mode: 'following' }) : undefined;
-        if (permit && allowsPurpose(permit.purpose, 'storage')) questionDisplayed = true;
+  const papers = openPaperHistory(tx);
+  const snapshot = memoAsync(async () => {
+    const [live, history] = await Promise.all([
+      listLiveFactRows(readTx, { types: [workbookPresentationType], purpose: 'storage' }), readWorkbookHistory(tx),
+    ]);
+    return { livePresById: new Map(live.map(row => [row.id, row])), rev1Rows: history };
+  });
+  return async (submission: FactRef, paper: HelpRef, itemId: string, cutoff: Tick, windowStart?: Tick) => {
+    const cutoffTick = BigInt(cutoff);
+    const { livePresById, rev1Rows } = await snapshot();
+    const storageRead = createCommandReadContext(readTx, 'storage');
+    let [questionDisplayed, printed, solutionPresented, priorAttemptFeedback] = [false, false, false, false];
+    for (const row of rev1Rows) {
+      const data = BigInt(row.tick) < cutoffTick ? optionalRecord(row.data) : undefined;
+      if (!data) continue;
+      if (row.type === workbookPresentationType) {
+        const pRef = optionalRecord(data.paper);
+        if (pRef?.id !== paper.id) continue;
+        const isPrint = 'issuanceId' in data;
+        const containsItem = hasItem(data.items, itemId);
+        const isSolution = data.kind === 'solution' && containsItem;
+        const live = livePresById.get(row.id);
+        const isDisplay = !questionDisplayed && live !== undefined && row.author === 'learner' &&
+          data.kind === 'question' && data.phase === 'displayed' && pRef.rev === paper.rev &&
+          !isPrint && !('attemptRef' in data) && containsItem && typeof data.permit === 'string' && sameJsonValue(row.data, live.data);
+        if (!isPrint && !isSolution && !isDisplay) continue;
+        const birth = await birthOf(readTx, row.id, workbookPresentationType, [recordWorkbookPresentationCommand]);
+        if (!birth) continue;
+        printed ||= isPrint;
+        solutionPresented ||= isSolution;
+        if (isDisplay && birth.author === 'learner') {
+          const permitId = tryFactId(data.permit);
+          const permit = permitId ? await openFactOrNull(storageRead, permitId, { mode: 'following' }) : undefined;
+          if (permit && allowsPurpose(permit.purpose, 'storage')) questionDisplayed = true;
+        }
+      } else if (!priorAttemptFeedback && row.type === workbookAttemptType && row.author === 'learner' &&
+          data.paperId === paper.id && hasFeedbackFor(data, itemId) &&
+          await birthOf(readTx, row.id, workbookAttemptType, [submitWorkbookAttemptCommand], 'learner')) {
+        priorAttemptFeedback = true;
       }
-    } else if (!priorAttemptFeedback && row.type === workbookAttemptType && row.author === 'learner' &&
-        data.paperId === paper.id && hasFeedbackFor(data, itemId) &&
-        await birthOf(readTx, row.id, workbookAttemptType, [submitWorkbookAttemptCommand], 'learner')) {
-      priorAttemptFeedback = true;
     }
-  }
-  const { events, omitted } = await readActivityHelpEvents(tx, read, { activities: [paper.id], cutoff, mode: 'pinned', includeOpens: true }, undefined, unavailable);
-  const revs = new Set<Revision>([paper.rev, rev1]);
-  for (const { value } of events) {
-    if ((value.kind === 'opened' || value.kind === 'displayed') && value.mount.issuance.id === paper.id) revs.add(value.mount.issuance.rev);
-  }
-  const mounts: HelpTarget[] = [...revs].map(rev => ({ activityId: paper.id, issuance: { id: paper.id, rev }, item: { itemId } }));
-  const relevant = events.filter(({ value }) => (value.kind === 'opened' || value.kind === 'displayed') && mounts.some(mount => helpAppliesTo(value, mount)));
-  const history = await workbookItemHistory(tx, { paper, itemId }, cutoff, undefined, windowStart);
-  const complete = questionDisplayed && !printed && !solutionPresented && !priorAttemptFeedback && !omitted &&
-    !relevant.some(({ value }) => value.kind === 'opened') && !history.cross_help;
-  return { process: projectMountedHelpProcess(submission, cutoff, mounts, relevant, complete), relevant };
+    const { events, omitted } = await collectHelpEvents(
+      tx, rev1Rows, read, { activities: [paper.id], cutoff, mode: 'pinned', includeOpens: true }, undefined, unavailable,
+    );
+    const revs = new Set<Revision>([paper.rev, rev1]);
+    for (const { value: { mount } } of events) if (mount.issuance.id === paper.id) revs.add(mount.issuance.rev);
+    const mounts: HelpTarget[] = [...revs].map(rev => ({ activityId: paper.id, issuance: { id: paper.id, rev }, item: { itemId } }));
+    const relevant = events.filter(({ value }) => mounts.some(mount => helpAppliesTo(value, mount)));
+    const complete = questionDisplayed && !printed && !solutionPresented && !priorAttemptFeedback && !omitted &&
+      !relevant.some(({ value }) => value.kind === 'opened') &&
+      !(await itemHistory(tx, { paper, itemId }, cutoff, undefined, windowStart, rev1Rows, papers)).cross_help;
+    return { process: projectMountedHelpProcess(submission, cutoff, mounts, relevant, complete), relevant };
+  };
 }
 
 export const workbookReadAtWatermark = (

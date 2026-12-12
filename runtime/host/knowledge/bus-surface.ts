@@ -2,12 +2,12 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { citationSigner } from '../core/settings.ts';
 import {
   canonicalJsonString, commandId, createBusScope, createCommandReadContext, deleteSessionEffects, FactNotFoundError,
-  isFactUnavailable, isKernelErrorKind, listEffectRows, listFactIds, readAvailable, readCurrentFactValues,
+  isFactUnavailable, isKernelErrorKind, listEffectRows, listLiveFactRows, readAvailable,
   readRecordedCommand, snapshotFactReaders,
   type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isSpoilerBlockId, publicBusQuestionBlocks, stripSpoilerFields } from '@mangekyo/module-activity/views/bus-preview';
-import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import { latestReadingEvidence, readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import annotationFact from '@mangekyo/module-activity/facts/passage-annotation';
 import { classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
@@ -609,7 +609,7 @@ export async function readReadingAids(
           return fact;
         },
       };
-      let allEdges: Promise<readonly { id: FactId; value: Record<string, unknown> }[]> | undefined;
+      const allEdges = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose: 'teaching', order: 'id' });
       const edges = async (
         kinds: readonly string[],
         endpoint: 'from' | 'to' | 'either',
@@ -622,19 +622,16 @@ export async function readReadingAids(
           typeof objVal(objVal(v[s]).sourceUse).id === 'string' &&
           wanted.has(objVal(objVal(v[s]).sourceUse).id as string) &&
           (block === undefined || objVal(v[s]).blockId === block);
-        const list = await (allEdges ??= (async () => {
-          const edgeIds = await listFactIds(tx, { types: [knowledgeEdgeType], purpose: 'teaching', order: 'id' });
-          const byId = new Map((await readCurrentFactValues(tx, edgeIds)).map(r => [r.id, objVal(r.value)]));
-          return edgeIds.map(id => ({ id, value: byId.get(id) ?? {} }));
-        })());
-        const matched = list.filter(({ value }) =>
-          typeof value.kind === 'string' && kinds.includes(value.kind) &&
-          (endpoint === 'either' ? hits(value, 'from') || hits(value, 'to') : hits(value, endpoint)),
-        ).slice(0, 129);
-        if (matched.length > 128) return [];
-        await read.preloadFollowing(matched.map(r => r.id));
+        const matched: FactId[] = [];
+        for (const { id, data } of allEdges) {
+          const value = objVal(data);
+          if (typeof value.kind !== 'string' || !kinds.includes(value.kind)) continue;
+          if (endpoint === 'either' ? hits(value, 'from') || hits(value, 'to') : hits(value, endpoint)) matched.push(id);
+          if (matched.length > 128) return [];
+        }
+        await read.preloadFollowing(matched);
         const opened = await Promise.all(
-          matched.map(({ id }) =>
+          matched.map(id =>
             openKnowledgeWalkEdge({ learner: tx.learner, read }, id, { mode: 'pinned', acceptEdge, classifyMalformed: true }).catch(quietAid),
           ),
         );
@@ -763,30 +760,19 @@ export async function readReadingAids(
       const eligible = ids.filter(cid => mastery.get(cid)?.status === 'fragile' || mastery.get(cid)?.status === 'fading');
       if (!eligible.length) return { comparison, prerequisites: [] };
 
-      const explanations = await alignments(eligible, ['explains']);
+      const explanations = Map.groupBy(await alignments(eligible, ['explains']), ({ edge }) => edge.to.sourceUse.id);
+      const latest = latestReadingEvidence(attempts, new Set(eligible), asOf);
       const patches = [];
       for (const prereqId of eligible) {
-        const answer = attempts
-          .filter(
-            r => r.conceptId === prereqId && r.exposure === 'independent' && r.outcome !== 'unknown' && r.itemId && r.occurredAt <= asOf,
-          )
-          .sort(
-            (a, b) =>
-              b.occurredAt.localeCompare(a.occurredAt) ||
-              (BigInt(b.recordedTick) > BigInt(a.recordedTick) ? 1 : BigInt(b.recordedTick) < BigInt(a.recordedTick) ? -1 : 0) ||
-              b.submission.id.localeCompare(a.submission.id),
-          )[0];
-        const verified = answer?.itemId
-          ? await read.fact(answer.submission.id, { mode: 'pinned', rev: answer.submission.rev }).catch(quietAid)
-          : undefined;
-        const concept = verified?.type === answer?.submission.type
-          ? await read.fact(prereqId, { mode: 'following' }).catch(quietAid)
-          : undefined;
-        if (!verified || !concept || !answer?.itemId) continue;
+        const answer = latest.get(prereqId);
+        const links = explanations.get(prereqId);
+        if (!answer?.itemId || !links) continue;
+        const verified = await read.fact(answer.submission.id, { mode: 'pinned', rev: answer.submission.rev }).catch(quietAid);
+        if (verified?.type !== answer.submission.type) continue;
+        const concept = await read.fact(prereqId, { mode: 'following' }).catch(quietAid);
+        if (!concept) continue;
         const exact = [];
-        for (const target of new Map(
-          explanations.filter(({ edge }) => edge.to.sourceUse.id === prereqId).map(({ edge }) => [epKey(edge.from), edge.from]),
-        ).values()) {
+        for (const target of new Map(links.map(({ edge }) => [epKey(edge.from), edge.from])).values()) {
           const resolved = await passage(target.sourceUse.id, target.sourceUse.rev, target.blockId!).catch(quietAid);
           if (resolved) exact.push(resolved);
           if (exact.length > 1) break;
@@ -1039,16 +1025,15 @@ export async function listBusAnnotations(db: Db, rawSourceId: string) {
   if (!ulidExact.test(sourceId)) return { ...HIDDEN_NOT_FOUND, items: [] };
   return runAnnotationTx(db, async tx => {
     const ann = await openAnnotations(db, tx, sourceId as FactId);
-    const ids = (
-      await listFactIds(tx, { types: [annotationFact.type], purpose: 'storage', jsonField: ['sourceId', sourceId], order: 'changed_desc' })
-    ).reverse();
-    const byId = new Map((await readCurrentFactValues(tx, ids)).map(r => [r.id, r.value]));
+    const rows = await listLiveFactRows(tx, {
+      types: [annotationFact.type], purpose: 'storage', jsonField: ['sourceId', sourceId], order: 'changed_desc',
+    });
     const opened = new Map<string, ReturnType<typeof ann.readAnchor>>();
     const items = [];
-    for (const id of ids) {
-      const record = byId.has(id) ? annotationFact.schema.parse(byId.get(id)) : undefined;
-      const payload = record && !record.deleted ? annotationAnchor(record.ref) : undefined;
-      if (!record || !payload) continue;
+    for (const { data } of rows.toReversed()) {
+      const record = annotationFact.schema.parse(data);
+      const payload = !record.deleted && annotationAnchor(record.ref);
+      if (!payload) continue;
       let anchor = opened.get(record.ref);
       if (!anchor) opened.set(record.ref, (anchor = ann.readAnchor(record.ref, payload)));
       const resolved = await anchor;
