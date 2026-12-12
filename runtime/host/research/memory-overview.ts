@@ -9,7 +9,7 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
-import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookAttempt, workbookAttemptType, type WorkbookAttempt } from '@mangekyo/module-activity/views/workbook-values';
 import {
   hypothesisStatus, managedUnderstanding, recallClaimEvidence, saveBeliefCommand, type memoryReceipt,
 } from '@mangekyo/module-companion/views/belief';
@@ -199,7 +199,7 @@ async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage
   const concepts = new Map<FactId, { title: string; entityKind: KnowledgeHubKind }>();
   const qConcepts = new Map<string, Set<FactId>>();
   const prereqEdges: VerifiedPrereqEdge[] = [];
-  const attempts: { fact: FactSnapshot; attempt: ReturnType<typeof workbookAttempt> }[] = [];
+  const attempts: { fact: FactSnapshot; attempt: WorkbookAttempt }[] = [];
   let examDate: string | undefined;
   const todayDay = microDrillDayFor(asOf);
 
@@ -273,7 +273,33 @@ async function readOverviewForecasts(
   return forecasts;
 }
 
-function collectAttemptEvidence({ attempts, concepts, qConcepts }: GlassBoxInputs, overrides: OverviewOptions) {
+function questionFeedback(fb: WorkbookAttempt['feedback'][number] | undefined, rawHelp: unknown) {
+  const result = fb?.result;
+  const outcome = result === 'correct' || result === 'incorrect' || result === 'partial' ? result : 'unknown';
+  const itemHelp = asRecord(fb)?.helpLevel;
+  const help = typeof itemHelp === 'string' ? itemHelp : typeof rawHelp === 'string' ? rawHelp : '';
+  const helpLevel = help.includes('solution') ? 'solution_seen' : help.includes('hint') ? 'hinted' : 'independent';
+  return { outcome, helpLevel, error: fb?.errorStage ? { errorStage: fb.errorStage } : {} } as const;
+}
+
+function* linkedQuestionEvidence({ attempts, qConcepts }: GlassBoxInputs) {
+  for (const { fact, attempt } of attempts) {
+    const rawHelp = asRecord(fact.value)?.helpLevel;
+    const submittedMs = Date.parse(attempt.submittedAt) || 0;
+    const ref = { id: fact.ref.id, rev: fact.ref.rev, href: `/papers/${attempt.paperId}` };
+    for (const [index, q] of attempt.paper.questions.entries()) {
+      const linked = qConcepts.get(q.sourceQuestionRef?.id ?? q.id);
+      if (!linked) continue;
+      // workbookAttempt restores feedback to paper order.
+      const feedback = questionFeedback(attempt.feedback[index], rawHelp);
+      const excerpt = (q.prompt || attempt.paper.title || '').trim();
+      const item = { itemId: q.id, occurredAt: attempt.submittedAt, paperId: attempt.paperId, excerpt, ...feedback };
+      for (const cid of linked) yield { ref, cid, submittedMs, item };
+    }
+  }
+}
+
+function collectAttemptEvidence(inputs: GlassBoxInputs, overrides: OverviewOptions) {
   const stats = new Map<FactId, {
     count: number; latestAt: number; latestOutcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
     refs: { id: string; rev: number; href?: string }[];
@@ -284,57 +310,35 @@ function collectAttemptEvidence({ attempts, concepts, qConcepts }: GlassBoxInput
   const weaknessSamples: WeaknessErrorSample[] = [];
   const metaObservations: MetacognitiveObservation[] = [];
 
-  for (const { fact, attempt } of attempts) {
-    const rawHelp = asRecord(fact.value)?.helpLevel;
-    const submittedMs = Date.parse(attempt.submittedAt) || 0;
-    const href = `/papers/${attempt.paperId}`;
-    const ref = { id: fact.ref.id, rev: fact.ref.rev, href };
-    for (const [index, q] of attempt.paper.questions.entries()) {
-      const linked = qConcepts.get(q.sourceQuestionRef?.id ?? q.id);
-      if (!linked) continue;
-      const fb = attempt.feedback[index]; // workbookAttempt restores feedback to paper order.
-      const outcome = fb?.result === 'correct' || fb?.result === 'incorrect' || fb?.result === 'partial' ? fb.result : 'unknown';
-      const itemHelp = asRecord(fb)?.helpLevel;
-      const helpStr = typeof itemHelp === 'string' ? itemHelp : typeof rawHelp === 'string' ? rawHelp : '';
-      const helpLevel = helpStr.includes('solution') ? 'solution_seen' : helpStr.includes('hint') ? 'hinted' : 'independent';
-      const excerpt = (q.prompt || attempt.paper.title || '').trim();
-      const workRefId = `${fact.ref.id}:${q.id}`;
-      const error = fb?.errorStage ? { errorStage: fb.errorStage } : {};
-      const occurredAt = attempt.submittedAt;
-      for (const cid of linked) {
-        const title = concepts.get(cid)?.title ?? cid;
-        const st = stats.get(cid) ?? { count: 0, latestAt: -1, latestOutcome: 'unknown', refs: [] };
-        if (helpLevel === 'independent' && outcome !== 'unknown') {
-          st.count += 1;
-          if (submittedMs >= st.latestAt) {
-            st.latestAt = submittedMs;
-            st.latestOutcome = outcome;
-          }
-        }
-        if (st.refs.length < 4 && !st.refs.some(r => r.id === ref.id && r.rev === ref.rev)) st.refs.push(ref);
-        stats.set(cid, st);
-        fireEvidence.push({ submissionId: ref.id, conceptId: cid, conceptLabel: title, outcome, helpLevel, stepIds: [q.id] });
-        if (!overrides.weaknessSummary) weaknessSamples.push({
-          evidenceRef: { ...ref, itemId: q.id }, occurredAt, outcome, conceptId: cid, helpLevel, ...error,
-        });
-        if (!overrides.metacognitivePatterns) metaObservations.push({
-          id: workRefId, attemptId: ref.id, itemId: q.id, paperId: attempt.paperId,
-          conceptId: cid, conceptTitle: title, verdict: outcome, helpLevel, occurredAt, ...error,
-          ...(excerpt ? { promptExcerpt: excerpt } : {}),
-        });
-        if (outcome === 'incorrect' || outcome === 'partial') {
-          pastWitnesses.push({
-            workRefId, conceptId: cid, conceptTitle: title, occurredAt, stuckExcerpt: excerpt || title, href,
-          });
-        } else if (outcome === 'correct' && helpLevel === 'independent') {
-          presentWitnesses.push({
-            workRefId, conceptId: cid, occurredAt, independentStepExcerpt: excerpt || title, unprompted: true, href,
-          });
-        }
+  for (const { ref, cid, submittedMs, item } of linkedQuestionEvidence(inputs)) {
+    const { itemId, occurredAt, paperId, excerpt, outcome, helpLevel, error } = item;
+    const workRefId = `${ref.id}:${itemId}`;
+    const title = inputs.concepts.get(cid)?.title ?? cid;
+    const st = stats.get(cid) ?? { count: 0, latestAt: -1, latestOutcome: 'unknown', refs: [] };
+    if (helpLevel === 'independent' && outcome !== 'unknown') {
+      st.count += 1;
+      if (submittedMs >= st.latestAt) {
+        st.latestAt = submittedMs;
+        st.latestOutcome = outcome;
       }
     }
+    if (st.refs.length < 4 && !st.refs.some(r => r.id === ref.id && r.rev === ref.rev)) st.refs.push(ref);
+    stats.set(cid, st);
+    fireEvidence.push({ submissionId: ref.id, conceptId: cid, conceptLabel: title, outcome, helpLevel, stepIds: [itemId] });
+    if (!overrides.weaknessSummary) weaknessSamples.push({
+      evidenceRef: { ...ref, itemId }, occurredAt, outcome, conceptId: cid, helpLevel, ...error,
+    });
+    if (!overrides.metacognitivePatterns) metaObservations.push({
+      id: workRefId, attemptId: ref.id, itemId, paperId, conceptId: cid, conceptTitle: title, verdict: outcome,
+      helpLevel, occurredAt, ...error, ...(excerpt ? { promptExcerpt: excerpt } : {}),
+    });
+    const work = { workRefId, conceptId: cid, occurredAt, href: ref.href };
+    if (outcome === 'incorrect' || outcome === 'partial') {
+      pastWitnesses.push({ ...work, conceptTitle: title, stuckExcerpt: excerpt || title });
+    } else if (outcome === 'correct' && helpLevel === 'independent') {
+      presentWitnesses.push({ ...work, independentStepExcerpt: excerpt || title, unprompted: true });
+    }
   }
-
   return { stats, fireEvidence, pastWitnesses, presentWitnesses, weaknessSamples, metaObservations };
 }
 
@@ -407,18 +411,39 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
   };
 }
 
+async function openRuleEvidence(
+  tx: ReadTransaction, parsed: NonNullable<ReturnType<typeof parseStoredClaim>>, head: RefHead,
+  { readStorage, readTeaching, check }: OverviewOptions,
+) {
+  const provenance = await readMemoryClaimOrigin(parsed, sourceId => openFactWith(readStorage, sourceId));
+  if (!provenance) return;
+  const objects = await openClaimScope(parsed, ref => openFactWith(readTeaching, ref),
+    obj => readable(() => verifyExternalSourceFact(tx, obj, 'storage', check, true)));
+  if (!objects) return;
+  const basis: MemoryBasisEntry[] = objects.map(obj => ({ kind: 'scope-object', ...claimWitness(obj), type: obj.type }));
+  const revokeSources: MemoryRevokeSourceAction[] = [];
+  const { evidence, excerpt, start } = recallClaimEvidence(provenance.origin);
+  if (evidence && excerpt) {
+    const src = await openEvidenceWith(tx, readTeaching, evidence, excerpt, start);
+    if (!src) return;
+    const { id, rev, accessEpoch } = evidence;
+    basis.push({ kind: 'turn-quote', id, rev, accessEpoch, excerpt, start });
+    if (src.type === 'activity.studyTurn' && !src.purpose.includes('all') && studyTurn(src.value).caseId === 'companion') {
+      revokeSources.push({
+        sourceId: src.ref.id, method: 'POST', path: `/api/memory/claims/sources/${src.ref.id}/revoke`,
+        body: { expectedRev: src.ref.rev, purpose: 'teaching' },
+      });
+    }
+  } else if (parsed.version === 0) return;
+  if (parsed.version === 1 && parsed.origin === 'learner' && !basis.length) basis.push({ kind: 'learner-declaration', ...head });
+  return { basis, revokeSources };
+}
+
 async function readRuleItems(
   tx: ReadTransaction, page: Awaited<ReturnType<typeof queryCurrentMemoryClaims>>, preferenceRows: readonly LiveFactRow[],
-  asOf: string, now: number, { readStorage, readTeaching, check }: OverviewOptions,
+  asOf: string, now: number, options: OverviewOptions,
 ) {
-  const maybeRevoke = (src: FactSnapshot): MemoryRevokeSourceAction[] =>
-    src.type === 'activity.studyTurn' && !src.purpose.includes('all') && studyTurn(src.value).caseId === 'companion'
-      ? [{
-          sourceId: src.ref.id, method: 'POST', path: `/api/memory/claims/sources/${src.ref.id}/revoke`,
-          body: { expectedRev: src.ref.rev, purpose: 'teaching' },
-        }]
-      : [];
-
+  const { readStorage } = options;
   const births = await readFactRevHistory(tx, { factIds: page.map(row => row.id), rev: 1 });
   const completed = await readCommandsLog(tx, {
     ids: [...new Set(births.map(row => row.commandId))], types: [manageClaimCommand, saveBeliefCommand], states: ['done'],
@@ -434,35 +459,19 @@ async function readRuleItems(
   for await (const { fact, row } of openOverviewFacts(readStorage, page)) {
     const parsed = parseStoredClaim(fact.value);
     if (!parsed) continue;
-    const { kind, text, scope, sticky, ttl: validUntil } = claimUnderstanding(parsed);
-    const category = kind as MemoryCategory;
+    const { kind: category, text, scope, sticky, ttl: validUntil } = claimUnderstanding(parsed);
     if (text === null) continue;
-    const provenance = await readMemoryClaimOrigin(parsed, sourceId => openFactWith(readStorage, sourceId));
-    if (!provenance) continue;
-
-    const objects = await openClaimScope(parsed, ref => openFactWith(readTeaching, ref),
-      obj => readable(() => verifyExternalSourceFact(tx, obj, 'storage', check, true)));
-    if (!objects) continue;
-    const basis: MemoryBasisEntry[] = objects.map(obj => ({ kind: 'scope-object', ...claimWitness(obj), type: obj.type }));
-    const { evidence, excerpt, start } = recallClaimEvidence(provenance.origin);
-    let revokeSources: MemoryRevokeSourceAction[] = [];
-    if (evidence && excerpt) {
-      const src = await openEvidenceWith(tx, readTeaching, evidence, excerpt, start);
-      if (!src) continue;
-      const { id, rev, accessEpoch } = evidence;
-      basis.push({ kind: 'turn-quote', id, rev, accessEpoch, excerpt, start });
-      revokeSources = maybeRevoke(src);
-    } else if (parsed.version === 0) continue;
     const head = claimWitness(fact);
-    if (parsed.version === 1 && parsed.origin === 'learner' && !basis.length) basis.push({ kind: 'learner-declaration', ...head });
-
+    const opened = await openRuleEvidence(tx, parsed, head, options);
+    if (!opened) continue;
+    const { basis, revokeSources } = opened;
     const expired = validUntil !== null && Number.isFinite(now) && Date.parse(validUntil) <= now;
     const birthCommand = head.rev === 1 ? birthCommands.get(head.id) : undefined;
     const current = parsed.version === 1 ? parsed : null;
     const reopen = current?.refusal?.reopen_condition;
     categories[category].push({
       ...head, factType: claimType, category, text, sticky, validUntil, expired,
-      origin: current ? current.origin as 'turn' | 'learner' : 'turn', authority: current?.authority ?? null,
+      origin: current?.origin ?? 'turn', authority: current?.authority ?? null,
       scope: scope.kind === 'object' ? { kind: 'object', object: scope.object } : scope,
       mayTeach: !expired && purposeAllows(fact.purpose, 'teaching') &&
         (!current || (current.scope.kind === 'general' && (reopen?.kind !== 'at' || reopen.at > asOf))),
@@ -491,7 +500,38 @@ async function readRuleItems(
   return categories;
 }
 
-async function readHypotheses(tx: ReadTransaction, assertionRows: readonly LiveFactRow[], { readStorage, check }: OverviewOptions) {
+async function openWorkbookHypothesis(fact: FactSnapshot, read: OverviewReader) {
+  const legacy = trySync(() => workbookUnderstanding(memoryAssertion(fact.value)));
+  if (!legacy) return;
+  const { evidence_refs, ...fields } = legacy;
+  const basis: MemoryBasisEntry[] = [];
+  for (const { itemId, ...ref } of evidence_refs) {
+    if (!matchesRef(await openFactWith(read, ref.id), ref)) return;
+    basis.push({ kind: 'activity-citation', ...ref, anchor: itemId, excerpt: '' });
+  }
+  return { ...fields, basis };
+}
+
+async function openHypothesisHistory(
+  tx: ReadTransaction, id: FactId, current: Revision, data: ExtractedUnderstanding, { readStorage, check }: OverviewOptions,
+) {
+  const verify = overviewSourceCheck(check);
+  const history: string[] = [];
+  for (let rev = current - 1; rev > 0 && rev >= current - 3; rev -= 1) {
+    try {
+      const previous = await readStorage.fact(id, { mode: 'pinned', rev: rev as Revision });
+      const hist = extractedUnderstanding(previous.value);
+      if (hist.text === data.text || hist.belief?.forgotten || history.includes(hist.text)) continue;
+      if (await openUnderstandingEvidence(tx, hist, verify)) history.push(hist.text);
+    } catch (error) {
+      if (!isFactUnavailable(error) && !(error instanceof ClaimInputError)) throw error;
+    }
+  }
+  return history;
+}
+
+async function readHypotheses(tx: ReadTransaction, assertionRows: readonly LiveFactRow[], options: OverviewOptions) {
+  const { readStorage, check } = options;
   const verify = overviewSourceCheck(check);
   const hypotheses: MemoryHypothesisItem[] = [];
   // A successor outside the display window still supersedes an entry in it.
@@ -501,16 +541,8 @@ async function readHypotheses(tx: ReadTransaction, assertionRows: readonly LiveF
     const head = { ...claimWitness(fact), factType: memoryAssertionType, recordedTick: row.changedTick } as const;
     const actions = claimBaseActions(head);
     if (!isExtractedUnderstanding(fact.value)) {
-      const legacy = trySync(() => workbookUnderstanding(memoryAssertion(fact.value)));
-      if (!legacy) continue;
-      const { evidence_refs, ...fields } = legacy;
-      const basis: MemoryBasisEntry[] = [];
-      for (const { itemId, ...ref } of evidence_refs) {
-        if (!matchesRef(await openFactWith(readStorage, ref.id), ref)) break;
-        basis.push({ kind: 'activity-citation', ...ref, anchor: itemId, excerpt: '' });
-      }
-      if (basis.length === evidence_refs.length)
-        hypotheses.push({ ...head, ...fields, status: 'learner-corrected', review: 'unknown', basis, actions });
+      const legacy = await openWorkbookHypothesis(fact, readStorage);
+      if (legacy) hypotheses.push({ ...head, ...legacy, status: 'learner-corrected', review: 'unknown', actions });
       continue;
     }
     const data = trySync(() => extractedUnderstanding(fact.value));
@@ -522,17 +554,7 @@ async function readHypotheses(tx: ReadTransaction, assertionRows: readonly LiveF
     const { understanding } = managedUnderstanding(fact.ref.id, data, sources);
     if (understanding.text === null) continue;
     const { review, kind, text, evidence_refs } = understanding;
-    const history: string[] = [];
-    for (let rev = fact.ref.rev - 1; rev > 0 && rev >= fact.ref.rev - 3 && data.sticky; rev -= 1) {
-      try {
-        const previous = await readStorage.fact(row.id, { mode: 'pinned', rev: rev as Revision });
-        const hist = extractedUnderstanding(previous.value);
-        if (hist.text === data.text || hist.belief?.forgotten || history.includes(hist.text)) continue;
-        if (await openUnderstandingEvidence(tx, hist, verify)) history.push(hist.text);
-      } catch (error) {
-        if (!isFactUnavailable(error) && !(error instanceof ClaimInputError)) throw error;
-      }
-    }
+    const history = data.sticky ? await openHypothesisHistory(tx, row.id, fact.ref.rev, data, options) : [];
     const status = hypothesisStatus(data);
     hypotheses.push({
       ...head, kind, text, status: data.belief ? status : data.sticky ? 'learner-corrected' : 'tentative',
@@ -564,6 +586,7 @@ async function readHypotheses(tx: ReadTransaction, assertionRows: readonly LiveF
 }
 
 async function readPlaybooks(tx: ReadTransaction) {
+  const labels = { verified: 'AI 实证推断', anti_pattern: '反面教训', candidate: '候选讲法' };
   const strings = (v: unknown) => Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : [];
   const heldTargets = await listMemoryHolds(tx);
   const rows = await listLiveFactRows(tx, { types: [playbookType], order: 'changed_desc' });
@@ -582,7 +605,7 @@ async function readPlaybooks(tx: ReadTransaction) {
       strategyId: typeof d.strategyId === 'string' && d.strategyId.trim() ? d.strategyId.trim() : r.id.slice(0, 8),
       steps: strings(d.strategy_steps), counterexamples, status,
       rationale: typeof reflection.rationale === 'string' ? reflection.rationale : '',
-      provenanceLabel: status === 'verified' ? 'AI 实证推断' : status === 'anti_pattern' ? '反面教训' : '候选讲法',
+      provenanceLabel: labels[status],
       conclusionTier: 'deductive' as const, held: heldTargets.has(r.id),
     };
   });

@@ -229,18 +229,23 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
       ? undefined
       : (feedback.errorStage ?? rubric?.errorStage ?? formalItemErrorStage(formalResult?.outcomes, itemId));
     const found = await findRelevantTakeaway(tx, read, paperId, submitted, attempt, itemId);
-    const text = found?.meta.text;
-    const conceptId = found?.meta.conceptId;
-    const takeawaySavedAt = found ? (found.meta.savedAt ?? found.sourceAttempt.submittedAt) : undefined;
-    const source = text === undefined || !found ? undefined
-      : await openWorkbookStudySource(tx, read, teaching, k.factId(found.meta.paperId), found.sourceAttemptFact, found.meta.itemId);
     return {
       itemId, result, expected: feedback.expected, explanation: rubric?.feedback ?? feedback.explanation,
       helpLevel, submittedAt: attempt.submittedAt, ...(errorStage ? { errorStage } : {}),
-      ...(text === undefined ? {} : {
-        text, takeawayRev: found!.claim.ref.rev,
-        ...(takeawaySavedAt ? { takeawaySavedAt } : {}), ...(conceptId ? { conceptId } : {}),
-      }),
+      ...await savedTakeaway(tx, read, teaching, found),
+    };
+  }
+
+  async function savedTakeaway(
+    tx: k.ReadTransaction, read: Pick<k.ReadContext, 'fact'>, teaching: Pick<k.ReadContext, 'fact'>, found?: MatchedTakeaway,
+  ) {
+    if (!found || found.meta.text === undefined) return {};
+    const { meta, claim, sourceAttempt, sourceAttemptFact } = found;
+    const takeawaySavedAt = meta.savedAt ?? sourceAttempt.submittedAt;
+    const source = await openWorkbookStudySource(tx, read, teaching, k.factId(meta.paperId), sourceAttemptFact, meta.itemId);
+    return {
+      text: meta.text, takeawayRev: claim.ref.rev,
+      ...(takeawaySavedAt ? { takeawaySavedAt } : {}), ...(meta.conceptId ? { conceptId: meta.conceptId } : {}),
       ...(source === undefined ? {} : { source }),
     };
   }
@@ -289,10 +294,7 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
           throw reject(409, '本次试卷或题项不可用。');
         const text = level === 'lateral_intuition' || value.companionPrompt === true ? undefined
           : await readHintText(tx, item.sourceQuestionRef, level);
-        const order = level === 'lateral_intuition'
-          ? value.channel === 'geometric_picture' || value.channel === 2
-            ? 2 : value.channel === 'life_analogy' || value.channel === 3 ? 3 : 1
-          : level === 'hint_l1' ? 1 : level === 'hint_l2' ? 2 : 3;
+        const order = level === 'lateral_intuition' ? intuitionOrder(value.channel) : hintOrders[level];
         const exposureId = k.factId(
           stableId('workbook-hint-exposure', pid, String(paperRev), itemId, level === 'lateral_intuition' ? `${level}:${order}` : level),
         );
@@ -309,6 +311,13 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
         takeawayFeedback(tx, host.read(tx, storagePurpose), k.factId(paperId), k.factId(attemptId), itemId, host.read(tx, purpose)),
       )),
   };
+}
+
+const hintOrders = { hint_l1: 1, hint_l2: 2, solution: 3 } as const;
+function intuitionOrder(channel: unknown) {
+  if (channel === 'geometric_picture' || channel === 2) return 2;
+  if (channel === 'life_analogy' || channel === 3) return 3;
+  return 1;
 }
 
 type PaperHintQuestionRef = string | {

@@ -27,7 +27,8 @@ it('keeps account confirmation, workspace downgrade and replay distinct across s
       [providerId]: { enabled, baseUrl, protocol, credentialRevision: accountRevision, revision: 'grant-1' },
     } });
     access(true);
-    const studio = await openStudio(db, await loadStudioTestModule('activity'));
+    let enableJit = false;
+    const studio = await openStudio(db, await loadStudioTestModule('activity'), { enableJit: async () => enableJit });
     const start = (id: string, requested: unknown) => studio.start('companion', id, '问题', undefined, undefined, requested);
     const saved = (id: string) => db.snapshot({ learner: studioLearner }, async tx => studyTurn((await readOwnStudyTurn(tx, id)).value));
     const conflict = { status: 409, responseCode: 'provider_account_confirmation_required' };
@@ -42,6 +43,10 @@ it('keeps account confirmation, workspace downgrade and replay distinct across s
     expect(unconfirmed.agentVersion).toBe(2);
     expect(unconfirmed.learningToolsVersion).toBeUndefined();
     expect(unconfirmed.accountConfirmation).toBeUndefined();
+    enableJit = true;
+    await expect(start('jit', undefined)).rejects.toMatchObject(conflict);
+    const jit = await saved((await start('jit', route)).id);
+    expect(jit).toMatchObject({ accountRevision, jitContextVersion: 1, jitCounterId: 'default-char-bound-v1' });
     access(false);
     await expect(start('authorized', stale)).rejects.toMatchObject(conflict);
     await expect(start('authorized', route)).resolves.toMatchObject({ id: first.id });
@@ -57,6 +62,7 @@ it('keeps account confirmation, workspace downgrade and replay distinct across s
     await expect(studio.start('riding', 'stale-tools', '问题', undefined, [staleGrant])).rejects.toMatchObject({ status: 409 });
     const plain = await saved((await start('downgraded', route)).id);
     expect(plain.agentVersion).toBe(1);
+    expect(plain.jitContextVersion).toBeUndefined();
     expect(plain.workspaceRevision).toBeUndefined();
     expect(plain.accountRevision).toBeUndefined();
     const steer = (text: string) => studio.answer(plain.sessionId, plain.sessionId, text, 'steer');

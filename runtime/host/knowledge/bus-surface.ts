@@ -547,6 +547,36 @@ const otherEp = (edge: KnowledgeEdge, id: FactId) => (edge.from.sourceUse.id ===
 const isAlignedBlock = (ch: KnowledgeEndpoint, co: KnowledgeEndpoint) =>
   (ch.kind === 'chapter' || ch.kind === 'source') && Boolean(ch.blockId) && co.kind === 'concept' && co.blockId === undefined;
 
+async function readAidPassage(
+  tx: ReadTransaction, read: ReturnType<typeof createExternalSourceReader>,
+  id: FactId, targetRev: Revision, bId: string, pinnedRef?: string,
+): Promise<ReadingAidPassage | undefined> {
+  const current = await read.fact(id, { mode: 'following' });
+  const fact = await readAtRev(read, current, targetRev);
+  if (fact.type === textbookPageType) await checkTextbookBasis(read, textbookPageFrom(fact).basis ?? []);
+  else if (fact.type === assetType) {
+    const asset = parseAsset(fact.value);
+    if (asset.kind !== 'textbook' && asset.kind !== 'capture') return;
+    await checkTextbookBasis(read, asset.basis ?? []);
+  } else if (fact.type === materialType) {
+    const intake = await linkedIntake(tx, current, 'teaching');
+    if (intake && objVal(intake.value).purposePreset === 'turn_only') return;
+  } else if (fact.type !== captureSourceType) return;
+  if (isSpoilerBlockId(bId) || isScanLikeWithoutCoordinates(fact)) return;
+  // 对读只签发唯一的完整公开块。用本次授权正文重建签名，拒绝旧坐标或旧正文。
+  const [block, duplicate] = extractPassageBlocks(fact).filter(row => row.id === bId);
+  if (!block || duplicate || block.text.length > 4000) return;
+  const span = locatedSpan(block, 0, block.text, 'passage', 0);
+  const ref = encodePassageRef(passagePayloadFromProjection(id, targetRev, span));
+  if ((pinnedRef && ref !== pinnedRef) || !decodePassageRef(ref)) return;
+  const href = fact.type === textbookPageType
+    ? '/textbooks/page#' + new URLSearchParams({ textbook: fact.ref.id, rev: String(fact.ref.rev), block: bId })
+    : fact.type === materialType
+      ? `/materials/saved/${encodeURIComponent(fact.ref.id)}?ref=${encodeURIComponent(ref)}`
+      : recordSourceHref(fact, { kind: 'block', blockId: bId });
+  return { ref, rev: targetRev, latestRev: current.ref.rev, title: projectFact(fact).title, quote: span.quote, href };
+}
+
 export async function readReadingAids(
   db: Db,
   sourceId: string,
@@ -576,7 +606,7 @@ export async function readReadingAids(
       const allEdges = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose: 'teaching', order: 'id' });
       const edges = async (
         kinds: readonly string[],
-        endpoint: 'from' | 'to' | 'either',
+        endpoint: 'to' | 'either',
         ids: readonly FactId[],
         acceptEdge: (edge: KnowledgeEdge) => boolean,
         block?: string,
@@ -602,33 +632,8 @@ export async function readReadingAids(
         );
         return opened.flatMap(item => (item ? [{ fact: item.fact, edge: item.original }] : []));
       };
-      const passage = async (id: FactId, targetRev: Revision, bId: string, pinnedRef?: string) => {
-        const current = await read.fact(id, { mode: 'following' });
-        const fact = await readAtRev(read, current, targetRev);
-        if (fact.type === textbookPageType) await checkTextbookBasis(read, textbookPageFrom(fact).basis ?? []);
-        else if (fact.type === assetType) {
-          const asset = parseAsset(fact.value);
-          if (asset.kind !== 'textbook' && asset.kind !== 'capture') return;
-          await checkTextbookBasis(read, asset.basis ?? []);
-        } else if (fact.type === materialType) {
-          const intake = await linkedIntake(tx, current, 'teaching');
-          if (intake && objVal(intake.value).purposePreset === 'turn_only') return;
-        } else if (fact.type !== captureSourceType) return;
-        if (isSpoilerBlockId(bId) || isScanLikeWithoutCoordinates(fact)) return;
-        // 对读只签发唯一的完整公开块。用本次授权正文重建签名，拒绝旧坐标或旧正文。
-        const [block, duplicate] = extractPassageBlocks(fact).filter(row => row.id === bId);
-        if (!block || duplicate || block.text.length > 4000) return;
-        const span = locatedSpan(block, 0, block.text, 'passage', 0);
-        const ref = encodePassageRef(passagePayloadFromProjection(id, targetRev, span));
-        if ((pinnedRef && ref !== pinnedRef) || !decodePassageRef(ref)) return;
-        const href = fact.type === textbookPageType
-          ? '/textbooks/page#' + new URLSearchParams({ textbook: fact.ref.id, rev: String(fact.ref.rev), block: bId })
-          : fact.type === materialType
-            ? `/materials/saved/${encodeURIComponent(fact.ref.id)}?ref=${encodeURIComponent(ref)}`
-            : recordSourceHref(fact, { kind: 'block', blockId: bId });
-        return { ref, rev: targetRev, latestRev: current.ref.rev, title: projectFact(fact).title, quote: span.quote, href };
-      };
-
+      const passage = (target: KnowledgeEndpoint, pinnedRef?: string) =>
+        readAidPassage(tx, read, target.sourceUse.id, target.sourceUse.rev, target.blockId!, pinnedRef);
       const id = sourceId as FactId;
       const anchors = await edges(
         alignmentKinds,
@@ -640,9 +645,9 @@ export async function readReadingAids(
           ),
         blockId,
       );
-      const current = anchors.length
-        ? await passage(id, rev as Revision, blockId, selection?.mode === 'comparison' ? selection.refs[0] : undefined)
-        : undefined;
+      if (!anchors.length) return noReadingAids;
+      const pin = selection?.mode === 'comparison' ? selection.refs[0] : undefined;
+      const current = await readAidPassage(tx, read, id, rev as Revision, blockId, pin);
       if (!current) return noReadingAids;
       const concepts = new Map(anchors.map(({ edge }) => [otherEp(edge, id).sourceUse.id, edge.scope]));
       const alignments = (ids: readonly FactId[], kinds: readonly string[] = alignmentKinds) =>
@@ -677,10 +682,7 @@ export async function readReadingAids(
           }];
         }),
       );
-      const other = candidate &&
-        (await passage(candidate.target.sourceUse.id, candidate.target.sourceUse.rev, candidate.target.blockId!, selection?.refs[1]).catch(
-          quietAid,
-        ));
+      const other = candidate && await passage(candidate.target, selection?.refs[1]).catch(quietAid);
       const diff = candidate && other &&
         compareReadingPassages(
           { conceptId: candidate.conceptId, quote: current.quote },
@@ -719,6 +721,16 @@ export async function readReadingAids(
 
       const explanations = Map.groupBy(await alignments(eligible, ['explains']), ({ edge }) => edge.to.sourceUse.id);
       const latest = latestReadingEvidence(attempts, new Set(eligible), asOf);
+      // 找到两个不同的有效出处即已歧义，调用方不再展示单一解释。
+      const openExplanations = async (links: readonly { edge: KnowledgeEdge }[]) => {
+        const exact: ReadingAidPassage[] = [];
+        for (const target of new Map(links.map(({ edge }) => [epKey(edge.from), edge.from])).values()) {
+          const resolved = await passage(target).catch(quietAid);
+          if (resolved) exact.push(resolved);
+          if (exact.length > 1) break;
+        }
+        return exact;
+      };
       const patches = [];
       for (const prereqId of eligible) {
         const answer = latest.get(prereqId);
@@ -728,12 +740,6 @@ export async function readReadingAids(
         if (verified?.type !== answer.submission.type) continue;
         const concept = await read.fact(prereqId, { mode: 'following' }).catch(quietAid);
         if (!concept) continue;
-        const exact = [];
-        for (const target of new Map(links.map(({ edge }) => [epKey(edge.from), edge.from])).values()) {
-          const resolved = await passage(target.sourceUse.id, target.sourceUse.rev, target.blockId!).catch(quietAid);
-          if (resolved) exact.push(resolved);
-          if (exact.length > 1) break;
-        }
         patches.push({
           prereqId,
           label: projectFact(concept).title,
@@ -744,7 +750,7 @@ export async function readReadingAids(
             id: answer.submission.id, rev: answer.submission.rev, itemId: answer.itemId,
             href: recordSourceHref(verified, { kind: 'whole' }),
           },
-          explanations: exact,
+          explanations: await openExplanations(links),
         });
       }
       const prerequisites = selectReadingPrerequisites(patches);

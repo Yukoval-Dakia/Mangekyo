@@ -66,6 +66,30 @@ type RecordFlowOptions = {
   sourceGuard?: Pick<ExternalSourceGuardPort, 'checkFact'>;
 };
 
+async function authorizedDerivations(
+  tx: ReadTransaction,
+  rows: Awaited<ReturnType<typeof readSlotDerivations>>,
+  snapshots: ReadonlyMap<string, FactSnapshot>,
+  use: string,
+  revalidate: typeof revalidateManifest,
+) {
+  const derivations: RawFlowDerivation[] = [];
+  for (const row of rows) {
+    try {
+      const manifest = parseManifest(row.manifest);
+      if ((await revalidate(tx, manifest, use)).kind !== 'valid') continue;
+      if (use !== manifest.purpose && (await revalidate(tx, manifest)).kind !== 'valid') continue;
+      const inputs = await manifestFactInputs(tx, manifest.inputs);
+      if (inputs.some(input => !snapshots.has(input.id))) continue;
+      const { id, slotType, slotKey, value, effectiveTick } = row;
+      derivations.push({ id, slotType, slotKey, value, manifest: row.manifest, ...(effectiveTick !== null ? { effectiveTick } : {}) });
+    } catch {
+      continue;
+    }
+  }
+  return derivations;
+}
+
 async function loadRecordFlow(
   tx: ReadTransaction,
   options: RecordFlowOptions,
@@ -82,18 +106,20 @@ async function loadRecordFlow(
   const refs = candidates.map(r => ({ id: r.id, rev: r.currentRev as Revision }));
   const authors = new Map((await listRevisionProvenance(tx, refs)).map(p => [p.id, p.author]));
   const snapshots = new Map<string, FactSnapshot>();
-  const allowed: RawFlowFact[] = [];
+  const allowed: (RawFlowFact & Pick<FactSnapshot, 'accessEpoch'>)[] = [];
   const gradeReader = createAuthorizedFactReader(
     tx,
     use,
     fact => !options.excludedIds?.has(fact.ref.id) && (options.maySend?.(fact) ?? true),
   );
-  const readGradeBasis = async (...args: Parameters<typeof gradeReader.fact>) => {
-    const fact = await gradeReader.fact(...args);
+  const authorize = async (fact: FactSnapshot) => {
     if (options.include && !(await options.include(tx, fact).catch(() => false)))
       throw new FactReadDeniedError('recipient', '复核依据不可用。');
     await checkExternalFact(tx, fact, use, recipient, options.sourceGuard);
     return fact;
+  };
+  const basis = {
+    fact: async (...args: Parameters<typeof gradeReader.fact>) => authorize(await gradeReader.fact(...args)),
   };
   for (const row of candidates) {
     const snapshot: FactSnapshot = {
@@ -101,57 +127,33 @@ async function loadRecordFlow(
       type: row.type, value: row.data as FactSnapshot['value'], purpose: [...row.purpose], accessEpoch: row.accessEpoch,
     };
     if (options.maySend && !options.maySend(snapshot)) continue;
-    if (options.include && !(await options.include(tx, snapshot).catch(() => false))) continue;
     try {
-      await checkExternalFact(tx, snapshot, use, recipient, options.sourceGuard);
+      await authorize(snapshot);
       if (snapshot.type === textbookPageType) {
         const page = textbookPageFrom(snapshot);
-        if (use === 'teaching') await checkQuestionTeachingSources({ fact: readGradeBasis }, page);
-        else await checkSharedMaterialProvenance({ fact: readGradeBasis }, page.basis ?? []);
+        if (use === 'teaching') await checkQuestionTeachingSources(basis, page);
+        else await checkSharedMaterialProvenance(basis, page.basis ?? []);
       }
     } catch {
       continue;
     }
     if (row.type === workbookAppealGradeType) {
-      const grade = workbookAppealGrade(row.data);
-      if (
-        !(await readWorkbookAppealGrade(
-          { fact: readGradeBasis },
-          grade.paperId,
-          { id: grade.attemptId, rev: grade.attemptRev },
-          grade.itemId,
-        ))
-      )
-        continue;
+      const { attemptId, attemptRev, paperId, itemId } = workbookAppealGrade(row.data);
+      const attempt = { id: attemptId, rev: attemptRev };
+      if (!await readWorkbookAppealGrade(basis, paperId, attempt, itemId)) continue;
     }
     snapshots.set(row.id, snapshot);
     const { id, type, createdTick, data, accessEpoch } = row;
-    const fact = {
+    allowed.push({
       id, type, rev: row.currentRev, author: authors.get(id) ?? '', createdTick, purpose: snapshot.purpose, accessEpoch, data,
-    };
-    allowed.push(fact);
+    });
   }
-  const derivations: RawFlowDerivation[] = [];
-  for (const derivation of rawDerivs) {
-    try {
-      const manifest = parseManifest(derivation.manifest);
-      if ((await revalidate(tx, manifest, use)).kind !== 'valid') continue;
-      if (use !== manifest.purpose && (await revalidate(tx, manifest)).kind !== 'valid') continue;
-      if (!(await manifestFactInputs(tx, manifest.inputs)).every(input => snapshots.has(input.id))) continue;
-      derivations.push({
-        id: derivation.id, slotType: derivation.slotType, slotKey: derivation.slotKey,
-        value: derivation.value, manifest: derivation.manifest,
-        ...(derivation.effectiveTick !== null ? { effectiveTick: derivation.effectiveTick } : {}),
-      });
-    } catch {
-      continue;
-    }
-  }
+  const derivations = await authorizedDerivations(tx, rawDerivs, snapshots, use, revalidate);
   const workbookEvidence = new Map<string, { helpLevel: string; concepts: Set<string> }>();
   const snap = { ...indexRecordFlowSnapshot(allowed, derivations), workbookEvidence };
   if (!options.workbookEvidence || !allowed.some(fact => fact.type === workbookAttemptType)) return { snap, snapshots };
   const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(
-    tx, { fact: readGradeBasis }, conceptLinksFromSnap(snap), isFactUnavailable,
+    tx, basis, conceptLinksFromSnap(snap), isFactUnavailable,
   );
   for (const { submission, itemId, conceptId, helpLevel } of attempts) {
     if (submission.type !== workbookAttemptType || !itemId || incompleteConceptIds.has(conceptId)) continue;

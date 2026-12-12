@@ -20,7 +20,8 @@ import { isSourceFactId, sourceReference, type SourceAnchorV1 } from '@mangekyo/
 import { studyTurn, type studyAttachment } from '@mangekyo/module-activity/views/turn-values';
 import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-values';
 import { intakeTextOf, materialTextOf } from '@mangekyo/module-activity/views/workspace';
-import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { intakeDocument, intakeFactType, type IntakeDocument } from '@mangekyo/module-capture/views/intake-document';
+import { grantsPurpose } from './read-support.ts';
 import { intakeIdFor, purpose, storageRead } from './identity.ts';
 import { sourcesExistedAtTurnStart } from '@mangekyo/module-activity/views/sources-existed';
 
@@ -63,10 +64,29 @@ export async function readMaterialText(tx: ReadTransaction, id: string) {
   );
 }
 
+type AttachmentBinding = { id: FactId; phase: 'bind' | 'read' };
+
+function allowsRestrictedAttachment(
+  facts: readonly FactSnapshot[], document: IntakeDocument | undefined, once: boolean, binding?: AttachmentBinding,
+) {
+  if (!binding) return false;
+  const preset = document?.purposePreset;
+  if (once ? preset !== 'save_only' && preset !== undefined : preset !== 'turn_only') return false;
+  if (binding.phase === 'read') {
+    const scope = turnOnlyPurpose(binding.id);
+    return facts.every(row => row.purpose.includes(scope));
+  }
+  if (!once) return facts.every(row => row.purpose.includes('turn-only') && row.purpose.length === 2);
+  if (!document || document.title.startsWith('【考后封存】')) return false;
+  return facts.every(({ purpose }) =>
+    purpose.includes('storage') && !purpose.includes('turn-only') && !grantsPurpose(purpose, 'teaching'),
+  );
+}
+
 export async function attachmentSources(
   tx: ReadTransaction,
   attachment: ReturnType<typeof studyAttachment>,
-  binding?: { id: FactId; phase: 'bind' | 'read' },
+  binding?: AttachmentBinding,
 ) {
   const source = await readMaterialText(tx, attachment.id);
   if (!source || source.title !== attachment.title || !source.text.includes(attachment.text)) return;
@@ -75,8 +95,8 @@ export async function attachmentSources(
   const facts = await Promise.all(
     [fact, ...(textFact ? [textFact] : [])].map(({ id, rev }) => storage.fact(factId(id), { mode: 'pinned', rev: rev as Revision })),
   );
-  const document = textFact && facts[1];
-  const preset = document && intakeDocument(document.value).purposePreset;
+  const document = textFact && facts[1] ? intakeDocument(facts[1].value) : undefined;
+  const preset = document?.purposePreset;
   const selection = attachment.selection;
   const once = selection?.once === true;
   const restricted = once || preset === 'turn_only' || facts.some(row => row.purpose.includes('turn-only'));
@@ -85,29 +105,10 @@ export async function attachmentSources(
     if (fact.rev !== selection.materialRev + advance || textFact?.rev !== selection.intakeRev + advance) return;
   }
   if (restricted) {
-    if (!binding || (once ? preset !== 'save_only' && preset !== undefined : preset !== 'turn_only')) return;
-    const scope = turnOnlyPurpose(binding.id);
-    if (binding.phase === 'read') {
-      if (facts.some(row => !row.purpose.includes(scope))) return;
-    } else if (once) {
-      if (
-        !document ||
-        intakeDocument(document.value).title.startsWith('【考后封存】') ||
-        facts.some(
-          row =>
-            !row.purpose.includes('storage') ||
-            row.purpose.includes('turn-only') ||
-            row.purpose.includes('teaching') ||
-            row.purpose.includes('all'),
-        )
-      )
-        return;
-    } else if (facts.some(row => !row.purpose.includes('turn-only') || row.purpose.length !== 2)) return;
-  } else if (
-    (preset === 'save_only' || preset === 'learning') &&
-    facts.some(row => !row.purpose.includes('teaching') && !row.purpose.includes('all'))
-  )
-    return;
+    if (!allowsRestrictedAttachment(facts, document, once, binding)) return;
+  } else if (preset === 'save_only' || preset === 'learning') {
+    if (!facts.every(row => grantsPurpose(row.purpose, 'teaching'))) return;
+  }
   const bindingNow = restricted && binding?.phase === 'bind';
   const witnesses = facts.map(({ ref, accessEpoch }) => ({
     ref: { id: ref.id, rev: bindingNow ? ((ref.rev + 1) as Revision) : ref.rev },

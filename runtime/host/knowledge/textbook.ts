@@ -3,23 +3,20 @@ import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { pythonAttemptsLimit } from '@mangekyo/teaching/agent-tools';
 import { researchRepresentationWithModel } from '@mangekyo/teaching/skills/faculty-representation-research-skill';
 import { assistTextbookBlockWithModel, authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
-import { learningToolError } from '@mangekyo/teaching/tool-error';
+import { learningToolError, type ToolErrorCode, type ToolNext } from '@mangekyo/teaching/tool-error';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import { canonicalJsonString } from '@mangekyo/kernel';
-import { readCommandProposals, readRecordedCommand, undoCommand } from '@mangekyo/kernel/host-api';
-import { isUneditedCompanionDraft } from '@mangekyo/kernel/host-api';
-import { workerStorage } from '@mangekyo/kernel/host-api';
 import {
   classifyKernelError, commandId, createCommandReadContext, factId, FactReadDeniedError, isFactReadDenied, isFactUnavailable,
   isKernelErrorKind, learnerId, listFactIds, listLiveFactRows, mapKernelError, readAvailable, readFactRevHistory,
-  snapshotFactReaders, stableId,
+  isUneditedCompanionDraft, readCommandProposals, readRecordedCommand, snapshotFactReaders, stableId, undoCommand, workerStorage,
   type BusWitness, type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type ExternalSourceCheck,
-  type FactId, type FactSnapshot, type Json, type LearnerId, type ReadContext, type ReadTransaction, type Revision, type Tick,
+  type FactId, type FactSnapshot, type Json, type LearnerId, type LoadedModule, type ReadContext,
+  type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { organizerNote, organizerNoteType } from '@mangekyo/module-activity/views/organizer-values';
 import { projectLegacyTextbookNote as legacyView } from '@mangekyo/module-activity/views/organizer-note';
 import { parseLearningReference, sourceReference } from '@mangekyo/module-activity/views/source-values';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import {
   bindPulseReader, isTextbookPulseUnavailable, parseTextbookPulseClaim, projectTextbookPulse, reopenPulseWitnesses,
   textbookPulseClaimMatches, textbookPulseKnowledgeEdges,
@@ -35,8 +32,8 @@ import { buildAuthoredTextbookCommands } from '@mangekyo/module-content/views/te
 import {
   applyClassroomDistillPatch, distillClassroomBlocks, type ClassroomDistillCandidate,
 } from '@mangekyo/module-content/views/textbook-classroom-patch';
-import { filterRebasedPreviewItems, previewTextbookProposal, rebaseTextbookProposal } from '@mangekyo/module-content/views/textbook-edits';
 import {
+  filterRebasedPreviewItems, previewTextbookProposal, rebaseTextbookProposal,
   parseSavePage, parseTextbookRevision, previewTextbookRevision, selectTextbookEdits, type TextbookEdit, type TextbookRevision,
 } from '@mangekyo/module-content/views/textbook-edits';
 import {
@@ -1056,11 +1053,9 @@ export function openWorkspaceTextbook(options: {
   const { db, turn, opened } = options;
   const host = studioHost(db, { actor: 'companion' });
   const reader = (tx: ReadTransaction) => purposeReader(tx, options.maySend);
-  const err = (
-    code: Parameters<typeof learningToolError>[0], field: string, message: string,
-    next = savePageRetry as Parameters<typeof learningToolError>[3],
-  ) => learningToolError(code, field, message, next);
-  return async (args: Record<string, unknown>, step: number) => {
+  const err = (code: ToolErrorCode, field: string, message: string, next: ToolNext = savePageRetry) =>
+    learningToolError(code, field, message, next);
+  function parsePageRequest(args: Record<string, unknown>, step: number) {
     let parsed: ReturnType<typeof parseSavePage>;
     try { parsed = parseSavePage(args); } catch (cause) {
       return err('invalid_args', 'args', cause instanceof Error ? cause.message : '教材保存参数无效。');
@@ -1068,17 +1063,23 @@ export function openWorkspaceTextbook(options: {
     const links = args.links ?? [];
     if (!Array.isArray(links) || links.length > openLearningLimit || !links.every(l => typeof l === 'string'))
       return err('invalid_args', 'links', '请提供至多 8 个本轮已打开的来源引用。');
-    const references = (links as string[]).map(parseLearningReference);
+    const references = links.map(parseLearningReference);
     if (references.some(r => !r)) return err('invalid_args', 'links', '请使用记录 id 或 sourceRef。');
-    const missingLink = findUnopenedTextbookLink(references.filter((r): r is NonNullable<typeof r> => Boolean(r)), opened);
+    const missingLink = findUnopenedTextbookLink(references.filter(r => r !== undefined), opened);
     if (missingLink) return err('evidence_not_opened', 'links', '请先打开要使用的来源。', reopenTextbookAction(missingLink));
     const cmdKey = commandId(stableId('save-page-command', turn, String(step)));
     const base = parsed.kind === 'patch'
       ? (parsed.ref === 'current_page' ? options.currentPage : parseLearningReference(parsed.ref)) : undefined;
-    const selectedId = typeof base === 'string' ? base : base && ('fact' in base ? base.fact.id : base.id);
-    const id = factId(selectedId ?? stableId('save-page', turn, String(step)));
+    const target = typeof base === 'string' ? { id: base, rev: undefined } : base && ('fact' in base ? base.fact : base);
+    const id = factId(target?.id ?? stableId('save-page', turn, String(step)));
     if (parsed.kind === 'patch' && !base) return err('invalid_args', 'ref', '请使用已打开的个人教材引用。', reopenTextbookAction(parsed.ref));
     if (violatesTextbookBlockAnchor(base, parsed)) return err('invalid_args', 'patch', '块引用只可修改该块或在其后插入。', reopenTextbookAction(id));
+    return { parsed, cmdKey, id, pinned: target?.rev, reopen: target?.id ?? links };
+  }
+  return async (args: Record<string, unknown>, step: number) => {
+    const request = parsePageRequest(args, step);
+    if ('ok' in request) return request;
+    const { parsed, cmdKey, id, pinned, reopen } = request;
     const finishSaved = (rev: number, title: string, epoch: string) => {
       options.saved(
         { id, rev, title, page: { status: 'saved', undo_token: cmdKey } },
@@ -1108,9 +1109,8 @@ export function openWorkspaceTextbook(options: {
         });
         return finishSaved(receipt.wrote[0]!.rev, parsed.page.title, '0');
       }
-      const pinned = base && typeof base !== 'string' ? ('fact' in base ? base.fact.rev : base.rev) : undefined;
-      const openedHead = [...opened.values()].reverse()
-        .find(w => w.id === id && w.type === textbookPageType && (pinned === undefined || w.rev === pinned));
+      const openedHead = [...opened.values()].findLast(w =>
+        w.id === id && w.type === textbookPageType && (pinned === undefined || w.rev === pinned));
       if (!openedHead) return err('evidence_not_opened', 'ref', '本轮尚未打开这份教材版本。', reopenTextbookAction(id));
       if (parsed.expectedRev !== undefined && parsed.expectedRev !== openedHead.rev)
         return err('version_conflict', 'expected_rev', '预期版本和已打开版本不一致。', reopenTextbookAction(id));
@@ -1125,8 +1125,9 @@ export function openWorkspaceTextbook(options: {
           previewTextbookRevision({ learner: tx.learner, read }, input),
           read.fact(id, { mode: 'pinned', rev: input.expectedRev }),
         ]);
-        await checkTextbookBasis(read, textbookPageFrom(baseFact).basis ?? []);
-        return { title: textbookPageFrom(baseFact).title, epoch: current.accessEpoch, draft, preview };
+        const { title, basis } = textbookPageFrom(baseFact);
+        await checkTextbookBasis(read, basis ?? []);
+        return { title, epoch: current.accessEpoch, draft, preview };
       });
       const previewFailure = findTextbookPreviewFailure(plan.draft, plan.preview.items);
       if (previewFailure) return err('invalid_args', 'patch', previewFailure, reopenTextbookAction(id));
@@ -1141,16 +1142,14 @@ export function openWorkspaceTextbook(options: {
       return finishSaved(receipt.wrote[0]!.rev, plan.title, plan.epoch);
     } catch (cause) {
       if (isFactUnavailable(cause))
-        return err('access_revoked', 'ref', '本轮打开的教材或来源已不可用。', reopenTextbookAction(selectedId ?? (links as string[])));
+        return err('access_revoked', 'ref', '本轮打开的教材或来源已不可用。', reopenTextbookAction(reopen));
       if (isKernelErrorKind(cause, 'revision_conflict'))
         return err('version_conflict', 'expected_rev', '教材版本已变更，请重新打开。', reopenTextbookAction(id));
       const classified = cause instanceof Error ? classifyWorkspaceTextbookWriteError(cause.message) : null;
-      if (classified) {
-        const next = classified.reopen
-          ? reopenTextbookAction(classified.code === 'basis_stale' ? (selectedId ?? (links as string[])) : id) : savePageRetry;
-        return err(classified.code, classified.field, classified.message, next);
-      }
-      throw cause;
+      if (!classified) throw cause;
+      const { code, field, message } = classified;
+      const next = classified.reopen ? reopenTextbookAction(code === 'basis_stale' ? reopen : id) : savePageRetry;
+      return err(code, field, message, next);
     }
   };
 }

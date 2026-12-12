@@ -44,18 +44,40 @@ const contextRetry = (intent: MemoryIntent | 'radar', query?: string) => ({
 });
 const allowedReadKeys = new Set(['intent', 'horizon_hours', 'expand', 'query']);
 
+const trimmedText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+
 function canonicalWriteRef(value: unknown): string | undefined {
-  const trimmed = typeof value === 'string' ? value.trim() : '';
+  const trimmed = trimmedText(value);
   if (!trimmed || trimmed === 'current_page' || trimmed === 'current_attempt') return undefined;
   if (!trimmed.startsWith('{')) return trimmed.replace(/@\d+$/, '') || undefined;
   try {
     const parsed = JSON.parse(trimmed) as { fact?: { id?: unknown }; id?: unknown };
     const id = parsed?.fact?.id ?? parsed?.id;
-    return typeof id === 'string' && id.trim() ? id.trim() : undefined;
+    return trimmedText(id) || undefined;
   } catch {
     return undefined;
   }
 }
+
+const writeKeys: LearningTools['writeKeys'] = (name, args = {}) => {
+  if (name === externalSourceReadToolName) return externalSourceReadWriteKeys();
+  if (name === 'save_page') return [canonicalWriteRef(args.ref ?? args.id)].filter((x): x is string => Boolean(x));
+  if (name === 'save_edge') {
+    const from = canonicalWriteRef(args.from);
+    const to = canonicalWriteRef(args.to);
+    return from && to ? [...new Set([from, to])] : [];
+  }
+  if (name === 'save_belief') {
+    const target = canonicalWriteRef(args.supersedes);
+    if (target) return [`belief:${target}`];
+    const intent = trimmedText(args.intent_key);
+    return intent ? [`belief:intent:${intent}`] : [];
+  }
+  if (name === 'manage_activity' && args.action === 'reconcile_schoolwork') return ['plan:rule:schoolwork'];
+  if (name === 'manage_activity' && args.action === 'report_overload') return ['plan:rule:storm'];
+  const templateId = name === 'save_method_template' && trimmedText(args.templateId);
+  return templateId ? [`method:${templateId}`] : [];
+};
 
 export function openLearningTools(options: {
   db: Db; turn: string; manageBeliefs: boolean; methodTemplates?: boolean;
@@ -114,7 +136,7 @@ export function openLearningTools(options: {
   ) {
     const now = new Date().toISOString();
     const defaultZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Tokyo';
-    const timeZone = typeof work.timeZone === 'string' && work.timeZone.trim() ? work.timeZone.trim() : defaultZone;
+    const timeZone = trimmedText(work.timeZone) || defaultZone;
     const retry = { tool: 'manage_activity', args: { action } };
     let fallbackDay: string;
     try {
@@ -143,7 +165,7 @@ export function openLearningTools(options: {
       });
     }
     const sentence = typeof work.sentence === 'string' ? work.sentence : typeof work.note === 'string' ? work.note : '';
-    const day = typeof work.date === 'string' && work.date.trim() ? work.date.trim() : fallbackDay;
+    const day = trimmedText(work.date) || fallbackDay;
     let storm: ReturnType<typeof parseStormDeclaration>;
     try {
       storm = parseStormDeclaration(sentence, day);
@@ -154,6 +176,91 @@ export function openLearningTools(options: {
     const { rule: data, ...payload } = storm;
     return commitPlanRule('companion-storm', step, async () => ({ data, payload }));
   }
+
+  const executeActivity: LearningTools['execute'] = async (name, args, { step }) => {
+    const { action, ...work } = args;
+    if (name === 'manage_activity' && (action === 'reconcile_schoolwork' || action === 'report_overload')) {
+      return executeSchoolCopilot(action, work, step);
+    }
+    if (!artifact || (name === 'manage_activity' && action !== 'mount_artifact'))
+      return toolFailure(
+        'invalid_args', 'manage_activity 支持 mount_artifact、reconcile_schoolwork 或 report_overload。', learningToolFallback(name),
+      );
+    const mount = enrichMountArgsWithCalcBindings(name === 'manage_activity' ? work : args, calcArtifacts);
+    return adaptWorkspaceResult(await workspace.execute('mount_artifact', mount, step), name);
+  };
+
+  const queryModel: LearningTools['execute'] = async (name, args, { priorRead }) => {
+    const question = trimmedText(args.question);
+    if (!question || question.length > 400)
+      return toolFailure('invalid_args', '请提供 1–400 字的认知查询问题。', learningToolFallback(name), 'question');
+    const depth = args.depth === 'deep' || args.depth === 'dialectic' ? 'deep' : 'quick';
+    await priorRead;
+    const result = await studioHost(db).snapshot(async tx => {
+      await authorize(tx);
+      let out: Awaited<ReturnType<typeof queryLearnerModel>> | undefined;
+      await retrieveStudioContext(
+        tx, { scene: 'companion_turn', query: question, anchors: [], maxBytes: 4096 }, maySend,
+        async (inner, req, driverPorts) => {
+          out = await queryLearnerModel(inner, { question: req.query, depth, anchors: req.anchors }, driverPorts);
+          return { items: [], graph: { nodeCount: 0, edgeCount: 0, capped: false } };
+        },
+        undefined, new Date(), await listMemoryHolds(tx),
+      );
+      return out!;
+    });
+    result.witnesses.forEach(w => options.track({ id: w.id, rev: w.rev, epoch: w.epoch, type: w.type, mode: w.mode ?? 'following' }));
+    return { ok: true, data: result };
+  };
+
+  const readContext: LearningTools['execute'] = async (name, args, { step, priorRead }) => {
+    await priorRead;
+    const unknownKeys = Object.keys(args).filter(key => !allowedReadKeys.has(key));
+    if (unknownKeys.length) {
+      return toolFailure(
+        'invalid_args',
+        `不支持的参数：${unknownKeys.join('、')}。仅支持 intent（及 radar 的 horizon_hours、management 的 query、分页 expand）。`,
+        contextRetry('tutoring'),
+      );
+    }
+    if (args.intent === 'radar') {
+      if (args.expand !== undefined)
+        return toolFailure(
+          'invalid_args', 'radar 视点不支持 expand，请直接传 { intent: "radar" }。',
+          contextRetry('radar'), 'expand',
+        );
+      const horizon = args.horizon_hours === undefined ? {} : { horizon_hours: args.horizon_hours };
+      return adaptWorkspaceResult(await workspace.execute('read_learner_radar', horizon, step), name);
+    }
+    const intent = args.intent === 'conversation' ? 'tutoring' : allowedIntents.find(v => v === args.intent);
+    if (!intent)
+      return toolFailure('not_found', '此上下文意图尚无授权的生产读取。', contextRetry('tutoring'));
+    let query: string | undefined;
+    try {
+      if (intent === 'management') query = memoryRetrieveQuery({ query: args.query });
+    } catch (error) {
+      if (!(error instanceof ClaimInputError)) throw error;
+      return toolFailure('invalid_args', error.message, contextRetry(intent), 'query');
+    }
+    const next = contextRetry(intent, query);
+    let expand: RegionPage | undefined;
+    if (args.expand !== undefined) {
+      expand = pages.get(canonicalJsonString(args.expand));
+      if (!expand) return toolFailure('not_found', '请传本轮已返回的展开位置。', next, 'expand');
+      try {
+        recallRegions(intent, 8192, expand);
+      } catch {
+        return toolFailure('invalid_args', '展开位置与所选意图不符。', next, 'expand');
+      }
+    }
+    const context = await options.readContext(intent, step, expand, query);
+    if (!context || context.omitted.some(item => item.reason === 'basis_stale'))
+      return toolFailure('basis_stale', '上下文见证已变化。', next);
+    context.omitted.forEach(item => {
+      if (item.reason === 'budget') pages.set(canonicalJsonString(item.expand), item.expand);
+    });
+    return { ok: true, data: context };
+  };
 
   return {
     freezeDiscoveredTools: true,
@@ -166,15 +273,15 @@ export function openLearningTools(options: {
     definitions: learningHostDefinitions(
       options.manageBeliefs, allowedIntents, artifact, externalReadHost && externalSourceReadDefinition, options.methodTemplates,
     ),
-    async execute(name, args, { step, receiveImage, priorRead }) {
+    async execute(name, args, context) {
+      const { step, receiveImage, priorRead } = context;
       const adapt = (result: string) => adaptWorkspaceResult(result, name);
       if (name === 'search_learning' || name === 'open_learning')
         return adapt(await workspace.executeRead(workspaceToolAliases[name]!, args, step, priorRead, receiveImage));
       if (name === 'save_method_template' && options.methodTemplates) {
         return executeStudyMethodTool(studioHost(db), { turn, step, args, authorize, readTurn: tx => readTeachingTurn(tx, turn) });
       }
-      if (name === externalSourceReadToolName) {
-        if (!externalReadHost) return toolFailure('not_found', '本轮没有此按需工具。', learningToolFallback(name));
+      if (name === externalSourceReadToolName && externalReadHost) {
         await priorRead;
         const result = await executeExternalSourceRead(args, externalReadHost, { step });
         if (result.ok) {
@@ -189,121 +296,18 @@ export function openLearningTools(options: {
       }
       if (name === 'save_belief') {
         if (options.manageBeliefs && (args.action === 'update' || args.action === 'forget') && args.supersedes === undefined) {
-          return toolFailure(
-            'invalid_args', '请先查找要更正或忘记的原条目。', contextRetry('management'), 'supersedes',
-          );
+          return toolFailure('invalid_args', '请先查找要更正或忘记的原条目。', contextRetry('management'), 'supersedes');
         }
         return adapt(await options.saveBelief(args, step));
       }
       if (name === 'save_question')
         return workspace.saveQuestion?.(args, step) ?? toolFailure('not_found', '当前回合没有题库写入绑定。', learningToolFallback(name));
-      if (name === 'manage_activity' || name === 'mount_artifact') {
-        const { action, ...work } = args;
-        if (name === 'manage_activity' && (action === 'reconcile_schoolwork' || action === 'report_overload')) {
-          return executeSchoolCopilot(action, work, step);
-        }
-        if (!artifact || (name === 'manage_activity' && action !== 'mount_artifact'))
-          return toolFailure(
-            'invalid_args', 'manage_activity 支持 mount_artifact、reconcile_schoolwork 或 report_overload。', learningToolFallback(name),
-          );
-        const mount = enrichMountArgsWithCalcBindings(name === 'manage_activity' ? work : args, calcArtifacts);
-        return adapt(await workspace.execute('mount_artifact', mount, step));
-      }
-      if (name === 'query_learner_model') {
-        const question = typeof args.question === 'string' ? args.question.trim() : '';
-        if (!question || question.length > 400)
-          return toolFailure('invalid_args', '请提供 1–400 字的认知查询问题。', learningToolFallback(name), 'question');
-        const depth = args.depth === 'deep' || args.depth === 'dialectic' ? 'deep' : 'quick';
-        await priorRead;
-        const result = await studioHost(db).snapshot(async tx => {
-          await authorize(tx);
-          let out: Awaited<ReturnType<typeof queryLearnerModel>> | undefined;
-          await retrieveStudioContext(
-            tx, { scene: 'companion_turn', query: question, anchors: [], maxBytes: 4096 }, maySend,
-            async (inner, req, driverPorts) => {
-              out = await queryLearnerModel(inner, { question: req.query, depth, anchors: req.anchors }, driverPorts);
-              return { items: [], graph: { nodeCount: 0, edgeCount: 0, capped: false } };
-            },
-            undefined, new Date(), await listMemoryHolds(tx),
-          );
-          return out!;
-        });
-        result.witnesses.forEach(w => options.track({ id: w.id, rev: w.rev, epoch: w.epoch, type: w.type, mode: w.mode ?? 'following' }));
-        return { ok: true, data: result };
-      }
-      if (name === 'read_context') {
-        await priorRead;
-        const unknownKeys = Object.keys(args).filter(key => !allowedReadKeys.has(key));
-        if (unknownKeys.length) {
-          return toolFailure(
-            'invalid_args',
-            `不支持的参数：${unknownKeys.join('、')}。仅支持 intent（及 radar 的 horizon_hours、management 的 query、分页 expand）。`,
-            contextRetry('tutoring'),
-          );
-        }
-        if (args.intent === 'radar') {
-          if (args.expand !== undefined)
-            return toolFailure(
-              'invalid_args', 'radar 视点不支持 expand，请直接传 { intent: "radar" }。',
-              contextRetry('radar'), 'expand',
-            );
-          const horizon = args.horizon_hours === undefined ? {} : { horizon_hours: args.horizon_hours };
-          return adapt(await workspace.execute('read_learner_radar', horizon, step));
-        }
-        const intent = args.intent === 'conversation' ? 'tutoring' : allowedIntents.find(v => v === args.intent);
-        if (!intent)
-          return toolFailure('not_found', '此上下文意图尚无授权的生产读取。', contextRetry('tutoring'));
-        let query: string | undefined;
-        if (intent === 'management') {
-          try {
-            query = memoryRetrieveQuery({ query: args.query });
-          } catch (error) {
-            if (error instanceof ClaimInputError)
-              return toolFailure('invalid_args', error.message, contextRetry(intent), 'query');
-            throw error;
-          }
-        }
-        const next = contextRetry(intent, query);
-        let expand: RegionPage | undefined;
-        if (args.expand !== undefined) {
-          expand = pages.get(canonicalJsonString(args.expand));
-          if (!expand) return toolFailure('not_found', '请传本轮已返回的展开位置。', next, 'expand');
-          try {
-            recallRegions(intent, 8192, expand);
-          } catch {
-            return toolFailure('invalid_args', '展开位置与所选意图不符。', next, 'expand');
-          }
-        }
-        const context = await options.readContext(intent, step, expand, query);
-        if (!context || context.omitted.some(item => item.reason === 'basis_stale'))
-          return toolFailure('basis_stale', '上下文见证已变化。', next);
-        context.omitted.forEach(item => {
-          if (item.reason === 'budget') pages.set(canonicalJsonString(item.expand), item.expand);
-        });
-        return { ok: true, data: context };
-      }
+      if (name === 'manage_activity' || name === 'mount_artifact') return executeActivity(name, args, context);
+      if (name === 'query_learner_model') return queryModel(name, args, context);
+      if (name === 'read_context') return readContext(name, args, context);
       return toolFailure('not_found', '本轮没有此按需工具。', learningToolFallback(name));
     },
-    writeKeys(name, args = {}) {
-      if (name === externalSourceReadToolName) return externalSourceReadWriteKeys();
-      if (name === 'save_page') return [canonicalWriteRef(args.ref ?? args.id)].filter((x): x is string => Boolean(x));
-      if (name === 'save_edge') {
-        const from = canonicalWriteRef(args.from);
-        const to = canonicalWriteRef(args.to);
-        return from && to ? [...new Set([from, to])] : [];
-      }
-      if (name === 'save_belief') {
-        const target = canonicalWriteRef(args.supersedes);
-        const intent = typeof args.intent_key === 'string' ? args.intent_key.trim() : '';
-        return target ? [`belief:${target}`] : intent ? [`belief:intent:${intent}`] : [];
-      }
-      if (name === 'manage_activity') {
-        if (args.action === 'reconcile_schoolwork') return ['plan:rule:schoolwork'];
-        if (args.action === 'report_overload') return ['plan:rule:storm'];
-      }
-      const templateId = name === 'save_method_template' && typeof args.templateId === 'string' ? args.templateId.trim() : '';
-      return templateId ? [`method:${templateId}`] : [];
-    },
+    writeKeys,
     async preparePython(reads, step) {
       if (!reads.length) return { ok: true, values: [] };
       const request = reads.some(r => r.method === 'questions') ? { reads, questionExposure: questionExposureReceiptVersion } : reads;

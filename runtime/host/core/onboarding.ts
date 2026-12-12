@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import {
   commandId, factId, listFactIds, listFactsStatus, listLiveFactRows, patchEffectResult, readCurrentFactValues,
   readEffectReceipt, readFactRevHistory, readFactsWithRevs, recordCompletedEffect, stableId,
-  type CommandHooks, type Db, type DbTransaction, type DurableJobHandler,
-  type FactId, type Json, type ReadTransaction, type Revision, type Tick,
+  type CommandHooks, type Db, type DurableJobHandler, type LoadedModule,
+  type FactId, type Json, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { effortForTask } from '@mangekyo/executor-llm-transport/routing';
 import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
-import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '@mangekyo/teaching/skills/onboarding-skill';
+import {
+  buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill, type OnboardingExam, type OnboardingPlan,
+} from '@mangekyo/teaching/skills/onboarding-skill';
 import { configureResearch, researchPurpose, restoreResearchSettingsCommand } from '@mangekyo/module-companion/views/research';
 import { declarePreferenceCommand } from '@mangekyo/module-learner/views/preference-values';
 import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';
@@ -26,28 +27,75 @@ type Options = {
   now?: () => Date;
   authorizeModel?: () => Promise<void>;
 };
-type FactStateRow = {
-  readonly type: string;
-  readonly current_rev: number;
-  readonly purpose: string[];
-  readonly sticky: boolean;
-  readonly retracted_rev: number | null;
-  readonly rev_data: unknown;
-  readonly rev_purpose: string[] | null;
-  readonly rev_sticky: boolean | null;
-};
 
-const readFactState = async (tx: ReadTransaction, id: string, rev?: number): Promise<FactStateRow | undefined> => {
+async function readFactState(tx: ReadTransaction, id: string, rev?: number) {
   const [fact] = await readFactsWithRevs(tx, { ids: [id], includeRetracted: true, includeTombstoned: true, limit: 1 });
   if (!fact) return undefined;
-  const [r] = await readFactRevHistory(tx, {
+  const [revision] = await readFactRevHistory(tx, {
     factIds: [id], ...(rev !== undefined ? { rev } : { kind: 'value' }), order: 'rev_desc', limit: 1,
   });
+  return { currentRev: fact.currentRev, sticky: fact.sticky, retractedRev: fact.retractedRev, revision };
+}
+
+async function undoItems(tx: ReadTransaction, manifest: ManifestEntry[]) {
+  const items: { id: FactId; expectedRev: number; data?: Json; purpose?: readonly string[]; sticky?: boolean }[] = [];
+  for (const entry of manifest.toReversed()) {
+    const retract = entry.priorRev === 0 || entry.priorRetracted;
+    const current = await readFactState(tx, entry.factId, retract ? undefined : entry.priorRev);
+    if (!current) continue;
+    const { currentRev: expectedRev, retractedRev, revision } = current;
+    if (retract) {
+      if (retractedRev === null) items.push({ id: factId(entry.factId), expectedRev });
+    } else if (revision && revision.sticky !== null) {
+      items.push({
+        id: factId(entry.factId), expectedRev, data: (revision.data ?? null) as Json,
+        purpose: revision.purpose, sticky: revision.sticky,
+      });
+    }
+  }
+  return items;
+}
+
+function examRule(exam: OnboardingExam, disciplines: OnboardingPlan['disciplines']) {
+  const subjects = [...new Set(exam.subjects.filter(Boolean))];
+  const scope = subjects.length ? subjects : disciplines.map(d => d.title);
+  const base = scope.length ? Math.floor(100 / scope.length) : 0;
+  const weights = scope.map((topic, i) => ({ topic, weight: i === scope.length - 1 ? 100 - base * i : base }));
+  return planRule({ kind: 'exam', date: exam.date, title: exam.title, scope, weights });
+}
+
+const use = (id: FactId, rev?: Revision) => ({ id, rev: rev ?? (1 as Revision), accessEpoch: '0' });
+type SourceUse = ReturnType<typeof use>;
+
+function starterQuestion(q: OnboardingPlan['starterQuestions'][number], concepts: ReadonlyMap<string, SourceUse>) {
+  const boundIds = [...new Set(q.conceptKeys.map(ck => concepts.get(ck)?.id).filter((v): v is FactId => Boolean(v)))];
+  const base = boundIds.length ? Math.floor(1000 / boundIds.length) / 1000 : 0;
+  const kcLinks = boundIds.map((kcId, idx) => ({
+    kcId, role: 'target' as const, source: 'authored' as const,
+    weight: Number((idx === boundIds.length - 1 ? 1 - base * idx : base).toFixed(4)),
+  }));
   return {
-    type: fact.type, current_rev: fact.currentRev, purpose: [...fact.purpose], sticky: fact.sticky, retracted_rev: fact.retractedRev,
-    rev_data: r?.data ?? null, rev_purpose: r ? [...r.purpose] : null, rev_sticky: r ? r.sticky : null,
+    kind: 'question',
+    title: q.title,
+    promptBlockId: 'prompt',
+    blocks: [
+      { id: 'prompt', parentId: null, body: { kind: 'text', text: q.prompt } },
+      { id: 'answer', parentId: null, body: { kind: 'text', text: `参考答案：${q.answer}\n评分要点：${q.rubric}` } },
+    ],
+    response_schema: [{ slotId: 'answer', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }],
+    assessment_contract: [
+      {
+        criterionId: 'rubric',
+        inputs: [{ slotId: 'answer', path: '' }],
+        maximum: 1,
+        missingEvidence: 'insufficient-evidence',
+        evaluator: { id: 'workbook-text-rubric', version: '1' },
+        parameters: { rubric: q.rubric, referenceAnswer: q.answer },
+        ...(kcLinks.length ? { kcLinks } : {}),
+      },
+    ],
   };
-};
+}
 
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
 const day = (now: Date, tz: string) => new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);
@@ -65,12 +113,19 @@ const hasConfiguredModel = (p: ProviderSettings | undefined) =>
           ))),
   );
 
-const saveSessionEffect = (
-  tx: DbTransaction, tick: Tick, ownerId: string, stepKey: string, label: string, input: Json, result: Json, providerEffectId?: string,
-) =>
-  recordCompletedEffect(tx, tick, {
-    ownerKind: 'session', ownerId, stepKey, label, input, result, ...(providerEffectId ? { providerEffectId } : {}),
-  });
+function setupReceipt(requestId: string, usage: NonNullable<Awaited<ReturnType<typeof runOnboardingSkill>>['usage']>) {
+  const ownerId = `onboarding:${requestId}`;
+  return {
+    ownerKind: 'session' as const, ownerId, stepKey: 'onboarding-setup', label: 'onboarding-setup',
+    input: { requestId, mode: 'llm' }, providerEffectId: ownerId,
+    result: {
+      model: usage.model, durationMs: usage.durationMs, route: 'onboarding-setup',
+      ...(usage.reportedModel ? { reportedModel: usage.reportedModel } : {}),
+      ...(usage.inputTokens !== undefined ? { inputTokens: usage.inputTokens } : {}),
+      ...(usage.outputTokens !== undefined ? { outputTokens: usage.outputTokens } : {}),
+    },
+  };
+}
 
 export function openOnboarding(
   db: Db,
@@ -108,6 +163,170 @@ export function openOnboarding(
     if (input.mode !== 'offline_manual' && !hasConfiguredModel(provider))
       throw new RequestError(503, '尚未配置可用的 AI 模型，请先前往设置配置模型或使用离线手动配置。', 'model_unavailable');
     return { input, provider, requestId: raw.requestId === undefined ? `onboard-${randomUUID()}` : clientRequest(raw.requestId) };
+  };
+
+  const lookupConcept = (nameId: string) => host.snapshot(async tx => {
+    const [name] = await readFactsWithRevs(tx, { ids: [nameId], includeRetracted: true });
+    if (!name) return 'missing' as const;
+    if (name.retractedRev !== null) return 'retracted' as const;
+    const entityId = (name.data as { entityId?: unknown } | null)?.entityId;
+    if (typeof entityId !== 'string') return 'missing' as const;
+    const asset = await host.readOrNull(tx, purpose, factId(entityId), { mode: 'following' });
+    return asset ? { id: asset.ref.id, rev: asset.ref.rev, accessEpoch: asset.accessEpoch } : 'missing' as const;
+  });
+
+  const writeWorkspace = async (requestId: string, plan: OnboardingPlan) => {
+    const manifest = new Map<string, ManifestEntry>();
+    const track = (entry: ManifestEntry) => {
+      if (!manifest.has(entry.factId)) manifest.set(entry.factId, entry);
+    };
+    const mkId = (s: string, k = '') => factId(stableId('onboarding', requestId, s, k));
+    const write = async (type: string, key: string, input: Json & { id: FactId }, factType: string, cmdPurpose = purpose) => {
+      const id = commandId(stableId('ob-cmd', requestId, type, key));
+      const receipt = await send({ purpose: cmdPurpose, type, id, input });
+      let rev: Revision | undefined;
+      for (const w of receipt.wrote) {
+        if (w.id === input.id) {
+          rev ??= w.rev;
+          track({ factId: w.id, type: factType, priorRev: 0 });
+        } else {
+          track({ factId: w.id, type: `${factType}:side`, priorRev: w.rev > 1 ? w.rev - 1 : 0 });
+        }
+      }
+      return use(input.id, rev);
+    };
+    const addEdge = (
+      key: string, id: FactId, kind: string, scope: string, fromKind: 'concept' | 'question', from: SourceUse, to: SourceUse,
+    ) =>
+      write('content.createKnowledgeEdge', key, {
+        id, purpose,
+        edge: {
+          kind, scope,
+          from: { kind: fromKind, sourceUse: from },
+          to: { kind: 'concept', sourceUse: to },
+          sourceUses: [from, to],
+        },
+      }, 'content.knowledgeEdge');
+    const writeSchedule = async () => {
+      const saveRule = (key: string, suffix: string, data: Json) =>
+        write('plan.saveRule', key, { id: mkId('rule', suffix), expectedRev: null, data }, 'plan.rule', 'storage');
+
+      const goalId = mkId('goal');
+      await write(setStudyGoal, 'goal', { id: goalId, data: { text: plan.goalText, status: 'active' } }, 'activity.studyGoal', 'storage');
+      if (plan.campaign !== 'steady') await saveRule('r0', '0', planRule({ kind: 'campaign', campaign: plan.campaign }));
+      await saveRule('r1', '1', planRule({ kind: 'daily_budget', minutes: plan.dailyMinutes }));
+      for (const [i, exam] of (plan.exams ?? []).entries()) {
+        await saveRule(`exam:${i}`, `exam:${i}`, examRule(exam, plan.disciplines));
+      }
+      for (const wd of plan.restWeekdays ?? []) {
+        await saveRule(`rest:${wd}`, `rest:${wd}`, planRule({ kind: 'rest_weekday', weekday: wd }));
+      }
+      return goalId;
+    };
+    const discs = new Map<string, SourceUse>();
+    const concepts = new Map<string, SourceUse>();
+    const resolveConcept = async (c: OnboardingPlan['concepts'][number], i: number) => {
+      const nameId = await knowledgeNameId('concept', c.title);
+      const lookup = await lookupConcept(nameId);
+      if (typeof lookup !== 'string') return lookup;
+
+      const id = mkId('concept', c.key || String(i));
+      const src = discs.get(c.subject) ?? discs.values().next().value!;
+      const summary = c.summary || c.subject;
+      const restoring = lookup === 'retracted';
+      const reason = { missing: '冷启动初始化', retracted: '冷启动恢复' }[lookup];
+      const input = {
+        id, purpose, summary: restoring ? summary.trim() : summary,
+        entity: { kind: 'concept', canonicalName: c.title, aliases: [], merged_into: null },
+        resolution: { decision: 'no-match', reason, candidates: [], sourceUses: [src] },
+      };
+      if (!restoring) {
+        return write('content.createKnowledgeEntity', `c:${i}`, input, 'content.knowledgeEntity')
+          .catch(err => (err instanceof Error && err.message.includes('已有同名') ? null : Promise.reject(err)));
+      }
+      const restored = await host.lockedTx(async tx => {
+        const [existing] = await listFactsStatus(tx, [id]);
+        const name = await readFactState(tx, nameId);
+        if (!name || name.retractedRev === null) return null;
+        const handle = host.commandHandler([modules.content], hooks, tx);
+        const receipt = await host.runCommand(handle, {
+          purpose, type: 'content.createKnowledgeEntity',
+          id: commandId(stableId('ob-cmd', requestId, 'content.restoreKnowledgeEntity', `c:${i}`)),
+          input: { ...input, restore: true, assetExists: Boolean(existing), nameSticky: name.sticky },
+        });
+        if (receipt.state !== 'done') return null;
+        const source = existing
+          ? { id, rev: existing.currentRev as Revision, accessEpoch: existing.accessEpoch }
+          : use(id, receipt.wrote.find(entry => entry.id === id)?.rev);
+        return { source, priorRev: name.currentRev };
+      });
+      if (!restored) return null;
+      track({ factId: id, type: 'content.knowledgeEntity', priorRev: 0 });
+      track({ factId: nameId, type: 'content.knowledgeName', priorRev: restored.priorRev, priorRetracted: true });
+      return restored.source;
+    };
+    const writeStarterQuestions = async () => {
+      for (const [i, q] of plan.starterQuestions.entries()) {
+        const id = mkId('q', q.key || String(i));
+        const qu = await write('content.saveQuestion', `q:${i}`, { id, purpose, asset: starterQuestion(q, concepts) }, 'content.asset');
+        for (const ck of q.conceptKeys) {
+          const cu = concepts.get(ck);
+          if (cu)
+            await addEdge(`t:${i}:${ck}`, mkId('tgt', `${i}:${ck}`), 'targets_concept', `冷启动摸底：${q.difficulty}`, 'question', qu, cu);
+        }
+      }
+    };
+    const writePreferences = async () => {
+      if (modules.learner && plan.companionMemo.trim()) {
+        await write(declarePreferenceCommand, 'pref:memo', {
+          id: mkId('pref', 'memo'), data: { text: plan.companionMemo.trim(), tags: ['onboarding'], scope: {} },
+          teach: true, research: true,
+        }, 'learner.preference');
+      }
+      const [researchStatus] = await host.snapshot(tx => listFactsStatus(tx, [researchSettingsId]));
+      if (!researchStatus) {
+        await write(configureResearch, 'research', { id: researchSettingsId, revision: 0, enabled: true },
+          'companion.researchSettings', researchPurpose).catch(() => {});
+      } else if (researchStatus.retractedRev !== null) {
+        const priorRev = await host.lockedTx(async tx => {
+          const cur = await readFactState(tx, researchSettingsId);
+          if (!cur || cur.retractedRev === null) return null;
+          const prior = cur.revision?.data;
+          const data: Json = prior && typeof prior === 'object' && !Array.isArray(prior)
+            ? { ...(prior as Record<string, Json>), enabled: true }
+            : { enabled: true, coordinatorRef: randomUUID() };
+          const handle = host.commandHandler([modules.companion], hooks, tx);
+          await host.runCommand(handle, {
+            purpose: researchPurpose, type: restoreResearchSettingsCommand,
+            id: commandId(stableId('ob-restore-research', requestId)), input: { id: researchSettingsId, data },
+          });
+          return cur.currentRev;
+        });
+        if (priorRev !== null) track({ factId: researchSettingsId, type: 'companion.researchSettings', priorRev, priorRetracted: true });
+      }
+    };
+
+    const goalId = await writeSchedule();
+    for (const [i, d] of plan.disciplines.entries()) {
+      const { learningScope, mastery, assessment, boundaries } = d;
+      const source = await write('content.saveDisciplineContext', `d:${i}`, {
+        id: mkId('disc', d.key || String(i)), purpose: ['storage', 'teaching'], title: d.title,
+        discipline_context: { learningScope, mastery, assessment, boundaries },
+      }, 'content.disciplineContext');
+      discs.set(d.title, source).set(d.key, source);
+    }
+    for (const [i, c] of plan.concepts.entries()) {
+      const source = await resolveConcept(c, i);
+      if (source) concepts.set(c.key, source);
+    }
+    for (const [i, e] of plan.edges.entries()) {
+      const from = concepts.get(e.fromKey);
+      const to = concepts.get(e.toKey);
+      if (from && to) await addEdge(`e:${i}`, mkId('edge', String(i)), e.kind, e.rationale, 'concept', from, to);
+    }
+    await writeStarterQuestions();
+    await writePreferences();
+    return { manifest: [...manifest.values()], goalId, conceptCount: concepts.size };
   };
 
   return {
@@ -172,8 +391,9 @@ export function openOnboarding(
         };
         const { input, provider, requestId } = await prepare(ctx.input);
         await reportStage('parsing_profile', '正在识别选科、考试日期与每周休整约定');
+        const effort = provider?.routeEfforts?.onboarding;
         const onboardingProvider = provider
-          ? { ...provider, reasoningEffort: effortForTask('onboarding', provider.routeEfforts?.onboarding ?? provider.reasoningEffort, provider.routeEfforts?.onboarding !== undefined) }
+          ? { ...provider, reasoningEffort: effortForTask('onboarding', effort ?? provider.reasoningEffort, effort !== undefined) }
           : undefined;
         const { plan, usage } =
           input.mode === 'offline_manual'
@@ -183,285 +403,37 @@ export function openOnboarding(
                 onStage: (stage, label) => reportStage(stage, label),
               });
         await reportStage('writing_workspace', `已识别 ${plan.disciplines.length} 门学科与 ${plan.concepts.length} 个核心概念，正在写入学习档案与起步题`);
-        const manifest: ManifestEntry[] = [];
-        const seen = new Set<string>();
-        const track = (entry: ManifestEntry) => {
-          if (seen.has(entry.factId)) return;
-          seen.add(entry.factId);
-          manifest.push(entry);
-        };
-        const mkId = (s: string, k = '') => factId(stableId('onboarding', requestId, s, k));
-
-        const run = async (type: string, key: string, payload: Json, factType: string, fid: FactId, priorRev = 0, cmdPurpose = purpose) => {
-          const rec = await send({ purpose: cmdPurpose, type, id: commandId(stableId('ob-cmd', requestId, type, key)), input: payload });
-          for (const w of rec.wrote)
-            track(
-              w.id === fid
-                ? { factId: fid, type: factType, priorRev }
-                : { factId: w.id, type: `${factType}:side`, priorRev: w.rev > 1 ? w.rev - 1 : 0 },
-            );
-          return rec;
-        };
-        const use = (id: FactId, rev?: Revision) => ({ id, rev: rev ?? (1 as Revision), accessEpoch: '0' });
-
-        const addEdge = (
-          key: string,
-          idPrefix: string,
-          idKey: string,
-          kind: string,
-          scope: string,
-          fromKind: 'concept' | 'question',
-          from: ReturnType<typeof use>,
-          to: ReturnType<typeof use>,
-        ) => {
-          const eid = mkId(idPrefix, idKey);
-          return run(
-            'content.createKnowledgeEdge',
-            key,
-            {
-              id: eid,
-              purpose,
-              edge: {
-                kind,
-                scope,
-                from: { kind: fromKind, sourceUse: from },
-                to: { kind: 'concept', sourceUse: to },
-                sourceUses: [from, to],
-              },
-            },
-            'content.knowledgeEdge',
-            eid,
-          );
-        };
-        const saveRule = (key: string, suffix: string, data: Json) => {
-          const ruleId = mkId('rule', suffix);
-          return run('plan.saveRule', key, { id: ruleId, expectedRev: null, data }, 'plan.rule', ruleId, 0, 'storage');
-        };
-        const goalId = mkId('goal');
-        await run(setStudyGoal, 'goal', { id: goalId, data: { text: plan.goalText, status: 'active' } }, 'activity.studyGoal', goalId, 0, 'storage');
-        if (plan.campaign !== 'steady') await saveRule('r0', '0', planRule({ kind: 'campaign', campaign: plan.campaign }));
-        await saveRule('r1', '1', planRule({ kind: 'daily_budget', minutes: plan.dailyMinutes }));
-        for (const [i, exam] of (plan.exams ?? []).entries()) {
-          const scope = [...new Set(exam.subjects.filter(Boolean))];
-          const effectiveScope = scope.length ? scope : plan.disciplines.map(d => d.title);
-          const baseW = effectiveScope.length ? Math.floor(100 / effectiveScope.length) : 0;
-          const weights = effectiveScope.map((topic, idx) => ({
-            topic,
-            weight: idx === effectiveScope.length - 1 ? 100 - baseW * (effectiveScope.length - 1) : baseW,
-          }));
-          await saveRule(`exam:${i}`, `exam:${i}`, planRule({ kind: 'exam', date: exam.date, title: exam.title, scope: effectiveScope, weights }));
-        }
-        for (const wd of plan.restWeekdays ?? []) {
-          await saveRule(`rest:${wd}`, `rest:${wd}`, planRule({ kind: 'rest_weekday', weekday: wd }));
-        }
-        const discs = new Map<string, ReturnType<typeof use>>();
-        const concepts = new Map<string, ReturnType<typeof use>>();
-        for (const [i, d] of plan.disciplines.entries()) {
-          const id = mkId('disc', d.key || String(i));
-          const r = await run(
-            'content.saveDisciplineContext', `d:${i}`,
-            {
-              id, purpose: ['storage', 'teaching'], title: d.title,
-              discipline_context: { learningScope: d.learningScope, mastery: d.mastery, assessment: d.assessment, boundaries: d.boundaries },
-            },
-            'content.disciplineContext', id,
-          );
-          const u = use(id, r.wrote.find(x => x.id === id)?.rev);
-          discs.set(d.title, u).set(d.key, u);
-        }
-        for (const [i, c] of plan.concepts.entries()) {
-          const nameId = await knowledgeNameId('concept', c.title);
-          const lookup = await host.snapshot(async tx => {
-            const [name] = await readFactsWithRevs(tx, { ids: [nameId], includeRetracted: true });
-            if (!name) return { kind: 'missing' as const };
-            if (name.retractedRev !== null) return { kind: 'retracted' as const };
-            const entityId = (name.data as { entityId?: unknown } | null)?.entityId;
-            const asset = typeof entityId === 'string' ? await host.readOrNull(tx, purpose, factId(entityId), { mode: 'following' }) : null;
-            return asset
-              ? { kind: 'active' as const, active: { id: asset.ref.id, rev: asset.ref.rev, epoch: asset.accessEpoch } }
-              : { kind: 'missing' as const };
-          });
-          if (lookup.kind === 'active') {
-            concepts.set(c.key, { id: lookup.active.id, rev: lookup.active.rev, accessEpoch: lookup.active.epoch });
-            continue;
-          }
-          const id = mkId('concept', c.key || String(i));
-          const src = discs.get(c.subject) ?? discs.values().next().value!;
-          if (lookup.kind === 'retracted') {
-            const summary = (c.summary || c.subject).trim();
-            const restored = await host.lockedTx(async tx => {
-              const [existing] = await listFactsStatus(tx, [id]);
-              const nameRow = await readFactState(tx, nameId);
-              if (!nameRow || nameRow.retracted_rev === null) return null;
-              const handle = host.commandHandler([modules.content], hooks, tx);
-              const receipt = await host.runCommand(handle, {
-                purpose, type: 'content.createKnowledgeEntity',
-                id: commandId(stableId('ob-cmd', requestId, 'content.restoreKnowledgeEntity', `c:${i}`)),
-                input: {
-                  id, purpose, summary, entity: { kind: 'concept', canonicalName: c.title, aliases: [], merged_into: null },
-                  resolution: { decision: 'no-match', reason: '冷启动恢复', candidates: [], sourceUses: [src] },
-                  restore: true, assetExists: Boolean(existing), nameSticky: nameRow.sticky,
-                },
-              });
-              return receipt.state === 'done' ? { existing, receipt, namePriorRev: nameRow.current_rev } : null;
-            });
-            if (restored) {
-              track({ factId: id, type: 'content.knowledgeEntity', priorRev: 0 });
-              track({ factId: nameId, type: 'content.knowledgeName', priorRev: restored.namePriorRev, priorRetracted: true });
-              const created = restored.receipt.wrote.find(entry => entry.id === id);
-              concepts.set(c.key, restored.existing
-                ? { id, rev: restored.existing.currentRev as Revision, accessEpoch: restored.existing.accessEpoch }
-                : use(id, created?.rev));
-            }
-            continue;
-          }
-          const r = await run(
-            'content.createKnowledgeEntity',
-            `c:${i}`,
-            {
-              id,
-              purpose,
-              summary: c.summary || c.subject,
-              entity: { kind: 'concept', canonicalName: c.title, aliases: [], merged_into: null },
-              resolution: { decision: 'no-match', reason: '冷启动初始化', candidates: [], sourceUses: [src] },
-            },
-            'content.knowledgeEntity',
-            id,
-          ).catch(err => (err instanceof Error && err.message.includes('已有同名') ? null : Promise.reject(err)));
-          if (r) concepts.set(c.key, use(id, r.wrote.find(x => x.id === id)?.rev));
-        }
-        for (const [i, e] of plan.edges.entries()) {
-          const from = concepts.get(e.fromKey);
-          const to = concepts.get(e.toKey);
-          if (from && to) await addEdge(`e:${i}`, 'edge', String(i), e.kind, e.rationale, 'concept', from, to);
-        }
-        for (const [i, q] of plan.starterQuestions.entries()) {
-          const id = mkId('q', q.key || String(i));
-          const boundIds = [...new Set(q.conceptKeys.map(ck => concepts.get(ck)?.id).filter((v): v is FactId => Boolean(v)))];
-          const kcLinks = boundIds.length
-            ? boundIds.map((kcId, idx) => ({
-                kcId,
-                weight: idx === boundIds.length - 1 ? Number((1 - Math.floor((1000 / boundIds.length)) / 1000 * (boundIds.length - 1)).toFixed(4)) : Number((Math.floor(1000 / boundIds.length) / 1000).toFixed(4)),
-                role: 'target' as const,
-                source: 'authored' as const,
-              }))
-            : undefined;
-          const r = await run(
-            'content.saveQuestion',
-            `q:${i}`,
-            {
-              id,
-              purpose,
-              asset: {
-                kind: 'question',
-                title: q.title,
-                promptBlockId: 'prompt',
-                blocks: [
-                  { id: 'prompt', parentId: null, body: { kind: 'text', text: q.prompt } },
-                  { id: 'answer', parentId: null, body: { kind: 'text', text: `参考答案：${q.answer}\n评分要点：${q.rubric}` } },
-                ],
-                response_schema: [{ slotId: 'answer', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }],
-                assessment_contract: [
-                  {
-                    criterionId: 'rubric',
-                    inputs: [{ slotId: 'answer', path: '' }],
-                    maximum: 1,
-                    missingEvidence: 'insufficient-evidence',
-                    evaluator: { id: 'workbook-text-rubric', version: '1' },
-                    parameters: { rubric: q.rubric, referenceAnswer: q.answer },
-                    ...(kcLinks ? { kcLinks } : {}),
-                  },
-                ],
-              },
-            },
-            'content.asset',
-            id,
-          );
-          const qu = use(id, r.wrote.find(x => x.id === id)?.rev);
-          for (const ck of q.conceptKeys) {
-            const cu = concepts.get(ck);
-            if (cu)
-              await addEdge(`t:${i}:${ck}`, 'tgt', `${i}:${ck}`, 'targets_concept', `冷启动摸底：${q.difficulty}`, 'question', qu, cu);
-          }
-        }
-        if (modules.learner && plan.companionMemo.trim()) {
-          const prefId = mkId('pref', 'memo');
-          await run(
-            declarePreferenceCommand,
-            'pref:memo',
-            { id: prefId, data: { text: plan.companionMemo.trim(), tags: ['onboarding'], scope: {} }, teach: true, research: true },
-            'learner.preference',
-            prefId,
-            0,
-            purpose,
-          );
-        }
-        const [researchStatus] = await host.snapshot(tx => listFactsStatus(tx, [researchSettingsId]));
-        if (!researchStatus) {
-          await run(
-            configureResearch,
-            'research',
-            { id: researchSettingsId, revision: 0, enabled: true },
-            'companion.researchSettings',
-            researchSettingsId,
-            0,
-            researchPurpose,
-          ).catch(() => {});
-        } else if (researchStatus.retractedRev !== null) {
-          const priorRev = await host.lockedTx(async tx => {
-            const cur = await readFactState(tx, researchSettingsId);
-            if (!cur || cur.retracted_rev === null) return null;
-            const data: Json =
-              cur.rev_data && typeof cur.rev_data === 'object' && !Array.isArray(cur.rev_data)
-                ? { ...(cur.rev_data as Record<string, Json>), enabled: true }
-                : { enabled: true, coordinatorRef: randomUUID() };
-            const handle = host.commandHandler([modules.companion], hooks, tx);
-            await host.runCommand(handle, {
-              purpose: researchPurpose, type: restoreResearchSettingsCommand,
-              id: commandId(stableId('ob-restore-research', requestId)), input: { id: researchSettingsId, data },
-            });
-            return cur.current_rev;
-          });
-          if (priorRev !== null) track({ factId: researchSettingsId, type: 'companion.researchSettings', priorRev, priorRetracted: true });
-        }
+        const { manifest, goalId, conceptCount } = await writeWorkspace(requestId, plan);
         await reportStage('authorizing_model', '正在同步模型授权并准备首日计划');
         await authorize().catch(() => {});
         const undoToken = `undo-ob-${requestId}`;
         const expiresAtMs = now().getTime() + 10_000;
         await host.tx(tx =>
           tx.withLearnerWrite(async tick => {
-            if (usage) {
-              await saveSessionEffect(
-                tx, tick, `onboarding:${requestId}`, 'onboarding-setup', 'onboarding-setup', { requestId, mode: 'llm' },
-                {
-                  model: usage.model, durationMs: usage.durationMs, route: 'onboarding-setup',
-                  ...(usage.reportedModel ? { reportedModel: usage.reportedModel } : {}),
-                  ...(usage.inputTokens !== undefined ? { inputTokens: usage.inputTokens } : {}),
-                  ...(usage.outputTokens !== undefined ? { outputTokens: usage.outputTokens } : {}),
-                },
-                `onboarding:${requestId}`,
-              );
-            }
-            await saveSessionEffect(
-              tx, tick, `onboarding:${undoToken}`, 'onboarding-undo', 'onboarding-undo',
-              { requestId, undoToken, expiresAtMs }, { manifest, undoneAtMs: null, expiresAtMs },
-            );
+            if (usage) await recordCompletedEffect(tx, tick, setupReceipt(requestId, usage));
+            await recordCompletedEffect(tx, tick, {
+              ownerKind: 'session', ownerId: `onboarding:${undoToken}`, stepKey: 'onboarding-undo', label: 'onboarding-undo',
+              input: { requestId, undoToken, expiresAtMs }, result: { manifest, undoneAtMs: null, expiresAtMs },
+            });
           }),
         );
         await reportStage('done', '冷启动完成，已准备好首日学习计划', 'done');
         return {
-          applied: { goalId, disciplineCount: plan.disciplines.length, conceptCount: concepts.size, questionCount: plan.starterQuestions.length },
+          applied: { goalId, disciplineCount: plan.disciplines.length, conceptCount, questionCount: plan.starterQuestions.length },
           undoToken, expiresAtMs, honestyNote: plan.honestyNote,
           links: { today: '/today', graph: '/materials?tab=graph', bank: '/materials?tab=bank' },
         };
       },
-      classifyError: (err, stage) => ({
-        code: err instanceof RequestError && err.status === 503 ? 'model_unavailable' : 'model_failed',
-        status: err instanceof RequestError ? err.status : 502,
-        message: err instanceof Error ? err.message : '冷启动失败。',
-        ...(stage ? { stage } : {}),
-        ...(err instanceof RequestError && err.status === 503 ? { next: 'settings' } : {}),
-      }),
+      classifyError: (err, stage) => {
+        const unavailable = err instanceof RequestError && err.status === 503;
+        return {
+          code: unavailable ? 'model_unavailable' : 'model_failed',
+          status: err instanceof RequestError ? err.status : 502,
+          message: err instanceof Error ? err.message : '冷启动失败。',
+          ...(stage ? { stage } : {}),
+          ...(unavailable && { next: 'settings' }),
+        };
+      },
     }),
     undo: async (raw: Record<string, unknown>) => {
       const undoToken = typeof raw.undoToken === 'string' ? raw.undoToken.trim() : '';
@@ -475,20 +447,7 @@ export function openOnboarding(
         if (result.expiresAtMs !== undefined && now().getTime() > Number(result.expiresAtMs))
           throw new RequestError(409, '撤回时限（10 秒）已过，请在图谱或「我」页面中调整。', 'undo_expired');
         const undoCmdId = commandId(stableId('ob-undo', undoToken));
-        const items: { id: FactId; expectedRev: number; data?: Json; purpose?: readonly string[]; sticky?: boolean }[] = [];
-        for (const item of [...result.manifest].reverse()) {
-          const retract = item.priorRev === 0 || item.priorRetracted;
-          const current = await readFactState(tx, item.factId, retract ? undefined : item.priorRev);
-          if (!current) continue;
-          if (retract) {
-            if (current.retracted_rev === null) items.push({ id: factId(item.factId), expectedRev: current.current_rev });
-          } else if (current.rev_purpose !== null && current.rev_sticky !== null) {
-            items.push({
-              id: factId(item.factId), expectedRev: current.current_rev, data: current.rev_data as Json,
-              purpose: current.rev_purpose, sticky: current.rev_sticky,
-            });
-          }
-        }
+        const items = await undoItems(tx, result.manifest);
         if (items.length) {
           const handle = host.commandHandler(moduleList, hooks, tx, { crossModuleWrites: onboardingUndoWrites });
           await host.runCommand(handle, {

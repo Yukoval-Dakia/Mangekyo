@@ -41,47 +41,43 @@ const sha256 = (value: string) => createHash('sha256').update(value).digest('hex
 const mayResearch: WorkspaceSourceRecipient = fact =>
   fact.type === turnEvidenceType ? turnAllowsBackgroundUnderstanding(fact) : purposeAllows(fact.purpose, researchPurpose);
 
-export async function openUnderstandingActivity(
-  tx: ReadTransaction,
-  id: string,
-  activePurpose = researchPurpose,
-  recipient?: WorkspaceSourceRecipient,
-  item?: string,
-) {
-  const maySend = recipient ?? mayResearch;
-  const allows: WorkspaceSourceRecipient = Object.assign((fact: FactSnapshot) => mayResearch(fact) && maySend(fact), {
-    ...(maySend.recipientId ? { recipientId: maySend.recipientId } : {}),
-  });
-  const fact = await whenAvailable(() => createAuthorizedFactReader(tx, activePurpose, allows).fact(factId(id), { mode: 'following' }));
-  if (!fact) return null;
+async function learnerActivityOrigin(tx: ReadTransaction, id: string) {
   const [factRow] = await readFactsWithRevs(tx, { ids: [id], includeRetracted: true, includeTombstoned: true, limit: 1 });
   if (!factRow) return null;
-  const revs = await readFactRevHistory(tx, {
-    factIds: [id],
-    ...(factRow.type === textbookPageType ? {} : { rev: factRow.currentRev }),
-  });
+  const textbook = factRow.type === textbookPageType;
+  const revs = await readFactRevHistory(tx, { factIds: [id], ...(textbook ? {} : { rev: factRow.currentRev }) });
   const revByNum = new Map(revs.map(r => [r.rev, r]));
   let cur = revByNum.get(factRow.currentRev);
   if (!cur) return null;
   const cmdIds = [...new Set(revs.map(r => r.commandId))];
-  const cmdById = new Map((cmdIds.length ? await readCommandsLog(tx, { ids: cmdIds }) : []).map(c => [c.id, c]));
-  if (factRow.type === textbookPageType) {
-    while (true) {
-      const cmd = cmdById.get(cur.commandId);
-      const cmdIn = cmd && (typeof cmd.input === 'string' ? JSON.parse(cmd.input) : cmd.input);
-      const prevRev =
-        cmd?.type === undoTextbookCommand
-          ? Number((cmdIn as { input?: { priorRev?: unknown } } | null)?.input?.priorRev)
-          : cur.rev - 1;
-      if (!Number.isInteger(prevRev) || prevRev >= cur.rev) break;
-      const prev = revByNum.get(prevRev);
-      if (!prev || prev.kind !== 'value' || !isDeepStrictEqual(prev.data, cur.data)) break;
-      cur = prev;
-    }
+  const cmdById = new Map((await readCommandsLog(tx, { ids: cmdIds })).map(c => [c.id, c]));
+  while (textbook) {
+    const cmd = cmdById.get(cur.commandId);
+    const cmdIn = typeof cmd?.input === 'string' ? JSON.parse(cmd.input) : cmd?.input;
+    const prevRev = cmd?.type === undoTextbookCommand
+      ? Number((cmdIn as { input?: { priorRev?: unknown } } | null)?.input?.priorRev)
+      : cur.rev - 1;
+    if (!Number.isInteger(prevRev) || prevRev >= cur.rev) break;
+    const prev = revByNum.get(prevRev);
+    if (!prev || prev.kind !== 'value' || !isDeepStrictEqual(prev.data, cur.data)) break;
+    cur = prev;
   }
-  const origin = cmdById.get(cur.commandId);
-  const provenance = { author: origin?.type === undoTextbookCommand ? null : cur.author, born: factRow.createdTick };
-  if (provenance.author !== 'learner') return null;
+  if (cmdById.get(cur.commandId)?.type === undoTextbookCommand || cur.author !== 'learner') return null;
+  return { author: cur.author, born: factRow.createdTick };
+}
+
+export async function openUnderstandingActivity(
+  tx: ReadTransaction, id: string, activePurpose = researchPurpose, recipient?: WorkspaceSourceRecipient, item?: string,
+) {
+  const maySend = recipient ?? mayResearch;
+  const restrict = (eligible: WorkspaceSourceRecipient) => Object.assign(
+    (fact: FactSnapshot) => eligible(fact) && maySend(fact), maySend.recipientId ? { recipientId: maySend.recipientId } : {},
+  );
+  const allows = restrict(mayResearch);
+  const fact = await whenAvailable(() => createAuthorizedFactReader(tx, activePurpose, allows).fact(factId(id), { mode: 'following' }));
+  if (!fact) return null;
+  const provenance = await learnerActivityOrigin(tx, id);
+  if (!provenance) return null;
   const ref = claimWitness(fact);
   const basis: WorkspaceWitness[] = [{ id: ref.id, rev: ref.rev, epoch: ref.accessEpoch, type: fact.type, mode: 'following' }];
   const track = (source: FactSnapshot, mode: 'following' | 'pinned' = 'following') => {
@@ -89,24 +85,18 @@ export async function openUnderstandingActivity(
       basis.push({ id: source.ref.id, rev: source.ref.rev, epoch: source.accessEpoch, type: source.type, mode });
     }
   };
-  if (
-    fact.type === textbookPageType &&
-    !(await resolveSource(tx, id, { recipient: 'workspace', purpose: activePurpose, maySend: allows, track }, 'following'))
-  ) {
-    return null;
-  }
-  const explicit: WorkspaceSourceRecipient = Object.assign((dep: FactSnapshot) => dep.purpose.includes(researchPurpose) && maySend(dep), {
-    ...(maySend.recipientId ? { recipientId: maySend.recipientId } : {}),
-  });
+  const access = { recipient: 'workspace' as const, purpose: activePurpose, maySend: allows, track };
+  if (fact.type === textbookPageType && !(await resolveSource(tx, id, access, 'following'))) return null;
+  const explicit = restrict(dep => dep.purpose.includes(researchPurpose));
   const opened =
     item && recipient && fact.purpose.includes(researchPurpose) && fact.purpose.includes(activePurpose) && hasLinkedAttempt(fact)
       ? await openWorkbookQuestionSources(tx, fact, { purpose: researchPurpose, maySend: explicit, track }, item)
       : undefined;
   if (item && !opened) return null;
   const dependencies = basis.slice(1);
-  if (opened && activePurpose !== researchPurpose) {
+  if (item && activePurpose !== researchPurpose) {
     basis.splice(1);
-    if (!(await openWorkbookQuestionSources(tx, fact, { purpose: activePurpose, maySend, track }, item!))) return null;
+    if (!(await openWorkbookQuestionSources(tx, fact, { purpose: activePurpose, maySend, track }, item))) return null;
   }
   if (dependencies.length) {
     const ids = new Set(dependencies.map(w => w.id));

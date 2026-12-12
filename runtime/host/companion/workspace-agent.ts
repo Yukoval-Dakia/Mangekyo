@@ -20,7 +20,7 @@ import { validateInteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-values';
 import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
-import { catchUnavailable, optionalRecord, recordAt, tryFactId } from '@mangekyo/module-activity/views/validation';
+import { catchUnavailable, isUlid, optionalRecord, recordAt, tryFactId } from '@mangekyo/module-activity/views/validation';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
@@ -43,7 +43,7 @@ import { mountArtifact, type ReadArtifactAssessmentWitness } from '../classroom-
 import { readWorkbookDiagnosis } from '../classroom-workbook/workbook-diagnosis.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { confirmExternalSourceRead, createExternalSourceReader } from '../core/external-source-host.ts';
-import { purpose, studioHost, studioLearner, studioModule, teachingRead, toWitness, ulidExact } from '../core/identity.ts';
+import { purpose, studioHost, studioLearner, studioModule, teachingRead, toWitness } from '../core/identity.ts';
 import { openIntakeObjects } from '../core/intake-lifecycle.ts';
 import { intakeTextOf } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
@@ -63,10 +63,6 @@ export type DraftWitness = { id: FactId; rev: number; epoch: Tick };
 type IntakeImage = {
   sourceRef: SourceRefV1; title: string; crop?: ImageCrop;
   original: Pick<IntakeOriginal, 'size' | 'sha256' | 'mediaType'>;
-};
-type QuestionReceipt = {
-  id: string; rev: number; title: string;
-  question: { status: 'saved'; undo_token: string } | { status: 'proposed'; proposalId: string };
 };
 
 const revKey = (w: { id: string; rev: number }) => `${w.id}:${w.rev}`;
@@ -146,6 +142,13 @@ async function openLearningBatch(
 ) {
   let flowSnapPromise: ReturnType<typeof loadAuthorizedRecordFlowSnapshot> | undefined;
   const getFlowSnap = () => (flowSnapPromise ??= loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: access.maySend }));
+  function authorizedFlow({ snap, snapshots }: Awaited<ReturnType<typeof getFlowSnap>>, id: string, pinnedPage: boolean) {
+    const projection = projectAgentRecordFlow(id, snap);
+    if (!projection || !projection.witnessFactIds.every(fid => snapshots.has(fid))) return;
+    const { witnessFactIds, ...flow } = projection;
+    for (const fid of witnessFactIds) if (!pinnedPage || fid !== id) access.track(snapshots.get(fid)!, 'following');
+    return flow;
+  }
   const openOne = async (input: string) => {
     const current = access.currentObject?.alias === input ? access.currentObject.sourceRef : undefined;
     if ((input === 'current_attempt' || input === 'current_page') && !current)
@@ -171,17 +174,11 @@ async function openLearningBatch(
       ? (projectOpenedLearning(value, root, args.part) ??
         learningToolError('not_found', 'part', args.part.kind === 'block' ? '未找到所选教材块。' : '没有找到所选题项。', openLearningSearchNext))
       : value;
-    if (result.ok !== false) {
-      for (const [fact, mode] of witnesses) access.track(fact, fact === root && fact.type === textbookPageType ? 'pinned' : mode);
-      const { snap, snapshots } = await getFlowSnap();
-      const agentFlow = projectAgentRecordFlow(id, snap);
-      if (agentFlow && agentFlow.witnessFactIds.every(fid => snapshots.has(fid))) {
-        const { witnessFactIds, ...flow } = agentFlow;
-        for (const fid of witnessFactIds) if (fid !== id || root?.type !== textbookPageType) access.track(snapshots.get(fid)!, 'following');
-        return { ...result, flow };
-      }
-    }
-    return result;
+    if (result.ok === false) return result;
+    const pinnedPage = root?.type === textbookPageType;
+    for (const [fact, mode] of witnesses) access.track(fact, fact === root && pinnedPage ? 'pinned' : mode);
+    const flow = authorizedFlow(await getFlowSnap(), id, pinnedPage);
+    return flow ? { ...result, flow } : result;
   };
   const items = [];
   for (const input of args.refs) items.push(await openOne(input));
@@ -200,13 +197,31 @@ function parseQuestionRefId(ref: string): FactId {
   throw new QuestionAuthoringError('invalid_args', 'ref', '题目标识无效。');
 }
 
+const questionConflict = (schema: Parameters<typeof toolFailure>[2]) =>
+  toolFailure('version_conflict', '题目版本已变更，请重新打开。', schema, 'expected_rev');
+
+function questionFailure(error: unknown, schema: Parameters<typeof toolFailure>[2]) {
+  if (isFactUnavailable(error)) return toolFailure('access_revoked', '题目草稿的依据已不可用。', schema);
+  if (error instanceof QuestionAuthoringError) return toolFailure(error.code, error.message, schema, error.field);
+  if (error instanceof AssetBasisError) return toolFailure('invalid_args', error.message, schema);
+  if (!(error instanceof Error)) throw error;
+  const { message } = error;
+  if (message.startsWith('Fact revision conflict') || message === 'Only an unedited companion draft can be revised')
+    return questionConflict(schema);
+  if (message.startsWith('教材依据已变更') || message.startsWith('题目来源未授权教学用途或依据已变化'))
+    return toolFailure('basis_stale', '题目草稿的依据已变更。', schema);
+  if (message.includes('重复或超过上限') || message.startsWith('教材依据重复')) return toolFailure('invalid_args', message, schema);
+  if (/题目|评估|作答|题干|JSON/.test(message)) return toolFailure('invalid_args', '题面或评估契约无效。', schema);
+  throw error;
+}
+
 function openWorkspaceQuestion(
   db: Db,
   turn: string,
   maySend: WorkspaceSourceRecipient,
   authorize: (tx: ReadTransaction) => Promise<void>,
   witnesses: () => DraftWitness[],
-  saved?: (receipt: QuestionReceipt, command: string) => void,
+  receipts: Map<string, WorkspaceWriteReceipt>,
 ) {
   const host = studioHost(db, { actor: 'companion' });
   const schema = { tool: 'find_tools', args: { query: 'save_question' } };
@@ -226,9 +241,9 @@ function openWorkspaceQuestion(
             .filter(w => parsed.kind === 'create' || w.id !== id)
             .map(async w => ({ ...w, type: (await read.reopen({ id: w.id, rev: w.rev, accessEpoch: w.epoch, mode: 'pinned' })).type })),
         );
-        if (parsed.kind === 'create') return { pins: reopened };
-        const targetPin = pins.find(w => w.id === id && w.rev === parsed.expected_rev) ?? pins.filter(w => w.id === id).at(-1);
-        if (!targetPin) return { pins: reopened, notOpened: true as const };
+        if (parsed.kind === 'create') return { pins: reopened, commandPurpose: purpose };
+        const targetPin = pins.find(w => w.id === id && w.rev === parsed.expected_rev) ?? pins.findLast(w => w.id === id);
+        if (!targetPin) return { failure: toolFailure('evidence_not_opened', '请先打开本轮要修订的题目。', schema) };
         let commandPurpose = purpose;
         const targetFact = await read
           .reopen({ id: targetPin.id, rev: targetPin.rev, accessEpoch: targetPin.epoch, mode: 'pinned' })
@@ -245,8 +260,7 @@ function openWorkspaceQuestion(
             commandPurpose = 'storage';
             return stored;
           });
-        if (targetFact.type !== assetType || targetFact.ref.rev !== parsed.expected_rev)
-          return { pins: reopened, versionConflict: true as const };
+        if (targetFact.type !== assetType || targetFact.ref.rev !== parsed.expected_rev) return { failure: questionConflict(schema) };
         const metaSnap = !Object.keys(parsed.patch).length
           ? await createAuthorizedFactReader(tx, commandPurpose, maySend)
               .fact(await questionMetaDraftId({ learner: studioLearner, id, rev: parsed.expected_rev }), { mode: 'following' })
@@ -254,13 +268,12 @@ function openWorkspaceQuestion(
           : undefined;
         const targetTitle = String(optionalRecord(targetFact.value)?.title ?? '题目草稿');
         return {
-          pins: reopened, commandPurpose,
-          target: { epoch: targetFact.accessEpoch, targetTitle, ...(metaSnap ? { expectedMetaRev: metaSnap.ref.rev } : {}) },
+          pins: reopened, commandPurpose, targetTitle,
+          target: { questionEpoch: targetFact.accessEpoch, ...(metaSnap ? { expectedMetaRev: metaSnap.ref.rev } : {}) },
         };
       });
-      if ('notOpened' in opened) return toolFailure('evidence_not_opened', '请先打开本轮要修订的题目。', schema);
-      if ('versionConflict' in opened) return toolFailure('version_conflict', '题目版本已变更，请重新打开。', schema, 'expected_rev');
-      const commandPurpose = 'commandPurpose' in opened ? opened.commandPurpose! : purpose;
+      if (opened.failure) return opened.failure;
+      const { commandPurpose } = opened;
       const draftIds =
         commandPurpose === 'storage' && parsed.kind === 'revise'
           ? new Set<FactId>([
@@ -284,9 +297,7 @@ function openWorkspaceQuestion(
       );
       await host.snapshot(authorize);
       const { commands } = buildWorkspaceQuestionCommands(parsed, {
-        id, learner: studioLearner, basis: opened.pins.filter(w => w.id !== id),
-        ...(opened.target?.epoch === undefined ? {} : { questionEpoch: opened.target.epoch }),
-        ...(opened.target?.expectedMetaRev === undefined ? {} : { expectedMetaRev: opened.target.expectedMetaRev as Revision }),
+        id, learner: studioLearner, basis: opened.pins.filter(w => w.id !== id), ...opened.target,
       });
       const cmdKey = (k: string) => commandId(stableId('learning-question-command', turn, String(step), k));
       let rev = parsed.kind === 'revise' ? parsed.expected_rev : 1;
@@ -300,16 +311,12 @@ function openWorkspaceQuestion(
         rev = receipt.wrote.find(w => w.id === id)?.rev ?? rev;
         if (command.type === 'content.proposeQuestionMeta' && receipt.state === 'proposed') metaProposalId = receipt.commandId;
       }
-      const question =
-        primary?.type === 'content.saveQuestion'
-          ? { status: 'saved' as const, undo_token: primaryId }
-          : metaProposalId
-            ? { status: 'proposed' as const, proposalId: metaProposalId }
-            : undefined;
-      if (question) {
-        const title = parsed.kind === 'create' ? parsed.question.title : (parsed.patch.title ?? opened.target?.targetTitle ?? '题目草稿');
-        saved?.({ id, rev, title, question }, question.status === 'saved' ? question.undo_token : question.proposalId);
-      }
+      const title = parsed.kind === 'create' ? parsed.question.title : (parsed.patch.title ?? opened.targetTitle);
+      const item = { id, rev, title: title || '题目草稿' };
+      if (primary?.type === 'content.saveQuestion')
+        receipts.set(primaryId, { ...item, question: { status: 'saved', undo_token: primaryId } });
+      else if (metaProposalId)
+        receipts.set(metaProposalId, { ...item, question: { status: 'proposed', proposalId: metaProposalId } });
       return {
         ok: true as const,
         data: {
@@ -318,19 +325,7 @@ function openWorkspaceQuestion(
         },
       };
     } catch (error) {
-      if (isFactUnavailable(error)) return toolFailure('access_revoked', '题目草稿的依据已不可用。', schema);
-      if (error instanceof QuestionAuthoringError) return toolFailure(error.code, error.message, schema, error.field);
-      if (error instanceof AssetBasisError) return toolFailure('invalid_args', error.message, schema);
-      if (error instanceof Error) {
-        if (error.message.startsWith('Fact revision conflict') || error.message === 'Only an unedited companion draft can be revised')
-          return toolFailure('version_conflict', '题目版本已变更，请重新打开。', schema, 'expected_rev');
-        if (error.message.startsWith('教材依据已变更') || error.message.startsWith('题目来源未授权教学用途或依据已变化'))
-          return toolFailure('basis_stale', '题目草稿的依据已变更。', schema);
-        if (error.message.includes('重复或超过上限') || error.message.startsWith('教材依据重复'))
-          return toolFailure('invalid_args', error.message, schema);
-        if (/题目|评估|作答|题干|JSON/.test(error.message)) return toolFailure('invalid_args', '题面或评估契约无效。', schema);
-      }
-      throw error;
+      return questionFailure(error, schema);
     }
   };
 }
@@ -369,12 +364,10 @@ function normalizeMountArtifactArgs(
   const folded: Record<string, unknown> = {};
   const unknown: string[] = [];
   for (const [key, value] of Object.entries(rawArgs)) {
-    if (MOUNT_WRAPPER_KEYS.has(key)) {
-      if (key === 'view' || value != null) out[key] = value;
-    } else if (value != null) {
-      if (MOUNT_VIEW_FOLD_KEYS.has(key)) folded[key] = value;
-      else unknown.push(key);
-    }
+    if (value == null && key !== 'view') continue;
+    if (MOUNT_WRAPPER_KEYS.has(key)) out[key] = value;
+    else if (MOUNT_VIEW_FOLD_KEYS.has(key)) folded[key] = value;
+    else unknown.push(key);
   }
   if (unknown.length)
     return { ok: false, message: `不支持的参数：${unknown.join('、')}；仅支持 view、predictionPrompt、sentenceBreaks 和 calcBindings。` };
@@ -394,9 +387,25 @@ const isWholeNoteItem = (item: { sourceRef?: unknown }) => {
   return ref?.fact.type === organizerNoteType && ref.anchor.kind === 'whole';
 };
 
+type EntryBasis = Pick<WorkspaceWitness, 'id' | 'rev' | 'epoch'>;
+function entryBasis(target: string, previous: readonly EntryBasis[], witnesses: Iterable<WorkspaceWitness>, required: WorkspaceWitness[]) {
+  const byId = new Map(previous.map(w => [w.id, w]));
+  for (const { id, rev, epoch } of witnesses) {
+    if (id !== target && !byId.has(id)) byId.set(id, { id, rev, epoch });
+  }
+  for (const { id, rev, epoch } of required) {
+    if (id === target) continue;
+    const prev = byId.get(id);
+    if (prev && (prev.rev !== rev || prev.epoch !== epoch))
+      return toolError('basis_stale', 'evidence_refs', '本轮关联的依据已有其他版本，请重新打开后再保存。');
+    byId.set(id, { id, rev, epoch });
+  }
+  return [...byId.values()];
+}
+
 type ReadValue = {
   id?: unknown; related?: unknown; title?: unknown; kind?: unknown; content?: unknown; sourceRef?: unknown;
-  ok?: boolean; part?: { kind?: string }; lens?: string;
+  ok?: boolean; part?: { kind?: string }; lens?: string; items?: ReadValue[];
   results?: { id?: unknown }[]; observations?: { id?: unknown }[]; recentAttempts?: { id?: unknown }[];
 };
 type LocalReadPayload = {
@@ -404,6 +413,32 @@ type LocalReadPayload = {
   workbookProjection?: number; sourceProjection?: number; pythonAttemptsProjection?: number;
   retentionBasis?: RetentionBasis[]; intakeImage?: IntakeImage; todoBasis?: { source: { id: string } };
 };
+const readItems = (name: string, value: ReadValue) => name === 'open_learning' ? (value.items ?? []) : [value];
+
+function staleRead(name: string, args: Record<string, unknown>, payload: LocalReadPayload, legacyWorkbook: boolean) {
+  if (payload.retentionBasis?.length) throw new TeachingError('evidence_scope', '保持依据已变化，本轮结果无法使用。');
+  if (payload.assessmentBasis?.length || legacyWorkbook) throw new TeachingError('evidence_scope', '作答依据已变化，本轮结果无法使用。');
+  if (name === 'python_attempts') throw new TeachingError('evidence_scope', '计算所选的依据已变化，请重新发送。');
+  if (name === 'open_learning')
+    return toolError('basis_stale', 'refs', '读取依据在打开后已变化。', { tool: name, args, why: '重新读取当前获准的版本。' });
+  return toolError('basis_stale', undefined, '读取依据已变化，请重新查询。', { tool: name, args, why: '按当前用途重新读取。' });
+}
+
+function entryWriteFailure(error: unknown, reopen: Parameters<typeof toolError>[3], observation?: ReadonlyMap<string, WorkspaceWitness>) {
+  if (error instanceof TeachingError) throw error;
+  const field = observation && 'evidence_refs';
+  if (isFactUnavailable(error)) return toolError('access_revoked', field ?? 'links', '写入所需的依据当前不可读。');
+  if (error instanceof WorkspaceInputError) {
+    const next = observation && { tool: 'open_learning', args: { refs: [...observation.keys()] }, why: '重新核对作答和版本。' };
+    return toolError(error.message.includes('来源版本') ? 'basis_stale' : 'invalid_args', field, error.message, next);
+  }
+  if (isKernelErrorKind(error, 'revision_conflict'))
+    return toolError('version_conflict', 'rev', '条目已更新。读取当前版本后重试。', reopen);
+  if (error instanceof Error && error.message === 'Only an unedited companion draft can be revised')
+    return toolError('invalid_args', 'id', '该记录由学习者保留。可省略 id 新建条目，再用 links 关联。');
+  throw error;
+}
+
 type WorkspaceToolsOptions = {
   db: Db; turn: string; narrowSaves?: true; draftBasis?(): DraftWitness[];
   authorize: (tx: ReadTransaction) => Promise<void>; maySend: ExternalSourceRecipient;
@@ -450,9 +485,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
   };
   [...(options.pageBasis ?? []), ...options.prior].forEach(rememberPageSource);
   const saveQuestion = options.draftBasis
-    ? openWorkspaceQuestion(db, turn, maySend, authorize, options.draftBasis, (receipt, cmd) =>
-        receipts.set(cmd, { ...receipt, title: receipt.title || '题目草稿' }),
-      )
+    ? openWorkspaceQuestion(db, turn, maySend, authorize, options.draftBasis, receipts)
     : undefined;
   const saveRelation = openWorkspaceRelation({
     db, turn, opened: relationOpened, authorize, maySend,
@@ -502,6 +535,88 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     };
   }
 
+  function rememberOpenedItem(item: ReadValue, ref: SourceRefV1 | undefined, byId: ReadonlyMap<string, WorkspaceWitness[]>) {
+    if (typeof item.id !== 'string' || !byId.has(item.id)) return;
+    opened.set(item.id, {
+      id: item.id, workspace: true, title: String(item.title ?? item.kind ?? '学习记录'),
+      text: String(item.content ?? JSON.stringify(item)).slice(0, 3000),
+    });
+    if (!ref) return;
+    const w = byId.get(ref.fact.id)?.find(c => c.rev === ref.fact.rev && c.type === ref.fact.type);
+    if (!w) return;
+    if (item.ok !== false && item.part?.kind !== 'image_crop') {
+      rememberPageOpen(w);
+      if (item.part?.kind !== 'assessment') rememberRelationOpen(ref, w);
+    }
+    if (
+      typeof item.content === 'string' && item.content.length && workspaceAttemptTypes.includes(ref.fact.type) &&
+      (ref.anchor.kind === 'whole' || ref.anchor.kind === 'answer-slot')
+    )
+      openedAnswers.set(w.id, w);
+  }
+
+  function admitRead(name: string, args: Record<string, unknown>, value: ReadValue, { witnesses, todoBasis }: LocalReadPayload) {
+    const items = readItems(name, value);
+    const diagnosed = name === 'open_learning' && args.lens === 'diagnose' && items.some(i => i.lens === 'diagnose');
+    if (diagnosed) options.trackDiagnosis?.();
+    const direct = new Set([value.id, args.related]);
+    for (const item of items) {
+      direct.add(item.id);
+      direct.add(item.related);
+      for (const group of [item.results, item.observations, item.recentAttempts])
+        for (const hit of group ?? []) direct.add(hit.id);
+    }
+    const overview = name === 'read_workspace' && args.id === 'learner';
+    const radar = name === 'read_learner_radar';
+    for (const w of witnesses) {
+      if (direct.has(w.id)) admitSource(w);
+      if (diagnosed || (overview && learningOverviewTypes.includes(w.type)) || (radar && w.id !== todoBasis?.source.id))
+        overviewBasis.set(w.id, w);
+    }
+    if (name === 'search_workspace' || radar) return;
+    const byId = Map.groupBy(witnesses, w => w.id);
+    const entries = items.map(item => ({ item, ref: sourceRefV1(item.sourceRef) }));
+    for (const { item, ref } of entries) rememberOpenedItem(item, ref, byId);
+    return { entries, byId };
+  }
+
+  function admitPythonAttempts(value: ReadValue, text: string, witnesses: WorkspaceWitness[]) {
+    if (value.ok !== true) return text;
+    for (const w of witnesses) {
+      admitSource(w);
+      if (opened.has(w.id)) continue;
+      opened.set(w.id, {
+        id: w.id, workspace: true,
+        title: w.type === workbookAttemptType ? '已提交作答' : '学习依据', text: '本轮 Python 统计所用的记录。',
+      });
+    }
+    return JSON.stringify({ ...value, witnesses });
+  }
+
+  function trackRead(
+    name: string, value: ReadValue, payload: LocalReadPayload,
+    { bankWitnesses, derivedSource }: Awaited<ReturnType<typeof reopenWorkspaceBasis>>,
+  ) {
+    const checkAll = ['search_workspace', 'open_learning', 'python_attempts'].includes(name) ||
+      (name === 'read_workspace' && value.sourceRef) || derivedSource || payload.intakeImage;
+    for (const w of payload.witnesses) options.track(w, w.id === payload.todoBasis?.source.id || checkAll ? true : undefined);
+    for (const w of bankWitnesses) options.track(w, true);
+    payload.assessmentBasis?.forEach(b => options.trackAssessment?.(b));
+    payload.retentionBasis?.forEach(b => options.trackRetention?.(b));
+  }
+
+  function retainImageBasis(witnesses: WorkspaceWitness[], ok: boolean, image: StudyImage | undefined) {
+    if (!ok && !image) return;
+    for (const w of witnesses) {
+      if (image) {
+        retainForWrites(w);
+        rememberPageOpen(w);
+      }
+      if (ok) overviewBasis.set(w.id, w);
+      rememberPageSource(w);
+    }
+  }
+
   async function read(
     name: string, args: Record<string, unknown>, step: number, priorRead?: Promise<unknown>, receiveImage?: ReceiveStudyImage,
   ) {
@@ -528,11 +643,8 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
           if ('ok' in parsed) text = JSON.stringify(parsed);
           else if (parsed.part.kind === 'image_crop') {
             const plan = await planIntakeImage(tx, parsed.refs[0]!, parsed.part.crop, access);
-            if ('ok' in plan) text = JSON.stringify(plan);
-            else {
-              intakeImage = plan;
-              text = JSON.stringify({ ok: true });
-            }
+            if (!('ok' in plan)) intakeImage = plan;
+            text = JSON.stringify(intakeImage ? { ok: true } : plan);
           } else {
             text = JSON.stringify(
               await openLearningBatch(
@@ -564,126 +676,51 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     const payload = JSON.parse(raw) as LocalReadPayload;
     const {
       witnesses, assessmentBasis = [], workbookProjection, sourceProjection,
-      pythonAttemptsProjection, todoBasis, retentionBasis = [], intakeImage,
+      pythonAttemptsProjection, retentionBasis = [], intakeImage,
     } = payload;
     let text = payload.text;
     let value = JSON.parse(text);
-    const readItems = (v: typeof value): ReadValue[] => (name === 'open_learning' ? (v.items ?? []) : [v]);
     const legacyWorkbookRead =
       name === 'read_workspace' && workbookProjection !== 1 && value.sourceRef?.anchor.kind === 'whole' &&
       [workbookPaperType, workbookAttemptType].includes(value.sourceRef.fact.type);
-    if (sourceProjection !== 1 && (name === 'read_workspace' || name === 'open_learning') && readItems(value).some(isWholeNoteItem))
+    const workspaceReadout = name === 'read_workspace' || name === 'open_learning';
+    if (sourceProjection !== 1 && workspaceReadout && readItems(name, value).some(isWholeNoteItem))
       throw new TeachingError('evidence_scope', '笔记读取规则已变化，请重新发送。');
 
     const current = await host.snapshot(async tx => {
       if (legacyWorkbookRead || (pythonAttempts && pythonAttemptsProjection !== 1)) return false;
       const reopened = await catchUnavailable(() => reopenWorkspaceBasis(host, tx, witnesses, maySend), isWorkbookUnavailable);
       if (!reopened) return false;
-      const { bankWitnesses, derivedSource } = reopened;
-      if (derivedSource && sourceProjection !== 1) throw new TeachingError('evidence_scope', '观察的题源须重新核对，请重新发送。');
+      if (reopened.derivedSource && sourceProjection !== 1) throw new TeachingError('evidence_scope', '观察的题源须重新核对，请重新发送。');
       if ((assessmentBasis.length && !options.trackAssessment) || (retentionBasis.length && !options.trackRetention)) return false;
       for (const basis of assessmentBasis) {
         const actual = await workspaceAssessmentBasis(tx, basis.slot, maySend);
         if (!actual || canonicalJsonString(actual) !== canonicalJsonString(basis)) return false;
       }
       if (!(await verifyRetentionBases(tx, retentionBasis, maySend))) return false;
-      const directOpen = name === 'search_workspace' || name === 'open_learning' || (name === 'read_workspace' && value.sourceRef);
-      for (const w of witnesses)
-        options.track(w, w.id === todoBasis?.source.id || pythonAttempts || derivedSource || intakeImage || directOpen ? true : undefined);
-      for (const w of bankWitnesses) options.track(w, true);
-      for (const basis of assessmentBasis) options.trackAssessment?.(basis);
-      for (const basis of retentionBasis) options.trackRetention?.(basis);
+      trackRead(name, value, payload, reopened);
       await authorize(tx);
       return true;
     });
 
-    if (!current) {
-      if (retentionBasis.length) throw new TeachingError('evidence_scope', '保持依据已变化，本轮结果无法使用。');
-      if (assessmentBasis.length || legacyWorkbookRead) throw new TeachingError('evidence_scope', '作答依据已变化，本轮结果无法使用。');
-      if (pythonAttempts) throw new TeachingError('evidence_scope', '计算所选的依据已变化，请重新发送。');
-      const open = name === 'open_learning';
-      return toolError('basis_stale', open ? 'refs' : undefined, open ? '读取依据在打开后已变化。' : '读取依据已变化，请重新查询。', {
-        tool: name, args, why: open ? '重新读取当前获准的版本。' : '按当前用途重新读取。',
-      });
-    }
+    if (!current) return staleRead(name, args, payload, legacyWorkbookRead);
 
     if (intakeImage) {
       if (intakeImage.crop && !receiveImage) return toolError('image_unavailable', 'part', '当前调用入口不接收原图裁剪。');
       const result = await cropIntakeImage(db, intakeImage);
       value = result.value as typeof value;
       text = JSON.stringify(value);
-      if (result.image) {
-        receiveImage?.(result.image);
-        witnesses.forEach(w => {
-          retainForWrites(w);
-          rememberPageOpen(w);
-        });
-      }
-      if (value.ok) witnesses.forEach(w => overviewBasis.set(w.id, w));
-      if (result.image || value.ok) witnesses.forEach(rememberPageSource);
+      if (result.image) receiveImage?.(result.image);
+      retainImageBasis(witnesses, value.ok, result.image);
     } else witnesses.forEach(rememberPageSource);
 
-    if (pythonAttempts) {
-      if (value.ok !== true) return text;
-      for (const w of witnesses) {
-        admitSource(w);
-        if (!opened.has(w.id)) {
-          opened.set(w.id, {
-            id: w.id, workspace: true,
-            title: w.type === workbookAttemptType ? '已提交作答' : '学习依据', text: '本轮 Python 统计所用的记录。',
-          });
-        }
-      }
-      return JSON.stringify({ ...value, witnesses });
-    }
-
-    const values = readItems(value);
-    if (name === 'open_learning' && args.lens === 'diagnose' && values.some(i => i.lens === 'diagnose')) {
-      options.trackDiagnosis?.();
-      witnesses.forEach(w => overviewBasis.set(w.id, w));
-    }
-    const direct = new Set([
-      value.id, args.related,
-      ...values.flatMap(i => [
-        i.id, i.related, ...[...(i.results ?? []), ...(i.observations ?? []), ...(i.recentAttempts ?? [])].map(r => r.id),
-      ]),
-    ]);
-    for (const w of witnesses) {
-      if (direct.has(w.id)) admitSource(w);
-      if (
-        (name === 'read_workspace' && args.id === 'learner' && learningOverviewTypes.includes(w.type)) ||
-        (name === 'read_learner_radar' && w.id !== todoBasis?.source.id)
-      )
-        overviewBasis.set(w.id, w);
-    }
-    if (name !== 'search_workspace' && name !== 'read_learner_radar') {
-      for (const item of values) {
-        if (typeof item.id !== 'string' || !witnesses.some(w => w.id === item.id)) continue;
-        opened.set(item.id, {
-          id: item.id, workspace: true, title: String(item.title ?? item.kind ?? '学习记录'),
-          text: String(item.content ?? JSON.stringify(item)).slice(0, 3000),
-        });
-        const ref = sourceRefV1(item.sourceRef);
-        const w = ref && witnesses.find(c => c.id === ref.fact.id && c.rev === ref.fact.rev && c.type === ref.fact.type);
-        if (!ref || !w) continue;
-        if (item.ok !== false && item.part?.kind !== 'image_crop') {
-          rememberPageOpen(w);
-          if (item.part?.kind !== 'assessment') rememberRelationOpen(ref, w);
-        }
-        if (
-          typeof item.content === 'string' && item.content.length && workspaceAttemptTypes.includes(ref.fact.type) &&
-          (ref.anchor.kind === 'whole' || ref.anchor.kind === 'answer-slot')
-        )
-          openedAnswers.set(w.id, w);
-      }
-    }
-
-    if (options.beliefTools && (name === 'open_learning' || name === 'read_workspace')) {
+    if (pythonAttempts) return admitPythonAttempts(value, text, witnesses);
+    const admitted = admitRead(name, args, value, payload);
+    if (admitted && options.beliefTools && workspaceReadout) {
       const citations = await host.snapshot(async tx => {
         await authorize(tx);
         const entries = [];
-        for (const item of values) {
-          const ref = sourceRefV1(item.sourceRef);
+        for (const { item, ref } of admitted.entries) {
           if (
             !ref || item.ok === false || (ref.anchor.kind !== 'whole' && ref.anchor.kind !== 'answer-slot') ||
             (typeof item.content !== 'string' && typeof item.content !== 'number')
@@ -692,7 +729,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
           const source = await openObjectiveActivity(tx, factId(ref.fact.id), purpose, maySend);
           if (
             source?.ref.rev === ref.fact.rev &&
-            witnesses.some(w => w.id === source.ref.id && w.rev === source.ref.rev && w.epoch === source.ref.accessEpoch)
+            admitted.byId.get(source.ref.id)?.some(w => w.rev === source.ref.rev && w.epoch === source.ref.accessEpoch)
           ) {
             entries.push(
               ...openedAnswerCitations(
@@ -711,19 +748,31 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     return text;
   }
 
-  async function save(args: Record<string, unknown>, step: number, observation?: WorkspaceWitness[]) {
+  function entryTarget(args: Record<string, unknown>, step: number) {
     if (!isJson(args)) return toolError('invalid_args', 'args', '请将保存字段放在一个 JSON 对象里。');
     const { id: target, rev: expected, ...fields } = args;
-    if (target !== undefined && (typeof target !== 'string' || !ulidExact.test(target)))
+    if (target !== undefined && !isUlid(target))
       return toolError('invalid_args', 'id', '新建省略 id。修改时使用已打开记录的 id。');
-    const id = typeof target === 'string' ? target : stableId('workspace-entry', turn, String(step));
-    const rev = target ? Math.max(produced.get(id) ?? 0, sources.get(id)?.rev ?? 0) || undefined : undefined;
+    const id = target ?? stableId('workspace-entry', turn, String(step));
+    const rev = target ? Math.max(produced.get(id) ?? 0, sources.get(id)?.rev ?? 0) : undefined;
     const reopen = { tool: 'open_learning', args: { refs: id }, why: '读取当前获准版本。' };
     if (target && !rev) return toolError('evidence_not_opened', 'id', '先打开要修改的记录。', reopen);
     if (expected !== undefined && expected !== rev) return toolError('version_conflict', 'rev', 'rev 与本轮读到的版本不符。', reopen);
+    return { id, rev, fields, reopen };
+  }
 
+  function isOpenedAnswer(link: unknown) {
+    if (typeof link !== 'string') return false;
+    if (options.jitBasis !== undefined) return openedAnswers.has(link);
+    return opened.has(link) && workspaceAttemptTypes.includes(sources.get(link)?.type ?? '');
+  }
+
+  async function save(args: Record<string, unknown>, step: number, observation?: ReadonlyMap<string, WorkspaceWitness>) {
+    const target = entryTarget(args, step);
+    if (typeof target === 'string') return target;
+    const { id, rev, fields, reopen } = target;
     let entry: Record<string, unknown> = fields;
-    let previousBasis: readonly { id: string; rev: number; epoch: string }[] = [];
+    let previousBasis: readonly EntryBasis[] = [];
     if (rev) {
       const original = await host.snapshot(tx => host.readOrNull(tx, purpose, factId(id), { mode: 'pinned', rev: rev as Revision }));
       if (!original) return toolError('access_revoked', 'id', '要修改的记录当前不可读。');
@@ -738,37 +787,21 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
       entry = { ...savedFields, ...fields };
     }
 
-    const witnesses = observation ? new Map(observation.map(w => [w.id, w])) : new Map(sources);
-    for (const link of Array.isArray(entry.links) ? entry.links : []) {
-      if (typeof link === 'string' && produced.has(link)) {
-        const linkRev = produced.get(link) as Revision;
-        const fact = await host.snapshot(tx => host.read(tx, purpose).fact(factId(link), { mode: 'pinned', rev: linkRev }));
-        witnesses.set(link, toWitness(fact));
-      }
+    const witnesses = new Map(observation ?? sources);
+    const links: unknown[] = Array.isArray(entry.links) ? entry.links : [];
+    for (const link of links) {
+      if (typeof link !== 'string') continue;
+      const linkRev = produced.get(link);
+      if (linkRev === undefined) continue;
+      const fact = await host.snapshot(tx => host.read(tx, purpose).fact(factId(link), { mode: 'pinned', rev: linkRev as Revision }));
+      witnesses.set(link, toWitness(fact));
     }
     const changesEvidence = !rev || Object.hasOwn(fields, 'body') || Object.hasOwn(fields, 'links');
-    const hasOpenedAnswer =
-      Array.isArray(entry.links) &&
-      entry.links.some(
-        link =>
-          typeof link === 'string' &&
-          (options.jitBasis !== undefined
-            ? openedAnswers.has(link)
-            : opened.has(link) && workspaceAttemptTypes.includes(sources.get(link)?.type ?? '')),
-      );
-    if (changesEvidence && (entry.kind === 'observation' || entry.kind === 'annotation') && !hasOpenedAnswer)
+    if (changesEvidence && (entry.kind === 'observation' || entry.kind === 'annotation') && !links.some(isOpenedAnswer))
       return toolError('evidence_not_opened', 'links', '先打开原始作答，再把其 id 放入 links。');
-    const basisById = new Map<string, { id: string; rev: number; epoch: string }>(previousBasis.map(w => [w.id, w]));
-    for (const w of witnesses.values()) {
-      if (w.id !== id && !basisById.has(w.id)) basisById.set(w.id, { id: w.id, rev: w.rev, epoch: w.epoch });
-    }
-    for (const { id: sourceId, rev: sRev, epoch } of [...(options.currentObject?.basis ?? []), ...writeBasis.values(), ...jitBasis]) {
-      if (sourceId === id) continue;
-      const prev = basisById.get(sourceId);
-      if (prev && (prev.rev !== sRev || prev.epoch !== epoch))
-        return toolError('basis_stale', 'evidence_refs', '本轮关联的依据已有其他版本，请重新打开后再保存。');
-      basisById.set(sourceId, { id: sourceId, rev: sRev, epoch });
-    }
+    const required = [...(options.currentObject?.basis ?? []), ...writeBasis.values(), ...jitBasis];
+    const basis = entryBasis(id, previousBasis, witnesses.values(), required);
+    if (typeof basis === 'string') return basis;
     const key = commandId(stableId('workspace-command', turn, String(step)));
     await host.snapshot(authorize);
     try {
@@ -777,7 +810,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
       );
       const receipt = await handle({
         learner: studioLearner, actor: 'companion', purpose, id: key, type: 'activity.saveWorkspaceEntry',
-        input: { id, ...(rev !== undefined ? { expectedRev: rev } : {}), entry: entry as Json, basis: [...basisById.values()] },
+        input: { id, ...(rev !== undefined ? { expectedRev: rev } : {}), entry: entry as Json, basis },
       });
       const written = receipt.wrote[0];
       if (written) {
@@ -786,21 +819,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
       }
       return JSON.stringify(workspaceWriteResult(receipt.state, key, written, Boolean(observation)));
     } catch (error) {
-      if (error instanceof TeachingError) throw error;
-      if (isFactUnavailable(error))
-        return toolError('access_revoked', observation ? 'evidence_refs' : 'links', '写入所需的依据当前不可读。');
-      if (error instanceof WorkspaceInputError)
-        return toolError(
-          error.message.includes('来源版本') ? 'basis_stale' : 'invalid_args',
-          observation ? 'evidence_refs' : undefined,
-          error.message,
-          observation && { tool: 'open_learning', args: { refs: observation.map(w => w.id) }, why: '重新核对作答和版本。' },
-        );
-      if (isKernelErrorKind(error, 'revision_conflict'))
-        return toolError('version_conflict', 'rev', '条目已更新。读取当前版本后重试。', reopen);
-      if (error instanceof Error && error.message === 'Only an unedited companion draft can be revised')
-        return toolError('invalid_args', 'id', '该记录由学习者保留。可省略 id 新建条目，再用 links 关联。');
-      throw error;
+      return entryWriteFailure(error, reopen, observation);
     }
   }
 
@@ -819,7 +838,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
       }
       evidence.set(id, w);
     }
-    return save({ kind: 'observation', title: input.title, body: input.text, links: [...evidence.keys()] }, step, [...evidence.values()]);
+    return save({ kind: 'observation', title: input.title, body: input.text, links: [...evidence.keys()] }, step, evidence);
   }
 
   async function execute(

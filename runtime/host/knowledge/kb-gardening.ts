@@ -1,10 +1,9 @@
 import {
   derivationId, expireGardeningJournal, factId, isExternalSourceUnconfirmed, isFactUnavailable, listEffectReceipts,
   listFactsStatus, readEffectReceipt, readEffectiveDerivation, readLearnerClock, reclassifyRetrievalTiers, stableId,
-  type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type ReadTransaction,
+  type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type LoadedModule, type ReadTransaction,
   type Revision, type SlotRef, type Tick,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { readRetrievalTierCounts } from '@mangekyo/kernel';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import {
@@ -68,7 +67,6 @@ const bump = (map: Map<FactId, number>, id: FactId) => map.set(id, (map.get(id) 
 const edgeEndpointId = (raw: unknown): FactId | undefined =>
   ((raw as Record<string, unknown> | undefined)?.sourceUse as HostSourceUse | undefined)?.id as FactId | undefined;
 const isOriginalPage = (row: HostContentRow) => row.anyLearnerRev && !arr(row.data.tags).includes(COMPANION_GENERATED_TAG);
-const isGone = (row?: HostContentRow) => !row || row.revoked || row.retracted;
 const reject = (status: number, message: string, code: string): never => { throw new GardeningRejection(status, message, code); };
 const invalidReq = (msg: string): never => reject(400, msg, 'invalid_request');
 const guard = (msg: string): never => reject(403, msg, 'red_guardrail');
@@ -128,76 +126,60 @@ async function scanKbHostContent(tx: ReadTransaction, verifyContent: VerifyConte
   const clock = Number(clockTick);
   const updated = (row: ScanRow) => asIso(row.data.updatedAt) ??
     new Date(nowMs - Math.min(Math.max(0, clock - Number(row.changedTick ?? clock)), 24 * 3650) * 3_600_000).toISOString();
-  const normalizedRows: ScanRow[] = (rows as unknown as ScanRow[]).map(raw => ({ ...raw, data: rec(raw.data) }));
-  const isRowRevoked = checkContentRevocation(normalizedRows, verifyContent);
-  const entries = new Map<string, HostContentRow>();
-  const [revokedIds, knownLiveIds] = [new Set<FactId>(), new Set<FactId>()];
-  const snapshotRows: (ScanRow & { revoked: boolean })[] = [];
-  const conceptIdSet = new Set<FactId>();
-  for (const raw of normalizedRows) {
-    const full = { ...raw, revoked: await isRowRevoked(raw) };
-    entries.set(raw.id, full);
-    if (full.revoked) revokedIds.add(raw.id);
-    else if (raw.type === 'activity.organizerNote') knownLiveIds.add(raw.id);
-    if (raw.type === 'content.asset' && raw.data.kind === 'concept') conceptIdSet.add(raw.id);
-    snapshotRows.push(full);
-  }
-  const dependencies = await readDependencies(auxRows as AuxRow[], entries, revokedIds, knownLiveIds, verifyContent);
+  const { entries, revokedIds, knownLiveIds, edgeRows, snapshotRows, conceptIds } =
+    await indexAuthorizedContent(rows.map(raw => ({ ...raw, data: rec(raw.data) })), verifyContent);
+  const dependencies = await readDependencies(auxRows, entries, revokedIds, knownLiveIds, verifyContent);
   const { stoppedQuestionIds, attemptCounts, externalRefCounts, ...evidence } = dependencies;
-  const { edges, referenceCounts, edgeConceptsByAsset } = indexEdges(snapshotRows, conceptIdSet);
-
+  const { edges, referenceCounts, assetRefs } = indexEdges(edgeRows, conceptIds);
   const entities: SnapItems<'entities'> = [];
   const textbookPages: SnapItems<'textbookPages'> = [];
   const questions: SnapItems<'questions'> = [];
   const mistakeNotes: SnapItems<'mistakeNotes'> = [];
-  const assetRefs = (row: ScanRow & { revoked: boolean }) => {
-    if (row.revoked) return {};
-    const refIds = collectAssetReferencedIds(row.data);
-    const cIds = [...new Set([...refIds.filter(id => conceptIdSet.has(id)), ...(edgeConceptsByAsset.get(row.id) ?? [])])];
-    return { ...(refIds.length ? { referencedIds: refIds } : {}), ...(cIds.length ? { conceptIds: cIds } : {}) };
-  };
+  function addEntity(row: HostContentRow, canonicalName: string, updatedAt: string) {
+    const { id, data, revoked, purpose, sticky } = row;
+    const { kind, merged_into, aliases } = data;
+    if (kind !== 'concept' && kind !== 'method' && kind !== 'archetype') return;
+    entities.push({
+      id, kind, canonicalName, ...(revoked ? { revoked: true } : {}), referenceCount: referenceCounts.get(id) ?? 0,
+      learnerAuthored: row.anyLearnerRev === true, hasDefinition: arr(data.blocks).length > 0,
+      ...(Array.isArray(aliases) && !revoked ? { aliases: asStrings(aliases) } : {}),
+      ...(typeof merged_into === 'string' && merged_into ? { merged_into: merged_into as FactId } : {}), purpose, sticky, updatedAt,
+    });
+  }
+  function addMistakeNote({ id, data, revoked, sticky, purpose }: HostContentRow, createdAt: string) {
+    const targetId = asStr(rec(data.source).id) as FactId;
+    if (!targetId) return;
+    const target = entries.get(targetId);
+    const targetTitle = !revoked && target && !target.revoked && target.data.title;
+    mistakeNotes.push({
+      id, targetId, targetKind: target?.type === 'content.textbookPage' ? 'chapter' : 'concept',
+      ...(targetTitle ? { targetTitle: String(targetTitle) } : {}),
+      summary: revoked ? id : String(data.markdown ?? data.title ?? id).slice(0, 240), createdAt, sticky, purpose,
+    });
+  }
+  function addStudyAsset(row: HostContentRow, title: string, updatedAt: string) {
+    const { id, type, data, purpose, sticky, rev } = row;
+    if (type === 'content.textbookPage' && data.archived === true) return;
+    const base = { id, title, rev, updatedAt, purpose, sticky };
+    const refs = { referenceCount: externalRefCounts.get(id) ?? 0, ...assetRefs(row) };
+    if (type === 'content.asset') {
+      const status = stoppedQuestionIds.has(id) || purposeAllowed(purpose, 'teaching') ? 'active' : 'draft';
+      questions.push({ ...base, status, attemptCount: attemptCounts.get(id) ?? 0, ...refs });
+      return;
+    }
+    const userAuthored = isOriginalPage(row);
+    const blocks = arr(data.blocks) as Record<string, unknown>[];
+    textbookPages.push({
+      ...base, status: userAuthored ? 'active' : 'draft', ...refs,
+      ...(userAuthored ? { userAuthoredBlockIds: blocks.map(b => String(b.id ?? '')) } : {}),
+    });
+  }
   for (const row of snapshotRows) {
-    if (row.type === 'content.knowledgeEdge') continue;
     const updatedAt = updated(row);
     const title = row.revoked ? row.id : String(row.data.title ?? row.id);
-    const base = { id: row.id, title, rev: row.rev, updatedAt, purpose: row.purpose, sticky: row.sticky };
-    if (row.type === 'content.asset') {
-      const kind = row.data.kind;
-      if (kind === 'concept' || kind === 'method' || kind === 'archetype') {
-        const mergedInto = typeof row.data.merged_into === 'string' ? (row.data.merged_into as FactId) : null;
-        entities.push({
-          id: row.id, kind, canonicalName: title, ...(row.revoked ? { revoked: true } : {}),
-          referenceCount: referenceCounts.get(row.id) ?? 0,
-          learnerAuthored: row.anyLearnerRev === true, hasDefinition: arr(row.data.blocks).length > 0,
-          ...(Array.isArray(row.data.aliases) && !row.revoked ? { aliases: asStrings(row.data.aliases) } : {}),
-          ...(mergedInto ? { merged_into: mergedInto } : {}), purpose: row.purpose, sticky: row.sticky, updatedAt,
-        });
-      } else if (kind === 'question') {
-        questions.push({
-          ...base, status: stoppedQuestionIds.has(row.id) || purposeAllowed(row.purpose, 'teaching') ? 'active' : 'draft',
-          attemptCount: attemptCounts.get(row.id) ?? 0, referenceCount: externalRefCounts.get(row.id) ?? 0, ...assetRefs(row),
-        });
-      }
-    } else if (row.type === 'content.textbookPage') {
-      if (row.data.archived === true) continue;
-      const userAuthored = isOriginalPage(row);
-      const blocks = arr(row.data.blocks) as Record<string, unknown>[];
-      textbookPages.push({
-        ...base, status: userAuthored ? 'active' : 'draft', referenceCount: externalRefCounts.get(row.id) ?? 0, ...assetRefs(row),
-        ...(userAuthored ? { userAuthoredBlockIds: blocks.map(b => String(b.id ?? '')) } : {}),
-      });
-    } else {
-      const sourceId = asStr(rec(row.data.source).id) as FactId;
-      if (!sourceId) continue;
-      const targetRow = entries.get(sourceId);
-      const targetTitle = !row.revoked && targetRow && !targetRow.revoked && targetRow.data.title;
-      mistakeNotes.push({
-        id: row.id, targetId: sourceId, targetKind: targetRow?.type === 'content.textbookPage' ? 'chapter' : 'concept',
-        ...(targetTitle ? { targetTitle: String(targetTitle) } : {}),
-        summary: row.revoked ? row.id : String(row.data.markdown ?? row.data.title ?? row.id).slice(0, 240),
-        createdAt: updatedAt, sticky: row.sticky, purpose: row.purpose,
-      });
-    }
+    if (row.type === 'content.asset' && row.data.kind !== 'question') addEntity(row, title, updatedAt);
+    else if (row.type === 'content.asset' || row.type === 'content.textbookPage') addStudyAsset(row, title, updatedAt);
+    else addMistakeNote(row, updatedAt);
   }
   const snapshot: KbGardeningSnapshot = {
     nowIso: new Date(nowMs).toISOString(), requiredPurpose: 'storage', revokedIds, knownLiveIds,
@@ -211,7 +193,7 @@ function indexEdges(rows: readonly HostContentRow[], conceptIds: ReadonlySet<Fac
   const referenceCounts = new Map<FactId, number>();
   const edgeConceptsByAsset = new Map<FactId, Set<FactId>>();
   for (const row of rows) {
-    if (row.type !== 'content.knowledgeEdge' || row.retracted) continue;
+    if (row.retracted) continue;
     const [fromId, toId] = [edgeEndpointId(row.data.from), edgeEndpointId(row.data.to)];
     if (!fromId || !toId) continue;
     edges.push({
@@ -225,10 +207,16 @@ function indexEdges(rows: readonly HostContentRow[], conceptIds: ReadonlySet<Fac
     if (conceptIds.has(toId)) addSetValue(edgeConceptsByAsset, fromId, toId);
     if (conceptIds.has(fromId)) addSetValue(edgeConceptsByAsset, toId, fromId);
   }
-  return { edges, referenceCounts, edgeConceptsByAsset };
+  function assetRefs(row: HostContentRow) {
+    if (row.revoked) return {};
+    const refIds = collectAssetReferencedIds(row.data);
+    const linked = [...new Set([...refIds.filter(id => conceptIds.has(id)), ...(edgeConceptsByAsset.get(row.id) ?? [])])];
+    return { ...(refIds.length ? { referencedIds: refIds } : {}), ...(linked.length ? { conceptIds: linked } : {}) };
+  }
+  return { edges, referenceCounts, assetRefs };
 }
 
-function checkContentRevocation(rows: readonly ScanRow[], verifyContent: VerifyContentUse) {
+async function indexAuthorizedContent(rows: readonly ScanRow[], verifyContent: VerifyContentUse) {
   const rawById = new Map(rows.map(row => [row.id, row]));
   const [revokedMemo, visiting] = [new Map<FactId, boolean>(), new Set<FactId>()];
   const isRowRevoked = async (raw: ScanRow): Promise<boolean> => {
@@ -249,7 +237,21 @@ function checkContentRevocation(rows: readonly ScanRow[], verifyContent: VerifyC
     revokedMemo.set(raw.id, revoked);
     return revoked;
   };
-  return isRowRevoked;
+  const entries = new Map<string, HostContentRow>();
+  const [revokedIds, knownLiveIds] = [new Set<FactId>(), new Set<FactId>()];
+  const edgeRows: HostContentRow[] = [];
+  const snapshotRows: (ScanRow & { revoked: boolean })[] = [];
+  const conceptIds = new Set<FactId>();
+  for (const raw of rows) {
+    const full = { ...raw, revoked: await isRowRevoked(raw) };
+    entries.set(raw.id, full);
+    if (full.revoked) revokedIds.add(raw.id);
+    else if (raw.type === 'activity.organizerNote') knownLiveIds.add(raw.id);
+    if (raw.type === 'content.asset' && raw.data.kind === 'concept') conceptIds.add(raw.id);
+    if (raw.type === 'content.knowledgeEdge') edgeRows.push(full);
+    else snapshotRows.push(full);
+  }
+  return { entries, revokedIds, knownLiveIds, edgeRows, snapshotRows, conceptIds };
 }
 
 async function readDependencies(
@@ -266,52 +268,50 @@ async function readDependencies(
     auxTyped.filter(a => a.type === 'companion.memoryAssertion')
       .map(a => rec(rec(a.data.belief).supersedes).id).filter((id): id is string => typeof id === 'string'),
   );
+  function addMistakeSignal({ id, rev, accessEpoch: epoch, purpose }: AuxRow, data: AuxRow['data']) {
+    const scope = rec(data.scope);
+    const conceptIds = new Set<FactId>();
+    for (const link of arr(data.links).map(rec)) {
+      if (link.kind === 'concept' && typeof link.id === 'string') conceptIds.add(link.id as FactId);
+    }
+    if (scope.kind === 'object' && typeof scope.object === 'string') conceptIds.add(scope.object as FactId);
+    mistakeSignals.push({
+      id, rev, epoch, text: String(data.text ?? ''), purpose, conceptIds: [...conceptIds],
+      evidence: refsOf(Array.isArray(data.evidence_refs) ? data.evidence_refs : data.evidence),
+      forgotten: rec(data.belief).forgotten === true, superseded: supersededAssertions.has(id),
+    });
+  }
   for (const aux of auxTyped) {
-    if (aux.type === 'capture.source') {
-      const ok = !aux.retracted && purposeAllowed(aux.purpose, 'storage') &&
-        (await verifyContent({ id: aux.id, rev: aux.rev, accessEpoch: aux.accessEpoch }, aux.type));
-      (ok ? knownLiveIds : revokedIds).add(aux.id);
-    } else if (aux.retracted) {
-      revokedIds.add(aux.id);
-    } else {
-      knownLiveIds.add(aux.id);
-      const data = aux.data ?? {};
-      if (aux.type === 'content.questionState') {
-        const qId = typeof data.questionId === 'string' ? (data.questionId as FactId) : undefined;
-        if (qId && arr(data.restrictions).some(r => rec(r).action === 'stop' || rec(r).action === 'withdraw'))
-          stoppedQuestionIds.add(qId);
-      } else if (aux.type === 'activity.workbookAttempt' || aux.type === 'activity.workbookPaper') {
-        for (const qId of new Set(extractPaperSourceQuestionIds(data))) {
-          if (aux.type === 'activity.workbookAttempt') bump(attemptCounts, qId);
-          bump(externalRefCounts, qId);
-        }
-        if (aux.type === 'activity.workbookAttempt') {
-          const incorrect = arr(data.feedback).map(rec)
-            .filter(i => i.result === 'incorrect' || i.result === 'partial').map(i => String(i.questionId));
-          attemptOutcomes.push({
-            id: aux.id, rev: aux.rev, epoch: aux.accessEpoch, purpose: aux.purpose, incorrectItems: [...new Set(incorrect)],
-          });
-        }
-      } else if (aux.type === 'companion.memoryAssertion') {
-        const [scope, links] = [rec(data.scope), arr(data.links).map(rec)];
-        mistakeSignals.push({
-          id: aux.id, rev: aux.rev, epoch: aux.accessEpoch, text: String(data.text ?? ''), purpose: aux.purpose,
-          conceptIds: [...new Set([
-            ...links.filter(l => l.kind === 'concept' && typeof l.id === 'string').map(l => l.id as FactId),
-            ...(scope.kind === 'object' && typeof scope.object === 'string' ? [scope.object as FactId] : []),
-          ])],
-          evidence: refsOf(Array.isArray(data.evidence_refs) ? data.evidence_refs : data.evidence),
-          forgotten: rec(data.belief).forgotten === true, superseded: supersededAssertions.has(aux.id),
-        });
-      } else if (aux.type === 'companion.mistakeCrystal') {
-        crystals.push({
-          id: aux.id, rev: aux.rev, conceptId: String(data.conceptId) as FactId,
-          patternKey: String(data.patternKey ?? ''), rule: String(data.rule ?? ''),
-          sourceRefs: refsOf(data.sourceRefs).map(({ id, rev, epoch }) => ({ id, rev, epoch })),
-          ...(data.withdrawn === 'learner' || data.withdrawn === 'revoked' ? { withdrawn: data.withdrawn } : {}),
-        });
-        entries.set(aux.id, crystalRow(aux.id, aux));
+    const { id, rev, accessEpoch: epoch, purpose, type } = aux;
+    if (aux.retracted || (type === 'capture.source' &&
+        (!purposeAllowed(purpose, 'storage') || !await verifyContent({ id, rev, accessEpoch: epoch }, type)))) {
+      revokedIds.add(id);
+      continue;
+    }
+    knownLiveIds.add(id);
+    const data = aux.data ?? {};
+    if (type === 'content.questionState') {
+      const qId = asStr(data.questionId);
+      if (qId && arr(data.restrictions).some(r => rec(r).action === 'stop' || rec(r).action === 'withdraw'))
+        stoppedQuestionIds.add(qId as FactId);
+    } else if (type === 'activity.workbookAttempt' || type === 'activity.workbookPaper') {
+      const attempt = type === 'activity.workbookAttempt';
+      for (const qId of new Set(extractPaperSourceQuestionIds(data))) {
+        if (attempt) bump(attemptCounts, qId);
+        bump(externalRefCounts, qId);
       }
+      if (!attempt) continue;
+      const incorrect = arr(data.feedback).map(rec)
+        .filter(i => i.result === 'incorrect' || i.result === 'partial').map(i => String(i.questionId));
+      attemptOutcomes.push({ id, rev, epoch, purpose, incorrectItems: [...new Set(incorrect)] });
+    } else if (type === 'companion.memoryAssertion') addMistakeSignal(aux, data);
+    else if (type === 'companion.mistakeCrystal') {
+      crystals.push({
+        id, rev, conceptId: String(data.conceptId) as FactId, patternKey: String(data.patternKey ?? ''), rule: String(data.rule ?? ''),
+        sourceRefs: refsOf(data.sourceRefs).map(({ id, rev, epoch }) => ({ id, rev, epoch })),
+        ...(data.withdrawn === 'learner' || data.withdrawn === 'revoked' ? { withdrawn: data.withdrawn } : {}),
+      });
+      entries.set(id, crystalRow(id, aux));
     }
   }
   return { stoppedQuestionIds, attemptCounts, externalRefCounts, attemptOutcomes, mistakeSignals, crystals };
@@ -459,90 +459,94 @@ async function planGreenCommands(
 ): Promise<ExecutionPlan> {
   const target = greenTarget(green, entries) ?? stale('绿灯目标已不可用，请刷新后重试。');
   guardSticky(target, '目标已设置 sticky 保护。');
-  const result = (commands: readonly CommandSpec[], undo: Record<string, unknown>): ExecutionPlan => ({
-    decision: { proposalId: green.actionId, decision: 'apply_green' }, commands,
-    green: {
-      actionId: green.actionId, actionKind: green.actionKind, targetKind: green.targetKind, targetId: green.targetId,
-      title: green.title, reason: green.reason, preview: green.preview, undo,
-    },
-  });
-  if (green.actionKind === 'archive_stale_unused_draft') {
-    if (green.targetKind === 'textbook_page') {
+  const { actionId, actionKind, targetId, targetKind } = green;
+  if (actionKind === 'archive_stale_unused_draft') {
+    if (targetKind === 'textbook_page') {
       if (isOriginalPage(target)) guard('该教材页包含用户原创正文，严禁自动归档。');
-      return result(
-        [cmd('content.archiveTextbookPage', 'learner', `archive:${green.actionId}`, { id: green.targetId, expectedRev: target.rev })],
-        { kind: 'undo_page_archive', pageId: green.targetId, priorRev: target.rev },
+      return greenPlan(green,
+        [cmd('content.archiveTextbookPage', 'learner', `archive:${actionId}`, { id: targetId, expectedRev: target.rev })],
+        { kind: 'undo_page_archive', pageId: targetId, priorRev: target.rev },
       );
     }
-    if (green.targetKind === 'question') {
-      const stateRev = (await readQuestionStateRev(tx, green.targetId)) ?? stale('题目处置基版不可用，请刷新后重试。');
-      return result(
-        [disposeQuestionCmd(`dispose:${green.actionId}`, green.targetId, target.rev, stateRev, 'stop', '园艺归档闲置草稿题（可逆停用，非永久删除）。')],
-        { kind: 'resume_question', questionId: green.targetId },
+    if (targetKind === 'question') {
+      const stateRev = (await readQuestionStateRev(tx, targetId)) ?? stale('题目处置基版不可用，请刷新后重试。');
+      return greenPlan(green,
+        [disposeQuestionCmd(`dispose:${actionId}`, targetId, target.rev, stateRev, 'stop', '园艺归档闲置草稿题（可逆停用，非永久删除）。')],
+        { kind: 'resume_question', questionId: targetId },
       );
     }
     return stale('该绿灯目标类型不支持归档。');
   }
-  if (green.actionKind === 'normalize_equivalent_alias') {
-    if (green.targetKind !== 'entity') stale('仅支持归并概念实体。');
-    const { keepId, alias, addAlias } = green.preview;
-    const keep = requireLive(entries, keepId, stale, '保留侧实体已不可用，请刷新后重试。');
-    if (typeof alias !== 'string' || typeof keep.data.merged_into === 'string') stale('保留侧实体已成为重定向实体。');
-    const commands = [cmd('content.normalizeEquivalentEntity', 'companion', `alias-merge:${green.actionId}`, {
-      ...revOf(target), into: keep.id, targetRev: keep.rev,
-    })];
-    const keepNames = [keep.data.title, ...asStrings(keep.data.aliases)]
-      .filter((n): n is string => typeof n === 'string').map(normalizeKnowledgeName);
-    const added = addAlias === true && !keepNames.includes(normalizeKnowledgeName(alias as string));
-    if (added) commands.push(cmd('content.addKnowledgeAlias', 'companion', `alias-add:${green.actionId}`, { ...revOf(keep), alias }));
-    return result(commands, { kind: 'undo_alias', entityId: target.id, keepId: keep.id, alias, addAlias: added });
-  }
-  if (green.actionKind === 'retire_invalid_edge') {
-    if (green.targetKind !== 'edge') stale('仅支持退休知识边。');
-    const { goneTargetId, supersededBy } = green.preview;
-    if (typeof goneTargetId === 'string') {
-      const gone = entries.get(goneTargetId);
-      if (!gone || !(gone.revoked || gone.retracted)) stale('失效目标当前仍可读，未退休这条边。');
-    }
-    if (typeof supersededBy === 'string') {
-      const stronger = entries.get(supersededBy);
-      if (isGone(stronger) || stronger!.data.verification == null) stale('更强的实证边已不可用。');
-    }
-    return result([withdrawEdgeCmd(`retire:${green.actionId}`, target.id, target.rev)], {
-      kind: 'restore_retired_edge', withdrawnEdgeId: target.id,
-      originalEdge: stripEdgeVerification(target.data), originalPurpose: purposeOf(target.purpose),
-      ...(typeof goneTargetId === 'string' ? { goneTargetId } : {}),
-    });
-  }
-  if (green.actionKind === 'publish_mistake_crystal' || green.actionKind === 'retire_mistake_crystal') {
-    const { crystalId, expectedRev, conceptId, patternKey, rule, sourceRefs } = green.preview;
-    const crystal = typeof crystalId === 'string' ? crystalId : stale('错因规律标识缺失。');
-    const existing = entries.get(crystal);
-    if (existing?.revoked || existing?.retracted || (expectedRev !== undefined && (!existing || existing.rev !== expectedRev)))
-      stale('错因规律已变化，请刷新后重试。');
-    if (green.actionKind === 'retire_mistake_crystal')
-      return result([crystalCmd(`crystal-retire:${green.actionId}`, { action: 'withdraw', id: crystal, expectedRev, by: 'revoked' })],
-        { kind: 'retired_crystal', crystalId: crystal });
-    const refs = arr(sourceRefs) as Record<string, unknown>[];
-    if (typeof conceptId !== 'string' || typeof patternKey !== 'string' || typeof rule !== 'string' || refs.length < 3)
-      stale('错因规律缺少完整依据。');
-    return result([crystalCmd(`crystal:${green.actionId}`, {
-      action: 'publish', id: crystal, ...(existing ? { expectedRev: existing.rev } : {}),
-      data: { conceptId, patternKey, rule, sourceRefs: refs.map(ref => ({ ...ref, accessEpoch: ref.epoch, direction: 'support' })) },
-    })], { kind: 'undo_crystal', crystalId: crystal, priorRev: existing?.rev ?? null });
-  }
-  if (green.actionKind === 'repoint_redirected_reference') return planRepoint(green, target, entries, result);
+  if (actionKind === 'normalize_equivalent_alias') return planAliasMerge(green, target, entries);
+  if (actionKind === 'retire_invalid_edge') return planEdgeRetirement(green, target, entries);
+  if (actionKind === 'publish_mistake_crystal' || actionKind === 'retire_mistake_crystal') return planCrystal(green, entries);
+  if (actionKind === 'repoint_redirected_reference') return planRepoint(green, target, entries);
   return stale('该绿灯动作类型不支持执行。');
 }
-function planRepoint(
-  green: GardeningGreenAction, target: HostContentRow, entries: Map<string, HostContentRow>,
-  result: (commands: readonly CommandSpec[], undo: Record<string, unknown>) => ExecutionPlan,
-) {
-  if (green.targetKind !== 'edge') stale('仅支持改指知识边引用。');
-  const { toTargetId, fromTargetId } = green.preview;
+function greenPlan(
+  { actionId, actionKind, targetKind, targetId, title, reason, preview }: GardeningGreenAction,
+  commands: readonly CommandSpec[], undo: Record<string, unknown>,
+): ExecutionPlan {
+  return {
+    decision: { proposalId: actionId, decision: 'apply_green' }, commands,
+    green: { actionId, actionKind, targetKind, targetId, title, reason, preview, undo },
+  };
+}
+function planAliasMerge(green: GardeningGreenAction, target: HostContentRow, entries: Map<string, HostContentRow>) {
+  const { actionId, targetKind, preview } = green;
+  if (targetKind !== 'entity') stale('仅支持归并概念实体。');
+  const { keepId, alias, addAlias } = preview;
+  const keep = requireLive(entries, keepId, stale, '保留侧实体已不可用，请刷新后重试。');
+  if (typeof alias !== 'string' || typeof keep.data.merged_into === 'string') return stale('保留侧实体已成为重定向实体。');
+  const commands = [cmd('content.normalizeEquivalentEntity', 'companion', `alias-merge:${actionId}`, {
+    ...revOf(target), into: keep.id, targetRev: keep.rev,
+  })];
+  const keepNames = [keep.data.title, ...asStrings(keep.data.aliases)]
+    .filter((n): n is string => typeof n === 'string').map(normalizeKnowledgeName);
+  const added = addAlias === true && !keepNames.includes(normalizeKnowledgeName(alias));
+  if (added) commands.push(cmd('content.addKnowledgeAlias', 'companion', `alias-add:${actionId}`, { ...revOf(keep), alias }));
+  return greenPlan(green, commands, { kind: 'undo_alias', entityId: target.id, keepId: keep.id, alias, addAlias: added });
+}
+function planEdgeRetirement(green: GardeningGreenAction, target: HostContentRow, entries: Map<string, HostContentRow>) {
+  const { actionId, targetKind, preview } = green;
+  if (targetKind !== 'edge') stale('仅支持退休知识边。');
+  const { goneTargetId, supersededBy } = preview;
+  if (typeof goneTargetId === 'string') {
+    const gone = entries.get(goneTargetId);
+    if (!gone || !(gone.revoked || gone.retracted)) stale('失效目标当前仍可读，未退休这条边。');
+  }
+  if (typeof supersededBy === 'string' && liveEntry(entries, supersededBy)?.data.verification == null)
+    stale('更强的实证边已不可用。');
+  return greenPlan(green, [withdrawEdgeCmd(`retire:${actionId}`, target.id, target.rev)], {
+    kind: 'restore_retired_edge', withdrawnEdgeId: target.id,
+    originalEdge: stripEdgeVerification(target.data), originalPurpose: purposeOf(target.purpose),
+    ...(typeof goneTargetId === 'string' ? { goneTargetId } : {}),
+  });
+}
+function planCrystal(green: GardeningGreenAction, entries: Map<string, HostContentRow>) {
+  const { actionId, actionKind } = green;
+  const { crystalId, expectedRev, conceptId, patternKey, rule, sourceRefs } = green.preview;
+  if (typeof crystalId !== 'string') return stale('错因规律标识缺失。');
+  const existing = entries.get(crystalId);
+  if (existing?.revoked || existing?.retracted || (expectedRev !== undefined && existing?.rev !== expectedRev))
+    stale('错因规律已变化，请刷新后重试。');
+  if (actionKind === 'retire_mistake_crystal')
+    return greenPlan(green, [crystalCmd(`crystal-retire:${actionId}`, { action: 'withdraw', id: crystalId, expectedRev, by: 'revoked' })],
+      { kind: 'retired_crystal', crystalId });
+  if (typeof conceptId !== 'string' || typeof patternKey !== 'string' || typeof rule !== 'string' ||
+      !Array.isArray(sourceRefs) || sourceRefs.length < 3) return stale('错因规律缺少完整依据。');
+  return greenPlan(green, [crystalCmd(`crystal:${actionId}`, {
+    action: 'publish', id: crystalId, ...(existing ? { expectedRev: existing.rev } : {}),
+    data: { conceptId, patternKey, rule, sourceRefs: sourceRefs.map(ref => ({ ...ref, accessEpoch: ref.epoch, direction: 'support' })) },
+  })], { kind: 'undo_crystal', crystalId, priorRev: existing?.rev ?? null });
+}
+function planRepoint(green: GardeningGreenAction, target: HostContentRow, entries: Map<string, HostContentRow>) {
+  const { actionId, targetKind, targetId, preview } = green;
+  if (targetKind !== 'edge') stale('仅支持改指知识边引用。');
+  const { toTargetId, fromTargetId } = preview;
   const resolvedTarget = requireLive(entries, toTargetId, stale, '改指目标已不可用，请刷新后重试。');
   const claim = stripEdgeVerification(target.data);
-  const endpointKey: 'from' | 'to' = green.actionId.includes(':fromId:') ? 'from' : 'to';
+  const endpointKey: 'from' | 'to' = actionId.includes(':fromId:') ? 'from' : 'to';
   const otherKey: 'from' | 'to' = endpointKey === 'from' ? 'to' : 'from';
   const endpoint = rec(claim[endpointKey]);
   if (endpoint.blockId !== undefined) reject(409, '带块定位的引用暂不支持自动改指。', 'repoint_block_unsupported');
@@ -556,15 +560,15 @@ function planRepoint(
   const canTeach = (row?: HostContentRow) => !row || purposeAllowed(row.purpose, 'teaching');
   const preservedPurpose = canTeach(target) && canTeach(resolvedTarget) && mergedUses.every(u => !u.id || canTeach(entries.get(u.id)))
     ? 'teaching' : 'storage';
-  const repointedEdgeId = factId(stableId('kb-gardening-repointed-edge', green.actionId, String(target.rev)));
-  return result([
-    withdrawEdgeCmd(`repoint-withdraw:${green.actionId}`, green.targetId, target.rev),
-    createEdgeCmd(`repoint-create:${green.actionId}`, repointedEdgeId, preservedPurpose, {
+  const repointedEdgeId = factId(stableId('kb-gardening-repointed-edge', actionId, String(target.rev)));
+  return greenPlan(green, [
+    withdrawEdgeCmd(`repoint-withdraw:${actionId}`, targetId, target.rev),
+    createEdgeCmd(`repoint-create:${actionId}`, repointedEdgeId, preservedPurpose, {
       ...claim, [endpointKey]: { ...endpoint, sourceUse: resolvedUse }, sourceUses: mergedUses,
     }),
   ], {
     kind: 'restore_edge', originalEdge: claim, originalPurpose: purposeOf(target.purpose),
-    repointedEdgeId, withdrawnEdgeId: green.targetId, fromTargetId,
+    repointedEdgeId, withdrawnEdgeId: targetId, fromTargetId,
   });
 }
 async function planGardeningDecision(
@@ -648,7 +652,7 @@ async function planGardeningUndo(
     return [createCmd];
   }
   if (undo.kind === 'restore_retired_edge') {
-    if (typeof undo.goneTargetId === 'string' && isGone(entries.get(undo.goneTargetId))) conflict('原目标仍不可用，无法重建这条边。');
+    if (typeof undo.goneTargetId === 'string' && !liveEntry(entries, undo.goneTargetId)) conflict('原目标仍不可用，无法重建这条边。');
     return [await restoreEdge('undo-retire')];
   }
   if (undo.kind === 'undo_alias') {

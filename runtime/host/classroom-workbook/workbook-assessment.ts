@@ -3,26 +3,20 @@ import { resolveCodeSandboxRunner } from '@mangekyo/executor-code-sandbox';
 import { completionUsage } from '@mangekyo/executor-llm-transport';
 import { auditFromLedgerMeta } from '@mangekyo/executor-llm-transport/routing';
 import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
-import { assessWithAgent } from '@mangekyo/teaching/skills/assessment-skill';
+import { assessWithAgent, type Assessment } from '@mangekyo/teaching/skills/assessment-skill';
 import { gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
 import { failWork, readReadyWork, readWork, requestCatalogedWork, runEffect, type WorkRef } from '@mangekyo/kernel/host-api';
 import type { ReadVerifiedAssessmentPublicationEvidence } from '@mangekyo/module-activity/views/assessment-publication';
 import { evaluateCodeSandboxCriterion, isSandboxBankCriterion, type CodeSandboxRunner } from '@mangekyo/module-activity/views/code-sandbox-assessment';
 import {
-  evaluateBankCriterion,
-  frozenWorkbookSubmission,
-  isLocalQuestionCriterion,
+  evaluateBankCriterion, frozenWorkbookSubmission, isLocalQuestionCriterion,
 } from '@mangekyo/module-activity/views/question-assessment';
 import * as wb from '@mangekyo/module-activity/views/workbook-assessment-values';
+import type { AssessmentCriterion, AssessmentItem } from '@mangekyo/module-content/views/assessment';
 import type { WorkbookAttachmentEvidence } from '@mangekyo/module-activity/views/workbook-attachments';
 import {
-  mayAssessItem,
-  workbookAttempt,
-  workbookAttemptType,
-  workbookFormalAssessmentType,
-  workbookPaper,
-  workbookPaperType,
+  mayAssessItem, workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaper, workbookPaperType,
   type WorkbookDraft,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { dispatchLockedEffect, loadSettings, RequestError, runAuthorizedModelRoute, storageRead } from '../core/index.ts';
@@ -31,7 +25,6 @@ import {
   assessmentExecutionFailed, assessmentInputsBlocked, authorizeBankBasis, formalAssessmentSlotKey, isAssessmentReadFailure,
   type AssessmentScope,
 } from '../core/workbook-assessment-read.ts';
-
 
 export async function registerFormalAssessment(
   tx: k.DbTransaction,
@@ -46,17 +39,64 @@ export async function registerFormalAssessment(
     releaseEpoch: release.accessEpoch,
     submissionEpoch: submission.accessEpoch,
   };
-  await requestCatalogedWork(
-    tx,
-    tick,
-    {
-      slotType: policy.slot.type,
-      slotKey: formalAssessmentSlotKey(policy.slot.type, scope.releaseRef, scope.submissionRef),
-      deriver: policy.deriver,
-    },
-    JSON.stringify(scope),
-  );
+  const slotType = policy.slot.type;
+  const slotKey = formalAssessmentSlotKey(slotType, scope.releaseRef, scope.submissionRef);
+  await requestCatalogedWork(tx, tick, { slotType, slotKey, deriver: policy.deriver }, JSON.stringify(scope));
 }
+
+function verdictPoints(verdict: Assessment['verdict'], maximum: number | null) {
+  if (maximum === null || verdict === 'correct') return maximum;
+  return verdict === 'partial' ? Math.round((maximum / 2) * 100) / 100 : 0;
+}
+
+const scoreWithAgent: WorkbookAssessmentRoute['score'] = async (
+  { providerEffectId, prompt, rubric, maximum, answer, moduleScope, requiredActor, criterionRef, paragraphs },
+  dispatch,
+): Promise<k.Json> => {
+  const { result, servedModelAudit } = await runAuthorizedModelRoute('assessment', async (route, audit) => {
+    const hop = audit(undefined).fallbackHop;
+    const assessed = await assessWithAgent(
+      {
+        question: prompt,
+        rubric: maximum !== null ? `总分 ${maximum} 分\n${rubric}` : rubric,
+        answer,
+        ...(moduleScope ? { moduleScope } : {}),
+        ...(requiredActor ? { requiredActor } : {}),
+        ...(criterionRef && paragraphs ? { criterionRef, paragraphs } : {}),
+      },
+      {
+        provider: route.provider,
+        requireDispatch: true,
+        onProgress: async () => {},
+        runEffect: async (step, invoke) =>
+          invoke(`${providerEffectId}-${hop}-${step.index}`, send => dispatch(send, route.authorize)),
+      },
+    );
+    return {
+      result: { result: assessed, servedModelAudit: audit(assessed.reportedModel) },
+      ...(assessed.reportedModel ? { servedModel: assessed.reportedModel } : {}),
+    };
+  });
+  const modelReceipt = {
+    reportedModel: result.reportedModel || servedModelAudit.requestedModel || 'default-assessment',
+    servedModelAudit,
+    ...(result.usage ? { usage: result.usage } : {}),
+  };
+  if (result.verdict === 'pending') return { state: 'insufficient-evidence', ...modelReceipt };
+  const earned = result.score?.earned ?? verdictPoints(result.verdict, maximum);
+  const quote = result.evidence[0]?.trim() || answer.trim().slice(0, 160);
+  return {
+    state: maximum === null ? 'qualitative' : 'scored',
+    ...modelReceipt,
+    feedback: result.feedback || '已按评分标准完成评阅。',
+    ...(quote ? { quote } : {}),
+    ...(result.materialEvidence
+      ? { materialEvidence: result.materialEvidence.map(link => ({ ...link, charSpan: [...link.charSpan] })) }
+      : {}),
+    ...(earned !== null ? { earned } : {}),
+    ...(result.errorStage ? { error_stage: result.errorStage } : {}),
+  };
+};
 
 export function createDefaultWorkbookAssessmentHost(): WorkbookAssessmentHost {
   return {
@@ -67,62 +107,7 @@ export function createDefaultWorkbookAssessmentHost(): WorkbookAssessmentHost {
       return {
         id: routeId,
         reserve: async (_tx, charge) => charge.maxOutputTokens > 0 && charge.inputBytes <= 256 * 1024,
-        async score(
-          { providerEffectId, prompt, rubric, maximum, answer, moduleScope, requiredActor, criterionRef, paragraphs },
-          dispatch,
-        ): Promise<k.Json> {
-          const { result, servedModelAudit } = await runAuthorizedModelRoute('assessment', async (route, audit) => {
-            const hop = audit(undefined).fallbackHop;
-            const assessed = await assessWithAgent(
-              {
-                question: prompt,
-                rubric: maximum !== null ? `总分 ${maximum} 分\n${rubric}` : rubric,
-                answer,
-                ...(moduleScope ? { moduleScope } : {}),
-                ...(requiredActor ? { requiredActor } : {}),
-                ...(criterionRef && paragraphs ? { criterionRef, paragraphs } : {}),
-              },
-              {
-                provider: route.provider,
-                requireDispatch: true,
-                onProgress: async () => {},
-                runEffect: async (step, invoke) =>
-                  invoke(`${providerEffectId}-${hop}-${step.index}`, send => dispatch(send, route.authorize)),
-              },
-            );
-            return {
-              result: { result: assessed, servedModelAudit: audit(assessed.reportedModel) },
-              ...(assessed.reportedModel ? { servedModel: assessed.reportedModel } : {}),
-            };
-          });
-          const modelReceipt = {
-            reportedModel: result.reportedModel || servedModelAudit.requestedModel || 'default-assessment',
-            servedModelAudit,
-            ...(result.usage ? { usage: result.usage } : {}),
-          };
-          if (result.verdict === 'pending') return { state: 'insufficient-evidence', ...modelReceipt };
-          const earned =
-            result.score?.earned ??
-            (maximum !== null
-              ? result.verdict === 'correct'
-                ? maximum
-                : result.verdict === 'partial'
-                  ? Math.round((maximum / 2) * 100) / 100
-                  : 0
-              : null);
-          const quote = result.evidence[0]?.trim() || answer.trim().slice(0, 160);
-          return {
-            state: maximum === null ? 'qualitative' : 'scored',
-            ...modelReceipt,
-            feedback: result.feedback || '已按评分标准完成评阅。',
-            ...(quote ? { quote } : {}),
-            ...(result.materialEvidence
-              ? { materialEvidence: result.materialEvidence.map(link => ({ ...link, charSpan: [...link.charSpan] })) }
-              : {}),
-            ...(earned !== null ? { earned } : {}),
-            ...(result.errorStage ? { error_stage: result.errorStage } : {}),
-          };
-        },
+        score: scoreWithAgent,
       };
     },
   };
@@ -167,6 +152,12 @@ const maxOutputTokens = 512;
 export const prepareWorkbookRelease = (value: unknown, paperId: k.FactId, draft: WorkbookDraft) =>
   wb.prepareWorkbookRelease(value, paperId, draft, text => createHash('sha256').update(text).digest('hex'));
 
+function verifyPublication(paper: ReturnType<typeof workbookPaper>, evidence?: ReadVerifiedAssessmentPublicationEvidence) {
+  const review = wb.checkWorkbookPublication(paper, evidence);
+  if (review?.state === 'needs-review')
+    throw new RequestError(409, '发放需要独立核验。' + review.issues.map(issue => issue.reason).join(' '));
+}
+
 export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = {}) {
   const { runCodeSandbox, ...withoutRunner } = host;
   const resolved = runCodeSandbox === undefined ? undefined : resolveCodeSandboxRunner(process.env, runCodeSandbox);
@@ -176,26 +167,20 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
   const afterFactsChanged: k.CommandHooks['onFactsChanged'] = async (tx, tick, changes) => {
     const read = storageRead(tx);
     for (const { ref, kind, factType } of changes) {
-      if (factType === workbookPaperType && kind === 'create') {
-        const review = wb.checkWorkbookPublication(
-          workbookPaper((await read.fact(ref.id, { mode: 'following' })).value),
-          safeHost.readVerifiedEvidence,
-        );
-        if (review?.state === 'needs-review')
-          throw new RequestError(409, '发放需要独立核验。' + review.issues.map(issue => issue.reason).join(' '));
-      }
-      if (factType !== workbookAttemptType || (kind !== 'create' && kind !== 'correct')) continue;
+      const publish = factType === workbookPaperType && kind === 'create';
+      const assess = factType === workbookAttemptType && (kind === 'create' || kind === 'correct');
+      if (!publish && !assess) continue;
       const fact = await read.fact(ref.id, { mode: 'following' });
-      const attempt = workbookAttempt(fact.value);
-      const release = attempt.paper.assessmentRelease;
-      if (release)
-        await registerFormalAssessment(
-          tx,
-          tick,
-          wb.workbookAssessmentPolicyFor(attempt.paper),
-          await read.fact(release.releaseRef.id, { mode: 'pinned', rev: release.releaseRef.rev }),
-          fact,
-        );
+      if (publish) {
+        verifyPublication(workbookPaper(fact.value), safeHost.readVerifiedEvidence);
+        continue;
+      }
+      const { paper } = workbookAttempt(fact.value);
+      const release = paper.assessmentRelease?.releaseRef;
+      if (!release) continue;
+      const policy = wb.workbookAssessmentPolicyFor(paper);
+      const frozen = await read.fact(release.id, { mode: 'pinned', rev: release.rev });
+      await registerFormalAssessment(tx, tick, policy, frozen, fact);
     }
   };
   const execute = async (ref: WorkRef, terminalFailure = false) => {
@@ -229,126 +214,103 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
       if (sealed.kind !== 'sealed') return;
       const submit = (value: unknown) => submitCandidate(checkedDb, ref, activePolicy, sealed.id, value, propagation);
       if (terminalFailure) return void (await submit({ kind: 'failed', reason: assessmentExecutionFailed }));
-      const {
-        release,
-        submission,
-        questions,
-        questionAttachments,
-        consent: granted,
-        independent,
-      } = sealed.plan.data as wb.FrozenWorkbookAssessmentInputs;
+      const { release, submission, questions, questionAttachments, consent, independent } =
+        sealed.plan.data as wb.FrozenWorkbookAssessmentInputs;
       const authorize = async (tx: k.ReadTransaction) => {
         if (isBank) await authorizeBankBasis(tx, scope.releaseRef);
         if (!(await readReadyWork(tx, ref)) || !(await manifestValid(tx, sealed.manifest))) throw new wb.AssessmentInputUnavailable();
       };
+      const answers = Map.groupBy(submission.answers, entry => entry.itemId);
+      const evaluate = async (item: AssessmentItem, criterion: AssessmentCriterion): Promise<wb.WorkbookEvaluation> => {
+        if (isBank && isLocalQuestionCriterion(criterion)) {
+          if (!isSandboxBankCriterion(criterion)) return { outcome: evaluateBankCriterion(item, criterion, submission) };
+          await db.snapshot(learnerScope, authorize);
+          return { outcome: await evaluateCodeSandboxCriterion(item, criterion, submission, safeHost.runCodeSandbox) };
+        }
+        const { itemId } = item;
+        const key = { itemId, criterionId: criterion.criterionId };
+        const answer = answers.get(itemId)?.[0]?.value;
+        const attachments = questionAttachments?.[itemId];
+        if (answer?.kind !== 'text' && !(answer?.kind === 'attachment' && attachments?.length))
+          return { outcome: { ...key, state: 'unsubmitted', reason: '未交此作答位。' } };
+        const { routeId } = criterion.parameters as { routeId: string };
+        if (!mayAssessItem(consent, itemId)) return { outcome: { ...key, state: 'blocked', reason: '本次提交缺少外发评阅授权。' } };
+        const route = await safeHost.resolveAssessmentRoute?.(routeId);
+        if (!route || routeId !== route.id) return { outcome: { ...key, state: 'blocked', reason: '自动评估路由或凭据不可用。' } };
+        const { prompt, rubric } = questions[itemId]!;
+        const constraints = wb.workbookGradingConstraints([criterion], prompt);
+        const input = {
+          prompt,
+          rubric,
+          ...key,
+          ...constraints,
+          answer: answer.kind === 'text' ? answer.value : '',
+          ...(attachments?.length ? { attachments } : {}),
+          maximum: criterion.maximum,
+          maxOutputTokens,
+        };
+        const authorizeSend = async (tx: k.ReadTransaction) => {
+          await authorize(tx);
+          await wb.assertWorkbookAssessmentConsent(k.createCommandReadContext(tx, activePolicy.purpose), scope, itemId);
+        };
+        const effect = await runEffect(
+          db,
+          {
+            learner,
+            ownerKind: 'derivation',
+            ownerId: sealed.id,
+            stepKey: JSON.stringify([itemId, criterion.criterionId]),
+            label: 'workbook-assessment',
+            input: { ...input, evaluator: criterion.evaluator, routeId },
+          },
+          async (providerEffectId, checkDispatch) => {
+            const allow = await k.withLearnerLock(db, learnerScope, async tx => {
+              await authorizeSend(tx);
+              return route.reserve(tx, {
+                learner,
+                providerEffectId,
+                maxOutputTokens,
+                inputBytes: new TextEncoder().encode(JSON.stringify(input)).byteLength,
+              });
+            });
+            if (!allow) return { providerEffectId, result: null, denied: true };
+            const dispatch: WorkbookAssessmentDispatch = (send, authorizeRoute) =>
+              dispatchLockedEffect(
+                db,
+                learner,
+                checkDispatch,
+                async tx => {
+                  await authorizeSend(tx);
+                  await authorizeRoute?.();
+                },
+                send,
+                started => started,
+              );
+            const { itemId: _, ...scoringInput } = input;
+            const scored = await dispatch(() => route.score({ providerEffectId, ...scoringInput }, dispatch));
+            const metadata = scored as { usage?: unknown; servedModelAudit?: unknown } | null;
+            const usage = completionUsage(metadata?.usage);
+            const servedModelAudit = auditFromLedgerMeta(metadata?.servedModelAudit);
+            return {
+              providerEffectId,
+              result: wb.boundedWorkbookReply(scored),
+              denied: false,
+              ...(usage ? { usage } : {}),
+              ...(servedModelAudit ? { servedModelAudit } : {}),
+            };
+          },
+          authorizeSend,
+          independent ? { manifest: sealed.manifest, work: ref } : undefined,
+        );
+        const evaluation = wb.workbookEvaluation(
+          key, criterion, input.answer, routeId, effect as Parameters<typeof wb.workbookEvaluation>[4],
+          Boolean(attachments?.length), constraints,
+        );
+        return { ...evaluation, constraints };
+      };
       const evaluated: wb.WorkbookEvaluation[] = [];
       for (const item of release.items) {
-        const { itemId } = item;
-        const answer = submission.answers.find(entry => entry.itemId === itemId)?.value;
-        const attachments = questionAttachments?.[itemId];
-        for (const criterion of item.criteria) {
-          if (isBank && isLocalQuestionCriterion(criterion)) {
-            const sandbox = isSandboxBankCriterion(criterion);
-            if (sandbox) await db.snapshot(learnerScope, authorize);
-            evaluated.push({
-              outcome: sandbox
-                ? await evaluateCodeSandboxCriterion(item, criterion, submission, safeHost.runCodeSandbox)
-                : evaluateBankCriterion(item, criterion, submission),
-            });
-            continue;
-          }
-          const key = { itemId, criterionId: criterion.criterionId };
-          if (answer?.kind !== 'text' && !(answer?.kind === 'attachment' && attachments?.length)) {
-            evaluated.push({ outcome: { ...key, state: 'unsubmitted', reason: '未交此作答位。' } });
-            continue;
-          }
-          const { routeId } = criterion.parameters as { routeId: string };
-          const consent = mayAssessItem(granted, itemId);
-          const route = consent ? await safeHost.resolveAssessmentRoute?.(routeId) : null;
-          if (!route || routeId !== route.id) {
-            evaluated.push({
-              outcome: { ...key, state: 'blocked', reason: !consent ? '本次提交缺少外发评阅授权。' : '自动评估路由或凭据不可用。' },
-            });
-            continue;
-          }
-          const { prompt, rubric } = questions[itemId]!;
-          const constraints = wb.workbookGradingConstraints([criterion], prompt);
-          const input = {
-            prompt,
-            rubric,
-            ...key,
-            ...constraints,
-            answer: answer?.kind === 'text' ? answer.value : '',
-            ...(attachments?.length ? { attachments } : {}),
-            maximum: criterion.maximum,
-            maxOutputTokens,
-          };
-          const authorizeSend = async (tx: k.ReadTransaction) => {
-            await authorize(tx);
-            await wb.assertWorkbookAssessmentConsent(k.createCommandReadContext(tx, activePolicy.purpose), scope, itemId);
-          };
-          const effect = await runEffect(
-            db,
-            {
-              learner,
-              ownerKind: 'derivation',
-              ownerId: sealed.id,
-              stepKey: JSON.stringify([itemId, criterion.criterionId]),
-              label: 'workbook-assessment',
-              input: { ...input, evaluator: criterion.evaluator, routeId },
-            },
-            async (providerEffectId, checkDispatch) => {
-              const allow = await k.withLearnerLock(db, learnerScope, async tx => {
-                await authorizeSend(tx);
-                return route.reserve(tx, {
-                  learner,
-                  providerEffectId,
-                  maxOutputTokens,
-                  inputBytes: new TextEncoder().encode(JSON.stringify(input)).byteLength,
-                });
-              });
-              if (!allow) return { providerEffectId, result: null, denied: true };
-              const dispatch: WorkbookAssessmentDispatch = (send, authorizeRoute) =>
-                dispatchLockedEffect(
-                  db,
-                  learner,
-                  checkDispatch,
-                  async tx => {
-                    await authorizeSend(tx);
-                    await authorizeRoute?.();
-                  },
-                  send,
-                  started => started,
-                );
-              const { itemId: _, ...scoringInput } = input;
-              const scored = await dispatch(() => route.score({ providerEffectId, ...scoringInput }, dispatch));
-              const metadata = scored as { usage?: unknown; servedModelAudit?: unknown } | null;
-              const usage = completionUsage(metadata?.usage);
-              const servedModelAudit = auditFromLedgerMeta(metadata?.servedModelAudit);
-              return {
-                providerEffectId,
-                result: wb.boundedWorkbookReply(scored),
-                denied: false,
-                ...(usage ? { usage } : {}),
-                ...(servedModelAudit ? { servedModelAudit } : {}),
-              };
-            },
-            authorizeSend,
-            independent ? { manifest: sealed.manifest, work: ref } : undefined,
-          );
-          evaluated.push({
-            ...wb.workbookEvaluation(
-              key,
-              criterion,
-              input.answer,
-              routeId,
-              effect as Parameters<typeof wb.workbookEvaluation>[4],
-              Boolean(attachments?.length),
-              constraints,
-            ),
-            constraints,
-          });
-        }
+        for (const criterion of item.criteria) evaluated.push(await evaluate(item, criterion));
       }
       await submit({ kind: 'value', value: wb.workbookAssessmentValue(release, submission, evaluated) });
     } catch (error) {

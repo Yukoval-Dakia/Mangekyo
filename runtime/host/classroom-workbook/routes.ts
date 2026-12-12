@@ -4,7 +4,7 @@ import {
   canonicalJsonString, createCommandReadContext, factId, isFactUnavailable, LifecycleError,
   listActiveFactsByTypes, mapKernelError, parseManifest, readEffectiveDerivation, readFactCommandBirth, snapshotFactReaders,
   type CanonicalEvidenceSliceV1, type CommandHooks, type Db, type DurableJobManager, type ExternalSourceCheck,
-  type FactId, type ModelCompetitionOutputV1, type ReadTransaction,
+  type FactId, type FactSnapshot, type ModelCompetitionOutputV1, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned } from '@mangekyo/kernel/host-api';
 import type { ClassroomOperation } from '@mangekyo/module-activity/views/classroom-values';
@@ -20,6 +20,7 @@ import {
   practiceInput, practiceSubmission, ridingPaper, ridingPracticeCommand, ridingPracticePurpose, ridingPracticeType,
 } from '@mangekyo/module-activity/views/practice-values';
 import type { PracticeAttempt, PracticeView } from '@mangekyo/module-activity/views/practice';
+import { tryOr } from '@mangekyo/module-activity/views/validation';
 import {
   parseWorkbookAttachmentMultipart, workbookAttachmentErrorStatus, workbookAttachmentFileLimit,
 } from '@mangekyo/module-activity/views/workbook-attachments';
@@ -38,8 +39,11 @@ import {
 import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import {
   applyAssetQuestionSolutions, parseAsset, questionContractHints, questionPrompt, resolveQuestionSharedMaterials,
+  type QuestionSolutionFields,
 } from '@mangekyo/module-content/views/asset-contract';
-import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { readAuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { compact } from '@mangekyo/module-content/views/parse';
+import { questionVerificationKey, questionVerificationType } from '@mangekyo/module-content/views/question-verification';
 import { mapDisplayedQuestionNumbers, ulidCursorPattern } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { isModelCompetitionOutput, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
@@ -71,6 +75,7 @@ import { actOnArtifact, readCalcArtifactById } from './presentation-store.ts';
 import type { openPracticeAdmission } from './sealed-practice.ts';
 import {
   grantsPurpose, loadWorkbookAttempt, manifestValidFor, openFact, openUnconfirmedHost, parseUlid, scanTypedFacts, sendPrivateBinary,
+  type FactReader,
 } from './shared.ts';
 import type { openTakeaway } from './takeaway.ts';
 import { workbookAppealRoutePack } from './workbook-appeal.ts';
@@ -139,6 +144,16 @@ function examPacingRoutePack(db: Db, deps: { readonly pythonHost?: { derive: Exa
     });
 }
 
+async function confirmedSolutionDisplay(tx: ReadTransaction, fact: FactSnapshot, paper: string, attempt: string) {
+  const display = tryOr(() => workbookPresentation(fact.value));
+  if (display?.kind !== 'solution' || display.phase !== 'displayed' ||
+    display.paper.id !== paper || display.submission?.id !== attempt) return;
+  const birth = await readFactCommandBirth(tx, fact.ref.id, {
+    rev: 1, factType: workbookPresentationType, commandTypes: [recordWorkbookPresentationCommand], author: 'learner',
+  });
+  return birth && canonicalJsonString(birth.data) === canonicalJsonString(fact.value) ? display : undefined;
+}
+
 export function readWorkbookDisplayAccess(db: Db, paper: string, attempt: string, after: string | null) {
   if (after !== null && !ulidCursorPattern.test(after)) throw new RequestError(400, '展示记录翻页位置无效。');
   const host = studioHost(db);
@@ -147,9 +162,8 @@ export function readWorkbookDisplayAccess(db: Db, paper: string, attempt: string
     try {
       const { attempt: work } = await loadWorkbookAttempt(storageRead(tx), factId(paper), factId(attempt), unavailableMsg);
       const items: { id: FactId; rev: number; teaching: boolean; paperRev: number; numbers: number[] }[] = [];
-      let hasMore = false;
       let cursor = after ? factId(after) : undefined;
-      while (!hasMore) {
+      for (;;) {
         const { rows } = await listActiveFactsByTypes(tx, {
           types: [workbookPresentationType],
           purpose: 'storage',
@@ -161,30 +175,9 @@ export function readWorkbookDisplayAccess(db: Db, paper: string, attempt: string
         await read.preloadFollowing(rows.map(row => row.id));
         for (const { id } of rows) {
           const fact = await read.fact(id, { mode: 'following' });
-          let display: ReturnType<typeof workbookPresentation>;
-          try {
-            display = workbookPresentation(fact.value);
-          } catch {
-            continue;
-          }
-          if (
-            display.kind !== 'solution' ||
-            display.phase !== 'displayed' ||
-            display.paper.id !== paper ||
-            display.submission?.id !== attempt
-          )
-            continue;
-          const birth = await readFactCommandBirth(tx, id, {
-            rev: 1,
-            factType: workbookPresentationType,
-            commandTypes: [recordWorkbookPresentationCommand],
-            author: 'learner',
-          });
-          if (!birth || canonicalJsonString(birth.data) !== canonicalJsonString(fact.value)) continue;
-          if (items.length === 20) {
-            hasMore = true;
-            break;
-          }
+          const display = await confirmedSolutionDisplay(tx, fact, paper, attempt);
+          if (!display) continue;
+          if (items.length === 20) return { items, next: items.at(-1)!.id };
           items.push({
             id,
             rev: fact.ref.rev,
@@ -196,7 +189,7 @@ export function readWorkbookDisplayAccess(db: Db, paper: string, attempt: string
         if (rows.length < 100) break;
         cursor = rows.at(-1)!.id;
       }
-      return { items, next: hasMore ? items.at(-1)!.id : null };
+      return { items, next: null };
     } catch (error) {
       if (isFactUnavailable(error)) throw new RequestError(404, unavailableMsg);
       throw error;
@@ -206,20 +199,14 @@ export function readWorkbookDisplayAccess(db: Db, paper: string, attempt: string
 
 const faultBacktraces = (attemptId: string, data: unknown): FaultBacktraceMistakeSource[] => {
   const feedback = (data as { feedback?: { questionId?: string; result?: string; errorStage?: string }[] } | null)?.feedback;
-  return Array.isArray(feedback)
-    ? feedback.flatMap(row =>
-        (row?.result === 'incorrect' || row?.result === 'partial') && typeof row.questionId === 'string'
-          ? [
-              {
-                attemptId,
-                itemId: row.questionId,
-                verdict: row.result,
-                ...(typeof row.errorStage === 'string' ? { errorStage: row.errorStage } : {}),
-              },
-            ]
-          : [],
-      )
-    : [];
+  if (!Array.isArray(feedback)) return [];
+  return feedback.flatMap(row => {
+    if ((row?.result !== 'incorrect' && row?.result !== 'partial') || typeof row.questionId !== 'string') return [];
+    return [{
+      attemptId, itemId: row.questionId, verdict: row.result,
+      ...(typeof row.errorStage === 'string' ? { errorStage: row.errorStage } : {}),
+    }];
+  });
 };
 
 export async function loadFaultPatternsForLearner(db: Db, conceptId?: string) {
@@ -233,13 +220,8 @@ export async function loadFaultPatternsForLearner(db: Db, conceptId?: string) {
       limit: 60,
       ...(conceptId ? { jsonField: ['conceptId', conceptId] as const } : {}),
     })) {
-      let crystal: ReturnType<typeof mistakeCrystal>;
-      try {
-        crystal = mistakeCrystal(snap.value);
-      } catch {
-        continue;
-      }
-      if (crystal.withdrawn) continue;
+      const crystal = tryOr(() => mistakeCrystal(snap.value));
+      if (!crystal || crystal.withdrawn) continue;
       const evidence = await Promise.all(
         crystal.sourceRefs.map(async ref => {
           const source = await openFact(read, ref.id, { mode: 'pinned', rev: ref.rev });
@@ -300,6 +282,82 @@ export const faultPatternRoutePack =
       loadFaultPatternsForLearner(db, url.searchParams.get('conceptId')?.trim() || undefined),
     );
 
+async function loadQuickPaperGraph(tx: ReadTransaction, check: ExternalSourceCheck, nodeId: FactId) {
+  const read = snapshotFactReaders(tx)('storage', () => true);
+  const gated = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true, base: read });
+  const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing));
+  if (!graph.nodes.some(node => node.id === nodeId)) throw new RequestError(404, '找不到这个知识点。');
+  const prereqs = graph.edges.flatMap(edge => edge.kind === 'prereq_of' && edge.toId === nodeId ? [edge.fromId] : []);
+  const scope = new Set([nodeId, ...prereqs]);
+  const links = graph.questionConceptLinks.filter(link => scope.has(link.conceptId));
+  const seen = new Set(links.map(link => `${link.questionId}:${link.conceptId}`));
+  const { rows } = await listActiveFactsByTypes(tx, { types: ['content.asset'], purpose: 'storage', limit: 256 });
+  for (const row of rows) {
+    const opened = await openFact(gated, row.id);
+    if (opened?.type !== 'content.asset') continue;
+    const asset = tryOr(() => parseAsset(opened.value));
+    if (asset?.kind !== 'question' || !asset.assessment_contract?.length) continue;
+    const { id, rev } = opened.ref;
+    for (const kcId of questionContractHints(asset).kcIds) {
+      const conceptId = factId(kcId);
+      const key = `${id}:${conceptId}`;
+      if (!scope.has(conceptId) || seen.has(key)) continue;
+      seen.add(key);
+      links.push({ questionId: id, questionRev: rev, conceptId, edgeRef: { id, rev, type: opened.type } });
+    }
+  }
+  return { gated, graph: { ...graph, questionConceptLinks: links } };
+}
+
+async function quickPaperContent(gated: FactReader, opened: FactSnapshot, materialIds: Set<FactId>) {
+  if (opened.type === 'activity.workspaceEntry') {
+    const { kind, body, answer, rubric } = workspaceEntry(opened.value);
+    if (kind !== 'question' || !body.trim()) return;
+    return { question: { kind: opened.type, prompt: body, ...compact({ answer, rubric }) } as const };
+  }
+  if (opened.type !== 'content.asset') return;
+  const asset = parseAsset(opened.value);
+  for (const basis of asset.basis ?? []) if (basis.type === 'activity.textMaterial') materialIds.add(basis.id);
+  if (asset.kind !== 'question') return;
+  const prompt = questionPrompt(asset);
+  if (!prompt.trim()) return;
+  const sharedMaterials = await resolveQuestionSharedMaterials(gated, asset);
+  if (sharedMaterials.length !== asset.blocks.filter(block => block.body.kind === 'sharedMaterial').length) return;
+  const { answer, rubric } = questionContractHints(asset);
+  return {
+    question: { kind: opened.type, prompt, ...(sharedMaterials.length ? { sharedMaterials } : {}) } as const,
+    solution: compact({ answer: answer || undefined, rubric: rubric || undefined }),
+  };
+}
+
+async function loadQuickPaperQuestions(tx: ReadTransaction, gated: FactReader, links: readonly QuestionConceptLink[]) {
+  const questions: NodePracticeQuestion[] = [];
+  const byQuestion = Map.groupBy(links, link => link.questionId);
+  const materialIds = new Set<FactId>();
+  const solutions = new Map<FactId, QuestionSolutionFields>();
+  const verifiedQuestionIds = new Set<FactId>();
+  const slotReader = readCurrentQuestionVerification(tx);
+  for (const [id, related] of byQuestion) {
+    const opened = await openFact(gated, id);
+    if (!opened) continue;
+    const content = await quickPaperContent(gated, opened, materialIds);
+    if (!content) continue;
+    const conceptIds = [...new Set(related.map(link => link.conceptId))];
+    questions.push({ id, rev: opened.ref.rev, conceptIds, ...content.question });
+    if (!content.solution) continue;
+    solutions.set(opened.ref.id, content.solution);
+    const slot = await slotReader<{ status?: string }>(
+      { learner: tx.learner, type: questionVerificationType, key: questionVerificationKey(opened.ref) },
+      { mode: 'following' },
+    ).catch(() => null);
+    if (slot?.outcome.kind === 'value' && slot.outcome.value.status === 'ready') verifiedQuestionIds.add(opened.ref.id);
+  }
+  const intakes = await Promise.all([...materialIds].map(id => openFact(gated, intakeIdFor(id))));
+  const redPenIds = await collectRedPenQuestionIds(intakes.map(doc => doc?.value));
+  for (const [i, q] of questions.entries()) if (redPenIds.has(q.id)) questions[i] = { ...q, isRedPenError: true };
+  return { questions, byQuestion, solutions, verifiedQuestionIds };
+}
+
 export async function issueGraphQuickPaperResponse(
   db: Db,
   workbook: ReturnType<typeof openWorkbook>,
@@ -312,30 +370,8 @@ export async function issueGraphQuickPaperResponse(
   if ('error' in request) throw new RequestError(400, request.error);
   const { canonicalId, paperIds, count, durationMinutes } = request;
   const prepared = await openStudioEndpointHost(db).readGuarded(async (tx, check) => {
-    const read = snapshotFactReaders(tx)('storage', () => true);
-    const gated = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true, base: read });
-    const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing));
-    if (!graph.nodes.some(node => node.id === nodeId)) throw new RequestError(404, '找不到这个知识点。');
-    const prereqIds = graph.edges.filter(e => e.kind === 'prereq_of' && e.toId === nodeId).map(e => e.fromId);
-    const targetScopeIds = new Set<FactId>([nodeId, ...prereqIds]);
-    const links = graph.questionConceptLinks.filter(l => targetScopeIds.has(l.conceptId));
-    const seenLinkKeys = new Set(links.map(l => `${l.questionId}:${l.conceptId}`));
-    const assetRows = await listActiveFactsByTypes(tx, { types: ['content.asset'], purpose: 'storage', limit: 256 });
-    for (const row of assetRows.rows) {
-      const opened = await openFact(gated, row.id);
-      if (opened?.type !== 'content.asset') continue;
-      let asset;
-      try { asset = parseAsset(opened.value); } catch { continue; }
-      if (asset.kind !== 'question' || !asset.assessment_contract?.length) continue;
-      for (const kcId of questionContractHints(asset).kcIds) {
-        const cid = factId(kcId);
-        const lk = `${opened.ref.id}:${cid}`;
-        if (targetScopeIds.has(cid) && !seenLinkKeys.has(lk)) {
-          seenLinkKeys.add(lk);
-          links.push({ questionId: opened.ref.id, questionRev: opened.ref.rev, conceptId: cid, edgeRef: { id: opened.ref.id, rev: opened.ref.rev, type: 'content.asset' } });
-        }
-      }
-    }
+    const { gated, graph } = await loadQuickPaperGraph(tx, check, nodeId);
+    const links = graph.questionConceptLinks;
     const replay = await readNodeQuickPaperReplay(paperIds, links, id =>
       workbook.readPaperSnapshot(tx, factId(id)).then(
         snapshot => snapshot.paper,
@@ -344,49 +380,7 @@ export async function issueGraphQuickPaperResponse(
     );
     if (replay?.conflict) throw new RequestError(409, '原组题依据已撤回。');
     if (replay?.body) return { kind: 'replay' as const, body: replay.body };
-    const questions: NodePracticeQuestion[] = [];
-    const byQuestion = Map.groupBy(links, link => link.questionId);
-    const materialIds = new Set<FactId>();
-    const solutions = new Map<FactId, { readonly answer?: string; readonly rubric?: string }>();
-    const verifiedQuestionIds = new Set<FactId>();
-    const slotReader = readCurrentQuestionVerification(tx);
-    for (const [id, related] of byQuestion) {
-      const opened = await openFact(gated, id);
-      if (!opened) continue;
-      const conceptIds = [...new Set(related.map(link => link.conceptId))];
-      const source = { id, rev: opened.ref.rev, conceptIds };
-      if (opened?.type === 'content.asset') {
-        const asset = parseAsset(opened.value);
-        for (const source of asset.basis ?? []) if (source.type === 'activity.textMaterial') materialIds.add(source.id);
-        if (asset.kind === 'question') {
-          const prompt = questionPrompt(asset);
-          if (!prompt.trim()) continue;
-          const sharedMaterials = await resolveQuestionSharedMaterials(gated, asset);
-          if (sharedMaterials.length !== asset.blocks.filter(block => block.body.kind === 'sharedMaterial').length) continue;
-          const { answer, rubric } = questionContractHints(asset);
-          solutions.set(opened.ref.id, { ...(answer ? { answer } : {}), ...(rubric ? { rubric } : {}) });
-          const verSlot = await slotReader<{ status?: string }>(
-            { learner: tx.learner, type: 'content.questionVerification', key: `${opened.ref.id}:${opened.ref.rev}:0:4` },
-            { mode: 'following' },
-          ).catch(() => null);
-          if (verSlot?.outcome.kind === 'value' && verSlot.outcome.value.status === 'ready') verifiedQuestionIds.add(opened.ref.id);
-          questions.push({ ...source, kind: opened.type, prompt, ...(sharedMaterials.length ? { sharedMaterials } : {}) });
-        }
-      } else if (opened?.type === 'activity.workspaceEntry') {
-        const value = workspaceEntry(opened.value);
-        if (value.kind === 'question' && value.body.trim()) {
-          questions.push({
-            ...source, kind: opened.type, prompt: value.body,
-            ...(value.answer !== undefined ? { answer: value.answer } : {}),
-            ...(value.rubric !== undefined ? { rubric: value.rubric } : {}),
-          });
-        }
-      }
-    }
-    const redPenIds = await collectRedPenQuestionIds(
-      (await Promise.all([...materialIds].map(id => openFact(gated, intakeIdFor(id))))).map(d => d?.value),
-    );
-    for (const [i, q] of questions.entries()) if (redPenIds.has(q.id)) questions[i] = { ...q, isRedPenError: true };
+    const { questions, byQuestion, solutions, verifiedQuestionIds } = await loadQuickPaperQuestions(tx, gated, links);
     const evidence = await readConceptAttemptEvidence(tx, { ...storageRead(tx), fact: gated.fact }, links, isFactUnavailable);
     const mastery = projectBatchConceptMastery({
       asOf: new Date().toISOString(),
@@ -397,7 +391,7 @@ export async function issueGraphQuickPaperResponse(
       activeMisconceptionConceptIds: new Set(),
     });
     const legacyInput = buildNodePracticeInput({
-      graph: { ...graph, questionConceptLinks: links },
+      graph,
       nodeId,
       masteryByConcept: mastery,
       attempts: evidence.attempts,

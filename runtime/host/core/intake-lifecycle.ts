@@ -74,8 +74,49 @@ export function openIntakeObjects(
 
 const recObj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
-const hasBasisHit = (list: unknown, targets: ReadonlySet<string>) =>
-  Array.isArray(list) && list.some(w => targets.has(str(recObj(w)?.id) ?? ''));
+type ErasureData = ReturnType<typeof recObj>;
+const linked = (value: unknown, ids: ReadonlySet<string>) => ids.has(str(value) ?? '');
+const referencesSource = (d: ErasureData, erased: ReadonlySet<string>) =>
+  linked(d?.sourceId, erased) || (Array.isArray(d?.basis) && d.basis.some(w => linked(recObj(w)?.id, erased)));
+const referencesInput = (d: ErasureData, erased: ReadonlySet<string>) => {
+  const inputs = recObj(d?.manifest)?.inputs;
+  return Array.isArray(inputs) && inputs.some(input => recObj(input)?.kind === 'fact' && linked(recObj(input)?.id, erased));
+};
+
+function dependentMounts(
+  revisions: Awaited<ReturnType<typeof readFactRevHistory>>, turns: ReadonlySet<string>, erased: ReadonlySet<string>,
+) {
+  const mounts = new Set<string>();
+  const boundArtifacts = new Set<string>();
+  const annotations: string[] = [];
+  let shadows: { id: string; data: ErasureData }[] = [];
+  const addMount = (id: string, data: ErasureData) => {
+    if (mounts.has(id)) return;
+    mounts.add(id);
+    if (!Array.isArray(data?.calcBindings)) return;
+    for (const binding of data.calcBindings) {
+      const artifact = str(recObj(binding)?.artifactId);
+      if (artifact !== undefined) boundArtifacts.add(artifact);
+    }
+  };
+  for (const { factType, factId, data } of revisions) {
+    const d = recObj(data);
+    if (factType === 'activity.shadowObservation') shadows.push({ id: factId, data: d });
+    if (factType === 'activity.passageAnnotation' && referencesSource(d, erased)) annotations.push(factId);
+    if (factType === 'content.mountedArtifact' && (linked(d?.turnId, turns) || referencesInput(d, erased))) addMount(factId, d);
+  }
+  // 原顺序逐轮展开，前置的子观察要等下一轮才能跟随其父挂载。
+  let previous: number;
+  do {
+    previous = shadows.length;
+    shadows = shadows.filter(({ id, data }) => {
+      if (!linked(data?.mountId, mounts)) return true;
+      addMount(id, data);
+      return false;
+    });
+  } while (shadows.length && shadows.length < previous);
+  return { mounts, boundArtifacts, annotations };
+}
 
 export const teachingErasure: SessionErasure = {
   slotType,
@@ -94,9 +135,9 @@ export const teachingErasure: SessionErasure = {
     const sessionIds = [...new Set(allTurns.map(t => str(recObj(t.data)?.sessionId)).filter((s): s is string => Boolean(s)))];
     const originRevs = sessionIds.length ? await readFactRevHistory(tx, { learnerId: learner, factIds: sessionIds, rev: 1 }) : [];
     const matched = new Set(
-      originRevs.filter(o => rootSet.has(str(recObj(recObj(o.data)?.attachment)?.id) ?? '')).map(o => o.factId as string),
+      originRevs.filter(o => linked(recObj(recObj(o.data)?.attachment)?.id, rootSet)).map(o => o.factId as string),
     );
-    const turns = allTurns.filter(t => matched.has(str(recObj(t.data)?.sessionId) ?? '')).map(t => t.id as string);
+    const turns = allTurns.filter(t => linked(recObj(t.data)?.sessionId, matched)).map(t => t.id as string);
     return { turns, drafts: streamRows.map(r => ({ turn: r.turnId, manifest: r.manifest })) };
   },
   async clearDrafts(tx, learner, turns) {
@@ -108,59 +149,29 @@ export const teachingErasure: SessionErasure = {
     await deleteSessionEffects(tx, { learner, label: 'bus-passage-annotation', sourceIds: erased });
     const ownerAndErasedSet = new Set([...erased, ...owners]);
     const erasedSet = new Set(erased);
-    const currentTypes = [...new Set(['activity.studyTurn', calcArtifactFactType, 'content.calcArtifact'])];
+    const currentTypes = ['activity.studyTurn', calcArtifactFactType, 'content.calcArtifact'];
     const [currentRows, rev1Rows] = await Promise.all([
       readFactsWithRevs(tx, { learnerId: learner, types: currentTypes, includeRetracted: true, includeTombstoned: true }),
       readFactRevHistory(tx, {
         learnerId: learner, types: ['content.mountedArtifact', 'activity.shadowObservation', 'activity.passageAnnotation'], rev: 1,
       }),
     ]);
-    const affectedTurns = new Set<string>(ownerAndErasedSet);
+    const affectedTurns = new Set(ownerAndErasedSet);
+    const artifacts = [];
     for (const row of currentRows) {
-      if (row.type !== 'activity.studyTurn') continue;
       const d = recObj(row.data);
-      if (erasedSet.has(str(recObj(d?.attachment)?.id) ?? '') || ownerAndErasedSet.has(str(d?.sessionId) ?? '')) affectedTurns.add(row.id);
-    }
-    const mounts = new Set<string>();
-    const mountCalcArtifacts = new Set<string>();
-    const addMount = (id: string, d: Record<string, unknown> | null) => {
-      if (mounts.has(id)) return false;
-      mounts.add(id);
-      if (Array.isArray(d?.calcBindings)) {
-        for (const cb of d.calcBindings) if (typeof recObj(cb)?.artifactId === 'string') mountCalcArtifacts.add(recObj(cb)!.artifactId as string);
-      }
-      return true;
-    };
-    for (const r of rev1Rows) {
-      if (r.factType !== 'content.mountedArtifact') continue;
-      const d = recObj(r.data);
-      const inputs = recObj(d?.manifest)?.inputs;
-      const hitInput = Array.isArray(inputs) && inputs.some(i => recObj(i)?.kind === 'fact' && erasedSet.has(str(recObj(i)?.id) ?? ''));
-      if (affectedTurns.has(str(d?.turnId) ?? '') || hitInput) addMount(r.factId, d);
-    }
-    for (let grew = true; grew; ) {
-      grew = false;
-      for (const r of rev1Rows) {
-        if (r.factType !== 'activity.shadowObservation') continue;
-        const d = recObj(r.data);
-        if (mounts.has(str(d?.mountId) ?? '') && addMount(r.factId, d)) grew = true;
+      if (row.type === 'activity.studyTurn') {
+        if (linked(recObj(d?.attachment)?.id, erasedSet) || linked(d?.sessionId, ownerAndErasedSet)) affectedTurns.add(row.id);
+      } else {
+        artifacts.push({ id: row.id, data: d });
       }
     }
-    const result = new Set<string>(mounts);
-    for (const id of affectedTurns) if (!ownerAndErasedSet.has(id)) result.add(id);
-    for (const r of rev1Rows) {
-      if (r.factType !== 'activity.passageAnnotation') continue;
-      const d = recObj(r.data);
-      if (erasedSet.has(str(d?.sourceId) ?? '') || hasBasisHit(d?.basis, erasedSet)) result.add(r.factId);
-    }
-    for (const row of currentRows) {
-      if (row.type !== calcArtifactFactType && row.type !== 'content.calcArtifact') continue;
-      const d = recObj(row.data);
-      const hitSrcIds = Array.isArray(d?.sourceIds) && d.sourceIds.some(s => typeof s === 'string' && erasedSet.has(s));
-      if (
-        affectedTurns.has(str(d?.turnId) ?? '') || erasedSet.has(str(d?.sourceId) ?? '') ||
-        hitSrcIds || hasBasisHit(d?.basis, erasedSet) || mountCalcArtifacts.has(row.id)
-      ) result.add(row.id);
+    const { mounts, boundArtifacts, annotations } = dependentMounts(rev1Rows, affectedTurns, erasedSet);
+    const turns = [...affectedTurns].filter(id => !ownerAndErasedSet.has(id));
+    const result = new Set([...mounts, ...turns, ...annotations]);
+    for (const { id, data } of artifacts) {
+      const hit = Array.isArray(data?.sourceIds) && data.sourceIds.some(s => typeof s === 'string' && erasedSet.has(s));
+      if (linked(data?.turnId, affectedTurns) || referencesSource(data, erasedSet) || hit || boundArtifacts.has(id)) result.add(id);
     }
     return [...result];
   },
@@ -314,7 +325,8 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
           const material = await read.fact(root, { mode: 'following' });
           const doc = material.type === captureSourceType
             ? undefined : await read.fact(intakeIdFor(root), { mode: 'following' }).catch(() => undefined);
-          if (plainFactErasureTypes.has(material.type) || (material.type === materialType && !doc)) {
+          const plain = plainFactErasureTypes.has(material.type) || (material.type === materialType && !doc);
+          if (plain) {
             if (material.ref.rev !== rev) throw new LifecycleError(409, '记录已更新，请刷新后重试擦除。');
             return { ids: [root], commandTypes: [], hasObject: false };
           }

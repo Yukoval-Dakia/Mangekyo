@@ -1,4 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { factId, openDurableJobs } from '@mangekyo/kernel/host-api';
+import { defaultStored, flatten } from '@mangekyo/executor-llm-transport/settings';
+import * as authoring from '@mangekyo/teaching/authoring-shared';
+import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
+import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { zeroEffectCircuitState, type ZeroEffectOutcome } from '@mangekyo/module-companion/views/data-entropy';
 import { beatBudgetSplit } from '@mangekyo/module-companion/views/faculty-overview';
 import { directiveMatchesEvent, standingDirective } from '@mangekyo/module-companion/views/standing-directive';
@@ -6,7 +12,7 @@ import { parseFacultyCruiseOutput, type FacultyCruiseInput } from '../../../../e
 import { facultyBlindRehearsalSkill } from '../../../../executors/teaching/skills/faculty-blind-rehearsal-skill.ts';
 import { facultyRepresentationResearchSkill } from '../../../../executors/teaching/skills/faculty-representation-research-skill.ts';
 import {
-  dreamingAdmission, dreamingFailureCircuitState,
+  dreamingAdmission, dreamingFailureCircuitState, FACULTY_CHILD_JOB_KIND, openFacultyOrchestrator,
   type DreamingFailureRecord,
 } from '../faculty-orchestrator.ts';
 import {
@@ -103,6 +109,65 @@ describe('cruise output suppression and caps', () => {
   const nowDecision = (key: string) => ({
     decision: 'Now', dedupKey: key, goal: '修订旧讲义', scopeKey: `scope-${key}`, budgetUsd: 0.1, rationale: '发现旧讲义与新证据矛盾',
   });
+
+  it('only consumes committed watches and defers child mandates under zero budget', async ({ onTestFinished }) => {
+    await withLearnerDatabase(studioLearner, async db => {
+      const now = Date.parse('2026-12-05T00:00:00Z');
+      const modules = await loadStudioTestModules('companion');
+      const purpose = 'background-research';
+      const { send, sendAs } = studioTestCommands(db, modules, 'cruise', purpose);
+      const id = (key: string) => factId(stableId('cruise', key));
+      const mandate = id('mandate');
+      await send('companion.manageStandingDirective', 'mandate', {
+        id: mandate, action: 'create', text: '复核推理边界', match: { kind: 'any_delta' },
+      });
+      for (const key of ['declined', 'child']) {
+        await sendAs('companion.upsertOrchestratorWatch', key, {
+          id: id(key), dedupKey: key, trigger: { kind: 'on_timer' }, fireAtMs: now - 1_000,
+          expiresAtMs: now + 60_000, rationale: '到期复核边界',
+        }, 'companion');
+      }
+      const jobs = openDurableJobs(db, {
+        learner: studioLearner, handlers: { [FACULTY_CHILD_JOB_KIND]: { lane: 'bg-staff-speculative', run: async () => ({}) } },
+      });
+      const schedule = vi.fn(async () => false);
+      const faculty = openFacultyOrchestrator({
+        db, modules, jobs, flywheel: { schedule }, cruiseBudgetUsd: 0, now: () => now,
+        isResearchEnabled: async () => true, loadProvider: async () => flatten(defaultStored()),
+      });
+      const child = { ...nowDecision('child'), targetKind: 'textbook_page', mandateId: mandate };
+      const skill = vi.spyOn(authoring, 'runBackgroundSkill').mockResolvedValue({
+        usage: { model: 'offline', durationMs: 1 },
+        output: {
+          decisions: [
+            { ...child, dedupKey: 'declined', entrypoint: 'playbook-distiller' },
+            { ...child, dedupKey: 'unmatched', mandateId: id('missing') },
+            child,
+          ],
+          inquiryProposals: [],
+        },
+      });
+      onTestFinished(() => skill.mockRestore());
+      try {
+        const result = await faculty.advance({
+          orchestratorRef: faculty.requestOrchestratorRef(), cruiseAtMs: now,
+          wakeHint: { beat: 'fast', directiveIds: [mandate] },
+        }, new AbortController().signal);
+        expect(result).toEqual({ status: 'advanced', spawnedChildren: 1 });
+        expect(schedule).toHaveBeenCalledWith(expect.objectContaining({ entrypoint: 'playbook-distiller', budgetUsd: 0 }));
+        const host = studioHost(db);
+        const status = (key: string) => host.snapshot(async tx => (await host.read(tx, purpose).fact(id(key), { mode: 'following' })).value);
+        expect(await status('declined')).toMatchObject({ status: 'pending' });
+        expect(await status('child')).toMatchObject({ status: 'fired' });
+        expect(await status('mandate')).toMatchObject({ fireCount: 0 });
+        expect(await jobs.list({ kind: FACULTY_CHILD_JOB_KIND })).toMatchObject([{
+          input: { scopeKey: 'scope-child', mandateId: mandate, mandateRev: 1, budgetUsd: 0, zeroCostOnly: true },
+        }]);
+      } finally {
+        jobs.stop();
+      }
+    }, { postgres: false });
+  }, 20_000);
 
   it('suppresses decisions whose keys are dismissed or already watched', () => {
     const output = parseFacultyCruiseOutput({

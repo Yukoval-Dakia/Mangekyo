@@ -79,8 +79,8 @@ async function oldMistake(
   let checked = 0;
   for (const id of ids) {
     const older = await open(id, history);
-    if (!older || BigInt(older.birth.tick) >= attemptTick) continue;
-    if (!older.attempt.feedback.some(i => i.questionId === question.id && i.result === 'incorrect')) continue;
+    if (!older || BigInt(older.birth.tick) >= attemptTick ||
+        !older.attempt.feedback.some(i => i.questionId === question.id && i.result === 'incorrect')) continue;
     const revOrigin = await readFactOrigin(tx, older.fact.ref.id, older.fact.ref.rev);
     if (!revOrigin || BigInt(revOrigin.tick) >= turnTick) continue;
     const answer = older.birth.unchanged && older.paper.rev === attempt.paper.rev ? older.attempt.answers[question.id] : undefined;
@@ -127,7 +127,47 @@ export async function prepareFirstTurnJit(
   db: Db, learner: ReadTransaction['learner'], turn: string, submission: Turn,
   settings: RouteSettings, counter: StudioJitCounter, access: Access,
 ) {
-  let opened: Awaited<ReturnType<typeof collect>> | undefined;
+  async function collectMemory(
+    tx: ReadTransaction, read: ReturnType<ReturnType<typeof snapshotFactReaders>>,
+    turnTick: bigint | undefined, trialConcepts: readonly string[], extraBasis: WorkspaceWitness[],
+  ) {
+    const candidateIds = turnTick === undefined ? [] : await priorCandidates(tx, turnTick);
+    const held = candidateIds.length ? await listMemoryHolds(tx) : new Set<string>();
+    await read.preloadFollowing(candidateIds);
+    const captured: Partial<Record<keyof typeof textLimits, JitEvidence>> = {};
+    // Keep only witnesses across candidates. Their source snapshots can dwarf the candidate window.
+    const sources = purposeReader(tx, access.maySend);
+    const playbookCandidates = [];
+    async function supportFor(fact: FactSnapshot) {
+      if (fact.type === 'companion.mistakeCrystal')
+        return (await openCrystalWitnesses(fact, sources, held))?.map(s => witness(s, 'pinned'));
+      if (fact.type !== 'companion.claim') return [];
+      const support = await activeClaimSupport(tx, fact, Date.now(), submission.currentObject?.id, held);
+      return support?.every(f => access.maySend(f)) ? support.map(f => witness(f)) : undefined;
+    }
+    for (const id of candidateIds) {
+      const fact = await openFactWith(read, id);
+      if (!fact) continue;
+      const candidate = candidateSlot(fact, held);
+      if (!candidate) continue;
+      const { slot } = candidate;
+      if (slot === 'playbook') {
+        const recall = await readPlaybookRecall(
+          fact, Date.now(), async ref => held.has(ref.id) ? undefined : sources.reopen({ ...ref, mode: 'following' }),
+          tx, trialConcepts,
+        );
+        if (recall) playbookCandidates.push({ ...recall, root: witness(fact), basis: recall.basis.map(s => witness(s)) });
+        continue;
+      }
+      if (captured[slot]) continue;
+      const support = await supportFor(fact);
+      if (!support) continue;
+      extraBasis.push(...support, witness(fact));
+      captured[slot] = { ref: id, rev: fact.ref.rev, text: textSlice(candidate.text, 0, textLimits[slot]).content };
+    }
+    return { ...captured, selected: pickPlaybookRecall(playbookCandidates) };
+  }
+
   async function collect(tx: ReadTransaction) {
     const selection = submission.currentObject;
     const current = selection && (await readCurrentLearningObject(tx, selection, access.maySend));
@@ -138,74 +178,37 @@ export async function prepareFirstTurnJit(
     const read = readers(purpose, access.maySend);
     const extraBasis: WorkspaceWitness[] = [];
     const concepts = new Set(current?.basis.map(ref => ref.id) ?? []);
-    let older;
-    if (current && selection?.kind === 'attempt') {
-      if (turnTick !== undefined) older = await oldMistake(tx, turnTick, current.root, access.maySend, read);
-      const attemptFact = await openFactWith(read, factId(current.root.id));
-      if (attemptFact?.type === workbookAttemptType) {
-        const attempt = workbookAttempt(attemptFact.value);
-        const evidence = studioWorkbookEvidence(purpose, access.maySend);
-        const tracked = readers(purpose, access.maySend, { onRead: (fact, mode) => extraBasis.push(witness(fact, mode)) });
-        const cutoff = await studioHost(db).clock(tx);
-        for (const itemId of new Set(attempt.feedback.map(i => i.questionId))) {
-          if (!itemId) continue;
-          const ids = await readAvailable(async () => {
-            const target = await evidence.openRetentionTarget(tx, tracked, factId(attempt.paperId), itemId);
-            return evidence.readItemDimensions(tx, tracked, target.question.sourceQuestionRef, cutoff);
-          });
-          for (const id of ids ?? []) concepts.add(id);
-        }
+    async function collectAttempt(root: WorkspaceWitness) {
+      const older = turnTick === undefined ? undefined : await oldMistake(tx, turnTick, root, access.maySend, read);
+      const fact = await openFactWith(read, factId(root.id));
+      if (fact?.type !== workbookAttemptType) return older;
+      const attempt = workbookAttempt(fact.value);
+      const evidence = studioWorkbookEvidence(purpose, access.maySend);
+      const tracked = readers(purpose, access.maySend, { onRead: (item, mode) => extraBasis.push(witness(item, mode)) });
+      const cutoff = await studioHost(db).clock(tx);
+      for (const itemId of new Set(attempt.feedback.map(i => i.questionId))) {
+        if (!itemId) continue;
+        const ids = await readAvailable(async () => {
+          const target = await evidence.openRetentionTarget(tx, tracked, factId(attempt.paperId), itemId);
+          return evidence.readItemDimensions(tx, tracked, target.question.sourceQuestionRef, cutoff);
+        });
+        ids?.forEach(id => concepts.add(id));
       }
+      return older;
     }
-    const candidateIds = turnTick === undefined ? [] : await priorCandidates(tx, turnTick);
-    const held = candidateIds.length ? await listMemoryHolds(tx) : new Set<string>();
-    await read.preloadFollowing(candidateIds);
-    const captured: Partial<Record<keyof typeof textLimits, JitEvidence>> = {};
-    // Keep only witnesses across candidates. Their source snapshots can dwarf the candidate window.
-    const sources = purposeReader(tx, access.maySend);
-    const playbookCandidates = [];
-    const trialConcepts = [...concepts];
-    const readPlaybook = async (fact: FactSnapshot) => {
-      const recall = await readPlaybookRecall(
-        fact, Date.now(), async ref => held.has(ref.id) ? undefined : sources.reopen({ ...ref, mode: 'following' }),
-        tx, trialConcepts,
-      );
-      return recall && { ...recall, root: witness(fact), basis: recall.basis.map(s => witness(s)) };
-    };
-    for (const id of candidateIds) {
-      const fact = await openFactWith(read, id);
-      if (!fact) continue;
-      const candidate = candidateSlot(fact, held);
-      if (!candidate) continue;
-      const { slot } = candidate;
-      if (slot === 'playbook') {
-        const playbook = await readPlaybook(fact);
-        if (playbook) playbookCandidates.push(playbook);
-        continue;
-      }
-      if (captured[slot]) continue;
-      if (slot === 'misconception') {
-        const attempts = await openCrystalWitnesses(fact, sources, held);
-        if (!attempts) continue;
-        extraBasis.push(...attempts.map(s => witness(s, 'pinned')));
-      } else if (fact.type === 'companion.claim') {
-        const support = await activeClaimSupport(tx, fact, Date.now(), selection?.id, held);
-        if (!support?.every(f => access.maySend(f))) continue;
-        extraBasis.push(...support.map(f => witness(f)));
-      }
-      extraBasis.push(witness(fact));
-      captured[slot] = { ref: id, rev: fact.ref.rev, text: textSlice(candidate.text, 0, textLimits[slot]).content };
-    }
-    const selected = pickPlaybookRecall(playbookCandidates).map(({ root, pinned, trial, antiPattern, title, counters, steps, basis }) => {
+    const older = current && selection?.kind === 'attempt' ? await collectAttempt(current.root) : undefined;
+    const { selected, misconception, refusal, prefRule, claimRule } = await collectMemory(tx, read, turnTick, [...concepts], extraBasis);
+    const exposedPlaybooks: JitEvidence[] = [];
+    const playbooks = selected.map(({ root, pinned, trial, antiPattern, title, counters, steps, basis }) => {
       extraBasis.push(root, ...basis);
       const text = [
-        pinned ? '你的偏好' : trial ? '试用教法' : '', antiPattern ? '避免' : '', title !== root.id ? title : '',
+        pinned ? '你的偏好' : trial && '试用教法', antiPattern && '避免', title !== root.id && title,
         ...(antiPattern && counters.length ? counters : steps).slice(0, 2),
       ].filter(Boolean).join('：');
-      return { antiPattern, evidence: { ref: root.id, rev: root.rev, text: textSlice(text, 0, 28).content } };
+      const evidence = { ref: root.id, rev: root.rev, text: textSlice(text, 0, 28).content };
+      if (!antiPattern) exposedPlaybooks.push(evidence);
+      return evidence;
     });
-    const playbooks = selected.map(item => item.evidence);
-    const { misconception, refusal, prefRule, claimRule } = captured;
     const rules = [prefRule, claimRule].filter(item => item !== undefined);
     const joined = textSlice(rules.map(item => item.text).join('；'), 0, 48);
     const rule = rules[0] && { ...rules[0], text: joined.content };
@@ -232,9 +235,10 @@ export async function prepareFirstTurnJit(
       receipt: JSON.stringify({ digest, basis }),
       basis,
       current,
-      exposedPlaybooks: selected.filter(i => !i.antiPattern).map(i => i.evidence),
+      exposedPlaybooks,
     };
   }
+  let opened: Awaited<ReturnType<typeof collect>> | undefined;
   const receipt = await recordLocalRead(
     db,
     {

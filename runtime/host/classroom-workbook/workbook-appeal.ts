@@ -138,15 +138,15 @@ export function openWorkbookAppealHost(
       }
       await checkUpstream(source);
     }
-    let priorWitness: Extract<k.ManifestInput, { kind: 'slot' }> | undefined;
-    if (prior.source !== 'feedback') {
+    async function verifyPriorAssessment(): Promise<Extract<k.ManifestInput, { kind: 'slot' }> | undefined> {
+      if (prior.source === 'feedback') return;
       const id = prior.assessmentId;
-      const slot = id && (await k.readDerivationSlot(tx, id));
-      const row =
-        id && slot?.slotType === (prior.source === 'formal' ? workbookFormalAssessmentType : workbookRubricAssessmentType)
-          ? await k.readEffectiveDerivation(tx, { ...slot, id })
-          : undefined;
-      if (!id || !slot || !row) throw new Error(teachingPending);
+      if (!id) throw new Error(teachingPending);
+      const slot = await k.readDerivationSlot(tx, id);
+      const expectedType = prior.source === 'formal' ? workbookFormalAssessmentType : workbookRubricAssessmentType;
+      if (slot?.slotType !== expectedType) throw new Error(teachingPending);
+      const row = await k.readEffectiveDerivation(tx, { ...slot, id });
+      if (!row) throw new Error(teachingPending);
       const original = k.parseManifest(row.manifest);
       if (!(await manifestValid(tx, original, paperPurpose))) throw new Error(teachingPending);
       const witnesses = await k.manifestFactInputs(tx, original.inputs);
@@ -162,8 +162,9 @@ export function openWorkbookAppealHost(
         if (!source) throw new Error(teachingPending);
         await checkUpstream(source);
       }
-      priorWitness = { kind: 'slot', ...slot, derivationId: id, mode: 'pinned' };
+      return { kind: 'slot', ...slot, derivationId: id, mode: 'pinned' };
     }
+    const priorWitness = await verifyPriorAssessment();
     const manifest = await tracker.buildManifest();
 
     const verify = async (inner: k.ReadTransaction) => {
@@ -331,6 +332,22 @@ export function openWorkbookAppealHost(
       : { ...result, model: result.reportedModel ?? route.provider.model, verify: basis.verify, basis: basis.manifest };
   }
 
+  function appealInput({ question, feedback, rule }: Awaited<ReturnType<typeof loadItem>>, appeal: Appeal) {
+    const maximum =
+      rule?.criteria.reduce((sum, criterion) => sum + (criterion.maximum ?? 0), 0) ?? appeal.priorAssessmentSnapshot.score?.maximum;
+    const bankRubric = question.kind === 'bank' && rule ? bankTextRubric(rule) : undefined;
+    const rubric = question.kind === 'rubric' ? question.rubric : (bankRubric ?? JSON.stringify(rule?.criteria ?? feedback.expected));
+    const prompt = formatQuestionPromptWithSharedMaterials(question);
+    const input = {
+      question: prompt,
+      answer: String(feedback.answer ?? ''),
+      ...((question.kind === 'rubric' || bankRubric) && rule ? workbookGradingConstraints(rule.criteria, prompt) : {}),
+      rubric: maximum ? '总分 ' + maximum + ' 分\n' + rubric : rubric,
+      appeal: { reason: appeal.reason, prior: appeal.priorAssessmentSnapshot },
+    };
+    return { input, maximum };
+  }
+
   async function reevaluate(target: rev.WorkbookReviewTarget, watermark: string, expectedReason?: string) {
     const id = rev.workbookReviewId(rev.workbookGradeAppealType, target);
     const gathered = await host.lockedTx(async tx => {
@@ -399,7 +416,7 @@ export function openWorkbookAppealHost(
         return { pending: teachingPending };
       }
     };
-    const { question, feedback, attempt, rule } = item;
+    const { question, feedback, attempt } = item;
     if (question.kind === 'exact' && question.selfCheck) return current('原卷只提供自查参考，当前缺少正式评分规则，申诉待复核。');
     const local = await localEvaluation(item);
     if (!local && question.kind === 'bank' && !mayAssessItem(attempt.assessmentConsent, question.id))
@@ -407,18 +424,7 @@ export function openWorkbookAppealHost(
     if (local && appeal.attemptRef.rev !== item.attemptRef.rev) return current(revisionPending);
     if (!local && (feedback.answer === null || attempt.questionAttachments?.[target.itemId]?.length))
       return current('现有作答需按原卷核对附件或缺失证据，申诉待复核。');
-    const maximum =
-      rule?.criteria.reduce((sum, criterion) => sum + (criterion.maximum ?? 0), 0) ?? appeal.priorAssessmentSnapshot.score?.maximum;
-    const bankRubric = question.kind === 'bank' && rule ? bankTextRubric(rule) : undefined;
-    const rubric = question.kind === 'rubric' ? question.rubric : (bankRubric ?? JSON.stringify(rule?.criteria ?? feedback.expected));
-    const prompt = formatQuestionPromptWithSharedMaterials(question);
-    const input = {
-      question: prompt,
-      answer: String(feedback.answer ?? ''),
-      ...((question.kind === 'rubric' || bankRubric) && rule ? workbookGradingConstraints(rule.criteria, prompt) : {}),
-      rubric: maximum ? '总分 ' + maximum + ' 分\n' + rubric : rubric,
-      appeal: { reason: appeal.reason, prior: appeal.priorAssessmentSnapshot },
-    };
+    const { input, maximum } = appealInput(item, appeal);
     if (!local && Math.max(input.question.length, input.answer.length, input.rubric.length) > 16_000)
       return current('原卷复核材料超出当前评阅容量，申诉待复核。');
     const result = await evaluateAppeal(id, fact.ref.rev, input, openTeaching, local);

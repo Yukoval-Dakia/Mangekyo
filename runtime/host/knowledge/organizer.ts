@@ -91,7 +91,7 @@ import {
 } from '../core/identity.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { createLearnerContextAssembler } from './learner-context.ts';
-import { readKnowledgeSources, verifyPaperSources, type SourceAccess, type WorkspaceSourceRecipient } from './source-read.ts';
+import { readKnowledgeSources, vocabularyPaperStems, type SourceAccess, type WorkspaceSourceRecipient } from './source-read.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
 const validate = <I, V>(parse: (input: I) => V, input: I): V => parseRequest(() => parse(input), '内容格式无效。');
 const candidateFactTypes = [
@@ -100,6 +100,20 @@ const candidateFactTypes = [
 ];
 const todayFactTypes = [planRuleType, ...candidateFactTypes, captureSourceType];
 const isTeaching = (fact: FactSnapshot) => allowsPurpose(fact.purpose, purpose);
+function collectExamReturn(receipts: PostExamReturnReceipt[], fact: FactSnapshot | undefined, intakeAuthorized = true) {
+  if (!fact) return;
+  const materialId = fact.ref.id;
+  const captured = fact.type === captureSourceType;
+  const src = captured ? tryOr(() => sourceEnvelope(fact.value)) : undefined;
+  if (captured && (src?.kind !== 'paper-return' || src.originals.length !== 1 || src.originals[0]?.blobRef !== materialId)) return;
+  const returnedAt = src ? src.recordedAt ?? src.occurredAt : textMaterial(fact.value).savedAt;
+  if (!returnedAt) return;
+  const id = encodeURIComponent(materialId);
+  receipts.push({
+    materialId, returnedAt, teachingAuthorized: intakeAuthorized && isTeaching(fact),
+    originalHref: captured ? `/api/materials/${id}/original` : `/materials/saved/${id}`,
+  });
+}
 const hasAnxiousSession = (rules: readonly PlanRule[], day: string, at: string) =>
   rules.some(r => r.kind === 'session' && r.condition === 'anxious' && r.date === day && r.expiresAt > at);
 const recallTopic: Readonly<Record<PlanCandidate['kind'], string>> = {
@@ -255,48 +269,39 @@ export function openOrganizer(
       const types = offline ? candidateFactTypes : todayFactTypes;
       for await (const fact of readFactCollection(tx, read, types, { pinTypes: [workbookPaperType] })) {
         if (isCuriosityIsolated(fact)) continue;
-        if (fact.type === planRuleType) {
-          rules.push({ id: fact.ref.id, rev: fact.ref.rev, data: planRule(fact.value) });
-          continue;
-        }
-        if (fact.type === workbookPaperType) {
-          paperById.set(fact.ref.id, fact);
-        } else if (fact.type === workbookAttemptType || fact.type === studyRecordType) {
-          recordCompletion(fact);
-        } else if (fact.type === materialType) {
-          materials.set(fact.ref.id, fact);
-          const matText = !paused && isTeaching(fact) && texts.length < 2000
-            ? tryOr(() => textMaterial(fact.value).text.slice(0, 2000)) : undefined;
-          if (matText !== undefined) texts += `\n${matText}`;
-        } else if (fact.type === intakeFactType) {
-          const doc = intakeDocument(fact.value);
-          // 首份交入没有教学授权时，不得改取同材料的后续交入。
-          const authorized = isTeaching(fact);
-          if (!firstIntake.has(doc.materialId)) firstIntake.set(doc.materialId, authorized ? doc : null);
-          if (!offline && doc.title.startsWith('【考后封存】')) sealed.push({ materialId: doc.materialId, authorized });
-        } else if (fact.type === captureSourceType) {
-          const src = tryOr(() => sourceEnvelope(fact.value));
-          const returnedAt = src?.recordedAt ?? src?.occurredAt;
-          if (
-            src?.kind === 'paper-return' && returnedAt && src.originals.length === 1 &&
-            src.originals[0]?.blobRef === fact.ref.id
-          ) {
-            returnReceipts.push({
-              materialId: fact.ref.id, returnedAt, teachingAuthorized: isTeaching(fact),
-              originalHref: `/api/materials/${encodeURIComponent(fact.ref.id)}/original`,
-            });
+        const { id, rev } = fact.ref;
+        switch (fact.type) {
+          case planRuleType:
+            rules.push({ id, rev, data: planRule(fact.value) });
+            continue;
+          case workbookPaperType:
+            paperById.set(id, fact);
+            break;
+          case workbookAttemptType:
+          case studyRecordType:
+            recordCompletion(fact);
+            break;
+          case materialType:
+            materials.set(id, fact);
+            if (!paused && isTeaching(fact) && texts.length < 2000) {
+              texts += tryOr(() => `\n${textMaterial(fact.value).text.slice(0, 2000)}`) ?? '';
+            }
+            break;
+          case intakeFactType: {
+            const doc = intakeDocument(fact.value);
+            // 首份交入没有教学授权时，不得改取同材料的后续交入。
+            const authorized = isTeaching(fact);
+            if (!firstIntake.has(doc.materialId)) firstIntake.set(doc.materialId, authorized ? doc : null);
+            if (!offline && doc.title.startsWith('【考后封存】')) sealed.push({ materialId: doc.materialId, authorized });
+            break;
           }
+          case captureSourceType:
+            collectExamReturn(returnReceipts, fact);
+            break;
         }
         if (fact.type !== studyRecordType) pendingFacts.push(fact);
       }
-      for (const { materialId, authorized } of sealed) {
-        const mat = materials.get(materialId);
-        const returnedAt = mat && textMaterial(mat.value).savedAt;
-        if (mat && returnedAt) returnReceipts.push({
-          materialId, returnedAt, teachingAuthorized: authorized && isTeaching(mat),
-          originalHref: `/materials/saved/${encodeURIComponent(materialId)}`,
-        });
-      }
+      for (const { materialId, authorized } of sealed) collectExamReturn(returnReceipts, materials.get(materialId), authorized);
     }
 
     async function projectCorrections(
@@ -351,11 +356,11 @@ export function openOrganizer(
         allAssessments(tx),
         visibleIntakeRepractice(pendingFacts, read),
       ]);
-      const cutSignals = !captures.freshSources.length ? [] : graphSources.flatMap(source => {
-        const status = source.masteryLevel === 'fragile' ? 'weak' as const
-          : source.masteryLevel === 'developing' ? 'shaky' as const : null;
-        return status ? [{ conceptId: source.id, label: source.title, state: 'observed' as const, status,
-          ...(source.errorStageCount > 0 ? { mistakeLabel: `${source.title}错因` } : {}) }] : [];
+      const cutSignals = !captures.freshSources.length ? [] : graphSources.flatMap(({ id, title, masteryLevel, errorStageCount }) => {
+        if (masteryLevel !== 'fragile' && masteryLevel !== 'developing') return [];
+        const status = masteryLevel === 'fragile' ? 'weak' as const : 'shaky' as const;
+        return [{ conceptId: id, label: title, state: 'observed' as const, status,
+          ...(errorStageCount > 0 && { mistakeLabel: `${title}错因` }) }];
       });
       const freshSources = captures.freshSources.map(source => {
         const material = materials.get(source.id);
@@ -367,7 +372,7 @@ export function openOrganizer(
         const questions = doc?.extraction.drafts?.questions ?? [];
         const cut = projectFirstCut(sourceGapCutInputForMaterial({
           materialId: source.id, materialRev: material.ref.rev, title: doc?.title ?? source.title,
-          purpose: material.purpose, text, ...(pages.length ? { pages } : {}), questionCount: questions.length,
+          purpose: material.purpose, text, ...(pages.length && { pages }), questionCount: questions.length,
           questionChars: questions.reduce((sum, question) => sum + question.stem.length, 0),
         }, cutSignals));
         return cut.status === 'not_applicable' ? source : { ...source, firstCut: cut };
@@ -375,10 +380,7 @@ export function openOrganizer(
       let stems = '';
       if (words.length >= 3) for (const fact of paperById.values()) {
         if (stems.length >= 2000) break;
-        if (!isTeaching(fact)) continue;
-        const paper = tryOr(() => workbookPaper(fact.value));
-        if (!paper || !await verifyPaperSources(tx, paper, { recipient: 'workspace', purpose, maySend: access.maySend })) continue;
-        stems += paper.questions.map(q => `\n${q.prompt.slice(0, 400)}`).join('');
+        if (isTeaching(fact)) stems += await vocabularyPaperStems(tx, fact.value, access.maySend);
       }
       const titles = graphSources.filter(source => allowsPurpose(flowSnap.factsById.get(source.id)?.purpose ?? [], purpose));
       const contextHits = [texts, stems, titles.map(s => s.title).join('\n')].map(text => text.slice(0, 2000));

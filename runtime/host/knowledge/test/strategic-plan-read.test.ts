@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import type { Db, ReadTransaction } from '@mangekyo/kernel/host-api';
 import { materialType } from '@mangekyo/module-content/views/text-material';
-import { textbookPageType } from '@mangekyo/module-content/views/asset-contract';
+import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { triagePolicyType } from '@mangekyo/module-plan/views/triage-policy';
 import { studioLearner } from '../../core/identity.ts';
 import { openStrategicAlignment } from '../strategic-alignment.ts';
@@ -14,6 +15,10 @@ const rows = [
   { id: 'p1', type: textbookPageType, data: { title: '本章' } },
   { id: 't1', type: triagePolicyType, data: { entries: [{ scopeId: '力学', tier: 'capped' }] } },
   { id: 'old', type: materialType, data: { title: '较旧名称', chapterId: '本章', savedAt: now } },
+  { id: 'current', type: assetType, data: { title: '本章' } },
+  { id: 'next', type: assetType, data: { title: '下章' } },
+  { id: 'extra', type: assetType, data: { title: '额外先修' } },
+  { id: 'edge', type: knowledgeEdgeType, data: { kind: 'prerequisite', fromId: 'extra', to: { id: 'next' } } },
 ];
 const reads: string[][] = [];
 function readRows(_tx: unknown, query: { types: string[]; purpose?: string; order: string }) {
@@ -27,7 +32,12 @@ function readRows(_tx: unknown, query: { types: string[]; purpose?: string; orde
 }
 vi.mock('@mangekyo/kernel/host-api', async importOriginal => ({
   ...await importOriginal<typeof import('@mangekyo/kernel/host-api')>(),
-  readCurrentValueDerivations: async () => [],
+  readCurrentValueDerivations: async (_tx: unknown, slot: string) => {
+    const value = slot === 'learner.cognition'
+      ? { beliefs_v2: [{ kc_id: 'current', state: 'observed', r_now: 0.6 }, { kc_id: 'next', state: 'observed', r_now: 0.1 }] }
+      : { estimate: { kind: 'probabilistic', bucket: { kcId: 'extra' }, probability: 0.3 } };
+    return [{ value: { value } }];
+  },
   listLiveFactRows: async (...args: Parameters<typeof readRows>) => readRows(...args),
 }));
 
@@ -38,6 +48,10 @@ it('校园脉冲保留授权读取的章节和材料各自顺序，教材页不�
   expect(snapshot.schoolPulse).toMatchObject({
     activeChapterId: '本章', nextChapterId: '下章',
     relievedChapters: [{ chapterId: '本章', hitsLast5d: 2, label: '较新名称' }],
+    lookaheadPaving: [
+      { conceptId: 'extra', label: '额外先修', upcomingChapterId: '下章' },
+      { conceptId: 'current', label: '本章', upcomingChapterId: '下章' },
+    ],
   });
   expect(snapshot.strategicBlankScopeIds).toEqual(['光学']);
   expect(reads).toHaveLength(1);

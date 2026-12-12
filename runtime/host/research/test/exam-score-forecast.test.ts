@@ -57,12 +57,25 @@ it('uses each concept’s rubric score when forecasting an exam', async () => {
         method: { id: 'retention', version: '1' } }, facts: [],
     };
   });
+  const first = attempts[0]!;
+  const wrongBasis = { ...first.submission, type: 'activity.workbookPaper' };
+  const skipped = { ...first, outcome: 'incorrect' as const, basisRefs: [wrongBasis] };
+  const other = reconciliations[0]!;
+  reconciliations.splice(1, 0, {
+    view: { ...other.view, key: stableId('different-method'), id: stableId('different-method') },
+    forecast: { ...other.forecast, method: { id: 'retention', version: '2' } }, facts: [],
+  });
   const gathered = await gatherExamScoreForecast({ learner, query: vi.fn().mockResolvedValue({ rows: [{ clock: '1' }], rowCount: 1 }) },
     occurredAt, { fact: fact('exam', 'plan.rule'), exam: { kind: 'exam', date: '2026-12-01', scope: ['A', 'B'],
       weights: [{ topic: 'A', weight: 80 }, { topic: 'B', weight: 20 }] } }, async () => ({
-      graph: { nodes }, attempts, mastery: new Map(nodes.map(({ id }) => [id, { status: 'steady' }])), retention: { reconciliations },
+      graph: { nodes }, attempts: [skipped, ...attempts, { ...first, outcome: 'incorrect' as const }],
+      mastery: new Map(nodes.map(({ id }) => [id, { status: 'steady' }])), retention: { reconciliations },
       read: { fact: vi.fn().mockImplementation(async (id: FactId) => [...concepts, ...submissions].find(row => row.ref.id === id)) },
     }));
+  expect(gathered.calibrationMethod).toBe('retention@1');
+  expect(gathered.input?.calibration).toHaveLength(2);
+  expect(gathered.manifest?.inputs.filter(w => w.kind === 'slot').map(w => w.slotKey))
+    .toEqual([reconciliations[0]!.view.key, reconciliations[2]!.view.key]);
   expect(gathered.input?.mastery[0]?.mean).toBeCloseTo(0.74);
   expect(gathered.input?.mastery[1]?.mean).toBeCloseTo(0.26);
   expect(gathered.forecast).toMatchObject({ kind: 'interval', low: 34, high: 94 });

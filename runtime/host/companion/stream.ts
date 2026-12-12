@@ -46,6 +46,17 @@ export const publishTurnProgress = (
 
 type Phase = TeachingProgress['phase'];
 
+async function readTurnState(
+  tx: ReadTransaction, row: Awaited<ReturnType<typeof listCurrentSlotFacts>>[number], classroom: ReturnType<typeof studyTurn>['classroom'],
+) {
+  const value = row.value as { message?: unknown; studyKit?: unknown } | null;
+  const message = typeof value?.message === 'string' ? value.message : null;
+  const isPreparedSeed = classroom?.mode === 'prepared' ||
+    (classroom?.mode === 'start' && !row.derivationId && !row.settled && !row.error && !(await readSlotStatus(tx, slotType, row.id)));
+  const status = row.error?.status ?? (row.settled || message !== null || isPreparedSeed ? 'ready' : 'pending');
+  return { value, message, isPreparedSeed, status } as const;
+}
+
 async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: string) {
   return scope.read(async (tx, check) => {
     const grantCurrent = workspaceGrantChecker(tx);
@@ -60,15 +71,7 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
     if (!row) throw new RequestError(404, '这次学习会话不存在。');
     const [stream] = await readTurnStreamEvents(tx, { turnId: row.id });
     const submission = studyTurn((await requireSessionTurn(tx, row.id)).value);
-    const value = row.value as { message?: unknown; studyKit?: unknown } | null;
-    let message = typeof value?.message === 'string' ? value.message : null;
-    let hasStudyKit = Boolean(value && Object.hasOwn(value, 'studyKit'));
-    const isPreparedSeed =
-      submission.classroom?.mode === 'prepared' ||
-      (!row.derivationId && !row.settled && !row.error && submission.classroom?.mode === 'start' && !(await readSlotStatus(tx, slotType, row.id)));
-    const status =
-      (row.error as { status?: 'failed' | 'unknown' } | null)?.status ??
-      (row.settled || message !== null || isPreparedSeed ? 'ready' : 'pending');
+    const { value, message, isPreparedSeed, status } = await readTurnState(tx, row, submission.classroom);
     const allowed = await teachingTurnAllowed(tx, submission, grantCurrent);
     if (!allowed && status === 'pending') throw new RequestError(409, '本次教学引用的依据已经变更。请重新开始一轮。');
     const authority = await resolveTurnAuthority(
@@ -81,10 +84,7 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
       check,
       status === 'ready' ? 'history' : 'publish',
     );
-    if (status === 'ready' && !isPreparedSeed && (authority !== 'authorized' || message === null)) {
-      message = authority === 'unconfirmed' ? unconfirmedReplyMessage : unavailableReplyMessage;
-      hasStudyKit = false;
-    }
+    const hideReply = status === 'ready' && !isPreparedSeed && (authority !== 'authorized' || message === null);
     const session = {
       id: sessionId,
       caseId: submission.caseId,
@@ -99,8 +99,8 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
       authority,
       row: {
         ...row,
-        message,
-        hasStudyKit,
+        message: hideReply ? (authority === 'unconfirmed' ? unconfirmedReplyMessage : unavailableReplyMessage) : message,
+        hasStudyKit: !hideReply && Boolean(value && Object.hasOwn(value, 'studyKit')),
         studyKit: value?.studyKit,
         phase: (stream?.phase as Phase | undefined) ?? null,
         revision: stream?.revision ?? null,

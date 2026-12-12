@@ -95,6 +95,26 @@ async function extractLocalPages(
   return intakeOps.mergeLocalPageExtractions(results, pages.length);
 }
 
+type PreparedCapture = (ReturnType<typeof intakeOps.prepareIntakeCapture> & { bytes: Buffer })
+  | ReturnType<typeof intakeOps.prepareIntakeMultiPageCapture<intakeOps.DetectedDocument, Buffer>>;
+
+function capturePlan(prepared: PreparedCapture, extraction: IntakeUpload['extraction']) {
+  const { original, purposePreset, title, learnerNote } = prepared;
+  const originals = 'originals' in prepared ? prepared.originals : undefined;
+  const method = purposePreset === 'learning' ? extraction : 'local';
+  if (originals && method === 'mineru') throw new RequestError(400, '多页合并拍卷请使用本地或视觉模型识别。');
+  const plan = intakeOps.resolveCaptureExtraction(
+    originals ? method ?? 'vision_llm' : method, original.mediaType, mineruSupports, { asyncPhotoDefault: true },
+  );
+  if (plan.cloud && !mineruToken()) throw new RequestError(503, 'MinerU 云识别尚未配置。');
+  const matches = (prior: IntakeMetadata) => (prior.purposePreset ?? 'save_only') === purposePreset && (
+    originals
+      ? intakeOps.matchesMultiPageCaptureReplay(prior, originals, title, plan.requested, learnerNote)
+      : intakeOps.matchesCaptureReplay(prior, original, title, original.mediaType, plan.requested, learnerNote)
+  );
+  return { ...plan, originals, matches };
+}
+
 export function openIntake(
   db: Db,
   captureModule: LoadedModule,
@@ -171,32 +191,23 @@ export function openIntake(
   };
 
   async function capturePrepared(
-    prepared: (ReturnType<typeof intakeOps.prepareIntakeCapture> & { bytes: Buffer })
-      | ReturnType<typeof intakeOps.prepareIntakeMultiPageCapture<intakeOps.DetectedDocument, Buffer>>,
+    prepared: PreparedCapture,
     input: Pick<IntakeUpload, 'signal' | 'extraction'>,
     blindDrop?: true,
   ) {
     const { requestId, materialId, deletionWatermark, title, learnerNote, original, purposePreset, expiresAt } = prepared;
     const pages = 'pages' in prepared ? prepared.pages : [prepared];
-    const originals = 'originals' in prepared ? prepared.originals : undefined;
     if (purposePreset === 'ephemeral_24h') return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, pages);
     const intakeId = intakeIdFor(materialId);
-    const method = purposePreset === 'learning' ? input.extraction : 'local';
-    if (originals && method === 'mineru') throw new RequestError(400, '多页合并拍卷请使用本地或视觉模型识别。');
-    const { requested, cloud, asyncVision } = intakeOps.resolveCaptureExtraction(
-      originals ? method ?? 'vision_llm' : method, original.mediaType, mineruSupports, { asyncPhotoDefault: true },
-    );
-    if (cloud && !mineruToken()) throw new RequestError(503, 'MinerU 云识别尚未配置。');
-    const matches = (prior: IntakeMetadata) => (prior.purposePreset ?? 'save_only') === purposePreset && (
-      originals
-        ? intakeOps.matchesMultiPageCaptureReplay(prior, originals, title, requested, learnerNote)
-        : intakeOps.matchesCaptureReplay(prior, original, title, original.mediaType, requested, learnerNote)
-    );
-    const prior = await metadataOrNull(materialId, deletionWatermark);
-    if (prior) {
-      if (!matches(prior)) throw new RequestError(409, '同一个请求标识已经用于不同文件或标题。');
+    const { requested, cloud, asyncVision, originals, matches } = capturePlan(prepared, input.extraction);
+    const replay = async (conflict: string) => {
+      const prior = await metadataOrNull(materialId, deletionWatermark);
+      if (!prior) return null;
+      if (!matches(prior)) throw new RequestError(409, conflict);
       return { ...prior, created: false };
-    }
+    };
+    const prior = await replay('同一个请求标识已经用于不同文件或标题。');
+    if (prior) return prior;
     const extract = async (staged: readonly string[]) => {
       if (cloud) return pendingMineruExtraction();
       if (asyncVision) return pendingVisionExtraction('queued', { pageCount: pages.length });
@@ -232,9 +243,10 @@ export function openIntake(
       });
     } catch (error) {
       if (error instanceof LifecycleError) throw error;
-      const raced = await metadataOrNull(materialId, deletionWatermark);
-      if (raced && matches(raced)) return { ...raced, created: false };
-      if (raced || isKernelErrorKind(error, 'duplicate_command')) throw new RequestError(409, '同一个请求标识已经用于不同内容。');
+      const conflict = '同一个请求标识已经用于不同内容。';
+      const raced = await replay(conflict);
+      if (raced) return raced;
+      if (isKernelErrorKind(error, 'duplicate_command')) throw new RequestError(409, conflict);
       throw error;
     }
     return { ...(await metadataFor(materialId)), created: installed };
@@ -490,6 +502,12 @@ export function openIntake(
 
 const cardRouteRegex = new RegExp(`^/api/materials/(${ulidPattern})/(question-cards|confirm-drafts)$`);
 
+async function intakeOptions() {
+  const vision = await resolveVisionIntakeConfig();
+  const visionRecipient = vision && URL.canParse(vision.baseUrl) ? `${new URL(vision.baseUrl).hostname} · ${vision.model}` : undefined;
+  return { mineru: Boolean(mineruToken()), visionOcr: Boolean(vision), ...(visionRecipient ? { visionRecipient } : {}) };
+}
+
 export async function handleIntakeRequest(
   intake: ReturnType<typeof openIntake>,
   request: IncomingMessage,
@@ -499,26 +517,29 @@ export async function handleIntakeRequest(
   papers?: IntakePaperIngestor,
   workbook?: { save(input: unknown): Promise<{ id: string }> },
 ): Promise<boolean> {
-  const cardRoute = cardRouteRegex.exec(pathname);
-  if (cardRoute?.[1]) {
-    const isCards = cardRoute[2] === 'question-cards';
-    if (method !== (isCards ? 'GET' : 'POST')) {
+  const handleCards = async (id: string, isCards: boolean) => {
+    const action = isCards
+      ? { method: 'GET', status: 200, fallback: '这份材料的核对卡无法读取。' }
+      : { method: 'POST', status: 201, fallback: '拍卷确认未能完成。' };
+    if (method !== action.method) {
       sendHttpJson(response, 405, { error: '这个入口只接受指定操作。' });
       return true;
     }
     try {
       const result = isCards
-        ? await intake.questionCards(cardRoute[1])
-        : await intake.confirmDrafts(cardRoute[1], JSON.parse((await readBody(request, 1_048_576)).toString('utf8')), workbook);
-      sendHttpJson(response, isCards ? 200 : 201, result);
+        ? await intake.questionCards(id)
+        : await intake.confirmDrafts(id, JSON.parse((await readBody(request, 1_048_576)).toString('utf8')), workbook);
+      sendHttpJson(response, action.status, result);
     } catch (error) {
-      const { status, body } = intakeOps.formatIntakeErrorResponse(error, isCards ? '这份材料的核对卡无法读取。' : '拍卷确认未能完成。', {
+      const { status, body } = intakeOps.formatIntakeErrorResponse(error, action.fallback, {
         syntaxMessage: error instanceof SyntaxError ? error.message : undefined,
       });
       sendHttpJson(response, status, body);
     }
     return true;
-  }
+  };
+  const card = cardRouteRegex.exec(pathname);
+  if (card?.[1]) return handleCards(card[1], card[2] === 'question-cards');
   const route = intakeOps.parseIntakeRoute(pathname, method);
   if (!route) return false;
   const connection = new AbortController();
@@ -544,9 +565,10 @@ export async function handleIntakeRequest(
     try { return send(status, await action()); } catch (error) { return fail(error, fallback, options); }
   };
   const rawContentType = typeof request.headers['content-type'] === 'string' ? request.headers['content-type'] : '';
-  const mediaType = rawContentType.split(';')[0]?.toLowerCase() ?? '';
-  const readMultipart = async (limit: number, invalidMessage: string) => {
-    const bytes = await readBody(request, limit);
+  const [contentType = ''] = rawContentType.split(';');
+  const mediaType = contentType.toLowerCase();
+  const readMultipart = async (invalidMessage: string) => {
+    const bytes = await readBody(request, intakeMultiPageBodyLimit + 512 * 1024);
     try { return await new Response(new Uint8Array(bytes), { headers: { 'Content-Type': rawContentType } }).formData(); }
     catch { throw new RequestError(400, invalidMessage); }
   };
@@ -558,77 +580,80 @@ export async function handleIntakeRequest(
     if (requireObject && !isRecord(value)) throw new RequestError(400, requireObject);
     return value as Record<string, unknown>;
   };
+  const receiveUpload = async () => {
+    const { signal } = connection;
+    const created = (watermark: string, result: unknown) =>
+      send(intakeOps.isPendingVisionIntakeResult(result) ? 202 : 201, result, {
+        'X-Deletion-Watermark': watermark, 'Cache-Control': 'private, no-store',
+      });
+    try {
+      if (mediaType !== 'multipart/form-data') {
+        const id = intakeOps.requireHeaderRequestId(request.headers);
+        const { watermark, fields } = intakeOps.buildHeaderIntakeInput(request.headers, id, mediaType, submittedWatermark);
+        const bytes = await readBody(request, intakeFileLimit);
+        return created(watermark, await intake.capture({ ...fields, signal, bytes }));
+      }
+      const form = await readMultipart('文件表单无法读取。');
+      const parsed = intakeOps.parseMultipartIntakeForm(form, Boolean(papers), submittedWatermark, { allowMultiple: true });
+      const { watermark, fields } = parsed;
+      if (parsed.kind === 'capture-pages') {
+        const pages = await readPages(parsed.files);
+        return created(watermark, await intake.capturePages({ ...fields, signal, pages }));
+      }
+      const upload: IntakeUpload = { ...fields, bytes: Buffer.from(await parsed.file.arrayBuffer()) };
+      if (parsed.kind === 'paper-return') {
+        return created(watermark, await intake.paperReturn({ ...upload, ...parsed.paperFields }, papers!));
+      }
+      const result = intakeOps.isBlindDropUpload(upload)
+        ? await captureBlindDrop(intake, { ...upload, signal })
+        : await intake.capture({ ...upload, signal });
+      return created(watermark, result);
+    } catch (error) {
+      return fail(error, '交入未能完成。', { includeCode: true });
+    }
+  };
+  const downloadOriginal = async (id: string, page?: number) => {
+    try {
+      const { original, bytes } = page === undefined
+        ? await intake.original(id).then(res => ({ original: res.metadata.original, bytes: res.bytes }))
+        : await intake.originalPage(id, page);
+      if (!connection.signal.aborted) response.writeHead(200, intakeOps.originalDownloadHeaders(original, bytes.length)).end(bytes);
+      return true;
+    } catch (error) {
+      return fail(error, page === undefined ? '原件未能读取。' : '分页原件未能读取。');
+    }
+  };
   switch (route.kind) {
     case 'method-not-allowed': return send(405, { error: route.error });
     case 'lifecycle': {
       const state = await intake.lifecycle.state();
       return send(200, state, { 'X-Deletion-Watermark': state.watermark });
     }
-    case 'options': {
-      const vision = await resolveVisionIntakeConfig();
-      const visionRecipient = vision && URL.canParse(vision.baseUrl) ? `${new URL(vision.baseUrl).hostname} · ${vision.model}` : undefined;
-      return send(200, { mineru: Boolean(mineruToken()), visionOcr: Boolean(vision), ...(visionRecipient ? { visionRecipient } : {}) });
-    }
-    case 'intake': {
-      try {
-        const { signal } = connection;
-        let result: unknown;
-        let watermark: string;
-        if (mediaType === 'multipart/form-data') {
-          const form = await readMultipart(intakeMultiPageBodyLimit + 512 * 1024, '文件表单无法读取。');
-          const parsed = intakeOps.parseMultipartIntakeForm(form, Boolean(papers), submittedWatermark, { allowMultiple: true });
-          watermark = parsed.watermark;
-          if (parsed.kind === 'capture-pages') {
-            result = await intake.capturePages({ ...parsed.fields, signal, pages: await readPages(parsed.files) });
-          } else {
-            const upload: IntakeUpload = { ...parsed.fields, bytes: Buffer.from(await parsed.file.arrayBuffer()) };
-            if (parsed.kind === 'paper-return') result = await intake.paperReturn({ ...upload, ...parsed.paperFields }, papers!);
-            else result = intakeOps.isBlindDropUpload(upload)
-              ? await captureBlindDrop(intake, { ...upload, signal })
-              : await intake.capture({ ...upload, signal });
-          }
-        } else {
-          const reqId = intakeOps.requireHeaderRequestId(request.headers);
-          const parsed = intakeOps.buildHeaderIntakeInput(request.headers, reqId, mediaType, submittedWatermark);
-          watermark = parsed.watermark;
-          result = await intake.capture({ ...parsed.fields, signal, bytes: await readBody(request, intakeFileLimit) });
-        }
-        return send(intakeOps.isPendingVisionIntakeResult(result) ? 202 : 201, result, {
-          'X-Deletion-Watermark': watermark, 'Cache-Control': 'private, no-store',
-        });
-      } catch (error) { return fail(error, '交入未能完成。', { includeCode: true }); }
-    }
+    case 'options': return send(200, await intakeOptions());
+    case 'intake': return receiveUpload();
     case 'material-read': return runJson('这份材料的交入记录无法读取。', () => intake.metadata(route.id));
     case 'erasure':
-      return rawContentType.split(';')[0] !== 'application/json'
+      return contentType !== 'application/json'
         ? send(415, { error: '需要 JSON 请求。' })
         : runJson('删除未能完成。', async () => intake.lifecycle.erase(route.id, await readJson(4096, '删除请求格式无效。')), 200, { notFoundAs404: true });
-    case 'original':
-    case 'original-page': {
-      const isPage = route.kind === 'original-page';
-      try {
-        const { original, bytes } = isPage
-          ? await intake.originalPage(route.id, route.page)
-          : await intake.original(route.id).then(res => ({ original: res.metadata.original, bytes: res.bytes }));
-        if (!connection.signal.aborted) response.writeHead(200, intakeOps.originalDownloadHeaders(original, bytes.length)).end(bytes);
-        return true;
-      } catch (error) { return fail(error, isPage ? '分页原件未能读取。' : '原件未能读取。'); }
-    }
+    case 'original': return downloadOriginal(route.id);
+    case 'original-page': return downloadOriginal(route.id, route.page);
     case 'append-pages':
       if (mediaType !== 'multipart/form-data') return send(415, { error: '续拍加页需要 multipart/form-data 表单。' });
       return runJson('续拍加页未能完成。', async () => {
-        const p = intakeOps.parseMultipartAppendPagesForm(await readMultipart(intakeMultiPageBodyLimit + 512 * 1024, '续拍表单无法读取。'));
-        return intake.appendPages({
-          materialId: route.id, requestId: p.requestId, expectedRev: p.expectedRev, pages: await readPages(p.files),
-          ...(p.expectedMaterialRev === undefined ? {} : { expectedMaterialRev: p.expectedMaterialRev }),
-        });
+        const { files, requestId, ...fields } = intakeOps.parseMultipartAppendPagesForm(await readMultipart('续拍表单无法读取。'));
+        return intake.appendPages({ materialId: route.id, requestId, ...fields, pages: await readPages(files) });
       }, 202);
     case 'correction': return runJson('更正未能保存。', async () => {
       const { requestId, expectedRev, draftId, partId, text, companionBasis } = await readJson(intakeTextLimit * 4 + 4096);
       return intake.correct({ materialId: route.id, requestId, expectedRev, draftId, partId, text }, companionBasis);
     }, 200, { syntaxMessage: '更正请求格式无效。' });
     case 'enable-learning':
-      return runJson('原件用途未能更新。', async () => intake.enableLearning(route.id, await readJson(4096)), 200, { syntaxMessage: '用途请求格式无效。' });
+    case 'research-permission':
+      return runJson('原件用途未能更新。', async () => {
+        const input = await readJson(4096);
+        return route.kind === 'enable-learning' ? intake.enableLearning(route.id, input) : intake.setResearch(route.id, input);
+      }, 200, { syntaxMessage: '用途请求格式无效。' });
     case 'retry-vision':
       return runJson('视觉重识别未能排队。', async () => {
         const { requestId, expectedRev, expectedMaterialRev, pages } = await readJson(4096, '视觉重识别请求格式无效。');
@@ -638,8 +663,6 @@ export async function handleIntakeRequest(
           ...(pages === undefined ? {} : { pages }),
         });
       }, 202, { syntaxMessage: '视觉重识别请求格式无效。' });
-    case 'research-permission':
-      return runJson('原件用途未能更新。', async () => intake.setResearch(route.id, await readJson(4096)), 200, { syntaxMessage: '用途请求格式无效。' });
   }
 }
 
