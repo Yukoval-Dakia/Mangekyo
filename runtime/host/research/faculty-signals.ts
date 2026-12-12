@@ -3,19 +3,23 @@ import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '@mangekyo/tempor
 import {
   createAuthorizedFactReader, createPropagationHooks, derivationId, factId, gatherSnapshot, listLiveFactRows, readAvailable,
   readEffectiveDerivation, revalidateManifest, storeSettledValue,
-  type Db, type DbTransaction, type DurableJobManager, type LiveFactRow, type Revision,
+  type Db, type DbTransaction, type DurableJobManager, type LiveFactRow, type ModelCompetitionOutputV1, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isAssessmentErrorStage, type AssessmentErrorStage } from '@mangekyo/module-activity/views/assessment-values';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
+import { asRecords, isNonEmptyString, optionalRecord, pushToMap, recordAt } from '@mangekyo/module-activity/views/validation';
 import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { independentConceptMasteryFromSnap } from '@mangekyo/module-learner/views/question-selection';
-import { extractMasteryBridgeInput, extractSpotTheFlawInput } from '@mangekyo/module-companion/views/adversarial-inputs';
+import {
+  extractMasteryBridgeInput, extractSpotTheFlawInput, type AdversarialRequestInput,
+} from '@mangekyo/module-companion/views/adversarial-inputs';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
-import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import { mistakeCrystal, mistakeCrystalType, type MistakeCrystal } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import { blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
 import type {
   ModelCompetitionAttemptRef, ModelCompetitionGatherData, ModelCompetitionGatherKey,
@@ -41,12 +45,8 @@ const normTopic = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/
 // workbookAttempt validates unique question IDs and restores paper order, but omits archived stages.
 function feedbackStages(raw: unknown) {
   const stages = new Map<string, AssessmentErrorStage>();
-  if (isRecord(raw) && Array.isArray(raw.feedback)) {
-    for (const item of raw.feedback) {
-      if (isRecord(item) && typeof item.questionId === 'string' && isAssessmentErrorStage(item.errorStage)) {
-        stages.set(item.questionId, item.errorStage);
-      }
-    }
+  for (const { questionId, errorStage } of asRecords(optionalRecord(raw)?.feedback)) {
+    if (typeof questionId === 'string' && isAssessmentErrorStage(errorStage)) stages.set(questionId, errorStage);
   }
   return stages;
 }
@@ -58,6 +58,69 @@ export type FacultySignalDispatchResult = {
 export type SignalInquiryEntry = {
   readonly dedupKey: string; readonly kind: string; readonly rationale: string; readonly subjectIds?: readonly string[];
 };
+
+type WeakTopic = { readonly key: string; readonly topic: string; readonly conceptId?: string; readonly rationale: string };
+
+function surgeryPlan(parsed: MistakeCrystal, title: string, competition: ModelCompetitionOutputV1) {
+  const dominant = competition.competing_models
+    .filter(m => m.sprt_state === 'dominant' || m.sprt_state === 'plausible')
+    .sort((a, b) => b.log_likelihood_ratio - a.log_likelihood_ratio)[0];
+  const key = `surgery:${parsed.conceptId}:${dominant?.model_id ?? parsed.patternKey}:${competition.relapse_state}`;
+  const prompt = composeConceptualSurgeryPrompt({
+    conceptTitle: title, competition,
+    anchor: {
+      lureCue: parsed.rule.slice(0, 26), holdOldIntuition: '先停一下，核对核心前提', tenSecondCheck: '用特例或边界反查 10 秒',
+      formatted: `[${parsed.rule.slice(0, 24)}] → [按住旧直觉] → [10 秒边界反查]`,
+    },
+  });
+  return prompt ? { key, summary: `安静概念手术预案：${title}`, prompt } : undefined;
+}
+
+function practiceSignals(snap: FlowGraphSnapshot, topics: readonly WeakTopic[], dismissed: ReadonlySet<string>) {
+  const weakTopics = [...topics];
+  let adversarial: { dedupKey: string; payload: AdversarialRequestInput } | undefined;
+  for (const { id, type, data } of snap.factsById.values()) {
+    if (type !== workbookAttemptType) continue;
+    const attempt = trySync(() => workbookAttempt(data));
+    if (!attempt) continue;
+    const wrongCount = attempt.feedback.filter(f => f.result === 'incorrect').length;
+    const title = attempt.paper.title.trim();
+    if (wrongCount >= 2 && title) {
+      weakTopics.push({
+        key: `attempt-${id}`, topic: title.slice(0, 120),
+        rationale: `最近练习中该主题出现 ${wrongCount} 道错题，建议针对性补课`,
+      });
+    }
+    if (adversarial) continue;
+    const spot = extractSpotTheFlawInput(snap, { attemptId: id });
+    if (!spot?.questionId) continue;
+    const dedupKey = `adv-spot-${id}-${spot.questionId}`;
+    if (dismissed.has(dedupKey)) continue;
+    adversarial = {
+      dedupKey,
+      payload: {
+        kind: 'spot_the_flaw', attemptId: id, questionId: spot.questionId,
+        ...(spot.conceptId ? { conceptId: spot.conceptId } : {}),
+      },
+    };
+  }
+  return { weakTopics, adversarial: adversarial ?? masteryBridge(snap, topics, dismissed) };
+}
+
+function masteryBridge(snap: FlowGraphSnapshot, topics: readonly WeakTopic[], dismissed: ReadonlySet<string>) {
+  const mastery = independentConceptMasteryFromSnap(snap, new Date().toISOString());
+  for (const { conceptId, rationale } of topics) {
+    if (!conceptId) continue;
+    const bridge = extractMasteryBridgeInput(snap, conceptId, mastery);
+    const dedupKey = `adv-bridge-${conceptId}`;
+    if (!bridge?.masteredAnchors.length || dismissed.has(dedupKey)) continue;
+    return {
+      dedupKey,
+      payload: { kind: 'mastery_bridge' as const, targetConceptId: conceptId, learnerStickingPoint: rationale.slice(0, 200) },
+    };
+  }
+  return undefined;
+}
 
 export async function dispatchFacultySignals(input: {
   readonly db: Db; readonly jobs?: DurableJobManager; readonly cruiseKey: string; readonly dismissedKeys: readonly string[];
@@ -83,25 +146,20 @@ export async function dispatchFacultySignals(input: {
     const activeTopics = new Set<string>();
     let preppedActiveCount = 0;
     for (const row of classrooms) {
-      const val = isRecord(row.value) ? row.value : undefined;
-      if (typeof val?.topic === 'string') activeTopics.add(normTopic(val.topic));
-      if (isRecord(val?.handout) && typeof val.handout.preparedByJobId === 'string') preppedActiveCount += 1;
+      const topic = optionalRecord(row.value)?.topic;
+      if (typeof topic === 'string') activeTopics.add(normTopic(topic));
+      if (typeof recordAt(row.value, 'handout')?.preparedByJobId === 'string') preppedActiveCount += 1;
     }
-    const existingSummaries = new Set(
-      blackboardRows.map(r => (isRecord(r.value) && typeof r.value.summary === 'string' ? r.value.summary : '')),
-    );
+    const existingSummaries = new Set(blackboardRows.map(r => optionalRecord(r.value)?.summary).filter(s => typeof s === 'string'));
     const titleOf = async (id: string) => {
       const snap = flow.snapshots.get(id) ?? await openFactWith(read, factId(id));
-      const val = isRecord(snap?.value) ? snap.value : undefined;
+      const val = optionalRecord(snap?.value);
       const t = val?.title ?? val?.canonicalName;
       return typeof t === 'string' && t.trim() ? t.trim() : id;
     };
 
-    const surgeries: {
-      readonly key: string; readonly title: string;
-      readonly prompt: string; readonly refs: readonly { readonly id: string; readonly rev: number }[];
-    }[] = [];
-    const weakTopics: { readonly key: string; readonly topic: string; readonly conceptId?: string; readonly rationale: string }[] = [];
+    const surgeries: (NonNullable<ReturnType<typeof surgeryPlan>> & { refs: readonly { id: string; rev: number }[] })[] = [];
+    const topics: WeakTopic[] = [];
     const seenConcepts = new Set<string>();
 
     for (const { id, rev, parsed } of crystals) {
@@ -111,25 +169,14 @@ export async function dispatchFacultySignals(input: {
       const compRow = await readEffectiveDerivation(tx, {
         slotType: modelCompetitionType, slotKey: parsed.conceptId, requireCurrent: true,
       });
-      const topic = { topic: title, conceptId: parsed.conceptId, rationale: parsed.rule };
-      if (!compRow || !isModelCompetitionOutput(compRow.value) || !shouldActivateConceptualSurgery(compRow.value)) {
-        weakTopics.push({ key: `crystal-${parsed.conceptId}`, ...topic });
-        continue;
-      }
-      weakTopics.push({ key: `comp-${parsed.conceptId}`, ...topic });
-      const dominant = [...compRow.value.competing_models]
-        .filter(m => m.sprt_state === 'dominant' || m.sprt_state === 'plausible')
-        .sort((a, b) => b.log_likelihood_ratio - a.log_likelihood_ratio)[0];
-      const sKey = `surgery:${parsed.conceptId}:${dominant?.model_id ?? parsed.patternKey}:${compRow.value.relapse_state}`;
-      const prompt = composeConceptualSurgeryPrompt({
-        conceptTitle: title, competition: compRow.value,
-        anchor: {
-          lureCue: parsed.rule.slice(0, 26), holdOldIntuition: '先停一下，核对核心前提', tenSecondCheck: '用特例或边界反查 10 秒',
-          formatted: `[${parsed.rule.slice(0, 24)}] → [按住旧直觉] → [10 秒边界反查]`,
-        },
-      });
-      if (prompt && !dismissed.has(sKey) && !existingSummaries.has(`安静概念手术预案：${title}`)) {
-        surgeries.push({ key: sKey, title, prompt, refs: [{ id, rev }] });
+      const competition = compRow?.value;
+      const active = isModelCompetitionOutput(competition) && shouldActivateConceptualSurgery(competition);
+      const key = `${active ? 'comp' : 'crystal'}-${parsed.conceptId}`;
+      topics.push({ key, topic: title, conceptId: parsed.conceptId, rationale: parsed.rule });
+      if (!active) continue;
+      const plan = surgeryPlan(parsed, title, competition);
+      if (plan && !dismissed.has(plan.key) && !existingSummaries.has(plan.summary)) {
+        surgeries.push({ ...plan, refs: [{ id, rev }] });
       }
     }
 
@@ -137,52 +184,10 @@ export async function dispatchFacultySignals(input: {
       if (entry.kind !== 'investigate_repeatedly_failing_concept') continue;
       const cid = entry.subjectIds?.[0];
       const topic = cid ? await titleOf(cid) : entry.rationale.slice(0, 60);
-      weakTopics.push({ key: `inq-${entry.dedupKey}`, topic, ...(cid ? { conceptId: cid } : {}), rationale: entry.rationale });
+      topics.push({ key: `inq-${entry.dedupKey}`, topic, ...(cid ? { conceptId: cid } : {}), rationale: entry.rationale });
     }
 
-    let adversarial: { readonly dedupKey: string; readonly payload: Record<string, unknown> } | undefined;
-    for (const fact of flow.snap.factsById.values()) {
-      if (fact.type !== workbookAttemptType) continue;
-      const attempt = trySync(() => workbookAttempt(fact.data));
-      if (!attempt) continue;
-      const wrongCount = attempt.feedback.filter(f => f.result === 'incorrect').length;
-      if (wrongCount >= 2 && attempt.paper.title.trim()) {
-        weakTopics.push({
-          key: `attempt-${fact.id}`, topic: attempt.paper.title.trim().slice(0, 120),
-          rationale: `最近练习中该主题出现 ${wrongCount} 道错题，建议针对性补课`,
-        });
-      }
-      if (adversarial) continue;
-      const spot = extractSpotTheFlawInput(flow.snap, { attemptId: fact.id });
-      const dedupKey = spot?.questionId ? `adv-spot-${fact.id}-${spot.questionId}` : '';
-      if (spot?.questionId && !dismissed.has(dedupKey)) {
-        adversarial = {
-          dedupKey,
-          payload: {
-            kind: 'spot_the_flaw', attemptId: fact.id, questionId: spot.questionId,
-            ...(spot.conceptId ? { conceptId: spot.conceptId } : {}),
-          },
-        };
-      }
-    }
-    if (!adversarial) {
-      const mastery = independentConceptMasteryFromSnap(flow.snap, new Date().toISOString());
-      for (const candidate of weakTopics) {
-        if (!candidate.conceptId) continue;
-        const bridge = extractMasteryBridgeInput(flow.snap, candidate.conceptId, mastery);
-        const dedupKey = `adv-bridge-${candidate.conceptId}`;
-        if (bridge && bridge.masteredAnchors.length > 0 && !dismissed.has(dedupKey)) {
-          adversarial = {
-            dedupKey,
-            payload: {
-              kind: 'mastery_bridge', targetConceptId: candidate.conceptId, learnerStickingPoint: candidate.rationale.slice(0, 200),
-            },
-          };
-          break;
-        }
-      }
-    }
-
+    const { weakTopics, adversarial } = practiceSignals(flow.snap, topics, dismissed);
     const compressCand = gatherCompressionCandidates(flow.snapshots, PURPOSE, stickyIds).find(compressionCandidateAllowed);
     const reinterpEv = gatherReinterpretationEvidence(flow.snapshots, PURPOSE, stickyIds);
     const livingMine = compressCand && !dismissed.has(`lm-${compressCand.candidateKey}`)
@@ -203,65 +208,90 @@ export async function dispatchFacultySignals(input: {
 
   for (const s of scan.surgeries.slice(0, 2)) {
     if (input.signal.aborted) break;
-    const ok = await host.lockedTx(tx => input.emit(
+    out.conceptualSurgeryRecorded += await host.lockedTx(tx => input.emit(
       tx, recordBlackboardCommand,
       {
         action: 'append', id: factId(stableId('conceptual-surgery', String(studioLearner), s.key)),
         entry: {
-          kind: 'finding', summary: `安静概念手术预案：${s.title}`, detail: s.prompt, refs: s.refs,
+          kind: 'finding', summary: s.summary, detail: s.prompt, refs: s.refs,
           ownerRunId: input.cruiseKey, entryVersion: 1,
         },
       },
       stableId('surgery-finding', s.key),
-    )).then(() => true, () => false);
-    if (ok) out.conceptualSurgeryRecorded += 1;
+    )).then(() => 1, () => 0);
   }
 
-  if (!input.jobs || !input.allowLlmDispatch || input.signal.aborted) return out;
+  const { jobs } = input;
+  if (!jobs || !input.allowLlmDispatch || input.signal.aborted) return out;
   const childBudget = input.zeroCostOnly ? 0 : Math.min(0.25, Math.max(0.05, input.budgetUsd / 2));
   const startUniqueJob = async (kind: string, reqId: string, payload: Record<string, unknown>) => {
-    const existing = await input.jobs!.list({ kind }).catch(() => []);
-    if (existing.some(j => j.requestId === reqId)) return false;
-    return input.jobs!.start(kind, { requestId: reqId, ...payload }).then(() => true, () => false);
+    const existing = await jobs.list({ kind }).catch(() => []);
+    if (existing.some(j => j.requestId === reqId)) return 0;
+    return jobs.start(kind, { requestId: reqId, ...payload }).then(() => 1, () => 0);
   };
 
   if (scan.preppedActiveCount < 3) {
-    const existingPreps = await input.jobs.list({ kind: 'classroom_prep' }).catch(() => []);
-    const inFlightTopics = new Set(
-      existingPreps.filter(j => j.status === 'running').map(j => (typeof j.input?.topic === 'string' ? normTopic(j.input.topic) : '')),
-    );
-    const existingPrepReqIds = new Set(existingPreps.map(j => j.requestId));
-    const chosen = scan.weakTopics.find(c => {
-      const key = normTopic(c.topic);
-      return !dismissed.has(`classroom-prep:${c.key}`) && !scan.activeTopics.has(key) &&
-        !inFlightTopics.has(key) && !existingPrepReqIds.has(stableId('faculty-cls-prep', c.key));
-    });
+    const existingPreps = await jobs.list({ kind: 'classroom_prep' }).catch(() => []);
+    const requestIds = new Set<string>();
+    for (const job of existingPreps) {
+      requestIds.add(job.requestId);
+      if (job.status === 'running') scan.activeTopics.add(typeof job.input?.topic === 'string' ? normTopic(job.input.topic) : '');
+    }
+    const chosen = scan.weakTopics.find(c => !dismissed.has(`classroom-prep:${c.key}`) &&
+      !scan.activeTopics.has(normTopic(c.topic)) && !requestIds.has(stableId('faculty-cls-prep', c.key)));
     if (chosen) {
-      const ok = await input.jobs.start('classroom_prep', {
+      out.classroomPrepDispatched = await jobs.start('classroom_prep', {
         requestId: stableId('faculty-cls-prep', chosen.key), topic: chosen.topic, minutes: 20,
         ...(chosen.conceptId ? { conceptId: chosen.conceptId } : {}),
         rationale: chosen.rationale, backgroundCruise: true, budgetUsd: childBudget,
-      }).then(() => true, () => false);
-      if (ok) out.classroomPrepDispatched += 1;
+      }).then(() => 1, () => 0);
     }
   }
 
   if (scan.adversarial) {
-    const ok = await startUniqueJob('adversarial_activity', stableId('faculty-adv', scan.adversarial.dedupKey), scan.adversarial.payload);
-    if (ok) out.adversarialDispatched += 1;
+    const { dedupKey, payload } = scan.adversarial;
+    out.adversarialDispatched = await startUniqueJob('adversarial_activity', stableId('faculty-adv', dedupKey), payload);
   }
 
   if (scan.livingMine) {
-    const ok = await startUniqueJob(FACULTY_CHILD_JOB_KIND, stableId('faculty-lm', scan.livingMine.dedupKey), {
+    out.livingMineDispatched = await startUniqueJob(FACULTY_CHILD_JOB_KIND, stableId('faculty-lm', scan.livingMine.dedupKey), {
       goal: scan.livingMine.goal, scopeKey: scan.livingMine.scopeKey, budgetUsd: childBudget, cruiseKey: input.cruiseKey,
       targetKind: 'living_mine', livingMineKind: scan.livingMine.livingMineKind,
       needsBlindReview: scan.livingMine.livingMineKind === 'emergency_card',
       ...(scan.livingMine.targetArtifactId ? { targetArtifactId: scan.livingMine.targetArtifactId } : {}),
       ...(input.zeroCostOnly ? { zeroCostOnly: true } : {}),
     });
-    if (ok) out.livingMineDispatched += 1;
   }
   return out;
+}
+
+function collectRuleConcepts(val: Record<string, unknown>) {
+  const direct = Array.isArray(val.conceptIds) ? val.conceptIds : [];
+  const ids = new Set(direct.filter(isNonEmptyString).map(id => id.trim()));
+  const object = optionalRecord(val.scope)?.object;
+  if (typeof object === 'string') ids.add(object);
+  for (const link of asRecords(val.links)) {
+    if (link.kind === 'concept' && typeof link.id === 'string') ids.add(link.id);
+  }
+  return [...ids];
+}
+
+function pitfallRules({ id, type, data }: LiveFactRow): PreSubmitPitfallRuleCandidate[] {
+  if (!isRecord(data)) return [];
+  const errorStage = data.errorStage ?? data.error_stage;
+  if (!isAssessmentErrorStage(errorStage)) return [];
+  const conceptIds = collectRuleConcepts(data);
+  if (!conceptIds.length) return [];
+  const rule = { id, errorStage, conceptIds };
+  if (type === claimType) {
+    return data.sticky === true && data.authority === 'directive' && data.valid_until === null ? [{ kind: 'sticky', ...rule }] : [];
+  }
+  if (!Array.isArray(data.evidence_refs) || !data.evidence_refs.length) return [];
+  if (data.kind === 'misconception') return [{ kind: 'misconception', stage: 'supported', ...rule }];
+  if (data.version === 2 && data.kind === 'observation' && optionalRecord(data.belief)?.forgotten === false) {
+    return [{ kind: 'metacognitive_habit', stage: 'supported', ...rule }];
+  }
+  return [];
 }
 
 export function createStudioPreSubmitAuthority(db: Db): WorkbookPreSubmitAuthority {
@@ -269,43 +299,13 @@ export function createStudioPreSubmitAuthority(db: Db): WorkbookPreSubmitAuthori
   const witness = (learner: typeof studioLearner, row: LiveFactRow) => busWitnessOf({
     ref: { learner, id: row.id, rev: row.currentRev as Revision }, type: row.type, accessEpoch: row.accessEpoch,
   });
-  const collectRuleConcepts = (val: Record<string, unknown>): string[] => {
-    const ids = new Set<string>();
-    if (Array.isArray(val.conceptIds)) for (const c of val.conceptIds) if (typeof c === 'string' && c.trim()) ids.add(c.trim());
-    if (isRecord(val.scope) && typeof val.scope.object === 'string') ids.add(val.scope.object);
-    if (Array.isArray(val.links)) {
-      for (const l of val.links) if (isRecord(l) && l.kind === 'concept' && typeof l.id === 'string') ids.add(l.id);
-    }
-    return [...ids];
-  };
-
   return {
     async loadRules(tx, scope) {
       const recent = (type: string) => listLiveFactRows(tx, {
         types: [type], purposes: [scope.purpose], order: 'changed_desc', limit: 40,
       });
       const [claims, assertions] = await Promise.all([recent(claimType), recent(memoryAssertionType)]);
-      const rules: PreSubmitPitfallRuleCandidate[] = [];
-      for (const { id, type, data } of [...claims, ...assertions]) {
-        if (!isRecord(data)) continue;
-        const errorStage = data.errorStage ?? data.error_stage;
-        if (!isAssessmentErrorStage(errorStage)) continue;
-        const conceptIds = collectRuleConcepts(data);
-        if (!conceptIds.length) continue;
-        const rule = { id, errorStage, conceptIds };
-        if (type === claimType) {
-          if (data.sticky === true && data.authority === 'directive' && data.valid_until === null) {
-            rules.push({ kind: 'sticky', ...rule });
-          }
-          continue;
-        }
-        if (!Array.isArray(data.evidence_refs) || !data.evidence_refs.length) continue;
-        if (data.kind === 'misconception') rules.push({ kind: 'misconception', stage: 'supported', ...rule });
-        else if (data.version === 2 && data.kind === 'observation' && isRecord(data.belief) && data.belief.forgotten === false) {
-          rules.push({ kind: 'metacognitive_habit', stage: 'supported', ...rule });
-        }
-      }
-      return rules;
+      return [...claims, ...assertions].flatMap(pitfallRules);
     },
     async loadHistory(tx, scope, paperId) {
       const rows = await listLiveFactRows(tx, {
@@ -376,6 +376,50 @@ const MODEL_COMPETITION_TRIGGER_TYPES = new Set([
   workbookAttemptType, 'activity.workbookFormalAssessment', 'learner.evaluation', mistakeCrystalType,
 ]);
 
+async function gatherCompetitionPlan(tx: ReadTransaction) {
+  const [attempts, crystals, edges, helps] = await Promise.all([
+    parseLiveFacts(tx, { types: [workbookAttemptType], purpose: storagePurpose, order: 'created_desc', limit: 80 }, workbookAttempt),
+    parseLiveFacts(tx, { types: [mistakeCrystalType], purpose: storagePurpose, limit: 60 }, mistakeCrystal),
+    listLiveFacts(tx, { types: ['content.knowledgeEdge'], jsonField: ['kind', 'targets_concept'], limit: 200 }),
+    listLiveFacts(tx, { types: [helpExposureType], limit: 200 }),
+  ]);
+  const exposedKeys = new Set(helps.flatMap(({ value }) => {
+    const mount = recordAt(value, 'mount');
+    const activityId = mount?.activityId;
+    const itemId = recordAt(mount, 'item')?.itemId;
+    return typeof activityId === 'string' && activityId && typeof itemId === 'string' && itemId ? [`${activityId}:${itemId}`] : [];
+  }));
+  const conceptsByQuestion = new Map<string, string[]>();
+  const endpoint = (edge: unknown, side: 'from' | 'to') => String(recordAt(edge, side, 'sourceUse')?.id ?? '');
+  for (const { value } of edges) {
+    const questionId = endpoint(value, 'from');
+    const conceptId = endpoint(value, 'to');
+    if (questionId && conceptId) pushToMap(conceptsByQuestion, questionId, conceptId);
+  }
+  const sources = crystals.flatMap(({ parsed }) => parsed.withdrawn ? [] : parsed.sourceRefs.map(ref => ({
+    ...ref, conceptId: parsed.conceptId, signature: parsed.patternKey, label: parsed.rule,
+  })));
+  const byAttempt = Map.groupBy(sources, ref => ref.id);
+  const byConcept = new Map<string, ModelCompetitionAttemptRef[]>();
+  for (const { id, rev, parsed } of attempts) {
+    const signatures = Map.groupBy(byAttempt.get(id) ?? [], (ref): string => ref.conceptId);
+    const linked = parsed.paper.questions.flatMap(q => conceptsByQuestion.get(q.sourceQuestionRef?.id ?? '') ?? []);
+    const conceptIds = new Set([...signatures.keys(), ...linked]);
+    if (!conceptIds.size) continue;
+    const independentByItem: Record<string, boolean> = {};
+    for (const { questionId } of parsed.feedback) independentByItem[questionId] = !exposedKeys.has(`${parsed.paperId}:${questionId}`);
+    const loadTier = parsed.pacing || parsed.paper.questions.length >= 4 ? 'high_load' : 'low_load';
+    for (const cid of conceptIds) {
+      const items = signatures.get(cid);
+      const signatureByItem = items && Object.fromEntries(
+        items.map(({ itemId, signature, label }) => [itemId, { signature, label }]),
+      );
+      pushToMap(byConcept, cid, { id, rev: rev as Revision, independentByItem, loadTier, ...(signatureByItem ? { signatureByItem } : {}) });
+    }
+  }
+  return [...byConcept].map(([conceptId, attemptRefs]) => ({ conceptId, attemptRefs }));
+}
+
 export function createModelCompetitionScheduler(db: Db, options: { readonly debounceMs?: number } = {}) {
   const host = studioHost(db);
   const debounceMs = Math.max(20, options.debounceMs ?? 800);
@@ -392,56 +436,7 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
     inFlight = true;
     const derivedConcepts: string[] = [];
     try {
-      const plan = await host.snapshot(async tx => {
-        const [attempts, crystals, edges, helps] = await Promise.all([
-          parseLiveFacts(tx, { types: [workbookAttemptType], purpose: storagePurpose, order: 'created_desc', limit: 80 }, workbookAttempt),
-          parseLiveFacts(tx, { types: [mistakeCrystalType], purpose: storagePurpose, limit: 60 }, mistakeCrystal),
-          listLiveFacts(tx, { types: ['content.knowledgeEdge'], jsonField: ['kind', 'targets_concept'], limit: 200 }),
-          listLiveFacts(tx, { types: [helpExposureType], limit: 200 }),
-        ]);
-        const exposedKeys = new Set<string>();
-        for (const h of helps) {
-          const mount = isRecord(h.value) && isRecord(h.value.mount) ? h.value.mount : undefined;
-          const actId = typeof mount?.activityId === 'string' ? mount.activityId : undefined;
-          const itemId = isRecord(mount?.item) && typeof mount.item.itemId === 'string' ? mount.item.itemId : undefined;
-          if (actId && itemId) exposedKeys.add(`${actId}:${itemId}`);
-        }
-        const conceptsByQuestion = new Map<string, Set<string>>();
-        for (const e of edges) {
-          const val = isRecord(e.value) ? e.value : undefined;
-          const qId = isRecord(val?.from) && isRecord(val.from.sourceUse) ? String(val.from.sourceUse.id ?? '') : '';
-          const cId = isRecord(val?.to) && isRecord(val.to.sourceUse) ? String(val.to.sourceUse.id ?? '') : '';
-          if (!qId || !cId) continue;
-          const targets = conceptsByQuestion.get(qId) ?? new Set<string>();
-          conceptsByQuestion.set(qId, targets.add(cId));
-        }
-        const sources = crystals.flatMap(({ parsed }) => parsed.withdrawn ? [] : parsed.sourceRefs.map(ref => ({
-          ...ref, conceptId: parsed.conceptId, signature: parsed.patternKey, label: parsed.rule,
-        })));
-        const byAttempt = Map.groupBy(sources, ref => ref.id);
-        const byConcept = new Map<string, ModelCompetitionAttemptRef[]>();
-        for (const { id, rev, parsed } of attempts) {
-          const signatures = Map.groupBy(byAttempt.get(id) ?? [], (ref): string => ref.conceptId);
-          const conceptIds = new Set<string>(signatures.keys());
-          for (const q of parsed.paper.questions) {
-            if (q.sourceQuestionRef?.id) for (const cid of conceptsByQuestion.get(q.sourceQuestionRef.id) ?? []) conceptIds.add(cid);
-          }
-          if (!conceptIds.size) continue;
-          const independentByItem: Record<string, boolean> = {};
-          for (const fb of parsed.feedback) independentByItem[fb.questionId] = !exposedKeys.has(`${parsed.paperId}:${fb.questionId}`);
-          const loadTier = parsed.pacing || parsed.paper.questions.length >= 4 ? ('high_load' as const) : ('low_load' as const);
-          for (const cid of conceptIds) {
-            const items = signatures.get(cid);
-            const signatureByItem = items && Object.fromEntries(
-              items.map(({ itemId, signature, label }) => [itemId, { signature, label }]),
-            );
-            const refs = byConcept.get(cid) ?? [];
-            refs.push({ id, rev: rev as Revision, independentByItem, loadTier, ...(signatureByItem ? { signatureByItem } : {}) });
-            byConcept.set(cid, refs);
-          }
-        }
-        return [...byConcept].map(([conceptId, attemptRefs]) => ({ conceptId, attemptRefs }));
-      });
+      const plan = await host.snapshot(gatherCompetitionPlan);
       if (stopped || !plan.length) return derivedConcepts;
       const competition = loadedDeriver<ModelCompetitionGatherKey, ModelCompetitionGatherData, ModelCompetitionValue>(
         await studioModule('learner'), modelCompetitionDeriver, modelCompetitionType,

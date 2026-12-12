@@ -7,17 +7,33 @@ export const workbookTextEvaluator = { id: 'workbook-text-rubric', version: '1' 
 export const gradingText = (value: unknown, limit: number): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= limit && isStorable(value);
 
+type CriterionRef = { paragraphId: string; charSpan: [number, number] };
 export type GradingConstraints = {
   moduleScope?: string;
   requiredActor?: string;
-  criterionRef?: Record<string, { paragraphId: string; charSpan: [number, number] }>;
+  criterionRef?: Record<string, CriterionRef>;
   paragraphs?: Record<string, string>;
 };
 
 export function workbookGradingConstraints(criteria: readonly AssessmentCriterion[], prompt: string): GradingConstraints {
   const constraints: GradingConstraints = {};
-  const refs = new Map<string, { paragraphId: string; charSpan: [number, number] }>();
+  const refs = new Map<string, CriterionRef>();
   const passages = new Map<string, string>();
+  function bindReference(id: string, ref: unknown, paragraphs: Record<string, unknown>) {
+    if (!gradingText(id, 100) || !isRecord(ref) || !gradingText(ref.paragraphId, 100) ||
+        !Array.isArray(ref.charSpan) || ref.charSpan.length !== 2) throw new Error('原文引用无效。');
+    const { paragraphId, charSpan: [start, end] } = ref;
+    const passage = paragraphs[paragraphId];
+    const prior = refs.get(id);
+    if (!gradingText(passage, 16_000) || !prompt.includes(passage) ||
+        typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+        start < 0 || start >= end || end > passage.length || !passage.slice(start, end).trim() ||
+        (passages.get(paragraphId) ?? passage) !== passage || (prior && !sameJsonValue(prior, ref))) {
+      throw new Error('评分项与本卷原文范围不匹配。');
+    }
+    refs.set(id, { paragraphId, charSpan: [start, end] });
+    passages.set(paragraphId, passage);
+  }
   for (const { parameters } of criteria) {
     if (!isRecord(parameters)) continue;
     for (const key of ['moduleScope', 'requiredActor'] as const) {
@@ -31,25 +47,10 @@ export function workbookGradingConstraints(criteria: readonly AssessmentCriterio
     const { criterionRef, paragraphs } = parameters;
     if (criterionRef === undefined && paragraphs === undefined) continue;
     if (!isRecord(criterionRef) || !isRecord(paragraphs)) throw new Error('评分项须绑定原文段落。');
-    for (const [id, ref] of Object.entries(criterionRef)) {
-      if (!gradingText(id, 100) || !isRecord(ref) || !gradingText(ref.paragraphId, 100) ||
-          !Array.isArray(ref.charSpan) || ref.charSpan.length !== 2) throw new Error('原文引用无效。');
-      const { paragraphId, charSpan: [start, end] } = ref;
-      const passage = paragraphs[paragraphId];
-      if (!gradingText(passage, 16_000) || !prompt.includes(passage) ||
-          typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
-          start < 0 || start >= end || end > passage.length || !passage.slice(start, end).trim() ||
-          (passages.has(paragraphId) && passages.get(paragraphId) !== passage) ||
-          (refs.has(id) && !sameJsonValue(refs.get(id), ref))) throw new Error('评分项与本卷原文范围不匹配。');
-      refs.set(id, { paragraphId, charSpan: [start, end] });
-      passages.set(paragraphId, passage);
-    }
+    for (const [id, ref] of Object.entries(criterionRef)) bindReference(id, ref, paragraphs);
   }
-  if (refs.size) {
-    constraints.criterionRef = Object.fromEntries(refs);
-    constraints.paragraphs = Object.fromEntries(passages);
-  }
-  return constraints;
+  if (!refs.size) return constraints;
+  return { ...constraints, criterionRef: Object.fromEntries(refs), paragraphs: Object.fromEntries(passages) };
 }
 
 export function bankTextRubric(item: AssessmentRelease['items'][number]): string | undefined {

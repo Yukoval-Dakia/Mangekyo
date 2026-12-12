@@ -31,7 +31,10 @@ import { buildPaperPageRouteSummary, type PaperPageRouteSummaryItem } from './pa
 
 const [saveCommand, undoCommand] = ['plan.saveStrategicAlignment', 'plan.undoStrategicAlignment'] as const;
 const FACT_TYPES = new Set<string>([campaignArcType, triagePolicyType, subjectPostureType, alignmentDecisionType, planRuleType]);
-const INGEST_TYPES = [captureSourceType, intakeFactType, materialType, workbookPaperType, workbookAttemptType] as const;
+const INGEST_KINDS = new Map<string, NonNullable<RecentSchoolIngest['sourceKind']>>([
+  [captureSourceType, 'handout'], [intakeFactType, 'notes'], [materialType, 'notes'],
+  [workbookPaperType, 'paper'], [workbookAttemptType, 'paper'],
+]);
 const GRAPH_TYPES = new Set<string>([knowledgeEdgeType, textbookPageType, assetType]);
 export type SchoolPaperPageRoute = PaperPageRouteSummaryItem & {
   readonly materialId: string; readonly triageId: string; readonly title: string;
@@ -48,6 +51,8 @@ type RouteSource = {
 };
 const arr = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
 const SCENE_SOURCE_KIND = { homework_sheet: 'homework', blackboard: 'notes', exam_paper: 'paper' } as const;
+const schoolPaper = (type: string, d: Record<string, unknown>) =>
+  type === workbookAttemptType ? asObj(d.paper) : type === workbookPaperType ? d : undefined;
 function* schoolSources(rows: readonly RawStrategicFactRow[]) {
   const intakeByMat = new Map<string, Record<string, unknown>>();
   const materialIds = new Set<string>();
@@ -55,13 +60,11 @@ function* schoolSources(rows: readonly RawStrategicFactRow[]) {
   const paperMaterials = new Set<string>();
   for (const { id, type, data } of rows) {
     const d = asObj(data);
+    const materialId = str(schoolPaper(type, d)?.materialId);
+    if (materialId) paperMaterials.add(materialId);
     if (type === intakeFactType && str(d.materialId)) intakeByMat.set(str(d.materialId), d);
     if (type === materialType) materialIds.add(id);
     if (type === workbookAttemptType && str(d.paperId)) attempted.add(str(d.paperId));
-    if (type === workbookPaperType || type === workbookAttemptType) {
-      const paper = type === workbookPaperType ? d : asObj(d.paper);
-      if (str(paper.materialId)) paperMaterials.add(str(paper.materialId));
-    }
   }
   for (const { id, type, data } of rows) {
     const d = asObj(data);
@@ -70,51 +73,55 @@ function* schoolSources(rows: readonly RawStrategicFactRow[]) {
     if (type === materialType && paperMaterials.has(id)) continue;
     if (mat && (materialIds.has(mat) || paperMaterials.has(mat))) continue;
     const intake = type === materialType ? intakeByMat.get(id) : undefined;
-    const paper = type === workbookAttemptType ? asObj(d.paper) : type === workbookPaperType ? d : undefined;
-    const envelope = type === intakeFactType ? asObj(d.envelope) : type === captureSourceType ? d : undefined;
-    const title = str(d.title) || str(paper?.title) || str(intake?.title) || str(asObj(envelope?.unit).title);
-    const ingestedAt = str(d.ingestedAt) || str(d.createdAt) || str(d.savedAt) ||
-      (type === workbookAttemptType ? str(d.submittedAt) : str(envelope?.recordedAt) || str(envelope?.occurredAt));
-    const sourceKind = paper ? 'paper' : type === captureSourceType ? (d.kind === 'paper-return' ? 'paper' : 'handout')
-      : type === materialType || type === intakeFactType ? 'notes' : undefined;
-    const feedback = type === workbookAttemptType ? arr(d.feedback) : [];
-    yield { id, d, matId: mat || id, intake, paper, title, ingestedAt, sourceKind, feedback } as const;
+    yield { id, type, d, matId: mat || id, intake };
   }
+}
+
+function schoolIngest(type: string, d: Record<string, unknown>, intake?: Record<string, unknown>) {
+  const paper = schoolPaper(type, d);
+  const envelope = type === intakeFactType ? asObj(d.envelope) : type === captureSourceType ? d : undefined;
+  const title = str(d.title) || str(paper?.title) || str(intake?.title) || str(asObj(envelope?.unit).title);
+  const ingestedAt = str(d.ingestedAt) || str(d.createdAt) || str(d.savedAt) ||
+    (type === workbookAttemptType ? str(d.submittedAt) : str(envelope?.recordedAt) || str(envelope?.occurredAt));
+  const ext = asObj(intake?.extraction ?? d.extraction);
+  const drafts = asObj(ext.drafts);
+  const questions = arr(drafts.questions).map(asObj);
+  const body = str(ext.text) || str(d.text) ||
+    arr(asObj(d.unit).blocks).map(b => str(asObj(asObj(b).body).text)).filter(Boolean).join('\n');
+  const meta = normalizeSchoolPulseMeta({ ...drafts, ...ext }, inferSchoolPulseMetadataFromText(title, body));
+  const chapterId = str(d.chapterId) || meta.chapterId || str(d.topic) || arr(ext.conceptTags).map(str).find(Boolean) ||
+    questions.flatMap(q => arr(q.conceptTags).map(str)).find(Boolean) || title;
+  const kind = type === captureSourceType && d.kind === 'paper-return' ? 'paper' : INGEST_KINDS.get(type);
+  return { title, ingestedAt, paper, questions, meta, chapterId, kind } as const;
 }
 
 function analyzeSchoolIngests(rows: readonly RawStrategicFactRow[]) {
   const recent: RecentSchoolIngest[] = [];
   const routes = new Map<string, RouteSource>();
   const attemptStats = new Map<string, { ok: number; total: number }>();
-  let chapterSequence: readonly SchoolChapterEntry[] = [];
-  for (const entry of schoolSources(rows)) {
-    const { id, d, matId, intake, paper, title, ingestedAt, feedback } = entry;
-    if (feedback.length) {
-      const topic = str(paper?.chapterId) || str(paper?.topic) || title;
-      const stats = attemptStats.get(topic) ?? { ok: 0, total: 0 };
-      for (const item of feedback) {
-        const result = str(asObj(item).result);
-        if (result === 'correct') stats.ok++;
-        if (result === 'correct' || result === 'incorrect' || result === 'partial') stats.total++;
-      }
-      if (topic && stats.total) attemptStats.set(topic, stats);
+  function recordAttempt(topic: string, feedback: readonly unknown[]) {
+    if (!topic) return;
+    const stats = attemptStats.get(topic) ?? { ok: 0, total: 0 };
+    for (const item of feedback) {
+      const result = str(asObj(item).result);
+      if (result === 'correct') stats.ok++;
+      if (result === 'correct' || result === 'incorrect' || result === 'partial') stats.total++;
     }
-    const ext = asObj(intake?.extraction ?? d.extraction);
-    const drafts = asObj(ext.drafts);
-    const questions = arr(drafts.questions).map(asObj);
-    const body = str(ext.text) || str(d.text) ||
-      arr(asObj(d.unit).blocks).map(b => str(asObj(asObj(b).body).text)).filter(Boolean).join('\n');
-    const meta = normalizeSchoolPulseMeta({ ...drafts, ...ext }, inferSchoolPulseMetadataFromText(title, body));
+    if (stats.total) attemptStats.set(topic, stats);
+  }
+  let chapterSequence: readonly SchoolChapterEntry[] = [];
+  for (const { id, type, d, matId, intake } of schoolSources(rows)) {
+    const { title, ingestedAt, paper, questions, meta, chapterId, kind } = schoolIngest(type, d, intake);
+    const feedback = type === workbookAttemptType ? arr(d.feedback) : [];
+    if (feedback.length) recordAttempt(str(paper?.chapterId) || str(paper?.topic) || title, feedback);
     if (!chapterSequence.length && meta.chapterSequence?.length) chapterSequence = meta.chapterSequence;
-    const chapterId = str(d.chapterId) || meta.chapterId || str(d.topic) || arr(ext.conceptTags).map(str).find(Boolean) ||
-      questions.flatMap(q => arr(q.conceptTags).map(str)).find(Boolean) || title;
     if (meta.paperPageRoute?.length && !routes.has(matId)) {
       routes.set(matId, {
         materialId: matId, title: title || chapterId || '拍照作业', chapterId, ingestedAt, routes: meta.paperPageRoute, questions,
       });
     }
     if (meta.schoolScene === 'syllabus_toc' || !chapterId || !ingestedAt) continue;
-    const sourceKind = meta.schoolScene ? SCENE_SOURCE_KIND[meta.schoolScene] : entry.sourceKind;
+    const sourceKind = meta.schoolScene ? SCENE_SOURCE_KIND[meta.schoolScene] : kind;
     const itemCount = arr(paper?.questions).length || feedback.length || questions.length ||
       meta.paperPageRoute?.reduce((n, r) => n + r.items.length, 0);
     recent.push({
@@ -128,40 +135,49 @@ function analyzeSchoolIngests(rows: readonly RawStrategicFactRow[]) {
 export const extractRecentSchoolIngests = (rows: readonly RawStrategicFactRow[]): readonly RecentSchoolIngest[] =>
   analyzeSchoolIngests(rows).recentIngests10d;
 
+function schoolChapters(graphRows: readonly RawStrategicFactRow[], syllabus: readonly SchoolChapterEntry[]) {
+  const [titles, idsByTitle, prereqs] = [new Map<string, string>(), new Map<string, string>(), new Map<string, Set<string>>()];
+  const tbSeq: SchoolChapterEntry[] = [];
+  for (const { id, type, data } of graphRows) {
+    const d = asObj(data);
+    const title = str(d.title);
+    if (type === assetType && title) {
+      titles.set(id, title);
+      idsByTitle.set(title, id);
+    } else if (type === textbookPageType && title) tbSeq.push({ id: title, title });
+    if (type !== knowledgeEdgeType || (d.kind !== 'prereq_of' && d.kind !== 'prerequisite')) continue;
+    const from = str(asObj(d.from).id) || str(d.fromId);
+    const to = str(asObj(d.to).id) || str(d.toId);
+    if (!from || !to) continue;
+    for (const target of [to, titles.get(to)]) {
+      if (!target) continue;
+      const deps = prereqs.get(target) ?? new Set<string>();
+      deps.add(from);
+      deps.add(titles.get(from) ?? from);
+      prereqs.set(target, deps);
+    }
+  }
+  const seq = syllabus.length ? syllabus : tbSeq.reverse();
+  const prior = new Set<string>();
+  const chapterSequence: ChapterSequenceUnit[] = seq.map(({ id, title }) => {
+    const deps = new Set([...prior, ...(prereqs.get(id) ?? []), ...(prereqs.get(title) ?? [])]);
+    prior.add(id);
+    prior.add(idsByTitle.get(id) ?? id);
+    return { chapterId: id, label: title, prerequisiteIds: [...deps] };
+  });
+  return { titles, chapterSequence };
+}
 function buildPulseAdditions(
   analyzed: ReturnType<typeof analyzeSchoolIngests>, graphRows: readonly RawStrategicFactRow[],
   cognitionRows: readonly unknown[], forecastRows: readonly unknown[], nowIso: string,
 ) {
-  const [titles, idsByTitle, prereqs] = [new Map<string, string>(), new Map<string, string>(), new Map<string, Set<string>>()];
-  const tbSeq: SchoolChapterEntry[] = [];
-  for (const r of graphRows) {
-    const d = asObj(r.data);
-    if (r.type === assetType && str(d.title)) {
-      titles.set(r.id, str(d.title));
-      idsByTitle.set(str(d.title), r.id);
-    } else if (r.type === textbookPageType && str(d.title)) tbSeq.push({ id: str(d.title), title: str(d.title) });
-    else if (r.type === knowledgeEdgeType && (d.kind === 'prereq_of' || d.kind === 'prerequisite')) {
-      const [fromId, toId] = [str(asObj(d.from).id) || str(d.fromId), str(asObj(d.to).id) || str(d.toId)];
-      for (const t of fromId && toId ? [toId, titles.get(toId) ?? ''].filter(Boolean) : []) {
-        const s = prereqs.get(t) ?? new Set<string>();
-        s.add(fromId);
-        if (titles.get(fromId)) s.add(titles.get(fromId)!);
-        prereqs.set(t, s);
-      }
-    }
-  }
-  const seq = analyzed.chapterSequence.length ? analyzed.chapterSequence : tbSeq.reverse();
-  const chapterSequence: ChapterSequenceUnit[] = seq.map((u, idx) => ({
-    chapterId: u.id, label: u.title,
-    prerequisiteIds: [...new Set([
-      ...seq.slice(0, idx).flatMap(p => [p.id, ...(idsByTitle.has(p.id) ? [idsByTitle.get(p.id)!] : [])]),
-      ...(prereqs.get(u.id) ?? []), ...(prereqs.get(u.title) ?? []),
-    ])],
-  }));
+  const { titles, chapterSequence } = schoolChapters(graphRows, analyzed.chapterSequence);
   const [weakById, kcMastery] = [new Map<string, KnownPrereqMastery>(), {} as Record<string, PacketKcMastery>];
-  const record = (id: string, r: number, n = 2) => {
+  const probability = (primary: unknown, fallback: unknown) =>
+    typeof primary === 'number' ? primary : typeof fallback === 'number' ? fallback : null;
+  const record = (id: string, r: number, n: number) => {
     const label = titles.get(id) ?? id;
-    const obs: PacketKcMastery = { kcId: id, state: 'observed', r_now: r, n_indep: Math.max(2, n) };
+    const obs: PacketKcMastery = { kcId: id, state: 'observed', r_now: r, n_indep: Math.max(2, n || 2) };
     kcMastery[id] = obs;
     if (label !== id) kcMastery[label] = { ...obs, kcId: label };
     if (r < 0.75 && !weakById.has(id)) {
@@ -171,16 +187,17 @@ function buildPulseAdditions(
   for (const row of cognitionRows) {
     for (const raw of arr(asObj(asObj(asObj(row).value).value).beliefs_v2)) {
       const b = asObj(raw);
-      const r = typeof b.r_now === 'number' ? b.r_now : typeof b.probability === 'number' ? b.probability : null;
-      if (str(b.kc_id) && b.state === 'observed' && r !== null) record(str(b.kc_id), r, Number(asObj(b.control_state).n_indep) || 2);
+      const id = str(b.kc_id);
+      const r = probability(b.r_now, b.probability);
+      if (id && b.state === 'observed' && r !== null) record(id, r, Number(asObj(b.control_state).n_indep));
     }
   }
   for (const row of forecastRows) {
     const val = asObj(asObj(asObj(row).value).value);
     const est = asObj(val.estimate);
     const id = str(asObj(asObj(asObj(val.input).target).dimensions).kcId) || str(asObj(est.bucket).kcId);
-    const p = typeof est.masteryProb === 'number' ? est.masteryProb : typeof est.probability === 'number' ? est.probability : null;
-    if (id && est.kind === 'probabilistic' && p !== null) record(id, p, Number(asObj(est.controlState).n_indep) || 2);
+    const p = probability(est.masteryProb, est.probability);
+    if (id && est.kind === 'probabilistic' && p !== null) record(id, p, Number(asObj(est.controlState).n_indep));
   }
   for (const [topic, s] of analyzed.attemptStats) record(topic, s.ok / s.total, s.total);
   const nowMs = Date.parse(nowIso);
@@ -190,8 +207,8 @@ function buildPulseAdditions(
     const qByNum = new Map(src.questions.map(q => [str(q.questionNumber) || str(q.number), q]));
     const items: PacketQuestionItem[] = src.routes.flatMap(entry => entry.items.map(num => {
       const q = qByNum.get(num);
-      const tags = q ? arr(q.conceptTags).map(str).filter(Boolean) : [];
-      const kcIds = tags.length ? tags : src.chapterId ? [src.chapterId] : [];
+      const kcIds = arr(q?.conceptTags).map(str).filter(Boolean);
+      if (!kcIds.length && src.chapterId) kcIds.push(src.chapterId);
       const v = str(asObj(q?.redInk).verdict);
       const fault = v === 'wrong' || v === 'partial' || kcIds.some(k => weakById.has(k));
       return {
@@ -254,7 +271,7 @@ export function openStrategicAlignment(db: Db, options: { readonly learner?: Lea
     tx: ReadTransaction, params?: URLSearchParams, at?: string,
   ): Promise<StrategicAlignmentHostSnapshot> => {
     const [facts, cognitionRows, forecastRows] = await Promise.all([
-      queryFacts(tx, [...FACT_TYPES, ...INGEST_TYPES, ...GRAPH_TYPES]),
+      queryFacts(tx, [...FACT_TYPES, ...INGEST_KINDS.keys(), ...GRAPH_TYPES]),
       readCurrentValueDerivations<unknown>(tx, 'learner.cognition', 8).catch(() => []),
       readCurrentValueDerivations<unknown>(tx, 'predict.forecast', 24).catch(() => []),
     ]);

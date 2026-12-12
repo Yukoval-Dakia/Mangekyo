@@ -1,16 +1,31 @@
 import { expect, it } from 'vitest';
-import { factId, type Revision } from '@mangekyo/kernel/host-api';
+import { factId, openDurableJobs, type Revision } from '@mangekyo/kernel/host-api';
 import { workbookAttemptType, workbookGradingVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
-import { createStudioPreSubmitAuthority } from '../faculty-signals.ts';
+import { createModelCompetitionScheduler, createStudioPreSubmitAuthority, dispatchFacultySignals } from '../faculty-signals.ts';
+
+const id = (name: string) => factId(stableId('faculty-signals', name));
+const date = '2026-12-01T00:00:00.000Z';
+const items = ['q1', 'q2', 'q3'];
+const attempt = {
+  paperId: id('previous'), requestId: 'req-previous', submittedAt: date, gradingVersion: workbookGradingVersion,
+  paper: {
+    title: '旧卷', materialId: null, savedAt: date,
+    questions: items.map(key => ({ id: key, kind: 'exact', prompt: key, answers: ['a'], selfCheck: false, explanation: null })),
+  },
+  answers: { q1: 'b', q2: 'b', q3: 'b' },
+  feedback: items.map((questionId, index) => ({
+    questionId, result: 'incorrect', answer: 'b', expected: { kind: 'exact', values: ['a'] },
+    explanation: null, errorStage: index === 1 ? 'invalid' : 'modeling',
+  })).reverse(),
+};
 
 it('keeps rule priority and raw item stages in paper order, excluding unavailable and revoked evidence', async () => {
   await withLearnerDatabase(studioLearner, async db => {
-    const id = (name: string) => factId(stableId('faculty-signals', name));
     const host = studioHost(db);
     const authority = createStudioPreSubmitAuthority(db);
     const scope = { learner: studioLearner, purpose: 'teaching', recipient: 'learner' };
@@ -21,20 +36,6 @@ it('keeps rule priority and raw item stages in paper order, excluding unavailabl
     const observation = {
       version: 2, kind: 'observation', belief: { forgotten: false }, evidence_refs: [{}],
       errorStage: 'strategy', links: [{ kind: 'concept', id: concept }],
-    };
-    const date = '2026-12-01T00:00:00.000Z';
-    const items = ['q1', 'q2', 'q3'];
-    const attempt = {
-      paperId: id('previous'), requestId: 'req-previous', submittedAt: date, gradingVersion: workbookGradingVersion,
-      paper: {
-        title: '旧卷', materialId: null, savedAt: date,
-        questions: items.map(key => ({ id: key, kind: 'exact', prompt: key, answers: ['a'], selfCheck: false, explanation: null })),
-      },
-      answers: { q1: 'b', q2: 'b', q3: 'b' },
-      feedback: items.map((questionId, index) => ({
-        questionId, result: 'incorrect', answer: 'b', expected: { kind: 'exact', values: ['a'] },
-        explanation: null, errorStage: index === 1 ? 'invalid' : 'modeling',
-      })).reverse(),
     };
     await write([
       { kind: 'create', id: id('rule'), factType: claimType, data: sticky, purpose },
@@ -61,5 +62,50 @@ it('keeps rule priority and raw item stages in paper order, excluding unavailabl
     ], 2);
     expect(await history()).toEqual([]);
     expect(await rules()).toEqual([]);
+  }, { postgres: false });
+}, 20_000);
+
+it('deduplicates concept edges and keeps the first eligible spot while preparing the weak topic once', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const purpose = ['storage', 'background-research'];
+    const write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
+    const questionId = id('source');
+    const conceptId = id('target');
+    const questions = attempt.paper.questions.map((q, i) => i ? q : { ...q, sourceQuestionRef: { id: questionId, rev: 1 } });
+    const edge = {
+      kind: 'targets_concept', from: { sourceUse: { id: questionId } }, to: { sourceUse: { id: conceptId } },
+    };
+    await write([
+      { kind: 'create', id: questionId, factType: 'content.asset', purpose, data: {
+        kind: 'question', title: '判断', promptBlockId: 'prompt',
+        blocks: [{ id: 'prompt', parentId: null, body: { kind: 'text', text: '判断正误' } }],
+      } },
+      ...['edge-a', 'edge-b'].map(key => ({ kind: 'create' as const, id: id(key), factType: 'content.knowledgeEdge', purpose, data: edge })),
+      ...['first', 'second'].map(key => ({
+        kind: 'create' as const, id: id(key), factType: workbookAttemptType, purpose,
+        data: { ...attempt, requestId: id(key), paper: { ...attempt.paper, questions } },
+      })),
+    ], 1);
+    const scheduler = createModelCompetitionScheduler(db);
+    const jobs = openDurableJobs(db, {
+      learner: studioLearner,
+      handlers: { classroom_prep: { run: async () => ({}) }, adversarial_activity: { run: async () => ({}) } },
+    });
+    try {
+      expect(await scheduler.runNow()).toEqual([conceptId]);
+      const dispatch = () => dispatchFacultySignals({
+        db, jobs, signal: new AbortController().signal, cruiseKey: 'offline', inquiryBacklog: [], emit: async () => ({}),
+        dismissedKeys: [`adv-spot-${id('first')}-${questionId}`], allowLlmDispatch: true, budgetUsd: 1, zeroCostOnly: false,
+      });
+      expect(await dispatch()).toMatchObject({ classroomPrepDispatched: 1, adversarialDispatched: 1 });
+      expect(await jobs.list({ kind: 'adversarial_activity' })).toMatchObject([{
+        input: { kind: 'spot_the_flaw', attemptId: id('second'), questionId },
+      }]);
+      expect(await jobs.list({ kind: 'classroom_prep' })).toMatchObject([{ input: { topic: '旧卷', budgetUsd: 0.25 } }]);
+      expect(await dispatch()).toMatchObject({ classroomPrepDispatched: 0, adversarialDispatched: 0 });
+    } finally {
+      scheduler.stop();
+      jobs.stop();
+    }
   }, { postgres: false });
 }, 20_000);

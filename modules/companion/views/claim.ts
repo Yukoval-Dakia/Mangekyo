@@ -1,4 +1,6 @@
 import { factId, type CommandContext, type ConclusionTier, type FactId, type FactSnapshot, type FactWrite, type Revision, type Tick } from '@mangekyo/kernel';
+import { parseEnum } from '@mangekyo/module-activity/views/validation';
+import { compact } from '@mangekyo/module-content/views/parse';
 import { isUlidToken } from './recall-budget.ts';
 
 export const claimType = 'companion.claim';
@@ -7,7 +9,7 @@ export const undoClaimCommand = 'companion.undoMemory';
 export const STATE_CLAIM_MAX_TTL_MS = 86_400_000;
 export class ClaimInputError extends Error {}
 
-const CONCLUSION_TIERS = new Set<string>(['explicit', 'deductive', 'inductive', 'contradiction']);
+const CONCLUSION_TIERS: readonly ConclusionTier[] = ['explicit', 'deductive', 'inductive', 'contradiction'];
 
 export function claimRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ClaimInputError('需要一个记录对象。');
@@ -78,44 +80,52 @@ export function claimEvidence(input: unknown) {
   return { ...claimRef(value), start: value.start, excerpt: claimText(value.excerpt, 600) };
 }
 
-export function structuredClaim(input: unknown) {
-  const v = claimRecord(input);
+function claimSourceIds(ids: unknown) {
+  if (!Array.isArray(ids) || !ids.length || !ids.every((s): s is string => typeof s === 'string' && !!s.trim())) return undefined;
+  return [...new Set(ids)];
+}
+
+function claimContext(v: Record<string, unknown>) {
   if (v.version !== undefined && v.version !== 1) throw new ClaimInputError('记忆版本无效。');
-  const { action, category, origin } = v;
-  if (action !== 'remember' && action !== 'correct' && action !== 'forget') throw new ClaimInputError('记忆操作无效。');
-  if (category !== 'preference' && category !== 'claim' && category !== 'state' && category !== 'refusal') throw new ClaimInputError('记忆类别无效。');
-  if (origin !== 'turn' && origin !== 'learner') throw new ClaimInputError('记忆来源无效。');
+  const action = parseEnum(v.action, ['remember', 'correct', 'forget'], () => new ClaimInputError('记忆操作无效。'));
+  const category = parseEnum(v.category, ['preference', 'claim', 'state', 'refusal'], () => new ClaimInputError('记忆类别无效。'));
+  const origin = parseEnum(v.origin, ['turn', 'learner'], () => new ClaimInputError('记忆来源无效。'));
   const supersedes = v.supersedes === null ? null : claimRef(v.supersedes);
   if (Boolean(supersedes) !== (action !== 'remember')) throw new ClaimInputError('更正或遗忘须引用前驱。');
-  if (!Array.isArray(v.evidence_refs) || v.evidence_refs.length !== (origin === 'turn' ? 1 : 0)) throw new ClaimInputError('每项须绑定本轮实际原话。');
+  const requiredQuotes = origin === 'turn' ? 1 : 0;
+  if (!Array.isArray(v.evidence_refs) || v.evidence_refs.length !== requiredQuotes) throw new ClaimInputError('每项须绑定本轮实际原话。');
   if (v.authority !== undefined && v.authority !== 'directive') throw new ClaimInputError('主权规则只接受 directive。');
-  const directive = v.authority === 'directive';
-  if ((category === 'refusal' && !directive) || (category !== 'refusal' && v.refusal !== undefined)) throw new ClaimInputError('拒绝须作为主权规则保存。');
+  if (category === 'refusal' ? !v.authority : v.refusal !== undefined) throw new ClaimInputError('拒绝须作为主权规则保存。');
   const refusal = category === 'refusal' ? refusalBoundary(v.refusal) : undefined;
-  const managedAt = origin === 'learner' && action !== 'remember' ? claimExpiry(v.managed_at) : null;
+  const managed_at = origin === 'learner' && action !== 'remember' ? claimExpiry(v.managed_at) : null;
   const sticky = typeof v.sticky === 'boolean' ? v.sticky : origin === 'learner' || action !== 'remember';
-  const conclusionTier = typeof v.conclusion_tier === 'string' && CONCLUSION_TIERS.has(v.conclusion_tier) ? (v.conclusion_tier as ConclusionTier) : undefined;
-  const sourceIds = Array.isArray(v.source_ids) && v.source_ids.every((s): s is string => typeof s === 'string' && s.trim().length > 0) ? [...new Set(v.source_ids)] : undefined;
-  const common = {
-    ...(directive && { authority: 'directive' as const }), ...(refusal && { refusal }),
-    version: 1 as const, category, origin, scope: claimScope(v.scope),
+  const conclusion_tier = CONCLUSION_TIERS.find(tier => tier === v.conclusion_tier);
+  const source_ids = claimSourceIds(v.source_ids);
+  const common = compact({
+    authority: v.authority, refusal, version: 1, category, origin, scope: claimScope(v.scope),
     evidence_refs: v.evidence_refs.map(claimEvidence), supersedes, sticky,
-    ...(conclusionTier ? { conclusion_tier: conclusionTier } : {}),
-    ...(sourceIds?.length ? { source_ids: sourceIds } : {}),
-    ...(managedAt ? { managed_at: managedAt } : {}),
-  };
+    conclusion_tier, source_ids, managed_at: managed_at ?? undefined,
+  } as const);
+  return { action, common };
+}
+
+export function structuredClaim(input: unknown) {
+  const v = claimRecord(input);
+  const { action, common } = claimContext(v);
   if (action === 'forget') return { ...common, action, text: null, valid_until: null } as const;
+  const { category, authority, origin, managed_at } = common;
   const valid_until = claimExpiry(v.valid_until);
   if (category === 'state') {
     if (!valid_until) throw new ClaimInputError('短期状态必须提供明确有效期（<= 24 小时）。');
-    if (Date.parse(valid_until) - (managedAt ? Date.parse(managedAt) : Date.now()) > STATE_CLAIM_MAX_TTL_MS + 60_000) {
+    if (Date.parse(valid_until) - (managed_at ? Date.parse(managed_at) : Date.now()) > STATE_CLAIM_MAX_TTL_MS + 60_000) {
       throw new ClaimInputError('短期状态有效期不能超过 24 小时，禁止泄漏进长期记忆。');
     }
   }
   const inputText = claimText(v.text, 600);
-  const text = directive && inputText === common.evidence_refs[0]?.excerpt ? inputText : inputText.trim();
-  if (directive && origin === 'turn' && text.trim() !== common.evidence_refs[0]?.excerpt.trim()) throw new ClaimInputError('主权规则须保留学习者本轮逐字原话。');
-  if (directive && category !== 'state' && valid_until !== null) throw new ClaimInputError('只有短期状态可设置有效期。限时拒绝请填写重新开放条件。');
+  const excerpt = common.evidence_refs[0]?.excerpt;
+  const text = authority && inputText === excerpt ? inputText : inputText.trim();
+  if (authority && origin === 'turn' && text.trim() !== excerpt?.trim()) throw new ClaimInputError('主权规则须保留学习者本轮逐字原话。');
+  if (authority && category !== 'state' && valid_until !== null) throw new ClaimInputError('只有短期状态可设置有效期。限时拒绝请填写重新开放条件。');
   return { ...common, action, text, valid_until } as const;
 }
 

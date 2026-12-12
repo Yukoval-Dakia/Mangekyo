@@ -1,10 +1,10 @@
-import { factId, isJson, type FactId, type JsonObject, type LearnerId, type Revision, type Tick } from '@mangekyo/kernel';
+import { factId, isJson, type FactId, type JsonObject, type LearnerId, type Revision } from '@mangekyo/kernel';
 import { assetType, buildSubQuestionAsset, freezeQuestionAssessment, questionTextBlocks } from './asset-contract.ts';
 import { isExtendedQuestionEvaluator, validateExtendedQuestionCriterion } from './assessment.ts';
 import { parseEdgeWrite, spoilsNextValues, variantRelations, type KnowledgeSourceUse } from './knowledge-edge.ts';
 import { contentStableId } from './knowledge-entity.ts';
 import {
-  charBigramJaccard, compact, dedupeBy, fields, isPlainObject, key, opt, record, revision, safeSlice, text, tick, ulidPattern,
+  charBigramJaccard, compact, dedupeBy, fields, isPlainObject, key, opt, record, revision, safeSlice, text, tick,
 } from './parse.ts';
 import { questionTagKey, validateQuestionMetaReferences } from './question-state.ts';
 import { parseQuestionMetaProposal, parseQuestionWrite } from './question-writes.ts';
@@ -362,14 +362,36 @@ export function buildAuthoredQuestionMetaProposal(
 
 const normalizedPrompt = (value: string) =>
   value.normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}+*/=<>^≠≤≥-]+/gu, '');
-const similarPrompt = (left: string, right: string) =>
-  normalizedPrompt(left) === normalizedPrompt(right) || charBigramJaccard(left, right, normalizedPrompt) >= 0.85;
+
+function uniqueDrafts(drafts: readonly AuthoredQuestionDraftInput[], existing: readonly string[] | undefined) {
+  const seen = array(existing ?? [], 'existingQuestionPrompts', 128).map(item =>
+    normalizedPrompt(authoredText(item, 'existingQuestionPrompts', 8000)),
+  );
+  const accepted = [];
+  for (const [draftIndex, draft] of drafts.entries()) {
+    const prompt = authoredText(draft.prompt, 'prompt', 8000);
+    const normalized = normalizedPrompt(prompt);
+    if (seen.some(other => other === normalized || charBigramJaccard(other, normalized, s => s) >= 0.85)) continue;
+    seen.push(normalized);
+    accepted.push({ draft, prompt, normalized, draftIndex });
+  }
+  if (!accepted.length) invalid('drafts', '没有通过校验且不与现有题重复的新题。');
+  return accepted;
+}
 
 function authoredHints(value: readonly string[] | undefined, minimum = 0) {
   if (value === undefined) return undefined;
   const hints = array(value, 'hints', 3, minimum).map((item, i) => authoredText(item, `hints[${i}]`, i === 0 ? 25 : 1600));
   if (hints.length === 3 && /[\r\n\u2028\u2029]/u.test(hints[0]!)) invalid('hints', 'L1 方向轻推须为单行。');
   return hints;
+}
+
+function authoredSolution(draft: AuthoredQuestionDraftInput, standalone: boolean) {
+  const answer = authoredText(draft.answer, 'answer', 4000);
+  const explanation = opt(draft.explanation, v => authoredText(v, 'explanation', 8000));
+  const rubric = rubricText(draft.rubric);
+  if (standalone && !explanation && !rubric) invalid('explanation', '每道题需要解析或评分要点。');
+  return { answer, explanation, rubric, hints: authoredHints(draft.hints) };
 }
 
 const questionEdge = (id: FactId, purpose: 'storage' | 'teaching', edge: JsonObject): JsonObject =>
@@ -392,114 +414,89 @@ export async function buildAuthoredQuestionCommands(input: {
 }) {
   const requestId = authoredText(input.requestId, 'requestId', 128);
   if (input.mode !== 'concept_gap' && input.mode !== 'mistake_variant') invalid('mode', '题目创作模式无效。');
-  const drafts = array(input.drafts, 'drafts', 3, 1) as readonly AuthoredQuestionDraftInput[];
+  const { drafts } = input;
+  array(drafts, 'drafts', 3, 1);
   const purpose = input.purpose ?? 'teaching';
   const questionEpoch = guard('questionEpoch', '题目访问代次无效。', () => tick(input.questionEpoch ?? '0'));
   if (purpose !== 'storage' && purpose !== 'teaching') invalid('purpose', '题目用途无效。');
-  const witnesses = new Map(
-    dedupeBy(
-      input.witnesses.map(authoringWitness).filter((w): w is Witness => w !== undefined),
-      w => w.id,
-      true,
-    ).map(w => [w.id, w]),
-  );
+  const witnesses = dedupeBy(input.witnesses.map(authoringWitness).filter(w => w !== undefined), w => w.id, true);
   const sourceQuestionId = input.sourceQuestionId ?? drafts.find(d => d.sourceQuestionId)?.sourceQuestionId;
-  const sourceQuestion = sourceQuestionId === undefined ? undefined : witnesses.get(sourceQuestionId);
-  if (
-    input.mode === 'mistake_variant' &&
-    (!sourceQuestionId ||
-      !ulidPattern.test(sourceQuestionId) ||
-      !sourceQuestion ||
-      (!['content.asset:question', 'activity.workspaceEntry:question'].includes(sourceQuestion.type) &&
-        !(sourceQuestion.type === 'content.asset' && sourceQuestion.kind === undefined)))
-  ) {
-    invalid('sourceQuestionId', '错题变式需要原题的固定版本见证。');
+  const sourceQuestion = witnesses.find(w => w.id === sourceQuestionId);
+  const mistake = witnesses.find(w => w.id === input.mistakeWitnessId);
+  if (input.mode === 'mistake_variant') {
+    const isQuestion = sourceQuestion && (
+      ['content.asset:question', 'activity.workspaceEntry:question'].includes(sourceQuestion.type) ||
+      (sourceQuestion.type === 'content.asset' && sourceQuestion.kind === undefined)
+    );
+    if (!isQuestion) invalid('sourceQuestionId', '错题变式需要原题的固定版本见证。');
   }
-  const concepts = [...witnesses.values()].filter(w => w.type === 'content.asset:concept' || w.type === 'activity.workspaceEntry:concept');
-  const existing = array(input.existingQuestionPrompts ?? [], 'existingQuestionPrompts', 128).map(item =>
-    authoredText(item, 'existingQuestionPrompts', 8000),
-  );
-  const accepted: { readonly draft: AuthoredQuestionDraftInput; readonly prompt: string; readonly draftIndex: number }[] = [];
-  for (const [draftIndex, draft] of drafts.entries()) {
-    const prompt = authoredText(draft.prompt, 'prompt', 8000);
-    if (!accepted.some(item => similarPrompt(item.prompt, prompt)) && !existing.some(item => similarPrompt(item, prompt)))
-      accepted.push({ draft, prompt, draftIndex });
-  }
-  if (!accepted.length) invalid('drafts', '没有通过校验且不与现有题重复的新题。');
-
-  const questions: { readonly id: FactId; readonly prompt: string; readonly difficulty?: string; readonly draftIndex: number }[] = [];
-  const commands: AuthoredQuestionCommand[] = [];
-  const entries = (
-    await Promise.all(
-      accepted.map(async ({ draft, prompt, draftIndex }, index) => {
-        const id = await contentStableId('content.authoredQuestion', requestId, input.mode, String(index), normalizedPrompt(prompt));
-        const parent = { id, rev: 1 as Revision, accessEpoch: questionEpoch };
-        const entry = {
-          draft, prompt, id, draftIndex, key: String(index + 1),
-          conceptIds: draft.conceptIds?.length ? draft.conceptIds : (input.conceptIds ?? []),
-        };
-        if (draft.parts === undefined) return [entry];
-        if (!input.learner || draft.format === 'interactive' || draft.interaction || draft.response_schema || draft.assessment_contract)
-          invalid('parts', '组合题需要内核学习者作用域和文字题契约。');
-        const labels = new Set<string>();
-        array(draft.parts, 'parts', 6, 1);
-        const children = await Promise.all(
-          draft.parts.map(async (value, partIndex) => {
-            const part = record(value);
-            const label = authoredText(part.label, 'parts.label', 40);
-            if (labels.has(label)) invalid('parts', '小题题号不能重复。');
-            labels.add(label);
-            const order = partIndex + 1;
-            const childPrompt = `${label} ${authoredText(part.prompt, 'parts.prompt', 8000)}`;
-            const conceptIds = part.conceptIds === undefined
-              ? entry.conceptIds
-              : array(part.conceptIds, 'parts.conceptIds', 16).map(v => factId(authoredText(v, 'parts.conceptIds', 26)));
-            const child: AuthoredQuestionDraftInput = {
-              title: safeSlice(`${draft.title?.trim() || safeSlice(prompt, 70)} ${label}`, 240),
-              prompt: childPrompt,
-              answer: authoredText(part.answer, 'parts.answer', 4000),
-              ...compact({
-                sourceIds: draft.sourceIds,
-                difficulty: draft.difficulty,
-                verification: draft.verification,
-                variant: value.variant ?? draft.variant,
-                explanation: part.explanation === undefined ? draft.explanation : authoredText(part.explanation, 'parts.explanation', 4000),
-                hints: value.hints === undefined ? draft.hints : authoredHints(value.hints, 3),
-                rubric: opt(part.rubric, v => rubricText(v, 'parts.rubric')),
-              }),
-            };
-            const childId = await contentStableId('content.authoredQuestionPart', id, String(order));
-            return { draft: child, prompt: childPrompt, id: childId, draftIndex, key: `${entry.key}-${order}`, conceptIds, parent, order };
+  const accepted = uniqueDrafts(drafts, input.existingQuestionPrompts);
+  async function expandDraft({ draft, prompt, normalized, draftIndex }: (typeof accepted)[number], index: number) {
+    const id = await contentStableId('content.authoredQuestion', requestId, input.mode, String(index), normalized);
+    const parent = { id, rev: 1 as Revision, accessEpoch: questionEpoch };
+    const entry = {
+      draft, prompt, id, draftIndex, key: String(index + 1),
+      conceptIds: draft.conceptIds?.length ? draft.conceptIds : (input.conceptIds ?? []),
+    };
+    if (draft.parts === undefined) return [entry];
+    if (!input.learner || draft.format === 'interactive' || draft.interaction || draft.response_schema || draft.assessment_contract)
+      invalid('parts', '组合题需要内核学习者作用域和文字题契约。');
+    const labels = new Set<string>();
+    array(draft.parts, 'parts', 6, 1);
+    const children = await Promise.all(
+      draft.parts.map(async (value, partIndex) => {
+        const part = record(value);
+        const label = authoredText(part.label, 'parts.label', 40);
+        if (labels.has(label)) invalid('parts', '小题题号不能重复。');
+        labels.add(label);
+        const order = partIndex + 1;
+        const childPrompt = `${label} ${authoredText(part.prompt, 'parts.prompt', 8000)}`;
+        const conceptIds = part.conceptIds === undefined
+          ? entry.conceptIds
+          : array(part.conceptIds, 'parts.conceptIds', 16).map(v => factId(authoredText(v, 'parts.conceptIds', 26)));
+        const child: AuthoredQuestionDraftInput = {
+          title: safeSlice(`${draft.title?.trim() || safeSlice(prompt, 70)} ${label}`, 240),
+          prompt: childPrompt,
+          answer: authoredText(part.answer, 'parts.answer', 4000),
+          ...compact({
+            sourceIds: draft.sourceIds,
+            difficulty: draft.difficulty,
+            verification: draft.verification,
+            variant: value.variant ?? draft.variant,
+            explanation: part.explanation === undefined ? draft.explanation : authoredText(part.explanation, 'parts.explanation', 4000),
+            hints: value.hints === undefined ? draft.hints : authoredHints(value.hints, 3),
+            rubric: opt(part.rubric, v => rubricText(v, 'parts.rubric')),
           }),
-        );
-        return [{ ...entry, isParent: true as const }, ...children];
+        };
+        const childId = await contentStableId('content.authoredQuestionPart', id, String(order));
+        return { draft: child, prompt: childPrompt, id: childId, draftIndex, key: `${entry.key}-${order}`, conceptIds, parent, order };
       }),
-    )
-  ).flat();
+    );
+    return [{ ...entry, isParent: true as const }, ...children];
+  }
+  const entries = (await Promise.all(accepted.map(expandDraft))).flat();
 
-  for (const item of entries) {
-    const { draft, id, key: entryKey } = item;
-    const questionUse = { id, rev: 1 as Revision, accessEpoch: questionEpoch };
+  function prepareQuestion(item: (typeof entries)[number]) {
+    const { draft, id, prompt } = item;
     const parent = 'parent' in item ? item.parent : undefined;
-    const isParent = 'isParent' in item;
-    const answer = isParent ? '' : authoredText(draft.answer, 'answer', 4000);
-    const explanation = isParent ? undefined : opt(draft.explanation, v => authoredText(v, 'explanation', 8000));
-    const rubric = isParent ? undefined : rubricText(draft.rubric);
-    if (!isParent && !parent && !explanation && !rubric) invalid('explanation', '每道题需要解析或评分要点。');
-    const hints = isParent ? undefined : authoredHints(draft.hints);
-    const draftConcepts = concepts.filter(c => item.conceptIds.includes(c.id));
-    const basis = [...witnesses.values()]
-      .filter(w => draftConcepts.some(c => c.id === w.id) || w.id === sourceQuestionId || (draft.sourceIds ?? []).includes(w.id))
-      .map(w => ({ id: w.id, rev: w.rev, epoch: w.epoch, type: w.type.split(':')[0]! }));
+    const { answer, explanation, rubric, hints } = 'isParent' in item ? { answer: '' } : authoredSolution(draft, !parent);
+    const concepts: Witness[] = [];
+    const basis = [];
+    for (const w of witnesses) {
+      const isConcept = w.type === 'content.asset:concept' || w.type === 'activity.workspaceEntry:concept';
+      if (isConcept && item.conceptIds.includes(w.id)) concepts.push(w);
+      else if (w.id !== sourceQuestionId && !(draft.sourceIds ?? []).includes(w.id)) continue;
+      basis.push({ id: w.id, rev: w.rev, epoch: w.epoch, type: w.type.split(':')[0]! });
+    }
     if (draft.format !== undefined && draft.format !== 'text' && draft.format !== 'interactive') invalid('format', '题目形式无效。');
     const interaction = opt(draft.interaction, v => jsonObject(v, 'interaction'));
-    const title = draft.title?.trim() || safeSlice(item.prompt, 80);
+    const title = draft.title?.trim() || safeSlice(prompt, 80);
     const sub = parent
-      ? buildSubQuestionAsset({ learner: input.learner!, parent, title, prompt: item.prompt, answer, ...compact({ rubric }) })
+      ? buildSubQuestionAsset({ learner: input.learner!, parent, title, prompt, answer, ...compact({ rubric }) })
       : null;
     if (sub?.basis) basis.push(...sub.basis);
     const blocks = [
-      ...(sub?.blocks ?? questionTextBlocks(item.prompt, answer, rubric)),
+      ...(sub?.blocks ?? questionTextBlocks(prompt, answer, rubric)),
       ...(interaction ? [{ id: 'interaction', parentId: null, body: { kind: 'interaction', view: interaction } }] : []),
       ...(explanation ? [{ id: 'explanation', parentId: null, body: { kind: 'text', text: explanation } }] : []),
       ...(hints?.length
@@ -517,7 +514,7 @@ export async function buildAuthoredQuestionCommands(input: {
         basis: basis.length ? basis : undefined,
       }),
     };
-    guard('drafts', '题目不符合题库事实契约。', () => {
+    const write = guard('drafts', '题目不符合题库事实契约。', () => {
       const parsed = parseQuestionWrite({ id, asset, purpose });
       if (!('asset' in parsed)) throw new Error('题目缺少资产体。');
       if (parsed.asset.response_schema !== undefined && parsed.asset.assessment_contract !== undefined) {
@@ -525,13 +522,19 @@ export async function buildAuthoredQuestionCommands(input: {
         for (const criterion of frozen.criteria)
           if (isExtendedQuestionEvaluator(criterion.evaluator)) validateExtendedQuestionCriterion(criterion, frozen.slots);
       }
-      commands.push({
-        key: `question-${entryKey}`,
-        type: 'content.saveQuestion',
-        input: { id, asset: parsed.asset, purpose } as unknown as JsonObject,
-      });
+      return { id, asset: parsed.asset, purpose } as unknown as JsonObject;
     });
-    if (isParent) continue;
+    return { write, basis, concepts };
+  }
+
+  const questions: { readonly id: FactId; readonly prompt: string; readonly difficulty?: string; readonly draftIndex: number }[] = [];
+  const commands: AuthoredQuestionCommand[] = [];
+  for (const item of entries) {
+    const { draft, id, key: entryKey } = item;
+    const { write, basis, concepts } = prepareQuestion(item);
+    commands.push({ key: `question-${entryKey}`, type: 'content.saveQuestion', input: write });
+    if ('isParent' in item) continue;
+    const questionUse = { id, rev: 1 as Revision, accessEpoch: questionEpoch };
     const addEdge = async (
       kind: string, name: string, targetKind: string, target: KnowledgeSourceUse, scope: string, extra: JsonObject = {},
     ) => {
@@ -545,14 +548,9 @@ export async function buildAuthoredQuestionCommands(input: {
         }),
       });
     };
-    if (parent && 'order' in item) await addEdge('part_of', 'part-of', 'question', parent, `question-part:${item.order}`);
+    if ('parent' in item) await addEdge('part_of', 'part-of', 'question', item.parent, `question-part:${item.order}`);
     commands.push({
-      ...buildAuthoredQuestionMetaProposal({ id }, draft, {
-        purpose,
-        questionEpoch,
-        basis,
-        concepts: draftConcepts.map(c => ({ id: c.id, title: c.title })),
-      }),
+      ...buildAuthoredQuestionMetaProposal({ id }, draft, { purpose, questionEpoch, basis, concepts }),
       key: `meta-${entryKey}`,
     });
     questions.push({ id, prompt: item.prompt, draftIndex: item.draftIndex, ...compact({ difficulty: draft.difficulty || undefined }) });
@@ -561,10 +559,9 @@ export async function buildAuthoredQuestionCommands(input: {
       const scope = safeSlice(draft.variantRationale ?? draft.mistakeReason ?? draft.explanation ?? item.prompt, 1000);
       return addEdge(kind, name, targetKind, authoringSourceUse(to), scope, extra);
     };
-    for (const concept of draftConcepts) await addWitnessEdge('targets_concept', `concept-${concept.id}`, concept);
+    for (const concept of concepts) await addWitnessEdge('targets_concept', `concept-${concept.id}`, concept);
     if (sourceQuestion)
       await addWitnessEdge('variant_of', 'variant', sourceQuestion, { variant: authoredVariant(draft, factId(sourceQuestion.id)) });
-    const mistake = input.mistakeWitnessId === undefined ? undefined : witnesses.get(input.mistakeWitnessId);
     if (mistake && ['work', 'claim'].includes(authoringEndpointKind(mistake) ?? ''))
       await addWitnessEdge('addresses_pitfall', 'mistake', mistake);
   }

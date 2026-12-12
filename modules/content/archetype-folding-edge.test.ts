@@ -125,3 +125,19 @@ it('keeps equidistant variants standalone and ignores withdrawn anchors before t
     .toEqual([[b, [right, extra], ['条件']], [a, [left], []]]);
   expect(foldArchetypeClusters({ questions, edges: [...edges].reverse() })).toEqual(projected);
 });
+
+it('propagates a tied family through unanchored variants until a conflicting anchor is revoked', () => {
+  const [a, b, left, right, x, y, tail] = [id('30'), id('31'), id('32'), id('33'), id('34'), id('35'), id('36')];
+  const questions = [left, right, x, y, tail].map(key => ({ id: key, title: key }));
+  const edges = [
+    { kind: 'instance_of', fromId: left, toId: a },
+    { kind: 'instance_of', fromId: right, toId: b },
+    { kind: 'variant_of', fromId: left, toId: right, familyId: 'F' },
+    { kind: 'variant_of', fromId: x, toId: y, familyId: ' F ' },
+    { kind: 'variant_of', fromId: y, toId: tail },
+  ] as const;
+  expect(foldArchetypeClusters({ questions, edges }).standaloneQuestionIds).toEqual([x, y, tail]);
+  const resolved = foldArchetypeClusters({ questions, edges, revokedIds: new Set([b]) });
+  expect(resolved.cards).toMatchObject([{ archetypeId: a, coveredQuestionIds: [left, right, x, y, tail] }]);
+  expect(resolved.cards[0]?.coveredQuestions[0]?.via).toBe('instance_of');
+});

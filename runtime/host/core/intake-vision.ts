@@ -3,9 +3,9 @@ import { digest } from '@mangekyo/executor-document-extraction/original';
 import {
   collectVisionOcrTelemetry, extractMultiPagePaperWithVisionOrFallback, isWeakVisionModel, mapVisionPageOutcomes,
   prepareVisionPdfPages, visionOcrEffectRecords,
-  type LocalExtractionResult, type VisionLlmConfig, type VisionOcrCallTelemetry,
+  type LocalExtractionResult, type MultiPageVisionPageOutcome, type VisionLlmConfig, type VisionOcrCallTelemetry,
 } from '@mangekyo/executor-document-extraction/vision-ocr';
-import { pagePixelBox } from '@mangekyo/executor-document-extraction/paper-extraction';
+import { pagePixelBox, type PaperOriginal } from '@mangekyo/executor-document-extraction/paper-extraction';
 import { paperPageProcessInstructions, refineIntakePaperProcess } from '@mangekyo/executor-document-extraction/paper-process-vision';
 import type { CrossModuleWrites } from '@mangekyo/kernel/host-api';
 import {
@@ -68,17 +68,16 @@ export async function resolveVisionIntakeTarget(): Promise<VisionTarget | null> 
     const profile = s.providers.find(p => p.id === s.activeProviderId);
     const grant = profile && workspaceGrantRevision(access.routes, profile);
     if (!grant) continue;
-    const explicit = s.capabilities?.source === 'manual' || s.capabilities?.source === 'endpoint';
-    if (explicit && s.capabilities?.supportsVision === false) continue;
-    if ((explicit && s.capabilities?.supportsVision === true) || !isWeakVisionModel(s.model)) {
-      return {
-        route: task, grant: JSON.stringify([profile.id, profile.credentialRevision, grant]),
-        config: {
-          baseUrl: s.baseUrl, model: s.model, ...(s.apiKey && { apiKey: s.apiKey }),
-          ...(s.protocol && { protocol: s.protocol }), ...(explicit && s.capabilities && { capabilities: s.capabilities }),
-        },
-      };
-    }
+    const caps = s.capabilities;
+    const explicit = caps?.source === 'manual' || caps?.source === 'endpoint' ? caps : undefined;
+    if (explicit?.supportsVision === false || (explicit?.supportsVision !== true && isWeakVisionModel(s.model))) continue;
+    return {
+      route: task, grant: JSON.stringify([profile.id, profile.credentialRevision, grant]),
+      config: {
+        baseUrl: s.baseUrl, model: s.model, ...(s.apiKey && { apiKey: s.apiKey }),
+        ...(s.protocol && { protocol: s.protocol }), ...(explicit && { capabilities: explicit }),
+      },
+    };
   }
   return null;
 }
@@ -132,6 +131,62 @@ export function guardedVisionFetch(
     }, ({ started }) => started);
 }
 
+type VisionPage = PaperOriginal & { page: number; name: string; originalSha256?: string };
+type ScannedPage = MultiPageVisionPageOutcome<ReturnType<typeof parseBlindDropOcr> & { process: unknown }>;
+
+function visionPlan(value: VisionIntakeInput['value']) {
+  const pdf = value.original.mediaType === 'application/pdf';
+  const { pagesToRun, preservedPages, totalPages } = planMultiPageVisionWork(value);
+  const pending = new Set(pagesToRun.map(p => p.page));
+  const process = pdf ? [] : (value.extraction.paperProcess ?? []).filter(p => !pending.has(p.page));
+  const titleHint = value.title;
+  const failPending = (reason: string) => {
+    if (pdf || !preservedPages.length) return failedVisionExtraction(reason, 'vision_llm', totalPages);
+    const failed = pagesToRun.map(({ page }) => ({
+      page, kind: 'vision_fallback' as const, fallbackReason: reason,
+      local: { status: 'failed' as const, text: '', error: reason, warnings: [], pages: 1, truncated: false },
+    }));
+    return completeMultiPageVisionExtraction([...preservedPages, ...failed], { titleHint });
+  };
+  return { pdf, pagesToRun, preservedPages, totalPages, process, titleHint, failPending };
+}
+
+async function refineScannedPage(
+  source: VisionPage, { page, outcome }: ScannedPage, visionConfig: VisionLlmConfig | null, signal: AbortSignal, fetchPage: typeof fetch,
+) {
+  const { originalSha256, sha256 } = source;
+  const norm = outcome.normalized;
+  const dimensions = norm?.originalWidth && norm.originalHeight
+    ? { page, width: norm.originalWidth, height: norm.originalHeight } : undefined;
+  const provenance = originalSha256 ? { originalSha256 } : {};
+  if (outcome.kind === 'vision_fallback') {
+    const process = outcome.blurred && dimensions
+      ? { ...dimensions, ...provenance, sha256, state: 'blurred' as const, questions: [] } : undefined;
+    return { outcome, process };
+  }
+
+  const orientation = outcome.normalized.originalOrientation;
+  const parsed = bindBlindDropDiagramCrops(
+    outcome.parsed, { page, sha256: originalSha256 ?? sha256, ...(originalSha256 ? { rasterSha256: sha256 } : {}) }, orientation,
+  );
+  const bound = { ...outcome, parsed };
+  if (!dimensions || !visionConfig) return { outcome: bound };
+  const items = paperProcessDecoders.pageItems(outcome.parsed.process, {
+    ...dimensions,
+    toPixels: box => pagePixelBox(diagramBoxInEncodedPage(box, orientation), [0, 0, dimensions.width, dimensions.height]),
+  });
+  try {
+    const refined = await refineIntakePaperProcess(source, dimensions, {
+      items, visionConfig, signal, fetch: fetchPage, question: paperProcessDecoders.question,
+    });
+    return { outcome: bound, process: { ...refined, ...provenance } };
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!(error instanceof Error)) throw error;
+    return { outcome: bound };
+  }
+}
+
 export function openVisionIntakeWork(
   db: Db,
   intake: {
@@ -146,6 +201,24 @@ export function openVisionIntakeWork(
     fallbackExtractLocal?: (kind: string, path: string, bytes: Buffer, limit: number) => Promise<LocalExtractionResult>;
   } = {},
 ) {
+  const readPages = async (id: string, plan: ReturnType<typeof visionPlan>, signal: AbortSignal) => {
+    const pages: VisionPage[] = [];
+    for (const entry of plan.pagesToRun) {
+      const result = await intake.originalPage(id, entry.page).catch(() => null);
+      if (!result || digest(result.bytes) !== entry.sha256) return plan.failPending(`第 ${entry.page} 页原件无法读取。`);
+      if (!plan.pdf) {
+        pages.push({ ...entry, bytes: result.bytes });
+        continue;
+      }
+      const prepared = await prepareVisionPdfPages(result.bytes, entry.name, maxIntakePhotoPages, intakeTextLimit, signal, deps);
+      if (prepared.kind === 'fallback') return fallbackVisionExtraction(prepared.local, prepared.reason);
+      for (const raster of prepared.pages) {
+        pages.push({ ...raster, sha256: digest(raster.bytes), mediaType: 'image/png', originalSha256: entry.sha256 });
+      }
+    }
+    return pages;
+  };
+
   return {
     execute: (ref: WorkRef, terminalFailure = false, requestSignal?: AbortSignal) =>
       runPendingIntakeWork(
@@ -154,54 +227,26 @@ export function openVisionIntakeWork(
           const stopped = new AbortController();
           const signal = requestSignal ? AbortSignal.any([requestSignal, stopped.signal]) : stopped.signal;
           const fetchPage = guardedVisionFetch(host, tx => authorizeVisionIntake(tx, ref, frozen), signal, stopped, deps.fetch);
+          const plan = visionPlan(frozen.value);
+          const { pdf, titleHint, process, preservedPages } = plan;
           const publish = async (extraction: IntakeExtraction, telemetry?: readonly VisionOcrCallTelemetry[]) => {
             signal.throwIfAborted();
-            await intake.completeVision(ref, frozen, extraction, telemetry);
+            const payload = process.length ? { ...extraction, paperProcess: process } : extraction;
+            await intake.completeVision(ref, frozen, payload, telemetry);
             await finish();
           };
-          const pdf = frozen.value.original.mediaType === 'application/pdf';
-          const plan = planMultiPageVisionWork(frozen.value);
-          const rawProcess = frozen.value.extraction.paperProcess ?? [];
-          const process = pdf ? [] : rawProcess.filter(p => !plan.pagesToRun.some(r => r.page === p.page));
-          const withProcess = (value: IntakeExtraction): IntakeExtraction => (process.length ? { ...value, paperProcess: process } : value);
-          const failPending = (reason: string) =>
-            pdf || !plan.preservedPages.length
-              ? failedVisionExtraction(reason, 'vision_llm', plan.totalPages > 1 ? plan.totalPages : undefined)
-              : completeMultiPageVisionExtraction(
-                  [
-                    ...plan.preservedPages,
-                    ...plan.pagesToRun.map(({ page }) => ({
-                      page, kind: 'vision_fallback' as const, fallbackReason: reason,
-                      local: { status: 'failed' as const, text: '', error: reason, warnings: [], pages: 1, truncated: false },
-                    })),
-                  ],
-                  { titleHint: frozen.value.title },
-                );
-          if (terminalFailure) return publish(withProcess(failPending('视觉识别未能在规定时间内完成。')));
-          if (!plan.pagesToRun.length) {
-            return publish(withProcess(completeMultiPageVisionExtraction(plan.preservedPages, { titleHint: frozen.value.title })));
-          }
-          const pageInputs: {
-            page: number; bytes: Buffer; name: string; sha256: string; mediaType: string; originalSha256?: string;
-          }[] = [];
-          for (const entry of plan.pagesToRun) {
-            const result = await intake.originalPage(frozen.material.ref.id, entry.page).catch(() => null);
-            if (!result || digest(result.bytes) !== entry.sha256) return publish(withProcess(failPending(`第 ${entry.page} 页原件无法读取。`)));
-            if (pdf) {
-              const prepared = await prepareVisionPdfPages(result.bytes, entry.name, maxIntakePhotoPages, intakeTextLimit, signal, deps);
-              if (prepared.kind === 'fallback') return publish(fallbackVisionExtraction(prepared.local, prepared.reason));
-              pageInputs.push(
-                ...prepared.pages.map(r => ({ ...r, sha256: digest(r.bytes), mediaType: 'image/png', originalSha256: entry.sha256 })),
-              );
-            } else pageInputs.push({ ...entry, bytes: result.bytes });
-          }
+          if (terminalFailure) return publish(plan.failPending('视觉识别未能在规定时间内完成。'));
+          if (!plan.pagesToRun.length) return publish(completeMultiPageVisionExtraction(preservedPages, { titleHint }));
+          const pageInputs = await readPages(frozen.material.ref.id, plan, signal);
+          if (!Array.isArray(pageInputs)) return publish(pageInputs);
           const resolved = deps.resolveVisionConfig
             ? { config: await deps.resolveVisionConfig(), route: 'custom' } : await resolveVisionIntakeTarget();
-          const [visionConfig, totalPages] = [resolved?.config ?? null, pdf ? pageInputs.length : plan.totalPages];
+          const visionConfig = resolved?.config ?? null;
+          const totalPages = pdf ? pageInputs.length : plan.totalPages;
           const prompt = frozen.value.blindDrop ? blindDropOcrPrompt : buildVisionPaperOcrPrompt;
           const scanned = await extractMultiPagePaperWithVisionOrFallback({
             pages: pageInputs.map(p => {
-              const opts = { filename: p.name, titleHint: frozen.value.title, pageNumber: p.page, totalPages };
+              const opts = { filename: p.name, titleHint, pageNumber: p.page, totalPages };
               const { systemPrompt, userPrompt } = prompt(opts);
               return { page: p.page, bytes: p.bytes, systemPrompt, userPrompt: `${userPrompt}\n${paperPageProcessInstructions}` };
             }),
@@ -213,53 +258,25 @@ export function openVisionIntakeWork(
             },
             ...(deps.fallbackExtractLocal && { fallbackExtractLocal: deps.fallbackExtractLocal }),
           });
+          const sources = new Map(pageInputs.map(input => [input.page, input]));
           const outcomes = [];
-          for (const { page, outcome } of scanned.pages) {
-            const source = pageInputs.find(entry => entry.page === page);
+          for (const scannedPage of scanned.pages) {
+            const source = sources.get(scannedPage.page);
             if (!source) throw new StoppedIntakeWork();
-            const { originalSha256, sha256 } = source;
-            const norm = outcome.normalized;
-            const dimensions = norm?.originalWidth && norm.originalHeight
-              ? { page, width: norm.originalWidth, height: norm.originalHeight } : undefined;
-            const provenance = originalSha256 ? { originalSha256 } : {};
-            if (outcome.kind === 'vision_fallback') {
-              if (outcome.blurred && dimensions) process.push({ ...dimensions, ...provenance, sha256, state: 'blurred', questions: [] });
-              outcomes.push({ page, outcome });
-              continue;
-            }
-            const parsed = bindBlindDropDiagramCrops(
-              outcome.parsed, { page, sha256: originalSha256 ?? sha256, ...(originalSha256 ? { rasterSha256: sha256 } : {}) },
-              outcome.normalized.originalOrientation,
-            );
-            outcomes.push({ page, outcome: { ...outcome, parsed } });
-            if (!dimensions || !visionConfig) continue;
-            const items = paperProcessDecoders.pageItems(outcome.parsed.process, {
-              ...dimensions,
-              toPixels: box => {
-                const encoded = diagramBoxInEncodedPage(box, outcome.normalized.originalOrientation);
-                return pagePixelBox(encoded, [0, 0, dimensions.width, dimensions.height]);
-              },
-            });
-            try {
-              const refined = await refineIntakePaperProcess(source, dimensions, {
-                items, visionConfig, signal, fetch: fetchPage, question: paperProcessDecoders.question,
-              });
-              process.push({ ...refined, ...provenance });
-            } catch (error) {
-              signal.throwIfAborted();
-              if (!(error instanceof Error)) throw error;
-            }
+            const refined = await refineScannedPage(source, scannedPage, visionConfig, signal, fetchPage);
+            outcomes.push({ page: scannedPage.page, outcome: refined.outcome });
+            if (refined.process) process.push(refined.process);
           }
           const { pageExtractions, ...rawMerged } = completeMultiPageVisionExtraction(
-            [...plan.preservedPages, ...mapVisionPageOutcomes(outcomes)], { titleHint: frozen.value.title },
+            [...preservedPages, ...mapVisionPageOutcomes(outcomes)], { titleHint },
           );
           const merged = attachSchoolPulse(
-            rawMerged, outcomes.flatMap(o => (o.outcome.kind === 'vision_llm' ? [o.outcome.parsed] : [])), frozen.value.title,
+            rawMerged, outcomes.flatMap(o => (o.outcome.kind === 'vision_llm' ? [o.outcome.parsed] : [])), titleHint,
           );
           const payload = pdf
             ? { ...merged, pages: totalPages } : { ...merged, ...(pageExtractions === undefined ? {} : { pageExtractions }) };
           const telemetryMeta = { totalPages, route: resolved?.route ?? 'custom', requestedModel: visionConfig?.model ?? '' };
-          await publish(withProcess(payload), collectVisionOcrTelemetry(outcomes, telemetryMeta));
+          await publish(payload, collectVisionOcrTelemetry(outcomes, telemetryMeta));
         },
       ),
   };

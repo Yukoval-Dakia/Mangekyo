@@ -1,22 +1,22 @@
-import { isFactUnavailable, readable, type FactId, type FactRef, type ReadContext } from '@mangekyo/kernel';
+import { isFactUnavailable, readable, type FactId, type ReadContext } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { assessPaperProcess, wisePaperFeedback, type PaperProcessAssessment } from '@mangekyo/module-capture/views/paper-process-assessment';
 import { AssetBasisError, assetType, checkQuestionTeachingSources, questionAsset, questionPrompt, type QuestionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceType } from '@mangekyo/module-content/views/intake-answer-reference';
 import { intakeQuestionFullPrompt, intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
 import { openQuestionForRelease, readQuestionState } from '@mangekyo/module-content/views/question-release';
-import { assessmentSubmission, type AssessmentAnswerValue, type AssessmentRelease } from './assessment-values.ts';
+import { assessmentSubmission, type AssessmentRelease, type AssessmentRevisionRef as Ref } from './assessment-values.ts';
 import { evaluateBankCriterion, isCodeTestSuiteCriterion, isLocalQuestionCriterion, validateBankItem } from './question-assessment.ts';
-import { allowsPurpose } from './validation.ts';
+import { allowsPurpose, catchUnavailable } from './validation.ts';
 
+type Target = { draftId: string; number: string; question: Ref };
 type Question = NonNullable<ReturnType<typeof intakeDocument>['extraction']['drafts']>['questions'][number];
-type Item = AssessmentRelease['items'][number];
 export type CapturedPaperGrades = {
-  intake: Pick<FactRef, 'id' | 'rev'>; references: readonly { draftId: string; rev: number }[];
+  intake: Ref; references: readonly { draftId: string; rev: number }[];
   process?: readonly { readonly page: number; readonly assessment: PaperProcessAssessment; readonly feedback?: string }[];
-  items: readonly { draftId: string; number: string; question: Pick<FactRef, 'id' | 'rev'>; verdict: 'correct' | 'incorrect'; basis: 'confirmed-reference' | 'verified-question' }[];
+  items: readonly (Target & { verdict: 'correct' | 'incorrect'; basis: Evidence['basis'] })[];
 };
-type Evidence = { draftId: string; number: string; question: Pick<FactRef, 'id' | 'rev'> } & (
+type Evidence = Target & (
   | { basis: 'confirmed-reference'; choice: boolean; answer: string | null; reference: string; referenceRev: number }
   | { basis: 'verified-question'; release: AssessmentRelease; submission: ReturnType<typeof assessmentSubmission> }
 );
@@ -37,20 +37,39 @@ function decimalValue(raw: string) {
   return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value)) ? value : undefined;
 }
 
-function assessmentAnswer(item: Item, raw: string): AssessmentAnswerValue | undefined {
+function paperSubmission(release: AssessmentRelease, submissionRef: Ref, raw: string) {
+  const { releaseRef, items: [item] } = release;
+  if (!item || release.items.length !== 1 || item.slots.length !== 1) return;
   const [slot] = item.slots;
-  const [field] = slot?.fields ?? [];
-  if (item.slots.length !== 1 || slot?.fields.length !== 1 || field?.path !== '' || !item.criteria.length ||
+  const field = slot?.fields[0];
+  if (slot?.fields.length !== 1 || field?.path !== '' || !item.criteria.length ||
       item.criteria.some(c => c.maximum === null || !isLocalQuestionCriterion(c) || isCodeTestSuiteCriterion(c))) return;
-  if (field.kind === 'text') return { kind: 'text', value: raw };
-  if (field.kind === 'numeric') {
-    const value = decimalValue(raw);
-    return value === undefined ? undefined : { kind: 'numeric', value, unit: null };
-  }
-  return undefined;
+  const numeric = field.kind === 'numeric' ? decimalValue(raw) : undefined;
+  if (field.kind !== 'text' && numeric === undefined) return;
+  const value = numeric === undefined ? { kind: 'text' as const, value: raw } : { kind: 'numeric' as const, value: numeric, unit: null };
+  validateBankItem(item, releaseRef);
+  const answer = { itemId: item.itemId, slotId: slot.slotId, schemaVersion: slot.schemaVersion, path: '', value };
+  return assessmentSubmission({ releaseRef, submissionRef, answers: [answer] }, release);
 }
 
-async function gradeInput(read: ReadContext, intake: CapturedPaperGrades['intake'], materialId: FactId, row: Question, questionIds?: ReadonlySet<FactId>): Promise<Evidence | undefined> {
+async function confirmedAnswer(read: ReadContext, materialId: FactId, { id, rev }: Ref, asset: QuestionAsset, row: Question) {
+  if (!['single_choice', 'fill_blank', 'short_answer', 'calculation'].includes(row.questionType)) return;
+  const reference = await readable(() => read.fact(intakeAnswerReferenceId(id), { mode: 'following' }));
+  if (reference?.type !== intakeAnswerReferenceType) return;
+  const pinned = intakeAnswerReference(reference.value);
+  const expected = choice(row, pinned.answer);
+  if (pinned.materialId !== materialId || pinned.questionId !== id || pinned.questionRev !== rev || expected === null) return;
+  return catchUnavailable(async () => {
+    const { state } = await readQuestionState(read, id);
+    if (state.arithmeticPractice || state.restrictions.some(i => i.scope === 'all' || i.scope === 'assessment')) return;
+    await checkQuestionTeachingSources(read, asset);
+    return { reference: expected, referenceRev: reference.ref.rev };
+  }, error => isFactUnavailable(error) || error instanceof AssetBasisError);
+}
+
+async function gradeInput(
+  read: ReadContext, intake: Ref, materialId: FactId, row: Question, questionIds?: ReadonlySet<FactId>,
+): Promise<Evidence | undefined> {
   if (row.parts?.length || row.sharedMaterial) return;
   const answer = row.studentAnswer.status === 'present' && row.studentAnswer.text !== null && !row.unclearSegments.length &&
     (!row.needsClarification || row.redInk.verdict === 'unclear') ? choice(row, row.studentAnswer.text) : null;
@@ -58,40 +77,20 @@ async function gradeInput(read: ReadContext, intake: CapturedPaperGrades['intake
   if (questionIds && !questionIds.has(questionId)) return;
   const question = await readable(() => read.fact(questionId, { mode: 'following' }));
   if (question?.type !== assetType || !forLearning(question)) return;
-  const asset: QuestionAsset = questionAsset(question.value);
+  const asset = questionAsset(question.value);
   if (!asset.basis?.some(s => s.id === materialId && s.type === materialType) || asset.blocks.some(({ body }) => body.kind === 'sharedMaterial') ||
       questionPrompt(asset) !== intakeQuestionFullPrompt({ draftId: row.draftId, title: '', stem: row.stem, options: row.options })) return;
   const target = { draftId: row.draftId, number: row.questionNumber, question: { id: questionId, rev: question.ref.rev } };
   if (!asset.response_schema || !asset.assessment_contract) {
-    if (!['single_choice', 'fill_blank', 'short_answer', 'calculation'].includes(row.questionType)) return;
-    const reference = await readable(() => read.fact(intakeAnswerReferenceId(questionId), { mode: 'following' }));
-    if (reference?.type !== intakeAnswerReferenceType) return;
-    const pinned = intakeAnswerReference(reference.value);
-    const expected = choice(row, pinned.answer);
-    if (pinned.materialId !== materialId || pinned.questionId !== questionId || pinned.questionRev !== question.ref.rev || expected === null) return;
-    try {
-      const { state } = await readQuestionState(read, questionId);
-      if (state.arithmeticPractice || state.restrictions.some(i => i.scope === 'all' || i.scope === 'assessment')) return;
-      await checkQuestionTeachingSources(read, asset);
-    } catch (error) {
-      if (isFactUnavailable(error) || error instanceof AssetBasisError) return;
-      throw error;
-    }
-    return { ...target, basis: 'confirmed-reference', choice: row.questionType === 'single_choice', answer, reference: expected, referenceRev: reference.ref.rev };
+    const confirmed = await confirmedAnswer(read, materialId, target.question, asset, row);
+    return confirmed && { ...target, basis: 'confirmed-reference', choice: row.questionType === 'single_choice', answer, ...confirmed };
   }
   if (answer === null) return;
   const approved = await openQuestionForRelease(read, questionId, 'assessment').catch(() => undefined);
   if (!approved || approved.ref.rev !== question.ref.rev) return;
   const release = approved.contract;
-  const [item] = release.items;
-  const value = release.items.length === 1 && item ? assessmentAnswer(item, answer) : undefined;
-  if (!item || !value) return;
-  validateBankItem(item, release.releaseRef);
-  const submission = assessmentSubmission({
-    releaseRef: release.releaseRef, submissionRef: intake,
-    answers: [{ itemId: item.itemId, slotId: item.slots[0]!.slotId, schemaVersion: item.slots[0]!.schemaVersion, path: '', value }],
-  }, release);
-  return { ...target, basis: 'verified-question', release, submission };
+  const submission = paperSubmission(release, intake, answer);
+  return submission && { ...target, basis: 'verified-question', release, submission };
 }
 
 export async function gatherCapturedPaperGrades(read: ReadContext, documentId: FactId, questionIds?: ReadonlySet<FactId>): Promise<CapturedPaperGradeInput> {
@@ -126,12 +125,11 @@ export function deriveCapturedPaperGrade(input: CapturedPaperGradeInput) {
     if (basis === 'confirmed-reference') {
       references.push({ draftId, rev: ev.referenceRev });
       if (ev.answer === null) continue;
-      if (ev.choice || ev.answer === ev.reference) correct = ev.answer === ev.reference;
-      else {
-        const [answer, reference] = [decimalValue(ev.answer), decimalValue(ev.reference)];
-        if (answer === undefined || reference === undefined) continue;
-        correct = answer === reference;
-      }
+      const exact = ev.choice || ev.answer === ev.reference;
+      const answer = exact ? ev.answer : decimalValue(ev.answer);
+      const reference = exact ? ev.reference : decimalValue(ev.reference);
+      if (answer === undefined || reference === undefined) continue;
+      correct = answer === reference;
     } else {
       const item = ev.release.items[0]!;
       const values = item.criteria.map(c => evaluateBankCriterion(item, c, ev.submission));

@@ -36,6 +36,29 @@ function verifyStorageInsertion(previous: TextbookPage, applied: TextbookPage, b
   }
 }
 
+async function laterRevisionBasis(journal: UndoJournal, { learner, id: page, appliedRev }: GroupUndo, command: CommandId, offset: number) {
+  const write = await journal.recorded(command);
+  let input = nestedCommandInput(write);
+  const receipt = write?.receipt as CommandReceipt | undefined;
+  if (write?.state !== 'done' || !input || receipt?.commandId !== command ||
+      !receipt.wrote.some(ref => ref.learner === learner && ref.id === page && ref.rev === appliedRev + offset + 1)) {
+    throw new Error(unverifiedDependencies);
+  }
+  if (write.type !== 'content.reviseTextbookPage' && write.type !== 'content.reviseTextbookDraft') {
+    if (['content.saveTextbookDraft', 'content.setTextbookTeaching', 'content.setTextbookResearch'].includes(write.type) &&
+        input.id === page) return [];
+    throw new Error(unverifiedDependencies);
+  }
+  if (typeof input.proposalId === 'string') {
+    const source = await journal.recorded(commandId(input.proposalId));
+    input = nestedCommandInput(source);
+    if (!input || source?.type !== write.type || source.state !== 'proposed') throw new Error(unverifiedDependencies);
+  }
+  const { basis, id } = parseTextbookRevision(input);
+  if (id !== page) throw new Error(unverifiedDependencies);
+  return basis ?? [];
+}
+
 export async function readExclusiveGroupBasis(
   read: UndoRead, { learner, id: page, rev: expectedRev }: FactRef, previous: TextbookPage, applied: TextbookPage,
   restored: TextbookPage, appliedRev: Revision, blockIds: readonly string[],
@@ -62,28 +85,8 @@ export async function readExclusiveGroupBasis(
   }
   const commands = await journal.revisionCommands?.(page, appliedRev, expectedRev);
   if (commands?.length !== expectedRev - appliedRev) throw new Error(unverifiedDependencies);
-  for (const [offset, commandIdAtRev] of commands.entries()) {
-    const write = await journal.recorded(commandIdAtRev);
-    const input = nestedCommandInput(write);
-    const receipt = write?.receipt as CommandReceipt | undefined;
-    if (write?.state !== 'done' || !input || receipt?.commandId !== commandIdAtRev ||
-        !receipt.wrote.some(ref => ref.learner === learner && ref.id === page && ref.rev === appliedRev + offset + 1)) {
-      throw new Error(unverifiedDependencies);
-    }
-    if (write.type === 'content.reviseTextbookPage' || write.type === 'content.reviseTextbookDraft') {
-      let revInput = input;
-      if (typeof input.proposalId === 'string') {
-        const source = await journal.recorded(commandId(input.proposalId));
-        const proposed = nestedCommandInput(source);
-        if (!proposed || source?.type !== write.type || source.state !== 'proposed') throw new Error(unverifiedDependencies);
-        revInput = proposed;
-      }
-      const { basis, id } = parseTextbookRevision(revInput);
-      if (id !== page) throw new Error(unverifiedDependencies);
-      for (const entry of basis ?? []) candidates.delete(basisKey(entry));
-    } else if (write.type === 'content.saveTextbookDraft' || write.type === 'content.setTextbookTeaching' || write.type === 'content.setTextbookResearch') {
-      if (input.id !== page) throw new Error(unverifiedDependencies);
-    } else throw new Error(unverifiedDependencies);
+  for (const [offset, command] of commands.entries()) {
+    for (const entry of await laterRevisionBasis(journal, bound.group, command, offset)) candidates.delete(basisKey(entry));
   }
   return candidates.size ? entry => candidates.has(basisKey(entry)) : null;
 }

@@ -1,4 +1,6 @@
-import { projectRecordFlow, type FlowGraphSnapshot, type RecordFlowMasteryLevel } from '@mangekyo/module-learner/views/record-flow';
+import {
+  projectRecordFlow, type FlowGraphSnapshot, type RawFlowFact, type RecordFlowMasteryLevel, type RecordFlowView,
+} from '@mangekyo/module-learner/views/record-flow';
 import { asRecord, cleanBounded, trimmedStr } from './validation.ts';
 
 export const DEFAULT_MAINTENANCE_MIN_INTERVAL_MS = 5 * 60_000;
@@ -115,10 +117,16 @@ function advanceTick(current: bigint, tick: string | bigint | null | undefined) 
 }
 const cap = (v: number | undefined, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : fallback);
 const nonNegInt = (v: number | undefined, fallback = 0) => Math.max(0, Math.floor(Number.isFinite(v) ? v! : fallback));
-const isAssetKind = (fact: { type: string; data: unknown } | undefined, kind: string) =>
-  Boolean(
-    fact && (fact.type === 'content.asset' || fact.type === 'activity.workspaceEntry') && trimmedStr(asRecord(fact.data).kind) === kind,
-  );
+const isAssetKind = (fact: RawFlowFact | undefined, kind: string) =>
+  (fact?.type === 'content.asset' || fact?.type === 'activity.workspaceEntry') && trimmedStr(asRecord(fact.data).kind) === kind;
+
+function maintenanceEdge(data: Record<string, unknown>): MaintenanceEdgeInput | null {
+  const endpointId = (end: unknown) => trimmedStr(asRecord(asRecord(end).sourceUse).id);
+  const fromId = endpointId(data.from);
+  const toId = endpointId(data.to);
+  if (!fromId || !toId || fromId === toId) return null;
+  return { fromId, toId, kind: trimmedStr(data.kind) || 'related_to' };
+}
 
 function dedupeStrings(values: readonly string[], maxItems: number, maxLen: number): string[] {
   const seen = new Set<string>();
@@ -149,12 +157,7 @@ function extractTextExcerpt(data: unknown, firstOnly = false): string | undefine
 
 export function extractMaintenanceInputFromFlow(
   snap: FlowGraphSnapshot,
-  meta: {
-    readonly currentDate: string;
-    readonly nowMs: number;
-    readonly carePaused?: boolean;
-    readonly lastRunAtMs?: number | null;
-    readonly lastRunTick?: string | bigint | null;
+  meta: Pick<MaintenanceBuildInput, 'currentDate' | 'nowMs' | 'carePaused' | 'lastRunAtMs' | 'lastRunTick'> & {
     readonly accessEpochs?: ReadonlyMap<string, string>;
   },
 ): MaintenanceBuildInput {
@@ -163,7 +166,43 @@ export function extractMaintenanceInputFromFlow(
   const recentSignals: MaintenanceSignalInput[] = [];
   const textbookPages: MaintenanceTextbookPageInput[] = [];
   let maxTick = 0n;
-  const epochOf = (id: string) => meta.accessEpochs?.get(id);
+
+  function revisionOf({ id, rev }: RawFlowFact) {
+    const accessEpoch = meta.accessEpochs?.get(id);
+    return { id, rev, ...(accessEpoch ? { accessEpoch } : {}) };
+  }
+
+  function addTextSignal({ id, createdTick: tick }: RawFlowFact, kind: MaintenanceSignalKind, title: string, excerpt: string) {
+    if (title && excerpt) recentSignals.push({ id, kind, title, excerpt, tick });
+  }
+
+  function textbookPage(fact: RawFlowFact, title: string): MaintenanceTextbookPageInput {
+    const conceptIds = new Set<string>();
+    for (const link of [...(snap.neighborsById.get(fact.id) ?? []), ...(snap.upstreamById.get(fact.id) ?? [])]) {
+      const target = snap.factsById.get(link.targetId);
+      if (target && isAssetKind(target, 'concept')) conceptIds.add(target.id);
+    }
+    const excerpt = extractTextExcerpt(fact.data);
+    return {
+      ...revisionOf(fact), title, ...(excerpt ? { excerpt } : {}), conceptIds: [...conceptIds], updatedTick: fact.createdTick,
+    };
+  }
+
+  function collectConcept(fact: RawFlowFact, flow: RecordFlowView) {
+    const { title } = flow.identity;
+    const summary = extractTextExcerpt(fact.data, true) ?? cleanBounded(asRecord(fact.data).body, 600);
+    const stages = [...flow.misconceptions, ...flow.attempts].map(item => item.errorStage ?? '');
+    const questions = (snap.neighborsById.get(fact.id) ?? []).filter(e => isAssetKind(snap.factsById.get(e.targetId), 'question'));
+    concepts.push({
+      ...revisionOf(fact), title, ...(summary ? { summary } : {}),
+      masteryLevel: flow.mastery.level, attemptCount: flow.attempts.length,
+      errorStages: dedupeStrings(stages, 8, 48), linkedQuestionCount: questions.length, updatedTick: fact.createdTick,
+    });
+    if (flow.graphNeighbors.length === 0) {
+      const excerpt = summary ? `孤立概念：${summary}` : '尚未建立知识关系边的孤立概念';
+      recentSignals.push({ id: fact.id, kind: 'concept', title, excerpt, tick: fact.createdTick });
+    }
+  }
 
   function attemptSignal(id: string, tick: string, data: Record<string, unknown>): MaintenanceSignalInput {
     const paperId = trimmedStr(data.paperId);
@@ -180,68 +219,34 @@ export function extractMaintenanceInputFromFlow(
   }
 
   for (const fact of snap.factsById.values()) {
+    const { id, createdTick: tick } = fact;
     const data = asRecord(fact.data);
     if (MATERIAL_TYPES.has(fact.type)) {
-      const title = cleanBounded(data.title, 120);
       const excerpt = extractTextExcerpt(data) ?? cleanBounded(asRecord(data.extraction).text, 240);
-      if (title && excerpt) recentSignals.push({ id: fact.id, kind: 'material', title, excerpt, tick: fact.createdTick });
+      addTextSignal(fact, 'material', cleanBounded(data.title, 120), excerpt);
     } else if (fact.type === 'content.knowledgeEdge') {
-      const fromId = trimmedStr(asRecord(asRecord(data.from).sourceUse).id);
-      const toId = trimmedStr(asRecord(asRecord(data.to).sourceUse).id);
-      if (fromId && toId && fromId !== toId) edges.push({ fromId, toId, kind: trimmedStr(data.kind) || 'related_to' });
+      const edge = maintenanceEdge(data);
+      if (edge) edges.push(edge);
       continue;
     } else if (fact.type === 'content.textbookPage') {
-      if (snap.feedbackByTurnId.get(fact.id)?.isCrisis || data.archived) continue;
-      const conceptIds = new Set<string>();
-      for (const link of [...(snap.neighborsById.get(fact.id) ?? []), ...(snap.upstreamById.get(fact.id) ?? [])]) {
-        const target = snap.factsById.get(link.targetId);
-        if (isAssetKind(target, 'concept')) conceptIds.add(target!.id);
-      }
+      if (snap.feedbackByTurnId.get(id)?.isCrisis || data.archived) continue;
       const title = cleanBounded(data.title, 160);
-      const excerpt = extractTextExcerpt(fact.data);
-      const pageEpoch = epochOf(fact.id);
-      if (title)
-        textbookPages.push({
-          id: fact.id, rev: fact.rev, ...(pageEpoch ? { accessEpoch: pageEpoch } : {}), title,
-          ...(excerpt ? { excerpt } : {}), conceptIds: [...conceptIds], updatedTick: fact.createdTick,
-        });
+      if (title) textbookPages.push(textbookPage(fact, title));
     } else if (isAssetKind(fact, 'concept')) {
-      const flow = projectRecordFlow(fact.id, snap);
+      const flow = projectRecordFlow(id, snap);
       if (!flow) continue;
-      const summary = extractTextExcerpt(fact.data, true) ?? cleanBounded(data.body, 600);
-      const errorStages = dedupeStrings(
-        [...flow.misconceptions.map(m => m.errorStage ?? ''), ...flow.attempts.map(a => a.errorStage ?? '')].filter(Boolean),
-        8,
-        48,
-      );
-      const linkedQuestionCount = (snap.neighborsById.get(fact.id) ?? []).filter(e =>
-        isAssetKind(snap.factsById.get(e.targetId), 'question'),
-      ).length;
-      const conceptEpoch = epochOf(fact.id);
-      concepts.push({
-        id: fact.id, rev: fact.rev, ...(conceptEpoch ? { accessEpoch: conceptEpoch } : {}), title: flow.identity.title,
-        ...(summary ? { summary } : {}), masteryLevel: flow.mastery.level, attemptCount: flow.attempts.length,
-        errorStages, linkedQuestionCount, updatedTick: fact.createdTick,
-      });
-      if (flow.graphNeighbors.length === 0) {
-        recentSignals.push({
-          id: fact.id, kind: 'concept', title: flow.identity.title,
-          excerpt: summary ? `孤立概念：${summary}` : '尚未建立知识关系边的孤立概念', tick: fact.createdTick,
-        });
-      }
+      collectConcept(fact, flow);
     } else if (fact.type === 'activity.workbookAttempt') {
-      recentSignals.push(attemptSignal(fact.id, fact.createdTick, data));
+      recentSignals.push(attemptSignal(id, tick, data));
     } else if (fact.type === 'companion.memoryAssertion') {
-      const text = cleanBounded(data.text, 200);
-      if (text) recentSignals.push({ id: fact.id, kind: 'misconception', title: '错因断言', excerpt: text, tick: fact.createdTick });
+      addTextSignal(fact, 'misconception', '错因断言', cleanBounded(data.text, 200));
     } else if (fact.type === 'activity.studyTurn') {
-      const fb = snap.feedbackByTurnId.get(fact.id);
+      const fb = snap.feedbackByTurnId.get(id);
       if (fb?.isCrisis) continue;
       const answer = cleanBounded(data.answer, 160);
-      const excerpt = cleanBounded(fb?.message || answer, 200);
-      if (excerpt) recentSignals.push({ id: fact.id, kind: 'discussion', title: answer || '同伴对话', excerpt, tick: fact.createdTick });
+      addTextSignal(fact, 'discussion', answer || '同伴对话', cleanBounded(fb?.message || answer, 200));
     } else if (fact.type !== 'activity.studyGoal') continue;
-    maxTick = advanceTick(maxTick, fact.createdTick);
+    maxTick = advanceTick(maxTick, tick);
   }
 
   return {

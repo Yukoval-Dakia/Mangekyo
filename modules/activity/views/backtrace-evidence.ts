@@ -4,7 +4,7 @@ import {
 } from '@mangekyo/kernel';
 import { RequestError } from '@mangekyo/module-capture/views/request';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
-import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import type { FlowGraphSnapshot, RawFlowFact } from '@mangekyo/module-learner/views/record-flow';
 import {
   buildDualBacktrace, type DualBacktraceAttemptInput, type DualBacktraceEdgeInput,
   type DualBacktraceHelpExposure, type DualBacktraceResult,
@@ -18,49 +18,53 @@ import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { feedbackOf, isWorkbookUnavailable, questionOf } from './workbook-read-helpers.ts';
 import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './workbook-values.ts';
 
-const clip = (text: string, limit: number) => text.replace(/\s+/g, ' ').trim().slice(0, limit) || undefined;
+const clip = (value: unknown, limit: number) => typeof value === 'string' && value.replace(/\s+/g, ' ').trim().slice(0, limit);
 const bigTick = (tick: string) => tryOr(() => BigInt(tick)) ?? 0n;
 const verdictOf = (value: unknown) => value === 'correct' || value === 'partial' || value === 'incorrect' ? value : undefined;
 const BACKTRACE_EDGE_KINDS = new Set(['targets_concept', 'variant_of', 'instance_of', 'canonical_archetype', 'maps_to_chapter', 'explains']);
-const exposureRank: Readonly<Record<DualBacktraceHelpExposure, number>> = {
-  none: 0, unexposed: 0, unknown: 1, hint: 2, worked_example: 3, assisted: 4, solution_seen: 5,
-};
+const exposurePriority = ['solution_seen', 'assisted', 'worked_example', 'hint'] as const;
 type BacktraceItemRow = {
   readonly paperId: FactId; readonly itemId: string;
-  readonly cutoffTick: string; readonly input: Omit<DualBacktraceAttemptInput, 'helpExposure'>;
+  readonly cutoffTick: bigint; readonly input: Omit<DualBacktraceAttemptInput, 'helpExposure'> & { readonly submittedAt: string };
 };
+
+const errorStageOf = (assessed: unknown, feedback: unknown) =>
+  typeof assessed === 'string' ? assessed : typeof feedback === 'string' ? feedback : undefined;
+
+const snapshotAttempt = (fact: RawFlowFact) => fact.type === workbookAttemptType ? tryOr(() => workbookAttempt(fact.data)) : undefined;
 
 function collectBacktraceRows(snap: FlowGraphSnapshot, limit = 500): readonly BacktraceItemRow[] {
   const rows: BacktraceItemRow[] = [];
   for (const fact of snap.factsById.values()) {
-    const attempt = fact.type === workbookAttemptType ? tryOr(() => workbookAttempt(fact.data)) : undefined;
-    if (!attempt || !isInt32Revision(snap.factsById.get(attempt.paperId)?.rev)) continue;
-    const paperId = tryFactId(attempt.paperId);
-    if (!paperId) continue;
-    for (const feedback of attempt.feedback) {
-      const question = questionOf(attempt.paper, feedback.questionId);
-      const source = question?.sourceQuestionRef;
-      const sourceId = source ? tryFactId(source.id) : undefined;
-      if (!question || !source || !sourceId || !snap.factsById.has(sourceId)) continue;
-      const assessment = snap.assessmentsByKey.get(`${fact.id}:${question.id}`);
+    const attempt = snapshotAttempt(fact);
+    const paperId = tryFactId(attempt?.paperId);
+    if (!attempt || !paperId || !isInt32Revision(snap.factsById.get(paperId)?.rev)) continue;
+    const cutoffTick = bigTick(fact.createdTick);
+    // workbookAttempt 已按原卷题序对齐归档反馈。
+    for (const [index, feedback] of attempt.feedback.entries()) {
+      const question = attempt.paper.questions[index]!;
+      const { id: itemId, sourceQuestionRef: source } = question;
+      const sourceId = tryFactId(source?.id);
+      if (!source || !sourceId || !snap.factsById.has(sourceId)) continue;
+      const assessment = snap.assessmentsByKey.get(`${fact.id}:${itemId}`);
       const verdict = verdictOf(assessment?.verdict) ?? verdictOf(feedback.result);
       if (!verdict) continue;
-      const errorStage = typeof assessment?.errorStage === 'string' ? assessment.errorStage : typeof feedback.errorStage === 'string' ? feedback.errorStage : undefined;
-      const duration = optionalRecord(question)?.effectiveDurationMs;
-      const [title, answer] = [clip(question.prompt, 120), typeof feedback.answer === 'string' ? clip(feedback.answer, 240) : undefined];
-      const purpose = (fact as { purpose?: readonly string[] }).purpose;
+      const errorStage = errorStageOf(assessment?.errorStage, feedback.errorStage);
+      const durationMs = optionalRecord(question)?.effectiveDurationMs;
+      const questionTitle = clip(question.prompt, 120);
+      const learnerAnswer = clip(feedback.answer, 240);
       rows.push({
-        paperId, itemId: question.id, cutoffTick: fact.createdTick,
+        paperId, itemId, cutoffTick,
         input: {
           attemptId: fact.id as FactId, attemptRev: fact.rev as Revision, questionId: sourceId, questionRev: source.rev, verdict,
-          ...(title !== undefined ? { questionTitle: title } : {}), ...(answer !== undefined ? { learnerAnswer: answer } : {}),
-          ...(typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? { durationMs: duration } : {}),
-          ...(errorStage !== undefined ? { errorStage } : {}), ...(attempt.submittedAt ? { submittedAt: attempt.submittedAt } : {}), ...(purpose ? { purpose } : {}),
+          ...(questionTitle && { questionTitle }), ...(learnerAnswer && { learnerAnswer }),
+          ...(typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0 && { durationMs }),
+          ...(errorStage !== undefined && { errorStage }), submittedAt: attempt.submittedAt, ...(fact.purpose && { purpose: fact.purpose }),
         },
       });
     }
   }
-  return rows.sort((a, b) => (b.input.submittedAt ?? '').localeCompare(a.input.submittedAt ?? '') ||
+  return rows.sort((a, b) => b.input.submittedAt.localeCompare(a.input.submittedAt) ||
     a.input.attemptId.localeCompare(b.input.attemptId) || a.itemId.localeCompare(b.itemId)).slice(0, limit);
 }
 
@@ -87,21 +91,27 @@ function exposureEventLevels(data: unknown) {
   return event.kind === 'assisted-completion' || event.kind === 'follow-up' ? [{ ...mountOf(event.answer.target), level: 'assisted' as const }] : [];
 }
 
+const witnessedExposure = new Map<string, DualBacktraceHelpExposure>([
+  ['independent', 'none'], ['solution_seen', 'solution_seen'], ['hint_l1', 'hint'], ['hint_l2', 'hint'], ['hinted', 'hint'],
+]);
+
 async function scanBacktraceHelpLevels(
   tx: ActivityEvidenceReadScope, read: Pick<ReadContext, 'fact'>, rows: readonly BacktraceItemRow[],
   snapshots: ReadonlyMap<string, FactSnapshot>, unavailable: (error: unknown) => boolean,
 ): Promise<ReadonlyMap<string, DualBacktraceHelpExposure>> {
   if (!rows.length) return new Map();
   const readTx = asReadTx(tx);
-  const cutoff = rows.reduce((max, row) => bigTick(row.cutoffTick) > max ? bigTick(row.cutoffTick) : max, 0n) + 1n;
-  const events: { activityId: string; itemId: string; level: DualBacktraceHelpExposure; tick: bigint }[] = [];
+  const cutoff = rows.reduce((max, row) => row.cutoffTick > max ? row.cutoffTick : max, 0n);
+  const firstExposure = new Map<string, bigint>();
   for (const row of await listLiveFactRows(readTx, { types: [helpExposureType], purposes: ['storage'] })) {
     const tick = bigTick(row.createdTick);
-    if (tick >= cutoff) continue;
+    if (tick > cutoff) continue;
     const data = row.currentRev === 1 ? row.data : (await readFactCommandBirth(readTx, row.id, { rev: 1 }))?.data ?? row.data;
-    for (const parsed of exposureEventLevels(data)) events.push({ ...parsed, tick });
+    for (const { activityId, itemId, level } of exposureEventLevels(data)) {
+      const key = `${activityId}:${itemId}:${level}`;
+      if (tick <= (firstExposure.get(key) ?? tick)) firstExposure.set(key, tick);
+    }
   }
-  const byItem = Map.groupBy(events, event => `${event.activityId}:${event.itemId}`);
   const levels = new Map<string, DualBacktraceHelpExposure>();
   const readItem = openMountedWorkbookItems(tx, read, unavailable);
   const openAttempt = memoAsync(async (id: FactId, paperId: FactId) => {
@@ -117,22 +127,15 @@ async function scanBacktraceHelpLevels(
     return (item: string) => readItem(submission.ref, { id: paperId, rev: frozen.rev }, item, birth.tick, start);
   });
   let witnessed = 0;
-  for (const row of rows) {
-    const key = `${row.input.attemptId}:${row.itemId}`;
-    const rowCutoff = bigTick(row.cutoffTick);
-    let hit: DualBacktraceHelpExposure | undefined;
-    for (const event of byItem.get(`${row.paperId}:${row.itemId}`) ?? []) {
-      if (event.tick < rowCutoff && (!hit || exposureRank[event.level] > exposureRank[hit])) hit = event.level;
-    }
+  for (const { input, paperId, itemId, cutoffTick } of rows) {
+    const key = `${input.attemptId}:${itemId}`;
+    const hit = exposurePriority.find(level => (firstExposure.get(`${paperId}:${itemId}:${level}`) ?? cutoffTick) < cutoffTick);
     if (hit) levels.set(key, hit);
-    else if (row.input.verdict === 'correct' && witnessed < 40) {
-      witnessed += 1;
-      const found = await catchUnavailable(async () => (await openAttempt(row.input.attemptId, row.paperId))?.(row.itemId), unavailable);
-      const level = found?.process.helpLevel;
-      if (level === 'independent') levels.set(key, 'none');
-      if (level === 'solution_seen') levels.set(key, level);
-      if (level === 'hint_l1' || level === 'hint_l2' || level === 'hinted') levels.set(key, 'hint');
-    }
+    if (hit || input.verdict !== 'correct' || witnessed >= 40) continue;
+    witnessed += 1;
+    const found = await catchUnavailable(async () => (await openAttempt(input.attemptId, paperId))?.(itemId), unavailable);
+    const level = found && witnessedExposure.get(found.process.helpLevel);
+    if (level) levels.set(key, level);
   }
   return levels;
 }
@@ -140,11 +143,10 @@ async function scanBacktraceHelpLevels(
 export function latestItemErrorStage(snap: FlowGraphSnapshot, paperId: string, itemId: string): string | undefined {
   let found: { submittedAt: string; errorStage: string } | undefined;
   for (const fact of snap.factsById.values()) {
-    const attempt = fact.type === workbookAttemptType ? tryOr(() => workbookAttempt(fact.data)) : undefined;
+    const attempt = snapshotAttempt(fact);
     if (!attempt || attempt.paperId !== paperId) continue;
     const assessed = snap.assessmentsByKey.get(`${fact.id}:${itemId}`)?.errorStage;
-    const feedbackStage = feedbackOf(attempt, itemId)?.errorStage;
-    const stage = typeof assessed === 'string' ? assessed : typeof feedbackStage === 'string' ? feedbackStage : undefined;
+    const stage = errorStageOf(assessed, feedbackOf(attempt, itemId)?.errorStage);
     if (stage !== undefined && (!found || attempt.submittedAt > found.submittedAt)) found = { submittedAt: attempt.submittedAt, errorStage: stage };
   }
   return found?.errorStage;

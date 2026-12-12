@@ -20,3 +20,28 @@ it('attributes a graded result to the frozen question and subject after the pape
   const view = projectMetacognitivePatterns({ snap: indexRecordFlowSnapshot([updated, attempt, fact('old', 'content.asset', { kind: 'concept', title: '旧概念' })], []) });
   expect(view.masteryIllusionAlerts[0]).toMatchObject({ conceptId: 'old', subject: '物理', promptExcerpt: '冻结题' });
 });
+
+it('MAN-212 正式判定缺字段不借用旧反馈，显式观察覆盖同一题项', () => {
+  const attempt = {
+    id: 'a:1', type: 'activity.workbookAttempt', rev: 1, author: 'learner', createdTick: '1',
+    data: {
+      helpLevel: 'independent', confidence: 'high', errorStage: 'reading',
+      feedback: [
+        { itemId: 'missing', result: 'incorrect' }, { itemId: 'formal', result: 'partial' },
+        { itemId: 'repeat', result: 'incorrect' }, { itemId: 'repeat', result: 'correct' },
+        { itemId: 'override', result: 'incorrect' }, { itemId: 'zero', result: 'incorrect', confidence: 0 },
+      ],
+    },
+  };
+  const assessmentsByKey = new Map([
+    ['a:1:missing', { hasFormalOutcomes: true }],
+    ['a:1:formal', { hasFormalOutcomes: true, verdict: 'incorrect' }],
+    ['a:1:grade:only', { hasFormalOutcomes: true, verdict: 'incorrect', errorStage: 'execution' }],
+  ]);
+  const view = projectMetacognitivePatterns({
+    snap: { ...indexRecordFlowSnapshot([attempt], []), assessmentsByKey },
+    observations: [{ id: 'fix', attemptId: attempt.id, itemId: 'override', verdict: 'correct', helpLevel: 'independent' }],
+  });
+  expect(view.masteryIllusionAlerts.map(a => [a.itemId, a.errorStage])).toEqual([['formal', undefined], ['grade:only', 'execution']]);
+  expect(view.suppressedSingletonsCount).toBe(2);
+});

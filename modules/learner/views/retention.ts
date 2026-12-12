@@ -189,6 +189,11 @@ export function reconcileRetention(forecast: RetentionForecast, observation: Ret
   return { status, observation };
 }
 
+function matchesExposure(exposure: RetentionObservation['exposure'], level: EvidenceEventV1['help_level']) {
+  return exposure.kind !== 'unknown' && (exposure.kind === 'independent') === (level === 'independent') &&
+    (exposure.kind !== 'exposed' || exposure.level === undefined || exposure.level === level);
+}
+
 export function retentionSlice(input: RetentionInput, methodVersion = defaultRetentionMethod): CanonicalEvidenceSliceV1 {
   const isV6 = methodVersion === 'cognition@6' || methodVersion === 'cognition@6.1';
   if (input.canonicalEvidence) {
@@ -211,8 +216,8 @@ export function retentionSlice(input: RetentionInput, methodVersion = defaultRet
     const counts = new Map<string, number>();
     const itemCounts = new Map<string, number>();
     const coordsOf = (event: EvidenceEventV1) => {
-      const c = extractEventCoordinates(event as EvidenceEventV1 & { fact_ref?: { id?: unknown; rev?: unknown }; item_id?: unknown });
-      return { baseKey: `${c.baseId}/${c.rev}`, itemId: c.itemId };
+      const { baseId, rev, itemId } = extractEventCoordinates(event);
+      return { baseKey: `${baseId}/${rev}`, itemId };
     };
     for (const event of slice.events) {
       if (event.item_novelty !== 'same') continue;
@@ -226,19 +231,18 @@ export function retentionSlice(input: RetentionInput, methodVersion = defaultRet
         if ('exam_pacing' in event || event.exam_pacing_item) return event;
         const { baseKey, itemId } = coordsOf(event);
         const obs = scoped.get(baseKey);
-        const uniqueRow = itemId !== null ? itemId === input.target.itemId && itemCounts.get(`${baseKey}#${itemId}`) === 1 : counts.get(baseKey) === 1;
+        const uniqueRow = itemId === null ? counts.get(baseKey) === 1
+          : itemId === input.target.itemId && itemCounts.get(`${baseKey}#${itemId}`) === 1;
         if (!uniqueRow || !obs || event.item_novelty !== 'same' || event.outcome !== obs.result ||
             Date.parse(event.occurred_at) !== Date.parse(obs.submittedAt)) return event;
         const linkedKcs = eventAttributedKcIds(event);
-        if (event.concept_ids.includes(localBucket) && (linkedKcs === null || linkedKcs.includes(localBucket))) return event;
-        const { exposure } = obs;
-        if (exposure.kind === 'unknown' || (exposure.kind === 'independent') !== (event.help_level === 'independent') ||
-            (exposure.kind === 'exposed' && exposure.level !== undefined && exposure.level !== event.help_level)) return event;
-        const nextConcepts = event.concept_ids.includes(localBucket) ? event.concept_ids : [...event.concept_ids, localBucket];
+        const hasLocal = event.concept_ids.includes(localBucket);
+        const linkedLocal = linkedKcs?.includes(localBucket);
+        if (hasLocal && (linkedKcs === null || linkedLocal)) return event;
+        if (!matchesExposure(obs.exposure, event.help_level)) return event;
+        const nextConcepts = hasLocal ? event.concept_ids : [...event.concept_ids, localBucket];
         const realConcepts = [...new Set(event.concept_ids.filter(id => id !== localBucket))];
-        if ((linkedKcs === null && realConcepts.length === 0) || (linkedKcs !== null && linkedKcs.includes(localBucket))) {
-          return { ...event, concept_ids: nextConcepts };
-        }
+        if (linkedLocal || (linkedKcs === null && !realConcepts.length)) return { ...event, concept_ids: nextConcepts };
         const localCriterion = buildFallbackCriterion(event, [localBucket], 1, `retention_local:${localBucket}`, 'retention-local-bucket');
         if (linkedKcs !== null) {
           if (isV6) return event;
@@ -303,44 +307,46 @@ export function freezeCognition(input: RetentionInput, output: CognitionOutput):
     ...(output.anomalies?.length ? { anomalies: output.anomalies } : {}),
     ...(output.stopping_signal ? { stoppingSignal: output.stopping_signal } : {}),
   };
-  if (beliefV2 && beliefV2.state !== 'observed') {
-    const priorBelief = extractPriorBeliefMeta(beliefV2);
+  const unobserved = beliefV2 && beliefV2.state !== 'observed' ? beliefV2 : undefined;
+  const row = unobserved ? undefined : output.state_vector.find(r => r.concept_id === kcId && r.item_novelty === itemNovelty &&
+    r.representation === (representation ?? null) && r.context === (context ?? null) && r.method === (strategy ?? null));
+  if (!row || row.state === 'unknown') {
+    const priorBelief = extractPriorBeliefMeta(unobserved);
+    const needed = unobserved?.state === 'unknown' ? unobserved.needed?.[0] : undefined;
     return evaluateRetention(method, input, {
       kind: 'unknown',
-      reason: beliefV2.state === 'prior_belief' ? `prior-belief-only:${beliefV2.prior_reason ?? 'graph'}` : (beliefV2.reason ?? 'missing-independent-scored-evidence'),
-      needed: beliefV2.state === 'unknown' ? (beliefV2.needed?.[0] ?? 'independent-scored-attempt-in-target-dimension') : 'independent-scored-attempt-in-target-dimension',
+      reason: priorBelief ? `prior-belief-only:${priorBelief.priorReason}`
+        : row?.uncertainty.kind === 'unknown' ? row.uncertainty.reason : unobserved?.reason ?? 'missing-independent-scored-evidence',
+      needed: needed ?? 'independent-scored-attempt-in-target-dimension',
       ...(priorBelief ? { priorBelief } : {}),
       ...sharedMeta,
     });
   }
-  const row = output.state_vector.find(r => r.concept_id === kcId && r.item_novelty === itemNovelty &&
-    r.representation === (representation ?? null) && r.context === (context ?? null) && r.method === (strategy ?? null));
-  if (!row || row.state === 'unknown') {
-    return evaluateRetention(method, input, {
-      kind: 'unknown',
-      reason: row?.uncertainty.kind === 'unknown' ? row.uncertainty.reason : 'missing-independent-scored-evidence',
-      needed: 'independent-scored-attempt-in-target-dimension',
-      ...sharedMeta,
-    });
-  }
+  return evaluateRetention(method, input, {
+    ...observedPrediction(input, row, output.method_version),
+    ...(beliefV2?.control_state ? { controlState: beliefV2.control_state } : {}),
+    ...sharedMeta,
+    bucket: { kcId, representation: representation ?? 'unscoped', context: context ?? 'unscoped', method: strategy ?? 'unscoped' },
+  });
+}
+
+function observedPrediction(input: RetentionInput, row: CognitionRow, version: string) {
   if (row.uncertainty.kind !== 'interval' || row.r_now === undefined || row.effective_evidence === undefined) {
     throw new Error('Incomplete known retention output');
   }
-  const slice = retentionSlice(input, output.method_version);
-  const eventsByRef = new Map<string, EvidenceEventV1[]>();
-  for (const event of bucketEvidence(input, slice)) {
-    const key = `${event.ref}/${event.rev}`;
-    const list = eventsByRef.get(key) ?? [];
-    list.push(event);
-    eventsByRef.set(key, list);
-  }
-  const matched = row.evidence_refs.map(ref => eventsByRef.get(`${ref.ref}/${ref.rev}`));
-  if (matched.some(list => !list?.length)) throw new Error('Retention output referenced evidence outside the frozen target');
-  const source = matched.flatMap(list => list ?? []).findLast(e => e.help_level === 'independent' && eventHasScoredKcOutcome(e, kcId));
+  const slice = retentionSlice(input, version);
+  const refKey = ({ ref, rev }: { ref: string; rev: number }) => `${ref}/${rev}`;
+  const eventsByRef = Map.groupBy(bucketEvidence(input, slice), refKey);
+  const source = row.evidence_refs.flatMap(ref => {
+    const matches = eventsByRef.get(refKey(ref));
+    if (!matches) throw new Error('Retention output referenced evidence outside the frozen target');
+    return matches;
+  }).findLast(e => e.help_level === 'independent' && eventHasScoredKcOutcome(e, row.concept_id));
   if (!source) throw new Error('Missing independent basis for known forecast');
   const sourceFactId = (source as { readonly fact_ref?: { readonly id?: string } }).fact_ref?.id ?? parseEventRefKey(source.ref).baseId;
-  const basis = input.observations.find(item => (item.submission.id === source.ref || item.submission.id === sourceFactId) && item.submission.rev === source.rev);
-  return evaluateRetention(method, input, {
+  const basis = input.observations.find(({ submission }) =>
+    (submission.id === source.ref || submission.id === sourceFactId) && submission.rev === source.rev);
+  return {
     kind: 'probabilistic', probability: row.r_now, expected: row.r_now >= 0.5 ? 'correct' : 'incorrect',
     interval: [row.uncertainty.low, row.uncertainty.high], uncertainty: 1 / (1 + row.effective_evidence),
     effectiveEvidence: row.effective_evidence, basis: basis?.submission ?? null, evidenceRefs: row.evidence_refs,
@@ -350,10 +356,7 @@ export function freezeCognition(input: RetentionInput, output: CognitionOutput):
     asOfAt: input.window.scheduledAt ?? slice.as_of_at,
     ...(row.stability_days === undefined ? {} : { stabilityDays: row.stability_days }),
     ...(row.crossing_at ? { crossingAt: row.crossing_at } : {}),
-    ...(beliefV2?.control_state ? { controlState: beliefV2.control_state } : {}),
-    ...sharedMeta,
-    bucket: { kcId, representation: representation ?? 'unscoped', context: context ?? 'unscoped', method: strategy ?? 'unscoped' },
-  });
+  } as const;
 }
 
 export async function evaluateFrozenRetention(

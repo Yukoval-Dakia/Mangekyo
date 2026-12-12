@@ -3,7 +3,7 @@ import { ProviderTransportFailure } from '@mangekyo/executor-llm-transport';
 import { AgentError } from '@mangekyo/executor-agent-platform';
 import { isLocalZeroCostProvider, runBackgroundSkill } from '@mangekyo/teaching/authoring-shared';
 import {
-  facultyCruiseSkill, type FacultyCruiseInput, type FacultyCruiseOutput, type FacultyDecisionOutput,
+  facultyCruiseSkill, type FacultyCruiseInput, type FacultyCruiseOutput, type FacultyDecisionOutput, type FacultyInquiryProposalOutput,
 } from '@mangekyo/teaching/skills/faculty-orchestrator-skill';
 import {
   reportActivityProgress, startOrWakeFacultyOrchestrator, withActivityProgressPulse,
@@ -106,6 +106,8 @@ export function dreamingAdmission(input: {
 type TemporalClient = Parameters<typeof startOrWakeFacultyOrchestrator>[0];
 type WatchRow = { readonly id: FactId; readonly rev: number; readonly watch: ReturnType<typeof orchestratorWatch> };
 type FactRefLite = { readonly id: string; readonly rev: number; readonly type: string };
+type NowDecision = Extract<FacultyDecisionOutput, { decision: 'Now' }>;
+type WatchTrigger = Extract<FacultyDecisionOutput, { decision: 'Watch' }>['watchTrigger'];
 type CruiseEffectResult =
   | { transportFailure: { code: 'provider_timeout' | 'provider_unavailable'; message: string; status: number | null } }
   | {
@@ -153,13 +155,7 @@ export const classifyCruiseBeat = (hint: { readonly beat?: string; readonly even
   hint?.beat === 'fast' || hint?.beat === 'medium' || hint?.beat === 'slow' ? hint.beat : hint?.eventKind ? 'fast' : 'medium';
 
 export const toFlywheelWatchSpec = (
-  t:
-    | {
-        readonly kind: 'on_scheduled_reverify'; readonly targetId: string;
-        readonly targetKind: 'exam_spec' | 'playbook'; readonly fireAtMs: number;
-      }
-    | { readonly kind: 'on_event_kind'; readonly eventKinds: readonly string[] }
-    | { readonly kind: 'on_timer'; readonly fireAtMs: number }
+  t: WatchTrigger
     | { readonly kind: 'on_concept_independent_attempt'; readonly conceptIds: readonly string[]; readonly playbookId: string },
   expiresAtMs: number,
 ): FlywheelWatchSpec | null =>
@@ -200,7 +196,7 @@ const listPendingWatches = async (tx: ReadTransaction): Promise<WatchRow[]> =>
 
 const listInquiryBacklog = async (tx: ReadTransaction) =>
   (await parseLiveFacts(tx, { types: [inquiryBacklogEntryType], order: 'created_desc' }, inquiryBacklogEntry, { reverse: true, limit: 40 }))
-    .map(({ id, rev, parsed: entry }) => ({ id, rev, entry }));
+    .map(row => row.parsed);
 
 const listActiveDismissals = async (tx: ReadTransaction, nowMs: number) =>
   (await listLiveFacts(tx, { types: [blackboardEntryType], jsonField: ['kind', 'dismissal'] })).flatMap(({ value }) => {
@@ -281,6 +277,38 @@ async function listRevisitCandidates(tx: ReadTransaction) {
   }));
 }
 
+async function gatherCruiseEvidence(
+  tx: ReadTransaction, input: FacultyCruiseInput, directives: readonly StandingDirectiveRow[], maySend: ExternalSourceRecipient,
+) {
+  const facts = new Map<FactId, FactSnapshot>();
+  const mandates: { id: string; rev: number; text: string }[] = [];
+  for (const row of directives) {
+    const fact = await readActiveMandate(tx, PURPOSE, row.id, row.rev, maySend);
+    if (!fact) continue;
+    facts.set(fact.ref.id, fact);
+    mandates.push({ id: row.id, rev: row.rev, text: row.directive.text });
+  }
+  const revisitCandidates = [];
+  for (const candidate of input.overview.revisitCandidates) {
+    const opened = new Map<FactId, FactSnapshot>();
+    const source = await openTrackedSource(tx, candidate.id, PURPOSE, maySend, f => opened.set(f.ref.id, f));
+    if (source?.rev !== candidate.rev) continue;
+    for (const [id, f] of opened) facts.set(id, f);
+    revisitCandidates.push({ ...candidate, title: source.title });
+  }
+  return {
+    facts,
+    input: { ...input, overview: { ...input.overview, revisitCandidates }, mandates },
+  };
+}
+
+function scheduledWatch(t: WatchTrigger) {
+  const trigger = t.kind === 'on_scheduled_reverify'
+    ? { kind: t.kind, targetId: t.targetId, targetKind: t.targetKind }
+    : t.kind === 'on_event_kind' ? { kind: t.kind, eventKinds: t.eventKinds } : { kind: 'on_timer' };
+  return { trigger, ...('fireAtMs' in t ? { fireAtMs: t.fireAtMs } : {}) };
+}
+
 export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
   const { db } = deps;
   const host = studioHost(db);
@@ -298,24 +326,25 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
   const emit = (tx: DbTransaction, type: string, input: unknown, requestId: string, actor: 'companion' | 'learner' = 'companion') =>
     host.boundHandler(deps.modules, hooks, tx)({ actor, purpose: PURPOSE, type, input: input as Json, requestId });
 
-  const proposeInquiry = (
-    tx: DbTransaction,
-    p: {
-      readonly dedupKey: string; readonly kind: string; readonly subjectIds: readonly string[];
-      readonly rationale: string; readonly suggestedSmallBudget: number;
-    },
-    queuedCount: number,
-  ) => emit(
-    tx, proposeInquiryCommand,
-    {
-      id: stableFactId('inquiry', learnerKey, p.dedupKey), queuedCount,
-      entry: {
-        dedupKey: p.dedupKey, kind: p.kind, subjectIds: p.subjectIds, rationale: p.rationale,
-        suggestedSmallBudget: p.suggestedSmallBudget,
-      },
-    },
-    `propose-inquiry-${p.dedupKey}`,
-  ).then(() => 1).catch(() => 0);
+  async function proposeInquiries(
+    tx: DbTransaction, proposals: readonly FacultyInquiryProposalOutput[], source: 'dreaming' | AbortSignal,
+  ) {
+    const signal = source === 'dreaming' ? undefined : source;
+    if (!proposals.length || signal?.aborted) return 0;
+    const backlog = await listInquiryBacklog(tx);
+    const knownKeys = new Set(backlog.map(entry => entry.dedupKey));
+    const queued = source === 'dreaming' ? backlog.length : backlog.filter(e => e.status === 'queued' || e.status === 'advancing').length;
+    let count = 0;
+    for (const { dedupKey, kind, subjectIds, rationale, suggestedSmallBudget } of proposals) {
+      if (signal?.aborted) break;
+      if (knownKeys.has(dedupKey)) continue;
+      count += await emit(tx, proposeInquiryCommand, {
+        id: stableFactId('inquiry', learnerKey, dedupKey), queuedCount: queued + count,
+        entry: { dedupKey, kind, subjectIds, rationale, suggestedSmallBudget },
+      }, `propose-inquiry-${dedupKey}`).then(() => 1).catch(() => 0);
+    }
+    return count;
+  }
 
   async function consumeWatch(tx: DbTransaction, row: WatchRow, resolution: 'fired' | 'cancelled') {
     const cur = await readAvailable(() => host.read(tx, PURPOSE).fact(row.id, { mode: 'following' }));
@@ -339,19 +368,14 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
   async function applyCruiseOutput(
     tx: DbTransaction, output: FacultyCruiseOutput, cruiseKey: string, nowMs: number, dueWatches: readonly WatchRow[], signal: AbortSignal,
   ) {
-    let inquiriesProposed = 0;
-    const nowDecisions: Extract<FacultyDecisionOutput, { readonly decision: 'Now' }>[] = [];
+    const nowDecisions: NowDecision[] = [];
     for (const d of output.decisions) {
       if (signal.aborted) break;
       if (d.decision === 'Now' && nowDecisions.length < MAX_NOW) nowDecisions.push(d);
       else if (d.decision === 'Watch') {
-        const t = d.watchTrigger;
-        const trigger = t.kind === 'on_scheduled_reverify'
-          ? { kind: 'on_scheduled_reverify' as const, targetId: t.targetId, targetKind: t.targetKind }
-          : t.kind === 'on_event_kind' ? { kind: 'on_event_kind' as const, eventKinds: t.eventKinds } : { kind: 'on_timer' as const };
         await emit(tx, upsertOrchestratorWatchCommand, {
-          id: stableFactId('orchestrator-watch', learnerKey, cruiseKey, d.dedupKey), dedupKey: d.dedupKey, trigger,
-          ...('fireAtMs' in t ? { fireAtMs: t.fireAtMs } : {}), expiresAtMs: d.expiresAtMs, rationale: d.rationale,
+          id: stableFactId('orchestrator-watch', learnerKey, cruiseKey, d.dedupKey), dedupKey: d.dedupKey,
+          ...scheduledWatch(d.watchTrigger), expiresAtMs: d.expiresAtMs, rationale: d.rationale,
         }, stableId('upsert-watch', cruiseKey, d.dedupKey)).catch(() => undefined);
       } else if (d.decision === 'Dismiss') {
         const receipt = await emit(tx, recordBlackboardCommand, {
@@ -365,14 +389,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         if (due) await consumeWatch(tx, due, 'fired');
       }
     }
-    if (!output.inquiryProposals.length || signal.aborted) return { inquiriesProposed, nowDecisions };
-    const backlog = await listInquiryBacklog(tx);
-    const queuedCount = backlog.filter(r => r.entry.status === 'queued' || r.entry.status === 'advancing').length;
-    const knownKeys = new Set(backlog.map(r => r.entry.dedupKey));
-    for (const p of output.inquiryProposals) {
-      if (signal.aborted) break;
-      if (!knownKeys.has(p.dedupKey)) inquiriesProposed += await proposeInquiry(tx, p, queuedCount + inquiriesProposed);
-    }
+    const inquiriesProposed = await proposeInquiries(tx, output.inquiryProposals, signal);
     return { inquiriesProposed, nowDecisions };
   }
 
@@ -385,18 +402,15 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     if (admission.status === 'skip' || signal.aborted) return;
     await host.lockedTx(async tx => {
       if (signal.aborted) return;
-      const backlog = entropy.length ? await listInquiryBacklog(tx) : [];
-      let count = 0;
-      for (const debt of entropy.slice(0, 8)) {
+      const proposals = entropy.slice(0, 8).map(debt => {
         const kind = debt.dimension === 'orphan_knowledge_nodes' ? 'orphan_page' : 'coverage_gap';
-        const dedupKey = `dream-lint-${kind}-${debt.subjectId}`.slice(0, 160);
-        if (!backlog.some(r => r.entry.dedupKey === dedupKey)) {
-          count += await proposeInquiry(tx, {
-            dedupKey, kind: wikiLintFindingToInquiryKind(kind), subjectIds: [debt.subjectId],
-            rationale: debt.detail.slice(0, 600), suggestedSmallBudget: 0.2,
-          }, backlog.length + count);
-        }
-      }
+        return {
+          dedupKey: `dream-lint-${kind}-${debt.subjectId}`.slice(0, 160),
+          kind: wikiLintFindingToInquiryKind(kind), subjectIds: [debt.subjectId],
+          rationale: debt.detail.slice(0, 600), suggestedSmallBudget: 0.2,
+        };
+      });
+      const count = await proposeInquiries(tx, proposals, 'dreaming');
       await emit(
         tx, recordDreamingOutcomeCommand,
         { id: dreamingStateId(), record: { atMs: nowMs, failed: false, wroteFactCount: count, netReduction: 0 } },
@@ -442,7 +456,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
           (eventKind !== undefined && watchMatchesEvent(watch, { kind: eventKind }, wallNow));
       });
       const dueIds = new Set(dueWatches.map(r => r.id));
-      const openBacklog = backlog.filter(r => r.entry.status !== 'verified' && r.entry.status !== 'dismissed');
+      const openBacklog = backlog.filter(r => r.status !== 'verified' && r.status !== 'dismissed');
       const input: FacultyCruiseInput = {
         beat, currentDate: new Date(nowMs).toISOString().slice(0, 10), nowMs,
         maintenanceUsd: split.maintenanceUsd / (2 * batchCount),
@@ -450,7 +464,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         overview: {
           pendingTodos: [], dismissedKeys, revisitCandidates,
           recentSignals: eventKind ? [{ kind: eventKind, summary: eventKind }] : [],
-          inquiryBacklog: openBacklog.map(r => ({ dedupKey: r.entry.dedupKey, kind: r.entry.kind, rationale: r.entry.kind })),
+          inquiryBacklog: openBacklog.map(({ dedupKey, kind }) => ({ dedupKey, kind, rationale: kind })),
           entropyTop: entropy.map(({ dimension, subjectId, weight }) => ({ dimension, subjectId, detail: dimension, weight })),
           activeWatches: watches.filter(r => !dueIds.has(r.id) && r.watch.expiresAtMs > wallNow)
             .map(r => ({ dedupKey: r.watch.dedupKey, expiresAtMs: r.watch.expiresAtMs })),
@@ -461,21 +475,138 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         .reduce((m, t) => Math.min(m, t), Number.POSITIVE_INFINITY);
       return {
         input, directives, dueWatches, entropy,
-        backlogForSignals: openBacklog.map(r => ({
-          dedupKey: r.entry.dedupKey, kind: r.entry.kind, rationale: r.entry.rationale, subjectIds: r.entry.subjectIds,
-        })),
+        backlogForSignals: openBacklog.map(({ dedupKey, kind, rationale, subjectIds }) => ({ dedupKey, kind, rationale, subjectIds })),
         expiredWatches: watches.filter(r => !dueIds.has(r.id) && r.watch.expiresAtMs <= wallNow),
         nextWatchAtMs: Number.isFinite(nextWatchAtMs) ? nextWatchAtMs : null,
       };
     });
     if (signal.aborted) return wait();
+
+    function resolveBatch(batchIndex: number) {
+      const batch = directiveIds.slice(batchIndex * MAX_NOW, (batchIndex + 1) * MAX_NOW);
+      reportActivityProgress();
+      return runAuthorizedModelRoute('background', async (route, audit) => {
+        const routeLocalFree = isLocalZeroCostProvider(route.provider);
+        if (configuredBudgetUsd <= 0 && !routeLocalFree) {
+          throw requestError(409, '后台付费巡航额度为零，跳过云端模型调用。', 'cruise_budget_zero');
+        }
+        const cruiseBudget = facultyModelBudget(
+          configuredBudgetUsd > 0 ? (configuredBudgetUsd * 0.5 ** (audit(undefined).fallbackHop + 1)) / (2 * batchCount) : 0,
+        );
+        const live = async (tx: ReadTransaction) => {
+          signal.throwIfAborted();
+          if (!(await isEnabled(tx)) || (await scanForegroundActive(tx)))
+            throw requestError(409, '后台教研已让路或已暂停。', 'yielded_to_foreground');
+        };
+        const { input, facts } = await host.snapshot(async tx => {
+          await live(tx);
+          return gatherCruiseEvidence(tx, phase1.input, phase1.directives.filter(r => batch.includes(r.id)), route.maySend);
+        });
+        const authorize = async (tx: ReadTransaction) => {
+          await route.authorize?.();
+          await live(tx);
+          await recheckFactBasis(tx, PURPOSE, facts.values(), route.maySend);
+        };
+        const sourceFactIds = [...new Set([...facts.keys(), ...directiveIds, ...phase1.dueWatches.map(w => w.id)])].sort();
+        const result = (await runDurableEndpointEffect(
+          db,
+          {
+            learner: studioLearner, ownerId: stableId('studio-endpoint-effects'), label: FACULTY_CRUISE_EFFECT_LABEL,
+            stepKey: stableId(cruiseKey, String(batchIndex), route.provider.activeProviderId, route.workspaceRevision),
+            input: { beat, wakeRef: request.wakeRef ?? null, directiveIds },
+          },
+          async (requestId, checkDispatch) => {
+            const failure: { current?: { status: number; message: string; code?: string } } = {};
+            const outcome = await confirmedEndpointCall(
+              db, checkDispatch, facts.values(), route.maySend,
+              async () => {
+                const completed = await runBackgroundSkill(facultyCruiseSkill, input, {
+                  provider: route.provider, requestId, signal,
+                  transport: cruiseBudget(route.provider.activeProviderId, async () => {
+                    await route.authorize?.();
+                    signal.throwIfAborted();
+                  }),
+                });
+                return {
+                  ...completed, servedModelAudit: audit(completed.usage.reportedModel), sourceFactIds,
+                  witnesses: [...facts.values()].map(f => ({ id: f.ref.id, rev: f.ref.rev, epoch: f.accessEpoch })),
+                  mandates: input.mandates.map(({ id, rev }) => ({ id, rev })),
+                  dueWatches: phase1.dueWatches.map(({ id, rev }) => ({ id, rev })),
+                };
+              },
+              failure, studioLearner, PURPOSE, authorize, signal,
+            ).catch(error => {
+              const cause = error instanceof AgentError ? error.cause : error;
+              if (!(cause instanceof ProviderTransportFailure) || signal.aborted) throw error;
+              return { transportFailure: { code: cause.code, message: cause.message, status: cause.httpStatus ?? null }, sourceFactIds };
+            });
+            if (!outcome) {
+              const d = failure.current;
+              throw d ? requestError(d.status, d.message, d.code) : requestError(502, '教研团未收到确定的模型回执。', 'effect_outcome_unknown');
+            }
+            return outcome as unknown as Json;
+          },
+          {
+            makeError: requestError, mapError: e => (isRequestError(e) ? e : undefined),
+            isKnownRequestError: isRequestError, authorize, signal,
+          },
+        )) as unknown as CruiseEffectResult;
+        if ('transportFailure' in result) {
+          const tf = result.transportFailure;
+          throw new ProviderTransportFailure(tf.code, tf.message, tf.status ?? undefined);
+        }
+        return {
+          result: { ...result, maySend: route.maySend, routeLocalFree },
+          ...(result.usage.reportedModel ? { servedModel: result.usage.reportedModel } : {}),
+        };
+      }, { signal, loadProvider: deps.loadProvider }).catch(error => {
+        if (
+          signal.aborted || error instanceof ProviderTransportFailure ||
+          (isRequestError(error) && [403, 409, 503].includes(error.status) && error.responseCode !== 'duplicate_request_conflict')
+        ) return null;
+        throw error;
+      });
+    }
+
+    async function dispatchNow(d: NowDecision, resolved: NonNullable<Awaited<ReturnType<typeof resolveBatch>>>, due: readonly WatchRow[]) {
+      const mandate = resolved.mandates.find(r => r.id === d.mandateId);
+      if (d.mandateId && !mandate) return 0;
+      const { entrypoint } = toOrchestratorDecisionEnvelope(d);
+      const budgetUsd = configuredBudgetUsd > 0 ? d.budgetUsd : 0;
+      let firedMandate: typeof mandate;
+      let spawned = 0;
+      if (deps.flywheel?.schedule && entrypoint) {
+        const committed = await deps.flywheel.schedule({
+          beat, entrypoint, trigger: cruiseTrigger, budgetUsd, signal,
+          ...(d.targetArtifactId && ulidExact.test(d.targetArtifactId) ? { subjectIds: [factId(d.targetArtifactId)] } : {}),
+        });
+        if (!committed) return 0;
+        firedMandate = mandate;
+      } else if (deps.jobs && d.targetKind) {
+        await deps.jobs.start(FACULTY_CHILD_JOB_KIND, {
+          goal: d.goal, scopeKey: d.scopeKey, budgetUsd, cruiseKey, targetKind: d.targetKind, needsBlindReview: true,
+          ...(configuredBudgetUsd <= 0 && resolved.routeLocalFree ? { zeroCostOnly: true } : {}),
+          ...(d.targetArtifactId ? { targetArtifactId: d.targetArtifactId } : {}),
+          ...(mandate ? { mandateId: mandate.id, mandateRev: mandate.rev } : {}),
+          requestId: stableId('faculty-child', cruiseKey, d.dedupKey, mandate?.id ?? ''),
+        });
+        spawned = 1;
+      } else return 0;
+      const watch = due.find(r => r.watch.dedupKey === d.dedupKey);
+      if (firedMandate || watch) {
+        await host.lockedTx(async tx => {
+          if (firedMandate) await markMandate(tx, firedMandate.id, firedMandate.rev, cruiseKey, new Date(now()).toISOString());
+          if (watch) await consumeWatch(tx, watch, 'fired');
+        });
+      }
+      return spawned;
+    }
+
     return withActivityProgressPulse(async () => {
       if (beat !== 'fast') await runDreamingCycle(nowMs, phase1.entropy, signal);
 
       const localZeroCost = configuredBudgetUsd <= 0 && await localRouteAvailable('background');
       const allowLlmCruise = configuredBudgetUsd > 0 || localZeroCost;
-
-      let [spawnedChildren, advanced] = [0, false];
 
       const signalResult = await dispatchFacultySignals({
         db, ...(deps.jobs ? { jobs: deps.jobs } : {}), cruiseKey,
@@ -485,113 +616,11 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       }).catch(() => ({
         classroomPrepDispatched: 0, adversarialDispatched: 0, conceptualSurgeryRecorded: 0, livingMineDispatched: 0,
       }));
-      spawnedChildren += signalResult.classroomPrepDispatched + signalResult.adversarialDispatched + signalResult.livingMineDispatched;
-      advanced ||= signalResult.conceptualSurgeryRecorded > 0;
+      let spawnedChildren = signalResult.classroomPrepDispatched + signalResult.adversarialDispatched + signalResult.livingMineDispatched;
+      let advanced = signalResult.conceptualSurgeryRecorded > 0;
 
-      for (let batchIndex = 0; batchIndex < batchCount; batchIndex++) {
-        if (signal.aborted || !allowLlmCruise) break;
-        const batch = directiveIds.slice(batchIndex * MAX_NOW, (batchIndex + 1) * MAX_NOW);
-        reportActivityProgress();
-        const resolved = await runAuthorizedModelRoute('background', async (route, audit) => {
-          const routeLocalFree = isLocalZeroCostProvider(route.provider);
-          if (configuredBudgetUsd <= 0 && !routeLocalFree) {
-            throw requestError(409, '后台付费巡航额度为零，跳过云端模型调用。', 'cruise_budget_zero');
-          }
-          const cruiseBudget = facultyModelBudget(
-            configuredBudgetUsd > 0 ? (configuredBudgetUsd * 0.5 ** (audit(undefined).fallbackHop + 1)) / (2 * batchCount) : 0,
-          );
-          const live = async (tx: ReadTransaction) => {
-            signal.throwIfAborted();
-            if (!(await isEnabled(tx)) || (await scanForegroundActive(tx)))
-              throw requestError(409, '后台教研已让路或已暂停。', 'yielded_to_foreground');
-          };
-          const { input, facts } = await host.snapshot(async tx => {
-            await live(tx);
-            const facts = new Map<FactId, FactSnapshot>();
-            const mandates: { id: string; rev: number; text: string }[] = [];
-            for (const row of phase1.directives.filter(r => batch.includes(r.id))) {
-              const fact = await readActiveMandate(tx, PURPOSE, row.id, row.rev, route.maySend);
-              if (!fact) continue;
-              facts.set(fact.ref.id, fact);
-              mandates.push({ id: row.id, rev: row.rev, text: row.directive.text });
-            }
-            const revisitCandidates = [];
-            for (const candidate of phase1.input.overview.revisitCandidates) {
-              const opened = new Map<FactId, FactSnapshot>();
-              const source = await openTrackedSource(tx, candidate.id, PURPOSE, route.maySend, f => opened.set(f.ref.id, f));
-              if (source?.rev !== candidate.rev) continue;
-              for (const [id, f] of opened) facts.set(id, f);
-              revisitCandidates.push({ ...candidate, title: source.title });
-            }
-            return {
-              facts,
-              input: { ...phase1.input, overview: { ...phase1.input.overview, revisitCandidates }, mandates },
-            };
-          });
-          const authorize = async (tx: ReadTransaction) => {
-            await route.authorize?.();
-            await live(tx);
-            await recheckFactBasis(tx, PURPOSE, facts.values(), route.maySend);
-          };
-          const sourceFactIds = [...new Set([...facts.keys(), ...directiveIds, ...phase1.dueWatches.map(w => w.id)])].sort();
-          const result = (await runDurableEndpointEffect(
-            db,
-            {
-              learner: studioLearner, ownerId: stableId('studio-endpoint-effects'), label: FACULTY_CRUISE_EFFECT_LABEL,
-              stepKey: stableId(cruiseKey, String(batchIndex), route.provider.activeProviderId, route.workspaceRevision),
-              input: { beat, wakeRef: request.wakeRef ?? null, directiveIds },
-            },
-            async (requestId, checkDispatch) => {
-              const failure: { current?: { status: number; message: string; code?: string } } = {};
-              const outcome = await confirmedEndpointCall(
-                db, checkDispatch, facts.values(), route.maySend,
-                async () => {
-                  const completed = await runBackgroundSkill(facultyCruiseSkill, input, {
-                    provider: route.provider, requestId, signal,
-                    transport: cruiseBudget(route.provider.activeProviderId, async () => {
-                      await route.authorize?.();
-                      signal.throwIfAborted();
-                    }),
-                  });
-                  return {
-                    ...completed, servedModelAudit: audit(completed.usage.reportedModel), sourceFactIds,
-                    witnesses: [...facts.values()].map(f => ({ id: f.ref.id, rev: f.ref.rev, epoch: f.accessEpoch })),
-                    mandates: input.mandates.map(({ id, rev }) => ({ id, rev })),
-                    dueWatches: phase1.dueWatches.map(({ id, rev }) => ({ id, rev })),
-                  };
-                },
-                failure, studioLearner, PURPOSE, authorize, signal,
-              ).catch(error => {
-                const cause = error instanceof AgentError ? error.cause : error;
-                if (!(cause instanceof ProviderTransportFailure) || signal.aborted) throw error;
-                return { transportFailure: { code: cause.code, message: cause.message, status: cause.httpStatus ?? null }, sourceFactIds };
-              });
-              if (!outcome) {
-                const d = failure.current;
-                throw d ? requestError(d.status, d.message, d.code) : requestError(502, '教研团未收到确定的模型回执。', 'effect_outcome_unknown');
-              }
-              return outcome as unknown as Json;
-            },
-            {
-              makeError: requestError, mapError: e => (isRequestError(e) ? e : undefined),
-              isKnownRequestError: isRequestError, authorize, signal,
-            },
-          )) as unknown as CruiseEffectResult;
-          if ('transportFailure' in result) {
-            const tf = result.transportFailure;
-            throw new ProviderTransportFailure(tf.code, tf.message, tf.status ?? undefined);
-          }
-          return {
-            result: { ...result, maySend: route.maySend, routeLocalFree },
-            ...(result.usage.reportedModel ? { servedModel: result.usage.reportedModel } : {}),
-          };
-        }, { signal, loadProvider: deps.loadProvider }).catch(error => {
-          if (
-            signal.aborted || error instanceof ProviderTransportFailure ||
-            (isRequestError(error) && [403, 409, 503].includes(error.status) && error.responseCode !== 'duplicate_request_conflict')
-          ) return null;
-          throw error;
-        });
+      for (let batchIndex = 0; batchIndex < batchCount && !signal.aborted && allowLlmCruise; batchIndex++) {
+        const resolved = await resolveBatch(batchIndex);
         if (!resolved || signal.aborted) continue;
         const dueWatches = phase1.dueWatches.filter(row => resolved.dueWatches.some(w => w.id === row.id && w.rev === row.rev));
         const application = await host.lockedTx(async tx => {
@@ -607,45 +636,23 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         });
         if (!application) continue;
         advanced ||= application.inquiriesProposed > 0;
-        for (const d of application.nowDecisions) {
+        for (const decision of application.nowDecisions) {
           if (signal.aborted) break;
-          const envelope = toOrchestratorDecisionEnvelope(d);
-          const mandate = resolved.mandates.find(r => r.id === d.mandateId);
-          if (d.mandateId && !mandate) continue;
-          let [committed, firedMandate] = [false, false];
-          if (deps.flywheel?.schedule && envelope.entrypoint) {
-            committed = await deps.flywheel.schedule({
-              beat, entrypoint: envelope.entrypoint, trigger: cruiseTrigger,
-              ...(d.targetArtifactId && ulidExact.test(d.targetArtifactId) ? { subjectIds: [factId(d.targetArtifactId)] } : {}),
-              budgetUsd: configuredBudgetUsd > 0 ? envelope.budgetUsd : 0, signal,
-            });
-            firedMandate = committed && Boolean(mandate);
-          } else if (deps.jobs && d.targetKind) {
-            await deps.jobs.start(FACULTY_CHILD_JOB_KIND, {
-              goal: d.goal, scopeKey: d.scopeKey, budgetUsd: configuredBudgetUsd > 0 ? d.budgetUsd : 0,
-              cruiseKey, targetKind: d.targetKind, needsBlindReview: true,
-              ...(configuredBudgetUsd <= 0 && resolved.routeLocalFree ? { zeroCostOnly: true } : {}),
-              ...(d.targetArtifactId ? { targetArtifactId: d.targetArtifactId } : {}),
-              ...(mandate ? { mandateId: mandate.id, mandateRev: mandate.rev } : {}),
-              requestId: stableId('faculty-child', cruiseKey, d.dedupKey, mandate?.id ?? ''),
-            });
-            spawnedChildren += 1;
-            committed = true;
-          }
-          const due = committed ? dueWatches.find(r => r.watch.dedupKey === d.dedupKey) : undefined;
-          if (firedMandate || due) {
-            await host.lockedTx(async tx => {
-              if (firedMandate && mandate) await markMandate(tx, mandate.id, mandate.rev, cruiseKey, new Date(now()).toISOString());
-              if (due) await consumeWatch(tx, due, 'fired');
-            });
-          }
+          spawnedChildren += await dispatchNow(decision, resolved, dueWatches);
         }
       }
       if (signal.aborted) return wait();
-      const recheckAtMs = phase1.nextWatchAtMs !== null
-        ? Math.min(nowMs + BEAT_RECHECK_MS[beat], phase1.nextWatchAtMs) : nowMs + BEAT_RECHECK_MS[beat];
+      const recheckAtMs = Math.min(nowMs + BEAT_RECHECK_MS[beat], phase1.nextWatchAtMs ?? Infinity);
       return spawnedChildren > 0 || advanced ? { status: 'advanced' as const, spawnedChildren } : wait(recheckAtMs);
     }, { signal });
+  }
+
+  async function admittedChild(raw: FacultyChildStepInput) {
+    const configured = deps.cruiseBudgetUsd ?? 0;
+    const allowZeroCost = configured <= 0 && (raw.zeroCostOnly === true || await localRouteAvailable('authoring'));
+    const budgetUsd = configured > 0 ? Math.min(raw.budgetUsd, configured) : 0;
+    if (!raw.goal || !raw.scopeKey || !Number.isFinite(budgetUsd) || (budgetUsd <= 0 && !allowZeroCost)) return undefined;
+    return { ...raw, budgetUsd, ...(allowZeroCost ? { zeroCostOnly: true } : {}) };
   }
 
   const childHandler: DurableJobHandler = {
@@ -653,21 +660,16 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     async run(ctx) {
       return withActivityProgressPulse(async () => {
         const raw = ctx.input as unknown as FacultyChildStepInput;
-        const configuredBudget = deps.cruiseBudgetUsd ?? 0;
-        const allowZeroCost = configuredBudget <= 0 && (raw.zeroCostOnly === true || await localRouteAvailable('authoring'));
-        const budgetUsd = configuredBudget > 0 ? Math.min(raw.budgetUsd, configuredBudget) : 0;
-        const input = { ...raw, budgetUsd, ...(allowZeroCost ? { zeroCostOnly: true } : {}) };
+        const input = await admittedChild(raw);
         const runId = `run-${ctx.requestId}`;
         const outcome = (status: 'mutated' | 'watch_only' | 'dismissed' | 'no_op', wroteFactRefs: readonly FactRefLite[] = []) =>
           conformFlywheelStepOutcome({ status, wroteFactRefs });
-        if (!input.goal || !input.scopeKey || !Number.isFinite(input.budgetUsd) || (input.budgetUsd <= 0 && !allowZeroCost))
-          return outcome('dismissed');
+        if (!input) return outcome('dismissed');
         ctx.signal.throwIfAborted();
-        if (
-          !(await researchEnabled()) ||
-          (input.mandateId && input.mandateRev &&
-            !(await host.snapshot(tx => readActiveMandate(tx, PURPOSE, input.mandateId!, input.mandateRev))))
-        ) return outcome('no_op');
+        if (!(await researchEnabled())) return outcome('no_op');
+        const { mandateId, mandateRev } = input;
+        if (mandateId && mandateRev && !(await host.snapshot(tx => readActiveMandate(tx, PURPOSE, mandateId, mandateRev))))
+          return outcome('no_op');
         const runCtx = { runId, signal: ctx.signal };
         const execution = await deps.childExecutor?.(input, runCtx);
         reportActivityProgress();
@@ -682,8 +684,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         const refs = published.length ? published : (execution?.wroteFactRefs ?? []);
         if (refs.length || draftId) {
           await host.lockedTx(async tx => {
-            if (input.mandateId && input.mandateRev)
-              await markMandate(tx, input.mandateId, input.mandateRev, runId, new Date(now()).toISOString());
+            if (mandateId && mandateRev) await markMandate(tx, mandateId, mandateRev, runId, new Date(now()).toISOString());
             if (refs.length) {
               await emit(tx, recordBlackboardCommand, {
                 action: 'append', id: stableFactId('blackboard-entry', learnerKey, runId, execution!.summary.slice(0, 80)),

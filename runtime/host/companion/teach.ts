@@ -125,7 +125,7 @@ async function reentry(tx: ReadTransaction, slotKey: string, historyLength: numb
     const at = asStr(asObj(data).submittedAt);
     if (id === slotKey || at === undefined) continue;
     const ms = Date.parse(at);
-    if (Number.isFinite(ms) && (!latest || ms > latest.ms)) latest = { id, ms };
+    if (ms > (latest?.ms ?? -Infinity)) latest = { id, ms };
     if (++considered === 8) break;
   }
   if (!latest || now - latest.ms < 7 * 24 * 60 * 60 * 1000) return false;
@@ -249,6 +249,34 @@ const failTeaching = (
   failure: Parameters<typeof failTeachingWorkHost>[4],
 ) => failTeachingWorkHost((r, fn) => failWork(db, r as WorkRef, fn), completeTurnStream, ref, job, failure);
 
+function scratchCandidates(slotKey: string, classroom: Submission['classroom']) {
+  if (classroom) return [];
+  const scratch = peekEphemeralScratchDraft(slotKey);
+  if (!scratch) return [];
+  const scope = [
+    `位置=${scratch.title}`, `区域=${scratch.cropMode === 'lasso' ? '套索局部' : '有效墨迹'}`, `笔数=${scratch.strokeCount}`,
+    ...(scratch.questionId ? [`questionId=${scratch.questionId}`] : []), ...(scratch.blockId ? [`blockId=${scratch.blockId}`] : []),
+  ].join('；');
+  return [{
+    blockId: 'B4', provenance: 'turn_confirmed', priority: 4, regionMaxTokens: 160, basis: [],
+    text: `临时手写草稿当步答疑上下文（${scope}）：仅围绕当前卡步提供非剧透启发引导，绝不给出完整解答或最终答案，不判分、不阻塞继续做题；临时草稿未沉淀入原件库。`,
+    sourceLabel: 'temporary-pen-scratch', surfacesVisible: ['copilot'],
+  }] as const;
+}
+
+function teachingSurface(classroom: Submission['classroom']) {
+  if (!classroom) return 'copilot';
+  if (classroom.mode === 'start') return 'classroom_start';
+  return classroom.mode === 'adjust' ? 'classroom_adjust' : 'classroom_advance';
+}
+
+function scheduleFirstReplyTitle(db: Db, submission: Submission, feedback: TeachFeedback) {
+  const { parentId, classroom, turnOnly, sessionId, answer } = submission;
+  if (parentId || classroom || turnOnly || !answer) return;
+  const reply = asStr(feedback.reply) ?? asStr(feedback.guidance);
+  scheduleSessionTitle(db, { sessionId, question: answer, ...(reply && { reply }) });
+}
+
 export async function teach(
   db: Db,
   ref: WorkRef,
@@ -273,7 +301,6 @@ export async function teach(
   // Rendered context is evidence for this reply, never an implicit source for a learner-requested write.
   let contextInputs: readonly ReturnType<typeof workspaceInput>[] = [];
   let memoryScene: 'companion_turn' | 'classroom_prep' = 'companion_turn';
-  let memoryTurn: string | undefined;
   let checkTurnAccount: (() => Promise<boolean>) | undefined;
   let attachmentOrigin: Submission | undefined;
   let turnPurpose = purpose;
@@ -352,10 +379,9 @@ export async function teach(
       const manifest = await validInputs(tx);
       const id = derivationId(stableId('feedback', ref.learner, ref.workId, ref.generation));
       const sourceIds = ledger.sourceIdsForDigest(feedback.workspaceBasis);
-      const summary = turnPurpose === purpose
-        ? companionForegroundSummary(feedback as Parameters<typeof companionForegroundSummary>[0], sourceIds.length)
-        : undefined;
-      const digest = summary ? buildForegroundDigest(slotKey, manifest.inputs, sourceIds, summary) : undefined;
+      const summary = turnPurpose === purpose &&
+        companionForegroundSummary(feedback as Parameters<typeof companionForegroundSummary>[0], sourceIds.length);
+      const digest = summary && buildForegroundDigest(slotKey, manifest.inputs, sourceIds, summary);
       await storeSettledValue(
         tx, tick,
         {
@@ -394,7 +420,6 @@ export async function teach(
       return { turn, submission };
     });
     ledger.trackFact(turn.ref.id, turn);
-    if (submission.memoryVersion === 1) memoryTurn = slotKey;
 
     const prepared = await prepareTeachingTurn(
       { submission, deriver: job.deriver, methodName, learningToolsMethod },
@@ -446,7 +471,8 @@ export async function teach(
     });
 
     let feedback: TeachFeedback;
-    if (submission.caseId === 'companion' || submission.caseId === 'riding') {
+    const companion = submission.caseId === 'companion' || submission.caseId === 'riding';
+    if (companion) {
       const authorizeMemory = async (tx: ReadTransaction) => {
         await validWorkInputs(tx);
         await authorizeWorkspace();
@@ -456,16 +482,17 @@ export async function teach(
         if (!sameRoute(submission, await loadSettings(task))) stale();
         if (submission.workspaceRevision) await checkWorkspaceRoute();
       };
+      const memoryTurn = submission.memoryVersion === 1 ? slotKey : undefined;
       let expandedMemoryRegion = false;
       type MemoryOptions = Partial<Pick<Parameters<typeof readMemoryGateway>[0],
         'intent' | 'expand' | 'query' | 'beliefTools' | 'scene' | 'retrievalQuery' | 'retrievalAnchors'>>;
       const memoryGateway = async (step: string, overrides: MemoryOptions, required = true) => {
         if (overrides.expand && expandedMemoryRegion) return undefined;
-        if (overrides.expand) expandedMemoryRegion = true;
+        expandedMemoryRegion ||= Boolean(overrides.expand);
         const packet = await readMemoryGateway({
           db, scope: memoryScopeForObject(currentObject), intent: 'tutoring', maySend,
           owner: { kind: 'session', id: slotKey, step }, maxBytes: overrides.expand ? 16_384 : 8192,
-          ...(memoryTurn ? { ownTurn: memoryTurn } : {}), authorize: authorizeMemory, ...overrides,
+          ...(memoryTurn && { ownTurn: memoryTurn }), authorize: authorizeMemory, ...overrides,
         });
         if (!packet && required) stale();
         if (packet) ledger.trackMemory(packet);
@@ -474,7 +501,7 @@ export async function teach(
 
       feedback = await executeCompanionTurn(
         {
-          slotKey, slotType, submission, learningV1, ...(memoryTurn ? { memoryTurn } : {}), ledger,
+          slotKey, slotType, submission, learningV1, ...(memoryTurn && { memoryTurn }), ledger,
           ...(original.teaching && origin.attachment ? { attachment: origin.attachment } : {}),
           settings, grants, mcpServers, ridingLesson, averageSpeed, onProgress, signal: turnAbort.signal,
           runEffect: runModelEffect,
@@ -508,7 +535,7 @@ export async function teach(
                   const slot = dId ? ((await readDerivationSlot(tx, dId)) ?? stale()) : undefined;
                   return {
                     ...item, basis, externalWitnesses,
-                    ...(slot && dId ? { assessmentSlot: { slot_type: slot.slotType, slot_key: slot.slotKey, derivationId: dId } } : {}),
+                    ...(slot && dId && { assessmentSlot: { slot_type: slot.slotType, slot_key: slot.slotKey, derivationId: dId } }),
                   };
                 }),
               ),
@@ -538,30 +565,17 @@ export async function teach(
             return learningMemory;
           },
           assembleContext: async () => {
-            const scratch = submission.classroom ? undefined : peekEphemeralScratchDraft(slotKey);
-            const scope = scratch && [
-              `位置=${scratch.title}`, `区域=${scratch.cropMode === 'lasso' ? '套索局部' : '有效墨迹'}`, `笔数=${scratch.strokeCount}`,
-              ...(scratch.questionId ? [`questionId=${scratch.questionId}`] : []), ...(scratch.blockId ? [`blockId=${scratch.blockId}`] : []),
-            ].join('；');
+            const { classroom, answer, currentObject: focus } = submission;
+            const candidates = scratchCandidates(slotKey, classroom);
             const preferences = jit?.sentPreferences ?? learningMemory?.sentPreferences ?? [];
             const context = await host.snapshot(tx =>
               createLearnerContextAssembler(tx, {
-                alreadyInPrompt: [
-                  ...preferences,
-                  ...(!submission.classroom && submission.answer ? [{ ...toWitness(turn, 'following'), text: submission.answer }] : []),
-                ],
-                candidates: scratch ? [{
-                  blockId: 'B4', provenance: 'turn_confirmed', priority: 4, regionMaxTokens: 160, basis: [],
-                  text: `临时手写草稿当步答疑上下文（${scope}）：仅围绕当前卡步提供非剧透启发引导，绝不给出完整解答或最终答案，不判分、不阻塞继续做题；临时草稿未沉淀入原件库。`,
-                  sourceLabel: 'temporary-pen-scratch', surfacesVisible: ['copilot'],
-                }] : [],
+                alreadyInPrompt: [...preferences, ...(!classroom && answer ? [{ ...toWitness(turn, 'following'), text: answer }] : [])],
+                candidates,
               }).assemble({
-                surface: submission.classroom
-                  ? submission.classroom.mode === 'start' ? 'classroom_start' : submission.classroom.mode === 'adjust' ? 'classroom_adjust' : 'classroom_advance'
-                  : 'copilot',
-                privacyProfile: submission.turnOnly ? 'turn_only' : 'standard', purposeMask: [purpose],
-                ...(submission.answer ? { query: submission.answer } : {}),
-                ...(submission.currentObject ? { currentObject: { id: submission.currentObject.id, rev: submission.currentObject.rev, kind: submission.currentObject.kind ?? 'object' } } : {}),
+                surface: teachingSurface(classroom), privacyProfile: submission.turnOnly ? 'turn_only' : 'standard',
+                purposeMask: [purpose], ...(answer && { query: answer }),
+                ...(focus && { currentObject: { id: focus.id, rev: focus.rev, kind: focus.kind ?? 'object' } }),
                 recipientCheck: async fact => maySend(fact), now: new Date().toISOString(),
                 timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
               }),
@@ -656,7 +670,7 @@ export async function teach(
               onDelivered: turnMemory.onDelivered, saveBelief: (args, step) => turnMemory.execute('save_belief', args, step),
               async readContext(intent, step, expand, query) {
                 const packet = await memoryGateway(`context-v1:${step}`, {
-                  intent, beliefTools: true, ...(expand ? { expand } : {}), ...(query ? { query } : {}),
+                  intent, beliefTools: true, ...(expand && { expand }), ...(query && { query }),
                 }, false);
                 if (!packet) return;
                 if (intent === 'management') turnMemory.offerManagement(step, packet);
@@ -706,16 +720,7 @@ export async function teach(
     if (isCrisis) await carePause?.pause(slotKey);
     if (cancelled()) return;
     await settle(feedback, submission.allowBackgroundUnderstanding === true && !isCrisis);
-    if (
-      !submission.parentId && !submission.classroom && !submission.turnOnly && !isCrisis &&
-      (submission.caseId === 'companion' || submission.caseId === 'riding') && submission.answer
-    ) {
-      const firstReply =
-        typeof feedback.reply === 'string' ? feedback.reply : typeof feedback.guidance === 'string' ? feedback.guidance : undefined;
-      scheduleSessionTitle(db, {
-        sessionId: submission.sessionId, question: submission.answer, ...(firstReply ? { reply: firstReply } : {}),
-      });
-    }
+    if (companion && !isCrisis) scheduleFirstReplyTitle(db, submission, feedback);
   } catch (error) {
     if (cancelled()) return;
     const failure = classifyTeachingFailure(error);

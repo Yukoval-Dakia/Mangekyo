@@ -2,12 +2,11 @@ import { createHash } from 'node:crypto';
 import type { RecallPacket } from '@mangekyo/contracts/recall';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import {
-  factId, isFactReadDenied, readAvailable, readFactOrigin, readSlotStatus, snapshotFactReaders,
+  factId, isFactReadDenied, readAvailable, readFactOrigin, readSlotStatus, recordLocalRead, snapshotFactReaders,
   type Db, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readGoal, readTasks, type LearningOverviewAccess } from '@mangekyo/module-activity/views/learning-overview';
 import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
-import { recordLocalRead } from '@mangekyo/kernel/host-api';
 import type { StudioMemoryScope } from '@mangekyo/module-activity/views/current-object';
 import { openHypothesisEvidence, openMemoryAnswer, openReviewedMemory } from '../knowledge/assertion-evidence.ts';
 import { claimRecallValue } from '@mangekyo/module-companion/views/belief';
@@ -47,6 +46,18 @@ type CollectOptions = {
   retrieval?: 'companion_turn' | 'classroom_prep'; retrievalQuery?: string; retrievalAnchors?: readonly string[];
 };
 
+function keypointRequest(scope: StudioMemoryScope, options: CollectOptions) {
+  const anchors = new Set<string>();
+  if (scope.attempt) anchors.add(scope.attempt.id);
+  for (const link of scope.links) anchors.add(String(link.id));
+  if (scope.preference.context) anchors.add(scope.preference.context);
+  for (const id of options.retrievalAnchors ?? []) anchors.add(id);
+  return {
+    scene: options.retrieval ?? 'companion_turn', query: options.retrievalQuery ?? options.query ?? '',
+    anchors: [...anchors], maxBytes: 2130,
+  } as const;
+}
+
 async function collectRecall(
   tx: ReadTransaction, scope: StudioMemoryScope, at: string, requested: readonly MemoryRegion[],
   maySend: WorkspaceSourceRecipient, options: CollectOptions, automatic: boolean,
@@ -54,9 +65,9 @@ async function collectRecall(
   const held = await listMemoryHolds(tx);
   const results: RecallRegions<GatewayWitness> = new Map();
   const add = (region: MemoryRegion, entry: RecallItem<GatewayWitness>) => {
-    const list = results.get(region) ?? [];
-    list.push(entry);
-    results.set(region, list);
+    const list = results.get(region);
+    if (list) list.push(entry);
+    else results.set(region, [entry]);
   };
   const read = snapshotFactReaders(tx)(purpose, maySend);
   const witness = (fact: FactSnapshot): GatewayWitness => toWitness(fact, 'following');
@@ -64,6 +75,7 @@ async function collectRecall(
   const wantsKeypoints = wants('keypoints');
   const wantsMemory = wants('memory');
   const wantsPreferences = wants('preferences');
+  const wantsScopedMemory = wantsMemory || wantsPreferences;
   const wantsCourse = wants('course_knowledge');
   const wantsAnswer = wants('current_answer');
   const dropped = new Map<OmissionCause, number>();
@@ -82,9 +94,15 @@ async function collectRecall(
     }),
   );
   // Only preload the bounded candidate window. Each open still checks the intended recipient.
-  async function preload<T extends { id: string }>(rows: readonly T[]) {
+  async function collectCandidates<T extends { id: string }>(
+    rows: readonly T[], denied: 'skip' | 'revoked' | 'classify', collect: (fact: FactSnapshot, row: T) => Promise<void>,
+  ) {
     await read.preloadFollowing(rows.map(row => factId(row.id)));
-    return rows;
+    for (const row of rows) {
+      const fact = await open(row.id, denied === 'classify');
+      if (fact) await collect(fact, row);
+      else if (denied === 'revoked') drop('revoked');
+    }
   }
   const hard: HardStudyPoint[] = [];
   function recordHard(
@@ -99,25 +117,22 @@ async function collectRecall(
     }
   }
 
-  async function collectOverview() {
-    const known = new Map<string, GatewayWitness>();
-    const access: LearningOverviewAccess = {
-      callerPurpose: purpose, maySend: (_, fact) => maySend(fact), track: fact => known.set(fact.ref.id, witness(fact)),
-    };
-    if (wants('goal') || wantsKeypoints) {
-      const goal = await readGoal(tx, access);
-      if (goal.state === 'unavailable') drop('revoked');
-      if (goal.state === 'set' && goal.text !== null) {
-        const root = known.get(goal.witness.id);
-        if (!root) drop('basis_stale');
-        else {
-          if (goal.status === 'active') recordHard(root, 'goal', goal.text);
-          if (wants('goal')) add('goal', { value: { id: root.id, text: compressKeypointText(goal.text, HARD_CHARS).text }, sent: [root] });
-        }
-      }
-    }
-    if (!wants('scheduled_tasks')) return;
-    const tasks = await readTasks(tx, access);
+  const known = new Map<string, GatewayWitness>();
+  const overview: LearningOverviewAccess = {
+    callerPurpose: purpose, maySend: (_, fact) => maySend(fact), track: fact => known.set(fact.ref.id, witness(fact)),
+  };
+  async function collectGoal() {
+    const goal = await readGoal(tx, overview);
+    if (goal.state === 'unavailable') return drop('revoked');
+    if (goal.state !== 'set' || goal.text === null) return;
+    const root = known.get(goal.witness.id);
+    if (!root) return drop('basis_stale');
+    if (goal.status === 'active') recordHard(root, 'goal', goal.text);
+    if (wants('goal')) add('goal', { value: { id: root.id, text: compressKeypointText(goal.text, HARD_CHARS).text }, sent: [root] });
+  }
+
+  async function collectTasks() {
+    const tasks = await readTasks(tx, overview);
     if (!('items' in tasks)) return;
     for (const item of tasks.items) add('scheduled_tasks', { value: item, sent: [known.get(item.id)!] });
   }
@@ -129,128 +144,89 @@ async function collectRecall(
     ].filter((id): id is string => Boolean(id));
     const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend });
     for (const { witnessFactIds, ...signal } of projectLearnerModelFlowSignals(focusIds, snap)) {
-      const sent: GatewayWitness[] = [];
-      for (const id of witnessFactIds) {
-        const fact = snapshots.get(id);
-        if (!fact) break;
-        sent.push(witness(fact));
-      }
-      if (sent.length && sent.length === witnessFactIds.length) add('learner_model', { value: signal, sent });
+      const facts = witnessFactIds.map(id => snapshots.get(id));
+      if (facts.length && facts.every(f => f != null)) add('learner_model', { value: signal, sent: facts.map(witness) });
     }
   }
 
-  async function collectClaims() {
-    const rows = await queryCurrentMemoryClaims(tx, options);
-    for (const row of await preload(rows)) {
-      const fact = await open(row.id);
-      const claim = fact && parseStoredClaim(fact.value);
-      if (!fact || !claim) {
-        drop('revoked');
-        continue;
-      }
-      const opened = await openClaimBasis(tx, claim, open, scope.preference.context, options.management);
-      if (opened.cause) {
-        drop(opened.cause);
-        continue;
-      }
-      const { source, evidence, excerpt, start } = opened;
-      const expiresAt = claimDeadline(claim);
-      const expired = expiresAt && expiresAt <= at;
-      if (expired && !options.management) {
-        drop('expired');
-        continue;
-      }
-      const region = maySend(source) ? resolveClaimRecallRegion(claim, !!options.management, at, requested) : undefined;
-      if (!region) {
-        if (claim.version === 1 && claim.action === 'forget') drop('revoked');
-        else if (expired) drop('expired');
-        continue;
-      }
-      const scopeBasis = opened.basis.map(witness);
-      const origin = witness(source);
-      if (heldBlocked(fact, [origin], scopeBasis)) continue;
-      const root = witness(fact);
-      if (claim.version === 1 && claim.text && (
-        claim.category === 'refusal' || (claim.category === 'preference' && (claim.sticky || claim.authority === 'directive'))
-      )) {
-        recordHard(root, claim.category, claim.text, { support: [origin, ...scopeBasis], expiresAt });
-      }
-      add(region, {
-        value: claimRecallValue(fact, claim, row.tick, excerpt, !!options.beliefTools),
-        sent: [
-          root,
-          {
-            ...origin, rev: evidence.rev, epoch: evidence.accessEpoch,
-            fragment: { field: 'answer', start, end: start + excerpt.length },
-          },
-        ],
-        basis: scopeBasis,
-        ...(expiresAt ? { expiresAt } : {}),
-      });
+  async function collectClaim(fact: FactSnapshot, row: { tick: string }) {
+    const claim = parseStoredClaim(fact.value);
+    if (!claim) return drop('revoked');
+    const opened = await openClaimBasis(tx, claim, open, scope.preference.context, options.management);
+    if (opened.cause) return drop(opened.cause);
+    const { source, evidence, excerpt, start } = opened;
+    const expiresAt = claimDeadline(claim);
+    const expired = expiresAt && expiresAt <= at;
+    if (expired && !options.management) return drop('expired');
+    const region = maySend(source) ? resolveClaimRecallRegion(claim, !!options.management, at, requested) : undefined;
+    if (!region) {
+      if (claim.version === 1 && claim.action === 'forget') return drop('revoked');
+      if (expired) drop('expired');
+      return;
     }
+    const scopeBasis = opened.basis.map(witness);
+    const origin = witness(source);
+    if (heldBlocked(fact, [origin], scopeBasis)) return;
+    const root = witness(fact);
+    if (claim.version === 1 && claim.text && (
+      claim.category === 'refusal' || (claim.category === 'preference' && (claim.sticky || claim.authority === 'directive'))
+    )) {
+      recordHard(root, claim.category, claim.text, { support: [origin, ...scopeBasis], expiresAt });
+    }
+    const quote = {
+      ...origin, rev: evidence.rev, epoch: evidence.accessEpoch,
+      fragment: { field: 'answer' as const, start, end: start + excerpt.length },
+    };
+    add(region, {
+      value: claimRecallValue(fact, claim, row.tick, excerpt, !!options.beliefTools),
+      sent: [root, quote], basis: scopeBasis, ...(expiresAt ? { expiresAt } : {}),
+    });
   }
 
-  async function collectHypotheses() {
-    const rows = await queryCurrentMemoryClaims(tx, { ...options, type: memoryAssertionType });
-    for (const { id } of await preload(rows)) {
-      const fact = await open(id);
-      if (!fact) continue;
-      const data = trySync(() => extractedUnderstanding(fact.value));
-      if (!data?.belief) continue;
-      const evidence = await openHypothesisEvidence(tx, data, purpose, maySend);
-      if (!evidence) continue;
-      const { objectBasis, sources } = evidence;
-      if (heldBlocked(fact, data.evidence_refs, objectBasis)) continue;
-      add('claims', {
-        value: buildHypothesisRecallValue(fact, data, sources, purpose),
-        sent: [witness(fact), ...sources.map(s => witness(s.fact))],
-        basis: objectBasis,
-      });
-    }
+  async function collectHypothesis(fact: FactSnapshot) {
+    const data = trySync(() => extractedUnderstanding(fact.value));
+    if (!data?.belief) return;
+    const evidence = await openHypothesisEvidence(tx, data, purpose, maySend);
+    if (!evidence) return;
+    const { objectBasis, sources } = evidence;
+    if (heldBlocked(fact, data.evidence_refs, objectBasis)) return;
+    add('claims', {
+      value: buildHypothesisRecallValue(fact, data, sources, purpose),
+      sent: [witness(fact), ...sources.map(s => witness(s.fact))],
+      basis: objectBasis,
+    });
   }
 
-  async function collectUnderstandings() {
-    const { rows } = await listScopedUnderstandingIds(tx, memoryAssertionType, scope.preference.context ?? null);
-    for (const { id } of await preload(rows)) {
-      const fact = await open(id);
-      if (!fact) continue;
-      const value = trySync(() => extractedUnderstanding(fact.value));
-      if (!value || (value.ttl && value.ttl <= at)) {
-        drop(value ? 'expired' : 'revoked');
-        continue;
-      }
-      const sources = await openUnderstandingCitations(tx, value.evidence_refs, purpose, maySend);
-      if (sources.length !== value.evidence_refs.length) {
-        drop('revoked');
-        continue;
-      }
-      const spec = buildUnderstandingRecallSpec(fact, value, sources, requested);
-      if (!spec) {
-        drop('basis_stale');
-        continue;
-      }
-      const object = value.scope.kind === 'object' ? value.scope.object : undefined;
-      const support = sources.flatMap(source => source.basis);
-      if (heldBlocked(fact, object ? [{ id: object }] : [], support)) continue;
-      const root = witness(fact);
-      if (value.kind === 'preference' && value.sticky && value.text) {
-        recordHard(root, 'preference', value.text, { support, expiresAt: value.ttl });
-      }
-      if (object && object !== scope.preference.context) continue;
-      add(spec.region, {
-        value: spec.value, sent: [root, ...sources.map(s => s.basis[0]!)],
-        basis: sources.flatMap(s => s.basis.slice(1)),
-        ...(value.ttl ? { expiresAt: value.ttl } : {}),
-      });
+  async function collectUnderstanding(fact: FactSnapshot) {
+    const value = trySync(() => extractedUnderstanding(fact.value));
+    if (!value) return drop('revoked');
+    if (value.ttl && value.ttl <= at) return drop('expired');
+    const sources = await openUnderstandingCitations(tx, value.evidence_refs, purpose, maySend);
+    if (sources.length !== value.evidence_refs.length) return drop('revoked');
+    const spec = buildUnderstandingRecallSpec(fact, value, sources, requested);
+    if (!spec) return drop('basis_stale');
+    const object = value.scope.kind === 'object' ? value.scope.object : undefined;
+    const support = sources.flatMap(source => source.basis);
+    if (heldBlocked(fact, object ? [{ id: object }] : [], support)) return;
+    const root = witness(fact);
+    if (value.kind === 'preference' && value.sticky && value.text) {
+      recordHard(root, 'preference', value.text, { support, expiresAt: value.ttl });
     }
+    if (object && object !== scope.preference.context) return;
+    add(spec.region, {
+      value: spec.value, sent: [root, ...sources.map(s => s.basis[0]!)],
+      basis: sources.flatMap(s => s.basis.slice(1)),
+      ...(value.ttl ? { expiresAt: value.ttl } : {}),
+    });
   }
 
   const matched = new Map<string, { link: MemoryLink; basis: GatewayWitness[] }>();
   const linkKey = (link: MemoryLink) => `${link.kind}:${link.id}`;
   async function collectAnswer() {
-    const current = scope.attempt && (wantsAnswer || wantsMemory) ? await openMemoryAnswer(tx, scope.attempt, maySend) : undefined;
-    if (scope.attempt && !current) drop('revoked');
-    if (current && wantsAnswer) {
+    if (!scope.attempt) return;
+    const current = wantsAnswer || wantsMemory ? await openMemoryAnswer(tx, scope.attempt, maySend) : undefined;
+    if (!current) return drop('revoked');
+    if (wantsAnswer) {
       const origin = await readFactOrigin(tx, current.fact.ref.id);
       if (origin?.author === 'learner') {
         add('current_answer', {
@@ -262,7 +238,7 @@ async function collectRecall(
         });
       }
     }
-    if (current && wantsMemory) {
+    if (wantsMemory) {
       const link: MemoryLink = { kind: 'source', id: current.fact.ref.id };
       matched.set(linkKey(link), { link, basis: [current.witness] });
     }
@@ -295,72 +271,74 @@ async function collectRecall(
     }
   }
 
-  async function collectScopedMemory() {
+  async function collectScopedMemory(fact: FactSnapshot, { id, type }: { id: string; type: string }) {
+    if (type === learnerPreferenceType) {
+      const { text, scope: s, kind, ttl, sticky, evidence_refs } = understandingProjection(fact)!;
+      if (text === null || heldBlocked(fact, evidence_refs)) return;
+      const root = witness(fact);
+      recordHard(root, 'preference', text, { declared: true });
+      add('preferences', {
+        value: { id, rev: fact.ref.rev, text: textSlice(text, 0, 600).content, scope: s, kind, ttl, sticky, evidence_refs },
+        sent: [root],
+      });
+      return;
+    }
+    if (isExtractedUnderstanding(fact.value)) return;
+    const memory = trySync(() => memoryAssertion(fact.value));
+    if (!memory || !matchesMemoryAssertionScope(memory, at, scope.preference.context, scope.conditions)) return;
+    const match = memory.links.find(link => matched.has(linkKey(link)));
+    if (!match) return;
+    const { basis } = matched.get(linkKey(match))!;
+    if (heldBlocked(fact, memory.links, memory.evidence, basis)) return;
+    const reviewed = await openReviewedMemory(tx, fact, memory, maySend);
+    if (!reviewed) return;
+    const { originals, value } = reviewed;
+    add('memory', {
+      value, sent: [witness(fact), ...originals.map(i => i.witness)],
+      basis: [...basis, ...originals.flatMap(i => i.basis)],
+      ...(memory.scope.validUntil ? { expiresAt: memory.scope.validUntil } : {}),
+    });
+  }
+
+  async function collectLinkedMemory() {
+    await collectAnswer();
+    if (wantsMemory || wantsCourse) await collectLinks();
+    if (!wantsScopedMemory) return;
     const { rows } = await listScopedMemoryIds(
       tx, wantsPreferences ? learnerPreferenceType : null, wantsMemory ? memoryAssertionType : null,
       JSON.stringify(scope.preference), JSON.stringify([...matched.values()].map(({ link }) => link)), wantsKeypoints,
     );
-    for (const { id, type } of await preload(rows)) {
-      const fact = await open(id, true);
-      if (!fact) continue;
-      if (type === learnerPreferenceType) {
-        const { text, scope: s, kind, ttl, sticky, evidence_refs } = understandingProjection(fact)!;
-        if (text === null || heldBlocked(fact, evidence_refs)) continue;
-        const root = witness(fact);
-        recordHard(root, 'preference', text, { declared: true });
-        add('preferences', {
-          value: { id, rev: fact.ref.rev, text: textSlice(text, 0, 600).content, scope: s, kind, ttl, sticky, evidence_refs },
-          sent: [root],
-        });
-        continue;
-      }
-      if (isExtractedUnderstanding(fact.value)) continue;
-      const memory = trySync(() => memoryAssertion(fact.value));
-      if (!memory || !matchesMemoryAssertionScope(memory, at, scope.preference.context, scope.conditions)) continue;
-      const match = memory.links.find(link => matched.has(linkKey(link)));
-      if (!match) continue;
-      const { basis } = matched.get(linkKey(match))!;
-      if (heldBlocked(fact, memory.links, memory.evidence, basis)) continue;
-      const reviewed = await openReviewedMemory(tx, fact, memory, maySend);
-      if (!reviewed) continue;
-      const { originals, value } = reviewed;
-      add('memory', {
-        value, sent: [witness(fact), ...originals.map(i => i.witness)],
-        basis: [...basis, ...originals.flatMap(i => i.basis)],
-        ...(memory.scope.validUntil ? { expiresAt: memory.scope.validUntil } : {}),
-      });
-    }
+    await collectCandidates(rows, 'classify', collectScopedMemory);
   }
 
-  await collectOverview();
+  async function collectExperience(id: string) {
+    const turn = await open(id);
+    if (turn?.type !== 'activity.studyTurn') return;
+    const status = (await readSlotStatus(tx, slotType, turn.ref.id))?.lastError?.status;
+    if (status === 'failed' || status === 'unknown')
+      add('experience', { value: { turn: turn.ref.id, outcome: status }, sent: [witness(turn)] });
+  }
+
+  if (wants('goal') || wantsKeypoints) await collectGoal();
+  if (wants('scheduled_tasks')) await collectTasks();
   if (wants('learner_model') && !automatic) await collectLearnerModel();
-  if (wants('experience') && isSourceFactId(scope.experienceTurn)) {
-    const turn = await open(scope.experienceTurn);
-    if (turn?.type === 'activity.studyTurn') {
-      const status = (await readSlotStatus(tx, slotType, turn.ref.id))?.lastError?.status;
-      if (status === 'failed' || status === 'unknown')
-        add('experience', { value: { turn: turn.ref.id, outcome: status }, sent: [witness(turn)] });
-    }
+  if (wants('experience') && isSourceFactId(scope.experienceTurn)) await collectExperience(scope.experienceTurn);
+  if (wants('claims') || wantsPreferences) await collectCandidates(await queryCurrentMemoryClaims(tx, options), 'revoked', collectClaim);
+  if (options.management && options.beliefTools) {
+    const rows = await queryCurrentMemoryClaims(tx, { ...options, type: memoryAssertionType });
+    await collectCandidates(rows, 'skip', collectHypothesis);
   }
-
-  if (wants('claims') || wantsPreferences) await collectClaims();
-  if (options.management && options.beliefTools) await collectHypotheses();
-  if (wantsMemory || wantsPreferences || wants('verified_playbooks')) await collectUnderstandings();
-  if (wantsMemory || wantsPreferences || wantsCourse || wantsAnswer) await collectAnswer();
-  if (wantsMemory || wantsCourse) await collectLinks();
-  if (wantsMemory || wantsPreferences) await collectScopedMemory();
+  if (wantsScopedMemory || wants('verified_playbooks')) {
+    const { rows } = await listScopedUnderstandingIds(tx, memoryAssertionType, scope.preference.context ?? null);
+    await collectCandidates(rows, 'skip', collectUnderstanding);
+  }
+  if (wantsScopedMemory || wantsCourse || wantsAnswer) await collectLinkedMemory();
 
   const omissions: { cause: string; count: number }[] = [...dropped].map(([cause, count]) => ({ cause, count }));
   if (!wantsKeypoints) return { results, omissions };
-  const anchors = [...new Set([
-    ...(scope.attempt ? [scope.attempt.id] : []), ...scope.links.map(l => String(l.id)),
-    ...(scope.preference.context ? [scope.preference.context] : []), ...(options.retrievalAnchors ?? []),
-  ])];
   let packet: RecallPacket | undefined;
   const { keypoints, graph: retrievedGraph, witnesses, bytes, expiresAt } = await retrieveStudioContext(
-    tx,
-    { scene: options.retrieval ?? 'companion_turn', query: options.retrievalQuery ?? options.query ?? '', anchors, maxBytes: 2130 },
-    maySend,
+    tx, keypointRequest(scope, options), maySend,
     async (inner, request, ports) => {
       const result = await recallStudy(inner, request, ports);
       packet = result.packet;

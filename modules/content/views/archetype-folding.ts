@@ -47,7 +47,6 @@ export type ArchetypeClusterProjection = Omit<ArchetypeClusterProjectionWire, 'c
   readonly contrastPairs?: readonly PastWorkContrastPair[];
 };
 
-const clusterViaPriority = { instance_of: 0, variant_of: 1, shared_concept: 2 } as const;
 const cleanTokens = (items: readonly string[] | undefined): string[] => dedupeStrings(items ?? []);
 
 function filterLatestActive<T extends { readonly id: FactId; readonly purpose?: readonly string[]; readonly retracted?: boolean }>(
@@ -127,40 +126,7 @@ function activeClusterInputs(input: FoldArchetypeClustersInput) {
   return { activeQuestions: questions.active, activeArchetypes: archetypes.active, activeEdges, revoked };
 }
 
-/** Pure data projection that folds school-paper questions into traceable archetype cluster cards. */
-export function foldArchetypeClusters(input: FoldArchetypeClustersInput): ArchetypeClusterProjection {
-  const { activeQuestions, activeArchetypes, activeEdges, revoked } = activeClusterInputs(input);
-  const buckets = new Map<FactId, ClusterBucket>();
-  const ensureBucket = (archetypeId: FactId): ClusterBucket => getOrInit(buckets, archetypeId, () => {
-    const arch = activeArchetypes.get(archetypeId);
-    return {
-      archetypeId, members: new Map(), variationDimensions: new Set(),
-      preservedInvariants: new Set(cleanTokens(arch?.preserved)), contrastEdges: [],
-    };
-  });
-  const memberships = new Map<FactId, Set<FactId>>();
-  const addMember = (bucket: ClusterBucket, questionId: FactId, via: ArchetypeClusterMember['via']) => {
-    addSetValue(memberships, questionId, bucket.archetypeId);
-    const prev = bucket.members.get(questionId);
-    if (prev === undefined || clusterViaPriority[via] < clusterViaPriority[prev]) bucket.members.set(questionId, via);
-  };
-  const collectEdgeMeta = (bucket: ClusterBucket, edge: ArchetypeClusterEdgeInput) => {
-    for (const dim of cleanTokens(edge.changed)) bucket.variationDimensions.add(dim);
-    for (const inv of cleanTokens(edge.preserved)) bucket.preservedInvariants.add(inv);
-    if (edge.kind === 'variant_of') bucket.contrastEdges.push(edge);
-  };
-  for (const archetypeId of activeArchetypes.keys()) ensureBucket(archetypeId);
-
-  for (const edge of activeEdges) {
-    if ((edge.kind !== 'instance_of' && edge.kind !== 'canonical_archetype') || !activeQuestions.has(edge.fromId)) continue;
-    const bucket = ensureBucket(edge.toId);
-    collectEdgeMeta(bucket, edge);
-    for (const id of [edge.fromId, edge.toId]) {
-      if (!activeQuestions.has(id)) continue;
-      addMember(bucket, id, 'instance_of');
-    }
-  }
-
+function variantGraph(activeEdges: readonly ArchetypeClusterEdgeInput[]) {
   const variantEdges = activeEdges.filter(edge => edge.kind === 'variant_of' && edge.fromId !== edge.toId);
   const families = questionFamilyIndex();
   const adjacency = new Map<string, Set<string>>();
@@ -178,55 +144,86 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
       link(tk, `f:${family}`);
     }
   }
-  const componentNodes = Map.groupBy(adjacency.keys(), families.familyOf);
-  const componentEdges = Map.groupBy(variantEdges, edge => families.familyOf(`q:${edge.fromId}`));
+  const components = Map.groupBy(variantEdges, edge => families.familyOf(`q:${edge.fromId}`));
+  return { adjacency, components };
+}
 
-  for (const root of [...componentNodes.keys()].sort(compareText)) {
-    const nodes = componentNodes.get(root)!;
-    const edgesInComp = componentEdges.get(root) ?? [];
-    const compQuestions: FactId[] = [];
+// Conflicting owners stay ambiguous, even when the same owner is seen again.
+function uniqueOwner<T>(previous: T | null | undefined, incoming: T | null) {
+  return previous === undefined || previous === incoming ? incoming : null;
+}
+
+function propagateNearest(adjacency: ReadonlyMap<string, Set<string>>, nearest: Map<string, FactId | null>) {
+  for (let frontier = nearest; frontier.size; ) {
+    const next = new Map<string, FactId | null>();
+    for (const [node, owner] of frontier) {
+      for (const neighbor of adjacency.get(node)!) {
+        if (!nearest.has(neighbor)) next.set(neighbor, uniqueOwner(next.get(neighbor), owner));
+      }
+    }
+    for (const [node, owner] of next) nearest.set(node, owner);
+    frontier = next;
+  }
+}
+
+/** Pure data projection that folds school-paper questions into traceable archetype cluster cards. */
+export function foldArchetypeClusters(input: FoldArchetypeClustersInput): ArchetypeClusterProjection {
+  const { activeQuestions, activeArchetypes, activeEdges, revoked } = activeClusterInputs(input);
+  const buckets = new Map<FactId, ClusterBucket>();
+  const ensureBucket = (archetypeId: FactId): ClusterBucket => getOrInit(buckets, archetypeId, () => ({
+    archetypeId, members: new Map(), variationDimensions: new Set(),
+    preservedInvariants: new Set(cleanTokens(activeArchetypes.get(archetypeId)?.preserved)), contrastEdges: [],
+  }));
+  const memberships = new Map<FactId, Set<FactId>>();
+  const addMember = (bucket: ClusterBucket, questionId: FactId, via: ArchetypeClusterMember['via']) => {
+    // Process direct instances before variants, then shared concepts. First match wins within a bucket.
+    if (bucket.members.has(questionId)) return;
+    addSetValue(memberships, questionId, bucket.archetypeId);
+    bucket.members.set(questionId, via);
+  };
+  const collectEdgeMeta = (bucket: ClusterBucket, edge: ArchetypeClusterEdgeInput) => {
+    for (const dim of cleanTokens(edge.changed)) bucket.variationDimensions.add(dim);
+    for (const inv of cleanTokens(edge.preserved)) bucket.preservedInvariants.add(inv);
+    if (edge.kind === 'variant_of') bucket.contrastEdges.push(edge);
+  };
+  for (const archetypeId of activeArchetypes.keys()) ensureBucket(archetypeId);
+  for (const edge of activeEdges) {
+    if ((edge.kind !== 'instance_of' && edge.kind !== 'canonical_archetype') || !activeQuestions.has(edge.fromId)) continue;
+    const bucket = ensureBucket(edge.toId);
+    collectEdgeMeta(bucket, edge);
+    addMember(bucket, edge.fromId, 'instance_of');
+    if (activeQuestions.has(edge.toId)) addMember(bucket, edge.toId, 'instance_of');
+  }
+
+  const { adjacency, components } = variantGraph(activeEdges);
+  for (const root of [...components.keys()].sort(compareText)) assignVariants(components.get(root)!);
+  function assignVariants(edges: readonly ArchetypeClusterEdgeInput[]) {
+    const ids = new Set(edges.flatMap(edge => [edge.fromId, edge.toId]));
+    const compQuestions = [...ids].filter(id => activeQuestions.has(id)).sort(compareText);
+    if (!compQuestions.length) return;
     const touched = new Set<FactId>();
-    const nearest = new Map<string, Set<FactId>>();
-    for (const node of nodes) {
-      if (!node.startsWith('q:')) continue;
-      const id = node.slice(2) as FactId;
-      if (activeQuestions.has(id)) compQuestions.push(id);
+    const nearest = new Map<string, FactId | null>();
+    for (const id of ids) {
       const direct = memberships.get(id);
       if (buckets.has(id)) touched.add(id);
       for (const archId of direct ?? []) touched.add(archId);
-      if (direct?.size === 1) nearest.set(node, new Set(direct));
-      else if (!direct && buckets.has(id)) nearest.set(node, new Set([id]));
+      if (direct?.size === 1) nearest.set(`q:${id}`, direct.values().next().value!);
+      else if (!direct && buckets.has(id)) nearest.set(`q:${id}`, id);
     }
-    compQuestions.sort(compareText);
-    if (!compQuestions.length) continue;
     if (touched.size <= 1) {
-      if (touched.size === 0 && compQuestions.length < 2) continue;
+      if (touched.size === 0 && compQuestions.length < 2) return;
       const bucket = ensureBucket(touched.values().next().value ?? compQuestions[0]!);
       for (const qId of compQuestions) addMember(bucket, qId, 'variant_of');
-      for (const edge of edgesInComp) collectEdgeMeta(bucket, edge);
-      continue;
+      for (const edge of edges) collectEdgeMeta(bucket, edge);
+      return;
     }
-    const queue = [...nearest.keys()];
-    const distance = new Map(queue.map(node => [node, 0]));
-    for (let head = 0; head < queue.length; head++) {
-      const cur = queue[head]!;
-      const [nextDist, curArchs] = [distance.get(cur)! + 1, nearest.get(cur)!];
-      for (const nb of adjacency.get(cur) ?? []) {
-        const prevDist = distance.get(nb);
-        if (prevDist === undefined) {
-          distance.set(nb, nextDist);
-          nearest.set(nb, new Set(curArchs));
-          queue.push(nb);
-        } else if (prevDist === nextDist) for (const archId of curArchs) nearest.get(nb)!.add(archId);
-      }
-    }
+    propagateNearest(adjacency, nearest);
     for (const qId of compQuestions) {
-      const matched = memberships.has(qId) ? undefined : nearest.get(`q:${qId}`);
-      if (matched?.size === 1) addMember(ensureBucket([...matched][0]!), qId, 'variant_of');
+      const owner = nearest.get(`q:${qId}`);
+      if (owner != null && !memberships.has(qId)) addMember(ensureBucket(owner), qId, 'variant_of');
     }
-    for (const edge of edgesInComp) {
-      const from = memberships.get(edge.fromId);
-      for (const id of from?.has(edge.fromId) ? from : [edge.fromId, ...(from ?? [])]) {
+    for (const edge of edges) {
+      for (const id of new Set([edge.fromId, ...(memberships.get(edge.fromId) ?? [])])) {
         const bucket = buckets.get(id);
         if (bucket && (edge.toId === id || bucket.members.has(edge.toId))) collectEdgeMeta(bucket, edge);
       }
@@ -244,19 +241,16 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
     const owner = new Map<FactId, ClusterBucket | null>();
     for (const bucket of buckets.values()) {
       for (const id of [bucket.archetypeId, ...bucket.members.keys()]) {
-        for (const concept of conceptsByNode.get(id) ?? []) {
-          const previous = owner.get(concept);
-          owner.set(concept, previous === undefined || previous === bucket ? bucket : null);
-        }
+        for (const concept of conceptsByNode.get(id) ?? []) owner.set(concept, uniqueOwner(owner.get(concept), bucket));
       }
     }
-    residual: for (const [qId, concepts] of conceptsByNode) {
+    for (const [qId, concepts] of conceptsByNode) {
       if (memberships.has(qId) || !activeQuestions.has(qId)) continue;
-      let candidate: ClusterBucket | undefined;
+      let candidate: ClusterBucket | null | undefined;
       for (const concept of concepts) {
         const match = owner.get(concept);
-        if (match === null || (match && candidate && match !== candidate)) continue residual;
-        candidate ??= match;
+        if (match !== undefined) candidate = uniqueOwner(candidate, match);
+        if (candidate === null) break;
       }
       if (candidate) addMember(candidate, qId, 'shared_concept');
     }

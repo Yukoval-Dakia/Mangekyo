@@ -5,7 +5,7 @@ import type {
 } from '@mangekyo/kernel';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2, type FormalCriterionOutcomeLike } from './evidence-slice-v2.ts';
 import {
-  arr, clip, extractReleaseCriteriaByItem, formatErrorStageLabel, num, parseCriterionMeta,
+  arr, clip, DAY_MS, extractReleaseCriteriaByItem, formatErrorStageLabel, num, parseCriterionMeta,
   parseScoreText, parseTickOrZero, rec, str, summarizeCriteriaScore, ULID_RE,
 } from './mastery.ts';
 
@@ -163,7 +163,7 @@ const ORIGIN_BADGE_BY_KIND: Readonly<Record<string, string>> = {
   concept: '概念', method: '概念', archetype: '概念', misconception: '错因', note: '笔记', page: '笔记',
 };
 const UPSTREAM_RELATION_BY_KIND: Readonly<Record<string, string>> = {
-  material: '来自原件', discipline: '所属学科语境', textbook: '源自教材', question: '源于源题',
+  material: '来自原件', external: '来自外部来源', discipline: '所属学科语境', textbook: '源自教材', question: '源于源题',
   paper: '对应试卷', discussion: '由同伴对话提取', concept: '源自概念', method: '源自概念', archetype: '源自概念',
 };
 const DERIVED_RELATION_BY_KIND: Readonly<Record<string, string>> = {
@@ -177,7 +177,7 @@ const UPLOADED_ORIGIN_KINDS = new Set(['material', 'external', 'textbook', 'disc
 const CONCEPTUAL_KINDS = new Set(['concept', 'method', 'archetype']);
 const CONTEXTUAL_KINDS = new Set(['concept', 'method', 'archetype', 'discipline']);
 const AGENT_FLOW_KINDS = new Set(['concept', 'method', 'archetype', 'question', 'textbook', 'material', 'paper', 'attempt']);
-const DRIP_ERROR_STAGES = new Set<SingleConceptFaultWitness['errorStage']>(['reading', 'modeling', 'execution']);
+const DRIP_ERROR_STAGES = ['reading', 'modeling', 'execution'] as const;
 const ONBOARDING_PROVENANCE_ENTRY: RecordFlowProvenance = {
   id: 'onboarding', kind: 'onboarding', title: '初始学习画像建档', relation: '来自冷启动建档', originBadge: '冷启动', href: '/onboarding',
 };
@@ -250,21 +250,19 @@ function recordHref(fact: RawFlowFact, factsById: ReadonlyMap<string, RawFlowFac
   return `/materials/records/${fact.id}`;
 }
 
-function extractRefIdsFromValue(value: unknown, into: Set<string>, depth = 0) {
-  if (depth > 4 || value === null || value === undefined) return;
-  if (Array.isArray(value)) { for (const item of value) extractRefIdsFromValue(item, into, depth + 1); return; }
-  if (typeof value !== 'object') return;
-  const obj = value as Record<string, unknown>;
-  for (const key of ['id', 'factId', 'sourceId', 'materialId', 'paperId', 'attemptId', 'conceptId', 'questionId']) {
-    if (typeof obj[key] === 'string' && ULID_RE.test(obj[key])) into.add(obj[key]);
+function extractRefIdsFromValue(value: unknown, into: Set<string>, depth = 0): void {
+  if (depth > 4 || !value || typeof value !== 'object') return;
+  if (Array.isArray(value)) return value.forEach(item => extractRefIdsFromValue(item, into, depth + 1));
+  const obj = rec(value);
+  const addId = (id: unknown) => {
+    if (typeof id === 'string' && ULID_RE.test(id)) into.add(id);
+  };
+  for (const key of ['id', 'factId', 'sourceId', 'materialId', 'paperId', 'attemptId', 'conceptId', 'questionId']) addId(obj[key]);
+  for (const key of ['ref', 'fact', 'sourceRef', 'sourceUse', 'attachment', 'currentObject', 'inputs', 'reads', 'writes']) {
+    if (key in obj) extractRefIdsFromValue(obj[key], into, depth + 1);
   }
-  for (const key of ['ref', 'fact', 'sourceRef', 'sourceUse', 'attachment', 'currentObject', 'inputs', 'reads', 'writes', 'evidenceIds']) {
-    if (!(key in obj)) continue;
-    const nested = obj[key];
-    if (key === 'evidenceIds' && Array.isArray(nested)) {
-      for (const item of nested) if (typeof item === 'string' && ULID_RE.test(item)) into.add(item);
-    } else extractRefIdsFromValue(nested, into, depth + 1);
-  }
+  if (Array.isArray(obj.evidenceIds)) obj.evidenceIds.forEach(addId);
+  else if ('evidenceIds' in obj) extractRefIdsFromValue(obj.evidenceIds, into, depth + 1);
 }
 
 export function recordFlowAttemptQuestions(attempt: unknown, currentPaper: unknown) {
@@ -283,18 +281,21 @@ export function crisisScopeFromSnap(snap: FlowGraphSnapshot | undefined): Crisis
   if (!snap) return { turnIds: new Set<string>(), sessionIds: new Set<string>() };
   const cached = crisisScopeCache.get(snap);
   if (cached) return cached;
-  const sessionByTurn = new Map<string, string>();
-  for (const fact of snap.factsById.values()) {
-    if (fact.type === 'activity.studyTurn' && str(rec(fact.data).sessionId)) sessionByTurn.set(fact.id, str(rec(fact.data).sessionId));
-  }
   const sessionIds = new Set<string>();
   const turnIds = new Set<string>();
   for (const [turnId, fb] of snap.feedbackByTurnId) {
     if (!fb.isCrisis) continue;
     turnIds.add(turnId);
-    sessionIds.add(sessionByTurn.get(turnId) ?? turnId);
+    const turn = snap.factsById.get(turnId);
+    const sessionId = turn?.type === 'activity.studyTurn' && str(rec(turn.data).sessionId);
+    sessionIds.add(sessionId || turnId);
   }
-  if (sessionIds.size) for (const [turnId, sid] of sessionByTurn) if (sessionIds.has(sid)) turnIds.add(turnId);
+  if (sessionIds.size) {
+    for (const fact of snap.factsById.values()) {
+      const sid = fact.type === 'activity.studyTurn' && str(rec(fact.data).sessionId);
+      if (sid && sessionIds.has(sid)) turnIds.add(fact.id);
+    }
+  }
   const scope: CrisisScope = { turnIds, sessionIds };
   crisisScopeCache.set(snap, scope);
   return scope;
@@ -333,9 +334,10 @@ export function recordFlowStudyMarks(snapshot: FlowGraphSnapshot, conceptId: str
     for (const edge of memoryGraphNeighbors(snapshot, attempt.attemptId)) {
       if (edge.relation !== 'study_mark') continue;
       const mark = rec(snapshot.factsById.get(edge.targetId)?.data);
-      if (mark.paperId !== attempt.paperId || mark.questionId !== attempt.itemId || snapshot.factsById.get(attempt.paperId)?.rev !== mark.paperRev) continue;
       const text = str(mark.head);
-      if (text && [...text].length <= 40) marks.set(edge.targetId, { text, href: attempt.href });
+      if (mark.paperId !== attempt.paperId || mark.questionId !== attempt.itemId ||
+          snapshot.factsById.get(attempt.paperId)?.rev !== mark.paperRev || !text || [...text].length > 40) continue;
+      marks.set(edge.targetId, { text, href: attempt.href });
       if (marks.size === 4) return [...marks.values()];
     }
   }
@@ -351,7 +353,7 @@ const MEMORY_KLI_RE = /思政|政治|历史|地理|生物|语文|古诗|文言|�
 const OPEN_KLI_RE = /写作|作文|论文|论述|演讲|辩论|设计|创作|案例分析|实验设计|writing|essay|composition|design/i;
 const PRINCIPLE_KLI_RE = /原理|哲学|经济|直觉|公理|定理证明|概念辨析|philosophy|economics|principle|intuition|theory/i;
 const COGNITION_EDGES: Readonly<Record<string, CognitionConceptEdgeKind>> = {
-  encompasses: 'encompasses', subskill_of: 'subskill_of', prereq_of: 'prereq_of',
+  encompasses: 'encompasses', subskill_of: 'subskill_of', part_of: 'subskill_of', prereq_of: 'prereq_of',
   prerequisite: 'prereq_of', confuses_with: 'confuses_with', confusable: 'confuses_with', contrasts_with: 'contrasts_with',
 };
 const edgeEndpoint = (raw: unknown) => str(rec(rec(raw).sourceUse).id) || str(rec(raw).id) || str(raw);
@@ -383,44 +385,42 @@ function indexCognitionDerivation(val: Record<string, unknown>, deriv: RawFlowDe
       beliefState: 'observed', ...(stab !== null ? { stabilityDays: stab } : {}),
     }, 2);
   };
-  const putPrior = (kcId: string, reason: string, prob: number | null, iv: readonly [number, number] | undefined) =>
+  const putPrior = (kcId: string, reason: string, prior: Record<string, unknown>) => {
+    const probability = num(prior.probability);
+    const interval = parseProbInterval(prior.interval);
     put(kcId, {
       ...UNKNOWN_MASTERY, beliefState: 'prior_belief',
-      priorBelief: { priorReason: reason || 'graph', ...(prob !== null ? { probability: prob } : {}), ...(iv ? { interval: iv } : {}) },
+      priorBelief: { priorReason: reason || 'graph', ...(probability !== null && { probability }), ...(interval && { interval }) },
     }, 1);
-  const method = rec(val.method);
-  if (str(method.id) === 'cognition' && (str(method.version) === '6.1' || str(method.version) === '6')) {
-    const est = rec(val.estimate);
+  };
+  const putEstimate = (est: Record<string, unknown>) => {
     const kcId = str(rec(rec(rec(val.input).target).dimensions).kcId) || str(rec(est.bucket).kcId);
-    if (str(est.kind) === 'probabilistic') {
-      const [rNow, ctrl] = [num(est.probability), rec(est.controlState)];
-      const ev = num(ctrl.n_indep) ?? (arr(est.evidenceRefs).length || Math.ceil(num(est.effectiveEvidence) ?? 0));
-      putObs(kcId, num(est.masteryProb) ?? rNow, rNow, ev, num(est.stabilityDays) ?? num(ctrl.s_long), ctrl.cramming_risk === true);
-    } else if (str(est.kind) === 'unknown' && str(rec(est.priorBelief).priorReason)) {
-      const pb = rec(est.priorBelief);
-      putPrior(kcId, str(pb.priorReason), num(pb.probability), parseProbInterval(pb.interval));
-    }
-    return;
-  }
-  if (str(val.method_version) !== 'cognition@6.1' && str(val.method_version) !== 'cognition@6') return;
+    const prior = rec(est.priorBelief);
+    if (str(est.kind) === 'unknown' && str(prior.priorReason)) return putPrior(kcId, str(prior.priorReason), prior);
+    if (str(est.kind) !== 'probabilistic') return;
+    const rNow = num(est.probability);
+    const ctrl = rec(est.controlState);
+    const ev = num(ctrl.n_indep) ?? (arr(est.evidenceRefs).length || Math.ceil(num(est.effectiveEvidence) ?? 0));
+    return putObs(kcId, num(est.masteryProb) ?? rNow, rNow, ev, num(est.stabilityDays) ?? num(ctrl.s_long), ctrl.cramming_risk === true);
+  };
+  const method = rec(val.method);
+  if (str(method.id) === 'cognition' && ['6.1', '6'].includes(str(method.version))) return putEstimate(rec(val.estimate));
+  if (!['cognition@6.1', 'cognition@6'].includes(str(val.method_version))) return;
   const seenKcs = new Set<string>();
   for (const raw of arr(val.beliefs_v2)) {
     const b = rec(raw);
     const kcId = str(b.kc_id);
-    if (!kcId) continue;
     seenKcs.add(kcId);
-    if (str(b.state) === 'observed') {
-      const [score, ctrl] = [num(b.probability), rec(b.control_state)];
-      const [ev, stab] = [num(ctrl.n_indep) ?? arr(b.evidence_refs).length, num(b.stability_days) ?? num(ctrl.s_long)];
-      putObs(kcId, score, num(b.r_now) ?? score, ev, stab, ctrl.cramming_risk === true);
-    } else if (str(b.state) === 'prior_belief') {
-      putPrior(kcId, str(b.prior_reason), num(b.probability), parseProbInterval(b.interval));
-    }
+    if (str(b.state) === 'prior_belief') putPrior(kcId, str(b.prior_reason), b);
+    if (str(b.state) !== 'observed') continue;
+    const [score, ctrl] = [num(b.probability), rec(b.control_state)];
+    const [ev, stab] = [num(ctrl.n_indep) ?? arr(b.evidence_refs).length, num(b.stability_days) ?? num(ctrl.s_long)];
+    putObs(kcId, score, num(b.r_now) ?? score, ev, stab, ctrl.cramming_risk === true);
   }
   for (const raw of arr(val.state_vector)) {
     const row = rec(raw);
     const kcId = str(row.concept_id);
-    if (!kcId || seenKcs.has(kcId) || str(row.state) !== 'known') continue;
+    if (seenKcs.has(kcId) || str(row.state) !== 'known') continue;
     const [rNow, ev] = [num(row.r_now), arr(row.evidence_refs).length || Math.ceil(num(row.effective_evidence) ?? 0)];
     putObs(kcId, num(row.mastery_prob) ?? rNow, rNow, ev, num(row.stability_days), false);
   }
@@ -436,39 +436,47 @@ export function inferConceptKliProfile(fact: RawFlowFact | undefined, snap?: Flo
   return OPEN_KLI_RE.test(text) ? 'open_construction' : MEMORY_KLI_RE.test(text) ? 'memory_discrimination'
     : PRINCIPLE_KLI_RE.test(text) ? 'principle_intuition' : 'procedural_fluency';
 }
+
+function cognitionEdges(facts: readonly RawFlowFact[], kept: ReadonlySet<string>): CognitionConceptEdge[] {
+  const edges: CognitionConceptEdge[] = [];
+  const seen = new Set<string>();
+  for (const f of facts) {
+    const d = rec(f.data);
+    const from = edgeEndpoint(d.from) || edgeEndpoint(d.from_ref);
+    const to = edgeEndpoint(d.to) || edgeEndpoint(d.to_ref);
+    const kind = COGNITION_EDGES[str(d.kind)];
+    if (!kind || !from || !to || from === to || !kept.has(from) || !kept.has(to)) continue;
+    const key = `${from}\0${to}\0${kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    edges.push({
+      from_kc_id: from, to_kc_id: to, kind, weight: Math.min(1, Math.max(0, num(d.weight) ?? num(d.confidence) ?? 0.8)),
+      verified: d.verified === true || Boolean(d.verification), ref: { id: f.id, rev: Math.max(1, f.rev) },
+    });
+  }
+  edges.sort((a, b) => a.from_kc_id.localeCompare(b.from_kc_id) || a.to_kc_id.localeCompare(b.to_kc_id) || a.kind.localeCompare(b.kind));
+  return edges.slice(0, 512);
+}
+
 export function buildCognitionInputsFromSnap(
   snap: FlowGraphSnapshot, options?: { readonly conceptIds?: readonly string[]; readonly asOfAt?: string },
 ): CognitionInputsFromSnap {
-  const nodeIds = new Set<string>((options?.conceptIds ?? []).map(str).filter(Boolean));
-  for (const f of snap.factsById.values()) if (CONCEPTUAL_KINDS.has(factKind(f))) nodeIds.add(f.id);
-  const [edges, edgeKeys]: [CognitionConceptEdge[], Set<string>] = [[], new Set()];
+  const nodeIds = new Set((options?.conceptIds ?? []).map(str).filter(Boolean));
+  const edgeFacts: RawFlowFact[] = [];
   const deadlines: { readonly ref: string; readonly at: string; readonly ms: number }[] = [];
   const asOfMs = Date.parse(options?.asOfAt ?? '') || Date.now();
-  const isConcept = (id: string) => nodeIds.has(id) || (snap.factsById.has(id) && CONCEPTUAL_KINDS.has(factKind(snap.factsById.get(id)!)));
   for (const f of snap.factsById.values()) {
-    const d = rec(f.data);
-    if (f.type === 'content.knowledgeEdge') {
-      const fromId = edgeEndpoint(d.from) || edgeEndpoint(d.from_ref);
-      const toId = edgeEndpoint(d.to) || edgeEndpoint(d.to_ref);
-      const rk = str(d.kind);
-      const kind = COGNITION_EDGES[rk] ?? (rk === 'part_of' && nodeIds.has(fromId) && nodeIds.has(toId) ? 'subskill_of' : undefined);
-      const key = `${fromId}\0${toId}\0${kind ?? ''}`;
-      if (!fromId || !toId || fromId === toId || !kind || !isConcept(fromId) || !isConcept(toId) || edgeKeys.has(key)) continue;
-      edgeKeys.add(key);
-      nodeIds.add(fromId);
-      nodeIds.add(toId);
-      edges.push({
-        from_kc_id: fromId, to_kc_id: toId, kind, weight: Math.min(1, Math.max(0, num(d.weight) ?? num(d.confidence) ?? 0.8)),
-        verified: d.verified === true || Boolean(d.verification), ref: { id: f.id, rev: Math.max(1, f.rev) },
-      });
-    } else if (f.type === 'plan.rule' && str(d.kind) === 'exam' && str(d.date)) {
+    if (f.type === 'content.knowledgeEdge') edgeFacts.push(f);
+    else if (f.type === 'plan.rule') {
+      const d = rec(f.data);
       const rawDate = str(d.date);
+      if (str(d.kind) !== 'exam' || !rawDate) continue;
       const ms = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? Date.parse(`${rawDate}T23:59:59.999Z`) : Date.parse(rawDate);
       if (Number.isFinite(ms) && ms >= asOfMs) deadlines.push({ ref: f.id, at: new Date(ms).toISOString(), ms });
-    }
+    } else if (CONCEPTUAL_KINDS.has(factKind(f))) nodeIds.add(f.id);
   }
-  edges.sort((a, b) => a.from_kc_id.localeCompare(b.from_kc_id) || a.to_kc_id.localeCompare(b.to_kc_id) || a.kind.localeCompare(b.kind));
-  const nodes: ConceptGraphNodeV2[] = [...nodeIds].sort().slice(0, 256).map(kcId => {
+  const kept = [...nodeIds].sort().slice(0, 256);
+  const nodes: ConceptGraphNodeV2[] = kept.map(kcId => {
     const f = snap.factsById.get(kcId);
     const d = rec(f?.data);
     const [stage, level] = [str(d.study_stage) || str(d.studyStage), str(d.target_level) || str(d.targetLevel)];
@@ -478,11 +486,10 @@ export function buildCognitionInputsFromSnap(
       ...(TARGET_LEVELS.has(level as TargetLevelV2) ? { target_level: level as TargetLevelV2 } : {}),
     };
   });
-  const kept = new Set(nodes.map(n => n.kc_id));
   deadlines.sort((a, b) => a.ms - b.ms || a.ref.localeCompare(b.ref));
-  const examHorizonDays = deadlines.length ? Math.round(((deadlines[0]!.ms - asOfMs) / 86_400_000) * 1000) / 1000 : null;
+  const examHorizonDays = deadlines.length ? Math.round(((deadlines[0]!.ms - asOfMs) / DAY_MS) * 1000) / 1000 : null;
   return {
-    conceptGraph: { nodes, edges: edges.filter(e => kept.has(e.from_kc_id) && kept.has(e.to_kc_id)).slice(0, 512) },
+    conceptGraph: { nodes, edges: cognitionEdges(edgeFacts, new Set(kept)) },
     examHorizonDays, deadlines: deadlines.map(({ ref, at }) => ({ ref, at })),
   };
 }
@@ -502,11 +509,10 @@ type FlowIndexState = {
   readonly paperIdsByMaterial: Map<string, string[]>;
   readonly rankedMastery: Map<string, RankedMastery>;
 };
-type FormalOutcomeBucket = { criteria: IndexedAssessmentCriterion[]; verdict?: string; errorStages: Set<string>; scoreText?: string };
-type FormalOutcomeRow = {
-  readonly itemId: string; readonly criterionId: string; readonly state: string | undefined;
-  readonly verdict: string | undefined; readonly errorStage: string | undefined; readonly scoreText: string | undefined;
+type FormalOutcomeBucket = {
+  criteria: IndexedAssessmentCriterion[]; verdict: string | undefined; errorStages: Set<string>; scoreText: string | undefined;
 };
+type FormalOutcomeRow = Readonly<ReturnType<typeof formalOutcomeRow>>;
 
 function createFlowIndex(facts: readonly RawFlowFact[]): FlowIndexState {
   return {
@@ -553,21 +559,18 @@ function indexRubricAssessment(state: FlowIndexState, val: Record<string, unknow
   const scoreText = parseScoreText(val.score);
   const assessedAt = str(val.assessedAt);
   const existing = state.assessmentsByKey.get(key);
-  if (existing?.hasFormalOutcomes) {
-    if (!existing.verdict && verdict) {
-      state.assessmentsByKey.set(key, {
-        ...existing, verdict,
-        ...(errorStage && !existing.errorStage && verdict !== 'correct' ? { errorStage } : {}),
-        ...(scoreText && !existing.scoreText ? { scoreText } : {}),
-        ...(assessedAt && !existing.assessedAt ? { assessedAt } : {}),
-      });
-    }
+  if (!existing?.hasFormalOutcomes) {
+    state.assessmentsByKey.set(key, mkAssessment(verdict, errorStage, scoreText, assessedAt));
     return;
   }
-  state.assessmentsByKey.set(key, mkAssessment(verdict || undefined, errorStage || undefined, scoreText, assessedAt || undefined));
+  if (existing.verdict || !verdict) return;
+  const stage = existing.errorStage || (verdict === 'correct' ? undefined : errorStage);
+  state.assessmentsByKey.set(key, {
+    ...existing, ...mkAssessment(verdict, stage, existing.scoreText || scoreText, existing.assessedAt || assessedAt),
+  });
 }
 
-function formalOutcomeRow(item: Record<string, unknown>): FormalOutcomeRow {
+function formalOutcomeRow(item: Record<string, unknown>) {
   return {
     itemId: str(item.itemId) || str(item.questionId) || str(rec(item.item).id),
     criterionId: str(item.criterionId),
@@ -603,9 +606,9 @@ function groupFormalOutcomes(val: Record<string, unknown>, rawOutcomes: readonly
     const item = rec(rawItem);
     const row = formalOutcomeRow(item);
     if (!row.itemId) continue;
-    const bucket = grouped.get(row.itemId) ?? { criteria: [], errorStages: new Set<string>() };
-    if (row.verdict && !bucket.verdict) bucket.verdict = row.verdict;
-    if (row.scoreText && !bucket.scoreText) bucket.scoreText = row.scoreText;
+    const bucket = grouped.get(row.itemId) ?? { criteria: [], errorStages: new Set<string>(), verdict: undefined, scoreText: undefined };
+    bucket.verdict ??= row.verdict;
+    bucket.scoreText ??= row.scoreText;
     if (row.errorStage) bucket.errorStages.add(row.errorStage);
     if (row.criterionId) appendFormalCriterion(bucket, item, row, metaByKey.get(`${row.itemId}:${row.criterionId}`));
     grouped.set(row.itemId, bucket);
@@ -622,17 +625,14 @@ function settleFormalGroups(state: FlowIndexState, attemptId: string, grouped: M
     const prior = state.assessmentsByKey.get(key);
     const singleStage = bucket.errorStages.size === 1 ? [...bucket.errorStages][0] : undefined;
     const projected = bucket.criteria.length ? formalItemCriteriaV2(bucket.criteria, releaseCriteriaByItem.get(itemId)) : undefined;
-    const settled = Boolean(projected && projected.outcome !== 'unknown');
-    const formalScoreText = settled && projected ? summarizeCriteriaScore(projected.criteria).scoreText : undefined;
-    const verdict = (settled ? projected!.outcome : undefined) ?? bucket.verdict ?? prior?.verdict;
-    const scoreText = formalScoreText ?? bucket.scoreText ?? prior?.scoreText;
-    const errorStage = settled
-      ? (projected!.outcome === 'correct' ? undefined : (projected!.errorStage ?? singleStage))
-      : (projected?.errorStage ?? singleStage ?? prior?.errorStage);
+    const settled = projected?.outcome === 'unknown' ? undefined : projected;
+    const verdict = settled?.outcome ?? bucket.verdict ?? prior?.verdict;
+    const scoreText = (settled && summarizeCriteriaScore(settled.criteria).scoreText) ?? bucket.scoreText ?? prior?.scoreText;
+    const stage = projected?.errorStage ?? singleStage ?? (settled ? undefined : prior?.errorStage);
+    const errorStage = settled?.outcome === 'correct' ? undefined : stage;
     state.assessmentsByKey.set(key, {
       ...mkAssessment(verdict, errorStage, scoreText, prior?.assessedAt),
-      ...(bucket.criteria.length ? { hasFormalOutcomes: true, criteria: bucket.criteria } : {}),
-      ...(projected?.criteria.length ? { projectedCriteria: projected.criteria } : {}),
+      ...(projected && { hasFormalOutcomes: true, criteria: bucket.criteria, projectedCriteria: projected.criteria }),
     });
   }
 }
@@ -752,8 +752,8 @@ function indexWorkbookAttemptFact(state: FlowIndexState, fact: RawFlowFact, data
     ...arr(data.feedback).map(r => str(rec(r).questionId)), ...arr(rec(data.paper).questions).map(r => str(rec(r).id)),
   ].filter(Boolean));
   for (const itemId of itemIds) {
-    const assessed = state.assessmentsByKey.get(`${fact.id}:${itemId}`);
-    for (const kcId of (assessed?.projectedCriteria?.length ? eventAttributedKcIds({ criteria: assessed.projectedCriteria }) : null) ?? []) {
+    const criteria = state.assessmentsByKey.get(`${fact.id}:${itemId}`)?.projectedCriteria;
+    for (const kcId of eventAttributedKcIds({ criteria }) ?? []) {
       addToMap(state.attemptsByFact, kcId, fact);
     }
   }
@@ -844,109 +844,117 @@ export function indexRecordFlowSnapshot(facts: readonly RawFlowFact[], derivatio
   const state = createFlowIndex(facts);
   indexFlowDerivations(state, derivations);
   indexAppealGrades(state, facts);
+  const { rankedMastery, ...index } = state;
   const snapshot: FlowGraphSnapshot = {
-    factsById: state.factsById, neighborsById: state.neighborsById, upstreamById: state.upstreamById, downstreamById: state.downstreamById,
-    onboardingTaggedIds: state.onboardingTaggedIds, attemptsByFact: state.attemptsByFact, assessmentsByKey: state.assessmentsByKey,
-    assertionsByRef: state.assertionsByRef, turnsByRef: state.turnsByRef, feedbackByTurnId: state.feedbackByTurnId,
-    paperIdsByQuestion: state.paperIdsByQuestion, paperIdsByMaterial: state.paperIdsByMaterial,
-    masteryByConcept: new Map<string, RecordFlowMastery>([...state.rankedMastery].map(([k, v]) => [k, v.mastery])),
+    ...index, masteryByConcept: new Map([...rankedMastery].map(([id, entry]) => [id, entry.mastery])),
   };
   indexFlowFacts(state, facts, crisisScopeFromSnap(snapshot).sessionIds);
   return snapshot;
 }
 
-function collectAttempts(targetId: string, relatedIds: ReadonlySet<string>, snap: FlowGraphSnapshot): RecordFlowAttempt[] {
-  const candidateAttempts = new Map<string, RawFlowFact>();
-  for (const id of relatedIds) for (const a of snap.attemptsByFact.get(id) ?? []) candidateAttempts.set(a.id, a);
-  const isConceptTarget = Boolean(snap.factsById.get(targetId) && factKind(snap.factsById.get(targetId)!) === 'concept');
-  const out: RecordFlowAttempt[] = [];
-  const seen = new Set<string>();
+function* relatedFacts(ids: ReadonlySet<string>, index: ReadonlyMap<string, readonly RawFlowFact[]>) {
+  for (const id of ids) yield* index.get(id) ?? [];
+}
 
+function* attemptItems(data: Record<string, unknown>, paper?: unknown) {
+  const questions = recordFlowAttemptQuestions(data, paper);
+  for (const raw of arr(data.feedback)) {
+    const feedback = rec(raw);
+    const itemId = str(feedback.questionId);
+    if (itemId) yield { itemId, feedback, question: questions.get(itemId) };
+  }
+}
+
+const attemptHref = (paperId: string, attemptId: string, itemId: string) =>
+  paperId ? `/papers/${paperId}?attempt=${attemptId}#${itemId}` : `/materials/records/${attemptId}`;
+
+function collectAttempts(target: RawFlowFact, relatedIds: ReadonlySet<string>, snap: FlowGraphSnapshot): RecordFlowAttempt[] {
+  const conceptId = factKind(target) === 'concept' ? target.id : undefined;
+  function itemResult(key: string, fb: Record<string, unknown>, question: Record<string, unknown> | undefined, direct: boolean) {
+    const assessment = snap.assessmentsByKey.get(key);
+    const criteria = assessment?.projectedCriteria;
+    if (conceptId !== undefined && criteria?.length) {
+      const verdict = eventKcOutcome({ criteria }, conceptId);
+      if (verdict !== 'unknown') {
+        const { scoreText, singleStage } = summarizeCriteriaScore(criteria, conceptId);
+        return { verdict, scoreText, errorStage: verdict === 'correct' ? undefined : singleStage };
+      }
+      // An attributed item cannot lend its overall grade to an unscored concept.
+      if (eventAttributedKcIds({ criteria })) return null;
+    }
+    const sourceId = str(rec(question?.sourceQuestionRef).id);
+    const fromSource = sourceId && relatedIds.has(sourceId);
+    const fromConcept = conceptId && arr(question?.conceptIds).some(id => str(id) === conceptId);
+    if (!direct && !fromSource && !fromConcept) return null;
+    const fallback = assessment?.hasFormalOutcomes ? undefined : fb;
+    const verdict = assessment?.verdict || str(fallback?.result) || 'pending';
+    const errorStage = verdict === 'correct' ? undefined : assessment?.errorStage || str(fallback?.errorStage);
+    return { verdict, errorStage, scoreText: assessment?.scoreText ?? parseScoreText(fallback?.score) };
+  }
+
+  const candidateAttempts = new Map<string, RawFlowFact>();
+  for (const attempt of relatedFacts(relatedIds, snap.attemptsByFact)) candidateAttempts.set(attempt.id, attempt);
+  const items = new Map<string, RecordFlowAttempt>();
   for (const attempt of candidateAttempts.values()) {
     const data = rec(attempt.data);
     const paperId = str(data.paperId);
     const paper = paperId ? snap.factsById.get(paperId) : undefined;
-    const paperData = paper ? rec(paper.data) : {};
+    const paperData = rec(paper?.data);
     const paperTitle = paper ? factTitle(paper) : '练习卷';
     const occurredAt = str(data.submittedAt) || factUpdatedAt(attempt);
-    const questions = recordFlowAttemptQuestions(data, paperData);
-    const directPaperOrAttempt = targetId === attempt.id || targetId === paperId || (paper && str(paperData.materialId) === targetId);
-
-    for (const rawFb of arr(data.feedback)) {
-      const fb = rec(rawFb);
-      const itemId = str(fb.questionId);
+    const direct = target.id === attempt.id || target.id === paperId || (paper !== undefined && str(paperData.materialId) === target.id);
+    for (const { itemId, feedback, question } of attemptItems(data, paperData)) {
       const sig = `${attempt.id}:${itemId}`;
-      if (!itemId || seen.has(sig)) continue;
-      const qRec = questions.get(itemId);
-      const sourceQId = str(rec(qRec?.sourceQuestionRef).id);
-      const directCids = arr(qRec?.conceptIds).map(str).filter(Boolean);
-      const assessment = snap.assessmentsByKey.get(sig);
-      const projectedCriteria = assessment?.projectedCriteria;
-      const attributed = projectedCriteria?.length ? eventAttributedKcIds({ criteria: projectedCriteria }) : null;
-      if (
-        !directPaperOrAttempt && (!sourceQId || !relatedIds.has(sourceQId)) &&
-        !(isConceptTarget && (attributed?.includes(targetId) || directCids.includes(targetId)))
-      ) continue;
-
-      let verdict: string;
-      let errorStage: string | undefined;
-      let scoreText: string | undefined;
-      if (isConceptTarget && attributed !== null && projectedCriteria) {
-        const kcOutcome = eventKcOutcome({ criteria: projectedCriteria }, targetId);
-        if (kcOutcome === 'unknown') continue;
-        verdict = kcOutcome;
-        const summary = summarizeCriteriaScore(projectedCriteria, targetId);
-        scoreText = summary.scoreText;
-        errorStage = verdict === 'incorrect' || verdict === 'partial' ? summary.singleStage : undefined;
-      } else {
-        verdict = assessment?.verdict || (assessment?.hasFormalOutcomes ? 'pending' : str(fb.result)) || 'pending';
-        errorStage = verdict === 'correct' ? undefined : (assessment?.errorStage || (assessment?.hasFormalOutcomes ? undefined : str(fb.errorStage)) || undefined);
-        scoreText = assessment?.scoreText ?? (assessment?.hasFormalOutcomes ? undefined : parseScoreText(fb.score));
-      }
-      seen.add(sig);
-      out.push({
+      if (items.has(sig)) continue;
+      const result = itemResult(sig, feedback, question, direct);
+      if (!result) continue;
+      const { verdict, errorStage, scoreText } = result;
+      items.set(sig, {
         paperId: paperId || attempt.id, paperTitle, attemptId: attempt.id, attemptRev: attempt.rev, itemId, verdict,
         ...(errorStage ? { errorStage } : {}), ...(scoreText ? { scoreText } : {}), occurredAt,
-        href: paperId ? `/papers/${paperId}?attempt=${attempt.id}#${itemId}` : `/materials/records/${attempt.id}`,
+        href: attemptHref(paperId, attempt.id, itemId),
       });
     }
   }
-  return out.sort((a, b) => (b.occurredAt ?? '').localeCompare(a.occurredAt ?? '') || b.attemptId.localeCompare(a.attemptId)).slice(0, 20);
+  return [...items.values()]
+    .sort((a, b) => (b.occurredAt ?? '').localeCompare(a.occurredAt ?? '') || b.attemptId.localeCompare(a.attemptId))
+    .slice(0, 20);
 }
 
-function collectMisconceptions(relatedIds: ReadonlySet<string>, attempts: readonly RecordFlowAttempt[], snap: FlowGraphSnapshot): RecordFlowMisconception[] {
+function assertionEvidence(evidence: unknown, snap: FlowGraphSnapshot, coveredAttemptItems: Set<string>) {
+  let supportCount = 0;
+  let contradictCount = 0;
+  let evidenceHref: string | undefined;
+  let errorStage: string | undefined;
+  for (const raw of arr(evidence)) {
+    const ev = rec(raw);
+    const direction = str(ev.direction);
+    if (direction === 'support') supportCount += 1;
+    else if (direction === 'contradict') contradictCount += 1;
+    const id = str(ev.id);
+    const itemId = str(ev.itemId);
+    if (!id || !itemId) continue;
+    const key = `${id}:${itemId}`;
+    coveredAttemptItems.add(key);
+    errorStage ??= snap.assessmentsByKey.get(key)?.errorStage;
+    evidenceHref ??= attemptHref(str(rec(snap.factsById.get(id)?.data).paperId), id, itemId);
+  }
+  const status = supportCount > contradictCount ? 'active' : contradictCount > 0 ? 'contested' : 'needs_review';
+  return { ...(errorStage ? { errorStage } : {}), status, supportCount, contradictCount, ...(evidenceHref ? { evidenceHref } : {}) };
+}
+
+function collectMisconceptions(
+  relatedIds: ReadonlySet<string>, attempts: readonly RecordFlowAttempt[], snap: FlowGraphSnapshot,
+): RecordFlowMisconception[] {
   const out: RecordFlowMisconception[] = [];
   const seenAssertions = new Set<string>();
   const coveredAttemptItems = new Set<string>();
-  for (const id of relatedIds) {
-    for (const fact of snap.assertionsByRef.get(id) ?? []) {
-      if (seenAssertions.has(fact.id)) continue;
-      seenAssertions.add(fact.id);
-      const data = rec(fact.data);
-      const summary = clip(str(data.text), 200);
-      if (!summary) continue;
-      let supportCount = 0;
-      let contradictCount = 0;
-      let evidenceHref: string | undefined;
-      let errorStage: string | undefined;
-      for (const rawEv of arr(data.evidence)) {
-        const ev = rec(rawEv);
-        if (str(ev.direction) === 'support') supportCount += 1;
-        else if (str(ev.direction) === 'contradict') contradictCount += 1;
-        const evId = str(ev.id);
-        const itemId = str(ev.itemId);
-        if (evId && itemId) {
-          coveredAttemptItems.add(`${evId}:${itemId}`);
-          errorStage ??= snap.assessmentsByKey.get(`${evId}:${itemId}`)?.errorStage;
-          if (!evidenceHref) {
-            const evPaperId = str(rec(snap.factsById.get(evId)?.data).paperId);
-            evidenceHref = evPaperId ? `/papers/${evPaperId}?attempt=${evId}#${itemId}` : `/materials/records/${evId}`;
-          }
-        }
-      }
-      const status = contradictCount > 0 && contradictCount >= supportCount ? 'contested' : supportCount > 0 ? 'active' : 'needs_review';
-      out.push({ id: fact.id, summary, ...(errorStage ? { errorStage } : {}), status, supportCount, contradictCount, ...(evidenceHref ? { evidenceHref } : {}) });
-    }
+  for (const fact of relatedFacts(relatedIds, snap.assertionsByRef)) {
+    if (seenAssertions.has(fact.id)) continue;
+    seenAssertions.add(fact.id);
+    const data = rec(fact.data);
+    const summary = clip(str(data.text), 200);
+    if (summary) out.push({ id: fact.id, summary, ...assertionEvidence(data.evidence, snap, coveredAttemptItems) });
   }
   for (const attempt of attempts) {
     const key = `${attempt.attemptId}:${attempt.itemId}`;
@@ -962,14 +970,12 @@ function collectMisconceptions(relatedIds: ReadonlySet<string>, attempts: readon
 
 function collectDiscussions(relatedIds: ReadonlySet<string>, snap: FlowGraphSnapshot): RecordFlowDiscussion[] {
   const bySession = new Map<string, { turn: RawFlowFact; tick: bigint }>();
-  for (const id of relatedIds) {
-    for (const turn of snap.turnsByRef.get(id) ?? []) {
-      if (isCrisisStudyTurn(turn, snap)) continue;
-      const sessionId = str(rec(turn.data).sessionId) || turn.id;
-      const tick = parseTickOrZero(turn.createdTick);
-      const prev = bySession.get(sessionId);
-      if (!prev || tick > prev.tick) bySession.set(sessionId, { turn, tick });
-    }
+  for (const turn of relatedFacts(relatedIds, snap.turnsByRef)) {
+    if (isCrisisStudyTurn(turn, snap)) continue;
+    const sessionId = str(rec(turn.data).sessionId) || turn.id;
+    const tick = parseTickOrZero(turn.createdTick);
+    const prev = bySession.get(sessionId);
+    if (!prev || tick > prev.tick) bySession.set(sessionId, { turn, tick });
   }
   return [...bySession.entries()]
     .sort((a, b) => (b[1].tick > a[1].tick ? 1 : b[1].tick < a[1].tick ? -1 : 0))
@@ -1009,35 +1015,35 @@ function buildNextActions(
   return actions;
 }
 
-const provenanceEntry = (fact: RawFlowFact, link: IndexedProvenanceLink, fallbackRelation: string, factsById: ReadonlyMap<string, RawFlowFact>): RecordFlowProvenance => {
+function provenanceEntry(
+  fact: RawFlowFact, link: IndexedProvenanceLink, factsById: ReadonlyMap<string, RawFlowFact>, direction: 'upstream' | 'derived',
+): RecordFlowProvenance {
   const kind = factKind(fact);
+  const fallback = direction === 'derived' ? DERIVED_RELATION_BY_KIND[kind] ?? '派生记录'
+    : fact.type === 'capture.source' && kind === 'material' ? '来自交入原件' : UPSTREAM_RELATION_BY_KIND[kind] ?? '证据依据';
   const data = rec(fact.data);
   const rawExcerpt = str(data.summary) || str(data.excerpt) || str(rec(data.discipline_context).learningScope) || str(data.text);
   const excerpt = link.excerpt || (rawExcerpt ? clip(rawExcerpt, 120) : undefined);
   return {
-    id: fact.id, rev: link.rev ?? fact.rev, kind, title: factTitle(fact),
-    relation: link.relation ?? fallbackRelation, originBadge: ORIGIN_BADGE_BY_KIND[kind] ?? '记录',
+    id: fact.id, rev: direction === 'derived' ? fact.rev : link.rev ?? fact.rev, kind, title: factTitle(fact),
+    relation: link.relation ?? fallback, originBadge: ORIGIN_BADGE_BY_KIND[kind] ?? '记录',
     ...(excerpt ? { excerpt } : {}), href: kind === 'external' ? null : recordHref(fact, factsById),
   };
-};
+}
 
 function collectProvenance(target: RawFlowFact, snap: FlowGraphSnapshot): RecordFlowProvenance[] {
   const out: RecordFlowProvenance[] = [];
   const visited = new Set<string>([target.id]);
-  const queue = [{ id: target.id, depth: 0 }];
-  while (queue.length > 0 && out.length < 10) {
-    const current = queue.shift()!;
-    if (current.depth >= 2) continue;
-    for (const link of snap.upstreamById.get(current.id) ?? []) {
+  const queue = [target.id];
+  for (const id of queue) {
+    for (const link of snap.upstreamById.get(id) ?? []) {
       if (visited.has(link.targetId)) continue;
       const upstream = snap.factsById.get(link.targetId);
       if (!upstream || isCrisisStudyTurn(upstream, snap)) continue;
       visited.add(upstream.id);
-      const kind = factKind(upstream);
-      const defaultRel = kind === 'external' ? '来自外部来源' : upstream.type === 'capture.source' ? '来自交入原件' : (UPSTREAM_RELATION_BY_KIND[kind] ?? '证据依据');
-      out.push(provenanceEntry(upstream, link, defaultRel, snap.factsById));
-      if (out.length >= 10) break;
-      queue.push({ id: upstream.id, depth: current.depth + 1 });
+      out.push(provenanceEntry(upstream, link, snap.factsById, 'upstream'));
+      if (out.length === 10) return out;
+      if (id === target.id) queue.push(upstream.id); // Only direct parents can produce second-hop evidence.
     }
   }
   const targetKind = factKind(target);
@@ -1045,7 +1051,7 @@ function collectProvenance(target: RawFlowFact, snap: FlowGraphSnapshot): Record
     targetKind === 'discipline' || snap.onboardingTaggedIds.has(target.id) ||
     ((CONCEPTUAL_KINDS.has(targetKind) || targetKind === 'question') && out.some(item => item.kind === 'discipline'))
   );
-  if (isOnboarding && out.length < 10) out.push(ONBOARDING_PROVENANCE_ENTRY);
+  if (isOnboarding) out.push(ONBOARDING_PROVENANCE_ENTRY);
   return out;
 }
 
@@ -1055,10 +1061,9 @@ function collectDerived(target: RawFlowFact, snap: FlowGraphSnapshot): RecordFlo
     if (link.targetId === target.id || seen.has(link.targetId)) continue;
     const child = snap.factsById.get(link.targetId);
     if (!child || isCrisisStudyTurn(child, snap)) continue;
-    const kind = factKind(child);
+    const item = provenanceEntry(child, link, snap.factsById, 'derived');
     seen.set(child.id, {
-      item: provenanceEntry(child, { ...link, rev: child.rev }, DERIVED_RELATION_BY_KIND[kind] ?? '派生记录', snap.factsById),
-      priority: DERIVED_PRIORITY[kind] ?? 10, tick: parseTickOrZero(child.createdTick),
+      item, priority: DERIVED_PRIORITY[item.kind] ?? 10, tick: parseTickOrZero(child.createdTick),
     });
   }
   return [...seen.values()]
@@ -1095,7 +1100,7 @@ function attemptContext(targetId: string, snap: FlowGraphSnapshot) {
     targetId, ...graphNeighbors.filter(n => !CONTEXTUAL_KINDS.has(n.kind)).map(n => n.id),
     ...(snap.paperIdsByMaterial.get(targetId) ?? []), ...(snap.paperIdsByQuestion.get(targetId) ?? []),
   ]);
-  return { target, graphNeighbors, relatedIds, attempts: collectAttempts(targetId, relatedIds, snap) };
+  return { target, graphNeighbors, relatedIds, attempts: collectAttempts(target, relatedIds, snap) };
 }
 
 export const recordFlowAttempts = (targetId: string, snap: FlowGraphSnapshot) =>
@@ -1138,10 +1143,9 @@ export function summarizeRecordFlowForList(ids: readonly string[], snap: FlowGra
       ...flow.graphNeighbors.filter(n => CONCEPTUAL_KINDS.has(n.kind)).map(n => n.title),
       ...factTags(flow.target),
     ])].slice(0, 4);
-    const firstProv = flow.provenance[0];
-    const originLabel = !firstProv ? undefined
-      : firstProv.kind === 'onboarding' ? '来自冷启动建档'
-      : `${firstProv.relation === '所属学科语境' ? '所属学科' : firstProv.relation}：${clip(firstProv.title, 24)}`;
+    const first = flow.provenance[0];
+    const relation = first?.relation === '所属学科语境' ? '所属学科' : first?.relation;
+    const originLabel = first && (first.kind === 'onboarding' ? '来自冷启动建档' : `${relation}：${clip(first.title, 24)}`);
     summaries[id] = {
       ...(flow.mastery.level !== 'unknown' ? { masteryLevel: flow.mastery.level } : {}),
       errorStageCount: activeErrorCount(flow.misconceptions), attemptCount: flow.attempts.length,
@@ -1164,17 +1168,20 @@ function sliceAgentFlow(
   const provenance = flow.provenance.slice(0, caps.provenance);
   const ids = new Set<string>([flow.identity.id]);
   const addIfPresent = (id: string | undefined) => { if (id && snap.factsById.has(id)) ids.add(id); };
-  for (const m of flow.misconceptions) addIfPresent(snap.factsById.has(m.id) ? m.id : m.id.startsWith('error:') ? m.id.slice(6).split(':')[0] : undefined);
+  const addEdges = (links: readonly IndexedProvenanceLink[] | undefined, targets: ReadonlySet<string>) => {
+    for (const link of links ?? []) if (targets.has(link.targetId)) addIfPresent(link.edgeFactId);
+  };
+  for (const { id } of flow.misconceptions) {
+    addIfPresent(!snap.factsById.has(id) && id.startsWith('error:') ? id.slice(6).split(':')[0] : id);
+  }
   for (const a of flow.attempts) { addIfPresent(a.attemptId); addIfPresent(a.paperId); }
   const neighborIds = new Set(graphNeighbors.map(n => n.id).filter(id => snap.factsById.has(id)));
   for (const id of neighborIds) ids.add(id);
-  for (const edge of snap.neighborsById.get(flow.identity.id) ?? []) if (edge.edgeFactId && neighborIds.has(edge.targetId)) addIfPresent(edge.edgeFactId);
+  addEdges(snap.neighborsById.get(flow.identity.id), neighborIds);
   for (const d of relatedDiscussions) addIfPresent(d.turnId);
   const provenanceIds = new Set(provenance.map(p => p.id).filter(id => id !== 'onboarding' && snap.factsById.has(id)));
   for (const id of provenanceIds) ids.add(id);
-  for (const srcId of [flow.identity.id, ...provenanceIds]) {
-    for (const link of snap.upstreamById.get(srcId) ?? []) if (link.edgeFactId && provenanceIds.has(link.targetId)) addIfPresent(link.edgeFactId);
-  }
+  for (const id of [flow.identity.id, ...provenanceIds]) addEdges(snap.upstreamById.get(id), provenanceIds);
   return { mastery: flow.mastery, misconceptions, recentAttempts, graphNeighbors, relatedDiscussions, provenance, witnessFactIds: [...ids] };
 }
 
@@ -1237,56 +1244,55 @@ export function collectGraphConceptSources(snap: FlowGraphSnapshot, goalId?: str
   return sources;
 }
 
+function singleFaultTarget(
+  assessment: IndexedAssessment | undefined, question: Record<string, unknown> | undefined, snap: FlowGraphSnapshot,
+) {
+  const failed = (c: IndexedAssessmentCriterion | CriterionObservationV2) =>
+    c.outcome === 'incorrect' || c.outcome === 'partial' ||
+    (typeof c.earned === 'number' && typeof c.maximum === 'number' && c.earned < c.maximum);
+  const projected = assessment?.projectedCriteria;
+  const direct = new Set((projected?.length
+    ? projected.filter(failed).flatMap(c => c.kc_links.map(l => l.kc_id))
+    : (assessment?.criteria ?? []).filter(failed).flatMap(c => (c.kcLinks ?? []).map(l => l.kcId))).filter(Boolean));
+  const sourceId = str(rec(question?.sourceQuestionRef).id);
+  if (direct.size > 1) return undefined;
+  if (direct.size === 1) return { sourceId, conceptId: [...direct][0]!, witnessKind: 'direct_criterion' } as const;
+
+  const candidates = sourceId
+    ? new Set((snap.neighborsById.get(sourceId) ?? [])
+        .filter(e => e.direction === 'out' && e.relation === 'targets_concept').map(e => e.targetId))
+    : arr(question?.conceptIds).map(str).filter(Boolean);
+  const concepts = [...candidates].filter(id => {
+    const fact = snap.factsById.get(id);
+    return fact && factKind(fact) === 'concept';
+  });
+  if (concepts.length !== 1 || !concepts[0]) return undefined;
+  return { sourceId, conceptId: concepts[0], witnessKind: 'single_kc' } as const;
+}
+
 /** Extract recent uncorrected, strictly single-KC localized mistake witnesses for N6.2 fault-to-microcard dripping. */
 export function collectSingleConceptFaultWitnesses(
   snap: FlowGraphSnapshot, pendingItemsByAttempt: ReadonlyMap<string, ReadonlySet<string>>,
 ): readonly SingleConceptFaultWitness[] {
   const witnesses: SingleConceptFaultWitness[] = [];
-  const isFailed = (c: { outcome?: string; earned?: number | null; maximum?: number | null }) =>
-    c.outcome === 'incorrect' || c.outcome === 'partial' || (typeof c.earned === 'number' && typeof c.maximum === 'number' && c.earned < c.maximum);
-
   for (const [attemptId, pendingItems] of pendingItemsByAttempt) {
     const attemptFact = pendingItems.size ? snap.factsById.get(attemptId) : undefined;
     if (attemptFact?.type !== 'activity.workbookAttempt') continue;
     const data = rec(attemptFact.data);
-    const submittedAt = str(data.submittedAt) || '1970-01-01T00:00:00.000Z';
-    const questions = recordFlowAttemptQuestions(data, undefined);
-
-    for (const rawFb of arr(data.feedback)) {
-      const fb = rec(rawFb);
-      const itemId = str(fb.questionId);
-      if (!itemId || !pendingItems.has(itemId)) continue;
-      const sourceQuestionId = str(rec(questions.get(itemId)?.sourceQuestionRef).id);
+    const occurredAt = str(data.submittedAt) || '1970-01-01T00:00:00.000Z';
+    for (const { itemId, feedback, question } of attemptItems(data)) {
+      if (!pendingItems.has(itemId)) continue;
       const assessment = snap.assessmentsByKey.get(`${attemptId}:${itemId}`);
-      const rawStage = assessment?.errorStage ?? (assessment?.hasFormalOutcomes ? undefined : str(fb.errorStage));
-      if (!rawStage || !DRIP_ERROR_STAGES.has(rawStage as SingleConceptFaultWitness['errorStage'])) continue;
-
-      const directKcIds = new Set<string>(
-        assessment?.projectedCriteria?.length
-          ? assessment.projectedCriteria.filter(isFailed).flatMap(c => c.kc_links.map(l => l.kc_id).filter(Boolean))
-          : (assessment?.criteria ?? []).filter(isFailed).flatMap(c => (c.kcLinks ?? []).map(l => l.kcId).filter(Boolean)),
-      );
-      let conceptId: string | null = null;
-      let witnessKind: 'direct_criterion' | 'single_kc' = 'single_kc';
-      if (directKcIds.size === 1) {
-        conceptId = [...directKcIds][0]!;
-        witnessKind = 'direct_criterion';
-      } else if (directKcIds.size === 0 && sourceQuestionId) {
-        const edgeKcIds = new Set((snap.neighborsById.get(sourceQuestionId) ?? [])
-          .filter(e => e.direction === 'out' && e.relation === 'targets_concept' && snap.factsById.get(e.targetId) && factKind(snap.factsById.get(e.targetId)!) === 'concept')
-          .map(e => e.targetId));
-        if (edgeKcIds.size === 1) conceptId = [...edgeKcIds][0]!;
-      } else if (directKcIds.size === 0) {
-        const directCids = arr(questions.get(itemId)?.conceptIds).map(str)
-          .filter(cid => Boolean(cid) && snap.factsById.has(cid) && factKind(snap.factsById.get(cid)!) === 'concept');
-        if (directCids.length === 1) conceptId = directCids[0]!;
-      }
-      if (!conceptId) continue;
-      const conceptFact = snap.factsById.get(conceptId);
+      const rawStage = assessment?.errorStage ?? (assessment?.hasFormalOutcomes ? undefined : str(feedback.errorStage));
+      const errorStage = DRIP_ERROR_STAGES.find(stage => stage === rawStage);
+      if (!errorStage) continue;
+      const target = singleFaultTarget(assessment, question, snap);
+      if (!target) continue;
+      const { sourceId, conceptId, witnessKind } = target;
+      const concept = snap.factsById.get(conceptId);
       witnesses.push({
-        attemptId, questionId: sourceQuestionId || itemId, conceptId,
-        conceptTitle: conceptFact ? factTitle(conceptFact) : conceptId,
-        errorStage: rawStage as SingleConceptFaultWitness['errorStage'], witnessKind, occurredAt: submittedAt,
+        attemptId, questionId: sourceId || itemId, conceptId, conceptTitle: concept ? factTitle(concept) : conceptId,
+        errorStage, witnessKind, occurredAt,
       });
     }
   }

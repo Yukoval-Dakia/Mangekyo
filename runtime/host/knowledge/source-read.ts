@@ -249,6 +249,17 @@ async function resolveSourceInner(
     return true;
   }
 
+  async function visitBasis(fact: FactSnapshot, root: boolean) {
+    if (fact.type === workspaceEntryType) return visitEntry(fact);
+    if (fact.type === textbookPageType || fact.type === assetType) return visitPage(fact, root);
+    const bankSources: [FactSnapshot, SourceReadMode][] = [];
+    await readFrozenWorkbookRecord(reader, fact, (...proof) => bankSources.push(proof));
+    for (const [src, mode] of bankSources) {
+      if (!(await visit(src.ref.id, mode === 'pinned' ? src.ref.rev : undefined))) return false;
+    }
+    return true;
+  }
+
   async function visit(sourceId: string, revision?: Revision, ownerTurnWitness = false): Promise<FactSnapshot | undefined> {
     if (path.size >= 32 || seen.size >= 1024 || syntheticStudyRecords.has(sourceId)) return;
     const options = revision === undefined ? ({ mode: 'following' } as const) : ({ mode: 'pinned', rev: revision } as const);
@@ -270,17 +281,7 @@ async function resolveSourceInner(
     const root = !path.size && sourceId === id;
     if (root && !acceptsRoot(fact.type, access, reference)) return;
     path.add(key);
-    if (fact.type === workspaceEntryType) {
-      if (!(await visitEntry(fact))) return;
-    } else if (fact.type === textbookPageType || fact.type === assetType) {
-      if (!(await visitPage(fact, root))) return;
-    } else {
-      const bankSources: [FactSnapshot, SourceReadMode][] = [];
-      await readFrozenWorkbookRecord(reader, fact, (...proof) => bankSources.push(proof));
-      for (const [src, m] of bankSources) {
-        if (!(await visit(src.ref.id, m === 'pinned' ? src.ref.rev : undefined))) return;
-      }
-    }
+    if (!(await visitBasis(fact, root))) return;
     path.delete(key);
     linked.add(fact.ref.id);
     seen.set(key, { fact, pinned: revision !== undefined });
@@ -308,7 +309,7 @@ async function resolveSourceInner(
     return doc;
   }
 
-  try {
+  return catchUnavailable(async () => {
     if (reference && mode === 'following' && !(await validOriginal(reader, reference, access))) return;
     const fact = await visit(id, pinned?.fact.rev as Revision | undefined);
     if (!fact) return;
@@ -330,10 +331,7 @@ async function resolveSourceInner(
     }
     const sourceRef = body === fact ? sourceReference(fact, target) : materialIntakeReference(fact, body, target);
     return { ...projection, id: fact.ref.id, rev: fact.ref.rev, sourceRef };
-  } catch (error) {
-    if (isWorkbookUnavailable(error) || error instanceof WorkspaceInputError) return;
-    throw error;
-  }
+  }, error => isWorkbookUnavailable(error) || error instanceof WorkspaceInputError);
 }
 
 export function resolveSource(
@@ -695,6 +693,17 @@ export async function openWorkbookQuestionSources(
   }, isWorkbookUnavailable);
 }
 
+export async function vocabularyPaperStems(tx: ReadTransaction, value: unknown, maySend: WorkspaceSourceRecipient) {
+  const paper = tryOr(() => workbookPaper(value));
+  if (!paper || !await verifyPaperSources(tx, paper, { recipient: 'workspace', purpose: teachingPurpose, maySend })) return '';
+  let stems = '';
+  for (const question of paper.questions) {
+    if (stems.length >= 2000) break;
+    stems += `\n${question.prompt.slice(0, 400)}`;
+  }
+  return stems.slice(0, 2000);
+}
+
 export function verifyPaperSources(
   tx: ReadTransaction, paper: WorkbookAttempt['paper'],
   sourceAccess: Extract<SourceAccess, { recipient: 'workspace' }> & { purpose: string }, itemId?: string,
@@ -713,7 +722,7 @@ export function verifyPaperSources(
       const readable = await licensedQuestionCopy(tx, sourceQuestionRef, sourceAccess.purpose);
       const { type } = await read.fact(factId(readable.id), { mode: 'pinned', rev: readable.rev as Revision });
       if (
-        (type !== assetType && type !== workspaceEntryType) ||
+        !isEndpointType(type) ||
         (await resolveSource(tx, { v: 1, fact: { ...readable, type }, anchor: { kind: 'question', itemId: 'question' } }, sourceAccess))
           ?.content !== prompt
       )

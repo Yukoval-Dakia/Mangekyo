@@ -1,12 +1,12 @@
 import type { BusWitness, CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, EvidenceEventV1, LearnerId, Tick } from '@mangekyo/kernel';
 import { buildCanonicalEvidenceSliceV2 } from './evidence-slice-v2.ts';
-import { isAttemptEvidenceType } from './memory-evidence.ts';
+import { busWitnessKey as witnessKey, isAttemptEvidenceType } from './memory-evidence.ts';
 import {
   eventAttributedKcIds, eventHasPositiveKcLink, eventHasScoredKcOutcome, eventIsOmitted, eventKcIsWeak,
   omissionMatchesEvent, type SliceOmission,
 } from './evidence-refs.ts';
 import {
-  defaultRetentionMethod, readPythonRetentionMethod, type CognitionControlState, type CognitionEnvPolicy,
+  defaultRetentionMethod, readPythonRetentionMethod, type CognitionBeliefSummary, type CognitionControlState, type CognitionEnvPolicy,
   type CognitionOutput, type CognitionPriorBeliefMeta, type PythonRetentionMethod,
 } from './retention.ts';
 import {
@@ -69,12 +69,11 @@ export type VerifiedConceptMasteryDetail = {
 
 type ScoredEvent = Exclude<EvidenceEventV1, { readonly help_level: 'unknown' }>;
 type Attempt = { readonly event: ScoredEvent; readonly anchor: TextbookMasteryEvidenceAnchor };
-type Bucket = { readonly dimensions: string; readonly novelty: EvidenceEventV1['item_novelty']; readonly contextKey: string; readonly attempts: Map<string, Attempt> };
+type Bucket = { readonly novelty: EvidenceEventV1['item_novelty']; readonly contextKey: string; readonly attempts: Map<string, Attempt> };
 type ConceptBuckets = Map<string, Bucket>;
 type VerifiedBucketRow = { readonly bucket: Bucket; readonly row: CognitionOutput['state_vector'][number] };
 
 const NOVELTY_RANK: Readonly<Record<EvidenceEventV1['item_novelty'], number>> = { same: 0, isomorphic: 1, transfer: 2 };
-const witnessKey = (ref: BusWitness) => JSON.stringify([ref.learner, ref.id, ref.rev, ref.accessEpoch, ref.mode, ref.type]);
 const eventKey = (id: string, rev: number) => JSON.stringify([id, rev]);
 const contextKey = (rep?: string | null, ctx?: string | null, method?: string | null) => JSON.stringify([rep ?? null, ctx ?? null, method ?? null]);
 const bucketKey = (novelty: string, rep?: string | null, ctx?: string | null, method?: string | null) => JSON.stringify([novelty, rep ?? null, ctx ?? null, method ?? null]);
@@ -97,16 +96,10 @@ function validAnchor(anchor: TextbookMasteryEvidenceAnchor, scope: TextbookMaste
     [submission, question, ...basis].every(ref => isLocalMasteryWitness(ref, scope));
 }
 
-function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMasteryScope, concepts: ReadonlySet<string>) {
-  const { slice } = batch;
-  const cutoff = Date.parse(scope.asOf);
-  if (slice.as_of_at !== scope.asOf || slice.clock_watermark !== scope.clockWatermark ||
-      !Number.isFinite(cutoff) || !DECIMAL_TICK_RE.test(scope.clockWatermark)) return null;
-
-  const omissions = (slice.omissions ?? []) as readonly SliceOmission[];
+function pairIndependentAttempts(batch: TextbookMasteryEvidenceBatch, scope: TextbookMasteryScope, cutoff: number) {
   const anchorsByKey = Map.groupBy(batch.anchors, ({ submission }) => eventKey(submission.id, submission.rev));
   const eventsByKey = Map.groupBy(
-    slice.events.map(event => ({ event, ...extractEventCoordinates(event) })),
+    batch.slice.events.map(event => ({ event, ...extractEventCoordinates(event) })),
     ({ baseId, rev }) => eventKey(baseId, rev),
   );
   const pairing = new Map<EvidenceEventV1, Attempt>();
@@ -118,14 +111,24 @@ function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMas
     // 一旦有题项坐标就只按题项对齐。旧版无坐标的整组必须等长才能按位置对齐。
     const explicit = list.some(e => e.itemId !== null);
     if (!explicit && list.length !== anchors.length) continue;
-    for (const [index, { event, itemId }] of list.entries()) {
+    list.forEach(({ event, itemId }, index) => {
       const anchor = explicit ? byItem.get(itemId ?? '') : anchors[index];
-      if (!anchor || event.help_level !== 'independent') continue;
+      if (!anchor || event.help_level !== 'independent') return;
       const ref = explicit || anchors.length > 1 ? JSON.stringify([anchor.submission.id, anchor.itemId]) : event.ref;
       pairing.set(event, { anchor, event: ref === event.ref ? event : { ...event, ref } });
-    }
+    });
   }
+  return pairing;
+}
 
+function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMasteryScope, concepts: ReadonlySet<string>) {
+  const { slice } = batch;
+  const cutoff = Date.parse(scope.asOf);
+  if (slice.as_of_at !== scope.asOf || slice.clock_watermark !== scope.clockWatermark ||
+      !Number.isFinite(cutoff) || !DECIMAL_TICK_RE.test(scope.clockWatermark)) return null;
+
+  const omissions = (slice.omissions ?? []) as readonly SliceOmission[];
+  const pairing = pairIndependentAttempts(batch, scope, cutoff);
   const buckets = new Map<string, ConceptBuckets | null>();
   const unassignedOmission = omissions.some(om =>
     !slice.events.some(event => (eventAttributedKcIds(event) ?? event.concept_ids).length > 0 && omissionMatchesEvent(event, om)));
@@ -135,64 +138,58 @@ function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMas
   const sortedEvents = [...slice.events].sort((a, b) =>
     (Date.parse(a.occurred_at) - Date.parse(b.occurred_at)) || compareId(a.ref, b.ref) || compareId(JSON.stringify(a), JSON.stringify(b)));
 
-  const conceptRefs = new Map<string, Map<string, string>>();
+  const seen = new Map<string, Attempt>();
+  function addAttempt(concept: string, source: EvidenceEventV1): ConceptBuckets | null {
+    const attempt = pairing.get(source);
+    if (!eventHasScoredKcOutcome(source, concept) || !attempt) return null;
+    const held = buckets.get(concept);
+    if (held === null) return null;
+    const { event } = attempt;
+    const key = JSON.stringify([concept, event.ref]);
+    const prior = seen.get(key);
+    const dimension = bucketKey(event.item_novelty, event.representation, event.context, event.method);
+    const byDimension = held ?? new Map<string, Bucket>();
+    const bucket = byDimension.get(dimension) ?? {
+      novelty: event.item_novelty, attempts: new Map<string, Attempt>(),
+      contextKey: contextKey(event.representation, event.context, event.method),
+    };
+    if (prior && (!bucket.attempts.has(event.ref) || JSON.stringify(prior.event) !== JSON.stringify(event))) return null;
+    seen.set(key, attempt);
+    bucket.attempts.set(event.ref, attempt);
+    return byDimension.set(dimension, bucket);
+  }
   for (const event of sortedEvents) {
     if (!(Date.parse(event.occurred_at) <= cutoff)) continue;
-    const attributed = eventAttributedKcIds(event) ?? event.concept_ids;
+    const attributed = (eventAttributedKcIds(event) ?? event.concept_ids).filter(concept => concepts.has(concept));
     if (eventIsOmitted(event, omissions)) {
-      for (const concept of attributed) if (concepts.has(concept)) buckets.set(concept, null);
+      for (const concept of attributed) buckets.set(concept, null);
       continue;
     }
     if (event.help_level !== 'independent' || event.exam_pacing || event.exam_pacing_item) continue;
-    const attempt = pairing.get(event);
-    const dimension = bucketKey(event.item_novelty, event.representation, event.context, event.method);
-    const ctxKey = contextKey(event.representation, event.context, event.method);
-
     for (const concept of attributed) {
-      if (!concepts.has(concept) || !eventHasPositiveKcLink(event, concept)) continue;
-      if (!eventHasScoredKcOutcome(event, concept) || !attempt) { buckets.set(concept, null); continue; }
-      const calcEvent = attempt.event;
-      let byDimension = buckets.get(concept);
-      if (byDimension === null) continue;
-      if (!byDimension) { byDimension = new Map(); buckets.set(concept, byDimension); }
-      let refs = conceptRefs.get(concept);
-      if (!refs) { refs = new Map(); conceptRefs.set(concept, refs); }
-      const priorDim = refs.get(calcEvent.ref);
-      if (priorDim !== undefined && priorDim !== dimension) { buckets.set(concept, null); continue; }
-      let bucket = byDimension.get(dimension);
-      if (!bucket) { bucket = { dimensions: dimension, novelty: calcEvent.item_novelty, contextKey: ctxKey, attempts: new Map() }; byDimension.set(dimension, bucket); }
-      const prior = bucket.attempts.get(calcEvent.ref);
-      if (prior && JSON.stringify(prior.event) !== JSON.stringify(calcEvent)) { buckets.set(concept, null); continue; }
-      refs.set(calcEvent.ref, dimension);
-      bucket.attempts.set(calcEvent.ref, attempt);
+      if (eventHasPositiveKcLink(event, concept)) buckets.set(concept, addAttempt(concept, event));
     }
   }
   return buckets;
 }
 
 function verifiedRows(result: CognitionOutput | null, version: string, buckets: ReadonlyMap<string, ConceptBuckets | null>) {
-  const matched = new Map<string, Map<string, VerifiedBucketRow> | null>();
-  if (result?.method_version !== version) return new Map<string, readonly VerifiedBucketRow[]>();
-  for (const row of result.state_vector) {
-    const byDimension = buckets.get(row.concept_id);
-    if (!byDimension) continue;
-    const held = matched.get(row.concept_id);
-    if (held === null) continue;
-    const dimensions = bucketKey(row.item_novelty, row.representation, row.context, row.method);
-    const bucket = byDimension.get(dimensions);
-    const refs = new Map(row.evidence_refs.map(ref => [ref.ref, ref.rev]));
-    const ok = Boolean(bucket) && row.state === 'known' && row.uncertainty.kind === 'interval' &&
-      row.evidence_refs.length === bucket!.attempts.size && refs.size === bucket!.attempts.size &&
-      [...bucket!.attempts].every(([ref, { event }]) => refs.get(ref) === event.rev);
-    if (!ok || held?.has(dimensions)) { matched.set(row.concept_id, null); continue; }
-    const next = held ?? new Map<string, VerifiedBucketRow>();
-    next.set(dimensions, { bucket: bucket!, row });
-    matched.set(row.concept_id, next);
-  }
   const verified = new Map<string, readonly VerifiedBucketRow[]>();
+  if (result?.method_version !== version) return verified;
+  const byConcept = Map.groupBy(result.state_vector, row => row.concept_id);
   for (const [concept, byDimension] of buckets) {
-    const rows = byDimension?.size ? matched.get(concept) : undefined;
-    if (rows && byDimension && rows.size === byDimension.size) verified.set(concept, [...rows.values()]);
+    const rows = byConcept.get(concept);
+    if (!byDimension || !rows) continue;
+    const matched = new Map<Bucket, VerifiedBucketRow>();
+    for (const row of rows) {
+      const bucket = byDimension.get(bucketKey(row.item_novelty, row.representation, row.context, row.method));
+      const refs = new Map(row.evidence_refs.map(ref => [ref.ref, ref.rev]));
+      if (!bucket || row.state !== 'known' || row.uncertainty.kind !== 'interval' ||
+          row.evidence_refs.length !== bucket.attempts.size || refs.size !== bucket.attempts.size ||
+          ![...bucket.attempts].every(([ref, { event }]) => refs.get(ref) === event.rev) || matched.has(bucket)) break;
+      matched.set(bucket, { bucket, row });
+    }
+    if (matched.size === rows.length && matched.size === byDimension.size) verified.set(concept, [...matched.values()]);
   }
   return verified;
 }
@@ -208,11 +205,8 @@ function newer(attempt: Attempt, latest: Attempt | undefined, conceptId: string)
   return aWeak !== lWeak ? aWeak : attempt.anchor.itemId.localeCompare(latest.anchor.itemId) > 0;
 }
 
-function selectEffectiveBucket(conceptId: string, entries: readonly VerifiedBucketRow[], latest: Attempt, latestBucket: Bucket): VerifiedBucketRow {
-  if (entries.length === 1) return entries[0]!;
-  if (eventKcIsWeak(latest.event, conceptId, MASTERY_CROSSING_PROBABILITY)) {
-    return entries.find(e => e.bucket.dimensions === latestBucket.dimensions) ?? entries[0]!;
-  }
+function selectEffectiveBucket(entries: readonly VerifiedBucketRow[], latest: VerifiedBucketRow, weak: boolean) {
+  if (entries.length === 1 || weak) return latest;
   const byContext = new Map<string, VerifiedBucketRow>();
   for (const entry of entries) {
     const held = byContext.get(entry.bucket.contextKey);
@@ -221,54 +215,108 @@ function selectEffectiveBucket(conceptId: string, entries: readonly VerifiedBuck
   return [...byContext.values()].reduce((weakest, entry) => ((entry.row.r_now ?? 1) < (weakest.row.r_now ?? 1) ? entry : weakest));
 }
 
-function projectConcept(conceptId: string, entries: readonly VerifiedBucketRow[], scope: TextbookMasteryScope, allowed: (ref: BusWitness) => boolean) {
+function conceptHistory(conceptId: string, entries: readonly VerifiedBucketRow[], scope: TextbookMasteryScope,
+  allowed: (ref: BusWitness) => boolean) {
   const now = Date.parse(scope.asOf);
-  if (entries.some(({ row }) => row.state !== 'known' || row.r_now === undefined || !(row.r_now >= 0 && row.r_now <= 1) ||
+  if (entries.some(({ row }) => row.r_now === undefined || !(row.r_now >= 0 && row.r_now <= 1) ||
       (row.crossing_at !== undefined && !(Date.parse(row.crossing_at) >= now)))) return null;
-  let latest: Attempt | undefined;
-  let latestBucket: Bucket | undefined;
+  let latest: { attempt: Attempt; entry: VerifiedBucketRow } | undefined;
   const allAttempts: Attempt[] = [];
   const latestByQuestion = new Map<string, Attempt>();
-  for (const { bucket } of entries) {
-    for (const attempt of bucket.attempts.values()) {
+  for (const entry of entries) {
+    for (const attempt of entry.bucket.attempts.values()) {
+      if (!attemptWitnesses(attempt).every(allowed)) return null;
       allAttempts.push(attempt);
-      if (newer(attempt, latest, conceptId)) { latest = attempt; latestBucket = bucket; }
+      if (newer(attempt, latest?.attempt, conceptId)) latest = { attempt, entry };
       const q = attempt.anchor.question;
       const qKey = q.type === 'activity.workbookPaper' || q.type === 'activity.retentionPaper' ? `${q.id}#${attempt.anchor.itemId}` : q.id;
       if (newer(attempt, latestByQuestion.get(qKey), conceptId)) latestByQuestion.set(qKey, attempt);
     }
   }
-  if (!latest || !latestBucket) return null;
-  const { row } = selectEffectiveBucket(conceptId, entries, latest, latestBucket);
-  let error: Attempt | undefined;
-  let stable: Attempt | undefined;
-  for (const attempt of latestByQuestion.values()) {
-    if (eventKcIsWeak(attempt.event, conceptId, MASTERY_CROSSING_PROBABILITY)) {
-      if (newer(attempt, error, conceptId)) error = attempt;
-      continue;
+  if (!latest) return null;
+  const isWeak = eventKcIsWeak(latest.attempt.event, conceptId, MASTERY_CROSSING_PROBABILITY);
+  const { row } = selectEffectiveBucket(entries, latest.entry, isWeak);
+  const state = classifyMasteryState({ isWeak, retrievability: row.r_now!, crossingAt: row.crossing_at, nowMs: now });
+
+  function selectAnchor(): TextbookMasteryAnchor | undefined {
+    let error: Attempt | undefined;
+    let stable: Attempt | undefined;
+    for (const attempt of latestByQuestion.values()) {
+      if (eventKcIsWeak(attempt.event, conceptId, MASTERY_CROSSING_PROBABILITY)) {
+        if (newer(attempt, error, conceptId)) error = attempt;
+        continue;
+      }
+      const { priorStable, question, submission } = attempt.anchor;
+      if (!priorStable?.conceptIds.includes(conceptId) || !newer(attempt, stable, conceptId)) continue;
+      const { basis } = priorStable;
+      if (basis.some(r => witnessKey(r) === witnessKey(question)) && basis.some(r => witnessKey(r) === witnessKey(submission)) &&
+          basis.some(r => r.id === conceptId) && basis.some(r => r.type === 'activity.retentionPosttest') &&
+          new Set(basis.filter(r => isAttemptEvidenceType(r.type)).map(r => r.id)).size >= 2 &&
+          basis.every(r => isLocalMasteryWitness(r, scope) && allowed(r))) stable = attempt;
     }
-    const { priorStable, question, submission } = attempt.anchor;
-    if (!priorStable?.conceptIds.includes(conceptId) || !newer(attempt, stable, conceptId)) continue;
-    const { basis } = priorStable;
-    if (basis.some(r => witnessKey(r) === witnessKey(question)) && basis.some(r => witnessKey(r) === witnessKey(submission)) &&
-        basis.some(r => r.id === conceptId) && basis.some(r => r.type === 'activity.retentionPosttest') &&
-        new Set(basis.filter(r => isAttemptEvidenceType(r.type)).map(r => r.id)).size >= 2 &&
-        basis.every(r => isLocalMasteryWitness(r, scope) && allowed(r))) stable = attempt;
+    const selected = state === 'fragile' ? error : stable ?? error;
+    if (!selected) return;
+    const { submission, itemId, href } = selected.anchor;
+    return {
+      kind: selected === error ? 'recent-error' : 'prior-stable',
+      submissionId: submission.id, submissionRev: submission.rev, occurredAt: selected.event.occurred_at, itemId, href,
+    };
+  }
+  return { conceptId, state, anchor: selectAnchor(), row, attempts: allAttempts };
+}
+
+type Projection = { concept: TextbookMasteryConcept; detail: VerifiedConceptMasteryDetail };
+function projectConcept(history: NonNullable<ReturnType<typeof conceptHistory>>, belief?: CognitionBeliefSummary): Projection {
+  const { conceptId, state, anchor, row, attempts } = history;
+  const crossingAt = belief?.control_state?.crossing_at ?? row.crossing_at;
+  const canonicalOrigin = deriveCanonicalOrigin(belief?.env_policy);
+  const priorBelief = extractPriorBeliefMeta(belief);
+  const policy = belief?.env_policy ? { envPolicy: belief.env_policy } : {};
+  const crossing = crossingAt ? { crossingAt } : {};
+  return {
+    concept: {
+      conceptId, state, ...(anchor ? { anchor } : {}), ...policy, ...crossing,
+      ...(belief ? { retrievability: belief.r_now ?? row.r_now! } : {}),
+      ...(canonicalOrigin ? { canonicalOrigin } : {}),
+    },
+    detail: {
+      retrievability: row.r_now!, ...(row.crossing_at ? { crossingAt: row.crossing_at } : {}), attempts, ...crossing, ...policy,
+      ...(belief?.control_state ? { controlState: belief.control_state } : {}),
+      ...(priorBelief ? { priorBelief } : {}),
+    },
+  };
+}
+
+function calculationEvidence(scope: TextbookMasteryScope, buckets: ReadonlyMap<string, ConceptBuckets | null>,
+  batch: TextbookMasteryEvidenceBatch | null) {
+  const eventConcepts = new Map<ScoredEvent, string[]>();
+  const usedWitnesses: BusWitness[] = [];
+  const stabilityWitnesses: BusWitness[] = [];
+  for (const [concept, byDimension] of buckets) {
+    byDimension?.forEach(({ attempts }) => {
+      for (const attempt of attempts.values()) {
+        const selected = eventConcepts.get(attempt.event);
+        if (selected) selected.push(concept);
+        else {
+          eventConcepts.set(attempt.event, [concept]);
+          usedWitnesses.push(...attemptWitnesses(attempt));
+          stabilityWitnesses.push(...(attempt.anchor.priorStable?.basis.filter(ref => isLocalMasteryWitness(ref, scope)) ?? []));
+        }
+      }
+    });
   }
 
-  const state = classifyMasteryState({ isWeak: eventKcIsWeak(latest.event, conceptId, MASTERY_CROSSING_PROBABILITY), retrievability: row.r_now!, crossingAt: row.crossing_at, nowMs: now });
-  const selected = state === 'fragile' ? error : stable ?? error;
-  const concept: TextbookMasteryConcept = selected
-    ? {
-        conceptId, state,
-        anchor: {
-          kind: eventKcIsWeak(selected.event, conceptId, MASTERY_CROSSING_PROBABILITY) ? 'recent-error' : 'prior-stable',
-          submissionId: selected.anchor.submission.id, submissionRev: selected.anchor.submission.rev,
-          occurredAt: selected.event.occurred_at, itemId: selected.anchor.itemId, href: selected.anchor.href,
-        },
-      }
-    : { conceptId, state };
-  return { concept, detail: { retrievability: row.r_now!, ...(row.crossing_at ? { crossingAt: row.crossing_at } : {}), attempts: allAttempts } };
+  const events = [...eventConcepts];
+  const assistedOmissions = (batch?.slice.omissions ?? []) as readonly SliceOmission[];
+  const cutoff = Date.parse(scope.asOf);
+  for (const ev of batch?.slice.events ?? []) {
+    if (ev.help_level === 'independent' || ev.help_level === 'unknown' || ev.exam_pacing || ev.exam_pacing_item ||
+        !(Date.parse(ev.occurred_at) <= cutoff) || eventIsOmitted(ev, assistedOmissions)) continue;
+    const linked = (eventAttributedKcIds(ev) ?? ev.concept_ids).filter(id => Boolean(buckets.get(id)?.size));
+    if (linked.length) events.push([ev, linked]);
+  }
+
+  return { events, hasIndependent: eventConcepts.size > 0, calculationWitnesses: uniqueWitnesses(usedWitnesses), stabilityWitnesses };
 }
 
 export async function readConceptMastery(
@@ -282,36 +330,7 @@ export async function readConceptMastery(
   const batch = method && conceptIds.size ? evidence : null;
   const coveredBuckets = batch ? evidenceBuckets(batch, scope, conceptIds) : null;
   const buckets = coveredBuckets ?? new Map<string, ConceptBuckets | null>();
-
-  const eventConcepts = new Map<ScoredEvent, string[]>();
-  const usedWitnesses: BusWitness[] = [];
-  const stabilityWitnesses: BusWitness[] = [];
-  for (const [concept, byDimension] of buckets) {
-    if (!byDimension) continue;
-    for (const bucket of byDimension.values()) {
-      for (const attempt of bucket.attempts.values()) {
-        const selected = eventConcepts.get(attempt.event);
-        if (selected) selected.push(concept);
-        else {
-          eventConcepts.set(attempt.event, [concept]);
-          usedWitnesses.push(...attemptWitnesses(attempt));
-          stabilityWitnesses.push(...(attempt.anchor.priorStable?.basis.filter(ref => isLocalMasteryWitness(ref, scope)) ?? []));
-        }
-      }
-    }
-  }
-
-  const events = [...eventConcepts];
-  const assistedOmissions = (batch?.slice.omissions ?? []) as readonly SliceOmission[];
-  const cutoff = Date.parse(scope.asOf);
-  for (const ev of batch?.slice.events ?? []) {
-    if (ev.help_level === 'independent' || ev.help_level === 'unknown' || ev.exam_pacing || ev.exam_pacing_item ||
-        !(Date.parse(ev.occurred_at) <= cutoff) || eventIsOmitted(ev, assistedOmissions)) continue;
-    const linked = (eventAttributedKcIds(ev) ?? ev.concept_ids).filter(id => Boolean(buckets.get(id)?.size));
-    if (linked.length) events.push([ev, linked]);
-  }
-
-  const calculationWitnesses = uniqueWitnesses(usedWitnesses);
+  const { events, hasIndependent, calculationWitnesses, stabilityWitnesses } = calculationEvidence(scope, buckets, batch);
   const batchV2 = batch?.slice as Partial<CanonicalEvidenceSliceV2> | undefined;
   const projectedEvents: EvidenceEventV1[] = events.map(([event, concept_ids]) => {
     const originalCount = new Set(event.concept_ids).size;
@@ -327,44 +346,23 @@ export async function readConceptMastery(
     constraints: batch?.slice.constraints ?? { budget_min: null, locks: [], deadlines: [] },
     candidate_pool: batch?.slice.candidate_pool ?? [],
   });
-  const result = batch && method && eventConcepts.size
+  const result = batch && method && hasIndependent
     ? await evaluator.derive(scope, method, wireSlice as unknown as CanonicalEvidenceSliceV1, calculationWitnesses) : null;
   const beliefsByKc = indexBeliefsByKc(result);
   const witnesses = uniqueWitnesses([...displayWitnesses, ...calculationWitnesses, ...stabilityWitnesses]);
   const current = new Set((witnesses.length ? await evaluator.reopen(scope, witnesses) : []).map(witnessKey));
   const allowed = (ref: BusWitness) => current.has(witnessKey(ref));
 
-  const projections = new Map<string, TextbookMasteryConcept>();
-  const details = new Map<string, VerifiedConceptMasteryDetail>();
+  const projections = new Map<string, Projection>();
   for (const [concept, entries] of verifiedRows(result, version, buckets)) {
-    if (!entries.every(({ bucket }) => [...bucket.attempts.values()].every(a => attemptWitnesses(a).every(allowed)))) continue;
-    const projected = projectConcept(concept, entries, scope, allowed);
-    if (!projected) continue;
-    const belief = beliefsByKc.get(concept);
-    const crossingAt = belief?.control_state?.crossing_at ?? projected.detail.crossingAt;
-    const retrievability = belief?.r_now ?? (belief ? projected.detail.retrievability : undefined);
-    const canonicalOrigin = deriveCanonicalOrigin(belief?.env_policy);
-    const priorBelief = extractPriorBeliefMeta(belief);
-    projections.set(concept, {
-      ...projected.concept,
-      ...(belief?.env_policy ? { envPolicy: belief.env_policy } : {}),
-      ...(crossingAt ? { crossingAt } : {}),
-      ...(retrievability !== undefined ? { retrievability } : {}),
-      ...(canonicalOrigin ? { canonicalOrigin } : {}),
-    });
-    details.set(concept, {
-      ...projected.detail,
-      ...(crossingAt ? { crossingAt } : {}),
-      ...(belief?.env_policy ? { envPolicy: belief.env_policy } : {}),
-      ...(belief?.control_state ? { controlState: belief.control_state } : {}),
-      ...(priorBelief ? { priorBelief } : {}),
-    });
+    const history = conceptHistory(concept, entries, scope, allowed);
+    if (history) projections.set(concept, projectConcept(history, beliefsByKc.get(concept)));
   }
 
   return {
     allowed,
-    detail: (conceptId: string): VerifiedConceptMasteryDetail | undefined => details.get(conceptId),
-    concept: (conceptId: string): TextbookMasteryConcept => projections.get(conceptId) ?? {
+    detail: (conceptId: string): VerifiedConceptMasteryDetail | undefined => projections.get(conceptId)?.detail,
+    concept: (conceptId: string): TextbookMasteryConcept => projections.get(conceptId)?.concept ?? {
       conceptId, state: 'unknown',
       reason: coveredBuckets && !coveredBuckets.has(conceptId) &&
         (!batch?.slice.omissions?.length || batch.completeConceptIds?.includes(conceptId))

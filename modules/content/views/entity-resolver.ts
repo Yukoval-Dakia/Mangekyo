@@ -112,8 +112,8 @@ const DEFAULTS = {
 } as const;
 
 const roundScore = (value: number) => Math.round(Math.max(0, Math.min(1, value)) * SCORE_SCALE) / SCORE_SCALE;
-const isEntityRevoked = (entity: ResolvableEntityInput, revokedIds?: ReadonlySet<FactId>) =>
-  entity.revoked === true || revokedIds?.has(entity.id) === true;
+const isEligible = (entity: ResolvableEntityInput, purpose?: string, revokedIds?: ReadonlySet<FactId>) =>
+  entity.revoked !== true && revokedIds?.has(entity.id) !== true && purposeAllowed(entity.purpose, purpose);
 const isValidEmbedding = (emb: EntityEmbedding | null | undefined): emb is EntityEmbedding =>
   Boolean(
     emb &&
@@ -127,8 +127,6 @@ const isValidEmbedding = (emb: EntityEmbedding | null | undefined): emb is Entit
 const nameKindLabel = (matchedBy: 'canonical' | 'alias') => (matchedBy === 'canonical' ? '规范名' : '别名');
 const sortCandidates = (candidates: Iterable<EntityResolutionCandidate>) =>
   [...candidates].sort((l, r) => r.score - l.score || r.lexicalScore - l.lexicalScore || compareText(l.entityId, r.entityId));
-const fuseScores = (lexical: number, embedding: number | null, weights: { readonly lexical: number; readonly embedding: number }) =>
-  embedding === null ? roundScore(lexical) : roundScore(lexical * weights.lexical + embedding * weights.embedding);
 
 export function cosineSimilarity(left: EntityEmbedding | null | undefined, right: EntityEmbedding | null | undefined): number | null {
   if (
@@ -154,7 +152,10 @@ function buildNgramBag(chars: readonly string[], unigramOnly: boolean) {
 }
 
 export function lexicalNgramDice(leftName: string, rightName: string): number {
-  const [leftNorm, rightNorm] = [normalizeKnowledgeName(leftName), normalizeKnowledgeName(rightName)];
+  return normalizedNgramDice(normalizeKnowledgeName(leftName), normalizeKnowledgeName(rightName));
+}
+
+function normalizedNgramDice(leftNorm: string, rightNorm: string) {
   if (!leftNorm || !rightNorm) return 0;
   if (leftNorm === rightNorm) return 1;
   const [leftChars, rightChars] = [
@@ -169,7 +170,7 @@ export function lexicalNgramDice(leftName: string, rightName: string): number {
   return roundScore((2 * overlap) / (leftBag.total + rightBag.total));
 }
 
-function resolveWeights(lexicalWeight?: number, embeddingWeight?: number) {
+function resolveWeights({ lexicalWeight, embeddingWeight }: EntityResolutionThresholds) {
   const lex = lexicalWeight !== undefined && Number.isFinite(lexicalWeight) && lexicalWeight >= 0 ? lexicalWeight : DEFAULTS.lexicalWeight;
   const emb =
     embeddingWeight !== undefined && Number.isFinite(embeddingWeight) && embeddingWeight >= 0 ? embeddingWeight : DEFAULTS.embeddingWeight;
@@ -203,63 +204,97 @@ export function followEntityRedirect(id: FactId, entityById: ReadonlyMap<FactId,
   }
 }
 
-const entityNameEntries = (entity: ResolvableEntityInput): EntityNameEntry[] =>
-  [[entity.canonicalName, 'canonical'] as const, ...(entity.aliases ?? []).map(alias => [alias, 'alias'] as const)].flatMap(
-    ([name, matchedBy]) => {
-      const normalized = normalizeKnowledgeName(name);
-      return normalized ? [{ name, normalized, matchedBy }] : [];
-    },
-  );
+function nameEntries(canonical: string, aliases?: readonly string[]) {
+  const entries: EntityNameEntry[] = [];
+  const add = (name: string, matchedBy: EntityNameEntry['matchedBy']) => {
+    const normalized = normalizeKnowledgeName(name);
+    if (normalized) entries.push({ name, normalized, matchedBy });
+  };
+  // Both exact and n-gram ties retain the first match, so the canonical name must precede aliases.
+  add(canonical, 'canonical');
+  for (const alias of aliases ?? []) add(alias, 'alias');
+  return entries;
+}
 
-function bestLexicalMatch(leftNames: readonly string[], rightEntries: readonly EntityNameEntry[], fallbackName: string) {
-  let best = { score: 0, matchedName: fallbackName, matchedBy: 'canonical' as 'canonical' | 'alias' };
-  for (const entry of rightEntries) {
-    for (const q of leftNames) {
-      const sim = lexicalNgramDice(q, entry.name);
-      if (sim > best.score || (sim === best.score && entry.matchedBy === 'canonical' && best.matchedBy === 'alias'))
-        best = { score: sim, matchedName: entry.name, matchedBy: entry.matchedBy };
+type NameMatch = Pick<EntityNameEntry, 'name' | 'matchedBy'> & { readonly score: number; readonly exact: boolean };
+function exactMatch(names: ReadonlySet<string>, entries: readonly EntityNameEntry[]): NameMatch | undefined {
+  const hit = entries.find(entry => names.has(entry.normalized));
+  return hit && { ...hit, score: 1, exact: true };
+}
+
+function bestLexicalMatch(left: readonly EntityNameEntry[], right: readonly EntityNameEntry[], fallbackName: string) {
+  let best: NameMatch = { score: 0, name: fallbackName, matchedBy: 'canonical', exact: false };
+  for (const { name, normalized, matchedBy } of right) {
+    for (const query of left) {
+      const score = normalizedNgramDice(query.normalized, normalized);
+      if (score > best.score) best = { score, name, matchedBy, exact: false };
     }
   }
   return best;
 }
 
-function recordCandidate(
-  map: Map<FactId, EntityResolutionCandidate>,
-  target: ResolvableEntityInput,
-  score: number,
-  lexicalScore: number,
-  embeddingScore: number | null,
-  embedding: EntityEmbedding | null | undefined,
-  matchedName: string,
-  matchedBy: 'canonical' | 'alias',
-  redirectChain: readonly FactId[],
-  reasons: readonly string[],
+function scoreMatch(match: NameMatch, embeddingScore: number | null, weights: ReturnType<typeof resolveWeights>) {
+  const lexicalScore = match.score;
+  const score = match.exact || embeddingScore === null
+    ? lexicalScore
+    : roundScore(lexicalScore * weights.lexical + embeddingScore * weights.embedding);
+  return { score, lexicalScore, embeddingScore };
+}
+
+function preferredMatch(next: EntityResolutionCandidate, prev?: EntityResolutionCandidate) {
+  if (!prev || next.score !== prev.score) return next.score > (prev?.score ?? -1);
+  if (next.lexicalScore !== prev.lexicalScore) return next.lexicalScore > prev.lexicalScore;
+  if (next.redirectChain.length !== prev.redirectChain.length) return next.redirectChain.length < prev.redirectChain.length;
+  if (next.matchedBy !== prev.matchedBy) return next.matchedBy === 'canonical';
+  return compareText(next.matchedName, prev.matchedName) < 0;
+}
+
+function rankEntityMatches(
+  query: ResolveKnowledgeEntityQuery,
+  queryNames: readonly EntityNameEntry[],
+  eligible: readonly EligibleEntry[],
 ) {
-  const cand: EntityResolutionCandidate = {
-    entityId: target.id,
-    canonicalName: target.canonicalName,
-    kind: target.kind,
-    score,
-    lexicalScore,
-    embeddingScore,
-    ...compact({ embeddingModel: embeddingScore !== null && embedding ? embedding.model.trim() : undefined }),
-    matchedName,
-    matchedBy,
-    redirectChain,
-    reasons,
+  if (!queryNames.length) return { exact: false, ranked: [] };
+  const weights = resolveWeights(query.thresholds ?? {});
+  const byTarget = new Map<FactId, EntityResolutionCandidate>();
+  const record = ({ entry, target, redirectChain }: EligibleEntry, match: NameMatch) => {
+    const { name: matchedName, matchedBy } = match;
+    const embedding = target.embedding ?? entry.embedding;
+    const scores = scoreMatch(match, cosineSimilarity(query.embedding, embedding), weights);
+    const { score, lexicalScore, embeddingScore } = scores;
+    const label = nameKindLabel(matchedBy);
+    const redirect = redirectChain.length ? [`已沿 merged_into 链归位至「${target.canonicalName}」`] : [];
+    const fusion = match.exact ? '' : `，融合分 ${score.toFixed(3)}`;
+    const semantic = embeddingScore !== null && embedding
+      ? [`语义向量(${embedding.model})余弦相似度 ${embeddingScore.toFixed(3)}${fusion}`] : [];
+    const candidate: EntityResolutionCandidate = {
+      entityId: target.id,
+      canonicalName: target.canonicalName,
+      kind: target.kind,
+      ...scores,
+      ...compact({ embeddingModel: embeddingScore !== null && embedding ? embedding.model.trim() : undefined }),
+      matchedName,
+      matchedBy,
+      redirectChain,
+      reasons: match.exact
+        ? [`${label}精确命中「${matchedName}」`, ...redirect, ...semantic]
+        : [`${label}「${matchedName}」字符 n-gram 相似度 ${lexicalScore.toFixed(3)}`, ...semantic, ...redirect],
+    };
+    if (preferredMatch(candidate, byTarget.get(target.id))) byTarget.set(target.id, candidate);
   };
-  const prev = map.get(cand.entityId);
-  const better =
-    !prev || cand.score !== prev.score
-      ? cand.score > (prev?.score ?? -1)
-      : cand.lexicalScore !== prev.lexicalScore
-        ? cand.lexicalScore > prev.lexicalScore
-        : cand.redirectChain.length !== prev.redirectChain.length
-          ? cand.redirectChain.length < prev.redirectChain.length
-          : cand.matchedBy !== prev.matchedBy
-            ? cand.matchedBy === 'canonical'
-            : compareText(cand.matchedName, prev.matchedName) < 0;
-  if (better) map.set(cand.entityId, cand);
+  const names = new Set(queryNames.map(name => name.normalized));
+  const pending = [];
+  for (const row of eligible) {
+    const entries = nameEntries(row.entry.canonicalName, row.entry.aliases);
+    const exact = exactMatch(names, entries);
+    if (exact) record(row, exact);
+    else if (!byTarget.size) pending.push({ row, entries });
+  }
+  const exact = byTarget.size > 0;
+  if (!exact) {
+    for (const { row, entries } of pending) record(row, bestLexicalMatch(queryNames, entries, row.entry.canonicalName));
+  }
+  return { exact, ranked: sortCandidates(byTarget.values()) };
 }
 
 /** Deterministic 3-stage entity resolution: exact link (with redirect) -> hybrid recall -> threshold decision. */
@@ -268,124 +303,86 @@ export function resolveKnowledgeEntity(
   entities: readonly ResolvableEntityInput[],
 ): EntityResolutionResult {
   const normalizedQuery = normalizeKnowledgeName(query.name);
-  const queryNames = [query.name, ...(query.aliases ?? [])]
-    .map(raw => ({ raw, normalized: normalizeKnowledgeName(raw) }))
-    .filter(i => i.normalized.length > 0);
-  const [queryNormalizedSet, queryRaw] = [new Set(queryNames.map(i => i.normalized)), queryNames.map(i => i.raw)];
+  const queryNames = nameEntries(query.name, query.aliases);
   const requiredPurpose = query.requiredPurpose?.trim() || undefined;
   const {
     semanticLink = DEFAULTS.semanticLink,
     disambiguation = DEFAULTS.disambiguation,
     ambiguityMargin = DEFAULTS.ambiguityMargin,
-    maxCandidates: rawMax = DEFAULTS.maxCandidates,
-    lexicalWeight,
-    embeddingWeight,
+    maxCandidates = DEFAULTS.maxCandidates,
   } = query.thresholds ?? {};
-  const [maxCandidates, weights, entityById] = [
-    Math.max(1, Math.floor(rawMax)),
-    resolveWeights(lexicalWeight, embeddingWeight),
-    indexLatestById(entities),
-  ];
+  const entityById = indexLatestById(entities);
   let excludedCount = 0;
   const eligibleEntries: EligibleEntry[] = [];
+  const allowed = (entity: ResolvableEntityInput) => isEligible(entity, requiredPurpose, query.revokedIds);
   for (const entry of entityById.values()) {
     if (entry.kind !== query.kind) continue;
-    const redirected = followEntityRedirect(entry.id, entityById);
-    if (redirected.cycleDetected || redirected.kindMismatch || !redirected.finalEntity) continue;
-    const target = redirected.finalEntity;
-    if (
-      [...redirected.redirectChain.map(hopId => entityById.get(hopId)!), target].some(
-        n => isEntityRevoked(n, query.revokedIds) || !purposeAllowed(n.purpose, requiredPurpose),
-      )
-    ) {
+    const { finalEntity: target, redirectChain } = followEntityRedirect(entry.id, entityById);
+    if (!target) continue;
+    if (!redirectChain.every(id => allowed(entityById.get(id)!)) || !allowed(target)) {
       excludedCount += 1;
       continue;
     }
-    eligibleEntries.push({ entry, target, redirectChain: redirected.redirectChain });
+    eligibleEntries.push({ entry, target, redirectChain });
   }
-  const makeResult = (
-    decision: EntityResolutionDecision,
-    targetId: FactId | null,
-    score: number,
-    redirectChain: readonly FactId[],
-    candidates: readonly EntityResolutionCandidate[],
-    reasons: readonly string[],
-  ): EntityResolutionResult => ({
-    decision,
-    queryName: query.name,
-    normalizedQuery,
-    targetId,
-    score,
-    redirectChain,
-    candidates,
-    reasons,
-    excludedCount,
-  });
-  if (!queryNormalizedSet.size) return makeResult('create_new', null, 0, [], [], ['查询名称为空，无法匹配现有实体']);
-  const redirectReason = (chain: readonly FactId[], target: ResolvableEntityInput) =>
-    chain.length ? [`已沿 merged_into 链归位至「${target.canonicalName}」`] : [];
-  const exactByTarget = new Map<FactId, EntityResolutionCandidate>();
-  for (const { entry, target, redirectChain } of eligibleEntries) {
-    const matched = entityNameEntries(entry).find(item => queryNormalizedSet.has(item.normalized));
-    if (!matched) continue;
-    const emb = target.embedding ?? entry.embedding;
-    const embScore = cosineSimilarity(query.embedding, emb);
-    recordCandidate(exactByTarget, target, 1, 1, embScore, emb, matched.name, matched.matchedBy, redirectChain, [
-      `${nameKindLabel(matched.matchedBy)}精确命中「${matched.name}」`,
-      ...redirectReason(redirectChain, target),
-      ...(embScore !== null && emb ? [`语义向量(${emb.model})余弦相似度 ${embScore.toFixed(3)}`] : []),
+  const { exact, ranked } = rankEntityMatches(query, queryNames, eligibleEntries);
+  const [top1, top2] = ranked;
+  const score = top1?.score ?? 0;
+  const bounded = ranked.slice(0, Math.max(1, Math.floor(maxCandidates)));
+  const result = (decision: EntityResolutionDecision, reasons: readonly string[], candidates = bounded): EntityResolutionResult => {
+    const linked = decision === 'exact_link' || decision === 'semantic_link' ? top1 : undefined;
+    return {
+      decision,
+      queryName: query.name,
+      normalizedQuery,
+      targetId: linked?.entityId ?? null,
+      score,
+      redirectChain: linked?.redirectChain ?? [],
+      candidates,
+      reasons,
+      excludedCount,
+    };
+  };
+  if (!queryNames.length) return result('create_new', ['查询名称为空，无法匹配现有实体']);
+  if (exact && top1) {
+    if (!top2) return result('exact_link', top1.reasons, ranked);
+    return result('needs_agent_disambiguation', [
+      `发现 ${ranked.length} 个不同规范实体精确撞名，需交由上下文裁决`,
     ]);
   }
-  if (exactByTarget.size === 1) {
-    const [winner] = exactByTarget.values();
-    return makeResult('exact_link', winner!.entityId, 1, winner!.redirectChain, [winner!], winner!.reasons);
-  }
-  if (exactByTarget.size > 1) {
-    return makeResult('needs_agent_disambiguation', null, 1, [], sortCandidates(exactByTarget.values()).slice(0, maxCandidates), [
-      `发现 ${exactByTarget.size} 个不同规范实体精确撞名，需交由上下文裁决`,
-    ]);
-  }
-  const candidateByTarget = new Map<FactId, EntityResolutionCandidate>();
-  for (const { entry, target, redirectChain } of eligibleEntries) {
-    const lex = bestLexicalMatch(queryRaw, entityNameEntries(entry), entry.canonicalName);
-    const emb = target.embedding ?? entry.embedding;
-    const embScore = cosineSimilarity(query.embedding, emb);
-    const score = fuseScores(lex.score, embScore, weights);
-    recordCandidate(candidateByTarget, target, score, lex.score, embScore, emb, lex.matchedName, lex.matchedBy, redirectChain, [
-      `${nameKindLabel(lex.matchedBy)}「${lex.matchedName}」字符 n-gram 相似度 ${lex.score.toFixed(3)}`,
-      ...(embScore !== null && emb ? [`语义向量(${emb.model})余弦相似度 ${embScore.toFixed(3)}，融合分 ${score.toFixed(3)}`] : []),
-      ...redirectReason(redirectChain, target),
-    ]);
-  }
-  const ranked = sortCandidates(candidateByTarget.values());
-  const [[top1, top2], bounded] = [ranked, ranked.slice(0, maxCandidates)];
   if (top1 && top1.score >= semanticLink) {
     const clear =
       !top2 ||
       top2.score < disambiguation ||
       Math.round((top1.score - top2.score) * SCORE_SCALE) >= Math.round(ambiguityMargin * SCORE_SCALE);
     return clear
-      ? makeResult('semantic_link', top1.entityId, top1.score, top1.redirectChain, bounded, [
+      ? result('semantic_link', [
           ...top1.reasons,
           `最高分 ${top1.score.toFixed(3)} >= 语义直连阈值 ${semanticLink.toFixed(2)}`,
         ])
-      : makeResult('needs_agent_disambiguation', null, top1.score, [], bounded, [
+      : result('needs_agent_disambiguation', [
           `前两名候选得分接近（${top1.score.toFixed(3)} vs ${top2!.score.toFixed(3)}，差值 < ${ambiguityMargin.toFixed(2)}），需交由上下文裁决`,
         ]);
   }
   if (top1 && top1.score >= disambiguation) {
-    return makeResult('needs_agent_disambiguation', null, top1.score, [], bounded, [
+    return result('needs_agent_disambiguation', [
       `最高分 ${top1.score.toFixed(3)} 落在消歧区间 [${disambiguation.toFixed(2)}, ${semanticLink.toFixed(2)})，需交由上下文裁决`,
     ]);
   }
-  return makeResult(
+  return result(
     'create_new',
-    null,
-    top1?.score ?? 0,
-    [],
+    [`最高分 ${score.toFixed(3)} 低于消歧阈值 ${disambiguation.toFixed(2)}，建议新建规范实体`],
     bounded.filter(c => c.score > 0),
-    [`最高分 ${(top1?.score ?? 0).toFixed(3)} 低于消歧阈值 ${disambiguation.toFixed(2)}，建议新建规范实体`],
   );
+}
+
+function mergeRecommendation(left: ResolvableEntityInput, right: ResolvableEntityInput) {
+  const priority =
+    (right.referenceCount ?? 0) - (left.referenceCount ?? 0) ||
+    (right.aliases?.length ?? 0) - (left.aliases?.length ?? 0) ||
+    compareText(left.id, right.id);
+  const [keep, merge] = priority <= 0 ? [left, right] : [right, left];
+  return { recommendedKeepId: keep.id, recommendedMergeId: merge.id };
 }
 
 /** Batch duplicate scan across sources. Skips redirected/revoked/out-of-purpose nodes. */
@@ -393,20 +390,15 @@ export function findDuplicateEntityCandidates(
   entities: readonly ResolvableEntityInput[],
   options: DuplicateEntityScanOptions = {},
 ): DuplicateEntityCandidate[] {
-  const [minScore, requiredPurpose, weights] = [
-    options.minScore ?? DEFAULTS.duplicateMinScore,
-    options.requiredPurpose?.trim() || undefined,
-    resolveWeights(options.lexicalWeight, options.embeddingWeight),
-  ];
-  const [allowedKinds, activeByKind] = [
-    options.kinds ? new Set(options.kinds) : null,
-    new Map<KnowledgeEntityKind, ResolvableEntityInput[]>(),
-  ];
+  const minScore = options.minScore ?? DEFAULTS.duplicateMinScore;
+  const requiredPurpose = options.requiredPurpose?.trim() || undefined;
+  const weights = resolveWeights(options);
+  const allowedKinds = options.kinds ? new Set(options.kinds) : null;
+  const activeByKind = new Map<KnowledgeEntityKind, ResolvableEntityInput[]>();
   for (const entity of indexLatestById(entities).values()) {
     if (
       entityRedirectTarget(entity) !== null ||
-      isEntityRevoked(entity, options.revokedIds) ||
-      !purposeAllowed(entity.purpose, requiredPurpose) ||
+      !isEligible(entity, requiredPurpose, options.revokedIds) ||
       (allowedKinds && !allowedKinds.has(entity.kind))
     )
       continue;
@@ -414,29 +406,20 @@ export function findDuplicateEntityCandidates(
   }
   const duplicates: DuplicateEntityCandidate[] = [];
   for (const [kind, bucket] of activeByKind) {
-    const sorted = [...bucket].sort((a, b) => compareText(a.id, b.id));
-    for (let i = 0; i < sorted.length; i++) {
-      const left = sorted[i]!;
-      const leftEntries = entityNameEntries(left);
-      const [leftRaw, leftNorm] = [leftEntries.map(e => e.name), new Set(leftEntries.map(e => e.normalized))];
-      for (let j = i + 1; j < sorted.length; j++) {
-        const right = sorted[j]!;
-        const rightEntries = entityNameEntries(right);
-        const exactHit = rightEntries.find(item => leftNorm.has(item.normalized));
-        const [lexicalScore, embeddingScore] = [
-          exactHit ? 1 : bestLexicalMatch(leftRaw, rightEntries, right.canonicalName).score,
-          cosineSimilarity(left.embedding, right.embedding),
-        ];
-        const score = exactHit ? 1 : fuseScores(lexicalScore, embeddingScore, weights);
-        if (score < minScore) continue;
-        const [ls, rs] = [left.sourceKind?.trim() || undefined, right.sourceKind?.trim() || undefined];
-        const sources = [...new Set([ls, rs].filter((v): v is string => Boolean(v)))].sort(compareText);
-        const crossSource = Boolean(ls && rs && ls !== rs);
-        const diff =
-          (right.referenceCount ?? 0) - (left.referenceCount ?? 0) ||
-          (right.aliases?.length ?? 0) - (left.aliases?.length ?? 0) ||
-          compareText(left.id, right.id);
-        const [keep, merge] = diff <= 0 ? [left, right] : [right, left];
+    bucket.sort((a, b) => compareText(a.id, b.id));
+    const names = bucket.map(entity => nameEntries(entity.canonicalName, entity.aliases));
+    for (const [i, left] of bucket.entries()) {
+      const leftEntries = names[i]!;
+      const normalized = new Set(leftEntries.map(entry => entry.normalized));
+      for (let j = i + 1; j < bucket.length; j++) {
+        const right = bucket[j]!;
+        const match = exactMatch(normalized, names[j]!) ?? bestLexicalMatch(leftEntries, names[j]!, right.canonicalName);
+        const scores = scoreMatch(match, cosineSimilarity(left.embedding, right.embedding), weights);
+        if (scores.score < minScore) continue;
+        const kinds = [left.sourceKind?.trim(), right.sourceKind?.trim()];
+        const sources = [...new Set(kinds.filter((v): v is string => Boolean(v)))].sort(compareText);
+        const crossSource = sources.length > 1;
+        const { embeddingScore, lexicalScore } = scores;
         duplicates.push({
           pairKey: `${left.id}::${right.id}`,
           kind,
@@ -444,15 +427,12 @@ export function findDuplicateEntityCandidates(
           rightId: right.id,
           leftName: left.canonicalName,
           rightName: right.canonicalName,
-          recommendedKeepId: keep.id,
-          recommendedMergeId: merge.id,
-          score,
-          lexicalScore,
-          embeddingScore,
+          ...mergeRecommendation(left, right),
+          ...scores,
           crossSource,
           sources,
           reasons: [
-            exactHit ? `规范名/别名精确碰撞「${exactHit.name}」` : `名称 n-gram 相似度 ${lexicalScore.toFixed(3)}`,
+            match.exact ? `规范名/别名精确碰撞「${match.name}」` : `名称 n-gram 相似度 ${lexicalScore.toFixed(3)}`,
             ...(embeddingScore !== null ? [`语义向量余弦相似度 ${embeddingScore.toFixed(3)}`] : []),
             ...(crossSource ? [`跨来源重复候选（${sources.join(' / ')}）`] : []),
           ],

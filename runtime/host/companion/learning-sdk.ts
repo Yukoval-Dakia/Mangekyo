@@ -19,6 +19,8 @@ import {
   readAvailable,
   type CanonicalEvidenceSliceV1,
   type EvidenceEventV1,
+  type FactId,
+  type LiveFactRow,
   type ReadTransaction,
   type Revision,
   type Tick,
@@ -35,6 +37,7 @@ import {
   workbookAttemptType,
   workbookPaper,
   workbookPaperType,
+  type WorkbookQuestion,
   type WorkbookSourceQuestionRef,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { currentWorkbookScore, workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
@@ -75,29 +78,27 @@ const badKcMsg = '请提供可读取的知识点 ID。';
 
 async function readAttemptRefs(
   tx: ReadTransaction,
-  q: {
-    types: readonly string[];
+  selection: {
+    paperIds: readonly string[] | null;
+    wholePaper: boolean;
     since: string | null;
     asOf: string;
     watermark: Tick;
-    paperIds: readonly string[] | null;
-    limit: number;
   },
 ) {
-  const attempts = await listLiveFactRows(tx, { types: q.types, purpose, order: 'created_desc' });
+  const { paperIds, wholePaper, since, asOf } = selection;
+  const types = wholePaper ? [workbookAttemptType] : [workbookAttemptType, posttestSubmissionType];
+  const attempts = await listLiveFactRows(tx, { types, purpose, order: 'created_desc' });
   if (!attempts.length) return [];
   const revisions = attempts.map(s => ({ id: s.id, rev: s.currentRev as Revision }));
   const tickById = new Map((await listRevisionProvenance(tx, revisions)).map(p => [p.id, BigInt(p.tick)]));
-  const watermark = BigInt(q.watermark);
-  const paperSet = q.paperIds ? new Set(q.paperIds) : null;
-  const issuanceIds =
-    paperSet && q.types.includes(posttestSubmissionType)
-      ? new Set(await listFactIds(tx, { types: [posttestIssuanceType], purpose }))
-      : null;
+  const watermark = BigInt(selection.watermark);
+  const paperSet = paperIds ? new Set(paperIds) : null;
+  const issuanceIds = paperSet && !wholePaper && new Set(await listFactIds(tx, { types: [posttestIssuanceType], purpose }));
   const issuanceCache = new Map<string, boolean>();
   const reader = createCommandReadContext(tx, purpose);
   const matchesIssuance = async (pid: string) => {
-    if (!issuanceIds?.has(factId(pid))) return false;
+    if (!issuanceIds || !issuanceIds.has(factId(pid))) return false;
     const cached = issuanceCache.get(pid);
     if (cached !== undefined) return cached;
     const issuance = await readAvailable(() => reader.fact(factId(pid), { mode: 'pinned', rev: firstRev }));
@@ -111,7 +112,7 @@ async function readAttemptRefs(
     const tick = tickById.get(id);
     const val = data as { submittedAt?: unknown; paperId?: unknown } | null;
     if (tick === undefined || tick > watermark || typeof val?.submittedAt !== 'string') continue;
-    if ((q.since !== null && val.submittedAt < q.since) || val.submittedAt > q.asOf) continue;
+    if ((since !== null && val.submittedAt < since) || val.submittedAt > asOf) continue;
     if (paperSet) {
       const pid = typeof val.paperId === 'string' ? val.paperId : '';
       const matches = type === workbookAttemptType
@@ -120,9 +121,26 @@ async function readAttemptRefs(
       if (!matches) continue;
     }
     refs.push({ id, rev: currentRev });
-    if (refs.length >= q.limit) break;
+    if (refs.length > pythonAttemptsLimit) break;
   }
   return refs;
+}
+
+const absent = (field: string, message: string) => toolFailure('not_found', message, tutoringFallback, field);
+
+async function readPrerequisites(tx: ReadTransaction, args: PythonRead['args'], access: Parameters<typeof readLearningSdk>[2]) {
+  const id = args.kc_id;
+  if (!isSourceFactId(id)) return absent('kc_id', badKcMsg);
+  const hops = typeof args.depth === 'number' ? args.depth : 2;
+  const graph = await pythonPrerequisites(id, hops, (direction, select, fits) => {
+    const query = { conceptId: id, hops, direction, edgeKinds: pythonPrerequisiteKinds, conceptsOnly: true };
+    const source = { recipient: 'workspace', maySend: access.maySend, track: access.track, exactReadModes: true } as const;
+    return readKnowledgeGraph(tx, query, source, select, fits);
+  });
+  if (graph.state === 'ready') return { value: graph.value };
+  return graph.state === 'missing-root' && access.known(id)
+    ? toolFailure('access_revoked', '先前打开的知识点已不可用。', tutoringFallback)
+    : absent('kc_id', badKcMsg);
 }
 
 export async function readLearningSdk(
@@ -140,167 +158,116 @@ export async function readLearningSdk(
   watermark: Tick,
 ): Promise<{ value: PythonReadValue } | LearningError> {
   const { args, method } = request;
-  const absent = (field: string, message: string) => toolFailure('not_found', message, tutoringFallback, field);
   if (method === 'questions') return readPythonQuestions(tx, args, watermark, access);
-  if (method === 'kg_prereqs') {
-    const id = args.kc_id;
-    if (!isSourceFactId(id)) return absent('kc_id', badKcMsg);
-    const hops = typeof args.depth === 'number' ? args.depth : 2;
-    const graph = await pythonPrerequisites(id, hops, (direction, select, fits) =>
-      readKnowledgeGraph(
-        tx,
-        { conceptId: id, hops, direction, edgeKinds: pythonPrerequisiteKinds, conceptsOnly: true },
-        { recipient: 'workspace', maySend: access.maySend, track: access.track, exactReadModes: true },
-        select,
-        fits,
-      ),
-    );
-    if (graph.state === 'ready') return { value: graph.value };
-    return graph.state === 'missing-root' && access.known(id)
-      ? toolFailure('access_revoked', '先前打开的知识点已不可用。', tutoringFallback)
-      : absent('kc_id', badKcMsg);
-  }
+  if (method === 'kg_prereqs') return readPrerequisites(tx, args, access);
   if (method === 'forgetting_risks') {
-    return {
-      value: await readForgettingRisks(tx, access.maySend, {
-        asOf,
-        watermark,
-        horizonHours: typeof args.horizon_hours === 'number' ? args.horizon_hours : 48,
-        track: access.track,
-        trackRetention: access.trackRetention,
-      }),
-    };
+    const horizonHours = typeof args.horizon_hours === 'number' ? args.horizon_hours : 48;
+    const { maySend, track, trackRetention } = access;
+    return { value: await readForgettingRisks(tx, maySend, { asOf, watermark, horizonHours, track, trackRetention }) };
   }
   if (args.subject !== undefined) return absent('subject', '作答没有可核对的学科归属。');
 
   const base = snapshotFactReaders(tx)(purpose, access.maySend);
   const tracked = createExternalSourceReader(tx, { purpose, base, recipient: access.maySend, track: access.track });
-  const paperIds = Array.isArray(args.paper_ids) ? args.paper_ids : null;
-  for (const id of paperIds ?? []) {
-    if (!isSourceFactId(id)) return absent('paper_ids', badPaperMsg);
-    const paper = await readAvailable(() => tracked.fact(factId(id), { mode: 'following' }));
-    if (!paper)
-      return access.known(id)
-        ? toolFailure('access_revoked', '先前打开的试卷已不可用。', tutoringFallback)
-        : absent('paper_ids', badPaperMsg);
-    if (paper.type !== workbookPaperType && paper.type !== retentionPaperType) return absent('paper_ids', badPaperMsg);
-  }
   const includeExamItems = method === 'evidence_slice' && args.exam_pacing_items === true;
   const wholePaper = includeExamItems || (method === 'evidence_slice' && args.exam_pacing === true);
-  const since = typeof args.since === 'string' ? new Date(args.since).toISOString() : null;
-  const refs = await readAttemptRefs(tx, {
-    types: wholePaper ? [workbookAttemptType] : [workbookAttemptType, posttestSubmissionType],
-    since,
-    asOf,
-    watermark,
-    paperIds,
-    limit: pythonAttemptsLimit + 1,
-  });
-  if (refs.length > pythonAttemptsLimit)
-    return toolFailure('limit_exceeded', `本次选择超过 ${pythonAttemptsLimit} 份作答，请缩小时间范围。`, tutoringFallback);
   const events: EvidenceEventV1[] = [];
-  const declared = refs.length
-    ? await readPythonAttempts(
-        tx,
-        { refs },
-        wholePaper
-          ? { ...access, includeExamItems, cutoff: watermark, recordExam: (event: EvidenceEventV1) => events.push(event) }
-          : access,
-      )
-    : undefined;
-  if (declared && (!declared.ok || declared.issues.length)) {
+  async function selectedAttempts(): Promise<PythonAttemptRow[] | LearningError> {
+    const paperIds = Array.isArray(args.paper_ids) ? args.paper_ids : null;
+    for (const id of paperIds ?? []) {
+      if (!isSourceFactId(id)) return absent('paper_ids', badPaperMsg);
+      const paper = await readAvailable(() => tracked.fact(factId(id), { mode: 'following' }));
+      if (!paper && access.known(id)) return toolFailure('access_revoked', '先前打开的试卷已不可用。', tutoringFallback);
+      if (paper?.type !== workbookPaperType && paper?.type !== retentionPaperType) return absent('paper_ids', badPaperMsg);
+    }
+    const since = typeof args.since === 'string' ? new Date(args.since).toISOString() : null;
+    const refs = await readAttemptRefs(tx, { paperIds, wholePaper, since, asOf, watermark });
+    if (!refs.length) return [];
+    if (refs.length > pythonAttemptsLimit)
+      return toolFailure('limit_exceeded', `本次选择超过 ${pythonAttemptsLimit} 份作答，请缩小时间范围。`, tutoringFallback);
+    const recordExam = (event: EvidenceEventV1) => events.push(event);
+    const reader = wholePaper ? { ...access, includeExamItems, cutoff: watermark, recordExam } : access;
+    const declared = await readPythonAttempts(tx, { refs }, reader);
+    if (declared.ok && !declared.issues.length) return declared.rows;
     if (declared.issues?.some(item => item.code === 'access_revoked'))
       return toolFailure('access_revoked', '先前打开的作答已不可使用。', tutoringFallback);
     return method === 'attempts'
       ? absent('attempts', '选择中有无法确认的作答，未向 Python 提供部分统计。')
       : absent('evidence_slice', '部分作答来源无法确认，不能当作空证据切片。');
   }
-  const rows = declared?.rows ?? [];
+  const rows = await selectedAttempts();
+  if ('ok' in rows) return rows;
   if (method === 'attempts') return { value: rows };
   if (wholePaper) {
-    const v2Events = events.map(ev => ({
+    const slice = activityEvidenceSlice(watermark, asOf, undefined, []);
+    const v2Events = events.map((ev): (typeof slice.events)[number] => ({
       ...ev,
       fact_ref: ev.exam_pacing_item?.attempt_ref ?? { id: ev.ref, rev: ev.rev },
-      attribution_status: (ev.concept_ids.length === 1
-        ? 'single_kc_fallback'
-        : ev.concept_ids.length > 1
-          ? 'question_fallback'
-          : 'unknown') as 'single_kc_fallback' | 'question_fallback' | 'unknown',
+      attribution_status: ev.concept_ids.length === 1 ? 'single_kc_fallback' : ev.concept_ids.length ? 'question_fallback' : 'unknown',
     }));
-    return { value: { ...activityEvidenceSlice(watermark, asOf, undefined, []), events: v2Events } };
+    return { value: { ...slice, events: v2Events } };
   }
 
   const rawItems: RawItemObservation[] = [];
   const omissions: NonNullable<CanonicalEvidenceSliceV1['omissions']>[number][] = [];
   const evidence = studioWorkbookEvidence(purpose, access.maySend);
-  const omitReason = (ref: { id: ReturnType<typeof factId>; rev: Revision }, reason: string, itemId?: string): void => {
-    omissions.push({ ref, ...(itemId ? { item_id: itemId } : {}), reason } as NonNullable<CanonicalEvidenceSliceV1['omissions']>[number]);
-  };
+  function omit(ref: { id: FactId; rev: Revision }, reason: string, itemId?: string) {
+    omissions.push({ ref, ...(itemId ? { item_id: itemId } : {}), reason });
+  }
 
   async function collectAttempt(rowId: string) {
     const fact = await tracked.fact(factId(rowId), { mode: 'following' });
     const ref = { id: fact.ref.id, rev: fact.ref.rev };
     const attempt = workbookAttempt(fact.value);
-    if (!attempt.paper.questions.length) return omitReason(ref, 'unresolved-item-identity');
-    const birth = await readActivitySubmissionBirth(
-      tx,
-      fact.ref,
-      fact.type === posttestSubmissionType ? posttestSubmissionType : workbookAttemptType,
-    );
-    if (!birth) return omitReason(ref, 'unwitnessed-submission');
+    const { questions } = attempt.paper;
+    if (!questions.length) return omit(ref, 'unresolved-item-identity');
+    const posttest = fact.type === posttestSubmissionType;
+    const birth = await readActivitySubmissionBirth(tx, fact.ref, posttest ? posttestSubmissionType : workbookAttemptType);
+    if (!birth) return omit(ref, 'unwitnessed-submission');
+    const { tick } = birth;
+    function unavailable(error: unknown, itemId?: string) {
+      if (!isFactUnavailable(error) && !(error instanceof RequestError)) throw error;
+      omit(ref, 'unavailable-process-witness', itemId);
+    }
     let controlled;
     try {
-      controlled =
-        fact.type === posttestSubmissionType ? await evidence.openControlledSubmission(tx, tracked, attempt, birth.tick) : undefined;
+      if (posttest) controlled = await evidence.openControlledSubmission(tx, tracked, attempt, tick);
     } catch (error) {
-      if (!(isFactUnavailable(error) || error instanceof RequestError)) throw error;
-      return omitReason(ref, 'unavailable-process-witness');
+      return unavailable(error);
     }
     const paperId = controlled?.source.ref.id ?? factId(attempt.paperId);
     const issuedItemId = controlled?.issued?.issuance?.itemId;
-    const items = issuedItemId ? attempt.paper.questions.filter(q => q.id === issuedItemId) : attempt.paper.questions;
-    if (!items.length) return omitReason(ref, 'unresolved-item-identity');
-    for (const item of items) {
-      if (!item.id) {
-        omitReason(ref, 'unresolved-item-identity');
-        continue;
-      }
+    const items = issuedItemId ? questions.filter(q => q.id === issuedItemId) : questions;
+    if (!items.length) return omit(ref, 'unresolved-item-identity');
+    const pacing = new Map(attempt.pacing?.items.map(e => [e.questionId, e.effectiveDurationMs]));
+    async function collectItem(item: WorkbookQuestion) {
+      if (!item.id) return omit(ref, 'unresolved-item-identity');
       try {
         const opened = await evidence.openRetentionTarget(tx, tracked, paperId, item.id);
-        const { observation, process, recordedAt, duration } = await evidence.readWorkbookEvidence(
-          tx,
-          tracked,
-          opened,
-          fact.ref.id,
-          undefined,
-          watermark,
-        );
-        if (BigInt(recordedAt) > BigInt(watermark) || observation.submittedAt > asOf) {
-          omitReason(ref, 'outside-evidence-window', item.id);
-          continue;
-        }
-        const concepts = await evidence.readItemDimensions(tx, tracked, item.sourceQuestionRef, birth.tick);
-        const itemDuration =
-          attempt.pacing?.items.find(e => e.questionId === item.id)?.effectiveDurationMs ??
-          (attempt.paper.questions.length === 1 ? duration : undefined);
+        const { observation, process, recordedAt, duration } =
+          await evidence.readWorkbookEvidence(tx, tracked, opened, ref.id, undefined, watermark);
+        if (BigInt(recordedAt) > BigInt(watermark) || observation.submittedAt > asOf)
+          return omit(ref, 'outside-evidence-window', item.id);
+        const concepts = await evidence.readItemDimensions(tx, tracked, item.sourceQuestionRef, tick);
+        const itemDuration = pacing.get(item.id) ?? (questions.length === 1 ? duration : undefined);
         rawItems.push({
           submission: ref,
           itemId: item.id,
           paperId: String(paperId),
-          ...(item.sourceQuestionRef?.id ? { sourceQuestionId: item.sourceQuestionRef.id } : {}),
+          ...(item.sourceQuestionRef?.id && { sourceQuestionId: item.sourceQuestionRef.id }),
           occurredAt: observation.submittedAt,
           concepts,
           helpLevel: process.helpLevel,
           result: observation.result,
-          ...(observation.scoreNorm === undefined ? {} : { score: observation.scoreNorm }),
-          ...(observation.errorStage === undefined ? {} : { errorStage: observation.errorStage }),
-          ...(itemDuration === undefined ? {} : { duration: itemDuration }),
+          ...(observation.scoreNorm !== undefined && { score: observation.scoreNorm }),
+          ...(observation.errorStage !== undefined && { errorStage: observation.errorStage }),
+          ...(itemDuration !== undefined && { duration: itemDuration }),
         });
       } catch (error) {
-        if (!(isFactUnavailable(error) || error instanceof RequestError)) throw error;
-        omitReason(ref, 'unavailable-process-witness', item.id);
+        unavailable(error, item.id);
       }
     }
+    for (const item of items) await collectItem(item);
   }
   await base.preloadFollowing(rows.map(row => factId(row.id)));
   for (const row of rows) await collectAttempt(row.id);
@@ -323,7 +290,8 @@ export function classifyEvidenceNovelty(rawItems: readonly RawItemObservation[])
   const seenConceptPapers = new Map<string, Set<string>>();
   return sorted.map(entry => {
     const questionKey = entry.sourceQuestionId ? `src:${entry.sourceQuestionId}` : `paper:${entry.paperId}#${entry.itemId}`;
-    const conceptKey = entry.concepts.length ? [...entry.concepts].sort().join('|') : '';
+    const conceptKey = [...entry.concepts].sort().join('|');
+    const seenConcept = entry.concepts.some(c => seenConceptPapers.has(c));
     let novelty: EvidenceEventV1['item_novelty'];
     if (seenQuestions.has(questionKey)) {
       novelty = 'same';
@@ -332,10 +300,10 @@ export function classifyEvidenceNovelty(rawItems: readonly RawItemObservation[])
         const papers = seenConceptPapers.get(c);
         return papers && (papers.size > 1 || !papers.has(entry.paperId));
       });
-      const newMulti = entry.concepts.length > 1 && entry.concepts.some(c => seenConceptPapers.has(c)) && !seenConceptKeys.has(conceptKey);
+      const newMulti = entry.concepts.length > 1 && seenConcept && !seenConceptKeys.has(conceptKey);
       novelty = seenElsewhere || newMulti ? 'transfer' : 'isomorphic';
     } else {
-      novelty = entry.concepts.some(c => seenConceptPapers.has(c)) ? 'isomorphic' : 'same';
+      novelty = seenConcept ? 'isomorphic' : 'same';
     }
     seenQuestions.add(questionKey);
     if (conceptKey) seenConceptKeys.add(conceptKey);
@@ -510,6 +478,52 @@ async function confirmedAnswerDisplay(
   return null;
 }
 
+type EdgeEndpoint = { id?: unknown; rev?: unknown };
+const revisionKey = (ref?: EdgeEndpoint) => `${ref?.id}:${ref?.rev}`;
+
+function indexConceptEdges(edgePool: readonly LiveFactRow[], conceptKeys: ReadonlySet<string>, throughTick: bigint) {
+  const edgesByQuestionRev = new Map<string, FactId[]>();
+  for (const { id, data, changedTick } of edgePool) {
+    if (BigInt(changedTick) > throughTick) continue;
+    const edge = data as {
+      kind?: unknown;
+      from?: { sourceUse?: EdgeEndpoint };
+      to?: { kind?: unknown; sourceUse?: EdgeEndpoint };
+    } | null;
+    if (edge?.kind !== 'targets_concept' || edge.to?.kind !== 'concept' || !conceptKeys.has(revisionKey(edge.to.sourceUse)))
+      continue;
+    const key = revisionKey(edge.from?.sourceUse);
+    const ids = edgesByQuestionRev.get(key);
+    if (ids) ids.push(id);
+    else edgesByQuestionRev.set(key, [id]);
+  }
+  return edgesByQuestionRev;
+}
+
+async function questionCandidates(tx: ReadTransaction, conceptKeys: ReadonlySet<string>, throughTick: bigint) {
+  const [candidatePool, custodyRows, edgePool] = await Promise.all([
+    listLiveFactRows(tx, { types: [workspaceEntryType, assetType], purpose, order: 'created_desc' }),
+    listLiveFactRows(tx, { types: [practiceCustodyType], purpose }),
+    conceptKeys.size ? listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, order: 'id' }) : Promise.resolve([]),
+  ]);
+  const custodiedQuestions = new Set(
+    custodyRows.flatMap(r => {
+      const qid = (r.data as { question?: { id?: unknown } } | null)?.question?.id;
+      return typeof qid === 'string' ? [qid] : [];
+    }),
+  );
+  const edgesByQuestionRev = indexConceptEdges(edgePool, conceptKeys, throughTick);
+  const questions: FactId[] = [];
+  for (const { id, currentRev, changedTick, data, type } of candidatePool) {
+    if (BigInt(changedTick) > throughTick || (data as { kind?: unknown } | null)?.kind !== 'question') continue;
+    if (type === assetType && !custodiedQuestions.has(id)) continue;
+    if (conceptKeys.size && !edgesByQuestionRev.has(`${id}:${currentRev}`)) continue;
+    if (questions.length === pythonQuestionsScanLimit) return { questions, edgesByQuestionRev, truncated: true };
+    questions.push(id);
+  }
+  return { questions, edgesByQuestionRev, truncated: false };
+}
+
 async function readPythonQuestions(
   tx: ReadTransaction,
   args: PythonRead['args'],
@@ -526,104 +540,69 @@ async function readPythonQuestions(
     if (source?.kind !== 'concept' || source.sourceRef.fact.type !== workspaceEntryType) {
       return typeof id === 'string' && access.known(id)
         ? toolFailure('access_revoked', '先前打开的知识点已不可用。', tutoringFallback)
-        : toolFailure('not_found', '请提供当前可读取的知识点 ID。', tutoringFallback, 'kc_ids');
+        : absent('kc_ids', '请提供当前可读取的知识点 ID。');
     }
-    const ref = source.sourceRef.fact;
-    conceptKeys.add(`${ref.id}:${ref.rev}`);
+    conceptKeys.add(revisionKey(source.sourceRef.fact));
   }
-  const throughTick = BigInt(through);
-  const [candidatePool, custodyRows, edgePool] = await Promise.all([
-    listLiveFactRows(tx, { types: [workspaceEntryType, assetType], purpose, order: 'created_desc' }),
-    listLiveFactRows(tx, { types: [practiceCustodyType], purpose }),
-    conceptKeys.size ? listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, order: 'id' }) : Promise.resolve([]),
-  ]);
-  const custodiedQuestions = new Set(
-    custodyRows.flatMap(r => {
-      const qid = (r.data as { question?: { id?: unknown } } | null)?.question?.id;
-      return typeof qid === 'string' ? [qid] : [];
-    }),
-  );
-  const edgesByQuestionRev = new Map<string, string[]>();
-  for (const e of edgePool) {
-    if (BigInt(e.changedTick) > throughTick) continue;
-    const d = e.data as {
-      kind?: unknown;
-      from?: { sourceUse?: { id?: unknown; rev?: unknown } };
-      to?: { kind?: unknown; sourceUse?: { id?: unknown; rev?: unknown } };
-    } | null;
-    if (d?.kind !== 'targets_concept' || d.to?.kind !== 'concept' || !conceptKeys.has(`${d.to.sourceUse?.id}:${d.to.sourceUse?.rev}`))
-      continue;
-    const fromKey = `${d.from?.sourceUse?.id}:${d.from?.sourceUse?.rev}`;
-    (edgesByQuestionRev.get(fromKey) ?? edgesByQuestionRev.set(fromKey, []).get(fromKey)!).push(e.id);
-  }
-  const rows = candidatePool
-    .filter(
-      r =>
-        BigInt(r.changedTick) <= throughTick &&
-        (r.data as { kind?: unknown } | null)?.kind === 'question' &&
-        (r.type !== assetType || custodiedQuestions.has(r.id)) &&
-        (!conceptKeys.size || edgesByQuestionRev.has(`${r.id}:${r.currentRev}`)),
-    )
-    .slice(0, pythonQuestionsScanLimit + 1);
+  const pool = await questionCandidates(tx, conceptKeys, BigInt(through));
+  let truncated = pool.truncated;
+  let known = false;
+  let unknown = false;
 
-  const items: PythonQuestionItem[] = [];
-  let truncated = rows.length > pythonQuestionsScanLimit;
-  let known = 0;
-  let unknown = 0;
-  let remainingBytes = questionOutputBytes;
-  const limit = typeof args.limit === 'number' ? args.limit : 30;
-  for (const { id } of rows.slice(0, pythonQuestionsScanLimit)) {
+  async function matchingConcepts(id: FactId, rev: Revision, witnesses: QuestionWitness[]) {
+    if (!conceptKeys.size) return [];
+    const edges = pool.edgesByQuestionRev.get(`${id}:${rev}`) ?? [];
+    truncated ||= edges.length > pythonQuestionsScanLimit;
+    const kcIds = new Set<string>();
+    for (const edgeId of edges.slice(0, pythonQuestionsScanLimit)) {
+      const edge = await openKnowledgeEdge(tx, edgeId, sourceAccess);
+      if (edge?.value.kind !== 'targets_concept') continue;
+      const { from, to } = edge;
+      if (
+        from.kind !== 'question' || from.id !== id || from.rev !== rev ||
+        to.kind !== 'concept' || !conceptKeys.has(revisionKey(to)) || kcIds.has(to.id)
+      ) continue;
+      kcIds.add(to.id);
+      witnesses.push(...edge.opened);
+    }
+    return kcIds.size ? [...kcIds].sort() : undefined;
+  }
+
+  async function readQuestion(id: FactId): Promise<PythonQuestionItem | undefined> {
     const witnesses: QuestionWitness[] = [];
     const track: SourceTrack = (...w) => witnesses.push(w);
     const source = await resolveSource(tx, id, { ...sourceAccess, track });
     const root = witnesses.find(([fact]) => fact.ref.id === id)?.[0];
-    if (!isSourceFactId(id) || source?.kind !== 'question' || !root) continue;
-    const kcIds = new Set<string>();
-    if (conceptKeys.size) {
-      const edges = edgesByQuestionRev.get(`${id}:${source.rev}`) ?? [];
-      truncated ||= edges.length > pythonQuestionsScanLimit;
-      for (const edgeId of edges.slice(0, pythonQuestionsScanLimit)) {
-        const edge = await openKnowledgeEdge(tx, edgeId, sourceAccess);
-        if (
-          !edge ||
-          edge.value.kind !== 'targets_concept' ||
-          edge.from.kind !== 'question' ||
-          edge.from.id !== id ||
-          edge.from.rev !== source.rev ||
-          edge.to.kind !== 'concept' ||
-          !conceptKeys.has(`${edge.to.id}:${edge.to.rev}`) ||
-          kcIds.has(edge.to.id)
-        )
-          continue;
-        kcIds.add(edge.to.id);
-        witnesses.push(...edge.opened);
-      }
-      if (!kcIds.size) continue;
-    }
+    if (!isSourceFactId(id) || source?.kind !== 'question' || !root) return;
+    const kcIds = await matchingConcepts(id, source.rev, witnesses);
+    if (!kcIds) return;
     const custody =
       root.type === assetType
         ? await readAvailable(() => practiceExposure(tx, root.ref.id, root.ref.rev, access.maySend, track))
         : undefined;
-    if ((root.type === assetType && !custody) || (root.type !== assetType && root.type !== workspaceEntryType)) continue;
+    if (root.type !== workspaceEntryType && !custody) return;
     const confirmed = await confirmedAnswerDisplay(tx, root.ref, through, access.maySend, track);
     const answerExposed =
       confirmed ?? (custody?.kind === 'sealed' && (await questionNegativeCurrent(tx, root.ref.id, access.turn, true)) ? false : null);
-    if (answerExposed === null) unknown += 1;
-    else known += 1;
+    if (answerExposed === null) unknown = true;
+    else known = true;
     if (answerExposed === false) access.trackNegative(id);
     for (const witness of witnesses) access.track(...witness);
-    if (args.answer_exposed !== undefined && args.answer_exposed !== answerExposed) continue;
+    if (args.answer_exposed !== undefined && args.answer_exposed !== answerExposed) return;
     const prompt = root.type === workspaceEntryType ? workspaceEntry(root.value).body : source.content;
-    if (typeof prompt !== 'string') continue;
-    const item: PythonQuestionItem = {
-      id,
-      rev: source.rev,
-      title: source.title,
-      prompt,
-      kc_ids: [...kcIds].sort(),
-      answer_exposed: answerExposed,
+    if (typeof prompt !== 'string') return;
+    return {
+      id, rev: source.rev, title: source.title, prompt, kc_ids: kcIds, answer_exposed: answerExposed,
       ...(custody && { practice_id: custody.paperId }),
     };
+  }
+
+  const items: PythonQuestionItem[] = [];
+  let remainingBytes = questionOutputBytes;
+  const limit = typeof args.limit === 'number' ? args.limit : 30;
+  for (const id of pool.questions) {
+    const item = await readQuestion(id);
+    if (!item) continue;
     remainingBytes -= Buffer.byteLength(JSON.stringify(item)) + 1;
     if (items.length === limit || remainingBytes < 0) {
       truncated = true;

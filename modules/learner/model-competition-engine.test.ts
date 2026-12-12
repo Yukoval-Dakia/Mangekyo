@@ -6,7 +6,7 @@ import { withLearnerDatabase } from '../../kernel/test/learner-database.ts';
 import { isModelCompetitionOutput, modelCompetitionType } from './views/model-competition.ts';
 import modelCompetitionDeriver from './derivers/model-competition.ts';
 import {
-  computeModelCompetition, deriveModelCompetitionSlot, MODEL_COMPETITION_LN3,
+  computeModelCompetition, deriveModelCompetitionSlot, extractModelCompetitionSamples, MODEL_COMPETITION_LN3,
   projectModelCompetitionView, type ModelCompetitionAttemptSample,
 } from './views/model-competition-engine.ts';
 
@@ -48,6 +48,21 @@ describe('MAN-9 quiet learner/model-competition@1', () => {
 
     const inhibited = computeModelCompetition([...base, sample(4, 'incorrect', { signature: 'force_maintains_motion', loadTier: 'high_load' }), sample(5, 'correct', { zone: 'bifurcation', loadTier: 'high_load', timed: true })]);
     expect([inhibited.relapse_state, inhibited.high_load_passes, projectModelCompetitionView(inhibited).loadStatus]).toEqual(['inhibited_under_load', 1, 'inhibited_under_load']);
+  });
+
+  it('inherits attempt help only for omitted levels and treats an item map as authoritative', () => {
+    const attempt = {
+      helpLevel: 'independent',
+      feedback: [
+        { questionId: 'q1', result: 'correct', helpLevel: null },
+        { questionId: 'q2', result: 'correct' },
+        { questionId: 'q3', result: 'correct', helpLevel: 'hint' },
+      ],
+    };
+    const extract = (ref: Parameters<typeof extractModelCompetitionSamples>[3]) =>
+      extractModelCompetitionSamples(ref.id, 1 as Revision, attempt, ref).map(item => item.independent);
+    expect(extract({ id: id(1) })).toEqual([false, true, false]);
+    expect(extract({ id: id(1), independentByItem: { q1: true } })).toEqual([true, false, false]);
   });
 
   it('deriver passively gathers natural attempts with zero proactive effects', async () => {

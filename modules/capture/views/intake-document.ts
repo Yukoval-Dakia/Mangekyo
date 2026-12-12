@@ -288,10 +288,14 @@ function intakePageExtraction(input: unknown): IntakePageExtraction {
   });
 }
 
+function photoPages(input: unknown, message: string, limit = maxIntakePhotoPages): readonly unknown[] {
+  if (!Array.isArray(input) || !input.length || input.length > limit) throw new Error(message);
+  return input;
+}
+
 function validatePageExtractions(input: unknown, status: IntakeExtractionStatus, pages: number | null): readonly IntakePageExtraction[] | undefined {
   if (input === undefined) return undefined;
-  if (!Array.isArray(input) || input.length === 0 || input.length > maxIntakePhotoPages) throw new Error('分页识别记录数量无效。');
-  const items = input.map(intakePageExtraction);
+  const items = photoPages(input, '分页识别记录数量无效。').map(intakePageExtraction);
   if (items.some((item, index) => item.page !== index + 1)) throw new Error('分页识别页码必须从 1 起连续递增。');
   const pending = items.some(item => item.status === 'pending');
   if (status === 'pending' && !pending) throw new Error('待识别多页记录至少需要一个待识别页面。');
@@ -308,10 +312,9 @@ function buildTextExtraction(
   method: 'mineru' | 'vision_llm', raw: string, pages: number | null, rawWarnings: readonly string[],
   onEmpty: () => IntakeExtraction, extra?: Partial<Pick<IntakeExtraction, 'stage' | 'drafts'>>,
 ): IntakeExtraction {
-  if (!raw.trim() || !raw.isWellFormed() || raw.includes('\u0000')) return onEmpty();
   const truncated = raw.length > intakeTextLimit;
   const content = truncated ? raw.slice(0, intakeTextLimit).toWellFormed() : raw;
-  if (!content.trim()) return onEmpty();
+  if (!content.trim() || !raw.isWellFormed() || raw.includes('\u0000')) return onEmpty();
   return {
     status: truncated ? 'partial' : 'ok', method, text: content, error: null,
     pages: pages !== null && Number.isSafeInteger(pages) && pages >= 0 && pages <= 1_000 ? pages : null,
@@ -344,17 +347,14 @@ function intakeExtraction(input: unknown): IntakeExtraction {
   if (status === 'pending' && stage !== undefined && stage !== 'queued' && stage !== 'extracting') throw new Error('待识别结果阶段无效。');
   if (typeof value.truncated !== 'boolean') throw new Error('抽取截断标记无效。');
   if (value.characterCount !== body.text.length) throw new Error('抽取字数与文字不匹配。');
-  const allowsPendingPreservedDrafts = status === 'pending' && method === 'vision_llm' && Boolean(pageExtractions?.some(item => item.status === 'ready'));
-  if (drafts !== undefined) {
+  if (drafts) {
+    const preserved = status === 'pending' && method === 'vision_llm' && pageExtractions?.some(item => item.status === 'ready');
     const completedVision = status !== 'pending' && status !== 'failed' && (method === 'vision_llm' || method === 'vision_fallback');
-    if (!allowsPendingPreservedDrafts && !completedVision && !(status === 'corrected' && method === 'learner')) {
+    if (!preserved && !completedVision && !(status === 'corrected' && method === 'learner')) {
       throw new Error('切题草案只能附在成功的视觉识别结果上。');
     }
-    if (allowsPendingPreservedDrafts && pageExtractions) {
-      const readyPages = new Set(pageExtractions.filter(item => item.status === 'ready').map(item => item.page));
-      if (drafts.questions.some(question => question.pageNumber === undefined || !readyPages.has(question.pageNumber))) {
-        throw new Error('保留的切题草案只能归属已完成页面。');
-      }
+    if (preserved && drafts.questions.some(q => q.pageNumber === undefined || pageExtractions?.[q.pageNumber - 1]?.status !== 'ready')) {
+      throw new Error('保留的切题草案只能归属已完成页面。');
     }
   }
   return compact({ status, method, ...body, pages, truncated: value.truncated, characterCount: body.text.length, stage, drafts, pageExtractions, paperProcess });
@@ -369,25 +369,23 @@ export function intakeDocument(input: unknown): IntakeDocument {
     throw new Error('视觉识别结果缺少对应的交入请求。');
   }
   const original = intakeOriginal(value.original);
-  let originals: readonly IntakePageOriginal[] | undefined;
-  if (value.originals !== undefined) {
-    if (!Array.isArray(value.originals) || value.originals.length === 0 || value.originals.length > maxIntakePhotoPages) {
-      throw new Error(`多页拍卷支持 1 到 ${maxIntakePhotoPages} 页照片。`);
-    }
-    originals = value.originals.map((entry, index) => {
+  const originals = opt(value.originals, raw => {
+    const pages = photoPages(raw, `多页拍卷支持 1 到 ${maxIntakePhotoPages} 页照片。`);
+    const items = pages.map((entry, index) => {
       const row = object(entry);
       const item = { ...intakeOriginal(row), page: captureInt(row.page, 1, maxIntakePhotoPages, '多页原件页码') };
       if (item.page !== index + 1) throw new Error('多页原件页码必须从 1 起连续递增。');
-      if ((value.originals as unknown[]).length > 1 && !visionOcrSupports(item.mediaType)) throw new Error('多页合并拍卷仅支持照片文件。');
+      if (pages.length > 1 && !visionOcrSupports(item.mediaType)) throw new Error('多页合并拍卷仅支持照片文件。');
       return item;
     });
-    const first = originals[0]!;
+    const first = items[0]!;
     if (first.name !== original.name || first.mediaType !== original.mediaType || first.size !== original.size || first.sha256 !== original.sha256) {
       throw new Error('多页原件首页必须与主原件信息一致。');
     }
-    if (extraction.pageExtractions && extraction.pageExtractions.length !== originals.length) throw new Error('分页识别页数与原件页数不匹配。');
-  } else if (extraction.pageExtractions && extraction.pageExtractions.length !== 1) {
-    throw new Error('单页原件不能包含多页识别记录。');
+    return items;
+  });
+  if (extraction.pageExtractions && extraction.pageExtractions.length !== (originals?.length ?? 1)) {
+    throw new Error(originals ? '分页识别页数与原件页数不匹配。' : '单页原件不能包含多页识别记录。');
   }
   const preset = opt(value.purposePreset, intakePreset);
   if (preset === 'ephemeral_24h' || value.expiresAt !== undefined) throw new Error('临时原件不能写入留存记录。');
@@ -401,34 +399,31 @@ export function intakeDocument(input: unknown): IntakeDocument {
     paperReview: opt(value.paperReview, paperRunReview),
     requestedExtraction,
   });
-  const witnesses = intakeDocumentPages(document);
-  const matchesWitness = (page: number, hash: string) => witnesses.some(witness => witness.page === page && witness.sha256 === hash);
-  for (const question of extraction.drafts?.questions ?? []) {
-    const ref = question.diagramCropRef;
-    if (!ref) continue;
-    const matches = original.mediaType === 'application/pdf'
-      ? ref.sha256 === original.sha256 && ref.page <= (extraction.pages ?? 0)
-      : ref.rasterSha256 === undefined && matchesWitness(ref.page, ref.sha256);
-    if (!document.blindDrop || ref.page !== (question.pageNumber ?? 1) || !matches) throw new Error('图式裁切与原件不匹配。');
+  const pages = intakeDocumentPages(document);
+  const pdf = original.mediaType === 'application/pdf';
+  const matches = (page: number, hash: string | undefined) => pdf
+    ? hash === original.sha256 && page <= (extraction.pages ?? 0) : hash !== undefined && pages[page - 1]?.sha256 === hash;
+  if (extraction.drafts?.questions.some(({ diagramCropRef: ref, pageNumber }) => ref && (
+    !document.blindDrop || ref.page !== (pageNumber ?? 1) || (!pdf && ref.rasterSha256 !== undefined) || !matches(ref.page, ref.sha256)))) {
+    throw new Error('图式裁切与原件不匹配。');
   }
-  if (extraction.paperProcess?.some(page => original.mediaType === 'application/pdf'
-    ? page.originalSha256 !== original.sha256 || page.page > (extraction.pages ?? 0)
-    : page.originalSha256 !== undefined || !matchesWitness(page.page, page.sha256))) {
+  if (extraction.paperProcess?.some(({ page, originalSha256, sha256 }) =>
+    (!pdf && originalSha256 !== undefined) || !matches(page, pdf ? originalSha256 : sha256))) {
     throw new Error('纸面过程与原件不匹配。');
   }
   if (document.materialId.length !== 26) throw new Error('材料标识无效。');
   return document;
 }
 
-function materialPreview(body: string): { readonly text: string; readonly truncated: boolean } {
-  if (body.length <= materialTextLimit) return { text: body, truncated: false };
+function materialPreview(body: string): string {
+  if (body.length <= materialTextLimit) return body;
   for (let prefixLength = materialTextLimit; prefixLength >= 0; prefixLength -= 1) {
     const suffix = `\n\n…（全文共 ${body.length} 字；材料卡片只显示前 ${prefixLength} 字，完整抽取与原件见材料详情。）`;
-    if (prefixLength + suffix.length <= materialTextLimit && body.slice(0, prefixLength).isWellFormed()) {
-      return { text: body.slice(0, prefixLength) + suffix, truncated: true };
-    }
+    if (prefixLength + suffix.length > materialTextLimit) continue;
+    const prefix = body.slice(0, prefixLength);
+    if (prefix.isWellFormed()) return prefix + suffix;
   }
-  return { text: body.slice(0, materialTextLimit).toWellFormed(), truncated: true };
+  return body.slice(0, materialTextLimit).toWellFormed();
 }
 
 function intakePreview(extraction: IntakeExtraction): string {
@@ -446,7 +441,7 @@ function intakePreview(extraction: IntakeExtraction): string {
   const display = learnerAnswers.length === 0
     ? extraction.text
     : `${['## 本人更正的原答', ...learnerAnswers].join('\n\n')}\n\n## ${heading}\n\n${extraction.text}`.slice(0, intakeTextLimit).toWellFormed();
-  return materialPreview(display).text;
+  return materialPreview(display);
 }
 
 export function correctIntakeExtractionText(extraction: IntakeExtraction, text: string): IntakeExtraction {
@@ -560,79 +555,90 @@ function uniqueDraftId(base: string, seen: Set<string>): string {
   return candidate;
 }
 
-export function completeMultiPageVisionExtraction(outcomes: readonly MultiPageVisionOutcomeInput[], options?: { readonly titleHint?: string }): IntakeExtraction {
-  if (outcomes.length === 0 || outcomes.length > maxIntakePhotoPages) throw new Error(`多页识别结果页数必须在 1 到 ${maxIntakePhotoPages} 之间。`);
+function singleVisionResult(item: MultiPageVisionOutcomeInput, title: string | null): IntakeExtraction {
+  if (item.kind === 'vision_llm') return completeVisionExtraction(item.ocr, 1);
+  if (item.kind === 'vision_fallback') return fallbackVisionExtraction(item.local, item.fallbackReason);
+  const { extraction: page, questions } = item;
+  if (page.status === 'pending') throw new Error('已完成合并不能包含待识别页面。');
+  if (page.status === 'failed') return failedVisionExtraction(page.error ?? '视觉识别失败。', page.method);
+  const text = page.text.replaceAll('\0', '').toWellFormed();
+  if (!text.trim()) return failedVisionExtraction('保留页面缺少可用正文。', page.method);
+  const drafts = questions.length ? buildDrafts(page.paperTitle ?? title, page.subject ?? null,
+    questions.map((question, index) => ({ ...question, index: index + 1 }))) : undefined;
+  return compact({
+    status: page.status === 'fallback' ? 'partial' as const : 'ok' as const, method: page.method,
+    text, error: null, warnings: page.warnings, pages: 1, truncated: false, characterCount: text.length, stage: page.status, drafts,
+  });
+}
+
+function visionPage(item: MultiPageVisionOutcomeInput) {
+  const { page, kind } = item;
+  if (kind === 'preserved') return item;
+  if (kind === 'vision_fallback') {
+    const { status, error, text, warnings } = fallbackVisionExtraction(item.local, item.fallbackReason);
+    const extraction: IntakePageExtraction = status === 'failed'
+      ? failedPageExtraction(page, kind, error ?? '视觉与本地识别均失败。')
+      : { page, status: 'fallback', method: kind, text, error: null, warnings, questionCount: 0 };
+    return { extraction, questions: [] };
+  }
+  const { ocr } = item;
+  const rendered = renderStructuredPaperMarkdown(ocr);
+  if (!rendered.trim() || !rendered.isWellFormed() || rendered.includes('\0')) {
+    return { extraction: failedPageExtraction(page, kind, '视觉模型没有返回可用正文。'), questions: [] };
+  }
+  const extraction = compact({
+    page, status: 'ready' as const, method: kind, text: rendered.slice(0, intakeTextLimit).toWellFormed(),
+    error: null, warnings: ocr.warnings.slice(0, 8), questionCount: ocr.questions.length,
+    paperTitle: ocr.paperTitle ?? undefined, subject: ocr.subject ?? undefined,
+  });
+  return { extraction, questions: structuredPaperToDrafts(ocr, { pageNumber: page }).questions };
+}
+
+export function completeMultiPageVisionExtraction(
+  outcomes: readonly MultiPageVisionOutcomeInput[], options?: { readonly titleHint?: string },
+): IntakeExtraction {
+  const totalPages = outcomes.length;
+  if (!totalPages || totalPages > maxIntakePhotoPages) throw new Error(`多页识别结果页数必须在 1 到 ${maxIntakePhotoPages} 之间。`);
   const sorted = [...outcomes].sort((left, right) => left.page - right.page);
   if (sorted.some((item, index) => item.page !== index + 1)) throw new Error('多页识别结果页码必须从 1 起连续递增。');
-  const safeTitleHint = cleanTitle(options?.titleHint).toWellFormed();
-  if (sorted.length === 1) {
-    const single = sorted[0]!;
-    if (single.kind === 'vision_llm') return completeVisionExtraction(single.ocr, 1);
-    if (single.kind === 'vision_fallback') return fallbackVisionExtraction(single.local, single.fallbackReason);
-    if (single.extraction.status === 'pending') throw new Error('已完成合并不能包含待识别页面。');
-    if (single.extraction.status === 'failed') return failedVisionExtraction(single.extraction.error ?? '视觉识别失败。', single.extraction.method);
-    const safeSingleText = single.extraction.text.replaceAll('\0', '').toWellFormed();
-    if (!safeSingleText.trim()) return failedVisionExtraction('保留页面缺少可用正文。', single.extraction.method);
-    return compact({
-      status: single.extraction.status === 'fallback' ? 'partial' as const : 'ok' as const, method: single.extraction.method,
-      text: safeSingleText, error: null, warnings: single.extraction.warnings, pages: 1, truncated: false,
-      characterCount: safeSingleText.length, stage: single.extraction.status === 'fallback' ? 'fallback' as const : 'ready' as const,
-      drafts: single.questions.length > 0 ? buildDrafts(single.extraction.paperTitle ?? (safeTitleHint || null), single.extraction.subject ?? null,
-        single.questions.map((q, index) => ({ ...q, index: index + 1 }))) : undefined,
-    });
-  }
+  const titleHint = cleanTitle(options?.titleHint).toWellFormed() || null;
+  if (totalPages === 1) return singleVisionResult(sorted[0]!, titleHint);
 
-  const totalPages = sorted.length;
-  const pageExtractions: IntakePageExtraction[] = [];
   const mergedQuestions: StructuredPaperDraftQuestion[] = [];
   const seenDraftIds = new Set<string>();
   const collectedWarnings: string[] = [];
+  const retry: string[] = [];
   let truncatedQuestions = false;
   let paperTitle: string | null = null;
   let subject: string | null = null;
-
-  const recordPage = (entry: IntakePageExtraction, questions?: readonly StructuredPaperDraftQuestion[]) => {
-    pageExtractions.push(entry);
-    if (entry.status !== 'ready') return;
-    paperTitle ??= entry.paperTitle ?? null;
-    subject ??= entry.subject ?? null;
+  const pageExtractions = sorted.map(item => {
+    const { extraction, questions } = visionPage(item);
+    const { page } = extraction;
+    if (extraction.status === 'pending') throw new Error('已完成合并不能包含待识别页面。');
+    if (extraction.status !== 'ready') {
+      retry.push(`第 ${page} 页`);
+      return extraction;
+    }
+    if (item.kind === 'vision_llm') collectedWarnings.push(...item.ocr.warnings.map(warning => `第 ${page} 页：${warning}`));
+    paperTitle ??= extraction.paperTitle ?? null;
+    subject ??= extraction.subject ?? null;
     const remaining = 120 - mergedQuestions.length;
     if ((questions?.length ?? 0) > remaining) truncatedQuestions = true;
     for (const question of questions?.slice(0, remaining) ?? []) {
-      mergedQuestions.push({ ...question, draftId: uniqueDraftId(question.draftId, seenDraftIds), index: mergedQuestions.length + 1, pageNumber: entry.page });
+      const draftId = uniqueDraftId(question.draftId, seenDraftIds);
+      mergedQuestions.push({ ...question, draftId, index: mergedQuestions.length + 1, pageNumber: page });
     }
-  };
-
-  for (const item of sorted) {
-    if (item.kind === 'vision_llm') {
-      const rendered = renderStructuredPaperMarkdown(item.ocr);
-      if (!rendered.trim() || !rendered.isWellFormed() || rendered.includes('\u0000')) {
-        recordPage(failedPageExtraction(item.page, 'vision_llm', '视觉模型没有返回可用正文。'));
-        continue;
-      }
-      collectedWarnings.push(...item.ocr.warnings.map(warning => `第 ${item.page} 页：${warning}`));
-      recordPage(compact({
-        page: item.page, status: 'ready' as const, method: 'vision_llm' as const,
-        text: rendered.length > intakeTextLimit ? rendered.slice(0, intakeTextLimit).toWellFormed() : rendered,
-        error: null, warnings: item.ocr.warnings.slice(0, 8), questionCount: item.ocr.questions.length,
-        paperTitle: item.ocr.paperTitle ?? undefined, subject: item.ocr.subject ?? undefined,
-      }), structuredPaperToDrafts(item.ocr, { pageNumber: item.page }).questions);
-    } else if (item.kind === 'preserved') {
-      if (item.extraction.status === 'pending') throw new Error('已完成合并不能包含待识别页面。');
-      recordPage(item.extraction, item.questions);
-    } else {
-      const fb = fallbackVisionExtraction(item.local, item.fallbackReason);
-      recordPage(fb.status === 'failed'
-        ? failedPageExtraction(item.page, 'vision_fallback', fb.error ?? '视觉与本地识别均失败。')
-        : { page: item.page, status: 'fallback', method: 'vision_fallback', text: fb.text, error: null, warnings: fb.warnings, questionCount: 0 });
-    }
-  }
-
+    return extraction;
+  });
   if (pageExtractions.every(page => page.status === 'failed')) {
-    return failedExtraction('vision_fallback', `全部 ${totalPages} 页视觉识别失败，请点击重试视觉识别。`, { pages: totalPages, stage: 'failed', pageExtractions });
+    return failedExtraction('vision_fallback', `全部 ${totalPages} 页视觉识别失败，请点击重试视觉识别。`, {
+      pages: totalPages, stage: 'failed', pageExtractions,
+    });
   }
 
-  const lines = [`# ${intakeTitle(paperTitle ?? safeTitleHint, '多页拍照试卷')}`, '', `> ${[`共 ${totalPages} 页`, ...(subject ? [`科目：${subject}`] : [])].join('　')}`, ''];
+  const title = paperTitle ?? titleHint;
+  const header = `> 共 ${totalPages} 页${subject ? `　科目：${subject}` : ''}`;
+  const lines = [`# ${intakeTitle(title, '多页拍照试卷')}`, '', header, ''];
   for (const page of pageExtractions) {
     lines.push(`## 第 ${page.page} 页`, '');
     if (page.status === 'ready') lines.push(page.text.replace(/^#\s+[^\n]*\n+(?:>\s+[^\n]*\n+)?/, '').trim() || page.text.trim(), '');
@@ -642,9 +648,8 @@ export function completeMultiPageVisionExtraction(outcomes: readonly MultiPageVi
   const rawMerged = (lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n').replaceAll('\0', '').toWellFormed();
   const truncated = rawMerged.length > intakeTextLimit;
   const content = truncated ? rawMerged.slice(0, intakeTextLimit).toWellFormed() : rawMerged;
-
-  const readyPages = pageExtractions.filter(page => page.status === 'ready').length;
-  const retryLabel = pageExtractions.filter(page => page.status !== 'ready').map(page => `第 ${page.page} 页`).join('、');
+  const readyPages = totalPages - retry.length;
+  const retryLabel = retry.join('、');
   const warnings = [
     ...(truncated ? ['合并识别正文超过保存上限，已保留前 200 万字。'] : []),
     ...(truncatedQuestions ? ['多页合并题目超过 120 题上限，已保留前 120 道切题草案，其余题目请查看全文正文。'] : []),
@@ -659,7 +664,7 @@ export function completeMultiPageVisionExtraction(outcomes: readonly MultiPageVi
     method: readyPages > 0 ? 'vision_llm' as const : 'vision_fallback' as const,
     text: content, error: null, warnings, pages: totalPages, truncated,
     characterCount: content.length, stage: retryLabel ? 'fallback' as const : 'ready' as const,
-    drafts: readyPages > 0 ? buildDrafts(paperTitle ?? (safeTitleHint || null), subject, mergedQuestions) : undefined,
+    drafts: readyPages > 0 ? buildDrafts(title, subject, mergedQuestions) : undefined,
     pageExtractions,
   });
 }
@@ -667,22 +672,17 @@ export function completeMultiPageVisionExtraction(outcomes: readonly MultiPageVi
 export function retryVisionIntakeInput(input: unknown) {
   const value = object(input);
   const target = parseIntakeTarget(value, true);
-  let pages: number[] | undefined;
-  if (value.pages !== undefined) {
-    if (!Array.isArray(value.pages) || value.pages.length === 0 || value.pages.length > maxIntakePhotoPages) throw new Error('指定重试页码无效。');
-    pages = value.pages.map(raw => captureInt(raw, 1, maxIntakePhotoPages, '', '指定重试页码无效或重复。')).sort((a, b) => a - b);
-    assertUnique(pages, page => page, '指定重试页码无效或重复。');
-  }
+  const pages = opt(value.pages, raw => photoPages(raw, '指定重试页码无效。')
+    .map(page => captureInt(page, 1, maxIntakePhotoPages, '', '指定重试页码无效或重复。')).sort((a, b) => a - b));
+  if (pages) assertUnique(pages, page => page, '指定重试页码无效或重复。');
   return compact({ ...target, pages });
 }
 
 export function appendIntakePagesInput(input: unknown) {
   const value = object(input);
   const target = parseIntakeTarget(value, true);
-  if (!Array.isArray(value.pages) || value.pages.length === 0 || value.pages.length >= maxIntakePhotoPages) {
-    throw new Error(`单次续拍可追加 1 到 ${maxIntakePhotoPages - 1} 页照片。`);
-  }
-  const pages = value.pages.map(intakeOriginal);
+  const limit = maxIntakePhotoPages - 1;
+  const pages = photoPages(value.pages, `单次续拍可追加 1 到 ${limit} 页照片。`, limit).map(intakeOriginal);
   if (pages.some(page => !visionOcrSupports(page.mediaType))) throw new Error('续拍加页仅支持照片文件。');
   return { ...target, pages };
 }

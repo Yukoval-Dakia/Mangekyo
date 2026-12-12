@@ -84,12 +84,18 @@ it('逐步核对步进来源、选项与终值，截断只放宽未知的初值'
   const full = { ...add, value: 10 };
   const off = { kind: 'toggle', nodeId: 's', objectId: 'a', selected: false };
   const on = { ...off, objectId: 'b', selected: true };
+  const slide = { kind: 'adjust', nodeId: 'v', value: 10, unit: 'ml' };
+  expect(await replay([slide, off, on])).toMatchObject({ ok: true });
+  expect(await replay([], 1)).toMatchObject({ ok: true, request: { traceStatus: 'truncated' } });
   expect(await replay([add, full, off, on])).toMatchObject({ ok: true, request: { traceStatus: 'reported' } });
   expect(await replay([full, on], 2)).toMatchObject({ ok: true, request: { traceStatus: 'truncated' } });
   for (const steps of [[full, off, on], [add, full, on], [add, off, on], [add, full, off, off, on]]) {
     expect(await replay(steps)).toEqual({ ok: false, code: 'invalid-trace' });
   }
-  for (const steps of [[{ ...full, objectId: 'fake' }], [add], [on, on], [{ ...off, selected: true }], [full, full]]) {
+  for (const steps of [
+    [{ ...full, objectId: 'fake' }], [add], [on, on], [{ ...off, selected: true }], [full, full],
+    [{ ...add, value: 0 }, add, full], [{ ...slide, unit: 'cm' }], [{ ...slide, objectId: null }], [{ ...on, nodeId: 'v' }],
+  ]) {
     expect(await replay(steps, 1)).toEqual({ ok: false, code: 'invalid-trace' });
   }
 });

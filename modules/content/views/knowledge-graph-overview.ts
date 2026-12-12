@@ -1,16 +1,16 @@
 import {
   FactNotFoundError, factId, listLiveFactRows, listPendingProposals,
-  type FactId, type FactSnapshot, type ReadTransaction, type Revision, type Tick,
+  type FactId, type FactSnapshot, type LiveFactRow, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { AssetBasisError, assetSummary, assetType, checkTextbookBasis, parseAsset } from './asset-contract.ts';
 import { addSetValue, getOrInit } from './content-guard.ts';
 import { evolveGraphCommand, parseCreateKnowledgeEntity, parseGraphEvolution, parseMergeKnowledgeEntity } from './graph-evolution.ts';
 import {
-  createKnowledgeEdgeCommand, KnowledgeEdgeBasisError, knowledgeEdgeLabels, knowledgeEdgeType, knowledgeEndpointKind,
+  createKnowledgeEdgeCommand, knowledgeEdgeLabels, knowledgeEdgeType, knowledgeEndpointKind,
   openKnowledgeWalkEdge, parseEdgeEvidence, parseEdgeWrite, readKnowledgeUse, verifyKnowledgeEdgeProposal, workspaceEntryType,
   type KnowledgeEdgeKind, type KnowledgeEndpoint, type KnowledgeMotifBridge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
-import { openKnowledgeEntity } from './knowledge-entity.ts';
+import { knowledgeEntityKinds, openKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import { isKnowledgeUnavailable, openKnowledgeQuestion, type KnowledgeReadAccess } from './knowledge-reads.ts';
 import { compact, isPlainObject, record } from './parse.ts';
 import { parseTextbookRevision } from './textbook-edits.ts';
@@ -32,7 +32,7 @@ export type KnowledgeGraphMastery = {
   };
   readonly reason?: 'no-independent-evidence' | 'incomplete-coverage' | 'unavailable';
 };
-export type KnowledgeGraphHubKind = 'concept' | 'archetype' | 'method';
+export type KnowledgeGraphHubKind = KnowledgeEntityKind;
 export type KnowledgeGraphNodeDraft = {
   readonly id: FactId; readonly rev: Revision; readonly factType: 'content.asset' | 'activity.workspaceEntry';
   readonly entityKind: KnowledgeGraphHubKind; readonly title: string; readonly aliases: readonly string[];
@@ -70,10 +70,28 @@ const mergeEntityCommand = 'content.mergeKnowledgeEntity';
 export const graphProposalCommands = [createKnowledgeEdgeCommand, evolveGraphCommand, createEntityCommand, mergeEntityCommand] as const;
 const graphProposalCommandSet: ReadonlySet<string> = new Set(graphProposalCommands);
 const defaultUnknownMastery: KnowledgeGraphMastery = { status: 'unknown', retrievability: null, independentCount: 0, basisRefs: [], reason: 'no-independent-evidence' };
-const hubKindSet: ReadonlySet<string> = new Set(['concept', 'archetype', 'method']);
+const hubKindSet: ReadonlySet<string> = new Set(knowledgeEntityKinds);
 const isHubKind = (kind: unknown): kind is KnowledgeGraphHubKind => typeof kind === 'string' && hubKindSet.has(kind);
 const readLinkStrings = (value: Record<string, unknown>) =>
   Array.isArray(value.links) ? value.links.filter((item): item is string => typeof item === 'string') : [];
+const wholeQuestion = (endpoint: KnowledgeEndpoint) => endpoint.kind === 'question' && !endpoint.blockId;
+const legacyResource = (kind: unknown) => kind === 'question' || kind === 'page';
+
+function graphCandidates(rows: readonly LiveFactRow[]) {
+  const conceptRows: LiveFactRow[] = [];
+  const edgeRows: LiveFactRow[] = [];
+  const legacyLinkRows: FactId[] = [];
+  for (const row of rows) {
+    const data = isPlainObject(row.data) ? row.data : undefined;
+    const workspace = row.type === workspaceEntryType;
+    const relation = row.type === knowledgeEdgeType || (workspace && data?.kind === 'relation');
+    if (relation && edgeRows.length < 1024) edgeRows.push(row);
+    else if ((workspace || row.type === assetType) && isHubKind(data?.kind) && conceptRows.length < 512) conceptRows.push(row);
+    else if (workspace && legacyResource(data?.kind) && Array.isArray(data?.links) && data.links.length && legacyLinkRows.length < 512)
+      legacyLinkRows.push(row.id);
+  }
+  return { conceptRows, edgeRows, legacyLinkRows };
+}
 
 const firstNonEmpty = (raw: unknown, ...keys: string[]) =>
   isPlainObject(raw) ? keys.map(k => raw[k]).find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim() : undefined;
@@ -90,15 +108,11 @@ function extractDiscipline(raw: unknown): string | undefined {
 
 const factTitle = (fact: FactSnapshot): string => firstNonEmpty(fact.value, 'title', 'canonicalName') ?? fact.ref.id;
 
-const isExternalSourceFact = (fact: FactSnapshot): boolean =>
-  fact.type === 'capture.source' && isPlainObject(fact.value) &&
-  (fact.value.kind === 'external' || typeof fact.value.sourceSelectionId === 'string' || typeof fact.value.connectorId === 'string');
+const isExternalSourceFact = (fact: FactSnapshot) =>
+  fact.type === 'capture.source' && isPlainObject(fact.value) && knowledgeEndpointKind(fact) === 'note';
 
-const verifyExternalSource = (access: KnowledgeGraphOverviewAccess, fact: FactSnapshot): Promise<boolean> =>
-  !isExternalSourceFact(fact) ? Promise.resolve(true) : access.verifyFact ? access.verifyFact(fact) : Promise.resolve(false);
-
-async function allExternalSourcesOk(access: KnowledgeGraphOverviewAccess, facts: readonly FactSnapshot[]): Promise<boolean> {
-  for (const fact of facts) if (!await verifyExternalSource(access, fact)) return false;
+async function allExternalSourcesOk(access: KnowledgeGraphOverviewAccess, facts: readonly FactSnapshot[]) {
+  for (const fact of facts) if (isExternalSourceFact(fact) && !await access.verifyFact?.(fact)) return false;
   return true;
 }
 
@@ -110,40 +124,32 @@ async function openLegacyWorkspaceEntry(access: KnowledgeGraphOverviewAccess, id
 
 export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access: KnowledgeGraphOverviewAccess): Promise<AuthorizedKnowledgeGraph> {
   if (!access.purpose.trim() || !access.recipient.trim()) return { nodes: [], edges: [], pendingProposals: [], questionConceptLinks: [] };
-  const tryOpen = async (run: () => Promise<void>, ignore?: (error: unknown) => boolean) => {
-    try { await run(); } catch (error) { if (!isKnowledgeUnavailable(access, error) && !ignore?.(error)) throw error; }
+  const openEach = async <T>(rows: readonly T[], open: (row: T) => Promise<void>, ignore?: (error: unknown) => boolean) => {
+    for (const row of rows) {
+      try { await open(row); } catch (error) { if (!isKnowledgeUnavailable(access, error) && !ignore?.(error)) throw error; }
+    }
   };
+  const sourcesOk = async (uses: readonly KnowledgeSourceUse[]) =>
+    allExternalSourcesOk(access, await Promise.all(uses.map(use => readKnowledgeUse(access, use))));
   const [liveRows, pendingResult] = await Promise.all([
     listLiveFactRows(tx, { types: [assetType, workspaceEntryType, knowledgeEdgeType], order: 'id' }),
     listPendingProposals(tx, 1024),
   ]);
-  const conceptRows: { id: FactId; type: string }[] = [];
-  const edgeRows: { id: FactId; type: string }[] = [];
-  const legacyLinkRows: FactId[] = [];
-  for (const row of liveRows) {
-    const data = isPlainObject(row.data) ? row.data : undefined;
-    if ((row.type === assetType || row.type === workspaceEntryType) && isHubKind(data?.kind) && conceptRows.length < 512) conceptRows.push({ id: row.id, type: row.type });
-    if ((row.type === knowledgeEdgeType || (row.type === workspaceEntryType && data?.kind === 'relation')) && edgeRows.length < 1024) edgeRows.push({ id: row.id, type: row.type });
-    if (row.type === workspaceEntryType && (data?.kind === 'question' || data?.kind === 'page') && Array.isArray(data.links) && data.links.length > 0 && legacyLinkRows.length < 512) legacyLinkRows.push(row.id);
-  }
+  const { conceptRows, edgeRows, legacyLinkRows } = graphCandidates(liveRows);
   const proposalRows = pendingResult.rows.filter(row => graphProposalCommandSet.has(row.type)).slice(0, 128);
   const preloadIds = [...conceptRows.map(r => r.id), ...edgeRows.map(r => r.id), ...legacyLinkRows];
   if (preloadIds.length) await access.read.preloadFollowing?.(preloadIds);
 
-  const nodeMap = new Map<FactId, Omit<KnowledgeGraphNodeDraft, 'counts'>>();
+  type Hub = Omit<KnowledgeGraphNodeDraft, 'counts'>;
+  type Resources = { [K in keyof KnowledgeGraphNodeCounts]: Set<string> };
+  const nodeMap = new Map<FactId, Hub & { resources: Resources }>();
   const aliasToCanonical = new Map<FactId, FactId>();
-  const countsByConcept = new Map<FactId, { questions: Set<string>; textbooks: Set<string>; notes: Set<string>; externalBlocks: Set<string> }>();
-  const ensureCounts = (id: FactId) => getOrInit(countsByConcept, id, () => ({ questions: new Set(), textbooks: new Set(), notes: new Set(), externalBlocks: new Set() }));
-  const registerNode = (node: Omit<KnowledgeGraphNodeDraft, 'counts'>) => {
-    if (nodeMap.has(node.id)) return;
-    nodeMap.set(node.id, node);
-    ensureCounts(node.id);
-  };
-
-  for (const { id, type } of conceptRows) await tryOpen(async () => {
+  const registerNode = (node: Hub) => getOrInit(nodeMap, node.id, (): Hub & { resources: Resources } => ({
+    ...node, resources: { questions: new Set(), textbooks: new Set(), notes: new Set(), externalBlocks: new Set() },
+  }));
+  await openEach(conceptRows, async ({ id, type }) => {
     if (type === assetType) {
       const { snapshot, entity, redirects } = await openKnowledgeEntity(access.read, id);
-      if (!isHubKind(entity.kind)) return;
       for (const ref of redirects) aliasToCanonical.set(ref.id, snapshot.ref.id);
       registerNode({
         id: snapshot.ref.id, rev: snapshot.ref.rev, factType: assetType, entityKind: entity.kind,
@@ -153,7 +159,7 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
     } else {
       const opened = await openLegacyWorkspaceEntry(access, id);
       if (!opened || !isHubKind(opened.value.kind) || typeof opened.value.title !== 'string') return;
-      const summary = typeof opened.value.body === 'string' && opened.value.body.trim() ? opened.value.body.trim().slice(0, 200) : null;
+      const summary = firstNonEmpty(opened.value, 'body')?.slice(0, 200) ?? null;
       registerNode({
         id, rev: opened.fact.ref.rev, factType: workspaceEntryType, entityKind: opened.value.kind,
         title: opened.value.title, aliases: [], summary, ...compact({ discipline: extractDiscipline(opened.value) }),
@@ -161,29 +167,37 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
     }
   });
 
-  const edges: KnowledgeGraphEdge[] = [];
+  const edgesById = new Map<FactId, KnowledgeGraphEdge>();
   const questionConceptLinks: QuestionConceptLink[] = [];
-  const variantQuestionLinks: { readonly variantId: FactId; readonly variantRev: Revision; readonly baseId: FactId; readonly edgeRef: { readonly id: FactId; readonly rev: Revision; readonly type: string } }[] = [];
-  const seenEdges = new Set<string>();
+  const variantQuestionLinks: (Omit<QuestionConceptLink, 'conceptId'> & { readonly baseId: FactId })[] = [];
   const canonicalId = (id: FactId) => aliasToCanonical.get(id) ?? id;
-  const resolveConceptId = (endpoint: KnowledgeEndpoint): FactId | undefined =>
-    isHubKind(endpoint.kind) && endpoint.blockId === undefined && nodeMap.has(canonicalId(endpoint.sourceUse.id)) ? canonicalId(endpoint.sourceUse.id) : undefined;
-  const recordResourceLink = async (conceptId: FactId, resource: KnowledgeEndpoint, edgeRef: { readonly id: FactId; readonly rev: Revision; readonly type: string }, edgeKind: KnowledgeEdgeKind) => {
-    const bucket = ensureCounts(conceptId);
+  const resolveHub = (endpoint: KnowledgeEndpoint) =>
+    isHubKind(endpoint.kind) && endpoint.blockId === undefined ? nodeMap.get(canonicalId(endpoint.sourceUse.id)) : undefined;
+  const directConcepts = new Map<FactId, Set<FactId>>();
+  const seenQC = new Set<string>();
+  const linkQuestion = (conceptId: FactId, ref: FactSnapshot['ref'], edgeRef: QuestionConceptLink['edgeRef']) => {
+    const { id: questionId, rev: questionRev } = ref;
+    seenQC.add(`${questionId}:${conceptId}`);
+    addSetValue(directConcepts, questionId, conceptId);
+    questionConceptLinks.push({ questionId, questionRev, conceptId, edgeRef });
+  };
+  const recordResourceLink = async (
+    { id: conceptId, resources: bucket }: Hub & { resources: Resources },
+    resource: KnowledgeEndpoint, edgeRef: QuestionConceptLink['edgeRef'], edgeKind: KnowledgeEdgeKind,
+  ) => {
+    if (isHubKind(resource.kind)) return;
     if (resource.kind === 'question') {
       const opened = await openKnowledgeQuestion(access, resource.sourceUse);
       if (!opened) return;
       bucket.questions.add(opened.ref.id);
-      if (edgeKind === 'targets_concept' || edgeKind === 'related_to' || edgeKind === 'addresses_pitfall') {
-        questionConceptLinks.push({ questionId: opened.ref.id, questionRev: opened.ref.rev, conceptId, edgeRef });
-      }
+      if (['targets_concept', 'related_to', 'addresses_pitfall'].includes(edgeKind)) linkQuestion(conceptId, opened.ref, edgeRef);
       return;
     }
     const fact = await readKnowledgeUse(access, resource.sourceUse);
-    if (!await verifyExternalSource(access, fact)) return;
     const resourceKey = `${fact.ref.id}#${resource.blockId ?? ''}`;
-    if (isExternalSourceFact(fact)) bucket.externalBlocks.add(resourceKey);
-    else if (resource.kind === 'chapter') {
+    if (isExternalSourceFact(fact)) {
+      if (await access.verifyFact?.(fact)) bucket.externalBlocks.add(resourceKey);
+    } else if (resource.kind === 'chapter') {
       const current = await access.read.fact(fact.ref.id, { mode: 'following' });
       if (current.type === textbookPageType) {
         const page = textbookPageFrom(current);
@@ -196,125 +210,129 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
     }
   };
 
-  for (const { id, type } of edgeRows) await tryOpen(async () => {
-    if (type !== knowledgeEdgeType) {
-      const opened = await openLegacyWorkspaceEntry(access, id);
-      const links = opened?.value.kind === 'relation' ? readLinkStrings(opened.value) : [];
-      if (!opened || links.length !== 2) return;
-      const [fromId, toId] = [canonicalId(factId(links[0]!)), canonicalId(factId(links[1]!))];
-      if (!nodeMap.has(fromId) || !nodeMap.has(toId) || seenEdges.has(opened.fact.ref.id)) return;
-      seenEdges.add(opened.fact.ref.id);
-      edges.push({ id: opened.fact.ref.id, rev: opened.fact.ref.rev, kind: 'related_to', fromId, toId, scope: 'workspace', verified: false, verificationMethod: null, confidence: null, sourceRefs: [] });
-      return;
-    }
+  const recordLegacyRelation = async (id: FactId) => {
+    const opened = await openLegacyWorkspaceEntry(access, id);
+    if (opened?.value.kind !== 'relation') return;
+    const links = readLinkStrings(opened.value);
+    if (links.length !== 2) return;
+    const [fromId, toId] = [canonicalId(factId(links[0]!)), canonicalId(factId(links[1]!))];
+    const { ref } = opened.fact;
+    if (!nodeMap.has(fromId) || !nodeMap.has(toId) || edgesById.has(ref.id)) return;
+    edgesById.set(ref.id, {
+      id: ref.id, rev: ref.rev, kind: 'related_to', fromId, toId, scope: 'workspace',
+      verified: false, verificationMethod: null, confidence: null, sourceRefs: [],
+    });
+  };
+  await openEach(edgeRows, async ({ id, type }) => {
+    if (type !== knowledgeEdgeType) return recordLegacyRelation(id);
     const opened = await openKnowledgeWalkEdge(access, id, { mode: 'following', classifyMalformed: true });
     if (!opened) return;
     const { fact, original, projected } = opened;
-    if (!await allExternalSourcesOk(access, await Promise.all(original.sourceUses.map(use => readKnowledgeUse(access, use))))) return;
-    const verificationMethod = original.verification ? parseEdgeEvidence((await readKnowledgeUse(access, original.verification)).value).method : null;
-    const [fromConcept, toConcept] = [resolveConceptId(projected.from), resolveConceptId(projected.to)];
-    const wholeQuestions = projected.from.kind === 'question' && projected.to.kind === 'question' && !projected.from.blockId && !projected.to.blockId;
-    if ((fromConcept && toConcept) || (projected.kind === 'part_of' && wholeQuestions)) {
-      if (seenEdges.has(fact.ref.id)) return;
-      seenEdges.add(fact.ref.id);
-      edges.push({
-        id: fact.ref.id, rev: fact.ref.rev, kind: projected.kind,
-        fromId: fromConcept ?? projected.from.sourceUse.id, toId: toConcept ?? projected.to.sourceUse.id, scope: projected.scope,
+    if (!await sourcesOk(original.sourceUses)) return;
+    const proof = original.verification && await readKnowledgeUse(access, original.verification);
+    const verificationMethod = proof ? parseEdgeEvidence(proof.value).method : null;
+    const { from, to, kind } = projected;
+    const [fromConcept, toConcept] = [resolveHub(from), resolveHub(to)];
+    const wholeQuestions = wholeQuestion(from) && wholeQuestion(to);
+    if ((fromConcept && toConcept) || (kind === 'part_of' && wholeQuestions)) {
+      if (edgesById.has(fact.ref.id)) return;
+      edgesById.set(fact.ref.id, {
+        id: fact.ref.id, rev: fact.ref.rev, kind,
+        fromId: fromConcept?.id ?? from.sourceUse.id, toId: toConcept?.id ?? to.sourceUse.id, scope: projected.scope,
         verified: Boolean(original.verification), verificationMethod, confidence: projected.confidence ?? null,
         sourceRefs: original.sourceUses, ...compact({ motifBridge: projected.motifBridge }),
       });
       return;
     }
     const edgeRef = { id: fact.ref.id, rev: fact.ref.rev, type: knowledgeEdgeType };
-    if (fromConcept && !isHubKind(projected.to.kind)) await recordResourceLink(fromConcept, projected.to, edgeRef, projected.kind);
-    else if (toConcept && !isHubKind(projected.from.kind)) await recordResourceLink(toConcept, projected.from, edgeRef, projected.kind);
-    else if (projected.kind === 'variant_of' && wholeQuestions) {
-      const variantOpened = await openKnowledgeQuestion(access, projected.from.sourceUse);
-      const baseOpened = variantOpened ? await openKnowledgeQuestion(access, projected.to.sourceUse) : null;
-      if (variantOpened && baseOpened && variantOpened.ref.id !== baseOpened.ref.id) {
-        variantQuestionLinks.push({ variantId: variantOpened.ref.id, variantRev: variantOpened.ref.rev, baseId: baseOpened.ref.id, edgeRef });
-      }
+    if (fromConcept) return recordResourceLink(fromConcept, to, edgeRef, kind);
+    if (toConcept) return recordResourceLink(toConcept, from, edgeRef, kind);
+    if (kind === 'variant_of' && wholeQuestions) {
+      const variant = await openKnowledgeQuestion(access, from.sourceUse);
+      if (!variant) return;
+      const base = await openKnowledgeQuestion(access, to.sourceUse);
+      if (!base || variant.ref.id === base.ref.id) return;
+      variantQuestionLinks.push({ questionId: variant.ref.id, questionRev: variant.ref.rev, baseId: base.ref.id, edgeRef });
     }
   });
 
-  for (const id of legacyLinkRows) await tryOpen(async () => {
+  await openEach(legacyLinkRows, async id => {
     const opened = await openLegacyWorkspaceEntry(access, id);
-    if (!opened || (opened.value.kind !== 'question' && opened.value.kind !== 'page')) return;
+    if (!opened || !legacyResource(opened.value.kind)) return;
+    const { ref } = opened.fact;
     for (const link of readLinkStrings(opened.value)) {
-      const target = canonicalId(factId(link));
-      if (!nodeMap.has(target)) continue;
-      const bucket = ensureCounts(target);
+      const target = nodeMap.get(canonicalId(factId(link)));
+      if (!target) continue;
       if (opened.value.kind === 'question') {
-        bucket.questions.add(opened.fact.ref.id);
-        questionConceptLinks.push({ questionId: opened.fact.ref.id, questionRev: opened.fact.ref.rev, conceptId: target, edgeRef: { id: opened.fact.ref.id, rev: opened.fact.ref.rev, type: workspaceEntryType } });
-      } else bucket.notes.add(`${opened.fact.ref.id}#`);
+        target.resources.questions.add(ref.id);
+        linkQuestion(target.id, ref, { id: ref.id, rev: ref.rev, type: workspaceEntryType });
+      } else target.resources.notes.add(`${ref.id}#`);
     }
   });
 
-  if (variantQuestionLinks.length && questionConceptLinks.length) {
-    const directConcepts = new Map<FactId, Set<FactId>>();
-    const seenQC = new Set<string>();
-    for (const link of questionConceptLinks) {
-      seenQC.add(`${link.questionId}:${link.conceptId}`);
-      addSetValue(directConcepts, link.questionId, link.conceptId);
-    }
-    for (const { variantId, variantRev, baseId, edgeRef } of variantQuestionLinks) {
-      for (const conceptId of directConcepts.get(baseId) ?? []) {
-        const k = `${variantId}:${conceptId}`;
-        if (seenQC.has(k)) continue;
-        seenQC.add(k);
-        ensureCounts(conceptId).questions.add(variantId);
-        questionConceptLinks.push({ questionId: variantId, questionRev: variantRev, conceptId, edgeRef });
-      }
+  for (const { questionId, questionRev, baseId, edgeRef } of variantQuestionLinks) {
+    for (const conceptId of directConcepts.get(baseId) ?? []) {
+      const k = `${questionId}:${conceptId}`;
+      if (seenQC.has(k)) continue;
+      seenQC.add(k);
+      nodeMap.get(conceptId)!.resources.questions.add(questionId);
+      questionConceptLinks.push({ questionId, questionRev, conceptId, edgeRef });
     }
   }
 
   const pendingProposals: KnowledgeGraphProposal[] = [];
-  const proposalBase = (row: (typeof proposalRows)[number]) => ({ proposalId: row.id, commandType: row.type, status: 'pending' as const, createdTick: row.created_tick });
-  const pushMergeProposal = async (row: (typeof proposalRows)[number], parsed: { id: FactId; into: FactId; expectedRev: Revision; targetRev: Revision }) => {
-    const [from, to] = await Promise.all([openKnowledgeEntity(access.read, parsed.id), openKnowledgeEntity(access.read, parsed.into)]);
-    if (from.redirects.length || to.redirects.length || from.snapshot.ref.rev !== parsed.expectedRev || to.snapshot.ref.rev !== parsed.targetRev) return;
-    pendingProposals.push({
-      ...proposalBase(row), fromId: from.snapshot.ref.id, fromTitle: from.entity.canonicalName,
-      toId: to.snapshot.ref.id, toTitle: to.entity.canonicalName, summary: `合并概念：${from.entity.canonicalName} → ${to.entity.canonicalName}`,
-    });
-  };
-  for (const row of proposalRows) await tryOpen(async () => {
-    if (row.type === createKnowledgeEdgeCommand) {
-      const { edge, purpose } = parseEdgeWrite(row.input);
+  await openEach(proposalRows, async ({ id: proposalId, type: commandType, input, created_tick: createdTick }) => {
+    const base = { proposalId, commandType, status: 'pending' as const, createdTick };
+    if (commandType === createKnowledgeEdgeCommand) {
+      const { edge, purpose } = parseEdgeWrite(input);
       const opened = await verifyKnowledgeEdgeProposal(access, edge, purpose);
       if (!await allExternalSourcesOk(access, opened)) return;
-      const lookup = (use: KnowledgeSourceUse) => opened.find(f => f.ref.id === use.id && f.ref.rev === use.rev) ?? opened.find(f => f.ref.id === use.id && f.ref.rev > use.rev);
+      const lookup = (use: KnowledgeSourceUse) => opened.find(f => f.ref.id === use.id && f.ref.rev === use.rev)
+        ?? opened.find(f => f.ref.id === use.id && f.ref.rev > use.rev);
       const [fromFact, toFact] = [lookup(edge.from.sourceUse), lookup(edge.to.sourceUse)];
       if (!fromFact || !toFact || knowledgeEndpointKind(fromFact) !== edge.from.kind || knowledgeEndpointKind(toFact) !== edge.to.kind) return;
-      const [fromTitle, toTitle, actionPath] = [factTitle(fromFact), factTitle(toFact), `/api/workspace/relations/proposals/${row.id}`];
+      const [fromTitle, toTitle] = [factTitle(fromFact), factTitle(toFact)];
+      const action = (decision: 'accept' | 'reject'): KnowledgeGraphProposalAction =>
+        ({ method: 'POST', path: `/api/workspace/relations/proposals/${proposalId}`, body: { decision } });
       pendingProposals.push({
-        ...proposalBase(row), edgeKind: edge.kind, scope: edge.scope,
+        ...base, edgeKind: edge.kind, scope: edge.scope,
         fromId: canonicalId(fromFact.ref.id), fromTitle, toId: canonicalId(toFact.ref.id), toTitle,
         summary: `${fromTitle} 与 ${toTitle}（${knowledgeEdgeLabels[edge.kind]}）`,
-        actions: { accept: { method: 'POST', path: actionPath, body: { decision: 'accept' } }, reject: { method: 'POST', path: actionPath, body: { decision: 'reject' } } },
+        actions: { accept: action('accept'), reject: action('reject') },
       });
-    } else if (row.type === evolveGraphCommand) {
-      const evolution = parseGraphEvolution(row.input);
-      if (evolution.action === 'merge') await pushMergeProposal(row, evolution);
-      else {
-        const target = await openKnowledgeEntity(access.read, evolution.id);
-        if (target.redirects.length || target.snapshot.ref.rev !== evolution.expectedRev) return;
-        for (const child of evolution.children) for (const use of child.sources) await readKnowledgeUse(access, use);
-        pendingProposals.push({ ...proposalBase(row), targetId: target.snapshot.ref.id, summary: `拆分概念：${target.entity.canonicalName} → ${evolution.children.map(c => c.entity.canonicalName).join('、')}` });
+    } else if (commandType === createEntityCommand) {
+      const { id, sources, entity } = parseCreateKnowledgeEntity(input);
+      if (!await sourcesOk(sources)) return;
+      pendingProposals.push({ ...base, targetId: id, summary: `新建概念：${entity.canonicalName}` });
+    } else {
+      const change = commandType === mergeEntityCommand ? parseMergeKnowledgeEntity(input) : parseGraphEvolution(input);
+      const current = async (id: FactId, rev: Revision) => {
+        const { snapshot, entity, redirects } = await openKnowledgeEntity(access.read, id);
+        return !redirects.length && snapshot.ref.rev === rev ? { id: snapshot.ref.id, title: entity.canonicalName } : undefined;
+      };
+      const target = current(change.id, change.expectedRev);
+      if ('into' in change) {
+        const [from, to] = await Promise.all([target, current(change.into, change.targetRev)]);
+        if (!from || !to) return;
+        const summary = `合并概念：${from.title} → ${to.title}`;
+        pendingProposals.push({ ...base, fromId: from.id, fromTitle: from.title, toId: to.id, toTitle: to.title, summary });
+        return;
       }
-    } else if (row.type === createEntityCommand) {
-      const parsed = parseCreateKnowledgeEntity(row.input);
-      if (!await allExternalSourcesOk(access, await Promise.all(parsed.sources.map(use => readKnowledgeUse(access, use))))) throw new KnowledgeEdgeBasisError('外部来源依据不可用。');
-      pendingProposals.push({ ...proposalBase(row), targetId: parsed.id, summary: `新建概念：${parsed.entity.canonicalName}` });
-    } else if (row.type === mergeEntityCommand) await pushMergeProposal(row, parseMergeKnowledgeEntity(row.input));
+      const node = await target;
+      if (!node) return;
+      for (const child of change.children) for (const use of child.sources) await readKnowledgeUse(access, use);
+      const summary = `拆分概念：${node.title} → ${change.children.map(c => c.entity.canonicalName).join('、')}`;
+      pendingProposals.push({ ...base, targetId: node.id, summary });
+    }
   }, error => error instanceof Error && /无效|缺少|冲突|合并|拆分/.test(error.message));
 
-  const nodes = [...nodeMap.values()].sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id)).map(node => {
-    const b = ensureCounts(node.id);
-    return { ...node, counts: { questions: b.questions.size, textbooks: b.textbooks.size, notes: b.notes.size, externalBlocks: b.externalBlocks.size } };
+  const nodes = Array.from(nodeMap.values(), ({ resources, ...node }) => {
+    const { questions, textbooks, notes, externalBlocks } = resources;
+    const counts = { questions: questions.size, textbooks: textbooks.size, notes: notes.size, externalBlocks: externalBlocks.size };
+    return { ...node, counts };
   });
-  edges.sort((a, b) => a.id.localeCompare(b.id));
+  nodes.sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+  const edges = [...edgesById.values()].sort((a, b) => a.id.localeCompare(b.id));
   return { nodes, edges, pendingProposals, questionConceptLinks };
 }
 

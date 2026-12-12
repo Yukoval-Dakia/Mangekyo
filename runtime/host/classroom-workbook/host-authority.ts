@@ -141,12 +141,14 @@ export function artifactViewDigest(view: InteractiveArtifact): string {
   return createHash('sha256').update(canonicalJsonString(view)).digest('hex');
 }
 
+function sameMountRevision(mount: MountRevision, grant: MountRevision) {
+  return sameMount(mount, grant) && mount.learnerId === grant.learnerId && mount.artifactId === grant.artifactId &&
+    mount.revision === grant.revision && mount.stateRev === grant.stateRev;
+}
+
 export function projectArtifactSnapshot(mount: ArtifactMountV1, grant: ArtifactGrantV1, after?: ArtifactCursor) {
   const { sessionId, turnId, mountId, viewSeq, stateRev, presentation } = mount;
-  if (
-    !sameMount(mount, grant) || mount.learnerId !== grant.learnerId ||
-    mount.artifactId !== grant.artifactId || mount.revision !== grant.revision || stateRev !== grant.stateRev
-  ) return reject('mount-forbidden');
+  if (!sameMountRevision(mount, grant)) return reject('mount-forbidden');
   if (
     ![sessionId, turnId, mountId].every(value => token(value)) || !counter(viewSeq) || !counter(stateRev) ||
     (mount.status !== 'open' && mount.status !== 'readOnly')
@@ -171,7 +173,6 @@ export function projectArtifactSnapshot(mount: ArtifactMountV1, grant: ArtifactG
   const snapshot: ArtifactSnapshotV1 = { version: 1, sessionId, turnId, mountId, viewSeq, stateRev, view };
   return { ok: true as const, snapshot };
 }
-
 
 /** Project display and action state once the host has authorized the stored mount and its history. */
 export function projectArtifactMountState<Event extends { action: ArtifactAction; prediction: boolean }>(
@@ -265,59 +266,87 @@ function readAnswers(raw: unknown, action: ActionNode, nodes: ReadonlyMap<string
   return Object.fromEntries(answers);
 }
 
+function traceInputs(nodes: ReadonlyMap<string, AnyArtifactNode>, answers: Record<string, Answer>, startKnown: boolean) {
+  const ranges = new Map<string, { node: Extract<ViewNode, { kind: 'range' }>; position: number | undefined; expected: number }>();
+  const selections = new Map<string, { nodeId: string; on: boolean | undefined; expected: boolean }>();
+  for (const [id, answer] of Object.entries(answers)) {
+    const node = nodes.get(id);
+    if (node?.kind === 'range' && answer.kind === 'quantity')
+      ranges.set(node.id, { node, position: startKnown ? node.initial : undefined, expected: answer.value });
+    if (node?.kind !== 'selection' || answer.kind !== 'selection') continue;
+    const expected = new Set(answer.ids);
+    const initial = startKnown ? new Set(node.selected) : undefined;
+    for (const { id } of node.items) selections.set(id, { nodeId: node.id, on: initial?.has(id), expected: expected.has(id) });
+  }
+  return { ranges, selections };
+}
+
+function replayStep(step: unknown, inputs: ReturnType<typeof traceInputs>, targets: ReadonlyMap<string, string>) {
+  if (!isRecord(step) || typeof step.nodeId !== 'string') return false;
+  if (step.kind === 'toggle') {
+    if (!fields(step, ['kind', 'nodeId', 'objectId', 'selected']) ||
+      typeof step.objectId !== 'string' || typeof step.selected !== 'boolean') return false;
+    const item = inputs.selections.get(step.objectId);
+    if (!item || item.nodeId !== step.nodeId || item.on === step.selected) return false;
+    item.on = step.selected;
+    return true;
+  }
+  const range = inputs.ranges.get(step.nodeId);
+  if (!range || step.kind !== 'adjust' || !fields(step, ['kind', 'nodeId', 'value', 'unit'], 'objectId') ||
+    typeof step.value !== 'number' || step.unit !== range.node.unit) return false;
+  const position = range.node.values.indexOf(step.value);
+  if (position < 0) return false;
+  if (Object.hasOwn(step, 'objectId') && (
+    typeof step.objectId !== 'string' || targets.get(step.objectId) !== step.nodeId ||
+    position === 0 || (range.position !== undefined && position !== range.position + 1)
+  )) return false;
+  range.position = position;
+  return true;
+}
+
 function traceMatches(
   trace: unknown,
   answers: Record<string, Answer>,
   nodes: ReadonlyMap<string, AnyArtifactNode>,
+  targets: ReadonlyMap<string, string>,
 ): trace is ArtifactAction['trace'] {
   if (!fields(trace, ['omitted', 'steps']) || !counter(trace.omitted) ||
     !Array.isArray(trace.steps) || trace.steps.length > 128) return false;
-  const startKnown = trace.omitted === 0;
-  const positions = new Map<string, number>();
-  const selections = new Map<string, { nodeId: string; on: boolean | undefined; expected: boolean }>();
-  const stepTargets = new Map<string, string>();
-  for (const node of nodes.values()) {
-    if (node.kind === 'scene') {
-      for (const object of node.objects) if (object.kind === 'stepTarget') stepTargets.set(object.id, object.source);
-    } else if (node.kind === 'range' && startKnown && Object.hasOwn(answers, node.id)) {
-      positions.set(node.id, node.initial);
-    } else if (node.kind === 'selection' && Object.hasOwn(answers, node.id)) {
-      const answer = answers[node.id];
-      if (answer?.kind !== 'selection') return false;
-      const expected = new Set(answer.ids);
-      const initial = startKnown ? new Set(node.selected) : undefined;
-      for (const { id } of node.items) selections.set(id, { nodeId: node.id, on: initial?.has(id), expected: expected.has(id) });
-    }
-  }
-  for (const step of trace.steps) {
-    if (!isRecord(step) || typeof step.nodeId !== 'string' || !Object.hasOwn(answers, step.nodeId)) return false;
-    const node = nodes.get(step.nodeId);
-    if (step.kind === 'adjust' && node?.kind === 'range') {
-      if (!fields(step, ['kind', 'nodeId', 'value', 'unit'], 'objectId') ||
-        typeof step.value !== 'number' || step.unit !== node.unit) return false;
-      const position = node.values.indexOf(step.value);
-      if (position < 0) return false;
-      if (Object.hasOwn(step, 'objectId')) {
-        const before = positions.get(node.id);
-        if (typeof step.objectId !== 'string' || stepTargets.get(step.objectId) !== node.id ||
-          position === 0 || (before !== undefined && position !== before + 1)) return false;
-      }
-      positions.set(node.id, position);
-    } else if (step.kind === 'toggle' && node?.kind === 'selection') {
-      if (!fields(step, ['kind', 'nodeId', 'objectId', 'selected']) ||
-        typeof step.objectId !== 'string' || typeof step.selected !== 'boolean') return false;
-      const item = selections.get(step.objectId);
-      if (!item || item.nodeId !== node.id || item.on === step.selected) return false;
-      item.on = step.selected;
-    } else return false;
-  }
-  for (const [id, position] of positions) {
-    const node = nodes.get(id);
-    const answer = answers[id];
-    if (node?.kind !== 'range' || answer?.kind !== 'quantity' || answer.value !== node.values[position]) return false;
-  }
-  for (const { on, expected } of selections.values()) if (on !== undefined && on !== expected) return false;
+  const inputs = traceInputs(nodes, answers, trace.omitted === 0);
+  for (const step of trace.steps) if (!replayStep(step, inputs, targets)) return false;
+  for (const { position, node, expected } of inputs.ranges.values())
+    if (position !== undefined && node.values[position] !== expected) return false;
+  for (const { on, expected } of inputs.selections.values()) if (on !== undefined && on !== expected) return false;
   return true;
+}
+
+function verifyArtifactAction(action: unknown, view: InteractiveArtifact, grant: ArtifactGrantV1) {
+  if (
+    !fields(action, ['version', 'artifactId', 'revision', 'nodeId', 'intent', 'trace', 'answers']) ||
+    action.version !== 1 || action.artifactId !== view.id || action.revision !== view.revision ||
+    typeof action.nodeId !== 'string'
+  ) return reject('invalid-action');
+  const nodes = new Map<string, AnyArtifactNode>();
+  const targets = new Map<string, string>();
+  for (const input of allNodes(view)) {
+    nodes.set(input.id, input);
+    if (input.kind !== 'scene') continue;
+    for (const object of input.objects) if (object.kind === 'stepTarget') targets.set(object.id, object.source);
+  }
+  const node = nodes.get(action.nodeId);
+  if (node?.kind !== 'action' || action.intent !== node.intent || !grant.actions.some(allowed =>
+    allowed.nodeId === node.id && allowed.intent === node.intent &&
+    allowed.inputs.length === node.inputs.length && node.inputs.every(id => allowed.inputs.includes(id))
+  )) return reject('action-forbidden');
+  const answers = readAnswers(action.answers, node, nodes);
+  if (!answers) return reject('invalid-answers');
+  if (!traceMatches(action.trace, answers, nodes, targets)) return reject('invalid-trace');
+
+  const verifiedAction: Readonly<ArtifactAction> = {
+    version: 1, artifactId: view.id, revision: view.revision,
+    nodeId: node.id, intent: node.intent, answers, trace: action.trace,
+  };
+  return { ok: true as const, action: verifiedAction };
 }
 
 export async function handleArtifactIntent(
@@ -345,41 +374,23 @@ export async function handleArtifactIntent(
   if (intent.baseStateRev !== mount.stateRev) return reject('stale-state');
   if (mount.status !== 'open') return reject('mount-read-only');
 
-  const { view } = projection.snapshot;
-  const { action } = intent;
-  if (
-    !fields(action, ['version', 'artifactId', 'revision', 'nodeId', 'intent', 'trace', 'answers']) ||
-    action.version !== 1 || action.artifactId !== view.id || action.revision !== view.revision ||
-    typeof action.nodeId !== 'string'
-  ) return reject('invalid-action');
-  const nodes = new Map(allNodes(view).map((node) => [node.id, node]));
-  const node = nodes.get(action.nodeId);
-  if (node?.kind !== 'action' || action.intent !== node.intent || !grant.actions.some(allowed =>
-    allowed.nodeId === node.id && allowed.intent === node.intent &&
-    allowed.inputs.length === node.inputs.length && node.inputs.every(id => allowed.inputs.includes(id))
-  )) return reject('action-forbidden');
-  const answers = readAnswers(action.answers, node, nodes);
-  if (!answers) return reject('invalid-answers');
-  if (!traceMatches(action.trace, answers, nodes)) return reject('invalid-trace');
-
-  const verifiedAction: Readonly<ArtifactAction> = {
-    version: 1, artifactId: view.id, revision: view.revision,
-    nodeId: node.id, intent: node.intent, answers, trace: action.trace,
-  };
+  const checked = verifyArtifactAction(intent.action, projection.snapshot.view, grant);
+  if (!checked.ok) return checked;
+  const { action } = checked;
   const request: VerifiedRequest = {
     ...key,
     input: {
       ...scope,
       intent: {
         version: 1, requestId: intent.requestId, mountId: mount.mountId, baseStateRev: intent.baseStateRev,
-        action: verifiedAction,
+        action,
       },
     } satisfies CommandInput & JsonObject,
     traceStatus: action.trace.omitted === 0 ? 'reported' : 'truncated',
   };
-  if (node.intent === 'explore' || node.intent === 'saveDraft')
+  if (action.intent === 'explore' || action.intent === 'saveDraft')
     return { ok: true as const, kind: 'verified' as const, request };
-  const execute = commands?.execute?.[node.intent];
+  const execute = commands?.execute?.[action.intent];
   if (!execute) return reject('command-required');
   const receipt = await execute(request);
   if (receipt.commandId !== key.commandId || receipt.state !== 'done') return reject('command-incomplete');

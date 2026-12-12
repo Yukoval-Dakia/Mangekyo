@@ -21,7 +21,7 @@ type Frontier<Source, Value, Witness> = {
   readonly path: readonly { hit: Traversed<Value>; opened: readonly Witness[] }[];
 };
 
-const versionKey = (id: string, rev: number) => `${id}:${rev}`;
+const versionKey = ({ id, rev }: Version) => `${id}:${rev}`;
 const graphLimit = 64;
 
 /** Walk only authorized edges and return the committed path proofs in order. */
@@ -45,10 +45,28 @@ export async function traverseKnowledgeGraph<
   const witnesses: Witness[] = [];
   const rootMatch = matchNode(concept, root, 0);
   if (rootMatch?.kind === 'accept') results.push(rootMatch.value);
-  const conceptKey = versionKey(root.ref.id, root.ref.rev);
+  const conceptKey = versionKey(root.ref);
   const visited = new Set([conceptKey]);
   const seenEdges = new Set<string>();
   let frontier = new Map<string, Frontier<Source, Value, Witness>>([[conceptKey, { source: concept, path: [] }]]);
+  function witnessedStep(edge: OpenedGraphEdge<Source, Value, Witness>) {
+    const forward = query.direction !== 'inbound' && frontier.get(versionKey(edge.value.from.fact));
+    const origin = forward || (query.direction !== 'outbound' && frontier.get(versionKey(edge.value.to.fact)));
+    if (!origin) return;
+    const target = forward ? edge.to : edge.from;
+    const { id, rev } = target.sourceRef.fact;
+    if (query.conceptsOnly && id === root.ref.id) return;
+    const fact = edge.opened.find(([item]) => item.ref.id === id && item.ref.rev === rev)?.[0];
+    if (!fact) return;
+    return { origin, target, fact, traversal: forward ? 'forward' : 'reverse' } as const;
+  }
+  function commitPath(path: Frontier<Source, Value, Witness>['path']) {
+    for (const { hit, opened } of path) {
+      if (edges.has(hit.id)) continue;
+      edges.set(hit.id, hit);
+      witnesses.push(...opened);
+    }
+  }
   const output = (truncated: boolean) => ({
     conceptRef: concept.sourceRef,
     results,
@@ -62,38 +80,22 @@ export async function traverseKnowledgeGraph<
     for await (const edge of nextEdges(endpoints, seenEdges)) {
       const id = edge.value.id;
       if (seenEdges.has(id)) continue;
-      const from = edge.value.from.fact;
-      const to = edge.value.to.fact;
-      const forward = query.direction === 'inbound' ? undefined : frontier.get(versionKey(from.id, from.rev));
-      const origin = forward ?? (query.direction === 'outbound' ? undefined : frontier.get(versionKey(to.id, to.rev)));
-      if (!origin) continue;
-      const target = forward ? edge.to : edge.from;
-      const { id: targetId, rev } = target.sourceRef.fact;
-      if (query.conceptsOnly && targetId === root.ref.id) continue;
-      const fact = edge.opened.find(([item]) => item.ref.id === targetId && item.ref.rev === rev)?.[0];
-      if (!fact) continue;
+      const step = witnessedStep(edge);
+      if (!step) continue;
       if (seenEdges.size === graphLimit) return output(true);
       seenEdges.add(id);
-      const hit: Traversed<Value> = { ...edge.value, hop, traversal: forward ? 'forward' : 'reverse' };
-      const path: Frontier<Source, Value, Witness>['path'] = [...origin.path, { hit, opened: edge.opened }];
-      const key = versionKey(targetId, rev);
+      const { origin, target, fact, traversal } = step;
+      const hit: Traversed<Value> = { ...edge.value, hop, traversal };
+      const path = [...origin.path, { hit, opened: edge.opened }];
+      const key = versionKey(target.sourceRef.fact);
       const decision = matchNode(target, fact, hop, hit);
-      if (decision?.kind === 'prune') {
-        visited.add(key);
-        continue;
-      }
-      if (decision?.kind === 'accept') {
-        for (const step of path) {
-          if (edges.has(step.hit.id)) continue;
-          edges.set(step.hit.id, step.hit);
-          witnesses.push(...step.opened);
-        }
-        if (!visited.has(key)) results.push(decision.value);
-      }
-      if (!visited.has(key)) {
-        visited.add(key);
-        next.set(key, { source: target, path });
-      }
+      const firstVisit = !visited.has(key);
+      visited.add(key);
+      if (decision?.kind === 'prune') continue;
+      if (firstVisit) next.set(key, { source: target, path });
+      if (decision?.kind !== 'accept') continue;
+      commitPath(path);
+      if (firstVisit) results.push(decision.value);
     }
     frontier = next;
   }

@@ -74,6 +74,19 @@ export async function readComparison(access: ReviewAccess, ref: ReviewRef) {
   return { sourceId: source.ref.id, attachmentBasis: opened.map(({ basis }) => basis), evidence: reviewEvidence(source.value, ref.anchor, attachments) };
 }
 
+async function openReviewMaterial(access: ReviewAccess, source: FactSnapshot, questionId: string, phase: 'plan' | 'project') {
+  if (source.type === retentionReviewPermissionType) {
+    const permission = questionId === retentionReviewAnchor ? await access.retention(source) : null;
+    return permission ? { retention: retentionReviewEvidence(permission), evidence: null } : null;
+  }
+  if (source.type !== workbookAttemptType) return null;
+  const attempt = workbookAttempt(source.value);
+  if (phase === 'plan' && attempt.feedback.find(item => item.result === 'incorrect')?.questionId !== questionId) return null;
+  if (!await isWorkbookMaterialAvailable(access.storage, attempt.paper)) return null;
+  const { opened, attachments } = await openAttemptAttachments(access, attempt, questionId);
+  return { retention: null, evidence: reviewEvidence(source.value, questionId, attachments), opened };
+}
+
 export async function readEligibleReview(access: ReviewAccess, spec: ReviewSpec, settingsId: FactId) {
   const { id, revision, accessEpoch, anchor } = spec.sourceFactRev;
   if (!(isWorksheetProfile(spec.workerProfile) || spec.workerProfile === 'deterministic_compute') ||
@@ -81,22 +94,31 @@ export async function readEligibleReview(access: ReviewAccess, spec: ReviewSpec,
       spec.refs.length || spec.dedupKey !== reviewDedupKey(spec.sourceFactRev)) return null;
   const basis = researchOrder({ settingsId, settingsRevision: spec.settingsRevision, source: { attemptId: id, revision, accessEpoch, questionId: anchor } });
   const source = await readResearchBasis(access.read, basis);
-  const isRetention = source.type === retentionReviewPermissionType;
-  const retention = isRetention && anchor === retentionReviewAnchor ? await access.retention(source) : null;
-  if (isRetention && !retention) return null;
+  const material = await openReviewMaterial(access, source, anchor, 'plan');
+  if (!material) return null;
+  const { retention, opened, evidence } = material;
   const sourceIds = [source.ref.id];
   const attachmentBasis: FactRevisionBasis[] = [];
-  if (retention) return { basis, evidence: null, retention: retentionReviewEvidence(retention), comparison: null, sourceIds, attachmentBasis };
-  if (source.type !== workbookAttemptType) return null;
-  const attempt = workbookAttempt(source.value);
-  if (attempt.feedback.find(item => item.result === 'incorrect')?.questionId !== anchor ||
-      !await isWorkbookMaterialAvailable(access.storage, attempt.paper)) return null;
-  const { opened, attachments } = await openAttemptAttachments(access, attempt, anchor);
+  if (retention) return { basis, evidence, retention, comparison: null, sourceIds, attachmentBasis };
   for (const item of opened) {
     if (!sourceIds.includes(item.originalId)) sourceIds.push(item.originalId);
     if (!attachmentBasis.some(entry => entry.id === item.basis.id)) attachmentBasis.push(item.basis);
   }
-  return { basis, comparison: null, sourceIds, attachmentBasis, retention: null, evidence: reviewEvidence(source.value, anchor, attachments) };
+  return { basis, comparison: null, sourceIds, attachmentBasis, retention, evidence };
+}
+
+async function readWorksheetSourceRef(access: ReviewAccess, result: ReturnType<typeof researchWorksheet>) {
+  for (const reference of result.references ?? []) {
+    if (!await readComparison(access, reference)) return null;
+  }
+  for (const entry of result.attachmentBasis ?? []) {
+    const live = await openFact(access.read, entry.id);
+    if (!live || !live.purpose.includes(researchPurpose) || !matchesWorkbookAttachmentBasis(live, entry)) return null;
+  }
+  if ('todoId' in result) return result.source;
+  const order = await access.read.fact(result.orderId, { mode: 'following' });
+  if (order && !order.purpose.includes(researchPurpose)) return null;
+  return researchOrder(order?.value).source;
 }
 
 export async function projectWorksheet(
@@ -106,24 +128,15 @@ export async function projectWorksheet(
   const fact = await access.read.fact(id, { mode: 'following' });
   if (fact.type !== researchWorksheetType || !fact.purpose.includes(researchPurpose)) return null;
   const result = researchWorksheet(fact.value);
-  for (const reference of result.references ?? []) if (!await readComparison(access, reference)) return null;
-  for (const entry of result.attachmentBasis ?? []) {
-    const live = await openFact(access.read, entry.id);
-    if (!live || !live.purpose.includes(researchPurpose) || !matchesWorkbookAttachmentBasis(live, entry)) return null;
-  }
-  const order = 'todoId' in result ? null : await access.read.fact(result.orderId, { mode: 'following' });
-  if (order && !order.purpose.includes(researchPurpose)) return null;
-  const ref = 'todoId' in result ? result.source : researchOrder(order?.value).source;
+  const ref = await readWorksheetSourceRef(access, result);
+  if (!ref) return null;
   const source = await readResearchSource(access.read, ref);
   if (id !== await identify(ref.attemptId, ref.revision, ref.accessEpoch)) return null;
-  const retention = source.type === retentionReviewPermissionType && ref.questionId === retentionReviewAnchor ? await access.retention(source) : null;
-  if (source.type !== workbookAttemptType && !retention) return null;
-  const attempt = retention ? null : workbookAttempt(source.value);
-  if (attempt && !await isWorkbookMaterialAvailable(access.storage, attempt.paper)) return null;
-  const attachments = attempt ? (await openAttemptAttachments(access, attempt, ref.questionId)).attachments : [];
-  const evidence = retention ? null : reviewEvidence(source.value, ref.questionId, attachments);
+  const material = await openReviewMaterial(access, source, ref.questionId, 'project');
+  if (!material) return null;
+  const { evidence, retention } = material;
   if (evidence) await access.storage.fact(ref.attemptId, { mode: 'following' });
-  const href = retention ? `/api/retention/${retention.key}` : `/api/papers/${evidence!.paperId}/attempts/${ref.attemptId}/research/${id}/source`;
+  const href = retention ? retention.href : `/api/papers/${evidence.paperId}/attempts/${ref.attemptId}/research/${id}/source`;
   return {
     fact,
     worksheet: {
@@ -135,31 +148,3 @@ export async function projectWorksheet(
     source: evidence && { ...ref, ...evidence },
   };
 }
-
-type OpenWorksheet = NonNullable<Awaited<ReturnType<typeof projectWorksheet>>>;
-
-export const completedWorksheetEvent = (
-  fact: FactSnapshot, worksheet: OpenWorksheet['worksheet'], digest: string, todo: { id: string; chainId: string; hopCount: number },
-) => ({
-  event_id: fact.ref.id, kind: 'work_completed', fact_ref: fact.ref.id, fact_rev: fact.ref.rev,
-  payload: {
-    todo_id: todo.id, chain_id: todo.chainId, hop_count: todo.hopCount, digest,
-    source_fact_id: worksheet.source.attemptId, source_fact_rev: worksheet.source.revision, source_access_epoch: worksheet.source.accessEpoch,
-  },
-});
-
-export const worksheetInventoryItem = ({ fact, worksheet: { source }, source: evidence }: OpenWorksheet, title: string) => ({
-  inventory_id: fact.ref.id, kind: 'research_worksheet', status: 'ready', usage: 'unknown',
-  revision: fact.ref.rev, access_epoch: fact.accessEpoch, title,
-  source_fact_id: source.attemptId, source_fact_rev: String(source.revision), source_access_epoch: source.accessEpoch,
-  href: evidence ? `/api/papers/${evidence.paperId}/attempts/${source.attemptId}/research` : source.href,
-});
-
-export const summarizeReviewAttempt = (
-  fact: FactSnapshot, attempt: ReturnType<typeof workbookAttempt> | undefined, anchor: string | undefined, title: string | undefined,
-) => ({
-  id: fact.ref.id, rev: fact.ref.rev, fact_type: fact.type, access_epoch: fact.accessEpoch, retracted_rev: 0, purpose: researchPurpose,
-  data: attempt && title !== undefined
-    ? { submitted_at: attempt.submittedAt, title, first_incorrect_question: anchor ? attempt.paper.questions.findIndex(item => item.id === anchor) + 1 : null }
-    : { status: 'missed', observation: 'independent' },
-});

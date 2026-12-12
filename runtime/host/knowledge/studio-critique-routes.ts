@@ -3,9 +3,9 @@ import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings
 import {
   runStudioCritiqueSkill, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,
 } from '@mangekyo/teaching/skills/studio-critique-skill';
-import { readCurrentValueDerivations, revalidateManifest } from '@mangekyo/kernel/host-api';
 import {
-  commandId, factId, listLiveFactRows, listEffectReceipts, parseManifest, recordCompletedEffect,
+  commandId, factId, listLiveFactRows, listEffectReceipts, parseManifest, readCurrentValueDerivations,
+  recordCompletedEffect, revalidateManifest,
   type Db, type DbTransaction, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-values';
@@ -128,16 +128,34 @@ async function invokeStudioSkill(deps: StudioCritiqueRouteDeps, input: StudioCri
   }
 }
 
+function requiresStudioSkill(op: string, input: Record<string, unknown>, specimen: Record<string, unknown>) {
+  switch (op) {
+    case 'pressure_test': return !input.question || !String(input.question).trim();
+    case 'critique': return !Array.isArray(input.annotations) || !input.annotations.length;
+    case 'lens': return input.lens != null;
+    case 'specimen': return !specimen.structuralContrast || !specimen.counterfactualPrompt;
+    default: return false;
+  }
+}
+
+function safeAnnotations(output: StudioCritiqueSkillOutput, layer: CritiqueLayer, body: string, title: string) {
+  const annotations = output.annotations ?? [];
+  const feedback = annotations.map(a => `${a.observation} ${a.promptQuestion}`);
+  const safe = (text: string) => noFullRewriteGuard(body, text).allowed;
+  if (feedback.length && safe(feedback.join('\n')) && feedback.every(safe)) {
+    return { items: annotations.map(a => ({ ...a, layer })), degraded: false };
+  }
+  const first = annotations[0];
+  const anchor = buildSafeAnchor(layer, body, title, first?.id || `anchor-${layer}-1`, first?.quote);
+  return { items: [anchor], degraded: true };
+}
+
 async function assistProject(
   deps: StudioCritiqueRouteDeps, op: string, input: Record<string, unknown>, now: string,
   load: () => Promise<ReturnType<typeof enrichProject> | undefined>,
 ) {
   const spec = (input.specimen ?? {}) as Record<string, unknown>;
-  const needsSkill = (op === 'pressure_test' && (!input.question || !String(input.question).trim()))
-    || (op === 'critique' && (!Array.isArray(input.annotations) || !input.annotations.length))
-    || (op === 'lens' && input.lens != null)
-    || (op === 'specimen' && (!spec.structuralContrast || !spec.counterfactualPrompt));
-  if (!needsSkill || typeof input.id !== 'string') return {};
+  if (typeof input.id !== 'string' || !requiresStudioSkill(op, input, spec)) return {};
   const project = await load();
   if (!project) return {};
   const base = { projectKind: project.kind, title: project.title, briefGoal: project.brief.goal, now };
@@ -181,17 +199,11 @@ async function assistProject(
     ...base, action: 'layered_critique', draftBody: draft.body, critiqueLayer: layer, ...spine,
     ...(draft.codeSandbox ? { codeSandboxReport: draft.codeSandbox } : {}),
   });
-  const annotations = output.annotations ?? [];
-  const feedback = annotations.map(a => `${a.observation} ${a.promptQuestion}`);
-  const safe = (text: string) => noFullRewriteGuard(draft.body, text).allowed;
-  const allowedFeedback = feedback.length > 0 && safe(feedback.join('\n')) && feedback.every(safe);
-  const first = annotations[0];
+  const { items, degraded } = safeAnnotations(output, layer, draft.body, project.title);
   input.layer = layer;
-  input.annotations = allowedFeedback
-    ? annotations.map(a => ({ ...a, layer }))
-    : [buildSafeAnchor(layer, draft.body, project.title, first?.id || `anchor-${layer}-1`, first?.quote)];
+  input.annotations = items;
   return {
-    ...meta, ...(!allowedFeedback ? { rewriteGuardDegraded: true } : {}),
+    ...meta, ...(degraded ? { rewriteGuardDegraded: true } : {}),
     ...(output.codeSandboxSummary ? { codeSandboxSummary: output.codeSandboxSummary } : {}),
     ...(output.readabilityNotes ? { readabilityNotes: output.readabilityNotes } : {}),
   };

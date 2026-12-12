@@ -214,68 +214,16 @@ const factBasis = (fact: FactSnapshot, mode: 'following' | 'pinned'): ManifestIn
   mode,
 });
 
-export async function gatherExamScoreForecast(
-  tx: ReadTransaction,
-  asOf: string,
-  target: ExamTarget | undefined,
-  load: () => Promise<ExamEvidence>,
-) {
-  if (!target) return { forecast: { kind: 'unknown' as const, reason: 'missing_exam_weights' as const, detail: '暂无已配置的待考考试。' } };
-  if (!target.exam.weights.some(r => r.weight > 0))
-    return { forecast: estimateCalibratedExamScoreInterval({ exam: { title: '', scope: [], weights: [] }, mastery: [], calibration: [] }) };
-  const { fact, exam } = target;
-  const evidence = await load();
-  const scope = exam.scope.map(topic => {
-    const exact = evidence.graph.nodes.find(n => n.id === topic);
-    const matches = exact ? [exact] : evidence.graph.nodes.filter(n => n.title === topic || n.aliases.includes(topic));
-    return { topic, conceptIds: matches.length === 1 ? [matches[0]!.id] : [] };
-  });
-  const weightedTopics = new Set(exam.weights.filter(r => r.weight > 0).map(r => r.topic));
-  const conceptIds = new Set(scope.filter(r => weightedTopics.has(r.topic)).flatMap(r => r.conceptIds));
-  const witnesses: ManifestInput[] = [factBasis(fact, 'following')];
-  const mastery: ExamScoreForecastInput['mastery'][number][] = [];
-  const byConcept = Map.groupBy(evidence.attempts, row => row.conceptId);
-  const cutoff = Date.parse(asOf);
-  for (const id of conceptIds) {
-    const status = evidence.mastery.get(id)?.status;
-    if (!status || status === 'unknown') continue;
-    const node = evidence.graph.nodes.find(r => r.id === id)!;
-    const concept = await readable(() => evidence.read.fact(id, { mode: 'following' }));
-    if (!concept || concept.ref.rev !== node.rev || concept.type !== node.factType) continue;
-    const attempts = new Map<string, number>();
-    for (const row of byConcept.get(id) ?? []) {
-      if (row.exposure !== 'independent' || !(Date.parse(row.occurredAt) <= cutoff) || row.outcome === 'unknown') continue;
-      const score =
-        row.outcome === 'correct'
-          ? 1
-          : row.outcome === 'incorrect'
-            ? 0
-            : eventAttributedKcIds(row) === null
-              ? row.scoreNorm
-              : eventKcPartialScore(row, id);
-      const key = JSON.stringify([row.submission.id, row.questionId, row.itemId ?? '']);
-      if (!finiteProbability(score) || attempts.has(key)) continue;
-      const refs = [row.submission, ...row.basisRefs];
-      const opened = await Promise.all(refs.map(ref => readable(() => evidence.read.fact(ref.id, { mode: 'pinned', rev: ref.rev }))));
-      if (opened.some((source, i) => !source || source.type !== refs[i]?.type)) continue;
-      attempts.set(key, score);
-      witnesses.push(...opened.flatMap(s => (s ? [factBasis(s, 'pinned')] : [])));
-    }
-    if (!attempts.size) continue;
-    const mean = (1 + [...attempts.values()].reduce((sum, s) => sum + s, 0)) / (attempts.size + 2);
-    mastery.push({
-      conceptId: id,
-      mean,
-      uncertainty: Math.sqrt((mean * (1 - mean)) / (attempts.size + 3)),
-      independentAttemptCount: attempts.size,
-      attemptIds: [...attempts.keys()],
-    });
-    witnesses.push(factBasis(concept, 'following'));
-  }
+function examAttemptScore(row: ExamEvidence['attempts'][number]) {
+  if (row.outcome === 'correct') return 1;
+  if (row.outcome === 'incorrect') return 0;
+  return eventAttributedKcIds(row) === null ? row.scoreNorm : eventKcPartialScore(row, row.conceptId);
+}
 
+function examCalibration(retention: ExamEvidence['retention'], conceptIds: ReadonlySet<string>, witnesses: ManifestInput[]) {
   const calibration: ExamScoreForecastInput['calibration'][number][] = [];
   let calibrationMethod: string | undefined;
-  for (const { view, forecast, facts } of evidence.retention.reconciliations) {
+  for (const { view, forecast, facts } of retention.reconciliations) {
     const { estimate, input } = forecast;
     const conceptId = input.target.dimensions?.kcId ?? estimate.bucket?.kcId;
     const methodRef = `${forecast.method.id}@${forecast.method.version}`;
@@ -289,7 +237,7 @@ export async function gatherExamScoreForecast(
       !['correct', 'incorrect'].includes(view.observation.result) ||
       estimate.kind !== 'probabilistic' ||
       estimate.probability === undefined ||
-      !conceptIds.has(conceptId as FactId) ||
+      conceptId === undefined || !conceptIds.has(conceptId) ||
       (calibrationMethod !== undefined && calibrationMethod !== methodRef)
     )
       continue;
@@ -297,7 +245,7 @@ export async function gatherExamScoreForecast(
     calibration.push({
       forecastId: view.forecastId,
       observationId: JSON.stringify([submission, input.target.itemId]),
-      conceptId: conceptId!,
+      conceptId,
       predicted: estimate.probability,
       observed: view.observation.result === 'correct' ? 1 : 0,
     });
@@ -309,6 +257,66 @@ export async function gatherExamScoreForecast(
       mode: 'following',
     });
   }
+  return { calibration, calibrationMethod };
+}
+
+export async function gatherExamScoreForecast(
+  tx: ReadTransaction,
+  asOf: string,
+  target: ExamTarget | undefined,
+  load: () => Promise<ExamEvidence>,
+) {
+  if (!target) return { forecast: { kind: 'unknown' as const, reason: 'missing_exam_weights' as const, detail: '暂无已配置的待考考试。' } };
+  const { fact, exam } = target;
+  const weightedTopics = new Set(exam.weights.filter(r => r.weight > 0).map(r => r.topic));
+  if (!weightedTopics.size)
+    return { forecast: estimateCalibratedExamScoreInterval({ exam: { title: '', scope: [], weights: [] }, mastery: [], calibration: [] }) };
+  const evidence = await load();
+  const nodesById = Map.groupBy(evidence.graph.nodes, (node): string => node.id);
+  const scope = exam.scope.map(topic => {
+    const exact = nodesById.get(topic)?.[0];
+    const matches = exact ? [exact] : evidence.graph.nodes.filter(n => n.title === topic || n.aliases.includes(topic));
+    return { topic, conceptIds: matches.length === 1 ? [matches[0]!.id] : [] };
+  });
+  const conceptIds = new Set(scope.filter(r => weightedTopics.has(r.topic)).flatMap(r => r.conceptIds));
+  const witnesses: ManifestInput[] = [factBasis(fact, 'following')];
+  const mastery: ExamScoreForecastInput['mastery'][number][] = [];
+  const byConcept = Map.groupBy(evidence.attempts, row => row.conceptId);
+  const cutoff = Date.parse(asOf);
+  for (const id of conceptIds) {
+    const status = evidence.mastery.get(id)?.status;
+    if (!status || status === 'unknown') continue;
+    const node = nodesById.get(id)![0]!;
+    const concept = await readable(() => evidence.read.fact(id, { mode: 'following' }));
+    if (!concept || concept.ref.rev !== node.rev || concept.type !== node.factType) continue;
+    const attemptIds = new Set<string>();
+    let scoreSum = 0;
+    for (const row of byConcept.get(id) ?? []) {
+      if (row.exposure !== 'independent' || !(Date.parse(row.occurredAt) <= cutoff) || row.outcome === 'unknown') continue;
+      const score = examAttemptScore(row);
+      const key = JSON.stringify([row.submission.id, row.questionId, row.itemId ?? '']);
+      if (!finiteProbability(score) || attemptIds.has(key)) continue;
+      const refs = [row.submission, ...row.basisRefs];
+      const opened = await Promise.all(refs.map(ref => readable(() => evidence.read.fact(ref.id, { mode: 'pinned', rev: ref.rev }))));
+      if (!opened.every((source, i): source is FactSnapshot => !!source && source.type === refs[i]?.type)) continue;
+      attemptIds.add(key);
+      scoreSum += score;
+      witnesses.push(...opened.map(s => factBasis(s, 'pinned')));
+    }
+    const independentAttemptCount = attemptIds.size;
+    if (!independentAttemptCount) continue;
+    const mean = (1 + scoreSum) / (independentAttemptCount + 2);
+    mastery.push({
+      conceptId: id,
+      mean,
+      uncertainty: Math.sqrt((mean * (1 - mean)) / (independentAttemptCount + 3)),
+      independentAttemptCount,
+      attemptIds: [...attemptIds],
+    });
+    witnesses.push(factBasis(concept, 'following'));
+  }
+
+  const { calibration, calibrationMethod } = examCalibration(evidence.retention, conceptIds, witnesses);
   const input: ExamScoreForecastInput = {
     exam: {
       title: exam.title ?? `${exam.date} · ${exam.scope.join('、')}`,

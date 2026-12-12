@@ -80,6 +80,9 @@ it.each([4, 28])('首轮规则优先保留偏好（%i 字），拒绝即使暂�
       { ...create('hold', 'companion.memoryHold'), purpose: ['storage'], data: { target: id('refusal'), held: true } },
       { ...create('mistake', 'companion.mistakeCrystal'), data: { rule: '注意符号' } },
       { ...create('book', 'learner.playbook'), data: { strategy_steps: ['先画图'] } },
+      { ...create('avoid', 'learner.playbook'), data: {
+        governance: { learnerPin: true }, counterexamples: ['直接报答案'], strategy_steps: ['不应覆盖反例'],
+      } },
     ], 2);
     await write([{ ...create('blank', 'learner.preference'), data: { text: ' ' } }], 3);
     await write([{ ...create('turn', 'activity.studyTurn'), data }], 4);
@@ -93,6 +96,8 @@ it.each([4, 28])('首轮规则优先保留偏好（%i 字），拒绝即使暂�
     expect(first?.sentPreferences.map(item => item.id)).toEqual(length === 4 ? [id('pref'), id('claim')] : [id('pref')]);
     expect(first?.context.slots.misconception).toBeUndefined();
     expect(first?.context.slots.pedagogy?.refusal?.text).toBe(refusal);
+    expect(first?.context.slots.pedagogy?.playbooks?.map(item => item.text)).toEqual(['你的偏好：避免：直接报答案', '先画图']);
+    expect(first?.basis.slice(-2).map(item => item.id)).toEqual([id('avoid'), id('book')]);
     expect(first?.exposedPlaybooks.map(item => item.text)).toEqual(['先画图']);
     expect(first?.basis.map(item => item.id)).toContain(id(refusal));
     denied.add(id(refusal));

@@ -147,49 +147,46 @@ export function isScopeDormant(scopeId: string, dormantScopes: readonly DormantS
   return daysToMajorExam === null || daysToMajorExam > wakeup;
 }
 
-export function resolveCampaignArc(input: CampaignArcInput): CampaignArcState {
+function nearestExams(input: CampaignArcInput) {
   const tz = safeTimeZone(input.timeZone, 'UTC');
   const today = localDay(input.now, tz);
-  const exams = (input.exams ?? []).map(e => ({ ...e, date: localDay(e.date, tz) ?? '' })).filter(e => e.date.length > 0);
-  const dormantScopes = input.dormantScopes ?? [];
+  let previous: ExamMilestone | undefined;
+  let upcoming: ExamMilestone | undefined;
+  let majorDate: string | undefined;
+  // 战略视图的待考和已考都取同日首场，大考另计。
+  input.exams?.forEach(exam => {
+    const date = localDay(exam.date, tz);
+    if (!today || !date) return;
+    if (date < today) {
+      if (!previous || date > previous.date) previous = { ...exam, date };
+      return;
+    }
+    if (!upcoming || date < upcoming.date) upcoming = { ...exam, date };
+    if (exam.major !== false && (!majorDate || date < majorDate)) majorDate = date;
+  });
+  return {
+    upcoming, previous,
+    daysToExam: today && upcoming ? dayDistance(today, upcoming.date) : null,
+    daysSinceExam: today && previous ? dayDistance(previous.date, today) : null,
+    daysToMajorExam: today && majorDate ? dayDistance(today, majorDate) : null,
+  };
+}
 
-  const upcoming = today ? exams.filter(e => e.date >= today).sort((a, b) => a.date.localeCompare(b.date))[0] : undefined;
-  const previous = today ? exams.filter(e => e.date < today).sort((a, b) => b.date.localeCompare(a.date))[0] : undefined;
-  const upcomingMajor = today
-    ? exams.filter(e => e.date >= today && e.major !== false).sort((a, b) => a.date.localeCompare(b.date))[0]
-    : undefined;
-
-  const daysToExam = today && upcoming ? dayDistance(today, upcoming.date) : null;
-  const daysSinceExam = today && previous ? dayDistance(previous.date, today) : null;
-  const daysToMajorExam = today && upcomingMajor ? dayDistance(today, upcomingMajor.date) : null;
-
-  const shieldDays = input.shieldWindowDays ?? 2;
+function deadlinePhase(input: CampaignArcInput, until: number | null, since: number | null): CampaignArcPhase {
   const convergeStart = input.convergeStartDays ?? 14;
-  const convergeEnd = input.convergeEndDays ?? 3;
-  const integrateDays = input.integrateWindowDays ?? 28;
-  const resetDays = input.resetWindowDays ?? 3;
-  const manual = input.manualOverride != null ? normalizeCampaignArcPhase(input.manualOverride) : null;
+  if (until !== null && until <= (input.shieldWindowDays ?? 2)) return 'shield';
+  if (until !== null && until >= (input.convergeEndDays ?? 3) && until <= convergeStart) return 'converge';
+  if (since !== null && since <= (input.resetWindowDays ?? 3)) return 'reset';
+  if (until !== null && until > convergeStart && until <= (input.integrateWindowDays ?? 28)) return 'integrate';
+  return 'sync';
+}
 
-  let phase: CampaignArcPhase = 'sync';
-  let source: CampaignArcState['source'] = 'default';
-  if (manual) {
-    phase = manual;
-    source = 'manual';
-  } else if (daysToExam !== null && daysToExam >= 0 && daysToExam <= shieldDays) {
-    phase = 'shield';
-    source = 'deadline';
-  } else if (daysToExam !== null && daysToExam >= convergeEnd && daysToExam <= convergeStart) {
-    phase = 'converge';
-    source = 'deadline';
-  } else if (daysSinceExam !== null && daysSinceExam >= 1 && daysSinceExam <= resetDays) {
-    phase = 'reset';
-    source = 'deadline';
-  } else if (daysToExam !== null && daysToExam > convergeStart && daysToExam <= integrateDays) {
-    phase = 'integrate';
-    source = 'deadline';
-  }
-
+export function resolveCampaignArc(input: CampaignArcInput): CampaignArcState {
+  const { upcoming, previous, daysToExam, daysSinceExam, daysToMajorExam } = nearestExams(input);
+  const manual = normalizeCampaignArcPhase(input.manualOverride);
+  const phase = manual ?? deadlinePhase(input, daysToExam, daysSinceExam);
   const activeExam = phase === 'reset' ? previous : (upcoming ?? previous);
+  const dormantScopes = input.dormantScopes ?? [];
   const activeDormantScopeIds: string[] = [];
   const wokenScopeIds: string[] = [];
   for (const scope of dormantScopes) {
@@ -199,7 +196,7 @@ export function resolveCampaignArc(input: CampaignArcInput): CampaignArcState {
 
   return {
     phase,
-    source,
+    source: manual ? 'manual' : phase === 'sync' ? 'default' : 'deadline',
     daysToExam,
     daysSinceExam,
     daysToMajorExam,

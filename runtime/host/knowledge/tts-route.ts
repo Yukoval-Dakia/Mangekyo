@@ -174,6 +174,41 @@ function mapTtsError(error: unknown): { status: number; body: Record<string, unk
   return { status: 502, body: { error: '语音合成暂时失败，请稍后重试。', code: 'tts_upstream_unavailable' } };
 }
 
+function speechInput(input: Record<string, unknown>) {
+  const turnOnly = input.purpose === 'turn_only';
+  const hasReference = ['sourceId', 'turnId', 'segmentId'].some(key => input[key] !== undefined);
+  if (hasReference || (input.purpose !== undefined && input.purpose !== 'learning' && !turnOnly))
+    throw new RequestError(403, '此素材的朗读用途无法确认。', 'tts_purpose_denied');
+  const text = typeof input.text === 'string' ? input.text.trim() : '';
+  if (!text || text.length > 4096) throw new RequestError(400, '朗读文本须为 1–4096 个字符。', 'invalid_tts_text');
+  const requestedVoice = typeof input.voice === 'string' ? input.voice.trim() : input.voice;
+  if (requestedVoice !== undefined && (typeof requestedVoice !== 'string' || !requestedVoice || requestedVoice.length > 80))
+    throw new RequestError(400, '声音名称须为 1–80 个字符。');
+  if (input.instructions !== undefined && (typeof input.instructions !== 'string' || input.instructions.length > 400))
+    throw new RequestError(400, '朗读风格指令不能超过 400 个字符。');
+  return { turnOnly, text, requestedVoice, style: input.instructions };
+}
+
+async function prepareSpeech(input: Record<string, unknown>, accept: string | undefined, checkPause: () => Promise<void>) {
+  const { turnOnly, text, requestedVoice, style } = speechInput(input);
+  await checkPause();
+  const config = await resolveTtsRuntimeConfig();
+  const voice = requestedVoice ?? config.voice;
+  const { speed = config.speed, format = config.format } = input;
+  if (typeof speed !== 'number' || !Number.isFinite(speed) || speed < 0.5 || speed > 2)
+    throw new RequestError(400, '语速须为 0.5–2.0。');
+  if (format !== 'mp3' && format !== 'opus' && format !== 'wav') throw new RequestError(400, '音频格式须为 mp3、opus 或 wav。');
+  const instructions = style ?? config.instructions;
+  const request = { ...config, protocol: config.resolvedProtocol, text, voice, format, speed, instructions } as const;
+  const pcm = acceptsPcm(accept) && supportsPcmSpeech(request);
+  if (turnOnly && !pcm) throw new RequestError(409, '仅本轮朗读需要流式语音配置。', 'tts_pcm_required');
+  const cacheable = !turnOnly && input.cacheAudio !== false;
+  const configId = voiceConfigId(config);
+  if (input.voiceConfigId !== undefined && input.voiceConfigId !== configId)
+    throw new RequestError(409, '语音配置已变化，请重新准备音频。', 'tts_config_changed');
+  return { request, pcm, cacheable, configId };
+}
+
 export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
   const checkPause = async () => {
     if (await (options.carePaused ?? hostCarePaused)?.()) throw new RequestError(409, '照护暂停期间可继续阅读文字。', 'speech_care_paused');
@@ -189,41 +224,17 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
       res.once('close', close);
       try {
         const input = await readHttpJsonObject(req, requestError, 32_768);
-        const turnOnly = input.purpose === 'turn_only';
-        const hasReference = ['sourceId', 'turnId', 'segmentId'].some(key => input[key] !== undefined);
-        if (hasReference || (input.purpose !== undefined && input.purpose !== 'learning' && !turnOnly))
-          throw new RequestError(403, '此素材的朗读用途无法确认。', 'tts_purpose_denied');
-        const text = typeof input.text === 'string' ? input.text.trim() : '';
-        if (!text || text.length > 4096) throw new RequestError(400, '朗读文本须为 1–4096 个字符。', 'invalid_tts_text');
-        const requestedVoice = typeof input.voice === 'string' ? input.voice.trim() : input.voice;
-        if (requestedVoice !== undefined && (typeof requestedVoice !== 'string' || !requestedVoice || requestedVoice.length > 80))
-          throw new RequestError(400, '声音名称须为 1–80 个字符。');
-        if (input.instructions !== undefined && (typeof input.instructions !== 'string' || input.instructions.length > 400))
-          throw new RequestError(400, '朗读风格指令不能超过 400 个字符。');
-        await checkPause();
-        const config = await resolveTtsRuntimeConfig();
-        const voice = requestedVoice ?? config.voice;
-        const { speed = config.speed, format = config.format } = input;
-        if (typeof speed !== 'number' || !Number.isFinite(speed) || speed < 0.5 || speed > 2)
-          throw new RequestError(400, '语速须为 0.5–2.0。');
-        if (format !== 'mp3' && format !== 'opus' && format !== 'wav') throw new RequestError(400, '音频格式须为 mp3、opus 或 wav。');
-        const instructions = input.instructions ?? config.instructions;
-        const request = { ...config, protocol: config.resolvedProtocol, text, voice, format, speed, instructions } as const;
-        const pcm = acceptsPcm(req.headers.accept) && supportsPcmSpeech(request);
-        if (turnOnly && !pcm) throw new RequestError(409, '仅本轮朗读需要流式语音配置。', 'tts_pcm_required');
-        const cacheable = !turnOnly && input.cacheAudio !== false;
-        const configId = voiceConfigId(config);
-        if (input.voiceConfigId !== undefined && input.voiceConfigId !== configId)
-          throw new RequestError(409, '语音配置已变化，请重新准备音频。', 'tts_config_changed');
+        const { request, pcm, cacheable, configId } = await prepareSpeech(input, req.headers.accept, checkPause);
         res.setHeader('Vary', 'Accept');
+        const { baseUrl, model, voice, speed, format, instructions, text, protocol } = request;
         const key = createHash('sha256')
-          .update(JSON.stringify([config.baseUrl, config.model, voice, speed, format, instructions, text, config.resolvedProtocol]))
+          .update(JSON.stringify([baseUrl, model, voice, speed, format, instructions, text, protocol]))
           .digest('hex');
         let audio = cacheable ? takeCachedSpeech(key) : undefined;
         if (!audio && cacheable) {
           const cached = await readFile(join(cacheDir, key)).catch(() => undefined);
           if (cached?.length)
-            audio = { bytes: cached, format: speechOutputFormat(config.resolvedProtocol, format), protocol: config.resolvedProtocol };
+            audio = { bytes: cached, format: speechOutputFormat(protocol, format), protocol };
         }
         const cacheHit = Boolean(audio);
         if (!audio) await checkPause();

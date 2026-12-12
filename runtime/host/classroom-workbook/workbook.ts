@@ -4,20 +4,18 @@ import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge
 import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
 import type { TeachingDispatch } from '@mangekyo/teaching';
 import { assessWithAgent } from '@mangekyo/teaching/skills/assessment-skill';
-import { readFactType as factType } from '@mangekyo/kernel/host-api';
-import { readRecordedCommand } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
 import {
-  assertDeletionWatermark, assertUnburned, deletionWatermark as readDeletionWatermark,
+  assertDeletionWatermark, assertUnburned, deletionWatermark as readDeletionWatermark, newUlid,
+  readFactType as factType, readRecordedCommand, runEffect, type LoadedModule,
 } from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
-import { newUlid } from '@mangekyo/kernel/host-api';
-import { runEffect } from '@mangekyo/kernel/host-api';
 import {
   examTimeValueMethod, projectWorkbookExamTimeValue, unknownExamTimeValue, type ExamTimeValueView,
 } from '@mangekyo/module-activity/views/exam-time-value';
-import { helpExposureRequest, helpRef, type HelpPresentation, type HelpRef } from '@mangekyo/module-activity/views/help-exposure-values';
+import {
+  helpExposureRequest, helpRef, sameHelpRef, type HelpPresentation, type HelpRef,
+} from '@mangekyo/module-activity/views/help-exposure-values';
 import {
   allAssessments, openWorkbookExamTimeValueBundle, verifyWorkbookExamTimeValueBundle,
   type AuthorizedExamTimeValueBundle, type WorkbookExamTimeValueAccess,
@@ -26,7 +24,7 @@ import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import {
   bindPreSubmitRevisionWitness, busWitnessOf, collectPreSubmitRuleBasis, openFrozenPreSubmitPaper, type PreSubmitRevisionCheck,
 } from '@mangekyo/module-activity/views/pre-submit-revision';
-import { formalItemErrorStage } from '@mangekyo/module-activity/views/assessment-values';
+import { formalItemErrorStage, type AssessmentResult } from '@mangekyo/module-activity/views/assessment-values';
 import {
   buildDerivationEcfView, buildStepRepairRevisionInput, revalidateRepairedChain,
 } from '@mangekyo/module-activity/views/derivation-ecf';
@@ -56,7 +54,7 @@ import {
   projectPreSubmitPitfalls, type PreSubmitPitfall, type PreSubmitPitfallInput, type PreSubmitPitfallRead,
 } from '@mangekyo/module-learner/views/pre-submit-pitfalls';
 import {
-  recurringErrorCluster, type RecurringErrorEvidence, type RecurringErrorItemRef, type RecurringErrorRead,
+  recurringErrorCluster, type RecurringErrorItemRef, type RecurringErrorRead,
 } from '@mangekyo/module-learner/views/recurring-error-cluster';
 import * as hc from '../core/index.ts';
 import { readCurrentQuestionVerification, workbookPartEdges } from '../knowledge/iqdb.ts';
@@ -65,7 +63,7 @@ import {
   isWorkbookExternalSource, retentionPurpose, selectedWorkbookRead, studioWorkbookEvidence,
 } from '../knowledge/posttest-reads.ts';
 import { isPracticeWorkbook, submitWithPracticeCustody } from './sealed-practice.ts';
-import { externalScope, manifestValid, openFact, verdictFromScore } from './shared.ts';
+import { asRecord, assertDone, externalScope, manifestValid, openFact, verdictFromScore } from './shared.ts';
 import { loadPaperHintsAndTakeaways } from './takeaway.ts';
 import {
   frozenSubmission, openWorkbookAssessment, prepareWorkbookRelease,
@@ -100,28 +98,6 @@ export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.C
       const local = cr.memoWorkbookFacts(selectedWorkbookRead(tx, use, sourceFor(use)).fact);
       return { local, project: authority.backtrace?.(tx, local, facts) };
     });
-    return {
-      sourceFor, backtraceFor,
-      edgesFor: cr.memoWorkbookRead(
-        (question: HelpRef, use: string) => cr.workbookCapsuleLinkCandidates(tx, question, knowledgeEdgeType, use),
-      ),
-    };
-  };
-
-  const discover = async (
-    tx: k.ReadTransaction, { sourceFor, backtraceFor, edgesFor }: ReturnType<typeof capsuleReads>,
-    mount: cr.BoundWorkbookMount, item: wb.WorkbookQuestion,
-    check?: k.ExternalSourceCheck, requested?: string, collectPages?: k.ExternalSourceCheck,
-  ) => {
-    const use = mount.issuance ? retentionPurpose : storagePurpose;
-    const category = requested && capsuleHandles.kind(requested, mount, item.id);
-    if (!item.sourceQuestionRef || (requested && !category)) return { handles: [] as CapsuleHandle[] };
-    const question = helpRef(item.sourceQuestionRef);
-    const edges = category === 'backtrace' ? [] : await edgesFor(question, use);
-    const pages = new Set<k.FactSnapshot>();
-    const choices: (readonly (readonly k.FactSnapshot[])[])[] = [];
-    const handles: CapsuleHandle[] = [];
-    const kinds = category ? [category] : check || collectPages ? cr.workbookCapsuleKinds : cr.localWorkbookCapsuleKinds;
     const reopenQuestion = async (reader: FactReader, ref: HelpRef) => {
       const sources: [k.FactSnapshot, 'pinned' | 'following' | undefined][] = [];
       const value = await resolveSource(
@@ -132,11 +108,53 @@ export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.C
       let root: k.FactSnapshot | undefined;
       for (const [fact, mode] of sources) {
         const checked = await reader.fact(fact.ref.id, mode === 'following' ? { mode } : { mode: 'pinned', rev: fact.ref.rev });
-        if (checked.ref.id === ref.id && checked.ref.rev === ref.rev) root = checked;
+        if (sameHelpRef(checked.ref, ref)) root = checked;
       }
       return root && { ...ref, accessEpoch: root.accessEpoch };
     };
-    for (const kind of kinds) {
+    return {
+      sourceFor, backtraceFor, reopenQuestion,
+      edgesFor: cr.memoWorkbookRead(
+        (question: HelpRef, use: string) => cr.workbookCapsuleLinkCandidates(tx, question, knowledgeEdgeType, use),
+      ),
+    };
+  };
+
+  const discover = async (
+    tx: k.ReadTransaction, { sourceFor, backtraceFor, edgesFor, reopenQuestion }: ReturnType<typeof capsuleReads>,
+    mount: cr.BoundWorkbookMount, item: wb.WorkbookQuestion, external?: k.ExternalSourceCheck, requested?: string, collect = false,
+  ) => {
+    const handles: CapsuleHandle[] = [];
+    const use = mount.issuance ? retentionPurpose : storagePurpose;
+    const category = requested && capsuleHandles.kind(requested, mount, item.id);
+    if (!item.sourceQuestionRef || (requested && !category)) return { handles };
+    const question = helpRef(item.sourceQuestionRef);
+    const edges = category === 'backtrace' ? [] : await edgesFor(question, use);
+    const pages = new Set<k.FactSnapshot>();
+    const choices: (readonly (readonly k.FactSnapshot[])[])[] = [];
+    const check = collect ? undefined : external;
+    const backtrace = async () => {
+      const { local, project } = await backtraceFor(use);
+      const proofs = await project?.({
+        paper: mount.paper, itemId: item.id, question, ...(mount.attemptRef ? { attemptRef: mount.attemptRef } : {}),
+      }) ?? [];
+      const refFor = (trace: WorkbookTraceProof) =>
+        capsuleHandles.seal('backtrace', mount, item.id, [question, trace.content, trace.witnesses]);
+      const trace = await selectWorkbookTrace(proofs, local, isWorkbookExternalSource, async options => {
+        if (check?.choose) return check.choose(options);
+        const index = options.findIndex(proof => proof.length === 0);
+        if (index >= 0) return index;
+        choices.push(options);
+        return undefined;
+      }, requested ? proof => refFor(proof) === requested : undefined).catch(error => {
+        if (!isContextUnavailable(error)) throw error;
+      });
+      if (!trace || choices.length) return;
+      const ref = refFor(trace);
+      if (ref !== requested) return { ref };
+      return { ref, card: { kind: 'backtrace' as const, text: trace.text, content: trace.content, basis: trace.witnesses } };
+    };
+    const paperCapsule = async (kind: 'archetype' | 'external') => {
       let pending = false;
       const read = cr.memoWorkbookFacts(selectedWorkbookRead(tx, use, sourceFor(use), async fact => {
         if (!check) {
@@ -151,39 +169,22 @@ export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.C
           throw error;
         }
       }).fact);
-      if (kind === 'backtrace') {
-        const { local, project } = await backtraceFor(use);
-        const proofs = await project?.({
-          paper: mount.paper, itemId: item.id, question, ...(mount.attemptRef ? { attemptRef: mount.attemptRef } : {}),
-        }) ?? [];
-        const refFor = (trace: WorkbookTraceProof) => capsuleHandles.seal(kind, mount, item.id, [question, trace.content, trace.witnesses]);
-        const trace = await selectWorkbookTrace(proofs, local, isWorkbookExternalSource, async options => {
-          if (check?.choose) return check.choose(options);
-          const index = options.findIndex(proof => proof.length === 0);
-          if (index >= 0) return index;
-          pending = true;
-          choices.push(options);
-          return undefined;
-        }, requested ? proof => refFor(proof) === requested : undefined).catch(error => {
-          if (!isContextUnavailable(error)) throw error;
-        });
-        if (!trace || pending) continue;
-        const ref = refFor(trace);
-        handles.push({ kind, ref });
-        if (ref === requested) return { handles, card: { kind, text: trace.text, content: trace.content, basis: trace.witnesses } };
-        continue;
-      }
       const found = await cr.openWorkbookPaperCapsule(
         tx.learner, use, read, question, edges, kind, requested,
         binding => capsuleHandles.seal(kind, mount, item.id, binding), reopenQuestion,
       );
-      if (pending || !found) continue;
+      return pending ? undefined : found;
+    };
+    const kinds = category ? [category] : external ? cr.workbookCapsuleKinds : cr.localWorkbookCapsuleKinds;
+    for (const kind of kinds) {
+      const found = kind === 'backtrace' ? await backtrace() : await paperCapsule(kind);
+      if (!found) continue;
       handles.push({ kind, ref: found.ref });
       if (found.card) return { handles, card: found.card };
     }
-    if (collectPages) {
-      for (const fact of pages) await collectPages(fact);
-      for (const group of choices) await collectPages.choose?.(group);
+    if (collect && external) {
+      for (const fact of pages) await external(fact);
+      for (const group of choices) await external.choose?.(group);
     }
     return { handles };
   };
@@ -203,8 +204,10 @@ export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.C
       }),
     );
   };
-  const guardContext = <T>(work: () => Promise<T>) =>
-    work().catch(error => (isContextUnavailable(error) ? denied() : Promise.reject(error)));
+  const guardContext = (error: unknown): never => {
+    if (isContextUnavailable(error)) return denied();
+    throw error;
+  };
   return {
     questions,
     issued: async (tx: k.ReadTransaction, id: k.FactId) => {
@@ -216,14 +219,14 @@ export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.C
     },
     labels: (id: k.FactId, query: URLSearchParams, signal: AbortSignal) => {
       const target = hc.parseRequest(() => workbookReadingMount(query), '帮助挂载格式无效。');
-      return guardContext(() => externalScope(db, { signal }).read(async (tx, check) => {
+      return externalScope(db, { signal }).read(async (tx, check) => {
         const { mount, paper } = await resolveMount(tx, hc.storageRead(tx), id, target.paperRev, target.attemptRef);
         const reads = capsuleReads(tx);
         const items = await Promise.all(
           paper.questions.map(async item => ({ itemId: item.id, readingContext: (await discover(tx, reads, mount, item, check)).handles })),
         );
         return { ...target, items: items.filter(item => item.readingContext.length) };
-      }));
+      }).catch(guardContext);
     },
     event: (id: k.FactId, input: Record<string, unknown>, signal: AbortSignal) => {
       const event = hc.parseRequest(() => workbookReadingContext(input), '帮助请求格式无效。');
@@ -233,9 +236,7 @@ export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.C
         const item = questionOf(paper, event.itemId);
         if (!item || (event.phase === 'opened' && !(await cr.verifyWorkbookQuestionPermit(tx, read, event.permit, mount, item.id))))
           return denied();
-        const { card } = await discover(
-          tx, capsuleReads(tx), mount, item, collect ? undefined : check, event.ref, collect ? check : undefined,
-        );
+        const { card } = await discover(tx, capsuleReads(tx), mount, item, check, event.ref, collect);
         if (!card) return null;
         const openingId = k.factId(hc.stableId('paper-capsule-open', event.ref, mount.issuance ? k.canonicalJsonString(card.basis) : ''));
         const displayRef = sign('display', event.ref, openingId);
@@ -252,7 +253,7 @@ export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.C
         }
         return { openingId, displayRef, presentation, card, purpose: mount.issuance ? retentionPurpose : storagePurpose };
       };
-      return guardContext(() => externalScope(db, { signal }).publishAfterChecks(prepare, async (tx, prepared) => {
+      return externalScope(db, { signal }).publishAfterChecks(prepare, async (tx, prepared) => {
         if (!prepared) return denied();
         const { openingId, displayRef, presentation, card } = prepared;
         const eventId = event.phase === 'opened' ? openingId : k.factId(hc.stableId('paper-capsule-display', openingId));
@@ -262,7 +263,7 @@ export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.C
         });
         if (receipt.state !== 'done' || receipt.wrote[0]?.id !== eventId) return denied();
         return event.phase === 'opened' ? { kind: card.kind, text: card.text, displayRef } : { recorded: true };
-      }));
+      }).catch(guardContext);
     },
   };
 }
@@ -350,6 +351,162 @@ type WorkbookDetailWithAssessment = Omit<wb.WorkbookDetail, 'attempts'> & {
     examTimeValue?: ExamTimeValueView; questions: WorkbookQuestionWithContext[];
   })[];
 };
+
+const readPaperSnapshot = (tx: k.ReadTransaction, id: k.FactId) =>
+  ops.readWorkbookPaperSnapshot(tx, id, ids => assertUnburned(tx, 'fact', ids));
+const readPaper = async (tx: k.ReadTransaction, id: k.FactId) => (await readPaperSnapshot(tx, id)).paper;
+const readPaperOrNull = async (tx: k.ReadTransaction, id: k.FactId): Promise<wb.WorkbookPaper | null> =>
+  (await factType(tx, id)) === wb.workbookPaperType ? readPaper(tx, id) : null;
+
+const formalAssessment = async (tx: k.ReadTransaction, paper: wb.WorkbookPaper, ref: { id: k.FactId; rev: k.Revision }) => {
+  if (!paper.assessmentRelease) return;
+  const view = await readWorkbookAssessment(tx, paper.assessmentRelease, ref);
+  return { view, result: 'result' in view ? view.result : undefined };
+};
+
+async function visiblePaperHints(tx: k.ReadTransaction, paperId: k.FactId, base: WorkbookDetailWithAssessment) {
+  const submitted = new Set(base.attempts.flatMap(attempt =>
+    attempt.paperRev === base.revision && attempt.submittedAt ? attempt.questions.map(q => q.id) : [],
+  ));
+  const { l0Sources, hintLadders, masterFirst30s } = await loadPaperHintsAndTakeaways(tx, paperId, base.questions, submitted);
+  return {
+    ...(Object.keys(l0Sources).length ? { l0Sources } : {}),
+    ...(Object.keys(hintLadders).length ? { hintLadders } : {}),
+    ...(Object.keys(masterFirst30s).length ? { masterFirst30s } : {}),
+  };
+}
+
+type ReviewAttempt = Awaited<ReturnType<typeof readWorkbookAttempts>>[number];
+
+function reviewHistory(attempts: readonly ReviewAttempt[]) {
+  const attemptById = new Map<k.FactId, ReviewAttempt>();
+  const paperTitles = new Map<string, string>();
+  const latestByKey = new Map<string, ReviewAttempt>();
+  const defaultHistory: RecurringErrorItemRef[] = [];
+  for (const row of attempts) {
+    const { paperId, paper, feedback } = row.attempt;
+    attemptById.set(row.id, row);
+    paperTitles.set(paperId, paper.title);
+    const submission = busWitnessOf(row.fact, 'pinned');
+    for (const { questionId: itemId } of feedback) {
+      const key = `${paperId}/${itemId}`;
+      if (!latestByKey.has(key)) latestByKey.set(key, row);
+      defaultHistory.push({ submission, itemId });
+    }
+  }
+  return { attemptById, paperTitles, latestByKey, defaultHistory };
+}
+
+function reviewMistake(
+  { attempt, appeals }: ReviewAttempt, feedback: wb.WorkbookAttempt['feedback'][number],
+  rubric: wb.WorkbookRubricAssessmentView | undefined, formal: AssessmentResult | undefined,
+) {
+  const { questionId } = feedback;
+  const scored = !rubric && feedback.result === 'pending' && formal
+    ? scoredFormalOutcome(attempt.paper, questionId, formal.outcomes) : undefined;
+  const appeal = appeals?.get(questionId);
+  const verdict = appeal?.verdict ?? rubric?.verdict ?? (scored && scored.maximum > 0 ? verdictFromScore(scored) : feedback.result);
+  if (verdict !== 'incorrect') return;
+  return { stage: appeal ? undefined : (rubric?.errorStage ?? formalItemErrorStage(formal?.outcomes, questionId) ?? feedback.errorStage) };
+}
+
+async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPreSubmitAuthority): Promise<WorkbookReviewEntry[]> {
+  const read = hc.storageRead(tx);
+  const [attempts, assessments] = await Promise.all([readWorkbookAttempts(tx, read, k.isFactUnavailable), allAssessments(tx)]);
+  const { attemptById, paperTitles, latestByKey, defaultHistory } = reviewHistory(attempts);
+  const reviewResult = cr.memoWorkbookRead(async (id: k.FactId, rev: k.Revision) => {
+    const row = attemptById.get(id);
+    return row?.rev === rev ? (await formalAssessment(tx, row.attempt.paper, { id, rev }))?.result : undefined;
+  });
+  const entries = await projectWorkbookReview(
+    attempts, assessments,
+    pid => readPaperOrNull(tx, k.factId(pid)).then(Boolean, error => (workbookUnavailable(error) ? false : Promise.reject(error))),
+    (_, ref) => reviewResult(ref.id, ref.rev),
+  );
+  if (!entries.length) return [];
+  const use = preSubmit?.purpose ?? storagePurpose;
+  const maySend: WorkspaceSourceRecipient = preSubmit?.maySend ?? (() => true);
+  const scope: RecurringErrorRead['scope'] = { learner: tx.learner, purpose: use, recipient: preSubmit?.recipient ?? 'learner' };
+  const authorized = k.snapshotFactReaders(tx)(use, maySend);
+  const observedThrough = await k.readLearnerClock(tx);
+  const asOfAt = new Date().toISOString();
+  const evidence = studioWorkbookEvidence(use, maySend);
+  const birthOf = cr.memoWorkbookRead((ref: k.FactSnapshot['ref']) => readActivitySubmissionBirth(tx, ref, wb.workbookAttemptType));
+  const misconceptionFacts = preSubmit?.openItem ? [] : (await Promise.all(
+    (await k.listActiveFactsByTypes(tx, { types: ['companion.memoryAssertion'], purpose: use, limit: 40 }))
+      .rows.map(r => openFact(authorized, r.id)),
+  )).filter((f): f is k.FactSnapshot => Boolean(f && (f.value as { kind?: unknown })?.kind === 'misconception'));
+  const questionEvidence = async (source: wb.WorkbookSourceQuestionRef | undefined, through: k.Tick) => {
+    if (!source) return { concepts: [], question: undefined };
+    const links = await evidence.readItemConceptLinks(tx, source, through, edgeId =>
+      openKnowledgeEdge(tx, edgeId, { recipient: 'workspace', purpose: use, maySend }),
+    );
+    const concepts = (await Promise.all(links.map(l => openFact(authorized, k.factId(l.conceptId)))))
+      .filter((f): f is k.FactSnapshot =>
+        Boolean(f && f.type === 'content.asset' && (f.value as { kind?: unknown })?.kind === 'concept'),
+      );
+    const question = await openFact(authorized, k.factId(source.id), { mode: 'pinned', rev: source.rev });
+    return { concepts, question };
+  };
+  const independentMistake = async ({ submission, itemId }: RecurringErrorItemRef) => {
+    const row = attemptById.get(submission.id);
+    if (!row) return;
+    const q = questionOf(row.attempt.paper, itemId);
+    const feedback = feedbackOf(row.attempt, itemId);
+    if (!q || !feedback) return;
+    const paperFact = await openFact(authorized, k.factId(row.attempt.paperId));
+    if (!paperFact) return;
+    const birth = await birthOf(row.fact.ref);
+    if (!birth) return;
+    const paper = { id: paperFact.ref.id, rev: row.attempt.paperRev ?? paperFact.ref.rev };
+    const { independent } = await evidence.readPreSubmitIndependence(tx, paper, itemId, row.fact.ref, birth.tick);
+    if (!independent) return;
+    const rubric = assessments.get(row.id)?.find(v => v.questionId === itemId);
+    const mistake = reviewMistake(row, feedback, rubric, await reviewResult(row.id, row.rev));
+    return mistake && { row, paperFact, birth, source: q.sourceQuestionRef, stage: mistake.stage };
+  };
+  const openItem: RecurringErrorRead['openItem'] = async (_scope, item, cutoff) => {
+    const mistake = await independentMistake(item);
+    if (!mistake) return;
+    const { row, paperFact, birth, source, stage } = mistake;
+    const { itemId } = item;
+    const { concepts, question } = await questionEvidence(source, cutoff.observedThrough);
+    const subW = busWitnessOf(row.fact, 'pinned');
+    const activity = busWitnessOf(paperFact);
+    const misconceptions = matchWorkbookMisconceptions(misconceptionFacts, row.fact.ref.id, itemId, subW, busWitnessOf);
+    return {
+      submission: subW, itemId, activity,
+      source: question ? { ref: busWitnessOf(question, 'pinned'), itemId: 'question' } : { ref: activity, itemId },
+      grade: subW, admittedAt: birth.tick, basis: [subW],
+      event: {
+        ref: row.fact.ref.id, rev: row.fact.ref.rev, occurred_at: row.attempt.submittedAt, concept_ids: concepts.map(f => f.ref.id),
+        item_novelty: 'same', help_level: 'independent', outcome: 'incorrect', claim_ids: misconceptions.map(m => m.ref.id),
+        ...(stage ? { error_stage: stage } : {}),
+      },
+      ...(stage && concepts[0]
+        ? { evaluation: { ref: subW, concept: busWitnessOf(concepts[0]), basis: [subW] } } : {}),
+      ...(misconceptions.length ? { misconceptions } : {}),
+    };
+  };
+  const reader: RecurringErrorRead = {
+    scope, openItem: preSubmit?.openItem ?? openItem,
+    reopen: (_scope, ref) =>
+      openFact(authorized, ref.id, ref.mode === 'following' ? { mode: 'following' } : { mode: 'pinned', rev: ref.rev }),
+  };
+  return Promise.all(entries.map(async (entry): Promise<WorkbookReviewEntry> => {
+    const current = latestByKey.get(`${entry.paperId}/${entry.questionId}`);
+    if (!current) return entry;
+    const extraHistory = (await preSubmit?.loadHistory?.(tx, scope, k.factId(entry.paperId))) ?? [];
+    const cluster = await recurringErrorCluster(reader, {
+      asOfAt, observedThrough, current: { submission: busWitnessOf(current.fact, 'pinned'), itemId: entry.questionId },
+      history: extraHistory.length ? [...extraHistory, ...defaultHistory] : defaultHistory,
+    });
+    if (!cluster) return entry;
+    const ref = hc.stableId('recurring-error-cluster', current.id, String(current.rev), entry.questionId);
+    return { ...entry, recurringErrorCluster: formatWorkbookErrorCluster(ref, cluster, paperTitles) };
+  }));
+}
+
 let sharedPacingHost: PythonDeriverHost | undefined;
 
 export function openWorkbook(
@@ -374,12 +531,6 @@ export function openWorkbook(
     [activity], hooks, tx,
     withQuestionSlot ? { bindCommandRead: (inner, _, base) => ({ ...base, slot: readCurrentQuestionVerification(inner) }) } : undefined,
   );
-  const readPaperSnapshot = (tx: k.ReadTransaction, id: k.FactId) =>
-    ops.readWorkbookPaperSnapshot(tx, id, ids => assertUnburned(tx, 'fact', ids));
-  const readPaper = async (tx: k.ReadTransaction, id: k.FactId) => (await readPaperSnapshot(tx, id)).paper;
-  const readPaperOrNull = async (tx: k.ReadTransaction, id: k.FactId): Promise<wb.WorkbookPaper | null> =>
-    (await factType(tx, id)) === wb.workbookPaperType ? readPaper(tx, id) : null;
-
   const saveBank = async (tx: k.DbTransaction, input: unknown, actor: 'learner' | 'companion' = 'learner') => {
     const prep = ops.prepareWorkbookBankSave(input);
     await assertUnburned(tx, 'fact', prep.unburnedIds);
@@ -401,11 +552,6 @@ export function openWorkbook(
     } catch (error) {
       ops.mapWorkbookBankSaveError(error);
     }
-  };
-  const formalAssessment = async (tx: k.ReadTransaction, paper: wb.WorkbookPaper, ref: { id: k.FactId; rev: k.Revision }) => {
-    if (!paper.assessmentRelease) return;
-    const view = await readWorkbookAssessment(tx, paper.assessmentRelease, ref);
-    return { view, result: 'result' in view ? view.result : undefined };
   };
   const readAssessmentFor = (
     tx: k.ReadTransaction, { purpose, maySend }: WorkbookExamTimeValueAccess = {},
@@ -441,36 +587,25 @@ export function openWorkbook(
     const paperId = paperIdOf(id);
     const gathered = await host.snapshot(async tx => {
       if ((await factType(tx, paperId)) === posttestIssuanceType) {
-        try { return { issued: (await capsules.issued(tx, paperId)) as WorkbookDetailWithAssessment }; }
+        try { return { detail: (await capsules.issued(tx, paperId)) as WorkbookDetailWithAssessment }; }
         catch (error) { ops.mapWorkbookReadFailure(error, '找不到已发放的后测。', '后测当前不可读取。'); }
       }
       const base = (await ops.loadWorkbookDetail(
         tx, paperId, await readPaperSnapshot(tx, paperId),
         capsules.questions(tx), (frozen, ref) => formalAssessment(tx, frozen, ref),
       )) as WorkbookDetailWithAssessment;
-      const submitted = new Set(base.attempts.flatMap(attempt =>
-        attempt.paperRev === base.revision && attempt.submittedAt ? attempt.questions.map(q => q.id) : [],
-      ));
-      const hints = await loadPaperHintsAndTakeaways(tx, paperId, base.sealedPractice ? [] : base.questions, submitted);
-      const detail = {
-        ...base,
-        ...(Object.keys(hints.l0Sources).length ? { l0Sources: hints.l0Sources } : {}),
-        ...(Object.keys(hints.hintLadders).length ? { hintLadders: hints.hintLadders } : {}),
-        ...(Object.keys(hints.masterFirst30s).length ? { masterFirst30s: hints.masterFirst30s } : {}),
-      } as WorkbookDetailWithAssessment;
+      if (base.sealedPractice) return { detail: base };
+      const detail = { ...base, ...await visiblePaperHints(tx, paperId, base) };
       const bundles = new Map<string, AuthorizedExamTimeValueBundle>();
-      if (!detail.sealedPractice) {
-        const readAssess = readAssessmentFor(tx);
-        for (const attempt of detail.attempts) {
-          const bundle = attempt.paperRev === undefined
-            ? null : await openWorkbookExamTimeValueBundle(tx, paperId, k.factId(attempt.id), readAssess);
-          if (bundle) bundles.set(attempt.id, bundle);
-        }
+      const readAssess = readAssessmentFor(tx);
+      for (const attempt of detail.attempts) {
+        if (attempt.paperRev === undefined) continue;
+        const bundle = await openWorkbookExamTimeValueBundle(tx, paperId, k.factId(attempt.id), readAssess);
+        if (bundle) bundles.set(attempt.id, bundle);
       }
       return { detail, bundles };
     });
-    if ('issued' in gathered) return gathered.issued;
-    if (gathered.detail.sealedPractice) return gathered.detail;
+    if (!gathered.bundles) return gathered.detail;
     const resolved = new Map<string, ExamTimeValueView>();
     for (const [attemptId, bundle] of gathered.bundles) resolved.set(attemptId, await deriveExamTimeValue(bundle));
     return {
@@ -543,115 +678,7 @@ export function openWorkbook(
         await boundActivity(tx)({ purpose: storagePurpose, id: key, type: recordWorkbookPresentationCommand, input: { id: key, data } });
       },
     )),
-    review: (): Promise<WorkbookReviewEntry[]> => host.snapshot(async tx => {
-      const read = hc.storageRead(tx);
-      const [attempts, assessments] = await Promise.all([readWorkbookAttempts(tx, read, k.isFactUnavailable), allAssessments(tx)]);
-      const attemptById = new Map(attempts.map(a => [a.id, a]));
-      const reviewResult = cr.memoWorkbookRead(async (id: k.FactId, rev: k.Revision) => {
-        const row = attemptById.get(id);
-        return row?.rev === rev ? (await formalAssessment(tx, row.attempt.paper, { id, rev }))?.result : undefined;
-      });
-      const entries = await projectWorkbookReview(
-        attempts, assessments,
-        pid => readPaperOrNull(tx, k.factId(pid)).then(Boolean, error => (workbookUnavailable(error) ? false : Promise.reject(error))),
-        (_, ref) => reviewResult(ref.id, ref.rev),
-      );
-      if (!entries.length) return [];
-      const use = preSubmit?.purpose ?? storagePurpose;
-      const maySend: WorkspaceSourceRecipient = preSubmit?.maySend ?? (() => true);
-      const scope: RecurringErrorRead['scope'] = { learner: tx.learner, purpose: use, recipient: preSubmit?.recipient ?? 'learner' };
-      const authorized = k.snapshotFactReaders(tx)(use, maySend);
-      const observedThrough = await k.readLearnerClock(tx);
-      const asOfAt = new Date().toISOString();
-      const evidence = studioWorkbookEvidence(use, maySend);
-      const paperTitles = new Map(attempts.map(a => [a.attempt.paperId, a.attempt.paper.title]));
-      const latestByKey = new Map<string, (typeof attempts)[number]>();
-      const defaultHistory: RecurringErrorItemRef[] = [];
-      for (const a of attempts) {
-        const submission = busWitnessOf(a.fact, 'pinned');
-        for (const { questionId: itemId } of a.attempt.feedback) {
-          const key = `${a.attempt.paperId}/${itemId}`;
-          if (!latestByKey.has(key)) latestByKey.set(key, a);
-          defaultHistory.push({ submission, itemId });
-        }
-      }
-      const birthOf = cr.memoWorkbookRead((ref: k.FactSnapshot['ref']) => readActivitySubmissionBirth(tx, ref, wb.workbookAttemptType));
-      const misconceptionFacts = preSubmit?.openItem ? [] : (await Promise.all(
-        (await k.listActiveFactsByTypes(tx, { types: ['companion.memoryAssertion'], purpose: use, limit: 40 }))
-          .rows.map(r => openFact(authorized, r.id)),
-      )).filter((f): f is k.FactSnapshot => Boolean(f && (f.value as { kind?: unknown })?.kind === 'misconception'));
-      const openItem: RecurringErrorRead['openItem'] =
-        preSubmit?.openItem ?? (async (_scope, item, cutoff): Promise<RecurringErrorEvidence | undefined> => {
-        const row = attemptById.get(item.submission.id);
-        if (!row) return undefined;
-        const q = questionOf(row.attempt.paper, item.itemId);
-        const fb = feedbackOf(row.attempt, item.itemId);
-        if (!q || !fb) return undefined;
-        const paperFact = await openFact(authorized, k.factId(row.attempt.paperId));
-        const birth = paperFact ? await birthOf(row.fact.ref) : undefined;
-        if (!paperFact || !birth) return undefined;
-        const indep = await evidence.readPreSubmitIndependence(
-          tx, { id: paperFact.ref.id, rev: (row.attempt.paperRev ?? paperFact.ref.rev) as k.Revision },
-          item.itemId, row.fact.ref, birth.tick,
-        );
-        if (!indep.independent) return undefined;
-        const rubric = assessments.get(row.id)?.find(v => v.questionId === item.itemId);
-        const formal = await reviewResult(row.id, row.rev);
-        const scored = !rubric && fb.result === 'pending' && formal
-          ? scoredFormalOutcome(row.attempt.paper, item.itemId, formal.outcomes) : undefined;
-        const appeal = row.appeals?.get(item.itemId);
-        const verdict =
-          appeal?.verdict ?? rubric?.verdict ?? (scored && scored.maximum > 0 ? verdictFromScore(scored) : undefined) ?? fb.result;
-        if (verdict !== 'incorrect') return undefined;
-        const stage =
-          appeal ? undefined : (rubric?.errorStage ?? formalItemErrorStage(formal?.outcomes, item.itemId) ?? fb.errorStage);
-        const links = q.sourceQuestionRef
-          ? await evidence.readItemConceptLinks(tx, q.sourceQuestionRef, cutoff.observedThrough, edgeId =>
-              openKnowledgeEdge(tx, edgeId, { recipient: 'workspace', purpose: use, maySend }),
-            )
-          : [];
-        const conceptFacts = (await Promise.all(links.map(l => openFact(authorized, k.factId(l.conceptId)))))
-          .filter((f): f is k.FactSnapshot =>
-            Boolean(f && f.type === 'content.asset' && (f.value as { kind?: unknown })?.kind === 'concept'),
-          );
-        const srcFact = q.sourceQuestionRef
-          ? await openFact(authorized, k.factId(q.sourceQuestionRef.id), { mode: 'pinned', rev: q.sourceQuestionRef.rev }) : undefined;
-        const [subW, actW] = [busWitnessOf(row.fact, 'pinned'), busWitnessOf(paperFact, 'following')];
-        const misconceptions = matchWorkbookMisconceptions(
-          misconceptionFacts, row.fact.ref.id, item.itemId, subW, mf => busWitnessOf(mf, 'following'),
-        );
-        return {
-          submission: subW, itemId: item.itemId, activity: actW,
-          source: { ref: srcFact ? busWitnessOf(srcFact, 'pinned') : actW, itemId: srcFact ? 'question' : item.itemId },
-          grade: subW, admittedAt: birth.tick, basis: [subW],
-          event: {
-            ref: row.fact.ref.id, rev: row.fact.ref.rev, occurred_at: row.attempt.submittedAt, concept_ids: conceptFacts.map(f => f.ref.id),
-            item_novelty: 'same', help_level: 'independent', outcome: 'incorrect', claim_ids: misconceptions.map(m => m.ref.id),
-            ...(stage ? { error_stage: stage } : {}),
-          },
-          ...(stage && conceptFacts[0]
-            ? { evaluation: { ref: subW, concept: busWitnessOf(conceptFacts[0], 'following'), basis: [subW] } } : {}),
-          ...(misconceptions.length ? { misconceptions } : {}),
-        };
-      });
-      const reader: RecurringErrorRead = {
-        scope, openItem,
-        reopen: (_scope, ref) =>
-          openFact(authorized, ref.id, ref.mode === 'following' ? { mode: 'following' } : { mode: 'pinned', rev: ref.rev }),
-      };
-      return Promise.all(entries.map(async (entry): Promise<WorkbookReviewEntry> => {
-        const current = latestByKey.get(`${entry.paperId}/${entry.questionId}`);
-        if (!current) return entry;
-        const extraHistory = (await preSubmit?.loadHistory?.(tx, scope, k.factId(entry.paperId))) ?? [];
-        const cluster = await recurringErrorCluster(reader, {
-          asOfAt, observedThrough, current: { submission: busWitnessOf(current.fact, 'pinned'), itemId: entry.questionId },
-          history: extraHistory.length ? [...extraHistory, ...defaultHistory] : defaultHistory,
-        });
-        if (!cluster) return entry;
-        const ref = hc.stableId('recurring-error-cluster', current.id, String(current.rev), entry.questionId);
-        return { ...entry, recurringErrorCluster: formatWorkbookErrorCluster(ref, cluster, paperTitles) };
-      }));
-    }),
+    review: () => host.snapshot(tx => readWorkbookReview(tx, preSubmit)),
     async save(input: unknown): Promise<WorkbookDetailWithAssessment> {
       if (includesBankReferences(input)) return get((await host.lockedTx(tx => saveBank(tx, input))).id);
       const { paperId, commandKey, draft, expectedIntakeRev } = ops.prepareWorkbookSavePaper(input, prepareWorkbookRelease);
@@ -679,6 +706,7 @@ export function openWorkbook(
       if (!capture) throw new hc.RequestError(500, '原件存储模块未启用。');
       const { paperId, explicitWatermark, prepared, originalId, cmdId } = ops.prepareWorkbookAttachmentRequest(paperValue, input, newUlid());
       const sha256 = hc.digest(input.bytes);
+      const watermarkInput = explicitWatermark === undefined ? {} : { deletionWatermark: explicitWatermark };
       return host.lockedTx(async tx => {
         try {
           return await objects.withOriginal(
@@ -696,10 +724,10 @@ export function openWorkbook(
               });
               const saved = await host.boundHandler([capture], hc.createStudioCommandHooks(), tx)({
                 purpose: storagePurpose, type: captureSourceCommand, id: cmdId,
-                ...(explicitWatermark === undefined ? {} : { deletionWatermark: explicitWatermark }),
+                ...watermarkInput,
                 input: { id: originalId, envelope, purpose: [...prepared.purpose] },
               });
-              if (saved.state !== 'done') throw new hc.RequestError(409, '附件保存未完成。');
+              assertDone(saved, '附件保存未完成。');
               if (!prior) await install();
               return { watermark, receipt };
             },
@@ -749,7 +777,7 @@ export function openWorkbook(
     /** 多步推导原位单步修补：保留父提交修订，弱证据标记（assisted_weak，PRD 承诺 #9），返回重验后的 stepVerdicts。 */
     async repairStep(paperValue: string, attemptValue: string, input: unknown, deletionWatermark: string) {
       const [paperId, attemptId] = [paperIdOf(paperValue), ops.workbookFactIdOf(attemptValue, '找不到这次作答。')];
-      const row = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
+      const row = asRecord(input);
       const repairedStepIndex = typeof row.repairedStepIndex === 'number' && Number.isSafeInteger(row.repairedStepIndex) ? row.repairedStepIndex : -1;
       const revisedStepText = typeof row.revisedStepText === 'string' ? row.revisedStepText : '';
       const minimalQuestion = typeof row.minimalQuestion === 'string' ? row.minimalQuestion : undefined;

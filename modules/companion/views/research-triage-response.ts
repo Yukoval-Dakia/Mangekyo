@@ -1,4 +1,4 @@
-import { isJson } from '@mangekyo/kernel';
+import { isJson, isRecord } from '@mangekyo/kernel';
 import type { TriageAllowedIds } from './research-triage-policy.ts';
 import { isUlidToken } from './recall-budget.ts';
 
@@ -20,12 +20,7 @@ export type TriageSkillId =
   | 'exam_or_goal_shift_replan' | 'chain_post_work_followup' | 'escalate_ambiguous_deep_case';
 export type TriageAction =
   | { readonly kind: 'noop' }
-  | {
-    readonly kind: 'emit_todo'; readonly skill: TriageSkillId; readonly dedupKey: string; readonly goal: string;
-    readonly trigger: TriageTodoTemplate['trigger']; readonly workerProfile: TriageTodoTemplate['workerProfile'];
-    readonly autonomyTier: TriageTodoTemplate['autonomyTier']; readonly refs: readonly string[];
-    readonly sourceFactRev: string; readonly budgetCap: string; readonly chainId: string; readonly hopCount: string;
-  }
+  | ({ readonly kind: 'emit_todo'; readonly skill: TriageSkillId } & TriageTodoTemplate)
   | { readonly kind: 'update_or_cancel_todo'; readonly todoId: string; readonly operation: 'update' | 'cancel' | 'defer'; readonly reason: string }
   | { readonly kind: 'escalate_to_user'; readonly tier: 3 | 4; readonly reason: string; readonly refs: readonly string[] };
 export type TriageResponse = {
@@ -55,16 +50,15 @@ const TEMPLATE_FIELDS: readonly [string, keyof TriageTodoTemplate][] = [
   ['autonomy_tier', 'autonomyTier'], ['source_fact_rev', 'sourceFactRev'],
   ['budget_cap', 'budgetCap'], ['chain_id', 'chainId'], ['hop_count', 'hopCount'],
 ];
+const TODO_FIELDS = ['kind', 'skill', 'trigger', 'refs', ...TEMPLATE_FIELDS.map(([wire]) => wire)];
 
 function requireObj(value: unknown, label: string): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TriageResponseError([`${label} must be an object`]);
-  return value as Record<string, unknown>;
+  if (!isRecord(value)) throw new TriageResponseError([`${label} must be an object`]);
+  return value;
 }
 
 function exactKeys(value: Record<string, unknown>, keys: readonly string[], label: string, issues: string[]): void {
-  const actual = Object.keys(value).sort();
-  const expected = [...keys].sort();
-  if (actual.length !== expected.length || actual.some((k, i) => k !== expected[i])) issues.push(`${label} has unexpected fields`);
+  if (Object.keys(value).length !== keys.length || keys.some(k => !Object.hasOwn(value, k))) issues.push(`${label} has unexpected fields`);
 }
 
 function textField(value: unknown, label: string, issues: string[], max = 240): string | null {
@@ -91,47 +85,47 @@ function allowedId(value: string, allowed: TriageAllowedIds): boolean {
 
 type TriageTemplates = ReadonlyMap<TriageSkillId, { readonly todoTemplate: TriageTodoTemplate }>;
 
+function parseTodo(action: Record<string, unknown>, label: string, templates: TriageTemplates): TriageAction {
+  const issues: string[] = [];
+  exactKeys(action, TODO_FIELDS, label, issues);
+  const skill = action.skill as TriageSkillId;
+  const card = typeof skill === 'string' ? templates.get(skill) : undefined;
+  if (!card) issues.push(`${label}.skill is not a known card`);
+  textField(action.goal, `${label}.goal`, issues);
+  if (!isJson(action.trigger)) issues.push(`${label}.trigger must be JSON`);
+  if (typeof action.worker_profile !== 'string' || !PROFILES.has(action.worker_profile)) issues.push(`${label}.worker_profile is invalid`);
+  if (typeof action.autonomy_tier !== 'number' || !TIERS.has(action.autonomy_tier)) issues.push(`${label}.autonomy_tier must be 1-4`);
+  for (const k of ['source_fact_rev', 'budget_cap', 'chain_id', 'hop_count'] as const) {
+    if (typeof action[k] !== 'string' || !action[k].length) issues.push(`${label}.${k} must be a string`);
+  }
+  if (!card) throw new TriageResponseError(issues);
+  const tpl = card.todoTemplate;
+  for (const [wire, prop] of TEMPLATE_FIELDS) {
+    if (action[wire] !== tpl[prop]) issues.push(`emit_todo.${wire} must come from matched card template`);
+  }
+  if (JSON.stringify(action.trigger) !== JSON.stringify(tpl.trigger)) issues.push('emit_todo.trigger must come from matched card template');
+  const refs = stringArray(action.refs, 'emit_todo.refs', issues);
+  if (refs.length > tpl.refs.length) issues.push('emit_todo.refs exceeds template slot count');
+  for (const [i, slot] of tpl.refs.entries()) {
+    if (refs[i] !== slot) issues.push(`emit_todo.refs[${i}] must be template slot ${slot}`);
+  }
+  if (issues.length) throw new TriageResponseError(issues);
+  const { dedupKey, goal, workerProfile, autonomyTier, sourceFactRev, budgetCap, chainId, hopCount } = tpl;
+  return {
+    kind: 'emit_todo', skill, dedupKey, goal, trigger: action.trigger as TriageTodoTemplate['trigger'],
+    workerProfile, autonomyTier, refs, sourceFactRev, budgetCap, chainId, hopCount,
+  };
+}
+
 function parseAction(value: unknown, index: number, allowed: TriageAllowedIds, templates: TriageTemplates): TriageAction {
   const issues: string[] = [];
   const label = `actions[${index}]`;
   const action = requireObj(value, label);
+  if (action.kind === 'emit_todo') return parseTodo(action, label, templates);
   if (action.kind === 'noop') {
     exactKeys(action, ['kind'], label, issues);
     if (issues.length) throw new TriageResponseError(issues);
     return { kind: 'noop' };
-  }
-  if (action.kind === 'emit_todo') {
-    exactKeys(action, ['kind', 'skill', 'dedup_key', 'goal', 'trigger', 'worker_profile', 'autonomy_tier', 'refs', 'source_fact_rev', 'budget_cap', 'chain_id', 'hop_count'], label, issues);
-    const skill = action.skill as TriageSkillId;
-    const card = typeof skill === 'string' ? templates.get(skill) : undefined;
-    if (!card) issues.push(`${label}.skill is not a known card`);
-    textField(action.goal, `${label}.goal`, issues);
-    if (!isJson(action.trigger)) issues.push(`${label}.trigger must be JSON`);
-    if (typeof action.worker_profile !== 'string' || !PROFILES.has(action.worker_profile)) issues.push(`${label}.worker_profile is invalid`);
-    if (typeof action.autonomy_tier !== 'number' || !TIERS.has(action.autonomy_tier)) issues.push(`${label}.autonomy_tier must be 1-4`);
-    for (const k of ['source_fact_rev', 'budget_cap', 'chain_id', 'hop_count'] as const) {
-      if (typeof action[k] !== 'string' || !action[k].length) issues.push(`${label}.${k} must be a string`);
-    }
-    if (card) {
-      const tpl = card.todoTemplate;
-      for (const [wire, prop] of TEMPLATE_FIELDS) {
-        if (action[wire] !== tpl[prop]) issues.push(`emit_todo.${wire} must come from matched card template`);
-      }
-      if (JSON.stringify(action.trigger) !== JSON.stringify(tpl.trigger)) issues.push('emit_todo.trigger must come from matched card template');
-      const refs = stringArray(action.refs, 'emit_todo.refs', issues);
-      if (refs.length > tpl.refs.length) issues.push('emit_todo.refs exceeds template slot count');
-      for (const [i, slot] of tpl.refs.entries()) {
-        if (refs[i] !== slot) issues.push(`emit_todo.refs[${i}] must be template slot ${slot}`);
-      }
-    }
-    if (issues.length) throw new TriageResponseError(issues);
-    return {
-      kind: 'emit_todo', skill, dedupKey: action.dedup_key as string, goal: action.goal as string,
-      trigger: action.trigger as TriageTodoTemplate['trigger'], workerProfile: action.worker_profile as TriageTodoTemplate['workerProfile'],
-      autonomyTier: action.autonomy_tier as TriageTier, refs: action.refs as readonly string[],
-      sourceFactRev: action.source_fact_rev as string, budgetCap: action.budget_cap as string,
-      chainId: action.chain_id as string, hopCount: action.hop_count as string,
-    };
   }
   if (action.kind === 'update_or_cancel_todo') {
     exactKeys(action, ['kind', 'todo_id', 'operation', 'reason'], label, issues);
@@ -163,7 +157,7 @@ export function parseTriageResponse(raw: string, allowed: TriageAllowedIds, temp
   const issues: string[] = [];
   const res = requireObj(value, 'response');
   exactKeys(res, ['matched_skill', 'reason_brief', 'actions', 'memo_table', 'next_recheck_hint'], 'response', issues);
-  const matched = res.matched_skill === null ? null : res.matched_skill;
+  const matched = res.matched_skill;
   if (matched !== null && (typeof matched !== 'string' || !templates.has(matched as TriageSkillId))) {
     issues.push('matched_skill must be null or a known card id');
   }

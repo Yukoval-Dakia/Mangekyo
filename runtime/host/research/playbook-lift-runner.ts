@@ -1,26 +1,20 @@
-import { cleanText } from '@mangekyo/executor-agent-platform';
-import type { StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { cleanText, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-client';
 import { readLinkCandidates } from '@mangekyo/executor-memory-engine/link-before-create';
 import { runBackgroundSkill } from '@mangekyo/teaching/authoring-shared';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
-import { isUneditedCompanionDraft } from '@mangekyo/kernel/host-api';
-import {
-  gatherSnapshot, MissingSlotInputs, sealCandidate, submitCandidate, type CandidateHooks, type CandidatePolicy,
-} from '@mangekyo/kernel/host-api';
-import { readCurrentSlotOutcome, readCurrentValueDerivations } from '@mangekyo/kernel/host-api';
 import type { FlywheelScheduleRequest } from '@mangekyo/kernel';
 import {
-  commandId, createAuthorizedFactReader, createCommandReadContext, deleteWorkOutboxForWork, derivationId,
-  factId, listFactIds, readAvailable, readCoRetrievalNeighbors, readRecordedCommand, stableId, type CommandHooks, type Db,
-  type DerivationId, type FactId, type FactSnapshot, type GatherContext, type Json, type LearnerId,
-  type ReadContext, type ReadTransaction, type Revision, type Tick,
+  cancelWork, commandId, createAuthorizedFactReader, createCommandReadContext, deleteWorkOutboxForWork, derivationId, factId,
+  gatherSnapshot, isUneditedCompanionDraft, listFactIds, MissingSlotInputs, readAvailable, readCoRetrievalNeighbors,
+  readCurrentSlotOutcome, readCurrentValueDerivations, readRecordedCommand, requestCatalogedWork, requestWork, sealCandidate,
+  stableId, submitCandidate, type CandidateHooks, type CandidatePolicy, type CommandHooks, type Db, type DerivationId,
+  type FactId, type FactSnapshot, type GatherContext, type Json, type LearnerId, type LoadedModule,
+  type ReadContext, type ReadTransaction, type Revision, type Tick, type WorkRef,
 } from '@mangekyo/kernel/host-api';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { createLearnerHost, type LearnerHost } from '../core/learner-host.ts';
-import { cancelWork, requestCatalogedWork, requestWork, type WorkRef } from '@mangekyo/kernel/host-api';
 import { posttestIssuance, posttestIssuanceType, posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
@@ -208,56 +202,58 @@ async function reopenLiftEpisodes(
   return episodes;
 }
 
+async function openLinkedForecast(reader: LiftEvidenceReader, link: LiftArmLink, deliveredMs: number) {
+  const fact = await readIfAvailable(() => reader.fact(link.intervention.id, { mode: 'following' }));
+  if (!fact || !sameWitness(sourceWitness(fact), link.intervention) || !purposeAllows(fact.purpose, liftEvidencePurpose)
+    || fact.type !== posttestIssuanceType) return null;
+  const issuance = trySync(() => posttestIssuance(fact.value));
+  if (!issuance || issuance.forecastKey !== link.forecastKey || issuance.startedAt !== link.deliveredAt
+    || issuance.itemId !== link.plannedPosttestItem) return null;
+  const row = await reader.forecast(link.forecastKey);
+  if (!row) return null;
+  const { target, window, observations } = row.forecast.input;
+  if (target.paper.id !== issuance.paper.id || target.itemId !== issuance.itemId || target.itemId !== link.plannedBaselineItem
+    || liftComparisonKey(target) !== link.comparisonKey || safeInstant(window.requestedAt) > deliveredMs
+    || !observations.some(o => o.submission.id === link.baseline.id)) return null;
+  return row;
+}
+
+function linkedArm(
+  role: 'baseline' | 'posttest', obs: LiftAttemptObservation | null, link: LiftArmLink, target: RetentionTarget, deliveredMs: number,
+): LiftPairArm | null {
+  if (!obs || !sameWitness(obs.submission, link[role]) || obs.paperId !== target.paper.id || obs.itemId !== target.itemId) return null;
+  const submittedMs = safeInstant(obs.submittedAt);
+  if (!Number.isFinite(submittedMs)) return null;
+  if (role === 'baseline') {
+    if (obs.paperRev !== target.paper.rev || obs.novelty !== 'same' || submittedMs >= deliveredMs) return null;
+  } else if (submittedMs < deliveredMs || !isTransferNovelty(obs.novelty)) return null;
+  return {
+    submission: obs.submission, occurredAt: obs.submittedAt, score: obs.score,
+    independent: true, item: obs.itemId, comparisonKey: link.comparisonKey, novelty: obs.novelty,
+  };
+}
+
 export async function reopenLiftPairs(
   reader: LiftEvidenceReader, links: readonly LiftArmLink[],
 ): Promise<readonly LiftPairAssembly[] | null> {
-  if (!links.length) return null;
-  const pairs: LiftPairAssembly[] = [];
-  const seen = new Set<string>();
+  const pairs = new Map<FactId, LiftPairAssembly>();
   for (const link of links) {
-    if (seen.has(link.intervention.id)) continue;
-    const deliveredMs = validPlannedDelivery(link.plannedAt, link.deliveredAt);
+    const { intervention, deliveredAt, plannedAt, plannedBaselineItem, plannedPosttestItem, comparisonKey } = link;
+    if (pairs.has(intervention.id)) continue;
+    const deliveredMs = validPlannedDelivery(plannedAt, deliveredAt);
     if (deliveredMs === null) continue;
-    const intervention = await readIfAvailable(() => reader.fact(link.intervention.id, { mode: 'following' }));
-    if (
-      !intervention || !sameWitness({ rev: intervention.ref.rev, accessEpoch: intervention.accessEpoch }, link.intervention)
-      || !purposeAllows(intervention.purpose, liftEvidencePurpose) || intervention.type !== posttestIssuanceType
-    ) continue;
-    const issuance = trySync(() => posttestIssuance(intervention.value));
-    if (!issuance || issuance.forecastKey !== link.forecastKey || issuance.startedAt !== link.deliveredAt || issuance.itemId !== link.plannedPosttestItem) continue;
-    const forecastRow = await reader.forecast(link.forecastKey);
-    if (!forecastRow) continue;
-    const { target, window, observations } = forecastRow.forecast.input;
-    if (
-      target.paper.id !== issuance.paper.id || target.itemId !== issuance.itemId || target.itemId !== link.plannedBaselineItem
-      || liftComparisonKey(target) !== link.comparisonKey || safeInstant(window.requestedAt) > deliveredMs
-      || !observations.some(o => o.submission.id === link.baseline.id)
-    ) continue;
-    const baseline = await reader.observeAttempt(link.baseline.id, link.plannedBaselineItem);
-    const baseMs = safeInstant(baseline?.submittedAt ?? '');
-    if (
-      !baseline || !sameWitness(baseline.submission, link.baseline) || baseline.paperId !== target.paper.id
-      || baseline.paperRev !== target.paper.rev || baseline.itemId !== link.plannedBaselineItem
-      || baseline.novelty !== 'same' || !Number.isFinite(baseMs) || baseMs >= deliveredMs
-    ) continue;
-    const posttest = await reader.observePosttest(link.posttest.id, forecastRow);
-    const postMs = safeInstant(posttest?.submittedAt ?? '');
-    if (
-      !posttest || !sameWitness(posttest.submission, link.posttest) || posttest.paperId !== issuance.paper.id
-      || posttest.itemId !== issuance.itemId || !Number.isFinite(postMs) || postMs < deliveredMs || !isTransferNovelty(posttest.novelty)
-    ) continue;
-    const toArm = (obs: LiftAttemptObservation): LiftPairArm => ({
-      submission: obs.submission, occurredAt: obs.submittedAt, score: obs.score,
-      independent: true, item: obs.itemId, comparisonKey: link.comparisonKey, novelty: obs.novelty,
+    const row = await openLinkedForecast(reader, link, deliveredMs);
+    if (!row) continue;
+    const { target } = row.forecast.input;
+    const before = await reader.observeAttempt(link.baseline.id, plannedBaselineItem);
+    const baseline = linkedArm('baseline', before, link, target, deliveredMs);
+    if (!baseline) continue;
+    const posttest = linkedArm('posttest', await reader.observePosttest(link.posttest.id, row), link, target, deliveredMs);
+    if (posttest) pairs.set(intervention.id, {
+      intervention, deliveredAt, plannedAt, plannedBaselineItem, plannedPosttestItem, comparisonKey, baseline, posttest,
     });
-    pairs.push({
-      intervention: link.intervention, deliveredAt: link.deliveredAt, plannedAt: link.plannedAt,
-      plannedBaselineItem: link.plannedBaselineItem, plannedPosttestItem: link.plannedPosttestItem,
-      comparisonKey: link.comparisonKey, baseline: toArm(baseline), posttest: toArm(posttest),
-    });
-    seen.add(link.intervention.id);
   }
-  return pairs.length ? pairs : null;
+  return pairs.size ? [...pairs.values()] : null;
 }
 
 function observationToAttempt(
@@ -380,6 +376,10 @@ export function bindLiftCommand(
   };
 }
 
+function matchesPlannedArm(arm: LiftPairArm | null, item: string, key: string) {
+  return (arm?.item === undefined || arm.item === item) && (arm?.comparisonKey === undefined || arm.comparisonKey === key);
+}
+
 export function assembleLane2Pairs(assemblies: readonly LiftPairAssembly[], asOf: string): readonly ExplicitPairInput[] {
   const asOfMs = canonicalInstant(asOf);
   const seen = new Set<string>();
@@ -392,14 +392,9 @@ export function assembleLane2Pairs(assemblies: readonly LiftPairAssembly[], asOf
     const deliveredMs = validPlannedDelivery(row.plannedAt, row.deliveredAt);
     if (deliveredMs === null || !nonEmpty(row.plannedBaselineItem) || !nonEmpty(row.plannedPosttestItem) || !nonEmpty(row.comparisonKey))
       continue;
-    const { baseline, posttest } = row;
-    if (
-      (baseline?.item !== undefined && baseline.item !== row.plannedBaselineItem) ||
-      (posttest?.item !== undefined && posttest.item !== row.plannedPosttestItem) ||
-      (baseline?.comparisonKey !== undefined && baseline.comparisonKey !== row.comparisonKey) ||
-      (posttest?.comparisonKey !== undefined && posttest.comparisonKey !== row.comparisonKey)
-    )
-      continue;
+    const { baseline, posttest, comparisonKey } = row;
+    if (!matchesPlannedArm(baseline, row.plannedBaselineItem, comparisonKey)
+      || !matchesPlannedArm(posttest, row.plannedPosttestItem, comparisonKey)) continue;
     const arm = ({ submission, occurredAt, independent, score }: LiftPairArm, inWindow: boolean) => ({
       submission, occurredAt, independent, score: independent && inWindow && finiteProbability(score) ? score : null,
     });
@@ -710,6 +705,40 @@ const distillerSkill: StructuredSkillSpec<readonly DistillSource[], { readonly c
   },
 };
 
+function distillBlockText(block: unknown) {
+  if (!isRecord(block) || !isRecord(block.body)) return '';
+  const { body } = block;
+  if (body.kind === 'text' && typeof body.text === 'string') return body.text.slice(0, 160);
+  if (body.kind !== 'interaction' || !isRecord(body.view)) return '';
+  const { title, sectionLayout, fallback } = body.view;
+  return `[交互:${String(title ?? '')}|${String(sectionLayout ?? 'stack')}|${String(fallback ?? '').slice(0, 120)}]`;
+}
+
+const distillConceptIds = (source: unknown): string[] =>
+  isRecord(source) && Array.isArray(source.conceptIds) ? source.conceptIds.filter(nonEmpty) : [];
+
+async function readDistillSample(fact: FactSnapshot, openSource: () => ReturnType<typeof openTrackedSource>) {
+  const raw = isRecord(fact.value) ? fact.value : {};
+  const blocks = fact.type === 'content.textbookPage' && Array.isArray(raw.blocks) ? raw.blocks : [];
+  let text: unknown;
+  if (fact.type === 'activity.studyTurn') {
+    if (!turnAllowsBackgroundUnderstanding(fact)) return;
+    text = studyTurn(fact.value).answer;
+  } else if (fact.type === 'content.textbookPage') {
+    const title = typeof raw.title === 'string' && raw.title;
+    text = [title, ...blocks.slice(0, 12).map(distillBlockText)].filter(Boolean).join('\n');
+  } else if (fact.type === 'activity.artifactAction') {
+    const steps = isRecord(raw.trace) && raw.trace.steps;
+    const trace = Array.isArray(steps) ? steps.length : 0;
+    text = `[交互操作:${String(raw.artifactId ?? '')}|${String(raw.intent ?? '')}|steps=${trace}]`;
+  } else {
+    text = (await openSource())?.content;
+  }
+  if (typeof text !== 'string' || text.trim().length < 16) return;
+  const conceptIds = new Set([raw, ...blocks].flatMap(distillConceptIds));
+  return { text: text.slice(0, 1400), conceptIds };
+}
+
 async function collectDistillSources(
   tx: ReadTransaction, host: LearnerHost, subjectIds: readonly FactId[] | undefined, maySend: (fact: FactSnapshot) => boolean,
 ) {
@@ -724,37 +753,10 @@ async function collectDistillSources(
     const fact = await readAvailable(() => read.fact(id, { mode: 'following' }));
     if (!fact || !distillRawTypes.includes(fact.type)) continue;
     const basis = new Map<FactId, FactSnapshot>();
-    const rawVal = isRecord(fact.value) ? fact.value : {};
-    let text: unknown;
-    if (fact.type === 'activity.studyTurn') {
-      text = turnAllowsBackgroundUnderstanding(fact) ? studyTurn(fact.value).answer : undefined;
-    } else if (fact.type === 'content.textbookPage') {
-      const blocks = Array.isArray(rawVal.blocks) ? rawVal.blocks.slice(0, 12) : [];
-      const parts = [typeof rawVal.title === 'string' ? rawVal.title : '', ...blocks.map(blk => {
-        const body = isRecord(blk) && isRecord(blk.body) ? blk.body : null;
-        if (body?.kind === 'text' && typeof body.text === 'string') return body.text.slice(0, 160);
-        if (body?.kind === 'interaction' && isRecord(body.view)) {
-          const v = body.view;
-          return `[交互:${String(v.title ?? '')}|${String(v.sectionLayout ?? 'stack')}|${String(v.fallback ?? '').slice(0, 120)}]`;
-        }
-        return '';
-      })];
-      text = parts.filter(Boolean).join('\n');
-    } else if (fact.type === 'activity.artifactAction') {
-      const trace = isRecord(rawVal.trace) && Array.isArray(rawVal.trace.steps) ? rawVal.trace.steps.length : 0;
-      text = `[交互操作:${String(rawVal.artifactId ?? '')}|${String(rawVal.intent ?? '')}|steps=${trace}]`;
-    } else {
-      text = (await openTrackedSource(tx, id, liftEvidencePurpose, maySend, f => basis.set(f.ref.id, f)))?.content;
-    }
-    if (typeof text !== 'string' || text.trim().length < 16) continue;
-    const conceptIds = new Set<string>();
-    const addConcepts = (list: unknown) => {
-      if (Array.isArray(list)) for (const c of list) if (typeof c === 'string' && c.trim()) conceptIds.add(c);
-    };
-    addConcepts(rawVal.conceptIds);
-    if (fact.type === 'content.textbookPage' && Array.isArray(rawVal.blocks)) {
-      for (const blk of rawVal.blocks) if (isRecord(blk)) addConcepts(blk.conceptIds);
-    }
+    const sample = await readDistillSample(fact, () =>
+      openTrackedSource(tx, id, liftEvidencePurpose, maySend, f => basis.set(f.ref.id, f)));
+    if (!sample) continue;
+    const { text, conceptIds } = sample;
     if (fact.type === 'activity.workbookAttempt') {
       const attempt = workbookAttempt(fact.value);
       const trackedRead = {
@@ -768,15 +770,14 @@ async function collectDistillSources(
         const opened = await readIfAvailable(
           () => workbook.openRetentionTarget(tx, trackedRead, factId(attempt.paperId), itemId!), [404, 422],
         );
-        if (opened) {
-          for (const c of await workbook.readItemDimensions(tx, trackedRead, opened.question.sourceQuestionRef, await host.clock(tx)))
-            conceptIds.add(c);
-        }
+        if (!opened) continue;
+        const dimensions = await workbook.readItemDimensions(tx, trackedRead, opened.question.sourceQuestionRef, await host.clock(tx));
+        for (const concept of dimensions) conceptIds.add(concept);
       }
     }
     facts.set(id, fact);
     for (const [k, item] of basis) facts.set(k, item);
-    sources.push({ id, text: text.slice(0, 1400), conceptIds: [...conceptIds], witness: sourceWitness(fact) });
+    sources.push({ id, text, conceptIds: [...conceptIds], witness: sourceWitness(fact) });
     if (sources.length >= 4) break;
   }
   return { facts, sources };

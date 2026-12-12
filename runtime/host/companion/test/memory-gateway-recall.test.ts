@@ -131,6 +131,17 @@ it('distinguishes purpose, recipient and unexpected failures and excludes withhe
   await expect(recall('conversation')).rejects.toThrow('unavailable service');
 });
 
+it('distinguishes an unreadable claim, a skipped understanding and a storage-only declared preference', async () => {
+  refusal(future);
+  seed('unreadable', 'companion.memoryAssertion', { version: 2, kind: 'preference', text: '不应外发' });
+  preference('private');
+  for (const name of ['rule', 'unreadable', 'private']) denied.set(id(name), new FactReadDeniedError('purpose', 'private'));
+  const result = await recall('conversation');
+  expect(result?.receipt.sent).toEqual([]);
+  expect(result?.bundle.omitted.flatMap(item => 'cause' in item ? [item.cause] : [])).toEqual(['revoked', 'save_only']);
+  expect(citations).not.toHaveBeenCalled();
+});
+
 it('rejects expired, incomplete or held citations and packs root plus supporting witnesses for complete evidence', async () => {
   const extracted = (name: string, ttl: string) => seed(name, 'companion.memoryAssertion', {
     version: 2, text: name, kind: 'preference', scope: { kind: 'general' }, ttl, sticky: true, undo_token: id('undo'),

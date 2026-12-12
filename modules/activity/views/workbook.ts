@@ -129,6 +129,12 @@ export function formalItemOutcome(
   };
 }
 
+function formalVerdict(paper: WorkbookPaper, id: string, outcomes: AssessmentResult['outcomes']) {
+  const criteria = releaseItemOf(paper, id)?.criteria;
+  const outcome = criteria && formalItemCriteriaV2(outcomes, criteria).outcome;
+  return outcome === 'unknown' ? undefined : outcome;
+}
+
 export function workbookAttemptView(
   id: string, attempt: WorkbookAttempt, assessments: WorkbookRubricAssessmentView[],
   formal?: AssessmentResult, appeals?: WorkbookAppealGrades,
@@ -153,12 +159,11 @@ export function workbookAttemptView(
       const stage = item.result === 'correct' ? undefined : (formalStage ?? rubricStage);
       return { ...item, ...(stage ? { errorStage: stage } : {}), ...sandbox };
     }
-    const criteria = releaseItemOf(attempt.paper, item.questionId)?.criteria;
-    const projected = criteria && outcomes.every(o => o.state === 'scored') ? formalItemCriteriaV2(outcomes, criteria) : undefined;
-    if (!projected || projected.outcome === 'unknown') return sandboxResult === undefined ? item : { ...item, ...sandbox };
-    const result = projected.outcome;
+    const result = outcomes.every(o => o.state === 'scored') ? formalVerdict(attempt.paper, item.questionId, outcomes) : undefined;
+    if (!result) return sandboxResult === undefined ? item : { ...item, ...sandbox };
     return { ...item, ...(result !== 'correct' && formalStage ? { errorStage: formalStage } : {}), result, ...sandbox };
   });
+  const scored = new Set(feedback.filter(f => ['correct', 'partial', 'incorrect'].includes(f.result)).map(f => f.questionId));
   return {
     id, requestId: attempt.requestId, submittedAt: attempt.submittedAt, gradingVersion: attempt.gradingVersion,
     ...(attempt.effectiveDurationMs === undefined ? {} : { effectiveDurationMs: attempt.effectiveDurationMs }),
@@ -168,12 +173,8 @@ export function workbookAttemptView(
     answers: attempt.answers, feedback,
     assessments: assessments.filter(grade => !appeals?.has(grade.questionId)),
     correctCount: workbookCorrectCount(feedback),
-    total: attempt.paper.questions.filter(
-      q =>
-        appeals?.has(q.id) ||
-        (q.kind === 'bank'
-          ? feedback.some(item => item.questionId === q.id && ['correct', 'partial', 'incorrect'].includes(item.result))
-          : q.kind !== 'rubric' && (q.kind !== 'exact' || !q.selfCheck)),
+    total: attempt.paper.questions.filter(q =>
+      appeals?.has(q.id) || (q.kind === 'bank' ? scored.has(q.id) : q.kind !== 'rubric' && (q.kind !== 'exact' || !q.selfCheck)),
     ).length,
   };
 }
@@ -204,17 +205,15 @@ export function workbookMistakes(
 ): ReviewEntry[] {
   const result: ReviewEntry[] = [];
   const byItem = Map.groupBy(formal?.outcomes ?? [], o => o.itemId);
+  const grades = Map.groupBy(assessments, grade => grade.questionId);
   for (const f of attempt.feedback) {
     const outcomes = byItem.get(f.questionId) ?? [];
     const key = `${attempt.paperId}/${f.questionId}`;
-    const grade = assessments.find(v => v.questionId === f.questionId);
-    const criteria = releaseItemOf(attempt.paper, f.questionId)?.criteria;
-    const projected = !grade && f.result === 'pending' && formal && criteria
-      ? formalItemCriteriaV2(outcomes, criteria) : undefined;
-    const formalVerdict = projected && projected.outcome !== 'unknown' ? projected.outcome : undefined;
+    const grade = grades.get(f.questionId)?.[0];
+    const projected = !grade && f.result === 'pending' && formal ? formalVerdict(attempt.paper, f.questionId, outcomes) : undefined;
     const appeal = appeals?.get(f.questionId);
-    const verdict = appeal?.verdict ?? grade?.verdict ?? formalVerdict ?? f.result;
-    if (verdict === 'pending' || verdict === 'unanswered' || verdict === 'self-check' || seen.has(key)) continue;
+    const verdict = appeal?.verdict ?? grade?.verdict ?? projected ?? f.result;
+    if (['pending', 'unanswered', 'self-check'].includes(verdict) || seen.has(key)) continue;
     seen.add(key);
     if (verdict !== 'incorrect' && verdict !== 'partial') continue;
     const q = questionOf(attempt.paper, f.questionId);

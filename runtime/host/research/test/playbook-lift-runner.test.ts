@@ -12,7 +12,7 @@ import {
 import liftSlot from '@mangekyo/module-learner/slots/intervention-lift';
 import { liftAttemptWindow, selectCognitionPrior, type ExplicitPairInput } from '@mangekyo/module-learner/views/intervention-lift';
 import type { RetentionForecast } from '@mangekyo/module-learner/views/retention';
-import { learnerId, type Outcome } from '@mangekyo/kernel';
+import { derivationId, learnerId, type Outcome } from '@mangekyo/kernel';
 import type { FactId, Revision, Tick } from '@mangekyo/kernel/host-api';
 
 let seq = 0;
@@ -261,6 +261,59 @@ describe('reopenLiftPairs prospective linkage', () => {
   it('returns null when no explicit arm linkage exists, rather than an empty known cohort', async () => {
     const reader = {} as LiftEvidenceReader;
     expect(await reopenLiftPairs(reader, [])).toBeNull();
+  });
+
+  it('复验发放与两次作答代次，只保留首个有效配对，基线严格早于发放而后测可同时提交', async () => {
+    const learner = learnerId(ref().id);
+    const cutoff = '2' as Tick;
+    const witness = () => ({ ...ref(), accessEpoch: cutoff });
+    const intervention = witness(), baseline = witness(), posttest = witness();
+    const { id, rev } = ref();
+    const plannedAt = '2026-01-09T00:00:00.000Z', deliveredAt = '2026-01-10T00:00:00.000Z';
+    const itemId = 'q1', condition = 'same-item', gradingVersion = 'workbook-v1';
+    const forecastKey = ref().id, forecastId = derivationId(ref().id);
+    const link = {
+      intervention, baseline, posttest, plannedAt, deliveredAt, forecastKey,
+      plannedBaselineItem: itemId, plannedPosttestItem: itemId,
+      comparisonKey: JSON.stringify([id, rev, itemId, condition, gradingVersion]),
+    };
+    const issuance: unknown = {
+      condition: 'studio-closed-workbook-v1', gradingVersion, forecastKey, forecastId, effectiveTick: cutoff,
+      paper: { id, rev }, paperEpoch: cutoff, itemId, startedAt: deliveredAt, through: AS_OF,
+    };
+    const observation = {
+      submission: baseline, paperId: id, paperRev: rev, itemId, submittedAt: plannedAt, admittedAt: cutoff,
+      result: 'incorrect', novelty: 'same', score: 0, concepts: [], exposure: { kind: 'independent' },
+    } as const;
+    let submittedAt = deliveredAt;
+    const reader: LiftEvidenceReader = {
+      learner, cutoff, exposures: async () => [], attemptIds: async () => [], forecasts: async () => [],
+      fact: async <Value>() => ({
+        ref: { learner, ...intervention }, type: 'activity.retentionPosttest', purpose: ['background-research'],
+        value: issuance as Value, accessEpoch: cutoff,
+      }),
+      forecast: async () => ({
+        id: forecastId, key: forecastKey,
+        forecast: {
+          method: { id: 'cognition', version: '6.1' }, estimate: { kind: 'unknown', reason: 'insufficient' },
+          input: {
+            target: { activity: 'frozen-workbook-item', paper: { id, rev }, itemId, condition, gradingVersion },
+            observedThrough: cutoff, window: { requestedAt: deliveredAt, through: AS_OF },
+            observations: [{ ...observation, novelty: 'same-item' }],
+          },
+        },
+      }),
+      observeAttempt: async () => ({ ...observation, submittedAt }),
+      observePosttest: async () => ({ ...observation, submission: posttest, submittedAt: deliveredAt, novelty: 'transfer' }),
+    };
+    expect(await reopenLiftPairs(reader, [link])).toBeNull();
+    submittedAt = plannedAt;
+    const stale = (['intervention', 'baseline', 'posttest'] as const).map(key =>
+      ({ ...link, [key]: { ...link[key], accessEpoch: '1' as Tick } }));
+    expect(await reopenLiftPairs(reader, stale)).toBeNull();
+    expect(await reopenLiftPairs(reader, [...stale, link, link])).toMatchObject([{
+      intervention, baseline: { submission: baseline, occurredAt: plannedAt }, posttest: { submission: posttest, occurredAt: deliveredAt },
+    }]);
   });
 });
 

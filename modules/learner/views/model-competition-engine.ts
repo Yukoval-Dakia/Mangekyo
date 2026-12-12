@@ -1,5 +1,5 @@
 import {
-  createCommandReadContext, createPropagationHooks, derivationId, factId, readable, readEffectiveDerivation,
+  createCommandReadContext, createPropagationHooks, derivationId, factId, isRecord, readable, readEffectiveDerivation,
   readLearnerClock, revalidateManifest, stableId, storeSettledValue,
   type DbTransaction, type DerivationId, type EvidenceFactRefV2, type FactId, type Manifest,
   type ManifestInput, type ModelCompetitionOutputV1, type Revision, type Tick,
@@ -41,115 +41,94 @@ const classifyLoadTier = (s: ModelCompetitionAttemptSample): LoadTier =>
     : s.isExam || s.timed || s.mixedConcepts || (typeof s.questionCount === 'number' && s.questionCount >= 4)
       ? 'high_load' : 'low_load';
 
-const classifyEvidenceZone = (s: ModelCompetitionAttemptSample): EvidenceZone =>
-  s.zone === 'camouflage' || s.zone === 'bifurcation'
-    ? s.zone
-    : (s.verdict === 'incorrect' && Boolean(normalizeSignature(s.signature))) || s.distractorMatchesModel
-      ? 'bifurcation' : 'camouflage';
+const isCamouflagePass = (s: ModelCompetitionAttemptSample) =>
+  s.verdict === 'correct' && (s.zone === 'camouflage' || (s.zone !== 'bifurcation' && !s.distractorMatchesModel));
 
 const sprtStateOf = (llr: number): 'unsupported' | 'plausible' | 'dominant' =>
   llr >= SPRT_THRESHOLD - SPRT_EPSILON ? 'dominant' : llr <= -SPRT_THRESHOLD + SPRT_EPSILON ? 'unsupported' : 'plausible';
 
-function dedupeRefs(samples: readonly ModelCompetitionAttemptSample[]): readonly EvidenceFactRefV2[] {
-  const seen = new Map<string, EvidenceFactRefV2>();
-  for (const s of samples) {
-    const key = `${s.attemptId}:${s.attemptRev}`;
-    if (!seen.has(key)) seen.set(key, { id: s.attemptId, rev: s.attemptRev });
+function recurringErrorModels(samples: readonly ModelCompetitionAttemptSample[]) {
+  const groups = new Map<string, { label: string; attemptIds: Set<FactId>; latestAt: string }>();
+  for (const sample of samples) {
+    if (!sample.independent || sample.verdict !== 'incorrect') continue;
+    const sig = normalizeSignature(sample.signature);
+    if (!sig) continue;
+    const at = sample.submittedAt ?? '';
+    const group = groups.get(sig);
+    if (group) {
+      group.attemptIds.add(sample.attemptId);
+      if (at > group.latestAt) group.latestAt = at;
+    } else {
+      groups.set(sig, { label: sample.signatureLabel?.trim() || sig, attemptIds: new Set([sample.attemptId]), latestAt: at });
+    }
   }
-  return [...seen.values()];
+  const qualified = [...groups]
+    .filter(([, g]) => g.attemptIds.size >= 2)
+    .sort(([, a], [, b]) => b.attemptIds.size - a.attemptIds.size || b.latestAt.localeCompare(a.latestAt))
+    .slice(0, 2);
+  return new Map(qualified.map(([id, { label }]) => [id, { label, llr: 0, count: 0 }]));
+}
+
+function scoreEvidence(models: ReturnType<typeof recurringErrorModels>, sample: ModelCompetitionAttemptSample) {
+  const model = models.get(normalizeSignature(sample.signature) ?? '');
+  const pass = sample.verdict === 'correct' && !isCamouflagePass(sample);
+  if (!pass && (sample.verdict !== 'incorrect' || !model)) return;
+  for (const target of model ? [model] : models.values()) {
+    target.llr += pass ? -MODEL_COMPETITION_LN3 : MODEL_COMPETITION_LN3;
+    target.count++;
+  }
+  return pass ? 'pass' : 'error';
 }
 
 /** Passive bounded 3-tier SPRT computation for `learner/model-competition@1`. */
 export function computeModelCompetition(rawSamples: readonly ModelCompetitionAttemptSample[]): ModelCompetitionOutputV1 {
   const samples = [...rawSamples].sort((a, b) =>
     (a.submittedAt ?? '').localeCompare(b.submittedAt ?? '') || a.attemptId.localeCompare(b.attemptId));
-  const hasCamouflageCorrect = samples.some(s => s.verdict === 'correct' && classifyEvidenceZone(s) === 'camouflage');
-
-  const sigGroups = new Map<string, { label: string; attemptIds: Set<string>; latestAt: string }>();
-  for (const sample of samples) {
-    if (!sample.independent || sample.verdict !== 'incorrect') continue;
-    const sig = normalizeSignature(sample.signature);
-    if (!sig) continue;
-    const ts = sample.submittedAt ?? '';
-    const existing = sigGroups.get(sig);
-    if (existing) {
-      existing.attemptIds.add(sample.attemptId);
-      if (ts > existing.latestAt) existing.latestAt = ts;
-      if (!existing.label && sample.signatureLabel) existing.label = sample.signatureLabel.trim();
-    } else {
-      sigGroups.set(sig, { label: sample.signatureLabel?.trim() || sig, attemptIds: new Set([sample.attemptId]), latestAt: ts });
-    }
-  }
-
-  const qualified = [...sigGroups.entries()]
-    .filter(([, g]) => g.attemptIds.size >= 2)
-    .sort((a, b) => (b[1].attemptIds.size - a[1].attemptIds.size) || b[1].latestAt.localeCompare(a[1].latestAt))
-    .slice(0, 2);
-
-  if (!qualified.length) {
-    return {
-      state: 'unknown', competing_models: [], camouflage_zone: hasCamouflageCorrect,
-      low_load_passes: 0, high_load_passes: 0, relapse_state: 'unknown',
-      evidence_refs: dedupeRefs(samples.filter(s => s.independent)),
-      reason: 'insufficient_same_signature_errors',
-    };
-  }
-
-  const qualifiedIds = new Set(qualified.map(([id]) => id));
-  const llrByModel = new Map<string, number>(qualified.map(([id]) => [id, 0]));
-  const countByModel = new Map<string, number>(qualified.map(([id]) => [id, 0]));
+  const models = recurringErrorModels(samples);
+  const evidence = new Map<string, EvidenceFactRefV2>();
+  let hasCamouflageCorrect = false;
   let lowLoadPasses = 0;
   let highLoadPasses = 0;
   let relapsedUnderLoad = false;
-  let camouflageZoneObserved = hasCamouflageCorrect;
-  const usedSamples: ModelCompetitionAttemptSample[] = [];
-
   for (const sample of samples) {
+    if (isCamouflagePass(sample)) hasCamouflageCorrect = true;
     if (!sample.independent) continue;
-    const zone = classifyEvidenceZone(sample);
-    const load = classifyLoadTier(sample);
-    const sig = normalizeSignature(sample.signature);
-    if (sample.verdict === 'correct' && zone === 'camouflage') {
-      camouflageZoneObserved = true;
-      continue;
-    }
-    if (sample.verdict === 'incorrect' && sig && qualifiedIds.has(sig)) {
-      llrByModel.set(sig, (llrByModel.get(sig) ?? 0) + MODEL_COMPETITION_LN3);
-      countByModel.set(sig, (countByModel.get(sig) ?? 0) + 1);
-      usedSamples.push(sample);
-      if (load === 'high_load' && (lowLoadPasses >= 1 || highLoadPasses >= 1)) relapsedUnderLoad = true;
-    } else if (sample.verdict === 'correct' && zone === 'bifurcation') {
-      const targets = sig && qualifiedIds.has(sig) ? [sig] : [...qualifiedIds];
-      for (const modelId of targets) {
-        llrByModel.set(modelId, (llrByModel.get(modelId) ?? 0) - MODEL_COMPETITION_LN3);
-        countByModel.set(modelId, (countByModel.get(modelId) ?? 0) + 1);
-      }
-      usedSamples.push(sample);
-      if (load === 'high_load') {
-        highLoadPasses += 1;
+    // Without a recurring signature all independent attempts witness the unknown result.
+    if (models.size) {
+      const result = scoreEvidence(models, sample);
+      if (!result) continue;
+      const highLoad = classifyLoadTier(sample) === 'high_load';
+      if (result === 'error') {
+        if (highLoad && lowLoadPasses + highLoadPasses > 0) relapsedUnderLoad = true;
+      } else if (highLoad) {
+        highLoadPasses++;
         relapsedUnderLoad = false;
       } else {
-        lowLoadPasses += 1;
+        lowLoadPasses++;
       }
     }
+    const { attemptId: id, attemptRev: rev } = sample;
+    evidence.set(`${id}:${rev}`, { id, rev });
   }
 
-  const competingModels = qualified.map(([modelId, group]) => {
-    const llr = Math.round((llrByModel.get(modelId) ?? 0) * 1_000_000) / 1_000_000;
-    return { model_id: modelId, label: group.label, sprt_state: sprtStateOf(llr), log_likelihood_ratio: llr, evidence_count: countByModel.get(modelId) ?? 0 };
+  const competingModels = [...models].map(([modelId, model]) => {
+    const llr = Math.round(model.llr * 1_000_000) / 1_000_000;
+    return {
+      model_id: modelId, label: model.label, sprt_state: sprtStateOf(llr),
+      log_likelihood_ratio: llr, evidence_count: model.count,
+    };
   });
 
-  const relapseState: ModelCompetitionOutputV1['relapse_state'] = relapsedUnderLoad
-    ? (lowLoadPasses >= 1 ? 'suppressed_low_load' : 'unknown')
-    : highLoadPasses >= 1 ? 'inhibited_under_load' : lowLoadPasses >= 1 ? 'suppressed_low_load' : 'unknown';
-
+  const relapseState = !relapsedUnderLoad && highLoadPasses > 0 ? 'inhibited_under_load'
+    : lowLoadPasses > 0 ? 'suppressed_low_load' : 'unknown';
+  const reason = !models.size ? 'insufficient_same_signature_errors' : relapsedUnderLoad ? 'relapsed_under_load' : undefined;
   const output: ModelCompetitionOutputV1 = {
-    state: 'observed', competing_models: competingModels, camouflage_zone: camouflageZoneObserved,
+    state: models.size ? 'observed' : 'unknown', competing_models: competingModels, camouflage_zone: hasCamouflageCorrect,
     low_load_passes: lowLoadPasses, high_load_passes: highLoadPasses, relapse_state: relapseState,
-    evidence_refs: dedupeRefs(usedSamples),
-    ...(relapsedUnderLoad ? { reason: 'relapsed_under_load' } : {}),
+    evidence_refs: [...evidence.values()],
+    ...(reason ? { reason } : {}),
   };
-  if (!isModelCompetitionOutput(output)) throw new Error('ModelCompetitionOutputV1 contract invariant violated');
+  if (models.size && !isModelCompetitionOutput(output)) throw new Error('ModelCompetitionOutputV1 contract invariant violated');
   return output;
 }
 
@@ -193,48 +172,47 @@ export type ModelCompetitionGatherKey = { readonly conceptId: string; readonly a
 export type ModelCompetitionGatherData = { readonly conceptId: string; readonly samples: readonly ModelCompetitionAttemptSample[] };
 
 const WORKBOOK_ATTEMPT_TYPE = 'activity.workbookAttempt';
-const asRec = (v: unknown): Record<string, unknown> | undefined =>
-  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 const asVerdict = (v: unknown): 'correct' | 'partial' | 'incorrect' | undefined =>
   v === 'correct' || v === 'partial' || v === 'incorrect' ? v : undefined;
-const normLoad = (t: ModelCompetitionAttemptRef['loadTier']): LoadTier | undefined =>
-  t === 'high' ? 'high_load' : t === 'low' ? 'low_load' : t;
+
+function attemptLoad(data: Record<string, unknown>, tier: ModelCompetitionAttemptRef['loadTier']) {
+  const questions = isRecord(data.paper) ? data.paper.questions : undefined;
+  const loadTier = tier === 'high' ? 'high_load' : tier === 'low' ? 'low_load' : tier;
+  return {
+    ...(loadTier ? { loadTier } : {}),
+    ...(isRecord(data.pacing) ? { timed: true } : {}),
+    ...(Array.isArray(questions) && questions.length ? { questionCount: questions.length } : {}),
+    ...(typeof data.effectiveDurationMs === 'number' ? { durationMs: data.effectiveDurationMs } : {}),
+  };
+}
 
 export function extractModelCompetitionSamples(
   attemptId: FactId, attemptRev: Revision, raw: unknown, ref: ModelCompetitionAttemptRef,
 ): readonly ModelCompetitionAttemptSample[] {
-  const data = asRec(raw);
-  if (!data || !Array.isArray(data.feedback)) return [];
-  const questions = Array.isArray(asRec(data.paper)?.questions) ? (asRec(data.paper)!.questions as unknown[]) : [];
-  const submittedAt = typeof data.submittedAt === 'string' ? data.submittedAt : undefined;
-  const durationMs = typeof data.effectiveDurationMs === 'number' ? data.effectiveDurationMs : undefined;
-  const timed = Boolean(asRec(data.pacing));
+  if (!isRecord(raw) || !Array.isArray(raw.feedback)) return [];
+  const submittedAt = typeof raw.submittedAt === 'string' ? raw.submittedAt : undefined;
+  const load = attemptLoad(raw, ref.loadTier);
   const allowed = ref.itemIds?.length ? new Set(ref.itemIds) : undefined;
-  const loadTier = normLoad(ref.loadTier);
   const samples: ModelCompetitionAttemptSample[] = [];
-  for (const entry of data.feedback) {
-    const fb = asRec(entry);
-    if (!fb || typeof fb.questionId !== 'string') continue;
-    const itemId = fb.questionId;
+  for (const entry of raw.feedback) {
+    if (!isRecord(entry) || typeof entry.questionId !== 'string') continue;
+    const { questionId: itemId, helpLevel = raw.helpLevel } = entry;
     if (allowed && !allowed.has(itemId)) continue;
-    const verdict = asVerdict(fb.result);
+    const verdict = asVerdict(entry.result);
     if (!verdict) continue;
-    const errorStage = typeof fb.errorStage === 'string' ? fb.errorStage : undefined;
+    const errorStage = typeof entry.errorStage === 'string' ? entry.errorStage : undefined;
     const mapped = ref.signatureByItem?.[itemId];
     const signature = mapped?.signature ?? (verdict === 'incorrect' && errorStage ? `stage:${errorStage}` : undefined);
     const signatureLabel = mapped?.label ?? (errorStage ? `常见${errorStage}误区` : undefined);
     // Fail-closed: assisted or unverified completions NEVER count as inhibition passes.
-    const independent = ref.independentByItem
-      ? ref.independentByItem[itemId] === true
-      : fb.helpLevel === 'independent' || (fb.helpLevel === undefined && data.helpLevel === 'independent');
+    const independent = ref.independentByItem ? ref.independentByItem[itemId] === true : helpLevel === 'independent';
     const zone = ref.zoneByItem?.[itemId];
     samples.push({
       attemptId, attemptRev, itemId, verdict, independent,
       ...(submittedAt ? { submittedAt } : {}), ...(signature ? { signature } : {}),
       ...(signatureLabel ? { signatureLabel } : {}), ...(zone ? { zone } : {}),
-      ...(loadTier ? { loadTier } : {}), ...(timed ? { timed: true } : {}),
-      ...(questions.length > 0 ? { questionCount: questions.length } : {}),
-      ...(durationMs !== undefined ? { durationMs } : {}), ...(errorStage ? { errorStage } : {}),
+      ...load,
+      ...(errorStage ? { errorStage } : {}),
     });
   }
   return samples;

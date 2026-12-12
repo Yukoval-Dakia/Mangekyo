@@ -60,36 +60,40 @@ type NormalizedCandidate = NodePracticeBasisItem & {
 };
 type PracticePart = Pick<NodePracticeCandidate, 'questionRef' | 'parentQuestionRef' | 'partOrder' | 'archetypeId'>;
 
-const optionalText = (value: unknown): string | null => (value === undefined || value === null ? null : text(value));
+const optionalText = (value: unknown): string | null => (value == null ? null : text(value));
+
+function practicePriority(outcome: NodePracticeQuestionOutcome, help: NodePracticeHelpLevel, redPen: boolean): NodePracticeReasonTag {
+  // S11: only an independently completed correct attempt counts as mastered.
+  if (outcome === 'correct' && help === 'independent') return 'stale-review';
+  if (redPen) return 'red-pen-error';
+  if (outcome === 'incorrect' || outcome === 'partial') return 'unmastered-wrong';
+  return outcome === 'correct' && help === 'hinted' ? 'hinted-only-correct' : 'unverified-high-info';
+}
 
 function parseCandidate(input: unknown, nodeId: string, prerequisites: ReadonlySet<string>): NormalizedCandidate | null {
   const row = object(input);
   if (typeof row.isRedPenError !== 'boolean') throw new Error('红笔错题标记无效。');
   const questionRef = text(row.questionRef);
   const conceptId = row.conceptId === undefined ? nodeId : text(row.conceptId);
-  const lastOutcome: NodePracticeQuestionOutcome = row.lastOutcome === null ? null : oneOf(row.lastOutcome, OUTCOMES);
-  const helpLevel: NodePracticeHelpLevel = row.helpLevel === null ? null : oneOf(row.helpLevel, HELP_LEVELS);
-  const lastAttemptedAt = row.lastAttemptedAt === null ? null : instant(row.lastAttemptedAt);
+  const lastOutcome = row.lastOutcome === null ? null : oneOf(row.lastOutcome, OUTCOMES);
+  const helpLevel = row.helpLevel === null ? null : oneOf(row.helpLevel, HELP_LEVELS);
+  const attemptedMs = row.lastAttemptedAt === null ? null : Date.parse(instant(row.lastAttemptedAt));
   const archetypeId = optionalText(row.archetypeId);
-  if (row.informationGain !== undefined && (typeof row.informationGain !== 'number' || !Number.isFinite(row.informationGain) || row.informationGain < 0 || row.informationGain > 1)) {
+  const { informationGain = lastOutcome === null || lastOutcome === 'unknown' ? 0.5 : 0 } = row;
+  if (typeof informationGain !== 'number' || !Number.isFinite(informationGain) || informationGain < 0 || informationGain > 1) {
     throw new Error('信息增益超出范围。');
   }
   const scope = conceptId === nodeId ? 'target' : prerequisites.has(conceptId) ? 'prerequisite' : null;
   if (!scope) return null;
-  // S11: only an independently completed correct attempt counts as mastered.
-  const independentMastered = lastOutcome === 'correct' && helpLevel === 'independent';
-  const priority: NodePracticeReasonTag = row.isRedPenError && !independentMastered ? 'red-pen-error'
-    : lastOutcome === 'incorrect' || lastOutcome === 'partial' ? 'unmastered-wrong'
-    : lastOutcome === 'correct' && helpLevel === 'hinted' ? 'hinted-only-correct'
-    : !independentMastered ? 'unverified-high-info' : 'stale-review';
   return {
-    questionRef, conceptId, scope, archetypeId, priority,
+    questionRef, conceptId, scope, archetypeId,
+    priority: practicePriority(lastOutcome, helpLevel, row.isRedPenError),
     parentQuestionRef: optionalText(row.parentQuestionRef),
     ...(row.partOrder === undefined ? {} : { partOrder: integer(row.partOrder, 1, Number.MAX_SAFE_INTEGER) }),
-    unattempted: lastAttemptedAt === null && lastOutcome === null,
+    unattempted: attemptedMs === null && lastOutcome === null,
     outcomeRank: lastOutcome === 'incorrect' ? 0 : lastOutcome === 'partial' ? 1 : 2,
-    attemptedMs: lastAttemptedAt === null ? null : Date.parse(lastAttemptedAt),
-    informationGain: (row.informationGain as number | undefined) ?? (lastOutcome === null || lastOutcome === 'unknown' ? 0.5 : 0),
+    attemptedMs,
+    informationGain,
     evidenceRef: row.evidenceRef === undefined ? questionRef : text(row.evidenceRef),
   };
 }

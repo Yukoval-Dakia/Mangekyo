@@ -26,4 +26,25 @@ describe('FIRe 1-hop implicit prerequisite credit calculator', () => {
     expect(bi.upwardFailureNotices?.[0]).toMatchObject({ prereqConceptId: 'p1', higherConceptId: 'adv' });
     expect(bi.savedReviewCount).toBe(0);
   });
+
+  it('MAN-91 双向同权边只取最小标识，先修失误按作答处理顺序阻断后续信用', () => {
+    const independent = { helpLevel: 'independent', stepIds: ['建模', ' 建模 '] } as const;
+    const summary = computeFireCredit({
+      edges: [
+        { edgeId: 'z', fromConceptId: 'b', toConceptId: 'c', kind: 'encompasses', verified: true },
+        { edgeId: 'x', fromConceptId: 'c', toConceptId: 'b', kind: 'prereq_of', verified: true },
+        { edgeId: 'y', fromConceptId: 'a', toConceptId: 'b', kind: 'prereq_of', verified: true },
+      ],
+      evidence: [
+        { ...independent, submissionId: 's3', conceptId: 'c', outcome: 'incorrect' },
+        { ...independent, submissionId: 's2', conceptId: 'b', outcome: 'correct', scoreNorm: 0.85 },
+        { ...independent, submissionId: 's2', conceptId: 'b', outcome: 'incorrect' },
+        { ...independent, submissionId: 's1', conceptId: 'a', outcome: 'incorrect' },
+      ],
+    });
+    expect(summary.credits).toMatchObject([{ prereqConceptId: 'c', sources: [{ edgeId: 'x', stepIds: ['建模'] }] }]);
+    expect(summary.skippedEvidenceIds).toEqual(['s1', 's3']);
+    expect(summary.blockedPrereqIds).toEqual(['a']);
+    expect(summary.upwardFailureNotices?.map(n => n.edgeId)).toEqual(['y', 'x']);
+  });
 });

@@ -1,8 +1,10 @@
 import { factId } from '@mangekyo/kernel';
+import { compact } from '@mangekyo/module-content/views/parse';
+import { criterionAnswers } from './question-assessment.ts';
 import {
   assessmentPublicationInput, assessmentRelease, assessmentResult, assessmentSubmission,
   type AssessmentCriterion, type AssessmentCriterionOutcome, type AssessmentEvaluatorRef,
-  type AssessmentRelease, type AssessmentResult, type AssessmentRevisionRef, type AssessmentSubmission,
+  type AssessmentRelease, type AssessmentRevisionRef, type AssessmentSubmission,
 } from './assessment-values.ts';
 import { isPositiveRevision, optionalRecord, sameJsonValue } from './validation.ts';
 
@@ -42,7 +44,7 @@ type AssessmentPublicationQualification = AssessmentPublicationTarget & Pick<Ass
 type AssessmentPublicationDecision =
   | { readonly state: 'eligible'; readonly releaseRef: AssessmentRevisionRef; readonly items: readonly AssessmentPublicationQualification[] }
   | { readonly state: 'needs-review'; readonly releaseRef?: AssessmentRevisionRef; readonly issues: readonly AssessmentPublicationIssue[] };
-type Demonstration = { readonly kinds: Set<RequiredCoverageKind>; readonly values: unknown };
+type CheckedSample = { proof: SampleEvidence; submission: AssessmentSubmission; outcomes: ReadonlyMap<string, AssessmentCriterionOutcome> };
 
 const reasonOf = (error: unknown): string => error instanceof Error ? error.message : '输入无法核对。';
 const revision = (value: unknown): AssessmentRevisionRef | undefined => {
@@ -59,24 +61,13 @@ const alternativeRequired = (criterion: AssessmentCriterion): boolean => {
   return [params?.alternatives, params?.equivalentAnswers].some(v => Array.isArray(v) && v.length > 1);
 };
 
-function coverageKinds(item: AssessmentItem, submission: AssessmentSubmission, expected: AssessmentResult) {
-  const results = new Map<string, Demonstration>();
-  for (const criterion of item.criteria) {
-    const outcome = expected.outcomes.find(e => e.criterionId === criterion.criterionId);
-    if (!outcome) continue;
-    const values = criterion.inputs.map(input => submission.answers.find(a => a.itemId === item.itemId && a.slotId === input.slotId && a.path === input.path)?.value ?? null);
-    const kinds = new Set<RequiredCoverageKind>();
-    results.set(criterion.criterionId, { kinds, values });
-    if (outcome.state === 'scored') {
-      if (outcome.earned === criterion.maximum) {
-        kinds.add('normal');
-        if (alternativeRequired(criterion)) kinds.add('alternative');
-      } else kinds.add(outcome.earned === 0 ? 'negative' : 'partial');
-    } else if (outcome.state === 'qualitative') kinds.add(criterion.maximum === null ? 'normal' : 'partial');
-    else if (outcome.state === 'partial') kinds.add('partial');
-    else if (outcome.state === 'unsubmitted' || outcome.state === 'insufficient-evidence') kinds.add('negative');
-  }
-  return results;
+function covers(kind: RequiredCoverageKind, criterion: AssessmentCriterion, outcome?: AssessmentCriterionOutcome) {
+  if (!outcome) return false;
+  if (outcome.state === 'qualitative') return kind === (criterion.maximum === null ? 'normal' : 'partial');
+  if (outcome.state === 'partial') return kind === 'partial';
+  if (outcome.state !== 'scored') return kind === 'negative' && ['unsubmitted', 'insufficient-evidence'].includes(outcome.state);
+  if (outcome.earned !== criterion.maximum) return kind === (outcome.earned === 0 ? 'negative' : 'partial');
+  return kind === 'normal' || (kind === 'alternative' && alternativeRequired(criterion));
 }
 
 function outcomeDifference(expected: AssessmentCriterionOutcome, actual: AssessmentCriterionOutcome): string | undefined {
@@ -92,11 +83,11 @@ function outcomeDifference(expected: AssessmentCriterionOutcome, actual: Assessm
 
 function checkSample(
   release: AssessmentRelease, item: AssessmentItem, witnessRef: AssessmentRevisionRef, { sample, run }: VerifiedAssessmentPublicationEvidence['samples'][number],
-): (SampleEvidence & { readonly kinds: ReadonlyMap<string, Demonstration> }) | AssessmentPublicationIssue {
+): CheckedSample | AssessmentPublicationIssue {
   const { sampleRef } = sample;
   let stage: AssessmentPublicationIssue['stage'] = 'submission';
   const issue = (reason: string, criterionId?: string): AssessmentPublicationIssue =>
-    ({ stage, itemId: item.itemId, sampleRef, reason, ...(criterionId === undefined ? {} : { criterionId }) });
+    compact({ stage, itemId: item.itemId, sampleRef, reason, criterionId });
   try {
     const submission = assessmentSubmission(sample.submission, release);
     stage = 'expected';
@@ -128,10 +119,44 @@ function checkSample(
       const diff = obs ? outcomeDifference(exp, obs) : '缺少标准的实际结论。';
       if (diff) return issue(diff, exp.criterionId);
     }
-    return { sampleRef, submissionRef: submission.submissionRef, receiptRef: run.receiptRef, kinds: coverageKinds(item, submission, expected) };
+    const proof = { sampleRef, submissionRef: submission.submissionRef, receiptRef: run.receiptRef };
+    return { proof, submission, outcomes };
   } catch (error) {
     return issue(reasonOf(error));
   }
+}
+
+function coveragePlan(item: AssessmentItem, witness: AssessmentPublicationWitness) {
+  const issues: AssessmentPublicationIssue[] = [];
+  const issue = (reason: string, sampleRef?: AssessmentRevisionRef) =>
+    compact({ stage: 'coverage' as const, itemId: item.itemId, reason, sampleRef });
+  const listed = new Map(witness.requiredSampleRefs.map(ref => [revisionKey(ref), ref]));
+  if (!listed.size || listed.size !== witness.requiredSampleRefs.length) return { issues: [issue('冻结覆盖清单须列出互不重复的样例修订。')] };
+  const criteria = new Map(item.criteria.map(c => [c.criterionId, c]));
+  const coverage = new Map<string, AssessmentPublicationWitness['requiredCoverage'][number]>();
+  for (const req of witness.requiredCoverage ?? []) {
+    const { kind, criterionId, sampleRef: raw } = req ?? {};
+    const sampleRef = revision(raw);
+    const key = `${kind}:${criterionId}`;
+    if (!REQUIRED_COVERAGE_KINDS.includes(kind)) issues.push(issue(`覆盖项 ${JSON.stringify(kind)} 不是已登记的覆盖类型。`, raw));
+    else if (!criteria.has(criterionId)) issues.push(issue(`覆盖项引用了未冻结的标准 ${JSON.stringify(criterionId)}。`, raw));
+    else if (!sampleRef) issues.push(issue('覆盖项须指定明确的样例修订。', raw));
+    else if (!listed.has(revisionKey(sampleRef))) issues.push(issue('覆盖项指定的样例不在冻结覆盖清单内。', raw));
+    else if (coverage.has(key)) issues.push(issue(`覆盖项 ${kind} 在标准 ${criterionId} 上重复登记。`, sampleRef));
+    else coverage.set(key, { kind, criterionId, applies: req.applies, sampleRef });
+  }
+  if (issues.length) return { issues };
+  for (const criterion of item.criteria) {
+    for (const kind of REQUIRED_COVERAGE_KINDS) {
+      if (kind === 'alternative' && !alternativeRequired(criterion)) continue;
+      const req = coverage.get(`${kind}:${criterion.criterionId}`);
+      if (!req) return { issues: [issue(`冻结覆盖清单缺少标准 ${criterion.criterionId} 的 ${kind} 覆盖项。`)] };
+      if (req.applies === false && (kind === 'normal' || kind === 'alternative')) {
+        return { issues: [issue(`标准 ${criterion.criterionId} 的 ${kind} 覆盖项需要实际样例。`)] };
+      }
+    }
+  }
+  return { listed, coverage, criteria };
 }
 
 function checkItem(
@@ -141,7 +166,7 @@ function checkItem(
   const target = { releaseRef, itemId };
   let stage: AssessmentPublicationIssue['stage'] = 'contract';
   const issue = (reason: string, sampleRef?: AssessmentRevisionRef): AssessmentPublicationIssue =>
-    ({ stage, itemId, reason, ...(sampleRef === undefined ? {} : { sampleRef }) });
+    compact({ stage, itemId, reason, sampleRef });
   try {
     if (!promptRef && !workRef) return { issues: [issue('缺少冻结题面或作品修订。')] };
     stage = 'witness';
@@ -154,61 +179,36 @@ function checkItem(
     const release = { releaseRef, items: [item] };
     if (!sameJsonValue(release, assessmentRelease({ releaseRef: witness.releaseRef, items: [witness.frozenItem] }))) return { issues: [issue('题版与独立见证绑定的冻结契约不符。')] };
     stage = 'coverage';
-    const listed = new Map(witness.requiredSampleRefs.map(ref => [revisionKey(ref), ref]));
-    if (!listed.size || listed.size !== witness.requiredSampleRefs.length) return { issues: [issue('冻结覆盖清单须列出互不重复的样例修订。')] };
-    const criteria = new Set(item.criteria.map(c => c.criterionId));
-    const coverage = new Map<string, RequiredCoverage & { readonly sampleRef: AssessmentRevisionRef }>();
-    const reqIssues: AssessmentPublicationIssue[] = [];
-    for (const req of witness.requiredCoverage ?? []) {
-      const sampleRef = revision(req?.sampleRef);
-      const key = `${req?.kind}:${req?.criterionId}`;
-      if (!req || !(REQUIRED_COVERAGE_KINDS as readonly string[]).includes(req.kind)) reqIssues.push(issue(`覆盖项 ${JSON.stringify(req?.kind)} 不是已登记的覆盖类型。`, req?.sampleRef));
-      else if (typeof req.criterionId !== 'string' || !criteria.has(req.criterionId)) reqIssues.push(issue(`覆盖项引用了未冻结的标准 ${JSON.stringify(req.criterionId)}。`, req.sampleRef));
-      else if (!sampleRef) reqIssues.push(issue('覆盖项须指定明确的样例修订。', req.sampleRef));
-      else if (!listed.has(revisionKey(sampleRef))) reqIssues.push(issue('覆盖项指定的样例不在冻结覆盖清单内。', req.sampleRef));
-      else if (coverage.has(key)) reqIssues.push(issue(`覆盖项 ${req.kind} 在标准 ${req.criterionId} 上重复登记。`, sampleRef));
-      else coverage.set(key, { kind: req.kind, criterionId: req.criterionId, applies: req.applies, sampleRef });
-    }
-    if (reqIssues.length) return { issues: reqIssues };
-    for (const criterion of item.criteria) {
-      for (const kind of REQUIRED_COVERAGE_KINDS) {
-        if (kind === 'alternative' && !alternativeRequired(criterion)) continue;
-        const req = coverage.get(`${kind}:${criterion.criterionId}`);
-        if (!req) return { issues: [issue(`冻结覆盖清单缺少标准 ${criterion.criterionId} 的 ${kind} 覆盖项。`)] };
-        if (req.applies === false && (kind === 'normal' || kind === 'alternative')) return { issues: [issue(`标准 ${criterion.criterionId} 的 ${kind} 覆盖项需要实际样例。`)] };
-      }
-    }
+    const { listed, coverage, criteria, issues: invalid } = coveragePlan(item, witness);
+    if (invalid) return { issues: invalid };
     const issues: AssessmentPublicationIssue[] = [];
-    const samples: SampleEvidence[] = [];
-    const demonstrated = new Map<string, ReadonlyMap<string, Demonstration>>();
+    const samples = new Map<string, CheckedSample>();
     for (const entry of evidence.samples) {
       const { sampleRef } = entry.sample;
-      if (!listed.delete(revisionKey(sampleRef))) {
-        issues.push(issue('样例不在冻结覆盖清单内或重复提交。', sampleRef));
-        continue;
-      }
-      const checked = checkSample(release, item, witness.ref, entry);
+      const key = revisionKey(sampleRef);
+      const checked = listed.delete(key) ? checkSample(release, item, witness.ref, entry)
+        : issue('样例不在冻结覆盖清单内或重复提交。', sampleRef);
       if ('stage' in checked) issues.push(checked);
-      else {
-        const { kinds, ...ev } = checked;
-        samples.push(ev);
-        demonstrated.set(revisionKey(sampleRef), kinds);
-      }
+      else samples.set(key, checked);
     }
     for (const sampleRef of listed.values()) issues.push(issue('缺少冻结标准要求的可信样例。', sampleRef));
     if (issues.length) return { issues };
     stage = 'plan';
     for (const { kind, criterionId, sampleRef, applies } of coverage.values()) {
       if (applies === false) continue;
-      const actual = demonstrated.get(revisionKey(sampleRef))?.get(criterionId);
+      const sample = samples.get(revisionKey(sampleRef))!;
+      const criterion = criteria.get(criterionId)!;
       const normal = kind === 'alternative' ? coverage.get(`normal:${criterionId}`) : undefined;
-      const primary = normal && demonstrated.get(revisionKey(normal.sampleRef))?.get(criterionId);
-      if (!actual?.kinds.has(kind) || (primary && sameJsonValue(primary.values, actual.values))) return { issues: [issue(`样例未在标准 ${criterionId} 上演示已登记的 ${kind} 覆盖。`, sampleRef)] };
+      const values = (s: CheckedSample) => criterionAnswers(item, criterion, s.submission).map(value => value ?? null);
+      if (!covers(kind, criterion, sample.outcomes.get(criterionId)) ||
+          (normal && sameJsonValue(values(samples.get(revisionKey(normal.sampleRef))!), values(sample)))) {
+        return { issues: [issue(`样例未在标准 ${criterionId} 上演示已登记的 ${kind} 覆盖。`, sampleRef)] };
+      }
     }
-    return {
-      ...target, ...(promptRef === undefined ? {} : { promptRef }), ...(workRef === undefined ? {} : { workRef }), witnessRef: witness.ref, samples,
+    return compact({
+      ...target, promptRef, workRef, witnessRef: witness.ref, samples: Array.from(samples.values(), s => s.proof),
       criteria: item.criteria.map(({ criterionId, evaluator, source, maximum }) => ({ criterionId, evaluator, source, maximum })),
-    };
+    });
   } catch (error) {
     return { issues: [issue(stage === 'witness' ? '宿主见证不可读取或修订无效。' : reasonOf(error))] };
   }

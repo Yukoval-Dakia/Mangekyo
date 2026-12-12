@@ -62,13 +62,28 @@ describe('memorize host: plan=today contextHits & fault_microcard stabilization 
         }),
       );
       const memorize = openMemorize(db);
-      const todayRes = await memorize.session(new URLSearchParams({
-        plan: 'today',
-        contextHit: 'Regular exercise improves circulation.',
-        size: '4',
-      }));
+      const params = new URLSearchParams({ plan: 'today', contextHit: 'Regular exercise improves circulation.', size: '4' });
+      const todayRes = await memorize.session(params);
       expect(todayRes.cards.slice(0, 2).map(c => c.head).sort()).toEqual(['antidote', 'circulation']);
       expect(todayRes.source.kind).toBe('today');
+      await host.lockedTx(tx =>
+        tx.withLearnerWrite(async tick => {
+          const restricted = factId(stableId('text-material', 'private-source'));
+          const savedAt = '2026-12-08T00:00:00.000Z';
+          await seedStudioFact(tx, tick, restricted, 'activity.textMaterial', {
+            title: '仅保存的题源', text: '材料原文', savedAt,
+          }, ['storage']);
+          for (const [word, materialId] of [['apple', restricted], ['cherry', matId]] as const) {
+            await seedStudioFact(tx, tick, factId(stableId('workbook-paper', word)), 'activity.workbookPaper', {
+              title: '材料练习', materialId, savedAt,
+              questions: [{ id: 'q', kind: 'numeric', prompt: `Count each ${word}.`, answer: 2, tolerance: 0, unit: null, explanation: null }],
+            }, ['storage', 'teaching']);
+          }
+        }),
+      );
+      // 即使试卷本身允许教学，也不能用仅保存的上游材料命中 apple。
+      const opened = await memorize.session(params);
+      expect(opened.cards.slice(0, 3).map(c => c.head).sort()).toEqual(['antidote', 'cherry', 'circulation']);
     }, { postgres: false });
   }, 20_000);
 

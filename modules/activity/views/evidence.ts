@@ -1,4 +1,6 @@
-import { buildCanonicalEvidenceSliceV2, type EvidenceSliceAuthorizationV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
+import {
+  buildCanonicalEvidenceSliceV2, eventAttributionStatus, type EvidenceSliceAuthorizationV2,
+} from '@mangekyo/module-learner/views/evidence-slice-v2';
 import type { WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   learnerId,
@@ -53,6 +55,7 @@ const paperKeyOf = (ref: AssessmentRevisionRef) => JSON.stringify([ref.id, ref.r
 const scaleKeyOf = (ref: AssessmentRevisionRef) => JSON.stringify(['workbook-formal-assessment@1', ref.id, ref.rev]);
 const wholePaperCovered = (paper: WorkbookAttempt['paper']) =>
   Boolean(paper.assessmentRelease?.items.length === paper.questions.length && paper.questions.every(q => releaseItemOf(paper, q.id)));
+const pacingItemRef = (attempt: FactId, itemId: string) => JSON.stringify([attempt, itemId]);
 const pacingAnchor = (attemptRef: ExamTimeValueRef, paperKey: string, itemId: string, position: number, itemCount: number) => ({
   attempt_ref: attemptRef, paper_key: paperKey, item_id: itemId, position, item_count: itemCount,
 });
@@ -100,22 +103,20 @@ export function workbookExamPacingItems(
     if (!item) return [];
     const anchor = pacingAnchor({ id: ref.id, rev: ref.rev }, paperKey, id, index + 1, attempt.paper.questions.length);
     const process: EvidenceEventV1[] = [{
-      ref: JSON.stringify([ref.id, id]), rev: ref.rev, occurred_at: attempt.submittedAt, ...blankExamEvent,
+      ref: pacingItemRef(ref.id, id), rev: ref.rev, occurred_at: attempt.submittedAt, ...blankExamEvent,
       effective_duration_ms: item.effectiveDurationMs,
-      exam_pacing_item: item.skipped ? { ...anchor, skipped: true, ...(item.returned ? { returned: true } : {}) } : anchor,
+      exam_pacing_item: item.skipped ? { ...anchor, skipped: true, ...(item.returned && { returned: true }) } : anchor,
     }];
     if (!scaleKey || !formal?.result) return process;
     const scored = itemFormalScore(releaseItemOf(attempt.paper, id)?.criteria ?? [], formal.result.outcomes, id, 'scored-only', appeals);
     if (!scored || scored.maximum <= 0) return process;
     const stage = appeals?.has(id) ? undefined : formalItemErrorStage(formal.result.outcomes, id);
-    return [
-      ...process,
-      {
-        ref: JSON.stringify([ref.id, id, 'formal']), rev: ref.rev, occurred_at: attempt.submittedAt, ...blankExamEvent,
-        ...(scored.earned < scored.maximum && stage !== undefined ? { error_stage: stage } : {}),
-        exam_pacing_item: { ...anchor, scale_key: scaleKey, score: { earned: scored.earned, maximum: scored.maximum } },
-      } as EvidenceEventV1,
-    ];
+    process.push({
+      ref: JSON.stringify([ref.id, id, 'formal']), rev: ref.rev, occurred_at: attempt.submittedAt, ...blankExamEvent,
+      ...(scored.earned < scored.maximum && stage !== undefined && { error_stage: stage }),
+      exam_pacing_item: { ...anchor, scale_key: scaleKey, score: { earned: scored.earned, maximum: scored.maximum } },
+    });
+    return process;
   });
 }
 
@@ -130,35 +131,35 @@ export function activityEvidenceSlice(
   const nodes = new Map<string, ConceptGraphNodeV2>((options?.conceptGraph?.nodes ?? []).map(n => [n.kc_id, n]));
   for (const row of observations) {
     if (row.occurredAt > asOf) throw new Error('证据晚于预测发起时间。');
+    const item = row.itemId ? { item_id: row.itemId } : {};
     if (row.helpLevel === 'unknown') {
-      omissions.push({
-        ref: row.submission, ...(row.itemId ? { item_id: row.itemId } : {}), reason: 'unwitnessed-independence',
-      } as NonNullable<CanonicalEvidenceSliceV2['omissions']>[number]);
+      omissions.push({ ref: row.submission, ...item, reason: 'unwitnessed-independence' });
       continue;
     }
-    if (row.kliProfile) row.concepts.forEach(kc => { if (!nodes.has(kc)) nodes.set(kc, { kc_id: kc, kli_profile: row.kliProfile! }); });
-    const attributionStatus: EvidenceEventV2['attribution_status'] = row.criteria?.length
-      ? 'criterion' : row.concepts.length === 1 ? 'single_kc_fallback' : row.concepts.length > 1 ? 'question_fallback' : 'unknown';
+    const { kliProfile, criteria, itemModel } = row;
+    if (kliProfile) row.concepts.forEach(kc => {
+      if (!nodes.has(kc)) nodes.set(kc, { kc_id: kc, kli_profile: kliProfile });
+    });
     events.push({
       ref: activityEvidenceEventRef(row.submission.id, row.itemId), rev: row.submission.rev,
       fact_ref: { id: row.submission.id, rev: row.submission.rev },
-      ...(row.itemId ? { item_id: row.itemId } : {}), occurred_at: row.occurredAt,
+      ...item, occurred_at: row.occurredAt,
       concept_ids: row.concepts, item_novelty: row.novelty, help_level: row.helpLevel,
-      outcome: row.result as EvidenceEventV2['outcome'], claim_ids: [], attribution_status: attributionStatus,
-      ...((row.result === 'incorrect' || row.result === 'partial') && row.errorStage !== undefined ? { error_stage: row.errorStage } : {}),
-      ...(row.score === undefined ? {} : { score_norm: row.score }),
-      ...(row.duration === undefined ? {} : { effective_duration_ms: row.duration }),
-      ...(row.criteria?.length ? { criteria: row.criteria } : {}),
-      ...(row.itemModel ? { item_model: row.itemModel } : {}),
+      outcome: row.result as EvidenceEventV2['outcome'], claim_ids: [],
+      attribution_status: criteria?.length ? 'criterion' : eventAttributionStatus({ concept_ids: row.concepts }),
+      ...((row.result === 'incorrect' || row.result === 'partial') && row.errorStage !== undefined && { error_stage: row.errorStage }),
+      ...(row.score !== undefined && { score_norm: row.score }),
+      ...(row.duration !== undefined && { effective_duration_ms: row.duration }),
+      ...(criteria?.length && { criteria }),
+      ...(itemModel && { item_model: itemModel }),
     });
   }
-  const conceptGraph = options?.conceptGraph || nodes.size > 0
-    ? { nodes: [...nodes.values()], edges: options?.conceptGraph?.edges ?? [] }
-    : undefined;
   return buildCanonicalEvidenceSliceV2({
     clock_watermark: watermark, as_of_at: asOf,
     authorization: options?.authorization ?? { purpose: ['cognition'], recipient_id: 'activity-evidence', inputs: [] },
-    ...(conceptGraph ? { concept_graph: conceptGraph } : {}),
+    ...((options?.conceptGraph || nodes.size) && {
+      concept_graph: { nodes: [...nodes.values()], edges: options?.conceptGraph?.edges ?? [] },
+    }),
     events, omissions, constraints: { budget_min: null, locks: [], deadlines: deadline ? [deadline] : [] }, candidate_pool: [],
   });
 }
@@ -240,52 +241,44 @@ export function buildWorkbookExamTimeValueInput(
     formal.result.releaseRef.id !== formal.releaseRef.id || formal.result.releaseRef.rev !== formal.releaseRef.rev ||
     formal.result.submissionRef.id !== attemptRef.id || formal.result.submissionRef.rev > attemptRef.rev
   ) return;
-  const [paperKey, scaleKey, itemCount] = [paperKeyOf(paperRef), scaleKeyOf(formal.releaseRef), attempt.paper.questions.length];
+  const paperKey = paperKeyOf(paperRef);
+  const scaleKey = scaleKeyOf(formal.releaseRef);
+  const anchor = (itemId: string, position: number) => pacingAnchor(attemptRef, paperKey, itemId, position, attempt.paper.questions.length);
+  // authoritativeItemDurations 已核对逐题唯一且覆盖全卷。过程引用为二元组，判分引用为三元组。
   const processEvents = workbookExamPacingItems({ learner: learnerId(params.learner), ...attemptRef }, attempt, paperRef);
-  if (processEvents.length !== itemCount) return;
-  const seenProcess = new Set<string>();
-  const processRefByItem = new Map<string, string>();
-  for (const event of processEvents) {
-    const key = JSON.stringify([event.ref, event.rev]);
-    if (seenProcess.has(key) || !event.exam_pacing_item) return;
-    seenProcess.add(key);
-    processRefByItem.set(event.exam_pacing_item.item_id, event.ref);
-  }
-  const formalOccurredAt = formal.assessedAt && Date.parse(formal.assessedAt) >= Date.parse(attempt.submittedAt) ? formal.assessedAt : attempt.submittedAt;
-  const formalEvents: EvidenceEventV1[] = [];
+  if (new Set(processEvents.map(event => event.ref)).size !== attempt.paper.questions.length) return;
+  const formalOccurredAt = formal.assessedAt && Date.parse(formal.assessedAt) >= Date.parse(attempt.submittedAt)
+    ? formal.assessedAt : attempt.submittedAt;
+  const { outcomes } = formal.result;
   const formalRefByItem = new Map<string, string>();
-  for (const item of release.items) {
-    const position = timing.positions.get(item.itemId);
-    if (!position) continue;
-    const appeal = params.appeals?.get(item.itemId);
-    const rawScore = itemFormalScore(item.criteria, formal.result.outcomes, item.itemId, 'strict', params.appeals);
-    if (!isValidScore(rawScore)) continue;
-    const ref = JSON.stringify(['formal', appeal?.ref.id ?? formal.derivationId, item.itemId]);
-    if (ref === processRefByItem.get(item.itemId)) return;
-    formalRefByItem.set(item.itemId, ref);
-    const errorStage = appeal ? undefined : errorStages?.[item.itemId];
-    formalEvents.push({
+  const formalEvents = release.items.flatMap<EvidenceEventV1>(({ itemId, criteria }) => {
+    const position = timing.positions.get(itemId);
+    if (!position) return [];
+    const appeal = params.appeals?.get(itemId);
+    const score = itemFormalScore(criteria, outcomes, itemId, 'strict', params.appeals);
+    if (!isValidScore(score)) return [];
+    const ref = JSON.stringify(['formal', appeal?.ref.id ?? formal.derivationId, itemId]);
+    formalRefByItem.set(itemId, ref);
+    const errorStage = appeal ? undefined : errorStages?.[itemId];
+    return [{
       ref, rev: appeal?.ref.rev ?? (1 as Revision), occurred_at: appeal?.resolvedAt ?? formalOccurredAt, ...blankExamEvent,
       ...(errorStage ? { error_stage: errorStage } : {}),
-      exam_pacing_item: { ...pacingAnchor(attemptRef, paperKey, item.itemId, position, itemCount), scale_key: scaleKey, score: rawScore },
-    });
-  }
+      exam_pacing_item: { ...anchor(itemId, position), scale_key: scaleKey, score },
+    }];
+  });
   if (!formalEvents.length) return;
-  const estimateEvents: EvidenceEventV1[] = [];
   const seenEstimate = new Set<string>();
-  for (const entry of estimates ?? []) {
-    const position = timing.positions.get(entry.itemId);
-    if (
-      !position || seenEstimate.has(entry.itemId) || !isDurationMs(entry.estimatedDurationMs, 1) || !entry.ref.trim() ||
-      entry.ref === processRefByItem.get(entry.itemId) || entry.ref === formalRefByItem.get(entry.itemId) ||
-      !(Date.parse(entry.occurredAt) <= Date.parse(attempt.submittedAt))
-    ) continue;
-    seenEstimate.add(entry.itemId);
-    estimateEvents.push({
-      ref: entry.ref, rev: entry.rev, occurred_at: entry.occurredAt, ...blankExamEvent,
-      exam_pacing_item: { ...pacingAnchor(attemptRef, paperKey, entry.itemId, position, itemCount), estimated_duration_ms: entry.estimatedDurationMs },
-    });
-  }
+  const estimateEvents = (estimates ?? []).flatMap<EvidenceEventV1>(({ itemId, estimatedDurationMs, ref, rev, occurredAt }) => {
+    const position = timing.positions.get(itemId);
+    if (!position || seenEstimate.has(itemId) || !isDurationMs(estimatedDurationMs, 1) || !ref.trim() ||
+        ref === pacingItemRef(attemptRef.id, itemId) || ref === formalRefByItem.get(itemId) ||
+        !(Date.parse(occurredAt) <= Date.parse(attempt.submittedAt))) return [];
+    seenEstimate.add(itemId);
+    return [{
+      ref, rev, occurred_at: occurredAt, ...blankExamEvent,
+      exam_pacing_item: { ...anchor(itemId, position), estimated_duration_ms: estimatedDurationMs },
+    }];
+  });
   const wholeScore = formal.state === 'complete' && wholePaperCovered(attempt.paper) && isValidScore(formal.score)
     ? { earned: formal.score.earned, maximum: formal.score.maximum } : undefined;
   const attemptEvent: EvidenceEventV1 = {
@@ -294,17 +287,12 @@ export function buildWorkbookExamTimeValueInput(
     exam_pacing: { paper_key: paperKey, scale_key: scaleKey, ...(wholeScore ? { score: wholeScore } : {}) },
   };
   const sliceAsOf = [asOfAt, attempt.submittedAt, formalOccurredAt].toSorted((a, b) => Date.parse(a) - Date.parse(b)).at(-1)!;
-  return {
-    request: {
-      attempt_ref: attemptRef,
-      slice: {
-        clock_watermark: watermark, as_of_at: sliceAsOf,
-        events: [attemptEvent, ...processEvents, ...formalEvents, ...estimateEvents],
-        omissions: [], constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [],
-      },
-    },
-    recordedDurationMs: timing.recorded,
+  const slice: CanonicalEvidenceSliceV1 = {
+    clock_watermark: watermark, as_of_at: sliceAsOf,
+    events: [attemptEvent, ...processEvents, ...formalEvents, ...estimateEvents],
+    omissions: [], constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [],
   };
+  return { request: { attempt_ref: attemptRef, slice }, recordedDurationMs: timing.recorded };
 }
 
 export function projectWorkbookExamTimeValue({

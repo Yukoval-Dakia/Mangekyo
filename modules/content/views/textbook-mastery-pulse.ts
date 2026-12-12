@@ -9,7 +9,9 @@ import {
   openKnowledgeWalkRoot, readKnowledgeUse, walkKnowledgeEdges,
   type KnowledgeEdge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
-import { isKnowledgeUnavailable, proofReader, type KnowledgeReadAccess, type ProofDependencyAccess } from './knowledge-reads.ts';
+import {
+  isKnowledgeUnavailable, openKnowledgeQuestion, proofReader, type KnowledgeReadAccess, type ProofDependencyAccess,
+} from './knowledge-reads.ts';
 import { list, record, sourceUseOf } from './parse.ts';
 
 export { proofReader } from './knowledge-reads.ts';
@@ -155,11 +157,26 @@ async function conceptQuestions(access: KnowledgeReadAccess, { conceptId, target
   return root.sourceUse.id === conceptId ? paths.map(({ endpoint }) => endpoint.sourceUse) : undefined;
 }
 
-function frozenItem(submission: FactSnapshot, itemId: string) {
+function pulseSignal({ observation, process }: TextbookPulseObservation, time: number, since: number) {
+  if (observation.result === 'incorrect' && time >= since) return 'recent-error';
+  if (observation.result === 'correct' && observation.exposure.kind === 'independent' && process.helpLevel === 'independent')
+    return 'independent-correct';
+  return undefined;
+}
+
+async function reopenPulseItem(access: BlockAccess, { itemId, question, observation, submissionAccessEpoch }: TextbookPulseObservation) {
+  const submission = await readKnowledgeUse(access, { ...observation.submission, accessEpoch: submissionAccessEpoch });
   if (submission.type !== 'activity.workbookAttempt' && submission.type !== 'activity.retentionPosttestSubmission') return;
-  return list(record(record(submission.value).paper).questions)
-    .map(record)
-    .find(item => item.id === itemId);
+  const value = record(submission.value);
+  const item = list(record(value.paper).questions).map(record).find(item => item.id === itemId);
+  if (!item?.sourceQuestionRef || value.submittedAt !== observation.submittedAt) return;
+  const ref = record(item.sourceQuestionRef);
+  if (ref.id !== question.id || ref.rev !== question.rev) return;
+  if (item.kind === 'bank') {
+    if (item.sourceAccessEpoch !== question.accessEpoch) return;
+    await checkTextbookBasis(access.read, frozenBankQuestionBasis(item));
+  }
+  return { submission, kind: item.kind };
 }
 
 async function reopenStability(
@@ -204,62 +221,41 @@ export async function readTextbookPulseHistory(
   onProof?: TrackPulseFacts,
 ) {
   const [asOf, since] = [Date.parse(input.asOf), Date.parse(input.recentErrorSince)];
-  if (
-    !input.activity.complete ||
-    input.activity.observations.length > 128 ||
-    !Number.isFinite(asOf) ||
-    !Number.isFinite(since) ||
-    since > asOf
-  )
-    return;
+  const { activity, conceptId } = input;
+  if (!activity.complete || activity.observations.length > 128) return;
+  if (!Number.isFinite(asOf) || !Number.isFinite(since) || since > asOf) return;
   const proof = new Map<string, BusWitness>();
   const scoped = { ...access, read: proofReader(access)(proof) };
   try {
     const questions = await conceptQuestions(scoped, input);
     if (!questions?.length) return;
     const linked = new Set(questions.map(knowledgeUseKey));
-    const evidence = input.activity.observations
+    const evidence = activity.observations
       .flatMap(row => {
         const time = Date.parse(row.observation.submittedAt);
-        return !row.conceptIds.includes(input.conceptId) ||
-          !linked.has(knowledgeUseKey(row.question)) ||
-          !Number.isFinite(time) ||
-          time > asOf
-          ? []
-          : [{ row, time, tick: BigInt(row.observation.admittedAt) }];
+        if (!row.conceptIds.includes(conceptId) || !linked.has(knowledgeUseKey(row.question))) return [];
+        if (!Number.isFinite(time) || time > asOf) return [];
+        return [{ row, time, tick: BigInt(row.observation.admittedAt) }];
       })
       .sort((a, b) => b.time - a.time || (a.tick < b.tick ? 1 : a.tick > b.tick ? -1 : 0));
     const latest = new Set<FactId>();
     let stable: KnowledgeSourceUse | undefined;
-    for (const {
-      row: { itemId, question, submissionAccessEpoch, observation, process, priorStable },
-      time,
-    } of evidence) {
+    for (const { row, time } of evidence) {
+      const { question, priorStable } = row;
       if (latest.has(question.id)) continue;
-      const recentError = observation.result === 'incorrect' && time >= since;
-      const independentCorrect =
-        observation.result === 'correct' && observation.exposure.kind === 'independent' && process.helpLevel === 'independent';
-      const submission = await readKnowledgeUse(scoped, { ...observation.submission, accessEpoch: submissionAccessEpoch });
-      const item = frozenItem(submission, itemId);
-      if (!item?.sourceQuestionRef || record(submission.value).submittedAt !== observation.submittedAt) continue;
-      const ref = record(item.sourceQuestionRef);
-      if (ref.id !== question.id || ref.rev !== question.rev) continue;
-      if (item.kind === 'bank') {
-        if (item.sourceAccessEpoch !== question.accessEpoch) continue;
-        await checkTextbookBasis(scoped.read, frozenBankQuestionBasis(item));
-      }
+      const signal = pulseSignal(row, time, since);
+      const item = await reopenPulseItem(scoped, row);
+      if (!item) continue;
       latest.add(question.id);
-      if (!recentError && (!independentCorrect || stable)) continue;
-      const fact = await readKnowledgeUse(scoped, question);
-      if (knowledgeEndpointKind(fact) !== 'question') continue;
-      if (fact.type === assetType) await checkTextbookBasis(scoped.read, parseAsset(fact.value).basis ?? []);
-      else if (!(await scoped.reopenLegacyQuestion?.(question))) continue;
-      if (recentError) {
+      if (!signal || (signal === 'independent-correct' && stable)) continue;
+      const fact = await openKnowledgeQuestion(scoped, question);
+      if (!fact) continue;
+      if (signal === 'recent-error') {
         if (item.kind !== 'bank') continue;
         onProof?.([...proof.values()]);
         return { kind: 'recent-error' as const, question: sourceUseOf(fact) };
       }
-      if (await reopenStability(scoped, input.conceptId, question, submission, priorStable)) stable = sourceUseOf(fact);
+      if (await reopenStability(scoped, conceptId, question, item.submission, priorStable)) stable = sourceUseOf(fact);
     }
     if (stable) {
       onProof?.([...proof.values()]);

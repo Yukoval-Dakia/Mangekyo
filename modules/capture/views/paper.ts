@@ -89,13 +89,11 @@ export function storedPaperDefinition(input: unknown): StoredIssuance {
     throw new Error('PDF 卷面缺少冻结底页。');
   }
   if (cleanPdf !== undefined && !data.layout.pdf) throw new Error('只有锚定版可冻结干净 PDF。');
-  return {
+  return compact({
     ...data,
-    ...compact({
-      edition: validEdition, classroomPrintHash: opt(classroomPrintHash, value => sha256(value)),
-      pdfSnapshot: snapshot as (StoredIssuance['pdfSnapshot'] & object) | undefined, cleanPdf: opt(cleanPdf, storedCleanPdf),
-    }),
-  };
+    edition: validEdition, classroomPrintHash: opt(classroomPrintHash, value => sha256(value)),
+    pdfSnapshot: snapshot as (StoredIssuance['pdfSnapshot'] & object) | undefined, cleanPdf: opt(cleanPdf, storedCleanPdf),
+  });
 }
 
 type ExtractionRequest = Pick<PaperIssuance, 'source' | 'epoch'> & { readonly learner: LearnerId; readonly extraction: ExtractionPin };
@@ -155,16 +153,12 @@ function cleanBlocks(blocks: readonly Block[]) {
 }
 
 function paginate(pieces: readonly PdfPrintPiece[], { lines, columns }: PaperIssuance['layout']): readonly PrintPage[] {
-  const pages: { number: number; pieces: PdfPrintPiece[] }[] = [{ number: 1, pieces: [] }];
-  let page = pages[0]!;
-  let used = 0;
+  const pages: { number: number; pieces: PdfPrintPiece[] }[] = [];
   const emit = (piece: PdfPrintPiece, chunk: string) => {
-    page.pieces.push({ ...piece, text: chunk });
-    if (++used === lines) {
-      page = { number: pages.length + 1, pieces: [] };
-      pages.push(page);
-      used = 0;
-    }
+    const last = pages.at(-1);
+    const line = { ...piece, text: chunk };
+    if (last && last.pieces.length !== lines) last.pieces.push(line);
+    else pages.push({ number: pages.length + 1, pieces: [line] });
   };
   for (const piece of pieces) {
     let chunk = '';
@@ -180,7 +174,7 @@ function paginate(pieces: readonly PdfPrintPiece[], { lines, columns }: PaperIss
     }
     if (chunk || !piece.text) emit(piece, chunk);
   }
-  return pages.filter(sheet => sheet.pieces.length > 0);
+  return pages;
 }
 
 async function openPinnedFact(read: ReadContext, ref: SourceRef, learner: LearnerId, message: string, expectedType?: string) {
@@ -309,21 +303,14 @@ async function workbookPrintParts(read: ReadContext, fact: FactSnapshot, release
   const releaseItems = paper.assessmentRelease === undefined ? [] : object(paper.assessmentRelease).items;
   if (!Array.isArray(releaseItems)) throw new Error('冻结卷的评估题项无效。');
   const assessments = new Map(releaseItems.map(object).map(item => [item.itemId, item] as const));
-  const pieces: PdfPrintPiece[] = [];
-  const seen = new Set<string>();
-  for (const input of paper.questions) {
-    const question = object(input);
-    const itemId = text(question.id, '题位', 200);
-    if (seen.has(itemId)) throw new Error('冻结卷题位重复。');
-    seen.add(itemId);
-    if (issuedItemId !== undefined && itemId !== issuedItemId) continue;
+  async function projectQuestion(question: Record<string, unknown>, assessment: Record<string, unknown> | undefined) {
     const storedPrompt = text(question.prompt, '冻结题面', 2_000_000);
     const sourceRef = question.sourceQuestionRef == null ? undefined : captureRef(question.sourceQuestionRef);
-    const promptRef = opt(assessments.get(itemId)?.promptRef, captureRef);
-    const refs = sourceRef ? [sourceRef] : [];
-    if (promptRef && promptRef.id !== fact.ref.id && (promptRef.id !== sourceRef?.id || promptRef.rev !== sourceRef?.rev)) refs.push(promptRef);
+    const promptRef = opt(assessment?.promptRef, captureRef);
     let projected: Awaited<ReturnType<typeof projectPdfQuestion>> | undefined;
-    for (const ref of refs) {
+    for (const ref of [sourceRef, promptRef]) {
+      if (!ref) continue;
+      if (ref === promptRef && (ref.id === fact.ref.id || (ref.id === sourceRef?.id && ref.rev === sourceRef.rev))) continue;
       const source = await openWorkbookQuestionSource(read, fact, ref);
       if (ref === sourceRef && question.sourceAccessEpoch !== undefined && source.accessEpoch !== question.sourceAccessEpoch) {
         throw new Error('来源题目权限已变更。');
@@ -331,7 +318,8 @@ async function workbookPrintParts(read: ReadContext, fact: FactSnapshot, release
       if (source.type === assetType && object(source.value).kind === 'question') {
         const asset = await authorizedPrintQuestion(read, source, releaseUse);
         const content = await projectPdfQuestion(read, { ref: source.ref, asset }, {
-          sourceBasis: question.sourceBasis, prompt: storedPrompt, materials: ref === (sourceRef ?? promptRef) ? question.sharedMaterials : undefined,
+          sourceBasis: question.sourceBasis, prompt: storedPrompt,
+          materials: ref === (sourceRef ?? promptRef) ? question.sharedMaterials : undefined,
         });
         projected ??= content;
       } else if (source.type === 'activity.workspaceEntry') {
@@ -344,19 +332,32 @@ async function workbookPrintParts(read: ReadContext, fact: FactSnapshot, release
         await verifyTeachingSource(read, source);
       }
     }
+    return { storedPrompt, projected };
+  }
+  const pieces: PdfPrintPiece[] = [];
+  const seen = new Set<string>();
+  for (const input of paper.questions) {
+    const question = object(input);
+    const itemId = text(question.id, '题位', 200);
+    if (seen.has(itemId)) throw new Error('冻结卷题位重复。');
+    seen.add(itemId);
+    if (issuedItemId !== undefined && itemId !== issuedItemId) continue;
+    const assessment = assessments.get(itemId);
+    const { storedPrompt, projected } = await projectQuestion(question, assessment);
     const materials = projected?.materials ?? await inlinePdfMaterials(read, question.sharedMaterials);
     let content = projected?.content;
     if (question.kind !== 'bank' && question.intakeDiagram !== undefined) {
       await inlinePdfDiagram(read, paper.materialId, question.intakeDiagram);
       content = [...(content ?? []), { kind: 'image', alt: '原题图', crop: { question: { id: fact.ref.id, rev: fact.ref.rev }, blockId: itemId } }];
     }
-    if (!pdf) pieces.push(...materials.map(({ blockId, itemId, text }) => ({ blockId, itemId, text })));
-    pieces.push(compact({
-      blockId: itemId, itemId, text: storedPrompt,
-      pdfSlots: pdf ? (question.kind === 'bank' && projected ? projected.pdfSlots : anchoredWorkbookSlots(assessments.get(itemId), question.interaction, question.diagramOverlay)) : undefined,
-      pdfMaterials: pdf ? materials : undefined,
-      pdfContent: pdf ? content : undefined,
-    }));
+    const piece = { blockId: itemId, itemId, text: storedPrompt };
+    if (!pdf) {
+      pieces.push(...materials.map(({ blockId, itemId, text }) => ({ blockId, itemId, text })), piece);
+      continue;
+    }
+    const pdfSlots = question.kind === 'bank' && projected ? projected.pdfSlots
+      : anchoredWorkbookSlots(assessment, question.interaction, question.diagramOverlay);
+    pieces.push(compact({ ...piece, pdfSlots, pdfMaterials: materials, pdfContent: content }));
   }
   if (!pieces.length) throw new Error('后测发放题位与冻结卷不符。');
   return { title: text(paper.title, '冻结卷标题', 240), pieces };

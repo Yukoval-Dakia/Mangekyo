@@ -4,18 +4,13 @@ import { openLocalQuestionVerifiers } from '@mangekyo/teaching/iqdb-local-effect
 import { authorQuestionsWithModel, type PythonCheckVerifier } from '@mangekyo/teaching/skills/question-author-skill';
 import {
   assertDeletionWatermark, deletionWatermark, gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy,
-} from '@mangekyo/kernel/host-api';
-import { readCurrentSlotOutcome } from '@mangekyo/kernel/host-api';
-import {
+  failWork, readCurrentSlotOutcome, readReadyWork, recordLocalRead, requestCatalogedWork, runEffect, type LoadedModule, type WorkRef,
   commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess, isFactNotFound, isFactReadDenied,
   listCompletedEffects, listLiveFactRows, readAvailable, readFactRevHistory, readFactsWithRevs, readLearnerClock,
   readSlotStatus, revalidateManifest, stableId,
   type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type ReadContext,
   type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
-import { recordLocalRead } from '@mangekyo/kernel/host-api';
-import { failWork, readReadyWork, requestCatalogedWork, runEffect, type WorkRef } from '@mangekyo/kernel/host-api';
 import {
   bankProposalView, inspectTeachingBankQuestion, parsePaper, parseProposal, questionSourceMaterialIds,
   recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef,
@@ -107,6 +102,27 @@ const tryOrNull = <T,>(read: () => T): T | null => {
 const tryParseEdge = (data: unknown) => tryOrNull(() => parseKnowledgeEdge(data));
 const tryParseQuestion = (fact: { type: string; value: Json } | undefined): QuestionAsset | null =>
   fact?.type === assetType ? tryOrNull(() => questionAsset(fact.value)) : null;
+
+function parseAuthorRequest(raw: Record<string, unknown>) {
+  const requestId = clientRequest(raw.requestId);
+  const { mode, count, format } = raw;
+  if (mode !== 'concept_gap' && mode !== 'mistake_variant') throw requestError(400, '出题模式无效。');
+  const optId = (v: unknown, msg: string) => {
+    if (v === undefined) return undefined;
+    if (typeof v !== 'string' || !ulidExact.test(v)) throw requestError(400, msg);
+    return factId(v);
+  };
+  const conceptId = optId(raw.conceptId, '知识点标识无效。');
+  const sourceQuestionId = optId(raw.sourceQuestionId, '原题标识无效。');
+  const attemptId = optId(raw.attemptId, '作答标识无效。');
+  if (count !== undefined && (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 3))
+    throw requestError(400, '出题数量须为 1 到 3。');
+  if (format !== undefined && format !== 'text' && format !== 'interactive' && format !== 'auto')
+    throw requestError(400, '题型格式无效。');
+  const topic = typeof raw.topic === 'string' ? raw.topic.trim().slice(0, 200) || undefined : undefined;
+  const topicInput = compact({ conceptId, topic, sourceQuestionId, attemptId });
+  return { requestId, mode, topicInput, authorOptions: compact({ count, format } as const), issuePaper: raw.issuePaper === true } as const;
+}
 
 export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<ReadonlySet<string>> {
   const [teachingRows, assessmentPapers] = await Promise.all([
@@ -323,12 +339,36 @@ export function openIqdb(
     return questions;
   }
 
+  type SavedQuestion = { id: FactId; rev: number; asset: QuestionAsset };
+  const hasInteraction = (asset: QuestionAsset) => asset.blocks.some(b => b.body.kind === 'interaction');
   const issueBankRefs = async (requestId: string, questionRefs: readonly QuestionRefItem[]) => {
     const issued = await host.lockedTx(async tx =>
       issueBank(tx, { requestId: stableId('iqdb-author-paper', requestId), questionRefs, deletionWatermark: await deletionWatermark(tx) }),
     );
     return { paperId: issued.id, paperHref: paperHref(issued.id) };
   };
+
+  async function issueAuthoredPaper(requestId: string, saved: SavedQuestion[], topic: string) {
+    if (saved.some(({ asset }) => hasInteraction(asset) || asset.assessment_contract !== undefined))
+      return issueBankRefs(requestId, saved.map(({ id, rev }) => ({ id, rev: rev as Revision })));
+    if (!authoring?.savePaper) return {};
+    const questions = await host.snapshot(tx => Promise.all(saved.map(async ({ asset }) => {
+      const solution = questionSolutionFields(asset);
+      const rubric = [solution.answer && `参考答案：${solution.answer}`, solution.rubric].filter(Boolean).join('\n') || '请独立完成并核对解析。';
+      const sharedMaterials = await resolveQuestionSharedMaterials(host.read(tx, purpose), asset);
+      if (asset.blocks.some(b => b.body.kind === 'sharedMaterial') && !sharedMaterials.length)
+        throw requestError(409, '组合题的共用题干暂不可读取。');
+      return {
+        kind: 'rubric' as const, prompt: questionPrompt(asset), rubric,
+        ...(sharedMaterials.length ? { sharedMaterials } : {}),
+      };
+    })));
+    const paper = await authoring.savePaper({
+      requestId: stableId('iqdb-author-paper', requestId), materialId: null,
+      title: (topic ? `${topic}巩固练习` : '针对性巩固练习').slice(0, 120), questions,
+    });
+    return { paperId: paper.id, paperHref: paperHref(paper.id) };
+  }
 
   return {
     questions: () =>
@@ -589,28 +629,7 @@ export function openIqdb(
 
     author: async (raw: Record<string, unknown>, signal?: AbortSignal) => {
       if (!exec) throw requestError(503, '当前服务不支持题库自主命题。');
-      const requestId = clientRequest(raw.requestId);
-      const { mode, count, format } = raw;
-      if (mode !== 'concept_gap' && mode !== 'mistake_variant') throw requestError(400, '出题模式无效。');
-      const optId = (v: unknown, msg: string) => {
-        if (v === undefined) return undefined;
-        if (typeof v !== 'string' || !ulidExact.test(v)) throw requestError(400, msg);
-        return factId(v);
-      };
-      const [conceptId, sourceQuestionId, attemptId] = [
-        optId(raw.conceptId, '知识点标识无效。'),
-        optId(raw.sourceQuestionId, '原题标识无效。'),
-        optId(raw.attemptId, '作答标识无效。'),
-      ];
-      if (count !== undefined && (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 3))
-        throw requestError(400, '出题数量须为 1 到 3。');
-      if (format !== undefined && format !== 'text' && format !== 'interactive' && format !== 'auto')
-        throw requestError(400, '题型格式无效。');
-      const topic = typeof raw.topic === 'string' && raw.topic.trim() ? raw.topic.trim().slice(0, 200) : undefined;
-      const issuePaper = raw.issuePaper === true;
-      const topicInput = compact({ conceptId, topic, sourceQuestionId, attemptId });
-      const authorOptions = compact({ count, format } as const);
-
+      const { requestId, mode, topicInput, authorOptions, issuePaper } = parseAuthorRequest(raw);
       const resolution = (await resolveAuthorizedProvider({ task: 'authoring', loadProvider: authoring?.loadProvider }))!;
       const prepared = await host.snapshot(async tx => {
         const { snapshots, context } = await loadAuthoringBasis(tx, {
@@ -636,7 +655,8 @@ export function openIqdb(
           });
           const cand = hit ? snapshots.get(hit.questionId) : undefined;
           const asset = tryParseQuestion(cand);
-          const interactive = Boolean(asset?.blocks.some(b => b.body.kind === 'interaction'));
+          const interactive = Boolean(asset && hasInteraction(asset));
+          const { format } = authorOptions;
           const formatOk = format === 'text' ? !interactive : format !== 'interactive' || interactive;
           if (cand && asset && questionPrompt(asset).trim() && formatOk) {
             return { kind: 'pool' as const, id: cand.ref.id, rev: cand.ref.rev, asset, interactive };
@@ -693,61 +713,33 @@ export function openIqdb(
         const t = snapshots.get(sId)?.type;
         return Boolean(t && !NON_BASIS_SOURCES.has(t));
       };
+      const { concept, conceptIds, sourceQuestion, mistakes } = context;
+      const mistakeWitnessId = sourceQuestion?.attemptId ?? mistakes[0]?.attemptId;
       const built = await buildAuthoredQuestionCommands({
         learner: host.scope.learner, requestId, mode, witnesses,
         existingQuestionPrompts: context.existingQuestionPrompts, purpose,
         drafts: authored.questions.map(q => ({ ...q, sourceIds: q.sourceIds.filter(isBasis) })),
-        conceptIds: [...new Set([...context.conceptIds, ...(context.concept ? [context.concept.id] : []), ...(context.sourceQuestion?.conceptIds ?? [])])],
-        ...(context.sourceQuestion ? { sourceQuestionId: context.sourceQuestion.id } : {}),
-        ...((context.sourceQuestion?.attemptId ?? context.mistakes[0]?.attemptId)
-          ? { mistakeWitnessId: context.sourceQuestion?.attemptId ?? context.mistakes[0]!.attemptId }
-          : {}),
+        conceptIds: [...new Set([...conceptIds, ...(concept ? [concept.id] : []), ...(sourceQuestion?.conceptIds ?? [])])],
+        ...(sourceQuestion ? { sourceQuestionId: sourceQuestion.id } : {}),
+        ...(mistakeWitnessId ? { mistakeWitnessId } : {}),
       }).catch(rethrowEndpointError);
       const verifiedIds = new Set(
         built.questions.filter(q => authored.questions[q.draftIndex]?.verification?.status === 'verified').map(q => q.id),
       );
-      const savedAssets: { id: FactId; rev: number; asset: QuestionAsset }[] = [];
+      const savedAssets: SavedQuestion[] = [];
       for (const cmd of built.commands) {
         const receipt = await exec({
           actor: 'companion', purpose, type: cmd.type,
           id: commandId(stableId('iqdb-author', requestId, cmd.key)), input: cmd.input,
         });
-        if (cmd.type === 'content.saveQuestion') {
-          const qId = factId(String(cmd.input.id));
-          if (!verifiedIds.has(qId)) continue;
-          savedAssets.push({
-            id: qId, rev: receipt.wrote.find(w => w.id === qId)?.rev ?? 1, asset: questionAsset(cmd.input.asset),
-          });
-        }
+        if (cmd.type !== 'content.saveQuestion') continue;
+        const id = factId(String(cmd.input.id));
+        if (!verifiedIds.has(id)) continue;
+        const rev = receipt.wrote.find(w => w.id === id)?.rev ?? 1;
+        savedAssets.push({ id, rev, asset: questionAsset(cmd.input.asset) });
       }
-      let paper: { paperId?: string; paperHref?: string } = {};
-      if (issuePaper && savedAssets.length) {
-        if (savedAssets.some(i => i.asset.blocks.some(b => b.body.kind === 'interaction') || i.asset.assessment_contract !== undefined)) {
-          paper = await issueBankRefs(requestId, savedAssets.map(i => ({ id: i.id, rev: i.rev as Revision })));
-        } else if (authoring?.savePaper) {
-          const questions = await host.snapshot(tx =>
-            Promise.all(
-              savedAssets.map(async i => {
-                const sol = questionSolutionFields(i.asset);
-                const rubric = [sol.answer && `参考答案：${sol.answer}`, sol.rubric].filter(Boolean).join('\n') || '请独立完成并核对解析。';
-                const sharedMaterials = await resolveQuestionSharedMaterials(host.read(tx, purpose), i.asset);
-                if (i.asset.blocks.some(b => b.body.kind === 'sharedMaterial') && !sharedMaterials.length)
-                  throw requestError(409, '组合题的共用题干暂不可读取。');
-                return {
-                  kind: 'rubric' as const, prompt: questionPrompt(i.asset), rubric,
-                  ...(sharedMaterials.length ? { sharedMaterials } : {}),
-                };
-              }),
-            ),
-          );
-          const saved = await authoring.savePaper({
-            requestId: stableId('iqdb-author-paper', requestId), materialId: null,
-            title: (context.topic ? `${context.topic}巩固练习` : '针对性巩固练习').slice(0, 120),
-            questions,
-          });
-          paper = { paperId: saved.id, paperHref: paperHref(saved.id) };
-        }
-      }
+      const paper: { paperId?: string; paperHref?: string } =
+        issuePaper && savedAssets.length ? await issueAuthoredPaper(requestId, savedAssets, context.topic) : {};
       return {
         source: 'ai_authored' as const,
         ...(examSpec

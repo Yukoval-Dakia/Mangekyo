@@ -30,10 +30,13 @@ import { StudyMarkUnavailable } from '@mangekyo/module-learner/views/study-mark'
 import { arr, rec, str } from '@mangekyo/module-learner/views/mastery';
 import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
-import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } from '@mangekyo/module-learner/views/vocab-encounter';
+import {
+  recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput, type VocabEncounterInput,
+} from '@mangekyo/module-learner/views/vocab-encounter';
 import { projectFaultMicrocardDrips } from '@mangekyo/module-plan/views/asymmetric-recipe';
 import { composeMemorizeSession } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import * as hc from '../core/index.ts';
+import { vocabularyPaperStems } from '../knowledge/source-read.ts';
 import { purgeTtsCache } from '../core/tts-cache.ts';
 import { isPositiveInt, optionalFact, parseUlid, readRevokedDripIds } from './shared.ts';
 
@@ -63,29 +66,12 @@ const limitOf = (value: string | null, fallback: number) => {
   return limit;
 };
 
-function extractMemorizeFlowContext(snap: FlowGraphSnapshot, today: boolean) {
+async function extractMemorizeFlowContext(tx: ReadTransaction, snap: FlowGraphSnapshot, today: boolean) {
   const conceptTitles = new Map<string, string>();
   const attemptPaperIds = new Map<string, string>();
   const latestByPaperItem = new Map<string, { attemptId: string; itemId: string; submittedAt: string; pending: boolean }>();
   let [texts, stems, graphTitles] = ['', '', ''];
-  for (const [id, fact] of snap.factsById) {
-    const data = rec(fact.data);
-    const title = str(data.title) || str(data.name);
-    if (title) conceptTitles.set(id, title);
-    if (!today && fact.type !== 'activity.workbookAttempt') continue;
-    if (fact.type === 'activity.textMaterial' && texts.length < 2000) {
-      const body = str(data.text);
-      if (body) texts += `\n${body.slice(0, 2000)}`;
-    } else if (fact.type === 'activity.workbookPaper' && stems.length < 2000) {
-      for (const rawQ of arr(data.questions)) {
-        if (stems.length >= 2000) break;
-        const prompt = str(rec(rawQ).prompt);
-        if (prompt) stems += `\n${prompt.slice(0, 400)}`;
-      }
-    } else if ((fact.type === 'content.asset' || fact.type === 'content.textbookPage') && title && graphTitles.length < 2000) {
-      graphTitles += `\n${title}`;
-    }
-    if (fact.type !== 'activity.workbookAttempt') continue;
+  function indexAttempt(id: string, data: Record<string, unknown>) {
     const paperId = str(data.paperId);
     if (paperId) attemptPaperIds.set(id, paperId);
     const submittedAt = typeof data.submittedAt === 'string' ? data.submittedAt : '';
@@ -94,9 +80,26 @@ function extractMemorizeFlowContext(snap: FlowGraphSnapshot, today: boolean) {
       if (typeof itemId !== 'string' || !itemId || typeof result !== 'string' || !result) continue;
       const slotKey = `${paperId || id}:${itemId}`;
       const prev = latestByPaperItem.get(slotKey);
-      if (!prev || submittedAt >= prev.submittedAt) {
-        latestByPaperItem.set(slotKey, { attemptId: id, itemId, submittedAt, pending: result === 'incorrect' || result === 'partial' });
-      }
+      if (prev && prev.submittedAt > submittedAt) continue;
+      latestByPaperItem.set(slotKey, { attemptId: id, itemId, submittedAt, pending: result === 'incorrect' || result === 'partial' });
+    }
+  }
+  for (const [id, fact] of snap.factsById) {
+    const data = rec(fact.data);
+    const title = str(data.title) || str(data.name);
+    if (title) conceptTitles.set(id, title);
+    if (fact.type === 'activity.workbookAttempt') {
+      indexAttempt(id, data);
+      continue;
+    }
+    if (!today) continue;
+    if (fact.type === 'activity.textMaterial' && texts.length < 2000) {
+      const body = str(data.text);
+      if (body) texts += `\n${body.slice(0, 2000)}`;
+    } else if (fact.type === 'activity.workbookPaper' && stems.length < 2000) {
+      stems += await vocabularyPaperStems(tx, data, () => true);
+    } else if ((fact.type === 'content.asset' || fact.type === 'content.textbookPage') && title && graphTitles.length < 2000) {
+      graphTitles += `\n${title}`;
     }
   }
   const pendingByAttempt = new Map<string, Set<string>>();
@@ -222,7 +225,7 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
           hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose }),
           readMistakeCrystals(tx, () => true),
         ]);
-        const { faultWitnesses, contextHits: hits, ...context } = extractMemorizeFlowContext(snap, plan === 'today');
+        const { faultWitnesses, contextHits: hits, ...context } = await extractMemorizeFlowContext(tx, snap, plan === 'today');
         contextHits.push(...hits);
         rows = memRead.mergeMistakeMicrocardRows(rows, {
           drips: projectFaultMicrocardDrips(faultWitnesses, { maxDrips: 4, revokedIds }),
@@ -249,6 +252,23 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         ...(found.stoppingSignal ? { stoppingSignal: found.stoppingSignal } : {}),
       };
     });
+  async function recordMicrocard(tx: DbTransaction, encounter: VocabEncounterInput, watermark?: string) {
+    const { dripId, signal, requestKey, conceptId } = encounter;
+    if (!dripId) return;
+    const outcome = signal.outcome !== 'correct' ? 'incorrect' : signal.hintUsed ? 'partial' : 'correct';
+    const id = factId(hc.stableId('fault-microcard-encounter', requestKey));
+    if (!(await optionalFact(teaching(tx), id))) {
+      const payload = {
+        kind: 'fault_microcard', taskId: dripId, day: encounter.day, recordedAt: encounter.createdAt,
+        outcome, ...(conceptId ? { conceptId } : {}),
+      };
+      const label = { correct: '通过', partial: '受助通过', incorrect: '未通过' }[outcome];
+      const text = `结果：${label} · 题目：${dripId}\n[micro-drill:v1] ${JSON.stringify(payload)}`;
+      const data = { title: `错因微卡复练 · ${encounter.key.slice(0, 60)}`, text };
+      await run(tx, { type: 'activity.recordEvidence', id, input: { id, data } }, `${requestKey}:micro`, watermark);
+    }
+    return Number(outcome === 'correct');
+  }
   const encounter = (input: Record<string, unknown>, watermark?: string) =>
     host.lockedTx(async tx => {
       const requestKey = reqId(input.requestId);
@@ -258,27 +278,7 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const id = vocabEncounterId(encounterData.requestKey);
       if (!(await optionalFact(teaching(tx), id)))
         await run(tx, { type: recordVocabEncounterCommand, id, input: encounterData }, requestKey, watermark);
-      let stabilizedCardCount: number | undefined;
-      if (encounterData.dripId) {
-        const { signal } = encounterData;
-        const microOutcome = signal.outcome !== 'correct' ? 'incorrect' : signal.hintUsed ? 'partial' : 'correct';
-        stabilizedCardCount = microOutcome === 'correct' ? 1 : 0;
-        const microId = factId(hc.stableId('fault-microcard-encounter', encounterData.requestKey));
-        if (!(await optionalFact(teaching(tx), microId))) {
-          const payload = {
-            kind: 'fault_microcard',
-            taskId: encounterData.dripId,
-            day: encounterData.day,
-            recordedAt: encounterData.createdAt,
-            outcome: microOutcome,
-            ...(encounterData.conceptId ? { conceptId: encounterData.conceptId } : {}),
-          };
-          const outcomeLabel = microOutcome === 'correct' ? '通过' : microOutcome === 'partial' ? '受助通过' : '未通过';
-          const text = `结果：${outcomeLabel} · 题目：${encounterData.dripId}\n[micro-drill:v1] ${JSON.stringify(payload)}`;
-          const data = { title: `错因微卡复练 · ${encounterData.key.slice(0, 60)}`, text };
-          await run(tx, { type: 'activity.recordEvidence', id: microId, input: { id: microId, data } }, `${requestKey}:micro`, watermark);
-        }
-      }
+      const stabilizedCardCount = await recordMicrocard(tx, encounterData, watermark);
       const value = (await memRead.readVocabEncounterSchedules(tx, schedule(encounterData.createdAt))).get(encounterData.key);
       return {
         key: encounterData.key,

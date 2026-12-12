@@ -65,21 +65,12 @@ export type MetacognitivePatternView = {
 
 type NormalizedStage = 'reading' | 'modeling' | 'strategy' | 'execution' | 'expression';
 type HelpLevel = NonNullable<MetacognitiveObservation['helpLevel']>;
-type Evidence = {
-  readonly id: string;
+type Evidence = MetacognitiveObservation & {
   readonly attemptId: string;
   readonly itemId: string;
   readonly sessionId: string;
-  readonly verdict: MetacognitiveObservation['verdict'];
   readonly errorStage?: NormalizedStage;
-  readonly confidence?: MetacognitiveObservation['confidence'];
   readonly helpLevel: HelpLevel;
-  readonly questionId?: string;
-  readonly paperId?: string;
-  readonly conceptId?: string;
-  readonly conceptTitle?: string;
-  readonly subject?: string;
-  readonly promptExcerpt?: string;
   readonly occurredAt: string | null;
 };
 
@@ -142,10 +133,7 @@ const occurrenceAt = (data: Record<string, unknown>): string | null =>
   trimmedStr(data.submittedAt) || trimmedStr(data.occurredAt) || trimmedStr(data.recordedAt) || trimmedStr(data.createdAt) || null;
 
 function isFuture(occurredAt: string | null, asOfAt: string | undefined): boolean {
-  if (!occurredAt || !asOfAt) return false;
-  const occurredMs = Date.parse(occurredAt);
-  const asOfMs = Date.parse(asOfAt);
-  return Number.isFinite(occurredMs) && Number.isFinite(asOfMs) && occurredMs > asOfMs;
+  return Boolean(occurredAt && asOfAt && Date.parse(occurredAt) > Date.parse(asOfAt));
 }
 
 function isCrisisEvidence(snap: FlowGraphSnapshot, ids: readonly string[]): boolean {
@@ -213,34 +201,20 @@ function evidenceFromObservation(obs: MetacognitiveObservation, snap: FlowGraphS
   };
 }
 
-function evidenceFromAttempt(attempt: RawFlowFact, snap: FlowGraphSnapshot, asOfAt: string | undefined): Evidence[] {
+function evidenceFromAttempt(
+  attempt: RawFlowFact, assessedItems: readonly string[], { snap, asOfAt }: MetacognitivePatternInput,
+): Evidence[] {
   const data = asRecord(attempt.data);
   const sessionId = trimmedStr(data.sessionId) || attempt.id;
   const occurredAt = occurrenceAt(data);
-  if (isFuture(occurredAt, asOfAt) || isCrisisEvidence(snap, [attempt.id, sessionId, trimmedStr(data.turnId) || trimmedStr(data.studyTurnId)])) return [];
+  const turnId = trimmedStr(data.turnId) || trimmedStr(data.studyTurnId);
+  if (isFuture(occurredAt, asOfAt) || isCrisisEvidence(snap, [attempt.id, sessionId, turnId])) return [];
   const paperId = trimmedStr(data.paperId);
   const paperData = asRecord(paperId ? snap.factsById.get(paperId)?.data : undefined);
   const paperSubject = subjectOf(asRecord(data.paper)) || subjectOf(paperData);
   const questions = recordFlowAttemptQuestions(data, paperData);
-  const rows = new Map<string, Record<string, unknown>>();
-  const itemIds = new Set<string>();
-  for (const raw of asList(data.feedback)) {
-    const row = asRecord(raw);
-    const itemId = trimmedStr(row.questionId) || trimmedStr(row.itemId);
-    if (!itemId) continue;
-    rows.set(itemId, row);
-    itemIds.add(itemId);
-  }
-  const prefix = `${attempt.id}:`;
-  for (const key of snap.assessmentsByKey.keys()) {
-    if (key.startsWith(prefix)) itemIds.add(key.slice(prefix.length));
-  }
-  const confidences = asRecord(data.confidences);
-  const helpLevels = asRecord(data.helpLevels);
-  const out: Evidence[] = [];
-  for (const itemId of itemIds) {
-    const row = rows.get(itemId) ?? {};
-    const assessment = asRecord(snap.assessmentsByKey.get(`${attempt.id}:${itemId}`));
+
+  function questionDetails(itemId: string) {
     const question = questions.get(itemId) ?? {};
     const sourceQuestionId = trimmedStr(asRecord(question.sourceQuestionRef).id) || trimmedStr(question.questionId);
     const questionFact = snap.factsById.get(sourceQuestionId || itemId);
@@ -251,47 +225,72 @@ function evidenceFromAttempt(attempt: RawFlowFact, snap: FlowGraphSnapshot, asOf
     ].filter(Boolean);
     const context = conceptContext(snap, [sourceQuestionId, itemId].filter(Boolean), directIds);
     const subject = normalizeSubject(paperSubject || subjectOf(questionData) || context.subject);
-    const stage = normalizedStage(assessment.errorStage) ??
-      (assessment.hasFormalOutcomes ? undefined : normalizedStage(row.errorStage) ?? normalizedStage(data.errorStage));
-    const conf = parseConfidence(row.confidence) ?? parseConfidence(confidences[itemId]) ?? parseConfidence(data.confidence) ?? parseConfidence(assessment.confidence);
     const questionId = sourceQuestionId || (factKind(questionFact) === 'question' ? itemId : undefined);
-    const prompt = trimmedStr(question.prompt) || trimmedStr(question.text) || trimmedStr(questionData.prompt) || trimmedStr(questionData.text);
-    out.push({
-      id: `${attempt.id}:${itemId}`, attemptId: attempt.id, itemId, sessionId, occurredAt,
-      verdict: parseVerdict(assessment.verdict ?? (assessment.hasFormalOutcomes ? undefined : row.verdict ?? row.result)),
-      helpLevel: parseHelpLevel(assessment.helpLevel ?? row.helpLevel ?? row.help_level ?? helpLevels[itemId] ?? data.helpLevel ?? data.help_level),
-      ...(stage ? { errorStage: stage } : {}),
-      ...(conf !== undefined ? { confidence: conf } : {}),
+    const prompt = trimmedStr(question.prompt) || trimmedStr(question.text) ||
+      trimmedStr(questionData.prompt) || trimmedStr(questionData.text);
+    return {
       ...(questionId ? { questionId } : {}),
       ...(paperId ? { paperId } : {}),
       ...(context.conceptId ? { conceptId: context.conceptId } : {}),
       ...(context.conceptTitle ? { conceptTitle: context.conceptTitle } : {}),
       ...(subject ? { subject: clip(subject, 64) } : {}),
       ...(prompt ? { promptExcerpt: clip(prompt, 240) } : {}),
-    });
+    };
   }
-  return out;
+
+  const rows = new Map<string, Record<string, unknown>>();
+  for (const raw of asList(data.feedback)) {
+    const row = asRecord(raw);
+    const itemId = trimmedStr(row.questionId) || trimmedStr(row.itemId);
+    if (itemId) rows.set(itemId, row);
+  }
+  for (const itemId of assessedItems) if (!rows.has(itemId)) rows.set(itemId, {});
+  const confidences = asRecord(data.confidences);
+  const helpLevels = asRecord(data.helpLevels);
+  return Array.from(rows, ([itemId, row]) => {
+    const id = `${attempt.id}:${itemId}`;
+    const assessment = asRecord(snap.assessmentsByKey.get(id));
+    const stage = normalizedStage(assessment.errorStage) ??
+      (assessment.hasFormalOutcomes ? undefined : normalizedStage(row.errorStage) ?? normalizedStage(data.errorStage));
+    const confidence = parseConfidence(row.confidence) ?? parseConfidence(confidences[itemId]) ??
+      parseConfidence(data.confidence) ?? parseConfidence(assessment.confidence);
+    const help = assessment.helpLevel ?? row.helpLevel ?? row.help_level ?? helpLevels[itemId] ?? data.helpLevel ?? data.help_level;
+    return {
+      id, attemptId: attempt.id, itemId, sessionId, occurredAt,
+      verdict: parseVerdict(assessment.verdict ?? (assessment.hasFormalOutcomes ? undefined : row.verdict ?? row.result)),
+      helpLevel: parseHelpLevel(help),
+      ...(stage ? { errorStage: stage } : {}),
+      ...(confidence !== undefined ? { confidence } : {}),
+      ...questionDetails(itemId),
+    };
+  });
 }
 
-export function projectMetacognitivePatterns(input: MetacognitivePatternInput): MetacognitivePatternView {
+function collectEvidence(input: MetacognitivePatternInput) {
+  const attempts = [...input.snap.factsById.values()].filter(f => f.type === 'activity.workbookAttempt');
+  const assessedItems = new Map<string, string[]>(attempts.map(f => [f.id, []]));
+  for (const key of input.snap.assessmentsByKey.keys()) {
+    // 一次索引所有判定，保留作答或题项标识含冒号时的前缀匹配。
+    for (let i = key.indexOf(':'); i >= 0; i = key.indexOf(':', i + 1)) {
+      assessedItems.get(key.slice(0, i))?.push(key.slice(i + 1));
+    }
+  }
   const byKey = new Map<string, Evidence>();
-  for (const fact of input.snap.factsById.values()) {
-    if (fact.type !== 'activity.workbookAttempt') continue;
-    for (const ev of evidenceFromAttempt(fact, input.snap, input.asOfAt)) byKey.set(`${ev.attemptId}:${ev.itemId}`, ev);
+  for (const fact of attempts) {
+    for (const ev of evidenceFromAttempt(fact, assessedItems.get(fact.id) ?? [], input)) byKey.set(ev.id, ev);
   }
   for (const obs of input.observations ?? []) {
     const ev = evidenceFromObservation(obs, input.snap, input.asOfAt);
     if (ev) byKey.set(`${ev.attemptId}:${ev.itemId}`, ev);
   }
-  const evidence = [...byKey.values()];
+  return [...byKey.values()].sort((a, b) =>
+    (b.occurredAt ?? '').localeCompare(a.occurredAt ?? '') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
 
-  const groups = new Map<NormalizedStage, Evidence[]>();
-  for (const item of evidence) {
-    if ((item.verdict !== 'incorrect' && item.verdict !== 'partial') || !item.errorStage || item.helpLevel !== 'independent') continue;
-    const list = groups.get(item.errorStage) ?? [];
-    list.push(item);
-    groups.set(item.errorStage, list);
-  }
+export function projectMetacognitivePatterns(input: MetacognitivePatternInput): MetacognitivePatternView {
+  const failures = collectEvidence(input).filter(ev =>
+    ev.helpLevel === 'independent' && (ev.verdict === 'incorrect' || ev.verdict === 'partial'));
+  const groups = Map.groupBy(failures, ev => ev.errorStage);
 
   const metacognitiveHabits: MetacognitiveHabit[] = [];
   let suppressedSingletonsCount = 0;
@@ -313,31 +312,27 @@ export function projectMetacognitivePatterns(input: MetacognitivePatternInput): 
     } else suppressedSingletonsCount += 1;
   }
 
-  const masteryIllusionAlerts: MasteryIllusionAlert[] = [];
-  const seenAlerts = new Set<string>();
-  const ordered = [...evidence].sort((a, b) =>
-    (b.occurredAt ?? '').localeCompare(a.occurredAt ?? '') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  for (const ev of ordered) {
-    if (!ev.itemId || ev.verdict !== 'incorrect' || !isHighConfidence(ev.confidence) || ev.helpLevel !== 'independent') continue;
-    const id = `mastery-illusion:${ev.attemptId}:${ev.itemId}`;
-    if (seenAlerts.has(id)) continue;
-    seenAlerts.add(id);
-    const errorStageLabel = ev.errorStage ? formatErrorStageLabel(ev.errorStage) : '当前失分环节';
-    const conceptTarget = ev.conceptTitle ? `“${ev.conceptTitle}”` : '该题对应的知识点';
-    masteryIllusionAlerts.push({
-      id, attemptId: ev.attemptId, itemId: ev.itemId, confidenceLevel: 'high',
-      ...(ev.conceptId ? { conceptId: ev.conceptId } : {}),
-      ...(ev.conceptTitle ? { conceptTitle: ev.conceptTitle } : {}),
-      ...(ev.questionId ? { questionId: ev.questionId } : {}),
-      ...(ev.paperId ? { paperId: ev.paperId } : {}),
-      ...(ev.subject ? { subject: ev.subject } : {}),
-      ...(ev.errorStage ? { errorStage: ev.errorStage, errorStageLabel } : {}),
-      ...(ev.promptExcerpt ? { promptExcerpt: ev.promptExcerpt } : {}),
-      counterexampleTarget: `围绕${conceptTarget}设计一道${errorStageLabel}的最小反例或条件辨别题，检验相邻条件变化时能否保持判断。`,
-      recommendedAction: ev.questionId ? 'author_mistake_variant' : 'discriminator_probe',
-      evidenceIds: [ev.id],
-    });
-    if (masteryIllusionAlerts.length >= 10) break;
-  }
+  const masteryIllusionAlerts = failures
+    .filter(ev => ev.itemId && ev.verdict === 'incorrect' && isHighConfidence(ev.confidence))
+    .slice(0, 10)
+    .map(masteryIllusionAlert);
   return { metacognitiveHabits, masteryIllusionAlerts, suppressedSingletonsCount };
+}
+
+function masteryIllusionAlert(ev: Evidence): MasteryIllusionAlert {
+  const errorStageLabel = ev.errorStage ? formatErrorStageLabel(ev.errorStage) : '当前失分环节';
+  const conceptTarget = ev.conceptTitle ? `“${ev.conceptTitle}”` : '该题对应的知识点';
+  return {
+    id: `mastery-illusion:${ev.attemptId}:${ev.itemId}`, attemptId: ev.attemptId, itemId: ev.itemId, confidenceLevel: 'high',
+    ...(ev.conceptId ? { conceptId: ev.conceptId } : {}),
+    ...(ev.conceptTitle ? { conceptTitle: ev.conceptTitle } : {}),
+    ...(ev.questionId ? { questionId: ev.questionId } : {}),
+    ...(ev.paperId ? { paperId: ev.paperId } : {}),
+    ...(ev.subject ? { subject: ev.subject } : {}),
+    ...(ev.errorStage ? { errorStage: ev.errorStage, errorStageLabel } : {}),
+    ...(ev.promptExcerpt ? { promptExcerpt: ev.promptExcerpt } : {}),
+    counterexampleTarget: `围绕${conceptTarget}设计一道${errorStageLabel}的最小反例或条件辨别题，检验相邻条件变化时能否保持判断。`,
+    recommendedAction: ev.questionId ? 'author_mistake_variant' : 'discriminator_probe',
+    evidenceIds: [ev.id],
+  };
 }
