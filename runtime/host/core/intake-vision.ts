@@ -56,7 +56,8 @@ function attachSchoolPulse(extraction: IntakeExtraction, ocrs: readonly Structur
   return { ...extraction, drafts: validateStructuredPaperDrafts({ ...base, ...pulse }) };
 }
 
-export async function resolveVisionIntakeTarget(): Promise<{ config: VisionLlmConfig; route: string } | null> {
+export type VisionTarget = { config: VisionLlmConfig; route: string; grant: string };
+export async function resolveVisionIntakeTarget(): Promise<VisionTarget | null> {
   // MAN-174：视觉 OCR 的 baseUrl/model/key 只经 provider-settings 的 MAN-30 任务路由解析，
   // 发送前须通过学习记录访问授权（consent），不再读取 MANGEKYO_VISION_OCR_* 旁路。
   const access = await readWorkspaceAccess().catch(() => null);
@@ -65,12 +66,13 @@ export async function resolveVisionIntakeTarget(): Promise<{ config: VisionLlmCo
     const s = await loadSettings(task).catch(() => null);
     if (!s?.baseUrl || !s.model) continue;
     const profile = s.providers.find(p => p.id === s.activeProviderId);
-    if (!profile || !workspaceGrantRevision(access.routes, profile)) continue;
+    const grant = profile && workspaceGrantRevision(access.routes, profile);
+    if (!grant) continue;
     const explicit = s.capabilities?.source === 'manual' || s.capabilities?.source === 'endpoint';
     if (explicit && s.capabilities?.supportsVision === false) continue;
     if ((explicit && s.capabilities?.supportsVision === true) || !isWeakVisionModel(s.model)) {
       return {
-        route: task,
+        route: task, grant: JSON.stringify([profile.id, profile.credentialRevision, grant]),
         config: {
           baseUrl: s.baseUrl, model: s.model, ...(s.apiKey && { apiKey: s.apiKey }),
           ...(s.protocol && { protocol: s.protocol }), ...(explicit && s.capabilities && { capabilities: s.capabilities }),
@@ -111,7 +113,7 @@ export const completeVisionIntake = (
   });
 
 export function guardedVisionFetch(
-  host: Pick<ReturnType<typeof studioHost>, 'startLockedEffect'>, authorize: (tx: ReadTransaction) => Promise<void>,
+  host: Pick<ReturnType<typeof studioHost>, 'startLockedEffect'>, authorize: (tx: DbTransaction) => Promise<void>,
   signal: AbortSignal, stopped: AbortController, send: typeof fetch = fetch,
 ): typeof fetch {
   return (input, init) =>

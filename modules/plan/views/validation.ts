@@ -12,8 +12,8 @@ export function text(value: unknown) {
     throw new Error('文字字段无效。');
   return value;
 }
-export function integer(value: unknown, min: number, max: number) {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) throw new Error('数值超出范围。');
+export function integer(value: unknown, min: number, max: number, message = '数值超出范围。') {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) throw new Error(message);
   return value;
 }
 export function oneOf<const T extends string>(value: unknown, allowed: readonly T[]): T {

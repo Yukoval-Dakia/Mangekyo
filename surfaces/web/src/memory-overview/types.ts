@@ -67,7 +67,7 @@ export type ConceptPriorBelief = { priorReason: string; probability?: number; in
 export type ConceptBeliefProfile = {
   conceptId: string; title: string; beliefState: ConceptBeliefState; priorBelief: ConceptPriorBelief | null;
   stabilityDays: number | null; retrievability: number | null; crossingAt: string | null; independentCount: number;
-  fireBadge: string | null; examProjectedRetrievability: number | null; examWillCrossBeforeTarget: boolean;
+  fireBadge: string | null; examProjectedRetrievability: number | null; examWillCrossBeforeTarget: boolean | null;
   evidenceRefs: readonly { id: string; rev: number; href?: string | undefined }[];
 };
 export type WeaknessEvidenceRefView = { id: string; rev: number; itemId?: string | undefined; href?: string | undefined };
@@ -88,12 +88,12 @@ export type MetacognitivePatternsView = {
 };
 export type ExamDecayNodeView = {
   id: string; title: string; currentRetrievability: number | null; projectedRetrievability: number | null;
-  projectedStatus: string; crossingAt: string | null; willCrossBeforeTarget: boolean;
+  projectedStatus: string; crossingAt: string | null; willCrossBeforeTarget: boolean | null;
   daysUntilCrossing: number | null; suppressedByCalmShield: boolean; suppressedByStrategicBlank: boolean;
 };
 export type ExamDecayView = {
   targetDateIso: string; daysToTarget: number; calmShieldActive: boolean; calmShieldNotice: string | null;
-  alertTone: 'calm' | 'watch' | 'attention'; crossingBeforeTargetCount: number; nodes: readonly ExamDecayNodeView[];
+  alertTone: 'calm' | 'watch' | 'attention'; crossingBeforeTargetCount: number | null; nodes: readonly ExamDecayNodeView[];
 };
 export type FireFreshnessEdgeView = {
   edgeId: string; kind: string; prereqConceptId: string; higherConceptId: string;

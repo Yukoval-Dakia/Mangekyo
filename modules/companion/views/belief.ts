@@ -9,7 +9,7 @@ import {
 import { memoryAssertionType, type memoryAssertion } from './memory-assertion.ts';
 import {
   citationExcerpt, extractedUnderstanding, memoryReviewDeriverVersion, opensCitation, reviewMemoryEvidence,
-  reviewUnderstanding, understandingCitation, understandingPresentation, understandingProjection,
+  claimUnderstanding, reviewUnderstanding, understandingCitation, understandingPresentation, workbookUnderstanding,
   type ActivityCitation, type ExtractedUnderstanding,
 } from './understanding.ts';
 
@@ -192,7 +192,7 @@ export function checkedHypothesis(value: unknown, text: unknown) {
 
 export function claimRecallValue(fact: FactSnapshot, claim: ReturnType<typeof claimValue>, tick: string, excerpt: string, explicit: boolean) {
   const legacy = claim.version === 0;
-  const u = understandingProjection(fact)!;
+  const u = claimUnderstanding(claim);
   return {
     id: fact.ref.id, rev: fact.ref.rev, text: legacy ? null : claim.text,
     ...(!legacy && claim.authority && { authority: claim.authority, ...(explicit && { category: claim.authority }), ...(claim.refusal && { refusal: claim.refusal }) }),
@@ -239,7 +239,7 @@ export function workbookRecallValue(
   provenance: readonly { fact_id: string; author: string; tick: string }[],
 ) {
   const { id } = fact.ref;
-  const u = understandingProjection(fact)!;
+  const u = workbookUnderstanding(memory);
   const evidence = originals.flatMap((item, i) => {
     const origin = provenance.find(row => row.fact_id === item.fact.ref.id);
     if (origin?.author !== 'learner') return [];

@@ -8,7 +8,7 @@ import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2 } from '@man
 import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
 import type { FormalAssessmentValue } from './assessment-values.ts';
 import {
-  factBirthTick, mountedWorkbookItemProcess, readActivitySubmissionBirth, readControlledWorkbookHelp,
+  factBirthTick, openMountedWorkbookItems, readActivitySubmissionBirth, readControlledWorkbookHelp,
   type ActivityEvidenceReadScope, type ActivityFactReader, type WorkbookItemHelpProcess,
 } from './evidence-read.ts';
 import { reopenControlledHelpBasis } from './help-exposure-basis.ts';
@@ -18,14 +18,14 @@ import {
   retentionPaperType, workbookRetentionTarget,
 } from './retention-posttest.ts';
 import {
-  asReadTx, catchUnavailable, factRefMeta, isFactUnavailableOrDenied, openFactOrNull, optionalRecord, pushToMap, tryOr,
+  asReadTx, catchUnavailable, compareTicks, factRefMeta, isFactUnavailableOrDenied, openFactOrNull, optionalRecord, pushToMap, tryOr,
 } from './validation.ts';
 import type { ActivityEvidenceObservation } from './evidence.ts';
 import { matchingRubricAssessment, sameAssessmentRef } from './workbook-assessment-values.ts';
 import { feedbackOf, releaseItemOf } from './workbook-read-helpers.ts';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookFormalAssessmentType,
-  workbookPaper, workbookPaperType, workbookRubricAssessment, workbookRubricAssessmentType, type WorkbookQuestion,
+  workbookPaper, workbookPaperType, workbookRubricAssessment, workbookRubricAssessmentType, type WorkbookAttempt, type WorkbookQuestion,
 } from './workbook-values.ts';
 import { workbookCorrection, workbookCorrectionType } from './workbook-correction-values.ts';
 import { sameWorkbookCorrectionAttempt } from './workbook-correction.ts';
@@ -44,6 +44,19 @@ export type ConceptEvidenceRow = {
   readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];
 };
 
+export function latestReadingEvidence(attempts: readonly ConceptEvidenceRow[], eligible: ReadonlySet<FactId>, asOf: string) {
+  const latest = new Map<FactId, ConceptEvidenceRow>();
+  for (const row of attempts) {
+    if (!eligible.has(row.conceptId) || !row.itemId || row.occurredAt > asOf) continue;
+    if (row.exposure !== 'independent' || row.outcome === 'unknown') continue;
+    const prev = latest.get(row.conceptId);
+    const order = prev && (row.occurredAt.localeCompare(prev.occurredAt) ||
+      compareTicks(row.recordedTick, prev.recordedTick) || row.submission.id.localeCompare(prev.submission.id));
+    if (order === undefined || order > 0) latest.set(row.conceptId, row);
+  }
+  return latest;
+}
+
 async function verifyPinnedManifestInputs(
   read: ActivityFactReader, rawManifest: unknown, unavailable: (error: unknown) => boolean, exactCount?: number,
 ): Promise<boolean> {
@@ -57,17 +70,51 @@ async function verifyPinnedManifestInputs(
   return true;
 }
 
+function feedbackOutcome(attempt: WorkbookAttempt, id: string) {
+  const result = feedbackOf(attempt, id)?.result;
+  return result === 'correct' || result === 'incorrect' ? result : 'unknown';
+}
+
+async function verifiedFormalItems(
+  tx: ActivityEvidenceReadScope, read: ActivityFactReader, submission: FactSnapshot,
+  release: FormalAssessmentValue['result']['releaseRef'] | undefined, unavailable: (error: unknown) => boolean,
+) {
+  const query = { mode: 'formal', slotType: workbookFormalAssessmentType, submissionId: submission.ref.id } as const;
+  for (const row of await querySlotDerivations(tx, query)) {
+    const raw = optionalRecord(row.value);
+    if (!raw || ['unknown', 'error', 'failed', 'rejected'].includes(String(raw.kind))) continue;
+    const val = (raw.kind === 'value' ? optionalRecord(raw.value) ?? raw : raw) as Partial<FormalAssessmentValue>;
+    if (!Array.isArray(val.result?.outcomes) || !sameAssessmentRef(val.result.submissionRef, submission.ref)) continue;
+    if (release && !sameAssessmentRef(val.result.releaseRef, release)) continue;
+    if (!await verifyPinnedManifestInputs(read, row.manifest, unavailable)) continue;
+    const byItem = Map.groupBy(val.result.outcomes, entry => entry.itemId);
+    const metadata = Map.groupBy(val.criteria ?? [], c => c.itemId);
+    return (id: string, criteria: Parameters<typeof formalItemCriteriaV2>[1]) => {
+      const entries = byItem.get(id);
+      if (!entries) return;
+      const meta = new Map(metadata.get(id)?.map(c => [c.criterionId, c]));
+      return formalItemCriteriaV2(entries.map(entry => {
+        const c = meta.get(entry.criterionId);
+        return {
+          criterionId: entry.criterionId, state: entry.state,
+          ...(entry.state === 'scored' ? { earned: entry.earned } : {}),
+          ...('errorStage' in entry && entry.errorStage !== undefined ? { errorStage: entry.errorStage } : {}),
+          ...(c && { maximum: c.maximum, inputs: c.inputs, evaluator: c.evaluator }),
+        };
+      }), criteria);
+    };
+  }
+  return undefined;
+}
+
 export async function readConceptAttemptEvidence(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, links: readonly QuestionConceptLink[], isUnavailable: (error: unknown) => boolean,
 ): Promise<{ readonly attempts: readonly ConceptEvidenceRow[]; readonly incompleteConceptIds: ReadonlySet<string> }> {
   const unavailable = (error: unknown) => isFactUnavailableOrDenied(error) || isUnavailable(error);
   const incompleteConceptIds = new Set<string>();
-  const linksByQuestion = new Map<FactId, Map<Revision, QuestionConceptLink[]>>();
-  for (const link of links) {
-    let byRev = linksByQuestion.get(link.questionId);
-    if (!byRev) linksByQuestion.set(link.questionId, (byRev = new Map()));
-    pushToMap(byRev, link.questionRev, link);
-  }
+  const linksByQuestion = new Map(
+    [...Map.groupBy(links, link => link.questionId)].map(([id, group]) => [id, Map.groupBy(group, link => link.questionRev)]),
+  );
   const [submissionIds, correctionIds] = await Promise.all([
     listFactIds(asReadTx(tx), {
       types: links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType], order: 'created_desc', limit: 256,
@@ -82,6 +129,7 @@ export async function readConceptAttemptEvidence(
     if (!corrData || (corrData.verdict !== 'correct' && corrData.verdict !== 'incorrect' && corrData.verdict !== 'partial')) continue;
     pushToMap(correctionsByAttempt, corrData.attempt.id, { fact: corrFact, data: corrData });
   }
+  const readItem = openMountedWorkbookItems(tx, read, unavailable);
   const attempts: ConceptEvidenceRow[] = [];
   for (const rawId of submissionIds) {
     const submission = await openFactOrNull(read, factId(rawId), { mode: 'following' }, unavailable);
@@ -117,19 +165,16 @@ export async function readConceptAttemptEvidence(
       extra: Pick<ConceptEvidenceRow, 'itemId' | 'scoreNorm' | 'errorStage' | 'criteria'> & { recordedTick?: Tick },
       ...prefix: ConceptEvidenceRow['basisRefs']
     ) => {
-      const exposure = process.exposure.kind === 'independent' ? 'independent' : process.exposure.kind === 'exposed' ? 'exposed' : 'unknown';
-      const attributed = extra.criteria?.length ? eventAttributedKcIds({ criteria: extra.criteria }) : null;
+      const { recordedTick = birth.tick, ...detail } = extra;
+      const exposure = process.exposure.kind;
+      const attributed = eventAttributedKcIds(detail);
       for (const link of matched) {
-        const linkOutcome = attributed !== null ? eventKcOutcome({ criteria: extra.criteria }, link.conceptId) : outcome;
+        const linkOutcome = attributed !== null ? eventKcOutcome(detail, link.conceptId) : outcome;
         if (attributed !== null && linkOutcome === 'unknown') continue;
         attempts.push({
           conceptId: link.conceptId, questionId: link.questionId, questionRev: link.questionRev,
-          submission: factRefMeta(submission), occurredAt: attempt.submittedAt, recordedTick: extra.recordedTick ?? birth.tick,
+          submission: factRefMeta(submission), occurredAt: attempt.submittedAt, recordedTick, ...detail,
           outcome: linkOutcome, exposure, helpLevel: process.helpLevel, basisRefs: [...prefix, link.edgeRef],
-          ...(extra.itemId !== undefined ? { itemId: extra.itemId } : {}),
-          ...(extra.scoreNorm !== undefined ? { scoreNorm: extra.scoreNorm } : {}),
-          ...(extra.errorStage !== undefined ? { errorStage: extra.errorStage } : {}),
-          ...(extra.criteria?.length ? { criteria: extra.criteria } : {}),
         });
       }
     };
@@ -172,73 +217,39 @@ export async function readConceptAttemptEvidence(
             : (await read.fact(presentation.content.id, { mode: 'pinned', rev: presentation.content.rev }), true),
         unavailable,
       );
-      const rawResult = feedbackOf(attempt, question.id)?.result;
-      pushRows(matched, process, rawResult === 'correct' || rawResult === 'incorrect' ? rawResult : 'unknown', { itemId: question.id }, factRefMeta(issuanceFact), factRefMeta(paperFact));
+      pushRows(matched, process, feedbackOutcome(attempt, question.id), { itemId: question.id },
+        factRefMeta(issuanceFact), factRefMeta(paperFact));
       continue;
     }
     const paperFact = await openFactOrNull(read, factId(attempt.paperId), { mode: 'following' }, unavailable);
     if (!paperFact || paperFact.type !== workbookPaperType || !sameWorkbookJson(workbookPaper(paperFact.value), attempt.paper)) continue;
     const paperBirth = await factBirthTick(tx, paperFact.ref.id);
     if (!paperBirth) continue;
-    let formal: FormalAssessmentValue | undefined;
-    for (const formalRow of await querySlotDerivations(tx, { mode: 'formal', slotType: workbookFormalAssessmentType, submissionId: submission.ref.id })) {
-      const raw = optionalRecord(formalRow.value);
-      if (raw && ['unknown', 'error', 'failed', 'rejected'].includes(String(raw.kind ?? ''))) continue;
-      const val = (raw?.kind === 'value' && optionalRecord(raw.value) ? raw.value : raw) as Partial<FormalAssessmentValue> | null;
-      if (
-        !val?.result || !Array.isArray(val.result.outcomes) ||
-        !sameAssessmentRef(val.result.submissionRef, { id: submission.ref.id, rev: submission.ref.rev }) ||
-        (attempt.paper.assessmentRelease?.releaseRef && !sameAssessmentRef(val.result.releaseRef, attempt.paper.assessmentRelease.releaseRef)) ||
-        !(await verifyPinnedManifestInputs(read, formalRow.manifest, unavailable))
-      ) continue;
-      formal = val as FormalAssessmentValue;
-      break;
-    }
+    const formal = await verifiedFormalItems(tx, read, submission, attempt.paper.assessmentRelease?.releaseRef, unavailable);
+    const questionCorrections = Map.groupBy(correctionsByAttempt.get(submission.ref.id) ?? [], c => c.data.itemId);
+    let rubricRows: ReturnType<typeof querySlotDerivations> | undefined;
     for (const { question, matched, directConceptIds } of matchedQuestions) {
-      const { process } = await mountedWorkbookItemProcess(
-        tx, read, submission.ref, { id: paperFact.ref.id, rev: paperFact.ref.rev }, question.id, birth.tick, unavailable, paperBirth,
-      );
+      const { process } = await readItem(submission.ref, paperFact.ref, question.id, birth.tick, paperBirth);
       if (process.exposure.kind === 'unknown') continue;
       const releaseCriteria = releaseItemOf(attempt.paper, question.id)?.criteria;
-      const rawResult = feedbackOf(attempt, question.id)?.result;
-      let outcome: ConceptEvidenceRow['outcome'] = rawResult === 'correct' || rawResult === 'incorrect' ? rawResult : 'unknown';
-      let scoreNorm: number | undefined;
-      let errorStage: EvidenceEventV1['error_stage'] | undefined;
-      let criteria: readonly CriterionObservationV2[] | undefined;
       const appeal = await readWorkbookAppealGrade(read, attempt.paperId, submission.ref, question.id);
-      const itemOutcomes = appeal ? [] : (formal?.result.outcomes.filter(entry => entry.itemId === question.id) ?? []);
+      const projected = appeal ? undefined : formal?.(question.id, releaseCriteria);
+      const scoreNorm = appeal?.score ? appeal.score.earned / appeal.score.maximum : projected?.scoreNorm;
+      const criteria = projected?.criteria;
+      let outcome = appeal?.verdict ?? projected?.outcome ?? feedbackOutcome(attempt, question.id);
       if (appeal) {
-        outcome = appeal.verdict;
-        scoreNorm = appeal.score ? appeal.score.earned / appeal.score.maximum : undefined;
-        for (const criterion of releaseCriteria ?? []) {
-          for (const link of criterion.kcLinks ?? []) {
-            if (!matched.some(match => match.conceptId === link.kcId)) incompleteConceptIds.add(link.kcId);
-          }
+        const matchedIds = new Set(matched.map(link => link.conceptId));
+        for (const link of releaseCriteria?.flatMap(c => c.kcLinks ?? []) ?? []) {
+          if (!matchedIds.has(link.kcId)) incompleteConceptIds.add(link.kcId);
         }
-      }
-      if (itemOutcomes.length) {
-        const critMeta = new Map((formal!.criteria ?? []).filter(c => c.itemId === question.id).map(c => [c.criterionId, c]));
-        const projected = formalItemCriteriaV2(
-          itemOutcomes.map(entry => {
-            const meta = critMeta.get(entry.criterionId);
-            return {
-              criterionId: entry.criterionId, state: entry.state,
-              ...(entry.state === 'scored' ? { earned: entry.earned } : {}),
-              ...('errorStage' in entry && entry.errorStage !== undefined ? { errorStage: entry.errorStage } : {}),
-              ...(meta ? { maximum: meta.maximum, inputs: meta.inputs, evaluator: meta.evaluator } : {}),
-            };
-          }),
-          releaseCriteria,
-        );
-        outcome = projected.outcome;
-        scoreNorm = projected.scoreNorm ?? undefined;
-        errorStage = projected.errorStage;
-        criteria = projected.criteria.length ? projected.criteria : undefined;
-      }
-      if (!appeal && outcome === 'unknown' && !itemOutcomes.length && question.kind === 'rubric') {
-        for (const row of await querySlotDerivations(tx, { mode: 'effective', slotType: workbookRubricAssessmentType, attemptId: submission.ref.id, paperId: attempt.paperId })) {
+      } else if (!projected && outcome === 'unknown' && question.kind === 'rubric') {
+        rubricRows ??= querySlotDerivations(tx, {
+          mode: 'effective', slotType: workbookRubricAssessmentType, attemptId: submission.ref.id, paperId: attempt.paperId,
+        });
+        for (const row of await rubricRows) {
           const assessment = tryOr(() => workbookRubricAssessment(row.value));
-          if (!assessment || !matchingRubricAssessment(attempt, question, assessment, submission.ref.id) || !(await verifyPinnedManifestInputs(read, row.manifest, unavailable, 2))) continue;
+          if (!assessment || !matchingRubricAssessment(attempt, question, assessment, submission.ref.id)) continue;
+          if (!await verifyPinnedManifestInputs(read, row.manifest, unavailable, 2)) continue;
           outcome = assessment.verdict === 'correct' ? 'correct' : 'incorrect';
           break;
         }
@@ -246,19 +257,15 @@ export async function readConceptAttemptEvidence(
       const attributed = criteria?.length ? eventAttributedKcIds({ criteria }) : null;
       if (outcome === 'unknown' && attributed === null) continue;
       const targets = [...matched];
-      if (attributed || directConceptIds.length) {
-        const seen = new Set<string>(matched.map(link => link.conceptId));
-        const [qId, qRev] = [factId(question.sourceQuestionRef?.id ?? paperFact.ref.id), question.sourceQuestionRef?.rev ?? paperFact.ref.rev];
-        for (const kcId of [...(attributed ?? []), ...directConceptIds]) {
-          if (seen.has(kcId) || (attributed?.includes(kcId) && eventKcOutcome({ criteria }, kcId) === 'unknown')) continue;
-          const conceptFact = await openFactOrNull(read, factId(kcId), { mode: 'following' }, unavailable);
-          if (conceptFact) {
-            seen.add(kcId);
-            targets.push({ conceptId: conceptFact.ref.id, questionId: qId, questionRev: qRev, edgeRef: factRefMeta(conceptFact) });
-          }
-        }
+      const authorizedKcIds = new Set<string>(matched.map(link => link.conceptId));
+      const ref = question.sourceQuestionRef ?? paperFact.ref;
+      for (const kcId of new Set([...(attributed ?? []), ...directConceptIds])) {
+        if (authorizedKcIds.has(kcId) || (attributed?.includes(kcId) && eventKcOutcome({ criteria }, kcId) === 'unknown')) continue;
+        const fact = await openFactOrNull(read, factId(kcId), { mode: 'following' }, unavailable);
+        if (!fact || fact.ref.id !== kcId) continue;
+        authorizedKcIds.add(fact.ref.id);
+        targets.push({ conceptId: fact.ref.id, questionId: factId(ref.id), questionRev: ref.rev, edgeRef: factRefMeta(fact) });
       }
-      const authorizedKcIds = new Set<string>(targets.map(link => link.conceptId));
       const authorizedCriteria = criteria?.flatMap(c => {
         if (!c.kc_links.length) return [c];
         const kept = c.kc_links.filter(link => authorizedKcIds.has(link.kc_id));
@@ -269,18 +276,16 @@ export async function readConceptAttemptEvidence(
         targets, process, outcome,
         {
           itemId: question.id,
-          ...(scoreNorm !== undefined ? { scoreNorm } : {}),
-          ...(errorStage !== undefined ? { errorStage } : {}),
+          ...(scoreNorm != null ? { scoreNorm } : {}),
+          ...(projected?.errorStage ? { errorStage: projected.errorStage } : {}),
           ...(authorizedCriteria?.length ? { criteria: authorizedCriteria } : {}),
           ...(appeal ? { recordedTick: (await listRevisionProvenance(tx, [appeal.ref]))[0]?.tick ?? birth.tick } : {}),
         },
         factRefMeta(paperFact),
         ...(appeal ? [{ ...appeal.ref, type: 'learner.workbookAppealGrade' }, ...appeal.basisRefs] : []),
       );
-      const itemCorrections = (correctionsByAttempt.get(submission.ref.id) ?? []).filter(
-        c => c.data.itemId === question.id && sameWorkbookCorrectionAttempt({ ...c.data, id: c.fact.ref.id }, submission),
-      );
-      for (const { fact: corrFact, data: corr } of itemCorrections) {
+      for (const { fact: corrFact, data: corr } of questionCorrections.get(question.id) ?? []) {
+        if (!sameWorkbookCorrectionAttempt({ ...corr, id: corrFact.ref.id }, submission)) continue;
         const corrTick = (await factBirthTick(tx, corrFact.ref.id)) ?? birth.tick;
         for (const link of targets) {
           attempts.push({

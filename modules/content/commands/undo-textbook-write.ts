@@ -2,7 +2,7 @@ import { defineCommand, type CommandContext, type FactId, type FactWrite, type R
 import { compact, fields, jsonDeepEqual, key, list, pageId, record, revision } from '../views/parse.ts';
 import { restoreSelectedBlocks, sameTextbookBlockPosition } from '../views/textbook-edits.ts';
 import { checkTextbookBasis, parseTextbookPage, textbookPageFrom, verifyTextbookBodyReference, type TextbookPage } from '../views/textbook-page.ts';
-import { pruneTextbookGroupBasis } from './textbook/undo-journal.ts';
+import { readExclusiveGroupBasis } from '../views/textbook-undo-journal.ts';
 
 function checkUndoHead(page: TextbookPage, applied: TextbookPage, blockIds: readonly string[], moveBlockIds: readonly string[]) {
   const blocks = new Map(page.blocks.map(block => [block.id, block]));
@@ -46,7 +46,14 @@ async function undoTextbookWrite(ctx: CommandContext, {
     checkUndoHead(rev === expectedRev ? page : textbookPageFrom(await ctx.read.fact(id, { mode: 'pinned', rev: rev as Revision })), applied, blockIds, moveBlockIds);
   }
   let restored = blockIds ? restoreSelectedBlocks(page, previous, blockIds, moveBlockIds) : previous;
-  if (pruneGroupBasis && blockIds) restored = await pruneTextbookGroupBasis(ctx.read, snapshot.ref, previous, applied, restored, appliedRev, blockIds);
+  if (pruneGroupBasis && blockIds) {
+    const isExclusive = await readExclusiveGroupBasis(ctx.read, snapshot.ref, previous, applied, restored, appliedRev, blockIds);
+    if (isExclusive) {
+      const { basis, ...pageWithoutBasis } = restored;
+      const retained = basis?.filter(entry => !isExclusive(entry));
+      restored = retained?.length ? { ...pageWithoutBasis, basis: retained } : pageWithoutBasis;
+    }
+  }
   await checkTextbookBasis(ctx.read, restored.basis ?? []);
   const active = new Set(restored.blocks.map(block => block.id));
   const retiredBlockIds = [...new Set([

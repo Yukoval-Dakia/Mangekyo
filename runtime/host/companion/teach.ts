@@ -16,7 +16,7 @@ import { createTurnWitnessLedger } from '@mangekyo/teaching/turn-witness';
 import { canonicalJsonString, manifestFactInputs, storeSettledValue } from '@mangekyo/kernel';
 import {
   derivationId, factId, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError, listEffectLabels, listFactIds,
-  parseManifest, readCurrentFactValues, readDerivationSlot, readEffectiveDerivation, readFactOrigin,
+  listLiveFactRows, parseManifest, readDerivationSlot, readEffectiveDerivation, readFactOrigin,
   recipientId as makeRecipientId, revalidateManifest, stableId, turnOnlyPurpose, type Db, type DbTransaction,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type Json, type Manifest, type ReadTransaction,
   type StudyMethodTemplateWire, type Tick,
@@ -42,7 +42,7 @@ import {
 import { requiresAccountConfirmation, sameRoute, workspaceGrantChecker, workspaceRouteRevision } from '../core/harness.ts';
 import {
   confirmedTeachingMethod, intakeIdFor, learningToolsMethod, methodName, modelRecipientId, purpose, slotType, sourceId,
-  storageRead, studioHost, studioLearner, teachingRead,
+  storageRead, studioHost, studioLearner, teachingRead, toWitness,
 } from '../core/identity.ts';
 import { attachmentCurrent } from '../core/reading.ts';
 import { failTeachingWorkHost, isTurnCancelled, registerActiveTurn, releaseActiveTurn } from '../core/session-effects.ts';
@@ -100,11 +100,14 @@ const asStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
 
 async function activeRefusal(tx: ReadTransaction, jit: boolean, now: number): Promise<boolean> {
   if (jit) return true;
-  const ids = await listFactIds(tx, { types: ['companion.claim'] });
-  const claims = ids.length ? (await readCurrentFactValues(tx, ids)).map(r => ({ id: r.id, data: asObj(r.value) })) : [];
+  const claims = (await listLiveFactRows(tx, { types: ['companion.claim'] })).map(r => ({ id: r.id, data: asObj(r.data) }));
+  const replaced = new Set(claims.flatMap(({ id, data }) => {
+    const previous = asStr(asObj(data.supersedes).id);
+    return previous && previous !== id ? [previous] : [];
+  }));
   return claims.some(({ id, data }) => {
     if (data.category !== 'refusal' || data.authority !== 'directive' || data.action === 'forget') return false;
-    if (claims.some(sf => sf.id !== id && asStr(asObj(sf.data.supersedes).id) === id)) return false;
+    if (replaced.has(id)) return false;
     const validUntil = asStr(data.valid_until);
     if (validUntil !== undefined && (!Number.isFinite(Date.parse(validUntil)) || Date.parse(validUntil) <= now)) return false;
     const reopen = asObj(asObj(data.refusal).reopen_condition);
@@ -118,16 +121,13 @@ async function activeRefusal(tx: ReadTransaction, jit: boolean, now: number): Pr
 
 async function reentry(tx: ReadTransaction, slotKey: string, historyLength: number, now: number): Promise<boolean> {
   if (historyLength > 0) return false;
-  const ids = (
-    await listFactIds(tx, {
-      types: ['activity.workbookAttempt', 'activity.studyRecord', 'activity.retentionPosttestSubmission'],
-      order: 'created_desc_id_desc',
-    })
-  ).filter(id => id !== slotKey);
-  if (!ids.length) return false;
-  const values = new Map((await readCurrentFactValues(tx, ids)).map(r => [r.id, asStr(asObj(r.value).submittedAt)]));
-  const latest = ids
-    .map(id => ({ id, at: values.get(id) }))
+  const attempts = await listLiveFactRows(tx, {
+    types: ['activity.workbookAttempt', 'activity.studyRecord', 'activity.retentionPosttestSubmission'],
+    order: 'created_desc_id_desc',
+  });
+  const latest = attempts
+    .filter(row => row.id !== slotKey)
+    .map(row => ({ id: row.id, at: asStr(asObj(row.data).submittedAt) }))
     .filter((e): e is { id: FactId; at: string } => e.at !== undefined)
     .slice(0, 8)
     .map(e => ({ id: e.id, ms: Date.parse(e.at) }))
@@ -229,22 +229,21 @@ export async function loadTeachingCraft(tx: ReadTransaction, input: TeachingCraf
   const carePaused = input.carePause?.paused
     ? await input.carePause.paused(tx)
     : (await readCarePause(storageRead(tx), factId(input.carePauseId))).active;
+  const mayStartCold = input.historyLength === 0 && !input.hasCurrentObject && !input.hasContextMaterial && !input.hasJitEvidence;
   const [sealed, refusal, returned, noHistory, studyMethodTemplate, evidence] = await Promise.all([
     sealedAssessment(tx, input.referenceIds, { includeClassroom: false, filterUlids: false }),
     activeRefusal(tx, input.hasJitRefusal, now),
     carePaused ? false : reentry(tx, input.slotKey, input.historyLength, now),
-    emptyHistory(tx, input.slotKey),
+    mayStartCold && emptyHistory(tx, input.slotKey),
     input.classroom ? classroomTemplate(tx, input.classroomId, input.sessionId) : undefined,
     loadCraftEvidence(tx, input.referenceIds),
   ]);
-  const coldStart =
-    input.historyLength === 0 && !input.hasCurrentObject && !input.hasContextMaterial && !input.hasJitEvidence && noHistory;
   return {
     ...(carePaused ? { carePaused: true } : {}),
     ...(sealed ? { sealedAssessment: true } : {}),
     ...(refusal ? { hasActiveRefusal: true } : {}),
     ...(returned ? { reentryTriggered: true } : {}),
-    coldStartEmpty: coldStart, hasCurrentObject: input.hasCurrentObject, historyTurnCount: input.historyLength,
+    coldStartEmpty: noHistory, hasCurrentObject: input.hasCurrentObject, historyTurnCount: input.historyLength,
     ...(studyMethodTemplate ? { studyMethodTemplate } : {}),
     ...evidence,
   };
@@ -281,6 +280,8 @@ export async function teach(
   let currentObject: OpenedCurrentLearningObject | undefined;
   let jit: Awaited<ReturnType<typeof prepareFirstTurnJit>>;
   let learningMemory: MemoryPacket | undefined;
+  // Rendered context is evidence for this reply, never an implicit source for a learner-requested write.
+  let contextInputs: readonly ReturnType<typeof workspaceInput>[] = [];
   let memoryScene: 'companion_turn' | 'classroom_prep' = 'companion_turn';
   let memoryTurn: string | undefined;
   let checkTurnAccount: (() => Promise<boolean>) | undefined;
@@ -341,9 +342,16 @@ export async function teach(
       for (const { slot } of ledger.assessments.values()) if (!(await workspaceAssessmentBasis(tx, slot, maySend))) stale();
       if (!(await verifyRetentionBases(tx, ledger.retention.values(), maySend))) stale();
     }
-    const manifest = parseManifest({
-      version: 1, learner, purpose: turnPurpose, gatherTick: await host.clock(tx), inputs: [...ledger.inputs.values()],
-    });
+    const gatherTick = await host.clock(tx);
+    const inputs = new Map([...ledger.inputs.values()].map(input => [canonicalJsonString(input), input]));
+    if (turnPurpose === purpose) {
+      for (const input of contextInputs) inputs.set(canonicalJsonString(input), input);
+    } else if (contextInputs.length) {
+      // The private turn has a distinct purpose. Recheck permitted style and safety context separately.
+      const style = parseManifest({ version: 1, learner, purpose, gatherTick, inputs: contextInputs });
+      if (!(await teachingMemoryBasis(tx, style, slotKey, maySend))) stale();
+    }
+    const manifest = parseManifest({ version: 1, learner, purpose: turnPurpose, gatherTick, inputs: [...inputs.values()] });
     const evidence = await teachingMemoryBasis(tx, manifest, slotKey, maySend);
     if (!evidence || !(await questionReceiptsCurrent(tx, slotKey, use))) stale();
     return { manifest, resources, usesRadarTodo: evidence!.usesRadarTodo };
@@ -552,8 +560,13 @@ export async function teach(
               `位置=${scratch.title}`, `区域=${scratch.cropMode === 'lasso' ? '套索局部' : '有效墨迹'}`, `笔数=${scratch.strokeCount}`,
               ...(scratch.questionId ? [`questionId=${scratch.questionId}`] : []), ...(scratch.blockId ? [`blockId=${scratch.blockId}`] : []),
             ].join('；');
-            return host.snapshot(tx =>
+            const preferences = jit?.sentPreferences ?? learningMemory?.sentPreferences ?? [];
+            const context = await host.snapshot(tx =>
               createLearnerContextAssembler(tx, {
+                alreadyInPrompt: [
+                  ...preferences,
+                  ...(!submission.classroom && submission.answer ? [{ ...toWitness(turn, 'following'), text: submission.answer }] : []),
+                ],
                 candidates: scratch ? [{
                   blockId: 'B4', provenance: 'turn_confirmed', priority: 4, regionMaxTokens: 160, basis: [],
                   text: `临时手写草稿当步答疑上下文（${scope}）：仅围绕当前卡步提供非剧透启发引导，绝不给出完整解答或最终答案，不判分、不阻塞继续做题；临时草稿未沉淀入原件库。`,
@@ -570,6 +583,10 @@ export async function teach(
                 timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
               }),
             );
+            contextInputs = context.witnesses.map(workspaceInput);
+            if (contextInputs.length) ledger.markWorkspaceDispatch();
+            context.witnesses.forEach(ledger.trackExternal);
+            return context;
           },
           loadTeachingCraft: context =>
             host.snapshot(tx =>

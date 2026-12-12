@@ -24,10 +24,6 @@ export type RecallItem<W> = { value: Json; sent: SentWitness<W>[]; basis?: W[]; 
 export type RecallRegions<W> = Map<MemoryRegion, RecallItem<W>[]>;
 type Digest = (text: string) => string;
 
-const regionPage = <W extends RecallWitness>(region: MemoryRegion, start: number, candidates: readonly RecallItem<W>[], digest: Digest): RegionPage => ({
-  region, start, basisDigest: digest(JSON.stringify(candidates.map(item => [item.sent, item.basis ?? []]))),
-});
-
 export function recallRegions(intent: MemoryIntent, maxBytes: number, expand?: RegionPage) {
   if (!Number.isInteger(maxBytes) || maxBytes < 1024 || maxBytes > 16_384) throw new Error('记忆预算须在 1–16 KiB。');
   const available: readonly MemoryRegion[] = REGIONS_BY_INTENT[intent];
@@ -43,11 +39,18 @@ export function recallPacket<W extends RecallWitness>(
 ) {
   const metadata = (extraOmissions ?? []).map(({ cause, count }): Omission => ({ region: 'keypoints', reason: 'unknown', cause, count }));
   const packMax = maxBytes - (automatic && metadata.length ? Buffer.byteLength(JSON.stringify(metadata)) : 0);
-  const withheld: readonly MemoryRegion[] | undefined = automatic ? regions.filter(r => r !== 'keypoints') : undefined;
   const bundle: ContextBundle = { intent, data: {}, omitted: [] };
   const selected: RecallItem<W>[] = [];
 
-  if (page && regionPage(page.region, page.start, results.get(page.region) ?? [], digest).basisDigest !== page.basisDigest) {
+  const digests = new Map<MemoryRegion, string>();
+  const regionPage = (region: MemoryRegion, start: number): RegionPage => {
+    if (!digests.has(region)) {
+      const witnesses = (results.get(region) ?? []).map(item => [item.sent, item.basis ?? []]);
+      digests.set(region, digest(JSON.stringify(witnesses)));
+    }
+    return { region, start, basisDigest: digests.get(region)! };
+  };
+  if (page && regionPage(page.region, page.start).basisDigest !== page.basisDigest) {
     bundle.omitted.push({ region: page.region, reason: 'basis_stale' });
   } else {
     for (const region of regions) {
@@ -55,16 +58,16 @@ export function recallPacket<W extends RecallWitness>(
       const start = page?.start ?? 0;
       bundle.omitted.push(start >= candidates.length
         ? { region, reason: 'unknown' }
-        : { region, reason: 'budget', expand: regionPage(region, start, candidates, digest) });
+        : { region, reason: 'budget', expand: regionPage(region, start) });
     }
     for (const region of regions) {
-      if (withheld?.includes(region)) continue;
+      if (automatic && region !== 'keypoints') continue;
       const candidates = results.get(region) ?? [];
       const items: Json[] = [];
       for (let i = page?.start ?? 0; i < candidates.length; i += 1) {
         const entry = candidates[i]!;
         const rest = bundle.omitted.filter(item => item.region !== region);
-        if (i + 1 < candidates.length) rest.push({ region, reason: 'budget', expand: regionPage(region, i + 1, candidates, digest) });
+        if (i + 1 < candidates.length) rest.push({ region, reason: 'budget', expand: regionPage(region, i + 1) });
         const data = { ...bundle.data, [region]: [...items, entry.value] };
         if (Buffer.byteLength(JSON.stringify({ ...bundle, data, omitted: rest })) > packMax) break;
         items.push(entry.value);

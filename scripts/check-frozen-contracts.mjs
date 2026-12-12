@@ -1,42 +1,111 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
+import ts from 'typescript';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const CODE_REEXPORT_EXT = /\.(?:[cm]?[jt]sx?)$/i;
-const REEXPORT_STMT_RE =
-  /^export\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]\s*;?$/;
+// MAN-239. This inventory documents reviewed gaps, never substitutes for a digest.
+const REVIEWED_GAPS = new Map([
+  ['index.ts', '.'], ['answer-control.ts', './answer-control'], ['skill-spec.ts', './skill-spec'],
+  ['agent-harness.ts', './agent-harness'], ['json-repair.ts', './json-repair'], ['source-ref.ts', './source-ref'],
+]);
 
-function normalizeRel(relPath) {
-  return relPath.split(path.sep).join('/');
-}
-
-function stripLineComments(text) {
-  return text
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(line => line.length > 0 && !line.startsWith('//'));
-}
-
-// Detect pure re-export shim files (e.g. `export * from '../../packages/contracts/wire.ts';`)
-// so freezing a 1-line wrapper can never silently leave the underlying contract unfrozen.
-function findPureReexportTargets(rootDir, relPath, sourceText) {
+function reexportTargets(relPath, sourceText, pureOnly = false) {
   if (!CODE_REEXPORT_EXT.test(relPath)) return [];
-  const statements = stripLineComments(sourceText);
-  if (statements.length === 0) return [];
-  const targets = [];
-  for (const stmt of statements) {
-    const match = REEXPORT_STMT_RE.exec(stmt);
-    if (!match) return [];
-    const spec = match[1];
-    if (spec.startsWith('./') || spec.startsWith('../')) {
-      const resolved = path.resolve(rootDir, path.dirname(relPath), spec);
-      const targetRel = normalizeRel(path.relative(rootDir, resolved));
-      targets.push(targetRel);
+  const file = ts.createSourceFile(relPath, sourceText, ts.ScriptTarget.Latest);
+  const statements = file.statements.filter(node => !ts.isEmptyStatement(node));
+  const forwards = statements.filter(node => ts.isExportDeclaration(node) && node.moduleSpecifier);
+  if (pureOnly && forwards.length !== statements.length) return [];
+  return forwards.flatMap(node => {
+    const spec = node.moduleSpecifier.text;
+    if (spec.startsWith('.')) return [path.posix.join(path.posix.dirname(relPath), spec)];
+    if (spec === '@mangekyo/contracts') return ['packages/contracts/index.ts'];
+    if (spec.startsWith('@mangekyo/contracts/')) return [`packages/contracts/${spec.slice('@mangekyo/contracts/'.length)}.ts`];
+    return relPath.startsWith('packages/contracts/') ? [spec] : [];
+  });
+}
+
+const existingForwards = new Map([
+  ['executors/agent-platform/agent-runner.ts', 'packages/contracts/agent-harness.ts'],
+  ['kernel/src/answer-control-view.ts', 'packages/contracts/answer-control.ts'],
+  ['executors/agent-platform/json-repair.ts', 'packages/contracts/json-repair.ts'],
+]);
+
+async function auditForwards(rootDir, sources, failures) {
+  const scan = async rel => {
+    let entries;
+    try {
+      entries = await readdir(path.join(rootDir, rel), { withFileTypes: true });
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (['dist', 'build', 'node_modules', 'coverage', '.turbo', 'test', 'tests', '__tests__'].includes(entry.name)) continue;
+      const name = rel + '/' + entry.name;
+      if (entry.isDirectory()) await scan(name);
+      else if (entry.isFile() && CODE_REEXPORT_EXT.test(name) && !/\.(?:test|spec)\.[^.]+$/.test(name)) {
+        const internal = name.startsWith('packages/contracts/');
+        const source = await readFile(path.join(rootDir, name), 'utf8');
+        if (!internal && !source.includes('contracts')) continue;
+        for (const target of reexportTargets(name, source)) {
+          const contract = target.startsWith('packages/contracts/') && target.slice('packages/contracts/'.length);
+          const legacyIndex = name === 'packages/contracts/index.ts' && contract !== 'json-repair.ts' && contract !== 'index.ts';
+          const newGap = REVIEWED_GAPS.has(contract) && !legacyIndex && existingForwards.get(name) !== target;
+          if ((internal && !sources.has(contract)) || newGap) {
+            failures.push(`unreviewed contract forwarding path: ${name} -> ${target}`);
+          }
+        }
+      }
+    }
+  };
+  await Promise.all(['packages', 'kernel/src', 'modules', 'executors', 'runtime', 'surfaces'].map(scan));
+}
+
+async function auditContractSources(rootDir, frozen, failures) {
+  const base = 'packages/contracts/';
+  const root = path.join(rootDir, base);
+  const sources = new Set();
+  async function walk(prefix) {
+    for (const entry of await readdir(path.join(root, prefix), { withFileTypes: true })) {
+      if (['dist', 'node_modules', 'coverage', '.turbo'].includes(entry.name)) continue;
+      const name = prefix + entry.name;
+      if (entry.isSymbolicLink()) failures.push(`unexpected symlink in contracts: ${name}`);
+      else if (entry.isDirectory()) await walk(name + '/');
+      else if (CODE_REEXPORT_EXT.test(name) && !/\.(?:test|spec)\.[^.]+$/.test(name)) sources.add(name);
     }
   }
-  return targets;
+  try {
+    await walk('');
+  } catch (error) {
+    if (error.code === 'ENOENT' && error.path === root) return [];
+    throw error;
+  }
+  await auditForwards(rootDir, sources, failures);
+  const unfrozen = [...sources].filter(file => !frozen.has(base + file)).sort();
+  for (const file of unfrozen) {
+    if (!REVIEWED_GAPS.has(file)) failures.push(`unfrozen contract source: ${base}${file}`);
+  }
+  const checkTarget = (key, target) => {
+    if (target && typeof target === 'object') {
+      for (const value of Object.values(target)) checkTarget(key, value);
+      return;
+    }
+    const file = typeof target === 'string' && target.startsWith('./') ? target.slice(2) : '';
+    if (!sources.has(file) || (!frozen.has(base + file) && REVIEWED_GAPS.get(file) !== key))
+      failures.push(`unreviewed contract export ${key} -> ${target}`);
+  };
+  const manifest = await readFile(path.join(root, 'package.json'), 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (manifest) {
+    const exports = JSON.parse(manifest).exports;
+    if (!exports || typeof exports !== 'object' || Array.isArray(exports)) failures.push('expected explicit contracts package exports');
+    else for (const [key, target] of Object.entries(exports)) checkTarget(key, target);
+  }
+  return unfrozen.map(name => base + name);
 }
 
 export async function checkFrozenContracts(rootDir) {
@@ -81,7 +150,7 @@ export async function checkFrozenContracts(rootDir) {
   }
 
   for (const [relPath, text] of loadedTexts) {
-    const targets = findPureReexportTargets(rootDir, relPath, text);
+    const targets = reexportTargets(relPath, text, true);
     for (const targetRel of targets) {
       if (!seen.has(targetRel)) {
         failures.push(
@@ -91,12 +160,14 @@ export async function checkFrozenContracts(rootDir) {
     }
   }
 
-  return { ok: failures.length === 0, verified: seen.size, failures };
+  const unfrozen = await auditContractSources(rootDir, seen, failures);
+  return { ok: failures.length === 0, verified: loadedTexts.size, failures, unfrozen };
 }
 
 async function main() {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const result = await checkFrozenContracts(root);
+  if (result.unfrozen?.length) console.log(`Unfrozen contract sources (${result.unfrozen.length}): ${result.unfrozen.join(', ')}`);
   if (!result.ok) {
     console.error('check-frozen-contracts: FAIL');
     for (const failure of result.failures) console.error(`  ${failure}`);

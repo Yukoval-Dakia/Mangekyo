@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
   assembleLane2Pairs,
+  liftV2Policy,
+  reopenLiftPairs,
   resolveLiftAttemptPriors,
+  selectCognitionPrior as hostSelectCognitionPrior,
+  type LiftEvidenceReader,
+  type LiftForecastRow,
   type LiftPairAssembly,
 } from '../playbook-lift-runner.ts';
-import { reopenLiftPairs, selectCognitionPrior, type LiftEvidenceReader, type LiftForecastRow } from '../playbook-lift-runner.ts';
-import type { ExplicitPairInput } from '@mangekyo/module-learner/views/intervention-lift';
+import liftSlot from '@mangekyo/module-learner/slots/intervention-lift';
+import { liftAttemptWindow, selectCognitionPrior, type ExplicitPairInput } from '@mangekyo/module-learner/views/intervention-lift';
 import type { RetentionForecast } from '@mangekyo/module-learner/views/retention';
+import { learnerId, type Outcome } from '@mangekyo/kernel';
 import type { FactId, Revision, Tick } from '@mangekyo/kernel/host-api';
 
 let seq = 0;
@@ -23,6 +29,45 @@ function pair(overrides: Partial<LiftPairAssembly> & { deliveredAt: string }): L
   };
 }
 const AS_OF = '2026-02-01T00:00:00.000Z';
+
+describe('MAN-91 Lift candidate acceptance', () => {
+  const ctx = { learner: learnerId('01J00000000000000000000000') };
+  const policy = liftV2Policy();
+  const accepted = { ok: true };
+  const invalidV2 = { ok: false, reason: '实证结论不是 v2 判定摘要。' };
+  const missing = { ok: false, reason: '实证结论缺少判定摘要。' };
+  const decisions = (candidate: Outcome<unknown>) => [
+    policy.slot.accept?.(ctx, candidate, null),
+    liftSlot.accept?.(ctx, candidate, null),
+  ];
+
+  it('accepts unknown and every v2 verdict in both paths', () => {
+    expect(policy.deriver).toBe('learner/intervention-lift@2');
+    expect(policy.slot.type).toBe('learner.interventionLift');
+    expect(liftSlot.key({ playbookId: 'book', version: 2 })).toBe('["book",2]');
+    expect(decisions({ kind: 'unknown', reason: 'insufficient evidence' })).toEqual([accepted, accepted]);
+    for (const verdict of ['verified', 'anti_verified', 'demoted', 'stale_review', 'inconclusive']) {
+      expect(decisions({ kind: 'value', value: { summary: { verdict } } }), verdict).toEqual([accepted, accepted]);
+    }
+  });
+
+  it('admits v1 and unrecognised summary verdicts only for sealed history', () => {
+    const v1 = { verdict: 'positive', pairedMean: 0.8, interval: [0.1, 1] };
+    for (const value of [v1, { ...v1, summary: null }, { summary: { verdict: 'positive' } }, { summary: { verdict: null } }]) {
+      expect(decisions({ kind: 'value', value }), JSON.stringify(value)).toEqual([invalidV2, accepted]);
+    }
+  });
+
+  it('rejects malformed or incomplete outcomes with the original reason for each path', () => {
+    const invalid = [
+      null, 'verified', [], {}, { summary: null }, { summary: {} }, { summary: Object.assign([], { verdict: 'verified' }) },
+      { verdict: 'positive', pairedMean: 0 }, { pairedMean: 0, interval: [] }, { verdict: 'positive', interval: [] },
+    ];
+    for (const value of invalid) {
+      expect(decisions({ kind: 'value', value }), JSON.stringify(value)).toEqual([invalidV2, missing]);
+    }
+  });
+});
 
 describe('assembleLane2Pairs rolling frozen window', () => {
   it('keeps independent transfer scores inside 3-14d and degrades leaked or assisted arms to null in the denominator', () => {
@@ -105,6 +150,10 @@ describe('resolveLiftAttemptPriors', () => {
 });
 
 describe('selectCognitionPrior', () => {
+  it('keeps the host entry point wired to the learner selector', () => {
+    expect(hostSelectCognitionPrior).toBe(selectCognitionPrior);
+  });
+
   const forecast = (key: string, requestedAt: string, observedThrough: string, probability: number): LiftForecastRow => ({
     key,
     id: '01J00000000000000000000001' as never,
@@ -150,6 +199,62 @@ describe('selectCognitionPrior', () => {
     otherItem.forecast.input.target.itemId = 'q2';
     expect(selectCognitionPrior([otherItem], observation, [])).toBeNull();
   });
+
+  it('uses the request instant inclusively, rejecting invalid requests and throwing on an invalid submission', () => {
+    const latest = forecast('latest', '2026-01-10T09:00:00+09:00', '0', 0);
+    const earlier = forecast('earlier', '2026-01-09T23:59:59.999Z', '19', 1);
+    const invalid = forecast('invalid', 'invalid', '19', 0.9);
+    const rows = [earlier, invalid, latest];
+    expect(selectCognitionPrior(rows, observation, [])).toBe(latest);
+    expect(rows).toEqual([earlier, invalid, latest]);
+    expect(() => selectCognitionPrior([], { ...observation, submittedAt: 'invalid' }, [])).toThrow('Lift 证据时刻无效。');
+  });
+
+  it('breaks equal-key ties by derivation id after exact decimal tick ordering', () => {
+    const at = observation.submittedAt;
+    const obs = { ...observation, admittedAt: '9007199254740994' as Tick };
+    const first = forecast('b', at, '9007199254740993', 0.5);
+    const second = { ...first, id: '01J00000000000000000000002' as LiftForecastRow['id'] };
+    const older = forecast('a', at, '9007199254740992', 0.6);
+    const malformed = forecast('a', at, '09007199254740993', 0.4);
+    expect(selectCognitionPrior([older, second, malformed, first], obs, [])).toBe(first);
+  });
+
+  it('requires the frozen paper revision, same-item condition, trigger concept and a valid cognition probability', () => {
+    const row = forecast('a', observation.submittedAt, '1', 0.25);
+    const target = row.forecast.input.target;
+    target.dimensions = { kcId: 'k1' };
+    expect(selectCognitionPrior([row], observation, ['k2'])).toBeNull();
+    const select = () => selectCognitionPrior([row], observation, ['k1']);
+    expect(select()).toBe(row);
+    target.paper.rev = 2 as Revision;
+    expect(select()).toBeNull();
+    target.paper.rev = observation.paperRev;
+    target.condition = 'variant';
+    expect(select()).toBeNull();
+    target.condition = 'same-item';
+    row.forecast.method.version = '6';
+    expect(select()).toBeNull();
+    for (const probability of [NaN, -0.1, 1.1]) {
+      const invalid = forecast('a', observation.submittedAt, '1', probability);
+      expect(selectCognitionPrior([invalid], observation, [])).toBeNull();
+    }
+  });
+});
+
+it('matches only trigger concepts in the inclusive 1–21 day window through the observation cutoff', () => {
+  const exposed = Date.parse('2026-01-01T00:00:00Z');
+  const window = liftAttemptWindow(exposed, Date.parse(AS_OF), ['k1']);
+  expect(window.from).toBe('2026-01-02T00:00:00.000Z');
+  expect(window.through).toBe('2026-01-22T00:00:00.000Z');
+  expect(window.matches({ submittedAt: window.from, concepts: ['k1'] })).toBe(true);
+  expect(window.matches({ submittedAt: window.through, concepts: ['k2', 'k1'] })).toBe(true);
+  expect(window.matches({ submittedAt: window.from, concepts: ['k2'] })).toBe(false);
+  expect(window.matches({ submittedAt: '2026-01-01T23:59:59.999Z', concepts: ['k1'] })).toBe(false);
+  expect(window.matches({ submittedAt: '2026-01-22T00:00:00.001Z', concepts: ['k1'] })).toBe(false);
+  const earlier = liftAttemptWindow(exposed, Date.parse(window.from), ['k1']);
+  expect(earlier.matches({ submittedAt: window.through, concepts: ['k1'] })).toBe(false);
+  expect(() => window.matches({ submittedAt: 'invalid', concepts: [] })).toThrow('Lift 证据时刻无效。');
 });
 
 describe('reopenLiftPairs prospective linkage', () => {
@@ -157,4 +262,24 @@ describe('reopenLiftPairs prospective linkage', () => {
     const reader = {} as LiftEvidenceReader;
     expect(await reopenLiftPairs(reader, [])).toBeNull();
   });
+});
+
+it('keeps the first valid linkage, sorts identities, and scores closed boundaries independently', () => {
+  const deliveredAt = '2026-01-10T00:00:00Z';
+  const baseline = { submission: ref(), occurredAt: deliveredAt, score: .5, independent: true };
+  const posttest = { ...baseline, submission: ref(), occurredAt: '2026-01-13T00:00:00Z', novelty: 'isomorphic' as const };
+  const first = pair({ deliveredAt, baseline, posttest });
+  const second = pair({ deliveredAt, baseline: null, posttest: { ...posttest, occurredAt: '2026-01-24T00:00:00Z' } });
+  const wrong = { ...first, posttest: { ...posttest, comparisonKey: 'other' } };
+  const duplicate = { ...first, posttest: null };
+  const result = assembleLane2Pairs([second, wrong, first, duplicate], AS_OF);
+  expect(result).toEqual([
+    { intervention: first.intervention, deliveredAt, baseline: { ...baseline, score: null }, posttest },
+    { intervention: second.intervention, deliveredAt, baseline: null, posttest: second.posttest },
+  ]);
+  for (const occurredAt of ['2026-01-12T23:59:59.999Z', '2026-01-24T00:00:00.001Z', 'bad']) {
+    const [out] = assembleLane2Pairs([{ ...first, posttest: { ...posttest, occurredAt } }], AS_OF);
+    expect(out?.posttest?.score).toBeNull();
+  }
+  expect(() => assembleLane2Pairs([], 'bad')).toThrow('实证时刻无效。');
 });

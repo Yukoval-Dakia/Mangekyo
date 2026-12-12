@@ -3,13 +3,11 @@ import type { RecallPacket } from '@mangekyo/contracts/recall';
 import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
-import { readFactCollection, readValueRevisions } from '@mangekyo/kernel/host-api';
-import { readCommandProposals, readRecordedCommand } from '@mangekyo/kernel/host-api';
-import { gatherSnapshot } from '@mangekyo/kernel/host-api';
 import {
+  gatherSnapshot, readCommandProposals, readFactCollection, readRecordedCommand, readValueRevisions,
   commandId, createBusScope, factId, FactReadDeniedError, isFactNotFound, isFactReadDenied, isFactUnavailable, listFactsStatus,
   mapKernelError, readable, readFactCommandBirth, stableId, type CommandHooks, type Db, type FactSnapshot, type Json,
-  type ReadTransaction, type Revision,
+  type LoadedModule, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { readGoal, readTasks } from '@mangekyo/module-activity/views/learning-overview';
@@ -17,7 +15,7 @@ import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-act
 import { organizerNoteType, prepareOrganizerNote } from '@mangekyo/module-activity/views/organizer-values';
 import { organizerNoteView } from '@mangekyo/module-activity/views/organizer-note';
 import { isSourceFactId, parseLearningReference, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { allowsPurpose, tryOr } from '@mangekyo/module-activity/views/validation';
 import {
   capturedPaperPlanning, collectPendingCorrectionSources, factSubmittedAt, todayCompletion, todayPaper, todaySettings,
   visibleIntakeRepractice,
@@ -48,11 +46,10 @@ import {
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '@mangekyo/module-plan/views/asymmetric-recipe';
 import { applyCampaignPhaseGate } from '@mangekyo/module-plan/views/campaign-arc';
 import { projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnReceipt } from '@mangekyo/module-plan/views/campaign-and-micro';
-import saveRule from '@mangekyo/module-plan/commands/save-rule';
-import setGoalStatus from '@mangekyo/module-plan/commands/set-goal-status';
+import type { GatherContext, Tick } from '@mangekyo/kernel';
 import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
-import planTodayDeriver from '@mangekyo/module-plan/derivers/today';
-import { deriveExamTaper, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
+import todaySlot from '@mangekyo/module-plan/slots/today';
+import { deriveExamTaper, examTaperReviewTopics, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
 import type { GoalStatus } from '@mangekyo/module-plan/views/goal-values';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
@@ -71,11 +68,12 @@ import {
   resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
 } from '@mangekyo/module-plan/views/today-extras';
 import {
-  projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration, type PlanCandidate,
+  planTodayDeriver as todayName, projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates,
+  todayDuration, type PlanCandidate, type TodayInput, type planToday,
 } from '@mangekyo/module-plan/views/today';
 import { applyTriageToCandidates } from '@mangekyo/module-plan/views/triage-policy';
 import {
-  countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord, type MicroDrillProgressRecord,
+  countStabilizedMicrocardsByDrip, type MicroDrillProgressRecord,
 } from '@mangekyo/module-plan/views/micro-drill';
 import { projectVocabDeckPractice } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehearsal';
@@ -86,30 +84,25 @@ import type { WorkspaceWitness } from '../core/context.ts';
 import {
   clientRequest, endpointCommand, endpointRequestId, isRequestError, openStudioEndpointHost, RequestError, requestError,
 } from '../core/endpoint-kit.ts';
-import { parseRequest, purpose, purposeReader, studioHost, studioLearner, studioModule } from '../core/identity.ts';
+import {
+  loadedCommandSchema, loadedDeriver, parseRequest, purpose, purposeReader, studioHost, studioLearner, studioModule,
+} from '../core/identity.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { createLearnerContextAssembler } from './learner-context.ts';
 import { readKnowledgeSources, type SourceAccess, type WorkspaceSourceRecipient } from './source-read.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
 const validate = <I, V>(parse: (input: I) => V, input: I): V => parseRequest(() => parse(input), '内容格式无效。');
-const todayFactTypes = [
+const candidateFactTypes = [
   planRuleType, materialType, intakeFactType, studyTurnType, workbookPaperType,
-  workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType, captureSourceType,
-  cognitiveRebuttalType,
+  workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType, cognitiveRebuttalType,
 ];
-const isTeaching = (fact: FactSnapshot) => fact.purpose.includes('teaching') || fact.purpose.includes('all');
+const todayFactTypes = [...candidateFactTypes, captureSourceType];
+const isTeaching = (fact: FactSnapshot) => allowsPurpose(fact.purpose, purpose);
 const hasAnxiousSession = (rules: readonly PlanRule[], day: string, at: string) =>
   rules.some(r => r.kind === 'session' && r.condition === 'anxious' && r.date === day && r.expiresAt > at);
 const recallTopic: Readonly<Record<PlanCandidate['kind'], string>> = {
   review: '复习巩固', probe: '诊断练习', counterexample: '反例辨析',
   exam: '试卷复盘', recovery: '薄弱点补救', lesson: '新课预习',
-};
-const tryOr = <T>(fn: () => T): T | undefined => {
-  try {
-    return fn();
-  } catch {
-    return undefined;
-  }
 };
 
 let sharedOrganizerPythonHost: PythonDeriverHost | undefined;
@@ -155,6 +148,11 @@ export function openOrganizer(
   carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> },
   noModel?: () => Promise<boolean>, now = () => new Date().toISOString(),
 ) {
+  const saveRule = loadedCommandSchema(plan, 'plan.saveRule');
+  const setGoalStatus = loadedCommandSchema(plan, 'plan.setGoalStatus');
+  const planTodayDeriver = loadedDeriver<
+    (ctx: GatherContext) => Promise<TodayInput>, TodayInput & { observedThrough: Tick }, ReturnType<typeof planToday>
+  >(plan, `${todayName}@1`, todaySlot.type);
   const host = openStudioEndpointHost(db);
   const strategic = openStrategicAlignment(db, { now });
   const access = { callerPurpose: storagePurpose, maySend: () => true };
@@ -187,27 +185,318 @@ export function openOrganizer(
     for await (const fact of readFactCollection(tx, host.read(tx, storagePurpose), [planRuleType])) out.push(planRule(fact.value));
     return out;
   };
-  const loadOfflineContext = async (params: URLSearchParams) => {
-    const { policy, graphSources, ...offline } = await host.snapshot(async tx => {
-      const { dayOf, ...settings } = calendar(params);
+  async function gatherToday(
+    tx: ReadTransaction, params: URLSearchParams, settings: ReturnType<typeof calendar>,
+    offline?: {
+      flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>;
+      graphSources: ReturnType<typeof collectGraphConceptSources>;
+      assembled: Awaited<ReturnType<typeof assembleTodayC5>>; signals: TodayC5Signals;
+    },
+  ) {
+    const alignment = await strategic.getAlignmentInTx(tx, params, settings.now).catch(() => null);
+    const paused = (await carePause?.paused(tx)) === true;
+    const { dayOf, ...restSettings } = settings;
+    const [durationParam, rawMode] = [params.get('duration'), params.get('mode')];
+    const tomorrowTarget = offline ? null : tryOr(() => tomorrowWarmupDay(restSettings.now, restSettings.timeZone)) ?? null;
+    type Goal = { id: string; rev: number; text: string | null; status: GoalStatus };
+    let goal: Goal | null = null;
+    let hostView!: TodayHostView;
+    let assembled!: Awaited<ReturnType<typeof assembleTodayC5>>;
+    let c5Signals!: TodayC5Signals;
+    let recallMeta: Pick<RecallPacket, 'receipt' | 'degraded' | 'omissions'> | undefined;
+    let tomorrowCandidates: PlanCandidate[] = [];
+    let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
+    let stableExamTopics: readonly string[] = [];
+    let graphSources!: ReturnType<typeof collectGraphConceptSources>;
+    const [rules, returnReceipts, examCorrections, previousCompletions]: [
+      { id: string; rev: Revision; data: PlanRule }[], PostExamReturnReceipt[],
+      NonNullable<PostExamAutopsyInput['corrections']>[number][], { submittedAt: string; title: string }[],
+    ] = [[], [], [], []];
+
+    const day = dayOf(restSettings.now);
+    const previousDay = new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+    const pendingFacts: FactSnapshot[] = [];
+    const microRecords: MicroDrillProgressRecord[] = [];
+    const [completed, tomorrowCompleted] = [new Set<string | null>(), new Set<string | null>()];
+    const materials = new Map<string, FactSnapshot>();
+    const paperById = new Map<string, FactSnapshot>();
+    const attemptsById = new Map<string, FactSnapshot>();
+    const lastCompletedByTrack: Parameters<typeof collectTrackCompletionFromFact>[0] = {};
+    let latestActivityAt: string | undefined;
+    let [texts, stems] = ['', ''];
+    const firstIntake = new Map<string, ReturnType<typeof intakeDocument> | null>();
+
+    function recordCompletion(fact: FactSnapshot) {
+      const submittedAt = factSubmittedAt(fact.value);
+      const submittedDay = submittedAt && dayOf(submittedAt);
+      if (tomorrowTarget && submittedDay === tomorrowTarget.day)
+        tomorrowCompleted.add(todayCompletion(fact, tomorrowTarget.day, dayOf));
+      else completed.add(todayCompletion(fact, day, dayOf));
+      if (submittedAt && submittedAt > (latestActivityAt ?? '')) latestActivityAt = submittedAt;
+      if (offline) return;
+      if (fact.type === workbookAttemptType) attemptsById.set(fact.ref.id, fact);
+      const parsed = collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
+      if (parsed) microRecords.push(parsed);
+      if (!submittedAt || submittedDay !== previousDay) return;
+      const title = fact.type === workbookAttemptType
+        ? (fact.value as { paper?: { title?: unknown } }).paper?.title : (fact.value as { title?: unknown }).title;
+      if (typeof title === 'string' && title.trim()) previousCompletions.push({ submittedAt, title: title.trim() });
+    }
+    async function indexFacts(read: GatherContext['read']) {
+      const sealed: { materialId: string; authorized: boolean }[] = [];
+      const types = offline ? candidateFactTypes : todayFactTypes;
+      for await (const fact of readFactCollection(tx, read, types, { pinTypes: [workbookPaperType] })) {
+        if (isCuriosityIsolated(fact)) continue;
+        if (fact.type === planRuleType) {
+          rules.push({ id: fact.ref.id, rev: fact.ref.rev, data: planRule(fact.value) });
+          continue;
+        }
+        if (fact.type === workbookPaperType) {
+          paperById.set(fact.ref.id, fact);
+          if (!paused && stems.length < 2000)
+            stems += ((fact.value as { questions?: readonly { prompt?: unknown }[] }).questions ?? [])
+              .filter((q): q is { prompt: string } => typeof q.prompt === 'string')
+              .map(q => `\n${q.prompt.slice(0, 400)}`).join('');
+        } else if (fact.type === workbookAttemptType || fact.type === studyRecordType) {
+          recordCompletion(fact);
+        } else if (fact.type === materialType) {
+          materials.set(fact.ref.id, fact);
+          const matText = !paused && isTeaching(fact) && texts.length < 2000
+            ? tryOr(() => textMaterial(fact.value).text.slice(0, 2000)) : undefined;
+          if (matText !== undefined) texts += `\n${matText}`;
+        } else if (fact.type === intakeFactType) {
+          const doc = intakeDocument(fact.value);
+          // 首份交入没有教学授权时，不得改取同材料的后续交入。
+          const authorized = isTeaching(fact);
+          if (!firstIntake.has(doc.materialId)) firstIntake.set(doc.materialId, authorized ? doc : null);
+          if (!offline && doc.title.startsWith('【考后封存】')) sealed.push({ materialId: doc.materialId, authorized });
+        } else if (fact.type === captureSourceType) {
+          const src = tryOr(() => sourceEnvelope(fact.value));
+          const returnedAt = src?.recordedAt ?? src?.occurredAt;
+          if (
+            src?.kind === 'paper-return' && returnedAt && src.originals.length === 1 &&
+            src.originals[0]?.blobRef === fact.ref.id
+          ) {
+            returnReceipts.push({
+              materialId: fact.ref.id, returnedAt, teachingAuthorized: isTeaching(fact),
+              originalHref: `/api/materials/${encodeURIComponent(fact.ref.id)}/original`,
+            });
+          }
+        }
+        if (fact.type !== studyRecordType) pendingFacts.push(fact);
+      }
+      for (const { materialId, authorized } of sealed) {
+        const mat = materials.get(materialId);
+        const returnedAt = mat && textMaterial(mat.value).savedAt;
+        if (mat && returnedAt) returnReceipts.push({
+          materialId, returnedAt, teachingAuthorized: authorized && isTeaching(mat),
+          originalHref: `/materials/saved/${encodeURIComponent(materialId)}`,
+        });
+      }
+    }
+
+    async function projectCorrections(
+      read: GatherContext['read'], pendingCorrections: readonly PlanCandidate[], gatheredRules: PlanRule[],
+      flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>,
+    ) {
+      const returnedMaterials = new Set(returnReceipts.filter(r => r.teachingAuthorized).map(r => r.materialId));
+      const pendingByAttempt = new Map<string, Set<string>>();
+      for (const c of pendingCorrections) {
+        const corr = c.pendingCorrection;
+        if (!corr) continue;
+        const set = pendingByAttempt.get(corr.attemptId) ?? new Set<string>();
+        for (const itemId of corr.itemIds) set.add(itemId);
+        if (set.size) pendingByAttempt.set(corr.attemptId, set);
+        const paper = c.open?.kind === 'activity' ? paperById.get(c.open.id) : undefined;
+        const item = corr.itemIds[0];
+        if (!paper || !item || !isTeaching(paper)) continue;
+        const materialId = workbookPaper(paper.value).materialId;
+        if (!materialId || !returnedMaterials.has(materialId)) continue;
+        const attempt = attemptsById.get(corr.attemptId);
+        if (!attempt || workbookAttempt(attempt.value).paper.materialId !== materialId) continue;
+        const available = await readable(() => readFrozenWorkbookRecord(read, attempt).then(() => true)).catch(e =>
+          e instanceof WorkbookSourceMismatch ? false : Promise.reject(e),
+        );
+        if (available) examCorrections.push({
+          materialId, title: c.title,
+          href: `/papers/${paper.ref.id}?${new URLSearchParams({ from: '/today', attempt: corr.attemptId, item })}`,
+        });
+      }
+      if (pendingByAttempt.size) {
+        const stabilized = countStabilizedMicrocardsByDrip(microRecords);
+        faultMicrocardDrips = projectFaultMicrocardDrips(
+          collectSingleConceptFaultWitnesses(flowSnap, pendingByAttempt).map(w => ({
+            ...w, stabilizedCardCount: stabilized.get(`drip:${w.attemptId}:${w.conceptId}`) ?? 0,
+          })),
+          { maxDrips: 4, revokedIds: revokedDripIdsFromRules(gatheredRules) },
+        );
+      }
+    }
+
+    async function projectCandidates(
+      read: GatherContext['read'], gatheredRules: PlanRule[], flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>,
+    ) {
+      if (paused) return [];
+      const storageRead = host.read(tx, storagePurpose);
+      const [captures, vocab, words, assessments, visibleIntakePapers] = await Promise.all([
+        capturedPaperPlanning(pendingFacts, read),
+        nextVocabRehearsal(tx, host.read(tx, purpose), day),
+        readVocabPracticeWords(tx, storageRead, day, { derive: deriveOrganizerCognition, asOf: restSettings.now }),
+        allAssessments(tx),
+        visibleIntakeRepractice(pendingFacts, read),
+      ]);
+      const cutSignals = !captures.freshSources.length ? [] : graphSources.flatMap(source => {
+        const status = source.masteryLevel === 'fragile' ? 'weak' as const
+          : source.masteryLevel === 'developing' ? 'shaky' as const : null;
+        return status ? [{ conceptId: source.id, label: source.title, state: 'observed' as const, status,
+          ...(source.errorStageCount > 0 ? { mistakeLabel: `${source.title}错因` } : {}) }] : [];
+      });
+      const freshSources = captures.freshSources.map(source => {
+        const material = materials.get(source.id);
+        if (!material || !isTeaching(material)) return source;
+        const doc = firstIntake.get(source.id);
+        const text = doc?.extraction.text?.trim() || textMaterial(material.value).text;
+        const pages = doc?.extraction.pageExtractions?.filter(page => page.text.trim())
+          .map(page => ({ page: page.page, text: page.text })) ?? [];
+        const questions = doc?.extraction.drafts?.questions ?? [];
+        const cut = projectFirstCut(sourceGapCutInputForMaterial({
+          materialId: source.id, materialRev: material.ref.rev, title: doc?.title ?? source.title,
+          purpose: material.purpose, text, ...(pages.length ? { pages } : {}), questionCount: questions.length,
+          questionChars: questions.reduce((sum, question) => sum + question.stem.length, 0),
+        }, cutSignals));
+        return cut.status === 'not_applicable' ? source : { ...source, firstCut: cut };
+      });
+      const contextHits = [texts, stems, graphSources.map(s => s.title).join('\n')].map(text => text.slice(0, 2000));
+      const vocabRehearsal = projectVocabDeckPractice({ words, contextHits, day }) ?? (vocab && projectVocabRehearsal(vocab));
+      const corrections = await collectPendingCorrectionSources(pendingFacts, assessments, storageRead);
+      const pendingCorrections = [...projectPendingCorrectionCandidates(corrections), ...captures.pending];
+      if (!offline) await projectCorrections(read, pendingCorrections, gatheredRules, flowSnap);
+      const taper = deriveExamTaper(gatheredRules, day);
+      if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, graphSources);
+      const graphAndBank = projectGraphAndBankCandidates(graphSources, gatheredRules);
+      if (offline && goal) for (const candidate of graphAndBank) candidate.goalId = goal.id;
+      const papers = [...paperById.values()];
+      const forDay = (done: ReadonlySet<string | null>, date: string, at: string) =>
+        projectOrganizerCandidatesForDay(
+          papers, done, date, at, freshSources, pendingCorrections, graphAndBank,
+          fact => todayPaper(fact, done, date, visibleIntakePapers),
+        );
+      const todayCandidates = forDay(completed, day, restSettings.now);
+      if (vocabRehearsal) todayCandidates.push(vocabRehearsal);
+      if (tomorrowTarget) tomorrowCandidates = forDay(tomorrowCompleted, tomorrowTarget.day, tomorrowTarget.startsAt);
+      return todayCandidates;
+    }
+
+    async function planInput({ read, snapshotTick }: GatherContext) {
+      const current = await readGoal(tx, access, read);
+      if (current.state === 'set' && 'witness' in current)
+        goal = { id: current.witness.id, rev: current.witness.rev, text: current.text, status: current.status };
+      await indexFacts(read);
+      const flowSnap = offline?.flowSnap ?? await loadRecordFlowSnapshot(tx);
+      graphSources = offline?.graphSources ?? collectGraphConceptSources(flowSnap, goal?.id);
+      const gatheredRules = rules.map(r => r.data);
+      hostView = resolveTodayHostView(
+        { ...restSettings, day, paused, duration: durationParam, ...(latestActivityAt !== undefined ? { latestActivityAt } : {}) },
+        gatheredRules, goal ? [goal] : [], graphSources,
+      );
+
+      const todayCandidates = await projectCandidates(read, gatheredRules, flowSnap);
+      const includeBuiltinPacks = (
+        params.get('debugPack') === '1' ||
+        process.env.MANGEKYO_DEBUG_OFFLINE_PACK === '1' ||
+        (noModel ? await noModel().catch(() => false) : false)
+      ) && todayCandidates.length === 0;
+      assembled = offline?.assembled ?? await assembleTodayC5(tx, restSettings.now, restSettings.timeZone);
+      c5Signals = offline?.signals ?? extractTodaySignalsFromC5(assembled);
+      const roamState = isRoamModeActive(gatheredRules, day, rawMode, c5Signals);
+      const source = includeBuiltinPacks ? mergePackCandidatesWithCompletion(completed, day) : todayCandidates;
+      let candidates = filterCandidatesByC5Refusals(applyMicroFilter(source, hostView, gatheredRules), c5Signals);
+      if (roamState.active) candidates = applyRoamMode(candidates, true, new Set(hostView.lockedActivityIds)).candidates;
+      if (alignment) {
+        const mapped = candidates.map(c => ({
+          candidate: c, id: c.id, scopeId: c.open?.id ?? c.topic, chapterId: c.topic, kind: c.kind,
+          isNewBlindSpot: c.kind === 'probe' && c.uncertainty?.kind === 'unknown',
+          ...(c.uncertainty?.kind === 'unknown' ? { masteryState: 'unknown' as const } : {}),
+        }));
+        candidates = applySchoolPulseRelief(
+          applyTriageToCandidates(applyCampaignPhaseGate(mapped, alignment.campaignArc).admitted, alignment.triagePolicy).admitted,
+          alignment.schoolPulse,
+        ).kept.map(i => i.candidate);
+      }
+      const retrieval = offline || paused ? undefined : await retrieveStudioContext(
+        tx, {
+          scene: 'today_plan',
+          // The planner may see storage-only titles. Embed activity categories and keep fact IDs local.
+          query: [...new Set(candidates.map(candidate => recallTopic[candidate.kind]))].join(' '),
+          anchors: candidates.map(candidate => candidate.open?.id ?? candidate.id),
+        },
+        'learner',
+        async (inner, request, ports) => {
+          const result = await recallStudy(inner, { ...request, recipient: 'learner' }, ports);
+          const { receipt, degraded, omissions } = result.packet;
+          recallMeta = { receipt, degraded, omissions };
+          return result;
+        },
+        undefined, new Date(restSettings.now),
+      );
+      const contentOrder = retrieval && retrievalContentOrder(candidates, retrieval);
+      return {
+        ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
+        ...(goal ? { goal } : {}), rules: gatheredRules, candidates,
+        ...(contentOrder?.length ? { contentOrder } : {}), includeBuiltinPacks, lastCompletedByTrack,
+        explicitProbeOptIn: params.get('probe') === '1' || params.get('explicitProbeOptIn') === '1',
+        reducedPressure: params.get('reducedPressure') === '1',
+        c5Signals, roamMode: roamState.active, constraints: { budget_min: null, locks: [], deadlines: [] },
+      };
+    }
+    const gathered = await gatherSnapshot(
+      { ...db, snapshot: (_, fn) => fn(tx) },
+      { learner: studioLearner, purpose: storagePurpose },
+      ctx => planTodayDeriver.gather(ctx, planInput),
+    );
+    if (gathered.plan.kind !== 'input') throw new Error('今天的输入未就绪。');
+    const input = gathered.plan.data as Parameters<typeof planTodayDeriver.derive>[0];
+    return {
+      input, stableExamTopics, goal: goal as Goal | null, paused, rawMode, hostView, c5Signals, rules, alignment,
+      graphSources, tomorrowTarget, tomorrowCandidates, faultMicrocardDrips, previousCompletions, returnReceipts, examCorrections,
+      assembled, recallMeta,
+    };
+  }
+
+  const mergeStableTopics = (assets: readonly string[], topics: readonly string[]) =>
+    [...new Set([...assets, ...topics])].slice(0, 3);
+
+  const loadOfflineContext = (params: URLSearchParams) =>
+    host.snapshot(async tx => {
+      const calendarSettings = calendar(params);
+      const { dayOf, ...settings } = calendarSettings;
       const day = dayOf(settings.now);
-      const [signals, flowSnap, rules] = await Promise.all([
-        assembleTodayC5(tx, settings.now, settings.timeZone).then(extractTodaySignalsFromC5),
-        loadRecordFlowSnapshot(tx), readPlanRules(tx),
+      const [assembled, flowSnap, rules] = await Promise.all([
+        assembleTodayC5(tx, settings.now, settings.timeZone), loadRecordFlowSnapshot(tx), readPlanRules(tx),
       ]);
       const graphSources = collectGraphConceptSources(flowSnap);
       const weakTopics = graphSources.filter(c => c.retrievability === null || c.retrievability < 0.7)
         .sort((a, b) => (a.retrievability ?? 0.5) - (b.retrievability ?? 0.5)).slice(0, 6).map(c => ({ id: c.id, title: c.title }));
-      return { day, ...settings, ...signals, weakTopics, policy: deriveExamTaper(rules, day), graphSources };
+      const signals = extractTodaySignalsFromC5(assembled);
+      const offline = { day, ...settings, ...signals, weakTopics };
+      const policy = deriveExamTaper(rules, day);
+      if (!policy || policy.stage === 'exam_day') return offline;
+      const fallbackTopics = policy.scope.slice(0, 3);
+      try {
+        const { input, stableExamTopics } = await gatherToday(tx, params, calendarSettings, { flowSnap, graphSources, assembled, signals });
+        const topics = examTaperReviewTopics(policy, input.candidates);
+        return { ...offline, examTaperTopics: {
+          pocketTopics: topics.pocketTopics.length ? topics.pocketTopics : fallbackTopics,
+          stableTopics: mergeStableTopics(stableExamTopics, topics.stableTopics),
+        } };
+      } catch (error) {
+        console.warn('离线复习主题无法筛选，采用考试范围。', error instanceof RequestError ? error.status : 'unavailable');
+        return { ...offline, examTaperTopics: {
+          pocketTopics: fallbackTopics,
+          stableTopics: policy.stage === 'quiet' ? stableExamAssetTopics(policy, graphSources) : [],
+        } };
+      }
     });
-    if (!policy || policy.stage === 'exam_day') return offline;
-    const p = await organizerApi.today(params).catch(() => null);
-    const examTaperTopics = {
-      pocketTopics: p?.examTaper?.pocketTopics.length ? p.examTaper.pocketTopics : policy.scope.slice(0, 3),
-      stableTopics: p?.examTaper?.stableTopics ?? (policy.stage === 'quiet' ? stableExamAssetTopics(policy, graphSources) : []),
-    };
-    return { ...offline, examTaperTopics };
-  };
 
   async function rehearsal(tx: ReadTransaction, id: unknown, rev: number, params: URLSearchParams) {
     const ref = validate(() => vocabRehearsalRef(id, rev), null);
@@ -244,296 +533,24 @@ export function openOrganizer(
         return { tasks: 'items' in taskOverview ? taskOverview.items : [], notes };
       }),
 
-    today: async (params: URLSearchParams) => {
-      const alignment = await strategic.getAlignment(params).catch(() => null);
-      return host.snapshot(async tx => {
-        const paused = (await carePause?.paused(tx)) === true;
-        const { dayOf, ...restSettings } = calendar(params);
-        const [durationParam, rawMode] = [params.get('duration'), params.get('mode')];
-        const tomorrowTarget = tryOr(() => tomorrowWarmupDay(restSettings.now, restSettings.timeZone)) ?? null;
-        let goal: { id: string; rev: number; text: string | null; status: GoalStatus } | null = null;
-        let hostView!: TodayHostView;
-        let c5Signals!: TodayC5Signals;
-        let contextMeta!: {
-          readonly digest: string; readonly omissions: readonly unknown[]; readonly activeRefusalCount: number;
-          readonly activePreferenceCount: number; readonly totalEstimatedTokens: number;
-        };
-        let recallMeta: Pick<RecallPacket, 'receipt' | 'degraded' | 'omissions'> | undefined;
-        let tomorrowCandidates: Parameters<typeof planTodayDeriver.derive>[0]['candidates'] = [];
-        let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
-        let stableExamTopics: readonly string[] = [];
-        let steadyNoteConcepts: Parameters<typeof buildSteadyStateNote>[0]['concepts'] = [];
-        const [rules, returnReceipts, examCorrections, previousCompletions]: [
-          { id: string; rev: Revision; data: PlanRule }[], PostExamReturnReceipt[],
-          NonNullable<PostExamAutopsyInput['corrections']>[number][], { submittedAt: string; title: string }[],
-        ] = [[], [], [], []];
-
-        const gathered = await gatherSnapshot(
-          { ...db, snapshot: (_, fn) => fn(tx) },
-          { learner: studioLearner, purpose: storagePurpose },
-          ctx =>
-            planTodayDeriver.gather(ctx, async ({ read, snapshotTick }) => {
-              const current = await readGoal(tx, access, read);
-              if (current.state === 'set' && 'witness' in current)
-                goal = { id: current.witness.id, rev: current.witness.rev, text: current.text, status: current.status };
-              const day = dayOf(restSettings.now);
-              const previousDay = new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-              const [papers, pendingFacts, microRecords]: [FactSnapshot[], FactSnapshot[], MicroDrillProgressRecord[]] = [[], [], []];
-              const [completed, tomorrowCompleted] = [new Set<string | null>(), new Set<string | null>()];
-              const materials = new Map<string, FactSnapshot>();
-              const paperById = new Map<string, FactSnapshot>();
-              const attemptsById = new Map<string, FactSnapshot>();
-              const lastCompletedByTrack: Partial<Record<'memory' | 'fluency' | 'construction' | 'context_input', string>> = {};
-              let latestActivityAt: string | undefined;
-              let [texts, stems] = ['', ''];
-
-              for await (const fact of readFactCollection(tx, read, todayFactTypes, { pinTypes: [workbookPaperType] })) {
-                if (isCuriosityIsolated(fact)) continue;
-                if (fact.type === planRuleType) rules.push({ id: fact.ref.id, rev: fact.ref.rev, data: planRule(fact.value) });
-                else if (fact.type === workbookPaperType) {
-                  papers.push(fact);
-                  paperById.set(String(fact.ref.id), fact);
-                  if (!paused && stems.length < 2000)
-                    stems += ((fact.value as { questions?: readonly { prompt?: unknown }[] }).questions ?? [])
-                      .filter((q): q is { prompt: string } => typeof q.prompt === 'string')
-                      .map(q => `\n${q.prompt.slice(0, 400)}`).join('');
-                } else if (fact.type === workbookAttemptType || fact.type === studyRecordType) {
-                  if (fact.type === workbookAttemptType) attemptsById.set(String(fact.ref.id), fact);
-                  completed.add(todayCompletion(fact, day, dayOf));
-                  const submittedAt = factSubmittedAt(fact.value);
-                  if (submittedAt !== undefined) {
-                    if (submittedAt > (latestActivityAt ?? '')) latestActivityAt = submittedAt;
-                    const title = dayOf(submittedAt) === previousDay
-                      ? fact.type === workbookAttemptType
-                        ? (fact.value as { paper?: { title?: unknown } }).paper?.title
-                        : (fact.value as { title?: unknown }).title
-                      : undefined;
-                    if (typeof title === 'string' && title.trim()) previousCompletions.push({ submittedAt, title: title.trim() });
-                  }
-                  if (tomorrowTarget) tomorrowCompleted.add(todayCompletion(fact, tomorrowTarget.day, dayOf));
-                  collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
-                  const parsed = fact.type === studyRecordType && typeof (fact.value as { text?: unknown })?.text === 'string'
-                    ? parseMicroDrillStudyRecord((fact.value as { text: string }).text) : null;
-                  if (parsed) microRecords.push(parsed);
-                } else if (fact.type === materialType) {
-                  materials.set(String(fact.ref.id), fact);
-                  const matText = !paused && isTeaching(fact) && texts.length < 2000
-                    ? tryOr(() => textMaterial(fact.value).text.slice(0, 2000)) : undefined;
-                  if (matText !== undefined) texts += `\n${matText}`;
-                } else if (fact.type === captureSourceType) {
-                  const src = tryOr(() => sourceEnvelope(fact.value));
-                  const returnedAt = src?.recordedAt ?? src?.occurredAt;
-                  if (
-                    src?.kind === 'paper-return' && returnedAt && src.originals.length === 1 &&
-                    src.originals[0]?.blobRef === fact.ref.id
-                  ) {
-                    returnReceipts.push({
-                      materialId: fact.ref.id, returnedAt, teachingAuthorized: isTeaching(fact),
-                      originalHref: `/api/materials/${encodeURIComponent(fact.ref.id)}/original`,
-                    });
-                  }
-                }
-                if (fact.type !== planRuleType && fact.type !== studyRecordType) pendingFacts.push(fact);
-              }
-              for (const fact of pendingFacts.filter(f => f.type === intakeFactType)) {
-                const doc = intakeDocument(fact.value);
-                const mat = doc.title.startsWith('【考后封存】') ? materials.get(doc.materialId) : undefined;
-                const savedAt = mat && textMaterial(mat.value).savedAt;
-                if (mat && savedAt)
-                  returnReceipts.push({
-                    materialId: doc.materialId, returnedAt: savedAt, teachingAuthorized: isTeaching(fact) && isTeaching(mat),
-                    originalHref: `/materials/saved/${encodeURIComponent(doc.materialId)}`,
-                  });
-              }
-
-              const flowSnap = await loadRecordFlowSnapshot(tx);
-              const graphSources = collectGraphConceptSources(flowSnap, goal?.id);
-              steadyNoteConcepts = graphSources.map(source => ({
-                conceptId: source.id, title: source.title,
-                state: source.masteryLevel === 'unknown' ? 'unknown' : 'observed',
-                ...(source.masteryLevel === 'solid' ? { condition: 'steady' as const }
-                  : source.masteryLevel === 'fragile' ? { condition: 'shaky' as const } : {}),
-              }));
-              const gatheredRules = rules.map(r => r.data);
-              hostView = resolveTodayHostView(
-                {
-                  now: restSettings.now, timeZone: restSettings.timeZone, day, paused, duration: durationParam,
-                  ...(restSettings.mode !== undefined ? { mode: restSettings.mode } : {}),
-                  ...(restSettings.lastOpenedAt !== undefined ? { lastOpenedAt: restSettings.lastOpenedAt } : {}),
-                  ...(latestActivityAt !== undefined ? { latestActivityAt } : {}),
-                },
-                gatheredRules,
-                goal ? [{ id: goal.id, text: goal.text, status: goal.status }] : [],
-                graphSources,
-              );
-
-              let todayCandidates: PlanCandidate[] = [];
-              if (!paused) {
-                const [captures, vocab, words, assessments, visibleIntakePapers] = await Promise.all([
-                  capturedPaperPlanning(pendingFacts, read),
-                  nextVocabRehearsal(tx, host.read(tx, purpose), day),
-                  readVocabPracticeWords(tx, host.read(tx, storagePurpose), day, {
-                    derive: deriveOrganizerCognition, asOf: restSettings.now,
-                  }),
-                  allAssessments(tx),
-                  visibleIntakeRepractice(pendingFacts, read),
-                ]);
-                const cutSignals = graphSources.flatMap(source => {
-                  const status = source.masteryLevel === 'fragile' ? 'weak' as const
-                    : source.masteryLevel === 'developing' ? 'shaky' as const : null;
-                  return status ? [{ conceptId: source.id, label: source.title, state: 'observed' as const, status,
-                    ...(source.errorStageCount > 0 ? { mistakeLabel: `${source.title}错因` } : {}) }] : [];
-                });
-                const freshSources = await Promise.all(captures.freshSources.map(async source => {
-                  const material = materials.get(source.id);
-                  if (!material || !isTeaching(material)) return source;
-                  const docFact = pendingFacts.find(f => f.type === intakeFactType && intakeDocument(f.value).materialId === source.id);
-                  const doc = docFact && isTeaching(docFact) ? intakeDocument(docFact.value) : null;
-                  const text = doc?.extraction.text?.trim() || textMaterial(material.value).text;
-                  const pages = doc?.extraction.pageExtractions?.filter(page => page.text.trim())
-                    .map(page => ({ page: page.page, text: page.text })) ?? [];
-                  const questions = doc?.extraction.drafts?.questions ?? [];
-                  const cut = projectFirstCut(sourceGapCutInputForMaterial({
-                    materialId: source.id, materialRev: material.ref.rev, title: doc?.title ?? source.title,
-                    purpose: material.purpose, text, ...(pages.length ? { pages } : {}), questionCount: questions.length,
-                    questionChars: questions.reduce((sum, question) => sum + question.stem.length, 0),
-                  }, cutSignals));
-                  return cut.status === 'not_applicable' ? source : { ...source, firstCut: cut };
-                }));
-                const vocabRehearsal = projectVocabDeckPractice({
-                  words,
-                  contextHits: [texts.slice(0, 2000), stems.slice(0, 2000), graphSources.map(s => s.title).join('\n').slice(0, 2000)],
-                  day,
-                }) ?? (vocab && projectVocabRehearsal(vocab));
-                const pendingCorrections = [
-                  ...projectPendingCorrectionCandidates(
-                    await collectPendingCorrectionSources(pendingFacts, assessments, host.read(tx, storagePurpose)),
-                  ),
-                  ...captures.pending,
-                ];
-                const returnedMaterials = new Set(returnReceipts.filter(r => r.teachingAuthorized).map(r => r.materialId));
-                const pendingByAttempt = new Map<string, Set<string>>();
-                for (const c of pendingCorrections) {
-                  const corr = 'pendingCorrection' in c ? c.pendingCorrection : undefined;
-                  if (!corr) continue;
-                  const set = pendingByAttempt.get(corr.attemptId) ?? new Set<string>();
-                  for (const itemId of corr.itemIds) set.add(itemId);
-                  if (set.size) pendingByAttempt.set(corr.attemptId, set);
-                  const paper = c.open?.kind === 'activity' ? paperById.get(c.open.id) : undefined;
-                  const item = corr.itemIds[0];
-                  const materialId = paper && item && isTeaching(paper) ? workbookPaper(paper.value).materialId : undefined;
-                  const attempt = materialId && returnedMaterials.has(materialId) ? attemptsById.get(corr.attemptId) : undefined;
-                  if (
-                    !paper || !item || !materialId || !attempt ||
-                    workbookAttempt(attempt.value).paper.materialId !== materialId
-                  ) continue;
-                  if (
-                    await readable(() => readFrozenWorkbookRecord(read, attempt).then(() => true)).catch(e =>
-                      e instanceof WorkbookSourceMismatch ? false : Promise.reject(e),
-                    )
-                  ) {
-                    examCorrections.push({
-                      materialId, title: c.title,
-                      href: `/papers/${paper.ref.id}?${new URLSearchParams({ from: '/today', attempt: corr.attemptId, item })}`,
-                    });
-                  }
-                }
-                const taper = deriveExamTaper(gatheredRules, day);
-                if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, graphSources);
-                if (pendingByAttempt.size) {
-                  const stabilized = countStabilizedMicrocardsByDrip(microRecords);
-                  faultMicrocardDrips = projectFaultMicrocardDrips(
-                    collectSingleConceptFaultWitnesses(flowSnap, pendingByAttempt).map(w => ({
-                      ...w, stabilizedCardCount: stabilized.get(`drip:${w.attemptId}:${w.conceptId}`) ?? 0,
-                    })),
-                    { maxDrips: 4, revokedIds: revokedDripIdsFromRules(gatheredRules) },
-                  );
-                }
-                const graphAndBank = projectGraphAndBankCandidates(graphSources, gatheredRules);
-                const toPaper = (fact: FactSnapshot, done: ReadonlySet<string | null>, date: string) =>
-                  todayPaper(fact, done, date, visibleIntakePapers);
-                todayCandidates = projectOrganizerCandidatesForDay(
-                  papers, completed, day, restSettings.now, freshSources, pendingCorrections,
-                  vocabRehearsal ? [...graphAndBank, vocabRehearsal] : graphAndBank, toPaper,
-                );
-                if (tomorrowTarget)
-                  tomorrowCandidates = projectOrganizerCandidatesForDay(
-                    papers, tomorrowCompleted, tomorrowTarget.day, tomorrowTarget.startsAt,
-                    freshSources, pendingCorrections, graphAndBank, toPaper,
-                  );
-              }
-
-              const includeBuiltinPacks = (
-                params.get('debugPack') === '1' ||
-                process.env.MANGEKYO_DEBUG_OFFLINE_PACK === '1' ||
-                (noModel ? await noModel().catch(() => false) : false)
-              ) && todayCandidates.length === 0;
-              const assembled = await assembleTodayC5(tx, restSettings.now, restSettings.timeZone);
-              c5Signals = extractTodaySignalsFromC5(assembled);
-              contextMeta = {
-                digest: assembled.digest, omissions: assembled.omissions, totalEstimatedTokens: assembled.totalEstimatedTokens,
-                activeRefusalCount: assembled.blocks.find(b => b.id === 'B0')?.items.length ?? 0,
-                activePreferenceCount: assembled.blocks.find(b => b.id === 'B2')?.items.length ?? 0,
-              };
-              const roamState = isRoamModeActive(gatheredRules, day, rawMode, c5Signals);
-              let candidates = filterCandidatesByC5Refusals(
-                applyMicroFilter(
-                  [...todayCandidates, ...(includeBuiltinPacks ? mergePackCandidatesWithCompletion(completed, day) : [])],
-                  hostView, gatheredRules,
-                ),
-                c5Signals,
-              );
-              if (roamState.active) candidates = applyRoamMode(candidates, true, new Set(hostView.lockedActivityIds)).candidates;
-              if (alignment) {
-                const mapped = candidates.map(c => ({
-                  candidate: c, id: c.id, scopeId: c.open?.id ?? c.topic, chapterId: c.topic, kind: c.kind,
-                  isNewBlindSpot: c.kind === 'probe' && c.uncertainty?.kind === 'unknown',
-                  ...(c.uncertainty?.kind === 'unknown' ? { masteryState: 'unknown' as const } : {}),
-                }));
-                candidates = applySchoolPulseRelief(
-                  applyTriageToCandidates(applyCampaignPhaseGate(mapped, alignment.campaignArc).admitted, alignment.triagePolicy).admitted,
-                  alignment.schoolPulse,
-                ).kept.map(i => i.candidate);
-              }
-              const retrieval = paused ? undefined : await retrieveStudioContext(
-                tx, {
-                  scene: 'today_plan',
-                  // The planner may see storage-only titles. Embed activity categories and keep fact IDs local.
-                  query: [...new Set(candidates.map(candidate => recallTopic[candidate.kind]))].join(' '),
-                  anchors: candidates.map(candidate => candidate.open?.id ?? candidate.id),
-                },
-                'learner',
-                async (inner, request, ports) => {
-                  const result = await recallStudy(inner, { ...request, recipient: 'learner' }, ports);
-                  const { receipt, degraded, omissions } = result.packet;
-                  recallMeta = { receipt, degraded, omissions };
-                  return result;
-                },
-                undefined, new Date(restSettings.now),
-              );
-              const contentOrder = retrieval && retrievalContentOrder(candidates, retrieval);
-              return {
-                ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
-                ...(goal ? { goal } : {}), rules: gatheredRules, candidates,
-                ...(contentOrder?.length ? { contentOrder } : {}), includeBuiltinPacks, lastCompletedByTrack,
-                explicitProbeOptIn: params.get('probe') === '1' || params.get('explicitProbeOptIn') === '1',
-                reducedPressure: params.get('reducedPressure') === '1',
-                c5Signals, roamMode: roamState.active, constraints: { budget_min: null, locks: [], deadlines: [] },
-              };
-            }),
-        );
-
-        if (gathered.plan.kind !== 'input') throw new Error('今天的输入未就绪。');
-        const input = gathered.plan.data as Parameters<typeof planTodayDeriver.derive>[0];
+    today: (params: URLSearchParams) =>
+      host.snapshot(async tx => {
+        const restSettings = calendar(params);
+        const {
+          input, stableExamTopics, goal, paused, rawMode, hostView, c5Signals, rules, alignment,
+          graphSources, tomorrowTarget, tomorrowCandidates, faultMicrocardDrips,
+          previousCompletions, returnReceipts, examCorrections, assembled, recallMeta,
+        } = await gatherToday(tx, params, restSettings);
         const outcome = await planTodayDeriver.derive(input);
         if (outcome.kind !== 'value') throw new Error(outcome.reason);
         const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
         const { examTaper: taper, ...today } = outcome.value;
         const { day, protectedItems, items } = today;
+        const scheduled = [...protectedItems, ...items.map(i => i.candidate)];
         const examTaper = taper && {
           ...taper,
-          stableTopics: [...new Set([...stableExamTopics, ...taper.stableTopics])].slice(0, 3),
-          reviews: taper.stage === 'exam_day' ? [] : [...protectedItems, ...items.map(i => i.candidate)]
+          stableTopics: mergeStableTopics(stableExamTopics, taper.stableTopics),
+          reviews: taper.stage === 'exam_day' ? [] : scheduled
             .flatMap(c => (c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : [])),
         };
         return {
@@ -545,16 +562,20 @@ export function openOrganizer(
           campaignState, reentryPlan: taper ? null : reentryPlan, asymmetricRecipe,
           steadyStateNote: buildSteadyStateNote({
             campaignPhase: alignment?.campaignArc.phase ?? campaignState.phase,
-            reentry: reentryPlan?.triggered === true, concepts: steadyNoteConcepts,
+            reentry: reentryPlan?.triggered === true,
+            concepts: graphSources.map(source => ({
+              conceptId: source.id, title: source.title,
+              state: source.masteryLevel === 'unknown' ? 'unknown' : 'observed',
+              ...(source.masteryLevel === 'solid' ? { condition: 'steady' as const }
+                : source.masteryLevel === 'fragile' ? { condition: 'shaky' as const } : {}),
+            })),
           }),
-          asymmetricAllocation: projectTodayTrackAllocation(
-            asymmetricRecipe, [...outcome.value.protectedItems, ...outcome.value.items.map(i => i.candidate)], outcome.value.budgetMinutes,
-          ),
+          asymmetricAllocation: projectTodayTrackAllocation(asymmetricRecipe, scheduled, today.budgetMinutes),
           tomorrowWarmup: resolveTomorrowWarmupPreview(restSettings.now, restSettings.timeZone, paused || Boolean(taper), {
             ...input, candidates: tomorrowCandidates,
-          }),
+          }, tomorrowTarget),
           faultMicrocardDrips: taper ? [] : faultMicrocardDrips,
-          continuity: buildTodayContinuity(hostView.inactiveDays, previousCompletions, outcome.value.items[0]?.candidate.title),
+          continuity: buildTodayContinuity(hostView.inactiveDays, previousCompletions, items[0]?.candidate.title),
           reentry: null,
           postExamAutopsy: paused ? null : projectPostExamAutopsy({
             now: restSettings.now, timeZone: restSettings.timeZone,
@@ -562,8 +583,8 @@ export function openOrganizer(
             receipts: returnReceipts, corrections: examCorrections,
           }),
           ...projectTodayCopilotExtras({
-            now: restSettings.now, timeZone: restSettings.timeZone, day: outcome.value.day, rules: rules.map(r => r.data),
-            queryMode: rawMode, c5Signals, protectedItems: outcome.value.protectedItems, items: outcome.value.items,
+            now: restSettings.now, timeZone: restSettings.timeZone, day, rules,
+            queryMode: rawMode, c5Signals, protectedItems, items,
             schoolPulse: alignment?.schoolPulse ?? null,
           }),
           ...(alignment
@@ -572,11 +593,15 @@ export function openOrganizer(
                 stopLossOrder: alignment.capacityLedger.stopLossOrder, alignmentBrief: alignment.alignmentBrief,
               }
             : {}),
-          contextMeta: { ...contextMeta, ...(recallMeta ? { recall: recallMeta } : {}) },
+          contextMeta: {
+            digest: assembled.digest, omissions: assembled.omissions, totalEstimatedTokens: assembled.totalEstimatedTokens,
+            activeRefusalCount: assembled.blocks.find(b => b.id === 'B0')?.items.length ?? 0,
+            activePreferenceCount: assembled.blocks.find(b => b.id === 'B2')?.items.length ?? 0,
+            ...(recallMeta ? { recall: recallMeta } : {}),
+          },
           ...(paused || c5Signals.carePaused ? { paused: true as const } : {}),
         };
-      });
-    },
+      }),
 
     open: async (params: URLSearchParams) => {
       const [kind, id] = [params.get('kind'), params.get('id') ?? ''];

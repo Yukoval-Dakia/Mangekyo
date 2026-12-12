@@ -194,7 +194,7 @@ export function resolveBaseCommit(root, { baseRef, env = process.env } = {}) {
       return { ok: true, commit: resolved.commit, ref: eventBefore, source: 'GITHUB_EVENT_BEFORE', explicit: false };
     }
     if (isGitHubActions(env)) {
-      return { ok: false, explicit: false, reason: `no usable push base: ${resolved.attempt}` };
+      return { ok: false, explicit: true, reason: `no usable push base: ${resolved.attempt}` };
     }
   } else if (isGitHubActions(env)) {
     // Schedule/workflow_dispatch and new-branch pushes have no event.before.

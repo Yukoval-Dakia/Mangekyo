@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildCognitionInputsFromSnap, collectSingleConceptFaultWitnesses, describeBasisFact, indexRecordFlowSnapshot,
-  inferConceptKliProfile, projectAgentRecordFlow, projectRecordFlow, projectTextbookShelf, summarizeRecordFlowForList,
+  inferConceptKliProfile, projectAgentRecordFlow, projectRecordFlow, projectTextbookShelf, recordFlowAttempts, summarizeRecordFlowForList,
   type RawFlowDerivation, type RawFlowFact,
 } from './views/record-flow.ts';
 import { buildAuthoringBasis, type ConceptAuthoringOptions, type ConceptAuthoringQuery } from './views/authoring-basis.ts';
@@ -19,6 +19,20 @@ const sampleFacts:RawFlowFact[]=[flowFact(ID_CONCEPT,'content.asset','10',{kind:
 const sampleDerivations:RawFlowDerivation[]=[{id:'d1',slotType:'activity.workbookRubricAssessment',slotKey:`${ID_ATTEMPT}:q1`,value:{attemptId:ID_ATTEMPT,paperId:ID_PAPER,questionId:'q1',verdict:'incorrect',errorStage:'modeling',score:{earned:2,maximum:10}}},{id:'d2',slotType:'activity.teachingFeedback',slotKey:ID_TURN,value:{message:'先建立沿斜面与垂直斜面的正交坐标系，再逐一画重力、支持力与摩擦力。',evidenceIds:[ID_CONCEPT]}},{id:'d3',slotType:'predict.forecast',slotKey:`${ID_PAPER}:q1`,effectiveTick:'20',value:{target:{paper:{id:ID_PAPER},itemId:'q1',dimensions:{kcId:ID_CONCEPT}},prediction:{probability:0.92}}},];
 
 describe('modules/learner/record-flow (Track FLOW-1)', () => {
+  it('教材和书签只归集最近作答，不读取讨论、误解、出处、派生和掌握度', () => {
+    const snap = indexRecordFlowSnapshot(sampleFacts, sampleDerivations);
+    const expected = [...snap.factsById.keys()].map(id => [id, projectRecordFlow(id, snap)?.attempts ?? []] as const);
+    const narrow = new Proxy(snap, {
+      get(target, key, receiver) {
+        if (['assertionsByRef', 'turnsByRef', 'upstreamById', 'downstreamById', 'masteryByConcept'].includes(String(key)))
+          throw new Error('多余的索引读取 ' + String(key));
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    for (const [id, attempts] of expected) expect(recordFlowAttempts(id, narrow)).toEqual(attempts);
+    expect(recordFlowAttempts('missing', narrow)).toEqual([]);
+  });
+
   it('preserves misconceptions, attempts, discussions, graph neighbors, and next actions across facts', () => {
     const snap = indexRecordFlowSnapshot(sampleFacts, sampleDerivations);
     const flow = projectRecordFlow(ID_CONCEPT, snap)!;

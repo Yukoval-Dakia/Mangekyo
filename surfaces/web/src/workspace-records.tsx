@@ -8,7 +8,7 @@ import { ConceptReading, FixedRecord } from './concept-reading';
 import { RecordQuestionLink, teachingPage, type CurrentObject } from './current-record';
 import { attemptVerdictLabel, errorStageLabel, hypothesisStatusLabel, recordKindLabel, relationLabel } from './learning-labels.ts';
 import MathText from './math-text';
-import { ConceptVisualStage } from './presentation/ConceptVisualStage';
+import { ConceptVisualStage, type ConceptVisualMessage } from './presentation/ConceptVisualStage';
 import { Disclosure } from './research';
 import { navigateHref } from './shared/safe-navigation';
 import { citeToCompanionDrawer } from './shell/AppShell';
@@ -21,7 +21,7 @@ type Detail = Entry & {
   type?: string; category?: string; teaching?: boolean; text: string; nextOffset: number | null;
   related?: { id: string; title: string }[];
   question?: { prompt: string; answer?: string; rubric?: string };
-  conceptVisual?: unknown; purposes?: string[];
+  conceptVisual?: ConceptVisualMessage; purposes?: string[];
 };
 
 const NAMES: Record<string, string> = {

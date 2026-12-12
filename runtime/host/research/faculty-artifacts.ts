@@ -16,7 +16,8 @@ import { blackboardEntry, blackboardEntryType, recordBlackboardCommand } from '@
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { parseTextbookPage } from '@mangekyo/module-content/views/asset-contract';
 import { buildAuthoredTextbookCommands } from '@mangekyo/module-content/views/textbook-authoring';
-import { createExternalSourceGuard, type ExternalSourceRecipient } from '../core/context.ts';
+import type { ExternalSourceRecipient } from '../core/context.ts';
+import { createStudioExternalSourceGuard } from '../core/external-source-host.ts';
 import { clientRequest, endpointDigest, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, ulidExact } from '../core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
@@ -53,7 +54,7 @@ async function openDraftBasis(tx: ReadTransaction, draft: FacultyDraft, maySend:
   }));
 }
 
-async function checkLearnerDraftBasis(tx: ReadTransaction, guard: ReturnType<typeof createExternalSourceGuard>, draft: FacultyDraft) {
+async function checkLearnerDraftBasis(tx: ReadTransaction, guard: ReturnType<typeof createStudioExternalSourceGuard>, draft: FacultyDraft) {
   const basis = await openDraftBasis(tx, draft, () => true);
   for (const fact of basis) await guard.checkFact(tx, fact, purpose, 'learner');
   return basis;
@@ -80,7 +81,7 @@ async function collectSourceSnippets(
 
 export async function readFacultyDraft(db: Db, id: string) {
   const host = studioHost(db);
-  const guard = createExternalSourceGuard(db);
+  const guard = createStudioExternalSourceGuard(db);
   return host.snapshot(async tx => {
     const fact = await readAvailable(() => host.read(tx, purpose).fact(factId(id), { mode: 'following' }));
     const entry = fact?.type === blackboardEntryType ? blackboardEntry(fact.value) : undefined;
@@ -131,7 +132,7 @@ export function openFacultyArtifacts(
   db: Db, content: LoadedModule, companion: LoadedModule, hooks: CommandHooks, enabled: (tx: ReadTransaction) => Promise<boolean>,
 ) {
   const host = studioHost(db);
-  const guard = createExternalSourceGuard(db);
+  const guard = createStudioExternalSourceGuard(db);
   const unavailable = () => requestError(502, '模型未给出确定回执。', 'effect_outcome_unknown');
   const checkActive = async (tx: ReadTransaction, signal: AbortSignal) => {
     signal.throwIfAborted();

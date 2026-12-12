@@ -6,7 +6,10 @@ import {
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { KnowledgeEdgeBasisError, knowledgeEdgeType, knowledgeEndpointKind, openKnowledgeEdgeRevision, workspaceEntryType } from '@mangekyo/module-content/views/knowledge-edge';
 import type { KnowledgeReadAccess } from '@mangekyo/module-content/views/knowledge-reads';
-import { readTextbookBlockConcepts, readTextbookPulseHistory, readTextbookPulseQuestion, type TextbookPulseBlockProof, type TextbookPulseObservation } from '@mangekyo/module-content/views/textbook-mastery-pulse';
+import {
+  readTextbookBlockConcepts, readTextbookPulseHistory, readTextbookPulseQuestion,
+  type ReadPulseDuration, type TextbookPulseBlockProof, type TextbookPulseObservation,
+} from '@mangekyo/module-content/views/textbook-mastery-pulse';
 import {
   projectTextbookMastery, type TextbookMasteryEvaluator, type TextbookMasteryView,
 } from '@mangekyo/module-learner/views/textbook-mastery';
@@ -259,14 +262,15 @@ export async function enrichTextbookPulseBlocks(input: {
   const targetEdges = { complete: true as const, edgeIds: edgeIdsOf(edgeRows, 'targets_concept') };
   const candidateReader = {
     ...access, releaseUses: ['practice'] as const, read: { fact: read.fact, slot },
-    readDuration: async (w: Parameters<Parameters<typeof readTextbookPulseQuestion>[0]['readDuration']>[0]) => {
-      const fact = await read.fact(w.id, { mode: 'pinned', rev: w.rev });
-      if (fact.accessEpoch !== w.accessEpoch || knowledgeEndpointKind(fact) !== 'question') return;
-      const upperMs = await observedUpperMs(tx, w.id, scope.clockWatermark, scope.asOf, access.purpose);
-      return upperMs ? { question: w, upperMs } : undefined;
-    },
-    readExposure: async ({ candidate }: { candidate: { id: FactId } }) => ({ kind: await textbookPulseExposed(tx, candidate.id, scope.clockWatermark) }),
   };
+  const readDuration: ReadPulseDuration = async w => {
+    const fact = await read.fact(w.id, { mode: 'pinned', rev: w.rev });
+    if (fact.accessEpoch !== w.accessEpoch || knowledgeEndpointKind(fact) !== 'question') return;
+    const upperMs = await observedUpperMs(tx, w.id, scope.clockWatermark, scope.asOf, access.purpose);
+    return upperMs ? { question: w, upperMs } : undefined;
+  };
+  const readExposure = async ({ candidate }: { candidate: { id: FactId } }) =>
+    ({ kind: await textbookPulseExposed(tx, candidate.id, scope.clockWatermark) });
   const blocks = await Promise.all(mastery.blocks.map(async block => ({
     page: block.page, blockId: block.blockId,
     concepts: await Promise.all(block.concepts.map(async concept => {
@@ -278,8 +282,9 @@ export async function enrichTextbookPulseBlocks(input: {
       });
       const question = history ? await read.fact(factId(history.question.id), { mode: 'pinned', rev: history.question.rev }) : undefined;
       const candidate = await readTextbookPulseQuestion(candidateReader, {
-        conceptId, targetEdges, complete: true, variantEdgeIds: edgeIdsOf(edgeRows, 'variant_of'), archetypeEdgeIds: edgeIdsOf(edgeRows, 'instance_of'),
-      });
+        conceptId, targetEdges, complete: true,
+        variantEdgeIds: edgeIdsOf(edgeRows, 'variant_of'), archetypeEdgeIds: edgeIdsOf(edgeRows, 'instance_of'),
+      }, readExposure, readDuration);
       const { envPolicy, crossingAt, retrievability, canonicalOrigin } = concept;
       return {
         conceptId: concept.conceptId, state: concept.state,

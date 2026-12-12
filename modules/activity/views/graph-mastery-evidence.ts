@@ -165,6 +165,7 @@ export function mapGraphConceptMastery(view: GraphConceptMasteryView, attempts: 
     const seen = new Map([...baseRefs, ...corrRefs].map(r => [`${r.id}:${r.rev}:${r.type}`, r] as const));
     return [node.conceptId as FactId, {
       status: corr.status, retrievability: node.retrievability, independentCount: node.independentAttempts,
+      ...(node.masteryCrossingAt ? { masteryCrossingAt: node.masteryCrossingAt } : {}),
       ...(corr.correctionCount > 0 && baseStatus !== 'unknown' ? { correctionCount: corr.correctionCount } : {}),
       ...(corr.lastCorrectionAt && baseStatus !== 'unknown' ? { lastCorrectionAt: corr.lastCorrectionAt } : {}),
       basisRefs: [...seen.values()], ...(corr.status === 'unknown' ? { reason: 'no-independent-evidence' as const } : {}),

@@ -194,6 +194,31 @@ it.skipIf(!testDatabaseUrl)('uses pgvector halfvec(512) HNSW index, splits postt
         { ...retrievalFixture(vec512), held: new Set() },
       );
       expect(recalled.hnswUsed).toBe(true);
+      expect(recalled.vectorMatches).toEqual([
+        expect.objectContaining({ id: 'pb-1', rev: 1, epoch: '0', type: 'learner.playbook' }),
+      ]);
+      const query = { query: '内层导数', anchors: ['pb-1'] };
+      const fixture = retrievalFixture(vec512);
+      for (const embedding of [
+        { model: 'not-indexed', vector: vec512 },
+        { model: 'stem-512', vector: vec512.map(x => -x) },
+      ]) {
+        const fallback = await recallStudyCandidates(tx, query, { ...fixture, embedding, held: new Set() });
+        expect(fallback.items.some(entry => entry.point.factRef?.id === 'pb-1')).toBe(true);
+        expect(fallback.vectorMatches).toEqual([]);
+      }
+      for (const change of [{ epoch: '1' }, { rev: 2 }, { type: 'other' }]) {
+        const changed = await recallStudyCandidates(tx, query, {
+          ...fixture, held: new Set(),
+          async openCandidate(row) {
+            const item = await fixture.openCandidate(row);
+            return { ...item, witnesses: item.witnesses.map(w => ({ ...w, ...change })) };
+          },
+        });
+        expect(changed.vectorMatches).toEqual([]);
+      }
+      const held = await recallStudyCandidates(tx, query, { ...fixture, held: new Set(['pb-1']) });
+      expect(held.vectorMatches).toEqual([]);
       expect(recalled.items.map(i => i.point.factRef?.id)).not.toContain('pitfall-1'); // resolved ghost pitfall excluded!
       expect(recalled.items.map(i => i.point.factRef?.id)).toContain('pb-1');
 

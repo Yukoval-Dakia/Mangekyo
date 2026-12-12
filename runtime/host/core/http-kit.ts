@@ -35,7 +35,17 @@ export async function readHttpBody(req: IncomingMessage, limit: number, onTooLar
   const effectiveLimit = resolveHttpBodyLimit(req, limit);
   const declared = Number(req.headers['content-length']);
   if (Number.isFinite(declared) && declared > effectiveLimit) {
-    req.resume();
+    // Closing a non-persistent connection during the client's write can reset it before
+    // the 413 arrives. Discard in-flight bytes without buffering or waiting on a stalled sender.
+    if (!req.destroyed && !req.readableEnded) await new Promise<void>(resolve => {
+      const finish = () => {
+        clearTimeout(deadline);
+        req.off('end', finish).off('close', finish).off('error', finish);
+        resolve();
+      };
+      const deadline = setTimeout(finish, 100);
+      req.once('end', finish).once('close', finish).once('error', finish).resume();
+    });
     throw onTooLarge();
   }
   const chunks: Buffer[] = [];

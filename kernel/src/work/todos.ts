@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { markSlotFailed } from '../commands/fact-queries.ts';
 import { queryOne, queryRows, updateOrInsert } from '../db/insert.ts';
 import { lockLearner } from '../db/learner.ts';
 import type { DbQuery, DbTransaction, ReadTransaction } from '../db/types.ts';
@@ -60,11 +61,8 @@ export async function readTodo(tx: ReadTransaction, todoId: string) {
   ]);
   return row ? parsed(row) : null;
 }
-export const rememberTodoUnavailable = async (tx: DbTransaction, tick: Tick, todoId: string, reason: string) => {
-  await tx.query(`UPDATE slot_state SET last_error=$4, changed_tick=$5 WHERE ${BY_SLOT}`, [
-    tx.learner, todoSlot, todoId, JSON.stringify({ status: 'unavailable', reason }), tick,
-  ]);
-};
+export const rememberTodoUnavailable = (tx: DbTransaction, tick: Tick, todoId: string, reason: string) =>
+  markSlotFailed(tx, todoSlot, todoId, { status: 'unavailable', reason }, tick);
 export const readLatestTodoUnavailable = async (tx: ReadTransaction, dedupKey: string, settingsRevision: number) =>
   (await queryOne<{ reason: string | null }>(tx, `SELECT CASE WHEN w.state='blocked' AND s.last_error->>'status'='unavailable'
     THEN s.last_error->>'reason' END AS reason FROM work w JOIN slot_state s USING (learner_id,slot_type,slot_key)

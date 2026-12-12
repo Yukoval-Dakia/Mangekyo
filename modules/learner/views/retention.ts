@@ -142,7 +142,7 @@ export function evaluateRetention(method: RetentionMethod | PythonRetentionMetho
 
 export type RetentionForecast = ReturnType<typeof evaluateRetention>;
 
-const NOVELTY_MAP = { 'same-item': 'same', variant: 'isomorphic', 'fresh-context': 'transfer' } as const;
+export const retentionNovelty = Object.freeze({ 'same-item': 'same', variant: 'isomorphic', 'fresh-context': 'transfer' } as const);
 const AXES = ['kcId', 'representation', 'context', 'method'] as const;
 
 export function comparableObservation(input: RetentionInput, observation: RetentionObservation) {
@@ -257,7 +257,7 @@ export function retentionSlice(input: RetentionInput, methodVersion = defaultRet
     if (!help || BigInt(obs.admittedAt) > BigInt(input.observedThrough) ||
         Date.parse(obs.submittedAt) > Date.parse(input.window.requestedAt)) return [];
     const { kcId, ...otherAxes } = dimensions;
-    const itemNovelty = NOVELTY_MAP[obs.novelty ?? 'same-item'];
+    const itemNovelty = retentionNovelty[obs.novelty ?? 'same-item'];
     const concept = kcId ?? (itemNovelty === 'same' ? retentionBucketId(input) : undefined);
     return [{
       ref: obs.submission.id, rev: obs.submission.rev, occurred_at: obs.submittedAt,
@@ -274,7 +274,7 @@ export function retentionSlice(input: RetentionInput, methodVersion = defaultRet
 
 function targetBucket(input: RetentionInput) {
   const { kcId = retentionBucketId(input), representation, context, method } = input.target.dimensions ?? {};
-  return { kcId, representation, context, method, itemNovelty: NOVELTY_MAP[input.target.condition] };
+  return { kcId, representation, context, method, itemNovelty: retentionNovelty[input.target.condition] };
 }
 
 function bucketEvidence(input: RetentionInput, slice: CanonicalEvidenceSliceV1) {

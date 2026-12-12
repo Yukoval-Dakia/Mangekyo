@@ -1,16 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { defineModule, factId, stableId, type Db, type Json } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
+import { factId, stableId, type Db, type Json } from '@mangekyo/kernel/host-api';
 import { assessExamSpecFreshness } from '@mangekyo/module-content/views/exam-spec';
-import savePacketTriageCommand from '@mangekyo/module-content/commands/save-packet-triage';
-import packetTriageFact from '@mangekyo/module-content/facts/packet-triage';
 import {
-  applyTriageUserOverrides, runPacketTriage,
-  type ErrataVerifierResult, type PacketQuestionItem, type PacketTriageInput, type PacketTriageResult,
+  applyTriageUserOverrides, packetTriageType, parsePacketTriageRecord, runPacketTriage, savePacketTriageCommand,
+  type ErrataVerifierResult, type PacketQuestionItem, type PacketTriageInput, type PacketTriageResult, type SavePacketTriageInput,
 } from '@mangekyo/module-content/views/packet-triage';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
-import { studioHost, ulidExact } from '../core/identity.ts';
+import { studioHost, studioModule, ulidExact } from '../core/identity.ts';
+import type { LearnerHost } from '../core/learner-host.ts';
 
 export type PaperPageRouteSummaryItem = {
   readonly pageNumber: number; readonly mustDoItems: readonly string[];
@@ -41,26 +39,21 @@ export type PacketTriageServiceDeps = {
   readonly errataVerifier?: PacketErrataVerifier | undefined; readonly now?: (() => string) | undefined; readonly db?: Db;
 };
 
-const packetHostModule: LoadedModule = {
-  definition: defineModule({ name: 'content' }),
-  facts: new Map([[packetTriageFact.type, packetTriageFact]]),
-  commands: new Map([[savePacketTriageCommand.type, savePacketTriageCommand]]),
-  slots: new Map(), derivers: new Map(),
-};
-
 export function openPacketTriageService(deps: PacketTriageServiceDeps = {}) {
   const host = deps.db ? studioHost(deps.db) : null;
-  const submit = host?.boundHandler([packetHostModule], createStudioCommandHooks());
-  const save = async (input: Parameters<typeof savePacketTriageCommand.write>[1]) => {
-    if (!submit) throw new RequestError(503, '大包划题存储暂不可用。');
-    return submit({ type: savePacketTriageCommand.type, input: input as unknown as Json, purpose: 'storage', requestId: randomUUID() });
+  let submit: ReturnType<LearnerHost['boundHandler']> | undefined;
+  const save = async (input: SavePacketTriageInput) => {
+    if (!host) throw new RequestError(503, '大包划题存储暂不可用。');
+    const content = await studioModule('content');
+    submit ??= host.boundHandler([content], createStudioCommandHooks());
+    return submit({ type: savePacketTriageCommand, input: input as unknown as Json, purpose: 'storage', requestId: randomUUID() });
   };
   const getPacketTriage = (id: string) => {
     if (!host || !ulidExact.test(id)) return null;
     return host.snapshot(async tx => {
       const fact = await host.readOrNull(tx, 'storage', factId(id), { mode: 'following' });
-      if (fact?.type !== packetTriageFact.type) return null;
-      const record = packetTriageFact.schema.parse(fact.value);
+      if (fact?.type !== packetTriageType) return null;
+      const record = parsePacketTriageRecord(fact.value);
       const triage = applyTriageUserOverrides(record.base, record.overrides);
       return {
         id, triage, freshness: record.freshness, reconciliation: triage.reconciliation ?? null,

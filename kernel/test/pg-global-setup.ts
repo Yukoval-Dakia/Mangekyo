@@ -15,8 +15,12 @@ export default async function setup() {
   if (!connectionString) return;
   const pool = new pg.Pool({ connectionString, max: 1, options: '-c synchronous_commit=off' });
   try {
-    await pool.query('CREATE EXTENSION IF NOT EXISTS vector').catch(() => {});
     await dropPooledSchemas(pool);
+    // Retrieval functions in every worker reference these extensions by schema.
+    // Install once before a disposable worker schema becomes the search path.
+    for (const name of ['vector', 'pg_trgm']) {
+      await pool.query(`CREATE EXTENSION IF NOT EXISTS ${name} WITH SCHEMA public`).catch(() => {});
+    }
   } finally {
     await pool.end();
   }

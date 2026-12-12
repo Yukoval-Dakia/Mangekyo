@@ -64,6 +64,33 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
     const stormed = planToday({ ...base, rules: [parseStormDeclaration('今天数学两张卷子，缺了一节物理', '2026-12-05').rule] });
     expect(stormed.budgetMinutes).toBe(0);
     expect(stormed.items).toHaveLength(0);
+    const protectedDay = planToday({ ...base, rules: [
+      { kind: 'lock', activityId: lesson.id, date: '2026-12-05' },
+      parseStormDeclaration('今天作业太多', '2026-12-05').rule,
+      { kind: 'schoolwork', date: '2026-12-05', topic: lesson.topic, minutes: 20 },
+    ] });
+    expect(protectedDay.protectedItems.map(item => item.id)).toContain(lesson.id);
+  });
+
+  it('已核销的校内作业免除当天同主题的可选复习，保留锁定项，撤回后可重新入选', () => {
+    const duplicate = cand({ id: 'more', title: '课外再练', topic: '代数', retention: 0.5 });
+    const base = {
+      now: '2026-12-05T08:00:00.000Z', timeZone: 'UTC', constraints: { budget_min: 60, locks: [], deadlines: [] },
+      includeBuiltinPacks: false, candidates: [duplicate],
+    };
+    const rule = buildHomeworkTriage({ day: '2026-12-05', topic: '代数', minutes: 5 }).writeOffRule;
+    const plan = planToday({ ...base, rules: [rule] });
+    expect(plan.schoolMinutes).toBe(5);
+    expect(plan.items.map(it => it.candidate.id)).not.toContain('more');
+    expect(planToday({ ...base, rules: [rule, {
+      kind: 'lock', activityId: duplicate.id, date: '2026-12-05',
+    }] }).protectedItems.map(it => it.id)).toContain('more');
+    expect(planToday({ ...base, rules: [] }).items.map(it => it.candidate.id)).toContain('more');
+    expect(planToday({ ...base, now: '2026-12-06T08:00:00.000Z', rules: [rule] }).items.map(it => it.candidate.id)).toContain('more');
+    const due = planToday({
+      ...base, rules: [rule], constraints: { ...base.constraints, deadlines: [{ ref: 'more', at: '2026-12-05T19:00:00.000Z' }] },
+    });
+    expect(due.items.map(it => it.candidate.id)).toContain('more');
   });
 
   it('triggers local-only friction circuit-breaker, 2-line sign-off, pre-class hook, homework triage & storm parser', () => {

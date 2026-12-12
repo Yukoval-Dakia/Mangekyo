@@ -1,5 +1,5 @@
 import {
-  cleanText, extractJsonObject, formatCurrentDatePrompt, isRecord, runAgent, stringList, ToolRegistry,
+  AgentBudgets, cleanText, extractJsonObject, formatCurrentDatePrompt, isRecord, runAgent, stringList, ToolRegistry,
   type AgentSpec, type AgentUsage,
 } from '@mangekyo/executor-agent-platform';
 import { type CompletionTransport, type TeachingProvider } from '@mangekyo/executor-llm-transport';
@@ -231,8 +231,7 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
 
 export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolean; exaApiKey?: string }, OnboardingPlan> = {
   id: 'onboarding',
-  maxRounds: 2,
-  toolCallBudget: 1,
+  ...AgentBudgets.singleShot,
   verifyModelFamily: true,
   parallelToolCalls: false,
   tools: input =>
@@ -243,8 +242,7 @@ export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolea
         pythonDesc: '运行 Python 验证时间/权重计算。',
         searchDesc: '通过 Exa 核对公开考试时间或考纲（不得包含个人身份）。',
       }),
-      includeFindTools: false,
-      includeOpenResult: false,
+      toolSurface: { kind: 'resident', archive: false },
     }),
   buildInitialMessages: input => [
     {

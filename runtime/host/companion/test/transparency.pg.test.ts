@@ -82,6 +82,11 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
       await send('activity.setWorkspaceTeaching', 'att-ord-teach', { id: ordinaryAttemptId, expectedRev: 1, enabled: true }, 'learner', 'storage');
       const graphBefore = await get('/api/knowledge/graph');
       expect(graphBefore.status).toBe(200);
+      const timeline = graphBefore.body.examDecay as { daily: Array<{ crossingBeforeTargetCount: number | null }> };
+      expect(timeline).toMatchObject({ methodVersion: 'plan/exam-decay-timeline@2', crossingBeforeTargetCount: null });
+      expect(timeline.daily).toHaveLength(31);
+      expect(timeline.daily[0]?.crossingBeforeTargetCount).toBeNull();
+      expect(timeline.daily[30]?.crossingBeforeTargetCount).toBeNull();
       expect((graphBefore.body as any).nodes.find((n: any) => n.id === c1)?.mastery).toMatchObject({ status: 'unknown', retrievability: null, independentCount: 0 });
 
       const forecastKey = stableId('tr', 'fc-key'), forecastId = stableId('tr', 'fc-id'), sealedPaperId = factId(stableId('tr', 'sealed-paper')), issueId = factId(stableId('tr', 'post-issue')), postSubId = factId(stableId('tr', 'post-sub'));

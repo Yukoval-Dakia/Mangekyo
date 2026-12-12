@@ -1,6 +1,6 @@
 import {
   isFactNotFound, isFactReadDenied, isFactUnavailable, listLiveFactRows, readFactCommandBirth,
-  type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick,
+  type FactId, type FactSnapshot, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
 import { RequestError } from '@mangekyo/module-capture/views/request';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
@@ -9,9 +9,11 @@ import {
   buildDualBacktrace, type DualBacktraceAttemptInput, type DualBacktraceEdgeInput,
   type DualBacktraceHelpExposure, type DualBacktraceResult,
 } from '@mangekyo/module-plan/views/dual-backtrace';
-import { factBirthTick, frozenWorkbookRevision, mountedWorkbookItemProcess, readActivitySubmissionBirth, type ActivityEvidenceReadScope } from './evidence-read.ts';
+import {
+  factBirthTick, frozenWorkbookRevision, openMountedWorkbookItems, readActivitySubmissionBirth, type ActivityEvidenceReadScope,
+} from './evidence-read.ts';
 import { helpExposure, helpExposureType } from './help-exposure-values.ts';
-import { asReadTx, catchUnavailable, isInt32Revision, optionalRecord, tryFactId, tryOr } from './validation.ts';
+import { asReadTx, catchUnavailable, isInt32Revision, memoAsync, optionalRecord, tryFactId, tryOr } from './validation.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { feedbackOf, isWorkbookUnavailable, questionOf } from './workbook-read-helpers.ts';
 import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './workbook-values.ts';
@@ -100,6 +102,7 @@ async function scanBacktraceHelpLevels(
     for (const parsed of exposureEventLevels(data)) events.push({ ...parsed, tick });
   }
   const levels = new Map<string, DualBacktraceHelpExposure>();
+  const readItem = openMountedWorkbookItems(tx, read, unavailable);
   let witnessed = 0;
   for (const row of rows) {
     const key = `${row.input.attemptId}:${row.itemId}`;
@@ -127,7 +130,7 @@ async function scanBacktraceHelpLevels(
       if (!birth?.unchanged || birth.submittedAt !== attempt.submittedAt) return;
       const [paperBirth, frozenRev] = await Promise.all([factBirthTick(tx, row.paperId), frozenWorkbookRevision(tx, row.paperId, birth.tick, null)]);
       if (!paperBirth || !frozenRev) return;
-      const { process } = await mountedWorkbookItemProcess(tx, read, attemptSnap.ref, { id: row.paperId, rev: frozenRev.rev }, row.itemId, birth.tick, unavailable, paperBirth as Tick);
+      const { process } = await readItem(attemptSnap.ref, { id: row.paperId, rev: frozenRev.rev }, row.itemId, birth.tick, paperBirth);
       level = process.helpLevel === 'independent' ? 'none' : process.helpLevel === 'solution_seen' ? 'solution_seen'
         : process.helpLevel === 'hint_l1' || process.helpLevel === 'hint_l2' || process.helpLevel === 'hinted' ? 'hint' : 'unknown';
     }, unavailable);
@@ -200,17 +203,14 @@ export async function loadPaperItemBacktrace(input: {
   if (input.practice) {
     return { kind: 'practice', result: { target: { ...(questionId !== undefined ? { questionId } : {}) }, similarMistakes: [], independentSuccesses: [], excludedRevokedCount: 0 } };
   }
-  const bankChecked = new Map<string, boolean>();
+  const canReadBank = memoAsync(async (id: string) => {
+    const snap = input.snapshots.get(id);
+    if (snap?.type !== workbookAttemptType) return false;
+    return readFrozenWorkbookBank(input.read, workbookAttempt(snap.value).paper).then(() => true, () => false);
+  });
   const rows: BacktraceItemRow[] = [];
   for (const row of collectBacktraceRows(input.snap)) {
-    const id = row.input.attemptId;
-    let ok = bankChecked.get(id);
-    if (ok === undefined) {
-      const snap = input.snapshots.get(id);
-      ok = snap?.type === workbookAttemptType ? await readFrozenWorkbookBank(input.read, workbookAttempt(snap.value).paper).then(() => true, () => false) : false;
-      bankChecked.set(id, ok);
-    }
-    if (ok) rows.push(row);
+    if (await canReadBank(row.input.attemptId)) rows.push(row);
   }
   const levels = await scanBacktraceHelpLevels(input.tx, input.read, rows, input.snapshots, input.unavailable);
   const errorStage = latestItemErrorStage(input.snap, input.paperId, input.itemId);

@@ -10,11 +10,13 @@ import { evaluateQuestionVerification, questionVerificationMethodVersion } from 
 import { localVerificationExecution, numericQuestion } from '../../../../modules/content/samples/fixtures/question.ts';
 import { intakeWriteTargets, openIntake, type IntakeMetadata } from '../../core/intake.ts';
 import { intakeIdFor } from '../../core/intake-lifecycle.ts';
+import { openStudio } from '../sessions.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { studioLearner } from '../../core/identity.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
-import { closeServer, intakePng, listenLoopback, studioJsonApi, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
+import { closeServer, intakePng, listenLoopback, studioJsonApi, startStudioHttp, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
+import { mutateFactAccess } from './fixtures/studio-pg.ts';
 import { seedVerification } from './fixtures/question-verification.ts';
 
 const ocr = (wrong: boolean): StructuredPaperOcr => ({
@@ -90,11 +92,74 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
     expect((await todayCandidates()).find(item => item.open?.id === material.id)).toMatchObject({ title: '复盘刚拍《fresh》里的 1 道错题', open: { rev: 2 }, freshMaterial: { questionCount: 1, redPenErrorCount: 1 } });
     const draftId = material.receipt.questionCards![0]!.draftId;
     expect((await post(material.id, { requestId: 'fresh-fix-answer', draftId, expectedRev: 2, text: '2' }, 'correction')).status).toBe(200);
-    expect((await todayCandidates()).find(item => item.open?.id === material.id)).toMatchObject({ open: { rev: 3 }, freshMaterial: { redPenErrorCount: 1 } });
+    const after = (await todayCandidates()).find(item => item.open?.id === material.id);
+    expect(after).toMatchObject({ open: { rev: 3 }, freshMaterial: { redPenErrorCount: 1 } });
+    expect(after?.reason).not.toContain('因为你更正');
+    const [activity, plan] = await loadStudioTestModules('activity', 'plan');
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
+    const nextDay = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => tomorrow);
+    const scheduled = (await nextDay.today(new URLSearchParams({ timeZone: 'UTC' }))).items
+      .find(entry => entry.candidate.open?.id === material.id);
+    expect(scheduled?.candidate.freshMaterial).toMatchObject({ redPenErrorCount: 1 });
+    expect(scheduled?.why[0]).not.toContain('因为你更正');
     const paperId = String((await post(material.id, { requestId: 'fresh-checked-paper', mode: 'workbook', expectedIntakeRev: 3, items: [{ draftId, confirmedAnswer: 2 }] })).body.paperId);
     const paper = await workbook.get(paperId);
     expect(paper).toMatchObject({ id: paperId });
     expect((await workbook.submit(paperId, { requestId: 'fresh-practice-attempt', paperRev: paper.revision, deletionWatermark: (await intake.lifecycle.state()).watermark, answers: { [paper.questions[0]!.id]: '2' } })).attempts[0]?.feedback[0]?.result).toBe('correct');
+  });
+
+  it('MAN-214 同伴核对原卷题号、原值和新值，确认沿用本人题卡更正，重放及过期编辑不能覆盖更新', async () => {
+    const paper = ocr(true);
+    const extraction = completeVisionExtraction({ ...paper, questions: [{
+      ...paper.questions[0]!, number: '3', questionType: 'single_choice', studentAnswer: { status: 'present', text: 'D' },
+      options: ['A', 'B', 'C', 'D'].map((label, index) => ({ label, text: String(index + 1) })),
+    }] });
+    const material = await finish('companion-edit', extraction);
+    const draftId = material.receipt.questionCards![0]!.draftId;
+    const item = { draftId, title: '加法', stem: '计算 1+1', options: extraction.drafts!.questions[0]!.options, confirmedAnswer: 'B' };
+    expect((await post(material.id, { requestId: 'original-reference', mode: 'bank', expectedMaterialRev: 2,
+      confirmedByLearner: true, purpose: 'teaching', items: [item] })).status).toBe(201);
+    const cards = async () => (await intake.questionCards(material.id)).questionCards[0];
+    const [activity] = await loadStudioTestModules('activity');
+    const app = await startStudioHttp(db, { intake, workbook }, { sessions: await openStudio(db, activity) });
+    try {
+      const session = studioJsonApi<Record<string, any>>(app.origin);
+      const ask = (question: string, key: string, extra = {}) => session('POST', '/api/sessions', {
+        caseId: 'companion', requestId: 'companion-edit-' + key, question, ...extra,
+      });
+      expect((await ask('第 3 题原答应是 B', 'scratch', { scratchDraft: {} })).status).toBe(409);
+      const preview = await ask('第 3 题原答应是 B', 'first');
+      expect(preview.body).toMatchObject({ kind: 'intake-correction', proposal: {
+        materialId: material.id, number: '3', original: 'D', edit: { draftId, expectedRev: 2, text: 'B' },
+      } });
+      const { edit } = preview.body.proposal;
+      const stale = await ask('第 3 题我当时选的是 C，不是 D，帮我改过来。', 'second');
+      expect(stale.body.proposal.edit.text).toBe('C');
+      expect(await cards()).toMatchObject({ studentAnswer: { text: 'D' }, historicalGrade: { verdict: 'incorrect' } });
+      expect((await ask('第3题我当时选的是 B，不是 A，帮我改过来。', 'mismatch')).body.proposal).toBeUndefined();
+      const save = (data: unknown) => session('POST', `/api/materials/${material.id}/correction`, data);
+      expect((await Promise.all([save(edit), save(edit)])).map(x => x.status)).toEqual([200, 200]);
+      expect((await save(stale.body.proposal.edit)).status).toBe(409);
+      expect(await cards()).toMatchObject({ studentAnswer: { text: 'B', learnerCorrected: true }, historicalGrade: { verdict: 'correct' } });
+      const history = await db.query<{ rev: number; author: string }>(
+        'SELECT rev,author FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 ORDER BY rev', [studioLearner, intakeIdFor(factId(material.id))],
+      );
+      expect(history.rows.map(r => r.rev)).toEqual([1, 2, 3]);
+      expect(history.rows[2]?.author).toBe('learner');
+      await finish('ambiguous-edit', extraction);
+      const ambiguous = await ask('第 3 题原答应是 B', 'ambiguous');
+      expect(ambiguous.body).toMatchObject({ kind: 'intake-correction', message: expect.stringContaining('多') });
+      expect(ambiguous.body).not.toHaveProperty('proposal');
+      const attachment = { id: material.id, mode: 'ask' };
+      const scoped = await ask('第 3 题原答应是 C', 'scoped', { attachment });
+      expect(scoped.body.proposal.original).toBe('B');
+      await mutateFactAccess(db, material.id, { purpose: ['storage'], bumpEpoch: true });
+      expect((await save(scoped.body.proposal.edit)).status).not.toBe(200);
+      expect((await ask('第 3 题原答应是 C', 'revoked', { attachment })).body).not.toHaveProperty('proposal');
+      await mutateFactAccess(db, material.id, { purpose: ['storage', 'teaching'], bumpEpoch: true });
+      expect((await save(scoped.body.proposal.edit)).status).toBe(409);
+      expect((await cards())?.studentAnswer.text).toBe('B');
+    } finally { await app.close(); }
   });
 
   it('regrades historical answers and retires the review without claiming independence', async () => {

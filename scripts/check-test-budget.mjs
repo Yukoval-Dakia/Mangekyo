@@ -66,17 +66,27 @@ function scriptKindFor(filePath) {
   return ts.ScriptKind.TS;
 }
 
-function embeddedTestLines(filePath, source) {
-  let embedded = 0;
-  const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, scriptKindFor(filePath));
-  const visit = node => {
-    if (ts.isStringLiteralLike(node) && /from ['"](?:vitest|node:test)['"]/.test(node.text)) {
-      embedded += countNonEmptyLines(node.text);
+function registersTests(filePath, source) {
+  if (filePath.endsWith('.py')) return /^\s*(?:async\s+)?def test_\w+\s*\(/m.test(source);
+  const file = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, scriptKindFor(filePath));
+  const names = new Set(['it', 'test', 'studioPgTest', 'pgTest']);
+  for (const statement of file.statements) {
+    if (!ts.isImportDeclaration(statement) || !['vitest', 'node:test'].includes(statement.moduleSpecifier.text)) continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) {
+      if (names.has((element.propertyName ?? element.name).text)) names.add(element.name.text);
     }
-    ts.forEachChild(node, visit);
+  }
+  const visit = node => {
+    if (ts.isCallExpression(node) && node.arguments.length >= 2) {
+      let callee = node.expression;
+      while (ts.isPropertyAccessExpression(callee) || ts.isCallExpression(callee) || ts.isTaggedTemplateExpression(callee))
+        callee = ts.isTaggedTemplateExpression(callee) ? callee.tag : callee.expression;
+      if (ts.isIdentifier(callee) && names.has(callee.text)) return true;
+    }
+    return ts.forEachChild(node, visit);
   };
-  visit(sourceFile);
-  return embedded;
+  return Boolean(visit(file));
 }
 
 function roundRatio(testLines, prodLines) {
@@ -88,7 +98,7 @@ function roundRatio(testLines, prodLines) {
 export async function analyzeTestHealth(rootDir) {
   const resolvedRoot = path.resolve(rootDir);
   const buckets = new Map(
-    REPORT_LAYERS.map(name => [name, { prodNonEmptyLines: 0, testNonEmptyLines: 0 }]),
+    REPORT_LAYERS.map(name => [name, { prodNonEmptyLines: 0, testNonEmptyLines: 0, helperNonEmptyLines: 0 }]),
   );
   let webTestFiles = 0;
   let webInteractiveTestFiles = 0;
@@ -116,7 +126,7 @@ export async function analyzeTestHealth(rootDir) {
       const source = await readFile(fullPath, 'utf8');
       const lines = countNonEmptyLines(source);
       const layer = layerFor(relPath);
-      const bucket = buckets.get(layer) ?? { prodNonEmptyLines: 0, testNonEmptyLines: 0 };
+      const bucket = buckets.get(layer) ?? { prodNonEmptyLines: 0, testNonEmptyLines: 0, helperNonEmptyLines: 0 };
       if (!buckets.has(layer)) buckets.set(layer, bucket);
 
       const isTest =
@@ -124,7 +134,9 @@ export async function analyzeTestHealth(rootDir) {
         TEST_PATH_PATTERN.test(relPath) ||
         PYTHON_TEST_FILE_PATTERN.test(entry.name);
 
-      if (isTest) {
+      if (!isTest) {
+        bucket.prodNonEmptyLines += lines;
+      } else if (registersTests(fullPath, source)) {
         bucket.testNonEmptyLines += lines;
         if (layer === 'surfaces/web') {
           webTestFiles += 1;
@@ -133,12 +145,8 @@ export async function analyzeTestHealth(rootDir) {
           }
         }
       } else {
-        let embedded = 0;
-        if (!entry.name.endsWith('.py')) {
-          embedded = Math.min(lines, embeddedTestLines(fullPath, source));
-        }
-        bucket.testNonEmptyLines += embedded;
-        bucket.prodNonEmptyLines += lines - embedded;
+        // Keep support files in the denominator so moving code under fixtures cannot improve the ratio.
+        bucket.helperNonEmptyLines += lines;
       }
     }
   }
@@ -147,17 +155,19 @@ export async function analyzeTestHealth(rootDir) {
 
   const layers = {};
   let totalProd = 0;
-  let totalTest = 0;
+  let totalTest = 0, totalHelpers = 0;
   for (const name of [...REPORT_LAYERS, ...[...buckets.keys()].filter(k => !REPORT_LAYERS.includes(k))]) {
     const bucket = buckets.get(name);
     if (!bucket) continue;
-    if (name === 'other' && bucket.prodNonEmptyLines === 0 && bucket.testNonEmptyLines === 0) continue;
+    if (name === 'other' && bucket.prodNonEmptyLines === 0 && bucket.testNonEmptyLines === 0 && bucket.helperNonEmptyLines === 0) continue;
     totalProd += bucket.prodNonEmptyLines;
     totalTest += bucket.testNonEmptyLines;
+    totalHelpers += bucket.helperNonEmptyLines;
     layers[name] = {
       prodNonEmptyLines: bucket.prodNonEmptyLines,
       testNonEmptyLines: bucket.testNonEmptyLines,
-      testRatio: roundRatio(bucket.testNonEmptyLines, bucket.prodNonEmptyLines),
+      helperNonEmptyLines: bucket.helperNonEmptyLines,
+      testRatio: roundRatio(bucket.testNonEmptyLines, bucket.prodNonEmptyLines + bucket.helperNonEmptyLines),
     };
   }
 
@@ -179,7 +189,8 @@ export async function analyzeTestHealth(rootDir) {
     mode: 'test-health-report',
     prodNonEmptyLines: totalProd,
     testNonEmptyLines: totalTest,
-    testRatio: roundRatio(totalTest, totalProd),
+    helperNonEmptyLines: totalHelpers,
+    testRatio: roundRatio(totalTest, totalProd + totalHelpers),
     webTestFiles,
     webInteractiveTestFiles,
     layers,

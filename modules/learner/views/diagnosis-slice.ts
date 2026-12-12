@@ -1,7 +1,7 @@
 import type { FactId, Manifest, Revision } from '@mangekyo/kernel';
 import type { ConceptForecastSignal } from './knowledge-mastery.ts';
 import type { PreSubmitPitfall, PreSubmitPitfallInput } from './pre-submit-pitfalls.ts';
-import { ULID_RE } from './mastery.ts';
+import { masteryCrossing, ULID_RE } from './mastery.ts';
 
 export const ulidCursorPattern = ULID_RE;
 
@@ -112,7 +112,10 @@ export function extractProbabilisticForecastInputs<TFact, TTick extends string =
   entries: readonly {
     readonly view: { readonly kind: string; readonly effectiveTick?: TTick };
     readonly forecast: {
-      readonly estimate: { readonly kind: string; readonly probability?: number; readonly crossingAt?: string; readonly bucket?: { readonly kcId?: string } };
+      readonly estimate: {
+        readonly kind: string; readonly probability?: number; readonly crossingAt?: string;
+        readonly bucket?: { readonly kcId?: string }; readonly controlState?: { readonly r_mrr?: number };
+      };
       readonly input: { readonly observedThrough: TTick; readonly target: { readonly paper: { readonly id: TPaper }; readonly itemId: string } };
     };
     readonly facts: TFact;
@@ -121,7 +124,8 @@ export function extractProbabilisticForecastInputs<TFact, TTick extends string =
   return entries.flatMap(({ view, forecast, facts }) =>
     view.kind === 'forecast' && forecast.estimate.kind === 'probabilistic' ? [{
       effectiveTick: view.effectiveTick!, observedThrough: forecast.input.observedThrough, probability: forecast.estimate.probability!,
-      ...(forecast.estimate.crossingAt ? { crossingAt: forecast.estimate.crossingAt } : {}),
+      ...(masteryCrossing(forecast.estimate.crossingAt, forecast.estimate.controlState?.r_mrr)
+        ? { crossingAt: forecast.estimate.crossingAt! } : {}),
       ...(forecast.estimate.bucket?.kcId ? { kcId: forecast.estimate.bucket.kcId } : {}),
       paperId: forecast.input.target.paper.id, itemId: forecast.input.target.itemId, facts,
     }] : []);

@@ -1,11 +1,10 @@
 import { invokeBackgroundCompletion } from '@mangekyo/teaching/authoring-shared';
 import { generateResearchDraft } from '@mangekyo/teaching/skills/research-draft-skill';
 import { startOrWakeCoordinator, withActivityProgressPulse } from '@mangekyo/temporal';
-import { applyFactWrites } from '@mangekyo/kernel/host-api';
 import type { FactRevisionBasis } from '@mangekyo/kernel';
 import {
   commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, createPropagationHooks,
-  factId, learnerId, listFactIds, listWorkByFamily, listWorkRows, lockLearner, readAvailable, readLearnerClock, withLearnerLock,
+  factId, learnerId, listFactIds, listWorkByFamily, listWorkRows, lockLearner, readFactsWithRevs, readLearnerClock, withLearnerLock,
   type BusWitness, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json,
   type ReadContext, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -23,7 +22,7 @@ import {
 import { readActivitySubmissionBirth, workbookLinkCandidates } from '@mangekyo/module-activity/views/evidence-read';
 import { readLearningOverview } from '@mangekyo/module-activity/views/learning-overview';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
-import { posttestIssuanceType } from '@mangekyo/module-activity/views/retention-posttest';
+import { workbookBankPaperId } from '@mangekyo/module-activity/views/workbook-operations';
 import {
   sameWorkbookJson, setWorkbookResearchUse, workbookAttempt, workbookAttemptType,
   workbookPaper, workbookPaperType, WorkbookSourceMismatch,
@@ -58,7 +57,9 @@ import { readMissedPosttest, readRetentionRadar } from '../knowledge/learner-rad
 import { eligibleExtraction } from '../knowledge/understanding-read.ts';
 import { scanForegroundActive } from './research-maintenance.ts';
 import { findResearchReviewWork, listResearchDeltas, listResearchReviewAttempts, readGrantedCorrectionBirth } from './research-reads.ts';
-import { factExists, listLiveFacts, purposeAllows } from './research-shared.ts';
+import { inspectQuestion, loadExposedQuestionIds } from '../knowledge/iqdb.ts';
+import { openKnowledgeEdge } from '../knowledge/source-read.ts';
+import { purposeAllows } from './research-shared.ts';
 import {
   activeRetentionReview, readWorksheet, readWorksheetById, retentionReviewAnchor,
   reviewAccess, reviewMaterialAvailable, workbookSource, worksheetPublication,
@@ -734,83 +735,62 @@ async function readCorrection(tx: ReadTransaction, id: FactId) {
   });
 }
 
-async function unavailableVariantPoolReason(
-  tx: ReadTransaction, question: { id: FactId; rev: FactSnapshot['ref']['rev'] },
-): Promise<NotDispatched> {
-  const edges = await workbookLinkCandidates(
-    tx, knowledgeEdgeType, question, await readLearnerClock(tx), ['variant_of'], 'unspoiled-variant',
-  );
-  const read = teachingRead(tx);
-  for (const edge of edges) if (await whenAvailable(() => read.fact(edge.id, { mode: 'following' }))) return 'coverage_unknown';
-  return 'no_unexposed_variant';
-}
+type PracticeQuestion = Pick<BusWitness, 'id' | 'rev'>;
 
-async function findUnexposedNumbersVariant(
-  tx: ReadTransaction, originalQuestionId: FactId,
-): Promise<{ readonly variantId: FactId; readonly edgeId: FactId } | null> {
-  const matching = (
-    await listLiveFacts(tx, {
-      types: ['content.knowledgeEdge'], purpose: 'teaching', jsonField: ['kind', 'variant_of'], order: 'created_desc',
-    })
-  )
-    .flatMap(({ id: edgeId, value }) => {
-      const d = value as {
-        from?: { sourceUse?: { id?: string } }; to?: { sourceUse?: { id?: string } };
-        variant?: { relation?: string; spoilsNext?: string };
-      } | null;
-      if (d?.variant?.relation !== 'numbers_only' || (d.variant.spoilsNext ?? 'none') !== 'none') return [];
-      const fromId = d.from?.sourceUse?.id;
-      const toId = d.to?.sourceUse?.id;
-      const candidateId = fromId === originalQuestionId ? toId : toId === originalQuestionId ? fromId : undefined;
-      return candidateId && candidateId !== originalQuestionId ? [{ edgeId, candidateId }] : [];
-    })
-    .slice(0, 12);
-  if (!matching.length) return null;
-  const exposed = new Set(
-    (await listLiveFacts(tx, { types: [posttestIssuanceType] }))
-      .map(r => r.value as { questionId?: string; variantQuestion?: { id?: string } } | null)
-      .flatMap(d => {
-        const qid = d?.questionId ?? d?.variantQuestion?.id;
-        return typeof qid === 'string' ? [qid] : [];
-      }),
-  );
-  const read = teachingRead(tx);
-  for (const { edgeId, candidateId } of matching) {
-    if (!exposed.has(candidateId) && (await readAvailable(() => read.fact(factId(candidateId), { mode: 'following' }))))
-      return { variantId: factId(candidateId), edgeId };
+async function findCorrectionPractice(tx: ReadTransaction, { correction }: ScheduledCorrection) {
+  const { originalQuestion: original, source } = correction;
+  if (source.learner !== tx.learner || original.learner !== tx.learner || source.type !== workbookCorrectionType)
+    return 'coverage_unknown' as const;
+  const question = await whenAvailable(() => teachingRead(tx).fact(original.id, { mode: 'following' }));
+  if (!question || question.type !== original.type || question.ref.rev !== original.rev || question.accessEpoch !== original.accessEpoch)
+    return 'coverage_unknown' as const;
+  const edges = await workbookLinkCandidates(tx, knowledgeEdgeType, { id: original.id, rev: original.rev },
+    await readLearnerClock(tx), ['variant_of'], 'unspoiled-variant');
+  if (!edges.length) return 'no_unexposed_variant' as const;
+  const requestId = stableId('correction-practice', source.id, String(source.rev));
+  const paperId = workbookBankPaperId(requestId);
+  const exposed = new Set(await loadExposedQuestionIds(tx));
+  // A private workbook also rules out a fresh offer. Its contents never leave this transaction.
+  let previous: string | undefined;
+  for (const paper of await readFactsWithRevs(tx, { types: [workbookPaperType], purpose: storagePurpose })) {
+    for (const item of workbookPaper(paper.data).questions) {
+      if (paper.id === paperId) previous = item.sourceQuestionRef?.id;
+      else if (item.sourceQuestionRef) exposed.add(item.sourceQuestionRef.id);
+    }
   }
-  return null;
+  let unknown = false;
+  for (const edge of edges) {
+    const link = await openKnowledgeEdge(tx, edge.id, { recipient: 'workspace', purpose: 'teaching', maySend: () => true });
+    if (!link?.value.verification) { unknown = true; continue; }
+    const { from, to, variant } = link.value;
+    if (variant?.relation !== 'numbers_only' || variant.spoilsNext !== 'none') continue;
+    const [anchor, other] = from.fact.id === original.id ? [from.fact, to.fact] : [to.fact, from.fact];
+    if (anchor.id !== original.id || anchor.rev !== original.rev || other.id === original.id || other.type !== original.type) continue;
+    if (previous ? previous !== other.id : exposed.has(other.id)) continue;
+    const current = await whenAvailable(() => teachingRead(tx).fact(factId(other.id), { mode: 'following' }));
+    if (!current || current.ref.rev !== other.rev ||
+        (await inspectQuestion(tx, current.ref.id, current.ref.rev))?.public.status !== 'release_ready') {
+      unknown = true;
+      continue;
+    }
+    return { requestId, question: { id: current.ref.id, rev: current.ref.rev } };
+  }
+  return unknown ? 'coverage_unknown' as const : 'no_unexposed_variant' as const;
 }
 
-export function createDefaultCorrectionAuthority(): CorrectionRetestAuthority {
+export function createDefaultCorrectionAuthority(
+  issue: (tx: DbTransaction, requestId: string, question: PracticeQuestion) => Promise<{ id: FactId }>,
+): CorrectionRetestAuthority {
   return {
-    probe: async (tx, input) =>
-      (await findUnexposedNumbersVariant(tx, input.correction.originalQuestion.id)) ? 'ready' : 'no_unexposed_variant',
+    async probe(tx, input) {
+      const offer = await findCorrectionPractice(tx, input);
+      return typeof offer === 'string' ? offer : 'ready';
+    },
     async issue(tx, input) {
-      const found = await findUnexposedNumbersVariant(tx, input.correction.originalQuestion.id);
-      if (!found) return 'no_unexposed_variant';
-      const issuanceId = factId(
-        stableId('correction-posttest', input.correction.source.id, String(input.correction.source.rev), found.variantId),
-      );
-      if (!(await factExists(tx, issuanceId))) {
-        await tx.withLearnerWrite(tick =>
-          applyFactWrites(
-            tx, tick,
-            [{
-              kind: 'create', id: issuanceId, factType: posttestIssuanceType,
-              purpose: [storagePurpose, 'teaching', 'background-research'],
-              data: {
-                kind: 'correction_retest', questionId: found.variantId, edgeId: found.edgeId,
-                originalQuestionId: input.correction.originalQuestion.id,
-                correctionSourceId: input.correction.source.id, through: input.through,
-              } as Json,
-            }],
-            { actor: 'companion', purpose: 'background-research', commandId: commandId(stableId('issue-correction-posttest', issuanceId)) },
-            type => ({ type, schema: { parse: (v: Json) => v } }),
-          ),
-        );
-      }
-      return { issuanceId };
+      const offer = await findCorrectionPractice(tx, input);
+      if (typeof offer === 'string') return offer;
+      const paper = await issue(tx, offer.requestId, offer.question);
+      return { issuanceId: paper.id };
     },
   };
 }
@@ -842,7 +822,7 @@ async function eligibleCorrectionRetest(
 ) {
   const input = await dueCorrection(tx, spec, settingsRevision, now);
   if (!input) return false;
-  const outcome = authority ? await authority.probe(tx, input) : await unavailableVariantPoolReason(tx, input.correction.originalQuestion);
+  const outcome = authority ? await authority.probe(tx, input) : 'coverage_unknown';
   return outcome === 'ready' ? true : deferredCorrection(outcome, now);
 }
 
@@ -867,7 +847,7 @@ function executeCorrectionRetest(
     if (typeof result === 'string') {
       await tx.withLearnerWrite(() => deferDispatchedTodo(tx, ref, todo, deferredCorrection(result, now), now));
     } else if (
-      (await createCommandReadContext(tx, storagePurpose).fact(result.issuanceId, { mode: 'following' })).type !== posttestIssuanceType ||
+      (await createCommandReadContext(tx, storagePurpose).fact(result.issuanceId, { mode: 'following' })).type !== workbookPaperType ||
       Date.now() >= todo.spec.expiresAtMs ||
       !(await tx.withLearnerWrite(tick => completeTodo(tx, tick, ref, todo, result.issuanceId)))
     ) {

@@ -1,10 +1,10 @@
-import { readLearnerClock, readPostgresExtensionSchema, searchFactsLexical, type FactSnapshot } from '@mangekyo/kernel';
+import type { RecallItem, RecallPacket, RecallWitness } from '@mangekyo/contracts/recall';
+import { readLearnerClock, rrfFuse, searchFactsLexical, type FactSnapshot } from '@mangekyo/kernel';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
 import { isSourceFactId } from './source-values.ts';
 import { asReadTx, isStorable } from './validation.ts';
-import { legacyWorkspaceKinds, workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds } from './workspace.ts';
+import { legacyWorkspaceKinds, sourceSearchExcerpt, workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds } from './workspace.ts';
 import { workbookAttemptType, workbookPaperType } from './workbook-values.ts';
-import { sourceSearchExcerpt } from './workspace.ts';
 import { workspaceEntryKinds, workspaceEntryType, workspaceShareableTypes, workspaceTagLimit } from './workspace-entry-values.ts';
 import type { LearningOverviewWitness } from './workspace-values.ts';
 
@@ -13,6 +13,7 @@ export const candidateLimit = 256;
 
 export type WorkspaceCandidate = { learner: string } & LearningOverviewWitness;
 export type WorkspaceCandidateChannel = { matched: 'semantic'; candidates: readonly WorkspaceCandidate[] };
+type WorkspaceRecall = WorkspaceCandidateChannel & { recall: Pick<RecallPacket, 'receipt' | 'degraded' | 'omissions'> };
 type LexicalCandidate = WorkspaceCandidate & { fts: boolean; trgm: boolean };
 type Match = 'fts' | 'trgm' | 'semantic';
 export type SearchFilters = { kinds: readonly string[]; tags: readonly string[]; since: string | null; exposureFilter: 'exposed' | 'unexposed' | 'unknown' | null };
@@ -68,26 +69,6 @@ export const unappliedWorkspaceFilters = (filters: SearchFilters) => [
     ? [{ field: 'since', reason: 'undated_records_excluded', message: '没有可用发生时间的记录不参加 since 筛选。' }] : []),
 ];
 
-export async function trigramFunction(tx: ActivityEvidenceReadScope): Promise<string | undefined> {
-  const schema = await readPostgresExtensionSchema(asReadTx(tx), 'pg_trgm');
-  return schema ? `"${schema.replaceAll('"', '""')}".word_similarity` : undefined;
-}
-
-const searchDocument = `concat_ws(' ', r.data->>'title', r.data->>'body', r.data->>'text',
-  r.data->>'markdown', r.data#>>'{paper,title}', r.data#>>'{extraction,text}',
-  r.data->'tags', jsonb_path_query_array(r.data, '$.questions[*].prompt'),
-  jsonb_path_query_array(r.data, '$.paper.questions[*].prompt'))`;
-
-export function lexicalWorkspaceSql(parameter: number, trigram?: string) {
-  const query = `$${parameter}::text`;
-  const splitHan = (text: string) => `regexp_replace(${text}, '([㐀-䶿一-鿿豈-﫿])', ' \\1 ', 'g')`;
-  const normal = `to_tsvector('simple', ${searchDocument}) @@ plainto_tsquery('simple', ${query})`;
-  return {
-    fts: `(${normal} OR to_tsvector('simple', ${splitHan(searchDocument)}) @@ phraseto_tsquery('simple', ${splitHan(query)}))`,
-    score: trigram ? `${trigram}(${query}, ${searchDocument})` : '0::real',
-  };
-}
-
 export async function lexicalCandidates(
   tx: ActivityEvidenceReadScope, criteria: SearchQuery, purpose: string, excluded: readonly string[], outgoing: readonly string[],
 ) {
@@ -106,24 +87,39 @@ export async function lexicalCandidates(
 
 export const candidateKey = (c: WorkspaceCandidate): string => JSON.stringify([c.learner, c.id, c.type, c.rev, c.accessEpoch]);
 
-export function fuseWorkspaceCandidates(lexical: readonly LexicalCandidate[], semantic?: WorkspaceCandidateChannel) {
-  const merged = new Map<string, { candidate: WorkspaceCandidate; matched: Set<Match>; rank: number }>();
-  const add = (candidate: WorkspaceCandidate, matches: readonly Match[], index: number) => {
-    const key = candidateKey(candidate);
-    const existing = merged.get(key) ?? { candidate, matched: new Set<Match>(), rank: 0 };
-    for (const match of matches) existing.matched.add(match);
-    existing.rank += 1 / (60 + index);
-    merged.set(key, existing);
-  };
-  lexical.slice(0, candidateLimit).forEach((c, i) => add(c, [...(c.fts ? ['fts' as const] : []), ...(c.trgm ? ['trgm' as const] : [])], i));
-  const seen = new Set<string>();
-  semantic?.candidates.slice(0, candidateLimit).forEach((candidate, index) => {
-    const key = candidateKey(candidate);
-    if (seen.has(key)) return;
-    seen.add(key);
-    add(candidate, [semantic.matched], index);
+type RankedItem = Pick<RecallItem, 'witnesses' | 'channels'> & { point: Pick<RecallItem, 'factRef'> };
+
+export function projectWorkspaceRecall(learner: string, input: {
+  items: readonly RankedItem[]; vectorMatches: readonly RecallWitness[]; packet: RecallPacket;
+}): WorkspaceRecall {
+  const { receipt, degraded, omissions } = input.packet;
+  const candidates = input.items.flatMap(({ point: { factRef }, channels, witnesses }) => {
+    // R3 also ranks n-grams. Only admit the direct witness after ranking and budget allocation.
+    if (!factRef || !channels.includes('R3') || receipt.embedding.status !== 'used') return [];
+    const direct = witnesses.find(w => w.id === factRef.id && w.rev === factRef.rev);
+    if (!direct || !workspaceShareableTypes.includes(direct.type)) return [];
+    const { id, rev, type, epoch } = direct;
+    if (!input.vectorMatches.some(w => w.id === id && w.rev === rev && w.type === type && w.epoch === epoch)) return [];
+    return [{ learner, id, rev, type, accessEpoch: epoch }];
   });
-  return [...merged.values()].sort((left, right) => right.rank - left.rank);
+  return { matched: 'semantic', candidates, recall: { receipt, degraded, omissions } };
+}
+
+export function fuseWorkspaceCandidates(lexical: readonly LexicalCandidate[], semantic?: WorkspaceCandidateChannel) {
+  const merged = new Map<string, { candidate: WorkspaceCandidate; matched: Set<Match> }>();
+  const add = (candidate: WorkspaceCandidate, matches: readonly Match[]) => {
+    const key = candidateKey(candidate);
+    const existing = merged.get(key) ?? { candidate, matched: new Set<Match>() };
+    for (const match of matches) existing.matched.add(match);
+    merged.set(key, existing);
+    return key;
+  };
+  const text = lexical.slice(0, candidateLimit).map(c =>
+    add(c, [...(c.fts ? ['fts' as const] : []), ...(c.trgm ? ['trgm' as const] : [])]),
+  );
+  const vectors = semantic?.candidates.slice(0, candidateLimit).map(candidate => add(candidate, [semantic.matched]));
+  const ranks = rrfFuse([[...new Set(text)], [...new Set(vectors)]]);
+  return [...ranks].map(([key, rank]) => ({ ...merged.get(key)!, rank })).sort((left, right) => right.rank - left.rank);
 }
 
 export function projectWorkspaceSearchResult<Ref>(
@@ -151,16 +147,18 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
   criteria: SearchQuery,
   options: { readonly purpose: string; readonly recipient: string; readonly syntheticIds: readonly string[]; readonly pageSize?: number },
   resolve: (id: string) => Promise<{ readonly source: Source; readonly fact?: FactSnapshot; readonly opened: readonly Witness[] } | undefined>,
-  semantic?: WorkspaceCandidateChannel,
+  recall: () => Promise<WorkspaceRecall>,
 ) {
   const pageSize = options.pageSize ?? 8;
   const { cursor, ...query } = criteria;
   const related = criteria.related ? (await resolve(criteria.related))?.source : undefined;
   if (criteria.related && !related) return;
+  const semantic = criteria.query ? await recall() : undefined;
   const watermarkTick = await readLearnerClock(asReadTx(tx)).catch(() => undefined);
   const { rows, trigramUnavailable } = await lexicalCandidates(tx, criteria, options.purpose, options.syntheticIds, related?.links ?? []);
   const fingerprint = await shortSha256Hex(
-    JSON.stringify([tx.learner, options.purpose, options.recipient, watermarkTick, query, trigramUnavailable, semantic?.candidates.slice(0, candidateLimit)]),
+    JSON.stringify([tx.learner, options.purpose, options.recipient, watermarkTick, query, trigramUnavailable,
+      semantic?.candidates.length ? semantic.candidates.slice(0, candidateLimit) : undefined]),
   );
   const results = [];
   const witnesses: Witness[] = [];
@@ -193,6 +191,7 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
   if (!afterCursor) throw new WorkspaceSearchError('查询或记录已变化，请去掉 cursor 重查。', 'cursor', 'basis_stale');
   return {
     results, witnesses, ...(nextCursor ? { cursor: nextCursor } : {}), candidateWindow: candidateLimit, unappliedFilters: unappliedWorkspaceFilters(criteria),
+    ...(semantic ? { recall: semantic.recall } : {}),
     ...(trigramUnavailable ? { retrievalWarnings: ['pg_trgm_unavailable'] } : {}),
   };
 }

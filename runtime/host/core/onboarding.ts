@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
-  commandId, factId, listFactIds, listFactsStatus, patchEffectResult, readCurrentFactValues,
+  commandId, factId, listFactIds, listFactsStatus, listLiveFactRows, patchEffectResult, readCurrentFactValues,
   readEffectReceipt, readFactRevHistory, readFactsWithRevs, recordCompletedEffect, stableId,
   type CommandHooks, type Db, type DbTransaction, type DurableJobHandler,
   type FactId, type Json, type ReadTransaction, type Revision, type Tick,
@@ -114,22 +114,19 @@ export function openOnboarding(
     status: async () => {
       const [counts, provider] = await Promise.all([
         host.snapshot(async tx => {
-          const [assetIds, goalIds, examIds, memoryIds] = await Promise.all([
-            listFactIds(tx, { types: ['content.asset'], purpose: 'storage' }),
+          const [assets, goalIds, examIds, memoryIds] = await Promise.all([
+            listLiveFactRows(tx, { types: ['content.asset'], purpose: 'storage', order: 'id' }),
             listFactIds(tx, { types: ['activity.studyGoal'], purpose: 'storage', order: 'changed_desc' }),
             listFactIds(tx, { types: ['plan.rule'], purpose: 'storage', jsonField: ['kind', 'exam'] }),
             listFactIds(tx, { types: ['learner.preference', 'companion.claim'], purpose, limit: 500 }),
           ]);
-          const [assets, latestGoal] = await Promise.all([
-            readCurrentFactValues(tx, assetIds),
-            goalIds[0] ? readCurrentFactValues(tx, [goalIds[0]]) : Promise.resolve([]),
-          ]);
+          const [latestGoal] = await readCurrentFactValues(tx, goalIds.slice(0, 1));
           const byKind = { discipline: 0, concept: 0, question: 0 };
-          for (const { value } of assets) {
+          for (const { data: value } of assets) {
             const k = (value as { kind?: unknown } | null)?.kind;
             if (k === 'discipline' || k === 'concept' || k === 'question') byKind[k] += 1;
           }
-          const goalText = (latestGoal[0]?.value as { text?: unknown } | null)?.text;
+          const goalText = (latestGoal?.value as { text?: unknown } | null)?.text;
           return {
             goals: goalIds.length,
             memories: memoryIds.length,
@@ -275,10 +272,10 @@ export function openOnboarding(
         for (const [i, c] of plan.concepts.entries()) {
           const nameId = await knowledgeNameId('concept', c.title);
           const lookup = await host.snapshot(async tx => {
-            const [name] = await listFactsStatus(tx, [nameId]);
+            const [name] = await readFactsWithRevs(tx, { ids: [nameId], includeRetracted: true });
             if (!name) return { kind: 'missing' as const };
-            if (name.retractedRev !== null) return { kind: 'retracted' as const, nameRev: name.currentRev };
-            const entityId = ((await readCurrentFactValues(tx, [name.id]))[0]?.value as { entityId?: unknown } | undefined)?.entityId;
+            if (name.retractedRev !== null) return { kind: 'retracted' as const };
+            const entityId = (name.data as { entityId?: unknown } | null)?.entityId;
             const asset = typeof entityId === 'string' ? await host.readOrNull(tx, purpose, factId(entityId), { mode: 'following' }) : null;
             return asset
               ? { kind: 'active' as const, active: { id: asset.ref.id, rev: asset.ref.rev, epoch: asset.accessEpoch } }

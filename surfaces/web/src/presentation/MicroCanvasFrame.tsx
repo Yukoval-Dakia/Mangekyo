@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
+import katexCss from 'katex/dist/katex.min.css?raw';
+import { mathOptions } from './math-options.ts';
 import { MICRO_CANVAS_KIT_CSS } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import type { MangekyoBridge, MicroCanvasNodeV2 } from '@mangekyo/contracts/presentation';
 import { validateBridgeMessage } from '../../../shared/presentation/index.ts';
@@ -15,7 +17,9 @@ const TOKEN_NAMES = [
   '--font-sans', '--font-mono',
 ] as const;
 
-export const BASE_CANVAS_CSS = MICRO_CANVAS_KIT_CSS;
+// The sandbox cannot load external fonts. Keep the layout rules so its accessible
+// MathML and the visible HTML copy of a brushed expression do not both paint.
+export const BASE_CANVAS_CSS = MICRO_CANVAS_KIT_CSS + '\n' + katexCss.replace(/@font-face\s*\{[^}]*\}/g, '');
 
 const unescapeAttr = (raw: string) =>
   raw.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
@@ -24,9 +28,11 @@ export function renderCanvasMath(tex: string, displayMode = false): string {
   const clean = tex.trim();
   if (!clean) return '';
   try {
-    return katex.renderToString(clean, { output: 'mathml', displayMode, throwOnError: false, strict: 'ignore' });
+    // KaTeX drops data attributes in MathML-only output. Keep native MathML for unmarked formulas.
+    const output = clean.includes('\\htmlData') ? 'htmlAndMathml' : 'mathml';
+    return katex.renderToString(clean, { ...mathOptions, output, displayMode });
   } catch {
-    return clean;
+    return clean.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   }
 }
 

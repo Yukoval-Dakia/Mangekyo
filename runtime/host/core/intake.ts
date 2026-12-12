@@ -14,10 +14,11 @@ import {
 import { gradeIntakeView } from '@mangekyo/module-activity/views/captured-paper-grade-view';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { runEffect, type WorkRef } from '@mangekyo/kernel/host-api';
-import capturedPaperGrade from '@mangekyo/module-activity/derivers/captured-paper-grade';
+import gradeSlot from '@mangekyo/module-activity/slots/captured-paper-grade';
+import type { CapturedPaperGrades, deriveCapturedPaperGrade } from '@mangekyo/module-activity/views/captured-paper-grade';
 import * as intakeOps from '@mangekyo/module-capture/views/intake-operations';
 import {
-  buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards, type IntakeWorkbookSelection,
+  buildWorkbookDraftFromIntakeSelection, type IntakeWorkbookSelection,
 } from '@mangekyo/module-capture/views/intake-question-cards';
 import {
   appendIntakePagesCommand, captureIntakeCommand, completeCloudIntakeCommand, completeMineruExtraction,
@@ -38,8 +39,9 @@ import { questionMetaDraftType, questionStateType } from '@mangekyo/module-conte
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { IntakePaperIngestor } from './context.ts';
+import { grantsPurpose } from './read-support.ts';
 import { readHttpBody, sendHttpJson } from './http-kit.ts';
-import { parseRequest, stableId, studioHost, studioLearner, ulidPattern } from './identity.ts';
+import { loadedDeriver, parseRequest, stableId, studioHost, studioLearner, studioModule, ulidPattern } from './identity.ts';
 import {
   completeIntakeWorkCommand, digest, enqueueIntakeWork, intakeCaptureId, intakeIdFor, openIntakeLifecycle,
   openIntakeObjects, readPendingIntakeWork, runPendingIntakeWork, sameIntakeWorkSnapshot, StoppedIntakeWork,
@@ -117,13 +119,17 @@ export function openIntake(
       bound,
       runtime,
     );
-  const readGrades = createSettledDerivation(db, { learner: studioLearner, purpose: intakePurpose }, capturedPaperGrade);
-  const grades = (documentId: ReturnType<typeof intakeIdFor>, rev: number) =>
-    readGrades(
+  const grades = async (documentId: FactId, rev: number) => {
+    const deriver = loadedDeriver<{ documentId: FactId }, Parameters<typeof deriveCapturedPaperGrade>[0], CapturedPaperGrades>(
+      await studioModule('activity'), 'activity/captured-paper-grade@1', gradeSlot.type,
+    );
+    const readGrades = createSettledDerivation(db, { learner: studioLearner, purpose: intakePurpose }, deriver);
+    return readGrades(
       documentId,
       { documentId },
       v => v.intake.rev === rev && (v.items.length > 0 || v.references.length > 0 || Boolean(v.process?.length)),
     );
+  };
 
   const factsFor = (materialId: string, watermark?: string) => {
     const id = factId(materialId);
@@ -140,16 +146,11 @@ export function openIntake(
     factsFor(materialId, watermark).catch(e => {
       throw intakeOps.translateIntakeReadError(e, e instanceof LifecycleError, isFactUnavailable(e));
     });
-  const metadataFor = async (
-    materialId: string,
-    watermark?: string,
-  ): Promise<IntakeMetadata & { teaching: boolean; questionCards: ReturnType<typeof projectIntakeQuestionCards> }> => {
+  const projectFacts = (f: Awaited<ReturnType<typeof readFacts>>) =>
+    intakeOps.projectIntakeFacts(f.id, f.material.value, f.document.value, f.document.ref.rev, f.document.purpose);
+  const metadataFor = async (materialId: string, watermark?: string) => {
     const f = await readFacts(materialId, watermark);
-    return {
-      ...intakeOps.projectIntakeFacts(f.id, f.material.value, f.document.value, f.document.ref.rev, f.document.purpose),
-      teaching: [f.material, f.document].every(row => row.purpose.includes('teaching') || row.purpose.includes('all')),
-      questionCards: projectIntakeQuestionCards(f.document.value),
-    };
+    return { ...projectFacts(f), teaching: [f.material, f.document].every(row => grantsPurpose(row.purpose, 'teaching')) };
   };
   const metadataOrNull = (materialId: string, watermark: string) =>
     metadataFor(materialId, watermark).catch(e => (e instanceof RequestError && e.status === 404 ? null : Promise.reject(e)));
@@ -475,7 +476,7 @@ export function openIntake(
         return papers.upload(intakeOps.resolvePaperReturnSelection(input, materialId, detected.kind), upload);
       });
     },
-    correct: (input: intakeOps.IntakeCorrectInput) => {
+    correct: (input: intakeOps.IntakeCorrectInput, companionBasis?: unknown) => {
       const { materialId, requestId, data } = intakeOps.prepareIntakeCorrection(input, intakeIdFor);
       return gradeIntakeView(
         runCommand(
@@ -484,6 +485,16 @@ export function openIntake(
           commandId(stableId('intake-correction', requestId)),
           data,
           intakeOps.translateIntakeCorrectionError,
+          companionBasis === undefined ? exec : request => host.lockedTx(async tx => {
+            const read = host.read(tx, 'teaching');
+            const material = await read.fact(data.materialId, { mode: 'following', requirePurpose: 'storage' });
+            const document = await read.fact(data.intakeId, { mode: 'following', requirePurpose: 'storage' });
+            if (!companionBasis || typeof companionBasis !== 'object' || !('draftId' in data) ||
+                !('materialEpoch' in companionBasis) || material.accessEpoch !== companionBasis.materialEpoch ||
+                !('intakeEpoch' in companionBasis) || document.accessEpoch !== companionBasis.intakeEpoch)
+              throw new RequestError(409, '原卷授权已变化，请重新核对。');
+            return host.boundHandler(runtime.modules, hooks, tx, runtime)(request);
+          }),
         ),
         view => grades(intakeIdFor(factId(view.id)), view.revision),
       );
@@ -537,13 +548,10 @@ export function openIntake(
     },
     questionCards: (id: string) =>
       gradeIntakeView(
-        readFacts(id).then(f => ({
-          materialId: f.id,
-          materialRev: f.material.ref.rev,
-          intakeRev: f.document.ref.rev,
-          title: intakeOps.projectIntakeFacts(f.id, f.material.value, f.document.value, f.document.ref.rev, f.document.purpose).title,
-          questionCards: projectIntakeQuestionCards(f.document.value),
-        })),
+        readFacts(id).then(f => {
+          const { title, questionCards, revision } = projectFacts(f);
+          return { materialId: f.id, materialRev: f.material.ref.rev, intakeRev: revision, title, questionCards };
+        }),
         view => grades(intakeIdFor(factId(id)), view.intakeRev),
       ),
     completeCloud: (ref: WorkRef, input: CloudIntakeInput, extraction: IntakeExtraction) =>
@@ -693,8 +701,8 @@ export async function handleIntakeRequest(
         });
       }, 202);
     case 'correction': return runJson('更正未能保存。', async () => {
-      const { requestId, expectedRev, draftId, partId, text } = await readJson(intakeTextLimit * 4 + 4096);
-      return intake.correct({ materialId: route.id, requestId, expectedRev, draftId, partId, text });
+      const { requestId, expectedRev, draftId, partId, text, companionBasis } = await readJson(intakeTextLimit * 4 + 4096);
+      return intake.correct({ materialId: route.id, requestId, expectedRev, draftId, partId, text }, companionBasis);
     }, 200, { syntaxMessage: '更正请求格式无效。' });
     case 'enable-learning':
       return runJson('原件用途未能更新。', async () => intake.enableLearning(route.id, await readJson(4096)), 200, { syntaxMessage: '用途请求格式无效。' });

@@ -86,6 +86,18 @@ suite('kernel schema migrations', () => {
     await pool.end().catch(() => {});
   });
 
+  it('keeps installed retrieval extensions outside disposable test schemas', async () => {
+    const { schema, db } = await scratchSchema(pool, 'schema_extensions');
+    schemas.push(schema);
+    await applyKernelSchema(db);
+    const temporary = await db.query(
+      `SELECT e.extname, n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+        WHERE e.extname IN ('pg_trgm', 'vector') AND (n.nspname = $1 OR n.nspname LIKE 'test_pool_%')`,
+      [schema],
+    );
+    expect(temporary.rows).toEqual([]);
+  });
+
   it('records contiguous migration versions and the release counter matches them', async () => {
     const { schema, db } = await scratchSchema(pool, 'schema_count');
     schemas.push(schema);

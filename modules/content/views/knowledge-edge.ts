@@ -186,9 +186,14 @@ async function verifyEndpointFact(ctx: AssetReadContext, endpoint: KnowledgeEndp
   if (endpoint.blockId !== undefined) await openAssetReference(ctx.read, { fact: fact.ref, type: fact.type, anchor: { kind: 'block', blockId: endpoint.blockId } });
 }
 
-export async function verifyKnowledgeEdge(ctx: AssetReadContext, edge: KnowledgeEdge): Promise<readonly FactSnapshot[]> {
+export async function readEdgeSources(ctx: AssetReadContext, edge: KnowledgeEdge, purpose?: string) {
   const facts = new Map<string, FactSnapshot>();
-  for (const use of edge.sourceUses) facts.set(knowledgeUseKey(use), await readKnowledgeUse(ctx, use));
+  for (const use of edge.sourceUses) facts.set(knowledgeUseKey(use), await readKnowledgeUse(ctx, use, purpose));
+  return facts;
+}
+
+export async function verifyKnowledgeEdge(ctx: AssetReadContext, edge: KnowledgeEdge): Promise<readonly FactSnapshot[]> {
+  const facts = await readEdgeSources(ctx, edge);
   for (const ep of [edge.from, edge.to]) await verifyEndpointFact(ctx, ep, facts.get(knowledgeUseKey(ep.sourceUse)), '关系端点类型不符。');
   return [...facts.values()];
 }

@@ -47,12 +47,23 @@ export function retentionBaseline({ input }: RetentionForecast): Score {
   return { probability, expected: probability >= 0.5 ? 'correct' : 'incorrect' };
 }
 
-const independentOutcome = (status: ReconciliationStatus) =>
+export const independentOutcome = (status: string) =>
   status === 'matched' || status === 'missed' || status === 'observed';
 
-const independentEligible = (row: ReplayCase) =>
-  independentOutcome(row.recorded.status) && row.exposure === 'independent' &&
+const independentEligible = (row: ReplayCase, status: string = row.recorded.status) =>
+  independentOutcome(status) && row.exposure === 'independent' &&
   row.observed !== null && row.observed !== 'unknown';
+
+// Published reports omit observation timestamps. In that case keep the first eligible row in report order.
+export function selectReplayCases<T extends ReplayCase>(cases: readonly T[], compare?: (a: T, b: T) => number) {
+  const selected = new Map<string, T>();
+  const eligible = (row: T) => independentEligible(row, String(row.recorded.status));
+  for (const row of cases) {
+    const prior = selected.get(row.forecastId);
+    if (!prior || (compare ? compare(row, prior) < 0 : !eligible(prior) && eligible(row))) selected.set(row.forecastId, row);
+  }
+  return [...selected.values()];
+}
 
 const validProbability = (value: number | null): value is number =>
   value !== null && Number.isFinite(value) && value >= 0 && value <= 1;
@@ -153,13 +164,7 @@ function summarize(cases: readonly ReplayCase[], method: 'recorded' | 'shadow' |
 }
 
 export function summarizeRetentionReplay(cases: readonly ReplayCase[]) {
-  const byMethod = new Map<string, ReplayCase[]>();
-  for (const row of cases) {
-    const key = `${row.recorded.method.id}@${row.recorded.method.version}`;
-    const group = byMethod.get(key) ?? [];
-    group.push(row);
-    byMethod.set(key, group);
-  }
+  const byMethod = Map.groupBy(cases, row => `${row.recorded.method.id}@${row.recorded.method.version}`);
   const recorded = summarize(cases, 'recorded');
   const pairedCases = cases.filter(row => independentEligible(row) &&
     validProbability(forecastScore(row.recorded.estimate).probability) &&

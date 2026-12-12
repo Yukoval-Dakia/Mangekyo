@@ -1,15 +1,21 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { citationSigner } from '../core/settings.ts';
 import {
   canonicalJsonString, commandId, createBusScope, createCommandReadContext, deleteSessionEffects, FactNotFoundError,
-  isFactUnavailable, isKernelErrorKind, listEffectRows, listFactIds, readAvailable, readCurrentFactValues,
+  isFactUnavailable, isKernelErrorKind, listEffectRows, listLiveFactRows, readAvailable,
   readRecordedCommand, snapshotFactReaders,
   type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
-import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import { isSpoilerBlockId, publicBusQuestionBlocks, stripSpoilerFields } from '@mangekyo/module-activity/views/bus-preview';
+import { latestReadingEvidence, readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import annotationFact from '@mangekyo/module-activity/facts/passage-annotation';
+import { classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
+import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import { workspaceEntryBusFallback, workspaceQuestionBusRule } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { intakeDocument } from '@mangekyo/module-capture/views/intake-document';
+import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import { selectReadingPrerequisites, type ReadingPrerequisite } from '@mangekyo/module-content/views/reading-preflight';
 import { compareReadingPassages, quoteAtOffsets, selectReadingSource, type ReadingDifference } from '@mangekyo/module-content/views/source-reconciler';
 import { materialType } from '@mangekyo/module-content/views/text-material';
@@ -28,6 +34,8 @@ import { endpointDigest, RequestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
 import { stableId, storageRead, studioHost, studioLearner, studioModule, teachingRead, ulidExact } from '../core/identity.ts';
 import { isMaterialIntakePair, materialIntakeLink } from '../core/reading.ts';
+
+export { stripSpoilerFields };
 
 type PassageGranularity = 'passage' | 'block' | 'page' | 'document';
 type PassageRefPayload = {
@@ -65,39 +73,27 @@ type ReadingAids = {
   readonly prerequisites: readonly ReadingPrerequisite<ReadingAidPassage>[];
 };
 
-const SPOILER_KEYS = new Set([
-  'expected', 'gradingkey', 'rubric', 'solution', 'solutions', 'assessmentcontract', 'masterfirst30s', 'answer', 'answers',
-  'referenceanswer', 'explanation', 'hints', 'hint', 'hintladder', 'workedexample', 'verification', 'tolerance', 'criteria',
-  'keypoints', 'correct', 'iscorrect', 'canonicalanswer', 'modelanswer', 'gradingnotes',
-]);
-const SPOILER_BLOCK_IDS = new Set([
-  'answer', 'solution', 'solutions', 'hints', 'hint', 'rubric', 'explanation', 'grading', 'worked_example',
-]);
 const ANNOTATION_OWNER = stableId('bus-passage-annotations-v1', studioLearner);
 const ANNOTATION_LABEL = 'bus-passage-annotation';
 const annotationCommand = 'activity.savePassageAnnotation';
 const OWN_REF = 'own:';
 const INTAKE_REF = 'intake:';
 const HIDDEN_NOT_FOUND = { hidden: true, reason: 'not_found' } as const;
-const BUS_KIND_FACT_TYPES: Record<Exclude<BusSurfaceKind, 'action'>, readonly string[]> = {
-  material: ['activity.textMaterial'],
-  textbook: ['content.textbookPage'],
-  concept: ['content.asset'],
-  question: ['content.asset', 'activity.workspaceEntry'],
-  classroom: ['activity.classroom'],
-  paper: ['activity.workbookPaper'],
-  mistake: ['companion.mistakeCrystal'],
-  note: ['activity.workspaceEntry'],
-};
-const BUS_FACT_TYPES = [...new Set(Object.values(BUS_KIND_FACT_TYPES).flat())];
-const VALID_BUS_KINDS = new Set<BusSurfaceKind>([...(Object.keys(BUS_KIND_FACT_TYPES) as BusSurfaceKind[]), 'action']);
-const FACT_TYPE_KIND: Record<string, BusSurfaceKind> = {
-  'content.textbookPage': 'textbook',
-  'content.asset': 'concept',
-  'activity.classroom': 'classroom',
-  'activity.workbookPaper': 'paper',
-  'companion.mistakeCrystal': 'mistake',
-};
+type BusFactRule = { type: string; kind: Exclude<BusSurfaceKind, 'action'>; variant?: string; hidden?: true };
+const BUS_FACT_RULES: readonly BusFactRule[] = [
+  { type: materialType, kind: 'material' },
+  { type: textbookPageType, kind: 'textbook' },
+  { type: assetType, variant: 'textbook', kind: 'textbook', hidden: true },
+  { type: assetType, variant: 'capture', kind: 'material' },
+  { type: assetType, variant: 'question', kind: 'question' },
+  { type: assetType, kind: 'concept' },
+  workspaceQuestionBusRule,
+  workspaceEntryBusFallback,
+  { type: classroomType, kind: 'classroom' },
+  { type: workbookPaperType, kind: 'paper' },
+  { type: mistakeCrystalType, kind: 'mistake' },
+];
+const VALID_BUS_KINDS = new Set<BusSurfaceKind>(['action', ...BUS_FACT_RULES.map(rule => rule.kind)]);
 const QUICK_ACTIONS: readonly (BusQueryItem & { readonly keywords: string })[] = (
   [
     ['action:listen-only', '今天只听不考', '切换到只听讲不测验模式', '/today?mode=roam', '只听 不考 listen roam'],
@@ -125,8 +121,6 @@ const SCAN_DEGRADATION = '扫描原件暂无可核对段落坐标，已按页定
 const DOC_DEGRADATION = '原件暂无可核对文字坐标，已按整篇定位。';
 const GRANULARITIES = new Set<PassageGranularity>(['passage', 'block', 'page', 'document']);
 const REF_INT_BOUNDS = [['s', 0, 2_000_000], ['e', 1, 2_000_000], ['p', 0, 10_000], ['occ', 0, 10_000]] as const;
-const secretFallback = createHash('sha256').update('mangekyo-passage-citation-v1').update(String(studioLearner)).digest();
-const secretKey = () => process.env.MANGEKYO_CITATION_SECRET?.trim() || secretFallback;
 const digest8 = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 8);
 const safeInt = (v: unknown, min: number, max: number): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max;
@@ -136,8 +130,7 @@ const joinBlocks = (blocks: readonly PassageTextBlock[]) => blocks.map(i => i.te
 const degradationReason = (g: PassageGranularity) =>
   g === 'page' ? SCAN_DEGRADATION : g === 'document' ? DOC_DEGRADATION : undefined;
 const quoteDigest = (p: Pick<PassageProjection, 'prefix' | 'quote' | 'suffix'>) => digest8(`${p.prefix}|${p.quote}|${p.suffix}`);
-const signature = (payload: PassageRefPayload): string =>
-  createHmac('sha256', secretKey()).update(canonicalJsonString(payload)).digest('base64url').slice(0, 16);
+const signature = (payload: PassageRefPayload) => citationSigner.sign(canonicalJsonString(payload));
 
 export const encodePassageRef = (payload: PassageRefPayload): string =>
   `mkref1.${Buffer.from(canonicalJsonString(payload)).toString('base64url')}.${signature(payload)}`;
@@ -179,6 +172,7 @@ export function decodePassageRef(handle: string): PassageRefPayload | undefined 
 function mapRawBlocks(entries: readonly unknown[], knownOnly: boolean): PassageTextBlock[] {
   return entries.flatMap((entry, index) => {
     const row = objVal(entry);
+    if (isSpoilerBlockId(row.id)) return [];
     const body = objVal(row.body);
     const text = knownOnly && body.status !== 'known'
       ? ''
@@ -195,6 +189,7 @@ function mapRawBlocks(entries: readonly unknown[], knownOnly: boolean): PassageT
 
 export function extractPassageBlocks(fact: FactSnapshot): readonly PassageTextBlock[] {
   const value = objVal(fact.value);
+  if (fact.type === assetType && value.kind === 'question') return mapRawBlocks(publicBusQuestionBlocks(value), false);
   const blocks = mapRawBlocks(toList(value.blocks), false);
   if (blocks.length) return blocks;
   const unitBlocks = mapRawBlocks(toList(objVal(value.unit).blocks), true);
@@ -354,38 +349,22 @@ const citationInputObject = (input: Record<string, unknown>): JsonObject =>
 const recordSourceHref = (fact: FactSnapshot, ref: Parameters<typeof sourceReference>[1]) =>
   `/materials/records/${encodeURIComponent(fact.ref.id)}?${new URLSearchParams({ ref: JSON.stringify(sourceReference(fact, ref)) })}`;
 
-export function stripSpoilerFields<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value
-      .filter(i => typeof objVal(i).id !== 'string' || !SPOILER_BLOCK_IDS.has((objVal(i).id as string).toLowerCase()))
-      .map(stripSpoilerFields) as T;
-  }
-  if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
-      .filter(([k]) => !SPOILER_KEYS.has(k.toLowerCase().replace(/_/g, '')))
-      .map(([k, v]) => [k, stripSpoilerFields(v)]),
-  ) as T;
+function busFactRule(fact: FactSnapshot) {
+  const variant = objVal(fact.value).kind;
+  return BUS_FACT_RULES.find(rule => rule.type === fact.type && rule.variant === variant)
+    ?? BUS_FACT_RULES.find(rule => rule.type === fact.type && rule.variant === undefined);
 }
 
 function projectFact(fact: FactSnapshot) {
   const raw = objVal(fact.value);
   const id = fact.ref.id;
-  const isEntry = fact.type === 'activity.workspaceEntry';
-  const isQuestion = (fact.type === assetType || isEntry) && raw.kind === 'question';
-  const kind: BusSurfaceKind = isQuestion
-    ? 'question'
-    : fact.type === assetType && raw.kind === 'textbook'
-      ? 'textbook'
-      : fact.type === assetType && raw.kind === 'capture'
-        ? 'material'
-        : isEntry ? 'note' : (FACT_TYPE_KIND[fact.type] ?? 'material');
-  const spoilerProtected = isQuestion || kind === 'paper';
+  const rule = busFactRule(fact);
+  const kind = rule?.kind ?? 'material';
+  const spoilerProtected = kind === 'question' || kind === 'paper';
   const promptBlockId = typeof raw.promptBlockId === 'string' ? raw.promptBlockId : 'prompt';
   const prompt = spoilerProtected
     ? str(raw.prompt, 400) ||
-      (toList(raw.blocks).map(objVal).filter(b => b.id === promptBlockId || b.id === 'prompt')
-        .map(b => str(objVal(b.body).text ?? objVal(b.body).latex, 400)).find(Boolean) ?? '')
+      str(extractPassageBlocks(fact).find(b => b.id === promptBlockId || b.id === 'prompt')?.text, 400)
     : '';
   const safe = spoilerProtected
     ? Object.fromEntries([
@@ -398,18 +377,17 @@ function projectFact(fact: FactSnapshot) {
   const summary =
     str(safe.summary) || str(safe.prompt) || str(safe.excerpt) || str(safe.body) || str(safe.content) || str(safe.note) || title;
   const href = (KIND_HREF[kind] ?? (e => `/materials?tab=graph&focus=${e}`))(encodeURIComponent(id));
-  const recordKind: 'page' | undefined = kind === 'textbook' || (isEntry && raw.kind !== 'question') ? 'page' : undefined;
+  const recordKind: 'page' | undefined = kind === 'textbook' || kind === 'note' ? 'page' : undefined;
   return {
     id, kind, rev: fact.ref.rev, ...(recordKind ? { recordKind } : {}),
     title, subtitle: summary, summary, href, spoilerProtected, payload: safe,
-    factType: fact.type, archived: raw.archived === true,
+    factType: fact.type, hidden: rule?.hidden, archived: raw.archived === true,
     merged: fact.type === assetType && Boolean(raw.merged_into), basis: raw.basis,
   };
 }
 
 async function isBusItemVisible(tx: ReadTransaction, item: ReturnType<typeof projectFact>): Promise<boolean> {
-  if (item.archived || item.merged) return false;
-  if (item.factType === assetType && item.kind === 'textbook') return false;
+  if (item.hidden || item.archived || item.merged) return false;
   if (item.factType === textbookPageType && item.basis !== undefined) {
     try {
       await checkTextbookBasis(storageRead(tx), parseTextbookBasis(item.basis));
@@ -486,18 +464,21 @@ export async function queryBusSurface(
         ({ keywords: _k, ...item }) => item,
       )
     : [];
-  const types = allowed ? [...new Set([...allowed].flatMap(k => (k === 'action' ? [] : BUS_KIND_FACT_TYPES[k])))] : BUS_FACT_TYPES;
+  const accepts = (rule: BusFactRule | undefined) =>
+    rule !== undefined && !rule.hidden && (!allowed || allowed.has(rule.kind));
+  const types = [...new Set(BUS_FACT_RULES.filter(accepts).map(rule => rule.type))];
   const safeLimit = Math.min(100, Math.max(1, Math.trunc(limit) || 16));
   const visible = types.length
     ? await studioHost(db).snapshot(async tx => {
         const res = await createBusScope(tx, busActor).query({
           types,
+          spoilerFilter: fact => accepts(busFactRule(fact)),
           ...(q ? { textQuery: q } : {}),
           limit: Math.min(100, Math.max(safeLimit * 3, 48)),
         });
         const kept: ReturnType<typeof projectFact>[] = [];
         for (const p of res.items) {
-          if ((!allowed || allowed.has(p.kind)) && (await isBusItemVisible(tx, p))) kept.push(p);
+          if (await isBusItemVisible(tx, p)) kept.push(p);
         }
         return kept;
       })
@@ -628,7 +609,7 @@ export async function readReadingAids(
           return fact;
         },
       };
-      let allEdges: Promise<readonly { id: FactId; value: Record<string, unknown> }[]> | undefined;
+      const allEdges = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose: 'teaching', order: 'id' });
       const edges = async (
         kinds: readonly string[],
         endpoint: 'from' | 'to' | 'either',
@@ -641,19 +622,16 @@ export async function readReadingAids(
           typeof objVal(objVal(v[s]).sourceUse).id === 'string' &&
           wanted.has(objVal(objVal(v[s]).sourceUse).id as string) &&
           (block === undefined || objVal(v[s]).blockId === block);
-        const list = await (allEdges ??= (async () => {
-          const edgeIds = await listFactIds(tx, { types: [knowledgeEdgeType], purpose: 'teaching', order: 'id' });
-          const byId = new Map((await readCurrentFactValues(tx, edgeIds)).map(r => [r.id, objVal(r.value)]));
-          return edgeIds.map(id => ({ id, value: byId.get(id) ?? {} }));
-        })());
-        const matched = list.filter(({ value }) =>
-          typeof value.kind === 'string' && kinds.includes(value.kind) &&
-          (endpoint === 'either' ? hits(value, 'from') || hits(value, 'to') : hits(value, endpoint)),
-        ).slice(0, 129);
-        if (matched.length > 128) return [];
-        await read.preloadFollowing(matched.map(r => r.id));
+        const matched: FactId[] = [];
+        for (const { id, data } of allEdges) {
+          const value = objVal(data);
+          if (typeof value.kind !== 'string' || !kinds.includes(value.kind)) continue;
+          if (endpoint === 'either' ? hits(value, 'from') || hits(value, 'to') : hits(value, endpoint)) matched.push(id);
+          if (matched.length > 128) return [];
+        }
+        await read.preloadFollowing(matched);
         const opened = await Promise.all(
-          matched.map(({ id }) =>
+          matched.map(id =>
             openKnowledgeWalkEdge({ learner: tx.learner, read }, id, { mode: 'pinned', acceptEdge, classifyMalformed: true }).catch(quietAid),
           ),
         );
@@ -671,7 +649,7 @@ export async function readReadingAids(
           const mp = await readMaterialPassage(tx, id, 'teaching', targetRev, true);
           if (mp.sources.some(s => objVal(s.value).purposePreset === 'turn_only')) return;
         } else if (fact.type !== captureSourceType) return;
-        if (SPOILER_BLOCK_IDS.has(bId.toLowerCase()) || isScanLikeWithoutCoordinates(fact)) return;
+        if (isSpoilerBlockId(bId) || isScanLikeWithoutCoordinates(fact)) return;
         const blocks = extractPassageBlocks(fact);
         const block = blocks.find(r => r.id === bId);
         const located = block && block.text.length <= 4000
@@ -782,30 +760,19 @@ export async function readReadingAids(
       const eligible = ids.filter(cid => mastery.get(cid)?.status === 'fragile' || mastery.get(cid)?.status === 'fading');
       if (!eligible.length) return { comparison, prerequisites: [] };
 
-      const explanations = await alignments(eligible, ['explains']);
+      const explanations = Map.groupBy(await alignments(eligible, ['explains']), ({ edge }) => edge.to.sourceUse.id);
+      const latest = latestReadingEvidence(attempts, new Set(eligible), asOf);
       const patches = [];
       for (const prereqId of eligible) {
-        const answer = attempts
-          .filter(
-            r => r.conceptId === prereqId && r.exposure === 'independent' && r.outcome !== 'unknown' && r.itemId && r.occurredAt <= asOf,
-          )
-          .sort(
-            (a, b) =>
-              b.occurredAt.localeCompare(a.occurredAt) ||
-              (BigInt(b.recordedTick) > BigInt(a.recordedTick) ? 1 : BigInt(b.recordedTick) < BigInt(a.recordedTick) ? -1 : 0) ||
-              b.submission.id.localeCompare(a.submission.id),
-          )[0];
-        const verified = answer?.itemId
-          ? await read.fact(answer.submission.id, { mode: 'pinned', rev: answer.submission.rev }).catch(quietAid)
-          : undefined;
-        const concept = verified?.type === answer?.submission.type
-          ? await read.fact(prereqId, { mode: 'following' }).catch(quietAid)
-          : undefined;
-        if (!verified || !concept || !answer?.itemId) continue;
+        const answer = latest.get(prereqId);
+        const links = explanations.get(prereqId);
+        if (!answer?.itemId || !links) continue;
+        const verified = await read.fact(answer.submission.id, { mode: 'pinned', rev: answer.submission.rev }).catch(quietAid);
+        if (verified?.type !== answer.submission.type) continue;
+        const concept = await read.fact(prereqId, { mode: 'following' }).catch(quietAid);
+        if (!concept) continue;
         const exact = [];
-        for (const target of new Map(
-          explanations.filter(({ edge }) => edge.to.sourceUse.id === prereqId).map(({ edge }) => [epKey(edge.from), edge.from]),
-        ).values()) {
+        for (const target of new Map(links.map(({ edge }) => [epKey(edge.from), edge.from])).values()) {
           const resolved = await passage(target.sourceUse.id, target.sourceUse.rev, target.blockId!).catch(quietAid);
           if (resolved) exact.push(resolved);
           if (exact.length > 1) break;
@@ -1058,16 +1025,15 @@ export async function listBusAnnotations(db: Db, rawSourceId: string) {
   if (!ulidExact.test(sourceId)) return { ...HIDDEN_NOT_FOUND, items: [] };
   return runAnnotationTx(db, async tx => {
     const ann = await openAnnotations(db, tx, sourceId as FactId);
-    const ids = (
-      await listFactIds(tx, { types: [annotationFact.type], purpose: 'storage', jsonField: ['sourceId', sourceId], order: 'changed_desc' })
-    ).reverse();
-    const byId = new Map((await readCurrentFactValues(tx, ids)).map(r => [r.id, r.value]));
+    const rows = await listLiveFactRows(tx, {
+      types: [annotationFact.type], purpose: 'storage', jsonField: ['sourceId', sourceId], order: 'changed_desc',
+    });
     const opened = new Map<string, ReturnType<typeof ann.readAnchor>>();
     const items = [];
-    for (const id of ids) {
-      const record = byId.has(id) ? annotationFact.schema.parse(byId.get(id)) : undefined;
-      const payload = record && !record.deleted ? annotationAnchor(record.ref) : undefined;
-      if (!record || !payload) continue;
+    for (const { data } of rows.toReversed()) {
+      const record = annotationFact.schema.parse(data);
+      const payload = !record.deleted && annotationAnchor(record.ref);
+      if (!payload) continue;
       let anchor = opened.get(record.ref);
       if (!anchor) opened.set(record.ref, (anchor = ann.readAnchor(record.ref, payload)));
       const resolved = await anchor;

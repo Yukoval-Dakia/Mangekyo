@@ -5,11 +5,12 @@ import {
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from 'react-markdown';
 import math from 'remark-math';
 import renderMath from 'rehype-katex';
+import { mathOptions } from './presentation/math-options.ts';
 import 'katex/dist/katex.min.css';
 import { transformCitationsToMarkdown, type IndexedCitation } from './shell/inline-citations';
 import {
   hasSymDirective, MK_SYM_BOTH_PREFIX, MK_SYM_PREFIX, MK_SYM_VAL_PREFIX, parseSymHref,
-  sanitizeSymKey, SYM_KEY_RE, transformSymSpansToMarkdown, usePageDocState,
+  sanitizeSymKey, transformSymSpansToMarkdown, usePageDocState,
 } from './presentation/page-doc-state.ts';
 import { handleSpaNavigation } from './today-v2/shared';
 import { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks } from './math-blocks';
@@ -18,11 +19,8 @@ export { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks };
 
 const MK_CITE_PREFIX = '#mk-cite-';
 const REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [math];
-const trustSymHtmlData = (ctx: { command?: string; attributes?: Record<string, string> }) =>
-  ctx.command === '\\htmlData' && Boolean(ctx.attributes) && Object.keys(ctx.attributes!).length > 0 &&
-  Object.entries(ctx.attributes!).every(([k, v]) => (k === 'data-sym' || k === 'data-sym-value') && SYM_KEY_RE.test(v));
 const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [
-  [renderMath, { trust: trustSymHtmlData, strict: 'ignore', throwOnError: false, maxSize: 10 }],
+  [renderMath, mathOptions],
 ];
 const RICH_TEXT_RE = /[$\\`*_~[\]<>#|\n]|^\s*(?:[-+•]|\d+\.)\s|https?:\/\//;
 const INLINE_CELL_COMPONENTS: Components = { p: ({ children }) => <>{children}</> };

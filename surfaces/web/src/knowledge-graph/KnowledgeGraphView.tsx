@@ -168,7 +168,7 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
   const [filter, setFilter] = useState<MasteryFilter>('all');
   const [hubFilter, setHubFilter] = useState<'all' | GraphHubKind>('all');
   const [viewMode, setViewMode] = useState<'tree' | 'motifs'>('tree');
-  const [dayOffset, setDayOffset] = useState(0);
+  const [dayOffset, setDayOffset] = useState<number | null>(null);
   const [dimBlanks, setDimBlanks] = useState(true);
   const [searchText, setSearchText] = useState('');
   const deferredQuery = useDeferredValue(searchText.trim().toLowerCase());
@@ -202,14 +202,7 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
     () => new Set(dimBlanks ? nodes.filter(n => extras.meta.get(n.id)?.visualRole === 'strategic_blank').map(n => n.id) : []),
     [dimBlanks, extras.meta, nodes],
   );
-  const crossingCount = useMemo(
-    () => nodes.filter(n => {
-      if (dimmedIds.has(n.id) || n.mastery.retrievability === null) return false;
-      const s = extras.meta.get(n.id)?.stabilityDays ?? (n.mastery.status === 'steady' ? 21 : n.mastery.status === 'fading' ? 7 : 3);
-      return n.mastery.retrievability * Math.exp(-dayOffset / s) < 0.7;
-    }).length,
-    [dayOffset, dimmedIds, extras.meta, nodes],
-  );
+  const estimate = dayOffset === null ? extras.target : extras.daily[dayOffset];
 
   const focusedInGraph = focusNodeId ? nodes.find(n => n.id === focusNodeId) ?? null : null;
   useEffect(() => {
@@ -281,11 +274,14 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
       </header>
 
       <ExamDecayTimelineBar
-        dayOffset={dayOffset}
-        {...(extras.targetDate ? { targetDateLabel: extras.targetDate } : {})}
+        dayOffset={dayOffset ?? extras.targetOffset}
+        maxDays={Math.max(0, extras.daily.length - 1)}
+        onReset={dayOffset === null ? undefined : () => setDayOffset(null)}
+        {...(dayOffset === null && extras.targetDate ? { targetDateLabel: extras.targetDate } : {})}
         calmShieldActive={extras.calmShield}
         calmShieldNotice={extras.shieldNotice}
-        crossingCount={crossingCount}
+        crossingCount={estimate?.count ?? null}
+        unknownCount={estimate?.unknown ?? 0}
         fireEdgeCount={extras.fireCount}
         dimStrategicBlanks={dimBlanks}
         onDayOffsetChange={setDayOffset}

@@ -10,6 +10,7 @@ import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { extractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
+import { claimDeadline, parseStoredClaim } from './claim-evidence.ts';
 import { slotType } from '../core/identity.ts';
 import { openHypothesisObject } from './current-learning-object.ts';
 import { listMemoryHolds } from './memory-holds.ts';
@@ -28,8 +29,6 @@ export async function teachingMemoryBasis(
     if (type === slotType) turns.add(key);
   });
   const auto = await readLocalReceiptBases<readonly { id: string }[]>(tx, [...turns], 'local:learning-memory', 'refs');
-  const held = auto.some(Array.isArray) && (await listMemoryHolds(tx));
-  if (held && auto.flatMap(refs => refs ?? []).some(({ id }) => held.has(id))) return;
   type TodoBasis = NonNullable<Awaited<ReturnType<typeof readRadarTodo>>>['basis'];
   const receipts = await readLocalReceiptBases<TodoBasis>(tx, [...turns], 'local:read_learner_radar', 'todoBasis');
   for (const basis of receipts) if (!basis?.id || !isDeepStrictEqual(basis, (await readRadarTodo(tx, maySend, basis.id))?.basis)) return;
@@ -42,6 +41,14 @@ export async function teachingMemoryBasis(
   ]);
   const statusById = new Map(statuses.filter(s => s.type === claimType || s.type === memoryAssertionType).map(s => [s.id, s]));
   const liveById = new Map(live.map(row => [row.id, row]));
+  const held = await listMemoryHolds(tx);
+  if (auto.some(refs => refs?.some(({ id }) => held.has(id)))) return;
+  for (const id of uniqueIds) {
+    if (!held.has(id)) continue;
+    // Explicit refusal belongs to non-holdable B0. A pause must never suppress that guard.
+    const row = liveById.get(id);
+    if (row?.type !== claimType || asRecord(row.data)?.category !== 'refusal') return;
+  }
   const supersededByType = collectSupersededClaimIds(live, { ownTurn: turn, correctionBasisIds: new Set(uniqueIds) });
   const storage = createCommandReadContext(tx, 'storage');
 
@@ -58,6 +65,9 @@ export async function teachingMemoryBasis(
         ? liveRow.data
         : (await readAvailable(() => storage.fact(input.id, { mode: 'pinned', rev: input.rev as Revision })))?.value;
     const obj = asRecord(data);
+    const claim = status.type === claimType ? parseStoredClaim(data) : undefined;
+    const deadline = claim ? claimDeadline(claim) : obj?.ttl ?? asRecord(obj?.scope)?.validUntil;
+    if (typeof deadline === 'string' && Date.parse(deadline) <= Date.now()) return;
     if (obj && 'belief' in obj && (obj.scope as { kind?: unknown } | undefined)?.kind === 'object') {
       const basis = await openHypothesisObject(tx, extractedUnderstanding(data), maySend);
       if (!basis) return;

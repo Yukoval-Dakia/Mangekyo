@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { recallStudyCandidates } from '../../../../executors/memory-engine/retrieve.ts';
 import { createPythonDeriverHost, type PythonDeriverHost } from '../../../../executors/python-deriver/host.ts';
 import { factId, type Revision } from '@mangekyo/kernel/host-api';
@@ -114,6 +114,44 @@ describe('MAN-50: iqdb cognition@6.1 ranked_probes + C5 B6 + cognitive PPR', () 
     } finally {
       await realPy.close();
     }
+  });
+
+  it('MAN-203 shares one multi-purpose scan with the watermark without spending the 160 context slots on raw turns', async () => {
+    await withLearnerDatabase(studioLearner, async db => {
+      const host = studioHost(db);
+      await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+        await seedStudioFact(tx, tick, 'pref-visible', 'learner.preference', { text: '先画图' });
+        await seedStudioFact(tx, tick, 'pref-research', 'learner.preference', { text: '补一条出处' }, ['background-research']);
+        await seedStudioFact(tx, tick, 'pref-hidden', 'learner.preference', { text: '不应显示' }, ['storage']);
+      }));
+      await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+        for (let i = 0; i < 161; i++) {
+          await seedStudioFact(tx, tick, 'turn-' + i, 'activity.studyTurn', { answer: '最近作答' });
+        }
+      }));
+      await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+        seedStudioFact(tx, tick, 'private-turn', 'activity.studyTurn', { answer: '不应显示' }, ['storage']),
+      ));
+      await host.snapshot(async tx => {
+        const queries = vi.spyOn(tx, 'query');
+        const result = await createLearnerContextAssembler(tx).assemble({
+          surface: 'copilot', privacyProfile: 'standard', purposeMask: ['teaching', 'background-research', 'teaching'],
+          recipientCheck: async () => true, now: '2026-12-07T10:00:00Z', timeZone: 'Asia/Shanghai',
+        });
+        const preferences = result.blocks.find(b => b.id === 'B2')?.renderedText;
+        expect(preferences).toContain('先画图');
+        expect(preferences).toContain('补一条出处');
+        expect(result.blocks.find(b => b.id === 'B7')?.renderedText).toContain('最近作答');
+        expect(result.watermark).toMatchObject([{ stale: true, latestRawTick: '2' }]);
+        expect(result.omissions).toContainEqual({ blockId: 'B2', cause: 'save_only', count: 1 });
+        expect(JSON.stringify(result)).not.toContain('不应显示');
+        const sharedReads = queries.mock.calls.filter(([, params]) =>
+          Array.isArray(params?.[1]) && params[1].includes('learner.preference') && Array.isArray(params[2]),
+        );
+        expect(sharedReads).toHaveLength(1);
+        expect(sharedReads[0]?.[1]?.[2]).toEqual(['teaching', 'background-research', 'all']);
+      });
+    }, { postgres: false });
   });
 
   it('injects C5 B6 runtime signals within copilot budget, triggers Today fatigue, and enforces gates', async () => {

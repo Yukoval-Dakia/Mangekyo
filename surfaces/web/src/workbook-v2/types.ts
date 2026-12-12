@@ -107,7 +107,10 @@ export type FocusedQuestion = QuestionBase & (
     }
 );
 
-export type HintLadder = { readonly l1?: string; readonly l2?: string; readonly solution?: string };
+export type HintLadder = {
+  readonly l1?: string; readonly l2?: string; readonly solution?: string;
+  readonly available?: readonly ('l2' | 'solution')[];
+};
 export type MasterFirst30sWire = {
   readonly problemEye: string;
   readonly candidateOpenings: readonly string[];

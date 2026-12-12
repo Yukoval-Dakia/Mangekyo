@@ -5,7 +5,7 @@ import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/wor
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { extractLocalDocument } from '@mangekyo/executor-document-extraction/local';
 import { responseFrame, sseResponse } from '../../../../executors/teaching/test/chat.ts';
-import { confirmedTeachingMethod, studioLearner } from '../../core/identity.ts';
+import { confirmedTeachingMethod, stableId, studioLearner } from '../../core/identity.ts';
 import { intakeIdFor } from '../../core/intake-lifecycle.ts';
 import { openIntake } from '../../core/intake.ts';
 import { readResearchForeground } from '../../research/research-understanding.ts';
@@ -15,6 +15,7 @@ import { prepareSessionEvents } from '../stream.ts';
 import { teach } from '../teach.ts';
 import { parseWorkspaceSearch, searchWorkspaceRecords } from '../../knowledge/workspace-read.ts';
 import { loadStudioTestModules } from './modules.ts';
+import { seedStudioFact } from './fixtures/studio-pg.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
 vi.mock(import('@mangekyo/executor-document-extraction/local'), async importOriginal => {
@@ -41,6 +42,11 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)('binds a private %
       const [activity, capture, content] = await loadStudioTestModules('activity', 'capture', 'content');
       await prepareSessionEvents(db);
       const studio = await openStudio(db, activity), intakeHost = openIntake(db, capture, content);
+      const style = '请用短句并分段';
+      const styleId = stableId('style', style);
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+        seedStudioFact(tx, tick, styleId, 'learner.preference', { text: style, tags: [], scope: {} }, ['storage', 'teaching']),
+      ));
       const input = { requestId: 'scoped-original', purposePreset: 'turn_only', deletionWatermark: '0' };
       let intake;
       if (fixture === 'photos') {
@@ -98,6 +104,7 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)('binds a private %
       await execute();
       expect(payloads).toHaveLength(2);
       for (const text of pageTexts) expect(payloads[0]).toContain(text);
+      expect(payloads[0]).toContain(style);
       expect(JSON.parse(payloads[0]!).tools).toBeUndefined();
       expect(payloads[1]).toContain('下一轮的问题');
       for (const text of [...pageTexts, privateReply, privateQuestion]) expect(payloads[1]).not.toContain(text);
@@ -115,6 +122,7 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)('binds a private %
         }
         const { rows: [row] } = await tx.query<{ manifest: unknown; value: unknown }>('SELECT manifest,value FROM derivations WHERE slot_key=$1', [first.id]);
         expect(row?.value).not.toHaveProperty('foregroundDigest');
+        expect(parseManifest(row?.manifest).inputs).not.toContainEqual(expect.objectContaining({ id: styleId }));
         expect((await revalidateManifest(tx, parseManifest(row?.manifest), 'teaching')).kind).toBe('invalid');
         expect((await readResearchForeground(tx, '0' as Tick)).events).toEqual([]);
         const workspace = { recipient: 'workspace' as const, maySend: () => true };

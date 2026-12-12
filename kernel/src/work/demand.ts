@@ -48,11 +48,16 @@ export async function requestWork(
 }
 export async function requestCatalogedWork(
   tx: DbTransaction, tick: Tick, request: WorkRequest, scope: string,
-  options: { reuseSlot?: true; pendingState?: OutboxPendingState } = {},
+  options: { reuseSlot?: true | 'renewScope'; pendingState?: OutboxPendingState } = {},
 ): Promise<void> {
-  if ((await ensureSlotStateRow(tx, tick, request.slotType, request.slotKey, scope)) || options.reuseSlot) {
-    await requestWork(tx, tick, request, options.pendingState);
+  const created = await ensureSlotStateRow(tx, tick, request.slotType, request.slotKey, scope);
+  if (!created && !options.reuseSlot) return;
+  if (!created && options.reuseSlot === 'renewScope') {
+    const renewed = await tx.query(`UPDATE slot_state SET scope_keys=$4, changed_tick=$5 WHERE ${BY_SLOT} AND pending='none'`,
+      [tx.learner, request.slotType, request.slotKey, scope, tick]);
+    if (!renewed.rowCount) throw new Error('Cannot replace the scope of pending work');
   }
+  await requestWork(tx, tick, request, options.pendingState);
 }
 export async function writeReadyGeneration(
   tx: DbTransaction, tick: Tick, request: WorkRequest,

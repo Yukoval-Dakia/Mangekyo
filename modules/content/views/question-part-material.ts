@@ -1,22 +1,27 @@
 import { type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
-import { checkQuestionTeachingSources, questionAsset } from './asset-contract.ts';
-import { knowledgeEdgeType, parseKnowledgeEdge, readKnowledgeUse } from './knowledge-edge.ts';
+import { assetType, checkQuestionTeachingSources, questionAsset } from './asset-contract.ts';
+import {
+  knowledgeEdgeType, knowledgeUseKey, parseKnowledgeEdge, readEdgeSources, readKnowledgeUse, type KnowledgeEdge,
+} from './knowledge-edge.ts';
 import { projectQuestionPrompt } from './question-verification.ts';
 
 type Ref = Pick<FactSnapshot['ref'], 'id' | 'rev'>;
+
+export const isQuestionPartEdge = (edge: KnowledgeEdge) =>
+  edge.kind === 'part_of' && edge.from.kind === 'question' && edge.to.kind === 'question' &&
+  edge.from.sourceUse.id !== edge.to.sourceUse.id;
 
 export async function readQuestionPartMaterial(read: ReadContext, ref: Ref, edgeRef: Ref) {
   const link = await read.fact(edgeRef.id, { mode: 'pinned', rev: edgeRef.rev, requirePurpose: 'teaching' });
   if (link.type !== knowledgeEdgeType) throw new Error('题组关系无效。');
   const edge = parseKnowledgeEdge(link.value);
   const child = edge.from.sourceUse, parent = edge.to.sourceUse;
-  if (edge.kind !== 'part_of' || edge.from.kind !== 'question' || edge.to.kind !== 'question' ||
-      child.id !== ref.id || child.rev !== ref.rev || parent.id === ref.id) throw new Error('题组关系已变化。');
+  if (!isQuestionPartEdge(edge) || child.id !== ref.id || child.rev !== ref.rev) throw new Error('题组关系已变化。');
   const ctx = { learner: link.ref.learner, read };
-  for (const use of edge.sourceUses) await readKnowledgeUse(ctx, use, 'teaching');
+  const sources = await readEdgeSources(ctx, edge, 'teaching');
   if (edge.verification) await readKnowledgeUse(ctx, edge.verification, 'teaching');
-  const owner = await readKnowledgeUse(ctx, parent, 'teaching');
-  if (owner.type !== 'content.asset' || owner.ref.rev !== parent.rev) throw new Error('母题版本已变化。');
+  const owner = sources.get(knowledgeUseKey(parent));
+  if (owner?.type !== assetType || owner.ref.rev !== parent.rev) throw new Error('母题版本已变化。');
   const asset = questionAsset(owner.value);
   await checkQuestionTeachingSources(read, asset);
   const material = await projectQuestionPrompt(read, asset, undefined, owner.ref);

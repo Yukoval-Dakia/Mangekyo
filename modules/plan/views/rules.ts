@@ -170,7 +170,7 @@ export function sameWarmupOpen(a: { kind: string; id: string; rev: number } | nu
 
 export function todayWarmupRules(
   rules: readonly PlanRule[], day: string, timeZone: string,
-  candidates: readonly { id: string; open: { kind: string; id: string; rev: number } | null; refused?: boolean; minutes?: number }[],
+  candidates: readonly { id: string; open?: { kind: string; id: string; rev: number } | null; refused?: boolean; minutes?: number }[],
 ): { rules: PlanRule[]; warmup: string | null } {
   const ordinary: PlanRule[] = [];
   let selected: Extract<PlanRule, { kind: 'lock' }> | null = null;
@@ -181,7 +181,7 @@ export function todayWarmupRules(
     }
     const { open } = rule.warmup;
     if (rule.date === day && rule.warmup.timeZone === timeZone && candidates.some(
-      c => c.id === rule.activityId && !c.refused && (c.minutes === undefined || c.minutes <= 3) && sameWarmupOpen(c.open, open),
+      c => c.id === rule.activityId && !c.refused && (c.minutes === undefined || c.minutes <= 3) && sameWarmupOpen(c.open ?? null, open),
     )) {
       selected ??= rule;
     }

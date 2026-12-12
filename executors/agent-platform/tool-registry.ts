@@ -347,29 +347,27 @@ const callDiscoveredToolSpec: ToolSpec = {
   async execute() { throw new Error('代理工具必须通过本轮发现与授权入口调用。'); },
 };
 
+type ToolSurface = { readonly kind: 'none' } | { readonly kind: 'resident' | 'progressive'; readonly archive: boolean };
+
 export class ToolRegistry {
   private readonly specs = new Map<string, ToolSpec<any>>();
-  private readonly embedTexts: EmbedToolTexts | undefined;
-  private readonly includeFindTools: boolean;
-  private readonly residentHints: Readonly<Record<string, readonly string[]>> | undefined;
-  private readonly maxEmptyFindTools: number | undefined;
-  private readonly freezeDiscoveredTools: boolean;
+  private readonly options;
   private emptyFindToolsCount = 0;
 
-  constructor(options?: {
+  constructor({ specs = [], toolSurface = { kind: 'resident', archive: true }, ...search }: {
     readonly specs?: readonly ToolSpec<any>[]; readonly embedTexts?: EmbedToolTexts;
-    readonly includeFindTools?: boolean; readonly includeOpenResult?: boolean;
+    readonly toolSurface?: ToolSurface;
     readonly residentHints?: Readonly<Record<string, readonly string[]>>;
-    readonly maxEmptyFindTools?: number; readonly freezeDiscoveredTools?: boolean;
-  }) {
-    this.embedTexts = options?.embedTexts;
-    this.includeFindTools = options?.includeFindTools ?? true;
-    this.residentHints = options?.residentHints;
-    this.maxEmptyFindTools = options?.maxEmptyFindTools;
-    this.freezeDiscoveredTools = options?.freezeDiscoveredTools === true;
-    for (const spec of options?.specs ?? []) this.register(spec);
-    if ((options?.includeOpenResult ?? true) && !this.specs.has(openToolResultSpec.name)) this.register(openToolResultSpec);
-    if (!this.specs.has(callDiscoveredToolName)) this.register(callDiscoveredToolSpec);
+    readonly maxEmptyFindTools?: number;
+  } = {}) {
+    this.options = { toolSurface: { ...toolSurface }, ...search };
+    for (const spec of specs) this.register(spec);
+    if (toolSurface.kind !== 'none' && toolSurface.archive && !this.has(openToolResultSpec.name)) this.register(openToolResultSpec);
+    // Explicit find_tools also returns proxy instructions when activated tools join the catalog.
+    if (toolSurface.kind === 'progressive' || this.has(findToolsSpec.name)) {
+      if (!this.has(callDiscoveredToolName)) this.register(callDiscoveredToolSpec);
+      if (!this.has(findToolsSpec.name)) this.register(findToolsSpec);
+    }
   }
 
   register<TArgs>(spec: ToolSpec<TArgs>): this { this.specs.set(spec.name, spec); return this; }
@@ -384,27 +382,22 @@ export class ToolRegistry {
   /** Create an isolated ToolRegistry containing only an allowlisted subset of tool specs (used by Subagents). */
   cloneSubset(allowedNames: readonly string[]): ToolRegistry {
     const allow = new Set(allowedNames);
-    return new ToolRegistry({
-      specs: [...this.specs.values()].filter(s => allow.has(s.name)),
-      ...(this.embedTexts ? { embedTexts: this.embedTexts } : {}),
-      includeFindTools: allow.has('find_tools'),
-      includeOpenResult: allow.has('open_tool_result'),
-      freezeDiscoveredTools: this.freezeDiscoveredTools,
-    });
+    if (!allow.has(findToolsSpec.name)) allow.delete(callDiscoveredToolName);
+    if (this.options.toolSurface.kind === 'progressive' && !allow.has(callDiscoveredToolName)) allow.delete(findToolsSpec.name);
+    const child = new ToolRegistry(this.options);
+    child.specs.clear();
+    for (const spec of this.specs.values()) if (allow.has(spec.name)) child.register(spec);
+    return child;
   }
 
   definitions(activatedNames: ReadonlySet<string> = new Set()): ToolDefinition[] {
-    const defs: ToolDefinition[] = [];
-    const hasDiscoverable = this.discoverableSpecs().length > 0;
-    for (const spec of this.specs.values()) {
-      if (spec.discoverable && (this.freezeDiscoveredTools || !activatedNames.has(spec.name))) continue;
-      if (spec.name === callDiscoveredToolName && (!this.freezeDiscoveredTools || !hasDiscoverable)) continue;
-      defs.push(toolDefinition(spec));
-    }
-    if (this.freezeDiscoveredTools && hasDiscoverable && this.includeFindTools && !this.specs.has('find_tools')) {
-      defs.push(toolDefinition(findToolsSpec));
-    }
-    return defs;
+    const progressive = this.options.toolSurface.kind === 'progressive';
+    const canDiscover = progressive && this.discoverableSpecs().length > 0;
+    return [...this.specs.values()].filter(spec => {
+      if (spec.discoverable) return !progressive && activatedNames.has(spec.name);
+      if (spec.name === callDiscoveredToolName || (progressive && spec.name === findToolsSpec.name)) return canDiscover;
+      return true;
+    }).map(toolDefinition);
   }
 
   async findTools(query: unknown): Promise<{ readonly matchedNames: readonly string[]; readonly content: string; readonly summary: string }> {
@@ -422,9 +415,8 @@ export class ToolRegistry {
       return reply({ ok: true, data: { tool: exactResident.name, available: true, parameters: exactResident.parameters } }, '查找工具');
     }
     const lowerQuery = trimmed.toLowerCase();
-    const looseResident = this.residentHints
-      ? resident.find(s => this.residentHints![s.name]?.some(h => lowerQuery.includes(h.toLowerCase())))
-      : undefined;
+    const { residentHints, embedTexts, maxEmptyFindTools } = this.options;
+    const looseResident = resident.find(s => residentHints?.[s.name]?.some(h => lowerQuery.includes(h.toLowerCase())));
 
     const catalog = this.discoverableSpecs().map(spec => {
       const declarationVersion = sha256Hex(JSON.stringify({ name: spec.name, description: spec.description, parameters: spec.parameters }));
@@ -473,14 +465,14 @@ export class ToolRegistry {
     const lexRanked = ranked.filter(m => (hasExact ? m.exact : m.score > 0)).sort((a, b) => b.score - a.score || byName(a.entry, b.entry));
     let finalMatches = lexRanked;
 
-    if (!hasExact && this.embedTexts && catalog.length) {
+    if (!hasExact && embedTexts && catalog.length) {
       try {
         const missing = catalog.filter(e => !vectorCache.has(e.declarationVersion));
         if (missing.length) {
-          const vecs = await this.embedTexts(missing.map(e => e.embedText), 'document');
+          const vecs = await embedTexts(missing.map(e => e.embedText), 'document');
           vecs?.forEach((vec, i) => { if (vec?.length) rememberVector(missing[i]!.declarationVersion, vec); });
         }
-        const qVec = (await this.embedTexts([trimmed], 'query'))?.[0];
+        const qVec = (await embedTexts([trimmed], 'query'))?.[0];
         if (qVec?.length) {
           for (const item of ranked) {
             const docVec = vectorCache.get(item.entry.declarationVersion);
@@ -506,7 +498,7 @@ export class ToolRegistry {
         return reply({ ok: true, data: { tool: looseResident.name, available: true } }, '查找工具');
       }
       this.emptyFindToolsCount += 1;
-      if (this.maxEmptyFindTools !== undefined && this.emptyFindToolsCount >= this.maxEmptyFindTools) {
+      if (maxEmptyFindTools !== undefined && this.emptyFindToolsCount >= maxEmptyFindTools) {
         return reply(createToolError('limit_exceeded', '本轮工具查找已两次无匹配，请直接使用已开放的常驻工具答复。', {
           next: { tool: 'find_tools', args: { query: 'save_belief' } },
         }), '查找工具 · 已收敛');

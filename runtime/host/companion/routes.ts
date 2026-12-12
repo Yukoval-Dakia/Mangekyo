@@ -8,6 +8,7 @@ import type { openMemoryManagement } from './memory-management.ts';
 import { openMemoryNetwork } from '../research/memory-network.ts';
 import { recallDisplayToken, type RecallHttp } from './recall.ts';
 import { caseId, cases, getSession, recentConversations, type openStudio } from './sessions.ts';
+import { correctionUnavailable, previewOriginalAnswer, requestedOriginalAnswer } from './original-answer.ts';
 import { serveSessionEvents } from './stream.ts';
 import type { openWorkspaceAccess } from './workspace-access.ts';
 
@@ -70,9 +71,15 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     get('/api/conversations', () => recentConversations(db));
     const turnTail = (i: Record<string, unknown>) =>
       [endpointRequestId(i), i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding, i.scratchDraft] as const;
-    post('/api/sessions', i => studio.start(
-      caseId(i.caseId), endpointRequestId(i), i.question, i.attachment, i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding, i.scratchDraft,
-    ), 202);
+    post('/api/sessions', async i => {
+      const selected = caseId(i.caseId), req = endpointRequestId(i);
+      const intent = selected === 'companion' && requestedOriginalAnswer(i.question);
+      if (intent && i.scratchDraft) throw new RequestError(409, '请先保留草稿，再打开原卷更正原答。');
+      if (intent) return i.currentObject ? correctionUnavailable() : previewOriginalAnswer(db, req, intent, i.attachment);
+      return studio.start(
+        selected, req, i.question, i.attachment, i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding, i.scratchDraft,
+      );
+    }, 202);
     raw('GET', '/api/sessions/:ulid/events', (_req, res, [id], url) =>
       serveSessionEvents(db, id!, url.searchParams.get('watchMounts') === '1', res, recall.project, knownMountIds(url.searchParams), {
         includeMounts: url.searchParams.get('includeMounts') === '1',
@@ -87,7 +94,19 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     post('/api/sessions/:ulid/recall/display', (input, [id], req) => recall.display(id!, input, req.headers));
     postOne('/api/sessions/:ulid/recall/submit', (id, input) => recall.submit(id, input));
     get('/api/sessions/:ulid', ([id], url) => getSession(db, id!, recall.project, knownMountIds(url.searchParams)));
-    postOne('/api/sessions/:ulid/answers', (id, i) => studio.answer(id, i.parentId, i.answer, ...turnTail(i)), 202);
+    postOne('/api/sessions/:ulid/answers', async (id, i) => {
+      const intent = requestedOriginalAnswer(i.answer);
+      if (intent) {
+        const session = await getSession(db, id);
+        if (session.caseId === 'companion') {
+          if (session.currentTurnId !== i.parentId || session.status === 'pending' || i.scratchDraft)
+            throw new RequestError(409, '请等当前回复结束并核对题卡，再更正原答。');
+          if (session.privacyProfile === 'turn_only' || session.currentObject || i.currentObject) return correctionUnavailable();
+          return previewOriginalAnswer(db, endpointRequestId(i), intent, session.attachment);
+        }
+      }
+      return studio.answer(id, i.parentId, i.answer, ...turnTail(i));
+    }, 202);
     raw('POST', '/api/sessions/:ulid/cancel', async (_req, res, [id]) => sendJson(res, 200, await studio.cancel(id!)));
   };
 }

@@ -1,3 +1,4 @@
+import type { WorkspaceAccessRow as AccessRow } from './workspace-catalog.ts';
 import type { FactSnapshot } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { assetType, assetWorkspaceDisplay } from '@mangekyo/module-content/views/asset-contract';
@@ -448,16 +449,12 @@ export const categories = (
   ] as const
 ).map(([id, label, types]) => ({ id, label, types: types as readonly string[] }));
 export const allowedTypes = new Set<string>(categories.flatMap(c => c.types));
-export type AccessRow = {
-  readonly id: string; readonly type: string; readonly current_rev: number;
-  readonly purpose: unknown; readonly created_tick: string | number | bigint; readonly author: string;
-};
 export type AccessDisplay = { display: WorkspaceDisplay; purposes: readonly string[]; fact: FactSnapshot };
 
 export const purposesOf = (value: unknown): string[] =>
   Array.isArray(value) && value.every(e => typeof e === 'string' && e.length > 0) ? [...new Set(value)] : [];
 export const encodeCursor = (row: AccessRow): string =>
-  Buffer.from(JSON.stringify([String(row.created_tick), row.id]), 'utf8').toString('base64url');
+  Buffer.from(JSON.stringify([String(row.createdTick), row.id]), 'utf8').toString('base64url');
 const readIntParam = (value: string | null, fallback: number, pattern: RegExp, msg: string, max?: number): number => {
   if (value === null || value === '') return fallback;
   if (!pattern.test(value)) throw new WorkspaceCatalogInputError(msg);
@@ -478,7 +475,7 @@ export function itemOf(row: AccessRow, { display, purposes, fact }: AccessDispla
   const category = categories.find(c => c.types.includes(row.type));
   return {
     id: row.id,
-    rev: row.current_rev,
+    rev: row.rev,
     type: row.type,
     category: category?.id ?? 'other',
     ...(display.kind ? { kind: display.kind } : {}),

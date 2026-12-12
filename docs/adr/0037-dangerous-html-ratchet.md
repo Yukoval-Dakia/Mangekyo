@@ -38,3 +38,7 @@
 - 公式与富文本的既定方向仍是 `MathText`（KaTeX）或 `ArtifactView`；需要原始 HTML 时先扩展这些路径，而不是在页面内另开注入点。
 - 本棘轮为 Shrink-Only 注册表的一员，后续只能维持 `0`，不得上调；删除该键会在 `check:baseline-direction` 中作为 `removed` 变更再次要求 ADR 覆盖。
 - 已知范围外问题：`surfaces/web/src/textbook/ExamMinefieldPanel.tsx` 使用单行 `$$...$$` 包裹纯 LaTeX，`remark-math` 不按 display math 解析，会残留 `$` 字符。本 ADR 不修改该处，另行处理。
+
+## MAN-235 补充决议
+
+正文和微画布共用 KaTeX 的大小限制与属性校验，仅接受键名、键值均合规的 `data-sym` 和 `data-sym-value`。画布中的普通公式保留原生 MathML。带 `\htmlData` 的公式使用 HTML 与 MathML 双输出，保留逐符号联动和无障碍文本。沙箱只引入移除字体下载规则的布局样式。静态预渲染和动态消息共用渲染器，异常时将原文转义。沙箱与消息校验继续生效。

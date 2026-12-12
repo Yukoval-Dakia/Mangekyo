@@ -1,4 +1,5 @@
 import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import { trySync } from '../core/read-support.ts';
 import { memoryAssertion, memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import type { KeypointCandidate } from '@mangekyo/module-companion/views/memory-keypoints';
 import { matchesMemoryAssertionScope } from '@mangekyo/module-companion/views/memory-slice';
@@ -55,9 +56,9 @@ function resolveAccess(tx: ReadTransaction, recipient: WorkspaceSourceRecipient 
   };
 }
 
-export async function retrieveStudioContext(
-  tx: ReadTransaction, input: RetrievalInput, recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride, driver: Driver,
-  hard?: readonly HardStudyPoint[], now = new Date(), heldTargets?: ReadonlySet<string>,
+export async function openStudioRetrieval(
+  tx: ReadTransaction, anchors: readonly string[], recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride,
+  now = new Date(), heldTargets?: ReadonlySet<string>,
 ) {
   const access = resolveAccess(tx, recipient);
   const held = heldTargets ?? await listMemoryHolds(tx);
@@ -144,7 +145,8 @@ export async function retrieveStudioContext(
       pedagogy = 0.65;
     } else if (fact.type === memoryAssertionType) {
       if (isExtractedUnderstanding(fact.value)) {
-        const assertion = extractedUnderstanding(fact.value);
+        const assertion = trySync(() => extractedUnderstanding(fact.value));
+        if (!assertion) return;
         if (assertion.belief?.forgotten || !AUTHORS.has(assertion.kind) || (assertion.ttl && Date.parse(assertion.ttl) <= now.getTime())) return;
         const citations = await access.openCitations(assertion.evidence_refs);
         const scope = citations.length === assertion.evidence_refs.length && citations.length ? await access.openObject(assertion) : undefined;
@@ -153,8 +155,9 @@ export async function retrieveStudioContext(
         text = short(assertion.text, 60);
         topic = assertion.kind === 'misconception' ? 'misconception' : 'mastery';
       } else {
-        const assertion = memoryAssertion(fact.value);
-        if (!matchesMemoryAssertionScope(assertion, now.toISOString(), undefined, input.anchors)) return;
+        const assertion = trySync(() => memoryAssertion(fact.value));
+        if (!assertion) return;
+        if (!matchesMemoryAssertionScope(assertion, now.toISOString(), undefined, anchors)) return;
         if (!assertion.evidence.every(item => basis.some(ref => ref.id === item.id && ref.rev === item.rev && ref.epoch === item.accessEpoch))) return;
         text = short(assertion.text, 60);
         topic = 'misconception';
@@ -200,15 +203,23 @@ export async function retrieveStudioContext(
     return { point, witnesses: unique, pedagogy, ...(cluster ? { cluster } : {}) };
   }
 
+  return { held, now, openNode, openEdge, openCandidate };
+}
+
+export async function retrieveStudioContext(
+  tx: ReadTransaction, input: RetrievalInput, recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride, driver: Driver,
+  hard?: readonly HardStudyPoint[], now = new Date(), heldTargets?: ReadonlySet<string>,
+) {
+  const ports = await openStudioRetrieval(tx, input.anchors, recipient, now, heldTargets);
   let graph = { nodeCount: 0, edgeCount: 0, capped: false };
   const result = await retrieveStudyContext(
     tx, input,
     async (inner, request) => {
-      const recalled = await driver(inner, request, { held, now, openNode, openEdge, openCandidate });
+      const recalled = await driver(inner, request, ports);
       graph = recalled.graph;
       return recalled.items;
     },
-    held, hard,
+    ports.held, hard,
   );
   return { ...result, graph };
 }

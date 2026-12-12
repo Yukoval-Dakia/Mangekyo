@@ -10,6 +10,7 @@ export type { ConceptMasteryStatus } from './mastery.ts';
 export type ConceptMasteryBasisRef = { readonly id: FactId; readonly rev: Revision; readonly type: string };
 
 export type ConceptMasteryView = {
+  readonly masteryCrossingAt?: string;
   readonly status: ConceptMasteryStatus; readonly retrievability: number | null; readonly independentCount: number;
   readonly correctionCount?: number; readonly lastCorrectionAt?: string;
   readonly basisRefs: readonly ConceptMasteryBasisRef[];
@@ -75,25 +76,13 @@ function compareAttempts(a: ConceptAttemptEvidence, b: ConceptAttemptEvidence) {
 export function projectBatchConceptMastery(input: BatchConceptMasteryInput): ReadonlyMap<FactId, ConceptMasteryView> {
   const now = Date.parse(input.asOf);
   const result = new Map<FactId, ConceptMasteryView>();
-  const attemptsByConcept = new Map<FactId, ConceptAttemptEvidence[]>();
-  const forecastsByConcept = new Map<FactId, ConceptForecastSignal[]>();
-
-  for (const attempt of input.attempts) {
-    let effective = attempt;
-    if (eventAttributedKcIds(attempt) !== null) {
-      const outcome = eventKcOutcome(attempt, attempt.conceptId);
-      if (outcome === 'unknown') continue;
-      if (outcome !== attempt.outcome) effective = { ...attempt, outcome };
-    }
-    const list = attemptsByConcept.get(effective.conceptId) ?? [];
-    list.push(effective);
-    attemptsByConcept.set(effective.conceptId, list);
-  }
-  for (const signal of input.forecasts ?? []) {
-    const list = forecastsByConcept.get(signal.conceptId) ?? [];
-    list.push(signal);
-    forecastsByConcept.set(signal.conceptId, list);
-  }
+  const attempts = input.attempts.flatMap(attempt => {
+    if (eventAttributedKcIds(attempt) === null) return [attempt];
+    const outcome = eventKcOutcome(attempt, attempt.conceptId);
+    return outcome === 'unknown' ? [] : [{ ...attempt, outcome }];
+  });
+  const attemptsByConcept = Map.groupBy(attempts, attempt => attempt.conceptId);
+  const forecastsByConcept = Map.groupBy(input.forecasts ?? [], signal => signal.conceptId);
 
   for (const conceptId of input.conceptIds) {
     if (!Number.isFinite(now)) {
@@ -145,7 +134,7 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
       ...corrections.map(c => c.submission),
       ...(usableForecast?.basisRefs ?? []),
     ]);
-    const retrievability = usableForecast ? Number(usableForecast.probability.toFixed(4)) : null;
+    const retrievability = usableForecast?.probability ?? null;
     const hasMisconception = Boolean(input.activeMisconceptionConceptIds?.has(conceptId));
     const canonical = classifyMasteryState({
       isWeak: eventKcIsWeak(latest, conceptId, MASTERY_CROSSING_PROBABILITY) || hasMisconception,
@@ -161,6 +150,7 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
     });
     result.set(conceptId, {
       status: corrected.status, retrievability, independentCount: independent.length,
+      ...(usableForecast?.crossingAt ? { masteryCrossingAt: usableForecast.crossingAt } : {}),
       ...(corrected.correctionCount > 0 ? { correctionCount: corrected.correctionCount } : {}),
       ...(corrected.lastCorrectionAt ? { lastCorrectionAt: corrected.lastCorrectionAt } : {}),
       basisRefs,

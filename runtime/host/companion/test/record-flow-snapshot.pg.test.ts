@@ -3,9 +3,10 @@ import { once } from 'node:events';
 import { get } from 'node:http';
 import pg from 'pg';
 import { expect, vi } from 'vitest';
+import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
 import { withinLearnerTransaction } from '@mangekyo/kernel';
 import {
-  applyFactWrites, commandId, createPgDb, factId, learnerId, parseManifest, revalidateManifest, revalidateSnapshotManifest,
+  commandId, createPgDb, factId, learnerId, parseManifest, revalidateManifest, revalidateSnapshotManifest,
   type Db, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { projectRecordFlow } from '@mangekyo/module-learner/views/record-flow';

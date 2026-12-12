@@ -1,5 +1,6 @@
 import type { KnowledgeEdgeKind, KnowledgeMotifBridge } from '@mangekyo/module-content/views/knowledge-edge';
-import { clamp, DAY_MS, roundTo } from './validation.ts';
+import { classifyMasteryState, MASTERY_CROSSING_PROBABILITY, toConceptMasteryStatus } from '@mangekyo/module-learner/views/mastery';
+import { DAY_MS, roundTo } from './validation.ts';
 
 export type KnowledgeHubKind = 'concept' | 'archetype' | 'method';
 export type KnowledgeHubFilter = 'all' | KnowledgeHubKind;
@@ -15,14 +16,14 @@ export type ExamDecayNodeProjection = {
   readonly id: string; readonly title: string; readonly entityKind: KnowledgeHubKind;
   readonly currentRetrievability: number | null; readonly projectedRetrievability: number | null;
   readonly projectedStatus: GraphMasteryStatus; readonly crossingAt: string | null;
-  readonly willCrossBeforeTarget: boolean; readonly daysUntilCrossing: number | null;
+  readonly willCrossBeforeTarget: boolean | null; readonly daysUntilCrossing: number | null;
   readonly suppressedByCalmShield: boolean; readonly suppressedByStrategicBlank: boolean;
 };
 export type ExamDecayTimelineProjection = {
-  readonly methodVersion: 'plan/exam-decay-timeline@1';
+  readonly methodVersion: 'plan/exam-decay-timeline@2';
   readonly asOfIso: string; readonly targetDateIso: string; readonly daysToTarget: number; readonly hoursToTarget: number;
   readonly calmShieldActive: boolean; readonly calmShieldNotice: string | null;
-  readonly alertTone: 'calm' | 'watch' | 'attention'; readonly crossingBeforeTargetCount: number;
+  readonly alertTone: 'calm' | 'watch' | 'attention'; readonly crossingBeforeTargetCount: number | null; readonly unknownCount: number;
   readonly nodes: readonly ExamDecayNodeProjection[];
 };
 export type MotifGraphNodeInput = {
@@ -79,53 +80,43 @@ export function projectKnowledgeGraphHubs<T extends { readonly entityKind?: Know
   return { nodes: filter === 'all' ? [...nodes] : nodes.filter(n => (n.entityKind ?? 'concept') === filter), counts };
 }
 
-/** Pure-math exam-day decay preview aligned with cognition@6.1 `crossing_at` and pre-exam 48h calm shield. */
+/** Only a witnessed crossing answers the future threshold question. It does not determine a curve. */
 export function projectExamDayDecay(
   nodes: readonly ExamDecayNodeInput[], targetDateIso: string, asOfIso: string,
-  options?: { readonly calmShieldActive?: boolean; readonly threshold?: number },
+  options?: { readonly calmShieldActive?: boolean },
 ): ExamDecayTimelineProjection {
-  const asOfMs = parseIsoMs(asOfIso) ?? 0;
-  const targetMs = parseIsoMs(targetDateIso) ?? asOfMs;
-  const hoursToTarget = roundTo(Math.max(0, (targetMs - asOfMs) / HOUR_MS), 2);
+  const asOfMs = parseIsoMs(asOfIso), targetMs = parseIsoMs(targetDateIso);
+  const valid = asOfMs !== null && targetMs !== null && targetMs >= asOfMs;
+  const hoursToTarget = valid ? roundTo((targetMs - asOfMs) / HOUR_MS, 2) : 0;
   const daysToTarget = roundTo(hoursToTarget / 24, 2);
-  const threshold = clamp(options?.threshold ?? 0.7, 0.2, 0.95);
-  const calmShieldActive = options?.calmShieldActive === true || hoursToTarget <= 48;
+  const calmShieldActive = options?.calmShieldActive === true || (valid && targetMs - asOfMs <= 2 * DAY_MS);
 
-  let crossingBeforeTargetCount = 0;
-  const projectedNodes: ExamDecayNodeProjection[] = nodes.map(node => {
-    const entityKind = node.entityKind ?? 'concept';
-    const strategicBlank = node.strategicState === 'capped' || node.strategicState === 'parked';
-    const crossingMs = parseIsoMs(node.crossingAt);
-    const daysUntilCrossing = crossingMs === null ? null : roundTo((crossingMs - asOfMs) / DAY_MS, 2);
-    const base = {
-      id: node.id, title: node.title, entityKind, crossingAt: node.crossingAt ?? null, daysUntilCrossing,
-      suppressedByCalmShield: calmShieldActive, suppressedByStrategicBlank: strategicBlank,
+  const projectedNodes = nodes.map((node): ExamDecayNodeProjection => {
+    const { id, title, entityKind = 'concept', retrievability: r } = node;
+    const known = node.status !== 'unknown' && r !== null && Number.isFinite(r) && r >= 0 && r <= 1;
+    const current = valid && targetMs === asOfMs && known;
+    const witness = parseIsoMs(node.crossingAt);
+    const crossing = !valid || !known ? null : r <= MASTERY_CROSSING_PROBABILITY ? asOfMs
+      : witness !== null && witness >= asOfMs ? witness : null;
+    const willCrossBeforeTarget = crossing !== null && targetMs !== null ? crossing <= targetMs : current ? false : null;
+    const projectedStatus = current ? toConceptMasteryStatus(classifyMasteryState({
+      isWeak: node.status === 'fragile', retrievability: r, nowMs: asOfMs, crossingAt: node.crossingAt ?? undefined,
+    })) : 'unknown';
+    return {
+      id, title, entityKind, currentRetrievability: known ? r : null, projectedRetrievability: current ? r : null,
+      projectedStatus, willCrossBeforeTarget, crossingAt: crossing === null ? null : new Date(crossing).toISOString(),
+      daysUntilCrossing: crossing === null || asOfMs === null ? null : roundTo((crossing - asOfMs) / DAY_MS, 2),
+      suppressedByCalmShield: calmShieldActive, suppressedByStrategicBlank: node.strategicState === 'capped' || node.strategicState === 'parked',
     };
-    if (node.status === 'unknown' || node.retrievability === null || !Number.isFinite(node.retrievability)) {
-      return { ...base, currentRetrievability: null, projectedRetrievability: null, projectedStatus: 'unknown', willCrossBeforeTarget: false };
-    }
-    const rNow = clamp(node.retrievability, 0, 1);
-    let stabilityDays = node.stabilityDays !== undefined && node.stabilityDays !== null && node.stabilityDays > 0 ? node.stabilityDays : null;
-    if (stabilityDays === null && crossingMs !== null && rNow > threshold) {
-      const deltaDays = (crossingMs - asOfMs) / DAY_MS;
-      const denom = -Math.log(threshold / rNow);
-      if (deltaDays > 0 && denom > 0) stabilityDays = deltaDays / denom;
-    }
-    stabilityDays ??= node.status === 'steady' ? 21 : node.status === 'fading' ? 7 : 3;
-    const projected = daysToTarget === 0
-      ? roundTo(rNow, 4)
-      : roundTo(clamp(rNow * Math.exp(-daysToTarget / Math.max(0.25, stabilityDays)), 0, 1), 4);
-    const projectedStatus: GraphMasteryStatus = projected >= 0.8 ? 'steady' : projected >= 0.55 ? 'fading' : 'fragile';
-    const willCrossBeforeTarget = crossingMs !== null ? crossingMs <= targetMs : projected < threshold;
-    if (willCrossBeforeTarget && !strategicBlank) crossingBeforeTargetCount += 1;
-    return { ...base, currentRetrievability: roundTo(rNow, 4), projectedRetrievability: projected, projectedStatus, willCrossBeforeTarget };
   });
-
+  const active = projectedNodes.filter(node => !node.suppressedByStrategicBlank);
+  const unknownCount = active.filter(node => node.willCrossBeforeTarget === null).length;
+  const count = active.filter(node => node.willCrossBeforeTarget).length;
   return {
-    methodVersion: 'plan/exam-decay-timeline@1', asOfIso, targetDateIso, daysToTarget, hoursToTarget, calmShieldActive,
-    calmShieldNotice: calmShieldActive ? '考前 48 小时冷静护盾已开启：仅作安静参考，不再触发红色告警。' : null,
-    alertTone: calmShieldActive || crossingBeforeTargetCount === 0 ? 'calm' : crossingBeforeTargetCount <= 3 ? 'watch' : 'attention',
-    crossingBeforeTargetCount, nodes: projectedNodes,
+    methodVersion: 'plan/exam-decay-timeline@2', asOfIso, targetDateIso, daysToTarget, hoursToTarget, calmShieldActive,
+    calmShieldNotice: calmShieldActive ? '考前 48 小时冷静护盾已开启，仅作安静参考。' : null,
+    alertTone: calmShieldActive || count === 0 ? 'calm' : count <= 3 ? 'watch' : 'attention',
+    crossingBeforeTargetCount: unknownCount < active.length ? count : null, unknownCount, nodes: projectedNodes,
   };
 }
 

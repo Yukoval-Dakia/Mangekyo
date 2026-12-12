@@ -66,24 +66,6 @@ const matchesRoot = (selection: ExternalSelection, source: SourceEnvelope): bool
   source.sourceRoot.id === selection.root.id &&
   (selection.root.kind !== 'page' || source.externalId === selection.root.id);
 
-function externalSourceRecipient(selection: ExternalSelection | null, purpose: string, recipientId: string) {
-  return (fact: FactSnapshot): boolean => {
-    if (
-      !selection ||
-      fact.type !== captureSourceType ||
-      fact.ref.learner !== selection.learner ||
-      !selectionAllows(selection, purpose, recipientId)
-    )
-      return false;
-    const source = sourceEnvelope(fact.value);
-    if (!matchesRoot(selection, source) || !source.sourceSelectionEpoch) return false;
-    const use = selection.continuity?.find(entry => entry.id === recipientId && entry.purpose === purpose);
-    if (!use) return false;
-    const origin = BigInt(source.sourceSelectionEpoch);
-    return origin >= BigInt(use.sinceEpoch) && origin <= BigInt(selection.selectionEpoch);
-  };
-}
-
 export type SelectedExternalAccess = {
   readonly selectionRead: ExternalFactReader;
   readonly sourceRead: ExternalFactReader;
@@ -96,15 +78,22 @@ export type SelectedExternalAccess = {
 export async function openSelectedExternalSource(access: SelectedExternalAccess, id: FactId, options: ExternalReadOptions) {
   const requested = await access.sourceRead.fact(id, options);
   const current = options.mode === 'following' ? requested : await access.sourceRead.fact(id, { mode: 'following' });
-  if (current.type !== captureSourceType || current.ref.learner !== access.learner || current.ref.id !== id)
-    throw new ExternalSelectionUnavailable();
+  const matches = (fact: FactSnapshot) => fact.type === captureSourceType && fact.ref.learner === access.learner && fact.ref.id === id;
+  if (!matches(current)) throw new ExternalSelectionUnavailable();
   const source = sourceEnvelope(current.value);
   if (!isExternalSourceData(source) || !source.sourceSelectionId) throw new ExternalSelectionUnavailable();
   const selection = await readExternalSelection(access.selectionRead, access.learner, source.sourceSelectionId, source.connectorId);
-  const allowed = externalSourceRecipient(selection, access.purpose, access.recipientId);
-  const check = (fact: FactSnapshot) => fact.ref.id === id && fact.purpose.includes(access.purpose) && allowed(fact);
-  if (!selection || !check(current) || (options.mode === 'pinned' && (requested.ref.rev !== options.rev || !check(requested))))
-    throw new ExternalSelectionUnavailable();
+  const { purpose, recipientId } = access;
+  if (!selection || !selectionAllows(selection, purpose, recipientId)) throw new ExternalSelectionUnavailable();
+  const use = selection.continuity.find(entry => entry.id === recipientId && entry.purpose === purpose);
+  const allowed = (envelope: SourceEnvelope) => {
+    if (!use || !matchesRoot(selection, envelope) || !envelope.sourceSelectionEpoch) return false;
+    const origin = BigInt(envelope.sourceSelectionEpoch);
+    return origin >= BigInt(use.sinceEpoch) && origin <= BigInt(selection.selectionEpoch);
+  };
+  if (!current.purpose.includes(purpose) || !allowed(source)) throw new ExternalSelectionUnavailable();
+  if (options.mode === 'pinned' && (requested.ref.rev !== options.rev || !matches(requested) ||
+      !requested.purpose.includes(purpose) || !allowed(sourceEnvelope(requested.value)))) throw new ExternalSelectionUnavailable();
   await access.checkSelection?.(selection, source);
   return requested;
 }

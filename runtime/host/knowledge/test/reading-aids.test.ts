@@ -53,6 +53,17 @@ it('serves fixed pairs and grounded patches in read-only snapshots, and suppress
     vi.mocked(readConceptAttemptEvidence).mockResolvedValue({ attempts: [answer], incompleteConceptIds: new Set() });
     const visible = (await call()).prerequisites; expect(visible).toMatchObject([{ prereqId: prereq, ref: expect.stringMatching(/^mkref1\./) }]);
     expect((await call('&mode=prerequisite&ref=' + encodeURIComponent(visible[0].ref))).prerequisites).toMatchObject([{ status: 'weak', evidence: { id: submission, rev: 1, itemId: 'b' }, explanation: { quote: '先修定义' } }]);
+    const candidates = ['older', 'tieA', 'tieB'].map(key => factId(id(key))).sort();
+    for (const key of candidates) await put(key, 'activity.workbookAttempt', {});
+    const attempts = candidates.map((key, ix) => ({
+      ...answer, submission: { ...answer.submission, id: key },
+      recordedTick: ['10', '10', '9'][ix] as ConceptEvidenceRow['recordedTick'],
+    }));
+    for (const rows of [attempts, attempts.toReversed()]) {
+      vi.mocked(readConceptAttemptEvidence).mockResolvedValue({ attempts: rows, incompleteConceptIds: new Set() });
+      const selected = await call('&mode=prerequisite&ref=' + encodeURIComponent(visible[0].ref));
+      expect(selected.prerequisites).toMatchObject([{ evidence: { id: candidates[1] } }]);
+    }
     vi.mocked(readConceptAttemptEvidence).mockResolvedValue({ attempts: [{ ...answer, exposure: 'unknown' }], incompleteConceptIds: new Set() }); expect((await call()).prerequisites).toEqual([]);
     expect(links.comparison.map((ref: string) => decodePassageRef(ref)?.rev)).toEqual([1, 1]);
     await put(other, 'content.textbookPage', page(claim('19 m/s')), 2);

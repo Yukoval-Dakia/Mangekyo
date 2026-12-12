@@ -11,14 +11,52 @@ import { stableId, studioLearner } from '../../core/identity.ts';
 import { intakeWriteTargets } from '../../core/intake.ts';
 import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';
 import { isCanonicalEvidenceSlice } from '../../../../executors/python-deriver/schema.ts';
-import { openIqdb, selectionEvidenceRows } from '../../knowledge/iqdb.ts';
+import { selectionEvidenceRows } from '@mangekyo/module-learner/views/question-selection';
+import { openIqdb } from '../../knowledge/iqdb.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { loadStudioTestModules, studioFactEpoch, studioTestCommands } from './modules.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { mockProviderSettings } from './fixtures/studio-config.ts';
 import { readVerificationContext, readyVerification, seedVerification } from './fixtures/question-verification.ts';
-import { questionAssessmentContract, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
+import { mutateFactAccess, questionAssessmentContract, readDeletionWatermark, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
+
+studioPgTest('MAN-203 IQDB resolves authorized names and aliases even when the concept carries a vector', async db => {
+  const [activity, content] = await loadStudioTestModules('activity', 'content');
+  const { send } = studioTestCommands(db, [activity, content], 'iqdb-name', 'teaching');
+  const question = { id: factId(stableId('iqdb-name', 'question')), rev: 1, accessEpoch: '0' };
+  const concept = { id: factId(stableId('iqdb-name', 'concept')), rev: 1, accessEpoch: '0' };
+  const embedding = { model: 'fixture', vector: [1, 0] };
+  await send('content.saveQuestion', 'save', {
+    id: question.id, purpose: 'teaching', asset: simpleQuestionAsset('练习', '求 sin(x²) 的导数。'),
+  });
+  await send('content.createKnowledgeEntity', 'create', {
+    id: concept.id, purpose: 'teaching',
+    entity: { kind: 'concept', canonicalName: '复合函数求导', aliases: ['链式法则'], embedding },
+    resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [question] },
+  });
+  const stored = await db.snapshot({ learner: studioLearner }, tx =>
+    createCommandReadContext(tx, 'teaching').fact(concept.id, { mode: 'following' }));
+  expect(stored.value).toMatchObject({ embedding });
+  await send('content.createKnowledgeEdge', 'link', {
+    id: factId(stableId('iqdb-name', 'edge')), purpose: 'teaching',
+    edge: {
+      kind: 'targets_concept', scope: '求导', sourceUses: [question, concept],
+      from: { kind: 'question', sourceUse: question }, to: { kind: 'concept', sourceUse: concept },
+    },
+  });
+  const iqdb = openIqdb(db, false, openWorkbook(db, activity).issueBank);
+  const propose = async (requestId: string, need: string) =>
+    iqdb.proposals({ requestId, need, durationMinutes: 10, coverage: [] }, await readDeletionWatermark(db));
+  for (const [requestId, need] of [['iqdb-alias', '链式法则'], ['iqdb-fuzzy', '复合函数求导法']] as const) {
+    expect(await propose(requestId, need)).toMatchObject({
+      questionRefs: [{ id: question.id, rev: 1 }],
+      selected: [{ id: question.id, conceptIds: [concept.id], matchReasons: ['直接命中目标概念'] }],
+    });
+  }
+  await mutateFactAccess(db, concept.id, { purpose: ['storage'], bumpEpoch: true });
+  expect(await propose('iqdb-name-revoked', '链式法则')).toMatchObject({ questionRefs: [], selected: [] });
+});
 
 studioPgTest('authorizes an intake suite stem and sources with each selected child', async store => {
     const [activity, capture, content] = await loadStudioTestModules('activity', 'capture', 'content'), hooks = createStudioCommandHooks();

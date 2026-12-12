@@ -5,7 +5,7 @@ import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 
 const asRecord = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
-const claimTurn = (d: Record<string, unknown> | null): string | null => {
+export const claimTurn = (d: Record<string, unknown> | null): string | null => {
   const beliefTurn = (d?.belief as { turn?: unknown } | undefined)?.turn;
   if (typeof beliefTurn === 'string') return beliefTurn;
   const ev0 = Array.isArray(d?.evidence_refs) ? (d.evidence_refs[0] as { id?: unknown } | undefined)?.id : undefined;
@@ -20,7 +20,7 @@ const claimSupersedesId = (d: Record<string, unknown> | null): string | null => 
 
 export function collectSupersededClaimIds(
   live: readonly LiveFactRow[],
-  options: { ownTurn?: string; ignoreEntry?: string; correctionBasisIds?: ReadonlySet<string> } = {},
+  options: { ownTurn?: string | undefined; ignoreEntry?: string | undefined; correctionBasisIds?: ReadonlySet<string> } = {},
 ) {
   const supersededByType = new Map<string, Set<string>>();
   for (const row of live) {
@@ -43,10 +43,7 @@ export async function checkMemoryClaimsCurrentBatch(
 ): Promise<ReadonlySet<string>> {
   if (!ids.length) return new Set();
   const [statuses, live] = await Promise.all([listFactsStatus(tx, ids, type), listLiveFactRows(tx, { types: [type] })]);
-  const superseded = collectSupersededClaimIds(live, {
-    ...(ownTurn !== undefined ? { ownTurn } : {}),
-    ...(ignoreEntry !== undefined ? { ignoreEntry } : {}),
-  }).get(type);
+  const superseded = collectSupersededClaimIds(live, { ownTurn, ignoreEntry }).get(type);
   return new Set(statuses.filter(r => (allowRetracted || r.retractedRev === null) && !superseded?.has(r.id)).map(r => r.id));
 }
 

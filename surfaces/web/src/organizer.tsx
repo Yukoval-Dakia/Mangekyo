@@ -3,7 +3,7 @@ import { api, ApiError, requestId } from './api';
 import { Icon } from './icons';
 import MathText from './math-text';
 import { RefreshIcon } from './materials-v2/ProvenanceWidgets';
-import { ConceptVisualStage } from './presentation/ConceptVisualStage';
+import { ConceptVisualStage, type BuiltinConceptVisual } from './presentation/ConceptVisualStage';
 import { Disclosure } from './research';
 import { citeToCompanionDrawer } from './shell/AppShell';
 import { Banner, EmptyState, StudyObjectChips, StudyObjectPickerTrigger, type StudyObjectItem } from './ui';
@@ -22,7 +22,7 @@ export type OrganizerNoteVersion = {
 export type OrganizerNote = OrganizerNoteVersion & {
   readonly id: string;
   readonly versions: readonly OrganizerNoteVersion[];
-  readonly conceptVisual?: unknown;
+  readonly conceptVisual?: BuiltinConceptVisual;
 };
 type OrganizerSnapshot = { readonly notes: readonly OrganizerNote[] };
 type SaveResult = { readonly id: string; readonly rev: number };
@@ -204,7 +204,9 @@ function NoteEditor({
         <div className="organizer-preview">
           <MathText text={note.markdown} />
         </div>
-        <ConceptVisualStage enhancement={note.conceptVisual} object={{ id: note.id, rev: note.rev }} />
+        {note.conceptVisual?.source === 'builtin-reference' && (
+          <ConceptVisualStage enhancement={note.conceptVisual} object={{ id: note.id, rev: note.rev }} />
+        )}
         {history}
       </article>
     );

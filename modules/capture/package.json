@@ -5,7 +5,6 @@
   "type": "module",
   "exports": {
     ".": "./module.ts",
-    "./derivers/*": "./derivers/*.ts",
     "./facts/*": "./facts/*.ts",
     "./views/*": "./views/*.ts"
   },

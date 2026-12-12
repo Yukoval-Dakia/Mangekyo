@@ -7,6 +7,7 @@ import {
   type LiveFactRow, type OmissionLedgerEntry, type PrivacyProfile, type ReadTransaction, type Revision,
   type StalenessWatermarkCheck, type Tick,
 } from '@mangekyo/kernel/host-api';
+import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { applySurfaceMask, type ContextCandidateItem } from '@mangekyo/module-companion/views/learner-context-assembler';
 import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { formatPersonaPrompt } from '@mangekyo/module-companion/views/persona';
@@ -18,19 +19,23 @@ import {
   buildAuthoringBasis, mistakeCrystalBasisInputs, type AuthoringBasisInput,
 } from '@mangekyo/module-learner/views/authoring-basis';
 import { witness } from '@mangekyo/module-learner/views/memory-evidence';
-import { studioLearner, ulidExact } from '../core/identity.ts';
+import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
+import { assertionSupport } from './assertion-evidence.ts';
+import { activeClaimSupport } from './claim-evidence.ts';
+import { studioLearner, toWitness, ulidExact } from '../core/identity.ts';
+import { purposeAllows } from '../core/read-support.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
-const CONTEXT_FACT_TYPES = [
+const CONTEXT_FACT_TYPES = new Set([
   'companion.carePause', 'companion.persona', 'companion.claim', 'companion.mistakeCrystal', 'companion.memoryAssertion',
   'learner.preference', 'learner.playbook', 'plan.goal', 'activity.studyGoal', 'plan.rule',
   'content.disciplineContext', 'content.studyMethodTemplate', 'content.externalSource',
-] as const;
+]);
 
 const WATERMARK_RAW_TYPES = new Set(['activity.studyTurn', 'activity.workbookAttempt', 'learner.preference', 'companion.claim']);
 const WATERMARK_CONSOLIDATED_TYPES = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal']);
-const WATERMARK_ALL_TYPES = [...WATERMARK_RAW_TYPES, ...WATERMARK_CONSOLIDATED_TYPES] as const;
+const ASSEMBLY_TYPES = [...new Set([...CONTEXT_FACT_TYPES, ...WATERMARK_RAW_TYPES, ...WATERMARK_CONSOLIDATED_TYPES])];
 
 const STATIC_BLOCKS: Partial<Record<string, ContextBlockId>> = {
   'companion.persona': 'B1', 'learner.preference': 'B2', 'plan.goal': 'B3', 'activity.studyGoal': 'B3', 'plan.rule': 'B3',
@@ -160,16 +165,73 @@ function candidateFromFact(row: LiveFactRow, blockId: ContextBlockId): ContextCa
   }
 }
 
-async function listAuthorizedRows(tx: ReadTransaction, types: readonly string[], purposes: readonly string[]): Promise<LiveFactRow[]> {
-  const uniquePurposes = purposes.length ? [...new Set(purposes)] : ['teaching'];
-  const batches = await Promise.all(uniquePurposes.map(purpose => listLiveFactRows(tx, { types, purpose, order: 'changed_desc' })));
-  const byId = new Map<string, LiveFactRow>();
-  for (const batch of batches) for (const row of batch) if (!byId.has(row.id)) byId.set(row.id, row);
-  return [...byId.values()].sort((a, b) => compareBigIntDesc(a.changedTick, b.changedTick) || compareIdAsc(a.id, b.id));
+function contextWindow(authorized: readonly LiveFactRow[], allLive: readonly LiveFactRow[], nowMs: number) {
+  const authorizedIds = new Set(authorized.map(r => r.id));
+  const superseded = collectSupersededClaimIds(allLive);
+  const counts = new Map<string, { blockId: ContextBlockId; cause: 'save_only' | 'purpose_denied'; count: number }>();
+  const claimTurns = new Set<string>();
+  for (const row of allLive) {
+    const data = asRec(row.data);
+    // Do not reintroduce a forgotten, held, expired or corrected claim as a raw turn.
+    if (row.type === 'companion.claim') {
+      const source = Array.isArray(data.evidence_refs) ? data.evidence_refs[0] : data.source;
+      const id = asRec(source).id;
+      if (typeof id === 'string') claimTurns.add(id);
+    }
+    if (authorizedIds.has(row.id) || isExpired(data, nowMs)) continue;
+    const blockId = blockIdForFact(row);
+    if (!blockId) continue;
+    const cause = row.purpose.length === 1 && row.purpose[0] === 'storage' ? 'save_only' : 'purpose_denied';
+    const key = `${blockId}:${cause}`;
+    const prev = counts.get(key);
+    if (prev) prev.count++;
+    else counts.set(key, { blockId, cause, count: 1 });
+  }
+  const rows: LiveFactRow[] = [];
+  for (const row of authorized) {
+    if (CONTEXT_FACT_TYPES.has(row.type) && !superseded.get(row.type)?.has(row.id)) rows.push(row);
+    if (rows.length === 160) break;
+  }
+  const preOmissions: OmissionLedgerEntry[] = [...counts.values()];
+  return { rows, preOmissions, claimTurns };
+}
+
+function memoryWatermark(authorized: readonly LiveFactRow[], claimTurns: ReadonlySet<string>) {
+  // Raw turns count toward the watermark independently of the 160 context slots.
+  let [rawMax, consolidatedMax] = [0n, 0n];
+  for (const row of authorized) {
+    const tick = BigInt(row.createdTick);
+    if (WATERMARK_RAW_TYPES.has(row.type) && tick > rawMax) rawMax = tick;
+    if (WATERMARK_CONSOLIDATED_TYPES.has(row.type) && tick > consolidatedMax) consolidatedMax = tick;
+  }
+  const stale = rawMax > consolidatedMax;
+  const watermark: StalenessWatermarkCheck = {
+    scopeKey: 'learner_memory', consolidatedTick: String(consolidatedMax), latestRawTick: String(rawMax), stale,
+  };
+  if (!stale) return { watermark, freshRaw: [] };
+  const freshRaw = authorized
+    .filter(
+      r => (r.type === 'activity.studyTurn' || r.type === 'activity.workbookAttempt') &&
+        !claimTurns.has(r.id) && BigInt(r.createdTick) > consolidatedMax,
+    )
+    .sort((a, b) => compareBigIntDesc(a.createdTick, b.createdTick) || compareIdAsc(a.id, b.id))
+    .slice(0, 3);
+  return { watermark, freshRaw };
+}
+
+function rawEvidenceText(row: LiveFactRow) {
+  const data = asRec(row.data);
+  if (row.type === 'activity.studyTurn') return asStr(data.answer, 140);
+  if (!Array.isArray(data.feedback)) return '';
+  return data.feedback.map(asRec).filter(f => f.result === 'incorrect' || f.result === 'partial')
+    .map(f => asStr(f.note || f.questionId, 60)).filter(Boolean).slice(0, 2).join('；');
 }
 
 export function createLearnerContextAssembler(
-  tx: ReadTransaction, options: { readonly candidates?: readonly ContextCandidateItem[] } = {},
+  tx: ReadTransaction, options: {
+    readonly candidates?: readonly ContextCandidateItem[];
+    readonly alreadyInPrompt?: readonly (AssembledLearnerContext['witnesses'][number] & { readonly text: string })[];
+  } = {},
 ): LearnerContextAssemblerPort {
   return {
     async assemble(input: AssembleLearnerContextInput): Promise<AssembledLearnerContext> {
@@ -178,28 +240,15 @@ export function createLearnerContextAssembler(
       const mask = SURFACE_BLOCK_MASKS[input.surface];
       const effectivePurposeMask = input.purposeMask.length ? input.purposeMask : mask.defaultPurposeMask;
 
-      const [authorized, allLive, watermarkRows] = await Promise.all([
-        listAuthorizedRows(tx, CONTEXT_FACT_TYPES, effectivePurposeMask),
+      const [authorized, allLive] = await Promise.all([
+        listLiveFactRows(tx, {
+          types: ASSEMBLY_TYPES, purposes: effectivePurposeMask.length ? [...new Set(effectivePurposeMask)] : ['teaching'],
+          order: 'changed_desc',
+        }),
         listLiveFactRows(tx, { types: [...CONTEXT_FACT_TYPES] }),
-        listAuthorizedRows(tx, WATERMARK_ALL_TYPES, effectivePurposeMask),
       ]);
-      const authorizedIds = new Set(authorized.map(r => r.id));
-      const rows = authorized.slice(0, 160);
-
-      const omissionCounts = new Map<string, { blockId: ContextBlockId; cause: 'save_only' | 'purpose_denied'; count: number }>();
-      for (const row of allLive) {
-        if (authorizedIds.has(row.id) || isExpired(asRec(row.data), nowMs)) continue;
-        const blockId = blockIdForFact(row);
-        if (!blockId) continue;
-        const cause = row.purpose.length === 1 && row.purpose[0] === 'storage' ? 'save_only' : 'purpose_denied';
-        const key = `${blockId}:${cause}`;
-        const prev = omissionCounts.get(key);
-        if (prev) prev.count += 1;
-        else omissionCounts.set(key, { blockId, cause, count: 1 });
-      }
-
+      const { rows, claimTurns, preOmissions } = contextWindow(authorized, allLive, nowMs);
       const candidates: ContextCandidateItem[] = [];
-      const preOmissions: OmissionLedgerEntry[] = [...omissionCounts.values()];
       const playbooks: (ContextCandidateItem & { antiPattern: boolean; pinned: boolean; legacy: boolean })[] = [];
       const factReaders = snapshotFactReaders(tx);
 
@@ -217,6 +266,37 @@ export function createLearnerContextAssembler(
         const snapshot = toSnapshot(tx, row);
         if (!(await input.recipientCheck(snapshot))) {
           preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
+          continue;
+        }
+        if (row.type === 'companion.memoryAssertion') {
+          const assertion = candidateFromFact(row, blockId);
+          if (!assertion) continue;
+          let admitted = false;
+          for (const purpose of effectivePurposeMask) {
+            if (!purposeAllows(row.purpose, purpose)) continue;
+            const basis = await assertionSupport(tx, snapshot, purpose, input.currentObject?.id, input.now);
+            if (!basis?.length || basis.some(ref => heldFactIds.has(ref.id))) continue;
+            const reader = factReaders(purpose, () => true);
+            const opened = await Promise.all(basis.map(ref => readAvailable(() =>
+              reader.reopen({ ...workspaceInput(ref), type: ref.type }),
+            )));
+            if (!(await Promise.all(opened.map(f => f && input.recipientCheck(f)))).every(Boolean)) continue;
+            candidates.push({ ...assertion, basis });
+            admitted = true;
+            break;
+          }
+          if (!admitted) preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
+          continue;
+        }
+        if (row.type === 'companion.claim') {
+          const support = await activeClaimSupport(tx, snapshot, nowMs, input.currentObject?.id, heldFactIds);
+          if (!support || !effectivePurposeMask.some(p => [snapshot, ...support].every(f => purposeAllows(f.purpose, p))) ||
+              !(await Promise.all(support.map(f => input.recipientCheck(f)))).every(Boolean)) {
+            preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
+            continue;
+          }
+          const claim = candidateFromFact(row, blockId);
+          if (claim) candidates.push({ ...claim, basis: support.map(f => toWitness(f, 'following')) });
           continue;
         }
         if (row.type === 'learner.playbook') {
@@ -240,7 +320,7 @@ export function createLearnerContextAssembler(
           playbooks.push({
             blockId, factId: row.id, rev: row.currentRev, epoch: String(row.accessEpoch), factType: row.type,
             provenance: 'system_inferred', conclusionTier: 'deductive', isAntiPattern: antiPattern, priority: antiPattern ? 23 : 28,
-            basis: basis.map(f => ({ id: f.ref.id, rev: f.ref.rev, epoch: f.accessEpoch, type: f.type, mode: 'following' })),
+            basis: basis.map(f => toWitness(f, 'following')),
             text: [asStr(title, 64), steps.slice(0, 3).join('；'), counters.length ? `反例注意：${counters.slice(0, 2).join('；')}` : '']
               .filter(Boolean).join(' · '),
             sourceLabel: pinned ? '你的偏好' : antiPattern ? '避坑经验' : verified ? '已验证学法' : '历史学法',
@@ -275,6 +355,7 @@ export function createLearnerContextAssembler(
             if (fact) break;
           }
           if (!fact) continue;
+          if (fact.type === 'companion.claim' || fact.type === 'companion.memoryAssertion') continue;
           matched += 1;
           if (!(await input.recipientCheck(fact))) continue;
           const d = asRec(fact.value);
@@ -286,41 +367,14 @@ export function createLearnerContextAssembler(
         }
       }
 
-      let [rawMax, consolidatedMax] = [0n, 0n];
-      for (const r of watermarkRows) {
-        const t = BigInt(r.createdTick);
-        if (WATERMARK_RAW_TYPES.has(r.type) && t > rawMax) rawMax = t;
-        if (WATERMARK_CONSOLIDATED_TYPES.has(r.type) && t > consolidatedMax) consolidatedMax = t;
-      }
-      const staleFallbackUsed = rawMax > consolidatedMax && rawMax > 0n;
-      const watermark: readonly StalenessWatermarkCheck[] = [{
-        scopeKey: 'learner_memory', consolidatedTick: String(consolidatedMax), latestRawTick: String(rawMax), stale: staleFallbackUsed,
-      }];
-
-      if (staleFallbackUsed) {
-        const freshRaw = watermarkRows
-          .filter(
-            r => (r.type === 'activity.studyTurn' || r.type === 'activity.workbookAttempt') && BigInt(r.createdTick) > consolidatedMax,
-          )
-          .sort((a, b) => compareBigIntDesc(a.createdTick, b.createdTick) || compareIdAsc(a.id, b.id))
-          .slice(0, 3);
-        for (const rRow of freshRaw) {
-          if (heldFactIds.has(rRow.id) || !(await input.recipientCheck(toSnapshot(tx, rRow)))) continue;
-          const rd = asRec(rRow.data);
-          const rawText = rRow.type === 'activity.studyTurn'
-            ? asStr(rd.answer, 140)
-            : Array.isArray(rd.feedback)
-              ? rd.feedback
-                  .filter(f => asRec(f).result === 'incorrect' || asRec(f).result === 'partial')
-                  .map(f => asStr(asRec(f).note || asRec(f).questionId, 60)).filter(Boolean).slice(0, 2).join('；')
-              : '';
-          if (rawText) {
-            candidates.push({
-              blockId: 'B7', provenance: 'learner_declared', factId: rRow.id, rev: rRow.currentRev, epoch: String(rRow.accessEpoch),
-              factType: rRow.type, text: rawText, sourceLabel: '最新原始证据（巩固未追平直读）', conclusionTier: 'explicit', priority: 36,
-            });
-          }
-        }
+      const { watermark, freshRaw } = memoryWatermark(authorized, claimTurns);
+      for (const row of freshRaw) {
+        if (heldFactIds.has(row.id) || !(await input.recipientCheck(toSnapshot(tx, row)))) continue;
+        const text = rawEvidenceText(row);
+        if (text) candidates.push({
+          blockId: 'B7', provenance: 'learner_declared', factId: row.id, rev: row.currentRev, epoch: String(row.accessEpoch),
+          factType: row.type, text, sourceLabel: '最新原始证据（巩固未追平直读）', conclusionTier: 'explicit', priority: 36,
+        });
       }
 
       if (input.privacyProfile !== 'turn_only') {
@@ -334,8 +388,16 @@ export function createLearnerContextAssembler(
 
       candidates.push(...(options.candidates ?? []));
 
-      return applySurfaceMask(input.surface, input.privacyProfile, candidates, {
-        heldFactIds, preOmissions, watermark, staleFallbackUsed, hashFn: sha256,
+      // Compare whole entries before budgeting. A shared phrase, stale revision, or supporting witness is insufficient.
+      const unique = candidates.filter(item => {
+        if (item.blockId !== 'B2' && !(item.blockId === 'B7' && item.factType === 'activity.studyTurn')) return true;
+        return !options.alreadyInPrompt?.some(w =>
+          w.id === item.factId && w.rev === item.rev && w.epoch === item.epoch &&
+          w.type === item.factType && w.mode === 'following' && w.text === item.text,
+        );
+      });
+      return applySurfaceMask(input.surface, input.privacyProfile, unique, {
+        heldFactIds, preOmissions, watermark: [watermark], staleFallbackUsed: watermark.stale, hashFn: sha256,
         ...(input.tokenBudgetOverride !== undefined ? { tokenBudgetOverride: input.tokenBudgetOverride } : {}),
         ...(input.blindRehearsal !== undefined ? { blindRehearsal: input.blindRehearsal } : {}),
       });

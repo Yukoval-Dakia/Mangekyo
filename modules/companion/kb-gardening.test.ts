@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type FactId } from '@mangekyo/kernel';
+import { buildKbGardeningPlan } from './views/kb-gardening.ts';
 import { findDuplicateEntityCandidates, followEntityRedirect, lexicalNgramDice, resolveKnowledgeEntity, type ResolvableEntityInput } from '@mangekyo/module-content/views/entity-resolver'; 
 describe('Wave Feature-4 W4-Content: entity resolver & kb gardening', () => {
   const id = (tail: string): FactId => factId(`01KFS4W4C000000000000000${tail}`);
@@ -18,5 +19,48 @@ describe('Wave Feature-4 W4-Content: entity resolver & kb gardening', () => {
     const rFloat = resolveKnowledgeEntity({ kind: 'concept', name: '未知词', embedding: { model: 'm', vector: [1, 0] }, thresholds: { lexicalWeight: 0, embeddingWeight: 1, ambiguityMargin: 0.05 } }, [{ id: cDupA, kind: 'concept', canonicalName: '甲', embedding: { model: 'm', vector: [0.95, Math.sqrt(1 - 0.95 ** 2)] } }, { id: cDupB, kind: 'concept', canonicalName: '乙', embedding: { model: 'm', vector: [0.9, Math.sqrt(1 - 0.9 ** 2)] } }]);
     expect([r4.decision, r4.excludedCount, rFloat.decision, rFloat.targetId, lexicalNgramDice('力', '力学') > 0.6, findDuplicateEntityCandidates([{ id: cDupA, kind: 'concept', canonicalName: '同构', purpose: ['teaching'] }, { id: cDupB, kind: 'concept', canonicalName: '同构', purpose: ['teaching'] }, { id: cDupB, kind: 'concept', canonicalName: '同构', revoked: true, purpose: ['teaching'] }], { requiredPurpose: 'teaching' }).length]).toEqual(['create_new', 3, 'semantic_link', cDupA, true, 0]);
     expect(() => followEntityRedirect(cConflict, new Map([[cConflict, { id: cConflict, kind: 'concept', canonicalName: '冲突', merged_into: cTgt, mergedInto: cDupA }]]))).toThrow('规范实体的合并目标不一致。');
+  });
+});
+
+describe('园艺计划与授权边界', () => {
+  const id = (n: number) => factId('01KFS4W4C000000000000000' + String(n).padStart(2, '0'));
+  const nowIso = '2026-12-12T00:00:00Z';
+  const purpose = ['storage'];
+  const concept = { id: id(1), kind: 'concept' as const, canonicalName: '向量', purpose };
+  const question = { id: id(2), title: '向量题', status: 'draft' as const, purpose, updatedAt: '2026-01-01T00:00:00Z' };
+
+  it('同向同类取首条未撤权实证，撤权边仍检查端点，题目与边按题去重', () => {
+    const edge = { fromId: question.id, toId: concept.id, kind: 'targets_concept', purpose };
+    const plan = buildKbGardeningPlan({
+      nowIso, requiredPurpose: 'storage', entities: [concept], revokedIds: new Set([id(3), id(8), id(9)]),
+      questions: [{ ...question, conceptIds: [concept.id] }], thresholds: { coarseConceptMinQuestions: 1 },
+      edges: [
+        { ...edge, id: id(3), verified: true }, { ...edge, id: id(4) },
+        { ...edge, id: id(6), verified: true }, { ...edge, id: id(5), verified: true },
+        { ...edge, id: id(7), sticky: true }, { ...edge, id: id(8), toId: id(9) },
+      ],
+    });
+    expect(plan.green.map(a => [a.targetId, a.preview])).toEqual([
+      [id(8), { goneTargetId: id(9), reasonCode: 'revoked' }], [id(4), { supersededBy: id(6), reasonCode: 'superseded' }],
+    ]);
+    expect(plan.radar.excludedCount).toBe(2);
+    expect(plan.radar.coarseConcepts[0]?.linkedQuestionCount).toBe(1);
+    expect(plan.radar.staleUnusedDrafts).toEqual([]);
+  });
+
+  it('用途不足的原创页仍阻止归档和覆写，已归档页不计引用，重定向备注按标识排序', () => {
+    const page = { id: id(3), title: '原稿', purpose: ['teaching'], conceptIds: [id(1)], userAuthoredBlockIds: ['a'] };
+    const plan = buildKbGardeningPlan({
+      nowIso, requiredPurpose: 'storage', entities: [concept, { ...concept, id: id(5), merged_into: concept.id }],
+      questions: [question, { ...question, id: id(4) }],
+      textbookPages: [
+        { ...page, referencedIds: [question.id] }, { ...page, id: id(6), purpose, status: 'archived', referencedIds: [id(4)] },
+      ],
+      mistakeNotes: [9, 7, 8].map(n => ({ id: id(n), targetId: id(5), targetKind: 'concept', summary: String(n), purpose })),
+    });
+    expect(plan.radar.excludedCount).toBe(1);
+    expect(plan.green.map(a => a.targetId)).toEqual([id(4)]);
+    expect(plan.yellow).toMatchObject([{ appendOnly: true, targetIds: [concept.id, id(7), id(8), id(9)] }]);
+    expect(plan.red.map(r => r.blockedAction)).toEqual(['overwrite_user_authored_textbook']);
   });
 });

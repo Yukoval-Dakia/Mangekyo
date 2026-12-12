@@ -1,3 +1,4 @@
+import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import {
   createBusScope,
@@ -23,6 +24,7 @@ import {
 } from '@mangekyo/module-activity/views/workbook-values';
 import {
   parseWorkspaceSearch,
+  projectWorkspaceRecall,
   projectWorkspaceSearchResult,
   queryStrings,
   runWorkspaceSearch,
@@ -30,7 +32,6 @@ import {
   WorkspaceSearchError,
   type SearchFilters,
   type SearchQuery,
-  type WorkspaceCandidateChannel,
 } from '@mangekyo/module-activity/views/workspace-search';
 import { workspaceReadRecord } from '@mangekyo/module-activity/views/workspace';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeKinds, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
@@ -56,20 +57,9 @@ import {
   type WorkspaceSourceRecipient,
 } from '../knowledge/source-read.ts';
 import { trySync } from '../core/read-support.ts';
+import { openStudioRetrieval } from './studio-retrieval.ts';
 
-export {
-  lexicalWorkspaceSql,
-  parseWorkspaceSearch,
-  queryStrings,
-  trigramFunction,
-  unappliedWorkspaceFilters,
-  workspaceOccurredAt,
-  workspaceRecordKind,
-  workspaceRecordKinds,
-  WorkspaceSearchError,
-  type WorkspaceCandidate,
-  type WorkspaceCandidateChannel,
-} from '@mangekyo/module-activity/views/workspace-search';
+export { parseWorkspaceSearch };
 
 export const workspaceResult = (source: WorkspaceSource, fact: FactSnapshot, filters: SearchFilters) =>
   projectWorkspaceSearchResult(source, fact, filters, sourceSearchExcerpt);
@@ -78,7 +68,6 @@ export async function searchWorkspaceRecords(
   tx: ReadTransaction,
   criteria: SearchQuery,
   access: SourceAccess,
-  semantic?: WorkspaceCandidateChannel,
 ) {
   const searched = await runWorkspaceSearch(
     tx,
@@ -91,7 +80,14 @@ export async function searchWorkspaceRecords(
       const fact = opened.find(([witness]) => witness.ref.id === id)?.[0];
       return { source, ...(fact ? { fact } : {}), opened };
     },
-    semantic,
+    async () => {
+      const anchors = criteria.related ? [criteria.related] : [];
+      const ports = await openStudioRetrieval(tx, anchors, access.recipient === 'learner' ? 'learner' : access.maySend);
+      const result = await recallStudy(tx, {
+        scene: 'workspace_search', query: criteria.query, anchors, recipient: access.recipient,
+      }, ports);
+      return projectWorkspaceRecall(tx.learner, result);
+    },
   );
   if (!searched) return undefined;
   const { witnesses, ...page } = searched;
@@ -213,7 +209,7 @@ export async function readWorkspaceAttemptAssessments(
   return { assessments, appeals };
 }
 
-export async function workspaceQuery(tx: ReadTransaction, args: Arguments, access: SourceAccess, semantic?: WorkspaceCandidateChannel) {
+export async function workspaceQuery(tx: ReadTransaction, args: Arguments, access: SourceAccess) {
   try {
     const unappliedFilters = findUnsupportedWorkspaceQueryFields(args);
     if (unappliedFilters.length) return { results: [], truncated: false, unappliedFilters };
@@ -222,7 +218,7 @@ export async function workspaceQuery(tx: ReadTransaction, args: Arguments, acces
     if (conceptId === undefined) {
       if (args.hops !== undefined || args.direction !== undefined || args.edgeKinds !== undefined)
         throw new WorkspaceSearchError('多跳查询需要 conceptId。');
-      return await searchWorkspaceRecords(tx, criteria, access, semantic);
+      return await searchWorkspaceRecords(tx, criteria, access);
     }
     const invalid = validateWorkspaceGraphParams(
       isSourceFactId(conceptId),

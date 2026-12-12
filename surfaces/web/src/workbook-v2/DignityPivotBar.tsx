@@ -143,7 +143,8 @@ export function DignityPivotBar({
       setBusyId(action.id);
       try {
         await recordHintExposure(paperId, {
-          paperRev, itemId, level: action.hintLevel, ...(action.lateralChannel ? { channel: action.lateralChannel } : {}),
+          paperRev, itemId, level: action.hintLevel, companionPrompt: true,
+          ...(action.lateralChannel ? { channel: action.lateralChannel } : {}),
         });
       } catch { /* non-blocking exposure log */ } finally {
         setBusyId(null);

@@ -75,7 +75,8 @@ export type TodayPlanItem = { candidate: TodayCandidate; why: string[]; actions:
 export type TodayRoamMode = {
   readonly active: boolean; readonly source: 'rule' | 'query' | 'none'; readonly suggested: boolean; readonly badge: string | null;
 };
-export type TodaySchoolStorm = {
+export type SchoolRuleRef = Pick<StoredRule, 'id' | 'rev'>;
+export type TodaySchoolStorm = Partial<SchoolRuleRef> & {
   readonly kind: 'storm'; readonly date: string; readonly until: string;
   readonly note: string; readonly severity: 'overload' | 'missed_class';
 };
@@ -86,7 +87,9 @@ export type TodayPreClassHook = {
   readonly headline: string;
   readonly bullets: readonly { readonly kind: 'turning_point' | 'trap'; readonly text: string }[];
 };
-export type TodayHomeworkTriageState = { readonly activeSchoolwork: readonly { readonly topic: string; readonly minutes: number }[] };
+export type TodayHomeworkTriageState = {
+  readonly activeSchoolwork: readonly (Partial<SchoolRuleRef> & { readonly topic: string; readonly minutes: number })[];
+};
 export type TodayStormResponse = { readonly summary: string };
 export type PocketCheatSheetData = {
   readonly title: string;

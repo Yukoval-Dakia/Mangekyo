@@ -6,6 +6,7 @@ import { snapshotFactReaders } from '../../kernel/src/commands/reads.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../kernel/test/learner-database.ts';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { id, learner, seed, use } from './test/facts.ts';
+import { masteryCrossing } from './views/mastery.ts';
 import { projectGraphConceptMastery } from './views/graph-mastery.ts';
 import type { TextbookMasteryEvidenceAnchor, TextbookMasteryScope } from './views/textbook-mastery.ts';
 import type { CognitionOutput, PythonRetentionMethod } from './views/retention.ts';
@@ -150,4 +151,13 @@ it('transitions multi-novelty (same->isomorphic) to solid and stays conservative
   expect(multiView.concepts[0]!.retrievability!).toBeGreaterThan(0.6);
   expect(multiView.concepts[0]!.recentEvidenceRefs[0]!.id).toBe(id(23));
   expect(multiView.concepts[1]).toMatchObject({ conceptId: 'c-dup-item', status: 'unknown', retrievability: null, independentAttempts: 0 });
+});
+
+it('MAN-221 does not treat the dynamic review target as a 60 percent forecast', () => {
+  const time = '2026-12-30T00:00:00Z';
+  expect(masteryCrossing(time, 0.6)).toBe(time);
+  for (const target of [undefined, 0.7, 0.5999, Number.NaN]) {
+    expect(masteryCrossing(time, target)).toBeUndefined();
+  }
+  expect(masteryCrossing('invalid', 0.6)).toBeUndefined();
 });

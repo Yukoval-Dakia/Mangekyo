@@ -3,7 +3,7 @@ import { classifyArtifact, type StoredCalcArtifact } from '@mangekyo/teaching/ca
 import type { PersistedCalcArtifact } from '@mangekyo/teaching/learning-tools';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import {
-  applyFactWrites, gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy,
+  gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy,
 } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
 import { artifactActionRecord } from '@mangekyo/module-activity/views/artifact-action-values';
@@ -560,9 +560,8 @@ function attachBindings(view: k.JsonObject, rawBindings: unknown): readonly cb.C
 export async function readExistingMountCalcBindings(
   tx: k.ReadTransaction, mountId: k.FactId, view: k.JsonObject, rawBindings: unknown,
 ): Promise<readonly cb.CalcArtifactBinding[] | undefined> {
-  const status = (await k.listFactsStatus(tx, [mountId], sh.mountedArtifactType))[0];
-  const value = status && status.retractedRev === null ? (await k.readCurrentFactValues(tx, [mountId]))[0]?.value : undefined;
-  const stored = parseFrozenBindings(asRecord(value).calcBindings);
+  const [mount] = await k.listLiveFactRows(tx, { ids: [mountId], types: [sh.mountedArtifactType] });
+  const stored = parseFrozenBindings(asRecord(mount?.data).calcBindings);
   if (!calcBindingsNeeded(view, rawBindings)) {
     if (stored !== undefined) throw new CalcBindingUnavailableError('同一作品位的验算绑定与已保存内容不一致。');
     return undefined;
@@ -703,39 +702,36 @@ export async function persistTurnCalcArtifacts(
   if (!artifacts.length) return [];
   const results: PersistedCalcArtifact[] = [];
   const frozenAtIso = new Date().toISOString();
-  await db.tx({ learner: hc.studioLearner }, async tx => {
-    await k.lockLearner(tx, hc.studioLearner);
-    await tx.withLearnerWrite(async tick => {
-      for (const [idx, art] of artifacts.entries()) {
-        const { mediaKind, mediaType, content, table, previewSummary } = classifyArtifact(art);
-        const safeTag = art.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24) || `art${idx + 1}`;
-        const handle = `@calc_s${step}_${idx + 1}_${safeTag}`.slice(0, 64);
-        const payload: StoredCalcArtifact & { readonly turnId: string } = {
-          kind: 'calc_artifact', turnId, handle, name: art.name, mediaKind, mediaType, content,
-          ...(table ? { table } : {}), previewSummary,
-        };
-        const outputSha256 = await calcOutputDigest(payload);
-        const id = k.factId(hc.stableId('calc-artifact', turnId, String(step), String(idx), outputSha256));
-        let rev = (await k.listFactsStatus(tx, [id]))[0]?.currentRev ?? 0;
-        if (rev === 0) {
-          await applyFactWrites(
-            tx, tick,
-            [{ kind: 'create', id, factType: calcArtifactFactType, data: payload as unknown as k.Json, purpose: ['storage', hc.purpose] }],
-            {
-              actor: 'companion', purpose: hc.purpose,
-              commandId: k.commandId(hc.stableId('calc-artifact-cmd', turnId, String(step), String(idx), outputSha256)),
-            },
-            type => ({ type, schema: { parse: (v: k.Json) => v } }),
-          );
-          rev = 1;
-        }
-        results.push({
-          handle, artifactId: id, artifactRev: rev as k.Revision, outputSha256,
-          producer: 'python_calculation_sandbox', mediaKind, frozenAtIso, mediaType,
-          url: `/api/calc-artifacts/${id}`, previewSummary,
+  const host = hc.studioHost(db, { actor: 'companion' });
+  await host.lockedCommand([await hc.studioModule('activity')], hc.createStudioCommandHooks(), async (tx, dispatch) => {
+    for (const [idx, art] of artifacts.entries()) {
+      const { mediaKind, mediaType, content, table, previewSummary } = classifyArtifact(art);
+      const safeTag = art.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24) || `art${idx + 1}`;
+      const handle = `@calc_s${step}_${idx + 1}_${safeTag}`.slice(0, 64);
+      const payload: StoredCalcArtifact & { readonly turnId: string } = {
+        kind: 'calc_artifact', turnId, handle, name: art.name, mediaKind, mediaType, content,
+        ...(table ? { table } : {}), previewSummary,
+      };
+      const outputSha256 = await calcOutputDigest(payload);
+      const id = k.factId(hc.stableId('calc-artifact', turnId, String(step), String(idx), outputSha256));
+      const prior = (await k.listFactsStatus(tx, [id], calcArtifactFactType))[0];
+      if (prior) {
+        const fact = await hc.teachingRead(tx).fact(id, { mode: 'following' });
+        if (await calcOutputDigest(fact.value) !== outputSha256) throw new hc.RequestError(409, '验算产物内容已变化。');
+      } else {
+        const receipt = await host.runCommand(dispatch, {
+          type: 'activity.recordCalcArtifact', purpose: hc.purpose,
+          id: k.commandId(hc.stableId('calc-artifact-cmd', turnId, String(step), String(idx), outputSha256)),
+          input: { id, data: payload as unknown as k.Json },
         });
+        if (receipt.state !== 'done' || !receipt.wrote.some(r => r.id === id)) throw new hc.RequestError(409, '验算产物保存失败。');
       }
-    });
+      results.push({
+        handle, artifactId: id, artifactRev: (prior?.currentRev ?? 1) as k.Revision, outputSha256,
+        producer: 'python_calculation_sandbox', mediaKind, frozenAtIso, mediaType,
+        url: `/api/calc-artifacts/${id}`, previewSummary,
+      });
+    }
   });
   return results;
 }

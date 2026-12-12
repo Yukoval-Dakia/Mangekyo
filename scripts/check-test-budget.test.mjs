@@ -40,11 +40,27 @@ async function exitCodeOf(files) {
 }
 
 describe('check-test-budget honest floors', () => {
+  it('pins the agreed module and Web floors independently of the implementation', () => {
+    expect(TEST_RATIO_FLOORS).toMatchObject({ modules: 0.16, 'surfaces/web': 0.14 });
+  });
+
+  it('MAN-205 excludes data, helpers, comments and quoted tests from the numerator', async () => {
+    const report = await withTempRepo({
+      'modules/demo/example.ts': "const sample = `import { test } from 'vitest'`;",
+      'modules/demo/samples/data.ts': 'export const rows = [1, 2, 3];',
+      'modules/demo/test/mock.ts': "const fake = 'it(() => {})'; // test('x')",
+      'modules/demo/demo.test.ts': "import { test as check } from 'vitest';\ncheck.each([1])('value', n => expect(n).toBe(1));",
+      'surfaces/web/src/__tests__/dom.ts': "import 'happy-dom';",
+    }, root => analyzeTestHealth(root));
+    expect(report.layers.modules).toMatchObject({ prodNonEmptyLines: 1, testNonEmptyLines: 2, helperNonEmptyLines: 2, testRatio: 0.4 });
+    expect(report.webInteractiveTestFiles).toBe(0);
+  });
+
   it('measures layer ratios from production and test files', async () => {
     const report = await withTempRepo(
       {
         'modules/demo/prod.ts': lines('export const prod', 10),
-        'modules/demo/prod.test.ts': lines('export const test', 10),
+        'modules/demo/prod.test.ts': Array(10).fill("it('works', () => expect(true).toBe(true));").join('\n'),
         'surfaces/web/src/app.ts': lines('export const web', 3),
         'surfaces/web/src/app.tsx': lines('export const never', 1),
       },
@@ -86,14 +102,14 @@ describe('check-test-budget honest floors', () => {
   it('exits zero for a healthy repo and non-zero for a low modules ratio', async () => {
     const healthy = await exitCodeOf({
       'modules/demo/prod.ts': lines('export const prod', 10),
-      'modules/demo/prod.test.ts': lines('export const test', 10),
+      'modules/demo/prod.test.ts': Array(10).fill("it('works', () => expect(true).toBe(true));").join('\n'),
     });
     expect(healthy.code).toBe(0);
     expect(healthy.report.violations).toEqual([]);
 
     const low = await exitCodeOf({
       'modules/demo/prod.ts': lines('export const prod', 100),
-      'modules/demo/prod.test.ts': lines('export const test', 1),
+      'modules/demo/prod.test.ts': Array(1).fill("it('works', () => expect(true).toBe(true));").join('\n'),
     });
     expect(low.code).toBe(1);
     expect(low.report.violations.some(v => v.includes('below the honest floor'))).toBe(true);
@@ -102,7 +118,7 @@ describe('check-test-budget honest floors', () => {
   it('turns the interactive-web warning into a non-zero exit', async () => {
     const result = await exitCodeOf({
       'surfaces/web/src/app.ts': lines('export const app', 5),
-      'surfaces/web/src/app.test.ts': lines('export const test', 20),
+      'surfaces/web/src/app.test.ts': Array(20).fill("it('works', () => expect(true).toBe(true));").join('\n'),
     });
     expect(result.code).toBe(1);
     expect(result.report.violations.some(v => v.includes('lacks interactive DOM/UI tests'))).toBe(true);

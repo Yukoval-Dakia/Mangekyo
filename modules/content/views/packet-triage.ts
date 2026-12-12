@@ -255,6 +255,10 @@ export type PacketTriageRecord = {
   readonly base: PacketTriageResult; readonly freshness: ExamSpecFreshness | null;
   readonly overrides: Readonly<Record<string, 'keep' | 'skip'>>;
 };
+export type SavePacketTriageInput = { readonly id: string } & (
+  | Pick<PacketTriageRecord, 'base' | 'freshness'>
+  | { readonly itemId: string; readonly decision: 'keep' | 'skip' }
+);
 export const packetTriageType = 'content.packetTriage';
 export const savePacketTriageCommand = 'content.savePacketTriage';
 export function parsePacketTriageRecord(value: unknown): PacketTriageRecord {

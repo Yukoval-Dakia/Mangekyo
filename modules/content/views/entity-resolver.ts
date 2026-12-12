@@ -1,4 +1,4 @@
-import type { FactId } from '@mangekyo/kernel';
+import { cosineSimilarity as vectorCosine, type FactId } from '@mangekyo/kernel';
 import { compareText, entityRedirectTarget, indexLatestById, purposeAllowed, pushMapValue } from './content-guard.ts';
 import { normalizeKnowledgeName, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import { compact } from './parse.ts';
@@ -138,15 +138,7 @@ export function cosineSimilarity(left: EntityEmbedding | null | undefined, right
     left.vector.length !== right.vector.length
   )
     return null;
-  let [dot, leftNorm, rightNorm] = [0, 0, 0];
-  for (let i = 0; i < left.vector.length; i++) {
-    const [a, b] = [left.vector[i]!, right.vector[i]!];
-    dot += a * b;
-    leftNorm += a * a;
-    rightNorm += b * b;
-  }
-  const denom = Math.sqrt(leftNorm) * Math.sqrt(rightNorm);
-  return Number.isFinite(denom) && denom > 0 ? roundScore(dot / denom) : null;
+  return roundScore(vectorCosine(left.vector, right.vector));
 }
 
 function buildNgramBag(chars: readonly string[], unigramOnly: boolean) {

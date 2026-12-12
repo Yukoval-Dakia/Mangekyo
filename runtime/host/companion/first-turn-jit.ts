@@ -5,7 +5,7 @@ import {
 } from '@mangekyo/teaching/first-turn-jit';
 import { canonicalJsonString } from '@mangekyo/kernel';
 import {
-  factId, listFactIds, listFactsStatus, listRevisionProvenance, readAvailable, readFactOrigin,
+  factId, listFactIds, listFactsStatus, listLiveFactRows, listRevisionProvenance, readAvailable, readFactOrigin,
   type Db, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import type { studyTurn } from '@mangekyo/module-activity/views/turn-values';
@@ -18,6 +18,8 @@ import type { WorkspaceWitness } from '../core/context.ts';
 import { purpose, purposeReader, studioHost, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
 import { pickPlaybookRecall } from '@mangekyo/module-learner/views/playbook';
+import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
+import { activeClaimSupport } from '../knowledge/claim-evidence.ts';
 import { readPlaybookRecall } from '../knowledge/learner-context.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
@@ -141,7 +143,9 @@ export async function prepareFirstTurnJit(
       ).map(p => [p.id, BigInt(p.tick)]),
     );
     const turnTick = turnOrigin ? BigInt(turnOrigin.tick) : 0n;
-    const candidateIds = allIds.filter(id => (tickById.get(id) ?? turnTick) < turnTick).slice(0, 24);
+    const claims = await listLiveFactRows(tx, { types: ['companion.claim'] });
+    const replaced = collectSupersededClaimIds(claims).get('companion.claim');
+    const candidateIds = allIds.filter(id => !replaced?.has(id) && (tickById.get(id) ?? turnTick) < turnTick).slice(0, 24);
 
     let misconception: JitEvidence | undefined;
     let refusal: JitEvidence | undefined;
@@ -179,8 +183,12 @@ export async function prepareFirstTurnJit(
         fact.type === 'companion.claim' && d.action !== 'forget' && d.authority === 'directive' && d.valid_until == null
         && typeof d.text === 'string' && d.text.trim()
       ) {
-        if (!refusal && d.category === 'refusal') refusal = capture(fact, d.text, 24);
-        else if (!claimRule && d.category !== 'refusal') claimRule = capture(fact, d.text, 28);
+        if (d.category === 'refusal' ? refusal : claimRule) continue;
+        const support = await activeClaimSupport(tx, fact, Date.now(), selection?.id, held);
+        if (!support || !support.every(f => access.maySend(f))) continue;
+        extraBasis.push(...support.map(f => witness(f)));
+        if (d.category === 'refusal') refusal = capture(fact, d.text, 24);
+        else claimRule = capture(fact, d.text, 28);
       } else if (!prefRule && fact.type === 'learner.preference' && typeof d.text === 'string' && d.text.trim()) {
         prefRule = capture(fact, d.text, 28);
       }
@@ -192,6 +200,12 @@ export async function prepareFirstTurnJit(
       claimRule && prefRule
         ? { ref: prefRule.ref, rev: prefRule.rev, text: textSlice(`${prefRule.text}；${claimRule.text}`, 0, 48).content }
         : (prefRule ?? claimRule);
+    const sentPreferences = [prefRule, claimRule].flatMap(item => {
+      if (!item || !rule) return [];
+      if (item === claimRule && prefRule && rule.text !== prefRule.text + '；' + item.text) return [];
+      const source = extraBasis.find(w => w.id === item.ref && w.rev === item.rev);
+      return source ? [{ ...source, text: item.text }] : [];
+    });
     const slots: FirstTurnJitSlots = {
       ...(current && {
         anchor: { version: { ref: current.root.id, rev: current.root.rev, text: current.view.alias + ' · ' + textSlice(current.view.title, 0, 40).content } },
@@ -211,7 +225,7 @@ export async function prepareFirstTurnJit(
       .update(canonicalJsonString(firstTurnJitMessages(context, settings)))
       .digest('hex');
     return {
-      context,
+      context, sentPreferences,
       receipt: JSON.stringify({ digest, basis }),
       basis,
       current,

@@ -12,7 +12,8 @@ it('enforces following requirePurpose cache isolation and revision purpose guard
       const f = (id: string, type: string, purpose: string[]) => ({ learner_id: learner, id, type, current_rev: 1, purpose, created_tick: tick, changed_tick: tick });
       const r = (fact_id: string, data: string, purpose: string[]) => ({ learner_id: learner, fact_id, rev: 1, data, purpose, sticky: false, kind: 'value', author: 'learner', command_id: fact_id, tick });
       await tx.insert('facts', [f(f1!, 'note.entry', ['storage']), f(f2!, 'activity.workbookAttempt', ['teaching']), f(f3!, 'activity.workbookAttempt', ['all'])]);
-      await tx.insert('fact_revs', [r(f1!, '{}', ['storage']), r(f2!, '{"version":"2","scope":{"kind":"general"}}', ['storage']), r(f3!, '{"version":"2","scope":{"kind":"general"}}', ['all'])]);
+      const understanding = JSON.stringify({ version: 2, scope: { kind: 'general' } });
+      await tx.insert('fact_revs', [r(f1!, '{}', ['storage']), r(f2!, understanding, ['storage']), r(f3!, understanding, ['all'])]);
     }));
     await db.snapshot({ learner }, async tx => {
       const reader = snapshotFactReaders(tx)('storage', () => true), ids = <T extends { id: string }>(r: { rows: readonly T[] }) => r.rows.map(x => x.id);

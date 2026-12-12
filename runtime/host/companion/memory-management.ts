@@ -65,19 +65,18 @@ import { clientRequest, openStudioEndpointHost, RequestError } from '../core/end
 import { purpose, stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
 import { readOwnStudyTurn } from '../core/reading.ts';
 import { completeTurnStreamState as completeTurnStream } from '../core/stream-kit.ts';
-import { hypothesisIsHead, checkMemoryClaimsCurrent } from '@mangekyo/module-companion/views/memory-claims';
+import { hypothesisIsHead, checkMemoryClaimsCurrent, checkMemoryClaimsCurrentBatch } from '@mangekyo/module-companion/views/memory-claims';
 import { openObjectiveCitations } from '@mangekyo/module-companion/views/objective-evidence';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
-import { openUnderstandingCitations } from '../knowledge/understanding-read.ts';
 import { openHypothesisObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import { readMemoryGateway } from './memory-gateway.ts';
+import { openClaimEvidence, parseStoredClaim } from '../knowledge/claim-evidence.ts';
 import {
   claimUndoToken,
   claimWitness,
   managedClaimEvidence,
-  openClaimEvidence,
   openClaimFact,
-  parseStoredClaim,
+  openUnderstandingEvidence,
   queryCurrentMemoryClaims,
   readHiddenAssertionUndo,
   turnMemoryKey,
@@ -150,17 +149,17 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
           limit: 50,
         });
         const understandings = [];
+        let current: ReadonlySet<string> | undefined;
         for (const id of extractedIds) {
           const fact = await openClaimFact(tx, id, 'storage');
           if (!fact) continue;
           const data = extractedUnderstanding(fact.value);
-          if (data.belief && !(await checkMemoryClaimsCurrent(tx, [id], undefined, undefined, true, memoryAssertionType))) continue;
-          const sources = data.belief
-            ? (await openHypothesisObject(tx, data, () => true, check))
-              ? await openObjectiveCitations(tx, data.evidence_refs, purpose, () => true)
-              : []
-            : await openUnderstandingCitations(tx, data.evidence_refs, 'storage');
-          understandings.push({ ref: claimWitness(fact), ...managedUnderstanding(fact.ref.id, data, sources) });
+          if (data.belief) {
+            current ??= await checkMemoryClaimsCurrentBatch(tx, extractedIds, undefined, undefined, true, memoryAssertionType);
+            if (!current.has(id)) continue;
+          }
+          const evidence = await openUnderstandingEvidence(tx, data, check);
+          understandings.push({ ref: claimWitness(fact), ...managedUnderstanding(fact.ref.id, data, evidence?.sources ?? []) });
         }
         return { items, understandings, next: rows.length > 50 ? rows[49]!.id : null };
       });

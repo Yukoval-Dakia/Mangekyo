@@ -1,0 +1,226 @@
+[
+  {
+    "entry": "题卡",
+    "timeZone": "Asia/Tokyo",
+    "now": "2026-12-12T04:21:50.838Z",
+    "nextDay": "2026-12-12T15:00:00.000Z",
+    "materialId": "6F264B8ED3CF943391A3E9420C",
+    "intakeId": "50489C05A61011D6996323B0A1",
+    "chrome": "158.0.8127.108",
+    "viewport": {
+      "width": 375,
+      "height": 790
+    },
+    "preSaveCount": 0,
+    "writes": [
+      "POST"
+    ],
+    "replay": 200,
+    "stale": 409,
+    "delayed": [],
+    "history": [
+      {
+        "rev": 2,
+        "tick": "2",
+        "author": "learner",
+        "sticky": true,
+        "command_id": "9798D1FD8DCB3C1FE686674B75",
+        "type": "activity.completeVisionIntake",
+        "state": "done",
+        "answer": "D"
+      },
+      {
+        "rev": 3,
+        "tick": "7",
+        "author": "learner",
+        "sticky": true,
+        "command_id": "8E418A22D65A1262EDE8B8C3ED",
+        "type": "activity.correctIntakeText",
+        "state": "done",
+        "answer": "B"
+      }
+    ],
+    "before": {
+      "ids": [
+        "concept:4DTZ1VM1ZMX9H49R2NAP9KKYBP@1",
+        "captured-review:6F264B8ED3CF943391A3E9420C@2"
+      ],
+      "open": {
+        "kind": "material",
+        "id": "6F264B8ED3CF943391A3E9420C",
+        "rev": 2
+      },
+      "evidence": [
+        "50489C05A61011D6996323B0A1@2",
+        "543TXPHHGJRKK7AAWZ06T0ZR2Z@1"
+      ],
+      "why": "第 3 题核验判错。",
+      "mastery": {
+        "status": "unknown",
+        "independentCount": 0,
+        "retrievability": null,
+        "recentPaperReview": {
+          "correct": 0,
+          "incorrect": 1,
+          "independence": "unknown",
+          "basisRefs": [
+            {
+              "id": "50489C05A61011D6996323B0A1",
+              "rev": 2,
+              "type": "activity.intakeDocument"
+            }
+          ]
+        }
+      },
+      "locked": "59F624A765D67D6A58566CB64E@1",
+      "dom": "回练《加法卷》的 1 道核验错题\n\n第 3 题核验判错。\n\n打开原件"
+    },
+    "after": {
+      "ids": [
+        "material:6F264B8ED3CF943391A3E9420C@3",
+        "concept:4DTZ1VM1ZMX9H49R2NAP9KKYBP@1"
+      ],
+      "open": {
+        "kind": "material",
+        "id": "6F264B8ED3CF943391A3E9420C",
+        "rev": 3
+      },
+      "evidence": [
+        "material:6F264B8ED3CF943391A3E9420C@3",
+        "50489C05A61011D6996323B0A1@3"
+      ],
+      "why": "因为你更正了第 3 题，原答已核验判对，这次不再安排回练。先梳理这份原件。",
+      "mastery": {
+        "status": "unknown",
+        "independentCount": 0,
+        "retrievability": null,
+        "recentPaperReview": {
+          "correct": 1,
+          "incorrect": 0,
+          "independence": "unknown",
+          "basisRefs": [
+            {
+              "id": "50489C05A61011D6996323B0A1",
+              "rev": 3,
+              "type": "activity.intakeDocument"
+            }
+          ]
+        }
+      },
+      "locked": "59F624A765D67D6A58566CB64E@1",
+      "dom": "梳理刚交入的《加法卷》\n\n因为你更正了第 3 题，原答已核验判对，这次不再安排回练。先梳理这份原件。\n\n打开原件"
+    }
+  },
+  {
+    "entry": "同伴",
+    "timeZone": "Asia/Tokyo",
+    "now": "2026-12-12T04:21:53.572Z",
+    "nextDay": "2026-12-12T15:00:00.000Z",
+    "materialId": "6F264B8ED3CF943391A3E9420C",
+    "intakeId": "50489C05A61011D6996323B0A1",
+    "chrome": "158.0.8127.108",
+    "viewport": {
+      "width": 375,
+      "height": 790
+    },
+    "preSaveCount": 0,
+    "writes": [
+      "POST"
+    ],
+    "replay": 200,
+    "stale": 409,
+    "delayed": [],
+    "history": [
+      {
+        "rev": 2,
+        "tick": "2",
+        "author": "learner",
+        "sticky": true,
+        "command_id": "9798D1FD8DCB3C1FE686674B75",
+        "type": "activity.completeVisionIntake",
+        "state": "done",
+        "answer": "D"
+      },
+      {
+        "rev": 3,
+        "tick": "7",
+        "author": "learner",
+        "sticky": true,
+        "command_id": "09E1219B1FA7F1A7908F0D7B1A",
+        "type": "activity.correctIntakeText",
+        "state": "done",
+        "answer": "B"
+      }
+    ],
+    "before": {
+      "ids": [
+        "concept:4DTZ1VM1ZMX9H49R2NAP9KKYBP@1",
+        "captured-review:6F264B8ED3CF943391A3E9420C@2"
+      ],
+      "open": {
+        "kind": "material",
+        "id": "6F264B8ED3CF943391A3E9420C",
+        "rev": 2
+      },
+      "evidence": [
+        "50489C05A61011D6996323B0A1@2",
+        "543TXPHHGJRKK7AAWZ06T0ZR2Z@1"
+      ],
+      "why": "第 3 题核验判错。",
+      "mastery": {
+        "status": "unknown",
+        "independentCount": 0,
+        "retrievability": null,
+        "recentPaperReview": {
+          "correct": 0,
+          "incorrect": 1,
+          "independence": "unknown",
+          "basisRefs": [
+            {
+              "id": "50489C05A61011D6996323B0A1",
+              "rev": 2,
+              "type": "activity.intakeDocument"
+            }
+          ]
+        }
+      },
+      "locked": "59F624A765D67D6A58566CB64E@1",
+      "dom": "回练《加法卷》的 1 道核验错题\n\n第 3 题核验判错。\n\n打开原件"
+    },
+    "after": {
+      "ids": [
+        "material:6F264B8ED3CF943391A3E9420C@3",
+        "concept:4DTZ1VM1ZMX9H49R2NAP9KKYBP@1"
+      ],
+      "open": {
+        "kind": "material",
+        "id": "6F264B8ED3CF943391A3E9420C",
+        "rev": 3
+      },
+      "evidence": [
+        "material:6F264B8ED3CF943391A3E9420C@3",
+        "50489C05A61011D6996323B0A1@3"
+      ],
+      "why": "因为你更正了第 3 题，原答已核验判对，这次不再安排回练。先梳理这份原件。",
+      "mastery": {
+        "status": "unknown",
+        "independentCount": 0,
+        "retrievability": null,
+        "recentPaperReview": {
+          "correct": 1,
+          "incorrect": 0,
+          "independence": "unknown",
+          "basisRefs": [
+            {
+              "id": "50489C05A61011D6996323B0A1",
+              "rev": 3,
+              "type": "activity.intakeDocument"
+            }
+          ]
+        }
+      },
+      "locked": "59F624A765D67D6A58566CB64E@1",
+      "dom": "梳理刚交入的《加法卷》\n\n因为你更正了第 3 题，原答已核验判对，这次不再安排回练。先梳理这份原件。\n\n打开原件"
+    }
+  }
+]

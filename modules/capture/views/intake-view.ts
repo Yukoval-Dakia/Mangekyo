@@ -1,5 +1,5 @@
 import {
-  canRetryVisionExtraction, intakeResearchPurpose, materialTextLimit, retryableVisionPages,
+  intakeResearchPurpose, materialTextLimit, retryableVisionPages,
   type IntakeDocument, type IntakeExtraction, type IntakeExtractionStage,
   type IntakePageExtraction, type IntakePageOriginal, type IntakeRequestedExtraction,
 } from './intake-document.ts';
@@ -23,6 +23,7 @@ export function projectIntakeMetadata(
   document: IntakeDocument, material: { title: string; text: string }, revision: number, purpose: readonly string[],
 ): IntakeMetadata {
   const { extraction, original } = document;
+  const retryable = retryableVisionPages(document);
   const fullText = extraction.status === 'failed' || extraction.status === 'pending' ? null : extraction.text;
   const intakeStatus: IntakeExtractionStage = extraction.status === 'pending' ? extraction.stage ?? 'queued'
     : extraction.status === 'failed' ? 'failed'
@@ -35,8 +36,8 @@ export function projectIntakeMetadata(
     fullText, revision, extraction, intakeStatus, original, requestedExtraction: document.requestedExtraction,
     drafts: extraction.drafts, originals: document.originals,
     pageCount: extraction.pages ?? document.originals?.length ?? (visionOcrSupports(original.mediaType) ? 1 : null),
-    pageExtractions: extraction.pageExtractions, retryableVisionPages: retryableVisionPages(document),
-    corrected: extraction.status === 'corrected', canRetryVision: canRetryVisionExtraction(document),
+    pageExtractions: extraction.pageExtractions, retryableVisionPages: retryable,
+    corrected: extraction.status === 'corrected', canRetryVision: retryable.length > 0,
     backgroundResearch: canShareResearch
       ? (purpose.includes('all') ? 'all' : purpose.includes(intakeResearchPurpose) ? 'allowed' : 'private') as 'allowed' | 'private' | 'all'
       : undefined,

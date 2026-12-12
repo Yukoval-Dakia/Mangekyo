@@ -501,20 +501,11 @@ export function openTransparency(
       const usePurpose = requested ?? 'storage';
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
-        const { read, graph, attempts, retention, mastery } = await readMasterySnapshot(tx, usePurpose, check, asOf);
+        const { read, graph, attempts, mastery } = await readMasterySnapshot(tx, usePurpose, check, asOf);
         const base = composeKnowledgeGraphResponse(asOf, graph, mastery);
         const blankScopes = await openStrategicAlignment(db, { learner }).readStrategicBlankScopes(tx);
-        const crossing = new Map<FactId, string>();
-        for (const sig of conceptForecastSignals(
-          retention.forecasts,
-          graph.questionConceptLinks,
-          graph.nodes.map(n => n.id),
-        )) {
-          if (sig.crossingAt && (!crossing.has(sig.conceptId) || sig.crossingAt < crossing.get(sig.conceptId)!))
-            crossing.set(sig.conceptId, sig.crossingAt);
-        }
         const dimmedNodes = applyStrategicBlankDimming(
-          base.nodes.map(n => ({ ...n, crossingAt: crossing.get(n.id) ?? null, stabilityDays: null as number | null })),
+          base.nodes.map(n => ({ ...n, crossingAt: n.mastery.masteryCrossingAt ?? null })),
           [...blankScopes].map(scopeId => ({ scopeId, tier: 'parked' as const })),
         );
         const targetExam = await readExamForecastTarget(tx, microDrillDayFor(asOf));
@@ -524,10 +515,20 @@ export function openTransparency(
         const examDecay = projectExamDayDecay(
           dimmedNodes.map(n => ({
             id: n.id, title: n.title, entityKind: n.entityKind, status: n.mastery.status,
-            retrievability: n.mastery.retrievability, crossingAt: n.crossingAt, stabilityDays: n.stabilityDays, strategicState: n.strategicState,
+            retrievability: n.mastery.retrievability, crossingAt: n.crossingAt, strategicState: n.strategicState,
           })),
           examTargetDate, asOf,
         );
+        const active = examDecay.nodes.filter(n => !n.suppressedByStrategicBlank);
+        const crossings = active.flatMap(n => n.crossingAt ? [Date.parse(n.crossingAt)] : []).sort((a, b) => a - b);
+        const currentUnknown = active.filter(n => n.currentRetrievability === null).length;
+        let reached = 0;
+        const daily = Array.from({ length: 31 }, (_, day) => {
+          const until = Date.parse(asOf) + day * MS_PER_DAY;
+          while (reached < crossings.length && crossings[reached]! <= until) reached++;
+          const unknownCount = day === 0 ? currentUnknown : active.length - crossings.length;
+          return { crossingBeforeTargetCount: unknownCount < active.length ? reached : null, unknownCount };
+        });
         const crossDomainMotifs = projectCrossDomainMotifs(
           dimmedNodes.map(n => ({
             id: n.id, title: n.title, entityKind: n.entityKind, ...(n.discipline ? { discipline: n.discipline } : {}),
@@ -564,7 +565,7 @@ export function openTransparency(
           ...base, nodes: dimmedNodes, crossDomainMotifs,
           fireEdges: projectFireFreshnessEdges(computeFireCredit({ edges: verifiedPrereqEdges, evidence: fireEvidence, conceptLabels }), verifiedPrereqEdges),
           contrastPairs: projectPastWorkContrastPairs(foldingInputsFromSnapshots(snapshots, undefined, pastWorkMap)),
-          examDecay, examTargetDate: examDecay.targetDateIso,
+          examDecay: { ...examDecay, daily }, examTargetDate: examDecay.targetDateIso,
           calmShieldActive: examDecay.calmShieldActive, calmShieldNotice: examDecay.calmShieldNotice,
         };
       });

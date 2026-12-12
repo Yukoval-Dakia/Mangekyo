@@ -1,5 +1,5 @@
 import { listWorkRows, type ReadTransaction } from '@mangekyo/kernel/host-api';
-import { summarizeRetentionReplay } from '@mangekyo/module-learner/views/retention-replay';
+import { selectReplayCases, summarizeRetentionReplay } from '@mangekyo/module-learner/views/retention-replay';
 import {
   evaluateShadowCalibrationPk,
   evaluateShadowCalibrationPkFromCases,
@@ -38,20 +38,6 @@ const isReplayCaseRow = (raw: unknown): raw is ReplayCaseRow =>
   isRecord(raw.recorded) &&
   isRecord(raw.shadow) &&
   isRecord(raw.baseline);
-const isEligibleCaseRow = (row: ReplayCaseRow): boolean =>
-  ['matched', 'missed', 'observed'].includes(String(row.recorded?.status)) &&
-  row.exposure === 'independent' &&
-  row.observed !== null &&
-  row.observed !== 'unknown';
-
-function dedupeReportCases(rows: readonly ReplayCaseRow[]): readonly ReplayCaseRow[] {
-  const byId = new Map<string, ReplayCaseRow>();
-  for (const row of rows) {
-    const prior = byId.get(row.forecastId);
-    if (!prior || (!isEligibleCaseRow(prior) && isEligibleCaseRow(row))) byId.set(row.forecastId, row);
-  }
-  return [...byId.values()];
-}
 
 export async function listSatisfiedShadowComparisonKeys(tx: ReadTransaction, slotType: string, limit = 128): Promise<readonly string[]> {
   const rows = await listWorkRows(tx, { slotTypes: [slotType], states: ['satisfied'], order: 'slot_changed_desc', limit });
@@ -89,7 +75,7 @@ export async function readShadowCalibrationPkFromKeys(
       return { ...report, shadowMethod, recordedMethod: null, hardGatesAudited: explicitGates !== undefined && report.shadow.eligible > 0 };
     }
 
-    const validCases = dedupeReportCases(value.cases.filter(isReplayCaseRow));
+    const validCases = selectReplayCases(value.cases.filter(isReplayCaseRow));
     if (!validCases.length || !trySync(() => summarizeRetentionReplay(validCases))) continue;
 
     const shadowMethod =

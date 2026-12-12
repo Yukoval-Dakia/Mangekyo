@@ -96,7 +96,7 @@ function recoveryCase(code: ToolErrorCode, initial: Call, next: Call): GoldenSce
         const sequence: Call[] = [];
         let lastPayload: unknown;
         const registry = new ToolRegistry({
-          includeFindTools: false, includeOpenResult: false,
+          toolSurface: { kind: 'resident', archive: false },
           specs: (['search_learning', 'open_learning', 'save_page'] as const).map((name): ToolSpec => ({
             name, description: name, parameters: { type: 'object' }, access: 'serial', label: name, journaled: false,
             recoveryTarget: a => name === 'open_learning'
@@ -192,7 +192,7 @@ export const toolScenarios = [
     const started: string[] = [];
     let reading = 0, peak = 0, writing = false, round = 0;
     const registry = new ToolRegistry({
-      includeFindTools: false, includeOpenResult: false,
+      toolSurface: { kind: 'resident', archive: false },
       specs: calls.map((name, i): ToolSpec => ({
         name, description: name, parameters: { type: 'object' }, label: name, journaled: false,
         access: name.startsWith('read') ? 'read' : () => [target],

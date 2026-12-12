@@ -2,13 +2,22 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseSkillMarkdown, projectPlaybookToSkill, renderAvailableSkillsCatalog } from '@mangekyo/contracts/skill-spec';
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
 import {
-  runAgent, runAgentStep, runStructuredSkill, runSubagent, SkillRegistry, ToolRegistry, UsageAggregator,
+  AgentBudgets, runAgent, runAgentStep, runStructuredSkill, runSubagent, SkillRegistry, ToolRegistry, UsageAggregator,
   type AgentHarnessHooks, type AgentSpec, type EffectLedgerPort, type StructuredSkillSpec,
 } from './index.ts';
 
 const provider = { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' };
 
 describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
+  it('names the four existing round, tool and ledger stride budgets without overriding the single-shot stride', () => {
+    expect(AgentBudgets).toEqual({
+      default: { maxRounds: 20, toolCallBudget: 12, stride: 16 },
+      singleShot: { maxRounds: 2, toolCallBudget: 1 },
+      companionBrief: { maxRounds: 7, toolCallBudget: 6, stride: 8 },
+      companionFull: { maxRounds: 13, toolCallBudget: 12, stride: 16 },
+    });
+  });
+
   it('supports 3-level SKILL.md progressive disclosure, Playbook projection, and traversal blocking', async () => {
     const doc = parseSkillMarkdown(`---
 name: physics-fbd
@@ -334,6 +343,34 @@ metadata:
     // Prefix (system + committed checkpoint summary) stays byte-for-byte identical across steps 0, 1, 2!
     expect(seenPrefixes[1]).toBe(seenPrefixes[0]);
     expect(seenPrefixes[2]).toBe(seenPrefixes[0]);
+  });
+
+  it('rejects discovery and proxy calls outside the subagent allowlist', async () => {
+    const execute = vi.fn(async () => 'private');
+    const lookup = { name: 'lookup', description: 'lookup', parameters: {}, access: 'read' as const, label: '查询', execute };
+    const parentTools = new ToolRegistry({
+      specs: [lookup, { ...lookup, name: 'detail', discoverable: true }],
+    });
+    const calls = [
+      { name: 'find_tools', arguments: '{"query":"detail"}' },
+      { name: 'call_discovered_tool', arguments: '{"tool":"detail"}' },
+      { name: 'detail', arguments: '{}' },
+    ];
+    let round = 0;
+    const result = await runSubagent({
+      id: 'subset', buildInitialMessages: () => [{ role: 'user', content: '查阅' }], finalize: s => s.lastText,
+    }, null, {
+      provider, parentTools, allowedTools: ['lookup', 'detail'],
+      transport: async () => {
+        const request = calls[round++];
+        return request
+          ? { model: provider.model, toolCalls: [{ id: String(round), type: 'function', function: request }] }
+          : { model: provider.model, content: '结束' };
+      },
+    });
+    expect(result.state.activeDiscoveredTools).toEqual([]);
+    expect(execute).not.toHaveBeenCalled();
+    expect(result.telemetry.flatMap(r => r.toolCalls.map(t => t.errorCode))).toEqual(Array(3).fill('tool_unavailable'));
   });
 
   it('runs isolated runSubagent with allowlisted tools, child EffectLedger, Hooks & per-round telemetry', async () => {

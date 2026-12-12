@@ -1,18 +1,18 @@
 import { aroundEach, describe, expect, it } from 'vitest';
-import { withLearnerDatabase } from '../test/learner-database.ts';
-import { createCommandHandler } from './commands/handle.ts';
-import { createCommandReadContext } from './commands/reads.ts';
-import { commandId, factId, learnerId, type Revision } from './declarations/ids.ts';
-import type { Json } from './declarations/types.ts';
-import type { Db } from './db/types.ts';
-import { loadModuleDirectory } from './loader.ts';
+import { withLearnerDatabase } from '../../kernel/test/learner-database.ts';
+import { createCommandHandler } from '../../kernel/src/commands/handle.ts';
+import { createCommandReadContext } from '../../kernel/src/commands/reads.ts';
+import { commandId, factId, learnerId, type Revision } from '../../kernel/src/declarations/ids.ts';
+import type { Json } from '../../kernel/src/declarations/types.ts';
+import type { Db } from '../../kernel/src/db/types.ts';
+import { loadModuleDirectory } from '../../kernel/src/loader.ts';
 import { fileURLToPath } from 'node:url';
 
 const learner = learnerId('01KFS4AAA00000000000000000');
 const prefId = factId('01KFS4AAA00000000000000001');
 const prefId2 = factId('01KFS4AAA00000000000000002');
 const hooks = { onFactsChanged: async () => {} };
-const moduleDir = fileURLToPath(new URL('../../modules/learner', import.meta.url));
+const moduleDir = fileURLToPath(new URL('./', import.meta.url));
 
 function request(id: string, type: string, input: Json, actor: 'learner' | 'companion' = 'learner') {
   return { learner, id: commandId(id), type, input, actor, purpose: 'storage' } as const;

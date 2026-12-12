@@ -1,3 +1,4 @@
+import { requireObj, parseRevision } from './faculty-parse.ts';
 import { derivationId, factId, parseFactRevisionBasis, type FactRevisionBasis, type ReadContext, type Revision } from '@mangekyo/kernel';
 
 export const researchPurpose = 'background-research';
@@ -24,21 +25,14 @@ export function isWorksheetProfile(value: unknown): value is WorksheetProfile {
   return worksheetProfiles.some(profile => value === profile);
 }
 
-function object(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('教研记录格式无效。');
-  return value as Record<string, unknown>;
-}
+const object = (value: unknown) => requireObj(value, '教研记录格式无效。');
 
 export function researchEnabled(value: unknown) {
   if (typeof value !== 'boolean') throw new Error('教研开关格式无效。');
   return value;
 }
 
-export function researchRevision(value: unknown, minimum = 1): Revision {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum)
-    throw new Error('教研记录版本无效。');
-  return value as Revision;
-}
+export const researchRevision = (value: unknown, minimum = 1) => parseRevision(value, minimum, '教研记录版本无效。');
 
 export function retentionReviewPermission(value: unknown) {
   const { key, resultId, allowed } = object(value);

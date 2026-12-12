@@ -1,17 +1,18 @@
-import { evolveGraphCommand, splitConceptHierarchyEdgeId } from '../views/graph-evolution.ts';
-import { createKnowledgeEdgeCommand, openKnowledgeEdgeRevision, walkKnowledgeEdges } from '../views/knowledge-edge.ts';
-import { openKnowledgeEntity, openKnowledgeName } from '../views/knowledge-entity.ts';
-import { buildAuthoredQuestionCommands } from '../views/question-authoring.ts';
-import { gather, questionMetaDeriver, settle } from '../derivers/question-meta/effects.ts';
-import { questionEffectResult as questionMetaEffectResult } from '../views/question-effects.ts';
-import { openQuestionMetaDraft, questionKey, questionMetaType } from '../views/question-state.ts';
-import { proposeQuestionMetaCommand, saveQuestionCommand } from '../views/question-writes.ts';
-import graph from './graph-evolution.json' with { type: 'json' };
+import { openTextbookBlock } from '../../../../modules/content/views/textbook-page.ts';
+import { openTextbookConflict, previewTextbookRevision, selectTextbookEdits } from '../../../../modules/content/views/textbook-edits.ts';
+import { openTextbook } from '../../knowledge/textbook.ts';
+import { evolveGraphCommand, splitConceptHierarchyEdgeId } from '../../../../modules/content/views/graph-evolution.ts';
+import { createKnowledgeEdgeCommand, openKnowledgeEdgeRevision, walkKnowledgeEdges } from '../../../../modules/content/views/knowledge-edge.ts';
+import { openKnowledgeEntity, openKnowledgeName } from '../../../../modules/content/views/knowledge-entity.ts';
+import { buildAuthoredQuestionCommands } from '../../../../modules/content/views/question-authoring.ts';
+import { gather, questionMetaDeriver, settle } from '@mangekyo/module-content/views/question-meta-effects';
+import { questionEffectResult as questionMetaEffectResult } from '@mangekyo/module-content/views/question-effects';
+import { openQuestionMetaDraft, questionKey, questionMetaType } from '../../../../modules/content/views/question-state.ts';
+import { proposeQuestionMetaCommand, saveQuestionCommand } from '../../../../modules/content/views/question-writes.ts';
+import graph from '../../../../modules/content/samples/graph-evolution.json' with { type: 'json' };
 
 export default async function exerciseContent(fixture, decideProposal) {
-  const { db, learner, load, send, sendCompanion, stableId, assert, read, current, content, hooks } = fixture;
-  const { openTextbookBlock } = await load('modules/content/views/textbook-page.ts');
-  const { openTextbookConflict, previewTextbookRevision, selectTextbookEdits } = await load('modules/content/views/textbook-edits.ts');
+  const { db, learner, send, sendCompanion, stableId, assert, read, current, content, hooks } = fixture;
   const idFor = name => stableId('textbook-acceptance', name);
   const [id, source, child] = ['page', 'fragment', 'child'].map(idFor);
   const body = text => ({ kind: 'text', text });
@@ -57,7 +58,6 @@ export default async function exerciseContent(fixture, decideProposal) {
   const { draftId, text } = loser;
   assert.equal(saves[1 - winner].wrote[0].id, draftId);
 
-  const { openTextbook } = await load('runtime/host/knowledge/textbook.ts');
   const textbook = openTextbook(db, content, hooks);
   const rewritten = { ...formula, body: { kind: 'formula', latex: '\\Delta s/\\Delta t' } };
   const rewriteFormula = { kind: 'rewrite', blockId: formula.id, body: rewritten.body };
@@ -123,7 +123,7 @@ export default async function exerciseContent(fixture, decideProposal) {
   await exerciseGraphEvolution(fixture, decideProposal);
 }
 
-async function exerciseGraphEvolution({ db, learner, send, sendCompanion, stableId, assert, snapshot, read, content, load, publish }, decideProposal) {
+async function exerciseGraphEvolution({ db, learner, send, sendCompanion, stableId, assert, snapshot, read, content, publish }, decideProposal) {
   const question = graph.question.id;
   const sourceId = stableId('hint-source-revisions');
   const { id: parent, into: target } = graph.merge;

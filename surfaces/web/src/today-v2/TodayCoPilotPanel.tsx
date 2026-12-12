@@ -4,7 +4,7 @@ import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deleti
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
 import { TodayCommuteAudio, TtsStatusLine, type TtsNotice } from './TodayCommuteAudio';
-import type { StoredRule, TodayHomeworkTriageState, TodayPreClassHook, TodaySchoolStorm } from './today-types';
+import type { SchoolRuleRef, StoredRule, TodayHomeworkTriageState, TodayPreClassHook, TodaySchoolStorm } from './today-types';
 
 export interface TodayPaperPageRouteView {
   readonly materialId: string;
@@ -31,10 +31,11 @@ export interface TodayCoPilotPanelProps {
   examQuiet?: boolean | undefined;
   homeworkTriage?: TodayHomeworkTriageState;
   schoolStorm?: TodaySchoolStorm | null;
-  stormRule?: StoredRule | undefined;
+  schoolRules?: readonly StoredRule[];
+  locked?: boolean;
   schoolPulse?: TodaySchoolPulseView | null;
   paperPageRoutes?: readonly TodayPaperPageRouteView[];
-  onRetractStorm?: (rule: StoredRule) => void;
+  onRetractSchoolRule?: (rule: StoredRule) => void;
   onPlanChanged?: () => void;
   onNavigate?: (href: string) => void;
   onCompanionHandoff: (title: string, text: string, topic?: string) => void;
@@ -53,10 +54,11 @@ function CoPilotPanel({
   examQuiet,
   homeworkTriage,
   schoolStorm,
-  stormRule,
+  schoolRules,
+  locked,
   schoolPulse,
   paperPageRoutes,
-  onRetractStorm,
+  onRetractSchoolRule,
   onNavigate,
   onCompanionHandoff,
   generation,
@@ -106,6 +108,12 @@ function CoPilotPanel({
       });
   }
 
+  const retract = (ref: Partial<SchoolRuleRef>, kind: 'schoolwork' | 'storm', label: string) => {
+    const rule = schoolRules?.find(r => r.id === ref.id && r.rev === ref.rev && r.data.kind === kind);
+    return rule && onRetractSchoolRule ? (
+      <Button variant="text" size="sm" disabled={locked} onClick={() => onRetractSchoolRule(rule)}>{label}</Button>
+    ) : undefined;
+  };
   const activeSchoolwork = homeworkTriage?.activeSchoolwork ?? [];
   const activePulse = schoolPulse ?? fetchedPulse?.schoolPulse ?? null;
   const relievedChapters = activePulse?.relievedChapters ?? [];
@@ -146,13 +154,7 @@ function CoPilotPanel({
       {schoolStorm && (
         <Banner
           tone="sage"
-          action={
-            stormRule && onRetractStorm ? (
-              <Button variant="text" size="sm" onClick={() => onRetractStorm(stormRule)}>
-                解除保护
-              </Button>
-            ) : undefined
-          }
+          action={retract(schoolStorm, 'storm', '解除保护')}
         >
           <strong>{schoolStorm.severity === 'missed_class' ? '缺课补位保护生效中' : '校内作业过载保护生效中'}</strong>
           {' · '}
@@ -164,9 +166,10 @@ function CoPilotPanel({
         <SurfaceCard tone="low" className="tv2-copilot-receipt" aria-label="今日已核销校内作业">
           <div className="tv2-focus-chips">
             {activeSchoolwork.map((sw, i) => (
-              <Chip key={`${sw.topic}-${i}`} tone="sage">
-                已核销：{sw.topic} · {sw.minutes} 分钟
-              </Chip>
+              <span key={sw.id ?? `${sw.topic}-${i}`}>
+                <Chip tone="sage">已核销：{sw.topic} · {sw.minutes} 分钟</Chip>
+                {retract(sw, 'schoolwork', '撤回核销')}
+              </span>
             ))}
           </div>
           <p className="tv2-muted">

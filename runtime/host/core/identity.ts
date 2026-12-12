@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { declarationOf, type CommandDefinition, type defineDeriver, type Json } from '@mangekyo/kernel';
 import {
   commandId,
   createAuthorizedFactReader,
@@ -87,4 +88,27 @@ export function studioModule(name: string): Promise<LoadedModule> {
   let loaded = loadedModules.get(name);
   if (!loaded) loadedModules.set(name, (loaded = loadModuleDirectory(fileURLToPath(new URL(`../../../modules/${name}`, import.meta.url)))));
   return loaded;
+}
+
+// The loader erases the domain-specific generics. Bind only the requested declaration and revision.
+export function loadedDeriver<Key, Input extends Json, Value>(module: LoadedModule, versioned: string, slot: string) {
+  const name = versioned.split('@')[0]!;
+  const entry = module.derivers.get(name);
+  const target = module.slots.get(slot);
+  if (!name.startsWith(module.definition.name + '/') || !entry || entry.name !== name || versioned !== name + '@' + entry.version ||
+      entry.slot !== slot || target?.type !== slot || typeof entry.gather !== 'function' || typeof entry.derive !== 'function') {
+    throw new Error(`Missing or incompatible deriver ${versioned} for ${slot}`);
+  }
+  declarationOf(target, 'slot');
+  return declarationOf(entry, 'deriver') as ReturnType<typeof defineDeriver<Key, Input, Value>>;
+}
+
+export function loadedCommandSchema(module: LoadedModule, type: string): Pick<CommandDefinition, 'type' | 'schema'> {
+  const entry = module.commands.get(type);
+  if (!type.startsWith(module.definition.name + '.') || !entry || entry.type !== type || typeof entry.write !== 'function') {
+    throw new Error(`Missing or incompatible command ${type}`);
+  }
+  const command = declarationOf(entry, 'command') as CommandDefinition;
+  if (typeof command.schema?.parse !== 'function') throw new Error(`Missing schema for ${type}`);
+  return { type, schema: command.schema };
 }

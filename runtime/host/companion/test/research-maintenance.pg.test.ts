@@ -13,7 +13,7 @@ import { openCarePause } from '../../core/care-pause.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
-import { mutateFactAccess, studioPgTest } from './fixtures/studio-pg.ts';
+import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { mockProviderSettings } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 
@@ -305,4 +305,37 @@ it('runLivingMineMaintenanceAddons respects sticky guardrails and compresses unl
   expect((await runLivingMineMaintenanceAddons({ ...addonBase, stickyIds: new Set(), nowMs: 2,
     witnesses: () => [{ id: cS, rev: 1, accessEpoch: '0', type: 'content.asset', kind: 'concept', title: '置顶概念' }],
     modelCall: async (_s, _i, fn) => ({ outcome: 'ok', value: await fn('pe2') }), compress: async () => mockCard })).compressedEmergencyCards).toBe(1);
+});
+
+studioPgTest('再解读提议只新增分析，拒绝无教学授权、无关目标和改写作答，重放只写一次', async db => {
+  const [companion] = await loadStudioTestModules('companion');
+  const id = (key: string) => factId(stableId('reinterpret', key));
+  const { sendAs } = studioTestCommands(db, [companion], 'reinterpret', 'teaching');
+  const attempt = { answers: { q: '3' }, feedback: [{ result: 'incorrect' }] };
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, id('answer'), 'activity.workbookAttempt', attempt, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, id('private'), 'activity.workbookAttempt', attempt, ['storage']);
+    await seedStudioFact(tx, tick, id('note'), 'activity.organizerNote', { title: '旧笔记' });
+  }));
+  const propose = (key: string, attemptId = id('answer'), targetSlot = 'derived_error_analysis') =>
+    sendAs('companion.proposeLiveOverlay', key, {
+      id: id('proposal'), data: {
+        attemptId, targetSlot, content: '建议核对限制条件', rationale: '容易漏读', undo_token: 'undo-reinterp',
+        targetLayer: 'live_overlay', provenance: 'system_inference', mutatesFrozenAttempt: false, preservesSticky: true,
+        runKey: 'run', createdAt: '2026-12-11T12:00:00.000Z',
+      },
+    }, 'companion');
+  await expect(propose('verdict', id('answer'), 'verdict')).rejects.toThrow('再解读');
+  await expect(propose('note', id('note'))).rejects.toThrow('有效作答');
+  await expect(propose('private', id('private'))).rejects.toThrow();
+  for (let replay = 0; replay < 2; replay++)
+    expect(await propose('ok')).toMatchObject({ state: 'done', wrote: [{ id: id('proposal'), rev: 1 }] });
+  await expect(propose('overwrite')).rejects.toThrow();
+  const { rows } = await db.query(
+    `SELECT fact_id, rev, author, data FROM fact_revs WHERE learner_id=$1 AND fact_id=ANY($2::text[]) ORDER BY author`,
+    [studioLearner, [id('answer'), id('proposal')]]);
+  expect(rows).toMatchObject([
+    { fact_id: id('proposal'), author: 'companion', rev: 1, data: { attemptId: id('answer') } },
+    { fact_id: id('answer'), author: 'learner', rev: 1, data: attempt },
+  ]);
 });

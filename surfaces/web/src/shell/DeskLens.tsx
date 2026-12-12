@@ -320,7 +320,8 @@ export function CompanionCorePane({
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (canSteer) return void submitSteer();
-    if (pending || sendBlocked || fatalLock || !canSendContent || messageTooLong || chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
+    if (proposal || pending || sendBlocked || fatalLock || !canSendContent || messageTooLong ||
+        chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
     pinToBottom();
     const effectiveRecord = isTurnOnly ? undefined : (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
     let ok = false;
@@ -362,13 +363,22 @@ export function CompanionCorePane({
   const toolbarLocked = pending || fatalLock || Boolean(chat.retryOperation);
   const inputLocked = (pending && !canSteer) || fatalLock || Boolean(chat.retryOperation) || (!isPage && !route);
   const activeValue = canSteer ? steer.draft : value;
-  const activeEdit = (text: string) => (canSteer ? setSteer(prev => ({ ...prev, draft: text.slice(0, 4000) })) : editText(text));
+  const activeEdit = (text: string) => {
+    chat.dismissCorrection();
+    if (canSteer) setSteer(prev => ({ ...prev, draft: text.slice(0, 4000) }));
+    else editText(text);
+  };
+  const proposal = chat.correction && 'proposal' in chat.correction && !fatalLock && !chat.outdatedDraft && !isTurnOnly
+    ? chat.correction.proposal : undefined;
   const stopBtn = <Button type="button" variant="danger" size={isPage && !canSteer ? undefined : 'sm'} disabled={chat.cancelling} onClick={() => void chat.cancel()}>{chat.cancelling ? '正在停止…' : '停止生成'}</Button>;
   const steerDisabled = steer.sending || !steer.draft.trim() || steer.draft.length > 4000;
   const steerBtn = <SmBtn type="submit" v="filled" title="中途插话转向（⌘ / Ctrl + Enter）" trailingIcon={<Icon name="send" />} disabled={steerDisabled}>{steer.sending ? '发送中…' : '插话'}</SmBtn>;
   const sendControl = canSteer ? <div className="companion-steer-actions">{steerBtn}{stopBtn}</div> : pending && sessionId ? stopBtn : (
     <Button type="submit" variant="filled" size={isPage ? undefined : 'sm'} title="发送（⌘ / Ctrl + Enter）" trailingIcon={<Icon name="send" />}
-      disabled={sendBlocked || (!sessionId && !excerptValid) || !canSendContent || messageTooLong || inputLocked || chat.refreshingConflict || chat.outdatedDraft}>{reviewingRoute ? '确认发送' : '发送'}</Button>
+      disabled={Boolean(proposal) || sendBlocked || (!sessionId && !excerptValid) || !canSendContent || messageTooLong ||
+        inputLocked || chat.refreshingConflict || chat.outdatedDraft}>
+      {reviewingRoute ? '确认发送' : '发送'}
+    </Button>
   );
   const interruptedAction = <><SmBtn type="button" onClick={() => void copySource(interruptedReply!, '已复制已生成内容')}>复制已生成</SmBtn><SmBtn type="button" onClick={chat.retry}>重试</SmBtn></>;
   const problemAction = chat.retryOperation || chat.problem?.source === 'read' ? <SmBtn onClick={chat.retry}>{chat.retryOperation ? '重试原请求' : '重试'}</SmBtn> : undefined;
@@ -427,6 +437,19 @@ export function CompanionCorePane({
             void chat.send(permitted, route, isTurnOnly ? undefined : (activeFocus?.currentObject ?? selectedRecord), allowBg, session.pendingAnswer);
           } else chat.retry();
         }} />}
+      {proposal && (
+        <section className="m3-card" aria-label="核对原答">
+          <h3>《{proposal.title}》第 {proposal.number} 题</h3>
+          <p>原答为 <strong>{proposal.original}</strong>，要更正为 <strong>{proposal.edit.text}</strong> 吗？</p>
+          <Button type="button" variant="text" disabled={pending} onClick={chat.dismissCorrection}>取消</Button>
+          <Button type="button" variant="filled" disabled={pending} onClick={async () => {
+            if (await chat.confirmOriginalAnswer()) edit('');
+          }}>确认更正原答</Button>
+        </section>
+      )}
+      {chat.correction && 'message' in chat.correction && (
+        <Banner tone="info" onDismiss={chat.dismissCorrection}>{chat.correction.message}</Banner>
+      )}
       {chat.problem && <Banner tone="danger" action={problemAction}>{chat.problem.message}</Banner>}
       {(chat.outdatedDraft || chat.conflict) && <Banner tone="amber" action={<SmBtn onClick={() => chat.editDraft(chat.draft)}>用于当前问题</SmBtn>}>问题已经更新。</Banner>}
     </div>

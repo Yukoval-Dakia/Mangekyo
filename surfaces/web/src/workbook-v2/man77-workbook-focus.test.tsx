@@ -5,6 +5,7 @@ import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-ha
 import { OPEN_PEN_SCRATCH_EVENT, notifyPenScratchState } from '../shell/desk-lens-events.ts';
 import { FocusedQuestionCard, parseObjectiveChoices } from './FocusedQuestionCard.tsx';
 import { WorkbookBottomDock } from './WorkbookChrome.tsx';
+import * as workbookApi from './api.ts';
 import type { FocusedQuestion } from './types.ts';
 
 const CHOICE_QUESTION: FocusedQuestion = {
@@ -17,6 +18,39 @@ const CHOICE_QUESTION: FocusedQuestion = {
 describe('MAN-77 workbook focus experience', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('MAN-222 逐级请求，错题项或失败回执不展开，切换卷版清空已读内容', async () => {
+    const call = vi.spyOn(workbookApi, 'recordHintExposure');
+    const card = (rev: number) => (
+      <FocusedQuestionCard paperId="paper-1" paperRev={rev} index={0} total={1} question={CHOICE_QUESTION}
+        answer="" onAnswer={() => {}} scratch="" onScratchChange={() => {}} submitted={false}
+        hintLadder={{ l1: '方向提示正文', available: ['l2', 'solution'] }} />
+    );
+    const view = await mountComponent(card(1));
+    const clickNext = () => clickElement(view.container.querySelector<HTMLButtonElement>('.wbv2-hint-ladder button')!);
+    const receipt = { recorded: true as const, itemId: CHOICE_QUESTION.id, paperRev: 1, id: 'help' };
+    try {
+      expect(view.container.textContent).not.toContain('查看 L2');
+      call.mockResolvedValueOnce({ ...receipt, level: 'hint_l1', text: '方向提示正文' });
+      await clickNext();
+      expect(view.container.textContent).toContain('方向提示正文');
+      call.mockResolvedValueOnce({ ...receipt, itemId: 'other', level: 'hint_l2', text: '错题内容' });
+      await clickNext();
+      expect(view.container.textContent).not.toContain('错题内容');
+      expect(view.container.textContent).not.toContain('查看 L3');
+      call.mockResolvedValueOnce({ ...receipt, level: 'hint_l2', text: '第二步正文' });
+      await clickNext();
+      expect(view.container.textContent).toContain('第二步正文');
+      call.mockRejectedValueOnce(new Error('offline'));
+      await clickNext();
+      expect(view.container.textContent).toContain('请稍后重试');
+      call.mockResolvedValueOnce({ ...receipt, level: 'solution', text: '完整解答正文' });
+      await clickNext();
+      expect(view.container.textContent).toContain('完整解答正文');
+      await view.rerender(card(2));
+      expect(view.container.textContent).not.toContain('完整解答正文');
+    } finally { await view.unmount(); }
   });
 
   it('parses multi-line, inline, and non-choice exact question prompts safely', () => {

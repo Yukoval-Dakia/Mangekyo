@@ -48,10 +48,6 @@ it('requires a current explicit grant before dispatching or reopening a link', a
   expect(read.slot).not.toHaveBeenCalled();
 });
 
-it('runs layered capture, paper return, external source, textbook and graph workflows through the command handler', { timeout: 45_000 }, async () => {
-  await import(new URL('./samples/capture-acceptance.test.mjs', import.meta.url).href);
-});
-
 it('round-trips shared passages and part annotations, then expands selected cards with witnessed context', () => {
   const part = { partId: 'a', label: '(1)', prompt: '求速度', redInk: { verdict: 'wrong', marks: [], correction: '2', score: '0' } };
   const sharedMaterial = { id: 'passage', text: '列车沿直线行驶' };

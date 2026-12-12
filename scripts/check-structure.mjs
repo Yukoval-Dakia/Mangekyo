@@ -3,6 +3,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { createWidthCheck } from './changed-line-width.mjs';
+import { planReleaseHistory } from './ratchet-history.mjs';
 import { checkNoOrphanWiring } from './no-orphan-wiring.mjs';
 
 const DEFAULT_MAX_SOURCE_LINES = 15_000;
@@ -12,7 +14,6 @@ const DEFAULT_MAX_WEB_LINES = 48_000;
 const DEFAULT_MAX_WEB_FILE_LINES = 1_650;
 const DEFAULT_MAX_CONTRACTS_LINES = 4_000;
 const DEFAULT_MAX_PRESENTATION_RUNTIME_LINES = 2_000;
-const MAX_CODE_LINE_LENGTH = 220;
 
 // ADR-0020 (MAN-180): release tightening keeps headroom on every line bucket so a
 // shrink pass can never recreate the mirror ratchet (ceiling == actual).
@@ -143,9 +144,11 @@ function isTestFilePath(relPath) {
   return TEST_FILE_PATTERN.test(normalized) && !GENERATED_DIR_PATTERN.test(normalized) && !normalized.endsWith('.d.ts');
 }
 
-function isFixtureOrTestSupportPath(relPath) {
-  return TEST_FILE_PATTERN.test(normalizeRel(relPath));
-}
+// ADR-0029 permits helpers only. A tests/ or fixtures/ directory alone says nothing about a target.
+const TEST_LAYER_HELPERS = new Set([
+  'runtime/host/companion/test/modules.ts',
+  'runtime/host/companion/test/fixtures/correction-micro-variant.ts',
+]);
 
 // MAN-206: `.d.ts` is declaration output, not test scaffolding, and package exports
 // legitimately point at it for types. Everything else matched by TEST_SUPPORT is test-only.
@@ -214,7 +217,34 @@ async function scanTestLayerInversions({
     if (!forbiddenTargets) continue;
     const source = await fs.readFile(file, 'utf8');
     const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-    for (const { text, line } of scanSpecifiers(sourceFile).locations) {
+    const { locations, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
+    const constants = new Map();
+    function moduleDirectory(node, seen = new Set()) {
+      if (!node || seen.has(node)) return null;
+      seen.add(node);
+      if (ts.isIdentifier(node)) return moduleDirectory(constants.get(node.text), seen);
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'fileURLToPath')
+        return moduleDirectory(node.arguments[0], seen);
+      if (ts.isNewExpression(node) && node.expression.getText() === 'URL' && node.arguments?.[1]?.getText() === 'import.meta.url')
+        return literalText(node.arguments[0]);
+      return null;
+    }
+    function visit(node) {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer &&
+          ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const)) {
+        constants.set(node.name.text, constants.has(node.name.text) ? null : node.initializer);
+      }
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'loadModuleDirectory') {
+        const text = moduleDirectory(node.arguments[0]);
+        if (text === null) dynamicUnknownNodes.push(node);
+        else locations.push({ text, line: lineOf(sourceFile, node) });
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(sourceFile);
+    for (const node of dynamicUnknownNodes)
+      hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: test-layer inversion check cannot resolve non-literal module target`);
+    for (const { text, line } of locations) {
       const target = testTargetLayerOf({
         specifier: text,
         fromFile: file,
@@ -225,7 +255,7 @@ async function scanTestLayerInversions({
         surfaceNames,
       });
       if (!target || !forbiddenTargets.has(target.layer)) continue;
-      if (isFixtureOrTestSupportPath(target.target)) continue;
+      if (TEST_LAYER_HELPERS.has(target.target)) continue;
       hits.push(
         `${relToRoot}:${line}: test-layer inversion ${fromLayer} -> ${target.layer} ("${text}"); move the test to the ${target.layer} layer or import a fixture/helper instead`,
       );
@@ -371,13 +401,17 @@ async function loadRatchetBaselines(rootDir) {
   }
 }
 
-async function readPackageName(dir) {
+async function readPackageManifest(dir) {
   try {
-    const manifest = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'));
-    return typeof manifest.name === 'string' && manifest.name.length > 0 ? manifest.name : null;
+    return JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'));
   } catch {
     return null;
   }
+}
+
+async function readPackageName(dir) {
+  const manifest = await readPackageManifest(dir);
+  return typeof manifest?.name === 'string' && manifest.name.length > 0 ? manifest.name : null;
 }
 
 async function workspacePackageNames(dir) {
@@ -668,100 +702,6 @@ function findPackedExecutableStatements(relToRoot, sourceFile) {
   return packed;
 }
 
-// Comment ranges are trivia, not AST nodes. Collect them from every token's leading and
-// trailing trivia so a line that merely starts with `/*` is not treated as comment-only.
-function collectCommentRanges(sourceFile) {
-  const source = sourceFile.text;
-  const ranges = [];
-  const seen = new Set();
-  const add = commentRanges => {
-    for (const range of commentRanges ?? []) {
-      const key = `${range.pos}:${range.end}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      ranges.push([range.pos, range.end]);
-    }
-  };
-  const visit = node => {
-    add(ts.getLeadingCommentRanges(source, node.getFullStart()));
-    add(ts.getTrailingCommentRanges(source, node.getFullStart()));
-    add(ts.getLeadingCommentRanges(source, node.getStart(sourceFile)));
-    add(ts.getTrailingCommentRanges(source, node.getStart(sourceFile)));
-    add(ts.getTrailingCommentRanges(source, node.end));
-    for (const child of node.getChildren(sourceFile)) visit(child);
-  };
-  visit(sourceFile);
-  return ranges;
-}
-
-// AST-aware anti-compression check: a line is overlong only when its code (everything that is
-// not comment trivia or a single literal token) exceeds the ceiling. This keeps long prompt
-// strings/comments legal without letting either material hide compressed executable code.
-function findOverlongCodeLines(relToRoot, sourceFile, source, limit = MAX_CODE_LINE_LENGTH) {
-  const lines = source.split('\n');
-  const candidateLines = new Set();
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].length > limit) candidateLines.add(i);
-  }
-  if (candidateLines.size === 0) return [];
-
-  const exemptRanges = collectCommentRanges(sourceFile);
-  const visit = node => {
-    if (
-      ts.isStringLiteral(node) ||
-      ts.isNoSubstitutionTemplateLiteral(node) ||
-      ts.isTemplateHead(node) ||
-      ts.isTemplateMiddle(node) ||
-      ts.isTemplateTail(node) ||
-      ts.isRegularExpressionLiteral(node) ||
-      ts.isJsxText(node)
-    ) {
-      exemptRanges.push([node.getStart(sourceFile), node.getEnd()]);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-
-  const intervalsByLine = new Map();
-  for (const [start, end] of exemptRanges) {
-    if (end <= start) continue;
-    const startLoc = sourceFile.getLineAndCharacterOfPosition(start);
-    const endLoc = sourceFile.getLineAndCharacterOfPosition(end);
-    for (let ln = startLoc.line; ln <= endLoc.line; ln += 1) {
-      if (!candidateLines.has(ln)) continue;
-      const startCol = ln === startLoc.line ? startLoc.character : 0;
-      const endCol = ln === endLoc.line ? endLoc.character : lines[ln].length;
-      if (endCol <= startCol) continue;
-      const intervals = intervalsByLine.get(ln) ?? [];
-      intervals.push([startCol, endCol]);
-      intervalsByLine.set(ln, intervals);
-    }
-  }
-
-  const hits = [];
-  for (const ln of candidateLines) {
-    const intervals = (intervalsByLine.get(ln) ?? []).sort((a, b) => a[0] - b[0]);
-    let covered = 0;
-    let currentStart = -1;
-    let currentEnd = -1;
-    for (const [start, end] of intervals) {
-      if (start > currentEnd) {
-        if (currentEnd > currentStart) covered += currentEnd - currentStart;
-        currentStart = start;
-        currentEnd = end;
-      } else if (end > currentEnd) {
-        currentEnd = end;
-      }
-    }
-    if (currentEnd > currentStart) covered += currentEnd - currentStart;
-    const codeLength = Math.max(0, lines[ln].length - covered);
-    if (codeLength > limit) {
-      hits.push(`${relToRoot}:${ln + 1}: ${lines[ln].length} chars exceeds ${limit}-char code line ceiling`);
-    }
-  }
-  return hits;
-}
-
 // MAN-174 P3 / MAN-237: raw HTML injection is gated to audited presentation paths.
 // Detect JSX attributes, object-literal props (literal, shorthand, or computed names),
 // property reads, and element-access reads named dangerouslySetInnerHTML.
@@ -838,18 +778,334 @@ function constructExportKeyInfo(exportKey) {
   };
 }
 
-async function scanFakeModuleExports(moduleDirs) {
+// MAN-218 is a prohibition, independent of whether the five-construct export is real.
+// Decode before normalizing so an encoded separator or traversal cannot hide the target.
+function constructPath(value) {
+  const raw = value.split(/[?#]/, 1)[0].replaceAll('\\', '/');
+  try {
+    return decodeURIComponent(raw).replaceAll('\\', '/');
+  } catch {
+    return raw;
+  }
+}
+
+function privateConstruct(value) {
+  const subpath = value.replace(/^modules\/[^/]+\//, '');
+  return /^(?:commands|derivers)(?:\/|$)/i.test(path.posix.normalize(subpath))
+    || /(?:^|\/)(?:commands|derivers)\//i.test(subpath);
+}
+
+function moduleTarget(file, specifier, modulePackageNames) {
+  const spec = constructPath(specifier);
+  const name = packageNameOf(spec);
+  const dir = modulePackageNames.get(name) ?? /^@mangekyo\/module-(.+)$/.exec(name)?.[1];
+  if (dir) return `modules/${dir}/${subpathOf(spec, name)}`;
+  const target = spec.startsWith('.') ? path.posix.join(path.posix.dirname(file), spec) : spec;
+  const installed = target.match(/(?:^|\/)@mangekyo\/module-([^/]+\/.*)$/)?.[1];
+  return installed ? `modules/${installed}` : target.match(/(?:^|\/)(modules\/[^/]+\/.*)$/)?.[1];
+}
+
+function aliasTargets(spec, aliases) {
+  const targets = [];
+  for (const [pattern, value] of Object.entries(aliases ?? {})) {
+    const [prefix, suffix] = pattern.split('*');
+    if (suffix === undefined ? pattern !== spec : !spec.startsWith(prefix) || !spec.endsWith(suffix)) continue;
+    const match = spec.slice(prefix.length, spec.length - (suffix?.length ?? 0));
+    const mapped = [];
+    collectExportTargets(value, mapped);
+    for (const target of mapped) targets.push(target.replaceAll('*', match));
+  }
+  return targets;
+}
+
+function checkConstructExports(name, field, violations) {
+  if (!field) return;
+  const entries = Object.keys(field).some(key => key.startsWith('.')) ? Object.entries(field) : [['.', field]];
+  for (const [key, value] of entries) {
+    const targets = [];
+    collectExportTargets(value, targets);
+    if ([key, ...targets].some(item => {
+      const rel = constructPath(item);
+      return privateConstruct(rel) || path.posix.normalize(rel).split('/')[0].includes('*');
+    })) {
+      violations.push(`modules/${name}/package.json: private construct export "${key}" -> ${JSON.stringify(value)}`);
+    }
+  }
+}
+
+function staticKey(node) {
+  if (ts.isComputedPropertyName(node)) return staticKey(node.expression);
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = literalText(node.left);
+    const right = literalText(node.right);
+    if (left !== null && right !== null) return left + right;
+  }
+  return ts.isIdentifier(node) ? node.text : literalText(node);
+}
+
+// Inspect the constructed value, never the spelling of the variable holding it.
+// The host also has command arrays and deriver filters, neither is a module registry.
+function checkLoadedModuleConstruction(file, source, violations) {
+  const aliases = new Set(['LoadedModule']);
+  const isModule = type => type && ts.isTypeReferenceNode(type)
+    && aliases.has(ts.isQualifiedName(type.typeName) ? type.typeName.right.text : type.typeName.text);
+  for (const statement of source.statements) {
+    if (ts.isImportDeclaration(statement)) {
+      const bindings = statement.importClause?.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const item of bindings.elements) {
+          if (item.propertyName?.text === 'LoadedModule') aliases.add(item.name.text);
+        }
+      }
+    }
+    if (ts.isTypeAliasDeclaration(statement) && isModule(statement.type)) aliases.add(statement.name.text);
+  }
+  const visit = node => {
+    if (ts.isObjectLiteralExpression(node)) {
+      const fields = new Set();
+      let registry = false;
+      let spread = false;
+      for (const prop of node.properties) {
+        if (ts.isSpreadAssignment(prop)) {
+          if (!ts.isConditionalExpression(unwrapRuntimeExpression(prop.expression))) spread = true;
+          continue;
+        }
+        const key = staticKey(prop.name);
+        fields.add(key);
+        if ((key === 'commands' || key === 'derivers') && ts.isPropertyAssignment(prop)) {
+          const value = unwrapRuntimeExpression(prop.initializer);
+          if (ts.isNewExpression(value) && ts.isIdentifier(value.expression) && value.expression.text === 'Map') {
+            registry = true;
+          }
+        }
+      }
+      const command = fields.has('commands');
+      const deriver = fields.has('derivers');
+      const call = node.parent;
+      const assigning = ts.isCallExpression(call) && runtimeMemberName(call.expression) === 'assign'
+        && call.arguments.length > 1;
+      const shape = (command || deriver) && (assigning || spread || (command && deriver)
+        || fields.has('definition') || fields.has('facts') || fields.has('slots'));
+      let current = node;
+      while (current.parent && unwrapRuntimeExpression(current.parent) === node) {
+        current = current.parent;
+        if (isModule(current.type)) registry = true;
+      }
+      if (shape || registry || isModule(current.parent.type)) {
+        violations.push(`${file}:${lineOf(source, node)}: hand-built LoadedModule; use the loaded module`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+}
+
+// The loader enumerates only top-level .ts files. The shared command helpers supply private
+// implementations to loaded declarations. A path alone never establishes use.
+const PRIVATE_IMPLEMENTATIONS = new Set([
+  'modules/content/commands/knowledge-edge/writes.ts',
+  'modules/content/commands/knowledge-entity/writes.ts',
+  'modules/content/commands/question/writes.ts',
+  'modules/content/commands/textbook/writes.ts',
+]);
+const LOADED_CONSTRUCTS = new Map([
+  ['facts', 'defineFact'],
+  ['slots', 'defineSlot'],
+  ['commands', 'defineCommand'],
+  ['derivers', 'defineDeriver'],
+]);
+
+function checkModuleLocation(file, source, violations) {
+  const parts = file.split('/');
+  const section = parts[2];
+  const top = parts.length === 4 && file.endsWith('.ts');
+  const loader = top ? LOADED_CONSTRUCTS.get(section) : undefined;
+  const ordinary = parts.length === 4 && (loader || section === 'views' || section === 'blocks');
+  const helper = PRIVATE_IMPLEMENTATIONS.has(file);
+  // Keep the existing test scaffold classification outside the constructs.
+  // Production edges to these files are checked separately below.
+  const scaffold = isTestFilePath(file) && !MODULE_FIVE_CONSTRUCT_EXPORT_PREFIXES.includes(`./${section}/`);
+  if (parts.length > 3 && !ordinary && !helper && !scaffold) {
+    violations.push(`${file}: source outside top-level module constructs or existing private implementations`);
+  }
+
+  // Inspect the original imported name, including aliases, property access and
+  // namespace destructuring. A factory in a helper escapes the loader's index.
+  const expected = parts.length === 3 && section === 'module.ts' ? 'defineModule' : loader;
+  const hidden = node => {
+    if (ts.isTypeNode(node) || (ts.isImportDeclaration(node) && pureImport(node))) return;
+    if (helper && (ts.isExportAssignment(node) || node.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword))) {
+      return node;
+    }
+    const name = ts.isIdentifier(node) ? node.text
+      : ts.isElementAccessExpression(node) ? staticKey(node.argumentExpression) : null;
+    if (name && name !== expected && /^define(?:Command|Deriver|Fact|Slot|Module)$/.test(name)) return node;
+    return ts.forEachChild(node, hidden);
+  };
+  const hit = hidden(source);
+  if (hit) violations.push(`${file}:${lineOf(source, hit)}: misplaced module declaration outside its loader entry`);
+}
+
+function privateImportBindings(source, targets) {
+  const bindings = new Map();
+  for (const statement of source.statements) {
+    if (ts.isImportEqualsDeclaration(statement) && ts.isExternalModuleReference(statement.moduleReference)) {
+      const target = targets.get(literalText(statement.moduleReference.expression));
+      if (target) bindings.set(statement, { target, name: '*' });
+    }
+    if (!ts.isImportDeclaration(statement)) continue;
+    const target = targets.get(statement.moduleSpecifier.text);
+    const clause = statement.importClause;
+    if (!target || !clause) continue;
+    if (clause.name) bindings.set(clause, { target, name: 'default' });
+    const named = clause.namedBindings;
+    if (!named) continue;
+    if (ts.isNamespaceImport(named)) bindings.set(named, { target, name: '*' });
+    else for (const item of named.elements) {
+      bindings.set(item, { target, name: (item.propertyName ?? item.name).text });
+    }
+  }
+  return bindings;
+}
+
+function declarationRoot(source, section, checker) {
+  const expected = LOADED_CONSTRUCTS.get(section);
+  const entry = source.statements.find(ts.isExportAssignment);
+  if (!expected || !entry || entry.isExportEquals) return;
+  const resolve = expression => {
+    let node = unwrapRuntimeExpression(expression);
+    const seen = new Set();
+    while (ts.isIdentifier(node) && !seen.has(node)) {
+      seen.add(node);
+      const decl = checker.getSymbolAtLocation(node)?.declarations?.[0];
+      if (decl && ts.isImportSpecifier(decl)) return decl.propertyName ?? decl.name;
+      if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer) break;
+      node = unwrapRuntimeExpression(decl.initializer);
+    }
+    return node;
+  };
+  const expr = resolve(entry.expression);
+  if (!ts.isCallExpression(expr)) return;
+  const callee = resolve(expr.expression);
+  if ((ts.isIdentifier(callee) ? callee.text : runtimeMemberName(callee)) === expected) return expr;
+}
+
+function checkPrivateImplementations(candidates, violations) {
+  if (!candidates.size) return;
+  // Bind only helper files and their importers. No package resolution, ambient
+  // types or global project build is needed for lexical identity and shadowing.
+  const files = [...candidates.values()].map(item => item.filename);
+  const program = ts.createProgram(files, { noResolve: true, noLib: true, types: [], allowJs: true, noEmit: true });
+  const checker = program.getTypeChecker();
+  const imports = new Map();
+  const roots = [];
+  const helpers = new Map();
+  const consumers = new Map();
+  const isReference = node => ts.isIdentifier(node) || ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+  // Index local implementations by declaration identity, including local export
+  // aliases. A forwarded value cannot stand in for a shared implementation.
+  const indexHelper = (file, source) => {
+    const local = new Map();
+    const names = new Map();
+    for (const statement of source.statements) {
+      if (ts.isExportDeclaration(statement)) {
+        if (pureExport(statement)) continue;
+        if (statement.moduleSpecifier) {
+          violations.push(`${file}:${lineOf(source, statement)}: private implementation may not re-export values`);
+        } else for (const item of statement.exportClause.elements) {
+          if (!item.isTypeOnly) names.set(item.name.text, (item.propertyName ?? item.name).text);
+        }
+        continue;
+      }
+      const exported = statement.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword);
+      const declarations = ts.isVariableStatement(statement) ? statement.declarationList.declarations : [statement];
+      for (const decl of declarations) {
+        const fn = ts.isFunctionDeclaration(decl) ? decl : decl.initializer && unwrapRuntimeExpression(decl.initializer);
+        if (!fn || !decl.name || !ts.isIdentifier(decl.name)) continue;
+        const name = decl.name.text;
+        if (ts.isFunctionLike(fn) && fn.body) local.set(name, decl);
+        else if (!isReference(fn)) continue;
+        if (exported) names.set(name, ts.isIdentifier(fn) ? fn.text : name);
+      }
+    }
+    const values = new Map();
+    for (const [name, original] of names) {
+      const decl = local.get(original);
+      if (!decl) {
+        violations.push(`${file}: private implementation may not re-export "${name}"`);
+        continue;
+      }
+      values.set(name, decl);
+      consumers.set(decl, { file, name, count: 0 });
+    }
+    if (!values.size) violations.push(`${file}: private implementation has no exported function for production consumers`);
+    helpers.set(file, values);
+  };
+  for (const [file, { filename, targets }] of candidates) {
+    const source = program.getSourceFile(filename);
+    const bindings = privateImportBindings(source, targets);
+    const [, owner, section] = file.split('/');
+    if (PRIVATE_IMPLEMENTATIONS.has(file)) indexHelper(file, source);
+    else {
+      if (isTestFilePath(file) || !/^modules\/[^/]+\/commands\/[^/]+\.ts$/.test(file)) continue;
+      const declaration = declarationRoot(source, section, checker);
+      if (declaration) roots.push(declaration);
+    }
+    for (const [decl, binding] of bindings) {
+      if (decl.isTypeOnly || ts.findAncestor(decl, n => ts.isImportClause(n) && n.isTypeOnly)) continue;
+      const [, targetOwner, targetSection] = binding.target.split('/');
+      if (owner !== targetOwner || (LOADED_CONSTRUCTS.has(section) && targetSection !== section)) continue;
+      imports.set(decl, binding);
+    }
+  }
+  // Start at each loaded default. Follow the specific helper export and any
+  // local definitions it uses, counting each declaration once per command file.
+  const seen = new Set();
+  const visit = node => {
+    if (seen.has(node) || ts.isTypeNode(node) || ts.isVoidExpression(node) || ts.isExportDeclaration(node)) return;
+    seen.add(node);
+    const usage = consumers.get(node);
+    if (usage) usage.count++;
+    if (ts.isIdentifier(node) || ts.isShorthandPropertyAssignment(node)) {
+      const symbol = ts.isIdentifier(node) ? checker.getSymbolAtLocation(node)
+        : checker.getShorthandAssignmentValueSymbol(node);
+      for (const decl of symbol?.declarations ?? []) {
+        if (ts.isFunctionDeclaration(decl) || ts.isVariableDeclaration(decl)) visit(decl);
+        const binding = imports.get(decl);
+        if (!binding) continue;
+        const name = binding.name === '*' ? runtimeMemberName(node.parent) : binding.name;
+        const value = helpers.get(binding.target)?.get(name);
+        if (value) visit(value);
+      }
+      return;
+    }
+    ts.forEachChild(node, child => {
+      // Follow nested functions and aliases only when their bindings are used.
+      if (ts.isFunctionDeclaration(child)) return;
+      if (ts.isVariableDeclaration(child) && child.initializer) {
+        const value = unwrapRuntimeExpression(child.initializer);
+        if (ts.isFunctionLike(value) || isReference(value)) return;
+      }
+      visit(child);
+    });
+  };
+  for (const root of roots) {
+    seen.clear();
+    visit(root);
+  }
+  for (const { file, name, count } of consumers.values()) {
+    if (count < 2) violations.push(`${file}: "${name}" has ${count} production command consumer(s), expected at least 2`);
+  }
+}
+
+async function scanFakeModuleExports(moduleDirs, violations) {
   const hits = [];
   for (const { dir, name } of moduleDirs) {
-    const pkgPath = path.join(dir, 'package.json');
-    let manifest;
-    try {
-      manifest = JSON.parse(await fs.readFile(pkgPath, 'utf8'));
-    } catch {
-      continue;
-    }
+    const manifest = await readPackageManifest(dir);
     const exportsField = manifest?.exports;
+    checkConstructExports(name, exportsField, violations);
     if (!exportsField || typeof exportsField !== 'object') continue;
+    const files = (await listSourceFiles(dir, dir, isBudgetSourceFile)).map(file => './' + normalizeRel(path.relative(dir, file)));
     for (const [exportKey, exportVal] of Object.entries(exportsField)) {
       const targets = [];
       collectExportTargets(exportVal, targets);
@@ -864,7 +1120,11 @@ async function scanFakeModuleExports(moduleDirs) {
       if (!info) continue;
       const valid = info.keyStaysInside && targets.length > 0 && targets.every(target => (
         target.startsWith('./') && path.posix.normalize(target).startsWith(`${info.expectedDir}/`) &&
-        !isTestSupportTarget(target)
+        !isTestSupportTarget(target) && files.some(file => {
+          if (!target.includes('*')) return target === file;
+          const [before, after, extra] = target.split('*');
+          return extra === undefined && file.startsWith(before) && file.endsWith(after) && file.length > before.length + after.length;
+        })
       ));
       if (!valid) {
         hits.push(`modules/${name}/package.json: export "${exportKey}" -> ${JSON.stringify(exportVal)}`);
@@ -1248,65 +1508,114 @@ function findCoreDmlWrites(relToRoot, sourceFile) {
   return hits;
 }
 
-function isFunctionTypeNode(typeNode) {
-  if (!typeNode) return false;
-  if (ts.isFunctionTypeNode(typeNode)) return true;
-  if (ts.isParenthesizedTypeNode(typeNode)) return isFunctionTypeNode(typeNode.type);
-  if (ts.isUnionTypeNode(typeNode)) return typeNode.types.some(part => isFunctionTypeNode(part));
-  return false;
+function callbackSignature(type, declarations, seen = new Set()) {
+  if (!type || seen.has(type)) return;
+  seen.add(type);
+  if (ts.isFunctionTypeNode(type)) return type;
+  if (ts.isTypeLiteralNode(type) || ts.isInterfaceDeclaration(type)) return type.members.find(ts.isCallSignatureDeclaration);
+  if (ts.isParenthesizedTypeNode(type)) return callbackSignature(type.type, declarations, seen);
+  if (ts.isUnionTypeNode(type) || ts.isIntersectionTypeNode(type)) {
+    for (const part of type.types) {
+      const signature = callbackSignature(part, declarations, seen);
+      if (signature) return signature;
+    }
+  }
+  if (ts.isTypeReferenceNode(type)) {
+    return callbackSignature(declarations.get(type.typeName.text), declarations, seen);
+  }
+  if (ts.isTypeAliasDeclaration(type)) return callbackSignature(type.type, declarations, seen);
 }
 
-function countFunctionMembers(members) {
-  let count = 0;
+// Expand local fragments when composing a shape, not at every use of a named parameter.
+function bagMembers(type, declarations, seen = new Set(), expand = false) {
+  if (!type || seen.has(type)) return [];
+  seen.add(type);
+  if (ts.isTypeLiteralNode(type)) return type.members;
+  if (ts.isInterfaceDeclaration(type)) {
+    const bases = type.heritageClauses?.flatMap(clause => clause.types) ?? [];
+    return [...type.members, ...bases.flatMap(base => bagMembers(declarations.get(base.expression.text), declarations, seen))];
+  }
+  if (ts.isTypeAliasDeclaration(type)) return bagMembers(type.type, declarations, seen, true);
+  if (ts.isParenthesizedTypeNode(type)) return bagMembers(type.type, declarations, seen, expand);
+  if (ts.isIntersectionTypeNode(type)) return type.types.flatMap(part => bagMembers(part, declarations, seen, true));
+  if (ts.isTypeReferenceNode(type)) {
+    if (['Readonly', 'Partial', 'Required'].includes(type.typeName.text)) {
+      return bagMembers(type.typeArguments?.[0], declarations, seen, expand);
+    }
+    if (expand) return bagMembers(declarations.get(type.typeName.text), declarations, seen, true);
+  }
+  return [];
+}
+
+function isReadCapability(type, declarations, seen = new Set()) {
+  if (!type || !ts.isTypeReferenceNode(type) || seen.has(type)) return false;
+  seen.add(type);
+  const name = type.typeName.text;
+  if (['Pick', 'Omit', 'Readonly'].includes(name)) return isReadCapability(type.typeArguments?.[0], declarations, seen);
+  return name === 'ReadContext' || isReadCapability(declarations.get(name)?.type, declarations, seen);
+}
+
+function callbackSlots(node, members, declarations) {
+  const callbacks = new Map();
   for (const member of members) {
-    if (ts.isMethodSignature(member)) count += 1;
-    else if (ts.isPropertySignature(member) && isFunctionTypeNode(member.type)) count += 1;
+    const signature = ts.isMethodSignature(member) ? member :
+      ts.isPropertySignature(member) && callbackSignature(member.type, declarations);
+    if (!signature) continue;
+    const { type, parameters } = signature;
+    const asynchronous = type && ts.isTypeReferenceNode(type) && type.typeName.text === 'Promise';
+    callbacks.set(member.name.getText(), {
+      declaredHere: signature.pos >= node.pos && signature.end <= node.end,
+      required: !member.questionToken,
+      noInputs: !parameters.length,
+      primitiveInputs: parameters.every(p => !p.type || ts.isToken(p.type)),
+      asynchronous,
+      returnsVoid: (asynchronous ? type.typeArguments?.[0] : type)?.kind === ts.SyntaxKind.VoidKeyword,
+    });
   }
-  return count;
+  return [...callbacks.values()];
 }
 
-function countFunctionPropsInType(typeNode) {
-  if (!typeNode) return 0;
-  if (ts.isTypeLiteralNode(typeNode)) return countFunctionMembers(typeNode.members);
-  if (ts.isParenthesizedTypeNode(typeNode)) return countFunctionPropsInType(typeNode.type);
-  if (ts.isIntersectionTypeNode(typeNode)) {
-    return typeNode.types.reduce((sum, part) => sum + countFunctionPropsInType(part), 0);
+function isServiceBag(slots, members, declarations) {
+  if (slots.length < 2) return false;
+  const required = slots.filter(s => s.required);
+  // Keep the original three-callback rule for direct declarations. Expanding aliases can
+  // also surface optional observers on a typed domain protocol; don't count those as services.
+  if (slots.filter(s => s.declaredHere).length >= 3 || required.length >= 3) return true;
+  const callbacksOnly = slots.length === members.length;
+  if (required.length >= 2 && required.some(s => s.asynchronous)) {
+    // A scoped reader carrying extra services, or a standalone reader and failure policy.
+    if (members.some(m => isReadCapability(m.type, declarations))) return true;
+    if (required.some(s => !s.asynchronous && s.primitiveInputs) && (callbacksOnly || required.every(s => s.primitiveInputs))) return true;
   }
-  if (
-    ts.isTypeReferenceNode(typeNode) &&
-    ts.isIdentifier(typeNode.typeName) &&
-    ['Readonly', 'Partial', 'Required'].includes(typeNode.typeName.text) &&
-    typeNode.typeArguments?.length === 1
-  ) {
-    return countFunctionPropsInType(typeNode.typeArguments[0]);
-  }
-  return 0;
-}
-
-function isExecutableFunctionLike(node) {
-  return ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) ||
-    ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node);
+  // Two ambient operations or a read/write pair. Keep plain domain getters and typed observers legal.
+  const operations = slots.filter(s => s.asynchronous || s.noInputs || (s.required && s.returnsVoid));
+  if (operations.length < 2) return false;
+  if (operations.some(s => s.returnsVoid) && operations.some(s => s.asynchronous)) return true;
+  return operations.every(s => s.primitiveInputs) && (callbacksOnly || operations.some(s => s.returnsVoid || s.asynchronous));
 }
 
 function findModulePortsBags(relToRoot, sourceFile) {
   const hits = [];
+  const declarations = new Map();
+  for (const statement of sourceFile.statements) {
+    if (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement)) {
+      declarations.set(statement.name.text, statement);
+    }
+  }
   const visit = node => {
-    if (ts.isInterfaceDeclaration(node)) {
-      const name = node.name.text;
-      const fnCount = countFunctionMembers(node.members);
-      if (/(?:Ports|Deps)$/.test(name) || fnCount >= 3) {
-        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: interface ${name} (${fnCount} fns)`);
-      }
-    } else if (ts.isTypeAliasDeclaration(node)) {
-      const name = node.name.text;
-      const fnCount = countFunctionPropsInType(node.type);
-      if (/(?:Ports|Deps)$/.test(name) || fnCount >= 3) {
-        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: type ${name} (${fnCount} fns)`);
-      }
-    } else if (ts.isParameter(node) && isExecutableFunctionLike(node.parent) && node.type) {
-      const fnCount = countFunctionPropsInType(node.type);
-      if (fnCount >= 3) {
-        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: inline parameter bag (${fnCount} fns)`);
+    const iface = ts.isInterfaceDeclaration(node);
+    const inline = ts.isParameter(node);
+    if (iface || ts.isTypeAliasDeclaration(node) || (inline && node.type)) {
+      const name = inline ? '' : node.name.text;
+      const type = iface ? node : node.type;
+      // Different union alternatives never supply services to one another.
+      for (const part of ts.isUnionTypeNode(type) ? type.types : [type]) {
+        const members = bagMembers(part, declarations);
+        const slots = callbackSlots(node, members, declarations);
+        if (!/(?:Ports|Deps)$/.test(name) && !isServiceBag(slots, members, declarations)) continue;
+        const label = inline ? 'inline parameter bag' : `${iface ? 'interface' : 'type'} ${name}`;
+        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: ${label} (${slots.length} fns)`);
+        break;
       }
     }
     ts.forEachChild(node, visit);
@@ -1315,9 +1624,41 @@ function findModulePortsBags(relToRoot, sourceFile) {
   return hits;
 }
 
-const SERVICE_LOCATOR_NAMES = new Set(['registerStudioService', 'requireService']);
+const SERVICE_LOCATOR_NAMES = new Set(['registerStudioService', 'requireService', 'createExternalSourceGuard']);
 
-function findServiceLocatorCalls(relToRoot, sourceFile) {
+// Match top-level mutable slots published through separate public functions, independent of naming.
+function mutableServiceSlots(sourceFile) {
+  const slots = new Map(), setters = new Map(), getters = new Map();
+  for (const statement of sourceFile.statements) {
+    if (!ts.isVariableStatement(statement) || statement.declarationList.flags & ts.NodeFlags.Const) continue;
+    for (const decl of statement.declarationList.declarations)
+      if (ts.isIdentifier(decl.name)) slots.set(decl.name.text, decl);
+  }
+  if (!slots.size) return [];
+  for (const statement of sourceFile.statements) {
+    if (!statement.modifiers?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword)) continue;
+    const functions = ts.isFunctionDeclaration(statement) ? [[statement.name, statement]]
+      : ts.isVariableStatement(statement) ? statement.declarationList.declarations.map(d => [d.name, d.initializer]) : [];
+    for (const [name, fn] of functions) {
+      if (!name || !ts.isIdentifier(name) || !fn || !ts.isFunctionLike(fn) || !fn.body) continue;
+      const params = new Set(fn.parameters.filter(p => ts.isIdentifier(p.name)).map(p => p.name.text));
+      const visit = node => {
+        if (ts.isFunctionLike(node)) return;
+        if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+            ts.isIdentifier(node.left) && ts.isIdentifier(node.right) && params.has(node.right.text))
+          setters.set(node.left.text, name.text);
+        const returned = ts.isReturnStatement(node) ? node.expression : node === fn.body && ts.isArrowFunction(fn) ? node : null;
+        if (returned && ts.isIdentifier(unwrapRuntimeExpression(returned))) getters.set(unwrapRuntimeExpression(returned).text, name.text);
+        ts.forEachChild(node, visit);
+      };
+      visit(fn.body);
+    }
+  }
+  return [...slots.keys()].filter(key => setters.has(key) && getters.has(key))
+    .map(key => ({ key, setter: setters.get(key), getter: getters.get(key) }));
+}
+
+function findServiceLocatorCalls(relToRoot, sourceFile, providers) {
   const hits = [];
   const importAliases = new Map();
   const collectImportAliases = node => {
@@ -1327,7 +1668,7 @@ function findServiceLocatorCalls(relToRoot, sourceFile) {
         for (const element of bindings.elements) {
           if (element.isTypeOnly) continue;
           const importedName = (element.propertyName ?? element.name).text;
-          if (SERVICE_LOCATOR_NAMES.has(importedName)) importAliases.set(element.name.text, importedName);
+          importAliases.set(element.name.text, importedName);
         }
       }
     }
@@ -1343,8 +1684,12 @@ function findServiceLocatorCalls(relToRoot, sourceFile) {
       else if (ts.isElementAccessExpression(node.expression)) {
         calleeName = literalText(node.expression.argumentExpression);
       }
-      if (calleeName === 'registerStudioService' || calleeName === 'requireService') {
-        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: ${calleeName}()`);
+      const provider = providers.get(calleeName);
+      // A frozen declaration alone does not install a provider. Reject every install
+      // (even in the declaring module), every external lookup and the old DB factory.
+      if (SERVICE_LOCATOR_NAMES.has(calleeName) || (provider && (provider.setter === calleeName || provider.file !== relToRoot))) {
+        const detail = provider ? ` uses mutable service slot "${provider.key}"` : '';
+        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: ${calleeName}()${detail}`);
       }
     }
     ts.forEachChild(node, visit);
@@ -1456,11 +1801,19 @@ function formatRatchetBreach(metricName, actual, limit, hits) {
   return `ratchet [${metricName}]: ${actual} exceeds shrink-only ceiling ${limit}${sample ? ` (${sample}${suffix})` : ''}`;
 }
 
-export async function checkStructure(root) {
+export async function checkStructure(root, { baseRef } = {}) {
   const rootDir = path.resolve(root);
   const violations = [];
   const ratchetFile = await loadRatchetBaselines(rootDir);
   const baselines = ratchetFile.data;
+  let checkWidth;
+  try {
+    const checkout = await fileExists(path.join(rootDir, '.git'));
+    checkWidth = await createWidthCheck(rootDir, { baseRef, checkout });
+  } catch (error) {
+    violations.push(`cannot verify production code width: ${error.message}`);
+    checkWidth = () => [];
+  }
 
   if (!ratchetFile.exists && await fileExists(path.join(rootDir, 'pnpm-workspace.yaml'))) {
     violations.push(`missing ${RATCHET_REL_PATH}: workspace root requires shrink-only ratchet baselines`);
@@ -1484,6 +1837,9 @@ export async function checkStructure(root) {
     presentationRuntimeFiles: 0,
     presentationRuntimeLines: 0,
     moduleFiles: 0,
+    viewFiles: 0,
+    viewLines: {},
+    hostLayerLines: {},
     executorFiles: 0,
     runtimeFiles: 0,
     runtimeLines: 0,
@@ -1515,6 +1871,7 @@ export async function checkStructure(root) {
     },
     auditedCommands: 0,
     auditedDerivers: 0,
+    auditedBlocks: 0,
     auditedTools: 0,
     auditedRoutes: 0,
     testFilesAudited: 0,
@@ -1610,17 +1967,14 @@ export async function checkStructure(root) {
   for (const { dir, name } of executorDirs) {
     groups.push({ dir, kind: 'executor', name, label: `executors/${name}/`, packageName: executorPackages.get(name) });
   }
-  if (runtimeDirs.length > 0) {
-    for (const { dir, name } of runtimeDirs) {
-      groups.push({ dir, kind: 'runtime', name, label: `runtime/${name}/` });
-    }
-  } else if (await fileExists(runtimeDir)) {
+  // Include runtime root files even when runtime/host or another subpackage exists.
+  if (await fileExists(runtimeDir)) {
     groups.push({ dir: runtimeDir, kind: 'runtime', name: 'runtime', label: 'runtime/' });
   }
   groups.push({ dir: sharedDir, kind: 'shared', name: 'shared', label: 'surfaces/shared/' });
 
   const semanticHits = {
-    fakeModuleExports: await scanFakeModuleExports(moduleDirs),
+    fakeModuleExports: await scanFakeModuleExports(moduleDirs, violations),
     nonKernelRawSqlCalls: [],
     nonKernelCoreDmlWrites: [],
     smuggledHostFiles: [],
@@ -1637,6 +1991,10 @@ export async function checkStructure(root) {
     htmlSinkWrites: [],
   };
 
+  const runtimeSources = new Map(), providers = new Map();
+  const constructCandidates = new Map();
+  const runtimeAliases = new Map();
+  const paths = ts.readConfigFile(path.join(rootDir, 'tsconfig.json'), ts.sys.readFile).config?.compilerOptions?.paths;
   for (const group of groups) {
     const files = await listSourceFiles(group.dir);
     let totalLines = 0;
@@ -1649,6 +2007,15 @@ export async function checkStructure(root) {
       if (budgeted) {
         totalLines += lines;
         stats[`${group.kind}Files`] += 1;
+        if (group.kind === 'module' && relToRoot.startsWith(`modules/${group.name}/views/`)) {
+          stats.viewFiles++;
+          stats.viewLines[group.name] = (stats.viewLines[group.name] ?? 0) + lines;
+        }
+        if (group.kind === 'runtime' && relToRoot.startsWith('runtime/host/')) {
+          const parts = relToRoot.split('/');
+          const layer = parts.length > 3 ? parts[2] : 'entry';
+          stats.hostLayerLines[layer] = (stats.hostLayerLines[layer] ?? 0) + lines;
+        }
       }
 
       if (lines > singleFileMax) {
@@ -1667,7 +2034,7 @@ export async function checkStructure(root) {
       }
 
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-      const { specifiers, dynamicUnknown, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
+      const { specifiers, locations, dynamicUnknown, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
       const testSupportHits = checkTestSupportImport({
         relToRoot,
         sourceFile,
@@ -1689,6 +2056,22 @@ export async function checkStructure(root) {
         );
       }
       if (group.kind === 'runtime') {
+        for (const { text, line } of locations) {
+          const aliases = aliasTargets(text, paths).map(target => path.posix.normalize(target));
+          if (text.startsWith('#')) {
+            const dir = path.join(runtimeDir, relToRoot.split('/')[1]);
+            if (!runtimeAliases.has(dir)) runtimeAliases.set(dir, (await readPackageManifest(dir))?.imports);
+            aliases.push(...aliasTargets(text, runtimeAliases.get(dir)));
+          }
+          for (const spec of [text, ...aliases]) {
+            const target = moduleTarget(relToRoot, spec, modulePackageNames);
+            if (!target) continue;
+            if (privateConstruct(target)) {
+              violations.push(`${relToRoot}:${line}: runtime may not import a private construct "${text}"`);
+            }
+          }
+        }
+        checkLoadedModuleConstruction(relToRoot, sourceFile, violations);
         const unexempt = unexemptRuntimeDynamicUnknown(relToRoot, dynamicUnknownNodes);
         if (unexempt > 0) {
           violations.push(
@@ -1701,7 +2084,7 @@ export async function checkStructure(root) {
       }
       if (['kernel', 'contracts', 'presentationRuntime', 'module', 'executor', 'runtime', 'shared'].includes(group.kind)) {
         for (const v of findPackedExecutableStatements(relToRoot, sourceFile)) violations.push(v);
-        semanticHits.overlongCodeLines.push(...findOverlongCodeLines(relToRoot, sourceFile, source));
+        semanticHits.overlongCodeLines.push(...checkWidth(relToRoot, sourceFile));
       }
 
       if (['module', 'runtime', 'executor'].includes(group.kind)) {
@@ -1711,10 +2094,30 @@ export async function checkStructure(root) {
         semanticHits.nonKernelCoreDmlWrites.push(...findCoreDmlWrites(relToRoot, sourceFile));
       }
       if (group.kind === 'module') {
+        checkModuleLocation(relToRoot, sourceFile, violations);
+        const targets = new Map();
+        for (const spec of specifiers) {
+          const target = moduleTarget(relToRoot, spec, modulePackageNames);
+          if (target && privateConstruct(target)) {
+            const scope = path.posix.normalize(target).split('/').slice(0, 3).join('/') + '/';
+            if (!relToRoot.startsWith(scope)) violations.push(`${relToRoot}: private construct import "${spec}"`);
+            else targets.set(spec, target);
+          }
+          if (target && isTestFilePath(target) && !isTestFilePath(relToRoot) && !isTestSupportTarget(target)) {
+            violations.push(`${relToRoot}: production import outside constructs from test scaffold "${spec}"`);
+          }
+        }
+        if (targets.size || PRIVATE_IMPLEMENTATIONS.has(relToRoot)) {
+          constructCandidates.set(relToRoot, { filename: file, targets });
+        }
         semanticHits.modulePortsBags.push(...findModulePortsBags(relToRoot, sourceFile));
       }
       if (group.kind === 'runtime') {
-        semanticHits.studioServiceLocatorCalls.push(...findServiceLocatorCalls(relToRoot, sourceFile));
+        runtimeSources.set(relToRoot, sourceFile);
+        for (const pair of mutableServiceSlots(sourceFile)) {
+          providers.set(pair.setter, { ...pair, file: relToRoot });
+          providers.set(pair.getter, { ...pair, file: relToRoot });
+        }
         semanticHits.runtimeHostLayerViolations.push(
           ...findRuntimeHostLayerViolations(relToRoot, file, rootDir, specifiers),
         );
@@ -1784,6 +2187,10 @@ export async function checkStructure(root) {
     }
   }
 
+  checkPrivateImplementations(constructCandidates, violations);
+  for (const [file, source] of runtimeSources)
+    semanticHits.studioServiceLocatorCalls.push(...findServiceLocatorCalls(file, source, providers));
+
   // Merged runtime/ ceiling across ALL runtime subpackages (eliminates per-subpackage splitting loophole).
   if (stats.runtimeLines > runtimeTotalLimit) {
     violations.push(`runtime/ merged total ${stats.runtimeLines} lines exceeds shrink-only ceiling ${runtimeTotalLimit}`);
@@ -1828,7 +2235,7 @@ export async function checkStructure(root) {
       for (const v of findPackedExecutableStatements(relToRoot, sourceFile)) {
         violations.push(v);
       }
-      semanticHits.overlongCodeLines.push(...findOverlongCodeLines(relToRoot, sourceFile, source));
+      semanticHits.overlongCodeLines.push(...checkWidth(relToRoot, sourceFile));
       for (const v of webBoundaryViolations(file, sourceFile, rootDir, contractsNames, presentationRuntimeNames)) {
         violations.push(v);
       }
@@ -1887,6 +2294,7 @@ export async function checkStructure(root) {
   for (const v of wiring.violations) violations.push(v);
   stats.auditedCommands = wiring.stats.commands;
   stats.auditedDerivers = wiring.stats.derivers;
+  stats.auditedBlocks = wiring.stats.blocks;
   stats.auditedTools = wiring.stats.tools;
   stats.auditedRoutes = wiring.stats.routes;
 
@@ -2105,7 +2513,7 @@ function checkImport({
 // - `release: true` (CLI `--release`): additionally shrink
 //   `approvedPackages` and `lineBudgets`, keeping max(50, ceil(actual * 5%)) headroom per
 //   line bucket so ceilings never mirror actuals. Release preparation only.
-export async function updateRatchetBaselines(root, { release = false } = {}) {
+export async function updateRatchetBaselines(root, { release = false, reopen = [] } = {}) {
   const rootDir = path.resolve(root);
   const ratchetFile = await loadRatchetBaselines(rootDir);
   if (!ratchetFile.exists || !ratchetFile.data) {
@@ -2158,57 +2566,54 @@ export async function updateRatchetBaselines(root, { release = false } = {}) {
   if (release && !current.lineBudgets) {
     violations.push(`cannot update ratchet: missing lineBudgets in ${RATCHET_REL_PATH}`);
   }
+  let history;
+  if (reopen.length && !release) violations.push('--reopen requires --release');
   if (release && current.lineBudgets) {
-    const shrinkScalar = (field, actual) => {
-      const ceiling = current.lineBudgets[field];
-      if (typeof ceiling !== 'number') {
-        violations.push(
-          `cannot update ratchet: missing lineBudgets.${field} in ${RATCHET_REL_PATH}; ` +
-            'add the measured ceiling so --release cannot silently skip the bucket',
-        );
+    const actual = {};
+    const buckets = [];
+    const measure = (group, field, lines, key = field) => {
+      if (typeof group[field] !== 'number') {
+        violations.push(`cannot update ratchet: missing lineBudgets.${key} in ${RATCHET_REL_PATH}`);
         return;
       }
-      const next = nextLineCeiling(ceiling, actual);
-      if (next < ceiling) {
-        changes.push(`lineBudgets.${field}: ${ceiling} -> ${next}`);
-        current.lineBudgets[field] = next;
-      }
+      actual[key] = lines;
+      buckets.push({ group, field, key });
     };
-    shrinkScalar('kernel', stats.kernelLines);
-    shrinkScalar('packagesContracts', stats.contractsLines);
-    shrinkScalar('packagesPresentationRuntime', stats.presentationRuntimeLines);
-    shrinkScalar('runtimeTotal', stats.runtimeLines);
-    shrinkScalar('surfacesShared', stats.sharedLines);
-    shrinkScalar('surfacesWeb', stats.webLines);
-
-    if (current.lineBudgets.modules && typeof current.lineBudgets.modules === 'object') {
-      const nextModules = {};
-      for (const [name, ceiling] of Object.entries(current.lineBudgets.modules)) {
-        if (!(name in stats.moduleLines)) {
-          changes.push(`lineBudgets.modules.${name}: removed (${ceiling} -> deleted)`);
-          continue;
+    const limits = current.lineBudgets;
+    measure(limits, 'kernel', stats.kernelLines);
+    measure(limits, 'packagesContracts', stats.contractsLines);
+    measure(limits, 'packagesPresentationRuntime', stats.presentationRuntimeLines);
+    measure(limits, 'runtimeTotal', stats.runtimeLines);
+    measure(limits, 'surfacesShared', stats.sharedLines);
+    measure(limits, 'surfacesWeb', stats.webLines);
+    for (const [prefix, counts] of [['modules', stats.moduleLines], ['executors', stats.executorLines]]) {
+      const group = limits[prefix];
+      for (const name of Object.keys(group ?? {})) {
+        const key = `${prefix}.${name}`;
+        if (Object.hasOwn(counts, name)) measure(group, name, counts[name], key);
+        else {
+          changes.push(`lineBudgets.${key}: removed (${group[name]} -> deleted)`);
+          delete group[name];
         }
-        const actual = stats.moduleLines[name];
-        const nextVal = nextLineCeiling(ceiling, actual);
-        if (nextVal < ceiling) changes.push(`lineBudgets.modules.${name}: ${ceiling} -> ${nextVal}`);
-        nextModules[name] = nextVal;
       }
-      current.lineBudgets.modules = nextModules;
     }
-
-    if (current.lineBudgets.executors && typeof current.lineBudgets.executors === 'object') {
-      const nextExecutors = {};
-      for (const [name, ceiling] of Object.entries(current.lineBudgets.executors)) {
-        if (!(name in stats.executorLines)) {
-          changes.push(`lineBudgets.executors.${name}: removed (${ceiling} -> deleted)`);
-          continue;
-        }
-        const actual = stats.executorLines[name];
-        const nextVal = nextLineCeiling(ceiling, actual);
-        if (nextVal < ceiling) changes.push(`lineBudgets.executors.${name}: ${ceiling} -> ${nextVal}`);
-        nextExecutors[name] = nextVal;
+    if (!violations.length) {
+      try {
+        history = await planReleaseHistory(rootDir, actual, reopen);
+      } catch (error) {
+        violations.push(`cannot update release history: ${error.message}`);
       }
-      current.lineBudgets.executors = nextExecutors;
+    }
+    if (history) {
+      for (const { group, field, key } of buckets) {
+        if (history.settled.has(key)) continue;
+        const ceiling = group[field];
+        const next = nextLineCeiling(ceiling, actual[key]);
+        if (next < ceiling) {
+          changes.push(`lineBudgets.${key}: ${ceiling} -> ${next}`);
+          group[field] = next;
+        }
+      }
     }
   }
 
@@ -2258,11 +2663,16 @@ export async function updateRatchetBaselines(root, { release = false } = {}) {
     await fs.writeFile(ratchetFile.path, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
   }
 
-  return { ok: true, changed: changes.length > 0, changes, baselines: current, violations: [] };
+  if (history?.changed) {
+    await fs.writeFile(history.file, history.text, 'utf8');
+    changes.push(`recorded release ${history.version} in scripts/ratchet-release-history.json`);
+  }
+  const settled = [...(history?.settled ?? [])];
+  return { ok: true, changed: changes.length > 0, changes, baselines: current, violations: [], settled };
 }
 
 const USAGE = 'Usage: node scripts/check-structure.mjs [root]\n' +
-  '       node scripts/check-structure.mjs [root] --update-ratchet (--release | --semantic-only)';
+  '       node scripts/check-structure.mjs [root] --update-ratchet (--release | --semantic-only) [--reopen=bucket:MAN-123]';
 
 async function main() {
   const args = process.argv.slice(2);
@@ -2272,6 +2682,11 @@ async function main() {
   if (args.includes('--help')) {
     console.log(USAGE);
     return;
+  }
+  const reopen = args.filter(arg => arg.startsWith('--reopen=')).map(arg => arg.slice('--reopen='.length));
+  if (args.includes('--reopen') || (reopen.length && (!release || !updateRatchet))) {
+    console.error(USAGE);
+    process.exit(1);
   }
   if (updateRatchet && release === semanticOnly) {
     console.error('check-structure: --update-ratchet requires exactly one of --release or --semantic-only');
@@ -2285,12 +2700,13 @@ async function main() {
 
   if (updateRatchet) {
     const mode = release ? '--update-ratchet --release' : '--update-ratchet --semantic-only';
-    const updated = await updateRatchetBaselines(root, { release });
+    const updated = await updateRatchetBaselines(root, { release, reopen });
     if (!updated.ok) {
       console.error(`check-structure ${mode}: FAIL`);
       for (const violation of updated.violations) console.error(`  ${violation}`);
       process.exit(1);
     }
+    if (release) console.log(`  settled: ${updated.settled.join(', ') || 'none'}`);
     if (updated.changed) {
       console.log(`check-structure ${mode}: RATCHETED DOWN`);
       for (const change of updated.changes) console.log(`  ${change}`);
@@ -2306,6 +2722,11 @@ async function main() {
   const result = await checkStructure(root);
   if (result.ok) {
     const r = result.stats.semanticRatchets;
+    const { viewFiles, viewLines, hostLayerLines } = result.stats;
+    const totals = groups => Object.values(groups).reduce((sum, lines) => sum + lines, 0);
+    const breakdown = groups => Object.entries(groups).sort().map(([name, count]) => `${name}=${count}`).join(' ');
+    console.log(`check-structure: views ${viewFiles} files / ${totals(viewLines)}L  ${breakdown(viewLines)}`);
+    console.log(`check-structure: host ${totals(hostLayerLines)}L  ${breakdown(hostLayerLines)}`);
     console.log(
       `check-structure: OK (${result.stats.kernelFiles} kernel / ${result.stats.kernelLines}L, ` +
       `${result.stats.contractsFiles} contracts / ${result.stats.contractsLines}L, ` +
@@ -2325,7 +2746,7 @@ async function main() {
       `${r.hostDeepInternalImports.executors}/${r.hostDeepInternalImports.kernel}, ` +
       `testLayers=${result.stats.testLayerInversions}/${result.stats.testFilesAudited}; ` +
       `testSupportImports=${result.stats.testSupportImports}; ` +
-      `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ` +
+      `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ${result.stats.auditedBlocks} blocks, ` +
       `${result.stats.auditedTools} tools, ${result.stats.auditedRoutes} routes)`,
     );
     process.exit(0);

@@ -14,11 +14,9 @@ import {
   factId,
   isFactUnavailable,
   listFactIds,
-  listFactsStatus,
   listLiveFactRows,
   listRevisionProvenance,
   readAvailable,
-  readCurrentFactValues,
   type CanonicalEvidenceSliceV1,
   type EvidenceEventV1,
   type ReadTransaction,
@@ -86,16 +84,13 @@ async function readAttemptRefs(
     limit: number;
   },
 ) {
-  const ids = await listFactIds(tx, { types: q.types, purpose, order: 'created_desc' });
-  if (!ids.length) return [];
-  const [statuses, values] = await Promise.all([listFactsStatus(tx, ids), readCurrentFactValues(tx, ids)]);
-  const statusById = new Map(statuses.map(s => [s.id, s]));
-  const valueById = new Map(values.map(v => [v.id, v.value as { submittedAt?: unknown; paperId?: unknown } | null]));
+  const attempts = await listLiveFactRows(tx, { types: q.types, purpose, order: 'created_desc' });
+  if (!attempts.length) return [];
   const tickById = new Map(
     (
       await listRevisionProvenance(
         tx,
-        statuses.map(s => ({ id: s.id, rev: s.currentRev as Revision })),
+        attempts.map(s => ({ id: s.id, rev: s.currentRev as Revision })),
       )
     ).map(p => [p.id, BigInt(p.tick)]),
   );
@@ -121,22 +116,21 @@ async function readAttemptRefs(
     return ok;
   };
   const refs: { id: string; rev: number }[] = [];
-  for (const id of ids) {
-    const status = statusById.get(id);
+  for (const { id, type, data, currentRev } of attempts) {
     const tick = tickById.get(id);
-    const val = valueById.get(id);
-    if (!status || tick === undefined || tick > watermark || typeof val?.submittedAt !== 'string') continue;
+    const val = data as { submittedAt?: unknown; paperId?: unknown } | null;
+    if (tick === undefined || tick > watermark || typeof val?.submittedAt !== 'string') continue;
     if ((q.since !== null && val.submittedAt < q.since) || val.submittedAt > q.asOf) continue;
     if (paperSet) {
       const pid = typeof val.paperId === 'string' ? val.paperId : '';
       if (
-        !(status.type === workbookAttemptType
+        !(type === workbookAttemptType
           ? paperSet.has(pid)
-          : status.type === posttestSubmissionType && Boolean(pid) && (await matchesIssuance(pid)))
+          : type === posttestSubmissionType && Boolean(pid) && (await matchesIssuance(pid)))
       )
         continue;
     }
-    refs.push({ id, rev: status.currentRev });
+    refs.push({ id, rev: currentRev });
     if (refs.length >= q.limit) break;
   }
   return refs;

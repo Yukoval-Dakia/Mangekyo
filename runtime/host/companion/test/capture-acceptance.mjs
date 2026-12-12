@@ -1,29 +1,32 @@
 // Use PGlite by default or set MANGEKYO_TEST_DATABASE_URL to an owned, disposable loopback PostgreSQL.
-// runtime/companion/node_modules/.bin/tsx modules/capture/samples/capture-acceptance.test.mjs
+// runtime/host/node_modules/.bin/tsx runtime/host/companion/test/capture-acceptance.mjs
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { loadStudioTestModule } from '../../../runtime/host/companion/test/modules.ts';
+import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { loadStudioTestModule } from './modules.ts';
 import {
   clarificationRegions, gatherLayeredExtraction, layeredExtractionDeriver, layeredExtractionSlot,
   mergeLayeredSource, settleLayeredExtraction,
-} from '../views/extraction.ts';
-import { sourceBlocks } from '../views/source.ts';
-import exerciseLayeredPaper from './layered-paper-assessment.test.mjs';
-import exerciseTextbook from '../../content/samples/textbook-acceptance.test.mjs';
-import { numericQuestion } from '../../content/samples/fixtures/question.ts';
+} from '../../../../modules/capture/views/extraction.ts';
+import { sourceBlocks } from '../../../../modules/capture/views/source.ts';
+import exerciseLayeredPaper from '../../../../modules/capture/samples/layered-paper-assessment.test.mjs';
+import exerciseTextbook from './textbook-acceptance.mjs';
+import { numericQuestion } from '../../../../modules/content/samples/fixtures/question.ts';
 
-const root = new URL('../../../', import.meta.url);
-const load = file => import(new URL(file, root));
-const { createCommandHandler } = await load('kernel/src/commands/handle.ts');
-const { createStudioCommandHooks } = await load('runtime/host/core/command-hooks.ts');
-const { stableId } = await load('runtime/host/core/identity.ts');
-const { createCommandReadContext, SlotReadError } = await load('kernel/src/commands/reads.ts');
-const { gatherSnapshot } = await load('kernel/src/derivations/gather.ts');
-const { readEffectiveSlotVersion } = await load('kernel/src/derivations/revalidate.ts');
-const { sealCandidate, submitCandidate } = await load('kernel/src/derivations/candidate.ts');
-const { runEffect } = await load('kernel/src/work/index.ts');
-const { enqueueWork } = await load('kernel/src/work/todos.ts');
+import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { stableId } from '../../core/identity.ts';
+import { createCommandReadContext, SlotReadError } from '../../../../kernel/src/commands/reads.ts';
+import { gatherSnapshot } from '../../../../kernel/src/derivations/gather.ts';
+import { readEffectiveSlotVersion } from '../../../../kernel/src/derivations/revalidate.ts';
+import { sealCandidate, submitCandidate } from '../../../../kernel/src/derivations/candidate.ts';
+import { runEffect } from '../../../../kernel/src/work/index.ts';
+import { enqueueWork } from '../../../../kernel/src/work/todos.ts';
+import {
+  bindPaperCommandRead, defaultPaperRunId, projectIssuedPaper, projectNewPaper, paperIssuance, paperRun, paperReturnCoverage,
+} from '../../../../modules/capture/views/paper.ts';
+import { openPaperRun } from '../../../../modules/capture/views/paper-answers.ts';
+
 const learner = stableId('capture-acceptance-learner');
 const commandId = () => stableId(randomUUID());
 const at = '2026-11-21T01:00:00.000Z';
@@ -104,7 +107,7 @@ await withLearnerDatabase(learner, async db => {
       authorize,
       settle: ({ plan }, receipts) => settle(plan.data, receipts),
     });
-  const fixture = { db, learner, stableId, load, send, sendCompanion, assert, snapshot, read, current, hooks, gatherValue, publish, extract,
+  const fixture = { db, learner, stableId, send, sendCompanion, assert, snapshot, read, current, hooks, gatherValue, publish, extract,
     proposeExtraction, confirmExtraction, captureBlock, ingestVisual, jpeg, numericQuestion,
     content: modules.find(module => module.definition.name === 'content') };
   await run(fixture);
@@ -113,9 +116,6 @@ await withLearnerDatabase(learner, async db => {
 }, { postgres: Boolean(connectionString), connectionString });
 
 async function run({ send, read, current, gatherValue, extract, ingestVisual, proposeExtraction, confirmExtraction }) {
-  const {bindPaperCommandRead, defaultPaperRunId, projectIssuedPaper, projectNewPaper, paperIssuance,
-    paperRun, paperReturnCoverage} = await load('modules/capture/views/paper.ts');
-  const {openPaperRun} = await load('modules/capture/views/paper-answers.ts');
   const firstPage = hex => jpeg('page.jpg', 'accept:' + hex, hex);
   const originals = [firstPage('f')];
   const base = stableId('capture-pg-fixture');

@@ -32,7 +32,7 @@ import { defaultRetentionMethod } from '@mangekyo/module-learner/views/retention
 import {
   artifactAssessmentSlot, createAdversarialActivity, createDefaultWorkbookAssessmentHost,
   defaultReadArtifactAssessmentWitness, executeArtifactAssessment, openCapturePapers, openClassrooms,
-  openLibrary, openMemorize, openPractice, openPracticeAdmission, openShadowAudio, openTakeaway,
+  openLibrary, openMemorize, openPractice, openPracticeAdmission, openShadowAudio, openTakeaway, paperVisionDeriver, paperVisionSlot,
   openWorkbook, openWorkbookAssessment, w3RoutePack, w5RoutePack, workbookAssessmentSlot, workbookBacktrace,
   type ReadArtifactAssessmentWitness, type WorkbookAssessmentHost,
 } from './classroom-workbook/index.ts';
@@ -44,7 +44,7 @@ import { confirmedTeachingMethod, learningToolsMethod, studioHost, studioLearner
 import { openVisionIntakeWork, visionIntakeRoute, visionIntakeSlot } from './core/intake-vision.ts';
 import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork, openIntake } from './core/intake.ts';
 import { openOnboarding } from './core/onboarding.ts';
-import { loadSettings, syncEnvModelWorkspaceAuthorization } from './core/settings.ts';
+import { citationSigner, loadSettings, syncEnvModelWorkspaceAuthorization } from './core/settings.ts';
 import { systemHealthRoutePack } from './core/system-health.ts';
 import { systemReleaseRoutePack } from './core/system-release.ts';
 import {
@@ -110,6 +110,9 @@ if (!dbConfig) throw new Error('请通过 MANGEKYO_DATABASE_URL 或 PGHOST/PGUSE
 const schema = envOr('MANGEKYO_DATABASE_SCHEMA', 'mangekyo_studio', v => /^[a-z][a-z0-9_]{0,62}$/.test(v), '数据库 schema 名称无效');
 const mode = envOr('MANGEKYO_PROCESS', 'studio', v => ['studio', 'web', 'worker'].includes(v), 'MANGEKYO_PROCESS 必须是 studio、web 或 worker');
 
+if (citationSigner.temporary)
+  console.warn('未配置 MANGEKYO_CITATION_SECRET，引文签名已降级为进程临时密钥。重启或切换进程后请重新获取引文。');
+
 const pool = new pg.Pool({
   ...dbConfig, connectionTimeoutMillis: 10_000, idleTimeoutMillis: 30_000, options: `-c search_path=${schema},public`,
 });
@@ -141,7 +144,8 @@ bindTtsCarePause(async () => (await carePause.read()).active);
 const silentGardening = openSilentGardening(db, {
   carePause, content, learner, companion, masterySnapshot: openTransparency(db).masterySnapshot,
 });
-const research = openResearch(db, activity, companion, understandingTransport, createDefaultCorrectionAuthority(), carePause);
+const research = openResearch(db, activity, companion, understandingTransport,
+  createDefaultCorrectionAuthority((tx, id, question) => workbook.issueCorrectionPractice(tx, id, question)), carePause);
 const embeddingSync = createEmbeddingSyncScheduler(db, studioLearner, {
   onSynced: r => console.log(`[embeddings] synced ${r.indexed} facts for ${r.model} (${r.dim}d, remaining=${r.remaining})`),
 });
@@ -188,6 +192,7 @@ const studioHooks = createStudioCommandHooks({ afterFactsChanged: onStudioFactsC
 const intake = openIntake(db, capture, content, studioHooks);
 const cloudIntake = openCloudIntakeWork(db, intake, { submit: submitMineru, read: readMineru });
 const visionIntake = openVisionIntakeWork(db, intake);
+const capturePapers = openCapturePapers(db, capture, activity, studioHooks);
 const assessmentHost = await loadHostModule<WorkbookAssessmentHost>(
   'MANGEKYO_WORKBOOK_ASSESSMENT_MODULE', 'workbookAssessmentHost', '自动评估宿主模块须导出 workbookAssessmentHost',
 );
@@ -337,7 +342,7 @@ async function openWeb() {
         : fetch(settings.baseUrl, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(300) }).then(() => false, () => true);
     }),
     memoryManagement: openMemoryManagement(db, activity, companion),
-    capturePapers: openCapturePapers(db, capture, activity, studioHooks),
+    capturePapers,
     workspace: openWorkspaceAccess(db, activity, content, capture, plan, onStudioFactsChanged),
     transparency: openTransparency(db, pulseHost, undefined, { gardening: silentGardening.health }),
     routePacks: [
@@ -445,6 +450,7 @@ async function runWorkerLoop(signal: AbortSignal) {
     if (!work || [confirmedTeachingMethod, learningToolsMethod].includes(work.deriver)) return;
     const slotHandlers: Record<string, () => Promise<unknown>> = {
       [cloudIntakeSlot]: () => pulse(() => cloudIntake.execute(ref, terminal)),
+      [paperVisionSlot]: () => pulse(sig => capturePapers.executePageVision(ref, terminal, sig)),
       [visionIntakeSlot]: () => pulse(sig => visionIntake.execute(ref, terminal, sig)),
       [workbookAssessmentSlot]: () => pulse(() => workbookAssessment.execute(ref, terminal)),
       [questionVerificationType]: () => pulse(() => executeQuestionVerification(db, ref, iqdbHost, terminal)),
@@ -496,6 +502,8 @@ async function runWorkerLoop(signal: AbortSignal) {
     ...(mineruToken()
       ? [capLane('ocr-v1', cloudIntakeRoute.deriver, 'user-async', (ref, terminal) => pulse(() => cloudIntake.execute(ref, terminal)))]
       : []),
+    capLane('paper-return-vision-v1', paperVisionDeriver, 'user-async',
+      (ref, terminal) => pulse(sig => capturePapers.executePageVision(ref, terminal, sig))),
     capLane('vision-ocr-v1', visionIntakeRoute.deriver, 'user-async',
       (ref, terminal) => pulse(sig => visionIntake.execute(ref, terminal, sig))),
   ];

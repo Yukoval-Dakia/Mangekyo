@@ -7,6 +7,9 @@ import {
   type Revision,
 } from '@mangekyo/kernel';
 
+export const birthOf = (tx: ReadTransaction, id: FactId, factType: string, commandTypes: readonly string[], author?: string) =>
+  readFactCommandBirth(tx, id, { rev: 1, factType, commandTypes, ...(author ? { author } : {}) });
+
 export async function readRevisionData(
   tx: ReadTransaction,
   id: FactId,

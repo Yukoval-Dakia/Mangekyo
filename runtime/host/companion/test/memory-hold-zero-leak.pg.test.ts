@@ -1,8 +1,14 @@
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
+import { parseManifest } from '@mangekyo/kernel';
+import { readLearnerClock } from '@mangekyo/kernel/host-api';
+import { listScopedUnderstandingIds } from '../../research/research-reads.ts';
+import { teachingMemoryBasis } from '../../knowledge/teaching-memory-basis.ts';
+import { workspaceInput } from '../workspace-agent.ts';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 import { stableId, studioLearner } from '../../core/identity.ts';
+import { previewLearnerContext } from '../../knowledge/learner-context.ts';
 import { readMemoryGateway, type MemoryIntent, type RegionPage } from '../memory-gateway.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
@@ -35,6 +41,7 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
   await send('activity.setWorkspaceTeaching', 'attempt-use', { id: attemptId, expectedRev: 1, enabled: true }, 'storage');
 
   const turnId = id('turn');
+  const expires = new Date(Date.now() + 86_400_000).toISOString();
   const heldHypothesis = '被冻结的假设文本不应泄漏';
   const openHypothesis = '可回忆的假设文本可以出现';
   const heldMemory = '被冻结的旧记忆断言不应泄漏';
@@ -55,7 +62,7 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
     await seedStudioFact(tx, tick, turnId, 'activity.studyTurn', {
       sessionId: turnId, caseId: 'companion', parentId: null, answer: turnAnswer, memoryVersion: 1,
       workspaceRevision: 'w1', allowBackgroundUnderstanding: true, model: 'm', baseUrl: 'http://127.0.0.1:4000/v1',
-    }, ['storage', 'teaching']);
+    }, ['storage', 'teaching', 'background-research']);
     const turnEvidence = (text: string) => ({
       id: turnId, rev: 1, accessEpoch: '0', start: turnAnswer.indexOf(text), excerpt: text,
     });
@@ -75,9 +82,12 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
 
     const attemptEvidence = { id: attemptId, rev: 2, accessEpoch: '1', itemId: 'q1', direction: 'support' as const };
     const assertion = (key: string, text: string) => seedStudioFact(tx, tick, id(key), 'companion.memoryAssertion', {
-      text, scope: { subject: '物理' }, links: [{ kind: 'source', id: attemptId }], evidence: [attemptEvidence],
+      text, scope: { subject: '物理', validUntil: expires }, links: [{ kind: 'source', id: attemptId }], evidence: [attemptEvidence],
     }, ['storage', 'teaching']);
     await assertion('memory-open', openMemory);
+    await seedStudioFact(tx, tick, id('malformed'), 'companion.memoryAssertion', {
+      text: '缺少范围的旧断言', links: [{ kind: 'source', id: attemptId }], evidence: [attemptEvidence],
+    }, ['storage', 'teaching']);
     await seedStudioFact(tx, tick, heldIds.memory, 'companion.memoryAssertion', {
       text: heldMemory, scope: { subject: '物理' }, links: [{ kind: 'source', id: attemptId }], evidence: [attemptEvidence],
     }, ['storage', 'teaching']);
@@ -89,6 +99,14 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
       belief: { turn: turnId, supersedes: null, forgotten: false },
     }, ['storage', 'teaching']);
     await hypothesis('hypothesis-open', openHypothesis);
+    await seedStudioFact(tx, tick, id('state-open'), 'companion.memoryAssertion', {
+      version: 2, kind: 'state', text: '只在今天生效的临时状态', scope: { kind: 'general' }, ttl: expires, sticky: false,
+      undo_token: id('state-undo'),
+      evidence_refs: [{ id: turnId, rev: 1, accessEpoch: '0', anchor: 'message', excerpt: openClaim, direction: 'support' }],
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, id('string-version'), 'companion.memoryAssertion', {
+      version: '2', kind: 'state', text: '字符串版本', scope: { kind: 'general' }, ttl: expires,
+    }, ['storage', 'teaching']);
     await seedStudioFact(tx, tick, heldIds.hypothesis, 'companion.memoryAssertion', {
       version: 2, kind: 'observation', text: heldHypothesis, scope: { kind: 'general' }, ttl: null, sticky: false,
       undo_token: id('hypothesis-held-undo'),
@@ -99,6 +117,11 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
     for (const [key, target] of Object.entries(heldIds))
       await seedStudioFact(tx, tick, id(`hold-${key}`), memoryHoldType, { target, held: true }, ['storage']);
   }));
+
+  await db.snapshot({ learner: studioLearner }, async tx => {
+    const result = await listScopedUnderstandingIds(tx, 'companion.memoryAssertion', null);
+    expect(result.rows).toEqual([{ id: id('state-open') }]);
+  });
 
   let sequence = 0;
   const gateway = (intent: MemoryIntent, extra: GatewayExtra = {}) => readMemoryGateway({
@@ -125,8 +148,15 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
 
   const history = bundleOf(await gateway('history'));
   expect(regionText(history, 'memory')).toContain(openMemory);
+  expect(regionText(history, 'memory')).toContain('只在今天生效的临时状态');
+  vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(Date.parse(expires));
+  try {
+    noHeldText(bundleOf(await gateway('history')), '只在今天生效的临时状态');
+  } finally {
+    vi.useRealTimers();
+  }
   expect(regionText(history, 'memory')).not.toContain(heldMemory);
-  noHeldText(history, heldMemory);
+  noHeldText(history, heldMemory, '缺少范围的旧断言');
   heldOmission(history);
 
   const planning = bundleOf(await gateway('planning'));
@@ -158,4 +188,32 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
   expect(regionText(memoryExpanded, 'memory')).not.toContain(heldMemory);
   noHeldText(memoryExpanded, heldMemory);
   heldOmission(memoryExpanded);
+
+  const copilot = () => previewLearnerContext(db, 'copilot');
+  const before = await copilot();
+  const rendered = before.blocks.map(b => b.renderedText).join('\n');
+  for (const word of [heldHypothesis, heldMemory, heldClaim, heldLearnerPref, heldPrefClaim]) expect(rendered).not.toContain(word);
+  for (const word of [openHypothesis, openMemory, openClaim, openPrefClaim]) expect(rendered).toContain(word);
+  await db.tx({ learner: studioLearner }, async tx => {
+    const gatherTick = await readLearnerClock(tx);
+    for (const key of ['state-open', 'memory-open']) {
+      const inputs = before.witnesses.filter(w => w.id === id(key) || w.id === (key === 'state-open' ? turnId : attemptId)).map(workspaceInput);
+      const manifest = parseManifest({ version: 1, learner: tx.learner, purpose: 'teaching', gatherTick, inputs });
+      const basis = () => teachingMemoryBasis(tx, manifest, turnId);
+      expect((await basis())?.ids.has(id(key)), key).toBe(true);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(expires));
+      try {
+        expect(await basis()).toBeUndefined();
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  });
+  await send('activity.setWorkspaceTeaching', 'attempt-off', { id: attemptId, expectedRev: 2, enabled: false }, 'storage');
+  const revoked = await copilot();
+  const remaining = revoked.blocks.map(b => b.renderedText).join('\n');
+  expect(remaining).not.toContain(openHypothesis);
+  expect(remaining).not.toContain(openMemory);
+  expect(remaining).toContain(openClaim);
+  expect(before.witnesses).toContainEqual(expect.objectContaining({ id: attemptId, rev: 2, epoch: '1' }));
 });

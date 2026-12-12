@@ -39,3 +39,49 @@ describe('MAN-11 plan: preserved passthrough, FIRe encompasses, motif hub & exam
     expect(dimmed).toMatchObject([{ visualRole: 'strategic_blank', dimmed: true, strategicLabel: '战略留白' }, { visualRole: 'active', dimmed: false }]);
   });
 });
+
+describe('MAN-221 exam threshold evidence', () => {
+  const asOf = '2026-12-01T10:00:00Z';
+  const exam = '2026-12-04T10:00:00Z';
+  const node = { id: 'one', title: '力学', status: 'steady', retrievability: 0.75 } as const;
+
+  it('does not turn a stability scalar or a status label into a future percentage', () => {
+    const result = projectExamDayDecay([{ ...node, stabilityDays: 2 }], exam, asOf);
+    expect(result.nodes[0]).toMatchObject({
+      currentRetrievability: 0.75, projectedRetrievability: null, projectedStatus: 'unknown', willCrossBeforeTarget: null,
+    });
+    expect(result.crossingBeforeTargetCount).toBeNull();
+    expect(result.unknownCount).toBe(1);
+  });
+
+  it('distinguishes a current observation at 0.60 from a future projection', () => {
+    const result = projectExamDayDecay([0.5999, 0.6, 0.6001].map(retrievability => ({ ...node, retrievability })), asOf, asOf);
+    expect(result.nodes.map(n => n.projectedStatus)).toEqual(['fading', 'fading', 'steady']);
+    expect(result.nodes.map(n => n.willCrossBeforeTarget)).toEqual([true, true, false]);
+    expect(result.crossingBeforeTargetCount).toBe(2);
+  });
+
+  it('keeps the exact crossing instant, ignores suppressed nodes, and never recovers a decay curve from it', () => {
+    const result = projectExamDayDecay([
+      { ...node, crossingAt: exam },
+      { ...node, crossingAt: '2026-12-04T10:00:00.001Z' },
+      { ...node, crossingAt: exam, strategicState: 'parked' },
+      { ...node, status: 'unknown', crossingAt: exam },
+      { ...node, crossingAt: 'invalid' },
+      { ...node, crossingAt: '2026-11-30T00:00:00Z' },
+    ], exam, asOf);
+    expect(result.nodes.map(n => n.willCrossBeforeTarget)).toEqual([true, false, true, null, null, null]);
+    expect(result.nodes.every(n => n.projectedRetrievability === null)).toBe(true);
+    expect(result.crossingBeforeTargetCount).toBe(1);
+    expect(result.unknownCount).toBe(3);
+  });
+
+  it('keeps invalid probabilities, dates and prior-only evidence unknown', () => {
+    for (const retrievability of [Number.NaN, -1, 1.1, null]) {
+      const result = projectExamDayDecay([{ ...node, retrievability, crossingAt: exam }], exam, asOf);
+      expect(result.nodes[0]?.willCrossBeforeTarget).toBeNull();
+    }
+    expect(projectExamDayDecay([node], 'invalid', asOf).nodes[0]?.projectedRetrievability).toBeNull();
+    expect(projectExamDayDecay([node], exam, 'invalid').nodes[0]?.willCrossBeforeTarget).toBeNull();
+  });
+});

@@ -98,6 +98,25 @@ describe('check-structure Gate v2', () => {
     expect(approvedTypeOnly.ok).toBe(true);
   });
 
+  it('reports host layers and domain views using the production line budget filter', async () => {
+    const { stats } = await check({
+      'runtime/host/knowledge/reader.ts': 'export const a = 1;\nexport const b = 2;\n',
+      'runtime/host/core/identity.ts': 'export const learner = 1;',
+      'runtime/host/server.ts': 'export const app = 1;',
+      'runtime/host/core/test/identity.ts': 'export const testOnly = 1;',
+      'modules/content/views/reader.ts': 'export const c = 1;\nexport const d = 2;',
+      'modules/content/views/reader.test.ts': 'export const testOnly = 2;',
+      'modules/content/facts/page.ts': 'export const page = 1;\n',
+      'modules/plan/views/today.ts': 'export const today = 1;\n',
+      'modules/plan/views/fixtures/input.ts': 'export const fixture = 1;',
+    });
+    expect(stats.runtimeLines).toBe(4);
+    expect(stats.hostLayerLines).toEqual({ knowledge: 2, core: 1, entry: 1 });
+    expect(stats.viewFiles).toBe(2);
+    expect(stats.viewLines).toEqual({ content: 2, plan: 1 });
+    expect(stats.moduleLines).toEqual({ content: 3, plan: 1 });
+  });
+
   it('does not swallow exam-spec.ts as a test file and counts CSS in surfaces/web totals', async () => {
     const contentRootBaseline = JSON.stringify({
       version: 2,
@@ -126,6 +145,41 @@ describe('check-structure Gate v2', () => {
     });
     expect(badExamSpec.ok).toBe(false);
     expect(badExamSpec.violations.some(v => v.includes('modules/content/exam-spec.ts'))).toBe(true);
+  });
+
+  it('MAN-232 blocks remain optional but require a real production consumer when present', async () => {
+    const block = { 'modules/demo/blocks/card.ts': 'export const card = 1;' };
+    const orphan = await check({
+      ...block,
+      'modules/demo/blocks/other.ts': "import { card } from './card.ts'; export const other = card;",
+      'modules/demo/module.ts': "export * from './blocks/card.ts';",
+      'modules/demo/views/unused.ts': "import { card } from '../blocks/card.ts'; export const ghost = card;",
+      'modules/demo/card.test.ts': "import { card } from './blocks/card.ts'; expect(card).toBe(1);",
+    });
+    expect(orphan.violations.join(' ')).toContain('[block]: modules/demo/blocks/card.ts');
+    for (const binding of ["import type { card } from './blocks/card.ts';", "import { card } from './blocks/card.ts';"]) {
+      const bad = await check({ ...block, 'modules/demo/module.ts': binding });
+      expect(bad.violations.join(' ')).toContain('no-orphan-wiring [block]');
+    }
+    const shadowed = await check({
+      ...block,
+      'modules/demo/module.ts': "import { card } from './blocks/card.ts'; export function show(card: string) { return card; }",
+    });
+    expect(shadowed.violations.join(' ')).toContain('no-orphan-wiring [block]');
+    const good = await check({
+      ...block,
+      'modules/demo/views/ui.ts': "import { card as value } from '../blocks/card.ts'; export const render = () => value;",
+      'modules/demo/module.ts': "import { render } from './views/ui.ts'; export const module = { render };",
+    });
+    expect(good.ok).toBe(true);
+  });
+
+  it('MAN-232 flags missing concrete and empty wildcard export targets', async () => {
+    const broken = await check({
+      'modules/demo/package.json': JSON.stringify({ exports: { './slots/*': './slots/*.ts', './views/x': './views/x.ts' } }),
+      'modules/demo/slots/ghost.test.ts': 'export const ghost = 1;',
+    });
+    expect(broken.stats.semanticRatchets.fakeModuleExports).toBe(2);
   });
 
   it('blocks fake five-construct module exports', async () => {
@@ -167,8 +221,6 @@ describe('check-structure Gate v2', () => {
           './facts/a': './facts/a.ts',
           './slots/b': './slots/b.ts',
           './views/c': './views/c.ts',
-          './commands/d': './commands/d.ts',
-          './derivers/e': './derivers/e.ts',
           './blocks/f': './blocks/f.ts',
         },
       }),
@@ -178,6 +230,7 @@ describe('check-structure Gate v2', () => {
       'modules/demo/commands/d.ts': 'export const d = 4;',
       'modules/demo/derivers/e.ts': 'export const e = 5;',
       'modules/demo/blocks/f.ts': 'export const f = 6;',
+      'modules/demo/module.ts': "import { f } from './blocks/f.ts'; export const blocks = [f];",
     });
     expect(valid.ok).toBe(true);
     expect(valid.stats.semanticRatchets.fakeModuleExports).toBe(0);
@@ -458,14 +511,21 @@ describe('check-structure Gate v2', () => {
       'modules/demo/derivers/imported.ts': "import { defineDeriver } from '@mangekyo/kernel';\nexport default defineDeriver({ name: 'demo.importedDeriver', slot: 'demo.importedSlot' });",
       'modules/demo/views/reader.ts': "import deriver from '../derivers/imported.ts';\nexport const mounted = deriver;",
     });
-    expect(wiredDeriverImport.ok).toBe(true);
+    expect(wiredDeriverImport.ok).toBe(false);
+    expect(wiredDeriverImport.violations).toEqual([expect.stringContaining('private construct')]);
 
     const wiredDeriverPackageImport = await check({
       'modules/demo/package.json': '{"name":"@mangekyo/module-demo","exports":{"./derivers/imported":"./derivers/imported.ts"}}',
       'modules/demo/derivers/imported.ts': "import { defineDeriver } from '@mangekyo/kernel';\nexport default defineDeriver({ name: 'demo.importedDeriver', slot: 'demo.importedSlot' });",
       'runtime/demo/session.ts': "import deriver from '@mangekyo/module-demo/derivers/imported';\nexport const mounted = deriver;",
     });
-    expect(wiredDeriverPackageImport.ok).toBe(true);
+    // The reference is live for orphan detection, but both sides of this private import must fail.
+    expect(wiredDeriverPackageImport.ok).toBe(false);
+    expect(wiredDeriverPackageImport.violations).toEqual(expect.arrayContaining([
+      expect.stringContaining('private construct export'),
+      expect.stringContaining('runtime may not import a private construct'),
+    ]));
+    expect(wiredDeriverPackageImport.violations.some(v => v.includes('no-orphan-wiring'))).toBe(false);
 
     const orphanTool = await check({
       'executors/teaching/learning-tools.ts': "export const onDemandTools = ['ghost_unwired_tool'] as const;",
@@ -581,7 +641,7 @@ describe('check-structure Gate v2', () => {
       semanticRatchets: { fakeModuleExports: 1 },
     };
     const original = JSON.stringify(baseline, null, 2);
-    await withTempRepo({ [baselinePath]: original }, async root => {
+    await withTempRepo({ [baselinePath]: original, 'release-meta.json': '{"version":"1.0.0"}' }, async root => {
       const script = fileURLToPath(new URL('./check-structure.mjs', import.meta.url));
       const persisted = () => fs.readFile(path.join(root, baselinePath), 'utf8');
       const run = (...flags) => spawnSync(process.execPath, [script, root, '--update-ratchet', ...flags], {
@@ -606,6 +666,52 @@ describe('check-structure Gate v2', () => {
       const release = run('--release');
       expect(release.status).toBe(0);
       expect(JSON.parse(await persisted()).lineBudgets.surfacesWeb).toBe(50);
+    });
+  });
+
+  it('MAN-224 counts consecutive release intervals once and requires a ticket to reopen settled lines', async () => {
+    const baseline = {
+      version: 2,
+      lineBudgets: {
+        kernel: 5000, packagesContracts: 5000, packagesPresentationRuntime: 5000,
+        runtimeTotal: 5000, surfacesShared: 5000, surfacesWeb: 5000, modules: { demo: 5000 },
+      },
+    };
+    await withTempRepo({ 'scripts/ratchet-baselines.json': JSON.stringify(baseline) }, async root => {
+      const file = path.join(root, 'scripts/ratchet-release-history.json');
+      const release = async (version, count, reopen = []) => {
+        await fs.writeFile(path.join(root, 'release-meta.json'), JSON.stringify({ version }));
+        await fs.mkdir(path.join(root, 'modules/demo/views'), { recursive: true });
+        await fs.writeFile(path.join(root, 'modules/demo/views/a.ts'), 'export {};\n'.repeat(count));
+        return updateRatchetBaselines(root, { release: true, reopen });
+      };
+      const history = async () => JSON.parse(await fs.readFile(file, 'utf8'));
+      await updateRatchetBaselines(root);
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      await release('1.0.0', 200);
+      const first = await release('1.0.1', 195);
+      expect(first.baselines.lineBudgets.modules.demo).toBe(245);
+      await release('1.0.1', 195);
+      expect((await history()).releases).toHaveLength(2);
+      const second = await release('1.0.2', 185);
+      expect(second.settled).toContain('modules.demo');
+      expect(second.baselines.lineBudgets.modules.demo).toBe(245);
+      expect((await release('1.0.3', 80)).baselines.lineBudgets.modules.demo).toBe(245);
+      const before = await fs.readFile(file, 'utf8');
+      expect((await release('1.0.4', 70, ['modules.demo:bad'])).ok).toBe(false);
+      expect(await fs.readFile(file, 'utf8')).toBe(before);
+      const opened = await release('1.0.4', 70, ['modules.demo:MAN-224']);
+      expect(opened.baselines.lineBudgets.modules.demo).toBe(120);
+      expect(opened.settled).not.toContain('modules.demo');
+      expect((await history()).releases.at(-1).reopened).toEqual({ 'modules.demo': 'MAN-224' });
+      expect((await release('1.0.4', 70)).settled).not.toContain('modules.demo');
+      expect((await release('1.0.5', 50)).settled).not.toContain('modules.demo');
+      expect((await release('1.0.3', 50)).ok).toBe(false);
+      const broken = await history();
+      broken.releases.at(-1).actual.kernel = -1;
+      await fs.writeFile(file, JSON.stringify(broken));
+      expect((await release('1.0.5', 50)).ok).toBe(false);
+      expect(await history()).toEqual(broken);
     });
   });
 
@@ -636,6 +742,7 @@ describe('check-structure Gate v2', () => {
     await withTempRepo(
       {
         'scripts/ratchet-baselines.json': JSON.stringify(initialBaselines, null, 2),
+        'release-meta.json': '{"version":"1.0.0"}',
         'kernel/a.ts': lines(2000),
         'modules/demo/a.ts': lines(100),
         'runtime/companion/a.ts': lines(100),
@@ -727,6 +834,7 @@ describe('check-structure Gate v2', () => {
         expect('lineTargets' in persisted).toBe(false);
         expect('semanticTargets' in persisted).toBe(false);
 
+        await fs.writeFile(path.join(root, 'release-meta.json'), '{"version":"1.0.0"}');
         const release = await updateRatchetBaselines(root, { release: true });
         expect(release.ok).toBe(true);
         persisted = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
@@ -942,6 +1050,28 @@ describe('check-structure Gate v2', () => {
     expect(aliases.ok).toBe(false);
     expect(aliases.violations.filter(v => v.includes('forbidden runtime access "process.env"'))).toHaveLength(3);
     expect(aliases.violations.some(v => v.includes('forbidden runtime access "process.argv"'))).toBe(true);
+  });
+
+  it('MAN-205 detects a mutable host provider behind renamed public setters and getters', async () => {
+    const report = await check({
+      'runtime/host/core/context.ts': [
+        'let installed: Provider | undefined;',
+        'export function bindAdapter(next: Provider) { installed = next; }',
+        'export function activeAdapter() { if (!installed) throw new Error(); return installed; }',
+      ].join('\n'),
+      'runtime/host/core/consumer.ts': [
+        "import { bindAdapter as bind, activeAdapter } from './context.ts';",
+        "bind(next); activeAdapter();",
+      ].join('\n'),
+      'runtime/host/core/normal.ts': [
+        'export function createLocal() {',
+        '  let current: Provider | undefined;',
+        '  return { set(next: Provider) { current = next; }, get() { return current; } };',
+        '}',
+      ].join('\n'),
+    });
+    expect(report.stats.semanticRatchets.studioServiceLocatorCalls).toBe(2);
+    expect(report.violations.join(' ')).toContain('installed');
   });
 
   it('catches camelCase *Host files and service-locator import aliases', async () => {
@@ -1438,6 +1568,18 @@ describe('test-layer inversion gate (MAN-196)', () => {
     expect(sharedToModules.violations.some(v => v.includes('test-layer inversion shared -> modules'))).toBe(true);
   });
 
+  it('MAN-207 审计未解析的加载、模块目录与伪装成测试的上层实现', async () => {
+    const found = await check({
+      'kernel/src/load.test.ts': "const dir = new URL('../../modules/learner', import.meta.url); await loadModuleDirectory(dir);",
+      'modules/demo/views/runtime.test.mjs': 'await import(pathToModule);',
+      'surfaces/shared/example.test.ts': "import '../../modules/demo/fixtures/not-approved.ts';",
+      'modules/demo/exports.test.ts': "export * from '../../runtime/host/core/test/relay.ts';",
+    });
+    expect(found.stats.testLayerInversions).toBe(4);
+    expect(found.violations.join(' ')).toContain('non-literal');
+    expect(found.violations.join(' ')).toContain('kernel -> modules');
+  });
+
   it('allows downward test dependencies and fixture/helper targets', async () => {
     const downward = await check({
       'modules/plan/forecast.test.ts': "import { kernel } from '../../kernel/src/index.ts';\nimport { sandbox } from '../../executors/code-sandbox/index.ts';\nexport const x = kernel ?? sandbox;",
@@ -1449,7 +1591,7 @@ describe('test-layer inversion gate (MAN-196)', () => {
 
     const fixtureWhitelist = await check({
       'kernel/src/counterexample.test.ts': "import { load } from '../../runtime/host/companion/test/modules.ts';\nexport const x = load;",
-      'modules/plan/forecast.test.ts': "import { fixture } from '../../runtime/host/research/fixtures/retention.ts';\nexport const x = fixture;",
+      'modules/plan/forecast.test.ts': "import { fixture } from '../../runtime/host/companion/test/fixtures/correction-micro-variant.ts';\nexport const x = fixture;",
     });
     expect(fixtureWhitelist.ok).toBe(true);
     expect(fixtureWhitelist.stats.testFilesAudited).toBe(2);

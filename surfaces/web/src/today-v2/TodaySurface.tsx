@@ -299,7 +299,6 @@ export function TodaySurface({
   const locked = busyMode !== null || Boolean(issue.conceptId) || authoring.busy;
   const restRule = findRule('rest', d => d.date === plan.day);
   const roamRule = findRule('roam', d => d.date === plan.day);
-  const stormRule = findRule('storm', d => typeof d.date === 'string' && d.date <= plan.day && (!d.until || d.until >= plan.day));
   const roamActive = Boolean(plan.roamMode?.active || roamRule || mode === 'roam');
   const navigateTo = (href: string) => navigateHref(href, onNavigate);
   const restToday = () => applyRule({ kind: 'rest', date: plan.day });
@@ -664,8 +663,8 @@ export function TodaySurface({
             day={plan.day} timeZone={timeZone} offline={offline} preClassHook={plan.preClassHook ?? null}
             examQuiet={examQuiet}
             {...(plan.homeworkTriage ? { homeworkTriage: plan.homeworkTriage } : {})}
-            schoolStorm={plan.schoolStorm ?? null} stormRule={stormRule}
-            onRetractStorm={clearRule} onPlanChanged={reload} onCompanionHandoff={handoffToCompanion}
+            schoolStorm={plan.schoolStorm ?? null} schoolRules={plan.rules}
+            onRetractSchoolRule={clearRule} locked={locked} onPlanChanged={reload} onCompanionHandoff={handoffToCompanion}
           />
         )}
       </div>

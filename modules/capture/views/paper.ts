@@ -424,9 +424,9 @@ async function classroomParts(read: ReadContext, fact: FactSnapshot, issuance: S
 
 async function projectPaper(
   read: ReadContext, issuance: StoredIssuance, mode: 'current' | 'pinned', choosingEdition: boolean,
-  readExtraction = (read as BoundPaperRead)[paperExtraction],
+  readExtraction = (read as BoundPaperRead)[paperExtraction], pinned?: FactSnapshot,
 ) {
-  const fact = await read.fact(issuance.source.id, { mode: 'pinned', rev: issuance.source.rev });
+  const fact = pinned ?? await read.fact(issuance.source.id, { mode: 'pinned', rev: issuance.source.rev });
   if (fact.accessEpoch !== issuance.epoch || fact.ref.id !== issuance.source.id || fact.ref.rev !== issuance.source.rev) {
     throw new Error('原件发放版本或用途已变更。');
   }
@@ -452,7 +452,7 @@ async function projectPaper(
     printed: compact({
       issuanceId, title,
       pages: pdfSnapshot ? frozenPdfPages(pages, pdfSnapshot) : pages,
-      questionAnchors: pdfSnapshot ? pdfQuestionAnchors(pdfSnapshot) : paperQuestionAnchors(pages),
+      questionAnchors: paperQuestionAnchors(pages, pdfSnapshot),
       pageLayoutManifest: pdfSnapshot,
     }),
   };
@@ -476,8 +476,15 @@ async function storedPaperIssuance(read: ReadContext, id: ReturnType<typeof fact
   }
 }
 
+export async function readIssuedPaperBasis(read: ReadContext, id: FactId, stored?: FactSnapshot) {
+  const issue = await checkedPaperIssuance(stored ?? await read.fact(id, { mode: 'following' }), id);
+  const source = await read.fact(issue.source.id, { mode: 'pinned', rev: issue.source.rev });
+  const print = async (reader?: PaperExtractionReader) => (await projectPaper(read, issue, 'pinned', false, reader, source)).printed;
+  return { issue, source, print };
+}
+
 export async function openIssuedPaper(read: ReadContext, id: FactId, readExtraction?: PaperExtractionReader) {
-  return (await projectPaper(read, await checkedPaperIssuance(await read.fact(id, { mode: 'following' }), id), 'pinned', false, readExtraction)).printed;
+  return (await readIssuedPaperBasis(read, id)).print(readExtraction);
 }
 
 export async function projectNewPaper(read: ReadContext, issuance: PaperIssuance) {
@@ -633,29 +640,20 @@ export async function collectPaperWrites(
   return [{ kind: 'correct', id, expectedRev: run.ref.rev, data: paperRun({ ...prior, pages: [...prior.pages, entry] }) }];
 }
 
-function paperQuestionAnchors(pages: readonly PrintPage[]) {
-  const required = new Map<string, Set<number>>();
-  for (const page of pages) {
-    for (const { itemId } of page.pieces) {
-      if (itemId === null) continue;
-      const seen = required.get(itemId) ?? new Set<number>();
-      seen.add(page.number);
-      required.set(itemId, seen);
-    }
+function paperQuestionAnchors(pages: readonly PrintPage[], layout?: StoredIssuance['pdfSnapshot']) {
+  const items = new Map<string, { itemId: string; number: number; pages: Set<number> }>();
+  function add(page: number, itemId: string | null, number = items.size + 1) {
+    if (itemId === null) return;
+    const item = items.get(itemId) ?? { itemId, number, pages: new Set<number>() };
+    item.pages.add(page);
+    items.set(itemId, item);
   }
-  return [...required].map(([itemId, pageNumbers], index) => ({ itemId, number: index + 1, pages: [...pageNumbers] }));
-}
-
-function pdfQuestionAnchors(layout: NonNullable<StoredIssuance['pdfSnapshot']>) {
-  const items = new Map<string, { itemId: string; number: number; pages: number[] }>();
-  for (const { page, slots } of layout.pages) {
-    for (const { itemId, index } of slots) {
-      const item = items.get(itemId) ?? { itemId, number: index, pages: [] };
-      if (item.pages.at(-1) !== page) item.pages.push(page);
-      items.set(itemId, item);
-    }
+  if (layout) {
+    for (const { page, slots } of layout.pages) for (const slot of slots) add(page, slot.itemId, slot.index);
+  } else {
+    for (const page of pages) for (const piece of page.pieces) add(page.number, piece.itemId);
   }
-  return [...items.values()].sort((a, b) => a.number - b.number);
+  return [...items.values()].sort((a, b) => a.number - b.number).map(item => ({ ...item, pages: [...item.pages] }));
 }
 
 function frozenPdfPages(pages: readonly PrintPage[], layout: NonNullable<StoredIssuance['pdfSnapshot']>): readonly PrintPage[] {

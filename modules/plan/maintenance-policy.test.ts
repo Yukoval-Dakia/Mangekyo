@@ -195,3 +195,100 @@ describe('modules/plan budgetYellowProposals (MAN-113 Horvitz 注意力预算硬
     expect(mixed.dots).toEqual([]);
   });
 });
+
+describe('MAN-91/212 维护触发与实际动作', () => {
+  it('区分孤立、零库存和缺证，保留去重后方向、来源优先级与分数预算', () => {
+    const input = baseInput({
+      concepts: [mkConcept('a', { linkedQuestionCount: 0 }), mkConcept('b'), mkConcept('c')],
+      edges: [
+        { fromId: ' a ', toId: 'b', kind: 'custom' },
+        { fromId: 'a', toId: 'b', kind: 'custom' },
+        { fromId: 'c', toId: 'c', kind: 'related_to' },
+      ],
+      recentSignals: [
+        { id: 'low', kind: 'concept', title: '', excerpt: '第一条', tick: '1' },
+        { id: 'low', kind: 'concept', title: '重复', excerpt: '', tick: '100' },
+        { id: 'hi', kind: 'misconception', title: '高优先', excerpt: '', tick: '100' },
+      ],
+      lastRunTick: '100',
+    });
+    expect(buildMaintenanceContext(input)).toBeNull();
+    expect(buildMaintenanceContext({ ...input, edges: [] })?.trigger).toBe('idle_cruise');
+    const context = buildMaintenanceContext({
+      ...input, eventTrigger: 'material_ingested', lastRunAtMs: NOW,
+      textbookTarget: { title: '材料', reason: 'material', conceptIds: ['b'], sourceIds: ['low'] },
+    }, { maxSignals: 1 })!;
+    expect(context.trigger).toBe('new_signal');
+    expect(context.concepts.map(c => c.id)).toEqual(['b', 'c', 'a']);
+    expect(context.edges).toEqual([{ fromId: 'a', toId: 'b', kind: 'custom' }]);
+    expect(context.recentSignals).toEqual([{ id: 'low', kind: 'concept', title: '第一条', excerpt: '第一条' }]);
+    const question = { prompt: 'ABC', answer: '答', explanation: '析', rationale: '证' };
+    const edge = { fromId: 'a', toId: 'b', kind: 'related_to', rationale: '关联' } as const;
+    const plan = planMaintenanceActions({
+      shouldAct: true, rationale: '', suggestedEdges: [edge, edge, { ...edge, toId: 'c' }],
+      suggestedQuestions: [
+        { ...question, conceptId: 'b' }, { ...question, conceptId: 'a' }, { ...question, conceptId: 'a', prompt: ' abc ' },
+      ],
+    }, context, { maxEdges: 0.5, purpose: 'storage' });
+    expect(plan.edgeProposals).toMatchObject([{ payload: { purpose: 'storage' } }]);
+    expect(plan.questionDrafts.map(q => q.conceptId)).toEqual(['a']);
+    expect(plan.rejectedCount).toBe(4);
+  });
+
+  it('启动时拒绝越界来源后回退，保持目标顺序、拒绝计数与页自身见证', () => {
+    const context = buildMaintenanceContext(baseInput({
+      textbookTarget: { title: '目标', reason: 'goal', conceptIds: ['c-weak', 'c-err'], sourceIds: [] },
+      textbookPages: [{ id: 'p', title: '页', conceptIds: ['c-solid'] }],
+    }), { maxConcepts: 2 })!;
+    const page = { id: 'p', rev: 8, accessEpoch: '9' };
+    const update = { pageId: 'p', rationale: '补', changeSummary: '补充', suggestedAddition: '例题' };
+    const plan = planMaintenanceActions({
+      shouldAct: false, rationale: '', suggestedEdges: [],
+      suggestedPrepNote: { title: '备课', summary: '摘要', actionSteps: [], focusConceptIds: ['未知', '未知'] },
+      suggestedTextbookUpdates: [update, update],
+      suggestedTextbookPages: [{ title: '越界', mode: 'full', conceptIds: ['c-err'], sourceIds: ['x'], basis: '无效' }],
+    }, context, { pageUses: new Map([['p', page]]) });
+    expect(plan.textbookCreations).toMatchObject([{
+      dedupKey: 'no-goal:c-err,c-weak:full', conceptIds: ['c-weak', 'c-err'], title: '目标',
+    }]);
+    expect(plan.textbookUpdates).toMatchObject([{ pageUse: page, basis: [page] }]);
+    expect(plan.rejectedCount).toBe(5);
+  });
+});
+
+it('MAN-212 维护水位只计入适用事实，保留空信号目标、题卷标题、部分错误与页授权版本', () => {
+  const id = (suffix: string) => `01ARZ3NDEKTSV4RRFFQ69G5F${suffix}`;
+  const snap = indexRecordFlowSnapshot([
+    flowFact(id('01'), 'activity.studyGoal', '21', { text: '目标' }),
+    flowFact(id('02'), 'activity.workbookPaper', '30', { title: '力学卷' }),
+    flowFact(id('03'), 'activity.workbookAttempt', '20', {
+      paperId: id('02'), feedback: [{ questionId: 'a', result: 'correct' }, { itemId: 'b', result: 'partial' }],
+    }),
+    flowFact(id('04'), 'content.textbookPage', '10', { title: '力学页' }, 'companion', 3),
+    flowFact(id('05'), 'content.textbookPage', '40', { title: '已归档', archived: true }),
+    flowFact(id('06'), 'content.asset', '9', { kind: 'concept', title: '力学' }),
+    flowEdge(id('07'), '50', 'explains', 'textbookPage', id('04'), 'concept', id('06')),
+  ], []);
+  const input = extractMaintenanceInputFromFlow(snap, {
+    currentDate: '2026-11-24', nowMs: NOW, accessEpochs: new Map([[id('04'), '8']]),
+  });
+  expect(input.latestSignalTick).toBe('21');
+  expect(input.recentSignals.find(s => s.kind === 'attempt')).toMatchObject({
+    title: '力学卷', excerpt: '近期提交作答，发现 1 道待复盘/错题', tick: '20',
+  });
+  expect(input.textbookPages).toMatchObject([{ id: id('04'), rev: 3, accessEpoch: '8', conceptIds: [id('06')] }]);
+});
+
+it('MAN-212 新水位须有新鲜信号或有效页，缺失时间与无效时间沿用不同语义', () => {
+  const input = baseInput({
+    latestSignalTick: '11', concepts: [mkConcept('a'), mkConcept('b')],
+    edges: [{ fromId: 'a', toId: 'b', kind: 'related_to' }],
+  });
+  const signal = { kind: 'attempt' as const, id: 's', title: '卷', excerpt: '答' };
+  const page = { id: 'p', title: '教材', conceptIds: ['a'] };
+  expect(buildMaintenanceContext(input)).toBeNull();
+  expect(buildMaintenanceContext({ ...input, recentSignals: [{ ...signal, tick: '??' }] })).toBeNull();
+  expect(buildMaintenanceContext({ ...input, recentSignals: [signal] })?.trigger).toBe('new_signal');
+  expect(buildMaintenanceContext({ ...input, textbookPages: [page] })?.trigger).toBe('new_signal');
+  expect(buildMaintenanceContext({ ...input, textbookPages: [{ ...page, conceptIds: ['ghost'] }] })).toBeNull();
+});

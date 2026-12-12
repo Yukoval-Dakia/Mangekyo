@@ -16,10 +16,10 @@ import {
 import { runEffect } from '@mangekyo/kernel/host-api';
 import { enqueueWork } from '@mangekyo/kernel/host-api';
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
-import publicLinkDeriver from '@mangekyo/module-capture/derivers/public-link';
 import {
   consumePublicLink, openPublicLink, publicLinkTextLimit, publicLinkWorkKey,
-  type PublicLinkReadRequest, type PublicLinkTransport,
+  publicLinkDeriver as linkName, publicLinkSlot, publicLinkVersion,
+  type PublicLinkReadRequest, type PublicLinkTransport, type PublicLinkValue,
 } from '@mangekyo/module-capture/views/public-link';
 import { captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { intakeDocument, intakeDocumentPages, maxIntakePhotoPages } from '@mangekyo/module-capture/views/intake-document';
@@ -33,7 +33,7 @@ import { revision } from '@mangekyo/module-content/views/parse';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointFactId, endpointRequestId, RequestError, requestError, sendJson, submittedWatermark } from '../core/endpoint-kit.ts';
-import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
+import { loadedDeriver, stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
 import { listErasureRequests, openIntakeObjects } from '../core/intake-lifecycle.ts';
 import { createBusSurfaceRoutePack } from './bus-surface.ts';
 import type { openIqdb } from './iqdb.ts';
@@ -90,6 +90,9 @@ export async function handlePublicLinkRead(
   const source = fact.type === captureSourceType ? sourceEnvelope(fact.value) : null;
   if (source?.kind !== 'url' || !source.url) throw requestError(400, '目标原件不是公开链接。');
   await assertPublicUrl(source.url);
+  const publicLinkDeriver = loadedDeriver<
+    PublicLinkReadRequest, PublicLinkReadRequest & { readonly receipts?: readonly EffectReceipt[] }, PublicLinkValue
+  >(await studioModule('capture'), `${linkName}@${publicLinkVersion}`, publicLinkSlot);
   const basis: PublicLinkReadRequest = {
     intent: 'read-link', learner, requestId, target: { id: fact.ref.id, rev: fact.ref.rev },
     accessEpoch: fact.accessEpoch, purpose, recipient: transport.recipient,

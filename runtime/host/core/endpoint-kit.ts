@@ -5,7 +5,6 @@ import {
   canonicalJsonString,
   commandId,
   isFactUnavailable,
-  recipientId as makeRecipientId,
   type Db,
   type DbTransaction,
   type ExternalSourceCheck,
@@ -25,8 +24,8 @@ import { QuestionAuthoringError } from '@mangekyo/module-content/views/question-
 import { TextbookAuthoringNotFoundError, TextbookAuthoringValidationError } from '@mangekyo/module-content/views/textbook-authoring';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { clientRequest, RequestError, submittedWatermark } from '@mangekyo/module-capture/views/request';
+import { createStudioExternalSourceGuard, externalSourceRecipient } from './external-source-host.ts';
 import {
-  createExternalSourceGuard,
   type ExternalSourceGuardPort,
   type ExternalSourceRecipient,
   type RoutePack,
@@ -59,10 +58,9 @@ export type EndpointFailure = EndpointFailureRecord;
 type GuardedEndpoint<Tx, Result> = (tx: Tx, check: ExternalSourceCheck) => Promise<Result>;
 
 const TRANSIENT_PROVIDER_CODES = new Set(['model_unavailable', 'provider_unavailable', 'provider_configuration', 'provider_timeout']);
-const guardFor = (db: Db, sourceGuard?: ExternalSourceGuardPort) => sourceGuard ?? createExternalSourceGuard(db);
+const guardFor = (db: Db, sourceGuard?: ExternalSourceGuardPort) => sourceGuard ?? createStudioExternalSourceGuard(db);
 
-export const externalSourceRecipient = (id?: string, maySend: (fact: FactSnapshot) => boolean = () => true): ExternalSourceRecipient =>
-  id ? Object.assign(maySend, { recipientId: makeRecipientId(id) }) : maySend;
+export { externalSourceRecipient };
 export const requestError = (status: number, message: string, code?: string) => new RequestError(status, message, code);
 export const isRequestError = (error: unknown) => error instanceof RequestError;
 export const endpointFactId = (value: string, label: string): FactId => {

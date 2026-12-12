@@ -128,15 +128,6 @@ async function queryGraphNodesLane(
   return [...await queryRetrievalIndexText(asReadTx(tx), { mode: 'graph', now, held, nodeIds, limit: 32 })];
 }
 
-/** Lane T: Index-backed stratified temporal uniform window sampling (0-3d / 3-14d / >14d via retrieval_current_tier_idx). */
-async function queryTemporalLane(
-  tx: RetrievalTransaction,
-  now: Date,
-  held: readonly string[],
-): Promise<IndexCandidate[]> {
-  return [...await queryRetrievalIndexText(asReadTx(tx), { mode: 'temporal', now, held })];
-}
-
 type RawCognitionSlot = { readonly value: unknown; readonly manifest: unknown };
 
 /** Staleness-Aware Read Guard: O(1) learner clock fast-path + exact raw-fact fallback + effective cognition@6.1 slots. */
@@ -230,7 +221,7 @@ export async function recallStudyCandidates(
   const [semanticRes, lexicalRaw, temporalRaw, staleness] = await Promise.all([
     querySemanticLane(tx, now, heldArr, ports.embedding, pgvec),
     queryLexicalLane(tx, input.query, now, heldArr),
-    queryTemporalLane(tx, now, heldArr),
+    queryRetrievalIndexText(asReadTx(tx), { mode: 'temporal', now, held: heldArr }),
     checkStalenessAndRawFallback(tx, now, heldArr, input.anchors),
   ]);
 
@@ -341,6 +332,14 @@ export async function recallStudyCandidates(
       .map(entry => entry.row);
   }
   const r3 = await openList(r3Candidates.slice(0, 48), 10);
+  // R3 also includes lexical fallback. Its hydrated candidate may have been cached by R1/R2.
+  const vectorMatches = r3.flatMap(candidate => {
+    const { factRef: ref } = candidate.point;
+    if (!ref || opened.get(ref.id) !== candidate) return [];
+    const row = semanticRows.find(r => r.id === ref.id && r.rev === ref.rev);
+    if (!row || row.cosine == null || !Number.isFinite(row.cosine) || row.cosine <= 0) return [];
+    return candidate.witnesses.filter(w => w.id === row.id && w.rev === row.rev && w.epoch === row.epoch && w.type === row.type);
+  });
 
   // Lane T (R4): Stratified Temporal Window + Staleness-Aware Fresh Raw Facts
   const r4 = await openList([...freshRawRows, ...temporalRows], 10);
@@ -354,6 +353,7 @@ export async function recallStudyCandidates(
     graph: graph.graph,
     ppr: { steps: graph.ppr.steps, damping: graph.ppr.damping, massSum: graph.ppr.massSum, maxRowSumError: graph.ppr.maxRowSumError },
     hnswUsed: semanticRes.hnswUsed,
+    vectorMatches,
     staleFallbackUsed: staleness.staleFallbackUsed,
     watermark: [staleness.watermark] as readonly StalenessWatermark[],
     items: ranked.map(({ candidate, channels }) => ({

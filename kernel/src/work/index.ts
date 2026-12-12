@@ -1,3 +1,4 @@
+import { markSlotFailed } from '../commands/fact-queries.ts';
 import { queryOne, queryRows } from '../db/insert.ts';
 import { lockLearner } from '../db/learner.ts';
 import type { Db, DbQuery, DbTransaction } from '../db/types.ts';
@@ -104,8 +105,5 @@ export const finishWork = (db: Db, ref: WorkRef, accept?: WorkAcceptance) => clo
 export const failWork = (db: Db, ref: WorkRef, recordFailure?: WorkAcceptance) => closeWork(db, ref, 'blocked', recordFailure);
 export const cancelWork = (db: Db, ref: WorkRef, accept?: WorkAcceptance) => closeWork(db, ref, 'cancelled', accept);
 export const blockRoutedWork = (db: Db, ref: WorkRef, code: string, reason: string) =>
-  failWork(db, ref, async (tx, _tick, work) => {
-    await tx.query('UPDATE slot_state SET last_error=$4 WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3', [
-      tx.learner, work.slotType, work.slotKey, JSON.stringify({ status: 'blocked', code, reason }),
-    ]);
-  });
+  failWork(db, ref, (tx, _tick, work) =>
+    markSlotFailed(tx, work.slotType, work.slotKey, { status: 'blocked', code, reason }));

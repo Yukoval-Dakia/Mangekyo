@@ -1,3 +1,4 @@
+import { requireObj, parseRevision } from './faculty-parse.ts';
 import { factId, type FactId, type FactWrite, type ReadContext, type Revision } from '@mangekyo/kernel';
 
 export const carePauseType = 'companion.carePause';
@@ -22,10 +23,7 @@ const inactiveStatus: CarePauseStatus = Object.freeze({
   revision: 0 as Revision,
 });
 
-function object(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('暂停状态格式无效。');
-  return value as Record<string, unknown>;
-}
+const object = (value: unknown) => requireObj(value, '暂停状态格式无效。');
 
 function instant(value: unknown): string {
   if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) throw new Error('暂停到期时间无效。');
@@ -39,20 +37,13 @@ export function carePauseValue(value: unknown) {
 }
 export type CarePauseValue = ReturnType<typeof carePauseValue>;
 
-function revision(value: unknown, minimum = 1): Revision {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum)
-    throw new Error('暂停状态版本无效。');
-  return value as Revision;
-}
+const revision = (value: unknown, minimum = 1) => parseRevision(value, minimum, '暂停状态版本无效。');
 
 export async function readCarePause(read: ReadContext, id: FactId, now = Date.now()): Promise<CarePauseStatus> {
   const fact = await read.fact(id, { mode: 'following' }).catch(() => null);
   if (!fact) return inactiveStatus;
   const value = carePauseValue(fact.value);
-  const expiresAtMs = Date.parse(value.expiresAt);
-  return value.active && expiresAtMs > now
-    ? { active: true, scope: carePauseScope, expiresAt: value.expiresAt, revision: fact.ref.rev }
-    : { active: false, scope: carePauseScope, expiresAt: value.expiresAt, revision: fact.ref.rev };
+  return { ...value, active: value.active && Date.parse(value.expiresAt) > now, revision: fact.ref.rev };
 }
 
 export function pauseCareInput(value: unknown) {
