@@ -202,8 +202,6 @@ describe('check-structure Gate v2', () => {
           './facts/a': './facts/a.ts',
           './slots/b': './slots/b.ts',
           './views/c': './views/c.ts',
-          './commands/d': './commands/d.ts',
-          './derivers/e': './derivers/e.ts',
           './blocks/f': './blocks/f.ts',
         },
       }),
@@ -494,14 +492,21 @@ describe('check-structure Gate v2', () => {
       'modules/demo/derivers/imported.ts': "import { defineDeriver } from '@mangekyo/kernel';\nexport default defineDeriver({ name: 'demo.importedDeriver', slot: 'demo.importedSlot' });",
       'modules/demo/views/reader.ts': "import deriver from '../derivers/imported.ts';\nexport const mounted = deriver;",
     });
-    expect(wiredDeriverImport.ok).toBe(true);
+    expect(wiredDeriverImport.ok).toBe(false);
+    expect(wiredDeriverImport.violations).toEqual([expect.stringContaining('private construct')]);
 
     const wiredDeriverPackageImport = await check({
       'modules/demo/package.json': '{"name":"@mangekyo/module-demo","exports":{"./derivers/imported":"./derivers/imported.ts"}}',
       'modules/demo/derivers/imported.ts': "import { defineDeriver } from '@mangekyo/kernel';\nexport default defineDeriver({ name: 'demo.importedDeriver', slot: 'demo.importedSlot' });",
       'runtime/demo/session.ts': "import deriver from '@mangekyo/module-demo/derivers/imported';\nexport const mounted = deriver;",
     });
-    expect(wiredDeriverPackageImport.ok).toBe(true);
+    // The reference is live for orphan detection, but both sides of this private import must fail.
+    expect(wiredDeriverPackageImport.ok).toBe(false);
+    expect(wiredDeriverPackageImport.violations).toEqual(expect.arrayContaining([
+      expect.stringContaining('private construct export'),
+      expect.stringContaining('runtime may not import a private construct'),
+    ]));
+    expect(wiredDeriverPackageImport.violations.some(v => v.includes('no-orphan-wiring'))).toBe(false);
 
     const orphanTool = await check({
       'executors/teaching/learning-tools.ts': "export const onDemandTools = ['ghost_unwired_tool'] as const;",

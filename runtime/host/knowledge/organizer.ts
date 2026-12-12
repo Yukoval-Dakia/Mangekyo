@@ -48,10 +48,9 @@ import {
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '@mangekyo/module-plan/views/asymmetric-recipe';
 import { applyCampaignPhaseGate } from '@mangekyo/module-plan/views/campaign-arc';
 import { projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnReceipt } from '@mangekyo/module-plan/views/campaign-and-micro';
-import saveRule from '@mangekyo/module-plan/commands/save-rule';
-import setGoalStatus from '@mangekyo/module-plan/commands/set-goal-status';
+import type { GatherContext, Tick } from '@mangekyo/kernel';
 import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
-import planTodayDeriver from '@mangekyo/module-plan/derivers/today';
+import todaySlot from '@mangekyo/module-plan/slots/today';
 import { deriveExamTaper, examTaperReviewTopics, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
 import type { GoalStatus } from '@mangekyo/module-plan/views/goal-values';
 import {
@@ -71,7 +70,8 @@ import {
   resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
 } from '@mangekyo/module-plan/views/today-extras';
 import {
-  projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration, type PlanCandidate,
+  planTodayDeriver as todayName, projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates,
+  todayDuration, type PlanCandidate, type TodayInput, type planToday,
 } from '@mangekyo/module-plan/views/today';
 import { applyTriageToCandidates } from '@mangekyo/module-plan/views/triage-policy';
 import {
@@ -86,7 +86,9 @@ import type { WorkspaceWitness } from '../core/context.ts';
 import {
   clientRequest, endpointCommand, endpointRequestId, isRequestError, openStudioEndpointHost, RequestError, requestError,
 } from '../core/endpoint-kit.ts';
-import { parseRequest, purpose, purposeReader, studioHost, studioLearner, studioModule } from '../core/identity.ts';
+import {
+  loadedCommandSchema, loadedDeriver, parseRequest, purpose, purposeReader, studioHost, studioLearner, studioModule,
+} from '../core/identity.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { createLearnerContextAssembler } from './learner-context.ts';
 import { readKnowledgeSources, type SourceAccess, type WorkspaceSourceRecipient } from './source-read.ts';
@@ -155,6 +157,11 @@ export function openOrganizer(
   carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> },
   noModel?: () => Promise<boolean>, now = () => new Date().toISOString(),
 ) {
+  const saveRule = loadedCommandSchema(plan, 'plan.saveRule');
+  const setGoalStatus = loadedCommandSchema(plan, 'plan.setGoalStatus');
+  const planTodayDeriver = loadedDeriver<
+    (ctx: GatherContext) => Promise<TodayInput>, TodayInput & { observedThrough: Tick }, ReturnType<typeof planToday>
+  >(plan, `${todayName}@1`, todaySlot.type);
   const host = openStudioEndpointHost(db);
   const strategic = openStrategicAlignment(db, { now });
   const access = { callerPurpose: storagePurpose, maySend: () => true };

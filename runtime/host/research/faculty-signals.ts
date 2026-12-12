@@ -4,7 +4,7 @@ import { gatherSnapshot } from '@mangekyo/kernel/host-api';
 import {
   createAuthorizedFactReader, createPropagationHooks, derivationId, factId, listFactIds, readAvailable,
   readEffectiveDerivation, revalidateManifest, storeSettledValue,
-  type Db, type DbTransaction, type DurableJobManager, type FactId, type Json, type Revision,
+  type Db, type DbTransaction, type DurableJobManager, type FactId, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
@@ -17,14 +17,16 @@ import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import { blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
-import modelCompetitionDeriverImpl, {
-  type ModelCompetitionAttemptRef, type ModelCompetitionGatherData,
-} from '@mangekyo/module-learner/derivers/model-competition';
-import { isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
+import type {
+  ModelCompetitionAttemptRef, ModelCompetitionGatherData, ModelCompetitionGatherKey,
+} from '@mangekyo/module-learner/views/model-competition-engine';
+import {
+  isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType, type ModelCompetitionValue,
+} from '@mangekyo/module-learner/views/model-competition';
 import type { RecurringErrorEvidence, RecurringErrorItemRef } from '@mangekyo/module-learner/views/recurring-error-cluster';
 import modelCompetitionSlot from '@mangekyo/module-learner/slots/model-competition';
 import type { PreSubmitPitfallRuleCandidate, WorkbookPreSubmitAuthority } from '../knowledge/workbook-pre-submit.ts';
-import { stableId, studioHost, studioLearner } from '../core/identity.ts';
+import { loadedDeriver, stableId, studioHost, studioLearner, studioModule } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { openKnowledgeEdge } from '../knowledge/source-read.ts';
 import {
@@ -458,13 +460,17 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
         }
         return [...byConcept.entries()].map(([conceptId, map]) => ({ conceptId, attemptRefs: [...map.values()] }));
       });
+      if (stopped || !plan.length) return derivedConcepts;
+      const competition = loadedDeriver<ModelCompetitionGatherKey, ModelCompetitionGatherData, ModelCompetitionValue>(
+        await studioModule('learner'), modelCompetitionDeriver, modelCompetitionType,
+      );
       for (const item of plan) {
         if (stopped || !item.attemptRefs.length) continue;
         const { manifest, plan: gathered } = await gatherSnapshot(db, { learner: studioLearner, purpose: storagePurpose }, ctx =>
-          modelCompetitionDeriverImpl.gather(ctx, { conceptId: item.conceptId, attemptRefs: item.attemptRefs }),
+          competition.gather(ctx, item),
         );
         if (gathered.kind !== 'input') continue;
-        const outcome = await modelCompetitionDeriverImpl.derive(gathered.data as ModelCompetitionGatherData);
+        const outcome = await competition.derive(gathered.data as ModelCompetitionGatherData);
         if (outcome.kind !== 'value') continue;
         const accepted = modelCompetitionSlot.accept?.({ learner: studioLearner }, outcome, null);
         if (accepted && !accepted.ok) continue;
@@ -475,7 +481,7 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
           await tx.withLearnerWrite(tick => storeSettledValue(tx, tick, {
             kind: 'publish', previous: prev ? derivationId(prev.id) : null, slotType: modelCompetitionType, key: item.conceptId,
             id: derivationId(stableId('model-competition', item.conceptId, tick)), deriver: modelCompetitionDeriver,
-            scope: { conceptId: item.conceptId }, value: outcome.value as unknown as Json, manifest,
+            scope: { conceptId: item.conceptId }, value: outcome.value, manifest,
           }, propagation));
           return true;
         });

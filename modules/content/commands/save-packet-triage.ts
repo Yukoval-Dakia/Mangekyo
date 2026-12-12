@@ -1,17 +1,14 @@
 import { defineCommand, factId, type FactWrite, type Json } from '@mangekyo/kernel';
 import { findFact } from '../views/parse.ts';
 import {
-  allTriagedItems, packetTriageType, parsePacketTriageRecord, savePacketTriageCommand, type PacketTriageRecord,
+  allTriagedItems, packetTriageType, parsePacketTriageRecord, savePacketTriageCommand,
+  type PacketTriageRecord, type SavePacketTriageInput,
 } from '../views/packet-triage.ts';
 
-type SaveTriage = { readonly id: string } & (
-  | Pick<PacketTriageRecord, 'base' | 'freshness'>
-  | { readonly itemId: string; readonly decision: 'keep' | 'skip' }
-);
 export default defineCommand({
   type: savePacketTriageCommand, requiredPurpose: 'storage', destructive: true,
-  schema: { parse(input: unknown): SaveTriage {
-    const change = input as SaveTriage;
+  schema: { parse(input: unknown): SavePacketTriageInput {
+    const change = input as SavePacketTriageInput;
     factId(change.id);
     if ('base' in change) parsePacketTriageRecord({ ...change, overrides: {} });
     else if (!change.itemId || (change.decision !== 'keep' && change.decision !== 'skip')) throw new Error('划题选择无效。');

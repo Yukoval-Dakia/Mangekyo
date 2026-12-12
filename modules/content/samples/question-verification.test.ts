@@ -2,12 +2,13 @@ import { derivationId, factId, learnerId, type FactId, type FactSnapshot, type J
 import { expect, it } from 'vitest';
 import { checkQuestionTeachingSources } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionForRelease as openReleaseContract } from '@mangekyo/module-content/views/question-release';
-import { questionMetaMethodVersion, settle as settleQuestionMeta } from '../derivers/question-meta/effects.ts';
-import { questionEffectResult as questionMetaEffectResult } from '../views/question-effects.ts';
+import { gather as gatherQuestionMeta, settle as settleQuestionMeta } from '@mangekyo/module-content/views/question-meta-effects';
+import questionMeta from '../derivers/question-meta.ts';
+import { questionEffectResult, type QuestionExecution } from '../views/question-effects.ts';
+import { questionMetaDraftId, questionMetaDraftType } from '../views/question-state.ts';
 import {
   gather, openQuestionForRelease, questionVerificationEffectResult, settle, type QuestionVerificationEffectReceipt,
 } from '../views/question-verification.ts';
-import type { QuestionExecution } from '../views/question-effects.ts';
 import { bindFixtureVerifiers, localVerificationExecution, numericQuestion } from './fixtures/question.ts';
 
 const learner = learnerId('01KFS4AAA00000000000000000');
@@ -73,14 +74,24 @@ it('matches unordered ledger receipts to the sealed owner, step, method, and ful
   }
 });
 
-it('accepts a gardening receipt without a verification module identity', () => {
-  const question = { id, rev, type: 'content.asset', epoch };
-  const gardening={methodVersion:questionMetaMethodVersion,question,metadata:question,sources:[{ref:'statement',basis:question}]};
-  const request = { stepKey: 'garden', label: 'question-meta-gardening', input: { gardening } };
-  const draft = { id, expectedRev: rev, append_metadata: null, basis: [], sticky: false };
-  const sealed = { id: ownerId, plan: { kind: 'input' as const, data: { draft, gardening }, effects: [request] } };
-  const result=questionMetaEffectResult('gardening-invocation',{solutions:[{method:'直接相加',explanation:'把 2 和 3 相加。',source_ref:'statement'}],});
-  expect(settleQuestionMeta(sealed,[{ownerId,request,state:'done',result}])).toMatchObject({value:{gardening:{status:'suggestions'},solutions:[{method:'直接相加',verification:'unverified'}],}});
+it('keeps gardening pending until a bound receipt arrives, without requiring a verifier identity', async () => {
+  const question = fact(id, 'content.asset', assessment);
+  const draft = fact(await questionMetaDraftId(question.ref), questionMetaDraftType, {
+    id, expectedRev: rev, append_metadata: null, basis: [], sticky: false,
+  });
+  const read = { ...readFacts(target => target === id ? question : draft), slot: unused, range: unused };
+  const plan = await gatherQuestionMeta({ learner, read, snapshotTick: epoch }, { id, rev });
+  const sealed = { id: ownerId, plan };
+  const pending = { value: { gardening: { status: 'needs-review' }, solutions: [] } };
+  expect(await questionMeta.derive(plan.data)).toMatchObject(pending);
+  expect(settleQuestionMeta(sealed, [])).toMatchObject(pending);
+  const result = questionEffectResult('gardening-invocation', {
+    solutions: [{ method: '直接相加', explanation: '把 2 和 3 相加。', source_ref: plan.data.gardening!.sources[0]!.ref }],
+  });
+  const receipt = { ownerId, request: plan.effects[0]!, state: 'done' as const, result };
+  expect(settleQuestionMeta(sealed, [receipt])).toMatchObject({
+    value: { gardening: { status: 'suggestions' }, solutions: [{ method: '直接相加', verification: 'unverified' }] },
+  });
 });
 
 it('projects only designated prompt and known shared material and blocks unclassified inputs', async () => {

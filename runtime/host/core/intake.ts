@@ -14,7 +14,8 @@ import {
 import { gradeIntakeView } from '@mangekyo/module-activity/views/captured-paper-grade-view';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { runEffect, type WorkRef } from '@mangekyo/kernel/host-api';
-import capturedPaperGrade from '@mangekyo/module-activity/derivers/captured-paper-grade';
+import gradeSlot from '@mangekyo/module-activity/slots/captured-paper-grade';
+import type { CapturedPaperGrades, deriveCapturedPaperGrade } from '@mangekyo/module-activity/views/captured-paper-grade';
 import * as intakeOps from '@mangekyo/module-capture/views/intake-operations';
 import {
   buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards, type IntakeWorkbookSelection,
@@ -39,7 +40,7 @@ import { materialType } from '@mangekyo/module-content/views/text-material';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { IntakePaperIngestor } from './context.ts';
 import { readHttpBody, sendHttpJson } from './http-kit.ts';
-import { parseRequest, stableId, studioHost, studioLearner, ulidPattern } from './identity.ts';
+import { loadedDeriver, parseRequest, stableId, studioHost, studioLearner, studioModule, ulidPattern } from './identity.ts';
 import {
   completeIntakeWorkCommand, digest, enqueueIntakeWork, intakeCaptureId, intakeIdFor, openIntakeLifecycle,
   openIntakeObjects, readPendingIntakeWork, runPendingIntakeWork, sameIntakeWorkSnapshot, StoppedIntakeWork,
@@ -117,13 +118,17 @@ export function openIntake(
       bound,
       runtime,
     );
-  const readGrades = createSettledDerivation(db, { learner: studioLearner, purpose: intakePurpose }, capturedPaperGrade);
-  const grades = (documentId: ReturnType<typeof intakeIdFor>, rev: number) =>
-    readGrades(
+  const grades = async (documentId: FactId, rev: number) => {
+    const deriver = loadedDeriver<{ documentId: FactId }, Parameters<typeof deriveCapturedPaperGrade>[0], CapturedPaperGrades>(
+      await studioModule('activity'), 'activity/captured-paper-grade@1', gradeSlot.type,
+    );
+    const readGrades = createSettledDerivation(db, { learner: studioLearner, purpose: intakePurpose }, deriver);
+    return readGrades(
       documentId,
       { documentId },
       v => v.intake.rev === rev && (v.items.length > 0 || v.references.length > 0 || Boolean(v.process?.length)),
     );
+  };
 
   const factsFor = (materialId: string, watermark?: string) => {
     const id = factId(materialId);

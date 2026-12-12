@@ -1,5 +1,5 @@
 import { commandId, isJson, type CommandId, type CommandReceipt, type FactId, type Json, type LearnerId, type ReadContext, type Revision } from '@mangekyo/kernel';
-import { bindGroupUndoJournal, nestedCommandInput, type UndoJournal } from '@mangekyo/module-content/commands/textbook/undo-journal';
+import { bindGroupUndoJournal, nestedCommandInput, type UndoJournal } from '@mangekyo/module-content/views/textbook-undo-journal';
 import { isPlainObject, jsonDeepEqual } from '@mangekyo/module-content/views/parse';
 import { changesTextbookPosition, groupTextbookEdits, parseTextbookRevision, type TextbookRevision } from '@mangekyo/module-content/views/textbook-edits';
 import { textbookPageFrom, type TextbookReadContext } from '@mangekyo/module-content/views/textbook-page';
@@ -88,15 +88,16 @@ export async function undoTextbookReceipt(scope: TextbookUndoScope, {
       const before = textbookPageFrom(await read.fact(page, { mode: 'pinned', rev: priorRev }));
       const saved = textbookPageFrom(await read.fact(page, { mode: 'pinned', rev: applied.rev }));
       const basisChanged = !jsonDeepEqual(before.basis, saved.basis);
-      const pruneGroupBasis = basisChanged && Boolean(scope.revisionCommands) && (confirmedGroup || (edits.length > 1 && !!revision.basis?.length));
-      if (pruneGroupBasis) {
+      if (basisChanged) {
+        const groupBasis = confirmedGroup || (edits.length > 1 && !!revision.basis?.length);
+        if (!groupBasis || !scope.revisionCommands) throw new Error('教材差异的依据已合入后续版本。');
         bindRead = bindGroupUndoJournal({
           learner, id: page, expectedRev: head.ref.rev, appliedRev: applied.rev, blockIds, ...(confirmedGroup ? {} : { revision }),
-        }, scope);
-      } else if (basisChanged) throw new Error('教材差异的依据已合入后续版本。');
+        }, { recorded, revisionCommands: scope.revisionCommands.bind(scope) });
+      }
       input = {
         id: page, expectedRev: head.ref.rev, priorRev, appliedRev: applied.rev, blockIds,
-        ...(pruneGroupBasis ? { pruneGroupBasis: true } : {}),
+        ...(bindRead ? { pruneGroupBasis: true } : {}),
         moveBlockIds: edits.filter(changesTextbookPosition).map(edit => edit.blockId),
       };
     }

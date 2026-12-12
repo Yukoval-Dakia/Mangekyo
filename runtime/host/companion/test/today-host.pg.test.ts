@@ -1,11 +1,11 @@
 import { expect, vi } from 'vitest';
-import todayDeriver from '@mangekyo/module-plan/derivers/today';
+import { planTodayDeriver } from '@mangekyo/module-plan/views/today';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { openCarePause } from '../../core/care-pause.ts';
-import { stableId } from '../../core/identity.ts';
+import { loadedDeriver, stableId } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { seedRubricAssessment, studioPgTest } from './fixtures/studio-pg.ts';
@@ -67,6 +67,7 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
   });
 
   const snapshots = vi.spyOn(db, 'snapshot');
+  const todayDeriver = loadedDeriver(plan, `${planTodayDeriver}@1`, 'plan.today');
   const derive = vi.spyOn(todayDeriver, 'derive');
   try {
     expect(examToday.examTaper?.pocketTopics).toEqual(['订正卷']);

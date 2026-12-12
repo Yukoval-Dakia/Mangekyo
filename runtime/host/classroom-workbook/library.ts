@@ -4,7 +4,6 @@ import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
 import { materialType, textMaterial } from '@mangekyo/module-content/views/text-material';
-import vocabCueDeriver from '@mangekyo/module-learner/derivers/vocab-cue';
 import * as vc from '@mangekyo/module-learner/views/vocab-cue';
 import * as vcv from '@mangekyo/module-learner/views/vocab-cue-values';
 import { goalType, setStudyGoal, studyGoal } from '@mangekyo/module-plan/views/goal-values';
@@ -31,6 +30,9 @@ export function openVocabCueHost(
   hooks: k.CommandHooks = hc.createStudioCommandHooks(),
   options?: { readonly beforePublish?: () => Promise<void> },
 ) {
+  const vocabCueDeriver = hc.loadedDeriver<vcv.VocabCueSlotKey, vcv.VocabCueGatherData, vc.VocabCueReading>(
+    learner, `${vcv.vocabCueDeriver}@1`, vcv.vocabCueSlotType,
+  );
   const host = hc.openStudioEndpointHost(db);
   const invalid = (status: number, message: string): never => {
     throw hc.requestError(status, message);

@@ -5,8 +5,8 @@ import { evolveGraphCommand, splitConceptHierarchyEdgeId } from '../../../../mod
 import { createKnowledgeEdgeCommand, openKnowledgeEdgeRevision, walkKnowledgeEdges } from '../../../../modules/content/views/knowledge-edge.ts';
 import { openKnowledgeEntity, openKnowledgeName } from '../../../../modules/content/views/knowledge-entity.ts';
 import { buildAuthoredQuestionCommands } from '../../../../modules/content/views/question-authoring.ts';
-import { gather, questionMetaDeriver, settle } from '../../../../modules/content/derivers/question-meta/effects.ts';
-import { questionEffectResult as questionMetaEffectResult } from '../../../../modules/content/views/question-effects.ts';
+import { gather, questionMetaDeriver, settle } from '@mangekyo/module-content/views/question-meta-effects';
+import { questionEffectResult as questionMetaEffectResult } from '@mangekyo/module-content/views/question-effects';
 import { openQuestionMetaDraft, questionKey, questionMetaType } from '../../../../modules/content/views/question-state.ts';
 import { proposeQuestionMetaCommand, saveQuestionCommand } from '../../../../modules/content/views/question-writes.ts';
 import graph from '../../../../modules/content/samples/graph-evolution.json' with { type: 'json' };

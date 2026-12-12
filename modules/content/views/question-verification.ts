@@ -23,6 +23,7 @@ export { openQuestionForRelease, questionVerificationKey, questionVerificationMe
 export type { QuestionVerification, QuestionVerificationBasis } from './question-state.ts';
 export { questionVerificationEffectResult } from './question-effects.ts';
 export type { QuestionEffectReceipt as QuestionVerificationEffectReceipt } from './question-effects.ts';
+export const questionVerificationDeriver = 'content/question-verification';
 
 type QuestionVerificationPlanData = QuestionVerificationBasis & { readonly blockedReason?: string };
 type QuestionVerificationKey = { readonly id: FactId; readonly rev: Revision; readonly recheck?: number };

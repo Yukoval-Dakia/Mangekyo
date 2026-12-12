@@ -22,7 +22,6 @@ import {
 } from '@mangekyo/module-activity/views/iqdb-selection';
 import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
-import verificationDeriver from '@mangekyo/module-content/derivers/question-verification';
 import { parseExamSpecProfile, type ExamSpecProfile } from '@mangekyo/module-content/views/exam-spec';
 import {
   intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand,
@@ -37,7 +36,7 @@ import {
   type QuestionStructure, type StructureBankRow,
 } from '@mangekyo/module-content/views/question-structure';
 import {
-  gather as gatherQuestionVerification, projectQuestionBlocks, questionVerificationEffectResult,
+  gather as gatherQuestionVerification, projectQuestionBlocks, questionVerificationDeriver, questionVerificationEffectResult,
   questionVerificationKey, questionVerificationType, settle as settleQuestionVerification,
   type QuestionVerificationEffectReceipt,
 } from '@mangekyo/module-content/views/question-verification';
@@ -787,7 +786,7 @@ export function openIqdb(
   };
 }
 
-const verificationPolicy: CandidatePolicy = { slot: { type: questionVerificationType }, deriver: verificationDeriver.name, purpose };
+const verificationPolicy: CandidatePolicy = { slot: { type: questionVerificationType }, deriver: questionVerificationDeriver, purpose };
 const verificationPropagation = createPropagationHooks([]);
 type QuestionVersion = NonNullable<ReturnType<typeof parseQuestionVerificationKey>>;
 

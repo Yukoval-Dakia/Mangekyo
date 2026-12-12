@@ -401,13 +401,17 @@ async function loadRatchetBaselines(rootDir) {
   }
 }
 
-async function readPackageName(dir) {
+async function readPackageManifest(dir) {
   try {
-    const manifest = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'));
-    return typeof manifest.name === 'string' && manifest.name.length > 0 ? manifest.name : null;
+    return JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'));
   } catch {
     return null;
   }
+}
+
+async function readPackageName(dir) {
+  const manifest = await readPackageManifest(dir);
+  return typeof manifest?.name === 'string' && manifest.name.length > 0 ? manifest.name : null;
 }
 
 async function workspacePackageNames(dir) {
@@ -774,17 +778,281 @@ function constructExportKeyInfo(exportKey) {
   };
 }
 
-async function scanFakeModuleExports(moduleDirs) {
+// MAN-218 is a prohibition, independent of whether the five-construct export is real.
+// Decode before normalizing so an encoded separator or traversal cannot hide the target.
+function constructPath(value) {
+  const raw = value.split(/[?#]/, 1)[0].replaceAll('\\', '/');
+  try {
+    return decodeURIComponent(raw).replaceAll('\\', '/');
+  } catch {
+    return raw;
+  }
+}
+
+function privateConstruct(value) {
+  const subpath = value.replace(/^modules\/[^/]+\//, '');
+  return /^(?:commands|derivers)(?:\/|$)/i.test(path.posix.normalize(subpath))
+    || /(?:^|\/)(?:commands|derivers)\//i.test(subpath);
+}
+
+function moduleTarget(file, specifier, modulePackageNames) {
+  const spec = constructPath(specifier);
+  const name = packageNameOf(spec);
+  const dir = modulePackageNames.get(name) ?? /^@mangekyo\/module-(.+)$/.exec(name)?.[1];
+  if (dir) return `modules/${dir}/${subpathOf(spec, name)}`;
+  const target = spec.startsWith('.') ? path.posix.join(path.posix.dirname(file), spec) : spec;
+  const installed = target.match(/(?:^|\/)@mangekyo\/module-([^/]+\/.*)$/)?.[1];
+  return installed ? `modules/${installed}` : target.match(/(?:^|\/)(modules\/[^/]+\/.*)$/)?.[1];
+}
+
+function aliasTargets(spec, aliases) {
+  const targets = [];
+  for (const [pattern, value] of Object.entries(aliases ?? {})) {
+    const [prefix, suffix] = pattern.split('*');
+    if (suffix === undefined ? pattern !== spec : !spec.startsWith(prefix) || !spec.endsWith(suffix)) continue;
+    const match = spec.slice(prefix.length, spec.length - (suffix?.length ?? 0));
+    const mapped = [];
+    collectExportTargets(value, mapped);
+    for (const target of mapped) targets.push(target.replaceAll('*', match));
+  }
+  return targets;
+}
+
+function checkConstructExports(name, field, violations) {
+  if (!field) return;
+  const entries = Object.keys(field).some(key => key.startsWith('.')) ? Object.entries(field) : [['.', field]];
+  for (const [key, value] of entries) {
+    const targets = [];
+    collectExportTargets(value, targets);
+    if ([key, ...targets].some(item => {
+      const rel = constructPath(item);
+      return privateConstruct(rel) || path.posix.normalize(rel).split('/')[0].includes('*');
+    })) {
+      violations.push(`modules/${name}/package.json: private construct export "${key}" -> ${JSON.stringify(value)}`);
+    }
+  }
+}
+
+function staticKey(node) {
+  if (ts.isComputedPropertyName(node)) return staticKey(node.expression);
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = literalText(node.left);
+    const right = literalText(node.right);
+    if (left !== null && right !== null) return left + right;
+  }
+  return ts.isIdentifier(node) ? node.text : literalText(node);
+}
+
+// Inspect the constructed value, never the spelling of the variable holding it.
+// The host also has command arrays and deriver filters, neither is a module registry.
+function checkLoadedModuleConstruction(file, source, violations) {
+  const aliases = new Set(['LoadedModule']);
+  const isModule = type => type && ts.isTypeReferenceNode(type)
+    && aliases.has(ts.isQualifiedName(type.typeName) ? type.typeName.right.text : type.typeName.text);
+  for (const statement of source.statements) {
+    if (ts.isImportDeclaration(statement)) {
+      const bindings = statement.importClause?.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const item of bindings.elements) {
+          if (item.propertyName?.text === 'LoadedModule') aliases.add(item.name.text);
+        }
+      }
+    }
+    if (ts.isTypeAliasDeclaration(statement) && isModule(statement.type)) aliases.add(statement.name.text);
+  }
+  const visit = node => {
+    if (ts.isObjectLiteralExpression(node)) {
+      const fields = new Set();
+      let registry = false;
+      let spread = false;
+      for (const prop of node.properties) {
+        if (ts.isSpreadAssignment(prop)) {
+          if (!ts.isConditionalExpression(unwrapRuntimeExpression(prop.expression))) spread = true;
+          continue;
+        }
+        const key = staticKey(prop.name);
+        fields.add(key);
+        if ((key === 'commands' || key === 'derivers') && ts.isPropertyAssignment(prop)) {
+          const value = unwrapRuntimeExpression(prop.initializer);
+          if (ts.isNewExpression(value) && ts.isIdentifier(value.expression) && value.expression.text === 'Map') {
+            registry = true;
+          }
+        }
+      }
+      const command = fields.has('commands');
+      const deriver = fields.has('derivers');
+      const call = node.parent;
+      const assigning = ts.isCallExpression(call) && runtimeMemberName(call.expression) === 'assign'
+        && call.arguments.length > 1;
+      const shape = (command || deriver) && (assigning || spread || (command && deriver)
+        || fields.has('definition') || fields.has('facts') || fields.has('slots'));
+      let current = node;
+      while (current.parent && unwrapRuntimeExpression(current.parent) === node) {
+        current = current.parent;
+        if (isModule(current.type)) registry = true;
+      }
+      if (shape || registry || isModule(current.parent.type)) {
+        violations.push(`${file}:${lineOf(source, node)}: hand-built LoadedModule; use the loaded module`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+}
+
+// The loader enumerates only top-level .ts files. The shared command helpers supply private
+// implementations to loaded declarations. A path alone never establishes use.
+const PRIVATE_IMPLEMENTATIONS = new Set([
+  'modules/content/commands/knowledge-edge/writes.ts',
+  'modules/content/commands/knowledge-entity/writes.ts',
+  'modules/content/commands/question/writes.ts',
+  'modules/content/commands/textbook/writes.ts',
+]);
+const LOADED_CONSTRUCTS = new Map([
+  ['facts', 'defineFact'],
+  ['slots', 'defineSlot'],
+  ['commands', 'defineCommand'],
+  ['derivers', 'defineDeriver'],
+]);
+
+function checkModuleLocation(file, source, violations) {
+  const parts = file.split('/');
+  const section = parts[2];
+  const top = parts.length === 4 && file.endsWith('.ts');
+  const loader = top ? LOADED_CONSTRUCTS.get(section) : undefined;
+  const ordinary = parts.length === 4 && (loader || section === 'views' || section === 'blocks');
+  const helper = PRIVATE_IMPLEMENTATIONS.has(file);
+  // Keep the existing test scaffold classification outside the constructs.
+  // Production edges to these files are checked separately below.
+  const scaffold = isTestFilePath(file) && !MODULE_FIVE_CONSTRUCT_EXPORT_PREFIXES.includes(`./${section}/`);
+  if (parts.length > 3 && !ordinary && !helper && !scaffold) {
+    violations.push(`${file}: source outside top-level module constructs or existing private implementations`);
+  }
+
+  // Inspect the original imported name, including aliases, property access and
+  // namespace destructuring. A factory in a helper escapes the loader's index.
+  const expected = parts.length === 3 && section === 'module.ts' ? 'defineModule' : loader;
+  const hidden = node => {
+    if (ts.isTypeNode(node) || (ts.isImportDeclaration(node) && pureImport(node))) return;
+    if (helper && (ts.isExportAssignment(node) || node.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword))) {
+      return node;
+    }
+    const name = ts.isIdentifier(node) ? node.text
+      : ts.isElementAccessExpression(node) ? staticKey(node.argumentExpression) : null;
+    if (name && name !== expected && /^define(?:Command|Deriver|Fact|Slot|Module)$/.test(name)) return node;
+    return ts.forEachChild(node, hidden);
+  };
+  const hit = hidden(source);
+  if (hit) violations.push(`${file}:${lineOf(source, hit)}: misplaced module declaration outside its loader entry`);
+}
+
+function privateImportBindings(source, targets) {
+  const bindings = new Map();
+  for (const statement of source.statements) {
+    if (ts.isImportEqualsDeclaration(statement) && ts.isExternalModuleReference(statement.moduleReference)) {
+      const target = targets.get(literalText(statement.moduleReference.expression));
+      if (target) bindings.set(statement, { target, name: '*' });
+    }
+    if (!ts.isImportDeclaration(statement)) continue;
+    const target = targets.get(statement.moduleSpecifier.text);
+    const clause = statement.importClause;
+    if (!target || !clause) continue;
+    if (clause.name) bindings.set(clause, { target, name: 'default' });
+    const named = clause.namedBindings;
+    if (!named) continue;
+    if (ts.isNamespaceImport(named)) bindings.set(named, { target, name: '*' });
+    else for (const item of named.elements) {
+      bindings.set(item, { target, name: (item.propertyName ?? item.name).text });
+    }
+  }
+  return bindings;
+}
+
+function declarationRoot(source, section, checker) {
+  const expected = LOADED_CONSTRUCTS.get(section);
+  const entry = source.statements.find(ts.isExportAssignment);
+  if (!expected || !entry || entry.isExportEquals) return;
+  const resolve = expression => {
+    let node = unwrapRuntimeExpression(expression);
+    const seen = new Set();
+    while (ts.isIdentifier(node) && !seen.has(node)) {
+      seen.add(node);
+      const decl = checker.getSymbolAtLocation(node)?.declarations?.[0];
+      if (decl && ts.isImportSpecifier(decl)) return decl.propertyName ?? decl.name;
+      if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer) break;
+      node = unwrapRuntimeExpression(decl.initializer);
+    }
+    return node;
+  };
+  const expr = resolve(entry.expression);
+  if (!ts.isCallExpression(expr)) return;
+  const callee = resolve(expr.expression);
+  if ((ts.isIdentifier(callee) ? callee.text : runtimeMemberName(callee)) === expected) return expr;
+}
+
+function checkPrivateImplementations(candidates, violations) {
+  if (!candidates.size) return;
+  // Bind only helper files and their importers. No package resolution, ambient
+  // types or global project build is needed for lexical identity and shadowing.
+  const files = [...candidates.values()].map(item => item.filename);
+  const program = ts.createProgram(files, { noResolve: true, noLib: true, types: [], allowJs: true, noEmit: true });
+  const checker = program.getTypeChecker();
+  const imports = new Map();
+  const roots = [];
+  const remaining = new Set();
+  for (const [file, { filename, targets }] of candidates) {
+    const source = program.getSourceFile(filename);
+    const bindings = privateImportBindings(source, targets);
+    const [, owner, section] = file.split('/');
+    if (PRIVATE_IMPLEMENTATIONS.has(file)) remaining.add(file);
+    else {
+      if (isTestFilePath(file)) continue;
+      const declaration = declarationRoot(source, section, checker);
+      if (declaration) roots.push(declaration);
+    }
+    for (const [decl, binding] of bindings) {
+      if (decl.isTypeOnly || ts.findAncestor(decl, n => ts.isImportClause(n) && n.isTypeOnly)) continue;
+      const [, targetOwner, targetSection] = binding.target.split('/');
+      if (owner !== targetOwner || (LOADED_CONSTRUCTS.has(section) && targetSection !== section)) continue;
+      imports.set(decl, binding);
+    }
+  }
+  // Start at the loaded default. Follow referenced
+  // local definitions and the specific helper export, not unrelated dead siblings.
+  const seen = new Set();
+  const visit = node => {
+    if (seen.has(node) || ts.isTypeNode(node) || ts.isVoidExpression(node) || ts.isExportDeclaration(node)) return;
+    seen.add(node);
+    if (ts.isIdentifier(node) || ts.isShorthandPropertyAssignment(node)) {
+      const symbol = ts.isIdentifier(node) ? checker.getSymbolAtLocation(node)
+        : checker.getShorthandAssignmentValueSymbol(node);
+      for (const decl of symbol?.declarations ?? []) {
+        if (ts.isFunctionDeclaration(decl) || ts.isVariableDeclaration(decl)) visit(decl);
+        const binding = imports.get(decl);
+        if (!binding || !PRIVATE_IMPLEMENTATIONS.has(binding.target)) continue;
+        const helper = candidates.get(binding.target);
+        if (!helper) continue;
+        const module = checker.getSymbolAtLocation(program.getSourceFile(helper.filename));
+        const name = binding.name === '*' ? runtimeMemberName(node.parent) : binding.name;
+        const value = module && checker.getExportsOfModule(module).find(item => item.name === name)?.valueDeclaration;
+        if (!value) continue;
+        remaining.delete(binding.target);
+        visit(value);
+      }
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  for (const root of roots) visit(root);
+  for (const file of remaining) violations.push(`${file}: private implementation has no production value consumer`);
+}
+
+async function scanFakeModuleExports(moduleDirs, violations) {
   const hits = [];
   for (const { dir, name } of moduleDirs) {
-    const pkgPath = path.join(dir, 'package.json');
-    let manifest;
-    try {
-      manifest = JSON.parse(await fs.readFile(pkgPath, 'utf8'));
-    } catch {
-      continue;
-    }
+    const manifest = await readPackageManifest(dir);
     const exportsField = manifest?.exports;
+    checkConstructExports(name, exportsField, violations);
     if (!exportsField || typeof exportsField !== 'object') continue;
     const files = (await listSourceFiles(dir, dir, isBudgetSourceFile)).map(file => './' + normalizeRel(path.relative(dir, file)));
     for (const [exportKey, exportVal] of Object.entries(exportsField)) {
@@ -1645,17 +1913,14 @@ export async function checkStructure(root, { baseRef } = {}) {
   for (const { dir, name } of executorDirs) {
     groups.push({ dir, kind: 'executor', name, label: `executors/${name}/`, packageName: executorPackages.get(name) });
   }
-  if (runtimeDirs.length > 0) {
-    for (const { dir, name } of runtimeDirs) {
-      groups.push({ dir, kind: 'runtime', name, label: `runtime/${name}/` });
-    }
-  } else if (await fileExists(runtimeDir)) {
+  // Include runtime root files even when runtime/host or another subpackage exists.
+  if (await fileExists(runtimeDir)) {
     groups.push({ dir: runtimeDir, kind: 'runtime', name: 'runtime', label: 'runtime/' });
   }
   groups.push({ dir: sharedDir, kind: 'shared', name: 'shared', label: 'surfaces/shared/' });
 
   const semanticHits = {
-    fakeModuleExports: await scanFakeModuleExports(moduleDirs),
+    fakeModuleExports: await scanFakeModuleExports(moduleDirs, violations),
     nonKernelRawSqlCalls: [],
     nonKernelCoreDmlWrites: [],
     smuggledHostFiles: [],
@@ -1673,6 +1938,9 @@ export async function checkStructure(root, { baseRef } = {}) {
   };
 
   const runtimeSources = new Map(), providers = new Map();
+  const constructCandidates = new Map();
+  const runtimeAliases = new Map();
+  const paths = ts.readConfigFile(path.join(rootDir, 'tsconfig.json'), ts.sys.readFile).config?.compilerOptions?.paths;
   for (const group of groups) {
     const files = await listSourceFiles(group.dir);
     let totalLines = 0;
@@ -1703,7 +1971,7 @@ export async function checkStructure(root, { baseRef } = {}) {
       }
 
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-      const { specifiers, dynamicUnknown, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
+      const { specifiers, locations, dynamicUnknown, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
       const testSupportHits = checkTestSupportImport({
         relToRoot,
         sourceFile,
@@ -1725,6 +1993,22 @@ export async function checkStructure(root, { baseRef } = {}) {
         );
       }
       if (group.kind === 'runtime') {
+        for (const { text, line } of locations) {
+          const aliases = aliasTargets(text, paths).map(target => path.posix.normalize(target));
+          if (text.startsWith('#')) {
+            const dir = path.join(runtimeDir, relToRoot.split('/')[1]);
+            if (!runtimeAliases.has(dir)) runtimeAliases.set(dir, (await readPackageManifest(dir))?.imports);
+            aliases.push(...aliasTargets(text, runtimeAliases.get(dir)));
+          }
+          for (const spec of [text, ...aliases]) {
+            const target = moduleTarget(relToRoot, spec, modulePackageNames);
+            if (!target) continue;
+            if (privateConstruct(target)) {
+              violations.push(`${relToRoot}:${line}: runtime may not import a private construct "${text}"`);
+            }
+          }
+        }
+        checkLoadedModuleConstruction(relToRoot, sourceFile, violations);
         const unexempt = unexemptRuntimeDynamicUnknown(relToRoot, dynamicUnknownNodes);
         if (unexempt > 0) {
           violations.push(
@@ -1747,6 +2031,22 @@ export async function checkStructure(root, { baseRef } = {}) {
         semanticHits.nonKernelCoreDmlWrites.push(...findCoreDmlWrites(relToRoot, sourceFile));
       }
       if (group.kind === 'module') {
+        checkModuleLocation(relToRoot, sourceFile, violations);
+        const targets = new Map();
+        for (const spec of specifiers) {
+          const target = moduleTarget(relToRoot, spec, modulePackageNames);
+          if (target && privateConstruct(target)) {
+            const scope = path.posix.normalize(target).split('/').slice(0, 3).join('/') + '/';
+            if (!relToRoot.startsWith(scope)) violations.push(`${relToRoot}: private construct import "${spec}"`);
+            else targets.set(spec, target);
+          }
+          if (target && isTestFilePath(target) && !isTestFilePath(relToRoot) && !isTestSupportTarget(target)) {
+            violations.push(`${relToRoot}: production import outside constructs from test scaffold "${spec}"`);
+          }
+        }
+        if (targets.size || PRIVATE_IMPLEMENTATIONS.has(relToRoot)) {
+          constructCandidates.set(relToRoot, { filename: file, targets });
+        }
         semanticHits.modulePortsBags.push(...findModulePortsBags(relToRoot, sourceFile));
       }
       if (group.kind === 'runtime') {
@@ -1824,6 +2124,7 @@ export async function checkStructure(root, { baseRef } = {}) {
     }
   }
 
+  checkPrivateImplementations(constructCandidates, violations);
   for (const [file, source] of runtimeSources)
     semanticHits.studioServiceLocatorCalls.push(...findServiceLocatorCalls(file, source, providers));
 

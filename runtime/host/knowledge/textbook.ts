@@ -696,7 +696,18 @@ export function openTextbook(
         return undoTextbookReceipt({
           read: createCommandReadContext(tx, STORAGE),
           recorded: async cmdId => (await readRecordedCommand(tx, cmdId)) ?? undefined,
-          send: req => contentHandler(learner, tx)(req),
+          revisionCommands: async (page, after, through) => {
+            const revs = Array.from({ length: through - after }, (_, i) => after + i + 1);
+            const history = await readFactRevHistory(tx, {
+              factIds: [page], types: [textbookPageType], revs, kind: 'value', order: 'rev_asc',
+            });
+            return history.map(row => row.commandId);
+          },
+          send: (req, bindRead) => bindRead
+            ? hostFor(learner).commandHandler([contentModule], hooks, tx, {
+                bindCommandRead: (_tx, _command, read) => bindRead(read),
+              })(req)
+            : contentHandler(learner, tx)(req),
         }, {
           learner, page: id, token: undoToken, decisionId: async (_l, _p, pId) => decisionId(pId),
           storageProposalId: async (_l, _p, cId) => commandId(stableId('textbook-storage-proposal', cId)),

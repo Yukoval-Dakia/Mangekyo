@@ -21,8 +21,6 @@ import {
   retentionTeachingPurpose as retentionPurpose,
 } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookGradingVersion } from '@mangekyo/module-activity/views/workbook-values';
-import forecast from '@mangekyo/module-learner/derivers/retention-forecast';
-import reconciliation from '@mangekyo/module-learner/derivers/retention-reconciliation';
 import {
   buildRetentionForecastPayload, checkRetentionFreezeEligibility, matchesRetentionComparisonPlan,
   matchesRetentionFreezeScope, parseRetentionComparisonStart, projectRetentionComparisonState,
@@ -34,12 +32,12 @@ import {
 import { createCognitionHardGateAuditor, type CognitionHardGateDerive } from '@mangekyo/module-learner/views/shadow-calibration-pk';
 import {
   defaultRetentionMethod, evaluateFrozenRetention, forecastType, readAnyRetentionMethod, reconciliationType,
-  type RetentionForecast, type RetentionObservation, type RetentionTarget,
+  type RetentionForecast, type RetentionInput, type RetentionObservation, type RetentionTarget,
 } from '@mangekyo/module-learner/views/retention';
 import forecastSlot from '@mangekyo/module-learner/slots/forecast';
 import reconciliationSlot from '@mangekyo/module-learner/slots/reconciliation';
 import { clientRequest, RequestError } from '../core/endpoint-kit.ts';
-import { stableId, studioHost } from '../core/identity.ts';
+import { loadedDeriver, stableId, studioHost, studioModule } from '../core/identity.ts';
 import { retentionHistoryValid } from '../knowledge/retention-history.ts';
 import { isResearchUnavailable } from './research-shared.ts';
 import {
@@ -61,12 +59,27 @@ type ReconciliationScope = { forecastKey: string; forecastId: DerivationId; atte
 type OpenedTarget = Awaited<ReturnType<typeof openRetentionTarget>>;
 type FactReader = Parameters<typeof openRetentionTarget>[1];
 
-const forecastPolicy: CandidatePolicy = { slot: forecastSlot, purpose: retentionPurpose, deriver: `${forecast.name}@${forecast.version}` };
+type ForecastData = RetentionInput & { method?: string };
+type ReconciliationData = {
+  forecastId: DerivationId;
+  forecast: RetentionForecast;
+  observation: RetentionObservation;
+  observedThrough: Tick;
+};
+type RetentionValue = RetentionForecast | RetentionReconciliation;
+
+const forecastPolicy: CandidatePolicy = { slot: forecastSlot, purpose: retentionPurpose, deriver: 'learner/retention-forecast@1' };
 const reconciliationPolicy: CandidatePolicy = {
   slot: reconciliationSlot,
   purpose: retentionPurpose,
-  deriver: `${reconciliation.name}@${reconciliation.version}`,
+  deriver: 'learner/retention-reconciliation@1',
 };
+
+function retentionDeriver<Data extends Json, Value>(module: LoadedModule, policy: CandidatePolicy) {
+  type Read = (ctx: GatherContext) => Promise<Omit<Data, 'observedThrough'>>;
+  return loadedDeriver<Read, Data, Value>(module, policy.deriver, policy.slot.type);
+}
+
 const propagation = createPropagationHooks([]);
 const forecastUnavailable = '预测的冻结依据已变化或不可读取。';
 const legacyRetentionMethod = 'last-independent-result@1';
@@ -92,6 +105,7 @@ async function openCheckedTarget(tx: ReadTransaction, read: FactReader, expected
 }
 
 async function requestSlotWork(tx: DbTransaction, policy: CandidatePolicy, key: string, scopeKeys: JsonObject) {
+  retentionDeriver(await studioModule('learner'), policy);
   await tx.withLearnerWrite(tick =>
     requestCatalogedWork(tx, tick, { slotType: policy.slot.type, slotKey: key, deriver: policy.deriver }, canonicalJsonString(scopeKeys), {
       reuseSlot: true,
@@ -102,18 +116,14 @@ async function requestSlotWork(tx: DbTransaction, policy: CandidatePolicy, key: 
 
 export const isRetentionSlot = (type: string) => type === forecastSlot.type || type === reconciliationSlot.type;
 
-async function projectRetentionSlot<T, S>(tx: ReadTransaction, key: string, row: SlotRow<T, S>) {
+async function projectRetentionSlot<T extends RetentionValue, S>(tx: ReadTransaction, key: string, row: SlotRow<T, S>) {
   if (row.current_id && row.effective_tick && row.value?.kind === 'value') {
     const manifest = parseManifest(row.manifest);
     const verdict = await revalidateManifest(tx, manifest, retentionPurpose);
-    const value = row.value.value as T;
+    const value = row.value.value;
     const historyOk =
       value && typeof value === 'object' && 'observation' in value
-        ? await retentionHistoryValid(
-            tx,
-            (value as unknown as { forecastId: DerivationId }).forecastId,
-            (value as unknown as { observation?: RetentionObservation }).observation,
-          )
+        ? await retentionHistoryValid(tx, value.forecastId as DerivationId, value.observation)
         : await retentionHistoryValid(tx, derivationId(row.current_id));
     return verdict.kind === 'valid' && historyOk
       ? {
@@ -138,7 +148,7 @@ const reconciliationKeyFor = (forecastId: DerivationId, attempt: FactId) =>
   reconciliationSlot.key({ reconciliationId: stableId('retention-reconcile', forecastId, attempt) });
 
 async function currentRetentionReconciliation(tx: ReadTransaction, key: string): Promise<ReconciliationScope> {
-  const source = await findSlot<unknown, ReconciliationScope>(tx, reconciliationSlot.type, key);
+  const source = await findSlot<RetentionReconciliation, ReconciliationScope>(tx, reconciliationSlot.type, key);
   if (!source) fail(404, '找不到原后测对账记录。');
   if ((await projectRetentionSlot(tx, key, source)).state !== 'current') fail(409, '原后测当前没有可用的对账记录。');
   return source.scope_keys;
@@ -174,7 +184,7 @@ async function readVerifiedObservation(
 
 async function getRetentionSlot(tx: ReadTransaction, key: string) {
   for (const type of [forecastSlot.type, reconciliationSlot.type]) {
-    const row = await findSlot(tx, type, key);
+    const row = await findSlot<RetentionValue, ForecastScope | ReconciliationScope>(tx, type, key);
     if (row) return { slot: type, ...(await projectRetentionSlot(tx, key, row)) };
   }
   fail(404, '找不到保持预测或对账记录。');
@@ -237,13 +247,13 @@ async function reconcileRetentionAttempt(
   const { frozen, read, window, opened } = current;
   const observation = await readVerifiedObservation(tx, read, opened, frozen, window, attemptId);
   const key = reconciliationKeyFor(frozen.derivationId, attemptId);
-  const existing = await findSlot<unknown, ReconciliationScope>(tx, reconciliationSlot.type, key);
+  const existing = await findSlot<RetentionReconciliation, ReconciliationScope>(tx, reconciliationSlot.type, key);
   if (existing) {
     const latest = await projectRetentionSlot(tx, key, existing);
     if (existing.pending !== 'none') return { key, state: 'pending' as const };
     if (
       latest.state === 'current' &&
-      canonicalJsonString((latest.value as { observation?: unknown }).observation) === canonicalJsonString(observation)
+      canonicalJsonString(latest.value.observation) === canonicalJsonString(observation)
     )
       return latest;
   }
@@ -312,7 +322,7 @@ export function openRetention(
       paperEpoch: opened.accessEpoch,
       evidenceThrough: await evidenceWatermark(tx),
       ...plan,
-    } as unknown as JsonObject);
+    });
 
   async function currentPosttest(tx: ReadTransaction, id: FactId, expectedKey?: string) {
     const { fact, issuance } = await readPosttestIssuance(tx, host.read(tx, retentionPurpose), id);
@@ -323,8 +333,8 @@ export function openRetention(
     return { current, issuance, fact };
   }
 
-  const gatherForecast = (tx: ReadTransaction, ctx: GatherContext, slotKey: string) =>
-    forecast.gather(ctx, async () => {
+  const readForecast = (tx: ReadTransaction, slotKey: string) =>
+    async (ctx: GatherContext) => {
       const slot = await findSlot<RetentionForecast, ForecastScope>(tx, forecastSlot.type, slotKey);
       if (!slot) throw new Error('Forecast work is missing slot scope');
       const { target, window, priorAttemptIds, evidenceThrough } = slot.scope_keys;
@@ -362,11 +372,11 @@ export function openRetention(
         method: slot.scope_keys.method ?? legacyRetentionMethod,
       });
       return built.ok ? built.value : fail(built.status, built.message);
-    });
+    };
 
-  const gatherReconciliation = (tx: ReadTransaction, ctx: GatherContext, learner: LearnerId, slotKey: string) =>
-    reconciliation.gather(ctx, async ({ read }) => {
-      const slot = await findSlot<unknown, ReconciliationScope>(tx, reconciliationSlot.type, slotKey);
+  const readReconciliation = (tx: ReadTransaction, learner: LearnerId, slotKey: string) =>
+    async ({ read }: GatherContext) => {
+      const slot = await findSlot<RetentionReconciliation, ReconciliationScope>(tx, reconciliationSlot.type, slotKey);
       if (!slot) throw new Error('Reconciliation work is missing slot scope');
       const { forecastKey, forecastId, attemptId } = slot.scope_keys;
       const row = await findSlot<RetentionForecast, ForecastScope>(tx, forecastSlot.type, forecastKey);
@@ -379,7 +389,7 @@ export function openRetention(
         forecast: frozen.value,
         observation: await readVerifiedObservation(tx, read, opened, frozen, row.scope_keys.window, attemptId),
       };
-    });
+    };
 
   return {
     freeze(paperId: string, input: Record<string, unknown>) {
@@ -452,27 +462,31 @@ export function openRetention(
           failWork(db, ref, tx => markSlotFailed(tx, work.slotType, work.slotKey, { status: 'blocked', reason }));
         if (terminal) return void (await block('保持推导执行失败。'));
         try {
+          const module = await studioModule('learner');
+          const bound = policy === forecastPolicy
+            ? { forecast: retentionDeriver<ForecastData, RetentionForecast>(module, policy) }
+            : { reconciliation: retentionDeriver<ReconciliationData, RetentionReconciliation>(module, policy) };
           const gathered = await db.snapshot({ learner }, tx =>
             gatherSnapshot({ ...db, snapshot: (_, r) => r(tx) }, { learner, purpose: retentionPurpose }, ctx =>
-              work.slotType === forecastSlot.type
-                ? gatherForecast(tx, ctx, work.slotKey)
-                : gatherReconciliation(tx, ctx, learner, work.slotKey),
+              bound.forecast
+                ? bound.forecast.gather(ctx, readForecast(tx, work.slotKey))
+                : bound.reconciliation.gather(ctx, readReconciliation(tx, learner, work.slotKey)),
             ),
           );
-          const sealed = await sealCandidate(db, ref, policy, gathered as Parameters<typeof sealCandidate>[3]);
+          const sealed = await sealCandidate(db, ref, policy, gathered);
           if (sealed.kind !== 'sealed') return;
-          if (work.slotType === forecastSlot.type) {
-            const { method: m, ...input } = sealed.plan.data as RetentionForecast['input'] & { method?: string };
+          if (bound.forecast) {
+            const { method: m, ...input } = sealed.plan.data as ForecastData;
             const selected = readAnyRetentionMethod(m ?? legacyRetentionMethod);
             if (!selected) return void (await block('冻结预测使用了未知的保持方法。'));
             const result =
               new Date().toISOString() < input.window.through
-                ? { kind: 'value' as const, value: (await evaluateStudioRetention(selected, input, pythonHost)) as unknown as Json }
+                ? { kind: 'value' as const, value: await evaluateStudioRetention(selected, input, pythonHost) }
                 : { kind: 'failed' as const, reason: '观察窗口在预测冻结前已结束。' };
             await submitCandidate(db, ref, policy, sealed.id, result, propagation);
           } else {
-            const outcome = await reconciliation.derive(sealed.plan.data as Parameters<typeof reconciliation.derive>[0]);
-            await submitCandidate(db, ref, policy, sealed.id, outcome as Parameters<typeof submitCandidate>[4], propagation);
+            const outcome = await bound.reconciliation.derive(sealed.plan.data as ReconciliationData);
+            await submitCandidate(db, ref, policy, sealed.id, outcome, propagation);
             if (outcome.kind === 'value' && onReconciled) void onReconciled(work.slotKey).catch(() => undefined);
           }
         } catch (error) {
