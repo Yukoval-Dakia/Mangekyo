@@ -32,7 +32,7 @@ import { defaultRetentionMethod } from '@mangekyo/module-learner/views/retention
 import {
   artifactAssessmentSlot, createAdversarialActivity, createDefaultWorkbookAssessmentHost,
   defaultReadArtifactAssessmentWitness, executeArtifactAssessment, openCapturePapers, openClassrooms,
-  openLibrary, openMemorize, openPractice, openPracticeAdmission, openShadowAudio, openTakeaway,
+  openLibrary, openMemorize, openPractice, openPracticeAdmission, openShadowAudio, openTakeaway, paperVisionDeriver, paperVisionSlot,
   openWorkbook, openWorkbookAssessment, w3RoutePack, w5RoutePack, workbookAssessmentSlot, workbookBacktrace,
   type ReadArtifactAssessmentWitness, type WorkbookAssessmentHost,
 } from './classroom-workbook/index.ts';
@@ -189,6 +189,7 @@ const studioHooks = createStudioCommandHooks({ afterFactsChanged: onStudioFactsC
 const intake = openIntake(db, capture, content, studioHooks);
 const cloudIntake = openCloudIntakeWork(db, intake, { submit: submitMineru, read: readMineru });
 const visionIntake = openVisionIntakeWork(db, intake);
+const capturePapers = openCapturePapers(db, capture, activity, studioHooks);
 const assessmentHost = await loadHostModule<WorkbookAssessmentHost>(
   'MANGEKYO_WORKBOOK_ASSESSMENT_MODULE', 'workbookAssessmentHost', '自动评估宿主模块须导出 workbookAssessmentHost',
 );
@@ -338,7 +339,7 @@ async function openWeb() {
         : fetch(settings.baseUrl, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(300) }).then(() => false, () => true);
     }),
     memoryManagement: openMemoryManagement(db, activity, companion),
-    capturePapers: openCapturePapers(db, capture, activity, studioHooks),
+    capturePapers,
     workspace: openWorkspaceAccess(db, activity, content, capture, plan, onStudioFactsChanged),
     transparency: openTransparency(db, pulseHost, undefined, { gardening: silentGardening.health }),
     routePacks: [
@@ -446,6 +447,7 @@ async function runWorkerLoop(signal: AbortSignal) {
     if (!work || [confirmedTeachingMethod, learningToolsMethod].includes(work.deriver)) return;
     const slotHandlers: Record<string, () => Promise<unknown>> = {
       [cloudIntakeSlot]: () => pulse(() => cloudIntake.execute(ref, terminal)),
+      [paperVisionSlot]: () => pulse(sig => capturePapers.executePageVision(ref, terminal, sig)),
       [visionIntakeSlot]: () => pulse(sig => visionIntake.execute(ref, terminal, sig)),
       [workbookAssessmentSlot]: () => pulse(() => workbookAssessment.execute(ref, terminal)),
       [questionVerificationType]: () => pulse(() => executeQuestionVerification(db, ref, iqdbHost, terminal)),
@@ -497,6 +499,8 @@ async function runWorkerLoop(signal: AbortSignal) {
     ...(mineruToken()
       ? [capLane('ocr-v1', cloudIntakeRoute.deriver, 'user-async', (ref, terminal) => pulse(() => cloudIntake.execute(ref, terminal)))]
       : []),
+    capLane('paper-return-vision-v1', paperVisionDeriver, 'user-async',
+      (ref, terminal) => pulse(sig => capturePapers.executePageVision(ref, terminal, sig))),
     capLane('vision-ocr-v1', visionIntakeRoute.deriver, 'user-async',
       (ref, terminal) => pulse(sig => visionIntake.execute(ref, terminal, sig))),
   ];

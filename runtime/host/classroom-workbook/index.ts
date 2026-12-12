@@ -1,4 +1,5 @@
 export * from './capture-papers.ts';
+export { paperVisionDeriver, paperVisionSlot, type PaperProcessExtractor, type CapturePaperOptions } from './paper-return-vision.ts';
 export * from './classroom.ts';
 export * from './library.ts';
 export * from './memorize.ts';

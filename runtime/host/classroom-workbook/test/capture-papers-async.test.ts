@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { digest } from '../../../../executors/document-extraction/original.ts';
-import { commandId, createCommandReadContext, derivationId, factId, type Revision } from '@mangekyo/kernel/host-api';
+import { commandId, createCommandReadContext, derivationId, listWorkRows, type Revision } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import type { PaperProcessPage } from '@mangekyo/module-capture/views/paper-process';
@@ -8,12 +7,7 @@ import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { openCapturePapers } from '../capture-papers.ts';
-
-const at = '2026-12-01T12:00:00.000Z';
-const id = (name: string) => factId(stableId('man56-paper-async', name));
-const sampleBytes = Buffer.from('RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00fake-paper-image', 'binary');
-const sampleSha = digest(sampleBytes);
-const sampleOriginal = { name: 'page-1.webp', mediaType: 'image/webp' as const, size: sampleBytes.length, sha256: sampleSha };
+import { at, id, makeReadyProcess, sampleBytes, sampleOriginal, sampleSha, seedIssuedPaper } from './fixtures/paper-return.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -22,34 +16,12 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function makeReadyProcess(sha256: string): PaperProcessPage {
-  return {
-    page: 1, sha256, width: 400, height: 300, state: 'ready',
-    questions: [{
-      index: 1, number: '1', audits: [],
-      steps: [{
-        text: '2', ink: 'student', trace: 'clear', changesConclusion: false, downstreamResolves: false,
-        evidenceCropRef: { sha256, page: 1, bbox: [10, 10, 80, 80] },
-      }],
-    }],
-  };
-}
-
-async function seedIssuedPaper(db: Parameters<typeof openCapturePapers>[0]) {
-  const [activity, capture] = await loadStudioTestModules('activity', 'capture');
-  const { send } = studioTestCommands(db, [activity, capture], 'man56-paper', 'storage');
-  const paper = id('workbook');
-  await send('activity.saveWorkbookPaper', 'workbook', {
-    id: paper,
-    data: {
-      title: '异步拍回试卷', materialId: null, savedAt: at,
-      questions: [{ id: 'q1', kind: 'numeric', prompt: '1 + 1 = ?', answer: 2, tolerance: 0, unit: null }],
-    },
-  });
-  const issued = await send('capture.issuePaper', 'issue', {
-    source: { id: paper, rev: 1 }, epoch: '0', layout: { lines: 60, columns: 80 },
-  });
-  return { activity, capture, issuanceId: issued.wrote[0]!.id };
+async function queuedVision(db: Parameters<typeof openCapturePapers>[0], sourceId: string) {
+  const [work] = await db.snapshot({ learner: studioLearner }, tx =>
+    listWorkRows(tx, { slotKey: sourceId, states: ['ready'], outboxState: 'routed_pending' }),
+  );
+  expect(work?.deriver).toBe('capture.paperReturnVision');
+  return { learner: studioLearner, workId: work!.id, generation: work!.generation };
 }
 
 describe('non-blocking paper capture upload with retryId and single-page retry', () => {
@@ -57,16 +29,20 @@ describe('non-blocking paper capture upload with retryId and single-page retry',
     await withLearnerDatabase(studioLearner, async db => {
       const { activity, capture, issuanceId } = await seedIssuedPaper(db);
       const visionGate = deferred<PaperProcessPage | undefined>();
-      const extractPaperProcess = vi.fn(async () => visionGate.promise);
+      const entered = deferred<void>();
+      const extractPaperProcess = vi.fn(async () => {
+        entered.resolve();
+        return visionGate.promise;
+      });
       const papers = openCapturePapers(db, capture, activity, createStudioCommandHooks(), {
         resolveVisionConfig: async () => ({ baseUrl: 'http://mock.vision', model: 'vision-test' }),
-        extractPaperProcess,
+        extractPaperProcess, readPage: async () => sampleBytes,
       });
 
       const sourceId = id('async-src-1');
       const httpAbort = new AbortController();
       const install = vi.fn(async () => {});
-      const receipt = await papers.upload(
+      const upload = (instance: typeof papers) => instance.upload(
         { issuanceId, page: 1, original: 0, purpose: 'teaching', source: { id: sourceId, rev: 1 as Revision } },
         {
           command: commandId(stableId('man56-cmd', 'async-1')), title: '第一页',
@@ -74,7 +50,7 @@ describe('non-blocking paper capture upload with retryId and single-page retry',
         },
       );
 
-      // Upload returns immediately while Vision is still pending!
+      const receipt = await upload(papers);
       expect(receipt.visionStatus).toBe('pending');
       expect(receipt.retryId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
       expect(install).toHaveBeenCalledTimes(1);
@@ -87,9 +63,25 @@ describe('non-blocking paper capture upload with retryId and single-page retry',
       expect(beforeVision.ref.rev).toBe(1);
       expect(sourceEnvelope(beforeVision.value).paperProcess).toBeUndefined();
 
-      // Now Vision resolves in background
-      visionGate.resolve(makeReadyProcess(sampleSha));
-      await papers.waitForPendingVision(sourceId);
+      const resumed = openCapturePapers(db, capture, activity, createStudioCommandHooks(), {
+        resolveVisionConfig: async () => ({ baseUrl: 'http://mock.vision', model: 'vision-test' }),
+        readPage: async () => sampleBytes, extractPaperProcess,
+      });
+      expect(await upload(resumed)).toMatchObject({ visionStatus: 'pending', retryId: receipt.retryId, created: false });
+      expect(install).toHaveBeenCalledTimes(1);
+      const ref = await queuedVision(db, sourceId);
+      expect(extractPaperProcess).not.toHaveBeenCalled();
+      const processing = resumed.executePageVision(ref, false);
+      await entered.promise;
+      try {
+        await expect(papers.executePageVision(ref, false)).rejects.toThrow('发送结果尚未确定');
+      } finally {
+        visionGate.resolve(makeReadyProcess(sampleSha));
+        await processing;
+      }
+      await resumed.executePageVision(ref, false);
+      expect(extractPaperProcess).toHaveBeenCalledTimes(1);
+      expect(await upload(papers)).toMatchObject({ visionStatus: 'ready', retryId: receipt.retryId, created: false });
 
       const afterVision = await db.snapshot({ learner: studioLearner }, tx =>
         createCommandReadContext(tx, 'storage').fact(sourceId, { mode: 'following' }),
@@ -119,7 +111,7 @@ describe('non-blocking paper capture upload with retryId and single-page retry',
       });
       const papers = openCapturePapers(db, capture, activity, createStudioCommandHooks(), {
         resolveVisionConfig: async () => ({ baseUrl: 'http://mock.vision', model: 'vision-test' }),
-        extractPaperProcess,
+        extractPaperProcess, readPage: async () => sampleBytes,
       });
 
       const failedSource = id('retry-src-1');
@@ -131,7 +123,7 @@ describe('non-blocking paper capture upload with retryId and single-page retry',
         },
       );
       expect(first.visionStatus).toBe('pending');
-      await papers.waitForPendingVision(failedSource);
+      await papers.executePageVision(await queuedVision(db, failedSource), false);
 
       // Single-page retry recovers rev 2 with ready process
       const retried = await papers.retryPageVision(failedSource, { bytes: sampleBytes, syncVision: true });

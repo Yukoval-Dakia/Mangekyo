@@ -77,7 +77,7 @@ export type LexicalFactsSearchQuery = Readonly<{
   order?: 'relevance' | 'created_desc'; limit: number;
 }>;
 export type CompletedEffectsQuery = Readonly<{ ownerKind: string; ownerId: string; label: string }>;
-export type SlotFailure = Readonly<{ status: 'blocked' | 'failed' | 'unknown'; message?: string; reason?: string }>;
+export type SlotFailure = Readonly<{ status: 'blocked' | 'failed' | 'unknown' | 'unavailable'; code?: string; message?: string; reason?: string }>;
 export type CurrentSlotQuery = Readonly<{
   factType: string; slotType: string; keyField?: string; keyValue?: string; newestFirst?: boolean; limit?: number;
 }>;
