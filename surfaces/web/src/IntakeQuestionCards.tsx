@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { ApiError, api, requestId, type Settings } from './api';
 import { rememberRoom, roomPath, writeRoom } from './classroom-contract';
 import type { IntakeQuestionCard } from './intake';
+import type { AnswerEdit } from './original-answer';
 import MathText from './math-text';
 import { chatRoute } from './model-route';
 import { normalizeConceptTags } from './shared/safe-values';
@@ -16,10 +17,6 @@ type Bundle = {
 type BankReceipt = {
   readonly kind: 'bank'; readonly savedCount: number; readonly skippedCount?: number;
   readonly questionIds: readonly string[]; readonly conceptIds?: readonly string[]; readonly createdConceptCount?: number;
-};
-type AnswerEdit = {
-  readonly draftId: string; readonly partId?: string; readonly expectedRev: number;
-  readonly text: string | null; readonly requestId: string;
 };
 
 const KIND_LABELS = {

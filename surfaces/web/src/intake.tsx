@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
+import { saveOriginalAnswer } from './original-answer';
 import { ApiError, api, apiFetch, requestId, type Settings } from './api';
 import { EraseOriginal } from './erasure';
 import { Icon } from './icons';
@@ -369,7 +370,7 @@ function OriginalDetails({
       settings={settings} onNavigate={onNavigate} pageCount={pageCount} onSelectPage={setActivePage}
       onCorrectAnswer={async edit => {
         try {
-          adoptMetadata(await api<IntakeMetadata>(`/materials/${encodedId}/correction`, { method: 'POST', body: edit }));
+          adoptMetadata(await saveOriginalAnswer(metadata.id, edit));
           changed?.();
         } catch (f) {
           if (f instanceof ApiError && f.status === 409) reload();

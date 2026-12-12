@@ -475,7 +475,7 @@ export function openIntake(
         return papers.upload(intakeOps.resolvePaperReturnSelection(input, materialId, detected.kind), upload);
       });
     },
-    correct: (input: intakeOps.IntakeCorrectInput) => {
+    correct: (input: intakeOps.IntakeCorrectInput, companionBasis?: unknown) => {
       const { materialId, requestId, data } = intakeOps.prepareIntakeCorrection(input, intakeIdFor);
       return gradeIntakeView(
         runCommand(
@@ -484,6 +484,16 @@ export function openIntake(
           commandId(stableId('intake-correction', requestId)),
           data,
           intakeOps.translateIntakeCorrectionError,
+          companionBasis === undefined ? exec : request => host.lockedTx(async tx => {
+            const read = host.read(tx, 'teaching');
+            const material = await read.fact(data.materialId, { mode: 'following', requirePurpose: 'storage' });
+            const document = await read.fact(data.intakeId, { mode: 'following', requirePurpose: 'storage' });
+            if (!companionBasis || typeof companionBasis !== 'object' || !('draftId' in data) ||
+                !('materialEpoch' in companionBasis) || material.accessEpoch !== companionBasis.materialEpoch ||
+                !('intakeEpoch' in companionBasis) || document.accessEpoch !== companionBasis.intakeEpoch)
+              throw new RequestError(409, '原卷授权已变化，请重新核对。');
+            return host.boundHandler(runtime.modules, hooks, tx, runtime)(request);
+          }),
         ),
         view => grades(intakeIdFor(factId(view.id)), view.revision),
       );
@@ -693,8 +703,8 @@ export async function handleIntakeRequest(
         });
       }, 202);
     case 'correction': return runJson('更正未能保存。', async () => {
-      const { requestId, expectedRev, draftId, partId, text } = await readJson(intakeTextLimit * 4 + 4096);
-      return intake.correct({ materialId: route.id, requestId, expectedRev, draftId, partId, text });
+      const { requestId, expectedRev, draftId, partId, text, companionBasis } = await readJson(intakeTextLimit * 4 + 4096);
+      return intake.correct({ materialId: route.id, requestId, expectedRev, draftId, partId, text }, companionBasis);
     }, 200, { syntaxMessage: '更正请求格式无效。' });
     case 'enable-learning':
       return runJson('原件用途未能更新。', async () => intake.enableLearning(route.id, await readJson(4096)), 200, { syntaxMessage: '用途请求格式无效。' });

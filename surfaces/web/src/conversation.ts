@@ -3,6 +3,7 @@ import {
   api, ApiError, formatLearnerError, remember, remembered, requestId, sessionEvents, sessionPath,
   type Session, type SessionEvent, type StudyAttachment,
 } from './api';
+import { saveOriginalAnswer, type AnswerPreview } from './original-answer';
 import type { CurrentObject } from './current-record';
 import type { McpGrant, Route } from './model-route';
 import { editorDrafts } from './presentation/editor-draft';
@@ -114,6 +115,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   const [session, renderSession] = useState(() => initialSession && readSession(initialSession));
   const [checkedConnection, setCheckedConnection] = useState<symbol>();
   const [draft, setDraft] = useState<{ text: string; parentId: string }>();
+  const [correction, setCorrection] = useState<AnswerPreview>();
   const [retryOperation, setRetryOperation] = useState<Operation>();
   const [refresh, setRefresh] = useState(0);
   const [ui, setUi] = useState<UiState>(INITIAL_UI);
@@ -465,7 +467,14 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     setLive(EMPTY_LIVE);
     patchUi({ busy: true, conflict: false, problem: undefined, sendingAnswer: op.label });
     try {
-      const result = await api<Session>(op.path, { method: 'POST', body: op.body });
+      setCorrection(undefined);
+      const result = await api<Session | AnswerPreview>(op.path, { method: 'POST', body: op.body });
+      if ('kind' in result && result.kind === 'intake-correction') {
+        setRetryOperation(undefined);
+        setCorrection(result);
+        return false;
+      }
+      if (!('caseId' in result)) throw new Error('Session response missing');
       if (result.caseId !== caseId || (op.sessionId && result.id !== op.sessionId)) throw new Error('Session identity mismatch');
       remember(`draft:session:${result.id}`, null);
       setSessionId(result.id);
@@ -545,6 +554,34 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     } finally { patchUi({ cancelling: false }); }
   }
 
+  async function confirmOriginalAnswer() {
+    if (!correction || !('proposal' in correction) || inFlight.current || ui.invalidated) return false;
+    const { materialId, number, edit } = correction.proposal;
+    inFlight.current = true;
+    patchUi({ busy: true, problem: undefined });
+    try {
+      const updated = await saveOriginalAnswer(materialId, edit);
+      const card = updated.questionCards?.find(item => item.draftId === edit.draftId);
+      if (updated.id !== materialId || updated.revision !== edit.expectedRev + 1 ||
+          !card?.studentAnswer.learnerCorrected || card.studentAnswer.text !== edit.text) {
+        setCorrection({ kind: 'intake-correction', message: '题卡已变化，请打开原卷核对最新记录。' });
+        return false;
+      }
+      setCorrection({ kind: 'intake-correction', message: `第 ${number} 题原答已更正为 ${edit.text}。旧记录已保留。` });
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && REJECTED_WRITE.has(error.status)) {
+        setCorrection({ kind: 'intake-correction', message: '原卷或授权已变化，请重新核对后再确认。' });
+      } else {
+        patchUi({ problem: { source: 'write', message: '尚未确认保存结果，请重试这次更正。' } });
+      }
+      return false;
+    } finally {
+      inFlight.current = false;
+      patchUi({ busy: false });
+    }
+  }
+
   function editDraft(text: string) {
     if (!session?.currentTurnId) return;
     setDraft({ text, parentId: session.currentTurnId });
@@ -563,6 +600,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
 
   return {
     ...ui, ...live, sessionId, session: visibleSession, applySnapshot,
+    correction, confirmOriginalAnswer, dismissCorrection: () => setCorrection(undefined),
     draft: draft?.text ?? '', outdatedDraft: Boolean(draft?.text.trim() && draft.parentId !== session?.currentTurnId),
     editDraft, clearInterruptedReply: () => patchLive({ interruptedReply: undefined }),
     retryOperation, reload: () => setRefresh(n => n + 1), start, send, cancel, retry,
