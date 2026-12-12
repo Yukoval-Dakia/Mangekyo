@@ -39,6 +39,7 @@ import {
   sourceReference,
   sourceRefV1,
   type SourceAnchorV1,
+  type SourceFactRef,
   type SourceRefV1,
 } from '@mangekyo/module-activity/views/source-values';
 import type { studyTurn } from '@mangekyo/module-activity/views/turn-values';
@@ -53,13 +54,15 @@ import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/lea
 import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diagnosis-contracts';
 import { memoWorkbookRead } from '@mangekyo/module-activity/views/workbook-context-read';
 import { projectSource as project } from '@mangekyo/module-activity/views/workspace';
-import { workspaceEntry, workspaceEntryType, WorkspaceInputError, workspaceShareableTypes } from '@mangekyo/module-activity/views/workspace-entry-values';
+import {
+  workspaceEntry, workspaceEntryType, WorkspaceInputError, workspaceShareableTypes,
+} from '@mangekyo/module-activity/views/workspace-entry-values';
 import { verifyWorkspaceEntryBasis } from '@mangekyo/module-activity/views/workspace-values';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/module-content/views/textbook-view';
 import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
-import { assetBodyReference, assetType, parseAsset, questionPrompt } from '@mangekyo/module-content/views/asset-contract';
+import { assetBodyReference, assetType, parseAsset, questionPrompt, type Asset } from '@mangekyo/module-content/views/asset-contract';
 import {
   KnowledgeEdgeBasisError,
   knowledgeEdgeEvidenceType,
@@ -81,7 +84,9 @@ import {
   savedExternalSourceWitnesses,
   verifyExternalSourceFact,
 } from '../core/external-source-host.ts';
-import { modelRecipientId, purpose as teachingPurpose, purposeReader, storageRead, syntheticStudyRecords, teachingRead } from '../core/identity.ts';
+import {
+  modelRecipientId, purpose as teachingPurpose, storageRead, syntheticStudyRecords, teachingRead,
+} from '../core/identity.ts';
 import {
   intakeTextOf,
   isMaterialIntakePair,
@@ -145,8 +150,7 @@ const withWidened = <T extends Parameters<typeof applyWidenedBasisEpochs>[0]>(ra
   applyWidenedBasisEpochs(raw, widenedBasis.getStore() ?? new Map()) as T;
 const parseAssetFact = (fact: FactSnapshot) => withWidened(parseAsset(fact.value));
 
-function conceptAsset(fact: FactSnapshot) {
-  const asset = parseAssetFact(fact);
+function conceptAsset(asset: Asset) {
   if (asset.kind !== 'concept' || !asset.title.trim()) return;
   const content = asset.blocks
     .map(b => (b.body.kind === 'text' ? b.body.text : b.body.kind === 'formula' ? b.body.latex : ''))
@@ -155,39 +159,102 @@ function conceptAsset(fact: FactSnapshot) {
   return { title: asset.title, content: content || asset.title };
 }
 
+type SourceReader = ReturnType<typeof createAuthorizedFactReader>;
+const readPinned = (reader: SourceReader, ref: SourceFactRef) =>
+  reader.fact(factId(ref.id), { mode: 'pinned', rev: ref.rev as Revision });
+const questionAnchor = (anchor: SourceAnchorV1) => anchor.kind === 'question' && anchor.itemId === 'question';
+const acceptsRoot = (type: string, access: SourceAccess, ref?: SourceRefV1) =>
+  (!access.rootType || type === access.rootType) && (!ref || type === ref.fact.type) &&
+  (type === assetType || type === intakeFactType || type === textbookPageType || workspaceShareableTypes.includes(type));
+
+async function validOriginal(reader: SourceReader, ref: SourceRefV1, access: SourceAccess): Promise<boolean> {
+  const original = await readPinned(reader, ref.fact);
+  if (!acceptsRoot(original.type, access, ref)) return false;
+  const { anchor, textFact } = ref;
+  if (textFact) {
+    const text = await readPinned(reader, textFact);
+    if (!isMaterialIntakePair(original.ref.id, text)) return false;
+    if (anchor.kind !== 'text') return !!project(text, anchor, access.recipient);
+    const oldText = intakeTextOf(text).text;
+    const slice = textSlice(oldText, anchor.start, anchor.end - anchor.start);
+    return !!project(text, { ...anchor, start: slice.offset, end: slice.nextOffset ?? oldText.length }, access.recipient);
+  }
+  if (original.type !== assetType) return !!project(original, anchor, access.recipient);
+  if (questionAnchor(anchor)) {
+    const asset = parseAssetFact(original);
+    return asset.kind === 'question' && !!questionPrompt(asset);
+  }
+  if (anchor.kind === 'whole' && conceptAsset(parseAssetFact(original))) return true;
+  return !!(await openArithmeticPractice(reader, original.ref.id, original));
+}
+
+async function projectAsset(
+  reader: SourceReader, fact: FactSnapshot, asset: Asset, anchor: SourceAnchorV1, pinnedQuestion: boolean,
+) {
+  if (anchor.kind !== 'whole' && !questionAnchor(anchor)) return;
+  const concept = anchor.kind === 'whole' && conceptAsset(asset);
+  if (concept) return { projection: { kind: 'concept', ...concept } };
+  const practice = pinnedQuestion ? undefined : await openArithmeticPractice(reader, fact.ref.id, fact);
+  const question = practice ?? (asset.kind === 'question' ? { title: asset.title, prompt: questionPrompt(asset) } : undefined);
+  if (!question) return;
+  return { projection: { kind: 'question', title: question.title, content: question.prompt }, state: practice?.state };
+}
+
 async function resolveSourceInner(
-  tx: ReadTransaction,
-  input: unknown,
-  access: SourceAccess,
-  mode: SourceReadMode = 'pinned',
-  bound?: ReturnType<typeof createAuthorizedFactReader>,
+  tx: ReadTransaction, id: string, reference: SourceRefV1 | undefined,
+  access: SourceAccess, mode: SourceReadMode, read: SourceReader,
 ): Promise<ResolvedWorkspaceSource | undefined> {
-  const reference = sourceRefV1(input);
-  const textReference = reference?.textFact;
-  if (
-    textReference &&
-    (reference.fact.type !== materialType ||
-      textReference.type !== intakeFactType ||
-      textReference.id !== relatedIntakeId(factId(reference.fact.id)))
-  )
-    return;
-  const id = reference?.fact.id ?? input;
-  if (!isSourceFactId(id) || (mode !== 'pinned' && mode !== 'following')) return;
-  const anchor: SourceAnchorV1 = reference?.anchor ?? whole;
-  const accepts = (fact: FactSnapshot) => sourceMaySend(access, fact);
-  const pinnedQuestion = reference?.fact.type === assetType && access.recipient === 'learner' && mode === 'pinned' && !access.rootType;
-  if (pinnedQuestion && (reference.anchor.kind !== 'question' || reference.anchor.itemId !== 'question' || reference.textFact)) return;
-  const reader = pinnedQuestion ? purposeReader(tx, accepts) : (bound ?? createAuthorizedFactReader(tx, sourcePurpose(access), accepts));
+  const text = reference?.textFact;
+  if (text && (
+    reference.fact.type !== materialType || text.type !== intakeFactType || text.id !== relatedIntakeId(factId(id))
+  )) return;
+  const anchor = reference?.anchor ?? whole;
+  const pinned = mode === 'pinned' ? reference : undefined;
+  const pinnedQuestion = pinned?.fact.type === assetType && access.recipient === 'learner' && !access.rootType;
+  if (pinnedQuestion && !questionAnchor(anchor)) return;
+  // 固定题面要求教学授权，不能沿用学习者的存储读取器。
+  const reader = pinnedQuestion ? snapshotFactReaders(tx)(teachingPurpose, fact => sourceMaySend(access, fact)) : read;
   const seen = new Map<string, { fact: FactSnapshot; pinned: boolean }>();
+  const linked = new Set<FactId>();
   const [path, checkedAttempts] = [new Set<string>(), new Set<string>()];
   const questionSources: Parameters<SourceTrack>[] = [];
-  const rootType = (fact: FactSnapshot) =>
-    (!access.rootType || fact.type === access.rootType) &&
-    (!reference || fact.type === reference.fact.type) &&
-    (fact.type === assetType ||
-      workspaceShareableTypes.includes(fact.type) ||
-      fact.type === intakeFactType ||
-      fact.type === textbookPageType);
+  let rootAsset: Asset | undefined;
+
+  async function visitEntry(fact: FactSnapshot) {
+    const entry = workspaceEntry(fact.value);
+    const checkQuestions = access.recipient === 'workspace' && (entry.kind === 'observation' || entry.kind === 'annotation');
+    for (const witness of entry.basis) {
+      const src = await visit(witness.id);
+      if (!src || src.ref.rev !== witness.rev || src.accessEpoch !== witness.epoch) return false;
+      if (!checkQuestions || src.type !== workbookAttemptType || checkedAttempts.has(witness.id)) continue;
+      const opened = await openWorkbookQuestionSources(tx, src, {
+        ...access,
+        purpose: sourcePurpose(access),
+        track: (...proof: Parameters<SourceTrack>) => questionSources.push(proof),
+      });
+      if (!opened) return false;
+      checkedAttempts.add(witness.id);
+    }
+    return entry.links.every(link => linked.has(factId(link)));
+  }
+
+  async function visitPage(fact: FactSnapshot, root: boolean) {
+    const asset = fact.type === assetType ? parseAssetFact(fact) : undefined;
+    if (root) rootAsset = asset;
+    const page = asset ?? withWidened(textbookPageFrom(fact));
+    const ownerPage = access.recipient === 'learner' && fact.type === textbookPageType;
+    for (const src of page.basis ?? []) {
+      const opened = await visit(src.id, src.rev, ownerPage && src.type === 'activity.studyTurn');
+      if (!opened || opened.type !== src.type || opened.accessEpoch !== src.epoch) return false;
+    }
+    for (const block of page.blocks) {
+      const ref = assetBodyReference(block.body);
+      if (!ref) continue;
+      if (ref.fact.learner !== tx.learner || !(await visit(ref.fact.id, ref.fact.rev))) return false;
+      await openTextbookReference(reader, ref);
+    }
+    return true;
+  }
 
   async function visit(sourceId: string, revision?: Revision, ownerTurnWitness = false): Promise<FactSnapshot | undefined> {
     if (path.size >= 32 || seen.size >= 1024 || syntheticStudyRecords.has(sourceId)) return;
@@ -195,8 +262,7 @@ async function resolveSourceInner(
     const fact = ownerTurnWitness ? await readOwnStudyTurn(tx, sourceId, options) : await reader.fact(factId(sourceId), options);
     const ownerRead = access.recipient === 'learner' || access.ownerExternalRead;
     await checkStudioExternalFact(
-      tx,
-      fact,
+      tx, fact,
       ownerRead ? storagePurpose : sourcePurpose(access),
       ownerRead ? 'learner' : access.maySend,
       access.readExternalWitness,
@@ -208,191 +274,88 @@ async function resolveSourceInner(
       if (revision === undefined) visited.pinned = false;
       return visited.fact;
     }
-    if (sourceId === id && !path.size && !rootType(fact)) return;
+    const root = !path.size && sourceId === id;
+    if (root && !acceptsRoot(fact.type, access, reference)) return;
     path.add(key);
-    const bankSources: [FactSnapshot, 'pinned' | 'following'][] = [];
-    await readFrozenWorkbookRecord(reader, fact, (...proof) => bankSources.push(proof));
-    for (const [src, m] of bankSources) {
-      if (!(await visit(src.ref.id, m === 'pinned' ? src.ref.rev : undefined))) return;
-    }
     if (fact.type === workspaceEntryType) {
-      const entry = workspaceEntry(fact.value);
-      for (const witness of entry.basis) {
-        const src = await visit(witness.id);
-        if (!src || src.ref.rev !== witness.rev || src.accessEpoch !== witness.epoch) return;
-        if (
-          access.recipient === 'workspace' &&
-          (entry.kind === 'observation' || entry.kind === 'annotation') &&
-          src.type === workbookAttemptType &&
-          !checkedAttempts.has(witness.id)
-        ) {
-          if (
-            !(await openWorkbookQuestionSources(tx, src, {
-              ...access,
-              purpose: sourcePurpose(access),
-              track: (...p: Parameters<SourceTrack>) => questionSources.push(p),
-            }))
-          )
-            return;
-          checkedAttempts.add(witness.id);
-        }
-      }
-      const sources = new Set([...seen.values()].map(w => w.fact.ref.id));
-      if (!entry.links.every(link => sources.has(factId(link)))) return;
+      if (!(await visitEntry(fact))) return;
     } else if (fact.type === textbookPageType || fact.type === assetType) {
-      const page = fact.type === textbookPageType ? withWidened(textbookPageFrom(fact)) : parseAssetFact(fact);
-      for (const src of page.basis ?? []) {
-        const opened = await visit(
-          src.id,
-          src.rev,
-          access.recipient === 'learner' && fact.type === textbookPageType && src.type === 'activity.studyTurn',
-        );
-        if (!opened || opened.type !== src.type || opened.accessEpoch !== src.epoch) return;
-      }
-      for (const block of page.blocks) {
-        const ref = assetBodyReference(block.body);
-        if (!ref) continue;
-        if (ref.fact.learner !== tx.learner || !(await visit(ref.fact.id, ref.fact.rev))) return;
-        await openTextbookReference(reader, ref);
+      if (!(await visitPage(fact, root))) return;
+    } else {
+      const bankSources: [FactSnapshot, SourceReadMode][] = [];
+      await readFrozenWorkbookRecord(reader, fact, (...proof) => bankSources.push(proof));
+      for (const [src, m] of bankSources) {
+        if (!(await visit(src.ref.id, m === 'pinned' ? src.ref.rev : undefined))) return;
       }
     }
     path.delete(key);
+    linked.add(fact.ref.id);
     seen.set(key, { fact, pinned: revision !== undefined });
     return fact;
   }
 
+  async function sourceBody(fact: FactSnapshot) {
+    if (fact.type === intakeFactType) {
+      const current = pinned ? await reader.fact(fact.ref.id, { mode: 'following' }) : fact;
+      if (current.type !== intakeFactType) return;
+      const materialId = relatedMaterialId(current);
+      const rev = access.exactReadModes && pinned ? (await reader.fact(materialId, { mode: 'following' })).ref.rev : undefined;
+      const material = await visit(materialId, rev);
+      if (material?.type !== materialType || !isMaterialIntakePair(material.ref.id, current)) return;
+      return current === fact || isMaterialIntakePair(material.ref.id, fact) ? fact : undefined;
+    }
+    if (fact.type !== materialType) return fact;
+    const documentId = relatedIntakeId(fact.ref.id);
+    const current = await reader.fact(documentId, { mode: 'following' })
+      .catch(e => isFactNotFound(e) ? undefined : Promise.reject(e));
+    if (!current) return text ? undefined : fact;
+    if (!isMaterialIntakePair(fact.ref.id, current)) return;
+    const doc = pinned?.textFact ? await readPinned(reader, pinned.textFact) : current;
+    if (doc !== current && !isMaterialIntakePair(fact.ref.id, doc)) return;
+    seen.set(`${documentId}:${doc.ref.rev}`, { fact: doc, pinned: !!pinned?.textFact });
+    return doc;
+  }
+
   try {
-    const rootRevision = reference?.fact.rev as Revision | undefined;
-    if (reference && mode === 'following') {
-      const original = await reader.fact(factId(id), { mode: 'pinned', rev: rootRevision as Revision });
-      if (!rootType(original)) return;
-      if (textReference) {
-        const text = await reader.fact(factId(textReference.id), { mode: 'pinned', rev: textReference.rev as Revision });
-        if (original.type !== materialType || !isMaterialIntakePair(original.ref.id, text)) return;
-        const oldText = intakeTextOf(text).text;
-        const slice =
-          anchor.kind === 'text' && typeof anchor.start === 'number' && typeof anchor.end === 'number'
-            ? textSlice(oldText, anchor.start, Math.max(0, anchor.end - anchor.start))
-            : undefined;
-        if (
-          !project(
-            text,
-            anchor.kind === 'text' && slice ? { ...anchor, start: slice.offset, end: slice.nextOffset ?? oldText.length } : anchor,
-            access.recipient,
-          )
-        )
-          return;
-      } else if (original.type === assetType) {
-        if (!pinnedQuestion && anchor.kind === 'question' && anchor.itemId === 'question') {
-          const q = parseAssetFact(original);
-          if (q.kind !== 'question' || !questionPrompt(q)) return;
-        } else if (
-          !pinnedQuestion &&
-          !(anchor.kind === 'whole' && conceptAsset(original)) &&
-          !(await openArithmeticPractice(reader, original.ref.id, original))
-        )
-          return;
-      } else if (!project(original, anchor, access.recipient)) return;
-    }
-
-    const fact = await visit(id, mode === 'pinned' ? rootRevision : undefined);
+    if (reference && mode === 'following' && !(await validOriginal(reader, reference, access))) return;
+    const fact = await visit(id, pinned?.fact.rev as Revision | undefined);
     if (!fact) return;
-    const trackDirect = (extra: Record<string, unknown>, extraFact?: FactSnapshot): ResolvedWorkspaceSource => {
-      access.track?.(fact, reference ? mode : 'following');
-      if (extraFact) access.track?.(extraFact, 'following');
-      return { ...extra, id: fact.ref.id, rev: fact.ref.rev, sourceRef: sourceReference(fact, anchor) } as ResolvedWorkspaceSource;
-    };
-    if (fact.type === assetType && !pinnedQuestion) {
-      if (anchor.kind !== 'whole' && (anchor.kind !== 'question' || anchor.itemId !== 'question')) return;
-      const concept = anchor.kind === 'whole' ? conceptAsset(fact) : undefined;
-      if (concept) return trackDirect({ kind: 'concept', ...concept });
-      const result = await openArithmeticPractice(reader, fact.ref.id, fact);
-      const asset = result ? undefined : parseAssetFact(fact);
-      const question = result ?? (asset?.kind === 'question' ? { title: asset.title, prompt: questionPrompt(asset) } : undefined);
-      return question ? trackDirect({ kind: 'question', title: question.title, content: question.prompt }, result?.state) : undefined;
-    }
-
-    let body = fact;
-    let linkedMaterial: FactSnapshot | undefined;
-    if (fact.type === materialType || fact.type === intakeFactType) {
-      const documentId = fact.type === materialType ? relatedIntakeId(fact.ref.id) : factId(id);
-      const documentRev = textReference?.rev as Revision | undefined;
-      const currentDoc = await reader
-        .fact(documentId, { mode: 'following' })
-        .catch(e => (isFactNotFound(e) ? undefined : Promise.reject(e)));
-      if (!currentDoc) {
-        if (fact.type !== materialType || textReference) return;
-        const projection = project(fact, anchor, access.recipient);
-        return projection ? trackDirect(projection) : undefined;
-      }
-      if (currentDoc.type !== intakeFactType) return;
-      const material =
-        fact.type !== intakeFactType
-          ? fact
-          : await (async () => {
-              const materialId = relatedMaterialId(currentDoc);
-              return visit(
-                materialId,
-                access.exactReadModes && reference && mode === 'pinned'
-                  ? (await reader.fact(materialId, { mode: 'following' })).ref.rev
-                  : undefined,
-              );
-            })();
-      if (!material || material.type !== materialType || !isMaterialIntakePair(material.ref.id, currentDoc)) return;
-      const doc =
-        fact.type === intakeFactType
-          ? fact
-          : mode === 'pinned' && documentRev !== undefined
-            ? await reader.fact(documentId, { mode: 'pinned', rev: documentRev })
-            : currentDoc;
-      if (!isMaterialIntakePair(material.ref.id, doc)) return;
-      if (fact.type === materialType)
-        seen.set(`${documentId}:${doc.ref.rev}`, { fact: doc, pinned: mode === 'pinned' && documentRev !== undefined });
-      linkedMaterial = material;
-      body = doc;
-    }
-
-    const projectionAnchor: SourceAnchorV1 =
-      mode === 'following' && anchor.kind === 'text' && typeof anchor.end === 'number' && body.type === intakeFactType
-        ? { ...anchor, end: Math.min(anchor.end, intakeTextOf(body).text.length) }
-        : anchor;
-    const question = pinnedQuestion ? parseAssetFact(fact) : undefined;
-    if (question && question.kind !== 'question') return;
-    const projection =
-      question?.kind === 'question'
-        ? { kind: 'question', title: question.title, content: questionPrompt(question) }
-        : project(body, projectionAnchor, access.recipient);
+    const body = await sourceBody(fact);
+    if (!body) return;
+    const target = mode === 'following' && anchor.kind === 'text' && body.type === intakeFactType
+      ? { ...anchor, end: Math.min(anchor.end, intakeTextOf(body).text.length) }
+      : anchor;
+    const asset = rootAsset ? await projectAsset(reader, fact, rootAsset, target, pinnedQuestion) : undefined;
+    const projection = rootAsset ? asset?.projection : project(body, target, access.recipient);
     if (!projection) return;
-    seen.forEach(({ fact: witness, pinned }) => access.track?.(witness, pinned ? 'pinned' : 'following'));
-    questionSources.forEach(proof => access.track?.(...proof));
-    return {
-      ...projection,
-      id: fact.ref.id,
-      rev: fact.ref.rev,
-      sourceRef: body === fact ? sourceReference(fact, projectionAnchor) : materialIntakeReference(linkedMaterial!, body, projectionAnchor),
-    };
+    // 普通资产只回报根和练习状态，固定题面需回报完整依据。
+    if (asset && !pinnedQuestion) {
+      access.track?.(fact, reference ? mode : 'following');
+      if (asset.state) access.track?.(asset.state, 'following');
+    } else {
+      seen.forEach(({ fact: witness, pinned }) => access.track?.(witness, pinned ? 'pinned' : 'following'));
+      questionSources.forEach(proof => access.track?.(...proof));
+    }
+    const sourceRef = body === fact ? sourceReference(fact, target) : materialIntakeReference(fact, body, target);
+    return { ...projection, id: fact.ref.id, rev: fact.ref.rev, sourceRef };
   } catch (error) {
-    if (isFactUnavailable(error) || error instanceof WorkspaceInputError || error instanceof WorkbookSourceMismatch) return;
+    if (workbookSourceUnavailable(error) || error instanceof WorkspaceInputError) return;
     throw error;
   }
 }
 
 export function resolveSource(
-  tx: ReadTransaction,
-  input: unknown,
-  access: SourceAccess,
-  mode: SourceReadMode = 'pinned',
-  bound?: ReturnType<typeof createAuthorizedFactReader>,
+  tx: ReadTransaction, input: unknown, access: SourceAccess, mode: SourceReadMode = 'pinned', bound?: SourceReader,
 ) {
-  const pinned = access.track
-    ? { ...access, track: (fact: FactSnapshot, m?: SourceReadMode) => access.track!(fact, fact.type === textbookPageType ? 'pinned' : m) }
-    : access;
-  const run = () => resolveSourceInner(tx, input, pinned, mode, bound);
   const ref = sourceRefV1(input);
+  const id = ref?.fact.id ?? input;
+  if (!isSourceFactId(id) || (mode !== 'pinned' && mode !== 'following')) return Promise.resolve(undefined);
+  const read = bound ?? snapshotFactReaders(tx)(sourcePurpose(access), fact => sourceMaySend(access, fact));
+  const track: SourceTrack = (fact, m) => access.track?.(fact, fact.type === textbookPageType ? 'pinned' : m);
+  const recipient = access.track ? { ...access, track } : access;
+  const run = () => resolveSourceInner(tx, id, ref, recipient, mode, read);
   return resolveWithWidenedBasis(run, epochs => widenedBasis.run(epochs, run), {
-    id: ref?.fact.id ?? (isSourceFactId(input) ? input : undefined),
-    rev: mode === 'pinned' ? ref?.fact.rev : undefined,
-    read: bound ?? createAuthorizedFactReader(tx, sourcePurpose(access), fact => sourceMaySend(access, fact)),
+    id, rev: mode === 'pinned' ? ref?.fact.rev : undefined, read,
     ...(access.recipient === 'learner' ? { readOwnTurn: (fid, opts) => readOwnStudyTurn(tx, fid, opts) } : {}),
   });
 }
@@ -438,13 +401,10 @@ function graphReads(tx: ReadTransaction, access: SourceAccess, scoped?: ReturnTy
   return { reader, source: scoped ? memoWorkbookRead(source) : source };
 }
 
-async function openTypedFact(reader: ReturnType<typeof createAuthorizedFactReader>, input: string | SourceRefV1, expectedType: string) {
+async function openTypedFact(reader: SourceReader, input: string | SourceRefV1, expectedType: string) {
   if (typeof input !== 'string' && (input.fact.type !== expectedType || input.anchor.kind !== 'whole' || input.textFact)) return;
   const id = factId(typeof input === 'string' ? input : input.fact.id);
-  const fact = await reader.fact(
-    id,
-    typeof input === 'string' ? { mode: 'following' } : { mode: 'pinned', rev: input.fact.rev as Revision },
-  );
+  const fact = await (typeof input === 'string' ? reader.fact(id, { mode: 'following' }) : readPinned(reader, input.fact));
   return fact.type === expectedType ? { id, fact } : undefined;
 }
 
@@ -462,7 +422,7 @@ export async function readKnowledgeSources(tx: ReadTransaction, edge: KnowledgeE
       continue;
     }
     const sourceReader =
-      access.recipient === 'learner' && snapshot.type === assetType && conceptAsset(snapshot)
+      access.recipient === 'learner' && snapshot.type === assetType && conceptAsset(parseAssetFact(snapshot))
         ? graphReads(tx, { ...access, rootType: assetType })
         : reads;
     const resolved = await sourceReader.source(sourceReference(snapshot, whole));

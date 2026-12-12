@@ -1,14 +1,13 @@
 import { arithmeticPractice, arithmeticQuestion } from './arithmetic-practice.ts';
 import { parseTextbookBasis, questionAsset } from './asset-contract.ts';
 import { choice, fields, opt, pageId, record, revision } from './parse.ts';
-import { parseSaveQuestion } from './question-authoring.ts';
+import { parseSaveQuestion, questionFields } from './question-authoring.ts';
 
 export const saveQuestionCommand = 'content.saveQuestion';
 export const correctQuestionCommand = 'content.correctQuestion';
 export const undoQuestionCommand = 'content.undoQuestionWrite';
 export const proposeQuestionMetaCommand = 'content.proposeQuestionMeta';
 
-const patchFields = ['title', 'prompt', 'response_schema', 'assessment_contract', 'interaction', 'sources', 'shared_materials'] as const;
 const writePurposes = ['storage', 'teaching'] as const;
 
 export function parseQuestionWrite(input: unknown) {
@@ -26,7 +25,7 @@ export function parseQuestionWrite(input: unknown) {
   }
   fields(value, 'id', 'expectedRev', 'patch', 'basis');
   const patch = record(value.patch);
-  fields(patch, ...patchFields);
+  fields(patch, ...questionFields);
   if (!Object.keys(patch).length) throw new Error('题目修改需要局部差异。');
   return { id, expectedRev: revision(value.expectedRev), patch, basis: parseTextbookBasis(value.basis ?? []) };
 }

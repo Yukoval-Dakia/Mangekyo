@@ -30,7 +30,7 @@ import { buildAuthoredQuestionCommands } from '@mangekyo/module-content/views/qu
 import {
   bindQuestionExecution, independentQuestionExecutions, matchesQuestionExecution, verificationSteps,
 } from '@mangekyo/module-content/views/question-effects';
-import { readQuestionPartMaterial } from '@mangekyo/module-content/views/question-part-material';
+import { isQuestionPartEdge, readQuestionPartMaterial } from '@mangekyo/module-content/views/question-part-material';
 import {
   backgroundSummary, buildQuestionStructure, groupQuestionBank, partOrderFromScope,
   type QuestionStructure, type StructureBankRow,
@@ -43,7 +43,7 @@ import {
 import { verifyVerbatimGrounding } from '@mangekyo/module-content/views/reading-preflight';
 import { foldArchetypeClusters } from '@mangekyo/module-content/views/archetype-folding';
 import {
-  assetType, freezeQuestionAssessment, parseAsset, publicQuestionBlocks, questionContractHints, questionPrompt,
+  assetType, interactiveQuestionSlots, publicQuestionBlocks, questionAsset, questionContractHints, questionPrompt,
   questionSolutionFields, resolveQuestionSharedMaterials, type QuestionAsset,
 } from '@mangekyo/module-content/views/asset-contract';
 import { resolveKnowledgeEntity, type ResolvableEntityInput } from '@mangekyo/module-content/views/entity-resolver';
@@ -53,8 +53,10 @@ import {
 import { conceptLinksFromSnap, knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import {
   classifySetQuestionTeachingError, parseQuestionMetaDraft, parseQuestionVerificationKey,
-  parseSetQuestionTeachingInput, questionMetaDraftId, readQuestionState,
+  parseSetQuestionTeachingInput, questionKey, questionMetaDraftId, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
+import { addSetValue, getOrInit } from '@mangekyo/module-content/views/content-guard';
+import { hasPurpose } from '@mangekyo/module-content/views/parse';
 import { findUnexposedVariantInPool } from '@mangekyo/module-content/views/variant-pool';
 import {
   buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection,
@@ -97,7 +99,7 @@ export type IqdbAuthoringDeps = {
 };
 const rec = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-const hasTeaching = (p: readonly string[]) => p.includes('teaching') || p.includes('all');
+const hasTeaching = (purposes: readonly string[]) => hasPurpose(purposes, purpose);
 const recordHref = (id: string) => `/materials/records/${encodeURIComponent(id)}`;
 const paperHref = (id: string) => `/papers/${encodeURIComponent(id)}`;
 const jsonText = (v: unknown): string | undefined =>
@@ -105,14 +107,9 @@ const jsonText = (v: unknown): string | undefined =>
 const tryOrNull = <T,>(read: () => T): T | null => {
   try { return read(); } catch { return null; }
 };
-const tryParseEdge = (data: unknown) => tryOrNull(() => parseKnowledgeEdge(data as Json));
+const tryParseEdge = (data: unknown) => tryOrNull(() => parseKnowledgeEdge(data));
 const tryParseQuestion = (fact: { type: string; value: Json } | undefined): QuestionAsset | null =>
-  fact?.type === assetType
-    ? tryOrNull(() => {
-        const asset = parseAsset(fact.value);
-        return asset.kind === 'question' ? asset : null;
-      })
-    : null;
+  fact?.type === assetType ? tryOrNull(() => questionAsset(fact.value)) : null;
 
 export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<ReadonlySet<string>> {
   const [teachingRows, assessmentPapers] = await Promise.all([
@@ -214,9 +211,7 @@ function resolveProposalConceptIds(
   const membersByRoot = new Map<string, Set<string>>();
   for (const c of concepts) {
     const root = rootOf(c.id);
-    const group = membersByRoot.get(root) ?? new Set([root]);
-    group.add(c.id);
-    membersByRoot.set(root, group);
+    getOrInit(membersByRoot, root, () => new Set([root])).add(c.id);
   }
   const merged = new Set<string>();
   const addWithMerged = (id: string) => {
@@ -488,12 +483,8 @@ export function openIqdb(
         }
         const read = teachingRead(tx);
         const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose });
-        const linkConceptMap = new Map<string, FactId[]>();
-        for (const link of conceptLinksFromSnap(snap)) {
-          const list = linkConceptMap.get(link.questionId) ?? [];
-          if (!list.includes(link.conceptId)) list.push(link.conceptId);
-          linkConceptMap.set(link.questionId, list);
-        }
+        const linkConceptMap = new Map<string, Set<FactId>>();
+        for (const { questionId, conceptId } of conceptLinksFromSnap(snap)) addSetValue(linkConceptMap, questionId, conceptId);
         const questions = await Promise.all(refs.map(async ref => {
           const asset = tryParseQuestion(await read.fact(ref.id, { mode: 'pinned', rev: ref.rev }));
           if (!asset) throw requestError(409, '题目当前不可读取。');
@@ -736,7 +727,7 @@ export function openIqdb(
         if (cmd.type === 'content.saveQuestion' && verifiedIds.has(factId(String(cmd.input.id)))) {
           const qId = factId(String(cmd.input.id));
           savedAssets.push({
-            id: qId, rev: receipt.wrote.find(w => w.id === qId)?.rev ?? 1, asset: parseAsset(cmd.input.asset) as QuestionAsset,
+            id: qId, rev: receipt.wrote.find(w => w.id === qId)?.rev ?? 1, asset: questionAsset(cmd.input.asset),
           });
         }
       }
@@ -890,14 +881,8 @@ type BankListEntry = {
   readonly prompt: string; readonly status: string; readonly teachingAuthorized: boolean;
   readonly practiceReady?: boolean; readonly verificationStatus?: string;
 };
-type BankStructureWire = {
-  readonly summary: string; readonly prompt: string; readonly material: QuestionStructure['sharedMaterial'];
-  readonly blocks: readonly QuestionStructure['blocks'][number][];
-  readonly parts: readonly {
-    readonly id: string; readonly rev: number; readonly label: string; readonly order: number;
-    readonly title: string; readonly prompt: string;
-    readonly blocks: readonly QuestionStructure['blocks'][number][]; readonly status?: string;
-  }[];
+type BankStructureWire = Pick<QuestionStructure, 'prompt' | 'blocks' | 'parts'> & {
+  readonly summary: string; readonly material: QuestionStructure['sharedMaterial'];
 };
 type ProjectedBankEntry = BankListEntry & {
   readonly compound: {
@@ -905,7 +890,7 @@ type ProjectedBankEntry = BankListEntry & {
     readonly practiceRefs: readonly { readonly id: string; readonly rev: Revision }[]; readonly readyCount: number;
   } | null;
   readonly structure: BankStructureWire | null;
-  readonly partOf: { readonly id: string; readonly rev: Revision; readonly order: number } | null;
+  readonly partOf: StructureBankRow['partOf'];
 };
 type AuthorizedAssetReader = (id: string, rev: Revision) => Promise<QuestionAsset | null>;
 
@@ -917,12 +902,7 @@ async function loadPartOfLinks(tx: ReadTransaction, ids: readonly string[]) {
     const raw = rec(row.data);
     if (raw.kind !== 'part_of' || !idSet.has(String(rec(rec(raw.from).sourceUse).id ?? ''))) continue;
     const edge = tryParseEdge(row.data);
-    if (
-      edge?.kind === 'part_of' && edge.from.kind === 'question' &&
-      edge.to.kind === 'question' && edge.from.sourceUse.id !== edge.to.sourceUse.id
-    ) {
-      links.set(`${edge.from.sourceUse.id}:${edge.from.sourceUse.rev}`, { id: row.id, edge });
-    }
+    if (edge && isQuestionPartEdge(edge)) links.set(questionKey(edge.from.sourceUse), { id: row.id, edge });
   }
   return links;
 }
@@ -933,27 +913,15 @@ export async function workbookPartEdges(tx: ReadTransaction, ids: readonly strin
 
 function sharedMaterialParent(asset: QuestionAsset, learner: string): { readonly id: FactId; readonly rev: Revision } | null {
   for (const block of publicQuestionBlocks(asset)) {
-    if (block.body.kind !== 'sharedMaterial' || block.body.source.type !== 'content.asset') continue;
+    if (block.body.kind !== 'sharedMaterial' || block.body.source.type !== assetType) continue;
     const { fact } = block.body.source;
     if (fact.learner === learner && fact.id && fact.rev) return { id: factId(fact.id), rev: fact.rev };
   }
   return null;
 }
 
-function teachingAssetReader(tx: ReadTransaction): AuthorizedAssetReader {
-  const read = teachingRead(tx);
-  return async (id, rev) => {
-    try {
-      return tryParseQuestion(await read.fact(factId(id), { mode: 'pinned', rev }));
-    } catch {
-      return null;
-    }
-  };
-}
-
 const toStructureWire = (s: QuestionStructure): BankStructureWire => ({
-  summary: backgroundSummary(s), prompt: s.prompt, material: s.sharedMaterial, blocks: s.blocks,
-  parts: s.parts.map(({ status, ...part }) => ({ ...part, ...(status ? { status } : {}) })),
+  summary: backgroundSummary(s), prompt: s.prompt, material: s.sharedMaterial, blocks: s.blocks, parts: s.parts,
 });
 
 export async function projectQuestionBankStructure(
@@ -962,11 +930,12 @@ export async function projectQuestionBankStructure(
   options: { readonly readAsset?: AuthorizedAssetReader } = {},
 ): Promise<{ readonly rows: readonly ProjectedBankEntry[]; readonly groupedIds: ReadonlySet<string> }> {
   if (!entries.length) return { rows: [], groupedIds: new Set() };
-  const read = options.readAsset ?? teachingAssetReader(tx);
   const sources = teachingRead(tx);
-  const [assets, structures, allowed] = [
-    new Map<string, QuestionAsset>(), new Map<string, QuestionStructure>(), new Map<string, Revision>(),
-  ];
+  const read: AuthorizedAssetReader = options.readAsset ?? (async (id, rev) =>
+    tryParseQuestion(await sources.fact(factId(id), { mode: 'pinned', rev })));
+  const allowed = new Map<string, {
+    rev: Revision; structure: QuestionStructure; parent: StructureBankRow['sharedMaterialParent'];
+  }>();
   const authorized = entries.filter(e => e.teachingAuthorized);
   const partLinks = await loadPartOfLinks(tx, authorized.map(e => e.id));
   for (const entry of authorized) {
@@ -974,25 +943,24 @@ export async function projectQuestionBankStructure(
     if (!asset) continue;
     try {
       const ref = { id: factId(entry.id), rev: entry.rev };
-      const slots = asset.response_schema && asset.assessment_contract && asset.blocks.some(b => b.body.kind === 'interaction')
-        ? freezeQuestionAssessment(asset, ref).items[0]?.slots
-        : undefined;
-      const projected = await projectQuestionBlocks(sources, asset, slots, ref, true);
+      const projected = await projectQuestionBlocks(sources, asset, interactiveQuestionSlots(asset, ref), ref, true);
       if (projected.kind === 'blocked') continue;
-      structures.set(entry.id, buildQuestionStructure({ asset, blocks: projected.blocks }));
+      allowed.set(entry.id, {
+        rev: entry.rev, structure: buildQuestionStructure({ asset, blocks: projected.blocks }),
+        parent: sharedMaterialParent(asset, tx.learner),
+      });
     } catch {
       continue;
     }
-    assets.set(entry.id, asset);
-    allowed.set(entry.id, entry.rev);
   }
-  const edgeByPart = new Map<string, { readonly id: FactId; readonly rev: Revision; readonly order: number }>();
+  const edgeByPart = new Map<string, NonNullable<StructureBankRow['partOf']>>();
   const restricted = new Set<string>();
   for (const { edge, id } of partLinks.values()) {
     const [child, parent] = [edge.from.sourceUse, edge.to.sourceUse];
-    if (allowed.get(child.id) !== child.rev) continue;
-    if (!sharedMaterialParent(assets.get(child.id)!, tx.learner)) restricted.add(child.id);
-    if (allowed.get(parent.id) !== parent.rev) continue;
+    const part = allowed.get(child.id);
+    if (part?.rev !== child.rev) continue;
+    if (!part.parent) restricted.add(child.id);
+    if (allowed.get(parent.id)?.rev !== parent.rev) continue;
     try {
       await readQuestionPartMaterial(sources, child, (await sources.fact(id, { mode: 'following' })).ref);
     } catch (error) {
@@ -1004,9 +972,9 @@ export async function projectQuestionBankStructure(
   }
   const grouped = groupQuestionBank(
     entries.map((entry): StructureBankRow => {
-      const [edge, asset, structure] = [edgeByPart.get(entry.id), assets.get(entry.id), structures.get(entry.id) ?? null];
-      const parent = asset ? sharedMaterialParent(asset, tx.learner) : null;
-      const shared = parent && parent.id !== entry.id && allowed.get(parent.id) === parent.rev ? parent : null;
+      const edge = edgeByPart.get(entry.id);
+      const { structure = null, parent } = allowed.get(entry.id) ?? {};
+      const shared = parent && parent.id !== entry.id && allowed.get(parent.id)?.rev === parent.rev ? parent : null;
       return {
         id: entry.id, rev: entry.rev, status: restricted.has(entry.id) ? 'restricted' : entry.status,
         title: structure?.title || entry.title, prompt: structure?.prompt || entry.prompt,
@@ -1022,7 +990,7 @@ export async function projectQuestionBankStructure(
         .map(p => ({ id: p.id, rev: p.rev }));
       return [
         group.parent.id,
-        { key: `${group.parent.id}:${group.parent.rev}`, partCount: group.parts.length, practiceRefs, readyCount: practiceRefs.length },
+        { key: group.key, partCount: group.parts.length, practiceRefs, readyCount: practiceRefs.length },
       ] as const;
     }),
   );

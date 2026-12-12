@@ -7,7 +7,7 @@ import { readUnexposedArchetypeVariant, type CorrectionMicroVariantAccess, type 
 import {
   canUseDistinguishingVariant, knowledgeEndpointKind, knowledgeUseKey, openKnowledgeWalkEdge,
   openKnowledgeWalkRoot, readKnowledgeUse, walkKnowledgeEdges,
-  type KnowledgeEdge, type KnowledgeEndpoint, type KnowledgeSourceUse,
+  type KnowledgeEdge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
 import { isKnowledgeUnavailable, proofReader, type KnowledgeReadAccess, type ProofDependencyAccess } from './knowledge-reads.ts';
 import { list, record, sourceUseOf } from './parse.ts';
@@ -52,6 +52,17 @@ const followingWitness = (fact: FactSnapshot): BusWitness => ({
   mode: 'following',
 });
 
+export const isTextbookLinkKind = (kind?: string) => kind === 'explains' || kind === 'maps_to_chapter';
+
+export function chapterConceptPair<E extends { kind?: string; sourceUse?: { id?: string } }>(
+  edge: { kind?: string; from?: E; to?: E } | null | undefined, page: string,
+) {
+  if (!edge || !isTextbookLinkKind(edge.kind)) return;
+  const [chapter, concept] = edge.from?.kind === 'chapter' ? [edge.from, edge.to] : [edge.to, edge.from];
+  return chapter?.kind === 'chapter' && chapter.sourceUse?.id === page && concept?.kind === 'concept'
+    ? { chapter, concept } : undefined;
+}
+
 export async function openCurrentTextbookBlock(access: KnowledgeReadAccess, block: TextbookPulseBlock) {
   const current = await access.read.fact(block.id, { mode: 'following' });
   if (current.ref.learner !== access.learner || knowledgeUseKey(sourceUseOf(current)) !== knowledgeUseKey(block)) return;
@@ -79,14 +90,11 @@ export async function readTextbookBlockConcepts(
     const edgeIds = [...new Set(edges.edgeIds)].sort();
     if (edgeIds.length > 1) await access.preloadFollowingEdges?.(edgeIds);
     const root = { kind: 'chapter', sourceUse: block, blockId: block.blockId } as const;
-    const touchesBlock = (chapter: KnowledgeEndpoint, concept: KnowledgeEndpoint) =>
-      chapter.kind === 'chapter' &&
-      chapter.blockId === block.blockId &&
-      knowledgeUseKey(chapter.sourceUse) === knowledgeUseKey(block) &&
-      concept.kind === 'concept' &&
-      concept.blockId === undefined;
-    const acceptEdge = ({ kind, from, to }: KnowledgeEdge) =>
-      (kind === 'explains' || kind === 'maps_to_chapter') && (touchesBlock(from, to) || touchesBlock(to, from));
+    const acceptEdge = (edge: KnowledgeEdge) => {
+      const pair = chapterConceptPair(edge, block.id);
+      return !!pair && pair.chapter.blockId === block.blockId && pair.concept.blockId === undefined &&
+        knowledgeUseKey(pair.chapter.sourceUse) === knowledgeUseKey(block);
+    };
     const links: TextbookPulseBlockProof['concepts'][number][] = [];
     let [rootProof, incomplete]: [Map<string, BusWitness> | undefined, boolean] = [undefined, false];
     for (const id of edgeIds) {

@@ -514,6 +514,10 @@ export const freezeQuestionAssessment = (asset: QuestionAsset, { id, rev }: Pick
   };
 };
 
+export const interactiveQuestionSlots = (asset: QuestionAsset, ref: Pick<FactRef, 'id' | 'rev'>) =>
+  asset.response_schema && asset.assessment_contract && asset.blocks.some(({ body }) => body.kind === 'interaction')
+    ? freezeQuestionAssessment(asset, ref).items[0]?.slots : undefined;
+
 type QuestionSource = ({ readonly mode: 'pinned' } & AssetBasis) | ({ readonly mode: 'following' } & FactRevisionBasis);
 
 /** Frozen bank items expose their licensed question and source versions as Asset witnesses. */
@@ -657,6 +661,14 @@ export function questionPrompt(asset: QuestionAsset) {
   return body.text;
 }
 
+export function questionTextBlocks(prompt: string, answer?: string, rubric?: string): readonly Block[] {
+  const textBlock = (id: string, text: string): Block => ({ id, parentId: null, body: { kind: 'text', text } });
+  const solution = [answer && `参考答案：${answer}`, rubric && `评分要点：${rubric}`].filter(Boolean).join('\n');
+  const blocks = [textBlock('prompt', prompt)];
+  if (solution) blocks.push(textBlock('answer', solution));
+  return blocks;
+}
+
 export function buildSubQuestionAsset(input: {
   readonly learner: FactRef['learner'];
   readonly parent: { readonly id: FactRef['id']; readonly rev: FactRef['rev']; readonly accessEpoch: string };
@@ -665,32 +677,16 @@ export function buildSubQuestionAsset(input: {
   readonly answer?: string;
   readonly rubric?: string;
 }): QuestionAsset {
-  const answerText = [
-    input.answer?.trim() && `参考答案：${input.answer.trim()}`,
-    input.rubric?.trim() && `评分要点：${input.rubric.trim()}`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const { id, rev, accessEpoch: epoch } = input.parent;
+  const source: AssetReference = {
+    fact: { learner: input.learner, id, rev }, type: assetType, anchor: { kind: 'block', blockId: 'prompt' },
+  };
   return {
-    kind: 'question',
-    title: input.title,
-    promptBlockId: 'prompt',
-    basis: [{ id: input.parent.id, rev: input.parent.rev, epoch: input.parent.accessEpoch, type: assetType }],
+    kind: 'question', title: input.title, promptBlockId: 'prompt',
+    basis: [{ id, rev, epoch, type: assetType }],
     blocks: [
-      {
-        id: 'shared-stem',
-        parentId: null,
-        body: {
-          kind: 'sharedMaterial',
-          source: {
-            fact: { learner: input.learner, id: input.parent.id, rev: input.parent.rev },
-            type: assetType,
-            anchor: { kind: 'block', blockId: 'prompt' },
-          },
-        },
-      },
-      { id: 'prompt', parentId: null, body: { kind: 'text', text: input.prompt } },
-      ...(answerText ? [{ id: 'answer', parentId: null, body: { kind: 'text' as const, text: answerText } }] : []),
+      { id: 'shared-stem', parentId: null, body: { kind: 'sharedMaterial', source } },
+      ...questionTextBlocks(input.prompt, input.answer?.trim(), input.rubric?.trim()),
     ],
   };
 }

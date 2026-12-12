@@ -1,5 +1,5 @@
 import type { FactId, FactSnapshot, GatherContext, GatherInput, Json, JsonObject, Revision } from '@mangekyo/kernel';
-import { assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, type AssetBasis } from './asset-contract.ts';
+import { assetType, checkQuestionTeachingSources, interactiveQuestionSlots, questionAsset, type AssetBasis } from './asset-contract.ts';
 import { compact, dedupeBy, hasPurpose } from './parse.ts';
 import { parseQuestionMetadata } from './question-authoring.ts';
 import { jsonObject, readQuestionEffect, sameEffectInput, type QuestionEffectReceipt, type SealedQuestionEffects } from './question-effects.ts';
@@ -33,9 +33,7 @@ export async function gather(ctx: GatherContext, { id, rev }: { id: FactId; rev:
   const current = await ctx.read.fact(id, { mode: 'following' });
   if (!hasPurpose(question.purpose, 'teaching') || !hasPurpose(current.purpose, 'teaching')) return skip('题目尚无有效的教学用途授权。');
   await checkQuestionTeachingSources(ctx.read, asset);
-  const slots = asset.blocks.some(({ body }) => body.kind === 'interaction') && asset.response_schema && asset.assessment_contract
-    ? freezeQuestionAssessment(asset, question.ref).items[0]?.slots : undefined;
-  const projected = await projectQuestionPrompt(ctx.read, asset, slots);
+  const projected = await projectQuestionPrompt(ctx.read, asset, interactiveQuestionSlots(asset, question.ref));
   if (projected.kind === 'blocked') return skip(projected.reason);
   const questionBasis = witness(question);
   const sources = [

@@ -1,7 +1,7 @@
 import { factId, isJson, type FactId, type JsonObject, type LearnerId, type Revision, type Tick } from '@mangekyo/kernel';
-import { assetType, buildSubQuestionAsset, freezeQuestionAssessment } from './asset-contract.ts';
+import { assetType, buildSubQuestionAsset, freezeQuestionAssessment, questionTextBlocks } from './asset-contract.ts';
 import { isExtendedQuestionEvaluator, validateExtendedQuestionCriterion } from './assessment.ts';
-import { parseEdgeWrite, spoilsNextValues, variantRelations } from './knowledge-edge.ts';
+import { parseEdgeWrite, spoilsNextValues, variantRelations, type KnowledgeSourceUse } from './knowledge-edge.ts';
 import { contentStableId } from './knowledge-entity.ts';
 import {
   charBigramJaccard, compact, dedupeBy, fields, isPlainObject, key, opt, record, revision, safeSlice, text, tick, ulidPattern,
@@ -10,7 +10,9 @@ import { questionTagKey, validateQuestionMetaReferences } from './question-state
 import { parseQuestionMetaProposal, parseQuestionWrite } from './question-writes.ts';
 import { authoringEndpointKind, authoringSourceUse, authoringWitness, type AuthoringWitnessInput } from './textbook-authoring.ts';
 
-const questionFields = ['title', 'prompt', 'response_schema', 'assessment_contract', 'interaction', 'sources', 'shared_materials'] as const;
+export const questionFields = [
+  'title', 'prompt', 'response_schema', 'assessment_contract', 'interaction', 'sources', 'shared_materials',
+] as const;
 const tagKinds = ['target_skill', 'prerequisite', 'optional_method', 'discriminator'] as const;
 
 export class QuestionAuthoringError extends Error {
@@ -486,12 +488,9 @@ export async function buildAuthoredQuestionCommands(input: {
     if (!isParent && !parent && !explanation && !rubric) invalid('explanation', '每道题需要解析或评分要点。');
     const hints = isParent ? undefined : authoredHints(draft.hints);
     const draftConcepts = concepts.filter(c => item.conceptIds.includes(c.id));
-    const basis = dedupeBy(
-      [...witnesses.values()]
-        .filter(w => draftConcepts.some(c => c.id === w.id) || w.id === sourceQuestionId || (draft.sourceIds ?? []).includes(w.id))
-        .map(w => ({ id: w.id, rev: w.rev, epoch: w.epoch, type: w.type.split(':')[0]! })),
-      w => w.id,
-    );
+    const basis = [...witnesses.values()]
+      .filter(w => draftConcepts.some(c => c.id === w.id) || w.id === sourceQuestionId || (draft.sourceIds ?? []).includes(w.id))
+      .map(w => ({ id: w.id, rev: w.rev, epoch: w.epoch, type: w.type.split(':')[0]! }));
     if (draft.format !== undefined && draft.format !== 'text' && draft.format !== 'interactive') invalid('format', '题目形式无效。');
     const interaction = opt(draft.interaction, v => jsonObject(v, 'interaction'));
     const title = draft.title?.trim() || safeSlice(item.prompt, 80);
@@ -500,12 +499,7 @@ export async function buildAuthoredQuestionCommands(input: {
       : null;
     if (sub?.basis) basis.push(...sub.basis);
     const blocks = [
-      ...(sub?.blocks ?? [
-        { id: 'prompt', parentId: null, body: { kind: 'text', text: item.prompt } },
-        ...(isParent
-          ? []
-          : [{ id: 'answer', parentId: null, body: { kind: 'text', text: `参考答案：${answer}${rubric ? `\n评分要点：${rubric}` : ''}` } }]),
-      ]),
+      ...(sub?.blocks ?? questionTextBlocks(item.prompt, answer, rubric)),
       ...(interaction ? [{ id: 'interaction', parentId: null, body: { kind: 'interaction', view: interaction } }] : []),
       ...(explanation ? [{ id: 'explanation', parentId: null, body: { kind: 'text', text: explanation } }] : []),
       ...(hints?.length
@@ -538,19 +532,20 @@ export async function buildAuthoredQuestionCommands(input: {
       });
     });
     if (isParent) continue;
-    if (parent && 'order' in item) {
+    const addEdge = async (
+      kind: string, name: string, targetKind: string, target: KnowledgeSourceUse, scope: string, extra: JsonObject = {},
+    ) => {
+      const version = kind === 'part_of' ? [] : [String(target.rev)];
+      const edgeId = await contentStableId('content.authoredQuestionEdge', id, kind, target.id, ...version);
       commands.push({
-        key: `part-of-${entryKey}`,
-        type: 'content.createKnowledgeEdge',
-        input: questionEdge(await contentStableId('content.authoredQuestionEdge', id, 'part_of', parent.id), purpose, {
-          kind: 'part_of',
-          from: { kind: 'question', sourceUse: questionUse },
-          to: { kind: 'question', sourceUse: parent },
-          sourceUses: [questionUse, parent],
-          scope: `question-part:${item.order}`,
+        key: `${name}-${entryKey}`, type: 'content.createKnowledgeEdge',
+        input: questionEdge(edgeId, purpose, {
+          kind, from: { kind: 'question', sourceUse: questionUse }, to: { kind: targetKind, sourceUse: target },
+          sourceUses: [questionUse, target], scope, ...extra,
         }),
       });
-    }
+    };
+    if (parent && 'order' in item) await addEdge('part_of', 'part-of', 'question', parent, `question-part:${item.order}`);
     commands.push({
       ...buildAuthoredQuestionMetaProposal({ id }, draft, {
         purpose,
@@ -561,28 +556,17 @@ export async function buildAuthoredQuestionCommands(input: {
       key: `meta-${entryKey}`,
     });
     questions.push({ id, prompt: item.prompt, draftIndex: item.draftIndex, ...compact({ difficulty: draft.difficulty || undefined }) });
-    const addEdge = async (kind: string, name: string, to: Witness, extra: JsonObject = {}) => {
+    const addWitnessEdge = (kind: string, name: string, to: Witness, extra?: JsonObject) => {
       const targetKind = authoringEndpointKind(to) ?? invalid('witnesses', '知识边端点体裁无效。');
-      const target = authoringSourceUse(to);
-      const edgeId = await contentStableId('content.authoredQuestionEdge', id, kind, to.id, String(to.rev));
-      commands.push({
-        key: `${name}-${entryKey}`,
-        type: 'content.createKnowledgeEdge',
-        input: questionEdge(edgeId, purpose, {
-          kind,
-          from: { kind: 'question', sourceUse: questionUse },
-          to: { kind: targetKind, sourceUse: target },
-          sourceUses: [questionUse, target],
-          scope: safeSlice(draft.variantRationale ?? draft.mistakeReason ?? draft.explanation ?? item.prompt, 1000),
-          ...extra,
-        }),
-      });
+      const scope = safeSlice(draft.variantRationale ?? draft.mistakeReason ?? draft.explanation ?? item.prompt, 1000);
+      return addEdge(kind, name, targetKind, authoringSourceUse(to), scope, extra);
     };
-    for (const concept of draftConcepts) await addEdge('targets_concept', `concept-${concept.id}`, concept);
+    for (const concept of draftConcepts) await addWitnessEdge('targets_concept', `concept-${concept.id}`, concept);
     if (sourceQuestion)
-      await addEdge('variant_of', 'variant', sourceQuestion, { variant: authoredVariant(draft, factId(sourceQuestion.id)) });
+      await addWitnessEdge('variant_of', 'variant', sourceQuestion, { variant: authoredVariant(draft, factId(sourceQuestion.id)) });
     const mistake = input.mistakeWitnessId === undefined ? undefined : witnesses.get(input.mistakeWitnessId);
-    if (mistake && ['work', 'claim'].includes(authoringEndpointKind(mistake) ?? '')) await addEdge('addresses_pitfall', 'mistake', mistake);
+    if (mistake && ['work', 'claim'].includes(authoringEndpointKind(mistake) ?? ''))
+      await addWitnessEdge('addresses_pitfall', 'mistake', mistake);
   }
   return { questions, commands };
 }

@@ -84,20 +84,12 @@ function parseEdit(input: unknown): TextbookEdit {
     case 'rewrite':
       return withKeys(value, ['kind', 'blockId', 'body'], () => ({ kind: 'rewrite', blockId, body: parseTextbookBlockBody(value.body) }));
     case 'insert':
-      return withKeys(value, ['kind', 'blockId', 'parentId', 'beforeId', 'body'], () => ({
-        kind: 'insert',
-        blockId,
-        parentId: optionalKey(value.parentId),
-        beforeId: optionalKey(value.beforeId),
-        body: parseTextbookBlockBody(value.body),
-      }));
-    case 'move':
-      return withKeys(value, ['kind', 'blockId', 'parentId', 'beforeId'], () => ({
-        kind: 'move',
-        blockId,
-        parentId: optionalKey(value.parentId),
-        beforeId: optionalKey(value.beforeId),
-      }));
+    case 'move': {
+      const { kind } = value;
+      fields(value, 'kind', 'blockId', 'parentId', 'beforeId', ...(kind === 'insert' ? ['body'] : []));
+      const placement = { blockId, parentId: optionalKey(value.parentId), beforeId: optionalKey(value.beforeId) };
+      return kind === 'move' ? { kind, ...placement } : { kind, ...placement, body: parseTextbookBlockBody(value.body) };
+    }
     case 'insert_after':
       return withKeys(value, ['kind', 'blockId', 'afterId', 'body'], () => ({
         kind: 'insert_after',
@@ -263,6 +255,13 @@ export function restoreSelectedBlocks(
   return { ...page, blocks };
 }
 
+async function checkedEdit(ctx: TextbookReadContext, page: TextbookPage, edit: TextbookEdit, basis: TextbookPage['basis']) {
+  const next = applyTextbookEdit(page, edit);
+  if (!('body' in edit)) return { next, source: null };
+  if (basis) requireTextbookBodyBasis(edit.body, basis);
+  return { next, source: await verifyTextbookBodyReference(ctx, edit.body) };
+}
+
 export async function applyTextbookRevision(
   ctx: TextbookReadContext,
   page: TextbookPage,
@@ -272,13 +271,7 @@ export async function applyTextbookRevision(
   const basis = input.basis && mergeTextbookBasis(page.basis, input.basis);
   if (basis && checkBasis) await checkTextbookBasis(ctx.read, basis);
   let next = page;
-  for (const edit of input.edits) {
-    next = applyTextbookEdit(next, edit);
-    if ('body' in edit) {
-      if (basis) requireTextbookBodyBasis(edit.body, basis);
-      await verifyTextbookBodyReference(ctx, edit.body);
-    }
-  }
+  for (const edit of input.edits) next = (await checkedEdit(ctx, next, edit, basis)).next;
   return { ...next, ...compact({ basis }) };
 }
 
@@ -292,19 +285,24 @@ type EditReview = { readonly edit: TextbookEdit; readonly before: ReturnType<typ
 );
 
 export async function previewTextbookRevision(ctx: TextbookReadContext, input: unknown, orderedGroup = false) {
-  const revInput = parseTextbookRevision(input);
+  const { preview } = await reviewRevision(ctx, parseTextbookRevision(input), orderedGroup ? 'ordered' : 'grouped');
+  return preview;
+}
+
+export const previewTextbookProposal = (ctx: TextbookReadContext, input: TextbookRevision) => reviewRevision(ctx, input, 'proposal');
+
+async function reviewRevision(ctx: TextbookReadContext, revInput: TextbookRevision, mode: 'ordered' | 'grouped' | 'proposal') {
   const snapshot = await ctx.read.fact(revInput.id, { mode: 'pinned', rev: revInput.expectedRev });
   const basePage = textbookPageFrom(snapshot);
+  if (mode === 'proposal') await checkTextbookBasis(ctx.read, [...(basePage.basis ?? []), ...(revInput.basis ?? [])]);
   const basis = revInput.basis && mergeTextbookBasis(basePage.basis, revInput.basis);
   const results = new Map<string, EditReview>();
-  for (const group of orderedGroup ? [revInput.edits] : groupTextbookEdits(revInput.edits)) {
+  for (const group of mode === 'ordered' ? [revInput.edits] : groupTextbookEdits(revInput.edits)) {
     let page = basePage;
     for (const edit of group) {
       const before = locateTextbookBlock(page.blocks, edit.blockId);
       try {
-        const next = applyTextbookEdit(page, edit);
-        if (basis && 'body' in edit) requireTextbookBodyBasis(edit.body, basis);
-        const source = 'body' in edit ? await verifyTextbookBodyReference(ctx, edit.body) : null;
+        const { next, source } = await checkedEdit(ctx, page, edit, basis);
         results.set(edit.blockId, { edit, before, state: 'ready', after: locateTextbookBlock(next.blocks, edit.blockId), source });
         page = next;
       } catch (error) {
@@ -313,13 +311,14 @@ export async function previewTextbookRevision(ctx: TextbookReadContext, input: u
       }
     }
   }
-  return {
+  const preview = {
     base: snapshot.ref,
     accessEpoch: snapshot.accessEpoch,
     clientEditSeq: revInput.clientEditSeq,
     items: revInput.edits.map(edit => results.get(edit.blockId)!),
     ...compact({ basis: revInput.basis }),
   };
+  return { basePage, preview };
 }
 
 export function selectTextbookEdits(
