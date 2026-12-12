@@ -1,7 +1,26 @@
-import type { FactId, Revision, Tick } from '@mangekyo/kernel';
+import { isRecord, type FactId, type Outcome, type Revision, type Tick } from '@mangekyo/kernel';
 
-export const interventionLiftType = 'learner.interventionLift';
+export { interventionLiftType, playbookLiftSlotKey as interventionLiftKey } from './playbook.ts';
 export const interventionLiftMethod = 'learner/intervention-lift@1';
+
+const v2Verdicts = new Set(['verified', 'anti_verified', 'demoted', 'stale_review', 'inconclusive']);
+
+export function acceptInterventionLift(
+  candidate: Outcome<unknown>, mode: 'v2' | 'history',
+): { ok: true } | { ok: false; reason: string } {
+  if (candidate.kind === 'unknown') return { ok: true };
+  const value = isRecord(candidate.value) ? candidate.value : null;
+  const summary = isRecord(value?.summary) ? value.summary : null;
+  if (mode === 'history') {
+    // Sealed history only requires the summary field or the original v1 shape.
+    if (summary && 'verdict' in summary) return { ok: true };
+    if (value && 'verdict' in value && 'pairedMean' in value && 'interval' in value) return { ok: true };
+    return { ok: false, reason: '实证结论缺少判定摘要。' };
+  }
+  return typeof summary?.verdict === 'string' && v2Verdicts.has(summary.verdict)
+    ? { ok: true }
+    : { ok: false, reason: '实证结论不是 v2 判定摘要。' };
+}
 
 export type WitnessRef = { readonly id: FactId; readonly rev: Revision; readonly accessEpoch: Tick };
 
@@ -40,11 +59,7 @@ export type InterventionLiftV2Input = {
   readonly episodes: readonly LiftExposureInput[]; readonly pairs: readonly ExplicitPairInput[];
 };
 
-// ---------------------------------------------------------------------------
-// V1 compatibility surface. These symbols keep existing consumers and tests
-// compiling while the production engine is intervention-lift@2. The retired
-// Hoeffding bounded-difference gate is gone: verdicts below reuse the v2
-// empirical-Bayes posterior with the same pessimistic missing-pair bounds.
+// V1 compatibility retains the original explicit-pair measurement.
 
 export type LiftIdentity = { playbookId: FactId; version: number; strategyId: string };
 export type VerificationRef = WitnessRef;
@@ -62,10 +77,6 @@ export type InterventionLift = LiftIdentity & {
   verdict: 'positive' | 'negative' | 'inconclusive'; pairedMean: number; interval: [number, number];
   eligible: number; unresolved: number; pending: number; verificationRefs: VerificationRef[];
 };
-
-export function interventionLiftKey(playbookId: string, version: number) {
-  return JSON.stringify([playbookId, version]);
-}
 
 const dayMs = 86_400_000;
 const minEligibleV1 = 8;

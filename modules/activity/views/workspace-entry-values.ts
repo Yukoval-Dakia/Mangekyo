@@ -22,6 +22,8 @@ export const saveWorkspaceEntryCommand = 'activity.saveWorkspaceEntry';
 export const setWorkspaceTeachingCommand = 'activity.setWorkspaceTeaching';
 export const workspaceEntryKinds = ['question', 'page', 'concept', 'relation', 'observation', 'annotation'] as const;
 type WorkspaceEntryKind = (typeof workspaceEntryKinds)[number];
+export const workspaceQuestionBusRule = { type: workspaceEntryType, variant: 'question', kind: 'question' } as const;
+export const workspaceEntryBusFallback = { type: workspaceEntryType, kind: 'note' } as const;
 export const workspaceTagLimit = 64;
 
 export type WorkspaceEntryBasis = FactRevisionBasis;

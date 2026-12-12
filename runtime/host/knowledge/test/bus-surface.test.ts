@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Db } from '@mangekyo/kernel/host-api';
-import { queryBusSurface, rankBusItems, resolveBusPreview, stripSpoilerFields } from '../bus-surface.ts';
+import { workspaceEntry } from '@mangekyo/module-activity/views/workspace-entry-values';
+import { parseAsset, parseTextbookPage } from '@mangekyo/module-content/views/asset-contract';
+import { textMaterial } from '@mangekyo/module-content/views/text-material';
+import { createStudioRouteKit } from '../../core/endpoint-kit.ts';
+import { createBusSurfaceRoutePack, queryBusSurface, rankBusItems, resolveBusPreview, stripSpoilerFields } from '../bus-surface.ts';
 
-type StoredFact = { id: string; type: string; rev: number; retracted?: boolean; data: Record<string, unknown> };
+type StoredFact = {
+  id: string; type: string; rev: number; retracted?: boolean; purpose?: string[]; data: Record<string, unknown>;
+};
 const FORBIDDEN = ['expected', 'gradingKey', 'rubric', 'solution', 'assessment_contract', 'masterFirst30s'] as const;
 const Q_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 const TB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
@@ -12,13 +18,16 @@ const PHANTOM_TB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAZ';
 const LIVE_BASIS_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB0';
 const VALID_TB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB1';
 const MERGED_CONCEPT_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
+const CAPTURE_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB3';
+const ENTRY_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB4';
+const NOTE_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB5';
 
 function fakeDb(facts: readonly StoredFact[]): Db {
   const byId = new Map(facts.map(f => [f.id, f]));
   const row = (f: StoredFact) => ({
-    id: f.id, type: f.type, current_rev: f.rev, access_epoch: '1', purpose: ['all'],
+    id: f.id, type: f.type, current_rev: f.rev, access_epoch: '1', purpose: f.purpose ?? ['all'],
     retracted_rev: f.retracted ? f.rev : null, rev: f.rev, kind: 'value',
-    revision_purpose: ['all'], data: f.data, equivalent_rev: f.rev,
+    revision_purpose: f.purpose ?? ['all'], data: f.data, equivalent_rev: f.rev,
   });
   const snapshot: Db['snapshot'] = async ({ learner }, run) => run({
     learner,
@@ -82,6 +91,79 @@ describe('bus-surface spoiler stripping & query ranking', () => {
       { id: '2', kind: 'textbook', title: '导数', subtitle: '', href: '/b', score: 1 },
     ], '导数');
     expect(ranked[0]?.id).toBe('2');
+  });
+
+  it('MAN-91 finds capture assets under material while keeping textbook assets hidden', async () => {
+    const capture = parseAsset({ kind: 'capture', title: '力学讲义', blocks: [] });
+    const db = fakeDb([
+      { id: CAPTURE_ID, type: 'content.asset', rev: 1, data: capture },
+      { id: REV_ID, type: 'content.asset', rev: 1, data: capture, purpose: ['storage'] },
+      { id: LIVE_BASIS_ID, type: 'activity.textMaterial', rev: 1, data: textMaterial({ title: '力学', text: '牛顿定律' }) },
+      { id: TB_ID, type: 'content.asset', rev: 1, data: parseAsset({ kind: 'textbook', title: '力学旧书', blocks: [] }) },
+      { id: VALID_TB_ID, type: 'content.textbookPage', rev: 1, data: parseTextbookPage({ title: '力学教材', blocks: [] }) },
+    ]);
+    const all = await queryBusSurface(db, '力学', 16, { includeActions: false });
+    expect(all.items.map(item => item.id).sort()).toEqual([LIVE_BASIS_ID, VALID_TB_ID, CAPTURE_ID]);
+    expect(await resolveBusPreview(db, CAPTURE_ID)).toMatchObject({ hidden: false, kind: 'material' });
+    expect(await resolveBusPreview(db, REV_ID)).toEqual({ hidden: true, reason: 'revoked' });
+    expect(await resolveBusPreview(db, TB_ID)).toEqual({ hidden: true, reason: 'not_found' });
+    const textbooks = await queryBusSurface(db, '力学', 16, { kinds: ['textbook'] });
+    expect(textbooks.items).toMatchObject([{ id: VALID_TB_ID, kind: 'textbook', recordKind: 'page' }]);
+    const routes: Parameters<typeof createStudioRouteKit>[0] = [];
+    createBusSurfaceRoutePack(db)(createStudioRouteKit(routes));
+    const url = new URL('http://localhost/api/bus/query?q=力学&kinds=material');
+    const end = vi.fn();
+    const writeHead = vi.fn(() => ({ end }));
+    const route = routes.find(r => r.method === 'GET' && r.match(url.pathname))!;
+    await route.action({} as never, { writeHead } as never, [], url);
+    expect(writeHead).toHaveBeenCalledWith(200, expect.objectContaining({ 'Cache-Control': 'no-store' }));
+    expect(JSON.parse(end.mock.calls[0]![0]).items).toMatchObject([
+      { id: LIVE_BASIS_ID, kind: 'material' }, { id: CAPTURE_ID, kind: 'material' },
+    ]);
+  });
+
+  it('MAN-91 splits question and note entries from assets without exposing answers', async () => {
+    const db = fakeDb([
+      {
+        id: Q_ID, type: 'content.asset', rev: 1,
+        data: parseAsset({
+          kind: 'question', title: '力学题', promptBlockId: 'stem',
+          blocks: [{ id: 'stem', parentId: null, body: { kind: 'text', text: '计算重力' } }],
+          assessment_contract: [{ answer: '秘密答案' }],
+        }),
+      },
+      {
+        id: ENTRY_ID, type: 'activity.workspaceEntry', rev: 1,
+        data: workspaceEntry({ kind: 'question', title: '力学练习', body: '计算合力', answer: '秘密答案', basis: [] }),
+      },
+      {
+        id: NOTE_ID, type: 'activity.workspaceEntry', rev: 1,
+        data: workspaceEntry({ kind: 'page', title: '力学笔记', body: '合力', basis: [] }),
+      },
+      { id: CAPTURE_ID, type: 'content.asset', rev: 1, data: parseAsset({ kind: 'capture', title: '力学讲义', blocks: [] }) },
+    ]);
+    const questions = await queryBusSurface(db, '力学', 16, { kinds: ['question'] });
+    expect(questions.items.map(item => item.id).sort()).toEqual([Q_ID, ENTRY_ID]);
+    expect(questions.items.find(item => item.id === Q_ID)?.subtitle).toBe('计算重力');
+    expect(JSON.stringify(questions)).not.toContain('秘密答案');
+    const notes = await queryBusSurface(db, '力学', 16, { kinds: ['note'] });
+    expect(notes.items).toMatchObject([{ id: NOTE_ID, kind: 'note', recordKind: 'page' }]);
+    const mixed = await queryBusSurface(db, '力学', 16, { kinds: ['question', 'material'] });
+    expect(mixed.items.map(item => item.id).sort()).toEqual([Q_ID, CAPTURE_ID, ENTRY_ID]);
+  });
+
+  it('MAN-91 filters variants before other assets exhaust the bus result limit', async () => {
+    const capture = parseAsset({ kind: 'capture', title: '力学讲义', blocks: [] });
+    const db = fakeDb([
+      ...Array.from({ length: 48 }, (_, index) => ({
+        id: String(index + 1).padStart(26, '0'), type: 'content.asset', rev: 1, data: capture,
+      })),
+      { id: Q_ID, type: 'content.asset', rev: 1, data: parseAsset({ kind: 'concept', title: '力学概念', blocks: [] }) },
+    ]);
+    for (const q of ['', '力学']) {
+      const concepts = await queryBusSurface(db, q, 1, { kinds: ['concept'] });
+      expect(concepts.items).toMatchObject([{ id: Q_ID, kind: 'concept' }]);
+    }
   });
 
   it('filters archived textbooks, broken-basis phantom textbooks, and merged concepts from bus query & preview', async () => {

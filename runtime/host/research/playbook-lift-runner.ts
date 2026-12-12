@@ -24,10 +24,11 @@ import { cancelWork, requestCatalogedWork, requestWork, type WorkRef } from '@ma
 import { posttestIssuance, posttestIssuanceType, posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
-  interventionLiftType, type ExplicitPairInput, type InterventionLiftV2Input, type LiftExposureInput, type WitnessRef,
+  acceptInterventionLift, interventionLiftType,
+  type ExplicitPairInput, type InterventionLiftV2Input, type LiftExposureInput, type WitnessRef,
 } from '@mangekyo/module-learner/views/intervention-lift';
 import {
-  decideLinkBeforeCreate, linkPlaybookCommand, openReflection, playbook as parsePlaybook, playbookLiftSlotKey,
+  decideLinkBeforeCreate, linkPlaybookCommand, openReflection, playbook as parsePlaybook, playbookLiftMethod, playbookLiftSlotKey,
   playbookType, playbookValidUntil, proposePlaybookCommand, protectedPlaybook,
 } from '@mangekyo/module-learner/views/playbook';
 import { againstFrozenTarget } from '@mangekyo/module-learner/views/retention-view';
@@ -46,9 +47,8 @@ import {
 } from '../knowledge/posttest-reads.ts';
 
 export const liftEvidencePurpose = 'background-research';
-export const liftV2Deriver = 'learner/intervention-lift@2';
+export const liftV2Deriver = playbookLiftMethod;
 const MAX_ITEMS = 512;
-const V2_VERDICTS = new Set(['verified', 'anti_verified', 'demoted', 'stale_review', 'inconclusive']);
 const ELIGIBLE_STATUSES = new Set(['candidate', 'verified', 'stale_review']);
 const UNAVAILABLE_STATUSES = [403, 404, 409, 422] as const;
 const exposureSourceTypes = new Set([
@@ -506,18 +506,12 @@ export async function* scanLiftCandidates(
   }
 }
 
-const liftV2Policy = (): CandidatePolicy => ({
+export const liftV2Policy = (): CandidatePolicy => ({
   deriver: liftV2Deriver,
   purpose: liftEvidencePurpose,
   slot: {
     type: liftSlot.type,
-    accept(ctx, candidate, current) {
-      if (candidate.kind === 'unknown') return { ok: true };
-      const summary = isRecord(candidate.value) && isRecord(candidate.value.summary) ? candidate.value.summary : undefined;
-      if (typeof summary?.verdict !== 'string' || !V2_VERDICTS.has(summary.verdict))
-        return { ok: false, reason: '实证结论不是 v2 判定摘要。' };
-      return liftSlot.accept ? liftSlot.accept(ctx, candidate, current) : { ok: true };
-    },
+    accept: (_ctx, candidate) => acceptInterventionLift(candidate, 'v2'),
     ...(liftSlot.adopt ? { adopt: liftSlot.adopt } : {}),
   },
 });

@@ -8,9 +8,13 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import annotationFact from '@mangekyo/module-activity/facts/passage-annotation';
+import { classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
+import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import { workspaceEntryBusFallback, workspaceQuestionBusRule } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { intakeDocument } from '@mangekyo/module-capture/views/intake-document';
+import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import { selectReadingPrerequisites, type ReadingPrerequisite } from '@mangekyo/module-content/views/reading-preflight';
 import { compareReadingPassages, quoteAtOffsets, selectReadingSource, type ReadingDifference } from '@mangekyo/module-content/views/source-reconciler';
 import { materialType } from '@mangekyo/module-content/views/text-material';
@@ -80,25 +84,21 @@ const annotationCommand = 'activity.savePassageAnnotation';
 const OWN_REF = 'own:';
 const INTAKE_REF = 'intake:';
 const HIDDEN_NOT_FOUND = { hidden: true, reason: 'not_found' } as const;
-const BUS_KIND_FACT_TYPES: Record<Exclude<BusSurfaceKind, 'action'>, readonly string[]> = {
-  material: ['activity.textMaterial'],
-  textbook: ['content.textbookPage'],
-  concept: ['content.asset'],
-  question: ['content.asset', 'activity.workspaceEntry'],
-  classroom: ['activity.classroom'],
-  paper: ['activity.workbookPaper'],
-  mistake: ['companion.mistakeCrystal'],
-  note: ['activity.workspaceEntry'],
-};
-const BUS_FACT_TYPES = [...new Set(Object.values(BUS_KIND_FACT_TYPES).flat())];
-const VALID_BUS_KINDS = new Set<BusSurfaceKind>([...(Object.keys(BUS_KIND_FACT_TYPES) as BusSurfaceKind[]), 'action']);
-const FACT_TYPE_KIND: Record<string, BusSurfaceKind> = {
-  'content.textbookPage': 'textbook',
-  'content.asset': 'concept',
-  'activity.classroom': 'classroom',
-  'activity.workbookPaper': 'paper',
-  'companion.mistakeCrystal': 'mistake',
-};
+type BusFactRule = { type: string; kind: Exclude<BusSurfaceKind, 'action'>; variant?: string; hidden?: true };
+const BUS_FACT_RULES: readonly BusFactRule[] = [
+  { type: materialType, kind: 'material' },
+  { type: textbookPageType, kind: 'textbook' },
+  { type: assetType, variant: 'textbook', kind: 'textbook', hidden: true },
+  { type: assetType, variant: 'capture', kind: 'material' },
+  { type: assetType, variant: 'question', kind: 'question' },
+  { type: assetType, kind: 'concept' },
+  workspaceQuestionBusRule,
+  workspaceEntryBusFallback,
+  { type: classroomType, kind: 'classroom' },
+  { type: workbookPaperType, kind: 'paper' },
+  { type: mistakeCrystalType, kind: 'mistake' },
+];
+const VALID_BUS_KINDS = new Set<BusSurfaceKind>(['action', ...BUS_FACT_RULES.map(rule => rule.kind)]);
 const QUICK_ACTIONS: readonly (BusQueryItem & { readonly keywords: string })[] = (
   [
     ['action:listen-only', '今天只听不考', '切换到只听讲不测验模式', '/today?mode=roam', '只听 不考 listen roam'],
@@ -366,19 +366,18 @@ export function stripSpoilerFields<T>(value: T): T {
   ) as T;
 }
 
+function busFactRule(fact: FactSnapshot) {
+  const variant = objVal(fact.value).kind;
+  return BUS_FACT_RULES.find(rule => rule.type === fact.type && rule.variant === variant)
+    ?? BUS_FACT_RULES.find(rule => rule.type === fact.type && rule.variant === undefined);
+}
+
 function projectFact(fact: FactSnapshot) {
   const raw = objVal(fact.value);
   const id = fact.ref.id;
-  const isEntry = fact.type === 'activity.workspaceEntry';
-  const isQuestion = (fact.type === assetType || isEntry) && raw.kind === 'question';
-  const kind: BusSurfaceKind = isQuestion
-    ? 'question'
-    : fact.type === assetType && raw.kind === 'textbook'
-      ? 'textbook'
-      : fact.type === assetType && raw.kind === 'capture'
-        ? 'material'
-        : isEntry ? 'note' : (FACT_TYPE_KIND[fact.type] ?? 'material');
-  const spoilerProtected = isQuestion || kind === 'paper';
+  const rule = busFactRule(fact);
+  const kind = rule?.kind ?? 'material';
+  const spoilerProtected = kind === 'question' || kind === 'paper';
   const promptBlockId = typeof raw.promptBlockId === 'string' ? raw.promptBlockId : 'prompt';
   const prompt = spoilerProtected
     ? str(raw.prompt, 400) ||
@@ -396,18 +395,17 @@ function projectFact(fact: FactSnapshot) {
   const summary =
     str(safe.summary) || str(safe.prompt) || str(safe.excerpt) || str(safe.body) || str(safe.content) || str(safe.note) || title;
   const href = (KIND_HREF[kind] ?? (e => `/materials?tab=graph&focus=${e}`))(encodeURIComponent(id));
-  const recordKind: 'page' | undefined = kind === 'textbook' || (isEntry && raw.kind !== 'question') ? 'page' : undefined;
+  const recordKind: 'page' | undefined = kind === 'textbook' || kind === 'note' ? 'page' : undefined;
   return {
     id, kind, rev: fact.ref.rev, ...(recordKind ? { recordKind } : {}),
     title, subtitle: summary, summary, href, spoilerProtected, payload: safe,
-    factType: fact.type, archived: raw.archived === true,
+    factType: fact.type, hidden: rule?.hidden, archived: raw.archived === true,
     merged: fact.type === assetType && Boolean(raw.merged_into), basis: raw.basis,
   };
 }
 
 async function isBusItemVisible(tx: ReadTransaction, item: ReturnType<typeof projectFact>): Promise<boolean> {
-  if (item.archived || item.merged) return false;
-  if (item.factType === assetType && item.kind === 'textbook') return false;
+  if (item.hidden || item.archived || item.merged) return false;
   if (item.factType === textbookPageType && item.basis !== undefined) {
     try {
       await checkTextbookBasis(storageRead(tx), parseTextbookBasis(item.basis));
@@ -484,18 +482,21 @@ export async function queryBusSurface(
         ({ keywords: _k, ...item }) => item,
       )
     : [];
-  const types = allowed ? [...new Set([...allowed].flatMap(k => (k === 'action' ? [] : BUS_KIND_FACT_TYPES[k])))] : BUS_FACT_TYPES;
+  const accepts = (rule: BusFactRule | undefined) =>
+    rule !== undefined && !rule.hidden && (!allowed || allowed.has(rule.kind));
+  const types = [...new Set(BUS_FACT_RULES.filter(accepts).map(rule => rule.type))];
   const safeLimit = Math.min(100, Math.max(1, Math.trunc(limit) || 16));
   const visible = types.length
     ? await studioHost(db).snapshot(async tx => {
         const res = await createBusScope(tx, busActor).query({
           types,
+          spoilerFilter: fact => accepts(busFactRule(fact)),
           ...(q ? { textQuery: q } : {}),
           limit: Math.min(100, Math.max(safeLimit * 3, 48)),
         });
         const kept: ReturnType<typeof projectFact>[] = [];
         for (const p of res.items) {
-          if ((!allowed || allowed.has(p.kind)) && (await isBusItemVisible(tx, p))) kept.push(p);
+          if (await isBusItemVisible(tx, p)) kept.push(p);
         }
         return kept;
       })

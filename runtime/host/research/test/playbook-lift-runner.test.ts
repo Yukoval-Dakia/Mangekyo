@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   assembleLane2Pairs,
+  liftV2Policy,
   resolveLiftAttemptPriors,
   type LiftPairAssembly,
 } from '../playbook-lift-runner.ts';
 import { reopenLiftPairs, selectCognitionPrior, type LiftEvidenceReader, type LiftForecastRow } from '../playbook-lift-runner.ts';
+import liftSlot from '@mangekyo/module-learner/slots/intervention-lift';
 import type { ExplicitPairInput } from '@mangekyo/module-learner/views/intervention-lift';
 import type { RetentionForecast } from '@mangekyo/module-learner/views/retention';
+import { learnerId, type Outcome } from '@mangekyo/kernel';
 import type { FactId, Revision, Tick } from '@mangekyo/kernel/host-api';
 
 let seq = 0;
@@ -23,6 +26,45 @@ function pair(overrides: Partial<LiftPairAssembly> & { deliveredAt: string }): L
   };
 }
 const AS_OF = '2026-02-01T00:00:00.000Z';
+
+describe('MAN-91 Lift candidate acceptance', () => {
+  const ctx = { learner: learnerId('01J00000000000000000000000') };
+  const policy = liftV2Policy();
+  const accepted = { ok: true };
+  const invalidV2 = { ok: false, reason: '实证结论不是 v2 判定摘要。' };
+  const missing = { ok: false, reason: '实证结论缺少判定摘要。' };
+  const decisions = (candidate: Outcome<unknown>) => [
+    policy.slot.accept?.(ctx, candidate, null),
+    liftSlot.accept?.(ctx, candidate, null),
+  ];
+
+  it('accepts unknown and every v2 verdict in both paths', () => {
+    expect(policy.deriver).toBe('learner/intervention-lift@2');
+    expect(policy.slot.type).toBe('learner.interventionLift');
+    expect(liftSlot.key({ playbookId: 'book', version: 2 })).toBe('["book",2]');
+    expect(decisions({ kind: 'unknown', reason: 'insufficient evidence' })).toEqual([accepted, accepted]);
+    for (const verdict of ['verified', 'anti_verified', 'demoted', 'stale_review', 'inconclusive']) {
+      expect(decisions({ kind: 'value', value: { summary: { verdict } } }), verdict).toEqual([accepted, accepted]);
+    }
+  });
+
+  it('admits v1 and unrecognised summary verdicts only for sealed history', () => {
+    const v1 = { verdict: 'positive', pairedMean: 0.8, interval: [0.1, 1] };
+    for (const value of [v1, { ...v1, summary: null }, { summary: { verdict: 'positive' } }, { summary: { verdict: null } }]) {
+      expect(decisions({ kind: 'value', value }), JSON.stringify(value)).toEqual([invalidV2, accepted]);
+    }
+  });
+
+  it('rejects malformed or incomplete outcomes with the original reason for each path', () => {
+    const invalid = [
+      null, 'verified', [], {}, { summary: null }, { summary: {} }, { summary: Object.assign([], { verdict: 'verified' }) },
+      { verdict: 'positive', pairedMean: 0 }, { pairedMean: 0, interval: [] }, { verdict: 'positive', interval: [] },
+    ];
+    for (const value of invalid) {
+      expect(decisions({ kind: 'value', value }), JSON.stringify(value)).toEqual([invalidV2, missing]);
+    }
+  });
+});
 
 describe('assembleLane2Pairs rolling frozen window', () => {
   it('keeps independent transfer scores inside 3-14d and degrades leaked or assisted arms to null in the denominator', () => {
