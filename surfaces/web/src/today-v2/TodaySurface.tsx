@@ -726,6 +726,7 @@ export function TodaySurface({
             {renderReadyDisclosure(doneEntries, `今天已完成 ${doneEntries.length} 项`, '已完成任务')}
             {focusKind === 'none' && !manualItems.length && !doneEntries.length && !plan.examTaper && (
               <TodayEmptyStart
+                postExamRecovery={plan.campaign === 'recovery'}
                 emptyLibrary={emptyLibrary} hasGoal={Boolean(plan.goal)} roamActive={roamActive}
                 expiredWindowLabel={formatExpiredWindowLabel(plan)} authoringToday={authoring.busy}
                 authoringTodayError={authoring.error} onAuthorTodayPaper={authorTodayPaper}
