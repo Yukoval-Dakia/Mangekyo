@@ -4,7 +4,7 @@ import { bindFixtureVerifiers } from '../../content/samples/fixtures/question.ts
 
 export default async function ({
   learner, stableId, send, assert, current, gatherValue, publish, extract, confirmExtraction,
-  captureBlock, ingestVisual, jpeg, numericQuestion,
+  captureBlock, ingestVisual, jpeg, numericQuestion, content,
 }) {
   const sourceId = stableId('four-page-capture');
   const questionId = stableId('captured-distance-item');
@@ -83,8 +83,10 @@ export default async function ({
   const question = written.wrote.find(row => row.id === questionId);
   const slot = { learner, type: verification.questionVerificationType, key: verification.questionVerificationKey(question) };
   assert.deepEqual((await read({ questionId })).plan.targets, [{ kind: 'slot', ref: slot }]);
-  const checked = await publish(slot.type, slot.key, 'content/question-verification', {
-    plan: async ctx => bindFixtureVerifiers(await verification.gather(ctx, question)),
+  const verifier = content.derivers.get(verification.questionVerificationDeriver);
+  assert.equal(verifier.version, verification.questionVerificationMethodVersion);
+  const checked = await publish(slot.type, slot.key, verifier.name, {
+    plan: async ctx => bindFixtureVerifiers(await verifier.gather(ctx, question)),
     invoke: (request, invocation) => {
       assert.doesNotMatch(JSON.stringify(request.input), /SECRET|candidates|blobRef/);
       assert.equal(request.input.prompt, gap.prompt);

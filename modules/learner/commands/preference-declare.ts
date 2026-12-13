@@ -2,19 +2,14 @@ import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import {
   declarePreferenceCommand,
   learnerPreferenceType,
-  preferenceDeclareInput,
   storagePurpose,
-} from '../views/preference-values.ts';
+} from '../views/understanding.ts';
+import { preferenceDeclareInput } from './preference/input.ts';
 
 export default defineCommand({
   type: declarePreferenceCommand,
   destructive: true,
-  schema: { parse(value: unknown) {
-    const input = preferenceDeclareInput(value);
-    const teach = (value as { teach?: unknown }).teach === true;
-    const research = (value as { research?: unknown }).research === true;
-    return { ...input, teach, research };
-  } },
+  schema: { parse: preferenceDeclareInput },
   write: (_ctx, { id, data, teach, research }): readonly FactWrite[] => [
     {
       kind: 'create',

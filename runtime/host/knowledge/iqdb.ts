@@ -5,7 +5,7 @@ import { authorQuestionsWithModel, type PythonCheckVerifier } from '@mangekyo/te
 import {
   assertDeletionWatermark, deletionWatermark, gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy,
   failWork, readCurrentSlotOutcome, readReadyWork, recordLocalRead, requestCatalogedWork, runEffect, type LoadedModule, type WorkRef,
-  commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess, isFactNotFound, isFactReadDenied,
+  classifyKernelError, commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess,
   listCompletedEffects, listLiveFactRows, readAvailable, readFactRevHistory, readFactsWithRevs, readLearnerClock,
   readSlotStatus, revalidateManifest, stableId,
   type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type ReadContext,
@@ -15,13 +15,14 @@ import {
   bankProposalView, inspectTeachingBankQuestion, parsePaper, parseProposal, questionSourceMaterialIds,
   recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef,
 } from '@mangekyo/module-activity/views/iqdb-selection';
+import { isPositiveRevision } from '@mangekyo/module-activity/views/validation';
 import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { parseExamSpecProfile, type ExamSpecProfile } from '@mangekyo/module-content/views/exam-spec';
 import {
   intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand,
 } from '@mangekyo/module-content/views/intake-question-graph';
-import { buildAuthoredQuestionCommands } from '@mangekyo/module-content/views/question-authoring';
+import { buildAuthoredQuestionCommands } from './authoring.ts';
 import {
   bindQuestionExecution, independentQuestionExecutions, matchesQuestionExecution, verificationSteps,
 } from '@mangekyo/module-content/views/question-effects';
@@ -31,9 +32,9 @@ import {
   type QuestionStructure, type StructureBankRow,
 } from '@mangekyo/module-content/views/question-structure';
 import {
-  gather as gatherQuestionVerification, projectQuestionBlocks, questionVerificationDeriver, questionVerificationEffectResult,
-  questionVerificationKey, questionVerificationType, settle as settleQuestionVerification,
-  type QuestionVerificationEffectReceipt,
+  projectQuestionBlocks, questionVerificationDeriver, questionVerificationEffectResult, questionVerificationKey,
+  questionVerificationMethodVersion, questionVerificationType, settle as settleQuestionVerification,
+  type QuestionVerification, type QuestionVerificationBasis, type QuestionVerificationEffectReceipt,
 } from '@mangekyo/module-content/views/question-verification';
 import { verifyVerbatimGrounding } from '@mangekyo/module-content/views/reading-preflight';
 import { foldArchetypeClusters } from '@mangekyo/module-content/views/archetype-folding';
@@ -47,11 +48,10 @@ import {
 } from '@mangekyo/module-content/views/intake-question-bank';
 import { conceptLinksFromSnap, knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import {
-  classifySetQuestionTeachingError, parseQuestionMetaDraft, parseQuestionVerificationKey,
-  parseSetQuestionTeachingInput, questionKey, questionMetaDraftId, readQuestionState,
+  parseQuestionMetaDraft, parseQuestionVerificationKey, questionKey, questionMetaDraftId, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
 import { addSetValue, getOrInit } from '@mangekyo/module-content/views/content-guard';
-import { compact, hasPurpose, jsonText } from '@mangekyo/module-content/views/parse';
+import { compact, hasPurpose, jsonText, pageId } from '@mangekyo/module-content/views/parse';
 import { findUnexposedVariantInPool } from '@mangekyo/module-content/views/variant-pool';
 import { arr, rec, str } from '@mangekyo/module-learner/views/mastery';
 import {
@@ -64,8 +64,9 @@ import { foldingInputsFromSnapshots } from '@mangekyo/module-plan/views/archetyp
 import {
   clientRequest, RequestError, requestError, resolveAuthorizedProvider, rethrowEndpointError, runConfirmedEndpointEffect,
 } from '../core/endpoint-kit.ts';
-import { parseRequest, purpose, storageRead, studioHost, teachingRead, ulidExact } from '../core/identity.ts';
+import { loadedDeriver, parseRequest, purpose, storageRead, studioHost, studioModule, teachingRead, ulidExact } from '../core/identity.ts';
 import { intakeIdFor } from '../core/intake-lifecycle.ts';
+import { trySync } from '../core/read-support.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listStoredQuestionIds } from '@mangekyo/module-content/views/question-bank';
 import { loadAuthoringBasis } from './learner-context.ts';
@@ -79,7 +80,7 @@ const EXPOSED_TEACHING_TYPES = [
   'activity.recallSubmission', 'activity.workbookPaper', 'activity.workbookPresentation',
 ] as const;
 
-export type QuestionRefItem = { readonly id: FactId; readonly rev: Revision };
+export type QuestionRefItem = Readonly<QuestionRef>;
 export type IssueBank = (
   tx: DbTransaction,
   input: { requestId: string; questionRefs: readonly QuestionRefItem[]; deletionWatermark: string },
@@ -96,12 +97,30 @@ export type IqdbAuthoringDeps = {
 const hasTeaching = (purposes: readonly string[]) => hasPurpose(purposes, purpose);
 const recordHref = (id: string) => `/materials/records/${encodeURIComponent(id)}`;
 const paperHref = (id: string) => `/papers/${encodeURIComponent(id)}`;
-const tryOrNull = <T,>(read: () => T): T | null => {
-  try { return read(); } catch { return null; }
-};
-const tryParseEdge = (data: unknown) => tryOrNull(() => parseKnowledgeEdge(data));
+const tryParseEdge = (data: unknown) => trySync(() => parseKnowledgeEdge(data));
 const tryParseQuestion = (fact: { type: string; value: Json } | undefined): QuestionAsset | null =>
-  fact?.type === assetType ? tryOrNull(() => questionAsset(fact.value)) : null;
+  fact?.type === assetType ? trySync(() => questionAsset(fact.value)) ?? null : null;
+
+const sourcePermissionRequired = '题目来源未授权教学用途，请先开放对应来源材料的教学权限。';
+const questionRevisionChanged = '题目基版已变化，请刷新后再试。';
+function parseSetQuestionTeachingInput(id: string, raw: Record<string, unknown> | undefined) {
+  const { requestId, expectedRev, allowed, includeSourceMaterial } = raw ?? {};
+  if (typeof requestId !== 'string' || !requestId.trim() || !isPositiveRevision(expectedRev) || typeof allowed !== 'boolean' ||
+      (includeSourceMaterial !== undefined && typeof includeSourceMaterial !== 'boolean')) {
+    throw new Error('题库教学授权请求无效。');
+  }
+  return { questionId: pageId(id), requestId, expectedRev, allowed, includeSourceMaterial };
+}
+
+function classifySetQuestionTeachingError(error: unknown) {
+  const { kind, reason } = classifyKernelError(error);
+  const message = error instanceof Error ? error.message : '';
+  if (kind === 'not_found' || (reason !== undefined && reason !== 'purpose')) return requestError(404, '找不到这道题。');
+  if (reason === 'purpose' || message === '题目来源未授权教学用途或依据已变化。') return requestError(409, sourcePermissionRequired);
+  if (kind === 'revision_conflict' || message === '题目基版已变化。') return requestError(409, questionRevisionChanged);
+  if (kind === 'duplicate_command') return requestError(409, '同一个请求标识已经用于不同的教学授权。');
+  return error;
+}
 
 function parseAuthorRequest(raw: Record<string, unknown>) {
   const requestId = clientRequest(raw.requestId);
@@ -556,9 +575,10 @@ export function openIqdb(
           async (tx, lockedExec) => {
             const read = host.read(tx, 'storage');
             const question = await read.fact(questionId, { mode: 'following' });
-            if (question.type !== assetType || question.ref.rev !== expectedRev) throw requestError(409, '题目基版已变化，请刷新后再试。');
+            if (question.type !== assetType || question.ref.rev !== expectedRev) throw requestError(409, questionRevisionChanged);
             const metadata = await read.fact(await questionMetaDraftId(question.ref), { mode: 'following' });
-            const shared = allowed && includeSourceMaterial ? await intakeSharedParentSources(read, question) : undefined;
+            const authorizeSources = allowed && includeSourceMaterial === true;
+            const shared = authorizeSources ? await intakeSharedParentSources(read, question) : undefined;
             const materialIds = new Set([...questionSourceMaterialIds(question, metadata), ...(shared ? [shared.material.ref.id] : [])]);
             const sources = await Promise.all(
               [...materialIds].map(async materialId => {
@@ -570,9 +590,8 @@ export function openIqdb(
                 };
               }),
             );
-            const pending = allowed && includeSourceMaterial ? sources.filter(s => !s.teaching) : [];
-            if (pending.length && !(activity && capture))
-              throw requestError(409, '题目来源未授权教学用途，请先开放对应来源材料的教学权限。');
+            const pending = authorizeSources ? sources.filter(s => !s.teaching) : [];
+            if (pending.length && !(activity && capture)) throw requestError(409, sourcePermissionRequired);
             const run = (type: string, cmdKey: string, input: Json) =>
               lockedExec({ learner: tx.learner, actor: 'learner', purpose: 'storage', type, id: commandId(cmdKey), input });
             for (const s of pending) {
@@ -613,17 +632,13 @@ export function openIqdb(
             return {
               id: questionId, rev, teachingAuthorized: allowed,
               changed: receipt.wrote.length > 0 || questionRev !== expectedRev,
-              sourceMaterialAuthorized: sources.every(s => s.teaching || pending.some(p => p.id === s.id)),
+              sourceMaterialAuthorized: authorizeSources || sources.every(s => s.teaching),
             };
           },
           cross,
         );
       } catch (error) {
-        const mapped = classifySetQuestionTeachingError(error, {
-          notFound: isFactNotFound(error), deniedReason: isFactReadDenied(error) ? error.reason : undefined,
-        });
-        if (mapped) throw requestError(mapped.status, mapped.message);
-        throw error;
+        throw classifySetQuestionTeachingError(error);
       }
     },
 
@@ -807,10 +822,14 @@ export async function executeQuestionVerification(
   if (!work || work.deriver !== verificationPolicy.deriver || work.slotType !== verificationPolicy.slot.type) return;
   const version = parseQuestionVerificationKey(work.slotKey);
   if (!version) return void (await failWork(db, ref));
+  const deriver = loadedDeriver<QuestionVersion, QuestionVerificationBasis, QuestionVerification>(
+    await studioModule('content'), `${verificationPolicy.deriver}@${questionVerificationMethodVersion}`, verificationPolicy.slot.type,
+  );
   const snapshot = await gatherSnapshot(db, scope, async ctx => {
     if ((await readQuestionState(ctx.read, version.id)).state.recheck !== version.recheck)
       throw new FactNotFoundError('题目复验代次已变。');
-    const plan = await gatherQuestionVerification(ctx, version);
+    const plan = await deriver.gather(ctx, version);
+    if (plan.kind !== 'input') throw new Error('题目核验输入未就绪。');
     return { ...plan, effects: plan.effects.map(req => bindQuestionExecution(req, host.get(req.stepKey)!.execution)) };
   });
   const sealed = await sealCandidate(db, ref, verificationPolicy, snapshot);

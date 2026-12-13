@@ -1,4 +1,5 @@
 import { defineFact } from '@mangekyo/kernel';
-import { strategicFactSchema, alignmentDecisionType } from '../views/strategic-alignment.ts';
+import { alignmentDecisionType } from '../views/strategic-alignment.ts';
+import { object } from './common/fields.ts';
 
-export default defineFact({ type: alignmentDecisionType, schema: strategicFactSchema });
+export default defineFact({ type: alignmentDecisionType, schema: { parse: object } });

@@ -1,4 +1,4 @@
-import { factId, matchKernelError, type CommandReceipt, type FactId, type FactSnapshot, type LearnerId, type ReadContext, type Revision } from '@mangekyo/kernel';
+import { factId, type CommandReceipt, type FactId, type FactSnapshot, type LearnerId, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { assetBodyReference, assetType, parseAsset } from './asset-contract.ts';
 import { compact, isPlainObject, key, purposeList, safeSlice } from './parse.ts';
 import { isPurposeWidenedContinuation, openTextbookReference, textbookPageFrom, textbookPageType, type TextbookBasis, type TextbookBlockBody } from './textbook-page.ts';
@@ -59,30 +59,6 @@ export const textbookShelfPage = (page: ReturnType<typeof textbookPageFrom>): Pa
   }),
 });
 
-export class TextbookConflictError extends Error {
-  readonly code: 'REVISION_CONFLICT' | 'REQUEST_ID_CONFLICT' | 'CLIENT_EDIT_SEQ_CONFLICT';
-  readonly current: TextbookPageView;
-  readonly originalEdit: import('./textbook-edits.ts').TextbookRevision;
-  readonly requestId: string;
-  readonly previousReceipt?: CommandReceipt;
-  constructor(
-    code: 'REVISION_CONFLICT' | 'REQUEST_ID_CONFLICT' | 'CLIENT_EDIT_SEQ_CONFLICT',
-    current: TextbookPageView, originalEdit: import('./textbook-edits.ts').TextbookRevision,
-    requestId: string, previousReceipt?: CommandReceipt,
-  ) {
-    super('教材已在别处更新，原编辑已保留，请核对当前版本。');
-    this.name = 'TextbookConflictError';
-    this.code = code;
-    this.current = current;
-    this.originalEdit = originalEdit;
-    this.requestId = requestId;
-    if (previousReceipt !== undefined) this.previousReceipt = previousReceipt;
-  }
-  toJSON() {
-    return { error: this.message, code: this.code, current: this.current, originalEdit: this.originalEdit, requestId: this.requestId, ...compact({ previousReceipt: this.previousReceipt }) };
-  }
-}
-
 export function accessPurpose(value: unknown): string {
   if (value === undefined) return 'storage';
   if (typeof value !== 'string' || !value.trim()) throw new Error('读取用途无效。');
@@ -119,31 +95,6 @@ export function textbookWriteReceipt(receipt: CommandReceipt, requestId: string,
   const written = receipt.wrote.find(ref => ref.id === edit.id);
   if (!written) throw new Error('Textbook command receipt has no page write');
   return { ...receipt, requestId, clientEditSeq: edit.clientEditSeq, id: edit.id, expectedRev: edit.expectedRev, rev: written.rev };
-}
-
-type TextbookWriteHttpError = { readonly status: 400 | 403 | 404 | 409; readonly message: string };
-const CONFLICT_MSG_RE = /^(教材差异的目标已变更|教材差异的位置已变更|教材块自采纳后已变更|教材块位置自采纳后已变更)/;
-const staleConflict = (): TextbookWriteHttpError => ({ status: 409, message: '教材或提议已变更，请刷新。' });
-
-export function classifyTextbookWriteError(error: unknown): TextbookWriteHttpError | null {
-  return matchKernelError<TextbookWriteHttpError | null>(error, {
-    duplicate_command: () => ({ status: 409, message: '同一个请求标识已经用于不同编辑。' }),
-    already_exists: () => ({ status: 409, message: '教材标识已经存在。' }),
-    not_found: () => ({ status: 404, message: '找不到要编辑的教材。' }),
-    retracted: () => ({ status: 409, message: '这份教材已经撤回。' }),
-    purpose_write_denied: () => ({ status: 403, message: '当前用途不能编辑这份教材。' }),
-    proposal_not_found: () => ({ status: 404, message: '找不到教材提议。' }),
-    proposal_decided: staleConflict,
-    revision_conflict: staleConflict,
-    otherwise: ({ cause }) => {
-      if (!(cause instanceof Error)) return null;
-      if (cause.message === '教材依据已变更。') return { status: 403, message: '教材来源已变更。' };
-      if (cause.message === '找不到可撤回的教材变更。') return { status: 404, message: cause.message };
-      if (cause.message === 'Only an unedited companion draft can be revised') return staleConflict();
-      if (CONFLICT_MSG_RE.test(cause.message) || cause.message === '教材差异的依据已合入后续版本。') return { status: 409, message: cause.message };
-      return /^(教材|请一并选择|引用|插入位置|来源)/.test(cause.message) ? { status: 400, message: cause.message } : null;
-    },
-  });
 }
 
 type FactReadFn = (id: FactId, options: Parameters<ReadContext['fact']>[1]) => Promise<FactSnapshot>;

@@ -2,7 +2,7 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { compact } from '../views/parse.ts';
 import { checkTextbookBasis, mergeTextbookBasis, type TextbookPage } from '../views/textbook-page.ts';
-import { parseMergeTextbookPages } from '../views/textbook-writes.ts';
+import { parseMergeTextbookPages } from './textbook/input.ts';
 import { correctTextbookPage, readTextbookHead, verifyMovedContent } from './textbook/writes.ts';
 
 function reserveMovedBlockIds(page: TextbookPage, sourceId: string, used: Set<string>) {

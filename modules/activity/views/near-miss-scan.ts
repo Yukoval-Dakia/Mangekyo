@@ -36,7 +36,7 @@ export async function scanNearMissVerify(input: {
 
 /** Validate a stored near-miss receipt before replaying it; fail closed if the issued bank paper was later revoked. */
 export async function reopenNearMissReceipt(
-  read: Pick<ReadContext, 'fact'>, stored: unknown, _legacyChecks?: object,
+  read: Pick<ReadContext, 'fact'>, stored: unknown,
 ): Promise<NearMissOutcome> {
   const outcome = stored as NearMissOutcome;
   if (outcome.source === 'variant_pool') await verifyFrozenPaperAccess(read, outcome.paperId as FactId);

@@ -1,24 +1,14 @@
-import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import {
-  organizerTask,
-  organizerTaskDoneInput,
-  setOrganizerTaskDone,
-} from '../views/organizer-task-values.ts';
+import { defineCommand } from '@mangekyo/kernel';
+import task from '../facts/organizer-task.ts';
+import { organizerTaskDoneInput } from './organizer/task-input.ts';
 
 export default defineCommand({
-  type: setOrganizerTaskDone,
+  type: 'activity.organizerSetTaskDone',
   destructive: true,
   schema: { parse: organizerTaskDoneInput },
-  write: async (ctx, input): Promise<readonly FactWrite[]> => {
-    const current = await ctx.read.fact(input.id, { mode: 'following' });
-    const data = organizerTask(current.value);
-    return [
-      {
-        kind: 'correct',
-        id: input.id,
-        expectedRev: input.expectedRev,
-        data: { ...data, done: input.done },
-      },
-    ];
+  async write(ctx, { id, expectedRev, done }) {
+    const current = await ctx.read.fact(id, { mode: 'following' });
+    const data = task.schema.parse(current.value);
+    return [{ kind: 'correct', id, expectedRev, data: { ...data, done } }];
   },
 });

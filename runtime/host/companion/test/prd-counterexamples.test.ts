@@ -7,7 +7,8 @@ import { loadStudioTestModule } from './modules.ts';
 import { mergeLayeredSource } from '../../../../modules/capture/views/extraction.ts';
 import { sourceEnvelope, sourceBlocks } from '../../../../modules/capture/views/source.ts';
 import { workbookAttempt } from '../../../../modules/activity/views/workbook-values.ts';
-import { planToday } from '../../../../modules/plan/views/today.ts';
+import { planTodayDeriver, type TodayInput, type TodayPlan } from '@mangekyo/module-plan/views/today';
+import { loadedDeriver } from '../../core/identity.ts';
 import { mergePackCandidatesWithCompletion } from '@mangekyo/module-plan/views/organizer-slice';
 import { follow, gradeSurvivesFailure, rejectedOldCandidate, unavailableMethod, withPrdKernel } from '../../../../kernel/test/prd-counterexamples.ts';
 // PGlite setup is slower under the full-suite worker pool than in isolation (MAN-196 move).
@@ -53,10 +54,14 @@ it('PRD §9.10 retains Today and judgments when its model effects fail', () =>
     }
     const judgment = await readCurrent(grade.type);
     expect(judgment?.snapshot.outcome).toEqual({ kind: 'value', value: { score: 1 } });
-    const today = planToday({
+    const plan = await loadStudioTestModule('plan');
+    const scheduler = loadedDeriver<unknown, TodayInput, TodayPlan>(plan, `${planTodayDeriver}@1`, 'plan.today');
+    const result = await scheduler.derive({
       now, timeZone: 'UTC', constraints: { budget_min: 15, locks: [], deadlines: [] }, includeBuiltinPacks: false,
       candidates: mergePackCandidatesWithCompletion(new Set(), now.slice(0, 10)),
     });
+    if (result.kind !== 'value') throw new Error('今天没有返回排程');
+    const today = result.value;
     expect(today.items.length).toBeGreaterThan(0);
     expect(today.items[0]?.candidate.open?.kind).toBe('pack');
   }));

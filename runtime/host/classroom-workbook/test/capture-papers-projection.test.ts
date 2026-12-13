@@ -2,7 +2,9 @@ import { expect, it, vi } from 'vitest';
 import {
   factId, learnerId, type CommandHooks, type Db, type FactSnapshot, type LoadedModule, type ReadContext,
 } from '@mangekyo/kernel/host-api';
-import { paperIssuance, paperIssuanceType, paperRunType, projectNewPaper } from '@mangekyo/module-capture/views/paper';
+import {
+  defaultPaperRunId, PaperExtractionError, paperIssuance, paperIssuanceType, paperRunType, projectNewPaper,
+} from '@mangekyo/module-capture/views/paper';
 import { openCapturePapers } from '../capture-papers.ts';
 
 const learner = learnerId('A'.repeat(26));
@@ -13,24 +15,32 @@ const later = factId('E'.repeat(26));
 const facts = new Map<string, FactSnapshot>();
 const fact = vi.fn(async (id: string) => facts.get(id)!);
 const read = { fact, slot: vi.fn(), range: vi.fn() };
+const runCommand = vi.fn(async () => ({ state: 'done' }));
 vi.mock('@mangekyo/kernel/host-api', async original => ({
   ...await original<typeof import('@mangekyo/kernel/host-api')>(),
   listFactIds: async () => [later, runId, prior],
   createCommandReadContext: () => read,
+  assertUnburned: async () => {},
 }));
 vi.mock('../../core/index.ts', async original => ({
   ...await original<typeof import('../../core/index.ts')>(),
   storageRead: () => read,
-  studioHost: () => ({}),
+  readPaperReturnAssignment: async () => ({ rows: [] }),
+  studioHost: () => ({
+    lockedCommand: (_modules: unknown, _hooks: unknown, run: (tx: unknown) => unknown) => run({ learner }),
+    runCommand,
+  }),
 }));
 vi.mock('../classroom.ts', () => ({ openClassrooms: () => ({}) }));
 vi.mock('../../knowledge/posttest-reads.ts', () => ({ retentionPurpose: 'teaching', selectedWorkbookRead: () => read }));
 vi.mock('../shared.ts', () => ({
   openFact: (_: unknown, id: string) => fact(id),
-  externalScope: () => ({ read: (fn: (tx: unknown) => unknown) => fn({ learner }) }),
+  externalScope: () => ({ read: (fn: (tx: unknown) => unknown) => fn({ learner }), check: vi.fn() }),
 }));
 
-it('counts current and older PDF hotspots, retains overlays, and drops revoked page evidence', async () => {
+async function reviewFixture() {
+  facts.clear();
+  runCommand.mockClear();
   const save = (id: string, type: string, value: unknown, purpose = ['storage', 'teaching']) =>
     facts.set(id, { ref: { learner, id, rev: 1 }, accessEpoch: '0', type, value, purpose } as unknown as FactSnapshot);
   save(workbook, 'activity.workbookPaper', { title: '卷', questions: [{ id: 'q1', prompt: '1+2' }] });
@@ -54,6 +64,29 @@ it('counts current and older PDF hotspots, retains overlays, and drops revoked p
   }
   const papers = openCapturePapers({} as Db, {} as LoadedModule, {} as LoadedModule, {} as CommandHooks);
   fact.mockClear();
+  return { papers, issuanceId, sourceId, save };
+}
+
+it.each([['missing-pin', 422], ['missing-reader', 409]] as const)('纸卷抽取失败 %s 保留状态码和原文', async (reason, status) => {
+  const { papers, issuanceId } = await reviewFixture();
+  fact.mockRejectedValueOnce(new PaperExtractionError(reason, '抽取依据无效'));
+  await expect(papers.pdfBasis(issuanceId)).rejects.toMatchObject({ status, message: '抽取依据无效' });
+});
+
+it('纸卷回收命令后仅复核一次作答，拒绝无对应页面的回执', async () => {
+  const { papers, issuanceId, sourceId, save } = await reviewFixture();
+  const id = await defaultPaperRunId(issuanceId);
+  const input = { issuanceId, page: 1, original: 0, source: { id: sourceId, rev: 1 } };
+  save(id, paperRunType, facts.get(runId)!.value);
+  await expect(papers.collect(input)).resolves.toEqual({ issuanceId, runId: id, rev: 1, page: 1, independence: 'unknown' });
+  expect(runCommand).toHaveBeenCalledWith(undefined, expect.objectContaining({ type: 'capture.collectPaper', input, purpose: 'storage' }));
+  expect(fact.mock.calls.filter(([key]) => key === id)).toHaveLength(1);
+  save(id, paperRunType, { issuanceId, pages: [] });
+  await expect(papers.collect(input)).rejects.toMatchObject({ status: 409 });
+});
+
+it('counts current and older PDF hotspots, retains overlays, and drops revoked page evidence', async () => {
+  const { papers, issuanceId, sourceId, save } = await reviewFixture();
   const basis = await papers.pdfBasis(issuanceId);
   expect(basis.printed.questionAnchors).toEqual([{ itemId: 'q1', number: 1, pages: [1] }]);
   expect(fact.mock.calls).toEqual([[issuanceId, { mode: 'following' }], [workbook, { mode: 'pinned', rev: 1 }]]);

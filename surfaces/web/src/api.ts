@@ -57,6 +57,7 @@ export interface Turn {
   turnId?: string; artifacts?: unknown; trace?: string[];
   writes?: {
     id: string; rev: number; title: string; page?: PageWrite; relation?: RelationWrite;
+    question?: PageWrite | { status: 'missing' };
     observation?: { status: 'saved'; text: string; undo_token: string } | { status: 'changed' } | { status: 'withdrawn' };
     memory?:
       | { status: 'saved'; action: 'remember' | 'correct' | 'forget'; undo_token: string }

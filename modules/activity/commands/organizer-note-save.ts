@@ -1,12 +1,12 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { organizerNote, organizerNoteSaveInput, saveOrganizerNote } from '../views/organizer-values.ts';
-import { verifiedSource } from '../views/organizer-note.ts';
+import note from '../facts/organizer-note.ts';
+import { organizerNoteSaveInput, verifiedSource } from './organizer/note.ts';
 
 export default defineCommand({
-  type: saveOrganizerNote, destructive: true, schema: { parse: organizerNoteSaveInput },
+  type: 'activity.organizerSaveNote', destructive: true, schema: { parse: organizerNoteSaveInput },
   write: async (ctx, input): Promise<readonly FactWrite[]> => {
-    organizerNote((await ctx.read.fact(input.id, { mode: 'following' })).value);
-    const source = await verifiedSource(ctx, input.materialId);
+    note.schema.parse((await ctx.read.fact(input.id, { mode: 'following' })).value);
+    const source = await verifiedSource(ctx.read, input.materialId);
     return [{ kind: 'correct', id: input.id, expectedRev: input.expectedRev, data: { title: input.title, markdown: input.markdown, source } }];
   },
 });

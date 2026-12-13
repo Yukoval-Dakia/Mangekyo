@@ -19,6 +19,7 @@ import { RequestError } from '../core/endpoint-kit.ts';
 import { readStudioExternalSource } from '../core/external-source-host.ts';
 import { parseRequest } from '../core/identity.ts';
 import { openKnowledgeEdge, resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from './source-read.ts';
+import { workbookReadFailure } from '../core/activity-requests.ts';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 export const retentionPurpose = retentionTeachingPurpose;
@@ -28,7 +29,8 @@ export type PosttestFactReader = ActivityFactReader;
 export const posttestIdFor = (forecast: string) => factId(stableId('retention-posttest', forecast));
 export const posttestAttemptFor = (issuance: string) => factId(stableId('retention-posttest-attempt', issuance));
 
-export const readPosttestIssuance = wer.readWorkbookPosttestIssuance<ReadTransaction>;
+export const readPosttestIssuance = (...args: Parameters<typeof wer.readWorkbookPosttestIssuance<ReadTransaction>>) =>
+  wer.readWorkbookPosttestIssuance(...args).catch(workbookReadFailure);
 
 export const requestInput = <T>(parse: () => T): T => parseRequest(parse, '保持预测请求格式无效。');
 
@@ -112,7 +114,6 @@ const legacyObservation = <T extends { readonly result: 'correct' | 'incorrect' 
 export function studioWorkbookEvidence(
   as: string,
   maySend: WorkspaceSourceRecipient,
-  readIssuance: typeof readPosttestIssuance = readPosttestIssuance,
   questionType: string | readonly string[] = [workspaceEntryType, assetType],
 ) {
   const resolveTarget = studioWorkbookSourceResolver(as, maySend);
@@ -121,15 +122,16 @@ export function studioWorkbookEvidence(
     tx: ReadTransaction, read: PosttestFactReader, opened: wer.OpenedRetentionTarget, id: FactId,
     expectedForecast?: DerivationId, cutoff?: Tick,
   ) => wer.readWorkbookEvidence(
-    tx, read, as, opened, id, resolveTarget, questionType, readSavedWorkbookAssessment, expectedForecast, cutoff, readIssuance,
-  );
+    tx, read, as, opened, id, resolveTarget, questionType, readSavedWorkbookAssessment, expectedForecast, cutoff,
+  ).catch(workbookReadFailure);
   return {
     openRetentionTarget: (tx: ReadTransaction, read: PosttestFactReader, paperId: FactId, itemId: string) =>
-      wer.openRetentionTarget(tx, read, paperId, itemId, resolveTarget, questionType),
+      wer.openRetentionTarget(tx, read, paperId, itemId, resolveTarget, questionType).catch(workbookReadFailure),
     openControlledSubmission: (
       tx: ReadTransaction, read: PosttestFactReader, attempt: WorkbookAttempt, admittedAt: Tick,
       opened?: wer.OpenedRetentionTarget, expectedForecast?: DerivationId,
-    ) => wer.openControlledSubmission(tx, read, attempt, admittedAt, resolveTarget, questionType, opened, expectedForecast, readIssuance),
+    ) => wer.openControlledSubmission(tx, read, attempt, admittedAt, resolveTarget, questionType, opened, expectedForecast)
+      .catch(workbookReadFailure),
     readWorkbookObservation: async (
       tx: ReadTransaction, read: PosttestFactReader, opened: wer.OpenedRetentionTarget, id: FactId, expectedForecast?: DerivationId,
     ) => legacyObservation((await readEvidence(tx, read, opened, id, expectedForecast)).observation),
@@ -138,8 +140,8 @@ export function studioWorkbookEvidence(
       tx: ReadTransaction, read: PosttestFactReader, target: wer.OpenedRetentionTarget, id: FactId, cutoff: Tick,
     ) => {
       const evidence = await wer.readComparableWorkbookEvidence(
-        tx, read, as, target, id, cutoff, resolveTarget, eid => openEdge(tx, eid), questionType, readSavedWorkbookAssessment, readIssuance,
-      );
+        tx, read, as, target, id, cutoff, resolveTarget, eid => openEdge(tx, eid), questionType, readSavedWorkbookAssessment,
+      ).catch(workbookReadFailure);
       return { ...evidence, evidence: { ...evidence.evidence, observation: legacyObservation(evidence.evidence.observation) } };
     },
     readItemDimensions: (

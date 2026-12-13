@@ -1,7 +1,9 @@
 import { evidenceTime, instant, record, text } from './memory-evidence.ts';
 import { DAY_MS } from './mastery.ts';
-import { CURIOSITY_PURPOSE, openQuestionType } from './open-question-values.ts';
-export { CURIOSITY_PURPOSE, openQuestionType } from './open-question-values.ts';
+
+export const CURIOSITY_PURPOSE = 'curiosity' as const;
+export const openQuestionType = 'learner.openQuestion' as const;
+export const manageOpenQuestionCommand = 'learner.manageOpenQuestion' as const;
 
 const FORBIDDEN_UTILITARIAN_FIELDS = ['score', 'grade', 'mastery', 'dueAt', 'overdue', 'drill', 'quiz', 'retentionScore'] as const;
 const REALITY_LENS_FORBIDDEN_WORDS = ['打卡', '截止', 'DDL', 'ddl', '限时', '必做', '提交作业'] as const;

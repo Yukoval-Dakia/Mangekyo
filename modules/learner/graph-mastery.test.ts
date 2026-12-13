@@ -1,6 +1,6 @@
 import { factWriter } from '../../kernel/test/fact-writer.ts';
 import { expect, it } from 'vitest';
-import type { BusWitness, CanonicalEvidenceSliceV1, EvidenceEventV1, LearnerId, Revision, Tick } from '@mangekyo/kernel';
+import type { BusWitness, CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, EvidenceEventV1, LearnerId, Revision, Tick } from '@mangekyo/kernel';
 import { readable } from '../../kernel/src/commands/fact-collection.ts';
 import { snapshotFactReaders } from '../../kernel/src/commands/reads.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../kernel/test/learner-database.ts';
@@ -9,10 +9,11 @@ import { id, learner, seed, use } from './test/facts.ts';
 import { masteryCrossing } from './views/mastery.ts';
 import { projectGraphConceptMastery } from './views/graph-mastery.ts';
 import type { TextbookMasteryEvidenceAnchor, TextbookMasteryScope } from './views/textbook-mastery.ts';
-import type { CognitionOutput, PythonRetentionMethod } from './views/retention.ts';
+import { defaultRetentionMethod, readPythonRetentionMethod, type CognitionOutput } from './views/retention.ts';
 
 const asOf = '2026-01-02T00:00:00.000Z', watermark = '10' as Tick;
 const scope = { learner, purpose: 'teaching', recipientId: 'graph', asOf, clockWatermark: watermark };
+const method = readPythonRetentionMethod(defaultRetentionMethod)!;
 const event = (concept: string, n: number, outcome: 'correct' | 'incorrect' | 'unknown', help: 'independent' | 'hinted' = 'independent', occurred = asOf, novelty: 'transfer' | 'same' | 'isomorphic' = 'transfer', representation?: string): EvidenceEventV1 =>
   ({ ref: id(n), rev: 1, occurred_at: occurred, concept_ids: [concept], item_novelty: novelty, ...(representation ? { representation } : {}), help_level: help, outcome, claim_ids: [] });
 const anchor = (ev: EvidenceEventV1, epoch = watermark, itemId = ev.ref): TextbookMasteryEvidenceAnchor => ({
@@ -31,14 +32,15 @@ const host = (events: readonly EvidenceEventV1[], omissions: CanonicalEvidenceSl
     counts,
     evidenceFor,
     evaluator: {
-      async derive(_s: TextbookMasteryScope, method: PythonRetentionMethod, slice: CanonicalEvidenceSliceV1): Promise<CognitionOutput> {
+      methodVersion: defaultRetentionMethod,
+      async evaluate(slice: CanonicalEvidenceSliceV2): Promise<CognitionOutput> {
         counts.derive++;
-        return { method_version: `${method.id}@${method.version}`, state_vector: slice.events.filter(ev => ev.concept_ids.length && ev.help_level === 'independent' && ev.outcome !== 'unknown')
+        return { method_version: defaultRetentionMethod, state_vector: slice.events.filter(ev => ev.concept_ids.length && ev.help_level === 'independent' && ev.outcome !== 'unknown')
           .map(ev => ({ state: 'known', concept_id: ev.concept_ids[0]!, item_novelty: ev.item_novelty, representation: null, context: null, method: null,
             uncertainty: { kind: 'interval', low: .1, high: .9 }, evidence_refs: [{ ref: ev.ref, rev: ev.rev }],
             r_now: ev.outcome === 'incorrect' ? .45 : ev.concept_ids[0] === 'fading' ? .5 : .8 })) };
       },
-      async reopen(_s: TextbookMasteryScope, witnesses: readonly BusWitness[]) { counts.reopen++; return witnesses.filter(ref => ref.id !== deny); },
+      async reopen(witnesses: readonly BusWitness[]) { counts.reopen++; return witnesses.filter(ref => ref.id !== deny); },
     },
   };
 };
@@ -103,8 +105,12 @@ it('projects real Python cognition@6.1 mastery on Postgres and hides revoked nod
         req,
         { completeConceptIds: ['c-live'], anchors: [liveAnchor], slice: sliceOf(req, [ev]) },
         {
-          derive: async (_s, method, slice) => { const out = await python.derive(method.deriver, slice); return out.kind === 'ok' && out.outcome.kind === 'value' ? out.outcome.value as CognitionOutput : null; },
-          reopen: async (_s, refs) => {
+          methodVersion: defaultRetentionMethod,
+          evaluate: async slice => {
+            const out = await python.derive(method.deriver, slice);
+            return out.kind === 'ok' && out.outcome.kind === 'value' ? out.outcome.value as CognitionOutput : null;
+          },
+          reopen: async refs => {
             const reader = snapshotFactReaders(tx)('teaching', () => true);
             await reader.preloadFollowing(refs.map(r => r.id));
             const opened: BusWitness[] = [];
@@ -130,11 +136,12 @@ it('transitions multi-novelty (same->isomorphic) to solid and stays conservative
       { ...scope, asOf: asOfMulti, concepts: concepts.map(conceptId => ({ conceptId })) },
       { completeConceptIds: concepts, anchors, slice: sliceOf({ ...scope, asOf: asOfMulti }, events) },
       {
-        derive: async (_s, method, slice) => {
+        methodVersion: defaultRetentionMethod,
+        evaluate: async slice => {
           const out = await python.derive(method.deriver, slice, method.deriver === 'learner/cognition@6.1' ? { priorBundle: 'builtin' } : undefined);
           return out.kind === 'ok' && out.outcome.kind === 'value' ? out.outcome.value as CognitionOutput : null;
         },
-        reopen: async (_s, refs) => refs,
+        reopen: async refs => refs,
       },
     );
   const view = await runPy(['c-prog', 'c-rep'], [

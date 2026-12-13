@@ -1,5 +1,6 @@
 import { defineDeriver, type GatherContext } from '@mangekyo/kernel';
-import { planToday, planTodayDeriver, type TodayInput } from '../views/today.ts';
+import { planTodayDeriver, type TodayInput } from '../views/today.ts';
+import { planToday } from './today/schedule.ts';
 import slot from '../slots/today.ts';
 
 export default defineDeriver({

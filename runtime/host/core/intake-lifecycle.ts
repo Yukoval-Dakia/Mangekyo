@@ -28,12 +28,13 @@ import {
   type IntakeExtraction,
   type IntakeRequestedExtraction,
 } from '@mangekyo/module-capture/views/intake-document';
-import { RequestError } from '@mangekyo/module-capture/views/request';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { calcArtifactFactType } from '@mangekyo/module-content/views/calc-artifact-binding';
 import { planIntakeBankErasure } from '@mangekyo/module-content/views/intake-answer-reference';
 import { memorizeErasurePlan } from '@mangekyo/module-learner/views/memorize-erasure';
-import { intakeIdFor, slotType, stableId, studioHost, studioLearner } from './identity.ts';
+import { intakeIdFor, RequestError, slotType, stableId, studioHost, studioLearner } from './identity.ts';
+import { readIntakeValue } from './intake-http.ts';
+import { grantsPurpose } from './read-support.ts';
 import { completeTurnStreamState } from './stream-kit.ts';
 import { purgeTtsCache } from './tts-cache.ts';
 
@@ -61,13 +62,13 @@ export function openIntakeObjects(
     whenUncommitted: (id, undo) =>
       host.lockedTx(async tx => {
         if ((await listFactsStatus(tx, [id])).length) return;
-        if (
-          !(await assertUnburned(tx, 'fact', [id]).then(
-            () => false,
-            e => (e instanceof LifecycleError ? true : Promise.reject(e)),
-          ))
-        )
-          await undo();
+        try {
+          await assertUnburned(tx, 'fact', [id]);
+        } catch (error) {
+          if (error instanceof LifecycleError) return;
+          throw error;
+        }
+        await undo();
       }),
   });
 }
@@ -189,7 +190,6 @@ const plainFactErasureTypes = new Set([
   'activity.workbookAttempt',
   'activity.organizerNote',
 ]);
-const allowsLearning = (p: readonly string[]) => p.includes('teaching') || p.includes('all');
 
 export const enqueueIntakeWork = (tx: DbTransaction, tick: Tick, slotType: string, deriver: string, intakeId: string) =>
   requestCatalogedWork(tx, tick, { slotType, slotKey: intakeId, deriver }, '{}', { reuseSlot: true, pendingState: 'routed_pending' });
@@ -206,7 +206,7 @@ export async function readPendingIntakeWork(
   if (!work || work.slotType !== slotType || work.deriver !== deriver) return null;
   const read = createCommandReadContext(tx, intakePurpose);
   const document = await read.fact(factId(work.slotKey), { mode: 'following' });
-  if (document.type !== intakeFactType || !allowsLearning(document.purpose)) return null;
+  if (document.type !== intakeFactType || !grantsPurpose(document.purpose, 'teaching')) return null;
   const value = intakeDocument(document.value);
   if (
     intakeIdFor(value.materialId) !== document.ref.id ||
@@ -216,19 +216,15 @@ export async function readPendingIntakeWork(
   )
     return null;
   const material = await read.fact(value.materialId, { mode: 'following' });
-  return material.type === materialType && allowsLearning(material.purpose) ? { document, material, value } : null;
+  return material.type === materialType && grantsPurpose(material.purpose, 'teaching') ? { document, material, value } : null;
 }
 
-export const sameIntakeWorkSnapshot = (now: IntakeWorkPair | null, frozen: IntakeWorkPair, checkEpoch = false): boolean =>
-  Boolean(
-    now &&
-      now.document.ref.id === frozen.document.ref.id &&
-      now.material.ref.id === frozen.material.ref.id &&
-      now.document.ref.rev === frozen.document.ref.rev &&
-      now.material.ref.rev === frozen.material.ref.rev &&
-      (!checkEpoch ||
-        (now.document.accessEpoch === frozen.document.accessEpoch && now.material.accessEpoch === frozen.material.accessEpoch)),
-  );
+export function sameIntakeWorkSnapshot(now: IntakeWorkPair | null, frozen: IntakeWorkPair, checkEpoch = false): boolean {
+  if (!now) return false;
+  const matches = (current: FactSnapshot, prior: FactSnapshot) =>
+    current.ref.id === prior.ref.id && current.ref.rev === prior.ref.rev && (!checkEpoch || current.accessEpoch === prior.accessEpoch);
+  return matches(now.document, frozen.document) && matches(now.material, frozen.material);
+}
 
 export async function runPendingIntakeWork<T>(
   db: Db,
@@ -239,13 +235,11 @@ export async function runPendingIntakeWork<T>(
 ) {
   if (ref.learner !== studioLearner) throw new Error('Invalid intake learner');
   const host = studioHost(db);
+  const finish = () => finishWork(db, ref);
   try {
     const frozen = await host.snapshot(load);
-    if (!frozen) {
-      await finishWork(db, ref);
-      return;
-    }
-    await run({ frozen, host, finish: () => finishWork(db, ref) });
+    if (frozen) await run({ frozen, host, finish });
+    else await finish();
   } catch (error) {
     if (error instanceof StoppedIntakeWork || isFactUnavailable(error) || isStopped(error)) await cancelWork(db, ref);
     else throw error;
@@ -316,7 +310,7 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
       await assertDeletionWatermark(tx, watermark);
     },
     erase: async (id: string, input: Record<string, unknown>) => {
-      const { root, rev, requestKey } = parseIntakeErasureRequest(id, input);
+      const { root, rev, requestKey } = readIntakeValue(() => parseIntakeErasureRequest(id, input));
       const receipt = await eraseOriginal(
         db, host.scope,
         { actor: 'learner', confirmed: true, requestId: commandId(stableId('erase-intake', requestKey)), root, expectedRev: rev },
@@ -330,10 +324,10 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
             if (material.ref.rev !== rev) throw new LifecycleError(409, '记录已更新，请刷新后重试擦除。');
             return { ids: [root], commandTypes: [], hasObject: false };
           }
-          const sourcePlan = planIntakeErasureTarget(
+          const sourcePlan = readIntakeValue(() => planIntakeErasureTarget(
             root, rev, { type: material.type, rev: material.ref.rev, value: material.value },
             doc && { id: doc.ref.id, type: doc.type, rev: doc.ref.rev, value: doc.value },
-          );
+          ));
           if (sourcePlan.kind === 'conflict') throw new LifecycleError(409, sourcePlan.message);
           const [bankPlan, memorizePlan] = await Promise.all([planIntakeBankErasure(tx, root, sourcePlan), memorizeErasurePlan(tx, root)]);
           return { ids: [...bankPlan.ids, ...memorizePlan.ids], commandTypes: [...bankPlan.commandTypes, ...memorizePlan.commandTypes] };

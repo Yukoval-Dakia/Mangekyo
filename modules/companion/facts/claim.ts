@@ -1,4 +1,4 @@
 import { defineFact } from '@mangekyo/kernel';
-import { claimType, claimValue } from '../views/claim.ts';
+import { claimValue } from './memory/claim.ts';
 
-export default defineFact({ type: claimType, schema: { parse: claimValue } });
+export default defineFact({ type: 'companion.claim', schema: { parse: claimValue } });

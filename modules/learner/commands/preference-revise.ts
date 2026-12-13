@@ -1,18 +1,15 @@
 import { defineCommand, FactReadDeniedError, type FactWrite } from '@mangekyo/kernel';
+import { learnerPreference } from '../facts/preference/values.ts';
 import {
-  learnerPreference,
   learnerPreferenceType,
-  preferenceReviseInput,
   revisePreferenceCommand,
-} from '../views/preference-values.ts';
+} from '../views/understanding.ts';
+import { preferenceReviseInput } from './preference/input.ts';
 
 export default defineCommand({
   type: revisePreferenceCommand,
   destructive: true,
-  schema: { parse(value: unknown) {
-    const input = preferenceReviseInput(value);
-    return { ...input, preserveScope: (value as { preserveScope?: unknown }).preserveScope === true };
-  } },
+  schema: { parse: preferenceReviseInput },
   write: async (ctx, input): Promise<readonly FactWrite[]> => {
     const current = await ctx.read.fact(input.id, { mode: 'following' });
     if (current.type !== learnerPreferenceType) throw new FactReadDeniedError('changed', '目标不是学习偏好。');

@@ -29,9 +29,11 @@ import {
 import {
   againstFrozenTarget, retentionComparisonCase, retentionComparisonReport, type RetentionReconciliation,
 } from '@mangekyo/module-learner/views/retention-view';
-import { createCognitionHardGateAuditor, type CognitionHardGateDerive } from '@mangekyo/module-learner/views/shadow-calibration-pk';
 import {
-  defaultRetentionMethod, evaluateFrozenRetention, forecastType, readAnyRetentionMethod, reconciliationType,
+  createCognitionHardGateAuditor, type CognitionHardGateResult, type CognitionHardGateSlice,
+} from '@mangekyo/module-learner/views/shadow-calibration-pk';
+import {
+  completeFrozenRetention, defaultRetentionMethod, forecastType, prepareFrozenRetention, readAnyRetentionMethod, reconciliationType,
   type RetentionForecast, type RetentionInput, type RetentionObservation, type RetentionTarget,
 } from '@mangekyo/module-learner/views/retention';
 import forecastSlot from '@mangekyo/module-learner/slots/forecast';
@@ -277,24 +279,36 @@ async function authorizedRetention<T>(run: () => Promise<T>): Promise<T> {
 export function studioPythonRetentionDerive(
   host?: PythonDeriverHost,
   priorBundle: 'shipped' | 'builtin' = 'shipped',
-): Parameters<typeof evaluateFrozenRetention>[2] {
-  return async (slice, version) => {
+) {
+  return async (slice: CognitionHardGateSlice, version: string): Promise<CognitionHardGateResult> => {
     const selected = readAnyRetentionMethod(version);
     if (!selected || !('deriver' in selected)) throw new Error('未登记的 Python 保持力方法。');
     const opts = selected.deriver === 'learner/cognition@6.1' || selected.deriver === 'learner/cognition@6' ? { priorBundle } : undefined;
     return unwrapPythonRetentionOutcome(
       await (host ?? (defaultHost ??= createPythonDeriverHost())).derive(selected.deriver, slice, opts),
-    ) as Awaited<ReturnType<Parameters<typeof evaluateFrozenRetention>[2]>>;
+    ) as CognitionHardGateResult;
   };
 }
 
-export const evaluateStudioRetention = (
+export async function evaluateStudioRetention(
   method: NonNullable<ReturnType<typeof readAnyRetentionMethod>>,
   input: RetentionForecast['input'],
   host?: PythonDeriverHost,
-  derive?: Parameters<typeof evaluateFrozenRetention>[2],
-  priorBundle: 'shipped' | 'builtin' = 'shipped',
-) => evaluateFrozenRetention(method, input, derive ?? studioPythonRetentionDerive(host, priorBundle));
+  derive = studioPythonRetentionDerive(host),
+  auditor?: ReturnType<typeof createCognitionHardGateAuditor>,
+): Promise<RetentionForecast> {
+  const prepared = prepareFrozenRetention(method, input);
+  if (prepared.kind === 'value') return prepared.value;
+  const { slice, version } = prepared;
+  const result = await derive(slice, version);
+  if (auditor) {
+    const auditInputs = auditor.prepare(slice, result);
+    const independent = auditInputs.independent ? await derive(auditInputs.independent, version) : undefined;
+    const probe = await derive(auditInputs.probe, version);
+    auditor.record(result, { ...(independent ? { independent } : {}), probe });
+  }
+  return completeFrozenRetention(prepared, result);
+}
 
 export function openRetention(
   db: Db,
@@ -371,7 +385,7 @@ export function openRetention(
         rows,
         method: slot.scope_keys.method ?? legacyRetentionMethod,
       });
-      return built.ok ? built.value : fail(built.status, built.message);
+      return built.ok ? built.value : fail(409, built.message);
     };
 
   const readReconciliation = (tx: ReadTransaction, learner: LearnerId, slotKey: string) =>
@@ -671,11 +685,11 @@ export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) 
         const priorBundle: RetentionPriorBundle = frozen.plan.priorBundle === 'builtin' ? 'builtin' : 'shipped';
         const derive = studioPythonRetentionDerive(pythonHost, priorBundle);
         const auditor = frozen.method.id === 'cognition' && (frozen.method.version === '6' || frozen.method.version === '6.1')
-          ? createCognitionHardGateAuditor(derive as CognitionHardGateDerive) : undefined;
+          ? createCognitionHardGateAuditor() : undefined;
         const cases = [];
         for (const { pair, recorded, outcome } of frozen.pairs) {
           cases.push(retentionComparisonCase(
-            pair, recorded, await evaluateStudioRetention(frozen.method, recorded.input, pythonHost, auditor?.derive ?? derive, priorBundle), outcome,
+            pair, recorded, await evaluateStudioRetention(frozen.method, recorded.input, pythonHost, derive, auditor), outcome,
           ));
         }
         const report = {

@@ -2,16 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { factId, stableId, type FactId } from '@mangekyo/kernel';
 import {
   estimatePdfPageCount,
-  formatIntakeErrorResponse,
+  IntakeInputError,
   isExpectedCloudCompletion,
   matchesCaptureReplay,
   matchesMultiPageCaptureReplay,
   mergeLocalPageExtractions,
-  originalDownloadHeaders,
   parseIntakeErasureRequest,
-  parseIntakeRoute,
-  parseMultipartAppendPagesForm,
-  parseMultipartIntakeForm,
   planIntakeErasureTarget,
   planPdfPageBatches,
   prepareIntakeAppendPages,
@@ -19,12 +15,10 @@ import {
   prepareIntakeMultiPageCapture,
   prepareIntakeCorrection,
   prepareIntakeVisionRetry,
-  processPdfPageBatches,
   resolveCaptureExtraction,
   isBlindDropMedia,
   isBlindDropUpload,
 } from './views/intake-operations.ts';
-import { RequestError } from './views/request.ts';
 import { retainedWithoutExtraction, type IntakeExtraction } from './views/intake-document.ts';
 import { alignBlindDropRegion } from './views/blind-drop-alignment.ts';
 import { bindBlindDropDiagramCrops, parseBlindDropOcr } from './views/blind-drop.ts';
@@ -39,11 +33,10 @@ import {
   structuredPaperToDrafts,
   validateStructuredPaperDrafts,
 } from './views/vision-paper-ocr.ts';
+import externalBlock from './derivers/external-block.ts';
+import externalSlot from './slots/external-block.ts';
+import { parseExternalBlockWorkKey } from './views/external-block-work.ts';
 import {
-  extractionWorkKey,
-  parseExtractionKey,
-  parseExtractionWorkKey,
-  settleExtraction,
   adaptAnkiSource,
   adaptLocalSource,
   adaptPublicLinkSource,
@@ -89,43 +82,23 @@ describe('adversarial PDF estimation and batching', () => {
     expect(tiny.truncated).toBe(true);
     expect(tiny.processedPages).toBe(1);
     for (const bad of [0, -1, 1.5, Number.NaN]) {
-      expect(() => planPdfPageBatches(bad)).toThrow(RequestError);
+      expect(() => planPdfPageBatches(bad)).toThrow(IntakeInputError);
     }
-  });
-
-  it('isolates non-Error batch failures and aborts immediately without running later batches', async () => {
-    const result = await processPdfPageBatches(9, async batch => {
-      if (batch.batchIndex === 0) throw 'string-failure';
-      return batch.pageNumbers;
-    });
-    expect(result.failedBatches).toEqual([{ batchIndex: 0, startPage: 1, endPage: 6, error: 'string-failure' }]);
-    expect(result.items).toEqual([7, 8, 9]);
-
-    const controller = new AbortController();
-    const seen: number[] = [];
-    controller.abort();
-    await expect(
-      processPdfPageBatches(9, async batch => {
-        seen.push(batch.batchIndex);
-        return [];
-      }, { signal: controller.signal }),
-    ).rejects.toThrow();
-    expect(seen).toEqual([]);
   });
 });
 
 describe('adversarial intake prepare pipelines', () => {
-  it('rejects empty, oversized, and undetectable uploads with precise status codes', () => {
+  it('distinguishes empty, oversized, and undetectable originals', () => {
     expect(() =>
       prepareIntakeCapture({ requestId: 'request-r1', filename: 'x.png', bytes: new Uint8Array(0) }, pngIdentify, hash),
-    ).toThrowError(expect.objectContaining({ status: 400 }));
+    ).toThrowError(expect.objectContaining({ reason: 'invalid' }));
     const over = new Uint8Array(25 * 1024 * 1024 + 1);
     expect(() =>
       prepareIntakeCapture({ requestId: 'request-r2', filename: 'big.png', bytes: over }, pngIdentify, hash),
-    ).toThrowError(expect.objectContaining({ status: 413 }));
+    ).toThrowError(expect.objectContaining({ reason: 'too-large' }));
     expect(() =>
       prepareIntakeCapture({ requestId: 'request-r3', filename: 'mystery.bin', bytes: tinyPng }, () => null, hash),
-    ).toThrowError(expect.objectContaining({ status: 415 }));
+    ).toThrowError(expect.objectContaining({ reason: 'unsupported' }));
   });
 
   it('accepts text for single capture but requires vision-compatible media for multi-page merges', () => {
@@ -153,10 +126,10 @@ describe('adversarial intake prepare pipelines', () => {
         textIdentify,
         hash,
       ),
-    ).toThrowError(expect.objectContaining({ status: 415 }));
+    ).toThrowError(expect.objectContaining({ reason: 'unsupported' }));
     expect(() =>
       prepareIntakeMultiPageCapture({ requestId: 'request-r7', pages: [] }, pngIdentify, hash),
-    ).toThrowError(expect.objectContaining({ status: 400 }));
+    ).toThrowError(expect.objectContaining({ reason: 'invalid' }));
   });
 
   it('enforces the photo-page ceiling on initial merge and append operations', () => {
@@ -170,43 +143,21 @@ describe('adversarial intake prepare pipelines', () => {
         pngIdentify,
         hash,
       ),
-    ).toThrowError(expect.objectContaining({ status: 400 }));
+    ).toThrowError(expect.objectContaining({ reason: 'invalid' }));
     expect(() =>
       prepareIntakeAppendPages(
         { materialId: ulid('B'), requestId: 'request-ra', expectedRev: 1, pages },
         pngIdentify,
         hash,
       ),
-    ).toThrowError(expect.objectContaining({ status: 400 }));
+    ).toThrowError(expect.objectContaining({ reason: 'invalid' }));
     expect(() =>
       prepareIntakeAppendPages(
         { materialId: 'not-a-ulid', requestId: 'request-rb', expectedRev: 1, pages: [{ filename: 'p.png', bytes: tinyPng }] },
         pngIdentify,
         hash,
       ),
-    ).toThrowError(expect.objectContaining({ status: 400 }));
-  });
-
-  it('fails closed when revision fields are not positive integers', () => {
-    for (const bad of ['abc', '0', '1.5']) {
-      const form = new FormData();
-      form.set('requestId', 'request-rx');
-      form.set('expectedRev', bad);
-      form.set('file', new File([tinyPng], 'p.png', { type: 'image/png' }));
-      const parsed = parseMultipartAppendPagesForm(form);
-      expect(() =>
-        prepareIntakeAppendPages(
-          {
-            materialId: ulid('B'),
-            requestId: 'request-rx',
-            expectedRev: parsed.expectedRev,
-            pages: [{ filename: 'p.png', bytes: tinyPng }],
-          },
-          pngIdentify,
-          hash,
-        ),
-      ).toThrowError(expect.objectContaining({ status: 400 }));
-    }
+    ).toThrowError(expect.objectContaining({ reason: 'invalid' }));
   });
 
   it('treats any metadata drift as a different batch in replay matching', () => {
@@ -233,91 +184,18 @@ describe('adversarial intake prepare pipelines', () => {
   });
 });
 
-describe('adversarial multipart form parsing', () => {
-  const file = new File([tinyPng], 'p.png', { type: 'image/png' });
-  const baseForm = () => {
-    const form = new FormData();
-    form.set('requestId', 'request-r1');
-    form.set('deletionWatermark', '0');
-    return form;
-  };
-
-  it('rejects mixed file/files fields and duplicated scalar fields', () => {
-    const mixed = baseForm();
-    mixed.set('file', file);
-    mixed.set('files', file);
-    expect(() => parseMultipartIntakeForm(mixed, false, () => '0')).toThrow('不要混用');
-    const duplicated = baseForm();
-    duplicated.append('title', '一');
-    duplicated.append('title', '二');
-    duplicated.set('file', file);
-    expect(() => parseMultipartIntakeForm(duplicated, false, () => '0')).toThrow('title');
-    const stringFile = baseForm();
-    stringFile.set('file', 'not-a-file');
-    expect(() => parseMultipartIntakeForm(stringFile, false, () => '0')).toThrow('文件');
-  });
-
-  it('rejects unknown intents and malformed paper-return combinations as 400s', () => {
-    const bad = baseForm();
-    bad.set('file', file);
-    bad.set('intent', 'evil-intent');
-    expect(() => parseMultipartIntakeForm(bad, false, () => '0')).toThrow('交入用途无效');
-    const paper = baseForm();
-    paper.set('file', file);
-    paper.set('intent', 'paper-return');
-    paper.set('purposePreset', 'learning');
-    expect(() => parseMultipartIntakeForm(paper, true, () => '0')).toThrow('独立的授权入口');
-    const paperMulti = baseForm();
-    paperMulti.set('files', file);
-    paperMulti.append('files', file);
-    paperMulti.set('intent', 'paper-return');
-    expect(() => parseMultipartIntakeForm(paperMulti, true, () => '0')).toThrow('一个文件');
-    const noPapers = baseForm();
-    noPapers.set('file', file);
-    noPapers.set('intent', 'paper-return');
-    expect(() => parseMultipartIntakeForm(noPapers, false, () => '0')).toThrow('交入用途无效');
-  });
-
-  it('routes multi-file capture intents into capture-pages and enforces the six-page ceiling', () => {
-    const form = baseForm();
-    for (let i = 0; i < 7; i += 1) form.append('files', file);
-    expect(() => parseMultipartIntakeForm(form, false, () => '0')).toThrow('最多合并');
-    const six = baseForm();
-    for (let i = 0; i < 6; i += 1) six.append('files', file);
-    expect(parseMultipartIntakeForm(six, false, () => '0').kind).toBe('capture-pages');
-    const one = baseForm();
-    one.set('file', file);
-    expect(parseMultipartIntakeForm(one, false, () => '0').kind).toBe('capture');
-  });
-});
-
-describe('adversarial routing, erasure and header defenses', () => {
-  it('rejects out-of-range page numbers and unknown actions without routing them anywhere', () => {
-    const id = ulid('A');
-    expect(parseIntakeRoute(`/api/materials/${id}/pages/0/original`, 'GET')).toBeNull();
-    expect(parseIntakeRoute(`/api/materials/${id}/pages/1/original`, 'GET')).toMatchObject({ kind: 'original-page', page: 1 });
-    expect(parseIntakeRoute(`/api/materials/${id}/pages/6/original`, 'GET')).toMatchObject({ kind: 'original-page', page: 6 });
-    expect(parseIntakeRoute(`/api/materials/${id}/pages/7/original`, 'GET')).toBeNull();
-    expect(parseIntakeRoute(`/api/materials/${id}/pages/1/original`, 'POST')).toMatchObject({ kind: 'method-not-allowed' });
-    expect(parseIntakeRoute(`/api/materials/${id}/unknown-action`, 'GET')).toBeNull();
-    expect(parseIntakeRoute(`/api/materials/${'I'.repeat(26)}`, 'GET')).toBeNull();
-    expect(parseIntakeRoute(`/api/materials/${id}`, 'DELETE')).toMatchObject({ kind: 'method-not-allowed' });
-    expect(parseIntakeRoute('/api/intake', 'GET')).toMatchObject({ kind: 'method-not-allowed' });
-    expect(parseIntakeRoute(`/api/materials/${id}/erasure`, 'POST')).toMatchObject({ kind: 'erasure' });
-    expect(parseIntakeRoute(`/api/materials/${id}/erasure`, 'GET')).toBeNull();
-  });
-
+describe('adversarial erasure and extraction checks', () => {
   it('requires explicit confirmation and valid revisions before planning erasure', () => {
     const id = factId(ulid('A'));
     expect(() => parseIntakeErasureRequest(ulid('A'), { confirmation: 'delete', expectedRev: 1, requestId: 'request-r' }))
-      .toThrowError(expect.objectContaining({ status: 403 }));
+      .toThrowError(expect.objectContaining({ reason: 'confirmation-required' }));
     expect(() =>
       parseIntakeErasureRequest(ulid('A'), {
         confirmation: 'permanently-delete-original',
         expectedRev: 0,
         requestId: 'request-r',
       }),
-    ).toThrowError(expect.objectContaining({ status: 400 }));
+    ).toThrowError(expect.objectContaining({ reason: 'invalid' }));
     expect(parseIntakeErasureRequest(ulid('A'), {
       confirmation: 'permanently-delete-original',
       expectedRev: 2,
@@ -340,61 +218,33 @@ describe('adversarial routing, erasure and header defenses', () => {
     expect(planIntakeErasureTarget(root, 4, material, document)).toMatchObject({ kind: 'ok' });
     expect(planIntakeErasureTarget(root, 3, material, document)).toMatchObject({ kind: 'conflict' });
     expect(() => planIntakeErasureTarget(root, 4, material, { ...document, value: { ...docValue, materialId: factId(ulid('C')) } }))
-      .toThrowError(expect.objectContaining({ status: 404 }));
-    expect(() => planIntakeErasureTarget(root, 4, material)).toThrowError(expect.objectContaining({ status: 404 }));
+      .toThrowError(expect.objectContaining({ reason: 'missing' }));
+    expect(() => planIntakeErasureTarget(root, 4, material)).toThrowError(expect.objectContaining({ reason: 'missing' }));
     expect(() => planIntakeErasureTarget(root, 4, { type: 'weird.type', rev: 4, value: {} }, document))
-      .toThrowError(expect.objectContaining({ status: 404 }));
+      .toThrowError(expect.objectContaining({ reason: 'missing' }));
   });
 
   it('requires exact correct+rev increments for expected cloud completions', () => {
     const docRef = { id: 'd', rev: 3 };
     const matRef = { id: 'm', rev: 7 };
-    const work = { slotType: 'capture.extraction', slotKey: 'd' };
+    const slotType = 'activity.intakeCloudExtraction';
+    const work = { slotType, slotKey: 'd' };
     const good = [
       { kind: 'correct', ref: { id: 'd', rev: 4 } },
       { kind: 'correct', ref: { id: 'm', rev: 8 } },
     ];
-    expect(isExpectedCloudCompletion(work, 'capture.extraction', docRef, matRef, good)).toBe(true);
-    expect(isExpectedCloudCompletion(null, 'capture.extraction', docRef, matRef, good)).toBe(false);
-    expect(isExpectedCloudCompletion({ ...work, slotKey: 'other' }, 'capture.extraction', docRef, matRef, good)).toBe(false);
-    expect(isExpectedCloudCompletion(work, 'capture.extraction', docRef, matRef, [
+    expect(isExpectedCloudCompletion(work, slotType, docRef, matRef, good)).toBe(true);
+    expect(isExpectedCloudCompletion(work, 'activity.intakeVisionExtraction', docRef, matRef, good)).toBe(false);
+    expect(isExpectedCloudCompletion(null, slotType, docRef, matRef, good)).toBe(false);
+    expect(isExpectedCloudCompletion({ ...work, slotKey: 'other' }, slotType, docRef, matRef, good)).toBe(false);
+    expect(isExpectedCloudCompletion(work, slotType, docRef, matRef, [
       { kind: 'correct', ref: { id: 'd', rev: 5 } },
       { kind: 'correct', ref: { id: 'm', rev: 8 } },
     ])).toBe(false);
-    expect(isExpectedCloudCompletion(work, 'capture.extraction', docRef, matRef, [
+    expect(isExpectedCloudCompletion(work, slotType, docRef, matRef, [
       { kind: 'create', ref: { id: 'd', rev: 4 } },
       { kind: 'correct', ref: { id: 'm', rev: 8 } },
     ])).toBe(false);
-  });
-
-  it('sanitizes download filenames against header injection and control characters', () => {
-    const headers = originalDownloadHeaders({ name: 'evil"\r\nContent-Type: text/html\\', mediaType: 'image/png' }, 42);
-    expect(headers['Content-Disposition']).not.toMatch(/[\r\n]/);
-    expect(headers['Content-Disposition']).toContain('filename=');
-    expect(headers['Content-Disposition']).toContain("filename*=UTF-8''");
-    expect(headers['X-Content-Type-Options']).toBe('nosniff');
-    expect(headers['Cache-Control']).toBe('private, no-store');
-    expect(headers['Content-Length']).toBe('42');
-    const dotted = originalDownloadHeaders({ name: '...', mediaType: 'image/png' }, 1);
-    expect(dotted['Content-Disposition']).not.toMatch(/filename="\./);
-    const emptyNamed = originalDownloadHeaders({ name: '', mediaType: 'image/png' }, 1);
-    expect(emptyNamed['Content-Disposition']).toContain('filename="document"');
-    const unicode = originalDownloadHeaders({ name: '试卷 第一页.png', mediaType: 'image/png' }, 1);
-    const encodedName = encodeURIComponent('试卷 第一页.png')
-      .replace(/[()']/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-    expect(unicode['Content-Disposition']).toContain(encodedName);
-  });
-
-  it('maps error classes to correct status codes without leaking internals', () => {
-    expect(formatIntakeErrorResponse(new RequestError(409, '冲突'), 'fallback')).toEqual({ status: 409, body: { error: '冲突' } });
-    expect(formatIntakeErrorResponse(new SyntaxError('bad json'), 'fallback', { syntaxMessage: 'JSON 无效' })).toEqual({
-      status: 400,
-      body: { error: 'JSON 无效' },
-    });
-    const unknown = formatIntakeErrorResponse(new Error('secret internals'), 'fallback');
-    expect(unknown.status).toBe(500);
-    expect(unknown.body.error).toBe('fallback');
-    expect(JSON.stringify(unknown)).not.toContain('secret');
   });
 
   it('enforces extraction compatibility matrices at hard boundaries', () => {
@@ -403,9 +253,11 @@ describe('adversarial routing, erasure and header defenses', () => {
     expect(resolveCaptureExtraction(undefined, 'image/png', mineruSupports, { asyncPhotoDefault: true }))
       .toMatchObject({ requested: 'vision_llm', asyncVision: true });
     expect(() => resolveCaptureExtraction('vision_llm', 'image/gif', mineruSupports))
-      .toThrowError(expect.objectContaining({ status: 415 }));
-    expect(() => resolveCaptureExtraction('mineru', 'image/tiff', mineruSupports)).toThrowError(expect.objectContaining({ status: 415 }));
-    expect(() => resolveCaptureExtraction('ocr-plus', 'image/png', mineruSupports)).toThrowError(expect.objectContaining({ status: 400 }));
+      .toThrowError(expect.objectContaining({ reason: 'unsupported' }));
+    expect(() => resolveCaptureExtraction('mineru', 'image/tiff', mineruSupports))
+      .toThrowError(expect.objectContaining({ reason: 'unsupported' }));
+    expect(() => resolveCaptureExtraction('ocr-plus', 'image/png', mineruSupports))
+      .toThrowError(expect.objectContaining({ reason: 'invalid' }));
     expect(resolveCaptureExtraction('mineru', 'application/pdf', mineruSupports)).toMatchObject({ cloud: true });
   });
 });
@@ -986,71 +838,54 @@ describe('adversarial school pulse inference', () => {
   });
 });
 
-describe('adversarial extraction pipeline key handling', () => {
-  const sourceId = factId('01J00000000000000000000004');
+describe('adversarial external block extraction', () => {
+  const basis = { id: factId('01J00000000000000000000004'), rev: 1 as Revision, accessEpoch: '0', blockId: 'chapter-1' };
+  const slice = { basis, contentHash: SHA, parentId: null };
+  const request = { label: 'resolve-external-block-links', stepKey: 'links', input: basis };
 
-  it('rejects invalid modes, malformed epochs and out-of-range revisions in keys', () => {
-    const base = { sourceId, sourceRev: 1, accessEpoch: '0', mode: 'local' };
-    expect(parseExtractionKey(base)).toMatchObject({ mode: 'local' });
+  it('rejects malformed epochs, revisions and resource IDs in work keys', () => {
     for (const bad of [
-      { ...base, mode: 'quantum-ocr' },
-      { ...base, accessEpoch: '01' },
-      { ...base, accessEpoch: '-1' },
-      { ...base, sourceRev: 0 },
-      { ...base, sourceRev: 1.5 },
-      { ...base, scopeKey: 'x'.repeat(257) },
+      { ...basis, accessEpoch: '01' },
+      { ...basis, accessEpoch: '-1' },
+      { ...basis, rev: 0 },
+      { ...basis, rev: 1.5 },
+      { ...basis, blockId: 'x'.repeat(129) },
     ]) {
-      expect(() => parseExtractionKey(bad)).toThrow();
+      expect(() => externalSlot.key(bad)).toThrow();
     }
-    expect(() => parseExtractionWorkKey('not json')).toThrow();
+    expect(() => parseExternalBlockWorkKey('not json')).toThrow();
   });
 
-  it('canonicalizes work keys so semantically identical keys serialize identically', () => {
-    const key = { sourceId, sourceRev: 1 as Revision, accessEpoch: '0', mode: 'vision_llm' as const };
-    const first = extractionWorkKey(key);
-    const second = extractionWorkKey({
-      mode: key.mode,
-      accessEpoch: key.accessEpoch,
-      sourceRev: key.sourceRev,
-      sourceId: key.sourceId,
-    });
-    expect(first).toBe(second);
-    expect(parseExtractionWorkKey(first)).toEqual(key);
-    const scoped = extractionWorkKey({ ...key, scopeKey: 'page-1', params: { dpi: 300 } });
-    const roundTrip = parseExtractionWorkKey(scoped);
-    expect(roundTrip.scopeKey).toBe('page-1');
-    expect(roundTrip.params).toEqual({ dpi: 300 });
+  it('normalizes equivalent UUIDs and key order while preserving distinct revisions', () => {
+    const blockId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const key = externalSlot.key({ ...basis, blockId });
+    expect(externalSlot.key({
+      blockId: blockId.toUpperCase().replaceAll('-', ''), accessEpoch: basis.accessEpoch, rev: basis.rev, id: basis.id,
+    })).toBe(key);
+    expect(parseExternalBlockWorkKey(key)).toEqual({ ...basis, blockId });
+    expect(externalSlot.key({ ...basis, blockId, rev: 2 })).not.toBe(key);
   });
 
-  it('refuses mismatched or missing receipts instead of inventing extraction values', () => {
-    const key = { sourceId, sourceRev: 1 as Revision, accessEpoch: '0', mode: 'local' as const };
-    const effect = { label: 'capture.extract:local', stepKey: 'local', input: {} };
-    const plan = { key, kind: 'text' as const, originals: [], effect };
-    expect(settleExtraction(plan as never, [])).toMatchObject({ kind: 'unknown' });
-    expect(settleExtraction(plan as never, [{ request: effect, state: 'unknown' }])).toMatchObject({ kind: 'unknown' });
-    const wrongLabel = settleExtraction(plan as never, [
-      { request: { ...effect, label: 'capture.extract:vision_llm' }, state: 'done', result: { blocks: [] } },
-    ]);
-    expect(wrongLabel).toMatchObject({ kind: 'unknown' });
-    const wrongStep = settleExtraction(plan as never, [
-      { request: { ...effect, stepKey: 'other' }, state: 'done', result: { blocks: [] } },
-    ]);
-    expect(wrongStep).toMatchObject({ kind: 'unknown' });
-    const ok = settleExtraction(plan as never, [
-      { request: effect, state: 'done', result: { blocks: [], metadata: { engine: 'mineru' } } },
-    ]);
-    expect(ok).toMatchObject({ kind: 'value', value: { metadata: { engine: 'mineru' } } });
+  it('keeps missing receipts unknown and rejects links for another step or block', async () => {
+    expect(await externalBlock.derive(slice)).toMatchObject({ kind: 'unknown' });
+    const pending = { request, state: 'unknown' as const };
+    expect(await externalBlock.derive({ ...slice, receipts: [pending] })).toMatchObject({ kind: 'unknown' });
+    for (const wrong of [
+      { ...request, label: 'unrelated' }, { ...request, stepKey: 'other' },
+      { ...request, input: { ...basis, blockId: 'chapter-2' } },
+    ]) {
+      const receipts = [{ request: wrong, state: 'done' as const, result: [] }];
+      expect(() => externalBlock.derive({ ...slice, receipts })).toThrow('块见证不匹配');
+    }
   });
 
-  it('drops non-array blocks and non-object metadata rather than trusting malformed receipts', () => {
-    const key = { sourceId, sourceRev: 1 as Revision, accessEpoch: '0', mode: 'local' as const };
-    const effect = { label: 'capture.extract:local', stepKey: 'local', input: {} };
-    const plan = { key, kind: 'text' as const, originals: [], effect };
-    const malformed = settleExtraction(plan as never, [
-      { request: effect, state: 'done', result: { blocks: 'not-array', metadata: 'not-object' } },
-    ]);
-    expect(malformed).toMatchObject({ kind: 'value', value: { blocks: [] } });
-    expect((malformed as { value: { metadata?: unknown } }).value.metadata).toBeUndefined();
+  it('rejects duplicate targets, out-of-range confidence and unexpected text in concept links', () => {
+    const target = { id: factId('01J00000000000000000000005'), rev: 1, accessEpoch: '0' };
+    const link = { target, confidence: 0.8 };
+    for (const result of [[link, link], [{ ...link, confidence: 1.1 }], [{ ...link, text: 'extra' }]]) {
+      const receipts = [{ request, state: 'done' as const, result }];
+      expect(() => externalBlock.derive({ ...slice, receipts })).toThrow();
+    }
   });
 });
 
@@ -1059,9 +894,9 @@ describe('adversarial paper-return resolution', () => {
 
   it('rejects text uploads, extraction options and invalid page selections', () => {
     const valid = { issuanceId: '01J00000000000000000000006', page: '2', purpose: 'storage' };
-    expect(() => resolvePaperReturnSelection(valid, materialId, 'text')).toThrowError(expect.objectContaining({ status: 415 }));
+    expect(() => resolvePaperReturnSelection(valid, materialId, 'text')).toThrowError(expect.objectContaining({ reason: 'unsupported' }));
     expect(() => resolvePaperReturnSelection({ ...valid, extraction: 'local' }, materialId, 'photo'))
-      .toThrowError(expect.objectContaining({ status: 400 }));
+      .toThrowError(expect.objectContaining({ reason: 'invalid' }));
     for (const bad of [
       { ...valid, page: '0' },
       { ...valid, page: '-1' },
@@ -1069,7 +904,7 @@ describe('adversarial paper-return resolution', () => {
       { ...valid, purpose: 'everywhere' },
       { ...valid, issuanceId: 'not-a-ulid' },
     ]) {
-      expect(() => resolvePaperReturnSelection(bad, materialId, 'photo')).toThrowError(expect.objectContaining({ status: 400 }));
+      expect(() => resolvePaperReturnSelection(bad, materialId, 'photo')).toThrowError(expect.objectContaining({ reason: 'invalid' }));
     }
     expect(resolvePaperReturnSelection(valid, materialId, 'photo')).toMatchObject({ page: 2, purpose: 'storage' });
     expect(resolvePaperReturnSelection(valid, materialId, 'pdf')).toMatchObject({ page: 2 });
@@ -1324,7 +1159,7 @@ describe('adversarial paper process assessment guards', () => {
 describe('adversarial intake correction and retry preparation', () => {
   const materialId = factId('01J00000000000000000000007');
 
-  it('wraps invalid correction payloads as 400s and keeps valid ones intact', () => {
+  it('rejects invalid corrections and keeps valid ones intact', () => {
     const identity = (id: FactId) => id;
     const valid = prepareIntakeCorrection(
       { materialId, requestId: 'request-cr1', expectedRev: 2, text: '更正后的文字' },
@@ -1336,14 +1171,14 @@ describe('adversarial intake correction and retry preparation', () => {
       { materialId, requestId: 'request-cr2', expectedRev: 0, text: 'x' },
       { materialId, requestId: 'request-cr3', expectedRev: 2, text: '' },
     ]) {
-      expect(() => prepareIntakeCorrection(bad as never, identity)).toThrowError(expect.objectContaining({ status: 400 }));
+      expect(() => prepareIntakeCorrection(bad as never, identity)).toThrowError(expect.objectContaining({ reason: 'invalid' }));
     }
     expect(() =>
       prepareIntakeCorrection({ materialId, requestId: 'x', expectedRev: 2, text: 't' } as never, identity),
-    ).toThrowError(expect.objectContaining({ status: 400 }));
+    ).toThrow('请求标识无效');
   });
 
-  it('wraps invalid vision-retry payloads as 400s and keeps valid ones intact', () => {
+  it('rejects invalid vision retries and keeps valid ones intact', () => {
     const identity = (id: FactId) => id;
     const valid = prepareIntakeVisionRetry(
       { materialId, requestId: 'request-vr1', expectedRev: 3 },
@@ -1357,7 +1192,7 @@ describe('adversarial intake correction and retry preparation', () => {
     expect(withPages.data).toMatchObject({ expectedMaterialRev: 1 });
     expect(() =>
       prepareIntakeVisionRetry({ materialId, requestId: 'request-vr3', expectedRev: 0 } as never, identity),
-    ).toThrowError(expect.objectContaining({ status: 400 }));
+    ).toThrowError(expect.objectContaining({ reason: 'invalid' }));
   });
 
   it('detects blind-drop uploads only for the exact learning+vision combination with compatible media', () => {

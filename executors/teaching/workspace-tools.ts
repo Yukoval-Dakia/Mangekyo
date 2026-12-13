@@ -170,11 +170,23 @@ export type WorkspaceWriteReceipt = WriteReference & {
   page?: SavedOrProposed; question?: SavedOrProposed; relation?: SavedOrProposed;
 };
 type ChangedWrite = { status: 'changed' } | { status: 'withdrawn' };
+export type QuestionWriteStatus = 'saved' | 'missing' | 'changed' | 'withdrawn' | 'reverted';
+export function matchesQuestionReceipt(
+  learner: string, id: string, rev: number, token: string, command: { input: unknown; receipt: unknown } | undefined,
+) {
+  if (!isRecord(command?.input) || command.input.actor !== 'companion' || !isRecord(command.input.input)) return false;
+  const input = command.input.input;
+  const receipt = command.receipt;
+  if (!isRecord(receipt) || receipt.state !== 'done' || receipt.commandId !== token || !Array.isArray(receipt.wrote)) return false;
+  const ref = receipt.wrote[0];
+  return isRecord(ref) && ref.learner === learner && ref.id === id && ref.rev === rev &&
+    input.id === id && input.expectedRev === (rev === 1 ? undefined : rev - 1);
+}
 export type WorkspaceWriteView = Omit<WorkspaceWriteReceipt, 'observation' | 'memory' | 'page' | 'question' | 'relation'> & {
   observation?: NonNullable<WorkspaceWriteReceipt['observation']> | ChangedWrite;
   memory?: NonNullable<WorkspaceWriteReceipt['memory']> | ChangedWrite;
   page?: NonNullable<WorkspaceWriteReceipt['page']> | ChangedWrite | { status: 'reverted' };
-  question?: NonNullable<WorkspaceWriteReceipt['question']> | ChangedWrite;
+  question?: SavedOrProposed | { status: Exclude<QuestionWriteStatus, 'saved'> };
   relation?: NonNullable<WorkspaceWriteReceipt['relation']> | ChangedWrite;
 };
 

@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { createWidthCheck } from './changed-line-width.mjs';
 import { planReleaseHistory } from './ratchet-history.mjs';
 import { checkNoOrphanWiring } from './no-orphan-wiring.mjs';
+import { callbackSignature, checkExplicitExports, checkViewBoundaries, localTypeDeclarations } from './check-view-boundaries.mjs';
 
 const DEFAULT_MAX_SOURCE_LINES = 15_000;
 const DEFAULT_MAX_RUNTIME_LINES = 8_000;
@@ -204,6 +205,7 @@ function testTargetLayerOf({ specifier, fromFile, rootDir, modulePackageNames, e
 async function scanTestLayerInversions({
   rootDir,
   modulePackageNames,
+  checkConstructImports,
   executorPackageNames,
   runtimeNames,
   surfaceNames,
@@ -214,10 +216,12 @@ async function scanTestLayerInversions({
     const relToRoot = normalizeRel(path.relative(rootDir, file));
     const fromLayer = layerOfRelPath(relToRoot);
     const forbiddenTargets = TEST_LAYER_FORBIDDEN_EDGES.get(fromLayer);
-    if (!forbiddenTargets) continue;
+    if (!forbiddenTargets && !SOURCE_EXTENSIONS.has(path.extname(file))) continue;
     const source = await fs.readFile(file, 'utf8');
     const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
     const { locations, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
+    checkConstructImports(relToRoot, locations, true);
+    if (!forbiddenTargets) continue;
     const constants = new Map();
     function moduleDirectory(node, seen = new Set()) {
       if (!node || seen.has(node)) return null;
@@ -450,9 +454,10 @@ function scanSpecifiers(sourceFile) {
   const specifiers = [];
   const locations = [];
   const dynamicUnknownNodes = [];
+  const requireNames = new Set(['require']);
   const record = (text, node) => {
     specifiers.push(text);
-    locations.push({ text, line: lineOf(sourceFile, node) });
+    locations.push({ text, line: lineOf(sourceFile, node), node });
   };
   const recordDynamicUnknown = node => {
     dynamicUnknownNodes.push(node);
@@ -476,11 +481,14 @@ function scanSpecifiers(sourceFile) {
         if (text === null) recordDynamicUnknown(ref.expression);
         else record(text, ref.expression);
       }
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const init = unwrapRuntimeExpression(node.initializer);
+      if (ts.isIdentifier(init) && requireNames.has(init.text)) requireNames.add(node.name.text);
     } else if (ts.isCallExpression(node)) {
-      const callee = node.expression;
+      const callee = unwrapRuntimeExpression(node.expression);
       const firstArg = node.arguments[0];
       const isDynamicImport = callee.kind === ts.SyntaxKind.ImportKeyword;
-      const isRequire = ts.isIdentifier(callee) && callee.text === 'require';
+      const isRequire = ts.isIdentifier(callee) && requireNames.has(callee.text);
       if (isDynamicImport || isRequire) {
         const text = firstArg ? literalText(firstArg) : null;
         if (text === null) recordDynamicUnknown(firstArg ?? node);
@@ -791,7 +799,7 @@ function constructPath(value) {
 
 function privateConstruct(value) {
   const subpath = value.replace(/^modules\/[^/]+\//, '');
-  return /^(?:commands|derivers)(?:\/|$)/i.test(path.posix.normalize(subpath))
+  return /^(?:(?:commands|derivers)(?:\/|$)|(?:facts|slots)\/[^/]+\/.)/i.test(path.posix.normalize(subpath))
     || /(?:^|\/)(?:commands|derivers)\//i.test(subpath);
 }
 
@@ -799,10 +807,11 @@ function moduleTarget(file, specifier, modulePackageNames) {
   const spec = constructPath(specifier);
   const name = packageNameOf(spec);
   const dir = modulePackageNames.get(name) ?? /^@mangekyo\/module-(.+)$/.exec(name)?.[1];
-  if (dir) return `modules/${dir}/${subpathOf(spec, name)}`;
+  if (dir) return path.posix.normalize(`modules/${dir}/${subpathOf(spec, name)}`);
   const target = spec.startsWith('.') ? path.posix.join(path.posix.dirname(file), spec) : spec;
   const installed = target.match(/(?:^|\/)@mangekyo\/module-([^/]+\/.*)$/)?.[1];
-  return installed ? `modules/${installed}` : target.match(/(?:^|\/)(modules\/[^/]+\/.*)$/)?.[1];
+  const resolved = installed ? `modules/${installed}` : target.match(/(?:^|\/)(modules\/[^/]+\/.*)$/)?.[1];
+  return resolved && path.posix.normalize(resolved);
 }
 
 function aliasTargets(spec, aliases) {
@@ -900,9 +909,9 @@ function checkLoadedModuleConstruction(file, source, violations) {
   visit(source);
 }
 
-// The loader enumerates only top-level .ts files. The shared command helpers supply private
-// implementations to loaded declarations. A path alone never establishes use.
-const PRIVATE_IMPLEMENTATIONS = new Set([
+// The loader enumerates only top-level .ts files. Existing shared writes retain
+// their stronger per-function proof in addition to the general ownership rule.
+const SHARED_COMMAND_WRITES = new Set([
   'modules/content/commands/knowledge-edge/writes.ts',
   'modules/content/commands/knowledge-entity/writes.ts',
   'modules/content/commands/question/writes.ts',
@@ -915,18 +924,34 @@ const LOADED_CONSTRUCTS = new Map([
   ['derivers', 'defineDeriver'],
 ]);
 
+const PRIVATE_IMPLEMENTATION = /^modules\/[^/]+\/(?:commands|derivers|facts|slots)\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.ts$/;
+
+function canImportPrivate(file, target, test) {
+  const [group, owner, section] = file.split('/');
+  const [, domain, construct, , implementation] = target.split('/');
+  if (group !== 'modules' || owner !== domain) return false;
+  if (test || section === construct) return true;
+  return implementation && (construct === 'facts' || construct === 'slots'
+    || (construct === 'derivers' && section === 'views'));
+}
+
+function defaultExport(node) {
+  return node.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)
+    || ((ts.isExportSpecifier(node) || ts.isNamespaceExport(node)) && node.name.text === 'default');
+}
+
 function checkModuleLocation(file, source, violations) {
   const parts = file.split('/');
   const section = parts[2];
   const top = parts.length === 4 && file.endsWith('.ts');
   const loader = top ? LOADED_CONSTRUCTS.get(section) : undefined;
   const ordinary = parts.length === 4 && (loader || section === 'views' || section === 'blocks');
-  const helper = PRIVATE_IMPLEMENTATIONS.has(file);
+  const helper = PRIVATE_IMPLEMENTATION.test(file) && !isTestFilePath(file);
   // Keep the existing test scaffold classification outside the constructs.
   // Production edges to these files are checked separately below.
   const scaffold = isTestFilePath(file) && !MODULE_FIVE_CONSTRUCT_EXPORT_PREFIXES.includes(`./${section}/`);
   if (parts.length > 3 && !ordinary && !helper && !scaffold) {
-    violations.push(`${file}: source outside top-level module constructs or existing private implementations`);
+    violations.push(`${file}: source outside top-level module constructs or private implementation layout`);
   }
 
   // Inspect the original imported name, including aliases, property access and
@@ -934,23 +959,22 @@ function checkModuleLocation(file, source, violations) {
   const expected = parts.length === 3 && section === 'module.ts' ? 'defineModule' : loader;
   const hidden = node => {
     if (ts.isTypeNode(node) || (ts.isImportDeclaration(node) && pureImport(node))) return;
-    if (helper && (ts.isExportAssignment(node) || node.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword))) {
-      return node;
-    }
-    const name = ts.isIdentifier(node) ? node.text
+    if (helper && (ts.isExportAssignment(node) || defaultExport(node))) return node;
+    const name = ts.isIdentifier(node) || (ts.isStringLiteral(node) && ts.isImportSpecifier(node.parent)) ? node.text
       : ts.isElementAccessExpression(node) ? staticKey(node.argumentExpression) : null;
     if (name && name !== expected && /^define(?:Command|Deriver|Fact|Slot|Module)$/.test(name)) return node;
     return ts.forEachChild(node, hidden);
   };
   const hit = hidden(source);
   if (hit) violations.push(`${file}:${lineOf(source, hit)}: misplaced module declaration outside its loader entry`);
+  if (helper) checkLoadedModuleConstruction(file, source, violations);
 }
 
 function privateImportBindings(source, targets) {
   const bindings = new Map();
   for (const statement of source.statements) {
-    if (ts.isImportEqualsDeclaration(statement) && ts.isExternalModuleReference(statement.moduleReference)) {
-      const target = targets.get(literalText(statement.moduleReference.expression));
+    if (ts.isTypeAliasDeclaration(statement) && ts.isImportTypeNode(statement.type)) {
+      const target = targets.get(importTypeSpecifierText(statement.type));
       if (target) bindings.set(statement, { target, name: '*' });
     }
     if (!ts.isImportDeclaration(statement)) continue;
@@ -968,31 +992,198 @@ function privateImportBindings(source, targets) {
   return bindings;
 }
 
-function declarationRoot(source, section, checker) {
-  const expected = LOADED_CONSTRUCTS.get(section);
-  const entry = source.statements.find(ts.isExportAssignment);
-  if (!expected || !entry || entry.isExportEquals) return;
-  const resolve = expression => {
-    let node = unwrapRuntimeExpression(expression);
-    const seen = new Set();
-    while (ts.isIdentifier(node) && !seen.has(node)) {
-      seen.add(node);
-      const decl = checker.getSymbolAtLocation(node)?.declarations?.[0];
-      if (decl && ts.isImportSpecifier(decl)) return decl.propertyName ?? decl.name;
-      if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer) break;
-      node = unwrapRuntimeExpression(decl.initializer);
+function resolvedExpression(expression, checker) {
+  let node = unwrapRuntimeExpression(expression);
+  const seen = new Set();
+  while (ts.isIdentifier(node) && !seen.has(node)) {
+    seen.add(node);
+    const decl = checker.getSymbolAtLocation(node)?.declarations?.[0];
+    if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer) break;
+    node = unwrapRuntimeExpression(decl.initializer);
+  }
+  return node;
+}
+
+function kernelNamespace(expression, checker) {
+  if (!expression) return false;
+  const base = resolvedExpression(expression, checker);
+  const decl = ts.isIdentifier(base) && checker.getSymbolAtLocation(base)?.declarations?.[0];
+  return decl && ts.isNamespaceImport(decl) && decl.parent.parent.moduleSpecifier.text === KERNEL_PACKAGE;
+}
+
+function factoryName(expression, checker) {
+  const callee = resolvedExpression(expression, checker);
+  if (ts.isIdentifier(callee)) {
+    const decl = checker.getSymbolAtLocation(callee)?.declarations?.[0];
+    if (!decl) return callee.text;
+    if (ts.isImportSpecifier(decl) && decl.parent.parent.parent.moduleSpecifier.text === KERNEL_PACKAGE
+      && !decl.isTypeOnly && !decl.parent.parent.isTypeOnly) return (decl.propertyName ?? decl.name).text;
+    if (ts.isBindingElement(decl) && kernelNamespace(decl.parent.parent.initializer, checker)) {
+      return staticKey(decl.propertyName ?? decl.name);
     }
-    return node;
+  } else if (kernelNamespace(callee.expression, checker)) {
+    if (ts.isElementAccessExpression(callee)) return staticKey(resolvedExpression(callee.argumentExpression, checker));
+    return runtimeMemberName(callee);
+  }
+}
+
+function declarationRoot(file, source, checker, required, violations) {
+  const section = file.split('/')[2];
+  const expected = LOADED_CONSTRUCTS.get(section);
+  if (!expected) return;
+  const entries = source.statements.filter(ts.isExportAssignment);
+  const calls = [];
+  let otherDefault = false;
+  const find = node => {
+    if (defaultExport(node)) otherDefault = true;
+    if (ts.isCallExpression(node) && factoryName(node.expression, checker) === expected) calls.push(node);
+    ts.forEachChild(node, find);
   };
-  const expr = resolve(entry.expression);
-  if (!ts.isCallExpression(expr)) return;
-  const callee = resolve(expr.expression);
-  if ((ts.isIdentifier(callee) ? callee.text : runtimeMemberName(callee)) === expected) return expr;
+  find(source);
+  const entry = entries[0];
+  if (calls.length === 1 && entries.length === 1 && !otherDefault && !entry.isExportEquals
+    && resolvedExpression(entry.expression, checker) === calls[0]) return calls[0];
+  if (required || calls.length || entries.length || otherDefault) {
+    violations.push(`${file}: expected a single default ${expected} declaration in its loader entry`);
+  }
+}
+
+function hasImplementation(fn) {
+  if (!ts.isFunctionLike(fn) || !fn.body) return false;
+  const meaningful = node => node && !(ts.isIdentifier(node) && node.text === 'undefined')
+    && !ts.isVoidExpression(node) && !ts.isEmptyStatement(node);
+  return ts.isBlock(fn.body)
+    ? fn.body.statements.some(statement => meaningful(ts.isReturnStatement(statement) ? statement.expression : statement))
+    : meaningful(unwrapRuntimeExpression(fn.body));
+}
+
+// Only an invocation or a transformation can expose a result from a private
+// import. Track identity through local aliases, namespace access and containers.
+function forwardsPrivate(node, bindings, checker, seen = new Set()) {
+  if (!node || seen.has(node)) return false;
+  seen.add(node);
+  const follows = child => forwardsPrivate(child, bindings, checker, seen);
+  if (bindings.has(node)) return true;
+  if (ts.isIdentifier(node) || ts.isShorthandPropertyAssignment(node) || ts.isExportSpecifier(node)) {
+    const symbol = ts.isExportSpecifier(node) ? checker.getExportSpecifierLocalTargetSymbol(node)
+      : ts.isIdentifier(node) ? checker.getSymbolAtLocation(node) : checker.getShorthandAssignmentValueSymbol(node);
+    return symbol?.declarations?.some(follows);
+  }
+  if (ts.isVariableDeclaration(node) || ts.isPropertyAssignment(node)) return follows(node.initializer);
+  if (ts.isBindingElement(node)) return follows(node.parent.parent);
+  if (ts.isObjectLiteralExpression(node)) return node.properties.some(follows);
+  if (ts.isArrayLiteralExpression(node)) return node.elements.some(follows);
+  if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)
+    || ts.isSpreadAssignment(node) || ts.isSpreadElement(node)) {
+    const base = resolvedExpression(node.expression, checker);
+    if (ts.isObjectLiteralExpression(base) || ts.isArrayLiteralExpression(base)) return follows(base);
+    // Reading a field or merging a record projects data. A namespace exposes the module itself.
+    return ts.isIdentifier(base) && checker.getSymbolAtLocation(base)?.declarations
+      ?.some(decl => ts.isNamespaceImport(decl) && bindings.has(decl));
+  }
+  if (ts.isExportAssignment(node)) return follows(node.expression);
+  if (ts.isCallExpression(node) && runtimeMemberName(node.expression) === 'bind') return follows(node.expression.expression);
+  if (ts.isConditionalExpression(node)) return follows(node.whenTrue) || follows(node.whenFalse);
+  if (ts.isTypeAliasDeclaration(node) && ts.isTypeReferenceNode(node.type)) return follows(node.type.typeName);
+  if (ts.isTypeAliasDeclaration(node) && ts.isTypeQueryNode(node.type)) return follows(node.type.exprName);
+  if (ts.isQualifiedName(node)) return follows(node.left);
+  if (ts.isFunctionLike(node) && node.body) {
+    const returnsPrivate = child => {
+      if (ts.isFunctionLike(child)) return false;
+      if (ts.isReturnStatement(child)) return follows(child.expression);
+      return ts.forEachChild(child, returnsPrivate);
+    };
+    return ts.isBlock(node.body) ? returnsPrivate(node.body) : follows(node.body);
+  }
+  return follows(unwrapRuntimeExpression(node));
+}
+
+function exportedDeclarations(source) {
+  const roots = [];
+  for (const statement of source.statements) {
+    if (ts.isExportDeclaration(statement)) {
+      if (!statement.moduleSpecifier && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+        roots.push(...statement.exportClause.elements);
+      }
+    } else if (ts.isExportAssignment(statement) || statement.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) {
+      if (ts.isVariableStatement(statement)) roots.push(...statement.declarationList.declarations);
+      else roots.push(statement);
+    }
+  }
+  return roots;
+}
+
+function hasExecutionContext(node, checker, seen = new Set()) {
+  if (seen.has(node)) return false;
+  seen.add(node);
+  if (ts.isIdentifier(node)) {
+    const decl = checker.getSymbolAtLocation(node)?.declarations?.[0];
+    const name = decl && ts.isImportSpecifier(decl) ? (decl.propertyName ?? decl.name).text : node.text;
+    if (/^(?:GatherContext|CommandContext|ReadContext|FactWrite|DeriverDefinition)$/.test(name)) return true;
+    if (decl && ts.isTypeAliasDeclaration(decl)) return hasExecutionContext(decl.type, checker, seen);
+  }
+  return ts.forEachChild(node, child => hasExecutionContext(child, checker, seen));
+}
+
+const isValueReference = node => ts.isIdentifier(node) || ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+
+// Index local implementations by declaration identity, including local export
+// aliases. A forwarded value cannot stand in for a shared implementation.
+function privateExports(file, source, checker, violations) {
+  const local = new Map();
+  const names = new Map();
+  const hiddenFactory = node => {
+    if (ts.isElementAccessExpression(node) && kernelNamespace(node.expression, checker)) {
+      const member = resolvedExpression(node.argumentExpression, checker);
+      const name = staticKey(member);
+      if (!name || ts.isIdentifier(member) || /^define(?:Command|Deriver|Fact|Slot|Module)$/.test(name)) return node;
+    }
+    return ts.forEachChild(node, hiddenFactory);
+  };
+  const factory = hiddenFactory(source);
+  if (factory) violations.push(`${file}:${lineOf(source, factory)}: hidden module declaration in private implementation`);
+  for (const statement of source.statements) {
+    if (ts.isExportDeclaration(statement)) {
+      if (pureExport(statement)) continue;
+      if (statement.moduleSpecifier) {
+        violations.push(`${file}:${lineOf(source, statement)}: private implementation may not re-export values`);
+      } else for (const item of statement.exportClause.elements) {
+        if (!item.isTypeOnly) names.set(item.name.text, (item.propertyName ?? item.name).text);
+      }
+      continue;
+    }
+    const exported = statement.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword);
+    const declarations = ts.isVariableStatement(statement) ? statement.declarationList.declarations : [statement];
+    for (const decl of declarations) {
+      const fn = ts.isFunctionDeclaration(decl) ? decl : decl.initializer && unwrapRuntimeExpression(decl.initializer);
+      if (!fn || !decl.name || !ts.isIdentifier(decl.name)) continue;
+      const name = decl.name.text;
+      if (hasImplementation(fn)) local.set(name, decl);
+      else if (!isValueReference(fn)) {
+        if (exported && ts.isFunctionLike(fn) && fn.body) {
+          violations.push(`${file}:${lineOf(source, decl)}: empty private implementation "${name}"`);
+        }
+        continue;
+      }
+      if (exported) names.set(name, ts.isIdentifier(fn) ? fn.text : name);
+    }
+  }
+  const values = new Map();
+  for (const [name, original] of names) {
+    const decl = local.get(original);
+    if (!decl) {
+      violations.push(`${file}: private implementation may not re-export "${name}"`);
+      continue;
+    }
+    values.set(name, decl);
+  }
+  if (!values.size) violations.push(`${file}: private implementation has no exported function for production consumers`);
+  return values;
 }
 
 function checkPrivateImplementations(candidates, violations) {
   if (!candidates.size) return;
-  // Bind only helper files and their importers. No package resolution, ambient
+  // Bind only loaders, implementations and their importers. No package resolution, ambient
   // types or global project build is needed for lexical identity and shadowing.
   const files = [...candidates.values()].map(item => item.filename);
   const program = ts.createProgram(files, { noResolve: true, noLib: true, types: [], allowJs: true, noEmit: true });
@@ -1001,82 +1192,139 @@ function checkPrivateImplementations(candidates, violations) {
   const roots = [];
   const helpers = new Map();
   const consumers = new Map();
-  const isReference = node => ts.isIdentifier(node) || ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
-  // Index local implementations by declaration identity, including local export
-  // aliases. A forwarded value cannot stand in for a shared implementation.
-  const indexHelper = (file, source) => {
-    const local = new Map();
-    const names = new Map();
-    for (const statement of source.statements) {
-      if (ts.isExportDeclaration(statement)) {
-        if (pureExport(statement)) continue;
-        if (statement.moduleSpecifier) {
-          violations.push(`${file}:${lineOf(source, statement)}: private implementation may not re-export values`);
-        } else for (const item of statement.exportClause.elements) {
-          if (!item.isTypeOnly) names.set(item.name.text, (item.propertyName ?? item.name).text);
-        }
-        continue;
-      }
-      const exported = statement.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword);
-      const declarations = ts.isVariableStatement(statement) ? statement.declarationList.declarations : [statement];
-      for (const decl of declarations) {
-        const fn = ts.isFunctionDeclaration(decl) ? decl : decl.initializer && unwrapRuntimeExpression(decl.initializer);
-        if (!fn || !decl.name || !ts.isIdentifier(decl.name)) continue;
-        const name = decl.name.text;
-        if (ts.isFunctionLike(fn) && fn.body) local.set(name, decl);
-        else if (!isReference(fn)) continue;
-        if (exported) names.set(name, ts.isIdentifier(fn) ? fn.text : name);
-      }
-    }
-    const values = new Map();
-    for (const [name, original] of names) {
-      const decl = local.get(original);
-      if (!decl) {
-        violations.push(`${file}: private implementation may not re-export "${name}"`);
-        continue;
-      }
-      values.set(name, decl);
-      consumers.set(decl, { file, name, count: 0 });
-    }
-    if (!values.size) violations.push(`${file}: private implementation has no exported function for production consumers`);
-    helpers.set(file, values);
-  };
+  const deriverSources = new Map();
+  const callbacks = new Set();
   for (const [file, { filename, targets }] of candidates) {
     const source = program.getSourceFile(filename);
     const bindings = privateImportBindings(source, targets);
     const [, owner, section] = file.split('/');
-    if (PRIVATE_IMPLEMENTATIONS.has(file)) indexHelper(file, source);
-    else {
-      if (isTestFilePath(file) || !/^modules\/[^/]+\/commands\/[^/]+\.ts$/.test(file)) continue;
-      const declaration = declarationRoot(source, section, checker);
-      if (declaration) roots.push(declaration);
+    const exports = exportedDeclarations(source);
+    if (bindings.size) {
+      for (const node of exports) {
+        if (forwardsPrivate(node, bindings, checker)) {
+          violations.push(`${file}:${lineOf(source, node)}: may not forward a private construct`);
+        }
+      }
     }
     for (const [decl, binding] of bindings) {
-      if (decl.isTypeOnly || ts.findAncestor(decl, n => ts.isImportClause(n) && n.isTypeOnly)) continue;
-      const [, targetOwner, targetSection] = binding.target.split('/');
-      if (owner !== targetOwner || (LOADED_CONSTRUCTS.has(section) && targetSection !== section)) continue;
+      if (ts.isTypeAliasDeclaration(decl) || decl.isTypeOnly || ts.findAncestor(decl, n => ts.isImportClause(n) && n.isTypeOnly)) continue;
       imports.set(decl, binding);
     }
-  }
-  // Start at each loaded default. Follow the specific helper export and any
-  // local definitions it uses, counting each declaration once per command file.
-  const seen = new Set();
-  const visit = node => {
-    if (seen.has(node) || ts.isTypeNode(node) || ts.isVoidExpression(node) || ts.isExportDeclaration(node)) return;
-    seen.add(node);
-    const usage = consumers.get(node);
-    if (usage) usage.count++;
-    if (ts.isIdentifier(node) || ts.isShorthandPropertyAssignment(node)) {
-      const symbol = ts.isIdentifier(node) ? checker.getSymbolAtLocation(node)
-        : checker.getShorthandAssignmentValueSymbol(node);
-      for (const decl of symbol?.declarations ?? []) {
-        if (ts.isFunctionDeclaration(decl) || ts.isVariableDeclaration(decl)) visit(decl);
-        const binding = imports.get(decl);
-        if (!binding) continue;
-        const name = binding.name === '*' ? runtimeMemberName(node.parent) : binding.name;
-        const value = helpers.get(binding.target)?.get(name);
-        if (value) visit(value);
+    if (PRIVATE_IMPLEMENTATION.test(file)) {
+      const values = privateExports(file, source, checker, violations);
+      for (const [name, decl] of values) consumers.set(decl, { file, name, count: 0 });
+      helpers.set(file, values);
+      if (section === 'derivers') deriverSources.set(source, file);
+      continue;
+    }
+    // A real module and every private consumer require the loader default.
+    // Isolated export-map fixtures have no module entry or registration calls.
+    const entry = candidates.get(`modules/${owner}/module.ts`);
+    const loaded = entry && program.getSourceFile(entry.filename).statements.some(ts.isExportAssignment);
+    const declaration = declarationRoot(file, source, checker, loaded || targets.size, violations);
+    if (!bindings.size) continue;
+    const nodes = declaration ? [declaration] : [];
+    if (['views', 'blocks', 'facts', 'slots'].includes(section)) {
+      for (const node of exports) {
+        if (ts.isExportSpecifier(node)) {
+          if (node.isTypeOnly || node.parent.parent.isTypeOnly) continue;
+          nodes.push(...(checker.getExportSpecifierLocalTargetSymbol(node)?.declarations ?? []));
+        } else if (!ts.isTypeAliasDeclaration(node) && !ts.isInterfaceDeclaration(node)) nodes.push(node);
       }
+    }
+    roots.push({ file, section, nodes });
+  }
+
+  const namespaceValue = (object, name) => {
+    if (!object || !name) return;
+    const target = resolvedExpression(object, checker);
+    if (!ts.isIdentifier(target)) return;
+    const binding = imports.get(checker.getSymbolAtLocation(target)?.declarations?.[0]);
+    if (binding?.name === '*') return helpers.get(binding.target)?.get(name);
+  };
+  const references = node => {
+    const symbol = ts.isShorthandPropertyAssignment(node) ? checker.getShorthandAssignmentValueSymbol(node)
+      : checker.getSymbolAtLocation(node);
+    const values = [];
+    if (node.parent.expression === node) {
+      const member = namespaceValue(node, runtimeMemberName(node.parent));
+      if (member) values.push(member);
+    }
+    for (const decl of symbol?.declarations ?? []) {
+      if (ts.isFunctionDeclaration(decl) || ts.isVariableDeclaration(decl)) values.push(decl);
+      if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent)) {
+        const member = namespaceValue(decl.parent.parent.initializer, (decl.propertyName ?? decl.name).text);
+        if (member) values.push(member);
+      }
+      const binding = imports.get(decl);
+      if (!binding || binding.name === '*') continue;
+      const value = helpers.get(binding.target)?.get(binding.name);
+      if (value) values.push(value);
+    }
+    return values;
+  };
+
+  // A context-free function used directly as the gather/derive callback is
+  // still execution logic. Follow its binding, not the name chosen by a view.
+  for (const { section, nodes } of roots) {
+    if (section !== 'derivers' || !nodes.length) continue;
+    const definition = nodes[0].arguments[0];
+    if (!definition) continue;
+    const options = resolvedExpression(definition, checker);
+    if (!ts.isObjectLiteralExpression(options)) continue;
+    for (const prop of options.properties) {
+      if (!prop.name || !['gather', 'derive'].includes(staticKey(prop.name))) continue;
+      const value = ts.isPropertyAssignment(prop) ? resolvedExpression(prop.initializer, checker) : prop;
+      const ref = ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value) ? value.expression : value;
+      for (const decl of references(ref)) {
+        callbacks.add(decl);
+        if (ts.isVariableDeclaration(decl) && decl.initializer) {
+          const target = resolvedExpression(decl.initializer, checker);
+          if (isValueReference(target)) for (const binding of references(target)) callbacks.add(binding);
+        }
+      }
+    }
+  }
+
+  // Start at loader defaults or exported projections and follow only bindings
+  // reached from those roots. A cycle cannot make itself live.
+  const seen = new Set();
+  const restricted = new Set();
+  const visit = node => {
+    if (seen.has(node) || ts.isVoidExpression(node) || ts.isExportDeclaration(node)) return;
+    const deriver = deriverSources.get(node.getSourceFile());
+    if (ts.isTypeNode(node)) {
+      if (deriver && hasExecutionContext(node, checker)) restricted.add(deriver);
+      return;
+    }
+    seen.add(node);
+    if (deriver && (callbacks.has(node) || /^(?:gather|derive|execute)$/.test(consumers.get(node)?.name)
+      || (runtimeMemberName(node) === 'read' && /^(ctx|context)$/.test(node.expression.text)))) restricted.add(deriver);
+    if (ts.isBlock(node)) {
+      for (const statement of node.statements) {
+        if (!ts.isFunctionDeclaration(statement)) visit(statement);
+        if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) break;
+      }
+      return;
+    }
+    if (ts.isIfStatement(node) || ts.isConditionalExpression(node)) {
+      const test = unwrapRuntimeExpression(ts.isIfStatement(node) ? node.expression : node.condition);
+      if (test.kind === ts.SyntaxKind.TrueKeyword || test.kind === ts.SyntaxKind.FalseKeyword) {
+        const yes = test.kind === ts.SyntaxKind.TrueKeyword;
+        const branch = ts.isIfStatement(node) ? (yes ? node.thenStatement : node.elseStatement)
+          : (yes ? node.whenTrue : node.whenFalse);
+        if (branch) visit(branch);
+        return;
+      }
+    }
+    if (ts.isBinaryExpression(node)) {
+      const left = unwrapRuntimeExpression(node.left).kind;
+      if (left === ts.SyntaxKind.FalseKeyword && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return;
+      if (left === ts.SyntaxKind.TrueKeyword && node.operatorToken.kind === ts.SyntaxKind.BarBarToken) return;
+    }
+    if (ts.isExpressionStatement(node) && isValueReference(unwrapRuntimeExpression(node.expression))) return;
+    if (ts.isIdentifier(node) || ts.isShorthandPropertyAssignment(node)) {
+      for (const value of references(node)) visit(value);
       return;
     }
     ts.forEachChild(node, child => {
@@ -1084,17 +1332,37 @@ function checkPrivateImplementations(candidates, violations) {
       if (ts.isFunctionDeclaration(child)) return;
       if (ts.isVariableDeclaration(child) && child.initializer) {
         const value = unwrapRuntimeExpression(child.initializer);
-        if (ts.isFunctionLike(value) || isReference(value)) return;
+        if (ts.isFunctionLike(value) || isValueReference(value)) return;
       }
       visit(child);
     });
   };
-  for (const root of roots) {
+  const reached = new Set();
+  for (const { file, section, nodes } of roots) {
     seen.clear();
-    visit(root);
+    restricted.clear();
+    for (const root of nodes) visit(root);
+    if (section === 'views') {
+      for (const target of restricted) {
+        violations.push(`${file}: private construct ${target} contains deriver execution logic`);
+      }
+    }
+    for (const node of seen) {
+      const usage = consumers.get(node);
+      if (!usage) continue;
+      if (section === 'commands') usage.count++;
+      reached.add(usage.file);
+    }
+  }
+  for (const [file, values] of helpers) {
+    if (!SHARED_COMMAND_WRITES.has(file) && values.size && !reached.has(file)) {
+      violations.push(`${file}: private implementation has no production value consumer`);
+    }
   }
   for (const { file, name, count } of consumers.values()) {
-    if (count < 2) violations.push(`${file}: "${name}" has ${count} production command consumer(s), expected at least 2`);
+    if (SHARED_COMMAND_WRITES.has(file) && count < 2) {
+      violations.push(`${file}: "${name}" has ${count} production command consumer(s), expected at least 2`);
+    }
   }
 }
 
@@ -1104,6 +1372,10 @@ async function scanFakeModuleExports(moduleDirs, violations) {
     const manifest = await readPackageManifest(dir);
     const exportsField = manifest?.exports;
     checkConstructExports(name, exportsField, violations);
+    if (manifest && exportsField?.['.'] !== './module.ts' && await fileExists(path.join(dir, 'module.ts'))) {
+      violations.push(`modules/${name}/package.json: module package must export "." as "./module.ts"`);
+    }
+    checkExplicitExports(name, exportsField, violations);
     if (!exportsField || typeof exportsField !== 'object') continue;
     const files = (await listSourceFiles(dir, dir, isBudgetSourceFile)).map(file => './' + normalizeRel(path.relative(dir, file)));
     for (const [exportKey, exportVal] of Object.entries(exportsField)) {
@@ -1508,24 +1780,6 @@ function findCoreDmlWrites(relToRoot, sourceFile) {
   return hits;
 }
 
-function callbackSignature(type, declarations, seen = new Set()) {
-  if (!type || seen.has(type)) return;
-  seen.add(type);
-  if (ts.isFunctionTypeNode(type)) return type;
-  if (ts.isTypeLiteralNode(type) || ts.isInterfaceDeclaration(type)) return type.members.find(ts.isCallSignatureDeclaration);
-  if (ts.isParenthesizedTypeNode(type)) return callbackSignature(type.type, declarations, seen);
-  if (ts.isUnionTypeNode(type) || ts.isIntersectionTypeNode(type)) {
-    for (const part of type.types) {
-      const signature = callbackSignature(part, declarations, seen);
-      if (signature) return signature;
-    }
-  }
-  if (ts.isTypeReferenceNode(type)) {
-    return callbackSignature(declarations.get(type.typeName.text), declarations, seen);
-  }
-  if (ts.isTypeAliasDeclaration(type)) return callbackSignature(type.type, declarations, seen);
-}
-
 // Expand local fragments when composing a shape, not at every use of a named parameter.
 function bagMembers(type, declarations, seen = new Set(), expand = false) {
   if (!type || seen.has(type)) return [];
@@ -1616,12 +1870,7 @@ function untypedDictionary(type, declarations, seen = new Set()) {
 
 function findModulePortsBags(relToRoot, sourceFile) {
   const hits = [];
-  const declarations = new Map();
-  for (const statement of sourceFile.statements) {
-    if (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement)) {
-      declarations.set(statement.name.text, statement);
-    }
-  }
+  const declarations = localTypeDeclarations(sourceFile);
   const visit = node => {
     const iface = ts.isInterfaceDeclaration(node);
     const inline = ts.isParameter(node);
@@ -2017,8 +2266,39 @@ export async function checkStructure(root, { baseRef } = {}) {
 
   const runtimeSources = new Map(), providers = new Map();
   const constructCandidates = new Map();
-  const runtimeAliases = new Map();
+  const packageAliases = new Map();
+  for (const { dir } of [...moduleDirs, ...runtimeDirs, ...surfaceDirs, ...executorDirs, ...packageDirs]) {
+    const aliases = (await readPackageManifest(dir))?.imports;
+    if (aliases) packageAliases.set(normalizeRel(path.relative(rootDir, dir)), aliases);
+  }
   const paths = ts.readConfigFile(path.join(rootDir, 'tsconfig.json'), ts.sys.readFile).config?.compilerOptions?.paths;
+  const checkConstructImports = (file, locations, test = false) => {
+    const targets = new Map();
+    const pkg = file.split('/').slice(0, 2).join('/');
+    for (const { text, line, node } of locations) {
+      const aliases = aliasTargets(text, paths).map(target => path.posix.normalize(target));
+      for (const target of aliasTargets(text, packageAliases.get(pkg))) {
+        aliases.push(target.startsWith('.') ? path.posix.join(pkg, target) : target);
+      }
+      for (const spec of [text, ...aliases]) {
+        const target = moduleTarget(file, spec, modulePackageNames);
+        if (!target || !privateConstruct(target)) continue;
+        const nested = target.split('/').length > 4;
+        if (test && !nested) continue;
+        const relative = spec === text && /^\.\.?\//.test(text) && path.posix.join(path.posix.dirname(file), text) === target;
+        if (!test && file.startsWith('runtime/')) {
+          violations.push(`${file}:${line}: runtime may not import a private construct "${text}"`);
+        } else if (!relative || !canImportPrivate(file, target, test)
+          || (nested && !test && !ts.isImportDeclaration(node.parent) && !ts.isImportTypeNode(node))) {
+          violations.push(`${file}:${line}: private construct import or re-export "${text}"`);
+        } else if (nested && !test) {
+          const source = target.replace(/\.js$/, '.ts');
+          targets.set(text, path.posix.extname(source) ? source : source + '.ts');
+        }
+      }
+    }
+    return targets;
+  };
   for (const group of groups) {
     const files = await listSourceFiles(group.dir);
     let totalLines = 0;
@@ -2058,6 +2338,9 @@ export async function checkStructure(root, { baseRef } = {}) {
       }
 
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      if (budgeted && group.kind === 'module' && relToRoot.startsWith(`modules/${group.name}/views/`)) {
+        checkViewBoundaries(sourceFile, relToRoot, violations);
+      }
       const { specifiers, locations, dynamicUnknown, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
       const testSupportHits = checkTestSupportImport({
         relToRoot,
@@ -2079,22 +2362,8 @@ export async function checkStructure(root, { baseRef } = {}) {
           `${relToRoot}: ${dynamicUnknown} dynamic import/require call(s) with non-literal specifier; ${group.kind} must use static literal specifiers`,
         );
       }
+      const targets = budgeted ? checkConstructImports(relToRoot, locations) : new Map();
       if (group.kind === 'runtime') {
-        for (const { text, line } of locations) {
-          const aliases = aliasTargets(text, paths).map(target => path.posix.normalize(target));
-          if (text.startsWith('#')) {
-            const dir = path.join(runtimeDir, relToRoot.split('/')[1]);
-            if (!runtimeAliases.has(dir)) runtimeAliases.set(dir, (await readPackageManifest(dir))?.imports);
-            aliases.push(...aliasTargets(text, runtimeAliases.get(dir)));
-          }
-          for (const spec of [text, ...aliases]) {
-            const target = moduleTarget(relToRoot, spec, modulePackageNames);
-            if (!target) continue;
-            if (privateConstruct(target)) {
-              violations.push(`${relToRoot}:${line}: runtime may not import a private construct "${text}"`);
-            }
-          }
-        }
         checkLoadedModuleConstruction(relToRoot, sourceFile, violations);
         const unexempt = unexemptRuntimeDynamicUnknown(relToRoot, dynamicUnknownNodes);
         if (unexempt > 0) {
@@ -2119,19 +2388,14 @@ export async function checkStructure(root, { baseRef } = {}) {
       }
       if (group.kind === 'module') {
         checkModuleLocation(relToRoot, sourceFile, violations);
-        const targets = new Map();
         for (const spec of specifiers) {
           const target = moduleTarget(relToRoot, spec, modulePackageNames);
-          if (target && privateConstruct(target)) {
-            const scope = path.posix.normalize(target).split('/').slice(0, 3).join('/') + '/';
-            if (!relToRoot.startsWith(scope)) violations.push(`${relToRoot}: private construct import "${spec}"`);
-            else targets.set(spec, target);
-          }
           if (target && isTestFilePath(target) && !isTestFilePath(relToRoot) && !isTestSupportTarget(target)) {
             violations.push(`${relToRoot}: production import outside constructs from test scaffold "${spec}"`);
           }
         }
-        if (targets.size || PRIVATE_IMPLEMENTATIONS.has(relToRoot)) {
+        const section = relToRoot.split('/')[2];
+        if (budgeted && (targets.size || LOADED_CONSTRUCTS.has(section) || section === 'module.ts')) {
           constructCandidates.set(relToRoot, { filename: file, targets });
         }
         semanticHits.modulePortsBags.push(...findModulePortsBags(relToRoot, sourceFile));
@@ -2242,6 +2506,7 @@ export async function checkStructure(root, { baseRef } = {}) {
     }
     if (WEB_JS_EXTENSIONS.has(ext)) {
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      if (isBudgetWebSourceFile(relToRoot)) checkConstructImports(relToRoot, scanSpecifiers(sourceFile).locations);
       const testSupportHits = checkTestSupportImport({
         relToRoot,
         sourceFile,
@@ -2325,6 +2590,7 @@ export async function checkStructure(root, { baseRef } = {}) {
   const testLayers = await scanTestLayerInversions({
     rootDir,
     modulePackageNames,
+    checkConstructImports,
     executorPackageNames,
     runtimeNames,
     surfaceNames,

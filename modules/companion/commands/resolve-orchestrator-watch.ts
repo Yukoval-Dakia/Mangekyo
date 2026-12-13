@@ -1,7 +1,16 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
-import {
-  orchestratorWatch, orchestratorWatchType, parseResolveOrchestratorWatchInput, resolveOrchestratorWatchCommand, serializeOrchestratorWatch,
-} from '../views/orchestrator-watch.ts';
+import { isNonEmptyStr, optionalRev, requireObj, toJson } from '../facts/shared/values.ts';
+import { orchestratorWatch, orchestratorWatchType, resolveOrchestratorWatchCommand, type OrchestratorWatch } from '../views/orchestrator-watch.ts';
+
+function parseResolveOrchestratorWatchInput(value: unknown) {
+  const raw = requireObj(value, '观察结算指令格式无效。');
+  const id = isNonEmptyStr(raw.id) ? raw.id.trim() : '';
+  if (!id) throw new Error('观察结算缺少对象。');
+  const expectedRev = optionalRev(raw.expectedRev);
+  if (expectedRev === undefined) throw new Error('观察结算缺少版本。');
+  if (raw.resolution !== 'fired' && raw.resolution !== 'cancelled') throw new Error('观察结算状态无效。');
+  return { id, expectedRev, resolution: raw.resolution } as const;
+}
 
 class WatchResolveError extends Error {}
 
@@ -19,7 +28,7 @@ export default defineCommand({
       kind: 'revise',
       id: factId(input.id),
       expectedRev: input.expectedRev,
-      data: serializeOrchestratorWatch({ ...current, status: input.resolution }),
+      data: toJson<OrchestratorWatch>({ ...current, status: input.resolution }),
     }];
   },
 });

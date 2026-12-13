@@ -23,7 +23,6 @@ import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
 import { QuestionAuthoringError } from '@mangekyo/module-content/views/question-authoring';
 import { TextbookAuthoringNotFoundError, TextbookAuthoringValidationError } from '@mangekyo/module-content/views/textbook-authoring';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
-import { clientRequest, RequestError, submittedWatermark } from '@mangekyo/module-capture/views/request';
 import { createStudioExternalSourceGuard, externalSourceRecipient } from './external-source-host.ts';
 import {
   type ExternalSourceGuardPort,
@@ -42,7 +41,9 @@ import {
   type CompiledHttpRoute,
   type EndpointFailureRecord,
 } from './http-kit.ts';
-import { modelRecipientId, stableId, studioHost, studioLearner, ulidExact } from './identity.ts';
+import {
+  clientRequest, modelRecipientId, RequestError, stableId, studioHost, studioLearner, submittedWatermark, ulidExact,
+} from './identity.ts';
 import { loadSettings, readWorkspaceAccess } from './settings.ts';
 
 export { clientRequest, RequestError, submittedWatermark };
@@ -242,12 +243,9 @@ async function preConfirmExternalWitnesses(
 }
 
 function endpointError(error: unknown): RequestError | undefined {
-  if (
-    error instanceof AuthoringError ||
-    error instanceof TextbookAuthoringNotFoundError ||
-    error instanceof TextbookAuthoringValidationError
-  )
-    return new RequestError(error.status, error.message, error.code);
+  if (error instanceof AuthoringError) return new RequestError(error.status, error.message, error.code);
+  if (error instanceof TextbookAuthoringNotFoundError) return new RequestError(404, error.message, error.code);
+  if (error instanceof TextbookAuthoringValidationError) return new RequestError(400, error.message, error.code);
   if (error instanceof TeachingError) return new RequestError(error.code === 'provider_unavailable' ? 503 : 502, error.message, error.code);
   if (error instanceof QuestionAuthoringError) return new RequestError(400, error.message, error.code);
   if (error instanceof AssetBasisError || isFactUnavailable(error))

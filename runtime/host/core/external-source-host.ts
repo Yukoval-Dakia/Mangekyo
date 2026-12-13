@@ -7,14 +7,14 @@ import type { WorkFailureCause } from '@mangekyo/temporal/work-failure';
 import {
   assertDeletionWatermark, deletionWatermark, gatherSnapshot, sealCandidate, submitCandidate,
 } from '@mangekyo/kernel/host-api';
-import { manifestFactInputs } from '@mangekyo/kernel';
+import { manifestFactInputs, type EffectReceipt, type JsonObject } from '@mangekyo/kernel';
 import {
   cancelPendingWork, classifyKernelError, commandId, createAuthorizedFactReader, createCommandReadContext,
   createExternalSourceReadFence, createExternalSourceReadPlan, EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner,
   externalSourceResourceKey, ExternalSourceTemporaryError, ExternalSourceUncheckedError, ExternalSourceUnconfirmedError,
   factId, FactNotFoundError, FactReadDeniedError, invalidateDerivationTree, isExternalSourceUnconfirmed, isFactUnavailable,
   LifecycleError, listExternalSourceDenials, listFactIds, listFactsStatus, listLiveFactRows, listWorkRows,
-  readCurrentFactValues, readFactRevHistory, readFactsWithRevs, readSlotDerivations,
+  readFactRevHistory, readFactsWithRevs, readSlotDerivations,
   type CommandHooks, type Db, type DbTransaction, type DerivationId, type ExternalSourceAuthority,
   type ExternalSourceBasis, type ExternalSourceCheck, type ExternalSourceGuard, type ExternalSourcePlannedResource,
   type ExternalSourceRecipient, type ExternalSourceResourceAuthority, type ExternalSourceVerifyOptions, type FactChange,
@@ -26,8 +26,8 @@ import { recordLocalRead } from '@mangekyo/kernel/host-api';
 import { blockRoutedWork, cancelWork, readReadyWork, requestCatalogedWork, type WorkRef } from '@mangekyo/kernel/host-api';
 import { reconcileRoutedWork } from '@mangekyo/kernel/host-api';
 import {
-  changedExternalBlockWork, consumeExternalBlockLink, externalBlockDeriver, externalBlockLinkRequest, externalBlockSlot,
-  externalBlockWorkKey, gatherExternalBlock, parseExternalBlockWorkKey, planExternalBlockRecovery, settleExternalBlock,
+  changedExternalBlockWork, consumeExternalBlockLink, externalBlockDeriver, externalBlockSlot,
+  externalBlockWorkKey, parseExternalBlockWorkKey, planExternalBlockRecovery,
 } from '@mangekyo/module-capture/views/external-block-work';
 import {
   ExternalBlockUnavailable, externalBlockRetirementMatchesSlot, openCurrentExternalBlock, parseExternalBlockSlotKey,
@@ -47,13 +47,12 @@ import {
 } from '@mangekyo/module-capture/views/external-source';
 import { externalSelectionId } from '@mangekyo/module-capture/views/external-values';
 import { captureSourceCommand, captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
-import { clientRequest, RequestError, submittedWatermark } from '@mangekyo/module-capture/views/request';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { ExternalSourceGuardPort } from './context.ts';
 import { recipientId as makeRecipientId } from '@mangekyo/kernel/host-api';
 import {
-  modelRecipientKey, parseRequest, purposeReader, slotType as teachingSlotType,
-  stableId, storageRead, studioHost, studioLearner,
+  clientRequest, loadedDeriver, modelRecipientKey, parseRequest, purposeReader, RequestError, slotType as teachingSlotType,
+  stableId, storageRead, studioHost, studioLearner, studioModule, submittedWatermark,
 } from './identity.ts';
 import { externalTeachingRecipients } from './settings.ts';
 import { listExternalSourceRevisions } from '@mangekyo/module-capture/views/external-source-revisions';
@@ -69,7 +68,7 @@ export interface ExternalSourceHost {
   readTool?(
     input: ExternalSourceReadInput,
     step: number,
-    access: { purpose: string; recipientId: string; maySend: (fact: FactSnapshot) => boolean },
+    access: Access,
     authorize: (tx: ReadTransaction) => Promise<void>,
   ): Promise<ExternalSourceReadHostOutcome>;
 }
@@ -275,7 +274,6 @@ export async function verifyExternalSourceFact(
   recipient: ExternalSourceRecipient | 'learner' = 'learner',
   registry = defaultRegistry(),
 ) {
-  if (!isExternalFact(fact)) return fact;
   const authorized = await checkStudioExternalFact(tx, fact, use, recipient, undefined, registry);
   if (authorized && check && (!remoteOnly || registry.hasActiveRemote())) await check(authorized);
   return authorized ?? fact;
@@ -480,14 +478,6 @@ export const confirmExternalSourceDispatch = (
 
 const isLiveDerivation = (d: { lifecycle: string; effectiveTick: Tick | null }) =>
   d.lifecycle === 'candidate' || ((d.lifecycle === 'effective' || d.lifecycle === 'superseded') && d.effectiveTick !== null);
-const jsonSlotId = (slotKey: string): string | undefined => {
-  try {
-    const id = (JSON.parse(slotKey) as { id?: unknown } | null)?.id;
-    return typeof id === 'string' ? id : undefined;
-  } catch {
-    return undefined;
-  }
-};
 const manifestUsesAnySource = (manifest: unknown, sourceIds: ReadonlySet<string>) => {
   const inputs = (manifest as { inputs?: unknown } | null)?.inputs;
   return Array.isArray(inputs) && inputs.some(e => {
@@ -525,18 +515,6 @@ async function retireTargets(
 }
 
 async function retireExternalChanges(tx: DbTransaction, tick: Tick, changes: readonly FactChange[]) {
-  type LiveRow = {
-    id: string; slotType: string; slotKey: string; scopeKeys?: unknown; slotScopeKeys?: unknown; manifest?: unknown; turnData?: unknown;
-  };
-  const toWorkRow = (w: { id: string; slotType: string; slotKey: string; slotScopeKeys: unknown; gatherManifest: unknown }) => ({
-    id: w.id, slotType: w.slotType, slotKey: w.slotKey, scopeKeys: w.slotScopeKeys, manifest: w.gatherManifest,
-  });
-  const toTarget = (row: LiveRow) =>
-    buildExternalInvalidationTarget(row, {
-      blockSlotType: externalBlockSlot,
-      blockSourceId: row.slotType === externalBlockSlot ? parseExternalBlockSlotKey(row.slotKey)?.id : undefined,
-      fallbackRecipientId: row.slotType === teachingSlotType ? turnModelRecipient(row.turnData) : undefined,
-    });
   for (const change of changes) {
     const isSel = (change.factType === externalSelectionType || change.factType.endsWith('Selection')) && change.kind === 'correct';
     const isSrc = change.factType === captureSourceType &&
@@ -549,11 +527,14 @@ async function retireExternalChanges(tx: DbTransaction, tick: Tick, changes: rea
         externalSelectionFromSnapshot(pair.previous), externalSelectionFromSnapshot(pair.current),
       );
       if (!inv.retracted.length) continue;
-      const sourceIds = await listFactIds(tx, { types: [captureSourceType], jsonField: ['sourceSelectionId', inv.selectionId] });
-      if (!sourceIds.length) continue;
-      const sourceIdSet = new Set<string>(sourceIds);
-      const sourceRows = (await readCurrentFactValues(tx, sourceIds)).map(({ id, value }) => {
-        const d = (value ?? {}) as Record<string, unknown>;
+      // 撤权也要覆盖已有删除标记的原件，与此前按选源查 ID 的范围一致。
+      const sources = await readFactsWithRevs(tx, {
+        types: [captureSourceType], jsonField: ['sourceSelectionId', inv.selectionId], includeTombstoned: true,
+      });
+      if (!sources.length) continue;
+      const sourceIdSet = new Set<string>(sources.map(row => row.id));
+      const sourceRows = sources.map(({ id, data }) => {
+        const d = (data ?? {}) as Record<string, unknown>;
         return {
           id, sourceSelectionId: strOrNull(d.sourceSelectionId),
           sourceSelectionEpoch: strOrNull(d.sourceSelectionEpoch), externalId: strOrNull(d.externalId),
@@ -561,45 +542,45 @@ async function retireExternalChanges(tx: DbTransaction, tick: Tick, changes: rea
       });
       const [allDerivs, allWork] = await loadLiveDerivsAndWork(tx);
       const matchesSource = (slotType: string, slotKey: string, manifest: unknown) =>
-        (slotType === externalBlockSlot && sourceIdSet.has(jsonSlotId(slotKey) ?? '')) || manifestUsesAnySource(manifest, sourceIdSet);
+        (slotType === externalBlockSlot && sourceIdSet.has(parseExternalBlockSlotKey(slotKey)?.id ?? '')) ||
+        manifestUsesAnySource(manifest, sourceIdSet);
       const hitDerivs = allDerivs.filter(d => isLiveDerivation(d) && matchesSource(d.slotType, d.slotKey, d.manifest));
       const hitWork = allWork.filter(
         w => (w.state !== 'blocked' || w.slotType === externalBlockSlot) && matchesSource(w.slotType, w.slotKey, w.gatherManifest),
       );
-      const turnIds = [...new Set([
-        ...hitDerivs.filter(d => d.slotType === teachingSlotType).map(d => d.slotKey),
-        ...hitWork.filter(w => w.slotType === teachingSlotType).map(w => w.slotKey),
-      ])];
+      const turnIds = [...new Set([...hitDerivs, ...hitWork].filter(r => r.slotType === teachingSlotType).map(r => r.slotKey))];
       const turnData = new Map(
         (turnIds.length
           ? await readFactsWithRevs(tx, { types: ['activity.studyTurn'], ids: turnIds, includeRetracted: true, includeTombstoned: true })
           : []
         ).map(r => [r.id as string, r.data]),
       );
-      const attachTurn = (row: LiveRow): LiveRow =>
-        row.slotType === teachingSlotType ? { ...row, turnData: turnData.get(row.slotKey) } : row;
-      const derivs = hitDerivs.map(d => attachTurn({
-        id: d.id, slotType: d.slotType, slotKey: d.slotKey, scopeKeys: d.scopeKeys, slotScopeKeys: d.slotScopeKeys, manifest: d.manifest,
+      const toTarget = (row: Parameters<typeof buildExternalInvalidationTarget>[0]) =>
+        buildExternalInvalidationTarget(row, {
+          blockSlotType: externalBlockSlot,
+          blockSourceId: row.slotType === externalBlockSlot ? parseExternalBlockSlotKey(row.slotKey)?.id : undefined,
+          fallbackRecipientId: row.slotType === teachingSlotType ? turnModelRecipient(turnData.get(row.slotKey)) : undefined,
+        });
+      const pending = hitWork.map(w => toTarget({
+        id: w.id, slotType: w.slotType, slotKey: w.slotKey, scopeKeys: w.slotScopeKeys, manifest: w.gatherManifest,
       }));
-      const pending = hitWork.map(w => attachTurn(toWorkRow(w)));
       await retireTargets(
         tx, tick,
-        filterInvalidatedExternalTargets(inv, sourceRows, derivs.map(toTarget)).map(h => h.id as DerivationId),
-        filterInvalidatedExternalTargets(inv, sourceRows, pending.map(toTarget)),
+        filterInvalidatedExternalTargets(inv, sourceRows, hitDerivs.map(toTarget)).map(h => h.id as DerivationId),
+        filterInvalidatedExternalTargets(inv, sourceRows, pending),
         'external-selection-invalidated',
       );
     } else {
       const { retire } = planExternalBlockRetirements(pair.previous, pair.current);
       if (!retire.length) continue;
       const [allDerivs, allWork] = await loadLiveDerivsAndWork(tx, [externalBlockSlot]);
-      const derivs = allDerivs.filter(d => isLiveDerivation(d) && jsonSlotId(d.slotKey) === change.ref.id);
-      const pending = allWork.filter(w => jsonSlotId(w.slotKey) === change.ref.id).map(toWorkRow);
+      const retires = (key: string, manifest: unknown, scope?: unknown) =>
+        parseExternalBlockSlotKey(key)?.id === change.ref.id &&
+        externalBlockRetirementMatchesSlot(retire, key, externalRecordPurpose(manifest, scope));
       await retireTargets(
         tx, tick,
-        derivs
-          .filter(r => externalBlockRetirementMatchesSlot(retire, r.slotKey, externalRecordPurpose(r.manifest)))
-          .map(r => r.id as DerivationId),
-        pending.filter(r => externalBlockRetirementMatchesSlot(retire, r.slotKey, externalRecordPurpose(r.manifest, r.scopeKeys))),
+        allDerivs.filter(r => isLiveDerivation(r) && retires(r.slotKey, r.manifest)).map(r => r.id as DerivationId),
+        allWork.filter(r => retires(r.slotKey, r.gatherManifest, r.slotScopeKeys)),
         'external-block-retired',
       );
     }
@@ -665,22 +646,24 @@ export async function executeExternalBlockWork(db: Db, ref: WorkRef, terminal: b
         await exhaust(bound, cause === 'remote-unavailable');
         return;
       }
+      const deriver = loadedDeriver<string, JsonObject & { readonly receipts?: readonly EffectReceipt[] }, Json>(
+        await studioModule('capture'), `${externalBlockDeriver}@1`, externalBlockSlot,
+      );
       const sealed = await sealCandidate(
         bound, ref, blockPolicy,
-        await gatherSnapshot(bound, { learner: tx.learner, purpose: blockPolicy.purpose }, ctx => gatherExternalBlock(ctx, work.slotKey)),
+        await gatherSnapshot(bound, { learner: tx.learner, purpose: blockPolicy.purpose }, ctx => deriver.gather(ctx, work.slotKey)),
       );
       if (sealed.kind !== 'sealed') return;
-      const slice = sealed.plan.data as Awaited<ReturnType<typeof gatherExternalBlock>>['data'];
       let outcome: { kind: 'value'; value: Json } | { kind: 'failed'; reason: string };
       try {
-        const req = externalBlockLinkRequest(slice.basis);
-        const links = await consumeExternalBlockLink(req, blockAccess(tx), async ({ text }) => {
+        const [request] = sealed.plan.effects;
+        if (!request || sealed.plan.effects.length !== 1) throw new Error('外部连边请求无效。');
+        const links = await consumeExternalBlockLink(request, blockAccess(tx), async ({ text }) => {
           const needle = text.normalize('NFKC').toLowerCase();
-          const rows = (
-            await listLiveFactRows(tx, { types: ['content.asset'], purposes: ['teaching', 'background-research'], order: 'created_desc' })
-          )
-            .filter(r => (r.data as { kind?: unknown } | null)?.kind === 'concept')
-            .slice(0, 128);
+          const rows = await listLiveFactRows(tx, {
+            types: ['content.asset'], purposes: ['teaching', 'background-research'],
+            jsonField: ['kind', 'concept'], order: 'created_desc', limit: 128,
+          });
           return rows
             .filter(r => {
               const d = r.data as { canonicalName?: string; title?: string } | null;
@@ -690,10 +673,10 @@ export async function executeExternalBlockWork(db: Db, ref: WorkRef, terminal: b
             .slice(0, 16)
             .map(r => ({ target: { id: r.id, rev: r.currentRev as Revision, accessEpoch: r.accessEpoch }, confidence: 0.78 }));
         });
-        const settled = settleExternalBlock(slice, [{ request: req, state: 'done', result: links as unknown as Json }]);
-        outcome = settled.kind === 'value'
-          ? { kind: 'value', value: settled.value as unknown as Json }
-          : { kind: 'failed', reason: settled.reason };
+        const settled = await deriver.derive({
+          ...(sealed.plan.data as JsonObject), receipts: [{ request, state: 'done', result: links }],
+        });
+        outcome = settled.kind === 'value' ? settled : { kind: 'failed', reason: settled.reason };
       } catch (error) {
         outcome = { kind: 'failed', reason: error instanceof Error ? error.message : '外部块解析失败。' };
       }
@@ -765,8 +748,8 @@ export function openStudioExternalSourceHost(
   async function indexExternalSources(tx: ReadTransaction) {
     const rows = await listLiveFactRows(tx, { types: [captureSourceType, externalResourceObservationType] });
     const observed = new Map<string, string>();
-    const sources = new Map<string, { id: FactId; rev: number; pageId: string; occurredAt: string }[]>();
-    for (const { type, id, data, currentRev } of rows) {
+    const sources = new Map<string, { id: FactId; pageId: string; occurredAt: string }[]>();
+    for (const { type, id, data } of rows) {
       const d = data as Record<string, unknown> | null;
       if (type === externalResourceObservationType) {
         if (typeof d?.sourceId !== 'string' || typeof d.selectionEpoch !== 'string' || typeof d.lastEditedTime !== 'string') continue;
@@ -775,7 +758,7 @@ export function openStudioExternalSourceHost(
       } else if (type === captureSourceType && typeof d?.sourceSelectionId === 'string' && typeof d.sourceSelectionEpoch === 'string') {
         const key = JSON.stringify([d.sourceSelectionId, d.sourceSelectionEpoch]);
         const group = sources.get(key) ?? [];
-        group.push({ id, rev: currentRev, pageId: strOrNull(d.externalId) ?? '', occurredAt: strOrNull(d.occurredAt) ?? '' });
+        group.push({ id, pageId: strOrNull(d.externalId) ?? '', occurredAt: strOrNull(d.occurredAt) ?? '' });
         sources.set(key, group);
       }
     }
@@ -806,7 +789,7 @@ export function openStudioExternalSourceHost(
       const rows = (await indexExternalSources(tx))(sel);
       return {
         selection: sel,
-        existing: new Map(rows.map(r => [r.pageId, factId(r.id)])),
+        existing: new Set(rows.map(r => r.pageId)),
         cursor: rows[0] ? { resourceId: rows[0].pageId, lastEditedTime: rows[0].lastEditedTime } : undefined,
       };
     });
@@ -946,7 +929,7 @@ export function openStudioExternalSourceHost(
             if ('settings' in change) {
               if (change.settings.remote === 'mcp' && !connector.activeGrantId?.('mcp')) throw new RequestError(409, 'MCP 连接已失效。');
               const bad = checkExternalPresetGrant(await availablePresets(), change.settings);
-              if (bad) throw new RequestError(bad.status, bad.message);
+              if (bad) throw new RequestError(bad.reason === 'unavailable' ? 422 : 400, bad.message);
             }
             const found = await selectionRecordAt(tx, selectionId, connectorId, registry);
             if ((found?.selection.selectionEpoch ?? '0') !== expectedEpoch) throw stale();

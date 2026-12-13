@@ -16,7 +16,8 @@ import { formalItemErrorStage } from '@mangekyo/module-activity/views/assessment
 import { scoredFormalOutcome } from '@mangekyo/module-activity/views/workbook';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { openWorkbookStudySource } from '@mangekyo/module-activity/views/workbook-study-source';
-import { isPracticeWorkbookTx, readWorkbookPaperSnapshot } from '@mangekyo/module-activity/views/workbook-operations';
+import { readWorkbookPaperSnapshot } from './workbook.ts';
+import { isPracticeWorkbookTx } from '@mangekyo/module-activity/views/workbook-operations';
 import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType } from '@mangekyo/module-content/views/question-state';
 import { createStudioCommandHooks, purpose, RequestError, requestError as reject, stableId, studioHost } from '../core/index.ts';
@@ -288,7 +289,7 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
         if (level !== 'hint_l1' && level !== 'hint_l2' && level !== 'solution' && level !== 'lateral_intuition')
           throw reject(400, '提示阶次无效，应为 hint_l1、hint_l2、solution 或 lateral_intuition。');
         const paperRev = value.paperRev === undefined ? (1 as k.Revision) : parseRev(value.paperRev);
-        const snapshot = await readWorkbookPaperSnapshot(tx, pid, ids => k.assertUnburned(tx, 'fact', ids));
+        const snapshot = await readWorkbookPaperSnapshot(tx, pid);
         const item = questionOf(snapshot.paper, itemId);
         if (!item || snapshot.revision !== paperRev || snapshot.pending || await isPracticeWorkbookTx(tx, pid))
           throw reject(409, '本次试卷或题项不可用。');

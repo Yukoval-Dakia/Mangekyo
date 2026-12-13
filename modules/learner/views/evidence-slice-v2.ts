@@ -4,14 +4,14 @@ import type {
   EvidenceFactRefV2,
 } from '@mangekyo/kernel';
 import {
-  cognitiveRebuttal, cognitiveRebuttalType, type CognitiveRebuttal, type CognitiveRebuttalKind, type CognitiveRebuttalRecord,
+  cognitiveRebuttalSignal, type CognitiveRebuttal, type CognitiveRebuttalRecord,
 } from './cognitive-rebuttal-values.ts';
 import { eventAttributedKcIds, eventSourceKey, parseEventRefKey, type SliceOmission } from './evidence-refs.ts';
 import { compareId, ERROR_STAGE_ORDER, num } from './mastery.ts';
 
 export { eventAttributedKcIds, eventKcOutcome, eventKcPartialScore, type SliceOmission } from './evidence-refs.ts';
 export {
-  cognitiveRebuttal, cognitiveRebuttalType, type CognitiveRebuttal, type CognitiveRebuttalKind, type CognitiveRebuttalRecord,
+  cognitiveRebuttalSignal, cognitiveRebuttalType, type CognitiveRebuttal, type CognitiveRebuttalKind, type CognitiveRebuttalRecord,
 } from './cognitive-rebuttal-values.ts';
 
 export type EvidenceSliceAuthorizationV2 = CanonicalEvidenceSliceV2['authorization'];
@@ -132,7 +132,6 @@ const normalizeEvent = (event: SliceEvent): EvidenceEventV2 => ({
   attribution_status: event.attribution_status ?? eventAttributionStatus(event),
 });
 
-export const cognitiveRebuttalSignal = (kind: CognitiveRebuttalKind, rebuttalId: string) => `rebuttal:${kind}:${rebuttalId}`;
 
 const eventTargetsConcept = (event: EvidenceEventV2, conceptId: string) =>
   event.concept_ids.includes(conceptId) || Boolean(event.criteria?.some(c => c.kc_links.some(l => l.kc_id === conceptId)));

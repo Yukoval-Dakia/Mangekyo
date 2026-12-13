@@ -1,5 +1,6 @@
 import { defineFact } from '@mangekyo/kernel';
-import { learnerPreference, learnerPreferenceType } from '../views/preference-values.ts';
+import { learnerPreference } from './preference/values.ts';
+import { learnerPreferenceType } from '../views/understanding.ts';
 
 export default defineFact({
   type: learnerPreferenceType,

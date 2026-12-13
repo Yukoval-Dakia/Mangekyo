@@ -1,6 +1,7 @@
 import { commandId, type CommandId, type CommandReceipt, type FactId, type FactRef, type LearnerId, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { isPlainObject, jsonDeepEqual } from './parse.ts';
-import { applyTextbookEdit, parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
+import { applyTextbookEdit } from '../facts/textbook/revision.ts';
+import { parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
 import { mergeTextbookBasis, parseTextbookPage, textbookBodyReference, type TextbookBasis, type TextbookPage } from './textbook-page.ts';
 
 const unverifiedDependencies = '无法核对后续教材修订的来源依赖。';

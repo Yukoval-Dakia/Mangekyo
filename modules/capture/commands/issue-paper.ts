@@ -1,5 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { issuePaperWrites, newPaperIssuance } from '../views/paper.ts';
+import { newPaperIssuance } from '../views/paper.ts';
+import { issuePaperWrites } from './paper/collection.ts';
 
 export default defineCommand({
   type: 'capture.issuePaper',

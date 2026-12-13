@@ -1,9 +1,9 @@
-import { factId, isRecord, type FactId } from '@mangekyo/kernel';
+import memoryHold from '../facts/memory-hold.ts';
 import { compressKeypointText, dedupeWitnesses, truncateCodepoints } from './recall-budget.ts';
 
 export { compressKeypointText };
 
-export const memoryHoldType = 'companion.memoryHold';
+export const memoryHoldType = memoryHold.type;
 export const setMemoryHoldCommand = 'companion.setMemoryHold';
 export const HARD_LIMIT = 4;
 export const HARD_CHARS = 80;
@@ -48,13 +48,6 @@ export type RecallGraphSnapshot<Ref extends { id: string; rev: number }> = {
   readonly nodes: ReadonlyMap<string, { readonly ref: Ref; readonly label: string }>;
   readonly edges: ReadonlyMap<string, readonly (RecallGraphEdge & { readonly basis?: readonly Ref[] })[]>;
 };
-
-export function memoryHoldValue(input: unknown): { target: FactId; held: boolean } {
-  if (!isRecord(input)) throw new Error('暂不带入标记格式无效。');
-  const { target, held } = input;
-  if (typeof target !== 'string' || typeof held !== 'boolean') throw new Error('暂不带入标记缺少目标或状态。');
-  return { target: factId(target), held };
-}
 
 /** Deduplicate by compressed text, drop held items, enforce lane budgets without half-sentences. */
 export function assembleKeypointBrief(input: {

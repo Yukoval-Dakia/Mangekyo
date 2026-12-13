@@ -4,7 +4,8 @@ import { presentationTool } from '../../../../executors/teaching/workspace-tools
 import { readFactCollection } from '../../../../kernel/src/commands/fact-collection.ts';
 import { createCommandReadContext } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { planRule, planRuleType, type PlanRule } from '@mangekyo/module-plan/views/rules';
+import rule from '@mangekyo/module-plan/facts/rule';
+import { planRuleType, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';
 import { projectTodayCopilotExtras } from '@mangekyo/module-plan/views/today-extras';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
@@ -41,7 +42,7 @@ async function readPlanRules(db: Parameters<typeof openLearningTools>[0]['db']):
   return studioHost(db).snapshot(async tx => {
     const rules: PlanRule[] = [];
     for await (const fact of readFactCollection(tx, createCommandReadContext(tx, 'storage'), [planRuleType])) {
-      rules.push(planRule(fact.value));
+      rules.push(rule.schema.parse(fact.value));
     }
     return rules;
   });

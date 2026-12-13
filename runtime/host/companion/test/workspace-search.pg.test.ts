@@ -71,6 +71,10 @@ studioPgTest('MAN-203 searches real workspace vectors through search_learning an
     expect(JSON.stringify(unmatched)).not.toContain('semantic');
     vi.stubEnv('MANGEKYO_EMBEDDING_MODEL', model);
     const denied = openWorkspaceTools({ db, turn: stableId('denied'), prior: [], authorize, track, maySend: fact => fact.ref.id !== id });
+    const calls = request.mock.calls.length;
+    const blocked = await denied.execute('search_workspace', { query: '未授权的关联搜索', related: id }, 8);
+    expect(blocked).not.toContain(title);
+    expect(request).toHaveBeenCalledTimes(calls);
     const hidden = await denied.execute('search_workspace', { query }, 1);
     expect(JSON.parse(hidden)).toMatchObject({ results: [] });
     expect(hidden).not.toContain(title);

@@ -1,6 +1,7 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { externalRetainedPurposes } from '../views/external-selection.ts';
-import { checkExternalAdmission, externalSourceTarget, readExternalSourceTarget, setExternalPurposeCommand } from '../views/external-source.ts';
+import { externalRetainedPurposes } from '../facts/external/selection.ts';
+import { externalSourceTarget, setExternalPurposeCommand } from '../views/external-source.ts';
+import { checkExternalAdmission, readExternalSourceTarget } from './external/admission.ts';
 import { externalRecord } from '../views/external-values.ts';
 
 export default defineCommand({

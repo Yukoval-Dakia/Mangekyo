@@ -1,5 +1,14 @@
 import { defineCommand, isFactNotFound, isFactReadDenied, type FactWrite } from '@mangekyo/kernel';
-import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput, vocabEncounterType } from '../views/vocab-encounter.ts';
+import { vocabEncounter } from '../facts/vocabulary/encounter.ts';
+import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterType } from '../views/vocab-encounter.ts';
+
+function vocabEncounterInput(input: unknown) {
+  const encounter = vocabEncounter(input);
+  const { requestKey } = input as { requestKey?: unknown };
+  if (typeof requestKey !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(requestKey)) throw new Error('请求标识无效。');
+  return { ...encounter, requestKey };
+}
+
 const missing = (error: unknown) => {
   if (isFactNotFound(error)) return undefined;
   if (isFactReadDenied(error) && error.reason === 'retracted') return undefined;

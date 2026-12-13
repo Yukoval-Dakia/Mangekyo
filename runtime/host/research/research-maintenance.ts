@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import {
   compressChapterEmergencyCard, runRetroactiveReinterpretation,
-  type ChapterEmergencyCardInput, type RetroactiveReinterpretationInput,
+  type RetroactiveReinterpretationInput,
 } from '@mangekyo/teaching/skills/living-mine-skill';
 import { proposeKnowledgeMaintenanceWithAgent } from '@mangekyo/teaching/skills/maintenance-skill';
 import { gardenQuestionMetadataWithModel } from '@mangekyo/teaching/skills/question-meta-garden-skill';
@@ -12,30 +12,36 @@ import { withActivityProgressPulse } from '@mangekyo/temporal';
 import {
   commandId, createAuthorizedFactReader, EffectIdentityMismatch, expireResearchAnalysis, factId, isFactNotFound,
   isUneditedCompanionDraft, listEffectRows, listFactIds, listLiveFactRows, listWorkRows, readActiveEffectStatus,
-  readRecordedCommand, recordCompletedEffect, runEffect, stableId, type CommandHooks, type Db, type DbTransaction, type FactId,
+  readRecordedCommand, recordCompletedEffect, runEffect, stableId, type CommandHooks, type Db, type DbTransaction,
   type FactSnapshot, type Json, type JsonObject, type LearnerId, type LoadedModule, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
+import { pushToMap, recordAt } from '@mangekyo/module-activity/views/validation';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import { researchPurpose, type ResearchPace } from '@mangekyo/module-companion/views/research';
-import { buildAuthoredQuestionCommands } from '@mangekyo/module-content/views/question-authoring';
 import {
-  buildAuthoredTextbookCommands, buildCompanionTextbookRevisionProposal, type AuthoringWitnessInput,
+  projectCompressionCandidates, type KbCompressionCandidate, type KbMistakeNoteInput,
+} from '@mangekyo/module-companion/views/kb-gardening';
+import {
+  classifyMaintenanceEventFromChanges, gardenQuestionCandidates, maintenanceIntervals, summarizeMaintenanceHistory, type ResearchChanges,
+} from '@mangekyo/module-companion/views/maintenance-history';
+import { researchPurpose } from '@mangekyo/module-companion/views/research';
+import {
+  buildAuthoredQuestionCommands, buildAuthoredTextbookCommands, buildCompanionTextbookRevisionProposal,
+} from '../knowledge/authoring.ts';
+import {
+  type AuthoringWitnessInput,
 } from '@mangekyo/module-content/views/textbook-authoring';
-import {
-  checkQuestionTeachingSources, parseAsset, questionPrompt, questionSolutionFields,
-} from '@mangekyo/module-content/views/asset-contract';
+import { checkQuestionTeachingSources, questionSolutionFields } from '@mangekyo/module-content/views/asset-contract';
 import { parseKnowledgeEdge, verifyKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import {
   parseQuestionMetaDraft, questionMetaDraftId, questionVerificationKey, questionVerificationType, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
 import { textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
-import { goalType, studyGoal } from '@mangekyo/module-plan/views/goal-values';
+import goal from '@mangekyo/module-plan/facts/goal';
 import {
-  buildMaintenanceContext, chooseTextbookMaintenanceTarget, DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS,
-  DEFAULT_MAINTENANCE_MIN_INTERVAL_MS, extractMaintenanceInputFromFlow, isMaintenanceCircuitOpen, planMaintenanceActions,
-  textbookMaintenanceTopics, type MaintenanceConceptUse, type MaintenanceEventTrigger, type MaintenanceTrigger,
+  buildMaintenanceContext, chooseTextbookMaintenanceTarget, extractMaintenanceInputFromFlow, isMaintenanceCircuitOpen,
+  planMaintenanceActions, textbookMaintenanceTopics, type MaintenanceConceptUse, type MaintenanceEventTrigger,
   type TextbookMaintenanceTarget,
 } from '@mangekyo/module-plan/views/maintenance-policy';
 import {
@@ -74,31 +80,8 @@ export const skipMaintenance = (reason: string, extra?: { readonly basisDigest?:
   ...(extra?.failureCodes?.length ? { failureCodes: extra.failureCodes } : {}),
 });
 
-const maintenanceEvents = new Map<string, MaintenanceEventTrigger>([
-  ['capture.source', 'material_ingested'], ['activity.textMaterial', 'material_ingested'], [workbookAttemptType, 'paper_submitted'],
-  ['activity.classroom', 'classroom_ended'], ['activity.classroomSession', 'classroom_ended'], ['plan.rule', 'campaign_shifted'],
-]);
-
-export function classifyMaintenanceEventFromChanges(
-  changes: readonly { readonly factType: string; readonly kind: string }[],
-): MaintenanceEventTrigger | null {
-  let matched: MaintenanceEventTrigger | null = null;
-  for (const c of changes) {
-    if (c.kind === 'retract') continue;
-    if (c.factType === goalType || c.factType === 'plan.goal') return 'goal_established';
-    matched ??= maintenanceEvents.get(c.factType) ?? null;
-  }
-  return matched;
-}
-
 export type MaintenanceModelOutcome = { outcome: 'ok'; value: Json } | { outcome: 'unavailable' | 'failed'; code: string; message: string };
-export type MaintenanceCompressionCandidate = Required<
-  Pick<
-    ChapterEmergencyCardInput,
-    | 'candidateKey' | 'targetKind' | 'targetId' | 'targetTitle' | 'noteCount'
-    | 'noteIds' | 'noteSummaries' | 'recommendedArtifact' | 'hasUserAuthoredPage' | 'sticky'
-  >
->;
+export type MaintenanceCompressionCandidate = KbCompressionCandidate<string>;
 export type ReinterpretationEvidence = RetroactiveReinterpretationInput;
 export type LivingMineMaintenanceAddons = {
   readonly compressedEmergencyCards: number;
@@ -113,49 +96,6 @@ type TextbookBuildArg = Parameters<typeof buildAuthoredTextbookCommands>[0];
 type GardenCandidateWithSol = QuestionGardeningCandidate & ReturnType<typeof questionSolutionFields>;
 type ReinterpretProposal = { readonly targetLayer: string; readonly mutatesFrozenAttempt: boolean; readonly preservesSticky: boolean };
 type ModelCallFn = (step: string, input: Json, invoke: (id: string) => Promise<Json>) => Promise<MaintenanceModelOutcome | undefined>;
-type LastEffectRes = {
-  ranAtMs?: number; basisDigest?: string; zeroOutputStreak?: number;
-  failureCodes?: readonly string[]; trigger?: MaintenanceTrigger;
-};
-const VALID_TRIGGERS = new Set<MaintenanceTrigger>(['new_signal', 'idle_cruise', 'empty_textbook_bootstrap']);
-
-function summarizeMaintenanceHistory(
-  rows: readonly { readonly endedTick: string | null; readonly input: unknown; readonly result: unknown }[],
-  currentDate: string,
-  timeZone: string,
-) {
-  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone });
-  const latest = rows[0];
-  const last = latest?.result as LastEffectRes | undefined;
-  let runsToday = 0, idleRunsToday = 0, consecutiveIdleRuns = 0;
-  for (const [index, row] of rows.entries()) {
-    const res = row.result as LastEffectRes | undefined;
-    const idle = res?.trigger === 'idle_cruise';
-    if (idle && consecutiveIdleRuns === index) consecutiveIdleRuns++;
-    if (typeof res?.ranAtMs !== 'number' || fmt.format(res.ranAtMs) !== currentDate) continue;
-    if (!(row.input as { force?: boolean } | null)?.force) runsToday++;
-    if (idle) idleRunsToday++;
-  }
-  return {
-    runsToday, idleRunsToday, consecutiveIdleRuns,
-    lastRunAtMs: last?.ranAtMs ?? null, lastRunTick: latest?.endedTick ?? null,
-    lastTrigger: last?.trigger && VALID_TRIGGERS.has(last.trigger) ? last.trigger : null,
-    lastBasisDigest: last?.basisDigest ?? null,
-    zeroOutputStreak: typeof last?.zeroOutputStreak === 'number' ? last.zeroOutputStreak : 0,
-    lastFailureCode: last?.failureCodes?.[0] ?? null,
-    failureCodes: last?.failureCodes,
-  };
-}
-
-function maintenanceIntervals(force: boolean, pace: ResearchPace | undefined) {
-  if (force) return { minIntervalMs: 0, idleCooldownMs: 0, force: true };
-  const multiplier = pace === 'gentle' ? 2 : 1;
-  return {
-    minIntervalMs: DEFAULT_MAINTENANCE_MIN_INTERVAL_MS * multiplier,
-    idleCooldownMs: DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS * (pace === 'active' ? 0.5 : multiplier),
-  };
-}
-
 const isStickyFact = (stickyIds: ReadonlySet<string>, id: string, fact?: FlowSnapshotFact) => stickyIds.has(id) || fact?.sticky === true;
 const sumTokens = (base: number | undefined, extra: number) => (extra ? (base ?? 0) + extra : base);
 const publishErrorCode = (error: unknown) =>
@@ -176,40 +116,32 @@ export function gatherCompressionCandidates(
   snapshots: ReadonlyMap<string, FlowSnapshotFact>,
   purpose: string,
   stickyIds: ReadonlySet<string> = new Set(),
-  minNotes = 3,
+  minNotes?: number,
 ): MaintenanceCompressionCandidate[] {
-  const byTarget = new Map<string, { id: string; summary: string; sticky: boolean }[]>();
+  const eligible: KbMistakeNoteInput<string>[] = [];
   for (const fact of snapshots.values()) {
     if (fact.type !== 'activity.organizerNote' || !purposeAllows(fact.purpose, purpose)) continue;
     const data = fact.value as Record<string, unknown>;
-    const sourceId = isRecord(data.source) && typeof data.source.id === 'string' ? data.source.id : undefined;
-    if (!sourceId) continue;
-    let notes = byTarget.get(sourceId);
-    if (!notes) byTarget.set(sourceId, (notes = []));
-    notes.push({
-      id: fact.ref.id,
+    const sourceId = recordAt(data.source)?.id;
+    if (typeof sourceId !== 'string' || !sourceId) continue;
+    eligible.push({
+      id: fact.ref.id, targetId: sourceId,
+      targetKind: snapshots.get(sourceId)?.type === textbookPageType ? 'chapter' : 'concept',
       summary: String(data.markdown ?? data.title ?? fact.ref.id).slice(0, 240),
       sticky: isStickyFact(stickyIds, fact.ref.id, fact),
     });
   }
-  return [...byTarget.entries()]
-    .filter(([, n]) => n.length >= minNotes)
-    .map(([targetId, notes]): MaintenanceCompressionCandidate => {
-      const sorted = [...notes].sort((l, r) => l.id.localeCompare(r.id));
-      const target = snapshots.get(targetId);
-      const targetKind = target?.type === textbookPageType ? 'chapter' : 'concept';
-      const data = isRecord(target?.value) ? target.value : {};
-      return {
-        candidateKey: `${targetKind}:${targetId}`, targetKind, targetId, targetTitle: String(data.title ?? targetId),
-        noteCount: sorted.length, noteIds: sorted.map(n => n.id), noteSummaries: sorted.map(n => n.summary),
-        recommendedArtifact: targetKind === 'concept' && sorted.length >= 5 ? 'decision_tree' : 'emergency_card',
-        hasUserAuthoredPage:
-          targetKind === 'chapter' &&
-          !(Array.isArray(data.tags) && data.tags.includes('studio:companion-generated')),
-        sticky: isStickyFact(stickyIds, targetId, target) || sorted.some(n => n.sticky),
-      };
-    })
-    .sort((l, r) => r.noteCount - l.noteCount || l.candidateKey.localeCompare(r.candidateKey));
+  if (Number.isNaN(minNotes)) return [];
+  return projectCompressionCandidates(eligible, (left, right) => left.localeCompare(right), minNotes).map(group => {
+    const target = snapshots.get(group.targetId);
+    const data = recordAt(target?.value);
+    return {
+      ...group, targetTitle: String(data?.title ?? group.targetId),
+      hasUserAuthoredPage: group.targetKind === 'chapter' &&
+        !(Array.isArray(data?.tags) && data.tags.includes('studio:companion-generated')),
+      sticky: isStickyFact(stickyIds, group.targetId, target) || group.sticky,
+    };
+  });
 }
 
 export function gatherReinterpretationEvidence(
@@ -226,14 +158,10 @@ export function gatherReinterpretationEvidence(
     const wrong = (fb as Record<string, unknown>[]).find(item => item?.result === 'incorrect');
     if (!wrong) continue;
     const stage = typeof wrong.errorStage === 'string' && wrong.errorStage.trim() ? wrong.errorStage : 'unknown';
-    let list = byStage.get(stage);
-    if (!list) byStage.set(stage, (list = []));
-    if (list.length >= 12) continue;
-    const refId =
-      isRecord(data.paper) && Array.isArray(data.paper.questions)
-        ? (data.paper.questions[0] as { sourceQuestionRef?: { id?: unknown } } | undefined)?.sourceQuestionRef?.id
-        : undefined;
-    list.push({
+    if ((byStage.get(stage)?.length ?? 0) >= 12) continue;
+    const questions = recordAt(data.paper)?.questions;
+    const refId = Array.isArray(questions) ? recordAt(questions[0], 'sourceQuestionRef')?.id : undefined;
+    pushToMap(byStage, stage, {
       attemptId: fact.ref.id, ...(typeof refId === 'string' ? { questionId: refId } : {}),
       verdict: 'incorrect', errorStage: stage,
     });
@@ -322,56 +250,28 @@ export async function runLivingMineMaintenanceAddons(input: {
   return { compressedEmergencyCards, liveOverlayProposals };
 }
 
-export function extractAttemptItemDurations(snapshots: Iterable<FactSnapshot>, questionId: FactId): number[] {
-  const durations: number[] = [];
-  for (const attempt of snapshots) {
-    if (attempt.type !== workbookAttemptType) continue;
-    const data = attempt.value as Record<string, unknown>;
-    const questions = isRecord(data.paper) && Array.isArray(data.paper.questions) ? data.paper.questions.filter(isRecord) : [];
-    const itemIds = questions
-      .filter(q => isRecord(q.sourceQuestionRef) && q.sourceQuestionRef.id === questionId && typeof q.id === 'string')
-      .map(q => q.id as string);
-    const items = isRecord(data.pacing) && Array.isArray(data.pacing.items) ? (data.pacing.items as Record<string, unknown>[]) : [];
-    for (const item of items) {
-      if (itemIds.includes(String(item.questionId)) && typeof item.effectiveDurationMs === 'number')
-        durations.push(item.effectiveDurationMs);
-    }
-    if (!items.length && itemIds.length && typeof data.effectiveDurationMs === 'number')
-      durations.push(data.effectiveDurationMs / Math.max(1, questions.length));
-  }
-  return durations;
-}
-
 async function collectGardenCandidates(
   tx: ReadTransaction,
   snapshots: ReadonlyMap<string, FactSnapshot>,
-  teachingIds: ReadonlySet<string>,
-  force: boolean,
-  maySend: (fact: FactSnapshot) => boolean,
+  teachingRead: ReturnType<typeof createAuthorizedFactReader>,
+  forcedTeachingIds?: ReadonlySet<string>,
 ): Promise<GardenCandidateWithSol[]> {
-  const teachingRead = createAuthorizedFactReader(tx, 'teaching', maySend);
   const readVer = readCurrentQuestionVerification(tx);
   const candidates: GardenCandidateWithSol[] = [];
-  for (const q of snapshots.values()) {
-    if (q.type !== 'content.asset' || (force ? !teachingIds.has(q.ref.id) : !q.purpose.includes('teaching'))) continue;
+  for (const { ref, asset, samples, ...candidate } of gardenQuestionCandidates(snapshots, forcedTeachingIds)) {
     try {
-      const asset = parseAsset(q.value);
-      if (asset.kind !== 'question' || !questionPrompt(asset).trim()) continue;
-      const { state } = await readQuestionState(teachingRead, q.ref.id);
+      const { state } = await readQuestionState(teachingRead, ref.id);
       if (state.restrictions.length > 0 || state.arithmeticPractice) continue;
-      const key = questionVerificationKey({ id: q.ref.id, rev: q.ref.rev, recheck: state.recheck });
+      const key = questionVerificationKey({ ...ref, recheck: state.recheck });
       const ver = await readVer({ learner: tx.learner, type: questionVerificationType, key }, { mode: 'following' }).catch(() => undefined);
       if ((ver?.outcome as { value?: { status?: string } } | undefined)?.value?.status === 'needs-review') continue;
       const metadata = await teachingRead
-        .fact(await questionMetaDraftId(q.ref), { mode: 'following' })
+        .fact(await questionMetaDraftId(ref), { mode: 'following' })
         .catch(err => (isFactNotFound(err) ? undefined : Promise.reject(err)));
-      const durations = extractAttemptItemDurations(snapshots.values(), q.ref.id);
       candidates.push({
-        id: q.ref.id, rev: q.ref.rev, accessEpoch: q.accessEpoch, purpose: q.purpose,
-        title: asset.title, prompt: questionPrompt(asset),
+        id: ref.id, rev: ref.rev, ...candidate, title: asset.title, ...questionSolutionFields(asset),
         ...(metadata ? { metaDraft: parseQuestionMetaDraft(metadata.value), metaRev: metadata.ref.rev } : {}),
-        ...(durations.length ? { attemptDurationsMs: durations } : {}),
-        ...questionSolutionFields(asset),
+        ...(samples ? { attemptDurationsMs: samples } : {}),
       });
     } catch {
       /* skip unreadable question */
@@ -421,10 +321,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     r && JSON.stringify([r.workspaceRevision, r.provider.activeProviderId, r.provider.baseUrl, r.provider.model]);
 
   const currentGoal = async (tx: ReadTransaction) => {
-    const [id] = await listFactIds(tx, { types: [goalType], order: 'created_desc', limit: 1, includeRetracted: true });
+    const [id] = await listFactIds(tx, { types: [goal.type], order: 'created_desc', limit: 1, includeRetracted: true });
     const fact = id && (await storageRead(tx).fact(id, { mode: 'following' }).catch(() => undefined));
-    const goal = fact && studyGoal(fact.value);
-    return fact && goal?.status === 'active' && goal.text ? { id: fact.ref.id, rev: fact.ref.rev, text: goal.text } : undefined;
+    const parsed = fact && goal.schema.parse(fact.value);
+    return fact && parsed?.status === 'active' && parsed.text ? { id: fact.ref.id, rev: fact.ref.rev, text: parsed.text } : undefined;
   };
 
   async function gateStatus(tx: ReadTransaction, force: boolean, at: number, revision?: number, signal?: AbortSignal) {
@@ -539,7 +439,6 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const nowMs = clock().getTime();
     const readPurpose = 'teaching';
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
-    const currentDate = new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date(nowMs));
 
     if (signal?.aborted) return skipMaintenance('yielded_to_foreground');
     await host.tx(async tx =>
@@ -567,7 +466,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       });
       const { failureCodes, ...history } = summarizeMaintenanceHistory(
         await listEffectRows(tx, { label: MAINTENANCE_LABEL, state: 'done', order: 'ended_desc', limit: 24 }),
-        currentDate, timeZone,
+        nowMs, timeZone,
       );
       const teachingIds = new Set<string>();
       const conceptUses = new Map<string, MaintenanceConceptUse>();
@@ -578,7 +477,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         if (purposeAllows(fact.purpose, readPurpose)) teachingIds.add(id);
       }
       const flow = extractMaintenanceInputFromFlow(snap, {
-        currentDate, nowMs, lastRunAtMs: history.lastRunAtMs, lastRunTick: history.lastRunTick, accessEpochs,
+        currentDate: history.currentDate, nowMs, lastRunAtMs: history.lastRunAtMs, lastRunTick: history.lastRunTick, accessEpochs,
       });
       const goal = force ? undefined : await currentGoal(tx);
       const shelfEmpty = !force && !(await listFactIds(tx, { types: [textbookPageType], purpose: 'storage', limit: 1 })).length;
@@ -594,7 +493,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       return {
         ran: true as const, context, goal, conceptUses, teachingIds, snapshots, snap,
         stickyIds: context.textbookTarget ? new Set<string>() : await scanStickyFactIds(tx),
-        gardenCandidates: await collectGardenCandidates(tx, snapshots, teachingIds, force, maySend),
+        gardenCandidates: await collectGardenCandidates(tx, snapshots, reader, force ? teachingIds : undefined),
         lastBasisDigest: history.lastBasisDigest, lastZeroOutputStreak: history.zeroOutputStreak,
         settingsRevision: settings?.revision ?? 0,
       };
@@ -606,6 +505,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       snapshots, stickyIds, gardenCandidates, snap, settingsRevision,
     } = prepared;
     const failureCodes: string[] = [];
+    const { currentDate } = context;
     const runKey = requestId ? stableId('knowledge-maintenance-run', requestId) : `${currentDate}:${nowMs}:${randomUUID()}`;
     const ownerId = `maintenance:${runKey}`;
     const callOwner = force || requestId ? ownerId : undefined;
@@ -966,7 +866,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       return signal.aborted ? null : results;
     },
     triggerForEvent,
-    notifyFactsChanged: (changes: readonly { readonly factType: string; readonly kind: string }[]) => {
+    notifyFactsChanged: (changes: ResearchChanges) => {
       const kind = classifyMaintenanceEventFromChanges(changes);
       if (kind) triggerForEvent(kind);
       return kind;

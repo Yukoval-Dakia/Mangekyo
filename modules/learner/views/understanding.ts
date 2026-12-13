@@ -1,5 +1,12 @@
 import type { FactId, Revision, Tick } from '@mangekyo/kernel';
-import { learnerPreference, type PreferenceScope } from './preference-values.ts';
+import { learnerPreference, type PreferenceScope } from '../facts/preference/values.ts';
+
+export const learnerPreferenceType = 'learner.preference';
+export const declarePreferenceCommand = 'learner.declarePreference';
+export const revisePreferenceCommand = 'learner.revisePreference';
+export const retractPreferenceCommand = 'learner.retractPreference';
+export const setPreferencePurposesCommand = 'learner.setPreferencePurposes';
+export const storagePurpose = 'storage';
 
 export type UnderstandingKind = 'preference' | 'claim' | 'state' | 'observation' | 'misconception' | 'playbook';
 export type UnderstandingRef = { id: FactId; rev: Revision; accessEpoch: Tick };

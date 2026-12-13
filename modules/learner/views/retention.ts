@@ -359,16 +359,23 @@ function observedPrediction(input: RetentionInput, row: CognitionRow, version: s
   } as const;
 }
 
-export async function evaluateFrozenRetention(
+export type PreparedPythonRetention = {
+  readonly kind: 'python';
+  readonly method: PythonRetentionMethod;
+  readonly input: RetentionInput;
+  readonly slice: ReturnType<typeof retentionSlice>;
+  readonly version: string;
+};
+
+export function prepareFrozenRetention(
   method: RetentionMethod | PythonRetentionMethod,
   input: RetentionInput,
-  derive: (slice: ReturnType<typeof retentionSlice>, version: string) => Promise<CognitionOutput>,
-) {
+): { readonly kind: 'value'; readonly value: RetentionForecast } | PreparedPythonRetention {
   const cutoff = Date.parse(input.window.requestedAt);
   if (!Number.isFinite(cutoff) || input.observations.some(obs => BigInt(obs.admittedAt) > BigInt(input.observedThrough) || !(Date.parse(obs.submittedAt) <= cutoff))) {
     throw new Error('Retention observation exceeds the frozen forecast cutoff');
   }
-  if ('predict' in method) return evaluateRetention(method, input);
+  if ('predict' in method) return { kind: 'value', value: evaluateRetention(method, input) };
   const version = `${method.id}@${method.version}`;
   const slice = retentionSlice(input, version);
   const scheduledAt = input.window.scheduledAt;
@@ -383,7 +390,14 @@ export async function evaluateFrozenRetention(
         ...(projectedExt.concept_graph ? { concept_graph: projectedExt.concept_graph } : {}),
       }
     : projected;
-  const result = await derive(wireSlice as ReturnType<typeof retentionSlice>, version);
+  return { kind: 'python', method, input, slice: wireSlice as ReturnType<typeof retentionSlice>, version };
+}
+
+export function completeFrozenRetention(
+  prepared: PreparedPythonRetention,
+  result: CognitionOutput,
+): RetentionForecast {
+  const { input, version } = prepared;
   if (result.method_version !== version) throw new Error('Retention worker returned a different method');
   return freezeCognition(input, result);
 }

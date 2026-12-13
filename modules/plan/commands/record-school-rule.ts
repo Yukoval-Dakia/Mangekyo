@@ -1,6 +1,7 @@
 import { defineCommand, factId } from '@mangekyo/kernel';
-import { planRule, planRuleType } from '../views/rules.ts';
-import { dayDistance, object, text } from '../views/validation.ts';
+import rule from '../facts/rule.ts';
+import { object, text } from '../facts/common/fields.ts';
+import { dayDistance } from '../views/validation.ts';
 
 export default defineCommand({
   type: 'plan.recordSchoolRule',
@@ -9,7 +10,7 @@ export default defineCommand({
   schema: {
     parse(input: unknown) {
       const raw = object(input);
-      const data = planRule(raw.data);
+      const data = rule.schema.parse(raw.data);
       if (raw.expectedRev !== null || (data.kind !== 'schoolwork' && data.kind !== 'storm'))
         throw new Error('只能新增校内作业或临时过载保护。');
       if (data.kind === 'storm' && dayDistance(data.date, data.until) > 2)
@@ -19,5 +20,5 @@ export default defineCommand({
       return { id: factId(text(raw.id)), data };
     },
   },
-  write: (_ctx, { id, data }) => [{ kind: 'create', id, factType: planRuleType, data, purpose: ['storage'] }],
+  write: (_ctx, { id, data }) => [{ kind: 'create', id, factType: rule.type, data, purpose: ['storage'] }],
 });

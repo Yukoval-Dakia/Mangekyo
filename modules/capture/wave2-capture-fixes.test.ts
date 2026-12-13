@@ -2,12 +2,14 @@ import { derivationId, factId, FactNotFoundError, learnerId, stableId, type Comm
 import { expect, it } from 'vitest';
 import { pageLayoutManifest } from './views/anchored-pdf.ts';
 import correctIntake from './commands/intake-correction.ts';
+import completeVision from './commands/intake-vision-completion.ts';
+import appendPages from './commands/intake-append-pages.ts';
+import retryVision from './commands/intake-vision-retry.ts';
 import issuePaper from './commands/issue-paper.ts';
 import { examPostmortem } from './views/exam-postmortem.ts';
 import { projectIntakeQuestionCards } from './views/intake-question-cards.ts';
-import { prepareIntakeCorrection, projectIntakeFacts } from './views/intake-operations.ts';
+import { IntakeInputError, prepareIntakeCorrection, projectIntakeFacts } from './views/intake-operations.ts';
 import { openIssuedPaper, paperIssuance, paperIssuanceType, projectNewPaper } from './views/paper.ts';
-import { RequestError } from './views/request.ts';
 import { capturedPaperProcessRun } from './views/paper-process-intake.ts';
 import type { PaperProcessPage } from './views/paper-process.ts';
 import {
@@ -120,7 +122,7 @@ it('retains the selected questions’ materials when reopening an earlier anchor
   ]);
 });
 
-it('recognizes full-width Chinese question marks as unclear and wraps bad materialId as 400 RequestError (B4-02/03)', () => {
+it('recognizes full-width Chinese question marks as unclear and rejects an invalid materialId (B4-02/03)', () => {
   const ocr = parseStructuredPaperOcr({
     questions: [{ number: '1', questionType: 'calculation', stem: '求合力', studentAnswer: { status: 'present', text: '（？？？）' } }],
   });
@@ -130,10 +132,10 @@ it('recognizes full-width Chinese question marks as unclear and wraps bad materi
       { requestId: 'req-12345678', materialId: 'bad-id', expectedRev: 1, text: '修正' },
       id => id,
     ),
-  ).toThrowError(RequestError);
+  ).toThrowError(IntakeInputError);
 });
 
-it('rejects a pinned issuance dispatched without an authorized extraction reader with an explicit 409', async () => {
+it('rejects a pinned issuance dispatched without an authorized extraction reader with the missing-reader reason', async () => {
   const source = makeFact(materialId, 'capture.source', {});
   const input = paperIssuance({
     source: { id: materialId, rev: 1 }, epoch: '0', layout: { lines: 60, columns: 80 },
@@ -146,7 +148,7 @@ it('rejects a pinned issuance dispatched without an authorized extraction reader
     },
   } as unknown as ReadContext;
   await expect(issuePaper.write({ learner, read } as CommandContext, input, undefined)).rejects.toMatchObject({
-    status: 409, message: '分层发卷需要经过授权的抽取读入口。',
+    reason: 'missing-reader', message: '分层发卷需要经过授权的抽取读入口。',
   });
 });
 
@@ -162,4 +164,55 @@ it('projects the saved title, current permission and retry pages alongside the s
   expect(view.questionCards).toEqual(projectIntakeQuestionCards(doc));
   expect(view.questionCards).toMatchObject([{ draftId: view.drafts!.questions[0]!.draftId, stem: '题干' }]);
   expect(() => projectIntakeFacts(intakeId, material, doc, 3, ['all'])).toThrow('不匹配');
+});
+
+it('更正原答 D 到 B 同步更新材料和题卡，保留原始识别内容并拒绝旧版本覆盖', async () => {
+  const vision = completeVisionExtraction(parseStructuredPaperOcr({
+    questions: [{ number: '1', questionType: 'calculation', stem: '题干', studentAnswer: { status: 'present', text: 'D' } }],
+  }), 1);
+  const old = documentWith(vision);
+  const draftId = projectIntakeQuestionCards(old)[0]!.draftId;
+  const material = makeFact(materialId, materialType, { title: '卷', text: '机器正文' }, 4);
+  let current = makeFact(intakeId, intakeFactType, old, 2);
+  const read = { fact: async (id: typeof materialId) => id === materialId ? material : current };
+  const ctx = { learner, read } as unknown as CommandContext;
+  const edit = correctIntake.schema.parse({ materialId, intakeId, expectedRev: 2, draftId, text: 'B' });
+  const [preview, updated] = await correctIntake.write(ctx, edit, undefined);
+  expect(preview).toMatchObject({ kind: 'correct', id: materialId, expectedRev: 4, data: { text: expect.stringContaining('第 1 题：B') } });
+  if (updated?.kind !== 'correct') throw new Error('缺少更正的交入记录');
+  expect(updated).toMatchObject({ id: intakeId, expectedRev: 2 });
+  const next = intakeDocument(updated.data);
+  expect(projectIntakeQuestionCards(old)[0]?.studentAnswer.text).toBe('D');
+  expect(projectIntakeQuestionCards(next)[0]?.studentAnswer).toMatchObject({ text: 'B', learnerCorrected: true });
+  expect(next.extraction.text).toBe(old.extraction.text);
+  current = makeFact(intakeId, intakeFactType, next, 3);
+  await expect(correctIntake.write(ctx, edit, undefined)).rejects.toThrow('原文版本已经变更');
+  const late = completeVision.schema.parse({ intakeId, expectedRev: 2, expectedMaterialRev: 4, extraction: vision });
+  await expect(completeVision.write(ctx, late, undefined)).resolves.toEqual([]);
+});
+
+it('续拍把旧单页题卡归到第一页，重试第二页时保留本人更正并拒绝覆盖第一页', async () => {
+  const single = intakeDocument({ ...documentWith(extraction), original: photo });
+  const corrected = await correct(single, 1, 'B', extraction.drafts!.questions[0]!.draftId);
+  let current = makeFact(intakeId, intakeFactType, corrected, 2);
+  const material = makeFact(materialId, materialType, { title: '卷', text: '原文' }, 2);
+  const read = { fact: async (id: typeof materialId) => id === materialId ? material : current };
+  const ctx = { learner, read } as unknown as CommandContext;
+  const target = { materialId, intakeId, expectedRev: 2, expectedMaterialRev: 2 };
+  const append = appendPages.schema.parse({ ...target, pages: [{ ...photo, sha256: 'b'.repeat(64) }] });
+  const [, appended] = await appendPages.write(ctx, append, undefined);
+  if (appended?.kind !== 'correct') throw new Error('未续拍');
+  const next = intakeDocument(appended.data);
+  const expected = { pageNumber: 1, index: 1, studentAnswer: { text: 'B', learnerCorrected: true } };
+  expect(next.extraction.drafts?.questions).toMatchObject([expected]);
+  const failed = { ...pendingPageExtraction(2), status: 'failed', error: '未成功' };
+  const partial = { ...extraction, status: 'partial', drafts: next.extraction.drafts, pageExtractions: [pageExtraction, failed] };
+  current = makeFact(intakeId, intakeFactType, intakeDocument({ ...next, extraction: partial }), 3);
+  const retry = retryVision.schema.parse({ ...target, expectedRev: 3 });
+  const [, retried] = await retryVision.write(ctx, retry, undefined);
+  if (retried?.kind !== 'correct') throw new Error('未重试');
+  const result = intakeDocument(retried.data).extraction;
+  expect(result.drafts?.questions).toMatchObject([expected]);
+  expect(result.pageExtractions).toMatchObject([pageExtraction, pendingPageExtraction(2)]);
+  await expect(retryVision.write(ctx, { ...retry, pages: [1] }, undefined)).rejects.toThrow('已由你更正原答');
 });

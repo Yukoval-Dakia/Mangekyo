@@ -4,11 +4,11 @@ import { openTextbook } from '../../knowledge/textbook.ts';
 import { evolveGraphCommand, splitConceptHierarchyEdgeId } from '../../../../modules/content/views/graph-evolution.ts';
 import { createKnowledgeEdgeCommand, openKnowledgeEdgeRevision, walkKnowledgeEdges } from '../../../../modules/content/views/knowledge-edge.ts';
 import { openKnowledgeEntity, openKnowledgeName } from '../../../../modules/content/views/knowledge-entity.ts';
-import { buildAuthoredQuestionCommands } from '../../../../modules/content/views/question-authoring.ts';
-import { gather, questionMetaDeriver, settle } from '@mangekyo/module-content/views/question-meta-effects';
+import { buildAuthoredQuestionCommands, proposeQuestionMetaCommand, saveQuestionCommand } from '../../knowledge/authoring.ts';
+import { questionMetaDeriver, questionMetaMethodVersion, settle } from '../../../../modules/content/views/question-meta-effects.ts';
 import { questionEffectResult as questionMetaEffectResult } from '@mangekyo/module-content/views/question-effects';
 import { openQuestionMetaDraft, questionKey, questionMetaType } from '../../../../modules/content/views/question-state.ts';
-import { proposeQuestionMetaCommand, saveQuestionCommand } from '../../../../modules/content/views/question-writes.ts';
+import { loadedDeriver } from '../../core/identity.ts';
 import graph from '../../../../modules/content/samples/graph-evolution.json' with { type: 'json' };
 
 export default async function exerciseContent(fixture, decideProposal) {
@@ -249,6 +249,7 @@ async function exerciseGraphEvolution({ db, learner, send, sendCompanion, stable
   const draft = await openDraft();
   assert.equal(draft.snapshot.ref.rev, 2);
   assert.equal(draft.draft.sticky, true);
+  const { gather } = loadedDeriver(content, `${questionMetaDeriver}@${questionMetaMethodVersion}`, questionMetaType);
   const { outcome, sealed: { id: derivationId } } = await publish(questionMetaType, questionKey(frozen), questionMetaDeriver, {
     plan: ctx => gather(ctx, frozen), settle,
     invoke: ({ input }, invocation) => questionMetaEffectResult(invocation, {

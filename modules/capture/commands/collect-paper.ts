@@ -1,5 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { collectPaperInput, collectPaperWrites } from '../views/paper.ts';
+import { collectPaperInput } from '../views/paper.ts';
+import { collectPaperWrites } from './paper/collection.ts';
 
 export default defineCommand({
   type: 'capture.collectPaper',

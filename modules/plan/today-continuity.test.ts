@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { planToday, type PlanCandidate } from './views/today.ts';
+import { planToday } from './derivers/today/schedule.ts';
+import type { PlanCandidate } from './views/today.ts';
 import { createEmptyTriagePolicy, upsertTriageEntry } from './views/triage-policy.ts';
 import { buildTodayContinuity, projectPostExamLossAttribution } from './views/today-extras.ts';
 

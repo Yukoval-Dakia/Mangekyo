@@ -1,11 +1,11 @@
-import { derivationId, FactNotFoundError, learnerId, type FactId, type FactWrite, type ReadContext } from '@mangekyo/kernel';
+import { FactNotFoundError, type FactId, type ReadContext } from '@mangekyo/kernel';
 import { summarizeStrokeHotspots } from './anchored-pdf-strokes.ts';
 import { clarificationRegion, cropKey, firstAnswerBlocks, layeredExtractionSlot, mayExtract, layeredBlocks,
   type LayeredExtractionValue } from './extraction.ts';
 import { reconcileAnswerRegions } from './paper-answer-regions.ts';
 import { defaultPaperRunId, openIssuedPaper, paperRun, paperRunType, readIssuedPaperBasis } from './paper.ts';
 import { projectPdfProcess } from './pdf-process-diagnostic.ts';
-import { captureId, captureInt, captureObject as object, captureRef, captureText as text, compact, sha256 } from './parse.ts';
+import { compact } from './parse.ts';
 import { captureSourceType, sourceEnvelope, validSourceCropPage, type Block } from './source.ts';
 
 type PaperRunRequest = { readonly issuanceId: FactId; readonly runId?: FactId; readonly extraction?: 'saved' | 'layered' };
@@ -103,46 +103,17 @@ export async function openPaperRun(read: ReadContext, request: PaperRunRequest) 
   });
   return { runId: id, issuanceId: run.issuanceId, items };
 }
-const paperAnswerContext = (row: Record<string, unknown>) => ({
-  issuanceId: captureId(row.issuanceId, '发卷标识'), runId: captureId(row.runId, '作答标识'),
-  itemId: text(row.itemId, '固定题位', 200), slotId: text(row.slotId, '作答位', 200),
-});
-export function paperAnswerInput(input: unknown) {
-  const row = object(input), w = object(row.witness), { extraction } = row;
-  check(extraction === undefined || extraction === 'saved' || extraction === 'layered', '纸卷抽取方式无效。');
-  const basis = object(w.basis), mode = basis.mode;
-  check((mode === 'saved' || mode === 'layered') && (mode !== 'saved' || basis.derivationId === null)
-    && (extraction === undefined || extraction === mode), '作答见证与抽取方式不符。');
-  return { ...paperAnswerContext(row), witness: {
-    ...paperAnswerContext(w),
-    basis: { mode: mode as 'saved' | 'layered',
-      derivationId: mode === 'layered' ? derivationId(text(basis.derivationId, '抽取版本', 26)) : null } as const,
-    page: captureInt(w.page, 1, 1_000_000, '回收页码'), original: captureInt(w.original, 0, 1_000_000, '回收图片位置'),
-    originalPage: captureInt(w.originalPage, 1, Number.MAX_SAFE_INTEGER, '原图页码'), blockId: text(w.blockId, '手写块标识', 200),
-    source: { ...captureRef(w.source), learner: learnerId(text(object(w.source).learner, '原件归属', 26)) },
-    accessEpoch: text(w.accessEpoch, '原件授权版本', 100), originalSha256: sha256(w.originalSha256), regionKey: text(w.regionKey, '手写区域', 500),
-  } };
-}
-export async function paperAnswerWrites(
-  read: ReadContext, input: ReturnType<typeof paperAnswerInput>, correction?: string,
-): Promise<readonly FactWrite[]> {
-  const { witness: w, itemId, slotId } = input;
-  check(w.issuanceId === input.issuanceId && w.runId === input.runId && w.itemId === itemId && w.slotId === slotId, '作答见证与发卷、作答或题位不符。');
-  const { id, run, printed } = await openRun(read, input), page = run.pages.find(e => e.number === w.page);
+
+type PaperAnswerWitness = Awaited<ReturnType<typeof openPaperRun>>['items'][number]['answers'][number]['witness'];
+
+export async function readPaperAnswerRegion(read: ReadContext, w: Omit<PaperAnswerWitness, 'accessEpoch'> & { accessEpoch: string }) {
+  const { itemId, slotId } = w;
+  const { id, run, printed } = await openRun(read, w), page = run.pages.find(e => e.number === w.page);
   check(page && page.source.id === w.source.id && page.hash === w.originalSha256 && page.original === w.original, '已回收页与原图见证不符。');
   const { fact, source, blocks, basis } = await openPage(read, page!, id, printed.questionAnchors, w.basis.mode);
   check(basis.mode === w.basis.mode && basis.derivationId === w.basis.derivationId, '纸卷抽取版本已变更，请重新打开作答。');
   const blk = blocks.find(e => e.id === w.blockId && e.body.itemId === itemId && e.body.slotId === slotId && cropKey(e) === w.regionKey);
   check(blk && blk.body.crop_ref?.page === w.originalPage && fact.ref.learner === w.source.learner
     && fact.accessEpoch === w.accessEpoch && w.source.rev >= page!.source.rev, '原件授权或纸卷作答位置已变更。');
-  const { body } = blk!;
-  if (correction === undefined && (body.status === 'known' || body.clarification === 'asked')) return [];
-  check(fact.ref.rev === w.source.rev, '原件版本已变更。');
-  const editBody = correction === undefined && body.status === 'unknown' ? { ...body, clarification: 'asked' as const }
-    : { kind: 'capture' as const, layer: 'handwriting' as const, itemId, slotId, crop_ref: body.crop_ref!,
-      status: 'known' as const, text: correction!, sticky: true as const, author: 'learner' as const };
-  const prior = (source.paperAnswerEdits ?? []).filter(e => e.runId !== id || e.block.body.itemId !== itemId
-    || e.block.body.slotId !== slotId || cropKey(e.block) !== w.regionKey);
-  const data = { ...source, paperAnswerEdits: [...prior, { runId: id, block: { id: blk!.id, parentId: null, body: editBody } }] };
-  return [{ kind: 'correct', id: fact.ref.id, expectedRev: fact.ref.rev, data }];
+  return { fact, source, block: blk! };
 }

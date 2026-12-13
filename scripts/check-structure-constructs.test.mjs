@@ -132,7 +132,7 @@ export const loaded = load(directory);`,
       'runtime/host/server.ts': 'const loadHostModule = async (file: string) => import(pathToFileURL(file).href);',
       'runtime/host/test/fixture.ts': "import x from '@mangekyo/module-x/commands/x';\nconst m = { definition, facts, slots, commands, derivers };",
       'modules/content/views/commands-list.ts': 'export const read = () => [];',
-      [manifest]: pkg({ './views/*': './views/*.ts' }),
+      [manifest]: pkg({ './views/commands-list': './views/commands-list.ts' }),
     });
     expect(result.violations).toEqual([]);
   });
@@ -182,17 +182,18 @@ describe('MAN-218 module exports', () => {
 
 describe('MAN-218 loader boundaries', () => {
   it.each([
-    'modules/content/commands/question/extra.ts',
-    'modules/content/commands/textbook/undo-journal.ts',
-    'modules/content/derivers/question-meta/effects.ts',
-    'modules/content/commands/new/writes.ts',
-    'modules/plan/commands/question/writes.ts',
+    'modules/content/commands/question/more/extra.ts',
+    'modules/content/commands/textBook/undo-journal.ts',
+    'modules/content/derivers/question-meta/effects_v2.ts',
+    'modules/content/commands/new-/writes.ts',
+    'modules/plan/commands/question/writes.test-helper.ts',
     'modules/content/derivers/question-meta/extra.mts',
-    'modules/content/facts/more/hidden.ts',
-    'modules/content/slots/more/hidden.ts',
+    'modules/content/facts/more/hidden.js',
+    'modules/content/slots/more/hidden/extra.ts',
     'modules/content/views/private/run.ts',
+    'modules/content/blocks/private/run.ts',
     'modules/content/other/run.ts',
-  ])('keeps the existing private file set shrink-only %s', async file => {
+  ])('rejects files outside the private implementation layout %s', async file => {
     await rejects({ [file]: write }, file, 'outside');
   });
 
@@ -237,6 +238,10 @@ describe('MAN-218 loader boundaries', () => {
     'const dead = function () { return []; };\nexport { dead as unused };',
   ])('rejects an unused export beside a shared sibling %s', async extra => {
     await rejects({ ...shared, [helper]: write + '\n' + extra }, helper, '"unused" has 0');
+  });
+
+  it('does not hide an empty shared write behind a live sibling', async () => {
+    await rejects({ ...shared, [helper]: write + '\nexport function unused() {}' }, helper, 'implementation');
   });
 
   it('only credits commands that reach each function through live local references', async () => {
@@ -309,6 +314,20 @@ export { run as writeQuestion };`,
     expect(result.violations).toEqual([]);
   });
 
+  it('resolves live namespace aliases and destructured members without crediting unrelated exports', async () => {
+    const files = {
+      ...shared, [helper]: write,
+      [command]: `import * as impl from './question/writes.ts';
+const { writeQuestion: save } = impl;
+export default defineCommand({ type: 'content.saveQuestion', write: save });`,
+      [correct]: `import * as impl from './question/writes.ts';
+const local = impl;
+export default defineCommand({ type: 'content.correctQuestion', write: local.writeQuestion });`,
+    };
+    expect((await check(files)).violations).toEqual([]);
+    await rejects({ ...files, [helper]: write + '\nexport function unused() { return []; }' }, helper, '"unused" has 0');
+  });
+
   it('allows fixture scaffolding without treating a spec or fixture as a live consumer', async () => {
     const files = {
       'modules/content/tests/data.ts': 'export const data = 1;',
@@ -341,9 +360,220 @@ function undo() { return prune(); }
 export default defineCommand({ type: 'content.undo', write: undo });`,
       'modules/content/derivers/meta.ts': `export default defineDeriver({ name: 'content.meta', gather: () => [] });`,
       'modules/content/views/summary.ts': 'export const count = 1;',
-      [manifest]: pkg({ './views/*': './views/*.ts' }),
+      [manifest]: pkg({ './views/summary': './views/summary.ts' }),
       [host]: "export const names = ['content.saveQuestion', 'content.correctQuestion', 'content.undo', 'content.prune', 'content.meta'];",
     });
     expect(result.violations).toEqual([]);
+  });
+});
+
+describe('MAN-91 / MAN-212 private construct implementations', () => {
+  const view = 'modules/content/views/summary.ts';
+  const parse = 'modules/content/facts/question-v2/parse-input.ts';
+  const logic = 'export function parseInput(value: string) { return value.trim(); }';
+  const use = "import { parseInput as parse } from '../facts/question-v2/parse-input.ts';\n";
+  const summary = use + 'export function summary(value: string) { return parse(value); }';
+  const algorithm = 'modules/content/derivers/question-meta/score.ts';
+  const deriver = 'modules/content/derivers/question-meta.ts';
+  const score = 'export const score = (value: number) => value * 2;';
+  const readScore = "import { score } from '../derivers/question-meta/score.ts';\n";
+  const project = readScore + 'export const rank = (value: number) => score(value) + 1;';
+
+  it.each([
+    ['commands', 'defineCommand', "type: 'content.save', write: parse"],
+    ['facts', 'defineFact', "type: 'content.input', schema: { parse }"],
+    ['slots', 'defineSlot', "type: 'content.ready', key: parse"],
+    ['derivers', 'defineDeriver', "name: 'content/ready', derive: parse"],
+  ])('accepts one live declaration in %s and a same-module test', async (section, factory, fields) => {
+    const file = parse.replace('/facts/', '/' + section + '/');
+    const result = await check({
+      [file]: logic,
+      [`modules/content/${section}/ready.ts`]: use.replace('/facts/', '/' + section + '/')
+        + `export default ${factory}({ ${fields} });`,
+      'modules/content/tests/read.ts': use.replace('/facts/', '/' + section + '/') + "parse('x');",
+      [host]: "export const names = ['content.save', 'content/ready'];",
+    });
+    expect(result.violations).toEqual([]);
+  });
+
+  it('follows a view through same-domain slot and fact implementations', async () => {
+    const result = await check({
+      [parse]: logic,
+      'modules/content/slots/question/summary.ts': use.replace('../facts/', '../../facts/')
+        + 'export const key = value => parse(value).length;',
+      [view]: "import * as keys from '../slots/question/summary.ts';\nexport const read = value => keys.key(value);",
+      'modules/content/views/read.spec.ts': use + "parse('spec');",
+    });
+    expect(result.violations).toEqual([]);
+  });
+
+  it.each([
+    '',
+    'type Value = typeof parse;',
+    'void parse;',
+    'function unused(value) { return parse(value); }',
+    'export const summary = parse => parse("test");',
+    'export function summary() { const unused = () => parse("x"); return 0; }',
+    'export function summary() { return 0; parse("x"); }',
+    'export function summary() { if (false) return parse("x"); return 0; }',
+    'export const summary = () => false && parse("x");',
+    'export const summary = () => true ? 0 : parse("x");',
+  ])('does not count a dead binding, test or fixture %s', async extra => {
+    await rejects({
+      [parse]: logic, [view]: use + extra,
+      'modules/content/fixtures/seed.ts': summary,
+      'modules/content/read.test.ts': summary.replace('../facts/', './facts/'),
+    }, parse, 'consumer');
+  });
+
+  it.each([
+    'export type Input = string;',
+    'export const parseInput = 1;',
+    'export function parseInput() {}',
+    'export const parseInput = () => undefined;',
+    "export { read as parseInput } from '../../views/read.ts';",
+  ])('requires executable logic inside the private file %s', async source => {
+    await rejects({ [parse]: source, [view]: summary }, parse, 'implementation');
+  });
+
+  it.each([
+    'export default parseInput;',
+    'export { parseInput as default };',
+    "export { read as default } from '../../views/read.ts';",
+    "import { defineFact as register } from '@mangekyo/kernel';\nconst extra = register({});",
+    "import * as k from '@mangekyo/kernel';\nfunction make() { return k['define' + 'Slot']({}); }",
+    "import * as k from '@mangekyo/kernel';\nconst key = 'define' + 'Slot';\nconst extra = k[key]({});",
+  ])('rejects defaults and registrations alongside a live private function %s', async extra => {
+    await rejects({ [parse]: logic + '\n' + extra, [view]: summary }, parse, 'declaration');
+  });
+
+  it.each([
+    "export * from '../facts/question-v2/parse-input.ts';",
+    "export type { Input } from '../facts/question-v2/parse-input.ts';",
+    'export { parse as use };',
+    'const alias = parse;\nexport const use = alias;',
+    'export const api = { parse };',
+    'export const read = parse.bind(null);',
+    'export function expose() { return parse; }',
+    'export const read = () => parse;',
+    "export const read = () => import('../facts/question-v2/parse-input.ts');",
+    "export const read = require('../facts/question-v2/parse-input.ts');",
+    "const load = require;\nexport const read = load('../facts/question-v2/parse-input.ts');",
+    "import hidden = require('../facts/question-v2/parse-input.ts');",
+    "import * as helpers from '../facts/question-v2/parse-input.ts';\nexport const read = helpers.parseInput;",
+    "import * as helpers from '../facts/question-v2/parse-input.ts';\nexport const read = { ...helpers };",
+    "export type Read = typeof import('../facts/question-v2/parse-input.ts');",
+    "import type * as helpers from '../facts/question-v2/parse-input.ts';\nexport type Read = helpers.Input;",
+  ])('rejects forwarding and dynamic access beside a valid consumer %s', async extra => {
+    await rejects({ [parse]: logic, [view]: summary + '\n' + extra }, view, 'private construct');
+  });
+
+  it.each([
+    [host, "import '@mangekyo/module-content/facts/question-v2/parse-input';"],
+    ['modules/plan/tests/input.ts', summary.replace('../facts/', '../../content/facts/')],
+    ['runtime/host/test/read.ts', "import '@mangekyo/module-content/slots/q/key';"],
+    ['modules/plan/views/read.ts', "import type { Key } from '@mangekyo/module-content/slots/q/key';"],
+    [view, "import '@mangekyo/module-content/facts/question-v2/parse-input';"],
+    [view, "import '../node_modules/@mangekyo/module-content/facts/question-v2/parse-input';"],
+    [view, "import '#private/parse-input';"],
+    [view, "import '@private/parse-input';"],
+    [view, "import '../../content/commands/question/extra.ts';"],
+    [view, "import '../commands/textbook/undo-journal.ts';"],
+    [view, "import '../derivers/question-meta.ts';"],
+  ])('checks ownership even without a resolved source %s %s', async (file, source) => {
+    await rejects({
+      [file]: source,
+      [manifest]: JSON.stringify({
+        name: '@mangekyo/module-content', imports: { '#private/*': './facts/question-v2/*.ts' },
+      }),
+      'tsconfig.json': '{"compilerOptions":{"paths":{"@private/*":["./modules/content/slots/question/*.ts"]}}}',
+    }, file, 'private construct');
+  });
+
+  it.each([
+    { './facts/input': { types: './facts/question-v2/parse-input.ts' } },
+    { './slots/q/key': './slots/key.ts' },
+    { './views/key': './views/../slots/q/key.ts' },
+  ])('keeps private facts and slots out of conditional package exports %j', async exports => {
+    await rejects({ [manifest]: pkg(exports) }, manifest, 'private construct');
+  });
+
+  it('allows a context-free algorithm shared with a view', async () => {
+    const result = await check({
+      [algorithm]: score,
+      [deriver]: readScore + "export default defineDeriver({ name: 'content/score', derive: input => score(input) });",
+      [view]: project, [host]: "export const name = 'content/score';",
+    });
+    expect(result.violations).toEqual([]);
+  });
+
+  it('allows scheduling calculations independently of local function names and unrelated exports', async () => {
+    const result = await check({
+      [algorithm]: `import type { GatherContext } from '@mangekyo/kernel';
+function deriveRuleContext(value) { return value + 1; }
+function deriveBudgetPlan(value) { return deriveRuleContext(value) + 1; }
+function deriveSchoolwork(value) { return deriveBudgetPlan(value) + 1; }
+function deriveConstraintContext(value) { return deriveSchoolwork(value) + 1; }
+export const score = value => deriveConstraintContext(value);
+export const gather = (ctx: GatherContext) => ctx.read();`,
+      [deriver]: "import { gather } from './question-meta/score.ts';\n"
+        + "export default defineDeriver({ name: 'content/score', gather });",
+      [view]: project, [host]: "export const name = 'content/score';",
+    });
+    expect(result.violations).toEqual([]);
+  });
+
+  it('allows extracting a scalar or enriching private data in a projection', async () => {
+    const result = await check({
+      [parse]: logic + '\nexport const limits = { text: 20 };',
+      [view]: summary + `
+import { limits } from '../facts/question-v2/parse-input.ts';
+export const textLimit = limits.text;
+export const withLabel = label => ({ ...limits, label });`,
+    });
+    expect(result.violations).toEqual([]);
+  });
+
+  it.each([
+    'export const score = (ctx: GatherContext) => ctx.read();',
+    "import type { GatherContext as Env } from '@mangekyo/kernel';\nexport const score = (ctx: Env) => ctx.read();",
+    "import type { GatherContext as G } from '@mangekyo/kernel';\ntype Env = Pick<G, 'read'>;\n"
+      + 'function read(input: Env) { return input.read(); }\nexport const score = value => read(value);',
+    'export function gather(ctx) { return ctx.read(); }\nexport const score = ctx => gather(ctx);',
+  ])('keeps contextual deriver logic out of views %s', async source => {
+    await rejects({ [algorithm]: source, [view]: project }, view, 'private construct');
+  });
+
+  it('keeps actual deriver callbacks private through aliases', async () => {
+    await rejects({
+      [algorithm]: score, [view]: project,
+      [deriver]: readScore + "const run = score;\nexport default defineDeriver({ name: 'content/score', derive: run });",
+    }, view, 'private construct');
+  });
+
+  it('resolves a shorthand callback bound via a local alias', async () => {
+    await rejects({
+      [algorithm]: score, [view]: project,
+      [deriver]: readScore + "const derive = score;\nexport default defineDeriver({ name: 'content/score', derive });",
+    }, view, 'private construct');
+  });
+
+  it.each([
+    "export const extra = make({});",
+    "export function nested() { return make({}); }",
+    "export default make({});",
+    "export { run as default };",
+    "import * as k from '@mangekyo/kernel';\nexport const extra = k['define' + 'Command']({});",
+  ])('rejects duplicate or nested declaration factories in a loader %s', async extra => {
+    await rejects({ [helper]: write, ...shared, [command]: declaration + '\n' + extra }, command, 'declaration');
+  });
+
+  it('requires a single actual loader declaration in a module', async () => {
+    const file = 'modules/content/facts/question.ts';
+    const entry = 'modules/content/module.ts';
+    await rejects({ [entry]: "export default defineModule({ name: 'content' });", [file]: logic }, file, 'declaration');
+    await rejects({
+      [file]: 'function defineFact(value) { return value; }\nexport default defineFact({});',
+    }, file, 'declaration');
   });
 });

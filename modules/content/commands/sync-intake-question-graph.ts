@@ -1,15 +1,15 @@
 import { defineCommand, isFactUnavailable, type FactId, type FactSnapshot, type FactWrite } from '@mangekyo/kernel';
 import { AssetBasisError, assetType, checkQuestionTeachingSources, parseAsset, type AssetReadContext } from '../views/asset-contract.ts';
+import { checkIntakeAssetContinuation, openIntakeMaterial } from '../facts/question/intake-sources.ts';
 import {
-  checkIntakeAssetContinuation, intakeConceptId, intakeConceptScope, intakeQuestionConceptEdgeId,
-  intakeSharedParentSources, materialType, openIntakeMaterial, refreshIntakeQuestionSources,
+  intakeConceptId, intakeConceptScope, intakeQuestionConceptEdgeId, intakeSharedParentSources, materialType,
 } from '../views/intake-question-bank.ts';
+import { refreshIntakeQuestionSources } from './question/refresh-sources.ts';
 import {
   KnowledgeEdgeBasisError, knowledgeEdgeType, knowledgeUseKey, parseKnowledgeEdge, readKnowledgeUse, verifyKnowledgeEdge,
   type KnowledgeSourceUse,
 } from '../views/knowledge-edge.ts';
-import { dedupeBy, fields, hasPurpose, list, pageId, record, revision, sourceUseOf } from '../views/parse.ts';
-
+import { choice, dedupeBy, fields, hasPurpose, list, pageId, record, revision, sourceUseOf } from '../views/parse.ts';
 import { intakeGraphSteps, syncIntakeQuestionGraphCommand, type IntakeGraphStep } from '../views/intake-question-graph.ts';
 
 const teaching = (fact: FactSnapshot) => hasPurpose(fact.purpose, 'teaching');
@@ -48,16 +48,10 @@ async function rebindQuestionUse(ctx: AssetReadContext, use: KnowledgeSourceUse)
   return currentUse;
 }
 
-async function writeIntakeQuestionGraph(
-  ctx: AssetReadContext, question: FactSnapshot, edgeIds: readonly FactId[], step: IntakeGraphStep,
-): Promise<readonly FactWrite[]> {
-  const { read } = ctx;
-  const shared = await intakeSharedParentSources(read, question);
-  if (!shared || !teaching(question) || !teaching(shared.parent) || !teaching(shared.material)) return [];
-  const questionIds = new Set([question.ref.id, shared.parent.ref.id]);
+async function readIntakeGraph(ctx: AssetReadContext, questionId: FactId, edgeIds: readonly FactId[]) {
   const edges = [];
   for (const id of edgeIds) {
-    const fact = await available(() => read.fact(id, { mode: 'following' }));
+    const fact = await available(() => ctx.read.fact(id, { mode: 'following' }));
     if (fact?.type !== knowledgeEdgeType) continue;
     const edge = parseKnowledgeEdge(fact.value);
     if (!edge.verification) edges.push({ fact, edge });
@@ -65,11 +59,22 @@ async function writeIntakeQuestionGraph(
   const concepts = new Map<FactId, KnowledgeSourceUse>();
   for (const { fact, edge } of edges) {
     const { from, to } = edge;
-    if (edge.kind !== 'targets_concept' || edge.scope !== intakeConceptScope || from.sourceUse.id !== question.ref.id ||
+    if (edge.kind !== 'targets_concept' || edge.scope !== intakeConceptScope || from.sourceUse.id !== questionId ||
         from.blockId || to.blockId || edge.sourceUses.length !== 2 ||
-        fact.ref.id !== await intakeQuestionConceptEdgeId(question.ref.id, to.sourceUse.id)) continue;
+        fact.ref.id !== await intakeQuestionConceptEdgeId(questionId, to.sourceUse.id)) continue;
     if (await available(() => rebindQuestionUse(ctx, from.sourceUse))) concepts.set(to.sourceUse.id, to.sourceUse);
   }
+  return { edges, concepts };
+}
+
+async function writeIntakeQuestionGraph(
+  ctx: AssetReadContext, question: FactSnapshot, edgeIds: readonly FactId[], step: IntakeGraphStep,
+): Promise<readonly FactWrite[]> {
+  const { read } = ctx;
+  const shared = await intakeSharedParentSources(read, question);
+  if (!shared || ![question, shared.parent, shared.material].every(teaching)) return [];
+  const questionIds = new Set([question.ref.id, shared.parent.ref.id]);
+  const { edges, concepts } = await readIntakeGraph(ctx, question.ref.id, edgeIds);
   const ownedConcepts = new Set<FactId>();
   const writes: FactWrite[] = [];
   for (const [id, use] of concepts) {
@@ -95,7 +100,10 @@ async function writeIntakeQuestionGraph(
   };
   for (const { fact, edge } of edges) {
     const touchesQuestion = edge.sourceUses.some(use => questionIds.has(use.id));
-    if ((step === 'teach_edges' && (!touchesQuestion || teaching(fact))) || (!touchesQuestion && !edge.sourceUses.some(use => ownedConcepts.has(use.id)))) continue;
+    const eligible = step === 'teach_edges'
+      ? touchesQuestion && !teaching(fact)
+      : touchesQuestion || edge.sourceUses.some(use => ownedConcepts.has(use.id));
+    if (!eligible) continue;
     const replacements = await available(async () => {
       const uses = new Map<string, KnowledgeSourceUse>();
       for (const use of edge.sourceUses) {
@@ -137,8 +145,7 @@ export default defineCommand({
   schema: { parse(input: unknown) {
     const value = record(input);
     fields(value, 'id', 'expectedRev', 'edgeIds', 'step');
-    const step = intakeGraphSteps.find(candidate => candidate === value.step);
-    if (!step) throw new Error('拍卷图谱同步步骤无效。');
+    const step = choice(value.step, intakeGraphSteps, '拍卷图谱同步步骤');
     return { id: pageId(value.id), expectedRev: revision(value.expectedRev), edgeIds: [...new Set(list(value.edgeIds).map(pageId))], step };
   } },
   async write(ctx, { id, expectedRev, edgeIds, step }) {

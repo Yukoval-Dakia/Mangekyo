@@ -5,8 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { loadStudioTestModule } from './modules.ts';
 import {
-  clarificationRegions, gatherLayeredExtraction, layeredExtractionDeriver, layeredExtractionSlot,
-  mergeLayeredSource, settleLayeredExtraction,
+  clarificationRegions, layeredExtractionDeriver, layeredExtractionSlot,
+  mergeLayeredSource,
 } from '../../../../modules/capture/views/extraction.ts';
 import { sourceBlocks } from '../../../../modules/capture/views/source.ts';
 import exerciseLayeredPaper from '../../../../modules/capture/samples/layered-paper-assessment.test.mjs';
@@ -15,7 +15,7 @@ import { numericQuestion } from '../../../../modules/content/samples/fixtures/qu
 
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { stableId } from '../../core/identity.ts';
+import { loadedDeriver, stableId } from '../../core/identity.ts';
 import { createCommandReadContext, SlotReadError } from '../../../../kernel/src/commands/reads.ts';
 import { gatherSnapshot } from '../../../../kernel/src/derivations/gather.ts';
 import { readEffectiveSlotVersion } from '../../../../kernel/src/derivations/revalidate.ts';
@@ -42,6 +42,8 @@ await withLearnerDatabase(learner, async db => {
     kind: 'input', effects: [], data: await read(context),
   }), purpose);
   const modules = await Promise.all(['capture', 'content', 'activity'].map(loadStudioTestModule));
+  const layered = loadedDeriver(modules[0], `${layeredExtractionDeriver}@capture-visual-v1`, layeredExtractionSlot);
+  const settleLayeredExtraction = (data, receipts) => layered.derive({ ...data, receipts });
   const hooks = createStudioCommandHooks();
   const withExtraction = (tx, purpose, base) => ({ ...base, async slot(ref, options) {
     if (ref.type !== layeredExtractionSlot || options.mode !== 'following') return base.slot(ref, options);
@@ -89,14 +91,14 @@ await withLearnerDatabase(learner, async db => {
       assert.equal(reply.kind, 'done');
       receipts.push({ ownerId: sealed.id, request, state: 'done', result: reply.result });
     }
-    const outcome = settle(sealed, receipts);
+    const outcome = await settle(sealed, receipts);
     assert.equal((await submitCandidate(db, work, policy, sealed.id, outcome, hooks)).kind, 'effective');
     return { sealed, outcome };
   }
 
   const extract = (key, blocks, originals, { inspect, authorize, settle = settleLayeredExtraction } = {}) =>
     publish(layeredExtractionSlot, key.target.id, layeredExtractionDeriver, {
-      plan: ctx => gatherLayeredExtraction(ctx, key),
+      plan: ctx => layered.gather(ctx, key),
       inspect,
       invoke: ({ input, stepKey }) => {
         assert.deepEqual(input.originals, originals);
@@ -110,12 +112,12 @@ await withLearnerDatabase(learner, async db => {
   const fixture = { db, learner, stableId, send, sendCompanion, assert, snapshot, read, current, hooks, gatherValue, publish, extract,
     proposeExtraction, confirmExtraction, captureBlock, ingestVisual, jpeg, numericQuestion,
     content: modules.find(module => module.definition.name === 'content') };
-  await run(fixture);
+  await run(fixture, settleLayeredExtraction);
   await exerciseLayeredPaper(fixture);
   await exerciseTextbook(fixture, handle.decideProposal);
 }, { postgres: Boolean(connectionString), connectionString });
 
-async function run({ send, read, current, gatherValue, extract, ingestVisual, proposeExtraction, confirmExtraction }) {
+async function run({ send, read, current, gatherValue, extract, ingestVisual, proposeExtraction, confirmExtraction }, settleLayeredExtraction) {
   const firstPage = hex => jpeg('page.jpg', 'accept:' + hex, hex);
   const originals = [firstPage('f')];
   const base = stableId('capture-pg-fixture');
@@ -150,7 +152,8 @@ async function run({ send, read, current, gatherValue, extract, ingestVisual, pr
   });
   const [effect] = sealed.plan.effects;
   const forged = captureBlock('unknown', { ...unknowable.body, status: 'known', text: '猜测', author: 'learner', sticky: true });
-  assert.equal(settleLayeredExtraction(sealed.plan.data, [{request:effect,state:'done',result:{version:effect.stepKey,blocks:[forged]}}]).kind, 'unknown');
+  const forgedReceipt = { request: effect, state: 'done', result: { version: effect.stepKey, blocks: [forged] } };
+  assert.equal((await settleLayeredExtraction(sealed.plan.data, [forgedReceipt])).kind, 'unknown');
   assert.equal((await current(learnerId)).ref.rev,1);
   assert.equal(mergeLayeredSource(await current(learnerId),outcome).source.unit.blocks.length,blocks.length);
   const layeredIssue = paperIssuance({source:targetKey.target,epoch:targetKey.accessEpoch,layout:{lines:10,columns:16},
@@ -322,8 +325,8 @@ async function run({ send, read, current, gatherValue, extract, ingestVisual, pr
   const wrongPage = {...unknowable.body.crop_ref,page:2};
   const legacyBlocks = [unknowable, captureBlock('invalid-page',{...unknowable.body,crop_ref:wrongPage}),
     captureBlock('child-of-invalid',unknowable.body,0,'invalid-page')];
-  const previous = await extract(key,legacyBlocks,photo,{settle(plan,receipts) {
-    assert.equal(settleLayeredExtraction(plan,receipts).kind,'unknown');
+  const previous = await extract(key,legacyBlocks,photo,{async settle(plan,receipts) {
+    assert.equal((await settleLayeredExtraction(plan, receipts)).kind,'unknown');
     return {kind:'value',value:{basis:plan.basis,originals:photo,blocks:sourceBlocks(legacyBlocks,'paper-return',photo)}};
   }});
   const legacySource = await current(source);

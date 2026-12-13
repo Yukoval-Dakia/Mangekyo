@@ -15,7 +15,7 @@ import {
   vocabImportMedia,
   vocabMediaCountLimit,
 } from './anki.ts';
-import { importVocabDeckInput } from '../../modules/content/views/vocab-deck.ts';
+import importVocabDeck from '../../modules/content/commands/import-vocab-deck.ts';
 
 const sep = '\x1f';
 function buildSqlite(setup: (db: DatabaseSync) => void): Buffer {
@@ -192,7 +192,7 @@ it('maps IELTS/ECDICT fields (Word/UK/Audio/JianMin/WordRoot/LiJu/List), strips 
   expect(result.entries[1]).toMatchObject({ head: 'reunion', phonetic: "[ri:'ju:njən]", gloss: '家人团聚' });
   expect(result.entries[2]).toMatchObject({ head: 'enable', phonetic: '[ɪˈneɪ.bəl]', gloss: '使能够访问' });
   const { manifest } = vocabImportMedia(result.media);
-  expect(() => importVocabDeckInput({
+  expect(() => importVocabDeck.schema.parse({
     deckId: '01ARZ3NDEKTSV4RRFFQ69G5FAV', title: result.deckName, lang: result.lang,
     enabled: true, entries: result.entries, media: manifest,
   })).not.toThrow();

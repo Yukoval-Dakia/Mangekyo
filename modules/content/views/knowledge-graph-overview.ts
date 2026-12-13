@@ -4,7 +4,8 @@ import {
 } from '@mangekyo/kernel';
 import { AssetBasisError, assetSummary, assetType, checkTextbookBasis, parseAsset } from './asset-contract.ts';
 import { addSetValue, getOrInit } from './content-guard.ts';
-import { evolveGraphCommand, parseCreateKnowledgeEntity, parseGraphEvolution, parseMergeKnowledgeEntity } from './graph-evolution.ts';
+import { parseCreateKnowledgeEntity } from '../facts/knowledge-entity/proposal.ts';
+import { evolveGraphCommand, mergeEntityCommand, projectGraphEvolution } from './graph-evolution.ts';
 import {
   createKnowledgeEdgeCommand, knowledgeEdgeLabels, knowledgeEdgeType, knowledgeEndpointKind,
   openKnowledgeWalkEdge, parseEdgeEvidence, parseEdgeWrite, readKnowledgeUse, verifyKnowledgeEdgeProposal, workspaceEntryType,
@@ -45,12 +46,10 @@ export type KnowledgeGraphEdge = {
   readonly verified: boolean; readonly verificationMethod: string | null; readonly confidence: number | null;
   readonly sourceRefs: readonly KnowledgeSourceUse[]; readonly motifBridge?: KnowledgeMotifBridge;
 };
-export type KnowledgeGraphProposalAction = { readonly method: 'POST'; readonly path: string; readonly body: Record<string, unknown> };
 export type KnowledgeGraphProposal = {
   readonly proposalId: string; readonly commandType: string; readonly status: 'pending'; readonly createdTick: Tick;
   readonly summary: string; readonly edgeKind?: KnowledgeEdgeKind; readonly scope?: string;
   readonly fromId?: FactId; readonly fromTitle?: string; readonly toId?: FactId; readonly toTitle?: string; readonly targetId?: FactId;
-  readonly actions?: { readonly accept?: KnowledgeGraphProposalAction; readonly reject?: KnowledgeGraphProposalAction };
 };
 export type QuestionConceptLink = {
   readonly questionId: FactId; readonly questionRev: Revision; readonly conceptId: FactId;
@@ -66,7 +65,6 @@ export type KnowledgeGraphResponse = {
 };
 
 const createEntityCommand = 'content.createKnowledgeEntity';
-const mergeEntityCommand = 'content.mergeKnowledgeEntity';
 export const graphProposalCommands = [createKnowledgeEdgeCommand, evolveGraphCommand, createEntityCommand, mergeEntityCommand] as const;
 const graphProposalCommandSet: ReadonlySet<string> = new Set(graphProposalCommands);
 const defaultUnknownMastery: KnowledgeGraphMastery = { status: 'unknown', retrievability: null, independentCount: 0, basisRefs: [], reason: 'no-independent-evidence' };
@@ -292,37 +290,18 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
       const [fromFact, toFact] = [lookup(edge.from.sourceUse), lookup(edge.to.sourceUse)];
       if (!fromFact || !toFact || knowledgeEndpointKind(fromFact) !== edge.from.kind || knowledgeEndpointKind(toFact) !== edge.to.kind) return;
       const [fromTitle, toTitle] = [factTitle(fromFact), factTitle(toFact)];
-      const action = (decision: 'accept' | 'reject'): KnowledgeGraphProposalAction =>
-        ({ method: 'POST', path: `/api/workspace/relations/proposals/${proposalId}`, body: { decision } });
       pendingProposals.push({
         ...base, edgeKind: edge.kind, scope: edge.scope,
         fromId: canonicalId(fromFact.ref.id), fromTitle, toId: canonicalId(toFact.ref.id), toTitle,
         summary: `${fromTitle} 与 ${toTitle}（${knowledgeEdgeLabels[edge.kind]}）`,
-        actions: { accept: action('accept'), reject: action('reject') },
       });
     } else if (commandType === createEntityCommand) {
       const { id, sources, entity } = parseCreateKnowledgeEntity(input);
       if (!await sourcesOk(sources)) return;
       pendingProposals.push({ ...base, targetId: id, summary: `新建概念：${entity.canonicalName}` });
     } else {
-      const change = commandType === mergeEntityCommand ? parseMergeKnowledgeEntity(input) : parseGraphEvolution(input);
-      const current = async (id: FactId, rev: Revision) => {
-        const { snapshot, entity, redirects } = await openKnowledgeEntity(access.read, id);
-        return !redirects.length && snapshot.ref.rev === rev ? { id: snapshot.ref.id, title: entity.canonicalName } : undefined;
-      };
-      const target = current(change.id, change.expectedRev);
-      if ('into' in change) {
-        const [from, to] = await Promise.all([target, current(change.into, change.targetRev)]);
-        if (!from || !to) return;
-        const summary = `合并概念：${from.title} → ${to.title}`;
-        pendingProposals.push({ ...base, fromId: from.id, fromTitle: from.title, toId: to.id, toTitle: to.title, summary });
-        return;
-      }
-      const node = await target;
-      if (!node) return;
-      for (const child of change.children) for (const use of child.sources) await readKnowledgeUse(access, use);
-      const summary = `拆分概念：${node.title} → ${change.children.map(c => c.entity.canonicalName).join('、')}`;
-      pendingProposals.push({ ...base, targetId: node.id, summary });
+      const proposal = await projectGraphEvolution(access, commandType, input);
+      if (proposal) pendingProposals.push({ ...base, ...proposal });
     }
   }, error => error instanceof Error && /无效|缺少|冲突|合并|拆分/.test(error.message));
 

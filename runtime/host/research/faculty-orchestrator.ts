@@ -33,7 +33,7 @@ import {
 } from '@mangekyo/module-companion/views/orchestrator-watch';
 import { blackboardEntryType, dismissalIsActive, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
 import {
-  directiveMatchesEvent, manageStandingDirectiveCommand, parseStandingDirectiveInput, standingDirective,
+  directiveMatchesEvent, manageStandingDirectiveCommand, standingDirective,
   standingDirectiveType, type StandingDirective,
 } from '@mangekyo/module-companion/views/standing-directive';
 import { openWitness } from '@mangekyo/module-learner/views/memory-evidence';
@@ -47,7 +47,7 @@ import {
   clientRequest, confirmedEndpointCall, isRequestError, requestError, resolveAuthorizedProvider, runAuthorizedModelRoute,
 } from '../core/endpoint-kit.ts';
 import { runDurableEndpointEffect } from '../core/http-kit.ts';
-import { stableId, studioHost, studioLearner, ulidExact } from '../core/identity.ts';
+import { loadedCommandSchema, stableId, studioHost, studioLearner, ulidExact } from '../core/identity.ts';
 import { readPlaybookEvidence } from '../knowledge/learner-context.ts';
 import type { FacultyDraft, FacultyReviewPort } from './faculty-artifacts.ts';
 import { dispatchFacultySignals } from './faculty-signals.ts';
@@ -795,7 +795,9 @@ export function openStandingMandates(db: Db, companion: LoadedModule) {
       const requestId = clientRequest(input.requestId);
       const id = input.action === 'create' ? kernelStableId('standing-directive', host.learner, requestId) : input.id;
       let parsed: Json;
-      try { parsed = parseStandingDirectiveInput({ ...input, id }) as Json; } catch (error) {
+      try {
+        parsed = loadedCommandSchema(companion, manageStandingDirectiveCommand).schema.parse({ ...input, id }) as Json;
+      } catch (error) {
         throw requestError(400, error instanceof Error ? error.message : '长期嘱托格式无效。');
       }
       return command({

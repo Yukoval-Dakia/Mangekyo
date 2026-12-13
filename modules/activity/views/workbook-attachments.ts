@@ -1,7 +1,9 @@
 import { parseFactRevisionBasis, type FactId, type FactRevisionBasis, type FactSnapshot, type ReadContext, type Revision } from '@mangekyo/kernel';
 import sourceFact from '@mangekyo/module-capture/facts/source';
-import { storagePurpose } from './library-values.ts';
-import { QUESTION_ID_PATTERN, REQUEST_ID_PATTERN, allowsPurpose, isInt32Revision, memoAsync, openAttachmentReader, openFactOrNull, optionalRecord, parseUniqueList, tryFactId, tryOr } from './validation.ts';
+import {
+  QUESTION_ID_PATTERN, REQUEST_ID_PATTERN, isInt32Revision, memoAsync, openAttachmentReader,
+  openFactOrNull, optionalRecord, parseUniqueList, tryFactId, tryOr,
+} from './validation.ts';
 
 const workbookAttachmentScopes = ['inherit', 'once'] as const;
 export type WorkbookAttachmentScope = (typeof workbookAttachmentScopes)[number];
@@ -11,20 +13,17 @@ export type WorkbookAttachmentMimeType = (typeof workbookAttachmentMimeTypes)[nu
 export const workbookAttachmentFileLimit = 10 * 1024 * 1024;
 const perQuestionLimit = 8;
 const totalLimit = 64;
-const assessmentPurpose = 'workbook-assessment';
-const researchPurpose = 'background-research';
 const extensionByMimeType: Record<WorkbookAttachmentMimeType, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 
-class WorkbookAttachmentError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+export class WorkbookAttachmentError extends Error {
+  constructor(readonly reason: 'invalid' | 'oversize' | 'media' | 'denied' | 'changed', message: string) { super(message); }
 }
 export class WorkbookAttachmentMediaError extends WorkbookAttachmentError {
-  constructor(message: string) { super(415, message); }
+  constructor(message: string) { super('media', message); }
 }
-function fail(status: number, message: string): never {
-  throw new WorkbookAttachmentError(status, message);
+function invalid(message: string): never {
+  throw new WorkbookAttachmentError('invalid', message);
 }
-export const workbookAttachmentErrorStatus = (error: unknown): number | null => error instanceof WorkbookAttachmentError ? error.status : null;
 
 type WorkbookAttachmentRef = { readonly originalId: FactId; readonly rev: Revision };
 export type WorkbookQuestionAttachments = Record<string, readonly WorkbookAttachmentRef[]>;
@@ -35,7 +34,6 @@ export type WorkbookAttachmentUploadInput<TBytes extends Uint8Array = Uint8Array
 type WorkbookAttachmentView = { readonly originalId: FactId; readonly rev: Revision; readonly url: string; readonly available: boolean };
 export type WorkbookQuestionAttachmentViews = Record<string, readonly WorkbookAttachmentView[]>;
 export type WorkbookAttachmentEvidence = Omit<WorkbookAttachmentView, 'available'> & { readonly mimeType: WorkbookAttachmentMimeType };
-export type WorkbookAttachmentUploadReceipt = WorkbookAttachmentEvidence & { readonly scope: WorkbookAttachmentScope };
 
 export const workbookAttachmentUrl = (originalId: FactId): string => `/api/materials/${originalId}/original`;
 const isMimeType = (value: unknown): value is WorkbookAttachmentMimeType => typeof value === 'string' && (workbookAttachmentMimeTypes as readonly string[]).includes(value);
@@ -46,8 +44,8 @@ const attachmentSignatures: readonly (readonly [WorkbookAttachmentMimeType, read
 ];
 
 export function detectWorkbookAttachmentMimeType(bytes: Uint8Array, declaredType?: unknown): WorkbookAttachmentMimeType {
-  if (!bytes.byteLength) fail(400, '请选择要上传的图片。');
-  if (bytes.byteLength > workbookAttachmentFileLimit) fail(413, '单题图片不能超过 10 MB。');
+  if (!bytes.byteLength) invalid('请选择要上传的图片。');
+  if (bytes.byteLength > workbookAttachmentFileLimit) throw new WorkbookAttachmentError('oversize', '单题图片不能超过 10 MB。');
   const detected = attachmentSignatures.find(([mime, sig]) =>
     matchesBytes(bytes, 0, sig) && (mime !== 'image/webp' || matchesBytes(bytes, 8, [0x57, 0x45, 0x50, 0x50])))?.[0];
   if (!detected) throw new WorkbookAttachmentMediaError('只支持 PNG、JPEG 或 WebP 图片。');
@@ -62,57 +60,46 @@ export function detectWorkbookAttachmentMimeType(bytes: Uint8Array, declaredType
 
 const optPatternField = (value: unknown, pattern: RegExp, msg: string): string | undefined => {
   if (value === undefined || value === '') return undefined;
-  if (typeof value !== 'string' || !pattern.test(value)) fail(400, msg);
+  if (typeof value !== 'string' || !pattern.test(value)) invalid(msg);
   return value;
 };
 
-export function prepareWorkbookAttachmentUpload(input: WorkbookAttachmentUploadInput & { readonly generatedRequestId: string }) {
+export function prepareWorkbookAttachmentUpload(input: WorkbookAttachmentUploadInput) {
   const mimeType = detectWorkbookAttachmentMimeType(input.bytes, input.declaredType);
   const rawScope = input.scope === undefined || input.scope === '' ? 'inherit' : input.scope;
-  if (rawScope !== 'inherit' && rawScope !== 'once') fail(400, '附件用途范围只支持 inherit 或 once。');
+  if (rawScope !== 'inherit' && rawScope !== 'once') invalid('附件用途范围只支持 inherit 或 once。');
   const scope: WorkbookAttachmentScope = rawScope;
   const itemId = optPatternField(input.itemId, QUESTION_ID_PATTERN, '题目标识无效。');
-  const requestId = optPatternField(input.requestId, REQUEST_ID_PATTERN, '请求标识无效。') ?? input.generatedRequestId;
+  const requestId = optPatternField(input.requestId, REQUEST_ID_PATTERN, '请求标识无效。');
   const leaf = (typeof input.filename === 'string' ? input.filename : '').replace(/\\/g, '/').split('/').at(-1) ?? '';
   const name = leaf.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 180).toWellFormed() || `question-photo.${extensionByMimeType[mimeType]}`;
   return {
     requestId, ...(itemId ? { itemId } : {}), scope, mimeType, name,
     title: itemId ? `单题作答照片 ${itemId}` : '单题作答照片', size: input.bytes.byteLength,
-    purpose: scope === 'once' ? [storagePurpose, assessmentPurpose] : [storagePurpose, assessmentPurpose, researchPurpose],
   };
 }
-
-export const buildWorkbookAttachmentSourceEnvelope = (input: {
-  readonly originalId: FactId; readonly paperId: FactId; readonly itemId?: string; readonly scope: WorkbookAttachmentScope;
-  readonly name: string; readonly title: string; readonly mimeType: WorkbookAttachmentMimeType; readonly size: number; readonly sha256: string; readonly recordedAt: string;
-}) => ({
-  kind: 'photo' as const, retentionPolicy: 'retained' as const, occurredAt: null, recordedAt: input.recordedAt,
-  originals: [{ blobRef: input.originalId, name: input.name, mediaType: input.mimeType, size: input.size, sha256: input.sha256 }],
-  unit: { kind: 'capture' as const, title: input.title, blocks: [] },
-  workbookAttachment: { paperId: input.paperId, ...(input.itemId === undefined ? {} : { itemId: input.itemId }), scope: input.scope },
-});
 
 export function parseWorkbookQuestionAttachments(value: unknown): WorkbookQuestionAttachments | undefined {
   if (value === undefined) return undefined;
   const row = optionalRecord(value);
-  if (!row) fail(400, '单题附件格式无效。');
+  if (!row) invalid('单题附件格式无效。');
   const parsed: WorkbookQuestionAttachments = {};
   let total = 0;
   for (const [questionId, rawEntries] of Object.entries(row)) {
-    if (!QUESTION_ID_PATTERN.test(questionId) || !Array.isArray(rawEntries)) fail(400, '单题附件题位或列表格式无效。');
+    if (!QUESTION_ID_PATTERN.test(questionId) || !Array.isArray(rawEntries)) invalid('单题附件题位或列表格式无效。');
     if (!rawEntries.length) continue;
-    if (rawEntries.length > perQuestionLimit) fail(400, `单题最多附带 ${perQuestionLimit} 张图片。`);
+    if (rawEntries.length > perQuestionLimit) invalid(`单题最多附带 ${perQuestionLimit} 张图片。`);
     const seen = new Set<string>();
     parsed[questionId] = rawEntries.map(rawEntry => {
       const entry = optionalRecord(rawEntry);
-      if (!entry) fail(400, '单题附件条目必须是 {originalId, rev}。');
+      if (!entry) invalid('单题附件条目必须是 {originalId, rev}。');
       const { originalId: rawId, rev: rawRev, ...extra } = entry;
-      if (Object.keys(extra).length > 0 || typeof rawId !== 'string' || !isInt32Revision(rawRev)) fail(400, '单题附件原件标识或版本无效。');
+      if (Object.keys(extra).length > 0 || typeof rawId !== 'string' || !isInt32Revision(rawRev)) invalid('单题附件原件标识或版本无效。');
       const originalId = tryFactId(rawId);
-      if (!originalId) fail(400, '单题附件原件标识无效。');
-      if (seen.has(originalId)) fail(400, '同一题不能重复绑定同一张原件。');
+      if (!originalId) invalid('单题附件原件标识无效。');
+      if (seen.has(originalId)) invalid('同一题不能重复绑定同一张原件。');
       seen.add(originalId);
-      if (++total > totalLimit) fail(400, `单次交卷最多附带 ${totalLimit} 张图片。`);
+      if (++total > totalLimit) invalid(`单次交卷最多附带 ${totalLimit} 张图片。`);
       return { originalId, rev: rawRev };
     });
   }
@@ -123,19 +110,19 @@ export function parseWorkbookAttemptBasis(value: unknown): readonly FactRevision
   if (value === undefined) return undefined;
   const entries = parseUniqueList(
     value, totalLimit, parseFactRevisionBasis, entry => entry.id,
-    () => new WorkbookAttachmentError(400, '作答附件依据格式无效。'),
-    () => new WorkbookAttachmentError(400, '作答附件依据包含重复原件。'),
+    () => new WorkbookAttachmentError('invalid', '作答附件依据格式无效。'),
+    () => new WorkbookAttachmentError('invalid', '作答附件依据包含重复原件。'),
   );
   return entries.length ? entries : undefined;
 }
 
 export const checkWorkbookQuestionAttachments = (questionIds: ReadonlySet<string>, attachments: WorkbookQuestionAttachments | undefined): void => {
-  if (attachments && Object.keys(attachments).some(id => !questionIds.has(id))) fail(400, '单题附件题位与这份试卷不匹配。');
+  if (attachments && Object.keys(attachments).some(id => !questionIds.has(id))) invalid('单题附件题位与这份试卷不匹配。');
 };
 export const checkWorkbookAttachmentsBasis = (attachments: WorkbookQuestionAttachments | undefined, basis: readonly FactRevisionBasis[] | undefined): void => {
   if (!attachments) return;
   const byId = new Map((basis ?? []).map(entry => [entry.id, entry]));
-  if (Object.values(attachments).flat().some(e => byId.get(e.originalId)?.rev !== e.rev)) fail(400, '归档作答缺少单题附件对应的依据。');
+  if (Object.values(attachments).flat().some(e => byId.get(e.originalId)?.rev !== e.rev)) invalid('归档作答缺少单题附件对应的依据。');
 };
 export const uniqueWorkbookAttachmentIds = (attachments: WorkbookQuestionAttachments | undefined): FactId[] =>
   attachments ? [...new Set(Object.values(attachments).flat().map(e => e.originalId))].sort() : [];
@@ -153,27 +140,6 @@ export function parseWorkbookAttachmentSource(
       !isMimeType(original.mediaType) || !binding || binding.paperId !== paperId ||
       (questionId !== undefined && binding.itemId !== undefined && binding.itemId !== questionId)) return null;
   return { mimeType: original.mediaType, scope: binding.scope };
-}
-
-export async function authorizeWorkbookSubmissionAttachments(
-  ctx: { readonly learner: string; readonly read: Pick<ReadContext, 'fact'> }, paperId: FactId,
-  attachments: WorkbookQuestionAttachments | undefined, requiredPurposes: readonly string[],
-): Promise<readonly FactRevisionBasis[] | undefined> {
-  if (!attachments) return undefined;
-  const basisById = new Map<FactId, FactRevisionBasis>();
-  for (const [questionId, entries] of Object.entries(attachments)) {
-    for (const entry of entries) {
-      const snapshot = await ctx.read.fact(entry.originalId, { mode: 'following' });
-      if (snapshot.ref.learner !== ctx.learner) fail(403, '单题附件不属于当前学习者。');
-      if (snapshot.ref.rev !== entry.rev) fail(409, '单题图片原件版本或权限已变更，请重新上传后再交卷。');
-      if (!parseWorkbookAttachmentSource(snapshot, paperId, questionId)) fail(409, '所选原件不是本题有效的图片附件。');
-      if (requiredPurposes.some(req => !allowsPurpose(snapshot.purpose, req))) fail(403, '单题图片原件缺少本次作答所需的用途授权。');
-      const existing = basisById.get(entry.originalId);
-      if (existing && (existing.rev !== entry.rev || existing.epoch !== snapshot.accessEpoch)) fail(409, '同一原件在本次提交中的版本不一致。');
-      basisById.set(entry.originalId, { id: entry.originalId, rev: entry.rev, epoch: snapshot.accessEpoch });
-    }
-  }
-  return [...basisById.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
 type AttachmentAttemptLike = { readonly paperId: string; readonly questionAttachments?: WorkbookQuestionAttachments; readonly basis?: readonly FactRevisionBasis[] };
@@ -209,29 +175,6 @@ export async function projectWorkbookAttemptAttachments(
     count += items.length;
   }
   return count > 0 ? projected : undefined;
-}
-
-function formTextField(form: FormData, field: string): string | undefined {
-  const values = form.getAll(field);
-  if (!values.length) return undefined;
-  if (values.length !== 1 || typeof values[0] !== 'string') fail(400, `表单字段无效或重复：${field}`);
-  return values[0];
-}
-
-export async function parseWorkbookAttachmentMultipart(rawBody: Uint8Array, contentType: string | undefined, headerWatermark?: string) {
-  if (contentType?.split(';')[0]?.trim().toLowerCase() !== 'multipart/form-data') throw new WorkbookAttachmentMediaError('需要 multipart/form-data 请求。');
-  let form: FormData;
-  try { form = await new Response(new Uint8Array(rawBody), { headers: { 'Content-Type': contentType } }).formData(); }
-  catch { fail(400, '文件表单无法读取。'); }
-  const file = form.get('file');
-  if (!file || typeof file === 'string' || form.getAll('file').length !== 1) fail(400, '请选择一张图片。');
-  const [itemId, requestId, scope] = [formTextField(form, 'itemId'), formTextField(form, 'requestId'), formTextField(form, 'scope')];
-  const deletionWatermark = formTextField(form, 'deletionWatermark') ?? headerWatermark;
-  return {
-    bytes: new Uint8Array(await file.arrayBuffer()), filename: file.name, declaredType: file.type,
-    ...(itemId === undefined ? {} : { itemId }), ...(requestId === undefined ? {} : { requestId }),
-    ...(scope === undefined ? {} : { scope }), ...(deletionWatermark === undefined ? {} : { deletionWatermark }),
-  };
 }
 
 export const workbookAttachmentRecordedAt = (fact: FactSnapshot): string | null => tryOr(() => sourceFact.schema.parse(fact.value).recordedAt) ?? null;

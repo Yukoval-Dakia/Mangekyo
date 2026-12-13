@@ -1,11 +1,9 @@
-import type { JsonObject } from '@mangekyo/kernel';
 import { resolveCampaignArc, type CampaignArcInput, type CampaignArcState, type DormantScope, type ExamMilestone } from './campaign-arc.ts';
 import { evaluateCapacityLedger, type CapacityLedgerInput, type CapacityLedgerResult, type SubjectCapacityInput } from './capacity-ledger.ts';
 import { computeSchoolPulse, type RecentSchoolIngest, type SchoolPulseInput, type SchoolPulseResult } from './school-pulse.ts';
 import { createEmptyTriagePolicy, getStrategicBlankScopeIds, proposeStopLossTriage, type StopLossTriageProposal, type TopicYieldObservation, type TriagePolicy } from './triage-policy.ts';
-import { asRecord, object } from './validation.ts';
+import { asRecord } from './validation.ts';
 
-export const strategicFactSchema = { parse: (value: unknown) => object(value) as JsonObject };
 export class StrategicInputError extends Error {}
 export const alignmentDecisionType = 'plan.alignmentDecision';
 export const MAX_YEARLY_ALIGNMENT_CARDS = 8;

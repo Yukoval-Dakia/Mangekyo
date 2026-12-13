@@ -1,9 +1,21 @@
 import { defineCommand, factId, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
+import { vocabCue } from '../facts/vocabulary/cue.ts';
+import { normalizeWord, record, text } from '../facts/vocabulary/fields.ts';
 import {
-  declareVocabCueCommand, materialText, textMaterialType, vocabCue, vocabCueDeclareInput,
+  declareVocabCueCommand, materialText, textMaterialType,
   vocabCueFactId, vocabCuePurpose, vocabCueType,
 } from '../views/vocab-cue-values.ts';
 import { wordAt } from '../views/vocab-cue.ts';
+
+// 撤回只需要材料和词形，认识或卡读必须绑定版本和偏移。
+function vocabCueDeclareInput(input: unknown) {
+  const value = record(input);
+  const state = value.state;
+  if (state !== 'known' && state !== 'stuck' && state !== 'cleared') throw new Error('请选择认识、卡住或撤回标记。');
+  const word = normalizeWord(value.word);
+  if (state === 'cleared') return { word, state: 'cleared' as const, materialId: text(value.materialId, '材料标识', 40) };
+  return { ...vocabCue(value), state } as const;
+}
 
 export default defineCommand({
   type: declareVocabCueCommand,

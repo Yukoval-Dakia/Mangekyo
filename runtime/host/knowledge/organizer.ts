@@ -12,12 +12,11 @@ import {
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { readGoal, readTasks } from '@mangekyo/module-activity/views/learning-overview';
 import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
-import { organizerNoteType, prepareOrganizerNote } from '@mangekyo/module-activity/views/organizer-values';
-import { organizerNoteView } from '@mangekyo/module-activity/views/organizer-note';
+import { organizerNoteType, organizerNoteView } from '@mangekyo/module-activity/views/organizer-note';
 import { isSourceFactId, parseLearningReference, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import { allowsPurpose, tryOr } from '@mangekyo/module-activity/views/validation';
 import {
-  capturedPaperPlanning, collectPendingCorrectionSources, factSubmittedAt, todayCompletion, todayPaper, todaySettings,
+  capturedPaperPlanning, collectPendingCorrectionSources, factSubmittedAt, todayCompletion, todayPaper,
   visibleIntakeRepractice,
 } from '@mangekyo/module-activity/views/today-values';
 import { studyRecordType, studyTurnType, submitOfflinePack } from '@mangekyo/module-activity/views/turn-values';
@@ -38,42 +37,37 @@ import { projectFirstCut, sourceGapCutInputForMaterial } from '@mangekyo/module-
 import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs } from '@mangekyo/module-content/views/workspace-slice';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
-import { readVocabPracticeWords, type MemorizeCognitionDerive } from '@mangekyo/module-learner/views/memorize-read';
+import { projectVocabSchedule, readVocabPracticeWords, readVocabScheduleEvidence } from '@mangekyo/module-learner/views/memorize-read';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
 import {
   completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef,
 } from '@mangekyo/module-learner/views/vocab-rehearsal';
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '@mangekyo/module-plan/views/asymmetric-recipe';
-import { applyCampaignPhaseGate } from '@mangekyo/module-plan/views/campaign-arc';
 import { projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnReceipt } from '@mangekyo/module-plan/views/campaign-and-micro';
 import type { GatherContext, Tick } from '@mangekyo/kernel';
 import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
 import todaySlot from '@mangekyo/module-plan/slots/today';
-import { deriveExamTaper, examTaperReviewTopics, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
+import { deriveExamTaper, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
 } from '@mangekyo/module-plan/views/offline-deliverables';
-import { openPack } from '@mangekyo/module-plan/views/offline-pack';
+import { checkPack, openPack } from '@mangekyo/module-plan/views/offline-pack';
 import {
-  mergePackCandidatesWithCompletion, parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput,
+  hasAnxiousSession, mergePackCandidatesWithCompletion, mergeStableTopics, projectOfflineExamTopics, projectOfflineTopics,
 } from '@mangekyo/module-plan/views/organizer-slice';
-import { createOrganizerTask, setOrganizerTaskDone } from '@mangekyo/module-plan/views/organizer-task-values';
-import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '@mangekyo/module-plan/views/rules';
-import { applyRoamMode, isRoamModeActive } from '@mangekyo/module-plan/views/school-copilot';
-import { applySchoolPulseRelief } from '@mangekyo/module-plan/views/school-pulse';
+import ruleFact from '@mangekyo/module-plan/facts/rule';
+import { planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '@mangekyo/module-plan/views/rules';
+import { extractTodaySignalsFromC5, type TodayC5Signals } from '@mangekyo/module-plan/views/today-c5-signals';
 import {
-  extractTodaySignalsFromC5, filterCandidatesByC5Refusals, matchesC5Refusal, type TodayC5Signals,
-} from '@mangekyo/module-plan/views/today-c5-signals';
-import {
-  applyMicroFilter, buildTodayContinuity, collectTrackCompletionFromFact, projectTodayCopilotExtras, projectTodayTrackAllocation,
+  buildTodayContinuity, collectTrackCompletionFromFact, projectTodayCopilotExtras, projectTodayTrackAllocation,
   resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
 } from '@mangekyo/module-plan/views/today-extras';
 import {
   planTodayDeriver as todayName, projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates,
-  todayDuration, type PlanCandidate, type TodayInput, type planToday,
+  projectTodayCandidates, todayDuration, type PlanCandidate, type TodayInput, type TodayPlan,
 } from '@mangekyo/module-plan/views/today';
-import { applyTriageToCandidates } from '@mangekyo/module-plan/views/triage-policy';
+import { integer } from '@mangekyo/module-plan/views/validation';
 import {
   countStabilizedMicrocardsByDrip, type MicroDrillProgressRecord,
 } from '@mangekyo/module-plan/views/micro-drill';
@@ -81,6 +75,7 @@ import { projectVocabDeckPractice } from '@mangekyo/module-plan/views/vocab-deck
 import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehearsal';
 import { buildSteadyStateNote } from '@mangekyo/module-plan/views/transfer-bridge';
 import { retrievalContentOrder, retrieveStudioContext } from './studio-retrieval.ts';
+import { prepareOrganizerNote, todaySettings } from '../core/activity-requests.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import {
@@ -114,20 +109,46 @@ function collectExamReturn(receipts: PostExamReturnReceipt[], fact: FactSnapshot
     originalHref: captured ? `/api/materials/${id}/original` : `/materials/saved/${id}`,
   });
 }
-const hasAnxiousSession = (rules: readonly PlanRule[], day: string, at: string) =>
-  rules.some(r => r.kind === 'session' && r.condition === 'anxious' && r.date === day && r.expiresAt > at);
 const recallTopic: Readonly<Record<PlanCandidate['kind'], string>> = {
   review: '复习巩固', probe: '诊断练习', counterexample: '反例辨析',
   exam: '试卷复盘', recovery: '薄弱点补救', lesson: '新课预习',
 };
 
 let sharedOrganizerPythonHost: PythonDeriverHost | undefined;
-const deriveOrganizerCognition: MemorizeCognitionDerive = async slice => {
-  const result = await (sharedOrganizerPythonHost ??= createPythonDeriverHost()).derive('learner/cognition@6.1', slice, {
-    priorBundle: 'shipped',
-  });
-  return result.kind === 'ok' && result.outcome.kind === 'value' ? (result.outcome.value as CognitionOutput) : null;
-};
+const organizerPythonHost = () => sharedOrganizerPythonHost ??= createPythonDeriverHost();
+
+export async function readVocabSchedules(tx: ReadTransaction, asOf: string, engine = organizerPythonHost) {
+  const evidence = await readVocabScheduleEvidence(tx, asOf);
+  let output: CognitionOutput | null = null;
+  if (evidence) {
+    try {
+      const result = await engine().derive('learner/cognition@6.1', evidence.slice, { priorBundle: 'shipped' });
+      if (result.kind === 'ok' && result.outcome.kind === 'value') output = result.outcome.value as CognitionOutput;
+    } catch {
+      // 引擎不可用时仍按同一快照里的最后一次作答排程。
+    }
+  }
+  return projectVocabSchedule(evidence, output);
+}
+
+export function nodePracticeRequest(input: Record<string, unknown>, nodeId: string) {
+  const { requestId, count, durationMinutes } = input;
+  if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(requestId)) return { error: '抽题请求标识无效。' };
+  if (count !== undefined && (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 || count > 5)) return { error: '抽题数量须为 1 到 5。' };
+  if (durationMinutes !== undefined && (
+    typeof durationMinutes !== 'number' || !Number.isSafeInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 240
+  )) {
+    return { error: '练习时长无效。' };
+  }
+  const canonicalId = stableId('graph-quick-paper', nodeId, requestId, String(count), String(durationMinutes));
+  return { canonicalId, count, durationMinutes, paperIds: [canonicalId, requestId].map(key => stableId('workbook-paper', key)) };
+}
+
+function parseOfflinePackSubmit(input: Record<string, unknown>) {
+  if (input.actor !== undefined || input.consent !== 'teaching') throw new Error('请确认保存本次学习记录。');
+  const idOfPack = typeof input.id === 'string' ? input.id : '';
+  return checkPack(idOfPack, integer(input.rev, 1, 2147483647), integer(input.choice, 0, 2147483647));
+}
 
 export function translateOrganizerError(error: unknown): Error {
   if (isRequestError(error)) return error as Error;
@@ -142,19 +163,15 @@ export function translateOrganizerError(error: unknown): Error {
     otherwise: () => (error instanceof Error ? error : new Error('安排保存失败。')),
   });
 }
-export function projectOrganizerCandidatesForDay<S>(
-  papers: readonly FactSnapshot[], completed: ReadonlySet<string | null>, day: string, now: string, freshSources: readonly S[],
-  pendingCorrections: ReturnType<typeof projectPendingCorrectionCandidates>,
-  graphAndBank: ReturnType<typeof projectGraphAndBankCandidates>,
-  todayPaperFn: (fact: FactSnapshot, completed: ReadonlySet<string | null>, day: string) => PlanCandidate | null | undefined,
-  freshFn: (sources: readonly S[], now: string) => readonly PlanCandidate[] = projectFreshMaterialCandidates as unknown as (
-    sources: readonly S[], now: string,
-  ) => readonly PlanCandidate[],
+export function projectOrganizerCandidatesForDay(
+  papers: readonly FactSnapshot[], completed: ReadonlySet<string | null>, day: string, now: string,
+  freshSources: Parameters<typeof projectFreshMaterialCandidates>[0],
+  pendingCorrections: readonly PlanCandidate[], graphAndBank: readonly PlanCandidate[], visibleIntakePapers?: ReadonlySet<string>,
 ): PlanCandidate[] {
   return [
-    ...papers.map(f => todayPaperFn(f, completed, day)).filter((i): i is PlanCandidate => Boolean(i)),
+    ...papers.flatMap(fact => todayPaper(fact, completed, day, visibleIntakePapers) ?? []),
     ...pendingCorrections,
-    ...freshFn(freshSources, now),
+    ...projectFreshMaterialCandidates(freshSources, now),
     ...graphAndBank,
   ];
 }
@@ -167,7 +184,7 @@ export function openOrganizer(
   const saveRule = loadedCommandSchema(plan, 'plan.saveRule');
   const setGoalStatus = loadedCommandSchema(plan, 'plan.setGoalStatus');
   const planTodayDeriver = loadedDeriver<
-    (ctx: GatherContext) => Promise<TodayInput>, TodayInput & { observedThrough: Tick }, ReturnType<typeof planToday>
+    (ctx: GatherContext) => Promise<TodayInput>, TodayInput & { observedThrough: Tick }, TodayPlan
   >(plan, `${todayName}@1`, todaySlot.type);
   const host = openStudioEndpointHost(db);
   const strategic = openStrategicAlignment(db, { now });
@@ -200,7 +217,7 @@ export function openOrganizer(
     const all: PlanRule[] = [];
     const candidateRules: PlanRule[] = [];
     for await (const fact of readFactCollection(tx, host.read(tx, storagePurpose), [planRuleType])) {
-      const rule = planRule(fact.value);
+      const rule = ruleFact.schema.parse(fact.value);
       all.push(rule);
       if (!isCuriosityIsolated(fact)) candidateRules.push(rule);
     }
@@ -272,7 +289,7 @@ export function openOrganizer(
         const { id, rev } = fact.ref;
         switch (fact.type) {
           case planRuleType:
-            rules.push({ id, rev, data: planRule(fact.value) });
+            rules.push({ id, rev, data: ruleFact.schema.parse(fact.value) });
             continue;
           case workbookPaperType:
             paperById.set(id, fact);
@@ -352,7 +369,8 @@ export function openOrganizer(
       const [captures, vocab, words, assessments, visibleIntakePapers] = await Promise.all([
         capturedPaperPlanning(pendingFacts, read),
         nextVocabRehearsal(tx, teaching, day),
-        readVocabPracticeWords(tx, study, storageRead, study.answer, day, { derive: deriveOrganizerCognition, asOf: restSettings.now }),
+        readVocabSchedules(tx, restSettings.now).then(({ schedules }) =>
+          readVocabPracticeWords(tx, study, storageRead, study.answer, day, schedules)),
         allAssessments(tx),
         visibleIntakeRepractice(pendingFacts, read),
       ]);
@@ -393,8 +411,7 @@ export function openOrganizer(
       const papers = [...paperById.values()];
       const forDay = (done: ReadonlySet<string | null>, date: string, at: string) =>
         projectOrganizerCandidatesForDay(
-          papers, done, date, at, freshSources, pendingCorrections, graphAndBank,
-          fact => todayPaper(fact, done, date, visibleIntakePapers),
+          papers, done, date, at, freshSources, pendingCorrections, graphAndBank, visibleIntakePapers,
         );
       const todayCandidates = forDay(completed, day, restSettings.now);
       if (vocabRehearsal) todayCandidates.push(vocabRehearsal);
@@ -416,7 +433,7 @@ export function openOrganizer(
       );
 
       const todayCandidates = await projectCandidates(read, gatheredRules, flowSnap);
-      const includeBuiltinPacks = (
+      const useBuiltinPacks = (
         params.get('debugPack') === '1' ||
         process.env.MANGEKYO_DEBUG_OFFLINE_PACK === '1' ||
         (noModel ? await noModel().catch(() => false) : false)
@@ -425,21 +442,8 @@ export function openOrganizer(
       c5Signals = offline?.signals ?? extractTodaySignalsFromC5(assembled);
       const taper = deriveExamTaper(gatheredRules, day);
       if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, graphSources, c5Signals.refusedTopics);
-      const roamState = isRoamModeActive(gatheredRules, day, rawMode, c5Signals);
-      const source = includeBuiltinPacks ? mergePackCandidatesWithCompletion(completed, day) : todayCandidates;
-      let candidates = filterCandidatesByC5Refusals(applyMicroFilter(source, hostView, gatheredRules), c5Signals);
-      if (roamState.active) candidates = applyRoamMode(candidates, true, new Set(hostView.lockedActivityIds)).candidates;
-      if (alignment) {
-        const mapped = candidates.map(c => ({
-          candidate: c, id: c.id, scopeId: c.open?.id ?? c.topic, chapterId: c.topic, kind: c.kind,
-          isNewBlindSpot: c.kind === 'probe' && c.uncertainty?.kind === 'unknown',
-          ...(c.uncertainty?.kind === 'unknown' ? { masteryState: 'unknown' as const } : {}),
-        }));
-        candidates = applySchoolPulseRelief(
-          applyTriageToCandidates(applyCampaignPhaseGate(mapped, alignment.campaignArc).admitted, alignment.triagePolicy).admitted,
-          alignment.schoolPulse,
-        ).kept.map(i => i.candidate);
-      }
+      const source = useBuiltinPacks ? mergePackCandidatesWithCompletion(completed, day) : todayCandidates;
+      const { candidates, roamMode } = projectTodayCandidates(source, hostView, gatheredRules, day, rawMode, c5Signals, alignment);
       const retrieval = offline || paused ? undefined : await retrieveStudioContext(
         tx, {
           scene: 'today_plan',
@@ -460,10 +464,11 @@ export function openOrganizer(
       return {
         ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
         ...(goal ? { goal } : {}), rules: gatheredRules, candidates,
-        ...(contentOrder?.length ? { contentOrder } : {}), includeBuiltinPacks, lastCompletedByTrack,
+        // The catalog already passed duration, lock, refusal and campaign filters. Do not refill it.
+        ...(contentOrder?.length ? { contentOrder } : {}), includeBuiltinPacks: false, lastCompletedByTrack,
         explicitProbeOptIn: params.get('probe') === '1' || params.get('explicitProbeOptIn') === '1',
         reducedPressure: params.get('reducedPressure') === '1',
-        c5Signals, roamMode: roamState.active, constraints: { budget_min: null, locks: [], deadlines: [] },
+        c5Signals, roamMode, constraints: { budget_min: null, locks: [], deadlines: [] },
       };
     }
     const gathered = await gatherSnapshot(
@@ -480,9 +485,6 @@ export function openOrganizer(
     };
   }
 
-  const mergeStableTopics = (assets: readonly string[], topics: readonly string[]) =>
-    [...new Set([...assets, ...topics])].slice(0, 3);
-
   const loadOfflineContext = (params: URLSearchParams) =>
     host.snapshot(async tx => {
       const calendarSettings = calendar(params);
@@ -493,28 +495,15 @@ export function openOrganizer(
       ]);
       const graphSources = collectGraphConceptSources(flowSnap);
       const signals = extractTodaySignalsFromC5(assembled);
-      const allowed = (title: string) => !matchesC5Refusal({ title, topic: '' }, signals.refusedTopics);
-      const weakTopics = graphSources.filter(c => allowed(c.title) && (c.retrievability === null || c.retrievability < 0.7))
-        .sort((a, b) => (a.retrievability ?? 0.5) - (b.retrievability ?? 0.5)).slice(0, 6).map(c => ({ id: c.id, title: c.title }));
+      const { weakTopics, exam } = projectOfflineTopics(day, all, graphSources, signals.refusedTopics);
       const offline = { day, ...settings, ...signals, weakTopics };
-      const policy = deriveExamTaper(all, day);
-      if (!policy || policy.stage === 'exam_day') return offline;
-      const fallbackTopics = policy.scope.filter(allowed).slice(0, 3);
+      if (!exam) return offline;
       try {
-        const { input, stableExamTopics } = await gatherToday(tx, params, calendarSettings, {
-          flowSnap, graphSources, assembled, signals, candidateRules,
-        });
-        const topics = examTaperReviewTopics(policy, input.candidates);
-        return { ...offline, examTaperTopics: {
-          pocketTopics: topics.pocketTopics.length ? topics.pocketTopics : fallbackTopics,
-          stableTopics: mergeStableTopics(stableExamTopics, topics.stableTopics),
-        } };
+        const gathered = await gatherToday(tx, params, calendarSettings, { flowSnap, graphSources, assembled, signals, candidateRules });
+        return { ...offline, examTaperTopics: projectOfflineExamTopics(exam, graphSources, signals.refusedTopics, gathered) };
       } catch (error) {
         console.warn('离线复习主题无法筛选，采用考试范围。', error instanceof RequestError ? error.status : 'unavailable');
-        return { ...offline, examTaperTopics: {
-          pocketTopics: fallbackTopics,
-          stableTopics: policy.stage === 'quiet' ? stableExamAssetTopics(policy, graphSources, signals.refusedTopics) : [],
-        } };
+        return { ...offline, examTaperTopics: projectOfflineExamTopics(exam, graphSources, signals.refusedTopics) };
       }
     });
 
@@ -628,7 +617,7 @@ export function openOrganizer(
         return id === 'session'
           ? { kind: 'vocab', id: 'session', rev: 1, href: '/memorize/session?plan=today&from=/today' }
           : host.snapshot(tx => rehearsal(tx, id, Number(params.get('rev')), params), { lockLearner: true });
-      const rev = validate(parseOrganizerOpenRev, params.get('rev'));
+      const rev = validate(raw => integer(Number(raw), 1, 2147483647) as Revision, params.get('rev'));
       if (kind === 'pack') return { kind, ...validate(() => openPack(id, rev), null) };
       const resolve = (type?: string) =>
         readable(() => bus.resolve([{ id: validate(factId, id), mode: 'following', rev, ...(type ? { type } : {}) }], 'organizer'));
@@ -650,11 +639,13 @@ export function openOrganizer(
     goal: async (input: Record<string, unknown>, wm?: string) =>
       write(setGoalStatus.type, clientRequest(input.requestId), validate(setGoalStatus.schema.parse, input), wm),
     task: async (input: unknown) => {
-      const requestId = clientRequest(input && typeof input === 'object' ? (input as Record<string, unknown>).requestId : undefined);
-      const parsed = validate(parseOrganizerTaskInput, input);
-      return parsed.kind === 'done'
-        ? write(setOrganizerTaskDone, requestId, parsed.commandInput)
-        : write(createOrganizerTask, requestId, { id: factId(stableId('organizer-task', requestId)), data: parsed.data });
+      const requestId = endpointRequestId(input);
+      const value = input as Record<string, unknown>;
+      const update = typeof value.id === 'string' && value.id.length > 0;
+      const command = loadedCommandSchema(plan, update ? 'activity.organizerSetTaskDone' : 'activity.organizerCreateTask');
+      const target = update ? { ...value, expectedRev: value.expectedRev ?? value.rev }
+        : { id: factId(stableId('organizer-task', requestId)), data: input };
+      return write(command.type, requestId, validate(command.schema.parse, target));
     },
     submit: async (input: Record<string, unknown>, wm?: string) => {
       if (input.kind !== 'vocab') {
@@ -686,7 +677,7 @@ export function openOrganizer(
       const requestId = endpointRequestId(input);
       const rec = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : null;
       const body = rec && rec.markdown === undefined && typeof rec.body === 'string' ? { ...rec, markdown: rec.body } : input;
-      const command = validate(data => prepareOrganizerNote(data, factId(stableId('organizer-note', requestId))), body);
+      const command = validate(data => prepareOrganizerNote(activity, data, factId(stableId('organizer-note', requestId))), body);
       return write(command.type, requestId, command.input, wm);
     },
     pocketCheatsheet: async (params: URLSearchParams) => {

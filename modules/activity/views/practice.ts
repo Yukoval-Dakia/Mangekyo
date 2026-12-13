@@ -1,12 +1,11 @@
-import { practiceExercises, ridingPaper, type PracticeInput, type PracticeSubmission } from './practice-values.ts';
+import { practiceExercises } from '../facts/practice/riding.ts';
+import type { PracticeSubmission } from './practice-values.ts';
 
+export const ridingPracticeType = 'activity.practiceSubmission';
+export const practiceCustodyType = 'activity.practiceCustody';
+export const ridingPaper: PracticeSubmission['paper'] = {
+  version: 'riding-v1', title: '骑行均速小卷',
+  questions: practiceExercises.map(({ id, prompt, unit }) => ({ id, prompt, unit })),
+};
 export type PracticeAttempt = PracticeSubmission & { id: string };
 export type PracticeView = { paper: typeof ridingPaper; submission: PracticeAttempt | null; history: PracticeAttempt[] };
-
-export const gradePractice = ({ answers }: PracticeInput): PracticeSubmission => ({
-  paper: ridingPaper,
-  feedback: practiceExercises.map(({ id, expected, explanation }) => {
-    const answer = answers[id] ?? null;
-    return { questionId: id, answer, expected, explanation, result: answer === null ? 'unanswered' : answer === expected ? 'correct' : 'incorrect' };
-  }),
-});

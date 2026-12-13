@@ -1,9 +1,7 @@
 import { defineDeriver, type GatherContext } from '@mangekyo/kernel';
-import { interventionLiftType, type InterventionLiftV2Input, type LiftInput, type WitnessRef } from '../views/intervention-lift.ts';
-import { openWitness } from '../views/memory-evidence.ts';
+import { interventionLiftType, type InterventionLiftV2Input, type LiftInput } from '../views/intervention-lift.ts';
 import { openReflection, playbook, playbookType } from '../views/playbook.ts';
-
-const LIFT_PURPOSE = 'background-research';
+import { liftWitnessReader } from './intervention-lift/evidence.ts';
 
 export default defineDeriver({
   name: 'learner/intervention-lift',
@@ -21,15 +19,7 @@ export default defineDeriver({
     }
     await openReflection(ctx.read, proposal);
 
-    const opened = new Map<string, Awaited<ReturnType<typeof openWitness>>>();
-    const reopen = async (ref: WitnessRef | undefined, allowed?: readonly string[], errMsg = '对账见证类型不符。') => {
-      if (!ref) return;
-      const key = JSON.stringify([ref.id, ref.rev, ref.accessEpoch]);
-      const witness = opened.get(key) ?? (await openWitness(ctx.read, ref, LIFT_PURPOSE));
-      opened.set(key, witness);
-      if (allowed && !allowed.includes(witness.type)) throw new Error(errMsg);
-    };
-
+    const reopen = liftWitnessReader(ctx);
     if (isV2) {
       if (resolved.polarity !== proposal.polarity) throw new Error('升降级对账必须使用当前极性。');
       for (const episode of resolved.episodes) {

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createCitationSigner } from '../../core/settings.ts';
 import { factId, type FactSnapshot, type Revision } from '@mangekyo/kernel/host-api';
+import { locateQuoteInBlocks } from '@mangekyo/module-capture/views/passage-location';
 import { FactReadDeniedError } from '../../../../kernel/src/commands/reads.ts';
-import { decodePassageRef, encodePassageRef, extractPassageBlocks, issueBusCitation, locateQuoteInBlocks, passagePayloadFromProjection, projectionFromPayload } from '../bus-surface.ts';
+import { decodePassageRef, encodePassageRef, extractPassageBlocks, issueBusCitation, passagePayloadFromProjection, projectionFromPayload } from '../bus-surface.ts';
 
 const ID = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
 

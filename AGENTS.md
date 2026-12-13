@@ -10,12 +10,13 @@
 
 ## 权威文档（冲突时自上而下裁决）
 1. **产品宪法**：`docs/PRD.md`（愿景、场景、承诺、5 地方 + 交入、D01–D10 范围、§11 推翻条件）
-2. **不可逆架构裁决**：`docs/adr/`（32 份现行 ADR 文档，不含 `superseded/`；已取代的 `0004`/`0009`/`0010`/`0012` 归档于 `docs/adr/superseded/`）
+2. **不可逆架构裁决**：`docs/adr/`（34 份现行 ADR 文档，不含 `superseded/`；已取代的 `0004`/`0009`/`0010`/`0012` 归档于 `docs/adr/superseded/`）
 3. **唯一架构与边界规范**：`docs/ARCHITECTURE.md`（内核语义、统一总线与 6 逻辑记忆权威、`cognition@6.1` 与三态信念、`AgentPlatform`、三色自治、9 大平台原语复用地图、Anti-Goodhart Gate v2）
 4. **术语与部署**：`GLOSSARY.md`（唯一术语表，语义变更就地修改）、`docs/deploy/self-hosted.md`（单机部署与备份恢复）；任务与缺陷追踪以 Linear Team `Mangekyo`（`MAN-*`）为唯一权威
 
 ## 硬约束
 - **模块五构件与零泄漏**：`modules/*` 仅写事实类型（`facts/`）、命令（`commands/`）、推导器与槽位（`derivers/` + `slots/`）、只读视图（`views/`）、块（`blocks/`）；严禁建表、直连 DB/SQL、网络、模型 SDK、`process.env` 或新增 `*-host*`/`studio-*`；跨模块仅经 `@mangekyo/kernel`、`@mangekyo/contracts` 与真实 `./facts/*`、`./slots/*`、`./views/*` 导出。五构件无法表达时停下按 `docs/PRD.md §11` 报告。
+- **私有实现（ADR-0039）**：事实、命令、推导器与槽位保持一级装载声明。按主题拆出的私有实现只供同域实际生产消费，不跨包导出。视图不接收写入回调、写入或推导上下文，不处理 HTTP 请求。公开子路径逐项列出。
 - **单一写入、耐久执行与三色自治**：命令是事实唯一写入口；Temporal 是唯一耐久恢复权威；默认用途 `{storage}`；统一三色自治——绿灯（0 级静默 / 1 级授权内直落带 `undo_token`）、黄灯（2 级 `sticky`/园艺非打扰待审提议）、红灯（3 级目标/锁定/覆写原创/外发授权/超预算/永久删除须显式确认）。
 - **先查地图再动手**：新建任何能力前先查 `docs/ARCHITECTURE.md §5` 平台原语地图，已有原语必须直接复用或扩展，严禁重复造轮子；平台原语变更须同提交更新地图。
 - **反作弊与代码纪律**：严禁靠压行、改名、伪 `./facts/*` 导出、新增 `*Ports`/`*Deps` DI 袋或全局服务定位器绕过门禁；不复制旧项目 `the-learning-project` 代码；提交与验收关联 Linear `MAN-*`；与 owner 中文交流；重大不可逆裁决记入新 ADR。

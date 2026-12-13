@@ -6,13 +6,16 @@ import {
   deriveLapseStreaks,
   mergeMistakeMicrocardRows,
   projectMemorizeEvidenceForCognition,
+  projectVocabSchedule,
   readMemorizeSessionRows,
-  readVocabEncounterSchedules,
   readVocabPracticeWords,
+  readVocabScheduleEvidence,
 } from './views/memorize-read.ts';
-import { studyMark, studyMarkType } from './views/study-mark-values.ts';
+import { vocabEncounter } from './facts/vocabulary/encounter.ts';
+import { studyMark } from './facts/vocabulary/study-mark.ts';
+import { studyMarkType } from './views/study-mark-values.ts';
 import {
-  classifyMemorizeCardKind, classifyMemorizeDeck, isQaMemorizeCard, isVocabScheduleDue, vocabEncounter, vocabEncounterType,
+  classifyMemorizeCardKind, classifyMemorizeDeck, isQaMemorizeCard, isVocabScheduleDue, vocabEncounterType,
   type VocabEncounter,
 } from './views/vocab-encounter.ts';
 
@@ -36,15 +39,10 @@ describe('projectMemorizeEvidenceForCognition & mistake microcard merge', () => 
         return { rows: rows.map(row => ({ ...row, value: row.data })) };
       },
     } as unknown as ReadTransaction;
-    let derived: unknown;
-    const schedules = await readVocabEncounterSchedules(tx, {
-      asOf: '2025-12-01T10:00:00.000Z',
-      derive: async slice => {
-        derived = [slice.as_of_at, slice.events.map(e => e.ref)];
-        return null;
-      },
-    });
-    expect(derived).toEqual(['2026-01-01T10:00:00.000Z', ['a', 'b']]);
+    const evidence = await readVocabScheduleEvidence(tx, '2025-12-01T10:00:00.000Z');
+    expect(evidence?.slice.as_of_at).toBe('2026-01-01T10:00:00.000Z');
+    expect(evidence?.slice.events.map(e => e.ref)).toEqual(['a', 'b']);
+    const { schedules } = projectVocabSchedule(evidence, null);
     expect([...schedules]).toEqual([['word', expect.objectContaining({ level: 0, encounters: 2, lapseStreak: 1 })]]);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toContainEqual(['teaching', 'all']);
@@ -84,12 +82,14 @@ describe('projectMemorizeEvidenceForCognition & mistake microcard merge', () => 
     const questionSource = async (_id: string, _rev: number, text: string) =>
       text === 'missing' ? undefined : { title: '试卷', text: text === 'changed' ? 'edited' : text };
     const readers = { material: read, question: { fact: read.fact, questionSource } };
-    const plan = await readVocabPracticeWords(tx, readers, read, async () => undefined, '2026-12-08');
-    const session = await readMemorizeSessionRows(tx, readers, read, async () => undefined, {});
+    const { schedules } = projectVocabSchedule(await readVocabScheduleEvidence(tx), null);
+    const plan = await readVocabPracticeWords(tx, readers, read, async () => undefined, '2026-12-08', schedules);
+    const session = await readMemorizeSessionRows(tx, readers, read, async () => undefined);
     const keys = session?.rows.map(row => row.key);
     expect(keys).toEqual(['ibis', 'hen', 'goat', 'fox', 'elk', 'dog', 'cat', 'bee', 'ant']);
     expect(plan.map(word => word.key)).toEqual(keys);
-    expect(plan.at(-1)?.schedule).toEqual(session?.schedules.get('ant'));
+    expect(plan.at(-1)?.schedule).toEqual(schedules.get('ant'));
+    expect(plan.at(-1)?.schedule?.encounters ?? 0).toBe(history.length);
     expect(plan.at(-1)?.dueLevel).toBe(history.length === 2 ? 0 : undefined);
   });
 
@@ -116,9 +116,7 @@ describe('projectMemorizeEvidenceForCognition & mistake microcard merge', () => 
         return { value: { entries: [{ head: 'word', lang: 'en', gloss: '词', mediaKeys: [] }] } };
       },
     } as unknown as ReadContext;
-    const session = await readMemorizeSessionRows(tx, { material: read, question: read }, read, async () => undefined, {
-      deckId: selected,
-    });
+    const session = await readMemorizeSessionRows(tx, { material: read, question: read }, read, async () => undefined, selected);
     expect(session?.rows.map(row => row.deckId)).toEqual([selected]);
     expect(opened).toEqual([selected, vocabDeckChunkId(selected, 0)]);
   });
@@ -211,7 +209,7 @@ describe('projectMemorizeEvidenceForCognition & mistake microcard merge', () => 
     } as unknown as ReadContext;
     const start = performance.now();
     const readers = { material: read, question: read };
-    const words = await readVocabPracticeWords(tx, readers, read, async () => undefined, '2026-12-08');
+    const words = await readVocabPracticeWords(tx, readers, read, async () => undefined, '2026-12-08', new Map());
     const elapsedMs = performance.now() - start;
     expect(words).toHaveLength(total);
     expect(elapsedMs).toBeLessThan(150);

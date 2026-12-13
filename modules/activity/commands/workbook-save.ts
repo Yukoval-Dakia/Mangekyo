@@ -1,22 +1,26 @@
-import { defineCommand, factId, isJson, stableId } from '@mangekyo/kernel';
+import { defineCommand, factId, isJson, stableId, type FactSnapshot } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
 import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { assetType, questionAsset, questionPrompt } from '@mangekyo/module-content/views/asset-contract';
 import { storagePurpose, textMaterial } from '../views/library-values.ts';
-import { closedPosttest, retentionPaper, retentionPaperType, retentionTeachingPurpose } from '../views/retention-posttest.ts';
+import { closedPosttest, retentionPaper, retentionPaperType } from '../views/retention-posttest.ts';
 import { arithmeticPracticePaper, arithmeticPracticePaperId, practiceCustodyId } from '../views/sealed-practice.ts';
 import { practiceCustody, practiceCustodyType, sealedPracticePurpose } from '../views/practice-custody-values.ts';
 import { isPositiveRevision, tryOr } from '../views/validation.ts';
 import { creation, object } from '../views/study-values.ts';
 import { freezeWorkbookBank } from '../views/workbook-bank.ts';
 import {
-  saveWorkbookPaperCommand, workbookAssessmentPurpose, workbookPaper, workbookPaperType, WorkbookSourceMismatch, type WorkbookQuestion,
+  saveWorkbookPaperCommand, workbookPaper, workbookPaperType, WorkbookSourceMismatch, type WorkbookQuestion,
 } from '../views/workbook-values.ts';
 import { workspaceEntry, workspaceEntryType } from '../views/workspace-entry-values.ts';
+import { workbookPurposes } from './workbook/purposes.ts';
 
-function matchesWorkspaceQuestion(entry: ReturnType<typeof workspaceEntry>, question: WorkbookQuestion): boolean {
-  if (entry.kind !== 'question' || question.kind === 'bank' || entry.body !== question.prompt) return false;
+function matchesSourceQuestion(source: FactSnapshot, question: Exclude<WorkbookQuestion, { kind: 'bank' }>): boolean {
+  if (source.type === assetType) return tryOr(() => questionPrompt(questionAsset(source.value)).trim()) === question.prompt.trim();
+  if (source.type !== workspaceEntryType) throw new WorkbookSourceMismatch('来源题目引用类型无效。');
+  const entry = workspaceEntry(source.value);
+  if (entry.kind !== 'question' || entry.body !== question.prompt) return false;
   const answer = typeof entry.answer === 'string' ? entry.answer.trim() : '';
   if (question.kind === 'numeric') return answer !== '' && Number(answer) === question.answer;
   if (question.kind === 'exact') return question.answers.length === 1 && question.answers[0] === answer;
@@ -43,8 +47,9 @@ export default defineCommand({
     },
   },
   write: async (ctx, input) => {
+    const { id, sealed } = input;
     if ('practice' in input && input.practice) {
-      const { id, practice } = input;
+      const { practice } = input;
       const question = await openArithmeticPractice(ctx.read, practice.question, undefined, storagePurpose);
       if (!question || id !== await arithmeticPracticePaperId(practice.question)) {
         throw new WorkbookSourceMismatch('来源题没有可发行的封闭练习版本。');
@@ -56,7 +61,6 @@ export default defineCommand({
         data: practiceCustody({ kind: 'sealed', question: { id: sourceId, rev }, paper: { id, rev: 1 }, savedAt: practice.savedAt }),
       }];
     }
-    const { id, sealed } = input;
     const data = input.bankDraft === undefined ? input.data : await freezeWorkbookBank(ctx.read, id, input.bankDraft, input.savedAt);
     if (!data || (input.bankDraft === undefined && data.questions.some(q => q.kind === 'bank'))) {
       throw new WorkbookSourceMismatch('题库题项须由发放命令冻结。');
@@ -79,19 +83,11 @@ export default defineCommand({
       const ref = question.sourceQuestionRef;
       if (!ref) continue;
       const source = await ctx.read.fact(factId(ref.id), { mode: 'pinned', rev: ref.rev });
-      if (source.type === workspaceEntryType) {
-        if (!matchesWorkspaceQuestion(workspaceEntry(source.value), question)) throw new WorkbookSourceMismatch('引用的来源题目与冻结题项不一致。');
-        continue;
-      }
-      if (source.type !== assetType) throw new WorkbookSourceMismatch('来源题目引用类型无效。');
-      if (tryOr(() => questionPrompt(questionAsset(source.value)).trim()) !== question.prompt.trim()) {
-        throw new WorkbookSourceMismatch('引用的来源题目与冻结题项不一致。');
-      }
+      if (!matchesSourceQuestion(source, question)) throw new WorkbookSourceMismatch('引用的来源题目与冻结题项不一致。');
     }
     return [{
       kind: 'create', id, factType: sealed ? retentionPaperType : workbookPaperType, data,
-      purpose: sealed ? [storagePurpose, retentionTeachingPurpose]
-        : data.assessmentRelease ? [storagePurpose, workbookAssessmentPurpose] : [storagePurpose],
+      purpose: workbookPurposes(data, sealed === true).fact,
     }];
   },
 });

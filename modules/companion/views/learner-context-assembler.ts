@@ -43,6 +43,23 @@ const BLOCK_ORDER = Object.keys(CONTEXT_BLOCK_CATALOG) as ContextBlockId[];
 const CORE_PROFILE_BLOCKS = new Set<ContextBlockId>(['B0', 'B1', 'B2']);
 const TURN_ONLY_KEEP = new Set<ContextBlockId>(['B0', 'B1', 'B4', 'B9']);
 
+export const STATIC_BLOCKS: Partial<Record<string, ContextBlockId>> = {
+  'companion.persona': 'B1', 'learner.preference': 'B2', 'plan.goal': 'B3', 'activity.studyGoal': 'B3', 'plan.rule': 'B3',
+  'content.disciplineContext': 'B3', 'learner.playbook': 'B5', 'content.studyMethodTemplate': 'B5', 'content.externalSource': 'B8',
+};
+const RAW_EVIDENCE_TYPES = new Set(['activity.studyTurn', 'activity.workbookAttempt']);
+export const WATERMARK_RAW_TYPES = new Set([...RAW_EVIDENCE_TYPES, 'learner.preference', 'companion.claim']);
+export const WATERMARK_CONSOLIDATED_TYPES = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal']);
+export const MEMORY_TYPES = new Set(['companion.claim', ...WATERMARK_CONSOLIDATED_TYPES]);
+export const CONTEXT_FACT_TYPES: ReadonlySet<string> = new Set([...Object.keys(STATIC_BLOCKS), 'companion.carePause', ...MEMORY_TYPES]);
+export const ASSEMBLY_TYPES: readonly string[] = [...CONTEXT_FACT_TYPES, ...RAW_EVIDENCE_TYPES];
+
+export function claimBlock(data: Record<string, unknown>): ContextBlockId | null {
+  if (data.action === 'forget') return null;
+  if (data.category === 'refusal') return 'B0';
+  return data.authority === 'directive' ? 'B2' : 'B6';
+}
+
 const OMISSION_LABELS: Readonly<Record<OmissionCause, string>> = {
   held: '已暂不带入', turn_only: '仅本轮隐私沙箱隔离', save_only: '仅保存未授权教学',
   no_workspace_grant: '未开启工作区授权', budget: '超出上下文预算截断',
@@ -52,6 +69,20 @@ const OMISSION_LABELS: Readonly<Record<OmissionCause, string>> = {
 type SurfaceMask = typeof SURFACE_BLOCK_MASKS[ContextSurface];
 const includesBlock = (mask: SurfaceMask, id: ContextBlockId) =>
   mask.staticBlocks.includes(id) || mask.dynamicBlocks.includes(id);
+
+export function createOmissionLedger() {
+  const counts = new Map<string, OmissionLedgerEntry>();
+  const recordOmission = (cause: OmissionCause, blockId: ContextBlockId, count = 1, reason?: string) => {
+    if (count <= 0) return;
+    const key = `${cause}:${blockId}`;
+    const existing = counts.get(key);
+    const nextReason = reason ?? existing?.reason;
+    counts.set(key, {
+      cause, blockId, count: (existing?.count ?? 0) + count, ...(nextReason !== undefined ? { reason: nextReason } : {}),
+    });
+  };
+  return { counts, recordOmission };
+}
 
 export function visibleSurfacesForBlock(blockId: ContextBlockId, isStyleOnly = true): readonly ContextSurface[] {
   return ALL_SURFACES.filter(surface => {
@@ -66,15 +97,12 @@ export function applyTurnOnlySandbox(
   candidates: readonly ContextCandidateItem[],
 ): { readonly kept: readonly ContextCandidateItem[]; readonly omissions: readonly OmissionLedgerEntry[] } {
   const kept: ContextCandidateItem[] = [];
-  const omitted = new Map<ContextBlockId, number>();
+  const { counts, recordOmission } = createOmissionLedger();
   for (const item of candidates) {
     if (TURN_ONLY_KEEP.has(item.blockId) || (item.blockId === 'B2' && item.isStyleOnly !== false)) kept.push(item);
-    else omitted.set(item.blockId, (omitted.get(item.blockId) ?? 0) + 1);
+    else recordOmission('turn_only', item.blockId, 1, OMISSION_LABELS.turn_only);
   }
-  return {
-    kept,
-    omissions: [...omitted.entries()].map(([blockId, count]) => ({ cause: 'turn_only', blockId, count, reason: OMISSION_LABELS.turn_only })),
-  };
+  return { kept, omissions: [...counts.values()] };
 }
 
 function fitLine(item: ContextCandidateItem, remaining: number) {
@@ -171,16 +199,7 @@ export function applySurfaceMask(
   options: AssembleBlockOptions,
 ): AssembledLearnerContext {
   const mask = SURFACE_BLOCK_MASKS[surface];
-  const omissionCounts = new Map<string, OmissionLedgerEntry>();
-  const recordOmission = (cause: OmissionCause, blockId: ContextBlockId, count = 1, reason?: string) => {
-    if (count <= 0) return;
-    const key = `${cause}:${blockId}`;
-    const existing = omissionCounts.get(key);
-    const nextReason = reason ?? existing?.reason;
-    omissionCounts.set(key, {
-      cause, blockId, count: (existing?.count ?? 0) + count, ...(nextReason !== undefined ? { reason: nextReason } : {}),
-    });
-  };
+  const { counts, recordOmission } = createOmissionLedger();
   const sandbox = privacyProfile === 'turn_only' ? applyTurnOnlySandbox(candidates) : { kept: candidates, omissions: [] };
   for (const o of [...options.preOmissions ?? [], ...sandbox.omissions]) recordOmission(o.cause, o.blockId, o.count, o.reason);
   const grouped = groupCandidates(mask, sandbox.kept, options, recordOmission);
@@ -229,13 +248,16 @@ export function applySurfaceMask(
   }
 
   if (options.staleFallbackUsed) recordOmission('stale_fallback', 'B7', 1, OMISSION_LABELS.stale_fallback);
-  const omissions = [...omissionCounts.values()].sort((a, b) => a.blockId.localeCompare(b.blockId) || a.cause.localeCompare(b.cause));
+  const omissions = [...counts.values()].sort((a, b) => a.blockId.localeCompare(b.blockId) || a.cause.localeCompare(b.cause));
 
   if (omissions.length > 0 && hasLedger) {
     const ledger = renderOmissionLedger(omissions, b9Reserve);
     blocks.push({
       id: 'B9', cache: 'dynamic', provenance: 'system_guard',
-      items: omissions.map(e => ({ text: `${e.blockId}:${e.cause}=${e.count}`, sourceLabel: '系统省略账本', surfacesVisible: visibleSurfacesForBlock('B9') })),
+      items: omissions.map(e => ({
+        text: `${e.blockId}:${e.cause}=${e.count}`, sourceLabel: '系统省略账本',
+        surfacesVisible: visibleSurfacesForBlock('B9'),
+      })),
       renderedText: ledger.text,
       estimatedTokens: ledger.tokens,
     });
@@ -248,7 +270,10 @@ export function applySurfaceMask(
     digest: computeFnv1aDigest(
       {
         version: 1, surface, privacyProfile, omissions, watermark,
-        blocks: blocks.map(b => ({ id: b.id, cache: b.cache, renderedText: b.renderedText, items: b.items.map(i => [i.factId ?? '', i.rev ?? 0, i.text]) })),
+        blocks: blocks.map(b => ({
+          id: b.id, cache: b.cache, renderedText: b.renderedText,
+          items: b.items.map(i => [i.factId ?? '', i.rev ?? 0, i.text]),
+        })),
       },
       options.hashFn,
     ),

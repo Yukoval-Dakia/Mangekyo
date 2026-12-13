@@ -2,7 +2,7 @@
 import { defineCommand } from '@mangekyo/kernel';
 import { compact } from '../views/parse.ts';
 import { parseTextbookPage, textbookPageType, type TextbookBlock } from '../views/textbook-page.ts';
-import { parseSplitTextbookPage } from '../views/textbook-writes.ts';
+import { parseSplitTextbookPage } from './textbook/input.ts';
 import { correctTextbookPage, readTextbookHead, verifyMovedContent } from './textbook/writes.ts';
 
 function selectSubtrees(blocks: readonly TextbookBlock[], selected: Set<string>) {

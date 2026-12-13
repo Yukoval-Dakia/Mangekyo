@@ -1,5 +1,5 @@
-import { requireObj, parseRevision } from './faculty-parse.ts';
-import { derivationId, factId, parseFactRevisionBasis, type FactRevisionBasis, type ReadContext, type Revision } from '@mangekyo/kernel';
+import { requireObj, parseRevision } from '../facts/shared/values.ts';
+import { derivationId, factId, parseFactRevisionBasis, type FactRevisionBasis, type ReadContext } from '@mangekyo/kernel';
 
 export const researchPurpose = 'background-research';
 export const researchSettingsType = 'companion.researchSettings';

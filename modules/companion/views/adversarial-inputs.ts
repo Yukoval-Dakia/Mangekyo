@@ -1,5 +1,4 @@
 import { assetType, parseAsset, questionPrompt, questionSolutionFields } from '@mangekyo/module-content/views/asset-contract';
-import { RequestError } from '@mangekyo/module-capture/views/request';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import { compact } from '@mangekyo/module-content/views/parse';
 import type { FlowGraphSnapshot, RawFlowFact } from '@mangekyo/module-learner/views/record-flow';
@@ -7,6 +6,14 @@ import { independentConceptMasteryFromSnap } from '@mangekyo/module-learner/view
 import { optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { isUlidToken } from './recall-budget.ts';
+
+export class AdversarialInputError extends Error {
+  readonly reason: 'malformed' | 'unavailable' | 'ineligible';
+  constructor(reason: AdversarialInputError['reason'], message: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
 
 export type AdversarialSpotInput = {
   readonly questionId?: string; readonly title?: string; readonly prompt: string;
@@ -39,13 +46,13 @@ const conceptOf = (fact: RawFlowFact | undefined, id = fact?.id) => {
 };
 const optionalUlid = (value: unknown, label: string): string | undefined => {
   if (value === undefined) return undefined;
-  if (!isUlidToken(value)) throw new RequestError(400, `${label}无效。`);
+  if (!isUlidToken(value)) throw new AdversarialInputError('malformed', `${label}无效。`);
   return value;
 };
 
 export function parseAdversarialInput(raw: unknown): AdversarialRequestInput {
   const v = optionalRecord(raw) ?? {};
-  if (v.kind !== 'spot_the_flaw' && v.kind !== 'mastery_bridge') throw new RequestError(400, '活动类型无效。');
+  if (v.kind !== 'spot_the_flaw' && v.kind !== 'mastery_bridge') throw new AdversarialInputError('malformed', '活动类型无效。');
   return compact({
     kind: v.kind,
     questionId: optionalUlid(v.questionId, '题目标识'),
@@ -61,13 +68,13 @@ export function prepareAdversarialInput(
 ): PreparedAdversarialInput {
   if (request.kind === 'spot_the_flaw') {
     const extracted = extractSpotTheFlawInput(snap, request);
-    if (!extracted) throw new RequestError(404, '缺少可授权读取的题目与作答依据。', 'invalid_input');
+    if (!extracted) throw new AdversarialInputError('unavailable', '缺少可授权读取的题目与作答依据。');
     return { kind: 'spot_the_flaw', input: extracted };
   }
-  if (request.targetConceptId === undefined) throw new RequestError(400, '桥接类比需要目标概念标识。', 'invalid_input');
+  if (request.targetConceptId === undefined) throw new AdversarialInputError('ineligible', '桥接类比需要目标概念标识。');
   const bridge = extractMasteryBridgeInput(snap, request.targetConceptId, independentConceptMasteryFromSnap(snap, asOfAt));
-  if (!bridge) throw new RequestError(404, '目标概念不存在或当前不可授权读取。', 'invalid_input');
-  if (!bridge.masteredAnchors.length) throw new RequestError(400, '缺少已彻底掌握（掌握度 ≥ 0.8）的旧稳锚点，无法生成个性化桥接类比。', 'invalid_input');
+  if (!bridge) throw new AdversarialInputError('unavailable', '目标概念不存在或当前不可授权读取。');
+  if (!bridge.masteredAnchors.length) throw new AdversarialInputError('ineligible', '缺少已彻底掌握（掌握度 ≥ 0.8）的旧稳锚点，无法生成个性化桥接类比。');
   return { kind: 'mastery_bridge', input: { ...bridge, ...compact({ learnerStickingPoint: request.learnerStickingPoint }) } };
 }
 

@@ -1,7 +1,7 @@
 import type { IntakeQuestionCard } from '@mangekyo/module-capture/views/intake-question-cards';
 import type { CapturedPaperGrades } from './captured-paper-grade.ts';
 
-function cardsWithCapturedGrades<T extends { questionCards: readonly IntakeQuestionCard[] }>(
+export function cardsWithCapturedGrades<T extends { questionCards: readonly IntakeQuestionCard[] }>(
   view: T, grades: CapturedPaperGrades | undefined,
 ): T {
   if (!grades) return view;
@@ -14,15 +14,4 @@ function cardsWithCapturedGrades<T extends { questionCards: readonly IntakeQuest
       ...(grade === undefined ? {} : { historicalGrade: { verdict: grade.verdict, basis: grade.basis },
         defaultSelected: grade.verdict === 'incorrect' }) };
   }) };
-}
-
-export async function gradeIntakeView<T extends { questionCards: readonly IntakeQuestionCard[] }>(
-  load: Promise<T>, grade: (view: T) => Promise<CapturedPaperGrades | undefined>,
-): Promise<T> {
-  const view = await load;
-  try { return cardsWithCapturedGrades(view, await grade(view)); }
-  catch {
-    console.error('拍卷判分暂不可用，请重新打开题卡。');
-    return view;
-  }
 }

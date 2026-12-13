@@ -1,7 +1,27 @@
 import { defineCommand, isFactNotFound, type FactWrite, type ReadContext } from '@mangekyo/kernel';
-import {
-  crystalInput, mistakeCrystal, mistakeCrystalType, publishMistakeCrystalCommand, type CrystalSourceRef,
-} from '../views/mistake-crystal-def.ts';
+import { crystalId, crystalRecord, crystalRevision } from '../facts/memory/crystal-fields.ts';
+import { mistakeCrystal, mistakeCrystalType, publishMistakeCrystalCommand, type CrystalSourceRef } from '../views/mistake-crystal-def.ts';
+
+function crystalInput(value: unknown) {
+  const input = crystalRecord(value, '错因规律写入');
+  const id = crystalId(input.id, '错因规律');
+  if (input.action === 'publish') {
+    const data = mistakeCrystal(input.data);
+    if (data.withdrawn) throw new Error('不能以退库状态发布错因规律。');
+    const expectedRev = input.expectedRev === undefined ? undefined : crystalRevision(input.expectedRev, '错因规律版本');
+    return { action: 'publish' as const, id, data, expectedRev };
+  }
+  if (input.action === 'withdraw') {
+    if (input.by !== 'learner' && input.by !== 'revoked') throw new Error('错因规律退库方式无效。');
+    return { action: 'withdraw' as const, id, by: input.by, expectedRev: crystalRevision(input.expectedRev, '错因规律版本') };
+  }
+  if (input.action === 'restore') {
+    const expectedRev = crystalRevision(input.expectedRev, '错因规律版本');
+    const priorRev = crystalRevision(input.priorRev, '错因规律前序版本');
+    return { action: 'restore' as const, id, expectedRev, priorRev };
+  }
+  throw new Error('错因规律操作无效。');
+}
 
 /**
  * D06 gate shared by publish and restore: a crystal may only carry witnesses that are still the pinned,

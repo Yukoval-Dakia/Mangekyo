@@ -1,6 +1,7 @@
 import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
 import type { FactId, JsonObject, Revision, Tick } from '@mangekyo/kernel';
-import { applyTextbookEdit, parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
+import { applyTextbookEdit } from '../facts/textbook/revision.ts';
+import { parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
 import {
   endpointKindByAssetKind, endpointKindsByFactType, parseEdgeWrite, type KnowledgeEndpointKind, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
@@ -10,11 +11,9 @@ import { parseTextbookBasis, parseTextbookPage, type TextbookBasis, type Textboo
 
 export class TextbookAuthoringNotFoundError extends Error {
   readonly code = 'no_sufficient_basis' as const;
-  readonly status = 404 as const;
 }
 export class TextbookAuthoringValidationError extends Error {
   readonly code = 'invalid_draft' as const;
-  readonly status = 400 as const;
 }
 
 export type AuthoringWitnessInput = {
@@ -49,10 +48,6 @@ export type CompanionTextbookRevisionInput = {
   readonly basis?: readonly AuthoringWitnessInput[];
 };
 type NormalizedWitness = AuthoringWitnessInput & { readonly rev: number; readonly epoch: string; readonly type: string };
-type TextbookCommand = {
-  readonly key: string; readonly type: 'content.createTextbookPage' | 'content.createKnowledgeEdge'; readonly input: JsonObject;
-};
-
 const WITNESS_TYPE_BY_KIND: Readonly<Record<string, string>> = {
   concept: 'content.asset:concept', question: 'content.asset:question', textbook: 'content.textbookPage',
   note: 'activity.organizerNote', external: 'capture.source', material: 'capture.source',
@@ -257,7 +252,7 @@ function chapterSources(draft: AuthoredTextbookDraftInput, witnesses: readonly N
   return [...preferred, ...fallback].slice(0, 8);
 }
 
-export async function buildAuthoredTextbookCommands(input: {
+export async function buildAuthoredTextbookDraft(input: {
   readonly requestId: string; readonly context: TextbookAuthoringContextInput;
   readonly draft: AuthoredTextbookDraftInput; readonly purpose?: 'storage' | 'teaching';
 }) {
@@ -280,10 +275,7 @@ export async function buildAuthoredTextbookCommands(input: {
   try {
     const page = parseTextbookPage({ title, blocks: boundedBlocks(rawBlocks), tags, basis });
     if (!page.blocks.length) invalid('教材至少需要一个有效块。');
-    const commands: TextbookCommand[] = [{
-      key: 'page', type: 'content.createTextbookPage',
-      input: { id: pageId, clientEditSeq: 0, purpose: purpose === 'teaching' ? ['storage', 'teaching'] : ['storage'], page },
-    }];
+    const edges: { key: string; value: JsonObject }[] = [];
     const pageUse = { id: pageId, rev: 1 as Revision, accessEpoch: '0' as Tick };
     const addEdge = async (key: string, kind: 'explains' | 'derived_from', witness: NormalizedWitness, toKind: KnowledgeEndpointKind) => {
       const id = await contentStableId(
@@ -296,7 +288,7 @@ export async function buildAuthoredTextbookCommands(input: {
           sourceUses: [pageUse, target], scope: title,
         };
         const payload = parseEdgeWrite({ id, purpose, edge }) as unknown as JsonObject;
-        commands.push({ key, type: 'content.createKnowledgeEdge', input: payload });
+        edges.push({ key, value: payload });
       } catch (error) { return invalid('知识边草稿无效。', error); }
     };
     const explained = new Set<string>();
@@ -314,7 +306,8 @@ export async function buildAuthoredTextbookCommands(input: {
       await addEdge(`source-${idx + 1}`, 'derived_from', source.witness, source.kind);
     return {
       summary: { id: pageId, title: page.title, mode: draft.mode, blockCount: page.blocks.length, basisCount: basis.length },
-      commands,
+      page: { id: pageId, clientEditSeq: 0, purpose: purpose === 'teaching' ? ['storage', 'teaching'] : ['storage'], page } satisfies JsonObject,
+      edges,
     };
   } catch (error) {
     if (error instanceof TextbookAuthoringValidationError) throw error;
@@ -322,7 +315,7 @@ export async function buildAuthoredTextbookCommands(input: {
   }
 }
 
-export async function buildCompanionTextbookRevisionProposal(
+export async function buildCompanionTextbookRevisionDraft(
   page: {
     readonly id: FactId; readonly rev: Revision; readonly blocks: readonly TextbookBlock[]; readonly basis?: readonly TextbookBasis[];
     readonly retiredBlockIds?: readonly string[]; readonly movedBlocks?: readonly { readonly blockId: string }[]; readonly archived?: true;
@@ -360,8 +353,8 @@ export async function buildCompanionTextbookRevisionProposal(
       revInput.edits[0]!,
     );
     return {
-      key: update.dedupKey ?? `${page.id}:${page.rev}:${blockId}`, type: 'content.reviseTextbookPage' as const,
-      actor: 'companion' as const, input: revInput as TextbookRevision, blockId, changeSummary,
+      key: update.dedupKey ?? `${page.id}:${page.rev}:${blockId}`,
+      revision: revInput as TextbookRevision, blockId, changeSummary,
     };
   } catch (error) {
     return invalid('教材修订提议无效。', error);

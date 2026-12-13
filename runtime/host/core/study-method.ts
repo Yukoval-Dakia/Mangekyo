@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto';
+import { isRecord } from '@mangekyo/kernel';
 import {
-  canonicalizeJson,
   canonicalJsonString,
   createToolError,
   listEffectReceipts,
@@ -24,12 +23,12 @@ import {
   type StudyMethodTemplate,
 } from '@mangekyo/module-content/views/study-method-template';
 import type { ExternalSourceGuardPort, RoutePack } from './context.ts';
-import { openStudioEndpointHost, requestError } from './endpoint-kit.ts';
+import { endpointDigest, openStudioEndpointHost, requestError } from './endpoint-kit.ts';
 
 export const studyMethodTemplateOwnerId = stableId('studio-study-method-templates');
 const APPEND_LABEL = 'study-method-template-save';
 const UNDO_LABEL = 'study-method-template-undo';
-const UNDO_TOKEN_RE = /^undo:method-template:([^:]+):v(\d+)(?::(create|from-v(\d+)))?$/;
+const UNDO_TOKEN_RE = /^undo:method-template:([^:]+):v(\d+)(?::(?:create|from-v(\d+)))?$/;
 const SAVE_FIELDS = new Set([
   'templateId',
   'version',
@@ -66,8 +65,8 @@ const classifyError = (error: unknown): { status: number; message: string; code?
       : undefined;
 
 const record = (value: unknown): Record<string, unknown> => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw badTemplate('学法模板数据必须是对象。');
-  return value as Record<string, unknown>;
+  if (!isRecord(value)) throw badTemplate('学法模板数据必须是对象。');
+  return value;
 };
 const text = (value: unknown, label: string): string => {
   if (typeof value !== 'string' || !value.trim() || value.includes('\u0000')) throw badTemplate(`${label}无效。`);
@@ -77,47 +76,41 @@ const optionalRequestId = (value: unknown) => (value === undefined || value === 
 const assertAllowedKeys = (row: Record<string, unknown>, allowed: ReadonlySet<string>, label: string) => {
   for (const field of Object.keys(row)) if (!allowed.has(field)) throw badTemplate(`${label}包含未知字段：${field}。`);
 };
-const canonicalJson = (value: unknown): string => canonicalJsonString(value, { omitUndefined: true });
-const digestOf = (value: unknown): string => createHash('sha256').update(canonicalJson(value)).digest('hex');
+const templateContent = (template: StudyMethodTemplate) =>
+  canonicalJsonString({ ...template, undoToken: undefined }, { omitUndefined: true });
 const builtInOf = (id: string): StudyMethodTemplate | undefined =>
   builtInStudyMethodTemplateById[id as keyof typeof builtInStudyMethodTemplateById];
-const tokenBase = (id: string, version: number) => `undo:method-template:${id}:v${version}`;
+const tokenBase = (t: StudyMethodTemplate) => `undo:method-template:${t.templateId}:v${t.version}` as const;
 
 type RevisionEntry = { readonly template: StudyMethodTemplate; readonly undoToken: string; readonly stepKey: string };
 type HistoryState = { activeStack: RevisionEntry[]; eventCount: number; seenUndoTokens: Set<string> };
 
 const isCreateToken = (token: string, bare: string) => token === bare || token === `${bare}:create`;
 
-function parseUndoToken(token: string) {
+function undoTemplateId(token: string) {
   const match = UNDO_TOKEN_RE.exec(token);
   const version = Number(match?.[2]);
   if (!match || !Number.isSafeInteger(version) || version < 1) return undefined;
-  if (match[3] === undefined || match[3] === 'create') return { templateId: match[1]!, version };
-  const fromVersion = Number(match[4]);
-  return Number.isSafeInteger(fromVersion) && fromVersion >= 1 && fromVersion < version
-    ? { templateId: match[1]!, version, fromVersion }
-    : undefined;
+  if (match[3] !== undefined) {
+    const from = Number(match[3]);
+    if (!Number.isSafeInteger(from) || from < 1 || from >= version) return undefined;
+  }
+  return match[1];
 }
 
-function resolveSaveUndoToken(t: StudyMethodTemplate): string {
-  const bare = tokenBase(t.templateId, t.version);
-  if (t.replacesVersion !== undefined) {
-    const expected = `${bare}:from-v${t.replacesVersion}`;
-    if (t.undoToken !== undefined && t.undoToken !== expected) throw badTemplate('撤销令牌与版本链不匹配。');
-    return expected;
-  }
+function resolveSaveUndoToken(t: StudyMethodTemplate): NonNullable<StudyMethodTemplate['undoToken']> {
+  const bare = tokenBase(t);
+  // parseStudyMethodTemplate 已校验修订令牌，首版另兼容旧的裸令牌。
+  if (t.replacesVersion !== undefined) return `${bare}:from-v${t.replacesVersion}`;
   if (t.undoToken !== undefined && !isCreateToken(t.undoToken, bare)) throw badTemplate('撤销令牌与版本链不匹配。');
   return t.undoToken ?? bare;
 }
 
 function undoTokenMatchesEntry(entry: RevisionEntry, token: string): boolean {
-  if (entry.undoToken === token) return true;
-  if (entry.template.replacesVersion !== undefined) return false;
-  const bare = tokenBase(entry.template.templateId, entry.template.version);
-  return isCreateToken(entry.undoToken, bare) && isCreateToken(token, bare);
+  return entry.undoToken === token || (entry.template.replacesVersion === undefined && isCreateToken(token, tokenBase(entry.template)));
 }
 
-async function replayHistories(tx: ReadTransaction, ownerId: string) {
+async function replayHistories(tx: ReadTransaction, ownerId = studyMethodTemplateOwnerId) {
   const rows = (await listEffectReceipts(tx, { ownerKind: 'session', ownerId, labels: [APPEND_LABEL, UNDO_LABEL] }))
     .filter(r => r.state === 'done')
     .reverse();
@@ -140,9 +133,9 @@ async function replayHistories(tx: ReadTransaction, ownerId: string) {
       continue;
     }
     const token = typeof payload.undoToken === 'string' ? payload.undoToken : '';
-    const parsed = parseUndoToken(token);
-    if (!parsed) continue;
-    const state = ensure(parsed.templateId);
+    const templateId = undoTemplateId(token);
+    if (!templateId) continue;
+    const state = ensure(templateId);
     state.seenUndoTokens.add(token);
     state.eventCount += 1;
     const top = state.activeStack.at(-1);
@@ -152,24 +145,19 @@ async function replayHistories(tx: ReadTransaction, ownerId: string) {
   return histories;
 }
 
-async function readReplay(tx: ReadTransaction, ownerId: string, requestId: string | undefined, label: string, digest: string, msg: string) {
+async function readReplay(tx: ReadTransaction, requestId: string | undefined, label: string, input: Json, msg: string) {
   if (requestId === undefined) return undefined;
-  const saved = await readEffectReceipt(tx, { ownerKind: 'session', ownerId, stepKey: `req:${requestId}`, label });
+  const saved = await readEffectReceipt(tx, {
+    ownerKind: 'session', ownerId: studyMethodTemplateOwnerId, stepKey: `req:${requestId}`, label,
+  });
   if (!saved) return undefined;
-  if (saved.input_digest !== digest) throw conflict(msg, 'duplicate_request_conflict');
+  if (saved.input_digest !== endpointDigest(input)) throw conflict(msg, 'duplicate_request_conflict');
   return saved.result;
 }
 
-const recordEffect = (tx: DbTransaction, ownerId: string, stepKey: string, label: string, input: unknown, result: unknown) =>
+const recordEffect = (tx: DbTransaction, stepKey: string, label: string, input: Json, result: Json) =>
   tx.withLearnerWrite(tick =>
-    recordCompletedEffect(tx, tick, {
-      ownerKind: 'session',
-      ownerId,
-      stepKey,
-      label,
-      input: canonicalizeJson(input as Json, { omitUndefined: true }),
-      result: canonicalizeJson(result as Json, { omitUndefined: true }),
-    }),
+    recordCompletedEffect(tx, tick, { ownerKind: 'session', ownerId: studyMethodTemplateOwnerId, stepKey, label, input, result }),
   );
 
 export async function instantiateStudyMethodForClassroom(
@@ -182,18 +170,17 @@ export async function instantiateStudyMethodForClassroom(
 ) {
   const stack = (await replayHistories(tx, ownerId)).get(templateId)?.activeStack ?? [];
   const builtIn = builtInOf(templateId);
-  const template =
-    [...stack].reverse().find(e => e.template.version === version)?.template ?? (builtIn?.version === version ? builtIn : undefined);
+  const template = stack.findLast(e => e.template.version === version)?.template ?? (builtIn?.version === version ? builtIn : undefined);
   return template ? instantiateStudyMethodPlan(template, { instanceId, instantiatedAtIso }) : undefined;
 }
 
-async function saveTemplate(tx: DbTransaction, ownerId: string, raw: unknown) {
+async function saveTemplate(tx: DbTransaction, raw: unknown) {
   const row = record(raw);
   assertAllowedKeys(row, SAVE_FIELDS, '学法模板保存请求');
   const { requestId: outerId, ...rest } = row;
   const rawTemplate = Object.hasOwn(row, 'steps') ? rest : row.template;
-  const isObj = Boolean(rawTemplate && typeof rawTemplate === 'object' && !Array.isArray(rawTemplate));
-  const { requestId: innerId, ...clean } = isObj ? (rawTemplate as Record<string, unknown>) : { requestId: undefined };
+  const isObj = isRecord(rawTemplate);
+  const { requestId: innerId, ...clean } = isObj ? rawTemplate : { requestId: undefined };
   let template: StudyMethodTemplate;
   try {
     template = parseStudyMethodTemplate(isObj ? clean : rawTemplate);
@@ -203,18 +190,18 @@ async function saveTemplate(tx: DbTransaction, ownerId: string, raw: unknown) {
   if (outerId !== undefined && innerId !== undefined && outerId !== innerId) throw badTemplate('内外层请求标识不一致。');
   const requestId = optionalRequestId(outerId ?? innerId);
   const token = resolveSaveUndoToken(template);
-  const normalized = parseStudyMethodTemplate({ ...template, undoToken: token });
-  const input: Json = { template: normalized as unknown as Json };
-  const replayed = await readReplay(tx, ownerId, requestId, APPEND_LABEL, digestOf(input), '同一请求标识已用于不同的学法模板内容。');
+  const normalized = Object.freeze({ ...template, undoToken: token });
+  const input = { template: normalized };
+  const replayed = await readReplay(tx, requestId, APPEND_LABEL, input, '同一请求标识已用于不同的学法模板内容。');
   if (replayed !== undefined) {
     const res = record(replayed);
     return { template: parseStudyMethodTemplate(res.template), undoToken: text(res.undoToken, '撤销令牌') };
   }
-  const history = (await replayHistories(tx, ownerId)).get(template.templateId);
+  const history = (await replayHistories(tx)).get(template.templateId);
   const activeEntry = history?.activeStack.at(-1);
   const activeVersion = activeEntry?.template.version ?? builtInOf(template.templateId)?.version;
   if (activeEntry && activeEntry.template.version === template.version) {
-    if (canonicalJson({ ...activeEntry.template, undoToken: undefined }) === canonicalJson({ ...normalized, undoToken: undefined }))
+    if (templateContent(activeEntry.template) === templateContent(normalized))
       return { template: activeEntry.template, undoToken: activeEntry.undoToken };
     throw conflict(`学法模板 ${template.templateId} 的版本 v${template.version} 已存在且内容不同。`);
   }
@@ -229,19 +216,19 @@ async function saveTemplate(tx: DbTransaction, ownerId: string, raw: unknown) {
   const stepKey =
     requestId !== undefined ? `req:${requestId}` : `save:${template.templateId}:v${template.version}:seq${(history?.eventCount ?? 0) + 1}`;
   const receipt = Object.freeze({ template: normalized, undoToken: token });
-  await recordEffect(tx, ownerId, stepKey, APPEND_LABEL, input, receipt);
+  await recordEffect(tx, stepKey, APPEND_LABEL, input, receipt);
   return receipt;
 }
 
-async function undoTemplate(tx: DbTransaction, ownerId: string, raw: unknown) {
+async function undoTemplate(tx: DbTransaction, raw: unknown) {
   const row = record(raw);
   assertAllowedKeys(row, UNDO_FIELDS, '撤销请求');
   const undoToken = text(row.undoToken, '撤销令牌');
   if (!undoToken.startsWith('undo:method-template:')) throw badTemplate('撤销令牌格式无效。');
   const requestId = optionalRequestId(row.requestId);
-  const parsed = parseUndoToken(undoToken);
-  if (!parsed) throw notFound('找不到对应的学法模板版本。');
-  const replayed = await readReplay(tx, ownerId, requestId, UNDO_LABEL, digestOf({ undoToken }), '同一请求标识已用于不同的撤销内容。');
+  const templateId = undoTemplateId(undoToken);
+  if (!templateId) throw notFound('找不到对应的学法模板版本。');
+  const replayed = await readReplay(tx, requestId, UNDO_LABEL, { undoToken }, '同一请求标识已用于不同的撤销内容。');
   if (replayed !== undefined) {
     const r = record(replayed);
     return {
@@ -251,34 +238,28 @@ async function undoTemplate(tx: DbTransaction, ownerId: string, raw: unknown) {
       template: r.template == null ? null : parseStudyMethodTemplate(r.template),
     };
   }
-  const history = (await replayHistories(tx, ownerId)).get(parsed.templateId);
+  const history = (await replayHistories(tx)).get(templateId);
   const top = history?.activeStack.at(-1);
-  if (!top) {
+  if (!history || !top) {
     if (history?.seenUndoTokens.has(undoToken)) throw conflict('此撤销令牌已被使用，请携带原请求标识重放。');
-    if (builtInOf(parsed.templateId)) throw conflict('内置学法模板不可撤销。');
+    if (builtInOf(templateId)) throw conflict('内置学法模板不可撤销。');
     throw notFound('找不到对应的学法模板版本。');
   }
   if (!undoTokenMatchesEntry(top, undoToken)) {
-    if (history!.activeStack.some(e => undoTokenMatchesEntry(e, undoToken)) || history!.seenUndoTokens.has(undoToken))
+    if (history.activeStack.some(e => undoTokenMatchesEntry(e, undoToken)) || history.seenUndoTokens.has(undoToken))
       throw conflict('此版本已不再是当前活跃版本，无法撤销。');
     throw notFound('撤销令牌与已保存版本链不一致。');
   }
-  const previous = history!.activeStack.at(-2)?.template ?? builtInOf(parsed.templateId) ?? null;
+  const previous = history.activeStack.at(-2)?.template ?? builtInOf(templateId) ?? null;
   const receipt = Object.freeze({
     status: 'undone' as const,
-    templateId: parsed.templateId,
-    restoredVersion: previous ? previous.version : null,
-    template: previous ? parseStudyMethodTemplate(previous) : null,
+    templateId,
+    restoredVersion: previous?.version ?? null,
+    template: previous,
   });
-  const storedResult = { ...receipt, undoToken, ...(requestId === undefined ? { targetStepKey: top.stepKey } : {}) };
-  await recordEffect(
-    tx,
-    ownerId,
-    requestId !== undefined ? `req:${requestId}` : `undo:${top.stepKey}`,
-    UNDO_LABEL,
-    requestId !== undefined ? { undoToken } : { undoToken, targetStepKey: top.stepKey },
-    storedResult,
-  );
+  const input = requestId === undefined ? { undoToken, targetStepKey: top.stepKey } : { undoToken };
+  const stepKey = requestId === undefined ? `undo:${top.stepKey}` : `req:${requestId}`;
+  await recordEffect(tx, stepKey, UNDO_LABEL, input, { ...receipt, ...input });
   return receipt;
 }
 
@@ -315,7 +296,7 @@ export function executeStudyMethodTool(
         throw badTemplate('保存请求应包含学习者确认的学法名称。');
       return {
         ok: true as const,
-        data: await saveTemplate(tx, studyMethodTemplateOwnerId, {
+        data: await saveTemplate(tx, {
           template: { ...draft, author: 'co_created' },
           requestId: stableId(turn, 'save_method_template', String(step)),
         }),
@@ -336,7 +317,7 @@ export function studyMethodRoutePack(db: Db, sourceGuard?: ExternalSourceGuardPo
     sourceGuard,
   );
   const templateWrite =
-    (run: (tx: DbTransaction, ownerId: string, body: unknown) => Promise<unknown>) =>
+    (run: (tx: DbTransaction, body: unknown) => Promise<unknown>) =>
     async (
       { deletionWatermark, ...body }: Record<string, unknown>,
       _params: readonly string[],
@@ -344,18 +325,15 @@ export function studyMethodRoutePack(db: Db, sourceGuard?: ExternalSourceGuardPo
     ) => {
       if (deletionWatermark !== undefined && typeof deletionWatermark !== 'string') throw requestError(400, '删除水位格式无效。');
       const header = req.headers['x-deletion-watermark'];
-      return host.writeAtWatermark(typeof header === 'string' ? header : deletionWatermark, tx =>
-        run(tx, studyMethodTemplateOwnerId, body),
-      );
+      return host.writeAtWatermark(typeof header === 'string' ? header : deletionWatermark, tx => run(tx, body));
     };
   return kit => {
     kit.get('/api/study-method-templates', () =>
       host.readGuarded(async tx => {
         const merged = new Map<string, StudyMethodTemplate>(builtInStudyMethodTemplates.map(t => [t.templateId, t]));
-        for (const [id, history] of await replayHistories(tx, studyMethodTemplateOwnerId)) {
+        for (const [id, history] of await replayHistories(tx)) {
           const top = history.activeStack.at(-1);
           if (top) merged.set(id, top.template);
-          else if (!builtInOf(id)) merged.delete(id);
         }
         return { templates: Object.freeze([...merged.values()].sort((a, b) => a.templateId.localeCompare(b.templateId))) };
       }),

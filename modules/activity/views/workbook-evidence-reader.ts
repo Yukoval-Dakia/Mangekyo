@@ -3,7 +3,7 @@ import {
   createCommandReadContext, factId, isFactUnavailable,
   type DerivationId, type FactId, type FactRef, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { RequestError } from '@mangekyo/module-capture/views/request';
+import { WorkbookEvidenceError } from './workbook-read-helpers.ts';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import type { AssessmentResult, AssessmentRevisionRef } from './assessment-values.ts';
 import {
@@ -44,16 +44,16 @@ export type PosttestIssuanceReader<Tx extends ActivityEvidenceReadScope = Activi
   tx: Tx, read: ActivityFactReader, id: FactId,
 ) => Promise<{ fact: FactSnapshot; issuance: ReturnType<typeof posttestIssuance>; tick: Tick }>;
 
-const isReleaseUnavailable = (error: unknown) => isFactUnavailable(error) || error instanceof RequestError;
+const isReleaseUnavailable = (error: unknown) => isFactUnavailable(error) || error instanceof WorkbookEvidenceError;
 
 export async function readWorkbookPosttestIssuance<Tx extends ActivityEvidenceReadScope>(
   tx: Tx, read: ActivityFactReader, id: FactId, readBirth = readPosttestIssuanceBirth,
 ) {
   const fact = await read.fact(id, { mode: 'following' });
-  if (fact.type !== posttestIssuanceType || fact.ref.rev !== 1) throw new RequestError(422, '需要原始后测发放记录。');
+  if (fact.type !== posttestIssuanceType || fact.ref.rev !== 1) throw new WorkbookEvidenceError('ineligible', '需要原始后测发放记录。');
   const issuance = posttestIssuance(fact.value);
   const birth = await readBirth(tx, id);
-  if (!birth || BigInt(birth.tick) <= BigInt(issuance.effectiveTick)) throw new RequestError(422, '后测缺少预测生效后的发放回执。');
+  if (!birth || BigInt(birth.tick) <= BigInt(issuance.effectiveTick)) throw new WorkbookEvidenceError('ineligible', '后测缺少预测生效后的发放回执。');
   return { fact, issuance, tick: birth.tick };
 }
 
@@ -62,23 +62,23 @@ export async function openRetentionTarget<Tx extends ActivityEvidenceReadScope>(
   resolveSource: WorkbookSourceResolver<Tx>, questionType: string | readonly string[],
 ) {
   const source = await read.fact(paperId, { mode: 'following' });
-  if (source.type !== workbookPaperType && source.type !== retentionPaperType) throw new RequestError(404, '找不到冻结试卷。');
+  if (source.type !== workbookPaperType && source.type !== retentionPaperType) throw new WorkbookEvidenceError('missing', '找不到冻结试卷。');
   const paper = workbookPaper(source.value);
   const question = questionOf(paper, itemId);
   const formalScored = releaseItemOf(paper, itemId)?.criteria.some(c => c.maximum !== null) ?? false;
   if (!question || (question.kind === 'rubric' && !formalScored) || (question.kind === 'exact' && question.selfCheck)) {
-    throw new RequestError(422, '保持预测需要可确定性正式判分的题项。');
+    throw new WorkbookEvidenceError('ineligible', '保持预测需要可确定性正式判分的题项。');
   }
   if (question.sourceQuestionRef) {
     const allowed = Array.isArray(questionType) ? questionType : [questionType];
     const sourceType = allowed.length === 1
       ? allowed[0]!
       : (await read.fact(factId(question.sourceQuestionRef.id), { mode: 'pinned', rev: question.sourceQuestionRef.rev })).type;
-    if (!allowed.includes(sourceType)) throw new RequestError(422, '来源题面与冻结题项不匹配。');
+    if (!allowed.includes(sourceType)) throw new WorkbookEvidenceError('ineligible', '来源题面与冻结题项不匹配。');
     const resolved = await resolveSource(tx, read, {
       kind: 'source', ref: { v: 1, fact: { ...question.sourceQuestionRef, type: sourceType }, anchor: { kind: 'question', itemId: 'question' } },
     });
-    if (resolved.content !== question.prompt) throw new RequestError(422, '来源题面与冻结题项不匹配。');
+    if (resolved.content !== question.prompt) throw new WorkbookEvidenceError('ineligible', '来源题面与冻结题项不匹配。');
   }
   if (paper.materialId) await resolveSource(tx, read, { kind: 'source', ref: paper.materialId });
   return {
@@ -133,7 +133,7 @@ export async function openControlledSubmission<Tx extends ActivityEvidenceReadSc
   const issued = await readIssuance(tx, read, factId(attempt.paperId));
   const root = opened ?? (await openRetentionTarget(tx, read, issued.issuance.paper.id, issued.issuance.itemId, resolveSource, questionType));
   if (!matchesControlledSubmission(attempt, admittedAt, issued, root, expectedForecast)) {
-    throw new RequestError(422, '后测交卷与原预测或发放不匹配。');
+    throw new WorkbookEvidenceError('ineligible', '后测交卷与原预测或发放不匹配。');
   }
   return { issued, source: root.source };
 }
@@ -147,11 +147,11 @@ export async function readWorkbookEvidence<Tx extends ActivityEvidenceReadScope>
   const { target, paper } = opened;
   const submission = await read.fact(id, { mode: 'following' });
   const controlled = submission.type === posttestSubmissionType;
-  if (!controlled && submission.type !== workbookAttemptType) throw new RequestError(422, '需要正式交卷记录。');
+  if (!controlled && submission.type !== workbookAttemptType) throw new WorkbookEvidenceError('ineligible', '需要正式交卷记录。');
   const attempt = workbookAttempt(submission.value);
   const birth = await verifiedWorkbookBirth(tx, submission, attempt.submittedAt);
   if (!birth || controlled !== opened.sealed) {
-    throw new RequestError(422, '交卷和冻结卷面的题项或判分条件不一致。');
+    throw new WorkbookEvidenceError('ineligible', '交卷和冻结卷面的题项或判分条件不一致。');
   }
   const release = controlled
     ? await openControlledSubmission(tx, read, attempt, birth.tick, resolveSource, questionType, opened, expectedForecast, readIssuance)
@@ -173,9 +173,9 @@ export async function readWorkbookEvidence<Tx extends ActivityEvidenceReadScope>
       isFactUnavailable,
     );
   } else {
-    if (attempt.paperId !== target.paper.id) throw new RequestError(422, '交卷不属于此试卷。');
+    if (attempt.paperId !== target.paper.id) throw new WorkbookEvidenceError('ineligible', '交卷不属于此试卷。');
     if (attempt.gradingVersion !== target.gradingVersion || !sameWorkbookJson(attempt.paper, paper)) {
-      throw new RequestError(422, '交卷和冻结卷面的题项或判分条件不一致。');
+      throw new WorkbookEvidenceError('ineligible', '交卷和冻结卷面的题项或判分条件不一致。');
     }
     const mount = { activityId: target.paper.id, issuance: { id: target.paper.id, rev: 1 as Revision }, item: { itemId: target.itemId } };
     const { events } = await readActivityHelpEvents(
@@ -231,7 +231,7 @@ export async function readComparableWorkbookEvidence<Tx extends ActivityEvidence
   readIssuance: PosttestIssuanceReader<Tx> = readWorkbookPosttestIssuance,
 ) {
   const fact = await read.fact(id, { mode: 'following' });
-  if (fact.type !== workbookAttemptType && fact.type !== posttestSubmissionType) throw new RequestError(422, '需要正式交卷记录。');
+  if (fact.type !== workbookAttemptType && fact.type !== posttestSubmissionType) throw new WorkbookEvidenceError('ineligible', '需要正式交卷记录。');
   const attempt = workbookAttempt(fact.value);
   const paperId = fact.type === posttestSubmissionType
     ? (await readIssuance(tx, read, factId(attempt.paperId))).issuance.paper.id
@@ -241,7 +241,7 @@ export async function readComparableWorkbookEvidence<Tx extends ActivityEvidence
   if (!samePaper) {
     const edges = await readItemEdges(tx, read, target.question.sourceQuestionRef, cutoff, ['variant_of'], openEdge);
     const match = workbookVariantItem(attempt.paper, target.question.sourceQuestionRef, edges);
-    if (!match) throw new RequestError(422, '交卷与预测题项缺少可核对的无剧透变式关系。');
+    if (!match) throw new WorkbookEvidenceError('ineligible', '交卷与预测题项缺少可核对的无剧透变式关系。');
     opened = await openRetentionTarget(tx, read, paperId, match.id, resolveSource, questionType);
   }
   const evidence = await readWorkbookEvidence(

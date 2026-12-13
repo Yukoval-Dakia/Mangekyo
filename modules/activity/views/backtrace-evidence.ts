@@ -2,7 +2,6 @@ import {
   isFactNotFound, isFactReadDenied, isFactUnavailable, listLiveFactRows, readFactCommandBirth,
   type FactId, type FactSnapshot, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
-import { RequestError } from '@mangekyo/module-capture/views/request';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import type { FlowGraphSnapshot, RawFlowFact } from '@mangekyo/module-learner/views/record-flow';
 import {
@@ -15,7 +14,7 @@ import {
 import { helpExposure, helpExposureType } from './help-exposure-values.ts';
 import { asReadTx, catchUnavailable, isInt32Revision, memoAsync, optionalRecord, tryFactId, tryOr } from './validation.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
-import { feedbackOf, isWorkbookUnavailable, questionOf } from './workbook-read-helpers.ts';
+import { feedbackOf, isWorkbookUnavailable, questionOf, WorkbookEvidenceError } from './workbook-read-helpers.ts';
 import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './workbook-values.ts';
 
 const clip = (value: unknown, limit: number) => typeof value === 'string' && value.replace(/\s+/g, ' ').trim().slice(0, limit);
@@ -152,43 +151,32 @@ export function latestItemErrorStage(snap: FlowGraphSnapshot, paperId: string, i
   return found?.errorStage;
 }
 
-export function excludeAttemptIdOf(raw: string | null): FactId | undefined {
-  if (raw === null) return undefined;
-  const id = tryFactId(raw);
-  if (!id) throw new RequestError(400, '排除作答标识无效。');
-  return id;
-}
-
-async function openAuthorizedPaper(
-  read: Pick<ReadContext, 'fact'>, paperId: FactId,
-  messages: { readonly denied: string; readonly missing: string; readonly missingStatus: number },
-) {
+async function openAuthorizedPaper(read: Pick<ReadContext, 'fact'>, paperId: FactId, frozen = false) {
+  const denied = () => new WorkbookEvidenceError('denied', frozen ? '已发放的练习卷当前不可读取。' : '这份试卷当前不可读取。');
+  const missing = () => frozen ? denied() : new WorkbookEvidenceError('missing', '这份试卷不存在。');
   let snapshot: FactSnapshot;
   try { snapshot = await read.fact(paperId, { mode: 'following' }); }
   catch (error) {
-    if (messages.missingStatus === 403) {
-      if (isFactUnavailable(error)) throw new RequestError(403, messages.denied);
-      throw error;
-    }
-    throw isFactReadDenied(error) && !isFactNotFound(error) ? new RequestError(403, messages.denied) : new RequestError(404, messages.missing);
+    if (frozen && !isFactUnavailable(error)) throw error;
+    if (isFactReadDenied(error) && !isFactNotFound(error)) throw denied();
+    throw missing();
   }
-  if (snapshot.type !== workbookPaperType) throw new RequestError(messages.missingStatus, messages.missing);
+  if (snapshot.type !== workbookPaperType) throw missing();
   const paper = workbookPaper(snapshot.value);
-  if ((await catchUnavailable(() => readFrozenWorkbookBank(read, paper).then(() => true), isWorkbookUnavailable)) === undefined) {
-    throw new RequestError(403, messages.denied);
-  }
+  const opened = await catchUnavailable(() => readFrozenWorkbookBank(read, paper).then(() => true), isWorkbookUnavailable);
+  if (!opened) throw denied();
   return paper;
 }
 
-export async function readPaperItem(read: Pick<ReadContext, 'fact'>, paperId: FactId, itemId: string, _legacyChecks?: object) {
-  const paper = await openAuthorizedPaper(read, paperId, { denied: '这份试卷当前不可读取。', missing: '这份试卷不存在。', missingStatus: 404 });
+export async function readPaperItem(read: Pick<ReadContext, 'fact'>, paperId: FactId, itemId: string) {
+  const paper = await openAuthorizedPaper(read, paperId);
   const question = questionOf(paper, itemId);
-  if (!question) throw new RequestError(404, '这道题目不在该试卷中。');
+  if (!question) throw new WorkbookEvidenceError('missing', '这道题目不在该试卷中。');
   return question;
 }
 
-export async function verifyFrozenPaperAccess(read: Pick<ReadContext, 'fact'>, paperId: FactId, _legacyChecks?: object): Promise<void> {
-  await openAuthorizedPaper(read, paperId, { denied: '已发放的练习卷当前不可读取。', missing: '已发放的练习卷当前不可读取。', missingStatus: 403 });
+export async function verifyFrozenPaperAccess(read: Pick<ReadContext, 'fact'>, paperId: FactId): Promise<void> {
+  await openAuthorizedPaper(read, paperId, true);
 }
 
 export async function loadPaperItemBacktrace(input: {
@@ -196,7 +184,7 @@ export async function loadPaperItemBacktrace(input: {
   readonly paperId: FactId; readonly itemId: string;
   readonly snap: FlowGraphSnapshot; readonly snapshots: ReadonlyMap<string, FactSnapshot>;
   readonly excludeAttemptId?: FactId; readonly unavailable: (error: unknown) => boolean;
-  readonly readChecks?: object; readonly practice: boolean;
+  readonly practice: boolean;
 }): Promise<{ readonly kind: 'practice' | 'ok'; readonly result: DualBacktraceResult }> {
   const opened = await readPaperItem(input.read, input.paperId, input.itemId);
   const questionId = opened.sourceQuestionRef ? tryFactId(opened.sourceQuestionRef.id) : undefined;

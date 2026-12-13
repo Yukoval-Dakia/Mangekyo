@@ -8,7 +8,7 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned } from '@mangekyo/kernel/host-api';
 import type { ClassroomOperation } from '@mangekyo/module-activity/views/classroom-values';
-import type { CodeSandboxRunner } from '@mangekyo/module-activity/views/code-sandbox-assessment';
+import type { CodeSandboxRunner } from './workbook-code-sandbox.ts';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import { gatherExamPacingSlice, verifyExamPacingSlice } from '@mangekyo/module-activity/views/exam-pacing-slice';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
@@ -21,9 +21,7 @@ import {
 } from '@mangekyo/module-activity/views/practice-values';
 import type { PracticeAttempt, PracticeView } from '@mangekyo/module-activity/views/practice';
 import { tryOr } from '@mangekyo/module-activity/views/validation';
-import {
-  parseWorkbookAttachmentMultipart, workbookAttachmentErrorStatus, workbookAttachmentFileLimit,
-} from '@mangekyo/module-activity/views/workbook-attachments';
+import { workbookAttachmentFileLimit } from '@mangekyo/module-activity/views/workbook-attachments';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType,
@@ -31,8 +29,7 @@ import {
 import { ridingReview } from '@mangekyo/module-activity/views/workbook-views';
 import { workspaceEntry } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { blindDropAlignmentTemplatePdf } from '@mangekyo/module-capture/views/blind-drop-alignment';
-import { buildHeaderIntakeInput, parseMultipartIntakeForm, requireHeaderRequestId } from '@mangekyo/module-capture/views/intake-operations';
-import { intakeFactType, intakeFileLimit, materialType } from '@mangekyo/module-capture/views/intake-document';
+import { intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import {
   projectFaultPatterns, type FaultBacktraceMistakeSource, type FaultMistakeCrystalSource,
 } from '@mangekyo/module-companion/views/fault-pattern';
@@ -54,7 +51,7 @@ import {
   projectExamPacingReview, type ExamPacingResultLike, type ExamPacingReview,
 } from '@mangekyo/module-plan/views/exam-pacing-and-reentry';
 import {
-  finalizeNodePracticeSelection, nodePracticeRequest, quickPaperReceipt, readNodeQuickPaperReplay, selectQuestionsForConceptNode,
+  finalizeNodePracticeSelection, quickPaperReceipt, readNodeQuickPaperReplay, selectQuestionsForConceptNode,
 } from '@mangekyo/module-plan/views/node-practice';
 import {
   captureBlindDrop, createExternalSourceReader, createStudioCommandHooks, endpointCommand, endpointFactId, endpointRequestId,
@@ -63,6 +60,7 @@ import {
   sendJson, stableId, storageRead, studioHost, studyMethodRoutePack, submittedWatermark,
   type openIntake, type RoutePack, type StudioRouteKit,
 } from '../core/index.ts';
+import { readIntakeUpload } from '../core/intake-http.ts';
 import { loadExposedQuestionIds, readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
@@ -80,7 +78,8 @@ import {
 import type { openTakeaway } from './takeaway.ts';
 import { workbookAppealRoutePack } from './workbook-appeal.ts';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
-import type { openWorkbook } from './workbook.ts';
+import { parseWorkbookAttachmentMultipart, type openWorkbook } from './workbook.ts';
+import { nodePracticeRequest } from '../knowledge/organizer.ts';
 
 export type ExamPacingDeriver = (
   deriver: string,
@@ -366,7 +365,7 @@ export async function issueGraphQuickPaperResponse(
   pythonHost?: PythonDeriverHost,
 ) {
   const nodeId = parseUlid(nodeIdValue, '知识点标识无效。');
-  const request = nodePracticeRequest(input, nodeId, stableId);
+  const request = nodePracticeRequest(input, nodeId);
   if ('error' in request) throw new RequestError(400, request.error);
   const { canonicalId, paperIds, count, durationMinutes } = request;
   const prepared = await openStudioEndpointHost(db).readGuarded(async (tx, check) => {
@@ -470,28 +469,13 @@ export async function issueGraphQuickPaperResponse(
 
 export function registerBlindDropRoutes(kit: StudioRouteKit, intake: Pick<ReturnType<typeof openIntake>, 'capture'>, db: Db) {
   kit.raw('POST', '/api/papers/blind-drop', async (req, res) => {
-    const rawType = req.headers['content-type'] ?? '';
-    const mediaType = rawType.split(';', 1)[0]?.toLowerCase() ?? '';
     const controller = new AbortController();
     res.once('close', () => controller.abort());
-    let bytes: Buffer;
-    let upload;
-    if (mediaType === 'multipart/form-data') {
-      const body = await readBody(req, intakeFileLimit + 512 * 1024);
-      const form = await new Response(new Uint8Array(body), { headers: { 'Content-Type': rawType } }).formData().catch(() => {
-        throw new RequestError(400, '文件表单无法读取。');
-      });
-      const parsed = parseMultipartIntakeForm(form, false, submittedWatermark, { allowMultiple: false });
-      if (parsed.kind !== 'capture') throw new RequestError(400, '盲投每次接收一份 PDF 或照片。');
-      bytes = Buffer.from(await parsed.file.arrayBuffer());
-      upload = parsed;
-    } else {
-      upload = buildHeaderIntakeInput(req.headers, requireHeaderRequestId(req.headers), mediaType, submittedWatermark);
-      bytes = await readBody(req, intakeFileLimit);
-    }
-    const result = await captureBlindDrop(intake, { ...upload.fields, bytes, signal: controller.signal });
+    const upload = await readIntakeUpload(req, 'blind-drop');
+    if (upload.kind !== 'capture') throw new RequestError(400, '盲投每次接收一份 PDF 或照片。');
+    const result = await captureBlindDrop(intake, { ...upload.input, signal: controller.signal });
     if (controller.signal.aborted) return;
-    res.setHeader('X-Deletion-Watermark', upload.watermark);
+    res.setHeader('X-Deletion-Watermark', upload.input.deletionWatermark);
     sendJson(res, 'extraction' in result && result.extraction.status === 'pending' ? 202 : 201, result);
   });
   kit.raw('GET', '/api/papers/blind-drop/template', async (_req, res) => {
@@ -584,11 +568,7 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
         await readBody(req, workbookAttachmentFileLimit + 256 * 1024),
         req.headers['content-type'],
         wm,
-      ).catch(e => {
-        const s = workbookAttachmentErrorStatus(e);
-        if (s) throw new RequestError(s, (e as Error).message);
-        throw e;
-      });
+      );
       const { receipt, watermark } = await workbook.uploadAttachment(id!, { ...upload, bytes: Buffer.from(upload.bytes) });
       res.setHeader('X-Deletion-Watermark', watermark);
       sendJson(res, 201, receipt);

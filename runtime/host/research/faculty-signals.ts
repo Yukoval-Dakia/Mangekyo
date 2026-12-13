@@ -18,11 +18,13 @@ import {
   extractMasteryBridgeInput, extractSpotTheFlawInput, type AdversarialRequestInput,
 } from '@mangekyo/module-companion/views/adversarial-inputs';
 import { claimType } from '@mangekyo/module-companion/views/claim';
+import { triggersModelCompetition, type ResearchChanges } from '@mangekyo/module-companion/views/maintenance-history';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { mistakeCrystal, mistakeCrystalType, type MistakeCrystal } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import { blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
-import type {
-  ModelCompetitionAttemptRef, ModelCompetitionGatherData, ModelCompetitionGatherKey,
+import {
+  projectModelCompetitionView, type ModelCompetitionAttemptRef, type ModelCompetitionGatherData, type ModelCompetitionGatherKey,
 } from '@mangekyo/module-learner/views/model-competition-engine';
 import {
   isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType, type ModelCompetitionValue,
@@ -40,7 +42,6 @@ import {
 import { isRecord, listLiveFacts, parseLiveFacts, trySync } from './research-shared.ts';
 import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
 
-const PURPOSE = 'background-research';
 const normTopic = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '').slice(0, 80);
 // workbookAttempt validates unique question IDs and restores paper order, but omits archived stages.
 function feedbackStages(raw: unknown) {
@@ -62,10 +63,8 @@ export type SignalInquiryEntry = {
 type WeakTopic = { readonly key: string; readonly topic: string; readonly conceptId?: string; readonly rationale: string };
 
 function surgeryPlan(parsed: MistakeCrystal, title: string, competition: ModelCompetitionOutputV1) {
-  const dominant = competition.competing_models
-    .filter(m => m.sprt_state === 'dominant' || m.sprt_state === 'plausible')
-    .sort((a, b) => b.log_likelihood_ratio - a.log_likelihood_ratio)[0];
-  const key = `surgery:${parsed.conceptId}:${dominant?.model_id ?? parsed.patternKey}:${competition.relapse_state}`;
+  const { activeModel } = projectModelCompetitionView(competition);
+  const key = `surgery:${parsed.conceptId}:${activeModel?.model_id ?? parsed.patternKey}:${competition.relapse_state}`;
   const prompt = composeConceptualSurgeryPrompt({
     conceptTitle: title, competition,
     anchor: {
@@ -140,9 +139,9 @@ export async function dispatchFacultySignals(input: {
       listLiveFacts(tx, { types: ['activity.classroom'], jsonField: ['status', 'active'], limit: 24 }),
       listLiveFacts(tx, { types: [blackboardEntryType], jsonField: ['kind', 'finding'], limit: 60 }),
       scanStickyFactIds(tx),
-      loadAuthorizedRecordFlowSnapshot(tx, { purpose: PURPOSE, workbookEvidence: true }),
+      loadAuthorizedRecordFlowSnapshot(tx, { purpose: researchPurpose, workbookEvidence: true }),
     ]);
-    const read = createAuthorizedFactReader(tx, PURPOSE, () => true);
+    const read = createAuthorizedFactReader(tx, researchPurpose, () => true);
     const activeTopics = new Set<string>();
     let preppedActiveCount = 0;
     for (const row of classrooms) {
@@ -188,19 +187,12 @@ export async function dispatchFacultySignals(input: {
     }
 
     const { weakTopics, adversarial } = practiceSignals(flow.snap, topics, dismissed);
-    const compressCand = gatherCompressionCandidates(flow.snapshots, PURPOSE, stickyIds).find(compressionCandidateAllowed);
-    const reinterpEv = gatherReinterpretationEvidence(flow.snapshots, PURPOSE, stickyIds);
-    const livingMine = compressCand && !dismissed.has(`lm-${compressCand.candidateKey}`)
-      ? {
-          dedupKey: `lm-${compressCand.candidateKey}`, livingMineKind: 'emergency_card' as const,
-          goal: `压缩考前急救卡：${compressCand.targetTitle}`, scopeKey: `living_mine:${compressCand.candidateKey}`,
-          targetArtifactId: compressCand.targetId,
-        }
-      : reinterpEv && !dismissed.has(`lm-${reinterpEv.pattern.id}`)
-        ? {
-            dedupKey: `lm-${reinterpEv.pattern.id}`, livingMineKind: 'reinterpretation' as const,
-            goal: `跨科错因回溯再解读：${reinterpEv.pattern.label}`, scopeKey: `living_mine:${reinterpEv.pattern.id}`,
-          }
+    const card = gatherCompressionCandidates(flow.snapshots, researchPurpose, stickyIds).find(compressionCandidateAllowed);
+    const pattern = gatherReinterpretationEvidence(flow.snapshots, researchPurpose, stickyIds)?.pattern;
+    const livingMine = card && !dismissed.has(`lm-${card.candidateKey}`)
+      ? { key: card.candidateKey, goal: `压缩考前急救卡：${card.targetTitle}`, kind: 'emergency_card' as const, targetArtifactId: card.targetId }
+      : pattern && !dismissed.has(`lm-${pattern.id}`)
+        ? { key: pattern.id, goal: `跨科错因回溯再解读：${pattern.label}`, kind: 'reinterpretation' as const }
         : undefined;
 
     return { surgeries, weakTopics, activeTopics, preppedActiveCount, adversarial, livingMine };
@@ -254,11 +246,11 @@ export async function dispatchFacultySignals(input: {
   }
 
   if (scan.livingMine) {
-    out.livingMineDispatched = await startUniqueJob(FACULTY_CHILD_JOB_KIND, stableId('faculty-lm', scan.livingMine.dedupKey), {
-      goal: scan.livingMine.goal, scopeKey: scan.livingMine.scopeKey, budgetUsd: childBudget, cruiseKey: input.cruiseKey,
-      targetKind: 'living_mine', livingMineKind: scan.livingMine.livingMineKind,
-      needsBlindReview: scan.livingMine.livingMineKind === 'emergency_card',
-      ...(scan.livingMine.targetArtifactId ? { targetArtifactId: scan.livingMine.targetArtifactId } : {}),
+    const { key, goal, kind } = scan.livingMine;
+    out.livingMineDispatched = await startUniqueJob(FACULTY_CHILD_JOB_KIND, stableId('faculty-lm', `lm-${key}`), {
+      goal, scopeKey: `living_mine:${key}`, budgetUsd: childBudget, cruiseKey: input.cruiseKey,
+      targetKind: 'living_mine', livingMineKind: kind, needsBlindReview: kind === 'emergency_card',
+      ...(kind === 'emergency_card' ? { targetArtifactId: scan.livingMine.targetArtifactId } : {}),
       ...(input.zeroCostOnly ? { zeroCostOnly: true } : {}),
     });
   }
@@ -372,10 +364,6 @@ export function createStudioPreSubmitAuthority(db: Db): WorkbookPreSubmitAuthori
   };
 }
 
-const MODEL_COMPETITION_TRIGGER_TYPES = new Set([
-  workbookAttemptType, 'activity.workbookFormalAssessment', 'learner.evaluation', mistakeCrystalType,
-]);
-
 async function gatherCompetitionPlan(tx: ReadTransaction) {
   const [attempts, crystals, edges, helps] = await Promise.all([
     parseLiveFacts(tx, { types: [workbookAttemptType], purpose: storagePurpose, order: 'created_desc', limit: 80 }, workbookAttempt),
@@ -417,7 +405,7 @@ async function gatherCompetitionPlan(tx: ReadTransaction) {
       pushToMap(byConcept, cid, { id, rev: rev as Revision, independentByItem, loadTier, ...(signatureByItem ? { signatureByItem } : {}) });
     }
   }
-  return [...byConcept].map(([conceptId, attemptRefs]) => ({ conceptId, attemptRefs }));
+  return byConcept;
 }
 
 export function createModelCompetitionScheduler(db: Db, options: { readonly debounceMs?: number } = {}) {
@@ -437,14 +425,14 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
     const derivedConcepts: string[] = [];
     try {
       const plan = await host.snapshot(gatherCompetitionPlan);
-      if (stopped || !plan.length) return derivedConcepts;
+      if (stopped || !plan.size) return derivedConcepts;
       const competition = loadedDeriver<ModelCompetitionGatherKey, ModelCompetitionGatherData, ModelCompetitionValue>(
         await studioModule('learner'), modelCompetitionDeriver, modelCompetitionType,
       );
-      for (const item of plan) {
+      for (const [conceptId, attemptRefs] of plan) {
         if (stopped) break;
         const { manifest, plan: gathered } = await gatherSnapshot(db, { learner: studioLearner, purpose: storagePurpose }, ctx =>
-          competition.gather(ctx, item),
+          competition.gather(ctx, { conceptId, attemptRefs }),
         );
         if (gathered.kind !== 'input') continue;
         const outcome = await competition.derive(gathered.data as ModelCompetitionGatherData);
@@ -454,15 +442,15 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
         const published = await host.lockedTx(async tx => {
           const valid = await revalidateManifest(tx, manifest);
           if (valid.kind !== 'valid' || valid.freshness !== 'current') return false;
-          const prev = await readEffectiveDerivation(tx, { slotType: modelCompetitionType, slotKey: item.conceptId, requireCurrent: true });
+          const prev = await readEffectiveDerivation(tx, { slotType: modelCompetitionType, slotKey: conceptId, requireCurrent: true });
           await tx.withLearnerWrite(tick => storeSettledValue(tx, tick, {
-            kind: 'publish', previous: prev ? derivationId(prev.id) : null, slotType: modelCompetitionType, key: item.conceptId,
-            id: derivationId(stableId('model-competition', item.conceptId, tick)), deriver: modelCompetitionDeriver,
-            scope: { conceptId: item.conceptId }, value: outcome.value, manifest,
+            kind: 'publish', previous: prev ? derivationId(prev.id) : null, slotType: modelCompetitionType, key: conceptId,
+            id: derivationId(stableId('model-competition', conceptId, tick)), deriver: modelCompetitionDeriver,
+            scope: { conceptId }, value: outcome.value, manifest,
           }, propagation));
           return true;
         });
-        if (published) derivedConcepts.push(item.conceptId);
+        if (published) derivedConcepts.push(conceptId);
       }
       return derivedConcepts;
     } finally {
@@ -475,8 +463,8 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
   }
 
   return {
-    notifyFactsChanged(changes: readonly { readonly factType: string; readonly kind: string }[]) {
-      if (stopped || !changes.some(c => c.kind !== 'retract' && MODEL_COMPETITION_TRIGGER_TYPES.has(c.factType))) return false;
+    notifyFactsChanged(changes: ResearchChanges) {
+      if (stopped || !triggersModelCompetition(changes)) return false;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = undefined;

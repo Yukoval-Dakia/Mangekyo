@@ -1,11 +1,7 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import {
-  CURIOSITY_PURPOSE,
-  manageOpenQuestionCommand,
-  openQuestionType,
-  parseManageOpenQuestionInput,
-  parseOpenQuestion,
-} from '../views/open-question-values.ts';
+import { parseOpenQuestion } from '../facts/curiosity/open-question.ts';
+import { CURIOSITY_PURPOSE, manageOpenQuestionCommand, openQuestionType } from '../views/curiosity-isolation.ts';
+import { parseManageOpenQuestionInput } from './curiosity/question-input.ts';
 
 export default defineCommand({
   type: manageOpenQuestionCommand,

@@ -1,9 +1,9 @@
 import { defineCommand, FactReadDeniedError, type FactWrite } from '@mangekyo/kernel';
 import {
   learnerPreferenceType,
-  preferenceRetractInput,
   retractPreferenceCommand,
-} from '../views/preference-values.ts';
+} from '../views/understanding.ts';
+import { preferenceRetractInput } from './preference/input.ts';
 
 export default defineCommand({
   type: retractPreferenceCommand,

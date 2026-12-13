@@ -1,5 +1,5 @@
 import { defineFact } from '@mangekyo/kernel';
-import { posttestSubmissionType } from '../views/retention-posttest.ts';
-import { workbookAttempt } from '../views/workbook-values.ts';
+import { posttestSubmissionType } from '../views/workbook-reference-values.ts';
+import attempt from './workbook-attempt.ts';
 
-export default defineFact({ type: posttestSubmissionType, schema: { parse: workbookAttempt } });
+export default defineFact({ type: posttestSubmissionType, schema: attempt.schema });

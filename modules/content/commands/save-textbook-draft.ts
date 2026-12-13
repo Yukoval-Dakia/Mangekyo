@@ -1,8 +1,9 @@
 import { defineCommand } from '@mangekyo/kernel';
 import { findFact, hasPurpose } from '../views/parse.ts';
-import { applyTextbookRevision, parseTextbookConflict, rebuildTextbookDraft, textbookConflictType } from '../views/textbook-edits.ts';
+import { applyTextbookRevision, rebuildTextbookDraft } from '../facts/textbook/revision.ts';
+import { parseTextbookConflict, textbookConflictType } from '../views/textbook-edits.ts';
 import { textbookPageFrom } from '../views/textbook-page.ts';
-import { parseTextbookDraft } from '../views/textbook-writes.ts';
+import { parseTextbookDraft } from './textbook/input.ts';
 
 export default defineCommand({
   type: 'content.saveTextbookDraft',

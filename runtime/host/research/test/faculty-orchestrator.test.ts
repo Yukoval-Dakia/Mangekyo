@@ -18,7 +18,7 @@ import {
 import {
   classifyCruiseBeat, conformFlywheelStepOutcome, toOrchestratorDecisionEnvelope,
 } from '../faculty-orchestrator.ts';
-import { appendDreamingOutcome, dreamingOutcomeState, MAX_DREAMING_OUTCOME_WINDOW } from '@mangekyo/module-companion/views/dreaming-outcome';
+import { dreamingOutcomeState } from '@mangekyo/module-companion/views/dreaming-outcome';
 
 function zeroEffects(count: number, atMs: number): ZeroEffectOutcome[] {
   return Array.from({ length: count }, (_, index) => ({ atMs: atMs - index * 1000, wroteFactCount: 0 }));
@@ -240,13 +240,7 @@ describe('dreaming admission', () => {
 });
 
 describe('dreaming outcome window', () => {
-  it('appends are bounded and malformed entries parse away', () => {
-    let state = dreamingOutcomeState({ outcomes: [], outcomeVersion: 1 });
-    for (let index = 0; index < MAX_DREAMING_OUTCOME_WINDOW + 5; index += 1) {
-      state = appendDreamingOutcome(state, { atMs: index + 1, failed: false, wroteFactCount: 1, netReduction: 0 });
-    }
-    expect(state.outcomes).toHaveLength(MAX_DREAMING_OUTCOME_WINDOW);
-    expect(state.outcomes[0]!.atMs).toBe(6);
+  it('filters malformed outcomes', () => {
     expect(dreamingOutcomeState({ outcomes: 'garbage', outcomeVersion: 1 }).outcomes).toHaveLength(0);
   });
 });

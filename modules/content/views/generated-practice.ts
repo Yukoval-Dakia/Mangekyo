@@ -1,18 +1,10 @@
 import {
-  commandId, createCommandReadContext, listFactIds, listFactsStatus, randomInt, readCurrentFactValues,
+  createCommandReadContext, listFactIds, listFactsStatus, readCurrentFactValues,
   readFactCommandBirth, SlotReadError, type CommandId, type FactId, type ReadTransaction,
 } from '@mangekyo/kernel';
-import { arithmeticBounds, arithmeticPractice, arithmeticQuestionId, independentArithmeticV1 } from './arithmetic-practice.ts';
+import { arithmeticPractice } from './arithmetic-practice.ts';
 import { isPlainObject } from './parse.ts';
 import { questionStateType } from './question-state.ts';
-
-export class PracticeAdmissionError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
 
 export function parsePracticeAdmission(definition: Record<string, unknown>) {
   if (definition.generate !== true) {
@@ -26,7 +18,7 @@ export function parsePracticeAdmission(definition: Record<string, unknown>) {
   return { generate: true, operation } as const;
 }
 
-async function findPriorPractice(tx: ReadTransaction, cmd: CommandId): Promise<{ readonly practice: unknown } | undefined> {
+export async function findPriorPractice(tx: ReadTransaction, cmd: CommandId): Promise<{ readonly practice: unknown } | undefined> {
   const stateIds = await listFactIds(tx, { types: [questionStateType], includeRetracted: true });
   if (!stateIds.length) return undefined;
   const states = await readCurrentFactValues(tx, stateIds);
@@ -42,7 +34,7 @@ async function findPriorPractice(tx: ReadTransaction, cmd: CommandId): Promise<{
   return undefined;
 }
 
-async function isPracticeIdUnavailable(tx: ReadTransaction, id: FactId): Promise<boolean> {
+export async function isPracticeIdUnavailable(tx: ReadTransaction, id: FactId): Promise<boolean> {
   if ((await listFactsStatus(tx, [id])).length > 0) return true;
   try {
     await createCommandReadContext(tx, 'storage').slot(
@@ -54,29 +46,4 @@ async function isPracticeIdUnavailable(tx: ReadTransaction, id: FactId): Promise
     if (error instanceof SlotReadError) return error.reason === 'erased';
     throw error;
   }
-}
-
-export async function resolvePracticeAdmission(
-  tx: ReadTransaction, command: string, requested: ReturnType<typeof parsePracticeAdmission>,
-) {
-  if (!('generate' in requested)) return requested;
-  const prior = await findPriorPractice(tx, commandId(command));
-  const { operation } = requested;
-  if (prior) {
-    const previous = prior.practice ? arithmeticPractice(prior.practice) : undefined;
-    if (!previous || previous.generation !== independentArithmeticV1 || previous.operation !== operation) {
-      throw new PracticeAdmissionError(409, '同一个请求标识已经用于不同练习。');
-    }
-    return previous;
-  }
-  const [minimum, upper] = arithmeticBounds(operation);
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const practice = arithmeticPractice({
-      operation, generation: independentArithmeticV1,
-      left: randomInt(minimum, upper), right: randomInt(minimum, upper),
-    });
-    const id = await arithmeticQuestionId(practice);
-    if (!await isPracticeIdUnavailable(tx, id)) return practice;
-  }
-  throw new PracticeAdmissionError(503, '暂时无法生成新的练习，请重试。');
 }

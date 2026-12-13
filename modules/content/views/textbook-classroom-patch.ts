@@ -1,5 +1,5 @@
 import { compact, dedupeBy, isPlainObject, jsonDeepEqual } from './parse.ts';
-import { restoreSelectedBlocks } from './textbook-edits.ts';
+import { restoreSelectedBlocks } from '../facts/textbook/revision.ts';
 import type { TextbookBlock, TextbookBlockBody, TextbookPage } from './textbook-page.ts';
 
 export const L1_UNDO_WINDOW_MS = 10_000;

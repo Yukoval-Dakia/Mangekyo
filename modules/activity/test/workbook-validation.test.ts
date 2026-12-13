@@ -1,9 +1,13 @@
 import { expect, it, vi } from 'vitest';
 import { factId, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
+import { evaluateBankCriterion, frozenWorkbookSubmission, validateBankItem } from '../views/question-assessment.ts';
 import { verifyFrozenWorkbookClaims } from '../views/retention-history.ts';
-import { assertWorkbookAssessmentConsent, AssessmentInputUnavailable, boundedWorkbookReply } from '../views/workbook-assessment-values.ts';
+import {
+  assertWorkbookAssessmentConsent, AssessmentInputUnavailable, boundedWorkbookReply, legacyRubricInput,
+  readWorkbookAssessmentInputs, workbookTextEvaluator,
+} from '../views/workbook-assessment-values.ts';
 import { gradeWorkbookCorrectionAnswer } from '../views/workbook-correction.ts';
-import { gradeWorkbook, workbookAttempt, workbookAttemptType, workbookPaper } from '../views/workbook-values.ts';
+import { gradeWorkbook, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from '../views/workbook-values.ts';
 import { scoreReleaseItem } from '../views/validation.ts';
 import { retentionFreezeRequest } from '../views/retention-posttest.ts';
 
@@ -111,4 +115,68 @@ it('冻结复验只复用同一修订出处，第二次读取授权代次变化�
   await expect(verify()).resolves.toBe(false);
   expect(fact).toHaveBeenCalledTimes(4);
   expect(provenance).toHaveBeenCalledTimes(2);
+});
+
+it('手动评阅将自动登记与题型、作答无效分开，保留可评阅的原文', () => {
+  const attempt = workbookAttempt(stored);
+  expect(legacyRubricInput(attempt, 'a')).toMatchObject({ state: 'unavailable', kind: 'invalid' });
+  expect(legacyRubricInput(attempt, 'c')).toMatchObject({ state: 'unavailable', kind: 'invalid' });
+  attempt.answers.c = '  原答  ';
+  expect(legacyRubricInput(attempt, 'c')).toMatchObject({ state: 'ready', answer: '  原答  ' });
+  attempt.paper.assessmentRelease = { releaseRef: ref, items: [{ itemId: 'c', slots: [], criteria: [] }] };
+  expect(legacyRubricInput(attempt, 'c')).toEqual({
+    state: 'unavailable', kind: 'automatic', reason: '此题已经随交卷登记自动评估，请刷新作答查看状态。',
+  });
+});
+
+it('评阅输入只含冻结作答、评分依据和本次授权，卷面授权代次变更后拒绝复用', async () => {
+  const submissionRef = { id: factId('01KFS4AAA00000000000000011'), rev: ref.rev };
+  const scope = { releaseRef: ref, submissionRef, releaseEpoch: '1', submissionEpoch: '2' };
+  const assessmentRelease = {
+    releaseRef: ref, items: [{
+      itemId: 'c', promptRef: ref, slots: [{ slotId: 'answer', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
+      criteria: [{
+        criterionId: 'explain', parameters: { routeId: 'local' }, inputs: [{ slotId: 'answer', path: '' }], evaluator: workbookTextEvaluator, maximum: 1,
+        missingEvidence: 'insufficient-evidence', source: { kind: 'product-rubric', ref, path: '/questions/2/rubric' },
+      }],
+    }],
+  };
+  const frozen = workbookPaper({ ...paper, assessmentRelease });
+  const reply = { ...stored, paper: frozen, ...gradeWorkbook(frozen, { c: '原答' }), assessmentConsent: ['c', 'a', 'c'] };
+  const submission = { type: workbookAttemptType, ref: submissionRef, accessEpoch: '2', value: reply };
+  const release = { type: workbookPaperType, ref, accessEpoch: '1', value: frozen };
+  const fact = vi.fn().mockResolvedValueOnce(submission).mockResolvedValueOnce(release);
+  const input = await readWorkbookAssessmentInputs({ fact }, scope);
+  expect(fact.mock.calls).toEqual([[submissionRef.id, { mode: 'following' }], [id, { mode: 'pinned', rev: 1 }]]);
+  expect(input).toMatchObject({
+    consent: ['a', 'c'], independent: true, questions: { c: { prompt: '解释', rubric: '依据' } },
+    submission: { submissionRef, answers: [{ itemId: 'c', value: { kind: 'text', value: '原答' } }] },
+  });
+  expect(input).not.toHaveProperty('effects');
+  fact.mockResolvedValueOnce(submission).mockResolvedValueOnce({ ...release, accessEpoch: '3' });
+  await expect(readWorkbookAssessmentInputs({ fact }, scope)).rejects.toThrow(AssessmentInputUnavailable);
+});
+
+it('固定答案选单套命中最多的方案，按有理数比对并拒绝重复方案', () => {
+  const inputs = ['x', 'y'].map(slotId => ({ slotId, path: '' }));
+  const slots = inputs.map(({ slotId }) => ({ slotId, schemaVersion: '1', fields: [{ path: '', kind: 'numeric' as const }] }));
+  const number = (value: string, unit = '米') => ({ kind: 'numeric' as const, value, unit });
+  const first = [number('0.5'), number('2')];
+  const criterion = {
+    criterionId: 'pair', inputs, evaluator: { id: 'frozen-value-match', version: '1' }, maximum: 4,
+    missingEvidence: 'insufficient-evidence' as const, source: { kind: 'product-rubric' as const, ref },
+    parameters: { alternatives: [first, [number('1'), number('3')]] },
+  };
+  const item = { itemId: 'q', slots, criteria: [criterion] };
+  const score = (...values: ReturnType<typeof number>[]) => {
+    const raw = JSON.stringify(values.map((value, i) => ({ ...inputs[i], value })));
+    const submission = frozenWorkbookSubmission({ releaseRef: ref, items: [item] }, ref, { q: raw });
+    return evaluateBankCriterion(item, criterion, submission);
+  };
+  expect(score(number('1/2'), number('2'))).toMatchObject({ state: 'scored', earned: 4 });
+  expect(score(number('1/2'), number('3'))).toMatchObject({ state: 'scored', earned: 2 });
+  expect(score(number('0.5', '厘米'), number('2'))).toMatchObject({ state: 'scored', earned: 2 });
+  expect(score(number('0.5'))).toMatchObject({ state: 'partial' });
+  const duplicate = { ...criterion, parameters: { alternatives: [first, first] } };
+  expect(() => validateBankItem({ ...item, criteria: [duplicate] }, ref)).toThrow('作答方案不能重复');
 });

@@ -26,12 +26,16 @@ import {
   type Tick,
 } from '@mangekyo/kernel/host-api';
 import { licensedQuestionCopy, workbookAnswerDisplayCandidates } from '@mangekyo/module-activity/views/evidence-read';
-import { activityEvidenceSlice, workbookExamPacingEvent, workbookExamPacingItems } from '@mangekyo/module-activity/views/evidence';
+import {
+  activityEvidenceSlice, classifyEvidenceNovelty, workbookExamPacingEvent, workbookExamPacingItems,
+  type ActivityEvidenceNoveltyInput,
+} from '@mangekyo/module-activity/views/evidence';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { arithmeticPracticePaperId, practiceCustodyId, readPracticeCustody } from '@mangekyo/module-activity/views/sealed-practice';
 import { practiceCustodyType } from '@mangekyo/module-activity/views/practice-custody-values';
 import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
 import { posttestIssuanceType, posttestSubmissionType, retentionPaperType } from '@mangekyo/module-activity/views/retention-posttest';
+import { memoAsync, pushToMap } from '@mangekyo/module-activity/views/validation';
 import {
   workbookAttempt,
   workbookAttemptType,
@@ -45,6 +49,7 @@ import { workspaceEntry, workspaceEntryType } from '@mangekyo/module-activity/vi
 import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { eventAttributionStatus } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { buildPythonAttemptsResult, checkPythonAttemptMeta, projectPythonAttemptRow } from '@mangekyo/module-learner/views/retention-slice';
 import { readReleasedAssessment } from '../classroom-workbook/workbook-diagnosis.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
@@ -63,13 +68,6 @@ import { readForgettingRisks, type RetentionBasis } from '../knowledge/learner-r
 import { isResearchUnavailable, trySync } from '../research/research-shared.ts';
 import { openControlledSubmission, studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
 import { readWorkspaceAppealGrades } from '../knowledge/workspace-read.ts';
-
-type ActivityEvidenceObservation = Parameters<typeof activityEvidenceSlice>[3][number];
-type RawItemObservation = Omit<ActivityEvidenceObservation, 'novelty' | 'itemId'> & {
-  readonly itemId: string;
-  readonly paperId: string;
-  readonly sourceQuestionId?: string;
-};
 
 const tutoringFallback = { tool: 'read_context', args: { intent: 'tutoring' } } as const;
 const firstRev = 1 as Revision;
@@ -95,18 +93,13 @@ async function readAttemptRefs(
   const watermark = BigInt(selection.watermark);
   const paperSet = paperIds ? new Set(paperIds) : null;
   const issuanceIds = paperSet && !wholePaper && new Set(await listFactIds(tx, { types: [posttestIssuanceType], purpose }));
-  const issuanceCache = new Map<string, boolean>();
   const reader = createCommandReadContext(tx, purpose);
-  const matchesIssuance = async (pid: string) => {
-    if (!issuanceIds || !issuanceIds.has(factId(pid))) return false;
-    const cached = issuanceCache.get(pid);
-    if (cached !== undefined) return cached;
+  const matchesIssuance = memoAsync(async (pid: string) => {
+    if (!paperSet || !issuanceIds || !issuanceIds.has(factId(pid))) return false;
     const issuance = await readAvailable(() => reader.fact(factId(pid), { mode: 'pinned', rev: firstRev }));
     const paper = (issuance?.value as { paper?: { id?: unknown } } | null)?.paper?.id;
-    const ok = typeof paper === 'string' && paperSet!.has(paper);
-    issuanceCache.set(pid, ok);
-    return ok;
-  };
+    return typeof paper === 'string' && paperSet.has(paper);
+  });
   const refs: { id: string; rev: number }[] = [];
   for (const { id, type, data, currentRev } of attempts) {
     const tick = tickById.get(id);
@@ -203,12 +196,12 @@ export async function readLearningSdk(
     const v2Events = events.map((ev): (typeof slice.events)[number] => ({
       ...ev,
       fact_ref: ev.exam_pacing_item?.attempt_ref ?? { id: ev.ref, rev: ev.rev },
-      attribution_status: ev.concept_ids.length === 1 ? 'single_kc_fallback' : ev.concept_ids.length ? 'question_fallback' : 'unknown',
+      attribution_status: eventAttributionStatus({ concept_ids: ev.concept_ids }),
     }));
     return { value: { ...slice, events: v2Events } };
   }
 
-  const rawItems: RawItemObservation[] = [];
+  const rawItems: ActivityEvidenceNoveltyInput[] = [];
   const omissions: NonNullable<CanonicalEvidenceSliceV1['omissions']>[number][] = [];
   const evidence = studioWorkbookEvidence(purpose, access.maySend);
   function omit(ref: { id: FactId; rev: Revision }, reason: string, itemId?: string) {
@@ -273,48 +266,6 @@ export async function readLearningSdk(
   for (const row of rows) await collectAttempt(row.id);
   const slice = activityEvidenceSlice(watermark, asOf, undefined, classifyEvidenceNovelty(rawItems));
   return { value: { ...slice, omissions: [...(slice.omissions ?? []), ...omissions] } };
-}
-
-export function classifyEvidenceNovelty(rawItems: readonly RawItemObservation[]): ActivityEvidenceObservation[] {
-  const sorted = [...rawItems].sort((a, b) => {
-    const lt = Date.parse(a.occurredAt);
-    const rt = Date.parse(b.occurredAt);
-    return (
-      (Number.isFinite(lt) && Number.isFinite(rt) ? lt - rt : a.occurredAt.localeCompare(b.occurredAt)) ||
-      String(a.submission.id).localeCompare(String(b.submission.id)) ||
-      a.itemId.localeCompare(b.itemId)
-    );
-  });
-  const seenQuestions = new Set<string>();
-  const seenConceptKeys = new Set<string>();
-  const seenConceptPapers = new Map<string, Set<string>>();
-  return sorted.map(entry => {
-    const questionKey = entry.sourceQuestionId ? `src:${entry.sourceQuestionId}` : `paper:${entry.paperId}#${entry.itemId}`;
-    const conceptKey = [...entry.concepts].sort().join('|');
-    const seenConcept = entry.concepts.some(c => seenConceptPapers.has(c));
-    let novelty: EvidenceEventV1['item_novelty'];
-    if (seenQuestions.has(questionKey)) {
-      novelty = 'same';
-    } else if (entry.sourceQuestionId) {
-      const seenElsewhere = entry.concepts.some(c => {
-        const papers = seenConceptPapers.get(c);
-        return papers && (papers.size > 1 || !papers.has(entry.paperId));
-      });
-      const newMulti = entry.concepts.length > 1 && seenConcept && !seenConceptKeys.has(conceptKey);
-      novelty = seenElsewhere || newMulti ? 'transfer' : 'isomorphic';
-    } else {
-      novelty = seenConcept ? 'isomorphic' : 'same';
-    }
-    seenQuestions.add(questionKey);
-    if (conceptKey) seenConceptKeys.add(conceptKey);
-    for (const c of entry.concepts) {
-      const papers = seenConceptPapers.get(c) ?? new Set<string>();
-      papers.add(entry.paperId);
-      seenConceptPapers.set(c, papers);
-    }
-    const { paperId: _p, sourceQuestionId: _sq, ...rest } = entry;
-    return { ...rest, novelty };
-  });
 }
 
 type ReleasedAssessmentOutcome = Parameters<typeof workbookExamPacingEvent>[3];
@@ -492,10 +443,7 @@ function indexConceptEdges(edgePool: readonly LiveFactRow[], conceptKeys: Readon
     } | null;
     if (edge?.kind !== 'targets_concept' || edge.to?.kind !== 'concept' || !conceptKeys.has(revisionKey(edge.to.sourceUse)))
       continue;
-    const key = revisionKey(edge.from?.sourceUse);
-    const ids = edgesByQuestionRev.get(key);
-    if (ids) ids.push(id);
-    else edgesByQuestionRev.set(key, [id]);
+    pushToMap(edgesByQuestionRev, revisionKey(edge.from?.sourceUse), id);
   }
   return edgesByQuestionRev;
 }

@@ -1,5 +1,6 @@
 import { defineFact } from '@mangekyo/kernel';
-import { vocabCue, vocabCueType } from '../views/vocab-cue-values.ts';
+import { vocabCue } from './vocabulary/cue.ts';
+import { vocabCueType } from '../views/vocab-cue-values.ts';
 
 export default defineFact({
   type: vocabCueType,

@@ -53,11 +53,14 @@ describe('projectGraphMastery', () => {
     const rescan = new Error('concept attempt evidence was rescanned');
     const outcome = await projectGraphMastery({
       tx: { learner, query: async () => { throw rescan; } },
-      links: [], read: { async fact() { throw rescan; } }, python: { async derive() { throw rescan; } },
-      reopen: async refs => refs, isUnavailable: () => false,
+      links: [], read: { async fact() { throw rescan; } }, isUnavailable: () => false,
       evidence: { attempts: [], incompleteConceptIds: new Set<FactId>() },
       scope: { learner, purpose: 'teaching', recipientId: learner, asOf: '2026-11-21T00:00:00.000Z', clockWatermark: '4' as Tick },
       concepts: [],
+    }, {
+      methodVersion: 'cognition@6.1',
+      async evaluate() { throw rescan; },
+      reopen: async refs => refs,
     });
     expect(outcome.view).toEqual({ asOf: '2026-11-21T00:00:00.000Z', concepts: [] });
     expect(outcome.mastery.size).toBe(0);

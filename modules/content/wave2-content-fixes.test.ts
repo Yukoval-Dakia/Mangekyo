@@ -1,6 +1,9 @@
 import { factId, FactNotFoundError, learnerId, stableId, type CommandContext, type FactSnapshot } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
 import confirmIntake from './commands/confirm-intake-questions.ts';
+import importDeck from './commands/import-vocab-deck.ts';
+import updateDeck from './commands/update-vocab-deck.ts';
+import chunk from './facts/vocab-chunk.ts';
 import { parseTextbookBlockBody } from './views/asset-contract.ts';
 import type { AssessmentCriterion } from './views/assessment.ts';
 import { intakeQuestionId, IntakeQuestionConfirmConflict, materialType } from './views/intake-question-bank.ts';
@@ -113,4 +116,25 @@ it('fails closed when interaction payload nests forbidden assessment_contract de
   let nested: Record<string, unknown> = { assessment_contract: { leak: true } };
   for (let i = 0; i < 26; i += 1) nested = { a: nested };
   expect(() => parseTextbookBlockBody({ kind: 'interaction', view: { payload: nested } })).toThrow();
+});
+
+it('checks imported vocabulary chunks against their fact schema and skips unchanged updates', async () => {
+  const deckId = factId(stableId('deck', '1'));
+  const entry = { head: 'orbit', gloss: '轨道', lang: 'en', tags: [], mediaKeys: [] };
+  const draft = { deckId, title: '天文', lang: 'mixed', entries: [entry], media: [] };
+  const input = importDeck.schema.parse(draft);
+  expect(() => importDeck.schema.parse({ ...draft, entries: [] })).toThrow('导入词条');
+  let current: FactSnapshot | undefined;
+  const ctx = { learner, read: { fact: async () => {
+    if (!current) throw new FactNotFoundError(deckId);
+    return current;
+  } } } as unknown as CommandContext;
+  const [book, first] = await importDeck.write(ctx, input, undefined);
+  if (book?.kind !== 'create' || first?.kind !== 'create') throw new Error('缺少词书或分片');
+  expect(first.factType).toBe(chunk.type);
+  expect(chunk.schema.parse(first.data)).toEqual({ deckId, index: 0, entries: [entry] });
+  current = snapshot(deckId, book.factType, book.data);
+  const update = (enabled: boolean) => updateDeck.write(ctx, updateDeck.schema.parse({ deckId, expectedRev: 1, enabled }), undefined);
+  expect(await update(true)).toEqual([]);
+  expect(await update(false)).toMatchObject([{ kind: 'correct', id: deckId, data: { title: draft.title, enabled: false } }]);
 });

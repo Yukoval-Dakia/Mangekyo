@@ -1,5 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { readClaimPredecessor, claimRef, undoClaimCommand } from '../views/claim.ts';
+import { readClaimPredecessor } from './memory/claims.ts';
+import { claimRef, undoClaimCommand } from '../views/claim.ts';
 
 export default defineCommand({
   type: undoClaimCommand,

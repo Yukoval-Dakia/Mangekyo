@@ -2,7 +2,8 @@ import { expect, it } from 'vitest';
 import { resolveCampaignState } from './campaign-and-micro.ts';
 import { deriveExamTaper } from './exam-taper.ts';
 import type { PlanRule } from './rules.ts';
-import { planToday, type PlanCandidate } from './today.ts';
+import { planToday } from '../derivers/today/schedule.ts';
+import type { PlanCandidate } from './today.ts';
 import { applyMicroFilter, collectTrackCompletionFromFact, resolveTodayHostView } from './today-extras.ts';
 
 const clock = { now: '2026-12-10T15:00:00Z', timeZone: 'Asia/Tokyo' };

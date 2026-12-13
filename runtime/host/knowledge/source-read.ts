@@ -76,6 +76,7 @@ import {
   type KnowledgeEdgeKind,
 } from '@mangekyo/module-content/views/knowledge-edge';
 import { openTextbookReference, textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
+import { arr, rec as objRec } from '@mangekyo/module-learner/views/mastery';
 import { traverseKnowledgeGraph, type Traversed } from '@mangekyo/module-plan/views/knowledge-traversal';
 import { teachingMemoryBasis } from './teaching-memory-basis.ts';
 import { externalSourceRecipient } from '../core/endpoint-kit.ts';
@@ -100,8 +101,6 @@ import {
 } from '../core/reading.ts';
 import { listKnowledgeEdgeCandidateIds } from '@mangekyo/module-content/views/knowledge-edge-candidates';
 
-export { sourceQuestions, sourceSearchExcerpt, textbookText } from '@mangekyo/module-activity/views/workspace';
-
 export type SourceReadMode = 'pinned' | 'following';
 export type SourceTrack = (fact: FactSnapshot, mode?: SourceReadMode) => void;
 export type WorkspaceSourceRecipient = ExternalSourceRecipient;
@@ -120,7 +119,6 @@ export type ResolvedWorkspaceSource = {
   readonly content: string | number | null;
   readonly [key: string]: unknown;
 };
-export type WorkspaceSource = ResolvedWorkspaceSource;
 export type GraphQuery = {
   conceptId: string;
   hops: number;
@@ -143,16 +141,11 @@ const withWidened = <T extends Parameters<typeof applyWidenedBasisEpochs>[0]>(ra
   applyWidenedBasisEpochs(raw, widenedBasis.getStore() ?? new Map()) as T;
 const parseAssetFact = (fact: FactSnapshot) => withWidened(parseAsset(fact.value));
 
-function conceptAsset(asset: Asset) {
-  if (asset.kind !== 'concept' || !asset.title.trim()) return;
-  const content = asset.blocks
-    .map(b => (b.body.kind === 'text' ? b.body.text : b.body.kind === 'formula' ? b.body.latex : ''))
-    .filter(Boolean)
-    .join('\n\n');
-  return { title: asset.title, content: content || asset.title };
-}
+const isNamedConcept = (asset: Asset) => asset.kind === 'concept' && !!asset.title.trim();
 
 type SourceReader = ReturnType<typeof createAuthorizedFactReader>;
+const sourceReader = (readers: ReturnType<typeof snapshotFactReaders>, access: SourceAccess) =>
+  readers(sourcePurpose(access), fact => sourceMaySend(access, fact));
 const readPinned = (reader: SourceReader, ref: SourceFactRef) =>
   reader.fact(factId(ref.id), { mode: 'pinned', rev: ref.rev as Revision });
 const questionAnchor = (anchor: SourceAnchorV1) => anchor.kind === 'question' && anchor.itemId === 'question';
@@ -177,7 +170,7 @@ async function validOriginal(reader: SourceReader, ref: SourceRefV1, access: Sou
     const asset = parseAssetFact(original);
     return asset.kind === 'question' && !!questionPrompt(asset);
   }
-  if (anchor.kind === 'whole' && conceptAsset(parseAssetFact(original))) return true;
+  if (anchor.kind === 'whole' && isNamedConcept(parseAssetFact(original))) return true;
   return !!(await openArithmeticPractice(reader, original.ref.id, original));
 }
 
@@ -185,8 +178,13 @@ async function projectAsset(
   reader: SourceReader, fact: FactSnapshot, asset: Asset, anchor: SourceAnchorV1, pinnedQuestion: boolean,
 ) {
   if (anchor.kind !== 'whole' && !questionAnchor(anchor)) return;
-  const concept = anchor.kind === 'whole' && conceptAsset(asset);
-  if (concept) return { projection: { kind: 'concept', ...concept } };
+  if (anchor.kind === 'whole' && isNamedConcept(asset)) {
+    const content = asset.blocks
+      .map(({ body }) => body.kind === 'text' ? body.text : body.kind === 'formula' ? body.latex : '')
+      .filter(Boolean)
+      .join('\n\n');
+    return { projection: { kind: 'concept', title: asset.title, content: content || asset.title } };
+  }
   const practice = pinnedQuestion ? undefined : await openArithmeticPractice(reader, fact.ref.id, fact);
   const question = practice ?? (asset.kind === 'question' ? { title: asset.title, prompt: questionPrompt(asset) } : undefined);
   if (!question) return;
@@ -340,7 +338,7 @@ export function resolveSource(
   const ref = sourceRefV1(input);
   const id = ref?.fact.id ?? input;
   if (!isSourceFactId(id) || (mode !== 'pinned' && mode !== 'following')) return Promise.resolve(undefined);
-  const read = bound ?? snapshotFactReaders(tx)(sourcePurpose(access), fact => sourceMaySend(access, fact));
+  const read = bound ?? sourceReader(snapshotFactReaders(tx), access);
   const track: SourceTrack = (fact, m) => access.track?.(fact, fact.type === textbookPageType ? 'pinned' : m);
   const recipient = access.track ? { ...access, track } : access;
   const run = () => resolveSourceInner(tx, id, ref, recipient, mode, read);
@@ -357,8 +355,8 @@ export function createKnowledgeGraphAccess(
   check?: ExternalSourceCheck,
   preloadFollowing?: (ids: readonly FactId[]) => Promise<void>,
 ) {
-  const verifyLegacyBasis = (id: FactId, source: FactSnapshot) =>
-    verifyWorkspaceEntryBasis(read, id, workspaceEntry(source.value).basis).then(
+  const verifyLegacyBasis = (source: FactSnapshot) =>
+    verifyWorkspaceEntryBasis(read, source.ref.id, workspaceEntry(source.value).basis).then(
       () => true,
       () => false,
     );
@@ -371,10 +369,10 @@ export function createKnowledgeGraphAccess(
     isUnavailable: isFactUnavailable,
     reopenLegacyQuestion: async (ref: { id: FactId; rev: Revision; accessEpoch: FactSnapshot['accessEpoch'] }) => {
       const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
-      return fact.accessEpoch === ref.accessEpoch && (await verifyLegacyBasis(fact.ref.id, fact));
+      return fact.accessEpoch === ref.accessEpoch && (await verifyLegacyBasis(fact));
     },
     verifyFact: async (fact: FactSnapshot) => {
-      if (fact.type === workspaceEntryType) return verifyLegacyBasis(fact.ref.id, fact);
+      if (fact.type === workspaceEntryType) return verifyLegacyBasis(fact);
       if (fact.type === captureSourceType) return Boolean(await readable(() => verifyExternalSourceFact(tx, fact, use, check, true)));
       return true;
     },
@@ -389,7 +387,7 @@ async function graphSource(tx: ReadTransaction, ref: string | SourceRefV1, acces
 
 function graphReads(tx: ReadTransaction, access: SourceAccess, scoped?: ReturnType<typeof snapshotFactReaders>) {
   // 同一快照只复用事实行。重开见证和解析来源仍分别检查接收人。
-  const reader: SourceReader = (scoped ?? snapshotFactReaders(tx))(sourcePurpose(access), fact => sourceMaySend(access, fact));
+  const reader = sourceReader(scoped ?? snapshotFactReaders(tx), access);
   const source = (ref: SourceRefV1) => graphSource(tx, ref, access, reader);
   return { reader, source: scoped ? memoAsync(source) : source };
 }
@@ -414,7 +412,7 @@ export async function readKnowledgeSources(tx: ReadTransaction, edge: KnowledgeE
       continue;
     }
     const ref = sourceReference(snapshot, whole);
-    const resolved = access.recipient === 'learner' && snapshot.type === assetType && conceptAsset(parseAssetFact(snapshot))
+    const resolved = access.recipient === 'learner' && snapshot.type === assetType && isNamedConcept(parseAssetFact(snapshot))
       ? await graphSource(tx, ref, { ...access, rootType: assetType }, reads.reader)
       : await reads.source(ref);
     opened.push(...resolved.opened);
@@ -543,7 +541,7 @@ export async function teachingResultAuthority(
     )
       return { state: 'withdrawn' } as const;
     const memoryBasis = await teachingMemoryBasis(tx, manifest, turnId, recipient);
-    if (!memoryBasis || !(turn.learningToolsVersion !== 1 || (await questionReceiptsCurrent(tx, turnId, use))))
+    if (!memoryBasis || (turn.learningToolsVersion === 1 && !await questionReceiptsCurrent(tx, turnId, use)))
       return { state: 'withdrawn' } as const;
     await externalSourceSendBasis(
       tx,
@@ -559,9 +557,6 @@ export async function teachingResultAuthority(
 
 export const companionReplyStartedLabel = 'local:companion-reply-started';
 export const companionReplyTrackingLabel = 'local:companion-reply-tracking';
-
-const objRec = (v: unknown): Record<string, unknown> =>
-  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
 function isPhaticTeachingReply(state: string, result: unknown): boolean {
   if (state !== 'done' || result == null) return false;
@@ -614,7 +609,13 @@ export async function questionNegativeCurrent(tx: ReadTransaction, id: FactId, t
     );
     if (openOwners.some(o => !settled.has(o))) return false;
   }
-  const [leftRe, rightRe] = [practice.left, practice.right].map(n => new RegExp(`(^|[^0-9])0*${n}([^0-9]|$)`));
+  const operands = [practice.left, practice.right].map(n => new RegExp(`(^|[^0-9])0*${n}([^0-9]|$)`));
+  const matchesPractice = (raw: unknown) => {
+    const item = objRec(raw);
+    if (objRec(item.sourceQuestionRef).id === id) return true;
+    const prompt = typeof item.prompt === 'string' ? item.prompt.normalize('NFKC') : '';
+    return operands.every(pattern => pattern.test(prompt));
+  };
   const attemptRevs = await readFactRevHistory(tx, {
     types: [workbookAttemptType, posttestSubmissionType], kind: 'value', order: 'tick_desc',
   });
@@ -627,15 +628,7 @@ export async function questionNegativeCurrent(tx: ReadTransaction, id: FactId, t
       if (!first || (isDeepStrictEqual(d.paper, first.paper) && isDeepStrictEqual(d.feedback, first.feedback))) continue;
     }
     const newer = BigInt(r.tick) >= bornTick;
-    if (!newer) {
-      const qs = objRec(d.paper).questions;
-      const hit = Array.isArray(qs) && qs.some(q => {
-        const item = objRec(q);
-        const prompt = typeof item.prompt === 'string' ? item.prompt.normalize('NFKC') : '';
-        return objRec(item.sourceQuestionRef).id === id || Boolean(prompt && leftRe!.test(prompt) && rightRe!.test(prompt));
-      });
-      if (!hit) continue;
-    }
+    if (!newer && !arr(objRec(d.paper).questions).some(matchesPractice)) continue;
     rows.push({ data: r.data, newer });
     if (rows.length >= 257) break;
   }

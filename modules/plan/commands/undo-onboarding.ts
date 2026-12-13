@@ -1,5 +1,5 @@
 import { defineCommand, factId, type FactId, type FactWrite, type Json, type Revision } from '@mangekyo/kernel';
-import { undoOnboardingCommand } from '../views/rules.ts';
+
 type UndoItem = { readonly id: FactId; readonly expectedRev: Revision } & (
   | { readonly data?: undefined }
   | { readonly data: Json; readonly purpose: readonly string[]; readonly sticky: boolean }
@@ -18,7 +18,7 @@ const parseUndoItems = (input: unknown): readonly UndoItem[] => {
 };
 
 export default defineCommand({
-  type: undoOnboardingCommand,
+  type: 'plan.undoOnboardingWorkspace',
   destructive: true,
   schema: { parse: parseUndoItems },
   write: (_ctx, items): readonly FactWrite[] => items.map(item => item.data === undefined

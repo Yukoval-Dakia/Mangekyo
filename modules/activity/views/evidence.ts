@@ -27,6 +27,11 @@ export type ActivityEvidenceObservation = {
   criteria?: readonly CriterionObservationV2[]; itemModel?: EvidenceEventV2['item_model'];
   kliProfile?: ConceptGraphNodeV2['kli_profile'];
 };
+export type ActivityEvidenceNoveltyInput = Omit<ActivityEvidenceObservation, 'novelty' | 'itemId'> & {
+  readonly itemId: string;
+  readonly paperId: string;
+  readonly sourceQuestionId?: string;
+};
 export const examTimeValueMethod = 'plan/exam-pacing@2' as const;
 export type ExamTimeValueRef = { readonly id: FactId; readonly rev: Revision };
 export type ExamTimeValueState = 'steady' | 'fast-slip' | 'time-sink' | 'recovered-skip' | 'unknown';
@@ -161,6 +166,45 @@ export function activityEvidenceSlice(
       concept_graph: { nodes: [...nodes.values()], edges: options?.conceptGraph?.edges ?? [] },
     }),
     events, omissions, constraints: { budget_min: null, locks: [], deadlines: deadline ? [deadline] : [] }, candidate_pool: [],
+  });
+}
+
+export function classifyEvidenceNovelty(rawItems: readonly ActivityEvidenceNoveltyInput[]): ActivityEvidenceObservation[] {
+  const sorted = [...rawItems].sort((a, b) => {
+    const lt = Date.parse(a.occurredAt);
+    const rt = Date.parse(b.occurredAt);
+    return (
+      (Number.isFinite(lt) && Number.isFinite(rt) ? lt - rt : a.occurredAt.localeCompare(b.occurredAt)) ||
+      String(a.submission.id).localeCompare(String(b.submission.id)) ||
+      a.itemId.localeCompare(b.itemId)
+    );
+  });
+  const seenQuestions = new Set<string>();
+  const seenConceptKeys = new Set<string>();
+  // Only the first paper matters until the concept appears on a second one.
+  const solePaper = new Map<string, string | null>();
+  return sorted.map(entry => {
+    const questionKey = entry.sourceQuestionId ? `src:${entry.sourceQuestionId}` : `paper:${entry.paperId}#${entry.itemId}`;
+    const conceptKey = [...entry.concepts].sort().join('|');
+    const seenConcept = entry.concepts.some(c => solePaper.has(c));
+    let novelty: EvidenceEventV1['item_novelty'];
+    if (seenQuestions.has(questionKey)) {
+      novelty = 'same';
+    } else if (entry.sourceQuestionId) {
+      const seenElsewhere = entry.concepts.some(c => solePaper.has(c) && solePaper.get(c) !== entry.paperId);
+      const newMulti = entry.concepts.length > 1 && seenConcept && !seenConceptKeys.has(conceptKey);
+      novelty = seenElsewhere || newMulti ? 'transfer' : 'isomorphic';
+    } else {
+      novelty = seenConcept ? 'isomorphic' : 'same';
+    }
+    seenQuestions.add(questionKey);
+    if (conceptKey) seenConceptKeys.add(conceptKey);
+    for (const c of entry.concepts) {
+      if (!solePaper.has(c)) solePaper.set(c, entry.paperId);
+      else if (solePaper.get(c) !== entry.paperId) solePaper.set(c, null);
+    }
+    const { paperId: _p, sourceQuestionId: _sq, ...rest } = entry;
+    return { ...rest, novelty };
   });
 }
 

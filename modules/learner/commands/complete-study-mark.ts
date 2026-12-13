@@ -1,7 +1,8 @@
-import { reviewRevision } from '../views/workbook-review-values.ts';
+import { reviewRevision } from '../facts/workbook/fields.ts';
 import { defineCommand, factId } from '@mangekyo/kernel';
+import { vocabRehearsal } from '../facts/vocabulary/rehearsal.ts';
 import { vocabCuePurpose } from '../views/vocab-cue-values.ts';
-import { vocabRehearsal, vocabRehearsalId, vocabRehearsalType, vocabRehearsed } from '../views/vocab-rehearsal.ts';
+import { vocabRehearsalId, vocabRehearsalType, vocabRehearsed } from '../views/vocab-rehearsal.ts';
 import { studyMarkType } from '../views/study-mark-values.ts';
 
 /** 个人复习推进：按 study-mark 出处校验来源仍可读，再写当日回看回执；不代表掌握。 */

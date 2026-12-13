@@ -6,7 +6,9 @@ import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-clie
 import { recordMemoryUtilization, recordTeachingMemoryUse } from '@mangekyo/executor-memory-engine/utilization';
 import { executeCompanionTurn } from '@mangekyo/teaching/skills/companion-skill';
 import { runIntroTeachingTurn } from '@mangekyo/teaching/skills/intro-diagnostic-skill';
-import { shouldActivateConceptualSurgery, type ConceptualSurgeryInput } from '@mangekyo/teaching/teaching-skills';
+import {
+  shouldActivateConceptualSurgery, type ConceptualSurgeryInput, type TeachingCraftSignals,
+} from '@mangekyo/teaching/teaching-skills';
 import {
   companionForegroundSummary, createTurnProgressHandler, prepareTeachingTurn, type HistoryReply,
 } from '@mangekyo/teaching/turn-context';
@@ -18,17 +20,19 @@ import {
   bindSessionPayloadSources, derivationId, factId, failWork, finishWork, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError,
   listEffectLabels, listFactIds, listLiveFactRows, parseManifest, readDerivationSlot, readEffectiveDerivation, readFactOrigin,
   readReadyWork, readWork, recordLocalRead, runEffect, snapshotFactReaders, type WorkRef,
-  recipientId as makeRecipientId, revalidateManifest, stableId, turnOnlyPurpose, type Db, type DbTransaction,
+  recipientId as makeRecipientId, stableId, turnOnlyPurpose, type Db, type DbTransaction,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type Json, type Manifest, type ReadTransaction,
   type StudyMethodTemplateWire, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { classroomReply } from '@mangekyo/module-activity/views/classroom-values';
+import { memoryScopeForObject } from '@mangekyo/module-activity/views/current-object';
 import { buildForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
 import { averageSpeed, ridingLesson } from '@mangekyo/module-activity/views/starter';
-import { studyRecord, studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import { studyRecord, studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-values';
+import { catchUnavailable, optionalRecord, recordAt } from '@mangekyo/module-activity/views/validation';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
-import { turnClaimWitness } from '@mangekyo/module-companion/views/claim';
+import { claimType, turnClaimWitness } from '@mangekyo/module-companion/views/claim';
 import { isModelCompetitionOutput, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import { executeEditHandoutBlocksTool } from '../classroom-workbook/classroom.ts';
 import { readClassroomMountEvidence, type ReadArtifactAssessmentWitness } from '../classroom-workbook/presentation-store.ts';
@@ -42,7 +46,8 @@ import {
   confirmedTeachingMethod, intakeIdFor, learningToolsMethod, methodName, modelRecipientId, purpose, slotType, sourceId,
   storageRead, studioHost, studioLearner, teachingRead, toWitness,
 } from '../core/identity.ts';
-import { attachmentCurrent } from '../core/reading.ts';
+import { attachmentCurrent, readOwnStudyTurn, readTeachingTurn } from '../core/reading.ts';
+import { grantsPurpose, manifestValidFor } from '../core/read-support.ts';
 import { failTeachingWorkHost, isTurnCancelled, registerActiveTurn, releaseActiveTurn } from '../core/session-effects.ts';
 import { checkProviderAccount, loadSettings } from '../core/settings.ts';
 import { readCurrentTeachingFeedback } from '@mangekyo/module-companion/views/teaching-feedback';
@@ -57,14 +62,13 @@ import {
 import { readCurrentLearningObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import { jitWitnessesCurrent, prepareFirstTurnJit, studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
 import { openLearningTools } from './learning-tools.ts';
-import { memoryScopeForObject, readMemoryGateway } from './memory-gateway.ts';
+import { readMemoryGateway, type MemoryPacket } from './memory-gateway.ts';
 import { isMemoryConflict, openTurnMemory } from './memory-management.ts';
 import { teachingMemoryBasis } from '../knowledge/teaching-memory-basis.ts';
-import { caseId, clearEphemeralScratchDraft, peekEphemeralScratchDraft, readOwnStudyTurn, readTeachingTurn, scheduleSessionTitle } from './sessions.ts';
+import { caseId, clearEphemeralScratchDraft, isAgentCase, peekEphemeralScratchDraft, scheduleSessionTitle } from './sessions.ts';
 import { completeTurnStream, publishSessionActivity, publishSessionDelta, publishTurnProgress } from './stream.ts';
 import { openWorkspaceTools, workspaceInput, workspaceProofKey, type WorkspaceWitness } from './workspace-agent.ts';
 
-type MemoryPacket = NonNullable<Awaited<ReturnType<typeof readMemoryGateway>>>;
 type Submission = ReturnType<typeof studyTurn>;
 type TeachFeedback = {
   readonly action?: string; readonly completion?: 'receipts_only'; readonly studyKit?: unknown;
@@ -79,37 +83,29 @@ export type TeachingCraftHostInput = {
   readonly hasCurrentObject: boolean; readonly hasContextMaterial: boolean;
   readonly hasJitRefusal: boolean; readonly hasJitEvidence: boolean;
 };
-export type TeachingCraftHostSignals = {
-  readonly carePaused?: boolean | undefined; readonly hasActiveRefusal?: boolean | undefined;
-  readonly sealedAssessment?: boolean | undefined; readonly coldStartEmpty?: boolean | undefined;
-  readonly reentryTriggered?: boolean | undefined; readonly hasCurrentObject?: boolean | undefined;
-  readonly historyTurnCount?: number | undefined; readonly studyMethodTemplate?: StudyMethodTemplateWire | undefined;
-  readonly hasCompetingModel?: boolean | undefined; readonly conceptualSurgery?: ConceptualSurgeryInput | undefined;
-  readonly hasMisconception?: boolean | undefined; readonly hasOldMistake?: boolean | undefined;
-  readonly hasBridgeEvidence?: boolean | undefined; readonly wantsExamSpecIntel?: boolean | undefined;
-};
 
 const unavailableNames = new Set(['FactNotFoundError', 'FactReadDeniedError', 'FactRevisionNotFoundError']);
 const isUnavailable = (error: unknown) =>
   isFactUnavailable(error) ||
   (error instanceof Error && (unavailableNames.has(error.name) || unavailableNames.has(error.constructor?.name ?? '')));
-const asObj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const asStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
 
 async function activeRefusal(tx: ReadTransaction, jit: boolean, now: number): Promise<boolean> {
   if (jit) return true;
-  const claims = (await listLiveFactRows(tx, { types: ['companion.claim'] })).map(r => ({ id: r.id, data: asObj(r.data) }));
-  const replaced = new Set(claims.flatMap(({ id, data }) => {
-    const previous = asStr(asObj(data.supersedes).id);
-    return previous && previous !== id ? [previous] : [];
-  }));
-  return claims.some(({ id, data }) => {
-    if (data.category !== 'refusal' || data.authority !== 'directive' || data.action === 'forget') return false;
-    if (replaced.has(id)) return false;
+  const claims = await listLiveFactRows(tx, { types: [claimType] });
+  // Legacy refusal records can lack a version. Only a different claim can supersede them.
+  const replaced = new Set<string>();
+  for (const { id, data } of claims) {
+    const previous = asStr(recordAt(data, 'supersedes')?.id);
+    if (previous && previous !== id) replaced.add(previous);
+  }
+  return claims.some(row => {
+    const data = optionalRecord(row.data);
+    if (data?.category !== 'refusal' || data.authority !== 'directive' || data.action === 'forget' || replaced.has(row.id)) return false;
     const validUntil = asStr(data.valid_until);
     if (validUntil !== undefined && !(Date.parse(validUntil) > now)) return false;
-    const reopen = asObj(asObj(data.refusal).reopen_condition);
-    return reopen.kind !== 'at' || (typeof reopen.at === 'string' && Date.parse(reopen.at) > now);
+    const reopen = recordAt(data, 'refusal', 'reopen_condition');
+    return reopen?.kind !== 'at' || (typeof reopen.at === 'string' && Date.parse(reopen.at) > now);
   });
 }
 
@@ -122,7 +118,7 @@ async function reentry(tx: ReadTransaction, slotKey: string, historyLength: numb
   let latest: { id: FactId; ms: number } | undefined;
   let considered = 0;
   for (const { id, data } of attempts) {
-    const at = asStr(asObj(data).submittedAt);
+    const at = asStr(optionalRecord(data)?.submittedAt);
     if (id === slotKey || at === undefined) continue;
     const ms = Date.parse(at);
     if (ms > (latest?.ms ?? -Infinity)) latest = { id, ms };
@@ -131,7 +127,7 @@ async function reentry(tx: ReadTransaction, slotKey: string, historyLength: numb
   if (!latest || now - latest.ms < 7 * 24 * 60 * 60 * 1000) return false;
   const latestOrigin = await readFactOrigin(tx, latest.id);
   if (!latestOrigin) return false;
-  const turns = await listFactIds(tx, { types: ['activity.studyTurn'], order: 'created_desc_id_desc', limit: 2 });
+  const turns = await listFactIds(tx, { types: [studyTurnType], order: 'created_desc_id_desc', limit: 2 });
   const prior = turns.find(id => id !== slotKey);
   const turnOrigin = prior ? await readFactOrigin(tx, prior) : undefined;
   return !turnOrigin || BigInt(turnOrigin.tick) <= BigInt(latestOrigin.tick);
@@ -139,7 +135,7 @@ async function reentry(tx: ReadTransaction, slotKey: string, historyLength: numb
 
 const emptyHistory = async (tx: ReadTransaction, slotKey: string) =>
   !(
-    await listFactIds(tx, { types: ['activity.studyTurn', 'activity.workbookAttempt', 'activity.retentionPosttestSubmission'], limit: 2 })
+    await listFactIds(tx, { types: [studyTurnType, 'activity.workbookAttempt', 'activity.retentionPosttestSubmission'], limit: 2 })
   ).some(id => id !== slotKey);
 
 const toTemplateWire = (plan: StudyMethodPlanInstance): StudyMethodTemplateWire => ({
@@ -153,27 +149,22 @@ const toTemplateWire = (plan: StudyMethodPlanInstance): StudyMethodTemplateWire 
 async function classroomTemplate(
   tx: ReadTransaction, classroomId: string, sessionId: string,
 ): Promise<StudyMethodTemplateWire | undefined> {
-  try {
+  return catchUnavailable(async () => {
     const fact = await teachingRead(tx).fact(factId(classroomId), { mode: 'following' });
     if (fact.type !== classroomDeclaration.type) return undefined;
     const classroom = classroomDeclaration.schema.parse(fact.value);
     return classroom.sessionId === sessionId && classroom.status === 'active' && classroom.studyMethodPlan
       ? toTemplateWire(classroom.studyMethodPlan)
       : undefined;
-  } catch (error) {
-    if (isUnavailable(error)) return undefined;
-    throw error;
-  }
+  }, isUnavailable);
 }
 
-async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly string[]): Promise<TeachingCraftHostSignals> {
+async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly string[]): Promise<TeachingCraftSignals> {
   const ids = [...new Set(referenceIds)].slice(0, 16);
   if (!ids.length) return {};
   const read = snapshotFactReaders(tx)(purpose, () => true);
   await read.preloadFollowing(ids.map(id => factId(id)));
-  const open = (id: string) =>
-    read.fact(factId(id), { mode: 'following' }).catch(error => (isUnavailable(error) ? undefined : Promise.reject(error)));
-  const titleOf = (v: unknown) => asStr(asObj(v).title)?.trim() || asStr(asObj(v).canonicalName)?.trim();
+  const open = (id: string) => catchUnavailable(() => read.fact(factId(id), { mode: 'following' }), isUnavailable);
   const facts = (await Promise.all(ids.map(open))).filter((f): f is NonNullable<typeof f> => Boolean(f));
   const conceptIds = new Set<string>(ids.slice(0, 8));
   const out: {
@@ -181,40 +172,38 @@ async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly str
     hasOldMistake?: true; hasBridgeEvidence?: true; wantsExamSpecIntel?: true;
   } = {};
   for (const fact of facts) {
-    const data = asObj(fact.value);
+    const data = optionalRecord(fact.value) ?? {};
     if (fact.type === 'companion.mistakeCrystal' && !data.withdrawn) {
       out.hasMisconception = true;
       out.hasOldMistake = true;
       if (typeof data.conceptId === 'string') conceptIds.add(data.conceptId);
     } else if (fact.type === 'companion.memoryAssertion' && data.kind === 'misconception') {
       out.hasMisconception = true;
-      const cid = asStr(asObj(data.scope).object);
+      const cid = asStr(optionalRecord(data.scope)?.object);
       if (cid) conceptIds.add(cid);
     } else if (fact.type === 'activity.workbookCorrection') out.hasOldMistake = true;
     else if (fact.type === 'activity.organizerNote') out.hasBridgeEvidence = true;
     else if (fact.type === 'content.examSpec') out.wantsExamSpecIntel = true;
     else if (fact.type === 'content.asset') conceptIds.add(fact.ref.id);
   }
-  const ok = (v: Awaited<ReturnType<typeof revalidateManifest>>) => v.kind === 'valid' && v.freshness === 'current';
   let best: { conceptId: string; competition: ConceptualSurgeryInput['competition']; score: number } | undefined;
   for (const cid of [...conceptIds].slice(0, 8)) {
     const row = await readEffectiveDerivation(tx, { slotType: modelCompetitionType, slotKey: cid, requireCurrent: true });
     if (!row || !isModelCompetitionOutput(row.value) || !shouldActivateConceptualSurgery(row.value)) continue;
-    const manifest = parseManifest(row.manifest);
-    const verdict = await revalidateManifest(tx, manifest);
-    if (!ok(verdict) || (manifest.purpose !== purpose && !ok(await revalidateManifest(tx, manifest, purpose)))) continue;
+    if (!(await manifestValidFor(tx, parseManifest(row.manifest), purpose, true))) continue;
     const score = Math.max(...row.value.competing_models.map(m => m.log_likelihood_ratio), 0);
     if (!best || score > best.score) best = { conceptId: cid, competition: row.value, score };
   }
   if (best) {
-    const conceptTitle = titleOf((await open(best.conceptId))?.value) || '当前核心概念';
+    const concept = optionalRecord((await open(best.conceptId))?.value);
+    const conceptTitle = asStr(concept?.title)?.trim() || asStr(concept?.canonicalName)?.trim() || '当前核心概念';
     out.hasCompetingModel = true;
     out.conceptualSurgery = { conceptTitle, competition: best.competition };
   }
   return out;
 }
 
-export async function loadTeachingCraft(tx: ReadTransaction, input: TeachingCraftHostInput): Promise<TeachingCraftHostSignals> {
+export async function loadTeachingCraft(tx: ReadTransaction, input: TeachingCraftHostInput): Promise<TeachingCraftSignals> {
   const now = Date.now();
   const carePaused = input.carePause?.paused
     ? await input.carePause.paused(tx)
@@ -321,7 +310,7 @@ export async function teach(
   const priorTurn = (id: string) =>
     host.snapshot(async tx => {
       const fact = await readOwnStudyTurn(tx, id);
-      const teaching = fact.purpose.includes(purpose) || fact.purpose.includes('all');
+      const teaching = grantsPurpose(fact.purpose, purpose);
       if (teaching) ledger.trackFact(id, fact);
       return { data: studyTurnForRouting(studyTurn(fact.value)), teaching };
     });
@@ -416,7 +405,7 @@ export async function teach(
         const scoped = host.read(tx, turnPurpose);
         const material = submission.attachment!.id;
         for (const id of [material, intakeIdFor(material)]) ledger.trackFact(id, await scoped.fact(id, { mode: 'following' }));
-      } else if (!turn.purpose.includes(purpose) && !turn.purpose.includes('all')) stale();
+      } else if (!grantsPurpose(turn.purpose, purpose)) stale();
       return { turn, submission };
     });
     ledger.trackFact(turn.ref.id, turn);
@@ -471,7 +460,7 @@ export async function teach(
     });
 
     let feedback: TeachFeedback;
-    const companion = submission.caseId === 'companion' || submission.caseId === 'riding';
+    const companion = isAgentCase(submission.caseId);
     if (companion) {
       const authorizeMemory = async (tx: ReadTransaction) => {
         await validWorkInputs(tx);

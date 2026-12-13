@@ -11,12 +11,13 @@ import {
 } from '@mangekyo/module-companion/views/kb-gardening';
 import { stableMasteryConcepts } from '@mangekyo/module-companion/views/retrieval-tiers';
 import {
-  classifyGardeningError, collectSourceUses, GardeningRejection, liveEntry, mergeGardeningInbox,
+  collectSourceUses, liveEntry, mergeGardeningInbox,
   type GardeningDecisionRow, type GardeningGreenRow, type HostContentRow, type HostSourceUse,
 } from '@mangekyo/module-companion/views/kb-gardening-view';
-import { addSetValue, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
+import { addSetValue, getOrInit, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
 import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { questionStateId } from '@mangekyo/module-content/views/question-state';
+import { arr, DAY_MS, rec } from '@mangekyo/module-learner/views/mastery';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointDigest, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
@@ -31,7 +32,7 @@ export const GARDENING_DECISION_LABEL = 'kb-gardening-decision';
 export const GARDENING_GREEN_LABEL = 'kb-gardening-green';
 export const GARDENING_UNDO_LABEL = 'kb-gardening-undo';
 export const COMPANION_GENERATED_TAG = 'studio:companion-generated';
-export const GARDENING_UNDO_WINDOW_MS = 7 * 86_400_000;
+export const GARDENING_UNDO_WINDOW_MS = 7 * DAY_MS;
 export const SILENT_GREEN_KINDS: readonly string[] = [
   'normalize_equivalent_alias', 'retire_invalid_edge', 'publish_mistake_crystal', 'retire_mistake_crystal', 'repoint_redirected_reference',
 ];
@@ -39,7 +40,7 @@ export type GardeningHostDeps = {
   readonly carePause: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> };
   readonly content: LoadedModule; readonly learner: LoadedModule; readonly companion?: LoadedModule;
 };
-type VerifyContentUse = (use: HostSourceUse, type: string) => Promise<boolean>;
+type VerifyContentUse = (use: HostSourceUse) => Promise<boolean>;
 type AuxRow = Pick<HostContentRow, 'id' | 'type' | 'rev' | 'accessEpoch' | 'purpose' | 'retracted' | 'data'>;
 type ScanRow = Omit<HostContentRow, 'revoked'> & { changedTick: string };
 type SnapItems<K extends keyof KbGardeningSnapshot> = Array<Extract<NonNullable<KbGardeningSnapshot[K]>, readonly unknown[]>[number]>;
@@ -59,14 +60,36 @@ type ClientRequest = {
   targetIds?: unknown; targetRevisions?: unknown; children?: unknown;
 };
 const ACTION_FIELDS = ['proposalId', 'actionId', 'proposalKind', 'suggestedCommand', 'targetIds', 'targetRevisions', 'children'] as const;
-const rec = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const asStr = (v: unknown) => (typeof v === 'string' ? v : '');
-const arr = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
 const asStrings = (v: unknown): string[] => arr(v).filter((i): i is string => typeof i === 'string');
 const bump = (map: Map<FactId, number>, id: FactId) => map.set(id, (map.get(id) ?? 0) + 1);
 const edgeEndpointId = (raw: unknown): FactId | undefined =>
   ((raw as Record<string, unknown> | undefined)?.sourceUse as HostSourceUse | undefined)?.id as FactId | undefined;
 const isOriginalPage = (row: HostContentRow) => row.anyLearnerRev && !arr(row.data.tags).includes(COMPANION_GENERATED_TAG);
+class GardeningRejection extends Error {
+  constructor(readonly status: number, message: string, readonly code: string) {
+    super(message);
+  }
+}
+
+function classifyGardeningError(
+  error: unknown,
+  checks: { readonly isUnavailable: (e: unknown) => boolean; readonly isExternalUnconfirmed: (e: unknown) => boolean },
+): { status: number; message: string; code?: string } | null {
+  if (error instanceof GardeningRejection) return { status: error.status, message: error.message, code: error.code };
+  if (error && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number') return null;
+  if (checks.isExternalUnconfirmed(error))
+    return { status: 503, message: '暂时无法核对外部来源，请稍后重试。', code: 'external_source_unconfirmed' };
+  if (checks.isUnavailable(error)) return { status: 403, message: '目标或依据当前不可读。', code: 'access_denied' };
+  if (error instanceof Error) {
+    if (/Fact revision conflict|Fact already exists|冲突|已变化|已归档|已有同名/.test(error.message))
+      return { status: 409, message: error.message, code: 'command_conflict' };
+    if (/无效|缺少|不能|需要|仅能|不可|重复|超过|须与|重挂/.test(error.message))
+      return { status: 400, message: error.message, code: 'command_invalid' };
+  }
+  return null;
+}
+
 const reject = (status: number, message: string, code: string): never => { throw new GardeningRejection(status, message, code); };
 const invalidReq = (msg: string): never => reject(400, msg, 'invalid_request');
 const guard = (msg: string): never => reject(403, msg, 'red_guardrail');
@@ -228,7 +251,7 @@ async function indexAuthorizedContent(rows: readonly ScanRow[], verifyContent: V
     try {
       for (const use of collectSourceUses(raw.data)) {
         const peer = rawById.get(use.id as FactId);
-        if (!(await verifyContent(use, raw.type)) || (peer && !peer.retracted && peer.id !== raw.id && (await isRowRevoked(peer)))) {
+        if (!(await verifyContent(use)) || (peer && !peer.retracted && peer.id !== raw.id && (await isRowRevoked(peer)))) {
           revoked = true;
           break;
         }
@@ -284,7 +307,7 @@ async function readDependencies(
   for (const aux of auxTyped) {
     const { id, rev, accessEpoch: epoch, purpose, type } = aux;
     if (aux.retracted || (type === 'capture.source' &&
-        (!purposeAllowed(purpose, 'storage') || !await verifyContent({ id, rev, accessEpoch: epoch }, type)))) {
+        (!purposeAllowed(purpose, 'storage') || !await verifyContent({ id, rev, accessEpoch: epoch })))) {
       revokedIds.add(id);
       continue;
     }
@@ -617,7 +640,7 @@ async function planGardeningUndo(
     const original = (undo.originalEdge as Record<string, unknown> | undefined) ?? unavail('原始边快照缺失。');
     for (const use of collectSourceUses(original)) {
       const peer = entries.get(use.id);
-      if (peer?.revoked || peer?.retracted || !(await verifyContent(use, 'content.knowledgeEdge')))
+      if (peer?.revoked || peer?.retracted || !(await verifyContent(use)))
         reject(403, '原始边依据已撤权或不可用，拒绝重建。', 'target_revoked');
     }
     const purpose: 'storage' | 'teaching' = undo.originalPurpose === 'teaching' ? 'teaching' : 'storage';
@@ -685,13 +708,12 @@ function parseActionRequest(raw: Record<string, unknown>, requestId: string) {
     batch,
     items: items.map(item => {
       const action = batch ? batchAction : item.action;
-      return Object.fromEntries([
-        ...(action !== undefined ? [['action', action]] : []),
-        ...ACTION_FIELDS.filter(k => item[k] !== undefined).map(k => [k, item[k]] as const),
-      ]);
+      const fields: Record<string, unknown> = action === undefined ? {} : { action };
+      for (const key of ACTION_FIELDS) if (item[key] !== undefined) fields[key] = item[key];
+      return fields;
     }),
   };
-  return { requestId, batch, batchAction, items, effectInput, effectDigest: endpointDigest(effectInput as Json) };
+  return { requestId, effectInput, effectDigest: endpointDigest(effectInput as Json) };
 }
 function parseUndoRequest(raw: Record<string, unknown>, requestId: string) {
   const [actionId, undoToken] = [asStr(raw.actionId), asStr(raw.undo_token)];
@@ -710,9 +732,7 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
     const memo = new Map<string, Promise<boolean>>();
     return use => {
       const key = `${use.id}:${use.rev}:${use.accessEpoch ?? ''}`;
-      const cached = memo.get(key);
-      if (cached) return cached;
-      const pending = (async () => {
+      return getOrInit(memo, key, async () => {
         if ((await listFactsStatus(tx, [use.id]))[0]?.type !== captureSourceType) return true;
         try {
           const ref = { id: factId(use.id), rev: use.rev as Revision, accessEpoch: String(use.accessEpoch) as Tick };
@@ -722,9 +742,7 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
           if (isExternalSourceUnconfirmed(error) || !isFactUnavailable(error)) throw error;
           return false;
         }
-      })();
-      memo.set(key, pending);
-      return pending;
+      });
     };
   };
   const loadInbox = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
@@ -775,16 +793,14 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
     const recordEffect = bindStudioSessionEffectWriter(tx, gardeningOwnerId);
     let inbox = await loadInbox(tx, check);
     const [nowIso, seenKeys] = [new Date().toISOString(), new Set<string>()];
-    for (let i = 0; i < request.items.length; i += 1) {
-      const item = request.items[i]!;
-      const action = request.batch ? request.batchAction : item.action;
-      if (action !== 'accept' && action !== 'dismiss' && action !== 'apply_green') invalidReq('园艺操作类型无效。');
+    const { items } = request.effectInput;
+    for (const [i, item] of items.entries()) {
+      const { action } = item;
+      if (action !== 'accept' && action !== 'dismiss' && action !== 'apply_green') return invalidReq('园艺操作类型无效。');
       const itemKey = `${action}:${String(action === 'apply_green' ? (item.actionId ?? '') : (item.proposalId ?? ''))}`;
       if (seenKeys.has(itemKey)) reject(409, '批量园艺请求包含重复项。', 'duplicate_batch_item');
       seenKeys.add(itemKey);
-      const decision = await planGardeningDecision(tx, inbox.plan, inbox.entries, {
-        ...item, action,
-      } as ClientRequest & { action: 'accept' | 'dismiss' | 'apply_green' });
+      const decision = await planGardeningDecision(tx, inbox.plan, inbox.entries, { ...item, action });
       const receipts = await executeCommands(tx, request.requestId, decision.commands);
       if (decision.green) {
         const { undo, ...actionPublic } = decision.green;
@@ -803,9 +819,9 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
         await recordEffect(`decision:${pid}`, GARDENING_DECISION_LABEL,
           { requestId: request.requestId, proposalId: pid, action }, { proposalId: pid, decision: dec });
       }
-      if (i + 1 < request.items.length && decision.commands.length > 0) inbox = await loadInbox(tx, check);
+      if (i + 1 < items.length && decision.commands.length > 0) inbox = await loadInbox(tx, check);
     }
-    const receipt = { status: 'ok', processed: request.items.length };
+    const receipt = { status: 'ok', processed: items.length };
     await recordEffect(stepKey, GARDENING_ACTION_LABEL, request.effectInput, receipt);
     return receipt;
   };
@@ -873,8 +889,8 @@ export function openSilentGardening(db: Db, deps: SilentGardeningDeps) {
       const requestId = `silent:${stableId('kb-gardening-silent', actionId, at.toISOString())}`;
       try {
         await openRead((tx, check) => runActions(tx, check, {
-          requestId, batch: false, batchAction: 'apply_green', items: [{ actionId, action: 'apply_green' }],
-          effectDigest: `silent:${actionId}`, effectInput: { batch: false, items: [{ action: 'apply_green', actionId }] },
+          requestId, effectDigest: `silent:${actionId}`,
+          effectInput: { batch: false, items: [{ action: 'apply_green', actionId }] },
         }));
         applied.push(actionId);
       } catch (error) { skipped.push({ actionId, reason: error instanceof Error ? error.message : String(error) }); }

@@ -8,9 +8,9 @@ import { gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy } 
 import * as k from '@mangekyo/kernel/host-api';
 import { failWork, readReadyWork, readWork, requestCatalogedWork, runEffect, type WorkRef } from '@mangekyo/kernel/host-api';
 import type { ReadVerifiedAssessmentPublicationEvidence } from '@mangekyo/module-activity/views/assessment-publication';
-import { evaluateCodeSandboxCriterion, isSandboxBankCriterion, type CodeSandboxRunner } from '@mangekyo/module-activity/views/code-sandbox-assessment';
+import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from './workbook-code-sandbox.ts';
 import {
-  evaluateBankCriterion, frozenWorkbookSubmission, isLocalQuestionCriterion,
+  evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion,
 } from '@mangekyo/module-activity/views/question-assessment';
 import * as wb from '@mangekyo/module-activity/views/workbook-assessment-values';
 import type { AssessmentCriterion, AssessmentItem } from '@mangekyo/module-content/views/assessment';
@@ -207,9 +207,9 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
       tx: (s, run) => k.withLearnerLock(db, s, checkBank(run)),
     } : db;
     try {
-      const gathered = await gatherSnapshot(checkedDb, { learner, purpose: activePolicy.purpose }, ({ read }) =>
-        wb.gatherWorkbookAssessment(read, scope, isAssessmentReadFailure),
-      );
+      const gathered = await gatherSnapshot(checkedDb, { learner, purpose: activePolicy.purpose }, async ({ read }) => ({
+        kind: 'input' as const, data: await wb.readWorkbookAssessmentInputs(read, scope, isAssessmentReadFailure), effects: [],
+      }));
       const sealed = await sealCandidate(checkedDb, ref, activePolicy, gathered);
       if (sealed.kind !== 'sealed') return;
       const submit = (value: unknown) => submitCandidate(checkedDb, ref, activePolicy, sealed.id, value, propagation);
@@ -223,7 +223,7 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
       const answers = Map.groupBy(submission.answers, entry => entry.itemId);
       const evaluate = async (item: AssessmentItem, criterion: AssessmentCriterion): Promise<wb.WorkbookEvaluation> => {
         if (isBank && isLocalQuestionCriterion(criterion)) {
-          if (!isSandboxBankCriterion(criterion)) return { outcome: evaluateBankCriterion(item, criterion, submission) };
+          if (!isCodeTestSuiteCriterion(criterion)) return { outcome: evaluateBankCriterion(item, criterion, submission) };
           await db.snapshot(learnerScope, authorize);
           return { outcome: await evaluateCodeSandboxCriterion(item, criterion, submission, safeHost.runCodeSandbox) };
         }

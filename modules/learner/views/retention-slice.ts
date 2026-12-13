@@ -44,14 +44,14 @@ export function buildRetentionForecastPayload(input: {
 }): { readonly ok: true; readonly value: {
   readonly target: RetentionTarget; readonly window: RetentionForecast['input']['window'];
   readonly observations: RetentionObservation[]; readonly canonicalEvidence: CanonicalEvidenceSliceV2; readonly method: string;
-} } | { readonly ok: false; readonly status: 409; readonly message: string } {
+} } | { readonly ok: false; readonly message: string } {
   const observations: RetentionObservation[] = [];
   const events: EvidenceEventV2[] = [];
   const omissions: NonNullable<CanonicalEvidenceSliceV2['omissions']>[number][] = [];
   const inferredNodes = new Map<string, ConceptGraphNodeV2>((input.conceptGraph?.nodes ?? []).map(n => [n.kc_id, n]));
   for (const { observation, helpLevel, novelty, concepts, recordedAt, duration, itemModel, kliProfile } of input.rows) {
     if (observation.submittedAt > input.window.requestedAt || BigInt(recordedAt) > BigInt(input.cutoff)) {
-      return { ok: false, status: 409, message: '交卷在预测发起时尚未登记。' };
+      return { ok: false, message: '交卷在预测发起时尚未登记。' };
     }
     if (novelty === 'same') observations.push(observation);
     if (helpLevel === 'unknown') { omissions.push({ ref: observation.submission, reason: 'unwitnessed-independence' }); continue; }

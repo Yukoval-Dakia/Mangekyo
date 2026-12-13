@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { FactNotFoundError, factId, learnerId, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel'; import { applyAssetQuestionSolutions, assetSummary, assetWorkspaceDisplay, parseAsset, questionSolutionFields, type QuestionAsset } from './views/asset-contract.ts';
-import { buildAuthoredQuestionCommands, parseSaveQuestion, QuestionAuthoringError } from './views/question-authoring.ts'; import { parseQuestionMetaProposal, parseQuestionWrite } from './views/question-writes.ts';
-import { assertPrerequisiteDag, KnowledgeEdgeCycleError, knowledgeEdgeType, parseKnowledgeEdge, verifyPrerequisiteEdgeDag, type KnowledgeEdge } from './views/knowledge-edge.ts'; import { kliProfiles, openKnowledgeEntity, parseKnowledgeEntity } from './views/knowledge-entity.ts'; import createKnowledgeEdgeCmd from './commands/create-knowledge-edge.ts'; import { traverseKnowledgeGraph } from '../plan/views/knowledge-traversal.ts'; import { findUnexposedVariantInPool } from './views/variant-pool.ts'; import { buildAuthoredTextbookCommands, buildCompanionTextbookRevisionProposal, TextbookAuthoringNotFoundError } from './views/textbook-authoring.ts'; import { assessmentQuestionContract, evaluateExtendedQuestionCriterion, evaluateMultiSchemeBest, evaluateNumericEquivalence, evaluateRangeConstraint, isExtendedQuestionEvaluator, multiSchemeBestEvaluator, numericEquivalenceEvaluator, rangeConstraintEvaluator, validateExtendedQuestionCriterion, type AnswerSlot, type AssessmentCriterion } from './views/assessment.ts'; import { buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening } from '../plan/views/question-meta-gardening.ts'; import { buildWorkspaceQuestionCommands } from './views/workspace-slice.ts';
+import { buildAuthoredQuestionDrafts, parseQuestionMetaProposal, parseSaveQuestion, QuestionAuthoringError } from './views/question-authoring.ts';
+import createTextbookPage from './commands/create-textbook-page.ts';
+import mergeKnowledgeEntity from './commands/merge-knowledge-entity.ts';
+import proposeQuestionMeta from './commands/propose-question-meta.ts';
+import saveQuestion from './commands/save-question.ts';
+import { projectGraphEvolution } from './views/graph-evolution.ts';
+import { assertPrerequisiteDag, KnowledgeEdgeCycleError, knowledgeEdgeType, parseKnowledgeEdge, type KnowledgeEdge } from './views/knowledge-edge.ts'; import { kliProfiles, openKnowledgeEntity, parseKnowledgeEntity } from './views/knowledge-entity.ts'; import createKnowledgeEdgeCmd from './commands/create-knowledge-edge.ts'; import { traverseKnowledgeGraph } from '../plan/views/knowledge-traversal.ts'; import { findUnexposedVariantInPool } from './views/variant-pool.ts'; import { buildAuthoredTextbookDraft, buildCompanionTextbookRevisionDraft, TextbookAuthoringNotFoundError } from './views/textbook-authoring.ts'; import { assessmentQuestionContract, evaluateExtendedQuestionCriterion, evaluateMultiSchemeBest, evaluateNumericEquivalence, evaluateRangeConstraint, isExtendedQuestionEvaluator, multiSchemeBestEvaluator, numericEquivalenceEvaluator, rangeConstraintEvaluator, validateExtendedQuestionCriterion, type AnswerSlot, type AssessmentCriterion } from './views/assessment.ts'; import { buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening } from '../plan/views/question-meta-gardening.ts'; import { buildWorkspaceQuestionDraft } from './views/workspace-slice.ts';
 
 describe('content asset helpers', () => {
   it('extracts labeled answer and rubric fields and generic explanation blocks from question assets', () => {
@@ -30,27 +35,41 @@ describe('content asset helpers', () => {
   });
 });
 
-describe('Wave Feature-1 pure authoring command builders', () => {
+describe('Wave Feature-1 pure authoring drafts', () => {
   const id = (tail: string): FactId => factId(`01KFS4AAA000000000000000${tail}`);
   const variantEdge = (suffix: string, from: string, to: string, relation: 'single_condition' | 'representation_transfer' | 'numbers_only' | 'translation' | undefined, spoilsNext: 'unknown' | 'none' | 'former' | 'latter', familyId = 'family') => ({ id: id(suffix), edge: parseKnowledgeEdge({ kind: 'variant_of', from: { kind: 'question', sourceUse: { id: id(from), rev: 1, accessEpoch: '0' } }, to: { kind: 'question', sourceUse: { id: id(to), rev: 1, accessEpoch: '0' } }, sourceUses: [{ id: id(from), rev: 1, accessEpoch: '0' }, { id: id(to), rev: 1, accessEpoch: '0' }], scope: '变式', variant: { familyId, relation, preserved: ['目标'], changed: relation === 'single_condition' ? ['倾角'] : ['数字', '情境'], spoilsNext } }) as KnowledgeEdge });
-  it('builds schema-valid textbook, revision and variant writes with protected append-only edits', async () => {
+  it('builds schema-valid textbook, revision and variant drafts with protected append-only edits', async () => {
     const concept = { id: id('01'), rev: 2, accessEpoch: '3', type: 'content.asset', kind: 'concept', title: '牛顿第二定律' }, source = { id: id('02'), rev: 1, epoch: '0', type: 'capture.source', kind: 'material', title: '讲义' };
-    const built = await buildAuthoredTextbookCommands({ requestId: 'lesson-1', context: { concept, sourceSnippets: [source] }, draft: { mode: 'full', title: '受力分析', summary: '从合外力出发。', sections: [{ heading: '公式', kind: 'formula', body: '先分解重力。', latex: 'F=ma', bullets: ['确定研究对象', '列方程'], table: [['量', '关系'], ['a', 'F/m']], sourceIds: [source.id] }] } });
-    expect(built.commands.map(command => command.type)).toEqual(['content.createTextbookPage', 'content.createKnowledgeEdge', 'content.createKnowledgeEdge']); expect(built.commands[0]?.input).toMatchObject({ clientEditSeq: 0, purpose: ['storage', 'teaching'], page: { basis: expect.arrayContaining([{ id: source.id, rev: 1, epoch: '0', type: 'capture.source' }]) } }); expect(built.commands[1]?.input).toMatchObject({ edge: { kind: 'explains', from: { sourceUse: { rev: 1, accessEpoch: '0' } } } });
-    const proposal = await buildCompanionTextbookRevisionProposal({ id: built.summary.id, rev: 1 as Revision, blocks: [{ id: 'manual', parentId: null, body: { kind: 'text', text: '本人笔记' } }], retiredBlockIds: ['retired'] }, { dedupKey: 'add-1', rationale: '补充错因', proposedAddition: '只追加，不改写。' }); expect(proposal).toMatchObject({ actor: 'companion', changeSummary: '补充错因', input: { edits: [{ kind: 'insert_after', afterId: 'manual' }] } });
-    await expect(buildAuthoredTextbookCommands({ requestId: 'empty', context: { hasSufficientBasis: false }, draft: { mode: 'full', title: '无依据' } })).rejects.toBeInstanceOf(TextbookAuthoringNotFoundError);
-    const retained = await buildAuthoredTextbookCommands({ requestId: 'retain-rev', context: { witnesses: [{ id: concept.id, rev: 2, epoch: '5',
+    const built = await buildAuthoredTextbookDraft({ requestId: 'lesson-1', context: { concept, sourceSnippets: [source] }, draft: { mode: 'full', title: '受力分析', summary: '从合外力出发。', sections: [{ heading: '公式', kind: 'formula', body: '先分解重力。', latex: 'F=ma', bullets: ['确定研究对象', '列方程'], table: [['量', '关系'], ['a', 'F/m']], sourceIds: [source.id] }] } });
+    expect(createTextbookPage.schema.parse(built.page)).toMatchObject({ id: built.summary.id, page: built.page.page });
+    expect(built.edges.map(edge => edge.key)).toEqual(['concept', 'source-1']);
+    expect(built.page).toMatchObject({ clientEditSeq: 0, purpose: ['storage', 'teaching'], page: { basis: expect.arrayContaining([{ id: source.id, rev: 1, epoch: '0', type: 'capture.source' }]) } });
+    expect(built.edges[0]?.value).toMatchObject({ edge: { kind: 'explains', from: { sourceUse: { rev: 1, accessEpoch: '0' } } } });
+    const proposal = await buildCompanionTextbookRevisionDraft({ id: built.summary.id, rev: 1 as Revision, blocks: [{ id: 'manual', parentId: null, body: { kind: 'text', text: '本人笔记' } }], retiredBlockIds: ['retired'] }, { dedupKey: 'add-1', rationale: '补充错因', proposedAddition: '只追加，不改写。' });
+    expect(proposal).toMatchObject({ key: 'add-1', changeSummary: '补充错因', revision: { edits: [{ kind: 'insert_after', afterId: 'manual' }] } });
+    await expect(buildAuthoredTextbookDraft({ requestId: 'empty', context: { hasSufficientBasis: false }, draft: { mode: 'full', title: '无依据' } })).rejects.toBeInstanceOf(TextbookAuthoringNotFoundError);
+    const retained = await buildAuthoredTextbookDraft({ requestId: 'retain-rev', context: { witnesses: [{ id: concept.id, rev: 2, epoch: '5',
       type: concept.type, kind: concept.kind }], concept: { id: concept.id, title: concept.title } },
       draft: { mode: 'full', title: '保留真实见证', sections: [{ heading: '正文', kind: 'overview', body: '内容' }] } });
-    expect((retained.commands[0]!.input as any).page.basis.filter((basis:any)=>basis.id===concept.id)).toEqual([{id:concept.id,rev:2,epoch:'5',type:'content.asset'}]);
+    expect(retained.page.page.basis?.filter(basis => basis.id === concept.id)).toEqual([{id:concept.id,rev:2,epoch:'5',type:'content.asset'}]);
   });
   it('deduplicates prompts, extracts answers and creates variant/pitfall edges while retaining legacy parsing', async () => {
     const witnesses = [{ id: id('01'), rev: 2, epoch: '3', type: 'content.asset', kind: 'concept', title: '牛顿第二定律' }, { id: id('03'), rev: 4, epoch: '0', type: 'content.asset', kind: 'question' }, { id: id('04'), rev: 1, epoch: '0', type: 'activity.workbookAttempt' }], drafts = [{ prompt: '重复题干', answer: '略', explanation: '略' }, { title: '斜面变式', prompt: '改变斜面倾角后，加速度如何变化？', answer: 'a=g sinθ', explanation: '分解重力。', rubric: ['写出受力方程', '说明单调性'], hints: ['先画受力图', '沿斜面分解', '比较正弦值'], difficulty: 'standard', variantRationale: '改变倾角', sourceIds: [witnesses[1]!.id], verification: { status: 'verified', summary: '数值代入一致' }, discriminator: { term: '斜面倾角', change: '仅增大倾角', before: '原加速度', after: ['增大', '减小'] as [string, string] } }];
-    const result = await buildAuthoredQuestionCommands({ requestId: 'variant-1', mode: 'mistake_variant', sourceQuestionId: witnesses[1]!.id, mistakeWitnessId: witnesses[2]!.id, witnesses, conceptIds: [witnesses[0]!.id], existingQuestionPrompts: ['重复题干'], drafts });
-    expect(result.commands.map(command => command.type)).toEqual(['content.saveQuestion', 'content.proposeQuestionMeta', 'content.createKnowledgeEdge', 'content.createKnowledgeEdge', 'content.createKnowledgeEdge']);
-    const meta = parseQuestionMetaProposal(result.commands[1]!.input); expect(meta.append_metadata.solutions[0]?.explanation).toContain('数值代入一致'); expect(meta.append_metadata).toMatchObject({ hint_ladder: { l1: '先画受力图' }, tags: [{ kind: 'target_skill', term: '牛顿第二定律' }, { kind: 'discriminator', contrast: { change: '仅增大倾角', after: ['增大', '减小'] } }] }); expect(meta.basis).toContainEqual({ id: result.questions[0]!.id, rev: 1, epoch: '0', type: 'content.asset' }); expect(parseQuestionWrite(result.commands[0]!.input)).toMatchObject({ id: result.questions[0]!.id, teaching: true }); expect(result.commands[0]!.input).toMatchObject({ purpose: 'teaching' }); expect(result.commands[0]!.input).not.toHaveProperty('teaching');
-    expect(questionSolutionFields((result.commands[0]!.input as unknown as { asset: Parameters<typeof questionSolutionFields>[0] }).asset)).toMatchObject({ answer: 'a=g sinθ', rubric: expect.stringContaining('写出受力方程\n说明单调性') });
-    expect(result.commands[2]?.input).toMatchObject({ edge: { kind: 'targets_concept', to: { sourceUse: { id: witnesses[0]!.id } } } }); expect(result.commands[3]?.input).toMatchObject({ edge: { kind: 'variant_of', variant: { familyId: witnesses[1]!.id, relation: 'single_condition', preserved: ['核心考查目标与解题模型'], changed: ['改变倾角'], spoilsNext: 'unknown' } } }); expect(result.commands[4]?.input).toMatchObject({ edge: { kind: 'addresses_pitfall', to: { kind: 'work', sourceUse: { id: witnesses[2]!.id } } } });
+    const result = await buildAuthoredQuestionDrafts({ requestId: 'variant-1', mode: 'mistake_variant', sourceQuestionId: witnesses[1]!.id, mistakeWitnessId: witnesses[2]!.id, witnesses, conceptIds: [witnesses[0]!.id], existingQuestionPrompts: ['重复题干'], drafts });
+    expect(result.drafts).toHaveLength(1);
+    const draft = result.drafts[0]!;
+    expect(draft.edges.map(edge => edge.name)).toEqual(['concept-' + witnesses[0]!.id, 'variant', 'mistake']);
+    const meta = parseQuestionMetaProposal(draft.meta);
+    expect(meta.append_metadata.solutions[0]?.explanation).toContain('数值代入一致');
+    expect(meta.append_metadata).toMatchObject({ hint_ladder: { l1: '先画受力图' }, tags: [{ kind: 'target_skill', term: '牛顿第二定律' }, { kind: 'discriminator', contrast: { change: '仅增大倾角', after: ['增大', '减小'] } }] });
+    expect(meta.basis).toContainEqual({ id: result.questions[0]!.id, rev: 1, epoch: '0', type: 'content.asset' });
+    expect(saveQuestion.schema.parse(draft.question)).toMatchObject({ id: result.questions[0]!.id, teaching: true });
+    expect(draft.question).toMatchObject({ purpose: 'teaching' });
+    expect(draft.question).not.toHaveProperty('teaching');
+    expect(questionSolutionFields((draft.question as unknown as { asset: Parameters<typeof questionSolutionFields>[0] }).asset)).toMatchObject({ answer: 'a=g sinθ', rubric: expect.stringContaining('写出受力方程\n说明单调性') });
+    expect(draft.edges[0]?.value).toMatchObject({ edge: { kind: 'targets_concept', to: { sourceUse: { id: witnesses[0]!.id } } } });
+    expect(draft.edges[1]?.value).toMatchObject({ edge: { kind: 'variant_of', variant: { familyId: witnesses[1]!.id, relation: 'single_condition', preserved: ['核心考查目标与解题模型'], changed: ['改变倾角'], spoilsNext: 'unknown' } } });
+    expect(draft.edges[2]?.value).toMatchObject({ edge: { kind: 'addresses_pitfall', to: { kind: 'work', sourceUse: { id: witnesses[2]!.id } } } });
     expect(parseSaveQuestion({ title: '旧接口', prompt: '仍兼容' })).toEqual({ kind: 'create', question: { title: '旧接口', prompt: '仍兼容' } });
     const exposures: string[] = [], pool = [variantEdge('05', '10', '11', 'single_condition', 'unknown'), variantEdge('06', '10', '11', 'numbers_only', 'none'), variantEdge('07', '11', '12', 'representation_transfer', 'none'), variantEdge('08', '10', '13', 'single_condition', 'former'), variantEdge('09', '10', '14', 'translation', 'none')], selected = await findUnexposedVariantInPool({ sourceQuestionId: id('10'), edges: pool, excludeIds: new Set([id('11')]), isExposed: questionId => (exposures.push(questionId), questionId === id('13')) }); expect(selected).toMatchObject({ questionId: id('12'), relation: 'representation_transfer', hop: 2 }); expect(exposures).toEqual([id('13'), id('12')]); await expect(findUnexposedVariantInPool({ sourceQuestionId: id('10'), edges: pool, excludeIds: new Set([id('11'), id('12'), id('13')]), isExposed: () => false })).resolves.toBeUndefined();
   });
@@ -78,20 +97,34 @@ describe('Wave Feature-2 evaluators, gardening and workspace question commands',
     expect(buildQuestionMetaGardeningProposal({ ...quotaCandidate, purpose: ['storage'] }, { hint_ladder: { l1: 'a', l2: 'b', l3: 'c', source_ref: promptRef }, includeTimeCalibration: false })).toBeNull();
     const filled = parseQuestionMetaProposal({ id: wid('30'), expectedRev: 2, append_metadata: { solutions: [{ method: 'm', explanation: 'e', source_ref: promptRef }] }, basis });
     expect(buildQuestionMetaGardeningProposal({ ...quotaCandidate, metaDraft: { ...filled, sticky: false } }, { solutions: [{ method: 'm', explanation: 'e', steps: [], source_ref: promptRef }], includeTimeCalibration: false })).toBeNull(); });
-  it('builds create and revise command batches resolving opened interaction, citation and shared-material references', async () => { const learner = learnerId('01KFS4AAA00000000000000099'), opened = [{ id: wid('40'), rev: 1, epoch: '3', type: 'capture.source' }], ref = JSON.stringify({ v: 1, fact: { id: wid('40'), rev: 1, type: 'capture.source' }, anchor: { kind: 'block', blockId: 'm1' } });
-    const created = parseSaveQuestion({ title: '题', prompt: '题干', interaction: { version: 1 }, sources: [ref], shared_materials: [wid('40')] }), batch = buildWorkspaceQuestionCommands(created, { id: wid('41'), learner, purpose: 'teaching', basis: opened, questionEpoch: '5' });
-    expect(batch.commands.map(command => command.type)).toEqual(['content.saveQuestion']); expect((parseQuestionWrite(batch.commands[0]!.input) as { asset: QuestionAsset }).asset.blocks.map(block => block.body.kind)).toEqual(['text', 'interaction', 'reference', 'sharedMaterial']); expect((parseQuestionWrite(batch.commands[0]!.input) as { asset: QuestionAsset }).asset.basis).toContainEqual({ id: wid('40'), rev: 1, epoch: '3', type: 'capture.source' }); expect(() => buildWorkspaceQuestionCommands(created, { id: wid('41'), basis: opened })).toThrow(QuestionAuthoringError);
-    const withMeta = buildWorkspaceQuestionCommands(parseSaveQuestion({ title: '题', prompt: '题干', append_metadata: { tags: [{ kind: 'target_skill', term: 'x', scope: '本题', source_ref: JSON.stringify({ v: 1, fact: { id: wid('41'), rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' } }) }] } }), { id: wid('41'), basis: [] });
-    expect(withMeta.commands.map(command => command.type)).toEqual(['content.saveQuestion', 'content.proposeQuestionMeta']); expect((withMeta.commands[1]!.input as { expectedRev: number }).expectedRev).toBe(1); expect((withMeta.commands[1]!.input as { basis: unknown[] }).basis).toContainEqual({ id: wid('41'), rev: 1, epoch: '0', type: 'content.asset' });
-    const rb = buildWorkspaceQuestionCommands(parseSaveQuestion({ ref: wid('41'), expected_rev: 3, patch: { interaction: { version: 1 }, sources: [ref], shared_materials: [wid('40')] } }), { id: wid('41'), learner, basis: opened }), patch = (rb.commands[0]!.input as { patch: Record<string, { body: { kind: string } }[]> }).patch;
-    expect(rb.commands).toHaveLength(1); expect((rb.commands[0]!.input as { expectedRev: number }).expectedRev).toBe(3); expect('expectedRev' in parseQuestionWrite(rb.commands[0]!.input)).toBe(true); expect(patch.interaction?.[0]?.body.kind).toBe('interaction'); expect(patch.sources?.[0]?.body.kind).toBe('reference'); expect(patch.shared_materials?.[0]?.body.kind).toBe('sharedMaterial');
-    const metaOnly = buildWorkspaceQuestionCommands(parseSaveQuestion({ ref: wid('41'), expected_rev: 3, append_metadata: { solutions: [{ method: '新解法', explanation: '略' }] } }), { id: wid('41'), learner, basis: opened });
-    expect(metaOnly.commands.map(command => command.type)).toEqual(['content.proposeQuestionMeta']); expect((metaOnly.commands[0]!.input as { expectedRev: number }).expectedRev).toBe(3);
-    const authored = await buildAuthoredQuestionCommands({ requestId: 'interactive-1', mode: 'concept_gap', witnesses: [], drafts: [{ prompt: '读数是多少？', answer: '10', explanation: '读表盘。', format: 'interactive', interaction: { version: 1, title: '标尺' }, response_schema: [{ slotId: 'r', schemaVersion: '1', fields: [{ path: '', kind: 'structured' }] }], assessment_contract: [{ criterionId: 'c1', inputs: [{ slotId: 'r', path: '' }], evaluator: rangeConstraintEvaluator, parameters: { target: 10, tolerance: 1 }, maximum: 2, missingEvidence: 'insufficient-evidence' }] }] });
-    expect((parseQuestionWrite(authored.commands[0]!.input) as { asset: QuestionAsset }).asset).toMatchObject({ blocks: expect.arrayContaining([expect.objectContaining({ id: 'interaction', body: { kind: 'interaction', view: { version: 1, title: '标尺' } } })]), response_schema: expect.any(Array), assessment_contract: expect.any(Array) }); });
-  it('keeps math operators significant in prompt dedupe and isolates per-draft concept metadata', async () => { const math = await buildAuthoredQuestionCommands({ requestId: 'math-1', mode: 'concept_gap', witnesses: [], drafts: [{ prompt: '1+2=?', answer: '3', explanation: '加法' }, { prompt: '1-2=?', answer: '-1', explanation: '減法' }] });
-    expect(math.questions).toHaveLength(2); const conceptA = { id: wid('60'), rev: 1, epoch: '0', type: 'content.asset', kind: 'concept', title: '概念A' }, conceptB = { id: wid('61'), rev: 1, epoch: '0', type: 'content.asset', kind: 'concept', title: '概念B' }, isolated = await buildAuthoredQuestionCommands({ requestId: 'iso-1', mode: 'concept_gap', witnesses: [conceptA, conceptB], drafts: [{ prompt: '概念Aの题', answer: 'A', explanation: 'A', conceptIds: [conceptA.id] }, { prompt: '概念Bの题', answer: 'B', explanation: 'B', conceptIds: [conceptB.id] }] });
-    expect(isolated.commands.filter(command => command.type === 'content.proposeQuestionMeta').map(command => parseQuestionMetaProposal(command.input).append_metadata.tags.map(tag => tag.term))).toEqual([['概念A'], ['概念B']]); });
+  it('builds create and revise drafts resolving opened interaction, citation and shared-material references', async () => { const learner = learnerId('01KFS4AAA00000000000000099'), opened = [{ id: wid('40'), rev: 1, epoch: '3', type: 'capture.source' }], ref = JSON.stringify({ v: 1, fact: { id: wid('40'), rev: 1, type: 'capture.source' }, anchor: { kind: 'block', blockId: 'm1' } });
+    const created = parseSaveQuestion({ title: '题', prompt: '题干', interaction: { version: 1 }, sources: [ref], shared_materials: [wid('40')] }), batch = buildWorkspaceQuestionDraft(created, { id: wid('41'), learner, purpose: 'teaching', basis: opened, questionEpoch: '5' });
+    expect(Object.keys(batch)).toEqual(['question']);
+    expect((saveQuestion.schema.parse(batch.question) as { asset: QuestionAsset }).asset.blocks.map(block => block.body.kind)).toEqual(['text', 'interaction', 'reference', 'sharedMaterial']);
+    expect((saveQuestion.schema.parse(batch.question) as { asset: QuestionAsset }).asset.basis).toContainEqual({ id: wid('40'), rev: 1, epoch: '3', type: 'capture.source' });
+    expect(() => buildWorkspaceQuestionDraft(created, { id: wid('41'), basis: opened })).toThrow(QuestionAuthoringError);
+    const withMeta = buildWorkspaceQuestionDraft(parseSaveQuestion({ title: '题', prompt: '题干', append_metadata: { tags: [{ kind: 'target_skill', term: 'x', scope: '本题', source_ref: JSON.stringify({ v: 1, fact: { id: wid('41'), rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' } }) }] } }), { id: wid('41'), basis: [] });
+    expect(Object.keys(withMeta)).toEqual(['question', 'meta']);
+    const meta = proposeQuestionMeta.schema.parse(withMeta.meta);
+    expect(meta.expectedRev).toBe(1);
+    expect(meta.basis).toContainEqual({ id: wid('41'), rev: 1, epoch: '0', type: 'content.asset' });
+    const rb = buildWorkspaceQuestionDraft(parseSaveQuestion({ ref: wid('41'), expected_rev: 3, patch: { interaction: { version: 1 }, sources: [ref], shared_materials: [wid('40')] } }), { id: wid('41'), learner, basis: opened }), patch = (rb.question as { patch: Record<string, { body: { kind: string } }[]> }).patch;
+    expect(Object.keys(rb)).toEqual(['question']);
+    expect((rb.question as { expectedRev: number }).expectedRev).toBe(3);
+    expect('expectedRev' in saveQuestion.schema.parse(rb.question)).toBe(true);
+    expect(patch.interaction?.[0]?.body.kind).toBe('interaction');
+    expect(patch.sources?.[0]?.body.kind).toBe('reference');
+    expect(patch.shared_materials?.[0]?.body.kind).toBe('sharedMaterial');
+    const metaOnly = buildWorkspaceQuestionDraft(parseSaveQuestion({ ref: wid('41'), expected_rev: 3, append_metadata: { solutions: [{ method: '新解法', explanation: '略' }] } }), { id: wid('41'), learner, basis: opened });
+    expect(Object.keys(metaOnly)).toEqual(['meta']);
+    expect((metaOnly.meta as { expectedRev: number }).expectedRev).toBe(3);
+    const authored = await buildAuthoredQuestionDrafts({ requestId: 'interactive-1', mode: 'concept_gap', witnesses: [], drafts: [{ prompt: '读数是多少？', answer: '10', explanation: '读表盘。', format: 'interactive', interaction: { version: 1, title: '标尺' }, response_schema: [{ slotId: 'r', schemaVersion: '1', fields: [{ path: '', kind: 'structured' }] }], assessment_contract: [{ criterionId: 'c1', inputs: [{ slotId: 'r', path: '' }], evaluator: rangeConstraintEvaluator, parameters: { target: 10, tolerance: 1 }, maximum: 2, missingEvidence: 'insufficient-evidence' }] }] });
+    expect((saveQuestion.schema.parse(authored.drafts[0]!.question) as { asset: QuestionAsset }).asset).toMatchObject({ blocks: expect.arrayContaining([expect.objectContaining({ id: 'interaction', body: { kind: 'interaction', view: { version: 1, title: '标尺' } } })]), response_schema: expect.any(Array), assessment_contract: expect.any(Array) });
+  });
+  it('keeps math operators significant in prompt dedupe and isolates per-draft concept metadata', async () => { const math = await buildAuthoredQuestionDrafts({ requestId: 'math-1', mode: 'concept_gap', witnesses: [], drafts: [{ prompt: '1+2=?', answer: '3', explanation: '加法' }, { prompt: '1-2=?', answer: '-1', explanation: '減法' }] });
+    expect(math.questions).toHaveLength(2); const conceptA = { id: wid('60'), rev: 1, epoch: '0', type: 'content.asset', kind: 'concept', title: '概念A' }, conceptB = { id: wid('61'), rev: 1, epoch: '0', type: 'content.asset', kind: 'concept', title: '概念B' }, isolated = await buildAuthoredQuestionDrafts({ requestId: 'iso-1', mode: 'concept_gap', witnesses: [conceptA, conceptB], drafts: [{ prompt: '概念Aの题', answer: 'A', explanation: 'A', conceptIds: [conceptA.id] }, { prompt: '概念Bの题', answer: 'B', explanation: 'B', conceptIds: [conceptB.id] }] });
+    expect(isolated.drafts.map(item => parseQuestionMetaProposal(item.meta).append_metadata.tags.map(tag => tag.term))).toEqual([['概念A'], ['概念B']]);
+  });
 });
 
 describe('Wave A-2 content contracts, KLI profile, prerequisite DAG and traversal fix', () => {
@@ -115,6 +148,17 @@ describe('Wave A-2 content contracts, KLI profile, prerequisite DAG and traversa
     expect(() => parseKnowledgeEntity({ kind: 'concept', canonicalName: '坏', aliases: [], kliProfile: 'unknown' })).toThrow();
     expect((await openKnowledgeEntity({ fact: async () => snap(id('20'), { kind: 'concept', title: '直觉', aliases: [], merged_into: null, blocks: [], kliProfile: 'principle_intuition' }) }, id('20'))).entity.kliProfile).toBe('principle_intuition');
   });
+  it('projects only merge proposals with both original concept revisions still current', async () => {
+    const read = { fact: async (fid: FactId) => snap(fid, {
+      kind: 'concept', title: fid === id('20') ? '甲' : '乙', aliases: [], merged_into: null, blocks: [],
+    }) };
+    const proposal = { id: id('20'), expectedRev: 1, into: id('21'), targetRev: 1 };
+    const project = (input: unknown) => projectGraphEvolution({ learner, read }, mergeKnowledgeEntity.type, input);
+    expect(await project(mergeKnowledgeEntity.schema.parse(proposal))).toMatchObject({ summary: '合并概念：甲 → 乙' });
+    expect(await project({ ...proposal, targetRev: 2 })).toBeUndefined();
+    expect(await project({ ...proposal, expectedRev: 2 })).toBeUndefined();
+  });
+
   it('enforces edge weight [0,1] and strict prerequisite DAG acyclicity on parse and write', async () => {
     const mkEdge = (from: FactId, to: FactId, extra: Record<string, unknown> = {}) => ({ kind: 'prereq_of', scope: 'math',
       from: { kind: 'concept', sourceUse: { id: from, rev: 1, accessEpoch: '0' } }, to: { kind: 'concept', sourceUse: { id: to, rev: 1, accessEpoch: '0' } },
@@ -127,13 +171,14 @@ describe('Wave A-2 content contracts, KLI profile, prerequisite DAG and traversa
     const cSnap = (cid: FactId, merged: FactId | null = null) => snap(cid, { kind: 'concept', title: cid, aliases: [], merged_into: merged, blocks: [] });
     const store = new Map<FactId, FactSnapshot>([[id('30'), cSnap(id('30'))], [id('31'), cSnap(id('31'))], [id('32'), cSnap(id('32'), id('30'))], [id('40'), snap(id('40'), parseKnowledgeEdge(mkEdge(id('31'), id('30'))), knowledgeEdgeType)]]);
     const read = { fact: async (fid: FactId) => { const f = store.get(fid); if (!f) throw new FactNotFoundError(fid); return f; } };
-    await expect(verifyPrerequisiteEdgeDag({ learner, read }, parseKnowledgeEdge(mkEdge(id('32'), id('30'))))).rejects.toThrow(KnowledgeEdgeCycleError);
     const parsedCmd = createKnowledgeEdgeCmd.schema.parse({ id: id('41'), purpose: 'teaching', edge: mkEdge(id('30'), id('31'), { weight: 0.8 }), existingPrerequisiteEdgeIds: [id('40')] });
     const commandRead = {
       fact: async <Value>(fid: FactId) => await read.fact(fid) as FactSnapshot<Value>,
       slot: async () => { throw new Error('Unexpected slot read'); },
       range: async () => { throw new Error('Unexpected range read'); },
     };
+    const redirected = createKnowledgeEdgeCmd.schema.parse({ id: id('41'), edge: mkEdge(id('32'), id('30')) });
+    await expect(createKnowledgeEdgeCmd.write({ learner, read: commandRead }, redirected, undefined)).rejects.toThrow(KnowledgeEdgeCycleError);
     await expect(createKnowledgeEdgeCmd.write({ learner, read: commandRead }, parsedCmd, undefined)).rejects.toThrow(KnowledgeEdgeCycleError);
   });
   it('skips non-fitting neighbors without masking siblings and truncates only at graphLimit', async () => {

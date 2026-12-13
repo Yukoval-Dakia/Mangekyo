@@ -1,29 +1,12 @@
-import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
-import {
-  createOrganizerTask,
-  organizerTaskDraft,
-  organizerTaskType,
-} from '../views/organizer-task-values.ts';
+import { defineCommand } from '@mangekyo/kernel';
+import task from '../facts/organizer-task.ts';
+import { organizerTaskCreateInput } from './organizer/task-input.ts';
 
 export default defineCommand({
-  type: createOrganizerTask,
+  type: 'activity.organizerCreateTask',
   destructive: false,
-  schema: {
-    parse(input: unknown) {
-      if (!input || typeof input !== 'object' || !('id' in input) || typeof input.id !== 'string') {
-        throw new Error('任务标识无效。');
-      }
-      if (!('data' in input)) throw new Error('任务内容无效。');
-      return { id: factId(input.id), data: organizerTaskDraft(input.data) };
-    },
-  },
-  write: (_ctx, { id, data }): readonly FactWrite[] => [
-    {
-      kind: 'create',
-      id,
-      factType: organizerTaskType,
-      data,
-      purpose: ['storage'],
-    },
+  schema: { parse: organizerTaskCreateInput },
+  write: (_ctx, { id, data }) => [
+    { kind: 'create', id, factType: task.type, data, purpose: ['storage'] },
   ],
 });

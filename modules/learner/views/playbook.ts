@@ -1,10 +1,21 @@
-import type { DerivationSnapshot, FactId, ReadContext, Revision } from '@mangekyo/kernel';
-import { allows, openWitness, record, text, witnessList, type Witness } from './memory-evidence.ts';
+import type { DerivationSnapshot, FactId, ReadContext } from '@mangekyo/kernel';
+import { parsePlaybook } from '../facts/playbook/values.ts';
+import { allows, openWitness, record, witnessList, type Witness } from './memory-evidence.ts';
 import { preSubmitRevisionWitness } from './pre-submit-process.ts';
-import { interventionLiftType, isRawExperienceSource, playbook, playbookType, retirePlaybookCommand, understandingStatusType,
-  type LinkCandidate, type LinkDecision, type Playbook, type PlaybookFactStatus, type PlaybookGovernanceAction, type PlaybookLiftSummary, type PlaybookPolarity, type PlaybookStatus } from './playbook-values.ts';
+import {
+  interventionLiftType, isRawExperienceSource, playbookType, understandingStatusType,
+  type LinkCandidate, type LinkDecision, type Playbook, type PlaybookFactStatus, type PlaybookPolarity, type PlaybookStatus,
+} from './playbook-values.ts';
 
 export * from './playbook-values.ts';
+
+/** 候选经验不继承既有实证。只有读入已保存的经验时才保留核验状态。 */
+export function playbook(value: unknown, options?: { readonly allowStatus?: boolean }): Playbook {
+  if (options?.allowStatus === true) return parsePlaybook(value);
+  const input = record(value);
+  if (input.status !== undefined && input.status !== 'candidate') throw new Error('反思提案含未知字段。');
+  return parsePlaybook({ ...input, lift: undefined });
+}
 
 export async function openReflection(read: ReadContext, candidate: Playbook) {
   let teaching = true;
@@ -36,52 +47,9 @@ export function decideLinkBeforeCreate(
   return best.cosine >= 0.80 ? { kind: 'dispute', targetId: best.id, targetRev: best.rev, cosine: best.cosine } : { kind: 'create' };
 }
 
-function uniqueText(items: readonly string[], limit: number) {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of items) {
-    const key = item.trim();
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(item);
-    if (out.length >= limit) break;
-  }
-  return out;
-}
-
-function uniqueWitnesses(items: readonly Witness[]) {
-  const seen = new Set<string>();
-  return items.filter(item => {
-    const key = `${item.id}/${item.rev}/${item.accessEpoch}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
 export function protectedPlaybook(entry: Playbook) {
   return entry.dedup_meta.learnerAuthored === true || entry.dedup_meta.origin === 'learner_explicit' ||
     entry.governance.learnerPin === true || entry.governance.sticky === true;
-}
-
-export function mergePlaybooks(existing: Playbook, incoming: Playbook): Playbook {
-  if (existing.polarity !== incoming.polarity) throw new Error('异极经验不能原地合并。');
-  if (protectedPlaybook(existing) || protectedPlaybook(incoming)) throw new Error('合并需保留学习者本人治理的经验。');
-  const { lift: _staleLift, ...content } = existing;
-  const action_how = uniqueText([...existing.action_how, ...incoming.action_how], 32);
-  return {
-    ...content,
-    status: 'candidate',
-    version: existing.version + 1,
-    scope: { ...existing.scope, triggerConcepts: uniqueText([...existing.scope.triggerConcepts, ...incoming.scope.triggerConcepts], 16) },
-    action_how,
-    strategy_steps: action_how,
-    trigger_when: uniqueText([...existing.trigger_when, ...incoming.trigger_when], 32),
-    counterexamples: uniqueText([...existing.counterexamples, ...incoming.counterexamples], 32),
-    evidence_refs: uniqueWitnesses([...existing.evidence_refs, ...incoming.evidence_refs]),
-    dedup_meta: { ...existing.dedup_meta, origin: 'merged', mergeCount: existing.dedup_meta.mergeCount + 1 },
-    reflection: { ...existing.reflection, evidence_refs: uniqueWitnesses([...existing.reflection.evidence_refs, ...incoming.reflection.evidence_refs]) },
-  };
 }
 
 export const playbookLiftSlotKey = (playbookId: string, version: number) => JSON.stringify([playbookId, version]);
@@ -90,39 +58,10 @@ export function readPlaybookLift(read: ReadContext, learner: DerivationSnapshot<
   return read.slot({ learner, type: interventionLiftType, key: playbookLiftSlotKey(id, proposal.version) }, { mode: 'following' });
 }
 
-export function applyGovernance(current: Playbook, action: PlaybookGovernanceAction): Playbook {
-  const governance = { ...current.governance };
-  if (action.action === 'pin') governance.learnerPin = true;
-  if (action.action === 'unpin') delete governance.learnerPin;
-  if (action.action === 'lock') governance.sticky = true;
-  if (action.action === 'unlock') delete governance.sticky;
-  if (action.action === 'set_ttl') governance.ttlUntil = action.ttlUntil;
-  if (action.action === 'clear_ttl') delete governance.ttlUntil;
-  if (action.action !== 'edit') return { ...current, governance };
-  const action_how = action.action_how.map(item => text(item));
-  if (!action_how.length) throw new Error('修订需要至少一条做法。');
-  const { lift: _staleLift, ...withoutLift } = current;
-  return {
-    ...withoutLift,
-    version: current.version + 1,
-    action_how,
-    strategy_steps: action_how,
-    trigger_when: action.trigger_when === undefined ? current.trigger_when : action.trigger_when.map(item => text(item)),
-    counterexamples: action.counterexamples === undefined ? current.counterexamples : action.counterexamples.map(item => text(item)),
-    dedup_meta: { ...current.dedup_meta, origin: 'learner_explicit', learnerAuthored: true },
-    governance,
-    status: 'candidate',
-  };
-}
-
 export function statusFromLift(polarity: PlaybookPolarity, verdict: unknown): PlaybookFactStatus {
   if (verdict === 'demoted' || verdict === 'stale_review') return verdict;
   if (verdict === 'verified' || (polarity === 'anti_pattern' && verdict === 'anti_verified')) return 'verified';
   return 'candidate';
-}
-
-export function applyLiftTransition(current: Playbook, lift: PlaybookLiftSummary): Playbook {
-  return { ...current, status: current.status === 'disputed' ? 'disputed' : statusFromLift(current.polarity, lift.verdict), lift: { ...lift } };
 }
 
 export function verifiedStatus(playbookId: string, proposal: Playbook, lift: DerivationSnapshot<unknown>, _at?: string): PlaybookStatus {
@@ -157,15 +96,6 @@ export function verifiedStatus(playbookId: string, proposal: Playbook, lift: Der
       ? (proposal.polarity === 'anti_pattern' ? '负向证据证实该雷区。' : '独立证据显示正向提升。')
       : (proposal.polarity === 'anti_pattern' ? '独立证据证伪该雷区。' : '独立证据为负，停止推荐。'),
     verificationRefs: refs,
-  };
-}
-
-export function playbookGardeningProposal(id: FactId, expectedRev: Revision, status: PlaybookStatus) {
-  if (status.status !== 'demoted' || status.liftId === null) return null;
-  return {
-    light: 'yellow' as const,
-    dedupKey: `retire-playbook/${id}/${expectedRev}/${status.liftId}`,
-    command: { type: retirePlaybookCommand, input: { id, expectedRev, version: status.version, liftId: status.liftId } },
   };
 }
 

@@ -1,9 +1,10 @@
 import { defineCommand, factId, FactNotFoundError, type FactWrite, type JsonObject, type Revision } from '@mangekyo/kernel';
+import { date, instant, object, oneOf, text } from '../facts/common/fields.ts';
 import { campaignArcType, normalizeCampaignArcPhase } from '../views/campaign-arc.ts';
 import { normalizeSubjectPosture, subjectPostureType } from '../views/capacity-ledger.ts';
-import { alignmentDecisionType, extractStrategicStateFromFacts, strategicFactSchema, StrategicInputError } from '../views/strategic-alignment.ts';
+import { alignmentDecisionType, extractStrategicStateFromFacts, StrategicInputError } from '../views/strategic-alignment.ts';
 import { normalizeTriageTier, triagePolicyType, upsertTriageEntry } from '../views/triage-policy.ts';
-import { date, instant, integer, object, oneOf, text } from '../views/validation.ts';
+import { integer } from '../views/validation.ts';
 
 function validate<T>(parse: () => T): T {
   try { return parse(); }
@@ -36,7 +37,7 @@ export default defineCommand({
     if (expectedRev !== undefined && expectedRev !== (current?.ref.rev ?? null)) {
       throw new Error(`Fact revision conflict: ${id}`);
     }
-    const prior = current ? strategicFactSchema.parse(current.value) : {};
+    const prior = current ? object(current.value) as JsonObject : {};
     const data = validate((): JsonObject => {
       switch (type) {
         case triagePolicyType: {

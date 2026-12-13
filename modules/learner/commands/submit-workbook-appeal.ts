@@ -1,11 +1,17 @@
 import { defineCommand, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
 import { readWorkbookAppealGrade } from '../views/workbook-appeal-grade.ts';
-import { appealInput, submitWorkbookAppeal, workbookGradeAppealType, workbookReviewId, workbookReviewWitness } from '../views/workbook-review-values.ts';
-import { workbookGradeAppeal } from '../views/workbook-appeal-evaluation.ts';
+import { reviewObject, text } from '../facts/workbook/fields.ts';
+import { submitWorkbookAppeal, workbookGradeAppealType, workbookReviewId, workbookReviewTarget, workbookReviewWitness } from '../views/workbook-review-values.ts';
+import { workbookGradeAppeal } from '../facts/workbook/appeal.ts';
 
 export default defineCommand({
   type: submitWorkbookAppeal,
-  schema: { parse: appealInput },
+  schema: {
+    parse(value) {
+      const row = reviewObject(value);
+      return { ...workbookReviewTarget(row), reason: text(row.reason, '申诉理由', 2000) };
+    },
+  },
   requiredPurpose: 'storage',
   destructive: true,
   async write({ read }, input): Promise<FactWrite[]> {

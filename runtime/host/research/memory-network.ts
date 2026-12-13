@@ -1,24 +1,25 @@
-import { readRecordedCommand, undoCommand } from '@mangekyo/kernel/host-api';
 import {
-  commandId, factId, type CommandReceipt, type Db, type DbTransaction, type Json, type ReadTransaction,
+  commandId, factId, mapKernelError, readRecordedCommand, undoCommand,
+  type CommandReceipt, type Db, type DbTransaction, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readGoal } from '@mangekyo/module-activity/views/learning-overview';
+import { isInt32Revision, isNonEmptyString, isStorable } from '@mangekyo/module-activity/views/validation';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import {
   assembleKeypointBrief, softKeypointsFromSignals,
   type KeypointBrief, type KeypointCandidate, type NetworkSignal, type OmissionCause,
 } from '@mangekyo/module-companion/views/memory-keypoints';
-import { memoryPreferenceWriteError, validateMemoryPreference } from '@mangekyo/module-companion/views/memory-preference-write';
-import { cognitiveRebuttal, declareCognitiveRebuttalCommand } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
+import cognitiveRebuttal from '@mangekyo/module-learner/facts/cognitive-rebuttal';
+import { declareCognitiveRebuttalCommand } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import {
-  declarePreferenceCommand, retractPreferenceCommand, revisePreferenceCommand, setPreferencePurposesCommand,
-} from '@mangekyo/module-learner/views/preference-values';
+  declarePreferenceCommand, learnerPreferenceType, retractPreferenceCommand, revisePreferenceCommand, setPreferencePurposesCommand,
+} from '@mangekyo/module-learner/views/understanding';
 import {
   describeBasisFact, projectLearnerModelFlowSignals, recordFlowStudyMarks, type FlowGraphSnapshot,
 } from '@mangekyo/module-learner/views/record-flow';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
-import { stableId, studioLearner, studioModule } from '../core/identity.ts';
+import { parseRequest, stableId, studioLearner, studioModule } from '../core/identity.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { readMemoryChangeCounts } from './research-reads.ts';
 import type { MemoryOverviewResponse } from './memory-overview.ts';
@@ -32,13 +33,31 @@ const STATUS_TEXT = {
   steady: '近期独立作答稳定。',
   unknown: '还缺少独立作答证据。',
 } as const;
-type PreferenceAction = 'declare' | 'revise' | 'retract' | 'purposes';
-const preferenceCommands: Record<PreferenceAction, string> = {
+const preferenceCommands = {
   declare: declarePreferenceCommand,
   revise: revisePreferenceCommand,
   retract: retractPreferenceCommand,
   purposes: setPreferencePurposesCommand,
 };
+type PreferenceAction = keyof typeof preferenceCommands;
+
+function validateMemoryPreference(action: Exclude<PreferenceAction, 'purposes'>, input: Record<string, unknown>) {
+  const { text, expectedRev } = input;
+  if (input.action !== undefined && input.action !== action) throw requestError(400, '偏好操作无效。');
+  if (action !== 'retract') {
+    if (!isNonEmptyString(text) || !isStorable(text)) throw requestError(400, '请输入有效的学习偏好。');
+    if (text.length > 600) throw requestError(400, '偏好文字超出长度限制。');
+  }
+  if (action !== 'declare' && !isInt32Revision(expectedRev)) throw requestError(400, '偏好版本无效，请刷新后再试。');
+}
+
+function rethrowPreferenceError(error: unknown): never {
+  const changed = () => requestError(409, '这条偏好已变更或无法修改，请刷新后再试。');
+  throw mapKernelError(error, {
+    revision_conflict: changed, denied: changed, not_found: changed, retracted: changed,
+    purpose_write_denied: changed, duplicate_command: changed, already_exists: changed,
+  });
+}
 
 export function hardKeypointCandidates(inputs: readonly HardMemoryInput[]): KeypointCandidate[] {
   return inputs.map(input => {
@@ -183,7 +202,7 @@ async function readMemoryNetwork({
     if (item.mayTeach) {
       hardInputs.push({
         source: item.category, id: item.id, rev: item.rev, text: item.text,
-        ...(item.factType === 'learner.preference' ? { declared: true } : {}),
+        ...(item.factType === learnerPreferenceType ? { declared: true } : {}),
       });
     }
   }
@@ -237,22 +256,15 @@ export function openMemoryNetwork(db: Db) {
   return {
     readNetwork: readMemoryNetwork,
     mutatePreference: async (action: PreferenceAction, input: Record<string, unknown>) => {
-      if (action !== 'purposes') validateMemoryPreference(action, input, requestError);
-      return preferenceWrite(action, input).catch(error => {
-        throw memoryPreferenceWriteError(error, requestError);
-      });
+      if (action !== 'purposes') validateMemoryPreference(action, input);
+      return preferenceWrite(action, input).catch(rethrowPreferenceError);
     },
     declareCognitiveRebuttal: async (input: Record<string, unknown>) => {
       const request = endpointRequestId(input);
-      let data: ReturnType<typeof cognitiveRebuttal>;
-      try {
-        data = cognitiveRebuttal({
-          kind: input.kind, conceptId: input.conceptId, targetSubmissionId: input.targetSubmissionId, note: input.note,
-          declaredAt: typeof input.declaredAt === 'string' && input.declaredAt.trim() ? input.declaredAt : new Date().toISOString(),
-        });
-      } catch (err) {
-        throw requestError(400, err instanceof Error ? err.message : '纠偏参数无效。');
-      }
+      const data = parseRequest(() => cognitiveRebuttal.schema.parse({
+        kind: input.kind, conceptId: input.conceptId, targetSubmissionId: input.targetSubmissionId, note: input.note,
+        declaredAt: typeof input.declaredAt === 'string' && input.declaredAt.trim() ? input.declaredAt : new Date().toISOString(),
+      }), '纠偏参数无效。');
       const id = factId(stableId('learner-cognitive-rebuttal', request));
       const handle = host.boundHandler([await studioModule('learner')], createStudioCommandHooks());
       const receipt = await handle(
@@ -283,7 +295,7 @@ export function openMemoryNetwork(db: Db) {
         actor: 'learner', hooks: createStudioCommandHooks(),
       }).catch(err => {
         if (err instanceof Error && err.message.startsWith('Command already undone:')) throw requestError(409, '该纠偏已撤回。');
-        throw memoryPreferenceWriteError(err, requestError);
+        rethrowPreferenceError(err);
       });
       return { status: 'undone' as const, ref: receipt.wrote[0], commandId: receipt.commandId };
     },

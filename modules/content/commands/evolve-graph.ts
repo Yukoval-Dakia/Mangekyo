@@ -1,5 +1,6 @@
 import { defineCommand, type CommandContext, type FactSnapshot, type FactWrite, type ReadContext } from '@mangekyo/kernel';
-import { evolveGraphCommand, parseGraphEvolution, splitConceptHierarchyEdgeId, type GraphEvolution } from '../views/graph-evolution.ts';
+import { parseGraphEvolution, type GraphEvolution } from '../facts/knowledge-entity/proposal.ts';
+import { evolveGraphCommand, splitConceptHierarchyEdgeId } from '../views/graph-evolution.ts';
 import {
   KnowledgeEdgeBasisError, knowledgeEdgeType, knowledgeUseKey, openKnowledgeEdgeRevision,
   parseKnowledgeEdge, readKnowledgeUse, sourceUse, type KnowledgeSourceUse,

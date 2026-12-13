@@ -43,7 +43,11 @@ describe('retention worksheet policy', () => {
     const planned = await planReview(access, makeSpec(retentionFactId, retentionReviewAnchor));
     expect(planned).toMatchObject({ workerProfile: 'heavy_tutor_prep', refs: [] });
     const eligible = await readEligibleReview(access, planned, settingsId);
-    expect(eligible).toMatchObject({evidence:null,retention:{kind:'retention_posttest_miss',reconciliationKey,resultId:reconciliationResultId,forecast:'correct',observation:'incorrect',exposure:'independent',href:`/api/retention/${reconciliationKey}`,},});
+    expect(eligible?.evidence).toBeNull();
+    expect(eligible?.retention).toEqual({
+      kind: 'retention_posttest_miss', reconciliationKey, resultId: reconciliationResultId,
+      forecast: 'correct', observation: 'incorrect', exposure: 'independent',
+    });
   });
 
   it('复习单先验代次和发布标识，再复验保留率许可，撤权后不再返回结果', async () => {
@@ -74,7 +78,7 @@ describe('retention worksheet policy', () => {
     expect(await projectWorksheet(revoked, id, identify)).toBeNull();
     expect(calls).toEqual(['identify', 'retention']);
     expect(await projectWorksheet(access, id, identify)).toMatchObject({
-      worksheet: { cost: 0, unit: 'USD_MICROS', source: { ...source, href: `/api/retention/${reconciliationKey}` } }, source: null,
+      worksheet: { cost: 0, unit: 'USD_MICROS', source }, source: null, retentionKey: reconciliationKey,
     });
   });
 

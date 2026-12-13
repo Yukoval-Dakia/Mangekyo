@@ -1,6 +1,6 @@
 import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
 import * as k from '@mangekyo/kernel/host-api';
-import { bindClassroomPreparation } from '@mangekyo/module-activity/views/classroom-command-read';
+import { bindClassroomRead, type AuthorizedClassroomSnapshot } from '@mangekyo/module-activity/views/classroom-command-read';
 import * as ho from '@mangekyo/module-activity/views/classroom-handout';
 import * as cls from '@mangekyo/module-activity/views/classroom-values';
 import * as clsView from '@mangekyo/module-activity/views/classroom';
@@ -19,7 +19,6 @@ import { hasUnansweredClassroomQuestion } from './sealed-practice.ts';
 import { asRecord, externalScope, manifestValid } from './shared.ts';
 
 export const factId = k.factId;
-type ClassroomPrep = Awaited<ReturnType<Parameters<typeof bindClassroomPreparation>[1]>>;
 type StudyTurnData = ReturnType<typeof studyTurn>;
 const unavailable = () => new hc.RequestError(404, '这次课堂不可读。');
 const conflict = (msg: string) => new hc.RequestError(409, msg);
@@ -41,8 +40,41 @@ const startTurnData = (
   classroom: { mode, evidence: [] }, agentVersion: 1, ...extra,
   providerId: s.activeProviderId, protocol: s.protocol, model: s.model, baseUrl: s.baseUrl, reasoningEffort: s.reasoningEffort,
 });
-const followUpTurn = (origin: StudyTurnData, parentId: string | null, answer: string, classroom: Record<string, unknown>) =>
-  studyTurn({ ...origin, ...(origin.workspaceRevision ? { memoryVersion: 1 } : {}), parentId, answer, classroom });
+
+function patchedBlockIds(
+  before: ho.HandoutDocument | undefined,
+  operations: readonly unknown[],
+  after: { readonly rev: number } | undefined,
+): readonly string[] {
+  if (!before || !after || after.rev === before.rev) return [];
+  const knownIds = new Set(before.blocks.map(b => b.id));
+  const presentedIds = new Set(
+    before.blocks.filter(b => b.status === 'presented' || b.status === 'answered').map(b => b.id),
+  );
+  const changed: string[] = [];
+  for (let i = 0; i < operations.length; i++) {
+    const op = asRecord(operations[i]);
+    if (op.op === 'insert') {
+      const rawId = asRecord(op.block).id;
+      const trimmed = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : undefined;
+      const draftId = trimmed && /^[A-Za-z0-9_.-]{1,64}$/.test(trimmed) ? trimmed : undefined;
+      const createdId = draftId && !knownIds.has(draftId) ? draftId : `blk-r${before.rev + 1}-${i + 1}`;
+      knownIds.add(createdId);
+      changed.push(createdId);
+      continue;
+    }
+    const targetId = typeof op.targetBlockId === 'string' ? op.targetBlockId : '';
+    if (!targetId) continue;
+    if (op.op === 'present') {
+      if (presentedIds.has(targetId)) continue;
+      presentedIds.add(targetId);
+    } else if (op.op === 'delete') {
+      knownIds.delete(targetId);
+    }
+    changed.push(targetId);
+  }
+  return changed;
+}
 
 const classroomListSummary = (id: k.FactId, rev: k.Revision, state: cls.Classroom) => {
   const completedBlocks = state.handout
@@ -218,9 +250,13 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
     throw k.mapKernelError(error, { duplicate_command: () => conflict('课堂请求标识已用于不同操作。') });
   });
 
-  const runPrep = (requestId: string, body: k.Json, prepare: (tx: k.DbTransaction) => Promise<ClassroomPrep>) =>
+  const runClassroomCommand = (
+    requestId: string,
+    body: k.Json,
+    readAuthorized: (tx: k.DbTransaction) => Promise<AuthorizedClassroomSnapshot>,
+  ) =>
     handleErrors(() => host.boundHandler([activity], hooks, undefined, {
-      bindCommandRead: (tx, _req, base) => bindClassroomPreparation(base, () => prepare(tx)),
+      bindCommandRead: (tx, _req, base) => bindClassroomRead(base, () => readAuthorized(tx)),
     })({ purpose: hc.purpose, id: k.commandId(k.stableId('classroom-command', requestId)), type: cls.classroomCommand, input: body }));
 
   const view = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck) => {
@@ -238,25 +274,21 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
   const readView = (id: k.FactId, readOnly = false) => handleErrors(() => readScope(readOnly, (tx, check) => view(tx, id, check)));
 
   const updateClassroom = async (
-    id: k.FactId, requestId: string, body: k.Json,
-    transform: (loaded: LoadedClassroom, tx: k.DbTransaction) => ClassroomPrep | Promise<ClassroomPrep>,
+    id: k.FactId,
+    requestId: string,
+    body: k.Json,
+    buildSnapshot: (loaded: LoadedClassroom, tx: k.DbTransaction) =>
+      AuthorizedClassroomSnapshot | Promise<AuthorizedClassroomSnapshot> = loaded => ({
+      kind: 'existing',
+      rev: loaded.fact.ref.rev,
+      state: loaded.state,
+      origin: loaded.origin,
+      generation: loaded.generation,
+    }),
   ) => {
-    await runPrep(requestId, body, async tx => transform(await readClassroom(tx, id, checkForTx(tx)), tx));
+    await runClassroomCommand(requestId, body, async tx => buildSnapshot(await readClassroom(tx, id, checkForTx(tx)), tx));
     return readView(id);
   };
-
-  const mutateHandout = (
-    id: k.FactId, requestId: string, body: k.Json,
-    fn: (handout: ho.HandoutDocument, loaded: LoadedClassroom) => {
-      handout: ho.HandoutDocument; steps?: cls.Classroom['steps']; submission?: ClassroomPrep['submission'];
-    },
-  ) => updateClassroom(id, requestId, body, loaded => {
-    const { handout, steps, submission } = fn(ensureHandout(loaded.state), loaded);
-    return {
-      state: { ...loaded.state, version: 2 as const, handout, ...(steps ? { steps } : {}) },
-      expectedRev: loaded.fact.ref.rev, ...(submission ? { submission } : {}),
-    };
-  });
   const printInSnapshot = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck) => {
     const classroom = await view(tx, id, check);
     const timeline = await readSessionHistory(tx, classroom.sessionId, check);
@@ -311,14 +343,20 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
   });
 
   async function createClassroom(
-    requestId: string, raw: Record<string, unknown>, invalidMsg: string,
+    requestId: string,
+    raw: Record<string, unknown>,
+    invalidMsg: string,
     bodyFor: (id: k.FactId, start: ReturnType<typeof cls.classroomStart>) => k.Json,
-    build: (tx: k.DbTransaction, sessionId: k.FactId, start: ReturnType<typeof cls.classroomStart>) => Promise<ClassroomPrep>,
+    build: (
+      tx: k.DbTransaction,
+      sessionId: k.FactId,
+      start: ReturnType<typeof cls.classroomStart>,
+    ) => Promise<Extract<AuthorizedClassroomSnapshot, { kind: 'create' }>>,
   ) {
     const start = hc.parseRequest(() => cls.classroomStart(raw), invalidMsg);
     const sessionId = k.factId(k.stableId('classroom-session', requestId));
     const id = classroomId(sessionId);
-    await runPrep(requestId, bodyFor(id, start), tx => build(tx, sessionId, start));
+    await runClassroomCommand(requestId, bodyFor(id, start), tx => build(tx, sessionId, start));
     return readView(id);
   }
 
@@ -328,15 +366,16 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
     return createClassroom(
       requestId, raw, '备课参数无效。', (id, start) => ({ id, op: 'prep', topic: start.topic }) as k.Json,
       async (_tx, sessionId, start) => {
-      const settings = await hc.loadSettings('companion').catch(() => ({
-        activeProviderId: 'local', protocol: 'openai', model: 'prepared', baseUrl: 'http://127.0.0.1', reasoningEffort: 'low',
-      }));
-      const handout = Array.isArray(raw.blocks) && raw.blocks.length > 0
-        ? ho.buildHandoutFromDrafts(raw.blocks as readonly unknown[], { presentFirst: true, preparedByJobId: jobTag })
-        : ho.buildFallbackHandout(start.topic, undefined, undefined, jobTag);
-      const state = clsView.seedClassroom(start, sessionId, undefined, handout);
-      return { state, turn: { id: sessionId, data: startTurnData(sessionId, state, settings, {}, 'prepared') } };
-    });
+        const settings = await hc.loadSettings('companion').catch(() => ({
+          activeProviderId: 'local', protocol: 'openai', model: 'prepared', baseUrl: 'http://127.0.0.1', reasoningEffort: 'low',
+        }));
+        const handout = Array.isArray(raw.blocks) && raw.blocks.length > 0
+          ? ho.buildHandoutFromDrafts(raw.blocks as readonly unknown[], { presentFirst: true, preparedByJobId: jobTag })
+          : ho.buildFallbackHandout(start.topic, undefined, undefined, jobTag);
+        const state = clsView.seedClassroom(start, sessionId, undefined, handout);
+        return { kind: 'create', state, turn: { id: sessionId, data: startTurnData(sessionId, state, settings, {}, 'prepared') } };
+      },
+    );
   };
   return {
     get: (id: k.FactId) => readView(id, true),
@@ -367,7 +406,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       const requestId = hc.clientRequest(raw.requestId);
       const route = hc.parseRequest(() => cls.classroomRoute(raw.route), '课堂输入无效。');
       return createClassroom(
-        requestId, raw, '课堂输入无效。', (id, start) => ({ id, start, route: route ?? null }) as k.Json,
+        requestId, raw, '课堂输入无效。', (id, start) => ({ id, op: 'start', start, route: route ?? null }) as k.Json,
         async (tx, sessionId, start) => {
           const plan = start.studyMethodTemplateId === undefined ? undefined : await hc.instantiateStudyMethodForClassroom(
             tx, hc.studyMethodTemplateOwnerId, start.studyMethodTemplateId,
@@ -380,7 +419,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
           const state = clsView.seedClassroom(start, sessionId, plan, customHandout);
           const { settings, extra } = await classroomStartRoute(tx, route, start.currentObject);
           const data = startTurnData(sessionId, state, settings, extra, customHandout ? 'prepared' : 'start');
-          return { state, turn: { id: sessionId, data } };
+          return { kind: 'create', state, turn: { id: sessionId, data } };
         },
       );
     },
@@ -388,43 +427,64 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       const requestId = hc.clientRequest(raw.requestId);
       const mutation = hc.parseRequest(() => cls.classroomMutation(raw, op), '课堂输入无效。');
       const turnId = k.factId(k.stableId('classroom-turn', id, requestId));
-      const prepare = async (tx: k.ReadTransaction, check: k.ExternalSourceCheck) => {
+      const load = async (tx: k.ReadTransaction, check: k.ExternalSourceCheck): Promise<AuthorizedClassroomSnapshot> => {
         const { fact, state, origin, generation } = await readClassroom(tx, id, check);
-        if (fact.ref.rev !== mutation.expectedRev) throw conflict('课堂已更新，请刷新。');
-        if (generation === 'pending') throw conflict('请先等当前课堂回合完成。');
-        const next = clsView.transitionClassroom(state, op, turnId);
-        const update = { state: next, expectedRev: mutation.expectedRev };
-        if (op !== 'adjust' && clsView.activeClassroomStep(next)?.turnId !== turnId) return update;
-        const meta = op === 'adjust'
-          ? await adjustmentEvidence(tx, check, state, mutation.note) : { mode: 'advance' as const, evidence: [] };
-        if (!(await hc.sameRoute(origin, await hc.loadSettings('companion')))) throw conflict('课堂绑定的模型已变更。');
-        const prompt = clsView.classroomPrompt(meta.mode, op === 'adjust' ? state : next, mutation.note);
-        return { ...update, turn: { id: turnId, data: followUpTurn(origin, state.lastTurnId, prompt, meta) } };
+        const canTransition =
+          state.status === 'active' &&
+          !state.pending &&
+          Boolean(clsView.activeClassroomStep(state)) &&
+          state.steps.some(step => step.status === 'pending');
+        const willNeedTurn = (op === 'adjust' || op === 'advance' || op === 'skip') && canTransition;
+        let adjustMeta: Extract<AuthorizedClassroomSnapshot, { kind: 'existing' }>['adjustMeta'];
+        let routeMatches: boolean | undefined;
+        if (willNeedTurn && fact.ref.rev === mutation.expectedRev && generation !== 'pending') {
+          if (op === 'adjust') adjustMeta = await adjustmentEvidence(tx, check, state, mutation.note);
+          routeMatches = await hc.sameRoute(origin, await hc.loadSettings('companion'));
+        }
+        return {
+          kind: 'existing',
+          rev: fact.ref.rev,
+          state,
+          origin,
+          generation,
+          ...(routeMatches !== undefined ? { routeMatches } : {}),
+          ...(adjustMeta ? { adjustMeta } : {}),
+        };
       };
-      try { await readScope(false, prepare); } catch (error) {
+      try { await readScope(false, load); } catch (error) {
         if (!(error instanceof hc.RequestError || error instanceof clsView.ClassroomConflict || k.isFactUnavailable(error))) throw error;
       }
-      await runPrep(requestId, { id, op, ...mutation } as k.Json, tx => prepare(tx, checkForTx(tx)));
+      await runClassroomCommand(requestId, { id, op, ...mutation, turnId } as k.Json, tx => load(tx, checkForTx(tx)));
       return readView(id);
     },
     patchHandout: async (id: k.FactId, raw: Record<string, unknown>) => {
-      const expectedRev = typeof raw.expectedRev === 'number' && Number.isSafeInteger(raw.expectedRev) ? raw.expectedRev : undefined;
+      const expectedRev = typeof raw.expectedRev === 'number' && Number.isSafeInteger(raw.expectedRev)
+        ? raw.expectedRev
+        : undefined;
       if (!Array.isArray(raw.operations)) throw new hc.RequestError(400, '请提供有效的讲义修订操作列表。');
-      let changedBlockIds: readonly string[] = [];
-      const classroom = await mutateHandout(
-        id, hc.clientRequest(raw.requestId), { id, op: 'patch_handout' } as k.Json, (handout, { fact, state }) => {
-        if (expectedRev !== undefined && fact.ref.rev !== expectedRev) throw conflict('课堂已更新，请刷新。');
-        const patched = ho.applyHandoutPatch(handout, raw.operations as ho.HandoutPatchOp[], state.status);
-        changedBlockIds = patched.changedBlockIds;
-        return { handout: patched.handout, steps: ho.syncHandoutSteps(patched.handout, state.lastTurnId) };
+      let beforeHandout: ho.HandoutDocument | undefined;
+      const body = {
+        id,
+        op: 'patch_handout',
+        ...(expectedRev !== undefined ? { expectedRev } : {}),
+        operations: raw.operations,
+      } as k.Json;
+      await runClassroomCommand(hc.clientRequest(raw.requestId), body, async tx => {
+        const loaded = await readClassroom(tx, id, checkForTx(tx));
+        beforeHandout = ensureHandout(loaded.state);
+        return {
+          kind: 'existing',
+          rev: loaded.fact.ref.rev,
+          state: loaded.state,
+          origin: loaded.origin,
+          generation: loaded.generation,
+        };
       });
-      return { ...classroom, changedBlockIds };
+      const classroom = await readView(id);
+      return { ...classroom, changedBlockIds: patchedBlockIds(beforeHandout, raw.operations, classroom.handout) };
     },
     presentBlock: (id: k.FactId, blockId: string, raw: Record<string, unknown>) =>
-      mutateHandout(id, hc.clientRequest(raw.requestId), { id, op: 'present_block', blockId } as k.Json, (handout, { state }) => {
-        const next = ho.presentHandoutBlock(handout, blockId, state.status);
-        return { handout: next.handout, steps: ho.syncHandoutSteps(next.handout, state.lastTurnId) };
-      }),
+      updateClassroom(id, hc.clientRequest(raw.requestId), { id, op: 'present_block', blockId } as k.Json),
     submitBlock: async (id: k.FactId, blockId: string, raw: Record<string, unknown>) => {
       const requestId = hc.clientRequest(raw.requestId);
       const snapshot = await handleErrors(() => readScope(true, (tx, check) => readClassroom(tx, id, check)));
@@ -441,33 +501,23 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
         }));
       }
       const submissionId = k.factId(k.stableId('classroom-submission', roomId, blockId, requestId));
-      const classroom = await mutateHandout(
-        roomId, requestId, { id: roomId, op: 'submit_block', blockId } as k.Json, (handout, { state }) => {
-        if (state.status === 'archived') throw conflict('已归档课堂不可提交作答。');
-        const recorded = ho.recordHandoutQuestionAnswer(handout, blockId, {
-          answer: typeof raw.answer === 'string' ? raw.answer : '',
-          submittedAt: new Date().toISOString(), helpExposed: effectiveHelpExposed,
-          submissionRef: { id: submissionId, rev: 1 as Parameters<typeof ho.recordHandoutQuestionAnswer>[2]['submissionRef']['rev'] },
-        });
-        return {
-          handout: recorded.handout, steps: ho.syncHandoutSteps(recorded.handout, state.lastTurnId),
-          submission: {
-            id: submissionId,
-            data: ho.buildClassroomAttemptFact({
-              classroomId: roomId, topic: state.topic, block: recorded.block, requestId, helpExposed: effectiveHelpExposed,
-            }),
-          },
-        };
-      });
+      const answer = typeof raw.answer === 'string' ? raw.answer : '';
+      const classroom = await updateClassroom(roomId, requestId, {
+        id: roomId,
+        op: 'submit_block',
+        blockId,
+        answer,
+        requestId,
+        submissionId,
+        helpExposed: effectiveHelpExposed,
+      } as k.Json);
       return { classroom, submissionId };
     },
     updateBlockState: (id: k.FactId, blockId: string, raw: Record<string, unknown>) => {
       if (!raw.patch || typeof raw.patch !== 'object' || Array.isArray(raw.patch))
         throw new hc.RequestError(400, '交互状态补丁必须是对象。');
       const patch = asRecord(raw.patch) as k.Json & Record<string, k.Json>;
-      return mutateHandout(id, hc.clientRequest(raw.requestId), { id, op: 'block_state', blockId } as k.Json, handout => ({
-        handout: ho.updateHandoutArtifactState(handout, blockId, patch),
-      }));
+      return updateClassroom(id, hc.clientRequest(raw.requestId), { id, op: 'block_state', blockId, patch } as k.Json);
     },
     distillBlock: async (id: k.FactId, blockId: string, raw: Record<string, unknown>, textbook?: ReturnType<typeof openTextbook>) => {
       if (!textbook) throw new hc.RequestError(503, '个人教材服务未就绪。');
@@ -489,12 +539,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
           });
       const classroom = room.status === 'archived'
         ? await readView(id)
-        : await updateClassroom(
-            id, `${requestId}-mark`, { id, op: 'distill_mark', blockId, pageId: receipt.id } as k.Json, ({ fact, state }) => ({
-            state: !state.handout || state.status === 'archived'
-              ? state : { ...state, handout: ho.markHandoutBlockDistilled(state.handout, blockId, receipt.id) },
-            expectedRev: fact.ref.rev,
-          }));
+        : await updateClassroom(id, `${requestId}-mark`, { id, op: 'distill_mark', blockId, pageId: receipt.id } as k.Json);
       const href = `/textbooks/page#textbook=${encodeURIComponent(receipt.id)}`;
       return { pageId: receipt.id, rev: receipt.rev, blockId: mapped.id, href, classroom };
     },
@@ -506,24 +551,21 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       const block = blockId ? { blockId } : {};
       const turnId = k.factId(k.stableId('classroom-chat', id, requestId));
       const classroom = await updateClassroom(
-        id, requestId, { id, op: 'chat', ...block } as k.Json, async ({ fact, state, origin }, tx) => {
-        if (state.status !== 'active') throw conflict('已结课或已归档的课堂不支持继续插话。');
-        const sealed = await hasUnansweredClassroomQuestion(tx, [fact.ref.id, state.sessionId, ...(blockId ? [blockId] : [])]);
-        const exposed = blockId && state.handout
-          ? ho.markHandoutQuestionHelpExposed(state.handout, blockId) : { handout: state.handout, changed: false };
-        const nextHandout = exposed.handout;
-        return {
-          state: { ...state, lastTurnId: turnId, ...(nextHandout && exposed.changed ? { handout: nextHandout } : {}) },
-          expectedRev: fact.ref.rev,
-          turn: {
-            id: turnId,
-            data: followUpTurn(
-              origin, state.lastTurnId, ho.composeClassroomChatPrompt(nextHandout, message, blockId, { sealed }),
-              { mode: 'chat', evidence: [], ...block },
-            ),
-          },
-        };
-      });
+        id,
+        requestId,
+        { id, op: 'chat', message, ...block, turnId } as k.Json,
+        async (loaded, tx) => {
+          const scopeIds = [loaded.fact.ref.id, loaded.state.sessionId, ...(blockId ? [blockId] : [])];
+          return {
+            kind: 'existing',
+            rev: loaded.fact.ref.rev,
+            state: loaded.state,
+            origin: loaded.origin,
+            generation: loaded.generation,
+            sealed: await hasUnansweredClassroomQuestion(tx, scopeIds),
+          };
+        },
+      );
       return { classroom, turnId };
     },
     prepInBackground,

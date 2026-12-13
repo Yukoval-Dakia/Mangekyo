@@ -11,6 +11,10 @@ import {
   type WorkbookAttempt, type WorkbookPaper,
 } from './workbook-values.ts';
 
+export class WorkbookEvidenceError extends Error {
+  constructor(readonly reason: 'denied' | 'missing' | 'ineligible', message: string) { super(message); }
+}
+
 export const isWorkbookUnavailable = (error: unknown): boolean =>
   isFactUnavailable(error) || error instanceof WorkbookSourceMismatch;
 

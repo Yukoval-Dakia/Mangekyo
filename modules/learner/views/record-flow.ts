@@ -1,4 +1,5 @@
-import { workbookAppealGrade, workbookAppealGradeType } from './workbook-appeal-grade.ts';
+import { workbookAppealGrade } from '../facts/workbook/appeal.ts';
+import { workbookAppealGradeType } from './workbook-appeal-grade.ts';
 import type {
   AssessmentRevisionRefWire, ConceptGraphNodeV2, CriterionObservationV2, FormalAssessmentWire,
   KliProfileV2, StudyStageV2, TargetLevelV2,

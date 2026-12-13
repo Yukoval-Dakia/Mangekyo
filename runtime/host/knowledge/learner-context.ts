@@ -9,7 +9,10 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { compareAscii, compareTicksDesc, isNonEmptyString, memoAsync, recordAt } from '@mangekyo/module-activity/views/validation';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
-import { applySurfaceMask, type ContextCandidateItem } from '@mangekyo/module-companion/views/learner-context-assembler';
+import {
+  applySurfaceMask, ASSEMBLY_TYPES, CONTEXT_FACT_TYPES, createOmissionLedger, MEMORY_TYPES,
+  STATIC_BLOCKS, WATERMARK_CONSOLIDATED_TYPES, WATERMARK_RAW_TYPES, claimBlock, type ContextCandidateItem,
+} from '@mangekyo/module-companion/views/learner-context-assembler';
 import { openMistakeCrystals, readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { formatPersonaPrompt, PERSONA_REDLINE_SUFFIX } from '@mangekyo/module-companion/views/persona';
 import { inferConclusionTier } from '@mangekyo/module-companion/views/understanding';
@@ -20,6 +23,7 @@ import {
   buildAuthoringBasis, mistakeCrystalBasisInputs, type AuthoringBasisInput,
 } from '@mangekyo/module-learner/views/authoring-basis';
 import { witness } from '@mangekyo/module-learner/views/memory-evidence';
+import { arr as asList, DAY_MS, rec as asRec, str } from '@mangekyo/module-learner/views/mastery';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { assertionSupport } from './assertion-evidence.ts';
 import { activeClaimSupport, matchesRef, openFactWith } from './claim-evidence.ts';
@@ -28,28 +32,14 @@ import { purposeAllows, trySync } from '../core/read-support.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
-const WATERMARK_RAW_TYPES = new Set(['activity.studyTurn', 'activity.workbookAttempt', 'learner.preference', 'companion.claim']);
-const WATERMARK_CONSOLIDATED_TYPES = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal']);
-const STATIC_BLOCKS: Partial<Record<string, ContextBlockId>> = {
-  'companion.persona': 'B1', 'learner.preference': 'B2', 'plan.goal': 'B3', 'activity.studyGoal': 'B3', 'plan.rule': 'B3',
-  'content.disciplineContext': 'B3', 'learner.playbook': 'B5', 'content.studyMethodTemplate': 'B5', 'content.externalSource': 'B8',
-};
-
-const MEMORY_TYPES = new Set(['companion.claim', ...WATERMARK_CONSOLIDATED_TYPES]);
-const CONTEXT_FACT_TYPES = new Set([...Object.keys(STATIC_BLOCKS), 'companion.carePause', ...MEMORY_TYPES]);
-const ASSEMBLY_TYPES = [...new Set([...CONTEXT_FACT_TYPES, ...WATERMARK_RAW_TYPES])];
-
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
-const asRec = (v: unknown): Record<string, unknown> =>
-  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-const asList = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
 const asStr = (v: unknown, max = 360) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 const firstText = (...values: unknown[]) => asStr(values.find(isNonEmptyString));
 const recallTextList = (value: unknown) => asList(value).filter(isNonEmptyString);
 
 export function parseContextSurface(raw: string | null | undefined): ContextSurface {
   const candidate = (raw ?? 'copilot').trim();
-  return Object.prototype.hasOwnProperty.call(SURFACE_BLOCK_MASKS, candidate) ? (candidate as ContextSurface) : 'copilot';
+  return Object.hasOwn(SURFACE_BLOCK_MASKS, candidate) ? (candidate as ContextSurface) : 'copilot';
 }
 
 type FactReaders = ReturnType<typeof snapshotFactReaders>;
@@ -63,32 +53,21 @@ function isExpired(data: Record<string, unknown>, nowMs: number): boolean {
   return typeof until === 'string' && Date.parse(until) <= nowMs;
 }
 
-function claimBlock(d: Record<string, unknown>) {
-  if (d.action === 'forget') return null;
-  if (d.category === 'refusal') return 'B0';
-  return d.authority === 'directive' ? 'B2' : 'B6';
-}
-
-function blockIdForFact(row: LiveFactRow): ContextBlockId | null {
-  const d = asRec(row.data);
-  if (row.type === 'companion.carePause') return d.active === false || d.resumedAt ? null : 'B0';
-  if (row.type === 'companion.claim') return claimBlock(d);
-  if (row.type === 'companion.mistakeCrystal') return d.withdrawn || d.cognitive_state === 'resolved' ? null : 'B6';
-  if (row.type === 'companion.memoryAssertion') return asRec(d.belief).forgotten === true || d.cognitive_state === 'resolved' ? null : 'B7';
-  return STATIC_BLOCKS[row.type] ?? null;
-}
-
-function activeBlock(row: LiveFactRow, nowMs: number) {
-  const data = asRec(row.data);
+function activeBlock(type: string, data: Record<string, unknown>, nowMs: number, checkPlanDates: boolean): ContextBlockId | null {
   if (isExpired(data, nowMs)) return null;
-  if (row.type === 'plan.rule') {
+  if (type === 'companion.carePause') return data.active === false || data.resumedAt ? null : 'B0';
+  if (type === 'companion.claim') return claimBlock(data);
+  if (type === 'companion.mistakeCrystal') return data.withdrawn || data.cognitive_state === 'resolved' ? null : 'B6';
+  if (type === 'companion.memoryAssertion')
+    return asRec(data.belief).forgotten === true || data.cognitive_state === 'resolved' ? null : 'B7';
+  if (checkPlanDates && type === 'plan.rule') {
     if (data.kind === 'exam' && typeof data.date === 'string') {
       const ms = Date.parse(`${data.date}T23:59:59.999Z`);
-      if (ms < nowMs || ms - nowMs > 14 * 86_400_000) return null;
+      if (ms < nowMs || ms - nowMs > 14 * DAY_MS) return null;
     }
     if (data.kind === 'session' && typeof data.expiresAt === 'string' && Date.parse(data.expiresAt) <= nowMs) return null;
   }
-  return blockIdForFact(row);
+  return STATIC_BLOCKS[type] ?? null;
 }
 
 function personaText(d: Record<string, unknown>) {
@@ -173,7 +152,7 @@ function candidateFromFact(row: LiveFactRow, blockId: ContextBlockId): ContextCa
 }
 
 function contextExclusions(allLive: readonly LiveFactRow[], authorized: ReadonlySet<string>, nowMs: number) {
-  const counts = new Map<string, { blockId: ContextBlockId; cause: 'save_only' | 'purpose_denied'; count: number }>();
+  const { counts, recordOmission } = createOmissionLedger();
   const claimTurns = new Set<string>();
   for (const row of allLive) {
     const data = asRec(row.data);
@@ -183,14 +162,11 @@ function contextExclusions(allLive: readonly LiveFactRow[], authorized: Readonly
       const id = asRec(source).id;
       if (typeof id === 'string') claimTurns.add(id);
     }
-    if (authorized.has(row.id) || isExpired(data, nowMs)) continue;
-    const blockId = blockIdForFact(row);
+    if (authorized.has(row.id)) continue;
+    const blockId = activeBlock(row.type, data, nowMs, false);
     if (!blockId) continue;
     const cause = row.purpose.length === 1 && row.purpose[0] === 'storage' ? 'save_only' : 'purpose_denied';
-    const key = `${blockId}:${cause}`;
-    const prev = counts.get(key);
-    if (prev) prev.count++;
-    else counts.set(key, { blockId, cause, count: 1 });
+    recordOmission(cause, blockId);
   }
   const preOmissions: OmissionLedgerEntry[] = [...counts.values()];
   return { preOmissions, claimTurns };
@@ -373,7 +349,7 @@ export function createLearnerContextAssembler(
         if (candidate) candidates.push({ ...candidate, basis });
       }
       for (const row of rows) {
-        const blockId = activeBlock(row, nowMs);
+        const blockId = activeBlock(row.type, asRec(row.data), nowMs, true);
         if (blockId) await includeFact(row, blockId);
       }
       const selected = pickPlaybookRecall(playbooks);
@@ -529,7 +505,7 @@ export async function readPlaybookRecall(
     if (!fact || !matchesRef(fact, ref)) return;
     basis.push(fact);
   }
-  const title = typeof data.strategyId === 'string' ? data.strategyId.trim() : '';
+  const title = str(data.strategyId);
   const triggers = recallTextList(data.trigger_when);
   return { title, triggers, steps, counters, basis, antiPattern, verified, pinned, legacy, status, trial: trial && !pinned };
 }
@@ -540,17 +516,13 @@ export async function collectCraftPlaybookSignals(
   const held = await listMemoryHolds(tx);
   const read = snapshotFactReaders(tx)(purpose, maySend);
   const rows = await listLiveFactRows(tx, { types: ['learner.playbook'], purpose, order: 'changed_desc' });
-  const items: {
-    id: string; verified: boolean; pinned: boolean; legacy: boolean; trial: boolean;
-    antiPattern: boolean; title: string; triggers: readonly string[]; steps: readonly string[];
-    counters: readonly string[]; basis: readonly FactSnapshot[];
-  }[] = [];
+  const items: (PlaybookRecall & { id: string })[] = [];
   for (const row of rows.slice(0, 32)) {
     if (held.has(row.id)) continue;
     const snap = toSnapshot(tx, row);
     if (!maySend(snap)) continue;
     const recall = await readPlaybookRecall(
-      snap, Date.now(), ref => (held.has(ref.id) ? Promise.resolve(undefined) : readAvailable(() => read.reopen({ ...ref, mode: 'following' }))),
+      snap, Date.now(), ref => held.has(ref.id) ? Promise.resolve(undefined) : read.reopen({ ...ref, mode: 'following' }),
       tx, trialConcepts,
     );
     if (!recall) continue;

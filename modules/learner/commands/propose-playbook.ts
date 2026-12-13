@@ -1,6 +1,7 @@
 import { defineCommand, factId, type FactWrite, type Revision } from '@mangekyo/kernel';
+import { withPlaybookExpiry } from '../facts/playbook/values.ts';
 import { integer, record, text } from '../views/memory-evidence.ts';
-import { openReflection, playbook, playbookType, playbookValidUntil } from '../views/playbook.ts';
+import { openReflection, playbook, playbookType } from '../views/playbook.ts';
 
 function proposalInput(value: unknown) {
   const input = record(value);
@@ -11,11 +12,6 @@ function proposalInput(value: unknown) {
   };
 }
 
-function withExpiryMirror(data: ReturnType<typeof playbook>) {
-  const validUntil = playbookValidUntil(data);
-  return validUntil === undefined ? data : { ...data, valid_until: validUntil };
-}
-
 export default defineCommand({
   type: 'learner.proposePlaybook',
   destructive: false,
@@ -24,7 +20,7 @@ export default defineCommand({
     if (data.governance.sticky === true && data.dedup_meta.origin !== 'learner_explicit')
       throw new Error('锁定须由本人显式治理动作设置。');
     const { teaching } = await openReflection(ctx.read, data);
-    const mirrored = withExpiryMirror(data);
+    const mirrored = withPlaybookExpiry(data);
     if (expectedRev === null) {
       if (data.version !== 1) throw new Error('策略初版必须为 1。');
       return [{

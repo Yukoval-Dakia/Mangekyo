@@ -2,7 +2,6 @@ import {
   factId,
   isRecord,
   listLiveFactRows,
-  type CommandContext,
   type FactId,
   type FactSnapshot,
   type LearnerId,
@@ -10,6 +9,7 @@ import {
 } from '@mangekyo/kernel';
 import { captureEpoch, captureRev, compact } from './parse.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope, type SourceEnvelope } from './source.ts';
+import { externalRetainedPurposes, externalRoot } from '../facts/external/selection.ts';
 import { externalRevisionDiff } from './external-diff.ts';
 import {
   externalRecord,
@@ -20,8 +20,6 @@ import {
   externalTimestamp,
 } from './external-values.ts';
 import {
-  externalRetainedPurposes,
-  externalRoot,
   externalSelectionWitness,
   readExternalSelection,
   selectionAllows,
@@ -44,20 +42,14 @@ export class ExternalSelectionUnavailable extends Error {
 }
 export class ExternalSourceChanged extends Error {}
 export class ExternalSourceUnavailable extends Error {
-  readonly status: number;
-  readonly invalidated?: ({ readonly kind: 'selection' } | { readonly kind: 'resource'; readonly resourceId: string }) | undefined;
-  constructor(
-    status: number,
-    message: string,
-    invalidated?: { readonly kind: 'selection' } | { readonly kind: 'resource'; readonly resourceId: string },
-  ) {
+  readonly invalidated: { readonly kind: 'selection' } | { readonly kind: 'resource'; readonly resourceId: string } | undefined;
+  constructor(message: string, invalidated?: ExternalSourceUnavailable['invalidated']) {
     super(message);
-    this.status = status;
     this.invalidated = invalidated;
   }
 }
 
-const matchesRoot = (selection: ExternalSelection, source: SourceEnvelope): boolean =>
+export const matchesRoot = (selection: ExternalSelection, source: SourceEnvelope): boolean =>
   selection.active &&
   selection.remote !== 'mcp' &&
   isExternalSourceData(source) &&
@@ -102,19 +94,6 @@ export async function readSelectedExternalSource(access: SelectedExternalAccess,
   if (envelope !== source && !allowed(envelope)) throw new ExternalSelectionUnavailable();
   await access.checkSelection?.(selection, source);
   return { fact: requested, source: envelope, selection };
-}
-
-export async function checkExternalAdmission(ctx: CommandContext, id: FactId, source: SourceEnvelope, purposes: readonly string[]) {
-  if (!source.sourceSelectionId || !source.externalId) throw new Error('外部选源不可用。');
-  const selection = await readExternalSelection(ctx.read, ctx.learner, source.sourceSelectionId, source.connectorId);
-  if (
-    !selection ||
-    !matchesRoot(selection, source) ||
-    selection.selectionEpoch !== source.sourceSelectionEpoch ||
-    (await externalSourceId(ctx.learner, selection.id, source.externalId, selection.selectionEpoch)) !== id ||
-    !purposes.every(use => externalRetainedPurposes(selection.preset).includes(use))
-  )
-    throw new Error('外部选源或用途已变更。');
 }
 
 export async function prepareExternalRevision(selection: ExternalSelection, resource: unknown, recordedAt: string, connectorId?: string) {
@@ -164,16 +143,6 @@ export function externalSourceTarget(input: unknown) {
     accessEpoch: captureEpoch(accessEpoch, '外部原件见证无效。'),
     selectionId: externalSelectionId(selectionId),
   };
-}
-
-export async function readExternalSourceTarget(ctx: CommandContext, target: ReturnType<typeof externalSourceTarget>) {
-  const current = await ctx.read.fact(target.id, { mode: 'following' });
-  if (current.type !== captureSourceType || current.ref.rev !== target.expectedRev || current.accessEpoch !== target.accessEpoch) {
-    throw new Error('外部原件版本或授权已变更。');
-  }
-  const source = sourceEnvelope(current.value);
-  if (!isExternalSourceData(source) || source.sourceSelectionId !== target.selectionId) throw new Error('外部授权来源已变更。');
-  return { current, source };
 }
 
 export const externalRefreshHasChanges = (previous: SourceEnvelope, next: SourceEnvelope): boolean =>

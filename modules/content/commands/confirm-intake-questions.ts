@@ -1,4 +1,4 @@
-import { defineCommand, factId, stableId, type FactId, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, factId, stableId, type FactId, type FactWrite, type Revision } from '@mangekyo/kernel';
 import { buildSubQuestionAsset, checkTextbookBasis, parseAsset, questionAsset, questionPrompt, type Block, type QuestionAsset } from '../views/asset-contract.ts';
 import materialFact from '../facts/material.ts';
 import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceType } from '../views/intake-answer-reference.ts';
@@ -27,6 +27,7 @@ export default defineCommand({
     };
     requirePurpose(material.purpose, '这份材料');
     const basis = [{ id: material.ref.id, rev: material.ref.rev, epoch: material.accessEpoch, type: materialType }];
+    const citesMaterial = (question: QuestionAsset) => question.basis?.some(source => source.id === material.ref.id);
     const find = (id: FactId) => findFact(ctx.read, id);
     const intake = await find(factId(stableId('intake-document', input.materialId)));
     if (input.expectedIntakeRev !== undefined && intake?.ref.rev !== input.expectedIntakeRev) throw new IntakeQuestionConfirmConflict('题卡已更新，请重新核对。');
@@ -48,9 +49,10 @@ export default defineCommand({
       const cached = knownConcepts.get(normalized);
       if (cached) return cached;
       const { id, opened } = await resolveIntakeConceptEntity(ctx.read, name);
-      if (opened && opened.entity.kind !== 'concept') throw new IntakeQuestionConfirmConflict('概念标识已被其他记录占用。');
-      if (opened) requirePurpose(opened.snapshot.purpose, '已有概念节点');
-      else writes.push(
+      if (opened) {
+        if (opened.entity.kind !== 'concept') throw new IntakeQuestionConfirmConflict('概念标识已被其他记录占用。');
+        requirePurpose(opened.snapshot.purpose, '已有概念节点');
+      } else writes.push(
         { kind: 'create', id, factType: assetType, data: parseAsset({ kind: 'concept', title: name, aliases: [], merged_into: null, blocks: [], basis }), purpose },
         { kind: 'create', id: await knowledgeNameId('concept', name), factType: knowledgeNameType, data: { kind: 'concept', normalized, entityId: id }, purpose },
       );
@@ -70,7 +72,7 @@ export default defineCommand({
         }
         const diagram = (question: QuestionAsset) => question.blocks.find(block => block.id === 'diagram')?.body;
         if (!stagedParent && (questionPrompt(saved) !== questionPrompt(asset) || (parent
-          ? !saved.basis?.some(s => s.id === material.ref.id) : saved.title !== asset.title || !jsonDeepEqual(diagram(saved), diagram(asset))))) {
+          ? !citesMaterial(saved) : saved.title !== asset.title || !jsonDeepEqual(diagram(saved), diagram(asset))))) {
           throw new IntakeQuestionConfirmConflict('已保存的题面与本次确认内容不一致，请在题库中更正。');
         }
         if (linked || parent) {
@@ -84,6 +86,25 @@ export default defineCommand({
         ? await createQuestionWrites(ctx, id, prepared, purpose) : await writeQuestion(ctx, { id, asset: prepared, teaching }, 'revise')));
       newQuestions.set(id, prepared);
       return freshUse(id);
+    };
+
+    const saveAnswer = async (id: FactId, questionRev: Revision, answer: string, expectedRev?: Revision) => {
+      const saved = newQuestions.get(id) ?? questionAsset((await ctx.read.fact(id, { mode: 'following' })).value);
+      if (!teaching || saved.assessment_contract) throw new IntakeQuestionConfirmConflict('请使用已授权的题目评分标准。');
+      if (!citesMaterial(saved)) throw new IntakeQuestionConfirmConflict('参考答案与已保存的题面或原件不符。');
+      const referenceId = await intakeAnswerReferenceId(id);
+      const existing = await find(referenceId);
+      const data = intakeAnswerReference({ materialId: material.ref.id, questionId: id, questionRev, answer });
+      if (!existing && expectedRev === undefined) {
+        writes.push({ kind: 'create', id: referenceId, factType: intakeAnswerReferenceType, data, purpose: ['storage'] });
+        return;
+      }
+      if (existing?.type !== intakeAnswerReferenceType) throw new IntakeQuestionConfirmConflict('参考答案标识已占用。');
+      const held = intakeAnswerReference(existing.value);
+      if (held.materialId !== material.ref.id || held.questionId !== id) throw new IntakeQuestionConfirmConflict('参考答案与原件不符。');
+      if (held.answer === data.answer && held.questionRev === data.questionRev) return;
+      if (expectedRev !== existing.ref.rev) throw new IntakeQuestionConfirmConflict('参考答案已变化，请刷新后再更正。');
+      writes.push({ kind: 'correct', id: referenceId, expectedRev, data });
     };
 
     const stemAsset = (title: string, prompt: string): QuestionAsset => ({
@@ -119,23 +140,7 @@ export default defineCommand({
       const fullPrompt = intakeQuestionFullPrompt(item);
       if (!item.parts?.length && !item.sharedMaterial) {
         const use = await save(id, withDiagram(stemAsset(item.title, fullPrompt), item.draftId), tags.length > 0);
-        if (item.confirmedAnswer !== undefined) {
-          const saved = newQuestions.get(id) ?? questionAsset((await ctx.read.fact(id, { mode: 'following' })).value);
-          if (!teaching || saved.assessment_contract) throw new IntakeQuestionConfirmConflict('请使用已授权的题目评分标准。');
-          if (!saved.basis?.some(s => s.id === material.ref.id)) throw new IntakeQuestionConfirmConflict('参考答案与已保存的题面或原件不符。');
-          const referenceId = await intakeAnswerReferenceId(id);
-          const existing = await find(referenceId);
-          const data = intakeAnswerReference({ materialId: material.ref.id, questionId: id, questionRev: use.rev, answer: item.confirmedAnswer });
-          if (existing?.type === intakeAnswerReferenceType) {
-            const held = intakeAnswerReference(existing.value);
-            if (held.materialId !== material.ref.id || held.questionId !== id) throw new IntakeQuestionConfirmConflict('参考答案与原件不符。');
-            if (held.answer !== data.answer || held.questionRev !== data.questionRev) {
-              if (item.expectedReferenceRev !== existing.ref.rev) throw new IntakeQuestionConfirmConflict('参考答案已变化，请刷新后再更正。');
-              writes.push({ kind: 'correct', id: referenceId, expectedRev: existing.ref.rev, data });
-            }
-          } else if (!existing && item.expectedReferenceRev === undefined) writes.push({ kind: 'create', id: referenceId, factType: intakeAnswerReferenceType, data, purpose: ['storage'] });
-          else throw new IntakeQuestionConfirmConflict('参考答案标识已占用。');
-        }
+        if (item.confirmedAnswer !== undefined) await saveAnswer(id, use.rev, item.confirmedAnswer, item.expectedReferenceRev);
         await link(use);
         continue;
       }

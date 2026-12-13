@@ -1,54 +1,29 @@
-import { derivationId, factId, type DerivationId, type FactSnapshot, type ReadContext, type Tick } from '@mangekyo/kernel';
-import { helpRef } from './help-exposure-values.ts';
+import { factId, type DerivationId, type Tick } from '@mangekyo/kernel';
+import issuanceFact from '../facts/retention-posttest.ts';
+import paperFact from '../facts/retention-paper.ts';
+import type { ActivityFactReader } from './evidence-read.ts';
+import type { helpRef } from './help-exposure-values.ts';
 import {
-  factIdParser, isTick, ITEM_ID_PATTERN, parseEnum, parseUniqueList, patternParser, sameRevisionRef, utcTimestamp,
+  factIdParser, ITEM_ID_PATTERN, parseEnum, parseUniqueList, patternParser, sameRevisionRef,
 } from './validation.ts';
-import { object } from './study-values.ts';
+import { retentionDeadline, retentionPaperType } from './workbook-reference-values.ts';
 import {
-  sameWorkbookJson, workbookGradingVersion, workbookPaper, workbookRequestId, workbookRubricGradingVersion,
+  sameWorkbookJson, workbookGradingVersion, workbookRequestId, workbookRubricGradingVersion,
   type WorkbookAttempt, type WorkbookPaper, type WorkbookSourceQuestionRef,
 } from './workbook-values.ts';
 
-export const retentionPaperType = 'activity.retentionPaper';
-export const posttestIssuanceType = 'activity.retentionPosttest';
-export const posttestSubmissionType = 'activity.retentionPosttestSubmission';
+export {
+  closedPosttest, posttestIssuanceType, posttestSubmissionType, retentionDeadline, retentionPaperType,
+} from './workbook-reference-values.ts';
+export const retentionPaper = paperFact.schema.parse;
+export const posttestIssuance = issuanceFact.schema.parse;
 export const issuePosttestCommand = 'activity.issueRetentionPosttest';
 export const retentionTeachingPurpose = 'teaching';
-export const closedPosttest = 'studio-closed-workbook-v1';
 
 export type RetentionWindow = { requestedAt: string; scheduledAt?: string; through: string };
 type PosttestTarget = { paper: ReturnType<typeof helpRef>; itemId: string; gradingVersion: string };
 
-export const retentionDeadline = (value: unknown): string => utcTimestamp(value, () => new Error('需要 UTC 截止时间。'));
 export const posttestOpensAt = (window: RetentionWindow) => window.scheduledAt ?? window.requestedAt;
-const tick = (value: unknown): Tick => {
-  if (!isTick(value)) throw new Error('后测刻度无效。');
-  return value;
-};
-
-export function retentionPaper(input: unknown) {
-  const paper = workbookPaper(input);
-  const [item] = paper.questions;
-  if (
-    paper.questions.length !== 1 || !item || item.kind === 'rubric' ||
-    (item.kind === 'exact' && item.selfCheck) || paper.materialId !== null || paper.assessmentRelease
-  ) throw new Error('受控后测须使用一题可确定性正式判分的冻结卷。');
-  return paper;
-}
-
-export function posttestIssuance(input: unknown) {
-  const row = object(input);
-  const [startedAt, through] = [retentionDeadline(row.startedAt), retentionDeadline(row.through)];
-  if (row.condition !== closedPosttest || row.gradingVersion !== workbookGradingVersion || typeof row.itemId !== 'string' || startedAt >= through) {
-    throw new Error('后测发放条件无效。');
-  }
-  return {
-    condition: row.condition, gradingVersion: row.gradingVersion,
-    forecastId: derivationId(String(row.forecastId)), forecastKey: factId(String(row.forecastKey)),
-    effectiveTick: tick(row.effectiveTick), paper: helpRef(row.paper), paperEpoch: tick(row.paperEpoch),
-    itemId: row.itemId, startedAt, through,
-  };
-}
 
 const matchesTarget = (issuance: ReturnType<typeof posttestIssuance>, opened: { sealed: boolean; accessEpoch: Tick; target: PosttestTarget }) =>
   opened.sealed && sameRevisionRef(issuance.paper, opened.target.paper) &&
@@ -115,7 +90,7 @@ export function workbookVariantItem(
 }
 
 export async function issuedPosttestPaper(
-  read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> },
+  read: ActivityFactReader,
   issued: ReturnType<typeof posttestIssuance>,
 ) {
   const source = await read.fact(issued.paper.id, { mode: 'following' });

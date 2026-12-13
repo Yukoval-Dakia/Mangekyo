@@ -1,12 +1,11 @@
-import { gatherSnapshot } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
 import { materialType, textMaterial } from '@mangekyo/module-content/views/text-material';
+import vocabCue from '@mangekyo/module-learner/facts/vocab-cue';
 import * as vc from '@mangekyo/module-learner/views/vocab-cue';
 import * as vcv from '@mangekyo/module-learner/views/vocab-cue-values';
-import { goalType, setStudyGoal, studyGoal } from '@mangekyo/module-plan/views/goal-values';
+import goal from '@mangekyo/module-plan/facts/goal';
 import * as hc from '../core/index.ts';
 import { grantsPurpose, manifestValid, openFact, optionalFact, type FactReader } from './shared.ts';
 
@@ -24,7 +23,7 @@ const sameIds = (left: readonly string[], right: readonly string[]) =>
 
 export function openVocabCueHost(
   db: k.Db,
-  learner: LoadedModule,
+  learner: k.LoadedModule,
   hooks: k.CommandHooks = hc.createStudioCommandHooks(),
   options?: { readonly beforePublish?: () => Promise<void> },
 ) {
@@ -46,8 +45,8 @@ export function openVocabCueHost(
   }
   async function readableCues(tx: k.ReadTransaction, read: FactReader) {
     const cues = [];
-    for (const { id, currentRev, data } of await k.listLiveFactRows(tx, { types: [vcv.vocabCueType], purpose: hc.purpose, order: 'id' })) {
-      const value = vcv.vocabCue(data);
+    for (const { id, currentRev, data } of await k.listLiveFactRows(tx, { types: [vocabCue.type], purpose: hc.purpose, order: 'id' })) {
+      const value = vocabCue.schema.parse(data);
       const source = await openFact(read, k.factId(value.materialId), { mode: 'pinned', rev: value.materialRev });
       if (source?.type === vcv.textMaterialType) cues.push({ ref: { id, rev: currentRev }, value });
     }
@@ -83,7 +82,7 @@ export function openVocabCueHost(
         return { value: row.value, view: await present(read, row.value) };
       }
     }
-    const { manifest, plan } = await gatherSnapshot(
+    const { manifest, plan } = await k.gatherSnapshot(
       { ...db, snapshot: (_, read) => read(tx) },
       { learner: hc.studioLearner, purpose: hc.purpose },
       ctx => vocabCueDeriver.gather(ctx, { materialId: material.id, materialRev: material.rev, cueIds }),
@@ -164,7 +163,7 @@ export function openVocabCueHost(
       const { cue, material } = await host.snapshot(async tx => {
         const read = readFor(tx);
         const current = written ? await openFact(read, written.id) : undefined;
-        const value = current?.type === vcv.vocabCueType ? vcv.vocabCue(current.value) : undefined;
+        const value = current?.type === vocabCue.type ? vocabCue.schema.parse(current.value) : undefined;
         const opened = value ? await openMaterial(read, k.factId(value.materialId)) : { kind: 'missing' as const };
         return {
           cue: value && current ? { word: value.word, state: value.state, rev: current.ref.rev } : null,
@@ -192,10 +191,10 @@ export function openVocabCueHost(
 
 export function openLibrary(
   db: k.Db,
-  captureModule: LoadedModule,
-  content: LoadedModule,
-  plan: LoadedModule,
-  learner: LoadedModule,
+  captureModule: k.LoadedModule,
+  content: k.LoadedModule,
+  plan: k.LoadedModule,
+  learner: k.LoadedModule,
   hooks: k.CommandHooks = hc.createStudioCommandHooks(),
 ) {
   const host = hc.openStudioEndpointHost(db);
@@ -223,7 +222,7 @@ export function openLibrary(
           );
         const [materialIds, [latestGoal]] = await Promise.all([
           k.listFactIds(tx, { types: [materialType], includeRetracted: true, order: 'created_desc' }),
-          k.listFactIds(tx, { types: [goalType], includeRetracted: true, order: 'created_desc', limit: 1 }),
+          k.listFactIds(tx, { types: [goal.type], includeRetracted: true, order: 'created_desc', limit: 1 }),
         ]);
         await read.preloadFollowing(materialIds);
         const materials = [];
@@ -231,8 +230,8 @@ export function openLibrary(
           const fact = await readValue(id);
           if (fact !== null) materials.push({ id, learningUse: fact.learningUse, ...textMaterial(fact.value) });
         }
-        const goal = latestGoal ? await readValue(latestGoal) : null;
-        return { materials, goal: goal === null ? null : studyGoal(goal.value).text };
+        const current = latestGoal ? await readValue(latestGoal) : null;
+        return { materials, goal: current === null ? null : goal.schema.parse(current.value).text };
       }),
     capture: async (input: { requestId: unknown; title: unknown; text: unknown }, deletionWatermark = '0') => {
       const requestId = hc.endpointRequestId(input);
@@ -253,9 +252,9 @@ export function openLibrary(
     },
     setGoal: (input: { requestId: unknown; text: unknown }) => {
       const requestId = hc.endpointRequestId(input);
-      return write(setStudyGoal, requestId, {
+      return write('activity.setStudyGoal', requestId, {
         id: k.factId(hc.stableId('study-goal', requestId)),
-        data: hc.parseRequest(() => studyGoal(input), '请输入最多 4000 字的目标，或留空清除。'),
+        data: hc.parseRequest(() => goal.schema.parse(input), '请输入最多 4000 字的目标，或留空清除。'),
       });
     },
   };

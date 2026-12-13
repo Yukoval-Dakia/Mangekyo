@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { projectFaultMicrocardDrips, RECIPE_TEMPLATES, type SubjectTrackRecipe } from './views/asymmetric-recipe.ts';
 import { projectBacktraceFaultDrips } from './views/backtrace-drip.ts';
-import { planRule, revokedDripIdsFromRules } from './views/rules.ts';
-import { planToday, type PlanCandidate } from './views/today.ts';
+import ruleFact from './facts/rule.ts';
+import { revokedDripIdsFromRules } from './views/rules.ts';
+import { planToday } from './derivers/today/schedule.ts';
+import type { PlanCandidate } from './views/today.ts';
 import { projectTodayTrackAllocation, resolveTodayHostView } from './views/today-extras.ts';
 
 describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () => {
@@ -18,7 +20,7 @@ describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () 
     const single = projectBacktraceFaultDrips(bt);
     expect(single).toHaveLength(1);
     expect(single[0]).toMatchObject({ conceptId: 'kc-domain', conceptTitle: '换元定义域', cardCount: 2, revocable: true, locksAdvancedTasks: false });
-    const revokeRule = planRule({ kind: 'drip_revoke', dripId: single[0]!.dripId, conceptId: 'kc-domain' });
+    const revokeRule = ruleFact.schema.parse({ kind: 'drip_revoke', dripId: single[0]!.dripId, conceptId: 'kc-domain' });
     expect(revokeRule).toEqual({ kind: 'drip_revoke', dripId: 'drip:a1:kc-domain', conceptId: 'kc-domain' });
     expect(projectBacktraceFaultDrips(bt, { revokedIds: revokedDripIdsFromRules([revokeRule]) })).toEqual([]);
     expect(projectBacktraceFaultDrips({target:{conceptIds:['kc-domain'],errorStage:'modeling'},similarMistakes:[{evidence:{attemptId:'a3',questionId:'q3',submittedAt:'2026-11-28T00:00:00Z'},inference:{errorStage:'modeling',matchBasis:['error_stage'],matchStrength:'similar_clue'}}],})).toEqual([]);
@@ -27,13 +29,13 @@ describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () 
 
   it('persists arbitrary data-driven discipline recipes without hardcoded subject enums and projects live allocations', () => {
     const quantumPhysics:SubjectTrackRecipe={recipeId:'custom-quantum-physics',subjectLabel:'量子力学与统计物理',totalBudgetMinutes:60,tracks:[{track:'memory',maxMinutes:8,revisitDays:2,enabled:true},{track:'fluency',maxMinutes:18,minMinutes:6,revisitDays:1,enabled:true},{track:'construction',maxMinutes:26,minMinutes:10,revisitDays:2,enabled:true},{track:'context_input',maxMinutes:8,revisitDays:3,enabled:true},],};
-    const rule = planRule({ kind: 'recipe', recipe: quantumPhysics });
+    const rule = ruleFact.schema.parse({ kind: 'recipe', recipe: quantumPhysics });
     expect(rule).toEqual({ kind: 'recipe', recipe: quantumPhysics });
     for (const bad of [
       { recipeId: 'bad', subjectLabel: '无效配方', totalBudgetMinutes: 30, tracks: [{ track: 'memory' as const, maxMinutes: 0, revisitDays: 1, enabled: true }] },
       { recipeId: 'dup', subjectLabel: '重复轨道', totalBudgetMinutes: 30, tracks: [{ track: 'memory' as const, maxMinutes: 10, revisitDays: 1, enabled: true }, { track: 'memory' as const, maxMinutes: 10, revisitDays: 1, enabled: true }] },
       { recipeId: 'bounds', subjectLabel: '上下限倒挂', totalBudgetMinutes: 30, tracks: [{ track: 'memory' as const, maxMinutes: 5, minMinutes: 10, revisitDays: 1, enabled: true }] },
-    ]) expect(() => planRule({ kind: 'recipe', recipe: bad })).toThrow();
+    ]) expect(() => ruleFact.schema.parse({ kind: 'recipe', recipe: bad })).toThrow();
 
     const clock = { now: '2026-11-29T09:00:00Z', timeZone: 'Asia/Shanghai' };
     const goals = [{ id: 'g1', text: '民法典与商法案例实务', status: 'active' as const }];

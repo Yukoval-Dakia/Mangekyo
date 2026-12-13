@@ -6,7 +6,7 @@ import {
   type AssetReadContext, type Block, type QuestionAsset,
 } from '../../views/asset-contract.ts';
 import { compact, fields, findFact, hasPurpose, record, revision, text } from '../../views/parse.ts';
-import type { parseQuestionWrite } from '../../views/question-writes.ts';
+import type { parseQuestionWrite } from './input.ts';
 import {
   parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType, questionStateId, questionStateType, readQuestionState,
 } from '../../views/question-state.ts';

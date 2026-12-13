@@ -20,10 +20,10 @@ import {
   composeKnowledgeGraphResponse, readAuthorizedKnowledgeGraph, type KnowledgeGraphNodeDraft, type QuestionConceptLink,
 } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
-  projectBatchConceptMastery, projectCalibrationSummary,
-  type ConceptMasteryView,
+  projectBatchConceptMastery, projectCalibrationSummary, selectExamCalibration, examAttemptScore, projectExamMastery,
+  type CalibrationEvidence, type ConceptMasteryView,
 } from '@mangekyo/module-learner/views/knowledge-mastery';
-import { eventAttributedKcIds, eventKcPartialScore } from '@mangekyo/module-learner/views/evidence-slice-v2';
+import { reconciliationType } from '@mangekyo/module-learner/views/retention';
 import { pushToMap } from '@mangekyo/module-activity/views/validation';
 import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '@mangekyo/module-learner/views/weakness-error-summary';
 import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '@mangekyo/module-plan/views/archetype-folding-input';
@@ -31,7 +31,8 @@ import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from
 import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '@mangekyo/module-plan/views/fire-credit';
 import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay } from '@mangekyo/module-plan/views/knowledge-graph-motif';
 import { projectMetacognitivePatterns } from '@mangekyo/module-plan/views/metacognitive-patterns';
-import { planRule, planRuleType, type PlanRule } from '@mangekyo/module-plan/views/rules';
+import rule from '@mangekyo/module-plan/facts/rule';
+import type { PlanRule } from '@mangekyo/module-plan/views/rules';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { openMemoryNetwork, type MemoryNetworkView } from './memory-network.ts';
@@ -41,6 +42,7 @@ import { createExternalSourceReader, externalSourceReadScope, verifyExternalSour
 import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
+import { masteryEvaluator } from '../knowledge/mastery-evaluator.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import { openStrategicAlignment } from '../knowledge/strategic-alignment.ts';
 import type { TextbookPulseHost } from '../knowledge/textbook.ts';
@@ -154,7 +156,6 @@ export async function gatherWeaknessOverview(
 }
 
 const examForecastSlot = 'predict.forecast';
-const examReconciliationSlot = 'predict.reconciliation';
 const examForecastMethod = 'plan/weighted-exam-score@1';
 const examHooks = createPropagationHooks([]);
 
@@ -165,30 +166,16 @@ type ExamEvidence = {
     | 'outcome' | 'scoreNorm' | 'exposure' | 'criteria' | 'basisRefs'>[];
   mastery: ReadonlyMap<FactId, { status: string }>;
   retention: {
-    reconciliations: readonly {
-      view: {
-        id: string;
-        key: string;
-        kind: string;
-        forecastId?: string;
-        status?: string;
-        observation?: { result: string; exposure: string };
-        evidence: readonly { id: string }[];
-      };
-      forecast: {
-        estimate: { kind: string; probability?: number; bucket?: { kcId: string } };
-        input: { target: { itemId: string; dimensions?: { kcId?: string } } };
-        method: { id: string; version: string };
-      };
+    reconciliations: readonly (CalibrationEvidence & {
       facts: readonly { input: Extract<ManifestInput, { kind: 'fact' }> }[];
-    }[];
+    })[];
   };
 };
 
 type ExamTarget = { exam: Extract<PlanRule, { kind: 'exam' }>; fact: FactSnapshot };
 
 export async function readExamForecastTarget(tx: ReadTransaction, day: string) {
-  const ids = await listFactIds(tx, { types: [planRuleType], purpose: 'storage' });
+  const ids = await listFactIds(tx, { types: [rule.type], purpose: 'storage' });
   let target: ExamTarget | undefined;
   const batchSize = 128;
   for (let start = 0; start < ids.length; start += batchSize) {
@@ -197,8 +184,8 @@ export async function readExamForecastTarget(tx: ReadTransaction, day: string) {
     await read.preloadFollowing(batch);
     for (const id of batch) {
       const fact = await readable(() => read.fact(id, { mode: 'following' }));
-      if (fact?.type !== planRuleType) continue;
-      const exam = planRule(fact.value);
+      if (fact?.type !== rule.type) continue;
+      const exam = rule.schema.parse(fact.value);
       if (exam.kind !== 'exam' || exam.date < day) continue;
       if (!target || (exam.date.localeCompare(target.exam.date) || id.localeCompare(target.fact.ref.id)) < 0) target = { exam, fact };
     }
@@ -213,52 +200,6 @@ const factBasis = (fact: FactSnapshot, mode: 'following' | 'pinned'): ManifestIn
   accessEpoch: fact.accessEpoch,
   mode,
 });
-
-function examAttemptScore(row: ExamEvidence['attempts'][number]) {
-  if (row.outcome === 'correct') return 1;
-  if (row.outcome === 'incorrect') return 0;
-  return eventAttributedKcIds(row) === null ? row.scoreNorm : eventKcPartialScore(row, row.conceptId);
-}
-
-function examCalibration(retention: ExamEvidence['retention'], conceptIds: ReadonlySet<string>, witnesses: ManifestInput[]) {
-  const calibration: ExamScoreForecastInput['calibration'][number][] = [];
-  let calibrationMethod: string | undefined;
-  for (const { view, forecast, facts } of retention.reconciliations) {
-    const { estimate, input } = forecast;
-    const conceptId = input.target.dimensions?.kcId ?? estimate.bucket?.kcId;
-    const methodRef = `${forecast.method.id}@${forecast.method.version}`;
-    const submission = view.evidence.at(-1)?.id;
-    if (
-      view.kind !== 'reconciliation' ||
-      !view.forecastId ||
-      !submission ||
-      !['matched', 'missed'].includes(view.status ?? '') ||
-      view.observation?.exposure !== 'independent' ||
-      !['correct', 'incorrect'].includes(view.observation.result) ||
-      estimate.kind !== 'probabilistic' ||
-      estimate.probability === undefined ||
-      conceptId === undefined || !conceptIds.has(conceptId) ||
-      (calibrationMethod !== undefined && calibrationMethod !== methodRef)
-    )
-      continue;
-    calibrationMethod = methodRef;
-    calibration.push({
-      forecastId: view.forecastId,
-      observationId: JSON.stringify([submission, input.target.itemId]),
-      conceptId,
-      predicted: estimate.probability,
-      observed: view.observation.result === 'correct' ? 1 : 0,
-    });
-    witnesses.push(...facts.map(({ input: f }) => f), {
-      kind: 'slot',
-      slotType: examReconciliationSlot,
-      slotKey: view.key,
-      derivationId: derivationId(view.id),
-      mode: 'following',
-    });
-  }
-  return { calibration, calibrationMethod };
-}
 
 export async function gatherExamScoreForecast(
   tx: ReadTransaction,
@@ -289,34 +230,29 @@ export async function gatherExamScoreForecast(
     const node = nodesById.get(id)![0]!;
     const concept = await readable(() => evidence.read.fact(id, { mode: 'following' }));
     if (!concept || concept.ref.rev !== node.rev || concept.type !== node.factType) continue;
-    const attemptIds = new Set<string>();
-    let scoreSum = 0;
+    const scores = new Map<string, number>();
     for (const row of byConcept.get(id) ?? []) {
-      if (row.exposure !== 'independent' || !(Date.parse(row.occurredAt) <= cutoff) || row.outcome === 'unknown') continue;
-      const score = examAttemptScore(row);
+      const score = examAttemptScore(row, cutoff);
       const key = JSON.stringify([row.submission.id, row.questionId, row.itemId ?? '']);
-      if (!finiteProbability(score) || attemptIds.has(key)) continue;
+      if (!finiteProbability(score) || scores.has(key)) continue;
       const refs = [row.submission, ...row.basisRefs];
       const opened = await Promise.all(refs.map(ref => readable(() => evidence.read.fact(ref.id, { mode: 'pinned', rev: ref.rev }))));
       if (!opened.every((source, i): source is FactSnapshot => !!source && source.type === refs[i]?.type)) continue;
-      attemptIds.add(key);
-      scoreSum += score;
+      scores.set(key, score);
       witnesses.push(...opened.map(s => factBasis(s, 'pinned')));
     }
-    const independentAttemptCount = attemptIds.size;
-    if (!independentAttemptCount) continue;
-    const mean = (1 + scoreSum) / (independentAttemptCount + 2);
-    mastery.push({
-      conceptId: id,
-      mean,
-      uncertainty: Math.sqrt((mean * (1 - mean)) / (independentAttemptCount + 3)),
-      independentAttemptCount,
-      attemptIds: [...attemptIds],
-    });
+    const estimate = projectExamMastery(id, scores);
+    if (!estimate) continue;
+    mastery.push(estimate);
     witnesses.push(factBasis(concept, 'following'));
   }
 
-  const { calibration, calibrationMethod } = examCalibration(evidence.retention, conceptIds, witnesses);
+  const { selected, calibrationMethod } = selectExamCalibration(evidence.retention.reconciliations, conceptIds);
+  for (const { row: { view, facts } } of selected) {
+    witnesses.push(...facts.map(({ input }) => input), {
+      kind: 'slot', slotType: reconciliationType, slotKey: view.key, derivationId: derivationId(view.id), mode: 'following',
+    });
+  }
   const input: ExamScoreForecastInput = {
     exam: {
       title: exam.title ?? `${exam.date} · ${exam.scope.join('、')}`,
@@ -325,7 +261,7 @@ export async function gatherExamScoreForecast(
       weights: exam.weights,
     },
     mastery,
-    calibration,
+    calibration: selected.map(entry => entry.sample),
   };
   const forecast = estimateCalibratedExamScoreInterval(input);
   if (forecast.kind !== 'interval') return { forecast };
@@ -420,21 +356,21 @@ export function openTransparency(
     const conceptIds = graph.nodes.map(n => n.id);
     const mastery = pulseHost
       ? (await projectGraphMastery({
-          tx, links: graph.questionConceptLinks, read, python: pulseHost.python, isUnavailable: isFactUnavailable,
+          tx, links: graph.questionConceptLinks, read, isUnavailable: isFactUnavailable,
           evidence: { attempts, incompleteConceptIds },
           scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: await readLearnerClock(tx) },
           concepts: conceptIds, activeMisconceptionConceptIds: misconceptions,
-          reopen: async (refs: readonly BusWitness[]) => {
-            const opened: BusWitness[] = [];
-            for (const ref of refs) {
-              const f = await read.reopen(ref).catch(() => undefined);
-              if (f && f.ref.id === ref.id && f.ref.rev === ref.rev && f.accessEpoch === ref.accessEpoch && (!ref.type || f.type === ref.type)) {
-                opened.push(ref);
-              }
+        }, masteryEvaluator('graph', pulseHost.python, async refs => {
+          const opened: BusWitness[] = [];
+          for (const ref of refs) {
+            const f = await read.reopen(ref).catch(() => undefined);
+            if (f && f.ref.id === ref.id && f.ref.rev === ref.rev &&
+                f.accessEpoch === ref.accessEpoch && (!ref.type || f.type === ref.type)) {
+              opened.push(ref);
             }
-            return opened;
-          },
-        })).mastery
+          }
+          return opened;
+        }))).mastery
       : projectBatchConceptMastery({
           asOf, conceptIds, attempts,
           forecasts: conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, conceptIds),
@@ -536,6 +472,13 @@ export function openTransparency(
         }
         return {
           ...base, nodes: dimmedNodes, crossDomainMotifs,
+          pendingProposals: base.pendingProposals.map(proposal => {
+            if (!proposal.edgeKind) return proposal;
+            const action = (decision: 'accept' | 'reject') => ({
+              method: 'POST' as const, path: `/api/workspace/relations/proposals/${proposal.proposalId}`, body: { decision },
+            });
+            return { ...proposal, actions: { accept: action('accept'), reject: action('reject') } };
+          }),
           fireEdges: projectFireFreshnessEdges(computeFireCredit({ edges: verifiedPrereqEdges, evidence: fireEvidence, conceptLabels }), verifiedPrereqEdges),
           contrastPairs: projectPastWorkContrastPairs(foldingInputsFromSnapshots(snapshots, undefined, pastWorkMap)),
           examDecay: { ...examDecay, daily }, examTargetDate: examDecay.targetDateIso,

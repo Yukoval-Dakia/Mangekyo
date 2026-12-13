@@ -2,6 +2,10 @@ import {
   listRevisionProvenance, readFactsWithRevs, searchFactsLexical, type FactId, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
 
+export class WorkspaceInputError extends Error {}
+export const workspaceEntryKinds = ['question', 'page', 'concept', 'relation', 'observation', 'annotation'] as const;
+export const workspaceTagLimit = 64;
+
 export type WorkspaceAccessRow = Pick<Awaited<ReturnType<typeof searchFactsLexical>>['rows'][number],
   'id' | 'type' | 'rev' | 'purpose' | 'createdTick' | 'author'>;
 export type WorkspaceAccessCatalog = {

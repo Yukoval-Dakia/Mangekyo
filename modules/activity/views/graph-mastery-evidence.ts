@@ -1,12 +1,11 @@
 import { isFactUnavailable, listFactIds, type BusWitness, type CanonicalEvidenceSliceV2, type FactId, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import type { KnowledgeGraphMastery } from '@mangekyo/module-content/views/knowledge-graph-overview';
-import { projectGraphConceptMastery, type GraphConceptMasteryView } from '@mangekyo/module-learner/views/graph-mastery';
+import {
+  projectGraphConceptMastery, type GraphConceptMasteryEvaluator, type GraphConceptMasteryView,
+} from '@mangekyo/module-learner/views/graph-mastery';
 import { summarizeCorrectionMastery } from '@mangekyo/module-learner/views/mastery';
-import type { CognitionOutput, PythonRetentionMethod } from '@mangekyo/module-learner/views/retention';
-import type {
-  TextbookMasteryEvaluator, TextbookMasteryEvidenceBatch, TextbookMasteryScope,
-} from '@mangekyo/module-learner/views/textbook-mastery';
+import type { TextbookMasteryEvidenceBatch, TextbookMasteryScope } from '@mangekyo/module-learner/views/textbook-mastery';
 import { readCapturedPaperGrades } from './captured-paper-grade.ts';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from './concept-evidence.ts';
 import { posttestSubmissionType } from './retention-posttest.ts';
@@ -14,11 +13,10 @@ import { busWitnessOf } from './validation.ts';
 import { activityEvidenceSlice } from './evidence.ts';
 
 type EvidenceRead = Parameters<typeof readConceptAttemptEvidence>[1];
-type PythonHost = { derive(deriver: string, payload: unknown): Promise<unknown> };
 type ConceptEvidence = Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
 export type GraphMasteryEvidenceInput = {
   readonly tx: Parameters<typeof readConceptAttemptEvidence>[0]; readonly links: Parameters<typeof readConceptAttemptEvidence>[2];
-  readonly read: EvidenceRead; readonly python: PythonHost; readonly reopen: (refs: readonly BusWitness[]) => Promise<readonly BusWitness[]>;
+  readonly read: EvidenceRead;
   readonly isUnavailable: (error: unknown) => boolean; readonly evidence?: ConceptEvidence; readonly conceptGraph?: CanonicalEvidenceSliceV2['concept_graph'];
 };
 
@@ -72,7 +70,7 @@ async function anchorFor(read: EvidenceRead, attempt: ConceptEvidenceRow) {
 }
 
 export async function buildGraphMasteryBatch(
-  input: Pick<GraphMasteryEvidenceInput, 'tx' | 'links' | 'read' | 'isUnavailable' | 'evidence' | 'conceptGraph'>,
+  input: GraphMasteryEvidenceInput,
   scope: TextbookMasteryScope,
   conceptIds: readonly string[],
 ): Promise<TextbookMasteryEvidenceBatch> {
@@ -115,32 +113,20 @@ export async function buildGraphMasteryBatch(
   };
 }
 
-export function graphMasteryEvaluator(input: Pick<GraphMasteryEvidenceInput, 'python' | 'reopen'>): TextbookMasteryEvaluator {
-  return {
-    methodVersion: 'cognition@6.1',
-    async derive(_scope: TextbookMasteryScope, method: PythonRetentionMethod, payload: unknown, refs: readonly BusWitness[]) {
-      if ((await input.reopen(refs)).length !== refs.length) return null;
-      const result = await input.python.derive(method.deriver, payload) as { kind: 'ok'; outcome: { kind: 'value'; value: unknown } | { kind: 'error' } } | { kind: 'failed' };
-      return result.kind === 'ok' && result.outcome.kind === 'value' ? result.outcome.value as CognitionOutput : null;
-    },
-    reopen: (_scope, refs) => input.reopen(refs),
-  };
-}
-
 export async function projectGraphMastery(input: GraphMasteryEvidenceInput & {
-  readonly scope: Omit<Parameters<typeof projectGraphConceptMastery>[0], 'concepts'>;
+  readonly scope: TextbookMasteryScope;
   readonly concepts: readonly FactId[]; readonly activeMisconceptionConceptIds?: ReadonlySet<string>;
-}) {
+}, evaluator: GraphConceptMasteryEvaluator) {
   const evidence = input.evidence ?? await readConceptAttemptEvidence(input.tx, input.read, input.links, input.isUnavailable);
   const batch = await buildGraphMasteryBatch({ ...input, evidence }, input.scope, input.concepts);
   const view = await projectGraphConceptMastery(
     { ...input.scope, concepts: input.concepts.map(conceptId => ({ conceptId })) },
     batch,
-    graphMasteryEvaluator(input),
+    evaluator,
   );
   const corrWitnesses = batch.anchors.filter(a => a.submission.type === 'activity.workbookCorrection').map(a => a.submission);
   const verifiedCorrIds = corrWitnesses.length
-    ? new Set((await input.reopen(corrWitnesses)).map(w => `${w.id}:${w.rev}`))
+    ? new Set((await evaluator.reopen(corrWitnesses)).map(w => `${w.id}:${w.rev}`))
     : new Set<string>();
   const verifiedAttempts = evidence.attempts.filter(
     a => a.evidenceKind !== 'correction' || verifiedCorrIds.has(`${a.submission.id}:${a.submission.rev}`),

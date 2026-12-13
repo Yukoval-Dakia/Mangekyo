@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import manage from './commands/manage-open-question.ts';
-import { openQuestionType } from './views/open-question-values.ts';
+import { openQuestionType } from './views/curiosity-isolation.ts';
 
 it('keeps question content on archive and changes only requested fields on revision', async () => {
   const id = '01J00000000000000000000001';

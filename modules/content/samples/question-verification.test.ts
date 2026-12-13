@@ -2,12 +2,13 @@ import { derivationId, factId, learnerId, type FactId, type FactSnapshot, type J
 import { expect, it } from 'vitest';
 import { checkQuestionTeachingSources } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionForRelease as openReleaseContract } from '@mangekyo/module-content/views/question-release';
-import { gather as gatherQuestionMeta, settle as settleQuestionMeta } from '@mangekyo/module-content/views/question-meta-effects';
+import { settle as settleQuestionMeta } from '../views/question-meta-effects.ts';
 import questionMeta from '../derivers/question-meta.ts';
+import questionVerification from '../derivers/question-verification.ts';
 import { questionEffectResult, type QuestionExecution } from '../views/question-effects.ts';
 import { questionMetaDraftId, questionMetaDraftType } from '../views/question-state.ts';
 import {
-  gather, openQuestionForRelease, questionVerificationEffectResult, settle, type QuestionVerificationEffectReceipt,
+  openQuestionForRelease, questionVerificationEffectResult, settle, type QuestionVerificationEffectReceipt,
 } from '../views/question-verification.ts';
 import { bindFixtureVerifiers, localVerificationExecution, numericQuestion } from './fixtures/question.ts';
 
@@ -36,7 +37,9 @@ async function plan(blocks: readonly JsonObject[] = [statement, solution], reche
   const basis = material ? [{ id: material.ref.id, rev, epoch, type: material.type }] : [];
   const candidate = fact(id, 'content.asset', { ...assessment, basis, blocks });
   const read: ReadContext = { ...readFacts(target => target === id ? candidate : material), slot: unused, range: unused };
-  return gather({ learner, read, snapshotTick: epoch }, { id, rev, recheck });
+  const input = await questionVerification.gather({ learner, read, snapshotTick: epoch }, { id, rev, recheck });
+  if (input.kind !== 'input') throw new Error('Expected verification input');
+  return input;
 }
 
 it('matches unordered ledger receipts to the sealed owner, step, method, and full input', async () => {
@@ -80,7 +83,8 @@ it('keeps gardening pending until a bound receipt arrives, without requiring a v
     id, expectedRev: rev, append_metadata: null, basis: [], sticky: false,
   });
   const read = { ...readFacts(target => target === id ? question : draft), slot: unused, range: unused };
-  const plan = await gatherQuestionMeta({ learner, read, snapshotTick: epoch }, { id, rev });
+  const plan = await questionMeta.gather({ learner, read, snapshotTick: epoch }, { id, rev });
+  if (plan.kind !== 'input') throw new Error('Expected gardening input');
   const sealed = { id: ownerId, plan };
   const pending = { value: { gardening: { status: 'needs-review' }, solutions: [] } };
   expect(await questionMeta.derive(plan.data)).toMatchObject(pending);

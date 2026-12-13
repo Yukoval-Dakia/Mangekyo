@@ -1,8 +1,8 @@
 import {
-  createAuthorizedFactReader, createCommandReadContext, createPropagationHooks, derivationId,
-  isJson, parseManifest, readSlotDerivations, revalidateManifest, revisionsOnlyChangeGrants, stableId, storeSettledValue,
-  type CanonicalEvidenceSliceV1, type DbTransaction, type FactChange, type FactId, type FactRef,
-  type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision, type Tick,
+  createAuthorizedFactReader, createCommandReadContext, derivationId,
+  parseManifest, readSlotDerivations, revalidateManifest, revisionsOnlyChangeGrants,
+  type CanonicalEvidenceSliceV1, type FactId, type FactRef,
+  type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
 import {
@@ -26,7 +26,6 @@ export { readActivityHelpEvents } from './evidence-read.ts';
 export { readActivitySubmissionBirth } from './submission-birth.ts';
 
 const teachingPurpose = 'teaching';
-const rubricPropagation = createPropagationHooks([]);
 export type SlotDerivationRow = { id: string; slot_key: string; value: unknown; manifest: unknown; original_id: string | null; current: boolean };
 type SlotDerivationQuery =
   | { mode: 'archived'; slotType: string; ids: readonly string[] }
@@ -88,7 +87,7 @@ export async function querySlotDerivations(tx: ActivityEvidenceReadScope, q: Slo
     .map(r => toSlotRow(r, true));
 }
 
-async function unchangedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationRow) {
+export async function unchangedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationRow) {
   const [prior, assessment] = [parseManifest(row.manifest), workbookRubricAssessment(row.value)];
   if (prior.learner !== tx.learner || prior.purpose !== storagePurpose || prior.inputs.length !== 2 ||
       assessment.assessmentVersion !== workbookRubricAssessmentVersion || assessment.verdict === 'pending') return;
@@ -122,23 +121,6 @@ async function unchangedAssessmentBasis(tx: ReadTransaction, row: SlotDerivation
     inputs.push({ ...input, rev: current.ref.rev, accessEpoch: current.accessEpoch });
   }
   return purposeChanged ? { assessment, inputs, teaching } : undefined;
-}
-
-export async function carryRubricAssessments(tx: DbTransaction, tick: Tick, changes: readonly FactChange[]) {
-  const ids = changes.filter(c => c.kind === 'set_purpose' && (c.factType === workbookAttemptType || c.factType === workbookPaperType)).map(c => c.ref.id);
-  if (!ids.length) return;
-  for (const row of await querySlotDerivations(tx, { mode: 'archived', slotType: workbookRubricAssessmentType, ids })) {
-    const basis = await unchangedAssessmentBasis(tx, row);
-    if (!basis?.teaching || !isJson(row.value)) continue;
-    const manifest = parseManifest({ version: 1, learner: tx.learner, purpose: storagePurpose, gatherTick: tick, inputs: basis.inputs });
-    if ((await revalidateManifest(tx, manifest, teachingPurpose)).kind !== 'valid') continue;
-    await storeSettledValue(tx, tick, {
-      kind: 'carry', id: derivationId(stableId('rubric-purpose-carry', row.id, tick)),
-      slotType: workbookRubricAssessmentType, key: row.slot_key, deriver: workbookRubricAssessmentVersion,
-      scope: { paperId: basis.assessment.paperId, attemptId: basis.assessment.attemptId, originalAssessmentId: row.original_id ?? row.id },
-      value: row.value, manifest,
-    }, rubricPropagation);
-  }
 }
 
 export async function allAssessments(tx: ReadTransaction, paperId?: string, key?: string) {

@@ -25,13 +25,14 @@ export type CompanionRouteDeps = {
 };
 
 export function createCompanionRoutePack({ db, studio, workspace, memoryManagement, recall }: CompanionRouteDeps): RoutePack {
-  return ({ raw, get, post, put, getOne, putOne, postOne }) => {
+  return ({ raw, get, post, put, getOne, putOne, postOne, offline }) => {
     get('/api/workspace/access', (_p, url) => workspace.list(url.searchParams));
     getOne('/api/workspace/records/:ulid/flow', id => workspace.flow(id));
     get('/api/workspace/access/providers', () => workspace.providers());
     get('/api/workspace/access/records/:ulid', ([id], url) => workspace.record(id!, url.searchParams));
     putOne('/api/workspace/access/records/:ulid', (id, input) => workspace.setTeaching(id, input));
     postOne('/api/workspace/observations/:ulid/undo', (id, input) => workspace.undoObservation(id, input));
+    offline('/api/workspace/questions/:ulid/undo', (input, watermark, [id]) => workspace.undoQuestion(id!, input, watermark));
     putOne('/api/workspace/access/providers/:slug', (id, input) => workspace.setProvider(id, input));
     get('/api/memory/claims', (_p, url) => memoryManagement.list(url.searchParams.get('before')));
     postOne('/api/memory/claims/sources/:ulid/revoke', (id, input) => memoryManagement.revokeSource(id, input));

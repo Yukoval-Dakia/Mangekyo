@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
-import { isExternalSourceData, sourceEnvelope, sourceInputWrite } from '../views/source.ts';
+import { isExternalSourceData, sourceEnvelope } from '../views/source.ts';
+import confirmSource from '../commands/confirm-source.ts';
+import ingest from '../commands/source.ts';
 
 const id = '01J00000000000000000000001';
 const now = '2026-12-01T09:00:00.000Z';
@@ -44,13 +46,13 @@ it('保留本地来源分类，带外部标识时仍触发外部守卫，禁止�
 it('转写确认、保留录音、读取链接与允许学习分别核验', () => {
   const voice = { ...base, kind: 'voice', transcriptConfirmed: true };
   const link = { ...base, kind: 'url', url: 'https://example.org/' };
-  expect(sourceInputWrite({ id, envelope: voice }, true).data).toStrictEqual(voice);
+  expect(confirmSource.schema.parse({ id, envelope: voice }).data).toStrictEqual(voice);
   expect(() => sourceEnvelope({ ...voice, transcriptConfirmed: false, retainAudio: true })).toThrow('请先确认口述转写。');
   expect(() => sourceEnvelope({ ...voice, originals: [original], retainAudio: 1 })).toThrow('保存录音须单独同意。');
   expect(() => sourceEnvelope({ ...link, urlReadConfirmed: 'true' })).toThrow('读取链接须单独同意。');
   const envelope = { ...link, urlReadConfirmed: true };
-  expect(() => sourceInputWrite({ id, envelope }, true)).toThrow('仅保存的链接不能抓取正文。');
-  expect(sourceInputWrite({ id, envelope, purpose: ['storage', 'learning'] }, true).data).toStrictEqual(envelope);
+  expect(() => confirmSource.schema.parse({ id, envelope })).toThrow('仅保存的链接不能抓取正文。');
+  expect(confirmSource.schema.parse({ id, envelope, purpose: ['storage', 'learning'] }).data).toStrictEqual(envelope);
 });
 
 it('本人修订要求作者与标记配对，初次交入不得自报手改', () => {
@@ -62,5 +64,5 @@ it('本人修订要求作者与标记配对，初次交入不得自报手改', (
   }
   const envelope = local({ sticky: true, author: 'learner' });
   expect(sourceEnvelope(envelope)).toStrictEqual(envelope);
-  expect(() => sourceInputWrite({ id, envelope }, false)).toThrow('创建原件不能声明已澄清或手改。');
+  expect(() => ingest.schema.parse({ id, envelope })).toThrow('创建原件不能声明已澄清或手改。');
 });
