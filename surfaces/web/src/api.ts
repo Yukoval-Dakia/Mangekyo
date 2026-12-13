@@ -51,6 +51,7 @@ export interface TurnCarePause {
   triggered?: boolean; active?: boolean; reason?: string; scope?: string; durationHours?: number; version?: string;
 }
 export interface TurnWorkspaceWitness extends ContextWitness {
+  readonly materialId?: string;
   readonly writeBasis?: true; readonly jitBasis?: true; readonly title?: string; readonly kind?: string;
 }
 export type FeynmanTurnMetaWire = Readonly<{
@@ -124,10 +125,18 @@ const HTTP_STATUS_MESSAGES: Readonly<Record<number, string>> = {
 };
 const NETWORK_MSG = '本机服务暂时连不上，草稿已保留，请确认学习服务已启动后再试。';
 const INTERNAL_ADDRESS_RE = /host\.docker\.internal|127(?:\.\d{1,3}){3}|localhost(?::\d+)?|\[::1\]/i;
-const NETWORK_CODE_RE = /UND_ERR_[A-Z_]+|ECONN[A-Z_]+|EAI_AGAIN|ENOTFOUND|EPIPE|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed|Failed to fetch|Load failed|NetworkError/i;
-const URL_RE = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>）)，。；]+|\b(?:host\.docker\.internal|localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?::\d+)?(?:\/[^\s"'<>）)，。；]*)?/gi;
+const NETWORK_CODE_RE = new RegExp([
+  /UND_ERR_[A-Z_]+|ECONN[A-Z_]+|EAI_AGAIN|ENOTFOUND|EPIPE|ENETUNREACH|EHOSTUNREACH/.source,
+  /socket hang up|fetch failed|Failed to fetch|Load failed|NetworkError/.source,
+].join('|'), 'i');
+const URL_RE = new RegExp([
+  /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>）)，。；]+/.source,
+  /\b(?:host\.docker\.internal|localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?::\d+)?(?:\/[^\s"'<>）)，。；]*)?/.source,
+].join('|'), 'gi');
 const JSON_BLOB_RE = /\{(?:[^{}]|\{[^{}]*\})*\}|\[[^[\]]*\{[^{}]*\}[^[\]]*\]/g;
-const transportGuidance = (raw: string): string | undefined => /ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT/i.test(raw) ? TIMEOUT_MSG : INTERNAL_ADDRESS_RE.test(raw) || NETWORK_CODE_RE.test(raw) ? NETWORK_MSG : undefined;
+const transportGuidance = (raw: string): string | undefined =>
+  /ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT/i.test(raw) ? TIMEOUT_MSG
+    : INTERNAL_ADDRESS_RE.test(raw) || NETWORK_CODE_RE.test(raw) ? NETWORK_MSG : undefined;
 const SANITIZE_RULES: readonly [RegExp, string][] = [
   [/缺少适用评估或事前冻结的标定区间。?/g, '还没有足够的独立练习记录，做完几次独立练习后就能估算区间。'],
   [/knowledge-maintenance-call-v1|knowledge-maintenance-v1/gi, '知识库整理'],

@@ -15,28 +15,67 @@ const SKIP_WITNESS_TYPES = new Set([
 ]);
 
 const WITNESS_TYPE_LABELS: Record<string, string> = {
-  'content.asset': '知识资产', 'content.textbookPage': '教材页', 'content.knowledgeEdge': '概念关系',
+  'capture.intakeDocument': '原件', 'activity.intakeDocument': '原件', 'capture.source': '原件',
+  'capture.externalObservation': '外部来源更新', 'capture.externalSelection': '已选来源',
+  'capture.paperIssuance': '试卷', 'capture.paperRun': '做题记录',
+
   'activity.textMaterial': '原件', 'activity.workbookPaper': '试卷', 'activity.workbookAttempt': '作答',
+  'activity.workbookCorrection': '订正', 'activity.workbookPresentation': '试卷展示记录',
   'activity.workspaceEntry': '条目', 'activity.studyRecord': '学习记录', 'activity.organizerNote': '笔记',
-  'companion.memoryAssertion': '记忆', 'companion.claim': '断言', 'companion.feedback': '回复',
-  'learner.belief': '认知', 'learner.misconception': '错因', 'plan.goal': '目标', 'plan.task': '任务', 'predict.forecast': '预测',
+  'activity.studyGoal': '目标', 'activity.organizerTask': '任务', 'activity.classroom': '课堂',
+  'activity.artifactAction': '互动记录', 'activity.calcArtifact': '计算结果', 'activity.helpExposure': '提示记录',
+  'activity.ownWordsTakeaway': '自己的总结', 'activity.passageAnnotation': '批注', 'activity.shadowObservation': '学习观察',
+  'activity.practiceCustody': '练习记录', 'activity.practiceSubmission': '练习作答',
+  'activity.recallIssuance': '回忆练习', 'activity.recallSubmission': '回忆作答',
+  'activity.retentionPaper': '复测卷', 'activity.retentionPosttest': '复测', 'activity.retentionPosttestSubmission': '复测作答',
+
+  'content.asset': '学习资料', 'content.textbookPage': '教材页', 'content.knowledgeEdge': '概念关系',
+  'content.textMaterial': '原件', 'content.organizerNote': '笔记', 'content.intakeAnswerReference': '参考答案',
+  'content.knowledgeEdgeEvidence': '概念关联依据', 'content.knowledgeName': '知识点名称',
+  'content.mountedArtifact': '互动材料', 'content.packetTriage': '材料整理',
+  'content.questionMetaDraft': '题目信息草稿', 'content.questionState': '题目状态',
+  'content.readingPosition': '阅读进度', 'content.textbookConflict': '教材修订分歧',
+  'content.vocabDeck': '词表', 'content.vocabDeckChunk': '词表分组',
+
+  'learner.belief': '认知', 'learner.misconception': '错因', 'learner.cognitiveRebuttal': '掌握度反馈',
+  'learner.openQuestion': '待解问题', 'learner.playbook': '学习方法', 'learner.preference': '学习偏好',
+  'learner.studyMark': '学习标记', 'learner.vocabCue': '单词提示', 'learner.vocabEncounter': '遇词记录',
+  'learner.vocabRehearsal': '单词练习', 'learner.workbookAppealGrade': '复核结果',
+  'learner.workbookGradeAppeal': '复核申请', 'learner.workbookSelfEvaluation': '自评',
+
+  'companion.memoryAssertion': '记忆', 'companion.claim': '学习观察', 'companion.feedback': '回复',
+  'companion.blackboardEntry': '讨论记录', 'companion.carePause': '关怀暂停',
+  'companion.dreamingOutcome': '整理结果', 'companion.inquiryBacklogEntry': '待探究问题',
+  'companion.liveOverlayProposal': '课堂建议', 'companion.memoryHold': '记忆设置', 'companion.mistakeCrystal': '错题总结',
+  'companion.orchestratorWatch': '跟进记录', 'companion.persona': '同伴风格', 'companion.researchWorksheet': '教研记录',
+  'companion.retentionReviewPermission': '复习授权', 'companion.standingDirective': '长期约定',
+
+  'plan.goal': '目标', 'plan.task': '任务', 'plan.organizerTask': '任务', 'plan.alignmentDecision': '计划调整',
+  'plan.campaignArc': '阶段计划', 'plan.subjectPosture': '学科安排', 'plan.triagePolicy': '优先顺序', 'predict.forecast': '预测',
 };
 
 const WITNESS_KIND_LABELS: Record<string, string> = {
+  external: '外部来源', task: '任务', discussion: '对话', page: '笔记', observation: '观察',
   concept: '概念', question: '题目', discipline: '学科', method: '方法', archetype: '题型',
   note: '笔记', textbook: '教材', paper: '试卷', attempt: '作答', material: '原件', memory: '记忆', goal: '目标', misconception: '错因',
 };
 
-const typeLabel = (type: string | undefined) => (type ? (WITNESS_TYPE_LABELS[type] ?? type.split('.').at(-1) ?? '依据') : '依据');
-const witnessBadge = (w: TurnWorkspaceWitness) => (w.kind?.trim() && WITNESS_KIND_LABELS[w.kind.trim()]) || typeLabel(w.type);
+const typeLabel = (type: string) => Object.hasOwn(WITNESS_TYPE_LABELS, type) ? WITNESS_TYPE_LABELS[type]! : '学习资料';
+const isIntake = (type: string) => type === 'capture.intakeDocument' || type === 'activity.intakeDocument';
+const isTextMaterial = (type: string) => type === 'activity.textMaterial' || type === 'content.textMaterial';
 
-function witnessHref(w: TurnWorkspaceWitness): string | null {
-  if (w.type === 'companion.memoryAssertion' || w.type === 'companion.claim' || w.type === 'learner.belief') return '/me?section=memory';
-  if (w.type === 'plan.goal') return '/me?section=goals';
-  if (!isUlid(w.id)) return null;
-  const encoded = encodeURIComponent(w.id);
-  if (w.type === 'activity.textMaterial') return `/materials/saved/${encoded}`;
-  if (w.type === 'activity.workbookPaper') return `/papers/${encoded}`;
+function witnessBadge(w: TurnWorkspaceWitness) {
+  const kind = w.kind?.trim();
+  return kind && Object.hasOwn(WITNESS_KIND_LABELS, kind) ? WITNESS_KIND_LABELS[kind]! : typeLabel(w.type);
+}
+
+function witnessHref(type: string, id: string): string | null {
+  if (type === 'companion.memoryAssertion' || type === 'companion.claim' || type === 'learner.belief') return '/me?section=memory';
+  if (type === 'plan.goal' || type === 'activity.studyGoal') return '/me?section=goals';
+  if (!isUlid(id)) return null;
+  const encoded = encodeURIComponent(id);
+  if (isIntake(type) || isTextMaterial(type) || type === 'capture.source') return `/materials/saved/${encoded}`;
+  if (type === 'activity.workbookPaper') return `/papers/${encoded}`;
   return `/materials/records/${encoded}`;
 }
 
@@ -66,53 +105,78 @@ export interface ResolvedTurnCitations {
   readonly all: readonly TurnBasisChip[];
 }
 
-function collectBasisChips(turn: Turn): TurnBasisChip[] {
+function buildTurnBasisChips(turn: Turn) {
+  const basis = turn.workspaceBasis ?? [];
   const titles = new Map<string, string>();
   for (const item of [...turn.reads, ...(turn.writes ?? [])]) {
     if (item.title?.trim() && !titles.has(item.id)) titles.set(item.id, item.title.trim());
   }
-  const seen = new Set<string>();
-  const coveredIds = new Set<string>();
-  const chips: TurnBasisChip[] = [];
+  // 旧会话没有 materialId。只在标题唯一时把交入记录归到对应原件，保留同名的不同笔记。
+  const materialByTitle = new Map<string, string | null>();
+  for (const w of basis) {
+    if (!w.id || w.kind === 'memory') continue;
+    const title = w.title?.trim() || titles.get(w.id);
+    if (!title) continue;
+    if (isIntake(w.type)) {
+      const id = isUlid(w.materialId) ? w.materialId : w.id;
+      if (!titles.has(id)) titles.set(id, title);
+    }
+    if (!isTextMaterial(w.type) || !isUlid(w.id)) continue;
+    titles.set(w.id, title);
+    const prior = materialByTitle.get(title);
+    materialByTitle.set(title, prior === undefined || prior === w.id ? w.id : null);
+  }
 
-  for (const w of turn.workspaceBasis ?? []) {
+  const chips = new Map<string, TurnBasisChip>();
+  const keyById = new Map<string, string>();
+  for (const w of basis) {
     const recall = w.kind === 'memory' && isUlid(w.id) && w.rev > 0 && /^\d+$/.test(w.epoch)
       ? { id: w.id, rev: w.rev, epoch: w.epoch } : undefined;
     if (!w.id || (!recall && SKIP_WITNESS_TYPES.has(w.type))) continue;
-    const key = `${w.id}:${w.rev ?? 0}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    coveredIds.add(w.id);
-    chips.push({
-      key, id: w.id, badge: witnessBadge(w), label: w.title?.trim() || titles.get(w.id) || typeLabel(w.type),
-      href: recall ? null : witnessHref(w), ...(recall && { recall }),
+    const title = w.title?.trim() || titles.get(w.id);
+    const material = !recall && (isIntake(w.type) || isTextMaterial(w.type));
+    const id = material && isIntake(w.type)
+      ? (isUlid(w.materialId) ? w.materialId : (title && materialByTitle.get(title)) || w.id)
+      : w.id;
+    const key = material ? `material:${id}` : `${w.id}:${w.rev ?? 0}`;
+    if (!keyById.has(w.id)) keyById.set(w.id, key);
+    if (chips.has(key)) continue;
+    chips.set(key, {
+      key, id, badge: material ? typeLabel(w.type) : witnessBadge(w),
+      label: (material && titles.get(id)) || title || typeLabel(w.type),
+      href: recall ? null : witnessHref(w.type, id), ...(recall && { recall }),
     });
   }
 
   for (const item of turn.reads) {
-    if (!item.title?.trim() || !isUlid(item.id) || coveredIds.has(item.id)) continue;
-    coveredIds.add(item.id);
-    chips.push({ key: `read:${item.id}`, id: item.id, badge: '读取', label: item.title.trim(), href: `/materials/records/${encodeURIComponent(item.id)}` });
+    if (!item.title?.trim() || !isUlid(item.id) || keyById.has(item.id)) continue;
+    const materialKey = `material:${item.id}`;
+    if (chips.has(materialKey)) {
+      keyById.set(item.id, materialKey);
+      continue;
+    }
+    const key = `read:${item.id}`;
+    keyById.set(item.id, key);
+    chips.set(key, {
+      key, id: item.id, badge: '读取', label: item.title.trim(), href: `/materials/records/${encodeURIComponent(item.id)}`,
+    });
   }
-  return chips;
+  return { chips, keyById };
 }
 
 export function resolveTurnCitations(turn: Turn): ResolvedTurnCitations {
-  const all = collectBasisChips(turn);
-  const whitelist = new Map<string, TurnBasisChip>();
-  for (const chip of all) if (!whitelist.has(chip.id)) whitelist.set(chip.id, chip);
-
+  const { chips, keyById } = buildTurnBasisChips(turn);
+  const all = [...chips.values()];
   const byId = new Map<string, IndexedCitation>();
-  const cited: IndexedCitation[] = [];
-  const citedIds = new Set<string>();
+  const cited = new Map<string, IndexedCitation>();
 
   for (const id of extractCitedIds(turn.message)) {
-    const chip = !citedIds.has(id) ? whitelist.get(id) : undefined;
+    const key = keyById.get(id);
+    const chip = key && chips.get(key);
     if (!chip) continue;
-    const indexed: IndexedCitation = { ...chip, index: cited.length + 1 };
+    const indexed = cited.get(chip.id) ?? { ...chip, index: cited.size + 1 };
     byId.set(id, indexed);
-    cited.push(indexed);
-    citedIds.add(id);
+    cited.set(chip.id, indexed);
   }
-  return { byId, cited, background: all.filter((chip) => !citedIds.has(chip.id)), all };
+  return { byId, cited: [...cited.values()], background: all.filter(chip => !cited.has(chip.id)), all };
 }
