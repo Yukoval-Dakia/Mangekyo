@@ -38,6 +38,7 @@ export type ReferenceRequest = {
 export type CompanionCitationPayload = {
   title: string; text: string; attachment?: StudyAttachment; topic?: string;
   currentObject?: CurrentObject | undefined; focusLabel?: string | undefined;
+  paperId?: string | undefined; itemId?: string | undefined;
 };
 
 export const OPEN_REFERENCE_EVENT = 'mangekyo:open-reference';

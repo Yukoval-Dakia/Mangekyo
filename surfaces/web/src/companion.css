@@ -1,4 +1,18 @@
 @layer surfaces {
+  .companion-half-step {
+    border: 0;
+    border-radius: var(--shape-full, 999px);
+    padding: 5px 12px;
+    background: var(--surface-container-low);
+    color: var(--on-surface-variant);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .companion-half-step:is(:hover, :focus-visible) {
+    background: var(--surface-container-high);
+    color: var(--primary);
+  }
+
   .chat-layout { display: grid; gap: 20px; align-items: start; }
   .personal-chat { --companion-composer-clearance: 120px; min-width: 0; background: transparent; padding: 4px 0 24px; border-radius: 0; }
   .personal-chat .chat-thread { padding-bottom: var(--companion-composer-clearance); }

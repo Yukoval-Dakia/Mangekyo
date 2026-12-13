@@ -1,5 +1,10 @@
 export type GoldenObservation = { readonly tokens: Readonly<Record<string, { actual: number; baseline: number; ceiling?: number }>>; readonly healed?: boolean };
-export type GoldenScenario = { readonly name: string; readonly group: 'scout' | 'tool'; readonly repairs?: true; run(): GoldenObservation | Promise<GoldenObservation> };
+export type GoldenScenario = {
+  readonly name: string;
+  readonly group: 'scout' | 'tool' | 'companion';
+  readonly repairs?: true;
+  run(): GoldenObservation | Promise<GoldenObservation>;
+};
 export const goldenPassThreshold = 0.95;
 
 type GoldenResult = { readonly scenario: GoldenScenario; readonly passed: boolean; readonly observation?: GoldenObservation; readonly error?: unknown };

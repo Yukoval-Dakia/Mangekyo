@@ -60,6 +60,8 @@ export type FeynmanTurnMetaWire = Readonly<{
   blocksSpoiler: true;
 }>;
 export interface Turn {
+  /** Present only on non-quiet hint replies, as decided by the teaching executor. */
+  hintRung?: 1 | 2 | 3;
   feynman?: FeynmanTurnMetaWire;
   workspaceBasis?: readonly TurnWorkspaceWitness[];
   backgroundUnderstanding?: { allowed: boolean; rev: number; accessEpoch: string };
