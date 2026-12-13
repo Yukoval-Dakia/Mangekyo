@@ -1,8 +1,9 @@
 import {
-  isFactNotFound, isFactReadDenied, isFactUnavailable, listLiveFactRows, readFactCommandBirth,
+  isFactNotFound, isFactReadDenied, isFactUnavailable, listLiveFactRows, readFactCommandBirth, readLearnerClock,
   type FactId, type FactSnapshot, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
-import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import { knowledgeEndpointKind, parseKnowledgeEdge, verifyKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import { projectCognitiveRebuttalsIntoEvents } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import type { FlowGraphSnapshot, RawFlowFact } from '@mangekyo/module-learner/views/record-flow';
 import {
   buildDualBacktrace, type DualBacktraceAttemptInput, type DualBacktraceEdgeInput,
@@ -11,11 +12,17 @@ import {
 import {
   factBirthTick, frozenWorkbookRevision, openMountedWorkbookItems, verifiedWorkbookBirth, type ActivityEvidenceReadScope,
 } from './evidence-read.ts';
+import { activityEvidenceEventRef, activityEvidenceSlice, type ActivityEvidenceObservation } from './evidence.ts';
 import { helpExposure, helpExposureType } from './help-exposure-values.ts';
-import { asReadTx, catchUnavailable, isInt32Revision, memoAsync, optionalRecord, tryFactId, tryOr } from './validation.ts';
+import { materialType } from './library-values.ts';
+import { readMasteryRebuttals } from './mastery-rebuttals.ts';
+import { asReadTx, catchUnavailable, memoAsync, optionalRecord, tryFactId, tryOr } from './validation.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { feedbackOf, isWorkbookUnavailable, questionOf, WorkbookEvidenceError } from './workbook-read-helpers.ts';
-import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './workbook-values.ts';
+import {
+  sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
+  type WorkbookPaper, type WorkbookQuestion,
+} from './workbook-values.ts';
 
 const clip = (value: unknown, limit: number) => typeof value === 'string' && value.replace(/\s+/g, ' ').trim().slice(0, limit);
 const bigTick = (tick: string) => tryOr(() => BigInt(tick)) ?? 0n;
@@ -23,8 +30,10 @@ const verdictOf = (value: unknown) => value === 'correct' || value === 'partial'
 const BACKTRACE_EDGE_KINDS = new Set(['targets_concept', 'variant_of', 'instance_of', 'canonical_archetype', 'maps_to_chapter', 'explains']);
 const exposurePriority = ['solution_seen', 'assisted', 'worked_example', 'hint'] as const;
 type BacktraceItemRow = {
-  readonly paperId: FactId; readonly itemId: string;
-  readonly cutoffTick: bigint; readonly input: Omit<DualBacktraceAttemptInput, 'helpExposure'> & { readonly submittedAt: string };
+  readonly cutoffTick: bigint;
+  readonly input: Omit<DualBacktraceAttemptInput, 'helpExposure' | 'paperId' | 'itemId'> & {
+    readonly paperId: FactId; readonly itemId: string; readonly submittedAt: string;
+  };
 };
 
 const errorStageOf = (assessed: unknown, feedback: unknown) =>
@@ -32,19 +41,33 @@ const errorStageOf = (assessed: unknown, feedback: unknown) =>
 
 const snapshotAttempt = (fact: RawFlowFact) => fact.type === workbookAttemptType ? tryOr(() => workbookAttempt(fact.data)) : undefined;
 
-function collectBacktraceRows(snap: FlowGraphSnapshot, limit = 500): readonly BacktraceItemRow[] {
+const paperMaterial = (snap: FlowGraphSnapshot, paper: WorkbookPaper) => {
+  const id = tryFactId(paper.materialId);
+  return id && snap.factsById.get(id)?.type === materialType ? id : undefined;
+};
+
+const questionConceptIds = (snapshots: ReadonlyMap<string, FactSnapshot>, question: WorkbookQuestion) =>
+  (question.conceptIds ?? []).filter(id => {
+    const concept = snapshots.get(id);
+    return concept !== undefined && knowledgeEndpointKind(concept) === 'concept';
+  });
+
+function collectBacktraceRows(snap: FlowGraphSnapshot, snapshots: ReadonlyMap<string, FactSnapshot>): readonly BacktraceItemRow[] {
   const rows: BacktraceItemRow[] = [];
   for (const fact of snap.factsById.values()) {
     const attempt = snapshotAttempt(fact);
     const paperId = tryFactId(attempt?.paperId);
-    if (!attempt || !paperId || !isInt32Revision(snap.factsById.get(paperId)?.rev)) continue;
+    const paper = paperId && snapshots.get(paperId);
+    if (!attempt || !paperId || paper?.type !== workbookPaperType) continue;
+    const materialId = paperMaterial(snap, attempt.paper);
     const cutoffTick = bigTick(fact.createdTick);
     // workbookAttempt 已按原卷题序对齐归档反馈。
     for (const [index, feedback] of attempt.feedback.entries()) {
       const question = attempt.paper.questions[index]!;
       const { id: itemId, sourceQuestionRef: source } = question;
       const sourceId = tryFactId(source?.id);
-      if (!source || !sourceId || !snap.factsById.has(sourceId)) continue;
+      const conceptIds = questionConceptIds(snapshots, question);
+      if (source ? !sourceId || !snapshots.has(sourceId) : !conceptIds.length) continue;
       const assessment = snap.assessmentsByKey.get(`${fact.id}:${itemId}`);
       const verdict = verdictOf(assessment?.verdict) ?? verdictOf(feedback.result);
       if (!verdict) continue;
@@ -53,9 +76,12 @@ function collectBacktraceRows(snap: FlowGraphSnapshot, limit = 500): readonly Ba
       const questionTitle = clip(question.prompt, 120);
       const learnerAnswer = clip(feedback.answer, 240);
       rows.push({
-        paperId, itemId, cutoffTick,
+        cutoffTick,
         input: {
-          attemptId: fact.id as FactId, attemptRev: fact.rev as Revision, questionId: sourceId, questionRev: source.rev, verdict,
+          attemptId: fact.id as FactId, attemptRev: fact.rev as Revision,
+          questionId: sourceId ?? paperId, questionRev: source?.rev ?? attempt.paperRev ?? paper.ref.rev,
+          paperId, itemId, conceptIds, verdict,
+          ...(materialId !== undefined && { materialId }),
           ...(questionTitle && { questionTitle }), ...(learnerAnswer && { learnerAnswer }),
           ...(typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0 && { durationMs }),
           ...(errorStage !== undefined && { errorStage }), submittedAt: attempt.submittedAt, ...(fact.purpose && { purpose: fact.purpose }),
@@ -64,16 +90,21 @@ function collectBacktraceRows(snap: FlowGraphSnapshot, limit = 500): readonly Ba
     }
   }
   return rows.sort((a, b) => b.input.submittedAt.localeCompare(a.input.submittedAt) ||
-    a.input.attemptId.localeCompare(b.input.attemptId) || a.itemId.localeCompare(b.itemId)).slice(0, limit);
+    a.input.attemptId.localeCompare(b.input.attemptId) || a.input.itemId.localeCompare(b.input.itemId));
 }
 
-function snapBacktraceEdges(snap: FlowGraphSnapshot): readonly DualBacktraceEdgeInput[] {
+async function snapBacktraceEdges(
+  learner: FactSnapshot['ref']['learner'], read: Pick<ReadContext, 'fact'>, snap: FlowGraphSnapshot,
+): Promise<readonly DualBacktraceEdgeInput[]> {
   const edges: DualBacktraceEdgeInput[] = [];
   for (const fact of snap.factsById.values()) {
     const edge = fact.type === 'content.knowledgeEdge' ? tryOr(() => parseKnowledgeEdge(fact.data)) : undefined;
     if (!edge || !BACKTRACE_EDGE_KINDS.has(edge.kind)) continue;
+    if (edge.kind === 'explains' && edge.from.kind !== 'chapter') continue;
     const [fromId, toId] = [tryFactId(edge.from.sourceUse.id), tryFactId(edge.to.sourceUse.id)];
-    if (fromId && toId) edges.push({ kind: edge.kind as DualBacktraceEdgeInput['kind'], fromId, toId });
+    if (!fromId || !toId || !snap.factsById.has(fromId) || !snap.factsById.has(toId)) continue;
+    const sources = await verifyKnowledgeEdge({ learner, read }, edge).catch(() => undefined);
+    if (sources) edges.push({ kind: edge.kind as DualBacktraceEdgeInput['kind'], fromId, toId });
   }
   return edges;
 }
@@ -96,7 +127,8 @@ const witnessedExposure = new Map<string, DualBacktraceHelpExposure>([
 
 async function scanBacktraceHelpLevels(
   tx: ActivityEvidenceReadScope, read: Pick<ReadContext, 'fact'>, rows: readonly BacktraceItemRow[],
-  snapshots: ReadonlyMap<string, FactSnapshot>, unavailable: (error: unknown) => boolean,
+  snapshots: ReadonlyMap<string, FactSnapshot>, evidence: FlowGraphSnapshot['workbookEvidence'], unavailable: (error: unknown) => boolean,
+  verifyMistakes = false,
 ): Promise<ReadonlyMap<string, DualBacktraceHelpExposure>> {
   if (!rows.length) return new Map();
   const readTx = asReadTx(tx);
@@ -126,17 +158,67 @@ async function scanBacktraceHelpLevels(
     return (item: string) => readItem(submission.ref, { id: paperId, rev: frozen.rev }, item, birth.tick, start);
   });
   let witnessed = 0;
-  for (const { input, paperId, itemId, cutoffTick } of rows) {
+  for (const { input, input: { paperId, itemId }, cutoffTick } of rows) {
     const key = `${input.attemptId}:${itemId}`;
     const hit = exposurePriority.find(level => (firstExposure.get(`${paperId}:${itemId}:${level}`) ?? cutoffTick) < cutoffTick);
-    if (hit) levels.set(key, hit);
-    if (hit || input.verdict !== 'correct' || witnessed >= 40) continue;
+    const proof = evidence?.get(`${input.attemptId}:${input.attemptRev}:${itemId}`);
+    const known = hit ?? (proof && witnessedExposure.get(proof.helpLevel));
+    if (known) {
+      levels.set(key, known);
+      continue;
+    }
+    if ((!verifyMistakes && input.verdict !== 'correct') || witnessed >= 40) continue;
     witnessed += 1;
     const found = await catchUnavailable(async () => (await openAttempt(input.attemptId, paperId))?.(itemId), unavailable);
     const level = found && witnessedExposure.get(found.process.helpLevel);
     if (level) levels.set(key, level);
   }
   return levels;
+}
+
+function rowConceptIds(
+  row: BacktraceItemRow['input'],
+  edges: readonly DualBacktraceEdgeInput[],
+  evidence: FlowGraphSnapshot['workbookEvidence'],
+): readonly string[] {
+  const cached = evidence?.get(`${row.attemptId}:${row.attemptRev}:${row.itemId}`)?.concepts;
+  if (cached?.size) return [...cached];
+  return [...new Set([
+    ...(row.conceptIds ?? []),
+    ...edges.filter(e => e.kind === 'targets_concept' && e.fromId === row.questionId).map(e => e.toId),
+    ...edges.filter(e => (e.kind === 'instance_of' || e.kind === 'canonical_archetype') && e.fromId === row.questionId)
+      .flatMap(arch => edges.filter(e => e.kind === 'targets_concept' && e.fromId === arch.toId).map(e => e.toId)),
+  ])];
+}
+
+async function rebuttedBacktraceItems(
+  tx: ActivityEvidenceReadScope, read: Pick<ReadContext, 'fact'>, rows: readonly BacktraceItemRow[],
+  levels: ReadonlyMap<string, DualBacktraceHelpExposure>, evidence: FlowGraphSnapshot['workbookEvidence'],
+  edges: readonly DualBacktraceEdgeInput[],
+) {
+  const asOf = new Date().toISOString();
+  const observations: ActivityEvidenceObservation[] = [];
+  for (const { input: row } of rows) {
+    const { attemptId, attemptRev, itemId, submittedAt, verdict } = row;
+    if (attemptRev === undefined || levels.get(`${attemptId}:${itemId}`) !== 'none' || submittedAt > asOf) continue;
+    const concepts = rowConceptIds(row, edges, evidence);
+    if (!concepts.length) continue;
+    observations.push({
+      submission: { id: attemptId, rev: attemptRev }, itemId, occurredAt: submittedAt, concepts,
+      novelty: 'same', helpLevel: 'independent', result: verdict,
+    });
+  }
+  if (!observations.length) return new Set<string>();
+  const readTx = asReadTx(tx);
+  const learner = readTx.learner;
+  const clockWatermark = await readLearnerClock(readTx);
+  const concepts = new Set(observations.flatMap(row => row.concepts));
+  const scope = { learner, recipientId: learner, purpose: 'storage', asOf, clockWatermark };
+  const rebuttals = await readMasteryRebuttals(readTx, read, scope, concepts, isFactUnavailable);
+  if (!rebuttals.length) return new Set<string>();
+  const { events } = activityEvidenceSlice(clockWatermark, asOf, undefined, observations);
+  const projected = projectCognitiveRebuttalsIntoEvents(events, rebuttals, asOf);
+  return new Set(projected.filter(event => event.claim_ids.length > 0).map(event => event.ref));
 }
 
 export function latestItemErrorStage(snap: FlowGraphSnapshot, paperId: string, itemId: string): string | undefined {
@@ -165,11 +247,11 @@ async function openAuthorizedPaper(read: Pick<ReadContext, 'fact'>, paperId: Fac
   const paper = workbookPaper(snapshot.value);
   const opened = await catchUnavailable(() => readFrozenWorkbookBank(read, paper).then(() => true), isWorkbookUnavailable);
   if (!opened) throw denied();
-  return paper;
+  return { paper, snapshot };
 }
 
 export async function readPaperItem(read: Pick<ReadContext, 'fact'>, paperId: FactId, itemId: string) {
-  const paper = await openAuthorizedPaper(read, paperId);
+  const { paper } = await openAuthorizedPaper(read, paperId);
   const question = questionOf(paper, itemId);
   if (!question) throw new WorkbookEvidenceError('missing', '这道题目不在该试卷中。');
   return question;
@@ -185,38 +267,69 @@ export async function loadPaperItemBacktrace(input: {
   readonly snap: FlowGraphSnapshot; readonly snapshots: ReadonlyMap<string, FactSnapshot>;
   readonly excludeAttemptId?: FactId; readonly unavailable: (error: unknown) => boolean;
   readonly practice: boolean;
-}): Promise<{ readonly kind: 'practice' | 'ok'; readonly result: DualBacktraceResult }> {
-  const opened = await readPaperItem(input.read, input.paperId, input.itemId);
+}): Promise<{
+  readonly result: DualBacktraceResult;
+  readonly review?: { readonly outcome: DualBacktraceAttemptInput['verdict']; readonly submittedAt: string };
+}> {
+  const { paper, snapshot } = await openAuthorizedPaper(input.read, input.paperId);
+  const opened = questionOf(paper, input.itemId);
+  if (!opened) throw new WorkbookEvidenceError('missing', '这道题目不在该试卷中。');
   const questionId = opened.sourceQuestionRef ? tryFactId(opened.sourceQuestionRef.id) : undefined;
   if (input.practice) {
-    return { kind: 'practice', result: { target: { ...(questionId !== undefined ? { questionId } : {}) }, similarMistakes: [], independentSuccesses: [], excludedRevokedCount: 0 } };
+    return { result: { target: { ...(questionId !== undefined ? { questionId } : {}) },
+      similarMistakes: [], independentSuccesses: [], excludedRevokedCount: 0 } };
   }
   const canReadBank = memoAsync(async (id: string) => {
     const snap = input.snapshots.get(id);
     if (snap?.type !== workbookAttemptType) return false;
-    return readFrozenWorkbookBank(input.read, workbookAttempt(snap.value).paper).then(() => true, () => false);
+    const { paper: attempted } = workbookAttempt(snap.value);
+    if (attempted.materialId !== null && paperMaterial(input.snap, attempted) === undefined) return false;
+    return readFrozenWorkbookBank(input.read, attempted).then(() => true, () => false);
   });
+  const allRows = collectBacktraceRows(input.snap, input.snapshots);
+  const isReviewed = (row: BacktraceItemRow) =>
+    row.input.attemptId === input.excludeAttemptId && row.input.paperId === input.paperId && row.input.itemId === input.itemId;
+  const submittedRow = allRows.find(isReviewed);
+  const submitted = submittedRow && await canReadBank(submittedRow.input.attemptId) ? submittedRow.input : undefined;
   const rows: BacktraceItemRow[] = [];
-  for (const row of collectBacktraceRows(input.snap)) {
+  for (const row of allRows.slice(0, 500)) {
+    if (!submitted && row.input.questionId === row.input.paperId) continue;
     if (await canReadBank(row.input.attemptId)) rows.push(row);
   }
-  const levels = await scanBacktraceHelpLevels(input.tx, input.read, rows, input.snapshots, input.unavailable);
+  if (submitted && submittedRow && !rows.includes(submittedRow)) rows.push(submittedRow);
+  const levels = await scanBacktraceHelpLevels(
+    input.tx, input.read, rows, input.snapshots, input.snap.workbookEvidence, input.unavailable, Boolean(submitted),
+  );
   const errorStage = latestItemErrorStage(input.snap, input.paperId, input.itemId);
-  const edges = snapBacktraceEdges(input.snap);
-  const targetConceptIds = questionId === undefined ? [] : [...new Set([
+  const edges = await snapBacktraceEdges(snapshot.ref.learner, input.read, input.snap);
+  const targetConceptIds = [...new Set([
+    ...(submitted ? questionConceptIds(input.snapshots, opened) : []),
     ...edges.filter(e => e.kind === 'targets_concept' && e.fromId === questionId).map(e => e.toId),
     ...edges.filter(e => (e.kind === 'instance_of' || e.kind === 'canonical_archetype') && e.fromId === questionId)
       .flatMap(arch => edges.filter(e => e.kind === 'targets_concept' && e.fromId === arch.toId).map(e => e.toId)),
   ])].sort();
+  const materialId = paperMaterial(input.snap, paper);
+  const rebutted = submitted
+    ? await rebuttedBacktraceItems(input.tx, input.read, rows, levels, input.snap.workbookEvidence, edges)
+    : new Set();
+  const independent = submitted && levels.get(`${submitted.attemptId}:${submitted.itemId}`) === 'none' &&
+    !rebutted.has(activityEvidenceEventRef(submitted.attemptId, submitted.itemId));
   return {
-    kind: 'ok',
     result: buildDualBacktrace({
       target: {
-        ...(questionId !== undefined ? { questionId } : {}), ...(targetConceptIds.length ? { conceptIds: targetConceptIds } : {}),
+        paperId: input.paperId, itemId: input.itemId,
+        ...(questionId !== undefined ? { questionId } : {}),
+        ...(materialId !== undefined ? { materialId } : {}),
+        ...(targetConceptIds.length ? { conceptIds: targetConceptIds } : {}),
         ...(errorStage !== undefined ? { errorStage } : {}), ...(input.excludeAttemptId !== undefined ? { excludeAttemptId: input.excludeAttemptId } : {}),
       },
-      attempts: rows.map(row => ({ ...row.input, helpExposure: levels.get(`${row.input.attemptId}:${row.itemId}`) ?? 'unknown' })),
-      edges, requiredPurpose: 'storage',
+      attempts: rows.map(({ input: row }) => ({
+        ...row,
+        helpExposure: levels.get(`${row.attemptId}:${row.itemId}`) ?? 'unknown',
+        ...(rebutted.has(activityEvidenceEventRef(row.attemptId, row.itemId)) && { rebutted: true }),
+      })),
+      edges, requiredPurpose: 'storage', limit: independent ? rows.length : 5,
     }),
+    ...(independent ? { review: { outcome: submitted.verdict, submittedAt: submitted.submittedAt } } : {}),
   };
 }

@@ -340,7 +340,7 @@ async function openWeb() {
       return settings.apiKey
         ? false
         : fetch(settings.baseUrl, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(300) }).then(() => false, () => true);
-    }),
+    }, undefined, pythonHost),
     memoryManagement: openMemoryManagement(db, activity, companion),
     capturePapers,
     workspace: openWorkspaceAccess(db, activity, content, capture, plan, onStudioFactsChanged),

@@ -1,5 +1,8 @@
 import type { EvidenceEventV1, FactSnapshot, Outcome, Tick } from '@mangekyo/kernel';
-import { reconcileRetention, type RetentionForecast, type RetentionInput, type RetentionObservation, type RetentionTarget } from './retention.ts';
+import {
+  readParameterFitStatus, reconcileRetention, type RetentionForecast, type RetentionInput, type RetentionObservation,
+  type RetentionTarget,
+} from './retention.ts';
 import { compareRetentionObservations, retentionBaseline, selectReplayCases, summarizeRetentionReplay } from './retention-replay.ts';
 import { nearFlashCrossing } from './mastery.ts';
 
@@ -106,10 +109,14 @@ export function projectRetentionRead<Evidence>(
     return { ...common, kind: 'reconciliation' as const, forecastId: forecast.id, status: value.status, observation: { result: observation.result, exposure: observation.exposure.kind } };
   }
   if ('estimate' in value) {
+    const fitStatus = estimate.kind === 'probabilistic' ? readParameterFitStatus(estimate.fitStatus) : undefined;
     return {
       ...common, ...(flash ? { flash_check_priority: flash.priority } : {}), kind: 'forecast' as const,
       estimate: estimate.kind === 'probabilistic'
-        ? { kind: 'probabilistic' as const, probability: estimate.probability, interval: estimate.interval, uncertainty: estimate.uncertainty }
+        ? {
+            kind: 'probabilistic' as const, probability: estimate.probability, interval: estimate.interval,
+            uncertainty: estimate.uncertainty, ...(fitStatus ? { fitStatus } : {}),
+          }
         : estimate.kind === 'unknown' ? { kind: 'unknown' as const, reason: estimate.reason }
         : { kind: 'categorical' as const, expected: estimate.expected },
     };

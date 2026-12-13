@@ -217,6 +217,7 @@ describe('readMemoryOverview glass-box pass-through', () => {
             method: { id: 'cognition', version: '6.1' },
             estimate: {
               kind: 'probabilistic', probability: 0.86, interval: [0.76, 0.93], uncertainty: 0.12, effectiveEvidence: 3,
+              fitStatus: 'prior_locked',
               stabilityDays: 18.5, crossingAt: '2026-11-28T08:00:00.000Z', controlState: { r_mrr: 0.6 },
               bucket: { kcId: cHigh, representation: 'symbolic', context: 'practice', method: 'direct' }, basis: null,
             },
@@ -265,6 +266,7 @@ describe('readMemoryOverview glass-box pass-through', () => {
     expect(restricted.conceptProfiles.find(p => p.conceptId === cHigh)).toMatchObject({
       beliefState: 'observed', independentCount: 2, retrievability: null,
     });
+    expect(restricted.conceptProfiles.find(p => p.conceptId === cHigh)).not.toHaveProperty('fitStatus');
 
     const env = createFakeOverviewDb({ facts, derivations });
     const result = await readMemoryOverview(env.tx, asOf, {
@@ -286,7 +288,7 @@ describe('readMemoryOverview glass-box pass-through', () => {
     const prereqProfile = result.conceptProfiles.find(p => p.conceptId === cPrereq);
     const graphPriorProfile = result.conceptProfiles.find(p => p.conceptId === cGraphPrior);
     expect(highProfile).toMatchObject({
-      beliefState: 'observed', stabilityDays: 18.5, retrievability: 0.86,
+      beliefState: 'observed', stabilityDays: 18.5, retrievability: 0.86, fitStatus: 'prior_locked',
       crossingAt: '2026-11-28T08:00:00.000Z', examWillCrossBeforeTarget: true,
     });
     expect(prereqProfile).toMatchObject({

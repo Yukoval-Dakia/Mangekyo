@@ -156,6 +156,7 @@ export function mapGraphConceptMastery(view: GraphConceptMasteryView, attempts: 
       status: corr.status, retrievability: node.retrievability, independentCount: node.independentAttempts,
       ...(node.masteryCrossingAt ? { masteryCrossingAt: node.masteryCrossingAt } : {}),
       ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
+      ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),
       ...(corr.correctionCount > 0 && baseStatus !== 'unknown' ? { correctionCount: corr.correctionCount } : {}),
       ...(corr.lastCorrectionAt && baseStatus !== 'unknown' ? { lastCorrectionAt: corr.lastCorrectionAt } : {}),
       basisRefs: [...seen.values()], ...(corr.status === 'unknown' ? { reason: 'no-independent-evidence' as const } : {}),

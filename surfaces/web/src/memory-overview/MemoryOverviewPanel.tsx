@@ -488,6 +488,7 @@ export function MemoryOverviewPanel({
               />
               <ThreadCardsSection
                 threads={network.threads} conceptProfiles={state.data.conceptProfiles} examDecay={state.data.examDecay}
+                carePaused={state.data.carePaused} calmShieldActive={state.data.calmShieldActive}
                 fireEdges={state.data.fireEdges} weaknessSummary={state.data.weaknessSummary} settings={settings}
                 onChanged={changed} {...sharedHandlers}
               />

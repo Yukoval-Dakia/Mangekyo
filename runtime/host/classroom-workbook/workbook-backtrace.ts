@@ -10,11 +10,11 @@ import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy 
 import * as nm from '@mangekyo/module-activity/views/near-miss-scan';
 import * as bt from '@mangekyo/module-activity/views/workbook-backtrace-values';
 import { memoWorkbookRead } from '@mangekyo/module-activity/views/workbook-context-read';
-import { workbookAttempt, workbookAttemptType, type WorkbookSourceQuestionRef } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookAttempt, type WorkbookSourceQuestionRef } from '@mangekyo/module-activity/views/workbook-values';
 import { AdversarialInputError, parseAdversarialInput, prepareAdversarialInput } from '@mangekyo/module-companion/views/adversarial-inputs';
 import { backtrace } from '@mangekyo/module-plan/views/retention-backtrace';
 import { projectBacktraceFaultDrips } from '@mangekyo/module-plan/views/backtrace-drip';
-import { projectTransferBridge } from '@mangekyo/module-plan/views/transfer-bridge';
+import { projectTransferBridge, type TransferBridgeTraceTarget } from '@mangekyo/module-plan/views/transfer-bridge';
 import * as hc from '../core/index.ts';
 import { inspectQuestion, loadExposedQuestionIds, type IssueBank } from '../knowledge/iqdb.ts';
 import { scopedKnowledgeEdges } from '../knowledge/source-read.ts';
@@ -277,6 +277,14 @@ export function createAdversarialActivity(db: k.Db, deps: Omit<W3Deps, 'jobs'> =
   };
 }
 
+function visibleBacktraceEntries<T extends { evidence: { attemptId: string; itemId?: string } }>(
+  entries: readonly T[], anchor: TransferBridgeTraceTarget | undefined,
+) {
+  const index = anchor ? entries.findIndex(({ evidence }) =>
+    evidence.attemptId === anchor.attemptId && evidence.itemId === anchor.itemId) : -1;
+  return index < 5 ? entries.slice(0, 5) : [...entries.slice(0, 4), entries[index]!];
+}
+
 export function w3RoutePack(db: k.Db, issueBank: IssueBank, deps: W3Deps = {}): hc.RoutePack {
   const host = hc.openStudioEndpointHost(db);
   const nearMissOwner = hc.stableId('studio-near-miss-verify');
@@ -289,9 +297,10 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank, deps: W3Deps = {}): 
         const excludeAttemptId = rawAttempt === null ? undefined : hc.endpointFactId(rawAttempt, '排除作答标识');
         const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, {
           purpose: 'storage',
+          workbookEvidence: excludeAttemptId !== undefined,
           include: async (_, fact) => Boolean(await k.readable(() => hc.verifyExternalSourceFact(tx, fact, 'storage', check, true))),
         });
-        const { result } = await loadPaperItemBacktrace({
+        const { result, review } = await loadPaperItemBacktrace({
           tx,
           read: hc.createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true }),
           paperId,
@@ -302,16 +311,23 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank, deps: W3Deps = {}): 
           ...(excludeAttemptId !== undefined ? { excludeAttemptId } : {}),
           practice: await isPracticeWorkbook(tx, paperId),
         }).catch(workbookReadFailure);
-        const attemptFact = excludeAttemptId !== undefined ? snapshots.get(excludeAttemptId) : undefined;
-        const attempt = attemptFact?.type === workbookAttemptType ? workbookAttempt(attemptFact.value) : null;
-        const outcome = attempt?.paperId === paperId
-          ? snap.assessmentsByKey.get(`${excludeAttemptId}:${rawItem}`)?.verdict ?? attempt.feedback.find(row => row.questionId === rawItem)?.result
-          : undefined;
-        const transferBridge = outcome === 'correct' || outcome === 'partial' || outcome === 'incorrect'
-          ? projectTransferBridge({ submitted: true, outcome, now: new Date().toISOString(), currentMaterialId: paperId, backtrace: result })
-          : null;
-        const enriched = transferBridge ? { ...result, transferBridge } : result;
-        const faultMicrocardDrips = projectBacktraceFaultDrips(result, { revokedIds: await readRevokedDripIds(tx) });
+        const transferBridge = review && projectTransferBridge({
+          submitted: true, outcome: review.outcome, now: review.submittedAt, currentPaperId: paperId,
+          currentItemId: rawItem!,
+          ...(result.target.chapterId !== undefined && { currentChapterId: result.target.chapterId }),
+          ...(result.target.materialId !== undefined && { currentMaterialId: result.target.materialId }),
+          backtrace: {
+            ...result,
+            similarMistakes: result.similarMistakes.filter(({ evidence }) => evidence.helpExposure === 'none'),
+          },
+        });
+        const visible = {
+          ...result,
+          similarMistakes: visibleBacktraceEntries(result.similarMistakes, transferBridge?.traceTarget),
+          independentSuccesses: visibleBacktraceEntries(result.independentSuccesses, transferBridge?.traceTarget),
+        };
+        const enriched = transferBridge ? { ...visible, transferBridge } : visible;
+        const faultMicrocardDrips = projectBacktraceFaultDrips(visible, { revokedIds: await readRevokedDripIds(tx) });
         return faultMicrocardDrips.length ? { ...enriched, faultMicrocardDrips } : enriched;
       }),
     );

@@ -87,11 +87,15 @@ const sanitizeConceptProfiles = (raw: unknown): ConceptBeliefProfile[] =>
     .filter(p => isRecord(p) && typeof p.conceptId === 'string' && typeof p.title === 'string')
     .map(p => {
       const prob = isRecord(p.priorBelief) ? finiteNum(p.priorBelief.probability) : null;
+      const { fitStatus } = p;
+      const validFitStatus = fitStatus === 'prior_locked' || fitStatus === 'intercept_adapted' ||
+        fitStatus === 'regularized_map' || fitStatus === 'individualized_map' || fitStatus === 'unknown';
       return {
         conceptId: p.conceptId, title: p.title, beliefState: beliefStateOf(p.beliefState),
         priorBelief: isRecord(p.priorBelief) && typeof p.priorBelief.priorReason === 'string'
           ? { priorReason: p.priorBelief.priorReason, ...(prob !== null ? { probability: prob } : {}) } : null,
         stabilityDays: finiteNum(p.stabilityDays), retrievability: finiteNum(p.retrievability),
+        ...(validFitStatus ? { fitStatus } : {}),
         crossingAt: typeof p.crossingAt === 'string' ? p.crossingAt : null,
         independentCount: num(p.independentCount), fireBadge: typeof p.fireBadge === 'string' ? p.fireBadge : null,
         examProjectedRetrievability: finiteNum(p.examProjectedRetrievability),
@@ -211,6 +215,8 @@ export function normalizeOverview(value: unknown): MemoryOverviewResponse {
   type Playbook = NonNullable<MemoryOverviewResponse['lanes']>['playbooks'][number];
   return {
     asOf: str(value.asOf) || new Date().toISOString(),
+    carePaused: typeof value.carePaused === 'boolean' ? value.carePaused : undefined,
+    calmShieldActive: typeof value.calmShieldActive === 'boolean' ? value.calmShieldActive : undefined,
     calibration: {
       status: cal.status === 'available' ? 'available' : 'unknown', totalReconciliations: total, confirmed,
       missed: Number.isSafeInteger(cal.missed) ? Number(cal.missed) : Math.max(0, total - confirmed), recent: recentCal,

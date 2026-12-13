@@ -24,7 +24,7 @@ import {
 import { buildTurnMemoryLookupKeys, groupRecoveredTurnReceipts } from '@mangekyo/module-companion/views/memory-slice';
 import {
   claimUnderstanding, extractedUnderstanding, inferConclusionTier, isExtractedUnderstanding, workbookUnderstanding,
-  reviewUnderstanding, type ExtractedUnderstanding,
+  type ExtractedUnderstanding,
 } from '@mangekyo/module-companion/views/understanding';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
@@ -37,7 +37,9 @@ import { playbookType } from '@mangekyo/module-learner/views/playbook';
 import { learnerPreferenceType, preferenceUnderstanding } from '@mangekyo/module-learner/views/understanding';
 import { classifyMasteryState, DAY_MS, masteryCrossing, num, toConceptMasteryStatus } from '@mangekyo/module-learner/views/mastery';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
-import { forecastType, type CognitionPriorBeliefMeta, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
+import {
+  forecastType, readParameterFitStatus, type CognitionPriorBeliefMeta, type ParameterFitStatus, type RetentionForecast,
+} from '@mangekyo/module-learner/views/retention';
 import {
   projectWeaknessAndErrorSummary, type WeaknessAndErrorSummaryView, type WeaknessErrorSample,
 } from '@mangekyo/module-learner/views/weakness-error-summary';
@@ -50,14 +52,14 @@ import {
 } from '@mangekyo/module-plan/views/metacognitive-patterns';
 import rule from '@mangekyo/module-plan/facts/rule';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
-import { hasRemoteExternalSource, verifyExternalSourceFact } from '../core/external-source-host.ts';
+import { verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { claimUndoToken, purpose as teachingPurpose, stableId } from '../core/identity.ts';
 import { claimTurn, collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
-import { openObjectiveCitations } from '@mangekyo/module-companion/views/objective-evidence';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { purposeAllows, trySync } from '../core/read-support.ts';
-import { openUnderstandingCitations } from '../knowledge/understanding-read.ts';
-import { openHypothesisObject } from '../knowledge/current-learning-object.ts';
+import {
+  openOverviewFacts, openUnderstandingEvidence, overviewSourceCheck, type OverviewReader,
+} from '../knowledge/misconception-read.ts';
 
 export type ConceptBeliefState = 'observed' | 'prior_belief' | 'unknown';
 export type ConceptBeliefProfile = {
@@ -65,6 +67,7 @@ export type ConceptBeliefProfile = {
   readonly priorBelief: CognitionPriorBeliefMeta | null; readonly stabilityDays: number | null;
   readonly retrievability: number | null; readonly crossingAt: string | null; readonly independentCount: number;
   readonly masteryInterval?: readonly [number, number];
+  readonly fitStatus?: ParameterFitStatus;
   readonly fireBadge: string | null; readonly examProjectedRetrievability: number | null;
   readonly examWillCrossBeforeTarget: boolean | null;
   readonly evidenceRefs: readonly { readonly id: string; readonly rev: number; readonly href?: string }[];
@@ -157,20 +160,6 @@ export async function queryCurrentMemoryClaims(
   return filtered.slice(0, learner || management ? 51 : 24).map(row => ({ id: row.id as ClaimRef['id'], tick: row.createdTick }));
 }
 
-const overviewSourceCheck = (check: ExternalSourceCheck): ExternalSourceCheck => async fact => {
-  if (hasRemoteExternalSource()) await check(fact);
-};
-
-export async function openUnderstandingEvidence(tx: ReadTransaction, data: ExtractedUnderstanding, check: ExternalSourceCheck) {
-  const objectBasis = data.belief ? await openHypothesisObject(tx, data, () => true, check) : [];
-  if (!objectBasis) return null;
-  const sources = data.belief
-    ? await openObjectiveCitations(tx, data.evidence_refs, teachingPurpose, () => true)
-    : await openUnderstandingCitations(tx, data.evidence_refs, 'storage');
-  return sources.length === data.evidence_refs.length ? { objectBasis, sources } : null;
-}
-
-type OverviewReader = Pick<ReadContext, 'fact'> & { preloadFollowing?: (ids: readonly FactId[]) => Promise<void> };
 type OverviewOptions = {
   readonly readStorage: OverviewReader;
   readonly readTeaching: Pick<ReadContext, 'fact'>;
@@ -183,15 +172,6 @@ type OverviewOptions = {
   readonly attemptEvidence?: readonly ConceptEvidenceRow[];
   readonly dismissedAnthologyIds?: readonly string[];
 };
-
-// Preloading only fills the snapshot reader. Each fact must still pass its purpose and external source checks.
-async function* openOverviewFacts<T extends { id: FactId }>(read: OverviewReader, rows: readonly T[]) {
-  if (rows.length) await read.preloadFollowing?.(rows.map(row => row.id));
-  for (const row of rows) {
-    const fact = await openFactWith(read, row.id);
-    if (fact) yield { row, fact };
-  }
-}
 
 async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage: OverviewReader) {
   const [rows, derivations] = await Promise.all([
@@ -249,7 +229,7 @@ async function readOverviewForecasts(
   tx: ReadTransaction, { concepts, derivations }: GlassBoxInputs, { readStorage, readTeaching, cognition }: OverviewOptions,
 ) {
   const forecasts = new Map<FactId, Pick<ConceptBeliefProfile,
-    'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt' | 'masteryInterval'>>();
+    'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt' | 'masteryInterval' | 'fitStatus'>>();
   for (const row of derivations) {
     if (row.value.kind !== 'value') continue;
     const m = trySync(() => parseManifest(row.manifest));
@@ -262,10 +242,12 @@ async function readOverviewForecasts(
     const kcId = factId(rawKc);
     if (forecasts.has(kcId) || (!concepts.has(kcId) && !(await openFactWith(readStorage, kcId)))) continue;
     if (est.kind === 'probabilistic') {
+      const fitStatus = readParameterFitStatus(est.fitStatus);
       forecasts.set(kcId, {
         beliefState: 'observed', priorBelief: null, retrievability: est.probability,
         stabilityDays: num(est.stabilityDays),
         crossingAt: masteryCrossing(est.crossingAt, est.controlState?.r_mrr) ?? null,
+        ...(fitStatus ? { fitStatus } : {}),
       });
     } else if (est.kind === 'unknown' && est.priorBelief) {
       forecasts.set(kcId, {
@@ -281,6 +263,7 @@ async function readOverviewForecasts(
       beliefState: 'observed', priorBelief: null, retrievability: node.retrievability,
       stabilityDays: node.stabilityDays ?? null, crossingAt: node.masteryCrossingAt ?? null,
       ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
+      ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),
     });
   }
   return forecasts;
@@ -389,6 +372,7 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
     return {
       conceptId: id, ...mastery, beliefState, priorBelief, independentCount,
       ...(fc?.masteryInterval ? { masteryInterval: fc.masteryInterval } : {}),
+      ...(fc?.fitStatus ? { fitStatus: fc.fitStatus } : {}),
       fireBadge: fireBadgeByPrereq.get(id) ?? null, evidenceRefs: st?.refs ?? [],
     };
   });
@@ -656,31 +640,8 @@ export async function readMemoryOverview(tx: ReadTransaction, asOf: string, opti
   };
 }
 
-export async function readActiveMisconceptionConceptIds(
-  tx: ReadTransaction, readStorage: OverviewReader, check: ExternalSourceCheck,
-): Promise<ReadonlySet<string>> {
-  const active = new Set<string>();
-  const live = await listLiveFactRows(tx, { types: [memoryAssertionType], order: 'changed_desc' });
-  const superseded = collectSupersededClaimIds(live).get(memoryAssertionType);
-  const rows = live.filter(r => {
-    const d = asRecord(r.data);
-    return Boolean(d && String(d.version) === '2' && d.kind === 'misconception' && 'belief' in d);
-  });
-  const current = rows.slice(0, 64).filter(row => !superseded?.has(row.id));
-  const verify = overviewSourceCheck(check);
-  for await (const { fact } of openOverviewFacts(readStorage, current)) {
-    const data = trySync(() => extractedUnderstanding(fact.value));
-    if (!data?.belief || data.belief.forgotten || data.scope.kind !== 'object') continue;
-    if (hypothesisStatus(data) === 'disputed') continue;
-    const evidence = await openUnderstandingEvidence(tx, data, verify);
-    if (!evidence) continue;
-    const reviewed = reviewUnderstanding(fact.ref.id, data, evidence.sources);
-    if (reviewed.kind === 'value' && reviewed.value.outcome.kind === 'supported') active.add(data.scope.object);
-  }
-  return active;
-}
-
-export { claimUndoToken };
+export { claimUndoToken, openUnderstandingEvidence };
+export { readActiveMisconceptionConceptIds } from '../knowledge/misconception-read.ts';
 export const claimWitness = (fact: FactSnapshot): ClaimRef => ({ id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
 export const turnMemoryKey = (turn: string, belief: boolean) => stableId(belief ? 'turn-belief-command' : 'turn-memory-command', turn);
 export const openClaimFact = (tx: ReadTransaction, id: ClaimRef['id'], callerPurpose = teachingPurpose) =>

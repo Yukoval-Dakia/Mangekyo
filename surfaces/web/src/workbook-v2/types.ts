@@ -272,6 +272,7 @@ export type DualBacktraceHelpExposure = 'none' | 'unexposed' | 'hint' | 'solutio
 export type DualBacktraceEvidence<Help extends DualBacktraceHelpExposure = DualBacktraceHelpExposure> = {
   readonly attemptId: string;
   readonly paperId?: string;
+  readonly itemId?: string;
   readonly questionId: string;
   readonly questionTitle?: string;
   readonly learnerAnswer?: string;
@@ -295,7 +296,10 @@ export type DualBacktraceResult = {
   readonly faultMicrocardDrips?: readonly FaultMicrocardDrip[];
   readonly transferBridge?: {
     readonly lines: readonly [string, string]; readonly traceLabel: '看当年那步原迹';
-    readonly traceTarget: { readonly attemptId: string; readonly questionId: string; readonly paperId?: string; readonly materialId?: string };
+    readonly traceTarget: {
+      readonly attemptId: string; readonly questionId: string;
+      readonly paperId?: string; readonly materialId?: string; readonly itemId?: string;
+    };
   } | null;
 };
 export type NearMissVerifyResult =

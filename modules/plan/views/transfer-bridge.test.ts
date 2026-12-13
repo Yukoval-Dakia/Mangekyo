@@ -69,6 +69,15 @@ describe('MAN-110 transfer bridge', () => {
     })).toBeNull();
   });
 
+  it('rejects the same mounted item even if chapter or material metadata differs', () => {
+    const input = baseBridge('incorrect');
+    const [match] = input.backtrace.similarMistakes;
+    expect(projectTransferBridge({
+      ...input, currentPaperId: 'paper-old', currentItemId: 'q1',
+      backtrace: { ...input.backtrace, similarMistakes: [{ ...match!, evidence: { ...match!.evidence, itemId: 'q1' } }] },
+    })).toBeNull();
+  });
+
   it('allows new-lesson cuts but rejects non-isomorphic error-stage-only clues', () => {
     const input = { ...baseBridge('partial', false), context: 'new_lesson_cut' as const };
     expect(projectTransferBridge(input)).not.toBeNull();

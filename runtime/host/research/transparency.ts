@@ -1,13 +1,12 @@
 import {
   createPropagationHooks, derivationId, factId, isFactUnavailable, listFactIds, parseManifest,
   readable, readEffectiveDerivation, readLearnerClock, revalidateManifest, snapshotFactReaders, stableId, storeSettledValue,
-  type BusWitness, type Db, type DbTransaction, type ExternalSourceCheck, type FactId,
+  type Db, type DbTransaction, type ExternalSourceCheck, type FactId,
   type FactSnapshot, type LearnerId, type ManifestInput, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
-  conceptForecastSignals, countPaperConceptQuestions, matchConceptLinks, readConceptAttemptEvidence, type ConceptEvidenceRow,
+  matchConceptLinks, type ConceptEvidenceRow,
 } from '@mangekyo/module-activity/views/concept-evidence';
-import { projectGraphMastery, withCapturedPaperReview } from '@mangekyo/module-activity/views/graph-mastery-evidence';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { posttestIssuanceType, retentionPaperType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
@@ -17,10 +16,10 @@ import { listWorkbookCorrectionIds } from '@mangekyo/module-activity/views/workb
 import { readWorkbookAttempts } from '@mangekyo/module-activity/views/workbook-views';
 import { projectPastWorkContrastPairs } from '@mangekyo/module-content/views/archetype-folding';
 import {
-  composeKnowledgeGraphResponse, readAuthorizedKnowledgeGraph, type KnowledgeGraphNodeDraft, type QuestionConceptLink,
+  composeKnowledgeGraphResponse, type KnowledgeGraphNodeDraft, type QuestionConceptLink,
 } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
-  projectBatchConceptMastery, projectCalibrationSummary, selectExamCalibration, examAttemptScore, projectExamMastery,
+  projectCalibrationSummary, selectExamCalibration, examAttemptScore, projectExamMastery,
   type CalibrationEvidence, type ConceptMasteryView,
 } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { reconciliationType } from '@mangekyo/module-learner/views/retention';
@@ -37,18 +36,15 @@ import type { PlanRule } from '@mangekyo/module-plan/views/rules';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { openMemoryNetwork, type MemoryNetworkView } from './memory-network.ts';
-import { readActiveMisconceptionConceptIds, readMemoryOverview } from './memory-overview.ts';
+import { readMemoryOverview } from './memory-overview.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
-import { createExternalSourceReader, externalSourceReadScope, verifyExternalSourceFact } from '../core/external-source-host.ts';
+import { externalSourceReadScope, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
-import { masteryEvaluator } from '../knowledge/mastery-evaluator.ts';
-import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
+import { graphEvidenceReader, readMasterySnapshot } from '../knowledge/graph-mastery-read.ts';
 import { openStrategicAlignment } from '../knowledge/strategic-alignment.ts';
 import type { TextbookPulseHost } from '../knowledge/textbook.ts';
 import { readAiActivity } from './ai-activity.ts';
-import { readAuthorizedRetention } from '../knowledge/learner-radar.ts';
 import { finiteProbability, MS_PER_DAY } from './research-shared.ts';
 import { openOvernightDigest } from './overnight-digest.ts';
 
@@ -344,73 +340,14 @@ export function openTransparency(
   const overnight = openOvernightDigest({ db, learner, ...(extras?.carePaused ? { carePaused: extras.carePaused } : {}) });
   const readScope = <T>(run: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<T>) =>
     externalSourceReadScope(db, learner, { readOnly: true }).read(run);
-  const gatedReader = (tx: ReadTransaction, readers: ReturnType<typeof snapshotFactReaders>, use: string, check: ExternalSourceCheck) =>
-    createExternalSourceReader(tx, { purpose: use, check, remoteOnly: true, base: readers(use, () => true) });
   const externalCheck = (tx: ReadTransaction, use: string, check: ExternalSourceCheck) => async (fact: FactSnapshot) =>
     Boolean(await readable(() => verifyExternalSourceFact(tx, fact, use, check, true)));
-  const readRetention = (tx: ReadTransaction, check: ExternalSourceCheck, callerPurpose = teachingPurpose) =>
-    readAuthorizedRetention(tx, { callerPurpose, maySend: () => true }, externalCheck(tx, callerPurpose, check));
-
-  async function readMasterySnapshot(
-    tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string, retentionUse = teachingPurpose,
-  ) {
-    const readers = snapshotFactReaders(tx);
-    const read = gatedReader(tx, readers, use, check);
-    const graphRaw = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing));
-    const paperQuestionsByConcept = await countPaperConceptQuestions(tx, read, isFactUnavailable);
-    const linkedQByConcept = new Map<FactId, Set<string>>();
-    for (const link of graphRaw.questionConceptLinks) {
-      const set = linkedQByConcept.get(link.conceptId) ?? linkedQByConcept.set(link.conceptId, new Set()).get(link.conceptId)!;
-      set.add(link.questionId);
-    }
-    const graph = {
-      ...graphRaw,
-      nodes: graphRaw.nodes.map(node => {
-        const extra = paperQuestionsByConcept.get(node.id);
-        if (!extra?.size) return node;
-        const linked = linkedQByConcept.get(node.id);
-        const added = [...extra].filter(k => !linked?.has(k)).length;
-        return added ? { ...node, counts: { ...node.counts, questions: node.counts.questions + added } } : node;
-      }),
-    };
-    const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check);
-    const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable);
-    const retention = await readRetention(tx, check, retentionUse);
-    const conceptIds = graph.nodes.map(n => n.id);
-    const cognition = pulseHost
-      ? await projectGraphMastery({
-          tx, links: graph.questionConceptLinks, read, isUnavailable: isFactUnavailable,
-          evidence: { attempts, incompleteConceptIds },
-          scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: await readLearnerClock(tx) },
-          concepts: conceptIds, activeMisconceptionConceptIds: misconceptions,
-        }, masteryEvaluator('graph', pulseHost.python, async refs => {
-          const opened: BusWitness[] = [];
-          for (const ref of refs) {
-            const f = await read.reopen(ref).catch(() => undefined);
-            if (f && f.ref.id === ref.id && f.ref.rev === ref.rev &&
-                f.accessEpoch === ref.accessEpoch && (!ref.type || f.type === ref.type)) {
-              opened.push(ref);
-            }
-          }
-          return opened;
-        }))
-      : undefined;
-    const mastery = cognition?.mastery ?? projectBatchConceptMastery({
-          asOf, conceptIds, attempts,
-          forecasts: conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, conceptIds),
-          incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
-        });
-    return {
-      readers, read, graph, attempts, retention, ...(cognition ? { cognition: cognition.view } : {}),
-      mastery: await withCapturedPaperReview(
-        tx, { ...read, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery,
-      ),
-    };
-  }
+  const readMastery = (tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string, retentionUse?: string) =>
+    readMasterySnapshot(tx, use, check, asOf, retentionUse, pulseHost?.python);
 
   return {
     masterySnapshot: (tx: ReadTransaction, check: ExternalSourceCheck, asOf: string) =>
-      readMasterySnapshot(tx, 'storage', check, asOf, 'storage'),
+      readMastery(tx, 'storage', check, asOf, 'storage'),
 
     examForecast() {
       const asOf = new Date().toISOString();
@@ -419,7 +356,7 @@ export function openTransparency(
           tx,
           asOf,
           await readExamForecastTarget(tx, microDrillDayFor(asOf)),
-          () => readMasterySnapshot(tx, 'storage', check, asOf, 'storage'),
+          () => readMastery(tx, 'storage', check, asOf, 'storage'),
         );
       return externalSourceReadScope(db, learner).read(gather, async (tx, check) =>
         freezeExamScoreForecast(tx, asOf, await gather(tx, check)),
@@ -432,7 +369,7 @@ export function openTransparency(
       const usePurpose = requested ?? 'storage';
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
-        const { read, graph, attempts, mastery } = await readMasterySnapshot(tx, usePurpose, check, asOf);
+        const { read, graph, attempts, mastery } = await readMastery(tx, usePurpose, check, asOf);
         const base = composeKnowledgeGraphResponse(asOf, graph, mastery);
         const blankScopes = await openStrategicAlignment(db, { learner }).readStrategicBlankScopes(tx);
         const dimmedNodes = applyStrategicBlankDimming(
@@ -518,7 +455,7 @@ export function openTransparency(
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
         const { readers, read: readStorage, graph, attempts, retention, mastery, cognition } =
-          await readMasterySnapshot(tx, 'storage', check, asOf);
+          await readMastery(tx, 'storage', check, asOf);
         const weaknessSummary = await gatherWeaknessOverview(tx, {
           asOf, read: readStorage, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery,
         });
@@ -526,7 +463,8 @@ export function openTransparency(
           retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view] : [])),
         );
         const overview = await readMemoryOverview(tx, asOf, {
-          readStorage, readTeaching: gatedReader(tx, readers, teachingPurpose, check), check, calibration, attemptEvidence: attempts,
+          readStorage, readTeaching: graphEvidenceReader(tx, readers, teachingPurpose, check),
+          check, calibration, attemptEvidence: attempts,
           ...(dismissedAnthologyIds.length ? { dismissedAnthologyIds } : {}),
           ...(cognition ? { cognition } : {}),
         });
@@ -538,8 +476,12 @@ export function openTransparency(
           mayReadForTeaching: async (id: string) =>
             Boolean(await readable(() => readers(teachingPurpose, () => true).fact(factId(id), { mode: 'following' }))),
         });
+        const carePaused = (await extras?.carePaused?.(tx)) ?? false;
+        const calmShieldActive = overview.examDecay.calmShieldActive ||
+          (await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, undefined, asOf)).campaignArc.policy.calmShield;
         return {
           ...overview, weaknessSummary, ...projectMetacognitivePatterns({ snap, asOfAt: asOf }), memoryNetwork,
+          carePaused, calmShieldActive,
           ...(extras?.gardening ? { gardening: await extras.gardening(tx, check) } : {}),
         };
       });
