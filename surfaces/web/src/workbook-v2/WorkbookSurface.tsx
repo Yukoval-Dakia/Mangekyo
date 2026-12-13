@@ -16,13 +16,14 @@ import { isImeComposing } from '../ui/ime';
 import { QuestionPresentation, useWorkbookPresentation } from '../workbook-presentation.tsx';
 import type { Resource } from '../workspace.tsx';
 import {
-  ApiError, assessRubric, loadFaultPatterns, loadPaper, loadPreSubmitCue, loadPreSubmitPitfalls, loadReviewActions,
+  ApiError, loadFaultPatterns, loadPaper, loadPreSubmitCue, loadPreSubmitPitfalls, loadReviewActions,
   markCorrected, recheckCritique, type FaultPatternWire,
 } from './api.ts';
 import { WorkbookBacktraceReview } from './DualBacktraceDrawer.tsx';
 import type { BlindStrategyProps } from './BlindStrategyCard';
 import { ExamPacingMirrorCard, PacingOpeningReminder } from './ExamPacingMirror.tsx';
 import { FocusedQuestionCard } from './FocusedQuestionCard.tsx';
+import { useRubricGrading } from './rubric-grading.ts';
 import { MistakeVariantBar } from './MistakeVariantBar.tsx';
 import { usePaperAttachments } from './QuestionAttachmentUploader.tsx';
 import { ReadingWorkspace, readingGroupOf, type MaterialFocus } from './ReadingWorkspace.tsx';
@@ -200,7 +201,9 @@ function WorkbookSession({
   const activeItems = useMemo(() => (current ? [current.id] : []), [current]);
   const presentation = useWorkbookPresentation(
     paperId, submittedAttempt ? submittedAttempt.paperRev : paper?.revision, activeItems,
-    submittedAttempt ? { kind: 'question', attempt: submittedAttempt, recheckKey: stuckEligible ? 'incorrect' : '' } : undefined,
+    submittedAttempt ? {
+      kind: 'question', attempt: submittedAttempt, recheckKey: stuckEligible ? 'incorrect' : '', generation: deletionGeneration,
+    } : undefined,
   );
   const currentFeedback = current ? feedbackByQuestion.get(current.id) : undefined;
   const solutionEligible = currentFeedback?.expected != null &&
@@ -657,25 +660,20 @@ function WorkbookSession({
     try { await task(); } catch (caught: unknown) { setActionError(onError(caught)); } finally { setBusyAction(null); }
   }
   const scope = JSON.stringify([reviewKey, selectedRoute(assessmentSettings), assessmentSettings?.accountRevision, deletionGeneration]);
+  const grading = useRubricGrading(scope);
   const destination = assessmentSettings && {
     model: assessmentSettings.model, baseUrl: assessmentSettings.baseUrl, scope,
     authorized: automaticGrading || approvedScope === scope,
   };
   const handleAssess = (ids: string[]) => {
     if (!submittedAttempt || !assessmentSettings) return;
-    const route = selectedRoute(assessmentSettings);
     void runReviewAction('assess', ids[0]!, async () => {
       if (!assessmentSettings.localZeroCost) approveScope(scope);
-      for (const questionId of ids) {
-        setBusyAction({ kind: 'assess', itemId: questionId });
-        const next = await assessRubric(paperId, submittedAttempt.id, {
-          requestId: requestId(), questionId, consent: 'send-question-answer-rubric',
-          providerBaseUrl: assessmentSettings.baseUrl, ...(route ? { route } : {}),
-          localOnly: assessmentSettings.localZeroCost === true, accountRevision: assessmentSettings.accountRevision,
-        });
-        applyLoadedPaper(next);
-        if (!next.attempts?.some(a => a.id === submittedAttempt.id && a.rev === submittedAttempt.rev)) break;
-      }
+      refreshAbortRef.current?.abort();
+      await grading.run(ids, assessmentSettings, paperId, submittedAttempt, update => {
+        setSubmittedAttempt(prev => prev && update(prev));
+        setPaper(prev => prev?.attempts ? { ...prev, attempts: prev.attempts.map(update) } : prev);
+      });
     }, caught => formatLearnerError(caught, '批改没有完成。'));
   };
   const handleRecheckCritique = (itemId: string, checkId: string, revisedAnswer: string) => {
@@ -796,7 +794,8 @@ function WorkbookSession({
   const rawAnswer = current ? submittedAttempt?.answers?.[current.id] : undefined;
   const currentSubmittedAnswer = typeof rawAnswer === 'string' || typeof rawAnswer === 'number' || rawAnswer === null
     ? rawAnswer : undefined;
-  const reviewFeedback = currentFeedback && solutionEligible && !solutionPresentation.allowed
+  const waitingForSolution = solutionEligible && (!presentation.allowed || !solutionPresentation.allowed);
+  const reviewFeedback = currentFeedback && waitingForSolution
     ? { ...currentFeedback, expected: null, explanation: null } : currentFeedback;
   const currentFormal = submittedAttempt?.formalAssessment;
   const formalChecks = currentFormal?.receipts?.filter(receipt => receipt.itemId === current?.id)
@@ -848,7 +847,9 @@ function WorkbookSession({
       paperId={paperId} paperRev={submittedAttempt ? (submittedAttempt.paperRev ?? paper.revision) : paper.revision}
       index={index} total={total} question={current} answer={submittedAttempt ? '' : currentItem.answer}
       onAnswer={submittedAttempt ? () => {} : (itemId, nextAnswer) => patchItem(itemId, { answer: nextAnswer })}
-      attachmentController={attachments} hintLadder={paper.hintLadders?.[current.id]} masterFirst30s={paper.masterFirst30s?.[current.id]}
+      attachmentController={attachments} frozenTextOnly={presentation.frozenTextAllowed && !presentation.allowed}
+      hintLadder={waitingForSolution ? undefined : paper.hintLadders?.[current.id]}
+      masterFirst30s={waitingForSolution ? undefined : paper.masterFirst30s?.[current.id]}
       onCite={onCiteToCompanion} hideSharedMaterial={readingGroup !== null} submitted={Boolean(submittedAttempt)}
       disabled={submittedAttempt ? true : busy || !watermark.ready || sitting?.frozen === true}
       {...(submittedAttempt ? {
@@ -862,7 +863,7 @@ function WorkbookSession({
         submittedAnswer: currentSubmittedAnswer, savedTakeaway: savedTakeaways[current.id],
         onSavedTakeawayChange: (id: string, next: SavedTakeawayState | null) => setSavedTakeaways(p => ({ ...p, [id]: next })),
         attemptId: submittedAttempt.id, attemptRev: submittedAttempt.rev, assessment: currentAssessment,
-        assessEligible: currentAssessEligible, assessing: busyAction?.kind === 'assess' && busyAction.itemId === current.id,
+        assessEligible: currentAssessEligible && !busyAction,
         onAssess: currentAssessEligible ? () => handleAssess([current.id]) : undefined,
         assessmentDetails: formalChecks.length ? <AssessmentChecks checks={formalChecks} /> : undefined,
         assessmentStatus: formalReason ? assessmentNote(formalReason) : undefined,
@@ -908,6 +909,7 @@ function WorkbookSession({
       <WorkbookHeader
         paperId={paperId} paper={paper} sitting={sitting} submittedAttempt={submittedAttempt} currentId={current?.id}
         answeredCount={answered.size} total={total} singleQuestionOnly={singleQuestionOnly} busy={busy}
+        gradingProgress={grading.progress}
         preSubmitOpen={preSubmit.open} busyAction={Boolean(busyAction)} watermarkReady={watermark.ready} retryIds={retryIds}
         printHref={printHref} reviewHeadingRef={reviewHeading} onSelectAttempt={selectAttempt}
         onRequestDiscard={() => setConfirmingDiscard(true)} onStartRedo={startRedo} onJumpToQuestion={jumpToQuestion}
@@ -920,10 +922,21 @@ function WorkbookSession({
           setPaperUrlAttempt();
         }}
       />
-      {destination && pendingIds.length > 0 && total > 1 && !singleQuestionOnly && (
-        <AssessTrigger key={scope} destination={destination} assessing={busyAction?.kind === 'assess'}
-          count={pendingIds.length} onAssess={() => handleAssess(pendingIds)} />
+      {destination && (pendingIds.length > 0 || grading.progress) && total > 1 && !singleQuestionOnly && (
+        <AssessTrigger key={scope} destination={destination}
+          progress={grading.progress} count={pendingIds.length} onAssess={() => handleAssess(pendingIds)} />
       )}
+      {destination?.authorized && grading.errors.size > 0 && questions.map((question, order) => {
+        const message = grading.errors.get(question.id);
+        if (!message || !pendingIds.includes(question.id)) return null;
+        return (
+          <div className="wbv2-error" key={question.id} role="alert">
+            第 {order + 1} 题批改未完成。{message}
+            <Button variant="text" size="sm" disabled={Boolean(busyAction)}
+              onClick={() => handleAssess([question.id])}>重试第 {order + 1} 题</Button>
+          </div>
+        );
+      })}
       {submittedAttempt && !singleQuestionOnly && !paper.sealedPractice && total > 1 && (
         <ExamPacingMirrorCard key={reviewKey} paperId={paperId} attempt={submittedAttempt} onChange={refreshPaper} />
       )}
@@ -947,22 +960,22 @@ function WorkbookSession({
       {!singleQuestionOnly && total > 1 && (
         <WorkbookQuestionNav questions={questions} index={index} submitted={Boolean(submittedAttempt)} answered={answered}
           flaggedItems={flaggedItems} correctedItemIds={correctedItemIds} summariesByQuestion={attachments.summariesByQuestion}
-          verdictOf={effectiveVerdict} onGo={go} />
+          scoreOf={id => assessmentByQuestion.get(id)?.score} verdictOf={effectiveVerdict} onGo={go} />
       )}
       {!submittedAttempt && !singleQuestionOnly && !paper.sealedPractice && total > 1 &&
         !sitting?.focusIds?.length && !answered.size && index === 0 && <PacingOpeningReminder paperId={paperId} />}
       {current && (
         <>
-          {!presentation.allowed && (
+          {!presentation.allowed && (!presentation.frozenTextAllowed || presentation.error) && (
             <Banner tone={presentation.error ? 'danger' : 'info'}
               action={presentation.error ? <Button variant="text" size="sm" onClick={presentation.retry}>重试</Button> : undefined}>
-              {presentation.error ?? (submittedAttempt ? '正在加载历史题面…' : '正在准备题面…')}
+              {presentation.error ?? '正在准备题面…'}
             </Banner>
           )}
           <QuestionPresentation value={presentation.questionPermit}>
-            {presentation.allowed && (
+            {(presentation.allowed || presentation.frozenTextAllowed) && (
               <ErrorBoundary scope="card" resetKey={`${paperId}:${current.id}`} title="这道题暂时无法显示">
-                {readingGroup ? (
+                {readingGroup && presentation.allowed ? (
                   <ReadingWorkspace
                     key={`reading:${submittedAttempt ? reviewKey : paperId}:${readingGroup.key}`} group={readingGroup}
                     currentId={current.id} submitted={Boolean(submittedAttempt)} answered={answered} onJump={jumpToQuestion}
@@ -979,7 +992,7 @@ function WorkbookSession({
           {submittedAttempt && solutionEligible && !solutionPresentation.allowed && presentation.allowed && statusLine(
             solutionPresentation.error, '正在准备参考答案与解析…', 'wbv2-attach-note info', solutionPresentation.retry,
           )}
-          {currentMistake && submittedAttempt && (
+          {currentMistake && submittedAttempt && presentation.allowed && (
             <Disclosure className="wbv2-more-review" variant="card" summary="更多复盘方式">
               <MistakeVariantBar key={`${submittedAttempt.id}:${current.id}`} paperId={paperId} attemptId={submittedAttempt.id}
                 attemptRev={submittedAttempt.rev} questionId={current.id} questionIndex={index} questionPrompt={current.prompt}
