@@ -2077,8 +2077,11 @@ function formatRatchetBreach(metricName, actual, limit, hits) {
 export async function checkStructure(root, { baseRef } = {}) {
   const rootDir = path.resolve(root);
   const violations = [];
+  const advisories = [];
   const ratchetFile = await loadRatchetBaselines(rootDir);
   const baselines = ratchetFile.data;
+  const advisoryLineBudgets = baselines?.lineBudgetsMode === 'advisory';
+  const packageLineSink = advisoryLineBudgets ? advisories : violations;
   let checkWidth;
   try {
     const checkout = await fileExists(path.join(rootDir, '.git'));
@@ -2441,36 +2444,38 @@ export async function checkStructure(root, { baseRef } = {}) {
     if (group.kind === 'kernel') {
       stats.kernelLines = totalLines;
       if (totalLines > kernelLimit) {
-        violations.push(`kernel/ total ${totalLines} lines exceeds shrink-only ceiling ${kernelLimit}`);
+        packageLineSink.push(`kernel/ total ${totalLines} lines exceeds shrink-only ceiling ${kernelLimit}`);
       }
     } else if (group.kind === 'contracts') {
       stats.contractsLines = totalLines;
       if (totalLines > contractsLimit) {
-        violations.push(`packages/contracts/ total ${totalLines} lines exceeds ceiling ${contractsLimit}`);
+        packageLineSink.push(`packages/contracts/ total ${totalLines} lines exceeds ceiling ${contractsLimit}`);
       }
     } else if (group.kind === 'presentationRuntime') {
       stats.presentationRuntimeLines = totalLines;
       if (totalLines > presentationRuntimeLimit) {
-        violations.push(`packages/presentation-runtime/ total ${totalLines} lines exceeds ceiling ${presentationRuntimeLimit}`);
+        packageLineSink.push(
+          `packages/presentation-runtime/ total ${totalLines} lines exceeds ceiling ${presentationRuntimeLimit}`,
+        );
       }
     } else if (group.kind === 'module') {
       stats.moduleLines[group.name] = totalLines;
       const moduleLimit = lineBudgets.modules?.[group.name] ?? DEFAULT_MAX_SOURCE_LINES;
       if (totalLines > moduleLimit) {
-        violations.push(`modules/${group.name}/ total ${totalLines} lines exceeds shrink-only ceiling ${moduleLimit}`);
+        packageLineSink.push(`modules/${group.name}/ total ${totalLines} lines exceeds shrink-only ceiling ${moduleLimit}`);
       }
     } else if (group.kind === 'executor') {
       stats.executorLines[group.name] = totalLines;
       const executorLimit = lineBudgets.executors?.[group.name] ?? DEFAULT_MAX_SOURCE_LINES;
       if (totalLines > executorLimit) {
-        violations.push(`executors/${group.name}/ total ${totalLines} lines exceeds shrink-only ceiling ${executorLimit}`);
+        packageLineSink.push(`executors/${group.name}/ total ${totalLines} lines exceeds shrink-only ceiling ${executorLimit}`);
       }
     } else if (group.kind === 'runtime') {
       stats.runtimeLines += totalLines;
     } else if (group.kind === 'shared') {
       stats.sharedLines = totalLines;
       if (totalLines > sharedLimit) {
-        violations.push(`surfaces/shared/ total ${totalLines} lines exceeds shrink-only ceiling ${sharedLimit}`);
+        packageLineSink.push(`surfaces/shared/ total ${totalLines} lines exceeds shrink-only ceiling ${sharedLimit}`);
       }
     }
   }
@@ -2481,7 +2486,7 @@ export async function checkStructure(root, { baseRef } = {}) {
 
   // Merged runtime/ ceiling across ALL runtime subpackages (eliminates per-subpackage splitting loophole).
   if (stats.runtimeLines > runtimeTotalLimit) {
-    violations.push(`runtime/ merged total ${stats.runtimeLines} lines exceeds shrink-only ceiling ${runtimeTotalLimit}`);
+    packageLineSink.push(`runtime/ merged total ${stats.runtimeLines} lines exceeds shrink-only ceiling ${runtimeTotalLimit}`);
   }
 
   // surfaces/web/ includes both code (.ts/.tsx/.js/.jsx) and stylesheets (.css).
@@ -2535,8 +2540,9 @@ export async function checkStructure(root, { baseRef } = {}) {
     }
   }
   if (stats.webLines > webLimit) {
-    violations.push(
-      `surfaces/web/ total ${stats.webLines} lines (${stats.webCodeLines} code + ${stats.webCssLines} css) exceeds shrink-only ceiling ${webLimit}`,
+    packageLineSink.push(
+      `surfaces/web/ total ${stats.webLines} lines (${stats.webCodeLines} code + ${stats.webCssLines} css) ` +
+        `exceeds shrink-only ceiling ${webLimit}`,
     );
   }
 
@@ -2599,7 +2605,7 @@ export async function checkStructure(root, { baseRef } = {}) {
   stats.testLayerInversions = testLayers.hits.length;
   for (const hit of testLayers.hits) violations.push(hit);
 
-  return { ok: violations.length === 0, violations, stats };
+  return { ok: violations.length === 0, violations, advisories, stats };
 }
 
 function checkImport({
@@ -2853,12 +2859,12 @@ export async function updateRatchetBaselines(root, { release = false, reopen = [
   // Monotonically shrink lineBudgets (release-only) while keeping max(50, 5%) headroom,
   // so release tightening never recreates the mirror ratchet (ADR-0020). The default
   // semantic-only path must leave this block byte-identical.
-  if (release && !current.lineBudgets) {
+  if (release && current.lineBudgetsMode !== 'advisory' && !current.lineBudgets) {
     violations.push(`cannot update ratchet: missing lineBudgets in ${RATCHET_REL_PATH}`);
   }
   let history;
   if (reopen.length && !release) violations.push('--reopen requires --release');
-  if (release && current.lineBudgets) {
+  if (release && current.lineBudgets && current.lineBudgetsMode !== 'advisory') {
     const actual = {};
     const buckets = [];
     const measure = (group, field, lines, key = field) => {
@@ -3017,6 +3023,10 @@ async function main() {
     const breakdown = groups => Object.entries(groups).sort().map(([name, count]) => `${name}=${count}`).join(' ');
     console.log(`check-structure: views ${viewFiles} files / ${totals(viewLines)}L  ${breakdown(viewLines)}`);
     console.log(`check-structure: host ${totals(hostLayerLines)}L  ${breakdown(hostLayerLines)}`);
+    if (result.advisories?.length) {
+      console.log(`check-structure: advisory (${result.advisories.length})`);
+      for (const advisory of result.advisories) console.log(`  ${advisory}`);
+    }
     console.log(
       `check-structure: OK (${result.stats.kernelFiles} kernel / ${result.stats.kernelLines}L, ` +
       `${result.stats.contractsFiles} contracts / ${result.stats.contractsLines}L, ` +

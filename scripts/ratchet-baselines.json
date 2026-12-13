@@ -1,6 +1,7 @@
 {
   "version": 2,
-  "note": "Shrink-Only Anti-Goodhart Gate v2 baselines (honestly calibrated to Biome lineWidth=140, overlongCodeLines=0, packedStatements=0). Run `pnpm ratchet:down` (node scripts/check-structure.mjs --update-ratchet) after refactoring waves to monotonically ratchet ceilings downward. Never compress lines to game budgets.",
+  "lineBudgetsMode": "advisory",
+  "note": "Anti-Goodhart Gate v2 baselines (ADR-0040: semanticRatchets and per-file caps remain strict blockers; package-level lineBudgets are advisory reference targets under lineBudgetsMode: \"advisory\"). Run `pnpm ratchet:down` (node scripts/check-structure.mjs --update-ratchet) to tighten semantic ratchets. Never compress lines to game budgets.",
   "approvedPackages": {
     "modules": [
       "activity",

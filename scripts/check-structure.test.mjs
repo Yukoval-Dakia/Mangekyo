@@ -1618,3 +1618,82 @@ describe('test-layer inversion gate (MAN-196)', () => {
     expect(packageImport.violations.some(v => v.includes('test-layer inversion modules -> runtime'))).toBe(true);
   });
 });
+
+describe('ADR-0040 advisory package lineBudgetsMode', () => {
+  it('treats package total overruns as advisories while enforcing singleFileMax, ratchets, and release immutability', async () => {
+    const advisoryBaseline = JSON.stringify({
+      version: 2,
+      lineBudgetsMode: 'advisory',
+      lineBudgets: {
+        kernel: 2,
+        packagesContracts: 100,
+        packagesPresentationRuntime: 100,
+        runtimeTotal: 100,
+        surfacesShared: 100,
+        surfacesWeb: 100,
+        singleFileMax: 5,
+        modules: { demo: 2 },
+      },
+      semanticRatchets: { fakeModuleExports: 0 },
+    }, null, 2);
+
+    const overrun = await check({
+      'scripts/ratchet-baselines.json': advisoryBaseline,
+      'kernel/a.ts': 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\n',
+      'modules/demo/package.json': JSON.stringify({ name: '@mangekyo/module-demo' }),
+      'modules/demo/views/v.ts': 'export const x = 1;\nexport const y = 2;\nexport const z = 3;\nexport const w = 4;\n',
+    });
+    expect(overrun.ok).toBe(true);
+    expect(overrun.violations).toEqual([]);
+    expect(overrun.advisories.some(a => a.includes('kernel/ total 4 lines exceeds'))).toBe(true);
+    expect(overrun.advisories.some(a => a.includes('modules/demo/ total 4 lines exceeds'))).toBe(true);
+
+    const fileCapBreach = await check({
+      'scripts/ratchet-baselines.json': advisoryBaseline,
+      'kernel/a.ts': Array(6).fill('export const a = 1;').join('\n'),
+    });
+    expect(fileCapBreach.ok).toBe(false);
+    expect(fileCapBreach.violations.some(v => v.includes('exceeds 5 line limit'))).toBe(true);
+
+    const semanticBreach = await check({
+      'scripts/ratchet-baselines.json': advisoryBaseline,
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: { './facts/thing': './thing.ts' },
+      }),
+      'modules/demo/thing.ts': 'export const thing = 1;\n',
+    });
+    expect(semanticBreach.ok).toBe(false);
+    expect(semanticBreach.violations.some(v => v.includes('ratchet [fakeModuleExports]'))).toBe(true);
+
+    await withTempRepo(
+      {
+        'scripts/ratchet-baselines.json': JSON.stringify({
+          version: 2,
+          lineBudgetsMode: 'advisory',
+          lineBudgets: {
+            kernel: 200,
+            packagesContracts: 100,
+            packagesPresentationRuntime: 100,
+            runtimeTotal: 100,
+            surfacesShared: 100,
+            surfacesWeb: 100,
+            modules: { demo: 150 },
+          },
+          semanticRatchets: { fakeModuleExports: 0 },
+        }, null, 2),
+        'kernel/a.ts': 'export const k = 1;\n',
+        'modules/demo/package.json': JSON.stringify({ name: '@mangekyo/module-demo' }),
+        'modules/demo/views/v.ts': 'export const v = 1;\n',
+      },
+      async root => {
+        const res = await updateRatchetBaselines(root, { release: true });
+        expect(res.ok).toBe(true);
+        expect(res.changed).toBe(false);
+        const persisted = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
+        expect(persisted.lineBudgets.kernel).toBe(200);
+        expect(persisted.lineBudgets.modules.demo).toBe(150);
+      },
+    );
+  });
+});
