@@ -27,6 +27,8 @@ export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
     if (deps.includeExamForecast !== false) get('/api/plan/exam-forecast', () => transparency.examForecast());
     get('/api/research/settings', () => research.read());
     put('/api/research/settings', input => research.configure(input));
+    get('/api/research/overnight-digest', () => transparency.overnightDigest());
+    post('/api/research/overnight-digest/undo', input => transparency.undoOvernight(input));
     if (deps.playbooks) {
       get('/api/research/playbooks/effectiveness', () => deps.playbooks!.read());
       kit.offline('/api/research/playbooks/govern', deps.playbooks.write);

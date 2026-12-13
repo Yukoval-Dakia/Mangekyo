@@ -344,7 +344,7 @@ async function openWeb() {
     memoryManagement: openMemoryManagement(db, activity, companion),
     capturePapers,
     workspace: openWorkspaceAccess(db, activity, content, capture, plan, onStudioFactsChanged),
-    transparency: openTransparency(db, pulseHost, undefined, { gardening: silentGardening.health }),
+    transparency: openTransparency(db, pulseHost, undefined, { gardening: silentGardening.health, carePaused: carePause.paused }),
     routePacks: [
       w3RoutePack(db, workbook.issueBank, { jobs: durableJobs }),
       gardeningRoutePack(db, { carePause, content, learner, companion }),

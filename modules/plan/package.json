@@ -21,6 +21,7 @@
     "./views/exam-score-forecast": "./views/exam-score-forecast.ts",
     "./views/exam-taper": "./views/exam-taper.ts",
     "./views/fire-credit": "./views/fire-credit.ts",
+    "./views/first-week-arc": "./views/first-week-arc.ts",
     "./views/knowledge-graph-motif": "./views/knowledge-graph-motif.ts",
     "./views/knowledge-traversal": "./views/knowledge-traversal.ts",
     "./views/maintenance-policy": "./views/maintenance-policy.ts",
