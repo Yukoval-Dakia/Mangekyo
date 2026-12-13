@@ -12,7 +12,7 @@ import { isImeComposing } from '../ui/ime';
 import { QuestionPresentation, useWorkbookPresentation } from '../workbook-presentation.tsx';
 import type { Resource } from '../workspace.tsx';
 import {
-  ApiError, assessRubric, loadFaultPatterns, loadPaper, loadPreSubmitPitfalls, loadReviewActions, markCorrected,
+  ApiError, assessRubric, loadFaultPatterns, loadPaper, loadPreSubmitPitfalls, loadReviewActions, markCorrected, recheckCritique,
   type FaultPatternWire,
 } from './api.ts';
 import { WorkbookBacktraceReview } from './DualBacktraceDrawer.tsx';
@@ -99,7 +99,7 @@ function WorkbookSession({
   const [reviewReload, reloadReview] = useState(0);
   const [reviewLoad, setReviewLoad] = useState<{ key: string; data?: WorkbookReviewActions; error?: string }>();
   const [focusItemId, setFocusItemId] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<{ kind: 'assess' | 'correct'; itemId: string } | null>(null);
+  const [busyAction, setBusyAction] = useState<{ kind: 'assess' | 'correct' | 'recheck'; itemId: string } | null>(null);
   const [actionError, setActionError] = useState('');
   const [backtraceOpen, setBacktraceOpen] = useState(false);
   const [faultPattern, setFaultPattern] = useState<FaultPatternWire | null>(null);
@@ -562,7 +562,7 @@ function WorkbookSession({
     if (!controller.signal.aborted) applyLoadedPaper(next);
   }
   async function runReviewAction(
-    kind: 'assess' | 'correct', itemId: string, task: () => Promise<void>, onError: (caught: unknown) => string,
+    kind: 'assess' | 'correct' | 'recheck', itemId: string, task: () => Promise<void>, onError: (caught: unknown) => string,
   ) {
     if (!submittedAttempt || busyAction) return;
     setActionError('');
@@ -578,6 +578,16 @@ function WorkbookSession({
         providerBaseUrl: assessmentSettings.baseUrl, ...(route ? { route } : {}),
       }));
     }, caught => formatLearnerError(caught, '批改没有完成。'));
+  };
+  const handleRecheckCritique = (itemId: string, checkId: string, revisedAnswer: string) => {
+    if (!submittedAttempt || !assessmentSettings) return;
+    const route = selectedRoute(assessmentSettings);
+    void runReviewAction('recheck', itemId, async () => {
+      applyLoadedPaper(await recheckCritique(paperId, submittedAttempt.id, {
+        requestId: requestId(), questionId: itemId, checkId, revisedAnswer, consent: 'send-question-answer-rubric',
+        providerBaseUrl: assessmentSettings.baseUrl, ...(route ? { route } : {}),
+      }));
+    }, caught => formatLearnerError(caught, '单点复核没有完成。'));
   };
   const handleCorrect = (itemId: string, attemptRev: number) => {
     if (!submittedAttempt) return;
@@ -654,7 +664,8 @@ function WorkbookSession({
   const currentAssessment = current ? assessmentByQuestion.get(current.id) : undefined;
   const currentCorrected = current ? correctedItemIds.has(current.id) : false;
   const currentAssessEligible = submittedAttempt !== null && current?.kind === 'rubric' && currentFeedback?.answer != null &&
-    (currentAssessment === undefined || currentAssessment.verdict === 'pending') && Boolean(assessmentSettings);
+    (!currentAssessment || (!currentAssessment.critique && currentAssessment.verdict === 'pending')) &&
+    Boolean(assessmentSettings);
   const currentCorrection = submittedAttempt && current && currentFeedback && (currentCorrected || isMistake(currentReviewVerdict)) &&
     currentFeedback.answer != null && correctionItemIds.has(current.id) && typeof submittedAttempt.rev === 'number'
     ? { attemptRev: submittedAttempt.rev, recorded: currentCorrected } : undefined;
@@ -698,6 +709,10 @@ function WorkbookSession({
         attemptId: submittedAttempt.id, attemptRev: submittedAttempt.rev, assessment: currentAssessment,
         assessEligible: currentAssessEligible, assessing: busyAction?.kind === 'assess' && busyAction.itemId === current.id,
         onAssess: currentAssessEligible ? () => handleAssess(current.id) : undefined,
+        onRecheckCritique: currentAssessment?.critique && assessmentSettings
+          ? (checkId: string, revisedAnswer: string) => handleRecheckCritique(current.id, checkId, revisedAnswer)
+          : undefined,
+        critiqueRecheckBusy: busyAction?.kind === 'recheck' && busyAction.itemId === current.id,
         assessmentDestination: assessmentSettings && { model: assessmentSettings.model, baseUrl: assessmentSettings.baseUrl },
         correction: currentCorrection, correctionBusy: busyAction?.kind === 'correct' && busyAction.itemId === current.id,
         onCorrect: currentCorrection ? () => handleCorrect(current.id, currentCorrection.attemptRev) : undefined,
