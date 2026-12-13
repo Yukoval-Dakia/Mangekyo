@@ -469,7 +469,10 @@ export type ReviewErrorCluster = {
   readonly count: number;
   readonly anchors: ReadonlyArray<Readonly<ClusterView['anchors'][number]>>;
 };
-export type WorkbookReviewEntry = ReviewEntry & { readonly recurringErrorCluster?: ReviewErrorCluster };
+export type WorkbookReviewEntry = ReviewEntry & {
+  readonly question?: { readonly title: string };
+  readonly recurringErrorCluster?: ReviewErrorCluster;
+};
 type FormalAssessmentView = Awaited<ReturnType<typeof readWorkbookAssessment>>;
 type WorkbookDetailWithAssessment = Omit<wb.WorkbookDetail, 'attempts'> & {
   inhibitionGraduation?: { itemId: string; text: string; attemptId: string };
@@ -626,7 +629,15 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
     reopen: (_scope, ref) =>
       openFact(authorized, ref.id, ref.mode === 'following' ? { mode: 'following' } : { mode: 'pinned', rev: ref.rev }),
   };
-  return Promise.all(entries.map(async (entry): Promise<WorkbookReviewEntry> => {
+  return Promise.all(entries.map(async (item): Promise<WorkbookReviewEntry> => {
+    const ref = item.sourceRef;
+    const source = ref && await openFact(authorized, k.factId(ref.id), { mode: 'pinned', rev: ref.rev as k.Revision });
+    const question = source && (source.type === 'content.asset' || source.type === workspaceEntryType)
+      ? await resolveSource(tx, {
+          v: 1, fact: { ...ref, type: source.type }, anchor: { kind: 'question', itemId: 'question' },
+        }, { recipient: 'learner' })
+      : undefined;
+    const entry = question?.kind === 'question' ? { ...item, question: { title: question.title } } : item;
     const current = latestByKey.get(`${entry.paperId}/${entry.questionId}`);
     if (!current) return entry;
     const extraHistory = (await preSubmit?.loadHistory?.(tx, scope, k.factId(entry.paperId))) ?? [];
@@ -635,8 +646,8 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
       history: extraHistory.length ? [...extraHistory, ...defaultHistory] : defaultHistory,
     });
     if (!cluster) return entry;
-    const ref = hc.stableId('recurring-error-cluster', current.id, String(current.rev), entry.questionId);
-    return { ...entry, recurringErrorCluster: formatWorkbookErrorCluster(ref, cluster, paperTitles) };
+    const clusterRef = hc.stableId('recurring-error-cluster', current.id, String(current.rev), entry.questionId);
+    return { ...entry, recurringErrorCluster: formatWorkbookErrorCluster(clusterRef, cluster, paperTitles) };
   }));
 }
 

@@ -10,7 +10,7 @@ import { openTextbook } from '../../knowledge/textbook.ts';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { buildCanonicalEvidenceSliceV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { getSession } from '../../companion/sessions.ts';
-import { classroomPrepSkill, isLearnerDay1FirstLesson, prepareClassroomHandout } from '../../research/classroom-prep.ts';
+import { classroomPrepSkill, isLearnerDay1FirstLesson, prepareClassroomHandout } from '../../knowledge/classroom-prep.ts';
 import { executeEditHandoutBlocksTool, openClassrooms } from '../classroom.ts';
 import { hasUnansweredClassroomQuestion, sealedAssessment } from '../sealed-practice.ts';
 

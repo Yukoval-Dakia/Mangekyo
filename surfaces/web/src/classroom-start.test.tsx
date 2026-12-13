@@ -23,6 +23,7 @@ vi.mock('./api', async importOriginal => {
   };
 });
 
+vi.mock('./ClassroomCopilotPane', () => ({ ClassroomCopilotPane: () => null }));
 vi.mock('./today-v2/ExamTaperToday', () => ({ ExamTaperSection: () => null }));
 vi.mock('./today-v2/TodayCoPilotPanel', () => ({ TodayCoPilotPanel: () => null }));
 
@@ -254,4 +255,87 @@ describe('MAN-149 interactive DOM: zero-form classroom launch & 1-click lighter 
     });
     await mounted.unmount();
   });
+});
+
+it.each(['ready', 'pending'])('MAN-270 opens a complete %s handout even without step metadata', async generation => {
+  const prompt = '如果合力为零，冰球的速度会变吗？';
+  apiMock.mockImplementation(async (path: string) => path === '/classrooms/room' ? {
+    id: 'room', rev: 1, topic: '惯性', sessionId: 'session', minutes: 3, status: 'active', steps: [],
+    generation, isDay1FirstLesson: true, activeStepId: null,
+    handout: { version: 2, rev: 1, blocks: [
+      { id: 'a', title: '冰球', kind: 'explanation', markdown: '光滑冰面上的冰球保持速度。', status: 'presented' },
+      { id: 'b', title: '检验', kind: 'question', questionRef: { source: 'inline', id: 'q', rev: 1 },
+        snapshot: { prompt, kind: 'rubric' }, status: 'unpresented' },
+    ] },
+  } : { running: [], recentTools: [], patterns: [], turns: [] });
+  const view = await mountComponent(<ClassroomRoom id="room" />);
+  try {
+    expect(view.container.querySelector('.classroom-progress')).toBeNull();
+    expect(view.container.querySelector('.classroom-handout-pane')?.textContent).toContain(prompt);
+    expect(view.container.querySelector('.classroom-question-input textarea')).not.toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+const rail = '光滑水平导轨间距 L=0.5 m';
+const resistance = '导轨一端接电阻 R=0.4 Ω';
+const stem = rail + '，' + resistance;
+it.each([
+  { question: { title: '磁场中导体棒的运动' }, prompt: stem, expected: '磁场中导体棒的运动' },
+  { question: {}, prompt: stem, expected: rail },
+  { question: {}, prompt: rail + ' ' + resistance, expected: rail + ' ' + resistance },
+  { question: {}, prompt: '已知 f(x, y) = 1,000.5 × (x + y)，求其最大值。', expected: '已知 f(x, y) = 1,000.5 × (x + y)' },
+  { question: {}, prompt: resistance + '。' + rail + '，求电流。', expected: resistance },
+])('MAN-270 uses a readable title and preserves quantities in $expected', async ({ question, prompt, expected }) => {
+  const posts: unknown[] = [];
+  apiMock.mockImplementation(async (path: string, init?: { body?: unknown }) => {
+    if (path === '/review') return [{ title: '物理期末卷', question, prompt }];
+    if (path === '/classrooms') {
+      posts.push(init?.body);
+      return { id: 'room', topic: expected };
+    }
+    return { items: [], templates: [] };
+  });
+  const view = await mountComponent(<ClassroomStart settings={MOCK_SETTINGS} onNavigate={vi.fn()} />);
+  try {
+    await flushMicrotasks(8);
+    const card = view.container.querySelector('.classroom-course-card')!;
+    expect(card.querySelector('h3')?.textContent).toBe(expected);
+    expect(card.textContent).not.toContain('物理期末卷');
+    const launch = [...card.querySelectorAll('button')].find(b => b.textContent === '直接上课')!;
+    await clickElement(launch);
+    expect(posts).toEqual([expect.objectContaining({ topic: expected, ...(expected === prompt ? {} : { rationale: prompt }) })]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+it('MAN-270 allows unconfigured direct start only for the first classroom and blocks follow-up rooms', async () => {
+  const emptySettings = { providers: [], routes: {}, activeProviderId: '' } as never;
+  const mockFor = (history: readonly Record<string, unknown>[]) => apiMock.mockImplementation(async (path: string) => {
+    if (path === '/review') return [{ title: '物理期末卷', question: { title: '磁场中导体棒的运动' }, prompt: stem }];
+    if (path === '/classrooms?limit=20') return { items: history };
+    return { items: [], templates: [] };
+  });
+  mockFor([]);
+  const first = await mountComponent(<ClassroomStart settings={emptySettings} onNavigate={vi.fn()} />);
+  try {
+    await flushMicrotasks(8);
+    const btn = [...first.container.querySelectorAll('button')].find(b => b.textContent === '直接上课') as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+    expect(first.container.textContent).toContain('首课可以先做自查');
+  } finally {
+    await first.unmount();
+  }
+  mockFor([{ id: 'old-room', topic: '旧课', status: 'finished' }]);
+  const followUp = await mountComponent(<ClassroomStart settings={emptySettings} onNavigate={vi.fn()} />);
+  try {
+    await flushMicrotasks(8);
+    const btn = [...followUp.container.querySelectorAll('button')].find(b => b.textContent === '直接上课') as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(followUp.container.textContent).toContain('请先在设置中配置可用模型');
+  } finally {
+    await followUp.unmount();
+  }
 });

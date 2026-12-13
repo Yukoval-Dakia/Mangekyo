@@ -12,7 +12,7 @@ import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge
 import { isModelCompetitionOutput, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
-import { prepareClassroomHandout } from '../classroom-prep.ts';
+import { prepareClassroomHandout } from '../../knowledge/classroom-prep.ts';
 import { FACULTY_CHILD_JOB_KIND, openFacultyOrchestrator, resolveCruiseBudgetUsd } from '../faculty-orchestrator.ts';
 import { createModelCompetitionScheduler, createStudioPreSubmitAuthority } from '../faculty-signals.ts';
 
@@ -204,7 +204,8 @@ describe('real LLM classroom_prep (prepareClassroomHandout)', () => {
     expect(day1Fallback.isDay1FirstLesson).toBe(true);
     expect(day1Fallback.targetMinutes).toBe(3);
     expect(day1Fallback.blocks.map(b => b.kind)).toEqual(['explanation', 'question']);
-    expect(JSON.stringify(day1Fallback.blocks[1])).toContain('明天我会挑一道换了场景的小题');
+    expect(JSON.stringify(day1Fallback.blocks)).toContain('自查');
+    expect(JSON.stringify(day1Fallback.blocks)).not.toContain('明天我会挑一道换了场景的小题');
 
     // Normal lessons keep existing 2-6 block multi-question behavior untouched
     const normal = await prepareClassroomHandout(

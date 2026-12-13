@@ -289,6 +289,9 @@ it(
         await send('activity.saveWorkspaceEntry', 'note', {
           id: id('note'), entry: { kind: 'page', title: '代数笔记', body: '二次方程', tags: [], links: [] }, basis: [],
         });
+        await send('content.saveQuestion', 'square', {
+          id: id('square'), purpose: 'teaching', asset: simpleQuestionAsset('三的平方', '3 * 3 = ?'),
+        });
         await send('content.createKnowledgeEntity', 'cErr', {
           id: id('cErr'), purpose: 'teaching',
           entity: { kind: 'concept', canonicalName: '韦达定理', aliases: [], merged_into: null },
@@ -305,14 +308,15 @@ it(
           const saved = await api('POST', '/api/papers', {
             requestId: 'man70-c3-paper', title: '订正闭环卷',
             questions: [
-              { id: 'q1', kind: 'exact', prompt: '3 * 3 = ?', answers: ['9'], conceptIds: [id('cErr')] },
+              { id: 'q1', kind: 'exact', prompt: '3 * 3 = ?', answers: ['9'], conceptIds: [id('cErr')],
+                sourceQuestionRef: { id: id('square'), rev: 1 } },
               { id: 'q2', kind: 'exact', prompt: '2 + 2 = ?', answers: ['4'], conceptIds: [id('cErr2')] },
             ],
           });
           const paperId = String(saved.body.id);
           const attemptBody = await presentAndSubmit(api, paperId, ['q1', 'q2'], 'man70-c3-att', { q1: '7', q2: '5' });
           expect(await workbook.review()).toContainEqual(expect.objectContaining({
-            paperId, questionId: 'q1', conceptIds: [id('cErr')],
+            paperId, questionId: 'q1', conceptIds: [id('cErr')], title: '订正闭环卷', question: { title: '三的平方' },
           }));
           const attemptId = String((attemptBody.attempts as readonly { id: string }[])[0]!.id);
 

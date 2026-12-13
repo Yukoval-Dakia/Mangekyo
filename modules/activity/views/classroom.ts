@@ -132,24 +132,15 @@ const qBlock = (id: string, title: string, prompt: string, explanation: string, 
 export function buildDegradedHandoutBlocks(
   topic: string, rationale?: string, conceptId?: string, isDay1FirstLesson = false,
 ): Record<string, unknown>[] {
-  const focus = rationale ? `\n\n> 本次聚焦：${rationale}` : '';
+  const focus = rationale ? `\n\n${rationale}` : '';
   const cid = conceptId ? { conceptId } : {};
-  if (isDay1FirstLesson) {
-    return [
-      expBlock('blk-1', `直奔卡点：${topic}`,
-        `### ${topic}\n\n先用一个极简特例点破最容易糊涂的一层纸。${focus}\n\n用你自己的话，一句话顺一遍刚才最关键的判断条件。`, cid),
-      qBlock('blk-2', `同骨架试手：${topic}`,
-        `只做这一道轻量同骨架小题：围绕「${topic}」，直接写出最关键的一步判断。`,
-        `核对要点：抓住「${topic}」成立的关键前提即可。${DAY1_TOMORROW_HOOK}`, cid),
-    ];
-  }
   return [
-    expBlock('blk-1', `核心直觉与条件：${topic}`,
-      `### ${topic}\n\n先抓核心对象与成立条件，再区分最容易混淆的边界情形。${focus}`, cid),
-    expBlock('blk-2', `典型边界与自查：${topic}`,
-      `围绕 **${topic}** 梳理判断路径：1) 确认前提条件是否满足；2) 画出关键对应关系或特例；3) 用反例排除常见误判。`, cid),
-    qBlock('blk-3', `随堂检验：${topic}`,
-      `围绕「${topic}」，请写出最核心的判定条件，并举一个能区分边界的正/反例。`,
-      `核对要点：1) 准确说出「${topic}」成立的关键前提；2) 所举正/反例能清晰击中易错边界。`, cid),
+    expBlock('blk-1', '先对照原题自查',
+      `讲义暂时没准备好，可以先做一次自查。\n\n**${topic}**${focus}\n\n找出一个已知条件，写下它能帮你判断什么。`, cid),
+    ...(!isDay1FirstLesson ? [expBlock('blk-2', '换个条件试试',
+      '把刚才选的条件去掉。原来的判断还能成立吗？找一个例子试着推翻它。', cid)] : []),
+    qBlock(isDay1FirstLesson ? 'blk-2' : 'blk-3', '写下你的判断',
+      `回到「${topic}」，补全这句话：因为已知____，所以能推出____。如果还推不出，缺少什么信息？`,
+      '请对照题目或材料自查：第一空能在原文中找到吗？从第一空到第二空用到了哪条规则？把还没把握的一步标出来。', cid),
   ];
 }

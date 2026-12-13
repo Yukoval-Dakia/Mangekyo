@@ -33,6 +33,7 @@ export function classroomStart(raw: Record<string, unknown>) {
   }
   return {
     topic: boundedText(topic, 300), minutes,
+    ...(raw.rationale === undefined ? {} : { rationale: boundedText(raw.rationale, 320) }),
     ...(currentObject === undefined ? {} : { currentObject: studyCurrentObjectSelection(currentObject) }),
     ...(templateId === undefined ? {} : { studyMethodTemplateId: templateId, studyMethodTemplateVersion: templateVersion as number }),
   };
