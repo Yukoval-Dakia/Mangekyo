@@ -146,3 +146,36 @@ it('MAN-280 有独立观测的薄弱点即使没有订正任务也能进防雷�
   expect(topics('2026-12-05')).toEqual([concept.title]);
   expect(topics('2026-12-08')).toEqual([]);
 });
+
+it('MAN-280 同一题册跨多次作答的待订正题分别按各自作答关联概念', () => {
+  const policy = deriveExamTaper(rules, '2026-12-05')!;
+  const pending = projectPendingCorrectionCandidates([
+    {
+      paperId: 'p-multi', paperRev: 1, attemptId: 'a1', attemptRev: 1,
+      submittedAt: '2026-12-03T08:00:00Z', title: '分次模拟卷',
+      items: [{ itemId: 'q1', outcome: 'incorrect', corrected: false, source: 'attempt', evidenceRef: 'a1@1' }],
+    },
+    {
+      paperId: 'p-multi', paperRev: 1, attemptId: 'a2', attemptRev: 2,
+      submittedAt: '2026-12-04T08:00:00Z', title: '分次模拟卷',
+      items: [{ itemId: 'q2', outcome: 'partial', corrected: false, source: 'rubric', evidenceRef: 'a2@2' }],
+    },
+  ]);
+  expect(pending[0]?.pendingCorrection?.itemAttempts).toEqual([
+    { itemId: 'q1', attemptId: 'a1', attemptRev: 1 },
+    { itemId: 'q2', attemptId: 'a2', attemptRev: 2 },
+  ]);
+  const graph = [
+    { conceptId: 'mech', title: '牛顿运动定律', subject: '物理', state: 'unknown' },
+    { conceptId: 'field', title: '带电粒子在电场中的偏转', subject: '物理', state: 'unknown' },
+  ] as const;
+  const attempts = [
+    { conceptId: 'mech', submission: { id: 'a1', rev: 1 }, itemId: 'q1', outcome: 'incorrect', exposure: 'independent' },
+    { conceptId: 'field', submission: { id: 'a2', rev: 2 }, itemId: 'q2', outcome: 'partial', exposure: 'independent' },
+  ];
+  const review = projectExamReview(policy, pending, [], graph, attempts);
+  expect(review.pocketTopics).toEqual(['牛顿运动定律', '带电粒子在电场中的偏转']);
+  const note = buildSteadyStateNote(review)!;
+  expect(note.lines[1]).toContain('牛顿运动定律');
+  expect(note.lines[1]).toContain('带电粒子在电场中的偏转');
+});

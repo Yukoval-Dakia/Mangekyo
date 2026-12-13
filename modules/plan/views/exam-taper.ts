@@ -71,9 +71,11 @@ export function projectExamReview(
   const pending = candidates.flatMap(candidate => {
     const correction = candidate.pendingCorrection;
     if (!correction || candidate.refused || !candidate.evidence.length || matchesC5Refusal(candidate, refusedTopics)) return [];
-    const linked = (byAttempt.get(correction.attemptId) ?? []).filter(row =>
-      row.submission.rev === correction.attemptRev && row.itemId && correction.itemIds.includes(row.itemId) &&
-      row.exposure === 'independent' && (row.outcome === 'partial' || row.outcome === 'incorrect'));
+    const targets = correction.itemAttempts ??
+      correction.itemIds.map(itemId => ({ itemId, attemptId: correction.attemptId, attemptRev: correction.attemptRev }));
+    const linked = targets.flatMap(target => (byAttempt.get(target.attemptId) ?? []).filter(row =>
+      row.submission.rev === target.attemptRev && row.itemId === target.itemId &&
+      row.exposure === 'independent' && (row.outcome === 'partial' || row.outcome === 'incorrect')));
     if (linked.length) return linked.flatMap(row => titles.get(row.conceptId) ?? []);
     return inScope(policy, candidate.topic) ? [candidate.topic] : [];
   });
