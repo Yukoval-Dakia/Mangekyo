@@ -1,4 +1,5 @@
 import pcmWorkletUrl from './pcm-stream-player?worker&url';
+import { commuteClips, type CommuteMode, type CommuteSegment } from './commute-audio';
 import { openPcmPlayer, pcmMediaType, readPcmFrames } from './pcm-stream-player';
 import { api, apiFetch } from '../api';
 import { withClientLock } from '../offline/client-store';
@@ -212,20 +213,23 @@ function parseEpisode(response: Response): EpisodeManifest | null {
   }
 }
 
-export async function offlineCommuteExpiry(episode: string, generation: string): Promise<number> {
+export async function offlineCommuteExpiry(episode: string, generation: string, mode: CommuteMode = 'recall'): Promise<number> {
   try {
-    return (await savedEpisode(episode, generation))?.manifest.expires ?? 0;
+    const saved = await savedEpisode(episode, generation);
+    if (!saved || (mode === 'listen' && saved.manifest.parts.some(([id]) => id.endsWith(':prompt')))) return 0;
+    return saved.manifest.expires;
   } catch {
     return 0;
   }
 }
 
 async function confirmCommuteSegment(timeZone: string, id: string, text: string, signal: AbortSignal) {
-  const current = await api<{ version: string; segments: { segmentId: string; spokenText: string }[] }>(
+  const current = await api<{ version: string; segments: CommuteSegment[] }>(
     `/today/commute-audio?timeZone=${encodeURIComponent(timeZone)}`,
     { cache: 'no-store', signal },
   );
-  if (current.version !== 'commute-audio@2' || !current.segments.some(segment => segment.segmentId === id && segment.spokenText === text)) {
+  const matches = (clip: CommuteSegment) => clip.segmentId === id && clip.spokenText === text;
+  if (current.version !== 'commute-audio@2' || !current.segments.some(s => matches(s) || commuteClips(s, 'recall').some(matches))) {
     throw new Error('本段内容已变化，请刷新通勤串讲。');
   }
 }
@@ -269,9 +273,10 @@ async function boundedMp3(response: Response, budget: number): Promise<Blob> {
 export async function saveOfflineCommute(
   episode: string,
   timeZone: string,
-  segments: readonly { segmentId: string; spokenText: string }[],
+  segments: readonly CommuteSegment[],
   generation: string,
   signal: AbortSignal,
+  mode: CommuteMode = 'recall',
 ): Promise<void> {
   if (typeof caches === 'undefined' || !globalThis.crypto?.subtle || !segments.length || !validWatermark(generation))
     throw new Error('当前浏览器无法保存本集语音。');
@@ -289,7 +294,7 @@ export async function saveOfflineCommute(
   const blobs: Blob[] = [];
   let remaining = maxEpisode;
   const decoder = new OfflineAudioContext(1, 1, 24_000);
-  for (const { segmentId, spokenText } of segments) {
+  for (const { segmentId, spokenText } of segments.flatMap(segment => commuteClips(segment, mode))) {
     await validate();
     await confirmCommuteSegment(timeZone, segmentId, spokenText, signal);
     const response = await requestAudio(
@@ -341,6 +346,7 @@ export class CloudAudioPlayer {
   private rate = 1;
   private paused = false;
   private carePaused = false;
+  private silence?: { remaining: number; started: number; timer?: number };
 
   setCarePaused(active: boolean): void {
     this.carePaused = active;
@@ -351,14 +357,39 @@ export class CloudAudioPlayer {
     this.complete(this.generation, false);
   }
 
+  // Keep the gap in the same playback lifecycle so another speaker can interrupt it.
+  waitForSilence(ms: number, onEnded: (completed: boolean) => void): void {
+    this.stop();
+    if (this.carePaused) return onEnded(false);
+    this.ended = onEnded;
+    this.silence = { remaining: ms, started: 0 };
+    this.cleanup = this.guardPlayback(observedDeletionWatermark(), this.generation);
+    this.resume();
+  }
+
   pause(): void {
     this.paused = true;
+    const gap = this.silence;
+    if (gap?.timer !== undefined) {
+      window.clearTimeout(gap.timer);
+      delete gap.timer;
+      gap.remaining = Math.max(0, gap.remaining - (performance.now() - gap.started));
+    }
     this.audio?.pause();
     if (this.pcm) void this.context?.suspend().catch(() => {});
   }
 
   resume(): void {
     this.paused = false;
+    const gap = this.silence;
+    if (gap && gap.timer === undefined) {
+      const generation = this.generation;
+      gap.started = performance.now();
+      const timer = window.setTimeout(() => {
+        if (gap.timer === timer && !this.paused) this.complete(generation, true);
+      }, gap.remaining);
+      gap.timer = timer;
+    }
     void this.audio?.play().catch(() => {});
     if (this.pcm) void this.context?.resume().catch(() => {});
   }
@@ -379,6 +410,23 @@ export class CloudAudioPlayer {
     } catch {
       return false;
     }
+  }
+
+  private guardPlayback(watermark: string, generation: number) {
+    const stop = () => this.complete(generation, false);
+    const unsubscribe = subscribeDeletionWatermark(() => {
+      if (observedDeletionWatermark() !== watermark) stop();
+    });
+    const hide = () => {
+      if (document.hidden) stop();
+    };
+    window.addEventListener('pagehide', stop);
+    document.addEventListener('visibilitychange', hide);
+    return () => {
+      window.removeEventListener('pagehide', stop);
+      document.removeEventListener('visibilitychange', hide);
+      unsubscribe();
+    };
   }
 
   async play(
@@ -412,21 +460,12 @@ export class CloudAudioPlayer {
       }
     };
     const timer = window.setInterval(() => void checkCare(), 1000);
-    const unsubscribe = subscribeDeletionWatermark(() => {
-      if (observedDeletionWatermark() !== watermark) stop();
-    });
-    const hide = () => {
-      if (document.hidden) stop();
-    };
-    window.addEventListener('pagehide', stop);
-    document.addEventListener('visibilitychange', hide);
+    const unguard = this.guardPlayback(watermark, generation);
     opts.signal?.addEventListener('abort', stop, { once: true });
     this.cleanup = () => {
       window.clearInterval(timer);
-      window.removeEventListener('pagehide', stop);
-      document.removeEventListener('visibilitychange', hide);
+      unguard();
       opts.signal?.removeEventListener('abort', stop);
-      unsubscribe();
     };
     if (opts.signal?.aborted) {
       stop();
@@ -554,6 +593,8 @@ export class CloudAudioPlayer {
   private complete(generation: number, completed: boolean): void {
     if (generation !== this.generation) return;
     this.generation += 1;
+    if (this.silence) window.clearTimeout(this.silence.timer);
+    delete this.silence;
     const callback = this.ended;
     this.ended = undefined;
     this.cleanup?.();

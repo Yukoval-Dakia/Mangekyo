@@ -25,6 +25,11 @@ export type PocketCheatSheetInput = {
 export type CommuteAudioSegment = {
   readonly segmentId: string; readonly kind: 'intro' | 'crystal_walkthrough' | 'closing'; readonly title: string;
   readonly spokenText: string; readonly estimatedSec: number; readonly sourceFactId?: string; readonly conceptId?: string;
+  readonly retrievalCue?: {
+    readonly promptText: string;
+    readonly pauseSec: number;
+    readonly revealText: string;
+  };
 };
 export type CommuteAudioBriefing = {
   readonly version: 'commute-audio@2'; readonly mode: 'calm_spoken_briefing'; readonly zeroPressure: true;
@@ -241,9 +246,27 @@ main { display: grid; grid-template-columns: repeat(3, 1fr); min-height: 170mm; 
 <main>${cols}</main></div></body></html>`;
 }
 
+function spokenPoint(raw: string) {
+  return verbalizeToSpokenChinese(raw)
+    .replace(/=/g, '等于')
+    .replace(/>/g, '大于')
+    .replace(/</g, '小于')
+    .replace(/\+/g, '加')
+    .replace(/-/g, '减')
+    .split(/[。！？!?；;\n]/, 1)[0]!.trim();
+}
+
+function retrievalCue(question: string, point: string) {
+  return {
+    promptText: verbalizeToSpokenChinese(`${question}？`),
+    pauseSec: 4,
+    revealText: verbalizeToSpokenChinese(`${point}。`),
+  };
+}
+
 const makeSegment = (
   segmentId: string, kind: CommuteAudioSegment['kind'], title: string, rawText: string,
-  extra?: Pick<CommuteAudioSegment, 'sourceFactId' | 'conceptId'>,
+  extra?: Pick<CommuteAudioSegment, 'sourceFactId' | 'conceptId' | 'retrievalCue'>,
 ): CommuteAudioSegment => {
   const spokenText = verbalizeToSpokenChinese(rawText);
   return { segmentId, kind, title, spokenText, estimatedSec: Math.max(15, Math.round(spokenText.length / 3.4)), ...extra };
@@ -253,8 +276,13 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
   const goalPhrase = input.goalText ? `围绕你当前的目标「${verbalizeToSpokenChinese(input.goalText)}」` : '顺着你最近的学习节奏';
   const taperTopics = uniqueTrimmed(input.examTaperTopics?.pocketTopics).map((title, i) => ({
     id: `taper-pocket-${i + 1}`, title, summary: '想一想容易忽略的地方，回忆一个熟悉的检查方法就好',
+    checkpoint: '把题目里的条件逐条对上，少一条就先别套用结论',
   }));
-  const mergedTopics = [...taperTopics, ...(input.weakTopics ?? [])]
+  const weakTopics = (input.weakTopics ?? []).map(topic => ({
+    ...topic,
+    checkpoint: spokenPoint(topic.summary ?? '') || '先对照定义，题目给的条件满足每一条前提，才能用这个结论',
+  }));
+  const mergedTopics = [...taperTopics, ...weakTopics]
     .filter((t, i, arr) => arr.findIndex(x => x.title.trim() === t.title.trim()) === i);
   const seed = [
     input.day, input.goalText ?? '',
@@ -265,25 +293,42 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
   const walkthroughs: CommuteAudioSegment[] = [];
 
   for (const [idx, c] of (input.mistakeCrystals ?? []).slice(0, 3).entries()) {
+    const point = spokenPoint(c.rule);
+    const [context] = point.split(/[，,：:]|先|漏|别忘|需要/, 1);
+    const topic = context && context !== point ? `说到「${context}」` : `想想最近第 ${idx + 1} 个易错点`;
     walkthroughs.push(makeSegment(
       `${episode}:seg-crystal-${idx + 1}`, 'crystal_walkthrough', `错因串讲 ${idx + 1}`,
       `第 ${idx + 1} 段，错因提醒与思路串讲。最近你在这一类题里反复踩过一个细小转折：${c.rule}。在路上不用背完整推导，只要记住一个画面：下次读题看到这个触发条件，先停半秒把前提写稳，再往下迈第一步，就能把最容易白丢的那几分稳稳拿回来。`,
-      c.factId ? { sourceFactId: c.factId } : undefined,
+      {
+        ...(c.factId ? { sourceFactId: c.factId } : {}),
+        retrievalCue: retrievalCue(`${topic}，哪一步最容易漏掉`, point || '先把题目给的条件和结论需要的前提逐一对上'),
+      },
     ));
   }
   for (const [idx, t] of mergedTopics.slice(0, Math.max(0, 4 - walkthroughs.length)).entries()) {
     const cleanTitle = verbalizeToSpokenChinese(t.title);
+    const topic = spokenPoint(t.title) || '这个知识点';
     const summary = t.summary || '先回想它最核心的前提条件，再想想一个最容易混淆的边界例子';
     walkthroughs.push(makeSegment(
       `${episode}:seg-topic-${idx + 1}`, 'crystal_walkthrough', `思路串讲 · ${cleanTitle.slice(0, 18)}`,
       `下一段，轻温习「${cleanTitle}」。${summary}。不用强迫自己默背所有公式，只要在脑海里把它的因果顺序顺一遍：条件怎么进、结论怎么出、哪一步最容易漏条件，就算完成一次很漂亮的通勤预热。`,
-      { conceptId: t.id },
+      {
+        conceptId: t.id,
+        retrievalCue: retrievalCue(`用到「${topic}」时，先要确认什么`, t.checkpoint),
+      },
     ));
   }
   if (!walkthroughs.length) {
+    const topic = spokenPoint(input.activeTopic ?? '') || '今天这节课';
     walkthroughs.push(makeSegment(
       `${episode}:seg-topic-1`, 'crystal_walkthrough', '今日课前轻预热',
       `今天没有积压的急迫错题，我们轻松给${input.activeTopic ? `「${input.activeTopic}」` : '今天要上的那一节课'}做个预热。上课时只要盯住两件事：第一，老师在引入新概念时反复强调的适用条件；第二，第一道例题从已知条件跨向结论的关键转折。带着这两个问题进教室，听课效率就会高很多。`,
+      {
+        retrievalCue: retrievalCue(
+          `听「${topic}」的第一道例题时，最值得留心的是哪一步`,
+          '留心老师用了哪个已知条件，才从这一步推到下一步',
+        ),
+      },
     ));
   }
 

@@ -56,3 +56,35 @@ describe('MAN-59: unified pocket cheat-sheet, [✓]/[?] reconciliation & commute
     expect(() => parsePocketCardMarks([{ code: 'PK-01', topic: '电磁', mark: 'invalid' }])).toThrow(/格式无效/);
   });
 });
+
+describe('MAN-331 通勤串讲的口语回想', () => {
+  it('错因、考前主题、薄弱点和课前预热都有一问一答，开场与收尾仍直读', () => {
+    const day = '2026-12-14';
+    const mixed = buildCommuteAudioBriefing({
+      day,
+      mistakeCrystals: [{ factId: 'm', rule: '开根号时，先确认 $x^2 \\geq 0$。再看别的条件。' }],
+      examTaperTopics: { pocketTopics: ['动能 $E=\\frac{1}{2}mv^2$'] },
+      weakTopics: [{ id: 'w', title: '对数 $\\log x$', summary: '真数 $x>0$。底数也有要求。' }],
+    });
+    const warmup = buildCommuteAudioBriefing({ day, activeTopic: '二次函数 $y=x^2$' });
+    const segments = [...mixed.segments, ...warmup.segments];
+    expect(segments.filter(s => s.kind === 'crystal_walkthrough')).toHaveLength(4);
+    for (const { kind, retrievalCue, spokenText } of segments) {
+      expect(spokenText).not.toMatch(/[$\\^{}]/);
+      if (kind !== 'crystal_walkthrough') {
+        expect(retrievalCue).toBeUndefined();
+        continue;
+      }
+      expect(retrievalCue?.pauseSec).toBe(4);
+      expect(retrievalCue?.promptText).toMatch(/^[^。？！]+？$/);
+      expect(retrievalCue?.revealText).toMatch(/^[^。？！]+。$/);
+      expect(retrievalCue?.promptText).not.toMatch(/[$\\^{}=<>]/);
+      expect(retrievalCue?.revealText).not.toMatch(/[$\\^{}=<>]/);
+    }
+    expect(mixed.segments[1]?.retrievalCue?.promptText).toContain('开根号');
+    expect(mixed.segments[1]?.retrievalCue?.revealText).toContain('的平方');
+    expect(mixed.segments[3]?.retrievalCue?.revealText).toBe('真数 x大于0。');
+    expect(mixed.segments[3]?.spokenText).toContain('底数也有要求');
+    expect(warmup.segments[1]?.retrievalCue?.promptText).toContain('二次函数');
+  });
+});
