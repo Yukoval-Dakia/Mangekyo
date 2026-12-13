@@ -128,6 +128,28 @@ it('prefers mkx, falls back to V2 and keeps independent formulas, checks, pinned
   }
 });
 
+it('MAN-308 preserves bodyless contrast rows from model JSON through the page command', async () => {
+  const concept = { id: stableId('man308-induction'), title: '电磁感应' };
+  const context = { topic: concept.title, concept };
+  const draft = TextbookAuthorSkill.parse({
+    title: concept.title, summary: '安培力与电流的方向', sections: [
+      { kind: 'overview', heading: '回路', body: '闭合纯电阻回路中的导体棒向右运动。' },
+      {
+        kind: 'pitfall', heading: '安培力的方向', trigger: '只反转磁场', misconception: '电流反向，力就反向',
+        whyWrong: '忽略了磁场也在反向', criterion: ['确定电流方向', '结合磁场方向判断安培力'],
+      },
+    ],
+  }, '', { mode: 'full', context });
+  const result = await buildAuthoredTextbookCommands({ requestId: 'man308-build', context, draft });
+  const page = parseTextbookPage(result.commands[0]!.input.page);
+  expect(page.blocks.at(-1)).toMatchObject({
+    id: 'section-2-callout', body: { kind: 'text', text: [
+      '> [!pitfall] 安培力的方向', '> 触发：只反转磁场', '> 误区：电流反向，力就反向',
+      '> 原因：忽略了磁场也在反向', '> 核对：确定电流方向', '> 核对：结合磁场方向判断安培力',
+    ].join('\n') },
+  });
+});
+
 describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
   it('sanitizes Living Textbook 2.0 sections, validates GenUI 3.0 interaction, and builds callout + native interaction blocks', async () => {
     const allowed = new Set(['01KFS4AAA00000000000000001', '01KFS4AAA00000000000000002']);

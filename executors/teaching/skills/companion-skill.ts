@@ -10,7 +10,8 @@ import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { forwardProgress, mapAgentErrorToTeachingError } from '../authoring-shared.ts';
 import {
-  buildCompanionSpecs, planCompanionTurn, collectToolCitations, companionRecallCitations, ledgerFromRunEffect, mergeTeachingCraft,
+  buildCompanionSpecs, companionSynonyms, planCompanionTurn, collectToolCitations, companionRecallCitations,
+  ledgerFromRunEffect, mergeTeachingCraft,
   type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle,
   type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
@@ -143,7 +144,7 @@ export async function runCompanionAgent(
       const insertAt = messages.findIndex(m => m.role !== 'system');
       messages.splice(insertAt === -1 ? messages.length : insertAt, 0, { role: 'system', content: companionSchoolCopilotGuidance });
     }
-    const { specs, residentHints } = await buildCompanionSpecs({
+    const built = await buildCompanionSpecs({
       ...options,
       connections,
       getPrivateSources: () => messages.flatMap(m => (typeof m.content === 'string' && m.role !== 'system' ? [m.content] : [])),
@@ -153,9 +154,12 @@ export async function runCompanionAgent(
         if (delivery) deliveries.set(callId, delivery);
       },
     });
+    const { specs, residentHints } = built;
+    const skills = built.skills ?? options.skillRegistry;
     // Preserve the advertised tool schemas and cache key, but never execute a tool for a micro-check.
     const registry = new ToolRegistry({
-      specs: options.probeOnly ? specs.map(spec => ({
+      synonyms: companionSynonyms,
+      specs: options.probeOnly ? [...specs, ...skills?.createTools() ?? []].map(spec => ({
         ...spec, execute: async () => ({ isError: true, content: '只需一句话，不使用工具。', summary: '未调用工具' }),
       })) : specs,
       toolSurface: {
@@ -174,10 +178,14 @@ export async function runCompanionAgent(
       { message: string; reportedModel?: string; usage?: CompletionUsage; trace?: string[]; completion?: 'receipts_only' }
     > = {
       id: 'companion',
-      hooks: { beforeToolCall: mountGuard.beforeToolCall },
+      ...(skills && !options.probeOnly ? { skills } : {}),
+      hooks: {
+        beforeToolCall: mountGuard.beforeToolCall,
+        afterModelCall: ({ telemetry }) => options.onRound?.(telemetry),
+      },
       transformToolResult: mountGuard.transformToolResult,
       cacheTtl: '1h',
-      ...(workspace || options.learningTools ? AgentBudgets.companionFull : AgentBudgets.companionBrief),
+      ...(workspace || options.learningTools ? AgentBudgets.full : AgentBudgets.brief),
       ...(toolCallBudget !== undefined ? { toolCallBudget, maxRounds: Math.floor(toolCallBudget) + 1 } : {}),
       ...(options.maxCompletionTokens !== undefined ? { maxTokens: options.maxCompletionTokens } : {}),
       verifyModelFamily: true,

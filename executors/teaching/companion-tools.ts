@@ -1,3 +1,4 @@
+import { teachingToolResult } from './tool-result.ts';
 import { createHash } from 'node:crypto';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
@@ -31,12 +32,14 @@ import { pinPublicSearchArgs } from './tool-input.ts';
 import { learningToolError } from './tool-error.ts';
 import type { TurnWorkspaceWitness } from './turn-witness.ts';
 import {
-  editHandoutBlocksTool, retrieveMemoryDefinition, workspaceDefinitions, type ReceiveStudyImage, type WorkspaceTools,
+  editHandoutBlocksTool, retrieveMemoryDefinition, workspaceDefinitions, workspaceToolResult,
+  type ReceiveStudyImage, type WorkspaceTools,
 } from './workspace-tools.ts';
 
 export type CompanionMessage = { role: 'user' | 'assistant'; content: string };
 export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   turnId?: string;
+  onRound?: (telemetry: import('@mangekyo/contracts/agent-harness').AgentRoundTelemetry) => void;
   learningTools?: LearningTools;
   offerDirective?: Parameters<typeof standingDirectiveSpec>[0];
   beliefTools?: boolean;
@@ -191,6 +194,17 @@ const dynamicSummaries: Record<string, (a: Record<string, unknown>, o: string) =
 const summarise = (name: string, args: Record<string, unknown>, output: string) =>
   staticSummaries[name] ?? dynamicSummaries[name]?.(args, output) ?? toolDisplayLabel(name);
 
+export const companionSynonyms: readonly (readonly string[])[] = [
+  ['搜索', '检索', '联网', '网页', '查找', 'search', 'web', 'exa', 'internet', 'lookup'],
+  ['笔记', '文档', '页面', 'external', 'page', 'doc', 'docs', 'note', 'notes'],
+  ['计算', '验算', '代码', '程序', 'python', 'calc', 'calculation', 'math', 'code', 'compute'],
+  ['记忆', '偏好', '记住', 'memory', 'belief', 'preference', 'remember'],
+  ['教材', '讲义', '课本', 'textbook', 'page', 'lesson'],
+  ['题目', '出题', '练习', '试卷', 'question', 'paper', 'quiz', 'exercise'],
+  ['图谱', '概念', '关系', '知识边', 'graph', 'concept', 'edge', 'relation'],
+  ['日程', '考试', '计划', '日历', 'schedule', 'exam', 'plan', 'calendar'],
+];
+
 export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
   const { model } = profileFor(cfg.provider);
   const endpoint = providerEndpoint(cfg.provider);
@@ -243,9 +257,10 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     summary: string,
     extra?: { delivery?: DeliveredToolRange; image?: Parameters<ReceiveStudyImage>[0] },
   ) => {
-    const pub = ctx.archive.publish(name, ctx.step, content);
-    cfg.onResultMeta(ctx.callId, name, false, pub.content, pub.preview, extra?.delivery);
-    return { ...pub, summary, ...(extra?.image ? { image: extra.image } : {}) };
+    const meta = { summary, ...(extra?.image ? { image: extra.image } : {}) };
+    const pub = teachingToolResult(content, meta, { archive: ctx.archive, name, step: ctx.step });
+    cfg.onResultMeta(ctx.callId, name, pub.isError, pub.content, pub.preview, pub.isError ? undefined : extra?.delivery);
+    return pub;
   };
 
   // createMcpToolSpecs emits specs in exact flattened server-tools iteration order (prefix truncation only),
@@ -327,7 +342,7 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
         if (await publicQueryRejected(name, args, ctx.step)) {
           const content = JSON.stringify(learningToolError('invalid_args', 'query', '请改用去个人化的公开知识关键词。'));
           cfg.onResultMeta(ctx.callId, name, true, content);
-          return { content, summary: '公开检索 · 查询未发送', isError: true };
+          return teachingToolResult(content, { summary: '公开检索 · 查询未发送' });
         }
         if (name === 'read_file' || name === 'write_file') {
           const v = await tools!.execute(name, args);
@@ -365,10 +380,10 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     const learningSpecs = buildLearningToolSpecs(cfg.learningTools, model, (callId, out) => {
       cfg.onResultMeta(callId, 'learning', Boolean(out.isError), '', out.preview, out.delivery);
     });
-    const skillSpecs = (cfg.skillRegistry ?? DEFAULT_TEACHING_SKILL_REGISTRY).createTools();
     return {
+      skills: cfg.skillRegistry ?? DEFAULT_TEACHING_SKILL_REGISTRY,
       specs: [
-        ...learningSpecs, ...draftSpecs, ...skillSpecs, ...handoutSpec, ...builtinSpecs.filter(s => s.name === 'exa_search'), ...mcpSpecs,
+        ...learningSpecs, ...draftSpecs, ...handoutSpec, ...builtinSpecs.filter(s => s.name === 'exa_search'), ...mcpSpecs,
       ],
       residentHints: residentTaskHints,
     };
@@ -407,7 +422,10 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
           const adapted = adaptWorkspaceResult(output, name, 'workspace-v2');
           if (!adapted.ok || adapted.warnings?.length) output = JSON.stringify(adapted);
         }
-        return publishTool(ctx, name, output, summarise(name, args, output), image ? { image } : undefined);
+        const summary = summarise(name, args, output);
+        const result = workspaceToolResult(output, summary, { archive: ctx.archive, name, step: ctx.step }, image);
+        cfg.onResultMeta(ctx.callId, name, result.isError, result.content, result.preview);
+        return result;
       },
     ),
   );

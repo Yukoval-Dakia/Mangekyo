@@ -1,5 +1,4 @@
-import { teachingSkillBody } from '../skill-content.ts';
-import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/presentation-runtime/micro-canvas-kit';
+import { teachingSkillBody, teachingSkillSections } from '../skill-content.ts';
 import { cleanText, isRecord, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
 
@@ -19,7 +18,8 @@ export type RepresentationResearchPlan = Readonly<{
 const cleanList = (raw: unknown, maxLen: number, maxItems: number) =>
   Array.isArray(raw) ? raw.map(v => cleanText(v, maxLen)).filter(Boolean).slice(0, maxItems) : [];
 
-const sysPrompt = teachingSkillBody('faculty-representation-research-skill').replace('{{genui}}', () => GENUI_CAPABILITY_REFERENCE);
+const sysPrompt = teachingSkillBody('faculty-representation-research-skill')
+  .replace('{{genui}}', () => teachingSkillSections('textbook-author-skill')('mkx'));
 
 export const facultyRepresentationResearchSkill: StructuredSkillSpec<RepresentationResearchInput, RepresentationResearchPlan> = {
   id: 'faculty-representation-research-v1',

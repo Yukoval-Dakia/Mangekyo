@@ -109,3 +109,9 @@ export async function withLearnerDatabase(learner: string, run: (db: Db) => Prom
     await db.close();
   }
 }
+
+/** A separate pool pointing at the same disposable schema, for process handoff tests. */
+export async function independentPgConnection(db: Db) {
+  const { rows } = await db.query<{ schema: string }>('SELECT current_schema() AS schema');
+  return createPgDb(new pg.Pool({ connectionString: testDatabaseUrl, max: 1 }), { schema: rows[0]!.schema });
+}

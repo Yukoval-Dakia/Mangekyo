@@ -40,7 +40,11 @@ const CALC_BINDING_RE = /\n?<!--\s*calcBinding:[^>]*-->/g;
 const INLINE_PIN_RE = /\[pin:([^\]]+)\]/u;
 const STRIP_PIN_RE = /\[pin:[^\]]+\]\s*/gu;
 const CALLOUT_HEAD_RE = /^>\s*\[!(intuition|example|pitfall|check)\][ \t]*(.*)$/i;
-const PITFALL_ROW_RE = /^(?:[-*•]\s*)?(触发|误区|陷阱|核对)[：:]\s*(.+)$/;
+const PITFALL_ROLES: Readonly<Record<string, string>> = {
+  触发: 'trigger', 误区: 'misconception', 陷阱: 'misconception', 原因: 'reason', 本质原因: 'reason',
+  判据: 'criterion', 正解: 'criterion', 正确判据: 'criterion', 核对: 'criterion', 核查: 'criterion',
+};
+const PITFALL_ROW_RE = new RegExp(`^(?:[-*•]\\s*)?(${Object.keys(PITFALL_ROLES).join('|')})\\s*[：:]\\s*(.+)$`);
 const STEP_SPLIT_RE = /^(?:---step---\s*(.*)|#{2,4}\s*(第\s*[0-9一二三四五六七八九十]+\s*步.*)|\[!step\][ \t]*(.*))$/i;
 const CHECK_OPT_RE = /^[-*+]\s*\[([ xX✓])\]\s*(.+)$/;
 const CHECK_EXPLAIN_RE = /^(?:\*\*)?(?:解析|要点|答案)(?:\*\*)?[：:]\s*(.*)$/;
@@ -143,7 +147,10 @@ function PedagogicalCalloutView({ callout }: { readonly callout: PedagogicalCall
       {callout.body && <div className="tb-callout-body"><MathText text={callout.body} /></div>}
       {callout.pitfallRows && (
         <dl className="tb-pitfall-rows">{callout.pitfallRows.map((row, idx) => (
-          <div key={idx} className="tb-pitfall-row"><dt>{row.label}</dt><dd><MathText text={row.value} /></dd></div>
+          <div key={idx} className="tb-pitfall-row" data-role={PITFALL_ROLES[row.label]}>
+            <dt>{row.label}</dt>
+            <dd><MathText text={row.value} /></dd>
+          </div>
         ))}</dl>
       )}
       {callout.kind === 'example' && steps.length > 0 && (

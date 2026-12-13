@@ -1,3 +1,4 @@
+export { createAgentCheckpointStore, ensureAgentCheckpoints } from './agent-checkpoints.ts';
 // Host-only kernel runtime barrel (ADR-0018, ADR-0027): explicit named exports only.
 // Every name below is imported by runtime/host; never reintroduce `export *` here.
 export {

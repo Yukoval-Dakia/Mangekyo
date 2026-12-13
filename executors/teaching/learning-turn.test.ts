@@ -19,7 +19,7 @@ import { hasDockerImage } from './test/docker.ts';
 
 const names = ['search_learning', 'open_learning', 'read_context', 'find_tools', 'save_page', 'save_question',
   'save_belief', 'save_edge', 'manage_activity', 'run_sandbox', 'open_tool_result'];
-const companionNames = [...names, 'read_skill', 'read_skill_resource', 'call_discovered_tool'];
+const companionNames = [...names, 'call_discovered_tool', 'read_skill', 'read_skill_resource'];
 const evidence = { id: '01M7WXCJFCDRQA3J4WW4HKBB2W', rev: 1, accessEpoch: '0', anchor: 'q1', excerpt: '2/5', direction: 'support' };
 const hypothesis = { category: 'hypothesis', action: 'remember', scope: 'general', text: '可能把分母相加', evidence_refs: [evidence] };
 const discoverable = ['external_source_read', 'save_method_template', 'query_learner_model'];
@@ -408,4 +408,14 @@ it('injects school-copilot natural-intent guidance and supports manage_activity 
   expect((await discoverableTurn.registry.findTools('manage_activity')).matchedNames).toEqual(['manage_activity']);
   expect((await discoverableTurn.registry.findTools('校内作业核销')).matchedNames).toContain('manage_activity');
   expect((await discoverableTurn.registry.findTools('过载缺课保护')).matchedNames).toContain('manage_activity');
+});
+
+it('records successfully activated companion skills through the runner on the matching round', async () => {
+  const activated: string[][] = [];
+  provider((_, round) => round === 0 ? [['read_skill', { name: 'companion' }]] : undefined);
+  await runCompanionAgent([{ role: 'user', content: '举个例子。' }], {
+    ...deps, learningTools: binding(async () => ({ ok: true, data: {} })),
+    onRound: telemetry => activated.push([...(telemetry.activatedSkills ?? [])]),
+  });
+  expect(activated).toEqual([['companion'], []]);
 });

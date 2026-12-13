@@ -1,3 +1,4 @@
+import { createAgentCheckpointStore } from '@mangekyo/kernel/host-api';
 import { afterEach, beforeEach, expect } from 'vitest';
 import { globalTurnSteeringRegistry } from '@mangekyo/executor-agent-platform';
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
@@ -184,6 +185,39 @@ studioPgTest('lists cross-device classrooms via GET /api/classrooms and cancels 
     expect(cancelled.body.session.turns[0]?.message).toContain('根据牛顿第二定律 $F=ma$');
     const cancelledAgain = await api('POST', `/api/sessions/${turnId}/cancel`, {});
     expect(cancelledAgain).toMatchObject({ status: 200, body: { cancelled: false } });
+  } finally {
+    await close();
+  }
+});
+
+studioPgTest('free text starts a new turn after suspension and page exit releases only the specified interaction', async db => {
+  const [activity] = await loadStudioTestModules('activity');
+  access(false);
+  await prepareTurnStreamTable(db);
+  const studio = await openStudio(db, activity);
+  const { origin, close } = await startStudioHttp(db, {}, { sessions: studio });
+  const api = studioJsonApi<Record<string, string>>(origin);
+  try {
+    const first = await studio.start('companion', 'suspend-first', '请讲解。');
+    const store = createAgentCheckpointStore(db, studioLearner, first.id);
+    const suspend = async (turnId: string) => {
+      const turn = { agentId: 'companion', turnId };
+      await store.begin(turn);
+      await store.save({ ...turn, sessionId: first.id, id: 'ref' }, { question: 'choice' });
+    };
+    await suspend(first.id);
+    const next = await api('POST', `/api/sessions/${first.id}/answers`, {
+      requestId: 'topic-change', parentId: first.id, answer: '换个话题。',
+    });
+    expect(next.status).toBe(202);
+    expect(next.body.currentTurnId).not.toBe(first.id);
+    expect(await store.status(first.id)).toBe('abandoned');
+    const second = next.body.currentTurnId!;
+    await suspend(second);
+    const exit = (turnId: string) => api('POST', `/api/sessions/${first.id}/abandon`, { turnId });
+    expect((await exit(first.id)).body).toMatchObject({ abandoned: false });
+    expect((await exit(second)).body).toMatchObject({ abandoned: true });
+    expect(await store.status(second)).toBe('abandoned');
   } finally {
     await close();
   }

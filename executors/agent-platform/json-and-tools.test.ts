@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   cleanBody,
@@ -58,6 +59,7 @@ describe('@mangekyo/executor-agent-platform JsonRepair, ToolRegistry & PromptCom
 
   it('discovers tools via BM25 + bilingual synonyms + Qwen3 vector RRF with lexical fallback', async () => {
     const registry = new ToolRegistry({
+      synonyms: [['考试', 'exam'], ['验算', 'verification']],
       embedTexts: async (texts, inputType) => {
         if (inputType === 'query') return [[1, 0, 0]];
         return texts.map(t => (t.includes('python') ? [0.95, 0.05, 0] : [0, 1, 0]));
@@ -199,4 +201,13 @@ describe('@mangekyo/executor-agent-platform JsonRepair, ToolRegistry & PromptCom
       properties: { query: { type: 'string', minLength: 1, maxLength: 500 } },
     });
   });
+});
+
+it('keeps unfrozen platform production code free of hardcoded Chinese and teaching tool names', () => {
+  const dir = new URL('.', import.meta.url);
+  for (const file of readdirSync(dir).filter(name => name.endsWith('.ts') && !name.endsWith('.test.ts'))) {
+    // The existing localized prompt composer is pinned byte-for-byte by check:contracts.
+    if (file === 'prompt-composer.ts') continue;
+    expect(readFileSync(new URL(file, dir), 'utf8'), file).not.toMatch(/\p{Script=Han}|save_belief|manage_activity|mount_artifact/u);
+  }
 });

@@ -34,14 +34,21 @@ export type AuthoredTextbookSection = {
   readonly mkx?: Omit<Extract<TextbookBlockBody, { kind: 'mkx' }>, 'kind'>;
   readonly questionId?: string;
   readonly heading: string;
-  readonly kind:
-    | 'overview' | 'intuition' | 'explanation' | 'formula' | 'interactive'
-    | 'pitfall' | 'example' | 'check' | 'checklist' | 'summary';
-  readonly body: string; readonly latex?: string; readonly bullets?: readonly string[];
+  readonly latex?: string; readonly bullets?: readonly string[];
   readonly table?: readonly (readonly string[])[]; readonly steps?: readonly string[];
   readonly options?: readonly { readonly text: string; readonly correct?: boolean }[];
   readonly explanation?: string; readonly interaction?: Record<string, unknown>; readonly sourceIds?: readonly string[];
-};
+} & ({
+  readonly kind: 'pitfall';
+  readonly body?: string;
+  readonly trigger?: string;
+  readonly misconception?: string;
+  readonly whyWrong?: string;
+  readonly criterion?: string | readonly string[];
+} | {
+  readonly kind: 'overview' | 'intuition' | 'explanation' | 'formula' | 'interactive' | 'example' | 'check' | 'checklist' | 'summary';
+  readonly body: string;
+});
 export type AuthoredTextbookDraftInput = {
   readonly mode: 'full' | 'cheatsheet'; readonly title: string; readonly summary?: string; readonly tags?: readonly string[];
   readonly sourceIds?: readonly string[]; readonly sections?: readonly AuthoredTextbookSection[];
@@ -177,6 +184,23 @@ function tableRows(table: NonNullable<AuthoredTextbookSection['table']>) {
   return table.map(row => [...row.map((c: string) => c.trim()), ...Array.from({ length: width - row.length }, () => '')]);
 }
 
+function pitfallLines(section: Extract<AuthoredTextbookSection, { kind: 'pitfall' }>, bullets: readonly string[]) {
+  const lines: string[] = [];
+  if (section.body !== undefined && (typeof section.body !== 'string' || section.body.trim())) {
+    lines.push(clean(section.body, '章节正文'));
+  }
+  const add = (label: string, value?: string) => {
+    if (value !== undefined) lines.push(`${label}：${clean(value, label).replace(/[\r\n]+/g, ' ')}`);
+  };
+  add('触发', section.trigger);
+  add('误区', section.misconception);
+  add('原因', section.whyWrong);
+  if (typeof section.criterion === 'string') add('核对', section.criterion);
+  else for (const rule of cleanList(section.criterion, '正确判据', 2)) add('核对', rule);
+  if (!lines.length && !bullets.length) invalid('易错点缺少判断或对照行。');
+  return [...new Set([...lines, ...bullets])];
+}
+
 function sectionBlocks(
   section: AuthoredTextbookSection, index: number, witnesses: readonly NormalizedWitness[], learner?: LearnerId,
 ): TextbookBlock[] {
@@ -195,7 +219,7 @@ function sectionBlocks(
   } else if (section.kind === 'intuition') {
     blocks.push(calloutBlock(`${prefix}-callout`, 'intuition', heading, [clean(section.body, '章节正文')]));
   } else if (section.kind === 'pitfall') {
-    blocks.push(calloutBlock(`${prefix}-callout`, 'pitfall', heading, [clean(section.body, '章节正文'), ...bullets]));
+    blocks.push(calloutBlock(`${prefix}-callout`, 'pitfall', heading, pitfallLines(section, bullets)));
   } else if (section.kind === 'example' && steps.length) {
     const body = clean(section.body, '章节正文');
     blocks.push(calloutBlock(`${prefix}-callout`, 'example', heading, [body, ...steps.flatMap(s => ['---step---', s])]));

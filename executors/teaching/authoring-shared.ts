@@ -72,7 +72,8 @@ export function mapAgentErrorToTeachingError(error: unknown): Error {
       : error.code === 'model_unavailable' ? 'provider_unavailable'
         : error.code === 'timeout' || error.code === 'aborted' ? 'provider_timeout'
           : error.code === 'budget_exceeded' ? 'evidence_limit' : 'provider_response';
-    return new TeachingError(code, error.message);
+    const message = error.code === 'timeout' && !error.cause ? '本轮教学用时已达上限。' : error.message;
+    return new TeachingError(code, message);
   }
   return error instanceof Error ? error : new TeachingError('provider_response', '模型请求失败。');
 }

@@ -1,3 +1,4 @@
+import { teachingToolResult } from './tool-result.ts';
 import { defineToolSpec, type ToolSpec } from '@mangekyo/executor-agent-platform';
 import { resolveCodeSandboxImage, runDockerCommand } from '@mangekyo/executor-code-sandbox';
 import { callStatelessMcpTool, McpTransportError } from '@mangekyo/executor-connectors';
@@ -421,8 +422,7 @@ export function buildSearchSpecs(opts: {
     ...(opts.summarizeResult ? { summarizeResult: (a: Record<string, unknown>, o: string) => opts.summarizeResult!(name, a, o) } : {}),
     async execute(args, ctx) {
       const out = await study.execute(name, pinPublicSearchArgs(name, args, opts.pinnedQuery));
-      const raw = typeof out === 'string' ? out : JSON.stringify(out);
-      return opts.publishArchive ? ctx.archive.publish(name, ctx.step, raw) : raw;
+      return teachingToolResult(out, {}, opts.publishArchive ? { archive: ctx.archive, name, step: ctx.step } : undefined);
     },
   })];
 }

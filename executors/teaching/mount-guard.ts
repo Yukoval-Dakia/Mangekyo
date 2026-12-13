@@ -7,9 +7,6 @@ const clip = (value: unknown, fallback: string, limit = 160) =>
   typeof value === 'string' && value.trim() ? value.trim().slice(0, limit) : fallback;
 
 function isMount(name: string, args: Record<string, unknown>) {
-  if (name === 'call_discovered_tool') {
-    return args.tool === mount || (args.tool === 'manage_activity' && isRecord(args.arguments) && args.arguments.action === mount);
-  }
   return name === mount || (name === 'manage_activity' && args.action === mount);
 }
 

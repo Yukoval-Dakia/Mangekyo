@@ -26,7 +26,7 @@ it('MAN-277 returns the exact lint location once and shares the hard stop with t
   };
   const execute = vi.fn<LearningTools['execute']>(async name => adaptWorkspaceResult(JSON.stringify(error), name));
   const learningTools: LearningTools = {
-    definitions: learningHostDefinitions(false, ['tutoring'], tool), execute, writes: () => [], writeKeys: () => [],
+    definitions: learningHostDefinitions(false, ['tutoring'], tool), execute, writes: () => [], writeKeys: name => [name],
     preparePython: async () => ({ ok: true, values: [] }), authorizeHandles: async () => ({ ok: true }),
   };
   mockChat((body, round) => {

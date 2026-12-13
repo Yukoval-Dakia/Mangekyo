@@ -62,7 +62,7 @@ function messageTokens(msg: ContextMessageLike): number {
 }
 
 const sumTokens = (msgs: readonly ContextMessageLike[]) => msgs.reduce((sum, m) => sum + messageTokens(m), 0);
-const toolCompactStub = (label: string, len: number) => `[较早工具输出已折叠 · ${label} · 原约 ${len} 字；如需细节可重新调用读取]`;
+const toolCompactStub = (label: string, len: number) => `[Earlier output folded · ${label} · ${len} chars. Call again for details.]`;
 
 function headEndOf(messages: readonly ContextMessageLike[]): number {
   let i = 0;
@@ -83,16 +83,17 @@ function findKeepFrom(messages: readonly ContextMessageLike[], start: number, ke
 }
 
 function truncateToolContent(text: string, label: string, maxTokens: number): string {
-  const tiny = '[已折叠]', short = `[已折叠 · ${label} · ${text.length}字]`, compact = toolCompactStub(label, text.length);
+  const tiny = '[Folded]', short = `[Folded · ${label} · ${text.length} chars]`, compact = toolCompactStub(label, text.length);
   if (maxTokens <= 16 || maxTokens < estimateTokens(short)) return tiny;
   if (maxTokens < estimateTokens(compact)) return short;
   if (maxTokens <= estimateTokens(compact) + 8) return compact;
-  const header = `[工具输出过长已截断 · ${label} · 原约 ${text.length} 字]\n`;
+  const header = `[Truncated · ${label} · ${text.length} chars]\n`;
   let keepChars = Math.max(40, Math.floor(maxTokens * 2.5));
   for (let attempt = 0; attempt < 12; attempt += 1) {
     if (keepChars >= text.length) return text;
     const headLen = Math.ceil(keepChars * 0.6), tailLen = Math.floor(keepChars * 0.4);
-    const candidate = `${header}${text.slice(0, headLen)}\n…[已省略 ${Math.max(0, text.length - headLen - tailLen)} 字]…\n${text.slice(text.length - tailLen)}`;
+    const omitted = Math.max(0, text.length - headLen - tailLen);
+    const candidate = `${header}${text.slice(0, headLen)}\n…[${omitted} chars omitted]…\n${text.slice(text.length - tailLen)}`;
     if (estimateTokens(candidate) <= maxTokens) return candidate;
     if (keepChars <= 40) break;
     keepChars = Math.max(40, Math.floor(keepChars * 0.65));
@@ -162,7 +163,7 @@ export async function manageCommittedContextWindow<T extends ContextMessageLike>
     const maxSummaryTokens = summaryBudgetTokens(messages, headEnd, budget.autoCompactTokenLimit);
     const llmText = options.compactor ? await options.compactor(toFold, maxSummaryTokens).catch(() => null) : null;
     const summary = llmText?.trim()
-      ? `[上下文自动压缩摘要 · 已提交结构化检查点]\n${llmText.trim()}`
+      ? `[Committed context summary]\n${llmText.trim()}`
       : buildDeterministicCompactionSummary(toFold, Math.max(80, Math.floor(maxSummaryTokens / 1.5)));
     checkpoint = { compactedCount: keepFromRaw - headEnd, summary, committedAtRound: options.round, strategy: llmText?.trim() ? 'llm' : 'deterministic' };
     working = applyCompactionCheckpoint(messages, checkpoint);
