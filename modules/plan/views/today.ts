@@ -3,6 +3,7 @@ import type { planToday } from '../derivers/today/schedule.ts';
 import type { CurriculumTrack } from './asymmetric-recipe.ts';
 import { applyCampaignPhaseGate } from './campaign-arc.ts';
 import type { ExamScoreObservation, FrozenExamForecast } from './exam-forecast.ts';
+import type { FirstWeekArc } from './first-week-arc.ts';
 import type { FreshMaterialSummary } from './fresh-materials.ts';
 import type { PlanGoal } from './goal-values.ts';
 import type { PendingCorrectionSummary } from './pending-corrections.ts';
@@ -50,7 +51,7 @@ export type TodayInput = {
   rollingLoad?: RollingLoadProjection | null;
   contentOrder?: readonly string[]; includeBuiltinPacks?: boolean; frozenExamForecast?: FrozenExamForecast;
   examScore?: ExamScoreObservation; lastCompletedByTrack?: Readonly<Partial<Record<CurriculumTrack, string>>>;
-  explicitProbeOptIn?: boolean; c5Signals?: TodayC5Signals; roamMode?: boolean;
+  explicitProbeOptIn?: boolean; c5Signals?: TodayC5Signals; roamMode?: boolean; firstWeekArc?: FirstWeekArc;
 };
 
 export function todayDuration(value: string | null): { duration?: TodayDuration } {

@@ -106,6 +106,7 @@ export function planRule(input: unknown): PlanRule {
     case 'rest':
     case 'exception':
     case 'roam':
+    case 'standard_rhythm':
       return { kind: r.kind, date: date(r.date) };
     case 'lock': {
       const lock = { kind: r.kind, date: date(r.date), activityId: text(r.activityId) } as const;

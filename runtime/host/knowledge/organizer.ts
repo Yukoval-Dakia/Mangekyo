@@ -5,10 +5,11 @@ import { learningToolError } from '@mangekyo/teaching/tool-error';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import {
   gatherSnapshot, readCommandProposals, readFactCollection, readRecordedCommand, readValueRevisions,
-  commandId, createBusScope, factId, FactReadDeniedError, isFactNotFound, isFactReadDenied, isFactUnavailable, listFactsStatus,
-  mapKernelError, readable, readFactCommandBirth, stableId, type CommandHooks, type Db, type FactSnapshot, type Json,
-  type LoadedModule, type ReadTransaction, type Revision,
+  commandId, createBusScope, createCommandReadContext, factId, FactReadDeniedError, isFactNotFound, isFactReadDenied,
+  isFactUnavailable, listFactsStatus, mapKernelError, readable, readFactCommandBirth, stableId,
+  type CommandHooks, type Db, type FactId, type FactSnapshot, type Json, type LoadedModule, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
+import { openMountedWorkbookItems, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { readGoal, readTasks } from '@mangekyo/module-activity/views/learning-overview';
 import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
@@ -20,6 +21,7 @@ import {
   visibleIntakeRepractice,
 } from '@mangekyo/module-activity/views/today-values';
 import { studyRecordType, studyTurnType, submitOfflinePack } from '@mangekyo/module-activity/views/turn-values';
+import { workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentType, WorkbookSourceMismatch,
 } from '@mangekyo/module-activity/views/workbook-values';
@@ -35,11 +37,13 @@ import {
 } from '@mangekyo/module-content/views/knowledge-edge';
 import { projectFirstCut, sourceGapCutInputForMaterial } from '@mangekyo/module-content/views/source-gap-cut';
 import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs } from '@mangekyo/module-content/views/workspace-slice';
+import cognitiveRebuttalFact from '@mangekyo/module-learner/facts/cognitive-rebuttal';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { projectVocabSchedule, readVocabPracticeWords, readVocabScheduleEvidence } from '@mangekyo/module-learner/views/memorize-read';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
+import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef,
 } from '@mangekyo/module-learner/views/vocab-rehearsal';
@@ -49,6 +53,7 @@ import type { GatherContext, Tick } from '@mangekyo/kernel';
 import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
 import todaySlot from '@mangekyo/module-plan/slots/today';
 import { deriveExamTaper, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
+import { projectFirstWeekArc, type FirstWeekTrace } from '@mangekyo/module-plan/views/first-week-arc';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
 } from '@mangekyo/module-plan/views/offline-deliverables';
@@ -77,6 +82,7 @@ import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehears
 import { buildSteadyStateNote } from '@mangekyo/module-plan/views/transfer-bridge';
 import { retrievalContentOrder, retrieveStudioContext } from './studio-retrieval.ts';
 import { prepareOrganizerNote, todaySettings } from '../core/activity-requests.ts';
+import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import {
@@ -276,6 +282,9 @@ export function openOrganizer(
     const previousDay = new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
     const pendingFacts: FactSnapshot[] = [];
     const microRecords: MicroDrillProgressRecord[] = [];
+    const weekTraces: FirstWeekTrace[] = [];
+    const weekPainPoints: FirstWeekTrace[] = [];
+    const weekTraceFactIds = new Map<string, FactId>();
     const [completed, tomorrowCompleted] = [new Set<string | null>(), new Set<string | null>()];
     const materials = new Map<string, FactSnapshot>();
     const paperById = new Map<string, FactSnapshot>();
@@ -309,7 +318,22 @@ export function openOrganizer(
       }
       if (fact.type === workbookAttemptType) attemptsById.set(fact.ref.id, fact);
       const parsed = collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
-      if (parsed) microRecords.push(parsed);
+      if (parsed) {
+        microRecords.push(parsed);
+        if (isTeaching(fact)) {
+          const traceId = `${fact.ref.id}:${parsed.taskId}`;
+          weekTraceFactIds.set(traceId, fact.ref.id);
+          weekTraces.push({
+            id: traceId,
+            at: parsed.recordedAt ?? `${parsed.day}T12:00:00.000Z`,
+            title: parsed.taskId,
+            ...(parsed.conceptId ? { conceptId: parsed.conceptId } : {}),
+            ...(parsed.outcome === 'unknown' ? {} : { outcome: parsed.outcome }),
+            format: parsed.kind === 'sensory_anchor' ? 'visual' : parsed.kind === 'dual_source' ? 'reading' : 'practice',
+            purpose: fact.purpose,
+          });
+        }
+      }
       if (!submittedAt || submittedDay !== previousDay) return;
       const title = fact.type === workbookAttemptType
         ? (fact.value as { paper?: { title?: unknown } }).paper?.title : (fact.value as { title?: unknown }).title;
@@ -332,6 +356,23 @@ export function openOrganizer(
           case studyRecordType:
             recordCompletion(fact);
             break;
+          case cognitiveRebuttalType: {
+            if (offline || !isTeaching(fact)) break;
+            const rebuttal = tryOr(() => cognitiveRebuttalFact.schema.parse(fact.value));
+            if (rebuttal) {
+              weekTraceFactIds.set(id, fact.ref.id);
+              weekTraces.push({
+                id,
+                at: rebuttal.declaredAt,
+                title: rebuttal.note ?? rebuttal.conceptId,
+                conceptId: rebuttal.conceptId,
+                ...(rebuttal.kind === 'lucky_guess' || rebuttal.kind === 'feel_shaky' ? { outcome: 'partial' as const } : {}),
+                format: 'practice',
+                purpose: fact.purpose,
+              });
+            }
+            break;
+          }
           case materialType:
             materials.set(id, fact);
             if (!paused && isTeaching(fact) && texts.length < 2000) {
@@ -405,6 +446,7 @@ export function openOrganizer(
 
     async function projectCandidates(
       read: GatherContext['read'], gatheredRules: PlanRule[], flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>,
+      snapshotTick: Tick,
     ) {
       if (paused) return [];
       const storageRead = host.read(tx, storagePurpose);
@@ -418,6 +460,100 @@ export function openOrganizer(
         allAssessments(tx),
         visibleIntakeRepractice(pendingFacts, read),
       ]);
+      if (!offline) {
+        const canTeachFact = async (fact: FactSnapshot) =>
+          isTeaching(fact) && await teaching.fact(fact.ref.id, { mode: 'following' }).then(() => true, () => false);
+        const retainedTraces: FirstWeekTrace[] = [];
+        for (const trace of weekTraces) {
+          const sourceId = weekTraceFactIds.get(trace.id);
+          if (!sourceId || await teaching.fact(sourceId, { mode: 'following' }).then(() => true, () => false)) {
+            retainedTraces.push(trace);
+          }
+        }
+        weekTraces.length = 0;
+        weekTraces.push(...retainedTraces);
+        const readMountedItem = openMountedWorkbookItems(tx, createCommandReadContext(tx, storagePurpose));
+        for (const fact of attemptsById.values()) {
+          if (!(await canTeachFact(fact))) continue;
+          const submittedAt = factSubmittedAt(fact.value);
+          const attempt = submittedAt === undefined ? undefined : tryOr(() => workbookAttempt(fact.value));
+          if (!attempt || submittedAt === undefined) continue;
+          const questions = attempt.paper.questions;
+          const attemptAssessments = assessments.get(fact.ref.id) ?? [];
+          const appeals = await readWorkbookAppealGrades(storageRead, attempt.paperId, fact.ref, questions).catch(() => undefined);
+          const paper = paperById.get(attempt.paperId);
+          const birth = await readActivitySubmissionBirth(tx, fact.ref, workbookAttemptType).catch(() => undefined);
+          const cutoff = birth?.tick ?? snapshotTick;
+          const formal = paper && attempt.paperRev !== undefined && questions.some(q => q.kind === 'bank')
+            ? await readSavedWorkbookAssessment(
+              tx, { id: paper.ref.id, rev: attempt.paperRev }, fact, paper,
+            ).catch(() => undefined)
+            : undefined;
+          const feedback = workbookAttemptView(fact.ref.id, attempt, attemptAssessments, formal?.result, appeals).feedback;
+          const pacingByItem = new Map(attempt.pacing?.items.map(item => [item.questionId, item.effectiveDurationMs]) ?? []);
+          const multi = questions.length > 1;
+          const totalMinutes = attempt.effectiveDurationMs !== undefined && attempt.effectiveDurationMs > 0
+            ? attempt.effectiveDurationMs / 60_000
+            : undefined;
+          if (multi && totalMinutes !== undefined) {
+            weekTraces.push({
+              id: `session:${fact.ref.id}`,
+              at: submittedAt,
+              title: attempt.paper.title.slice(0, 120),
+              minutes: totalMinutes,
+              format: 'practice',
+              purpose: fact.purpose,
+            });
+          }
+          for (const question of questions) {
+            const fbResult = feedback.find(item => item.questionId === question.id)?.result;
+            const rubricResult = fbResult === 'pending'
+              ? attemptAssessments.find(item => item.questionId === question.id)?.verdict
+              : undefined;
+            const outcome = rubricResult ?? fbResult;
+            if (outcome !== 'correct' && outcome !== 'partial' && outcome !== 'incorrect') continue;
+            const helpItem = outcome === 'correct'
+              ? await readMountedItem(
+                { learner: tx.learner, id: fact.ref.id, rev: fact.ref.rev },
+                { id: factId(attempt.paperId), rev: attempt.paperRev ?? paper?.ref.rev ?? (1 as Revision) },
+                question.id,
+                cutoff,
+              ).catch(() => undefined)
+              : undefined;
+            const nonIndependent =
+              (question.kind === 'exact' && question.selfCheck) || helpItem?.process.exposure.kind === 'exposed';
+            const itemMs = pacingByItem.get(question.id);
+            const itemMinutes = itemMs !== undefined && itemMs > 0 ? itemMs / 60_000 : (multi ? undefined : totalMinutes);
+            const baseTrace: FirstWeekTrace = {
+              id: `${fact.ref.id}:${question.id}`,
+              at: submittedAt,
+              title: question.prompt.slice(0, 120),
+              ...(question.conceptIds?.[0] ? { conceptId: question.conceptIds[0] } : {}),
+              outcome,
+              format: 'practice',
+              ...(nonIndependent ? { independent: false } : {}),
+              purpose: fact.purpose,
+              href: `/papers/${attempt.paperId}?from=/today&attempt=${fact.ref.id}&item=${question.id}`,
+            };
+            weekTraces.push(multi || itemMinutes === undefined ? baseTrace : { ...baseTrace, minutes: itemMinutes });
+            if (multi && (outcome === 'incorrect' || outcome === 'partial')) {
+              weekPainPoints.push(itemMinutes === undefined ? baseTrace : { ...baseTrace, minutes: itemMinutes });
+            }
+          }
+        }
+        for (const source of captures.freshSources) {
+          const material = materials.get(source.id);
+          if (!material || !source.redPenErrorCount || !(await canTeachFact(material))) continue;
+          weekPainPoints.push({
+            id: `fresh:${source.id}`,
+            at: source.savedAt,
+            title: source.title,
+            outcome: 'incorrect',
+            purpose: material.purpose,
+            href: `/materials/saved/${source.id}`,
+          });
+        }
+      }
       const cutSignals = !captures.freshSources.length ? [] : graphSources.flatMap(({ id, title, masteryLevel, errorStageCount }) => {
         if (masteryLevel !== 'fragile' && masteryLevel !== 'developing') return [];
         const status = masteryLevel === 'fragile' ? 'weak' as const : 'shaky' as const;
@@ -502,7 +638,7 @@ export function openOrganizer(
         gatheredRules, goal ? [goal] : [], graphSources,
       );
 
-      const todayCandidates = await projectCandidates(read, gatheredRules, flowSnap);
+      const todayCandidates = await projectCandidates(read, gatheredRules, flowSnap, snapshotTick);
       const useBuiltinPacks = (
         params.get('debugPack') === '1' ||
         process.env.MANGEKYO_DEBUG_OFFLINE_PACK === '1' ||
@@ -531,10 +667,35 @@ export function openOrganizer(
         undefined, new Date(restSettings.now),
       );
       const contentOrder = retrieval && retrievalContentOrder(candidates, retrieval);
+      const conceptTitles = new Map(graphSources.map(source => [source.id, source.title]));
+      // Facts carry logical ticks, not wall-clock creation, so the first real trace anchors Day 1.
+      const firstTraceAt = weekTraces.map(trace => trace.at).filter(at => Number.isFinite(Date.parse(at))).sort()[0];
+      const firstTraceDay = firstTraceAt ? dayOf(firstTraceAt) : day;
+      const accountAgeDays = Math.max(0, Math.round(
+        (Date.parse(`${day}T00:00:00Z`) - Date.parse(`${firstTraceDay}T00:00:00Z`)) / 86_400_000,
+      ));
+      const enrichTrace = (trace: FirstWeekTrace): FirstWeekTrace => ({
+        ...trace,
+        ...(trace.conceptId ? { conceptTitle: conceptTitles.get(trace.conceptId) ?? trace.title } : {}),
+      });
+      const enrichedTraces = weekTraces.map(enrichTrace);
+      const enrichedPain = weekPainPoints.map(enrichTrace);
+      const painIds = new Set(enrichedPain.map(trace => trace.id));
+      const firstWeekArc = offline || paused
+        ? { active: false as const }
+        : projectFirstWeekArc({
+            accountAgeDays,
+            now: restSettings.now,
+            timeZone: restSettings.timeZone,
+            traces: enrichedTraces,
+            ...(enrichedPain.length
+              ? { painPoints: [...enrichedPain, ...enrichedTraces.filter(trace => !painIds.has(trace.id))] }
+              : {}),
+          });
       const rollingLoad = c5Signals.carePaused ? undefined : rollingLoadFor(gatheredRules);
       return {
         ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
-        ...(goal ? { goal } : {}), rules: gatheredRules, candidates,
+        ...(goal ? { goal } : {}), rules: gatheredRules, candidates, firstWeekArc,
         ...(rollingLoad ? { rollingLoad } : {}),
         // The catalog already passed duration, lock, refusal and campaign filters. Do not refill it.
         ...(contentOrder?.length ? { contentOrder } : {}), includeBuiltinPacks: false, lastCompletedByTrack,

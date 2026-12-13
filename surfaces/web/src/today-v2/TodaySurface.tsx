@@ -140,6 +140,7 @@ export function TodaySurface({
   );
   const cachedOfflineKeys = useCachedOfflineKeys();
   const plan = rawPlan as TodayPlanExtended | null;
+  const weekArc = plan?.firstWeekArc?.active ? plan.firstWeekArc : null;
   const memorizeActive = Boolean(plan && !plan.paused && !plan.resting && !offline && !plan.roamMode?.active);
   const memorizeOverview = useMemorizeOverview(memorizeActive);
   const inPostExam = Boolean(
@@ -220,7 +221,7 @@ export function TodaySurface({
   const applyRule = (
     data: ExtendedRulePayload | null,
     existing?: StoredRule,
-    meta?: { readonly replacementTitle?: string },
+    meta?: { readonly replacementTitle?: string; readonly standardLine?: string; readonly undoToken?: string },
   ) => {
     if (data && (data.kind === 'defer' || data.kind === 'replace')) recordLocalFriction();
     if (busyMode !== null) return;
@@ -248,6 +249,15 @@ export function TodaySurface({
             phase: 'success',
             message: meta?.replacementTitle ? `已换为更轻的「${meta.replacementTitle}」` : '已换为更轻的任务',
             undoLabel: '撤回替换',
+            onUndo: () => applyRule(null, created),
+          });
+        } else if (data?.kind === 'standard_rhythm' && saved?.id && typeof saved.rev === 'number') {
+          const created: StoredRule = { id: saved.id, rev: saved.rev, data };
+          showUndoToast({
+            phase: 'success',
+            message: meta?.standardLine ?? '好，今天先按常规节奏来。',
+            undoLabel: '撤回',
+            ...(meta?.undoToken ? { undoToken: meta.undoToken } : {}),
             onUndo: () => applyRule(null, created),
           });
         }
@@ -300,9 +310,15 @@ export function TodaySurface({
   const locked = busyMode !== null || Boolean(issue.conceptId) || authoring.busy;
   const restRule = findRule('rest', d => d.date === plan.day);
   const roamRule = findRule('roam', d => d.date === plan.day);
+  const standardRhythmRule = findRule('standard_rhythm', d => d.date === plan.day);
   const roamActive = Boolean(plan.roamMode?.active || roamRule || mode === 'roam');
   const navigateTo = (href: string) => navigateHref(href, onNavigate);
   const restToday = () => applyRule({ kind: 'rest', date: plan.day });
+  const keepStandardRhythm = () => {
+    if (!weekArc?.day4 || locked) return;
+    const { undoToken, standardLine } = weekArc.day4.override;
+    applyRule({ kind: 'standard_rhythm', date: plan.day }, undefined, { standardLine, undoToken });
+  };
   const clearRule = (rule: StoredRule) => applyRule(null, rule);
 
   function toggleRoamMode() {
@@ -501,6 +517,23 @@ export function TodaySurface({
         </div>
       </header>
 
+      {weekArc?.day4 && !plan.paused && !plan.resting && (
+        <div className="tv2-focus-actions" data-first-week="day4" role="status">
+          <p className="tv2-muted">
+            {standardRhythmRule ? weekArc.day4.override.standardLine : weekArc.day4.quietLine}
+          </p>
+          {standardRhythmRule ? (
+            <Button variant="text" size="sm" disabled={locked} onClick={() => clearRule(standardRhythmRule)}>
+              恢复前三天节律
+            </Button>
+          ) : (
+            <Button variant="text" size="sm" disabled={locked} onClick={keepStandardRhythm}>
+              {weekArc.day4.override.label}
+            </Button>
+          )}
+        </div>
+      )}
+
       {plan.roamMode?.suggested && !roamActive && (
         <Banner tone="sage" action={<Button variant="text" size="sm" disabled={locked} onClick={toggleRoamMode}>一键切到只听不考</Button>}>
           根据你近期的学习节奏，今天切到「只听不考」漫游模式会更省力。
@@ -689,6 +722,16 @@ export function TodaySurface({
             schoolStorm={plan.schoolStorm ?? null} schoolRules={plan.rules}
             onRetractSchoolRule={clearRule} locked={locked} onPlanChanged={reload} onCompanionHandoff={handoffToCompanion}
           />
+        )}
+        {weekArc?.day7 && !plan.paused && (
+          <section className="tv2-section" aria-label="首周真实证据">
+            <p className="tv2-muted">{weekArc.day7.sentence}</p>
+            <div className="tv2-focus-actions">
+              {weekArc.day7.evidence.map((item, index) => (
+                <a key={`${item.href}:${index}`} className="tv2-inline-link" href={item.href}>{item.label}</a>
+              ))}
+            </div>
+          </section>
         )}
       </div>
 
