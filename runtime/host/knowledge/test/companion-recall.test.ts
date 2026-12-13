@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { factId, listLiveFactRows, type FactSnapshot } from '@mangekyo/kernel/host-api';
+import { factId, listLiveFactRows, parseManifest, readLearnerClock, type FactSnapshot } from '@mangekyo/kernel/host-api';
 import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
@@ -8,7 +8,9 @@ import { loadStudioTestModules, studioTestCommands } from '../../companion/test/
 import { mutateFactAccess, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { createRecallTimeHorizon, permitsCompanionRecall } from '../companion-recall.ts';
 import { createLearnerContextAssembler } from '../learner-context.ts';
+import { readCurrentLearningObject } from '../current-learning-object.ts';
 import { readRecallPreview } from '../recall-preview.ts';
+import { explicitTurnFocusIds, teachingMemoryBasis } from '../teaching-memory-basis.ts';
 
 const now = '2026-12-07T10:00:00Z';
 const id = (key: string) => factId(stableId('MAN-128', key));
@@ -160,6 +162,24 @@ it('MAN-128 召回冻结题面前复验题源与接收人授权并将依赖纳�
     expect(recalls(await assembleWith()).map(b => b.renderedText).join('\n')).not.toContain('求斜面滑块加速度');
     expect(await host.snapshot(tx => readRecallPreview(tx, attemptId, attRow!.currentRev, String(attRow!.accessEpoch), new Date(now))))
       .toBeUndefined();
+
+    await mutateFactAccess(db, matId, { purpose: enabled, bumpEpoch: true });
+    const [activity, companion] = await loadStudioTestModules('activity', 'companion');
+    const memory = openMemoryManagement(db, activity!, companion!);
+    expect(await memory.manage(attemptId, { action: 'hold', requestId: 'man128-hold-att' })).toMatchObject({ status: 'held' });
+    expect(recalls(await assembleWith()).map(b => b.renderedText).join('\n')).not.toContain('求斜面滑块加速度');
+    const opened = await host.snapshot(tx => readCurrentLearningObject(tx, {
+      kind: 'attempt', id: attemptId, rev: attRow!.currentRev,
+    }, () => true));
+    expect(opened?.root.id).toBe(attemptId);
+    const manifest = await host.snapshot(async tx => parseManifest({
+      version: 1, learner: tx.learner, purpose: 'teaching', gatherTick: await readLearnerClock(tx),
+      inputs: opened!.basis.map(w => ({ kind: 'fact' as const, id: w.id, rev: w.rev, accessEpoch: w.epoch, mode: w.mode })),
+    }));
+    expect(await host.snapshot(tx => teachingMemoryBasis(tx, manifest, id('turn-auto')))).toBeUndefined();
+    expect(await host.snapshot(tx => teachingMemoryBasis(
+      tx, manifest, id('turn-focus'), () => true, explicitTurnFocusIds({ currentObject: { kind: 'attempt', id: attemptId } }),
+    ))).toBeDefined();
   }, { postgres: false });
 });
 

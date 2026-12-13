@@ -20,8 +20,22 @@ import type { WorkspaceSourceRecipient } from './source-read.ts';
 const asRecord = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 
+export function explicitTurnFocusIds(
+  turn?: { readonly currentObject?: { readonly kind: string; readonly id: string } },
+  origin?: { readonly currentObject?: { readonly kind: string; readonly id: string } },
+): ReadonlySet<string> | undefined {
+  const ids = new Set<string>();
+  if (turn?.currentObject?.kind === 'attempt') ids.add(turn.currentObject.id);
+  if (origin?.currentObject?.kind === 'attempt') ids.add(origin.currentObject.id);
+  return ids.size ? ids : undefined;
+}
+
 export async function teachingMemoryBasis(
-  tx: ReadTransaction, manifest: Manifest, turn: string, maySend: WorkspaceSourceRecipient = () => true,
+  tx: ReadTransaction,
+  manifest: Manifest,
+  turn: string,
+  maySend: WorkspaceSourceRecipient = () => true,
+  explicitIds?: ReadonlySet<string>,
 ) {
   if ((await revalidateManifest(tx, manifest)).kind !== 'valid') return;
   const turns = new Set([turn]);
@@ -44,7 +58,7 @@ export async function teachingMemoryBasis(
   const held = await listMemoryHolds(tx);
   if (auto.some(refs => refs?.some(({ id }) => held.has(id)))) return;
   for (const id of uniqueIds) {
-    if (!held.has(id)) continue;
+    if (!held.has(id) || explicitIds?.has(id)) continue;
     // Explicit refusal belongs to non-holdable B0. A pause must never suppress that guard.
     const row = liveById.get(id);
     if (row?.type !== claimType || asRecord(row.data)?.category !== 'refusal') return;

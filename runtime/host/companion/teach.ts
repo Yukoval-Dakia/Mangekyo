@@ -355,6 +355,7 @@ export async function teach(
     }
     const gatherTick = await host.clock(tx);
     const inputs = new Map([...ledger.inputs.values()].map(input => [canonicalJsonString(input), input]));
+    const contextFactIds = new Set(contextInputs.flatMap(input => (input.kind === 'fact' ? [input.id] : [])));
     if (turnPurpose === purpose) {
       for (const input of contextInputs) inputs.set(canonicalJsonString(input), input);
     } else if (contextInputs.length) {
@@ -363,7 +364,11 @@ export async function teach(
       if (!(await teachingMemoryBasis(tx, style, slotKey, maySend))) stale();
     }
     const manifest = parseManifest({ version: 1, learner, purpose: turnPurpose, gatherTick, inputs: [...inputs.values()] });
-    const evidence = await teachingMemoryBasis(tx, manifest, slotKey, maySend);
+    const explicitIds =
+      currentObject?.root.type === 'activity.workbookAttempt' && !contextFactIds.has(currentObject.root.id)
+        ? new Set([currentObject.root.id])
+        : undefined;
+    const evidence = await teachingMemoryBasis(tx, manifest, slotKey, maySend, explicitIds);
     if (!evidence || !(await questionReceiptsCurrent(tx, slotKey, use))) stale();
     return { manifest, resources, usesRadarTodo: evidence!.usesRadarTodo };
   }
