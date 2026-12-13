@@ -228,7 +228,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 - **活教材边注与复学（MAN-152）**　`runtime/host/knowledge/textbook-reflections.ts` 在教学授权内重开原始订正、同伴追问及概念关联。
   `modules/content/views/textbook-classroom-patch.ts` 每页最多展示两条静默 L2 原话，教材修订仅记录来源版本、授权代次与本人决定。
   `modules/plan/views/exam-pacing-and-reentry.ts` 复用稳固概念与回温排序，今天仅携带两分钟教材定位，不缓存原话。
-- **首日微课（MAN-252）**　直开与备课共用 `modules/activity/views/classroom.ts` 的首课判定、提示词与讲义裁剪。课堂事实保存首课标记和首次结课时间。
+- **首日微课（MAN-252、MAN-270）**　直开与备课共用 `modules/activity/views/classroom.ts` 的首课判定、提示词与讲义裁剪。两条路径经 `runtime/host/knowledge/classroom-prep.ts` 编排，后台巡航沿用 `runtime/host/core/faculty-model-budget.ts` 的预算限制。直开经 `runtime/host/core/endpoint-kit.ts` 的已确认调用在发送前复核所选材料。课堂事实保存讲义、步骤、首课标记和首次结课时间。
   `runtime/host/knowledge/classroom-authority.ts` 复核课堂、原始回合与教学依据。`modules/plan/views/today-extras.ts` 仅在本地次日投影「明天验一验」，不写计划规则或离线缓存。
 - **推导复盘与单步修补**　`modules/activity/views/{workbook-operations,workbook-derivation,derivation-ecf}.ts` 仅对可订正的冻结作答投影首个分岔点。缺少逐步依据时提示从结论核对，未核验步骤保持未知。`runtime/host/classroom-workbook/workbook.ts` 复用订正命令，修补仅属 `assisted_weak`，不改写原作答。
 - **原件断点续读（MAN-169）**　`surfaces/web/src/workbook-v2/reading-passage.ts` 提供段锚点，原件阅读态离开时经 `/api/materials/:id/reading-position` 保存一次位置。

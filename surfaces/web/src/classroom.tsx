@@ -24,6 +24,14 @@ type Action = 'advance' | 'archive';
 type RoomIo = { readError: string; writeError: string; pending?: ClassroomWrite | undefined; busy: boolean; syncing: boolean };
 const PREP_PHASES = ['理解你的学习目标、规划步骤', '准备讲解例题与直观图解', '整理讲义，即将呈现'] as const;
 
+function waitingForLesson(room: Classroom) {
+  if (room.generation !== 'pending') return false;
+  if (!room.isDay1FirstLesson) return true;
+  const blocks = room.handout?.blocks;
+  return !room.steps.length && !room.activeStepId
+    && !(blocks?.some(b => b.kind === 'explanation') && blocks.some(b => b.kind === 'question'));
+}
+
 function ClassroomGenerationProgress({ resetKey, onOpenAiActivity }: { resetKey: string; onOpenAiActivity?: (() => void) | undefined }) {
   const { activity } = useAiActivity({ pollIntervalMs: 5_000 });
   const [elapsed, setElapsed] = useState(0);
@@ -34,6 +42,11 @@ function ClassroomGenerationProgress({ resetKey, onOpenAiActivity }: { resetKey:
     return () => window.clearInterval(timer);
   }, [resetKey]);
 
+  if (elapsed >= 120) return (
+    <Banner tone="amber" action={<Button variant="text" size="sm" href="/classroom">返回课堂</Button>}>
+      这节课还没准备好。可以返回课堂重新开课，或稍后回来查看。
+    </Banner>
+  );
   const tasks = activity?.running.filter(item => item.kind === 'teaching' || item.slotType?.includes('Feedback')) ?? [];
   const [currentIndex, detail] = tasks.some(item => item.state === 'blocked')
     ? [1, '备课已暂停，可打开学习进度查看处理办法。']
@@ -181,7 +194,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
         throw error;
       }
     }, [applyRoom, id, patchIo]),
-    pollIntervalMs: next => (next?.status === 'active' ? (next.generation === 'pending' ? 3_000 : 12_000) : 0),
+    pollIntervalMs: next => (next?.status === 'active' ? (waitingForLesson(next) ? 3_000 : 12_000) : 0),
     pollWhen: () => !sending.current && !pollHalted.current,
     onSyncStart: () => patchIo({ syncing: true }),
   });
@@ -317,8 +330,9 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     ) : <LoadingIndicator label="正在进入课堂…" />;
   }
 
-  const actionsDisabled = io.busy || Boolean(io.pending) || room.generation === 'pending';
-  const pendingPreview = room.isDay1FirstLesson && room.generation === 'pending';
+  const waiting = waitingForLesson(room);
+  const actionsDisabled = io.busy || Boolean(io.pending) || waiting;
+  const pendingPreview = room.isDay1FirstLesson && waiting;
   const hasHandout = !pendingPreview && Boolean(room.handout?.blocks.length);
   const canPrint = !pendingPreview && !room.carePause && (hasHandout || room.steps.length > 0);
   const canAdvance = room.status === 'active' && Boolean(room.activeStepId);
@@ -344,7 +358,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
           <Button variant="tonal" size="sm" onClick={() => void executeWrite(io.pending!)}>重试</Button>
         ) : undefined}>{io.writeError}</Banner>
       )}
-      {room.generation === 'pending' && !hasHandout ? (
+      {waiting && !hasHandout ? (
         <ClassroomGenerationProgress resetKey={room.id} onOpenAiActivity={onOpenAiActivity} />
       ) : hasHandout ? (
         <div className="classroom-split-layout">

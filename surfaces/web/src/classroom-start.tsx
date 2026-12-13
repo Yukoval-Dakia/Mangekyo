@@ -30,8 +30,12 @@ type TodayPlan = {
   totalMinutes?: number; assumedMinutes?: number;
   items?: readonly { candidate?: { id?: string; topic?: string; title?: string; minutes?: number; reason?: string } }[];
 };
-type ReviewQueue = readonly { id?: string; concept?: string; prompt?: string; faultSummary?: string }[];
-type CuratedCourse = { key: string; title: string; reason: string; sourceKind: 'mistake' | 'plan'; minutes: string };
+type ReviewQueue = readonly {
+  id?: string; concept?: string; prompt?: string; faultSummary?: string; question?: { title?: string; prompt?: string };
+}[];
+type CuratedCourse = {
+  key: string; title: string; reason: string; sourceKind: 'mistake' | 'plan'; minutes: string; rationale?: string;
+};
 type CardPrep = { status: 'prepping' | 'queued' | 'ready' | 'error'; roomId?: string | undefined; message?: string | undefined };
 type LaunchState = {
   targetKey?: string | undefined; pending?: ClassroomWrite | undefined; busy: boolean;
@@ -41,6 +45,26 @@ type LaunchState = {
 const cleanTopicLabel = (raw?: string) =>
   (raw ?? '').replace(/^(?:摸底自测|巩固练习|复习回顾|专项练习|梳理)[:：]\s*/u, '').replace(/（\d+\s*题）$/u, '').trim();
 const normTopicKey = (raw: string) => cleanTopicLabel(raw).toLowerCase().replace(/\s+/g, '');
+
+// Keep a whole clause if the soft limit falls within a quantity or a formula.
+function questionExcerpt(prompt: string, limit: number) {
+  if (prompt.length <= limit) return prompt;
+  let end = 0;
+  let depth = 0;
+  let math = false;
+  for (let i = 0; i < prompt.length; i++) {
+    const char = prompt[i]!;
+    if (char === '$') math = !math;
+    if (math) continue;
+    if ('([{（【'.includes(char)) depth++;
+    if (')]}）】'.includes(char)) depth = Math.max(0, depth - 1);
+    const boundary = /[。！？；，\n]/u.test(char) || (char === ',' && !/\d/u.test(prompt[i + 1] ?? ''));
+    if (depth || !boundary) continue;
+    if (i > limit) return prompt.slice(0, end || i).trim();
+    end = i;
+  }
+  return end ? prompt.slice(0, end).trim() : prompt;
+}
 
 function buildCuratedCourses(reviewData: ReviewQueue | undefined, todayData: TodayPlan | undefined): CuratedCourse[] {
   const out: CuratedCourse[] = [];
@@ -52,10 +76,15 @@ function buildCuratedCourses(reviewData: ReviewQueue | undefined, todayData: Tod
     out.push(entry);
   };
   for (const entry of Array.isArray(reviewData) ? reviewData : []) {
-    const title = cleanTopicLabel(entry.concept || entry.prompt?.slice(0, 28));
+    const prompt = (entry.question?.prompt || entry.prompt || '').trim();
+    const label = cleanTopicLabel(entry.question?.title) || cleanTopicLabel(entry.concept);
+    const excerpt = label || questionExcerpt(cleanTopicLabel(prompt), 28);
+    const title = excerpt.length <= 300 ? excerpt : '错题回顾';
+    const rationale = questionExcerpt(prompt, 320);
     if (title) {
       push({
         key: `review:${entry.id ?? title}`, title, sourceKind: 'mistake', minutes: '15',
+        ...(rationale && rationale !== title && rationale.length <= 320 ? { rationale } : {}),
         reason: entry.faultSummary?.trim() || '从最近做错的题入手，弄懂后再试一道',
       });
     }
@@ -162,7 +191,7 @@ export function ClassroomStart({
   const selectedTemplate = resolveRhythmPresetTemplate(methods.data?.templates, rhythmIntent);
   const route = settings && chatRoute(settings, 'companion');
   const effectiveObject = currentObject ?? extractSingleCurrentObject(selectedItems);
-  const blocked = !route || (effectiveObject && !route.accountRevision);
+  const blocked = Boolean(effectiveObject && !route?.accountRevision);
   const composedTopic = useMemo(() => formatStudyObjectClassroomTopic(selectedItems, topic), [selectedItems, topic]);
   const hasTopicInput = Boolean(composedTopic.trim());
   const canSubmit = !launch.busy && !blocked && hasTopicInput;
@@ -209,10 +238,11 @@ export function ClassroomStart({
     if (!clean) return;
     sending.current = true;
     const chosenMinutes = nextMinutes ?? effectiveMinutes;
+    const rationale = courseEntries.find(({ course }) => course.key === targetKey)?.course.rationale;
     const operation: ClassroomWrite = includeContext && launch.pending ? launch.pending : {
       path: '/classrooms',
       body: {
-        requestId: requestId(), topic: clean, route,
+        requestId: requestId(), topic: clean, ...(route ? { route } : {}), ...(rationale ? { rationale } : {}),
         ...(chosenMinutes && { minutes: Number(chosenMinutes) }),
         ...(includeContext && effectiveObject ? { currentObject: effectiveObject } : {}),
         ...(selectedTemplate
@@ -240,7 +270,9 @@ export function ClassroomStart({
     if (cur?.status === 'prepping' || cur?.status === 'queued') return;
     setCardPreps(prev => ({ ...prev, [course.key]: { status: 'prepping' } }));
     try {
-      const res = await prepClassroom({ topic: course.title, minutes: Number(course.minutes) });
+      const res = await prepClassroom({
+        topic: course.title, minutes: Number(course.minutes), ...(course.rationale ? { rationale: course.rationale } : {}),
+      });
       if (res.mode === 'ready' && res.classroom) {
         rememberRoom(res.classroom.id, res.classroom.topic);
         setCardPreps(prev => ({ ...prev, [course.key]: { status: 'ready', roomId: res.classroom!.id, message: '活讲义已就绪，点击即可 0 秒上课' } }));
@@ -295,7 +327,7 @@ export function ClassroomStart({
   const allLoaded = [activeClassrooms, todayPlan, reviewQueue].every(r => r.data !== undefined || Boolean(r.error));
   const launchProgressBar = (
     <div className="classroom-prep-progress" role="status">
-      <LoadingIndicator inline label="教研团正在根据你的学习记录准备讲义…" />
+      <LoadingIndicator inline label="教研团正在准备这节课的讲义…" />
       <Button type="button" variant="text" size="sm" onClick={() => startAbort.current?.abort()}>取消</Button>
     </div>
   );
@@ -305,9 +337,9 @@ export function ClassroomStart({
       <PageTitle title="课堂" meta="教研团按你的错因、目标与讲义提前备好的微课">
         <Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={() => setCustomOpen(true)}>临时约课</Button>
       </PageTitle>
-      {blocked && (
+      {(!route || blocked) && (
         <Banner tone="amber" action={<Button variant="text" size="sm" href="/me?section=models" onNavigate={onNavigate}>前往设置模型</Button>}>
-          还没有可用模型，请先在设置里连接模型即可直接上课；已备好的历史活讲义仍可随时打开复习。
+          {blocked ? '请先确认模型账户，才能带上所选材料开课。' : '暂时没有可用模型，首课可以先做自查。'}
         </Banner>
       )}
       {!customOpen && launch.error && <Banner tone="danger">{launch.error}</Banner>}
@@ -390,6 +422,7 @@ export function ClassroomStart({
                     </>}
                     body={<>
                       <p className="classroom-course-reason">{course.reason}</p>
+                      {course.rationale && <p className="classroom-card-sub">{course.rationale}</p>}
                       {localPrep?.message && (
                         <p className={`classroom-course-status ${localPrep.status === 'error' ? 'is-error' : ''}`}>{localPrep.message}</p>
                       )}

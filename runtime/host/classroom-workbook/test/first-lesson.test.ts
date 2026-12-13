@@ -2,10 +2,11 @@ import { expect, it, vi } from 'vitest';
 import { derivationId, storeSettledValue } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { mockProviderSettings, openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
-import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
+import { startMockServer, startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { mutateFactAccess } from '../../companion/test/fixtures/studio-pg.ts';
 import { openStudio } from '../../companion/sessions.ts';
 import { slotType, stableId, studioHost, studioLearner, studioModule, teachingRead } from '../../core/identity.ts';
+import { syncWorkspaceRouteAuthorization } from '../../core/settings.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 
 type Room = Awaited<ReturnType<Awaited<ReturnType<typeof openStudio>>['classrooms']['start']>>;
@@ -68,7 +69,9 @@ it.each(['start', 'prep'])('MAN-252 %s opens a single first lesson and offers a 
       expect(supplied.handout?.blocks).toHaveLength(4);
       expect(supplied.isDay1FirstLesson).toBeUndefined();
       const longId = 'first-lesson-explanation-block-0123456789abcd';
-      if (mode === 'start') expect(await deliver(room)).toEqual([longId, 'c']);
+      expect(room.generation).toBe('ready');
+      expect(room.steps.map(step => step.id)).toEqual(room.handout?.blocks.map(b => b.id));
+      expect(room.activeStepId).toBe(room.steps[0]!.id);
       const op = mode === 'start' ? 'finish' : 'archive';
       const closed = await api('POST', [root, room.id, op].join('/'), { requestId: 'man252-close', expectedRev: room.rev });
       expect(closed.status, JSON.stringify(closed.body)).toBe(200);
@@ -98,6 +101,81 @@ it.each(['start', 'prep'])('MAN-252 %s opens a single first lesson and offers a 
       vi.useRealTimers();
       config.close();
       await server.close();
+    }
+  }, { postgres: false });
+}, 30_000);
+
+it.each(['model', 'unconfigured', 'unavailable', 'failed'])('MAN-270 direct first lesson is writable with %s', async mode => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const config = openStudioTestConfig('man270-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
+    const requests: string[] = [];
+    const markdown = '冰球在无摩擦水平冰面上滑行，合力为零，速度不变。';
+    const prompt = '若冰球初速度为 2 m/s，3 秒后速度是多少？';
+    const blocks = [
+      { id: 'ice', kind: 'explanation', title: '冰球的惯性', markdown },
+      { id: 'extra', kind: 'explanation', title: '边界', markdown: '有阻力时速度会变。' },
+      { id: 'try', kind: 'question', title: '试一试', snapshot: { kind: 'short-answer', prompt },
+        gradingKey: { expected: '2 m/s', explanation: '没有合外力，速度保持不变。' } },
+      { id: 'more', kind: 'question', title: '再试', snapshot: { kind: 'rubric', prompt: '换成木板呢？' } },
+    ];
+    const model = await startMockServer((_req, res, body) => {
+      requests.push(body);
+      if (mode === 'failed') {
+        res.writeHead(400).end();
+        return;
+      }
+      const message = { role: 'assistant', content: JSON.stringify({ blocks }) };
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        model: 'fixture-model', choices: [{ message, finish_reason: 'stop' }],
+      }));
+    });
+    if (mode !== 'unconfigured') config.writeSettings({ version: 2, ...mockProviderSettings({
+      baseUrl: model.origin + '/v1', credentialRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7',
+    }) });
+    if (mode === 'model' || mode === 'failed') await syncWorkspaceRouteAuthorization();
+    const sessions = await openStudio(db, await studioModule('activity'));
+    const server = await startStudioHttp(db, {}, { sessions });
+    const api = studioJsonApi<Room & { classroom?: Room }>(server.origin);
+    try {
+      const input = { topic, rationale: '冰球以 2 m/s 滑上光滑水平冰面。', minutes: 25, requestId: 'man270-first' };
+      const { status, body } = await api('POST', root, input);
+      expect(status, JSON.stringify(body)).toBe(202);
+      expect(body).toMatchObject({ isDay1FirstLesson: true, minutes: 3, generation: 'ready' });
+      const ids = body.handout!.blocks.map(b => b.id);
+      expect(ids).toHaveLength(2);
+      expect(body.steps.map(step => step.id)).toEqual(ids);
+      expect(body.activeStepId).toBe(ids[0]);
+      const text = JSON.stringify(body.handout);
+      expect(text).not.toContain('先用一个极简特例');
+      if (mode === 'model') {
+        expect(requests).toHaveLength(1);
+        expect(requests[0]).toContain('isDay1FirstLesson=true');
+        expect(requests[0]).toContain(input.rationale);
+        expect(text).toContain(markdown);
+        expect(text).toContain(prompt);
+        expect(ids).toEqual(['ice', 'try']);
+      } else {
+        expect(requests.length > 0).toBe(mode === 'failed');
+        expect(text).toContain('自查');
+        expect(text).toContain(input.rationale);
+      }
+      const calls = requests.length;
+      expect((await api('POST', root, input)).body.id).toBe(body.id);
+      expect(requests).toHaveLength(calls);
+      const path = [root, body.id].join('/');
+      expect((await api('GET', path)).body.steps).toEqual(body.steps);
+      const stored = await studioHost(db).snapshot(tx => teachingRead(tx).fact(body.id, { mode: 'following' }));
+      expect(stored.value).toMatchObject({ steps: body.steps, isDay1FirstLesson: true });
+      expect(stored.value).not.toHaveProperty('pending');
+      const submitted = await api('POST', [path, 'blocks', ids[1], 'submit'].join('/'), {
+        requestId: 'man270-answer', answer: '2 m/s',
+      });
+      expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+      expect(submitted.body.classroom?.handout?.blocks[1]?.status).toBe('answered');
+    } finally {
+      await server.close();
+      await model.close();
+      config.close();
     }
   }, { postgres: false });
 }, 30_000);

@@ -1,4 +1,4 @@
-export * from './classroom-prep.ts';
+export * from '../knowledge/classroom-prep.ts';
 export { openPlaybookEffectiveness, openStandingMandates, resolveCruiseBudgetUsd } from './faculty-orchestrator.ts';
 export * from './faculty-signals.ts';
 export * from './overnight-digest.ts';

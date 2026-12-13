@@ -567,7 +567,7 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
       const rawLimit = Number(url.searchParams.get('limit'));
       return classrooms.list({ status, limit: Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 20 });
     });
-    post('/api/classrooms', input => classrooms.start(input), 202);
+    abortablePost('/api/classrooms', (input, signal) => classrooms.start(input, signal), 202);
     post('/api/classrooms/prep', input => classrooms.prep(input, deps.jobs), 202);
     getOne('/api/classrooms/:ulid', id => classrooms.get(cid(id)));
     getOne('/api/classrooms/:ulid/print', id => classrooms.print(cid(id)));

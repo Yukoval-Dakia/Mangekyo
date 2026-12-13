@@ -114,7 +114,7 @@ export const chatClassroom = (id: string, message: string, blockId?: string, pac
     method: 'POST', body: { requestId: requestId(), message, ...(pacing && { pacing }), ...(blockId ? { blockId } : {}) },
   });
 
-export const prepClassroom = (input: { topic: string; minutes?: number }) =>
+export const prepClassroom = (input: { topic: string; minutes?: number; rationale?: string }) =>
   api<{ mode: 'queued' | 'ready'; classroom?: Classroom; job?: { id: string; status: string } }>('/classrooms/prep', {
     method: 'POST', body: { requestId: requestId(), ...input },
   });
