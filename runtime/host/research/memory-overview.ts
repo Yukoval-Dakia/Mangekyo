@@ -7,6 +7,8 @@ import {
   revalidateManifest, type ConclusionTier, type ExternalSourceCheck, type FactId, type FactSnapshot,
   type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
+import type { ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
+import { readThresholdAnthology } from './threshold-anthology.ts';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttempt, workbookAttemptType, type WorkbookAttempt } from '@mangekyo/module-activity/views/workbook-values';
@@ -176,6 +178,8 @@ type OverviewOptions = {
   readonly weaknessSummary?: WeaknessAndErrorSummaryView;
   readonly metacognitivePatterns?: MetacognitivePatternView;
   readonly lastMirrorShownAt?: string;
+  readonly attemptEvidence?: readonly ConceptEvidenceRow[];
+  readonly dismissedAnthologyIds?: readonly string[];
 };
 
 // Preloading only fills the snapshot reader. Each fact must still pass its purpose and external source checks.
@@ -632,9 +636,12 @@ export async function readMemoryOverview(tx: ReadTransaction, asOf: string, opti
     }),
   );
   const glassBox = await readGlassBoxOverview(tx, asOf, nowMs, options);
+  const thresholdAnthology = await readThresholdAnthology(
+    tx, options.readTeaching, asOf, options.attemptEvidence ?? [], options.dismissedAnthologyIds ?? [],
+  );
   return {
     asOf, categories, stickyDirectives, hypotheses, calibration: options.calibration,
-    lanes: { rules, growth: hypotheses, playbooks }, ...glassBox,
+    lanes: { rules, growth: hypotheses, playbooks }, ...glassBox, thresholdAnthology,
   };
 }
 

@@ -109,6 +109,20 @@ export type QuietMasteryMirrorView =
   | { status: 'ready'; card: QuietMasteryMirrorCardView }
   | { status: 'cooldown'; nextEligibleAt: string; remainingDays: number }
   | { status: 'no_eligible_pair'; reason: 'missing_witness' | 'gap_too_short' | 'not_unprompted' };
+export type ThresholdAnthologySideView = { workRefId: string; occurredAt: string; monthLabel: string; href?: string };
+export type ThresholdAnthologyEntryView = {
+  id: string; conceptId: string; conceptTitle: string; quarterKey: string; quarterLabel: string;
+  past: ThresholdAnthologySideView & { stuckExcerpt: string };
+  present: ThresholdAnthologySideView & { excerpt: string; kind: 'independent' | 'inhibited_under_load' };
+  pin: { text: string; href?: string } | null;
+  playbook: { id: string; strategyId: string } | null;
+  note: string | null;
+  toneVerified: true;
+};
+export type ThresholdAnthologyView = {
+  asOf: string; totalEntries: number;
+  quarters: readonly { key: string; label: string; entries: readonly ThresholdAnthologyEntryView[] }[];
+};
 export type CalibrationCurveBinView = {
   binIndex: number; from: number; through: number; label: string;
   recordedCount: number; recordedMeanPredicted: number | null; recordedObservedRate: number | null;
@@ -132,6 +146,7 @@ export type MemoryOverviewResponse = {
   metacognitivePatterns?: MetacognitivePatternsView | undefined;
   examDecay?: ExamDecayView | undefined; fireEdges?: readonly FireFreshnessEdgeView[] | undefined;
   quietMasteryMirror?: QuietMasteryMirrorView | undefined;
+  thresholdAnthology?: ThresholdAnthologyView | undefined;
 };
 
 export type MemoryOverviewState =

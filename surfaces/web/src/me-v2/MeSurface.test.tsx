@@ -65,6 +65,16 @@ describe('MeSurface 三栏信息架构（MAN-80）', () => {
     await view.unmount();
   });
 
+  it('MAN-136：门槛跃迁实证录不新增第 4 个 Tab，/me 严格保持 3 个分区', async () => {
+    const view = await mountComponent(meSurface('memory'));
+    const tabs = view.container.querySelectorAll('.me-v2-tabs .m3-connected-item');
+    expect(tabs).toHaveLength(3);
+    expect([...tabs].map(t => t.textContent?.trim())).toEqual(['学情进展', '目标与教研团', '偏好与隐私']);
+    expect(view.container.querySelectorAll('.me-v2-tabs').length).toBe(1);
+    expect(view.container.querySelector('[aria-label="学情进展"]')).toBeTruthy();
+    await view.unmount();
+  });
+
   it('目标与教研团：教研团工作台顶置、节奏合并为单卡', async () => {
     const view = await mountComponent(meSurface('goals'));
     const text = view.container.textContent ?? '';

@@ -1,6 +1,9 @@
+// @vitest-environment happy-dom
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clickElement, flushMicrotasks, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import { UndoToastHost } from '../ui/UndoToast';
 import { MemoryOverviewPanel } from './MemoryOverviewPanel';
 import {
   normalizeOverview,
@@ -11,6 +14,8 @@ import type { MemoryOverviewResponse, RetentionComparisonReport } from './types'
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.removeItem('mangekyo.memory-overview.anthology.dismissed');
 });
 
 const SAMPLE_OVERVIEW_RAW = {
@@ -263,5 +268,149 @@ describe('memory-overview glass-box calibration, 4-key rebuttal, and quiet mirro
     expect(html).not.toContain('目标与节奏');
     expect(html).toMatch(/<aside[^>]*aria-hidden="true"[^>]*hidden=""[^>]*inert=""/);
     expect(html).toMatch(/<button[^>]*aria-label="关闭"[^>]*tabindex="-1"/);
+  });
+});
+
+describe('MAN-136 门槛跃迁实证录', () => {
+  const entryId = 'anthology:ABCDEF01234567890123456789';
+  const ANTHOLOGY_RAW = {
+    asOf: '2026-11-20T08:00:00.000Z', totalEntries: 1,
+    quarters: [{
+      key: '20', label: '2026 年 10 月 – 2026 年 12 月',
+      entries: [{
+        id: entryId, conceptId: 'kc-deriv', conceptTitle: '导数几何意义',
+        past: {
+          workRefId: 'old-1', occurredAt: '2026-08-20T09:00:00.000Z', monthLabel: '8 月',
+          stuckExcerpt: '切线斜率与割线极限混淆。', href: '/papers/01J00000000000000000000080?attempt=old&item=q1',
+        },
+        present: {
+          workRefId: 'new-1', occurredAt: '2026-11-18T09:00:00.000Z', monthLabel: '11 月', excerpt: '独立写出 Δy/Δx 极限并求出切线方程。',
+          kind: 'independent', href: '/papers/01J00000000000000000000081?attempt=new&item=q2',
+        },
+        pin: { text: '先问定义域', href: '/textbook/x' }, playbook: { id: 'pb-1', strategyId: 'PB' }, note: null, toneVerified: true,
+      }],
+    }],
+  };
+
+  it('normalizeOverview 解析季度分组与左右原件引用，过滤非法 href', () => {
+    const n = normalizeOverview({ ...SAMPLE_OVERVIEW_RAW, thresholdAnthology: ANTHOLOGY_RAW });
+    expect(n.thresholdAnthology?.totalEntries).toBe(1);
+    expect(n.thresholdAnthology?.quarters[0]?.label).toBe('2026 年 10 月 – 2026 年 12 月');
+    expect(n.thresholdAnthology?.quarters[0]?.entries[0]?.present.kind).toBe('independent');
+    const entry = ANTHOLOGY_RAW.quarters[0]!.entries[0]!;
+    const bad = normalizeOverview({
+      ...SAMPLE_OVERVIEW_RAW,
+      thresholdAnthology: {
+        ...ANTHOLOGY_RAW,
+        quarters: [{ key: '1', label: 'x', entries: [{ ...entry, past: { ...entry.past, href: 'javascript:alert(1)' } }] }],
+      },
+    });
+    expect(bad.thresholdAnthology?.quarters[0]?.entries[0]?.past.href).toBeUndefined();
+    expect(normalizeOverview({ ...SAMPLE_OVERVIEW_RAW, thresholdAnthology: { quarters: 'nope' } }).thresholdAnthology).toBeUndefined();
+  });
+
+  it('为空时整段隐藏，不留占位；有数据时渲染双栏原件对照与可点击溯源链接', () => {
+    const emptyHtml = renderToStaticMarkup(createElement(MemoryOverviewPanel, {
+      initialOverview: normalizeOverview({ ...SAMPLE_OVERVIEW_RAW, thresholdAnthology: { quarters: [] } }), initialComparisons: null,
+    }));
+    expect(emptyHtml).not.toContain('门槛跃迁实证录');
+    const html = renderToStaticMarkup(createElement(MemoryOverviewPanel, {
+      initialOverview: normalizeOverview({ ...SAMPLE_OVERVIEW_RAW, thresholdAnthology: ANTHOLOGY_RAW }), initialComparisons: null,
+    }));
+    expect(html).toContain('门槛跃迁实证录');
+    expect(html).toContain('2026 年 10 月 – 2026 年 12 月');
+    expect(html).toContain('那时候卡在这里（8 月）');
+    expect(html).toContain('后来在这里通了（11 月）');
+    expect(html).toContain('切线斜率与割线极限混淆。');
+    expect(html).toContain('独立写出 Δy/Δx 极限并求出切线方程。');
+    expect(html).toContain('[pin] 先问定义域');
+    expect(html).toContain('已验证讲法 · PB');
+    expect(html).toContain('href="/papers/01J00000000000000000000080?attempt=old&amp;item=q1&amp;from=');
+    expect(html).toContain('href="/papers/01J00000000000000000000081?attempt=new&amp;item=q2&amp;from=');
+    expect(html).toContain('回看当时的原卷');
+    expect(html).toContain('查看这次作答');
+    expect(html).not.toMatch(/radar|xp-bar|streak|连胜|经验值|总分|!<\/|！/);
+  });
+
+  it('「留一句我自己的话」写入本人声明并提供一键撤回；「收起这条」静默隐去并持久化', async () => {
+    const onNavigate = vi.fn();
+    const quarter = ANTHOLOGY_RAW.quarters[0]!;
+    const calls: { url: string; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.includes('/api/memory/preferences')) return new Response(JSON.stringify({ error: 'unavailable in test' }), { status: 503 });
+      calls.push({ url, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> });
+      return new Response(JSON.stringify({ ref: { id: '01J00000000000000000000077', rev: 1 }, undo_token: 'note-token' }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    }));
+    const panel = createElement(MemoryOverviewPanel, {
+      onNavigate, initialComparisons: null,
+      fetchJson: async () => {
+        const note = calls.length === 1 ? calls[0]!.body.text : null;
+        const quarters = [{ ...quarter, entries: [{ ...quarter.entries[0], note }] }];
+        return normalizeOverview({ ...SAMPLE_OVERVIEW_RAW, thresholdAnthology: { quarters } });
+      },
+    });
+    const view = await mountComponent(createElement('div', null, panel, createElement(UndoToastHost)));
+    for (const link of view.container.querySelectorAll('.mn-anthology-entry a')) await clickElement(link);
+    expect(onNavigate.mock.calls.map(([href]) => href.split('?')[0])).toEqual([
+      '/papers/01J00000000000000000000080', '/papers/01J00000000000000000000081',
+    ]);
+    const button = (text: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes(text))!;
+    await clickElement(button('留一句我自己的话'));
+    const input = view.container.querySelector<HTMLInputElement>('input[aria-label="留一句我自己的话"]')!;
+    await setInputValue(input, '原来要先看定义域');
+    await clickElement(button('保存'));
+    await flushMicrotasks();
+    expect(calls[0]).toMatchObject({
+      url: '/api/memory/preferences', body: { text: '原来要先看定义域', anthologyEntryId: entryId },
+    });
+    expect(view.container.textContent).toContain('我自己的话：原来要先看定义域');
+    expect(document.body.textContent).toContain('已记下你自己的话');
+    expect(document.querySelector('.m3-toast-undo')?.textContent).toContain('撤回这句话');
+    await clickElement(document.querySelector<HTMLButtonElement>('.m3-toast-undo')!);
+    await flushMicrotasks();
+    expect(calls[1]).toMatchObject({
+      url: '/api/memory/preferences/01J00000000000000000000077',
+      body: { action: 'retract', expectedRev: 1, undo_token: 'note-token' },
+    });
+    expect(view.container.textContent).not.toContain('原来要先看定义域');
+    await clickElement(button('收起这条'));
+    expect(view.container.textContent).not.toContain('门槛跃迁实证录');
+    expect(window.localStorage.getItem('mangekyo.memory-overview.anthology.dismissed')).toContain(entryId);
+    await view.unmount();
+    const remount = await mountComponent(panel);
+    expect(remount.container.textContent).not.toContain('门槛跃迁实证录');
+    await remount.unmount();
+  });
+
+  it('收起一条时将本机排除项传给 /memory/overview，以便服务端在每季五条上限前补入候补条目', async () => {
+    const requestedPaths: string[] = [];
+    const quarter = ANTHOLOGY_RAW.quarters[0]!;
+    const sixth = { ...quarter.entries[0]!, id: 'anthology:SIXTH01234567890123456789', conceptTitle: '分部积分' };
+    const panel = createElement(MemoryOverviewPanel, {
+      initialComparisons: null,
+      fetchJson: async (path: string) => {
+        requestedPaths.push(path);
+        const dismissed = new URL(path, 'http://local').searchParams.getAll('dismissedAnthologyId');
+        const entries = dismissed.includes(entryId) ? [sixth] : [quarter.entries[0]!];
+        return normalizeOverview({ ...SAMPLE_OVERVIEW_RAW, thresholdAnthology: { quarters: [{ ...quarter, entries }] } });
+      },
+    });
+    const view = await mountComponent(panel);
+    try {
+      expect(requestedPaths[0]).toBe('/memory/overview');
+      expect(view.container.textContent).toContain('链式求导');
+      const dismissBtn = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('收起这条'))!;
+      await clickElement(dismissBtn);
+      await flushMicrotasks();
+      expect(requestedPaths.at(-1)).toBe(`/memory/overview?dismissedAnthologyId=${encodeURIComponent(entryId)}`);
+      const anthologyText = view.container.querySelector('.mn-anthology')?.textContent ?? '';
+      expect(anthologyText).not.toContain('链式求导');
+      expect(anthologyText).toContain('分部积分');
+    } finally {
+      await view.unmount();
+    }
   });
 });

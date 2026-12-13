@@ -3,7 +3,7 @@ import {
   type CommandReceipt, type Db, type DbTransaction, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readGoal } from '@mangekyo/module-activity/views/learning-overview';
-import { isInt32Revision, isNonEmptyString, isStorable } from '@mangekyo/module-activity/views/validation';
+import { isInt32Revision, isNonEmptyString, isStorable, isUlid } from '@mangekyo/module-activity/views/validation';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import {
   assembleKeypointBrief, softKeypointsFromSignals,
@@ -236,7 +236,20 @@ export function openMemoryNetwork(db: Db) {
     const request = endpointRequestId(input);
     const id = action === 'declare' ? factId(stableId('learner-preference', request)) : factId(String(input.id));
     const key = commandId(stableId('memory-preference-command', action, id, request));
-    const data = { text: input.text ?? null, tags: [], scope: {} };
+    const entryId = action === 'declare' ? input.anthologyEntryId : undefined;
+    if (entryId !== undefined && (typeof entryId !== 'string' || !/^anthology:[A-F0-9]{26}$/.test(entryId))) {
+      throw requestError(400, '跃迁条目标识无效。');
+    }
+    const data = { text: input.text ?? null, tags: [], scope: entryId ? { context: entryId } : {} };
+    if (action === 'retract' && input.undo_token !== undefined) {
+      const token = input.undo_token;
+      if (!isUlid(token)) throw requestError(400, '撤回凭据无效。');
+      const command = await host.snapshot(tx => readRecordedCommand(tx, commandId(token)));
+      const wrote = (command?.receipt as CommandReceipt | undefined)?.wrote?.[0];
+      if (command?.type !== declarePreferenceCommand || wrote?.id !== id || wrote.rev !== input.expectedRev) {
+        throw requestError(409, '撤回凭据与声明不符。');
+      }
+    }
     const modules = [await studioModule('learner')];
     const hooks = createStudioCommandHooks();
     const send = async (tx?: DbTransaction) => {
@@ -251,7 +264,10 @@ export function openMemoryNetwork(db: Db) {
       return host.boundHandler(modules, hooks, tx)({ id: key, type: preferenceCommands[action], purpose: 'storage', input: body as Json });
     };
     const receipt = action === 'declare' && typeof input.research !== 'boolean' ? await host.lockedTx(send) : await send();
-    return { ref: receipt.wrote[0] ?? { id, rev: 0 } };
+    const ref = receipt.wrote[0] ?? { id, rev: 0 };
+    return entryId
+      ? { ref, undo_token: receipt.commandId }
+      : { ref };
   }
   return {
     readNetwork: readMemoryNetwork,

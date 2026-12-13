@@ -41,6 +41,64 @@ studioPgTest('preference saves require explicit research use and replay prior co
   expect(await purposes(id)).toEqual(['storage', 'teaching']);
 });
 
+studioPgTest('MAN-136 感悟绑定跃迁原件，声明凭据只能撤回对应版本', async db => {
+  const network = openMemoryNetwork(db);
+  const modules = await loadStudioTestModules('activity', 'content', 'learner');
+  const { send } = studioTestCommands(db, modules, 'anthology', 'storage');
+  const id = (key: string) => factId(stableId('anthology-fact', key));
+  const grant = (key: string) => send('activity.setWorkspaceTeaching', `teach-${key}`, {
+    id: id(key), expectedRev: 1, enabled: true,
+  });
+  await send('activity.organizerCreateNote', 'src', { id: id('src'), title: '极限笔记', markdown: '定义', materialId: null });
+  await grant('src');
+  await send('content.createKnowledgeEntity', 'kc', {
+    id: id('kc'), purpose: 'teaching', entity: { kind: 'concept', canonicalName: '极限', aliases: [], merged_into: null },
+    resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: id('src'), rev: 2, accessEpoch: '1' }] },
+  }, 'teaching');
+  for (const [key, submittedAt, answer] of [
+    ['old', '2025-01-01T10:00:00.000Z', '0'], ['new', '2025-02-01T10:00:00.000Z', '1'],
+  ] as const) {
+    const paperId = id(`paper-${key}`);
+    await send('activity.saveWorkbookPaper', `paper-${key}`, {
+      id: paperId, data: { title: '极限小测', materialId: null, savedAt: submittedAt, questions: [{
+        id: 'item', kind: 'numeric', prompt: '求 lim(x->0) sin(x)/x', answer: 1, tolerance: 0, unit: null,
+        explanation: null, conceptIds: [id('kc')],
+      }] },
+    });
+    await grant(`paper-${key}`);
+    const scope = { kind: 'question', paper: { id: paperId, rev: 2 }, items: ['item'] };
+    const permit = id(`permit-${key}`);
+    await send('activity.recordWorkbookPresentation', `permit-${key}`, { id: permit, data: { ...scope, phase: 'permit' } });
+    await send('activity.recordWorkbookPresentation', `display-${key}`, {
+      id: id(`display-${key}`), data: { ...scope, phase: 'displayed', permit },
+    });
+    await send('activity.submitWorkbookAttempt', key, {
+      id: id(key), data: { paperId, requestId: `anthology-${key}`, submittedAt, answers: { item: answer } },
+    });
+    await grant(key);
+  }
+  const overview = () => openTransparency(db).memoryOverview();
+  const entry = async () => (await overview()).thresholdAnthology.quarters[0]?.entries[0];
+  expect(await entry()).toMatchObject({ conceptId: id('kc'), note: null });
+  const anthologyEntryId = (await entry())!.id;
+  const saved = await network.mutatePreference('declare', {
+    requestId: 'anthology-note-1', text: '先画图！', anthologyEntryId,
+  });
+  expect(saved).toMatchObject({ undo_token: expect.any(String) });
+  expect((await entry())?.note).toBe('先画图。');
+  expect((await overview()).stickyDirectives).toMatchObject([{
+    id: saved.ref.id, origin: 'learner', scope: { context: anthologyEntryId }, sticky: true, mayTeach: false,
+  }]);
+  const retract = { id: saved.ref.id, expectedRev: saved.ref.rev, requestId: 'anthology-retract-1' };
+  await expect(network.mutatePreference('retract', { ...retract, undo_token: stableId('unrelated') }))
+    .rejects.toMatchObject({ status: 409 });
+  await network.mutatePreference('retract', { ...retract, undo_token: saved.undo_token });
+  expect((await overview()).stickyDirectives).toEqual([]);
+  expect((await entry())?.note).toBeNull();
+  await send('activity.setWorkspaceTeaching', 'withdraw-old', { id: id('old'), expectedRev: 2, enabled: false });
+  expect(await entry()).toBeUndefined();
+});
+
 studioPgTest('memory network keypoints: compressed brief, zero raw injection, hold/forget propagation', async db => {
   const modules = await loadStudioTestModules('activity', 'companion', 'content', 'learner', 'plan');
   const [activity, companion] = modules;
