@@ -10,7 +10,7 @@ const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
  * honoring both ``` and ~~~ fences (including an unclosed trailing fence).
  */
 function splitByFences(text: string): { parts: string[]; unclosedFence: string | null } {
-  const lines = text.split('\n');
+  const lines = text.split(/(?<=\n)/);
   const parts: string[] = [];
   let buf: string[] = [];
   let activeFence: { char: string; len: number } | null = null;
@@ -19,7 +19,7 @@ function splitByFences(text: string): { parts: string[]; unclosedFence: string |
     const m = FENCE_OPEN_RE.exec(line);
     if (activeFence === null) {
       if (m) {
-        parts.push(buf.join('\n'));
+        parts.push(buf.join(''));
         buf = [line];
         activeFence = { char: m[1]![0]!, len: m[1]!.length };
         continue;
@@ -29,13 +29,13 @@ function splitByFences(text: string): { parts: string[]; unclosedFence: string |
       buf.push(line);
       const trimmed = line.trim();
       if (trimmed.startsWith(activeFence.char.repeat(activeFence.len)) && trimmed.replaceAll(activeFence.char, '') === '') {
-        parts.push(buf.join('\n'));
+        parts.push(buf.join(''));
         buf = [];
         activeFence = null;
       }
     }
   }
-  parts.push(buf.join('\n'));
+  parts.push(buf.join(''));
   return { parts, unclosedFence: activeFence ? activeFence.char.repeat(activeFence.len) : null };
 }
 
@@ -293,4 +293,48 @@ export function splitMarkdownBlocks(source: string, separateHeadings = false): s
   }
   flush();
   return blocks;
+}
+
+// Only repair textbook prose. Other surfaces may be quoting the learner's source verbatim.
+const greek = /\\(?:tau|varepsilon|epsilon|alpha|beta|gamma|Delta|delta|sigma|mu|lambda|theta|pi|rho|phi|omega)(?![a-zA-Z])/;
+const group = /\{(?:[^{}$\n]|\{[^{}$\n]*\})+\}/.source;
+const command = `(?:${greek.source}|\\\\frac${group}${group}|\\\\sqrt${group})`;
+const script = `(?:[_^](?:${group}|[a-zA-Z0-9])){0,2}`;
+const atom = `(?:${command}|[a-zA-Z]|[0-9]+)${script}`;
+const expression = new RegExp(
+  `(?<![a-zA-Z0-9_\\\\/])${atom}(?:[ \\t]*[=+*/−-][ \\t]*${atom})*(?![a-zA-Z0-9_\\\\/])`, 'g',
+);
+function wrapBareMath(prose: string) {
+  return prose.replace(expression, value => {
+    if (!value.includes('\\') && !/^[A-Z]_(?:[a-z0-9]|\{[a-z0-9]+\})/.test(value)) return value;
+    return `$${value}$`;
+  });
+}
+
+// Preserve code spans, links, paths, escapes and existing math before recognizing any bare symbols.
+const protectedSpan = [
+  /(`+)[\s\S]*?\1/.source,
+  /(?:[a-z][a-z0-9+.-]{0,31}:\/\/|[a-z]:\\|\\\\|www\.)[^\s<>]+/i.source,
+  /\]\([^\n)]*\)|\\\$/.source,
+  /\$\$(?:\\.|[^\\$]|\$(?!\$))*\$\$|\$(?:\\.|[^\\$\n])+\$/.source,
+  /\\\[[\s\S]*?\\\]|\\\([^\n]*?\\\)/.source,
+  /^(?: {4}|\t).*/.source,
+].join('|');
+
+export function normalizeMathDelimiters(text: string, textbook = false) {
+  const { parts } = splitByFences(text);
+  const prose = (part: string) => textbook ? wrapBareMath(part) : part;
+  return parts.map((part, i) => {
+    if (i % 2) return part;
+    let out = '', start = 0;
+    for (const match of part.matchAll(new RegExp(protectedSpan, 'gim'))) {
+      const token = match[0];
+      out += prose(part.slice(start, match.index));
+      if (token.startsWith('\\[')) out += `\n\n$$\n${token.slice(2, -2)}\n$$\n\n`;
+      else if (token.startsWith('\\(')) out += `$${token.slice(2, -2)}$`;
+      else out += token;
+      start = match.index + token.length;
+    }
+    return out + prose(part.slice(start));
+  }).join('');
 }

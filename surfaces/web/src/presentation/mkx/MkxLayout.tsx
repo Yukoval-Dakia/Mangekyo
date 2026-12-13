@@ -3,6 +3,7 @@ import { MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, type MkxElement } from '
 import MathText from '../../math-text.tsx';
 import { sanitizeSymKey } from '../page-doc-state.ts';
 import { brush, format, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
+import { MkxSimFrame } from './MkxSimFrame.tsx';
 import { MkxStage } from './MkxStage.tsx';
 
 function annotate(key: string, tex: string) {
@@ -192,7 +193,7 @@ function body({ node, scene }: NodeProps): ReactNode {
 export function MkxLayout({ node, scene }: NodeProps) {
   const { tag, attrs: a } = node;
   if (!shown(node, scene.vars)) return null;
-  if (tag === 'Sim') return <p className="mkx-fallback">{scene.fallback} · 动态演示暂未开放</p>;
+  if (tag === 'Sim') return <MkxSimFrame node={node} scene={scene} />;
   if (tag === 'Stage') return <MkxStage node={node} scene={scene} />;
   if (!MKX_LAYOUT_TAGS.includes(tag)) return null;
   return (

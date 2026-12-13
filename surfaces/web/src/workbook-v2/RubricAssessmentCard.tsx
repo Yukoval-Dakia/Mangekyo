@@ -202,17 +202,26 @@ export function RubricAssessmentCard({ assessment, draft, onRecheck, recheckBusy
   );
 }
 
-export function AssessTrigger({ assessing, onAssess, destination }: {
+export function AssessTrigger({ assessing, onAssess, destination, count }: {
+  count?: number;
   assessing: boolean;
   onAssess: () => void;
-  destination: { model: string; baseUrl: string };
+  destination: { model: string; baseUrl: string; authorized: boolean };
 }) {
   const [confirming, setConfirming] = useState(false);
   if (assessing) return <p className="wbv2-attach-note info" role="status">正在批改…</p>;
-  if (!confirming) return <Button variant="tonal" size="sm" onClick={() => setConfirming(true)}>批改</Button>;
+  if (!confirming || destination.authorized) {
+    return (
+      <Button variant="tonal" size="sm" onClick={() => destination.authorized ? onAssess() : setConfirming(true)}>
+        {count ? `批改整卷（${count} 道待批）` : '批改'}
+      </Button>
+    );
+  }
   return (
     <div className="wbv2-confirm" role="group" aria-label="确认批改">
-      <p className="wbv2-confirm-text">批改会把题目、你的作答和参考要点发给下方模型，可能产生费用。</p>
+      <p className="wbv2-confirm-text">这次交卷只需确认一次。批改会把题目、你的作答和参考要点发给下方模型，可能产生费用。
+        如果题目带有共用材料，也会一起发送。
+        {count ? `这次会批改 ${count} 道主观题。` : '这次只批改这一题，接着批改同卷其他题时不再询问。'}</p>
       <p className="wbv2-assessment-target"><strong>{destination.model}</strong><small>{destination.baseUrl}</small></p>
       <div className="wbv2-confirm-actions">
         <Button variant="filled" size="sm" onClick={() => { setConfirming(false); onAssess(); }}>确认批改</Button>

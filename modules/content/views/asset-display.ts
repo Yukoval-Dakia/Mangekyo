@@ -58,7 +58,7 @@ export function questionSolutionFields(asset: QuestionAsset): QuestionSolutionFi
   const rubricParts: string[] = [];
   const publicIds = new Set(publicQuestionBlocks(asset).map(block => block.id));
   for (const block of asset.blocks) {
-    if (publicIds.has(block.id)) continue;
+    if (publicIds.has(block.id) || block.id === questionVerificationSummaryBlock) continue;
     const trimmed = blockPlainText(block).trim();
     if (!trimmed) continue;
     let section: 'answer' | 'rubric' | null = null;
@@ -80,6 +80,13 @@ export function questionSolutionFields(asset: QuestionAsset): QuestionSolutionFi
     answer: answerParts.join('\n').trim().slice(0, 4000) || undefined,
     rubric: rubricParts.join('\n').trim().slice(0, 8000) || undefined,
   });
+}
+
+export const questionVerificationSummaryBlock = 'authored-verification-summary';
+
+export function authoredVerificationSummary(asset: QuestionAsset): string | undefined {
+  const block = asset.blocks.find(block => block.id === questionVerificationSummaryBlock && block.parentId === null);
+  return block?.body.kind === 'text' ? block.body.text : undefined;
 }
 
 export function questionContractHints(asset: QuestionAsset) {

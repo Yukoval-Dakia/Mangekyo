@@ -9,6 +9,7 @@ import {
 import { questionTagKey, validateQuestionMetaReferences } from './question-state.ts';
 import { parseQuestionDraft, questionFields } from '../facts/question/draft.ts';
 import { authoringEndpointKind, authoringSourceUse, authoringWitness, type AuthoringWitnessInput } from './textbook-authoring.ts';
+import { questionVerificationSummaryBlock } from './asset-display.ts';
 
 const tagKinds = ['target_skill', 'prerequisite', 'optional_method', 'discriminator'] as const;
 
@@ -308,8 +309,8 @@ function questionMetadataDraft(
     draft.explanation?.trim(),
     `参考答案：${answer}`,
     rubric && `评分要点：${rubric}`,
-    draft.verification?.status === 'verified' &&
-      `独立验算：${draft.verification.summary?.trim() || draft.verification.method?.trim() || '已通过独立验算'}`,
+    draft.verification && `独立验算：${draft.verification.summary?.trim() ||
+      (draft.verification.status === 'verified' ? '已通过独立验算' : '待人工核验')}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -507,6 +508,10 @@ export async function buildAuthoredQuestionDrafts(input: {
       ...(sub?.blocks ?? questionTextBlocks(prompt, answer, rubric)),
       ...(interaction ? [{ id: 'interaction', parentId: null, body: { kind: 'interaction', view: interaction } }] : []),
       ...(explanation ? [{ id: 'explanation', parentId: null, body: { kind: 'text', text: explanation } }] : []),
+      ...(draft.verification?.status === 'unverified' ? [{
+        id: questionVerificationSummaryBlock, parentId: null,
+        body: { kind: 'text', text: safeSlice(draft.verification.summary?.trim() || '待人工核验', 240) },
+      }] : []),
       ...(hints?.length
         ? [{ id: 'hints', parentId: null, body: { kind: 'text', text: hints.map((h, n) => `提示 L${n + 1}：${h}`).join('\n') } }]
         : []),

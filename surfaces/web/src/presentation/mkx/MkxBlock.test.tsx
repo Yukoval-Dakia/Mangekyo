@@ -248,6 +248,7 @@ describe('MAN-256 原生 mkx', () => {
       await mounted.rerender(<MkxBlock source={source} streaming fallback="轨迹" />);
       expect(contents()).toContain('轨迹');
       expect(contents()).not.toContain('secret');
+      expect(!!find('iframe')).toBe(source.endsWith('</Sim>'));
     }
   });
 

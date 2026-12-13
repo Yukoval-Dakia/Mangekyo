@@ -4,7 +4,7 @@ import { campaignWindow, examClock, isOneHandAllowed } from '../../views/campaig
 import {
   examTaperReviewTopics, orderedExams, permitsExamTaperSuggestion, taperForExam, type ExamTaperPolicy as ExamTaper,
 } from '../../views/exam-taper.ts';
-import { freshMaterialSummary, freshMaterialWindowDays } from '../../views/fresh-materials.ts';
+import { freshMaterialSummary, freshMaterialWindowDays, isFirstHourMaterial } from '../../views/fresh-materials.ts';
 import { hasActiveGoal } from '../../views/goal-values.ts';
 import { packCandidates } from '../../views/offline-pack.ts';
 import { pendingCorrectionSummary } from '../../views/pending-corrections.ts';
@@ -456,7 +456,7 @@ function scoreEvidence(candidate: PlanCandidate, info: number, ctx: ScoringConte
       (redPen ? 26 : 20) + recency,
       redPen
         ? '刚交入的原件带有错题标记，优先从这里切入复盘。'
-        : '刚交入的真实材料尚未衍生练习或对话，优先从这里接着学。',
+        : '可以用这份新材料出几道题，看看哪些地方还需要练习。',
     );
   }
   if (candidate.goalId) add(12, '对应当前学习目标。');
@@ -581,7 +581,10 @@ function selectTodayItems(params: ScoringContext & {
   const prepared = feasible.filter(({ candidate: c }) =>
     c.open?.kind !== 'pack' || params.explicitPackIds.has(c.id) || params.preferred.has(c.id),
   );
-  let pool = prepared.length ? prepared : feasible;
+  const now = Date.parse(params.input.now);
+  const recent = ({ candidate }: Ranked) => isFirstHourMaterial(candidate, now) && !params.preferred.has(candidate.id);
+  // 刚交入笔记时，原来能做的内置摸底题也要保留。
+  let pool = prepared.some(item => !recent(item)) ? prepared : feasible;
   const reentryFirstDay = params.returnPlanning && !params.probing;
   const slots = params.campaign === 'recovery' ? 1 : params.probing ? returnProbeLimit : params.compressedDay ? 2 : 3;
   let limit = Math.max(0, slots - params.pendingProtectedCount);
@@ -591,7 +594,16 @@ function selectTodayItems(params: ScoringContext & {
     const short = pool.filter(p => p.candidate.minutes <= 8);
     if (short.length) pool = short;
   } else if (params.probing) limit = Math.min(params.probesLeft, limit);
-  const selected = bundle(pool, params.remaining, limit, params.freeWindows, params.trackBudgets, params.preferred);
+  const pick = (items: Ranked[]) =>
+    bundle(items, params.remaining, limit, params.freeWindows, params.trackBudgets, params.preferred);
+  const practice = pool.filter(({ candidate }) => !candidate.freshMaterial && candidate.open?.kind !== 'material');
+  const topMaterial = pool.filter(recent).sort((a, b) => b.score - a.score)[0];
+  if (topMaterial) pool = pool.filter(item => !recent(item) || item === topMaterial);
+  let selected = pick(pool);
+  if (selected.length === 1 && recent(selected[0]!) && practice.length) {
+    const alternative = pick(practice);
+    if (alternative.length) selected = alternative;
+  }
   for (const id of params.preferred) {
     if (!selected.some(i => i.candidate.id === id) && !params.protectedIds.has(id)) {
       params.conflicts.push({ constraints: [id, '替换项当前无法排入'], options: ['改选可用活动', '调整时间或休息'] });

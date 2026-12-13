@@ -1,11 +1,63 @@
-import type { JsonObject } from '@mangekyo/kernel/host-api';
+import type { FactSnapshot, JsonObject, ReadTransaction } from '@mangekyo/kernel/host-api';
+import type { AuthoringBasisInput, ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
 import { buildAuthoredQuestionDrafts } from '@mangekyo/module-content/views/question-authoring';
 import { buildAuthoredTextbookDraft, buildCompanionTextbookRevisionDraft } from '@mangekyo/module-content/views/textbook-authoring';
 import { buildWorkspaceQuestionDraft } from '@mangekyo/module-content/views/workspace-slice';
+import { purpose, purposeReader, RequestError } from '../core/identity.ts';
+import { listMemoryHolds } from './memory-holds.ts';
+import { openWorkbookQuestionSources, type WorkspaceSourceRecipient } from './source-read.ts';
 
 export const saveQuestionCommand = 'content.saveQuestion';
 export const proposeQuestionMetaCommand = 'content.proposeQuestionMeta';
 const edgeCommand = (key: string, input: JsonObject) => ({ key, type: 'content.createKnowledgeEdge' as const, input });
+
+export async function checkIqdbAuthoringTarget(
+  tx: ReadTransaction,
+  input: AuthoringBasisInput,
+  context: ConceptAuthoringContext,
+  snapshots: ReadonlyMap<string, FactSnapshot>,
+  maySend: WorkspaceSourceRecipient,
+) {
+  const { conceptId, subject, attemptId, mistakeItemId } = input;
+  if (!conceptId && !subject && !mistakeItemId) return undefined;
+  const unavailable = () => new RequestError(
+    404, '所选概念或错题当前不能用于出题，请核对原卷、作答及来源的教学授权。', 'no_sufficient_basis',
+  );
+  const concepts = conceptId ? [conceptId] : subject ? context.conceptIds : [];
+  if (concepts.some(id => !context.conceptIds.includes(id)) || (subject && !concepts.length)) throw unavailable();
+  const mistake = mistakeItemId && context.mistakes.find(m => m.attemptId === attemptId && m.itemId === mistakeItemId);
+  if (mistakeItemId && !mistake) throw unavailable();
+  const ids = [...concepts, ...(attemptId && mistakeItemId ? [attemptId] : [])];
+  if (mistake && mistake.questionId) ids.push(mistake.questionId);
+  const selected = ids.map(id => snapshots.get(id));
+  if (!selected.every(fact => fact !== undefined)) throw unavailable();
+  const submission = attemptId ? snapshots.get(attemptId) : undefined;
+
+  const authorize = async (inner: ReadTransaction) => {
+    const held = await listMemoryHolds(inner);
+    const permitted = Object.assign(
+      (fact: FactSnapshot) => !held.has(fact.ref.id) && maySend(fact),
+      { recipientId: maySend.recipientId },
+    );
+    try {
+      const read = purposeReader(inner, permitted);
+      for (const fact of selected) {
+        await read.reopen({ id: fact.ref.id, mode: 'following', rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
+      }
+      if (mistakeItemId) {
+        const opened = submission && await openWorkbookQuestionSources(
+          inner, submission, { purpose, maySend: permitted, track: () => {} }, mistakeItemId,
+        );
+        if (!opened?.attempt.paper.questions.some(question => question.id === mistakeItemId)) throw unavailable();
+      }
+    } catch (error) {
+      if (error instanceof RequestError) throw error;
+      throw unavailable();
+    }
+  };
+  await authorize(tx);
+  return authorize;
+}
 
 export function buildWorkspaceQuestionCommands(...args: Parameters<typeof buildWorkspaceQuestionDraft>) {
   const { question, meta } = buildWorkspaceQuestionDraft(...args);

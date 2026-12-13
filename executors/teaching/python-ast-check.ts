@@ -1,6 +1,7 @@
 import { tmpdir } from 'node:os';
 import { cleanEnv, runBoundedProcess } from '@mangekyo/executor-code-sandbox';
 import { isRecord } from '@mangekyo/kernel';
+import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 
 export type PythonCheckVerifier = (expression: string, signal?: AbortSignal) => Promise<{
   readonly ran: boolean; readonly passed?: boolean; readonly detail?: string;
@@ -297,15 +298,31 @@ function stripOuterParens(value: string): string {
   return out;
 }
 
+const SUPERSCRIPT_EXPONENTS: Readonly<Record<string, string>> = {
+  '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9',
+  '⁺': '+', '⁻': '-', '⁽': '(', '⁾': ')', 'ⁿ': 'n', 'ⁱ': 'i',
+};
+
+/** Preserve Unicode superscript powers before NFKC flattens them into adjacent digits or minus signs. */
+export function preserveUnicodeExponents(raw: string): string {
+  return raw.replace(/\^?([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾ⁿⁱ]+)/gu, (_, run: string) => {
+    const mapped = [...run].map(ch => SUPERSCRIPT_EXPONENTS[ch] ?? ch).join('');
+    if (/^[+-]?\d+$|^[A-Za-z]$/u.test(mapped) || stripOuterParens(mapped) !== mapped) return `^${mapped}`;
+    return `^(${mapped})`;
+  });
+}
+
 function normalizeAnswer(raw: string): string {
-  let text = raw.trim().replace(/\$\$|\\\[|\\\]|\\\(|\\\)|\$/gu, '').replace(/\\(?:left|right)(?:\.|(?![A-Za-z]))/gu, '');
+  let text = preserveUnicodeExponents(raw).normalize('NFKC').trim().replace(/−/gu, '-')
+    .replace(/\$\$|\\\[|\\\]|\\\(|\\\)|\$/gu, '').replace(/\\(?:left|right)(?:\.|(?![A-Za-z]))/gu, '');
   for (let i = 0; i < 5; i++) {
     const next = text
       .replace(/\\(?:text|mathrm)\{([^{}]*)\}/gu, '$1')
+      .replace(/\\sqrt\{([^{}]+)\}/gu, 'sqrt($1)')
       .replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/gu, (_, num: string, den: string) => {
         const cn = num.trim(), cd = den.trim();
         const simple = (p: string) => /^[+-]?[A-Za-z0-9.]+$/u.test(p);
-        return `${simple(cn) ? cn : `(${cn})`}/${simple(cd) ? cd : `(${cd})`}`;
+        return `(${simple(cn) ? cn : `(${cn})`}/${simple(cd) ? cd : `(${cd})`})`;
       });
     if (next === text) break;
     text = next;
@@ -334,7 +351,7 @@ function parseNumericAnswer(normalized: string): number | null {
 }
 
 const numbersEquivalent = (left: number, right: number) =>
-  left === right || (Number.isFinite(left) && Number.isFinite(right) && Math.abs(left - right) <= Math.max(1e-5 * Math.max(Math.abs(left), Math.abs(right)), 1e-30));
+  left === right || Math.abs(left - right) <= 1e-5 * Math.max(Math.abs(left), Math.abs(right));
 
 type Exact = { readonly numerator: bigint; readonly denominator: bigint };
 const decimalSpelling = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
@@ -351,7 +368,8 @@ function decimalExact(raw: string): Exact | null {
 }
 
 function exactRational(raw: string): Exact | null {
-  const [left, right, extra] = normalizeScientificNotation(raw.normalize('NFKC').replace(/−/gu, '-')).split('/');
+  const normalized = stripOuterParens(preserveUnicodeExponents(raw).normalize('NFKC').replace(/−/gu, '-'));
+  const [left, right, extra] = normalizeScientificNotation(normalized).split('/');
   if (left === undefined || extra !== undefined) return null;
   const numerator = decimalExact(stripOuterParens(left.trim()));
   const denominator = right === undefined ? { numerator: 1n, denominator: 1n } : decimalExact(stripOuterParens(right.trim()));
@@ -362,27 +380,24 @@ function exactRational(raw: string): Exact | null {
 
 const sameExact = (left: Exact, right: Exact) => left.numerator * right.denominator === right.numerator * left.denominator;
 
-function atomsEquivalent(left: string, right: string, exact = false): boolean {
+function atomsEquivalent(left: string, right: string): boolean {
   const a = stripOuterParens(left), b = stripOuterParens(right);
   if (a === b) return true;
   const leftAssignment = /^([^=]+)=([^=]+)$/u.exec(a), rightAssignment = /^([^=]+)=([^=]+)$/u.exec(b);
   if (leftAssignment?.[1] && leftAssignment[1] === rightAssignment?.[1] && leftAssignment[2] && rightAssignment[2])
-    return atomsEquivalent(leftAssignment[2], rightAssignment[2], exact);
-  if (exact) {
-    const x = exactRational(a), y = exactRational(b);
-    return x !== null && y !== null && sameExact(x, y);
-  }
-  const x = parseNumericAnswer(a), y = parseNumericAnswer(b);
-  return x !== null && y !== null && numbersEquivalent(x, y);
+    return atomsEquivalent(leftAssignment[2], rightAssignment[2]);
+  const x = exactRational(a), y = exactRational(b);
+  return x !== null && y !== null && sameExact(x, y);
 }
 
 function setMembers(value: string): readonly string[] | null {
+  if (/^(?:∅|\\(?:emptyset|varnothing))$/u.test(value)) return [];
   const trimmed = value.replace(/\\([{}])/gu, '$1').replace(/^set\s*(?=\{)/iu, '');
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
   const contents = trimmed.slice(1, -1).trim().replace(/\^\{\s*([+-]?\d+)\s*\}/gu, '^$1');
   const members = contents ? contents.split(/[,;，、]/u).map(member => member.trim()) : [];
   if (members.length > 64 || members.some(member => !member || /[{}]/u.test(member))) return null;
-  return members.filter((member, i) => !members.slice(0, i).some(prior => atomsEquivalent(member, prior, true)));
+  return members.filter((member, i) => !members.slice(0, i).some(prior => atomsEquivalent(member, prior)));
 }
 
 type Endpoint = Exact | 'negative-infinity' | 'positive-infinity';
@@ -407,7 +422,7 @@ function intervals(value: string): readonly Interval[] | null {
   if (pieces.length > 64) return null;
   const parsed: Interval[] = [];
   for (const piece of pieces) {
-    const match = /^(\[|\()\s*([^,]+),([^,]+?)\s*(\]|\))$/u.exec(piece);
+    const match = intervalPiece.exec(piece);
     if (!match) return null;
     const min = endpoint(match[2]?.trim() ?? ''), max = endpoint(match[3]?.trim() ?? '');
     const includeMin = match[1] === '[', includeMax = match[4] === ']';
@@ -436,31 +451,162 @@ function intervals(value: string): readonly Interval[] | null {
   return merged;
 }
 
-function causalSteps(value: string) {
-  return value.split(/(?:-{1,2}>|=>|→|⇒|\\(?:longrightarrow|rightarrow|implies|to)\b)/u)
-    .map(step => step.trim().replace(/[。；;]+$/u, '').replace(/\s+/gu, ''));
+const intervalPiece = /^(\[|\()\s*([^,]+),([^,]+?)\s*(\]|\))$/u;
+
+function invalidNumericInterval(value: string, parsed: readonly Interval[] | null): boolean {
+  if (parsed) return false;
+  const hasIntervalPrefix = /^interval\s*(?=[[(])/iu.test(value);
+  const pieces = value.replace(/^interval\s*(?=[[(])/iu, '').split(/\s*(?:∪|\\cup)\s*/u);
+  let explicitInterval = hasIntervalPrefix || pieces.length > 1;
+  for (const piece of pieces) {
+    const match = intervalPiece.exec(piece);
+    if (!match) return false;
+    const min = endpoint(match[2]!.trim()), max = endpoint(match[3]!.trim());
+    if (min === null || max === null) return false;
+    if (match[1] === '[' || match[4] === ']' || typeof min === 'string' || typeof max === 'string') {
+      explicitInterval = true;
+    }
+  }
+  return explicitInterval;
 }
 
-/** Compare full solution sets, interval unions, causal chains, and scalar answers. */
-export function answersEquivalent(left: string, right: string): boolean {
+const units = new Map<string, readonly [dimension: string, scale: number]>([
+  ['m', ['length', 1]], ['米', ['length', 1]], ['cm', ['length', 0.01]], ['厘米', ['length', 0.01]],
+  ['mm', ['length', 0.001]], ['km', ['length', 1000]], ['s', ['time', 1]], ['秒', ['time', 1]],
+  ['ms', ['time', 0.001]], ['min', ['time', 60]], ['h', ['time', 3600]],
+  ['m/s', ['speed', 1]], ['km/h', ['speed', 1 / 3.6]], ['m/s^2', ['acceleration', 1]],
+  ['g', ['mass', 0.001]], ['kg', ['mass', 1]], ['mg', ['mass', 1e-6]],
+  ['L', ['volume', 1]], ['mL', ['volume', 0.001]], ['m^3', ['volume', 1000]], ['cm^3', ['volume', 0.001]],
+  ['mol', ['amount', 1]], ['mmol', ['amount', 0.001]], ['mol/L', ['concentration', 1]], ['mmol/L', ['concentration', 0.001]],
+  ['N', ['force', 1]], ['Pa', ['pressure', 1]], ['kPa', ['pressure', 1000]],
+  ['J', ['energy', 1]], ['kJ', ['energy', 1000]], ['W', ['power', 1]], ['kW', ['power', 1000]],
+  ['V', ['voltage', 1]], ['mV', ['voltage', 0.001]], ['A', ['current', 1]], ['mA', ['current', 0.001]],
+  ['Ω', ['resistance', 1]], ['C', ['charge', 1]], ['°C', ['celsius', 1]], ['K', ['temperature', 1]],
+  ['%', ['', 0.01]],
+]);
+
+function hasUnaryBeforePower(arithmetic: string): boolean {
+  const tokens = arithmetic.match(/(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|sqrt|pi|\S/gu) ?? [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token !== '+' && token !== '-') continue;
+    const prev = tokens[i - 1];
+    if (prev !== undefined && !['(', '+', '-', '*', '/', '^'].includes(prev)) continue;
+    let j = i + 1;
+    while (tokens[j] === '+' || tokens[j] === '-') j++;
+    if (tokens[j] === 'sqrt') j++;
+    if (tokens[j] === '(') {
+      let depth = 0;
+      while (j < tokens.length) {
+        if (tokens[j] === '(') depth++;
+        else if (tokens[j] === ')' && --depth === 0) { j++; break; }
+        j++;
+      }
+    } else if (j < tokens.length) {
+      j++;
+    }
+    if (tokens[j] === '^') return true;
+  }
+  return false;
+}
+
+function constantValue(expression: string): number | null {
+  const parsed = parseNumericAnswer(expression);
+  if (parsed !== null) return parsed;
+  const arithmetic = expression.replace(/\\times|×|·/gu, '*').replace(/÷/gu, '/')
+    .replace(/\^\{([+-]?\d+)\}/gu, '^$1').replace(/\\sqrt\{([^{}]+)\}/gu, 'sqrt($1)').replace(/π|\\pi/gu, 'pi')
+    .replace(/([\d)])\s*(?=sqrt\(|pi)/gu, '$1*');
+  if (!/^(?:[\d.eE+*/^()\s-]|sqrt|pi)+$/u.test(arithmetic)) return null;
+  // The plot evaluator binds unary signs before powers. Leave mixed notation for semantic review.
+  if (hasUnaryBeforePower(arithmetic)) return null;
+  const value = evaluateMathExpr(arithmetic, {});
+  return Number.isFinite(value) ? value : null;
+}
+
+const quantityAliases = new Map<string, string>([
+  ['energy:W', 'work'], ['energy:功', 'work'], ['energy:做功', 'work'],
+  ['energy:Ek', 'kinetic-energy'], ['energy:E_k', 'kinetic-energy'], ['energy:动能', 'kinetic-energy'],
+  ['energy:Ep', 'potential-energy'], ['energy:E_p', 'potential-energy'], ['energy:势能', 'potential-energy'],
+  ['pressure:p', 'pressure'], ['pressure:压强', 'pressure'],
+  ['power:P', 'power'], ['power:功率', 'power'],
+  ['mass:m', 'mass'], ['mass:质量', 'mass'],
+  ['time:t', 'time'], ['time:时间', 'time'],
+  ['speed:v', 'speed'], ['speed:速度', 'speed'],
+  ['acceleration:a', 'acceleration'], ['acceleration:加速度', 'acceleration'],
+  ['current:I', 'current'], ['current:电流', 'current'],
+  ['voltage:U', 'voltage'], ['voltage:电压', 'voltage'],
+  ['resistance:R', 'resistance'], ['resistance:电阻', 'resistance'],
+  ['charge:Q', 'charge'], ['charge:q', 'charge'], ['charge:电荷量', 'charge'], ['charge:电量', 'charge'],
+  ['volume:V', 'volume'], ['volume:体积', 'volume'],
+  ['amount:n', 'amount'], ['amount:物质的量', 'amount'],
+  ['concentration:c', 'concentration'], ['concentration:浓度', 'concentration'],
+  ['temperature:T', 'temperature'], ['temperature:温度', 'temperature'],
+  ['celsius:t', 'temperature'], ['celsius:温度', 'temperature'],
+]);
+
+function sameQuantityLabel(
+  left: { readonly label: string; readonly dimension: string },
+  right: { readonly label: string; readonly dimension: string },
+): boolean {
+  if (left.label === right.label) return true;
+  if (!left.label || !right.label) return false;
+  const leftCanon = quantityAliases.get(`${left.dimension}:${left.label}`);
+  const rightCanon = quantityAliases.get(`${right.dimension}:${right.label}`);
+  return leftCanon !== undefined && leftCanon === rightCanon;
+}
+
+function quantity(raw: string) {
+  const result = raw.replace(/[。；;]+$/u, '').replace(/^(?:答|答案)\s*[:：]\s*/u, '');
+  const assigned = /^([\p{L}\p{N}_]+)(?:约?为|等于|[=≈])\s*(.+)$/u.exec(result);
+  const label = assigned?.[1]?.trim() ?? '';
+  const field = assigned?.[2] ?? result;
+  const value = constantValue(field);
+  if (value !== null) return { value, dimension: '', knownUnit: true, label };
+  const unit = /((?![eE][+-]?\d)(?:厘米|米|秒|[%°A-Za-zΩμ])[A-Za-zΩμ\d°%/^{}\s·-]*)$/u.exec(field);
+  if (!unit?.[1] || !unit.index) return null;
+  const symbol = unit[1].replace(/\s+/gu, '').replace(/\^\{(\d+)\}/gu, '^$1').replace(/([ms])([23])$/u, '$1^$2')
+    .replace(/·s\^-1$/u, '/s').replace(/·s\^-2$/u, '/s^2').replace(/·L\^-1$/u, '/L');
+  const magnitude = constantValue(field.slice(0, unit.index).trim());
+  if (magnitude === null) return null;
+  const known = units.get(symbol);
+  const [dimension, scale] = known ?? [symbol, 1];
+  const scaled = magnitude * scale;
+  return Number.isFinite(scaled) ? { value: scaled, dimension, knownUnit: known !== undefined, label } : null;
+}
+
+/** Compare mathematically decidable answers. Null leaves open claims to the teaching verifier. */
+export function compareMathematicalAnswers(left: string, right: string): boolean | null {
   const a = normalizeAnswer(left), b = normalizeAnswer(right);
-  if (!a || !b) return false;
+  if (!a || !b) return null;
   const leftSet = setMembers(a), rightSet = setMembers(b);
-  if (leftSet || rightSet)
-    return leftSet !== null && rightSet !== null && leftSet.length === rightSet.length &&
-      leftSet.every(x => rightSet.some(y => atomsEquivalent(x, y, true)));
+  if (leftSet && rightSet)
+    return leftSet.length === rightSet.length && leftSet.every(x => rightSet.some(y => atomsEquivalent(x, y)));
   const leftIntervals = intervals(a), rightIntervals = intervals(b);
-  if (leftIntervals || rightIntervals)
-    return leftIntervals !== null && rightIntervals !== null && leftIntervals.length === rightIntervals.length &&
+  if (leftIntervals && rightIntervals)
+    return leftIntervals.length === rightIntervals.length &&
       leftIntervals.every((x, i) => {
         const y = rightIntervals[i];
         return y !== undefined && x.includeMin === y.includeMin && x.includeMax === y.includeMax &&
            compareEndpoints(x.min, y.min) === 0 && compareEndpoints(x.max, y.max) === 0;
       });
-  const leftChain = causalSteps(a), rightChain = causalSteps(b);
-  if (leftChain.length > 1 || rightChain.length > 1)
-    return leftChain.length === rightChain.length && leftChain.every((step, i) => step.length > 0 && step === rightChain[i]);
-  return atomsEquivalent(a, b);
+  if (invalidNumericInterval(a, leftIntervals) || invalidNumericInterval(b, rightIntervals)) return false;
+  const x = quantity(a), y = quantity(b);
+  if (leftSet || rightSet || leftIntervals || rightIntervals) {
+    return (leftSet || leftIntervals || x) && (rightSet || rightIntervals || y) ? false : null;
+  }
+  if (!x || !y) return null;
+  if (!sameQuantityLabel(x, y)) return null;
+  const isTempScale = (dimension: string) => dimension === 'celsius' || dimension === 'temperature';
+  if (x.dimension !== y.dimension) {
+    if (isTempScale(x.dimension) && isTempScale(y.dimension)) return null;
+    return x.dimension && y.dimension && x.knownUnit && y.knownUnit ? false : null;
+  }
+  return numbersEquivalent(x.value, y.value);
+}
+
+export function answersEquivalent(left: string, right: string): boolean {
+  return compareMathematicalAnswers(left, right) ??
+    Boolean(left.trim() && stripOuterParens(normalizeAnswer(left)) === stripOuterParens(normalizeAnswer(right)));
 }
 
 /** Parse a plain authored answer into a finite number, or null when it is not numeric. */

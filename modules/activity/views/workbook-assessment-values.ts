@@ -2,7 +2,7 @@ import { isFactUnavailable, type FactId, type Json, type JsonObject, type ReadCo
 import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
 import { checkAssessmentPublication, type ReadVerifiedAssessmentPublicationEvidence } from './assessment-publication.ts';
 import {
-  assessmentRelease, assessmentResult, formalAssessmentValue,
+  assessmentRelease, assessmentResult, formalAssessmentValue, type FormalAssessmentValue,
   type AssessmentCriterion, type AssessmentCriterionOutcome, type AssessmentRelease,
   type AssessmentRevisionRef, type AssessmentSubmission,
 } from './assessment-values.ts';
@@ -49,7 +49,7 @@ export function checkWorkbookPublication(paper: WorkbookPaper, evidence?: ReadVe
 export type WorkbookEvaluation = {
   outcome: AssessmentCriterionOutcome; constraints?: GradingConstraints;
   materialEvidence?: Record<string, { quote: string; materialQuote: string }>;
-  receipt?: { effectId: string; routeId: string; reportedModel?: string; quote?: string };
+  receipt?: Omit<FormalAssessmentValue['receipts'][number], 'itemId' | 'criterionId'>;
 };
 export type FrozenWorkbookAssessmentInputs = {
   release: AssessmentRelease; submission: AssessmentSubmission;
@@ -216,7 +216,7 @@ export const completedLegacyRubric = (input: {
   attemptId: FactId; paperId: FactId; question: WorkbookRubricQuestion; request: WorkbookAssessmentRequest; assessedAt: string;
   route: Pick<WorkbookRubricAssessment, 'providerBaseUrl' | 'requestedModel' | 'providerProtocol' | 'providerId'>;
   result: Pick<WorkbookRubricAssessment,
-    'verdict' | 'score' | 'errorStage' | 'feedback' | 'evidence' | 'trace' | 'reportedModel' | 'critique'>;
+    'verdict' | 'score' | 'errorStage' | 'feedback' | 'evidence' | 'trace' | 'reportedModel' | 'critique' | 'checks'>;
 }): WorkbookRubricAssessment => ({
   attemptId: input.attemptId, paperId: input.paperId, questionId: input.question.id,
   requestId: input.request.requestId, assessedAt: input.assessedAt, consent: input.request.consent,

@@ -357,7 +357,7 @@ export type FocusedQuestionCardProps = {
   assessEligible?: boolean | undefined; assessing?: boolean | undefined; onAssess?: (() => void) | undefined;
   onRecheckCritique?: ((checkId: string, revisedAnswer: string) => void) | undefined;
   critiqueRecheckBusy?: boolean | undefined;
-  assessmentDestination?: { model: string; baseUrl: string } | undefined;
+  assessmentDestination?: { model: string; baseUrl: string; authorized: boolean; scope: string } | undefined;
   scratch?: string; onScratchChange?: (value: string) => void;
   correction?: { attemptRev: number; recorded: boolean } | undefined; correctionBusy?: boolean | undefined;
   reviewActions?: ReviewActionsProps | undefined; onCorrect?: ((reflection: CorrectionReflection) => void) | undefined;
@@ -752,7 +752,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
               onRecheck={props.onRecheckCritique} recheckBusy={props.critiqueRecheckBusy} />
           )}
           {props.assessEligible && props.onAssess && props.assessmentDestination && !currentResolution && (
-            <AssessTrigger key={props.assessmentDestination.baseUrl + props.assessmentDestination.model}
+            <AssessTrigger key={props.assessmentDestination.scope}
               destination={props.assessmentDestination} assessing={props.assessing === true} onAssess={props.onAssess} />
           )}
           {props.correction && props.onCorrect && (

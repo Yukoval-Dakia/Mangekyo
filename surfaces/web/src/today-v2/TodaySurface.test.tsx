@@ -181,6 +181,24 @@ describe('MAN-103 Today authoring target', () => {
     expect(resolveTodayAuthoringTarget(plan(), null)).toEqual({ topic: '期末电磁学目标' });
   });
 
+  it('MAN-254 考后第 1 天无待办时保留安静恢复和失分归因，收起空态与组卷入口', async () => {
+    state.plan = {
+      ...plan(),
+      campaign: 'recovery',
+      examSchedule: { recent: { date: '2026-12-08', daysSinceExam: 1, title: '物理期末', scope: ['电磁感应'] } },
+    };
+    const view = await mountComponent(<TodaySurface hasModel />);
+    try {
+      const card = view.container.querySelector('[aria-label="考后恢复"]');
+      expect(card?.textContent).toContain('考后安静恢复');
+      expect(card?.textContent).toContain('值得回看的失分点：电磁感应');
+      expect(view.container.textContent).not.toContain('今天暂时没有待办任务');
+      expect(view.container.textContent).not.toContain('生成一份练习');
+    } finally {
+      await view.unmount();
+    }
+  });
+
   it('clicking 生成一份练习 without reentry sends the real concept anchor and opens the issued paper', async () => {
     state.plan = plan({ alternatives: [conceptCandidate()], reentryPlan: undefined });
     state.author.mockResolvedValue({ questions: [], paperId: PAPER_ID, paperHref: `/papers/${PAPER_ID}` });
@@ -196,6 +214,26 @@ describe('MAN-103 Today authoring target', () => {
       topic: '楞次定律与电磁感应', count: 2, issuePaper: true,
     });
     expect(onNavigate).toHaveBeenCalledWith(`/papers/${PAPER_ID}?from=%2Ftoday`);
+    await view.unmount();
+  });
+
+  it('从新笔记带着原文去出摸底题', async () => {
+    state.plan = plan({
+      items: [{
+        candidate: candidate({
+          id: 'material:m1@1', kind: 'review', title: '生物实验', open: { kind: 'material', id: 'm1', rev: 1 },
+          freshMaterial: { savedAt: new Date().toISOString() },
+        }),
+        why: [], actions: [],
+      }],
+      reentryPlan: undefined,
+    });
+    const onNavigate = vi.fn();
+    const view = await mountComponent(<TodaySurface onNavigate={onNavigate} />);
+    const link = [...view.container.querySelectorAll('a')].find(item => item.textContent?.includes('出摸底题'));
+    expect(link).toBeDefined();
+    await clickElement(link!);
+    expect(onNavigate).toHaveBeenCalledWith('/companion?mode=prepare&probe=1&material=m1');
     await view.unmount();
   });
 
@@ -230,7 +268,9 @@ describe('MAN-103 Today authoring target', () => {
     state.author.mockResolvedValue({ questions: [], paperId: PAPER_ID });
     const onNavigate = vi.fn();
     const view = await mountComponent(<TodaySurface onNavigate={onNavigate} />);
+    expect(view.container.textContent).toContain('今天暂时没有待办任务');
     const button = Array.from(view.container.querySelectorAll('button')).find(item => item.textContent?.includes('生成一份练习'));
+    expect(button).toBeDefined();
     await clickElement(button!);
 
     expect(state.author.mock.calls[0]?.[0]).toMatchObject({ mode: 'concept_gap', topic: '期末电磁学目标', issuePaper: true });

@@ -1,11 +1,33 @@
 import { isRecord } from '@mangekyo/kernel';
 import type { AssessmentCriterion, AssessmentRelease } from './assessment-values.ts';
-import { isStorable, sameJsonValue } from './validation.ts';
+import { isStorable, isValidScore, sameJsonValue } from './validation.ts';
 
 export const workbookTextEvaluator = { id: 'workbook-text-rubric', version: '1' } as const;
 
 export const gradingText = (value: unknown, limit: number): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= limit && isStorable(value);
+
+export type WorkbookCheck = {
+  criterion: string; status: 'met' | 'unmet' | 'partial'; evidence: string; stepIndex?: number;
+};
+
+/** 保留判定与原答摘录的对应关系。旧批改只保存了去重后的摘录，不能按数组下标配对。 */
+export function workbookChecks(value: unknown): readonly WorkbookCheck[] | undefined {
+  if (!Array.isArray(value) || !value.length || value.length > 12) return;
+  const checks: WorkbookCheck[] = [];
+  for (const row of value) {
+    if (!isRecord(row)) return;
+    const { criterion = '', evidence = '', stepIndex, earned, maximum } = row;
+    if (criterion !== '' && !gradingText(criterion, 100)) return;
+    if (evidence !== '' && !gradingText(evidence, 500)) return;
+    if (stepIndex !== undefined && (typeof stepIndex !== 'number' || !Number.isSafeInteger(stepIndex) || stepIndex < 0)) return;
+    const score = { earned, maximum };
+    const status = row.status ?? row.state ?? (isValidScore(score) ? score.earned === score.maximum ? 'met' : 'unmet' : undefined);
+    if (status !== 'met' && status !== 'unmet' && status !== 'partial') return;
+    checks.push({ criterion, evidence, status, ...(stepIndex === undefined ? {} : { stepIndex }) });
+  }
+  return checks;
+}
 
 type CriterionRef = { paragraphId: string; charSpan: [number, number] };
 export type GradingConstraints = {

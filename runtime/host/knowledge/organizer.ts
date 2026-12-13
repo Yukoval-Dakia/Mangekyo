@@ -74,7 +74,7 @@ import {
   resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
 } from '@mangekyo/module-plan/views/today-extras';
 import {
-  planTodayDeriver as todayName, projectFreshMaterialCandidates, projectPendingCorrectionCandidates,
+  isFirstHourMaterial, planTodayDeriver as todayName, projectFreshMaterialCandidates, projectPendingCorrectionCandidates,
   projectTodayCandidates, todayDuration, type PlanCandidate, type TodayInput, type TodayPlan,
 } from '@mangekyo/module-plan/views/today';
 import { integer } from '@mangekyo/module-plan/views/validation';
@@ -689,10 +689,10 @@ export function openOrganizer(
         params.get('debugPack') === '1' ||
         process.env.MANGEKYO_DEBUG_OFFLINE_PACK === '1' ||
         (noModel ? await noModel().catch(() => false) : false)
-      ) && todayCandidates.length === 0;
+      ) && todayCandidates.every(candidate => isFirstHourMaterial(candidate, Date.parse(restSettings.now)));
       const taper = deriveExamTaper(gatheredRules, day);
       if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, graphSources, c5Signals.refusedTopics);
-      const source = useBuiltinPacks ? mergePackCandidatesWithCompletion(completed, day) : todayCandidates;
+      const source = useBuiltinPacks ? [...todayCandidates, ...mergePackCandidatesWithCompletion(completed, day)] : todayCandidates;
       const { candidates, roamMode } = projectTodayCandidates(source, hostView, gatheredRules, day, rawMode, c5Signals, alignment);
       const retrieval = offline || paused ? undefined : await retrieveStudioContext(
         tx, {

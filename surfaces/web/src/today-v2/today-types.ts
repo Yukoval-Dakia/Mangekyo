@@ -63,6 +63,7 @@ export type TodayCandidate = {
   linkedQuestionCount?: number;
   compression?: { readonly motifConceptId: string; readonly coveredPrereqCount: number; readonly badgeLabel: string };
   firstCut?: TodayFirstCut;
+  freshMaterial?: { savedAt: string; redPenErrorCount?: number };
 };
 
 export type RuleAction = 'defer' | 'replace' | 'rest' | 'lock';

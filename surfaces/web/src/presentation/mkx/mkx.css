@@ -157,3 +157,30 @@
     .mkx .mkx-node:is(.mkx-Split, .mkx-Grid, .mkx-Compare) { grid-template-columns: minmax(0, 1fr); }
   }
 }
+
+@layer surfaces {
+  .mkx-sim-surface {
+    position: relative;
+    width: 100%;
+    overflow: hidden;
+    border-radius: var(--shape-lg);
+    background: var(--surface-container-low);
+    color: var(--on-surface-variant);
+  }
+  .mkx-sim-surface iframe, .mkx-sim-surface span {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+  }
+  .mkx-sim-surface span {
+    display: grid;
+    place-items: center;
+    text-align: center;
+    background: var(--surface-container-low);
+  }
+  .mkx-Sim .mkx-choices { justify-content: center; }
+  .mkx-sim-reserve, .mkx-Sim button { min-height: 44px; }
+  .mkx-Sim button:first-child { background: var(--primary); color: var(--on-primary); }
+}

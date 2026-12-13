@@ -13,6 +13,12 @@ export type FreshMaterialSource = {
 };
 export type FreshMaterialSummary = { savedAt: string; questionCount?: number; redPenErrorCount?: number };
 
+export function isFirstHourMaterial(candidate: PlanCandidate, nowMs: number): boolean {
+  if (!candidate.freshMaterial) return false;
+  const age = nowMs - Date.parse(candidate.freshMaterial.savedAt);
+  return age >= 0 && age < 3_600_000;
+}
+
 export function freshMaterialSummary(input: unknown): FreshMaterialSummary {
   const row = object(input);
   return {
@@ -78,7 +84,7 @@ function materialReview(s: ParsedSource, cut?: FirstCutSlice): PlanCandidate {
       ? `因为你更正了第 ${s.correction.numbers} 题，原答已核验判对，这次不再安排回练。${cut?.anchorReason ?? '先梳理这份原件。'}`
       : cut?.anchorReason ?? (errors ? `刚交入的材料标出 ${errors} 处错题且尚未生成练习或对话，直接从原件切入复盘。`
       : questions ? `刚交入这份含 ${questions} 题的原件且尚未生成练习或课堂，先快速梳理再决定下一步。`
-      : '刚交入的新材料尚未生成练习、课堂或对话，先从这份原件接着学。'),
+      : '用这份笔记出几道摸底题，看看还有哪里没弄懂。'),
     evidence: s.correction ? [ref, s.correction.intakeRef] : [ref],
     delayImpact: '推迟后，刚交入的原件会沉淀在材料库里，容易错过趁热梳理与切入练习的窗口。',
     ...(s.goalId === undefined ? {} : { goalId: s.goalId }),

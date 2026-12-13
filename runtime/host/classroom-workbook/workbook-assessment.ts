@@ -89,6 +89,7 @@ const scoreWithAgent: WorkbookAssessmentRoute['score'] = async (
     state: maximum === null ? 'qualitative' : 'scored',
     ...modelReceipt,
     feedback: result.feedback || '已完成批改。',
+    ...(result.checks && { checks: result.checks }),
     ...(quote ? { quote } : {}),
     ...(result.materialEvidence
       ? { materialEvidence: result.materialEvidence.map(link => ({ ...link, charSpan: [...link.charSpan] })) }

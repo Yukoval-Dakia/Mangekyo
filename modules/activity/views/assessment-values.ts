@@ -1,4 +1,5 @@
 import type { Json } from '@mangekyo/kernel';
+import type { WorkbookCheck } from './workbook-grading-rules.ts';
 import {
   isNumericEquivalenceEvaluator, nonEmptyText as text, parseAssessmentJson, pointer, revisionRef, strictRecord as record, token,
   type AssessmentAnswerValue, type AssessmentCriterion, type AssessmentInputAddress, type AssessmentRelease, type AssessmentRevisionRef,
@@ -78,7 +79,10 @@ export type FormalAssessmentCriterionValue = Pick<AssessmentCriterion, 'criterio
 };
 export type FormalAssessmentValue = {
   result: AssessmentResult; score: ReturnType<typeof readAssessmentScore>; criteria: FormalAssessmentCriterionValue[];
-  receipts: { itemId: string; criterionId: string; effectId: string; routeId: string; reportedModel?: string; quote?: string }[];
+  receipts: {
+    itemId: string; criterionId: string; effectId: string; routeId: string; reportedModel?: string;
+    quote?: string; checks?: readonly WorkbookCheck[];
+  }[];
 };
 
 const finite = (value: unknown, label: string): number => parseFinite(value, () => new Error(`${label}必须是有限数值。`));

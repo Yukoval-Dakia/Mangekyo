@@ -1,3 +1,4 @@
+import { markdownHeading } from '../../../surfaces/shared/presentation/intake-title.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createCredentialVault } from '@mangekyo/executor-connectors';
 import { MAX_VOICE_BODY_BYTES } from '@mangekyo/executor-llm-transport/speech';
@@ -85,7 +86,12 @@ export const intakeWriteTargets = {
 const identifyIntake: intakeOps.IdentifyIntakeDocument = (bytes, ext, declaredType) =>
   identifyLocalDocument(bytes as Buffer, ext, declaredType);
 const hashIntake: intakeOps.HashIntakeBytes = bytes => digest(bytes as Buffer);
-const prepareCapture = (input: IntakeUpload) => readIntakeValue(() => intakeOps.prepareIntakeCapture(input, identifyIntake, hashIntake));
+const prepareCapture = (input: IntakeUpload) => readIntakeValue(() => {
+  const prepared = intakeOps.prepareIntakeCapture(input, identifyIntake, hashIntake);
+  if (prepared.detected.kind !== 'text' || (typeof input.title === 'string' && input.title.trim())) return prepared;
+  const heading = markdownHeading(input.bytes.toString('utf8'));
+  return heading ? { ...prepared, title: heading } : prepared;
+});
 
 export function captureBlindDrop(intake: Pick<ReturnType<typeof openIntake>, 'capture'>, upload: IntakeUpload) {
   if (upload.expiresAt !== undefined || (upload.purposePreset !== undefined && upload.purposePreset !== 'learning'))

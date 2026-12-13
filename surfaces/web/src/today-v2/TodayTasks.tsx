@@ -129,6 +129,11 @@ function TaskActionButton({
     const packRef = candidate.open;
     return <Button {...base} onClick={() => onOpenPack(packRef)}>{primaryLabel(candidate, roamActive)}</Button>;
   }
+  if (candidate.open?.kind === 'material' && candidate.freshMaterial && !candidate.firstCut &&
+      !candidate.freshMaterial.redPenErrorCount && !roamActive) {
+    const href = `/companion?mode=prepare&probe=1&material=${encodeURIComponent(candidate.open.id)}`;
+    return <Button {...base} href={href} onNavigate={onNavigate}>用这份材料出摸底题</Button>;
+  }
   const openHref = candidate.firstCut?.href ?? (candidate.open ? vocabSessionHref(candidate.open, mode, duration) : null);
   return openHref ? <Button {...base} href={openHref} onNavigate={onNavigate}>{primaryLabel(candidate, roamActive)}</Button> : null;
 }
@@ -308,17 +313,18 @@ export function ReadyMemorizeItem({
 }
 
 export function TodayEmptyStart({
-  emptyLibrary, hasGoal, roamActive, examTaperStage, expiredWindowLabel, authoringToday, authoringTodayError,
+  emptyLibrary, hasGoal, roamActive, examTaperStage, postExamRecovery, expiredWindowLabel, authoringToday, authoringTodayError,
   onAuthorTodayPaper, hasModel, onOpenSettings, onLibrarySaved, onNavigate, navigateTo,
 }: {
   emptyLibrary?: boolean | undefined; hasGoal?: boolean | undefined; roamActive?: boolean | undefined;
   examTaperStage?: 'steady' | 'quiet' | 'exam_day' | null | undefined;
+  postExamRecovery?: boolean;
   expiredWindowLabel?: string | undefined; authoringToday: boolean; authoringTodayError: AuthoringUiError | null;
   onAuthorTodayPaper: () => void; hasModel?: boolean | undefined; onOpenSettings?: (() => void) | undefined;
   onLibrarySaved?: (() => void) | undefined; onNavigate?: Nav; navigateTo: (href: string) => void;
 }) {
   const [showReceipt, setShowReceipt] = useState(false);
-  if (examTaperStage) return null;
+  if (examTaperStage || postExamRecovery) return null;
   if (!roamActive && !expiredWindowLabel && !hasGoal && (emptyLibrary || showReceipt)) {
     return (
       <EmptyIcebreaker

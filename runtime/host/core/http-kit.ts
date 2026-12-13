@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile, stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
+import { SIM_SHELL } from '@mangekyo/presentation-runtime/mkx';
 import { MICRO_CANVAS_KIT_SCRIPT } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import {
   DurableJobFailure, LifecycleError,
@@ -197,6 +198,8 @@ const microCanvasShellBuf = Buffer.from([
   '<meta name="viewport" content="width=device-width,initial-scale=1"></head>',
   '<body><div id="mc-root"></div><script>',
   '(function(){var mounted=false,NONCE="",state={},styleEl=null,baseCss="",lastScript="",mathTargets={};',
+  SIM_SHELL,
+  'var simMode=false,simMessage;',
   'function post(p){try{window.parent.postMessage(NONCE?Object.assign({nonce:NONCE},p):p,"*");}catch(_){}}',
   'function applyTheme(t,tok){document.documentElement.dataset.theme=t==="dark"?"dark":"light";',
   'if(tok&&typeof tok==="object")Object.keys(tok).forEach(function(k){',
@@ -211,11 +214,18 @@ const microCanvasShellBuf = Buffer.from([
   'function runScript(s){if(typeof s==="string"&&s.trim()&&s!==lastScript){lastScript=s;',
   'var sc=document.createElement("script");sc.textContent=s;document.body.appendChild(sc);}}',
   'window.addEventListener("error",function(ev){',
+  'if(simMode){ev.preventDefault();post({type:"mangekyo:sim",action:"error"});return;}',
   'if(NONCE)post({type:"mangekyo:error",message:ev&&ev.message?ev.message:"script error"});});',
   'window.addEventListener("unhandledrejection",function(ev){if(!NONCE)return;',
+  'if(simMode){ev.preventDefault();post({type:"mangekyo:sim",action:"error"});return;}',
   'post({type:"mangekyo:error",message:ev&&ev.reason?(ev.reason.message||String(ev.reason)):"unhandled rejection"});});',
   'window.addEventListener("message",function(ev){if(ev.source!==window.parent)return;',
   'var m=ev&&ev.data;if(!m||typeof m!=="object")return;',
+  'if(simMode){if(m.type==="mangekyo:sim"&&m.nonce===NONCE&&simMessage)simMessage(m);return;}',
+  'if(m.type==="mangekyo:sim"&&m.action==="init"){',
+  'if(mounted||typeof m.nonce!=="string"||!m.nonce)return;',
+  'mounted=true;simMode=true;NONCE=m.nonce;',
+  'try{simMessage=mountSim(m,post);}catch{post({type:"mangekyo:sim",action:"error"});}return;}',
   'if(m.type==="mangekyo:mount"){if(mounted||typeof m.nonce!=="string"||!m.nonce)return;',
   'mounted=true;NONCE=m.nonce;baseCss=String(m.baseCss||"");',
   'state=Object.assign({},m.initialState&&typeof m.initialState==="object"?m.initialState:{});',

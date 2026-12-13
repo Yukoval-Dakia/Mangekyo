@@ -14,7 +14,7 @@ import {
   sanitizeSymKey, transformSymSpansToMarkdown, usePageDocState,
 } from './presentation/page-doc-state.ts';
 import { handleSpaNavigation } from './today-v2/shared';
-import { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks } from './math-blocks';
+import { normalizeMathDelimiters, parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks } from './math-blocks';
 
 export { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks };
 
@@ -31,14 +31,9 @@ const isInternalHref = (url: string) =>
   url.startsWith(MK_SYM_VAL_PREFIX) || url.startsWith(MK_SYM_BOTH_PREFIX);
 const urlTransform = (url: string) => (isInternalHref(url) ? url : defaultUrlTransform(url));
 
-function preprocessMathText(text: string, citations?: ReadonlyMap<string, IndexedCitation>): string {
-  // Chat providers use both TeX and Markdown math delimiters. Leave code examples alone.
-  return transformSymSpansToMarkdown(transformCitationsToMarkdown(text, citations))
-    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
-    .map((part, i) => (i % 2 ? part : part
-      .replace(/\\\[([\s\S]*?)\\\]/g, (_, v: string) => `\n\n$$\n${v}\n$$\n\n`)
-      .replace(/\\\(([^\n]*?)\\\)/g, (_, v: string) => `$${v}$`)))
-    .join('');
+function preprocessMathText(text: string, citations?: ReadonlyMap<string, IndexedCitation>, textbook = false): string {
+  const markdown = transformSymSpansToMarkdown(transformCitationsToMarkdown(text, citations));
+  return normalizeMathDelimiters(markdown, textbook);
 }
 
 const MathBlock = memo(function MathBlock({ block, components }: { readonly block: string; readonly components?: Components | undefined }) {
@@ -163,7 +158,8 @@ function SymInline({
   );
 }
 
-const MathText = memo(function MathText({ text, streaming = false, citations, onNavigate, symScopeId }: {
+const MathText = memo(function MathText({ text, streaming = false, citations, onNavigate, symScopeId, textbook }: {
+  textbook?: boolean;
   text: string; streaming?: boolean;
   citations?: ReadonlyMap<string, IndexedCitation> | undefined;
   onNavigate?: ((href: string) => void) | undefined;
@@ -173,8 +169,8 @@ const MathText = memo(function MathText({ text, streaming = false, citations, on
   const plainFastPath = !citations?.size && !hasSym && !RICH_TEXT_RE.test(text);
   const blocks = useMemo(() => {
     if (plainFastPath) return [] as string[];
-    return splitMarkdownBlocks(preprocessMathText(streaming ? remendStreamingMarkdown(text) : text, citations));
-  }, [plainFastPath, text, streaming, citations]);
+    return splitMarkdownBlocks(preprocessMathText(streaming ? remendStreamingMarkdown(text) : text, citations, textbook));
+  }, [plainFastPath, text, streaming, citations, textbook]);
 
   const components = useMemo<Components | undefined>(() => {
     if (!citations?.size && !hasSym) return undefined;

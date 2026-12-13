@@ -367,9 +367,8 @@ export async function authorQuestionsWithModel(
         ),
       })),
     );
-    const requireVerified = options.verify !== false;
-    const questions = verified.filter(q => (requireVerified ? q.verification.status === 'verified' : q.verification.status !== 'conflict'));
-    if (!questions.length) throw new AuthoringError('model_failed', '还没能核实新题的答案，请再试一次。');
+    const questions = verified.filter(q => q.verification.status !== 'conflict');
+    if (!questions.length) throw new AuthoringError('model_failed', '本次生成的题目均存在实质答案冲突，未加入题库。');
     return { questions, usage };
   } catch (error) {
     throw mapTeachingErrorToAuthoringError(error);

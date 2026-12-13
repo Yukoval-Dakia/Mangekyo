@@ -45,6 +45,7 @@ export function forTask(settings: Settings, task: ModelTask): Settings {
       ...settings,
       ...profile,
       activeProviderId: profile.id,
+      localZeroCost: profile.localZeroCost === true,
       ...(effort ? { reasoningEffort: effort } : {}),
     };
   }

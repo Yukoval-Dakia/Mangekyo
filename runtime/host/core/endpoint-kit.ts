@@ -327,7 +327,7 @@ export async function runConfirmedEndpointEffect<Result>(
     signal?: AbortSignal | undefined;
     missing: () => Error;
     sourceGuard?: ExternalSourceGuardPort | undefined;
-    authorize?: (() => Promise<void>) | undefined;
+    authorize?: ((tx: ReadTransaction) => Promise<void>) | undefined;
   },
   invoke: (providerEffectId: string) => Promise<Result | undefined>,
 ): Promise<Result> {
@@ -374,7 +374,7 @@ export async function runConfirmedEndpointEffect<Result>(
       ...(witnesses.length || authorize
         ? {
             authorize: async tx => {
-              await authorize?.();
+              await authorize?.(tx);
               if (witnesses.length) await guardFor(db, sourceGuard).sendBasis(tx, witnesses, maySend, undefined, purpose);
             },
           }

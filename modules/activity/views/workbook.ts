@@ -21,6 +21,7 @@ import { countsTowardWorkbookMastery } from './workbook-grading-rules.ts';
 import { projectHelpExposure, type AdmittedHelpEvent } from './help-exposure.ts';
 
 export type ReviewEntry = {
+  attemptId?: string; occurredAt?: string;
   sourceRef?: { id: string; rev: number };
   conceptIds?: readonly string[];
   paperId: string; title: string; questionId: string; prompt: string;

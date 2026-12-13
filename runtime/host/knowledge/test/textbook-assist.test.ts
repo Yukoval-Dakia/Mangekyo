@@ -15,6 +15,14 @@ import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { studioLearner, studioModule } from '../../core/identity.ts';
 import { openTextbook } from '../textbook.ts';
 
+it.each(['full', 'cheatsheet'] as const)('教材 %s 提示词约束课程深度和公式写法', mode => {
+  const [system] = TextbookAuthorSkill.buildPrompt({ mode, context: { topic: '高二生物实验设计' } });
+  expect(system?.content).toContain('严格对齐学习者的目标学段、课程标准与考试范围');
+  expect(system?.content).toContain('禁止为凑深度引入超纲的大学数学模型');
+  expect(system?.content).toContain('不引入大学方差分析公式');
+  expect(system?.content).toContain('用 $...$ 包裹');
+});
+
 const validLabV2 = {
   version: 2,
   id: 'lab-momentum',
