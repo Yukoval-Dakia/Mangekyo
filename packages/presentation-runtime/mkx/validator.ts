@@ -1,0 +1,175 @@
+import { isMathExpr } from '../math-expr.ts';
+import { hasForbiddenCanvasCode } from '../normalize.ts';
+import {
+  exceedsMkxBudget, parseMkx,
+  type MkxAttribute, type MkxDocument, type MkxElement, type MkxNode, type MkxOptions,
+} from './parser.ts';
+import { sanitizeStreamingSvgPath } from './svg-path.ts';
+
+export const MKX_SYM_KEY_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+export const MKX_TOKENS = {
+  tone: ['primary', 'accent', 'warn', 'positive', 'negative', 'muted'],
+  surface: ['flat', 'low', 'card', 'stage'],
+  gap: ['xs', 'sm', 'md', 'lg'],
+  pad: ['xs', 'sm', 'md', 'lg'],
+  ratio: ['1:1', '3:2', '2:1', '1:2'],
+} as const;
+
+const layout = {
+  Stack: ['align'], Row: ['align', 'wrap'], Split: [], Grid: ['columns', 'cols'],
+  Card: ['subtitle'], Callout: ['icon'], Fold: ['open', 'summary'],
+  Tabs: ['active', 'bind'], Tab: ['value'], Stepper: ['active', 'bind'], Step: ['value'],
+  Compare: ['before', 'after'], Timeline: [], Metric: ['value', 'unit', 'delta', 'precision'],
+  Slider: ['bind', 'min', 'max', 'step', 'value', 'unit'],
+  Toggle: ['bind', 'value', 'checked'], Preset: ['set', 'values'],
+  PredictGate: ['skippable', 'prompt', 'reveal'], Formula: ['expr', 'syms', 'display'],
+};
+
+const endpoints = ['x1', 'y1', 'x2', 'y2'];
+const shapes = {
+  Stage: ['viewBox', 'width', 'height', 'origin'],
+  Group: ['transform', 'translate', 'rotate', 'scale'],
+  Line: endpoints, Arrow: endpoints,
+  Rect: ['x', 'y', 'width', 'height', 'rx', 'ry'],
+  Circle: ['cx', 'cy', 'r'], Ellipse: ['cx', 'cy', 'rx', 'ry'],
+  Path: ['d'], Polygon: ['points'], Arc: ['cx', 'cy', 'r', 'start', 'end', 'startAngle', 'endAngle'],
+  Label: ['x', 'y', 'text', 'anchor', 'textAnchor'],
+  Axes: ['origin', 'xMin', 'xMax', 'yMin', 'yMax', 'xStep', 'yStep', 'xLabel', 'yLabel'],
+  Curve: ['expr', 'from', 'to', 'xMin', 'xMax', 'samples'],
+};
+const attributes: Record<string, readonly string[]> = {
+  ...layout, ...shapes,
+  Drag: ['bind', 'axis', 'mode', 'bounds', 'snap', 'path', 'x', 'y', 'cx', 'cy'],
+  State: ['name', 'initial', 'value'], Derive: ['name', 'expr', 'value'],
+  Sim: ['width', 'height', 'fps', 'controls', 'bind'],
+};
+export const MKX_LAYOUT_TAGS = Object.keys(layout);
+export const MKX_SVG_TAGS = Object.keys(shapes);
+export const MKX_TAGS = Object.keys(attributes);
+export const MKX_MAX_SLIDERS = 3;
+
+const common = new Set(['id', 'label', 'title', 'sym', 'visible']);
+const links = new Set(['href', 'xlink:href', 'src']);
+const svg = new Set(['stroke', 'fill', 'strokeWidth', 'opacity', 'dash', 'markerEnd', 'markerStart', 'clipPath']);
+const paint = new Set(['stroke', 'fill', 'markerEnd', 'markerStart', 'clipPath']);
+const local = /^(?:#mk-[\w.:-]+|var\(--[\w-]+\))$/;
+const url = /^url\(\s*(["']?)(\S+?)\1\s*\)$/i;
+const unsafe = /(?:https?|javascript|vbscript|data|file|ftp|blob)\s*:|^\s*\/\/|@calc_|assessment[_-]?contract/i;
+
+function validKey(key: string) {
+  return MKX_SYM_KEY_RE.test(key) && !['__proto__', 'prototype', 'constructor'].includes(key);
+}
+
+function validFormula(value: string) {
+  for (const match of value.matchAll(/\\sym\s*\{([^}]*)\}?/g)) {
+    if (!match[0].endsWith('}') || !validKey(match[1]!)) return false;
+  }
+  return true;
+}
+
+/** A literal map, not an arbitrary object expression. Keep TeX backslashes intact. */
+export function parseMkxSyms(value: string): Record<string, string> | undefined {
+  const body = value.trim();
+  if (!body.startsWith('{') || !body.endsWith('}')) return;
+  const result: Record<string, string> = Object.create(null);
+  const pair = /\s*(?:"([^"]+)"|'([^']+)'|([\w.:-]+))\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')\s*(,|$)/y;
+  const entries = body.slice(1, -1).trim();
+  while (pair.lastIndex < entries.length) {
+    const match = pair.exec(entries);
+    if (!match) return;
+    const key = match[1] ?? match[2] ?? match[3]!;
+    if (!validKey(key) || Object.hasOwn(result, key)) return;
+    result[key] = (match[4] ?? match[5]!).replace(/\\(["'\\])/g, '$1');
+  }
+  return result;
+}
+
+function safeList(value: string): boolean {
+  try {
+    const list: unknown = JSON.parse(value);
+    function valid(item: unknown, depth: number): boolean {
+      if (Array.isArray(item)) return depth < 3 && item.every(child => valid(child, depth + 1));
+      return Number.isFinite(item) || (typeof item === 'string' && validKey(item));
+    }
+    return Array.isArray(list) && valid(list, 0);
+  } catch {
+    return false;
+  }
+}
+
+function validAttribute(tag: string, key: string, attr: MkxAttribute): boolean {
+  const literal = typeof attr === 'string';
+  if (Object.hasOwn(MKX_TOKENS, key)) {
+    const tokens: readonly string[] = MKX_TOKENS[key as keyof typeof MKX_TOKENS];
+    return literal && tokens.includes(attr);
+  }
+  if (links.has(key)) return literal && local.test(attr);
+  const drawing = Object.hasOwn(shapes, tag) && svg.has(key);
+  if (!common.has(key) && !drawing && !attributes[tag]!.includes(key)) return false;
+  if (key === 'sym') return literal && validKey(attr);
+  if (attr === true) return ['skippable', 'controls', 'display', 'open', 'wrap', 'checked', 'visible'].includes(key);
+  const value = literal ? attr : attr.expr;
+  if (unsafe.test(value)) return false;
+  if (paint.has(key)) {
+    const ref = url.exec(value)?.[2] ?? value;
+    return literal && (['none', 'currentColor', ...MKX_TOKENS.tone].includes(value) || local.test(ref));
+  }
+  if (/url\s*\(/i.test(value)) return false;
+  if (key === 'syms') return !!parseMkxSyms(value);
+  if (key === 'd') return literal && !!sanitizeStreamingSvgPath(value);
+  if (tag === 'Formula' && key === 'expr') return literal && validFormula(value);
+  if (key === 'name') return literal && /^[A-Za-z_]\w*$/.test(value) && validKey(value);
+  if (tag === 'Sim' && ['width', 'height', 'fps'].includes(key)) {
+    return /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= (key === 'fps' ? 60 : 4096);
+  }
+  if (key === 'expr') return isMathExpr(value);
+  if (literal) return !/^(?:#[\da-f]{3,8}|[+-]?[\d.]+px)$/i.test(value.trim());
+  if (['origin', 'snap', 'bounds', 'points', 'bind', 'viewBox', 'translate'].includes(key) && value.trimStart().startsWith('[')) {
+    return safeList(value);
+  }
+  return isMathExpr(value);
+}
+
+export type MkxValidation = { ok: true; doc: MkxDocument } | { ok: false; error: string };
+
+export function validateMkxDocument(doc: MkxDocument, rawSource: string): MkxValidation {
+  if (exceedsMkxBudget(rawSource)) return { ok: false, error: 'mkx exceeds 16 KiB' };
+  if (doc.errors.length) return { ok: false, error: doc.errors[0]! };
+  if (/assessment[_-]?contract|@calc_/i.test(rawSource)) return { ok: false, error: 'Reserved teaching protocol' };
+  let sliders = 0;
+  function check(node: MkxElement): string | undefined {
+    const { tag, attrs } = node;
+    if (!Object.hasOwn(attributes, tag)) return 'Unsupported mkx element';
+    if (tag === 'Slider' && ++sliders > MKX_MAX_SLIDERS) return 'Too many sliders';
+    if (tag === 'PredictGate') {
+      const flag = attrs.skippable;
+      if (flag !== true && flag !== 'true' && !(typeof flag === 'object' && flag.expr.trim() === 'true')) {
+        return 'PredictGate must be skippable';
+      }
+    }
+    if (tag === 'Sim' && (node.children.length || exceedsMkxBudget(node.raw ?? '') || hasForbiddenCanvasCode(node.raw ?? ''))) {
+      return 'Invalid Sim body';
+    }
+    for (const [key, attr] of Object.entries(attrs)) {
+      if (!validAttribute(tag, key, attr)) return 'Invalid mkx attribute';
+    }
+    return;
+  }
+
+  const pending: MkxNode[] = [...doc.children];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (node.kind === 'element') {
+      const error = check(node);
+      if (error) return { ok: false, error };
+      pending.push(...node.children);
+    } else if (node.kind === 'expr' && !isMathExpr(node.expr)) {
+      return { ok: false, error: 'Invalid interpolation' };
+    }
+  }
+  return { ok: true, doc };
+}
+
+export function validateMkxSource(source: string, options?: MkxOptions): MkxValidation {
+  return validateMkxDocument(parseMkx(source, options), source);
+}

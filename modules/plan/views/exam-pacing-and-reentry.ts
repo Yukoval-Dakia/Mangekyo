@@ -1,4 +1,4 @@
-import type { ExamPacingReviewWire, LongBreakReentryPlanWire } from '@mangekyo/kernel';
+import type { ExamPacingReviewWire, LongBreakReentryPlanWire as BaseReentryWire } from '@mangekyo/kernel';
 
 type ExamPacingScoreLike = { readonly earned: number; readonly maximum: number };
 type ExamPacingRefLike = { readonly id: string; readonly rev: number };
@@ -235,7 +235,23 @@ export type LongBreakConceptCandidate = {
   readonly refused?: boolean;
   readonly activityId?: string;
 };
+export type TextbookAnchor = {
+  readonly kind: 'thoughtPin' | 'core'; readonly conceptId: string; readonly pageId: string; readonly blockId: string;
+};
+export type WarmStartAnchor = ({ readonly kind: 'shelf' } | TextbookAnchor) & { readonly minutes: 2 };
+export type LongBreakReentryPlanWire = BaseReentryWire & { readonly warmStartAnchor: WarmStartAnchor | null };
+
+export function selectWarmStartAnchor(buckets: BaseReentryWire['buckets'], anchors: readonly TextbookAnchor[]): WarmStartAnchor {
+  for (const { conceptId } of [...buckets.likelyFaded, ...buckets.uncertainNeedsProbe, ...buckets.likelyStillSolid]) {
+    const matches = anchors.filter(item => item.conceptId === conceptId);
+    const anchor = matches.find(item => item.kind === 'thoughtPin') ?? matches[0];
+    if (anchor) return { ...anchor, minutes: 2 };
+  }
+  return { kind: 'shelf', minutes: 2 };
+}
+
 export type LongBreakReentryInput = {
+  readonly anchors?: readonly TextbookAnchor[];
   readonly inactiveDays: number;
   readonly minInactiveDays?: number;
   readonly maxProbeCount?: number;
@@ -247,6 +263,7 @@ type ReentryBucket = 'likelyStillSolid' | 'likelyFaded' | 'uncertainNeedsProbe';
 export type LongBreakConceptBucketItem = LongBreakConceptCandidate & { readonly examWeight: number; readonly bucket: ReentryBucket };
 export type LongBreakProbeItem = LongBreakConceptBucketItem & { readonly informationGainScore: number; readonly reasonLabel: string };
 export type LongBreakReentryPlan = {
+  readonly warmStartAnchor: WarmStartAnchor | null;
   readonly triggered: boolean;
   readonly inactiveDays: number;
   readonly minInactiveDays: number;
@@ -311,16 +328,18 @@ export function buildLongBreakReentryPlan(input: LongBreakReentryInput): LongBre
   const conceptOverdueSum = input.concepts.reduce((sum, item) => sum + finiteInteger(item.overdueReviewCount, 0, 0), 0);
   const rawOverdueCount = Math.max(finiteInteger(input.totalOverdueCount, 0, 0), conceptOverdueSum);
   const lockedActivityIds = [...new Set(input.lockedActivityIds ?? [])];
+  const buckets = { likelyStillSolid: solid, likelyFaded: faded, uncertainNeedsProbe: uncertain };
   return {
     triggered,
+    warmStartAnchor: triggered ? selectWarmStartAnchor(buckets, input.anchors ?? []) : null,
     inactiveDays: input.inactiveDays,
     minInactiveDays,
     maxProbeCount,
     headline: triggered ? '欢迎回来，按今天的状态接着走就行' : '按你的节奏继续学习',
     reassuranceMessage: triggered
-      ? '长假期间的旧日程已自动收起；下面给你留好了 1 件可直接接着做的事，想轻摸底时再点即可。'
+      ? '旧日程已安静收起，不欠账。花 2 分钟翻翻自己的教材就好。'
       : '近期节奏连续，无需开启长假回归摸底。',
-    buckets: { likelyStillSolid: solid, likelyFaded: faded, uncertainNeedsProbe: uncertain },
+    buckets,
     probeItems,
     lockedActivityIds,
     filteredRefusedCount: input.concepts.length - available.length,

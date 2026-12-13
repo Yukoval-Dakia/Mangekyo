@@ -26,6 +26,9 @@ export { createPropagationHooks, invalidateDerivationTree, invalidateFactViewDep
 export { manifestFactInputs, revalidateManifest } from './derivations/revalidate.ts';
 export { storeSettledValue } from './derivations/settled-value.ts';
 export { cancelPendingWork } from './work/index.ts';
+export {
+  isBusSpoilerProtected, isSpoilerBlockId, isSpoilerText, projectBusSpoilers, stripSpoilerFields, withoutSpoilerBlocks,
+} from './spoiler-policy.ts';
 export { classifyMutationToolError, cosineSimilarity, createBusScope, createToolError, guardAccess, rrfFuse } from './bus.ts';
 export {
   deriveDeclarationSurface, type DeclarationSurface, type DeclarationSurfaceCatalog, type DeclarationToolEntry,

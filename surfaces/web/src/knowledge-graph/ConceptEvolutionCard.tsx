@@ -43,7 +43,7 @@ function PinEditor({ target, initial, close, onSaved }: {
   const valid = !!text.trim() && !/[\]\r\n]|[。！？!?].+|\.\s+\S/u.test(text.trim()) && [...text].length <= 60;
   const save = async () => {
     if (!block || changed || !valid || editor.draft) return;
-    if (await editor.quickCommit(buildThoughtPinEdit(block, text), block)) {
+    if (await editor.quickCommit(buildThoughtPinEdit(block, text), block.body.kind === 'text' ? block : null)) {
       close();
       onSaved?.();
     }

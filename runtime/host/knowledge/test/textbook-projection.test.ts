@@ -49,6 +49,12 @@ vi.mock('@mangekyo/kernel/host-api', async original => ({
   readCommandProposals: async () => [proposal],
   readRecordedCommand: async () => undefined,
 }));
+vi.mock('../../core/read-support.ts', async original => ({
+  ...await original<typeof import('../../core/read-support.ts')>(),
+  busFactReader: (_tx: unknown, purpose: string) => ({
+    fact: (id: FactId, opts: { mode: string; rev?: number }) => openFact(id, opts, purpose),
+  }),
+}));
 vi.mock('../../core/external-source-host.ts', async original => ({
   ...await original<typeof import('../../core/external-source-host.ts')>(),
   checkStudioExternalFact: async () => {},

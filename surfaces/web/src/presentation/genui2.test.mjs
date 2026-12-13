@@ -11,7 +11,7 @@ import {
 } from '../../../../surfaces/shared/presentation/index.ts';
 import { parseTextbookBlockBody } from '../../../../modules/content/views/asset-contract.ts';
 import { publicAnswerControls } from '../../../../modules/content/views/question-controls.ts';
-import { evaluateMathExpr } from '../../../../surfaces/shared/presentation/math-expr.ts';
+import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import { flatten, mergeSettings, normalizeSaved, publicSettings } from '../../../../executors/llm-transport/provider-settings.ts';
 
 function v2Plot(id, title, expr, sliders, extra = {}) {

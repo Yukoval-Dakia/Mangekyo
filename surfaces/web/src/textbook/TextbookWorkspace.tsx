@@ -213,12 +213,36 @@ export function TextbookWorkspace({ pages }: { pages: PageRef[] }) {
   );
 }
 
+export function WarmStartPractice({ conceptId }: { conceptId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [hint, setHint] = useState('');
+  async function practice() {
+    if (busy) return;
+    setBusy(true);
+    setHint('');
+    const empty = '暂时没有合适的小题，读到这里就好。';
+    try {
+      const result = parseQuickPaperResponse(await issueGraphQuickPaper(conceptId, { count: 1 }), empty);
+      if (result.kind === 'paper') navigateSpa('/papers/' + encodeURIComponent(result.paperId));
+      else setHint(empty);
+    } catch (error) {
+      setHint(formatLearnerError(error, empty));
+    } finally { setBusy(false); }
+  }
+  return (
+    <aside>
+      <button className="text-button" type="button" disabled={busy} onClick={() => void practice()}>手热了，做 1 道小题试试</button>
+      {hint && <p role="status">{hint}</p>}
+    </aside>
+  );
+}
+
 function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const ed = useEditor(address);
   const { page, draft, edit, ready, busy, pinned, conflict, notice, undo } = ed;
   const { id } = address;
   const [manualZoom, setZoomLevel] = useState<TextbookZoomLevel>();
-  const zoomLevel = manualZoom ?? page?.elastic?.recommendedZoom ?? 1;
+  const zoomLevel = manualZoom ?? (address.warmStart ? 0 : page?.elastic?.recommendedZoom ?? 1);
   const autoThinNote = manualZoom === undefined ? page?.elastic?.autoThinSummary : undefined;
   const canAnchor = !pinned && page?.purpose?.some(p => p === 'teaching' || p === 'all');
   const [fontSize, setFontSize] = useState<'sm' | 'md' | 'lg'>('md');
@@ -425,7 +449,9 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
       onUndo: async () => { await ed.quickCommit(inverse, null); },
     });
   };
-  const core = page && feynmanCore(page);
+  const warm = !calmShield && canAnchor && address.block && concepts.some(c => c.id === address.warmStart)
+    ? address.warmStart : undefined;
+  const core = warm ? address.block : page && feynmanCore(page);
   const blocks = page && (
     <TextbookZoomProvider value={{
       zoomLevel, pageId: page.id, pageTitle: page.title, blockMeta,
@@ -460,7 +486,8 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
         dogEars={pinned ? undefined : ed.dogEars}
         conceptFooter={editable && zoomLevel !== 3 && core ? {
           blockId: core,
-          content: <QuietFeynmanInvite title={page.title} source="textbook" suppressed={calmShield}
+          content: warm ? <WarmStartPractice key={warm} conceptId={warm} /> :
+            <QuietFeynmanInvite title={page.title} source="textbook" suppressed={calmShield}
             anchor={{ kind: 'page', pageId: page.id, blockId: core, rev: page.rev }} />,
         } : undefined}
       />

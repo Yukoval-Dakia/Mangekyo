@@ -1,3 +1,4 @@
+import type { CorrectionReflection } from './RubricAssessmentCard.tsx';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { deletedSubmission, formatLearnerError, repairStep, requestId, submissionId, type Settings } from '../api.ts';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark.ts';
@@ -649,10 +650,10 @@ function WorkbookSession({
     }, caught => deletedSubmission(caught)
       ? '隐私记录已更新，请重新打开原作答。' : formatLearnerError(caught, '单步修补没有完成，请重试。'));
   };
-  const handleCorrect = (itemId: string, attemptRev: number) => {
+  const handleCorrect = (itemId: string, attemptRev: number, reflection: CorrectionReflection) => {
     if (!submittedAttempt) return;
     void runReviewAction('correct', itemId, async () => {
-      await markCorrected(paperId, submittedAttempt.id, { requestId: submissionId(), attemptRev, itemId });
+      await markCorrected(paperId, submittedAttempt.id, { requestId: submissionId(), attemptRev, itemId, ...reflection });
       await refreshPaper();
     }, caught => (deletedSubmission(caught) ? '隐私记录已更新，请重新打开原作答。' : '未能记录订正，请重试。'));
   };
@@ -797,7 +798,7 @@ function WorkbookSession({
         critiqueRecheckBusy: busyAction?.kind === 'recheck' && busyAction.itemId === current.id,
         assessmentDestination: assessmentSettings && { model: assessmentSettings.model, baseUrl: assessmentSettings.baseUrl },
         correction: currentCorrection, correctionBusy: busyAction?.kind === 'correct' && busyAction.itemId === current.id,
-        onCorrect: currentCorrection ? () => handleCorrect(current.id, currentCorrection.attemptRev) : undefined,
+        onCorrect: currentCorrection ? note => handleCorrect(current.id, currentCorrection.attemptRev, note) : undefined,
         reviewActions: review ? {
           paperId, attemptId: submittedAttempt.id, itemId: current.id, suggestPartial: currentReviewVerdict === 'partial',
           self: own(review.selfEvaluations, current.id), appeal: own(review.appeals, current.id),

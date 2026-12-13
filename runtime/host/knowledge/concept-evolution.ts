@@ -31,12 +31,16 @@ function sourceEvidence(title: string, link: EvolutionLink, meta?: Metadata): Ev
   const rows: EvolutionEvidence[] = [];
   for (const passage of passages) {
     const block = blocks.get(passage.id);
-    const pin = mine && block ? readBlockAnnotations(block).thoughtPin : undefined;
+    const pinChild = mine && block && block.body.kind !== 'text'
+      ? page?.blocks.findLast(b => b.parentId === block.id && b.body.kind === 'text' && !!readBlockAnnotations(b).thoughtPin)
+      : undefined;
+    const pinBlock = pinChild ?? block;
+    const pin = mine && pinBlock ? readBlockAnnotations(pinBlock).thoughtPin : undefined;
     const section = conceptMaterialSection(title, passage.text);
     const summary = block && shelfExcerpt([block]);
     if (rows.length && !pin && !section && (!summary || rows.some(row => row.summary))) continue;
     rows.push({
-      ref: { ...resource, kind: page ? 'textbook' : 'source', rev, blockId: passage.id },
+      ref: { ...resource, kind: page ? 'textbook' : 'source', rev, blockId: pinChild?.id ?? passage.id },
       purpose: fact.purpose, at, summary, section, materialKind: page ? 'textbook' : 'learner_note',
       pin: pin === '自留保护' ? undefined : pin,
     });

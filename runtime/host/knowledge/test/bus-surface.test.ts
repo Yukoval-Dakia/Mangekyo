@@ -1,3 +1,4 @@
+import { stripSpoilerFields } from '@mangekyo/kernel/host-api';
 import { describe, expect, it, vi } from 'vitest';
 import type { Db } from '@mangekyo/kernel/host-api';
 import { workspaceEntry } from '@mangekyo/module-activity/views/workspace-entry-values';
@@ -5,7 +6,7 @@ import { parseAsset, parseTextbookPage } from '@mangekyo/module-content/views/as
 import { textMaterial } from '@mangekyo/module-content/views/text-material';
 import { createStudioRouteKit } from '../../core/endpoint-kit.ts';
 import {
-  createBusSurfaceRoutePack, issueBusCitation, queryBusSurface, rankBusItems, resolveBusPassage, resolveBusPreview, stripSpoilerFields,
+  createBusSurfaceRoutePack, issueBusCitation, queryBusSurface, rankBusItems, resolveBusPassage, resolveBusPreview,
 } from '../bus-surface.ts';
 
 type StoredFact = {

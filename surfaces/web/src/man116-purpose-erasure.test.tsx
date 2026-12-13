@@ -226,8 +226,10 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     await view.unmount();
   });
 
-  it.each([false, true])('朗读插话仅在明确学习授权后发送教材位置，授权为 %s', async allowed => {
-    const textbookAsk = { kind: 'voice_ask' as const, pageId: MATERIAL, rev: 1, blockId: 'b1', accessEpoch: '0' };
+  it.each([
+    ['voice_ask', false], ['voice_ask', true], ['text_ask', false], ['text_ask', true],
+  ] as const)('教材追问 %s 仅在明确学习授权后发送教材位置，授权为 %s', async (kind, allowed) => {
+    const textbookAsk = { kind, pageId: MATERIAL, rev: 1, blockId: 'b1', accessEpoch: '0' };
     const view = await mountComponent(createElement(CompanionCorePane, {
       mode: 'page', settings, quote: '教材引用', activeFocus: { label: '动量守恒', textbookAsk },
     }));

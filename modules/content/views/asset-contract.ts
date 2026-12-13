@@ -6,7 +6,7 @@ import {
 import { bindQuestionAssessment } from './assessment.ts';
 import { parseKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import {
-  choice, compact, dedupeBy, fields, hasPurpose, jsonDeepEqual, key, list, opt, optionalKey, pageId, record, revision, text,
+  choice, compact, dedupeBy, fields, hasPurpose, jsonDeepEqual, key, list, opt, optionalKey, pageId, record, revision, text, tick,
 } from './parse.ts';
 import { publicQuestionBlocks } from './asset-display.ts';
 
@@ -55,7 +55,20 @@ export type DisciplineContext = {
   readonly assessment: readonly string[];
   readonly boundaries: readonly string[];
 };
+export function parseReflectionDecision(input: unknown) {
+  const value = record(input);
+  fields(value, 'kind', 'blockId', 'sourceId', 'sourceRev', 'accessEpoch', 'conceptId', 'decision');
+  if (value.kind !== 'learner_reflection_pin') throw new Error('教材边注类型无效。');
+  return {
+    kind: value.kind, blockId: key(value.blockId), sourceId: pageId(value.sourceId),
+    sourceRev: revision(value.sourceRev), accessEpoch: tick(value.accessEpoch), conceptId: pageId(value.conceptId),
+    decision: choice(value.decision, ['accept', 'dismiss'] as const, '教材边注决定'),
+  } as const;
+}
+
+export type ReflectionDecision = ReturnType<typeof parseReflectionDecision>;
 export type TextbookPageState = {
+  readonly reflectionDecisions?: readonly ReflectionDecision[];
   readonly parentPageId?: FactId;
   readonly archived?: true;
   readonly mergedInto?: FactId;
@@ -65,7 +78,9 @@ export type TextbookPageState = {
 };
 
 const assetKinds = ['capture', 'textbook', 'question', 'concept', 'method', 'archetype', 'discipline'] as const;
-const textbookPageStateFields = ['parentPageId', 'archived', 'mergedInto', 'mergedFrom', 'retiredBlockIds', 'movedBlocks'] as const;
+const textbookPageStateFields = [
+  'parentPageId', 'archived', 'mergedInto', 'mergedFrom', 'retiredBlockIds', 'movedBlocks', 'reflectionDecisions',
+] as const;
 export type ContentUnit = { readonly title: string; readonly basis?: readonly AssetBasis[] } & (
   | {
       readonly kind: 'question';
@@ -130,6 +145,7 @@ function parseTextbookPageState(value: Record<string, unknown>, blocks: readonly
   const mergedFrom = opt(value.mergedFrom, raw => list(raw).map(pageId)) ?? [];
   if (new Set(mergedFrom).size !== mergedFrom.length) throw new Error('教材合并来源重复。');
   return compact({
+    reflectionDecisions: opt(value.reflectionDecisions, raw => list(raw).map(parseReflectionDecision)),
     parentPageId: opt(value.parentPageId, pageId),
     archived: archived ? (true as const) : undefined,
     mergedInto: opt(value.mergedInto, pageId),

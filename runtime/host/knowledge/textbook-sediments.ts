@@ -11,6 +11,7 @@ import type { TextbookPageView } from '@mangekyo/module-content/views/textbook-v
 
 export async function readElasticSediments(
   tx: ReadTransaction, page: TextbookPageView, mastery: Readonly<Record<string, readonly ElasticMasteryConceptInput[]>>, asOf: string,
+  reflectionIds: ReadonlySet<string> = new Set(),
 ) {
   const out: Record<string, ElasticSedimentInput[]> = Object.create(null);
   if (!allowsPersonalSediments(page.purpose) || ('archived' in page && page.archived)) return out;
@@ -26,11 +27,13 @@ export async function readElasticSediments(
     types: [studyTurnType], purposes, jsonField: ['textbookPageId', page.id], order: 'created_desc',
   });
   for (const row of turns) {
+    if (reflectionIds.has(row.id)) continue;
     const raw = optionalRecord(row.data);
     if (!raw?.textbookAsk || raw.turnOnly || raw.attachment || !allowsPersonalSediments(row.purpose)) continue;
     const turn = tryOr(() => studyTurn(raw));
     const ask = turn?.textbookAsk;
-    if (!turn?.answer || !ask || ask.pageId !== page.id || ask.rev !== page.rev || ask.accessEpoch !== page.accessEpoch) continue;
+    if (!turn?.answer || !ask || ask.kind === 'text_ask' ||
+        ask.pageId !== page.id || ask.rev !== page.rev || ask.accessEpoch !== page.accessEpoch) continue;
     // 朗读插话优先读取显式追问正文；缺省时仅剥离首段教材引文，保留多段追问。
     const stripLeadingQuote = (answer: string) => {
       const splitAt = answer.indexOf('\n\n');
@@ -83,6 +86,7 @@ export async function readElasticSediments(
   if (!attemptConcepts.size) return out;
   const corrections = await listLiveFactRows(tx, { types: [workbookCorrectionType], purposes, order: 'changed_desc', limit: 128 });
   for (const row of corrections) {
+    if (reflectionIds.has(row.id)) continue;
     const data = tryOr(() => workbookCorrection(row.data));
     if (!data || !recentSediment(data.correctedAt, now)) continue;
     const key = sourceKey(data.paperId, data.attempt.id, data.attempt.rev, data.accessEpoch, data.itemId);

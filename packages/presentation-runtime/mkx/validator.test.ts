@@ -1,0 +1,99 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MKX_MAX_BYTES, MKX_TAGS, parseMkx, parseMkxSyms, validateMkxDocument, validateMkxSource,
+} from './index.ts';
+
+const valid = (source: string) => validateMkxSource(source).ok;
+
+describe('mkx vocabulary and pedagogy', () => {
+  it('allows the declared vocabulary and semantic tokens', () => {
+    for (const tag of MKX_TAGS) {
+      const flag = tag === 'PredictGate' ? ' skippable' : '';
+      expect(valid('<' + tag + flag + ' />'), tag).toBe(true);
+    }
+    const source = [
+      '<Split ratio="3:2" surface="stage" pad="lg" gap="sm" tone="positive">',
+      '<State name="x" initial={4}/><Derive name="y" expr={x > 0 ? sqrt(x) : 0}/>',
+      '<Stage viewBox="0 0 320 200"><Axes origin={[40, 190]} />',
+      '<Drag axis="x" bounds={[0,10]} snap={[[1,2],[3,4]]}>',
+      '<Circle cx={x} cy={y} r={5} sym="Fn" fill="accent"/><Label>高度 {round(y)}</Label>',
+      '</Drag><Path d="M1 2L3 4Z"/></Stage></Split>',
+    ].join('');
+    expect(validateMkxDocument(parseMkx(source), source).ok).toBe(true);
+  });
+
+  it('validates symbol keys including Formula maps and inline macros', () => {
+    expect(valid('<Formula expr="F_N" syms={{ Fn: "F_N", theta: "\\\\theta" }} />')).toBe(true);
+    expect(parseMkxSyms('{"force.x:1": "F_{x}"}')).toEqual({ 'force.x:1': 'F_{x}' });
+    expect(valid('<Formula expr="\\sym{Fn}{F_N}" />')).toBe(true);
+    expect(valid('<Formula expr="\\sym{bad key}{F_N}" />')).toBe(false);
+    for (const key of ['', 'bad key', 'test=', '__proto__', 'constructor', 'prototype', 'x'.repeat(65)]) {
+      expect(valid('<Card sym="' + key + '"/>')).toBe(false);
+      expect(valid('<Formula syms={{ "' + key + '": "x" }}/>')).toBe(false);
+    }
+    expect(valid('<Formula syms={{ a: "x", a: "y" }}/>')).toBe(false);
+    expect(valid('<Formula syms={{ a: dangerous() }}/>')).toBe(false);
+    expect(valid('<Label sym="' + 'a'.repeat(64) + '"/>')).toBe(true);
+  });
+
+  it('counts nested sliders, requires explicit permission to skip and measures UTF-8 bytes', () => {
+    const three = '<Slider/>'.repeat(3);
+    expect(valid(three)).toBe(true);
+    expect(valid(three + '<Card><Slider/></Card>')).toBe(false);
+    for (const flag of ['skippable', 'skippable="true"', 'skippable={true}']) {
+      expect(valid('<PredictGate ' + flag + '/>')).toBe(true);
+    }
+    const exact = '<Card>' + '界'.repeat(5457) + '</Card>';
+    expect(new TextEncoder().encode(exact).length).toBe(MKX_MAX_BYTES);
+    expect(valid(exact)).toBe(true);
+    expect(valid(exact + 'a')).toBe(false);
+    expect(parseMkx(exact + 'a', { streaming: true }).children).toEqual([]);
+  });
+
+  it.each([
+    '<PredictGate/>', '<PredictGate skippable="false"/>', '<PredictGate skippable={x}/>',
+    '<form/>', '<input/>', '<select/>', '<textarea/>', '<button/>', '<Quiz/>', '<Option/>',
+    '<Toggle answer="B"/>', '<Card onSubmit="go"/>', '<Card assessment_contract="x"/>',
+    '<Card>assessment_contract</Card>', '<Metric value="@calc_id"/>', '<Slider choices="a,b"/>',
+    '<Card tone="red"/>', '<Stack surface="paper"/>', '<Split ratio="4:1"/>', '<Row gap="20px"/>', '<Card pad="xl"/>',
+    '<Card style="color:red"/>', '<Card className="x"/>', '<Rect fill="#f00"/>', '<Circle stroke="red"/>',
+    '<Line stroke="rgb(1 2 3)"/>', '<Path d="M0 0L1"/>', '<Circle r={x.foo}/>', '<Card>{bad()}</Card>',
+    '<Derive expr="constructor"/>', '<Stage viewBox={[malicious()]}/>', '<Card constructor="x"/>', '<script/>',
+  ])('rejects %s', source => {
+    expect(valid(source)).toBe(false);
+  });
+});
+
+describe('resource and Sim guardrails', () => {
+  for (const key of ['src', 'href', 'xlink:href']) {
+    it('restricts ' + key + ' to local references', () => {
+      for (const value of ['#mk-arrow', 'var(--mk-ink)']) {
+        expect(valid('<Group ' + key + '="' + value + '"/>')).toBe(true);
+      }
+      for (const value of ['#other', '/logo', '//evil', 'javascript:x', 'data:image/svg+xml,x', 'https://evil', 'var(--x, red)']) {
+        expect(valid('<Group ' + key + '="' + value + '"/>')).toBe(false);
+      }
+      expect(valid('<Group ' + key + '={x}/>')).toBe(false);
+    });
+  }
+
+  it('checks the entire paint value and denies URL tricks in other attributes', () => {
+    expect(valid('<Rect fill="url(#mk-gradient)" stroke="var(--mk-ink)"/>')).toBe(true);
+    expect(valid('<Line markerEnd="url(var(--arrow))"/>')).toBe(true);
+    for (const value of ['url(#x)', 'URL( //evil )', 'url(#mk-x) url(data:x)', 'url(https://evil)', 'url( javascript:x )']) {
+      expect(valid('<Path stroke="' + value + '"/>')).toBe(false);
+      expect(valid('<Label text="' + value + '"/>')).toBe(false);
+    }
+  });
+
+  it('reserves an opaque Sim body and checks limits without running the script', () => {
+    expect(valid('<Sim width="320" height={180} fps={60} controls bind={["x"]}>function onDraw(ctx){}</Sim>')).toBe(true);
+    expect(valid('<Sim width="-1"/>')).toBe(false);
+    expect(valid('<Sim fps={1000}/>')).toBe(false);
+    expect(valid('<Sim>fetch("/data")</Sim>')).toBe(false);
+    expect(valid('<Sim>window.top</Sim>')).toBe(false);
+    expect(valid('<Sim>' + 'a'.repeat(MKX_MAX_BYTES) + '</Sim>')).toBe(false);
+    expect(validateMkxSource('<Sim>fetch(', { streaming: true }).ok).toBe(true);
+    expect(valid('<Sim>fetch(')).toBe(false);
+  });
+});
