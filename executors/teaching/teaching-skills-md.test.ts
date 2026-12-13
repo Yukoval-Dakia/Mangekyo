@@ -13,6 +13,7 @@ import {
   saveBeliefDefinition,
   workspaceToolAliases,
 } from './learning-tools.ts';
+import { teachingSkillBody } from './skill-content.ts';
 import { createTeachingSkillRegistry, DEFAULT_TEACHING_SKILL_REGISTRY, selectTeachingSkills, TEACHING_SKILLS } from './teaching-skills.ts';
 import { presentationTool, workspaceDefinitions } from './workspace-tools.ts';
 
@@ -36,12 +37,15 @@ function readSkillFiles(): readonly SkillFile[] {
     }));
 }
 
-it('keeps every teaching SKILL.md directory aligned with its frontmatter name and the pinned skill set', () => {
+it('loads every bundled SKILL.md by its directory name and keeps the companion catalog stable', () => {
   const files = readSkillFiles();
-  const dirs = files.map(file => file.dir);
-  expect(dirs).toHaveLength(TEACHING_SKILLS.length);
-  expect(new Set(dirs).size).toBe(dirs.length);
-  expect(files.map(file => file.document.frontmatter.name)).toEqual(dirs);
+  for (const { dir, document } of files) {
+    expect(document.frontmatter.name, dir).toBe(dir);
+    expect(document.body.length, dir).toBeGreaterThan(0);
+    expect(teachingSkillBody(dir), dir).toBe(document.body);
+  }
+
+  const dirs = files.filter(({ document }) => document.frontmatter.metadata?.runtime !== 'structured').map(({ dir }) => dir);
 
   const ordered = TEACHING_SKILLS.map(skill => skill.id);
   expect(ordered).toHaveLength(dirs.length);
@@ -57,6 +61,8 @@ it('bounds skill role, category, body size, and description to the declared teac
   const files = readSkillFiles();
   expect(new Set(TEACHING_SKILLS.map(skill => skill.category))).toEqual(SKILL_CATEGORIES);
   for (const { dir, document } of files) {
+    expect(document.frontmatter.description.length, dir).toBeLessThanOrEqual(DESCRIPTION_CHAR_CAP);
+    if (document.frontmatter.metadata?.runtime === 'structured') continue;
     const { role, category, description } = document.frontmatter;
     expect(SKILL_ROLES.has(role ?? ''), dir).toBe(true);
     expect(SKILL_CATEGORIES.has(category ?? ''), dir).toBe(true);

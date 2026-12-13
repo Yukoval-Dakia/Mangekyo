@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { Fragment, useContext, useState } from 'react';
 import { issueGraphQuickPaper } from '../api';
 import { Icon } from '../icons';
 import { errorStageLabel } from '../learning-labels.ts';
 import { handleInternalLinkClick, navigateHref } from '../shared/safe-navigation';
+import { CarePauseContext } from '../shell/care-pause';
 import { Button, Chip, ConnectedGroup, runOptimisticUndoAction, SurfaceCard, type ChipTone } from '../ui';
 import { MemoryActionBar, useMemoryTask, type KeypointHandlers } from './KeypointsPreviewCard';
 import { submitCognitiveRebuttal, undoCognitiveRebuttal } from './memory-overview-data';
@@ -50,11 +51,12 @@ function CollapseToggle({ open, label, chevron, onClick }: { open: boolean; labe
 }
 
 function ThreadCard({
-  thread, profile, decayNode, fireBadge, extraRefs, suppressFitQualifier, handlers,
+  thread, profile, decayNode, fireBadge, extraRefs, suppressFitQualifier, showRecoveryRhythm, handlers,
 }: {
   thread: NetworkThread; profile?: ConceptBeliefProfile | undefined; decayNode?: ExamDecayNodeView | undefined;
   fireBadge?: string | null | undefined; extraRefs?: readonly { id: string; rev: number; href?: string | undefined }[] | undefined;
   suppressFitQualifier: boolean;
+  showRecoveryRhythm: boolean;
   handlers: ThreadHandlers;
 }) {
   const [open, setOpen] = useState({ history: false, extras: false, managing: false, evidence: false });
@@ -160,23 +162,7 @@ function ThreadCard({
         </div>
       )}
 
-      {thread.attempts.length ? (
-        <ol className="mn-timeline">
-          {thread.attempts.map(a => {
-            const href = a.href ? memoryReturnHref(a.href) : undefined;
-            const stage = errorStageLabel(a.errorStage);
-            return (
-              <li key={a.ordinal} className={`mn-attempt is-${a.verdict}`}>
-                <span>第{a.ordinal}次</span>
-                <span aria-hidden="true">{VERDICT_MARK[a.verdict]}</span>
-                {href && <a href={href} onClick={linkClick(href)}>看原题</a>}
-                {a.occurredAt && <time dateTime={a.occurredAt}>{a.occurredAt.slice(0, 10)}</time>}
-                {stage && <span className="mn-tag">{stage}</span>}
-              </li>
-            );
-          })}
-        </ol>
-      ) : <p className="mn-muted">还没有独立作答记录。</p>}
+      {!thread.attempts.length && <p className="mn-muted">还没有独立作答记录。</p>}
 
       {evidenceItems.length > 0 && (
         <div>
@@ -233,11 +219,36 @@ function ThreadCard({
         </div>
       )}
 
-      {!!thread.history?.length && (
+      {(thread.attempts.length > 0 || !!thread.history?.length) && (
         <div className="mn-history">
-          <CollapseToggle open={open.history} label={`演变记录（${thread.history.length}）`} chevron onClick={() => toggleOpen('history')} />
+          <CollapseToggle open={open.history} label="演变记录" chevron onClick={() => toggleOpen('history')} />
           <div className="m3e-collapse" data-open={open.history} inert={!open.history}>
-            <div className="m3e-collapse-inner"><ul>{thread.history.map((line, i) => <li key={i}>{line}</li>)}</ul></div>
+            <div className="m3e-collapse-inner">
+              {thread.attempts.length > 0 && (
+                <ol className="mn-timeline">
+                  {thread.attempts.map(a => {
+                    const href = a.href ? memoryReturnHref(a.href) : undefined;
+                    const stage = errorStageLabel(a.errorStage);
+                    const rhythm = showRecoveryRhythm ? thread.recoveryRhythm : undefined;
+                    return (
+                      <Fragment key={a.ordinal}>
+                        {rhythm?.recoveredOrdinal === a.ordinal && open.history && (
+                          <li className="mn-recovery-rhythm">{rhythm.text}</li>
+                        )}
+                        <li className={`mn-attempt is-${a.verdict}`}>
+                          <span>{thread.recoveryRhythm?.windowTruncated ? `近期第${a.ordinal}次` : `第${a.ordinal}次`}</span>
+                          <span aria-hidden="true">{VERDICT_MARK[a.verdict]}</span>
+                          {href && <a href={href} onClick={linkClick(href)}>看原题</a>}
+                          {a.occurredAt && <time dateTime={a.occurredAt}>{a.occurredAt.slice(0, 10)}</time>}
+                          {stage && <span className="mn-tag">{stage}</span>}
+                        </li>
+                      </Fragment>
+                    );
+                  })}
+                </ol>
+              )}
+              {!!thread.history?.length && <ul>{thread.history.map((line, i) => <li key={i}>{line}</li>)}</ul>}
+            </div>
           </div>
         </div>
       )}
@@ -311,12 +322,14 @@ export function ThreadCardsSection({
   onNavigate?: ((href: string) => void) | undefined;
 } & ThreadHandlers) {
   const [mode, setMode] = useState<'threads' | 'list'>('threads');
+  const { active: liveCarePause } = useContext(CarePauseContext);
   const suppressFitQualifier = Boolean(carePaused || calmShieldActive || examDecay?.calmShieldActive);
   const profileById = new Map((conceptProfiles ?? []).map(p => [p.conceptId, p]));
   const decayById = new Map((examDecay?.nodes ?? []).map(n => [n.id, n]));
   const fireByPrereq = new Map((fireEdges ?? []).map(e => [e.prereqConceptId, e.badgeLabel]));
   const weakRefsById = new Map((weaknessSummary?.priorityConcepts ?? []).map(c => [c.conceptId, c.evidenceRefs]));
-  const knownIds = new Set(threads.filter(t => t.status !== 'unknown').map(t => t.conceptId));
+  const observedThreads = threads.filter(t => t.status !== 'unknown' || t.recoveryRhythm);
+  const knownIds = new Set(observedThreads.map(t => t.conceptId));
   const additionalThreads: NetworkThread[] = (conceptProfiles ?? [])
     .filter(p => !knownIds.has(p.conceptId) && (p.beliefState === 'prior_belief' || p.fireBadge || fireByPrereq.has(p.conceptId)))
     .map(p => ({
@@ -325,7 +338,7 @@ export function ThreadCardsSection({
         ? '由关联题与先修关系推估，尚未经本题独立实测。' : '已有高阶题的独立作答线索。',
       attempts: [], misconceptions: [], neighbors: [], evidenceHrefs: [],
     }));
-  const visible = [...threads.filter(t => t.status !== 'unknown'), ...additionalThreads];
+  const visible = [...observedThreads, ...additionalThreads];
 
   return (
     <section className="mn-threads" aria-labelledby="mn-threads-title">
@@ -343,6 +356,7 @@ export function ThreadCardsSection({
               key={thread.conceptId} thread={thread} profile={profileById.get(thread.conceptId)}
               decayNode={decayById.get(thread.conceptId)} fireBadge={fireByPrereq.get(thread.conceptId)}
               suppressFitQualifier={suppressFitQualifier}
+              showRecoveryRhythm={!suppressFitQualifier && !liveCarePause}
               extraRefs={weakRefsById.get(thread.conceptId)} handlers={handlers}
             />
           ))}

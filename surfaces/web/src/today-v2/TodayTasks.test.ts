@@ -5,6 +5,7 @@ import { offlinePackCacheKey, offlinePaperCacheKey } from '../offline/client-sto
 import type { Overview } from '../memorize/api';
 import { summarizeTodayMemorize } from '../memorize/session-model';
 import { partitionOfflineEntries } from './today-plan.ts';
+import type { ScheduledEntry } from './today-types.ts';
 import {
   classifyExamLossScopes,
   FocusTaskCard,
@@ -18,6 +19,25 @@ import {
   TodayReentryCard,
   TomorrowWarmupCard,
 } from './TodayTasks.tsx';
+
+it('MAN-170 复习卡按回执显示纯文本注脚，缺省与非复习任务无注脚', () => {
+  const entry: ScheduledEntry = {
+    candidate: { id: 'target', kind: 'review', title: '极限练习', topic: '极限', open: null, reason: '', minutes: 3 },
+    isProtected: false, why: [], actions: [],
+  };
+  const props = { mode: 'any' as const, duration: undefined, issuingConceptId: '', onStartConceptPractice: () => {} };
+  const remembered = '你 3 周前忘了这部分，一周前自己想起来了——今天再确认一次';
+  const partial = '你 3 周前在这部分卡住过，一周前自己想起来了——今天再确认一次';
+  for (const [Card, text] of [[FocusTaskCard, remembered], [ReadyTaskItem, partial]] as const) {
+    const render = (value: ScheduledEntry) => renderToStaticMarkup(createElement(Card, { entry: value, ...props }));
+    expect(render({ ...entry, recoveryRhythm: text })).toContain(`<p class="tv2-focus-why">${text}</p>`);
+    expect(render(entry)).not.toContain('自己想起来了');
+    expect(render({ ...entry, recoveryRhythm: text, candidate: { ...entry.candidate, kind: 'probe' } }))
+      .not.toContain('自己想起来了');
+    expect(text).not.toMatch(/[%％]|排名|连续|打卡|落后/u);
+  }
+  expect(partial).not.toContain('忘了');
+});
 
 describe('TodayTasks warmup, exam loss attribution, offline pack, and exam rules', () => {
   it('单题放行不进入考试范围或缺省归因', () => {

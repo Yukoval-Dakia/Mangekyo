@@ -14,13 +14,13 @@ export type DualLayerMindCapsule = ReturnType<typeof buildDualLayerMindCapsule> 
 type ArchiveFact = Readonly<{ id: string; type: string; currentRev: number; purpose: readonly string[]; sticky?: boolean;
   value: unknown; createdTick?: string; changedTick?: string;
   revisions?: readonly { rev: number; kind?: string; purpose: readonly string[]; tick?: string; data: unknown }[]; }>;
-const isEph = (p: readonly string[], v: unknown) =>
+export const isEph = (p: readonly string[], v: unknown) =>
   p.includes('ephemeral_24h') || (isRecord(v) && (v.purposePreset === 'ephemeral_24h' || v.retention === 'ephemeral_24h'));
-const isTomb = (v: unknown) => isRecord(v) && Boolean(v.tombstoned || v.erased || v.permanentlyErased);
+export const isTomb = (v: unknown) => isRecord(v) && Boolean(v.tombstoned || v.erased || v.permanentlyErased);
 const esc = (s: string) => s.replace(/[\u0000-\u001f]/g, '')
   .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const hmac = (p: string) => createHmac('sha256', MIND_CAPSULE_SCHEMA_VERSION).update(p).digest('hex');
-const keepPb = (p: SeasonMoltPlaybook) => p.status !== 'demoted' && p.verifiedStatus !== 'demoted' && (
+export const keepPb = (p: SeasonMoltPlaybook) => p.status !== 'demoted' && p.verifiedStatus !== 'demoted' && (
   p.verifiedStatus === 'verified' || p.status === 'verified' || Boolean(p.sticky || p.learnerPin)
   || (p.polarity !== 'anti_pattern' && (p.liftMuHat ?? 0) >= 0.08 && (p.liftProbPositive ?? 1) >= 0.7));
 export function planSeasonMolt(input: Readonly<{ seasonLabel: string; retiredGradePrefix?: string; nowIso: string;

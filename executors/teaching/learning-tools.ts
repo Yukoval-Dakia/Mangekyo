@@ -7,8 +7,9 @@ import {
 import { pythonCodeError, runCalculation, type CalculationArtifact, type CalculationInput } from './agent-tools.ts';
 import { pythonReads, runCalculationDefinition, type PythonRead, type PythonReadValue } from './python-sdk.ts';
 import { createGuidedToolError, formatToolErrorMessage } from './tool-error.ts';
+import { nameTool, posIntSchema, resolveToolHandles, stringListSchema, textSchema, toolDef, unexpectedToolField } from './tool-input.ts';
 import {
-  posIntSchema, stringListSchema, textSchema, toolDef, workspaceDefinitions,
+  workspaceDefinitions,
   type ReceiveStudyImage, type StudyImage, type WorkspaceWriteReceipt,
 } from './workspace-tools.ts';
 
@@ -235,7 +236,7 @@ export const workspaceToolAliases = {
 const workspaceDefinitionByName = new Map(workspaceDefinitions.map(def => [def.function.name, def]));
 const renamed = <K extends keyof typeof workspaceToolAliases>(name: K) => {
   const def = workspaceDefinitionByName.get(workspaceToolAliases[name])!;
-  return { ...def, function: { ...def.function, name } };
+  return nameTool(def, name);
 };
 export const learningToolFallback = (name: string) => ({ tool: 'find_tools', args: { query: name } });
 type WorkspaceFailure = {
@@ -320,7 +321,7 @@ export const narrowWorkspaceDefinitions: ToolDefinition[] = [
   'record_observation',
   'save_page',
 ]
-  .map(name => workspaceDefinitionByName.get(name)!)
+  .map<ToolDefinition>(name => workspaceDefinitionByName.get(name)!)
   .concat(renamed('save_edge'), saveQuestionDefinition);
 
 const methodStepProperties = {
@@ -459,15 +460,8 @@ export function learningHostDefinitions(
       },
       ['action'],
     ),
-    ...(artifact ? { mount_artifact: { ...artifact, function: { ...artifact.function, name: 'mount_artifact' as const } } } : {}),
-    ...(externalSourceRead
-      ? {
-          external_source_read: {
-            ...externalSourceRead,
-            function: { ...externalSourceRead.function, name: 'external_source_read' as const },
-          },
-        }
-      : {}),
+    ...(artifact ? { mount_artifact: nameTool(artifact, 'mount_artifact') } : {}),
+    ...(externalSourceRead ? { external_source_read: nameTool(externalSourceRead, 'external_source_read') } : {}),
   };
 }
 
@@ -688,14 +682,15 @@ export function buildLearningToolSpecs(
   const handlesFor = async (
     archive: ToolResultArchive, refs: unknown, name: string, step: number,
   ): Promise<{ ok: true; handles: Record<string, ResultHandle> } | LearningError> => {
-    if (!Array.isArray(refs) || refs.length > 8 || refs.some(r => typeof r !== 'string'))
-      return toolFailure('invalid_args', '请传最多 8 个本轮工具结果句柄。', learningToolFallback(name));
-    const handles: Record<string, ResultHandle> = {};
-    for (const r of refs) {
-      const e = archive.handle(r);
-      if (!e) return toolFailure('not_found', '请使用本轮已返回的结果句柄。', learningToolFallback(name));
-      handles[r] = { step: e.step, value: e.value, ...(e.mediaType === 'image/png' ? { mediaType: 'image/png' } : {}) };
+    const resolved = resolveToolHandles(archive, refs);
+    if (!resolved.ok) {
+      const message = resolved.code === 'invalid_args'
+        ? '请传最多 8 个本轮工具结果句柄。' : '请使用本轮已返回的结果句柄。';
+      return toolFailure(resolved.code, message, learningToolFallback(name));
     }
+    const handles = Object.fromEntries(Object.entries(resolved.handles).map(([ref, entry]): [string, ResultHandle] => [
+      ref, { step: entry.step, value: entry.value, ...(entry.mediaType === 'image/png' ? { mediaType: 'image/png' } : {}) },
+    ]));
     const steps = [...new Set(Object.values(handles).map(e => e.step))];
     if (steps.length) {
       const access = await host.authorizeHandles(steps, step);
@@ -745,7 +740,7 @@ export function buildLearningToolSpecs(
     access: 'serial', journaled: false,
     label: '运行 Python 验算', summarizeArgs: () => '数值与符号验算', recoveryTarget: () => '',
     async execute(args, ctx) {
-      if (Object.keys(args).some(k => !['code', 'inputs', 'reads'].includes(k)))
+      if (unexpectedToolField(args, runCalculationDefinition.function.parameters.properties))
         return badArgs('run_calculation', '计算仅接受 code、inputs 和 reads。');
       const code = args.code, invalid = pythonCodeError(code);
       if (invalid || typeof code !== 'string') {

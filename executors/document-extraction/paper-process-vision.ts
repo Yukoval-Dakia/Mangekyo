@@ -8,6 +8,7 @@ type Item = { readonly index: number; readonly number: string; readonly bbox: Pi
 type Transform = (box: PixelBox) => PixelBox;
 type QuestionCrop = {
   readonly number: string; readonly index: number;
+  readonly hasRedInk: boolean;
   readonly toPixels: Transform; readonly redOnlyAt: (box: PixelBox) => boolean;
 };
 type VisionBase = {
@@ -37,6 +38,12 @@ const stepInstructions = [
   '概念原因写 conceptual_cause。能由原稿证实的漏否定词、抄错符号、草稿错行、前一步沿用失误写 execution_slip_type: missed_negation|copied_symbol|scratch_mismatch|carryover。两者独立，不用任何人格评价。',
   'audits 只描述可定位的漏定义域、采分跳步、漏定理名、采分锚点埋没。圈划不能当成作答或直接变成扣分。',
 ].join('\n');
+const alignmentInstructions = [
+  '第二张图是同坐标红笔层。只在同题有明确黑笔错步和红笔订正时，在该原答步骤的 steps 元素内添加',
+  'redCorrectionAlignment: {"status":"fixed_step|answer_only|unverified","note":"一句简短的中文对照"}。',
+  '改写了错步用 fixed_step，只补结果用 answer_only，无法核对改法用 unverified。',
+  '勾叉、扣分和邻题批注都不算订正。不得用红笔补全原答或判断学生已掌握。',
+].join('');
 
 export const paperPageProcessInstructions =
   `在同一个 JSON 对象里补充题目的答题区定位。items 字段与 questions 并列。\n${pageInstructions}`;
@@ -48,8 +55,11 @@ async function refinePaperAnswer<Question>(
     const mask = await maskRedPaperInk(image, target.bbox);
     const result = await readPreparedVisionImage(mask.image, {
       ...options, systemPrompt: paperSystem, singleSend: true,
-      userPrompt: `只分析第 ${target.index} 题的高清答题区。\n${stepInstructions}`,
+      ...(mask.annotationUrl ? { annotationUrl: mask.annotationUrl } : {}),
+      userPrompt: [`只分析第 ${target.index} 题的高清答题区。`, stepInstructions,
+        mask.annotationUrl ? alignmentInstructions : ''].join('\n'),
       parseStructuredOutput: output => options.question(JSON.parse(output), page, {
+        hasRedInk: Boolean(mask.annotationUrl),
         number: target.number, index: target.index, toPixels: box => pagePixelBox(box, target.bbox), redOnlyAt: mask.redOnlyAt,
       }),
     });
@@ -92,6 +102,7 @@ export async function readPdfProcessVision<T>(image: PaperImage, options: Omit<V
         stage === 'page' ? pageRules : '只精读这一道错题的原答。无法辨认的步骤留空。',
         ...(strokeHotspots?.length ? [`书写过程热区（仅供参考停顿/擦改位置，不得仅凭热区臆断错误）：${JSON.stringify(strokeHotspots)}`] : []),
         stepInstructions,
+        ...(options.annotationUrl ? [alignmentInstructions] : []),
         '每条步骤的框必须完全落在其题位内。没有可读的新增笔迹时返回空 steps 和 audits。',
       ].join('\n'),
       parseStructuredOutput: output => parse(JSON.parse(output)),

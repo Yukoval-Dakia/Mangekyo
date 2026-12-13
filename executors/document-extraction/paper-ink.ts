@@ -27,28 +27,40 @@ export async function confirmPaperLosses<T extends { readonly index: number; rea
   });
 }
 
-/** Mask only the red pixels in the transcription input. Evidence crops still resolve to the original. */
-export async function maskRedPaperInk(image: PaperImage, [originX, originY]: PixelBox) {
-  const { data, info: { width, height } } = await sharp(Buffer.from(image.data, 'base64'))
+export async function firstPassImage(bytes: Buffer, classify = false) {
+  const { data, info: { width, height } } = await sharp(bytes, { limitInputPixels: 64_000_000 })
     .flatten({ background: '#ffffff' }).toColourspace('srgb').removeAlpha().raw()
     .toBuffer({ resolveWithObject: true });
-  const ink = Buffer.alloc(width * height);
+  const ink = Buffer.alloc(classify ? width * height : 0);
   let hasRed = false;
-  for (let position = 0; position < ink.length; position++) {
+  for (let position = 0; position < width * height; position++) {
     const offset = position * 3;
     const red = data[offset] ?? 255;
     const green = data[offset + 1] ?? 255;
     const blue = data[offset + 2] ?? 255;
     if (isRed(red, green, blue)) {
-      ink[position] = redInk;
+      if (classify) ink[position] = redInk;
       data.fill(255, offset, offset + 3);
       hasRed = true;
-    } else if (0.2126 * red + 0.7152 * green + 0.0722 * blue < 175) {
+    } else if (classify && 0.2126 * red + 0.7152 * green + 0.0722 * blue < 175) {
       ink[position] = darkInk;
     }
   }
-  if (!hasRed) return { image, redOnlyAt: () => false };
+  if (!hasRed) return;
   const masked = await sharp(data, { raw: { width, height, channels: 3 } }).png().toBuffer();
+  return { masked, ink, width, height };
+}
+
+/** Evidence crops still resolve to the original. */
+export async function maskRedPaperInk(image: PaperImage, [originX, originY]: PixelBox) {
+  const separated = await firstPassImage(Buffer.from(image.data, 'base64'), true);
+  if (!separated) return { image, redOnlyAt: () => false, annotationUrl: undefined };
+  const { masked, ink, width, height } = separated;
+  const data = Buffer.alloc(width * height * 3, 255);
+  for (let i = 0; i < ink.length; i++) {
+    if (ink[i] === redInk) data.fill(0, i * 3 + 1, i * 3 + 3);
+  }
+  const annotation = await sharp(data, { raw: { width, height, channels: 3 } }).png().toBuffer();
   const redOnlyAt = ([left, top, right, bottom]: PixelBox) => {
     let red = false;
     for (let y = Math.max(0, top - originY); y < Math.min(height, bottom - originY); y++) {
@@ -60,5 +72,8 @@ export async function maskRedPaperInk(image: PaperImage, [originX, originY]: Pix
     }
     return red;
   };
-  return { image: { mediaType: 'image/png' as const, data: masked.toString('base64') }, redOnlyAt };
+  return {
+    image: { mediaType: 'image/png' as const, data: masked.toString('base64') }, redOnlyAt,
+    annotationUrl: `data:image/png;base64,${annotation.toString('base64')}`,
+  };
 }

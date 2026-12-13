@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ApiError, downloadLearnerArchive } from '../api';
+import { createPortal, flushSync } from 'react-dom';
+import Markdown from 'react-markdown';
+import { ApiError, downloadLearnerArchive, exportStudyFolio } from '../api';
+import { readDismissedAnthologyIds } from '../memory-overview/memory-overview-data';
 import { openHelpSheet } from '../shell/AppShell';
 import { useCareAction } from '../shell/care-pause';
 import { purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose } from '../intake-purpose';
@@ -87,19 +90,33 @@ function DataPurposeCard() {
 }
 
 function DataExportCard() {
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ tone: 'sage' | 'danger'; text: string } | null>(null);
+  const [busy, setBusy] = useState<'archive' | 'download' | 'print' | null>(null);
+  const [printText, setPrintText] = useState('');
+  const [notice, setNotice] = useState<{ tone: 'sage' | 'danger'; text: string; printable?: boolean } | null>(null);
 
-  async function handleExport() {
+  async function handleExport(mode: 'archive' | 'download' | 'print') {
     if (busy) return;
-    setBusy(true);
-    setNotice(null);
+    setBusy(mode);
+    if (mode !== 'print') setNotice(null);
     try {
-      const res = await downloadLearnerArchive();
-      setNotice({ tone: 'sage', text: `已下载 ${res.filename}（含 ${res.factCount} 条学习记录、${res.derivationCount} 条分析结论）。` });
+      if (mode === 'archive') {
+        const res = await downloadLearnerArchive();
+        setNotice({ tone: 'sage', text: `已下载 ${res.filename}（含 ${res.factCount} 条学习记录、${res.derivationCount} 条分析结论）。` });
+      } else {
+        const folio = await exportStudyFolio(readDismissedAnthologyIds(), mode);
+        if (mode === 'print') {
+          flushSync(() => setPrintText(folio.markdown));
+          window.print();
+        } else {
+          setNotice({ tone: 'sage', text: `已下载 ${folio.filename}。`, printable: true });
+        }
+      }
     } catch (failure) {
       setNotice({ tone: 'danger', text: failure instanceof ApiError ? failure.message : '导出失败，请检查本机服务后重试。' });
-    } finally { setBusy(false); }
+    } finally {
+      setPrintText('');
+      setBusy(null);
+    }
   }
 
   return (
@@ -107,12 +124,30 @@ function DataExportCard() {
       <div className="me-v2-card-head">
         <div>
           <h2 id="me-v2-export">导出我的全部学习数据</h2>
-          <p className="me-v2-card-sub">包含全部有效学习记录、修改历史与分析结论（含来源与用途说明）。</p>
+          <p className="me-v2-card-sub">归档保留记录、修改历史与分析结论。手账只收录批注、有效做法、学习转折和长期嘱托。</p>
         </div>
-        <Button variant="tonal" loading={busy} onClick={() => void handleExport()}>下载个人归档</Button>
+        <div className="me-v2-export-actions">
+          <Button variant="tonal" disabled={!!busy} loading={busy === 'archive'} onClick={() => void handleExport('archive')}>
+            下载个人归档
+          </Button>
+          <Button variant="text" disabled={!!busy} loading={busy === 'download'} onClick={() => void handleExport('download')}>
+            导出可读学习手账（Markdown / 打印）
+          </Button>
+        </div>
       </div>
       <p className="me-v2-foot">不含已永久删除的内容，也不含 24 小时临时不留存的原件。</p>
-      {notice && <Banner tone={notice.tone}>{notice.text}</Banner>}
+      {notice && <Banner tone={notice.tone}>
+        {notice.text}
+        {notice.printable && <Button variant="text" disabled={!!busy} loading={busy === 'print'} onClick={() => void handleExport('print')}>
+          打印或存为 PDF
+        </Button>}
+      </Banner>}
+      {printText && createPortal(
+        <article className="study-folio-print">
+          <Markdown skipHtml allowedElements={['h1', 'h2', 'h3', 'p', 'blockquote', 'ol', 'ul', 'li']}>{printText}</Markdown>
+        </article>,
+        document.body,
+      )}
     </SurfaceCard>
   );
 }

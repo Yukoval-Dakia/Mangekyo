@@ -33,17 +33,21 @@ const runPostmortem = (run: Run, assessments: ReturnType<typeof assessRun>, prev
     assessments: assessments.map(page => page.assessment), tailReason: run.review?.tailReason, previous,
   }));
 
-export function projectPaperProcessReview(run: Run, earlier: readonly Run[], now: number, linked?: LinkedCompetence) {
+export function projectPaperProcessReview(
+  run: Run, earlier: readonly Run[], now: number, linked?: LinkedCompetence, fallbackExamAt?: number,
+) {
   const pages = assessRun(run, linked);
   const history = earlier.map(prior => ({ run: prior, pages: assessRun(prior) }));
   const priorExam = history.find(({ run }) => run.review?.realExam && run.complete);
   const previous = priorExam ? runPostmortem(priorExam.run, priorExam.pages).contracts : undefined;
   const review = run.review ?? { realExam: false, choices: {} };
+  const examAt = review.examAt !== undefined && (review.examAt >= now || fallbackExamAt === undefined)
+    ? review.examAt : fallbackExamAt;
   return {
     runId: run.runId, revision: run.revision, review, pages,
     execution_fingerprint: executionFingerprint([{ run, pages }, ...history].map(item => ({
       id: item.run.runId, pages: item.pages.map(page => page.assessment),
-    })), review.examAt === undefined ? undefined : { now, examAt: review.examAt }),
+    })), examAt === undefined ? undefined : { now, examAt }),
     postmortem: review.realExam ? runPostmortem(run, pages, previous) : null,
   };
 }

@@ -30,6 +30,13 @@ function sanitizeActions(value: unknown): MemoryItemActions {
 }
 
 function sanitizeThread(raw: NetworkThread): NetworkThread {
+  const attempts = asArray<NetworkThread['attempts'][number]>(raw.attempts)
+    .map((a, i) => ({ ...a, ordinal: a.ordinal ?? i + 1, href: sanitizeHref(a.href) }));
+  const rhythm = raw.recoveryRhythm;
+  const fallIndex = rhythm ? attempts.findIndex(a => a.ordinal === rhythm.fellOrdinal &&
+    (a.verdict === 'incorrect' || a.verdict === 'partial')) : -1;
+  const recoveryRhythm = rhythm && typeof rhythm.text === 'string' && rhythm.text.trim() && fallIndex >= 0 &&
+    attempts.slice(fallIndex + 1).some(a => a.ordinal === rhythm.recoveredOrdinal && a.verdict === 'correct') ? rhythm : undefined;
   return {
     ...raw,
     status: raw.status === 'fragile' || raw.status === 'shaky' || raw.status === 'steady' ? raw.status : 'unknown',
@@ -38,7 +45,8 @@ function sanitizeThread(raw: NetworkThread): NetworkThread {
       const href = sanitizeHref(m?.href);
       return href && typeof m.text === 'string' ? [{ text: m.text, href }] : [];
     }),
-    attempts: asArray<NetworkThread['attempts'][number]>(raw.attempts).map((a, i) => ({ ...a, ordinal: a.ordinal ?? i + 1, href: sanitizeHref(a.href) })),
+    attempts,
+    recoveryRhythm,
     misconceptions: asArray<NetworkThread['misconceptions'][number]>(raw.misconceptions).map(m => ({ ...m, held: Boolean(m.held), href: sanitizeHref(m.href) })),
     neighbors: asArray<NetworkThread['neighbors'][number]>(raw.neighbors).map(n => ({ ...n, href: sanitizeHref(n.href) })),
     evidenceHrefs: asArray<string>(raw.evidenceHrefs).filter(h => typeof h === 'string'),
@@ -241,8 +249,9 @@ export function normalizeOverview(value: unknown): MemoryOverviewResponse {
 }
 
 export function memoryOverviewPath(path = '/memory/overview', dismissedIds = readDismissedAnthologyIds()): string {
-  if (!dismissedIds.length || path !== '/memory/overview') return path;
-  const params = new URLSearchParams();
+  if (path !== '/memory/overview') return path;
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const params = new URLSearchParams({ timeZone });
   for (const id of dismissedIds.slice(0, 100)) params.append('dismissedAnthologyId', id);
   return `${path}?${params.toString()}`;
 }

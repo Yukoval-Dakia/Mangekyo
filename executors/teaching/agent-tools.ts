@@ -1,10 +1,11 @@
-import type { ToolSpec } from '@mangekyo/executor-agent-platform';
+import { defineToolSpec, type ToolSpec } from '@mangekyo/executor-agent-platform';
 import { resolveCodeSandboxImage, runDockerCommand } from '@mangekyo/executor-code-sandbox';
 import { callStatelessMcpTool, McpTransportError } from '@mangekyo/executor-connectors';
 import { HttpValidationError, readBoundedText, withBoundedFetch } from '@mangekyo/executor-connectors/http';
 import { isRecord } from '@mangekyo/kernel';
 import { randomUUID } from 'node:crypto';
 import type { PythonRead } from './python-sdk.ts';
+import { pinPublicSearchArgs, textSchema, toolDef } from './tool-input.ts';
 import { learningToolError, type ToolError, type ToolErrorCode } from './tool-error.ts';
 
 const MAX_CODE_CHARS = 20_000, MAX_PYTHON_INPUT_BYTES = 256 * 1024;
@@ -198,8 +199,10 @@ except OSError:
 emit({"status": status, "stdout": out.getvalue(), "stderr": err.getvalue(), "files": collected, "images": images})
 `;
 
+export type StudyToolName = (typeof baseNames)[number] | 'exa_search';
+
 export type StudyTools = {
-  names: readonly string[];
+  names: readonly StudyToolName[];
   snapshotFiles: () => Record<string, string>;
   restoreFiles: (files: Record<string, string>) => void;
   execute: (name: string, args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[],
@@ -316,9 +319,9 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
   const exaApiKey = rawKey.length > 0 && rawKey.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(rawKey) && rawKey.isWellFormed()
     ? rawKey : undefined;
   const searchEnabled = options?.allowSearch === true;
-  const names = Object.freeze(options.pythonOnly
-    ? searchEnabled ? ['python', 'exa_search'] as const : ['python'] as const
-    : searchEnabled ? [...baseNames, 'exa_search'] : [...baseNames]);
+  const selected: StudyToolName[] = options.pythonOnly ? ['python'] : [...baseNames];
+  if (searchEnabled) selected.push('exa_search');
+  const names = Object.freeze(selected);
 
   async function readFile(args: unknown): Promise<string | ToolError> {
     if (!isRecord(args) || !validFilename(args.name)) return fail('invalid_args', INVALID_FILENAME_MSG, 'name');
@@ -429,18 +432,30 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
   };
 }
 
+const studyToolFields: Readonly<Record<StudyToolName, readonly string[]>> = {
+  python: ['code'], read_file: ['name'], write_file: ['name', 'content'], exa_search: ['query'],
+};
+
+export function studyToolDefinition(
+  name: StudyToolName, description: string, fieldDescriptions?: Readonly<Record<string, string>>, optional?: Record<string, unknown>,
+) {
+  const required = [...studyToolFields[name]];
+  const properties = Object.fromEntries(required.map(field => [
+    field, fieldDescriptions ? { ...textSchema, description: fieldDescriptions[field] } : textSchema,
+  ]));
+  return toolDef(name, description, { ...properties, ...optional }, required);
+}
+
 export function buildStudyToolSpecs(opts: {
   allowSearch?: boolean; exaApiKey?: string; pinnedQuery?: string; pythonDesc: string; searchDesc: string;
   publishArchive?: boolean; summarizeResult?: (name: string, args: Record<string, unknown>, output: string) => string;
 }): ToolSpec[] {
   const study = createStudyTools({ pythonOnly: true, allowSearch: opts.allowSearch === true, ...(opts.exaApiKey ? { exaApiKey: opts.exaApiKey } : {}) });
-  return study.names.map(name => ({
-    name, access: 'serial', label: name === 'python' ? '运行 Python 验算' : '搜索公开参考资料',
-    description: name === 'python' ? opts.pythonDesc : opts.searchDesc,
-    parameters: { type: 'object', properties: { [name === 'python' ? 'code' : 'query']: { type: 'string' } }, required: [name === 'python' ? 'code' : 'query'], additionalProperties: false },
+  return study.names.map(name => defineToolSpec(studyToolDefinition(name, name === 'python' ? opts.pythonDesc : opts.searchDesc), {
+    access: 'serial', label: name === 'python' ? '运行 Python 验算' : '搜索公开参考资料',
     ...(opts.summarizeResult ? { summarizeResult: (a: Record<string, unknown>, o: string) => opts.summarizeResult!(name, a, o) } : {}),
     async execute(args, ctx) {
-      const out = await study.execute(name, name === 'exa_search' && opts.pinnedQuery ? { ...args, query: opts.pinnedQuery } : args);
+      const out = await study.execute(name, pinPublicSearchArgs(name, args, opts.pinnedQuery));
       const raw = typeof out === 'string' ? out : JSON.stringify(out);
       return opts.publishArchive ? ctx.archive.publish(name, ctx.step, raw) : raw;
     },

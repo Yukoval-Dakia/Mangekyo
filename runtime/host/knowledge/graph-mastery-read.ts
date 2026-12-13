@@ -44,7 +44,9 @@ export async function readMasterySnapshot(
     }),
   };
   const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check);
-  const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable);
+  const { attempts, incompleteConceptIds, windowTruncated } = await readConceptAttemptEvidence(
+    tx, read, graph.questionConceptLinks, isFactUnavailable,
+  );
   const retention = await readAuthorizedRetention(tx, { callerPurpose: retentionUse, maySend: () => true }, async fact =>
     Boolean(await readable(() => verifyExternalSourceFact(tx, fact, retentionUse, check, true))),
   );
@@ -63,7 +65,7 @@ export async function readMasterySnapshot(
   const cognition = python
     ? await projectGraphMastery({
         tx, links: graph.questionConceptLinks, read, isUnavailable: isFactUnavailable,
-        evidence: { attempts, incompleteConceptIds },
+        evidence: { attempts, incompleteConceptIds, ...(windowTruncated ? { windowTruncated } : {}) },
         auxiliaryEvidence,
         scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: await readLearnerClock(tx) },
         concepts: conceptIds, activeMisconceptionConceptIds: misconceptions,
@@ -85,7 +87,8 @@ export async function readMasterySnapshot(
     incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
   });
   return {
-    readers, read, graph, attempts, retention, shadowEvidence, ...(cognition ? { cognition: cognition.view } : {}),
+    readers, read, graph, attempts, incompleteConceptIds, attemptsWindowTruncated: windowTruncated, retention, shadowEvidence,
+    ...(cognition ? { cognition: cognition.view } : {}),
     mastery: await withCapturedPaperReview(
       tx, { ...read, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery,
     ),

@@ -43,7 +43,8 @@ it('publishes a full captured-paper review, resolves the original crop, and keep
       const result = raw.includes('高清答题区') ? {
         steps: [{ text: '5', ink: 'student', bbox: [100, 100, 350, 400],
           ...(raw.includes('第 2 题') ? { trace: 'ambiguous', changesConclusion: true, downstreamResolves: false, alternatives: ['5', '6'] }
-            : { trace: 'clear', execution_slip_type: 'copied_symbol' }) }],
+            : { trace: 'clear', execution_slip_type: 'copied_symbol',
+              redCorrectionAlignment: { status: 'answer_only', note: '红笔只写了结果' } }) }],
         audits: [{ kind: 'anchor', step: 0 }],
       } : { ...ocr, ...layout };
       res.setHeader('content-type', 'application/json');
@@ -89,6 +90,14 @@ it('publishes a full captured-paper review, resolves the original crop, and keep
       const path = `${api}/api/materials/${id}/paper-process`;
       const view: Review = JSON.parse(await (await fetch(path)).text());
       const [page] = view.pages;
+      expect(page?.assessment.redCorrectionAlignment).toEqual([{
+        stepId: page?.assessment.steps[0]?.id, status: 'answer_only', note: '红笔只写了结果',
+      }]);
+      const firstPass = await fetch(`${path}/image?page=1&layer=ink`);
+      const original = await fetch(`${path}/image?page=1`);
+      expect(firstPass.status).toBe(200);
+      expect(Buffer.from(await original.arrayBuffer())).toEqual(Buffer.from(bytes));
+      expect(Buffer.from(await firstPass.arrayBuffer())).not.toEqual(Buffer.from(bytes));
       expect(page?.assessment).toMatchObject({ competence_evidence: [],
         steps: [{ question: 1, track: 'execution', text: '5' }, { question: 2, track: 'unverified_hypothesis' }],
         grader_audit: [{ index: 1, kind: 'anchor' }], clarification: [{ alternatives: ['5', '6'], state: 'optional' }] });

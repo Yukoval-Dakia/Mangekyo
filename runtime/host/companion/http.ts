@@ -28,6 +28,7 @@ import { createLocalSpaHttpServer, type SpaServerOptions } from '../core/http-ki
 import { ulidPattern } from '../core/identity.ts';
 import { handleIntakeRequest, type openIntake } from '../core/intake.ts';
 import type { openOnboarding } from '../core/onboarding.ts';
+import { createExportRoutePack } from '../research/study-folio.ts';
 import { createHostCoreRoutePack } from '../core/routes.ts';
 import {
   createKnowledgeRoutePack,
@@ -179,6 +180,7 @@ export function serve(
   } = student;
   const opt = <K extends string, V>(k: K, v: V | undefined) => (v ? { [k]: v } : {}) as { [P in K]?: V };
   const routePacks: RoutePack[] = [
+    createExportRoutePack(db),
     createHostCoreRoutePack({
       db,
       carePause,
