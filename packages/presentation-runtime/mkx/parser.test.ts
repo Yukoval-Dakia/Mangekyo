@@ -107,3 +107,60 @@ describe('incremental JSX-like syntax', () => {
     },
   );
 });
+
+describe('MAN-315 MKX math boundaries', () => {
+  it('keeps TeX groups intact alongside live expressions, comparisons and directives', () => {
+    const math = '取 $L_1=1\\,\\text{m}$、$CO_3^{2-}$、$$\\frac{a}{b}$$、$x < \\sqrt{2gH}$，';
+    const label = ':ink[$x<y$ $[0,1)$]{tone=accent} :note[$x^{2}$]';
+    const doc = parseMkx('<Callout>' + math + label + ' {v}</Callout>');
+    expect(doc.errors).toEqual([]);
+    expect(doc.children).toMatchObject([{ children: [
+      { kind: 'text', text: math + label + ' ' }, { kind: 'expr', expr: 'v' },
+    ] }]);
+  });
+
+  it.each(['$L_1=1\\,\\text{m}$', '$$\\frac{a}\n{b}$$', '$x^{2-}+\\sqrt{2gH}$'])('protects every prefix of %s', math => {
+    for (let i = 1; i <= math.length; i++) {
+      const prefix = math.slice(0, i);
+      const doc = parseMkx('<Stack>{v} ' + prefix, streaming);
+      expect(doc.errors).toEqual([]);
+      expect(doc.children).toMatchObject([{ children: [{ kind: 'expr', expr: 'v' }, { kind: 'text', text: ' ' + prefix }] }]);
+    }
+  });
+
+  it('keeps element boundaries between unmatched dollars and math in subsequent attributes', () => {
+    const doc = parseMkx('<Stack>$5<SymVal id="v" unit="$\\text{m}$"/></Stack>');
+    expect(doc.children).toMatchObject([{ children: [{ kind: 'text', text: '$5' }, { tag: 'SymVal' }] }]);
+  });
+
+  it('distinguishes prices from later formulas, including padded TeX and ASCII punctuation', () => {
+    const source = '花费 $5 和 $10，{v}，$ \\text{m} $';
+    for (const options of [{}, streaming]) {
+      expect(parseMkx(source, options).children).toEqual([
+        { kind: 'text', text: '花费 $5 和 $10，' }, { kind: 'expr', expr: 'v' }, { kind: 'text', text: '，$ \\text{m} $' },
+      ]);
+    }
+    for (const priced of [
+      '花费 $5, 当前 {v}, 预算 $10',
+      'Cost $5; current {v}; budget $10',
+      '花费 $5, 当前 {v}, 公式 $5, 10$',
+    ]) {
+      const doc = parseMkx('<Card>' + priced + '</Card>');
+      expect(doc.errors).toEqual([]);
+      expect(doc.children).toMatchObject([{ children: [
+        { kind: 'text', text: priced.slice(0, priced.indexOf('{v}')) },
+        { kind: 'expr', expr: 'v' },
+        { kind: 'text', text: priced.slice(priced.indexOf('{v}') + 3) },
+      ] }]);
+    }
+  });
+
+  it.each(['花费 $5 和 $10，', '\\$5，', '孤立 $ ', '$未闭合 '])('preserves ordinary interpolation after %s', lead => {
+    const doc = parseMkx('<Card>' + lead + '{v}</Card><Card>$q$</Card>');
+    expect(doc.complete).toBe(true);
+    expect(doc.children).toMatchObject([
+      { children: [{ kind: 'text', text: lead }, { kind: 'expr', expr: 'v' }] },
+      { children: [{ kind: 'text', text: '$q$' }] },
+    ]);
+  });
+});

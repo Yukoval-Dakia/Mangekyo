@@ -3,7 +3,7 @@ import {
   MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, stripInline, type MkxDocument, type MkxElement, type MkxNode,
 } from '@mangekyo/presentation-runtime/mkx';
 import { Inline, InlineNotesOnly } from './Inline.tsx';
-import MathText from '../../math-text.tsx';
+import MathText, { renderMathRuns } from '../../math-text.tsx';
 import { sanitizeSymKey } from '../page-doc-state.ts';
 import { brush, content, format, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
 import { binding, toggleState } from './capture.ts';
@@ -79,7 +79,7 @@ function inlineSymbol(node: MkxElement, scene: Scene) {
   return (
     <span {...brush(node, scene, key)} role="button" className={isValue ? 'mk-sym mk-sym-value' : 'mk-sym'}
       data-sym-value={isValue ? key : undefined} data-tone={raw(attrs.tone)}>
-      {label}{unit && ` ${unit}`}
+      {renderMathRuns(label)}{unit && renderMathRuns(' ' + unit)}
     </span>
   );
 }
@@ -98,10 +98,11 @@ export function renderMkxChildren(node: MkxElement | MkxDocument, scene: Scene) 
   node.children.forEach((n, i) => {
     if (n.kind === 'element' && n.tag === 'SymbolRole') return;
     const parts = scene.inline.get(n);
-    if (parts) {
-      parts.forEach((part, j) => run.push(<Inline key={i + '-' + j} node={part} />));
+    if (parts && !scene.simple) {
+      parts.forEach((part, j) => run.push(<Inline key={i + '-' + j} node={part} renderText={renderMathRuns} />));
     } else if (n.kind !== 'element') {
-      run.push(n.kind === 'expr' ? text(n, scene.vars) : n.text);
+      const value = n.kind === 'expr' ? text(n, scene.vars) : n.text;
+      run.push(!scene.simple && value.includes('$') ? <MathText key={i} text={value} mathOnly /> : value);
     } else if ((n.tag === 'Sym' || n.tag === 'SymVal') && !('tag' in node && node.tag === 'Compare')) {
       run.push(<MkxLayout key={i} node={n} scene={scene} />);
     } else {
@@ -137,7 +138,8 @@ function Navigation({ node, scene }: NodeProps) {
               events.onClick?.(e);
               select(i);
             }}>
-            {step && <b>{i + 1}</b>}{text(n.attrs.label ?? n.attrs.title, vars) || (step ? '' : values[i])}
+            {step && <b>{i + 1}</b>}
+            {renderMathRuns(text(n.attrs.label ?? n.attrs.title, vars) || (step ? '' : values[i]!))}
           </button>
         );
       })}
@@ -153,8 +155,8 @@ function Navigation({ node, scene }: NodeProps) {
 function Prediction({ node, scene }: NodeProps) {
   const [open, setOpen] = useState(false);
   return <>
-    <strong>{text(node.attrs.prompt, scene.vars) || '先想一想，会发生什么？'}</strong>
-    {open ? <div>{text(node.attrs.reveal, scene.vars)}{renderMkxChildren(node, scene)}</div> :
+    <strong>{renderMathRuns(text(node.attrs.prompt, scene.vars) || '先想一想，会发生什么？')}</strong>
+    {open ? <div>{renderMathRuns(text(node.attrs.reveal, scene.vars))}{renderMkxChildren(node, scene)}</div> :
       <div className="mkx-choices">
         <button type="button" onClick={() => setOpen(true)}>揭示</button>
         <button type="button" onClick={() => setOpen(true)}>跳过</button>
@@ -207,7 +209,7 @@ function Control({ node, scene }: NodeProps) {
   if (tag === 'Preset') {
     const patch = preset(raw(a.set ?? a.values), vars);
     return <button type="button" disabled={disabled} onClick={() => update(patch)}>
-      {label || plainNodes(node.children, scene)}
+      {renderMathRuns(label || plainNodes(node.children, scene), scene.simple)}
     </button>;
   }
   if (tag === 'Toggle') {
@@ -220,7 +222,7 @@ function Control({ node, scene }: NodeProps) {
         if (toggle) toggle.toggle(e.target.checked);
         else update({ [bind]: Number(e.target.checked) });
       }} />
-      {label}</label>;
+      {renderMathRuns(label ?? '', scene.simple)}</label>;
   }
   const position = target?.value ? Number(target.value) : value;
   function setPosition(next: number) {
@@ -228,7 +230,8 @@ function Control({ node, scene }: NodeProps) {
     else update({ [bind]: next });
   }
   return <label>
-    <span>{label}</span><output>{format(position)} {text(a.unit, vars)}</output>
+    <span>{renderMathRuns(label ?? '', scene.simple)}</span>
+    <output>{format(position)} {renderMathRuns(text(a.unit, vars), scene.simple)}</output>
     <input type="range" min={numeric(a.min, vars)} max={numeric(a.max, vars, 100)} step={numeric(a.step, vars, 1)}
       value={position} disabled={disabled} onChange={e => setPosition(Number(e.target.value))}
       onKeyDown={e => {
@@ -260,27 +263,27 @@ function body({ node, scene }: NodeProps): ReactNode {
       const digits = Math.max(0, Math.min(10, numeric(a.precision, vars, 2)));
       const number = typeof a.value === 'object' ? numeric(a.value, vars, NaN) : value.trim() ? Number(value) : NaN;
       const fixed = Number.isFinite(number) ? number.toFixed(digits).replace(/^-0(?=\.0+$|$)/, '0') : '—';
-      const display = a.compact || a.precision ? fixed : value;
+      const display = (a.compact || a.precision) && !value.includes('$') ? fixed : value;
       return <>
-        <span>{text(a.label ?? a.title, vars)}</span>
-        <strong>{display || renderMkxChildren(node, scene)} <small>{text(a.unit, vars)}</small></strong>
-        {a.delta && <small>{text(a.delta, vars)}</small>}
+        <span>{renderMathRuns(text(a.label ?? a.title, vars))}</span>
+        <strong>{renderMathRuns(display) || renderMkxChildren(node, scene)} <small>{renderMathRuns(text(a.unit, vars))}</small></strong>
+        {a.delta && <small>{renderMathRuns(text(a.delta, vars))}</small>}
       </>;
     }
     case 'Fold': return <details open={!!numeric(a.open, vars)}>
-      <summary>{text(a.summary ?? a.title ?? a.label, vars) || '展开说明'}</summary>
+      <summary>{renderMathRuns(text(a.summary ?? a.title ?? a.label, vars) || '展开说明')}</summary>
       <InlineNotesOnly>{renderMkxChildren(node, scene)}</InlineNotesOnly>
     </details>;
     case 'Compare': return <>
-      {a.before && <div>{text(a.before, vars)}</div>}
-      {a.after && <div>{text(a.after, vars)}</div>}
+      {a.before && <div>{renderMathRuns(text(a.before, vars))}</div>}
+      {a.after && <div>{renderMathRuns(text(a.after, vars))}</div>}
       {renderMkxChildren(node, scene)}
     </>;
     case 'Timeline': return renderMkxChildren(node, scene).map((child, i) => child && <div key={i}>{child}</div>);
     default: return <>
       {['Card', 'Callout'].includes(tag) && <>
-        {(a.title || a.label) && <strong>{text(a.icon, vars)} {text(a.title ?? a.label, vars)}</strong>}
-        {a.subtitle && <small>{text(a.subtitle, vars)}</small>}
+        {(a.title || a.label) && <strong>{renderMathRuns(text(a.icon, vars))} {renderMathRuns(text(a.title ?? a.label, vars))}</strong>}
+        {a.subtitle && <small>{renderMathRuns(text(a.subtitle, vars))}</small>}
       </>}
       {renderMkxChildren(node, scene)}
     </>;

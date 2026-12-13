@@ -1,5 +1,6 @@
 import type { MkxSlot } from './assessment.ts';
 import { inlineEnd } from './inline.ts';
+import { scanDollar } from './dollar-math.ts';
 import { sanitizeStreamingSvgPath } from './svg-path.ts';
 
 export interface MkxOptions {
@@ -204,9 +205,13 @@ export function parseMkx(source: string, { streaming = false, mode }: MkxOptions
     if (source[pos] !== '<') {
       const start = pos;
       while (pos < source.length && source[pos] !== '<' && source[pos] !== '{') {
+        if (source[pos] === '$') {
+          pos = scanDollar(source, pos, streaming).end;
+          continue;
+        }
         if (source[pos] === ':') {
-          const end = inlineEnd(source, pos);
-          if (end > pos && !/[<>]/.test(source.slice(pos, end))) {
+          const end = inlineEnd(source, pos, streaming);
+          if (end > pos) {
             pos = end;
             continue;
           }

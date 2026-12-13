@@ -6,6 +6,7 @@ import {
 } from '@mangekyo/presentation-runtime/mkx';
 import { PageDocStateProvider, sanitizeSymKey, usePageDocScope, usePageDocState, type SymValue } from '../page-doc-state.ts';
 import { numeric, raw, type Scene, type Values } from './bindings.ts';
+import { renderMathRuns } from '../../math-text.tsx';
 import { renderMkxChildren } from './MkxLayout.tsx';
 import { binding, toggleState, type CaptureProps } from './capture.ts';
 import { dragBindings } from './MkxDrag.tsx';
@@ -176,7 +177,7 @@ export function MkxBlock(props: MkxBlockProps) {
   return (
     <article className="mkx" data-capture={capture && mode} data-measure={model.measure} data-mkx-id={id}
       data-sym-scope={key} aria-busy={streaming}>
-      {heading && <h3>{heading}</h3>}
+      {heading && <h3>{renderMathRuns(heading, simple)}</h3>}
       {capture && <p className={simple ? 'mkx-fallback' : 'visually-hidden'}>{stripMkxToFallback(description)}</p>}
       {scope || scopeId ? body : <PageDocStateProvider scopeId={key}>{body}</PageDocStateProvider>}
     </article>

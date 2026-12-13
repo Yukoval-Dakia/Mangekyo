@@ -3,6 +3,8 @@
  * Zero React/DOM dependencies so unit tests and streaming renderers share one source of truth.
  */
 
+import { dollarMathPattern } from '@mangekyo/presentation-runtime/mkx';
+
 const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
 const TEX_LENGTH = /^(?:[+-]\s*)?(?:\d+(?:\.\d*)?|\.\d+)\s*(?:pt|pc|in|bp|cm|mm|dd|cc|sp|em|ex|mu)$/i;
 
@@ -324,7 +326,7 @@ const protectedSpan = [
   /(`+)[\s\S]*?\1/.source,
   /(?:[a-z][a-z0-9+.-]{0,31}:\/\/|[a-z]:\\|\\\\|www\.)[^\s<>]+/i.source,
   /\]\([^\n)]*\)|\\\$/.source,
-  /\$\$(?:\\.|[^\\$]|\$(?!\$))*\$\$|\$(?:\\.|[^\\$\n])+\$/.source,
+  dollarMathPattern,
   /\\\[[\s\S]*?\\\]|\\\([^\n]*?\\\)/.source,
   /^(?: {4}|\t).*/.source,
 ].join('|');

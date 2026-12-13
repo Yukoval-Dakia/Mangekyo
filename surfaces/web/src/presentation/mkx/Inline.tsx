@@ -1,10 +1,13 @@
 import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { parseInline, type InlineNode } from '@mangekyo/presentation-runtime/mkx';
 
+type RenderText = (text: string) => ReactNode;
+
 interface Entry {
   id: string;
   anchor: HTMLElement;
   text: string;
+  renderText: RenderText;
 }
 interface Notes {
   wide: boolean;
@@ -33,7 +36,7 @@ export function AuthorNotes({ children }: { children: ReactNode }) {
   return <div className="tb-annotated">
     <Rail.Provider value={{ wide, entries, register }}>{children}</Rail.Provider>
     {wide && entries.length > 0 && <aside className="tb-author-notes" aria-label="作者边注">
-      {entries.map(({ id, text }, i) => <div key={id} role="note" id={id}><b>作者边注 {i + 1}</b> {text}</div>)}
+      {entries.map(({ id, text, renderText }, i) => <div key={id} role="note" id={id}><b>作者边注 {i + 1}</b> {renderText(text)}</div>)}
     </aside>}
   </div>;
 }
@@ -42,7 +45,7 @@ export function InlineNotesOnly({ children }: { children: ReactNode }) {
   return <Rail.Provider value={null}>{children}</Rail.Provider>;
 }
 
-function Note({ node }: { node: Extract<InlineNode, { kind: 'note' }> }) {
+function Note({ node, renderText }: { node: Extract<InlineNode, { kind: 'note' }>; renderText: RenderText }) {
   const rail = useContext(Rail);
   const register = rail?.register;
   const anchor = useRef<HTMLSpanElement>(null);
@@ -50,25 +53,26 @@ function Note({ node }: { node: Extract<InlineNode, { kind: 'note' }> }) {
   const [open, setOpen] = useState(false);
   useLayoutEffect(() => {
     if (!anchor.current || !register) return;
-    return register({ id, anchor: anchor.current, text: node.text });
-  }, [register, id, node.text]);
+    return register({ id, anchor: anchor.current, text: node.text, renderText });
+  }, [register, id, node.text, renderText]);
   const number = rail ? rail.entries.findIndex(entry => entry.id === id) + 1 : node.number;
   return <span ref={anchor}>
     {rail?.wide ? <sup className="mk-note-ref" aria-describedby={id}>注{number}</sup> : <>
       <button className="mk-note-toggle" type="button" aria-controls={id} aria-expanded={open}
         aria-label={'作者边注 ' + number} onClick={() => setOpen(!open)}>注{number}</button>
-      <span role="note" className="mk-note" id={id} data-open={open}>（{node.text}）</span>
+      <span role="note" className="mk-note" id={id} data-open={open}>（{renderText(node.text)}）</span>
     </>}
   </span>;
 }
 
-export function Inline({ node }: { node: InlineNode }) {
+export function Inline({ node, renderText }: { node: InlineNode; renderText: RenderText }) {
   switch (node.kind) {
-    case 'mark': return <mark className="mk-hl" data-hl-kind={node.highlight}>{node.text}</mark>;
-    case 'ink': return <span className="mk-ink" data-ink-tone={node.tone}>{node.text}</span>;
-    case 'strong': return <strong>{node.text}</strong>;
-    case 'note': return <Note node={node} />;
-    default: return node.text;
+    case 'mark': return <mark className="mk-hl" data-hl-kind={node.highlight}>{renderText(node.text)}</mark>;
+    case 'ink': return <span className="mk-ink" data-ink-tone={node.tone}>{renderText(node.text)}</span>;
+    case 'strong': return <strong>{renderText(node.text)}</strong>;
+    case 'note': return <Note node={node} renderText={renderText} />;
+    case 'literal': return node.text;
+    case 'text': return renderText(node.text);
   }
 }
 

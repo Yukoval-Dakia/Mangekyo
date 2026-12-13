@@ -349,3 +349,20 @@ it('translates custom Drag children without State to recorded slot coordinates a
   expect(handles()[1]!.querySelector('g[transform]')?.getAttribute('transform')).toBe('translate(50 0)');
   expect(handles()[2]!.querySelector('g[transform]')?.getAttribute('transform')).toBe('rotate(90 50 50)');
 });
+
+it('MAN-315 renders capture math without changing IDs or adding KaTeX in simple modes', async () => {
+  const source = '<ChoiceGroup bindSlot="s" maxSelect="1"><Choice value="a">$CO_3^{2-}$</Choice></ChoiceGroup>' +
+    '<OrderList bindSlot="o"><OrderItem value="b" label="$\\text{m}$"/></OrderList>' +
+    '<MatchBoard mode="pair" bindSlot="p"><MatchItem id="c" side="left">$q$</MatchItem>' +
+    '<MatchItem id="d" side="right">$BL_1I$</MatchItem></MatchBoard>';
+  await show(source);
+  expect(mounted.container.querySelectorAll('button .katex')).toHaveLength(4);
+  expect(find('button p')).toBeNull();
+  await clickElement(find('[role="radio"] .katex'));
+  expect(last().value).toEqual({ kind: 'selection', ids: ['a'] });
+  for (const props of [{ textOnly: true }, { visualMode: 'simple' as const }]) {
+    await mounted.rerender(<Controlled source={source} {...props} />);
+    expect(find('.katex')).toBeNull();
+    expect(find('[role="radio"]').textContent).toBe('$CO_3^{2-}$');
+  }
+});
