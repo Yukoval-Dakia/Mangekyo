@@ -3,6 +3,9 @@ import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { endpointCommand } from '../../core/endpoint-kit.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { createExportRoutePack } from '../../research/study-folio.ts';
+import { createHostCoreHttp } from '../http.ts';
+import { closeServer, freePort, listenLoopback } from './fixtures/studio-http.ts';
 import { openMemoryNetwork } from '../../research/memory-network.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openMemoryManagement } from '../memory-management.ts';
@@ -89,14 +92,36 @@ studioPgTest('MAN-136 感悟绑定跃迁原件，声明凭据只能撤回对应�
   expect((await overview()).stickyDirectives).toMatchObject([{
     id: saved.ref.id, origin: 'learner', scope: { context: anthologyEntryId }, sticky: true, mayTeach: false,
   }]);
-  const retract = { id: saved.ref.id, expectedRev: saved.ref.rev, requestId: 'anthology-retract-1' };
-  await expect(network.mutatePreference('retract', { ...retract, undo_token: stableId('unrelated') }))
-    .rejects.toMatchObject({ status: 409 });
-  await network.mutatePreference('retract', { ...retract, undo_token: saved.undo_token });
-  expect((await overview()).stickyDirectives).toEqual([]);
-  expect((await entry())?.note).toBeNull();
-  await send('activity.setWorkspaceTeaching', 'withdraw-old', { id: id('old'), expectedRev: 2, enabled: false });
-  expect(await entry()).toBeUndefined();
+  const port = await freePort();
+  const server = createHostCoreHttp({ port, routePacks: [createExportRoutePack(db)] });
+  await listenLoopback(server, port);
+  const folio = async (extra = '') => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/export?format=folio${extra}`);
+    expect(response.status).toBe(200);
+    return response.text();
+  };
+  try {
+    const first = await folio();
+    expect(first).toContain('我的作答：0');
+    expect(first).toContain('我的作答：1');
+    expect(first).toContain('先画图。');
+    expect(first).not.toMatch(/anthology|[a-z0-9]{26}|\/papers/i);
+    expect(await folio(`&dismissedAnthologyId=${encodeURIComponent(anthologyEntryId)}`)).not.toContain('我的作答');
+    const retract = { id: saved.ref.id, expectedRev: saved.ref.rev, requestId: 'anthology-retract-1' };
+    await expect(network.mutatePreference('retract', { ...retract, undo_token: stableId('unrelated') }))
+      .rejects.toMatchObject({ status: 409 });
+    await network.mutatePreference('retract', { ...retract, undo_token: saved.undo_token });
+    expect((await overview()).stickyDirectives).toEqual([]);
+    expect((await entry())?.note).toBeNull();
+    const withoutNote = await folio();
+    expect(withoutNote).not.toContain('先画图');
+    expect(withoutNote).toContain('我的作答：1');
+    await send('activity.setWorkspaceTeaching', 'withdraw-old', { id: id('old'), expectedRev: 2, enabled: false });
+    expect(await entry()).toBeUndefined();
+    expect(await folio()).not.toContain('我的作答');
+  } finally {
+    await closeServer(server);
+  }
 });
 
 studioPgTest('memory network keypoints: compressed brief, zero raw injection, hold/forget propagation', async db => {

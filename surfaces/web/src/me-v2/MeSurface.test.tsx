@@ -101,6 +101,58 @@ describe('MeSurface 三栏信息架构（MAN-80）', () => {
     await view.unmount();
   });
 
+  it('MAN-138 同一张卡一键下载手账，打印前重新核对授权，打印区域只含手账正文', async () => {
+    const view = await mountComponent(meSurface('privacy'));
+    const cards = view.container.querySelectorAll('.me-v2-card').length;
+    const card = view.container.querySelector('article[aria-labelledby="me-v2-export"]')!;
+    const filename = '学习手账-2026-03-01.md';
+    const markdown = (body: string) => new Response(body, { headers: {
+      'Content-Type': 'text/markdown; charset=utf-8',
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    } });
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:folio');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const downloads: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.download);
+    });
+    let printed: Element | null = null;
+    const print = vi.fn(() => { printed = document.querySelector('.study-folio-print'); });
+    vi.stubGlobal('print', print);
+    try {
+      expect(card.querySelectorAll('input, form, select, textarea, .m3-card')).toHaveLength(0);
+      const buttons = [...card.querySelectorAll('button')];
+      expect(buttons.map(b => b.textContent?.trim())).toEqual(['下载个人归档', '导出可读学习手账（Markdown / 打印）']);
+      const request = vi.mocked(globalThis.fetch);
+      request.mockResolvedValueOnce(markdown('# 学习手账\n\n> 下载时的批注'));
+      await clickElement(buttons[1]!);
+      expect(request).toHaveBeenLastCalledWith('/api/export?format=folio', expect.objectContaining({ cache: 'no-store' }));
+      expect(downloads).toEqual([filename]);
+      expect(await (create.mock.calls[0]![0] as Blob).text()).toContain('下载时的批注');
+      expect(revoke).toHaveBeenCalledWith('blob:folio');
+      expect(card.textContent).not.toMatch(/蜕皮|胶囊|水位|SHA-256/);
+      request.mockResolvedValueOnce(markdown('# 学习手账\n\n> 当前批注\n\n<script>bad()</script>\n\n![图](https://bad.example)'));
+      await clickElement([...card.querySelectorAll('button')].find(b => b.textContent?.includes('打印或存为'))!);
+      expect(print).toHaveBeenCalledTimes(1);
+      expect(printed!.querySelector('blockquote')?.textContent).toContain('当前批注');
+      expect(printed!.textContent).not.toContain('下载时的批注');
+      expect(printed!.querySelectorAll('script, img, a, input')).toHaveLength(0);
+      expect(document.querySelector('.study-folio-print')).toBeNull();
+      expect(view.container.querySelectorAll('.me-v2-card')).toHaveLength(cards);
+      expect(downloads).toHaveLength(1);
+      request.mockResolvedValueOnce(Response.json({ exportedAt: '2026-03-01T00:00:00Z' }));
+      await clickElement(buttons[0]!);
+      expect(request).toHaveBeenLastCalledWith('/api/data/export', expect.anything());
+      expect(downloads[1]).toBe('mangekyo-export-2026-03-01.json');
+    } finally {
+      vi.unstubAllGlobals();
+      click.mockRestore();
+      create.mockRestore();
+      revoke.mockRestore();
+      await view.unmount();
+    }
+  });
+
   it('只显示一个可选称呼，不暴露旧风格选项和提示词', async () => {
     const view = await mountComponent(meSurface('privacy'));
     const card = view.container.querySelector('[aria-labelledby="persona-card-title"]')!;

@@ -107,12 +107,22 @@ export const buildMarginAnnotation = (input: {
   readonly thoughtPin?: string | undefined; readonly faultInhibitionAnchor?: FaultInhibitionAnchor | undefined; readonly fallbackText?: string | undefined;
 }): string => truncateChars(input.faultInhibitionAnchor?.check?.trim() || input.thoughtPin?.trim() || input.fallbackText?.trim() || '', MARGIN_ANNOTATION_MAX_CHARS);
 
+/** 导出时须先检查完整批注，避免阅读界面的限长截断标识或链接。 */
+export function readBlockAnnotations(block: TextbookBlock) {
+  const text = block.body.kind === 'text' ? block.body.text : '';
+  return {
+    thoughtPin: text.match(/\[pin:([^\]]+)\]/u)?.[1],
+    marginAnnotation: text.match(/\[margin:([^\]]+)\]/u)?.[1],
+  };
+}
+
 export function parseBlockInlineMetadata(block: TextbookBlock, override?: ElasticBlockMetadataInput): BlockInlineMetadata {
   const rawText = block.body.kind === 'text' ? block.body.text : '';
-  const rawPin = override?.thoughtPin ?? rawText.match(/\[pin:([^\]]+)\]/u)?.[1];
+  const annotations = readBlockAnnotations(block);
+  const rawPin = override?.thoughtPin ?? annotations.thoughtPin;
   const bookMatch = rawText.match(/\[book:([^|\]]+)\|([^\]]+)\]/u);
   const anchorMatch = rawText.match(/\[anchor:([^|\]]+)\|([^|\]]+)\|([^\]]+)\]/u);
-  const rawMargin = override?.marginAnnotation ?? rawText.match(/\[margin:([^\]]+)\]/u)?.[1];
+  const rawMargin = override?.marginAnnotation ?? annotations.marginAnnotation;
   return compact({
     thoughtPin: rawPin?.trim() ? truncateChars(rawPin, THOUGHT_PIN_MAX_CHARS) : undefined,
     faultInhibitionAnchor: override?.faultInhibitionAnchor ??

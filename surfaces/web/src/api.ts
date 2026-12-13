@@ -701,14 +701,35 @@ export async function downloadLearnerArchive(): Promise<{
   };
   const day = typeof parsed.exportedAt === 'string' ? parsed.exportedAt.slice(0, 10) : new Date().toISOString().slice(0, 10);
   const filename = `mangekyo-export-${day}.json`;
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
-  const link = Object.assign(document.createElement('a'), { href: url, download: filename });
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  downloadText(text, filename, 'application/json;charset=utf-8');
   return {
     filename, factCount: parsed.summary?.factCount ?? 0,
     derivationCount: parsed.summary?.derivationCount ?? 0, deletionWatermark: parsed.deletionWatermark ?? '0',
   };
+}
+
+function downloadText(text: string, filename: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = Object.assign(document.createElement('a'), { href: url, download: filename });
+  try {
+    document.body.appendChild(link);
+    link.click();
+  } finally {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function exportStudyFolio(dismissedIds: readonly string[], mode: 'download' | 'print') {
+  const query = new URLSearchParams({ format: 'folio' });
+  for (const id of dismissedIds.slice(0, 100)) query.append('dismissedAnthologyId', id);
+  const response = await apiFetch(`/api/export?${query}`, { cache: 'no-store' });
+  if (!response.ok) throw await readApiError(response, '手账导出失败，请稍后重试。');
+  if (!response.headers.get('Content-Type')?.startsWith('text/markdown')) throw new Error('手账格式不正确。');
+  const encoded = response.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  const suggested = encoded && decodeURIComponent(encoded);
+  const filename = suggested && /^学习手账(?:-[\d至-]+)?\.md$/.test(suggested) ? suggested : '学习手账.md';
+  const markdown = await response.text();
+  if (mode === 'download') downloadText(markdown, filename, 'text/markdown;charset=utf-8');
+  return { filename, markdown };
 }
