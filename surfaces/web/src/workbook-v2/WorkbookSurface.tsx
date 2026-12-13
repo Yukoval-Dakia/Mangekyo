@@ -921,8 +921,8 @@ function WorkbookSession({
     </p>
   );
 
-  return (
-    <div className="wbv2">
+  const content = (
+    <div className="wbv2-content">
       <WorkbookHeader
         paperId={paperId} paper={paper} sitting={sitting} submittedAttempt={submittedAttempt} currentId={current?.id}
         answeredCount={answered.size} total={total} singleQuestionOnly={singleQuestionOnly} busy={busy}
@@ -1064,6 +1064,13 @@ function WorkbookSession({
             if (blank) jumpToQuestion(blank.id);
           }} />
       )}
+      {submittedAttempt && actionError && <p className="wbv2-error" role="alert">{actionError}</p>}
+    </div>
+  );
+
+  return (
+    <div className="wbv2">
+      {content}
       {!submittedAttempt && (
         <WorkbookBottomDock cueMount={setCueMount} questions={questions} currentId={current?.id} index={index} total={total}
           lock={attachments.lock} queuedOffline={queuedOffline} error={error} frozen={sitting?.frozen === true} busy={busy}
@@ -1071,7 +1078,6 @@ function WorkbookSession({
           submissionBlocked={submissionBlocked} preSubmitOpen={preSubmit.open}
           onGo={go} onToggleFlag={toggleFlag} onBeginSubmit={beginSubmit} />
       )}
-      {submittedAttempt && actionError && <p className="wbv2-error" role="alert">{actionError}</p>}
     </div>
   );
 }
