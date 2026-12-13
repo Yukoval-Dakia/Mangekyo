@@ -1,8 +1,10 @@
+import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { expect, it } from 'vitest';
+
+const { it } = process.env.VITEST ? await import('vitest') : await import('node:test');
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const jargon = [
@@ -21,7 +23,7 @@ const thirdPass = ['防剧透隔离', '右侧透镜', '已会块', '未学块', 
 const roots = ['surfaces/web/src', 'runtime/host', 'modules', 'surfaces/shared', 'executors/teaching'];
 
 // 只解析命中候选词的文件。跳过注释、标识符和用于翻译历史报错的正则。
-it.each(roots)('MAN-275 / MAN-281 / MAN-292 %s 的提示、标签和报错用学习者能理解的说法', dir => {
+function checkLearnerCopy(dir) {
   const hits = [];
   const firstPass = dir === 'surfaces/web/src' || dir === 'runtime/host' ? jargon : [];
   const terms = [...firstPass, ...secondPass, ...thirdPass];
@@ -30,7 +32,7 @@ it.each(roots)('MAN-275 / MAN-281 / MAN-292 %s 的提示、标签和报错用学
   const memory = new RegExp(general.source + '|\\btokens?\\b', 'i');
   const files = readdirSync(join(root, dir), { recursive: true, encoding: 'utf8' })
     .filter(path => /\.tsx?$/.test(path) && !/(^|\/)(?:__tests__|test|node_modules|dist)\/|\.(?:test|spec|d)\./.test(path));
-  expect(files.length).toBeGreaterThan(0);
+  assert.ok(files.length > 0, dir);
   for (const file of files) {
     const path = join(dir, file);
     const forbidden = path.includes('/memory-overview/') ? memory : general;
@@ -49,5 +51,9 @@ it.each(roots)('MAN-275 / MAN-281 / MAN-292 %s 的提示、标签和报错用学
     }
     inspect(tree);
   }
-  expect(hits).toEqual([]);
-});
+  assert.deepEqual(hits, []);
+}
+
+for (const dir of roots) {
+  it(`MAN-275 / MAN-281 / MAN-292 ${dir} 的提示、标签和报错用学习者能理解的说法`, () => checkLearnerCopy(dir));
+}

@@ -99,3 +99,13 @@ export function createRecallTimeHorizon(nowMs: number, timeZone: string) {
     return clean && clean === softened && occurredAt !== undefined ? `${horizon(occurredAt)}，${softened}` : softened;
   };
 }
+
+export function conversationOrigin(
+  current: { sessionId?: string; turnId?: string } | undefined, turns: readonly { id: string; sessionId: unknown }[],
+) {
+  if (!current?.sessionId) return;
+  if (turns.some(t => t.id === current.turnId)) return '本轮提及';
+  if (turns.some(t => t.sessionId === current.sessionId)) return '当前会话';
+  if (turns.some(t => typeof t.sessionId === 'string' && t.sessionId)) return '历史会话';
+  return undefined;
+}

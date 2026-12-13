@@ -248,6 +248,7 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
   );
 });
 export interface CompanionCorePaneProps {
+  startWithReading?: boolean;
   mode: 'page' | 'lens'; active?: boolean | undefined; caseId?: string | undefined; initial?: Session | undefined;
   settings: Settings | undefined; source?: Material | undefined; prepare?: boolean | undefined; entry?: CurrentObject | undefined;
   curiosity?: boolean | undefined;
@@ -260,7 +261,7 @@ export interface CompanionCorePaneProps {
   onSessionCreated?: ((sessionId: string) => void) | undefined; onReloadChats?: (() => void) | undefined;
 }
 export function CompanionCorePane({
-  mode, active = true, caseId = 'companion', initial, settings: allSettings, source, prepare = false, entry,
+  mode, startWithReading = false, active = true, caseId = 'companion', initial, settings: allSettings, source, prepare = false, entry,
   curiosity, motif, quote = '', quoteHintItem, attachment, onClearQuote, scratchAsk,
   onClearScratch, onSessionReady, activeFocus, onOpenSettings,
   onNavigate, onSessionCreated, onReloadChats,
@@ -271,7 +272,9 @@ export function CompanionCorePane({
   const preparing = initial ? initial.attachment?.mode === 'prepare' : prepare;
   const task = preparing ? 'preparation' : 'companion';
   const [routeState, setRouteState] = useState<{ route?: Route | undefined; reviewing: boolean;
-    loading: boolean; error: string }>({ reviewing: false, loading: false, error: '' });
+    loading: boolean; error: string }>(() => ({
+      route: allSettings && chatRoute(allSettings, task), reviewing: false, loading: false, error: '',
+    }));
   const patchRoute = (p: Partial<typeof routeState>) => setRouteState(prev => ({ ...prev, ...p }));
   useEffect(() => { if (allSettings) setRouteState(prev => (prev.route ? prev : { ...prev, route: chatRoute(allSettings, task) })); },
     [allSettings, task]);
@@ -285,7 +288,7 @@ export function CompanionCorePane({
   }
   const shared = session?.attachment ?? initial?.attachment;
   const isTurnOnly = isTurnOnlySession({ source, attachment: attachment ?? shared, session: session ?? initial });
-  const [turnPurpose, setTurnPurpose] = useState<IntakePurpose>('save_only');
+  const [turnPurpose, setTurnPurpose] = useState<IntakePurpose>(startWithReading ? 'learning' : 'save_only');
   const turnScoped = Boolean(curiosity) || isTurnOnly || turnPurpose === 'turn_only';
   const [binding, setBinding] = useState(false);
   const [bindingError, setBindingError] = useState('');
@@ -754,7 +757,14 @@ export function CompanionCorePane({
       {showRouteReview && <SmBtn disabled={loadingRoute} onClick={() => void reviewNewRoute()}>确认后用新模型继续</SmBtn>}
       {dangerBanners.map((msg, i) => <Banner key={i} tone="danger">{msg}</Banner>)}
       {!turnScoped && turnPurpose === 'save_only' && (
-        <p className="field-help">草稿只保存在本地，发送后同伴会结合你授权的学习资料来回答。</p>
+        <div className="field-help">
+          草稿只保存在本地，发送后同伴会结合你授权的学习资料来回答。
+          {startWithReading && !sessionId && route && (
+            <SmBtn type="button" disabled={toolbarLocked} onClick={() => setTurnPurpose('learning')}>
+              允许同伴阅读本对话
+            </SmBtn>
+          )}
+        </div>
       )}
       {curiosity && <p className="field-help">这段灵感只随本轮发给所选模型，不进入复习计划。继续聊会另开一轮。</p>}
       {!curiosity && turnScoped && (sessionId || !isTurnOnly) && (

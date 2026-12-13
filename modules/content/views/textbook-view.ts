@@ -58,6 +58,10 @@ export function shelfExcerpt(blocks: ReturnType<typeof textbookPageFrom>['blocks
 }
 
 const KNOWN_SUBJECTS = new Set(['数学', '物理', '化学', '生物', '英语', '语文', '历史', '地理', '政治', '信息', '计算机']);
+export function subjectFromTitle(title: string) {
+  return [...KNOWN_SUBJECTS].find(subject => title.includes(subject));
+}
+
 function inferShelfSubject(page: ReturnType<typeof textbookPageFrom>): string | undefined {
   const tagHit = page.tags?.find(t => KNOWN_SUBJECTS.has(t.trim()));
   if (tagHit) return tagHit.trim();

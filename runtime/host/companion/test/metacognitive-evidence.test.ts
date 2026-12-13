@@ -61,7 +61,13 @@ it('只从实时教学授权下的自评和下一次独立作答形成话题提�
         carePaused: false, carePauseId: id('care'), referenceIds: [id('a')], hasCurrentObject: true, sessionId: id('session'),
         hasContextMaterial: true, hasJitEvidence: false, hasJitRefusal: false,
       }));
+    const focusId = id('concept');
+    expect((await craft('懂了', { focusId })).targetConceptState).toBe('untested');
     await attempt('a', 0, 1, '3');
+    expect((await craft('懂了', { focusId })).targetConceptState).toBe('fragile');
+    for (const guard of [{ localHour: 22 }, { localHour: 12, hoursToExam: 24 }]) {
+      expect((await craft('懂了', { focusId, guard })).targetConceptState).toBeUndefined();
+    }
     expect((await craft('我确定答案是3')).epistemicCheckNeeded).toBe(true);
     expect((await craft('我确定答案是2')).epistemicCheckNeeded).toBeUndefined();
     await write([{ kind: 'create', id: id('claim'), factType: 'learner.workbookSelfEvaluation', purpose,

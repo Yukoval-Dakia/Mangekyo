@@ -399,7 +399,7 @@ export function learningHostDefinitions(
     open_learning: renamed('open_learning'),
     read_context: toolDef(
       'read_context',
-      '读取已授权学习上下文。intent=tutoring/conversation 读当前辅导上下文（无需额外参数）；planning/execution/history 读对应视点；' +
+      '读取已授权学习上下文。intent=tutoring/conversation 读当前辅导上下文（无需额外参数）；planning/execution 读计划或执行情况；history 按科列原件和近45天批改错题；' +
       'radar 读学情雷达（仅 radar 支持 horizon_hours）；从返回的 omitted.expand 可打开更多已授权内容。' +
         (manageBeliefs ? '更正或忘记记忆前，用 intent="management" 与可选 query 查找原条目。' : ''),
       {

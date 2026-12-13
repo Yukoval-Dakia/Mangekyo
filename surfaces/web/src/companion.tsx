@@ -83,6 +83,7 @@ function ChatRoom({
       <div className={historyList.length === 0 ? 'chat-layout chat-layout--empty' : 'chat-layout'}>
         <CompanionCorePane
           mode="page" active caseId={mode} initial={initial} settings={settings} source={source}
+          startWithReading={mode === 'companion' && !initial && !source && !entry && !prepare}
           prepare={prepare} entry={entry} onOpenSettings={onOpenSettings} onNavigate={onNavigate}
           onSessionCreated={handleSessionCreated} onReloadChats={chats.reload}
         />

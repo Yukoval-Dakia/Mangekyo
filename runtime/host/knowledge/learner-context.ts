@@ -31,11 +31,12 @@ import { activeClaimSupport, matchesRef, openFactWith } from './claim-evidence.t
 import { studioLearner, toWitness, ulidExact, type purposeReader } from '../core/identity.ts';
 import { purposeAllows, trySync } from '../core/read-support.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { companionOriginalTypes, companionProfile, readCompanionInventory, type TrackGrade } from './companion-inventory.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { readShadowEvidence, shadowCarePaused, shadowContextBasis } from './shadow-observations.ts';
 import { openWorkbookQuestionSources, type WorkspaceSourceRecipient } from './source-read.ts';
 import {
-  createRecallTimeHorizon, isStudyRecollection, permitsCompanionRecall, permitsRecallFact,
+  conversationOrigin, createRecallTimeHorizon, isStudyRecollection, permitsCompanionRecall, permitsRecallFact,
   recallDate, workbookRecallExcerpt, workbookRecallItemId,
 } from './companion-recall.ts';
 
@@ -132,7 +133,8 @@ function candidateFromFact(row: LiveFactRow, blockId: ContextBlockId): ContextCa
     }
     case 'plan.goal':
     case 'activity.studyGoal': {
-      const title = firstText(d.title, d.goal, d.name, d.target);
+      if (d.status && d.status !== 'active') return null;
+      const title = firstText(d.text, d.title, d.goal, d.name, d.target);
       const deadline = firstText(d.deadline, d.targetDate);
       return mk('learner_declared', title && deadline ? `${title}（截止 ${deadline}）` : title, '学习目标', 20);
     }
@@ -364,7 +366,11 @@ function playbookCandidate(row: LiveFactRow, recall: PlaybookRecall) {
 export function createLearnerContextAssembler(
   tx: ReadTransaction, options: {
     readonly candidates?: readonly ContextCandidateItem[];
-    readonly companionRecall?: { readonly carePaused: boolean; readonly maySend?: WorkspaceSourceRecipient };
+    readonly companionRecall?: {
+      readonly carePaused: boolean; readonly maySend?: WorkspaceSourceRecipient;
+      readonly sessionId?: string; readonly turnId?: string; readonly workspace?: boolean;
+      readonly trackGrade?: TrackGrade;
+    };
     readonly pacing?: { readonly carePaused: boolean; readonly sameProblemStuckRounds: number };
     readonly externalCheck?: ExternalSourceCheck;
     readonly alreadyInPrompt?: readonly (AssembledLearnerContext['witnesses'][number] & { readonly text: string })[];
@@ -378,14 +384,17 @@ export function createLearnerContextAssembler(
       const purposes = input.purposeMask.length ? input.purposeMask : SURFACE_BLOCK_MASKS[input.surface].defaultPurposeMask;
       const effectivePurposeMask = [...new Set(purposes)];
 
+      const companion = options.companionRecall;
+      const profile = companion?.workspace && !companion.carePaused && input.surface === 'copilot' &&
+        input.privacyProfile === 'standard' && effectivePurposeMask.includes('teaching') && !input.blindRehearsal;
       const [authorized, allLive] = await Promise.all([
         listLiveFactRows(tx, {
-          types: ASSEMBLY_TYPES, purposes: effectivePurposeMask.length ? effectivePurposeMask : ['teaching'],
+          types: profile ? [...ASSEMBLY_TYPES, ...companionOriginalTypes] : ASSEMBLY_TYPES,
+          purposes: effectivePurposeMask.length ? effectivePurposeMask : ['teaching'],
           order: 'changed_desc',
         }),
         listLiveFactRows(tx, { types: [...CONTEXT_FACT_TYPES] }),
       ]);
-      const companion = options.companionRecall;
       const recallPaused = companion && (companion.carePaused || input.privacyProfile === 'ephemeral_24h');
       const soften = companion ? createRecallTimeHorizon(nowMs, input.timeZone) : undefined;
       const occurredAt = new Map<string, string | number>();
@@ -397,6 +406,27 @@ export function createLearnerContextAssembler(
           : Boolean(workbookRecallExcerpt(row.data));
       }, companion ? heldFactIds : undefined);
       const candidates: ContextCandidateItem[] = [];
+      const turns = new Map(authorized.filter(r => r.type === 'activity.studyTurn').map(r => [String(r.id), r]));
+      if (profile) {
+        const plans = authorized.filter(row => {
+          const d = asRec(row.data);
+          return !heldFactIds.has(row.id) && purposeAllows(row.purpose, 'teaching') && (
+            (row.type === 'plan.rule' && d.kind === 'exam') ||
+            (['plan.goal', 'activity.studyGoal'].includes(row.type) && (!d.status || d.status === 'active'))
+          ) && activeBlock(row.type, d, nowMs, true) && permitsCompanionRecall(row.type, d, row.purpose);
+        });
+        const allowed = await Promise.all(plans.map(async row => {
+          const fact = toSnapshot(tx, row);
+          return await input.recipientCheck(fact) && (!companion.maySend || companion.maySend(fact)) ? fact : undefined;
+        }));
+        const goal = allowed.find(f => f && f.type !== 'plan.rule');
+        const exam = allowed.filter(f => f?.type === 'plan.rule')
+          .sort((a, b) => compareAscii(str(asRec(a?.value).date), str(asRec(b?.value).date)))[0];
+        const inventory = await readCompanionInventory(
+          tx, companion.maySend ?? (() => true), nowMs, companion.trackGrade, heldFactIds, authorized, input.recipientCheck,
+        );
+        candidates.push(companionProfile(inventory, goal, exam, companion.trackGrade));
+      }
       const pacingBasis: ContextBasis[number][] = [];
       let hoursToExam: number | null = null;
       let overriddenByLearner = false;
@@ -454,6 +484,17 @@ export function createLearnerContextAssembler(
           : [];
         if (!basis) return omit('purpose_denied');
         if (date !== undefined) occurredAt.set(row.id, date);
+        if (candidate && history && companion.sessionId && row.type === 'companion.memoryAssertion') {
+          const turnId = asStr(asRec(asRec(row.data).belief).turn);
+          const origin = turns.get(turnId);
+          if (origin && !basis.some(w => w.id === origin.id)) {
+            const source = toSnapshot(tx, origin);
+            if (heldFactIds.has(origin.id) || !permitsRecallFact(source) || !await input.recipientCheck(source) ||
+                (companion.maySend && !companion.maySend(source))) return;
+            candidates.push({ ...candidate, basis: [...basis, toWitness(source, 'following')] });
+            return;
+          }
+        }
         if (candidate) candidates.push({ ...candidate, basis });
       }
       for (const row of rows) {
@@ -540,7 +581,14 @@ export function createLearnerContextAssembler(
       const visible = soften ? unique.flatMap(item => {
         if (!isRecallBlock(item.blockId)) return [item];
         if (recallPaused || !permitsCompanionRecall(item.factType ?? '', {}, [], item.text)) return [];
-        return [{ ...item, text: soften(item.text, occurredAt.get(item.factId ?? '')), sourceLabel: soften(item.sourceLabel) }];
+        const refs = [item.factId, ...(item.basis ?? []).map(w => w.id)];
+        const origin = conversationOrigin(companion, refs.flatMap(id => {
+          const row = id && turns.get(id);
+          return row ? [{ id: row.id, sessionId: asRec(row.data).sessionId }] : [];
+        }));
+        const date = !origin || origin === '历史会话' ? occurredAt.get(item.factId ?? '') : undefined;
+        const sourceLabel = (origin ? origin + '·' : '') + soften(item.sourceLabel);
+        return [{ ...item, text: soften(item.text, date), sourceLabel }];
       }) : unique;
       const assembled = applySurfaceMask(input.surface, input.privacyProfile, visible, {
         ...(pacing && { pacing, pacingBasis }),

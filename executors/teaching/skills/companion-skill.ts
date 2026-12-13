@@ -1,5 +1,5 @@
 import {
-  extractStreamingArtifactPreview, limitCompanionDiagrams, type InteractiveArtifactV2,
+  extractStreamingArtifactPreview, keepMountedArtifactAnchors, limitCompanionDiagrams, type InteractiveArtifactV2,
 } from '@mangekyo/presentation-runtime';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
@@ -170,6 +170,10 @@ export async function runCompanionAgent(
       ...(residentHints ? { residentHints, maxEmptyFindTools: 2 } : {}),
     });
     const mountGuard = createMountGuard(registry, options.useMkx);
+    const cleanReply = (text: string) => {
+      const cited = sanitizeInlineCitations(text, allowedCitationIds);
+      return streamReply ? keepMountedArtifactAnchors(cited, mountGuard.mounted) : cited;
+    };
     const { toolCallBudget } = options;
     let lastUsage: CompletionUsage | undefined;
     const confirmDelivery = options.learningTools?.onDelivered ?? options.onMemoryDelivered;
@@ -193,7 +197,7 @@ export async function runCompanionAgent(
       buildInitialMessages: m => m,
       ...(registry.definitions().length ? { tools: () => registry } : {}),
       transformContext: ctx => projectWorkspaceContext(ctx, { get: m => previews.get(m.tool_call_id) }, 60_000),
-      transformStreamText: v => sanitizeInlineCitations(stripPendingCiteTail(v), allowedCitationIds),
+      transformStreamText: v => cleanReply(stripPendingCiteTail(v)),
       onModelAccepted(ctx) {
         if (!confirmDelivery) return;
         for (const m of ctx) {
@@ -209,7 +213,7 @@ export async function runCompanionAgent(
         if (state.lastTruncated) throw new TeachingError('provider_incomplete', '模型回复被长度限制截断，请缩小范围或继续提问。');
         const writes = options.learningTools?.writes() ?? workspace?.writes();
         for (const w of writes ?? []) collectAllowedCitationIds(w.id, allowedCitationIds);
-        const msg = state.lastText ? sanitizeInlineCitations(state.lastText, allowedCitationIds).trim() : '';
+        const msg = state.lastText ? cleanReply(state.lastText).trim() : '';
         const meta = { ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}), ...(lastUsage ? { usage: lastUsage } : {}) };
         if (!msg && writes?.length)
           return {

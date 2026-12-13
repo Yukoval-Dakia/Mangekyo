@@ -7,7 +7,7 @@ const REGIONS_BY_INTENT = {
   planning: ['goal', 'scheduled_tasks', 'preferences', 'claims', 'learner_model', 'todo', 'inventory'],
   execution: ['current_answer', 'todo', 'chronicle', 'verified_playbooks', 'experience'],
   management: ['claims'],
-  history: ['current_answer', 'claims', 'memory', 'chronicle'],
+  history: ['chronicle', 'current_answer', 'claims', 'memory'],
   conversation: ['preferences', 'claims', 'memory', 'keypoints', 'experience'],
   reflection: ['learner_model', 'experience', 'chronicle', 'verified_playbooks', 'claims', 'keypoints'],
 } as const;

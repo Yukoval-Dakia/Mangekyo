@@ -9,7 +9,7 @@ import {
   invokeWatchedCompletion, profileFor, providerEndpoint, publicAssistantContent, TeachingError, verifyTeachingModel, type CompletionUsage,
 } from '@mangekyo/executor-llm-transport';
 import { createStudyTools, studyToolDefinition, type PythonAttemptsRead, type StudyToolName } from './agent-tools.ts';
-import { isPrematureClosureSignal } from './phatic-message.ts';
+import { assertedNumber, isPrematureClosureSignal } from './phatic-message.ts';
 import { artifactMountTrace } from './artifact-trace.ts';
 import { createSimpleEffectLedger } from './authoring-shared.ts';
 import { companionCrisisGuidance } from './crisis-support.ts';
@@ -553,8 +553,11 @@ export function planCompanionTurn(
   const stuckCue = /不懂|不明白|想不出|不知道|(?<!没)卡住|卡在|没懂|没明白|想不通|没思路|不确定/;
   const cannotSolve = /不会(?:做|算|写|解|这道?题)|(?:^|[，,。！!？?\s])(?:我|还是|仍然?|真|实在|确实|完全)不会(?:$|[，,。！!？?…~\s])/;
   const stuck = responding && (stuckCue.test(text) || cannotSolve.test(text));
-  const epistemicCheckNeeded = allowed && !deps.prevEpistemicProbe && inferred.epistemicCheckNeeded === true &&
-    isPrematureClosureSignal(text);
+  const previous = history.at(-1);
+  const explained = previous?.role === 'assistant' && previous.content.trim().length >= 80;
+  const early = assertedNumber(text) === undefined && (explained || inferred.targetConceptState !== undefined);
+  const epistemicCheckNeeded = allowed && !deps.prevEpistemicProbe && !inferred.independentTransferSolved &&
+    (inferred.epistemicCheckNeeded === true || early) && isPrematureClosureSignal(text);
   const probeResponse = stuck ? 'stuck' : responding && !isPrematureClosureSignal(text) ? 'evaluate' : undefined;
   const craftSignals: TeachingCraftSignals = { ...inferred, epistemicCheckNeeded, probeResponse };
   const budget = chat ? resolveHintRung(craftSignals, deps.hintHistory ?? publicHistory) : undefined;
@@ -616,7 +619,7 @@ export function planCompanionTurn(
   const recallCitations = prepare ? [] : companionRecallCitations(deps.assembledContext);
   if (!prepare && (recallCitations.length || deps.learningMemory || jitContext || toolsOpen)) {
     const markers = recallCitations.length ? [
-      '引述下列旧经历时，在那一句的句末标点前附一个对应标记。标记只用于静默溯源，勿把定位信息写进正文。',
+      '引述下列学习依据时，在那一句的句末标点前附一个对应标记。标记只用于静默溯源，勿把定位信息写进正文。',
       ...recallCitations.map(({ block, index, witness }) => `${block} 第 ${index} 条 [[cite:${witness.id}]]`),
     ] : [];
     assembledMessages.push(sys([companionRecallGuidance, ...markers].join('\n'), 'dynamic'));

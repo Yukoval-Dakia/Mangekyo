@@ -17,6 +17,8 @@ export type MaintenanceAssetTemplateId = 'prereq_bridge_note' | 'confusion_contr
 export type TensionForkKind = 'general_vs_clever' | 'principle_vs_stoploss';
 /** Host-authoritative safety flags (carePaused/hasActiveRefusal/sealedAssessment) cannot be cleared by learner text. */
 export type TeachingCraftSignals = {
+  readonly targetConceptState?: 'fragile' | 'untested';
+  readonly independentTransferSolved?: boolean;
   readonly epistemicCheckNeeded?: boolean | undefined;
   readonly probeResponse?: 'evaluate' | 'stuck' | undefined;
   readonly restraintBudget?: RestraintBudget | undefined;

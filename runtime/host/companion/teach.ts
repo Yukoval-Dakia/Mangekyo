@@ -223,9 +223,11 @@ export async function loadTeachingCraft(
     loadCraftEvidence(tx, input.referenceIds),
   ]);
   const calibration = input.closure && !carePaused && !sealed && !refusal ? await collectCalibration(tx, input.closure) : undefined;
-  if (calibration) basis.push(...calibration);
+  if (calibration) basis.push(...calibration.basis);
   return {
-    ...(calibration && { epistemicCheckNeeded: true }),
+    ...(calibration?.needed && { epistemicCheckNeeded: true }),
+    ...(calibration?.targetConceptState && { targetConceptState: calibration.targetConceptState }),
+    ...(calibration?.independentTransferSolved && { independentTransferSolved: true }),
     ...(carePaused ? { carePaused: true } : {}),
     ...(sealed ? { sealedAssessment: true } : {}),
     ...(refusal ? { hasActiveRefusal: true } : {}),
@@ -501,9 +503,9 @@ export async function teach(
         if (overrides.expand && expandedMemoryRegion) return undefined;
         expandedMemoryRegion ||= Boolean(overrides.expand);
         const packet = await readMemoryGateway({
-          db, scope: memoryScopeForObject(currentObject), intent: 'tutoring', maySend,
+          db, scope: memoryScopeForObject(currentObject), intent: 'tutoring', maySend, sessionId: submission.sessionId,
           owner: { kind: 'session', id: slotKey, step }, maxBytes: overrides.expand ? 16_384 : 8192,
-          ...(memoryTurn && { ownTurn: memoryTurn }), authorize: authorizeMemory, ...overrides,
+          trackGrade: ledger.trackAssessment, ...(memoryTurn && { ownTurn: memoryTurn }), authorize: authorizeMemory, ...overrides,
         });
         if (!packet && required) stale();
         if (packet) ledger.trackMemory(packet);
@@ -594,7 +596,10 @@ export async function teach(
               return createLearnerContextAssembler(tx, {
                 ...(pacing && { pacing }),
                 externalCheck: check,
-                companionRecall: { carePaused, maySend },
+                companionRecall: {
+                  carePaused, maySend, sessionId: submission.sessionId, turnId: slotKey,
+                  workspace: Boolean(submission.workspaceRevision), trackGrade: ledger.trackAssessment,
+                },
                 alreadyInPrompt: [...preferences, ...(!classroom && answer ? [{ ...toWitness(turn, 'following'), text: answer }] : [])],
                 candidates,
               }).assemble({

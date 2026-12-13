@@ -48,5 +48,13 @@ export function isConfidentAssertion(text: string) {
 }
 
 export function isPrematureClosureSignal(text: string) {
-  return text.length <= 32 && (acknowledgments.has(closurePhrase(text)) || isConfidentAssertion(text));
+  if (text.length > 48) return false;
+  const phrase = closurePhrase(text);
+  if (isConfidentAssertion(text) || acknowledgments.has(phrase)) return true;
+  const parts = phrase.replace(/(?:换下一个|换一题|过|看下一题|下一题|下一个)吧?$/u, '')
+    .split(/[,、。.!;；]+/u).map(part => part.trim()).filter(Boolean);
+  while (parts.length > 1 && /^(?:嗯+|哦+|噢+|好的|ok|原来如此)$/u.test(parts[0]!)) parts.shift();
+  if (parts.length !== 1) return false;
+  const core = parts[0]!.replace(/^原来如此(?=我|懂|明白|理解)/u, '');
+  return acknowledgments.has(core) || assertions.has(core);
 }
