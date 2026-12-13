@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { api, requestId } from './api';
+import { CARE_PAUSE_CHANGED_EVENT, CarePauseContext, changeCarePause } from './shell/care-pause';
 import { Icon } from './icons';
 import { ReadState, useResource } from './workspace';
 
@@ -7,7 +8,7 @@ type Sheet = { id: string; title: string; steps: string[]; source: { href: strin
 type ResearchPreferences = { revision: number; enabled: boolean; jitPrep: boolean };
 export const RESEARCH_SETTINGS_CHANGED_EVENT = 'research-settings-changed';
 
-export const CARE_PAUSE_CHANGED_EVENT = 'mangekyo:care-pause-changed';
+export { CARE_PAUSE_CHANGED_EVENT };
 export const CarePauseHiddenContext = createContext(false);
 
 export function Disclosure({ title, description, children, initiallyOpen = false,
@@ -30,6 +31,7 @@ export function Disclosure({ title, description, children, initiallyOpen = false
 
 export function ResearchSettings({ hideCarePause }: { hideCarePause?: boolean }) {
   const hideFromContext = useContext(CarePauseHiddenContext);
+  const { apply } = useContext(CarePauseContext);
   const omitCarePause = hideCarePause ?? hideFromContext;
   const resource = useResource<ResearchPreferences>('/research/settings');
   const care = useResource<{ pause: { active: boolean; expiresAt: string | null } }>(omitCarePause ? null : '/care/support');
@@ -63,10 +65,7 @@ export function ResearchSettings({ hideCarePause }: { hideCarePause?: boolean })
     setBusy(true);
     setMessage('');
     try {
-      const active = !care.data?.pause.active;
-      await api(active ? '/care/pause' : '/care/pause/resume', { method: 'POST', body: { requestId: requestId() } });
-      care.reload();
-      window.dispatchEvent(new CustomEvent(CARE_PAUSE_CHANGED_EVENT, { detail: active }));
+      apply(await changeCarePause(!care.data?.pause.active));
     } catch { setMessage('未能确认安心暂停状态，请重试。'); }
     finally { setBusy(false); }
   }

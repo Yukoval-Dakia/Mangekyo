@@ -239,3 +239,18 @@ describe('MAN-103 Today authoring target', () => {
     await view.unmount();
   });
 });
+
+it('MAN-117 暂停期间收起学习安排和摸底邀请，保留帮助入口', async () => {
+  state.plan = plan({
+    paused: true, totalMinutes: 45, items: [{ candidate: candidate(), why: [], actions: [] }],
+  });
+  const view = await mountComponent(<TodaySurface />);
+  try {
+    expect(view.container.textContent).toContain('现在可以放心缓一缓');
+    expect(view.container.textContent).toContain('需要帮助');
+    expect(view.container.textContent).not.toMatch(/今日候选|分钟|摸底|加练|倒计时|欠账/);
+  } finally {
+    await view.unmount();
+    state.plan = null;
+  }
+});

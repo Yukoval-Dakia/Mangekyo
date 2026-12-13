@@ -65,7 +65,8 @@ const OFFLINE_ITEMS: readonly CommandPaletteItem[] = (
   ] as const
 ).map(([id, kind, title, subtitle, href]) => ({ id, kind, title, subtitle, href }));
 
-export function CommandPalette({ open, onClose, onNavigate, onAction }: {
+export function CommandPalette({ open, onClose, onNavigate, onAction, onHelp }: {
+  onHelp?: (sheet: 'support' | 'shortcuts') => void;
   open: boolean; onClose: () => void; onNavigate: (href: string) => void; onAction?: (id: string) => void;
 }) {
   const [query, setQuery] = useState('');
@@ -161,6 +162,12 @@ export function CommandPalette({ open, onClose, onNavigate, onAction }: {
           })}
           {!items.length && <li className="cmd-palette-empty">暂无匹配项，可按 Esc 关闭或尝试其他关键词。</li>}
         </ul>
+        {onHelp && (
+          <footer className="cmd-palette-help">
+            <button type="button" className="text-button" onClick={() => { onClose(); onHelp('support'); }}>需要帮助</button>
+            <button type="button" className="text-button" onClick={() => { onClose(); onHelp('shortcuts'); }}>快捷键速查</button>
+          </footer>
+        )}
       </div>
     </div>
   );

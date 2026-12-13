@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError, downloadLearnerArchive, requestId } from '../api';
-import { Icon } from '../icons';
+import { ApiError, downloadLearnerArchive } from '../api';
+import { openHelpSheet } from '../shell/AppShell';
+import { useCareAction } from '../shell/care-pause';
 import { purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose } from '../intake-purpose';
-import { Banner, Button, Chip, ConnectedGroup, Disclosure, SurfaceCard } from '../ui';
+import { Banner, Button, ConnectedGroup, Disclosure, SurfaceCard } from '../ui';
 import { WorkspaceAccessPanel } from '../workspace-access';
-import { CARE_PAUSE_CHANGED_EVENT, ResearchSettings } from '../research';
+import { ResearchSettings } from '../research';
 import { OvernightDigestNote } from '../today-v2/OvernightDigestNote';
 import { AboutUpdatesPanel } from './AboutUpdatesPanel';
 import { CompanionPersonaCard } from './CompanionPersonaCard';
@@ -12,85 +13,24 @@ import { ModelBudgetPanel } from './ModelBudgetPanel';
 import { SilentActionReceipts } from './SilentActionReceipts';
 import type { DataSovereigntyPanelProps } from './types';
 
-type CareSupport = {
-  card?: { title?: string; safetyQuestion?: string; trustedContact?: string; localEmergencyGuidance?: string };
-  pause?: { active: boolean; scope: string; expiresAt: string | null };
-};
-
 const PRIMARY_PURPOSES: readonly IntakePurpose[] = ['learning', 'save_only'];
 const ENHANCED_PURPOSES: readonly IntakePurpose[] = ['turn_only', 'ephemeral_24h'];
 
 function CareSafetyCard() {
-  const [state, setState] = useState<'loading' | 'ready' | 'unavailable' | 'unsupported'>('loading');
-  const [support, setSupport] = useState<CareSupport | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  async function load(signal?: AbortSignal) {
-    try {
-      const result = await api<CareSupport>('/care/support', { cache: 'no-store', ...(signal ? { signal } : {}) });
-      if (signal?.aborted) return;
-      setSupport(result);
-      setState('ready');
-    } catch (failure) {
-      if (!signal?.aborted) setState(failure instanceof ApiError && failure.status === 404 ? 'unsupported' : 'unavailable');
-    }
-  }
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, []);
-
-  async function togglePause(active: boolean) {
-    if (busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      await api(active ? '/care/pause/resume' : '/care/pause', { method: 'POST', body: { requestId: requestId() } });
-      window.dispatchEvent(new CustomEvent(CARE_PAUSE_CHANGED_EVENT, { detail: !active }));
-      await load();
-    } catch {
-      setError(active ? '恢复尚未确认，请稍后再试。' : '开启安心暂停未成功，请稍后再试。');
-    } finally { setBusy(false); }
-  }
-
-  if (state === 'unsupported') return null;
-  const active = Boolean(support?.pause?.active);
-  const card = support?.card;
-
+  const { active, busy, message, toggle } = useCareAction();
   return (
     <SurfaceCard as="section" className="me-v2-card me-v2-care-top" aria-labelledby="me-v2-care-title">
       <div className="me-v2-card-head">
         <div>
-          <div className="me-v2-goal-title-row">
-            <h2 id="me-v2-care-title">安心暂停与支持</h2>
-            {active && <Chip tone="amber">已暂停 24 小时</Chip>}
-          </div>
-          <p className="me-v2-card-sub">觉得疲惫或压力大时，可随时一键暂停后台整理与学习提醒，学习记录保持不变。</p>
+          <h2 id="me-v2-care-title">安心暂停与支持</h2>
+          <p className="me-v2-card-sub">暂停期间不会催你学习，后台教研也会休息，学习记录照常保留。</p>
+          <Button variant="text" onClick={openHelpSheet}>需要帮助</Button>
         </div>
-        {state === 'ready' && (
-          <Button variant={active ? 'filled' : 'tonal'} loading={busy} onClick={() => void togglePause(active)}>
-            {active ? '恢复学习节奏' : '安心暂停 24 小时'}
-          </Button>
-        )}
+        <Button variant="tonal" disabled={busy} onClick={toggle}>
+          {active ? '恢复学习节奏' : '安心暂停 24 小时'}
+        </Button>
       </div>
-      {active && (
-        <Banner tone="amber">
-          <Icon name="lock" /> 当前处于「安心暂停」状态，后台整理与催练已停止
-          {support?.pause?.expiresAt ? `（预计至 ${new Date(support.pause.expiresAt).toLocaleString()}）` : ''}。
-        </Banner>
-      )}
-      {card && (
-        <div className="me-v2-care-card">
-          <p><strong>{card.title ?? '需要支持时'}</strong></p>
-          {card.safetyQuestion && <p className="me-v2-copy">{card.safetyQuestion}</p>}
-          {card.trustedContact && <p className="me-v2-copy">{card.trustedContact}</p>}
-          {card.localEmergencyGuidance && <p className="me-v2-copy">{card.localEmergencyGuidance}</p>}
-        </div>
-      )}
-      {error && <Banner tone="danger">{error}</Banner>}
+      {message && <p role="status">{message}</p>}
     </SurfaceCard>
   );
 }

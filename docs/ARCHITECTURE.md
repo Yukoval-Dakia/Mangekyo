@@ -248,7 +248,10 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 - **宿主读取原语（已归位）**：`runtime/host/core/studio-reads.ts` 与 `memory-claims.ts` 已删除（MAN-198）；`openObjective*`、`listPinnedTeachingMetadata`、`readCurrentTeachingFeedback`、`listTurnArtifactIds`、`listExternalSourceRevisions`、`readPaperReturnAssignment`、`findTextbookEditReceipt`、`listKnowledgeEdgeCandidateIds` 等纯只读投影全部下沉为 `modules/{activity,capture,companion,content}/views/*`，宿主只保留薄装配与授权。新增读取不得回堆宿主；后续读取原语按 [ADR-0018](adr/0018-host-deep-import-boundary.md)、`MAN-91` 与 `MAN-175` 继续走模块视图。
 
 - **收工信号（MAN-182）**　Python `stopping_signal.fatigue_kind` 随已复验的 C5 B6 早停信号直读到「今天」。
-  收工卡在考前或关怀暂停时使用通用文案。
+  收工卡在考前使用通用文案。关怀暂停期间「今天」只展示休息与支持入口。
+- **离线支持与关怀暂停（MAN-117）**　`surfaces/web/src/shell/CrisisSupportSheet.tsx` 随应用壳预缓存，指引固定在本地。
+  `surfaces/web/src/shell/care-pause.ts` 复用 `runtime/host/core/care-pause.ts` 的暂停状态。历史回合只触发复核。
+  应用壳用 `data-calm-deescalate` 关闭动效，暂停期间 `surfaces/web/src/shared/cloud-tts.ts` 的共享播放器也停止朗读和预取。
 
 ### 跨包冻结契约（`.swarm-contracts/FROZEN.sha256`）
 

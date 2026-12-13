@@ -9,6 +9,9 @@
     border-radius: var(--shape-xl); box-shadow: var(--elevation-3); overflow: hidden;
     animation: m3-card-rise 320ms var(--motion-expressive-spatial-default) both;
   }
+  .cmd-palette-help {
+    display: flex; justify-content: space-between; padding: 4px 12px; border-top: 1px solid var(--outline-variant);
+  }
   .cmd-palette-input-row {
     display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--outline-variant);
     transition: border-color 120ms ease, box-shadow 120ms ease;

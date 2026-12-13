@@ -220,8 +220,8 @@ describe('AgentThinkingSteps, TurnFootnote, CarePauseNotice & UpdateReadyBar', (
     expect(footHtml).toContain('教材·动量守恒讲义');
 
     const careHtml = renderToStaticMarkup(createElement(CarePauseNotice, {}));
-    expect(careHtml).toContain('关怀暂停已开启');
-    expect(careHtml).toContain('已暂时静音 24 小时催练与付费后台教研');
+    expect(careHtml).toContain('提醒已暂停，安心歇一歇。');
+    expect(careHtml).toContain('恢复学习节奏');
 
     const origStorage = globalThis.localStorage;
     Object.defineProperty(globalThis, 'localStorage', {
