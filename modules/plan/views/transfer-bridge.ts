@@ -2,6 +2,7 @@ export type TransferOutcome = 'correct' | 'partial' | 'incorrect';
 export type TransferBridgeTraceTarget = {
   readonly attemptId: string;
   readonly questionId: string;
+  readonly itemId?: string;
   readonly paperId?: string;
   readonly materialId?: string;
 };
@@ -13,6 +14,7 @@ export type TransferBridge = {
 type TransferEvidence = {
   readonly attemptId: string;
   readonly questionId: string;
+  readonly itemId?: string;
   readonly paperId?: string;
   readonly materialId?: string;
   readonly questionTitle?: string;
@@ -20,6 +22,7 @@ type TransferEvidence = {
   readonly chapterTitle?: string;
   readonly submittedAt?: string;
   readonly ageDays?: number;
+  readonly rebutted?: boolean;
 };
 type TransferMatch = {
   readonly evidence: TransferEvidence;
@@ -35,6 +38,8 @@ export type TransferBridgeInput = {
   readonly context?: 'workbook_review' | 'new_lesson_cut';
   readonly outcome?: string;
   readonly now: string;
+  readonly currentPaperId?: string;
+  readonly currentItemId?: string;
   readonly currentChapterId?: string;
   readonly currentMaterialId?: string;
   readonly backtrace: {
@@ -59,9 +64,13 @@ const ageDays = (evidence: TransferEvidence, now: string) => {
 };
 const crossContext = (input: TransferBridgeInput, match: TransferMatch) => {
   const { evidence } = match;
+  if (input.currentPaperId !== undefined && evidence.paperId !== undefined) {
+    if (input.currentPaperId !== evidence.paperId) return true;
+    if (input.currentItemId === evidence.itemId) return false;
+  }
   const chapter = match.inference.crossChapter ||
     (input.currentChapterId !== undefined && evidence.chapterId !== undefined && input.currentChapterId !== evidence.chapterId);
-  const materialId = evidence.materialId ?? evidence.paperId;
+  const materialId = evidence.materialId ?? (input.currentPaperId === undefined ? evidence.paperId : undefined);
   const material = input.currentMaterialId !== undefined && materialId !== undefined && input.currentMaterialId !== materialId;
   return chapter || material;
 };
@@ -76,7 +85,9 @@ const structureLabel = (match: TransferMatch) => {
 export function projectTransferBridge(input: TransferBridgeInput): TransferBridge | null {
   if ((input.submitted !== true && input.context !== 'new_lesson_cut') || !isOutcome(input.outcome)) return null;
   const matches = input.outcome === 'correct' ? input.backtrace.independentSuccesses : input.backtrace.similarMistakes;
-  const match = matches.find(item => structural(item) && crossContext(input, item) && ageDays(item.evidence, input.now) >= 10);
+  const match = matches.find(item =>
+    !item.evidence.rebutted && structural(item) && crossContext(input, item) && ageDays(item.evidence, input.now) >= 10,
+  );
   if (!match) return null;
   const { evidence } = match;
   const place = evidence.chapterTitle?.trim() ? `「${clip(evidence.chapterTitle, 24)}」` : '当年的另一场';
@@ -96,6 +107,7 @@ export function projectTransferBridge(input: TransferBridgeInput): TransferBridg
     traceTarget: {
       attemptId: evidence.attemptId,
       questionId: evidence.questionId,
+      ...(evidence.itemId !== undefined ? { itemId: evidence.itemId } : {}),
       ...(evidence.paperId !== undefined ? { paperId: evidence.paperId } : {}),
       ...(evidence.materialId !== undefined ? { materialId: evidence.materialId } : {}),
     },

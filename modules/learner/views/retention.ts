@@ -1,4 +1,4 @@
-import { type CanonicalEvidenceSliceV1, type EvidenceEventV1, type FactId, type Revision, type Tick } from '@mangekyo/kernel';
+import type { CanonicalEvidenceSliceV1, EvidenceEventV1, FactId, MasteryBeliefV2, Revision, Tick } from '@mangekyo/kernel';
 import {
   eventAttributedKcIds, eventHasScoredKcOutcome, eventIsOmitted, eventRefCandidates, parseEventRefKey,
   type SliceOmission,
@@ -76,6 +76,21 @@ export type CognitionPriorBeliefMeta = {
   readonly basisRefs?: readonly { readonly id: string; readonly rev: number }[];
 };
 
+export type ParameterFitStatus = NonNullable<MasteryBeliefV2['parameter_fit']>['fit_status'];
+
+export function readParameterFitStatus(value: unknown): ParameterFitStatus | undefined {
+  switch (value) {
+    case 'prior_locked':
+    case 'intercept_adapted':
+    case 'regularized_map':
+    case 'individualized_map':
+    case 'unknown':
+      return value;
+    default:
+      return undefined;
+  }
+}
+
 export type RetentionEstimate =
   | {
       kind: 'unknown'; reason: string; needed?: string; priorBelief?: CognitionPriorBeliefMeta;
@@ -85,6 +100,7 @@ export type RetentionEstimate =
   | {
       kind: 'probabilistic'; expected?: 'correct' | 'incorrect'; asOfAt?: string; crossingAt?: string;
       stabilityDays?: number; probability: number; interval: readonly [number, number]; uncertainty: number;
+      readonly fitStatus?: ParameterFitStatus;
       effectiveEvidence: number; masteryProb?: number; difficulty?: number; intervalDays?: readonly number[];
       evidenceRefs?: readonly { ref: string; rev: number }[]; envPolicy?: CognitionEnvPolicy;
       controlState?: CognitionControlState; anomalies?: readonly CognitionAnomaly[]; stoppingSignal?: CognitionStoppingSignal;
@@ -110,6 +126,7 @@ export type CognitionBeliefSummary = {
   readonly probability?: number; readonly r_now?: number; readonly interval?: readonly [number, number];
   readonly basis_refs?: readonly { readonly id: string; readonly rev: number }[];
   readonly env_policy?: CognitionEnvPolicy; readonly control_state?: CognitionControlState;
+  readonly parameter_fit?: { readonly fit_status: ParameterFitStatus; readonly effective_evidence?: number };
 };
 
 export type CognitionOutput = {
@@ -323,8 +340,10 @@ export function freezeCognition(input: RetentionInput, output: CognitionOutput):
       ...sharedMeta,
     });
   }
+  const fitStatus = readParameterFitStatus(beliefV2?.parameter_fit?.fit_status);
   return evaluateRetention(method, input, {
     ...observedPrediction(input, row, output.method_version),
+    ...(fitStatus ? { fitStatus } : {}),
     ...(beliefV2?.control_state ? { controlState: beliefV2.control_state } : {}),
     ...sharedMeta,
     bucket: { kcId, representation: representation ?? 'unscoped', context: context ?? 'unscoped', method: strategy ?? 'unscoped' },

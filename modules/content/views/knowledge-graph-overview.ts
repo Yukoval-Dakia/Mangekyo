@@ -1,6 +1,6 @@
 import {
   FactNotFoundError, factId, listLiveFactRows, listPendingProposals,
-  type FactId, type FactSnapshot, type LiveFactRow, type ReadTransaction, type Revision, type Tick,
+  type FactId, type FactSnapshot, type LiveFactRow, type MasteryBeliefV2, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { AssetBasisError, assetSummary, assetType, checkTextbookBasis, parseAsset } from './asset-contract.ts';
 import { addSetValue, getOrInit } from './content-guard.ts';
@@ -26,6 +26,7 @@ export type KnowledgeGraphNodeCounts = { readonly questions: number; readonly te
 export type KnowledgeGraphMastery = {
   readonly masteryCrossingAt?: string;
   readonly masteryInterval?: readonly [number, number];
+  readonly fitStatus?: NonNullable<MasteryBeliefV2['parameter_fit']>['fit_status'];
   readonly status: 'steady' | 'fading' | 'fragile' | 'unknown'; readonly retrievability: number | null;
   readonly independentCount: number; readonly correctionCount?: number; readonly lastCorrectionAt?: string; readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];
   readonly recentPaperReview?: {

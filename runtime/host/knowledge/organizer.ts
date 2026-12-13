@@ -40,6 +40,7 @@ import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelation
 import cognitiveRebuttalFact from '@mangekyo/module-learner/facts/cognitive-rebuttal';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { normalizeWeaknessStatus } from '@mangekyo/module-learner/views/mastery';
 import { projectVocabSchedule, readVocabPracticeWords, readVocabScheduleEvidence } from '@mangekyo/module-learner/views/memorize-read';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
@@ -81,7 +82,7 @@ import {
 } from '@mangekyo/module-plan/views/micro-drill';
 import { projectVocabDeckPractice } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehearsal';
-import { buildSteadyStateNote } from '@mangekyo/module-plan/views/transfer-bridge';
+import { buildSteadyStateNote, type SteadyStateConcept } from '@mangekyo/module-plan/views/transfer-bridge';
 import { retrievalContentOrder, retrieveStudioContext } from './studio-retrieval.ts';
 import { prepareOrganizerNote, todaySettings } from '../core/activity-requests.ts';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
@@ -94,6 +95,7 @@ import {
   loadedCommandSchema, loadedDeriver, parseRequest, purpose, purposeReader, studioHost, studioLearner, studioModule,
 } from '../core/identity.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
+import { readMasterySnapshot } from './graph-mastery-read.ts';
 import {
   projectInterleavedDiscriminationCandidate, strategyAnswer, strategyEvidenceId, strategyPrompt,
 } from './interleaved-discrimination.ts';
@@ -105,6 +107,8 @@ const candidateFactTypes = [
   materialType, intakeFactType, studyTurnType, workbookPaperType,
   workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType, cognitiveRebuttalType,
 ];
+const steadyStateCondition = (status: string): SteadyStateConcept['condition'] =>
+  status === 'steady' || status === 'solid' ? 'steady' : normalizeWeaknessStatus(status) ? 'shaky' : undefined;
 const todayFactTypes = [planRuleType, ...candidateFactTypes, captureSourceType];
 const isTeaching = (fact: FactSnapshot) => allowsPurpose(fact.purpose, purpose);
 function collectExamReturn(receipts: PostExamReturnReceipt[], fact: FactSnapshot | undefined, intakeAuthorized = true) {
@@ -211,6 +215,7 @@ export function openOrganizer(
   db: Db, activity: LoadedModule, plan: LoadedModule, hooks: CommandHooks = createStudioCommandHooks(),
   carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> },
   noModel?: () => Promise<boolean>, now = () => new Date().toISOString(),
+  python?: Pick<PythonDeriverHost, 'derive'>,
 ) {
   const saveRule = loadedCommandSchema(plan, 'plan.saveRule');
   const setGoalStatus = loadedCommandSchema(plan, 'plan.setGoalStatus');
@@ -747,7 +752,7 @@ export function openOrganizer(
     const input = gathered.plan.data as Parameters<typeof planTodayDeriver.derive>[0];
     return {
       input, stableExamTopics, goal: goal as Goal | null, paused, rawMode, hostView, c5Signals, rules, alignment,
-      graphSources, tomorrowTarget, tomorrowCandidates, faultMicrocardDrips, previousCompletions, returnReceipts, examCorrections,
+      tomorrowTarget, tomorrowCandidates, faultMicrocardDrips, previousCompletions, returnReceipts, examCorrections,
       assembled, recallMeta, strategy: strategy as Awaited<ReturnType<typeof projectInterleavedDiscriminationCandidate>>,
     };
   }
@@ -821,11 +826,11 @@ export function openOrganizer(
       }),
 
     today: (params: URLSearchParams) =>
-      host.snapshot(async tx => {
+      host.readGuarded(async (tx, check) => {
         const restSettings = calendar(params);
         const {
           input, stableExamTopics, goal, paused, rawMode, hostView, c5Signals, rules, alignment,
-          graphSources, tomorrowTarget, tomorrowCandidates, faultMicrocardDrips,
+          tomorrowTarget, tomorrowCandidates, faultMicrocardDrips,
           previousCompletions, returnReceipts, examCorrections, assembled, recallMeta,
         } = await gatherToday(tx, params, restSettings);
         const outcome = await planTodayDeriver.derive(input);
@@ -841,6 +846,20 @@ export function openOrganizer(
           reviews: taper.stage === 'exam_day' ? [] : scheduled
             .flatMap(c => (c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : [])),
         };
+        const campaignPhase = alignment?.campaignArc.phase ?? campaignState.phase;
+        const reentry = reentryPlan?.triggered === true;
+        let steadyStateNote = null;
+        if (campaignPhase === 'shield' || reentry) {
+          const { graph, mastery } = await readMasterySnapshot(tx, storagePurpose, check, restSettings.now, purpose, python);
+          const concepts = graph.nodes.filter(node => node.entityKind === 'concept').map(({ id, title }): SteadyStateConcept => {
+            const reading = mastery.get(id);
+            const condition = reading?.independentCount ? steadyStateCondition(reading.status) : undefined;
+            return condition
+              ? { conceptId: id, title, state: 'observed', condition }
+              : { conceptId: id, title, state: 'unknown' };
+          });
+          steadyStateNote = buildSteadyStateNote({ campaignPhase, reentry, concepts });
+        }
         return {
           ...today,
           ...(examTaper ? { examTaper } : {}),
@@ -849,16 +868,7 @@ export function openOrganizer(
           rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
           ...(input.rollingLoad ? { rollingLoad: input.rollingLoad } : {}),
           campaignState, reentryPlan: taper ? null : reentryPlan, asymmetricRecipe,
-          steadyStateNote: buildSteadyStateNote({
-            campaignPhase: alignment?.campaignArc.phase ?? campaignState.phase,
-            reentry: reentryPlan?.triggered === true,
-            concepts: graphSources.map(source => ({
-              conceptId: source.id, title: source.title,
-              state: source.masteryLevel === 'unknown' ? 'unknown' : 'observed',
-              ...(source.masteryLevel === 'solid' ? { condition: 'steady' as const }
-                : source.masteryLevel === 'fragile' ? { condition: 'shaky' as const } : {}),
-            })),
-          }),
+          steadyStateNote,
           asymmetricAllocation: projectTodayTrackAllocation(asymmetricRecipe, scheduled, today.budgetMinutes),
           tomorrowWarmup: resolveTomorrowWarmupPreview(restSettings.now, restSettings.timeZone, paused || Boolean(taper), {
             ...input, rollingLoad: null, candidates: tomorrowCandidates,
