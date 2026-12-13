@@ -3,7 +3,7 @@ import {
   api, ApiError, authorIqdbQuestions, describeAuthoringError,
   issueGraphQuickPaper, requestId, submissionId, type AuthoringUiError,
 } from '../api';
-import { bindDeletionWatermark, observedDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
+import { bindDeletionWatermark, observedDeletionWatermark, subscribeDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
 import { summarizeTodayMemorize } from '../memorize/session-model';
 import { offlinePackCacheKey, readGuardedValue, subscribeQueueChanged, writeGuardedValue } from '../offline/client-store';
 import { enqueue, type OutboxReplayEvent } from '../offline/offline-outbox';
@@ -13,6 +13,7 @@ import {
   Banner, Button, CalmEmptyCard, Chip, ConnectedGroup, Disclosure,
   DurableJobProgressBar, LoadingIndicator, SegmentedList, showUndoToast, SurfaceCard, type ConnectedOption,
 } from '../ui';
+import type { BlindStrategyProps, StrategyPrompt } from '../workbook-v2/BlindStrategyCard';
 import { ExamTaperSection } from './ExamTaperToday';
 import {
   formatExpiredWindowLabel, isEntryOfflineReady, partitionOfflineEntries,
@@ -113,6 +114,10 @@ function QuietStatusCard({
 export function TodaySurface({
   mode = 'any', duration, reentry, onNavigate, onFocusDraft, onOpenOnboarding, onCiteToCompanion, emptyLibrary,
 }: TodaySurfaceProps) {
+  const [blind, setBlind] = useState<{
+    Workbook: typeof import('../workbook-v2').WorkbookSurface;
+    activity: BlindStrategyProps['activity']; initial: StrategyPrompt;
+  } | null>(null);
   const [busyMode, setBusyMode] = useState<null | 'rule' | 'resume'>(null);
   const [probeOptIn, setProbeOptIn] = useState(() => new URLSearchParams(location.search).get('probe') === '1');
   const [mutationError, setMutationError] = useState('');
@@ -290,6 +295,12 @@ export function TodaySurface({
     });
   };
 
+  useEffect(() => subscribeDeletionWatermark(() => setBlind(null)), []);
+  if (blind && plan && !plan.paused && !plan.resting && !offline) {
+    return <blind.Workbook hideChapterCue initial={blind.initial} activity={blind.activity}
+      onExit={() => { setBlind(null); reload(); }} />;
+  }
+
   if (!plan) {
     return (
       <section className="tv2" aria-label="今天">
@@ -348,6 +359,24 @@ export function TodaySurface({
       }
     });
   };
+
+  function openStrategy(ref: ActivityRef) {
+    void runLocked('issue', async () => {
+      setMutationError('');
+      const watermark = observedDeletionWatermark();
+      const activity = { id: ref.id, rev: ref.rev, timeZone, mode, ...(duration && { duration }), lastOpenedAt: plan!.openedAt };
+      const query = new URLSearchParams({ ...activity, kind: 'strategy_selection', rev: String(ref.rev) });
+      try {
+        const [initial, { WorkbookSurface }] = await Promise.all([
+          api<StrategyPrompt>(`/today/open?${query}`, { cache: 'no-store' }),
+          import('../workbook-v2'),
+        ]);
+        if (watermark === observedDeletionWatermark()) setBlind({ Workbook: WorkbookSurface, initial, activity });
+      } catch (failure) {
+        setApiError(failure, '暂时无法打开盲选起手式。');
+      }
+    });
+  }
 
   async function openPackActivity(ref: ActivityRef) {
     setMutationError('');
@@ -486,7 +515,8 @@ export function TodaySurface({
 
   const taskSharedProps = {
     mode, duration, roamActive, issuingConceptId: issue.conceptId, conceptIssueError: issue.error,
-    onStartConceptPractice: startConceptPractice, onOpenPack: (ref: ActivityRef) => void openPackActivity(ref), onNavigate,
+    onOpenStrategy: openStrategy, onStartConceptPractice: startConceptPractice,
+    onOpenPack: (ref: ActivityRef) => void openPackActivity(ref), onNavigate,
   };
   const renderReadyItems = (entries: readonly ScheduledEntry[]) =>
     entries.map(entry => (

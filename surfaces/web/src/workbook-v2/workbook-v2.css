@@ -539,3 +539,13 @@
     .wbv2-floating-submit { width: 100%; max-width: 100%; }
   }
 }
+
+@layer surfaces {
+  .wbv2-blind { width: min(100%, 48rem); margin-inline: auto; }
+  .wbv2-blind .wbv2-choices, .wbv2-blind section { margin-block: 16px; }
+  .wbv2-blind summary { cursor: pointer; color: var(--primary); }
+  .wbv2-blind textarea { width: 100%; margin-top: 8px; }
+  .wbv2-blind-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .wbv2-blind-pair > div { background: var(--surface-container-low); padding: 12px; border-radius: var(--shape-lg); }
+  .wbv2-blind-pair mark { color: var(--on-primary-container); background: var(--primary-container); font-weight: 700; }
+}
