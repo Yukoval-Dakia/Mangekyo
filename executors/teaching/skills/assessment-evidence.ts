@@ -3,14 +3,36 @@ const punctuation: Readonly<Record<string, string>> = {
   '−': '-', '–': '-', '—': '-', '‐': '-',
 };
 
+const superscripts = /^[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ]+$/u;
+const subscripts = /^[₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜ]+$/u;
+
 function comparable(text: string, compact: boolean) {
   let value = '';
   const ranges: [number, number][] = [];
-  const tokens = /\\(?:left|right)(?![a-zA-Z])|\\(?:[,;! ]|(?:quad|qquad)(?![a-zA-Z]))|\s+|\P{M}\p{M}*|\p{M}+/gu;
+  const tokens = new RegExp(
+    [
+      '\\\\(?:left|right)(?![a-zA-Z])',
+      '\\\\(?:[,;! ]|(?:quad|qquad)(?![a-zA-Z]))',
+      '\\s+',
+      '[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ]+',
+      '[₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜ]+',
+      '\\P{M}\\p{M}*',
+      '\\p{M}+',
+    ].join('|'),
+    'gu',
+  );
   for (const { 0: raw, index } of text.matchAll(tokens)) {
     if (/^\\(?:left|right|[,;! ]|quad|qquad)$/u.test(raw)) continue;
-    const joinsWords = /[a-z0-9]/iu.test(text[index - 1] ?? '') && /[a-z0-9]/iu.test(text[index + raw.length] ?? '');
-    const token = /^\s+$/u.test(raw) ? (compact && !joinsWords ? '' : ' ') : raw.normalize('NFKC');
+    const joinsWords =
+      /[a-z0-9]/iu.test((text[index - 1] ?? '').normalize('NFKC')) &&
+      /[a-z0-9]/iu.test((text[index + raw.length] ?? '').normalize('NFKC'));
+    const token = /^\s+$/u.test(raw)
+      ? (compact && !joinsWords ? '' : ' ')
+      : superscripts.test(raw)
+        ? '^' + raw.normalize('NFKC')
+        : subscripts.test(raw)
+          ? '_' + raw.normalize('NFKC')
+          : raw.normalize('NFKC');
     for (const ch of token) {
       const replacement = punctuation[ch] ?? ch;
       value += replacement;

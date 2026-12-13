@@ -40,7 +40,7 @@ import { selectWorkbookTrace, type WorkbookTraceProof } from '@mangekyo/module-a
 import { hasUnverifiedBankQuestions, includesBankReferences, readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookCapsuleHandles, type CapsuleHandle } from '@mangekyo/module-activity/views/workbook-context-handles';
 import * as cr from '@mangekyo/module-activity/views/workbook-context-read';
-import { completedLegacyRubric, sameWorkbookDraft } from '@mangekyo/module-activity/views/workbook-assessment-values';
+import { completedLegacyRubric, rubricAssessmentIdentity, sameWorkbookDraft } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import {
   prepareWorkbookAttachmentUpload, uniqueWorkbookAttachmentIds, WorkbookAttachmentError,
   workbookAttachmentRecordedAt, workbookAttachmentUrl, type WorkbookAttachmentUploadInput,
@@ -94,6 +94,8 @@ export type WorkbookContextAuthority = {
     target: { paper: HelpRef; itemId: string; question: HelpRef; attemptRef?: HelpRef },
   ) => Promise<readonly WorkbookTraceProof[] | null>;
 };
+
+export const workbookRubricAssessmentSlot = wb.workbookRubricAssessmentType;
 
 export const historicalWorkbookMount = (tx: k.ReadTransaction, id: k.FactId, fact: k.FactSnapshot, read: k.ReadContext) =>
   cr.historicalWorkbookMount(tx, id, fact, read, isContextUnavailable);
@@ -670,6 +672,25 @@ export function openWorkbook(
   const hooks = hc.createStudioCommandHooks({
     async afterFactsChanged(tx, tick, changes) {
       await assessment.afterFactsChanged(tx, tick, changes);
+      const read = hc.storageRead(tx);
+      for (const { ref, kind, factType: changedType } of changes) {
+        if (changedType !== wb.workbookAttemptType || (kind !== 'create' && kind !== 'correct')) continue;
+        const fact = await read.fact(ref.id, { mode: 'following' });
+        const attempt = wb.workbookAttempt(fact.value);
+        for (const q of attempt.paper.questions) {
+          if (q.kind !== 'rubric') continue;
+          if (attempt.paper.assessmentRelease?.items.some(item => item.itemId === q.id)) continue;
+          const answer = attempt.answers[q.id];
+          if (typeof answer !== 'string' || !answer.trim()) continue;
+          if (attempt.assessmentConsent !== undefined && !wb.mayAssessItem(attempt.assessmentConsent, q.id)) continue;
+          const slotKey = k.factId(hc.stableId(...rubricAssessmentIdentity(ref.id, q)));
+          await k.requestCatalogedWork(
+            tx, tick,
+            { slotType: workbookRubricAssessmentSlot, slotKey, deriver: wb.workbookRubricAssessmentVersion },
+            JSON.stringify({ paperId: attempt.paperId, attemptId: ref.id, questionId: q.id }),
+          );
+        }
+      }
       await onResearchFactsChanged?.(tx, tick, changes);
     },
   });
@@ -828,7 +849,7 @@ export function openWorkbook(
   }
 
   async function recordRubricAssessment(
-    paperValue: string, attemptValue: string, input: unknown, recheck: boolean, automatic = false,
+    paperValue: string, attemptValue: string, input: unknown, recheck: boolean, automatic = false, durable = false,
   ) {
     const [paperId, attemptId] = [paperIdOf(paperValue), attemptIdOf(attemptValue)];
     const revision = recheck ? hc.parseRequest(() => wb.workbookCritiqueRecheckRequest(input), '没能提交这处修改，请刷新后重试。') : undefined;
@@ -920,7 +941,9 @@ export function openWorkbook(
     }).catch((error: unknown) => {
       if (error instanceof hc.RequestError) throw error;
       if (definition) fail(502, '批注未完成，原作答和此前批注已保留。');
-      if (error instanceof TeachingError) return { verdict: 'pending' as const, feedback: error.message, evidence: [], trace: [] };
+      if (!durable && error instanceof TeachingError) {
+        return { verdict: 'pending' as const, feedback: error.message, evidence: [], trace: [] };
+      }
       fail(502, '批改未完成，原作答已保留。');
     });
     const assessedAt = new Date().toISOString();
@@ -965,32 +988,73 @@ export function openWorkbook(
     });
   }
 
-  async function assessLegacySubmission(paperId: k.FactId, attemptId: k.FactId) {
+  async function executeLegacyRubricWork(ref: k.WorkRef, terminal = false) {
+    const learner = k.learnerId(ref.learner);
+    const work = await k.readWork(db, ref);
+    if (work?.slotType !== workbookRubricAssessmentSlot || work.deriver !== wb.workbookRubricAssessmentVersion) return;
+    if (terminal) {
+      await k.failWork(db, ref, tx => k.markSlotFailed(
+        tx, workbookRubricAssessmentSlot, work.slotKey, { status: 'blocked', reason: '自动批改多次重试后仍未完成。' },
+      ));
+      return;
+    }
+    const scope = await db.snapshot(
+      { learner },
+      async tx => (await k.readSlotStatus<{ paperId?: unknown; attemptId?: unknown; questionId?: unknown }>(
+        tx, workbookRubricAssessmentSlot, work.slotKey,
+      ))?.scopeKeys,
+    );
+    const paperId = tryFactId(scope?.paperId);
+    const attemptId = tryFactId(scope?.attemptId);
+    const questionId = typeof scope?.questionId === 'string' ? scope.questionId : undefined;
+    if (!paperId || !attemptId || !questionId) {
+      await k.failWork(db, ref, tx => k.markSlotFailed(
+        tx, workbookRubricAssessmentSlot, work.slotKey, { status: 'blocked', reason: '批改作业缺少目标题目信息。' },
+      ));
+      return;
+    }
     const attempt = await host.snapshot(tx => readAttempt(tx, attemptId));
-    if (!attempt) return;
-    const items = attempt.paper.questions.filter(q => q.kind === 'rubric' &&
-      !attempt.paper.assessmentRelease?.items.some(item => item.itemId === q.id) && Boolean(attempt.answers[q.id]));
-    if (!items.length) return;
+    if (!attempt || attempt.paperId !== paperId) {
+      await k.finishWork(db, ref);
+      return;
+    }
     const settings = await hc.loadSettings('assessment').catch(() => undefined);
-    if (!settings?.baseUrl) return;
+    if (!settings?.baseUrl) {
+      await k.finishWork(db, ref);
+      return;
+    }
     const automatic = await canAutomaticallyGrade(settings);
     const approved = matchesAssessmentDestination(settings, attempt.assessmentDestination);
-    for (const { id } of items) {
-      const explicit = approved && wb.mayAssessItem(attempt.assessmentConsent, id);
-      const included = attempt.assessmentConsent === undefined || wb.mayAssessItem(attempt.assessmentConsent, id);
-      if (!explicit && (!automatic || !included)) continue;
+    const explicit = approved && wb.mayAssessItem(attempt.assessmentConsent, questionId);
+    const included = attempt.assessmentConsent === undefined || wb.mayAssessItem(attempt.assessmentConsent, questionId);
+    if (!explicit && (!automatic || !included)) {
+      await k.finishWork(db, ref);
+      return;
+    }
+    try {
       await recordRubricAssessment(paperId, attemptId, {
-        requestId: hc.stableId('automatic-workbook-assessment', attemptId, id), questionId: id,
+        requestId: hc.stableId('automatic-workbook-assessment', attemptId, questionId), questionId,
         consent: wb.workbookAssessmentConsent, providerBaseUrl: settings.baseUrl,
         accountRevision: hc.providerAccount(settings)?.accountRevision, localOnly: isLocalZeroCostProvider(settings),
-        route: { providerId: settings.activeProviderId, baseUrl: settings.baseUrl, model: settings.model,
-          protocol: settings.protocol, reasoningEffort: settings.reasoningEffort },
-      }, false, !explicit).catch(() => { /* Keep the saved submission available if a model cannot grade this item. */ });
+        route: {
+          providerId: settings.activeProviderId, baseUrl: settings.baseUrl, model: settings.model,
+          protocol: settings.protocol, reasoningEffort: settings.reasoningEffort,
+        },
+      }, false, !explicit, true);
+      await k.finishWork(db, ref);
+    } catch (error) {
+      if (error instanceof hc.RequestError && (error.status === 400 || error.status === 403 || error.status === 404)) {
+        await k.failWork(db, ref, tx => k.markSlotFailed(
+          tx, workbookRubricAssessmentSlot, work.slotKey, { status: 'blocked', reason: error.message },
+        ));
+        return;
+      }
+      throw error;
     }
   }
 
   return {
-    get, readPaperSnapshot: readWorkbookPaperSnapshot, verificationConfigured,
+    get, readPaperSnapshot: readWorkbookPaperSnapshot, verificationConfigured, executeLegacyRubricWork,
     correct: (paperId: string, attemptId: string, input: Record<string, unknown>, deletionWatermark: string) => {
       const data = parseCorrectionInput(paperId, attemptId, input);
       const purpose = parseCorrectionPurpose(input.purpose);
@@ -1244,7 +1308,6 @@ export function openWorkbook(
           return submitError(error);
         }
       });
-      await assessLegacySubmission(paperId, attemptId);
       const [detail, graduation] = await Promise.all([
         get(paperId), created && data.paperRev ? inhibition.feedback(paperId, data.paperRev, attemptId) : undefined,
       ]);

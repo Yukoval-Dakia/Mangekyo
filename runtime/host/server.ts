@@ -33,6 +33,7 @@ import {
   defaultReadArtifactAssessmentWitness, executeArtifactAssessment, openCapturePapers, openClassrooms,
   openLibrary, openMemorize, openPractice, openPracticeAdmission, openShadowAudio, openTakeaway, paperVisionDeriver, paperVisionSlot,
   openWorkbook, openWorkbookAssessment, w3RoutePack, w5RoutePack, workbookAssessmentSlot, workbookBacktrace,
+  workbookRubricAssessmentSlot,
   type ReadArtifactAssessmentWitness, type WorkbookAssessmentHost,
 } from './classroom-workbook/index.ts';
 import { sourceBuildId } from './core/build.ts';
@@ -455,6 +456,7 @@ async function runWorkerLoop(signal: AbortSignal) {
       [paperVisionSlot]: () => pulse(sig => capturePapers.executePageVision(ref, terminal, sig)),
       [visionIntakeSlot]: () => pulse(sig => visionIntake.execute(ref, terminal, sig)),
       [workbookAssessmentSlot]: () => pulse(() => workbookAssessment.execute(ref, terminal)),
+      [workbookRubricAssessmentSlot]: () => pulse(() => workbook.executeLegacyRubricWork(ref, terminal)),
       [questionVerificationType]: () => pulse(() => executeQuestionVerification(db, ref, iqdbHost, terminal)),
       [artifactAssessmentSlot]: () => pulse(() => executeArtifactAssessment(db, ref, terminal)),
       [retentionComparisonWork]: () => withPreemptible(() => retentionComparison.execute(ref, work.slotKey, terminal)),

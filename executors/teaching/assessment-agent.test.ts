@@ -1,4 +1,5 @@
 import {expect, it} from 'vitest';
+import { assessmentQuote } from './skills/assessment-evidence.ts';
 import { assessWithAgent } from './skills/assessment-skill.ts';
 import {bodyOf, chatReply, deps, mockChat, toolCall, watchFetch} from './test/chat.ts';
 
@@ -145,3 +146,21 @@ it.each(['解：\\frac{1}{2}，\n得分。', '解：\\frac{9}{2}，\n得分。']
     });
   },
 );
+
+it('保留上下标数学结构，不把 10-3 与 10⁻³ 或 x2 与 x²/x₂ 误判为同一引文', async () => {
+  expect(assessmentQuote('10-3', '10⁻³')).toBeUndefined();
+  expect(assessmentQuote('10⁻³', '10-3')).toBeUndefined();
+  expect(assessmentQuote('x2', 'x²')).toBeUndefined();
+  expect(assessmentQuote('x²', 'x2')).toBeUndefined();
+  expect(assessmentQuote('x2', 'x₂')).toBeUndefined();
+  expect(assessmentQuote('x²', 'x₂')).toBeUndefined();
+  expect(assessmentQuote('1.34 × 10⁻³ mol/L', '1.34×10^-3 mol/L')).toBe('1.34 × 10⁻³ mol/L');
+  expect(assessmentQuote('H₂O 与 x²', 'H_2O与x^2')).toBe('H₂O 与 x²');
+  mockChat(() => JSON.stringify({
+    verdict: 'correct',
+    checks: [{ criterion: '浓度', status: 'correct', reference: '10⁻³', quote: '10⁻³', earned: 1, possible: 1 }],
+  }));
+  const result = await assessWithAgent({ question: '写出浓度', answer: '10-3', rubric: '总分1分。' }, deps);
+  expect(result.verdict).toBe('pending');
+  expect(result.evidence).toEqual([]);
+});

@@ -11,7 +11,8 @@ import { loadStudioTestModules, studioTestCommands } from '../../companion/test/
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { loadSettings, providerAccount, saveLearnerSettings, writeWorkspaceAccess } from '../../core/settings.ts';
 import { createDefaultWorkbookAssessmentHost, openWorkbookAssessment, workbookAssessmentSlot } from '../workbook-assessment.ts';
-import { openWorkbook } from '../workbook.ts';
+import { openWorkbook, workbookRubricAssessmentSlot } from '../workbook.ts';
+import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 
 const fixtures = [
   {
@@ -168,6 +169,88 @@ it('MAN-276 从交卷到正式回执，公平给分、核验等价式、保留�
       expect(requests).toHaveLength(settled);
     } finally {
       await studio.close();
+      await provider.close();
+      config.close();
+    }
+  }, { postgres: false });
+});
+
+it('MAN-276 旧式 rubric 题交卷在提交事务内登记耐久作业，重启后可由 worker 恢复批改并按终止标志落账', { timeout: 30_000 }, async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const [activity] = await loadStudioTestModules('activity');
+    const config = openStudioTestConfig('man276-legacy-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
+    let failProvider = false;
+    let calls = 0;
+    const provider = await startMockServer((_req, res) => {
+      calls++;
+      if (failProvider) {
+        res.writeHead(401).end('temporarily unavailable');
+        return;
+      }
+      const payload = {
+        model: 'review-fixture',
+        choices: [{
+          delta: {
+            content: JSON.stringify({
+              verdict: 'correct',
+              checks: [{ criterion: '物理规律', status: 'correct', reference: '动量守恒', quote: '合外力为零，总动量守恒', earned: 2, possible: 2 }],
+            }),
+          },
+          finish_reason: 'stop',
+        }],
+      };
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: ' + JSON.stringify(payload) + '\n\ndata: [DONE]\n\n');
+    });
+    try {
+      config.writeSettings(mockProviderSettings({ baseUrl: `${provider.origin}/v1`, apiKey: '', model: 'review-fixture' }));
+      const workbook = openWorkbook(db, activity);
+      const paper = await workbook.save({
+        requestId: 'man276-legacy-paper',
+        title: '旧式主观练习',
+        questions: [{
+          id: 'q1', kind: 'rubric', prompt: '简述动量守恒条件。',
+          rubric: '总分2分。写出合外力为零。', rubricVersion: workbookRubricVersion,
+        }],
+      });
+
+      const submitted = await workbook.submit(paper.id, {
+        requestId: 'man276-legacy-att-1',
+        answers: { q1: '合外力为零，总动量守恒' },
+      });
+      expect(calls).toBe(0);
+      expect(submitted.attempts[0]?.assessments).toEqual([]);
+
+      const queued: WorkRef[] = [];
+      await relayPending(db, async (_, intent) => {
+        const ref = await acknowledgeStartedWork(db, intent);
+        if (ref && (await readWork(db, ref))?.slotType === workbookRubricAssessmentSlot) queued.push(ref);
+      });
+      expect(queued).toHaveLength(1);
+      await workbook.executeLegacyRubricWork(queued[0]!);
+      expect(calls).toBe(1);
+      expect(await readWork(db, queued[0]!)).toBeNull();
+      const graded = (await workbook.get(paper.id)).attempts.find(a => a.requestId === 'man276-legacy-att-1');
+      expect(graded?.assessments[0]).toMatchObject({
+        questionId: 'q1', verdict: 'correct', score: { earned: 2, maximum: 2 },
+        checks: [{ criterion: '物理规律', status: 'met', quote: '合外力为零，总动量守恒' }],
+      });
+
+      failProvider = true;
+      await workbook.submit(paper.id, {
+        requestId: 'man276-legacy-att-2',
+        answers: { q1: '系统不受外力' },
+      });
+      const retryWork: WorkRef[] = [];
+      await relayPending(db, async (_, intent) => {
+        const ref = await acknowledgeStartedWork(db, intent);
+        if (ref && (await readWork(db, ref))?.slotType === workbookRubricAssessmentSlot) retryWork.push(ref);
+      });
+      expect(retryWork).toHaveLength(1);
+      await expect(workbook.executeLegacyRubricWork(retryWork[0]!, false)).rejects.toThrow();
+      expect(await readWork(db, retryWork[0]!)).not.toBeNull();
+      await workbook.executeLegacyRubricWork(retryWork[0]!, true);
+      expect(await readWork(db, retryWork[0]!)).toBeNull();
+    } finally {
       await provider.close();
       config.close();
     }
