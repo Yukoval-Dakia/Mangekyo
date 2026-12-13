@@ -38,7 +38,15 @@ import {
 
 export type CompanionMessage = { role: 'user' | 'assistant'; content: string };
 export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
-  interaction?: { tool: ToolSpec; store: AgentCheckpointStore; answered: boolean } | undefined;
+  interaction?: {
+    tool: ToolSpec;
+    store: AgentCheckpointStore;
+    answered: boolean;
+    bindState?: (capture: () => unknown) => void;
+    loadState?: () => Promise<unknown>;
+  } | undefined;
+  initialReceipts?: { draft?: boolean; memory?: boolean };
+  captureTurnState?: () => unknown;
   turnId?: string;
   onRound?: (telemetry: import('@mangekyo/contracts/agent-harness').AgentRoundTelemetry) => void;
   learningTools?: LearningTools;
@@ -94,6 +102,8 @@ export type CompanionMemoryHandle<TWrite> = {
   hasPending: () => boolean;
   used: () => boolean;
   commit: () => Promise<readonly TWrite[]>;
+  snapshot?: () => unknown;
+  restore?: (state: unknown) => void;
 };
 export type CompanionMemoryPacket<
   TWitness extends TurnWorkspaceWitness,

@@ -326,6 +326,14 @@ type TurnAssertionEntry = {
   quote: ReturnType<typeof claimEvidence> | null;
 };
 type Candidate = MemoryPacket['receipt']['basis'][number];
+type TurnMemorySnapshot = {
+  readonly pending: readonly TurnMemoryEntry[];
+  readonly assertions: readonly TurnAssertionEntry[];
+  readonly targets: readonly string[];
+  readonly hypothesisTargets: readonly string[];
+  readonly candidates: readonly Candidate[];
+  readonly usedManagement: boolean;
+};
 const targetRef = (target: Candidate) => claimRef({ id: target.id, rev: target.rev, accessEpoch: target.epoch });
 
 export const memoryWriteReceipt = (
@@ -354,6 +362,7 @@ export function openTurnMemory(options: {
   const hypothesisTargets = new Set<string>();
   const targets = new Set<string>();
   const managementReads = new Map<number, { packet: MemoryPacket; ranges: [number, number][] }>();
+  let restoredUsed = false;
   const offerManagement = (step: number, packet: MemoryPacket) => {
     managementReads.set(step, { packet, ranges: [] });
   };
@@ -529,5 +538,35 @@ export function openTurnMemory(options: {
       return written ? [memoryWriteReceipt(entry, written.rev, receipt.commandId)] : [];
     });
   }
-  return { execute, commit, hasPending, offerManagement, onDelivered, used: () => hasPending() || managementReads.size > 0 };
+  const snapshot = (): TurnMemorySnapshot => ({
+    pending: [...pending],
+    assertions: [...assertions],
+    targets: [...targets],
+    hypothesisTargets: [...hypothesisTargets],
+    candidates: [...candidates.values()],
+    usedManagement: restoredUsed || managementReads.size > 0,
+  });
+  const restore = (saved: unknown) => {
+    if (!saved || typeof saved !== 'object') return;
+    const state = saved as Partial<TurnMemorySnapshot>;
+    if (Array.isArray(state.pending)) pending.splice(0, pending.length, ...state.pending);
+    if (Array.isArray(state.assertions)) assertions.splice(0, assertions.length, ...state.assertions);
+    if (Array.isArray(state.targets)) {
+      targets.clear();
+      for (const id of state.targets) if (typeof id === 'string') targets.add(id);
+    }
+    if (Array.isArray(state.hypothesisTargets)) {
+      hypothesisTargets.clear();
+      for (const id of state.hypothesisTargets) if (typeof id === 'string') hypothesisTargets.add(id);
+    }
+    if (Array.isArray(state.candidates)) {
+      candidates.clear();
+      for (const ref of state.candidates) if (ref && typeof ref.id === 'string') candidates.set(ref.id, ref);
+    }
+    restoredUsed = state.usedManagement === true;
+  };
+  return {
+    execute, commit, hasPending, offerManagement, onDelivered, snapshot, restore,
+    used: () => hasPending() || restoredUsed || managementReads.size > 0,
+  };
 }

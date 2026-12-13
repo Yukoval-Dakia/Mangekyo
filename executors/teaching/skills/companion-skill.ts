@@ -122,7 +122,7 @@ export async function runCompanionAgent(
     const previews = new Map<string, string>();
     const deliveries = new Map<string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]>();
     const allowedCitationIds = new Set<string>();
-    const receipts = { draft: false, memory: false };
+    const receipts = { draft: Boolean(options.initialReceipts?.draft), memory: Boolean(options.initialReceipts?.memory) };
     if (streamReply) {
       for (const { witness } of companionRecallCitations(options.assembledContext, options.turnId)) allowedCitationIds.add(witness.id);
     }
@@ -187,7 +187,10 @@ export async function runCompanionAgent(
     const confirmDelivery = options.learningTools?.onDelivered ?? options.onMemoryDelivered;
     const spec: AgentSpec<
       AgentTurnMessage[],
-      { message: string; reportedModel?: string; usage?: CompletionUsage; trace?: string[]; completion?: 'receipts_only' }
+      {
+        message: string; reportedModel?: string; usage?: CompletionUsage; trace?: string[];
+        completion?: 'receipts_only'; savedTurnState?: unknown;
+      }
     > = {
       id: 'companion',
       ...(skills && !options.probeOnly ? { skills } : {}),
@@ -222,7 +225,12 @@ export async function runCompanionAgent(
         const writes = options.learningTools?.writes() ?? workspace?.writes();
         for (const w of writes ?? []) collectAllowedCitationIds(w.id, allowedCitationIds);
         const msg = state.lastText ? cleanReply(state.lastText).trim() : '';
-        const meta = { ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}), ...(lastUsage ? { usage: lastUsage } : {}) };
+        const savedTurnState = options.captureTurnState?.();
+        const meta = {
+          ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}),
+          ...(lastUsage ? { usage: lastUsage } : {}),
+          ...(savedTurnState !== undefined ? { savedTurnState } : {}),
+        };
         if (!msg && writes?.length)
           return {
             message: '已为你完成这次保存。之后可以在「我」页面随时查看、修改或撤回。',
@@ -311,6 +319,7 @@ export async function runCompanionTurn(
   hintRung?: HintRung;
   epistemicProbe?: true;
   epistemicOutcome?: ProbeOutcome;
+  savedTurnState?: unknown;
 }> {
   if (typeof question !== 'string' || !question.trim() || question.length > 4000)
     throw new TeachingError('invalid_input', '请输入有效的学习问题。');
@@ -591,24 +600,45 @@ export async function executeCompanionTurn<
         },
       })
     : undefined;
+  let standingDirectiveDraft: StandingDirectiveDraft | undefined;
+  type SuspendedTurnState = { readonly memory?: unknown; readonly directive?: StandingDirectiveDraft };
+  const interaction = !teachingCraft?.sealedAssessment && !teachingCraft?.carePaused ? params.interaction : undefined;
+  const applyTurnState = (saved: unknown) => {
+    if (!saved || typeof saved !== 'object') return;
+    const { memory, directive } = saved as SuspendedTurnState;
+    if (memory !== undefined) turnMemory?.restore?.(memory);
+    if (directive) standingDirectiveDraft = directive;
+  };
+  const captureTurnState = (): SuspendedTurnState | undefined => {
+    const memory = turnMemory?.used() ? turnMemory.snapshot?.() : undefined;
+    if (memory === undefined && !standingDirectiveDraft) return undefined;
+    return { ...(memory !== undefined && { memory }), ...(standingDirectiveDraft && { directive: standingDirectiveDraft }) };
+  };
+  if (interaction) {
+    applyTurnState(await interaction.loadState?.());
+    interaction.bindState?.(captureTurnState);
+  }
   const publishedFormalArtifact = workspace?.publishedFormalArtifact();
   const suppressDelta = Boolean(
     (classroom && classroom.mode !== 'advance' && classroom.mode !== 'chat') ||
       publishedFormalArtifact ||
       turnMemory?.hasPending(),
   );
-  let standingDirectiveDraft: StandingDirectiveDraft | undefined;
   const canOffer = params.allowDirectiveDraft && !submission.turnOnly &&
     submission.caseId === 'companion' && !classroom && !teachCompanion && attachment?.mode !== 'prepare' &&
     submission.attachment?.mode !== 'prepare' && !teachingCraft?.carePaused && !teachingCraft?.sealedAssessment &&
     !teachingCraft?.hasActiveRefusal && Boolean(submission.agentVersion);
-  const result = await runCompanionTurn(
+  const { savedTurnState, ...result } = await runCompanionTurn(
     answer,
     history.messages,
     material,
     {
       turnId: slotKey,
-      interaction: !teachingCraft?.sealedAssessment && !teachingCraft?.carePaused ? params.interaction : undefined,
+      interaction,
+      ...(interaction && {
+        captureTurnState,
+        initialReceipts: { draft: Boolean(standingDirectiveDraft), memory: Boolean(turnMemory?.hasPending()) },
+      }),
       hintHistory: history.hintHistory,
       mkxCanary: submission.caseId === 'companion' && !classroom && !publishedFormalArtifact &&
         attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&
@@ -662,6 +692,7 @@ export async function executeCompanionTurn<
     isPrepareTurn,
     pref?.text,
   );
+  if (savedTurnState !== undefined) applyTurnState(savedTurnState);
   const generated = parseClassroomTurnReply(classroom?.mode, result.message, ports.parseClassroomReply);
   const memoryWrites =
     (await turnMemory?.commit().catch(err => {

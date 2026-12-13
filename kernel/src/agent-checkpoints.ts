@@ -127,6 +127,17 @@ export function createAgentCheckpointStore(db: Db, learner: LearnerId, sessionId
       );
       return rows[0]?.status;
     },
+    async readPending(turnId: string) {
+      const { rows } = await db.query<{ payload: unknown }>(
+        `SELECT payload FROM agent_checkpoints
+         WHERE learner_id=$1 AND session_id=$2 AND turn_id=$3 AND status IN ('suspended', 'resumed')`,
+        [learner, sessionId, turnId],
+      );
+      const row = rows[0];
+      if (!row) return undefined;
+      const saved = row.payload as { pending?: unknown } | null;
+      return saved?.pending ?? row.payload;
+    },
   };
 }
 

@@ -138,3 +138,58 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
     config.close();
   }
 }, { timeout: 20000 });
+
+studioPgTest('MAN-299 挂起前 save_belief 暂存写入在真实 PG 续跑完成后落库', async db => {
+  const config = openStudioTestConfig('man-299-mem-');
+  const baseUrl = 'http://127.0.0.1:9/v1';
+  const model = 'm-context';
+  config.writeSettings({ version: 2, activeProviderId: 'default', mcpServers: [], providers: [{
+    id: 'default', label: '追问', apiKey: 'test-key', credentialRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7',
+    baseUrl, protocol: 'openai', model, reasoningEffort: 'high',
+  }] });
+  const [activity] = await loadStudioTestModules('activity');
+  await prepareSessionEvents(db);
+  const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
+  const studio = await openStudio(db, activity);
+  const { origin, close } = await startStudioHttp(db, { recall: openRecallHttp(db, activity) }, { sessions: studio });
+  const api = studioJsonApi<{ id: string }>(origin);
+  const actualFetch = globalThis.fetch;
+  let round = 0;
+  const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (!String(url).startsWith(baseUrl)) return actualFetch(url, init);
+    if (round++ === 0) {
+      const save = toolCall('save-0', 'save_belief', {
+        category: 'directive', action: 'remember', kind: 'preference', quote_excerpt: '我喜欢先画受力图',
+      });
+      const ask = toolCall('ask-0', 'ask_learner', prompt);
+      const frame = responseFrame({ tool_calls: [{ index: 0, ...save }, { index: 1, ...ask }] }, model, 'tool_calls');
+      return sseResponse(frame + 'data: [DONE]\n\n');
+    }
+    return sseResponse(responseFrame({ content: '已记住你的偏好，我们继续。' }, model, 'stop') + 'data: [DONE]\n\n');
+  });
+  const runWorker = () => relayPending(db, async (_, intent) => {
+    const ref = await acknowledgeStartedWork(db, intent, 'pending');
+    if (ref) await teach(db, ref);
+  }, 'pending');
+  try {
+    const started = await api('POST', '/api/sessions', {
+      caseId: 'companion', requestId: 'suspend-with-memory', question: '请记住我喜欢先画受力图，再考考我。',
+    });
+    expect(started.status, JSON.stringify(started.body)).toBe(202);
+    await runWorker();
+    const checkId = await readPrompt(origin, started.body.id);
+    expect((await db.query("SELECT 1 FROM facts WHERE type='companion.memoryClaim'")).rowCount).toBe(0);
+    expect((await api('POST', '/api/interactions/' + checkId + '/respond', { answers })).status).toBe(202);
+    await runWorker();
+    const claims = await db.query<{ raw: string }>(
+      "SELECT r.data::text AS raw FROM facts f JOIN fact_revs r ON r.fact_id=f.id WHERE f.type='companion.memoryClaim'",
+    );
+    expect(claims.rows).toHaveLength(1);
+    expect(claims.rows[0]?.raw).toContain('画受力图');
+  } finally {
+    mock.mockRestore();
+    await stop();
+    await close();
+    config.close();
+  }
+}, { timeout: 20000 });

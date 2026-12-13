@@ -17,9 +17,19 @@ import { readOwnStudyTurn } from '../core/reading.ts';
 
 const text = { type: 'string' };
 const stale = () => new RequestError(409, '这次追问已结束，请继续对话。');
+const storedPrompt = (raw: unknown) => {
+  const rec = optionalRecord(raw);
+  return rec && 'prompt' in rec ? rec.prompt : raw;
+};
+const storedTurnState = (raw: unknown) => {
+  const rec = optionalRecord(raw);
+  return rec && 'turnState' in rec ? rec.turnState : undefined;
+};
 
 export function learnerInteraction(db: Db, session: string, turn: string, simple: boolean, answered: boolean) {
   const host = studioHost(db);
+  const store = createAgentCheckpointStore(db, studioLearner, session);
+  let readState: (() => unknown) | undefined;
   const tool: ToolSpec = {
     name: 'ask_learner', label: '等你回答', access: 'serial', journaled: false, maxCallsPerTurn: 2,
     description: '在当前对话即时追问，最多两次。用 <InputSlot bindSlot="s" inputKind="text" placeholder="你的想法"/> 等 MKX 控件。' +
@@ -50,13 +60,25 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
         const prompt = parseLearnerPrompt(args);
         await host.snapshot(tx => verifyConcepts(tx, prompt.conceptIds));
         const id = stableId('interaction', turn, String(ctx.round), ctx.callId);
-        return { kind: 'suspended', interaction: { id, simple }, checkpoint: args };
+        const turnState = readState?.();
+        return {
+          kind: 'suspended',
+          interaction: { id, simple },
+          checkpoint: turnState !== undefined ? { prompt: args, turnState } : args,
+        };
       } catch {
         return { content: JSON.stringify({ ok: false, code: 'invalid_args', message: '请核对题面、作答位置与知识点。' }), isError: true };
       }
     },
   };
-  return { tool, answered, store: createAgentCheckpointStore(db, studioLearner, session) };
+  return {
+    tool, answered, store,
+    bindState(capture: () => unknown) { readState = capture; },
+    async loadState() {
+      const pending = await store.readPending(turn) as PendingTurn | undefined;
+      return storedTurnState(pending?.request?.checkpoint);
+    },
+  };
 }
 
 async function verifyConcepts(tx: ReadTransaction, ids: readonly string[]) {
@@ -75,7 +97,7 @@ export async function currentPrompt(tx: ReadTransaction, turnId: string): Promis
   if (!row || row.agentId !== 'companion') return;
   const { request } = row.payload as PendingTurn;
   if (typeof request?.interaction?.id !== 'string') return;
-  const { promptMkx, fallback, slots, skippable } = parseLearnerPrompt(request.checkpoint);
+  const { promptMkx, fallback, slots, skippable } = parseLearnerPrompt(storedPrompt(request.checkpoint));
   return {
     checkId: request.interaction.id, promptMkx, fallback, slots, skippable,
     ...(request.interaction.simple === true && { visualMode: 'simple' as const }),
@@ -98,7 +120,7 @@ export async function respondToInteraction(
   const row = await host.snapshot(tx => readAgentSuspension(tx, { interactionId: checkId }));
   if (!row || row.agentId !== 'companion' || !await authorize(row.sessionId, row.turnId)) throw stale();
   const pending = row.payload as PendingTurn;
-  const prompt = parseLearnerPrompt(pending.request.checkpoint);
+  const prompt = parseLearnerPrompt(storedPrompt(pending.request.checkpoint));
   const { conceptIds, intent, fallback } = prompt;
   let result;
   try {
