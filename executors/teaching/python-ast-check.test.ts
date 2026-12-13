@@ -39,4 +39,16 @@ describe('compareMathematicalAnswers', () => {
     expect(numericAnswerValue('2²')).toBeNull();
     expect(numericAnswerValue('10⁻³')).toBeCloseTo(0.001, 12);
   });
+
+  it('keeps quantity subjects distinct unless labels match or share a physical alias', () => {
+    expect(compareMathematicalAnswers('x=1', 'y=1')).toBeNull();
+    expect(answersEquivalent('x=1', 'y=1')).toBe(false);
+    expect(compareMathematicalAnswers('动能为 2 J', '势能为 2 J')).toBeNull();
+    expect(compareMathematicalAnswers('动能为 2 J', '功为 2 J')).toBeNull();
+    expect(compareMathematicalAnswers('x=1', '1')).toBeNull();
+    expect(compareMathematicalAnswers('x=1', 'x=1.0')).toBe(true);
+    expect(compareMathematicalAnswers('x=1', 'x=2')).toBe(false);
+    expect(compareMathematicalAnswers('功为 2 kJ', 'W=2000 J')).toBe(true);
+    expect(compareMathematicalAnswers('压强为 3 kPa', 'p=3000 Pa')).toBe(true);
+  });
 });

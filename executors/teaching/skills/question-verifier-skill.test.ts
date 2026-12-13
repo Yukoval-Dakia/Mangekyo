@@ -66,6 +66,8 @@ it.each([
   ['把温度保持不变再比较电流', '比较时同时升高温度和减少电压', 'conflict', 'conflict'],
   ['选用相同体积的溶液', '各组测定反应速率', 'unknown', 'unverified'],
   ['温度升高→温度下降', '温度上升→温度降低', 'equivalent', 'unverified'],
+  ['动能为 2 J', '势能为 2 J', 'conflict', 'conflict'],
+  ['x=1', 'y=1', 'conflict', 'conflict'],
 ])('reviews qualitative differences between %s and %s', async (answer, paraphrase, verdict, status) => {
   const transport: CompletionTransport = vi.fn(async (_url, raw, _key, id, hooks) => {
     const body = JSON.parse(raw);

@@ -489,11 +489,45 @@ function constantValue(expression: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+const quantityAliases = new Map<string, string>([
+  ['energy:W', 'work'], ['energy:功', 'work'], ['energy:做功', 'work'],
+  ['energy:Ek', 'kinetic-energy'], ['energy:E_k', 'kinetic-energy'], ['energy:动能', 'kinetic-energy'],
+  ['energy:Ep', 'potential-energy'], ['energy:E_p', 'potential-energy'], ['energy:势能', 'potential-energy'],
+  ['pressure:p', 'pressure'], ['pressure:压强', 'pressure'],
+  ['power:P', 'power'], ['power:功率', 'power'],
+  ['mass:m', 'mass'], ['mass:质量', 'mass'],
+  ['time:t', 'time'], ['time:时间', 'time'],
+  ['speed:v', 'speed'], ['speed:速度', 'speed'],
+  ['acceleration:a', 'acceleration'], ['acceleration:加速度', 'acceleration'],
+  ['current:I', 'current'], ['current:电流', 'current'],
+  ['voltage:U', 'voltage'], ['voltage:电压', 'voltage'],
+  ['resistance:R', 'resistance'], ['resistance:电阻', 'resistance'],
+  ['charge:Q', 'charge'], ['charge:q', 'charge'], ['charge:电荷量', 'charge'], ['charge:电量', 'charge'],
+  ['volume:V', 'volume'], ['volume:体积', 'volume'],
+  ['amount:n', 'amount'], ['amount:物质的量', 'amount'],
+  ['concentration:c', 'concentration'], ['concentration:浓度', 'concentration'],
+  ['temperature:T', 'temperature'], ['temperature:温度', 'temperature'],
+  ['celsius:t', 'temperature'], ['celsius:温度', 'temperature'],
+]);
+
+function sameQuantityLabel(
+  left: { readonly label: string; readonly dimension: string },
+  right: { readonly label: string; readonly dimension: string },
+): boolean {
+  if (left.label === right.label) return true;
+  if (!left.label || !right.label) return false;
+  const leftCanon = quantityAliases.get(`${left.dimension}:${left.label}`);
+  const rightCanon = quantityAliases.get(`${right.dimension}:${right.label}`);
+  return leftCanon !== undefined && leftCanon === rightCanon;
+}
+
 function quantity(raw: string) {
   const result = raw.replace(/[。；;]+$/u, '').replace(/^(?:答|答案)\s*[:：]\s*/u, '');
-  const field = /^(?:[\p{L}\p{N}_]+)(?:约?为|等于|[=≈])\s*(.+)$/u.exec(result)?.[1] ?? result;
+  const assigned = /^([\p{L}\p{N}_]+)(?:约?为|等于|[=≈])\s*(.+)$/u.exec(result);
+  const label = assigned?.[1]?.trim() ?? '';
+  const field = assigned?.[2] ?? result;
   const value = constantValue(field);
-  if (value !== null) return { value, dimension: '', knownUnit: true };
+  if (value !== null) return { value, dimension: '', knownUnit: true, label };
   const unit = /((?![eE][+-]?\d)(?:厘米|米|秒|[%°A-Za-zΩμ])[A-Za-zΩμ\d°%/^{}\s·-]*)$/u.exec(field);
   if (!unit?.[1] || !unit.index) return null;
   const symbol = unit[1].replace(/\s+/gu, '').replace(/\^\{(\d+)\}/gu, '^$1').replace(/([ms])([23])$/u, '$1^$2')
@@ -503,7 +537,7 @@ function quantity(raw: string) {
   const known = units.get(symbol);
   const [dimension, scale] = known ?? [symbol, 1];
   const scaled = magnitude * scale;
-  return Number.isFinite(scaled) ? { value: scaled, dimension, knownUnit: known !== undefined } : null;
+  return Number.isFinite(scaled) ? { value: scaled, dimension, knownUnit: known !== undefined, label } : null;
 }
 
 /** Compare mathematically decidable answers. Null leaves open claims to the teaching verifier. */
@@ -527,6 +561,7 @@ export function compareMathematicalAnswers(left: string, right: string): boolean
     return (leftSet || leftIntervals || x) && (rightSet || rightIntervals || y) ? false : null;
   }
   if (!x || !y) return null;
+  if (!sameQuantityLabel(x, y)) return null;
   if (x.dimension !== y.dimension) return x.dimension && y.dimension && x.knownUnit && y.knownUnit ? false : null;
   return numbersEquivalent(x.value, y.value);
 }
