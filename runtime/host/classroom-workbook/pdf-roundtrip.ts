@@ -33,6 +33,7 @@ import {
 } from '@mangekyo/module-capture/views/paper';
 import { captureObject, captureRef } from '@mangekyo/module-capture/views/parse';
 import type { readPdfDiagnosticPage } from '@mangekyo/module-capture/views/pdf-diagnostic-target';
+import { refinePdfSteps } from '@mangekyo/module-capture/views/pdf-process-diagnostic';
 import { anchoredPdfLayout as pdf, pdfReturnProtocol as protocol } from '@mangekyo/module-capture/views/pdf-return-protocol';
 import { captureSourceCommand, captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import * as hc from '../core/index.ts';
@@ -378,12 +379,13 @@ const emptySlot = ({ slot: { index, number }, blackPixels }: PdfDiagnosticSlot) 
   question: { index, number, steps: [], audits: [] },
 });
 
-function decodeSteps(row: Record<string, unknown>, page: PaperProcessPage, slot: PdfDiagnosticSlot, bbox: PixelBox) {
+function decodeSteps(row: Record<string, unknown>, page: PaperProcessPage, slot: PdfDiagnosticSlot, bbox: PixelBox, hasRedInk: boolean) {
   const { index, number } = slot.slot;
   try {
     const question = paperProcessDecoders.question(row, page, {
       index,
       number,
+      hasRedInk,
       toPixels: box => pagePixelBox(box, bbox),
       redOnlyAt: () => false,
     });
@@ -415,7 +417,8 @@ function decodePdfStage(value: unknown, page: PaperProcessPage, raster: Diagnost
     const matches = keyed.get(slot.position) ?? [];
     const [row] = matches;
     if (slot.blackPixels <= 8 || matches.length !== 1 || !row) return emptySlot(slot);
-    const question = decodeSteps(row, page, slot, stage.bbox);
+    const hasRedInk = stage.verifyMarks && raster.redPixels > 8 && pdfMarkOwner(raster, slot.bbox) === slot.position;
+    const question = decodeSteps(row, page, slot, stage.bbox, hasRedInk);
     const loss = stage.verifyMarks ? paperRedLoss(row.observedLoss, 1000, 1000) : undefined;
     const lossBox = loss && pagePixelBox(loss.bbox, stage.bbox);
     const markBox = stage.verifyMarks ? parseMark(row.annotationBox) : undefined;
@@ -611,7 +614,11 @@ export async function diagnosePdfReturnPage(db: Db, open: (tx: ReadTransaction) 
         const image = await resolvePaperCrop(maskedPage, { bbox: item.bbox, sha256: maskedPage.sha256 });
         if (!image) continue;
         const rows = await recognize(image, { bbox: item.bbox, slots, verifyMarks: false });
-        for (const [i, slot] of slots.entries()) if (rows[i]?.question.steps.length) refined.set(slot.position, rows[i]!.question);
+        for (const [i, slot] of slots.entries()) {
+          const fine = rows[i]?.question;
+          const initial = coarse[slot.position - 1]?.question;
+          if (fine?.steps.length && initial) refined.set(slot.position, refinePdfSteps(initial, fine));
+        }
       }
     }
   } else {

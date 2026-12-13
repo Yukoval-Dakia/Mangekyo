@@ -206,6 +206,9 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 - **推导复盘与单步修补**　`modules/activity/views/{workbook-operations,workbook-derivation,derivation-ecf}.ts` 仅对可订正的冻结作答投影首个分岔点。缺少逐步依据时提示从结论核对，未核验步骤保持未知。`runtime/host/classroom-workbook/workbook.ts` 复用订正命令，修补仅属 `assisted_weak`，不改写原作答。
 - **原件断点续读（MAN-169）**　`surfaces/web/src/workbook-v2/reading-passage.ts` 提供段锚点，原件阅读态离开时经 `/api/materials/:id/reading-position` 保存一次位置。
   `runtime/host/knowledge/reading-position.ts` 在提交时复核原件授权、留存用途与关怀暂停。`modules/content/views/reading-position.ts` 只从存储用途读取当前书签，原件擦除一并清除书签。
+- **原卷复盘**　`executors/document-extraction/paper-ink.ts` 分离首做与红笔，`modules/capture/views/paper-process-decode.ts` 按题位核对墨迹。
+  `modules/capture/views/pdf-process-diagnostic.ts` 仅在步骤一一对应时沿用对照。原卷双态回看复用第 9 项图层，局部裁图保留原件。
+  消歧沿用复盘更正命令并重算步骤及复盘，读法与红笔对照不单独构成掌握证据。
 - **错因阶段短名**　`modules/learner/views/mastery.ts` 统一阶段规范化与中文短名。Web 经 `surfaces/web/src/learning-labels.ts` 展示短名，跨层回归测试校验一致性。缺失或未知阶段省略标签。
 - **交卷前停顿与高负荷退场**　`modules/learner/views/model-competition-engine.ts` 统一负荷判定和独立作答后的状态变化。
   `runtime/host/knowledge/competition-evidence.ts` 为作答回执和后台推导共用题源、历史错因与独立性核验。

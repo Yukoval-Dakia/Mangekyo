@@ -68,6 +68,9 @@ it('masks a small red tick while keeping the black stroke and original crop pixe
   };
   expect(await pixel(mask.image, 63, 55)).toEqual([255, 255, 255]);
   expect(await pixel(mask.image, 63, 51)).toEqual([0, 0, 0]);
+  const annotation = { ...crop, data: mask.annotationUrl!.split(',')[1]! };
+  expect(await pixel(annotation, 63, 51)).toEqual([255, 255, 255]);
+  expect(await pixel(annotation, 63, 55)).toEqual([255, 0, 0]);
   expect(await pixel(crop, 63, 55)).toEqual([230, 20, 10]);
   expect(mask.redOnlyAt(bbox)).toBe(false);
   expect(mask.redOnlyAt([62, 54, 67, 57])).toBe(true);

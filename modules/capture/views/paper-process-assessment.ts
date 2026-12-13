@@ -33,25 +33,33 @@ export function assessPaperProcess(
   page: PaperProcessPage,
   options: { readonly choices?: Readonly<Record<string, PaperChoice>>; readonly strokeHotspots?: readonly StrokeHotspot[] } = {},
 ) {
+  const clarification = neutralPaperChoices(page).map(c => ({ ...c, state: options.choices?.[c.id] ?? 'optional' as const }));
+  const readings = new Map(clarification.flatMap(c => c.state === 'first' || c.state === 'second'
+    ? [[c.id, c.alternatives[c.state === 'first' ? 0 : 1]] as const] : []));
   const grader_audit = page.questions.flatMap(q => q.audits.flatMap(entry => {
     const step = q.steps[entry.step];
     return step && step.ink === 'student' && step.trace === 'clear' && step.text
       ? [{ ...entry, index: q.index, evidenceCropRef: step.evidenceCropRef, patch: auditPatches[entry.kind] }] : [];
   }));
   const steps = page.questions.flatMap(q => q.steps.map((step, index) => {
+    const id = paperStepId(page, q.index, index);
+    const reading = readings.get(id);
     const track = classifyPaperStep(step), keep = track === 'student_work' || track === 'execution';
     return compact({
-      id: paperStepId(page, q.index, index), question: q.index, text: step.text,
-      evidenceCropRef: step.evidenceCropRef, track, ekfWeight: 0 as const,
+      id, question: q.index, text: reading ?? step.text,
+      evidenceCropRef: step.evidenceCropRef, track: reading ? 'student_work' as const : track, ekfWeight: 0 as const,
       conceptual_cause: keep ? step.conceptual_cause : undefined, execution_slip_type: keep ? step.execution_slip_type : undefined,
     });
   }));
-  const clarification = neutralPaperChoices(page).map(c => ({ ...c, state: options.choices?.[c.id] ?? 'optional' as const }));
+  const redCorrectionAlignment = page.questions.flatMap(q => q.steps.flatMap((step, index) =>
+    step.redCorrectionAlignment && step.ink === 'student' && step.trace === 'clear' && step.text
+      ? [{ stepId: paperStepId(page, q.index, index), ...step.redCorrectionAlignment }] : []));
   const strokeHotspots = options.strokeHotspots?.length ? options.strokeHotspots : undefined;
   const processSignals = hotspotSignals(strokeHotspots);
   return compact({
     independence: 'unknown' as const, competence_evidence: [] as readonly ControlledPaperCompetence[],
-    grader_audit, steps, clarification, strokeHotspots, processSignals: processSignals.length ? processSignals : undefined,
+    grader_audit, steps, clarification, redCorrectionAlignment: redCorrectionAlignment.length ? redCorrectionAlignment : undefined,
+    strokeHotspots, processSignals: processSignals.length ? processSignals : undefined,
   });
 }
 export type PaperProcessAssessment = ReturnType<typeof assessPaperProcess>;

@@ -15,12 +15,16 @@ export type PaperPageItem = {
   readonly index: number; readonly number: string; readonly bbox: PaperBox;
   readonly result: 'correct' | 'incorrect' | 'blank' | 'unknown'; readonly observedLoss?: PaperObservedLoss;
 };
+export type RedCorrectionAlignment = {
+  readonly status: 'fixed_step' | 'answer_only' | 'unverified'; readonly note: string;
+};
 export type PaperProcessStep = {
   readonly text: string; readonly ink: 'student' | 'red' | 'unknown';
   readonly trace: 'clear' | 'altered' | 'diagram_conflict' | 'ambiguous';
   readonly evidenceCropRef: EvidenceCropRef; readonly alternatives?: readonly [string, string];
   readonly changesConclusion: boolean; readonly downstreamResolves: boolean;
   readonly conceptual_cause?: string; readonly execution_slip_type?: ExecutionSlipType;
+  readonly redCorrectionAlignment?: RedCorrectionAlignment;
 };
 export type PaperProcessQuestion = {
   readonly index: number; readonly number: string; readonly steps: readonly PaperProcessStep[];
@@ -39,8 +43,12 @@ export const paperStepId = (page: PaperProcessPage, question: number, step: numb
 
 export function neutralPaperChoices(page: PaperProcessPage) {
   return page.questions.flatMap(question => question.steps.flatMap((step, index) =>
-    step.ink === 'student' && step.trace === 'ambiguous' && step.alternatives && step.changesConclusion && !step.downstreamResolves
-      ? [{ id: paperStepId(page, question.index, index), evidenceCropRef: step.evidenceCropRef, alternatives: step.alternatives }]
+    step.ink === 'student' && step.trace === 'ambiguous' && step.alternatives
+      && step.changesConclusion === true && step.downstreamResolves === false
+      ? [{
+        id: paperStepId(page, question.index, index), evidenceCropRef: step.evidenceCropRef,
+        alternatives: step.alternatives, changesConclusion: step.changesConclusion, downstreamResolves: step.downstreamResolves,
+      }]
       : [])).slice(0, 2);
 }
 
@@ -72,6 +80,15 @@ function paperLossItem(value: unknown): { readonly result: 'incorrect'; readonly
 const boundedText = (value: unknown, limit: number) =>
   (typeof value === 'string' && value.isWellFormed() && !value.includes('\u0000') ? value.trim().slice(0, limit).toWellFormed() : '');
 
+function redCorrectionAlignment(value: unknown): RedCorrectionAlignment | undefined {
+  const row = isRecord(value) ? value : {};
+  const status = row.status;
+  const note = boundedText(row.note, 160);
+  return (status === 'fixed_step' || status === 'answer_only' || status === 'unverified') && note
+    ? { status, note }
+    : undefined;
+}
+
 function parseStep(value: unknown, page: Omit<PaperProcessPage, 'questions'>): PaperProcessStep {
   const row = captureObject(value);
   const ref = captureObject(row.evidenceCropRef);
@@ -91,6 +108,7 @@ function parseStep(value: unknown, page: Omit<PaperProcessPage, 'questions'>): P
     ...compact({
       alternatives, conceptual_cause: boundedText(row.conceptual_cause, 120) || undefined,
       execution_slip_type: executionSlipTypes.find(kind => kind === row.execution_slip_type),
+      redCorrectionAlignment: ink === 'student' && trace === 'clear' ? redCorrectionAlignment(row.redCorrectionAlignment) : undefined,
     }),
   };
 }
