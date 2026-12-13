@@ -1,3 +1,7 @@
+import { resolveHintRungSafetyFallback } from '@mangekyo/module-learner/views/autonomy-fading';
+import { isHypothesisBoundaryQuestion } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { deriveDialoguePacingMode } from '@mangekyo/module-learner/views/dialogue-pacing';
+
 // A submitted turn ends local silence. Keep only the revision burst and focus for its direct successor.
 const bursts = new Map<string, { focus: string; expiresAt: number }>();
 const lifetime = 15 * 60_000;
@@ -17,4 +21,28 @@ export function sameProblemStuckRounds(turnId: string, parentId: string | null, 
   if (!current || current.expiresAt <= now) return 0;
   const prior = parentId && bursts.get(parentId);
   return prior && prior.expiresAt > now && prior.focus === current.focus ? 2 : 1;
+}
+
+function localHourAt(nowMs: number, timeZone: string) {
+  const localTime = new Intl.DateTimeFormat('en-GB', {
+    timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  const [hour, minute] = localTime.format(nowMs).split(':').map(Number);
+  return hour! + minute! / 60;
+}
+
+export function resolveTurnPacing(input: {
+  nowMs: number; timeZone: string; hoursToExam: number | null; consecutiveFailures: number;
+  carePaused: boolean; sameProblemStuckRounds: number; overriddenByLearner: boolean;
+}, question: string) {
+  const { sameProblemStuckRounds, overriddenByLearner, hoursToExam, consecutiveFailures, carePaused } = input;
+  const safetyFallbackReason = resolveHintRungSafetyFallback({
+    localHour: localHourAt(input.nowMs, input.timeZone), hoursToExam, consecutiveFailures, carePaused,
+    frictionSignalActive: sameProblemStuckRounds >= 2,
+  });
+  return deriveDialoguePacingMode(
+    { safetyFallbackReason, overriddenByLearner },
+    { frustrationCue: question, sameProblemStuckRounds },
+    question.startsWith('【好奇心旷野】') || isHypothesisBoundaryQuestion(question),
+  );
 }

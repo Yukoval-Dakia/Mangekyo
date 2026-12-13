@@ -13,6 +13,7 @@ import type { TurnFactWitness, TurnSlotInput, TurnTrackedReply, TurnWorkspaceWit
 type McpGrant = { readonly id: string; readonly url: string; readonly allowedTools: string[] };
 export type GuardableTurn = {
   readonly caseId: string;
+  readonly currentObject?: { readonly basisDigest: string } | undefined;
   readonly turnOnly?: true;
   readonly sessionId: string;
   readonly parentId?: string | null | undefined;
@@ -365,6 +366,16 @@ export async function walkCompanionHistory<
   },
 ) {
   const { submission, settings, grants, preference, memoryId, learningMemoryDigest, slotType } = params;
+  const hintHistory: CompanionMessage[] = [];
+  const pendingHint: CompanionMessage[] = [];
+  let hintFocus = submission.currentObject?.basisDigest;
+  let hintOpen = true;
+  const closeHintChain = () => {
+    if (!hintOpen) return;
+    if (pendingHint.length) hintHistory.unshift(...pendingHint);
+    pendingHint.length = 0;
+    hintOpen = false;
+  };
   let historyNotice = '',
     previousId = submission.parentId,
     historyTokens = 0;
@@ -424,6 +435,7 @@ export async function walkCompanionHistory<
     }
     const { value: response, manifest } = reply;
     if (response.carePause || evaluateCrisisSupport(previous.answer)) {
+      closeHintChain();
       retain.splice(priorRetainIndex, 1);
       previousId = previous.parentId;
       continue;
@@ -433,6 +445,7 @@ export async function walkCompanionHistory<
       break;
     }
     if (response.action === 'memory_claim') {
+      closeHintChain();
       previousId = previous.parentId;
       continue;
     }
@@ -482,8 +495,23 @@ export async function walkCompanionHistory<
     for (const input of previousInputs) {
       if (input.kind === 'slot' && input.slotType === slotType && input.mode === 'following') coveredReplies.add(input.derivationId);
     }
-    messages.unshift({ role: 'user', content: previous.answer }, { role: 'assistant', content: response.message });
+    const request: CompanionMessage = { role: 'user', content: previous.answer };
+    // A follow-up need not reattach the object. Buffer unattached turns until an earlier focus confirms or resets them.
+    if (hintOpen) {
+      const priorFocus = previous.currentObject?.basisDigest;
+      if (!priorFocus) pendingHint.unshift(request);
+      else if (!hintFocus || priorFocus === hintFocus) {
+        hintFocus = priorFocus;
+        hintHistory.unshift(request, ...pendingHint);
+        pendingHint.length = 0;
+      } else {
+        pendingHint.length = 0;
+        hintOpen = false;
+      }
+    }
+    messages.unshift(request, { role: 'assistant', content: response.message });
     previousId = previous.parentId;
   }
-  return { messages, historyNotice, retain, priorBasis };
+  closeHintChain();
+  return { messages, historyNotice, retain, priorBasis, hintHistory };
 }

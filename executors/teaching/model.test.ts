@@ -65,6 +65,7 @@ it('streams only public companion content before completion and forbids claiming
     { role: 'system', content: expect.stringContaining('学习同伴') },
     { role: 'system', content: expect.stringMatching(/未挂载任何长期记忆或教材写入工具[\s\S]*绝不能声称/) },
     { role: 'user', content: expect.stringContaining('公开题面。') }, { role: 'user', content: '昨天的问题' }, { role: 'user', content: '为什么？' },
+    { role: 'user', content: expect.stringMatching(/四拍[\s\S]*当前日期/) },
   ] });
 });
 

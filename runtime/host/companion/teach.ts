@@ -76,10 +76,12 @@ type TeachFeedback = {
   readonly writes?: readonly unknown[]; readonly workspaceBasis?: readonly { id: string }[];
   readonly carePause?: unknown; readonly [key: string]: unknown;
 };
-type CarePausePort = { readonly paused?: ((tx: ReadTransaction) => Promise<boolean>) | undefined };
+async function readPaused(tx: ReadTransaction, id: string, port?: { paused?: (tx: ReadTransaction) => Promise<boolean> }) {
+  return port?.paused ? port.paused(tx) : (await readCarePause(storageRead(tx), factId(id))).active;
+}
 export type TeachingCraftHostInput = {
   readonly slotKey: string; readonly sessionId: string; readonly classroom: boolean;
-  readonly referenceIds: readonly string[]; readonly carePause?: CarePausePort | undefined;
+  readonly referenceIds: readonly string[]; readonly carePaused?: boolean | undefined;
   readonly carePauseId: string; readonly classroomId: string; readonly historyLength: number;
   readonly hasCurrentObject: boolean; readonly hasContextMaterial: boolean;
   readonly hasJitRefusal: boolean; readonly hasJitEvidence: boolean;
@@ -206,9 +208,7 @@ async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly str
 
 export async function loadTeachingCraft(tx: ReadTransaction, input: TeachingCraftHostInput): Promise<TeachingCraftSignals> {
   const now = Date.now();
-  const carePaused = input.carePause?.paused
-    ? await input.carePause.paused(tx)
-    : (await readCarePause(storageRead(tx), factId(input.carePauseId))).active;
+  const carePaused = input.carePaused ?? await readPaused(tx, input.carePauseId);
   const mayStartCold = input.historyLength === 0 && !input.hasCurrentObject && !input.hasContextMaterial && !input.hasJitEvidence;
   const [sealed, refusal, returned, noHistory, studyMethodTemplate, evidence] = await Promise.all([
     sealedAssessment(tx, input.referenceIds, { includeClassroom: false, filterUlids: false }),
@@ -489,6 +489,9 @@ export async function teach(
         return packet;
       };
 
+      const carePauseId = factId(stableId('care-pause', studioLearner));
+      let carePaused: boolean | undefined;
+      const pausedForTurn = async (tx: ReadTransaction) => carePaused ??= await readPaused(tx, carePauseId, carePause);
       feedback = await executeCompanionTurn(
         {
           slotKey, slotType, submission, learningV1, ...(memoryTurn && { memoryTurn }), ledger,
@@ -561,8 +564,7 @@ export async function teach(
             const context = await host.snapshot(async tx => {
               const pacing = !classroom || classroom.mode === 'chat' ? {
                 sameProblemStuckRounds: sameProblemStuckRounds(slotKey, submission.parentId),
-                carePaused: carePause?.paused ? await carePause.paused(tx)
-                  : (await readCarePause(storageRead(tx), factId(stableId('care-pause', studioLearner)))).active,
+                carePaused: await pausedForTurn(tx),
               } : undefined;
               return createLearnerContextAssembler(tx, {
                 ...(pacing && { pacing }),
@@ -582,10 +584,10 @@ export async function teach(
             return context;
           },
           loadTeachingCraft: context =>
-            host.snapshot(tx =>
+            host.snapshot(async tx =>
               loadTeachingCraft(tx, {
-                ...context, slotKey, sessionId: submission.sessionId, classroom: Boolean(submission.classroom), carePause,
-                carePauseId: factId(stableId('care-pause', studioLearner)),
+                ...context, slotKey, sessionId: submission.sessionId, classroom: Boolean(submission.classroom),
+                carePauseId, carePaused: await pausedForTurn(tx),
                 classroomId: factId(stableId('classroom', submission.sessionId)),
                 referenceIds: [
                   ...new Set(

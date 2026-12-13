@@ -132,6 +132,11 @@
   }
   .mn-mirror-side.is-now { background: var(--secondary-container); color: var(--on-secondary-container); }
   .mn-mirror-side p { margin: 0; line-height: var(--type-body-leading); }
+  .mn-anthology, .mn-anthology-quarter { display: grid; gap: 12px; }
+  .mn-anthology-quarter-label { font-size: var(--type-body-sm); color: var(--on-surface-variant); margin: 0; font-weight: 640; }
+  .mn-anthology-entry .mn-keypoint-actions { justify-content: flex-end; }
+  .mn-anthology-entry .mn-mirror-side { overflow-wrap: anywhere; }
+  .mn-anthology-entry .mn-mirror-side a { font-size: var(--type-body-sm); color: inherit; }
   .mn-meta-strip, .mn-rebut-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .mn-rebut-bar { padding-top: 6px; border-top: 1px dashed var(--outline-variant); }
   .mn-tag.is-warn { background: var(--tertiary-container); color: var(--on-tertiary-container); }

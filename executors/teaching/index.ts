@@ -7,6 +7,7 @@ export {
 export {
   composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, composeCompanionSystemPrompt,
   createTeachingSkillRegistry, DEFAULT_TEACHING_SKILL_REGISTRY, inferTeachingCraftSignals, renderStudyMethodSkill,
+  resolveHintRung, type HintRung, type RestraintBudget,
   resolveProactivityMode, selectTeachingSkills, TEACHING_SKILLS, MAINTENANCE_ASSET_TEMPLATES,
   type CompanionPromptInput, type MaintenanceAssetTemplate, type MaintenanceAssetTemplateId,
   type ProactivityMode, type TeachingCraftInferenceInput, type TeachingCraftSignals,

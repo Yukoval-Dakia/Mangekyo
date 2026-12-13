@@ -95,6 +95,11 @@ export function detectSafetyFallback(guard: AutonomyGuardState): SafetyFallbackR
   return null;
 }
 
+/** Hint pacing follows the same guard precedence as autonomy readiness. */
+export function resolveHintRungSafetyFallback(guard: AutonomyGuardState) {
+  return detectSafetyFallback(guard);
+}
+
 /** Implicit read-only per-domain autonomy readiness derivation with automatic safety fallbacks. */
 export function deriveAutonomyReadiness(
   stats: DomainAutonomyStats,

@@ -23,7 +23,7 @@ export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
     const { json, get, post, put, pendingStatus, getOne, putOne, postOne } = kit;
     get('/api/ai/activity', () => transparency.aiActivity());
     get('/api/knowledge/graph', (_p, url) => transparency.knowledgeGraph(url.searchParams));
-    get('/api/memory/overview', () => transparency.memoryOverview());
+    get('/api/memory/overview', (_p, url) => transparency.memoryOverview(url.searchParams));
     if (deps.includeExamForecast !== false) get('/api/plan/exam-forecast', () => transparency.examForecast());
     get('/api/research/settings', () => research.read());
     put('/api/research/settings', input => research.configure(input));

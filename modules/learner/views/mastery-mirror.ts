@@ -1,3 +1,4 @@
+import { stableId } from '@mangekyo/kernel';
 import { compareId, DAY_MS } from './mastery.ts';
 
 export type MirrorPastWitness = {
@@ -49,7 +50,7 @@ export function sanitizeMirrorText(input: string): string {
     .trim();
 }
 
-function matchWitnesses(previous: readonly MirrorPastWitness[], current: readonly MirrorPresentWitness[], nowMs: number) {
+function earliestByConcept(previous: readonly MirrorPastWitness[], nowMs: number) {
   const earliestPast = new Map<string, { witness: MirrorPastWitness; ms: number; excerpt: string }>();
   for (const past of previous) {
     const ms = Date.parse(past.occurredAt);
@@ -61,6 +62,11 @@ function matchWitnesses(previous: readonly MirrorPastWitness[], current: readonl
     }
   }
 
+  return earliestPast;
+}
+
+function matchWitnesses(previous: readonly MirrorPastWitness[], current: readonly MirrorPresentWitness[], nowMs: number) {
+  const earliestPast = earliestByConcept(previous, nowMs);
   let reason: Extract<MasteryMirrorResult, { status: 'no_eligible_pair' }>['reason'] = 'missing_witness';
   let best: {
     past: MirrorPastWitness; present: MirrorPresentWitness; presentMs: number; spanMs: number;
@@ -129,4 +135,116 @@ export function projectQuietMasteryMirror(input: {
       toneVerified: true,
     },
   };
+}
+
+type AnthologyAccess = {
+  readonly privacyScope?: 'standard' | 'save_only' | 'turn_only' | 'ephemeral_24h';
+  readonly teachingAllowed?: boolean;
+};
+export type AnthologyPastWitness = MirrorPastWitness & AnthologyAccess;
+export type AnthologyPresentWitness = MirrorPresentWitness & AnthologyAccess & {
+  readonly breakthrough?: 'inhibited_under_load' | 'independent';
+};
+type AnthologySide = { workRefId: string; occurredAt: string; monthLabel: string; href?: string };
+type AnthologyPin = { text: string; href?: string };
+type AnthologyPlaybook = { id: string; strategyId: string };
+export type ThresholdAnthologyEntry = {
+  id: string; conceptId: string; conceptTitle: string; quarterKey: string; quarterLabel: string;
+  past: AnthologySide & { stuckExcerpt: string };
+  present: AnthologySide & { excerpt: string; kind: 'independent' | 'inhibited_under_load' };
+  pin: AnthologyPin | null;
+  playbook: AnthologyPlaybook | null;
+  note: string | null;
+  toneVerified: true;
+};
+type AnthologyQuarter = { key: string; label: string; entries: ThresholdAnthologyEntry[] };
+export type ThresholdAnthology = { asOf: string; quarters: AnthologyQuarter[]; totalEntries: number };
+export type AnthologyInput = {
+  readonly pastWitnesses: readonly AnthologyPastWitness[];
+  readonly presentWitnesses: readonly AnthologyPresentWitness[];
+  readonly nowIso: string;
+  readonly pins?: readonly (AnthologyAccess & AnthologyPin & { conceptId: string })[];
+  readonly playbooks?: readonly (AnthologyAccess & AnthologyPlaybook & { conceptId: string; verified: boolean })[];
+  readonly notes?: readonly (AnthologyAccess & { entryId: string; text: string; recordedAt: string })[];
+  readonly dismissedIds?: readonly string[];
+};
+
+const quarterMs = 90 * DAY_MS;
+const allowed = (w: AnthologyAccess) =>
+  w.teachingAllowed !== false && (w.privacyScope === undefined || w.privacyScope === 'standard');
+
+function anthologySide(w: MirrorPastWitness | MirrorPresentWitness): AnthologySide {
+  return {
+    workRefId: w.workRefId, occurredAt: w.occurredAt, monthLabel: `${new Date(w.occurredAt).getUTCMonth() + 1} 月`,
+    ...(w.href ? { href: w.href } : {}),
+  };
+}
+
+function anthologyExtras(input: AnthologyInput) {
+  const pins = new Map<string, AnthologyPin>();
+  for (const pin of input.pins ?? []) {
+    const text = sanitizeMirrorText(pin.text);
+    if (allowed(pin) && text && !pins.has(pin.conceptId)) pins.set(pin.conceptId, { text, ...(pin.href ? { href: pin.href } : {}) });
+  }
+  const playbooks = new Map<string, AnthologyPlaybook>();
+  for (const pb of input.playbooks ?? []) {
+    const strategyId = sanitizeMirrorText(pb.strategyId);
+    if (allowed(pb) && pb.verified && strategyId && !playbooks.has(pb.conceptId)) {
+      playbooks.set(pb.conceptId, { id: pb.id, strategyId });
+    }
+  }
+  const notes = new Map<string, string>();
+  for (const note of [...(input.notes ?? [])].sort((a, b) => compareId(b.recordedAt, a.recordedAt))) {
+    const text = sanitizeMirrorText(note.text);
+    if (allowed(note) && text && !notes.has(note.entryId)) notes.set(note.entryId, text);
+  }
+  return { pins, playbooks, notes };
+}
+
+// 以 UTC epoch 为固定起点。先按新见证时间排序，季度与条目都按时间倒序，收起后不占名额。
+export function projectThresholdAnthology(input: AnthologyInput): ThresholdAnthology {
+  const nowMs = Date.parse(input.nowIso);
+  const empty = { asOf: input.nowIso, quarters: [], totalEntries: 0 };
+  if (!Number.isFinite(nowMs)) return empty;
+  const previous = earliestByConcept(input.pastWitnesses.filter(allowed), nowMs);
+  if (!previous.size) return empty;
+  const { pins, playbooks, notes } = anthologyExtras(input);
+  const excluded = new Set(input.dismissedIds);
+  const quarters = new Map<number, AnthologyQuarter>();
+  const current = input.presentWitnesses.filter(allowed)
+    .map(w => ({ w, ms: Date.parse(w.occurredAt) }))
+    .filter(({ ms }) => Number.isFinite(ms) && ms <= nowMs)
+    .sort((a, b) => b.ms - a.ms || compareId(a.w.conceptId, b.w.conceptId) || compareId(a.w.workRefId, b.w.workRefId));
+  let totalEntries = 0;
+  for (const { w, ms } of current) {
+    const { conceptId } = w;
+    const past = previous.get(conceptId);
+    if (!past || past.witness.workRefId === w.workRefId || ms <= past.ms) continue;
+    const inhibited = w.breakthrough === 'inhibited_under_load';
+    if (!inhibited && (!w.unprompted || ms - past.ms < 21 * DAY_MS)) continue;
+    const excerpt = sanitizeMirrorText(w.independentStepExcerpt);
+    const start = Math.floor(ms / quarterMs) * quarterMs;
+    if (!excerpt || (quarters.get(start)?.entries.length ?? 0) >= 5) continue;
+    const id = `anthology:${stableId(conceptId, past.witness.workRefId, w.workRefId)}`;
+    if (excluded.has(id)) continue;
+    excluded.add(id);
+    const quarter: AnthologyQuarter = quarters.get(start) ?? {
+      key: String(start / quarterMs), label: `${dateLabel(start)} – ${dateLabel(start + quarterMs - 1)}`, entries: [],
+    };
+    quarter.entries.push({
+      id, conceptId, conceptTitle: sanitizeMirrorText(past.witness.conceptTitle) || conceptId,
+      quarterKey: quarter.key, quarterLabel: quarter.label, toneVerified: true,
+      past: { ...anthologySide(past.witness), stuckExcerpt: past.excerpt },
+      present: { ...anthologySide(w), excerpt, kind: inhibited ? 'inhibited_under_load' : 'independent' },
+      pin: pins.get(conceptId) ?? null, playbook: playbooks.get(conceptId) ?? null, note: notes.get(id) ?? null,
+    });
+    quarters.set(start, quarter);
+    totalEntries++;
+  }
+  return { asOf: input.nowIso, quarters: [...quarters.values()], totalEntries };
+}
+
+function dateLabel(ms: number) {
+  const d = new Date(ms);
+  return `${d.getUTCFullYear()} 年 ${d.getUTCMonth() + 1} 月 ${d.getUTCDate()} 日`;
 }

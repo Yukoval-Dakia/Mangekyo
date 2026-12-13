@@ -71,11 +71,13 @@ it('renders study method skills safely and preserves companion prompt constituti
   const requests = watchFetch().mockImplementation(async () => Response.json({ model: providerModel, choices: [{ message: { content: '好的。' } }] }));
   expect((await runCompanionTurn('为什么？', [], undefined, { ...deps, teachingCraft: { sealedAssessment: true } })).message).toBe('好的。');
   const msgs = bodyOf(requests.mock.calls[0]?.[1]).messages;
-  expect(msgs[0].content).toMatch(/学习同伴[\s\S]*静默收敛/);
+  expect(msgs[0].content).toContain('学习同伴');
+  expect(msgs.at(-1).content).toContain('静默收敛');
   expect(msgs[0].content).not.toContain('教学技能·');
+  expect(msgs.at(-1).content).not.toContain('教学技能·');
   expect(msgs[1].content).toContain('未挂载任何长期记忆或教材写入工具');
   await runCompanionTurn('为什么？', [], '公开题面。', deps);
-  expect(bodyOf(requests.mock.calls[1]?.[1]).messages[0].content).toContain('四拍');
+  expect(bodyOf(requests.mock.calls[1]?.[1]).messages.at(-1).content).toContain('四拍');
 });
 
 it('enforces JIT bridge budget, living-asset playbooks, low-entropy craft, and Generative UI role split', () => {
@@ -130,7 +132,8 @@ it('wakes all 6 advanced teaching crafts dynamically via production buildCompani
     reason: 'relapsed_under_load',
   };
   const sys0 = (q: string, extra?: Partial<Parameters<typeof buildCompanionTurnMessages>[3]>) =>
-    String(buildCompanionTurnMessages(q, [{ role: 'user', content: '上一轮' }], '材料', { ...deps, ...extra }, false)[0]?.content);
+    buildCompanionTurnMessages(q, [{ role: 'user', content: '上一轮' }], '材料', { ...deps, ...extra }, false)
+      .find(m => m.role === 'system' && m.cache === 'dynamic')?.content;
 
   const surgery = sys0('为什么匀速直线运动不需要外力维持？', {
     teachingCraft: { hasCompetingModel: true, conceptualSurgery: { conceptTitle: '牛顿第一定律', competition } },

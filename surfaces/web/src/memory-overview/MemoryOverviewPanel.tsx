@@ -9,9 +9,11 @@ import { Banner, Button, Chip, ConnectedGroup, LoadingIndicator, SideSheet, Surf
 import { GoalsPrefsSection } from './GoalsPrefsSection';
 import { KeypointsPreviewCard } from './KeypointsPreviewCard';
 import {
-  memoryOverviewDefaults, postGardeningUndo, postMasteredMute, postMemoryHold, runActionSpec, summarizeCalibrationScorecard,
+  memoryOverviewDefaults, memoryOverviewPath, postGardeningUndo, postMasteredMute, postMemoryHold, runActionSpec,
+  summarizeCalibrationScorecard,
 } from './memory-overview-data';
 import { memoryReturnHref, ThreadCardsSection } from './ThreadCardsSection';
+import { ThresholdAnthologySection } from './ThresholdAnthologySection';
 import type {
   CalibrationSummary, ExamDecayView, GardeningHealth, GardeningRecentItem, MemoryActionSpec, MemoryNetworkView,
   MemoryOverviewPanelProps, MemoryOverviewState, MetacognitivePatternsView, QuietMasteryMirrorView,
@@ -315,7 +317,7 @@ export function MemoryOverviewPanel({
     if (initialOverview) return;
     let cancelled = false;
     setState(prev => (prev.status === 'ready' ? prev : { status: 'loading' }));
-    fetchJson('/memory/overview')
+    fetchJson(memoryOverviewPath('/memory/overview'))
       .then(data => { if (!cancelled) setState({ status: 'ready', data }); })
       .catch(err => {
         if (cancelled) return;
@@ -451,6 +453,7 @@ export function MemoryOverviewPanel({
         <>
           <CalibrationScorecardCard report={comparisons} calibration={state.data.calibration} />
           <QuietMasteryMirrorCard mirror={state.data.quietMasteryMirror} onNavigate={onNavigate} />
+          <ThresholdAnthologySection anthology={state.data.thresholdAnthology} onNavigate={onNavigate} onChanged={changed} />
         </>
       )}
 
