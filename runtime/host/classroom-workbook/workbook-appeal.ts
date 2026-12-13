@@ -233,7 +233,7 @@ export function openWorkbookAppealHost(
       const submission = frozenWorkbookSubmission(release, attemptRef, attempt.answers, attempt.questionAttachments);
       const isSandbox = rule.criteria.some(isCodeTestSuiteCriterion);
       if (isSandbox && !options.runCodeSandbox)
-        return { verdict: 'pending', feedback: '当前未配置代码沙箱，暂无法按原规则重新运行测试。', model: 'code-sandbox' };
+        return { verdict: 'pending', feedback: '暂时无法运行代码，稍后再申请复核吧。', model: 'code-sandbox' };
       const outcomes = [];
       for (const criterion of rule.criteria)
         outcomes.push(
@@ -247,13 +247,13 @@ export function openWorkbookAppealHost(
         return {
           verdict: 'pending',
           model,
-          feedback: isSandbox ? '代码沙箱重跑未产出完整可核验得分。' : '冻结评分标准所需的作答证据仍不足。',
+          feedback: isSandbox ? '重新运行后仍缺少部分测试结果，暂时无法评分。' : '目前的作答信息还不够完整，暂时没法重新判定。',
         };
       return {
         verdict: verdictFromScore(score),
         score,
         model,
-        feedback: `${isSandbox ? '已按原卷冻结代码测试套件重新在沙箱运行' : '按原卷冻结规则逐项重新核验'}，得分 ${score.earned} / ${score.maximum}。`,
+        feedback: `${isSandbox ? '已重新运行原卷的代码测试' : '已按原卷要求逐项复核'}，得分 ${score.earned} / ${score.maximum}。`,
       };
     }
     if (
@@ -325,7 +325,7 @@ export function openWorkbookAppealHost(
           authorize,
           { manifest: basis.manifest },
         );
-        if (effect.kind !== 'done' || typeof effect.result !== 'string') throw new hc.RequestError(503, '复核回执待核对。');
+        if (effect.kind !== 'done' || typeof effect.result !== 'string') throw new hc.RequestError(503, '还不能确认复核结果，请稍后查看。');
         return effect.result;
       },
     }).catch(error => ({ pending: error instanceof hc.RequestError ? error.message : '本次未取得可核对的模型评阅，申诉待复核。' }));
@@ -549,7 +549,7 @@ export function openWorkbookAppealHost(
       ),
     async runPublicSample(paperId: string, itemId: string, body: Record<string, unknown>) {
       const answer = typeof body.answer === 'string' ? body.answer : '';
-      if (!answer.trim()) fail(400, '请先编写代码或填写模板槽位后再试跑。');
+      if (!answer.trim()) fail(400, '请先写好代码或填完空缺处，再试跑。');
       const pid = hc.endpointFactId(paperId, '试卷标识', 'paperId');
       const opened = await host.snapshot(async tx => {
         const fact = await optionalFact(host.read(tx, 'storage'), pid);
@@ -557,17 +557,17 @@ export function openWorkbookAppealHost(
         const paper = workbookPaper(fact.value);
         const rule = releaseItemOf(paper, itemId);
         const criterion = rule?.criteria.find(isCodeTestSuiteCriterion);
-        if (!paper.assessmentRelease || !rule || !criterion) return fail(404, '该题未配置代码测试套件。');
+        if (!paper.assessmentRelease || !rule || !criterion) return fail(404, '这道题还没有代码测试。');
         return { rev: fact.ref.rev, release: paper.assessmentRelease, rule, criterion };
       });
       const publicCriterion = publicSandboxCriterion(opened.criterion);
       const publicCaseCount = publicCriterion.parameters.cases.length;
-      if (!publicCaseCount) return { available: true, publicCaseCount, message: '本题暂无公开样例，交卷后将在沙箱自动评测。' };
+      if (!publicCaseCount) return { available: true, publicCaseCount, message: '这道题没有公开样例，交卷后会自动测试。' };
       if (!options.runCodeSandbox) {
         return {
           available: false,
           publicCaseCount,
-          message: '当前未配置隔离代码沙箱执行器，暂无法在交卷前试跑公开样例。',
+          message: '暂时无法运行代码，交卷前不能试跑公开样例。',
         };
       }
       const submission = hc.parseRequest(

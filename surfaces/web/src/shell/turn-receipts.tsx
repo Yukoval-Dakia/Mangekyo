@@ -15,7 +15,7 @@ export function CompanionWriteReceipt({ item }: { item: NonNullable<Turn['writes
   if (saved.status === 'withdrawn' || action === 'withdrawn') return <li role="status">{label}已撤回</li>;
   const changed = question ? '题目或依据已变更，无法撤回。' : `${label}已更新，无法撤回先前记录。`;
   if (saved.status === 'changed' || action === 'changed') return <li role="status">{changed}</li>;
-  if (saved.status !== 'saved' || !saved.undo_token || action === 'missing') return <li role="status">撤回凭据已失效。</li>;
+  if (saved.status !== 'saved' || !saved.undo_token || action === 'missing') return <li role="status">这条改动已超过可撤回时间。</li>;
   const token = saved.undo_token;
   async function withdraw() {
     if (action === 'pending') return;
@@ -32,7 +32,7 @@ export function CompanionWriteReceipt({ item }: { item: NonNullable<Turn['writes
         }
         if (error instanceof ApiError && error.status === 404) {
           setAction('missing');
-          return '撤回凭据已失效。';
+          return '这条改动已超过可撤回时间。';
         }
         setAction('idle');
         setProblem('暂时无法确认撤回结果，可以再试一次。');

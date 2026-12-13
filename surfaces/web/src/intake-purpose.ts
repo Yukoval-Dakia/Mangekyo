@@ -5,9 +5,9 @@ const PURPOSE_STORAGE_KEY = 'today-v2:intake-default-purpose';
 export type IntakePurpose = NonNullable<IntakeMetadata['purposePreset']> | 'ephemeral_24h';
 export const purposePresets = {
   save_only: { label: '只我自己存着', privacy: '不给教研团读；原件仅本人可回看，不进入识别、教学或后台研究。' },
-  learning: { label: '交给教研团一起学', privacy: '允许识别、教学、索引及获准的研究。' },
+  learning: { label: '交给教研团一起学', privacy: '允许识别内容、用于教学和搜索，以及你授权的研究。' },
   turn_only: { label: '只聊这一轮', privacy: '本人可回看，绝不进后续上下文、检索、摘要、记忆、画像或备课。' },
-  ephemeral_24h: { label: '阅后即焚（≤24h）', privacy: '独立加密临时载荷，用完、取消或最晚 24 小时自动粉碎，不进长期历史。' },
+  ephemeral_24h: { label: '阅后即焚（≤24h）', privacy: '加密暂存，用完、取消或 24 小时后自动删除，不留历史记录。' },
 } satisfies Record<IntakePurpose, {label: string; privacy: string}>;
 export const purposeChoices = Object.keys(purposePresets) as IntakePurpose[];
 export const isTransientPurpose = (purpose: IntakePurpose) => purpose === 'turn_only' || purpose === 'ephemeral_24h';

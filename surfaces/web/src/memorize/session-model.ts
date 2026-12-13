@@ -95,7 +95,7 @@ export function summarizeTodayMemorize(overview: Overview | undefined, hasSchedu
       count, minutes, href: `/memorize/session?deck=${encodeURIComponent(deck.id)}&from=/today`,
       chipLabel: isCardDeck ? '记忆卡' : '词书复习',
       focusTitle: `复习「${deck.title}」· ${count} ${isCardDeck ? '张' : '词'}`,
-      focusWhy: isCardDeck ? `已加入今日编排，共 ${count} 张到期记忆卡待核对。` : `已加入今日编排，共 ${count} 个词条待复习。`,
+      focusWhy: isCardDeck ? `已加入今天的复习，共 ${count} 张到期记忆卡待核对。` : `已加入今天的复习，共 ${count} 个词条待复习。`,
       rowTitle: deck.title, rowWhy: `${count} ${isCardDeck ? '张记忆卡' : '词'}待复习，约 ${minutes} 分钟，趁遗忘前过一遍。`,
     };
   }
@@ -103,7 +103,7 @@ export function summarizeTodayMemorize(overview: Overview | undefined, hasSchedu
   return {
     count, minutes, href: '/memorize/session?plan=today&from=/today', chipLabel: hasQa ? '记忆复习' : '词句复习',
     focusTitle: hasQa ? `复习 ${count} 张今日到期记忆卡` : `复习 ${count} 条今日待背词句`,
-    focusWhy: hasQa ? '包含已加入今日编排的到期记忆卡，趁遗忘前过一遍。' : '这批词句快到遗忘点，顺手过一遍最省力。',
+    focusWhy: hasQa ? '包含已加入今天的复习的到期记忆卡，趁遗忘前过一遍。' : '这批词句该复习了，现在顺手过一遍吧。',
     rowTitle: hasQa ? '今日记忆卡复习' : '今日词句复习',
     rowWhy: `${count} ${hasQa ? '张待核对' : '条待回看'}，约 ${minutes} 分钟，趁遗忘前过一遍。`,
   };

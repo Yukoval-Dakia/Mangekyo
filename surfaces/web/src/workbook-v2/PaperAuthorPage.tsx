@@ -20,7 +20,7 @@ type PaperEditorDraft = { requestId: string; title: string; materialId: string |
 const QUESTION_KINDS: readonly [EditorQuestion['kind'], string, string][] = [
   ['numeric', '数值（带容差）', '添加数值题'],
   ['exact', '精确答案', '添加精确题'],
-  ['rubric', '评分标准', '添加评分标准题'],
+  ['rubric', '主观题', '添加主观题'],
 ];
 const NUMERIC_FIELDS = [
   ['答案', 'answer', 'decimal', undefined],
@@ -85,7 +85,7 @@ function serializeQuestion(q: EditorQuestion, idx: number) {
     return { kind: 'numeric', ...base, answer, tolerance, unit: q.unit.trim() || null };
   }
   if (q.kind === 'rubric') {
-    if (!q.rubric.trim()) throw new Error(`第 ${idx + 1} 题需要评分标准。`);
+    if (!q.rubric.trim()) throw new Error(`第 ${idx + 1} 题还需要填写参考要点。`);
     return { kind: 'rubric', ...base, rubric: q.rubric };
   }
   const answers = q.sourceQuestionRef ? [q.answerLines] : q.answerLines.split('\n').map(l => l.trim()).filter(Boolean);
@@ -181,7 +181,7 @@ export function PaperAuthorPage({ materials, onNavigate }: { materials: Material
               来源将保存为链接：<a href={`/materials/saved/${encodeURIComponent(draft.materialId)}`}>打开原文</a>
             </p>
           )}
-          <p className="field-help">数值题按容差判断；精确题按文字比对；评分标准题可在交卷后按标准请模型批改。</p>
+          <p className="field-help">数值题允许一定误差，精确题逐字核对。主观题交卷后可以点「批改」。</p>
         </section>
         <section className="workbook-editor-block">
           <div className="subhead"><h2>题目</h2><span className="workbook-count">{draft.questions.length} 题</span></div>
@@ -235,7 +235,7 @@ export function PaperAuthorPage({ materials, onNavigate }: { materials: Material
                     ))}
                   </div>
                 ) : question.kind === 'rubric' ? (
-                  <Field label="评分标准">
+                  <Field label="参考要点">
                     <textarea disabled={locked} maxLength={8000} required rows={5} value={question.rubric}
                       onChange={e => updateQuestion(index, { rubric: e.target.value })} />
                   </Field>

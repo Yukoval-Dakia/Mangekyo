@@ -184,7 +184,7 @@ export const QuestionMetaGardenSkill: StructuredSkillSpec<QuestionMetaGardenInpu
   ],
   parse(extracted, _raw, input) {
     const draft = sanitizeGardenDraft(extracted, input);
-    if (!draft) throw new AuthoringError('model_failed', '模型园艺回复未产出任何有效元信息。');
+    if (!draft) throw new AuthoringError('model_failed', '还没能整理出这道题的相关信息。');
     return draft;
   },
 };

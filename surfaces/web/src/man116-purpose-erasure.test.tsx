@@ -216,7 +216,7 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     await clickElement(submit);
     await flushMicrotasks(12);
     expect(field.value).toBe('只讨论这一步');
-    expect(view.container.textContent).toContain('回执与本次交入不符');
+    expect(view.container.textContent).toContain('还不能确认这次交入是否成功');
     await clickElement(submit);
     await flushMicrotasks(12);
     const uploads = fetchLog.filter(call => call.url.endsWith('/api/intake'));
@@ -290,7 +290,7 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     const dialog = await openDialog(view);
     const lines = [...dialog.querySelectorAll('.erasure-consequences li')].map(li => li.textContent);
     expect(lines).toEqual([
-      '清除原件、修订、错因和检索索引，防止它们从备份中恢复。',
+      '删除原件、历史版本和相关错因，从搜索结果中移除，并防止从备份恢复。',
       '不影响无关记录。已发给外部模型的请求无法撤回。',
       '确认后不可撤销。',
     ]);
@@ -383,20 +383,20 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     reply = () => new Promise<Response>(() => {});
     const view = await mountComponent(createElement(ErasureProgress, { id: MATERIAL, initial: intent, start: true, onReset() {} }));
     expect(steps(view.container)).toEqual([
-      ['waiting', '等待确认：阻断读取'], ['waiting', '等待确认：清除原件、派生与索引载荷'], ['waiting', '等待确认：写入防复活凭据'],
+      ['waiting', '等待确认：停止访问原件'], ['waiting', '等待确认：清理原件和相关记录'], ['waiting', '等待确认：防止原件从备份恢复'],
     ]);
     expect(view.container.textContent).not.toContain('✓');
     await view.unmount();
   });
 
-  it('回执：服务端回执 original=pending 时 ② 保持待核对并给出「以原请求继续核对」', async () => {
+  it('回执：服务端回执 original=pending 时 ② 保持待核对并给出「继续核对删除进度」', async () => {
     reply = () => json(receiptPending);
     const view = await mountComponent(createElement(ErasureProgress, { id: MATERIAL, initial: intent, start: true, onReset() {} }));
     await flushMicrotasks(12);
     expect(steps(view.container)).toEqual([
-      ['done', '已推进访问代次阻断读取'], ['pending', '待重试：清除原件、派生与索引载荷'], ['done', '已落无正文防复活凭据'],
+      ['done', '已停止访问原件'], ['pending', '待重试：清理原件和相关记录'], ['done', '已设置为不从备份恢复'],
     ]);
-    expect(view.container.textContent).toContain('以原请求继续核对');
+    expect(view.container.textContent).toContain('继续核对删除进度');
     await view.unmount();
   });
 
@@ -426,9 +426,9 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     const view = await mountComponent(createElement(ErasureProgress, { id: MATERIAL, initial: intent, start: true, onReset() {} }));
     await flushMicrotasks(12);
     expect(steps(view.container)).toEqual([
-      ['done', '已推进访问代次阻断读取'], ['done', '已清除派生与索引载荷'], ['done', '已落无正文防复活凭据'],
+      ['done', '已停止访问原件'], ['done', '已清理原件和相关记录'], ['done', '已设置为不从备份恢复'],
     ]);
-    expect(view.container.textContent).not.toContain('以原请求继续核对');
+    expect(view.container.textContent).not.toContain('继续核对删除进度');
     expect(view.container.textContent).toContain('离线备份、其他设备与外部副本无法远端核实');
     const saved = JSON.parse(localStorage.getItem('mangekyo:erase-original:' + MATERIAL)!) as { receipt: typeof receiptDone };
     expect(saved.receipt).toMatchObject({ generation: '7', original: 'removed' });

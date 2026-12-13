@@ -20,20 +20,20 @@ export type DignityPivotAction = Readonly<{
 
 export const DIGNITY_PIVOT_ACTIONS: readonly DignityPivotAction[] = [
   {
-    id: 'lateral_angle', label: '换个生活/图像角度', hint: '零剧透类比或图像切入',
+    id: 'lateral_angle', label: '换个例子或画张图', hint: '用生活中的例子或图像启发思路',
     intent: 'companion_prompt', hintLevel: 'lateral_intuition', lateralChannel: 'life_analogy', deskLensSlot: 'companion',
   },
   {
-    id: 'one_step_scaffold', label: '只要这一步脚手架', hint: '只点拨当前卡步，不泄答案',
+    id: 'one_step_scaffold', label: '只提示这一步', hint: '只提示你卡住的这一步，不说答案',
     intent: 'companion_prompt', hintLevel: 'hint_l1', deskLensSlot: 'companion',
   },
-  { id: 'defer_for_later', label: '先跳过·稍后回看', hint: '无负担先保节奏，稍后再看', intent: 'defer' },
+  { id: 'defer_for_later', label: '先跳过', hint: '稍后再看这道题', intent: 'defer' },
   {
-    id: 'stoploss_retest', label: '止损看清思路·约明日复测', hint: '体面止损并约次日换参独立复测',
+    id: 'stoploss_retest', label: '看思路，明天再练', hint: '先看解题思路，明天再独立做一道类似的题',
     intent: 'companion_prompt', hintLevel: 'solution', deskLensSlot: 'companion',
   },
-  { id: 'teach_companion', label: '我来教同伴', hint: '启动四轮结构化费曼反驳协议', intent: 'feynman', deskLensSlot: 'companion' },
-  { id: 'pen_scratch', label: '手写草稿', hint: '打开触控笔/手写草稿层', intent: 'pen_scratch' },
+  { id: 'teach_companion', label: '我来教同伴', hint: '试着讲给同伴听，用四轮问答理清思路', intent: 'feynman', deskLensSlot: 'companion' },
+  { id: 'pen_scratch', label: '手写草稿', hint: '打开手写草稿', intent: 'pen_scratch' },
 ];
 
 export { buildFeynmanPhaseSteps } from '../feynman-ui';
@@ -71,7 +71,7 @@ export function classifyMicroProbeOutcome(input: {
     return {
       choice: 'careless_slip', rebuttalKind: 'careless_slip', inflatesMastery: false,
       suggestedByPacing: input.timeValueState === 'fast-slip',
-      summary: `已记为笔误/手滑：不把「${input.title}」当作概念盲区从零重讲，也不会虚增掌握度。`,
+      summary: `「${input.title}」已记为笔误，不会因此从头讲起或提高掌握度。`,
     };
   }
   const slot: 'backtrace' | 'companion' = input.hasBacktraceTarget ? 'backtrace' : 'companion';
@@ -79,8 +79,8 @@ export function classifyMicroProbeOutcome(input: {
     choice: 'concept_misconception', deskLensSlot: slot, inflatesMastery: false,
     suggestedByPacing: input.timeValueState === 'time-sink',
     summary: slot === 'backtrace'
-      ? `已标为概念偏差：已在右侧透镜打开「${input.title}」的历史对照与定向概念拆解（不自动改写掌握度）。`
-      : `已标为概念偏差：请右侧同伴围绕「${input.title}」做定向概念拆解（不自动改写掌握度）。`,
+      ? `可以对照「${input.title}」以前的做法，看看思路在哪里变了。掌握度不变。`
+      : `可以请同伴讲讲「${input.title}」里容易混淆的地方。掌握度不变。`,
   };
 }
 
@@ -141,14 +141,14 @@ export function DignityPivotBar({
     if (shouldOpenLens && action.deskLensSlot && typeof window !== 'undefined') {
       openDeskLens(action.deskLensSlot, !onPromptCompanion ? { title, prompt: promptText } : undefined);
     }
-    if (action.id === 'teach_companion') setNote('已切入四轮费曼反驳协议：讲清思路后经反例与独立题验证，不以讲解虚增掌握度。');
-    else if (action.id === 'stoploss_retest') setNote('已切换温和止损：先看清关键思路，明日安排换参独立复测。');
+    if (action.id === 'teach_companion') setNote('先讲讲你的思路，再一起看反例，最后独立做一道题。讲解不计入掌握度。');
+    else if (action.id === 'stoploss_retest') setNote('先看解题思路，明天再独立练一道同类题。');
   }
 
   return (
-    <section className={`wbv2-pivot-bar${compact ? ' is-compact' : ''}`} aria-label="尊严安全阀与学习切角">
+    <section className={`wbv2-pivot-bar${compact ? ' is-compact' : ''}`} aria-label="换种方式学习">
       <div className="wbv2-pivot-row">
-        <span className="wbv2-scaffold-label">换种方式推进</span>
+        <span className="wbv2-scaffold-label">换种方式试试</span>
         {actions.map(action => (
           <Chip key={action.id} tone={activeId === action.id ? 'sage' : 'neutral'} selected={activeId === action.id}
             onClick={() => void handleAction(action)}>
@@ -196,7 +196,7 @@ export function SlipMisconceptionMicroProbe({
     const outcome = classifyMicroProbeOutcome({ choice: 'careless_slip', title, timeValueState, tenSecondCheck });
     try {
       const submitted = await runOptimisticUndoAction({
-        pendingMessage: '正在保存手滑归因…',
+        pendingMessage: '正在记录这次笔误…',
         successMessage: receipt => receipt.message,
         execute: () => submitCognitiveRebuttal({
           kind: 'careless_slip', conceptId: conceptId ?? itemId, title,
@@ -214,7 +214,7 @@ export function SlipMisconceptionMicroProbe({
       setSelected('careless_slip');
       setStatusText(submitted.result.message || outcome.summary);
     } catch (caught) {
-      setError(formatLearnerError(caught, '暂时未能保存手滑归因，可稍后重试。'));
+      setError(formatLearnerError(caught, '还没能记下这次笔误，请稍后重试。'));
     } finally {
       setBusy(false);
     }
@@ -242,23 +242,23 @@ export function SlipMisconceptionMicroProbe({
   }
 
   return (
-    <aside className="wbv2-micro-probe" aria-label="10 秒手滑与概念偏差微探针">
+    <aside className="wbv2-micro-probe" aria-label="用 10 秒想想错在哪里">
       <div className="wbv2-micro-probe-head">
         <div className="wbv2-code-meta">
-          <Chip tone="info">10 秒微探针</Chip>
+          <Chip tone="info">10 秒自查</Chip>
           <strong>{verdict === 'partial' ? '这题差一点，更像哪种原因？' : '这题偏了，更像哪种原因？'}</strong>
-          {timeValueState === 'fast-slip' && <Chip tone="amber">快错信号</Chip>}
+          {timeValueState === 'fast-slip' && <Chip tone="amber">这题答得很快</Chip>}
         </div>
-        <Button variant="text" size="sm" onClick={() => setDismissed(true)} aria-label="关闭 10 秒微探针">暂不分流</Button>
+        <Button variant="text" size="sm" onClick={() => setDismissed(true)} aria-label="关闭 10 秒自查">先跳过</Button>
       </div>
       {checkCue && <p className="wbv2-micro-probe-cue">10 秒自检：{checkCue}</p>}
-      <div className="wbv2-micro-probe-actions" role="group" aria-label="错因快速分流">
+      <div className="wbv2-micro-probe-actions" role="group" aria-label="选择出错的原因">
         <Button variant={selected === 'careless_slip' ? 'tonal' : 'outlined'} size="sm" loading={busy} disabled={busy}
-          onClick={() => void pickSlip()}>笔误/看错条件 · 手滑</Button>
+          onClick={() => void pickSlip()}>写错了或看错了条件</Button>
         <Button variant={selected === 'concept_misconception' ? 'tonal' : 'outlined'} size="sm" disabled={busy}
-          onClick={pickMisconception}>思路卡壳/旧直觉误导 · 概念偏差</Button>
+          onClick={pickMisconception}>思路卡住了或理解有偏差</Button>
         {selected === 'concept_misconception' && hasBacktraceTarget && onRequestConceptSurgery && (
-          <Button variant="text" size="sm" onClick={() => onRequestConceptSurgery(surgeryPrompt)}>请同伴同步做概念拆解</Button>
+          <Button variant="text" size="sm" onClick={() => onRequestConceptSurgery(surgeryPrompt)}>请同伴讲讲这个概念</Button>
         )}
       </div>
       {statusText && <p className="wbv2-pivot-note" role="status">{statusText}</p>}

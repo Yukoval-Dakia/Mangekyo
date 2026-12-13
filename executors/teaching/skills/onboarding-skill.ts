@@ -202,7 +202,7 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
         | 'stretch',
     }))
     .filter(q => q.title && q.prompt && q.answer);
-  if (!disciplines.length || !concepts.length) throw new Error('冷启动方案缺少学科或核心概念。');
+  if (!disciplines.length || !concepts.length) throw new Error('学习计划还缺少学科或知识点。');
   const disciplineTitles = disciplines.map(d => d.title);
   const rawExams: OnboardingExam[] = (Array.isArray(raw.exams) ? raw.exams : [])
     .filter(isRecord)
@@ -265,7 +265,7 @@ export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolea
   ],
   finalize(state, input) {
     const parsed = extractJsonObject(state.lastText);
-    if (!parsed) throw new Error('冷启动模型未返回合法的 JSON 方案。');
+    if (!parsed) throw new Error('暂时没能生成学习计划，请再试一次。');
     return sanitizeOnboardingPlan(parsed, input);
   },
 };
@@ -284,7 +284,7 @@ export async function runOnboardingSkill(
 ): Promise<{ plan: OnboardingPlan; usage?: AgentUsage }> {
   await options?.onStage?.('parsing_profile', '正在识别选科、考试日期与每周休整约定');
   if (input.mode === 'offline_manual') return { plan: buildManualOnboardingPlan(input) };
-  if (!options?.provider?.baseUrl?.trim()) throw new Error('尚未配置可用的 AI 模型，请先前往设置配置模型或使用离线手动配置。');
+  if (!options?.provider?.baseUrl?.trim()) throw new Error('请先在设置里连接 AI 模型，或离线手动制定计划。');
   try {
     await options.onStage?.('planning_curriculum', '正在构建学科主干、核心知识点与起步题');
     const res = await runAgent(

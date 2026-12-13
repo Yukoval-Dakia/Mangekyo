@@ -936,12 +936,12 @@ export function openOrganizer(
       if (kind === 'material') {
         if ((await resolve(materialType))?.items[0]?.ref.rev === rev)
           return { kind, id, rev, href: `/materials/saved/${encodeURIComponent(id)}` };
-        throw requestError(404, '这份材料的冻结版本当前不可打开。');
+        throw requestError(404, '暂时无法打开这份材料的原版本。');
       }
       if (kind !== 'activity') throw requestError(400, '活动类型无效。');
       if ((await resolve(workbookPaperType))?.items[0]) return { kind, id, rev, href: `/papers/${id}` };
       if ((await resolve())?.items[0]) return { kind, id, rev, href: `/materials/records/${encodeURIComponent(id)}` };
-      throw requestError(404, '这份活动的冻结版本当前不可打开。');
+      throw requestError(404, '暂时无法打开这次活动的原始记录。');
     },
     rule: async (input: Record<string, unknown>, wm?: string) => {
       const requestId = clientRequest(input.requestId);
@@ -1228,7 +1228,7 @@ export function openRelationReview(db: Db, contentModule: LoadedModule, afterFac
     },
     async undo(id: string, input: Record<string, unknown>) {
       const token = input.undo_token;
-      if (!isSourceFactId(token)) throw new RequestError(400, '撤回凭据无效。');
+      if (!isSourceFactId(token)) throw new RequestError(400, '没能确认要撤回的改动，请刷新后重试。');
       const born = isSourceFactId(id)
         ? await host.snapshot(tx => readFactCommandBirth(tx, factId(id), {
             rev: 1, commandId: commandId(token), factType: knowledgeEdgeType,

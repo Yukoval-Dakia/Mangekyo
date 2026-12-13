@@ -240,7 +240,7 @@ function sanitizeQuestions(
   raw: Record<string, unknown>,
   { context, mode, format, validateInteraction }: AuthorTaskInput,
 ): SanitizedQuestionCandidate[] {
-  if (!Array.isArray(raw.questions)) throw new AuthoringError('model_failed', '模型出题回复缺少 questions。');
+  if (!Array.isArray(raw.questions)) throw new AuthoringError('model_failed', '没能生成题目，请再试一次。');
   const concepts = new Set([
     ...(context.concept ? [context.concept.id] : []),
     ...(context.relatedConcepts?.map(c => c.id) ?? []),
@@ -332,7 +332,7 @@ export const QuestionAuthorSkill: StructuredSkillSpec<AuthorTaskInput, Sanitized
   ],
   parse(extracted, _raw, input) {
     const candidates = sanitizeQuestions(extracted, input).slice(0, input.count);
-    if (!candidates.length) throw new AuthoringError('model_failed', '模型未返回通过校验的有效题目。');
+    if (!candidates.length) throw new AuthoringError('model_failed', '新题还没通过检查，请再试一次。');
     return candidates;
   },
 };
@@ -369,7 +369,7 @@ export async function authorQuestionsWithModel(
     );
     const requireVerified = options.verify !== false;
     const questions = verified.filter(q => (requireVerified ? q.verification.status === 'verified' : q.verification.status !== 'conflict'));
-    if (!questions.length) throw new AuthoringError('model_failed', '模型生成的题目未能通过独立验算或存在答案冲突。');
+    if (!questions.length) throw new AuthoringError('model_failed', '还没能核实新题的答案，请再试一次。');
     return { questions, usage };
   } catch (error) {
     throw mapTeachingErrorToAuthoringError(error);

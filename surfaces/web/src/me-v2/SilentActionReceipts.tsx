@@ -15,7 +15,7 @@ type SilentReceiptsData = {
   readonly lastSilentDaysAgo: number | null;
 };
 
-const title = '教研团这周静默做了什么';
+const title = '教研团这周帮你做了什么';
 
 function flag(event: Event) {
   const value: unknown = event instanceof CustomEvent ? event.detail : undefined;
@@ -65,7 +65,7 @@ export function SilentActionReceipts() {
     ? data.paused
     : (carePaused ?? data.carePaused) || (researchDisabled ?? data.researchDisabled);
   const last = data.lastSilentDaysAgo;
-  const pausedTitle = last === null ? '已暂停 · 暂无静默整理记录' : `已暂停 · 上次静默整理：${last} 天前`;
+  const pausedTitle = last === null ? '已暂停 · 暂无自动整理记录' : `已暂停 · 上次自动整理：${last} 天前`;
   return (
     <SurfaceCard as="section" tone="lowest" pad="compact" className="overnight-digest-note" aria-label={title}>
       <Disclosure
@@ -84,7 +84,7 @@ export function SilentActionReceipts() {
               </li>
             ))}
           </ol>
-        ) : <p className="me-v2-empty-inline">这周暂无静默整理记录。</p>}
+        ) : <p className="me-v2-empty-inline">这周暂无自动整理记录。</p>}
       </Disclosure>
     </SurfaceCard>
   );

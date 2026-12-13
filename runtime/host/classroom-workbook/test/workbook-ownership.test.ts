@@ -107,7 +107,7 @@ it('帮助挂载拒绝重复卷版，非评分标准题在发出批改请求前�
   expect(() => workbook.readingLabels(paperId, query, new AbortController().signal)).toThrow('帮助版本无效');
   await expect(workbook.assess(paperId, attemptId, {
     requestId: 'rubric-assess', questionId: 'q1', consent: workbookAssessmentConsent, providerBaseUrl: 'fixture',
-  })).rejects.toMatchObject({ status: 400, message: '这道题没有可用的评分标准。' });
+  })).rejects.toMatchObject({ status: 400, message: '这道题没有可用的参考要点。' });
   expect(handle).not.toHaveBeenCalled();
 });
 
@@ -129,7 +129,7 @@ it('已登记自动评估的题目拒绝重复手动批改，返回 409', async 
   saved.set(attemptId, { type: workbookAttemptType, value: { ...submitted, paper: frozen, ...gradeWorkbook(frozen, { q1: '理由' }) } });
   await expect(open().assess(paperId, attemptId, {
     requestId: 'automatic-1', questionId: 'q1', consent: workbookAssessmentConsent, providerBaseUrl: 'fixture',
-  })).rejects.toMatchObject({ status: 409, message: '此题已经随交卷登记自动评估，请刷新作答查看状态。' });
+  })).rejects.toMatchObject({ status: 409, message: '交卷后会自动批改这道题，请刷新查看进度。' });
   expect(handle).not.toHaveBeenCalled();
 });
 

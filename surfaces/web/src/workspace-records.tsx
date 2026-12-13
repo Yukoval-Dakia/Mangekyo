@@ -112,17 +112,17 @@ function FlowPanel({ flow }: { flow: RecordFlowView }) {
   const provenance = flow.provenance ?? [];
   const derived = flow.derived ?? [];
   const provTotal = provenance.length + derived.length;
-  const emptyProvText = '暂无登记的上游原件或派生来源。';
+  const emptyProvText = '这条记录还没有关联来源材料。';
   return (
     <div className="record-flow-side" aria-label="学习证据">
       <RecordSection
-        title="数据溯源" {...(provTotal ? { count: `${provTotal} 条` } : {})}
-        ariaLabel="数据溯源脉络" className="record-prov-section"
+        title="来源和用途" {...(provTotal ? { count: `${provTotal} 条` } : {})}
+        ariaLabel="记录的来源和用途" className="record-prov-section"
       >
         {!provTotal ? <p className="record-meta">{emptyProvText}</p> : (
           <>
-            <ProvenanceBand arrow="↓" label="来源 · 从哪来" items={provenance} emptyText={emptyProvText} />
-            {derived.length > 0 && <ProvenanceBand arrow="↑" label="下游 · 流向哪" items={derived} />}
+            <ProvenanceBand arrow="↓" label="来自哪些材料" items={provenance} emptyText={emptyProvText} />
+            {derived.length > 0 && <ProvenanceBand arrow="↑" label="用在了哪里" items={derived} />}
           </>
         )}
       </RecordSection>
@@ -182,7 +182,7 @@ function FlowPanel({ flow }: { flow: RecordFlowView }) {
       )}
 
       {flow.graphNeighbors.length > 0 && (
-        <RecordSection title="图谱脉络" count={`${flow.graphNeighbors.length} 个节点`} ariaLabel="知识图谱上下游">
+        <RecordSection title="图谱脉络" count={`${flow.graphNeighbors.length} 个节点`} ariaLabel="相关知识点">
           <ul className="m3e-seg-list">
             {flow.graphNeighbors.map(n => (
               <li className="m3e-seg-item" key={n.id + ':' + n.direction}>

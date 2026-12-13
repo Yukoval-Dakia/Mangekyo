@@ -143,7 +143,7 @@ export function TodayCommuteAudio({
           setBookmarkToast(
             receipt.status === 'saved'
               ? `已存入整理夹：「${receipt.title}」，回桌前可继续展开。`
-              : `已离线暂存待发队列：「${receipt.title}」，连网后自动同步入整理夹。`,
+              : `「${receipt.title}」已保存在本机，联网后会自动放进整理夹。`,
           );
         })
         .catch(error => {
@@ -435,7 +435,7 @@ export function TodayCommuteAudio({
           </SurfaceCard>
         )}
         {bookmarks.length > 0 && (
-          <div className="tv2-copilot-form" aria-label="回桌前问同伴队列">
+          <div className="tv2-copilot-form" aria-label="留着问同伴的问题">
             <strong className="tv2-copilot-label">回桌前问同伴（{bookmarks.length}）</strong>
             <div className="tv2-focus-chips">
               {bookmarks.slice(0, 6).map(b => (

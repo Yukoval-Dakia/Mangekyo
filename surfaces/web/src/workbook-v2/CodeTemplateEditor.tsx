@@ -37,9 +37,9 @@ export function CodeTemplateEditor({ template, answer, disabled, onChange }: {
       <div className="wbv2-bank-slots" role="group" aria-label={onChange ? '填入 Python 表达式' : '提交的 Python 表达式'}>
         {slotIds.map(id => (
           <label key={id} className="wbv2-bank-slot-label">
-            <span>槽位 <code>{id}</code></span>
+            <span>填空 <code>{id}</code></span>
             <input type="text" value={Object.hasOwn(slotAnswers, id) ? slotAnswers[id] ?? '' : ''}
-              aria-label={`槽位 ${id}`} placeholder="填写 Python 表达式" maxLength={2_000} spellCheck={false}
+              aria-label={`填空 ${id}`} placeholder="填写 Python 表达式" maxLength={2_000} spellCheck={false}
               autoCapitalize="off" autoComplete="off" disabled={disabled} readOnly={!onChange}
               onChange={event => update(id, event.currentTarget.value)} />
           </label>

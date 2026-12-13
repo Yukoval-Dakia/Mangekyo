@@ -302,7 +302,7 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
     <figure className={`av-figure ${failed ? 'av-canvas-fallback' : 'av-micro-canvas'}`} data-ready={ready ? 'true' : 'false'}>
       {failed ? (
         <div role="status">
-          <figcaption>{node.label}（已降级文字版）</figcaption>
+          <figcaption>{node.label}（已切换到文字版）</figcaption>
           <p>{node.fallback}</p>
           <div className="av-mc-fallback-foot">
             <small>{failed}</small>

@@ -19,7 +19,7 @@ export const taskLabels: Record<ModelTaskKey, string> = {
   assessment: '试卷批改',
   vision: '拍卷识图',
   authoring: '出题与活教材',
-  onboarding: '冷启动规划',
+  onboarding: '初次学习计划',
   background: '后台整理',
 };
 

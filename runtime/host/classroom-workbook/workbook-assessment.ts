@@ -88,7 +88,7 @@ const scoreWithAgent: WorkbookAssessmentRoute['score'] = async (
   return {
     state: maximum === null ? 'qualitative' : 'scored',
     ...modelReceipt,
-    feedback: result.feedback || '已按评分标准完成评阅。',
+    feedback: result.feedback || '已完成批改。',
     ...(quote ? { quote } : {}),
     ...(result.materialEvidence
       ? { materialEvidence: result.materialEvidence.map(link => ({ ...link, charSpan: [...link.charSpan] })) }
@@ -156,7 +156,7 @@ export const prepareWorkbookRelease = (value: unknown, paperId: k.FactId, draft:
 function verifyPublication(paper: ReturnType<typeof workbookPaper>, evidence?: ReadVerifiedAssessmentPublicationEvidence) {
   const review = wb.checkWorkbookPublication(paper, evidence);
   if (review?.state === 'needs-review')
-    throw new RequestError(409, '发放需要独立核验。' + review.issues.map(issue => issue.reason).join(' '));
+    throw new RequestError(409, '发卷前还需要核对题目。' + review.issues.map(issue => issue.reason).join(' '));
 }
 
 export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = {}) {

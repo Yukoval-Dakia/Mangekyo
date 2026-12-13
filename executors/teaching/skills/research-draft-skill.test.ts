@@ -38,6 +38,6 @@ describe('generateResearchDraft dual-blind solve isolation', () => {
       return JSON.stringify({ answer: 35, reason: '误算成 35' });
     });
 
-    await expect(generateResearchDraft('question_author', '{}', call)).rejects.toThrow('变式独立验算不一致');
+    await expect(generateResearchDraft('question_author', '{}', call)).rejects.toThrow('这道变式题的解答不一致，需要再核对。');
   });
 });

@@ -47,7 +47,7 @@ describe('考前区段随今天安排加载', () => {
     const reads = serveToday();
     const view = await mountComponent(<TodaySurface />);
     try {
-      const heading = [...view.container.querySelectorAll('h2')].find(el => el.textContent === '考前稳态收敛');
+      const heading = [...view.container.querySelectorAll('h2')].find(el => el.textContent === '考前轻松复习');
       const section = heading?.closest('section');
       expect(section?.textContent).toContain('物理期末');
       expect(section?.querySelector('a')?.getAttribute('href')).toContain(review.open!.id);
@@ -66,7 +66,7 @@ describe('考前区段随今天安排加载', () => {
     const reads = serveToday({ ...taper, stage: 'exam_day' });
     const view = await mountComponent(<TodaySurface />);
     try {
-      expect(view.container.textContent).toContain('考试日 · 平静锚点');
+      expect(view.container.textContent).toContain('考试日 · 放松一下');
       expect(view.container.textContent).not.toContain('3 分钟杂念卸载笺');
       await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
       expect(reads()).toEqual(['/api/today', '/api/today']);

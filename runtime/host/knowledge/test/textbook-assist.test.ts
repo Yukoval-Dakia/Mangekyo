@@ -265,7 +265,7 @@ describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
         '',
         { pageTitle: '动量守恒', targetText: '系统动量守恒', action: 'interactive_lab' },
       ),
-    ).toThrow(/未通过安全或契约校验/);
+    ).toThrow(/没能通过安全或格式检查/);
 
     await expect(
       assistTextbookBlockWithModel({ pageTitle: '动量守恒', targetText: '   ', action: 'analogy' }),

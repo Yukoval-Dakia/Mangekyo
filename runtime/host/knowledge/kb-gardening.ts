@@ -629,7 +629,7 @@ async function planGardeningUndo(
 ): Promise<readonly CommandSpec[]> {
   const conflict = (msg: string): never => reject(409, msg, 'undo_conflict');
   const unavail = (msg: string): never => reject(409, msg, 'undo_unavailable');
-  const undo = (result.undo as Record<string, unknown> | undefined) ?? unavail('该执行记录缺少撤回凭据。');
+  const undo = (result.undo as Record<string, unknown> | undefined) ?? unavail('这次整理已无法撤回。');
   const requireAuthorized = (id: string, allowArchived = false) => {
     const entry = entries.get(id) ?? reject(404, '撤回目标不存在。', 'undo_not_found');
     if (entry.revoked) reject(403, '撤回目标已撤权或不可读，拒绝撤回写入。', 'target_revoked');
@@ -698,7 +698,7 @@ async function planGardeningUndo(
       ? { action: 'withdraw', ...revOf(crystal), by: 'learner' }
       : { action: 'restore', ...revOf(crystal), priorRev })];
   }
-  return unavail(undo.kind === 'retired_crystal' ? '这条错因规律因来源撤权而退库，无法恢复。' : '未知的撤回凭据类型。');
+  return unavail(undo.kind === 'retired_crystal' ? '来源授权已撤销，无法恢复这条错因规律。' : '暂时不支持撤回这次整理。');
 }
 function parseActionRequest(raw: Record<string, unknown>, requestId: string) {
   const batch = raw.batch === true;
@@ -842,7 +842,7 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
     if (replayed !== undefined) return replayed;
     const greenRecord = (await readGardeningEffects(tx)).green
       .find(row => row.actionId === request.actionId && row.undoToken === request.undoToken) ??
-      reject(404, '未找到该执行记录或撤回凭据不匹配。', 'undo_not_found');
+      reject(404, '没能找到对应的整理记录，请刷新后重试。', 'undo_not_found');
     if (greenRecord.undone) reject(409, '该动作已被撤回。', 'already_undone');
     const recordedAt = greenRecord.recordedAt === null ? NaN : Date.parse(greenRecord.recordedAt);
     if (!Number.isFinite(recordedAt) || Date.now() - recordedAt > GARDENING_UNDO_WINDOW_MS)

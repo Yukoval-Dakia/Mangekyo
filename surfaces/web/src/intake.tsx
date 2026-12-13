@@ -328,7 +328,7 @@ function OriginalDetails({
         return setErr('append', typeof f?.error === 'string' ? f.error : '续拍加页未能完成，请再试一次。');
       }
       const value = (await res.json()) as IntakeMetadata;
-      if (!value?.id) return setErr('append', '续拍回执不完整，请刷新查看。');
+      if (!value?.id) return setErr('append', '还不能确认续拍是否成功，请刷新查看。');
       adoptMetadata(value);
       reload();
     } catch { setErr('append', '续拍加页未能完成，请再试一次。'); } finally {
@@ -423,7 +423,7 @@ function OriginalDetails({
   const learningHint = metadata.fullText?.trim() || !isScan
     ? '开放现有文字供教学及获准的后台教研使用。'
     : visionRecipient ? `将按学习用途把原件交给 ${visionRecipient} 识别。`
-      : visionRecipient === '' ? '当前没有可用的视觉模型，仍可回看原件或手工补充。' : '由当前视觉识别路由处理。';
+      : visionRecipient === '' ? '暂时无法识别图片，你可以查看原件或手动补充文字。' : '会用当前设置的图片识别模型来读取。';
 
   const actionPanel = (
     key: string, busyLabel: string, label: string, onClick: () => void, lead?: string, trail?: string,
@@ -564,7 +564,7 @@ function OriginalDetails({
           {passageNotice && (
             <Banner tone="sage">
               {passageNotice.degraded
-                ? `出处定位已降级${passageNotice.degradationReason ? `：${passageNotice.degradationReason}` : '，已跳到最接近的位置。'}`
+                ? `没能找到原文的准确位置${passageNotice.degradationReason ? `：${passageNotice.degradationReason}` : '，已跳到最接近的位置。'}`
                 : '已定位到引文出处。'}
               {passageNotice.staleRevision
                 ? ` 引文锚定在旧版本${passageNotice.latestRev ? `，最新为 v${passageNotice.latestRev}` : ''}。` : ''}

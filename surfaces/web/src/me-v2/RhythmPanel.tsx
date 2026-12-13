@@ -188,7 +188,7 @@ export function RhythmPanel({ campaignRecommendation, onCampaignChange }: Rhythm
       }
     }
     onCampaignChange?.(resolved);
-    setNotice({ tone: 'sage', text: `已恢复自动推导（当前：${campaignLabel(resolved)}）。` });
+    setNotice({ tone: 'sage', text: `已恢复自动安排（当前：${campaignLabel(resolved)}）。` });
     setSaving(false);
   }
 
@@ -241,9 +241,9 @@ export function RhythmPanel({ campaignRecommendation, onCampaignChange }: Rhythm
   const daysToExam = arc?.daysToExam ?? info.daysToExam;
   const examTag = daysToExam === null || daysToExam === undefined ? '' : daysToExam === 0 ? ' · 今日考试' : ` · 距考试 ${daysToExam} 天`;
   const autoNotes = strategic ? [
-    pulse && pulse.relievedChapters.length ? `校内高频自动减免：${pulse.relievedChapters.map(c => c.label).join('、')}` : '',
+    pulse && pulse.relievedChapters.length ? `在学校经常练习，已减少练习量：${pulse.relievedChapters.map(c => c.label).join('、')}` : '',
     pulse && pulse.lookaheadPaving.length ? `下周先修铺路：${pulse.lookaheadPaving.map(p => p.label).join('、')}` : '',
-    arc && arc.activeDormantScopeIds.length ? `休眠池暂存 ${arc.activeDormantScopeIds.length} 章，大考前自动唤醒` : '',
+    arc && arc.activeDormantScopeIds.length ? `暂时放下 ${arc.activeDormantScopeIds.length} 章，大考前再复习` : '',
   ].filter(Boolean) : [];
   const stopLoss = ledger?.stopLossOrder ?? null;
   const callout = stopLoss
@@ -278,7 +278,7 @@ export function RhythmPanel({ campaignRecommendation, onCampaignChange }: Rhythm
   const tail = info.reason
     ? ` · ${info.reason}`
     : typeof daysToExam === 'number' && daysToExam >= 0 ? ` · 距最近考试还有 ${daysToExam} 天` : '';
-  const summaryLine = info.loading ? '正在读取今日节奏…' : `自动推导：${campaignLabel(info.recommended ?? 'steady')}${tail}`;
+  const summaryLine = info.loading ? '正在读取今日节奏…' : `建议节奏：${campaignLabel(info.recommended ?? 'steady')}${tail}`;
 
   return (
     <SurfaceCard as="section" className="me-v2-card sd-panel" aria-labelledby="me-v2-rhythm-title">
@@ -286,7 +286,7 @@ export function RhythmPanel({ campaignRecommendation, onCampaignChange }: Rhythm
         <div>
           <h2 id="me-v2-rhythm-title">学习节奏与备考安排</h2>
           <p className="me-v2-card-sub">
-            {arc?.policy.description ?? '按考试日程自动推导负荷与教研团排程，需要临时调整时可一键切档。'}
+            {arc?.policy.description ?? '根据考试日期安排练习量和备课时间，你随时可以调整。'}
           </p>
         </div>
         <div className="me-v2-goal-actions">

@@ -26,7 +26,7 @@ export async function freezeSubmission(
       const read = store.get(key);
       read.onsuccess = () => {
         try {
-          if (!current()) throw new Error('交卷草稿或删除水位已变化。');
+          if (!current()) throw new Error('草稿或删除记录已更新，请核对后再交卷。');
           if (read.result) { done(read.result as PaperSubmission); return; }
           const body = build();
           store.add(body, key);

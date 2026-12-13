@@ -411,7 +411,7 @@ export function AiActivityDrawer({
       showScrim={false}
       title="AI 运作"
       ariaLabel="AI 运作"
-      subtitle={resource.refreshing ? '正在静默同步最新状态…' : '后台整理、工具记录与模型用量'}
+      subtitle={resource.refreshing ? '正在更新进度…' : '后台整理、工具记录与模型用量'}
       headerActions={
         <IconButton label="刷新状态" onClick={() => resource.reload(true, true)} disabled={resource.refreshing}>
           <Icon name="history" />

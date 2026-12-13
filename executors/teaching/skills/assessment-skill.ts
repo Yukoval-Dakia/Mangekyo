@@ -49,12 +49,12 @@ function materialSpans(input: GradingInput) {
   const result = new Map<string, { readonly ref: MaterialRef; readonly text: string }>();
   for (const [id, ref] of Object.entries(input.criterionRef ?? {})) {
     if (!isRecord(ref) || typeof ref.paragraphId !== 'string' || !Array.isArray(ref.charSpan) || ref.charSpan.length !== 2)
-      throw new Error('评分项必须引用冻结材料中有效的段落和字符范围。');
+      throw new Error('没能在原材料里找到这处批改引用的内容。');
     const paragraph = input.paragraphs && Object.hasOwn(input.paragraphs, ref.paragraphId) ? input.paragraphs[ref.paragraphId] : undefined;
     const [start, end] = ref.charSpan;
     if (!shortText(id, 100) || typeof paragraph !== 'string' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
         start < 0 || start >= end || end > paragraph.length || !paragraph.slice(start, end).trim())
-      throw new Error('评分项必须引用冻结材料中有效的段落和字符范围。');
+      throw new Error('没能在原材料里找到这处批改引用的内容。');
     result.set(id, { ref, text: paragraph.slice(start, end) });
   }
   return result;
@@ -170,7 +170,7 @@ export async function assessWithAgent(
   if ([input.question, input.answer, input.rubric].some(f => typeof f !== 'string' || !f.trim() || f.length > 16_000)) {
     throw new Error('评阅需要本题的题面、有效作答与评分约定。');
   }
-  if (gateFields.some(f => input[f] !== undefined && !shortText(input[f], 100))) throw new Error('评阅门控值无效。');
+  if (gateFields.some(f => input[f] !== undefined && !shortText(input[f], 100))) throw new Error('批改设置有误，请检查后再试。');
   const spans = materialSpans(input);
   const gated = spans.size > 0 || gateFields.some(field => input[field] !== undefined);
   const maximum = input.critique ? undefined : parseRubricMaximum(input.rubric);

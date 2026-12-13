@@ -27,7 +27,7 @@ type PlaybookEntry = {
 type DraftSummary = { id: string; title: string; status: string };
 type DraftDetail = { id: string; page: { summary?: string; blocks?: readonly { content?: string; text?: string; markdown?: string }[] } };
 
-const PACE_LABELS: Readonly<Record<string, string>> = { gentle: '轻柔巡航', standard: '标准巡航', active: '积极巡航' };
+const PACE_LABELS: Readonly<Record<string, string>> = { gentle: '低频', standard: '常规', active: '高频' };
 const PLAYBOOK_META: Readonly<Record<string, { label: string; tone: ChipTone }>> = {
   verified: { label: '已验证', tone: 'sage' }, candidate: { label: '观察中', tone: 'neutral' },
   disputed: { label: '有分歧', tone: 'amber' }, stale_review: { label: '待复核', tone: 'amber' }, demoted: { label: '建议退役', tone: 'amber' },
@@ -126,8 +126,8 @@ export function FacultyDeskCard() {
     directives.reload();
     playbooks.reload();
     drafts.reload();
-    if (res.ran === false && res.reason === 'care_paused') return '当前处于安心暂停，暂不执行后台巡航。';
-    return res.ran === false ? '教研团已礼让前台学习，稍后自动续跑。' : '教研团已完成一轮巡航整理。';
+    if (res.ran === false && res.reason === 'care_paused') return '安心暂停期间，教研团会暂停整理。';
+    return res.ran === false ? '先安心学习，教研团稍后会继续整理。' : '教研团已完成这次整理。';
   });
 
   const busy = Boolean(busyKey);
@@ -145,9 +145,9 @@ export function FacultyDeskCard() {
         </div>
         <div className="me-v2-goal-actions">
           <Chip tone={activeCruise ? 'sage' : 'neutral'}>
-            {activeCruise ? `Always-On · ${PACE_LABELS[settings.data?.pace ?? 'standard'] ?? '标准巡航'}` : '后台巡航已暂停'}
+            {activeCruise ? `自动整理 · ${PACE_LABELS[settings.data?.pace ?? 'standard'] ?? '常规'}` : '自动整理已暂停'}
           </Chip>
-          <Button size="sm" variant="tonal" disabled={busy} onClick={runCruise}>{busyKey === 'cruise' ? '巡航中…' : '立即巡航'}</Button>
+          <Button size="sm" variant="tonal" disabled={busy} onClick={runCruise}>{busyKey === 'cruise' ? '整理中…' : '立即整理'}</Button>
         </div>
       </div>
       {error && <Banner tone="danger">{error}</Banner>}
@@ -178,7 +178,7 @@ export function FacultyDeskCard() {
         })}
       </DeskSection>
 
-      <DeskSection label="教学法实证本" count={playbookRows.length} empty="教研团会在你持续练习后静默沉淀并检验高迁移教法。">
+      <DeskSection label="教学法实证本" count={playbookRows.length} empty="多练几次后，这里会列出哪些讲法也能帮你解新题。">
         {playbookRows.slice(0, 6).map(entry => {
           const meta = PLAYBOOK_META[entry.status] ?? { label: '观察中', tone: 'neutral' as const };
           const pinned = Boolean(entry.governance.learnerPin);

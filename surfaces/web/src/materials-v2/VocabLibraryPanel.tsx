@@ -56,9 +56,9 @@ function DeckMenu({ deck, onChanged, onError }: {
         <div className="vocab-menu-pop" role="dialog" aria-label="卡包操作">
           <button type="button" role="option" aria-selected={deck.enabled} disabled={busy}
             onClick={() => void mutate(() => patchVocabDeck(deck.id, { expectedRev: deck.rev ?? 1, enabled: !deck.enabled }), '这次调整没有保存。请刷新后重试。')}>
-            {deck.enabled ? '暂停今日任务编排' : '加入今日任务编排'}
+            {deck.enabled ? '暂停每日复习' : '加入每日复习'}
           </button>
-          <p className="vocab-menu-note">用途说明：{unitLabel}只用于你这台设备上的记忆编排与作答记录；整包删除后卡片、媒体与学习进度一并清除，不可恢复。</p>
+          <p className="vocab-menu-note">用途说明：{unitLabel}只用于你这台设备上的复习安排与作答记录；整包删除后卡片、媒体与学习进度一并清除，不可恢复。</p>
           <button type="button" className="vocab-danger" disabled={busy}
             onClick={() => confirming
               ? void mutate(() => eraseVocabDeck(deck.id, { expectedRev: deck.rev ?? 1 }), '删除没有完成。请刷新后重试。')
@@ -170,7 +170,7 @@ export function VocabLibraryPanel({ onNavigate }: { readonly onNavigate?: ((href
                         {isCardDeck && <span className="m3-chip" data-tone="sage">{isMixed ? '混合卡包' : '记忆卡'}</span>}
                         <span className="m3-chip">{langLabel}</span>
                         {deck.hasAudio && <span className="m3-chip">含音频</span>}
-                        {!deck.enabled && <span className="m3-chip" data-tone="amber">已暂停编排</span>}
+                        {!deck.enabled && <span className="m3-chip" data-tone="amber">已暂停复习</span>}
                         <DeckMenu deck={deck} onChanged={reload} onError={setNotice} />
                       </header>
                       <h4>{deck.title}</h4>

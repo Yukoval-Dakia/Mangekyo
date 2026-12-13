@@ -132,7 +132,7 @@ export async function resolveAuthorizedProvider(
     if (options.background) return undefined;
     throw error;
   };
-  const missing = () => new RequestError(503, '尚未配置可用的 AI 模型，请先前往设置配置模型。', 'model_unavailable');
+  const missing = () => new RequestError(503, '请先在设置里连接一个可用的 AI 模型。', 'model_unavailable');
   if (options.loadProvider) {
     const injected = await options.loadProvider().catch(() => undefined);
     return injected?.baseUrl?.trim()

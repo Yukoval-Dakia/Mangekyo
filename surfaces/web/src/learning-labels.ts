@@ -1,5 +1,13 @@
 // 后端枚举 → 学习者可读中文。
 
+// 只翻译系统生成的批改说明，作答、引用原文和代码保持原样。
+export const assessmentNote = (text: string) => text
+  .replace(/保持 unknown/g, '暂时无法判断')
+  .replace(/代码沙箱仅产出客观测试结果，定性维度/g, '测试只检查代码运行结果，代码风格')
+  .replace(/^已按评分标准完成评阅。$/g, '已完成批改。')
+  .replace(/^独立验算：(?:已通过独立验算|dual_solve(?:_and_python)?|python_only|none)$/gm, '已核对答案')
+  .replace(/^独立验算：/gm, '答案核对：');
+
 // 与 learner/views/mastery.ts 的短标签保持一致。
 const ERROR_STAGE_LABELS: Readonly<Record<string, string>> = {
   reading: '审题漏条件', modeling: '概念与建模', strategy: '思路与策略',
@@ -21,11 +29,11 @@ const RECORD_KIND_LABELS: Record<string, string> = {
   concept: '概念', question: '题目', material: '材料', capture: '交入原件', source: '原件',
   paper: '试卷', attempt: '作答', textbook: '教材', external: '外部来源', notion: '外部来源',
   misconception: '错因', discussion: '对话', method: '方法', archetype: '题型', discipline: '学科',
-  onboarding: '冷启动', note: '笔记', page: '笔记', observation: '观察', goal: '目标', task: '任务', record: '记录',
+  onboarding: '初次设置', note: '笔记', page: '笔记', observation: '观察', goal: '目标', task: '任务', record: '记录',
 };
 
 const RELATION_LABELS: Record<string, string> = {
-  attempt_of: '对应作答', contains_question: '包含题目', derived_from: '派生自', references: '引用',
+  attempt_of: '对应作答', contains_question: '包含题目', derived_from: '来自', references: '引用',
   based_on: '依据', prereq_of: '前置', prerequisite: '前置', successor: '后继', part_of: '包含',
   contrasts_with: '易混', confusable: '易混', targets_concept: '指向概念', variant_of: '变式',
   explains: '解释', addresses_pitfall: '针对易错', supersedes: '取代', transfer: '迁移',
@@ -38,7 +46,7 @@ const TOOL_OR_JOB_LABELS: Readonly<Record<string, string>> = {
   'research-worker-v1': '正在整理后台教研记录',
   'background-research-scout-v1': '正在查看相关薄弱点',
   'question-independent-solve': '正在核对题目解法',
-  'question-contract-validation': '正在校验题目结构',
+  'question-contract-validation': '正在检查题目',
   'question-meta-gardening': '正在补充题目知识点',
   'vision-ocr': '正在识别试卷内容',
   'workbook-rubric': '正在按步骤评阅作答',

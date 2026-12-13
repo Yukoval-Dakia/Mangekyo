@@ -141,7 +141,7 @@ function ThreadCard({
         </div>
       </header>
       <p className="mn-thread-status">
-        {beliefState === 'prior_belief' ? '由关联题与先修关系推估，尚未经本题独立实测；你可随时原位纠正。' : thread.statusText}
+        {beliefState === 'prior_belief' ? '这是根据相关题目和基础知识估计的。你还没独立做过这道题，可以随时更正。' : thread.statusText}
       </p>
 
       {(stabilityDays !== null || projPct !== null || effectiveFire || forecast) && (
@@ -253,7 +253,7 @@ function ThreadCard({
         </div>
       )}
 
-      <div className="mn-rebut-bar" role="group" aria-label={`原位反驳：${thread.title}`}>
+      <div className="mn-rebut-bar" role="group" aria-label={`更正判断：${thread.title}`}>
         {REBUTTAL_ITEMS.map(item => (
           <Button key={item.kind} variant={item.variant} size="sm" disabled={busy} onClick={() => handleRebuttal(item.kind)}>
             {item.label}

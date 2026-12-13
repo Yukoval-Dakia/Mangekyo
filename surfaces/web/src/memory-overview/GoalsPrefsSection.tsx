@@ -141,7 +141,7 @@ export function GoalsPrefsSection({ directives, composeDirectiveSignal = 0, onCo
           <h3>我明确不想用的</h3>
           <ul>
             {refusals.map(item => <DirectiveRow key={`${item.id}:${item.rev}`} directive={item} {...rowHandlers} />)}
-            {!refusals.length && <li className="mn-empty">没有拒绝边界。</li>}
+            {!refusals.length && <li className="mn-empty">还没有指定不想用的做法。</li>}
           </ul>
         </SurfaceCard>
       </div>

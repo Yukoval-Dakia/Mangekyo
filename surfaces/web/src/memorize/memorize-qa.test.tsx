@@ -134,7 +134,7 @@ describe('MAN-104 interactive DOM: science Q&A flip-card, FormulaText import pre
     expect(dialog?.textContent).toContain('问答 / 概念卡');
     expect(dialog?.querySelector('.vocab-sample .recite-math')).not.toBeNull();
     expect(dialog?.querySelector('input[role="switch"]')).not.toBeNull();
-    expect(dialog?.textContent).toContain('加入今日任务编排');
+    expect(dialog?.textContent).toContain('加入每日复习');
     expect(dialog?.textContent).toContain('确认导入 4 条');
     await view.unmount();
   });

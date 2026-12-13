@@ -670,7 +670,7 @@ export function openWorkbook(
   ) => {
     if (!k.isJson(input) || !k.isRecord(input)) fail(400, '题库组卷格式无效。');
     const { requestId, title, questions, materialId, assessmentRelease } = input;
-    if (assessmentRelease !== undefined) fail(400, '题库题项的评估契约由服务器冻结。');
+    if (assessmentRelease !== undefined) fail(400, '题库里的题目已有批改规则，组卷时不能修改。');
     const paperId = hc.parseRequest(() => ops.workbookBankPaperId(requestId), '题库请求标识无效。');
     const bankDraft: unknown = { title, questions, materialId: materialId ?? null };
     if (!k.isJson(bankDraft) || !k.isRecord(bankDraft)) fail(400, '题库组卷格式无效。');
@@ -701,7 +701,7 @@ export function openWorkbook(
     } catch (error) {
       if (error instanceof k.LifecycleError || error instanceof hc.RequestError) throw error;
       if (error instanceof wb.WorkbookSourceMismatch || k.isKernelErrorKind(error, 'duplicate_command')) {
-        fail(409, '题版、来源、独立核验或请求标识已变化。');
+        fail(409, '试卷信息有变化，请刷新后核对再保存。');
       }
       fail(400, error instanceof Error ? error.message : '试卷格式无效。');
     }
@@ -808,22 +808,25 @@ export function openWorkbook(
 
   async function assessRubric(paperValue: string, attemptValue: string, input: unknown, recheck = false) {
     const [paperId, attemptId] = [paperIdOf(paperValue), attemptIdOf(attemptValue)];
-    const revision = recheck ? hc.parseRequest(() => wb.workbookCritiqueRecheckRequest(input), '单点复核请求无效。') : undefined;
+    const revision = recheck ? hc.parseRequest(() => wb.workbookCritiqueRecheckRequest(input), '没能提交这处修改，请刷新后重试。') : undefined;
     const request: wb.WorkbookAssessmentRequest = revision ??
-      hc.parseRequest(() => wb.workbookAssessmentRequest(input), '评分标准批改请求无效。');
+      hc.parseRequest(() => wb.workbookAssessmentRequest(input), '批改请求有误，请刷新后重试。');
     const selected = await host.snapshot(async tx => {
       const paper = await readPaper(tx, paperId);
       const attempt = await readAttempt(tx, attemptId);
       if (!attempt || attempt.paperId !== paperId) fail(404, '找不到这次作答。');
       const result = await ops.selectWorkbookRubricAssessment(tx, paperId, paper, attemptId, attempt, request.questionId);
-      if (result.state === 'unavailable') fail(result.kind === 'automatic' ? 409 : 400, result.reason);
+      if (result.state === 'unavailable') {
+        if (result.kind === 'automatic') fail(409, '交卷后会自动批改这道题，请刷新查看进度。');
+        fail(400, result.reason.replace('评分标准', '参考要点'));
+      }
       if (result.state === 'source-unavailable') fail(409, '共享材料来源当前不可读取。');
       return result;
     });
     const settings = await hc.loadSettings('assessment');
     if (request.publicSearchQuery && !settings.allowSearch) fail(400, '请在设置中启用公开检索。');
     if (request.providerBaseUrl !== settings.baseUrl || !hc.routeMatchesInput(asRecord(input).route, settings)) {
-      fail(409, '模型端点已经变化，请重新确认本次批改。');
+      fail(409, '接收作答的模型地址变了，请重新确认批改。');
     }
     const prior = selected.existing;
     if (revision && !prior?.critique) fail(409, '请先完成整题批注。');
@@ -833,11 +836,11 @@ export function openWorkbook(
     const focus = revision && prior?.critique
       ? hc.parseRequest(() => ops.critiqueRevision(
         prior.critique!, revision.checkId, selected.answer, revision.revisedAnswer,
-      ), '单点修改无效。')
+      ), '请只修改选中的这句话。')
       : undefined;
     const definition = focus
       ? { verifiableChecks: [{ checkId: focus.checkId, label: focus.label }], ungradableDimensions: [], focusCheckId: focus.checkId }
-      : hc.parseRequest(() => wb.workbookCritiqueDefinition(selected.question.rubric), '批注声明无效。');
+      : hc.parseRequest(() => wb.workbookCritiqueDefinition(selected.question.rubric), '没能读懂这道题的批改要求，请检查参考要点。');
     const generation = revision && prior ? hc.stableId('rubric-recheck', prior.id, request.requestId) : prior?.id ?? hc.stableId(
       'rubric-input', JSON.stringify(selected.manifest.inputs), request.providerBaseUrl, request.publicSearchQuery ?? '',
     );

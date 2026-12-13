@@ -219,7 +219,7 @@ export function openWorkspaceAccess(
         await assertDeletionWatermark(tx, watermark);
         return questionWriteStatus(tx, id, rev, token, check);
       }, async (tx, status) => {
-        if (status === 'missing') throw requestError(404, '找不到题目撤回凭据。');
+        if (status === 'missing') throw requestError(404, '这道题的改动已无法撤回。');
         if (status === 'changed') throw requestError(409, '题目或依据已变更。');
         const send = host.boundHandler([content], hooks, tx, {
           bindCommandRead: (_, _req, read) => ({
@@ -238,7 +238,7 @@ export function openWorkspaceAccess(
     },
     async undoObservation(id: string, input: Record<string, unknown>) {
       const token = input.undo_token;
-      if (typeof token !== 'string' || !ulidFactPattern.test(token)) throw requestError(400, '撤回凭据无效。');
+      if (typeof token !== 'string' || !ulidFactPattern.test(token)) throw requestError(400, '没能确认要撤回的改动，请刷新后重试。');
       const born = ulidExact.test(id) && (await host.snapshot(tx =>
         readFactCommandBirth(tx, factId(id), {
           rev: 1, commandId: commandId(token), commandTypes: ['activity.saveWorkspaceEntry'], author: 'companion',

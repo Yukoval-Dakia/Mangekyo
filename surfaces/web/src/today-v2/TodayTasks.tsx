@@ -61,11 +61,11 @@ export function classifyExamLossScopes(
     const scopeLabel = s.label?.trim() || entry?.label?.trim() || scopeId;
     if (tier === 'capped' || tier === 'parked') {
       const note = tier === 'capped'
-        ? entry?.capBoundary ? `按封顶边界执行（${entry.capBoundary}）` : '已设封顶边界，策略性放行'
-        : entry?.revisitCondition ? `战略挂起，复议条件：${entry.revisitCondition}` : '已战略挂起，不计入追账';
-      plannedConcessions.push({ scopeId, scopeLabel, attribution: 'planned_concession', guiltFree: true, label: '计划内放行', note });
+        ? entry?.capBoundary ? `按计划做到这里：${entry.capBoundary}` : '按原计划只做一部分'
+        : entry?.revisitCondition ? `暂时放下，之后再看：${entry.revisitCondition}` : '先放一放，不用补做';
+      plannedConcessions.push({ scopeId, scopeLabel, attribution: 'planned_concession', guiltFree: true, label: '计划内取舍', note });
     } else {
-      unexpectedGaps.push({ scopeId, scopeLabel, attribution: 'unexpected_gap', guiltFree: false, label: '核心盘失分' });
+      unexpectedGaps.push({ scopeId, scopeLabel, attribution: 'unexpected_gap', guiltFree: false, label: '值得回看的失分点' });
     }
   }
   return { plannedConcessions, unexpectedGaps };
@@ -271,7 +271,7 @@ export function ReadyTaskItem({ entry, conceptIssueError, onSignalFriction: _, .
   return (
     <ReadyRow
       title={candidate.title}
-      why={mutedOffline ? '联网后可用 · 避免离线误点报错。' : plainWhySentence(entry)}
+      why={mutedOffline ? '连上网就能继续了。' : plainWhySentence(entry)}
       done={completed}
       offlineUnavailable={mutedOffline}
       extra={<>{alert}<RecoveryFootnote entry={entry} /></>}
@@ -435,9 +435,9 @@ export function PostExamRecoveryCard({
     <FocusCard
       tone="low" ariaLabel="考后恢复" title="考后安静恢复"
       chips={<>
-        <Chip tone="sage">考后温和归因 · 零愧疚</Chip>
-        {plannedConcessions.length > 0 && <Chip tone="sage">计划内放行 {plannedConcessions.length} 项</Chip>}
-        {unexpectedGaps.length > 0 && <Chip tone="amber">核心盘失分 {unexpectedGaps.length} 项</Chip>}
+        <Chip tone="sage">不用急着补齐</Chip>
+        {plannedConcessions.length > 0 && <Chip tone="sage">计划内取舍 {plannedConcessions.length} 项</Chip>}
+        {unexpectedGaps.length > 0 && <Chip tone="amber">值得回看的失分点 {unexpectedGaps.length} 项</Chip>}
       </>}
       actions={(originalHref || correction) ? (<>
         {originalHref && <a className="tonal-button" href={originalHref}>打开这次的卷子</a>}
@@ -446,13 +446,13 @@ export function PostExamRecoveryCard({
     >
       {plannedConcessions.length > 0 && (
         <p className="tv2-focus-why">
-          <strong>计划内放行：</strong>
-          {plannedConcessions.map(i => `${i.scopeLabel}${i.note ? `（${i.note}）` : ''}`).join('、')} — 考前已战略留白，不计入追账。
+          <strong>计划内取舍：</strong>
+          {plannedConcessions.map(i => `${i.scopeLabel}${i.note ? `（${i.note}）` : ''}`).join('、')} — 这些是考前做好的取舍，不用补做。
         </p>
       )}
       {unexpectedGaps.length > 0 && (
         <p className="tv2-focus-why">
-          <strong>核心盘失分：</strong>
+          <strong>值得回看的失分点：</strong>
           {unexpectedGaps.map(i => i.scopeLabel).join('、')} — 缓一缓后挑最稳的一步补回即可。
         </p>
       )}
@@ -486,7 +486,7 @@ export function OfflinePackCard({
               variant="filled" size="sm" loading={submitting} disabled={choice === null}
               onClick={() => choice !== null && onSubmit(choice)}
             >提交检查</Button>
-          ) : <Button variant="filled" size="sm" onClick={onClose}>{result ? '完成并返回' : '先收起（出站自动判分）'}</Button>}
+          ) : <Button variant="filled" size="sm" onClick={onClose}>{result ? '完成并返回' : '先收起（联网后自动判分）'}</Button>}
           <Button variant="text" size="sm" onClick={onClose}>收起</Button>
         </>
       }
@@ -501,7 +501,7 @@ export function OfflinePackCard({
       </div>
       {queuedOffline && result === null && (
         <p className="tv2-focus-why" role="status">
-          <strong>已保存，待判：</strong>已稳妥存本机，出站恢复联网后自动提交并判分（本地不伪造对错）。
+          <strong>作答已保存在本机。</strong>联网后会自动提交并判分。
         </p>
       )}
       {result && (

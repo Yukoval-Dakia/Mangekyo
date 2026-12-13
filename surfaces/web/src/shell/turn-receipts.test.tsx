@@ -49,8 +49,8 @@ it('失效、已变更、已撤回和仅提议的回执都不显示撤回按钮'
   const view = await mountComponent(<CompanionWriteReceipt item={draft} />);
   try {
     for (const [question, text] of [
-      [{ status: 'saved', undo_token: '' }, '已失效'],
-      [{ status: 'missing' }, '已失效'],
+      [{ status: 'saved', undo_token: '' }, '已超过可撤回时间'],
+      [{ status: 'missing' }, '已超过可撤回时间'],
       [{ status: 'changed' }, '已变更'],
       [{ status: 'withdrawn' }, '已撤回'],
       [{ status: 'reverted' }, '已恢复先前内容'],

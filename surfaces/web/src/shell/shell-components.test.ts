@@ -322,9 +322,9 @@ describe('inline-citations & aiActivity helpers', () => {
     expect(callModelName(calls[0]!)).toBe('gpt-5');
     expect(callModelName(calls[2]!)).toBeNull();
     expect(callRoutingDetails(calls[0]!).filter(Boolean)).toEqual([
-      '第 1 次备用路由',
+      '已自动切换备用模型',
       '超时',
-      '缓存命中 50.0%',
+      '已复用 50.0%',
     ]);
     expect(callTokenText(calls[0]!)).toBe('↑1,200 / ↓300');
     expect(callTokenText(calls[1]!)).toBe('500 tokens');

@@ -415,7 +415,7 @@ export function TodaySurface({
     const queuePackOffline = async () => {
       await enqueue({ kind: 'today-pack', id, packId: pack.active!.id, rev: pack.active!.rev, choice, consent: 'teaching' });
       setPack(prev => ({ ...prev, queued: true, result: null }));
-      setQueuedNotice('已保存，待判 · 已稳妥存本机，出站恢复联网后自动判分。');
+      setQueuedNotice('作答已保存在本机，联网后会自动判分。');
     };
     try {
       if (!navigator.onLine) return void (await queuePackOffline());
@@ -442,7 +442,7 @@ export function TodaySurface({
           requestId: requestId(), mode: 'concept_gap', ...target, count: 2, issuePaper: true,
         });
         const href = result.paperHref || (result.paperId ? `/papers/${encodeURIComponent(result.paperId)}` : '');
-        if (!href) throw new Error('组卷回执未包含可开练的试卷。');
+        if (!href) throw new Error('暂时打不开新试卷，请稍后重试。');
         const paper = new URL(href, location.origin);
         if (paper.origin !== location.origin || !/^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(paper.pathname)) throw new Error('组卷入口无效。');
         paper.searchParams.set('from', '/today');
@@ -589,7 +589,7 @@ export function TodaySurface({
         </Banner>
       )}
       {offline && cachedSavedAt && (
-        <Banner tone="info">离线单手模式 · 已将本机缓存轻项置顶，需联网项已温和标灰；作答与拍笔记会先稳妥存本机，出站后自动判分。</Banner>
+        <Banner tone="info">你正在离线学习，可以先做排在前面的练习。作答和笔记照片会先保存在本机，联网后再同步。</Banner>
       )}
       {queuedNotice && <Banner tone="info">{queuedNotice}</Banner>}
       {mutationError && (

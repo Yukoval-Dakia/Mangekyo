@@ -45,8 +45,8 @@ describe('MAN-108 minimal failing counterexample live replay', () => {
   it('steps frames with line highlight and true locals, and jumps to the exception line', async () => {
     const view = await mountComponent(card(failingResult));
     try {
-      const stepper = view.container.querySelector('[aria-label="最小失败反例单步现场"]')!;
-      expect(stepper.textContent).toContain('反例 tiny');
+      const stepper = view.container.querySelector('[aria-label="逐步查看未通过的样例"]')!;
+      expect(stepper.textContent).toContain('样例 tiny');
       expect(stepper.querySelectorAll('.wbv2-trace-code li')).toHaveLength(3);
       expect(stepper.querySelector('li.is-active')?.textContent).toContain('n = int(input())');
       expect(stepper.querySelector('.wbv2-trace-vars')?.textContent).toContain('0');
@@ -65,7 +65,7 @@ describe('MAN-108 minimal failing counterexample live replay', () => {
       expect(stepper.textContent).toContain('断点 第 2 行');
 
       // 已通过的客观断言是平静短句，无总分折算、无红字 0 分。
-      expect(view.container.textContent).toContain('客观断言成立 · 通过');
+      expect(view.container.textContent).toContain('测试通过');
       expect(view.container.textContent).toContain('不折算总分');
       expect(view.container.textContent).not.toContain('得分 0');
     } finally {
@@ -102,10 +102,12 @@ describe('MAN-108 minimal failing counterexample live replay', () => {
     window.addEventListener(OPEN_DESK_LENS_EVENT, listener);
     const view = await mountComponent(card(unknownResult));
     try {
-      expect(view.container.textContent).toContain('保持 unknown，不判 0 分、不扣掌握度');
+      expect(view.container.textContent).toContain('暂时无法判断，不判 0 分、不扣掌握度');
       expect(view.container.textContent).toContain('断点在第 2 行');
+      expect(view.container.textContent).toContain('invalid syntax at line 2');
+      expect(view.container.textContent).not.toMatch(/"lineno"|保持 unknown/);
       expect(view.container.textContent).not.toContain('得分 0');
-      expect(view.container.textContent).not.toContain('最小失败反例单步现场');
+      expect(view.container.textContent).not.toContain('逐步查看未通过的样例');
       expect(view.container.textContent).not.toContain('Python python');
       expect(selectMinimalFailingCaseId(normalizeCodeSandboxResult(unknownResult)!)).toBeNull();
       await clickElement(button(view.container, '带着这一行问同伴')!);
@@ -162,7 +164,7 @@ describe('MAN-108 minimal failing counterexample live replay', () => {
         } }],
       },
     }));
-    expect(unknownHeader).toContain('保持 unknown · 暂无法评分');
+    expect(unknownHeader).toContain('暂时无法评分');
     expect(unknownHeader).not.toContain('0 / 4 分');
 
     const passedSandboxHeader = renderToStaticMarkup(createElement(WorkbookHeader, {
@@ -175,7 +177,7 @@ describe('MAN-108 minimal failing counterexample live replay', () => {
         } }],
       },
     }));
-    expect(passedSandboxHeader).toContain('客观断言已核验（不折算总分）');
+    expect(passedSandboxHeader).toContain('测试已完成（不折算总分）');
     expect(passedSandboxHeader).not.toContain('3 / 4 分');
 
     const confirmHtml = renderToStaticMarkup(createElement(WorkbookSubmitConfirm, {

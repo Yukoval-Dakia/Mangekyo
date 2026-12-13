@@ -72,7 +72,7 @@ function UnknownsSection({ unknowns }: { unknowns: MemoryNetworkView['unknowns']
   return (
     <SurfaceCard as="section" className="mn-unknowns" aria-labelledby="mn-unknowns-title">
       <button type="button" className="mn-collapse-toggle" aria-expanded={open} onClick={() => setOpen(v => !v)}>
-        <span id="mn-unknowns-title">还缺少证据、暂不武断判断的内容（{unknowns.count}）</span>
+        <span id="mn-unknowns-title">还需要了解的地方（{unknowns.count}）</span>
         <span className={`mn-chevron ${open ? 'is-open' : ''}`}><Icon name="chevron" /></span>
       </button>
       <div className="m3e-collapse" data-open={open} inert={!open}>
@@ -147,7 +147,7 @@ function StatusDrawer(p: {
                   </li>
                 ))}
               </ul>
-              <p className="mn-muted">每条自动整理 7 天内可撤销；因来源撤权移除的记录无法恢复。</p>
+              <p className="mn-muted">自动整理可以在 7 天内撤销。因撤销来源授权而移除的记录无法恢复。</p>
             </dd>
           </div>
         )}
@@ -198,11 +198,11 @@ function QuietMasteryMirrorCard({
   if (!mirror) return null;
   if (mirror.status !== 'ready') {
     const note = mirror.status === 'cooldown'
-      ? `静默成长镜正在沉淀下一次对照（约 ${mirror.remainingDays} 天后再次呈现）。`
-      : '那些曾经卡住、后来静静走通的蜕变，跨过两周独立复测后会在这里出现。';
+      ? `大约 ${mirror.remainingDays} 天后，再来看看前后两次的作答对比。`
+      : '隔两周再独立做一次，这里就有机会看到你从卡住到学会的过程。';
     return (
       <SurfaceCard as="section" className="mn-mirror-card" aria-labelledby="mn-mirror-title">
-        <h2 id="mn-mirror-title">静默成长镜</h2>
+        <h2 id="mn-mirror-title">我的进步</h2>
         <p className="mn-muted">{note}</p>
       </SurfaceCard>
     );
@@ -216,7 +216,7 @@ function QuietMasteryMirrorCard({
   return (
     <SurfaceCard as="section" className="mn-mirror-card" aria-labelledby="mn-mirror-title">
       <div className="mn-section-head">
-        <h2 id="mn-mirror-title">静默成长镜 · {card.conceptTitle}</h2>
+        <h2 id="mn-mirror-title">我的进步 · {card.conceptTitle}</h2>
         <span className="mn-muted">{card.past.weeksAgoLabel}</span>
       </div>
       <div className="mn-mirror-pair">

@@ -196,7 +196,7 @@ export function CalmGardeningPanel({ onChanged, guard }: {
       {notice && <Banner tone="sage">{notice}</Banner>}
       {error && <Banner tone="danger">{error}</Banner>}
       {loading && !plan && <p className="field-help" role="status">正在整理知识库建议…</p>}
-      {!loading && yellow.length === 0 && <p className="field-help">当前没有需要确认的整理建议，重复概念、速查卡、失效引用与概念拆分均处于清爽状态。</p>}
+      {!loading && yellow.length === 0 && <p className="field-help">目前没有需要你确认的整理建议。</p>}
       {expanded && <>
         <div className="calm-gardening-item calm-gardening-item-expanded" key={expanded.proposalId}>
           <div className="calm-gardening-item-copy">

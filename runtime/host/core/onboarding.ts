@@ -154,12 +154,12 @@ export function openOnboarding(
 
   const prepare = async (raw: Record<string, unknown>, autoRequested = false) => {
     const tz = zone();
-    const input = parseRequest(() => parseOnboardingInput(raw, day(now(), tz), tz), '冷启动配置无效。');
+    const input = parseRequest(() => parseOnboardingInput(raw, day(now(), tz), tz), '请检查初次设置的内容。');
     const provider = await loadProvider().catch(() => undefined);
     const configured = hasConfiguredModel(provider);
     const automatic = autoRequested || input.mode === 'auto';
     if (input.mode === 'llm' && !automatic && !configured)
-      throw new RequestError(503, '尚未配置可用的 AI 模型，请先前往设置配置模型。', 'model_unavailable');
+      throw new RequestError(503, '请先在设置里连接一个可用的 AI 模型。', 'model_unavailable');
     const mode: 'llm' | 'offline_manual' = input.mode === 'offline_manual' || !configured ? 'offline_manual' : 'llm';
     const requestId = raw.requestId === undefined ? `onboard-${randomUUID()}` : clientRequest(raw.requestId);
     return { input: { ...input, mode }, automatic, provider, requestId };
@@ -422,7 +422,7 @@ export function openOnboarding(
             });
           }),
         );
-        await reportStage('done', '冷启动完成，已准备好首日学习计划', 'done');
+        await reportStage('done', '第一天的学习计划准备好了', 'done');
         return {
           applied: { goalId, disciplineCount: plan.disciplines.length, conceptCount, questionCount: plan.starterQuestions.length },
           undoToken, expiresAtMs, honestyNote: plan.honestyNote,
@@ -434,7 +434,7 @@ export function openOnboarding(
         return {
           code: unavailable ? 'model_unavailable' : 'model_failed',
           status: err instanceof RequestError ? err.status : 502,
-          message: err instanceof Error ? err.message : '冷启动失败。',
+          message: err instanceof Error ? err.message : '暂时没能准备好学习计划，请重试。',
           ...(stage ? { stage } : {}),
           ...(unavailable && { next: 'settings' }),
         };
@@ -442,7 +442,7 @@ export function openOnboarding(
     }),
     undo: async (raw: Record<string, unknown>) => {
       const undoToken = typeof raw.undoToken === 'string' ? raw.undoToken.trim() : '';
-      if (!undoToken) throw new RequestError(400, '缺少撤回凭据。');
+      if (!undoToken) throw new RequestError(400, '请选择要撤回的改动。');
       const ownerId = `onboarding:${undoToken}`;
       return host.lockedTx(async tx => {
         const row = await readEffectReceipt(tx, { ownerKind: 'session', ownerId, stepKey: 'onboarding-undo', label: 'onboarding-undo' });

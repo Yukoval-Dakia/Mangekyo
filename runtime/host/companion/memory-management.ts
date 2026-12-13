@@ -248,7 +248,7 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
       return memoryWriteReceipt(entry, receipt.wrote[0]!.rev, receipt.commandId);
     },
     async undo(id: string, input: Record<string, unknown>) {
-      if (!isUndoToken(input.undo_token)) throw new RequestError(400, '撤回凭据无效。');
+      if (!isUndoToken(input.undo_token)) throw new RequestError(400, '没能确认要撤回的改动，请刷新后重试。');
       const token = input.undo_token;
       const undoCmdId = commandId(stableId('undo-memory-command', token));
       const hidden = await host.snapshot(tx => readHiddenAssertionUndo(tx, id, key => claimUndoToken(key, id) === token));
@@ -286,7 +286,7 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
         ![manageClaimCommand, saveBeliefCommand].includes(info.born.commandType) ||
         claimUndoToken(info.born.commandId, id) !== token
       ) {
-        throw new RequestError(404, '找不到该条目对应的可撤回凭据。');
+        throw new RequestError(404, '这条记录已无法撤回。');
       }
       const handle = claimHandler(async tx => {
         if (!(await checkMemoryClaimsCurrent(tx, [id], undefined, undefined, true))) throw new ClaimInputError('已有后续变更。');

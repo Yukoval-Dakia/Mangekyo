@@ -22,7 +22,8 @@ describe('onboarding-skill', () => {
   });
 
   it('runs OnboardingSkill on AgentPlatform transport and rejects missing provider or bad JSON', async () => {
-    await expect(runOnboardingSkill(parseOnboardingInput({ profileText: '数学冲刺' }, '2026-12-01', 'UTC'))).rejects.toThrow('尚未配置');
+    await expect(runOnboardingSkill(parseOnboardingInput({ profileText: '数学冲刺' }, '2026-12-01', 'UTC')))
+      .rejects.toThrow('请先在设置里连接 AI 模型，或离线手动制定计划。');
     const validPlan = {
       goalText: '高二物理期中前十', campaign: 'sprint', dailyMinutes: 60, companionMemo: '力学为主',
       disciplines: [{ key: 'd0', title: '物理', learningScope: '力学', mastery: '中档题稳定', assessment: ['限时测'], boundaries: ['不超纲'] }],
@@ -39,7 +40,9 @@ describe('onboarding-skill', () => {
     expect(res.usage?.inputTokens).toBe(10);
 
     const badTransport: CompletionTransport = async () => ({ model: 'gpt-4o', content: 'not json' });
-    await expect(runOnboardingSkill(parseOnboardingInput({ profileText: '高二物理期中' }, '2026-12-01', 'Asia/Shanghai'), { provider, transport: badTransport })).rejects.toThrow('JSON');
+    const input = parseOnboardingInput({ profileText: '高二物理期中' }, '2026-12-01', 'Asia/Shanghai');
+    await expect(runOnboardingSkill(input, { provider, transport: badTransport }))
+      .rejects.toThrow('暂时没能生成学习计划，请再试一次。');
   });
 
   it('extracts Zhejiang 技术 subjects, exam dates, and weekly rest days without truncating 200-char goals (MAN-71)', async () => {

@@ -171,7 +171,7 @@ export function TurnArtifact({ snapshot, apply, onPivotAction, onBridgeStateChan
         else if ([401, 403, 404, 409].includes(error.status)) apply(snapshot, undefined);
         if (error.status < 500) retry.current = undefined;
         setProblem(error.message);
-      } else setProblem('尚未收到回执，可重发原请求。');
+      } else setProblem('还不能确认是否成功，可以重试。');
     } finally {
       sending.current = false;
       setPending(false);
@@ -202,11 +202,11 @@ export function TurnArtifact({ snapshot, apply, onPivotAction, onBridgeStateChan
       </fieldset>
       {snapshot.prediction && <p>当时的预测 · {snapshot.prediction.answer.text}</p>}
       {snapshot.commandId && <p>{snapshot.submitted ? '已提交' : '已保存'}</p>}
-      {problem && retry.current && <button onClick={() => dispatch(retry.current!)}>重发原请求</button>}
+      {problem && retry.current && <button onClick={() => dispatch(retry.current!)}>重试</button>}
       <div className="artifact-status" role="status">
         {snapshot.assessment && <p><strong>{assessmentMessage(snapshot.assessment)}</strong></p>}
         {receipt && <p>{receipt}</p>}
-        {pending && <p>正在等待操作回执…</p>}
+        {pending && <p>正在确认结果…</p>}
         {problem && <p>{problem}</p>}
       </div>
     </div>

@@ -29,7 +29,7 @@ export function openDirectiveActions(db: Db, companion: LoadedModule) {
     const { action, sessionId, turnId, draftId, undo_token: token } = input;
     const requestId = clientRequest(input.requestId);
     if (action === 'undo') {
-      if (typeof token !== 'string' || !ulidExact.test(token)) throw requestError(400, '撤回凭据无效。');
+      if (typeof token !== 'string' || !ulidExact.test(token)) throw requestError(400, '没能确认要撤回的改动，请刷新后重试。');
       const target = commandId(token);
       const recorded = await host.snapshot(tx => readRecordedCommand(tx, target));
       const envelope = recorded?.input;

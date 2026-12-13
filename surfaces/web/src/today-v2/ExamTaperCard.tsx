@@ -28,7 +28,7 @@ const REMINDERS = [
   '开考先扫一遍题量，给检查留出几分钟。',
   '遇到卡题先做标记，完成手边能拿稳的题再回看。',
 ];
-const STAGES = { steady: '考前稳态收敛', quiet: '考前安静回看', exam_day: '考试日 · 平静锚点' };
+const STAGES = { steady: '考前轻松复习', quiet: '考前安静回看', exam_day: '考试日 · 放松一下' };
 
 export function SteadyStateNoteLines({ note }: { readonly note: { readonly lines: readonly [string, string, string] } | null | undefined }) {
   return !note ? null : <ul className="tv2-steady-note" aria-label="稳盘参考">{note.lines.map(line => <li key={line}>{line}</li>)}</ul>;

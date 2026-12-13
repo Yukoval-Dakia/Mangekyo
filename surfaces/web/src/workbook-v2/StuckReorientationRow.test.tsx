@@ -143,8 +143,8 @@ it('异步批改变为错题后沿用既有许可复核展示回执并原位呈�
   const settings = {
     status: 'ready' as const,
     data: {
-      provider: { baseUrl: 'https://model.example', model: 'm1', hasApiKey: true, configured: true },
-      assessment: { baseUrl: 'https://model.example', model: 'm1', hasApiKey: true, configured: true },
+      routes: { assessment: 'review' },
+      providers: [{ id: 'review', baseUrl: 'https://model.example', model: 'm1', hasKey: true }],
     },
     reload: () => {},
   } as unknown as Parameters<typeof WorkbookSurface>[0]['modelSettings'];
@@ -157,9 +157,15 @@ it('异步批改变为错题后沿用既有许可复核展示回执并原位呈�
     expect(view.container.querySelector('.wbv2-reorientation')).toBeNull();
     expect(attemptCalls().filter(c => c.phase === 'permit')).toHaveLength(1);
     expect(attemptCalls().filter(c => c.phase === 'displayed')).toHaveLength(1);
-    const trigger = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('按评分标准批改'));
+    const trigger = [...view.container.querySelectorAll('button')].find(b => b.textContent === '批改');
     expect(trigger).toBeTruthy();
     await clickElement(trigger!);
+    expect(assess).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain('题目、你的作答和参考要点');
+    expect(view.container.textContent).toContain('可能产生费用');
+    const target = view.container.querySelector('.wbv2-assessment-target');
+    expect(target?.querySelector('strong')?.textContent).toBe('m1');
+    expect(target?.querySelector('small')?.textContent).toBe('https://model.example');
     const confirm = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('确认批改'));
     expect(confirm).toBeTruthy();
     await clickElement(confirm!);
