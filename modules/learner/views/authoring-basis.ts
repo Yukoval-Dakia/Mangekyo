@@ -1,7 +1,8 @@
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
-  parseAsset, parseDisciplineContext, questionPrompt, questionSolutionFields, type DisciplineContext,
+  assetBasisLimit, parseAsset, parseDisciplineContext, questionPrompt, questionSolutionFields, type DisciplineContext,
 } from '@mangekyo/module-content/views/asset-contract';
+import { textbookConceptLimit } from '@mangekyo/module-content/views/textbook-authoring';
 import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
   describeBasisFact, agentFlowFromRecord, projectRecordFlow, recordFlowAttemptQuestions,
@@ -50,7 +51,12 @@ export type ConceptAuthoringOptions = {
   }[];
   readonly scene?: 'today_practice';
 };
+export const textbookQuestionLimit = 12;
+export type AuthoringCandidateQuestion = {
+  readonly questionId: string; readonly rev: number; readonly prompt: string; readonly conceptIds: readonly string[];
+};
 export type ConceptAuthoringContext = {
+  readonly candidateQuestions?: readonly AuthoringCandidateQuestion[];
   readonly discipline_context?: DisciplineContext;
   readonly mode: ConceptAuthoringMode; readonly hasSufficientBasis: boolean; readonly topic: string;
   readonly emptyReason?: 'no_matching_concept_or_source' | 'source_question_not_found' | 'no_supporting_materials';
@@ -161,6 +167,7 @@ function authoringMaterials(request: AuthoringBasisRequest, related: ReadonlySet
   const sourceSnippets: AuthoringBasisSnippet[] = [];
   const existingTextbookPages: ConceptAuthoringContext['existingTextbookPages'][number][] = [];
   const prompts = new Set<string>();
+  const promptSources = new Set<string>();
   for (const fact of request.snap.factsById.values()) {
     const { id, rev } = fact;
     const linked = related.has(id);
@@ -173,14 +180,16 @@ function authoringMaterials(request: AuthoringBasisRequest, related: ReadonlySet
       existingTextbookPages.push({ id, rev, title, ...(excerpt ? { excerpt } : {}) });
     }
     if (prompts.size >= 12) continue;
+    const before = prompts.size;
     if (kind === 'question' && prompt) prompts.add(prompt);
     for (const q of questions) {
       const value = text(q.prompt, 1200);
       if (value) prompts.add(value);
       if (prompts.size >= 12) break;
     }
+    if (prompts.size > before) promptSources.add(id);
   }
-  return { sourceSnippets, existingTextbookPages, existingQuestionPrompts: [...prompts] };
+  return { promptSources, sourceSnippets, existingTextbookPages, existingQuestionPrompts: [...prompts] };
 }
 
 function itemAnswer(attempt: RawFlowFact, itemId: string, limit: number) {
@@ -329,12 +338,13 @@ function authoringConcepts(
     return concepts.length ? concepts : resolve(source?.conceptIds ?? []);
   }
   const assembled = resolve([...assembledIds].sort(compareId));
-  if (assembled.length || !parsedTopic.normalized) return assembled;
+  const textbook = request.mode === 'full' || request.mode === 'cheatsheet';
+  if (assembled.length || !parsedTopic.normalized) return textbook ? assembled.slice(0, textbookConceptLimit) : assembled;
   return [...snap.factsById.values()].filter(allowed)
     .map(fact => ({ fact, score: conceptTopicScore(fact, parsedTopic) }))
     .filter(hit => hit.score > 0)
     .sort((a, b) => b.score - a.score || compareId(a.fact.id, b.fact.id))
-    .slice(0, 4)
+    .slice(0, textbook ? textbookConceptLimit : 4)
     .map(hit => hit.fact);
 }
 
@@ -408,9 +418,9 @@ function authoringProfile(snap: FlowGraphSnapshot, concepts: readonly RawFlowFac
   const mastery = flow?.mastery ?? { level: 'unknown' as const, score: null, retrievability: null, evidenceCount: 0 };
   const profile = { ...mastery, forgettingTrend: forgettingTrend(mastery.retrievability) };
   const relatedConcepts = dedupeBy([
-    ...selectedFlows.flatMap(item => item.graphNeighbors.filter(neighbor => neighbor.kind === 'concept')),
     ...concepts.slice(1).map(({ id, type, data }) => ({ id, title: describeBasisFact(type, data).title ?? id, relation: '联合主题' })),
-  ], item => item.id).slice(0, 10);
+    ...selectedFlows.flatMap(item => item.graphNeighbors.filter(n => n.kind === 'concept' && !conceptIds.includes(n.id))),
+  ], item => item.id).slice(0, textbookConceptLimit);
   return { concept, conceptIds, selectedFlows, witnessFlows, mastery: profile, relatedConcepts };
 }
 
@@ -482,19 +492,34 @@ function directAuthoringBasis(request: AuthoringBasisRequest): ConceptAuthoringC
     ...conceptIds, ...(explicit ? [] : assembled.ids), ...causeIds, ...(sourceQuestion ? [sourceQuestion.id] : []),
     ...mistakes.flatMap(m => [m.paperId, m.questionId].filter((id): id is string => Boolean(id))),
   ]);
-  const materials = authoringMaterials(request, relatedIds, parsedTopic);
+  const { promptSources, ...materials } = authoringMaterials(request, relatedIds, parsedTopic);
   const goal = request.goalBasis?.id;
   const goalId = goal && !held.has(goal) ? goal : undefined;
-  const hasGoalSkeleton = (mode === 'full' || mode === 'cheatsheet') && Boolean(concept) && Boolean(goalId || request.bootstrapSkeleton);
-  const witnessFactIds = unique([
-    ...witnessFlows.flatMap(item => agentFlowFromRecord(item, snap)?.witnessFactIds ?? []),
-    ...(hasGoalSkeleton ? conceptIds : []), ...(hasGoalSkeleton && goalId ? [goalId] : []),
-    ...relatedIds, ...materials.sourceSnippets.map(snippet => snippet.id),
-    ...mistakes.flatMap(m => [m.attemptId, m.paperId].filter((id): id is string => Boolean(id))),
+  const textbook = mode === 'full' || mode === 'cheatsheet';
+  const hasGoalSkeleton = textbook && Boolean(concept) && Boolean(goalId || request.bootstrapSkeleton);
+  const references = [
+    ...materials.sourceSnippets.map(item => item.id),
+    ...mistakes.flatMap(m => [m.attemptId, m.paperId, m.questionId].filter((id): id is string => Boolean(id))),
     ...stickingPoints.map(({ id }) => id.startsWith('error:') ? id.slice(6).split(':')[0] ?? '' : id),
+  ];
+  const goals = hasGoalSkeleton && goalId ? [goalId] : [];
+  const witnesses = unique([
+    ...witnessFlows.flatMap(item => agentFlowFromRecord(item, snap)?.witnessFactIds ?? []),
+    ...(hasGoalSkeleton ? conceptIds : []), ...goals, ...relatedIds, ...references,
+    ...(textbook ? [...promptSources, ...materials.existingTextbookPages.map(item => item.id)] : []),
   ]).filter(id => id !== 'onboarding' && !held.has(id) &&
     ((hasGoalSkeleton && id === goalId) || causeIds.has(id) || canUse(snap.factsById.get(id), snap, held)));
 
+  // 为候选题版留位。仅在超出预算时优先保留所选概念和进入编书上下文的依据。
+  const limit = assetBasisLimit - textbookQuestionLimit;
+  let witnessFactIds = witnesses;
+  if (textbook && witnesses.length > limit) {
+    const primary = new Set([
+      ...conceptIds, ...goals, ...references, ...promptSources, ...materials.existingTextbookPages.map(item => item.id),
+      ...relatedConcepts.map(item => item.id), ...causes.slice(0, 4).map(({ fact }) => fact.ref.id as string),
+    ]);
+    witnessFactIds = witnesses.toSorted((a, b) => Number(primary.has(b)) - Number(primary.has(a))).slice(0, limit);
+  }
   const discipline = mode === 'concept_gap' || mode === 'mistake_variant'
     ? questionDiscipline(witnessFlows, snap, witnessFactIds) : undefined;
   return assessAuthoringBasis(mode, hasGoalSkeleton, {

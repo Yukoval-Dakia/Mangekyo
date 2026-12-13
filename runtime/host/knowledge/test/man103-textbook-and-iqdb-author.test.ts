@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { factId, type DbTransaction, type FactId, type Tick } from '@mangekyo/kernel/host-api';
+import { deletionWatermark, factId, type DbTransaction, type FactId, type Tick } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
@@ -11,7 +11,9 @@ import { studioTestCommands } from '../../companion/test/modules.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
 import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { openIqdb, type IqdbAuthoringDeps } from '../iqdb.ts';
-import { openTextbook } from '../textbook.ts';
+import { TextbookAuthorSkill } from '@mangekyo/teaching/skills/textbook-author-skill';
+import { loadAuthoringBasis } from '../learner-context.ts';
+import { openTextbook, parseTextbookGenerateRequest } from '../textbook.ts';
 
 const C_LENZ = factId(stableId('man103', 'concept-lenz'));
 const C_FARADAY = factId(stableId('man103', 'concept-faraday'));
@@ -232,3 +234,96 @@ it('MAN-266 targets the chosen concept, subject and authorized frozen mistake an
     }, { postgres: false });
   },
 );
+
+it.each([8, 12])('MAN-307 编书保留全部 %i 个物理概念，微检验能按原题版开练', async count => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const [content, activity] = await Promise.all([studioModule('content'), studioModule('activity')]);
+    const hooks = createStudioCommandHooks();
+    const host = studioHost(db);
+    const conceptIds = Array.from({ length: count }, (_, i) => factId(stableId('man307', String(i))));
+    const last = conceptIds.at(-1)!;
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      for (const [i, id] of conceptIds.entries()) await seedConcept(tx, tick, id, `物理概念${i}`, ['学科：物理']);
+      await seedConcept(tx, tick, C_TODAY, '无关概念');
+    }));
+    const workbook = openWorkbook(db, activity);
+    const iqdb = openIqdb(db, false, workbook.issueBank, content, hooks, activity, undefined, {
+      loadProvider: provider, savePaper: workbook.save,
+      authorQuestions: async context => ({
+        questions: [authoredQuestion(context as ConceptAuthoringContext)], usage: { model: 'man307', durationMs: 1 },
+      }),
+    });
+    const createQuestion = async (conceptId: string) => {
+      const result = await iqdb.author({ requestId: 'question-' + conceptId, conceptId, mode: 'concept_gap' });
+      return result.questions[0]!.id;
+    };
+    const unrelated = await createQuestion(C_TODAY);
+    const questionId = await createQuestion(last);
+    const input = { mode: 'full', conceptIds } as const;
+    const blocked = await host.snapshot(tx => loadAuthoringBasis(tx, {
+      ...input, allowUnverifiedPractice: true,
+    }, fact => fact.ref.id !== questionId));
+    expect(blocked.context.candidateQuestions ?? []).toEqual([]);
+    let captured: Parameters<typeof TextbookAuthorSkill.buildPrompt>[0]['context'] | undefined;
+    const textbook = openTextbook(db, content, hooks, undefined, undefined, {
+      loadProvider: provider,
+      authorTextbook: async context => {
+        captured = context;
+        const check = { kind: 'check', heading: '检查', body: '该条件能够推出什么结论？', explanation: '先核对条件。' };
+        const draft = TextbookAuthorSkill.parse({
+          title: '电磁感应与动量', summary: '概念联结', sections: [
+            { ...check, questionId }, { ...check, questionId: unrelated }, { ...check, questionId: stableId('invented') },
+          ],
+        }, '', { context, mode: input.mode });
+        return { draft, usage: { model: 'man307', durationMs: 1 } };
+      },
+    });
+    const generated = await textbook.generate({ ...input, requestId: 'man307-generate', conceptId: conceptIds[0] });
+    expect(captured?.conceptIds).toEqual(conceptIds);
+    expect(captured?.relatedConcepts?.map(c => c.id)).toEqual(expect.arrayContaining(conceptIds.slice(1)));
+    expect(captured?.candidateQuestions).toEqual([{
+      questionId, rev: 1, conceptIds: [last], prompt: expect.stringContaining('条件辨析题'),
+    }]);
+    expect(captured?.witnessFactIds).toContain(questionId);
+    const page = await textbook.get({ learner: studioLearner, id: generated.id });
+    if (page.kind !== 'textbook') throw new Error('未生成教材');
+    expect(page.linkedConcepts.map(c => c.id).sort()).toEqual([...conceptIds].sort());
+    const shelf = await textbook.list({ learner: studioLearner, shelf: true });
+    expect(shelf.pages.find(p => p.id === page.id)).toMatchObject({
+      linkedConceptCount: count, conceptIds: expect.arrayContaining(conceptIds),
+      linkedConceptTitles: expect.arrayContaining(conceptIds.map((_, i) => `物理概念${i}`)),
+    });
+    const references = page.blocks.flatMap(b => b.body.kind === 'reference' ? [b.body] : []);
+    expect(references).toMatchObject([{ role: 'question', target: { fact: { id: questionId, rev: 1 } } }]);
+    const { id, rev } = references[0]!.target.fact;
+    const watermark = await host.snapshot(tx => deletionWatermark(tx));
+    const issued = await iqdb.papers({ requestId: 'man307-practice', sourceRef: { id, rev } }, watermark);
+    const submitted = await workbook.submit(issued.id, { requestId: 'man307-answer', answers: { q1: '2' } });
+    expect(submitted.attempts).toHaveLength(1);
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      const source = { id: unrelated, rev: 1, accessEpoch: '0' };
+      const target = { id: last, rev: 1, accessEpoch: '0' };
+      await seedStudioFact(tx, tick, factId(stableId('man307-edge')), knowledgeEdgeType, {
+        kind: 'targets_concept', from: { kind: 'question', sourceUse: source }, to: { kind: 'concept', sourceUse: target },
+        sourceUses: [source, target], scope: '动量',
+      }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, factId(stableId('man307-hold')), 'companion.memoryHold', {
+        held: true, target: questionId, reason: '封存',
+      }, ['storage', 'teaching']);
+    }));
+    const updated = await host.snapshot(tx => loadAuthoringBasis(tx, {
+      ...input, allowUnverifiedPractice: true,
+    }, () => true));
+    expect(updated.context.candidateQuestions).toMatchObject([{ questionId: unrelated, conceptIds: [last] }]);
+    await expect(textbook.generate({
+      ...input, requestId: 'man307-missing', conceptIds: [last, stableId('missing')],
+    })).rejects.toMatchObject({ status: 404 });
+  }, { postgres: false });
+}, 30_000);
+
+it('MAN-307 合并主概念并去重后，超过十二个明确拒绝', () => {
+  const conceptIds = Array.from({ length: 12 }, (_, i) => stableId('man307', String(i)));
+  const request = { requestId: 'man307-limit', conceptIds };
+  expect(parseTextbookGenerateRequest({ ...request, conceptId: conceptIds[0] }).allConceptIds).toEqual(conceptIds);
+  expect(() => parseTextbookGenerateRequest({ ...request, conceptId: stableId('another') })).toThrow('最多选择 12');
+});

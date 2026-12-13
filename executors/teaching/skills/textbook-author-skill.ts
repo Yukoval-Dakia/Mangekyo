@@ -34,6 +34,10 @@ export type AuthoringStickingPointSignal = string | (ErrFields & {
   readonly kind?: string; readonly id?: string; readonly title: string; readonly excerpt: string;
 });
 export type ConceptAuthoringContext = {
+  readonly conceptIds?: readonly string[];
+  readonly candidateQuestions?: readonly {
+    readonly questionId: string; readonly rev: number; readonly prompt: string; readonly conceptIds: readonly string[];
+  }[];
   readonly mode?: 'full' | 'cheatsheet' | 'concept_gap' | 'mistake_variant';
   readonly hasSufficientBasis?: boolean; readonly emptyReason?: string | null; readonly topic: string;
   readonly concept?: AuthoringConceptSummary | null; readonly mastery?: AuthoringMasterySummary | null;
@@ -183,6 +187,7 @@ const cleanList = (raw: unknown, maxLen: number, maxItems: number) =>
   Array.isArray(raw) ? raw.map(v => cleanText(v, maxLen)).filter(Boolean).slice(0, maxItems) : [];
 
 type SectionLimits = {
+  readonly questionIds?: ReadonlySet<string>;
   readonly minBody: number; readonly cellMax: number; readonly sourceMax: number;
   readonly includeLatex?: boolean; readonly maxPitfallLen?: number | null;
 };
@@ -281,7 +286,7 @@ function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>
       if (!fallback || interaction) continue;
       body = [body, fallback].filter(Boolean).join(' ');
     }
-    const questionId = kind === 'check' && typeof item.questionId === 'string' && allowedSources.has(item.questionId)
+    const questionId = kind === 'check' && typeof item.questionId === 'string' && opts.questionIds?.has(item.questionId)
       ? item.questionId : undefined;
     const latex = opts.includeLatex ? cleanText(item.latex, 4_000) : '';
     const sourceIds = whitelistedIds(item.sourceIds, allowedSources, opts.sourceMax);
@@ -301,7 +306,8 @@ function sanitizeDraft(
   const allowed = new Set([
     ...(context.sourceSnippets?.map(s => s.id) ?? []), ...(context.concept ? [context.concept.id] : []), ...(context.witnessFactIds ?? []),
   ]);
-  const parsed = parseSections(raw.sections, allowed, { minBody: 8, cellMax: 500, sourceMax: 16, includeLatex: true });
+  const questionIds = new Set(context.candidateQuestions?.map(q => q.questionId).filter(id => context.witnessFactIds?.includes(id)));
+  const parsed = parseSections(raw.sections, allowed, { minBody: 8, cellMax: 500, sourceMax: 16, includeLatex: true, questionIds });
   if (!parsed) throw new AuthoringError('model_failed', '这次没能生成教材章节，请重试。');
   const { sections, errors, degraded } = parsed;
   if (!repaired || degraded.length === sections.length) errors.push(...degraded);

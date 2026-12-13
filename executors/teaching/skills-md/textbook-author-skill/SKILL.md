@@ -52,7 +52,7 @@ pitfall 必须给出结构化对照。body 至多一句具体判断，已有对�
   可省触发或原因，末行也可用「判据：」。每行单独占一个数组元素。
 
 example 节 body 只给题干中的已知、所求与约定，渐进提示与推导放入 steps，每步解决一个具体障碍。题干、图和 fallback 不得提前透露解法或答案。
-check 节给 2–4 个简洁 options（仅 1 个 correct:true），解析只放 explanation。questionId 只能引用来源中已核验的 question，严禁编造题号。
+check 节给 2–4 个简洁 options（仅 1 个 correct:true），解析只放 explanation。优先复用 candidateQuestions 中与本节匹配的题，原样填写它的 questionId。没有匹配题就省略 questionId。
 收尾按学生拿到题时的问法组织，优先用紧凑的「题目要求 → 优先使用的方法」对照表 table，例如「求电荷量用什么关系？」。延伸入口必须确实可访问。
 
 ## analogy

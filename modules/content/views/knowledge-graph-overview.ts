@@ -2,7 +2,7 @@ import {
   FactNotFoundError, factId, listLiveFactRows, listPendingProposals,
   type FactId, type FactSnapshot, type LiveFactRow, type MasteryBeliefV2, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { AssetBasisError, assetSummary, assetType, checkTextbookBasis, parseAsset } from './asset-contract.ts';
+import { type AssetBasis, AssetBasisError, assetSummary, assetType, checkTextbookBasis, parseAsset } from './asset-contract.ts';
 import { addSetValue, getOrInit } from './content-guard.ts';
 import { parseCreateKnowledgeEntity } from '../facts/knowledge-entity/proposal.ts';
 import { evolveGraphCommand, mergeEntityCommand, projectGraphEvolution } from './graph-evolution.ts';
@@ -14,6 +14,7 @@ import {
 import { knowledgeEntityKinds, openKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import { isKnowledgeUnavailable, openKnowledgeQuestion, type KnowledgeReadAccess } from './knowledge-reads.ts';
 import { compact, isPlainObject, record } from './parse.ts';
+import { materialType } from './text-material.ts';
 import { isTextbookLinkKind } from './textbook-mastery-pulse.ts';
 import { parseTextbookRevision } from './textbook-edits.ts';
 import { textbookPageFrom, textbookPageType } from './textbook-page.ts';
@@ -163,6 +164,7 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
   });
   const chapters = new Map<FactId, Map<FactId, string>>();
   const nodeMap = new Map<FactId, Hub & { resources: Resources }>();
+  const entityBasis = new Map<FactId, readonly AssetBasis[]>();
   const aliasToCanonical = new Map<FactId, FactId>();
   const registerNode = (node: Hub) => getOrInit(nodeMap, node.id, (): Hub & { resources: Resources } => ({
     ...node, resources: { questions: new Map(), textbooks: new Map(), notes: new Map(), externalBlocks: new Map() },
@@ -170,10 +172,12 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
   await openEach(conceptRows, async ({ id, type }) => {
     if (type === assetType) {
       const { snapshot, entity, redirects } = await openKnowledgeEntity(access.read, id);
+      const asset = parseAsset(snapshot.value);
+      if (asset.basis?.length && !access.motifEvidence) entityBasis.set(snapshot.ref.id, asset.basis);
       for (const ref of redirects) aliasToCanonical.set(ref.id, snapshot.ref.id);
       registerNode({
         id: snapshot.ref.id, rev: snapshot.ref.rev, factType: assetType, entityKind: entity.kind,
-        title: entity.canonicalName, aliases: [...entity.aliases], summary: assetSummary(parseAsset(snapshot.value)),
+        title: entity.canonicalName, aliases: [...entity.aliases], summary: assetSummary(asset),
         ...compact({ discipline: extractDiscipline(snapshot.value) }),
       });
     } else {
@@ -201,10 +205,27 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
     addSetValue(directConcepts, questionId, conceptId);
     questionConceptLinks.push({ questionId, questionRev, conceptId, edgeRef });
   };
+  const recordSource = async (
+    node: Hub & { resources: Resources }, fact: FactSnapshot, kind: 'note' | 'source',
+    edge?: { kind: KnowledgeEdgeKind; blockId?: string },
+  ) => {
+    const external = isExternalSourceFact(fact);
+    if (external && !await access.verifyFact?.(fact)) return;
+    if (fact.type === workspaceEntryType && access.verifyFact && !await access.verifyFact(fact)) return;
+    const item = resourceOf(fact, external ? '外部笔记' : kind === 'note' ? '关联笔记' : '关联原件');
+    if (fact.type === 'activity.intakeDocument') item.id = firstNonEmpty(fact.value, 'materialId') ?? item.id;
+    const bucket = external ? node.resources.externalBlocks : node.resources.notes;
+    if (!edge && bucket.has(item.id)) return;
+    bucket.set(item.id, item);
+    if (evolutionLinks) getOrInit(evolutionLinks, node.id, (): EvolutionLink[] => []).push({
+      fact, resource: item, explains: edge?.kind === 'explains', ...compact({ blockId: edge?.blockId }),
+    });
+  };
   const recordResourceLink = async (
-    { id: conceptId, resources: bucket }: Hub & { resources: Resources },
+    node: Hub & { resources: Resources },
     resource: KnowledgeEndpoint, edgeRef: QuestionConceptLink['edgeRef'], edgeKind: KnowledgeEdgeKind,
   ) => {
+    const { id: conceptId, resources: bucket } = node;
     if (isHubKind(resource.kind)) return;
     if (resource.kind === 'question') {
       const opened = await openKnowledgeQuestion(access, resource.sourceUse);
@@ -220,9 +241,7 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
       });
       return item;
     };
-    if (isExternalSourceFact(fact)) {
-      if (await access.verifyFact?.(fact)) bucket.externalBlocks.set(fact.ref.id, remember(fact, resourceOf(fact, '外部笔记')));
-    } else if (resource.kind === 'chapter') {
+    if (resource.kind === 'chapter') {
       const current = await access.read.fact(fact.ref.id, { mode: 'following' });
       if (current.type === textbookPageType) {
         const page = textbookPageFrom(current);
@@ -236,13 +255,8 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
         await checkTextbookBasis(access.read, parseAsset(current.value).basis ?? []);
         bucket.notes.set(current.ref.id, remember(current, resourceOf(current, '教材原件')));
       }
-    } else if (
-      (resource.kind === 'note' || (!access.motifEvidence && resource.kind === 'source'))
-      && !(fact.type === workspaceEntryType && access.verifyFact && !await access.verifyFact(fact))
-    ) {
-      const item = resourceOf(fact, resource.kind === 'note' ? '关联笔记' : '关联原件');
-      if (fact.type === 'activity.intakeDocument') item.id = firstNonEmpty(fact.value, 'materialId') ?? item.id;
-      bucket.notes.set(item.id, remember(fact, item));
+    } else if (resource.kind === 'note' || (!access.motifEvidence && resource.kind === 'source')) {
+      await recordSource(node, fact, resource.kind, { kind: edgeKind, ...compact({ blockId: resource.blockId }) });
     }
   };
 
@@ -314,6 +328,23 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
       }
     }
   });
+
+  // 创建规范概念时，直接来源保存在 basis，未必另有一条知识边。
+  for (const [id, basis] of entityBasis) {
+    const node = nodeMap.get(id)!;
+    await openEach(basis, async source => {
+      const sourceUse = { id: source.id, rev: source.rev, accessEpoch: source.epoch as Tick };
+      const fact = await readKnowledgeUse(access, sourceUse);
+      const kind = fact.type === materialType ? 'source' : knowledgeEndpointKind(fact);
+      if (kind !== 'note' && kind !== 'source') return;
+      if (fact.type === assetType) {
+        const asset = parseAsset(fact.value);
+        if (asset.kind !== 'capture') return;
+        await checkTextbookBasis(access.read, asset.basis ?? []);
+      }
+      await recordSource(node, fact, kind);
+    });
+  }
 
   for (const { questionId, questionRev, baseId, edgeRef, title } of variantQuestionLinks) {
     for (const conceptId of directConcepts.get(baseId) ?? []) {

@@ -34,6 +34,7 @@ import {
 } from '@mangekyo/module-content/views/knowledge-edge';
 import { normalizeKnowledgeName, openKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { compact, editSequence, hasPurpose, key, pageId, revision, sourceUseOf } from '@mangekyo/module-content/views/parse';
+import { textbookConceptLimit } from '@mangekyo/module-content/views/textbook-authoring';
 import { buildAuthoredTextbookCommands } from './authoring.ts';
 import {
   applyClassroomDistillPatch, distillClassroomBlocks, type ClassroomDistillCandidate,
@@ -379,10 +380,12 @@ export function parseTextbookGenerateRequest(input: Record<string, unknown>) {
   const conceptId = input.conceptId === undefined ? undefined : parseField(input.conceptId, 'conceptId', pageId);
   const { conceptIds } = input;
   if (conceptIds !== undefined && !Array.isArray(conceptIds)) throw fieldError('conceptIds', '知识点标识列表无效。', conceptIds);
-  const extraConceptIds = [...new Set(conceptIds?.map((value, i) => parseField(value, `conceptIds.${i}`, pageId)))].slice(0, 8);
+  const extraConceptIds = conceptIds?.map((value, i) => parseField(value, `conceptIds.${i}`, pageId)) ?? [];
   const primaryConceptId = conceptId ?? extraConceptIds[0];
   if (!topic && !primaryConceptId) throw fieldError('topic', '请提供主题或知识点标识。', input.topic);
   const allConceptIds = primaryConceptId ? [...new Set([primaryConceptId, ...extraConceptIds])] : [];
+  if (allConceptIds.length > textbookConceptLimit)
+    throw fieldError('conceptIds', `一本教材最多选择 ${textbookConceptLimit} 个知识点。`, allConceptIds.length);
   return { requestId, mode, topic, primaryConceptId, allConceptIds } as const;
 }
 
@@ -412,6 +415,7 @@ export function openTextbook(
     tx: DbTransaction, input: { requestId: string; questionRefs: readonly { id: FactId; rev: Revision }[]; deletionWatermark?: string },
   ) => Promise<{ id: FactId }>,
   authoring?: {
+    verificationConfigured?: boolean;
     loadProvider?: () => Promise<ProviderSettings>; authorTextbook?: typeof authorTextbookWithModel;
     assistBlock?: typeof assistTextbookBlockWithModel;
     researchRepresentation?: typeof researchRepresentationWithModel;
@@ -872,7 +876,7 @@ export function openTextbook(
             ...(shelfSnap ? {
               ...textbookShelfPage(tb), ...metadata,
               ...(conceptTitles.length ? {
-                conceptIds, linkedConceptTitles: conceptTitles.slice(0, 4), linkedConceptCount: conceptTitles.length,
+                conceptIds, linkedConceptTitles: conceptTitles, linkedConceptCount: conceptIds.length,
               } : {}),
             } : {}),
           } : { title: organizerNote(fact.value).title, kind: 'legacyNote' as const, readOnly: true };
@@ -991,8 +995,11 @@ export function openTextbook(
             const { context, craftPlaybooks, snapshots } = await loadAuthoringBasis(tx, {
               ...(topic ? { topic } : {}), ...(primaryConceptId ? { conceptId: primaryConceptId } : {}),
               ...(allConceptIds.length ? { conceptIds: allConceptIds } : {}), mode,
+              allowUnverifiedPractice: !authoring?.verificationConfigured,
               surface: mode === 'cheatsheet' ? 'textbook_cheatsheet' : 'textbook_full', includeCraftPlaybooks: true,
             }, resolution.maySend);
+            if (allConceptIds.some(id => !context.conceptIds.includes(id)))
+              throw new RequestError(404, '部分知识点当前不可用于编书，请核对教学授权。', 'no_sufficient_basis');
             if (!context.hasSufficientBasis)
               throw new RequestError(404, '当前还没有足够的学习资料或练习记录作为教材依据。', 'no_sufficient_basis');
             return { context, craftPlaybooks, snapshots, witnesses: authoringWitnesses(snapshots, context.witnessFactIds) };
@@ -1042,7 +1049,8 @@ export function openTextbook(
         context: {
           learner, hasSufficientBasis: true, topic: prepared.context.topic,
           ...(prepared.context.concept ? { conceptId: prepared.context.concept.id } : {}),
-          ...(prepared.context.conceptIds.length ? { conceptIds: prepared.context.conceptIds } : {}), witnesses: prepared.witnesses,
+          conceptIds: prepared.context.conceptIds, witnesses: prepared.witnesses,
+          candidateQuestions: prepared.context.candidateQuestions ?? [],
         },
       }).catch(rethrowEndpointError);
       const bound = hostFor(learner).boundHandler([contentModule], hooks);

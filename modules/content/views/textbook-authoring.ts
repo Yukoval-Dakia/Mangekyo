@@ -11,6 +11,8 @@ import {
   parseTextbookBasis, parseTextbookBlockBody, parseTextbookPage, type TextbookBasis, type TextbookBlock, type TextbookBlockBody,
 } from './textbook-page.ts';
 
+export const textbookConceptLimit = 12;
+
 export class TextbookAuthoringNotFoundError extends Error {
   readonly code = 'no_sufficient_basis' as const;
 }
@@ -27,6 +29,7 @@ export type TextbookAuthoringContextInput = {
   readonly hasSufficientBasis?: boolean; readonly hasBasis?: boolean; readonly emptyReason?: string; readonly topic?: string;
   readonly concept?: AuthoringWitnessInput & { readonly title: string; readonly summary?: string | null };
   readonly conceptId?: string; readonly conceptIds?: readonly string[]; readonly conceptTitle?: string;
+  readonly candidateQuestions?: readonly { readonly questionId: string; readonly rev: number }[];
   readonly sourceSnippets?: readonly AuthoringWitnessInput[]; readonly snippets?: readonly AuthoringWitnessInput[];
   readonly witnesses?: readonly AuthoringWitnessInput[]; readonly witnessFactIds?: readonly string[];
 };
@@ -202,7 +205,7 @@ function pitfallLines(section: Extract<AuthoredTextbookSection, { kind: 'pitfall
 }
 
 function sectionBlocks(
-  section: AuthoredTextbookSection, index: number, witnesses: readonly NormalizedWitness[], learner?: LearnerId,
+  section: AuthoredTextbookSection, index: number, candidates: readonly NormalizedWitness[], learner?: LearnerId,
 ): TextbookBlock[] {
   const prefix = `section-${index + 1}`;
   if (!SECTION_KINDS.has(section.kind)) invalid(`第 ${index + 1} 节类型无效。`);
@@ -223,7 +226,7 @@ function sectionBlocks(
   } else if (section.kind === 'example' && steps.length) {
     const body = clean(section.body, '章节正文');
     blocks.push(calloutBlock(`${prefix}-callout`, 'example', heading, [body, ...steps.flatMap(s => ['---step---', s])]));
-  } else if (section.kind === 'check' && (options.length || explanation)) {
+  } else if (section.kind === 'check') {
     const lines = [
       clean(section.body, '章节正文'),
       ...options.map(o => `- [${o.correct ? 'x' : ' '}] ${o.text}`),
@@ -249,7 +252,7 @@ function sectionBlocks(
     blocks.push({ id: `${prefix}-table`, parentId: null, body: { kind: 'table', rows } });
   }
   if (learner && section.kind === 'check' && section.questionId) {
-    const question = witnesses.find(w => w.id === section.questionId && w.type === 'content.asset:question');
+    const question = candidates.find(w => w.id === section.questionId);
     if (question) {
       const fact = { learner, id: question.id as FactId, rev: question.rev as Revision };
       blocks.push({
@@ -277,11 +280,15 @@ function boundedBlocks(blocks: readonly TextbookBlock[]) {
       grown = true;
     }
   }
+  for (const block of pending) {
+    if (block.body.kind === 'reference' && block.body.role === 'question' && block.body.presentation === 'embed')
+      invalid('教材超过 64 块，无法完整保留微检验题目，请精简章节。');
+  }
   return out;
 }
 
 function textbookBlocks(
-  draft: AuthoredTextbookDraftInput, purpose: 'storage' | 'teaching', witnesses: readonly NormalizedWitness[], learner?: LearnerId,
+  draft: AuthoredTextbookDraftInput, purpose: 'storage' | 'teaching', candidates: readonly NormalizedWitness[], learner?: LearnerId,
 ): readonly TextbookBlock[] {
   if (!['full', 'cheatsheet'].includes(draft.mode) || !['storage', 'teaching'].includes(purpose))
     invalid('教材模式或用途无效。');
@@ -291,7 +298,7 @@ function textbookBlocks(
     invalid('教材章节须为 1–64 节。');
   if (blocks !== undefined) return Array.isArray(blocks) ? blocks : invalid('教材块须为列表。');
   const intro = summary?.trim() ? [textBlock('summary', clean(summary, '摘要'))] : [];
-  return [...intro, ...(sections ?? []).flatMap((section, index) => sectionBlocks(section, index, witnesses, learner))];
+  return [...intro, ...(sections ?? []).flatMap((section, index) => sectionBlocks(section, index, candidates, learner))];
 }
 
 function chapterSources(draft: AuthoredTextbookDraftInput, witnesses: readonly NormalizedWitness[], explained: ReadonlySet<string>) {
@@ -316,7 +323,13 @@ export async function buildAuthoredTextbookDraft(input: {
   const requestId = clean(input.requestId, 'requestId', 128);
   const { context, draft, purpose = 'teaching' } = input;
   const witnesses = collectWitnesses(context);
-  const rawBlocks = textbookBlocks(draft, purpose, witnesses, context.learner);
+  const candidates = witnesses.filter(w => w.type === 'content.asset:question' &&
+    context.candidateQuestions?.some(q => q.questionId === w.id && q.rev === w.rev));
+  const rawBlocks = textbookBlocks(draft, purpose, candidates, context.learner);
+  const targets = new Set(context.conceptIds);
+  if (context.conceptId) targets.add(context.conceptId);
+  if (context.concept) targets.add(context.concept.id);
+  if (targets.size > textbookConceptLimit) invalid(`教材最多关联 ${textbookConceptLimit} 个知识点。`);
   const concept = witnesses.find(
     w => authoringEndpointKind(w) === 'concept' && (context.concept?.id === w.id || context.conceptId === w.id),
   );
@@ -355,10 +368,10 @@ export async function buildAuthoredTextbookDraft(input: {
     };
     if (concept) await addConcept('concept', concept);
     for (const w of witnesses) {
-      if (explained.size >= 4) break;
-      if (context.conceptIds?.includes(w.id) && !explained.has(w.id) && authoringEndpointKind(w) === 'concept')
+      if (targets.has(w.id) && !explained.has(w.id) && authoringEndpointKind(w) === 'concept')
         await addConcept(`concept-${explained.size + 1}`, w);
     }
+    if ([...targets].some(id => !explained.has(id))) invalid('教材知识点缺少有效见证。');
     for (const [idx, source] of chapterSources(draft, witnesses, explained).entries())
       await addEdge(`source-${idx + 1}`, 'derived_from', source.witness, source.kind);
     return {

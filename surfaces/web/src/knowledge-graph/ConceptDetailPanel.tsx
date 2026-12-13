@@ -81,7 +81,7 @@ function resourceMeta(key: typeof resources[number]['key'], item: ConceptResourc
   if (key === 'textbooks') return '教材页';
   if (key === 'questions') return item.paperId ? '试卷' : '题库';
   if (item.factType === 'activity.organizerNote') return '笔记';
-  return item.factType === 'capture.source' || item.factType === 'activity.intakeDocument' ? '原件' : '记录';
+  return ['capture.source', 'activity.intakeDocument', 'activity.textMaterial'].includes(item.factType ?? '') ? '原件' : '记录';
 }
 
 function ResourceGroups({ node, onNavigate }: {

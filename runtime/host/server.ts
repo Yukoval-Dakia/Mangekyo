@@ -240,7 +240,7 @@ const pulseHost: TextbookPulseHost = {
       TextbookPulseHost['backtrace']
     >,
 };
-const textbook = openTextbook(db, content, studioHooks, pulseHost, workbook.issueBank);
+const textbook = openTextbook(db, content, studioHooks, pulseHost, workbook.issueBank, { verificationConfigured: Boolean(iqdbHost) });
 const iqdb = openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, studioHooks, activity, capture, {
   savePaper: workbook.save, pythonHost, mkxCanary: process.env.MANGEKYO_QUESTION_MKX === '1',
 });

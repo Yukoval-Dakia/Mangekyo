@@ -1,3 +1,4 @@
+import { learnerId, stableId } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
 import { buildAuthoredTextbookDraft, type AuthoredTextbookSection } from './textbook-authoring.ts';
 
@@ -41,4 +42,24 @@ it('retains existing prose and labeled bullets without requiring an extra paragr
   ]);
   await expect(project({ heading, kind: 'pitfall' })).rejects.toThrow('缺少判断或对照行');
   await expect(project({ ...fields, criterion: ['甲', '乙', '丙'] })).rejects.toThrow('正确判据最多 2 项');
+});
+
+it('MAN-307 写入微检验引用时复核题版，不接受普通见证、非题目资产或过期候选', async () => {
+  const learner = learnerId(stableId('man307-learner'));
+  const witnesses = ['bank', 'other', 'stale', 'concept'].map(name => ({
+    id: stableId('man307', name), kind: name === 'concept' ? 'concept' : 'question', rev: 2,
+  }));
+  const candidateQuestions = [0, 2, 3].map(index => ({ questionId: witnesses[index]!.id, rev: index === 2 ? 1 : 2 }));
+  const sections = witnesses.map(({ id }) => ({ kind: 'check' as const, heading, body: '比较反转前后的方向。', questionId: id }));
+  const context = { learner, witnesses, candidateQuestions };
+  const { page } = await buildAuthoredTextbookDraft({
+    requestId: 'man307', context, draft: { mode: 'full', title: heading, sections },
+  });
+  expect(page.page.blocks.filter(b => b.body.kind === 'reference')).toMatchObject([
+    { body: { role: 'question', target: { fact: { learner, id: witnesses[0]!.id, rev: 2 } } } },
+  ]);
+  const oversized = Array.from({ length: 33 }, () => sections[0]!);
+  await expect(buildAuthoredTextbookDraft({
+    requestId: 'man307-long', context, draft: { mode: 'full', title: heading, sections: oversized },
+  })).rejects.toThrow('无法完整保留微检验题目');
 });

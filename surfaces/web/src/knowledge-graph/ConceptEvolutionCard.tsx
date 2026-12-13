@@ -17,7 +17,8 @@ const labels = { notation: '符号与定义', scope: '考纲口径', milestone: 
 export const textbookHref = ({ id }: ConceptResource) => '/textbooks/page' + textbookLink({ id });
 export function resourceHref({ id, factType, paperId, blockId }: ConceptResource & { blockId?: string }) {
   if (paperId) return paperPracticePath(paperId);
-  if (factType === 'capture.source' || factType === 'activity.intakeDocument') return materialPath(id, blockId);
+  if (factType === 'capture.source' || factType === 'activity.intakeDocument' || factType === 'activity.textMaterial')
+    return materialPath(id, blockId);
   if (factType === 'activity.organizerNote') return '/notes?id=' + encodeURIComponent(id);
   return '/materials/records/' + encodeURIComponent(id);
 }

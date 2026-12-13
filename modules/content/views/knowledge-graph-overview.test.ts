@@ -70,3 +70,22 @@ it('变式只继承母题的直接概念，去重并保留依据，复验失败�
   ]);
   expect(graph.pendingProposals.map(p => p.summary)).toEqual(['A 与 D（相关）']);
 });
+it('MAN-307 直接依据中的原件与笔记进入侧栏，与知识边去重并排除未获授权的外源', async () => {
+  const material = add('direct-original', { title: '原卷' }, 'activity.textMaterial');
+  const note = add('direct-note', { title: '课堂笔记' }, 'activity.organizerNote');
+  const denied = add('direct-external', { kind: 'external' }, 'capture.source');
+  const id = add('direct', {
+    kind: 'concept', title: '动量', blocks: [],
+    basis: [material, note, denied].map(key => ({ id: key, rev: 1, epoch: '3', type: facts.get(key)!.type })),
+  }, 'content.asset');
+  add('direct-note-edge', {
+    ...relation('direct-note', 'direct'), from: { kind: 'note', sourceUse: use('direct-note') },
+  }, knowledgeEdgeType);
+  const graph = await readAuthorizedKnowledgeGraph(tx, {
+    ...access, purpose: 'teaching', evolutionEvidence: true, verifyFact: async fact => fact.ref.id !== denied,
+  });
+  const node = graph.nodes.find(item => item.id === id);
+  expect(node?.counts).toMatchObject({ notes: 2, externalBlocks: 0, textbooks: 0 });
+  expect(node?.sources.map(item => item.id)).toEqual([note, material]);
+  expect(graph.evolutionLinks?.get(id)?.map(link => link.resource.id)).toEqual([note, material]);
+});

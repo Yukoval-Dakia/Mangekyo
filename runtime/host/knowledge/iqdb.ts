@@ -4,15 +4,15 @@ import { openLocalQuestionVerifiers } from '@mangekyo/teaching/iqdb-local-effect
 import { authorQuestionsWithModel, type PythonCheckVerifier } from '@mangekyo/teaching/skills/question-author-skill';
 import {
   assertDeletionWatermark, deletionWatermark, gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy,
-  failWork, readCurrentSlotOutcome, readReadyWork, recordLocalRead, requestCatalogedWork, runEffect, type LoadedModule, type WorkRef,
+  failWork, readReadyWork, recordLocalRead, requestCatalogedWork, runEffect, type LoadedModule, type WorkRef,
   classifyKernelError, commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess,
   listCompletedEffects, listLiveFactRows, readAvailable, readFactRevHistory, readFactsWithRevs, readLearnerClock,
   readSlotStatus, revalidateManifest, stableId,
-  type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type JsonObject, type ReadContext,
+  type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type JsonObject,
   type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import {
-  bankProposalView, inspectTeachingBankQuestion, parsePaper, parseProposal, questionSourceMaterialIds,
+  bankProposalView, parsePaper, parseProposal, questionSourceMaterialIds,
   recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef,
 } from '@mangekyo/module-activity/views/iqdb-selection';
 import { isPositiveRevision } from '@mangekyo/module-activity/views/validation';
@@ -67,13 +67,16 @@ import {
   runConfirmedEndpointEffect,
 } from '../core/endpoint-kit.ts';
 import {
-  fieldError, loadedDeriver, parseRequest, purpose, requestText, storageRead, studioHost, studioModule, teachingRead, ulidExact,
+  fieldError, loadedDeriver, parseRequest, purpose, requestText, studioHost, studioModule, teachingRead, ulidExact,
 } from '../core/identity.ts';
 import { intakeIdFor } from '../core/intake-lifecycle.ts';
 import { trySync } from '../core/read-support.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listStoredQuestionIds } from '@mangekyo/module-content/views/question-bank';
+import { inspectQuestion, questionConceptIndex } from './iqdb-read.ts';
 import { loadAuthoringBasis } from './learner-context.ts';
+
+export { inspectQuestion, readCurrentQuestionVerification } from './iqdb-read.ts';
 
 const PROPOSAL_LABEL = 'iqdb-proposal';
 const NON_BASIS_SOURCES = new Set([
@@ -322,17 +325,6 @@ async function deriveSelectionInfoGain(
   }
 }
 
-export const inspectQuestion = (tx: ReadTransaction, id: FactId, pinned?: QuestionRef['rev'], allowUnverifiedPractice = false) =>
-  readAvailable(() =>
-    inspectTeachingBankQuestion(
-      { ...teachingRead(tx), slot: readCurrentQuestionVerification(tx) },
-      storageRead(tx),
-      id,
-      pinned,
-      allowUnverifiedPractice ? { allowUnverifiedPractice: true } : undefined,
-    ),
-  );
-
 export function openIqdb(
   db: Db,
   verificationConfigured: boolean,
@@ -409,16 +401,12 @@ export function openIqdb(
       host.snapshot(async tx => {
         const { rows } = await projectQuestionBankStructure(tx, await listQuestions(tx));
         const { snapshots, snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage' });
-        const linked = new Map<string, Set<string>>();
-        for (const { questionId, questionRev, conceptId } of conceptLinksFromSnap(snap)) {
-          if (snapshots.get(questionId)?.ref.rev === questionRev) addSetValue(linked, questionId, conceptId);
-        }
+        const conceptsFor = questionConceptIndex(snap);
         const questions = rows.map(row => {
           const fact = snapshots.get(row.id);
           const asset = fact?.ref.rev === row.rev ? tryParseQuestion(fact) : null;
           if (!asset) return row;
-          const ids = new Set([...(linked.get(row.id) ?? []), ...questionContractHints(asset).kcIds]);
-          const conceptIds = [...ids].filter(id => snapshots.has(id));
+          const conceptIds = conceptsFor(row.id, asset);
           const verificationSummary = row.verificationStatus === 'pending' || row.verificationStatus === 'unverified_ai'
             ? authoredVerificationSummary(asset) : undefined;
           return {
@@ -841,16 +829,6 @@ export async function openLocalQuestionEffects(setting?: string) {
     console.error('题库独立核验不可用。请为三次求解和契约验收分别配置本机核验模块。');
     return undefined;
   }
-}
-
-export function readCurrentQuestionVerification(tx: ReadTransaction): ReadContext['slot'] {
-  return async <Value>(slot: Parameters<ReadContext['slot']>[0], { mode }: Parameters<ReadContext['slot']>[1]) => {
-    if (mode !== 'following' || slot.type !== questionVerificationType || slot.learner !== tx.learner)
-      throw new FactNotFoundError('核验槽不可用。');
-    const outcome = await readCurrentSlotOutcome<Value>(tx, slot, verificationPolicy.deriver, purpose);
-    if (!outcome) throw new FactNotFoundError('需要当前有效的独立核验。');
-    return outcome;
-  };
 }
 
 export async function enqueueQuestionVerification(tx: DbTransaction, version: QuestionVersion) {

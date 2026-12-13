@@ -1,4 +1,5 @@
 import { useContext, useState, type ReactNode } from 'react';
+import { BankPractice } from '../bank-practice';
 import type { TextbookLinkedConcept } from '../api';
 import MathTextView from '../math-text.tsx';
 import { stripInline, stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
@@ -253,6 +254,13 @@ function BlockResourceLink({ page, block }: { page: Page; block: Block }) {
   }
   if (b.kind === 'reference') {
     const id = b.target?.fact?.id;
+    if (id && b.role === 'question' && b.presentation === 'embed' && b.target.type === 'content.asset') {
+      const { rev } = b.target.fact;
+      return <>
+        <a className="text-button" href={recordHref(id)}>打开题目记录</a>
+        <BankPractice key={`${id}:${rev}`} source={{ id, rev }} />
+      </>;
+    }
     return <a className="text-button" href={recordHref(id ?? page.id)}>{id ? '打开出处记录' : '查看来源记录'}</a>;
   }
   if (b.kind !== 'related') return null;

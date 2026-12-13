@@ -517,7 +517,9 @@ async function runJobWithFallback<TResult>(
   return followDurableJob(job, options);
 }
 
-export interface GenerateTextbookInput { requestId: string; topic?: string; conceptId?: string; mode?: 'full' | 'cheatsheet' }
+export interface GenerateTextbookInput {
+  requestId: string; topic?: string; conceptId?: string; conceptIds?: readonly string[]; mode?: 'full' | 'cheatsheet';
+}
 export interface GenerateTextbookResponse {
   id: string; title: string; mode: 'full' | 'cheatsheet'; blockCount: number; href: string; basisCount: number;
 }

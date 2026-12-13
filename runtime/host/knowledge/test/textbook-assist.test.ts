@@ -94,7 +94,8 @@ it('prefers mkx, falls back to V2 and keeps independent formulas, checks, pinned
     heading: '微检验', kind: 'check', body: '末速度相等是否表示总动量为零？',
     options: [{ text: '是' }, { text: '否', correct: true }], questionId,
   };
-  const context = { topic: '动量', witnessFactIds: witnesses.map(w => w.id) };
+  const candidateQuestions = [{ questionId, rev: 3, prompt: check.body, conceptIds }];
+  const context = { topic: '动量', candidateQuestions, witnessFactIds: witnesses.map(w => w.id) };
   const draft = TextbookAuthorSkill.parse({
     title: '双杆', summary: '动量变化', sections: [
       { ...lab, mkx: diagram },
@@ -102,10 +103,12 @@ it('prefers mkx, falls back to V2 and keeps independent formulas, checks, pinned
       check, { ...lab, mkx: broken }, { ...check, questionId: conceptIds[0] },
     ],
   }, '', { mode: 'full', context });
+  expect(draft.sections[2]?.questionId).toBe(questionId);
+  expect(draft.sections[4]?.questionId).toBeUndefined();
   expect(draft.sections[0]?.interaction).toBeUndefined();
   expect(draft.sections[3]?.interaction).toMatchObject({ id: validLabV2.id });
   const result = await buildAuthoredTextbookCommands({
-    requestId: 'man282-build', context: { learner: studioLearner, witnesses, conceptIds }, draft,
+    requestId: 'man282-build', context: { learner: studioLearner, witnesses, conceptIds, candidateQuestions }, draft,
   });
   const page = parseTextbookPage(result.commands[0]!.input.page);
   expect(page.blocks.map(block => block.id)).toEqual([

@@ -180,7 +180,12 @@ studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/ove
       await mutateFactAccess(db, [postSubId, postSub2Id], { retract: true });
 
       const graphAfter = (await get('/api/knowledge/graph')).body as any;
-      expect(graphAfter.nodes.find((n: any) => n.id === c1)).toMatchObject({ counts: { questions: 0, textbooks: 0, notes: 0, externalBlocks: 0 }, mastery: { status: 'unknown', retrievability: null, independentCount: 0, basisRefs: [] } });
+      // 仅提升 c1 epoch 会使所有引用旧 epoch 的知识边失效，但 c1 自身仍授权的直接创建依据 srcNoteId 保留在原件与笔记中。
+      expect(graphAfter.nodes.find((n: any) => n.id === c1)).toMatchObject({
+        counts: { questions: 0, textbooks: 0, notes: 1, externalBlocks: 0 },
+        sources: [{ id: srcNoteId, title: '导数笔记' }],
+        mastery: { status: 'unknown', retrievability: null, independentCount: 0, basisRefs: [] },
+      });
       expect([graphAfter.edges, graphAfter.pendingProposals]).toEqual([[], []]);
       for (const decision of [undefined, 'accept', 'accept', undefined] as const) expect(await get(edgeReview, decision)).toMatchObject({ status: 200, body: { status: 'expired' } });
       expect((await db.query('SELECT state FROM proposals WHERE learner_id=$1 AND command_id=$2', [studioLearner, edgeProp.commandId])).rows).toEqual([{ state: 'rejected' }]);
