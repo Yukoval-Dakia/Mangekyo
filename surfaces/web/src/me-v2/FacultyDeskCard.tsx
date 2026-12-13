@@ -12,7 +12,15 @@ type DirectiveRow = {
 type PlaybookEntry = {
   id: string; rev: number; status: string; triggerWhen: readonly string[]; actionHow: readonly string[];
   governance: { sticky?: true; learnerPin?: boolean };
-  evidence: { summary: { muHat: number; probPositive: number; nEff: number; distinctDays: number } } | null;
+  evidence: {
+    summary?: {
+      muHat: number;
+      probPositive: number;
+      nEff: number;
+      distinctDays: number;
+      verdict?: 'verified' | 'anti_verified' | 'demoted' | 'stale_review' | 'inconclusive' | string;
+    };
+  } | null;
 };
 type DraftSummary = { id: string; title: string; status: string };
 type DraftDetail = { id: string; page: { summary?: string; blocks?: readonly { content?: string; text?: string; markdown?: string }[] } };
@@ -31,9 +39,23 @@ function draftExcerpt(detail: DraftDetail): string {
 
 function liftCaption(entry: PlaybookEntry): string {
   const s = entry.evidence?.summary;
-  if (!s) return '等待 72h–14d 跨天实证样本';
-  const pct = `${s.muHat >= 0 ? '+' : ''}${Math.round(s.muHat * 100)}%`;
-  return `72h–14d Lift ${pct} · 正向 ${Math.round(s.probPositive * 100)}% · ${s.distinctDays} 天`;
+  if (!s) return '还要再观察几天才知道有没有用';
+  switch (s.verdict) {
+    case 'verified': {
+      const percent = Math.round(Math.abs(s.muHat) * 100);
+      const prefix = `最近 ${s.distinctDays} 天用下来，做对的比例`;
+      if (percent === 0) return `${prefix}差不多`;
+      const direction = s.muHat > 0 ? '高' : '低';
+      return `${prefix}大约${direction}了 ${percent}%`;
+    }
+    case 'stale_review':
+      return '60 天没有新证据了，先放着等复核';
+    case 'demoted':
+    case 'anti_verified':
+      return '用过之后反而更容易错，已建议停用';
+    default:
+      return `还在攒证据：只用过 ${s.distinctDays} 天，再多几次才敢下结论`;
+  }
 }
 
 function DeskRow({ title, sub, actions, body, callout }: {
