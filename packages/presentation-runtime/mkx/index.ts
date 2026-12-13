@@ -7,3 +7,4 @@ export {
 } from './fallback.ts';
 export { SIM_CHANNEL, simBindings, simPatch, type SimState } from './sim.ts';
 export { SIM_SHELL } from './sim-shell.ts';
+export { forbiddenMkxAssessmentText, validateMkxAssessmentBindings, type MkxSlot } from './assessment.ts';

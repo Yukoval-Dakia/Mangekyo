@@ -1,3 +1,4 @@
+import { checkQuestionMkx, parseMkxBlock } from './mkx-block.ts';
 import { factId, isJson, type FactId, type JsonObject, type LearnerId, type Revision } from '@mangekyo/kernel';
 import { assetType, buildSubQuestionAsset, freezeQuestionAssessment, parseTextbookBasis, questionTextBlocks } from './asset-contract.ts';
 import { isExtendedQuestionEvaluator, validateExtendedQuestionCriterion } from './assessment.ts';
@@ -118,14 +119,24 @@ export function parseQuestionMetadata(input: unknown, allowEmpty = false) {
   return { solutions, tags, ...compact({ hint_ladder: ladder }) };
 }
 
-const frozenFields = (value: Record<string, unknown>) =>
-  compact({
+function frozenFields(value: Record<string, unknown>, revise = false, prompt?: string) {
+  const result = compact({
+    mkx: opt(value.mkx, input => parseMkxBlock({ kind: 'mkx', ...record(input) }, 'assessment').body),
     response_schema: jsonArray32(value.response_schema, 'response_schema', '作答位'),
     assessment_contract: jsonArray32(value.assessment_contract, 'assessment_contract', '评估标准'),
     interaction: opt(value.interaction, v => jsonObject(v, '交互块')),
     sources: opt(value.sources, v => references(v, 'sources')),
     shared_materials: opt(value.shared_materials, v => references(v, 'shared_materials')),
   });
+  // A partial revision may inherit schema, prompt, or interaction from the pinned version; validate the merged asset on write.
+  if (!revise && result.mkx) {
+    checkQuestionMkx([result.mkx], result, undefined, {
+      ...compact({ prompt }),
+      interactions: result.interaction ? [result.interaction] : [],
+    });
+  }
+  return result;
+}
 
 export function parseSaveQuestion(input: unknown) {
   return guard('args', '请按题库新建参数或固定版本的局部修改格式填写。', () => {
@@ -133,12 +144,13 @@ export function parseSaveQuestion(input: unknown) {
     const metadata = compact({ append_metadata: opt(value.append_metadata, parseQuestionMetadata) });
     if (value.ref === undefined) {
       fields(value, ...questionFields, 'append_metadata');
+      const prompt = bounded(value.prompt, 'prompt', 8000);
       return {
         kind: 'create' as const,
         question: {
           title: bounded(value.title, 'title', 240).trim(),
-          prompt: bounded(value.prompt, 'prompt', 8000),
-          ...frozenFields(value),
+          prompt,
+          ...frozenFields(value, false, prompt),
         },
         ...metadata,
       };
@@ -162,7 +174,7 @@ export function parseSaveQuestion(input: unknown) {
       expected_rev: revision(value.expected_rev),
       patch: {
         ...compact({ title: opt(patch.title, v => bounded(v, 'title', 240).trim()), prompt: opt(patch.prompt, parsePromptPatch) }),
-        ...frozenFields(patch),
+        ...frozenFields(patch, true),
       },
       ...metadata,
     };

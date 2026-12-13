@@ -4,6 +4,10 @@ import {
   exceedsMkxBudget, MKX_SYM_KEY_RE, parseMkx,
   type MkxAttribute, type MkxDocument, type MkxElement, type MkxNode, type MkxOptions,
 } from './parser.ts';
+import {
+  checkMkxCaptures, forbiddenMkxAssessmentText, hasForbiddenMkxAssessmentNode, hasUnsafeMkxAssessmentSource,
+  isCaptureTag, validCaptureAttribute,
+} from './assessment.ts';
 import { simBindings } from './sim.ts';
 import { sanitizeStreamingSvgPath } from './svg-path.ts';
 
@@ -136,7 +140,7 @@ function validAttribute(tag: string, key: string, attr: MkxAttribute): boolean {
   }
   if (links.has(key)) return literal && local.test(attr);
   const drawing = Object.hasOwn(shapes, tag) && svg.has(key);
-  if (!common.has(key) && !drawing && !attributes[tag]!.includes(key)) return false;
+  if (!common.has(key) && !drawing && !attributes[tag]?.includes(key)) return false;
   if (key === 'target' || key === 'state') {
     return literal && !unsafe.test(attr) && attr.split(/[,\s]+/).every(validKey);
   }
@@ -166,18 +170,31 @@ function validAttribute(tag: string, key: string, attr: MkxAttribute): boolean {
   return isMathExpr(value);
 }
 
-export type MkxValidation = { ok: true; doc: MkxDocument } | { ok: false; error: string };
+export type MkxValidation = { ok: true; doc: MkxDocument; skippable?: boolean } | { ok: false; error: string };
 
-export function validateMkxDocument(doc: MkxDocument, rawSource: string): MkxValidation {
-  if (exceedsMkxBudget(rawSource)) return { ok: false, error: 'mkx exceeds 16 KiB' };
+export function validateMkxDocument(doc: MkxDocument, rawSource: string, options: MkxOptions = {}): MkxValidation {
+  const { mode = 'presentation', declaredSlots } = options;
+  const capture = mode === 'assessment' || mode === 'prompt';
+  if (exceedsMkxBudget(rawSource, mode)) return { ok: false, error: mode === 'prompt' ? 'mkx exceeds 8 KiB' : 'mkx exceeds 16 KiB' };
+  if (capture && (hasUnsafeMkxAssessmentSource(rawSource) || hasForbiddenCanvasCode(rawSource))) {
+    return { ok: false, error: 'Reserved or unsafe assessment content' };
+  }
   if (doc.errors.length) return { ok: false, error: doc.errors[0]! };
   if (/assessment[_-]?contract|@calc_/i.test(rawSource)) return { ok: false, error: 'Reserved teaching protocol' };
+  if (
+    capture && !doc.complete &&
+    forbiddenMkxAssessmentText(rawSource.replace(/\b(?:bindSlot|bindPath)\s*=\s*(?:"[^"]*"|'[^']*')/g, ''))
+  ) {
+    return { ok: false, error: 'Reserved or unsafe assessment content' };
+  }
   let sliders = 0;
+  let skippable: boolean | undefined;
   function check(node: MkxElement): string | undefined {
     const { tag, attrs } = node;
-    if (!Object.hasOwn(attributes, tag)) return `Unsupported mkx element: <${tag}>`;
+    if (!Object.hasOwn(attributes, tag) && !(capture && isCaptureTag(tag))) return `Unsupported mkx element: <${tag}>`;
+    if (capture && tag === 'PredictGate') return 'PredictGate is presentation-only';
     if ((tag === 'Sym' || tag === 'SymVal') && attrs.id === undefined) return `Invalid mkx attribute: <${tag} id>`;
-    if (tag === 'Slider' && ++sliders > MKX_MAX_SLIDERS) return 'Too many sliders';
+    if (tag === 'Slider' && !(capture && attrs.bindSlot) && ++sliders > MKX_MAX_SLIDERS) return 'Too many sliders';
     if (tag === 'PredictGate') {
       const flag = attrs.skippable;
       if (flag !== true && flag !== 'true' && !(typeof flag === 'object' && flag.expr.trim() === 'true')) {
@@ -188,6 +205,15 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string): MkxVal
       return 'Invalid Sim body';
     }
     for (const [key, attr] of Object.entries(attrs)) {
+      if (mode === 'prompt' && key === 'skippable') {
+        const flag = typeof attr === 'object' ? attr.expr.trim() : String(attr);
+        if (skippable !== undefined || !doc.children.includes(node) || !['true', 'false'].includes(flag)) {
+          return 'Invalid prompt skippable flag';
+        }
+        skippable = flag === 'true';
+        continue;
+      }
+      if (capture && validCaptureAttribute(tag, key, attr)) continue;
       if (!validAttribute(tag, key, attr)) return `Invalid mkx attribute: <${tag} ${key}>`;
     }
     return;
@@ -196,6 +222,9 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string): MkxVal
   const pending: MkxNode[] = [...doc.children];
   while (pending.length) {
     const node = pending.pop()!;
+    if (capture && hasForbiddenMkxAssessmentNode(node)) {
+      return { ok: false, error: 'Reserved or unsafe assessment content' };
+    }
     if (node.kind === 'element') {
       const error = check(node);
       if (error) return { ok: false, error };
@@ -204,9 +233,13 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string): MkxVal
       return { ok: false, error: 'Invalid interpolation' };
     }
   }
-  return { ok: true, doc };
+  if (capture) {
+    const result = checkMkxCaptures([doc], declaredSlots, undefined, mode === 'prompt');
+    if (!result.ok) return result;
+  }
+  return mode === 'prompt' ? { ok: true, doc, skippable: skippable ?? true } : { ok: true, doc };
 }
 
 export function validateMkxSource(source: string, options?: MkxOptions): MkxValidation {
-  return validateMkxDocument(parseMkx(source, options), source);
+  return validateMkxDocument(parseMkx(source, options), source, options);
 }

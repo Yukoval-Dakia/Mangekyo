@@ -1,7 +1,10 @@
+import type { MkxSlot } from './assessment.ts';
 import { sanitizeStreamingSvgPath } from './svg-path.ts';
 
 export interface MkxOptions {
   streaming?: boolean;
+  mode?: 'presentation' | 'prompt' | 'assessment';
+  declaredSlots?: readonly MkxSlot[];
 }
 
 export type MkxSegment =
@@ -32,8 +35,9 @@ export interface MkxDocument {
 
 export const MKX_MAX_BYTES = 16 * 1024;
 export const MKX_SYM_KEY_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
-export function exceedsMkxBudget(source: string): boolean {
-  return source.length > MKX_MAX_BYTES || new TextEncoder().encode(source).length > MKX_MAX_BYTES;
+export function exceedsMkxBudget(source: string, mode?: MkxOptions['mode']): boolean {
+  const limit = mode === 'prompt' ? 8 * 1024 : MKX_MAX_BYTES;
+  return source.length > limit || new TextEncoder().encode(source).length > limit;
 }
 
 function readHeader(header: string) {
@@ -144,7 +148,7 @@ function delimitedEnd(source: string, start: number): number {
   return -1;
 }
 
-export function parseMkx(source: string, { streaming = false }: MkxOptions = {}): MkxDocument {
+export function parseMkx(source: string, { streaming = false, mode }: MkxOptions = {}): MkxDocument {
   const doc: MkxDocument = { children: [], complete: false, errors: [] };
   const stack: MkxElement[] = [];
   let pos = 0;
@@ -152,7 +156,7 @@ export function parseMkx(source: string, { streaming = false }: MkxOptions = {})
     if (!streaming || !incomplete) doc.errors.push(message);
     return doc;
   }
-  if (exceedsMkxBudget(source)) return stop('mkx exceeds 16 KiB');
+  if (exceedsMkxBudget(source, mode)) return stop(mode === 'prompt' ? 'mkx exceeds 8 KiB' : 'mkx exceeds 16 KiB');
 
   function skipSpace() {
     while (pos < source.length && /\s/.test(source[pos]!)) pos++;

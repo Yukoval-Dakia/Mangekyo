@@ -12,7 +12,11 @@ export type AssessmentAnswerValue =
   | { readonly kind: 'structured'; readonly value: JsonObject | readonly Json[] };
 type AnswerKind = AssessmentAnswerValue['kind'];
 export type AssessmentInputAddress = { readonly slotId: string; readonly path: string };
-export type AnswerSlot = { readonly slotId: string; readonly schemaVersion: string; readonly fields: readonly { readonly path: string; readonly kind: AnswerKind }[] };
+export type AnswerSlot = {
+  readonly slotId: string;
+  readonly schemaVersion: string;
+  readonly fields: readonly { readonly path: string; readonly kind: AnswerKind; readonly hostTextFallback?: boolean }[];
+};
 export const assessmentKcLinkRoles = ['target', 'prerequisite'] as const;
 export type AssessmentKcLinkRole = (typeof assessmentKcLinkRoles)[number];
 export const assessmentKcLinkSources = ['authored', 'verified_edge', 'question_fallback'] as const;
@@ -87,7 +91,11 @@ function parseSlot(value: unknown): AnswerSlot {
   return {
     slotId: token(slotId, '作答位标识'), schemaVersion: token(schemaVersion, '作答位 schema 版本'),
     fields: uniqueList(nonEmptyList(fields, '作答字段').map(entry => {
-      const { path, kind } = strictRecord(entry, '作答字段', ['path', 'kind']);
+      const { path, kind, hostTextFallback } = strictRecord(entry, '作答字段', ['path', 'kind', 'hostTextFallback']);
+      if (hostTextFallback !== undefined) {
+        if (kind !== 'text' || typeof hostTextFallback !== 'boolean') throw new Error('仅文本字段可声明标准输入框。');
+        return { path: pointer(path), kind, hostTextFallback } as const;
+      }
       return { path: pointer(path), kind: choice(kind, answerKinds, '作答字段类型') };
     }), f => f.path, '作答字段路径'),
   };
@@ -104,13 +112,23 @@ export function parseAssessmentKcLinks(value: unknown): readonly AssessmentKcLin
   return links;
 }
 
-function parseCriterion(value: unknown, slots: readonly AnswerSlot[]): AssessmentCriterion {
-  const row = strictRecord(value, '评估标准', ['criterionId', 'inputs', 'evaluator', 'parameters', 'source', 'maximum', 'missingEvidence', 'kcLinks', 'interaction']);
-  const criterionId = token(row.criterionId, '标准标识');
-  const inputs = uniqueList(nonEmptyList(row.inputs, '标准输入').map(entry => {
+export function assessmentSlots(responseSchema: unknown) {
+  return uniqueList(nonEmptyList(responseSchema, '作答位').map(parseSlot), e => e.slotId, '作答位标识');
+}
+
+export function criterionInputs(value: unknown) {
+  return uniqueList(nonEmptyList(value, '标准输入').map(entry => {
     const addr = strictRecord(entry, '标准输入', ['slotId', 'path']);
     return { slotId: token(addr.slotId, '作答位标识'), path: pointer(addr.path) };
   }), ({ slotId, path }) => JSON.stringify([slotId, path]), '标准输入');
+}
+
+function parseCriterion(value: unknown, slots: readonly AnswerSlot[]): AssessmentCriterion {
+  const row = strictRecord(value, '评估标准', [
+    'criterionId', 'inputs', 'evaluator', 'parameters', 'source', 'maximum', 'missingEvidence', 'kcLinks', 'interaction',
+  ]);
+  const criterionId = token(row.criterionId, '标准标识');
+  const inputs = criterionInputs(row.inputs);
   if (inputs.some(({ slotId, path }) => !slots.find(s => s.slotId === slotId)?.fields.some(f => f.path === path))) {
     throw new Error(`标准 ${criterionId} 引用了未声明的作答位或路径。`);
   }
@@ -129,7 +147,7 @@ function parseCriterion(value: unknown, slots: readonly AnswerSlot[]): Assessmen
 }
 
 export function assessmentQuestionContract(responseSchema: unknown, assessmentContract: unknown) {
-  const slots = uniqueList(nonEmptyList(responseSchema, '作答位').map(parseSlot), e => e.slotId, '作答位标识');
+  const slots = assessmentSlots(responseSchema);
   const criteria = uniqueList(nonEmptyList(assessmentContract, '冻结评估标准').map(e => parseCriterion(e, slots)), e => e.criterionId, '标准标识');
   finiteNumber(criteria.reduce((total, e) => total + (e.maximum ?? 0), 0), '契约总分');
   return { slots, criteria };
