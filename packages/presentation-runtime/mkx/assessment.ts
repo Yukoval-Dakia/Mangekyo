@@ -27,8 +27,26 @@ const token = /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/;
 const spoilers = /assessment[_-]?contract|expected|grading[_-]?key|rubric|solution|answer|diagnostic[_-]?rules/i;
 const unsafe = /(?:https?|javascript|vbscript|data|file|ftp|blob)\s*:|\/\/[\w.-]+\.[\w-]+|\b(?:eval|fetch)\s*\(/i;
 
+export function hasUnsafeMkxAssessmentSource(source: string) {
+  return unsafe.test(source);
+}
+
 export function forbiddenMkxAssessmentText(source: string) {
   return spoilers.test(source) || unsafe.test(source) || /(?:答案|解析|评分标准|评分要点)\s*[：:]/u.test(source);
+}
+
+export function hasForbiddenMkxAssessmentNode(node: MkxNode): boolean {
+  if (node.kind === 'text') return forbiddenMkxAssessmentText(node.text);
+  if (node.kind === 'expr') return forbiddenMkxAssessmentText(node.expr);
+  if (forbiddenMkxAssessmentText(node.tag)) return true;
+  if (node.tag === 'Sim' && forbiddenMkxAssessmentText(node.raw ?? '')) return true;
+  for (const [key, attr] of Object.entries(node.attrs)) {
+    if (forbiddenMkxAssessmentText(key)) return true;
+    if (key === 'bindSlot' || key === 'bindPath') continue;
+    const text = typeof attr === 'string' ? attr : attr === true ? '' : attr.expr;
+    if (forbiddenMkxAssessmentText(text)) return true;
+  }
+  return false;
 }
 
 export const isCaptureTag = (tag: string) => Object.hasOwn(capture, tag) || Object.hasOwn(items, tag);

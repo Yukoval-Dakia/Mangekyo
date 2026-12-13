@@ -4,7 +4,10 @@ import {
   exceedsMkxBudget, MKX_SYM_KEY_RE, parseMkx,
   type MkxAttribute, type MkxDocument, type MkxElement, type MkxNode, type MkxOptions,
 } from './parser.ts';
-import { checkMkxCaptures, forbiddenMkxAssessmentText, isCaptureTag, validCaptureAttribute } from './assessment.ts';
+import {
+  checkMkxCaptures, forbiddenMkxAssessmentText, hasForbiddenMkxAssessmentNode, hasUnsafeMkxAssessmentSource,
+  isCaptureTag, validCaptureAttribute,
+} from './assessment.ts';
 import { simBindings } from './sim.ts';
 import { sanitizeStreamingSvgPath } from './svg-path.ts';
 
@@ -173,11 +176,17 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
   const { mode = 'presentation', declaredSlots } = options;
   const capture = mode === 'assessment' || mode === 'prompt';
   if (exceedsMkxBudget(rawSource, mode)) return { ok: false, error: mode === 'prompt' ? 'mkx exceeds 8 KiB' : 'mkx exceeds 16 KiB' };
-  if (capture && (forbiddenMkxAssessmentText(rawSource) || hasForbiddenCanvasCode(rawSource))) {
+  if (capture && (hasUnsafeMkxAssessmentSource(rawSource) || hasForbiddenCanvasCode(rawSource))) {
     return { ok: false, error: 'Reserved or unsafe assessment content' };
   }
   if (doc.errors.length) return { ok: false, error: doc.errors[0]! };
   if (/assessment[_-]?contract|@calc_/i.test(rawSource)) return { ok: false, error: 'Reserved teaching protocol' };
+  if (
+    capture && !doc.complete &&
+    forbiddenMkxAssessmentText(rawSource.replace(/\b(?:bindSlot|bindPath)\s*=\s*(?:"[^"]*"|'[^']*')/g, ''))
+  ) {
+    return { ok: false, error: 'Reserved or unsafe assessment content' };
+  }
   let sliders = 0;
   let skippable: boolean | undefined;
   function check(node: MkxElement): string | undefined {
@@ -213,6 +222,9 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
   const pending: MkxNode[] = [...doc.children];
   while (pending.length) {
     const node = pending.pop()!;
+    if (capture && hasForbiddenMkxAssessmentNode(node)) {
+      return { ok: false, error: 'Reserved or unsafe assessment content' };
+    }
     if (node.kind === 'element') {
       const error = check(node);
       if (error) return { ok: false, error };

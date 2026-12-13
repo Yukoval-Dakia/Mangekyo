@@ -33,14 +33,22 @@ describe.each(modes)('%s mode', mode => {
     for (const source of ['<Toggle bindSlot="s"/>', ...['text', 'expr', 'code'].map(k => `<InputSlot bindSlot="s" inputKind="${k}"/>`)]) {
       expect(validateMkxSource(source, { mode, declaredSlots: [slot('text')] }).ok).toBe(true);
     }
+    const answerSlots = [{ slotId: 'answer', fields: [{ kind: 'text' as const, path: '' }, { kind: 'text' as const, path: '/answer' }] }];
+    expect(validateMkxSource('<InputSlot inputKind="text" bindSlot="answer"/>', { mode, declaredSlots: answerSlots }).ok).toBe(true);
+    expect(
+      validateMkxSource('<InputSlot inputKind="text" bindSlot="answer" bindPath="/answer"/>', { mode, declaredSlots: answerSlots }).ok,
+    ).toBe(true);
   });
 
   it('blocks secrets in attributes, text and raw Sim, unsafe actions and invalid capture declarations', () => {
     for (const key of ['expected', 'rubric', 'solution', 'answer', 'gradingKey', 'assessment_contract']) {
-      for (const source of [`<Card ${key}="x"/>`, `<Card>${key}</Card>`, `<Sim>const ${key}=1</Sim>`]) {
+      for (const source of [
+        `<Card ${key}="x"/>`, `<Card title="${key}"/>`, `<Card>${key}</Card>`, `<Sim>const ${key}=1</Sim>`,
+      ]) {
         expect(validateMkxSource(source, { mode }).ok, source).toBe(false);
       }
     }
+    expect(validateMkxSource('<Card title=\'bindSlot="answer"\'/>', { mode }).ok).toBe(false);
     for (const source of [
       '<PredictGate skippable/>', '<Submit/>', '<Form/>', '<Card action="/api"/>', '<Card>https://example.org</Card>',
       '<Card>答案：4</Card>', '<Card>eval(x)</Card>', '<Sim>fetch("/api")</Sim>', '<Card title="//example.org"/>',

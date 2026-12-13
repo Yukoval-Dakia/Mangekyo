@@ -37,6 +37,20 @@ it('stores one shared block shape, projects only public data and indexes fallbac
   const released = await projectQuestionPrompt(read, asset, slots);
   expect(released).toMatchObject({ kind: 'ready', content: { blocks: [projected] } });
   expect(JSON.stringify(released)).not.toMatch(/expected|assessment_contract|parameters/);
+
+  const answerSlot = [{ slotId: 'answer', schemaVersion: '1', fields: [{ path: '/answer', kind: 'text' }] }] as const;
+  const answerMkx = {
+    kind: 'mkx', source: '<InputSlot inputKind="text" bindSlot="answer" bindPath="/answer"/>', fallback: '填写表达式',
+  } as const;
+  const answerContract = {
+    response_schema: answerSlot,
+    assessment_contract: [{ ...criterion, inputs: [{ slotId: 'answer', path: '/answer' }] }],
+  };
+  const answerParsed = parseSaveQuestion({ title: '填空', prompt: prompt.body.text, mkx: answerMkx, ...answerContract });
+  if (answerParsed.kind !== 'create') throw new Error('Expected creation');
+  const answerAsset = buildDraftQuestionAsset(answerParsed, []);
+  expect(publicQuestionBlocks(answerAsset)).toHaveLength(2);
+  expect(await projectQuestionPrompt(read, answerAsset, answerSlot)).toMatchObject({ kind: 'ready' });
 });
 
 it('rejects leaked or invalid blocks independently on create, direct storage, public filtering and release', async () => {
