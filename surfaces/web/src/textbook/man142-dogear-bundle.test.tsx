@@ -194,3 +194,32 @@ it('有序列表中归束连续稳固步骤时保留原始步骤编号与后续�
   expect((find('article#tb-s4').closest('li') as HTMLLIElement).value).toBe(4);
   await view.unmount();
 });
+
+it('展开书签后将新挂载段落同步加入阅读位置观察并驱动阅读辅助请求', async () => {
+  const aidUrls: string[] = [];
+  let notify: ((entries: Partial<IntersectionObserverEntry>[]) => void) | undefined;
+  const observed = new Set<Element>();
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(cb: (entries: Partial<IntersectionObserverEntry>[]) => void) { notify = cb; }
+    observe(el: Element) { observed.add(el); }
+    unobserve(el: Element) { observed.delete(el); }
+    disconnect() { observed.clear(); }
+  });
+  stubBook();
+  const baseFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('/api/bus/reading-aids')) aidUrls.push(url);
+    return baseFetch(input, init);
+  }));
+  const view = await mount();
+  expect([...observed].map(el => el.id)).not.toContain('tb-b1');
+  await clickElement(find('.tb-bundle-bar'));
+  const target = find('article#tb-b1');
+  expect(observed.has(target)).toBe(true);
+  await act(async () => {
+    notify?.([{ target, isIntersecting: true }]);
+  });
+  expect(aidUrls.some(url => url.includes('blockId=b1'))).toBe(true);
+  await view.unmount();
+});

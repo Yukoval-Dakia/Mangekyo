@@ -18,6 +18,7 @@ export function useReadingAidBlock(container: RefObject<HTMLElement | null>, ena
     const main = container.current;
     if (!enabled || !main) return;
     const visible = new Set<Element>();
+    const observed = new Set<Element>();
     const select = (el?: Element | null) => {
       const id = el instanceof HTMLElement ? el.dataset.blockId : undefined;
       if (id) setCurrent(prev => (prev?.key === sourceKey && prev.id === id ? prev : { key: sourceKey, id }));
@@ -29,10 +30,32 @@ export function useReadingAidBlock(container: RefObject<HTMLElement | null>, ena
       );
       select(inView.find(item => item.id === 'tb-' + selected) ?? inView[0]);
     }, { rootMargin: '-10% 0px -40% 0px' });
-    main.querySelectorAll('article[data-block-id]').forEach(block => observer.observe(block));
+    const syncObserved = () => {
+      const next = new Set(main.querySelectorAll('article[data-block-id]'));
+      for (const el of observed) {
+        if (!next.has(el)) {
+          observer.unobserve(el);
+          observed.delete(el);
+          visible.delete(el);
+        }
+      }
+      for (const el of next) {
+        if (!observed.has(el)) {
+          observer.observe(el);
+          observed.add(el);
+        }
+      }
+    };
+    syncObserved();
+    const mutations = new MutationObserver(syncObserved);
+    mutations.observe(main, { childList: true, subtree: true });
     const onFocus = (e: FocusEvent) => select((e.target as Element | null)?.closest('article[data-block-id]'));
     main.addEventListener('focusin', onFocus);
-    return () => { observer.disconnect(); main.removeEventListener('focusin', onFocus); };
+    return () => {
+      mutations.disconnect();
+      observer.disconnect();
+      main.removeEventListener('focusin', onFocus);
+    };
   }, [container, enabled, sourceKey, selected]);
   return enabled ? (current?.key === sourceKey ? current.id : selected) : undefined;
 }
