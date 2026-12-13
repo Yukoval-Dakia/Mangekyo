@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { listFactIds, openDurableJobs, type Db } from '@mangekyo/kernel/host-api';
+import { listFactIds, listLiveFactRows, openDurableJobs, type Db } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
 import { startMockServer } from '../../companion/test/fixtures/studio-http.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
+import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
 import { studioLearner } from '../identity.ts';
 import { openOnboarding } from '../onboarding.ts';
 
@@ -52,7 +53,7 @@ describe('MAN-115 一句话目标', () => {
   it('有模型时使用真实智能流程，配置在排队后撤销则安全回退', { timeout: 30_000 }, () =>
     withLearnerDatabase(studioLearner, async db => {
       const response = {
-        goalText: '物理期中前复习受力分析', disciplines: [{ title: '物理', assessment: ['小测'], boundaries: ['不超纲'] }],
+        goalText: '物理期中前复习受力分析', disciplines: [{ title: '物理', learningScope: '受力分析' }],
         concepts: [{ title: '牛顿第二定律', subject: '物理' }], companionMemo: '先画受力图',
       };
       const server = await startMockServer((_req, res) => {
@@ -70,7 +71,15 @@ describe('MAN-115 一句话目标', () => {
         const first = await jobs.start('onboarding', { requestId: 'man115-smart', profileText, mode: 'auto' });
         expect(first.input.mode).toBe('llm');
         await expect(jobs.executeJob(first.id)).resolves.toMatchObject({ status: 'done', error: null });
-        expect((await onboarding.status()).goalText).toBe(response.goalText);
+        expect(await onboarding.status()).toMatchObject({
+          goalText: response.goalText, disciplineCount: 1, conceptCount: 1, questionCount: 2,
+        });
+        const assets = await db.snapshot({ learner: studioLearner }, tx => listLiveFactRows(tx, { types: [assetType] }));
+        const discipline = assets.map(row => parseAsset(row.data)).find(asset => asset.kind === 'discipline');
+        expect(discipline?.discipline_context).toMatchObject({
+          learningScope: '受力分析',
+          assessment: [expect.stringContaining('物理')], boundaries: [expect.stringContaining('物理')],
+        });
         await onboarding.undo({ undoToken: 'undo-ob-man115-smart' });
         const queued = await jobs.start('onboarding', { requestId: 'man115-queued', profileText, mode: 'auto' });
         provider = offline;

@@ -1,19 +1,19 @@
 import { expect, it, vi } from 'vitest';
-import { type Db, type LoadedModule } from '@mangekyo/kernel/host-api';
+import type { Db } from '@mangekyo/kernel/host-api';
+import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { openOnboarding } from '../onboarding.ts';
 
 const writes: { type: string; input: { id: string } }[] = [];
 const undo = vi.fn();
 const history = vi.fn();
-const snapshot = (read: (tx: unknown) => unknown) => read({});
+const snapshot = (read: (tx: unknown) => unknown) => read({ withLearnerWrite: (write: () => unknown) => write() });
 vi.mock('../identity.ts', async original => ({
   ...await original<typeof import('../identity.ts')>(),
   studioHost: () => ({
     snapshot, lockedTx: snapshot, commandHandler: () => vi.fn(), runCommand: undo,
-    tx: (run: (tx: unknown) => unknown) => run({ withLearnerWrite: snapshot }),
     boundHandler: () => async (command: typeof writes[number]) => {
       writes.push(command);
-      return { wrote: [{ id: command.input.id, rev: 1 }] };
+      return { state: 'done', wrote: [{ id: command.input.id, rev: 1 }] };
     },
   }),
 }));
@@ -30,9 +30,9 @@ vi.mock('@mangekyo/kernel/host-api', async original => ({
 }));
 
 const sideId = 'A'.repeat(26);
-function onboarding() {
-  const module = {} as LoadedModule;
-  return openOnboarding({} as Db, { content: module, companion: module, plan: module, learner: module }, {
+async function onboarding() {
+  const [content, companion, plan, learner] = await loadStudioTestModules('content', 'companion', 'plan', 'learner');
+  return openOnboarding({} as Db, { content, companion, plan, learner }, {
     now: () => new Date('2026-12-01T10:00:00Z'),
     loadProvider: async () => { throw new Error('offline'); },
     authorizeModel: async () => {},
@@ -40,7 +40,7 @@ function onboarding() {
 }
 
 it('uses the plan facts for offline setup and retracts new facts in reverse order without reading old values', async () => {
-  const setup = onboarding();
+  const setup = await onboarding();
   history.mockClear();
   const requestId = 'offline-commands';
   const profileText = '数学物理化学，2027-01-03期末考试，每周日休整';
@@ -66,7 +66,7 @@ it('restores a previously edited fact with its original purpose and sticky flag'
   const prior = { data: { text: '原有偏好' }, purpose: ['storage'], sticky: true };
   history.mockResolvedValueOnce([prior]);
   receipt = { result: { manifest: [{ factId: sideId, type: 'learner.preference:side', priorRev: 1 }], undoneAtMs: null } };
-  await onboarding().undo({ undoToken: 'undo-ob-restore' });
+  await (await onboarding()).undo({ undoToken: 'undo-ob-restore' });
   expect(history).toHaveBeenLastCalledWith(expect.anything(), { factIds: [sideId], rev: 1 });
   expect(undo).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
     input: { items: [{ id: sideId, expectedRev: 2, ...prior }] },
