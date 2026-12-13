@@ -18,6 +18,7 @@ import { deps, mockChat, model, toolCall, type ChatRequest } from './test/chat.t
 import { hasDockerImage } from './test/docker.ts';
 
 const names = ['search_learning', 'open_learning', 'read_context', 'find_tools', 'save_page', 'save_question', 'save_belief', 'save_edge', 'manage_activity', 'run_calculation', 'open_tool_result'];
+const companionNames = [...names, 'read_skill', 'read_skill_resource', 'call_discovered_tool'];
 const evidence = { id: '01M7WXCJFCDRQA3J4WW4HKBB2W', rev: 1, accessEpoch: '0', anchor: 'q1', excerpt: '2/5', direction: 'support' };
 const hypothesis = { category: 'hypothesis', action: 'remember', scope: 'general', text: '可能把分母相加', evidence_refs: [evidence] };
 const discoverable = ['external_source_read', 'save_method_template', 'query_learner_model'];
@@ -80,7 +81,7 @@ it('projects every learning tool while the frozen provider catalog keeps its pro
   const authorizeHandles = vi.fn(async () => toolFailure('access_revoked', '已撤权。', { tool: 'read_context', args: {} }));
   const host = {
     ...binding(async name => ({ ok: true, data: { name, text: '内容'.repeat(2000) } })),
-    freezeDiscoveredTools: true, authorizeHandles,
+    authorizeHandles,
   };
   const adapter = createLearningTurnAdapter(host, model);
   expect(adapter.resident.map(d => d.function.name)).toEqual(names);
@@ -100,7 +101,7 @@ it('projects every learning tool while the frozen provider catalog keeps its pro
     return undefined;
   });
   await turn(host);
-  expect(catalogs).toEqual(Array(4).fill([...names, 'read_skill', 'read_skill_resource', 'call_discovered_tool']));
+  expect(catalogs).toEqual(Array(4).fill(companionNames));
   expect(authorizeHandles.mock.calls).toEqual([[[17], 33]]);
 });
 
@@ -157,7 +158,7 @@ it.each([
     return { ok: true, data: { ref: 'opened' } };
   });
   provider((body, round) => {
-    expect([body.model, body.reasoning_effort, body.tools.map(t => t.function.name)]).toEqual([model, 'high', names]);
+    expect([body.model, body.reasoning_effort, body.tools.map(t => t.function.name)]).toEqual([model, 'high', companionNames]);
     if (!round) return [[name, first]];
     const value = JSON.parse(body.messages.at(-1)!.content);
     if (round === 1) {
@@ -213,15 +214,15 @@ it.each([discoverable.slice(0, 1), discoverable.slice(1)].map(batch => ({ batch 
     const host = binding(async name => (executed.push(name), { ok: true, data: { status: 'scheduled' } }));
     provider((body, round) => {
       const offered = body.tools.map(t => t.function.name);
-      if (round === 0) { expect(offered).toEqual(names); return batch.map(name => ['find_tools', { query: name }]); }
-      expect([offered.slice(0, 11), offered.slice(11).sort()]).toEqual([names, [...batch].sort()]);
+      expect(offered).toEqual(companionNames);
+      if (round === 0) return batch.map(name => ['find_tools', { query: name }]);
       return round === 1 ? batch.map(name => [name, {}]) : undefined;
     });
     await turn(host);
     expect(executed).toEqual(batch);
   });
 
-it('honors the proxy instruction returned by explicit find_tools without changing the unfrozen catalog', async () => {
+it('honors the proxy instruction returned by find_tools while keeping the progressive catalog frozen', async () => {
   const tool = 'query_learner_model';
   const executed: string[] = [];
   const replies: unknown[] = [];
@@ -230,8 +231,8 @@ it('honors the proxy instruction returned by explicit find_tools without changin
     return { ok: true, data: {} };
   });
   provider((body, round) => {
+    expect(body.tools.map(t => t.function.name)).toEqual(companionNames);
     if (!round) return [['find_tools', { query: tool }]];
-    expect(body.tools.map(t => t.function.name)).toEqual([...names, tool]);
     replies.push(JSON.parse(body.messages.at(-1)!.content));
     if (round === 1) return [['call_discovered_tool', { tool, arguments: {} }]];
     return undefined;

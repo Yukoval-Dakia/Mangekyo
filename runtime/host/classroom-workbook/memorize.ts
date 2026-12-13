@@ -28,7 +28,7 @@ import { arr, rec, str } from '@mangekyo/module-learner/views/mastery';
 import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { recordVocabEncounterCommand, vocabEncounterId, type VocabEncounter } from '@mangekyo/module-learner/views/vocab-encounter';
 import { projectFaultMicrocardDrips } from '@mangekyo/module-plan/views/asymmetric-recipe';
-import { composeMemorizeSession } from '@mangekyo/module-plan/views/vocab-deck-practice';
+import { assessScheduleBacklog, composeMemorizeSession } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { todaySettings } from '../core/activity-requests.ts';
 import * as hc from '../core/index.ts';
 import { readVocabSchedules } from '../knowledge/organizer.ts';
@@ -183,11 +183,16 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const study = readers(tx);
       const day = dayOf(params);
       const limit = limitOf(params.get('limit'), 8);
-      const [personal, decks] = await Promise.all([
+      const { schedules } = await schedule(tx);
+      const [personal, decks, activeRows] = await Promise.all([
         memRead.readDeckCards(tx, study, teaching(tx), study.answer, day, limit),
-        schedule(tx).then(({ schedules }) => memRead.readVocabDecks(tx, storage(tx), day, schedules)),
+        memRead.readVocabDecks(tx, storage(tx), day, schedules),
+        memRead.readMemorizeSessionRows(tx, study, storage(tx), study.answer, null),
       ]);
-      return { day, personal, decks };
+      // MAN-122：积压态只按当前启用范围内的词卡评估并仅下发「是否生效 + 可救条数」，原始逾期总数始终留在宿主内。
+      const activeKeys = new Set((activeRows?.rows ?? []).map(row => row.key));
+      const backlog = assessScheduleBacklog(schedules, day, activeKeys);
+      return { day, personal, decks, ...(backlog.active ? { backlog } : {}) };
     });
   const queue = (params: URLSearchParams) =>
     host.snapshot(tx => {

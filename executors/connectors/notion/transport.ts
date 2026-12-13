@@ -1,5 +1,5 @@
 import { isRecord } from '@mangekyo/kernel';
-import { boundedFetch, cancelBody, readBoundedText } from '../bounded-http.ts';
+import { readBoundedText, withBoundedFetch } from '../bounded-http.ts';
 import { MCP_LATEST_PROTOCOL, McpTransport, McpTransportError, type McpTokenProvider } from '../mcp-transport.ts';
 
 export type NotionMcpReply = { readonly status: number; readonly body: unknown };
@@ -129,13 +129,13 @@ export function openRestNotionReadTransport(
         let reply: NotionMcpReply;
         const headers = new Headers({ authorization: `Bearer ${token}`, 'Notion-Version': version, 'Content-Type': 'application/json' });
         try {
-          const response = await boundedFetch(url, {
+          reply = await withBoundedFetch(url, {
             method: request.method, redirect: 'manual', timeoutMs: 15_000, headers,
             ...(cancelled ? { signal: cancelled } : {}),
             ...(request.method === 'POST' ? { body: JSON.stringify(request.body) } : {}),
-          });
-          if (response.ok) reply = { status: response.status, body: await readBoundedText(response, maximumPayloadBytes * 2) };
-          else { await cancelBody(response); reply = { status: response.status, body: null }; }
+          }, async (response, signal) => response.ok
+            ? { status: response.status, body: await readBoundedText(response, maximumPayloadBytes * 2, undefined, signal) }
+            : { status: response.status, body: null });
         } catch {
           cancelled?.throwIfAborted();
           step = await requests.throw(unavailable(502, '未能确认 Notion 来源。'));

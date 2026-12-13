@@ -34,6 +34,7 @@
     "./views/organizer-slice": "./views/organizer-slice.ts",
     "./views/question-meta-gardening": "./views/question-meta-gardening.ts",
     "./views/retention-backtrace": "./views/retention-backtrace.ts",
+    "./views/rolling-load": "./views/rolling-load.ts",
     "./views/rules": "./views/rules.ts",
     "./views/school-copilot": "./views/school-copilot.ts",
     "./views/school-pulse": "./views/school-pulse.ts",

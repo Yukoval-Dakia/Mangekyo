@@ -65,6 +65,22 @@ export function summarizeTodayMemorize(overview: Overview | undefined, hasSchedu
   const count = personalCount + deckDue;
   if (count <= 0) return null;
   const minutes = Math.min(10, Math.max(2, Math.ceil(count / 2)));
+  // MAN-122 积压态：只呈现克制的轻回温与 ≤8 条可救卡，原始逾期总数永不出现。
+  const rescue = overview?.backlog?.active ? Math.max(3, Math.min(8, overview.backlog.sweetZoneCount || count)) : null;
+  if (rescue !== null) {
+    const href = deckDue === 0
+      ? '/memorize/session?deck=personal&from=/today'
+      : personalCount === 0 && enabledDecks.length === 1
+        ? `/memorize/session?deck=${encodeURIComponent(enabledDecks[0]!.id)}&from=/today`
+        : '/memorize/session?plan=today&from=/today';
+    return {
+      count: rescue, minutes: 5, href, chipLabel: '记忆复习',
+      focusTitle: `5 分钟轻回温（${rescue} 条将忘要点）`,
+      focusWhy: `忙了一阵子，先挑 ${rescue} 条快淡掉但一秒能捞回来的，其余旧卡已安静归池，没有欠债。`,
+      rowTitle: '记忆轻回温',
+      rowWhy: `先挑 ${rescue} 条快淡掉但一秒能捞回来的，约 5 分钟；其余旧卡已安静归池，没有欠债。`,
+    };
+  }
   if (deckDue === 0) {
     return {
       count, minutes, href: '/memorize/session?deck=personal&from=/today', chipLabel: '词句复习',

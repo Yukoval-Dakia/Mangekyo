@@ -53,7 +53,6 @@ describe('inline-citations', () => {
     const definitions = learningHostDefinitions(true, ['tutoring'], presentationTool({}, ''), externalSourceReadDefinition, true);
     const host: LearningTools = {
       definitions,
-      freezeDiscoveredTools: true,
       execute: async () => ({ ok: true, data: null }),
       writeKeys: () => [],
       preparePython: async () => ({ ok: true, values: [] }),
