@@ -20,6 +20,7 @@ import { studyTurn, type studyAttachment } from '@mangekyo/module-activity/views
 import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-values';
 import { intakeTextOf, materialTextOf } from '@mangekyo/module-activity/views/workspace';
 import { intakeDocument, intakeFactType, type IntakeDocument } from '@mangekyo/module-capture/views/intake-document';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { busFactReader, grantsPurpose } from './read-support.ts';
 import { intakeIdFor, purpose, storageRead } from './identity.ts';
 import { sourcesExistedAtTurnStart } from '@mangekyo/module-activity/views/sources-existed';
@@ -113,7 +114,7 @@ export async function attachmentSources(
   }
   if (restricted) {
     if (!allowsRestrictedAttachment(facts, document, once, binding)) return;
-  } else {
+  } else if (document || fact.type === captureSourceType || selection) {
     if (preset === 'save_only' || !facts.every(row => grantsPurpose(row.purpose, 'teaching'))) return;
     const teaching = busFactReader(tx, purpose);
     if (!await readable(() => Promise.all(facts.map(row => teaching.fact(row.ref.id, { mode: 'following' }))))) return;
