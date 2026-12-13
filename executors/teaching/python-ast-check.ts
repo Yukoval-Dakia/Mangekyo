@@ -318,6 +318,7 @@ function normalizeAnswer(raw: string): string {
   for (let i = 0; i < 5; i++) {
     const next = text
       .replace(/\\(?:text|mathrm)\{([^{}]*)\}/gu, '$1')
+      .replace(/\\sqrt\{([^{}]+)\}/gu, 'sqrt($1)')
       .replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/gu, (_, num: string, den: string) => {
         const cn = num.trim(), cd = den.trim();
         const simple = (p: string) => /^[+-]?[A-Za-z0-9.]+$/u.test(p);

@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { TeachingError, type CompletionTransport } from '@mangekyo/executor-llm-transport';
+import { numberedAnswers } from './question-answer-comparison.ts';
 import { verifyAuthoredQuestionDraft } from './question-verifier-skill.ts';
 import { deps, mockChat } from '../test/chat.ts';
 
@@ -27,6 +28,8 @@ it.each([
   ['10⁻³', '7', '7', 'conflict'],
   ['(1) 2²；(2) 10⁻³', '(1) 4；(2) 0.001', '①4；②1e-3', 'verified'],
   ['(1) 2²；(2) 10⁻³', '(1) 22；(2) 7', '(1) 22；(2) 7', 'conflict'],
+  ['(1) sqrt(2) m；(2) 3 s', '(1) \\sqrt{2} m；(2) 3 s', '①sqrt(2) m；②3 s', 'verified'],
+  ['(1) sqrt(2) m；(2) 3 s', '(1) sqrt(2) m；(2) 4 s', '(1) sqrt(2) m；(2) 3 s', 'conflict'],
 ])('compares the full authored answer %s with both blind solves', async (answer, first, second, status) => {
   const solutions = [first, second];
   const solve = mockChat((_, round) => JSON.stringify({ answer: solutions[round] }));
@@ -50,6 +53,13 @@ it.each([
   );
   expect(result).toMatchObject({ status: 'verified', method: 'dual_solve' });
   expect(solve).toHaveBeenCalledTimes(2);
+});
+
+it('distinguishes part numbers from parenthesized function arguments and expressions', () => {
+  expect([...numberedAnswers('(1) sqrt(2) m；(2) 3 s').entries()]).toEqual([[1, 'sqrt(2) m'], [2, '3 s']]);
+  expect([...numberedAnswers('(1) (1)/(3)；(2) sin(2)').entries()]).toEqual([[1, '(1)/(3)'], [2, 'sin(2)']]);
+  expect([...numberedAnswers('(1) x = (2)；(2) y = 3').entries()]).toEqual([[1, 'x = (2)'], [2, 'y = 3']]);
+  expect([...numberedAnswers('①4②5').entries()]).toEqual([[1, '4'], [2, '5']]);
 });
 
 it('blocks a dimension mismatch in a structured part even when the magnitude matches', async () => {

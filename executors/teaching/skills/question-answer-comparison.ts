@@ -3,9 +3,12 @@ import { compareMathematicalAnswers, preserveUnicodeExponents } from '../python-
 const circled = '①②③④⑤⑥⑦⑧⑨⑩';
 
 export function numberedAnswers(answer: string): ReadonlyMap<number, string> {
-  const uncircled = answer.replace(/[①②③④⑤⑥⑦⑧⑨⑩]/gu, char => `(${circled.indexOf(char) + 1})`);
-  const text = preserveUnicodeExponents(uncircled).normalize('NFKC');
-  const markers = [...text.matchAll(/(?<![=+*/^_.,-])\((\d{1,2})\)(?!\s*[+*/^=])|(?:^|[\s;。])([1-9]\d?)\.(?!\d)/gu)];
+  const uncircled = answer
+    .replace(/(?<=[^\s;；。])([①②③④⑤⑥⑦⑧⑨⑩])/gu, ' $1')
+    .replace(/[①②③④⑤⑥⑦⑧⑨⑩]/gu, char => `(${circled.indexOf(char) + 1})`);
+  const text = preserveUnicodeExponents(uncircled).normalize('NFKC').trim();
+  const pattern = /(?:^|[\s;。])(?<![=+*/^_.,:-]\s+)\(([1-9]\d?)\)(?!\s*[+*/^=)])|(?:^|[\s;。])([1-9]\d?)\.(?!\d)/gu;
+  const markers = [...text.matchAll(pattern)];
   const parts = new Map<number, string>();
   for (const [index, marker] of markers.entries()) {
     const number = Number(marker[1] ?? marker[2]);
