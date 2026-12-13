@@ -6,6 +6,7 @@ import {
   markHandoutQuestionHelpExposed,
   presentHandoutBlock,
   recordHandoutQuestionAnswer,
+  replaceDegradedHandout,
   syncHandoutSteps,
   updateHandoutArtifactState,
 } from './classroom/handout.ts';
@@ -33,6 +34,7 @@ import { workbookAttemptType } from '../views/workbook-values.ts';
 
 type ParsedClassroomCommand =
   | { readonly id: FactId; readonly op: 'start' | 'prep' }
+  | { readonly id: FactId; readonly op: 'reprepare_handout'; readonly expectedRev: Revision }
   | {
       readonly id: FactId;
       readonly op: ClassroomOperation;
@@ -88,6 +90,10 @@ function parseClassroomCommand(input: unknown): ParsedClassroomCommand {
     const mutation = classroomMutation(rec, typedOp);
     if (typeof rec.turnId !== 'string') throw new Error('缺少课堂回合标识。');
     return { id, op: typedOp, ...mutation, turnId: factId(rec.turnId) };
+  }
+  if (op === 'reprepare_handout') {
+    const expectedRev = int32Revision(rec.expectedRev, () => new ClassroomValidationError('请指定当前课堂版本。'));
+    return { id, op, expectedRev };
   }
   if (op === 'patch_handout') {
     const expectedRev = rec.expectedRev === undefined
@@ -158,6 +164,18 @@ export default defineCommand({
           { kind: 'create', id: parsed.id, factType: classroomType, data: snapshot.state, purpose: ['teaching'] },
           { kind: 'create', id: snapshot.turn.id, factType: studyTurnType, data: snapshot.turn.data, purpose: ['teaching'] },
         ];
+      }
+      case 'reprepare_handout': {
+        if (snapshot.kind !== 'existing' || snapshot.rev !== parsed.expectedRev) throw new ClassroomConflict('课堂已更新，请刷新。');
+        const { state, repreparedBlocks } = snapshot;
+        if (state.status !== 'active' || state.pending || !state.handout || !repreparedBlocks?.length) {
+          throw new ClassroomConflict('当前课堂无法重新准备讲义。');
+        }
+        const handout = replaceDegradedHandout(parsed.id, state.handout, repreparedBlocks);
+        const steps: Classroom['steps'] = syncHandoutSteps(handout, state.lastTurnId);
+        steps[0] = { ...steps[0]!, status: 'active', turnId: state.lastTurnId };
+        const { prepRationale: _used, ...base } = state;
+        return [{ kind: 'correct', id: parsed.id, expectedRev: snapshot.rev, data: { ...base, handout, steps } }];
       }
       case 'patch_handout': {
         if (snapshot.kind !== 'existing') throw new ClassroomConflict('课堂不存在。');

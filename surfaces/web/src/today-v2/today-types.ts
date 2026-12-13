@@ -225,8 +225,8 @@ export type TodaySurfaceProps = {
 };
 
 export type ScheduledEntry = TodayPlanItem & { isProtected: boolean; recoveryRhythm?: string };
-export type ActiveRoom = {
-  id: string; topic: string; activeStepTitle?: string; handoutReady?: boolean; blockCount?: number; preparedByJobId?: string;
+export type ActiveRoom = import('../classroom-contract').HandoutStatus & {
+  id: string; topic: string; activeStepTitle?: string; blockCount?: number; preparedByJobId?: string;
 };
 
 export const isConceptCandidate = (c: TodayCandidate) => c.id.startsWith('concept:') && c.open?.kind === 'activity';

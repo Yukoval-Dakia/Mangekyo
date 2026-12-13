@@ -45,12 +45,20 @@ export async function classroomStudyPlan(tx: k.ReadTransaction, sessionId: k.Fac
 export async function prepareDirectLesson(
   db: k.Db, requestId: string, start: ReturnType<typeof cls.classroomStart>,
   route: ReturnType<typeof cls.classroomRoute>, signal?: AbortSignal,
+  retry?: { id: k.FactId; expectedRev: k.Revision; state: cls.Classroom; basisDigest?: string },
 ) {
+  const checkRevision = async (tx: k.ReadTransaction) => {
+    if (!retry) return;
+    const fact = await hc.teachingRead(tx).fact(retry.id, { mode: 'following' });
+    if (fact.ref.rev !== retry.expectedRev) throw conflict('课堂已更新，请刷新。');
+  };
   const snapshot = await hc.studioHost(db).lockedTx(async tx => {
-    if (await k.readRecordedCommand(tx, classroomCommandId(requestId)) || !await isFirstClassroom(tx)) return;
+    if (await k.readRecordedCommand(tx, classroomCommandId(requestId)) || (!retry && !await isFirstClassroom(tx))) return;
+    await checkRevision(tx);
     const sessionId = k.factId(k.stableId('classroom-session', requestId));
-    const plan = await classroomStudyPlan(tx, sessionId, start);
+    const plan = retry ? retry.state.studyMethodPlan : await classroomStudyPlan(tx, sessionId, start);
     const { settings, extra, source } = await classroomStartRoute(tx, route, start.currentObject);
+    if (retry && retry.basisDigest !== source?.basisDigest) throw unavailable();
     const revision = await hc.workspaceRouteRevision(settings);
     const facts = new Map<number, k.FactSnapshot>();
     for (const w of source?.basis ?? []) {
@@ -66,8 +74,10 @@ export async function prepareDirectLesson(
       || revision !== await hc.workspaceRouteRevision(current)) throw conflict('课堂材料或模型配置已变更，请重新确认。');
   };
   const currentLearningObject = source ? { title: source.view.title, content: source.view.content } : undefined;
+  const conceptId = retry?.state.handout?.blocks.find(block => block.kind === 'explanation')?.conceptId;
   const input = {
-    topic: start.topic, isDay1FirstLesson: true,
+    topic: start.topic, minutes: start.minutes, isDay1FirstLesson: !retry || retry.state.isDay1FirstLesson === true,
+    ...(conceptId ? { conceptId } : {}),
     ...(start.rationale ? { rationale: start.rationale } : {}),
     ...(currentLearningObject ? { currentLearningObject } : {}),
     ...(snapshot.plan ? { studySteps: snapshot.plan.steps.map(step => step.title) } : {}),
@@ -78,10 +88,11 @@ export async function prepareDirectLesson(
   // Release the learner write lock before dispatch. Replays use the same confirmed effect.
   const maySend = hc.externalSourceRecipient(revision ? hc.modelRecipientId(settings, revision) : undefined);
   const lesson = revision ? await hc.runConfirmedEndpointEffect(db, {
-    scope: 'classroom-start', requestId, signal, facts, purpose: hc.purpose, missing: unavailable,
+    scope: retry ? 'classroom-reprepare' : 'classroom-start', requestId, signal, facts, purpose: hc.purpose, missing: unavailable,
     maySend,
     input: { start, route: route ?? null, revision, extra } as k.Json,
     authorize: async tx => {
+      await checkRevision(tx);
       await check(await hc.loadSettings('companion'), extra);
       if (start.currentObject) {
         const current = await readCurrentLearningObject(tx, start.currentObject, maySend);
@@ -89,5 +100,5 @@ export async function prepareDirectLesson(
       }
     },
   }, prepare) : await prepare(requestId);
-  return { blocks: lesson.blocks, check };
+  return { blocks: lesson.blocks, source: lesson.source, check };
 }

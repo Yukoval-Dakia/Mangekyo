@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import { api, formatLearnerError, remember, remembered, requestId, type Settings } from './api';
 import {
   CLASSROOM_STATUS_LABEL, prepClassroom, recentRooms, rejected, rememberRoom, ROOM_ID_RE, roomApi, roomPath,
-  type Classroom, type ClassroomWrite,
+  DRAFT_LABEL, handoutReady, type Classroom, type ClassroomWrite, type HandoutStatus,
 } from './classroom-contract';
 import { Dictation } from './classroom-voice';
 import { recordFromQuery, recordLabel } from './current-record';
@@ -21,9 +21,9 @@ import {
 import { PageTitle, useResource } from './workspace';
 import './classroom.css';
 
-type ClassroomRow = {
+type ClassroomRow = HandoutStatus & {
   id: string; sessionId?: string; topic: string; status: 'active' | 'finished' | 'archived';
-  minutes?: number; activeStepTitle?: string | null; handoutReady?: true;
+  minutes?: number; activeStepTitle?: string | null;
   blockCount?: number; completedBlocks?: number; stepCount?: number; completedSteps?: number; preparedByJobId?: string;
 };
 type TodayPlan = {
@@ -36,7 +36,7 @@ type ReviewQueue = readonly {
 type CuratedCourse = {
   key: string; title: string; reason: string; sourceKind: 'mistake' | 'plan'; minutes: string; rationale?: string;
 };
-type CardPrep = { status: 'prepping' | 'queued' | 'ready' | 'error'; roomId?: string | undefined; message?: string | undefined };
+type CardPrep = { status: 'prepping' | 'queued' | 'ready' | 'draft' | 'error'; roomId?: string; message?: string };
 type LaunchState = {
   targetKey?: string | undefined; pending?: ClassroomWrite | undefined; busy: boolean;
   preppingBg: boolean; prepNotice: string; error: string;
@@ -117,10 +117,14 @@ function ShelfCard({
   );
 }
 
-function RoomOpenActions({ id, topic, onNavigate }: { id: string; topic: string; onNavigate?: ((href: string) => void) | undefined }) {
+function RoomOpenActions({ id, topic, draft, onNavigate }: {
+  id: string; topic: string; draft?: boolean; onNavigate?: ((href: string) => void) | undefined;
+}) {
   return (
     <>
-      <Button variant="filled" size="sm" href={roomPath(id)} onNavigate={onNavigate} onClick={() => rememberRoom(id, topic)}>直接上课</Button>
+      <Button variant="filled" size="sm" href={roomPath(id)} onNavigate={onNavigate} onClick={() => rememberRoom(id, topic)}>
+        {draft ? '进入自查' : '直接上课'}
+      </Button>
       <Button variant="text" size="sm" icon={<Icon name="document" />} href={`${roomPath(id)}/print`}>打印讲义</Button>
     </>
   );
@@ -192,6 +196,7 @@ export function ClassroomStart({
   const route = settings && chatRoute(settings, 'companion');
   const effectiveObject = currentObject ?? extractSingleCurrentObject(selectedItems);
   const active = activeClassrooms.data?.items ?? [];
+  const readyCount = active.filter(handoutReady).length;
   const priorRoomsLoaded = serverHistory.data !== undefined && activeClassrooms.data !== undefined;
   const hasPriorClassroom = active.length > 0
     || (serverHistory.data?.items?.length ?? 0) > 0
@@ -209,11 +214,12 @@ export function ClassroomStart({
     }
     return buildCuratedCourses(reviewQueue.data, todayPlan.data).map(course => {
       const localPrep = cardPreps[course.key];
-      const readyRoomId = activeByNorm.get(normTopicKey(course.title))?.id
-        ?? (localPrep?.status === 'ready' ? localPrep.roomId : undefined);
-      const state: 'ready' | 'prepping' | 'pending' = readyRoomId
-        ? 'ready' : localPrep?.status === 'prepping' || localPrep?.status === 'queued' ? 'prepping' : 'pending';
-      return { course, localPrep, readyRoomId, state };
+      const current = activeByNorm.get(normTopicKey(course.title));
+      const roomId = current?.id ?? localPrep?.roomId;
+      const state = current
+        ? current.handoutDegraded ? 'draft' : handoutReady(current) ? 'ready' : 'active'
+        : localPrep?.status === 'queued' ? 'prepping' : localPrep?.status ?? 'pending';
+      return { course, localPrep, roomId, state };
     });
   }, [active, cardPreps, reviewQueue.data, todayPlan.data]);
 
@@ -278,8 +284,9 @@ export function ClassroomStart({
         topic: course.title, minutes: Number(course.minutes), ...(course.rationale ? { rationale: course.rationale } : {}),
       });
       if (res.mode === 'ready' && res.classroom) {
-        rememberRoom(res.classroom.id, res.classroom.topic);
-        setCardPreps(prev => ({ ...prev, [course.key]: { status: 'ready', roomId: res.classroom!.id, message: '活讲义已就绪，点击即可 0 秒上课' } }));
+        const room = res.classroom;
+        rememberRoom(room.id, room.topic);
+        setCardPreps(prev => ({ ...prev, [course.key]: { status: handoutReady(room) ? 'ready' : 'draft', roomId: room.id } }));
         activeClassrooms.reload();
       } else {
         setCardPreps(prev => ({ ...prev, [course.key]: { status: 'queued', message: '教研团正在准备讲义，做好后会放在页面顶部' } }));
@@ -296,7 +303,7 @@ export function ClassroomStart({
       const res = await prepClassroom({ topic: composedTopic, minutes: Number(effectiveMinutes) });
       if (res.mode === 'ready' && res.classroom) openRoom(res.classroom);
       else {
-        patchLaunch({ prepNotice: '已开始在后台预备讲义，完成后会出现在「教研团已备好」。' });
+        patchLaunch({ prepNotice: '已开始在后台预备讲义，完成后会出现在「进行中的课堂」。' });
         activeClassrooms.reload();
       }
     } catch (failure) {
@@ -356,11 +363,14 @@ export function ClassroomStart({
       {!customOpen && launch.error && <Banner tone="danger">{launch.error}</Banner>}
       {!customOpen && launch.busy && <SurfaceCard tone="low" pad="compact">{launchProgressBar}</SurfaceCard>}
 
-      <section className="classroom-shelf" aria-label="教研团已备好">
+      <section className="classroom-shelf" aria-label="进行中的课堂">
         <div className="classroom-section-head">
-          <h2>教研团已备好 · 直接上课</h2>
+          <h2>进行中的课堂</h2>
           {!emptyShelf && (
-            <span>{active.length > 0 ? `${active.length} 节课已备好，点开就能学` : '选一节推荐微课直接开课，或先准备讲义'}</span>
+            <span>
+              {readyCount ? `${readyCount} 节课已备好，点开就能学`
+                : active.length ? '选择一节课继续学习' : '选一节推荐微课直接开课，或先准备讲义'}
+            </span>
           )}
         </div>
         {active.length > 0 ? (
@@ -374,18 +384,22 @@ export function ClassroomStart({
                   key={room.id} className="classroom-ready-card" title={room.topic || '未命名课堂'}
                   duration={room.minutes ? `${room.minutes} 分钟` : undefined}
                   chips={<>
-                    <Chip tone={room.handoutReady ? 'sage' : 'info'}>{room.handoutReady ? '活讲义已就绪' : '正在上课'}</Chip>
-                    {room.preparedByJobId && <Chip tone="neutral">教研团预备</Chip>}
+                    <Chip tone={handoutReady(room) ? 'sage' : 'info'}>
+                      {room.handoutDegraded ? DRAFT_LABEL : handoutReady(room) ? '活讲义已就绪' : '正在上课'}
+                    </Chip>
+                    {handoutReady(room) && room.preparedByJobId && <Chip tone="neutral">教研团预备</Chip>}
                   </>}
                   body={<>
                     <p className="classroom-card-sub">
-                      {room.blockCount
-                        ? `共 ${room.blockCount} 块活讲义 · 已学 ${done}/${room.blockCount} 块`
-                        : `当前进度：${room.activeStepTitle ?? '进行中'}`}
+                      {room.handoutDegraded
+                        ? '可以先做自查，也可以重新准备讲义。'
+                        : room.blockCount
+                          ? `共 ${room.blockCount} 块活讲义 · 已学 ${done}/${room.blockCount} 块`
+                          : `当前进度：${room.activeStepTitle ?? '进行中'}`}
                     </p>
                     {total > 0 && <div className="classroom-card-track" aria-hidden="true"><span style={{ width: `${pct}%` }} /></div>}
                   </>}
-                  actions={<RoomOpenActions id={room.id} topic={room.topic} onNavigate={onNavigate} />}
+                  actions={<RoomOpenActions id={room.id} topic={room.topic} draft={!!room.handoutDegraded} onNavigate={onNavigate} />}
                 />
               );
             })}
@@ -423,7 +437,7 @@ export function ClassroomStart({
           </div>
           {filteredCourses.length > 0 ? (
             <div className="classroom-course-grid">
-              {filteredCourses.map(({ course, localPrep, readyRoomId, state }) => {
+              {filteredCourses.map(({ course, localPrep, roomId, state }) => {
                 const launchingThis = launch.busy && launch.targetKey === course.key;
                 const preppingThis = localPrep?.status === 'prepping' || localPrep?.status === 'queued';
                 return (
@@ -435,16 +449,19 @@ export function ClassroomStart({
                         {course.sourceKind === 'mistake' ? '错因微课' : '主线微课'}
                       </Chip>
                       {state === 'ready' && <Chip tone="sage">已备好</Chip>}
+                      {state === 'draft' && <Chip tone="info">{DRAFT_LABEL}</Chip>}
                       {state === 'prepping' && <Chip tone="info">备讲义中…</Chip>}
                     </>}
                     body={<>
                       <p className="classroom-course-reason">{course.reason}</p>
                       {course.rationale && <p className="classroom-card-sub">{course.rationale}</p>}
-                      {localPrep?.message && (
+                      {!roomId && localPrep?.message && (
                         <p className={`classroom-course-status ${localPrep.status === 'error' ? 'is-error' : ''}`}>{localPrep.message}</p>
                       )}
                     </>}
-                    actions={readyRoomId ? <RoomOpenActions id={readyRoomId} topic={course.title} onNavigate={onNavigate} /> : <>
+                    actions={roomId ? (
+                      <RoomOpenActions id={roomId} topic={course.title} draft={state === 'draft'} onNavigate={onNavigate} />
+                    ) : <>
                       <Button type="button" variant="filled" size="sm" loading={launchingThis}
                         disabled={launch.busy || blocked}
                         onClick={() => void launchTopic(course.title, course.minutes, course.key, false)}>
@@ -475,7 +492,7 @@ export function ClassroomStart({
           </div>
           <SegmentedList>
             {historyRooms.map(room => {
-              const progressText = room.blockCount
+              const progressText = room.handoutDegraded ? '自查草稿' : room.blockCount
                 ? `${room.completedBlocks ?? 0}/${room.blockCount} 块讲义`
                 : room.stepCount ? `${room.completedSteps ?? 0}/${room.stepCount} 步` : '';
               const subtitle = [CLASSROOM_STATUS_LABEL[room.status] ?? '课堂记录', room.minutes ? `${room.minutes} 分钟` : '', progressText]

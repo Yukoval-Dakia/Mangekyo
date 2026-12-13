@@ -8,10 +8,10 @@ import * as cls from '@mangekyo/module-activity/views/classroom-values';
 import * as clsView from '@mangekyo/module-activity/views/classroom';
 import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposure-values';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
-import { tryOr } from '@mangekyo/module-activity/views/validation';
+import { isInt32Revision, tryOr } from '@mangekyo/module-activity/views/validation';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { classroomStartRoute, classroomStudyPlan, prepareDirectLesson, classroomCommandId } from './classroom-start.ts';
-import { prepareClassroomHandout } from '../knowledge/classroom-prep.ts';
+import { prepareClassroomHandout, type PreparedClassroomHandout } from '../knowledge/classroom-prep.ts';
 import * as hc from '../core/index.ts';
 import { readClassroomCarePause } from '@mangekyo/module-activity/views/classroom-care-pause';
 import { readSessionHistory } from '../knowledge/session-history.ts';
@@ -28,7 +28,7 @@ const classroomId = (session: string) => k.factId(k.stableId('classroom', sessio
 const ensureHandout = (state: cls.Classroom) =>
   state.handout ?? ho.buildFallbackHandout(state.topic, state.steps.map(step => step.title), state.studyMethodPlan);
 const tryHandout = (blocks?: readonly unknown[]) =>
-  blocks?.length ? tryOr(() => ho.buildHandoutFromDrafts(blocks, { presentFirst: true })) : undefined;
+  blocks?.length ? tryOr(() => ho.buildHandoutFromDrafts(blocks, { presentFirst: true, source: 'model' })) : undefined;
 const startTurnData = (
   sessionId: k.FactId, state: cls.Classroom,
   s: { activeProviderId: string; protocol: string; model: string; baseUrl: string; reasoningEffort: string },
@@ -86,7 +86,8 @@ const classroomListSummary = (id: k.FactId, rev: k.Revision, state: cls.Classroo
     id, rev, sessionId: state.sessionId, topic: state.topic, minutes: state.minutes,
     stepCount: state.steps.length,
     completedSteps: state.steps.filter(s => s.status === 'presented' || s.status === 'skipped').length,
-    ...(state.handout ? { handoutReady: true as const, blockCount: state.handout.blocks.length, completedBlocks } : {}),
+    ...ho.projectHandoutStatus(state.handout),
+    ...(state.handout ? { blockCount: state.handout.blocks.length, completedBlocks } : {}),
     ...(state.handout?.preparedByJobId ? { preparedByJobId: state.handout.preparedByJobId } : {}),
   };
 };
@@ -199,6 +200,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       ...(state.isDay1FirstLesson ? { isDay1FirstLesson: true as const } : {}),
       topic: state.topic, minutes: state.minutes, sessionId: state.sessionId, status: state.status,
       steps: state.steps, activeStepId: clsView.activeClassroomStep(state)?.id ?? null,
+      ...ho.projectHandoutStatus(handout),
       ...(handout ? { handout: ho.projectPublicHandout(handout) } : {}),
       ...(state.studyMethodPlan === undefined ? {} : { studyMethodPlan: state.studyMethodPlan }),
       ...(generation ? { generation } : {}), ...(adjustmentFailed ? { adjustmentFailed: true as const } : {}),
@@ -288,13 +290,15 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
   ) {
     const sessionId = k.factId(k.stableId('classroom-session', requestId));
     const id = classroomId(sessionId);
-    await runClassroomCommand(requestId, bodyFor(id, start), tx => build(tx, sessionId, start));
+    await runClassroomCommand(requestId, bodyFor(id, start), async tx => {
+      const created = await build(tx, sessionId, start);
+      return created.state.handout?.source === 'fallback' && start.rationale
+        ? { ...created, state: { ...created.state, prepRationale: start.rationale } } : created;
+    });
     return readView(id);
   }
 
-  const prepInBackground = async (raw: Record<string, unknown>, prepared?: {
-    readonly blocks: readonly unknown[]; readonly isDay1FirstLesson?: boolean;
-  }) => {
+  const prepInBackground = async (raw: Record<string, unknown>, prepared?: PreparedClassroomHandout) => {
     const requestId = hc.clientRequest(raw.requestId ?? k.stableId('cls-prep', String(raw.topic ?? 'topic'), String(Date.now())));
     const start = hc.parseRequest(() => cls.classroomStart(raw), '备课参数无效。');
     const lesson = prepared ?? await prepareClassroomHandout(raw, { db, requestId });
@@ -306,9 +310,9 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
           activeProviderId: 'local', protocol: 'openai', model: 'prepared', baseUrl: 'http://127.0.0.1', reasoningEffort: 'low',
         }));
         const state = lesson.isDay1FirstLesson
-          ? clsView.seedFirstLesson({ topic: start.topic, sessionId }, lesson.blocks, jobTag)
+          ? clsView.seedFirstLesson({ topic: start.topic, sessionId }, lesson.blocks, jobTag, lesson.source)
           : clsView.seedClassroom(start, sessionId, undefined,
-            ho.buildHandoutFromDrafts(lesson.blocks, { presentFirst: true, preparedByJobId: jobTag }));
+            ho.buildHandoutFromDrafts(lesson.blocks, { presentFirst: true, preparedByJobId: jobTag, source: lesson.source }));
         return { kind: 'create', state, turn: { id: sessionId, data: startTurnData(sessionId, state, settings, {}, 'prepared') } };
       },
     );
@@ -343,7 +347,9 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       const route = hc.parseRequest(() => cls.classroomRoute(raw.route), '课堂输入无效。');
       const start = hc.parseRequest(() => cls.classroomStart(raw), '课堂输入无效。');
       const customHandout = Array.isArray(raw.blocks) && raw.blocks.length > 0
-        ? hc.parseRequest(() => ho.buildHandoutFromDrafts(raw.blocks as readonly unknown[], { presentFirst: true }), '活讲义块格式无效。')
+        ? hc.parseRequest(() => ho.buildHandoutFromDrafts(raw.blocks as readonly unknown[], {
+            presentFirst: true, source: 'caller',
+          }), '活讲义块格式无效。')
         : undefined;
       const lesson = customHandout || evaluateCrisisSupport(start.topic) ? undefined
         : await handleErrors(() => prepareDirectLesson(db, requestId, start, route, signal));
@@ -355,7 +361,9 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
           const first = lesson && await clsView.isFirstClassroom(tx);
           if (first) await lesson.check(settings, extra);
           const state = first
-            ? clsView.seedFirstLesson({ topic: start.topic, sessionId, ...(plan ? { studyMethodPlan: plan } : {}) }, lesson.blocks)
+            ? clsView.seedFirstLesson(
+                { topic: start.topic, sessionId, ...(plan ? { studyMethodPlan: plan } : {}) }, lesson.blocks, undefined, lesson.source,
+              )
             : clsView.seedClassroom(start, sessionId, plan, customHandout);
           const data = startTurnData(sessionId, state, settings, extra, state.handout ? 'prepared' : 'start', start.rationale);
           return { kind: 'create', state, turn: { id: sessionId, data } };
@@ -396,6 +404,41 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       await runClassroomCommand(requestId, { id, op, ...mutation, turnId } as k.Json, tx => load(tx, checkForTx(tx)));
       return readView(id);
     },
+    reprepareHandout: (id: k.FactId, raw: Record<string, unknown>, signal?: AbortSignal) => handleErrors(async () => {
+      const expectedRev = raw.expectedRev;
+      if (!isInt32Revision(expectedRev)) throw new hc.RequestError(400, '请指定当前课堂版本。');
+      const requestId = k.stableId('classroom-reprepare', id, String(expectedRev), hc.clientRequest(raw.requestId));
+      const current = await readScope(true, async (tx, check) => {
+        if (await k.readRecordedCommand(tx, classroomCommandId(requestId))) return;
+        return readClassroom(tx, id, check);
+      });
+      if (!current) return readView(id);
+      const { state, origin, fact } = current;
+      if (fact.ref.rev !== expectedRev) throw conflict('课堂已更新，请刷新。');
+      if (current.carePause || state.status !== 'active' || state.pending || state.handout?.source !== 'fallback') {
+        throw conflict('只能重新准备进行中的自查草稿。');
+      }
+      const route = origin.workspaceRevision || origin.accountRevision ? cls.classroomRoute(origin) : undefined;
+      const start = {
+        topic: state.topic, minutes: state.minutes,
+        ...(state.prepRationale ? { rationale: state.prepRationale } : {}),
+        ...(origin.currentObject ? { currentObject: origin.currentObject } : {}),
+      };
+      const lesson = await prepareDirectLesson(db, requestId, start, route, signal, {
+        id: fact.ref.id, expectedRev, state, ...(origin.currentObject ? { basisDigest: origin.currentObject.basisDigest } : {}),
+      });
+      if (lesson?.source !== 'model') return readView(id);
+      return updateClassroom(fact.ref.id, requestId, {
+        id: fact.ref.id, op: 'reprepare_handout', expectedRev,
+      }, async (loaded, tx) => {
+        if (loaded.carePause) throw conflict('当前课堂已暂停。');
+        const { settings, extra } = await classroomStartRoute(tx, route, start.currentObject);
+        await lesson.check(settings, extra);
+        return {
+          kind: 'existing', rev: loaded.fact.ref.rev, state: loaded.state, origin: loaded.origin, repreparedBlocks: lesson.blocks,
+        };
+      });
+    }),
     patchHandout: async (id: k.FactId, raw: Record<string, unknown>) => {
       const expectedRev = typeof raw.expectedRev === 'number' && Number.isSafeInteger(raw.expectedRev)
         ? raw.expectedRev

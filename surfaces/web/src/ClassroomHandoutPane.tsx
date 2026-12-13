@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  distillHandoutBlock, patchClassroomHandout, saveHandoutBlockState, submitHandoutBlock,
+  distillHandoutBlock, handoutReady, patchClassroomHandout, reprepareHandout, saveHandoutBlockState, submitHandoutBlock,
   type Classroom, type HandoutBlock, type HandoutBlockStatus,
 } from './classroom-contract';
 import { Icon } from './icons';
@@ -64,13 +64,15 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
           {block.snapshot.choices?.length ? (
             <div className="classroom-choice-group" role="radiogroup" aria-label="题目选项">
               {block.snapshot.choices.map(choice => (
-                <button key={choice} type="button" className="classroom-choice-btn" data-selected={draft === choice || undefined} onClick={() => onDraftChange(choice)}>
+                <button key={choice} type="button" className="classroom-choice-btn" disabled={disabled}
+                  data-selected={draft === choice || undefined} onClick={() => onDraftChange(choice)}>
                   <MathText text={stripMkxToFallback(choice, { preserveSymbols: true })} />
                 </button>
               ))}
             </div>
           ) : (
-            <textarea rows={3} maxLength={4000} value={draft} placeholder="写下你的思路或答案，提交后会记入学习记录…" onChange={e => onDraftChange(e.target.value)} />
+            <textarea rows={3} maxLength={4000} value={draft} disabled={disabled}
+              placeholder="写下你的思路或答案，提交后会记入学习记录…" onChange={e => onDraftChange(e.target.value)} />
           )}
           <div className="classroom-question-submit-row">
             <Button variant="filled" size="sm" loading={busy} disabled={disabled} onClick={onSubmit}>提交作答</Button>
@@ -117,6 +119,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
     : undefined);
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
   const [busyBlockId, setBusyBlockId] = useState<string | null>(null);
+  const [retry, setRetry] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [distilledLinks, setDistilledLinks] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<{ tone: 'sage' | 'danger'; text: string } | null>(null);
   const [faultPatterns, setFaultPatterns] = useState<readonly FaultPatternWire[]>([]);
@@ -210,6 +213,22 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
   }, [archived, onRoomUpdated, room.id, room.rev, runBlockAction]);
 
   const doneCount = handout.blocks.filter(b => b.status === 'presented' || b.status === 'answered').length;
+  const retrying = retry === 'loading';
+  const hasDraft = handout.blocks.some(b => b.kind === 'question' && !b.answerState && draftAnswers[b.id]?.trim());
+  const canRetry = !archived && room.status === 'active' && !room.carePause;
+  const handleRetry = async () => {
+    if (retrying || hasDraft || busyBlockId || archiving) return;
+    setRetry('loading');
+    setNotice(null);
+    try {
+      const next = await reprepareHandout(room.id, room.rev);
+      if (next.id !== room.id) throw new Error();
+      onRoomUpdated(next);
+      setRetry(handoutReady(next) ? 'idle' : 'failed');
+    } catch {
+      setRetry('failed');
+    }
+  };
 
   return (
     <section className="classroom-handout-pane" aria-label="活讲义主体">
@@ -238,6 +257,18 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
         </div>
       </nav>
 
+      {room.handoutDegraded && (
+        <Banner tone="info" action={canRetry && (
+          <Button variant="tonal" size="sm" loading={retrying} disabled={retrying || hasDraft || !!busyBlockId || archiving}
+            onClick={() => void handleRetry()}>
+            {retrying ? '正在重新备讲义…' : '重新备好讲义'}
+          </Button>
+        )}>
+          {!canRetry ? '这是本课的自查草稿。' : hasDraft ? '请先提交或清空自查答案，再重新准备讲义。'
+            : retrying ? '正在准备正式讲义，已提交的自查记录会保留。'
+            : retry === 'failed' ? '讲义还没备好，自查草稿已保留，请稍后再试。' : '正式讲义暂时没备好，可以先用这份草稿自查。'}
+        </Banner>
+      )}
       {notice && <Banner tone={notice.tone}>{notice.text}</Banner>}
       {archived && (
         <Banner tone="sage">本课已收课归档：本课讲义、作答与交互记录均已保留，后续修订不会改动此次回放。</Banner>
@@ -282,7 +313,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                 {block.kind === 'question' && (
                   <HandoutQuestionBody
                     block={block} archived={archived} draft={draftAnswers[block.id] ?? ''}
-                    busy={busyBlockId === block.id} disabled={busyBlockId !== null}
+                    busy={busyBlockId === block.id} disabled={retrying || busyBlockId !== null}
                     onDraftChange={value => setDraftAnswers(prev => ({ ...prev, [block.id]: value }))}
                     onSubmit={() => void handleSubmitQuestion(block)}
                   />

@@ -55,6 +55,7 @@ export type HandoutPatchOp =
   | { readonly op: 'replace'; readonly targetBlockId: string; readonly block: HandoutBlockDraft }
   | { readonly op: 'delete' | 'skip' | 'present'; readonly targetBlockId: string };
 export type HandoutDocument = {
+  readonly source?: 'caller' | 'model' | 'fallback';
   readonly version: 2; readonly rev: number; readonly preparedByJobId?: string;
   readonly blocks: readonly HandoutBlock[]; readonly archivedSnapshot?: { readonly frozenAt: string; readonly rev: number };
 };
@@ -178,11 +179,26 @@ export function parseHandoutDocument(input: unknown): HandoutDocument {
     return { ...base, ...revFields, ...(distilledToPageId ? { distilledToPageId } : {}), ...(bridgeState ? { bridgeState } : {}) };
   });
   const archRaw = optionalRecord(raw.archivedSnapshot);
+  const first = blocks[0];
+  const legacyDraft = first?.kind === 'explanation' && (
+    (first.title === '先对照原题自查' && first.markdown.startsWith('讲义暂时没准备好，可以先做一次自查。')) ||
+    first.markdown.endsWith('先建立直觉画面，再对齐关键条件与常见误区。随时可在右侧向随堂 AI 讲师插话追问或调整后续讲义。')
+  );
+  const source = raw.source === 'model' || raw.source === 'caller' || raw.source === 'fallback'
+    ? raw.source : legacyDraft ? 'fallback' : undefined;
   const preparedByJobId = optBounded(raw.preparedByJobId, 80);
   return {
-    version: 2, rev, blocks,
+    version: 2, rev, blocks, ...(source ? { source } : {}),
     ...(preparedByJobId ? { preparedByJobId } : {}),
     ...(archRaw ? { archivedSnapshot: { frozenAt: bounded(archRaw.frozenAt, 64), rev: parseRev(archRaw.rev) } } : {}),
+  };
+}
+
+export function projectHandoutStatus(doc?: HandoutDocument) {
+  const handoutDegraded = doc?.source === 'fallback';
+  return {
+    ...(doc?.source ? { handoutSource: doc.source } : {}),
+    handoutDegraded, handoutReady: Boolean(doc?.blocks.length) && !handoutDegraded,
   };
 }
 
@@ -198,7 +214,8 @@ export const projectPublicHandout = (doc: HandoutDocument): HandoutDocument => (
 });
 
 export function buildHandoutFromDrafts(
-  drafts: readonly unknown[], options: { readonly preparedByJobId?: string; readonly presentFirst?: boolean } = {},
+  drafts: readonly unknown[],
+  options: { readonly preparedByJobId?: string; readonly presentFirst?: boolean; readonly source?: HandoutDocument['source'] } = {},
 ): HandoutDocument {
   const blocks = drafts.slice(0, 24).map((draft, idx) => {
     const status: HandoutBlockStatus = options.presentFirst && idx === 0 ? 'presented' : 'unpresented';
@@ -206,7 +223,10 @@ export function buildHandoutFromDrafts(
     return status === 'presented' ? { ...blk, frozenAtRev: 1 } : blk;
   });
   if (!blocks.length) throw new Error('活讲义至少需要一个讲义块。');
-  return { version: 2, rev: 1, ...(options.preparedByJobId ? { preparedByJobId: options.preparedByJobId } : {}), blocks };
+  return {
+    version: 2, rev: 1, blocks, ...(options.source ? { source: options.source } : {}),
+    ...(options.preparedByJobId ? { preparedByJobId: options.preparedByJobId } : {}),
+  };
 }
 
 export function buildFallbackHandout(
@@ -227,7 +247,7 @@ export function buildFallbackHandout(
           markdown: `### ${title}\n\n本节围绕 **${topic}** 展开，先建立直觉画面，再对齐关键条件与常见误区。随时可在右侧向随堂 AI 讲师插话追问或调整后续讲义。`,
         },
   );
-  return buildHandoutFromDrafts(drafts, { presentFirst: true, ...(preparedByJobId ? { preparedByJobId } : {}) });
+  return buildHandoutFromDrafts(drafts, { presentFirst: true, source: 'fallback', ...(preparedByJobId ? { preparedByJobId } : {}) });
 }
 
 export const unansweredHandoutQuestions = (doc: HandoutDocument | undefined): readonly HandoutQuestionBlock[] =>
