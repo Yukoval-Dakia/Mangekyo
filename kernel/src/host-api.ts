@@ -53,6 +53,7 @@ export {
 export { assertDeletionWatermark, assertUnburned, deletionState, deletionWatermark, eraseOriginal } from './lifecycle.ts';
 export { type LoadedModule, loadModuleDirectory } from './loader.ts';
 export { createSseWriter } from './realtime-stream.ts';
+export { ensureLearningRetrieval } from './retrieval-learning.ts';
 export { applyKernelSchema, workerStorage } from './schema.ts';
 export {
   effectBudgetUsage, EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordLocalRead

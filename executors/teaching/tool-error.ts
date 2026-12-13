@@ -9,4 +9,8 @@ export {
 };
 
 export const learningToolError = (code: ToolErrorCode, field: string | undefined, message: string, next?: ToolNext): ToolError =>
-  createToolError(code, message, { ...(field ? { field } : {}), ...(next ? { next } : {}), maxMessageLength: 320 });
+  createToolError(code, message, {
+    ...(field ? { field } : {}),
+    ...(next ? { next: next.tool === 'search_workspace' ? { ...next, tool: 'search_learning' } : next } : {}),
+    maxMessageLength: 320,
+  });

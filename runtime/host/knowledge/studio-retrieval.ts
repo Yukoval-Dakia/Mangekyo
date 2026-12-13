@@ -5,7 +5,9 @@ import { memoryAssertion, memoryAssertionType } from '@mangekyo/module-companion
 import type { KeypointCandidate } from '@mangekyo/module-companion/views/memory-keypoints';
 import { matchesMemoryAssertionScope } from '@mangekyo/module-companion/views/memory-slice';
 import { CRYSTAL_RULE_CHARS, mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
-import { retrieveStudyContext, type GatewayWitness, type HardStudyPoint, type RankedPoint, type RetrievalInput } from '@mangekyo/module-companion/views/study-context';
+import {
+  retrieveStudyContext, type GatewayWitness, type HardStudyPoint, type RankedPoint, type RetrievalInput
+} from '@mangekyo/module-companion/views/study-context';
 import { extractedUnderstanding, isExtractedUnderstanding, type ActivityCitation } from '@mangekyo/module-companion/views/understanding';
 import { compressKeypointText, dedupeWitnesses, isUlidToken } from '@mangekyo/module-companion/views/recall-budget';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';
@@ -24,7 +26,8 @@ type RetrievalAccessOverride = {
   readonly openSource: (id: string, track: (fact: FactSnapshot) => void) => Promise<unknown>;
 };
 
-type IndexCandidate = { id: string; rev: number; epoch: string; type: string; concepts: readonly string[]; basis: readonly string[]; examId: string | null };
+type IndexCandidate = { id: string; rev: number; epoch: string; type: string;
+  concepts: readonly string[]; basis: readonly string[]; examId: string | null };
 type SoftPoint = KeypointCandidate & { lane: 'soft'; topic: 'misconception' | 'mastery' | 'confusion' | 'attempt' | 'context' };
 type SoftSignal = Pick<SoftPoint, 'topic' | 'text' | 'state' | 'why'> & { pedagogy: number; cluster?: string | undefined };
 type Driver = (
@@ -44,7 +47,8 @@ function conceptInfo(fact: FactSnapshot) {
   return { concept, label: concept ? short(data.title, 24) : undefined };
 }
 
-function resolveAccess(tx: ReadTransaction, recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride): RetrievalAccessOverride {
+function resolveAccess(tx: ReadTransaction,
+  recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride): RetrievalAccessOverride {
   if (recipient !== 'learner' && typeof recipient !== 'function') return recipient;
   const fn: WorkspaceSourceRecipient = recipient === 'learner' ? () => true : recipient;
   const access = recipient === 'learner' ? { recipient: 'learner' as const } : { recipient: 'workspace' as const, maySend: recipient };
@@ -103,7 +107,7 @@ function softPoint(fact: FactSnapshot, basis: GatewayWitness[], held: ReadonlySe
 
 export async function openStudioRetrieval(
   tx: ReadTransaction, anchors: readonly string[], recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride,
-  now = new Date(), heldTargets?: ReadonlySet<string>,
+  now = new Date(), heldTargets?: ReadonlySet<string>, scene?: 'workspace_search',
 ) {
   const access = resolveAccess(tx, recipient);
   const held = heldTargets ?? await listMemoryHolds(tx);
@@ -171,6 +175,18 @@ export async function openStudioRetrieval(
     if (fact.type === memoryAssertionType) return openAssertion(fact, basis, concept);
     if (fact.type === mistakeCrystalType) return openCrystal(fact, basis);
     if (['learner.studyMark', 'activity.workbookAttempt'].includes(fact.type)) return openActivitySignal(fact, access, basis);
+    if (scene === 'workspace_search') {
+      const data = record(fact);
+      const searchable = ['activity.textMaterial', 'activity.intakeDocument', 'content.textbookPage'].includes(fact.type)
+        || (fact.type === 'content.asset' && data.kind === 'question')
+        || (fact.type === 'activity.workspaceEntry' && data.kind === 'page');
+      if (searchable) {
+        if (!await access.openSource(fact.ref.id, source => basis.push(witness(source)))) return;
+        return {
+          topic: 'context', state: 'context', text: short(data.title, 60), why: '与检索内容相关的学习记录。', pedagogy: 0.4,
+        };
+      }
+    }
     if (!['content.asset', 'activity.workspaceEntry', 'content.knowledgeName'].includes(fact.type)) return;
     const id = fact.type === 'content.knowledgeName' ? concept : fact.ref.id;
     const entity = id && await open(id);

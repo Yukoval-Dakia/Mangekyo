@@ -191,7 +191,9 @@ async function openLearningBatch(
   return {
     items,
     ...(failureCode
-      ? learningToolError(failureCode as Parameters<typeof learningToolError>[0], 'refs', '部分或全部引用未打开，详见逐项结果。')
+      ? learningToolError(
+          failureCode as Parameters<typeof learningToolError>[0], 'refs', '部分或全部引用未打开，详见逐项结果。', openLearningSearchNext,
+        )
       : { ok: true }),
   };
 }

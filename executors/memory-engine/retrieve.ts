@@ -31,7 +31,8 @@ type Candidate = RankingCandidate & {
 
 const names = new Set(['content.asset', 'content.knowledgeName', 'activity.workspaceEntry']);
 const consolidatedTypes = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal']);
-const candidateId = (row: IndexCandidate) => (names.has(row.type) ? row.concepts[0] : undefined) ?? row.id;
+// Only names are aliases. Two questions or pages about the same concept remain distinct results.
+const candidateId = (row: IndexCandidate) => row.type === 'content.knowledgeName' ? row.concepts[0] ?? row.id : row.id;
 
 export type RetrievalPorts = GraphPorts & {
   readonly openCandidate: (row: IndexCandidate) => Promise<RetrievedPoint | undefined>;
@@ -193,7 +194,9 @@ async function resolveCognitiveWeights(
   return weights.size ? weights : undefined;
 }
 
-function graphCandidate(clue: { id: string; point: Point; witnesses: readonly Witness[]; concepts: readonly string[]; pprScore?: number }, now: number): Candidate {
+function graphCandidate(clue: {
+  id: string; point: Point; witnesses: readonly Witness[]; concepts: readonly string[]; pprScore?: number
+}, now: number): Candidate {
   return {
     id: clue.id, summary: clue.point.text, concepts: clue.concepts, tier: 'hot', occurredAt: now, importanceFloor: 0.35,
     hits: 0, misses: 0, missStreak: 0, pedagogicalValue: 0.72, point: clue.point, witnesses: clue.witnesses,
