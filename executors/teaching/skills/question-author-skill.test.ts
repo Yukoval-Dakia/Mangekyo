@@ -54,7 +54,8 @@ it.each(['True', 'False', '1 == 1', '2==2', 'bool("insulin")', '"3 + 4" == "3 + 
 
 it.each([
   'abs(x - y) < 1e-6', 'math.sqrt(9) == 3', 'sum({1, 2}) == 3', 'all(x**2 == 4 for x in [-2, 2])',
-  'len({1, 1, 2}) == 2', 'solve(Eq(x, 3), x) == [3]', 'Fraction(1, 3) == Fraction(2, 6)',
+  'len({1, 1, 2}) == 2', 'len("ATGC") == 5', 'len([]) == 1', 'len("ATGC") == len("CGTA")',
+  'int("101", 2) == 6', 'solve(Eq(x, 3), x) == [3]', 'Fraction(1, 3) == Fraction(2, 6)',
 ])(
   'MAN-324 保留计算检验 %s', pythonCheck => {
     expect(parse({ ...base, prompt: '检验给定数值是否满足方程。', rigor, pythonCheck })[0]).toHaveProperty('pythonCheck', pythonCheck);

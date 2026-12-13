@@ -270,7 +270,8 @@ export function hasPythonCalculation(expression: string): boolean {
   for (const [name] of code.matchAll(/\b[a-zA-Z_]\w*(?=\s*\()/g)) {
     if (numericFunctions.has(name)) return true;
   }
-  if (/\blen\s*\(\s*[[{(]\s*[+-]?\d/.test(code)) return true;
+  if (/\bint\s*\([^)]*,\s*[+-]?\d/.test(code)) return true;
+  if (/\blen\s*\(/.test(code) && (/\d/.test(code) || /\blen\s*\([\s\S]*\blen\s*\(/.test(code))) return true;
   return /\d/.test(code) && /\b(?:sum|min|max|range|sorted|set|for)\b/.test(code);
 }
 
