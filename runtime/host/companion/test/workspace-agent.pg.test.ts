@@ -258,6 +258,21 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
       state: 'observed', concepts: [{ conceptId: diagnosisConcept.id, status: expect.any(String) }] }, retention: { state: 'observed',
       concepts: [{ conceptId: diagnosisConcept.id, probability: .91 }] }}]});
     expect(JSON.stringify(positive)).not.toContain('内部答案正向');
+    const custom = await workbook.save({
+      requestId: 'custom-diagnosis', title: '自建气象卷',
+      questions: [{ kind: 'exact', prompt: '北风从何处吹来？', answers: ['北方'], conceptIds: [diagnosisConcept.id] }],
+    });
+    const submitted = await workbook.submit(custom.id, { requestId: 'custom-diagnosis-submit', answers: { q1: '南方' } });
+    const customAttempt = submitted.attempts[0]!.id;
+    await workbook.setTeaching(custom.id, customAttempt, { paperRev: 1, attemptRev: 1, enabled: true });
+    const customDiagnosis = await turn('custom diagnosis')('open_learning', { refs: customAttempt, lens: 'diagnose' }, 1);
+    expect(customDiagnosis).toMatchObject({ ok: true, items: [{
+      concept_history: { state: 'observed', concepts: [{ conceptId: diagnosisConcept.id, recentAttempts: [
+        { submissionId: stableId('diagnosis history attempt'), outcome: 'incorrect', exposure: 'independent' },
+      ] }] },
+      mastery: { state: 'observed', concepts: [{ conceptId: diagnosisConcept.id, independentCount: 1, retrievability: .91 }] },
+      retention: { state: 'observed', concepts: [{ conceptId: diagnosisConcept.id, probability: .91 }] },
+    }] });
     const conceptRevocation = await access.setTeaching(diagnosisConcept.id,{enabled:false,expectedRev:conceptGrant.rev});
     expect(await diagnose('open_learning',{refs:linkedSubmission.id,lens:'diagnose'},11)).toMatchObject({ok:false,code:'basis_stale'});
     await access.setTeaching(diagnosisConcept.id,{enabled:true,expectedRev:conceptRevocation.rev});
