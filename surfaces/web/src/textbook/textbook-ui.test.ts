@@ -218,7 +218,8 @@ describe('MAN-61 Living Textbook 2.0: Human-language reading modes & elastic chr
     );
     expect(fullHtml).toContain('data-reading-mode="full"');
     expect(fullHtml).toContain('完整深究推导与反例');
-    expect(fullHtml).toContain('出处溯源');
+    expect(fullHtml).toContain('aria-label="查看来源"');
+    expect(fullHtml).toContain('>查看来源</a>');
     expect(fullHtml).toContain('侧栏对读');
     expect(fullHtml).not.toMatch(FORBIDDEN_JARGON_RE);
   });

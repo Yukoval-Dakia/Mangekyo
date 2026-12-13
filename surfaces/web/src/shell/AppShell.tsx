@@ -427,7 +427,7 @@ export function AppShell({
               const text = [payload.mistakeSummary, payload.anchorText, payload.prompt, payload.summary].filter(Boolean).join('\n');
               setActiveCitation({
                 title: payload.conceptTitle || payload.title,
-                topic: payload.conceptTitle ? `双轨溯源 · ${payload.title}` : '双轨溯源',
+                topic: payload.conceptTitle ? `来源对照 · ${payload.title}` : '来源对照',
                 text: text || payload.title, seq: ++seqs.current.cite,
               });
               openLens('companion');

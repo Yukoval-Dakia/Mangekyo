@@ -7,6 +7,7 @@ import { IntakeQuestionCards } from './IntakeQuestionCards';
 import MathText from './math-text';
 import { scrollToQuote } from './passage-anchor';
 import { ReadingText, readingScope, useReadingResume } from './reading-position';
+import { friendlyServiceHost } from './settings-draft';
 import { navigateHref } from './shared/safe-navigation';
 import { formatFileSize } from './today-v2/shared';
 import { Banner, Disclosure } from './ui';
@@ -106,6 +107,18 @@ function abortable<T>(run: (signal: AbortSignal) => Promise<T>, onOk: (v: T) => 
   const ac = new AbortController();
   void run(ac.signal).then(v => { if (!ac.signal.aborted) onOk(v); }, () => { if (!ac.signal.aborted) onErr?.(); });
   return () => ac.abort();
+}
+
+function visionLearningHint(recipient?: string) {
+  if (recipient === '') return '暂时无法识别图片，你可以查看原件或手动补充文字。';
+  const fallback = '会用当前设置的图片识别模型读取原件。';
+  if (!recipient) return fallback;
+  const [host, route] = recipient.split(' · ');
+  if (!host || !route) return `会用${recipient}读取原件。`;
+  // 旧版宿主也会把内网地址和模型路径放在这里。
+  if (friendlyServiceHost(`https://${host}`) !== host) return fallback;
+  const model = route.split('/').at(-1) || '图片识别模型';
+  return `会把原件发送到 ${host}，由 ${model} 识别。`;
 }
 
 type OriginalProps = {
@@ -429,8 +442,7 @@ function OriginalDetails({
 
   const learningHint = metadata.fullText?.trim() || !isScan
     ? '开放现有文字供教学及获准的后台教研使用。'
-    : visionRecipient ? `将按学习用途把原件交给 ${visionRecipient} 识别。`
-      : visionRecipient === '' ? '暂时无法识别图片，你可以查看原件或手动补充文字。' : '会用当前设置的图片识别模型来读取。';
+    : visionLearningHint(visionRecipient);
 
   const actionPanel = (
     key: string, busyLabel: string, label: string, onClick: () => void, lead?: string, trail?: string,
