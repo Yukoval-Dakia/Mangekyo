@@ -425,7 +425,7 @@ export function TodaySurface({
 
   const startConceptPractice = (candidate: TodayCandidate) => {
     const count = candidate.linkedQuestionCount ?? 0;
-    if (candidate.open && count > 0) issueConceptPaper(candidate.open.id, Math.min(count, 5));
+    if (candidate.open && count > 0) issueConceptPaper(candidate.open.id, candidate.compression ? 1 : Math.min(count, 5));
   };
 
   const scheduledEntries: ScheduledEntry[] = plan.resting ? [] : [

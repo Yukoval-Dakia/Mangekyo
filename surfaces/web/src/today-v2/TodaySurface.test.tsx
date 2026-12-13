@@ -10,11 +10,12 @@ const state = vi.hoisted(() => ({
   plan: null as unknown,
   activeRoom: null as unknown,
   author: vi.fn(),
+  issue: vi.fn(),
 }));
 
 vi.mock('../api', async importOriginal => {
   const actual = await importOriginal<typeof import('../api.ts')>();
-  return { ...actual, authorIqdbQuestions: state.author };
+  return { ...actual, authorIqdbQuestions: state.author, issueGraphQuickPaper: state.issue };
 });
 vi.mock('./today-plan', async importOriginal => {
   const actual = await importOriginal<typeof import('./today-plan.ts')>();
@@ -60,9 +61,22 @@ function conceptCandidate(): TodayCandidate {
 describe('MAN-103 Today authoring target', () => {
   afterEach(async () => {
     state.author.mockReset();
+    state.issue.mockReset();
     state.plan = null;
     state.activeRoom = null;
     window.history.replaceState(null, '', '/today');
+  });
+
+  it.each([true, false])('MAN-124 压缩母题只出一题，普通练习保留原题量（压缩 %s）', async compressed => {
+    const compression = { motifConceptId: CONCEPT_ID, coveredPrereqCount: 3, badgeLabel: '省力清盘 · 1 题带过 3 个旧点' };
+    const item = { ...conceptCandidate(), linkedQuestionCount: 8, ...(compressed ? { compression } : {}) };
+    state.plan = plan({ items: [{ candidate: item, why: [], actions: [] }] });
+    state.issue.mockResolvedValue({ kind: 'paper', paperId: PAPER_ID });
+    const view = await mountComponent(<TodaySurface onNavigate={vi.fn()} />);
+    const button = [...view.container.querySelectorAll('button')].find(element => element.textContent?.includes('开始练习'));
+    await clickElement(button!);
+    expect(state.issue).toHaveBeenCalledWith(CONCEPT_ID, { count: compressed ? 1 : 5, requestId: expect.any(String) });
+    await view.unmount();
   });
 
   it('resolves reentry first, then ULID concept candidates, then topic-only fallbacks', () => {
