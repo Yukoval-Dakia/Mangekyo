@@ -167,19 +167,24 @@ it('MAN-319 正式批改排队中切换同伴读取授权仍可完成批改，�
     const first = (await workbook.submit(paperId, {
       requestId: 'man319-formal-1', paperRev: 1, answers: { q1: 'I=ER' }, assessmentConsent: ['q1'],
     })).attempts[0]!;
-    // 正式批改尚在排队时切换读取授权，应重新按新修订与新代次登记任务。
+    const second = (await workbook.submit(paperId, {
+      requestId: 'man319-formal-2', paperRev: 1, answers: { q1: 'I=ER' }, assessmentConsent: ['q1'],
+    })).attempts.find(row => row.id !== first.id)!;
+    // 正式批改尚在排队时为首份作答切换读取授权，首份及同卷其余未完成作答都应按新代次继续完成。
     const granted = await workbook.setTeaching(paperId, first.id, { paperRev: 1, attemptRev: 1, enabled: true });
-    expect(granted.attempts[0]).toMatchObject({ teaching: true, rev: 2 });
+    expect(granted.attempts.find(row => row.id === first.id)).toMatchObject({ teaching: true, rev: 2 });
     await relayPending(db, work => assessment.execute(work));
-    const afterGrant = (await workbook.get(paperId)).attempts[0]!;
-    expect(afterGrant.formalAssessment).toMatchObject({ state: 'complete' });
-    expect(scoreCalls).toBe(1);
+    const afterGrant = (await workbook.get(paperId)).attempts;
+    expect(afterGrant.find(row => row.id === first.id)?.formalAssessment).toMatchObject({ state: 'complete' });
+    expect(afterGrant.find(row => row.id === second.id)?.formalAssessment).toMatchObject({ state: 'complete' });
+    expect(scoreCalls).toBe(2);
     const inv = () => studioHost(db).snapshot(tx => readCompanionInventory(tx, () => true, Date.now(), () => {}));
-    expect((await inv()).notice).toBeUndefined();
-    // 撤回同伴读取授权后，已确认的正式错题应计入未授权份数且不重跑批改。
+    // 第二份未授权且正式批改确认为错题，应计入未授权提示份数。
+    expect((await inv()).notice?.unauthorizedAttemptCount).toBe(1);
+    // 撤回首份同伴读取授权后，两份已确认的正式错题均应计入未授权份数且不重跑批改。
     await workbook.setTeaching(paperId, first.id, { paperRev: 2, attemptRev: 2, enabled: false });
     await relayPending(db, work => assessment.execute(work));
-    expect(scoreCalls).toBe(1);
-    expect((await inv()).notice?.unauthorizedAttemptCount).toBe(1);
+    expect(scoreCalls).toBe(2);
+    expect((await inv()).notice?.unauthorizedAttemptCount).toBe(2);
   }, { postgres: false });
 }, 25_000);
