@@ -431,3 +431,16 @@ it('MAN-310 streams only complete annotations and preserves the preceding senten
   await mounted.rerender(<MkxBlock source="<Stack>已知 :mark[完整]{kind=trap}</Stack>" />);
   expect(find('mark').textContent).toBe('完整');
 });
+
+it('MAN-310 preserves nested element text inside Preset buttons without nesting interactive spans', async () => {
+  await diagram(
+    '<State name="v" initial={2}/><Stack>' +
+    '<Preset set={{v:0}}><Sym id="v">速度归零</Sym>（当前 <SymVal id="v" fallback="2" unit="m/s"/>）</Preset>' +
+    '</Stack>',
+  );
+  const button = find('.mkx-Preset button');
+  expect(button.textContent).toBe('速度归零（当前 2 m/s）');
+  expect(button.querySelector('[role="button"]')).toBeNull();
+  await clickElement(button);
+  expect(button.textContent).toBe('速度归零（当前 0 m/s）');
+});

@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from 'react';
-import { MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, type MkxDocument, type MkxElement } from '@mangekyo/presentation-runtime/mkx';
+import {
+  MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, stripInline, type MkxDocument, type MkxElement, type MkxNode,
+} from '@mangekyo/presentation-runtime/mkx';
 import { Inline, InlineNotesOnly } from './Inline.tsx';
 import MathText from '../../math-text.tsx';
 import { sanitizeSymKey } from '../page-doc-state.ts';
@@ -166,6 +168,30 @@ function preset(input: string, vars: Values) {
   return patch;
 }
 
+function symValueText(node: MkxElement, scene: Scene): string {
+  const { attrs } = node;
+  const key = sanitizeSymKey(attrs.id);
+  const value = key && Object.hasOwn(scene.values, key) ? scene.values[key] : undefined;
+  let label = plainNodes(node.children, scene);
+  if (typeof value === 'number') {
+    const digits = Math.max(0, Math.min(10, numeric(attrs.precision, scene.vars)));
+    label = attrs.precision === undefined ? format(value) : value.toFixed(digits);
+  } else if (value !== undefined) label = String(value);
+  else label = text(attrs.fallback, scene.vars) || label;
+  const unit = text(attrs.unit, scene.vars);
+  return unit ? `${label} ${unit}` : label;
+}
+
+function plainNodes(nodes: readonly MkxNode[], scene: Scene): string {
+  return nodes.map(n => {
+    if (n.kind === 'text') return stripInline(n.text);
+    if (n.kind === 'expr') return text(n, scene.vars);
+    if (n.tag === 'SymbolRole' || !shown(n, scene.vars)) return '';
+    if (n.tag === 'SymVal') return symValueText(n, scene);
+    return plainNodes(n.children, scene) || text(n.attrs.label ?? n.attrs.title, scene.vars);
+  }).join('');
+}
+
 function Control({ node, scene }: NodeProps) {
   const { tag, attrs: a } = node;
   const { vars, update } = scene;
@@ -175,7 +201,7 @@ function Control({ node, scene }: NodeProps) {
   if (tag === 'Preset') {
     const patch = preset(raw(a.set ?? a.values), vars);
     return <button type="button" onClick={() => update(patch)}>
-      {label || content(node.children, vars)}
+      {label || plainNodes(node.children, scene)}
     </button>;
   }
   if (tag === 'Toggle') {
