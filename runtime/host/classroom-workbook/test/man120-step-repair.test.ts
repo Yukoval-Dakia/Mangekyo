@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
-import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
+import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
+import { studioLearner, studioModule } from '../../core/identity.ts';
 import { openWorkbook } from '../workbook.ts';
 
 it('MAN-120 原位单步修补：保留父提交修订 + 标记 assisted_weak 弱证据 + 返回重验后的 stepVerdicts', async () => {
@@ -49,4 +49,78 @@ it('MAN-120 原位单步修补：保留父提交修订 + 标记 assisted_weak �
       workbook.repairStep(paper.id, solo.attempts[0]!.id, { itemId: 'q1', repairedStepIndex: 0, revisedStepText: 'x', requestId: 'man120-solo' }, '0'),
     ).rejects.toThrow();
     }, { postgres: false });
+});
+
+it('MAN-250 HTTP 复盘只投影可订正的多步错答，拒绝无效修补并在重读后保留弱证据', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const workbook = openWorkbook(db, await studioModule('activity'));
+    const { origin, close } = await startStudioHttp(db, { workbook });
+    const api = studioJsonApi<Record<string, unknown>>(origin, { strict: true });
+    const read = studioJsonApi<Awaited<ReturnType<typeof workbook.get>>>(origin, { strict: true });
+    try {
+      const expected = 'F=ma\na=F/m\na=2';
+      const original = 'F=ma\na=m/F\na=2';
+      const paper = await api('POST', '/api/papers', {
+        requestId: 'man250-paper', title: '力学卷',
+        questions: [
+          { id: 'q1', kind: 'exact', prompt: '推导加速度', answers: [expected] },
+          { id: 'q2', kind: 'exact', prompt: '结果', answers: ['8'] },
+          { id: 'q3', kind: 'exact', prompt: '写出名称', answers: ['牛顿'] },
+          { id: 'q4', kind: 'exact', prompt: '再次推导', answers: [expected] },
+          { id: 'q5', kind: 'exact', prompt: '求速度', answers: ['v=5'] },
+        ],
+      });
+      expect(paper.status).toBe(201);
+      const path = '/api/papers/' + paper.body.id;
+      const submitted = await read('POST', path + '/attempts', {
+        requestId: 'man250-submission',
+        answers: { q1: original, q2: '7', q3: '第一段\n第二段', q4: expected, q5: 's=10\nt=2\nv=6' },
+      });
+      expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+      const attempt = (await read('GET', path)).body.attempts[0]!;
+      expect(Object.keys(attempt.stepVerdicts!).sort()).toEqual(['q1', 'q5']);
+      expect(attempt.stepVerdicts?.q1?.map(s => s.status)).toEqual(['valid', 'first_divergence', 'unknown']);
+      expect(attempt.stepVerdicts?.q5?.map(s => s.status)).toEqual(['unknown', 'unknown', 'first_divergence']);
+      expect(attempt.stepVerdicts?.q5?.[2]?.tentative).toBe(true);
+      const route = path + '/attempts/' + attempt.id + '/step-repairs';
+      const request = {
+        requestId: 'man250-repair', itemId: 'q1', repairedStepIndex: 1, revisedStepText: 'a=F/m', attemptRev: attempt.rev,
+      };
+      for (const invalid of [
+        null, [], {}, { ...request, itemId: undefined }, { ...request, requestId: undefined },
+        ...['', '  ', 'a\nb', 42, undefined].map(revisedStepText => ({ ...request, revisedStepText })),
+        ...[-1, 3, 0.1, '1', null, undefined].map(repairedStepIndex => ({ ...request, repairedStepIndex })),
+      ]) {
+        const response = await api('POST', route, invalid);
+        expect(response).toMatchObject({ status: 400, body: { error: expect.stringMatching(/\S/) } });
+      }
+      expect((await api('POST', route, { ...request, itemId: 'missing' })).status).toBe(404);
+      expect((await api('POST', route, { ...request, itemId: 'q2' })).status).toBe(409);
+      expect((await api('POST', route, { ...request, attemptRev: 2 })).status).toBe(409);
+      expect((await api('POST', route, { ...request, repairedStepIndex: 0 })).status).toBe(409);
+      expect((await api('POST', route, { ...request, itemId: 'q4' })).status).toBe(409);
+      expect((await read('GET', path)).body.attempts[0]?.corrections).toBeUndefined();
+      const retry = await api('POST', route, { ...request, requestId: 'man250-retry', revisedStepText: 'a=mF' });
+      expect(retry.status).toBe(200);
+      expect((await read('GET', path)).body.attempts[0]?.stepVerdicts?.q1?.[1]).toMatchObject({
+        status: 'first_divergence', stepText: 'a=mF',
+      });
+      const receipt = await api('POST', route, request);
+      expect(receipt).toMatchObject({
+        status: 200, watermark: '0',
+        body: { evidenceTrack: 'assisted_weak', independentStrongEvidence: false, assistedAfterFeedback: true },
+      });
+      const conclusion = await api('POST', route, {
+        ...request, requestId: 'man250-final', itemId: 'q5', repairedStepIndex: 2, revisedStepText: 'v=5',
+      });
+      expect(conclusion.status).toBe(200);
+      const restored = (await read('GET', path)).body.attempts[0]!;
+      expect(restored.stepVerdicts?.q5?.[2]).toEqual({ stepIndex: 2, stepText: 'v=5', status: 'valid' });
+      expect(restored.stepVerdicts?.q1).toEqual(receipt.body.stepVerdicts);
+      expect(restored.stepVerdicts?.q1?.[1]).toEqual({ stepIndex: 1, stepText: 'a=F/m', status: 'valid' });
+      expect(restored).toMatchObject({
+        rev: attempt.rev, answers: attempt.answers, correctCount: attempt.correctCount, feedback: attempt.feedback,
+      });
+    } finally { await close(); }
+  }, { postgres: false });
 });

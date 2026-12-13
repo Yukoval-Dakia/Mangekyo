@@ -613,9 +613,12 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
                   })}
                 </div>
               )}
-              {question.kind === 'numeric' || question.kind === 'exact'
+              {question.kind === 'numeric' || (question.kind === 'exact' && objectiveChoices.length >= 2)
                 ? <input type="text" inputMode={question.kind === 'numeric' ? 'decimal' : undefined} value={answer} disabled={disabled}
                     placeholder={objectiveChoices.length >= 2 ? '可直接点选上方选项，或手工输入答案' : '写下你的答案'}
+                    onChange={e => onAnswer(question.id, e.currentTarget.value)} aria-label="答案" />
+                : question.kind === 'exact'
+                ? <textarea rows={2} value={answer} disabled={disabled} placeholder="写下你的答案，推导过程可分行填写"
                     onChange={e => onAnswer(question.id, e.currentTarget.value)} aria-label="答案" />
                 : <textarea rows={4} value={answer} disabled={disabled} placeholder="写下你的解答过程与答案"
                     onChange={e => onAnswer(question.id, e.currentTarget.value)} aria-label="解答" />}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { deletedSubmission, formatLearnerError, requestId, submissionId, type Settings } from '../api.ts';
+import { deletedSubmission, formatLearnerError, repairStep, requestId, submissionId, type Settings } from '../api.ts';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark.ts';
 import { useDraftWatermark } from '../draft-watermark.tsx';
 import { forTask, selectedRoute } from '../model-route.ts';
@@ -103,7 +103,7 @@ function WorkbookSession({
   const [reviewReload, reloadReview] = useState(0);
   const [reviewLoad, setReviewLoad] = useState<{ key: string; data?: WorkbookReviewActions; error?: string }>();
   const [focusItemId, setFocusItemId] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<{ kind: 'assess' | 'correct' | 'recheck'; itemId: string } | null>(null);
+  const [busyAction, setBusyAction] = useState<{ kind: 'assess' | 'correct' | 'recheck' | 'repair'; itemId: string } | null>(null);
   const [actionError, setActionError] = useState('');
   const [backtraceOpen, setBacktraceOpen] = useState(false);
   const [faultPattern, setFaultPattern] = useState<FaultPatternWire | null>(null);
@@ -600,7 +600,7 @@ function WorkbookSession({
     if (!controller.signal.aborted) applyLoadedPaper(next);
   }
   async function runReviewAction(
-    kind: 'assess' | 'correct' | 'recheck', itemId: string, task: () => Promise<void>, onError: (caught: unknown) => string,
+    kind: 'assess' | 'correct' | 'recheck' | 'repair', itemId: string, task: () => Promise<void>, onError: (caught: unknown) => string,
   ) {
     if (!submittedAttempt || busyAction) return;
     setActionError('');
@@ -626,6 +626,27 @@ function WorkbookSession({
         providerBaseUrl: assessmentSettings.baseUrl, ...(route ? { route } : {}),
       }));
     }, caught => formatLearnerError(caught, '单点复核没有完成。'));
+  };
+  const handleRepair = (itemId: string, repairedStepIndex: number, revisedStepText: string) => {
+    const attemptRev = submittedAttempt?.rev;
+    if (!submittedAttempt || !attemptRev) return;
+    void runReviewAction('repair', itemId, async () => {
+      const result = await repairStep(paperId, submittedAttempt.id, {
+        requestId: submissionId(), attemptRev, itemId, repairedStepIndex, revisedStepText,
+      });
+      const update = (attempt: WorkbookV2Attempt) => {
+        if (attempt.id !== result.parentSubmissionId || attempt.rev !== result.parentSubmissionRev) return attempt;
+        const corrected = new Set(attempt.correctedItemIds);
+        if (result.correctionVerdict === 'correct') corrected.add(itemId);
+        return {
+          ...attempt, correctedItemIds: [...corrected],
+          stepVerdicts: { ...attempt.stepVerdicts, [itemId]: result.stepVerdicts },
+        };
+      };
+      setSubmittedAttempt(prev => prev && update(prev));
+      setPaper(prev => prev?.attempts ? { ...prev, attempts: prev.attempts.map(update) } : prev);
+    }, caught => deletedSubmission(caught)
+      ? '隐私记录已更新，请重新打开原作答。' : formatLearnerError(caught, '单步修补没有完成，请重试。'));
   };
   const handleCorrect = (itemId: string, attemptRev: number) => {
     if (!submittedAttempt) return;
@@ -759,6 +780,10 @@ function WorkbookSession({
       {...(submittedAttempt ? {
         graduation: !silent && graduation?.attemptId === submittedAttempt.id && graduation.itemId === current.id
           ? graduation.text : undefined,
+        stepVerdicts: own(submittedAttempt.stepVerdicts, current.id),
+        repairBusy: busyAction !== null,
+        onRepairStep: submittedAttempt.rev
+          ? (index: number, text: string) => handleRepair(current.id, index, text) : undefined,
         reviewAttachments: submittedAttempt.questionAttachments?.[current.id], feedback: reviewFeedback,
         submittedAnswer: currentSubmittedAnswer, savedTakeaway: savedTakeaways[current.id],
         onSavedTakeawayChange: (id: string, next: SavedTakeawayState | null) => setSavedTakeaways(p => ({ ...p, [id]: next })),
