@@ -20,11 +20,27 @@ export type TextbookWriteReceipt = CommandReceipt & {
   readonly requestId: string; readonly clientEditSeq: number; readonly id: string; readonly expectedRev: number | null; readonly rev: number;
 };
 
+function stripSymMarkup(source: string): string {
+  const text = source.replace(/<\/?span\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi, '');
+  if (!text.includes('\\htmlData')) return text;
+  // Only discard braces belonging to a wrapper. Preserve ordinary TeX groups and escaped delimiters.
+  const wrappers: boolean[] = [];
+  return text.replace(/\\htmlData\s*\{[^{}]*\}\s*\{|\\[\\{}]|[{}]/g, token => {
+    if (token === '}') return wrappers.pop() ? '' : token;
+    if (token.startsWith('\\htmlData')) {
+      wrappers.push(true);
+      return '';
+    }
+    if (token === '{') wrappers.push(false);
+    return token;
+  });
+}
+
 function shelfExcerpt(blocks: ReturnType<typeof textbookPageFrom>['blocks']): string | undefined {
   for (const { body } of blocks) {
     const raw = body.kind === 'text' ? body.text : body.kind === 'formula' ? body.latex : '';
     if (!raw) continue;
-    for (const line of raw.split(/\r?\n/)) {
+    for (const line of stripSymMarkup(raw).split(/\r?\n/)) {
       const cleaned = line
         .replace(/\[(?:pin|book|anchor|margin):[^\]]+\]/gu, '')
         .replace(/^\s*>\s*\[![a-z_-]+\]\s*/i, '')

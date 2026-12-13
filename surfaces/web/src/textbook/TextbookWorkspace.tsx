@@ -7,6 +7,7 @@ import {
 import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { feynmanCore, QuietFeynmanInvite } from '../feynman-ui.tsx';
 import { normalizeKnowledgeGraphResponse } from '../knowledge-graph/normalize';
+import { PageDocStateProvider } from '../presentation/page-doc-state.ts';
 import { navigateSpa } from '../shared/safe-navigation';
 import { parseQuickPaperResponse } from '../shared/safe-values';
 import { openDeskLens } from '../shell/desk-lens-events';
@@ -22,7 +23,7 @@ import {
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
 import { MotifFooter } from './MotifFooter';
 import { MasteredBridgeStrip } from './MasteredBridgeStrip.tsx';
-import { blockTitle, outline, tocEntryText } from './outline.ts';
+import { blockTitle, outline, stripSymMarkup, tocEntryText } from './outline.ts';
 import { PageProposals } from './ProposalReview';
 import {
   openReadingAid, ReadingTocRail, readingAidTriggerId, useReadingAidBlock, useReadingAidLinks, type TocHeading,
@@ -204,7 +205,9 @@ export function TextbookWorkspace({ pages }: { pages: PageRef[] }) {
   }, [initialPage]);
   return (
     <section className="tb-workspace" aria-label="活教材">
-      <Editor key={`${address.id}:${address.rev ?? ''}`} pages={pages} address={address} />
+      <PageDocStateProvider scopeId={`textbook:${address.id}:${address.rev ?? 'live'}`}>
+        <Editor key={`${address.id}:${address.rev ?? ''}`} pages={pages} address={address} />
+      </PageDocStateProvider>
     </section>
   );
 }
@@ -321,7 +324,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
     let labs = 0;
     const excerpts: string[] = [];
     (page?.blocks ?? []).forEach((b, idx) => {
-      const rawTitle = blockTitle(b.body).replace(/\[pin:[^\]]+\]\s*/gu, '').trim();
+      const rawTitle = stripSymMarkup(blockTitle(b.body)).replace(/\[pin:[^\]]+\]\s*/gu, '').trim();
       chars += rawTitle.length;
       const isHeading = b.body.kind === 'text' && /^#{1,4}\s/.test(b.body.text.trim());
       meta.set(b.id, { kind: isHeading ? 'heading' : b.body.kind, summary: rawTitle.slice(0, 72) || blockNames[b.body.kind] });
@@ -388,7 +391,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
     const block = page.blocks.find(item => item.id === at.blockId);
     openDeskLens('companion', {
       title: page.title, conceptId: page.id, conceptTitle: page.title, itemId: at.blockId,
-      summary: `段落摘要：${block ? blockTitle(block.body).slice(0, 72) : '当前段落'}`,
+      summary: `段落摘要：${block ? stripSymMarkup(blockTitle(block.body)).slice(0, 72) : '当前段落'}`,
       anchorText: at.text.slice(0, 180),
       prompt: '我从这一段暂停下来，想先问清楚再继续听。',
       ...(canAnchor && page.accessEpoch && { textbookAsk: {

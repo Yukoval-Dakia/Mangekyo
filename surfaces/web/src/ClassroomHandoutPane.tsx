@@ -6,6 +6,7 @@ import {
 import { Icon } from './icons';
 import MathText from './math-text';
 import { ArtifactView } from './presentation/ArtifactView';
+import { PageDocStateProvider } from './presentation/page-doc-state.ts';
 import { ReadingPatchMargin } from './textbook/ElasticTextbookWidgets';
 import { MasteredBridgeStrip } from './textbook/MasteredBridgeStrip';
 import { useReadingAidLinks } from './textbook/ReadingOrbitRail';
@@ -86,7 +87,16 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
   );
 }
 
-export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArchive, archiving,
+export function ClassroomHandoutPane(props: ClassroomHandoutPaneProps) {
+  const { id, sessionId } = props.room;
+  return (
+    <PageDocStateProvider scopeId={`classroom:${id}:${sessionId}`}>
+      <HandoutBody {...props} />
+    </PageDocStateProvider>
+  );
+}
+
+function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArchive, archiving,
 }: ClassroomHandoutPaneProps) {
   const handout = room.handout!;
   const archived = room.status === 'archived' || Boolean(handout.archivedSnapshot);
