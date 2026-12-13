@@ -113,7 +113,7 @@ export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketC
   const p2Raw = dedupe([...weakRaw.slice(0, stableRaw.length ? 2 : 3), ...stableRaw]).slice(0, 3);
   const pocketRaw: RawItem[] = uniqueTrimmed(input.examTaperTopics?.pocketTopics).map((topic, i) => ({
     id: `taper-pocket-${i + 1}`, title: topic.slice(0, 48),
-    detail: `回想上次「${topic}」失分的那一步，写下你已经会用的检查动作。`.slice(0, 140), tag: '考前防雷',
+    detail: `想一想「${topic}」里容易忽略的地方，回忆一个熟悉的检查方法就好。`.slice(0, 140), tag: '考前防雷',
   }));
   const p3Raw = dedupe([
     ...pocketRaw,
@@ -145,7 +145,7 @@ export function parsePocketCardMarks(input: unknown): PocketCardMark[] {
   if (!Array.isArray(input) || !input.length || input.length > 24) throw new Error('请至少提供 1 条口袋卡勾选标记（最多 24 条）。');
   return input.map(raw => {
     const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
-    if (!r || typeof r.topic !== 'string' || (r.mark !== 'checked' && r.mark !== 'flagged')) throw new Error('口袋卡核销条目格式无效。');
+    if (!r || typeof r.topic !== 'string' || (r.mark !== 'checked' && r.mark !== 'flagged')) throw new Error('防雷卡的勾选内容格式无效。');
     return { code: typeof r.code === 'string' ? r.code : '', topic: r.topic, mark: r.mark };
   });
 }
@@ -178,7 +178,7 @@ export function reconcilePocketCardMarks(marks: readonly PocketCardMark[]): Pock
   const summary = !stabilizedTopics.length && !flaggedFollowUps.length
     ? '本次未勾选任何口袋卡标记。'
     : stabilizedTopics.length && flaggedFollowUps.length
-      ? `已核销 ${stabilizedTopics.length} 项已稳要点，并将 ${flaggedFollowUps.length} 项待复盘条目写入整理夹。`
+      ? `已确认 ${stabilizedTopics.length} 项已稳要点，并将 ${flaggedFollowUps.length} 项待复盘条目写入整理夹。`
       : stabilizedTopics.length
         ? `已确认 ${stabilizedTopics.length} 项口袋卡要点稳固。`
         : `已将 ${flaggedFollowUps.length} 项待复盘条目写入整理夹。`;
@@ -235,7 +235,7 @@ main { display: grid; grid-template-columns: repeat(3, 1fr); min-height: 170mm; 
 .box { display: inline-block; width: 3.4mm; height: 3.4mm; border: 1.2pt solid #0f172a; border-radius: 0.6mm; }
 .empty { font-size: 8.5pt; color: #64748b; margin: 4mm 0; }
 </style></head><body>
-<div class="screen-only">按 ⌘P / Ctrl+P 打印为 A4 横向三折口袋卡 · 纸面勾选 [✓]/[?] 后可拍回核销</div>
+<div class="screen-only">按 ⌘P / Ctrl+P 打印为 A4 横向三折口袋卡 · 纸面勾选 [✓]/[?] 后可拍回保存</div>
 <div class="sheet" data-alignment="pocket-v2"><i class="fiducial tl"></i><i class="fiducial tr"></i><i class="fiducial bl"></i><i class="fiducial br"></i>
 <header><h1>${escapeHtml(data.title)}</h1><span>${escapeHtml(data.generatedDate)}${data.goalText ? ` · ${escapeHtml(data.goalText)}` : ''} · 沿虚线三折即成口袋卡</span></header>
 <main>${cols}</main></div></body></html>`;
@@ -252,7 +252,7 @@ const makeSegment = (
 export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudioBriefing {
   const goalPhrase = input.goalText ? `围绕你当前的目标「${verbalizeToSpokenChinese(input.goalText)}」` : '顺着你最近的学习节奏';
   const taperTopics = uniqueTrimmed(input.examTaperTopics?.pocketTopics).map((title, i) => ({
-    id: `taper-pocket-${i + 1}`, title, summary: '回想上次失分的那一步，用一句话记住下次读题前的检查动作',
+    id: `taper-pocket-${i + 1}`, title, summary: '想一想容易忽略的地方，回忆一个熟悉的检查方法就好',
   }));
   const mergedTopics = [...taperTopics, ...(input.weakTopics ?? [])]
     .filter((t, i, arr) => arr.findIndex(x => x.title.trim() === t.title.trim()) === i);

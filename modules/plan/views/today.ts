@@ -51,6 +51,7 @@ export type TodayInput = {
   goal?: PlanGoal; rules?: readonly PlanRule[];
   lastOpenedAt?: string; mode?: 'one-hand' | 'voice' | 'any'; duration?: TodayDuration; reducedPressure?: boolean;
   rollingLoad?: RollingLoadProjection | null;
+  examPocketTopics?: readonly string[];
   contentOrder?: readonly string[]; includeBuiltinPacks?: boolean; frozenExamForecast?: FrozenExamForecast;
   examScore?: ExamScoreObservation; lastCompletedByTrack?: Readonly<Partial<Record<CurriculumTrack, string>>>;
   explicitProbeOptIn?: boolean; c5Signals?: TodayC5Signals; roamMode?: boolean; firstWeekArc?: FirstWeekArc;

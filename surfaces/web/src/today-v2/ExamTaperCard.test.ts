@@ -44,7 +44,7 @@ describe('MAN-59: ExamTaperCard, commute bookmark persistence & unified 60s clou
   it('renders unified ExamTaperCard without duplicate print portal and posts pocket reconciliation marks', async () => {
     const html = renderToStaticMarkup(createElement(ExamTaperCard, { data: quietData }));
     expect(html).toContain('打印 A4 三折口袋卡');
-    expect(html).toContain('拍回/勾选口袋卡核销');
+    expect(html).toContain('勾选或拍回已看完的防雷卡');
     expect(html).not.toContain('exam-taper-print');
 
     expect(verbalizeRecapForTts('由 $\\frac{v^2}{R}$ 推导出 $a \\leq g$')).not.toMatch(/[$\\^{}]/);
@@ -53,7 +53,7 @@ describe('MAN-59: ExamTaperCard, commute bookmark persistence & unified 60s clou
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       stabilizedCount: 1, flaggedCount: 1,
       notesCreated: [{ id: 'n1', rev: 1, code: 'PK-01', topic: '电磁感应' }],
-      summary: '已核销 1 项已稳要点，并将 1 项待复盘条目写入整理夹。',
+      summary: '已确认 1 项已稳要点，并将 1 项待复盘条目写入整理夹。',
     }), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -164,6 +164,8 @@ describe('MAN-59: ExamTaperCard, commute bookmark persistence & unified 60s clou
       data: { ...quietData, pocketTopics: [], stableTopics: [] },
     }));
     expect(emptyHtml).toContain('近期暂无需要特别防雷的错因，安心休息即可。');
+    expect(emptyHtml).not.toContain('核销');
+    expect(emptyHtml).toMatch(/<button[^>]*disabled=""[^>]*>勾选或拍回已看完的防雷卡<\/button>/);
     expect(emptyHtml).toMatch(/<button[^>]*disabled=""[^>]*>打印 A4 三折口袋卡<\/button>/);
   });
 

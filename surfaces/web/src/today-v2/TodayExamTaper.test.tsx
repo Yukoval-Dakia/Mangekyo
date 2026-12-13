@@ -3,6 +3,7 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, pressKey, setInputValue } from '../__tests__/dom-harness.ts';
 import * as clientStore from '../offline/client-store.ts';
+import { ExamTaperSection } from './ExamTaperToday.tsx';
 import { TodaySurface } from './TodaySurface.tsx';
 import type { TodayCandidate } from './today-types.ts';
 
@@ -58,6 +59,58 @@ describe('考前区段随今天安排加载', () => {
     } finally {
       await view.unmount();
     }
+  });
+
+  it('MAN-280 考前三天与长假归来重合时，只有一句衔接，留神盘与防雷卡一致且不加任务', async () => {
+    const topics = ['动量守恒与碰撞模型', '电磁感应双杆模型'];
+    const examTaper = { ...taper, date: '2026-12-14', pocketTopics: topics, reviews: [], longBreakReentry: true };
+    const steadyStateNote = { lines: ['稳拿盘：慢慢来。', `留神盘：${topics.join('、')}；轻轻留神，不临时加题。`, '不估分。'] };
+    vi.stubGlobal('fetch', async (url: string) => url.startsWith('/api/today?')
+      ? Response.json({ ...todayPlan, openedAt: new Date().toISOString(), items: [], totalMinutes: 0, examTaper, steadyStateNote })
+      : Response.json({ items: [], personal: [], decks: [] }));
+    const view = await mountComponent(<TodaySurface />);
+    try {
+      const root = view.container;
+      const section = (name: string) => [...root.querySelectorAll('h2')].find(el => el.textContent === name)!.closest('section')!;
+      const top = section('考前轻松复习');
+      expect(top.textContent).toContain('欢迎回来，从上次停下的地方慢慢接上就好，不用赶进度。');
+      expect(root.textContent?.match(/欢迎回来/g)).toHaveLength(1);
+      expect(top.querySelector('a,button')).toBeNull();
+      expect(top.textContent).toContain('留神盘：' + topics.join('、'));
+      const pocket = section('考前口袋防雷卡');
+      for (const topic of topics) expect(pocket.textContent).toContain(topic);
+      expect(root.textContent).not.toMatch(/没有需要优先回看|暂无需要特别防雷|摸底题|生成一份练习|翻翻活教材|核销/);
+      expect(root.querySelector('[aria-label="回归概览"],[aria-label="今日主焦点"],[aria-label="备好任务"]')).toBeNull();
+    } finally { await view.unmount(); }
+  });
+
+  it('MAN-280 防雷卡变空时关闭勾选面板，禁止打印和再次打开', async () => {
+    const request = vi.fn(async () => Response.json({ panels: [] }));
+    vi.stubGlobal('fetch', request);
+    const section = (pocketTopics: string[]) => (
+      <ExamTaperSection
+        plan={{ examTaper: { ...taper, stage: 'steady', reviews: [], pocketTopics } }}
+        evening={false} offline={false}
+      />
+    );
+    const view = await mountComponent(section(['电磁感应']));
+    try {
+      const root = view.container;
+      const button = (label: string) => [...root.querySelectorAll('button')].find(el => el.textContent === label)!;
+      const label = '勾选或拍回已看完的防雷卡';
+      await clickElement(button(label));
+      expect(root.querySelector('[aria-label="勾选防雷卡"]')).not.toBeNull();
+      await clickElement(button('[✓] 稳了'));
+      expect(root.textContent).toContain('保存勾选（已选 1 项）');
+      await view.rerender(section([]));
+      expect(root.textContent).toContain('安心休息');
+      expect(button('打印 A4 三折口袋卡').disabled).toBe(true);
+      expect(button(label).disabled).toBe(true);
+      await clickElement(button(label));
+      expect(root.querySelector('[aria-label="勾选防雷卡"]')).toBeNull();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(root.textContent).not.toMatch(/核销|欢迎回来/);
+    } finally { await view.unmount(); }
   });
 
   it('跨本地午夜仍刷新一次今天安排', async () => {
