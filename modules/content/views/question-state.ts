@@ -107,7 +107,7 @@ export async function openQuestionForRelease(read: Pick<ReadContext, 'fact' | 's
   if (state.arithmeticPractice) throw new Error('整数练习须经封闭练习发放。');
   const stop = state.restrictions.find(entry => entry.scope === 'all' || releaseUses.includes(entry.scope));
   if (stop) throw new Error(stop.reason);
-  const { outcome } = await read.slot<QuestionVerification>({
+  const { id: verificationId, outcome } = await read.slot<QuestionVerification>({
     learner: question.ref.learner, type: questionVerificationType, key: questionVerificationKey({ ...question.ref, recheck: state.recheck }),
   }, { mode: 'following' });
   const basis = outcome.kind === 'value' && outcome.value.status === 'ready' ? outcome.value.basis : null;
@@ -116,7 +116,7 @@ export async function openQuestionForRelease(read: Pick<ReadContext, 'fact' | 's
       !independentQuestionExecutions(outcome.kind === 'value' && outcome.value.status === 'ready' ? outcome.value.executions : [])) {
     throw new Error('这版题目需要当前有效的独立验收。');
   }
-  return { ref: question.ref, asset, contract: freezeQuestionAssessment(asset, question.ref) };
+  return { ref: question.ref, asset, contract: freezeQuestionAssessment(asset, question.ref), verificationId };
 }
 
 /** The update command validates the resulting hint anchor before retaining or replacing the ladder. */

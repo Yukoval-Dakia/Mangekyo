@@ -148,6 +148,7 @@ export type RankedProbeV6 = {
 export type StoppingSignalV6 = {
   readonly stop_recommended: boolean;
   readonly reason: string;
+  readonly fatigue_kind?: 'rush' | 'slow' | null;
   readonly due_count: number;
   readonly high_uncertainty_count: number;
   readonly exam_urgent_count: number;

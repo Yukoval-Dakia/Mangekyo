@@ -61,6 +61,7 @@ export type CognitionAnomaly = {
 export type CognitionStoppingSignal = {
   readonly stop_recommended: boolean; readonly reason: string;
   readonly due_count: number; readonly high_uncertainty_count: number; readonly exam_urgent_count: number;
+  readonly fatigue_kind?: 'rush' | 'slow' | null;
 };
 
 export type CognitionRankedProbe = {

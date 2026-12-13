@@ -4,6 +4,7 @@ import {
   artifactNodes, compileArtifact, type Answer, type ArtifactIntentV1, type InteractiveArtifact, type InteractiveNodeV2, type ViewNode,
 } from '../../../shared/presentation/index.ts';
 import { foldTexEscapes, StructuredBlocks, structuredBlocksFromUnknown, type StructuredBlockWire } from '../iqdb.tsx';
+import { QuietFeynmanInvite } from '../feynman-ui';
 import MathText from '../math-text.tsx';
 import { MarkLayer, type MarkedSpan } from '../memorize/MarkLayer';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
@@ -738,6 +739,10 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
               <MarkCorrectedButton busy={props.correctionBusy === true} recorded={props.correction.recorded === true}
                 onMark={props.onCorrect} />
             </div>
+          )}
+          {props.correction?.recorded && (
+            <QuietFeynmanInvite title={qLabel} source="correction" excerpt={excerptOf(question.prompt, 180)}
+              anchor={{ kind: 'question', paperId, itemId: question.id }} />
           )}
           {props.reviewActions && <ReviewActionsCard {...props.reviewActions} />}
           {attemptId && (

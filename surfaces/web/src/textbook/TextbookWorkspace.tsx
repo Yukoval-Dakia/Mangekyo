@@ -4,6 +4,7 @@ import {
   type TextbookLinkedConcept,
 } from '../api';
 import { subscribeDeletionWatermark } from '../deletion-watermark';
+import { feynmanCore, QuietFeynmanInvite } from '../feynman-ui.tsx';
 import { normalizeKnowledgeGraphResponse } from '../knowledge-graph/normalize';
 import { navigateSpa } from '../shared/safe-navigation';
 import { parseQuickPaperResponse } from '../shared/safe-values';
@@ -399,6 +400,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
       onUndo: async () => { await ed.quickCommit(inverse, null); },
     });
   };
+  const core = page && feynmanCore(page);
   const blocks = page && (
     <TextbookZoomProvider value={{ zoomLevel, pageId: page.id, pageTitle: page.title, blockMeta }}>
       <BlockTree
@@ -420,6 +422,11 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
           },
         } : {})}
         elasticBlocks={elasticMap}
+        conceptFooter={editable && zoomLevel !== 3 && core ? {
+          blockId: core,
+          content: <QuietFeynmanInvite title={page.title} source="textbook" suppressed={calmShield}
+            anchor={{ kind: 'page', pageId: page.id, blockId: core, rev: page.rev }} />,
+        } : undefined}
       />
     </TextbookZoomProvider>
   );

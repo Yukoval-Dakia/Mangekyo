@@ -62,7 +62,7 @@ it('MAN-233 keeps the same ordered topics when the offline reader stops before p
     carePaused: false, refusedTopics: ['静电'], refusalNotices: ['今天不看静电'],
     preferredFormat: null, preferRoam: false, eveningCutoffHour: null, goalText: null,
     ruleDirectives: [], rubricTopics: [], mistakeCrystals: [], cognitionCues: [],
-    optimalStopMinutes: null, fatigueDetected: false, totalEstimatedTokens: 0,
+    optimalStopMinutes: null, fatigue: null, totalEstimatedTokens: 0,
   };
   const candidates = filterCandidatesByC5Refusals([
     pending('静电'),

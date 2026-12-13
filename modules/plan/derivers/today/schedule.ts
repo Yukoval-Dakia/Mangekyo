@@ -508,7 +508,7 @@ function scoreModality(candidate: PlanCandidate, ctx: ScoringContext, add: AddSc
   };
   if (signals.preferredFormat && formats[signals.preferredFormat] === true) add(12, '贴合你的学习形式偏好。');
   if (signals.rubricTopics.some(t => candidate.topic.includes(t) || candidate.title.includes(t))) add(8, '对应当前考纲与评分重点。');
-  if (signals.fatigueDetected && candidate.minutes <= 10) add(8, '当前偏向疲劳，优先短小条目。');
+  if (signals.fatigue !== null && candidate.minutes <= 10) add(8, '当前优先短小条目。');
 }
 
 function scorePersonalization(candidate: PlanCandidate, ctx: ScoringContext, add: AddScore) {

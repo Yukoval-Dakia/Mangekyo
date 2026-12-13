@@ -187,7 +187,7 @@ it(
           assessment_contract: [{
             criterionId: 'c1', inputs: [{ slotId: 'answer', path: '' }], maximum: 1,
             missingEvidence: 'insufficient-evidence', evaluator: { id: 'frozen-value-match', version: '1' },
-            parameters: { equivalentAnswers: [{ kind: 'text', value: '6' }] },
+            parameters: { alternatives: [[{ kind: 'text', value: '6' }]] },
             kcLinks: [{ kcId: id('cA'), weight: 1, role: 'target', source: 'authored' }],
           }],
         },
@@ -242,9 +242,10 @@ it(
         expect(issuedPaper.body).toMatchObject({ id: expect.any(String), verificationStatus: 'unverified_ai' });
         const bankPaper = await api('GET', `/api/papers/${issuedPaper.body.id}`);
         expect((bankPaper.body.questions as readonly Record<string, unknown>[])[0]).toMatchObject({
-          kind: 'exact',
+          kind: 'bank',
           conceptIds: [id('cA')],
           sourceQuestionRef: { id: id('q-contract'), rev: 1 },
+          verificationStatus: 'unverified_ai',
         });
 
         // Quick-paper discovers q-contract via assessment_contract.kcLinks AND q-inline via targets_concept!
@@ -253,7 +254,9 @@ it(
         expect(quickA.body).toMatchObject({ kind: 'paper', questionCount: 1, verificationStatus: 'unverified_ai' });
         const quickADetail = await api('GET', `/api/papers/${quickA.body.paperId}`);
         expect((quickADetail.body.questions as readonly Record<string, unknown>[])[0]).toMatchObject({
+          kind: 'bank',
           conceptIds: [id('cA')],
+          verificationStatus: 'unverified_ai',
         });
 
         const quickB = await api('POST', `/api/knowledge/graph/${id('cB')}/quick-paper`, { requestId: 'man70-c2-qp-b' });

@@ -26,6 +26,8 @@ it('MAN-214 先看原答与新值，取消不写，确认后核对服务端修�
   const edit = { expectedRev: 2, text: 'B', draftId: 'draft-q-1', requestId: 'confirm-1', companionBasis: { materialEpoch: '0', intakeEpoch: '0' } };
   const proposal = { materialId: 'paper', title: '期末练习', number: '3', original: 'D', edit };
   const send = vi.spyOn(transport, 'api').mockImplementation(async path => {
+    if (path === '/care/support') return { pause: { active: false } };
+    if (path === '/strategic/alignment') return { campaignArc: { phase: 'steady' } };
     if (path === '/sessions') return { kind: 'intake-correction', proposal };
     if (path === '/materials/paper/correction') return {
       id: 'paper', revision: 3, questionCards: [{ draftId: edit.draftId, studentAnswer: { text: 'B', learnerCorrected: true } }],
@@ -46,7 +48,7 @@ it('MAN-214 先看原答与新值，取消不写，确认后核对服务端修�
     await clickElement(button('取消'));
     expect(prompt()).toBeNull();
     expect(input.value).toBe('第 3 题原答应是 B');
-    expect(send.mock.calls.map(([path]) => path)).toEqual(['/sessions']);
+    expect(send.mock.calls.map(([path]) => path)).toEqual(['/care/support', '/strategic/alignment', '/sessions']);
     await submit();
     await clickElement(button('确认更正原答'));
     expect(send).toHaveBeenLastCalledWith('/materials/paper/correction', { method: 'POST', body: edit });

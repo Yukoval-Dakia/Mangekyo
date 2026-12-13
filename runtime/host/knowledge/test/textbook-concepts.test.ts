@@ -39,6 +39,46 @@ function invokeCompiledRoute(
 }
 
 describe('MAN-62 bidirectional Living Textbook <-> Knowledge Graph Concept linking', () => {
+  it('MAN-150 保护原段，将学习者原话作为 L2 新图钉，采纳后才落地', async () => {
+    await withLearnerDatabase(studioLearner, async db => {
+      const textbook = openTextbook(db, await studioModule('content'), createStudioCommandHooks());
+      const original = { id: 'b1', parentId: null, body: { kind: 'text', text: '[pin:原注] 动量守恒' } };
+      const page = await textbook.create({
+        learner: studioLearner, requestId: 'man150-create', clientEditSeq: 1, purpose: ['storage', 'teaching'],
+        page: { title: '动量守恒', blocks: [original] },
+      });
+      const routes: CompiledHttpRoute[] = [];
+      const kit = createHttpRouteKit(routes, {
+        readJson: async req => (req as unknown as { __body: Record<string, unknown> }).__body,
+        parseWatermark: () => '0',
+      });
+      createKnowledgeRoutePack({
+        textbook, iqdb: {} as never, relationReview: {} as never, organizer: {} as never,
+      })(kit as StudioRouteKit);
+
+      const scope = { learner: studioLearner, id: page.id };
+      const quote = '当且仅当合外力为零，系统总动量才守恒。';
+      const post = (expectedRev: number) => invokeCompiledRoute(routes, 'POST', `/api/textbooks/${page.id}/thought-pin`, {
+        requestId: 'man150-turn', expectedRev, blockId: original.id, quote,
+      });
+      await expect(post(2)).rejects.toMatchObject({ status: 409 });
+      const result = await post(1);
+      expect(result.status).toBe(201);
+      const proposalId = String(result.json!.proposalId);
+      expect((await post(1)).json?.proposalId).toBe(proposalId);
+      expect(await textbook.get(scope)).toMatchObject({ rev: 1, blocks: [original] });
+      const proposal = await textbook.proposal(scope, proposalId);
+      expect(proposal.status).toBe('proposed');
+      expect(proposal.items).toMatchObject([{ state: 'ready', edit: { kind: 'insert_after', afterId: 'b1' } }]);
+      const blockIds = proposal.items.map(item => item.edit.blockId);
+      expect(await textbook.proposal(scope, proposalId, { blockIds })).toMatchObject({ status: 'applied' });
+      await expect(post(2)).rejects.toMatchObject({ status: 409 });
+      expect(await textbook.get(scope)).toMatchObject({
+        rev: 2, blocks: [original, { body: { kind: 'text', text: `[pin:${quote}]` } }],
+      });
+    }, { postgres: false });
+  });
+
   it('creates, deduplicates, block-anchors, lists on shelf, unlinks, and relinks concepts cleanly', async () => {
     await withLearnerDatabase(studioLearner, async db => {
       const content = await studioModule('content');

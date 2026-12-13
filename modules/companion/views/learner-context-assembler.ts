@@ -22,6 +22,7 @@ export type ContextCandidateItem = {
   readonly text: string;
   readonly sourceLabel: string;
   readonly conclusionTier?: ConclusionTier;
+  readonly fatigue_kind?: AssembledContextBlock['items'][number]['fatigue_kind'];
   readonly isStyleOnly?: boolean;
   readonly isAntiPattern?: boolean;
   readonly isLocalRubricOverlay?: boolean;
@@ -245,7 +246,7 @@ export function applySurfaceMask(
   const blocks: AssembledContextBlock[] = [];
   const witnessMap = new Map<string, ContextWitness>();
   const assembleItem = (item: ContextCandidateItem) => {
-    const { factId, rev, epoch, factType, text, sourceLabel, conclusionTier } = item;
+    const { factId, rev, epoch, factType, text, sourceLabel, conclusionTier, fatigue_kind } = item;
     for (const ref of item.basis ?? []) witnessMap.set(`${ref.id}:${ref.rev}:${ref.epoch}`, ref);
     if (factId && rev !== undefined && epoch !== undefined && factType) {
       const key = `${factId}:${rev}:${epoch}`;
@@ -256,6 +257,7 @@ export function applySurfaceMask(
       ...(rev !== undefined ? { rev } : {}),
       text, sourceLabel,
       ...(conclusionTier ? { conclusionTier } : {}),
+      ...(fatigue_kind !== undefined ? { fatigue_kind } : {}),
       surfacesVisible: item.surfacesVisible ?? visibleSurfacesForBlock(item.blockId, item.isStyleOnly),
     };
   };
@@ -307,7 +309,7 @@ export function applySurfaceMask(
         version: 1, surface, privacyProfile, omissions, watermark,
         blocks: blocks.map(b => ({
           id: b.id, cache: b.cache, renderedText: b.renderedText,
-          items: b.items.map(i => [i.factId ?? '', i.rev ?? 0, i.text]),
+          items: b.items.map(i => [i.factId ?? '', i.rev ?? 0, i.text, ...(i.fatigue_kind ? [i.fatigue_kind] : [])]),
         })),
       },
       options.hashFn,

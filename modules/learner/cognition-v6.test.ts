@@ -83,7 +83,8 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
     // Continuous ln(RT) fluency modulates memory_discrimination s_long
     expect(obs(fastRt, 'DECL').control_state!.s_long).toBeGreaterThan(obs(slowRt, 'DECL').control_state!.s_long);
     // Fatigue early-stop + lucky-guess anomaly
-    expect(fatigue.stopping_signal).toMatchObject({ stop_recommended: true, reason: 'fatigue_early_stop' });
+    expect(fatigue.stopping_signal).toMatchObject({ stop_recommended: true, reason: 'fatigue_early_stop', fatigue_kind: 'rush' });
+    expect(fastRt.stopping_signal?.fatigue_kind).toBeNull();
     expect(fatigue.anomalies?.some(a => a.type === 'lucky-guess-check')).toBe(true);
   });
 
@@ -102,6 +103,7 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
       expect(frozenH.estimate.controlState?.s_long).toBeGreaterThan(0);
       expect(frozenH.estimate.envPolicy?.knowledge_form).toBe('faded_micro_drill');
       expect(frozenH.estimate.stoppingSignal?.reason).toBeTruthy();
+      expect(frozenH.estimate.stoppingSignal?.fatigue_kind).toBeNull();
     }
     // Unobserved prerequisite P has prior_belief from FIRe: MUST remain kind: 'unknown' while preserving priorBelief metadata!
     const frozenP = freezeCognition({ ...retIn, target: { ...retIn.target, dimensions: { kcId: 'P' } } }, out);

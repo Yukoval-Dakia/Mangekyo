@@ -37,8 +37,8 @@ describe('DignityPivotBar & SlipMisconceptionMicroProbe', () => {
     expect(stoploss).toContain('不计掌握度');
 
     const feynman = buildDignityPivotPrompt('teach_companion', { title: '牛顿第一定律', draft: '合力为零速度不变' });
-    expect(feynman.startsWith('[活动：我来教同伴]\n')).toBe(true);
-    expect(feynman).toContain('四轮费曼反驳协议');
+    expect(feynman).toContain('我给你讲一遍「牛顿第一定律」');
+    expect(feynman).toContain('合力为零速度不变');
 
     expect(buildDignityPivotPrompt('defer_for_later', { title: '第 4 题' })).toBe('');
     expect(buildDignityPivotPrompt('pen_scratch', { title: '第 4 题' })).toBe('');
@@ -54,7 +54,6 @@ describe('DignityPivotBar & SlipMisconceptionMicroProbe', () => {
       '只要这一步脚手架',
       '先跳过·稍后回看',
       '止损看清思路·约明日复测',
-      '我来教同伴',
       '手写草稿',
     ]) {
       expect(html).toContain(label);
@@ -121,11 +120,12 @@ describe('DignityPivotBar & SlipMisconceptionMicroProbe', () => {
     for (const round of [1, 2, 3, 4] as const) {
       const steps = buildFeynmanPhaseSteps(round);
       expect(steps).toHaveLength(4);
-      expect(steps.map(s => s.phase)).toEqual(['paraphrase', 'counterexample', 'defense', 'independent_check']);
+      expect(steps.map(s => s.phase)).toEqual(['paraphrase', 'counterexample', 'boundary_repair', 'independent_check']);
       expect(steps.every(s => s.spoilerGuarded)).toBe(true);
       expect(steps.filter(s => s.status === 'done')).toHaveLength(round - 1);
       expect(steps.find(s => s.status === 'current')?.round).toBe(round);
       expect(steps.filter(s => s.status === 'upcoming')).toHaveLength(4 - round);
+      expect(steps.map(s => s.label)).toEqual(['① 复述抓前提', '② 反例考验', '③ 边界修补', '④ 独立验真']);
     }
   });
 });
