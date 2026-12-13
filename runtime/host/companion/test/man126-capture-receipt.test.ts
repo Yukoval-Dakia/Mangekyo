@@ -8,6 +8,7 @@ import { studioHost, studioLearner } from '../../core/identity.ts';
 import { openIntake } from '../../core/intake.ts';
 import { visionIntakeRoute } from '../../core/intake-vision.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
+import { openTransparency } from '../../research/transparency.ts';
 import { loadStudioTestModules } from './modules.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import {
@@ -59,11 +60,18 @@ it('MAN-126 仅保存不识别，授权后按实时教学目录投影，改挂�
         state: 'learning', matchedConcept: { id: allowed, title: '抛物线' }, fragmentKind: 'single_question',
         suggestedActions: [{ kind: 'practice_focus' }, { kind: 'link_concept_bundle' }],
       });
+      const graphNotes = async (conceptId: string) =>
+        (await openTransparency(db).knowledgeGraph()).nodes.find(node => node.id === conceptId)?.counts.notes;
+      expect(await graphNotes(allowed)).toBe(0);
       expect((await link(privateId, body.revision)).status).toBe(403);
       expect((await link(allowed, body.revision)).body.captureReceipt).toMatchObject({ linked: true });
+      expect(await graphNotes(allowed)).toBe(1);
       await host.tx(tx => tx.withLearnerWrite(tick =>
         seedStudioFact(tx, tick, other, assetType, concept('极值'), ['storage', 'teaching'])));
+      expect(await graphNotes(other)).toBe(0);
       expect((await link(other, body.revision)).body.captureReceipt).toMatchObject({ linked: true, matchedConcept: { id: other } });
+      expect(await graphNotes(allowed)).toBe(0);
+      expect(await graphNotes(other)).toBe(1);
       expect((await intake.metadata(saved.id)).captureReceipt).toMatchObject({ matchedConcept: { id: other } });
       expect(await host.snapshot(tx => listLiveFactRows(tx, { types: [knowledgeEdgeType] }))).toHaveLength(1);
       const photo = await intake.capture({ requestId: 'receipt-photo', filename: 'board.png', bytes: Buffer.from(intakePng) });
@@ -155,6 +163,9 @@ it('MAN-126 教材并入核验版本，绿灯可撤回，保护页只写待审�
         expectedRev: trace.revision, conceptId: null, title: trace.captureReceipt.matchedConcept?.title,
       });
       expect(linked.captureReceipt).toMatchObject({ linked: true, matchedConcept: { isNewTopic: false } });
+      const createdConceptId = linked.captureReceipt.matchedConcept?.id;
+      expect(createdConceptId).toBeTruthy();
+      expect((await openTransparency(db).knowledgeGraph()).nodes.find(node => node.id === createdConceptId)?.counts.notes).toBe(1);
     } finally {
       await server?.close();
       config.close();
