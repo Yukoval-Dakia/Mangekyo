@@ -100,18 +100,46 @@ function inspect(markup: string) {
   return { controls, assessment: assessment || (controls > 0 && quizCopy), dynamic, overflow };
 }
 
-const entities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
-const plain = (s: string) => s.replace(tags, '').replace(/&(amp|lt|gt|quot|apos|nbsp|#39);/g, (_, key) => entities[key]!)
-  .replace(/\s+/g, ' ').trim();
+const entities: Record<string, string> = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+  le: '≤', ge: '≥', ne: '≠', plusmn: '±', times: '×', divide: '÷', minus: '−', middot: '·', deg: '°',
+  infin: '∞', approx: '≈', equiv: '≡', rarr: '→', larr: '←', harr: '↔', sum: '∑', prod: '∏', radic: '√',
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π', sigma: 'σ', omega: 'ω',
+  Delta: 'Δ', Sigma: 'Σ', Omega: 'Ω', mdash: '—', ndash: '–', hellip: '…', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’',
+};
+const lossyInline = /<(?:sup|sub|ruby|rt|rp)\b/i;
+function plain(s: string): string | null {
+  let lossy = false;
+  const decoded = s.replace(tags, '').replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]+);/gi, (raw, key: string) => {
+    if (key.startsWith('#')) {
+      const code = key[1] === 'x' || key[1] === 'X' ? parseInt(key.slice(2), 16) : parseInt(key.slice(1), 10);
+      if (Number.isInteger(code) && code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)) {
+        return String.fromCodePoint(code);
+      }
+      lossy = true;
+      return raw;
+    }
+    const mapped = Object.hasOwn(entities, key) ? entities[key] : undefined;
+    if (mapped === undefined) {
+      lossy = true;
+      return raw;
+    }
+    return mapped;
+  });
+  return lossy ? null : decoded.replace(/\s+/g, ' ').trim();
+}
 
 function nativeContent(node: MicroCanvasNodeV2, markup: string): InteractiveNodeV2 {
   const { id, label = id } = node;
   const content = markup.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+  if (lossyInline.test(content)) return node;
   // Only transpose a single rectangular comparison table. Preserve surrounding prose and ragged rows as text.
   const table = content.replace(/<\/?(?:div|section|article)\b[^>]*>/gi, '').trim();
   if (/^<table\b/i.test(table) && /<\/table>$/i.test(table) && !/<(?:caption|table)\b/i.test(table.slice(1))) {
-    const rows = table.split(/<tr\b[^>]*>/i).slice(1).map(row =>
+    const rawRows = table.split(/<tr\b[^>]*>/i).slice(1).map(row =>
       row.split(/<t[hd]\b[^>]*>/i).slice(1).map(plain));
+    if (rawRows.some(row => row.some(cell => cell === null))) return node;
+    const rows = rawRows as string[][];
     const header = rows[0];
     if (header && header.length > 1 && rows.length > 1 && rows.every(row => row.length === header.length)) {
       const dimensions = header.slice(1).map((text, i) => ({ id: `${id}_d${i}`, label: text }));
@@ -121,8 +149,10 @@ function nativeContent(node: MicroCanvasNodeV2, markup: string): InteractiveNode
       return { kind: 'compare', id, label: header[0] ? `${label} · ${header[0]}` : label, dimensions, items };
     }
   }
-  const paragraphs = content.replace(/<\/t[hd]>/gi, ' ')
-    .split(/<br\s*\/?>|<\/(?:p|li|h[1-6]|div|blockquote|tr)>/i).map(plain).filter(Boolean);
+  const rawParagraphs = content.replace(/<\/t[hd]>/gi, ' ')
+    .split(/<br\s*\/?>|<\/(?:p|li|h[1-6]|div|blockquote|tr)>/i).map(plain);
+  if (rawParagraphs.some(p => p === null)) return node;
+  const paragraphs = (rawParagraphs as string[]).filter(Boolean);
   return paragraphs.length ? { kind: 'annotatedText', id, label, format: 'prose', paragraphs, segments: [] } : node;
 }
 

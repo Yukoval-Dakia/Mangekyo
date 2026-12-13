@@ -136,6 +136,13 @@ describe('ArtifactPedagogyLinter (MAN-96)', () => {
     const gate = lintTextbookBlocksPedagogy([{ id: 'b', body: { kind: 'interaction', view, bridgeState: { a: 1 } } }]);
     expect(gate.blocks[0]?.body).toMatchObject({ bridgeState: { a: 1 }, view: { sections: repaired.sections } });
     expect(view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
+
+    const decoded = lintArtifactPedagogy(makeCanvasArtifact({ markup: '<p>&#945; &le; 1 &amp; &#x3B2; &ge; 0</p>' }));
+    expect(decoded.view.sections[0]!.nodes[0]).toMatchObject({ kind: 'annotatedText', paragraphs: ['α ≤ 1 & β ≥ 0'] });
+    for (const lossy of ['<p>x<sup>2</sup></p>', '<p>H<sub>2</sub>O</p>', '<p>A &unknownEntity; B</p>']) {
+      const preserved = makeCanvasArtifact({ markup: lossy });
+      expect(lintArtifactPedagogy(preserved).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
+    }
   });
 
   it('checks primitive extents, negative origins and nested local viewBoxes', () => {
