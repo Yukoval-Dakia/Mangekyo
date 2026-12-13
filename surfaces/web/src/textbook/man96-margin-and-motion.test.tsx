@@ -162,3 +162,23 @@ it('MAN-310 maps both themes to legible ink and highlighter colors, including ma
   expect(styles).toContain('box-decoration-break: clone');
   expect(styles).toMatch(/@media print\s*\{\s*mark\.mk-hl[^}]*text-decoration: underline/);
 });
+
+it('MAN-318 keeps 390px headings, focused controls and the last row clear of the fixed capture button', () => {
+  const shell = readFileSync('surfaces/web/src/styles/shell.css', 'utf8').split('@media (max-width: 599px) {')[1]!;
+  const book = readFileSync('surfaces/web/src/textbook/textbook.css', 'utf8').split('@media (max-width: 599px) {')[1]!;
+  const layout = readFileSync('surfaces/web/src/textbook/reading-orbit.css', 'utf8');
+  const width = 390;
+  const inset = Number(shell.match(/\.mobile-capture-fab\s*\{[^}]*right: (\d+)px/)?.[1]);
+  const size = Number(shell.match(/--capture-fab-size: (\d+)px/)?.[1]);
+  const gutter = Number(layout.match(/flex-direction: column;[^}]*padding: \d+px (\d+)px/)?.[1]);
+  const clearance = Number(book.match(/padding-inline-end: calc\(var\(--capture-fab-size\) \+ (\d+)px\)/)?.[1]);
+  expect(shell).toContain('width: var(--capture-fab-size)');
+  expect(shell).toContain('height: var(--capture-fab-size)');
+  expect(shell).toContain('bottom: var(--capture-fab-bottom)');
+  expect(shell).toContain('--capture-clearance: calc(var(--capture-fab-bottom) + var(--capture-fab-size) + 18px)');
+  expect(shell).toContain('.page-body { padding: 16px 16px var(--capture-clearance)');
+  expect(book).toMatch(/:is\(h1, h2, h3, h4, .tb-callout-head\)\s*\{[^}]*overflow-wrap: anywhere/);
+  expect(book).toContain('scroll-margin-block-end: var(--capture-clearance');
+  expect(width - gutter - size - clearance).toBeLessThan(width - inset - size);
+  expect(width - 2 * gutter - size - clearance).toBeGreaterThan(250);
+});

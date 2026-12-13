@@ -45,6 +45,13 @@ it('isolates presentation, invalid pointers, undeclared fields, wrong kinds and 
   expect(report).not.toHaveBeenCalled();
 });
 
+it.each(['assessment', 'prompt'] as const)('MAN-318 keeps the slider binding in %s mode', async mode => {
+  await show('<State name="r" initial={1}/><Slider bind="r" bindSlot="s"/>', {
+    mode, declaredSlots: [{ slotId: 's', fields: [{ kind: 'numeric', path: '' }] }],
+  });
+  expect(find('.mkx-Slider label > span').textContent).toBe('r');
+});
+
 it('uses controlled radio navigation in prompt mode and locks the recorded selection', async () => {
   await show(choice, { mode: 'prompt' });
   await pressKey(button('甲'), 'ArrowRight');

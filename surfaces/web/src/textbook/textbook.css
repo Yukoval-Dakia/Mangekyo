@@ -13,6 +13,7 @@
   }
   :where(.tb-workspace button:not(.av-sheet *):disabled) { opacity: 0.45; cursor: default; }
   :where(.tb-workspace a:not(.av-sheet *)) { color: var(--primary); text-underline-offset: 4px; }
+  .tb-workspace .tb-record-link { text-decoration: underline; }
   :where(.tb-workspace input:not(.av-sheet *)), :where(.tb-workspace textarea:not(.av-sheet *)) {
     border: 1px solid var(--outline); background: var(--surface-container-lowest); color: var(--on-surface);
     border-radius: var(--shape-md); padding: 10px 12px; font: inherit; min-width: 0; max-width: 100%;
@@ -266,5 +267,15 @@
     .tb-cover { border-radius: 20px 34px 18px 18px; padding: 20px; }
     .tb-compare { grid-template-columns: 1fr; }
   }
-  @media (max-width: 599px) { .tb-topbar { padding: 8px 12px; } }
+  @media (max-width: 599px) {
+    .tb-topbar { padding: 8px 12px; }
+    /* The page gutter and FAB share a 16px inset. Keep headings clear even mid-scroll. */
+    .product-shell:not([data-focus]) .tb-workspace :is(h1, h2, h3, h4, .tb-callout-head) {
+      padding-inline-end: calc(var(--capture-fab-size) + 8px);
+      overflow-wrap: anywhere;
+    }
+    .tb-workspace :is(article, button, a, input, textarea, select) {
+      scroll-margin-block-end: var(--capture-clearance, 0px);
+    }
+  }
 }

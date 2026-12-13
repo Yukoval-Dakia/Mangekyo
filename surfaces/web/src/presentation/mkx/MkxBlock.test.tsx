@@ -55,6 +55,12 @@ function dragHandle() {
   return handle;
 }
 
+it('MAN-318 gives unlabelled single-letter demo sliders a readable fallback', async () => {
+  await diagram('<Slider bind="x"/><Slider bind="y" title="高度"/><Slider bind="k" label="劲度系数"/>');
+  const labels = mounted.container.querySelectorAll('.mkx-Slider label > span');
+  expect(Array.from(labels, el => el.textContent)).toEqual(['参数 x', '高度', '劲度系数']);
+});
+
 describe('MAN-305 图解行内符号', () => {
   it('keeps top-level separators and fallback values in one inline run', async () => {
     mounted = await mountComponent(<MkxBlock source='<Sym id="L2">L₂</Sym> / <SymVal id="L2" fallback="1.0"/>' />);

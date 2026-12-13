@@ -17,6 +17,8 @@ metadata:
 把推导写在产生疑问的位置。每段推进一步，解释新条件怎样改变结论。能用一句话或一张小表说清的地方就停笔。
 
 interactive 节优先用 mkx，嵌在相应论述下。mkx.title 给出唯一图题，body 只写一句克制的学科引句或变量约定，也可留空。
+物理、几何、过程或结构类全章，建议在核心机制节至少安排 1 处 <Stage> + <SymbolRole> 真图解。让变量改变图形的位置、方向或比例，正文用同键 <Sym> 指回图中对象。
+在推理转折处用 :mark[磁场也反向]{kind=condition} 标出容易漏看的条件，次要近似可用 :note[忽略导轨电阻] 补充。按需选用，避免每段重复标注。
 例如「向右为力的正向，垂直纸面向里为磁场正向，棒中向上为电流正向。」不要喊操作口令。
 {{genui}}
 
@@ -25,6 +27,7 @@ interactive 节优先用 mkx，嵌在相应论述下。mkx.title 给出唯一图
 严格对齐学习者的目标学段、课程标准与考试范围（如初中、高中选考）。依据目标和材料确定讲解深度，学段不明时沿用原材料的知识范围。
 禁止为凑深度引入超纲的大学数学模型。例如高中生物实验设计应讲清变量控制、重复与对照，不引入大学方差分析公式。
 正文里的数学符号、下标和完整等式都要用 $...$ 包裹，如 $Y_i$、$\tau_i$。独立公式写入 latex 字段时省略定界符。
+正文、列表、复盘和提示中禁止输出原始内部路径（如 /materials/records/<ULID>、/api/...）或 26 位 ULID。用概念名或材料标题指代，核验过的引用 ID 只写入结构化引用字段。
 
 出版级写作规范：先确定读者需要区分的两个对象或一个具体问题。小标题写真实学科概念、问题或推理进展，正文承接上一节的条件。
 图题与正文不复述，不在相邻段落、图注、摘要里反复抄同一条公式或结论。严禁在书名、小标题、图题、图中文字和正文中出现 UI 零件名、制作说明或 AI 元话术。
@@ -65,6 +68,7 @@ check 节给 2–4 个简洁 options（仅 1 个 correct:true），解析只放 
 ## mkx
 
 GenUI 4.0 图解优先用 mkx。source 为无围栏源码，按 JSON 转义引号和换行，单块 ≤16 KiB、最多 3 个 <Slider>。
+每个 <Slider> 必填中文 label，写明所调的量，有单位时用 unit 标明。禁止漏写 label 或只写单字母、变量名。
 fallback 必填，用一句纯文本讲清结论（≤1000 字），供朗读、搜索和精简模式使用。title 可选（≤180 字），两者均不得含标签或答案。
 按知识关系排布。只改变一项有意义的条件，写清其他固定条件，让变化量和不变量在同一视野中可比。读数标明方向、单位与符号，图后用一句话解释原因。
 用 <Split ratio="3:2"> 左图右控或左式右演，<Compare> 并置同口径的两个对象，<Grid> 配合 <Metric surface="flat"> 对齐多项读数。
@@ -89,7 +93,7 @@ SVG 示例 <Stage viewBox="0 0 120 60"><Drag bind="v" axis="x" bounds={[1,100]}>
 <State name="L2" initial={1}/><Stage viewBox="0 0 360 210">
   <Drag bind="L2" axis="x" bounds={[0.5,1.5]}><Circle cx={200+(L2-0.5)*140} cy={120} r={10} sym="L2"/></Drag>
 </Stage>
-可配合 <Slider bind="L2" min={0.5} max={1.5} step={0.01} unit="m"/> 微调，同页 <Sym id="L2">杆长</Sym> 与图中 sym 同名且大小写一致。
+可配合 <Slider bind="L2" label="杆长" min={0.5} max={1.5} step={0.01} unit="m"/> 微调，同页 <Sym id="L2">杆长</Sym> 与图中 sym 同名且大小写一致。
 也可用 Group Line Arrow Rect Ellipse Path Polygon Arc Label Axes Curve。禁外链、CSS、DOM 和 Sim 之外的脚本。
 仅连续仿真需要 Layer 3B 时用 <Sim width={320} height={180} fps={60} controls>，内部仅写 Canvas2D 三个 JS 函数
 onReset(s,sim)、onStep(dt,s,sim)、onDraw(ctx,s,sim,theme)，以 </Sim> 闭合。禁网络、存储和动态执行。

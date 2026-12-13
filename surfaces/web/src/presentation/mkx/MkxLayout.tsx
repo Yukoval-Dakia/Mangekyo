@@ -202,7 +202,9 @@ function Control({ node, scene }: NodeProps) {
   const { vars, update } = scene;
   const bind = raw(a.bind);
   const target = binding({ node, scene });
-  const label = text(a.label ?? a.title, vars) || bind || target?.label;
+  const caption = text(a.label ?? a.title, vars);
+  const label = tag === 'Slider' && !scene.capture && /^[a-z]$/i.test(bind) && !caption.trim()
+    ? `参数 ${bind}` : caption || bind || target?.label;
   const disabled = target?.disabled ?? scene.capture?.readOnly;
   if (scene.simple && target && tag === 'Slider') return <CaptureInput target={target} node={node} vars={vars} simple />;
   const value = vars[bind] ?? numeric(a.value ?? a.checked, vars);
