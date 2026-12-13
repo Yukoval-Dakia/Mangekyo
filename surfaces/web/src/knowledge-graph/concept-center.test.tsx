@@ -79,6 +79,10 @@ it('MAN-79 preserves old material links and uses a single concept center', async
   try {
     expect(find('[role=tab][aria-selected=true]').textContent).toBe('概念中心');
     expect(find('.kg-detail-title').textContent).toBe('冲量');
+    expect(find('.kg-detail-body .kg-actions').textContent).toBe('还没测过做过练习后会在这里更新掌握度');
+    expect(button('掌握度记录').getAttribute('aria-expanded')).toBe('false');
+    await clickElement(button('掌握度记录'));
+    expect(view.container.textContent).toContain('还没有学习记录。');
     expect(group('关联题目').textContent).toContain('斜面滑块');
     expect(find('[aria-label="概念列表"]')).toBeTruthy();
     await clickElement(button('图谱'));

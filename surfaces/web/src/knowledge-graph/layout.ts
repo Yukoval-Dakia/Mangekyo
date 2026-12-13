@@ -7,17 +7,18 @@ const HIERARCHY_KINDS = new Set(['prereq_of', 'prerequisite', 'successor', 'part
 const MAX_TREE_DEPTH = 8;
 
 export const masteryOrder: Record<MasteryStatus, number> = { fragile: 0, fading: 1, unknown: 2, steady: 3 };
-const MASTERY_LABELS: Record<MasteryStatus, string> = { steady: '已稳', fading: '待固', fragile: '薄弱', unknown: '尚待核对' };
+const MASTERY_LABELS: Record<MasteryStatus, string> = { steady: '已稳', fading: '待固', fragile: '薄弱', unknown: '还没测过' };
 const MASTERY_HINTS: Record<MasteryStatus, string> = {
-  steady: '已有稳定独立作答记录',
-  fading: '曾独立做到，近期保持待巩固',
-  fragile: '当前证据显示掌握薄弱',
-  unknown: '尚无足够独立证据',
+  steady: '已经能稳定地独立作答',
+  fading: '之前能独立做对，最近可以再练练',
+  fragile: '这个知识点还需要多练习',
+  unknown: '做过练习后会在这里更新掌握度',
 };
 
 export const masteryLabel = (status: MasteryStatus): string => MASTERY_LABELS[status];
 export const masteryHint = (status: MasteryStatus): string => MASTERY_HINTS[status];
-export const basisDescription = (refs: readonly unknown[]): string => (refs.length === 0 ? '暂无依据记录' : `依据 ${refs.length} 条`);
+export const basisDescription = (refs: readonly unknown[]): string =>
+  refs.length ? `掌握度记录 · ${refs.length} 条` : '掌握度记录';
 
 export function matchesFilter(node: KnowledgeGraphNode, filter: MasteryFilter): boolean {
   if (filter === 'all') return true;
@@ -27,7 +28,7 @@ export function matchesFilter(node: KnowledgeGraphNode, filter: MasteryFilter): 
 
 export function masterySummary(node: KnowledgeGraphNode): string {
   const { status, independentCount } = node.mastery;
-  if (status === 'unknown') return '尚待核对 · 尚未独立验证';
+  if (status === 'unknown') return masteryLabel(status);
   return `${MASTERY_LABELS[status]} · ${independentCount > 0 ? `独立作答 ${independentCount} 次` : '尚无独立作答'}`;
 }
 
@@ -35,7 +36,7 @@ export function microLessonTopic(node: KnowledgeGraphNode): string {
   const hintMap: Partial<Record<MasteryStatus, string>> = {
     fragile: '该点尚薄弱，请先巩固再推进',
     fading: '已学内容待巩固，请安排复习',
-    unknown: '掌握情况尚待核对，请先梳理要点',
+    unknown: '还没测过，请先梳理要点',
   };
   const details = [
     node.questions.length > 0 && `${node.questions.length} 道关联题`,

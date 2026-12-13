@@ -287,7 +287,7 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
               { value: 'all', label: '全部', badge: counts.all },
               { value: 'needs-work', label: '待固与薄弱', badge: counts.needsWork || undefined },
               { value: 'steady', label: '已稳', badge: counts.steady || undefined },
-              { value: 'unknown', label: '尚待核对', badge: counts.unknown || undefined },
+              { value: 'unknown', label: masteryLabel('unknown'), badge: counts.unknown || undefined },
             ]}
           />
           <ConnectedGroup

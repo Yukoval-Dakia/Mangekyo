@@ -479,9 +479,9 @@ export function MemoryOverviewPanel({
           />
           <div className="mn-lane-tabs">
             <ConnectedGroup
-              role="radiogroup" size="sm" ariaLabel="三泳道记忆切换" value={activeLane} onChange={setActiveLane}
+              role="radiogroup" size="sm" ariaLabel="按类型筛选记忆" value={activeLane} onChange={setActiveLane}
               options={[
-                { value: 'all', label: '全部三泳道' },
+                { value: 'all', label: '全部记录' },
                 { value: 'rules', label: `我的规则（${state.data.lanes?.rules.length ?? network.directives.items.length}）` },
                 { value: 'growth', label: `我的成长线（${network.threads.filter(t => t.status !== 'unknown').length}）` },
                 { value: 'playbooks', label: `对我有用的讲法（${state.data.lanes?.playbooks.length ?? 0}）` },

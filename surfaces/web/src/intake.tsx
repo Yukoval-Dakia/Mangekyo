@@ -67,7 +67,7 @@ export type IntakeMetadata = {
 
 const INTAKE_LIMIT = 25 * 1024 * 1024;
 const MAX_POLL_ATTEMPTS = 60;
-const STATUS_LABELS = { pending: '等待识别', ok: '已抽取文字', partial: '部分抽取', corrected: '已手动更正', failed: '抽取失败' };
+const STATUS_LABELS = { pending: '等待识别', ok: '已识别文字', partial: '已识别部分文字', corrected: '已手动更正', failed: '识别失败' };
 const SCENE_LABELS: Record<SchoolPhotoScene, string> = {
   blackboard: '课堂板书', homework_sheet: '校内作业单', syllabus_toc: '教材目录 / 进度', exam_paper: '纸质试卷',
 };
@@ -444,11 +444,11 @@ function OriginalDetails({
     (Boolean(readingJump) || metadata.characterCount <= 4000 || fromLink);
 
   return (
-    <section className={sectionClass} aria-label="原件与完整抽取">
+    <section className={sectionClass} aria-label="原件与识别文字">
       {questionCardsFirst ? questionCards : null}
       <header className="intake-original-head">
         <div>
-          <h2>原件与完整抽取</h2>
+          <h2>原件与识别文字</h2>
           <p>{orig.name} · {typeLabel(orig.mediaType)} · {fileSizeText}</p>
         </div>
         <a className="tonal-button" href={`/api/materials/${encodedId}/original`} download={orig.name}><Icon name="document" /> 下载原件</a>
@@ -553,7 +553,7 @@ function OriginalDetails({
       {(pollPaused || error) && <button className="text-button" onClick={reload}>刷新状态</button>}
       {questionCardsFirst ? null : questionCards}
       {ex.status === 'failed' && !canEnableLearning && !canUnseal && (
-        <p className="error-text" role="alert">没有自动抽取到文字：{ex.error ?? '原因未记录。'} 原件仍然保存，可以在下面手动补充。</p>
+        <p className="error-text" role="alert">没有自动识别出文字：{ex.error ?? '原因未记录。'} 原件仍然保存，可以在下面手动补充。</p>
       )}
       {ex.warnings.map(w => <Banner key={w} tone="amber" className="intake-details">{w}</Banner>)}
       {ex.status !== 'pending' && metadata.fullText !== null && (
@@ -627,10 +627,11 @@ function OriginalDetails({
           <label>
             <input type="checkbox" checked={metadata.backgroundResearch !== 'private'}
               disabled={isBusy || metadata.backgroundResearch === 'all'}
-              onChange={e => void changeResearch(e.target.checked)} />{' '}允许后台使用更正文字
+              onChange={e => void changeResearch(e.target.checked)} />{' '}允许教研团使用修改后的文字
           </label>
           <p className="field-help">
-            {metadata.backgroundResearch === 'all' ? '这份原件已设置为全部用途。' : '后台可用你保存的更正文字整理学习观察。'}
+            {metadata.backgroundResearch === 'all' ? '这份原件已设置为全部用途。' :
+              (metadata.backgroundResearch === 'private' ? '开启后，' : '') + '教研团会按你修改后的文字继续帮你整理。'}
           </p>
           {busyAction === 'research' && <p className="field-help" role="status">正在更新用途…</p>}
           <Err msg={actionErr.research} />

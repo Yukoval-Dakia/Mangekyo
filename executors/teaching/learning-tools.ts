@@ -350,7 +350,8 @@ const methodStepProperties = {
 };
 const saveMethodTemplateDefinition = toolDef(
   'save_method_template',
-  '仅在学习者本轮明确确认保存或修订具名学法后调用。confirmedExcerpt 引用本轮完整一行，以「请保存」或「请修订」等明确指令开头并包含学法名称。新建从版本 1 开始；修订沿用 templateId，声明当前 replacesVersion，新 version 加 1。教同伴后须有防剧透的独立检查或独立迁移。工具成功后告知版本和课堂入口，保留撤销令牌。',
+  '仅在学习者本轮明确确认保存或修订具名学法后调用。confirmedExcerpt 引用本轮完整一行，以「请保存」或「请修订」等明确指令开头并包含学法名称。' +
+  '新建从版本 1 开始；修订沿用 templateId，声明当前 replacesVersion，新 version 加 1。教同伴后须有防剧透的独立检查或独立迁移。工具成功后告知版本和课堂入口，保留撤销令牌。',
   {
     confirmedExcerpt: textSchema,
     templateId: textSchema,
@@ -397,7 +398,8 @@ export function learningHostDefinitions(
     open_learning: renamed('open_learning'),
     read_context: toolDef(
       'read_context',
-      '读取已授权学习上下文。intent=tutoring/conversation 读当前辅导上下文（无需额外参数）；planning/execution/history 读对应视点；radar 读学情雷达（仅 radar 支持 horizon_hours）；从返回的 omitted.expand 可打开更多已授权内容。' +
+      '读取已授权学习上下文。intent=tutoring/conversation 读当前辅导上下文（无需额外参数）；planning/execution/history 读对应视点；' +
+      'radar 读学情雷达（仅 radar 支持 horizon_hours）；从返回的 omitted.expand 可打开更多已授权内容。' +
         (manageBeliefs ? '更正或忘记记忆前，用 intent="management" 与可选 query 查找原条目。' : ''),
       {
         intent: {
@@ -442,14 +444,14 @@ export function learningHostDefinitions(
     ...(methodTemplates ? { save_method_template: saveMethodTemplateDefinition } : {}),
     manage_activity: toolDef(
       'manage_activity',
-      '管理学习活动与校园共驾安排。action="reconcile_schoolwork" 核销今日校内作业（传 topic，可选 minutes、stuckPrompt），' +
+      '管理学习活动与校园共驾安排。action="reconcile_schoolwork" 记录今日校内作业（传 topic，可选 minutes、stuckPrompt），' +
         '自动免除同主题课外重复刷题并返回防剧透 1 句启动思路；action="report_overload" 登记作业过载或发烧/请假缺课突发保护' +
         '（传 sentence），清零课外加餐预算；action="mount_artifact" 挂载交互作品（传 view）。',
       {
         action: {
           type: 'string',
           enum: ['mount_artifact', 'reconcile_schoolwork', 'report_overload'],
-          description: '动作：reconcile_schoolwork 核销校内作业；report_overload 过载/缺课保护；mount_artifact 挂载作品。',
+          description: '动作：reconcile_schoolwork 记录校内作业；report_overload 过载/缺课保护；mount_artifact 挂载作品。',
         },
         topic: { ...textSchema, maxLength: 160, description: '校内作业主题（reconcile_schoolwork 必填）。' },
         minutes: { type: 'integer', minimum: 5, maximum: 240, description: '校内作业预计分钟数，默认 30。' },
@@ -553,7 +555,7 @@ export function toolCallSummary(name: string, args: ToolArgs | undefined): strin
   if (!args) return undefined;
   const clip = (v: unknown) => (typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim().slice(0, 60) : undefined);
   if (name === 'run_calculation' || name === 'python') return '数值与符号验算';
-  if (name === 'manage_activity' && args.action === 'reconcile_schoolwork') return clip(args.topic) ?? '核销校内作业';
+  if (name === 'manage_activity' && args.action === 'reconcile_schoolwork') return clip(args.topic) ?? '记录校内作业';
   if (name === 'manage_activity' && args.action === 'report_overload') return clip(args.sentence) ?? '开启过载/缺课保护';
   if ((name === 'mount_artifact' || name === 'manage_activity') && isRecord(args.view)) return clip(args.view.title);
   const field = SUMMARY_ARG_FIELD[name];

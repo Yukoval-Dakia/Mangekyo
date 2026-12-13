@@ -1,4 +1,5 @@
-import { factId, FactNotFoundError, type CommandContext, type FactId, type FactSnapshot, type FactWrite, type Revision } from '@mangekyo/kernel';
+import { factId, FactNotFoundError, type CommandContext, type FactId, type FactSnapshot,
+  type FactWrite, type Revision } from '@mangekyo/kernel';
 import materialFact from '@mangekyo/module-content/facts/material';
 import { buildDrafts, intakeExtraction, text } from '../../facts/intake/extraction.ts';
 import { captureObject as object, captureRecord, captureRev, compact } from '../../views/parse.ts';
@@ -7,14 +8,14 @@ import {
   type IntakeDocument, type IntakeExtraction, type IntakePageExtraction, type IntakeRequestedExtraction,
 } from '../../views/intake-document.ts';
 
-const intakeFailureText = '这份原件已保存，但未能自动抽取文字。请打开材料详情下载原件，或在这里手动补充文字。';
+const intakeFailureText = '这份原件已保存，但未能自动识别文字。请打开材料详情下载原件，或在这里手动补充文字。';
 const intakePendingText = '原件已保存，正在由 MinerU 云识别。';
 const intakeVisionPendingText = '原件已保存，正在由视觉模型识别公式与手写内容。';
 
 function materialPreview(body: string): string {
   if (body.length <= materialTextLimit) return body;
   for (let prefixLength = materialTextLimit; prefixLength >= 0; prefixLength -= 1) {
-    const suffix = `\n\n…（全文共 ${body.length} 字；材料卡片只显示前 ${prefixLength} 字，完整抽取与原件见材料详情。）`;
+    const suffix = `\n\n…（全文共 ${body.length} 字；材料卡片只显示前 ${prefixLength} 字，打开材料详情可查看完整文字和原件。）`;
     if (prefixLength + suffix.length > materialTextLimit) continue;
     const prefix = body.slice(0, prefixLength);
     if (prefix.isWellFormed()) return prefix + suffix;

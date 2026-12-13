@@ -40,7 +40,8 @@ export type NodePracticeBasisItem = {
 };
 export type NodePracticeSelection =
   | { readonly kind: 'empty'; readonly suggestedAction: 'start_classroom'; readonly reason: '该知识点尚未收录可自测题，建议先开 10 分钟微课或拍入相关练习。' }
-  | { readonly kind: 'ready'; readonly title: string; readonly questionRefs: readonly string[]; readonly reason: string; readonly basis: readonly NodePracticeBasisItem[] };
+  | { readonly kind: 'ready'; readonly title: string; readonly questionRefs: readonly string[];
+    readonly reason: string; readonly basis: readonly NodePracticeBasisItem[] };
 
 const EMPTY_REASON = '该知识点尚未收录可自测题，建议先开 10 分钟微课或拍入相关练习。' as const;
 const MASTERY_STATES = ['solid', 'fading', 'weak', 'unknown'] as const;
@@ -124,7 +125,7 @@ function buildReason(selected: readonly NormalizedCandidate[], foldedCount: numb
   if (redPen > 0) parts.push(`优先纳入 ${redPen} 道红笔错题`);
   if (wrong > 0) parts.push(`${redPen > 0 ? '' : '优先纳入 '}${wrong} 道未独立做对题`);
   if (hinted > 0) parts.push(`${hinted} 道曾受助做对题需独立复核`);
-  if (unverified > 0) parts.push(`${unverified} 道尚待核对题补足辨别证据`);
+  if (unverified > 0) parts.push(`${unverified} 道题帮你看看掌握得怎么样`);
   if (stale > 0) parts.push(`${stale} 道距今较久题间隔复测`);
   if (hasPrereq) parts.push('并衔接直接先修薄弱点');
   if (foldedCount > 0) parts.push(`已按母题原型折叠跳过 ${foldedCount} 道同型变式`);
@@ -151,7 +152,8 @@ function clusterParts<T extends PracticePart>(anchors: readonly T[], unattempted
     if (room <= 0) break;
     const siblings = groups.get(anchor.parentQuestionRef ?? '') ?? [anchor];
     const earlier = siblings
-      .filter(item => !selected.has(item.questionRef) && item.partOrder !== undefined && anchor.partOrder !== undefined && item.partOrder < anchor.partOrder)
+      .filter(item => !selected.has(item.questionRef) && item.partOrder !== undefined &&
+        anchor.partOrder !== undefined && item.partOrder < anchor.partOrder)
       .sort(byPart);
     const grouped = [anchor];
     for (const item of [...siblings.filter(s => selected.has(s.questionRef)), ...earlier]) {
@@ -243,7 +245,8 @@ export function selectQuestionsForConceptNode(input: SelectNodePracticeInput): N
 export function finalizeNodePracticeSelection(input: {
   readonly practice: SelectNodePracticeInput;
   readonly initial: Extract<NodePracticeSelection, { kind: 'ready' }>;
-  readonly selectionPlan: { readonly selected: readonly { readonly id: string }[]; readonly eliminated: readonly { readonly reasonCode: string }[] } | undefined;
+  readonly selectionPlan: { readonly selected: readonly { readonly id: string }[];
+    readonly eliminated: readonly { readonly reasonCode: string }[] } | undefined;
   readonly lockIds: Iterable<string>;
   readonly redPenRefs: readonly string[];
   readonly fillEarlierSiblings: boolean;
@@ -269,7 +272,8 @@ export function finalizeNodePracticeSelection(input: {
   const byRef = new Map(eligible.map(item => [item.questionRef, item]));
   const anchors = chosen.map(questionRef => byRef.get(questionRef) ?? { questionRef });
   const unattempted = fillEarlierSiblings ? [...byRef.values()].filter(i => i.lastAttemptedAt === null && i.lastOutcome === null) : [];
-  chosen = clusterParts(anchors, unattempted, practice.limit ?? Math.max(chosen.length, initial.questionRefs.length)).map(i => i.questionRef);
+  chosen = clusterParts(anchors, unattempted, practice.limit ?? Math.max(chosen.length,
+    initial.questionRefs.length)).map(i => i.questionRef);
 
   const consistent = selectQuestionsForConceptNode({
     ...practice,

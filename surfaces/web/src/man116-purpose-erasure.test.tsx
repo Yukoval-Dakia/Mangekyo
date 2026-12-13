@@ -38,12 +38,14 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const intakeReplies = (): void => {
   reply = (url, init) => {
-    if (url.endsWith('/api/lifecycle')) return json({ watermark: '0', tombstones: [] }, 200, { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '0' });
+    if (url.endsWith('/api/lifecycle')) return json({ watermark: '0', tombstones: [] },
+      200, { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '0' });
     if (url.endsWith('/api/intake')) {
       const purposePreset = String((init?.body as FormData).get('purposePreset'));
       const receipt = purposePreset === 'ephemeral_24h'
         ? { purposePreset, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shredded: true, text: '本机识别出的临时文字' }
-        : { id: MATERIAL, title: '课后速记', fullText: '这道题我卡在哪一步？', revision: 1, purposePreset, pageCount: 1, teaching: false, extraction: { status: 'ok', method: 'utf8' }, original: { mediaType: 'text/plain' } };
+        : { id: MATERIAL, title: '课后速记', fullText: '这道题我卡在哪一步？', revision: 1, purposePreset, pageCount: 1,
+          teaching: false, extraction: { status: 'ok', method: 'utf8' }, original: { mediaType: 'text/plain' } };
       return json(receipt, 201, { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '0' });
     }
     return json({ error: 'unhandled in test' }, 503);
@@ -53,7 +55,8 @@ const intakeReplies = (): void => {
 async function mountCapture(): Promise<{ view: MountedHarness; saved: UnifiedCaptureResult[] }> {
   intakeReplies();
   const saved: UnifiedCaptureResult[] = [];
-  const view = await mountComponent(createElement(UnifiedCaptureSheet, { embedded: true, draftKey: 'test:man116', onSaved: r => saved.push(r) }));
+  const view = await mountComponent(createElement(UnifiedCaptureSheet,
+    { embedded: true, draftKey: 'test:man116', onSaved: r => saved.push(r) }));
   return { view, saved };
 }
 
@@ -73,7 +76,8 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(purposeCapsuleLabel('learning')).toBe('交给教研团一起学');
     expect(purposeCapsuleLabel('turn_only')).toBe('只聊这一轮');
     expect(purposeCapsuleLabel('ephemeral_24h')).toBe('阅后即焚（≤24h）');
-    expect([isTransientPurpose('turn_only'), isTransientPurpose('ephemeral_24h'), isTransientPurpose('save_only'), isTransientPurpose('learning')])
+    expect([isTransientPurpose('turn_only'), isTransientPurpose('ephemeral_24h'),
+      isTransientPurpose('save_only'), isTransientPurpose('learning')])
       .toEqual([true, true, false, false]);
     expect(transientRibbonLabel('turn_only')).toBe('「仅本轮 · 不入记忆」');
     expect(transientRibbonLabel('ephemeral_24h')).toBe('「临时便笺 · 用完即焚」');
@@ -151,7 +155,8 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     const posted = fetchLog.find(call => call.url.endsWith('/api/intake'));
     expect(posted).toBeTruthy();
     expect(String((posted!.init!.body as FormData).get('purposePreset'))).toBe(purpose);
-    expect(saved.at(-1)).toMatchObject(purpose === 'ephemeral_24h' ? { temporary: { purposePreset: 'ephemeral_24h', shredded: true } } : { metadata: { purposePreset: 'turn_only' } });
+    expect(saved.at(-1)).toMatchObject(purpose === 'ephemeral_24h'
+      ? { temporary: { purposePreset: 'ephemeral_24h', shredded: true } } : { metadata: { purposePreset: 'turn_only' } });
     await view.unmount();
   });
 
@@ -163,7 +168,8 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
       if (url.endsWith('/api/sessions')) {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         posted.push(body);
-        return json({ id: '01ARZ3NDEKTSV4RRFFQ69G5FAX', caseId: 'companion', status: 'pending', currentTurnId: null, turns: [], privacyProfile: 'turn_only' }, 202);
+        return json({ id: '01ARZ3NDEKTSV4RRFFQ69G5FAX', caseId: 'companion', status: 'pending',
+          currentTurnId: null, turns: [], privacyProfile: 'turn_only' }, 202);
       }
       return intake(url, init);
     };
@@ -255,6 +261,7 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
       return json({ error: 'unhandled in test' }, 503);
     };
     const view = await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings }));
+    expect(view.container.textContent).toContain('草稿只保存在本地，发送后同伴会结合你授权的学习资料来回答。');
     await setInputValue(view.container.querySelector('textarea')!, '普通学习对话');
     await clickElement(view.container.querySelector('button[type="submit"]')!);
     await flushMicrotasks(12);
@@ -264,7 +271,8 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
   });
 
   it('同伴：带「仅本轮」材料附件时锁定为 turn_only，胶囊只读呈现', async () => {
-    const attachment: StudyAttachment = { id: MATERIAL, title: '私密卷', text: '某段原文', mode: 'ask', selection: { materialRev: 1, intakeRev: 1, once: true } };
+    const attachment: StudyAttachment = { id: MATERIAL, title: '私密卷', text: '某段原文',
+      mode: 'ask', selection: { materialRev: 1, intakeRev: 1, once: true } };
     const view = await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings, attachment, onClearQuote() {} }));
     expect(view.container.querySelector('form')!.getAttribute('data-purpose-mode')).toBe('turn_only');
     expect(trigger(view.container)!.textContent).toContain('只聊这一轮');
@@ -373,10 +381,13 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     } finally { vi.useRealTimers(); }
   });
 
-  const receiptDone = { id: MATERIAL, generation: '7', blocked: true, original: 'removed', copies: 'unverified', backups: 'unverified', devices: 'unverified',
+  const receiptDone = { id: MATERIAL, generation: '7', blocked: true, original: 'removed',
+    copies: 'unverified', backups: 'unverified', devices: 'unverified',
     stage: 'offline_backup_notice', stages: { accessBlocked: true, onlinePurged: true, offlineBackupsUnverified: true } };
-  const receiptPending = { ...receiptDone, original: 'pending', stage: 'blocked', stages: { accessBlocked: true, onlinePurged: false, offlineBackupsUnverified: true } };
-  const steps = (root: ParentNode) => [...root.querySelectorAll('.erasure-receipt li')].map(li => [li.getAttribute('data-state'), li.textContent?.replace(/^[✓…○]\s*/, '')]);
+  const receiptPending = { ...receiptDone, original: 'pending', stage: 'blocked',
+    stages: { accessBlocked: true, onlinePurged: false, offlineBackupsUnverified: true } };
+  const steps = (root: ParentNode) => [...root.querySelectorAll('.erasure-receipt li')].map(li =>
+    [li.getAttribute('data-state'), li.textContent?.replace(/^[✓…○]\s*/, '')]);
   const intent = { requestId: 'erase-1', expectedRev: 1 };
 
   it('回执：确认后先如实显示等待，绝不伪造完成', async () => {
@@ -418,7 +429,8 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
   it('回执：服务端确认 onlinePurged 后三步全部实态完成，并如实保留离线副本未核实声明', async () => {
     reply = (url, init) => {
       if (url.endsWith('/erasure')) {
-        expect(JSON.parse(String(init?.body))).toMatchObject({ requestId: 'erase-1', expectedRev: 1, confirmation: 'permanently-delete-original' });
+        expect(JSON.parse(String(init?.body))).toMatchObject({ requestId: 'erase-1',
+          expectedRev: 1, confirmation: 'permanently-delete-original' });
         return json(receiptDone);
       }
       return json({ watermark: '7', tombstones: [] }, 200, { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '7' });

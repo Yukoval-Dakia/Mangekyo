@@ -1339,7 +1339,7 @@ describe('adversarial studio critique guards', () => {
         annotations: [{ id: 'a', layer: 'meso', quote: 'q', observation: '短评', promptQuestion: '问？' }],
         nowIso: T0,
       }),
-    ).toThrow('Macro');
+    ).toThrow('红笔批注按「结构 → 段落 → 字句」的顺序进行，这一轮可以选结构。');
     const macrod = applyLayeredCritique(p, {
       layer: 'macro',
       annotations: [{ id: 'a', layer: 'macro', quote: 'q', observation: '短评', promptQuestion: '问？' }],
@@ -1378,10 +1378,10 @@ describe('adversarial studio critique guards', () => {
   it('caps anchor annotations at three per round and rejects empty rounds', () => {
     const p = projectWithDraft();
     const note = (id: string) => ({ id, layer: 'macro' as const, quote: 'q', observation: '短评', promptQuestion: '问？' });
-    expect(() => applyLayeredCritique(p, { layer: 'macro', annotations: [], nowIso: T0 })).toThrow('1–3');
+    expect(() => applyLayeredCritique(p, { layer: 'macro', annotations: [], nowIso: T0 })).toThrow('每轮红笔批注请选 1–3 处。');
     expect(() =>
       applyLayeredCritique(p, { layer: 'macro', annotations: [note('1'), note('2'), note('3'), note('4')], nowIso: T0 }),
-    ).toThrow('1–3');
+    ).toThrow('每轮红笔批注请选 1–3 处。');
     expect(() =>
       applyLayeredCritique(p, { layer: 'macro', annotations: [note('1'), note('2'), note('3')], nowIso: T0 }),
     ).not.toThrow();

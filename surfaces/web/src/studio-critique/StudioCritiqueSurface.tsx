@@ -267,7 +267,7 @@ export function StudioCritiqueSurface() {
             )}
           </SurfaceCard>
           <SurfaceCard as="aside" tone="low" className="sc-panel">
-            <h2 className="sc-h2">分层红笔锚点（每轮 ≤ 3 处）</h2>
+            <h2 className="sc-h2">红笔批注（每轮最多 3 处）</h2>
             {active && canCritique && (
               <Button size="sm" variant="tonal" onClick={() => void postAction('/studio-critique/projects', {
                 op: 'critique', id: active.id, layer: nextLayer,
@@ -289,7 +289,7 @@ export function StudioCritiqueSurface() {
                 </article>
               ))
             ) : (
-              <p className="sc-muted">红笔按「结构 → 段落 → 字句」依次标注最高杠杆锚点。</p>
+              <p className="sc-muted">按「结构 → 段落 → 字句」挑出最值得先改的 3 处。</p>
             )}
           </SurfaceCard>
         </div>

@@ -1,6 +1,7 @@
 import { clamp, roundTo } from './validation.ts';
 
-/** Bidirectional FIRe calculator aligned with cognition@6.1 (downward credit along encompasses/subskill_of/prereq_of + speed/misconception blocking + upward failure penetration notices; never promotes to observed). */
+/** Bidirectional FIRe calculator aligned with cognition@6.1 (downward credit along encompasses/subskill_of/prereq_of + speed/misconception
+ * blocking + upward failure penetration notices; never promotes to observed). */
 export type FirePropagatingEdgeKind = 'prereq_of' | 'encompasses' | 'subskill_of';
 export type VerifiedPrereqEdge = {
   readonly edgeId: string; readonly fromConceptId: string; readonly toConceptId: string;
@@ -32,14 +33,16 @@ export type FireFreshnessEdgeProjection = {
 };
 export type FirePrereqCredit = {
   readonly prereqConceptId: string; readonly prereqLabel: string; readonly implicitCredit: number; readonly savedReviews: number;
-  readonly beliefEffect: 'implicit_fire'; readonly promotesToObserved: false; readonly sources: readonly FireCreditSource[]; readonly rationale: string;
+  readonly beliefEffect: 'implicit_fire'; readonly promotesToObserved: false;
+  readonly sources: readonly FireCreditSource[]; readonly rationale: string;
 };
 export type FireUpwardFailureNotice = {
   readonly prereqConceptId: string; readonly higherConceptId: string; readonly edgeId: string;
   readonly submissionId: string; readonly submissionRev: number; readonly rationale: string;
 };
 export type FireCreditSummary = {
-  readonly savedReviewCount: number; readonly headline: string; readonly credits: readonly FirePrereqCredit[]; readonly skippedEvidenceIds: readonly string[];
+  readonly savedReviewCount: number; readonly headline: string; readonly credits: readonly FirePrereqCredit[];
+  readonly skippedEvidenceIds: readonly string[];
   readonly blockedPrereqIds?: readonly string[]; readonly upwardFailureNotices?: readonly FireUpwardFailureNotice[];
 };
 
@@ -86,7 +89,8 @@ export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
   const seenSub = new Set<string>();
   const labelOf = (id: string, fallback?: string) => fallback ?? input.conceptLabels?.[id] ?? id;
 
-  for (const ev of [...input.evidence].sort((a, b) => a.conceptId.localeCompare(b.conceptId) || a.submissionId.localeCompare(b.submissionId))) {
+  for (const ev of [...input.evidence].sort((a, b) => a.conceptId.localeCompare(b.conceptId) ||
+    a.submissionId.localeCompare(b.submissionId))) {
     const subKey = `${ev.submissionId}\0${ev.conceptId}`;
     if (seenSub.has(subKey)) continue;
     seenSub.add(subKey);
@@ -96,7 +100,7 @@ export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
         upwardFailureNotices.push({
           prereqConceptId: ev.conceptId, higherConceptId: higherId, edgeId,
           submissionId: ev.submissionId, submissionRev: ev.submissionRev,
-          rationale: `底层先修「${labelOf(ev.conceptId, ev.conceptLabel)}」独立失误，已上行穿透提高高阶节点「${labelOf(higherId)}」不确定度并阻断向下核销。`,
+          rationale: `独立练习「${labelOf(ev.conceptId, ev.conceptLabel)}」时出了错，「${labelOf(higherId)}」的掌握情况需要再看看，基础练习先保留。`,
         });
       }
       skippedEvidenceIds.push(ev.submissionId);
@@ -151,14 +155,17 @@ export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
   };
 }
 
-/** Project per-edge FIRe implicit freshness badges for graph rendering (`encompasses`/`prereq_of`/`subskill_of` only; never `shares_motif`). */
-export function projectFireFreshnessEdges(summary: FireCreditSummary, edges: readonly VerifiedPrereqEdge[]): readonly FireFreshnessEdgeProjection[] {
+/** Project per-edge FIRe implicit freshness badges for graph rendering (`encompasses`/`prereq_of`/`subskill_of`
+ * only; never `shares_motif`). */
+export function projectFireFreshnessEdges(summary: FireCreditSummary,
+  edges: readonly VerifiedPrereqEdge[]): readonly FireFreshnessEdgeProjection[] {
   const edgeById = new Map(edges.filter(e => e.verified && isPropagatingKind(e.kind)).map(e => [e.edgeId, e]));
   const byEdge = new Map<string, { appliedCredit: number; savedReviews: number; prereqId: string; higherId: string }>();
   for (const credit of summary.credits) {
     for (const source of credit.sources) {
       if (!edgeById.has(source.edgeId)) continue;
-      const cur = byEdge.get(source.edgeId) ?? { appliedCredit: 0, savedReviews: 0, prereqId: credit.prereqConceptId, higherId: source.advancedConceptId };
+      const cur = byEdge.get(source.edgeId) ?? { appliedCredit: 0, savedReviews: 0,
+        prereqId: credit.prereqConceptId, higherId: source.advancedConceptId };
       cur.appliedCredit = roundTo(cur.appliedCredit + source.appliedCredit, 4);
       cur.savedReviews = Math.max(cur.savedReviews, credit.savedReviews);
       byEdge.set(source.edgeId, cur);

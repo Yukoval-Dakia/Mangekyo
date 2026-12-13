@@ -44,13 +44,13 @@ function safeText(value: unknown, label: string, maxLen = 600): string {
 
 function assertNotGhostwriting(draftBody: string | undefined, text: string): void {
   const lower = text.toLowerCase();
-  if (REWRITE_BANNED_PHRASES.some(phrase => lower.includes(phrase))) throw new Error('检测到全文代写倾向，请改为锚点诊断与反问。');
+  if (REWRITE_BANNED_PHRASES.some(phrase => lower.includes(phrase))) throw new Error('不能全文代写，请指出具体问题，再提一个引导修改的问题。');
   const trimmed = text.trim(), len = Array.from(trimmed).length;
   const paragraphs = trimmed.split(/\r?\n\s*\r?\n+/).filter(p => Array.from(p.trim()).length >= 20);
   if (paragraphs.length > 1 && len >= 80) throw new Error('单次局部建议不得超过 1 个自然段，禁止全文代写。');
   const draftLength = Array.from(draftBody?.trim() ?? '').length;
   if (draftLength >= 80 && len >= 60 && len > draftLength * REWRITE_RATIO_LIMIT) {
-    throw new Error('单轮或单条批注超过原稿 25% 上限，请压缩为简短锚点观察与追问（或仅走 L2 局部 Diff）。');
+    throw new Error('单轮或单条批注超过原稿的 25%，请简短指出一处问题，再提一个问题。');
   }
 }
 
@@ -71,12 +71,19 @@ export const studioCritiqueSkillSpec: StructuredSkillSpec<StudioCritiqueSkillInp
   ],
   parse(raw, _rawText, input) {
     if (input.action === 'pressure_test') {
-      if (!Array.isArray(raw.pressureTestQuestions) || raw.pressureTestQuestions.length < 1 || raw.pressureTestQuestions.length > 2) throw new Error('开题压测必须返回 1–2 个问题。');
-      return { action: 'pressure_test', pressureTestQuestions: raw.pressureTestQuestions.map((q, idx) => safeText(q, `pressureTestQuestions[${idx}]`, 240)) };
+      if (!Array.isArray(raw.pressureTestQuestions) || raw.pressureTestQuestions.length < 1 || raw.pressureTestQuestions.length > 2) {
+        throw new Error('开题压测必须返回 1–2 个问题。');
+      }
+      return {
+        action: 'pressure_test',
+        pressureTestQuestions: raw.pressureTestQuestions.map((q, idx) => safeText(q, `pressureTestQuestions[${idx}]`, 240)),
+      };
     }
     if (input.action === 'layered_critique') {
       const layer = raw.layer === 'macro' || raw.layer === 'meso' || raw.layer === 'micro' ? raw.layer : input.critiqueLayer ?? 'macro';
-      if (!Array.isArray(raw.annotations) || raw.annotations.length < 1 || raw.annotations.length > MAX_ANCHORS) throw new Error(`分层红笔必须返回 1–${MAX_ANCHORS} 条锚点批注。`);
+      if (!Array.isArray(raw.annotations) || raw.annotations.length < 1 || raw.annotations.length > MAX_ANCHORS) {
+        throw new Error(`每轮红笔批注请选 1–${MAX_ANCHORS} 处。`);
+      }
       const annotations = raw.annotations.map((entry, idx) => {
         const rec = isRecord(entry) ? entry : {};
         const quote = safeText(rec.quote, `annotations[${idx}].quote`, 240);
@@ -86,12 +93,20 @@ export const studioCritiqueSkillSpec: StructuredSkillSpec<StudioCritiqueSkillInp
         return { id: safeText(rec.id ?? `a-${idx + 1}`, 'id', 48), quote, observation, promptQuestion };
       });
       assertNotGhostwriting(input.draftBody, annotations.map(a => `${a.observation} ${a.promptQuestion}`).join(' '));
-      const codeSandboxSummary = typeof raw.codeSandboxSummary === 'string' && raw.codeSandboxSummary.trim() ? raw.codeSandboxSummary.trim().slice(0, 320) : undefined;
-      const readabilityNotes = Array.isArray(raw.readabilityNotes) ? raw.readabilityNotes.slice(0, 3).map((item, idx) => safeText(item, `readabilityNotes[${idx}]`, 200)) : undefined;
-      return { action: 'layered_critique', layer, annotations, ...(codeSandboxSummary ? { codeSandboxSummary } : {}), ...(readabilityNotes ? { readabilityNotes } : {}) };
+      const codeSandboxSummary = typeof raw.codeSandboxSummary === 'string' && raw.codeSandboxSummary.trim()
+        ? raw.codeSandboxSummary.trim().slice(0, 320) : undefined;
+      const readabilityNotes = Array.isArray(raw.readabilityNotes)
+        ? raw.readabilityNotes.slice(0, 3).map((item, idx) => safeText(item, `readabilityNotes[${idx}]`, 200)) : undefined;
+      return {
+        action: 'layered_critique', layer, annotations,
+        ...(codeSandboxSummary ? { codeSandboxSummary } : {}), ...(readabilityNotes ? { readabilityNotes } : {}),
+      };
     }
     if (input.action === 'specimen_dissection') {
-      return { action: 'specimen_dissection', structuralContrast: safeText(raw.structuralContrast, 'structuralContrast', 400), counterfactualPrompt: safeText(raw.counterfactualPrompt, 'counterfactualPrompt', 240) };
+      return {
+        action: 'specimen_dissection', structuralContrast: safeText(raw.structuralContrast, 'structuralContrast', 400),
+        counterfactualPrompt: safeText(raw.counterfactualPrompt, 'counterfactualPrompt', 240),
+      };
     }
     return { action: 'reader_lens', readerLensNote: safeText(raw.readerLensNote, 'readerLensNote', 500) };
   },
@@ -99,7 +114,10 @@ export const studioCritiqueSkillSpec: StructuredSkillSpec<StudioCritiqueSkillInp
 
 export async function runStudioCritiqueSkill(
   input: StudioCritiqueSkillInput,
-  runtime: { readonly provider: TeachingProvider; readonly transport?: CompletionTransport; readonly requestId?: string; readonly signal?: AbortSignal },
+  runtime: {
+    readonly provider: TeachingProvider; readonly transport?: CompletionTransport;
+    readonly requestId?: string; readonly signal?: AbortSignal;
+  },
 ): Promise<StudioCritiqueSkillOutput> {
   return (await runStructuredSkill(studioCritiqueSkillSpec, input, { ...runtime, stream: false })).output;
 }

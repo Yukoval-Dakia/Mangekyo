@@ -201,7 +201,7 @@ export function noFullRewriteGuard(draftBody: string, feedbackText: string): Rew
   const [cleanDraft, cleanFeedback] = [draftBody.trim(), feedbackText.trim()];
   if (!cleanDraft || !cleanFeedback) return { allowed: true, ratio: 0 };
   if (FULL_REWRITE_MARKERS.some(marker => cleanFeedback.toLowerCase().includes(marker)))
-    return { allowed: false, ratio: 1, reason: '默认禁止全文代写；请改为锚点诊断与反问。' };
+    return { allowed: false, ratio: 1, reason: '不能全文代写，请指出具体问题，再提一个引导修改的问题。' };
   const [draftTokens, feedbackTokens] = [normalizeTokens(cleanDraft), normalizeTokens(cleanFeedback)];
   const [draftChars, feedbackChars] = [Array.from(cleanDraft).length, Array.from(cleanFeedback).length];
   const charRatio = draftChars > 0 ? feedbackChars / draftChars : 0;
@@ -227,6 +227,11 @@ export function allowedNextCritiqueLayers(project: StudioProject): readonly Crit
   return seen.has('macro') ? ['macro', 'meso'] : ['macro'];
 }
 
+export function critiqueOrderMessage(allowed: readonly CritiqueLayer[]) {
+  const choices = allowed.map(key => LAYER_LABELS[key]).join('、');
+  return `红笔批注按「结构 → 段落 → 字句」的顺序进行，这一轮可以选${choices}。`;
+}
+
 export function applyLayeredCritique(
   project: StudioProject,
   input: {
@@ -235,12 +240,12 @@ export function applyLayeredCritique(
     readonly nowIso: string;
   },
 ): StudioProject {
-  if (!project.drafts.length) throw new Error('尚无草稿版本，无法附加分层红笔批注。');
+  if (!project.drafts.length) throw new Error('请先保存草稿，再请求红笔批注。');
   const layer = choice(input.layer, critiqueLayers, '精修层级');
   const allowed = allowedNextCritiqueLayers(project);
-  if (!allowed.includes(layer)) throw new Error(`分层红笔须遵循 Macro → Meso → Micro 顺序，当前可选：${allowed.join(' / ')}。`);
+  if (!allowed.includes(layer)) throw new Error(critiqueOrderMessage(allowed));
   if (input.annotations.length < 1 || input.annotations.length > MAX_ANCHOR_ANNOTATIONS_PER_ROUND)
-    throw new Error(`每轮红笔硬顶 1–${MAX_ANCHOR_ANNOTATIONS_PER_ROUND} 处最高杠杆锚点批注。`);
+    throw new Error(`每轮红笔批注请选 1–${MAX_ANCHOR_ANNOTATIONS_PER_ROUND} 处。`);
   const latest = project.drafts.at(-1)!;
   const checkGuard = (feedback: string) => {
     const res = noFullRewriteGuard(latest.body, feedback);
@@ -251,9 +256,9 @@ export function applyLayeredCritique(
     const [observation, promptQuestion] = [trimmed(item.observation, '诊断观察'), trimmed(item.promptQuestion, '精修追问')];
     checkGuard(`${observation} ${promptQuestion}`);
     return {
-      id: trimmed(item.id || `anchor-${layer}-${idx + 1}`, '锚点标识'),
+      id: trimmed(item.id || `anchor-${layer}-${idx + 1}`, '批注编号'),
       layer,
-      quote: trimmed(item.quote, '锚点摘录'),
+      quote: trimmed(item.quote, '批注原文'),
       observation,
       promptQuestion,
       ...compact({ lineRange: item.lineRange }),
@@ -340,7 +345,7 @@ export function buildStudioSummaryMarkdown(project: StudioProject): string {
     `- 阶段：${STAGE_LABELS[project.stage] ?? project.stage} · 已保存 ${project.drafts.length} 版 · 独立创作，不计入复习考核`,
     `- 目标：${project.brief.goal}`,
     project.spine ? `- **已定主干**：${project.spine.thesisOrGoal}` : '',
-    latest?.annotations.length ? `- 最近一层红笔（${LAYER_LABELS[latest.critiqueLayer ?? 'macro']}）：${latest.annotations.length} 处锚点` : '',
+    latest?.annotations.length ? `- 最近一轮红笔批注（${LAYER_LABELS[latest.critiqueLayer ?? 'macro']}）：${latest.annotations.length} 处` : '',
   ]
     .filter(Boolean)
     .join('\n');
@@ -412,9 +417,9 @@ export function parseStudioProject(value: unknown): StudioProject {
       annotations: list(d.annotations).map(note => {
         const n = record(note);
         return {
-          id: text(n.id, '锚点标识'),
+          id: text(n.id, '批注编号'),
           layer: choice(n.layer, critiqueLayers, '批注层级'),
-          quote: text(n.quote, '锚点摘录'),
+          quote: text(n.quote, '批注原文'),
           observation: text(n.observation, '诊断观察'),
           promptQuestion: text(n.promptQuestion, '精修追问'),
         };

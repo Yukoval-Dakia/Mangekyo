@@ -104,7 +104,7 @@ it(
           topic: '导数单调性大卷',
           date: day,
           minutes: 30,
-          writeOffSummary: expect.stringContaining('已核销今日校内作业「导数单调性大卷」（30 分钟）'),
+          writeOffSummary: expect.stringContaining('已记录今日校内作业「导数单调性大卷」（30 分钟）'),
           unstuckTrigger: {
             spoilerProtected: true,
             sentence: expect.stringContaining('先核对定义域端点'),
@@ -191,7 +191,8 @@ it(
         items: [],
       });
       expect(extras.homeworkTriage.activeSchoolwork).toEqual([{ id: hwRes.data.ruleId, rev: 1, topic: '导数单调性大卷', minutes: 30 }]);
-      expect(extras.schoolStorm).toMatchObject({ id: stormRes.data.ruleId, rev: 1, kind: 'storm', severity: 'missed_class', date: day, until: '2026-12-08' });
+      expect(extras.schoolStorm).toMatchObject({ id: stormRes.data.ruleId, rev: 1,
+        kind: 'storm', severity: 'missed_class', date: day, until: '2026-12-08' });
 
       expect(await invoke({ action: 'reconcile_schoolwork', topic: '   ' }, 3)).toMatchObject({ ok: false, code: 'invalid_args' });
       expect(await invoke({ action: 'report_overload', sentence: '   ' }, 4)).toMatchObject({ ok: false, code: 'invalid_args' });
