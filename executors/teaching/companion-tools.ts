@@ -606,13 +606,13 @@ export function planCompanionTurn(
     signals: { ...craftSignals, restraintBudget: budget }, hasWorkspace: Boolean(workspace), toolsOpen, progressiveSkillTools,
   });
   const hasPresentation = Boolean(deps.learningTools?.definitions.mount_artifact || workspace?.presentationTool);
-  const useMkx = deps.mkxCanary && workspace?.presentationOnly && hasPresentation && chat && !deps.classroomChat &&
+  const useMkx = deps.mkxCanary && (unified || workspace) && chat && !deps.classroomChat &&
     !probe && budget?.hintRung !== 1 && !inferred.sealedAssessment && deps.provider.visualMode !== 'simple';
   const visualNote = useMkx ? undefined : companionVisualModeGuidance(deps.provider.visualMode);
   const guidance = useMkx ? companionText('mkx') : companionGenerativeUiGuidance;
   const visualMsgs = deps.provider.visualMode === 'simple'
     ? (visualNote ? [sys(visualNote)] : [])
-    : [...(hasPresentation ? [sys(guidance)] : []), ...(visualNote ? [sys(visualNote)] : [])];
+    : [...(useMkx || hasPresentation ? [sys(guidance)] : []), ...(visualNote ? [sys(visualNote)] : [])];
   const systemMessages: AgentTurnMessage[] = [
     sys(staticHead, 'static'),
     ...(dynamicCraft ? [sys(dynamicCraft, 'dynamic')] : []),
@@ -670,5 +670,5 @@ export function planCompanionTurn(
     ...(deps.classroomEvidence ? [usr(deps.classroomEvidence)] : []),
     usr(question),
   ];
-  return { messages, budget, quiet, probe } as const;
+  return { messages, budget, quiet, probe, useMkx: Boolean(useMkx) } as const;
 }

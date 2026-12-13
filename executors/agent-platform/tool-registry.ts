@@ -371,6 +371,7 @@ export class ToolRegistry {
   }
 
   register<TArgs>(spec: ToolSpec<TArgs>): this { this.specs.set(spec.name, spec); return this; }
+  unregister(name: string): boolean { return this.specs.delete(name); }
   get(name: string): ToolSpec<any> | undefined { return this.specs.get(name); }
   has(name: string): boolean { return this.specs.has(name); }
   discoverableSpecs(): ToolSpec<any>[] { return [...this.specs.values()].filter(s => s.discoverable === true); }

@@ -189,12 +189,15 @@ function semantic(value: string, reject: () => void) {
   return /white|#f|255/i.test(value) ? 'var(--surface)' : 'var(--on-surface)';
 }
 function themeStyle(css: string, reject: () => void) {
-  return css.replace(/(^|[;{])(\s*(?:background(?:-color)?|color|stroke|fill)\s*:\s*)([^;{}!]+)/gi,
+  return css.replace(/(^|[;{])(\s*(?:background(?:-color)?|color|stroke|fill|stop-color)\s*:\s*)([^;{}!]+)/gi,
     (_, delimiter, property, value) => delimiter + property + semantic(value, reject));
 }
+// Consume embedded styles with their container so mask-local CSS stays literal too.
+const paintTags = new RegExp(`(<style\\b[^>]*>)([\\s\\S]*?)(</style>)|${tags.source}`, 'gi');
 function themeMarkup(markup: string, reject: () => void) {
   let maskDepth = 0;
-  return markup.replace(tags, (raw, name) => {
+  return markup.replace(paintTags, (raw, start, css, end, name) => {
+    if (start) return maskDepth ? raw : start + themeStyle(css, reject) + end;
     if (!name) return raw;
     const tag = name.toLowerCase();
     if (tag === 'mask') {
@@ -210,7 +213,7 @@ function themeMarkup(markup: string, reject: () => void) {
         if (!/^(fill|stroke|color|stop-color)$/i.test(key)) return attr;
         return attr.replace(value, () => semantic(value, reject));
       });
-  }).replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_, start, css, end) => start + themeStyle(css, reject) + end);
+  });
 }
 
 function lintCanvas(

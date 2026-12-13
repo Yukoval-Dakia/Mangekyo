@@ -15,6 +15,15 @@ describe('micro-canvas-kit', () => {
     expect(hasForbiddenCanvasCode(MICRO_CANVAS_KIT_CSS)).toBe(false);
   });
 
+  it('MAN-277 seeds theme ink without overriding authored SVG paints or luminance masks', () => {
+    expect(MICRO_CANVAS_KIT_CSS).toContain(':where(svg:not([color])) { color: var(--on-surface, #181c19); }');
+    expect(MICRO_CANVAS_KIT_CSS).toContain(':where(svg:not([fill])) { fill: currentColor; }');
+    expect(MICRO_CANVAS_KIT_CSS).toContain(':where(svg svg:not([fill])) { fill: inherit; }');
+    expect(MICRO_CANVAS_KIT_CSS).toContain(':where(svg text:not([fill]), svg tspan:not([fill])) { fill: inherit; }');
+    expect(MICRO_CANVAS_KIT_CSS).toContain(':where(svg mask:not([fill])) { fill: initial; }');
+    expect(MICRO_CANVAS_KIT_CSS).not.toMatch(/svg line|svg polyline/);
+  });
+
   it('documents neutral GenUI capabilities and security boundaries without external URLs', () => {
     expect(GENUI_CAPABILITY_REFERENCE).toContain('InteractiveArtifactV2');
     expect(GENUI_CAPABILITY_REFERENCE).toContain('micro_canvas');

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { buildCompanionTurnMessages } from './companion-tools.ts';
 import { runCompanionTurn, type TeachingActivity } from './index.ts';
 import { createLearningTurnAdapter as createLearningTurn, learningHostDefinitions } from './learning-tools.ts';
@@ -115,7 +115,12 @@ it('exposes mount_artifact as resident and suppresses prepare/guarded companion 
   }
 });
 
-it.each([true, false])('keeps pure mount_artifact and denies workspace & @calc with mkx=%s', async mkxCanary => {
+it.each([
+  { flag: '1', override: false, enabled: false }, { flag: '0', override: true, enabled: true },
+  { flag: '1', override: undefined, enabled: true }, { flag: '0', override: undefined, enabled: false },
+])('keeps pure mount_artifact and denies workspace & @calc with mkx=$enabled ($flag, $override)', async ({ flag, override, enabled }) => {
+  vi.stubEnv('MANGEKYO_COMPANION_MKX', flag);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
   const presentationTool = {
     type: 'function' as const,
     function: {
@@ -128,8 +133,8 @@ it.each([true, false])('keeps pure mount_artifact and denies workspace & @calc w
   const toolReplies: Record<string, unknown>[] = [];
   mockChat((body, round) => {
     const names = body.tools.map(t => t.function.name);
-    expect(body.messages.some(m => m.role === 'system' && m.content.includes('```mkx'))).toBe(mkxCanary);
-    expect(names).toContain('mount_artifact');
+    expect(body.messages.some(m => m.role === 'system' && m.content.includes('```mkx'))).toBe(enabled);
+    expect(names.includes('mount_artifact')).toBe(round === 0);
     expect(names).not.toContain('search_workspace');
     expect(names).not.toContain('read_workspace');
     expect(names).not.toContain('save_page');
@@ -149,7 +154,7 @@ it.each([true, false])('keeps pure mount_artifact and denies workspace & @calc w
   const basePorts = stubCompanionPorts();
   const feedback = await executeCompanionTurn(
     {
-      mkxCanary,
+      ...(override !== undefined && { mkxCanary: override }),
       slotKey: 'slot-pure',
       slotType: 'reply',
       submission: {
