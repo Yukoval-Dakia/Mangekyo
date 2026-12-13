@@ -31,7 +31,7 @@ export const MATERIALS_TABS: readonly MaterialsSurfaceTabMeta[] = [
 const TAB_ALIASES: Readonly<Record<string, CanonicalTabId>> = {
   bundle: 'graph', concepts: 'graph',
   papers: 'papers', bank: 'papers', iqdb: 'papers',
-  textbooks: 'textbooks', originals: 'textbooks',
+  textbooks: 'textbooks', originals: 'textbooks', intake: 'textbooks',
   memorize: 'memorize', graph: 'graph',
 };
 
@@ -59,7 +59,8 @@ export function writeMaterialsTabToUrl(tab: MaterialsAnyTabId, mode: 'replace' |
 function TabIcon({ tab }: { readonly tab: CanonicalTabId }) {
   if (tab === 'graph') {
     return (
-      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
+        strokeLinecap="round" strokeLinejoin="round">
         <circle cx="6" cy="12" r="2.5" /><circle cx="18" cy="6.5" r="2.5" /><circle cx="18" cy="17.5" r="2.5" />
         <path d="M8.3 10.9 15.7 7.6M8.3 13.1l7.4 3.3" />
       </svg>

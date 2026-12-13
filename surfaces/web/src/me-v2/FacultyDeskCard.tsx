@@ -36,7 +36,7 @@ const PLAYBOOK_META: Readonly<Record<string, { label: string; tone: ChipTone }>>
 function draftExcerpt(detail: DraftDetail): string {
   const raw = detail.page.summary?.trim()
     || (detail.page.blocks ?? []).map(b => b.content ?? b.markdown ?? b.text ?? '').filter(Boolean).join(' ').trim();
-  return raw ? `${raw.slice(0, 140)}${raw.length > 140 ? '…' : ''}` : '草稿正文待复查确认后自动收录至个人教材。';
+  return raw ? `${raw.slice(0, 140)}${raw.length > 140 ? '…' : ''}` : '草稿复查通过后，会自动加入你的教材。';
 }
 
 function liftCaption(entry: PlaybookEntry): string {
@@ -204,7 +204,7 @@ export function FacultyDeskCard() {
         })}
       </DeskSection>
 
-      <DeskSection label="盲审草稿架" count={visibleDrafts.length} empty="当前没有待复查的盲审草稿。">
+      <DeskSection label="教研团备课草稿" count={visibleDrafts.length} empty="暂时没有需要你查看的备课草稿。">
         {visibleDrafts.map(item => (
           <DeskRow
             key={item.id} callout title={item.title} sub={item.status}
@@ -225,8 +225,8 @@ export function FacultyDeskCard() {
                 await api(path, { method: 'POST', body: { requestId: requestId() } });
                 if (preview?.id === item.id) setPreview(null);
                 drafts.reload();
-                return '已提交盲审复查，通过后自动收录教材。';
-              })}>{busyKey === `retry:${item.id}` ? '复查中…' : '采纳复查'}</Button>
+                return '已请教研团复查草稿，通过后会自动加入你的教材。';
+              })}>{busyKey === `retry:${item.id}` ? '复查中…' : '请教研团复查'}</Button>
               <Button size="sm" variant="text" disabled={busy} onClick={() => {
                 if (preview?.id === item.id) setPreview(null);
                 setDismissed(prev => [...prev, item.id]);

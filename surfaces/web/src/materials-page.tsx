@@ -123,7 +123,8 @@ function TextbooksAndNotesPanel({
     <div className="mv2-stack">
       <section aria-label="活教材架">
         <Suspense fallback={<LoadingIndicator label="正在打开教材…" />}>
-          <StudioTextbooks editor={false} embedded openAccess={() => (onOpenTextbookAccess ? onOpenTextbookAccess() : onNavigate('/textbooks/page'))} />
+          <StudioTextbooks editor={false} embedded
+            openAccess={() => (onOpenTextbookAccess ? onOpenTextbookAccess() : onNavigate('/textbooks/page'))} />
         </Suspense>
       </section>
       <Disclosure key={expandOriginals ? 'originals-open' : 'originals-fold'} variant="card" defaultOpen={expandOriginals}
@@ -147,20 +148,16 @@ export function MaterialsPage({
   settings?: Settings | undefined;
 }) {
   const handleGraphCite = useCallback((node: KnowledgeGraphNode) => onCiteToCompanion?.(formatGraphCitation(node)), [onCiteToCompanion]);
-  const handleBankCite = useCallback(async (payload: CompanionCitationPayload) => { onCiteToCompanion?.(formatBankCitation(payload)); }, [onCiteToCompanion],
-  );
+  const handleBankCite = useCallback(async (payload: CompanionCitationPayload) => {
+    onCiteToCompanion?.(formatBankCitation(payload));
+  }, [onCiteToCompanion]);
   const handleSelectQuestion = (id: string) => onNavigate(`/materials/records/${encodeURIComponent(id)}`);
   const [search, setSearch] = useState(() => new URLSearchParams(typeof location === 'undefined' ? '' : location.search));
-  const [expandOriginals, setExpandOriginals] = useState(() =>
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'originals',
-  );
+  const tab = search.get('tab');
+  const expandOriginals = tab === 'originals' || tab === 'intake';
 
   useEffect(() => {
-    const syncSearch = () => {
-      const params = new URLSearchParams(window.location.search);
-      setSearch(params);
-      if (params.get('tab') === 'originals') setExpandOriginals(true);
-    };
+    const syncSearch = () => setSearch(new URLSearchParams(window.location.search));
     window.addEventListener('popstate', syncSearch);
     return () => window.removeEventListener('popstate', syncSearch);
   }, []);
@@ -172,7 +169,7 @@ export function MaterialsPage({
       renderGraph={() => (
         <KnowledgeGraphView settings={settings} materials={materials} onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial}
           onSelectQuestion={handleSelectQuestion} onCiteToCompanion={handleGraphCite}
-          initialMode={(search.get('tab') ?? search.get('view')) === 'graph' ? 'graph' : 'list'}
+          initialMode={(tab ?? search.get('view')) === 'graph' ? 'graph' : 'list'}
           focusNodeId={search.get('focus') ?? search.get('concept')} />
       )}
       renderTextbooks={() => (

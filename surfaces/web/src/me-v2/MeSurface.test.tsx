@@ -79,6 +79,7 @@ describe('MeSurface 三栏信息架构（MAN-80）', () => {
     const view = await mountComponent(meSurface('goals'));
     const text = view.container.textContent ?? '';
     expect(text).toContain('教研团工作台');
+    expect(text).toContain('到「学情进展」可以查看掌握情况');
     expect(text).toContain('学习节奏与备考安排');
     expect(text).not.toContain('教研团自动节奏');
     expect(text.indexOf('教研团工作台')).toBeLessThan(text.indexOf('当前学习目标'));

@@ -6,9 +6,10 @@ import type {
 } from '@mangekyo/kernel';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2, type FormalCriterionOutcomeLike } from './evidence-slice-v2.ts';
 import {
-  arr, clip, DAY_MS, extractReleaseCriteriaByItem, formatErrorStageLabel, num, parseCriterionMeta,
+  arr, clip, DAY_MS, extractReleaseCriteriaByItem, num, parseCriterionMeta,
   parseScoreText, parseTickOrZero, rec, str, summarizeCriteriaScore, ULID_RE,
 } from './mastery.ts';
+import { attemptHref, collectMisconceptions } from './record-flow-mistakes.ts';
 
 export { formatErrorStageLabel } from './mastery.ts';
 
@@ -92,8 +93,13 @@ export type RawFlowFact = {
   readonly id: string; readonly type: string; readonly rev: number; readonly author: string;
   readonly createdTick: string; readonly data: unknown; readonly purpose?: readonly string[];
 };
-export type RawFlowDerivation = { readonly id: string; readonly slotType: string; readonly slotKey: string; readonly value: unknown; readonly manifest?: unknown; readonly effectiveTick?: string };
-export type IndexedAssessmentCriterion = FormalCriterionOutcomeLike & { readonly interaction?: NonNullable<CriterionObservationV2['interaction']> };
+export type RawFlowDerivation = {
+  readonly id: string; readonly slotType: string; readonly slotKey: string;
+  readonly value: unknown; readonly manifest?: unknown; readonly effectiveTick?: string
+};
+export type IndexedAssessmentCriterion = FormalCriterionOutcomeLike & {
+  readonly interaction?: NonNullable<CriterionObservationV2['interaction']>
+};
 export type CrisisScope = { readonly turnIds: ReadonlySet<string>; readonly sessionIds: ReadonlySet<string> };
 export type BasisFactMeta = { readonly title?: string; readonly kind?: string };
 export type SingleConceptFaultWitness = {
@@ -102,14 +108,22 @@ export type SingleConceptFaultWitness = {
   readonly occurredAt: string;
 };
 
-type IndexedNeighbor = { readonly targetId: string; readonly relation: string; readonly direction: 'in' | 'out'; readonly edgeFactId?: string };
+type IndexedNeighbor = {
+  readonly targetId: string; readonly relation: string; readonly direction: 'in' | 'out'; readonly edgeFactId?: string
+};
 type IndexedAssessment = {
   readonly verdict?: string; readonly errorStage?: string; readonly scoreText?: string; readonly assessedAt?: string;
   readonly hasFormalOutcomes?: boolean; readonly criteria?: readonly IndexedAssessmentCriterion[];
   readonly projectedCriteria?: readonly CriterionObservationV2[];
 };
-type IndexedFeedback = { readonly turnId: string; readonly message: string; readonly referencedIds: readonly string[]; readonly writtenIds: readonly string[]; readonly isCrisis?: boolean };
-type IndexedProvenanceLink = { readonly targetId: string; readonly rev?: number; readonly relation?: string; readonly excerpt?: string; readonly edgeFactId?: string };
+type IndexedFeedback = {
+  readonly turnId: string; readonly message: string; readonly referencedIds: readonly string[];
+  readonly writtenIds: readonly string[]; readonly isCrisis?: boolean
+};
+type IndexedProvenanceLink = {
+  readonly targetId: string; readonly rev?: number; readonly relation?: string;
+  readonly excerpt?: string; readonly edgeFactId?: string
+};
 
 export type FlowGraphSnapshot = {
   readonly unassistedRetries?: ReadonlySet<string>;
@@ -204,7 +218,8 @@ function factKindFrom(type: string, data: Record<string, unknown>): string {
   if ((type === 'content.asset' || type === 'activity.workspaceEntry') && str(data.kind)) return str(data.kind);
   if (type === 'capture.source') {
     const k = str(data.kind);
-    return k === 'external' || typeof data.sourceSelectionId === 'string' || typeof data.connectorId === 'string' || (k !== '' && !CAPTURE_LOCAL_KINDS.has(k))
+    return k === 'external' || typeof data.sourceSelectionId === 'string' || typeof data.connectorId === 'string'
+      || (k !== '' && !CAPTURE_LOCAL_KINDS.has(k))
       ? 'external' : 'material';
   }
   return TYPE_TO_KIND[type] ?? 'record';
@@ -239,7 +254,8 @@ function factUpdatedAt(fact: RawFlowFact): string | null {
 }
 
 function factTags(fact: RawFlowFact): string[] {
-  const out = [...new Set(arr(rec(fact.data).tags).map(item => (typeof item === 'string' ? str(item) : str(rec(item).term))).filter(Boolean))];
+  const out = [...new Set(arr(rec(fact.data).tags)
+    .map(item => (typeof item === 'string' ? str(item) : str(rec(item).term))).filter(Boolean))];
   const subj = factSubject(fact);
   if (subj && !out.includes(subj)) out.push(subj);
   return out;
@@ -320,14 +336,16 @@ export function memoryGraphNeighbors(snapshot: FlowGraphSnapshot, id: string) {
         return targetId ? [{ targetId, relation: 'contains_question', direction: 'out' as const }] : [];
       }) : [];
   const marks = [...snapshot.factsById.values()]
-    .filter(f => f.type === 'learner.studyMark' && !rec(f.data).withdrawn && id === (rec(f.data).attemptId ?? rec(f.data).materialId ?? rec(f.data).paperId))
+    .filter(f => f.type === 'learner.studyMark' && !rec(f.data).withdrawn
+      && id === (rec(f.data).attemptId ?? rec(f.data).materialId ?? rec(f.data).paperId))
     .slice(0, 8)
     .map(mark => ({ targetId: mark.id, relation: 'study_mark', direction: 'out' as const, sourceId: mark.id }));
   const neighbors: IndexedNeighbor[] = [...frozenQuestions, ...(snapshot.neighborsById.get(id) ?? [])];
   return [
     ...neighbors.map(n => ({
       ...n,
-      sourceId: n.edgeFactId ?? (n.relation === 'attempt_of' || n.relation === 'contains_question' ? (n.direction === 'out' ? id : n.targetId) : null),
+      sourceId: n.edgeFactId ?? (n.relation === 'attempt_of' || n.relation === 'contains_question'
+        ? (n.direction === 'out' ? id : n.targetId) : null),
     })),
     ...marks,
   ];
@@ -530,13 +548,18 @@ function createFlowIndex(facts: readonly RawFlowFact[]): FlowIndexState {
 
 function linkProvenance(
   state: FlowIndexState, childId: string, parentId: string,
-  meta?: { readonly rev?: number; readonly upstreamRelation?: string; readonly derivedRelation?: string; readonly excerpt?: string; readonly edgeFactId?: string },
+  meta?: {
+    readonly rev?: number; readonly upstreamRelation?: string; readonly derivedRelation?: string;
+    readonly excerpt?: string; readonly edgeFactId?: string
+  },
 ): void {
   if (!childId || !parentId || childId === parentId) return;
   const shared = { ...(meta?.excerpt ? { excerpt: meta.excerpt } : {}), ...(meta?.edgeFactId ? { edgeFactId: meta.edgeFactId } : {}) };
   const up = { targetId: parentId, ...(meta?.rev !== undefined ? { rev: meta.rev } : {}), ...shared };
   addToMap(state.upstreamById, childId, meta?.upstreamRelation ? { ...up, relation: meta.upstreamRelation } : up);
-  addToMap(state.downstreamById, parentId, { targetId: childId, ...(meta?.derivedRelation ? { relation: meta.derivedRelation } : {}), ...shared });
+  addToMap(state.downstreamById, parentId, {
+    targetId: childId, ...(meta?.derivedRelation ? { relation: meta.derivedRelation } : {}), ...shared
+  });
 }
 
 function indexTeachingFeedback(state: FlowIndexState, deriv: RawFlowDerivation, val: Record<string, unknown>): void {
@@ -547,7 +570,8 @@ function indexTeachingFeedback(state: FlowIndexState, deriv: RawFlowDerivation, 
   const refs = new Set<string>();
   extractRefIdsFromValue(deriv.manifest, refs);
   extractRefIdsFromValue(val, refs);
-  const writtenIds = new Set<string>(arr(val.writes).map(w => str(rec(w).id) || str(rec(rec(w).ref).id)).filter(id => id && id !== deriv.slotKey));
+  const writtenIds = new Set<string>(arr(val.writes)
+    .map(w => str(rec(w).id) || str(rec(rec(w).ref).id)).filter(id => id && id !== deriv.slotKey));
   state.feedbackByTurnId.set(deriv.slotKey, {
     turnId: deriv.slotKey, message: clip(str(val.message) || str(val.rationale), 180),
     referencedIds: [...refs], writtenIds: [...writtenIds],
@@ -624,7 +648,9 @@ function groupFormalOutcomes(val: Record<string, unknown>, rawOutcomes: readonly
 function settleFormalGroups(state: FlowIndexState, attemptId: string, grouped: Map<string, FormalOutcomeBucket>): void {
   const attemptData = rec(state.factsById.get(attemptId)?.data);
   const attemptPaperId = str(attemptData.paperId);
-  const releaseCriteriaByItem = extractReleaseCriteriaByItem(rec((attemptPaperId ? state.factsById.get(attemptPaperId)?.data : undefined) ?? attemptData.paper));
+  const releaseCriteriaByItem = extractReleaseCriteriaByItem(
+    rec((attemptPaperId ? state.factsById.get(attemptPaperId)?.data : undefined) ?? attemptData.paper)
+  );
   for (const [itemId, bucket] of grouped) {
     const key = `${attemptId}:${itemId}`;
     const prior = state.assessmentsByKey.get(key);
@@ -671,7 +697,8 @@ function indexFlowDerivations(state: FlowIndexState, derivations: readonly RawFl
     if (['unknown', 'error', 'failed', 'rejected'].includes(envelopeKind)) continue;
     const val = envelopeKind === 'value' && rawVal.value !== null && typeof rawVal.value === 'object' && !Array.isArray(rawVal.value)
       ? rec(rawVal.value) : rawVal;
-    if (deriv.slotType === 'predict.forecast' || deriv.slotType === 'learner.cognition') indexCognitionDerivation(val, deriv, state.rankedMastery);
+    if (deriv.slotType === 'predict.forecast' || deriv.slotType === 'learner.cognition')
+      indexCognitionDerivation(val, deriv, state.rankedMastery);
     else if (deriv.slotType === 'activity.teachingFeedback') indexTeachingFeedback(state, deriv, val);
     else if (deriv.slotType === 'activity.workbookRubricAssessment') indexRubricAssessment(state, val);
     else if (deriv.slotType === 'activity.workbookFormalAssessment') indexFormalAssessment(state, val);
@@ -683,7 +710,8 @@ function indexAppealGrades(state: FlowIndexState, facts: readonly RawFlowFact[])
     if (fact.type !== workbookAppealGradeType) continue;
     const grade = workbookAppealGrade(fact.data);
     const attempt = state.factsById.get(grade.attemptId);
-    if (attempt?.type !== 'activity.workbookAttempt' || attempt.rev !== grade.attemptRev || rec(attempt.data).paperId !== grade.paperId) continue;
+    if (attempt?.type !== 'activity.workbookAttempt' || attempt.rev !== grade.attemptRev
+      || rec(attempt.data).paperId !== grade.paperId) continue;
     state.assessmentsByKey.set(`${grade.attemptId}:${grade.itemId}`, {
       verdict: grade.verdict, assessedAt: grade.resolvedAt, hasFormalOutcomes: true,
       ...(grade.score ? { scoreText: `${grade.score.earned}/${grade.score.maximum}` } : {}),
@@ -719,7 +747,9 @@ function indexWorkbookPaperFact(state: FlowIndexState, fact: RawFlowFact, data: 
     if (sourceQId) {
       addToMap(state.paperIdsByQuestion, sourceQId, fact.id);
       addNeighbor(state.neighborsById, fact.id, sourceQId, 'contains_question');
-      linkProvenance(state, fact.id, sourceQId, { ...(sourceQRev !== null ? { rev: sourceQRev } : {}), upstreamRelation: '源于源题', derivedRelation: '派生试卷' });
+      linkProvenance(state, fact.id, sourceQId, {
+        ...(sourceQRev !== null ? { rev: sourceQRev } : {}), upstreamRelation: '源于源题', derivedRelation: '派生试卷'
+      });
     }
     for (const rawCid of arr(q.conceptIds)) {
       const cid = str(rawCid);
@@ -804,7 +834,9 @@ function indexMemoryAssertionFact(state: FlowIndexState, fact: RawFlowFact, data
   for (const refId of refs) addToMap(state.assertionsByRef, refId, fact);
 }
 
-function indexStudyTurnFact(state: FlowIndexState, fact: RawFlowFact, data: Record<string, unknown>, crisisSessionIds: ReadonlySet<string>): void {
+function indexStudyTurnFact(
+  state: FlowIndexState, fact: RawFlowFact, data: Record<string, unknown>, crisisSessionIds: ReadonlySet<string>
+): void {
   const fb = state.feedbackByTurnId.get(fact.id);
   if (fb?.isCrisis || crisisSessionIds.has(str(data.sessionId) || fact.id)) return;
   const refs = new Set<string>([
@@ -869,9 +901,6 @@ function* attemptItems(data: Record<string, unknown>, paper?: unknown) {
     if (itemId) yield { itemId, feedback, question: questions.get(itemId) };
   }
 }
-
-const attemptHref = (paperId: string, attemptId: string, itemId: string) =>
-  paperId ? `/papers/${paperId}?attempt=${attemptId}#${itemId}` : `/materials/records/${attemptId}`;
 
 type AttemptItem = {
   attempt: RecordFlowAttempt;
@@ -973,55 +1002,6 @@ function collectAttempts(target: RawFlowFact, relatedIds: ReadonlySet<string>, s
   return summarizeAttempts([...items.values()]);
 }
 
-function assertionEvidence(evidence: unknown, snap: FlowGraphSnapshot, coveredAttemptItems: Set<string>) {
-  let supportCount = 0;
-  let contradictCount = 0;
-  let evidenceHref: string | undefined;
-  let errorStage: string | undefined;
-  for (const raw of arr(evidence)) {
-    const ev = rec(raw);
-    const direction = str(ev.direction);
-    if (direction === 'support') supportCount += 1;
-    else if (direction === 'contradict') contradictCount += 1;
-    const id = str(ev.id);
-    const itemId = str(ev.itemId);
-    if (!id || !itemId) continue;
-    const key = `${id}:${itemId}`;
-    coveredAttemptItems.add(key);
-    errorStage ??= snap.assessmentsByKey.get(key)?.errorStage;
-    evidenceHref ??= attemptHref(str(rec(snap.factsById.get(id)?.data).paperId), id, itemId);
-  }
-  const status = supportCount > contradictCount ? 'active' : contradictCount > 0 ? 'contested' : 'needs_review';
-  return { ...(errorStage ? { errorStage } : {}), status, supportCount, contradictCount, ...(evidenceHref ? { evidenceHref } : {}) };
-}
-
-function collectMisconceptions(
-  relatedIds: ReadonlySet<string>, attempts: readonly RecordFlowAttempt[], snap: FlowGraphSnapshot,
-): RecordFlowMisconception[] {
-  const out: RecordFlowMisconception[] = [];
-  const seenAssertions = new Set<string>();
-  const coveredAttemptItems = new Set<string>();
-  for (const fact of relatedFacts(relatedIds, snap.assertionsByRef)) {
-    if (seenAssertions.has(fact.id)) continue;
-    seenAssertions.add(fact.id);
-    const data = rec(fact.data);
-    const summary = clip(str(data.text), 200);
-    if (summary) out.push({ id: fact.id, summary, ...assertionEvidence(data.evidence, snap, coveredAttemptItems) });
-  }
-  for (const attempt of attempts) {
-    const key = `${attempt.attemptId}:${attempt.itemId}`;
-    if (!attempt.errorStage || attempt.verdict === 'correct' || coveredAttemptItems.has(key)) continue;
-    const label = formatErrorStageLabel(attempt.errorStage);
-    if (label === null) continue;
-    coveredAttemptItems.add(key);
-    out.push({
-      id: `error:${key}`, summary: `${attempt.paperTitle}（题 ${attempt.itemId}）出现${label}阶段错因`,
-      errorStage: attempt.errorStage, status: 'observed', supportCount: 1, contradictCount: 0, evidenceHref: attempt.href,
-    });
-  }
-  return out.slice(0, 12);
-}
-
 function collectDiscussions(relatedIds: ReadonlySet<string>, snap: FlowGraphSnapshot): RecordFlowDiscussion[] {
   const bySession = new Map<string, { turn: RawFlowFact; tick: bigint }>();
   for (const turn of relatedFacts(relatedIds, snap.turnsByRef)) {
@@ -1055,8 +1035,12 @@ function buildNextActions(
   else if (misconceptions[0]?.evidenceHref) actions.push({ kind: 'review_mistake', label: '回看错因证据', href: misconceptions[0].evidenceHref });
 
   const directPaperId = identity.kind === 'paper' ? identity.id
-    : snap.paperIdsByMaterial.get(identity.id)?.[0] ?? snap.paperIdsByQuestion.get(identity.id)?.[0] ?? neighbors.find(n => n.kind === 'paper')?.id;
-  actions.push({ kind: 'practice', label: directPaperId ? '去做关联练习' : '发起针对练习', href: directPaperId ? `/papers/${directPaperId}` : `/papers?focus=${identity.id}` });
+    : snap.paperIdsByMaterial.get(identity.id)?.[0] ?? snap.paperIdsByQuestion.get(identity.id)?.[0]
+      ?? neighbors.find(n => n.kind === 'paper')?.id;
+  actions.push({
+    kind: 'practice', label: directPaperId ? '去做关联练习' : '发起针对练习',
+    href: directPaperId ? `/papers/${directPaperId}` : `/papers?focus=${identity.id}`
+  });
 
   const companionHref = identity.kind === 'material' ? `/companion?material=${identity.id}`
     : identity.kind === 'attempt' ? `/companion?record=attempt&id=${identity.id}&rev=${identity.rev}`
@@ -1131,7 +1115,10 @@ function collectGraphNeighbors(targetId: string, snap: FlowGraphSnapshot): Recor
     const other = snap.factsById.get(edge.targetId);
     const sig = `${edge.targetId}:${edge.relation}:${edge.direction}`;
     if (!other || isCrisisStudyTurn(other, snap) || neighborMap.has(sig)) continue;
-    neighborMap.set(sig, { id: other.id, title: factTitle(other), kind: factKind(other), relation: edge.relation, direction: edge.direction, href: recordHref(other, snap.factsById) });
+    neighborMap.set(sig, {
+      id: other.id, title: factTitle(other), kind: factKind(other), relation: edge.relation,
+      direction: edge.direction, href: recordHref(other, snap.factsById)
+    });
   }
   return [...neighborMap.values()].slice(0, 24);
 }
@@ -1170,7 +1157,7 @@ function projectEvidence(targetId: string, snap: FlowGraphSnapshot) {
     ...(subject ? { subject } : {}), updatedAt: factUpdatedAt(target), author: target.author || 'unknown',
   };
   for (const a of attempts) relatedIds.add(a.attemptId);
-  const misconceptions = collectMisconceptions(relatedIds, context.unresolved, snap);
+  const misconceptions = collectMisconceptions(relatedFacts(relatedIds, snap.assertionsByRef), context.unresolved, snap);
   const mastery = snap.masteryByConcept?.get(targetId) ?? UNKNOWN_MASTERY;
   return {
     target, identity, mastery, misconceptions, attempts, discussions: collectDiscussions(relatedIds, snap),
@@ -1213,7 +1200,10 @@ export function summarizeRecordFlowForList(ids: readonly string[], snap: FlowGra
 
 function sliceAgentFlow(
   flow: Omit<RecordFlowView, 'nextActions' | 'derived'>,
-  caps: { readonly misconceptions: number; readonly attempts: number; readonly neighbors: number; readonly discussions: number; readonly provenance: number },
+  caps: {
+    readonly misconceptions: number; readonly attempts: number; readonly neighbors: number;
+    readonly discussions: number; readonly provenance: number
+  },
   snap: FlowGraphSnapshot,
 ): AgentRecordFlow {
   const misconceptions = flow.misconceptions.slice(0, caps.misconceptions);
@@ -1237,7 +1227,9 @@ function sliceAgentFlow(
   const provenanceIds = new Set(provenance.map(p => p.id).filter(id => id !== 'onboarding' && snap.factsById.has(id)));
   for (const id of provenanceIds) ids.add(id);
   for (const id of [flow.identity.id, ...provenanceIds]) addEdges(snap.upstreamById.get(id), provenanceIds);
-  return { mastery: flow.mastery, misconceptions, recentAttempts, graphNeighbors, relatedDiscussions, provenance, witnessFactIds: [...ids] };
+  return {
+    mastery: flow.mastery, misconceptions, recentAttempts, graphNeighbors, relatedDiscussions, provenance, witnessFactIds: [...ids]
+  };
 }
 
 export function agentFlowFromRecord(
@@ -1252,7 +1244,9 @@ export function projectAgentRecordFlow(targetId: string, snap: FlowGraphSnapshot
   return flow && agentFlowFromRecord(flow, snap);
 }
 
-export function projectLearnerModelFlowSignals(focusIds: readonly string[], snap: FlowGraphSnapshot, limit = 3): readonly LearnerModelFlowSignal[] {
+export function projectLearnerModelFlowSignals(
+  focusIds: readonly string[], snap: FlowGraphSnapshot, limit = 3
+): readonly LearnerModelFlowSignal[] {
   const orderedIds = [...new Set(focusIds.filter(id => Boolean(id) && snap.factsById.has(id)))];
   if (orderedIds.length < limit) {
     const seen = new Set(orderedIds);
@@ -1260,7 +1254,9 @@ export function projectLearnerModelFlowSignals(focusIds: readonly string[], snap
       .filter(f => !seen.has(f.id) && CONCEPTUAL_KINDS.has(factKind(f)))
       .flatMap(f => {
         const flow = projectEvidence(f.id, snap);
-        const strength = flow ? flow.misconceptions.length * 18 + flow.attempts.length * 8 + flow.discussions.length * 6 + flow.graphNeighbors.length * 2 : 0;
+        const strength = flow
+          ? flow.misconceptions.length * 18 + flow.attempts.length * 8 + flow.discussions.length * 6 + flow.graphNeighbors.length * 2
+          : 0;
         return strength > 0 ? [{ id: f.id, strength }] : [];
       })
       .sort((a, b) => b.strength - a.strength || a.id.localeCompare(b.id));
@@ -1269,7 +1265,8 @@ export function projectLearnerModelFlowSignals(focusIds: readonly string[], snap
   const signals: LearnerModelFlowSignal[] = [];
   for (const id of orderedIds) {
     const flow = projectEvidence(id, snap);
-    if (!flow || !(flow.misconceptions.length || flow.attempts.length || flow.graphNeighbors.length || flow.discussions.length || flow.provenance.length)) continue;
+    if (!flow || !(flow.misconceptions.length || flow.attempts.length
+      || flow.graphNeighbors.length || flow.discussions.length || flow.provenance.length)) continue;
     signals.push({
       id: flow.identity.id, kind: flow.identity.kind, title: flow.identity.title,
       ...(flow.remediated && { remediated: true }),
@@ -1353,5 +1350,6 @@ export function collectSingleConceptFaultWitnesses(
       });
     }
   }
-  return witnesses.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || a.attemptId.localeCompare(b.attemptId) || a.questionId.localeCompare(b.questionId));
+  return witnesses.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)
+    || a.attemptId.localeCompare(b.attemptId) || a.questionId.localeCompare(b.questionId));
 }

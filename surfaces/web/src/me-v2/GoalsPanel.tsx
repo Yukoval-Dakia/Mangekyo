@@ -6,9 +6,15 @@ import { Banner, Button, Chip, EmptyState, SurfaceCard, type ChipTone } from '..
 import { ReadState, useResource } from '../workspace';
 import type { GoalsPanelProps } from './types';
 
-const STATUS_META: Record<GoalLifecycleStatus, { label: string; tone: ChipTone; actions: readonly { status: GoalLifecycleStatus; label: string }[] }> = {
-  active: { label: '进行中', tone: 'sage', actions: [{ status: 'paused', label: '暂停目标' }, { status: 'completed', label: '标为完成' }, { status: 'exited', label: '退出目标' }] },
-  paused: { label: '已暂停', tone: 'amber', actions: [{ status: 'active', label: '恢复进行' }, { status: 'completed', label: '标为完成' }, { status: 'exited', label: '退出目标' }] },
+const STATUS_META: Record<GoalLifecycleStatus, {
+  label: string; tone: ChipTone; actions: readonly { status: GoalLifecycleStatus; label: string }[];
+}> = {
+  active: { label: '进行中', tone: 'sage', actions: [
+    { status: 'paused', label: '暂停目标' }, { status: 'completed', label: '标为完成' }, { status: 'exited', label: '退出目标' },
+  ] },
+  paused: { label: '已暂停', tone: 'amber', actions: [
+    { status: 'active', label: '恢复进行' }, { status: 'completed', label: '标为完成' }, { status: 'exited', label: '退出目标' },
+  ] },
   completed: { label: '已完成', tone: 'info', actions: [{ status: 'exited', label: '退出目标' }] },
   exited: { label: '已退出', tone: 'danger', actions: [] },
 };
@@ -86,7 +92,7 @@ export function GoalsPanel({ library, onOpenGoalEditor }: GoalsPanelProps) {
           action={onOpenGoalEditor ? <Button variant="tonal" onClick={onOpenGoalEditor}>设定一个近期目标</Button> : undefined}
         />
       ))}
-      {goal && <p className="me-v2-foot">不预测单一考试总分；具体掌握度与错因对账可在「学情与对账」逐项查看原题证据。</p>}
+      {goal && <p className="me-v2-foot">这里不预测单次考试的总分。到「学情进展」可以查看掌握情况，对照原题回顾哪里容易出错。</p>}
     </SurfaceCard>
   );
 }
