@@ -4,6 +4,7 @@ import {
   matchesCaptureReplay, matchesMultiPageCaptureReplay, prepareIntakeCapture, prepareIntakeMultiPageCapture,
 } from './views/intake-operations.ts';
 import { archivedIntake, intakeDocument, learnerNoteText, retainedWithoutExtraction } from './views/intake-document.ts';
+import { projectIntakeMetadata } from './views/intake-view.ts';
 
 const sha = 'a'.repeat(64);
 const photo = (name: string, size: number) => ({ name, mediaType: 'image/png' as const, size, sha256: sha });
@@ -34,11 +35,9 @@ it('parses learnerNote through single and multi-page prepare without altering ne
 });
 
 it('treats a changed note as a different batch and an identical note as a replay', () => {
-  const prior = {
-    id: 'A'.repeat(26), title: '卷', learnerNote: '原话', text: '', characterCount: 0, truncated: false, fullText: null,
-    extraction: retainedWithoutExtraction, intakeStatus: 'failed' as const, original: photo('p1.png', 10), pageCount: 1,
-    retryableVisionPages: [], corrected: false, canRetryVision: false, revision: 1,
-  };
+  const prior = projectIntakeMetadata(
+    { ...baseDoc, purposePreset: 'save_only', learnerNote: '原话' }, { title: '卷', text: '' }, 1, ['storage'],
+  );
   const original = { ...photo('p1.png', 10), size: 10 };
   expect([matchesCaptureReplay(prior, original, '卷', 'image/png', 'local', '原话'),
     matchesCaptureReplay(prior, original, '卷', 'image/png', 'local', '改了'),

@@ -58,6 +58,9 @@ it('upgrades retained originals once and protects private annotations and one-tu
   };
   try {
     const photo = await upload('saved.png', 'image/png', new Uint8Array(intakePng), 'retained-photo');
+    for (const saved of [photo, await intake.metadata(photo.id)]) {
+      expect(saved).toMatchObject({ intakeStatus: 'ready', fullText: null, canRetryVision: false });
+    }
     const enable = (value: IntakeMetadata, expectedRev = value.revision) =>
       api('POST', `/api/materials/${value.id}/enable-learning`, { expectedRev });
     const [first, repeat] = await Promise.all([enable(photo), enable(photo)]);
