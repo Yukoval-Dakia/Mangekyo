@@ -229,7 +229,9 @@ describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real 
 
   it('readTextbookMinefield loads real verified mistakeCrystals and decaying pulse pitfalls from database', async () => {
     await withLearnerDatabase(studioLearner, async db => {
-      const [content, companion] = await Promise.all([studioModule('content'), studioModule('companion')]);
+      const [activity, content, companion] = await Promise.all([
+        studioModule('activity'), studioModule('content'), studioModule('companion'),
+      ]);
       const hooks = createStudioCommandHooks();
       const textbook = openTextbook(db, content, hooks);
       const conceptId = factId(stableId('minefield-concept-1'));
@@ -247,39 +249,51 @@ describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real 
           data: JSON.stringify({ kind: 'concept', title: '动量守恒定律', canonicalName: '动量守恒定律', aliases: [] }),
           purpose: ['storage', 'teaching'], sticky: false, source_derivation_id: null, kind: 'value', author: 'learner', command_id: 'seed', tick: '1', corrects_rev: null,
         });
-        for (const aId of attempts) {
-          await tx.insert('facts', {
-            learner_id: studioLearner, id: aId, type: 'activity.workbookAttempt', current_rev: 1,
-            access_epoch: 0, purpose: ['storage', 'teaching'], sticky: false, retracted_rev: null, created_tick: '1', changed_tick: '1',
-          });
-          await tx.insert('fact_revs', {
-            learner_id: studioLearner, fact_id: aId, rev: 1,
-            data: JSON.stringify({
-              paperId, submittedAt: new Date().toISOString(), feedback: [{ questionId: 'q1', result: 'incorrect' }],
-            }),
-            purpose: ['storage', 'teaching'], sticky: false, source_derivation_id: null, kind: 'value', author: 'learner', command_id: 'seed', tick: '1', corrects_rev: null,
-          });
-        }
-        for (const [note, purpose, itemId] of [
-          ['红笔先画受力图', ['teaching'], 'q1'],
-          ['仅自己可见', ['storage'], 'q1'],
-          ['其他题位', ['teaching'], 'q2'],
-        ] as const) {
-          const id = factId(stableId('minefield-correction', note));
-          await tx.insert('facts', {
-            learner_id: studioLearner, id, type: 'activity.workbookCorrection', current_rev: 1,
-            access_epoch: 0, purpose: [...purpose], sticky: false, retracted_rev: null, created_tick: '2', changed_tick: '2',
-          });
-          await tx.insert('fact_revs', {
-            learner_id: studioLearner, fact_id: id, rev: 1,
-            data: JSON.stringify({
-              paperId, note, attempt: { id: attempts[0], rev: 1 }, itemId, accessEpoch: '0', correctedAt: new Date().toISOString(),
-            }),
-            purpose: [...purpose], sticky: false, source_derivation_id: null, kind: 'value',
-            author: 'learner', command_id: 'seed', tick: '2', corrects_rev: null,
-          });
-        }
       });
+
+      const submittedAt = new Date().toISOString();
+      const handleActivity = studioHost(db).boundHandler([activity], hooks);
+      await handleActivity({
+        type: 'activity.saveWorkbookPaper', purpose: 'storage', requestId: 'minefield-paper-save',
+        input: {
+          id: paperId,
+          data: {
+            title: '动量守恒练习', savedAt: submittedAt,
+            questions: [
+              { id: 'q1', kind: 'exact', prompt: '判断系统动量是否守恒', answers: ['是'], explanation: '看外力' },
+              { id: 'q2', kind: 'exact', prompt: '判断机械能是否守恒', answers: ['否'], explanation: '看非保守力' },
+            ],
+          },
+        },
+      });
+      await handleActivity({
+        type: 'activity.setWorkspaceTeaching', purpose: 'storage', requestId: 'minefield-paper-teach',
+        input: { id: paperId, expectedRev: 1, enabled: true },
+      });
+      for (const [index, aId] of attempts.entries()) {
+        await handleActivity({
+          type: 'activity.submitWorkbookAttempt', purpose: 'storage', requestId: `minefield-att-${index}`,
+          input: { id: aId, data: { paperId, requestId: `minefield-req-${index}`, submittedAt, answers: { q1: '否', q2: '是' } } },
+        });
+        await handleActivity({
+          type: 'activity.setWorkspaceTeaching', purpose: 'storage', requestId: `minefield-att-teach-${index}`,
+          input: { id: aId, expectedRev: 1, enabled: true },
+        });
+      }
+      const firstAttempt = attempts[0]!;
+      const recordRealCorrection = (note: string, itemId: string, purpose?: 'teaching') => {
+        const id = factId(stableId('minefield-correction', note));
+        return handleActivity({
+          type: 'activity.recordWorkbookCorrection', purpose: 'storage', requestId: `corr-${id}`,
+          input: {
+            id, data: { paperId, note, attempt: { id: firstAttempt, rev: 2 }, itemId },
+            ...(purpose ? { purpose } : {}),
+          },
+        }).then(() => id);
+      };
+      await recordRealCorrection('仅自己可见', 'q1');
+      const grantedId = await recordRealCorrection('红笔先画受力图', 'q1');
+      await recordRealCorrection('其他题位', 'q2', 'teaching');
 
       const handleCompanion = studioHost(db).boundHandler([companion], hooks);
       await handleCompanion({
@@ -293,7 +307,7 @@ describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real 
             conceptId,
             patternKey: 'momentum-external-force',
             rule: '列动量守恒前必须先核对系统合外力是否为零。',
-            sourceRefs: attempts.map(id => ({ id, rev: 1, accessEpoch: '0', itemId: 'q1' })),
+            sourceRefs: attempts.map(id => ({ id, rev: 2, accessEpoch: '1', itemId: 'q1' })),
             supersedes: null,
           },
         },
@@ -312,16 +326,31 @@ describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real 
 
       const page = await textbook.get({ learner: studioLearner, id: created.id });
       if (page.kind !== 'textbook') throw new Error('教材读取失败');
-      const sediments = await studioHost(db).snapshot(tx =>
+      const readSediments = () => studioHost(db).snapshot(tx =>
         readElasticSediments(tx, page, { b1: [{ conceptId, state: 'decaying' }] }, new Date().toISOString()),
       );
+      expect((await readSediments()).b1?.filter(entry => entry.kind === 'correction')).toEqual([]);
+      await handleActivity({
+        type: 'activity.setWorkspaceTeaching', purpose: 'storage', requestId: 'grant-corr-01',
+        input: { id: grantedId, expectedRev: 1, enabled: true },
+      });
+      const sediments = await readSediments();
       expect(sediments.b1).toHaveLength(4);
       expect(sediments.b1?.filter(entry => entry.kind === 'correction')).toMatchObject([
-        { text: '红笔先画受力图', anchor: { id: attempts[0], rev: 1 } },
+        { text: '红笔先画受力图', anchor: { id: attempts[0], rev: 2 } },
+      ]);
+      await handleActivity({
+        type: 'activity.setWorkspaceTeaching', purpose: 'storage', requestId: 'revoke-corr-01',
+        input: { id: grantedId, expectedRev: 2, enabled: false },
+      });
+      expect((await readSediments()).b1?.filter(entry => entry.kind === 'correction')).toEqual([]);
+      await recordRealCorrection('显式用于教学订正', 'q1', 'teaching');
+      expect((await readSediments()).b1?.filter(entry => entry.kind === 'correction')).toMatchObject([
+        { text: '显式用于教学订正', anchor: { id: attempts[0], rev: 2 } },
       ]);
       expect(sediments.b1?.[0]).toMatchObject({
         kind: 'mistake', conceptId, text: '列动量守恒前必须先核对系统合外力是否为零。',
-        anchor: { id: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/), rev: 1 },
+        anchor: { id: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/), rev: 2 },
       });
 
       const minefield = await studioHost(db).snapshot(tx =>

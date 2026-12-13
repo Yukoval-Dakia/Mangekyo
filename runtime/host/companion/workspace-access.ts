@@ -12,6 +12,7 @@ import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { sourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
+import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { workbookPresentationType } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
@@ -356,7 +357,8 @@ export function openWorkspaceAccess(
       if (!row) throw requestError(404, '找不到这条学习记录。');
       const checked = validateWorkspaceTeachingRequest({
         row,
-        allowedType: (allowedTypes.has(row.type) && row.type !== assetType) || row.type === workbookPresentationType,
+        allowedType: (allowedTypes.has(row.type) && row.type !== assetType)
+          || row.type === workbookPresentationType || row.type === workbookCorrectionType,
         synthetic: row.type === studyRecordType && syntheticStudyRecords.has(row.id),
         purposes: purposesOf(row.purpose), use, expectedRev, enabled, ...(link ? { link } : {}),
       });

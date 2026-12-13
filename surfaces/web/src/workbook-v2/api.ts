@@ -102,8 +102,15 @@ export const assessRubric = (
     publicSearchQuery?: string;
   },
 ) => post<WorkbookV2Detail>(attemptPath(paperId, attemptId, '/assessments'), body);
-export const markCorrected = (paperId: string, attemptId: string, body: { requestId: string; attemptRev: number; itemId: string; correctedAnswer?: string; note?: string }) =>
-  post<{ id: string; verdict?: string; correctedAnswer?: string | number; note?: string }>(attemptPath(paperId, attemptId, '/corrections'), body);
+export const markCorrected = (
+  paperId: string, attemptId: string,
+  body: {
+    requestId: string; attemptRev: number; itemId: string;
+    correctedAnswer?: string; note?: string; purpose?: 'storage' | 'teaching';
+  },
+) => post<{ id: string; verdict?: string; correctedAnswer?: string | number; note?: string }>(
+  attemptPath(paperId, attemptId, '/corrections'), body,
+);
 
 export const recheckCritique = (
   paperId: string,
