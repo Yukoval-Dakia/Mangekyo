@@ -1,0 +1,215 @@
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
+import { brush, format, numbers, numeric, raw, text, type NodeProps, type Values } from './bindings.ts';
+
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+type Point = Pick<Box, 'x' | 'y'>;
+
+function localPoint(e: PointerEvent<SVGGElement>, box: Box): Point | undefined {
+  const svg = e.currentTarget.ownerSVGElement;
+  if (!svg) return;
+  // Include ancestor transforms, preserveAspectRatio letterboxing, scroll and browser zoom.
+  const matrix = e.currentTarget.getScreenCTM?.();
+  if (matrix && svg.createSVGPoint) {
+    const point = svg.createSVGPoint();
+    point.x = e.clientX;
+    point.y = e.clientY;
+    if (point.matrixTransform) return point.matrixTransform(matrix.inverse());
+  }
+  const rect = svg.getBoundingClientRect();
+  const scale = Math.min(rect.width / box.width, rect.height / box.height);
+  if (!scale) return;
+  return {
+    x: box.x + box.width / 2 + (e.clientX - rect.left - rect.width / 2) / scale,
+    y: box.y + box.height / 2 + (e.clientY - rect.top - rect.height / 2) / scale,
+  };
+}
+
+function track(el: SVGGElement, path: string) {
+  const paths = el.ownerSVGElement?.querySelectorAll<SVGPathElement>('path[data-path]') ?? [];
+  const geometry = Array.from(paths).find(p => p.getAttribute('data-path') === path.replace(/^#/, '')) ??
+    el.querySelector<SVGPathElement>('path[data-track]');
+  const length = geometry?.getTotalLength?.();
+  if (!geometry || !length || !Number.isFinite(length)) return;
+  return (t: number) => geometry.getPointAtLength(length * t);
+}
+
+function nearest(point: Point, at: (t: number) => Point) {
+  let best = 0;
+  let distance = Infinity;
+  function sample(t: number) {
+    if (t < 0 || t > 1) return;
+    const p = at(t);
+    const d = Math.hypot(p.x - point.x, p.y - point.y);
+    if (d < distance) {
+      best = t;
+      distance = d;
+    }
+  }
+  for (let i = 0; i <= 64; i++) sample(i / 64);
+  for (let step = 1 / 128; step >= 1 / 65536; step /= 2) {
+    const t = best;
+    sample(t - step);
+    sample(t + step);
+  }
+  return best;
+}
+
+function clamp(n: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, n));
+}
+
+function detent(n: number, stops: number[], radius: number) {
+  let best: number | undefined;
+  for (const stop of stops) {
+    const d = Math.abs(n - stop);
+    if (d <= radius) {
+      radius = d;
+      best = stop;
+    }
+  }
+  return best;
+}
+
+function bindings({ attrs, children }: NodeProps['node'], vars: Values) {
+  const explicit = raw(attrs.bind ?? attrs.state ?? attrs.target);
+  if (explicit) return explicit.split(/[\s,[\]"']+/).filter(Boolean);
+  const child = children.find(n => n.kind === 'element');
+  const x = raw(attrs.x ?? child?.attrs.cx ?? child?.attrs.x);
+  const y = raw(attrs.y ?? child?.attrs.cy ?? child?.attrs.y);
+  const keys = attrs.axis === 'y' ? [y] : attrs.axis === 'x' ? [x] : [x, y];
+  return keys.filter(key => key in vars);
+}
+
+export function MkxDrag({ node, scene, box, children }: NodeProps & { box: Box; children: ReactNode }) {
+  const { attrs: a } = node;
+  const { vars } = scene;
+  const pointer = useRef<number | null>(null);
+  const [snapped, setSnapped] = useState(false);
+  const [first = '', second] = bindings(node, vars);
+  const axis = raw(a.axis) || (second ? 'xy' : 'x');
+  const angle = a.mode === 'angle';
+  const path = a.mode === 'onPath';
+  const xy = !angle && (axis === 'xy' || path) && !!second;
+  const bounds = numbers(a.bounds, vars);
+  const stops = numbers(a.snap, vars);
+  const vertical = axis === 'y' && !angle && !path;
+  const min = bounds[0] ?? (angle ? -180 : path ? 0 : vertical ? box.y : box.x);
+  const max = bounds[1] ?? (angle ? 180 : path ? 1 : vertical ? box.y + box.height : box.x + box.width);
+  const cx = numeric(a.cx, vars, box.x + box.width / 2);
+  const cy = numeric(a.cy, vars, box.y + box.height / 2);
+  const value = vars[first] ?? 0;
+  const x = vertical ? numeric(a.x, vars, cx) : value;
+  const y = xy ? vars[second!] ?? 0 : vertical ? value : numeric(a.y, vars, cy);
+  const pathName = raw(a.path);
+  const inline = path ? sanitizeStreamingSvgPath(pathName) : '';
+  const events = brush(node, scene);
+  const group = useRef<SVGGElement>(null);
+  const [position, setPosition] = useState<Point>();
+  const custom = node.children.some(n => n.kind === 'element');
+  useLayoutEffect(() => {
+    if (!group.current || !path || custom || xy || max <= min) return;
+    const at = track(group.current, pathName);
+    if (at) setPosition(at(clamp((value - min) / (max - min), 0, 1)));
+  }, [path, pathName, value, min, max, custom, xy, scene.streaming]);
+
+  function handle() {
+    if (custom) return children;
+    let point = { x, y };
+    if (angle) {
+      const radius = Math.min(box.width, box.height) / 3;
+      const radians = value * Math.PI / 180;
+      point = { x: cx + radius * Math.cos(radians), y: cy + radius * Math.sin(radians) };
+    } else if (path && !xy) point = position ?? { x: cx, y: cy };
+    return <circle cx={point.x} cy={point.y} r={8} fill="var(--primary)" stroke="var(--surface-container-lowest)" />;
+  }
+
+  function scalar(n: number, magnet: boolean) {
+    const hit = magnet ? detent(n, stops, Math.min(8, (max - min) * 0.04)) : undefined;
+    setSnapped(hit !== undefined);
+    scene.update({ [first]: clamp(hit ?? n, min, max) });
+  }
+
+  function pair(p: Point, magnet: boolean) {
+    if (!second) return;
+    let selected = p;
+    let radius = Math.min(box.width, box.height) * 0.04;
+    if (magnet) {
+      for (let i = 0; i + 1 < stops.length; i += 2) {
+        const d = Math.hypot(p.x - stops[i]!, p.y - stops[i + 1]!);
+        if (d <= radius) {
+          selected = { x: stops[i]!, y: stops[i + 1]! };
+          radius = d;
+        }
+      }
+    }
+    setSnapped(selected !== p);
+    scene.update({
+      [first]: clamp(selected.x, bounds[0] ?? box.x, bounds[2] ?? box.x + box.width),
+      [second]: clamp(selected.y, bounds[1] ?? box.y, bounds[3] ?? box.y + box.height),
+    });
+  }
+
+  function along(el: SVGGElement, point: Point, step = 0) {
+    const at = track(el, pathName);
+    if (!at || (!xy && max <= min)) return;
+    const progress = step && !xy ? (value - min) / (max - min) : nearest(point, at);
+    const t = clamp(progress + step / 100, 0, 1);
+    if (xy) pair(at(t), !step);
+    else scalar(min + t * (max - min), !step);
+  }
+
+  function move(e: PointerEvent<SVGGElement>) {
+    if (pointer.current !== e.pointerId) return;
+    const p = localPoint(e, box);
+    if (!p) return;
+    if (angle) {
+      let degrees = Math.atan2(p.y - cy, p.x - cx) * 180 / Math.PI;
+      if (min >= 0 && degrees < 0) degrees += 360;
+      scalar(degrees, true);
+    } else if (path) along(e.currentTarget, p);
+    else if (xy) pair(p, true);
+    else scalar(vertical ? p.y : p.x, true);
+  }
+
+  function keyboard(e: KeyboardEvent<SVGGElement>) {
+    const dx = Number(e.key === 'ArrowRight') - Number(e.key === 'ArrowLeft');
+    const dy = Number(e.key === 'ArrowDown') - Number(e.key === 'ArrowUp');
+    if (!dx && !dy) return events.onKeyDown?.(e);
+    e.preventDefault();
+    const delta = dx - dy;
+    if (path) along(e.currentTarget, { x: value, y }, delta);
+    else if (xy) pair({ x: x + dx, y: y + dy }, false);
+    else scalar(value + (vertical ? dy || dx : delta) * Math.min(1, (max - min) / 100), false);
+  }
+
+  function finish(e: PointerEvent<SVGGElement>) {
+    if (pointer.current !== e.pointerId) return;
+    pointer.current = null;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+  }
+
+  return (
+    <g ref={group} {...events} role="slider" tabIndex={0} className="mkx-Drag" data-snapped={snapped || undefined}
+      aria-label={text(a.label ?? a.title, vars) || first || '拖动调节'}
+      aria-valuenow={value} aria-valuemin={min} aria-valuemax={xy ? bounds[2] ?? box.x + box.width : max}
+      aria-valuetext={xy ? `${format(value)}, ${format(y)}` : format(value)}
+      aria-orientation={vertical ? 'vertical' : 'horizontal'}
+      onPointerDown={e => {
+        if (pointer.current !== null || e.button !== 0) return;
+        pointer.current = e.pointerId;
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        if (a.sym) scene.setActiveSym(raw(a.sym));
+        move(e);
+      }}
+      onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish} onKeyDown={keyboard}>
+      {inline && <path data-track="" d={inline} stroke="none" fill="none" />}
+      {handle()}
+    </g>
+  );
+}

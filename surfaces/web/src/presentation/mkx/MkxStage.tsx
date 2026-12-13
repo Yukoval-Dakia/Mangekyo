@@ -1,0 +1,160 @@
+import { useId, type ReactNode } from 'react';
+import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
+import { sanitizeStreamingSvgPath, type MkxAttribute, type MkxElement } from '@mangekyo/presentation-runtime/mkx';
+import { brush, content, numbers, numeric, raw, shown, text, type NodeProps, type Values } from './bindings.ts';
+import { MkxDrag, type Box } from './MkxDrag.tsx';
+
+const tones: Record<string, string> = {
+  primary: 'var(--primary)', accent: 'var(--on-info-container)', warn: 'var(--tertiary)',
+  positive: 'var(--pulse)', negative: 'var(--error)', muted: 'var(--on-surface-variant)',
+};
+
+function paint(attr: MkxAttribute | undefined) {
+  const role = raw(attr);
+  if (Object.hasOwn(tones, role)) return tones[role];
+  if (role.startsWith('#mk-')) return `url(${role})`;
+  return role || undefined;
+}
+
+function ink(node: MkxElement, vars: Values) {
+  const a = node.attrs;
+  const label = node.tag === 'Label';
+  const stroke = paint(a.stroke) ?? (label ? 'none' : paint(a.tone));
+  const fill = paint(a.fill) ?? (label ? paint(a.tone) ?? 'currentColor' : undefined);
+  return {
+    ...(stroke && { stroke }),
+    ...(fill && { fill }),
+    strokeWidth: a.strokeWidth ? Math.max(0, numeric(a.strokeWidth, vars)) : undefined,
+    strokeDasharray: numbers(a.dash, vars).join(' ') || undefined,
+    opacity: a.opacity ? numeric(a.opacity, vars) : undefined,
+    markerStart: paint(a.markerStart),
+    markerEnd: paint(a.markerEnd),
+    clipPath: paint(a.clipPath),
+  };
+}
+
+function curve({ node, scene }: NodeProps, box: Box) {
+  const { attrs: a } = node;
+  const from = numeric(a.from ?? a.xMin, scene.vars, box.x);
+  const to = numeric(a.to ?? a.xMax, scene.vars, box.x + box.width);
+  const count = Math.floor(Math.min(512, Math.max(2, numeric(a.samples, scene.vars, 96))));
+  const vars = { ...scene.vars, x: from };
+  const path = [];
+  let move = true;
+  for (let i = 0; i <= count; i++) {
+    vars.x = from + (to - from) * i / count;
+    const y = evaluateMathExpr(raw(a.expr), vars);
+    if (!Number.isFinite(y)) {
+      move = true;
+      continue;
+    }
+    path.push(`${move ? 'M' : 'L'}${vars.x} ${y}`);
+    move = false;
+  }
+  return path.join(' ');
+}
+
+function arc({ attrs: a }: MkxElement, vars: Values) {
+  const radius = Math.max(0, numeric(a.r, vars));
+  const start = numeric(a.startAngle ?? a.start, vars);
+  const end = numeric(a.endAngle ?? a.end, vars);
+  const sweep = end >= start ? 1 : 0;
+  function point(angle: number) {
+    const rad = angle * Math.PI / 180;
+    return `${numeric(a.cx, vars) + radius * Math.cos(rad)} ${numeric(a.cy, vars) + radius * Math.sin(rad)}`;
+  }
+  const span = Math.abs(end - start);
+  const command = `A${radius} ${radius} 0`;
+  if (span >= 360) return `M${point(start)}${command} 0 ${sweep} ${point(start + 180)}${command} 0 ${sweep} ${point(start)}`;
+  return `M${point(start)}${command} ${span > 180 ? 1 : 0} ${sweep} ${point(end)}`;
+}
+
+function transform(node: MkxElement, vars: Values) {
+  const a = node.attrs;
+  const direct = text(a.transform, vars);
+  if (/^(?:(?:translate|rotate|scale|matrix|skew[XY])\([\d.,+\-eE\s]+\)\s*)+$/.test(direct)) return direct;
+  return (['translate', 'rotate', 'scale'] as const).map(key => {
+    const values = numbers(a[key], vars);
+    return values.length ? `${key}(${values.join(' ')})` : '';
+  }).join(' ').trim() || undefined;
+}
+
+function axes({ node, scene }: NodeProps, box: Box) {
+  const { attrs: a } = node;
+  const { vars } = scene;
+  const [x = 0, y = 0] = numbers(a.origin, vars);
+  const left = numeric(a.xMin, vars, box.x);
+  const right = numeric(a.xMax, vars, box.x + box.width);
+  const top = numeric(a.yMin, vars, box.y);
+  const bottom = numeric(a.yMax, vars, box.y + box.height);
+  function ticks(start: number, end: number, step: number, base: number) {
+    if (step <= 0) return [];
+    const first = base + Math.ceil((start - base) / step) * step;
+    return Array.from({ length: Math.min(100, 1 + Math.floor((end - first) / step)) }, (_, i) => first + step * i);
+  }
+  return <>
+    <line x1={left} x2={right} y1={y} y2={y} />
+    <line x1={x} x2={x} y1={top} y2={bottom} />
+    {ticks(left, right, numeric(a.xStep, vars), x).map(v => <line key={v} x1={v} x2={v} y1={y - 2} y2={y + 2} />)}
+    {ticks(top, bottom, numeric(a.yStep, vars), y).map(v => <line key={v} y1={v} y2={v} x1={x - 2} x2={x + 2} />)}
+    <g fill="currentColor" stroke="none">
+      <text x={right} y={y} dy="-0.5em" textAnchor="end">{text(a.xLabel, vars)}</text>
+      <text x={x} y={top} dx="0.5em" dy="1em">{text(a.yLabel, vars)}</text>
+    </g>
+  </>;
+}
+
+export function MkxStage({ node, scene }: NodeProps) {
+  const marker = 'mk-arrow-' + useId().replace(/[^\w-]/g, '');
+  const { vars } = scene;
+  const a = node.attrs;
+  const [x = 0, y = 0, width = numeric(a.width, vars, 320), height = numeric(a.height, vars, 200)] = numbers(a.viewBox, vars);
+  if (width <= 0 || height <= 0) return <p>{scene.fallback}</p>;
+  const box = { x, y, width, height };
+  const origin = numbers(a.origin, vars);
+  function shapes(parent: MkxElement): ReactNode {
+    return parent.children.map((n, i) => {
+      if (n.kind !== 'element' || !shown(n, vars)) return null;
+      const p = { ...ink(n, vars), ...brush(n, scene), 'aria-label': text(n.attrs.label ?? n.attrs.title, vars) || undefined };
+      const b = n.attrs;
+      const num = (key: string) => numeric(b[key], vars);
+      const size = (key: string) => Math.max(0, num(key));
+      const center = { cx: num('cx'), cy: num('cy') };
+      const anchor = raw(b.textAnchor ?? b.anchor);
+      switch (n.tag) {
+        case 'Group': return <g key={i} {...p} transform={transform(n, vars)}>{shapes(n)}</g>;
+        case 'Line':
+        case 'Arrow': return <line key={i} {...p} x1={num('x1')} y1={num('y1')} x2={num('x2')} y2={num('y2')}
+          markerEnd={p.markerEnd ?? (n.tag === 'Arrow' ? `url(#${marker})` : undefined)} />;
+        case 'Circle': return <circle key={i} {...p} {...center} r={size('r')} />;
+        case 'Ellipse': return <ellipse key={i} {...p} {...center} rx={size('rx')} ry={size('ry')} />;
+        case 'Rect': return <rect key={i} {...p} x={num('x')} y={num('y')} width={size('width')} height={size('height')}
+          rx={b.rx && size('rx')} ry={b.ry && size('ry')} />;
+        case 'Path': return <path key={i} {...p} data-path={raw(b.id)}
+          d={sanitizeStreamingSvgPath(raw(b.d), { streaming: scene.streaming })} />;
+        case 'Polygon': return <polygon key={i} {...p} points={numbers(b.points, vars).join(' ')} />;
+        case 'Arc': return <path key={i} {...p} d={arc(n, vars)} />;
+        case 'Label': return <text key={i} {...p} x={num('x')} y={num('y')}
+          textAnchor={anchor === 'end' || anchor === 'middle' ? anchor : 'start'}>
+          {b.text ? text(b.text, vars) : content(n.children, vars)}
+        </text>;
+        case 'Axes': return <g key={i} {...p}>{axes({ node: n, scene }, box)}</g>;
+        case 'Curve': return <path key={i} {...p} d={curve({ node: n, scene }, box)} />;
+        case 'Drag': return <MkxDrag key={i} node={n} scene={scene} box={box}>{shapes(n)}</MkxDrag>;
+        default: return null;
+      }
+    });
+  }
+  return (
+    <svg className="mkx-Stage" viewBox={[x, y, width, height].join(' ')} style={{ aspectRatio: `${width} / ${height}` }}
+      data-surface={raw(a.surface)} aria-label={text(a.label ?? a.title, vars) || '互动图解'}
+      stroke="currentColor" fill="none" strokeLinecap="round" strokeLinejoin="round" {...ink(node, vars)} {...brush(node, scene)}>
+      <defs>
+        <marker id={marker} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 0L10 5L0 10L2 5Z" fill="context-stroke" stroke="none" />
+        </marker>
+      </defs>
+      <g transform={origin.length === 2 ? `translate(${origin.join(' ')})` : undefined}>{shapes(node)}</g>
+    </svg>
+  );
+}

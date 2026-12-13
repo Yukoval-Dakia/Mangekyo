@@ -22,6 +22,15 @@ describe('mkx vocabulary and pedagogy', () => {
     expect(validateMkxDocument(parseMkx(source), source).ok).toBe(true);
   });
 
+  it('limits drag aliases and numeric preset maps to safe state names and expressions', () => {
+    expect(valid('<Drag state="x" target="point"/>')).toBe(true);
+    expect(valid('<Drag state="constructor"/>')).toBe(false);
+    expect(valid('<Drag target="x;alert()"/>')).toBe(false);
+    expect(valid('<Preset set={{ x: 2, "y": x+1 }}/>')).toBe(true);
+    expect(valid('<Preset set={{ __proto__: 1 }}/>')).toBe(false);
+    expect(valid('<Preset values={{ x: malicious() }}/>')).toBe(false);
+  });
+
   it('validates symbol keys including Formula maps and inline macros', () => {
     expect(valid('<Formula expr="F_N" syms={{ Fn: "F_N", theta: "\\\\theta" }} />')).toBe(true);
     expect(parseMkxSyms('{"force.x:1": "F_{x}"}')).toEqual({ 'force.x:1': 'F_{x}' });

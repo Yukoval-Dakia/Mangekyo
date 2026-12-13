@@ -1,0 +1,247 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { act } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clickElement, mountComponent, pressKey, setInputValue, type MountedHarness } from '../../__tests__/dom-harness.ts';
+import MathText from '../../math-text.tsx';
+import { createPageDocStateStore, PageDocStateProvider } from '../page-doc-state.ts';
+import { MkxBlock } from './MkxBlock.tsx';
+
+const styles = readFileSync(import.meta.dirname + '/mkx.css', 'utf8');
+
+let mounted: MountedHarness;
+const find = (selector: string) => mounted.container.querySelector<HTMLElement>(selector)!;
+const contents = () => mounted.container.textContent;
+const state = '<State name="x" initial={10}/><State name="y" initial={20}/>';
+const derived = '<Derive name="F" expr={k*2}/><Derive name="k" expr={x+1}/>';
+const prose = '<Sym id="F">力</Sym> <SymVal id="F" fallback="待定" />';
+const formula = String.raw`<Formula expr="F_N=\sym{F}{F_{n}}={{F}}" syms={{ F: "F_N" }} />`;
+
+afterEach(async () => {
+  await mounted?.unmount();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+async function diagram(source: string) {
+  const store = createPageDocStateStore();
+  mounted = await mountComponent(
+    <PageDocStateProvider scopeId="lesson" store={store}>
+      <MathText text={prose} />
+      <MkxBlock source={state + derived + source} />
+    </PageDocStateProvider>,
+  );
+  return store;
+}
+
+async function pointer(el: Element, type: string, x: number, y: number, pointerId = 1) {
+  await act(async () => {
+    el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId, clientX: x, clientY: y, pointerType: 'pen' }));
+  });
+}
+
+function stage(body: string) {
+  return `<Stage viewBox="0 0 100 100">${body}</Stage>`;
+}
+
+function dragHandle() {
+  // 100 × 100 drawing centered in a 300 × 200 viewport. Content origin is (60, 20).
+  vi.spyOn(find('svg'), 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 300, 200));
+  const handle = find('.mkx-Drag');
+  Object.defineProperty(handle, 'setPointerCapture', { configurable: true, value: vi.fn() });
+  return handle;
+}
+
+describe('MAN-256 原生 mkx', () => {
+  it('brushes prose, live values, both KaTeX spellings, layout and SVG in the same scope without transport', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const store = await diagram(formula + '<Metric sym="F" value={F}/>' + stage('<Arrow sym="F" x2={F}/>'));
+    const marks = [...mounted.container.querySelectorAll('[data-sym="F"]')];
+    expect(find('[data-sym-value]').textContent).toBe('22');
+    expect(mounted.container.querySelectorAll('.katex [data-sym="F"]')).toHaveLength(2);
+    expect(marks).toHaveLength(6);
+    await pointer(marks[0]!, 'pointerover', 0, 0);
+    expect(marks.every(el => el.hasAttribute('data-sym-active'))).toBe(true);
+    await pointer(marks[0]!, 'pointerout', 0, 0);
+    expect(marks.every(el => !el.hasAttribute('data-sym-active'))).toBe(true);
+    await clickElement(find('.katex [data-sym]'));
+    expect(find('line').getAttribute('data-sym-active')).toBe('true');
+    await act(async () => store.setActiveSym('lesson', null));
+    await act(async () => find('line').dispatchEvent(new FocusEvent('focusin', { bubbles: true })));
+    expect(marks[0]!.getAttribute('data-sym-active')).toBe('true');
+    await act(async () => store.setSymValue('lesson', 'x', 6));
+    expect(find('line').getAttribute('x2')).toBe('14');
+    expect(find('.mkx-Metric').textContent).toContain('14');
+    expect(find('.katex-html').textContent).toContain('14');
+    expect(find('[data-sym-value]').textContent).toBe('14');
+    expect(store.getSnapshot('other').values).toEqual({});
+    expect(fetch).not.toHaveBeenCalled();
+    expect(find('iframe')).toBeNull();
+  });
+
+  it('maps letterboxed pointers, captures only the active pen, snaps, clamps, and supports keyboard adjustment', async () => {
+    const store = await diagram(stage(
+      '<Drag state="x" sym="F" axis="x" bounds={[5,85]} snap={[25,50]}><Circle cx={x} cy={y} r={8}/></Drag>' +
+      '<Label x={x}>合力 {F}</Label>',
+    ));
+    const drag = dragHandle();
+    await pointer(drag, 'pointerdown', 108, 40);
+    expect(drag.setPointerCapture).toHaveBeenCalledWith(1);
+    expect(drag.getAttribute('data-snapped')).toBe('true');
+    expect(find('circle').getAttribute('cx')).toBe('25');
+    expect(find('[data-sym-value]').textContent).toBe('52');
+    expect(find('text').textContent).toBe('合力 52');
+    await pointer(drag, 'pointermove', 300, 40, 2);
+    expect(store.getSnapshot('lesson').values.x).toBe(25);
+    await pointer(drag, 'pointermove', 300, 40);
+    expect(store.getSnapshot('lesson').values.x).toBe(85);
+    await pointer(drag, 'pointerup', 300, 40);
+    await pointer(drag, 'pointermove', 110, 40);
+    await pressKey(drag, 'ArrowLeft');
+    expect(store.getSnapshot('lesson').values.x).toBeCloseTo(84.2);
+  });
+
+  it.each([
+    ['axis="y" target="y" bounds={[0,60]}', 180, 180, 10, 60],
+    ['axis="xy" bind={["x","y"]} bounds={[0,0,80,75]} snap={[[40,50]]}', 138, 122, 40, 50],
+    ['mode="angle" bind="x" cx={50} cy={50} bounds={[0,360]}', 160, 200, 90, 20],
+  ] as const)('supports %s', async (attrs, x, y, expectedX, expectedY) => {
+    const store = await diagram(stage(`<Drag ${attrs}/>`));
+    await pointer(dragHandle(), 'pointerdown', x, y);
+    expect(store.getSnapshot('lesson').values).toMatchObject({ x: expectedX, y: expectedY });
+  });
+
+  it('projects onto an SVG path and writes progress or advances with the keyboard', async () => {
+    const store = await diagram(stage('<Path id="rail" d="M0 0L100 0"/><Drag mode="onPath" path="#rail" bind="x"/>'));
+    const drag = dragHandle();
+    Object.assign(find('[data-path]'), { getTotalLength: () => 100, getPointAtLength: (x: number) => ({ x, y: 0 }) });
+    await pointer(drag, 'pointerdown', 110, 180);
+    expect(store.getSnapshot('lesson').values.x).toBeCloseTo(0.25);
+    await pressKey(drag, 'ArrowRight');
+    expect(store.getSnapshot('lesson').values.x).toBeCloseTo(0.26);
+  });
+
+  it('clears stale numerical output on a singularity and stops cross-diagram feedback', async () => {
+    const store = await diagram('<Derive name="q" expr={1/x}/><Metric value={q}/>');
+    expect(store.getSnapshot('lesson').values.q).toBe(0.1);
+    await act(async () => store.setSymValue('lesson', 'x', 0));
+    expect(store.getSnapshot('lesson').values.q).toBe('—');
+    expect(find('.mkx-Metric').textContent).toContain('—');
+    await mounted.rerender(<PageDocStateProvider scopeId="cycle">
+      <MkxBlock source='<State name="a"/><Derive name="b" expr={a+1}/><Metric value={b}/>' />
+      <MkxBlock source='<State name="b"/><Derive name="a" expr={b+1}/><Metric value={a}/>' />
+    </PageDocStateProvider>);
+    expect(mounted.container.querySelectorAll('.mkx-Metric')).toHaveLength(2);
+  });
+
+  it('draws tokenized SVG shapes, axes and discontinuous curves without arbitrary SVG attributes', async () => {
+    const group = [
+      '<Group translate={[1,2]} rotate={x}><Rect width={x} height={y} rx={2} fill="accent"/>',
+      '<Ellipse cx={x} cy={y} rx={3} ry={4}/><Polygon points={[[0,0],[10,10],[0,20]]}/>',
+      '<Arc cx={20} cy={30} r={8} start={0} end={270}/><Line x1={x} y2={y} stroke="var(--primary)"/>',
+      '<Axes origin={[0,50]} xStep={10} xLabel="时间"/><Curve expr={1/x} from={-1} to={1} samples={4}/>',
+      '<Label sym="F" text="F={F}" anchor="middle"/></Group>',
+    ].join('');
+    await diagram(stage(group) + stage('<Arrow x2={30} y2={40}/>'));
+    expect(find('rect').getAttribute('width')).toBe('10');
+    expect(find('rect').getAttribute('fill')).toMatch(/^var\(--/);
+    expect(find('ellipse').getAttribute('cy')).toBe('20');
+    expect(find('polygon').getAttribute('points')).toBe('0 0 10 10 0 20');
+    expect(find('[transform]').getAttribute('transform')).toBe('translate(1 2) rotate(10)');
+    expect(find('text[data-sym]').textContent).toBe('F=22');
+    const paths = mounted.container.querySelectorAll('g path');
+    expect(paths[0]!.getAttribute('d')).toContain('A8 8 0 1 1');
+    expect(paths[1]!.getAttribute('d')?.match(/M/g)).toHaveLength(2);
+    expect(find('line[marker-end]').getAttribute('marker-end')).toMatch(/^url\(#mk-arrow-/);
+    const markers = mounted.container.querySelectorAll('marker');
+    expect(markers[0]!.id).not.toBe(markers[1]!.id);
+  });
+
+  it('keeps state within its scope and preserves controls when streaming appends content', async () => {
+    const source = state + '<Slider bind="x"/><Grid><Callout>{x}</Callout><Fold summary="说明">细节</Fold></Grid>';
+    const page = (extra: string) => <>
+      <MkxBlock source={source + extra} streaming />
+      <MkxBlock source={source} />
+    </>;
+    mounted = await mountComponent(page(''));
+    await setInputValue(find('input') as HTMLInputElement, '12');
+    await mounted.rerender(page('<Timeline><Card>起点</Card><Card>终点</Card></Timeline>'));
+    const values = mounted.container.querySelectorAll('.mkx-Callout');
+    expect([...values].map(el => el.textContent)).toEqual(['12', '10']);
+    expect(find('summary').textContent).toBe('说明');
+    expect(find('.mkx-Timeline').textContent).toBe('起点终点');
+  });
+
+  it('links inline prose math and prevents annotations inside examples', async () => {
+    const tex = String.raw`$\sym{Fn}{F_{N}}$`;
+    mounted = await mountComponent(<MathText text={tex + ' 和 `' + tex + '`'} />);
+    expect(find('.katex [data-sym]').dataset.sym).toBe('Fn');
+    expect(find('code').textContent).toBe(tex);
+  });
+
+  it('preserves a streaming stage across prefixes, truncates incomplete geometry and never exposes Sim code', async () => {
+    const first = '<Stage viewBox="0 0 320 180">';
+    mounted = await mountComponent(<MkxBlock source={first} streaming />);
+    const svg = find('svg');
+    expect(svg.getAttribute('style')).toContain('320 / 180');
+    await mounted.rerender(<MkxBlock source={first + '<Path d="M0 0L8 4L5'} streaming />);
+    expect(find('svg')).toBe(svg);
+    expect(find('path[data-path]').getAttribute('d')).toBe('M0 0L8 4');
+    expect(contents()).not.toContain('Path');
+    const sim = '<Sim>function onDraw(){ secret(); }';
+    for (const source of [sim, sim + '</Sim>']) {
+      await mounted.rerender(<MkxBlock source={source} streaming fallback="轨迹" />);
+      expect(contents()).toContain('轨迹');
+      expect(contents()).not.toContain('secret');
+    }
+  });
+
+  it('uses the summary for simple, unrenderable, unsafe or non-skippable documents', async () => {
+    mounted = await mountComponent(<MkxBlock source={formula} visualMode="simple" fallback="力的大小" />);
+    expect(contents()).toBe('力的大小');
+    for (const source of ['', '<Sta', '<State name="x"/>', '<script/>', '<PredictGate>答案</PredictGate>',
+      '<Stage><Line stroke="url(//bad)"/></Stage>', '<Slider/>'.repeat(4)]) {
+      await mounted.rerender(<MkxBlock source={source} streaming fallback="图示" />);
+      expect(contents()).toBe('图示');
+    }
+  });
+
+  it('retains the formula body while rejecting invalid annotations and arbitrary HTML', async () => {
+    mounted = await mountComponent(<>
+      <MathText text={'普通 <img src="bad"/> <Sym id="prototype">非法</Sym>'} />
+      <MkxBlock source={String.raw`<Formula expr="\sym{bad key}{xyz}"/><Formula expr="\htmlData{evil=1}{x}"/>`} />
+    </>);
+    expect(find('.katex-html').textContent).toContain('xyz');
+    expect(find('[data-sym], [data-evil], img, script')).toBeNull();
+  });
+
+  it('hides conclusions until skip or reveal and never submits', async () => {
+    const source = '<PredictGate skippable prompt="预测方向" reveal="向左"><Card>解释</Card></PredictGate>';
+    mounted = await mountComponent(<MkxBlock source={source} />);
+    expect(contents()).not.toMatch(/向左|解释/);
+    expect(find('form, [type=submit]')).toBeNull();
+    await clickElement(find('button:last-child'));
+    expect(contents()).toContain('向左解释');
+  });
+
+  it('updates bound controls, selects steps and tabs, and keeps columns narrow at 390px', async () => {
+    const store = await diagram([
+      '<Split ratio="3:2"><Card title="参数"><Row><Toggle bind="y"/><Preset set="x=4" label="初态"/></Row>',
+      '<Slider bind="x" label="位置"/></Card><Stack><Tabs><Tab label="甲">第一项</Tab><Tab label="乙">第二项</Tab></Tabs>',
+      '<Stepper><Step>第一步</Step><Step><Compare before="左" after="右"/></Step></Stepper></Stack></Split>',
+    ].join(''));
+    await setInputValue(find('input[type=range]') as HTMLInputElement, '18');
+    expect(find('[data-sym-value]').textContent).toBe('38');
+    await clickElement(find('.mkx-Preset button'));
+    expect(store.getSnapshot('lesson').values.x).toBe(4);
+    await clickElement(find('.mkx-Toggle input'));
+    expect(store.getSnapshot('lesson').values.y).toBe(0);
+    await clickElement(find('.mkx-Tabs button:nth-child(2)'));
+    expect(contents()).toContain('第二项');
+    await clickElement(find('.mkx-Stepper button:last-child'));
+    expect(contents()).toContain('左右');
+    expect(find('.mkx-Split').dataset.ratio).toBe('3:2');
+    expect(styles).toMatch(/@media \(max-width: 560px\)[^{]*\{[^}]*\.mkx-Split[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+  });
+});

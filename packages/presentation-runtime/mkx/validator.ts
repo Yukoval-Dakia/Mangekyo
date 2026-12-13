@@ -39,7 +39,7 @@ const shapes = {
 };
 const attributes: Record<string, readonly string[]> = {
   ...layout, ...shapes,
-  Drag: ['bind', 'axis', 'mode', 'bounds', 'snap', 'path', 'x', 'y', 'cx', 'cy'],
+  Drag: ['bind', 'state', 'target', 'axis', 'mode', 'bounds', 'snap', 'path', 'x', 'y', 'cx', 'cy'],
   State: ['name', 'initial', 'value'], Derive: ['name', 'expr', 'value'],
   Sim: ['width', 'height', 'fps', 'controls', 'bind'],
 };
@@ -84,6 +84,18 @@ export function parseMkxSyms(value: string): Record<string, string> | undefined 
   return result;
 }
 
+// Presets are literal assignments to existing numeric state, never JS objects.
+export function parseMkxPreset(value: string): Record<string, string> | undefined {
+  const body = value.trim().replace(/^\{([\s\S]*)\}$/, '$1');
+  const patch: Record<string, string> = Object.create(null);
+  for (const pair of body.split(/[,;]/)) {
+    const match = /^\s*(["']?)([A-Za-z_]\w*)\1\s*[:=]\s*(.+)$/.exec(pair);
+    if (!match || !validKey(match[2]!) || Object.hasOwn(patch, match[2]!) || !isMathExpr(match[3]!)) return;
+    patch[match[2]!] = match[3]!;
+  }
+  return patch;
+}
+
 function safeList(value: string): boolean {
   try {
     const list: unknown = JSON.parse(value);
@@ -106,6 +118,9 @@ function validAttribute(tag: string, key: string, attr: MkxAttribute): boolean {
   if (links.has(key)) return literal && local.test(attr);
   const drawing = Object.hasOwn(shapes, tag) && svg.has(key);
   if (!common.has(key) && !drawing && !attributes[tag]!.includes(key)) return false;
+  if (key === 'target' || key === 'state') {
+    return literal && !unsafe.test(attr) && attr.split(/[,\s]+/).every(validKey);
+  }
   if (key === 'sym') return literal && validKey(attr);
   if (attr === true) return ['skippable', 'controls', 'display', 'open', 'wrap', 'checked', 'visible'].includes(key);
   const value = literal ? attr : attr.expr;
@@ -115,6 +130,7 @@ function validAttribute(tag: string, key: string, attr: MkxAttribute): boolean {
     return literal && (['none', 'currentColor', ...MKX_TOKENS.tone].includes(value) || local.test(ref));
   }
   if (/url\s*\(/i.test(value)) return false;
+  if (tag === 'Preset' && (key === 'set' || key === 'values') && !literal) return !!parseMkxPreset(value);
   if (key === 'syms') return !!parseMkxSyms(value);
   if (key === 'd') return literal && !!sanitizeStreamingSvgPath(value);
   if (tag === 'Formula' && key === 'expr') return literal && validFormula(value);
