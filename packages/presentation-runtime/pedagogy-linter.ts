@@ -118,7 +118,8 @@ const losslessTag = new RegExp(
 );
 const hiddenCss = new RegExp(
   '(?:display\\s*:\\s*none|visibility\\s*:\\s*(?:hidden|collapse)'
-    + '|opacity\\s*:\\s*0(?:\\.0+)?(?:\\s*[;}\'"]|$)|content-visibility\\s*:\\s*hidden|white-space\\s*:\\s*pre)',
+    + '|opacity\\s*:\\s*0(?:\\.0+)?(?:\\s*[;}\'"]|$)|content-visibility\\s*:\\s*hidden'
+    + '|white-space\\s*:\\s*pre|::?(?:before|after)\\b|(?:^|[;{\\s])(?:content|counter-(?:reset|increment|set))\\s*:)',
   'i',
 );
 const hiddenAttr = /<[a-z][^>]*\s(?:hidden(?:\s*=|\s|\/|>)|aria-hidden\s*=\s*['"]?true\b|colspan\s*=|rowspan\s*=)/i;
@@ -169,8 +170,8 @@ function nativeContent(node: MicroCanvasNodeV2, markup: string): InteractiveNode
       return { kind: 'compare', id, label: header[0] ? `${label} · ${header[0]}` : label, dimensions, items };
     }
   }
-  const rawParagraphs = content.replace(/<\/t[hd]>/gi, ' ')
-    .split(/<br\s*\/?>|<\/(?:p|li|h[1-6]|div|blockquote|tr)>/i).map(plain);
+  const blockBreak = /<(?:br|hr)\s*\/?>|<\/?(?:p|li|h[1-6]|div|section|article|header|footer|main|blockquote|tr)\b[^>]*>/i;
+  const rawParagraphs = content.replace(/<\/t[hd]>/gi, ' ').split(blockBreak).map(plain);
   if (rawParagraphs.some(p => p === null)) return node;
   const paragraphs = (rawParagraphs as string[]).filter(Boolean);
   return paragraphs.length ? { kind: 'annotatedText', id, label, format: 'prose', paragraphs, segments: [] } : node;

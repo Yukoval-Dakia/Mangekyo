@@ -153,6 +153,10 @@ describe('ArtifactPedagogyLinter (MAN-96)', () => {
     }
     const styledHidden = makeCanvasArtifact({ markup: '<p>题目</p><p class="ans">答案</p>', style: '.ans{display:none}' });
     expect(lintArtifactPedagogy(styledHidden).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
+    const generatedCss = makeCanvasArtifact({ markup: '<p class="neg">5</p>', style: '.neg::before { content: "−"; }' });
+    expect(lintArtifactPedagogy(generatedCss).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
+    const sectioned = lintArtifactPedagogy(makeCanvasArtifact({ markup: '<section>12</section><section>34</section>' }));
+    expect(sectioned.view.sections[0]!.nodes[0]).toMatchObject({ kind: 'annotatedText', paragraphs: ['12', '34'] });
   });
 
   it('checks primitive extents, negative origins and nested local viewBoxes', () => {
