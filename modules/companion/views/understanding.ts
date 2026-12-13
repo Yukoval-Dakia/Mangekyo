@@ -434,7 +434,7 @@ export function extractedUnderstanding(value: unknown): ExtractedUnderstanding {
     fields.source_ids !== undefined &&
     (!Array.isArray(fields.source_ids) || !fields.source_ids.every((s): s is string => typeof s === 'string' && s.trim().length > 0))
   ) {
-    throw new ClaimInputError('溯源来源列表无效。');
+    throw new ClaimInputError('来源列表无效。');
   }
   if (fields.cognitive_state !== undefined && !(COGNITIVE_STATES as readonly string[]).includes(String(fields.cognitive_state))) {
     throw new ClaimInputError('认知状态无效。');

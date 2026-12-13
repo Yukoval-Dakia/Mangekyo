@@ -155,12 +155,12 @@ describe('MAN-58 UnifiedDeskLens, 880px docking & PenScratchLayer', () => {
     expect(html).toContain('role="tablist"');
     expect(html).toContain('aria-label="同伴" hidden=""');
     expect(html).toContain('aria-label="参考材料" hidden=""');
-    expect(html).toContain('aria-label="双轨溯源"');
-    expect(html).not.toContain('aria-label="双轨溯源" hidden=""');
+    expect(html).toContain('aria-label="来源对照"');
+    expect(html).not.toContain('aria-label="来源对照" hidden=""');
     expect(html).toContain('data-spoiler-shield="true"');
     expect(html).toContain(DEFAULT_SPOILER_LABEL);
     expect(html).toContain('动量守恒受力遗漏');
-    expect(html).toContain('带着溯源问同伴');
+    expect(html).toContain('带着来源问同伴');
     expect(html).toContain('跳至教材概念');
   });
 
