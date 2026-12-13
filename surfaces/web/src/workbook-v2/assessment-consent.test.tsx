@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
+import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
+import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
 import * as transport from '../api.ts';
 import * as deletion from '../deletion-watermark.ts';
+import * as access from '../workspace-access.tsx';
+import * as frozen from '../workbook-submission.ts';
 import { WorkbookSurface } from './WorkbookSurface.tsx';
 import * as api from './api.ts';
 import type { WorkbookV2Assessment, WorkbookV2Detail } from './types.ts';
@@ -85,4 +88,96 @@ it.each([false, true])('付费逐题确认后继续批改，账户变更时重�
     expect(assess).toHaveBeenCalledTimes(changed ? 1 : 2);
     expect(Boolean(button('确认批改'))).toBe(changed);
   } finally { await view.unmount(); }
+});
+
+it.each(['local', 'workspace', 'paid'] as const)('MAN-276 交卷只提交一次整卷批改选择（%s）', async mode => {
+  localStorage.clear();
+  vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
+  vi.spyOn(frozen, 'freezeSubmission').mockImplementation(async (_paper, _id, _current, build) => build());
+  vi.spyOn(frozen, 'forgetSubmission').mockResolvedValue(undefined);
+  vi.spyOn(api, 'loadPreSubmitPitfalls').mockResolvedValue([]);
+  vi.spyOn(api, 'loadReviewActions').mockResolvedValue({ selfEvaluations: {}, appeals: {} });
+  vi.spyOn(api, 'loadFaultPatterns').mockResolvedValue({ patterns: [], quietMode: true });
+  vi.spyOn(transport, 'api').mockImplementation(async path =>
+    path.endsWith('/presentation') ? { permit: 'granted', recorded: true } : {});
+  const profile = {
+    id: 'review', label: '阅卷', baseUrl: 'http://127.0.0.1:3425/v1', model: 'review-model', protocol: 'openai' as const,
+    reasoningEffort: 'low', hasKey: mode !== 'local', localZeroCost: mode === 'local', accountRevision: 'account-1',
+  };
+  vi.spyOn(access, 'loadWorkspaceProviders').mockResolvedValue({ providers: [{ ...profile, authorized: mode === 'workspace' }] });
+  const questions = ['one', 'two'].map(id => ({
+    id, kind: 'bank' as const, prompt: '写出理由', selfCheck: false as const, requiresAssessmentConsent: true as const,
+    sourceQuestionRef: { id: 'source-' + id, rev: 1 },
+  }));
+  const paper: WorkbookV2Detail = { id: 'man276', revision: 1, title: '练习', questions };
+  const submit = vi.spyOn(api, 'submitAttempt').mockImplementation(async (_, body) => ({
+    ...paper, attempts: [{
+      id: 'attempt', requestId: body.requestId, submittedAt: '2026-12-13T04:00:00Z', paperRev: 1, questions,
+      formalAssessment: { state: 'queued' },
+    }],
+  }));
+  const assess = vi.spyOn(api, 'assessRubric');
+  const data: transport.Settings = {
+    ...profile, activeProviderId: profile.id, providers: [profile], hasExaKey: false, mcpServers: [], allowSearch: false,
+  };
+  const view = await mountComponent(<WorkbookSurface paperId={paper.id} initialPaper={paper}
+    modelSettings={{ data, reload: vi.fn(), error: false }} />);
+  try {
+    const button = (label: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent === label);
+    const fill = () => setInputValue(view.container.querySelector<HTMLTextAreaElement>('textarea[aria-label=解答]')!, '学科依据');
+    await fill();
+    await clickElement(button('下一题 ›')!);
+    await fill();
+    await clickElement(button('交卷')!);
+    expect(submit).not.toHaveBeenCalled();
+    expect(view.container.textContent?.includes('可能产生费用')).toBe(mode === 'paid');
+    await clickElement(button(mode === 'paid' ? '交卷并批改' : '确认交卷')!);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit.mock.calls[0]?.[1].assessmentConsent).toEqual(['one', 'two']);
+    expect(submit.mock.calls[0]?.[1].assessmentDestination).toEqual(mode === 'paid' ? {
+      providerId: profile.id, baseUrl: profile.baseUrl, model: profile.model, protocol: profile.protocol, accountRevision: 'account-1',
+    } : undefined);
+    expect(assess).not.toHaveBeenCalled();
+    expect(button('确认批改')).toBeUndefined();
+  } finally { await view.unmount(); }
+});
+
+it('旧式 rubric 耐久批改排队时展示刷新按钮并自动轮询拉回批改结果', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
+    vi.spyOn(api, 'loadReviewActions').mockResolvedValue({ selfEvaluations: {}, appeals: {} });
+    vi.spyOn(api, 'loadFaultPatterns').mockResolvedValue({ patterns: [], quietMode: true });
+    vi.spyOn(transport, 'api').mockImplementation(async path =>
+      path.endsWith('/presentation') ? { permit: 'granted', recorded: true } : {});
+    const questions = [{ id: 'q1', kind: 'rubric' as const, prompt: '简述动量守恒', selfCheck: false, rubricVersion: 'v1' }];
+    const initial: WorkbookV2Detail = {
+      id: 'legacy-paper', revision: 1, title: '旧式主观卷', questions,
+      attempts: [{
+        id: 'att-1', rev: 1, paperRev: 1, questions, requestId: 'req-1', submittedAt: '2026-12-13T04:00:00Z',
+        feedback: [{ questionId: 'q1', result: 'pending', answer: '合外力为零' }],
+        assessments: [], legacyAssessmentQueued: true,
+      }],
+    };
+    const { legacyAssessmentQueued: _, ...baseAttempt } = initial.attempts![0]!;
+    const settled: WorkbookV2Detail = {
+      ...initial,
+      attempts: [{
+        ...baseAttempt,
+        assessments: [{ id: 'g1', questionId: 'q1', verdict: 'correct', feedback: '合外力为零，理由完整。', evidence: ['合外力为零'] }],
+      }],
+    };
+    const load = vi.spyOn(api, 'loadPaper').mockResolvedValue(settled);
+    const view = await mountComponent(<WorkbookSurface paperId={initial.id} initialPaper={initial} />);
+    try {
+      const button = (label: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent === label);
+      expect(button('刷新批改进度')).toBeDefined();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+      expect(load).toHaveBeenCalledWith('legacy-paper', expect.any(AbortSignal));
+      expect(view.container.textContent).toContain('合外力为零，理由完整。');
+      expect(button('刷新批改进度')).toBeUndefined();
+    } finally { await view.unmount(); }
+  } finally {
+    vi.useRealTimers();
+  }
 });

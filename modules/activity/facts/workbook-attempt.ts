@@ -10,7 +10,7 @@ import {
 import type { WorkbookAnswer, WorkbookAttempt, WorkbookExpected, WorkbookQuestion } from '../views/workbook-values.ts';
 import paperFact from './workbook-paper.ts';
 import { feedbackResults, isRubricVersion, optionalText, record, text, timestamp } from './workbook/fields.ts';
-import { assessmentConsent, workbookPacingFields } from './workbook/submission.ts';
+import { assessmentConsent, assessmentDestination, workbookPacingFields } from './workbook/submission.ts';
 
 function parsedAnswer(question: WorkbookQuestion, value: unknown, index: number): WorkbookAnswer {
   if (value === null || (question.kind !== 'numeric' && typeof value === 'string')) return value;
@@ -88,6 +88,7 @@ function workbookAttempt(input: unknown): WorkbookAttempt {
     paperId, requestId, submittedAt, gradingVersion: row.gradingVersion, paper: pap, answers,
     ...(questionAttachments ? { questionAttachments } : {}), ...(basis ? { basis } : {}),
     feedback: pap.questions.map(q => feedbackById.get(q.id)!), ...pacing, ...assessmentConsent(row.assessmentConsent),
+    ...assessmentDestination(row.assessmentDestination),
     ...(row.preSubmitRevised === true ? { preSubmitRevised: true as const } : {}),
   };
 }

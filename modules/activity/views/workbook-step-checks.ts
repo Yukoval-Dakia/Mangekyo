@@ -50,6 +50,7 @@ export function reviewedSteps(
   const reviewed = new Map<number, boolean>();
   let hasChecks = false;
   let numbered = false;
+  let structured = false;
   function record(index: number | undefined, met: boolean) {
     hasChecks = true;
     if (index === undefined || index < 0 || index >= steps.length) return;
@@ -58,9 +59,12 @@ export function reviewedSteps(
   }
   function apply(checks: readonly WorkbookCheck[]) {
     for (const check of checks) {
-      const index = check.stepIndex ?? numberedStep(check.criterion);
+      structured ||= check.reference !== undefined;
+      if (check.status === 'pending') continue;
+      const index = (check.stepRef ? numberedStep(check.stepRef) : undefined) ?? check.stepIndex ?? numberedStep(check.criterion);
       numbered ||= index !== undefined;
-      record(index ?? quotedStep(steps, check.evidence), check.status === 'met');
+      const met = check.possible === undefined ? check.status === 'met' : check.earned === check.possible;
+      record(index ?? quotedStep(steps, check.quote ?? check.evidence), met);
     }
   }
   if (grade) {
@@ -82,10 +86,10 @@ export function reviewedSteps(
     if (outcome.itemId !== itemId || !('evidence' in outcome)) continue;
     const { criterionId } = outcome;
     const receipt = formal?.receipts?.find(r => r.itemId === itemId && r.criterionId === criterionId);
-    if (receipt?.checks?.length) apply(receipt.checks);
-    else apply(legacyChecks(outcome.state === 'partial' ? outcome.reason : outcome.feedback ?? ''));
+    if (receipt?.checks?.length) { apply(receipt.checks); continue; }
+    apply(legacyChecks(outcome.state === 'partial' ? outcome.reason : outcome.feedback ?? ''));
     // 单个整题标准的回执仅含第一条引文，不代表那一行失分。
-    const subcriterion = criteria.length > 1 && !receipt?.checks?.length;
+    const subcriterion = criteria.length > 1;
     const number = numberedStep(criterionId);
     numbered ||= number !== undefined;
     const index = number ?? (subcriterion ? quotedStep(steps, receipt?.quote) : undefined);
@@ -96,5 +100,5 @@ export function reviewedSteps(
       if (maximum != null) record(index, outcome.earned === maximum);
     }
   }
-  return { reviewed, hasChecks, numbered };
+  return { reviewed, hasChecks, numbered, structured };
 }

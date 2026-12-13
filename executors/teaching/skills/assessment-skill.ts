@@ -2,6 +2,10 @@ import { teachingSkillSections } from '../skill-content.ts';
 import { AgentBudgets, extractJsonObject, runAgent, ToolRegistry, type AgentSpec } from '@mangekyo/executor-agent-platform';
 import { isRecord } from '@mangekyo/kernel';
 import type { CompletionUsage } from '@mangekyo/executor-llm-transport';
+import { assessmentQuote } from './assessment-evidence.ts';
+export { assessmentQualityIssues } from './assessment-quality.ts';
+import { assessmentQualityIssues, type QuestionQualityIssue } from './assessment-quality.ts';
+import { runIsolatedPythonCheck, type PythonCheckVerifier } from '../python-ast-check.ts';
 import { buildStudyToolSpecs } from '../agent-tools.ts';
 import { createSimpleEffectLedger, forwardProgress } from '../authoring-shared.ts';
 import type { TeachingDependencies } from '../index.ts';
@@ -19,12 +23,18 @@ type GradingInput = {
   readonly moduleScope?: string; readonly requiredActor?: string;
   readonly criterionRef?: Readonly<Record<string, MaterialRef>>; readonly paragraphs?: Readonly<Record<string, string>>;
   readonly critique?: CritiqueGradingInput;
+  readonly context?: unknown;
+  readonly maximum?: number | null;
 };
 const errorStages = ['reading', 'modeling', 'strategy', 'execution', 'expression'] as const;
 type ErrorStage = (typeof errorStages)[number];
 export type Assessment = {
   verdict: 'correct' | 'partial' | 'incorrect' | 'pending'; feedback: string;
-  checks?: readonly { criterion: string; status: 'met' | 'unmet' | 'partial'; evidence: string }[];
+  checks?: readonly {
+    criterion: string; status: 'met' | 'unmet' | 'partial' | 'pending'; evidence: string; quote: string; reference: string;
+    earned?: number; possible?: number; stepRef?: string; errorStage?: ErrorStage;
+  }[];
+  qualitySignals?: readonly QuestionQualityIssue[];
   score?: { earned: number; maximum: number }; errorStage?: ErrorStage;
   evidence: string[]; trace: string[]; materialEvidence?: readonly MaterialEvidence[];
   reportedModel?: string; usage?: CompletionUsage;
@@ -42,7 +52,8 @@ const critiqueInstructions = '\n' + skillText('critique');
 const labels = { correct: '满足', partial: '部分满足', incorrect: '未满足', pending: '待判' } as const;
 type Verdict = keyof typeof labels;
 const validVerdict = (v: unknown): v is Verdict => typeof v === 'string' && Object.hasOwn(labels, v);
-const shortText = (v: unknown, limit: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= limit;
+const shortText = (v: unknown, limit: number): v is string =>
+  typeof v === 'string' && v.trim().length > 0 && v.length <= limit && v.isWellFormed() && !v.includes('\0');
 const gateFields = ['moduleScope', 'requiredActor'] as const;
 const normalized = (text: string) => text.normalize('NFKC').trim().replace(/\s+/gu, ' ');
 
@@ -88,9 +99,9 @@ function parseAssessmentOutput(
     const expected = input[field];
     if (expected === undefined) continue;
     const observed = gates?.[field];
-    if (!isRecord(observed) || !shortText(observed.value, 100) || !shortText(observed.quote, 500) ||
-        !input.answer.includes(observed.quote) ||
-        (field === 'requiredActor' && !normalized(observed.quote).includes(normalized(observed.value)))) {
+    const quote = isRecord(observed) && shortText(observed.quote, 500) && assessmentQuote(input.answer, observed.quote);
+    if (!isRecord(observed) || !shortText(observed.value, 100) || !quote ||
+        (field === 'requiredActor' && !assessmentQuote(quote, observed.value))) {
       gatePending = true;
       continue;
     }
@@ -99,21 +110,27 @@ function parseAssessmentOutput(
         verdict: 'incorrect', ...(maximum === undefined ? {} : { score: { earned: 0, maximum } }),
         errorStage: field === 'moduleScope' ? 'modeling' : 'reading',
         feedback: field === 'moduleScope' ? `作答超出指定模块：${expected}。` : `行为主体须为${expected}。`,
-        evidence: [observed.quote], ...audit,
+        evidence: [quote], ...audit,
       };
     }
-    evidence.add(observed.quote);
+    evidence.add(quote);
   }
   if (gatePending || !Array.isArray(output.checks) || !output.checks.length || output.checks.length > 12) return pending;
   const feedback: string[] = [], materialEvidence: MaterialEvidence[] = [];
   const checks: NonNullable<Assessment['checks']>[number][] = [];
   const seenRefs = new Set<string>();
   let earned = 0, rawEarned = 0, possible = 0, materialMissing = false, hasCredit = false;
+  const qualitySignals = assessmentQualityIssues(output.qualitySignals);
+  if (output.qualitySignals !== undefined && !qualitySignals) return pending;
   for (const item of output.checks as Record<string, unknown>[]) {
     if (!shortText(item?.criterion, 100) || !validVerdict(item.status) || !shortText(item.reference, 320) ||
-        typeof item.quote !== 'string' || item.quote.length > 500 || !input.answer.includes(item.quote)) return pending;
-    if (item.quote.trim()) evidence.add(item.quote);
-    if (item.status === 'correct' && !item.quote.trim()) return pending;
+        typeof item.quote !== 'string' || item.quote.length > 500) return pending;
+    const quote = assessmentQuote(input.answer, item.quote);
+    if (quote === undefined || quote.length > 500 || (item.status === 'correct' && !quote)) return pending;
+    if (quote) evidence.add(quote);
+    const { stepRef, errorStage: checkStage } = item;
+    if (stepRef != null && (!shortText(stepRef, 12) || !/^step-[1-9]\d{0,6}$/u.test(stepRef))) return pending;
+    if (checkStage != null && !errorStages.some(stage => stage === checkStage)) return pending;
     let missingLink = false;
     if (spans.size && item.criterionRef !== undefined) {
       const id = item.criterionRef;
@@ -122,23 +139,26 @@ function parseAssessmentOutput(
       if (!span) return pending;
       seenRefs.add(id);
       if (item.materialQuote === undefined || item.materialQuote === '') {
-        missingLink = item.status === 'correct' || item.status === 'partial' || (item.principleMet === true && !!item.quote.trim());
+        missingLink = item.status === 'correct' || item.status === 'partial' || (item.principleMet === true && !!quote);
         materialMissing ||= missingLink;
       } else {
-        if (!shortText(item.materialQuote, 500) || !span.text.includes(item.materialQuote) || !item.quote.trim()) return pending;
-        materialEvidence.push({ ...span.ref, criterionRef: id, materialQuote: item.materialQuote, quote: item.quote });
+        const materialQuote = shortText(item.materialQuote, 500) && assessmentQuote(span.text, item.materialQuote);
+        if (!materialQuote || materialQuote.length > 500 || !quote) return pending;
+        materialEvidence.push({ ...span.ref, criterionRef: id, materialQuote, quote });
       }
     }
     if (!missingLink && (item.status === 'correct' || item.status === 'partial')) hasCredit = true;
     const status = missingLink ? 'incorrect' : item.status;
     let mark: string = labels[status];
-    if (status !== 'pending') {
-      checks.push({
-        criterion: item.criterion, evidence: item.quote,
-        status: status === 'correct' ? 'met' : status === 'incorrect' ? 'unmet' : 'partial',
-      });
-    }
+    const check: NonNullable<Assessment['checks']>[number] = {
+      criterion: item.criterion, evidence: quote, quote,
+      reference: missingLink ? '原答未结合指定材料。' : item.reference,
+      status: status === 'correct' ? 'met' : status === 'incorrect' ? 'unmet' : status,
+      ...(typeof stepRef === 'string' && { stepRef }),
+      ...(checkStage != null && status !== 'correct' && { errorStage: checkStage as ErrorStage }),
+    };
     if (maximum !== undefined && output.verdict !== 'pending') {
+      if (status === 'pending') return pending;
       const e = item.earned as number, p = item.possible as number;
       if (!Number.isFinite(e) || !Number.isFinite(p) || e < 0 || p < e || p <= 0 ||
           (item.status === 'correct' && e !== p) || (item.status === 'incorrect' && e !== 0)) return pending;
@@ -146,8 +166,11 @@ function parseAssessmentOutput(
       rawEarned += e;
       earned += credit;
       possible += p;
+      check.earned = credit;
+      check.possible = p;
       mark += ` ${credit}/${p}`;
     }
+    checks.push(check);
     feedback.push(`${item.criterion}（${mark}）· ${missingLink ? '原答未结合指定材料。' : item.reference}`);
   }
   if (seenRefs.size !== spans.size && output.verdict !== 'pending') return pending;
@@ -160,13 +183,17 @@ function parseAssessmentOutput(
   const credited = score ? score.earned > 0 : hasCredit;
   const verdict = materialMissing && output.verdict !== 'pending'
     ? credited ? 'partial' : 'incorrect' : output.verdict;
+  const firstStep = checks.filter(check => check.stepRef && check.status !== 'met' && check.status !== 'pending')
+    .sort((a, b) => Number(a.stepRef!.slice(5)) - Number(b.stepRef!.slice(5)))[0];
+  const classifiedStage = firstStep?.errorStage ?? output.error_stage;
   const errorStage = materialMissing && (verdict === 'incorrect' || verdict === 'partial')
     ? { errorStage: 'expression' as const }
     : (verdict === 'incorrect' || verdict === 'partial') &&
-    typeof output.error_stage === 'string' && evidence.size && (score === undefined || score.earned < score.maximum)
-    ? { errorStage: output.error_stage as ErrorStage } : {};
+    typeof classifiedStage === 'string' && evidence.size && (score === undefined || score.earned < score.maximum)
+    ? { errorStage: classifiedStage as ErrorStage } : {};
   return { verdict, ...(score ? { score } : {}), ...errorStage, feedback: feedback.join('\n'), evidence: [...evidence],
     ...(checks.length && verdict !== 'pending' ? { checks } : {}),
+    ...(qualitySignals?.length && verdict !== 'pending' ? { qualitySignals } : {}),
     ...(materialEvidence.length ? { materialEvidence } : {}),
     ...audit };
 }
@@ -174,30 +201,39 @@ function parseAssessmentOutput(
 export async function assessWithAgent(
   input: GradingInput,
   options: Omit<TeachingDependencies, 'readEvidence'> & {
+    readonly verifyPython?: PythonCheckVerifier; readonly maxOutputTokens?: number;
     readonly requireDispatch?: boolean; readonly exaApiKey?: string; readonly allowSearch?: boolean; readonly publicSearchQuery?: string;
   },
 ): Promise<Assessment> {
-  if ([input.question, input.answer, input.rubric].some(f => typeof f !== 'string' || !f.trim() || f.length > 16_000)) {
+  if (!shortText(input.question, 96_000) || !shortText(input.answer, 96_000) || !shortText(input.rubric, 16_000)) {
     throw new Error('评阅需要本题的题面、有效作答与评分约定。');
   }
   if (gateFields.some(f => input[f] !== undefined && !shortText(input[f], 100))) throw new Error('批改设置有误，请检查后再试。');
   const spans = materialSpans(input);
   const gated = spans.size > 0 || gateFields.some(field => input[field] !== undefined);
-  const maximum = input.critique ? undefined : parseRubricMaximum(input.rubric);
+  const maximum = input.critique || input.maximum === null ? undefined : input.maximum ?? parseRubricMaximum(input.rubric);
   const pinnedQuery = options.publicSearchQuery?.trim();
   const specs = buildStudyToolSpecs({
     allowSearch: Boolean(pinnedQuery) && options.allowSearch === true, publishArchive: true,
     ...(options.exaApiKey ? { exaApiKey: options.exaApiKey } : {}), ...(pinnedQuery ? { pinnedQuery } : {}),
     pythonDesc: '在隔离的 Python 中运算，以 print 输出结果。',
     searchDesc: `通过 Exa 搜索公开参考资料。${pinnedQuery ? `本轮只会检索学生指定的公开主题：${pinnedQuery}` : ''}`,
-    summarizeResult: (name, a, o) => name === 'python'
-      ? `Python 验算 · ${o.slice(0, 360)}\n程序 · ${String(a.code ?? '').slice(0, 600)}`
-      : `Exa 检索 · ${String(a.query ?? '').slice(0, 150)}\n${o.slice(0, 1400)}`,
+    summarizeResult: (_name, a, o) => `Exa 检索 · ${String(a.query ?? '').slice(0, 150)}\n${o.slice(0, 1400)}`,
   });
-  const registry = new ToolRegistry({ specs, toolSurface: { kind: 'resident', archive: true } });
+  const verify = options.verifyPython ?? runIsolatedPythonCheck;
+  const registry = new ToolRegistry({ specs: specs.filter(tool => tool.name === 'exa_search'), toolSurface: { kind: 'resident', archive: true } });
+  if (!input.critique) registry.register<{ expression: string }>({
+    name: 'python_check', label: 'Python 验算', access: 'serial', journaled: false,
+    description: '执行有界 Python 表达式并检查布尔断言。支持算术、比较及安全数学函数。',
+    parameters: { type: 'object', additionalProperties: false, required: ['expression'],
+      properties: { expression: { type: 'string', maxLength: 2000 } } },
+    execute: async ({ expression }, { signal }) => JSON.stringify(await verify(String(expression), signal)),
+  });
   let lastUsage: CompletionUsage | undefined;
   const spec: AgentSpec<GradingInput, Assessment> = {
-    id: 'assessment', ...AgentBudgets.singleShot, verifyModelFamily: true, parallelToolCalls: false,
+    id: 'assessment', ...(input.critique ? AgentBudgets.singleShot : { maxRounds: 4, toolCallBudget: 3, maxNudges: 0 }),
+    ...(options.maxOutputTokens === undefined ? {} : { maxTokens: options.maxOutputTokens }),
+    verifyModelFamily: true, parallelToolCalls: false,
     tools: () => registry,
     buildInitialMessages: i => [
       { role: 'system', content: i.critique ? critiqueInstructions : gated ? instructions + gateInstructions : instructions },

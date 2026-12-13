@@ -184,6 +184,12 @@ export type WorkbookMaterialAnchor = {
   readonly quote?: string;
   readonly materialQuote?: string;
 };
+export type WorkbookCheck = {
+  readonly criterion: string; readonly status: 'met' | 'unmet' | 'partial' | 'pending';
+  readonly evidence: string; readonly quote?: string; readonly reference?: string;
+  readonly earned?: number; readonly possible?: number; readonly stepRef?: string; readonly errorStage?: string;
+};
+
 export type WorkbookFormalCriterion = {
   readonly itemId: string;
   readonly criterionId: string;
@@ -238,6 +244,7 @@ export type WorkbookV2Assessment = {
   sandboxResult?: CodeSandboxResultWire;
   codeSandboxResult?: CodeSandboxResultWire;
   critique?: WorkbookV2Critique;
+  checks?: readonly WorkbookCheck[];
 };
 export type WorkbookV2Expected =
   | { kind: 'numeric'; value: number; tolerance: number; unit: string | null }
@@ -278,11 +285,14 @@ export type WorkbookV2Attempt = {
   questionAttachments?: ReviewAttachmentsMap;
   examTimeValue?: ExamTimeValueView;
   questions?: readonly FocusedQuestion[];
+  legacyAssessmentQueued?: true;
   formalAssessment?: {
     state: string;
     score?: ScorePair | null;
     reason?: string;
     criteria?: readonly WorkbookFormalCriterion[];
+    receipts?: readonly { itemId: string; criterionId: string; checks?: readonly WorkbookCheck[] }[];
+    result?: { outcomes: readonly { itemId: string; state: string; reason?: string }[] };
   };
 };
 

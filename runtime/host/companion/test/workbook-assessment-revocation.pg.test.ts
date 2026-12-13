@@ -58,7 +58,7 @@ for (const scenario of ['authorized Python follow-up', 'revoked Python follow-up
       }
       const toolUse = requests.length === 1 && python;
       const delta = toolUse ? { tool_calls: [{ index: 0, id: 'calc', type: 'function',
-        function: { name: 'python', arguments: JSON.stringify({ code: 'print(6 * 7)' }) } }] }
+        function: { name: 'python_check', arguments: JSON.stringify({ expression: '6 * 7 == 42' }) } }] }
         : { content: JSON.stringify({ verdict: 'correct', checks: [{
           criterion: '结果', status: 'correct', reference: '42', quote: '42', earned: 1, possible: 1,
         }] }) };
@@ -95,7 +95,9 @@ studioPgTest('MAN-17 manual rubric checks attempt access before retrying a 503',
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, paperId, workbookPaperType,
     { ...draft, savedAt: new Date().toISOString() }, ['storage'])));
   const workbook = openWorkbook(db, await loadStudioTestModule('activity'));
-  const [attempt] = (await workbook.submit(paperId, { requestId: 'manual-rubric-attempt', answers: { q1: '42' } })).attempts;
+  const [attempt] = (await workbook.submit(paperId, {
+    requestId: 'manual-rubric-attempt', answers: { q1: '42' }, assessmentConsent: [],
+  })).attempts;
   if (!attempt) throw new Error('Expected a manual rubric attempt');
   let requests = 0;
   const provider = await startMockServer(async (_req, response) => {

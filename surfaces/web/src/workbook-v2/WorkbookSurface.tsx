@@ -1,8 +1,10 @@
-import { AssessTrigger, type CorrectionReflection } from './RubricAssessmentCard.tsx';
+import { AssessmentChecks, AssessTrigger, type CorrectionReflection } from './RubricAssessmentCard.tsx';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { deletedSubmission, formatLearnerError, repairStep, requestId, submissionId, type Settings } from '../api.ts';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark.ts';
+import { assessmentNote } from '../learning-labels.ts';
 import { useDraftWatermark } from '../draft-watermark.tsx';
+import { loadWorkspaceProviders, type WorkspaceProvider } from '../workspace-access.tsx';
 import { forTask, selectedRoute } from '../model-route.ts';
 import { subscribeQueueChanged } from '../offline/client-store.ts';
 import type { OutboxReplayEvent } from '../offline-queue.ts';
@@ -129,6 +131,21 @@ function WorkbookSession({
   const deletionGeneration = useSyncExternalStore(subscribeDeletionWatermark, observedDeletionWatermark);
   const attachments = usePaperAttachments(paperId);
   const assessmentSettings = modelSettings?.data && forTask(modelSettings.data, 'assessment');
+  const [workspaceProviders, setWorkspaceProviders] = useState<WorkspaceProvider[]>([]);
+  useEffect(() => {
+    if (!assessmentSettings?.hasKey) return;
+    const controller = new AbortController();
+    void loadWorkspaceProviders(controller.signal).then(result => {
+      if (!controller.signal.aborted) setWorkspaceProviders(result.providers ?? []);
+    }, () => {});
+    return () => controller.abort();
+  }, [assessmentSettings?.activeProviderId, assessmentSettings?.accountRevision, assessmentSettings?.hasKey]);
+  const automaticGrading = assessmentSettings?.localZeroCost === true || workspaceProviders.some(provider =>
+    provider.authorized && !provider.authorizationStale && provider.id === assessmentSettings?.activeProviderId &&
+    provider.baseUrl === assessmentSettings.baseUrl && provider.model === assessmentSettings.model &&
+    provider.protocol === assessmentSettings.protocol,
+  );
+  const canApproveGrading = Boolean(assessmentSettings?.hasKey && assessmentSettings.accountRevision);
   const [approvedScope, approveScope] = useState<string>();
   const items = sitting?.items ?? {};
   const { busy, error, queued: queuedOffline } = submitState;
@@ -348,7 +365,7 @@ function WorkbookSession({
     ...draft, currentId: itemId,
     flaggedIds: draft.flaggedIds.includes(itemId) ? draft.flaggedIds.filter(id => id !== itemId) : [...draft.flaggedIds, itemId],
   }));
-  const modelGradingItems = questions.filter(q => answered.has(q.id) && q.kind === 'bank' && q.requiresAssessmentConsent);
+  const modelGradingItems = questions.filter(q => answered.has(q.id) && (q.kind === 'rubric' || (q.kind === 'bank' && q.requiresAssessmentConsent)));
   const gradingExceptions = Array.isArray(sitting?.assessmentExcludedIds) ? sitting.assessmentExcludedIds : [];
   const modelGradingIds = modelGradingItems.filter(q => !gradingExceptions.includes(q.id)).map(q => q.id);
   const includeInModelGrading = (itemId: string, included: boolean) => mutateSitting(draft => {
@@ -446,6 +463,12 @@ function WorkbookSession({
     flushActiveTiming(false);
     const timingSnapshot = { ...timingRef.current };
     const consentedIds = gradeWithModel ? modelGradingIds : [];
+    const assessmentDestination = gradeWithModel && !automaticGrading && assessmentSettings?.accountRevision
+      ? {
+          providerId: assessmentSettings.activeProviderId, baseUrl: assessmentSettings.baseUrl, model: assessmentSettings.model,
+          protocol: assessmentSettings.protocol, accountRevision: assessmentSettings.accountRevision,
+        }
+      : undefined;
     if (!active.frozen && !saveSitting({ ...active, timing: timingSnapshot, consentedIds, frozen: true }, true)) return;
     const frozenRaw = savedRaw.current;
     const isCurrentSitting = () => draftRaw(paperId) === frozenRaw && sameGeneration(active.requestId);
@@ -456,6 +479,7 @@ function WorkbookSession({
         paperId, paper, questions, active: { ...active, timing: timingSnapshot },
         itemsByQuestion: attachments.itemsByQuestion, checkSnapshot: checkSnapshot.current,
         consentedIds, frozenRaw, isCurrentSitting, liveTiming: timingSnapshot,
+        ...(assessmentDestination && { assessmentDestination }),
       });
       if (outcome.kind === 'ok') {
         justSubmitted.current = true;
@@ -590,10 +614,33 @@ function WorkbookSession({
     setFocusItemId(itemId);
     setMaterialFocus(null);
   };
-  const applyLoadedPaper = (next: WorkbookV2Detail) => {
+  const applyLoadedPaper = useCallback((next: WorkbookV2Detail) => {
     setPaper(next);
     setSubmittedAttempt(prev => (prev && next.attempts?.find(a => a.id === prev.id)) ?? next.attempts?.[0] ?? null);
-  };
+  }, []);
+  const isAttemptGradingQueued = (attempt?: WorkbookV2Attempt | null) =>
+    attempt?.formalAssessment?.state === 'queued' || attempt?.legacyAssessmentQueued === true;
+  const waitingForGrade = isAttemptGradingQueued(submittedAttempt) ? submittedAttempt?.id : undefined;
+  useEffect(() => {
+    if (!waitingForGrade) return;
+    const controller = new AbortController();
+    const delays = [1000, 2000, 4000, 8000, 15000, 30000];
+    let timer: ReturnType<typeof setTimeout>;
+    function schedule(index: number) {
+      if (controller.signal.aborted || index >= delays.length) return;
+      timer = setTimeout(async () => {
+        const next = await loadPaper(paperId, controller.signal).catch(() => undefined);
+        if (controller.signal.aborted) return;
+        const nextAttempt = next?.attempts?.find(attempt => attempt.id === waitingForGrade);
+        if (next) applyLoadedPaper(next);
+        if (!next || isAttemptGradingQueued(nextAttempt)) {
+          schedule(index + 1);
+        }
+      }, delays[index]);
+    }
+    schedule(0);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [paperId, waitingForGrade, deletionGeneration, applyLoadedPaper]);
   async function refreshPaper() {
     refreshAbortRef.current?.abort();
     const controller = new AbortController();
@@ -612,7 +659,7 @@ function WorkbookSession({
   const scope = JSON.stringify([reviewKey, selectedRoute(assessmentSettings), assessmentSettings?.accountRevision, deletionGeneration]);
   const destination = assessmentSettings && {
     model: assessmentSettings.model, baseUrl: assessmentSettings.baseUrl, scope,
-    authorized: assessmentSettings.localZeroCost === true || approvedScope === scope,
+    authorized: automaticGrading || approvedScope === scope,
   };
   const handleAssess = (ids: string[]) => {
     if (!submittedAttempt || !assessmentSettings) return;
@@ -751,6 +798,12 @@ function WorkbookSession({
     ? rawAnswer : undefined;
   const reviewFeedback = currentFeedback && solutionEligible && !solutionPresentation.allowed
     ? { ...currentFeedback, expected: null, explanation: null } : currentFeedback;
+  const currentFormal = submittedAttempt?.formalAssessment;
+  const formalChecks = currentFormal?.receipts?.filter(receipt => receipt.itemId === current?.id)
+    .flatMap(receipt => receipt.checks ?? []) ?? [];
+  const formalReason = currentFormal?.result?.outcomes.find(outcome =>
+    outcome.itemId === current?.id && ['pending', 'blocked', 'ungradable', 'insufficient-evidence'].includes(outcome.state),
+  )?.reason;
   const currentAssessment = current ? assessmentByQuestion.get(current.id) : undefined;
   const pendingIds = submittedAttempt && destination ? questions.filter(q => {
     const answer = feedbackByQuestion.get(q.id)?.answer;
@@ -811,6 +864,8 @@ function WorkbookSession({
         attemptId: submittedAttempt.id, attemptRev: submittedAttempt.rev, assessment: currentAssessment,
         assessEligible: currentAssessEligible, assessing: busyAction?.kind === 'assess' && busyAction.itemId === current.id,
         onAssess: currentAssessEligible ? () => handleAssess([current.id]) : undefined,
+        assessmentDetails: formalChecks.length ? <AssessmentChecks checks={formalChecks} /> : undefined,
+        assessmentStatus: formalReason ? assessmentNote(formalReason) : undefined,
         onRecheckCritique: currentAssessment?.critique && assessmentSettings
           ? (checkId: string, revisedAnswer: string) => handleRecheckCritique(current.id, checkId, revisedAnswer)
           : undefined,
@@ -961,6 +1016,7 @@ function WorkbookSession({
       {preSubmit.open && !submittedAttempt && (
         <WorkbookSubmitConfirm answeredCount={answered.size} total={total} loading={preSubmit.loading}
           unavailable={preSubmit.unavailable} pitfalls={preSubmit.pitfalls} modelGradingIdsCount={modelGradingIds.length}
+          automaticGrading={automaticGrading} canApproveGrading={canApproveGrading}
           modelGradingTotal={modelGradingItems.length} modelName={assessmentSettings?.model} submissionBlocked={submissionBlocked}
           onJumpToItem={itemId => { closeSubmitCard(); jumpToQuestion(itemId); }}
           onSubmit={gradeWithModel => { closeSubmitCard(); void submit(gradeWithModel); }}

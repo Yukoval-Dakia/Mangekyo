@@ -61,6 +61,7 @@ it('同题离散直判、Fast-Pass 和文字量规按地址处理，并保护私
     const routes: [string, string, string][] = [];
     const assessment = openWorkbookAssessment(db, {
       async resolveAssessmentRoute(id) {
+        if (id === 'assessment') return null;
         return { id, reserve: async () => true, async score(input, dispatch) {
           return dispatch(async () => {
             routes.push([id, input.answer, input.rubric]);

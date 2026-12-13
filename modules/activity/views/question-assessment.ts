@@ -89,6 +89,14 @@ export function resolveCriterionEvidence(item: Item, criterion: AssessmentCriter
   return { ready: true, key, answers: answers as AssessmentAnswerValue[], evidence };
 }
 
+export function mayNeedWorkbookModelReview(criterion: AssessmentCriterion) {
+  return isWorkbookTextCriterion(criterion) ||
+    (criterion.evaluator.id !== 'topology-equivalence' && isExtendedQuestionEvaluator(criterion.evaluator)) ||
+    [geometryVectorConstraintEvaluator.id, statePredicateEvaluator.id, symbolicEquivalenceEvaluator.id].some(
+      id => criterion.evaluator.id === id && criterion.evaluator.version === '1',
+    );
+}
+
 export function workbookCriterionReview(criterion: AssessmentCriterion, outcome?: AssessmentCriterionOutcome) {
   if (isWorkbookTextCriterion(criterion)) return { kind: 'rubric' as const };
   if (outcome?.criterionId === criterion.criterionId && outcome.state === 'pending' && outcome.escalation) {
@@ -139,7 +147,7 @@ export function evaluateBankCriterion(item: Item, criterion: AssessmentCriterion
   }
 }
 
-function parseTraceSteps(raw: string): readonly { readonly step: string; readonly value?: Json }[] {
+export function parseTraceSteps(raw: string): readonly { readonly step: string; readonly value?: Json }[] {
   const toStep = (entry: unknown) => typeof entry === 'string' ? { step: entry } : entry as { step: string; value?: Json };
   const parsed = tryOr(() => JSON.parse(raw));
   if (Array.isArray(parsed)) {

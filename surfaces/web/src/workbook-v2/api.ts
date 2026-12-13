@@ -85,6 +85,7 @@ export type SubmitAttemptBody = {
     readonly originalAnswer: string | readonly unknown[] | null;
   }[];
   assessmentConsent?: 'send-question-answer-rubric' | string[];
+  assessmentDestination?: { providerId: string; baseUrl: string; model: string; protocol: string; accountRevision: string };
 };
 export const submitAttempt = (paperId: string, body: SubmitAttemptBody) =>
   post<WorkbookV2Detail>(paperPath(paperId, '/attempts'), body);
