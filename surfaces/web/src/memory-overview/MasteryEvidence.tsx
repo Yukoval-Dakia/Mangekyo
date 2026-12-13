@@ -28,9 +28,15 @@ export function MasteryEvidence({ conceptId, basis, onChange, onNavigate }: {
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState('');
   const [recorded, setRecorded] = useState<'feel_shaky' | 'feel_solid_verify'>();
+  const [verifyIssued, setVerifyIssued] = useState(false);
   const current = useRef(true);
+  const undoneRef = useRef(false);
   useEffect(() => {
     current.current = true;
+    undoneRef.current = false;
+    setRecorded(undefined);
+    setVerifyIssued(false);
+    setHint('');
     return () => { current.current = false; };
   }, [conceptId]);
 
@@ -40,23 +46,26 @@ export function MasteryEvidence({ conceptId, basis, onChange, onNavigate }: {
   }
 
   async function correct(kind: 'feel_shaky' | 'feel_solid_verify') {
-    if (busy || recorded === kind) return;
+    const verify = kind === 'feel_solid_verify';
+    if (busy || (verify ? verifyIssued : recorded === kind)) return;
     setBusy(true);
     setHint('');
-    let undone = false;
-    const verify = kind === 'feel_solid_verify';
-    const result = await recordCorrection({ conceptId, kind },
-      verify ? '记下了，等你独立做完再判断。' : '记下了，这里还不太稳。原来的得分不变。', () => {
-        undone = true;
-        setRecorded(undefined);
-        setHint('');
-        refresh();
-      });
-    if (!result.ok || !current.current) {
-      setBusy(false);
-      return;
+    if (!verify || recorded !== 'feel_solid_verify') {
+      undoneRef.current = false;
+      const result = await recordCorrection({ conceptId, kind },
+        verify ? '记下了，等你独立做完再判断。' : '记下了，这里还不太稳。原来的得分不变。', () => {
+          undoneRef.current = true;
+          setRecorded(undefined);
+          setVerifyIssued(false);
+          setHint('');
+          refresh();
+        });
+      if (!result.ok || !current.current) {
+        setBusy(false);
+        return;
+      }
+      setRecorded(kind);
     }
-    setRecorded(kind);
     if (!verify) {
       setBusy(false);
       refresh();
@@ -64,13 +73,14 @@ export function MasteryEvidence({ conceptId, basis, onChange, onNavigate }: {
     }
     try {
       const response = await issueGraphQuickPaper(conceptId, { count: 1 });
-      if (!current.current || undone) return;
+      if (!current.current || undoneRef.current) return;
       const paper = parseQuickPaperResponse(response);
       if (paper.kind === 'paper' && response.kind === 'paper' && response.questionCount === 1) {
+        setVerifyIssued(true);
         navigateSpa('/papers/' + encodeURIComponent(paper.paperId), onNavigate);
       } else setHint('暂时没有合适的独立题，等有题再试。掌握度没变。');
     } catch {
-      if (!undone) setHint('暂时没能出题，稍后再试。掌握度没变。');
+      if (!undoneRef.current) setHint('暂时没能出题，稍后再试。掌握度没变。');
     } finally {
       setBusy(false);
     }
@@ -83,7 +93,7 @@ export function MasteryEvidence({ conceptId, basis, onChange, onNavigate }: {
       <div className="mastery-evidence-actions">
         <Button variant="text" size="sm" disabled={busy || recorded === 'feel_shaky'}
           onClick={() => void correct('feel_shaky')}>其实还没真稳</Button>
-        <Button variant="text" size="sm" disabled={busy || recorded === 'feel_solid_verify'}
+        <Button variant="text" size="sm" disabled={busy || verifyIssued}
           onClick={() => void correct('feel_solid_verify')}>
           我最近已经会了，出一道独立题验一下
         </Button>

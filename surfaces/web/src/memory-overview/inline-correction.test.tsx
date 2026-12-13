@@ -34,9 +34,10 @@ let view: MountedHarness;
 const posts: { path: string; body: Record<string, unknown> }[] = [];
 
 async function mount(element: ReactElement, options: {
-  empty?: boolean; noNext?: boolean; rejectUndo?: boolean; rejectWrite?: boolean;
+  empty?: boolean; failQuickOnce?: boolean; noNext?: boolean; rejectUndo?: boolean; rejectWrite?: boolean;
   scheduledNext?: boolean; belief?: 'prior_belief' | 'unknown';
 } = {}) {
+  let quickAttempts = 0;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const path = url.split('?')[0]!;
     if (init?.method === 'POST') posts.push({ path, body: JSON.parse(String(init.body)) });
@@ -44,7 +45,11 @@ async function mount(element: ReactElement, options: {
       : Response.json({ status: 'recorded', ref: { id: receipt, rev: 1 }, undo_token: 'one-time' });
     if (path === `${endpoint}/${receipt}/undo`) return options.rejectUndo ? new Response(null, { status: 409 })
       : Response.json({ status: 'undone' });
-    if (path === quick) return Response.json(options.empty ? { kind: 'empty' } : { kind: 'paper', paperId: 'verify', questionCount: 1 });
+    if (path === quick) {
+      quickAttempts += 1;
+      if (options.failQuickOnce && quickAttempts === 1) return new Response(null, { status: 503 });
+      return Response.json(options.empty ? { kind: 'empty' } : { kind: 'paper', paperId: 'verify', questionCount: 1 });
+    }
     if (path === '/api/memory/overview') return Response.json({
       beliefState: { [conceptId]: options.belief ?? 'observed' },
       memoryNetwork: { threads: [{ conceptId, title: node.title, attempts: options.belief ? [] : [{ verdict: 'incorrect' }] }] },
@@ -194,6 +199,20 @@ it('无独立题时说明情况，仍能撤回', async () => {
   await click(verify);
   expect(navigate).not.toHaveBeenCalled();
   expect(view.container.textContent).toContain('暂时没有合适的独立题');
+  await undo();
+});
+
+it('出题失败后保留原位重试入口，且重试时不重复写入纠偏', async () => {
+  const navigate = vi.fn();
+  await mount(concept(navigate), { failQuickOnce: true });
+  await click('薄弱 · 独立作答 2 次');
+  await click(verify);
+  expect(navigate).not.toHaveBeenCalled();
+  expect(view.container.textContent).toContain('暂时没能出题，稍后再试');
+  expect(posts.map(p => p.path)).toEqual([endpoint, quick]);
+  await click(verify);
+  expect(posts.map(p => p.path)).toEqual([endpoint, quick, quick]);
+  expect(navigate).toHaveBeenCalledWith('/papers/verify');
   await undo();
 });
 
