@@ -89,6 +89,9 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
       expect(buildDignifiedSignOff({ ...input, fatigue: null, minutesCompleted: 40, optimalStopMinutes: 40 })).toEqual({
         visible: true, trigger: 'optimal_stop_clear', bankedCount: 1, parkedCount: 1, line1: clearLine, line2: parkedLine,
       });
+      expect(buildDignifiedSignOff({ ...input, fatigue: { kind: 'rush' }, minutesCompleted: 40, optimalStopMinutes: 40 })).toEqual({
+        visible: true, trigger: 'optimal_stop_clear', bankedCount: 1, parkedCount: 1, line1: clearLine, line2: parkedLine,
+      });
       expect(buildDignifiedSignOff({
         ...input, fatigue: { kind: 'rush' }, completedTitles: [],
       })).toMatchObject({ trigger: 'none', visible: false });

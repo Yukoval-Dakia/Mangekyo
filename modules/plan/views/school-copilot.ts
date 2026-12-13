@@ -167,7 +167,7 @@ export function buildDignifiedSignOff(input: DignifiedSignOffInput): DignifiedSi
   const parkedCount = Math.max(0, input.remainingCount);
   const fatigue = bankedCount > 0 ? input.fatigue : null;
   const reachedTimeLimit = input.optimalStopMinutes != null && (input.minutesCompleted ?? 0) >= input.optimalStopMinutes;
-  const fatigueKind = input.calmShieldActive || input.carePaused ? undefined : fatigue?.kind;
+  const fatigueKind = input.calmShieldActive || input.carePaused || reachedTimeLimit ? undefined : fatigue?.kind;
   const optimalStop = fatigueKind ? `optimal_stop_fatigue_${fatigueKind}` as const : 'optimal_stop_clear';
   const trigger: DignifiedSignOffCard['trigger'] = input.stormActive
     ? 'storm'
