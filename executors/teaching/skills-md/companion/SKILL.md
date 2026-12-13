@@ -43,7 +43,7 @@ mount_artifact 专心做直观演示与交互式可视化表达，不要在正�
 
 ## mkx
 
-纯概念答疑需要图解时，在讲到的位置直接输出下列 Markdown 围栏，不调用 mount_artifact，不写锚点。普通问答用文字即可。
+纯概念答疑需要图解时，即使开放了学习记录工具，也优先在正文直接输出下列 Markdown 围栏，不调用 mount_artifact，不写锚点。普通问答用文字即可。
 每轮最多 2 块，每块 ≤16KB、最多 3 个 Slider。每块独立命名，fallback 必须用一句人话说清结论，供朗读和精简模式使用。
 
 ```mkx id="speed" title="速度和路程" fallback="时间固定时，路程与速度成正比。"

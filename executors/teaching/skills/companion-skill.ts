@@ -37,6 +37,7 @@ import { ChangedEvidence } from '../turn-errors.ts';
 import type {
   ObservedClassroomItem, TurnFactWitness, TurnMemoryPacket, TurnSlotBasis, TurnSlotInput, TurnWitnessLedger, TurnWorkspaceWitness,
 } from '../turn-witness.ts';
+import { createMountGuard } from '../mount-guard.ts';
 import { projectWorkspaceContext } from '../workspace-context.ts';
 import { classroomModelPrompt, parseClassroomTurnReply } from './classroom-skill.ts';
 
@@ -108,7 +109,7 @@ function purePresentationWorkspace<TWitness extends TurnWorkspaceWitness, TWrite
 
 export async function runCompanionAgent(
   initial: AgentTurnMessage[],
-  options: StudyAgentOptions & { discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; probeOnly?: true },
+  options: StudyAgentOptions & { discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; probeOnly?: true; useMkx?: boolean },
   streamReply = false,
 ) {
   const connections = new McpTurnConnections();
@@ -164,6 +165,7 @@ export async function runCompanionAgent(
       ...(options.embedTexts ? { embedTexts: options.embedTexts } : {}),
       ...(residentHints ? { residentHints, maxEmptyFindTools: 2 } : {}),
     });
+    const mountGuard = createMountGuard(registry, options.useMkx);
     const { toolCallBudget } = options;
     let lastUsage: CompletionUsage | undefined;
     const confirmDelivery = options.learningTools?.onDelivered ?? options.onMemoryDelivered;
@@ -172,6 +174,8 @@ export async function runCompanionAgent(
       { message: string; reportedModel?: string; usage?: CompletionUsage; trace?: string[]; completion?: 'receipts_only' }
     > = {
       id: 'companion',
+      hooks: { beforeToolCall: mountGuard.beforeToolCall },
+      transformToolResult: mountGuard.transformToolResult,
       cacheTtl: '1h',
       ...(workspace || options.learningTools ? AgentBudgets.companionFull : AgentBudgets.companionBrief),
       ...(toolCallBudget !== undefined ? { toolCallBudget, maxRounds: Math.floor(toolCallBudget) + 1 } : {}),
@@ -207,7 +211,7 @@ export async function runCompanionAgent(
             ...meta,
           };
         if (!msg || msg.length > 12_000) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
-        const message = options.tools?.workspace?.presentationOnly ? limitCompanionDiagrams(msg) : msg;
+        const message = options.useMkx || options.tools?.workspace?.presentationOnly ? limitCompanionDiagrams(msg) : msg;
         return { message, ...meta, ...(state.trace.length ? { trace: state.trace } : {}) };
       },
     };
@@ -237,7 +241,7 @@ export async function runCompanionAgent(
           onThinking: delta => emit({ kind: 'thinking', delta }),
           onToolStart: info => emit({ kind: 'tool', step: { ...info, status: 'running' } }),
           onToolCallDelta: info => {
-            if (!streamReply || !options.onActivity || info.name !== 'mount_artifact') return;
+            if (!streamReply || !options.onActivity || info.name !== 'mount_artifact' || mountGuard.exhausted()) return;
             const now = Date.now();
             const prev = previewState.get(info.id);
             if (prev && now - prev.lastAt < PREVIEW_THROTTLE_MS) return;
@@ -285,7 +289,8 @@ export async function runCompanionTurn(
   const unified = Boolean(dependencies.learningTools);
   const feynman = !prepare ? inferFeynmanPhase(publicHistory, question) : undefined;
   const turnDeps = feynman?.active && !dependencies.teachCompanion ? { ...dependencies, teachCompanion: true as const } : dependencies;
-  const { messages: turnMsgs, budget, quiet, probe } = planCompanionTurn(question, publicHistory, material, turnDeps, prepare, preference);
+  const { messages: turnMsgs, budget, quiet, probe, useMkx } =
+    planCompanionTurn(question, publicHistory, material, turnDeps, prepare, preference);
   if (feynman?.active) {
     const at = turnMsgs.findIndex(m => m.role !== 'system');
     turnMsgs.splice(at === -1 ? turnMsgs.length : at, 0, { role: 'system', content: formatFeynmanRoundDirective(feynman) });
@@ -294,7 +299,7 @@ export async function runCompanionTurn(
     if (probe === 'skip') return { message: '好，先跳过。', epistemicOutcome: 'skipped_probe' };
     const { onProgress, onTextDelta, finish } = guardCompanionStream(turnDeps, budget, probe);
     const result = await runCompanionAgent(turnMsgs, {
-      ...turnDeps, ...(probe === 'ask' && { probeOnly: true as const }), discoverTools: true,
+      ...turnDeps, useMkx, ...(probe === 'ask' && { probeOnly: true as const }), discoverTools: true,
       onProgress, ...(turnDeps.onTextDelta && { onTextDelta }),
     }, true);
     if (result.completion) return result;
@@ -551,9 +556,10 @@ export async function executeCompanionTurn<
         },
       })
     : undefined;
+  const publishedFormalArtifact = workspace?.publishedFormalArtifact();
   const suppressDelta = Boolean(
     (classroom && classroom.mode !== 'advance' && classroom.mode !== 'chat') ||
-      workspace?.publishedFormalArtifact() ||
+      publishedFormalArtifact ||
       turnMemory?.hasPending(),
   );
   let standingDirectiveDraft: StandingDirectiveDraft | undefined;
@@ -568,7 +574,8 @@ export async function executeCompanionTurn<
     {
       turnId: slotKey,
       hintHistory: history.hintHistory,
-      mkxCanary: submission.caseId === 'companion' && !classroom &&
+      mkxCanary: submission.caseId === 'companion' && !classroom && !publishedFormalArtifact &&
+        attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&
         (params.mkxCanary ?? process.env.MANGEKYO_COMPANION_MKX === '1'),
       ...(canOffer && { offerDirective: (draft: StandingDirectiveDraft) => { standingDirectiveDraft = draft; } }),
       ...(history.probeHistory.parentProbe && {

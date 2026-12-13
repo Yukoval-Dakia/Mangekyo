@@ -3,9 +3,11 @@ import { estimateTokens } from '@mangekyo/executor-agent-platform';
 import { splitMkxSegments, validateMkxSource } from '@mangekyo/presentation-runtime/mkx';
 import { stripPendingCiteTail } from '@mangekyo/presentation-runtime/inline-citations';
 import { buildCompanionTurnMessages, type CompanionTurnOptions } from './companion-tools.ts';
-import { runCompanionAgent } from './skills/companion-skill.ts';
+import { runCompanionAgent, runCompanionTurn } from './skills/companion-skill.ts';
 import { companionText } from './teaching-skills.ts';
-import { deps, providerModel, responseFrame, sseResponse, watchFetch } from './test/chat.ts';
+import { deps, mockChat, providerModel, responseFrame, sseResponse, watchFetch } from './test/chat.ts';
+import { companionMarkdown, splitCompanionTurn } from '@mangekyo/presentation-runtime';
+import { learningHostDefinitions, type LearningTools } from './learning-tools.ts';
 import { presentationTool } from './workspace-tools.ts';
 
 const workspace = { presentationTool: presentationTool({}, ''), writes: () => [], execute: async () => '{}' };
@@ -30,13 +32,53 @@ it('MAN-257 replaces both V2 directives only on opted-in conceptual companion tu
   expect(system({ mkxCanary: false })).toContain('InteractiveArtifactV2');
   for (const override of [
     { classroomChat: true }, { structuredLesson: true }, { teachCompanion: true as const },
-    { teachingCraft: { sealedAssessment: true } }, { tools: { workspace } },
+    { teachingCraft: { sealedAssessment: true } }, { tools: {} },
     { provider: { ...deps.provider, visualMode: 'simple' as const } },
   ]) expect(system({ mkxCanary: true, ...override })).not.toContain(guide);
   expect(system({ mkxCanary: true }, true)).not.toContain(guide);
 });
 
-it('MAN-257 delivers open array brackets immediately, suppressing only a trailing citation in prose', async () => {
+const learningTools: LearningTools = {
+  definitions: learningHostDefinitions(false, ['tutoring'], workspace.presentationTool),
+  execute: async () => ({ ok: true, data: {} }), writes: () => [], writeKeys: () => [],
+  preparePython: async () => ({ ok: true, values: [] }), authorizeHandles: async () => ({ ok: true }),
+};
+
+it.each([{ learningTools }, { tools: { workspace } }])('MAN-277 gates concept diagrams with records or workspace', setup => {
+  const guide = companionText('mkx');
+  expect(system({ ...setup, mkxCanary: true })).toContain(guide);
+  expect(system({ ...setup, mkxCanary: false })).toBe(system(setup));
+  expect(system(setup)).toContain('InteractiveArtifactV2');
+  for (const override of [
+    { classroomChat: true }, { structuredLesson: true }, { teachCompanion: true as const },
+    { teachingCraft: { sealedAssessment: true } }, { provider: { ...deps.provider, visualMode: 'simple' as const } },
+  ]) expect(system({ ...setup, ...override, mkxCanary: true })).not.toContain(guide);
+  expect(system({ ...setup, mkxCanary: true }, true)).not.toContain(guide);
+});
+
+it('MAN-277 allows inline diagrams even when read tools have no mount capability', () => {
+  const readOnly = { ...learningTools, definitions: learningHostDefinitions(false, ['tutoring']) };
+  const enabled = system({ learningTools: readOnly, mkxCanary: true });
+  expect(enabled).toContain(companionText('mkx'));
+  expect(enabled).not.toContain('InteractiveArtifactV2');
+  expect(system({ learningTools: readOnly, mkxCanary: false })).not.toContain(companionText('mkx'));
+});
+
+it('MAN-277 caps recorded diagrams and preserves the fallback for simple mode, speech and export', async () => {
+  const block = ['```mkx fallback="平衡位置速度最大"', '<Stage><Label text="O"/></Stage>', '```'].join('\n');
+  mockChat(body => {
+    expect(body.tools.map(t => t.function.name)).toEqual(expect.arrayContaining(['mount_artifact', 'search_learning']));
+    expect(body.messages.some(m => m.content?.includes(companionText('mkx')))).toBe(true);
+    return [block, block, block].join('\n');
+  });
+  const result = await runCompanionTurn(question, [], undefined, { ...deps, learningTools, mkxCanary: true });
+  expect(splitCompanionTurn(result.message, []).filter(seg => seg.kind === 'mkx')).toHaveLength(2);
+  expect(result.message.endsWith('平衡位置速度最大')).toBe(true);
+  expect(companionMarkdown(result.message)).not.toMatch(/mkx|Stage/);
+  expect(companionMarkdown(result.message)).toContain('平衡位置速度最大');
+});
+
+it.each([options, { ...deps, learningTools, useMkx: true }])('streams arrays and suppresses trailing citations', async setup => {
   const head = '区间左端 [\n```mkx fallback="拖动"\n<Stage origin={';
   const chunks = [head, '[', '40,', '190]}><Drag snap={[[', '0,1]]}/></Stage>\n```\n结论', '[[cite:01ARZ'];
   const expected = chunks.slice(0, -1).join('');
@@ -46,7 +88,7 @@ it('MAN-257 delivers open array brackets immediately, suppressing only a trailin
     responseFrame({ content }, providerModel, i === chunks.length - 1 ? 'stop' : null)).join('') + 'data: [DONE]\n\n'));
   const emitted: string[] = [];
   const result = await runCompanionAgent([{ role: 'user', content: question }], {
-    ...options, onTextDelta: async d => { emitted.push(d); },
+    ...setup, onTextDelta: async d => { emitted.push(d); },
   }, true);
   expect(emitted).toEqual(chunks.slice(0, -1));
   expect(result.message).toBe(expected);

@@ -217,6 +217,30 @@ describe('ArtifactPedagogyLinter (MAN-96)', () => {
     expect(lintArtifactPedagogy(nearBudget)).toMatchObject({ ok: false, selfHeal: { code: 'INVALID_CANVAS' } });
   });
 
+  it.each(['#000', '#000000', 'black', 'rgb(0,0,0)', 'rgb(0 0 0)'])('MAN-277 repairs %s while streaming and at rest', ink => {
+    const mask = '<mask id="m"><style>.hole{fill:black}</style><rect fill="white"/><circle style="fill:#000"/></mask>';
+    const paints = `<text fill="${ink}">O<tspan style="color:${ink};fill:${ink}">平衡位置</tspan></text>` +
+      `<path fill="none" stroke="${ink}"/><rect color="${ink}" fill="var(--primary)" stroke="var(--tertiary)"/>` +
+      `<style>svg line{stroke:${ink}}</style>`;
+    const markup = '<svg>' + mask + paints + '</svg>';
+    for (const extra of [{}, { streamingState: 'streaming' as const }]) {
+      const lint = lintArtifactPedagogy(makeCanvasArtifact({ markup, style: `text{fill:${ink}!important}` }, extra));
+      expect(lint.ok).toBe(true);
+      expect(lint.view.sections[0]!.nodes[0]).toMatchObject({
+        markup: '<svg>' + mask + paints.replaceAll(ink, 'var(--on-surface)') + '</svg>',
+        style: 'text{fill:var(--on-surface)!important}',
+      });
+      expect(lintArtifactPedagogy(lint.view).findings).toEqual([]);
+    }
+  });
+
+  it('returns a local repair for a near-black SVG fill', () => {
+    const view = makeCanvasArtifact({ markup: '<svg><text><tspan style="fill:#121814">O</tspan></text></svg>' });
+    expect(lintArtifactPedagogy(view)).toMatchObject({
+      ok: false, selfHeal: { code: 'HARDCODED_DEAD_COLOR', path: 'sections[].nodes[mc-1]', suggestion: expect.stringContaining('主题色') },
+    });
+  });
+
   it('prevents capture from bypassing the textbook demo boundary and rejects malformed drafts', () => {
     const capture = { slots: [{ id: 'x', kind: 'text' as const, label: 'x' }] };
     const view = makeCanvasArtifact({ markup: '<input type=text>' }, { capture });

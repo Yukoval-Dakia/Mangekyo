@@ -55,6 +55,14 @@ function dragHandle() {
 }
 
 describe('MAN-256 原生 mkx', () => {
+  it('MAN-277 renders default Stage labels in theme ink and respects explicit paint', async () => {
+    await diagram(stage('<Label text="O"/><Label text="A" fill="primary"/><Label text="B" tone="warn"/>'));
+    const labels = mounted.container.querySelectorAll('svg text');
+    expect([...labels].map(label => label.getAttribute('fill'))).toEqual([
+      'var(--on-surface, currentColor)', 'var(--primary)', 'var(--tertiary)',
+    ]);
+  });
+
   it('brushes prose, live values, both KaTeX spellings, layout and SVG in the same scope without transport', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);

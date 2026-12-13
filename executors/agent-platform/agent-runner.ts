@@ -144,6 +144,10 @@ export type AgentSpec<TInput, TOutput> = {
   readonly buildInitialMessages: (input: TInput) => AgentTurnMessage[] | Promise<AgentTurnMessage[]>;
   readonly tools?: (input: TInput) => ToolRegistry | Promise<ToolRegistry>;
   readonly transformContext?: (messages: AgentTurnMessage[], state: AgentTurnState) => AgentTurnMessage[] | Promise<AgentTurnMessage[]>;
+  /** Apply per-turn policy to all outcomes, including pre-execution validation and replayed results. */
+  readonly transformToolResult?: (
+    name: string, args: Record<string, unknown>, result: ToolExecutionOutput & { summary: string },
+  ) => ToolExecutionOutput & { summary: string };
   readonly transformStreamText?: (visible: string) => string;
   readonly onModelAccepted?: (context: readonly AgentTurnMessage[], state: AgentTurnState) => void | Promise<void>;
   readonly needsMoreWork?: (state: AgentTurnState, input: TInput) => string | null | Promise<string | null>;
@@ -724,7 +728,8 @@ export async function runAgentStep<TInput, TOutput>(
             return { ...out, summary: out.summary ?? toolSpec.summarizeResult?.(parsedArgs, out.content) ?? `${label} · ${safeSlice(out.content, 120)}` };
           };
 
-          const emitEnd = async (result: ToolExecutionOutput & { summary: string }) => {
+          const emitEnd = async (out: ToolExecutionOutput & { summary: string }) => {
+            const result = spec.transformToolResult?.(name, parsedArgs ?? {}, out) ?? out;
             const durationMs = Math.max(0, now() - startedAt);
             const meta = parseToolOutcomeMeta(result.content, result.isError);
             // Recoverable argument corrections are not execution failures; keep them neutral for the breaker.

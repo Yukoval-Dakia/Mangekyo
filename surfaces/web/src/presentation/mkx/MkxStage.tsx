@@ -20,7 +20,7 @@ function ink(node: MkxElement, vars: Values) {
   const a = node.attrs;
   const label = node.tag === 'Label';
   const stroke = paint(a.stroke) ?? (label ? 'none' : paint(a.tone));
-  const fill = paint(a.fill) ?? (label ? paint(a.tone) ?? 'currentColor' : undefined);
+  const fill = paint(a.fill) ?? (label ? paint(a.tone) ?? 'var(--on-surface, currentColor)' : undefined);
   return {
     ...(stroke && { stroke }),
     ...(fill && { fill }),
@@ -97,7 +97,7 @@ function axes({ node, scene }: NodeProps, box: Box) {
     <line x1={x} x2={x} y1={top} y2={bottom} />
     {ticks(left, right, numeric(a.xStep, vars), x).map(v => <line key={v} x1={v} x2={v} y1={y - 2} y2={y + 2} />)}
     {ticks(top, bottom, numeric(a.yStep, vars), y).map(v => <line key={v} y1={v} y2={v} x1={x - 2} x2={x + 2} />)}
-    <g fill="currentColor" stroke="none">
+    <g fill="var(--on-surface, currentColor)" stroke="none">
       <text x={right} y={y} dy="-0.5em" textAnchor="end">{text(a.xLabel, vars)}</text>
       <text x={x} y={top} dx="0.5em" dy="1em">{text(a.yLabel, vars)}</text>
     </g>
