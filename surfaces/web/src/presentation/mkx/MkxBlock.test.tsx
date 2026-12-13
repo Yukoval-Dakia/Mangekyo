@@ -488,5 +488,11 @@ describe('MAN-315 容器数学排版', () => {
     await clickElement(find('.mkx-PredictGate button'));
     expect(find('.katex-display')).toBeTruthy();
     expect(contents()).toContain('花费 $5 和 $10，$20 **普通文字**');
+    await mounted.rerender(
+      <MkxBlock source='<State name="v" initial={7}/><Card title="花费 $5, 速度 {v}, 预算 $10">花费 $5, 当前 {v}, 预算 $10</Card>' />,
+    );
+    expect(find('.katex')).toBeNull();
+    expect(contents()).toContain('花费 $5, 速度 7, 预算 $10');
+    expect(contents()).toContain('花费 $5, 当前 7, 预算 $10');
   });
 });

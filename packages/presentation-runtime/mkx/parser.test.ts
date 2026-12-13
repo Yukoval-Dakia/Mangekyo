@@ -133,12 +133,25 @@ describe('MAN-315 MKX math boundaries', () => {
     expect(doc.children).toMatchObject([{ children: [{ kind: 'text', text: '$5' }, { tag: 'SymVal' }] }]);
   });
 
-  it('distinguishes prices from later formulas, including padded TeX', () => {
+  it('distinguishes prices from later formulas, including padded TeX and ASCII punctuation', () => {
     const source = '花费 $5 和 $10，{v}，$ \\text{m} $';
     for (const options of [{}, streaming]) {
       expect(parseMkx(source, options).children).toEqual([
         { kind: 'text', text: '花费 $5 和 $10，' }, { kind: 'expr', expr: 'v' }, { kind: 'text', text: '，$ \\text{m} $' },
       ]);
+    }
+    for (const priced of [
+      '花费 $5, 当前 {v}, 预算 $10',
+      'Cost $5; current {v}; budget $10',
+      '花费 $5, 当前 {v}, 公式 $5, 10$',
+    ]) {
+      const doc = parseMkx('<Card>' + priced + '</Card>');
+      expect(doc.errors).toEqual([]);
+      expect(doc.children).toMatchObject([{ children: [
+        { kind: 'text', text: priced.slice(0, priced.indexOf('{v}')) },
+        { kind: 'expr', expr: 'v' },
+        { kind: 'text', text: priced.slice(priced.indexOf('{v}') + 3) },
+      ] }]);
     }
   });
 

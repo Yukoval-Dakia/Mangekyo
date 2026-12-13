@@ -1,9 +1,15 @@
 // Shared with Markdown normalization. A single-dollar span stays on one line.
-// Don't pair prices like "$5 和 $10" or consume the opening delimiter of a later formula.
-const price = /\d+(?:[.,]\d+)*(?:[，、。；：！？]|\s+(?:[\u3400-\u9fff]|\$|[A-Za-z]{2,}\s+\$))/;
+// Don't pair prices like "$5 和 $10" or "$5, 当前 {v}, $10" or consume a later formula's opener.
+const priceTail = [
+  /[，、。；：！？）》】」』]/.source,
+  /[,;:!?)\]]\s*(?:[\u3400-\u9fff$<{]|[A-Za-z]{2,}|[A-Za-z]\s+[A-Za-z\u3400-\u9fff$]|$)/.source,
+  /\.\s+(?:[\u3400-\u9fff$<{]|[A-Za-z]{2,}|[A-Za-z]\s+[A-Za-z\u3400-\u9fff$])/.source,
+  /\s+(?:[\u3400-\u9fff$]|[A-Za-z]{2,}\s+\$)/.source,
+].join('|');
+const price = new RegExp(/\d+(?:[.,]\d+)*/.source + '(?:' + priceTail + ')');
 export const dollarMathPattern = [
   /\$\$(?:\\.|[^\\$]|\$(?!\$))*\$\$/.source,
-  /\$(?!\$)/.source + '(?!' + price.source + ')' + /(?:\\.|[^\\$\n])+\$/.source,
+  /\$(?!\$)/.source + '(?!' + price.source + ')' + /(?:\\.|[^\\$\n])+\$(?!\d)/.source,
 ].join('|');
 
 const closed = new RegExp(dollarMathPattern, 'y');
