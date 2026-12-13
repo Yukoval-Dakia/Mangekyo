@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import {
-  createCommandReadContext,
   factId,
   FactNotFoundError,
   isFactReadDenied,
@@ -21,7 +20,7 @@ import { studyTurn, type studyAttachment } from '@mangekyo/module-activity/views
 import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-values';
 import { intakeTextOf, materialTextOf } from '@mangekyo/module-activity/views/workspace';
 import { intakeDocument, intakeFactType, type IntakeDocument } from '@mangekyo/module-capture/views/intake-document';
-import { grantsPurpose } from './read-support.ts';
+import { busFactReader, grantsPurpose } from './read-support.ts';
 import { intakeIdFor, purpose, storageRead } from './identity.ts';
 import { sourcesExistedAtTurnStart } from '@mangekyo/module-activity/views/sources-existed';
 import { projectVoiceSource, voiceSource } from './intake-voice-source.ts';
@@ -30,7 +29,7 @@ export { intakeTextOf, materialTextOf, textSlice } from '@mangekyo/module-activi
 export { intakeIdFor as relatedIntakeId } from './identity.ts';
 
 async function readStudyTurn(tx: ReadTransaction, id: string, use: string, options: FactReadOptions) {
-  const fact = await createCommandReadContext(tx, use).fact(factId(id), options);
+  const fact = await busFactReader(tx, use).fact(factId(id), options);
   if (fact.type !== 'activity.studyTurn') throw new FactNotFoundError('学习回合不存在。');
   return fact;
 }
@@ -50,7 +49,7 @@ export const readOwnStudyTurn = async (tx: ReadTransaction, id: string, options:
 
 export async function readMaterialText(tx: ReadTransaction, id: string) {
   if (!isSourceFactId(id)) return null;
-  const read = storageRead(tx);
+  const read = busFactReader(tx, storagePurpose);
   return (
     (await readable(async () => {
       const snapshot = await read.fact(factId(id), { mode: 'following' });
@@ -116,7 +115,7 @@ export async function attachmentSources(
     if (!allowsRestrictedAttachment(facts, document, once, binding)) return;
   } else {
     if (preset === 'save_only' || !facts.every(row => grantsPurpose(row.purpose, 'teaching'))) return;
-    const teaching = createCommandReadContext(tx, purpose);
+    const teaching = busFactReader(tx, purpose);
     if (!await readable(() => Promise.all(facts.map(row => teaching.fact(row.ref.id, { mode: 'following' }))))) return;
   }
   const bindingNow = restricted && binding?.phase === 'bind';

@@ -18,8 +18,6 @@ export const workspaceEntryType = entry.type;
 export const workspaceEntry = entry.schema.parse;
 export const saveWorkspaceEntryCommand = 'activity.saveWorkspaceEntry';
 export const setWorkspaceTeachingCommand = 'activity.setWorkspaceTeaching';
-export const workspaceQuestionBusRule = { type: workspaceEntryType, variant: 'question', kind: 'question' } as const;
-export const workspaceEntryBusFallback = { type: workspaceEntryType, kind: 'note' } as const;
 
 export type WorkspaceEntryBasis = FactRevisionBasis;
 export type WorkspaceWitness = {

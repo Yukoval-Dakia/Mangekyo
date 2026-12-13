@@ -30,3 +30,4 @@ export * from './inline-citations.ts';
 export * from './micro-canvas-kit.ts';
 export * from './math-expr.ts';
 export * from './mkx/index.ts';
+export * from './pedagogy-linter.ts';

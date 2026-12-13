@@ -11,6 +11,7 @@ export {
 } from '../../../packages/contracts/presentation.ts';
 export {
   drawingStroke, extractStreamingArtifactPreview, interpolateReactiveText, normalizeArtifact,
+  lintArtifactPedagogy, lintTextbookBlocksPedagogy, type PedagogyLintFinding, type PedagogyLintCode,
   presentationCatalog, splitInterleavedTurn, stripArtifactAnchors, validateArtifact,
   verifyArtifactSecurityAndBindings,
 } from '../../../packages/presentation-runtime/index.ts';

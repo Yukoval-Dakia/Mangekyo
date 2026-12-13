@@ -1,4 +1,4 @@
-import type { JsonObject } from '@mangekyo/kernel';
+import { isSpoilerBlockId, isSpoilerText, type JsonObject } from '@mangekyo/kernel';
 import { parseAsset, questionPrompt, type Asset, type Block, type QuestionAsset } from './asset-contract.ts';
 import { compact, isPlainObject, jsonText } from './parse.ts';
 
@@ -17,7 +17,6 @@ export type AssetWorkspaceDisplay = {
 
 const answerLabelPattern = /^(?:参考答案|标准答案|答案)\s*[：:]\s*(.*)$/;
 const rubricLabelPattern = /^(?:评分要点|评分标准|解析|解题思路|要点|说明)\s*[：:]\s*(.*)$/;
-const privateBlockIdPattern = /(?:^|[-_.:])(?:ans|answers?|solutions?|rubrics?|explanation|hints?)(?:$|[-_.:\d])/i;
 
 const cleanDisplayText = (raw: string): string => raw.replace(/\u0000/g, '');
 const compactExcerpt = (raw: string, limit = 240): string => {
@@ -39,21 +38,17 @@ export function assetSummary(asset: Pick<Asset, 'blocks'>, limit = 200): string 
 export function publicQuestionBlocks(asset: QuestionAsset): readonly Block[] {
   const byId = new Map(asset.blocks.map(block => [block.id, block]));
   const isPublic = (block: Block): boolean => {
-    if (block.id === asset.promptBlockId) return true;
-    if (privateBlockIdPattern.test(block.id)) return false;
+    if (isSpoilerBlockId(block.id)) return false;
     const { body } = block;
     const texts = body.kind === 'text' ? [body.text] : body.kind === 'formula' ? [body.latex]
       : body.kind === 'table' ? body.rows.flat() : body.kind === 'image' ? [body.alt] : [];
-    if (texts.some(v => v.split(/\r?\n/).some(line => {
-      const t = line.trim();
-      return answerLabelPattern.test(t) || rubricLabelPattern.test(t);
-    }))) return false;
+    if (texts.some(isSpoilerText)) return false;
     if (block.parentId === null) {
-      return body.kind === 'table' || body.kind === 'image' || body.kind === 'interaction' ||
+      return block.id === asset.promptBlockId || body.kind === 'table' || body.kind === 'image' || body.kind === 'interaction' ||
         body.kind === 'sharedMaterial' || body.kind === 'reference';
     }
     const parent = byId.get(block.parentId);
-    return Boolean(parent && (parent.id === asset.promptBlockId || (parent.parentId !== null && isPublic(parent))));
+    return Boolean(parent && (parent.id === asset.promptBlockId || parent.parentId !== null) && isPublic(parent));
   };
   return asset.blocks.filter(isPublic);
 }

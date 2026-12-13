@@ -498,12 +498,14 @@ export function BlockTree({
               <button type="button" disabled={busy} onClick={() => setPanel(null)}>收起</button>
             </form>
           )}
-          <ElasticBlockChrome block={view} expandAll={expandAll} bundleOpen={bundleOpen} dogEars={dogEars}
+          <ElasticBlockChrome
+            sourceLink={['reference', 'related'].includes(block.body.kind) && <BlockResourceLink page={page} block={block} />}
+            block={view} expandAll={expandAll} bundleOpen={bundleOpen} dogEars={dogEars}
             {...(guided && view?.depth === 'collapsed' ? {
               open: bookmarks.opened.has(block.id), onOpenChange: (open: boolean) => bookmarks.toggle([block], open),
             } : {})}>
             <BodyView body={block.body} pageId={page.id} pageRev={page.rev} blockId={block.id} pinned={pinned} />
-            <BlockResourceLink page={page} block={block} />
+            {block.body.kind === 'image' && <BlockResourceLink page={page} block={block} />}
           </ElasticBlockChrome>
           {pins?.map(pin => (
             <aside className="tb-reflection-pin" aria-label="我的思维图钉" key={pin.sourceId}>{pin.thoughtPin}</aside>

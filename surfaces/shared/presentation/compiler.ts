@@ -4,6 +4,7 @@ import {
   isRecord, MICRO_CANVAS_CSP, type ArtifactVisualMode, type InteractiveArtifact, type InteractiveArtifactV2,
   type InteractiveNodeV2, type InteractiveSectionV2, type PlotNodeV2, type SemanticTone,
 } from '../../../packages/contracts/presentation.ts';
+import { lintArtifactPedagogy } from '../../../packages/presentation-runtime/pedagogy-linter.ts';
 import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '../../../packages/presentation-runtime/normalize.ts';
 
 export type SelfHealHint = {
@@ -598,7 +599,9 @@ export function compileArtifact(raw: unknown): CompileArtifactResult {
   if (tagErr) {
     return { ok: false, error: tagErr, selfHeal: buildSelfHealHint(tagErr) };
   }
-  return { ok: true, view: compiled, warnings };
+  const lint = lintArtifactPedagogy(compiled);
+  if (!lint.ok) return { ok: false, error: lint.error, selfHeal: lint.selfHeal };
+  return { ok: true, view: lint.view, warnings: [...warnings, ...lint.warnings] };
 }
 
 export function artifactRequiresSubmission(view: InteractiveArtifact): boolean {
