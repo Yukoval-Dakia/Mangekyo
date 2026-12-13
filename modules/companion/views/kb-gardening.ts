@@ -80,6 +80,7 @@ export type KbEntropyRadarReport = Pick<KbEntropyRadarWire, 'scannedAt' | 'exclu
 };
 export type GardeningGreenActionKind =
   | 'repoint_redirected_reference' | 'archive_stale_unused_draft'
+  | 'strategic_bypass'
   | 'normalize_equivalent_alias' | 'retire_invalid_edge' | 'publish_mistake_crystal' | 'retire_mistake_crystal';
 export type GardeningGreenAction = {
   readonly actionId: string; readonly tier: 'green'; readonly actionKind: GardeningGreenActionKind;

@@ -1,10 +1,17 @@
 import { defineCommand, isFactNotFound, type FactWrite, type ReadContext } from '@mangekyo/kernel';
 import { crystalId, crystalRecord, crystalRevision } from '../facts/memory/crystal-fields.ts';
-import { mistakeCrystal, mistakeCrystalType, publishMistakeCrystalCommand, type CrystalSourceRef } from '../views/mistake-crystal-def.ts';
+import {
+  mistakeCrystal, mistakeCrystalType, publishMistakeCrystalCommand, storedCrystal, strategicBypass, type CrystalSourceRef,
+} from '../views/mistake-crystal-def.ts';
 
 function crystalInput(value: unknown) {
   const input = crystalRecord(value, '错因规律写入');
   const id = crystalId(input.id, '错因规律');
+  if (input.action === 'strategic_bypass') {
+    const data = strategicBypass(input.data);
+    if (data.withdrawn) throw new Error('不能创建已撤销的单题放行。');
+    return { action: input.action, id, data } as const;
+  }
   if (input.action === 'publish') {
     const data = mistakeCrystal(input.data);
     if (data.withdrawn) throw new Error('不能以退库状态发布错因规律。');
@@ -45,6 +52,12 @@ export default defineCommand({
   destructive: false,
   schema: { parse: crystalInput },
   async write(ctx, input): Promise<readonly FactWrite[]> {
+    if (input.action === 'strategic_bypass') {
+      const source = await ctx.read.fact(input.data.questionId, { mode: 'following' });
+      if (!['content.asset', 'activity.workspaceEntry'].includes(source.type)
+        || crystalRecord(source.value, '放行题源').kind !== 'question') throw new Error('放行题源不可用。');
+      return [{ kind: 'create', id: input.id, factType: mistakeCrystalType, purpose: ['storage'], data: input.data }];
+    }
     const current = await ctx.read.fact(input.id, { mode: 'following' }).catch(error => {
       if (input.action === 'publish' && isFactNotFound(error)) return undefined;
       throw error;
@@ -52,7 +65,8 @@ export default defineCommand({
     if (input.action === 'publish') {
       await verifyCrystalSources(ctx.read, input.data.sourceRefs);
       if (current) {
-        if (current.type !== mistakeCrystalType || current.ref.rev !== input.expectedRev) throw new Error('错因规律版本已变化。');
+        if (current.type !== mistakeCrystalType || current.ref.rev !== input.expectedRev
+          || 'kind' in storedCrystal(current.value)) throw new Error('错因规律版本已变化。');
         return [{ kind: 'revise', id: input.id, expectedRev: current.ref.rev, data: { ...input.data, supersedes: current.ref.rev } }];
       }
       if (input.expectedRev !== undefined) throw new Error('错因规律版本已变化。');
@@ -60,7 +74,11 @@ export default defineCommand({
     }
     if (!current || current.type !== mistakeCrystalType || current.ref.rev !== input.expectedRev) throw new Error('错因规律版本已变化。');
     if (input.action === 'withdraw') {
-      const prior = mistakeCrystal(current.value);
+      const prior = storedCrystal(current.value);
+      if ('kind' in prior) {
+        if (input.by !== 'learner' || prior.withdrawn) throw new Error('单题放行已失效。');
+        return [{ kind: 'revise', id: input.id, expectedRev: current.ref.rev, data: { ...prior, withdrawn: 'learner' } }];
+      }
       if (prior.withdrawn) throw new Error('错因规律已退库。');
       return [{
         kind: 'revise', id: input.id, expectedRev: current.ref.rev,

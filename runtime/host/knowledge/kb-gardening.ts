@@ -329,12 +329,13 @@ async function readDependencies(
       attemptOutcomes.push({ id, rev, epoch, purpose, incorrectItems: [...new Set(incorrect)] });
     } else if (type === 'companion.memoryAssertion') addMistakeSignal(aux, data);
     else if (type === 'companion.mistakeCrystal') {
+      entries.set(id, crystalRow(id, aux));
+      if (data.kind === 'strategic_bypass') continue;
       crystals.push({
         id, rev, conceptId: String(data.conceptId) as FactId, patternKey: String(data.patternKey ?? ''), rule: String(data.rule ?? ''),
         sourceRefs: refsOf(data.sourceRefs).map(({ id, rev, epoch }) => ({ id, rev, epoch })),
         ...(data.withdrawn === 'learner' || data.withdrawn === 'revoked' ? { withdrawn: data.withdrawn } : {}),
       });
-      entries.set(id, crystalRow(id, aux));
     }
   }
   return { stoppedQuestionIds, attemptCounts, externalRefCounts, attemptOutcomes, mistakeSignals, crystals };
@@ -721,6 +722,25 @@ function parseUndoRequest(raw: Record<string, unknown>, requestId: string) {
   const effectInput = { actionId, undoToken };
   return { requestId, actionId, undoToken, effectInput, effectDigest: endpointDigest(effectInput as Json) };
 }
+export async function recordGreenAction(
+  tx: DbTransaction, requestId: string, green: NonNullable<ExecutionPlan['green']>,
+  receipts: readonly { commandId: CommandId; wrote: readonly { id: FactId; rev: Revision }[] }[], recordedAt: string,
+) {
+  const { undo, ...action } = green;
+  const { actionId, targetId } = action;
+  const undoToken = `undo:${stableId('kb-gardening-undo-token', requestId, actionId)}`;
+  const executionStepKey = `green:${requestId}:${actionId}`;
+  const written = receipts.flatMap(r => r.wrote ?? []);
+  const record = bindStudioSessionEffectWriter(tx, gardeningOwnerId);
+  await record(executionStepKey, GARDENING_GREEN_LABEL, { requestId, actionId }, {
+    status: 'executed', actionId, undoToken, executionStepKey, recordedAt,
+    action: { ...action, tier: 'green', reversible: true, undo_token: undoToken, suggestedCommand: 'host.applied' },
+    newRev: (written.find(w => w.id === targetId) ?? written.at(-1))?.rev ?? null,
+    commandIds: receipts.map(r => r.commandId), undo,
+  });
+  return undoToken;
+}
+
 function openGardeningCore(db: Db, deps: GardeningHostDeps) {
   const errChecks = { isUnavailable: isFactUnavailable, isExternalUnconfirmed: isExternalSourceUnconfirmed };
   const host = openStudioEndpointHost(db, error => classifyGardeningError(error, errChecks));
@@ -803,16 +823,7 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
       const decision = await planGardeningDecision(tx, inbox.plan, inbox.entries, { ...item, action });
       const receipts = await executeCommands(tx, request.requestId, decision.commands);
       if (decision.green) {
-        const { undo, ...actionPublic } = decision.green;
-        const undo_token = `undo:${stableId('kb-gardening-undo-token', request.requestId, actionPublic.actionId)}`;
-        const executionStepKey = `green:${request.requestId}:${actionPublic.actionId}`;
-        const written = receipts.flatMap(r => r.wrote ?? []);
-        await recordEffect(executionStepKey, GARDENING_GREEN_LABEL, { requestId: request.requestId, actionId: actionPublic.actionId }, {
-          status: 'executed', actionId: actionPublic.actionId, undoToken: undo_token, executionStepKey, recordedAt: nowIso,
-          action: { ...actionPublic, tier: 'green', reversible: true, undo_token, suggestedCommand: 'host.applied' },
-          newRev: (written.find(w => w.id === actionPublic.targetId) ?? written.at(-1))?.rev ?? null,
-          commandIds: receipts.map(r => r.commandId), undo,
-        });
+        await recordGreenAction(tx, request.requestId, decision.green, receipts, nowIso);
       }
       const { proposalId: pid, decision: dec } = decision.decision;
       if (dec !== 'apply_green') {
@@ -902,7 +913,10 @@ export function openSilentGardening(db: Db, deps: SilentGardeningDeps) {
       const [{ effects, plan }, { hot: hotCount, warm: warmCount, cold: coldCount }] =
         await Promise.all([loadInbox(tx, check), readRetrievalTierCounts(tx)]);
       const since = now.getTime() - GARDENING_UNDO_WINDOW_MS;
-      const recent = effects.green.filter(r => r.recordedAt && Date.parse(r.recordedAt) >= since).slice(-5).reverse().map(r => ({
+      // 七天内的主动放行始终可撤回，不被最近五条自动整理挤掉。
+      const weekly = effects.green.filter(r => r.recordedAt && Date.parse(r.recordedAt) >= since);
+      let automatic = 0;
+      const recent = weekly.filter(r => r.result.action?.actionKind === 'strategic_bypass' || ++automatic <= 5).map(r => ({
         actionId: r.actionId, undoToken: r.undoToken, title: String(rec(r.result.action).title ?? '自动整理'),
         recordedAt: r.recordedAt!, undone: r.undone, canUndo: !r.undone && rec(r.result.undo).kind !== 'retired_crystal',
       }));

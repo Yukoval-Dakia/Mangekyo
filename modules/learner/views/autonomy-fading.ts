@@ -84,12 +84,14 @@ const READINESS_META: Readonly<Record<AutonomyReadiness, { readonly scaffold: Sc
 const CHEAP_SET = new Set<string>(CHEAP_SELF_CHECK_KINDS);
 const isTiredNight = (hour: number) => hour >= 21.5 || hour < 5;
 
+export const failureSlopeThreshold = 2;
+
 export function detectSafetyFallback(guard: AutonomyGuardState): SafetyFallbackReason | null {
   if (guard.carePaused) return 'care_paused';
   if (isTiredNight(guard.localHour)) return 'tired_night';
   if (guard.hoursToExam != null && guard.hoursToExam <= 48) return 'pre_exam_48h';
   if (guard.frictionSignalActive) return 'friction_signal';
-  if ((guard.consecutiveFailures ?? 0) >= 2) return 'failure_slope';
+  if ((guard.consecutiveFailures ?? 0) >= failureSlopeThreshold) return 'failure_slope';
   return null;
 }
 

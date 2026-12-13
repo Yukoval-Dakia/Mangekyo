@@ -13,9 +13,13 @@ import {
 export { formalDiagnosisSummary, ridingReview, workbookDiagnosisView, type DiagnosisValue, type ReviewEntry, type WorkbookDiagnosisContext } from './workbook.ts';
 
 export async function readWorkbookAttempts(
-  tx: ActivityEvidenceReadScope, read: ReadContext, unavailable: (error: unknown) => boolean, paperId?: FactId,
+  tx: ActivityEvidenceReadScope, read: ReadContext, unavailable: (error: unknown) => boolean, paperId?: FactId, limit?: number,
 ): Promise<{ id: FactId; rev: Revision; attempt: WorkbookAttempt; fact: FactSnapshot; appeals?: WorkbookAppealGrades }[]> {
-  const ids = await listFactIds(asReadTx(tx), { types: [workbookAttemptType], ...(paperId !== undefined ? { jsonField: ['paperId', paperId] as const } : {}), order: 'created_desc' });
+  const ids = await listFactIds(asReadTx(tx), {
+    types: [workbookAttemptType], order: 'created_desc',
+    ...(paperId !== undefined ? { jsonField: ['paperId', paperId] as const } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  });
   const attempts: Awaited<ReturnType<typeof readWorkbookAttempts>> = [];
   for (const id of ids) {
     const fact = await openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);

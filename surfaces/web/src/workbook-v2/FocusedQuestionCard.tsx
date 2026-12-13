@@ -14,7 +14,9 @@ import { Button, Chip } from '../ui';
 import { recordHintExposure, runCodePublicSample } from './api.ts';
 import { CodeSandboxCard, detectCodeQuestion } from './CodeSandboxCard.tsx';
 import { DerivationEcfPanel, type StepVerdictWire } from './DerivationEcfPanel.tsx';
-import { DignityPivotBar, SlipMisconceptionMicroProbe } from './DignityPivotBar.tsx';
+import { StuckReorientationRow } from './StuckReorientationRow.tsx';
+import type { StuckReorientation } from './types.ts';
+import { buildDignityPivotPrompt, DignityPivotBar, SlipMisconceptionMicroProbe } from './DignityPivotBar.tsx';
 import { MasterCraftPanel } from './MasterCraftPanel.tsx';
 import { OwnWordsHint, OwnWordsTakeawayEditor, formatExpectedValue } from './OwnWordsTakeaway.tsx';
 import { type PaperAttachmentController, QuestionAttachmentUploader, ReviewAttachmentWall } from './QuestionAttachmentUploader.tsx';
@@ -336,6 +338,7 @@ function StructuredSlotEditors({ question, schemaSlots, answer, disabled, onAnsw
 }
 
 export type FocusedQuestionCardProps = {
+  stuckReorientation?: StuckReorientation | undefined;
   paperId: string; paperRev?: number | undefined; index: number; total: number;
   question: FocusedQuestion; answer: string; onAnswer: (itemId: string, value: string) => void;
   attachmentController?: PaperAttachmentController | undefined;
@@ -539,6 +542,13 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
           ? ({ id: question.sourceQuestionRef.id, rev: question.sourceQuestionRef.rev } as Parameters<typeof QuestionContext>[0]['source'])
           : undefined}
       />
+      {submitted && props.stuckReorientation && paperRev && attemptId && attemptRev && (hintLadder?.l1 || onCite) && (
+        <StuckReorientationRow key={props.stuckReorientation.token} offer={props.stuckReorientation}
+          paperId={paperId} paperRev={paperRev} itemId={question.id} attemptRef={{ id: attemptId, rev: attemptRev }}
+          hasHint={Boolean(hintLadder?.l1)} onStep={() => onCite?.(makeCite(
+            qLabel, buildDignityPivotPrompt('one_step_scaffold', { title: qLabel, prompt: question.prompt }), '只看下一步', true,
+          ))} />
+      )}
       {!submitted && (
         <DignityPivotBar
           context="workbook" itemId={question.id} title={qLabel} prompt={question.prompt}
