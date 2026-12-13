@@ -42,7 +42,7 @@ import {
   type SourceFactRef,
   type SourceRefV1,
 } from '@mangekyo/module-activity/views/source-values';
-import type { studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import { studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
@@ -442,7 +442,28 @@ export const openKnowledgeEdgeEvidence = (tx: ReadTransaction, input: string | S
     const reads = graphReads(tx, access);
     const proof = await openTypedFact(reads.reader, input, knowledgeEdgeEvidenceType);
     if (!proof) return;
-    const { method, edge } = parseEdgeEvidence(proof.value);
+    const { method, edge, motifNote } = parseEdgeEvidence(proof.value);
+    if (motifNote) {
+      const useOf = (fact: FactSnapshot) => ({ id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
+      const target = await reads.reader.fact(motifNote.edgeRef.id, { mode: 'following' });
+      const turn = await reads.reader.fact(motifNote.turnRef.id, { mode: 'following' });
+      if (target.type !== knowledgeEdgeType || knowledgeUseKey(useOf(target)) !== knowledgeUseKey(motifNote.edgeRef)) return;
+      const { verification: _proof, ...claim } = parseKnowledgeEdge(target.value);
+      if (!isDeepStrictEqual(claim, edge) || turn.type !== studyTurnType ||
+          knowledgeUseKey(useOf(turn)) !== knowledgeUseKey(motifNote.turnRef)) return;
+      const parsedTurn = studyTurn(turn.value);
+      const text = parsedTurn.caseId === 'companion' && !parsedTurn.turnOnly ? parsedTurn.answer?.slice(motifNote.offset).trim() : '';
+      if (!text) return;
+      const refs = await readKnowledgeSources(tx, edge, access, reads);
+      refs.opened.forEach(w => access.track?.(...w));
+      access.track?.(target, 'following');
+      access.track?.(turn, 'following');
+      access.track?.(proof, 'pinned');
+      return {
+        ...edgeProjection(proof, edge, refs), title: '跨域边界笔记', noteType: 'motif_note' as const,
+        edgeId: target.ref.id, text, turn: sourceReference(turn, whole),
+      };
+    }
     const refs = await readKnowledgeSources(tx, edge, access, reads);
     refs.opened.forEach(w => access.track?.(...w));
     access.track?.(proof, 'pinned');

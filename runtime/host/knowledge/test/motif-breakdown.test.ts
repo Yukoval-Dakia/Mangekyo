@@ -7,6 +7,7 @@ import { mutateFactAccess, seedStudioFact, seedStudioTurn } from '../../companio
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { studioHost, studioLearner, studioModule } from '../../core/identity.ts';
 import { openMotifBreakdown } from '../motif-breakdown.ts';
+import { openKnowledgeEdgeEvidence } from '../source-read.ts';
 import { openTextbook } from '../textbook.ts';
 
 const id = (name: string) => factId(stableId('man151', name));
@@ -92,6 +93,14 @@ it.each(['首轮', '追问后'])('MAN-151 %s举反例，领取唯一引子，核
     for (const pageId of [undefined, ...pages]) {
       expect((await motifs.list(pageId)).notes).toEqual([{ id: rows[0]!.id, edgeId, text: example }]);
     }
+    const tracked: string[] = [];
+    const access = { recipient: 'workspace' as const, purpose: 'teaching', maySend: () => true };
+    const opened = await host.snapshot(tx => openKnowledgeEdgeEvidence(tx, rows[0]!.id, {
+      ...access, track: fact => { tracked.push(fact.ref.id); },
+    }));
+    expect(opened).toMatchObject({ title: '跨域边界笔记', noteType: 'motif_note', edgeId, text: example });
+    expect(opened && 'method' in opened).toBe(false);
+    expect(tracked).toEqual(expect.arrayContaining([edgeId, turnId, rows[0]!.id]));
     for (const target of [id('酶'), edgeId, id('电阻笔记'), rows[0]!.id]) {
       await mutateFactAccess(db, target, { purpose: ['storage'] });
       expect((await motifs.list()).notes).toEqual([]);
@@ -104,6 +113,7 @@ it.each(['首轮', '追问后'])('MAN-151 %s举反例，领取唯一引子，核
     }
     await mutateFactAccess(db, turnId, { purpose: ['storage'], bumpEpoch: true });
     for (const pageId of [undefined, ...pages]) expect((await motifs.list(pageId)).notes).toEqual([]);
+    expect(await host.snapshot(tx => openKnowledgeEdgeEvidence(tx, rows[0]!.id, access))).toBeUndefined();
     await expect(motifs.confirm(request)).rejects.toMatchObject({ status: 409 });
     await mutateFactAccess(db, id('酶笔记'), { purpose: ['storage'], bumpEpoch: true });
     expect((await motifs.list()).pairs).toEqual([]);
