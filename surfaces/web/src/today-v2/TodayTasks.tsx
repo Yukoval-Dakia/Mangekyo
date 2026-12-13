@@ -313,17 +313,18 @@ export function ReadyMemorizeItem({
 }
 
 export function TodayEmptyStart({
-  emptyLibrary, hasGoal, roamActive, examTaperStage, expiredWindowLabel, authoringToday, authoringTodayError,
+  emptyLibrary, hasGoal, roamActive, examTaperStage, postExamRecovery, expiredWindowLabel, authoringToday, authoringTodayError,
   onAuthorTodayPaper, hasModel, onOpenSettings, onLibrarySaved, onNavigate, navigateTo,
 }: {
   emptyLibrary?: boolean | undefined; hasGoal?: boolean | undefined; roamActive?: boolean | undefined;
   examTaperStage?: 'steady' | 'quiet' | 'exam_day' | null | undefined;
+  postExamRecovery?: boolean;
   expiredWindowLabel?: string | undefined; authoringToday: boolean; authoringTodayError: AuthoringUiError | null;
   onAuthorTodayPaper: () => void; hasModel?: boolean | undefined; onOpenSettings?: (() => void) | undefined;
   onLibrarySaved?: (() => void) | undefined; onNavigate?: Nav; navigateTo: (href: string) => void;
 }) {
   const [showReceipt, setShowReceipt] = useState(false);
-  if (examTaperStage) return null;
+  if (examTaperStage || postExamRecovery) return null;
   if (!roamActive && !expiredWindowLabel && !hasGoal && (emptyLibrary || showReceipt)) {
     return (
       <EmptyIcebreaker
