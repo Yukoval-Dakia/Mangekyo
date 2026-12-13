@@ -4,6 +4,7 @@ import {
   exceedsMkxBudget, parseMkx,
   type MkxAttribute, type MkxDocument, type MkxElement, type MkxNode, type MkxOptions,
 } from './parser.ts';
+import { simBindings } from './sim.ts';
 import { sanitizeStreamingSvgPath } from './svg-path.ts';
 
 export const MKX_SYM_KEY_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
@@ -144,6 +145,7 @@ function validAttribute(tag: string, key: string, attr: MkxAttribute): boolean {
   if (key === 'd') return literal && !!sanitizeStreamingSvgPath(value);
   if (tag === 'Formula' && key === 'expr') return literal && validFormula(value);
   if (key === 'name') return literal && /^[A-Za-z_]\w*$/.test(value) && validKey(value);
+  if (tag === 'Sim' && key === 'bind') return !!simBindings(attr);
   if (tag === 'Sim' && ['width', 'height', 'fps'].includes(key)) {
     return /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= (key === 'fps' ? 60 : 4096);
   }
@@ -172,7 +174,7 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string): MkxVal
         return 'PredictGate must be skippable';
       }
     }
-    if (tag === 'Sim' && (node.children.length || exceedsMkxBudget(node.raw ?? '') || hasForbiddenCanvasCode(node.raw ?? ''))) {
+    if (tag === 'Sim' && (node.children.length || exceedsMkxBudget(node.raw ?? '') || hasForbiddenCanvasCode(node.raw ?? '', 'sim'))) {
       return 'Invalid Sim body';
     }
     for (const [key, attr] of Object.entries(attrs)) {

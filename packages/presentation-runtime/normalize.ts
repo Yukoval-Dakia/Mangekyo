@@ -51,7 +51,25 @@ const FORBIDDEN_CANVAS_CI_RE = new RegExp(
 
 const FORBIDDEN_CANVAS_CS_RE = /\b(?:new\s+Function\b|Function\s*\()/;
 
-export const hasForbiddenCanvasCode = (text: string): boolean => {
+// V2 still supports DOM markup. Sim accepts only synchronous computation and Canvas2D.
+const forbiddenSim = new RegExp([
+  /\b(?:window|document|globalThis|self|parent|top|frames|opener|location|history|navigator|postMessage|origin)\b/,
+  /\b(?:(?:inner|outer|insertAdjacent|set|parse)HTML|createElement\w*|querySelector\w*|shadowRoot|canvas)\b/,
+  /\b(?:ownerDocument|defaultView|getElementById|getElementsBy\w+|DOMParser|Node|HTMLElement|customElements)\b/,
+  /\b(?:fetch|eval|import|export|Worker|SharedWorker|MessageChannel|BroadcastChannel|WebTransport|RTCPeerConnection)\b/,
+  /\b(?:caches|cookieStore|storage|Image|Audio|URL|Blob|FileReader|WebAssembly|XMLHttpRequest|WebSocket|EventSource)\b/,
+  /\b(?:setTimeout|setInterval|requestAnimationFrame|queueMicrotask|addEventListener|dispatchEvent|async|await|Promise)\b/,
+  /\b(?:__proto__|constructor|prototype|__defineGetter__|__defineSetter__|arguments|caller|__mkRegister|Proxy|Reflect)\b/,
+  /\\u|<\/script/i,
+].map(pattern => pattern.source).join('|'), 'i');
+
+export const SIM_FORBIDDEN_CODE = new RegExp(
+  [FORBIDDEN_CANVAS_CI_RE.source, forbiddenSim.source].join('|'), 'i',
+);
+export const SIM_FORBIDDEN_FUNCTION = /\bFunction\b/;
+
+export const hasForbiddenCanvasCode = (text: string, mode?: 'sim'): boolean => {
+  if (mode === 'sim') return SIM_FORBIDDEN_CODE.test(text) || SIM_FORBIDDEN_FUNCTION.test(text);
   const scrubbed = text.replace(SAFE_SVG_XMLNS_RE, ' ');
   return FORBIDDEN_CANVAS_CI_RE.test(scrubbed) || FORBIDDEN_CANVAS_CS_RE.test(scrubbed);
 };

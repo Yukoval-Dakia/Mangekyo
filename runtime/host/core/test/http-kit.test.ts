@@ -3,7 +3,7 @@ import { request } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createLocalSpaHttpServer, MEMORIZE_UPLOAD_MAX_BYTES, readHttpBody, resolveHttpBodyLimit } from '../http-kit.ts';
@@ -29,6 +29,50 @@ function httpReq(
   });
 }
 const httpGet = (port: number, path: string, headers?: Record<string, string>) => httpReq('GET', port, path, headers);
+
+function checkSimChannel(shell: string) {
+  const posted: unknown[] = [];
+  const parent = { postMessage: (msg: unknown) => posted.push(msg) };
+  const listeners: Record<string, (event: unknown) => void> = {};
+  const context = createContext({
+    parent, TextEncoder, performance: { now: () => 0 },
+    addEventListener: (key: string, fn: (event: unknown) => void) => { listeners[key] = fn; },
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    document: {
+      body: { style: {}, replaceChildren() {} },
+      createElement: () => ({ style: {}, remove() {}, getContext: () => ({ reset() {} }), addEventListener() {} }),
+      head: {
+        appendChild(module: { type: string; textContent: string }) {
+          expect(module.type).toBe('module');
+          runInContext('(function(){"use strict";\n' + module.textContent + '\n})();', context);
+        },
+      },
+    },
+  });
+  runInContext('globalThis.window = globalThis;\n' + shell, context);
+  const channel = { type: 'mangekyo:sim', nonce: 'sim-1' };
+  const send = (data: object, source = parent) => listeners.message!({ source, data: { ...channel, ...data } });
+  const init = {
+    action: 'init', fps: 60, width: 320, height: 180, bind: ['x'],
+    script: [
+      'function onReset(s){s.x=0}',
+      'function onStep(dt,s){s.x++}',
+      'function onDraw(ctx,s,sim){sim.setState({x:s.x, leaked:2})}',
+    ].join('\n'),
+  };
+  send(init, { postMessage: () => 0 });
+  send({ ...init, nonce: '' });
+  expect(posted).toEqual([{ type: 'mangekyo:shell-ready' }]);
+  send(init);
+  expect(posted.at(-1)).toMatchObject({ ...channel, action: 'ready' });
+  const before = posted.length;
+  send({ action: 'step', nonce: 'wrong' });
+  send({ action: 'state', nonce: 'wrong', patch: { x: 100 } });
+  send({ type: 'mangekyo:patch', userScript: 'throw Error()' });
+  expect(posted).toHaveLength(before);
+  send({ action: 'step' });
+  expect(posted.at(-1)).toEqual({ ...channel, action: 'state', patch: { x: 1 } });
+}
 
 describe('http-kit static compression, immutable cache/ETag, and SPA 404 fallback', () => {
   const dirs: string[] = [];
@@ -133,6 +177,7 @@ describe('http-kit static compression, immutable cache/ETag, and SPA 404 fallbac
       // Execute the served inline bootstrap script to verify the full mount/state/theme handshake.
       const scriptMatch = /<script>([\s\S]+)<\/script>/.exec(shellHtml);
       expect(scriptMatch).toBeTruthy();
+      checkSimChannel(scriptMatch![1]!);
       const posted: unknown[] = [];
       const listeners = new Map<string, Array<(ev: unknown) => void>>();
       const dispatched: unknown[] = [];

@@ -2,7 +2,7 @@ import { MKX_SYM, MKX_SYM_VALUE, outsideCode } from '../../../packages/presentat
 // Pure, zero-dependency, scope-isolated view-state bus for GenUI 3.7 three-way brushing
 // (prose <-> formula <-> micro_canvas via `data-sym` / `data-sym-value`). Strictly view-only; zero domain writes.
 
-export type SymValue = string | number;
+export type SymValue = string | number | boolean;
 
 export interface PageDocStateSnapshot {
   readonly scopeId: string;
@@ -35,6 +35,7 @@ export function sanitizeSymKey(raw: unknown): string | null {
 }
 
 export function sanitizeSymValue(raw: unknown): SymValue | undefined {
+  if (typeof raw === 'boolean') return raw;
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined;
   if (typeof raw === 'string') return raw.slice(0, MAX_SYM_VALUE_CHARS);
   return undefined;
