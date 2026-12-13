@@ -9,6 +9,10 @@ it('projects a stem, two independently graded parts and pinned part edges', asyn
   const draft={prompt:'已知 x=2',answer:'2 和 4',explanation:'分别代入。',hints:['读已知条件','代入 x=2','按题号逐一计算'],parts:[{label:'(1)',prompt:'求 x',answer:'2'},{label:'(2)',prompt:'求 x²',answer:'4',rubric:['平方'],explanation:'2×2'},]};
   const base = { requestId: 'multi-1', mode: 'concept_gap', learner, witnesses: [] } as const;
   const { drafts, questions } = await buildAuthoredQuestionDrafts({ ...base, drafts: [draft] });
+  expect(questions.map(q => q.prompt)).toEqual([
+    '【共用材料】\n已知 x=2\n\n【本题设问】\n(1) 求 x',
+    '【共用材料】\n已知 x=2\n\n【本题设问】\n(2) 求 x²',
+  ]);
   const writes = drafts.map(draft => saveQuestion.schema.parse(draft.question));
   const parent = writes[0]!.id;
   expect(writes.slice(1).map(write => write.id)).toEqual(questions.map(question => question.id));

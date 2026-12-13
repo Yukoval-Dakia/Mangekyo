@@ -6,11 +6,14 @@ import {
 import { submittedInputIds, validateInteractiveArtifactV1, type InteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import { sanitizeAssessmentContract, sanitizeResponseSchema } from './question-assessment-contract.ts';
 import { numericAnswerValue } from '../python-ast-check.ts';
-import { verifyAuthoredQuestionDraft, type AuthoredQuestionVerification, type PythonCheckVerifier } from './question-verifier-skill.ts';
-import { passesRigorCheck, rigorSelfCheck, type QuestionDiscipline } from './question-rigor.ts';
+import {
+  canSaveAuthoredQuestion, verifyAuthoredQuestionDraft, type AuthoredQuestionVerification, type PythonCheckVerifier,
+} from './question-verifier-skill.ts';
+import { passesRigorCheck, questionPromptWithMaterials, rigorSelfCheck, type QuestionDiscipline } from './question-rigor.ts';
 import type { ConceptAuthoringContext } from './textbook-author-skill.ts';
 
 export type { AuthoredQuestionVerification, PythonCheckVerifier } from './question-verifier-skill.ts';
+export { isSelfContainedPrompt } from './question-rigor.ts';
 export type { InteractiveArtifactV1 } from '@mangekyo/kernel';
 export type QuestionAuthorMode = 'concept_gap' | 'mistake_variant';
 export type QuestionAuthorFormat = 'text' | 'interactive' | 'auto';
@@ -205,7 +208,7 @@ function sanitizeParts(
   for (const v of raw) {
     if (!isRecord(v)) return null;
     const label = cleanText(v.label, 40),
-      prompt = cleanBody(v.prompt, 8_000),
+      prompt = questionPromptWithMaterials(v),
       answer = cleanBody(v.answer, 4_000);
     if (!label || !prompt || !answer || labels.has(label)) return null;
     if (!passesRigorCheck(v.rigor, shared + '\n' + prompt, calculatorAllowed)) return null;
@@ -264,15 +267,15 @@ function sanitizeQuestions(
   for (const item of raw.questions) {
     if (!isRecord(item)) continue;
     const title = cleanText(item.title, 240),
-      prompt = cleanBody(item.prompt, 8_000),
+      prompt = questionPromptWithMaterials(item, 8_000, raw),
       answer = cleanBody(item.answer, 4_000),
       explanation = cleanBody(item.explanation, 8_000),
       hints = sanitizeHints(item.hints);
     const promptKey = normalizedPrompt(prompt);
     if (!title || !prompt || !answer || !explanation || !hints || existing.has(promptKey)) continue;
     const calculatorAllowed = context.discipline_context?.calculatorAllowed;
-    if (!passesRigorCheck(item.rigor, prompt, calculatorAllowed)) continue;
     const interactionPayload = format === 'text' || item.interaction === undefined ? null : sanitizeInteraction(item, validateInteraction);
+    if (!passesRigorCheck(item.rigor, prompt, calculatorAllowed, interactionPayload?.interaction)) continue;
     const parts = item.parts === undefined ? undefined : sanitizeParts(item.parts, concepts, prompt, calculatorAllowed);
     if (
       parts === null ||
@@ -376,7 +379,7 @@ export async function authorQuestionsWithModel(
         ),
       })),
     );
-    const questions = verified.filter(q => q.verification.status !== 'conflict');
+    const questions = verified.filter(q => canSaveAuthoredQuestion(q.verification));
     if (!questions.length) throw new AuthoringError('model_failed', '本次生成的题目均存在实质答案冲突，未加入题库。');
     return { questions, usage };
   } catch (error) {

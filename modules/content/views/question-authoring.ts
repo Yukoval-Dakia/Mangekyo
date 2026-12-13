@@ -10,7 +10,7 @@ import {
 import { questionTagKey, validateQuestionMetaReferences } from './question-state.ts';
 import { parseQuestionDraft, questionFields } from '../facts/question/draft.ts';
 import { authoringEndpointKind, authoringSourceUse, authoringWitness, type AuthoringWitnessInput } from './textbook-authoring.ts';
-import { questionVerificationSummaryBlock } from './asset-display.ts';
+import { formatQuestionPromptWithSharedMaterials, questionVerificationSummaryBlock } from './asset-display.ts';
 
 const tagKinds = ['target_skill', 'prerequisite', 'optional_method', 'discriminator'] as const;
 
@@ -574,7 +574,11 @@ export async function buildAuthoredQuestionDrafts(input: {
     const parentEdge = 'parent' in item ? await relation('part_of', 'question', item.parent, `question-part:${item.order}`) : undefined;
     const meta = questionMetadataDraft({ id }, draft, { purpose, questionEpoch, basis, concepts });
     projected.push({ key, question, ...compact({ parentEdge }), meta, edges });
-    questions.push({ id, prompt: item.prompt, draftIndex: item.draftIndex, ...compact({ difficulty: draft.difficulty || undefined }) });
+    // The authoring receipt has no material resolver. Keep the pinned reference on the asset, expand only the receipt.
+    const prompt = 'parent' in item ? formatQuestionPromptWithSharedMaterials({
+      prompt: item.prompt, sharedMaterials: [{ pieces: [{ text: drafts[item.draftIndex]!.prompt }] }],
+    }) : item.prompt;
+    questions.push({ id, prompt, draftIndex: item.draftIndex, ...compact({ difficulty: draft.difficulty || undefined }) });
     const addWitnessEdge = async (kind: string, name: string, to: Witness, extra?: JsonObject) => {
       const targetKind = authoringEndpointKind(to) ?? invalid('witnesses', '知识边端点体裁无效。');
       const scope = safeSlice(draft.variantRationale ?? draft.mistakeReason ?? draft.explanation ?? item.prompt, 1000);

@@ -6,7 +6,7 @@ import {
 } from '@mangekyo/teaching/skills/living-mine-skill';
 import { proposeKnowledgeMaintenanceWithAgent } from '@mangekyo/teaching/skills/maintenance-skill';
 import { gardenQuestionMetadataWithModel } from '@mangekyo/teaching/skills/question-meta-garden-skill';
-import { verifyAuthoredQuestionDraft } from '@mangekyo/teaching/skills/question-verifier-skill';
+import { canSaveAuthoredQuestion, verifyAuthoredQuestionDraft } from '@mangekyo/teaching/skills/question-verifier-skill';
 import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import {
@@ -375,7 +375,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       check: (read, cur) => verifyTeachingFact(read, tx.learner, cur),
     });
 
-  async function authorVerifiedQuestions(
+  async function saveMaintenanceQuestions(
     drafts: MaintenancePlan['questionDrafts'], snapshots: ReadonlyMap<string, FactSnapshot>,
     purpose: 'teaching' | 'storage', provider: ProviderSettings, modelCall: ModelCallFn,
     recordAction: RecordMaintenanceAction,
@@ -389,11 +389,12 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       const verEff = await modelCall(`verify:${draft.dedupKey}`, { draft: draft.dedupKey }, id => {
         const q = {
           title: draft.prompt.slice(0, 80), prompt: draft.prompt, answer: draft.answer, explanation: draft.explanation,
+          ...(draft.pythonCheck ? { pythonCheck: draft.pythonCheck } : {}),
         };
         return verifyQuestion(q, { provider, requestId: id }) as unknown as Promise<Json>;
       });
       const verification = verEff?.outcome === 'ok' ? (verEff.value as Awaited<ReturnType<typeof verifyQuestion>>) : undefined;
-      if (verification?.status !== 'verified') continue;
+      if (!verification || !canSaveAuthoredQuestion(verification)) continue;
       try {
         const { commands } = await buildAuthoredQuestionCommands({
           requestId: draft.dedupKey, mode: 'concept_gap', purpose,
@@ -800,7 +801,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     }
 
     const counts = await publishKnowledgePlan();
-    counts.authoredQuestions = await authorVerifiedQuestions(plan.questionDrafts, snapshots, purpose, provider, modelCall, recordAction);
+    counts.authoredQuestions = await saveMaintenanceQuestions(plan.questionDrafts, snapshots, purpose, provider, modelCall, recordAction);
     const addons =
       counts.authoredTextbookPages || counts.proposedTextbookUpdates || context.textbookTarget
         ? EMPTY_ADDONS

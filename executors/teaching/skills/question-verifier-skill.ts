@@ -17,6 +17,10 @@ export type AuthoredQuestionVerification = {
   readonly solverAnswers: readonly string[]; readonly pythonChecked: boolean;
   readonly pythonPassed?: boolean; readonly notes?: string; readonly summary?: string;
 };
+export function canSaveAuthoredQuestion(verification: AuthoredQuestionVerification | undefined): boolean {
+  return (verification?.status === 'verified' || verification?.status === 'unverified') && verification.pythonPassed !== false;
+}
+
 type Solution = {
   readonly answer: string;
   readonly rubric?: string | readonly string[];

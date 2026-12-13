@@ -1,4 +1,5 @@
 import type { FactSnapshot, JsonObject, ReadTransaction } from '@mangekyo/kernel/host-api';
+import { isSelfContainedPrompt } from '@mangekyo/teaching/skills/question-author-skill';
 import type { AuthoringBasisInput, ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
 import { buildAuthoredQuestionDrafts } from '@mangekyo/module-content/views/question-authoring';
 import { buildAuthoredTextbookDraft, buildCompanionTextbookRevisionDraft } from '@mangekyo/module-content/views/textbook-authoring';
@@ -69,6 +70,10 @@ export function buildWorkspaceQuestionCommands(...args: Parameters<typeof buildW
 
 export async function buildAuthoredQuestionCommands(input: Parameters<typeof buildAuthoredQuestionDrafts>[0]) {
   const { questions, drafts } = await buildAuthoredQuestionDrafts(input);
+  for (const { prompt, draftIndex } of questions) {
+    if (!isSelfContainedPrompt(prompt, input.drafts[draftIndex]?.interaction))
+      throw new RequestError(422, '题目缺少共用题干或图示，请补齐条件后重试。', 'invalid_args');
+  }
   const commands = [];
   // Preserve issuance order and the keys used by retries and receipts.
   for (const { key, question, parentEdge, meta, edges } of drafts) {
