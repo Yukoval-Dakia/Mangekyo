@@ -57,7 +57,9 @@ function activeBlock(type: string, data: Record<string, unknown>, nowMs: number,
   if (isExpired(data, nowMs)) return null;
   if (type === 'companion.carePause') return data.active === false || data.resumedAt ? null : 'B0';
   if (type === 'companion.claim') return claimBlock(data);
-  if (type === 'companion.mistakeCrystal') return data.withdrawn || data.cognitive_state === 'resolved' ? null : 'B6';
+  if (type === 'companion.mistakeCrystal') {
+    return data.kind === 'strategic_bypass' || data.withdrawn || data.cognitive_state === 'resolved' ? null : 'B6';
+  }
   if (type === 'companion.memoryAssertion')
     return asRec(data.belief).forgotten === true || data.cognitive_state === 'resolved' ? null : 'B7';
   if (checkPlanDates && type === 'plan.rule') {

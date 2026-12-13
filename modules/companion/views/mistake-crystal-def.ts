@@ -66,3 +66,19 @@ function ruleText(value: string) {
   if ([...text].length > CRYSTAL_RULE_CHARS || !text.isWellFormed() || text.includes('\0')) throw new Error('错因规律须不超过 90 字。');
   return text;
 }
+
+// 学习者主动放行只保存题源标识与时间。教学侧仍只接受通过三份作答核验的 mistakeCrystal。
+export function strategicBypass(value: unknown) {
+  const input = crystalRecord(value, '单题放行');
+  if (input.kind !== 'strategic_bypass' || Object.keys(input).some(k => !['kind', 'questionId', 'at', 'withdrawn'].includes(k))
+    || typeof input.at !== 'string' || !Number.isFinite(Date.parse(input.at))
+    || (input.withdrawn !== undefined && input.withdrawn !== 'learner')) throw new Error('单题放行记录无效。');
+  return {
+    kind: 'strategic_bypass' as const, questionId: crystalId(input.questionId, '放行题源'), at: input.at,
+    ...(input.withdrawn === 'learner' ? { withdrawn: 'learner' as const } : {}),
+  };
+}
+
+export function storedCrystal(value: unknown) {
+  return crystalRecord(value, '错因记录').kind === 'strategic_bypass' ? strategicBypass(value) : mistakeCrystal(value);
+}

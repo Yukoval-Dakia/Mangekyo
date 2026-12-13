@@ -53,7 +53,7 @@ export function classifyExamLossScopes(
   const rawScopes = scopes.length ? scopes : entries.map(e => ({ scopeId: e.scopeId, ...(e.label ? { label: e.label } : {}) }));
   for (const s of rawScopes) {
     const scopeId = s.scopeId.trim();
-    if (!scopeId || seen.has(scopeId)) continue;
+    if (!scopeId || seen.has(scopeId) || scopeId.startsWith('question:')) continue;
     seen.add(scopeId);
     const entry = byId.get(scopeId);
     const tier = entry?.tier ?? 'core';

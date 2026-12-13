@@ -130,12 +130,14 @@ export async function loadWorkbookDetail<
   formalAssessment: (paper: WorkbookPaper, ref: FactRevisionRef) => Promise<{
     view: TFormal; result: Parameters<typeof workbookCorrectionItems>[2];
   } | undefined>,
+  attemptLimit?: number,
 ) {
   const storage = storageRead(tx);
   const read = { ...storage, ...memoWorkbookFacts(storage.fact) };
   const { paper, revision, epoch, pending } = snapshot;
   const [sealedPractice, assessments, submissions] = await Promise.all([
-    pending || isPracticeWorkbookTx(tx, paperId), allAssessments(tx, paperId), readWorkbookAttempts(tx, read, isFactUnavailable, paperId),
+    pending || isPracticeWorkbookTx(tx, paperId), allAssessments(tx, paperId),
+    readWorkbookAttempts(tx, read, isFactUnavailable, paperId, attemptLimit),
   ]);
   const source = paper.materialId === null ? null : await readWorkbookSourceView(read, paper.materialId);
   const corrections = submissions.length

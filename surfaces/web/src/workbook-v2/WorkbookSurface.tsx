@@ -684,6 +684,7 @@ function WorkbookSession({
 
   const activeCard = current ? (
     <FocusedQuestionCard
+      stuckReorientation={currentReviewVerdict === 'incorrect' && !currentCorrected ? presentation.stuckReorientation : undefined}
       key={submittedAttempt ? `${reviewKey}:${current.id}` : `${paperId}:${current.id}`}
       paperId={paperId} paperRev={submittedAttempt ? (submittedAttempt.paperRev ?? paper.revision) : paper.revision}
       index={index} total={total} question={current} answer={submittedAttempt ? '' : currentItem.answer}

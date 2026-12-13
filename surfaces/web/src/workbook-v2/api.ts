@@ -137,6 +137,11 @@ export type FaultPatternWire = {
   readonly quietMode: true;
 };
 
+export const bypassStuck = (
+  paperId: string,
+  body: { paperRev: number; itemId: string; attemptRef: { id: string; rev: number }; token: string; timeZone: string },
+) => post<{ recorded: true; undo_token: string }>(paperPath(paperId, '/bypass'), body);
+
 export const recordHintExposure = (
   paperId: string,
   body: { paperRev: number; itemId: string; level: HintExposureLevel; channel?: LateralChannelWire; companionPrompt?: true },

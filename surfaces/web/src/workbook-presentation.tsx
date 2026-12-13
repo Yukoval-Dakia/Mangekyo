@@ -1,4 +1,5 @@
 import {createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode} from 'react';
+import type { StuckReorientation } from './workbook-v2/types.ts';
 import {api, ApiError} from './api';
 import {capsuleLabel, type ReadingContextEntry} from './paper-reading-capsule';
 import {
@@ -136,14 +137,17 @@ export function useWorkbookPresentation(
   const [retry, setRetry] = useState(0);
   const [receipt, setReceipt] = useState<Receipt>();
   const [confirmationError, setConfirmationError] = useState<Receipt>();
-  const [confirmed, setConfirmed] = useState<{key: string; displayId: string}>();
+  type Confirmation = {recorded: boolean; displayId?: string; stuckReorientation?: StuckReorientation};
+  const [confirmed, setConfirmed] = useState<Confirmation & {key: string}>();
   const [confirmRetry, setConfirmRetry] = useState(0);
   const attempt = binding?.attempt;
   const invalid = !validRev(revision) || (attempt !== undefined && (!attempt.id || !validRev(attempt.rev)));
   const ref = attempt && validRev(attempt.rev) ? {id: attempt.id, rev: attempt.rev} : undefined;
   const payload = JSON.stringify({paper: {id: paperId, rev: revision}, items: [...new Set(items)].sort(),
     kind: binding?.kind ?? 'question',
-    ...(ref && (binding?.kind === 'solution' ? {submission: ref} : {attemptRef: ref}))});
+    ...(ref && (binding?.kind === 'solution' ? {submission: ref} : {
+      attemptRef: ref, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }))});
   const key = JSON.stringify([payload, retry]);
   const path = '/papers/' + encodeURIComponent(paperId) + '/presentation';
   const needed = items.length > 0;
@@ -172,12 +176,12 @@ export function useWorkbookPresentation(
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
         if (document.visibilityState !== 'visible') return;
-        api<{recorded: boolean; displayId?: string}>(path, {method: 'POST', body: {...JSON.parse(payload), phase: 'displayed', permit},
+        api<Confirmation>(path, {method: 'POST', body: {...JSON.parse(payload), phase: 'displayed', permit},
           signal: controller.signal}).then(result => {
           if (result?.recorded !== true) throw new Error();
           if (!controller.signal.aborted) {
             setConfirmationError(undefined);
-            if (result.displayId) setConfirmed({key,displayId:result.displayId});
+            setConfirmed({...result, key});
           }
         }).catch(error => {
           if (controller.signal.aborted) return;
@@ -195,6 +199,7 @@ export function useWorkbookPresentation(
     questionPermit: permit && binding?.kind !== 'solution' && revision
       ? {paper: {id: paperId, rev: revision}, permit, items, ...(ref && {attempt: ref})} : null,
     allowed: !needed || Boolean(permit),
+    stuckReorientation: confirmed?.key === key && permit ? confirmed.stuckReorientation : undefined,
     displayId: confirmed?.key === key && permit ? confirmed.displayId : undefined,
     error: needed && invalid ? '缺少固定版本，无法展示。' : current?.error ?? unconfirmed,
     retry: () => unconfirmed && permit ? setConfirmRetry(n => n + 1) : setRetry(n => n + 1),

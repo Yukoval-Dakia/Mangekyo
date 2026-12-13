@@ -577,6 +577,7 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
       runAbortable(res, s => workbook.readingLabels(id!, url.searchParams, s)),
     );
     abortablePost('/api/papers/:ulid/reading-context', (input, signal, [id]) => workbook.readingContext(id!, input, signal));
+    postOne('/api/papers/:ulid/bypass', (id, input) => workbook.bypass(id, input));
     postOne('/api/papers/:ulid/presentation', (id, input) => workbook.recordPresentation(id, input));
     get('/api/review', async () => [...(await workbook.review()), ...ridingReview(await practice.read())]);
     get('/api/workspace', () => library.snapshot());

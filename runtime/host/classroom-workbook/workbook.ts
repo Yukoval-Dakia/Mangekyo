@@ -1,3 +1,4 @@
+import { failureSlopeThreshold } from '@mangekyo/module-learner/views/autonomy-fading';
 import { randomBytes } from 'node:crypto';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
@@ -72,6 +73,7 @@ import {
 } from '../knowledge/posttest-reads.ts';
 import { isPracticeWorkbook, submitWithPracticeCustody } from './sealed-practice.ts';
 import { asRecord, assertDone, externalScope, manifestValid, openFact, verdictFromScore } from './shared.ts';
+import { offerReorientation, readStuckContext, saveBypass } from './stuck-reorientation.ts';
 import { loadPaperHintsAndTakeaways } from './takeaway.ts';
 import {
   frozenSubmission, openWorkbookAssessment, prepareWorkbookRelease,
@@ -728,6 +730,21 @@ export function openWorkbook(
       : fallback;
   }
 
+  async function stuckContext(tx: k.ReadTransaction, display: ReturnType<typeof workbookPresentation>, zone: unknown) {
+    if (display.kind !== 'question' || !display.attemptRef || display.items.length !== 1 || typeof zone !== 'string') return;
+    const { id, rev } = display.paper;
+    const snapshot = await readWorkbookPaperSnapshot(tx, id);
+    if (snapshot.pending || snapshot.revision !== rev) return;
+    const source = questionOf(snapshot.paper, display.items[0]!)?.sourceQuestionRef;
+    if (!source) return;
+    const detail = await ops.loadWorkbookDetail(
+      tx, id, snapshot, async paper => wb.workbookQuestionsView(paper),
+      (frozen, ref) => formalAssessment(tx, frozen, ref), failureSlopeThreshold,
+    );
+    if ('sealedPractice' in detail) return;
+    return readStuckContext(tx, display, zone, source, detail.attempts);
+  }
+
   async function get(id: string): Promise<WorkbookDetailWithAssessment> {
     const paperId = paperIdOf(id);
     const gathered = await host.snapshot(async tx => {
@@ -817,6 +834,14 @@ export function openWorkbook(
       const { paper, revision } = await readWorkbookPaperSnapshot(tx, paperIdOf(id));
       return { revision, title: paper.title, questions: wb.workbookQuestionsView(paper) };
     }),
+    bypass: (id: string, input: Record<string, unknown>) => host.lockedTx(async tx => {
+      const display = hc.parseRequest(() => workbookPresentation({
+        kind: 'question', paper: { id, rev: input.paperRev }, items: [input.itemId], attemptRef: input.attemptRef,
+      }));
+      const context = await stuckContext(tx, display, input.timeZone);
+      const handleBypass = host.boundHandler([await hc.studioModule('companion')], hooks, tx);
+      return saveBypass(tx, context, input.token, handleBypass);
+    }),
     recordPresentation: (id: string, input: unknown) => host.lockedTx(async tx => {
       try {
         const data = workbookPresentation(input);
@@ -827,6 +852,14 @@ export function openWorkbook(
         await boundActivity(tx)({ purpose: storagePurpose, id: key, type: recordWorkbookPresentationCommand, input: { id: key, data } });
         if (data.phase === 'permit') return { permit: key };
         if (data.kind === 'solution' && data.phase === 'displayed') return { recorded: true, displayId: key };
+        if (data.phase === 'displayed') {
+          const context = await stuckContext(tx, data, asRecord(input).timeZone).catch(error => {
+            if (isContextUnavailable(error) || error instanceof hc.RequestError) return undefined;
+            throw error;
+          });
+          const stuckReorientation = context && await offerReorientation(tx, context);
+          if (stuckReorientation) return { recorded: true, stuckReorientation };
+        }
         return { recorded: true };
       } catch (error) {
         if (error instanceof WorkbookPresentationError) fail(400, error.message);

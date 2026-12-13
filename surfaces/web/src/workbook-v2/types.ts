@@ -107,6 +107,11 @@ export type FocusedQuestion = QuestionBase & (
     }
 );
 
+export type StuckReorientation = {
+  readonly line: string;
+  readonly exits: { bypass: string; push: string };
+  readonly token: string;
+};
 export type HintLadder = {
   readonly l1?: string; readonly l2?: string; readonly solution?: string;
   readonly available?: readonly ('l2' | 'solution')[];
