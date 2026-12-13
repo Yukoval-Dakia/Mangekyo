@@ -1,3 +1,4 @@
+import { rememberRevisionBurst } from '../core/dialogue-pacing.ts';
 import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
 import * as k from '@mangekyo/kernel/host-api';
 import { bindClassroomRead, type AuthorizedClassroomSnapshot } from '@mangekyo/module-activity/views/classroom-command-read';
@@ -550,6 +551,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       const blockId = typeof raw.blockId === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(raw.blockId) ? raw.blockId : undefined;
       const block = blockId ? { blockId } : {};
       const turnId = k.factId(k.stableId('classroom-chat', id, requestId));
+      rememberRevisionBurst(turnId, raw.pacing, JSON.stringify([id, blockId]));
       const classroom = await updateClassroom(
         id,
         requestId,

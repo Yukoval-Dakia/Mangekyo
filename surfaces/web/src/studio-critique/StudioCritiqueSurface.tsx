@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
+import { openDeskLens } from '../shell/desk-lens-events';
 import MathText from '../math-text';
 import { Banner, Button, Chip, ConnectedGroup, SurfaceCard } from '../ui';
 import './studio-critique.css';
@@ -273,7 +274,13 @@ export function StudioCritiqueSurface() {
               {data.questions
                 .filter(q => q.status === 'active')
                 .map(q => (
-                  <li key={q.id}>{q.question}</li>
+                  <li key={q.id}>
+                    {q.question}
+                    <Button type="button" size="sm" variant="text"
+                      onClick={() => openDeskLens('companion', { title: '好奇心旷野', prompt: q.question })}>
+                      和同伴一起探索
+                    </Button>
+                  </li>
                 ))}
             </ul>
           </SurfaceCard>

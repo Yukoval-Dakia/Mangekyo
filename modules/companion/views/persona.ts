@@ -2,7 +2,8 @@ export const companionPersonaType = 'companion.persona';
 export const savePersonaCommand = 'companion.savePersona';
 export const MAX_PERSONA_CHARS = 200;
 const MAX_ADDRESS_CHARS = 24;
-const ALLOWED_KEYS = new Set(['addressAs', 'tone', 'strictness', 'hintPacing', 'note']);
+export const TEMPORARY_FULL_SUPPORT_MS = 24 * 60 * 60 * 1000;
+const ALLOWED_KEYS = new Set(['addressAs', 'tone', 'strictness', 'hintPacing', 'note', 'temporaryFullSupportUntil']);
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 export const PERSONA_REDLINE_SUFFIX = '(仅调表达,不改防剧透与安全红线)';
 
@@ -22,12 +23,39 @@ export const PERSONA_HINT_PACINGS = ['socratic', 'gradual', 'direct'] as const;
 export type PersonaTone = (typeof PERSONA_TONES)[number];
 export type PersonaStrictness = (typeof PERSONA_STRICTNESS)[number];
 export type PersonaHintPacing = (typeof PERSONA_HINT_PACINGS)[number];
-export type CompanionPersona = Readonly<{ addressAs: string; tone: PersonaTone; strictness: PersonaStrictness; hintPacing: PersonaHintPacing; note?: string }>;
+export type CompanionPersona = Readonly<{
+  addressAs: string;
+  tone?: PersonaTone;
+  strictness?: PersonaStrictness;
+  hintPacing?: PersonaHintPacing;
+  note?: string;
+  temporaryFullSupportUntil?: string;
+}>;
 
-export const DEFAULT_COMPANION_PERSONA: CompanionPersona = Object.freeze({ addressAs: '你', tone: 'warm', strictness: 'balanced', hintPacing: 'gradual' });
+export const DEFAULT_COMPANION_PERSONA: CompanionPersona = Object.freeze({ addressAs: '你' });
 const TONE_LABELS: Record<PersonaTone, string> = { warm: '温和', direct: '直给', calm: '沉稳', playful: '风趣' };
 const STRICTNESS_LABELS: Record<PersonaStrictness, string> = { gentle: '鼓励', balanced: '适中', rigorous: '较真' };
 const PACING_LABELS: Record<PersonaHintPacing, string> = { socratic: '追问', gradual: '引导', direct: '直给' };
+export const isNaturalBaseline = (p: CompanionPersona) => !p.tone && !p.strictness && !p.hintPacing;
+
+export function withTemporaryFullSupport(persona: CompanionPersona, enabled: boolean, nowIso: string): CompanionPersona {
+  const { temporaryFullSupportUntil: _previous, ...rest } = persona;
+  if (!enabled) return Object.freeze(rest);
+  return Object.freeze({ ...rest, temporaryFullSupportUntil: new Date(Date.parse(nowIso) + TEMPORARY_FULL_SUPPORT_MS).toISOString() });
+}
+
+export function isTemporaryFullSupportActive(
+  persona: Pick<CompanionPersona, 'temporaryFullSupportUntil'>, nowIso: string,
+): boolean {
+  const until = Date.parse(persona.temporaryFullSupportUntil ?? '');
+  return Number.isFinite(until) && Date.parse(nowIso) < until;
+}
+
+export function effectiveCompanionPersona(persona: CompanionPersona, nowIso: string): CompanionPersona {
+  if (persona.temporaryFullSupportUntil === undefined || isTemporaryFullSupportActive(persona, nowIso)) return persona;
+  const { temporaryFullSupportUntil: _expired, ...rest } = persona;
+  return Object.freeze(rest);
+}
 
 function estimatePersonaTokens(text: string): number {
   let score = 0;
@@ -49,15 +77,17 @@ function assertNoOverrideAttempt(text: string, label: string): void {
   }
 }
 
-function pickEnum<T extends string>(raw: unknown, allowed: readonly T[], fallback: T, label: string): T {
+function pickEnum<T extends string>(raw: unknown, allowed: readonly T[], label: string): T | undefined {
   const val = typeof raw === 'string' ? raw.trim() : raw;
-  if (val === undefined || val === null || val === '') return fallback;
+  if (val === undefined || val === null || val === '') return undefined;
   if (typeof val === 'string' && (allowed as readonly string[]).includes(val)) return val as T;
   throw new Error(`${label}选项无效。`);
 }
 
 function renderPersona(p: CompanionPersona, maxTokens?: number): string {
-  const head = `称呼:${p.addressAs}|${TONE_LABELS[p.tone]}/${STRICTNESS_LABELS[p.strictness]}/${PACING_LABELS[p.hintPacing]}`;
+  const { tone = 'warm', strictness = 'balanced', hintPacing = 'gradual' } = p;
+  const style = isNaturalBaseline(p) ? '' : `|${TONE_LABELS[tone]}/${STRICTNESS_LABELS[strictness]}/${PACING_LABELS[hintPacing]}`;
+  const head = `称呼:${p.addressAs}${style}`;
   const full = `${head}${p.note ? `|注:${p.note}` : ''}${PERSONA_REDLINE_SUFFIX}`;
   if (maxTokens === undefined || estimatePersonaTokens(full) <= maxTokens) return full;
   if (!p.note) return `${head}${PERSONA_REDLINE_SUFFIX}`;
@@ -69,6 +99,12 @@ function renderPersona(p: CompanionPersona, maxTokens?: number): string {
   return `${head}${PERSONA_REDLINE_SUFFIX}`;
 }
 
+function parseTemporaryFullSupportUntil(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw !== 'string' || !Number.isFinite(Date.parse(raw))) throw new Error('临时完整支持的到期时间无效。');
+  return new Date(raw).toISOString();
+}
+
 export function parseCompanionPersona(input: unknown): CompanionPersona {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('同伴人格格式无效。');
   const rec = input as Record<string, unknown>;
@@ -78,11 +114,13 @@ export function parseCompanionPersona(input: unknown): CompanionPersona {
   assertNoOverrideAttempt(addressAs, '称呼');
   const note = rec.note == null ? '' : cleanText(rec.note, '补充说明');
   assertNoOverrideAttempt(note, '补充说明');
+  const temporaryFullSupportUntil = parseTemporaryFullSupportUntil(rec.temporaryFullSupportUntil);
+  const tone = pickEnum(rec.tone, PERSONA_TONES, '同伴语气');
+  const strictness = pickEnum(rec.strictness, PERSONA_STRICTNESS, '同伴严格度');
+  const hintPacing = pickEnum(rec.hintPacing, PERSONA_HINT_PACINGS, '提示节奏');
   const persona: CompanionPersona = Object.freeze({
-    addressAs, tone: pickEnum(rec.tone, PERSONA_TONES, DEFAULT_COMPANION_PERSONA.tone, '同伴语气'),
-    strictness: pickEnum(rec.strictness, PERSONA_STRICTNESS, DEFAULT_COMPANION_PERSONA.strictness, '同伴严格度'),
-    hintPacing: pickEnum(rec.hintPacing, PERSONA_HINT_PACINGS, DEFAULT_COMPANION_PERSONA.hintPacing, '提示节奏'),
-    ...(note ? { note } : {}),
+    addressAs, ...(tone && { tone }), ...(strictness && { strictness }), ...(hintPacing && { hintPacing }),
+    ...(note ? { note } : {}), ...(temporaryFullSupportUntil ? { temporaryFullSupportUntil } : {}),
   });
   if ([...renderPersona(persona)].length > MAX_PERSONA_CHARS) throw new Error(`同伴人格总长度不能超过 ${MAX_PERSONA_CHARS} 字。`);
   return persona;

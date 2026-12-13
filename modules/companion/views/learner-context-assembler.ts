@@ -4,6 +4,8 @@ import {
   type ContextBlockProvenance, type ContextSurface, type ContextWitness, type OmissionCause,
   type OmissionLedgerEntry, type PrivacyProfile, type StalenessWatermarkCheck,
 } from '@mangekyo/kernel';
+import { dialoguePacingLabel, type DialoguePacingDecision } from '@mangekyo/module-learner/views/dialogue-pacing';
+import { formatPersonaPrompt, PERSONA_REDLINE_SUFFIX } from './persona.ts';
 import { computeFnv1aDigest, dedupeByKey, estimateBlockTokens } from './recall-budget.ts';
 
 export { estimateBlockTokens, computeFnv1aDigest as computeContextDigest };
@@ -36,6 +38,8 @@ export type AssembleBlockOptions = {
   readonly watermark?: readonly StalenessWatermarkCheck[];
   readonly staleFallbackUsed?: boolean;
   readonly hashFn?: (canonical: string) => string;
+  readonly pacing?: DialoguePacingDecision;
+  readonly pacingBasis?: readonly ContextWitness[];
 };
 
 const ALL_SURFACES = Object.keys(SURFACE_BLOCK_MASKS) as readonly ContextSurface[];
@@ -105,7 +109,7 @@ export function applyTurnOnlySandbox(
   return { kept, omissions: [...counts.values()] };
 }
 
-function fitLine(item: ContextCandidateItem, remaining: number) {
+function fitLine(item: ContextCandidateItem, remaining: number, decision?: DialoguePacingDecision) {
   const max = Math.min(remaining, item.regionMaxTokens ?? Infinity);
   const measure = (text: string) => {
     const line = `- (${item.sourceLabel}) ${text}`;
@@ -117,13 +121,16 @@ function fitLine(item: ContextCandidateItem, remaining: number) {
   if (max <= 0 || (!persona && item.regionMaxTokens === undefined)) return;
 
   // Only the persona note is optional. Its safety suffix must survive every cut.
-  const guard = persona ? item.text.lastIndexOf('(仅调表达') : -1;
+  const guard = persona ? item.text.lastIndexOf(PERSONA_REDLINE_SUFFIX) : -1;
   const body = guard < 0 ? item.text : item.text.slice(0, guard);
   const suffix = item.text.slice(body.length);
-  const head = persona ? body.split('|注:', 1)[0]! : '';
-  const prefix = persona ? `${head}|注:` : '';
-  const points = [...body.slice(prefix.length)];
-  const cut = (n: number) => measure(`${prefix}${points.slice(0, n).join('')}…${suffix}`);
+  const pace = persona && decision ? body.lastIndexOf('|节拍:') : -1;
+  const beforePace = pace < 0 ? body : body.slice(0, pace);
+  const pacing = pace < 0 ? '' : body.slice(pace);
+  const head = persona ? beforePace.split('|注:', 1)[0]! : '';
+  const prefix = persona && beforePace.includes('|注:') ? `${head}|注:` : '';
+  const points = persona && !prefix ? [] : [...beforePace.slice(prefix.length)];
+  const cut = (n: number) => measure(`${prefix}${points.slice(0, n).join('')}…${pacing}${suffix}`);
   let low = 0, high = points.length - 1;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
@@ -131,17 +138,35 @@ function fitLine(item: ContextCandidateItem, remaining: number) {
     else high = mid - 1;
   }
   if (low) return cut(low);
-  const base = measure(head + suffix);
-  return persona && base.tokens <= max ? base : undefined;
+  const base = measure(head + pacing + suffix);
+  if (persona && base.tokens <= max) return base;
+  if (persona && decision) {
+    const labelled = measure(`${head}|节拍:${dialoguePacingLabel(decision.mode)}${suffix}`);
+    if (labelled.tokens <= max) return labelled;
+  }
+  return undefined;
 }
 
-function fitBlock(blockId: ContextBlockId, items: ContextCandidateItem[], budget: number | undefined) {
+export function withPacingDirective(personaLine: string, decision: Pick<DialoguePacingDecision, 'pacingDirective'>): string {
+  if (!decision.pacingDirective.trim()) return personaLine;
+  const input = personaLine.trim();
+  const guardIdx = input.lastIndexOf(PERSONA_REDLINE_SUFFIX);
+  const suffix = guardIdx >= 0 ? input.slice(guardIdx) : PERSONA_REDLINE_SUFFIX;
+  const body = guardIdx >= 0 ? input.slice(0, guardIdx) : input;
+  const paceIdx = body.lastIndexOf('|节拍:');
+  const head = paceIdx >= 0 ? body.slice(0, paceIdx) : body;
+  return `${head}|节拍:${decision.pacingDirective.trim()}${suffix}`;
+}
+
+function fitBlock(
+  blockId: ContextBlockId, items: ContextCandidateItem[], budget: number | undefined, decision?: DialoguePacingDecision,
+) {
   if (budget === undefined) return { kept: items, renderedText: '', estimatedTokens: 0 };
   const lines = [`[${blockId}:${CONTEXT_BLOCK_CATALOG[blockId].name}]`];
   let estimatedTokens = estimateBlockTokens(lines[0]!);
   const kept: ContextCandidateItem[] = [];
   for (const item of items) {
-    const fitted = fitLine(item, budget - estimatedTokens);
+    const fitted = fitLine(item, budget - estimatedTokens, decision);
     if (!fitted) continue;
     estimatedTokens += fitted.tokens;
     lines.push(fitted.line);
@@ -199,10 +224,20 @@ export function applySurfaceMask(
   options: AssembleBlockOptions,
 ): AssembledLearnerContext {
   const mask = SURFACE_BLOCK_MASKS[surface];
+  const stripPersona = mask.stripPersona || options.blindRehearsal === true;
+  const pacing = stripPersona ? undefined : options.pacing;
   const { counts, recordOmission } = createOmissionLedger();
   const sandbox = privacyProfile === 'turn_only' ? applyTurnOnlySandbox(candidates) : { kept: candidates, omissions: [] };
   for (const o of [...options.preOmissions ?? [], ...sandbox.omissions]) recordOmission(o.cause, o.blockId, o.count, o.reason);
   const grouped = groupCandidates(mask, sandbox.kept, options, recordOmission);
+  if (pacing && includesBlock(mask, 'B1')) {
+    const lines: ContextCandidateItem[] = grouped.get('B1') ?? [{
+      blockId: 'B1', provenance: 'system_guard', text: formatPersonaPrompt(), sourceLabel: '同伴人格',
+    }];
+    grouped.set('B1', lines.map(item => ({
+      ...item, text: withPacingDirective(item.text, pacing), basis: [...item.basis ?? [], ...options.pacingBasis ?? []],
+    })));
+  }
   const total = options.tokenBudgetOverride ?? mask.totalTokenBudget;
   const hasLedger = includesBlock(mask, 'B9');
   const b9Reserve = hasLedger ? Math.min(mask.blockBudgets.B9 ?? total, total) : 0;
@@ -233,13 +268,13 @@ export function applySurfaceMask(
       || (a.factId ?? '').localeCompare(b.factId ?? '') || a.text.localeCompare(b.text));
     const deduped = dedupeByKey(rawItems, item => item.text);
     const budget = total === 0 ? undefined : Math.min(mask.blockBudgets[blockId] ?? remainingTotal, remainingTotal);
-    const { kept, renderedText, estimatedTokens } = fitBlock(blockId, deduped, budget);
+    const { kept, renderedText, estimatedTokens } = fitBlock(blockId, deduped, budget, pacing);
     recordOmission('budget', blockId, deduped.length - kept.length, OMISSION_LABELS.budget);
     if (!kept.length) continue;
     remainingTotal -= estimatedTokens;
     blocks.push({
       id: blockId,
-      cache: mask.staticBlocks.includes(blockId) ? 'static' : 'dynamic',
+      cache: mask.staticBlocks.includes(blockId) && !(blockId === 'B1' && pacing) ? 'static' : 'dynamic',
       provenance: kept[0]!.provenance,
       items: kept.map(assembleItem),
       renderedText,

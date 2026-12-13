@@ -31,6 +31,7 @@ export type TeachingCraftSignals = {
   readonly wantsLateralIntuition?: boolean | undefined; readonly wantsMasterFirst30s?: boolean | undefined;
   readonly wantsExamSpecIntel?: boolean | undefined; readonly tensionFork?: TensionForkKind | null | undefined;
   readonly tensionContrast?: string | null | undefined;
+  readonly dialoguePacing?: 'stop_grilling_anchor' | 'gentle_probe' | 'free_coexplore' | undefined;
 };
 export type TeachingSkill = {
   readonly id: TeachingSkillId; readonly category: TeachingSkillCategory; readonly title: string;
@@ -158,7 +159,11 @@ function resolveTensionContrastPrompt(signals: TeachingCraftSignals): string | u
 
 export function selectTeachingSkills(signals: TeachingCraftSignals): TeachingSkillSelection {
   const mode = resolveProactivityMode(signals);
-  if (mode === 'quiet') return { mode, skills: [], estimatedTokens: 0 };
+  if (signals.dialoguePacing === 'stop_grilling_anchor' && !signals.sealedAssessment && !signals.hasActiveRefusal) {
+    const primary = skillById.get('master-teacher-craft')!;
+    return { mode, primary, skills: [primary], estimatedTokens: primary.estimatedTokens };
+  }
+  if (mode === 'quiet' || signals.dialoguePacing === 'free_coexplore') return { mode, skills: [], estimatedTokens: 0 };
   const canCrystallize = signals.hasWriteTools === true && (signals.historyTurnCount ?? 0) >= 4;
   let primary: Exclude<TeachingSkillId, 'living-asset-expander'>;
   let secondary: Exclude<TeachingSkillId, 'living-asset-expander'> | undefined;
@@ -297,7 +302,12 @@ export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { re
   const signals = input.signals ?? {};
   const toolsOpen = input.toolsOpen === true || input.hasWorkspace === true || signals.hasLearningTools === true;
   const selection = selectTeachingSkills(signals);
-  const parts = [layer1For(selection.mode, signals, toolsOpen)];
+  const stop = signals.dialoguePacing === 'stop_grilling_anchor';
+  const explore = signals.dialoguePacing === 'free_coexplore';
+  const parts = [];
+  if (selection.mode === 'quiet' || (!stop && !explore)) parts.push(layer1For(selection.mode, signals, toolsOpen));
+  if (stop) parts.push('停止追问，只给 1 个直观锚点，讲完收住。不得泄露答案、完整解法或可反推答案的步骤。');
+  if (explore && selection.mode !== 'quiet') parts.push('平等共探假设与边界，不强求追问，不计入应试掌握度。');
   const surgeryPrompt = selection.skills.some(s => s.id === 'conceptual-surgery') && signals.conceptualSurgery
     ? composeConceptualSurgeryPrompt({ ...signals.conceptualSurgery, sealedAssessment: signals.sealedAssessment }) : null;
   const cards: string[] = input.progressiveSkillTools
@@ -310,7 +320,8 @@ export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { re
           ? `教学技能·${entry.title}：冷启动、长空白归来或明确迷茫时：拿出 1 条主线加 2 个轻量分支的微冲刺路线，每条都说明第一步做什么。不堆课程表，让学习者自己选。`
           : entry.id === 'conceptual-surgery' && surgeryPrompt ? `教学技能·${entry.title}：${entry.prompt}\n${surgeryPrompt}` : `教学技能·${entry.title}：${entry.prompt}`,
       );
-  if (!isQuietBlock(signals) && (selection.mode !== 'quiet' || signals.sealedAssessment === true) && signals.studyMethodTemplate) {
+  if (!stop && !explore && !isQuietBlock(signals) &&
+      (selection.mode !== 'quiet' || signals.sealedAssessment === true) && signals.studyMethodTemplate) {
     cards.push(renderStudyMethodSkill(signals.studyMethodTemplate, signals.sealedAssessment !== undefined ? { sealedAssessment: signals.sealedAssessment } : undefined));
   }
   if (selection.tensionContrast) cards.push(selection.tensionContrast);
