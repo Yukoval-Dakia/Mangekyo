@@ -34,7 +34,7 @@ import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn, ThreadTurn } from './Com
 import {
   clearPendingCompanionBacktrace, clearPendingScratchAsk, consumePendingCompanionBacktrace, consumePendingScratchAsk,
   OPEN_DESK_LENS_EVENT, type BacktraceLensPayload, type DeskLensSlot, type OpenDeskLensDetail,
-  type ScratchAskPayload, type SpoilerShieldState,
+  type ScratchAskPayload, type SpoilerShieldState, type TextbookAsk,
 } from './desk-lens-events';
 import { ReferenceWorkslot } from './ReferenceWorkslot';
 const EXCERPT_LIMIT = 3000, SPLIT_SEPS = ['\n\n', '\n', '。', '！', '？', '. ', '! ', '? ', '；', '; ', ' '];
@@ -45,6 +45,7 @@ const LENS_TABS: readonly { id: DeskLensSlot; label: string }[] = [{ id: 'compan
 export const DEFAULT_SPOILER_LABEL = '防剧透隔离生效 · 仅启发不给答案';
 export type DrawerFocus = {
   label: string; currentObject?: CurrentObject;
+  textbookAsk?: TextbookAsk | undefined;
   teaching?: Pick<BacktraceLensPayload, 'teachingAnchor' | 'prompt'>;
 };
 type FocusableRecord = { id: string; rev: number; title: string; kind?: string; category?: string; teaching?: boolean };
@@ -358,13 +359,19 @@ export function CompanionCorePane({
       pinToBottom();
     } catch (error) { setSteer(prev => ({ ...prev, sending: false, error: formatLearnerError(error, '中途插话暂时未送达，内容已保留，可重试。') })); }
   }
+  const textbookAsk = turnPurpose === 'learning' && !turnScoped && !attachment && !source && !pickedItems.length
+    ? activeFocus?.textbookAsk : undefined;
   async function submitScratchTurn(
     activeScratch: ScratchAskPayload, currentObject: CurrentObject | undefined, paperTarget: PaperHintTarget | null,
   ): Promise<boolean> {
     const text = (value.trim() || activeScratch.userBubble).slice(0, 4000);
     setScratchUi(prev => ({ ...prev, sending: true, error: '' }));
     try {
-      const extra = { currentObject, scratchDraft: scratchDraftWire(activeScratch), pacing: pacing.metadata() };
+      const extra = {
+        currentObject, scratchDraft: scratchDraftWire(activeScratch), pacing: pacing.metadata(),
+        ...(textbookAsk && textbookAsk === activeScratch.context.textbookAsk &&
+          { textbookAsk: { ...textbookAsk, purpose: 'learning' } }),
+      };
       if (sessionId && session?.currentTurnId) {
         await postTurn(`${sessionPath(sessionId)}/answers`, { ...extra, parentId: session.currentTurnId, answer: text });
         chat.reload();
@@ -417,6 +424,8 @@ export function CompanionCorePane({
     const effectiveRecord = turnScoped ? undefined :
       (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
     const signals = !turnScoped && caseId === 'companion' ? pacing.metadata() : undefined;
+    const voiceAsk = quote && textbookAsk?.kind === 'voice_ask' && value.trim()
+      ? { ...textbookAsk, purpose: 'learning' as const, question: value.trim().slice(0, 400) } : undefined;
     const isScratchSubmit = Boolean(scratchAsk && !attachment && !source);
     const preferredHint = isScratchSubmit && scratchAsk
       ? { paperId: scratchAsk.context.paperId, itemId: scratchAsk.context.questionId }
@@ -430,10 +439,10 @@ export function CompanionCorePane({
     else if (sessionId) {
       const hasExtra = pickedItems.length > 0 || Boolean(quote);
       const override = appendCanvasSummary(hasExtra ? composedPayload : rawDraft, bridgeStatesRef.current, 4000) ?? (hasExtra ? composedPayload : undefined);
-      ok = await chat.send(permitted, route, effectiveRecord, allowBg, override, signals);
+      ok = await chat.send(permitted, route, effectiveRecord, allowBg, override, signals, voiceAsk);
     } else if (excerptValid) {
       const att: StudyAttachment | undefined = source ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' } : undefined;
-      ok = await chat.start(turnScoped ? rawDraft : composedPayload, att, permitted, route, effectiveRecord, allowBg, signals);
+      ok = await chat.start(turnScoped ? rawDraft : composedPayload, att, permitted, route, effectiveRecord, allowBg, signals, voiceAsk);
     }
     if (ok) {
       pacing.reset();
@@ -724,6 +733,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     patchHistory({ show: false });
     setCitationFocus({
       label: incoming.conceptTitle?.trim() || incoming.title.trim(),
+      textbookAsk: incoming.textbookAsk,
       ...(incoming.teachingAnchor && { teaching: { teachingAnchor: incoming.teachingAnchor, prompt: incoming.prompt } }),
     });
     patchCite({
@@ -734,7 +744,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
   const acceptScratchAsk = useCallback((incoming: ScratchAskPayload) => {
     setDismissedFocusKey('');
     patchHistory({ show: false });
-    setCitationFocus({ label: incoming.context.title });
+    setCitationFocus({ label: incoming.context.title, textbookAsk: incoming.context.textbookAsk });
     setScratchAsk(incoming);
     if (incoming.context.paperId && incoming.context.questionId && !recordedExposureIds.current.has(incoming.id)) {
       recordedExposureIds.current.add(incoming.id);

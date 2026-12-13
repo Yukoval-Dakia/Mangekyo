@@ -223,7 +223,7 @@ describe('memory-overview glass-box calibration, 4-key rebuttal, and quiet mirro
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         calls.push({ url: String(input), body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> });
-        return new Response(JSON.stringify({ ok: true, status: 'recorded', undo_token: 'cmd-1' }), {
+        return new Response(JSON.stringify({ status: 'recorded', ref: { id: 'rebuttal-1', rev: 1 }, undo_token: 'cmd-1' }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         });
@@ -239,12 +239,13 @@ describe('memory-overview glass-box calibration, 4-key rebuttal, and quiet mirro
     const r5 = await submitCognitiveRebuttal({ kind: 'feel_shaky', conceptId: cid, title: '链式求导' });
     const r6 = await submitCognitiveRebuttal({ kind: 'feel_solid_verify', conceptId: cid, title: '链式求导' });
 
-    expect(r1).toContain('下次自然练习中验真');
-    expect(r2).toContain('证据权重');
-    expect(r3).toContain('概念惩罚权重');
-    expect(r4).toContain('暂不计入');
-    expect(r5).toContain('不确定度');
-    expect(r6).toContain('不直接抬高');
+    expect(r1.message).toContain('下次自然练习中验真');
+    expect(r2.message).toContain('证据权重');
+    expect(r2.undo).toEqual({ id: 'rebuttal-1', undoToken: 'cmd-1' });
+    expect(r3.message).toContain('惩罚权重');
+    expect(r4.message).toContain('暂不计入');
+    expect(r5.message).toContain('不确定度');
+    expect(r6.message).toContain('不直接抬高');
     expect(calls[0]).toMatchObject({ url: `/api/memory/claims/${cid}`, body: { action: 'mastered_mute' } });
     expect(calls[1]).toMatchObject({ url: '/api/memory/rebuttals', body: { kind: 'lucky_guess', conceptId: cid, targetSubmissionId: subId } });
     expect(calls[2]).toMatchObject({ url: '/api/memory/rebuttals', body: { kind: 'execution_slip', conceptId: cid, targetSubmissionId: subId } });

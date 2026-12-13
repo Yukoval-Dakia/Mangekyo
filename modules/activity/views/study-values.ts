@@ -1,6 +1,6 @@
 import { factId, type FactSnapshot } from '@mangekyo/kernel';
 import {
-  field, studyCaseIds, studyCurrentObjectSelection, studyMcpGrants, studyTurn, studyTurnType, turnResearchPurpose,
+  field, studyCaseIds, studyCurrentObjectSelection, studyMcpGrants, studyTurn, studyTurnType, textbookAskTarget, turnResearchPurpose,
   type StudyCaseId, type StudyCurrentObjectSelection, type studyAttachmentRequest,
 } from './turn-values.ts';
 import { recordParser, tryOr } from './validation.ts';
@@ -22,12 +22,14 @@ export function studyTurnForRouting(turn: ReturnType<typeof studyTurn>) {
 }
 
 export type StudyTurnReplay = {
+  textbookAsk?: ReturnType<typeof textbookAskTarget>;
   selected?: string; session: string; parent: string | null; answer: string | null;
   attachment?: ReturnType<typeof studyAttachmentRequest> | undefined; grants: ReturnType<typeof studyMcpGrants>;
   currentObject: StudyCurrentObjectSelection | undefined; allowBackgroundUnderstanding: boolean;
 };
 
 export const matchesStudyTurnReplay = (existing: ReturnType<typeof studyTurn>, r: StudyTurnReplay) =>
+  JSON.stringify(existing.textbookAsk && textbookAskTarget(existing.textbookAsk)) === JSON.stringify(r.textbookAsk) &&
   existing.sessionId === r.session && existing.parentId === r.parent && existing.answer === r.answer &&
   (!r.selected || existing.caseId === r.selected) && JSON.stringify(existing.mcpGrants ?? []) === JSON.stringify(r.grants) &&
   existing.currentObject?.kind === r.currentObject?.kind && existing.currentObject?.id === r.currentObject?.id &&

@@ -401,6 +401,11 @@ const parseCorrectionInput = (paperId: string, attemptId: string, input: Record<
     paperId, attempt: { id: attemptId, rev: input.attemptRev }, itemId: input.itemId,
     correctedAnswer: input.correctedAnswer === undefined ? input.answer : input.correctedAnswer, note: input.note,
   }), '订正请求无效。');
+const parseCorrectionPurpose = (value: unknown): 'teaching' | undefined => {
+  if (value === undefined || value === storagePurpose) return undefined;
+  if (value === 'teaching') return 'teaching';
+  fail(400, '订正用途只支持仅存储或用于教学。');
+};
 const submitConflict = () => fail(409, '同一个提交标识已经用于不同的作答。');
 const isLegacyWorkbookReplay = (data: wb.WorkbookAttemptRequest, existing: wb.WorkbookAttempt | null) =>
   data.paperRev === undefined && existing !== null && existing.paperRev === undefined;
@@ -699,7 +704,9 @@ export function openWorkbook(
   ): Parameters<typeof openWorkbookExamTimeValueBundle>[3] => (release, ref, epochs) =>
     readWorkbookAssessment(tx, release, ref, { ...epochs, ...(purpose ? { purpose } : {}), ...(maySend ? { maySend } : {}) });
 
-  async function recordCorrection(tx: k.DbTransaction, data: ReturnType<typeof workbookCorrectionTarget>, deletionWatermark: string) {
+  async function recordCorrection(
+    tx: k.DbTransaction, data: ReturnType<typeof workbookCorrectionTarget>, deletionWatermark: string, purpose?: 'teaching',
+  ) {
     try {
       const history = await ops.readWorkbookCorrectionHistory(
         tx, data, async (paper, ref) => (await formalAssessment(tx, paper, ref))?.result,
@@ -711,7 +718,8 @@ export function openWorkbook(
       if (hasPrior) keyParts.push(JSON.stringify([graded?.correctedAnswer ?? null, data.note ?? null]));
       const id = k.factId(hc.stableId('workbook-correction', ...keyParts));
       const saved = await boundActivity(tx)({
-        purpose: storagePurpose, deletionWatermark, id: k.commandId(id), type: recordWorkbookCorrection, input: { id, data },
+        purpose: storagePurpose, deletionWatermark, id: k.commandId(id), type: recordWorkbookCorrection,
+        input: { id, data, ...(purpose ? { purpose } : {}) },
       });
       assertDone(saved, '原订正记录当前不可使用。');
       return { id, ...graded, ...(data.note !== undefined ? { note: data.note } : {}) };
@@ -916,9 +924,10 @@ export function openWorkbook(
     get, readPaperSnapshot: readWorkbookPaperSnapshot, verificationConfigured,
     correct: (paperId: string, attemptId: string, input: Record<string, unknown>, deletionWatermark: string) => {
       const data = parseCorrectionInput(paperId, attemptId, input);
+      const purpose = parseCorrectionPurpose(input.purpose);
       return host.lockedTx(async tx => {
         await assertDeletionWatermark(tx, deletionWatermark);
-        return recordCorrection(tx, data, deletionWatermark);
+        return recordCorrection(tx, data, deletionWatermark, purpose);
       });
     },
     issueCorrectionPractice: async (tx: k.DbTransaction, requestId: string, sourceQuestionRef: { id: k.FactId; rev: k.Revision }) =>

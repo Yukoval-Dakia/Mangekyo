@@ -224,24 +224,36 @@ class CausalCognitiveState:
         is_ref_peek = bool(obs.get("reference_peek"))
         is_reb_guess = bool(obs.get("rebuttal_lucky_guess")) and not is_miss
         is_reb_slip = bool(obs.get("rebuttal_execution_slip")) and is_miss
+        reb_guess_kcs = obs.get("rebuttal_lucky_guess_kcs")
+        reb_slip_kcs = obs.get("rebuttal_execution_slip_kcs")
         eff_dur_ms = obs.get("effective_duration_ms")
         err_stage = obs.get("error_stage")
-        err_loss = ERROR_LOSS.get(err_stage, 1.0) if is_miss else 1.0
-        if is_reb_slip:
-            err_loss = min(err_loss, 0.25)
-        w_conf = _confidence_weight(obs)
-        if is_reb_guess:
-            w_conf = min(w_conf, 0.25)
+        err_loss_base = ERROR_LOSS.get(err_stage, 1.0) if is_miss else 1.0
+        w_conf_base = _confidence_weight(obs)
         w_nov = NOVELTY[novelty]
-        phi_eff = w_nov * err_loss * w_conf
+        kc_reb = {
+            kc: (
+                is_reb_guess and (reb_guess_kcs is None or kc in reb_guess_kcs),
+                is_reb_slip and (reb_slip_kcs is None or kc in reb_slip_kcs),
+            )
+            for kc, _ in kc_links
+        }
+        phi_by_kc = {
+            kc: w_nov * (min(err_loss_base, 0.25) if kc_slip else err_loss_base) * (min(w_conf_base, 0.25) if kc_guess else w_conf_base)
+            for kc, (kc_guess, kc_slip) in kc_reb.items()
+        }
+        phi_eff = (
+            fsum(phi_by_kc[kc] * w for kc, w in kc_links) / max(EPS, fsum(w for _, w in kc_links))
+            if kc_links else w_nov * err_loss_base * w_conf_base
+        )
 
         # Exact rank-1 Woodbury EKF measurement update for dynamic (mu_c, var_c)
         fisher = 1.0 / max(1e-4, p_phys * (1.0 - p_phys))
         err_sig = y - p_phys
-        denom_ekf = 1.0 + fsum(pred_var[kc] * j_c * j_c * fisher * phi_eff for kc, j_c in jacs)
-        learn_delta = 0.0 if is_reb_guess else ((EKF_LEARN_PASS * w_nov) if y >= 0.5 else EKF_LEARN_FAIL)
+        denom_ekf = 1.0 + fsum(pred_var[kc] * j_c * j_c * fisher * phi_by_kc[kc] for kc, j_c in jacs)
+        base_learn_delta = (EKF_LEARN_PASS * w_nov) if y >= 0.5 else EKF_LEARN_FAIL
         if is_ref_peek and y >= 0.5:
-            learn_delta *= 0.45
+            base_learn_delta *= 0.45
 
         # Causal 1D EKF update of global learner ability intercept
         stu_v_p = min(1.5, self.stu_var + STU_Q_STEP)
@@ -254,6 +266,11 @@ class CausalCognitiveState:
         jac_map = dict(jacs)
         conf = obs.get("confidence")
         for kc, w in kc_links:
+            kc_guess, kc_slip = kc_reb[kc]
+            err_loss = min(err_loss_base, 0.25) if kc_slip else err_loss_base
+            w_conf = min(w_conf_base, 0.25) if kc_guess else w_conf_base
+            phi_c = phi_by_kc[kc]
+            learn_delta = 0.0 if kc_guess else base_learn_delta
             kli = self.kli_by_kc.get(kc, "procedural_fluency")
             prof = self.kli_profiles[kli]
             dt_raw = dt_raw_map[kc]
@@ -264,21 +281,21 @@ class CausalCognitiveState:
 
             j_c = jac_map.get(kc, 0.0)
             v_p = pred_var[kc]
-            info_c = v_p * j_c * j_c * fisher * phi_eff
-            k_gain = (v_p * j_c * fisher * phi_eff) / max(EPS, denom_ekf)
+            info_c = v_p * j_c * j_c * fisher * phi_c
+            k_gain = (v_p * j_c * fisher * phi_c) / max(EPS, denom_ekf)
             self.prev_mu[kc] = self.mu[kc]
             ekf_step = (k_gain * max(0.0, err_sig)) if (is_ref_peek and y >= 0.5) else (k_gain * err_sig)
             self.mu[kc] = _clamp(self.mu[kc] + ekf_step + learn_delta * w, -5.5, 5.5)
             post_var = v_p * (1.0 - info_c / max(EPS, denom_ekf))
-            if is_reb_guess:
+            if kc_guess:
                 post_var += 0.35
             self.var[kc] = _clamp(post_var, EKF_VAR_MIN, EKF_VAR_MAX)
 
             # Continuous ln(RT) fluency modulation for declarative memory_discrimination passes
             # Too-fast (<500ms) or lucky-guess (confidence <= 0.35 or learner rebuttal) passes NEVER get an ln(RT) fluency bonus
             is_too_fast = eff_dur_ms is not None and eff_dur_ms < FIRE_MIN_DURATION_MS
-            is_lucky_guess = is_reb_guess or (y >= 0.5 and conf is not None and 0.0 <= conf <= 0.35)
-            rt_mult = 0.55 if is_reb_guess else 1.0
+            is_lucky_guess = kc_guess or (y >= 0.5 and conf is not None and 0.0 <= conf <= 0.35)
+            rt_mult = 0.55 if kc_guess else 1.0
             if y >= 0.5 and kli == "memory_discrimination" and eff_dur_ms is not None and eff_dur_ms > 0.0:
                 if is_too_fast or is_lucky_guess:
                     rt_mult = min(rt_mult, 0.65)
@@ -315,7 +332,7 @@ class CausalCognitiveState:
             prev_ef = self.kc_ewma_fast.get(kc, 0.5)
             self.kc_ewma_fast[kc] = 0.45 * y + 0.55 * prev_ef
             if is_miss:
-                if is_reb_slip:
+                if kc_slip:
                     self.slip_rebutted_kcs.add(kc)
                 else:
                     self.unrebutted_miss_kcs.add(kc)
@@ -327,7 +344,7 @@ class CausalCognitiveState:
                         self.active_hc_error_kcs.add(kc)
             else:
                 self.lapse_streak[kc] = 0
-                if not is_reb_guess:
+                if not kc_guess:
                     self.verify_intent_kcs.discard(kc)
                 if kc in self.active_hc_error_kcs:
                     self.hc_clear_streak[kc] += 1

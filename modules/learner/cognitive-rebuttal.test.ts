@@ -12,7 +12,7 @@ import { buildSelectionEvidenceSlice } from './views/question-selection.ts';
 import { indexRecordFlowSnapshot } from './views/record-flow.ts';
 import type { CognitionOutput } from './views/retention.ts';
 import { assertCognitionTristateInvariant, type CognitionHardGateResult } from './views/shadow-calibration-pk.ts';
-import { atDay, mkEv, mkSlice } from './test/evidence.ts';
+import { atDay, mkCrit, mkEv, mkSlice } from './test/evidence.ts';
 
 type V6Out = CognitionOutput & CognitionHardGateResult;
 
@@ -207,5 +207,45 @@ describe('MAN-123 cognitive rebuttal projection -> cognition@6.1 mathematical in
     ]);
     expect(unmatched).toHaveLength(1);
     expect(unmatched[0]?.outcome).toBe('unknown');
+  });
+
+  it('scopes lucky_guess and execution_slip rebuttals to the targeted concept on multi-concept attempts', async () => {
+    const multiEvent = mkEv('m1', ['A', 'B'], {
+      occurred_at: atDay(1),
+      criteria: [mkCrit('crit-a', ['A']), mkCrit('crit-b', ['B'])],
+    });
+    const plainSlice = mkSlice({ as_of_at: atDay(2), events: [multiEvent] });
+    const guessSlice = withRebuttals(plainSlice, [{
+      id: 'reb-a', rev: 1,
+      data: { kind: 'lucky_guess', conceptId: 'A', targetSubmissionId: 'm1', declaredAt: atDay(1.2) },
+    }]);
+    expect(guessSlice.events[0]?.claim_ids).toContain(cognitiveRebuttalSignal('lucky_guess', 'reb-a', 'A'));
+    const [plain, guessed] = await Promise.all([derive61(host, plainSlice), derive61(host, guessSlice)]);
+    expect(obs(guessed, 'A').control_state!.mu).toBeLessThan(obs(plain, 'A').control_state!.mu);
+    expect(obs(guessed, 'A').control_state!.sigma2).toBeGreaterThan(obs(plain, 'A').control_state!.sigma2 + 0.25);
+    expect(obs(guessed, 'A').control_state!.s_long).toBeLessThan(obs(plain, 'A').control_state!.s_long);
+    expect(Math.abs(obs(guessed, 'B').control_state!.sigma2 - obs(plain, 'B').control_state!.sigma2)).toBeLessThan(0.01);
+    expect(obs(guessed, 'B').control_state!.s_long).toBeGreaterThan(obs(guessed, 'A').control_state!.s_long);
+    const bOnly = withRebuttals(mkSlice({ as_of_at: atDay(2), events: [mkEv('m1', ['B'], { occurred_at: atDay(1) })] }), [{
+      id: 'reb-a', rev: 1,
+      data: { kind: 'lucky_guess', conceptId: 'A', targetSubmissionId: 'm1', declaredAt: atDay(1.2) },
+    }]);
+    expect(bOnly.events.find(e => e.ref === 'm1')?.claim_ids).toEqual([]);
+    const sameAttemptItems = withRebuttals(mkSlice({
+      as_of_at: atDay(2),
+      events: [
+        mkEv('["att-multi","q1"]', ['A'], {
+          fact_ref: { id: 'att-multi', rev: 1 }, item_id: 'q1', occurred_at: atDay(1), outcome: 'incorrect',
+        }),
+        mkEv('["att-multi","q2"]', ['A'], {
+          fact_ref: { id: 'att-multi', rev: 1 }, item_id: 'q2', occurred_at: atDay(1), outcome: 'incorrect',
+        }),
+      ],
+    }), [{
+      id: 'reb-q1', rev: 1,
+      data: { kind: 'execution_slip', conceptId: 'A', targetSubmissionId: 'att-multi#q1', declaredAt: atDay(1.2) },
+    }]);
+    expect(sameAttemptItems.events.find(e => e.item_id === 'q1')?.claim_ids).toContain('rebuttal:execution_slip:reb-q1');
+    expect(sameAttemptItems.events.find(e => e.item_id === 'q2')?.claim_ids).toEqual([]);
   });
 });

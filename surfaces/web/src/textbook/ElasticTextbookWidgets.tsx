@@ -1,9 +1,14 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
-import type { ElasticBlockProjection as ElasticBlockView, ElasticDepthState } from '@mangekyo/contracts/wire';
+import type { ElasticBlockProjection, ElasticDepthState } from '@mangekyo/contracts/wire';
 import { openDeskLens } from '../shell/desk-lens-events';
 import './textbook-elastic.css';
 
-export type { ElasticBlockView };
+export type PersonalSediment = {
+  readonly kind: 'mistake' | 'correction' | 'ink_ask' | 'voice_ask';
+  readonly sourceLabel: string; readonly date: string; readonly text: string;
+  readonly anchor?: { readonly id: string; readonly rev: number; readonly sessionId?: string };
+};
+export type ElasticBlockView = ElasticBlockProjection & { readonly personalSediments?: readonly PersonalSediment[] };
 export type TextbookZoomLevel = 0 | 1 | 2 | 3;
 export const TEXTBOOK_ZOOM_LEVELS = [
   { level: 3 as const, code: 'scan', label: '考前速览', title: '一屏看懂核心结论与个人易错点' },
@@ -78,6 +83,24 @@ const renderAnchor = (a: ElasticBlockView['inlineMeta']['faultInhibitionAnchor']
   </div>
 );
 
+/** Additive personal-trace strip: dates and sources sit beside the original sticky text, never over it. */
+function PersonalSedimentStrip({ items }: { readonly items: readonly PersonalSediment[] }) {
+  if (!items.length) return null;
+  return (
+    <ul className="tb-sediments" aria-label="个人真迹">
+      {items.map((s, index) => (
+        <li key={index} data-sediment-kind={s.kind}>
+          <span className="tb-sediment-label">{[s.date, s.sourceLabel].filter(Boolean).join(' · ')}</span>
+          <span className="tb-sediment-text">{s.text}</span>
+          {s.anchor && <a className="text-button" href={s.anchor.sessionId
+            ? `/companion?session=${encodeURIComponent(s.anchor.sessionId)}`
+            : `/materials/records/${encodeURIComponent(s.anchor.id)}`}>查看原记录</a>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function ElasticBlockChrome({ block, expandAll = false, children }: {
   readonly block?: ElasticBlockView | undefined; readonly expandAll?: boolean; readonly children: ReactNode;
 }) {
@@ -89,10 +112,12 @@ export function ElasticBlockChrome({ block, expandAll = false, children }: {
   const meta = ctx?.blockMeta?.get(block.blockId);
   const pres = resolveBlockZoomPresentation(effectiveZoom, block.depth, meta?.kind ?? 'text');
   const { inlineMeta: m } = block;
+  const sediments = block.personalSediments ?? [];
   if (!pres.showBody && !expandAll && !opened) {
     return (
       <div className="m3-card tb-elastic-collapsed" data-elastic-state={pres.mode}
         data-reading-mode={modeCode} data-block-id={block.blockId}>
+        <PersonalSedimentStrip items={sediments} />
         <span className="tb-elastic-invariant">{block.collapsedInvariantLine ?? meta?.summary ?? '已掌握的核心要点'}</span>
         {renderBadges(block)}
         <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm" onClick={() => setOpened(true)}>展开细看</button>
@@ -103,6 +128,7 @@ export function ElasticBlockChrome({ block, expandAll = false, children }: {
   const hasMeta = block.depth === 'rethickening' || m.thoughtPin || m.physicalPageRef;
   return (
     <div className="tb-elastic-block" data-elastic-state={block.depth} data-reading-mode={modeCode} data-layer={block.layer}>
+      <PersonalSedimentStrip items={sediments} />
       {hasMeta && (
         <div className="tb-elastic-meta">
           {block.depth === 'rethickening' && <span className="m3-chip" data-tone="sage">近期易忘 · 已展开细节</span>}

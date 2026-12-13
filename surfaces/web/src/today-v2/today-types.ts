@@ -45,6 +45,7 @@ export type TodayReentryPlan = {
 
 export type TodayFirstCut = { href: string };
 export type TodayCandidate = {
+  focus?: 'strategy_selection';
   kind: CandidateKind;
   id: string;
   title: string;

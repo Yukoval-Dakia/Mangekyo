@@ -31,6 +31,18 @@
   .tb-minefield em { font-size: var(--type-meta); color: var(--on-surface-variant); font-style: normal; }
   .tb-elastic-pin { color: var(--on-surface); font-weight: 540; }
   .tb-elastic-fold { justify-self: start; }
+  .tb-autothin { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; opacity: 0.72; }
+  .tb-autothin button { flex: none; }
+  .tb-autothin > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+     font-size: var(--type-meta); color: var(--on-surface-variant); }
+  .tb-elastic-collapsed > .tb-sediments { flex-basis: 100%; }
+  .tb-sediments { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .tb-sediments > li {
+    display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 6px 10px;
+    border-radius: var(--shape-md); background: var(--surface-container-low); font-size: var(--type-body-sm);
+  }
+  .tb-sediment-label { flex: none; font-size: var(--type-meta); color: var(--on-surface-variant); }
+  .tb-sediment-text { flex: 1 1 200px; overflow-wrap: anywhere; }
   .tb-minefield { display: grid; gap: 14px; margin: 14px 0; padding: 18px 20px; border: 1px solid var(--surface-card-ring); }
   .tb-minefield h4 { margin: 0 0 8px; font-size: var(--type-title-md); }
   .tb-minefield > header { padding-bottom: 12px; border-bottom: 1px solid var(--surface-card-ring); justify-content: space-between; }

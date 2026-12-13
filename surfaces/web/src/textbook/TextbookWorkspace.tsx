@@ -210,7 +210,10 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const ed = useEditor(address);
   const { page, draft, edit, ready, busy, pinned, conflict, notice, undo } = ed;
   const { id } = address;
-  const [zoomLevel, setZoomLevel] = useState<TextbookZoomLevel>(1);
+  const [manualZoom, setZoomLevel] = useState<TextbookZoomLevel>();
+  const zoomLevel = manualZoom ?? page?.elastic?.recommendedZoom ?? 1;
+  const autoThinNote = manualZoom === undefined ? page?.elastic?.autoThinSummary : undefined;
+  const canAnchor = !pinned && page?.purpose?.some(p => p === 'teaching' || p === 'all');
   const [fontSize, setFontSize] = useState<'sm' | 'md' | 'lg'>('md');
   const [narrow, setNarrow] = useState(false);
   const [menu, setMenu] = useState<'chapter' | 'more' | null>(null);
@@ -384,6 +387,9 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
       summary: `段落摘要：${block ? blockTitle(block.body).slice(0, 72) : '当前段落'}`,
       anchorText: at.text.slice(0, 180),
       prompt: '我从这一段暂停下来，想先问清楚再继续听。',
+      ...(canAnchor && page.accessEpoch && { textbookAsk: {
+        kind: 'voice_ask', pageId: page.id, rev: page.rev, accessEpoch: page.accessEpoch, blockId: at.blockId,
+      } }),
     });
   };
   const pinSpeechSegment = async () => {
@@ -500,6 +506,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
       </div>
       <div className="tb-reading-layout">
         <main ref={container} data-ask-scope="" data-page-rev={page?.rev} data-reading-source={id}
+          data-textbook-epoch={canAnchor ? page?.accessEpoch : undefined}
           data-reading-mode={readingModeCode(zoomLevel)} data-narrow={narrow || undefined}
           style={{ fontSize: fontSize === 'sm' ? '0.92em' : fontSize === 'lg' ? '1.12em' : undefined }}>
           <header className="tb-cover">
@@ -519,6 +526,12 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
               />
             )}
           </header>
+          {autoThinNote && (
+            <p className="tb-autothin" role="status">
+              <span>{autoThinNote}</span>
+              <button type="button" className="text-button" onClick={() => setZoomLevel(0)}>全部展开</button>
+            </p>
+          )}
           {page && !calmShield && page.transitionPrimer && (
             <TransitionPrimerStrip key={`${page.id}:${page.rev}`} primer={page.transitionPrimer} />
           )}

@@ -1,0 +1,97 @@
+import { listLiveFactRows, readAvailable, snapshotFactReaders, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import { studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
+import { optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
+import { workbookCorrection, workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
+import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
+import {
+  allowsPersonalSediments, recentSediment, type ElasticMasteryConceptInput, type ElasticSedimentInput,
+} from '@mangekyo/module-content/views/textbook-elastic';
+import type { TextbookPageView } from '@mangekyo/module-content/views/textbook-view';
+
+export async function readElasticSediments(
+  tx: ReadTransaction, page: TextbookPageView, mastery: Readonly<Record<string, readonly ElasticMasteryConceptInput[]>>, asOf: string,
+) {
+  const out: Record<string, ElasticSedimentInput[]> = Object.create(null);
+  if (!allowsPersonalSediments(page.purpose) || ('archived' in page && page.archived)) return out;
+  const now = Date.parse(asOf);
+  const blocks = new Set(page.blocks.map(block => block.id));
+  const add = (blockId: string, entry: ElasticSedimentInput) => {
+    if (blocks.has(blockId) && recentSediment(entry.occurredAt, now) && allowsPersonalSediments(entry.purposes)) {
+      (out[blockId] ??= []).push(entry);
+    }
+  };
+  const purposes = ['teaching', 'learning'];
+  const turns = await listLiveFactRows(tx, {
+    types: [studyTurnType], purposes, jsonField: ['textbookPageId', page.id], order: 'created_desc',
+  });
+  for (const row of turns) {
+    const raw = optionalRecord(row.data);
+    if (!raw?.textbookAsk || raw.turnOnly || raw.attachment || !allowsPersonalSediments(row.purpose)) continue;
+    const turn = tryOr(() => studyTurn(raw));
+    const ask = turn?.textbookAsk;
+    if (!turn?.answer || !ask || ask.pageId !== page.id || ask.rev !== page.rev || ask.accessEpoch !== page.accessEpoch) continue;
+    // 朗读插话优先读取显式追问正文；缺省时仅剥离首段教材引文，保留多段追问。
+    const stripLeadingQuote = (answer: string) => {
+      const splitAt = answer.indexOf('\n\n');
+      return splitAt >= 0 ? answer.slice(splitAt + 2).trim() || answer : answer;
+    };
+    const text = ask.question ?? (ask.kind === 'voice_ask' ? stripLeadingQuote(turn.answer) : turn.answer);
+    add(ask.blockId, {
+      kind: ask.kind, text, occurredAt: ask.occurredAt, purposes: row.purpose,
+      anchor: { id: row.id, rev: row.currentRev, sessionId: turn.sessionId },
+    });
+  }
+
+  const byConcept = new Map<string, string[]>();
+  for (const [blockId, concepts] of Object.entries(mastery)) {
+    for (const { conceptId } of concepts) {
+      const ids = byConcept.get(conceptId) ?? [];
+      ids.push(blockId);
+      byConcept.set(conceptId, ids);
+    }
+  }
+  if (!byConcept.size) return out;
+  const own = (fact: { ref: { learner: string }; purpose: readonly string[] }) =>
+    fact.ref.learner === tx.learner && allowsPersonalSediments(fact.purpose);
+  const { crystals } = await readMistakeCrystals(tx, own, [...byConcept.keys()]);
+  const read = snapshotFactReaders(tx)('teaching', own);
+  const attemptConcepts = new Map<string, Set<string>>();
+  const sourceKey = (paper: string, id: string, rev: number, epoch: string, item: string) =>
+    JSON.stringify([paper, id, rev, epoch, item]);
+  for (const { fact, value } of crystals) {
+    const { conceptId, rule, sourceRefs } = value;
+    for (const ref of sourceRefs) {
+      const attempt = await readAvailable(() => read.reopen({ ...ref, mode: 'pinned' }));
+      if (attempt?.type !== workbookAttemptType || attempt.accessEpoch !== ref.accessEpoch || attempt.ref.rev !== ref.rev) continue;
+      const data = optionalRecord(attempt.value);
+      if (!Array.isArray(data?.feedback) || !data.feedback.some(item =>
+        item.questionId === ref.itemId && ['incorrect', 'partial'].includes(item.result))) continue;
+      if (typeof data.paperId === 'string') {
+        const key = sourceKey(data.paperId, ref.id, ref.rev, ref.accessEpoch, ref.itemId);
+        const ids = attemptConcepts.get(key) ?? new Set<string>();
+        ids.add(conceptId);
+        attemptConcepts.set(key, ids);
+      }
+      if (typeof data.submittedAt !== 'string') continue;
+      for (const blockId of byConcept.get(conceptId) ?? []) add(blockId, {
+        kind: 'mistake', conceptId, text: rule, occurredAt: data.submittedAt, purposes: fact.purpose,
+        anchor: { id: ref.id, rev: ref.rev },
+      });
+    }
+  }
+  if (!attemptConcepts.size) return out;
+  const corrections = await listLiveFactRows(tx, { types: [workbookCorrectionType], purposes, order: 'changed_desc', limit: 128 });
+  for (const row of corrections) {
+    const data = tryOr(() => workbookCorrection(row.data));
+    if (!data || !recentSediment(data.correctedAt, now)) continue;
+    const key = sourceKey(data.paperId, data.attempt.id, data.attempt.rev, data.accessEpoch, data.itemId);
+    for (const conceptId of attemptConcepts.get(key) ?? []) {
+      for (const blockId of byConcept.get(conceptId) ?? []) add(blockId, {
+        kind: 'correction', conceptId, text: data.note?.trim() || '这道题我订正过。', occurredAt: data.correctedAt,
+        purposes: row.purpose, anchor: { id: data.attempt.id, rev: data.attempt.rev },
+      });
+    }
+  }
+  return out;
+}

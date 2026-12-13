@@ -1,6 +1,6 @@
 import type { TextbookBlock, TextbookBlockBody, TextbookPage } from '../../../../modules/content/views/textbook-page.ts';
 import type { TextbookEdit } from '../../../../modules/content/views/textbook-edits.ts';
-import type { ElasticBlockProjection } from '@mangekyo/contracts/wire';
+import type { ElasticBlockView, TextbookZoomLevel } from './ElasticTextbookWidgets.tsx';
 import type { TextbookLinkedConcept } from '../api';
 import type { PulseReader, PulseRows } from './pulse-projection.ts';
 
@@ -25,7 +25,10 @@ export type Page = TextbookPage & {
   accessEpoch?: string;
   minefield?: PageMinefieldInput;
   preExamCalmShield?: boolean;
-  elastic?: { blocks?: readonly ElasticBlockProjection[]; suppressDiffs?: boolean };
+  elastic?: {
+    blocks?: readonly ElasticBlockView[]; suppressDiffs?: boolean;
+    recommendedZoom?: TextbookZoomLevel; autoThinnedCount?: number; autoThinSummary?: string;
+  };
   pulse?: { initial: PulseRows; read: PulseReader };
   linkedConcepts?: readonly TextbookLinkedConcept[];
   transitionPrimer?: import('./TransitionPrimerStrip.tsx').TransitionPrimerView | null;

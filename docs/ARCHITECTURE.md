@@ -206,14 +206,21 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   调用方提供正数输出预算时按请求值校验。
 - **费曼反驳**　`executors/teaching/teaching-skills.ts` 从学习者发言与同伴确认推导四轮状态，随同伴反馈和 SSE 返回。讲解不写掌握度。
   `surfaces/web/src/feynman-ui.tsx` 复用变式池和知识图谱单题；原话经 `runtime/host/knowledge/textbook.ts` 的段落蒸馏进入 L2 待审，保留原段。
+- **盲选起手式**　`modules/plan/views/interleaved-discrimination.ts` 只读筛选跨周易混对。
+  `runtime/host/knowledge/interleaved-discrimination.ts` 在今天排程、打开和提交时复核教学授权与真实图谱依据。
+  每包两题共用三分钟，首答沿用 `activity.recordEvidence` 微提记录启动七天冷却。答前只下发当前题干和两个起手式。
 - **题库练习判分**　`numeric-tolerance@1` 复用 `numeric-equivalence@1` 的数值算法。无本机核验器时，
   IQDB 和图谱快卷仍冻结受支持的结构化题版，并保留 `unverified_ai` 标记。冻结与作答沿用题版、来源和教学用途校验。
+- **活教材**　`runtime/host/knowledge/textbook-sediments.ts` 复用教学授权和作答证据，向弹性投影提供近 30 天的错因、订正与明确授权的块级追问。
+  `activity.studyTurn` 仅关联已发送追问的位置和时间，不归档临时草稿或声音。
 - **对话节拍**　`modules/learner/views/dialogue-pacing.ts` 只读推导四态。书写留白仅在本地生效，提交后由同伴与课堂共享动态 B1，沿用人格事实与防剧透红线。
 - **校园共驾**　`manage_activity` 的核销和过载操作以 `companion` 身份调用 `plan.recordSchoolRule`。它只接受 `expectedRev: null` 和上述两种规则。命令成功后返回 `undo_token`、规则 ID 和修订号。「今天」按读到的规则 ID、类型和修订撤回，沿用学习者的 `plan.saveRule`。
 - **宿主写入边界**　验算产物由 `activity.recordCalcArtifact` 写入，复核建议由 `companion.proposeLiveOverlay` 以可读作答为依据写入。订正复测需复验变式边、题目版本、可发状态和既往曝光，经题库组卷命令发放可打开的练习。宿主 API 不导出 `applyFactWrites`。
 - **同题卡壳再定位（MAN-165）**　单题展示回执按既有连续失败口径核验母题、战略取舍和战役。仅在来源齐备且允许提示时返回一句定位。
   `companion.publishMistakeCrystal` 的单题放行分支仅保存题源标识与时间，复用园艺撤销日志，不参与错因推导或考试归因。
 - **独立作答证据**　宿主在同一授权快照中按需复核展示与帮助记录。Learner 按提交、修订、题项和概念对齐见证，选题和迁移桥共用事件投影。迁移桥至少需要两条不同、可评分且无反驳的独立证据。教材引子只取作答投影。
+- **认知反驳与考前预估（MAN-153）**　图谱、学情、考前预估和活教材共用经用途复核的认知反驳证据。
+  考前预估将反驳修订列入清单。撤回使依赖的旧结果失效，`kernel/src/derivations/settled-value.ts` 在成功发布新结果时清除槽位错误。
 - **拍回识别**　上传与耐久排队共用事务。`paper-return-vision-v1` 由 Temporal 恢复。整页定位和单题细读各自禁用空结果及截断自动重发。按原件和作业代次认领效果，发送和回写前复验原件、发放依据与视觉路由授权。结果修订和完成作业同事务提交。已发送而结果不明时，记录 `effect_outcome_unknown`，禁止自动重发及人工另起代次。仅在无在途作业且无未决发送时，显式重试可通过 `renewScope` 更新依据并申请下一代。
 - **HTTP 请求体限制**　`runtime/host/core/http-kit.ts` 的 `readHttpBody` 统一执行大小上限。声明超限时直接拒绝进入业务处理，最多用 100 ms 丢弃在途字节后返回 413，避免连接重置吞掉响应。
 - **有界进程与代码执行准入（MAN-200）**：`executors/code-sandbox/process.ts` 的 `runBoundedProcess` 是 timeout / 输出上限 / abort / 进程组 kill / clean env / POSIX rlimit 的唯一实现；`runner.ts` 的 `resolveCodeSandboxRunner(env)` 是镜像、unsafe 进程模式与生产拒绝的唯一准入。`document-extraction` 的 Swift/sips 与 `teaching/python-ast-check` 必须复用它，不得再裸 `execFile`/`spawn` 造第二套有界进程；容器生命周期（`container.ts` 的 `docker run`/`rm`）保留独立。

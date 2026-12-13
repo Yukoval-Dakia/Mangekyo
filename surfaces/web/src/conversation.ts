@@ -1,3 +1,4 @@
+import type { TextbookAsk } from './shell/desk-lens-events';
 import type { PacingWire } from './shell/dialogue-pacing';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -511,6 +512,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   function start(
     question?: string, attachment?: StudyAttachment, mcpGrants?: McpGrant[], route?: Route,
     currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean, pacing?: PacingWire,
+    textbookAsk?: TextbookAsk & { purpose: 'learning'; question?: string },
   ): Promise<boolean> {
     if (inFlight.current || retryOperation) return Promise.resolve(false);
     patchUi({ accountConflict: false });
@@ -519,6 +521,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       kind: 'create', path: '/sessions', label: text, hasObject: Boolean(currentObject),
       body: {
         caseId, requestId: requestId(), allowBackgroundUnderstanding, currentObject, route, mcpGrants,
+        ...(textbookAsk && { textbookAsk }),
         ...(pacing && { pacing }), ...(text ? { question: text } : {}), ...(attachment ? { attachment } : {}),
       },
     });
@@ -527,6 +530,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   function send(
     mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject,
     allowBackgroundUnderstanding?: boolean, overrideAnswer?: string, pacing?: PacingWire,
+    textbookAsk?: TextbookAsk & { purpose: 'learning'; question?: string },
   ): Promise<boolean> {
     const hasOverride = typeof overrideAnswer === 'string';
     const answer = (hasOverride ? overrideAnswer : draft?.text)?.trim();
@@ -539,6 +543,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       kind: 'answer', path: `${sessionPath(session.id)}/answers`, sessionId: session.id, label: answer, hasObject: Boolean(currentObject),
       body: {
         requestId: requestId(), parentId, answer, allowBackgroundUnderstanding, currentObject, route, mcpGrants,
+        ...(textbookAsk && { textbookAsk }),
         ...(pacing && { pacing }),
       },
     });

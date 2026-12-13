@@ -220,6 +220,8 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
       lastVisitRef.current = null;
       remember('today-last-open', null);
     }
+    const returnedAt = sanitizeLastOpenedAt(remembered('today-reentry-start'));
+    if (returnedAt && Date.now() - Date.parse(returnedAt) < 7 * 86_400_000) params.set('reentryWeek', '1');
     if (probeOptIn) params.set('probe', '1');
     if (reducedPressure) params.set('reducedPressure', '1');
     if (normalIntensity) params.set('intensity', 'normal');
@@ -256,7 +258,10 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
         setPlan(normalized);
         const watermark = observedDeletionWatermark();
         void writeGuardedValue<CachedTodayPlan>(TODAY_PLAN_CACHE_KEY, { plan: normalized, savedAt: new Date().toISOString(), deletionWatermark: watermark }, watermark).catch(() => {});
-        if (typeof value.openedAt === 'string') remember('today-last-open', value.openedAt);
+        if (typeof value.openedAt === 'string') {
+          if (value.reentryPlan?.triggered && !params.has('reentryWeek')) remember('today-reentry-start', value.openedAt);
+          remember('today-last-open', value.openedAt);
+        }
       })
       .catch(async failure => {
         if (controller.signal.aborted) return;

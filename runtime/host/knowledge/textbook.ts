@@ -79,6 +79,7 @@ import { readCurrentQuestionVerification } from './iqdb.ts';
 import { assembleTeachingContext, loadAuthoringBasis } from './learner-context.ts';
 import { masteryEvaluator } from './mastery-evaluator.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
+import { readElasticSediments } from './textbook-sediments.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
 import { nestedCommandInput } from '@mangekyo/module-content/views/textbook-undo-journal';
 import { undoTextbookReceipt } from './textbook-undo.ts';
@@ -516,10 +517,12 @@ export function openTextbook(
       const linkedConcepts = await readTextbookLinkedConcepts(tx, check, { id: view.id, purpose }, mp);
       const transitionPrimer = await readTransitionPrimer(tx, view, mp, linkedConcepts, alignment?.campaignArc.phase, preExamCalmShield)
         .catch(error => { if (isFactUnavailable(error)) return null; throw error; });
-      const masteryByBlock: Record<string, readonly ElasticMasteryConceptInput[]> = {};
+      const masteryByBlock: Record<string, readonly ElasticMasteryConceptInput[]> = Object.create(null);
       for (const blk of mp?.blocks ?? []) if (blk.concepts?.length) masteryByBlock[blk.blockId] = blk.concepts;
+      const asOf = new Date().toISOString();
+      const sedimentsByBlock = input.rev === undefined ? await readElasticSediments(tx, view, masteryByBlock, asOf) : {};
       const elastic = projectElasticTextbook({
-        page: { title: view.title, blocks: view.blocks }, asOf: new Date().toISOString(), masteryByBlock, preExamCalmShield,
+        page: { title: view.title, blocks: view.blocks }, asOf, masteryByBlock, preExamCalmShield, sedimentsByBlock,
         ...(input.expandAll ? { expandAllOverride: true } : {}),
         ...(alignment ? { campaignPhase: alignment.campaignArc.phase } : {}),
       });

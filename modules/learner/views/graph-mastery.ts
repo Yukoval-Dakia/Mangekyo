@@ -28,13 +28,20 @@ export type GraphConceptMasteryNode = {
   readonly conceptId: string;
   readonly status: GraphMasteryStatus;
   readonly retrievability: number | null;
+  readonly stabilityDays?: number;
+  readonly masteryInterval?: readonly [number, number];
+  readonly masteryProbability?: number;
   readonly masteryCrossingAt?: string;
   readonly independentAttempts: number;
   readonly lastEvidenceAt: string | null;
   readonly recentEvidenceRefs: readonly GraphConceptEvidenceRef[];
 };
 
-export type GraphConceptMasteryView = { readonly asOf: string; readonly concepts: readonly GraphConceptMasteryNode[] };
+export type GraphConceptMasteryView = {
+  readonly asOf: string;
+  readonly concepts: readonly GraphConceptMasteryNode[];
+  readonly basis?: readonly BusWitness[];
+};
 
 const emptyNode = (conceptId: string): GraphConceptMasteryNode => ({
   conceptId, status: 'unknown', retrievability: null, independentAttempts: 0, lastEvidenceAt: null, recentEvidenceRefs: [],
@@ -65,6 +72,7 @@ export async function projectGraphConceptMastery(
   const read = await readConceptMastery(scope, new Set(validIds), validIds.flatMap(id => localNodes.get(id) ?? []), evidence, evaluator);
   return {
     asOf: scope.asOf,
+    ...(read.calculationWitnesses.length ? { basis: read.calculationWitnesses } : {}),
     concepts: ids.map(conceptId => {
       const witnesses = localNodes.get(conceptId);
       if (!witnesses?.every(read.allowed)) return emptyNode(conceptId);
@@ -78,6 +86,9 @@ export async function projectGraphConceptMastery(
         conceptId,
         status: toGraphMasteryStatus(projection.state),
         retrievability: detail.retrievability,
+        ...(detail.stabilityDays !== undefined ? { stabilityDays: detail.stabilityDays } : {}),
+        ...(detail.masteryInterval ? { masteryInterval: detail.masteryInterval } : {}),
+        ...(detail.masteryProbability !== undefined ? { masteryProbability: detail.masteryProbability } : {}),
         ...(crossingAt ? { masteryCrossingAt: crossingAt } : {}),
         independentAttempts: attempts.length,
         lastEvidenceAt: attempts[0]?.event.occurred_at ?? null,

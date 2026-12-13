@@ -21,6 +21,7 @@ import {
   isUlid, optionalRecord, pushToMap, readClockOrZero, recordAt, sameRevisionRef, tryOr,
 } from './validation.ts';
 import { activityEvidenceSlice, type ActivityEvidenceObservation } from './evidence.ts';
+import { readMasteryRebuttals } from './mastery-rebuttals.ts';
 import { workbookWitnessReader } from './workbook-backtrace-values.ts';
 import {
   openControlledSubmission, openRetentionTarget, readWorkbookEvidence,
@@ -233,6 +234,28 @@ export async function reopenPulseWitnesses(refs: readonly BusWitness[], reopen: 
   return verified;
 }
 
+// 同题重做不能代替迁移。按提交时间和准入时钟回看，遇到错误、提示或曝光即中断。
+function independentStreak(observations: readonly PulseObservation[], concept: FactId, asOf: string) {
+  const recent = observations.filter(row => row.conceptIds.includes(concept) &&
+    Date.parse(row.observation.submittedAt) <= Date.parse(asOf)).sort((a, b) =>
+    Date.parse(b.observation.submittedAt) - Date.parse(a.observation.submittedAt) ||
+    Number(BigInt(b.observation.admittedAt) - BigInt(a.observation.admittedAt)));
+  const questions = new Set<string>();
+  const submissions = new Set<string>();
+  const passed: string[] = [];
+  for (const { observation, process, question } of recent) {
+    if (observation.result !== 'correct' || observation.exposure.kind !== 'independent' || process.helpLevel !== 'independent') break;
+    if (submissions.has(observation.submission.id) || questions.has(question.id)) continue;
+    submissions.add(observation.submission.id);
+    questions.add(question.id);
+    passed.push(observation.submittedAt);
+  }
+  return {
+    consecutiveIndependentSteady: passed.length,
+    ...(passed[2] && { thirdLatestIndependentSteadyAt: passed[2] }),
+  };
+}
+
 export async function enrichTextbookPulseBlocks(input: {
   readonly tx: ActivityEvidenceReadScope; readonly pageId: string;
   readonly scope: { readonly clockWatermark: Tick; readonly asOf: string };
@@ -269,12 +292,14 @@ export async function enrichTextbookPulseBlocks(input: {
       conceptId, targetEdges, complete: true,
       variantEdgeIds: edgeIdsOf(edgeRows, 'variant_of'), archetypeEdgeIds: edgeIdsOf(edgeRows, 'instance_of'),
     }, readExposure, readDuration);
-    const { envPolicy, crossingAt, retrievability, canonicalOrigin } = concept;
+    const { envPolicy, crossingAt, retrievability, canonicalOrigin, masteryInterval } = concept;
     const kind = history?.kind === 'recent-error' ? 'recent-error' : 'prior-stable';
     return {
       conceptId: id, state,
+      ...(state === 'steady' && complete && !unwitnessed.has(id) && independentStreak(observations, conceptId, scope.asOf)),
       ...(envPolicy !== undefined && { envPolicy }), ...(crossingAt !== undefined && { crossingAt }),
       ...(retrievability !== undefined && { retrievability }), ...(canonicalOrigin !== undefined && { canonicalOrigin }),
+      ...(masteryInterval && { masteryInterval }),
       ...(question && { anchor: { kind, href: pulseQuestionHref(question) } }),
       ...(candidate && { candidate: { key: JSON.stringify([pageId, id, candidate.id, candidate.rev]) } }),
     };
@@ -326,6 +351,7 @@ export async function projectTextbookPulse(
   const evidenceBatch = !slice || !gathered ? null : {
     slice: { ...slice, omissions: [...(slice.omissions ?? []), ...gathered.omissions] },
     anchors: gathered.anchors, ...(completeConceptIds ? { completeConceptIds } : {}),
+    rebuttals: await readMasteryRebuttals(readTx, read, scope, conceptIds, isTextbookPulseUnavailable),
   };
   const mastery = await projectTextbookMastery(
     { ...scope, blocks: proofs.map(({ blockId, page: blockPage, basis, concepts }) => ({ blockId, page: blockPage, basis, concepts })) },

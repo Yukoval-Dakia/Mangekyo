@@ -330,39 +330,44 @@ export const postMemoryPreference = (body: Record<string, unknown>, id?: string)
   postSpec(id ? `/api/memory/preferences/${encodeURIComponent(id)}` : '/api/memory/preferences', body);
 type ApiRebuttalKind = 'lucky_guess' | 'execution_slip' | 'feel_shaky' | 'feel_solid_verify';
 const REBUTTAL_COPY: Record<ApiRebuttalKind, (title: string) => string> = {
-  lucky_guess: t => `已记录「这题是蒙的」：已降低该次作答证据权重，下次评估「${t}」时自动生效。`,
-  execution_slip: t => `已记录「只是粗心手滑」：保留原判错记录但降低对「${t}」的概念惩罚权重，不再判为概念盲区。`,
+  lucky_guess: t => `已记录「这题是蒙的」：降低这次作答对「${t}」的证据权重。`,
+  execution_slip: t => `已记录「只是粗心手滑」：保留原判错记录，并降低对「${t}」掌握度的惩罚权重。`,
   feel_shaky: t => `已记录「体感还虚」：已提高「${t}」的不确定度，后续将优先温和巩固。`,
   feel_solid_verify: t => `已记录「我其实会了·待验真」：不直接抬高「${t}」掌握度，将在下次练习优先出 1 道独立题验真。`,
 };
 export const postCognitiveRebuttal = (body: { kind: ApiRebuttalKind; conceptId: string; targetSubmissionId?: string; note?: string }) =>
   runActionSpec({ method: 'POST', path: '/api/memory/rebuttals', body: { requestId: requestId(), ...body } }) as Promise<{
-    status?: string; ref?: { id: string; rev: number }; undo_token?: string;
+    status: 'recorded'; ref: { id: string; rev: number }; undo_token: string;
   }>;
+type RebuttalUndo = { readonly id: string; readonly undoToken: string };
+export const undoCognitiveRebuttal = ({ id, undoToken }: RebuttalUndo) =>
+  postSpec(`/api/memory/rebuttals/${encodeURIComponent(id)}/undo`, { undo_token: undoToken });
+
 export async function submitCognitiveRebuttal(input: {
   kind: RebuttalKind; conceptId: string; title: string; targetSubmissionId?: string | undefined; note?: string | undefined;
-  primaryId?: string | undefined; primaryHeld?: boolean | undefined; correctAction?: MemoryActionSpec | undefined;
-}): Promise<string> {
+  primaryId?: string | undefined; primaryHeld?: boolean | undefined;
+}): Promise<{ readonly message: string; readonly undo?: RebuttalUndo }> {
   const targetId = input.primaryId ?? input.conceptId;
   if (input.kind === 'already_mastered') {
     await postMasteredMute(targetId);
-    return `已记录「我其实会了」：暂不再反复提醒「${input.title}」，将在下次自然练习中验真。`;
+    return { message: `已记录「我其实会了」：暂不再反复提醒「${input.title}」，将在下次自然练习中验真。` };
   }
   if (input.kind === 'exclude_for_now') {
     const nextHeld = !input.primaryHeld;
     await postMemoryHold(targetId, nextHeld);
-    return nextHeld
+    const message = nextHeld
       ? `已暂不计入「${input.title}」：已移出当前提醒与复习安排，随时可恢复。`
       : `已恢复计入「${input.title}」：已恢复计入当前安排。`;
+    return { message };
   }
   const apiKind: ApiRebuttalKind =
     input.kind === 'guessed_downgrade' ? 'lucky_guess' : input.kind === 'careless_slip' ? 'execution_slip' : input.kind;
-  await postCognitiveRebuttal({
+  const { ref, undo_token } = await postCognitiveRebuttal({
     kind: apiKind, conceptId: input.conceptId,
     ...(input.targetSubmissionId ? { targetSubmissionId: input.targetSubmissionId } : {}),
     ...(input.note ? { note: input.note } : {}),
   });
-  return REBUTTAL_COPY[apiKind](input.title);
+  return { message: REBUTTAL_COPY[apiKind](input.title), undo: { id: ref.id, undoToken: undo_token } };
 }
 
 export const memoryOverviewDefaults = { fetchOverview: fetchMemoryOverview, fetchComparisons: fetchRetentionComparisons };
