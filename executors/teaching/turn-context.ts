@@ -13,7 +13,7 @@ import type { TurnFactWitness, TurnSlotInput, TurnTrackedReply, TurnWorkspaceWit
 type McpGrant = { readonly id: string; readonly url: string; readonly allowedTools: string[] };
 export type GuardableTurn = {
   readonly caseId: string;
-  readonly currentObject?: { readonly basisDigest: string } | undefined;
+  readonly currentObject?: { readonly id?: string; readonly basisDigest: string } | undefined;
   readonly turnOnly?: true;
   readonly sessionId: string;
   readonly parentId?: string | null | undefined;
@@ -318,11 +318,24 @@ export function createTurnProgressHandler(params: {
   };
 }
 
+export type ProbeOutcome = 'skipped_probe' | 'confirmed' | 'stuck';
+export type ProbeHistory = {
+  parentProbe?: true;
+  parentProbeInContext?: true;
+  focusId?: string;
+  parentReplyAtMs?: number;
+  parentLength?: number;
+  outcomes: ProbeOutcome[];
+};
+
 export type HistoryReply<TWitness extends TurnWorkspaceWitness> = TurnTrackedReply<TWitness> & {
   value: {
     action: string;
     message: string;
     memoryManagement?: true;
+    epistemicProbe?: true;
+    epistemicOutcome?: ProbeOutcome;
+    repliedAtMs?: number;
     carePause?: unknown;
     learningMemoryDigest?: string;
     workspaceBasis?: readonly TWitness[];
@@ -366,6 +379,7 @@ export async function walkCompanionHistory<
   },
 ) {
   const { submission, settings, grants, preference, memoryId, learningMemoryDigest, slotType } = params;
+  const probeHistory: ProbeHistory = { outcomes: [] };
   const hintHistory: CompanionMessage[] = [];
   const pendingHint: CompanionMessage[] = [];
   let hintFocus = submission.currentObject?.basisDigest;
@@ -456,10 +470,7 @@ export async function walkCompanionHistory<
     }
     const priorMemory = memoryId ? response.reads.find(item => item.id === memoryId) : undefined;
     if (priorMemory && priorMemory.text !== preference) break;
-    if (response.learningMemoryDigest && response.learningMemoryDigest !== learningMemoryDigest) {
-      historyNotice = '记忆范围或依据已变更，本轮从当前学习记录继续。';
-      break;
-    }
+    const retrievalChanged = response.learningMemoryDigest && response.learningMemoryDigest !== learningMemoryDigest;
     const previousInputs = manifest.inputs;
     const assessmentSlots = previousInputs.filter((i): i is TurnSlotInput => i.kind === 'slot' && ports.isAssessmentSlot(i.slotType));
     const retentionSlots = previousInputs.filter((i): i is TurnSlotInput => i.kind === 'slot' && ports.isRetentionSlot(i.slotType));
@@ -479,7 +490,7 @@ export async function walkCompanionHistory<
         break;
       }
       retain.push(() => witnesses.forEach(ports.trackExternal));
-      for (const witness of witnesses) {
+      if (!retrievalChanged) for (const witness of witnesses) {
         const normalized =
           'image' in witness && (witness as { image?: unknown }).image === true
             ? ({ ...witness, writeBasis: true as const } as TWitness)
@@ -490,6 +501,33 @@ export async function walkCompanionHistory<
           priorBasis.set(key, { ...newer, ...normalized });
         }
       }
+    }
+    // readReply already revalidated the complete teaching manifest. A retrieval change below
+    // bars replaying old text, but does not revoke these same-focus, local control signals.
+    const sameFocus = !hintFocus || !previous.currentObject || hintFocus === previous.currentObject.basisDigest;
+    if (hintOpen && sameFocus && response.action === 'companion_reply') {
+      if (!probeHistory.focusId && previous.currentObject?.id) probeHistory.focusId = previous.currentObject.id;
+      if (count === 0) {
+        const refs = response.workspaceBasis?.filter(w => w.type === 'activity.workbookAttempt' || w.type === 'content.asset');
+        if (!probeHistory.focusId && refs?.length === 1) probeHistory.focusId = refs[0]!.id;
+        if (response.epistemicProbe) {
+          probeHistory.parentProbe = true;
+          if (!retrievalChanged) probeHistory.parentProbeInContext = true;
+        }
+        if (response.repliedAtMs !== undefined) {
+          probeHistory.parentReplyAtMs = response.repliedAtMs;
+          probeHistory.parentLength = response.message.trim().length;
+        }
+      }
+      if (response.epistemicOutcome && probeHistory.outcomes.length < 12)
+        probeHistory.outcomes.push(response.epistemicOutcome);
+    }
+    if (retrievalChanged) {
+      // Do not put prior memory or workspace text back in the prompt when retrieval changed.
+      if (sameFocus && (response.epistemicOutcome || (count === 0 && (probeHistory.parentProbe || probeHistory.parentReplyAtMs))))
+        retain.push(() => ports.trackFeedback(prior.ref.id, reply));
+      historyNotice = '记忆范围或依据已变更，本轮从当前学习记录继续。';
+      break;
     }
     if (!coveredReplies.has(reply.id)) retain.push(() => ports.trackFeedback(prior.ref.id, reply));
     for (const input of previousInputs) {
@@ -513,5 +551,5 @@ export async function walkCompanionHistory<
     previousId = previous.parentId;
   }
   closeHintChain();
-  return { messages, historyNotice, retain, priorBasis, hintHistory };
+  return { messages, historyNotice, retain, priorBasis, hintHistory, probeHistory };
 }

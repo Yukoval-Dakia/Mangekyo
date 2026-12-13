@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPhaticMessage } from './phatic-message.ts';
+import { isPhaticMessage, isPrematureClosureSignal } from './phatic-message.ts';
 
 describe('closed phatic exchanges', () => {
   it.each([
@@ -25,3 +25,10 @@ describe('closed phatic exchanges', () => {
     expect(isPhaticMessage(text)).toBe(false);
   });
 });
+
+it.each(['懂了', '嗯，明白了！', '原来如此', '好的过', '好的，过', 'Got it.', '我完全掌握了', '我确定答案是-2.5'])(
+  '完整短语才识别为收口 %s', text => expect(isPrematureClosureSignal(text)).toBe(true),
+);
+it.each(['懂了？', '还没懂了', '懂了，但为什么要除以 x？', '明白了，因为两段距离相等，所以时间跟速度成反比。', 'got it, what if x=0?', '不会'])(
+  '保留解释与追问 %s', text => expect(isPrematureClosureSignal(text)).toBe(false),
+);

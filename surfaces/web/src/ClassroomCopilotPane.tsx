@@ -7,7 +7,7 @@ import type { useConversation } from './conversation';
 import type { ApplySnapshot } from './presentation/TurnArtifact';
 import { EMPTY_MOUNTS, PendingThreadTurn, ThreadTurn } from './shell/CompanionThreadParts';
 import type { SpoilerShieldState } from './shell/desk-lens-events';
-import { SpoilerShieldBanner } from './shell/DeskLens';
+import { SkipProbe, SpoilerShieldBanner } from './shell/DeskLens';
 import {
   applyDeltaChunk, parseActivityEvent, parseDeltaEvent, progressDeltaState, reconcileProgressText, upsertToolStep,
   type DeltaState, type LiveToolStep,
@@ -242,6 +242,8 @@ export function ClassroomCopilotPane({
             <ol className="drawer-thread">
               {chatTurns.map((turn, idx) => (
                 <ThreadTurn key={turn.turnId ?? idx} variant="drawer" turn={turn} sessionId={room.sessionId}
+                  footer={turn.epistemicProbe && idx === chatTurns.length - 1 && !hasPending && !input && !sending && !archived &&
+                    <SkipProbe onSkip={text => void submitMessage(text)} />}
                   mounts={EMPTY_MOUNTS} applySnapshot={NOOP_SNAPSHOT} reload={reloadTurns} />
               ))}
               {hasPending && (

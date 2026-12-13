@@ -4,10 +4,12 @@ import { Icon } from '../icons';
 import { purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose } from '../intake-purpose';
 import { Banner, Button, Chip, ConnectedGroup, Disclosure, SurfaceCard } from '../ui';
 import { WorkspaceAccessPanel } from '../workspace-access';
-import { ResearchSettings } from '../research';
+import { CARE_PAUSE_CHANGED_EVENT, ResearchSettings } from '../research';
+import { OvernightDigestNote } from '../today-v2/OvernightDigestNote';
 import { AboutUpdatesPanel } from './AboutUpdatesPanel';
 import { CompanionPersonaCard } from './CompanionPersonaCard';
 import { ModelBudgetPanel } from './ModelBudgetPanel';
+import { SilentActionReceipts } from './SilentActionReceipts';
 import type { DataSovereigntyPanelProps } from './types';
 
 type CareSupport = {
@@ -47,6 +49,7 @@ function CareSafetyCard() {
     setError('');
     try {
       await api(active ? '/care/pause/resume' : '/care/pause', { method: 'POST', body: { requestId: requestId() } });
+      window.dispatchEvent(new CustomEvent(CARE_PAUSE_CHANGED_EVENT, { detail: !active }));
       await load();
     } catch {
       setError(active ? '恢复尚未确认，请稍后再试。' : '开启安心暂停未成功，请稍后再试。');
@@ -194,6 +197,8 @@ export function DataSovereigntyPanel({ settings, onOpenSettings, renderErasure, 
       <CompanionPersonaCard />
       <DataPurposeCard />
       <DataExportCard />
+      <OvernightDigestNote onNavigate={onNavigate} />
+      <SilentActionReceipts />
       <div className="me-v2-disclosures">
         <Disclosure open={open.models} onOpenChange={v => setOpen(p => ({ ...p, models: v }))} summary={<><strong>模型配置</strong><span>查看同伴模型与任务分流，或打开学习设置调整。</span></>}>
           <div className="me-v2-disclosure-body"><ModelBudgetPanel settings={settings} onOpenSettings={onOpenSettings} onNavigate={onNavigate} /></div>

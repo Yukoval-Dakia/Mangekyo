@@ -35,6 +35,7 @@ import { listErasureRequests, openIntakeObjects } from '../core/intake-lifecycle
 import { createBusSurfaceRoutePack } from './bus-surface.ts';
 import type { openIqdb } from './iqdb.ts';
 import { previewLearnerContext } from './learner-context.ts';
+import { openMotifBreakdown } from './motif-breakdown.ts';
 import type { openOrganizer, openRelationReview } from './organizer.ts';
 import { openPacketTriageService } from './packet-triage.ts';
 import { createStrategicAlignmentRoutePack, openStrategicAlignment } from './strategic-alignment.ts';
@@ -254,6 +255,13 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
   return kit => {
     const { get, post, offline, getOne, putOne, postOne } = kit;
     createTtsRoutePack()(kit);
+    if (deps.db) {
+      const motifs = openMotifBreakdown(deps.db);
+      get('/api/knowledge/graph/motif-notes', (_params, url) => motifs.list(url.searchParams.get('pageId') ?? undefined));
+      post('/api/knowledge/graph/motif-prompt', motifs.offer);
+      post('/api/knowledge/graph/motif-probe', motifs.probe);
+      post('/api/knowledge/graph/motif-evidence', motifs.confirm, 201);
+    }
     get('/api/iqdb/questions', () => iqdb.questions());
     post('/api/iqdb/author', input => (jobs ? jobs.runAndWait('iqdb_author', input) : iqdb.author(input)), 201);
     putOne('/api/iqdb/questions/:ulid/teaching', (id, input) => iqdb.setTeaching(id, input));

@@ -6,10 +6,13 @@ import { stableId, storageRead, studioHost, studioLearner } from './identity.ts'
 
 const gateId = factId(stableId('care-pause', studioLearner));
 
+export const readCarePauseStatus = (tx: ReadTransaction, now = Date.now()): Promise<CarePauseStatus> =>
+  readCarePause(storageRead(tx), factId(stableId('care-pause', tx.learner)), now);
+
 export function openCarePause(db: Db, companion: LoadedModule) {
   const host = studioHost(db);
   const handle = host.boundHandler([companion], createStudioCommandHooks());
-  const status = (tx: ReadTransaction, now = Date.now()): Promise<CarePauseStatus> => readCarePause(storageRead(tx), gateId, now);
+  const status = readCarePauseStatus;
   const read = () => host.snapshot(status);
   const run = (type: string, input: Record<string, unknown>, ...idParts: string[]) =>
     handle({ type, purpose: 'storage', input: { id: gateId, ...input }, id: commandId(stableId(...idParts)) });

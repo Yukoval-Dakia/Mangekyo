@@ -40,6 +40,7 @@ import { questionMetaDraftType, questionStateType } from '@mangekyo/module-conte
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { linkReceiptConcept, projectReceipt } from './capture-receipt.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
+import { recordSilentCompletion, silentFactRef } from './silent-action-effects.ts';
 import type { IntakePaperIngestor } from './context.ts';
 import { grantsPurpose } from './read-support.ts';
 import { sendHttpJson } from './http-kit.ts';
@@ -600,6 +601,14 @@ export function openIntake(
         slotType: cloudIntakeSlot,
         commandType: completeCloudIntakeCommand,
         stableTag: 'intake-mineru-result',
+        async afterChanged(tx, tick) {
+          if ((extraction.status !== 'ok' && extraction.status !== 'partial') || !extraction.text.trim()) return;
+          const owner = stableId('intake-mineru-result', ref.workId, ref.generation);
+          await recordSilentCompletion(tx, tick, 'intake', owner, input.document.ref.id,
+            [silentFactRef(input.document), silentFactRef(input.material)],
+            { status: extraction.status, characters: extraction.text.trim().length },
+          );
+        },
       }),
     completeVision: (ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction, telemetry?: readonly VisionOcrCallTelemetry[]) =>
       completeVisionIntake(db, runtime, hooks, ref, input, extraction, telemetry),

@@ -22,3 +22,31 @@ export function isPhaticMessage(text: string) {
   return phrases.length > 0 && phrases.every(phrase => greetings.has(phrase) || courtesies.has(phrase) ||
     wishes.has(phrase.replace(/^祝(?:你|您|大家)?/u, '')));
 }
+
+const acknowledgments = new Set([
+  '懂了', '我懂了', '懂了懂了', '明白了', '我明白了', '搞懂了', '搞明白了', '理解了', '我理解了',
+  '原来如此', '原来是这样', '好的过', '好的,过', '好的,我懂了', '好的,懂了', '好的,明白了', '知道了', '了解了', '一看就懂', '我会了',
+  'got it', 'i got it', 'i get it', 'i understand', 'understood', 'makes sense', 'gotcha', 'all clear',
+]);
+const assertions = new Set([
+  '完全懂了', '我完全懂了', '我肯定会了', '我已经会了', '我都懂了', '已经掌握了', '我已经掌握了',
+  '完全掌握了', '我完全掌握了', '肯定没错', '一定没错', '这题我会', '我确定', 'i am sure',
+]);
+
+// No arbitrary suffixes. A numeric assertion can be compared with the authorized, graded item.
+function closurePhrase(text: string) {
+  return text.normalize('NFKC').toLowerCase().trim().replace(/[!。.~…\s]+$/u, '')
+    .replace(/^(?:嗯+|哦+|噢+|好的(?=懂|明白|我)|ok(?=,))[,\s]*/u, '').replace(/\s+/gu, ' ');
+}
+
+export function assertedNumber(text: string) {
+  return /^(?:我确定|我肯定|答案一定|答案肯定)(?:答案)?是\s*([+-]?\d+(?:\.\d+)?)$/u.exec(closurePhrase(text))?.[1];
+}
+
+export function isConfidentAssertion(text: string) {
+  return text.length <= 32 && (assertions.has(closurePhrase(text)) || assertedNumber(text) !== undefined);
+}
+
+export function isPrematureClosureSignal(text: string) {
+  return text.length <= 32 && (acknowledgments.has(closurePhrase(text)) || isConfidentAssertion(text));
+}

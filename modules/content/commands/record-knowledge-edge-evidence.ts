@@ -1,6 +1,8 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { fields, record } from '../views/parse.ts';
-import { knowledgeEdgeEvidenceType, parseEdgeEvidence, parseEdgeWrite, verifyKnowledgeEdge } from '../views/knowledge-edge.ts';
+import { fields, record, sourceUseOf } from '../views/parse.ts';
+import {
+  knowledgeEdgeEvidenceType, knowledgeUseKey, openKnowledgeWalkEdge, parseEdgeEvidence, parseEdgeWrite, verifyKnowledgeEdge,
+} from '../views/knowledge-edge.ts';
 import { edgePurposes } from './knowledge-edge/purposes.ts';
 
 export default defineCommand({
@@ -9,13 +11,28 @@ export default defineCommand({
   schema: {
     parse(input: unknown) {
       const value = record(input);
-      fields(value, 'id', 'purpose', 'edge', 'method');
+      fields(value, 'id', 'purpose', 'edge', 'method', 'motifNote');
       const { id, purpose, edge } = parseEdgeWrite(value);
-      return { id, purpose, evidence: parseEdgeEvidence({ method: value.method, edge }) };
+      return { id, purpose, evidence: parseEdgeEvidence({ method: value.method, edge, motifNote: value.motifNote }) };
     },
   },
   async write(ctx, input): Promise<readonly FactWrite[]> {
-    const sources = await verifyKnowledgeEdge(ctx, input.evidence.edge);
+    const sources = [...await verifyKnowledgeEdge(ctx, input.evidence.edge)];
+    const note = input.evidence.motifNote;
+    if (note) {
+      const target = await openKnowledgeWalkEdge(ctx, note.edgeRef.id, { mode: 'following' });
+      if (!target) throw new Error('共享母题已不可用。');
+      const turn = await ctx.read.fact(note.turnRef.id, { mode: 'following', requirePurpose: 'teaching' });
+      const { verification: _proof, ...claim } = target.original;
+      const { caseId, answer, turnOnly } = record(turn.value);
+      if (input.purpose !== 'teaching' || knowledgeUseKey(sourceUseOf(target.fact)) !== knowledgeUseKey(note.edgeRef) ||
+          JSON.stringify(claim) !== JSON.stringify(input.evidence.edge) || turn.type !== 'activity.studyTurn' ||
+          knowledgeUseKey(sourceUseOf(turn)) !== knowledgeUseKey(note.turnRef) || caseId !== 'companion' || turnOnly ||
+          typeof answer !== 'string' || !answer.slice(note.offset).trim()) {
+        throw new Error('边界笔记的原边或作答已变化。');
+      }
+      sources.push(target.fact, turn);
+    }
     return [{
       kind: 'create', id: input.id, factType: knowledgeEdgeEvidenceType,
       data: input.evidence, purpose: edgePurposes(input.purpose, sources),

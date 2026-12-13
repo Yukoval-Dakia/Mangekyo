@@ -15,6 +15,7 @@
     "./iqdb-local-effect": "./iqdb-local-effect.ts",
     "./learning-tools": "./learning-tools.ts",
     "./mcp-client": "./mcp-client.ts",
+    "./phatic-message": "./phatic-message.ts",
     "./python-attempt-selection": "./python-attempt-selection.ts",
     "./python-sdk": "./python-sdk.ts",
     "./question-read-receipts": "./question-read-receipts.ts",

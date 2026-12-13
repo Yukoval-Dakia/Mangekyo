@@ -68,8 +68,9 @@ export function maintenanceIntervals(force: boolean, pace?: ResearchPace) {
 }
 
 function attemptDurations(snapshots: Iterable<FactSnapshot>) {
-  const durations = new Map<string, number[]>();
-  for (const { type, value } of snapshots) {
+  const durations = new Map<string, { ms: number; attempt: FactSnapshot }[]>();
+  for (const attempt of snapshots) {
+    const { type, value } = attempt;
     if (type !== workbookAttemptType) continue;
     const { paper, pacing, effectiveDurationMs: total } = value as Record<string, unknown>;
     const questions = asRecords(recordAt(paper)?.questions);
@@ -82,10 +83,10 @@ function attemptDurations(snapshots: Iterable<FactSnapshot>) {
     if (Array.isArray(items) && items.length) {
       for (const { questionId, effectiveDurationMs } of items) {
         if (typeof effectiveDurationMs !== 'number') continue;
-        for (const id of new Set(sources.get(String(questionId)))) pushToMap(durations, id, effectiveDurationMs);
+        for (const id of new Set(sources.get(String(questionId)))) pushToMap(durations, id, { ms: effectiveDurationMs, attempt });
       }
     } else if (typeof total === 'number') {
-      for (const id of new Set([...sources.values()].flat())) pushToMap(durations, id, total / questions.length);
+      for (const id of new Set([...sources.values()].flat())) pushToMap(durations, id, { ms: total / questions.length, attempt });
     }
   }
   return durations;
@@ -100,6 +101,10 @@ export function* gardenQuestionCandidates(snapshots: ReadonlyMap<string, FactSna
     const asset = tryOr(() => parseAsset(value));
     if (asset?.kind !== 'question') continue;
     const prompt = questionPrompt(asset);
-    if (prompt.trim()) yield { ref, accessEpoch, purpose, asset, prompt, samples: durations.get(ref.id) };
+    const observations = durations.get(ref.id);
+    if (prompt.trim()) yield {
+      ref, accessEpoch, purpose, asset, prompt, samples: observations?.map(row => row.ms),
+      sampleAttempts: observations?.map(row => row.attempt),
+    };
   }
 }

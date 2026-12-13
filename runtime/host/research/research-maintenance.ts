@@ -47,6 +47,10 @@ import {
 import {
   buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening, type QuestionGardeningCandidate,
 } from '@mangekyo/module-plan/views/question-meta-gardening';
+import {
+  silentMaintenanceLabel, type SilentBasisRef, type SilentMaintenanceAction, type SilentMaintenanceKind,
+} from '@mangekyo/module-plan/views/silent-action-receipts';
+import { silentFactRef } from '../core/silent-action-effects.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { confirmedEndpointCall, RequestError, resolveAuthorizedProvider, type EndpointFailure } from '../core/endpoint-kit.ts';
 import { storageRead, studioHost, studioModule } from '../core/identity.ts';
@@ -58,7 +62,7 @@ import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { isRecord, purposeAllows, recheckFactBasis } from './research-shared.ts';
 import { currentResearchSettings, initialResearchSettings } from '../knowledge/research-settings.ts';
 
-export const MAINTENANCE_LABEL = 'knowledge-maintenance-v1';
+export const MAINTENANCE_LABEL = silentMaintenanceLabel;
 export const MAINTENANCE_CALL_LABEL = 'knowledge-maintenance-call-v1';
 const UNAVAILABLE_CODES = new Set(['model_unavailable', 'provider_unavailable', 'provider_configuration']);
 const GATE_MESSAGES: Record<string, string> = {
@@ -71,7 +75,7 @@ const ZERO_COUNTS = {
   authoredTextbookPages: 0, authoredQuestions: 0, gardenedQuestionMeta: 0,
 };
 const EMPTY_ADDONS: LivingMineMaintenanceAddons = {
-  compressedEmergencyCards: 0, liveOverlayProposals: [],
+  compressedEmergencyCards: 0, liveOverlayProposals: [], reinterpretationBasisIds: [],
 };
 
 export const skipMaintenance = (reason: string, extra?: { readonly basisDigest?: string; readonly failureCodes?: readonly string[] }) => ({
@@ -86,6 +90,7 @@ export type ReinterpretationEvidence = RetroactiveReinterpretationInput;
 export type LivingMineMaintenanceAddons = {
   readonly compressedEmergencyCards: number;
   readonly liveOverlayProposals: readonly Record<string, unknown>[];
+  readonly reinterpretationBasisIds: readonly string[];
 };
 type FlowSnapshotFact = {
   readonly ref: { readonly id: string; readonly rev: number }; readonly type: string;
@@ -93,7 +98,10 @@ type FlowSnapshotFact = {
 };
 type MaintenancePlan = ReturnType<typeof planMaintenanceActions>;
 type TextbookBuildArg = Parameters<typeof buildAuthoredTextbookCommands>[0];
-type GardenCandidateWithSol = QuestionGardeningCandidate & ReturnType<typeof questionSolutionFields>;
+type GardenCandidateWithSol = QuestionGardeningCandidate & ReturnType<typeof questionSolutionFields> & {
+  readonly receiptBasis: readonly SilentBasisRef[];
+};
+type RecordMaintenanceAction = (kind: SilentMaintenanceKind, key: string, basis: readonly SilentBasisRef[]) => void;
 type ReinterpretProposal = { readonly targetLayer: string; readonly mutatesFrozenAttempt: boolean; readonly preservesSticky: boolean };
 type ModelCallFn = (step: string, input: Json, invoke: (id: string) => Promise<Json>) => Promise<MaintenanceModelOutcome | undefined>;
 const isStickyFact = (stickyIds: ReadonlySet<string>, id: string, fact?: FlowSnapshotFact) => stickyIds.has(id) || fact?.sticky === true;
@@ -196,6 +204,7 @@ export async function runLivingMineMaintenanceAddons(input: {
   readonly nowMs: number;
   readonly compressionPurpose: 'storage' | 'teaching';
   readonly buildCommands: typeof buildAuthoredTextbookCommands;
+  readonly onCompressed?: (key: string, ids: readonly string[]) => void;
 }): Promise<LivingMineMaintenanceAddons> {
   let compressedEmergencyCards = 0;
   const liveOverlayProposals: Record<string, unknown>[] = [];
@@ -221,8 +230,10 @@ export async function runLivingMineMaintenanceAddons(input: {
           if (
             (await input.executeCommand(stableId(key, cmd.key), cmd.type, cmd.input)).state === 'done' &&
             cmd.type === 'content.createTextbookPage'
-          )
+          ) {
             compressedEmergencyCards += 1;
+            input.onCompressed?.(key, [candidate.targetId, ...candidate.noteIds]);
+          }
         }
       }
     } catch {
@@ -247,7 +258,8 @@ export async function runLivingMineMaintenanceAddons(input: {
       /* frozen attempts are never touched */
     }
   }
-  return { compressedEmergencyCards, liveOverlayProposals };
+  const reinterpretationBasisIds = liveOverlayProposals.length && evidence ? evidence.attempts.map(a => a.attemptId) : [];
+  return { compressedEmergencyCards, liveOverlayProposals, reinterpretationBasisIds };
 }
 
 async function collectGardenCandidates(
@@ -258,7 +270,7 @@ async function collectGardenCandidates(
 ): Promise<GardenCandidateWithSol[]> {
   const readVer = readCurrentQuestionVerification(tx);
   const candidates: GardenCandidateWithSol[] = [];
-  for (const { ref, asset, samples, ...candidate } of gardenQuestionCandidates(snapshots, forcedTeachingIds)) {
+  for (const { ref, accessEpoch, asset, samples, sampleAttempts, ...candidate } of gardenQuestionCandidates(snapshots, forcedTeachingIds)) {
     try {
       const { state } = await readQuestionState(teachingRead, ref.id);
       if (state.restrictions.length > 0 || state.arithmeticPractice) continue;
@@ -269,7 +281,11 @@ async function collectGardenCandidates(
         .fact(await questionMetaDraftId(ref), { mode: 'following' })
         .catch(err => (isFactNotFound(err) ? undefined : Promise.reject(err)));
       candidates.push({
-        id: ref.id, rev: ref.rev, ...candidate, title: asset.title, ...questionSolutionFields(asset),
+        id: ref.id, rev: ref.rev, accessEpoch, ...candidate, title: asset.title, ...questionSolutionFields(asset),
+        receiptBasis: [
+          { id: ref.id, rev: ref.rev, accessEpoch },
+          ...[...(metadata ? [metadata] : []), ...(sampleAttempts ?? [])].map(silentFactRef),
+        ],
         ...(metadata ? { metaDraft: parseQuestionMetaDraft(metadata.value), metaRev: metadata.ref.rev } : {}),
         ...(samples ? { attemptDurationsMs: samples } : {}),
       });
@@ -360,6 +376,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
   async function authorVerifiedQuestions(
     drafts: MaintenancePlan['questionDrafts'], snapshots: ReadonlyMap<string, FactSnapshot>,
     purpose: 'teaching' | 'storage', provider: ProviderSettings, modelCall: ModelCallFn,
+    recordAction: RecordMaintenanceAction,
   ) {
     let authored = 0;
     const verifyQuestion = deps.verifyQuestion ?? verifyAuthoredQuestionDraft;
@@ -381,7 +398,11 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         });
         for (const cmd of commands) {
           const res = await runCmd(cmd.type, commandId(stableId('knowledge-maintenance-q', draft.dedupKey, cmd.key)), cmd.input);
-          if (cmd.type === 'content.saveQuestion' && res.state === 'done') authored += 1;
+          if (cmd.type === 'content.saveQuestion' && res.state === 'done') {
+            authored += 1;
+            const concept = snapshots.get(draft.conceptId);
+            if (concept) recordAction('authoredQuestions', draft.dedupKey, [silentFactRef(concept)]);
+          }
         }
       } catch {
         /* ignore single authored question failure */
@@ -392,6 +413,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
 
   async function gardenQuestions(
     candidates: readonly GardenCandidateWithSol[], requireTeaching: boolean, provider: ProviderSettings, modelCall: ModelCallFn,
+    recordAction: RecordMaintenanceAction,
   ) {
     const gardenUsage = { inputTokens: 0, outputTokens: 0, durationMs: 0, proposed: 0 };
     const gardenMeta = deps.gardenMeta ?? gardenQuestionMetadataWithModel;
@@ -422,7 +444,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       gardenUsage.inputTokens += suggestion.usage.inputTokens ?? 0;
       gardenUsage.outputTokens += suggestion.usage.outputTokens ?? 0;
       gardenUsage.durationMs += suggestion.usage.durationMs;
-      if (res?.state === 'proposed') gardenUsage.proposed += 1;
+      if (res?.state === 'proposed') {
+        gardenUsage.proposed += 1;
+        recordAction('gardenedQuestionMeta', key, candidate.receiptBasis);
+      }
     }
     return gardenUsage;
   }
@@ -505,6 +530,14 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       snapshots, stickyIds, gardenCandidates, snap, settingsRevision,
     } = prepared;
     const failureCodes: string[] = [];
+    const silentActions: SilentMaintenanceAction[] = [];
+    const recordAction: RecordMaintenanceAction = (kind, key, basis) => {
+      if (!force && basis.length) silentActions.push({ kind, key: stableId('silent-action', key), basis });
+    };
+    const basisForIds = (ids: Iterable<string>) => {
+      const facts = [...new Set(ids)].map(id => snapshots.get(id));
+      return facts.every(fact => fact !== undefined) ? facts.map(silentFactRef) : [];
+    };
     const { currentDate } = context;
     const runKey = requestId ? stableId('knowledge-maintenance-run', requestId) : `${currentDate}:${nowMs}:${randomUUID()}`;
     const ownerId = `maintenance:${runKey}`;
@@ -699,7 +732,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           snapshotsForIds(edgeIds), edge.commandType, commandId(stableId('knowledge-maintenance', edge.dedupKey)),
           { id: factId(stableId('knowledge-maintenance-edge', edge.dedupKey)), ...edge.payload, purpose: purposeFor(edgeIds) },
         ).catch(() => undefined);
-        if (saved?.state === 'proposed') counts.proposedEdges += 1;
+        if (saved?.state === 'proposed') {
+          counts.proposedEdges += 1;
+          recordAction('proposedEdges', edge.dedupKey, basisForIds(edgeIds));
+        }
       }
 
       for (const update of plan.textbookUpdates) {
@@ -725,7 +761,9 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
               { ...proposal.input, ...(target ? { updateSource: target.reason } : {}) },
               tx,
             );
-            return receipt.state === 'done' || receipt.state === 'proposed';
+            if (receipt.state !== 'done' && receipt.state !== 'proposed') return false;
+            recordAction('proposedTextbookUpdates', proposal.key, basisForIds([update.pageId, ...basisIds]));
+            return true;
           })
           .catch(() => false);
         if (saved) counts.proposedTextbookUpdates += 1;
@@ -758,7 +796,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     }
 
     const counts = await publishKnowledgePlan();
-    counts.authoredQuestions = await authorVerifiedQuestions(plan.questionDrafts, snapshots, purpose, provider, modelCall);
+    counts.authoredQuestions = await authorVerifiedQuestions(plan.questionDrafts, snapshots, purpose, provider, modelCall, recordAction);
     const addons =
       counts.authoredTextbookPages || counts.proposedTextbookUpdates || context.textbookTarget
         ? EMPTY_ADDONS
@@ -771,6 +809,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
             reinterpret: (e, opts) =>
               (deps.reinterpretAttempts ?? runRetroactiveReinterpretation)(e, { provider, requestId: opts.requestId }),
             buildCommands: buildAuthoredTextbookCommands,
+            onCompressed: (key, ids) => recordAction('compressedEmergencyCards', key, basisForIds(ids)),
           });
     const completedAttempts = new Set<string>();
     if (addons.liveOverlayProposals.length) {
@@ -796,9 +835,13 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         }
       });
     }
+    for (const id of completedAttempts) {
+      const basis = basisForIds([id, ...addons.reinterpretationBasisIds]);
+      recordAction('reinterpretedAttempts', stableId(id, ...addons.reinterpretationBasisIds.slice().sort()), basis);
+    }
     const progress = { compressedEmergencyCards: addons.compressedEmergencyCards, reinterpretedAttempts: completedAttempts.size };
 
-    const gardenUsage = await gardenQuestions(gardenCandidates, force, provider, modelCall);
+    const gardenUsage = await gardenQuestions(gardenCandidates, force, provider, modelCall, recordAction);
     counts.gardenedQuestionMeta = gardenUsage.proposed;
     const durableOutputs =
       counts.proposedEdges + counts.proposedTextbookUpdates +
@@ -812,10 +855,17 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const outcome = { basisDigest: context.basisDigest, zeroOutputStreak, failureCodes, ...counts, ...progress };
     const failureReason = failureCodes[0] ? { failureReason: failureCodes[0] } : {};
     await host.tx(tx =>
-      tx.withLearnerWrite(tick =>
-        recordCompletedEffect(tx, tick, {
+      tx.withLearnerWrite(async tick => {
+        const silentCompletedAtMs = clock().getTime();
+        const canRecord = silentActions.length > 0 && !signal?.aborted &&
+          !(await deps.carePause.paused(tx, silentCompletedAtMs)) && (await currentResearchSettings(tx))?.enabled !== false;
+        const silent = canRecord ? {
+          silentCompletedAtMs,
+          silentActions: silentActions.map(({ kind, key, basis }) => ({ kind, key, basis: basis.map(ref => ({ ...ref })) })),
+        } : {};
+        await recordCompletedEffect(tx, tick, {
           ownerKind: 'session', ownerId, stepKey: MAINTENANCE_LABEL, label: MAINTENANCE_LABEL, providerEffectId: ownerId,
-          input: { trigger: context.trigger, force, currentDate, ...event },
+          input: { trigger: context.trigger, force, currentDate, ...event, ...silent },
           result: {
             model, ...(reportedModel ? { reportedModel } : {}),
             ...(totalInputTokens !== undefined ? { inputTokens: totalInputTokens } : {}),
@@ -823,8 +873,8 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
             durationMs: durationMs + gardenUsage.durationMs, route: 'knowledge-maintenance', ranAtMs: nowMs,
             trigger: context.trigger, ...outcome, ...failureReason, ...event,
           } as Json,
-        }),
-      ),
+        });
+      }),
     );
     return { ran: true as const, reason: context.trigger, rationale: plan.rationale, ...outcome };
   };

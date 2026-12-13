@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Button, Chip, Disclosure, EmptyState, SurfaceCard } from '../ui';
+import { MotifBoundary, useMotifBreakdown } from './MotifBreakdown';
 import './motif-contrast.css';
 
 export type ContrastPairView = {
@@ -28,6 +29,7 @@ export type ShellStripView = {
 };
 export type MotifCardView = {
   readonly motifKey: string;
+  readonly edgeIds?: readonly string[];
   readonly sharedSkeleton: string;
   readonly analogyBreakdown: string;
   readonly disciplines: readonly string[];
@@ -107,15 +109,19 @@ export function MonsterShellStripOverlay({ strip, onNavigate }: {
   );
 }
 
-export function MotifConstellationPanel({ motifs, onSelectNode }: {
+export function MotifConstellationPanel({ motifs, onSelectNode, allowInvite = true }: {
+  readonly allowInvite?: boolean;
   readonly motifs: readonly MotifCardView[];
   readonly onSelectNode?: (nodeId: string) => void;
 }) {
-  const grounded = motifs.filter(
+  const state = useMotifBreakdown(true);
+  const seen = new Set(motifs.flatMap(card => card.edgeIds ?? []));
+  const supplemental = state.pairs.filter(pair => !seen.has(pair.edgeId));
+  const grounded = [...motifs, ...supplemental].filter(
     m => m.sharedSkeleton.trim() && m.analogyBreakdown.trim() && new Set(m.disciplines.map(d => d.trim()).filter(Boolean)).size >= 2,
   );
   if (grounded.length === 0) {
-    return <EmptyState compact title="跨域母题尚未浮现" description="跨域母题仅在你于 ≥2 个学科留下真实理解与笔记后自然浮现，绝不预灌通用模型大全。" />;
+    return <EmptyState compact title="跨域母题尚未浮现" description="在不同章节或学科都留下笔记或独立作答后，相关的共同结构会出现在这里。" />;
   }
   return (
     <section className="mc-stack" aria-label="跨域母题星图">
@@ -126,6 +132,7 @@ export function MotifConstellationPanel({ motifs, onSelectNode }: {
             <div className="mc-box mc-box--bone"><h4>共享骨架</h4><p className="mc-text">{m.sharedSkeleton}</p></div>
             <div className="mc-box mc-box--break"><h4>类比失效断裂点</h4><p className="mc-text">{m.analogyBreakdown}</p></div>
           </div>
+          {m.edgeIds && <MotifBoundary state={{ ...state, canOffer: allowInvite && state.canOffer }} edgeIds={m.edgeIds} />}
           <ul className="mc-member-list">
             {m.members.map(mem => (
               <li key={mem.nodeId}>

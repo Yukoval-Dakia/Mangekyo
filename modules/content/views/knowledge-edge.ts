@@ -265,13 +265,27 @@ export function parseEdgeWrite(input: unknown) {
 
 export function parseEdgeEvidence(input: unknown) {
   const value = record(input);
-  fields(value, 'method', 'edge');
-  return { method: choice(value.method, ['trusted_source', 'independent_check'] as const, '核验方式'), edge: parseEdgeClaim(value.edge) };
+  fields(value, 'method', 'edge', 'motifNote');
+  const edge = parseEdgeClaim(value.edge);
+  const method = choice(value.method, ['trusted_source', 'independent_check'] as const, '核验方式');
+  const motifNote = opt(value.motifNote, raw => {
+    const note = record(raw);
+    fields(note, 'edgeRef', 'turnRef', 'offset');
+    const offset = note.offset;
+    if (edge.kind !== 'shares_motif' || method !== 'independent_check' ||
+        typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= 4000) {
+      throw new Error('跨域反例必须指向共享母题和本人作答。');
+    }
+    return { edgeRef: sourceUse(note.edgeRef), turnRef: sourceUse(note.turnRef), offset };
+  });
+  return { method, edge, ...compact({ motifNote }) };
 }
 
 export function matchingKnowledgeEdgeEvidence(proof: FactSnapshot, claim: KnowledgeEdge) {
   if (proof.type !== knowledgeEdgeEvidenceType) return undefined;
   const evidence = parseEdgeEvidence(proof.value);
+  // 反例只作边界笔记，不能充当整条边的核验证明。
+  if (evidence.motifNote) return undefined;
   const normalize = (v: KnowledgeEdge) => ({ ...v, sourceUses: v.sourceUses.map(knowledgeUseKey).sort() });
   return JSON.stringify(normalize(evidence.edge)) === JSON.stringify(normalize(claim)) ? evidence : undefined;
 }
