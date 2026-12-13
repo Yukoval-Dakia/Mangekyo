@@ -11,7 +11,7 @@ import { bodyOf, deps, providerModel, responseFrame, sseResponse, watchFetch } f
 const validA = '01ARZ3NDEKTSV4RRFFQ69G5FAV', validB = '01BX5ZZKBKACTAV9WEVGEMMVRY', fakeId = '01HZYX1234567890ABCDEFGHJK';
 
 describe('inline-citations', () => {
-  it('lets a natural C5 recollection cite its witnessed source even without tools', async () => {
+  it.each([false, true])('C5 允许引用旧回合，本轮 ID 即使由学习资料再次带入也不得自引（当前轮 %s）', async current => {
     const text = '上个月，你用数轴解释过分数。';
     const send = watchFetch().mockResolvedValue(sseResponse(
       responseFrame({ content: `记得上个月那道分数题吗？[[cite:${validA}]][[cite:${validB}]]` }, providerModel, 'stop') +
@@ -19,6 +19,7 @@ describe('inline-citations', () => {
     ));
     const result = await runCompanionTurn('我应该怎么理解分数？', [], undefined, {
       ...deps,
+      ...(current && { turnId: validA, learningMemory: JSON.stringify({ id: validA }) }),
       assembledContext: {
         version: 1, surface: 'copilot', privacyProfile: 'standard', digest: 'context', totalEstimatedTokens: 24,
         omissions: [], watermark: [], staleFallbackUsed: false,
@@ -35,10 +36,10 @@ describe('inline-citations', () => {
         ],
       },
     });
-    expect(result.message).toBe(`记得上个月那道分数题吗？[[cite:${validA}]]`);
+    expect(result.message).toBe(current ? '记得上个月那道分数题吗？' : `记得上个月那道分数题吗？[[cite:${validA}]]`);
     const messages = bodyOf(send.mock.calls[0]?.[1]).messages as { content: string }[];
     const prompt = messages.map(message => message.content).join('\n');
-    expect(prompt).toContain(`B7 第 2 条 [[cite:${validA}]]`);
+    expect(prompt.includes(`B7 第 2 条 [[cite:${validA}]]`)).toBe(!current);
     expect(prompt).not.toContain(`[[cite:${validB}]]`);
     expect(prompt).toContain(`<data label="B7">\n${text}\n</data>`);
     expect(prompt).toContain('禁用数据库汇报腔');

@@ -1,4 +1,5 @@
 import { isRecord } from '@mangekyo/kernel';
+import { pendingCompanionReceipt } from '../companion-receipts.ts';
 import type { TeachingDependencies, TeachingProgress } from '../index.ts';
 import type { RestraintBudget } from '../teaching-skills.ts';
 import { INLINE_CITE_ID_PATTERN } from '@mangekyo/presentation-runtime/inline-citations';
@@ -144,7 +145,7 @@ export function guardCompanionStream(
     async onProgress(progress: TeachingProgress) {
       if (progress.phase !== 'replying') return sink.onProgress?.(progress);
       const message = !hold && preview(progress.message.replace(pendingMarker, ''));
-      if (message) await sink.onProgress?.({ phase: 'replying', message });
+      if (message && !pendingCompanionReceipt(message)) await sink.onProgress?.({ phase: 'replying', message });
     },
     async onTextDelta(delta: string) {
       if (hold || !sink.onTextDelta) return;
@@ -152,6 +153,7 @@ export function guardCompanionStream(
       const tail = pending.match(pendingMarker)?.[0] ?? '';
       const ready = pending.slice(0, pending.length - tail.length);
       const visible = released ? ready.replace(probeMarker, '') : preview(ready);
+      if (pendingCompanionReceipt(visible)) return;
       if (visible || released) pending = tail;
       if (!visible) return;
       released += visible.length;

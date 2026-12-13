@@ -6,6 +6,7 @@ import {
 import manageClaim from './commands/manage-claim.ts';
 import manageDirective from './commands/manage-standing-directive.ts';
 import pause from './commands/pause-care.ts';
+import publishUnderstanding from './commands/publish-understanding.ts';
 import proposeInquiry from './commands/propose-inquiry.ts';
 import recordOutcome from './commands/record-dreaming-outcome.ts';
 import resume from './commands/resume-care.ts';
@@ -17,6 +18,8 @@ import { readCarePause } from './views/care-pause.ts';
 import { dreamingOutcomeState, dreamingOutcomeType, MAX_DREAMING_OUTCOME_WINDOW } from './views/dreaming-outcome.ts';
 import { inquiryBacklogEntryType } from './views/inquiry-backlog.ts';
 import { directiveMatchesEvent, standingDirective, standingDirectiveType } from './views/standing-directive.ts';
+import { extractUnderstandings } from './views/understanding.ts';
+import { claimRef } from './views/claim.ts';
 
 const id = (n: number) => factId(String(n).padStart(26, '0'));
 const learner = learnerId(id(9));
@@ -39,6 +42,44 @@ function context(...facts: FactSnapshot[]): CommandContext {
     },
   };
 }
+
+it('MAN-287 对话抽取与重放只发布跨会话观察，不保存题干、单个参数或一次性请求', async () => {
+  const params = 'L1=1.0m, B=2T, m1=2kg, v0=4m/s';
+  const prompt = '请帮我求这道题的末速度';
+  const pattern = '化学电荷守恒常漏乘离子价态系数 2';
+  const preference = '我一直喜欢先画图再列式';
+  const constraint = '每个工作日只能学习 20 分钟';
+  const answer = [params, prompt, pattern, preference, constraint].join('。');
+  const turn = fact(1, 'activity.studyTurn', {
+    sessionId: id(1), caseId: 'companion', parentId: null, answer, allowBackgroundUnderstanding: true,
+    model: 'test', baseUrl: 'http://localhost',
+  });
+  const ref = claimRef({ id: id(1), rev: turn.ref.rev, accessEpoch: turn.accessEpoch });
+  const source = { ref, kind: 'conversation', quoteOnly: true as const, fragments: [{ anchor: 'message', text: answer }] };
+  const candidate = (excerpt: string, retention?: string, text = excerpt) => ({
+    target: null, kind: 'observation', scope: { kind: 'general' }, ttl: null, text, retention,
+    evidence_refs: [{ ...ref, anchor: 'message', direction: 'support', excerpt }],
+  });
+  const parse = (entries: object[]) => extractUnderstandings(JSON.stringify({ entries }), source, Date.now());
+  expect(parse([
+    candidate(params, 'recurring_pattern'), candidate('B=2T', 'preference', '题目中的参数为 B=2T'),
+    candidate(prompt, 'one_off', '学习者想计算末速度'), candidate(prompt),
+  ])).toEqual([]);
+  const accepted = parse([
+    candidate(params, 'constraint'), candidate(pattern, 'recurring_pattern'),
+    candidate(preference, 'preference'), candidate(constraint, 'constraint'),
+  ]);
+  const replay = parse(accepted.map(({ target, data, retention }) => ({ target, ...data, retention })));
+  expect(replay).toEqual(accepted);
+  const entries = replay.map(({ data }, i) => ({
+    id: id(i + 2), prior: null, data: { ...data, version: 2, sticky: false, undo_token: id(i + 5) },
+  }));
+  const input = publishUnderstanding.schema.parse({ entries });
+  const writes = await publishUnderstanding.write(context(turn), input, undefined);
+  expect(writes).toMatchObject([pattern, preference, constraint].map(text => ({
+    kind: 'create', factType: 'companion.memoryAssertion', purpose: ['storage'], data: { kind: 'observation', text },
+  })));
+});
 
 it('暂停到期前幂等，到期时按当前版本续期，恢复需原版本且不改变到期时间', async () => {
   const now = '2026-01-02T09:00:00+09:00';

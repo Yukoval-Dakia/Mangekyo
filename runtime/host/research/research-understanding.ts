@@ -366,7 +366,9 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
       }
       const parsed = readOutput(
         JSON.stringify({
-          entries: (effect.result as ReturnType<typeof extractUnderstandings>).map(({ target, data }) => ({ target, ...data })),
+          entries: (effect.result as ReturnType<typeof extractUnderstandings>).map(({ target, data, retention }) => ({
+            target, ...data, retention,
+          })),
         }),
       );
       if (!parsed.length) {

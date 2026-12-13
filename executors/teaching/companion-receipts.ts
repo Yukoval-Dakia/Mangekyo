@@ -1,0 +1,71 @@
+import { CODE_SPAN_SPLIT_PATTERN, INLINE_CITE_ID_PATTERN } from '@mangekyo/presentation-runtime/inline-citations';
+
+type Receipts = { draft: boolean; memory: boolean };
+
+// Only standalone acknowledgements have receipt semantics. A tool name, request or mention
+// inside an explanation is not an acknowledgement. Keep both word orders used by the models.
+const labels = new Map<string, keyof Receipts>();
+function register(kind: keyof Receipts, action: string, objects: string[]) {
+  for (const object of objects) {
+    for (const done of ['已', '已经']) {
+      if (object) labels.set(object + done + action, kind);
+      for (const subject of ['', '我']) {
+        const verb = subject + done;
+        for (const recipient of ['', '为你', '帮你']) {
+          labels.set(verb + recipient + action + object, kind);
+          labels.set(verb + recipient + action + '了' + object, kind);
+        }
+      }
+    }
+  }
+}
+
+const directives = ['嘱托', '长期嘱托', '嘱托草案', '草案'];
+const preferences = ['偏好', '你的偏好', '学习偏好', '这条偏好'];
+register('draft', '起草', directives);
+register('draft', '保存', directives);
+register('memory', '保存', preferences);
+register('memory', '记住', ['', '这条', '那条', ...preferences]);
+register('memory', '写入', ['长期记忆']);
+
+const delimiters = /([，,。；;！!？?\n])/u;
+const normalize = (text: string) => text.replace(INLINE_CITE_ID_PATTERN, '').replaceAll('*', '').trim();
+const prefixes = new Set([...labels.keys()].flatMap(label => Array.from(label, (_, i) => label.slice(0, i + 1))));
+const topicLabels = ['那条已记住', '这条已记住', '那条已经记住', '这条已经记住'];
+const topicPrefixes = topicLabels.flatMap(label => Array.from(label, (_, i) => label.slice(0, i + 1)));
+
+// Append-only streams must wait for the full acknowledgement before publishing a possible success.
+export function pendingCompanionReceipt(text: string) {
+  const clauses = text.split(delimiters);
+  return clauses.some((clause, index) => {
+    if (index % 2) return false;
+    const label = normalize(clause);
+    if (labels.has(label) || topicLabels.some(end => label.endsWith(end))) return true;
+    if (index !== clauses.length - 1) return false;
+    if (!label) return clause.includes('*');
+    return prefixes.has(label) || topicPrefixes.some(end => label.endsWith(end));
+  });
+}
+
+export function checkCompanionReceipts(message: string, receipts: Receipts) {
+  if (receipts.draft && receipts.memory) return message;
+  return message.split(CODE_SPAN_SPLIT_PATTERN).map((part, index) => {
+    if (index % 2) return part;
+    const clauses = part.split(delimiters);
+    for (let i = 0; i < clauses.length; i += 2) {
+      if (clauses[i + 1] === '？' || clauses[i + 1] === '?') continue;
+      const label = normalize(clauses[i]!);
+      const topic = topicLabels.find(end => label.endsWith(end));
+      const kind = labels.get(topic ?? label);
+      if (!kind || receipts[kind]) continue;
+      if (kind === 'draft') {
+        clauses[i] = '本轮尚未生成嘱托草案';
+        if (normalize(clauses[i + 2] ?? '') === '等你确认') clauses.splice(i + 1, 2);
+      } else {
+        const subject = topic ? label.slice(0, label.length - topic.length + 2) : '本轮';
+        clauses[i] = subject + '尚未写入长期记忆';
+      }
+    }
+    return clauses.join('');
+  }).join('');
+}

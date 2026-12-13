@@ -491,13 +491,14 @@ const RECALL_CITATION_TYPES = new Set([
   'companion.claim', 'companion.memoryAssertion', 'companion.mistakeCrystal', 'activity.studyTurn', 'activity.workbookAttempt',
 ]);
 
-export function companionRecallCitations(context: AssembledLearnerContext | undefined) {
+export function companionRecallCitations(context: AssembledLearnerContext | undefined, turnId?: string) {
   const refs = new Map(context?.witnesses.map(witness => [`${witness.id}:${witness.rev}`, witness]));
   return (context?.blocks ?? []).flatMap(block => {
     if ((block.id !== 'B6' && block.id !== 'B7') || !block.renderedText) return [];
     return block.items.flatMap((item, index) => {
       const witness = refs.get(`${item.factId}:${item.rev}`);
-      if (!witness || !RECALL_CITATION_TYPES.has(witness.type) || !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(witness.id)) return [];
+      if (!witness || witness.id === turnId || !RECALL_CITATION_TYPES.has(witness.type)) return [];
+      if (!/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(witness.id)) return [];
       return [{ witness, block: block.id, index: index + 1 }];
     });
   });
@@ -589,14 +590,19 @@ export function planCompanionTurn(
     sys(formatCurrentDatePrompt(), 'dynamic'),
     ...(deps.teachCompanion && !prepare ? [sys(teachCompanionPrompt)] : []),
     ...(deps.offerDirective ? [sys(
-      '仅当学习者在本轮明确要求今后持续跟踪错题、交卷或考前复核时，调用一次 propose_standing_directive。' +
+      'propose_standing_directive 是本轮常驻工具。仅当学习者在本轮明确要求今后持续跟踪错题、交卷或考前复核时，直接调用一次。' +
       '按原话选择事件和关键词，考前需明确日期，不能猜测。不要用 save_belief 代存，不承诺已经生效，不追问旧草案。',
     )] : []),
     ...(deps.learningTools?.definitions.save_method_template ? [sys(
       '共同拟定具名学法时先与学习者核对名称与步骤。请对方用单独一行「请保存学法〈名称〉」或「请修订学法〈名称〉」确认后，用 find_tools 查找 save_method_template 并用 call_discovered_tool 调用。',
     )] : []),
     ...(unified ? [sys(
-      `需要历史依据时用 search_learning，再用 open_learning 打开版本并引用原答和帮助条件。依据不足用 read_context 按任务查询（日常答疑直接传 { intent: "tutoring" }，无需附加多余字段）。学习者明确表达记住、更正或撤回时用 save_belief。工具使用要精炼：save_belief、save_page、search_learning、open_learning、read_context${deps.learningTools?.definitions.mount_artifact ? '、mount_artifact' : ''}、find_tools 都是本轮常驻工具，优先直接调用；连续两次 find_tools 找不到立即用已开放工具答复。`,
+      '需要历史依据时用 search_learning，再用 open_learning 打开版本并引用原答和帮助条件。' +
+      '依据不足用 read_context 按任务查询（日常答疑直接传 { intent: "tutoring" }，无需附加多余字段）。' +
+      '学习者明确表达记住、更正或撤回时用 save_belief。工具使用要精炼：save_belief、save_page、search_learning、open_learning、read_context' +
+      (deps.offerDirective ? '、propose_standing_directive' : '') +
+      (deps.learningTools?.definitions.mount_artifact ? '、mount_artifact' : '') +
+      '、find_tools 都是本轮常驻工具，优先直接调用；连续两次 find_tools 找不到立即用已开放工具答复。',
     )] : []),
     sys(toolsOpen
       ? companionToolDiscipline
@@ -616,7 +622,7 @@ export function planCompanionTurn(
         .systemMessages.filter(m => m.content.trim().length > 0)
         .map(m => sys(m.content, m.cache))
     : [];
-  const recallCitations = prepare ? [] : companionRecallCitations(deps.assembledContext);
+  const recallCitations = prepare ? [] : companionRecallCitations(deps.assembledContext, deps.turnId);
   if (!prepare && (recallCitations.length || deps.learningMemory || jitContext || toolsOpen)) {
     const markers = recallCitations.length ? [
       '引述下列学习依据时，在那一句的句末标点前附一个对应标记。标记只用于静默溯源，勿把定位信息写进正文。',

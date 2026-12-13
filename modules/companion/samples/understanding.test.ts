@@ -32,7 +32,7 @@ describe('post-activity understanding', () => {
   });
 
   it('keeps unsupported stable labels weak even after a learner edit', () => {
-    const draft = parse({...entry, kind:'playbook', ttl:null})[0]!.data;
+    const draft = parse({...entry, kind:'playbook', ttl:null, retention: 'recurring_pattern'})[0]!.data;
     const value = extractedUnderstanding({...draft, version:2, sticky:true, undo_token:ref.id});
     expect(understandingPresentation(value, [source])).toBe('observation');
     expect(reviewUnderstanding(ref.id, value, [source])).toMatchObject({
@@ -43,7 +43,7 @@ describe('post-activity understanding', () => {
   it('anchors a tentative turn observation without copying the learner quote', () => {
     const turn = {ref, kind: 'conversation', quoteOnly: true as const,
       fragments: [{anchor: 'message', text: '🧭 先猜两段各耗时多久。'}]};
-    const observation = {...entry, kind: 'observation', ttl: null,
+    const observation = {...entry, kind: 'observation', ttl: null, retention: 'preference',
       evidence_refs: [{...ref, anchor: 'message', excerpt: '先猜两段', direction: 'support'}]};
     const extract = (data: object, input = turn) => extractUnderstandings(JSON.stringify({entries: [data]}), input, at)[0]!.data;
     const data = extract(observation);
