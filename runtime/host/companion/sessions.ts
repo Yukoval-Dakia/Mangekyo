@@ -18,7 +18,9 @@ import {
   isStudyCaseId, matchesStudyTurnReplay, requestedStudyBackgroundUnderstanding, studyCurrentObjectRequest,
   studyTurnForRouting, type StudyTurnReplay,
 } from '@mangekyo/module-activity/views/study-values';
-import { studyAttachmentRequest, studyMcpGrants, studyTurn, type StudyCaseId } from '@mangekyo/module-activity/views/turn-values';
+import {
+  studyAttachmentRequest, studyMcpGrants, studyTurn, textbookAskTarget, type StudyCaseId,
+} from '@mangekyo/module-activity/views/turn-values';
 import { isUlid, optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
 import { intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { openClassrooms } from '../classroom-workbook/classroom.ts';
@@ -411,8 +413,11 @@ function rememberPacing(req: TurnRequest, rest: readonly unknown[]) {
 
 function buildTurnRequest(
   req: string, session: string, parent: string | null, answer: string | null,
-  [requestedMcp, requestedRoute, requestedObject, requestedBackground]: unknown[], attachment?: TurnRequest['attachment'],
+  [requestedMcp, requestedRoute, requestedObject, requestedBackground, , , ask]: unknown[],
+  attachment?: TurnRequest['attachment'],
 ): TurnRequest {
+  const textbookAsk = ask === undefined ? undefined : tryOr(() => textbookAskTarget(ask));
+  if (ask !== undefined && !textbookAsk) throw new RequestError(400, '教材追问位置无效。');
   const grants = tryOr(() => studyMcpGrants(requestedMcp));
   if (!grants) throw new RequestError(400, '本轮 MCP 工具选择无效。');
   const currentObject = studyCurrentObjectRequest(requestedObject);
@@ -421,6 +426,7 @@ function buildTurnRequest(
   return {
     id: parent ? nextTurn(session, parent) : factId(session), command: requestCommand(req),
     session, parent, answer, ...(attachment ? { attachment } : {}),
+    ...(textbookAsk && !attachment && !evaluateCrisisSupport(answer ?? '') && { textbookAsk }),
     requestedRoute, grants, currentObject, allowBackgroundUnderstanding: requestedStudyBackgroundUnderstanding(requestedBackground),
   };
 }
@@ -571,8 +577,10 @@ export async function openStudio(
       boundObject = { ...currentObject, basisDigest: opened.basisDigest };
     }
 
+    const textbookAsk = selected === 'companion' && !turnOnly && !origin?.turnOnly && request.textbookAsk;
     const data = {
       caseId: selected, sessionId: session, parentId: parent, answer,
+      ...(textbookAsk && { textbookAsk: { ...textbookAsk, occurredAt: new Date().toISOString() } }),
       ...material,
       ...(allowBackgroundUnderstanding && { allowBackgroundUnderstanding: true }),
       ...(boundObject && { currentObject: boundObject }),

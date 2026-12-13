@@ -2,7 +2,7 @@ import { factId } from '@mangekyo/kernel';
 import { compact, opt } from '@mangekyo/module-content/views/parse';
 import { classroomTurn } from './classroom-values.ts';
 import { isSourceFactId } from './source-values.ts';
-import { isInt32Revision, isPositiveRevision, parseUniqueList, patternParser, textValue } from './validation.ts';
+import { isInt32Revision, isPositiveRevision, isTick, utcTimestamp, parseUniqueList, patternParser, textValue } from './validation.ts';
 import { object } from './study-values.ts';
 
 export const turnResearchPurpose = 'background-research';
@@ -44,9 +44,30 @@ function studyCurrentObject(input: unknown) {
   return { ...selection, basisDigest };
 }
 
+export function textbookAskTarget(input: unknown) {
+  const { pageId, rev, accessEpoch, kind, blockId, purpose, question } = object(input);
+  const badQuestion = question !== undefined &&
+    (typeof question !== 'string' || !question.trim() || question.length > 400);
+  if (purpose !== 'learning' || !isSourceFactId(pageId) || !isInt32Revision(rev) || !isTick(accessEpoch) ||
+      (kind !== 'ink_ask' && kind !== 'voice_ask') || typeof blockId !== 'string' || !blockId.trim() ||
+      blockId.length > 200 || badQuestion) {
+    throw new Error('教材追问位置无效。');
+  }
+  const cleanQuestion = typeof question === 'string' ? question.trim() : undefined;
+  return {
+    pageId: factId(pageId), rev, accessEpoch, kind, blockId, purpose,
+    ...(cleanQuestion ? { question: cleanQuestion } : {}),
+  } as const;
+}
+
+function textbookAsk(input: unknown) {
+  const occurredAt = utcTimestamp(object(input).occurredAt, () => new Error('教材追问时间无效。'), true);
+  return { ...textbookAskTarget(input), occurredAt };
+}
+
 const accountRevisionOf = patternParser(/^[0-9a-f-]{36}$/, () => new Error('模型账户代次无效。'));
 const persistentTurnFields = [
-  'classroom', 'jitContextVersion', 'workspaceRevision', 'currentObject', 'memoryVersion',
+  'textbookAsk', 'classroom', 'jitContextVersion', 'workspaceRevision', 'currentObject', 'memoryVersion',
   'learningToolsVersion', 'agentVersion', 'mcpGrants', 'mcpRevision',
 ];
 function studyTurnAccess(value: Record<string, unknown>) {
@@ -69,11 +90,17 @@ function studyTurnAccess(value: Record<string, unknown>) {
 export function studyTurn(input: unknown) {
   const value = object(input);
   const { answer, caseId, allowBackgroundUnderstanding, accountRevision, attachment, turnOnly } = studyTurnAccess(value);
+  if (value.textbookAsk !== undefined && (caseId !== 'companion' || !answer || attachment || value.classroom)) {
+    throw new Error('教材追问只可标注普通同伴提问。');
+  }
+  const ask = opt(value.textbookAsk, textbookAsk);
   const { jitContextVersion, agentVersion } = value;
   if (jitContextVersion !== undefined && jitContextVersion !== 1) throw new Error('首轮教学资料版本无效。');
   const optField = (key: string, limit: number) => value[key] === undefined ? undefined : field(value, key, limit);
   return compact({
     sessionId: factId(field(value, 'sessionId')), caseId,
+    // 由已校验的位置派生查询键，教材只需读取本页的追问。
+    textbookAsk: ask, textbookPageId: ask?.pageId,
     parentId: value.parentId === null ? null : factId(field(value, 'parentId')), answer,
     allowBackgroundUnderstanding, classroom: opt(value.classroom, classroomTurn),
     learningToolsVersion: value.learningToolsVersion === 1 ? 1 as const : undefined,

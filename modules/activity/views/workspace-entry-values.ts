@@ -10,6 +10,7 @@ import { ownWordsClaimType } from './takeaway-values.ts';
 import { isPositiveRevision, optionalRecord } from './validation.ts';
 import entry from '../facts/workspace-entry.ts';
 import { turnResearchPurpose } from './turn-values.ts';
+import { workbookCorrectionType } from './workbook-correction-values.ts';
 import { workbookAttemptType, workbookPaperType } from './workbook-values.ts';
 
 export { WorkspaceInputError } from './workspace-catalog.ts';
@@ -31,7 +32,7 @@ export type WorkspaceFactInput = {
 };
 export const workspaceAttemptTypes = ['activity.studyRecord', ridingPracticeType, workbookAttemptType];
 export const workspaceShareableTypes = [
-  ...workspaceAttemptTypes, workbookPaperType, materialType, organizerNoteType, goal.type,
+  ...workspaceAttemptTypes, workbookPaperType, workbookCorrectionType, materialType, organizerNoteType, goal.type,
   organizerTask.type, workspaceEntryType, ownWordsClaimType, helpExposureType,
 ];
 export const workspaceInput = (witness: WorkspaceWitness): WorkspaceFactInput => ({

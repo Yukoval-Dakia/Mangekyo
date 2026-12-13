@@ -178,6 +178,31 @@ describe('MAN-94 PenScratchLayer ask-here -> UnifiedDeskLens zero-form step help
     }
   });
 
+  it('用圈选中心命中已授权的教材块，不把画布或笔迹写入位置', async () => {
+    const page = document.createElement('main');
+    Object.assign(page.dataset, { readingSource: ULID_PAPER, textbookEpoch: '4', pageRev: '2' });
+    const article = document.createElement('article');
+    article.dataset.blockId = 'proof';
+    page.append(article);
+    document.body.append(page);
+    const hit = vi.fn(() => [article]);
+    Object.defineProperty(document, 'elementsFromPoint', { value: hit, configurable: true });
+    const view = await mountComponent(createElement(PenScratchLayer, {
+      route: '/textbooks', initialOpen: true, initialStrokes: [STROKE_A, STROKE_B], initialLasso: LASSO_AROUND_A,
+    }));
+    try {
+      await clickElement(view.container.querySelector('[data-pen-ask="true"]')!);
+      expect(hit).toHaveBeenCalledWith(70, 70);
+      expect(consumePendingScratchAsk()?.context.textbookAsk).toEqual({
+        kind: 'ink_ask', pageId: ULID_PAPER, rev: 2, accessEpoch: '4', blockId: 'proof',
+      });
+    } finally {
+      await view.unmount();
+      Reflect.deleteProperty(document, 'elementsFromPoint');
+      page.remove();
+    }
+  });
+
   it('mounts UnifiedDeskLens with pending scratch preview, logs helpExposure non-blockingly, keeps zero original writes until explicit opt-in, and cleans up on route switch', async () => {
     const calledUrls: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {

@@ -1,5 +1,6 @@
 import { defineCommand, factId, stableId, turnOnlyPurpose, type FactWrite } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { materialType, storagePurpose } from '../views/library-values.ts';
 import { creation } from '../views/study-values.ts';
 import { studyTurn, turnResearchPurpose } from '../views/turn-values.ts';
@@ -7,6 +8,13 @@ import { studyTurn, turnResearchPurpose } from '../views/turn-values.ts';
 export default defineCommand({
   type: 'activity.submitTurn', destructive: true, schema: creation(studyTurn),
   async write(ctx, { id, data }): Promise<readonly FactWrite[]> {
+    if (data.textbookAsk) {
+      const { pageId, rev, accessEpoch, blockId } = data.textbookAsk;
+      const fact = await ctx.read.fact(pageId, { mode: 'following' });
+      const page = fact.type === textbookPageType && textbookPageFrom(fact);
+      if (!page || page.archived || fact.ref.rev !== rev || fact.accessEpoch !== accessEpoch ||
+          !page.blocks.some(block => block.id === blockId)) throw new Error('教材追问位置已变化，请重新打开教材。');
+    }
     if (!data.turnOnly) {
       return [{
         kind: 'create', id, factType: 'activity.studyTurn', data,

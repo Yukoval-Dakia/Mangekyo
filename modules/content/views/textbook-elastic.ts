@@ -9,12 +9,16 @@ export const MAX_RETHICKEN_PER_PASS = 2;
 export const THOUGHT_PIN_MAX_CHARS = 60;
 export const MARGIN_ANNOTATION_MAX_CHARS = 25;
 export const RETHICKEN_APPROACH_WINDOW_MS = 48 * 3_600_000;
+export const PERSONAL_SEDIMENT_WINDOW_MS = 30 * 24 * 3_600_000;
+export const PERSONAL_SEDIMENT_MAX_CHARS = 72;
+export const SEDIMENT_STEADY_FADE_COUNT = 3;
 export const ELASTIC_INTERACTION_POLICY = { tripwireMasks: 0, popupQuizzes: 0, midParagraphInterruptions: 0 } as const;
 
 export type ElasticMasteryConceptInput = {
   readonly conceptId: string; readonly state: 'unknown' | 'steady' | 'decaying' | 'fragile';
   readonly envPolicy?: EnvPolicyV6; readonly crossingAt?: string; readonly retrievability?: number;
-  readonly canonicalOrigin?: DerivationOrigin;
+  readonly canonicalOrigin?: DerivationOrigin; readonly consecutiveIndependentSteady?: number;
+  readonly thirdLatestIndependentSteadyAt?: string;
 };
 export type ElasticBlockMetadataInput = {
   readonly layer?: ElasticBlockLayer; readonly derivationOrigin?: DerivationOrigin;
@@ -22,18 +26,38 @@ export type ElasticBlockMetadataInput = {
   readonly physicalPageRef?: { readonly bookTitle: string; readonly pageLabel: string };
   readonly marginAnnotation?: string; readonly sticky?: boolean;
 };
+export type ElasticSedimentKind = 'mistake' | 'correction' | 'ink_ask' | 'voice_ask';
+export const SEDIMENT_SOURCE_LABELS: Readonly<Record<ElasticSedimentKind, string>> = {
+  mistake: '错因', correction: '红笔订正', ink_ask: '墨迹圈问', voice_ask: '语音插话',
+};
+/** D06 allowlist: only learning/teaching/all-authorized traces may ever surface as personal sediments. */
+export const SEDIMENT_AUTHORIZED_PURPOSES: readonly string[] = ['learning', 'teaching', 'all'];
+export type ElasticSedimentInput = {
+  readonly kind: ElasticSedimentKind; readonly conceptId?: string; readonly text: string;
+  readonly occurredAt: string; readonly purposes: readonly string[];
+  readonly anchor?: { readonly id: string; readonly rev: number; readonly sessionId?: string };
+};
+export type PersonalSediment = {
+  readonly kind: ElasticSedimentKind; readonly sourceLabel: string; readonly date: string;
+  readonly text: string; readonly anchor?: { readonly id: string; readonly rev: number; readonly sessionId?: string };
+};
+export type ElasticBlockProjectionWithSediments = ElasticBlockProjection & {
+  readonly personalSediments: readonly PersonalSediment[];
+};
 export type ElasticProjectionInput = {
   readonly page: Pick<TextbookPage, 'title' | 'blocks' | 'tags'>; readonly asOf: string;
   readonly masteryByBlock?: Readonly<Record<string, readonly ElasticMasteryConceptInput[]>>;
   readonly blockMeta?: Readonly<Record<string, ElasticBlockMetadataInput>>;
   readonly expandAllOverride?: boolean; readonly preExamCalmShield?: boolean;
   readonly campaignPhase?: string; readonly maxRethicken?: number;
+  readonly sedimentsByBlock?: Readonly<Record<string, readonly ElasticSedimentInput[]>>;
 };
 export type ElasticTextbookProjection = {
   readonly asOf: string; readonly expandAllActive: boolean; readonly preExamCalmShield: boolean;
   readonly suppressDiffs: boolean; readonly rethickenedBlockIds: readonly string[];
   readonly collapsedCount: number; readonly expandedCount: number;
-  readonly blocks: readonly ElasticBlockProjection[]; readonly policy: typeof ELASTIC_INTERACTION_POLICY;
+  readonly recommendedZoom: 0 | 1 | 2; readonly autoThinnedCount: number; readonly autoThinSummary: string;
+  readonly blocks: readonly ElasticBlockProjectionWithSediments[]; readonly policy: typeof ELASTIC_INTERACTION_POLICY;
 };
 
 const THOUGHT_NOTE_CUE = /(?:札记|灵感|顿悟|生活观察|野生灵感|跨域|随想|#thought_note|【札记】|【灵感】)/u;
@@ -109,6 +133,59 @@ function buildCollapsedInvariantLine(block: TextbookBlock, meta: BlockInlineMeta
   return truncateChars((raw.split(/\r?\n/)[0] ?? raw) || '本节核心要点', 64);
 }
 
+const SEDIMENT_KIND_RANK: Readonly<Record<ElasticSedimentKind, number>> = {
+  mistake: 0, correction: 1, voice_ask: 2, ink_ask: 3,
+};
+
+export function allowsPersonalSediments(purposes: readonly string[]): boolean {
+  return purposes.some(p => SEDIMENT_AUTHORIZED_PURPOSES.includes(p)) &&
+    !purposes.some(p => /^(?:save[-_]only|turn[-_]only|ephemeral[-_]24h)(?:$|:)/u.test(p));
+}
+
+export function recentSediment(occurredAt: string, asOfMs: number): boolean {
+  const age = asOfMs - Date.parse(occurredAt);
+  return age >= 0 && age <= PERSONAL_SEDIMENT_WINDOW_MS;
+}
+
+// 只有这次追问或踩坑之后的独立迁移才算。块级追问须等相关概念全部稳过。
+function projectPersonalSediments(
+  asOfMs: number, concepts: readonly ElasticMasteryConceptInput[], sediments: readonly ElasticSedimentInput[] = [],
+): readonly PersonalSediment[] {
+  const admitted = sediments.flatMap(sediment => {
+    if (!allowsPersonalSediments(sediment.purposes) || !recentSediment(sediment.occurredAt, asOfMs)) return [];
+    const occurredMs = Date.parse(sediment.occurredAt);
+    const linked = sediment.conceptId ? concepts.filter(c => c.conceptId === sediment.conceptId) : concepts;
+    if (!linked.length && (sediment.conceptId || sediment.kind === 'mistake' || sediment.kind === 'correction')) return [];
+    const faded = linked.length && linked.every(c => c.state === 'steady' &&
+      (c.consecutiveIndependentSteady ?? 0) >= SEDIMENT_STEADY_FADE_COUNT &&
+      (!c.thirdLatestIndependentSteadyAt || Date.parse(c.thirdLatestIndependentSteadyAt) > occurredMs));
+    const text = truncateChars(sediment.text, PERSONAL_SEDIMENT_MAX_CHARS);
+    return !text || faded ? [] : [{ sediment, occurredMs, text }];
+  });
+  admitted.sort((a, b) => (b.occurredMs - a.occurredMs) || (SEDIMENT_KIND_RANK[a.sediment.kind] - SEDIMENT_KIND_RANK[b.sediment.kind]));
+  const chosen = admitted[0];
+  if (chosen) {
+    const { sediment, occurredMs, text } = chosen;
+    return [compact({
+      kind: sediment.kind, sourceLabel: SEDIMENT_SOURCE_LABELS[sediment.kind],
+      date: new Date(occurredMs).toISOString().slice(0, 10), text, anchor: sediment.anchor,
+    })];
+  }
+  return [];
+}
+
+/** Zero-switch thickness: full detail while concepts are mostly unknown, guided thinning once foundations
+ * are observed, and a dense trunk-plus-pitfalls page during the exam campaign converge/shield phases. */
+export function resolveRecommendedZoom(input: {
+  readonly expandAllActive: boolean; readonly campaignPhase?: string | undefined;
+  readonly conceptCount: number; readonly unknownConceptCount: number;
+}): 0 | 1 | 2 {
+  if (input.expandAllActive) return 0;
+  if (input.campaignPhase === 'converge' || input.campaignPhase === 'shield') return 2;
+  const mostlyUnknown = input.conceptCount === 0 || input.unknownConceptCount * 2 > input.conceptCount;
+  return mostlyUnknown ? 0 : 1;
+}
+
 export function projectElasticTextbook(input: ElasticProjectionInput): ElasticTextbookProjection {
   const asOfMs = Date.parse(input.asOf);
   const expandAllActive = Boolean(input.expandAllOverride);
@@ -128,30 +205,45 @@ export function projectElasticTextbook(input: ElasticProjectionInput): ElasticTe
     const wantsRethicken = layer === 'skill_scaffold' && !hasStruggle &&
       concepts.some(c => c.envPolicy?.local_scale === 'rethickening' || c.state === 'decaying' || isApproachingOrPastCrossing(c.crossingAt, asOfMs));
     const isSteadyCollapsible = layer === 'skill_scaffold' && !hasStruggle && !wantsRethicken &&
-      concepts.length > 0 && concepts.every(c => c.state === 'steady' || c.envPolicy?.local_scale === 'collapsed');
-    return { block, index, layer, inlineMeta, origin, crossing: earliest?.at, crossingMs: earliest?.ms ?? Infinity, retrievability, wantsRethicken, isSteadyCollapsible };
+      concepts.length > 0 && concepts.every(c => c.state === 'steady');
+    return {
+      block, index, concepts, layer, inlineMeta, origin, crossing: earliest?.at,
+      crossingMs: earliest?.ms ?? Infinity, retrievability, wantsRethicken, isSteadyCollapsible,
+    };
+  });
+  const distinct = new Map(analyzed.flatMap(item => item.concepts.map(c => [c.conceptId, c] as const)));
+  const allConcepts = [...distinct.values()];
+  const recommendedZoom = resolveRecommendedZoom({
+    expandAllActive, campaignPhase: input.campaignPhase,
+    conceptCount: allConcepts.length, unknownConceptCount: allConcepts.filter(c => c.state === 'unknown').length,
   });
   const selectedRethicken = new Set(
     expandAllActive || rethickenCap <= 0 ? [] : analyzed.filter(item => item.wantsRethicken)
       .sort((a, b) => (a.crossingMs - b.crossingMs) || (a.retrievability - b.retrievability) || (a.index - b.index))
       .slice(0, rethickenCap).map(item => item.block.id),
   );
-  const blocks: ElasticBlockProjection[] = analyzed.map(item => {
+  const blocks: ElasticBlockProjectionWithSediments[] = analyzed.map(item => {
     const rethickenedByClock = item.layer !== 'thought_note' && !expandAllActive && selectedRethicken.has(item.block.id);
     const depth: ElasticDepthState = rethickenedByClock ? 'rethickening'
       : item.layer !== 'thought_note' && !expandAllActive && (item.isSteadyCollapsible || item.wantsRethicken) ? 'collapsed'
       : 'expanded';
+    const personalSediments = projectPersonalSediments(asOfMs, item.concepts, input.sedimentsByBlock?.[item.block.id]);
     return compact({
       blockId: item.block.id, parentId: item.block.parentId, outlineIndex: item.index, layer: item.layer, depth,
       collapsedInvariantLine: depth === 'collapsed' ? buildCollapsedInvariantLine(item.block, item.inlineMeta) : undefined,
       derivationOrigin: item.origin, derivationBadgeLabel: item.origin === 'canonical_root' ? ('母源' as const) : ('现场推' as const),
       rethickenedByClock, crossingAt: item.crossing, inlineMeta: item.inlineMeta, tripwireMaskCount: 0 as const,
+      personalSediments,
     });
   });
   const collapsedCount = blocks.filter(b => b.depth === 'collapsed').length;
+  const steadyCollapsed = analyzed.filter((item, i) => item.isSteadyCollapsible && blocks[i]?.depth === 'collapsed').length;
+  const autoThinnedCount = recommendedZoom === 0 ? 0 : steadyCollapsed;
+  const autoThinSummary = autoThinnedCount > 0 ? `已按你的掌握进度收薄了 ${autoThinnedCount} 段已稳基础` : '';
   return {
     asOf: input.asOf, expandAllActive, preExamCalmShield, suppressDiffs: preExamCalmShield,
     rethickenedBlockIds: blocks.filter(b => b.rethickenedByClock).map(b => b.blockId),
-    collapsedCount, expandedCount: blocks.length - collapsedCount, blocks, policy: ELASTIC_INTERACTION_POLICY,
+    collapsedCount, expandedCount: blocks.length - collapsedCount, recommendedZoom, autoThinnedCount, autoThinSummary,
+    blocks, policy: ELASTIC_INTERACTION_POLICY,
   };
 }

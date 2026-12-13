@@ -56,6 +56,153 @@ describe('MAN-10 Elastic Living Textbook', () => {
   });
 });
 
+describe('MAN-139 zero-switch auto thickness & personal sediments', () => {
+  const asOf = '2026-12-09T00:00:00.000Z';
+  const steady = (conceptId: string, consecutiveIndependentSteady?: number): ElasticMasteryConceptInput => ({
+    conceptId, state: 'steady', ...(consecutiveIndependentSteady === undefined ? {} : { consecutiveIndependentSteady }),
+  });
+  const revisitMastery = {
+    b1: [steady('c1')],
+    b2: [{ conceptId: 'c2', state: 'steady' as const, crossingAt: '2026-12-10T00:00:00.000Z' }],
+    b3: [{ conceptId: 'c3', state: 'decaying' as const }],
+    b4: [{ conceptId: 'c4', state: 'decaying' as const, crossingAt: '2026-12-11T00:00:00.000Z' }],
+    b5: [steady('c5')],
+  };
+
+  it('初学态 recommends natural full expansion and never claims an auto-thin note', () => {
+    const out = projectElasticTextbook({
+      page: samplePage, asOf,
+      masteryByBlock: {
+        b1: [{ conceptId: 'c1', state: 'unknown' }],
+        b2: [{ conceptId: 'c2', state: 'unknown' }],
+        b3: [steady('c3')],
+      },
+    });
+    expect(out.recommendedZoom).toBe(0);
+    expect(out.autoThinnedCount).toBe(0);
+    expect(out.autoThinSummary).toBe('');
+    expect(projectElasticTextbook({ page: samplePage, asOf }).recommendedZoom).toBe(0);
+  });
+
+  it('二刷态 folds steady foundations, keeps <=2 rethickening blocks open, and counts only steady thinning', () => {
+    const out = projectElasticTextbook({ page: samplePage, asOf, masteryByBlock: revisitMastery });
+    expect(out.recommendedZoom).toBe(1);
+    expect(out.rethickenedBlockIds).toEqual(['b2', 'b4']);
+    expect(out.rethickenedBlockIds.length).toBeLessThanOrEqual(2);
+    expect(out.blocks.find(b => b.blockId === 'b1')?.depth).toBe('collapsed');
+    expect(out.blocks.find(b => b.blockId === 'b3')?.depth).toBe('collapsed');
+    expect(out.blocks.find(b => b.blockId === 'b5')?.depth).toBe('expanded');
+    expect(out.autoThinnedCount).toBe(1);
+    expect(out.autoThinSummary).toBe('已按你的掌握进度收薄了 1 段已稳基础');
+  });
+
+  it('考前态 recommends the dense trunk view for converge/shield, and expandAllOverride still wins', () => {
+    const converge = projectElasticTextbook({ page: samplePage, asOf, masteryByBlock: revisitMastery, campaignPhase: 'converge' });
+    expect(converge.recommendedZoom).toBe(2);
+    expect(converge.autoThinnedCount).toBe(1);
+    expect(converge.autoThinSummary).toBe('已按你的掌握进度收薄了 1 段已稳基础');
+    const shield = projectElasticTextbook({ page: samplePage, asOf, masteryByBlock: revisitMastery, campaignPhase: 'shield' });
+    expect(shield.recommendedZoom).toBe(2);
+    expect(shield.suppressDiffs).toBe(true);
+    const manual = projectElasticTextbook({
+      page: samplePage, asOf, masteryByBlock: revisitMastery, campaignPhase: 'converge', expandAllOverride: true,
+    });
+    expect(manual.recommendedZoom).toBe(0);
+    expect(manual.autoThinnedCount).toBe(0);
+    expect(manual.collapsedCount).toBe(0);
+  });
+
+  it('floats dated authorized mistakes, corrections and voice/ink asks in place without rewriting sticky text', () => {
+    const out = projectElasticTextbook({
+      page: samplePage, asOf,
+      masteryByBlock: { b1: [steady('c1')], b2: [steady('c2')], b3: [steady('c3')], b4: [steady('c4')] },
+      sedimentsByBlock: {
+        b1: [
+          {
+            kind: 'voice_ask', conceptId: 'c1', text: '为什么合外力为零才守恒？', occurredAt: '2026-11-20T08:00:00.000Z',
+            purposes: ['learning'], anchor: { id: 'turn-1', rev: 1 },
+          },
+          {
+            kind: 'mistake', conceptId: 'c1', text: '把摩擦力漏算进系统外力', occurredAt: '2026-12-02T08:00:00.000Z',
+            purposes: ['storage', 'teaching'], anchor: { id: 'mc-1', rev: 2 },
+          },
+        ],
+        b3: [{
+          kind: 'ink_ask', conceptId: 'c3', text: '圈问：这一步为什么能约掉？', occurredAt: '2026-12-05T00:00:00.000Z',
+          purposes: ['teaching'], anchor: { id: 'turn-9', rev: 1 },
+        }],
+        b4: [{
+          kind: 'correction', conceptId: 'c4', text: '红笔：先画系统受力图', occurredAt: '2026-10-01T00:00:00.000Z',
+          purposes: ['teaching'],
+        }],
+      },
+    });
+    const b1 = out.blocks.find(b => b.blockId === 'b1')!;
+    expect(b1.personalSediments).toEqual([{
+      kind: 'mistake', sourceLabel: '错因', date: '2026-12-02', text: '把摩擦力漏算进系统外力', anchor: { id: 'mc-1', rev: 2 },
+    }]);
+    const b2 = out.blocks.find(b => b.blockId === 'b2')!;
+    expect(b2.personalSediments).toEqual([]);
+    expect(b2.inlineMeta.thoughtPin).toBe('先判系统外力矢量和为零再列式');
+    expect(out.blocks.find(b => b.blockId === 'b3')!.personalSediments).toEqual([{
+      kind: 'ink_ask', sourceLabel: '墨迹圈问', date: '2026-12-05', text: '圈问：这一步为什么能约掉？', anchor: { id: 'turn-9', rev: 1 },
+    }]);
+    expect(out.blocks.find(b => b.blockId === 'b4')!.personalSediments).toEqual([]);
+  });
+
+  it('fades traces after three independent steady passes while leaving the sticky original untouched', () => {
+    const sedimentsByBlock = {
+      b1: [{
+        kind: 'mistake' as const, conceptId: 'c1', text: '曾把系统外力漏算', occurredAt: '2026-12-03T00:00:00.000Z',
+        purposes: ['teaching'], anchor: { id: 'mc-1', rev: 1 },
+      }],
+    };
+    const faded = projectElasticTextbook({
+      page: samplePage, asOf, sedimentsByBlock,
+      masteryByBlock: { b1: [steady('c1', 3)], b2: [steady('c2', 4)] },
+    });
+    expect(faded.blocks.find(b => b.blockId === 'b1')!.personalSediments).toEqual([]);
+    const b2 = faded.blocks.find(b => b.blockId === 'b2')!;
+    expect(b2.personalSediments).toEqual([]);
+    expect(b2.inlineMeta.thoughtPin).toBe('先判系统外力矢量和为零再列式');
+    const stillLearning = projectElasticTextbook({
+      page: samplePage, asOf, sedimentsByBlock, masteryByBlock: { b1: [steady('c1', 2)] },
+    });
+    expect(stillLearning.blocks.find(b => b.blockId === 'b1')!.personalSediments).toHaveLength(1);
+  });
+
+  it('keeps new questions after an older streak, and rejects future, stale and unrelated evidence', () => {
+    const concept = { ...steady('c1', 3), thirdLatestIndependentSteadyAt: '2026-12-01T00:00:00.000Z' };
+    const project = (occurredAt: string, conceptId = 'c1') => projectElasticTextbook({
+      page: samplePage, asOf, masteryByBlock: { b1: [concept] },
+      sedimentsByBlock: { b1: [{ kind: 'voice_ask', conceptId, text: '动量呢？', occurredAt, purposes: ['teaching'] }] },
+    }).blocks[0]!.personalSediments;
+    expect(project(asOf)[0]?.kind).toBe('voice_ask');
+    expect(project('2026-11-30T00:00:00Z')).toEqual([]);
+    expect(project('2026-12-10T00:00:00Z')).toEqual([]);
+    expect(project('bad-date')).toEqual([]);
+    expect(project(asOf, 'c2')).toEqual([]);
+  });
+
+  it('never leaks save_only / turn_only / ephemeral_24h traces into personalSediments', () => {
+    const sedimentsFor = (purposes: readonly string[]) => projectElasticTextbook({
+      page: samplePage, asOf, masteryByBlock: { b1: [steady('c1')] },
+      sedimentsByBlock: {
+        b1: [{ kind: 'mistake' as const, conceptId: 'c1', text: '私密错因', occurredAt: '2026-12-03T00:00:00.000Z', purposes }],
+      },
+    }).blocks[0]!.personalSediments;
+    for (const purposes of [
+      ['storage'], ['storage', 'turn-only'], ['storage', 'ephemeral_24h'], ['turn_only'], [], ['save_only'],
+      ['teaching', 'turn-only:123'], ['all', 'ephemeral_24h'], ['save_only', 'learning'],
+    ]) {
+      expect(sedimentsFor(purposes)).toEqual([]);
+    }
+    for (const purposes of [['learning'], ['storage', 'teaching'], ['all']]) {
+      expect(sedimentsFor(purposes)).toHaveLength(1);
+    }
+  });
+});
+
 describe('MAN-10 Classroom Distillation Patch (L1/L2 Sovereignty)', () => {
   it('applies L1 system block + interaction block with 10s atomic undo and parks sticky blocks <=2/page with 14d archive', () => {
     const candidates=distillClassroomBlocks({classroomId:'cls-1',items:[{id:'c1',kind:'interaction',targetBlockId:'b1',operation:'insert_after',newBlockId:'b1-sim',body:{kind:'interaction',view:{widget:'collision-sim',title:'弹性碰撞交互滑块'}},summary:'插入碰撞互动块'},{id:'c2',kind:'explanation',targetBlockId:'b2',body:{kind:'text',text:'系统改写版本'},summary:'补充外力判据'},{id:'c3',kind:'counterexample',targetBlockId:'b3',body:{kind:'text',text:'反例：地面有摩擦'},summary:'加入反例'},{id:'c4',kind:'explanation',targetBlockId:'b4',body:{kind:'text',text:'第三条粘性建议'},summary:'人船模型边界'},],});

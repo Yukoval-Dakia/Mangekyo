@@ -4,13 +4,18 @@ export type DeskLensSlot = 'companion' | 'reference' | 'backtrace';
 export type TeachingAnchor =
   | { kind: 'page'; pageId: string; blockId: string; rev: number }
   | { kind: 'question'; paperId: string; itemId: string };
+export type TextbookAsk = {
+  kind: 'ink_ask' | 'voice_ask'; pageId: string; rev: number; accessEpoch: string; blockId: string;
+};
 export type BacktraceLensPayload = {
   teachingAnchor?: TeachingAnchor | undefined;
+  textbookAsk?: TextbookAsk;
   title: string; conceptId?: string | undefined; conceptTitle?: string | undefined; prompt?: string | undefined;
   summary?: string | undefined; paperId?: string | undefined; itemId?: string | undefined; attemptId?: string | undefined;
   mistakeSummary?: string | undefined; anchorText?: string | undefined;
 };
 export type ScratchAskContext = {
+  readonly textbookAsk?: TextbookAsk;
   readonly route: string; readonly title: string;
   readonly questionId?: string | undefined; readonly paperId?: string | undefined; readonly blockId?: string | undefined;
 };

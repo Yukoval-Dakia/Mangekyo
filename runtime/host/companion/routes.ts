@@ -94,7 +94,10 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     get('/api/cases', () => ({ cases }));
     get('/api/conversations', () => recentConversations(db));
     const turnTail = (i: Record<string, unknown>) =>
-      [endpointRequestId(i), i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding, i.scratchDraft, i.pacing] as const;
+      [
+        endpointRequestId(i), i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding,
+        i.scratchDraft, i.pacing, i.textbookAsk,
+      ] as const;
     post('/api/sessions', async i => {
       const selected = caseId(i.caseId), req = endpointRequestId(i);
       const intent = selected === 'companion' && requestedOriginalAnswer(i.question);
@@ -102,7 +105,7 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
       if (intent) return i.currentObject ? correctionUnavailable() : previewOriginalAnswer(db, req, intent, i.attachment);
       return studio.start(
         selected, req, i.question, i.attachment, i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding,
-        i.scratchDraft, i.pacing,
+        i.scratchDraft, i.pacing, i.textbookAsk,
       );
     }, 202);
     raw('GET', '/api/sessions/:ulid/events', (_req, res, [id], url) =>
