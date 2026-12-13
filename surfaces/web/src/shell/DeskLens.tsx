@@ -2,7 +2,7 @@ import { CarePauseContext, useCheckCarePause } from './care-pause';
 import { StandingDirectiveCard } from './StandingDirectiveCard';
 import { recordHintExposure } from '../workbook-v2/api';
 import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './dialogue-pacing';
-import { stripArtifactAnchors } from '@mangekyo/presentation-runtime';
+import { companionMarkdown } from '@mangekyo/presentation-runtime';
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   api, apiFetch, formatLearnerError, isCarePauseTurn, remember, remembered, requestId, sessionPath, submissionId,
@@ -129,7 +129,8 @@ const focusFromRecord = (r: FocusableRecord): DrawerFocus => {
   const kind = r.category === 'attempt' || r.kind === 'attempt' ? 'attempt' : teachingPage(r) ? 'page' : null;
   return kind && Number.isSafeInteger(r.rev) && r.rev > 0 ? { label: r.title, currentObject: { kind, id: r.id, rev: r.rev } } : { label: r.title };
 };
-async function copySource(text: string, message: string) {
+async function copySource(raw: string, message: string) {
+  const text = companionMarkdown(raw);
   let ok = await navigator.clipboard?.writeText(text).then(() => true, () => false);
   if (!ok && typeof document !== 'undefined') {
     const el = Object.assign(document.createElement('textarea'), { value: text, readOnly: true, style: 'position:fixed;opacity:0' });
@@ -202,10 +203,10 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
         <button type="button" className="companion-half-step" onClick={() => p.onHint?.(label)}>{label}</button>
       )}
       {!p.turnOnly && !isTurnOnlySession({ turn: p.turn }) && action === 'companion_reply' && (
-        <SaveCuriosity text={stripArtifactAnchors(p.turn.answer?.trim() || message)} />
+        <SaveCuriosity text={companionMarkdown(p.turn.answer?.trim() || message)} />
       )}
       {!p.turn.epistemicProbe && p.variant === 'page' && (
-        <SmBtn type="button" onClick={() => void copySource(stripArtifactAnchors(message), '已复制 Markdown 原文')}>复制 Markdown</SmBtn>
+        <SmBtn type="button" onClick={() => void copySource(message, '已复制 Markdown')}>复制 Markdown</SmBtn>
       )}
     </div>
   );
@@ -625,7 +626,8 @@ export function CompanionCorePane({
             progress={reconnecting ? '正在重连…' : progressLabel || (isPage ? '正在连接同伴…' : '同伴正在处理…')} />}
           {!pending && interruptedReply && (
             <li key="interrupted" className={isPage ? 'turn' : 'drawer-turn'}><article className={isPage ? 'companion-turn' : 'companion-drawer-reply'}>
-              <Banner tone="amber" onDismiss={chat.clearInterruptedReply} action={interruptedAction}>连接中断，已保留已生成内容</Banner><Message text={interruptedReply} onNavigate={onNavigate} />
+              <Banner tone="amber" onDismiss={chat.clearInterruptedReply} action={interruptedAction}>连接中断，已保留已生成内容</Banner>
+              <Message text={companionMarkdown(interruptedReply)} onNavigate={onNavigate} />
             </article></li>
           )}
         </ol>

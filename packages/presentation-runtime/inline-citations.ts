@@ -62,11 +62,11 @@ export function sanitizeInlineCitations(text: string, allowedIds: ReadonlySet<st
   return justStripped ? appendAfterStrippedCite(out, tail) : out + tail;
 }
 
-export function mapOutsideCodeSpans(text: string, transform: (part: string) => string): string {
+export function mapOutsideCodeSpans(text: string, transform: (part: string, last: boolean) => string): string {
   if (!text.includes('[')) return text;
   return text
     .split(CODE_SPAN_SPLIT_PATTERN)
-    .map((part, index) => (index % 2 ? part : transform(part)))
+    .map((part, index, parts) => (index % 2 ? part : transform(part, index === parts.length - 1)))
     .join('');
 }
 
@@ -86,15 +86,14 @@ export function extractCitedIds(text: string): string[] {
 }
 
 export function stripPendingCiteTail(text: string): string {
-  return mapOutsideCodeSpans(text, (part) => part.replace(INCOMPLETE_CITE_SUFFIX_PATTERN, ''));
+  return mapOutsideCodeSpans(text, (part, last) => last ? stripIncompleteCiteSuffix(part) : part);
 }
 
 export function stripCitationsText(text: string): string {
-  return mapOutsideCodeSpans(text, (part) =>
-    part
+  return mapOutsideCodeSpans(text, (part, last) =>
+    (last ? stripIncompleteCiteSuffix(part) : part)
       .replace(INLINE_CITE_TAG_PATTERN, '')
-      .replace(EMPTY_FOOTNOTE_PATTERN, '')
-      .replace(INCOMPLETE_CITE_SUFFIX_PATTERN, ''),
+      .replace(EMPTY_FOOTNOTE_PATTERN, ''),
   );
 }
 
@@ -102,9 +101,8 @@ export function transformCitationsToMarkdown(
   text: string,
   citations?: ReadonlyMap<string, { readonly index: number }>,
 ): string {
-  return mapOutsideCodeSpans(text, (part) =>
-    part
-      .replace(INCOMPLETE_CITE_SUFFIX_PATTERN, '')
+  return mapOutsideCodeSpans(text, (part, last) =>
+    (last ? stripIncompleteCiteSuffix(part) : part)
       .replace(EMPTY_FOOTNOTE_PATTERN, '')
       .replace(INLINE_CITE_TAG_PATTERN, (_whole, rawId: string) => {
         const id = rawId.trim();

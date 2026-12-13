@@ -50,7 +50,30 @@ function readHeader(header: string) {
 
 /** Pass the accumulated Markdown prefix on each update. Only text segments are Markdown. */
 export function splitMkxSegments(markdown: string, { streaming = false }: MkxOptions = {}): MkxSegment[] {
+  return scanMarkdown(markdown, streaming);
+}
+
+type Block = Extract<MkxSegment, { kind: 'mkx' }>;
+
+export function rewriteMkxFences(markdown: string, replace: (block: Block) => string | undefined) {
+  let result = '';
+  let cursor = 0;
+  scanMarkdown(markdown, false, (block, start, end) => {
+    const text = replace(block);
+    if (text === undefined) return;
+    result += markdown.slice(cursor, start) + text;
+    cursor = end;
+  });
+  return result + markdown.slice(cursor);
+}
+
+function scanMarkdown(markdown: string, streaming: boolean, visit?: (block: Block, start: number, end: number) => void) {
   const segments: MkxSegment[] = [];
+  let openingStart = 0;
+  function emit(block: Block, end: number) {
+    visit?.(block, openingStart, end);
+    segments.push(block);
+  }
   let textStart = 0;
   let fence: { marker: string; start: number; header?: string } | undefined;
   function flushText(end: number) {
@@ -66,7 +89,7 @@ export function splitMkxSegments(markdown: string, { streaming = false }: MkxOpt
       if (close.startsWith(fence.marker) && /^(?:`+|~+)$/.test(close)) {
         if (fence.header !== undefined) {
           const source = markdown.slice(fence.start, line.index);
-          segments.push({ kind: 'mkx', ...readHeader(fence.header), source, closed: true });
+          emit({ kind: 'mkx', ...readHeader(fence.header), source, closed: true }, line.index + content.length);
           textStart = line.index + content.length;
         }
         fence = undefined;
@@ -84,12 +107,13 @@ export function splitMkxSegments(markdown: string, { streaming = false }: MkxOpt
     fence = { marker: opening[1]!, start: end };
     if (fence.marker.startsWith('`') && /^mkx(?:\s|$)/i.test(info)) {
       flushText(line.index);
+      openingStart = line.index;
       fence.header = info.slice(3);
     }
   }
   if (fence?.header !== undefined) {
     const source = markdown.slice(fence.start).replace(/(^|[\r\n])[ \t]*`{1,2}$/, '$1');
-    segments.push({ kind: 'mkx', ...readHeader(fence.header), source, closed: false });
+    emit({ kind: 'mkx', ...readHeader(fence.header), source, closed: false }, markdown.length);
   } else {
     flushText(markdown.length);
   }

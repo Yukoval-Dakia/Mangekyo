@@ -1,6 +1,8 @@
 import { useId, useLayoutEffect, useMemo, useRef } from 'react';
 import type { ArtifactVisualMode } from '@mangekyo/presentation-runtime';
-import { MKX_LAYOUT_TAGS, parseMkx, validateMkxDocument, type MkxElement, type MkxNode } from '@mangekyo/presentation-runtime/mkx';
+import {
+  MKX_LAYOUT_TAGS, mkxSummary, parseMkx, validateMkxDocument, type MkxElement, type MkxNode,
+} from '@mangekyo/presentation-runtime/mkx';
 import { PageDocStateProvider, sanitizeSymKey, usePageDocScope, usePageDocState, type SymValue } from '../page-doc-state.ts';
 import { numeric, raw, type Scene, type Values } from './bindings.ts';
 import { MkxLayout } from './MkxLayout.tsx';
@@ -107,18 +109,13 @@ function Body({ model, scopeId, streaming, fallback }: BodyProps) {
   return model.nodes.map((node, i) => <MkxLayout key={i} node={node} scene={scene} />);
 }
 
-function summary(value?: string) {
-  if (value && !/[<>{}`]|\[\[artifact:/i.test(value)) return value.trim();
-  return '';
-}
-
 export function MkxBlock({ source, id, title, fallback, streaming = false, scopeId, visualMode }: MkxBlockProps) {
   const scope = usePageDocScope();
   const local = useId();
   const key = scopeId || scope?.scopeId || local;
   const model = useMemo(() => visualMode === 'simple' ? undefined : prepare(source, streaming), [visualMode, source, streaming]);
-  const heading = summary(title);
-  const description = summary(fallback) || heading || '（互动图解）';
+  const heading = mkxSummary(title);
+  const description = mkxSummary(fallback) || heading || '（互动图解）';
   if (!model) return <p className="mkx-fallback">{description}</p>;
 
   const body = <Body key={key} scopeId={key} model={model} fallback={description} streaming={streaming} />;

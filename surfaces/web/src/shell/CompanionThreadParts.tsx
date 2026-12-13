@@ -1,4 +1,6 @@
-import { splitInterleavedTurn, type InterleavedArtifactRef } from '@mangekyo/presentation-runtime';
+import {
+  companionMarkdown, splitCompanionTurn, stripMkxToFallback, stripPendingSymTail, type InterleavedArtifactRef,
+} from '@mangekyo/presentation-runtime';
 import { memo, useContext, useMemo, type ReactNode } from 'react';
 import { isCarePauseTurn, type Turn } from '../api';
 import type { useConversation } from '../conversation';
@@ -8,6 +10,8 @@ import { RelationReceipt } from '../relation-receipt';
 import { SpeechReadAloudButton } from '../shared/SpeechControls';
 import { PageWriteReceipt } from '../textbook/PageWriteReceipt';
 import { StudyCards } from '../study-tools';
+import { MkxBlock } from '../presentation/mkx/MkxBlock';
+import { useVisualMode } from '../presentation/visual-mode';
 import { ArtifactView } from '../presentation/ArtifactView';
 import { PageDocStateProvider } from '../presentation/page-doc-state.ts';
 import { isPracticeMount, TurnArtifacts, type ApplySnapshot } from '../presentation/TurnArtifact';
@@ -72,12 +76,17 @@ export function InterleavedTurnBody({
   }
   const readReply = useContext(ReadReply);
   const byKey = new Map(slots.map(s => [s.key, s]));
-  const segments = splitInterleavedTurn(message, slots, { streaming });
+  const simple = useVisualMode() === 'simple';
+  const visible = streaming ? stripPendingSymTail(message) : message;
+  const segments = splitCompanionTurn(simple ? stripMkxToFallback(visible) : visible, slots, streaming);
   let lastTextIdx = -1;
-  for (let i = 0; i < segments.length; i++) if (segments[i]!.kind === 'text') lastTextIdx = i;
+  for (const [i, segment] of segments.entries()) {
+    if (segment.kind === 'text') lastTextIdx = i;
+    if (segment.kind === 'mkx') lastTextIdx = -1;
+  }
   const fullSpokenText = useMemo(
-    () => (!streaming && readReply ? stripCitationsText(segments.filter(s => s.kind === 'text').map(s => s.text).join('\n\n')).trim() : ''),
-    [streaming, readReply, segments],
+    () => (!streaming && readReply ? stripCitationsText(companionMarkdown(message)).trim() : ''),
+    [streaming, readReply, message],
   );
   return (
     <PageDocStateProvider scopeId={`turn:${sessionId ?? 'local'}`}>
@@ -89,6 +98,9 @@ export function InterleavedTurnBody({
               hideReadAloud onNavigate={onNavigate}
             />
           );
+        }
+        if (seg.kind === 'mkx') {
+          return <MkxBlock key={`mkx:${idx}`} {...seg} streaming={Boolean(streaming && !seg.closed)} />;
         }
         const slot = byKey.get(seg.key);
         if (!slot) return null;

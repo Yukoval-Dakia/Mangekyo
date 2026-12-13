@@ -1,3 +1,4 @@
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Turn } from '../api';
 import { humanizeAgentStepLabel } from '../learning-labels';
@@ -135,7 +136,8 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
 
   const previewChips = basisItems.slice(0, 2);
   const activeItem = allItems.find((item) => item.key === selectedKey) ?? allItems[0];
-  const excerpt = activeItem ? turn.reads.find((item) => item.id === activeItem.id)?.text.trim() : undefined;
+  const rawExcerpt = activeItem ? turn.reads.find((item) => item.id === activeItem.id)?.text.trim() : undefined;
+  const excerpt = rawExcerpt && stripMkxToFallback(rawExcerpt);
 
   function inspectChip(key: string) {
     if (open && selectedKey === key) setOpen(false);

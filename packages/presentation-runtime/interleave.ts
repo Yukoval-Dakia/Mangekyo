@@ -1,4 +1,5 @@
 // Interleaved markdown/artifact turn segmentation and anchor stripping.
+import { MKX_MAX_BLOCKS, mkxSummary, splitMkxSegments, stripMkxToFallback, type MkxSegment } from './mkx/index.ts';
 import type { InterleavedArtifactRef, InterleavedSegment } from '@mangekyo/contracts/presentation';
 
 const ARTIFACT_ANCHOR_RE = /\[\[artifact(?::([^\]\s]+))?\]\]/gi;
@@ -9,6 +10,8 @@ const DISPLAY_MATH_FENCE_RE = /^\s*\$\$\s*$/;
 
 export const stripArtifactAnchors = (text: string): string =>
   text.replace(ARTIFACT_ANCHOR_RE, '').replace(/\n{3,}/g, '\n\n').trim();
+
+export const companionMarkdown = (text: string) => stripArtifactAnchors(stripMkxToFallback(text));
 
 function trimTrailingPartialAnchor(text: string): string {
   const open = text.lastIndexOf('[[');
@@ -63,36 +66,8 @@ export function splitInterleavedTurn(
   }
   if (!cleaned.trim()) return items.map(it => ({ kind: 'artifact', key: it.key }));
 
-  const anchorRe = new RegExp(ARTIFACT_ANCHOR_RE.source, 'gi');
-  const matches = [...cleaned.matchAll(anchorRe)];
-  if (matches.length > 0) {
-    const out: InterleavedSegment[] = [];
-    const placed = new Set<string>();
-    const pick = (id?: string) => {
-      if (id) {
-        const exact = items.find(it => !placed.has(it.key) && it.matchIds.includes(id));
-        if (exact) return exact;
-      }
-      return items.find(it => !placed.has(it.key) && !it.isPractice) ?? items.find(it => !placed.has(it.key));
-    };
-    let cursor = 0;
-    for (const m of matches) {
-      const idx = m.index ?? 0;
-      const before = cleaned.slice(cursor, idx).trim();
-      if (before) out.push({ kind: 'text', text: before });
-      const chosen = pick(m[1]);
-      if (chosen) {
-        placed.add(chosen.key);
-        out.push({ kind: 'artifact', key: chosen.key });
-      }
-      cursor = idx + m[0].length;
-    }
-    const after = cleaned.slice(cursor).trim();
-    if (after) out.push({ kind: 'text', text: after });
-    for (const it of items) {
-      if (!placed.has(it.key)) out.push({ kind: 'artifact', key: it.key });
-    }
-    return out;
+  if (cleaned.search(ARTIFACT_ANCHOR_RE) >= 0) {
+    return placeAnchors([{ kind: 'text', text: cleaned }], items);
   }
 
   const demos = items.filter(it => !it.isPractice);
@@ -125,4 +100,54 @@ export function splitInterleavedTurn(
   if (cursor < blocks.length) out.push({ kind: 'text', text: blocks.slice(cursor).join('\n\n') });
   for (const p of practices) out.push({ kind: 'artifact', key: p.key });
   return out;
+}
+
+type CompanionSegment = InterleavedSegment | MkxSegment;
+
+// Resolve V2 anchors once across the turn. Diagram attributes and content are opaque.
+function placeAnchors<T extends MkxSegment>(parts: readonly T[], items: readonly InterleavedArtifactRef[]) {
+  const out: (InterleavedSegment | T)[] = [];
+  const placed = new Set<string>();
+  const pick = (id?: string) => {
+    const exact = id && items.find(it => !placed.has(it.key) && it.matchIds.includes(id));
+    return exact || items.find(it => !placed.has(it.key) && !it.isPractice) || items.find(it => !placed.has(it.key));
+  };
+  for (const part of parts) {
+    if (part.kind === 'mkx') {
+      out.push(part);
+      continue;
+    }
+    let cursor = 0;
+    for (const match of part.text.matchAll(ARTIFACT_ANCHOR_RE)) {
+      const before = part.text.slice(cursor, match.index).trim();
+      if (before) out.push({ kind: 'text', text: before });
+      const chosen = pick(match[1]);
+      if (chosen) {
+        placed.add(chosen.key);
+        out.push({ kind: 'artifact', key: chosen.key });
+      }
+      cursor = match.index + match[0].length;
+    }
+    const after = part.text.slice(cursor).trim();
+    if (after) out.push({ kind: 'text', text: after });
+  }
+  for (const it of items) {
+    if (!placed.has(it.key)) out.push({ kind: 'artifact', key: it.key });
+  }
+  return out;
+}
+
+export function splitCompanionTurn(markdown: string, items: readonly InterleavedArtifactRef[], streaming = false): CompanionSegment[] {
+  const parts = splitMkxSegments(markdown, { streaming });
+  if (!parts.some(p => p.kind === 'mkx')) {
+    const first = parts[0];
+    return splitInterleavedTurn(first?.kind === 'text' ? first.text : '', items, { streaming });
+  }
+  const last = parts.at(-1);
+  if (streaming && last?.kind === 'text') last.text = trimTrailingPartialAnchor(last.text);
+  let count = 0;
+  return placeAnchors(parts.map(part => {
+    if (part.kind !== 'mkx' || ++count <= MKX_MAX_BLOCKS) return part;
+    return { kind: 'text' as const, text: mkxSummary(part.fallback) ?? mkxSummary(part.title) ?? '（互动图解）' };
+  }), items);
 }

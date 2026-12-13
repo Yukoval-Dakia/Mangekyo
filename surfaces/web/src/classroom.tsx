@@ -1,4 +1,4 @@
-import { stripArtifactAnchors } from '@mangekyo/presentation-runtime';
+import { companionMarkdown } from '@mangekyo/presentation-runtime';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, isCarePauseTurn, requestId, sessionPath, type Session } from './api';
 import {
@@ -99,7 +99,7 @@ function ClassroomLegacySteps({
                 {(turn?.message || mounts.length > 0) && (
                   <div className="classroom-legacy-body">
                     <InterleavedTurnBody message={turn?.message ?? ''} mounts={mounts} live={false} />
-                    {!isCare && turn?.message && <ReadAloud text={stripArtifactAnchors(turn.message)} />}
+                    {!isCare && turn?.message && <ReadAloud text={companionMarkdown(turn.message)} />}
                   </div>
                 )}
                 {step.status === 'active' && onAdvance && room.status === 'active' && (

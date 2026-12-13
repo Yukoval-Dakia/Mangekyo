@@ -1,3 +1,4 @@
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { rememberRevisionBurst } from '../core/dialogue-pacing.ts';
 import { createHash } from 'node:crypto';
 import { globalTurnSteeringRegistry, runStructuredSkill, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
@@ -68,7 +69,7 @@ const TITLE_SYSTEM_PROMPT = `你是学习助手的对话命名器。
 
 function sanitizeConversationTitle(raw: string): string {
   const firstLine =
-    raw
+    stripMkxToFallback(raw)
       .replace(/```[\s\S]*?```/g, ' ')
       .replace(/^\s*(?:标题|对话标题|title)\s*[:：]\s*/i, '')
       .split(/\r?\n/)
@@ -82,7 +83,8 @@ function sanitizeConversationTitle(raw: string): string {
   return cleaned.length < 2 ? '' : cleaned.slice(0, 28);
 }
 
-export function fallbackConversationTitle(rawAnswer: string): string {
+export function fallbackConversationTitle(answer: string): string {
+  const rawAnswer = stripMkxToFallback(answer);
   const stripped = rawAnswer
     .replace(/^(\s*(?:【[^】\n]{1,60}】|\[[^\]]{1,40}\])\s*)+/g, '')
     .replace(/\s+/g, ' ')
@@ -91,15 +93,16 @@ export function fallbackConversationTitle(rawAnswer: string): string {
   return base.length > 36 ? `${base.slice(0, 36)}…` : base;
 }
 
-const conversationTitleSkill: StructuredSkillSpec<{ readonly question: string; readonly reply?: string | undefined }, string> = {
+export const conversationTitleSkill: StructuredSkillSpec<{ readonly question: string; readonly reply?: string | undefined }, string> = {
   id: 'companion/session-title',
   mode: 'background_light',
   temperature: 0.2,
   autoRepairRounds: 0,
   buildPrompt({ question, reply }) {
-    const user = [`学习者首条提问：\n${question.slice(0, 800)}`, ...(reply?.trim() ? [`同伴回复摘录：\n${reply.slice(0, 500)}`] : [])].join(
-      '\n\n',
-    );
+    const user = [
+      `学习者首条提问：\n${stripMkxToFallback(question).slice(0, 800)}`,
+      ...(reply?.trim() ? [`同伴回复摘录：\n${stripMkxToFallback(reply).slice(0, 500)}`] : []),
+    ].join('\n\n');
     return [
       { role: 'system', content: TITLE_SYSTEM_PROMPT },
       { role: 'user', content: user },
@@ -195,7 +198,7 @@ async function readRecentConversations(tx: ReadTransaction) {
       continue;
     }
     if (!answer) continue;
-    const generated = row.generatedTitle?.trim();
+    const generated = row.generatedTitle && stripMkxToFallback(row.generatedTitle).trim();
     if (!generated && missingTitles.length < 3)
       missingTitles.push({ sessionId: row.id, question: answer, ...(row.firstReply && { reply: row.firstReply }) });
     result.push({ id: row.id, title: generated || fallbackConversationTitle(answer), caseId });

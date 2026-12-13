@@ -1,3 +1,4 @@
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { workspaceEntryKinds, type WorkspaceAccessRow as AccessRow } from './workspace-catalog.ts';
 import type { FactSnapshot } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
@@ -66,7 +67,7 @@ type SourceProjection = Omit<WorkspaceDisplay, 'excerpt' | 'text'> & {
 
 export const cleanText = (value: string, limit?: number): string => value.replace(/\u0000/g, '').slice(0, limit);
 export function summary(value: string, limit = 240): string {
-  const compact = cleanText(value).replace(/\s+/g, ' ').trim();
+  const compact = stripMkxToFallback(cleanText(value)).replace(/\s+/g, ' ').trim();
   return compact.length > limit ? `${compact.slice(0, limit)}…` : compact;
 }
 const isSurrogate = (text: string, i: number, low: boolean) =>
@@ -277,7 +278,7 @@ export const sourceSearchExcerpt = (fact: FactSnapshot, content: SourceProjectio
           : fact.type === materialType
             ? typeof content === 'string' ? content : ''
             : (sourceText(fact)?.text ?? '');
-    const text = raw.replace(/\s+/g, ' ').trim();
+    const text = stripMkxToFallback(raw).replace(/\s+/g, ' ').trim();
     return text.length <= 240 ? text : `${textSlice(text, 0, 239).content}…`;
   }) ?? '';
 

@@ -1,3 +1,4 @@
+import { MKX_SYM, MKX_SYM_VALUE, outsideCode } from '../../../packages/presentation-runtime/mkx/index.ts';
 // Pure, zero-dependency, scope-isolated view-state bus for GenUI 3.7 three-way brushing
 // (prose <-> formula <-> micro_canvas via `data-sym` / `data-sym-value`). Strictly view-only; zero domain writes.
 
@@ -42,39 +43,14 @@ export function sanitizeSymValue(raw: unknown): SymValue | undefined {
 const SPAN_OPEN_RE = /<span\b([^>]*)>([\s\S]*?)<\/span>/gi;
 const ATTR_SYM_RE = /\bdata-sym=(?:"([^"]+)"|'([^']+)')/i;
 const ATTR_VAL_RE = /\bdata-sym-value=(?:"([^"]+)"|'([^']+)')/i;
-const SYM = /<Sym\s+id\s*=\s*(["'])([\w.:-]{1,64})\1\s*>([^<>\n]*)<\/Sym\s*>/g;
-const VALUE = /<SymVal\s+id\s*=\s*(["'])([\w.:-]{1,64})\1\s+fallback\s*=\s*(?:"([^"<>\n]*)"|'([^'<>\n]*)')\s*(?:\/>|>\s*<\/SymVal\s*>)/g;
-
-// Keep multi-backtick spans, tilde fences and unfinished streaming examples opaque.
-function outsideCode(source: string, transform: (part: string) => string) {
-  const marker = /^[ \t]*(`{3,}|~{3,})[^\n]*|^ {4}[^\n]*|^\t[^\n]*|`+/gm;
-  let start = 0;
-  let result = '';
-  for (let match; (match = marker.exec(source));) {
-    const fence = match[1];
-    if (fence) {
-      const close = new RegExp('^[ \\t]*' + fence[0] + '{' + fence.length + ',}[ \\t]*\\r?$', 'gm');
-      close.lastIndex = marker.lastIndex;
-      marker.lastIndex = close.exec(source) ? close.lastIndex : source.length;
-    } else if (match[0].startsWith('`')) {
-      const end = new RegExp('(?<!`)' + match[0] + '(?!`)', 'g');
-      end.lastIndex = marker.lastIndex;
-      marker.lastIndex = end.exec(source) ? end.lastIndex : source.length;
-    }
-    result += transform(source.slice(start, match.index)) + source.slice(match.index, marker.lastIndex);
-    start = marker.lastIndex;
-  }
-  return result + transform(source.slice(start));
-}
-
 function inlineSymbols(part: string) {
   const label = (text: string) => text.replace(/\\*[[\]]|\\+$/g, part => part.replace(/[\\[\]]/g, '\\$&'));
   const annotated = part.replace(/\\sym\s*\{([^{}]*)\}\s*(?=\{)/g, (_, key) =>
     sanitizeSymKey(key) === key ? '\\htmlData{sym=' + key + '}' : '',
   );
-  return annotated.replace(SYM, (full, _, key, text) =>
+  return annotated.replace(MKX_SYM, (full, _, key, text) =>
     sanitizeSymKey(key) ? `[${label(text)}](${MK_SYM_PREFIX}${key})` : full,
-  ).replace(VALUE, (full, _, key, a, b) =>
+  ).replace(MKX_SYM_VALUE, (full, _, key, a, b) =>
     sanitizeSymKey(key) ? `[${label(a ?? b)}](${MK_SYM_VAL_PREFIX}${key})` : full,
   ).replace(SPAN_OPEN_RE, (full, attrs: string, inner: string) => {
     const symMatch = ATTR_SYM_RE.exec(attrs);
