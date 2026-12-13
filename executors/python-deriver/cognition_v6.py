@@ -822,7 +822,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
     exam_urgent_count = sum(1 for kc in eligible_observed if observed_summary[kc]["exam_urgency"] > 0.0)
     # Fatigue / rush early-stop detection over recent session observations (<= 30 min)
     recent_session_obs = [o for o in clean_indep_obs if now_days - o["at_days"] <= (30.0 / 1440.0)]
-    fatigue_early_stop = False
+    fatigue_kind = None
     if len(recent_session_obs) >= 3:
         tail3 = recent_session_obs[-3:]
         rush_wrong = all(
@@ -830,7 +830,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
             for o in tail3
         )
         if rush_wrong:
-            fatigue_early_stop = True
+            fatigue_kind = "rush"
         elif len(recent_session_obs) >= 4:
             rt_obs = [o for o in recent_session_obs[-6:] if o.get("effective_duration_ms") is not None and o["effective_duration_ms"] > 0.0]
             if len(rt_obs) >= 4:
@@ -839,8 +839,9 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
                 late_rt = fsum(o["effective_duration_ms"] for o in rt_obs[mid:]) / (len(rt_obs) - mid)
                 late_misses = sum(1 for o in rt_obs[mid:] if o["y"] < 0.5)
                 if late_misses >= 2 and early_rt > 0.0 and late_rt >= 1.8 * early_rt:
-                    fatigue_early_stop = True
+                    fatigue_kind = "slow"
 
+    fatigue_early_stop = fatigue_kind is not None
     stop_recommended = bool(eligible_observed and ((due_count == 0 and high_unc_count == 0 and exam_urgent_count == 0) or fatigue_early_stop))
     if not eligible_observed:
         stop_reason = "no_observed_kcs"
@@ -857,6 +858,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
     stopping_signal = {
         "stop_recommended": stop_recommended,
         "reason": stop_reason,
+        "fatigue_kind": fatigue_kind if stop_reason == "fatigue_early_stop" else None,
         "due_count": due_count,
         "high_uncertainty_count": high_unc_count,
         "exam_urgent_count": exam_urgent_count,

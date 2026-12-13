@@ -213,6 +213,9 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 - **同一快照读取当前事实**（MAN-91）　只需 ID 时使用 `listFactIds`。同时使用当前修订、正文或状态时使用 `kernel/src/commands/fact-queries.ts` 的 `listLiveFactRows`。按 ID 集合或当前修订的 JSON 字段筛选时也排除撤回和删除标记。返回的用途取事实与当前修订的交集。指定用途时至少有一项须命中交集，显式空列表不匹配任何事实。`listRevisionProvenance` 按事实与修订号返回时钟及初版作者。历史版本、命令来源和对外发送前的授权复验仍走专用入口。
 - **宿主读取原语（已归位）**：`runtime/host/core/studio-reads.ts` 与 `memory-claims.ts` 已删除（MAN-198）；`openObjective*`、`listPinnedTeachingMetadata`、`readCurrentTeachingFeedback`、`listTurnArtifactIds`、`listExternalSourceRevisions`、`readPaperReturnAssignment`、`findTextbookEditReceipt`、`listKnowledgeEdgeCandidateIds` 等纯只读投影全部下沉为 `modules/{activity,capture,companion,content}/views/*`，宿主只保留薄装配与授权。新增读取不得回堆宿主；后续读取原语按 [ADR-0018](adr/0018-host-deep-import-boundary.md)、`MAN-91` 与 `MAN-175` 继续走模块视图。
 
+- **收工信号（MAN-182）**　Python `stopping_signal.fatigue_kind` 随已复验的 C5 B6 早停信号直读到「今天」。
+  收工卡在考前或关怀暂停时使用通用文案。
+
 ### 跨包冻结契约（`.swarm-contracts/FROZEN.sha256`）
 
 MAN-239 保留现有签名范围。`packages/contracts` 内的 `index`、`answer-control`、`skill-spec`、`agent-harness`、`json-repair` 和 `source-ref` 是尚未冻结的六个源文件。检查单列实际缺口，新增源文件须冻结，禁止把已有缺口换名、另设别名或通过条件导出指向包外。

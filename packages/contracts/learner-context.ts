@@ -1,6 +1,7 @@
 // C5 LearnerContextAssembler contract (B0-B9 blocks, surface masks, omission ledger, staleness watermark).
 // Pure ES2024 TS (type-only imports) shared by kernel, executors, runtime, and web previews.
 import type { FactSnapshot } from './primitives.ts';
+import type { StoppingSignalV6 } from './wire.ts';
 
 export type ContextBlockId = 'B0' | 'B1' | 'B2' | 'B3' | 'B4' | 'B5' | 'B6' | 'B7' | 'B8' | 'B9';
 export type ContextSurfaceFamily = 'copilot' | 'classroom' | 'textbook' | 'today' | 'faculty_orchestrator' | 'blind_rehearsal';
@@ -172,6 +173,7 @@ export type AssembledContextBlock = {
     readonly text: string;
     readonly sourceLabel: string;
     readonly conclusionTier?: ConclusionTier;
+    readonly fatigue_kind?: StoppingSignalV6['fatigue_kind'];
     readonly surfacesVisible: readonly ContextSurface[];
   }[];
   readonly renderedText: string;

@@ -34,13 +34,17 @@ export type DignifiedSignOffInput = {
   readonly eveningCutoffHour?: number | null;
   readonly frictionTriggered?: boolean;
   readonly stormActive?: boolean;
-  readonly fatigueDetected?: boolean;
+  readonly fatigue?: TodayC5Signals['fatigue'];
+  readonly calmShieldActive?: boolean;
+  readonly carePaused?: boolean;
 };
 export type DignifiedSignOffCard = {
   readonly visible: boolean;
-  readonly trigger: 'late_evening' | 'optimal_stop' | 'friction' | 'all_done' | 'storm' | 'none';
+  readonly trigger: 'optimal_stop_fatigue_rush' | 'optimal_stop_fatigue_slow' | 'optimal_stop_clear'
+    | 'late_evening' | 'friction' | 'all_done' | 'storm' | 'none';
   readonly line1: string;
   readonly line2: string;
+  readonly hintLine?: string;
   readonly bankedCount: number;
   readonly parkedCount: number;
 };
@@ -161,29 +165,40 @@ export function buildDignifiedSignOff(input: DignifiedSignOffInput): DignifiedSi
   const hour = localHourAt(input.now, input.timeZone);
   const bankedCount = input.completedTitles.length;
   const parkedCount = Math.max(0, input.remainingCount);
+  const fatigue = bankedCount > 0 ? input.fatigue : null;
+  const reachedTimeLimit = input.optimalStopMinutes != null && (input.minutesCompleted ?? 0) >= input.optimalStopMinutes;
+  const fatigueKind = input.calmShieldActive || input.carePaused ? undefined : fatigue?.kind;
+  const optimalStop = fatigueKind ? `optimal_stop_fatigue_${fatigueKind}` as const : 'optimal_stop_clear';
   const trigger: DignifiedSignOffCard['trigger'] = input.stormActive
     ? 'storm'
     : input.frictionTriggered
       ? 'friction'
       : hour >= (input.eveningCutoffHour ?? 21) && bankedCount + parkedCount > 0
         ? 'late_evening'
-        : (input.optimalStopMinutes != null && (input.minutesCompleted ?? 0) >= input.optimalStopMinutes) ||
-            (input.fatigueDetected && bankedCount > 0)
-          ? 'optimal_stop'
+        : fatigue || reachedTimeLimit
+          ? optimalStop
           : parkedCount === 0 && bankedCount > 0
             ? 'all_done'
             : 'none';
   const firstTitle = input.completedTitles[0]?.trim();
   const bankedLabel = bankedCount > 0 && firstTitle ? `（${firstTitle}${bankedCount > 1 ? '等' : ''}）` : '';
-  const line1 =
+  const genericLine =
     bankedCount > 0
       ? `今天已稳住 ${bankedCount} 项${bankedLabel}，大脑已到高效甜点边缘。`
       : input.stormActive
         ? '今日校内负担已报备，课外额外加餐已静默清零。'
         : '今晚到点就收工，不必在疲惫时段硬加一轮。';
+  const line1 = trigger === 'optimal_stop_fatigue_rush'
+    ? '刚才连着 3 题都是一两秒内答的、都没对——先停一下，比再刷两题管用。'
+    : trigger === 'optimal_stop_fatigue_slow'
+      ? '后半段每题花的时间是前面的近两倍，错了 2 题——今天到这儿，剩下的明天更快。'
+      : genericLine;
   const line2 =
     parkedCount > 0 ? `剩余 ${parkedCount} 项已静默泊入明晚，现在合上书就是最好的节奏。` : '今日安排已妥善收口，现在合上书就是最好的节奏。';
-  return { visible: trigger !== 'none', trigger, line1, line2, bankedCount, parkedCount };
+  return {
+    visible: trigger !== 'none', trigger, line1, line2, bankedCount, parkedCount,
+    ...(trigger === 'optimal_stop_fatigue_rush' ? { hintLine: '下次先在心里过一遍再答' } : {}),
+  };
 }
 
 export function buildPreClassHook(input: {

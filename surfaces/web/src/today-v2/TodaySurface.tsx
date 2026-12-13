@@ -562,7 +562,13 @@ export function TodaySurface({
       {signoffVisible && signOff && (
         <QuietStatusCard
           className="tv2-signoff" ariaLabel="今日安心收工"
-          body={<div className="tv2-signoff-copy"><strong>{signOff.line1}</strong><p className="tv2-muted">{signOff.line2}</p></div>}
+          body={
+            <div className="tv2-signoff-copy">
+              <strong>{signOff.line1}</strong>
+              <p className="tv2-muted">{signOff.line2}</p>
+              {signOff.hintLine && <p className="tv2-muted">{signOff.hintLine}</p>}
+            </div>
+          }
           actions={<>
             {plan.actions.includes('rest') && <Button variant="tonal" size="sm" disabled={locked} onClick={restToday}>今天就到这里</Button>}
             <Button variant="text" size="sm" onClick={() => setDismissed(d => ({ ...d, signOff: true }))}>再看一会儿</Button>

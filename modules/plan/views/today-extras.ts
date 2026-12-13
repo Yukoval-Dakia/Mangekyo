@@ -268,6 +268,7 @@ export function projectTodayCopilotExtras(input: {
   readonly rules: readonly (RuleRef & { data: PlanRule })[];
   readonly queryMode?: string | null;
   readonly c5Signals: TodayC5Signals;
+  readonly carePaused?: boolean;
   readonly protectedItems: readonly { readonly title: string; readonly state?: string; readonly date?: string; readonly minutes: number }[];
   readonly items: readonly { readonly candidate: { readonly topic: string } }[];
   readonly schoolPulse?: SchoolPulseResult | null;
@@ -278,6 +279,7 @@ export function projectTodayCopilotExtras(input: {
   const roamMode = isRoamModeActive(rules, input.day, input.queryMode, input.c5Signals);
   const schoolStorm = activeStormRule(rules, input.day);
   const completedToday = input.protectedItems.filter(i => i.state === 'completed' && i.date === input.day);
+  const calmShieldActive = rules.some(r => r.kind === 'exam' && r.date >= input.day && dayDistance(input.day, r.date) <= 2);
   const examLossAttribution =
     input.triagePolicy && input.examLossScopes?.length
       ? projectPostExamLossAttribution(input.examLossScopes, input.triagePolicy)
@@ -294,7 +296,9 @@ export function projectTodayCopilotExtras(input: {
       optimalStopMinutes: input.c5Signals.optimalStopMinutes,
       eveningCutoffHour: input.c5Signals.eveningCutoffHour,
       stormActive: schoolStorm !== null,
-      fatigueDetected: input.c5Signals.fatigueDetected,
+      fatigue: input.c5Signals.fatigue,
+      calmShieldActive,
+      carePaused: input.carePaused || input.c5Signals.carePaused,
     }),
     preClassHook: buildPreClassHook({
       schoolPulse: input.schoolPulse ?? null,
