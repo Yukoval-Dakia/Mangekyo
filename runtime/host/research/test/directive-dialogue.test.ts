@@ -257,7 +257,11 @@ it('MAN-245 题库正式评阅判错后（先授权后评阅 & 先评阅后授�
     const ev1 = await host.snapshot(tx => readFacultyAttempt(tx, a1, 'on_attempt_assessed'));
     expect(ev1?.mistakes).toContain('受力分析');
     expect(matchStandingDirectives(directives, ev1!).map(r => r.directiveId)).toEqual([mandateId]);
-    // 路径 2：先完成正式评阅再授权教研 -> 未授权时不唤醒；授权后跨版本读取已存评阅并同时命中交卷与错题嘱托。
+    // 即使最初的 workbook.attempt 唤醒延迟到正式评阅完成后才被转发，也只匹配交卷嘱托，不会与 on_attempt_assessed 重复触发错题嘱托。
+    const delayedAttempt = await host.snapshot(tx => readFacultyAttempt(tx, a1, 'workbook.attempt'));
+    expect(delayedAttempt?.mistakes).toBeUndefined();
+    expect(matchStandingDirectives(directives, delayedAttempt!).map(r => r.directiveId)).toEqual([paperMandateId]);
+    // 路径 2：先完成正式评阅再授权教研 -> 未授权时不唤醒；授权后按交卷与评阅拆投两类不重叠事件，各触发一次。
     const secondSub = await workbook.submit(bank.id, { requestId: 'man245-bank-a2', answers: { q1: '8' } });
     const a2 = factId(secondSub.attempts[0]!.id);
     const batch2 = await drain();
@@ -266,9 +270,13 @@ it('MAN-245 题库正式评阅判错后（先授权后评阅 & 先评阅后授�
     await assessment.execute(batch2.grades[0]!);
     expect((await drain()).wakes).toEqual([]);
     await research.allow(bank.id, a2, { requestId: 'man245-bank-allow2', revision: 1, allowed: true });
-    expect((await drain()).wakes).toContain('workbook.attempt:' + a2);
-    const ev2 = await host.snapshot(tx => readFacultyAttempt(tx, a2));
-    expect(ev2?.mistakes).toContain('受力分析');
-    expect(matchStandingDirectives(directives, ev2!).map(r => r.directiveId).sort()).toEqual([mandateId, paperMandateId].sort());
+    const allowWakes = (await drain()).wakes;
+    expect(allowWakes).toEqual(expect.arrayContaining(['workbook.attempt:' + a2, 'on_attempt_assessed:' + a2]));
+    const ev2Attempt = await host.snapshot(tx => readFacultyAttempt(tx, a2, 'workbook.attempt'));
+    expect(ev2Attempt?.mistakes).toBeUndefined();
+    expect(matchStandingDirectives(directives, ev2Attempt!).map(r => r.directiveId)).toEqual([paperMandateId]);
+    const ev2Assessed = await host.snapshot(tx => readFacultyAttempt(tx, a2, 'on_attempt_assessed'));
+    expect(ev2Assessed?.mistakes).toContain('受力分析');
+    expect(matchStandingDirectives(directives, ev2Assessed!).map(r => r.directiveId)).toEqual([mandateId]);
   }, { postgres: false });
 });

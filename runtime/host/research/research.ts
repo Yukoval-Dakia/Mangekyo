@@ -85,8 +85,11 @@ export async function readFacultyAttempt(
   if (fact?.type !== workbookAttemptType || !allowsResearch(fact)) return;
   const attempt = workbookAttempt(fact.value);
   const { paper } = attempt;
-  let formalResult;
-  if (paper.assessmentRelease && paper.questions.some(q => q.kind === 'bank')) {
+  let feedback = attempt.feedback;
+  let pendingBank: Set<string> | undefined;
+  if (kind === facultyEvents.assessed) {
+    if (!paper.assessmentRelease || !paper.questions.some(q => q.kind === 'bank')) return;
+    let formalResult;
     const direct = await readWorkbookAssessment(tx, paper.assessmentRelease, fact.ref).catch(() => undefined);
     if (direct && 'result' in direct && direct.result) {
       formalResult = direct.result;
@@ -99,11 +102,10 @@ export async function readFacultyAttempt(
         : undefined;
       formalResult = saved?.result;
     }
+    if (!formalResult) return;
+    pendingBank = new Set(attempt.feedback.filter(item => item.result === 'pending').map(item => item.questionId));
+    feedback = workbookAttemptView(fact.ref.id, attempt, [], formalResult).feedback;
   }
-  const feedback = formalResult ? workbookAttemptView(fact.ref.id, attempt, [], formalResult).feedback : attempt.feedback;
-  const pendingBank = kind === facultyEvents.assessed
-    ? new Set(attempt.feedback.filter(item => item.result === 'pending').map(item => item.questionId))
-    : undefined;
   const wrong = new Set(feedback.filter(item =>
     (item.result === 'incorrect' || item.result === 'partial') && (!pendingBank || pendingBank.has(item.questionId)),
   ).map(item => item.questionId));
@@ -168,8 +170,11 @@ export function openResearch(
         ) {
           await enqueueWork(tx, tick, wake);
           if (change.factType === workbookAttemptType && change.kind === 'set_purpose' && !(await held(tx)) &&
-              await readFacultyAttempt(tx, change.ref.id))
+              await readFacultyAttempt(tx, change.ref.id)) {
             await enqueueFacultyWake(tx, tick, facultyEvents.attempt, change.ref.id);
+            if ((await readFacultyAttempt(tx, change.ref.id, facultyEvents.assessed))?.mistakes)
+              await enqueueFacultyWake(tx, tick, facultyEvents.assessed, change.ref.id);
+          }
         }
       }
     },
