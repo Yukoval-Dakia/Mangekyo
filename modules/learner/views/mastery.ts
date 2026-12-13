@@ -42,18 +42,30 @@ export function nearFlashCrossing(crossing: string, nowMs: number): boolean {
   return remaining > 0 && remaining <= DAY_MS;
 }
 
-/** Shared mastery classifier anchored on cognition@6.1 retrievability `r_now` and 24h crossing window. */
+export function parseProbInterval(raw: unknown): readonly [number, number] | undefined {
+  if (!Array.isArray(raw) || raw.length !== 2) return undefined;
+  const [lo, hi] = [num(raw[0]), num(raw[1])];
+  return lo !== null && hi !== null && lo >= 0 && hi <= 1 && lo <= hi ? [lo, hi] : undefined;
+}
+
+export const wideMasteryInterval = (interval?: readonly [number, number]) =>
+  interval !== undefined && interval[1] - interval[0] > 0.50;
+
+// The display threshold is stricter than the 0.60 crossing used for exam projections.
+const STEADY_MIN_RETRIEVABILITY = 0.72;
 export function classifyMasteryState(params: {
   readonly isWeak: boolean;
   readonly retrievability: number | null;
+  readonly interval?: readonly [number, number] | undefined;
   readonly crossingAt?: string | undefined;
   readonly nowMs: number;
   readonly elapsedDays?: number;
   readonly quality?: number;
 }): Exclude<CanonicalMasteryState, 'unknown'> {
   if (params.isWeak) return 'fragile';
+  if (wideMasteryInterval(params.interval)) return 'decaying';
   if (params.retrievability !== null) {
-    const decaying = params.retrievability <= MASTERY_CROSSING_PROBABILITY ||
+    const decaying = params.retrievability < STEADY_MIN_RETRIEVABILITY ||
       (params.crossingAt !== undefined && nearFlashCrossing(params.crossingAt, params.nowMs));
     return decaying ? 'decaying' : 'steady';
   }
@@ -133,7 +145,8 @@ export function buildFallbackCriterion(
 
 export const ERROR_STAGE_ORDER: readonly ErrorStage[] = ['reading', 'modeling', 'strategy', 'execution', 'expression'];
 
-export const ERROR_STAGE_META: Readonly<Record<ErrorStage, { readonly shortLabel: string; readonly label: string; readonly hint: string }>> = {
+export const ERROR_STAGE_META: Readonly<Record<ErrorStage, { readonly shortLabel: string; readonly label: string;
+  readonly hint: string }>> = {
   reading: { shortLabel: '审题漏条件', label: '审题与条件读取', hint: '交卷前先逐条圈出已知条件与限定范围，再动笔推导。' },
   modeling: { shortLabel: '概念与建模', label: '概念与建模', hint: '先用自己的话写出核心关系式并核对适用条件，再代入数值。' },
   strategy: { shortLabel: '思路与策略', label: '思路与策略选择', hint: '卡壳时先列两种可能切入路径，挑步骤更短的一条验证。' },
@@ -189,7 +202,8 @@ export function parseCriterionMeta(raw: unknown) {
     kcId: str(l.kcId),
     weight: num(l.weight)!,
     role: (str(l.role) === 'prerequisite' ? 'prerequisite' : 'target') as 'target' | 'prerequisite',
-    source: (str(l.source) === 'authored' || str(l.source) === 'verified_edge' ? str(l.source) : 'question_fallback') as 'authored' | 'verified_edge' | 'question_fallback',
+    source: (str(l.source) === 'authored' || str(l.source) === 'verified_edge' ? str(l.source)
+      : 'question_fallback') as 'authored' | 'verified_edge' | 'question_fallback',
   }));
   const inter = str(c.interaction);
   return {
@@ -224,7 +238,8 @@ export function extractReleaseCriteriaByItem(paperData: Record<string, unknown>)
   return byItem;
 }
 
-export function isCrisisAttemptData(attemptId: string, data: Record<string, unknown>, scope: CrisisScope, snap: FlowGraphSnapshot): boolean {
+export function isCrisisAttemptData(attemptId: string, data: Record<string, unknown>, scope: CrisisScope,
+  snap: FlowGraphSnapshot): boolean {
   const sessionId = str(data.sessionId);
   const turnId = str(data.turnId) || str(data.studyTurnId);
   return (Boolean(sessionId) && scope.sessionIds.has(sessionId)) ||
@@ -259,7 +274,8 @@ export function summarizeCorrectionMastery(params: {
       Number.isFinite(Date.parse(c.occurredAt)) && Date.parse(c.occurredAt) <= params.asOfMs)
     .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt) || compareId(a.submission.id, b.submission.id));
   const latest = valid.at(-1);
-  if (!latest || params.baseStatus === 'unknown') return { status: params.baseStatus, correctionCount: valid.length, resolvedByCorrection: false };
+  if (!latest || params.baseStatus === 'unknown') return { status: params.baseStatus, correctionCount: valid.length,
+    resolvedByCorrection: false };
   const latestIndepMs = params.latestIndependentAt ? Date.parse(params.latestIndependentAt) : NaN;
   const afterIndep = !Number.isFinite(latestIndepMs) || Date.parse(latest.occurredAt) >= latestIndepMs;
   const resolved = params.baseStatus === 'fragile' && !params.hasActiveMisconception && afterIndep && latest.outcome === 'correct';

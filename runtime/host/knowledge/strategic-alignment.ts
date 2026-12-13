@@ -13,6 +13,7 @@ import { runPacketTriage, type PacketKcMastery, type PacketQuestionItem } from '
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { parseProbInterval, wideMasteryInterval } from '@mangekyo/module-learner/views/mastery';
 import { campaignArcType, normalizeCampaignArcPhase } from '@mangekyo/module-plan/views/campaign-arc';
 import { subjectPostureType } from '@mangekyo/module-plan/views/capacity-ledger';
 import { planRuleType } from '@mangekyo/module-plan/views/rules';
@@ -172,12 +173,13 @@ function buildPulseAdditions(
   const [weakById, kcMastery] = [new Map<string, KnownPrereqMastery>(), {} as Record<string, PacketKcMastery>];
   const probability = (primary: unknown, fallback: unknown) =>
     typeof primary === 'number' ? primary : typeof fallback === 'number' ? fallback : null;
-  const record = (id: string, r: number, n: number) => {
+  const record = (id: string, r: number, n: number, interval?: unknown) => {
     const label = titles.get(id) ?? id;
-    const obs: PacketKcMastery = { kcId: id, state: 'observed', r_now: r, n_indep: Math.max(2, n || 2) };
+    const wideInterval = wideMasteryInterval(parseProbInterval(interval));
+    const obs: PacketKcMastery = { kcId: id, state: 'observed', r_now: r, n_indep: Math.max(2, n || 2), wideInterval };
     kcMastery[id] = obs;
     if (label !== id) kcMastery[label] = { ...obs, kcId: label };
-    if (r < 0.75 && !weakById.has(id)) {
+    if ((r < 0.75 || wideInterval) && !weakById.has(id)) {
       weakById.set(id, { conceptId: id, label, state: 'observed', status: r < 0.5 ? 'weak' : 'fragile', retention: r });
     }
   };
@@ -186,17 +188,22 @@ function buildPulseAdditions(
       const b = asObj(raw);
       const id = str(b.kc_id);
       const r = probability(b.r_now, b.probability);
-      if (id && b.state === 'observed' && r !== null) record(id, r, Number(asObj(b.control_state).n_indep));
+      if (id && b.state === 'observed' && r !== null) record(id, r, Number(asObj(b.control_state).n_indep), b.interval);
     }
   }
   for (const row of forecastRows) {
     const val = asObj(asObj(asObj(row).value).value);
     const est = asObj(val.estimate);
     const id = str(asObj(asObj(asObj(val.input).target).dimensions).kcId) || str(asObj(est.bucket).kcId);
-    const p = probability(est.masteryProb, est.probability);
-    if (id && est.kind === 'probabilistic' && p !== null) record(id, p, Number(asObj(est.controlState).n_indep));
+    const p = probability(est.probability, est.masteryProb);
+    if (id && !Object.hasOwn(kcMastery, id) && est.kind === 'probabilistic' && p !== null) {
+      record(id, p, Number(asObj(est.controlState).n_indep), est.interval);
+    }
   }
-  for (const [topic, s] of analyzed.attemptStats) record(topic, s.ok / s.total, s.total);
+  // Unscoped topic accuracy cannot replace a concept's measured retention and uncertainty.
+  for (const [topic, s] of analyzed.attemptStats) {
+    if (!Object.hasOwn(kcMastery, topic)) record(topic, s.ok / s.total, s.total);
+  }
   const nowMs = Date.parse(nowIso);
   const paperPageRoutes: SchoolPaperPageRoute[] = analyzed.routeSources.flatMap(src => {
     const ts = Date.parse(src.ingestedAt);

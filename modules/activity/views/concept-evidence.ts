@@ -180,7 +180,8 @@ async function gradedCorrections(ids: readonly FactId[], following: (id: string)
 }
 
 export async function readConceptAttemptEvidence(
-  tx: ActivityEvidenceReadScope, read: ActivityFactReader, links: readonly QuestionConceptLink[], isUnavailable: (error: unknown) => boolean,
+  tx: ActivityEvidenceReadScope, read: ActivityFactReader, links: readonly QuestionConceptLink[],
+  isUnavailable: (error: unknown) => boolean,
   window?: { readonly purpose: string; readonly limit: number },
 ): Promise<{
   readonly attempts: readonly ConceptEvidenceRow[];
@@ -382,6 +383,7 @@ export function conceptForecastSignals(
     const fitStatus = readParameterFitStatus(estimate.fitStatus);
     return [{
       effectiveTick: view.effectiveTick, observedThrough: input.observedThrough, probability: estimate.probability,
+      interval: estimate.interval,
       ...(crossingAt ? { crossingAt } : {}), ...(estimate.bucket?.kcId ? { kcId: estimate.bucket.kcId } : {}),
       ...(fitStatus ? { fitStatus } : {}),
       paperQuestionIds: ref ? [`${ref.id}:${ref.rev}`] : [],

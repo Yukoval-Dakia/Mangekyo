@@ -12,6 +12,7 @@ export type ConceptMasteryBasisRef = { readonly id: FactId; readonly rev: Revisi
 
 export type ConceptMasteryView = {
   readonly masteryCrossingAt?: string;
+  readonly masteryInterval?: readonly [number, number];
   readonly fitStatus?: ParameterFitStatus;
   readonly status: ConceptMasteryStatus; readonly retrievability: number | null; readonly independentCount: number;
   readonly correctionCount?: number; readonly lastCorrectionAt?: string;
@@ -28,6 +29,7 @@ export type ConceptAttemptEvidence = {
 };
 
 export type ConceptForecastSignal = {
+  readonly interval?: readonly [number, number];
   readonly conceptId: FactId; readonly effectiveTick: Tick; readonly observedThrough: Tick;
   readonly probability: number; readonly crossingAt?: string; readonly basisRefs: readonly ConceptMasteryBasisRef[];
   readonly fitStatus?: ParameterFitStatus;
@@ -120,7 +122,8 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
     }
 
     const latest = independent.at(-1)!;
-    const observedThrough = independent.reduce((max, row) => (BigInt(row.recordedTick) > BigInt(max) ? row.recordedTick : max), latest.recordedTick);
+    const observedThrough = independent.reduce((max, row) => (BigInt(row.recordedTick) > BigInt(max) ? row.recordedTick : max),
+      latest.recordedTick);
     const usableForecast = (forecastsByConcept.get(conceptId) ?? [])
       .filter(s => Number.isFinite(s.probability) && s.probability >= 0 && s.probability <= 1 &&
         BigInt(s.observedThrough) >= BigInt(observedThrough) && (s.crossingAt === undefined || Date.parse(s.crossingAt) >= now))
@@ -141,7 +144,7 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
     const hasMisconception = Boolean(input.activeMisconceptionConceptIds?.has(conceptId));
     const canonical = classifyMasteryState({
       isWeak: eventKcIsWeak(latest, conceptId, MASTERY_CROSSING_PROBABILITY) || hasMisconception,
-      retrievability: usableForecast?.probability ?? null,
+      retrievability, interval: usableForecast?.interval,
       crossingAt: usableForecast?.crossingAt,
       nowMs: now,
       elapsedDays: Math.max(0, (now - Date.parse(latest.occurredAt)) / DAY_MS),
@@ -153,6 +156,7 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
     });
     result.set(conceptId, {
       status: corrected.status, retrievability, independentCount: independent.length,
+      ...(usableForecast?.interval ? { masteryInterval: usableForecast.interval } : {}),
       ...(usableForecast?.crossingAt ? { masteryCrossingAt: usableForecast.crossingAt } : {}),
       ...(usableForecast?.fitStatus ? { fitStatus: usableForecast.fitStatus } : {}),
       ...(corrected.correctionCount > 0 ? { correctionCount: corrected.correctionCount } : {}),
@@ -261,6 +265,7 @@ export function projectCalibrationSummary(reconciliations: readonly CalibrationI
 export function extractConceptForecastSignals(
   forecasts: readonly {
     readonly effectiveTick: Tick; readonly observedThrough: Tick; readonly probability: number;
+    readonly interval?: readonly [number, number];
     readonly crossingAt?: string; readonly kcId?: string; readonly fitStatus?: ParameterFitStatus;
     readonly paperQuestionIds: readonly string[]; readonly basisRefs: readonly ConceptMasteryBasisRef[];
   }[],
@@ -276,6 +281,7 @@ export function extractConceptForecastSignals(
       signals.push({
         conceptId, effectiveTick: row.effectiveTick, observedThrough: row.observedThrough,
         probability: row.probability, ...(row.crossingAt ? { crossingAt: row.crossingAt } : {}), basisRefs: row.basisRefs,
+        ...(row.interval ? { interval: row.interval } : {}),
         ...(row.fitStatus ? { fitStatus: row.fitStatus } : {}),
       });
     }

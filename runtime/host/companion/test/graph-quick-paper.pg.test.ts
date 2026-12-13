@@ -190,7 +190,7 @@ studioPgTest('closes quick-paper attempts into live graph mastery and keeps S11 
         attemptId, questionId: itemId, requestId: 'mastery-rubric', verdict: 'correct', feedback: '正确', evidence: ['2'],
       });
       expect((await api('GET', '/api/knowledge/graph')).body.nodes).toMatchObject([{
-        id: id('concept'), mastery: { status: 'steady', retrievability: expect.any(Number), independentCount: 1 }
+        id: id('concept'), mastery: { status: 'fading', retrievability: expect.any(Number), independentCount: 1 }
       }]);
       const hidden = await api('POST', `/api/knowledge/graph/${id('concept')}/quick-paper`, { requestId: 'hidden-paper' });
       const hiddenId = String(hidden.body.paperId);

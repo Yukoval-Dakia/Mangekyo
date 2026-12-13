@@ -221,7 +221,7 @@ async function readOverviewForecasts(
       const fitStatus = readParameterFitStatus(est.fitStatus);
       forecasts.set(kcId, {
         beliefState: 'observed', priorBelief: null, retrievability: est.probability,
-        stabilityDays: num(est.stabilityDays),
+        stabilityDays: num(est.stabilityDays), masteryInterval: est.interval,
         crossingAt: masteryCrossing(est.crossingAt, est.controlState?.r_mrr) ?? null,
         ...(fitStatus ? { fitStatus } : {}),
       });
@@ -337,6 +337,7 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
     const { retrievability = null, stabilityDays = null, crossingAt = null } = fc ?? {};
     const status = retrievability === null ? 'unknown' : toConceptMasteryStatus(classifyMasteryState({
       isWeak: st?.latestOutcome === 'incorrect', retrievability, nowMs, crossingAt: crossingAt ?? undefined,
+      interval: fc?.masteryInterval,
     }));
     const { title = id, entityKind = 'concept' } = concepts.get(id) ?? {};
     const mastery = { title, status, retrievability, stabilityDays, crossingAt };

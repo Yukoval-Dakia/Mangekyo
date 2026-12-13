@@ -71,25 +71,40 @@ type ExamDate = { readonly date: string; readonly ref: string; readonly priority
 const PHASE_META: Readonly<Record<CampaignPhase, { label: string; description: string; policy: CampaignStateView['policy'] }>> = {
   steady: {
     label: '日常稳步', description: '按当前节奏推进，保留适量新内容与巩固练习。',
-    policy: { maxNewLoad: 'normal', focusKinds: ['review', 'practice', 'lesson'], suppressHeavyNewTasks: false, prioritizeCheatsheetAndArchetypes: false },
+    policy: {
+      maxNewLoad: 'normal', focusKinds: ['review', 'practice', 'lesson'],
+      suppressHeavyNewTasks: false, prioritizeCheatsheetAndArchetypes: false,
+    },
   },
   sprint: {
     label: '考前聚焦', description: '距考 4–14 天：收敛新内容，主攻高频失分点、母题与错题回炉。',
-    policy: { maxNewLoad: 'restricted', focusKinds: ['archetype', 'first-aid', 'timed'], suppressHeavyNewTasks: false, prioritizeCheatsheetAndArchetypes: true },
+    policy: {
+      maxNewLoad: 'restricted', focusKinds: ['archetype', 'first-aid', 'timed'],
+      suppressHeavyNewTasks: false, prioritizeCheatsheetAndArchetypes: true,
+    },
   },
   decompress: {
     label: '考后复盘减压', description: '先复盘预料内与意外失分，暂缓高负荷新任务，恢复稳定节奏。',
-    policy: { maxNewLoad: 'paused', focusKinds: ['recovery', 'review', 'reflection'], suppressHeavyNewTasks: true, prioritizeCheatsheetAndArchetypes: false },
+    policy: {
+      maxNewLoad: 'paused', focusKinds: ['recovery', 'review', 'reflection'],
+      suppressHeavyNewTasks: true, prioritizeCheatsheetAndArchetypes: false,
+    },
   },
 };
 const TAPER_META = {
   taper: {
     label: '考前减量', description: '考前 72 小时减量：只做短平快保分回看，暂停推新课。',
-    policy: { maxNewLoad: 'paused' as const, focusKinds: ['first-aid', 'review'], suppressHeavyNewTasks: true, prioritizeCheatsheetAndArchetypes: true },
+    policy: {
+      maxNewLoad: 'paused' as const, focusKinds: ['first-aid', 'review'],
+      suppressHeavyNewTasks: true, prioritizeCheatsheetAndArchetypes: true,
+    },
   },
   quiet: {
     label: '考前安静夜', description: '考前 24 小时安静回看：只留真实错因防雷卡，安心休息。',
-    policy: { maxNewLoad: 'paused' as const, focusKinds: ['first-aid'], suppressHeavyNewTasks: true, prioritizeCheatsheetAndArchetypes: true },
+    policy: {
+      maxNewLoad: 'paused' as const, focusKinds: ['first-aid'],
+      suppressHeavyNewTasks: true, prioritizeCheatsheetAndArchetypes: true,
+    },
   },
 };
 const HEAVY_KINDS = new Set(['exam', 'simulation', 'mock', 'timed', 'lesson', 'practice', 'drill']);
@@ -131,7 +146,7 @@ export function campaignWindow(
   const saved = input.rules?.findLast(r => r.kind === 'campaign')?.campaign;
   const recovering = daysSinceExam !== null && daysSinceExam >= 1 && daysSinceExam <= windowDays(input.decompressWindowDays, 2);
   const stale = (daysToExam !== null && daysToExam <= 3 && saved === 'steady') ||
-    (daysToExam === null && recovering && saved === 'sprint');
+    (daysToExam === null && daysSinceExam !== null && saved === 'sprint');
   if (saved && !stale) return { phase: phaseOf(saved), source: 'rule' };
   if (daysToExam !== null && daysToExam <= windowDays(input.sprintWindowDays, 14)) return { phase: 'sprint', source: 'deadline' };
   return recovering ? { phase: 'decompress', source: 'deadline' } : { phase: 'steady', source: 'default' };
