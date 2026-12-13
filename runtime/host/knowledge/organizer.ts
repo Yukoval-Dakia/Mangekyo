@@ -5,10 +5,11 @@ import { learningToolError } from '@mangekyo/teaching/tool-error';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import {
   gatherSnapshot, readCommandProposals, readFactCollection, readRecordedCommand, readValueRevisions,
-  commandId, createBusScope, factId, FactReadDeniedError, isFactNotFound, isFactReadDenied, isFactUnavailable, listFactsStatus,
-  mapKernelError, readable, readFactCommandBirth, stableId, type CommandHooks, type Db, type FactSnapshot, type Json,
-  type LoadedModule, type ReadTransaction, type Revision,
+  commandId, createBusScope, createCommandReadContext, factId, FactReadDeniedError, isFactNotFound, isFactReadDenied,
+  isFactUnavailable, listFactsStatus, mapKernelError, readable, readFactCommandBirth, stableId,
+  type CommandHooks, type Db, type FactSnapshot, type Json, type LoadedModule, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
+import { openMountedWorkbookItems, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { readGoal, readTasks } from '@mangekyo/module-activity/views/learning-overview';
 import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
@@ -395,6 +396,7 @@ export function openOrganizer(
 
     async function projectCandidates(
       read: GatherContext['read'], gatheredRules: PlanRule[], flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>,
+      snapshotTick: Tick,
     ) {
       if (paused) return [];
       const storageRead = host.read(tx, storagePurpose);
@@ -409,6 +411,7 @@ export function openOrganizer(
         visibleIntakeRepractice(pendingFacts, read),
       ]);
       if (!offline) {
+        const readMountedItem = openMountedWorkbookItems(tx, createCommandReadContext(tx, storagePurpose));
         for (const fact of attemptsById.values()) {
           const submittedAt = factSubmittedAt(fact.value);
           const attempt = submittedAt === undefined ? undefined : tryOr(() => workbookAttempt(fact.value));
@@ -417,6 +420,8 @@ export function openOrganizer(
           const attemptAssessments = assessments.get(fact.ref.id) ?? [];
           const appeals = await readWorkbookAppealGrades(storageRead, attempt.paperId, fact.ref, questions).catch(() => undefined);
           const paper = paperById.get(attempt.paperId);
+          const birth = await readActivitySubmissionBirth(tx, fact.ref, workbookAttemptType).catch(() => undefined);
+          const cutoff = birth?.tick ?? snapshotTick;
           const formal = paper && attempt.paperRev !== undefined && questions.some(q => q.kind === 'bank')
             ? await readSavedWorkbookAssessment(
               tx, { id: paper.ref.id, rev: attempt.paperRev }, fact, paper,
@@ -445,6 +450,16 @@ export function openOrganizer(
               : undefined;
             const outcome = rubricResult ?? fbResult;
             if (outcome !== 'correct' && outcome !== 'partial' && outcome !== 'incorrect') continue;
+            const helpItem = outcome === 'correct'
+              ? await readMountedItem(
+                { learner: tx.learner, id: fact.ref.id, rev: fact.ref.rev },
+                { id: factId(attempt.paperId), rev: attempt.paperRev ?? paper?.ref.rev ?? (1 as Revision) },
+                question.id,
+                cutoff,
+              ).catch(() => undefined)
+              : undefined;
+            const nonIndependent =
+              (question.kind === 'exact' && question.selfCheck) || helpItem?.process.exposure.kind === 'exposed';
             const itemMs = pacingByItem.get(question.id);
             const itemMinutes = itemMs !== undefined && itemMs > 0 ? itemMs / 60_000 : (multi ? undefined : totalMinutes);
             const baseTrace: FirstWeekTrace = {
@@ -454,7 +469,7 @@ export function openOrganizer(
               ...(question.conceptIds?.[0] ? { conceptId: question.conceptIds[0] } : {}),
               outcome,
               format: 'practice',
-              ...(question.kind === 'exact' && question.selfCheck ? { independent: false } : {}),
+              ...(nonIndependent ? { independent: false } : {}),
               purpose: fact.purpose,
               href: `/papers/${attempt.paperId}?from=/today&attempt=${fact.ref.id}&item=${question.id}`,
             };
@@ -535,7 +550,7 @@ export function openOrganizer(
         gatheredRules, goal ? [goal] : [], graphSources,
       );
 
-      const todayCandidates = await projectCandidates(read, gatheredRules, flowSnap);
+      const todayCandidates = await projectCandidates(read, gatheredRules, flowSnap, snapshotTick);
       const useBuiltinPacks = (
         params.get('debugPack') === '1' ||
         process.env.MANGEKYO_DEBUG_OFFLINE_PACK === '1' ||
