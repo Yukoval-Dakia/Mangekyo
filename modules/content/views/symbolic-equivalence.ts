@@ -5,14 +5,25 @@ import { fields, intInRange, record, text } from './parse.ts';
 
 export const symbolicEquivalenceEvaluator = { id: 'symbolic-equivalence', version: '1' } as const;
 
-const bases = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53];
-function radicalInverse(index: number, base: number) {
-  let fraction = 0;
-  for (let scale = 1 / base; index > 0; scale /= base) {
-    fraction += (index % base) * scale;
-    index = Math.floor(index / base);
+const MAX_VARIABLES = 16;
+
+function hashUint32(seed: number): number {
+  let state = seed >>> 0;
+  state = Math.imul(state ^ (state >>> 16), 0x85ebca6b) >>> 0;
+  state = Math.imul(state ^ (state >>> 13), 0xc2b2ae35) >>> 0;
+  return (state ^ (state >>> 16)) >>> 0;
+}
+
+function variableSamples(count: number, dimension: number): readonly number[] {
+  const strata = Array.from({ length: count }, (_, i) => i);
+  for (let i = count - 1; i > 0; i--) {
+    const swap = hashUint32(Math.imul(dimension + 1, 0x9e3779b1) ^ Math.imul(i + 1, 0x7f4a7c15)) % (i + 1);
+    [strata[i], strata[swap]] = [strata[swap]!, strata[i]!];
   }
-  return fraction;
+  return strata.map((stratum, i) => {
+    const u = hashUint32(Math.imul(dimension + 1, 0x517cc1b7) ^ Math.imul(i + 1, 0x27d4eb2d)) / 4_294_967_296;
+    return (stratum + 0.05 + 0.9 * u) / count;
+  });
 }
 
 function readRule(criterion: AssessmentCriterion, slots?: readonly AnswerSlot[]) {
@@ -20,7 +31,7 @@ function readRule(criterion: AssessmentCriterion, slots?: readonly AnswerSlot[])
   const params = record(criterion.parameters);
   fields(params, 'expected', 'variables', 'probeCount', 'tolerance', 'relativeTolerance', 'formalExpected', 'diagnosticRules');
   const variables = Object.entries(record(params.variables ?? {}));
-  if (variables.length > bases.length) throw new Error('符号变量超出预算。');
+  if (variables.length > MAX_VARIABLES) throw new Error('符号变量超出预算。');
   const bounds = variables.map(([name, range]) => [mathVariable(name), numericBounds(range)] as const);
   if (bounds.some(([, { min, max }]) => min === max)) throw new Error('探针区间须有非零宽度。');
   const names = bounds.map(([name]) => name);
@@ -30,9 +41,11 @@ function readRule(criterion: AssessmentCriterion, slots?: readonly AnswerSlot[])
   const expected = compileAssessmentMathExpr(text(params.expected, '参考表达式'), names);
   const formal = params.formalExpected === undefined ? undefined : text(params.formalExpected, '形式核验表达式');
   if (formal !== undefined) compileAssessmentMathExpr(formal, names);
-  const probes = Array.from({ length: names.length ? count : 1 }, (_, i) => {
+  const probeCount = names.length ? count : 1;
+  const coordinates = bounds.map((_, j) => variableSamples(probeCount, j));
+  const probes = Array.from({ length: probeCount }, (_, i) => {
     const vars = Object.fromEntries(bounds.map(([name, { min, max }], j) =>
-      [name, min + (max - min) * radicalInverse(i + 1, bases[j]!)],
+      [name, min + (max - min) * coordinates[j]![i]!],
     ));
     return { vars, expected: expected(vars) };
   }).filter(probe => Number.isFinite(probe.expected));

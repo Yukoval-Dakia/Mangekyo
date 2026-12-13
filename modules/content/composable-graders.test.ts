@@ -40,9 +40,22 @@ it('probes equivalent expressions, skips reference poles and isolates formal che
   expect(grade('2 + x')).toEqual({ state: 'scored', proportion: 1, formalMatch: false });
   expect(grade('x + 2')).toEqual({ state: 'scored', proportion: 1, formalMatch: true });
   expect(grade('1+x')).toEqual({ state: 'scored', proportion: 0, formalMatch: false });
-  expect(grade('x+2+0/(x-0.5)')).toMatchObject({ proportion: 0 });
+  expect(grade('x+2+0/max(0,x-1)')).toMatchObject({ proportion: 0 });
   expect(grade('unknown+2')).toMatchObject({ state: 'ungradable' });
   expect(grade(Array(129).fill('1').join('+'))).toMatchObject({ state: 'ungradable' });
+  const partialDomain = criterion(symbolicEquivalenceEvaluator, {
+    expected: 'sqrt(x-0.5)+1', variables: { x: { min: 0, max: 2 } },
+  });
+  expect(evaluateSymbolicEquivalence(partialDomain, [{ kind: 'text', value: '1+sqrt(x-0.5)' }]))
+    .toMatchObject({ state: 'scored', proportion: 1 });
+  const eightVars = Object.fromEntries(['a', 'b', 'c', 'd', 'f', 'g', 'h', 'k'].map(k => [k, { min: 0, max: 1 }]));
+  const highDim = criterion(symbolicEquivalenceEvaluator, { expected: 'h', variables: eightVars });
+  expect(evaluateSymbolicEquivalence(highDim, [{ kind: 'text', value: '19*k/17' }]))
+    .toMatchObject({ state: 'scored', proportion: 0 });
+  const fourVars = Object.fromEntries(['a', 'b', 'c', 'd'].map(k => [k, { min: 0, max: 1 }]));
+  const lowProbe = criterion(symbolicEquivalenceEvaluator, { expected: 'c', variables: fourVars, probeCount: 4 });
+  expect(evaluateSymbolicEquivalence(lowProbe, [{ kind: 'text', value: '7*d/5' }]))
+    .toMatchObject({ state: 'scored', proportion: 0 });
   const tooManyProbes = criterion(symbolicEquivalenceEvaluator, { expected: '1', probeCount: 17 });
   expect(evaluateSymbolicEquivalence(tooManyProbes, [{ kind: 'text', value: '1' }])).toMatchObject({ state: 'ungradable' });
 });
