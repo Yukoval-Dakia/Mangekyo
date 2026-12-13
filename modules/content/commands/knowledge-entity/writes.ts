@@ -1,13 +1,14 @@
 import type { CommandContext, FactWrite, ReadContext } from '@mangekyo/kernel';
-import type { parseKnowledgeAliasInput, parseKnowledgeRestoreInput } from '../../views/knowledge-entity-writes.ts';
+import type { parseKnowledgeAliasInput, parseKnowledgeRestoreInput } from './input.ts';
 import { assetType, parseAsset } from '../../views/asset-contract.ts';
-import type { parseCreateKnowledgeEntity, parseMergeKnowledgeEntity } from '../../views/graph-evolution.ts';
-import { edgePurposes, readKnowledgeUse } from '../../views/knowledge-edge.ts';
+import type { parseCreateKnowledgeEntity, parseMergeKnowledgeEntity } from '../../facts/knowledge-entity/proposal.ts';
+import { readKnowledgeUse } from '../../views/knowledge-edge.ts';
 import {
   knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName,
   type KnowledgeEntityKind,
 } from '../../views/knowledge-entity.ts';
 import { hasPurpose, record, text } from '../../views/parse.ts';
+import { edgePurposes } from '../knowledge-edge/purposes.ts';
 
 export async function createKnowledgeEntity(
   ctx: CommandContext,

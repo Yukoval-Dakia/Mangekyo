@@ -1,5 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { externalSourceTarget, readExternalSourceTarget, revokeExternalSourceCommand } from '../views/external-source.ts';
+import { externalSourceTarget, revokeExternalSourceCommand } from '../views/external-source.ts';
+import { readExternalSourceTarget } from './external/admission.ts';
 
 export default defineCommand({
   type: revokeExternalSourceCommand,

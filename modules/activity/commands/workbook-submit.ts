@@ -1,19 +1,19 @@
 import { defineCommand, factId, type Revision } from '@mangekyo/kernel';
-import { storagePurpose } from '../views/library-values.ts';
 import { resolveWorkbookPreSubmitRevised } from '../views/pre-submit-revision.ts';
 import { frozenWorkbookSubmission } from '../views/question-assessment.ts';
 import {
-  closedPosttest, issuedPosttestPaper, posttestIssuance, posttestIssuanceType, posttestSubmissionType, retentionTeachingPurpose,
+  closedPosttest, issuedPosttestPaper, posttestIssuance, posttestIssuanceType, posttestSubmissionType,
 } from '../views/retention-posttest.ts';
 import { practiceCustodyId, readPracticeCustody } from '../views/sealed-practice.ts';
 import { creation, object } from '../views/study-values.ts';
-import { authorizeWorkbookSubmissionAttachments } from '../views/workbook-attachments.ts';
 import { readFrozenWorkbookBank } from '../views/workbook-bank.ts';
 import {
   checkWorkbookPacingItems, gradeWorkbook, sameWorkbookJson, submitWorkbookAttemptCommand,
-  workbookAssessmentPurpose, workbookAttemptRequest, workbookAttemptType, workbookGradingVersion,
+  workbookAttemptRequest, workbookAttemptType, workbookGradingVersion,
   workbookPaper, workbookPaperType, WorkbookRevisionMismatch, workbookRubricGradingVersion,
 } from '../views/workbook-values.ts';
+import { workbookPurposes } from './workbook/purposes.ts';
+import { authorizeWorkbookSubmissionAttachments } from './workbook/submission-attachments.ts';
 
 export default defineCommand({
   type: submitWorkbookAttemptCommand, destructive: false,
@@ -38,9 +38,11 @@ export default defineCommand({
     }
     await readFrozenWorkbookBank(ctx.read, paper);
     const graded = gradeWorkbook(paper, data.answers, data.questionAttachments);
-    const requiredPurposes = paper.assessmentRelease ? [storagePurpose, workbookAssessmentPurpose] : [storagePurpose];
-    const basis = await authorizeWorkbookSubmissionAttachments(ctx, fact.ref.id, data.questionAttachments, requiredPurposes);
-    if (paper.assessmentRelease) frozenWorkbookSubmission(paper.assessmentRelease, { id, rev: 1 as Revision }, graded.answers, data.questionAttachments);
+    const purposes = workbookPurposes(paper, controlled);
+    const basis = await authorizeWorkbookSubmissionAttachments(ctx, fact.ref.id, data.questionAttachments, purposes.attachments);
+    if (paper.assessmentRelease) {
+      frozenWorkbookSubmission(paper.assessmentRelease, { id, rev: 1 as Revision }, graded.answers, data.questionAttachments);
+    }
     const preSubmitRevised = await resolveWorkbookPreSubmitRevised(ctx.read, {
       paperId: fact.ref.id, paperRev: fact.ref.rev, paper, attemptId: id, data, gradedAnswers: graded.answers, sealed,
     });
@@ -58,7 +60,7 @@ export default defineCommand({
         ...(data.assessmentConsent === undefined ? {} : { assessmentConsent: data.assessmentConsent }),
         ...(preSubmitRevised ? { preSubmitRevised: true as const } : {}),
       },
-      purpose: controlled ? [storagePurpose, retentionTeachingPurpose] : requiredPurposes,
+      purpose: purposes.fact,
     }];
   },
 });

@@ -41,9 +41,17 @@ export function reviewAccess(tx: ReadTransaction): ReviewAccess {
   };
 }
 
-export const readWorksheetById = (tx: ReadTransaction, id: FactId) => whenAvailable(() => projectWorksheet(
-  reviewAccess(tx), id, async (...source) => (await worksheetPublication(tx, ...source)).factId,
-));
+export async function readWorksheetById(tx: ReadTransaction, id: FactId) {
+  const projection = await whenAvailable(() => projectWorksheet(
+    reviewAccess(tx), id, async (...source) => (await worksheetPublication(tx, ...source)).factId,
+  ));
+  if (!projection) return null;
+  const { fact, worksheet, source, retentionKey } = projection;
+  const href = retentionKey !== undefined
+    ? `/api/retention/${retentionKey}`
+    : `/api/papers/${source!.paperId}/attempts/${worksheet.source.attemptId}/research/${id}/source`;
+  return { fact, worksheet: { ...worksheet, source: { ...worksheet.source, href } }, source };
+}
 
 export const readWorksheet = async (tx: ReadTransaction, attempt: FactSnapshot) =>
   attempt.purpose.includes(researchPurpose)

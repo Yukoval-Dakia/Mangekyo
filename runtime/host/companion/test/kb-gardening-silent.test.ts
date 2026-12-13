@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { factId } from '@mangekyo/kernel';
-import { openSilentGardening } from '../../knowledge/kb-gardening.ts';
+import { gardeningRoutePack, openSilentGardening } from '../../knowledge/kb-gardening.ts';
 
 const fixture = vi.hoisted(() => ({
   list: vi.fn(), dependencies: vi.fn(), effects: vi.fn(), write: vi.fn(), command: vi.fn(), reopen: vi.fn(),
@@ -10,28 +10,68 @@ vi.mock('@mangekyo/module-companion/views/gardening-inputs', () => ({
 }));
 vi.mock('@mangekyo/kernel/host-api', async importOriginal => ({
   ...await importOriginal<typeof import('@mangekyo/kernel/host-api')>(),
+  assertDeletionWatermark: async () => {}, listFactsStatus: async () => [{ type: 'capture.source' }],
   listEffectReceipts: fixture.effects, readEffectReceipt: async () => null, readLearnerClock: async () => 20,
   expireGardeningJournal: async () => 0, reclassifyRetrievalTiers: async () => ({}),
 }));
 vi.mock('../../core/external-source-host.ts', () => ({
   createExternalSourceReader: () => ({ reopen: fixture.reopen }),
+  createStudioExternalSourceGuard: () => ({
+    readScope: () => ({
+      read: async (probe: () => Promise<void>, write: () => Promise<unknown>) => {
+        await probe();
+        return write();
+      },
+    }),
+  }),
   externalSourceReadScope: () => ({ read: (_probe: unknown, run: () => unknown) => run() }),
 }));
 vi.mock('../../core/command-hooks.ts', () => ({ createStudioCommandHooks: () => ({}) }));
 vi.mock('../../core/session-effects.ts', () => ({ bindStudioSessionEffectWriter: () => fixture.write }));
-vi.mock('../../core/endpoint-kit.ts', () => ({ openStudioEndpointHost: () => ({ boundHandler: () => fixture.command }) }));
+vi.mock('../../core/identity.ts', async original => ({
+  ...await original<typeof import('../../core/identity.ts')>(), studioHost: () => ({ boundHandler: () => fixture.command }),
+}));
 
 const id = (n: number) => factId('01KFS4W4C000000000000000' + String(n).padStart(2, '0'));
 const row = { rev: 1, accessEpoch: '1', purpose: ['storage'], retracted: false, sticky: false, changedTick: '1' };
-const gardening = () => openSilentGardening({} as never, {
+const deps = {
   carePause: { paused: async () => false }, content: {} as never, companion: {} as never, learner: {} as never,
   masterySnapshot: async () => ({ mastery: new Map(), attempts: [] }),
-});
+};
+const gardening = () => openSilentGardening({} as never, deps);
 
 beforeEach(() => {
   vi.clearAllMocks();
   fixture.dependencies.mockResolvedValue({ rows: [] });
   fixture.command.mockResolvedValue({ state: 'done' });
+});
+
+it('园艺按批次动作记账，每轮重验同一外部依据，重复动作返回原冲突码', async () => {
+  const offline = vi.fn();
+  gardeningRoutePack({} as never, deps)({ get: vi.fn(), offline } as never);
+  const act = offline.mock.calls.find(([path]) => path === '/api/kb/gardening/actions')![1];
+  const ref = { id: id(9), rev: 1, accessEpoch: '1' };
+  const data = { kind: 'targets_concept', from: { sourceUse: { id: id(1) } }, to: { sourceUse: { id: id(2) } } };
+  const edge = { ...row, type: 'content.knowledgeEdge', data };
+  fixture.list.mockResolvedValue({ rows: [
+    { ...row, id: id(1), type: 'content.asset', data: { kind: 'question', basis: [ref, ref] } },
+    { ...row, id: id(2), type: 'content.asset', data: { kind: 'concept' } },
+    { ...edge, id: id(3), data: { ...data, verification: {} } },
+    { ...edge, id: id(4) }, { ...edge, id: id(5) },
+  ] });
+  fixture.effects.mockResolvedValue([]);
+  const items = [4, 5].map(n => ({ action: 'apply_green', actionId: 'green:supersede_edge:' + id(n) }));
+  const requestId = 'gardening-batch-1';
+  const input = { requestId, batch: true, action: 'apply_green', proposals: items.map(item => ({ ...item, action: 'dismiss' })) };
+  await expect(act(input, '0')).resolves.toEqual({ status: 'ok', processed: 2 });
+  expect(fixture.command.mock.calls.map(([command]) => command.input.id)).toEqual([id(4), id(5)]);
+  expect(fixture.reopen).toHaveBeenCalledTimes(3);
+  expect(fixture.reopen).toHaveBeenCalledWith({ ...ref, mode: 'pinned', type: 'capture.source' });
+  expect(fixture.write).toHaveBeenLastCalledWith('action:' + requestId, 'kb-gardening-action', { batch: true, items }, {
+    status: 'ok', processed: 2,
+  });
+  await expect(act({ ...input, requestId: 'gardening-batch-2', proposals: [items[0], items[0]] }, '0'))
+    .rejects.toMatchObject({ status: 409, responseCode: 'duplicate_batch_item' });
 });
 
 it('静默整理排除已撤销目标，预算只取前十二条，每次执行前重读并拒绝新置顶边', async () => {

@@ -1,12 +1,15 @@
-import { factId, FactNotFoundError, type CommandContext, type FactId, type FactSnapshot, type FactWrite, type Revision } from '@mangekyo/kernel';
+import { factId, type FactId } from '@mangekyo/kernel';
 import materialFact from '@mangekyo/module-content/facts/material';
-import { assertUnique, captureChoice, captureInt, captureObject as object, captureRecord, captureRev, compact, opt, sanitizeText, sha256 } from './parse.ts';
+import { assertUnique, captureChoice, captureInt, captureObject as object, captureRev, compact, opt, sanitizeText, sha256 } from './parse.ts';
 import { sourceEnvelope, type SourceEnvelope } from './source.ts';
-import { paperProcessPages, type PaperProcessPage } from './paper-process.ts';
+import type { PaperProcessPage } from './paper-process.ts';
 import { paperRunReview } from './paper-process-review.ts';
 import {
-  renderStructuredPaperMarkdown, structuredPaperToDrafts, validateStructuredPaperDrafts,
-  visionOcrSupports, visionPaperDraftsVersion,
+  buildDrafts, emptyPageExtraction, extractionMethods, extractionStages, extractionStatuses, failedPageExtraction, intakeExtraction,
+  intakeLimits, pageExtractionStatuses, photoPages, text,
+} from '../facts/intake/extraction.ts';
+import {
+  renderStructuredPaperMarkdown, structuredPaperToDrafts, visionOcrSupports,
   type StructuredPaperDraftQuestion, type StructuredPaperDrafts, type StructuredPaperOcr,
 } from './vision-paper-ocr.ts';
 
@@ -34,9 +37,9 @@ export const retryVisionIntakeCommand = 'activity.retryVisionIntake';
 export const appendIntakePagesCommand = 'activity.appendIntakePages';
 
 export const materialTextLimit = 4000;
-export const intakeTextLimit = 2_000_000;
+export const intakeTextLimit = intakeLimits.text;
 export const intakeFileLimit = 25 * 1024 * 1024;
-export const maxIntakePhotoPages = 6;
+export const maxIntakePhotoPages = intakeLimits.photos;
 export const intakeMultiPageBodyLimit = 60 * 1024 * 1024;
 
 export class IntakeLearningConflict extends Error {}
@@ -50,16 +53,7 @@ const intakeMediaTypes = [
 ] as const;
 type IntakeMediaType = (typeof intakeMediaTypes)[number];
 
-const intakeFailureText = '这份原件已保存，但未能自动抽取文字。请打开材料详情下载原件，或在这里手动补充文字。';
-const intakePendingText = '原件已保存，正在由 MinerU 云识别。';
-const intakeVisionPendingText = '原件已保存，正在由视觉模型识别公式与手写内容。';
-
-const extractionStatuses = ['ok', 'partial', 'failed', 'corrected', 'pending'] as const;
-const extractionMethods = ['pdfkit', 'vision', 'pdfkit+vision', 'utf8', 'learner', 'mineru', 'vision_llm', 'vision_fallback'] as const;
-const extractionStages = ['queued', 'extracting', 'ready', 'fallback', 'failed'] as const;
-const pageExtractionStatuses = ['pending', 'ready', 'fallback', 'failed'] as const;
 const emptyExtraction = { text: '', error: null, warnings: [], pages: null, truncated: false, characterCount: 0 } as const;
-const emptyPageExtraction = { text: '', error: null, warnings: [], questionCount: 0 } as const;
 
 type IntakeExtractionStatus = (typeof extractionStatuses)[number];
 type IntakeExtractionMethod = (typeof extractionMethods)[number];
@@ -131,14 +125,6 @@ export function intakeRetention(purposePreset: IntakePurposePreset, expiresAt: u
   return { purposePreset, expiresAt: new Date(expiry).toISOString() };
 }
 
-function text(input: unknown, label: string, limit = 1_000, allowEmpty = false): string {
-  if (typeof input !== 'string') throw new Error(`${label}必须是文本。`);
-  if (!input.isWellFormed() || input.includes('\u0000')) throw new Error(`${label}包含无效字符。`);
-  if (!allowEmpty && !input.trim()) throw new Error(`${label}不能为空。`);
-  if (input.length > limit) throw new Error(`${label}超过 ${limit} 字。`);
-  return input;
-}
-
 function parseIntakeTarget(row: Record<string, unknown>, includeMaterialRev = false) {
   return compact({
     materialId: factId(text(row.materialId, '材料标识', 26)),
@@ -180,8 +166,6 @@ export function retryableVisionPages(document: IntakeDocument): readonly number[
   }
   return [];
 }
-
-export const canRetryVisionExtraction = (document: IntakeDocument): boolean => retryableVisionPages(document).length > 0;
 
 export function archivedIntake(input: unknown): IntakeDocument & { readonly envelope: SourceEnvelope } {
   const document = intakeDocument(input);
@@ -239,71 +223,6 @@ export function intakeOriginal(input: unknown): IntakeOriginal {
 export const pendingPageExtraction = (page: number): IntakePageExtraction =>
   ({ ...emptyPageExtraction, page, status: 'pending', method: 'vision_llm' });
 
-const failedPageExtraction = (page: number, method: 'vision_llm' | 'vision_fallback', error: string): IntakePageExtraction =>
-  ({ ...emptyPageExtraction, page, status: 'failed', method, error });
-
-const buildDrafts = (paperTitle: string | null, subject: string | null, questions: readonly StructuredPaperDraftQuestion[]): StructuredPaperDrafts =>
-  validateStructuredPaperDrafts({
-    version: visionPaperDraftsVersion, confirmationRequired: true, paperTitle, subject, questions,
-    pendingConfirmationCount: questions.length > 0 ? questions.length : 1,
-  });
-
-export function preserveReadyDrafts(
-  drafts: StructuredPaperDrafts | undefined, readyPages: ReadonlySet<number>, defaultPageOne = false,
-): StructuredPaperDrafts | undefined {
-  if (!drafts || readyPages.size === 0) return undefined;
-  const kept = drafts.questions
-    .map(question => (defaultPageOne ? { ...question, pageNumber: question.pageNumber ?? 1 } : question))
-    .filter(question => question.pageNumber !== undefined && readyPages.has(question.pageNumber))
-    .map((question, index) => ({ ...question, index: index + 1 }));
-  return kept.length > 0 ? buildDrafts(drafts.paperTitle, drafts.subject, kept) : undefined;
-}
-
-function parseExtractionBody(
-  value: Record<string, unknown>, label: string, awaitingText: boolean, isFailed: boolean,
-  msgs: { readonly hasBody: string; readonly noErr: string; readonly needErr: string },
-) {
-  if (!Array.isArray(value.warnings) || value.warnings.length > 8) throw new Error(`${label}提示无效。`);
-  const warnings = value.warnings.map(item => text(item, `${label}提示`, 500, true));
-  const bodyText = text(value.text, `${label}文字`, intakeTextLimit, awaitingText);
-  if (awaitingText && bodyText.length !== 0) throw new Error(msgs.hasBody);
-  const error = value.error === null ? null : text(value.error, `${label}错误`, 1_000, true);
-  if (isFailed && (error === null || !error.trim())) throw new Error(msgs.needErr);
-  if (!isFailed && error !== null) throw new Error(msgs.noErr);
-  return { text: bodyText, error, warnings };
-}
-
-function intakePageExtraction(input: unknown): IntakePageExtraction {
-  const value = object(input);
-  const page = captureInt(value.page, 1, maxIntakePhotoPages, '分页识别页码');
-  const status = captureChoice(value.status, pageExtractionStatuses, '分页识别状态无效。');
-  const method = captureChoice(value.method, ['vision_llm', 'vision_fallback'] as const, '分页识别方式无效。');
-  const body = parseExtractionBody(value, '分页识别', status === 'pending' || status === 'failed', status === 'failed', {
-    hasBody: '未完成或失败页面不能保存正文。', needErr: '失败页面必须说明原因。', noErr: '非失败页面不能附带错误。',
-  });
-  return compact({
-    page, status, method, ...body, questionCount: captureInt(value.questionCount, 0, 120, '分页题目数量'),
-    paperTitle: opt(value.paperTitle, raw => (raw === null ? null : text(raw, '分页标题', 240, true))),
-    subject: opt(value.subject, raw => (raw === null ? null : text(raw, '分页科目', 40, true))),
-  });
-}
-
-function photoPages(input: unknown, message: string, limit = maxIntakePhotoPages): readonly unknown[] {
-  if (!Array.isArray(input) || !input.length || input.length > limit) throw new Error(message);
-  return input;
-}
-
-function validatePageExtractions(input: unknown, status: IntakeExtractionStatus, pages: number | null): readonly IntakePageExtraction[] | undefined {
-  if (input === undefined) return undefined;
-  const items = photoPages(input, '分页识别记录数量无效。').map(intakePageExtraction);
-  if (items.some((item, index) => item.page !== index + 1)) throw new Error('分页识别页码必须从 1 起连续递增。');
-  const pending = items.some(item => item.status === 'pending');
-  if (status === 'pending' && !pending) throw new Error('待识别多页记录至少需要一个待识别页面。');
-  if (status !== 'pending' && pending) throw new Error('已完成记录不能包含待识别页面。');
-  if (pages !== null && pages !== items.length) throw new Error('分页识别页数与总页数不匹配。');
-  return items;
-}
-
 const failedExtraction = (
   method: IntakeExtractionMethod, error: string, extra?: Partial<Pick<IntakeExtraction, 'pages' | 'stage' | 'pageExtractions'>>,
 ): IntakeExtraction => ({ ...emptyExtraction, status: 'failed', method, error, ...extra });
@@ -327,38 +246,6 @@ export const pendingMineruExtraction = (): IntakeExtraction => ({ ...emptyExtrac
 export const failedMineruExtraction = (error: string): IntakeExtraction => failedExtraction('mineru', sanitizeText(error, 1_000) || 'MinerU 识别失败。');
 export const completeMineruExtraction = (raw: string, pages: number | null): IntakeExtraction =>
   buildTextExtraction('mineru', raw, pages, [], () => failedMineruExtraction('MinerU 没有返回可用正文。'));
-
-function intakeExtraction(input: unknown): IntakeExtraction {
-  const value = object(input);
-  const status = captureChoice(value.status, extractionStatuses, '抽取状态无效。');
-  const method = captureChoice(value.method, extractionMethods, '抽取方式无效。');
-  const body = parseExtractionBody(value, '抽取', status === 'failed' || status === 'pending', status === 'failed', {
-    hasBody: '尚无抽取结果时不能保存正文。', needErr: '失败状态必须说明原因。',
-    noErr: status === 'partial' ? '部分成功状态不能用错误掩盖。' : '成功状态不能有抽取错误。',
-  });
-  const pages = value.pages === null ? null : captureInt(value.pages, 0, 1_000, '页数');
-  const stage = opt(value.stage, raw => captureChoice(raw, extractionStages, '抽取阶段无效。'));
-  const drafts = opt(value.drafts, validateStructuredPaperDrafts);
-  const pageExtractions = validatePageExtractions(value.pageExtractions, status, pages);
-  const paperProcess = opt(value.paperProcess, paperProcessPages);
-  if (status === 'pending' && ((method !== 'mineru' && method !== 'vision_llm') || pages !== null || value.truncated !== false)) {
-    throw new Error('待识别结果格式无效。');
-  }
-  if (status === 'pending' && stage !== undefined && stage !== 'queued' && stage !== 'extracting') throw new Error('待识别结果阶段无效。');
-  if (typeof value.truncated !== 'boolean') throw new Error('抽取截断标记无效。');
-  if (value.characterCount !== body.text.length) throw new Error('抽取字数与文字不匹配。');
-  if (drafts) {
-    const preserved = status === 'pending' && method === 'vision_llm' && pageExtractions?.some(item => item.status === 'ready');
-    const completedVision = status !== 'pending' && status !== 'failed' && (method === 'vision_llm' || method === 'vision_fallback');
-    if (!preserved && !completedVision && !(status === 'corrected' && method === 'learner')) {
-      throw new Error('切题草案只能附在成功的视觉识别结果上。');
-    }
-    if (preserved && drafts.questions.some(q => q.pageNumber === undefined || pageExtractions?.[q.pageNumber - 1]?.status !== 'ready')) {
-      throw new Error('保留的切题草案只能归属已完成页面。');
-    }
-  }
-  return compact({ status, method, ...body, pages, truncated: value.truncated, characterCount: body.text.length, stage, drafts, pageExtractions, paperProcess });
-}
 
 export function intakeDocument(input: unknown): IntakeDocument {
   const value = object(input);
@@ -415,46 +302,6 @@ export function intakeDocument(input: unknown): IntakeDocument {
   return document;
 }
 
-function materialPreview(body: string): string {
-  if (body.length <= materialTextLimit) return body;
-  for (let prefixLength = materialTextLimit; prefixLength >= 0; prefixLength -= 1) {
-    const suffix = `\n\n…（全文共 ${body.length} 字；材料卡片只显示前 ${prefixLength} 字，完整抽取与原件见材料详情。）`;
-    if (prefixLength + suffix.length > materialTextLimit) continue;
-    const prefix = body.slice(0, prefixLength);
-    if (prefix.isWellFormed()) return prefix + suffix;
-  }
-  return body.slice(0, materialTextLimit).toWellFormed();
-}
-
-function intakePreview(extraction: IntakeExtraction): string {
-  if (extraction.status === 'pending') return extraction.method === 'vision_llm' ? intakeVisionPendingText : intakePendingText;
-  if (extraction.status === 'failed') return extraction.error === retainedWithoutExtraction.error ? retainedWithoutExtraction.error! : intakeFailureText;
-  const learnerAnswers: string[] = [];
-  for (const question of extraction.drafts?.questions ?? []) {
-    const label = `${question.pageNumber === undefined ? '' : `第 ${question.pageNumber} 页 · `}第 ${question.questionNumber} 题`;
-    if (question.studentAnswer.learnerCorrected) learnerAnswers.push(`- ${label}：${question.studentAnswer.text ?? '未作答'}`);
-    for (const part of question.parts ?? []) {
-      if (part.studentAnswer?.learnerCorrected) learnerAnswers.push(`- ${label} ${part.label}：${part.studentAnswer.text ?? '未作答'}`);
-    }
-  }
-  const heading = extraction.status === 'corrected' ? '本人更正的正文' : '机器识别原文';
-  const display = learnerAnswers.length === 0
-    ? extraction.text
-    : `${['## 本人更正的原答', ...learnerAnswers].join('\n\n')}\n\n## ${heading}\n\n${extraction.text}`.slice(0, intakeTextLimit).toWellFormed();
-  return materialPreview(display);
-}
-
-export function correctIntakeExtractionText(extraction: IntakeExtraction, text: string): IntakeExtraction {
-  const warning = '这段文字由你手动填写或更正。';
-  return compact({
-    ...extraction, status: 'corrected' as const, method: 'learner' as const, text, error: null,
-    warnings: [warning], truncated: false, characterCount: text.length,
-    stage: extraction.status === 'pending' ? 'ready' as const : extraction.stage,
-    pageExtractions: extraction.pageExtractions?.map(page => page.status === 'pending'
-      ? failedPageExtraction(page.page, page.method, '已保存更正正文，停止本页自动识别。') : page),
-  });
-}
-
 export function pendingVisionExtraction(
   stage: 'queued' | 'extracting' = 'queued',
   options?: {
@@ -503,18 +350,6 @@ export function fallbackVisionExtraction(local: MultiPageVisionLocalInput, fallb
     status: truncated ? 'partial' : local.status, method: 'vision_fallback', text: safeLocalText,
     error: null, warnings, pages: local.pages, truncated, characterCount: safeLocalText.length, stage: 'fallback',
   };
-}
-
-export function captureIntakeInput(input: unknown) {
-  const value = object(input);
-  const materialId = factId(text(value.materialId, '材料标识', 26));
-  const intakeId = factId(text(value.intakeId, '交入记录标识', 26));
-  const document = intakeDocument({ ...value, materialId });
-  if (document.purposePreset && intakePreset(document.purposePreset) !== 'learning' && document.requestedExtraction) {
-    throw new Error('所选用途不允许后台识别。');
-  }
-  const material = materialFact.schema.parse(compact({ title: document.title, text: intakePreview(document.extraction), savedAt: value.savedAt }));
-  return { materialId, intakeId, data: { material, document } };
 }
 
 export function correctIntakeInput(input: unknown): CorrectIntakeInput {
@@ -685,51 +520,4 @@ export function appendIntakePagesInput(input: unknown) {
   const pages = photoPages(value.pages, `单次续拍可追加 1 到 ${limit} 页照片。`, limit).map(intakeOriginal);
   if (pages.some(page => !visionOcrSupports(page.mediaType))) throw new Error('续拍加页仅支持照片文件。');
   return { ...target, pages };
-}
-
-export async function readEditableIntake(
-  ctx: CommandContext,
-  input: { readonly intakeId: FactId; readonly materialId: FactId; readonly expectedRev: number; readonly expectedMaterialRev?: number },
-  conflict: (msg: string) => Error, revMessage: string,
-) {
-  const document = await ctx.read.fact(input.intakeId, { mode: 'following' });
-  if (document.type !== intakeFactType) throw new FactNotFoundError(input.intakeId);
-  if (document.ref.rev !== input.expectedRev) throw conflict(revMessage);
-  const archived = intakeDocument(document.value);
-  if (archived.materialId !== input.materialId) throw conflict('材料标识与交入记录不匹配。');
-  const material = await ctx.read.fact(archived.materialId, { mode: 'following' });
-  if (material.type !== materialType) throw new FactNotFoundError(archived.materialId);
-  if (input.expectedMaterialRev !== undefined && material.ref.rev !== input.expectedMaterialRev) throw conflict('材料版本已经变更，请刷新后再试。');
-  return { document, material, archived };
-}
-
-export function intakeUpdateWrites(material: FactSnapshot, intakeId: FactId, intakeRev: Revision, nextDocument: IntakeDocument): readonly FactWrite[] {
-  const saved = materialFact.schema.parse(material.value);
-  return [
-    { kind: 'correct', id: material.ref.id, expectedRev: material.ref.rev, data: compact({ title: nextDocument.title, text: intakePreview(nextDocument.extraction), savedAt: saved.savedAt }) },
-    { kind: 'correct', id: intakeId, expectedRev: intakeRev, data: nextDocument },
-  ];
-}
-
-export function parseIntakeCompletionInput(input: unknown, label: string, valid: (extraction: IntakeExtraction) => boolean) {
-  const missing = `${label}缺少有效的交入版本。`;
-  const row = captureRecord(input, missing);
-  if (typeof row.intakeId !== 'string' || !('extraction' in row)) throw new Error(missing);
-  const expectedRev = captureRev(row.expectedRev, missing);
-  const expectedMaterialRev = captureRev(row.expectedMaterialRev, missing);
-  const extraction = intakeExtraction(row.extraction);
-  if (!valid(extraction)) throw new Error(`${label}没有可保存的结果。`);
-  return { intakeId: factId(row.intakeId), expectedRev, expectedMaterialRev, extraction };
-}
-
-export async function writeIntakeCompletion(
-  ctx: CommandContext, input: ReturnType<typeof parseIntakeCompletionInput>, requested: IntakeRequestedExtraction,
-): Promise<readonly FactWrite[]> {
-  const document = await ctx.read.fact(input.intakeId, { mode: 'following' });
-  if (document.type !== intakeFactType || document.ref.rev !== input.expectedRev) return [];
-  const archived = intakeDocument(document.value);
-  if (archived.requestedExtraction !== requested || archived.extraction.status !== 'pending') return [];
-  const material = await ctx.read.fact(archived.materialId, { mode: 'following' });
-  if (material.type !== materialType || material.ref.rev !== input.expectedMaterialRev) return [];
-  return intakeUpdateWrites(material, input.intakeId, document.ref.rev, { ...archived, extraction: input.extraction });
 }

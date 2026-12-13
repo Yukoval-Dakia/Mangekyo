@@ -67,25 +67,28 @@ export async function searchWorkspaceRecords(
 ) {
   // 同一查询共享事实行，每次打开仍会核对接收人和外部授权。
   const reader = snapshotFactReaders(tx)(sourcePurpose(access), fact => sourceMaySend(access, fact));
+  const resolve = async (id: string) => {
+    const opened: Parameters<SourceTrack>[] = [];
+    const source = await resolveSource(tx, id, { ...access, track: (...w) => opened.push(w) }, 'pinned', reader);
+    if (!source) return undefined;
+    const fact = opened.find(([witness]) => witness.ref.id === id)?.[0];
+    return { source, ...(fact ? { fact } : {}), opened };
+  };
+  // Resolve the anchor before any embedding request. An unavailable anchor ends the search.
+  const related = criteria.related ? (await resolve(criteria.related))?.source : undefined;
+  if (criteria.related && !related) return;
+  let semantic;
+  if (criteria.query) {
+    const anchors = criteria.related ? [criteria.related] : [];
+    const ports = await openStudioRetrieval(tx, anchors, access.recipient === 'learner' ? 'learner' : access.maySend);
+    const result = await recallStudy(tx, {
+      scene: 'workspace_search', query: criteria.query, anchors, recipient: access.recipient,
+    }, ports);
+    semantic = projectWorkspaceRecall(tx.learner, result);
+  }
   const searched = await runWorkspaceSearch(
-    tx,
-    criteria,
-    { purpose: sourcePurpose(access), recipient: access.recipient, syntheticIds: [...syntheticStudyRecords] },
-    async id => {
-      const opened: Parameters<SourceTrack>[] = [];
-      const source = await resolveSource(tx, id, { ...access, track: (...w) => opened.push(w) }, 'pinned', reader);
-      if (!source) return undefined;
-      const fact = opened.find(([witness]) => witness.ref.id === id)?.[0];
-      return { source, ...(fact ? { fact } : {}), opened };
-    },
-    async () => {
-      const anchors = criteria.related ? [criteria.related] : [];
-      const ports = await openStudioRetrieval(tx, anchors, access.recipient === 'learner' ? 'learner' : access.maySend);
-      const result = await recallStudy(tx, {
-        scene: 'workspace_search', query: criteria.query, anchors, recipient: access.recipient,
-      }, ports);
-      return projectWorkspaceRecall(tx.learner, result);
-    },
+    tx, criteria, { purpose: sourcePurpose(access), recipient: access.recipient, syntheticIds: [...syntheticStudyRecords] },
+    resolve, related, semantic,
   );
   if (!searched) return undefined;
   const { witnesses, ...page } = searched;

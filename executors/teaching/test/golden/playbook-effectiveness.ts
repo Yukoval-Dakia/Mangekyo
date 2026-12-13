@@ -1,6 +1,6 @@
 import type { FactId, Outcome, Revision } from '@mangekyo/kernel';
+import { measureInterventionLift } from '../../../../modules/learner/test/intervention-lift-v1.ts';
 import {
-  measureInterventionLift,
   type InterventionLift,
   type LiftInput,
   type VerificationRef,

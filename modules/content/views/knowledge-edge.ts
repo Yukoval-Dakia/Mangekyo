@@ -1,9 +1,9 @@
-import { FactNotFoundError, factId, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
+import { factId, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
 import { assetType, checkTextbookBasis, isPurposeWidenedContinuation, openAssetReference, parseAsset, type AssetReadContext } from './asset-contract.ts';
 import { pushMapValue } from './content-guard.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
 import {
-  choice, compact, dedupeStrings, fields, findFact, hasPurpose, isPlainObject, key, list, opt, pageId,
+  choice, compact, dedupeStrings, fields, hasPurpose, isPlainObject, key, list, opt, pageId,
   record, revision, sourceUseOf, text, tick, ulidPattern, unitInterval,
 } from './parse.ts';
 
@@ -68,7 +68,7 @@ export type PrerequisiteDagEdgeInput =
   | { readonly kind: KnowledgeEdgeKind; readonly fromId: FactId; readonly toId: FactId };
 
 export const knowledgeUseKey = (use: KnowledgeSourceUse): string => `${use.id}:${use.rev}:${use.accessEpoch}`;
-const isEntityEndpoint = (kind: KnowledgeEndpointKind) => kind === 'concept' || kind === 'method' || kind === 'archetype';
+export const isEntityEndpoint = (kind: KnowledgeEndpointKind) => kind === 'concept' || kind === 'method' || kind === 'archetype';
 
 export function knowledgeEndpointKind(fact: FactSnapshot): KnowledgeEndpointKind | undefined {
   if (fact.type === workspaceEntryType || fact.type === assetType) {
@@ -255,34 +255,6 @@ export function assertPrerequisiteDag(edges: readonly PrerequisiteDagEdgeInput[]
   for (const node of adjacency.keys()) if (state.get(node) === undefined) visit(node);
 }
 
-async function canonicalDagNodeId(ctx: AssetReadContext, endpoint: KnowledgeEndpoint): Promise<FactId> {
-  if (!isEntityEndpoint(endpoint.kind)) return endpoint.sourceUse.id;
-  const current = await findFact(ctx.read, endpoint.sourceUse.id);
-  return current?.type === assetType ? (await openKnowledgeEntity(ctx.read, current.ref.id)).snapshot.ref.id : endpoint.sourceUse.id;
-}
-
-export async function verifyPrerequisiteEdgeDag(
-  ctx: AssetReadContext, candidate: KnowledgeEdge, existingEdgeIds: readonly FactId[] = [],
-): Promise<void> {
-  if (!isPrerequisiteDagEdgeKind(candidate.kind)) return;
-  const { kind, from, to, sourceUses } = candidate;
-  const projected = { kind, fromId: await canonicalDagNodeId(ctx, from), toId: await canonicalDagNodeId(ctx, to) };
-  const candidateIds = new Set(existingEdgeIds);
-  for (const { id, rev } of sourceUses) {
-    if (id === from.sourceUse.id || id === to.sourceUse.id) continue;
-    try {
-      if ((await ctx.read.fact(id, { mode: 'pinned', rev })).type === knowledgeEdgeType) candidateIds.add(id);
-    } catch (error) { if (!(error instanceof FactNotFoundError)) throw error; }
-  }
-  const existing: PrerequisiteDagEdgeInput[] = [];
-  for (const edgeId of candidateIds) {
-    try {
-      existing.push((await openKnowledgeEdgeRevision(ctx, edgeId, { mode: 'following' })).edge);
-    } catch (error) { if (!(error instanceof FactNotFoundError || error instanceof KnowledgeEdgeBasisError)) throw error; }
-  }
-  assertPrerequisiteDag(existing, projected);
-}
-
 export function parseEdgeWrite(input: unknown) {
   const value = record(input);
   const purpose = choice(value.purpose ?? 'storage', ['storage', 'teaching'] as const, '知识边用途');
@@ -302,12 +274,6 @@ export function matchingKnowledgeEdgeEvidence(proof: FactSnapshot, claim: Knowle
   const evidence = parseEdgeEvidence(proof.value);
   const normalize = (v: KnowledgeEdge) => ({ ...v, sourceUses: v.sourceUses.map(knowledgeUseKey).sort() });
   return JSON.stringify(normalize(evidence.edge)) === JSON.stringify(normalize(claim)) ? evidence : undefined;
-}
-
-export function edgePurposes(purpose: 'storage' | 'teaching', sources: readonly FactSnapshot[]): string[] {
-  if (purpose === 'storage') return ['storage'];
-  if (!sources.every(s => hasPurpose(s.purpose, 'teaching'))) throw new Error('知识边的来源未授权教学用途。');
-  return ['storage', 'teaching'];
 }
 
 async function verifiedEdgeBasis(ctx: AssetReadContext, edge: KnowledgeEdge) {

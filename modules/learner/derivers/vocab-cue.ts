@@ -1,6 +1,7 @@
 import { defineDeriver, factId, readable, type GatherContext, type Revision } from '@mangekyo/kernel';
+import { vocabCue } from '../facts/vocabulary/cue.ts';
 import {
-  materialText, textMaterialType, vocabCue, vocabCueDeriver, vocabCueSlotType, vocabCueType,
+  materialText, textMaterialType, vocabCueDeriver, vocabCueSlotType, vocabCueType,
   type VocabCue, type VocabCueEvidence, type VocabCueGatherData, type VocabCueSlotKey,
 } from '../views/vocab-cue-values.ts';
 import { projectVocabCueReading, type VocabCueReading } from '../views/vocab-cue.ts';

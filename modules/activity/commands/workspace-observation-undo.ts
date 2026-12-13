@@ -1,6 +1,7 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
 import { optionalRecord } from '../views/validation.ts';
-import { workspaceEntry, workspaceEntryType, WorkspaceInputError } from '../views/workspace-entry-values.ts';
+import entryFact from '../facts/workspace-entry.ts';
+import { WorkspaceInputError } from '../views/workspace-entry-values.ts';
 
 export default defineCommand({
   type: 'activity.withdrawWorkspaceObservation', destructive: true,
@@ -13,7 +14,7 @@ export default defineCommand({
   },
   async write(ctx, { id }): Promise<readonly FactWrite[]> {
     const current = await ctx.read.fact(id, { mode: 'following' });
-    if (current.ref.rev !== 1 || current.type !== workspaceEntryType || workspaceEntry(current.value).kind !== 'observation') {
+    if (current.ref.rev !== 1 || current.type !== entryFact.type || entryFact.schema.parse(current.value).kind !== 'observation') {
       throw new WorkspaceInputError('观察已编辑，不能撤回原始版本。');
     }
     return [{ kind: 'retract', id, expectedRev: current.ref.rev }];

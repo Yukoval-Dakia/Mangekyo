@@ -8,6 +8,7 @@ import {
 import { readGoal, readTasks, type LearningOverviewAccess } from '@mangekyo/module-activity/views/learning-overview';
 import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
 import type { StudioMemoryScope } from '@mangekyo/module-activity/views/current-object';
+import { pushToMap, sameRevisionRef } from '@mangekyo/module-activity/views/validation';
 import { openHypothesisEvidence, openMemoryAnswer, openReviewedMemory } from '../knowledge/assertion-evidence.ts';
 import { claimRecallValue } from '@mangekyo/module-companion/views/belief';
 import { memoryAssertion, memoryAssertionType, type MemoryLink } from '@mangekyo/module-companion/views/memory-assertion';
@@ -21,7 +22,7 @@ import {
 } from '@mangekyo/module-companion/views/recall-packet';
 import type { GatewayWitness, HardStudyPoint } from '@mangekyo/module-companion/views/study-context';
 import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '@mangekyo/module-companion/views/understanding';
-import { learnerPreferenceType } from '@mangekyo/module-learner/views/preference-values';
+import { learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
 import { projectLearnerModelFlowSignals } from '@mangekyo/module-learner/views/record-flow';
 import { trySync } from '../core/read-support.ts';
 import { purpose, slotType, studioHost, studioLearner, toWitness } from '../core/identity.ts';
@@ -36,10 +37,8 @@ import { claimDeadline, openClaimBasis, parseStoredClaim } from '../knowledge/cl
 import { queryCurrentMemoryClaims } from '../research/memory-overview.ts';
 import { retrieveStudioContext } from '../knowledge/studio-retrieval.ts';
 
-export type { GatewayWitness, MemoryIntent, RegionPage };
-export { recallPacket, recallRegions };
-export type MemoryScope = StudioMemoryScope;
-export { memoryScopeForObject } from '@mangekyo/module-activity/views/current-object';
+export type { MemoryIntent, RegionPage };
+export type MemoryPacket = NonNullable<Awaited<ReturnType<typeof readMemoryGateway>>>;
 
 type CollectOptions = {
   ownTurn?: string; management?: boolean; query?: string; beliefTools?: boolean;
@@ -64,11 +63,7 @@ async function collectRecall(
 ) {
   const held = await listMemoryHolds(tx);
   const results: RecallRegions<GatewayWitness> = new Map();
-  const add = (region: MemoryRegion, entry: RecallItem<GatewayWitness>) => {
-    const list = results.get(region);
-    if (list) list.push(entry);
-    else results.set(region, [entry]);
-  };
+  const add = (region: MemoryRegion, entry: RecallItem<GatewayWitness>) => pushToMap(results, region, entry);
   const read = snapshotFactReaders(tx)(purpose, maySend);
   const witness = (fact: FactSnapshot): GatewayWitness => toWitness(fact, 'following');
   const wants = (region: MemoryRegion) => requested.includes(region);
@@ -356,7 +351,7 @@ async function collectRecall(
 }
 
 export async function readMemoryGateway(options: {
-  db: Db; owner: { kind: 'session' | 'derivation'; id: string; step: string }; scope: MemoryScope; intent: MemoryIntent;
+  db: Db; owner: { kind: 'session' | 'derivation'; id: string; step: string }; scope: StudioMemoryScope; intent: MemoryIntent;
   maxBytes: number; expand?: RegionPage; maySend: WorkspaceSourceRecipient; authorize: (tx: ReadTransaction) => Promise<void>;
   ownTurn?: string; query?: string; beliefTools?: boolean; scene?: 'companion_turn' | 'classroom_prep';
   retrievalQuery?: string; retrievalAnchors?: readonly string[];
@@ -389,7 +384,7 @@ export async function readMemoryGateway(options: {
       ? (collected.keypoints ?? []).flatMap(point => {
           if (point.topic !== 'preference' || point.lane !== 'hard' || point.truncated || !point.factRef) return [];
           const ref = point.factRef;
-          const source = assembled.receipt.sent.find(w => w.id === ref.id && w.rev === ref.rev);
+          const source = assembled.receipt.sent.find(w => sameRevisionRef(w, ref));
           return source ? [{ ...source, text: point.text }] : [];
         })
       : [];

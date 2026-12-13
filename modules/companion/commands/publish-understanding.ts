@@ -1,9 +1,20 @@
-import { defineCommand, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, type FactSnapshot, type FactWrite } from '@mangekyo/kernel';
 import { activityEvidence, hasLinkedAttempt, reopenLinkedCitation } from '../views/activity-evidence.ts';
 import { claimId, claimRecord, claimRef, ClaimInputError } from '../views/claim.ts';
 import { memoryAssertionType } from '../views/memory-assertion.ts';
 import { researchPurpose } from '../views/research.ts';
-import { questionObservation, extractedUnderstanding, opensCitation, publishUnderstandingCommand, sameUnderstanding } from '../views/understanding.ts';
+import {
+  questionObservation, extractedUnderstanding, opensCitation, publishUnderstandingCommand, sameUnderstanding, type ActivityCitation,
+} from '../views/understanding.ts';
+import { matchesAssertionVersion, preservesEvidence } from './memory/assertion-update.ts';
+import { allowsTeaching } from './memory/claims.ts';
+
+function verifiedSource(fact: FactSnapshot, citation: ActivityCitation, linked: boolean) {
+  const evidence = activityEvidence(fact, linked ? citation.anchor : undefined);
+  const source = evidence && { ...evidence, ref: { ...fact.ref, accessEpoch: fact.accessEpoch } };
+  if (!source || !opensCitation(source, citation)) throw new ClaimInputError('活动证据已变更。');
+  return source;
+}
 
 export default defineCommand({
   type: publishUnderstandingCommand,
@@ -32,28 +43,23 @@ export default defineCommand({
           if (!proof) throw new ClaimInputError('来源题依据已变更。');
           teaching &&= proof.teaching;
         }
-        const source = activityEvidence(fact, linked ? citation.anchor : undefined);
-        if (!source || !opensCitation({...source, ref: {...fact.ref, accessEpoch: fact.accessEpoch}}, citation))
-          throw new ClaimInputError('活动证据已变更。');
+        const source = verifiedSource(fact, citation, linked);
         if (source.quoteOnly) {
           if (!citation.span || data.kind !== 'observation' || prior || data.evidence_refs.length !== 1)
             throw new ClaimInputError('本轮原话只支持带精确范围的观察。');
           quoteOnly = true;
         }
-        if (citation.question_evidence &&
-            questionObservation({...source, ref: {...fact.ref, accessEpoch: fact.accessEpoch}}, citation, data) !== data.text)
+        if (citation.question_evidence && questionObservation(source, citation, data) !== data.text)
           throw new ClaimInputError('题项观察须与实际作答和客观评阅一致。');
-        teaching &&= fact.purpose.includes('teaching') || fact.purpose.includes('all');
+        teaching &&= allowsTeaching(fact);
       }
       if (prior) {
         const current = await ctx.read.fact(id, {mode: 'following'});
         const original = extractedUnderstanding(current.value);
-        if (current.type !== memoryAssertionType || prior.id !== id || prior.rev !== current.ref.rev ||
-            prior.accessEpoch !== current.accessEpoch || original.sticky ||
+        if (prior.id !== id || !matchesAssertionVersion(current, prior) || original.sticky ||
             current.purpose.includes('teaching') !== teaching ||
             !sameUnderstanding(original, data) || original.undo_token !== data.undo_token ||
-            data.evidence_refs.length !== original.evidence_refs.length + 1 ||
-            original.evidence_refs.some((ref, index) => JSON.stringify(ref) !== JSON.stringify(data.evidence_refs[index])))
+            data.evidence_refs.length !== original.evidence_refs.length + 1 || !preservesEvidence(original, data))
           throw new ClaimInputError('被核验的理解或用途已变更。');
         writes.push({kind: 'revise', id, expectedRev: prior.rev, data});
       } else {

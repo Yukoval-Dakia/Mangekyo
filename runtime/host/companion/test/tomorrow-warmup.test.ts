@@ -1,7 +1,9 @@
 import { expect, it } from 'vitest';
-import type { FactSnapshot } from '../../../../kernel/src/index.ts';
-import { todayCompletion, todayPaper, todaySettings } from '@mangekyo/module-activity/views/today-values';
-import { projectOrganizerCandidatesForDay } from '../../knowledge/organizer.ts';
+import type { FactSnapshot } from '@mangekyo/kernel/host-api';
+import { todaySettings } from '../../core/activity-requests.ts';
+import { RequestError } from '../../core/endpoint-kit.ts';
+import { todayCompletion } from '@mangekyo/module-activity/views/today-values';
+import { projectOrganizerCandidatesForDay, translateOrganizerError } from '../../knowledge/organizer.ts';
 import {
   gradeWorkbook,
   workbookAttemptType,
@@ -11,8 +13,6 @@ import {
 } from '@mangekyo/module-activity/views/workbook-values';
 import { TomorrowWarmupConflict, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import { resolveTomorrowWarmupPreview, tomorrowWarmupDay } from '@mangekyo/module-plan/views/today-extras';
-import { translateOrganizerError } from '../../knowledge/organizer.ts';
-import { RequestError } from '../sessions.ts';
 
 function makeFact(id: string, rev: number, type: string, value: unknown): FactSnapshot {
   return {
@@ -42,12 +42,14 @@ it('re-projects paper completion state for tomorrow so completed today papers st
   const todayCompleted = new Set<string | null>([todayCompletion(attemptFact, today, dayOf)]);
   const tomorrowCompleted = new Set<string | null>([todayCompletion(attemptFact, tomorrowTarget.day, dayOf)]);
 
-  const todayCandidates = projectOrganizerCandidatesForDay([paperFact], todayCompleted, today, now, [], [], [], todayPaper);
+  const todayCandidates = projectOrganizerCandidatesForDay([paperFact], todayCompleted, today, now, [], [], []);
   expect(todayCandidates).toHaveLength(1);
   expect(todayCandidates[0]?.state).toBe('completed');
   expect(todayCandidates[0]?.date).toBe(today);
 
-  const tomorrowCandidates = projectOrganizerCandidatesForDay([paperFact], tomorrowCompleted, tomorrowTarget.day, tomorrowTarget.startsAt, [], [], [], todayPaper);
+  const tomorrowCandidates = projectOrganizerCandidatesForDay(
+    [paperFact], tomorrowCompleted, tomorrowTarget.day, tomorrowTarget.startsAt, [], [], [],
+  );
   expect(tomorrowCandidates).toHaveLength(1);
   expect(tomorrowCandidates[0]?.state).toBeUndefined();
 

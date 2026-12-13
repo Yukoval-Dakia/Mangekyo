@@ -1,10 +1,11 @@
 import type { CommandContext, FactSnapshot, FactWrite } from '@mangekyo/kernel';
 import { compact } from '../../views/parse.ts';
-import { applyTextbookRevision, type TextbookRevision } from '../../views/textbook-edits.ts';
+import { applyTextbookRevision } from '../../facts/textbook/revision.ts';
+import type { TextbookRevision } from '../../views/textbook-edits.ts';
 import {
   checkTextbookBasis, parseTextbookPage, textbookPageFrom, textbookPageType, verifyTextbookBodyReference, type TextbookPage,
 } from '../../views/textbook-page.ts';
-import type { parseTextbookHead, parseTextbookPurpose } from '../../views/textbook-writes.ts';
+import type { parseTextbookHead, parseTextbookPurpose } from './input.ts';
 
 export async function readTextbookHead(ctx: CommandContext, head: ReturnType<typeof parseTextbookHead>) {
   const snapshot = await ctx.read.fact(head.id, { mode: 'following' });

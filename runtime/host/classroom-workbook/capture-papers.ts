@@ -1,13 +1,8 @@
 import type { ServerResponse } from 'node:http';
 import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
-import type { OriginalWitness } from '@mangekyo/executor-document-extraction/original';
 import { resolvePaperCrop } from '@mangekyo/executor-document-extraction/paper-extraction';
 import { readPdfCrop } from '@mangekyo/executor-document-extraction/pdf-return-extractor-export';
-import { readRecordedCommand } from '@mangekyo/kernel/host-api';
-import { readEffectiveSlotVersion } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
-import { assertDeletionWatermark, assertUnburned } from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { activityEvidenceEventRef } from '@mangekyo/module-activity/views/evidence';
 import {
   issuedPosttestPaper, posttestIssuanceType, retentionPaperType, retentionTeachingPurpose,
@@ -29,7 +24,7 @@ import { capturedPaperProcessRun } from '@mangekyo/module-capture/views/paper-pr
 import {
   intakePaperReviewInput, paperProcessReviewInput, recordIntakePaperReview, recordPaperProcessReview,
 } from '@mangekyo/module-capture/views/paper-process-review';
-import { paperStepId, type EvidenceCropRef, type PaperProcessPage } from '@mangekyo/module-capture/views/paper-process';
+import { paperStepId, type PaperProcessPage } from '@mangekyo/module-capture/views/paper-process';
 import * as paperOps from '@mangekyo/module-capture/views/paper';
 import { pdfDiagnosticRequest, readPdfDiagnosticPage } from '@mangekyo/module-capture/views/pdf-diagnostic-target';
 import { recordPdfProcessDiagnostic } from '@mangekyo/module-capture/views/pdf-process-diagnostic';
@@ -56,7 +51,7 @@ const printKinds = new Map<string, 'workbook' | 'posttest' | 'question' | 'textb
 ]);
 export type PaperStudioCommand = (type: string, data: k.Json, id?: k.CommandId, deletionWatermark?: string) => Promise<void>;
 export function openCapturePapers(
-  db: k.Db, capture: LoadedModule, activity: LoadedModule, hooks: k.CommandHooks, options: CapturePaperOptions = {},
+  db: k.Db, capture: k.LoadedModule, activity: k.LoadedModule, hooks: k.CommandHooks, options: CapturePaperOptions = {},
 ) {
   const host = hc.studioHost(db);
   const classrooms = openClassrooms(db, activity, hooks);
@@ -72,7 +67,7 @@ export function openCapturePapers(
       readExtraction: async ({ learner, source, extraction }, mode) => {
         const row =
           learner === tx.learner
-            ? await readEffectiveSlotVersion<LayeredExtractionValue>(
+            ? await k.readEffectiveSlotVersion<LayeredExtractionValue>(
                 tx,
                 { learner, type: layeredExtractionSlot, key: source.id },
                 layeredExtractionDeriver,
@@ -85,7 +80,7 @@ export function openCapturePapers(
       },
       readQuestionSlot: async <Value = k.Json>(slot: k.SlotRef, { mode }: Parameters<k.ReadContext['slot']>[1]) => {
         const result = slot.learner === tx.learner && slot.type === questionVerificationType && mode === 'following'
-          ? await readEffectiveSlotVersion<{ basis?: QuestionVerificationBasis }>(tx, slot, 'content/question-verification', use)
+          ? await k.readEffectiveSlotVersion<{ basis?: QuestionVerificationBasis }>(tx, slot, 'content/question-verification', use)
           : undefined;
         const basis = result?.snapshot.outcome.kind === 'value' ? result.snapshot.outcome.value.basis : undefined;
         if (!result || !matchesQuestionVerificationSlot(slot.key, basis, result.manifest.inputs)) throw stale();
@@ -133,6 +128,8 @@ export function openCapturePapers(
   const paperRequest = <T>(work: () => Promise<T>) =>
     work().catch(error => {
       if (error instanceof k.LifecycleError) throw error;
+      if (error instanceof paperOps.PaperExtractionError)
+        throw new hc.RequestError(error.reason === 'missing-pin' ? 422 : 409, error.message);
       if (k.isFactUnavailable(error)) throw new hc.RequestError(404, '找不到当前可读取的纸面依据。');
       if (error instanceof AnchoredPdfError || error instanceof AssetBasisError
           || error instanceof WorkbookPresentationError || (error instanceof Error && error.constructor === Error)) throw stale();
@@ -153,7 +150,7 @@ export function openCapturePapers(
     });
     if (kind === 'photo' || kind === 'pdf') {
       const layered = await ifAvailable(async () => {
-        const version = await readEffectiveSlotVersion<LayeredExtractionValue>(
+        const version = await k.readEffectiveSlotVersion<LayeredExtractionValue>(
           tx, { learner: tx.learner, type: layeredExtractionSlot, key: fact.ref.id }, layeredExtractionDeriver, 'storage',
         );
         if (!version || version.snapshot.outcome.kind !== 'value') throw stale();
@@ -192,14 +189,10 @@ export function openCapturePapers(
     return { sources, returns, issued };
   }
   async function collect(read: k.ReadContext, command: PaperStudioCommand, data: ReturnType<typeof paperOps.collectPaperInput>) {
-    const runId = data.retryId ?? (await paperOps.defaultPaperRunId(data.issuanceId));
     await command('capture.collectPaper', data as k.Json);
-    if ((await paperOps.collectPaperWrites(read, data)).length) throw stale();
-    const run = await read.fact(runId, { mode: 'following' });
-    if (run.type !== paperOps.paperRunType) throw stale();
-    const collected = paperOps.paperRun(run.value);
-    if (collected.issuanceId !== data.issuanceId) throw stale();
-    return { collected, receipt: paperOps.paperCollectionReceipt(data, runId, run.ref.rev) };
+    const { collected, id, revision } = await paperOps.readPaperCollection(read, data);
+    if (!collected) throw stale();
+    return { collected, receipt: paperOps.paperCollectionReceipt(data, id, revision) };
   }
   async function present(tx: k.ReadTransaction, read: k.ReadContext, command: PaperStudioCommand, id: k.FactId, permit?: k.FactId) {
     const { issue, source, printed } = await openIssued(tx, read, id);
@@ -232,19 +225,10 @@ export function openCapturePapers(
         (tx, handle) =>
           run(
             learnerRead(tx, scope.check(tx)),
-            async (type, data, id = k.commandId(hc.stableId(type, k.canonicalJsonString(data))), deletionWatermark) => {
-              if (
-                (
-                  await host.runCommand(handle, {
-                    purpose: 'storage',
-                    type,
-                    id,
-                    input: data,
-                    ...(deletionWatermark === undefined ? {} : { deletionWatermark }),
-                  })
-                ).state !== 'done'
-              )
-                throw stale();
+            async (type, data, id, deletionWatermark) => {
+              const requestId = id ?? hc.stableId(type, k.canonicalJsonString(data));
+              const request = hc.endpointCommand('storage', type, requestId, data, deletionWatermark);
+              if ((await host.runCommand(handle, request)).state !== 'done') throw stale();
             },
             tx,
           ),
@@ -293,7 +277,7 @@ export function openCapturePapers(
     pdfCommit: (pages: readonly PdfPageCommit[], watermark: string) =>
       write(
         async (read, command, tx) => {
-          await assertDeletionWatermark(tx, watermark);
+          await k.assertDeletionWatermark(tx, watermark);
           const handle = host.commandHandler([capture], hooks, tx);
           const revise = async (prior: k.FactSnapshot, data: k.Json, cmdId: k.CommandId) => {
             const receipt = await host.runCommand(handle, {
@@ -401,9 +385,9 @@ export function openCapturePapers(
       const { id, rev: sourceRev } = source;
       const retryId = assignment.retryId ?? k.factId(hc.stableId('paper-return-retry', assignment.issuanceId, String(assignment.page), id));
       const check = async (tx: k.ReadTransaction) => {
-        await assertDeletionWatermark(tx, upload.deletionWatermark);
-        await assertUnburned(tx, 'fact', [id]);
-        await assertUnburned(tx, 'command', [upload.command]);
+        await k.assertDeletionWatermark(tx, upload.deletionWatermark);
+        await k.assertUnburned(tx, 'fact', [id]);
+        await k.assertUnburned(tx, 'command', [upload.command]);
       };
       const scope = externalScope(db, { readOnly: true });
       const reviewBasis = (tx: k.ReadTransaction, external = scope.check(tx)) =>
@@ -413,7 +397,7 @@ export function openCapturePapers(
           ? await paperRequest(() =>
               scope.read(async (tx, external) => {
                 await check(tx);
-                return (await readRecordedCommand(tx, upload.command)) ? undefined : reviewBasis(tx, external);
+                return (await k.readRecordedCommand(tx, upload.command)) ? undefined : reviewBasis(tx, external);
               }),
             )
           : undefined;
@@ -427,13 +411,13 @@ export function openCapturePapers(
         ? await paperRequest(() => vision.extract({ ...upload.original, bytes }, visionConfig, assignment.page, basis.allowed, async tx => {
             await check(tx);
             await authorize(tx);
-            if (await readRecordedCommand(tx, upload.command)) throw stale();
+            if (await k.readRecordedCommand(tx, upload.command)) throw stale();
           }, upload.signal))
         : undefined;
       return write(
         async (read, command, tx) => {
           await check(tx);
-          const prior = await readRecordedCommand(tx, upload.command);
+          const prior = await k.readRecordedCommand(tx, upload.command);
           if (!prior && basis) await authorize(tx);
           if (prior && prior.type !== captureSourceCommand) throw new hc.RequestError(409, '同一个请求标识已用于普通交入。');
           const previous = prior ? sourceEnvelope((await read.fact(id, { mode: 'pinned', rev: sourceRev })).value) : undefined;
@@ -469,7 +453,7 @@ export function openCapturePapers(
       if (!paperOps.validPaperReturnIndices(data.page, data.original)) throw new hc.RequestError(400, '回收页码或原图索引无效。');
       return write(
         async (read, command, tx) => {
-          await assertUnburned(tx, 'fact', [data.source.id]);
+          await k.assertUnburned(tx, 'fact', [data.source.id]);
           await readIssuance(tx, read, data.issuanceId);
           const {
             rows: [row],
@@ -501,10 +485,11 @@ export function openCapturePapers(
 
 type OpenReview = { readonly tx: k.ReadTransaction; readonly read: k.ReadContext; readonly input: unknown };
 const reviewRequestFor = (input: unknown) => hc.parseRequest(() => paperProcessReviewInput(input), '纸面复盘位置无效。');
-const earlierRunIds = (ids: readonly k.FactId[], current: k.FactId) => {
+async function earlierRunIds(tx: k.ReadTransaction, type: string, current: k.FactId) {
+  const ids = await k.listFactIds(tx, { types: [type], order: 'created_desc', limit: 100 });
   const index = ids.indexOf(current);
   return index < 0 ? [] : ids.slice(index + 1);
-};
+}
 
 async function linkedPaperCompetence(
   tx: k.ReadTransaction,
@@ -570,10 +555,7 @@ function paperReviewCrop(process: PaperProcessPage, stepId: string | null) {
 async function readPaperReview({ tx, read, input }: OpenReview) {
   const current = await readPaperProcessRun(read, reviewRequestFor(input));
   const earlier = [];
-  for (const runId of earlierRunIds(
-    await k.listFactIds(tx, { types: [paperOps.paperRunType], order: 'created_desc', limit: 100 }),
-    current.runId,
-  )) {
+  for (const runId of await earlierRunIds(tx, paperOps.paperRunType, current.runId)) {
     const fact = await openFact(read, runId);
     if (fact?.type !== paperOps.paperRunType) continue;
     const run = await k
@@ -624,22 +606,11 @@ async function planPaperReviewImage(
   return { original: page.original, sourceId: page.sourceId, originalPage: 1, crop: paperReviewCrop(page.process, selector.stepId) };
 }
 
-async function readPaperReviewImage(
-  db: k.Db,
-  {
-    sourceId,
-    original,
-    originalPage,
-    crop,
-    raster,
-  }: {
-    readonly sourceId: string;
-    readonly original: OriginalWitness & { readonly mediaType: string };
-    readonly originalPage: number;
-    readonly crop: EvidenceCropRef | null;
-    readonly raster?: { readonly page: number; readonly sha256: string };
-  },
-) {
+type ReviewImagePlan = Awaited<ReturnType<typeof planPaperReviewImage | typeof planIntakePaperReviewImage>>;
+
+async function readPaperReviewImage(db: k.Db, plan: ReviewImagePlan) {
+  const { sourceId, original, originalPage, crop } = plan;
+  const raster = 'raster' in plan ? plan.raster : undefined;
   const bytes = await hc.openIntakeObjects(db).readPage(sourceId, originalPage, original);
   const page = raster ? (await rasterizeIntakePdf(bytes, maxIntakePhotoPages))[raster.page - 1] : bytes;
   if (!page || (raster && hc.digest(page) !== raster.sha256)) throw new hc.RequestError(404, '这页纸卷图像与原件不符。');
@@ -665,7 +636,7 @@ async function readCapturedRun(read: k.ReadContext, materialId: string) {
 async function readIntakePaperReview(tx: k.ReadTransaction, read: k.ReadContext, materialId: string) {
   const { fact, run } = await readCapturedRun(read, materialId);
   const earlier = [];
-  for (const id of earlierRunIds(await k.listFactIds(tx, { types: [intakeFactType], order: 'created_desc', limit: 100 }), fact.ref.id)) {
+  for (const id of await earlierRunIds(tx, intakeFactType, fact.ref.id)) {
     const prior = await openFact(read, id, { mode: 'following', requirePurpose: 'teaching' });
     if (prior?.type !== intakeFactType) continue;
     const document = intakeDocument(prior.value);

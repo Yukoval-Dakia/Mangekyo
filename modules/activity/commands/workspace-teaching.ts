@@ -1,27 +1,17 @@
-import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import intake from '@mangekyo/module-capture/facts/intake';
 import { materialType, storagePurpose } from '../views/library-values.ts';
-import { optionalRecord } from '../views/validation.ts';
 import { studyTurn, turnResearchPurpose } from '../views/turn-values.ts';
 import { isWorkbookAnswerDisplay } from '../views/workbook-presentation.ts';
 import { workbookPresentationType } from '../views/workbook-presentation-values.ts';
 import { workbookPaperType, workbookResearchPurpose } from '../views/workbook-values.ts';
-import { setWorkspaceTeachingCommand, setWorkspaceTeachingInput, workspaceEntry, workspaceEntryType, workspaceShareableTypes } from '../views/workspace-entry-values.ts';
+import entryFact from '../facts/workspace-entry.ts';
+import { setWorkspaceTeachingCommand, workspaceShareableTypes } from '../views/workspace-entry-values.ts';
+import { setWorkspaceTeachingInput } from './workspace/inputs.ts';
 
 export default defineCommand({
   type: setWorkspaceTeachingCommand, destructive: true,
-  schema: {
-    parse(value: unknown) {
-      const parsed = setWorkspaceTeachingInput(value);
-      const raw = optionalRecord(value);
-      const use = raw && 'use' in raw ? raw.use : parsed.purpose ?? 'teaching';
-      if (parsed.purpose && parsed.purpose !== use) throw new Error('用途不一致。');
-      if (use !== 'teaching' && use !== workbookResearchPurpose) throw new Error('用途无效。');
-      if (!raw || !('intakeId' in raw)) return { ...parsed, use };
-      if (typeof raw.intakeId !== 'string') throw new Error('交入记录标识无效。');
-      return { ...parsed, use, intakeId: factId(raw.intakeId) };
-    },
-  },
+  schema: { parse: setWorkspaceTeachingInput },
   write: async (ctx, input): Promise<readonly FactWrite[]> => {
     const current = await ctx.read.fact(input.id, { mode: 'following' });
     if (current.ref.rev !== input.expectedRev) throw new Error(`Fact revision conflict: ${input.id}`);
@@ -32,7 +22,7 @@ export default defineCommand({
       throw new Error('这类记录不能从工作区开放。');
     }
     if (!revokingTurn && use === workbookResearchPurpose && current.type !== workbookPaperType &&
-        !(current.type === workspaceEntryType && workspaceEntry(current.value).kind === 'question')) {
+        !(current.type === entryFact.type && entryFact.schema.parse(current.value).kind === 'question')) {
       throw new Error('只能选择试卷或来源题的后台用途。');
     }
     const targets = [current];

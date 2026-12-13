@@ -14,7 +14,6 @@ import {
   type MemorizeCardKind, type MemorizeDeckKind, type MemorizeSourceContext, type SessionRow, type VocabEncounter, type VocabEncounterSchedule,
 } from './vocab-encounter.ts';
 import { readPracticeStudyMarks, readStudyEntries, readStudyOccurrence, type AnswerReader, type StudyEntry } from './study-mark-read.ts';
-import { markStudyText, studyMark, studyMarkId, withdrawStudyMark } from './study-mark-values.ts';
 import type { StudyReaders } from './study-mark.ts';
 import { vocabRehearsed } from './vocab-rehearsal.ts';
 import { arr, indexBeliefsByKc, rec, str } from './mastery.ts';
@@ -24,7 +23,6 @@ export type { MemorizeCardKind, MemorizeSourceContext } from './vocab-encounter.
 export type DeckCard = StudyEntry & { readonly kind: 'personal'; readonly title: string; readonly definition?: string };
 export type MemorizeSessionRow = SessionRow & { readonly topic?: string };
 export type MemorizeScheduleWithLapse = VocabEncounterSchedule;
-export type MemorizeCognitionDerive = (slice: CanonicalEvidenceSliceV2) => Promise<CognitionOutput | null>;
 export type MemorizeCognitionEncounter = {
   readonly ref: { readonly id: string; readonly rev: number }; readonly value: VocabEncounter; readonly conceptId?: string;
 };
@@ -38,7 +36,8 @@ export type MistakeCrystalInput = {
   readonly rule: string; readonly sourceIds: readonly string[];
 };
 
-type ScheduleOpts = { readonly derive?: MemorizeCognitionDerive; readonly asOf?: string };
+type VocabScheduleEvidence = { readonly encounters: readonly MemorizeCognitionEncounter[]; readonly slice: CanonicalEvidenceSliceV2 };
+type VocabSchedules = ReadonlyMap<string, MemorizeScheduleWithLapse>;
 const CONFUSABLE_EDGE_KINDS = new Set(['contrasts_with', 'confuses_with', 'confusable']);
 const STAGE_LABELS: Record<string, string> = {
   reading: '审题漏条件', modeling: '建模错位', execution: '计算/推理失误', strategy: '策略偏差', expression: '表达疏漏',
@@ -47,11 +46,6 @@ const FORMULA_HINT = /[$=^√∫∑±×÷≤≥≠≈]/;
 
 export const readMemorizeOccurrence = (tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader, id: string) =>
   readStudyOccurrence(tx, readers, id, answer);
-export const prepareStudyMark = (input: unknown) => {
-  const mark = studyMark(input);
-  return { type: markStudyText, id: studyMarkId(mark), input: mark };
-};
-export const prepareStudyWithdraw = (id: string) => ({ type: withdrawStudyMark, id, input: { id } });
 
 export async function readDeckCards(
   tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader, day: string, limit = 8,
@@ -72,37 +66,12 @@ export async function readDeckCards(
   return personal;
 }
 
-export async function readMemorizeOverview(
-  tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader,
-  day: string, limit: number, storage?: ReadContext, options?: ScheduleOpts,
-) {
-  const [personal, decks] = await Promise.all([
-    readDeckCards(tx, readers, progressRead, answer, day, limit),
-    storage ? readVocabDecks(tx, storage, day, options) : Promise.resolve([]),
-  ]);
-  return { day, personal, decks };
-}
-
 export async function readMemorizeQueue(
   tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader,
-  day: string, deckId: string | null, size: number, options?: ScheduleOpts,
+  day: string, deckId: string | null, size: number,
 ) {
-  return readMemorizeOverview(tx, readers, progressRead, answer, day, deckId === 'personal' ? size : 8, undefined, options);
-}
-
-export async function prepareMemorizeCompletion(
-  tx: ReadTransaction, readers: StudyReaders, _progressRead: ReadContext, answer: AnswerReader,
-  input: { readonly kind: 'personal'; readonly id: string; readonly day: string },
-) {
-  const found = await readStudyOccurrence(tx, readers, input.id, answer);
-  if (!found) return null;
-  return {
-    type: 'learner.completeStudyMark', id: `${found.id}:${found.rev}:${input.day}`,
-    input: {
-      cueId: found.id, cueRev: found.rev, day: input.day,
-      materialId: found.mark.kind === 'material' ? found.mark.materialId : found.mark.paperId,
-    },
-  };
+  const personal = await readDeckCards(tx, readers, progressRead, answer, day, deckId === 'personal' ? size : 8);
+  return { day, personal, decks: [] };
 }
 
 async function readVocabDeckBlocks(tx: ReadTransaction, read: ReadContext, selection: 'all' | 'enabled' | { id: string } = 'all') {
@@ -180,11 +149,14 @@ function nextReviewDay(last: VocabEncounter, cs: CognitionBeliefSummary['control
   return addDays(last.day, Math.max(1, Math.min(365, Math.round(cs.s_long))));
 }
 
-function projectSchedulesFromCognition(
-  encounters: readonly MemorizeCognitionEncounter[], cognitionOutput: CognitionOutput | null, asOfDay?: string,
-) {
-  const beliefByKc = indexBeliefsByKc(cognitionOutput);
+export function projectVocabSchedule(
+  evidence: VocabScheduleEvidence | undefined, cognitionOutput: CognitionOutput | null,
+): { schedules: VocabSchedules; stoppingSignal?: CognitionStoppingSignal } {
   const schedules = new Map<string, VocabEncounterSchedule>();
+  if (!evidence) return { schedules };
+  const { encounters, slice } = evidence;
+  const asOfDay = slice.as_of_at.slice(0, 10);
+  const beliefByKc = indexBeliefsByKc(cognitionOutput);
   for (const [key, list] of Map.groupBy(encounters, e => e.value.key)) {
     list.sort((a, b) => a.value.createdAt.localeCompare(b.value.createdAt) || a.ref.id.localeCompare(b.ref.id));
     const lastEntry = list[list.length - 1]!;
@@ -204,7 +176,7 @@ function projectSchedulesFromCognition(
   return { schedules, ...(cognitionOutput?.stopping_signal ? { stoppingSignal: cognitionOutput.stopping_signal } : {}) };
 }
 
-async function readScheduleState(tx: ReadTransaction, options?: ScheduleOpts) {
+export async function readVocabScheduleEvidence(tx: ReadTransaction, asOf?: string): Promise<VocabScheduleEvidence | undefined> {
   const rows = await listLiveFactRows(tx, { types: [vocabEncounterType], purpose: 'teaching', order: 'created_desc' });
   const encounters: MemorizeCognitionEncounter[] = [];
   let latestCreatedAt = '';
@@ -215,27 +187,18 @@ async function readScheduleState(tx: ReadTransaction, options?: ScheduleOpts) {
     if (v.createdAt > latestCreatedAt) latestCreatedAt = v.createdAt;
     encounters.push({ ref: { id: row.id, rev: 1 }, value: v, ...(v.conceptId && { conceptId: v.conceptId }) });
   }
-  if (!encounters.length) return { schedules: new Map<string, VocabEncounterSchedule>() };
-  const asOf = options?.asOf ?? (latestCreatedAt || new Date().toISOString());
-  const effectiveAsOf = latestCreatedAt && asOf < latestCreatedAt ? latestCreatedAt : asOf;
-  let output: CognitionOutput | null = null;
-  if (options?.derive) {
-    const { events, nodes } = projectMemorizeEvidenceForCognition(encounters);
-    const slice = buildCanonicalEvidenceSliceV2({
-      clock_watermark: '0' as Tick, as_of_at: effectiveAsOf,
-      authorization: { purpose: ['teaching'], recipient_id: 'memorize-cognition', inputs: [] },
-      concept_graph: { nodes, edges: [] }, events, constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [],
-    });
-    output = await options.derive(slice).catch(() => null);
-  }
-  return projectSchedulesFromCognition(encounters, output, effectiveAsOf.slice(0, 10));
+  if (!encounters.length) return undefined;
+  const at = asOf ?? (latestCreatedAt || new Date().toISOString());
+  const { events, nodes } = projectMemorizeEvidenceForCognition(encounters);
+  const slice = buildCanonicalEvidenceSliceV2({
+    clock_watermark: '0' as Tick, as_of_at: latestCreatedAt > at ? latestCreatedAt : at,
+    authorization: { purpose: ['teaching'], recipient_id: 'memorize-cognition', inputs: [] },
+    concept_graph: { nodes, edges: [] }, events, constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [],
+  });
+  return { encounters, slice };
 }
 
-export const readVocabEncounterSchedules = async (tx: ReadTransaction, options?: ScheduleOpts): Promise<ReadonlyMap<string, VocabEncounterSchedule>> =>
-  (await readScheduleState(tx, options)).schedules;
-
-async function readVocabDecks(tx: ReadTransaction, read: ReadContext, day: string, options?: ScheduleOpts) {
-  const schedules = await readVocabEncounterSchedules(tx, options);
+export async function readVocabDecks(tx: ReadTransaction, read: ReadContext, day: string, schedules: VocabSchedules) {
   return (await readVocabDeckBlocks(tx, read)).map(({ id, rev, deck, entries }) => {
     const deckKind = classifyMemorizeDeck(entries);
     let learned = 0;
@@ -253,9 +216,8 @@ async function readVocabDecks(tx: ReadTransaction, read: ReadContext, day: strin
 }
 
 export async function readVocabPracticeWords(
-  tx: ReadTransaction, readers: StudyReaders, read: ReadContext, answer: AnswerReader, day: string, options?: ScheduleOpts,
+  tx: ReadTransaction, readers: StudyReaders, read: ReadContext, answer: AnswerReader, day: string, schedules: VocabSchedules,
 ) {
-  const schedules = await readVocabEncounterSchedules(tx, options);
   type Word = Pick<SessionRow, 'key' | 'head' | 'lang' | 'origin'> & { deckKind?: MemorizeDeckKind; deckTitle?: string };
   const words = new Map<string, Word>();
   for (const mark of await readPracticeStudyMarks(tx, readers, answer)) {
@@ -279,16 +241,8 @@ export async function readVocabPracticeWords(
 }
 
 export async function readMemorizeSessionRows(
-  tx: ReadTransaction, readers: StudyReaders, read: ReadContext, answer: AnswerReader,
-  options: ScheduleOpts & { readonly deckId?: string | null },
-): Promise<
-  | {
-      rows: readonly MemorizeSessionRow[]; schedules: ReadonlyMap<string, MemorizeScheduleWithLapse>;
-      stoppingSignal?: CognitionStoppingSignal; source: { kind: string; label: string };
-    }
-  | undefined
-> {
-  const { deckId } = options;
+  tx: ReadTransaction, readers: StudyReaders, read: ReadContext, answer: AnswerReader, deckId?: string | null,
+): Promise<{ rows: readonly MemorizeSessionRow[]; source: { kind: string; label: string } } | undefined> {
   const blocks = deckId === 'personal' ? [] : await readVocabDeckBlocks(tx, read, deckId ? { id: deckId } : 'enabled');
   const includePersonal = !deckId || deckId === 'personal';
   if (!includePersonal && !blocks.length) return undefined;
@@ -334,7 +288,6 @@ export async function readMemorizeSessionRows(
   });
   return {
     rows: [...rows.values()],
-    ...await readScheduleState(tx, options),
     source: {
       kind: deckId ? 'deck' : 'today',
       label: deckId === 'personal' ? '个人生词本' : (blocks[0]?.deck.title ?? '今日一组'),

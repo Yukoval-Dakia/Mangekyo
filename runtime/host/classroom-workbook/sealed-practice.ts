@@ -11,10 +11,11 @@ import { arithmeticPracticePaperId, openSealedPractice, practiceCustodyId, readP
 import { releasePracticeFeedbackCommand, sealedPracticePurpose } from '@mangekyo/module-activity/views/practice-custody-values';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { saveWorkbookPaperCommand, workbookRequestId } from '@mangekyo/module-activity/views/workbook-values';
-import { arithmeticQuestionId, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
+import { randomInt } from 'node:crypto';
+import { arithmeticBounds, arithmeticPractice, arithmeticQuestionId, independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
-import { parsePracticeAdmission, PracticeAdmissionError, resolvePracticeAdmission } from '@mangekyo/module-content/views/generated-practice';
-import { saveQuestionCommand } from '@mangekyo/module-content/views/question-writes';
+import { findPriorPractice, isPracticeIdUnavailable, parsePracticeAdmission } from '@mangekyo/module-content/views/generated-practice';
+import { saveQuestionCommand } from '../knowledge/authoring.ts';
 import { parseRequest, purpose, RequestError, stableId, storageRead, studioHost, ulidExact } from '../core/index.ts';
 import { grantsPurpose, isPositiveInt } from './shared.ts';
 
@@ -136,6 +137,31 @@ async function readPracticeTeaching(tx: ReadTransaction, paper: FactId) {
 export { isPracticeWorkbookTx as isPracticeWorkbook } from '@mangekyo/module-activity/views/workbook-operations';
 export const sealedPracticePaper = (tx: ReadTransaction, id: FactId) => readAvailable(() => openSealedPractice(storageRead(tx), id));
 
+async function resolvePracticeAdmission(
+  tx: ReadTransaction, command: string, requested: ReturnType<typeof parsePracticeAdmission>,
+) {
+  if (!('generate' in requested)) return requested;
+  const prior = await findPriorPractice(tx, commandId(command));
+  const { operation } = requested;
+  if (prior) {
+    const previous = prior.practice ? arithmeticPractice(prior.practice) : undefined;
+    if (!previous || previous.generation !== independentArithmeticV1 || previous.operation !== operation) {
+      throw new RequestError(409, '同一个请求标识已经用于不同练习。');
+    }
+    return previous;
+  }
+  const [minimum, upper] = arithmeticBounds(operation);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const practice = arithmeticPractice({
+      operation, generation: independentArithmeticV1,
+      left: randomInt(minimum, upper), right: randomInt(minimum, upper),
+    });
+    const id = await arithmeticQuestionId(practice);
+    if (!await isPracticeIdUnavailable(tx, id)) return practice;
+  }
+  throw new RequestError(503, '暂时无法生成新的练习，请重试。');
+}
+
 export function openPracticeAdmission(db: Db, content: LoadedModule, activity: LoadedModule, hooks: CommandHooks) {
   const host = studioHost(db);
   return {
@@ -148,10 +174,7 @@ export function openPracticeAdmission(db: Db, content: LoadedModule, activity: L
       return host.lockedTx(async tx => {
         const command = commandId(stableId(sealedPracticePurpose, 'source-command', requestId));
         await assertUnburned(tx, 'command', [command]);
-        const practice = await resolvePracticeAdmission(tx, command, requested).catch(error => {
-          if (error instanceof PracticeAdmissionError) throw new RequestError(error.status, error.message);
-          throw error;
-        });
+        const practice = await resolvePracticeAdmission(tx, command, requested);
         const questionId = await arithmeticQuestionId(practice);
         const id = await arithmeticPracticePaperId(questionId);
         const custodyId = await practiceCustodyId(id);

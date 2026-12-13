@@ -3,7 +3,6 @@ import { factId } from '@mangekyo/kernel';
 import {
   detectMagicDocument, estimatePdfPageCount, isWebpMagicBytes, MAX_LONG_PDF_PAGES, PDF_PAGE_BATCH_SIZE,
   planPdfPageBatches, prepareIntakeAppendPages, prepareIntakeCapture, prepareIntakeMultiPageCapture,
-  processPdfPageBatches,
 } from './views/intake-operations.ts';
 
 const sha = 'b'.repeat(64);
@@ -77,30 +76,5 @@ describe('Long PDF (>6 pages) estimation and streaming batch processing', () => 
     const longPdf = prepareIntakeCapture({ requestId: 'pdf-long', filename: 'long.pdf', bytes: makePdf(14) }, pdfIdentify, hash);
     expect(longPdf.pdfBatchPlan?.batches.length).toBe(3);
     expect(longPdf.pdfBatchPlan?.totalPages).toBe(14);
-  });
-
-  it('processes PDF batches sequentially with failure isolation and AbortSignal cancellation', async () => {
-    let active = 0;
-    let peak = 0;
-    const seen: number[][] = [];
-    const result = await processPdfPageBatches(14, async batch => {
-      active += 1;
-      peak = Math.max(peak, active);
-      seen.push([...batch.pageNumbers]);
-      await new Promise(resolve => setTimeout(resolve, 2));
-      active -= 1;
-      if (batch.batchIndex === 1) throw new Error('batch-2-timeout');
-      return batch.pageNumbers.map(p => `page-${p}`);
-    });
-    expect(peak).toBe(1);
-    expect(seen).toEqual([[1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12], [13, 14]]);
-    expect(result.items).toEqual(['page-1', 'page-2', 'page-3', 'page-4', 'page-5', 'page-6', 'page-13', 'page-14']);
-    expect(result.failedBatches).toEqual([{ batchIndex: 1, startPage: 7, endPage: 12, error: 'batch-2-timeout' }]);
-
-    const controller = new AbortController();
-    await expect(processPdfPageBatches(14, async batch => {
-      if (batch.batchIndex === 0) controller.abort(new Error('cancelled'));
-      return [batch.batchIndex];
-    }, { signal: controller.signal })).rejects.toThrow(/cancelled/);
   });
 });

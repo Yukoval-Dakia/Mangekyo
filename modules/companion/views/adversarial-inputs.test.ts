@@ -2,11 +2,22 @@ import { expect, it } from 'vitest';
 import { gradeWorkbook, workbookGradingVersion, workbookPaper } from '@mangekyo/module-activity/views/workbook-values';
 import { questionTextBlocks } from '@mangekyo/module-content/views/asset-contract';
 import { indexRecordFlowSnapshot, type RawFlowFact } from '@mangekyo/module-learner/views/record-flow';
-import { extractSpotTheFlawInput } from './adversarial-inputs.ts';
+import { AdversarialInputError, extractSpotTheFlawInput, parseAdversarialInput, prepareAdversarialInput } from './adversarial-inputs.ts';
 
 const id = (n: number) => String(n).padStart(26, '0');
 const fact = (n: number, type: string, data: unknown): RawFlowFact =>
   ({ id: id(n), type, data, author: 'learner', rev: 1, createdTick: '5' });
+
+it('区分格式错误、不可读依据与尚未满足的桥接条件', () => {
+  const snap = indexRecordFlowSnapshot([], []);
+  const prepare = (value: unknown) => prepareAdversarialInput(snap, parseAdversarialInput(value), '2026-01-02T03:04:05.000Z');
+  const check = (value: unknown, reason: AdversarialInputError['reason']) => {
+    expect(() => prepare(value)).toThrow(expect.objectContaining({ reason }));
+  };
+  check({ kind: 'spot_the_flaw', attemptId: 'bad' }, 'malformed');
+  check({ kind: 'spot_the_flaw', attemptId: id(1) }, 'unavailable');
+  check({ kind: 'mastery_bridge' }, 'ineligible');
+});
 
 it('selects by paper order, keeps the first wrong answer and only falls back for a single source item', () => {
   const savedAt = '2026-01-02T03:04:05.000Z';

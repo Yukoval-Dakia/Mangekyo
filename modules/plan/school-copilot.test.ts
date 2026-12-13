@@ -2,7 +2,7 @@ import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import { describe, expect, it } from 'vitest';
 import { buildLongBreakReentryPlan } from './views/exam-pacing-and-reentry.ts';
 import { buildCommuteAudioBriefing, buildPocketCheatSheetData, renderPocketCheatSheetHtml, verbalizeToSpokenChinese } from './views/offline-deliverables.ts';
-import { planRule } from './views/rules.ts';
+import ruleFact from './facts/rule.ts';
 import {
   applyRoamMode,
   buildDignifiedSignOff,
@@ -12,7 +12,8 @@ import {
   parseStormDeclaration,
 } from './views/school-copilot.ts';
 import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, parseRestWeekdays } from './views/today-c5-signals.ts';
-import { planToday, type PlanCandidate } from './views/today.ts';
+import { planToday } from './derivers/today/schedule.ts';
+import type { PlanCandidate } from './views/today.ts';
 
 const cand = (overrides: Partial<PlanCandidate> & { id: string; title: string; topic: string }): PlanCandidate => ({
   kind: 'review', minutes: 10, durationBasis: '估算', input: 'write',
@@ -38,8 +39,8 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
   });
 
   it('de-interrogates long-break return, supports roam & storm rules, and keeps optional probe opt-in', () => {
-    expect(planRule({ kind: 'roam', date: '2026-12-05' })).toEqual({ kind: 'roam', date: '2026-12-05' });
-    expect(planRule({ kind: 'storm', date: '2026-12-05', until: '2026-12-06', note: '两张数学卷', severity: 'overload' })).toMatchObject({ kind: 'storm', severity: 'overload' });
+    expect(ruleFact.schema.parse({ kind: 'roam', date: '2026-12-05' })).toEqual({ kind: 'roam', date: '2026-12-05' });
+    expect(ruleFact.schema.parse({ kind: 'storm', date: '2026-12-05', until: '2026-12-06', note: '两张数学卷', severity: 'overload' })).toMatchObject({ kind: 'storm', severity: 'overload' });
     const reentry = buildLongBreakReentryPlan({ inactiveDays: 25, concepts: [{ conceptId: 'c1', title: '力学', retentionProbability: 0.4 }] });
     expect(reentry.headline).toBe('欢迎回来，按今天的状态接着走就行');
     expect(reentry.reassuranceMessage).toContain('想轻摸底时再点即可');

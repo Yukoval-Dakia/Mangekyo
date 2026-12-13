@@ -1,4 +1,4 @@
-import type { WorkspaceAccessRow as AccessRow } from './workspace-catalog.ts';
+import { workspaceEntryKinds, type WorkspaceAccessRow as AccessRow } from './workspace-catalog.ts';
 import type { FactSnapshot } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { assetType, assetWorkspaceDisplay } from '@mangekyo/module-content/views/asset-contract';
@@ -8,15 +8,15 @@ import {
 import goalFact from '@mangekyo/module-plan/facts/goal';
 import taskFact from '@mangekyo/module-plan/facts/organizer-task';
 import { materialType, textMaterial } from './library-values.ts';
-import { organizerNote, organizerNoteType } from './organizer-values.ts';
+import { organizerNote, organizerNoteType } from './organizer-note.ts';
 import { practiceSubmission, ridingPracticeType } from './practice-values.ts';
 import { posttestSubmissionType } from './retention-posttest.ts';
-import { isSourceFactId, sourceReference, type SourceAnchorV1, type SourceRefV1 } from './source-values.ts';
+import { sourceReference, type SourceAnchorV1, type SourceRefV1 } from './source-values.ts';
 import { isOwnWordsClaim, ownWordsClaimType } from './takeaway-values.ts';
-import { allowsPurpose, factRefMeta, isTick, optionalRecord, tryOr } from './validation.ts';
+import { allowsPurpose, factRefMeta, optionalRecord, tryOr } from './validation.ts';
 import { studyRecord, studyRecordType } from './turn-values.ts';
 import { workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, type WorkbookAttempt } from './workbook-values.ts';
-import { workspaceAttemptTypes, workspaceEntry, workspaceEntryKinds, workspaceEntryType } from './workspace-entry-values.ts';
+import { workspaceAttemptTypes, workspaceEntry, workspaceEntryType } from './workspace-entry-values.ts';
 import { type LearningOverview } from './workspace-values.ts';
 import { feedbackOf } from './workbook-read-helpers.ts';
 import { formatWorkbookExpected } from './workbook.ts';
@@ -426,7 +426,6 @@ export const radarInventory = (papers: readonly { id: string; rev: number; title
       }
     : { state: 'unknown' };
 
-export class WorkspaceCatalogInputError extends Error {}
 export const categories = (
   [
     ['practice', '练习', [ridingPracticeType]],
@@ -446,24 +445,6 @@ export type AccessDisplay = { display: WorkspaceDisplay; purposes: readonly stri
 
 export const purposesOf = (value: unknown): string[] =>
   Array.isArray(value) && value.every(e => typeof e === 'string' && e.length > 0) ? [...new Set(value)] : [];
-export const encodeCursor = (row: AccessRow): string =>
-  Buffer.from(JSON.stringify([String(row.createdTick), row.id]), 'utf8').toString('base64url');
-const readIntParam = (value: string | null, fallback: number, pattern: RegExp, msg: string, max?: number): number => {
-  if (value === null || value === '') return fallback;
-  if (!pattern.test(value)) throw new WorkspaceCatalogInputError(msg);
-  return max === undefined ? Number(value) : Math.min(Number(value), max);
-};
-function decodeCursor(value: string | null): { readonly tick: string; readonly id: string } | undefined {
-  if (!value) return undefined;
-  const parsed = /^[A-Za-z0-9_-]{1,400}$/.test(value)
-    ? tryOr(() => JSON.parse(Buffer.from(value, 'base64url').toString('utf8')))
-    : undefined;
-  if (!Array.isArray(parsed) || parsed.length !== 2 || !isTick(parsed[0]) || !isSourceFactId(parsed[1])) {
-    throw new WorkspaceCatalogInputError('分页位置无效。');
-  }
-  return { tick: parsed[0], id: parsed[1] };
-}
-
 export function itemOf(row: AccessRow, { display, purposes, fact }: AccessDisplay) {
   const category = categories.find(c => c.types.includes(row.type));
   return {
@@ -495,23 +476,3 @@ export function workspaceRecordPage(row: AccessRow, read: AccessDisplay, offset:
     nextOffset: end < read.display.text.length ? end : null,
   };
 }
-
-const catalogKinds = new Set<string>([...workspaceEntryKinds, 'discipline', 'method', 'archetype', 'textbook', 'capture']);
-export function workspaceCatalogQuery(params: URLSearchParams) {
-  const limit = readIntParam(params.get('limit'), 20, /^[1-9][0-9]{0,5}$/, '分页数量无效。', 50);
-  const cursor = decodeCursor(params.get('cursor'));
-  const catParam = params.get('category');
-  const category = !catParam || catParam === 'all' ? undefined : categories.find(e => e.id === catParam);
-  if (catParam && catParam !== 'all' && !category) throw new WorkspaceCatalogInputError('学习记录分类无效。');
-  const kind = params.get('kind');
-  if (kind && !catalogKinds.has(kind)) throw new WorkspaceCatalogInputError('工作区条目类型无效。');
-  const rawSearch = params.get('query')?.trim();
-  if (rawSearch && (rawSearch.length > 120 || /[\u0000-\u001f\u007f]/.test(rawSearch))) {
-    throw new WorkspaceCatalogInputError('搜索词无效。');
-  }
-  return { limit, cursor, kind, query: rawSearch || undefined, types: category ? [...category.types] : [...allowedTypes] };
-}
-export const workspaceCatalogPage = (params: URLSearchParams) => ({
-  offset: readIntParam(params.get('offset'), 0, /^(?:0|[1-9][0-9]{0,7})$/, '内容位置无效。'),
-  limit: readIntParam(params.get('limit'), 6_000, /^[1-9][0-9]{0,5}$/, '分页数量无效。', 12_000),
-});

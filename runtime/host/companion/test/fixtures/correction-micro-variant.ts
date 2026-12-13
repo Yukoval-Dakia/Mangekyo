@@ -6,7 +6,7 @@ import { helpExposureRequest, type HelpTarget } from '@mangekyo/module-activity/
 import { createKnowledgeEdgeCommand } from '@mangekyo/module-content/views/knowledge-edge';
 import { verificationSteps } from '@mangekyo/module-content/views/question-effects';
 import { evaluateQuestionVerification, questionVerificationMethodVersion } from '@mangekyo/module-content/views/question-state';
-import { saveQuestionCommand } from '@mangekyo/module-content/views/question-writes';
+import { saveQuestionCommand } from '../../../knowledge/authoring.ts';
 import { localVerificationExecution, numericQuestion } from '../../../../../modules/content/samples/fixtures/question.ts';
 import { seedVerification } from './question-verification.ts';
 

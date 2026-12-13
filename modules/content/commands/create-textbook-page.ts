@@ -1,7 +1,8 @@
 import { defineCommand, type FactSnapshot, type FactWrite, type Revision, type Tick } from '@mangekyo/kernel';
-import { edgePurposes, knowledgeEdgeType, parseEdgeWrite, verifyKnowledgeEdge } from '../views/knowledge-edge.ts';
+import { knowledgeEdgeType, parseEdgeWrite, verifyKnowledgeEdge } from '../views/knowledge-edge.ts';
 import { editSequence, fields, list, pageId, purposeList, record } from '../views/parse.ts';
 import { checkTextbookBasis, parseTextbookPage, requireTextbookBodyBasis, textbookPageFrom, textbookPageType, verifyTextbookBodyReference } from '../views/textbook-page.ts';
+import { edgePurposes } from './knowledge-edge/purposes.ts';
 
 export default defineCommand({
   type: 'content.createTextbookPage', destructive: false,

@@ -26,14 +26,16 @@ import { readActivityHelpEvents, readActivitySubmissionBirth } from '@mangekyo/m
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import {
-  displaySigner, parseDisplayBody, readMount, readRequestId, RecallRequestError, verifyDisplayReceipt,
-} from '@mangekyo/module-activity/views/recall-http-support';
+  displaySigner, parseDisplayBody, parseRecallMount, readMount, readRequestId, RecallRequestError,
+  recallRevealInput, recallSubmitInput, verifyDisplayReceipt,
+} from './recall-http-support.ts';
+import issuanceFact from '@mangekyo/module-activity/facts/recall-issuance';
+import submissionFact from '@mangekyo/module-activity/facts/recall-submission';
 import {
-  issueRecallCommand, recallIssuance, recallIssuanceType, recallResponseId, recallSubmission, recallSubmissionType, submitRecallCommand,
+  issueRecallCommand, recallResponseId, recallSubmissionType, submitRecallCommand, type RecallMount,
 } from '@mangekyo/module-activity/views/recall-values';
 import {
-  parseRecallMount, recallDisplayEvent, recallItemView, recallMountedItem, recallResultView, recallRevealInput, recallRevealView,
-  recallSubmitInput, recallTarget, type RecallMount,
+  matchingRecallReveal, recallItemView, recallMountedItem, recallResultView, recallRevealView, recallTarget,
 } from '@mangekyo/module-activity/views/recall';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
@@ -44,15 +46,15 @@ import { attachmentSources, teachingOrigin } from '../core/reading.ts';
 import { findLatestRecallSubmission } from '@mangekyo/module-activity/views/recall-submission';
 import { teachingResultAuthority } from '../knowledge/source-read.ts';
 
-export { RecallRequestError, recallDisplayToken } from '@mangekyo/module-activity/views/recall-http-support';
+export { RecallRequestError, recallDisplayToken } from './recall-http-support.ts';
 
 const firstRev = 1 as Revision;
 export const recallItemId = (turnId: string, version: string, position: number): FactId =>
   factId(stableId('recall-item', turnId, version, String(position)));
 
-type Issuance = ReturnType<typeof recallIssuance>;
+type Issuance = ReturnType<typeof issuanceFact.schema.parse>;
 type Item = Issuance['items'][number];
-type Submission = ReturnType<typeof recallSubmission>;
+type Submission = ReturnType<typeof submissionFact.schema.parse>;
 
 async function resultFor(tx: ReadTransaction, submission: Submission, ref: FactRef, item: Item) {
   const admission = await readActivitySubmissionBirth(tx, ref, recallSubmissionType);
@@ -143,7 +145,7 @@ export function openRecall(
     value: unknown,
     check: ExternalSourceCheck,
   ) {
-    const issuance = recallIssuance(value);
+    const issuance = issuanceFact.schema.parse(value);
     const item = itemFor(issuance, mount);
     const { turn } = await readSource(tx, mount, false, check);
     if (!sameHelpRef(turn.ref, issuance.turn)) throw new RecallRequestError(409, '回忆题的原回合已变化。');
@@ -158,7 +160,7 @@ export function openRecall(
   async function mounted(tx: ReadTransaction, mount: RecallMount, check: ExternalSourceCheck) {
     const ref = issuanceRef(mount);
     const fact = await optionalPinned(tx, ref);
-    if (fact?.type !== recallIssuanceType) throw new RecallRequestError(404, '这道回忆题尚未发放。');
+    if (fact?.type !== issuanceFact.type) throw new RecallRequestError(404, '这道回忆题尚未发放。');
     return readIssuance(tx, mount, ref, fact.value, check);
   }
 
@@ -200,7 +202,7 @@ export function openRecall(
           const ref = issuanceRef(mount);
           const existing = await optionalPinned(tx, ref);
           if (existing) {
-            if (existing.type !== recallIssuanceType) throw new Error('Invalid Recall issuance identity');
+            if (existing.type !== issuanceFact.type) throw new Error('Invalid Recall issuance identity');
             return recallItemView(mount, ref, (await readIssuance(tx, mount, ref, existing.value, check)).item);
           }
           const { turn, feedback, attachment, materials } = await readSource(tx, mount, true, check);
@@ -235,19 +237,10 @@ export function openRecall(
     readState: (locator: unknown) =>
       scopedRead(locator, async (tx, mount, check) => {
         const { ref, item } = await mounted(tx, mount, check);
-        const {
-          rows: [latest],
-        } = await findLatestRecallSubmission(
-          tx,
-          recallSubmissionType,
-          JSON.stringify(ref),
-          item.itemId,
-          recallResponseId,
-          submitRecallCommand,
-        );
+        const latest = await findLatestRecallSubmission(tx, ref, item.itemId);
         if (!latest) return null;
-        const fact = await storageRead(tx).fact(factId(latest.id), { mode: 'pinned', rev: firstRev });
-        const submission = recallSubmission(fact.value);
+        const fact = await storageRead(tx).fact(factId(latest), { mode: 'pinned', rev: firstRev });
+        const submission = submissionFact.schema.parse(fact.value);
         return { answer: submission.answer, receipt: await resultFor(tx, submission, fact.ref, item) };
       }),
     requestReveal(body: unknown) {
@@ -275,9 +268,10 @@ export function openRecall(
       const revealId = input(() => factId(witness.revealId));
       return writeMounted(mount, async (tx, handle, _check, { ref, item }) => {
         const fact = await optionalPinned(tx, { id: revealId, rev: firstRev });
-        const display = recallDisplayEvent(fact?.type === helpExposureType ? helpExposure(fact.value) : null, ref, item);
-        if (!display) throw new RecallRequestError(409, '显示回执与获准揭示的题项不匹配。');
-        return { display: writtenRef(await handle(helpExposureRequest(factId(stableId('recall-display', revealId)), display))) };
+        const reveal = matchingRecallReveal(fact?.type === helpExposureType ? helpExposure(fact.value) : null, ref, item);
+        if (!reveal) throw new RecallRequestError(409, '显示回执与获准揭示的题项不匹配。');
+        const id = factId(stableId('recall-display', revealId));
+        return { display: writtenRef(await handle(helpExposureRequest(id, { ...reveal, kind: 'displayed' }))) };
       });
     },
     submit(body: unknown, observation: Submission['observation'] = 'unknown') {
@@ -290,7 +284,7 @@ export function openRecall(
           itemId: item.itemId,
           responseId: recallResponseId,
           answer,
-          observation: existing?.type === recallSubmissionType ? recallSubmission(existing.value).observation : observation,
+          observation: existing?.type === recallSubmissionType ? submissionFact.schema.parse(existing.value).observation : observation,
         };
         const receipt = await handle({
           purpose: storagePurpose,

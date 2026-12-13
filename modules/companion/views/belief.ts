@@ -1,10 +1,11 @@
 import turnFact from '@mangekyo/module-activity/facts/turn';
 import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import type { FactId, FactSnapshot, Json, ReadContext, ToolError } from '@mangekyo/kernel';
+import { stateClaimTtlMs } from '../facts/memory/claim.ts';
 import { activityEvidence } from './activity-evidence.ts';
 import {
-  claimEvidence, claimExpiry, claimId, claimInput, claimRecord, ClaimInputError, claimText, claimType,
-  claimValue, requirePreservedObjectScope, STATE_CLAIM_MAX_TTL_MS, structuredClaim, type ClaimRef,
+  claimExpiry, claimId, ClaimInputError, claimText, claimType,
+  claimValue, requirePreservedObjectScope, structuredClaim, type ClaimRef,
 } from './claim.ts';
 import { memoryAssertionType, type memoryAssertion } from './memory-assertion.ts';
 import {
@@ -22,33 +23,6 @@ export const objectiveBeliefEvidence = (fact: FactSnapshot) =>
 export function matchesBeliefEvidence(fact: FactSnapshot, citation: ActivityCitation) {
   const evidence = objectiveBeliefEvidence(fact);
   return evidence && opensCitation({ ...evidence, ref: { ...fact.ref, accessEpoch: fact.accessEpoch } }, citation);
-}
-
-export function beliefInput(input: unknown) {
-  const { turn, directives, hypotheses } = claimRecord(input);
-  const turnId = claimId(turn);
-  if (!Array.isArray(directives) || !Array.isArray(hypotheses) || (!directives.length && !hypotheses.length) || directives.length + hypotheses.length > 12) {
-    throw new ClaimInputError('每轮可保存 1–12 项 Belief。');
-  }
-  const claims = directives.length ? claimInput({ entries: directives }) : [];
-  for (const { data } of claims) {
-    const ev = data.evidence_refs[0]!;
-    if (data.authority !== 'directive' || ev.id !== turnId || (data.action !== 'forget' && data.text !== ev.excerpt)) {
-      throw new ClaimInputError('主权规则须保存本轮逐字原话。');
-    }
-  }
-  const assertions = hypotheses.map(value => {
-    const entry = claimRecord(value);
-    const data = extractedUnderstanding(entry.data);
-    const quote = entry.quote === null ? null : claimEvidence(entry.quote);
-    if (data.belief?.turn !== turnId || data.sticky || (data.belief.forgotten ? quote?.id !== turnId : quote !== null)) {
-      throw new ClaimInputError('假设变更缺少当前回合依据。');
-    }
-    return { id: claimId(entry.id), data: { ...data, belief: data.belief }, quote };
-  });
-  const targets = [...claims.map(e => e.data.supersedes?.id), ...assertions.map(e => e.data.belief.supersedes?.id)].filter(Boolean);
-  if (new Set(targets).size !== targets.length) throw new ClaimInputError('同轮只能变更该记忆一次。');
-  return { claims, assertions };
 }
 
 export const beliefToolFailure = (tool: string, message: string): ToolError => ({
@@ -135,7 +109,7 @@ export function turnClaimData(args: Record<string, unknown>, input: {
   if (boundary && category !== 'refusal') throw new ClaimInputError('拒绝边界仅用于 refusal。');
   if (args.text !== undefined && args.text !== quote.excerpt) throw new ClaimInputError('主权规则须保留逐字原话。');
   const refusal = boundary ? { goal: args.goal, intent_key: args.intent_key, reopen_condition: args.reopen_condition } : previous?.refusal;
-  if (category === 'state' && valid_until && Date.parse(valid_until) - Date.parse(now) > STATE_CLAIM_MAX_TTL_MS) {
+  if (category === 'state' && valid_until && Date.parse(valid_until) - Date.parse(now) > stateClaimTtlMs) {
     throw new ClaimInputError('短期状态有效期不能超过 24 小时。');
   }
   const data = structuredClaim({

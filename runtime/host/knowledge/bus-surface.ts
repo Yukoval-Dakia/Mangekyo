@@ -11,11 +11,17 @@ import { latestReadingEvidence, readConceptAttemptEvidence } from '@mangekyo/mod
 import annotationFact from '@mangekyo/module-activity/facts/passage-annotation';
 import { classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
-import { optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
+import {
+  INT32_MAX, isInt32Revision, memoAsync, optionalRecord, REQUEST_ID_PATTERN, tryOr,
+} from '@mangekyo/module-activity/views/validation';
 import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { workspaceEntryBusFallback, workspaceQuestionBusRule } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { intakeDocument } from '@mangekyo/module-capture/views/intake-document';
+import {
+  locateQuoteInBlocks, projectPassageLocation,
+  type PassageGranularity, type PassageProjection, type PassageTextBlock,
+} from '@mangekyo/module-capture/views/passage-location';
 import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import { selectReadingPrerequisites, type ReadingPrerequisite } from '@mangekyo/module-content/views/reading-preflight';
 import { compareReadingPassages, quoteAtOffsets, selectReadingSource, type ReadingDifference } from '@mangekyo/module-content/views/source-reconciler';
@@ -29,6 +35,7 @@ import {
 } from '@mangekyo/module-content/views/knowledge-edge';
 import type { QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
+import { arr as toList, rec as objVal, str as trimmed } from '@mangekyo/module-learner/views/mastery';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointDigest, RequestError } from '../core/endpoint-kit.ts';
@@ -38,16 +45,9 @@ import { isMaterialIntakePair, materialIntakeLink } from '../core/reading.ts';
 
 export { stripSpoilerFields };
 
-type PassageGranularity = 'passage' | 'block' | 'page' | 'document';
 type PassageRefPayload = {
   readonly v: 1; readonly id: FactId; readonly rev: Revision; readonly g: PassageGranularity;
   readonly b?: string; readonly s?: number; readonly e?: number; readonly p?: number; readonly occ?: number; readonly ch?: string;
-};
-type PassageTextBlock = { readonly id: string; readonly text: string; readonly page?: number | undefined };
-type PassageProjection = {
-  readonly granularity: PassageGranularity; readonly degraded: boolean; readonly degradationReason?: string;
-  readonly blockId?: string; readonly page?: number; readonly start?: number; readonly end?: number;
-  readonly occurrenceIndex?: number; readonly quote: string; readonly prefix: string; readonly suffix: string;
 };
 type PassageAnchor = Omit<PassageProjection, 'quote' | 'prefix' | 'suffix'> & { readonly quoteHash?: string };
 type BusSurfaceKind = 'concept' | 'textbook' | 'classroom' | 'paper' | 'question' | 'material' | 'mistake' | 'note' | 'action';
@@ -114,27 +114,19 @@ const KIND_HREF: Partial<Record<BusSurfaceKind, (enc: string) => string>> = {
   note: e => `/materials/records/${e}`,
   material: e => `/materials/saved/${e}`,
 };
-const objVal = (v: unknown): Record<string, unknown> =>
-  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 const str = (v: unknown, max = 140) => (typeof v === 'string' ? truncateSafeMath(v, max) : '');
 
-const SCAN_DEGRADATION = '扫描原件暂无可核对段落坐标，已按页定位。';
-const DOC_DEGRADATION = '原件暂无可核对文字坐标，已按整篇定位。';
 const GRANULARITIES = new Set<PassageGranularity>(['passage', 'block', 'page', 'document']);
 const REF_INT_BOUNDS = [['s', 0, 2_000_000], ['e', 1, 2_000_000], ['p', 0, 10_000], ['occ', 0, 10_000]] as const;
 const digest8 = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 8);
 const safeInt = (v: unknown, min: number, max: number): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max;
 const cleanKey = (v: unknown, max = 128) => (typeof v === 'string' && v.trim() && v.length <= max && !v.includes('\u0000') ? v : undefined);
-const toList = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
-const joinBlocks = (blocks: readonly PassageTextBlock[]) => blocks.map(i => i.text).join('\n\n');
-const degradationReason = (g: PassageGranularity) =>
-  g === 'page' ? SCAN_DEGRADATION : g === 'document' ? DOC_DEGRADATION : undefined;
 const quoteDigest = (p: Pick<PassageProjection, 'prefix' | 'quote' | 'suffix'>) => digest8(`${p.prefix}|${p.quote}|${p.suffix}`);
-const signature = (payload: PassageRefPayload) => citationSigner.sign(canonicalJsonString(payload));
-
-export const encodePassageRef = (payload: PassageRefPayload): string =>
-  `mkref1.${Buffer.from(canonicalJsonString(payload)).toString('base64url')}.${signature(payload)}`;
+export function encodePassageRef(payload: PassageRefPayload): string {
+  const canonical = canonicalJsonString(payload);
+  return `mkref1.${Buffer.from(canonical).toString('base64url')}.${citationSigner.sign(canonical)}`;
+}
 
 export function decodePassageRef(handle: string): PassageRefPayload | undefined {
   const match = /^mkref1\.([A-Za-z0-9_-]{20,1200})\.([A-Za-z0-9_-]{16})$/.exec(handle.trim());
@@ -143,8 +135,8 @@ export function decodePassageRef(handle: string): PassageRefPayload | undefined 
   if (!row) return undefined;
   const id = cleanKey(row.id, 26);
   const g = row.g as PassageGranularity;
-  if (row.v !== 1 || !id || !safeInt(row.rev, 1, 2147483647) || !GRANULARITIES.has(g)) return undefined;
-  const payload: Record<string, unknown> = { v: 1, id: id as FactId, rev: row.rev as Revision, g };
+  if (row.v !== 1 || !id || !isInt32Revision(row.rev) || !GRANULARITIES.has(g)) return undefined;
+  const payload: Record<string, unknown> = { v: 1, id, rev: row.rev, g };
   if (row.b !== undefined) {
     const b = cleanKey(row.b);
     if (!b) return undefined;
@@ -160,7 +152,7 @@ export function decodePassageRef(handle: string): PassageRefPayload | undefined 
     if (typeof row.ch !== 'string' || !/^[0-9a-f]{8}$/.test(row.ch)) return undefined;
     payload.ch = row.ch;
   }
-  const [left, right] = [Buffer.from(match[2]!), Buffer.from(signature(payload as PassageRefPayload))];
+  const [left, right] = [Buffer.from(match[2]!), Buffer.from(citationSigner.sign(canonicalJsonString(payload)))];
   return left.length === right.length && timingSafeEqual(left, right) ? (payload as PassageRefPayload) : undefined;
 }
 
@@ -188,98 +180,6 @@ export function extractPassageBlocks(fact: FactSnapshot): readonly PassageTextBl
   return direct.trim() ? [{ id: 'text', text: direct }] : [];
 }
 
-function allOccurrences(text: string, quote: string) {
-  const positions: number[] = [];
-  for (let at = text.indexOf(quote); at >= 0 && positions.length < 10_000; at = text.indexOf(quote, at + Math.max(1, quote.length))) {
-    positions.push(at);
-  }
-  return positions;
-}
-
-const selectBlocks = (blocks: readonly PassageTextBlock[], blockId?: string, page?: number) =>
-  blockId
-    ? blocks.filter(b => b.id === blockId)
-    : page !== undefined && blocks.some(b => b.page !== undefined)
-      ? blocks.filter(b => b.page === page)
-      : blocks;
-
-const locatedSpan = (
-  block: PassageTextBlock,
-  start: number,
-  quote: string,
-  granularity: PassageGranularity,
-  occ?: number,
-): PassageProjection => {
-  const end = start + quote.length;
-  const reason = degradationReason(granularity);
-  return {
-    granularity,
-    degraded: granularity !== 'passage',
-    ...(reason ? { degradationReason: reason } : {}),
-    blockId: block.id,
-    ...(block.page === undefined ? {} : { page: block.page }),
-    start,
-    end,
-    occurrenceIndex: Math.max(0, occ ?? allOccurrences(block.text, quote).indexOf(start)),
-    quote,
-    prefix: block.text.slice(Math.max(0, start - 48), start),
-    suffix: block.text.slice(end, end + 48),
-  };
-};
-
-const degradedProjection = (
-  granularity: 'page' | 'document',
-  text: string,
-  extra?: { blockId?: string; page?: number },
-): PassageProjection => ({
-  granularity,
-  degraded: true,
-  degradationReason: degradationReason(granularity)!,
-  ...(extra?.blockId ? { blockId: extra.blockId } : {}),
-  ...(extra?.page !== undefined ? { page: extra.page } : {}),
-  quote: text.slice(0, 600),
-  prefix: '',
-  suffix: text.slice(600, 648),
-});
-
-export function locateQuoteInBlocks(
-  blocks: readonly PassageTextBlock[],
-  input: {
-    readonly blockId?: string | undefined; readonly start?: number | undefined; readonly end?: number | undefined;
-    readonly page?: number | undefined; readonly occurrenceIndex?: number | undefined;
-    readonly quote?: string | undefined; readonly granularity?: PassageGranularity | undefined;
-  },
-): PassageProjection | undefined {
-  const granularity = input.granularity ?? 'passage';
-  const selected = selectBlocks(blocks, input.blockId, input.page);
-  const exactOffsets = safeInt(input.start, 0, 2_000_000) && safeInt(input.end, 1, 2_000_000) && input.end > input.start;
-  for (const block of selected) {
-    const quote = exactOffsets ? quoteAtOffsets(block.text, input.start!, input.end!) : undefined;
-    if (quote !== undefined) {
-      if (input.quote !== undefined && input.quote !== quote) continue;
-      return locatedSpan(block, input.start!, quote, granularity, input.occurrenceIndex);
-    }
-    if (typeof input.quote === 'string' && input.quote.length > 0 && input.quote.length <= 4000) {
-      const occurrences = allOccurrences(block.text, input.quote);
-      const occ = input.occurrenceIndex ?? (occurrences.length === 1 ? 0 : -1);
-      if (occ >= 0 && occurrences[occ] !== undefined) {
-        return locatedSpan(block, occurrences[occ]!, input.quote, granularity, occ);
-      }
-    }
-  }
-  if (!exactOffsets && typeof input.quote !== 'string' && input.blockId && selected[0] && granularity === 'block') {
-    return locatedSpan(selected[0], 0, selected[0].text, 'block', 0);
-  }
-  if (granularity === 'passage' && (typeof input.quote === 'string' || exactOffsets)) return undefined;
-  const page = input.page ?? selected.find(item => item.page !== undefined)?.page;
-  if (page !== undefined) {
-    const pageText = joinBlocks(selected.filter(i => i.page === page || i.page === undefined)) || joinBlocks(selected);
-    return degradedProjection('page', pageText, { ...(input.blockId ? { blockId: input.blockId } : {}), page });
-  }
-  const docText = joinBlocks(blocks);
-  return docText.trim() ? degradedProjection('document', docText) : undefined;
-}
-
 export const passagePayloadFromProjection = (id: FactId, rev: Revision, p: PassageProjection): PassageRefPayload => ({
   v: 1, id, rev, g: p.granularity,
   ...(p.blockId ? { b: p.blockId } : {}), ...(p.start !== undefined ? { s: p.start } : {}),
@@ -295,21 +195,10 @@ const anchorFromPayload = (p: PassageRefPayload, proj: PassageProjection): Passa
 });
 
 export function projectionFromPayload(blocks: readonly PassageTextBlock[], payload: PassageRefPayload): PassageProjection | undefined {
-  const selected = selectBlocks(blocks, payload.b, payload.p);
-  let projection: PassageProjection | undefined;
-  if (payload.g === 'passage' && payload.s !== undefined && payload.e !== undefined) {
-    const block = selected[0];
-    const quote = block && quoteAtOffsets(block.text, payload.s, payload.e);
-    if (!block || quote === undefined) return undefined;
-    projection = locatedSpan(block, payload.s, quote, 'passage', payload.occ);
-  } else if (payload.g === 'block' && payload.b && selected[0]) {
-    projection = locatedSpan(selected[0], 0, selected[0].text, 'block', 0);
-  } else if (payload.g === 'page' && payload.p !== undefined) {
-    projection = degradedProjection('page', joinBlocks(selected), { ...(payload.b ? { blockId: payload.b } : {}), page: payload.p });
-  } else if (payload.g === 'document') {
-    const docText = joinBlocks(blocks);
-    if (docText.trim()) projection = degradedProjection('document', docText);
-  }
+  const projection = projectPassageLocation(blocks, {
+    blockId: payload.b, start: payload.s, end: payload.e, page: payload.p,
+    occurrenceIndex: payload.occ, granularity: payload.g,
+  });
   return projection && (!payload.ch || quoteDigest(projection) === payload.ch) ? projection : undefined;
 }
 
@@ -368,7 +257,7 @@ async function isBusItemVisible(tx: ReadTransaction, item: ReturnType<typeof pro
     try {
       await checkTextbookBasis(storageRead(tx), parseTextbookBasis(item.basis));
     } catch (error) {
-      if (error instanceof AssetBasisError || isFactUnavailable(error) || error instanceof Error) return false;
+      if (error instanceof Error) return false;
       throw error;
     }
   }
@@ -403,7 +292,7 @@ const previewFrom = (
 export function rankBusItems(items: readonly BusQueryItem[], rawQuery: string, limit = 16): BusQueryItem[] {
   const needle = rawQuery.trim().toLowerCase();
   return items
-    .map(item => {
+    .flatMap(item => {
       const t = item.title.toLowerCase();
       const boost = !needle ? 0
         : t === needle ? 10
@@ -411,12 +300,11 @@ export function rankBusItems(items: readonly BusQueryItem[], rawQuery: string, l
         : t.includes(needle) ? 3
         : item.subtitle.toLowerCase().includes(needle) ? 1
         : item.kind === 'action' ? 2 : -1;
-      return { item: { ...item, score: item.score + boost }, boost };
+      const score = item.score + boost;
+      return boost >= 0 || score > 1 ? [{ ...item, score }] : [];
     })
-    .filter(e => !needle || e.boost >= 0 || e.item.score > 1)
-    .sort((a, b) => b.item.score - a.item.score || a.item.title.localeCompare(b.item.title))
-    .slice(0, limit)
-    .map(e => e.item);
+    .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
+    .slice(0, limit);
 }
 
 export async function queryBusSurface(
@@ -566,7 +454,8 @@ async function readAidPassage(
   // 对读只签发唯一的完整公开块。用本次授权正文重建签名，拒绝旧坐标或旧正文。
   const [block, duplicate] = extractPassageBlocks(fact).filter(row => row.id === bId);
   if (!block || duplicate || block.text.length > 4000) return;
-  const span = locatedSpan(block, 0, block.text, 'passage', 0);
+  const span = locateQuoteInBlocks([block], { start: 0, end: block.text.length, granularity: 'passage', occurrenceIndex: 0 });
+  if (!span) return;
   const ref = encodePassageRef(passagePayloadFromProjection(id, targetRev, span));
   if ((pinnedRef && ref !== pinnedRef) || !decodePassageRef(ref)) return;
   const href = fact.type === textbookPageType
@@ -586,7 +475,7 @@ export async function readReadingAids(
 ): Promise<ReadingAids> {
   const pinnedOther = selection?.mode === 'comparison' ? decodePassageRef(selection.refs[1] ?? '') : undefined;
   if (
-    !ulidExact.test(sourceId) || !safeInt(rev, 1, 2147483647) || !blockId || blockId.length > 128 ||
+    !ulidExact.test(sourceId) || !isInt32Revision(rev) || !blockId || blockId.length > 128 ||
     (selection && selection.refs.length !== (selection.mode === 'comparison' ? 2 : 1)) ||
     (selection?.mode === 'comparison' && !pinnedOther)
   )
@@ -621,7 +510,7 @@ export async function readReadingAids(
         for (const { id, data } of allEdges) {
           const value = objVal(data);
           if (typeof value.kind !== 'string' || !kinds.includes(value.kind)) continue;
-          if (endpoint === 'either' ? hits(value.from) || hits(value.to) : hits(value[endpoint])) matched.push(id);
+          if ((endpoint === 'either' && hits(value.from)) || hits(value.to)) matched.push(id);
           if (matched.length > 128) return [];
         }
         await read.preloadFollowing(matched);
@@ -647,7 +536,7 @@ export async function readReadingAids(
       );
       if (!anchors.length) return noReadingAids;
       const pin = selection?.mode === 'comparison' ? selection.refs[0] : undefined;
-      const current = await readAidPassage(tx, read, id, rev as Revision, blockId, pin);
+      const current = await readAidPassage(tx, read, id, rev, blockId, pin);
       if (!current) return noReadingAids;
       const concepts = new Map(anchors.map(({ edge }) => [otherEp(edge, id).sourceUse.id, edge.scope]));
       const alignments = (ids: readonly FactId[], kinds: readonly string[] = alignmentKinds) =>
@@ -776,9 +665,9 @@ const optInt = (v: unknown, min: number, max: number) =>
   v === undefined ? undefined : safeInt(v, min, max) ? v : bad('引用坐标无效。');
 
 export async function issueBusCitation(db: Db, input: Record<string, unknown>, own = false) {
-  const rawId = typeof input.id === 'string' ? input.id.trim() : '';
+  const rawId = trimmed(input.id);
   if (!ulidExact.test(rawId)) bad('引用对象标识无效。');
-  const revInput = optInt(input.rev, 1, 2147483647);
+  const revInput = optInt(input.rev, 1, INT32_MAX);
   const g = input.granularity ?? 'passage';
   if (typeof g !== 'string' || !GRANULARITIES.has(g as PassageGranularity)) bad('引用粒度无效。');
   const request = {
@@ -901,16 +790,12 @@ async function openAnnotations(db: Db, tx: DbTransaction, sourceId: FactId) {
     const anchor = payload && (await readAnchor(legacy.ref, payload));
     if (!anchor || !payload) continue;
     const prior = await lookup(legacy.annotationId);
-    let record: SavedAnnotation;
-    try {
-      record = annotationFact.schema.parse({
-        ...legacy, sourceId, rev: payload.rev,
-        anchor: anchorFromPayload(payload, anchor.projection),
-        basis: basisFor(anchor.sources),
-      });
-    } catch {
-      continue;
-    }
+    const record = tryOr(() => annotationFact.schema.parse({
+      ...legacy, sourceId, rev: payload.rev,
+      anchor: anchorFromPayload(payload, anchor.projection),
+      basis: basisFor(anchor.sources),
+    }));
+    if (!record) continue;
     if (!retracted.has(record.annotationId) && !(await readRecordedCommand(tx, identity(record.requestId)))) {
       await commit(record, prior?.rev ?? null, {
         annotationId: prior ? record.annotationId : null, ref: record.ref, kind: record.kind,
@@ -943,9 +828,9 @@ const runAnnotationTx = <T>(db: Db, fn: (tx: DbTransaction) => Promise<T>) =>
 
 export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) {
   const [sourceId, requestId, ref] = [
-    typeof input.sourceId === 'string' ? input.sourceId.trim() : '',
-    typeof input.requestId === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(input.requestId) ? input.requestId : '',
-    typeof input.ref === 'string' ? input.ref.trim() : '',
+    trimmed(input.sourceId),
+    typeof input.requestId === 'string' && REQUEST_ID_PATTERN.test(input.requestId) ? input.requestId : '',
+    trimmed(input.ref),
   ];
   const payload = annotationAnchor(ref);
   const deleted = input.delete === true;
@@ -962,10 +847,10 @@ export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) 
   if (annotationId !== undefined && (typeof annotationId !== 'string' || !ulidExact.test(annotationId))) bad('标注标识无效。');
   const request: AnnotationRequest = { annotationId: annotationId ?? null, ref, kind, note: note || null, deleted };
   return runAnnotationTx(db, async tx => {
-    const ann = await openAnnotations(db, tx, payload!.id);
+    const ann = await openAnnotations(db, tx, payload.id);
     const replayed = await ann.replay(requestId, request);
     if (replayed) return { ok: true, annotation: annotationResponse(replayed), replayed: true };
-    const anchor = await ann.readAnchor(ref, payload!);
+    const anchor = await ann.readAnchor(ref, payload);
     if (!anchor) throw new RequestError(422, '标注引用已无法在固定版本中核对。', 'passage_unverified');
     const prior = annotationId && (await ann.lookup(annotationId));
     if (annotationId && (!prior || prior.data.sourceId !== sourceId))
@@ -974,8 +859,8 @@ export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) 
     const saved = await ann.commit(
       {
         annotationId: (annotationId ?? stableId('bus-annotation', sourceId, ref, requestId)) as FactId,
-        requestId, sourceId: payload!.id, ref, rev: payload!.rev,
-        anchor: citationInputObject({ ...anchorFromPayload(payload!, anchor.projection) }),
+        requestId, sourceId: payload.id, ref, rev: payload.rev,
+        anchor: citationInputObject({ ...anchorFromPayload(payload, anchor.projection) }),
         kind, ...(note ? { note } : {}), ...(deleted ? { deleted: true } : {}),
         createdAt: prior ? prior.data.createdAt : now, updatedAt: now, basis: ann.basisFor(anchor.sources),
       },
@@ -994,15 +879,13 @@ export async function listBusAnnotations(db: Db, rawSourceId: string) {
     const rows = await listLiveFactRows(tx, {
       types: [annotationFact.type], purpose: 'storage', jsonField: ['sourceId', sourceId], order: 'changed_desc',
     });
-    const opened = new Map<string, ReturnType<typeof ann.readAnchor>>();
+    const openAnchor = memoAsync(ann.readAnchor);
     const items = [];
     for (const { data } of rows.toReversed()) {
       const record = annotationFact.schema.parse(data);
       const payload = !record.deleted && annotationAnchor(record.ref);
       if (!payload) continue;
-      let anchor = opened.get(record.ref);
-      if (!anchor) opened.set(record.ref, (anchor = ann.readAnchor(record.ref, payload)));
-      const resolved = await anchor;
+      const resolved = await openAnchor(record.ref, payload);
       if (resolved) {
         const { quote, start, end, occurrenceIndex, page } = resolved.projection;
         items.push({ ...annotationResponse(record), quote, start, end, occurrenceIndex, page });

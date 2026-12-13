@@ -5,7 +5,7 @@ import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { collectPendingCorrectionSources } from '@mangekyo/module-activity/views/today-values';
 import { workbookAttemptType, workbookPaperType, workbookRubricAssessmentType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
-import { projectPendingCorrectionCandidates } from '@mangekyo/module-plan/views/pending-corrections';
+import { projectPendingCorrectionCandidates } from '@mangekyo/module-plan/views/today';
 import { readFactCollection } from '../../../../kernel/src/commands/fact-collection.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { seedRubricAssessment } from '../../companion/test/fixtures/studio-pg.ts';

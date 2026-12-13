@@ -22,7 +22,7 @@
 
 ## 知识图谱演化
 
-宿主从 `./views/graph-evolution.ts` 导入 `evolveGraphCommand` 和 `parseGraphEvolution`。同伴以 `actor: 'companion'` 提交 `content.evolveGraph`。内核返回 `state: 'proposed'` 和提议 ID。本人确认时使用同一命令类型调用 `decideProposal`，选择函数返回原始提议输入。拒绝时返回 `null`。一次确认应用整条提议，事务内复验版本、用途、出处及别名。
+宿主从 `./views/graph-evolution.ts` 导入 `evolveGraphCommand`。提议的命令声明和只读投影复用 `facts/knowledge-entity/proposal.ts` 中的校验。同伴以 `actor: 'companion'` 提交 `content.evolveGraph`。内核返回 `state: 'proposed'` 和提议 ID。本人确认时使用同一命令类型调用 `decideProposal`，选择函数返回原始提议输入。拒绝时返回 `null`。一次确认应用整条提议，事务内复验版本、用途、出处及别名。
 
 | 动作 | 命令输入 |
 | --- | --- |

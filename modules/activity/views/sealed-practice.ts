@@ -1,10 +1,10 @@
-import { factId, isFactNotFound, type FactId, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
+import { factId, type FactId } from '@mangekyo/kernel';
 import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
-import { practiceCustody, practiceCustodyType, sealedPracticePurpose } from './practice-custody-values.ts';
-import { openFactOrNull } from './validation.ts';
+import type { ActivityFactReader } from './evidence-read.ts';
+import { practiceCustodyType, readPracticeCustody, sealedPracticePurpose } from './practice-custody-values.ts';
 import { workbookPaper, type WorkbookPaper } from './workbook-values.ts';
 
-type FactReader = { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> };
+export { readPracticeCustody };
 
 async function practiceId(namespace: string, source: FactId) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([namespace, source])));
@@ -13,12 +13,7 @@ async function practiceId(namespace: string, source: FactId) {
 export const practiceCustodyId = (paper: FactId) => practiceId(practiceCustodyType, paper);
 export const arithmeticPracticePaperId = (question: FactId) => practiceId(sealedPracticePurpose, question);
 
-export async function readPracticeCustody(read: FactReader, id: FactId) {
-  const fact = await openFactOrNull(read, id, { mode: 'following' }, isFactNotFound);
-  return fact?.type === practiceCustodyType ? { fact, value: practiceCustody(fact.value) } : undefined;
-}
-
-export async function readIndependentSealedPractice(read: FactReader, id: FactId) {
+export async function readIndependentSealedPractice(read: ActivityFactReader, id: FactId) {
   const paperId = await arithmeticPracticePaperId(id);
   const custody = await readPracticeCustody(read, await practiceCustodyId(paperId));
   if (custody?.value.kind !== 'sealed' || custody.value.question.id !== id || custody.value.paper.id !== paperId) return;
@@ -33,7 +28,7 @@ export const arithmeticPracticePaper = (
   questions: [{ id: 'question', kind: 'numeric', prompt, answer: expected, tolerance: 0, unit: null, explanation: null, sourceQuestionRef: { id: source.ref.id, rev: source.ref.rev } }],
 });
 
-export async function openSealedPractice(read: FactReader, id: FactId) {
+export async function openSealedPractice(read: ActivityFactReader, id: FactId) {
   const custody = await readPracticeCustody(read, await practiceCustodyId(id));
   if (custody?.value.kind !== 'sealed' || custody.value.paper.id !== id) return;
   const { id: sourceId, rev } = custody.value.question;

@@ -5,7 +5,8 @@ import { isSourceFactId } from './source-values.ts';
 import { asReadTx, isStorable } from './validation.ts';
 import { legacyWorkspaceKinds, sourceSearchExcerpt, workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds } from './workspace.ts';
 import { workbookAttemptType, workbookPaperType } from './workbook-values.ts';
-import { workspaceEntryKinds, workspaceEntryType, workspaceShareableTypes, workspaceTagLimit } from './workspace-entry-values.ts';
+import { workspaceEntryKinds, workspaceTagLimit } from './workspace-catalog.ts';
+import { workspaceEntryType, workspaceShareableTypes } from './workspace-entry-values.ts';
 import type { LearningOverviewWitness } from './workspace-values.ts';
 
 export { workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds } from './workspace.ts';
@@ -147,13 +148,12 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
   criteria: SearchQuery,
   options: { readonly purpose: string; readonly recipient: string; readonly syntheticIds: readonly string[]; readonly pageSize?: number },
   resolve: (id: string) => Promise<{ readonly source: Source; readonly fact?: FactSnapshot; readonly opened: readonly Witness[] } | undefined>,
-  recall: () => Promise<WorkspaceRecall>,
+  related: Source | undefined,
+  semantic: WorkspaceRecall | undefined,
 ) {
   const pageSize = options.pageSize ?? 8;
   const { cursor, ...query } = criteria;
-  const related = criteria.related ? (await resolve(criteria.related))?.source : undefined;
   if (criteria.related && !related) return;
-  const semantic = criteria.query ? await recall() : undefined;
   const watermarkTick = await readLearnerClock(asReadTx(tx)).catch(() => undefined);
   const { rows, trigramUnavailable } = await lexicalCandidates(tx, criteria, options.purpose, options.syntheticIds, related?.links ?? []);
   const fingerprint = await shortSha256Hex(

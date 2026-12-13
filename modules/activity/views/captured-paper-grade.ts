@@ -6,7 +6,8 @@ import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceTy
 import { intakeQuestionFullPrompt, intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
 import { openQuestionForRelease, readQuestionState } from '@mangekyo/module-content/views/question-release';
 import { assessmentSubmission, type AssessmentRelease, type AssessmentRevisionRef as Ref } from './assessment-values.ts';
-import { evaluateBankCriterion, isCodeTestSuiteCriterion, isLocalQuestionCriterion, validateBankItem } from './question-assessment.ts';
+import { decimalValue, scoreCapturedPaper } from '../derivers/captured-paper/grading.ts';
+import { isCodeTestSuiteCriterion, isLocalQuestionCriterion, validateBankItem } from './question-assessment.ts';
 import { allowsPurpose, catchUnavailable } from './validation.ts';
 
 type Target = { draftId: string; number: string; question: Ref };
@@ -20,7 +21,7 @@ type Evidence = Target & (
   | { basis: 'confirmed-reference'; choice: boolean; answer: string | null; reference: string; referenceRev: number }
   | { basis: 'verified-question'; release: AssessmentRelease; submission: ReturnType<typeof assessmentSubmission> }
 );
-type CapturedPaperGradeInput = { intake: CapturedPaperGrades['intake']; evidence: Evidence[]; process?: NonNullable<CapturedPaperGrades['process']> };
+export type CapturedPaperGradeInput = { intake: CapturedPaperGrades['intake']; evidence: Evidence[]; process?: NonNullable<CapturedPaperGrades['process']> };
 
 const forLearning = (fact: { purpose: readonly string[] }) => allowsPurpose(fact.purpose, 'teaching');
 
@@ -29,12 +30,6 @@ function choice(question: Question, text: string) {
   if (question.questionType !== 'single_choice') return normalized || null;
   const matches = question.options.filter(o => o.label.normalize('NFKC').trim().toUpperCase() === normalized.toUpperCase() || o.text.normalize('NFKC').trim() === normalized);
   return matches.length === 1 && matches[0]!.label ? matches[0]!.label.normalize('NFKC').trim().toUpperCase() : null;
-}
-
-function decimalValue(raw: string) {
-  if (raw.length > 32 || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) || raw.replace(/\D/g, '').replace(/^0+|0+$/g, '').length > 15) return;
-  const value = Number(raw);
-  return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value)) ? value : undefined;
 }
 
 function paperSubmission(release: AssessmentRelease, submissionRef: Ref, raw: string) {
@@ -93,7 +88,9 @@ async function gradeInput(
   return submission && { ...target, basis: 'verified-question', release, submission };
 }
 
-export async function gatherCapturedPaperGrades(read: ReadContext, documentId: FactId, questionIds?: ReadonlySet<FactId>): Promise<CapturedPaperGradeInput> {
+export async function readCapturedPaperEvidence(
+  read: ReadContext, documentId: FactId, questionIds?: ReadonlySet<FactId>,
+): Promise<CapturedPaperGradeInput> {
   const document = await read.fact(documentId, { mode: 'following' });
   const intake = { id: document.ref.id, rev: document.ref.rev };
   const evidence: Evidence[] = [];
@@ -116,30 +113,5 @@ export async function gatherCapturedPaperGrades(read: ReadContext, documentId: F
   return { intake, evidence, ...(process?.length ? { process } : {}) };
 }
 
-export function deriveCapturedPaperGrade(input: CapturedPaperGradeInput) {
-  const items: CapturedPaperGrades['items'][number][] = [];
-  const references: CapturedPaperGrades['references'][number][] = [];
-  for (const ev of input.evidence) {
-    const { draftId, number, question, basis } = ev;
-    let correct: boolean;
-    if (basis === 'confirmed-reference') {
-      references.push({ draftId, rev: ev.referenceRev });
-      if (ev.answer === null) continue;
-      const exact = ev.choice || ev.answer === ev.reference;
-      const answer = exact ? ev.answer : decimalValue(ev.answer);
-      const reference = exact ? ev.reference : decimalValue(ev.reference);
-      if (answer === undefined || reference === undefined) continue;
-      correct = answer === reference;
-    } else {
-      const item = ev.release.items[0]!;
-      const values = item.criteria.map(c => evaluateBankCriterion(item, c, ev.submission));
-      if (values.some(v => v.state !== 'scored')) continue;
-      correct = values.every((v, i) => v.state === 'scored' && v.earned === item.criteria[i]!.maximum);
-    }
-    items.push({ draftId, number, question, basis, verdict: correct ? 'correct' : 'incorrect' });
-  }
-  return { kind: 'value' as const, value: { intake: input.intake, references, items, ...(input.process === undefined ? {} : { process: input.process }) } satisfies CapturedPaperGrades };
-}
-
 export const readCapturedPaperGrades = async (read: ReadContext, documentId: FactId, questionIds?: ReadonlySet<FactId>): Promise<CapturedPaperGrades> =>
-  deriveCapturedPaperGrade(await gatherCapturedPaperGrades(read, documentId, questionIds)).value;
+  scoreCapturedPaper(await readCapturedPaperEvidence(read, documentId, questionIds));

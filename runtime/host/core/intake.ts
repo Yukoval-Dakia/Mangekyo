@@ -7,15 +7,15 @@ import {
 } from '@mangekyo/executor-document-extraction/mineru';
 import type { CrossModuleWrites } from '@mangekyo/kernel/host-api';
 import {
-  commandId, createSettledDerivation, factId, isFactUnavailable, isKernelErrorKind, isRecord, LifecycleError,
+  classifyKernelError, commandId, createSettledDerivation, factId, isFactUnavailable, isKernelErrorKind, isRecord, LifecycleError,
   parseManifest, readLearnerClock,
   type CommandHooks, type CommandId, type Db, type DbTransaction, type FactId, type Json, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { gradeIntakeView } from '@mangekyo/module-activity/views/captured-paper-grade-view';
+import { cardsWithCapturedGrades } from '@mangekyo/module-activity/views/captured-paper-grade-view';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { runEffect, type WorkRef } from '@mangekyo/kernel/host-api';
 import gradeSlot from '@mangekyo/module-activity/slots/captured-paper-grade';
-import type { CapturedPaperGrades, deriveCapturedPaperGrade } from '@mangekyo/module-activity/views/captured-paper-grade';
+import type { CapturedPaperGradeInput, CapturedPaperGrades } from '@mangekyo/module-activity/views/captured-paper-grade';
 import * as intakeOps from '@mangekyo/module-capture/views/intake-operations';
 import {
   buildWorkbookDraftFromIntakeSelection, type IntakeWorkbookSelection,
@@ -23,25 +23,33 @@ import {
 import {
   appendIntakePagesCommand, captureIntakeCommand, completeCloudIntakeCommand, completeMineruExtraction,
   completeVisionIntakeCommand, correctIntakeCommand, enableIntakeLearningCommand, failedMineruExtraction,
-  intakeDocument, intakeDocumentPages, intakeFileLimit, intakeLearningInput, intakeMultiPageBodyLimit,
+  IntakeAppendPagesConflict, intakeDocument, intakeDocumentPages, IntakeLearningConflict, intakeLearningInput,
+  IntakeResearchConflict, IntakeVisionRetryConflict,
   intakePurpose, intakeTextLimit, pendingMineruExtraction, pendingVisionExtraction, retainedWithoutExtraction,
   retryVisionIntakeCommand, setIntakeResearchCommand, type IntakeExtraction, type IntakeOriginal,
 } from '@mangekyo/module-capture/views/intake-document';
 import type { IntakeMetadata } from '@mangekyo/module-capture/views/intake-view';
 import type { paperReturnSelection } from '@mangekyo/module-capture/views/paper';
-import { clientRequest, RequestError, submittedWatermark } from '@mangekyo/module-capture/views/request';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import {
-  assetType as questionAssetType, classifyConfirmIntakeError, confirmIntakeQuestionsCommand,
-  parseBankConfirmRequest, summarizeIntakeQuestionConfirmation,
+  assetType as questionAssetType, confirmIntakeQuestionsCommand, IntakeQuestionConfirmConflict,
+  parseConfirmIntakeQuestions, summarizeIntakeQuestionConfirmation, type ConfirmIntakeQuestionsInput,
 } from '@mangekyo/module-content/views/intake-question-bank';
+import { compact } from '@mangekyo/module-content/views/parse';
 import { questionMetaDraftType, questionStateType } from '@mangekyo/module-content/views/question-state';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { IntakePaperIngestor } from './context.ts';
 import { grantsPurpose } from './read-support.ts';
-import { readHttpBody, sendHttpJson } from './http-kit.ts';
-import { loadedDeriver, parseRequest, stableId, studioHost, studioLearner, studioModule, ulidPattern } from './identity.ts';
+import { sendHttpJson } from './http-kit.ts';
+import {
+  clientRequest, loadedDeriver, parseRequest, RequestError, stableId, studioHost,
+  studioLearner, studioModule, submittedWatermark, ulidPattern,
+} from './identity.ts';
+import {
+  formatIntakeErrorResponse, intakeContentType, isPendingVisionIntakeResult, originalDownloadHeaders, parseIntakeRoute,
+  readBody, readIntakeAppendPages, readIntakeUpload, readIntakeValue, type IntakeErrorOptions,
+} from './intake-http.ts';
 import {
   completeIntakeWorkCommand, digest, enqueueIntakeWork, intakeCaptureId, intakeIdFor, openIntakeLifecycle,
   openIntakeObjects, readPendingIntakeWork, runPendingIntakeWork, sameIntakeWorkSnapshot, StoppedIntakeWork,
@@ -52,10 +60,12 @@ import {
 } from './intake-vision.ts';
 
 export { intakeSwiftTimeoutMs } from '@mangekyo/executor-document-extraction/local';
+export { readBody };
 export type { IntakeMetadata };
 
 type LocalDocumentKind = Parameters<typeof extractLocalDocument>[0];
-export type IntakeUpload = Omit<intakeOps.IntakeCaptureInput, 'bytes'> & { readonly bytes: Buffer };
+type IntakeConnection = { readonly signal?: AbortSignal | undefined; readonly deletionWatermark?: unknown };
+export type IntakeUpload = Omit<intakeOps.IntakeCaptureInput, 'bytes'> & IntakeConnection & { readonly bytes: Buffer };
 
 export const intakeWriteTargets = {
   [enableIntakeLearningCommand]: { set_purpose: [materialType] },
@@ -68,11 +78,10 @@ export const intakeWriteTargets = {
   [confirmIntakeQuestionsCommand]: { create: [questionAssetType, questionStateType, questionMetaDraftType] },
 } satisfies CrossModuleWrites;
 
-export const readBody = (request: IncomingMessage, limit: number) =>
-  readHttpBody(request, limit, () => new RequestError(413, '请求内容过长。'));
 const identifyIntake: intakeOps.IdentifyIntakeDocument = (bytes, ext, declaredType) =>
   identifyLocalDocument(bytes as Buffer, ext, declaredType);
 const hashIntake: intakeOps.HashIntakeBytes = bytes => digest(bytes as Buffer);
+const prepareCapture = (input: IntakeUpload) => readIntakeValue(() => intakeOps.prepareIntakeCapture(input, identifyIntake, hashIntake));
 
 export function captureBlindDrop(intake: Pick<ReturnType<typeof openIntake>, 'capture'>, upload: IntakeUpload) {
   if (upload.expiresAt !== undefined || (upload.purposePreset !== undefined && upload.purposePreset !== 'learning'))
@@ -83,6 +92,26 @@ export function captureBlindDrop(intake: Pick<ReturnType<typeof openIntake>, 'ca
     ...upload, requestId: `blind-drop-${digest(Buffer.from(clientRequest(upload.requestId)))}`,
     extraction: 'vision_llm', purposePreset: 'learning', blindDrop: true,
   });
+}
+
+type PdfBatchFailure = { readonly batchIndex: number; readonly startPage: number; readonly endPage: number; readonly error: string };
+export async function processPdfPageBatches<T>(
+  totalPages: number, runBatch: (batch: intakeOps.PdfPageBatch) => Promise<readonly T[]>,
+  options?: NonNullable<Parameters<typeof intakeOps.planPdfPageBatches>[1]> & { readonly signal?: AbortSignal },
+) {
+  const { processedPages, truncated, batches } = intakeOps.planPdfPageBatches(totalPages, options);
+  const items: T[] = [];
+  const failedBatches: PdfBatchFailure[] = [];
+  for (const batch of batches) {
+    options?.signal?.throwIfAborted();
+    try { items.push(...(await runBatch(batch))); } catch (err) {
+      if (options?.signal?.aborted) throw err;
+      const error = err instanceof Error ? err.message : String(err);
+      failedBatches.push({ batchIndex: batch.batchIndex, startPage: batch.startPage, endPage: batch.endPage, error });
+    }
+    await Promise.resolve();
+  }
+  return { items, totalPages, processedPages, truncated, batchCount: batches.length, failedBatches };
 }
 
 async function extractLocalPages(
@@ -103,9 +132,9 @@ function capturePlan(prepared: PreparedCapture, extraction: IntakeUpload['extrac
   const originals = 'originals' in prepared ? prepared.originals : undefined;
   const method = purposePreset === 'learning' ? extraction : 'local';
   if (originals && method === 'mineru') throw new RequestError(400, '多页合并拍卷请使用本地或视觉模型识别。');
-  const plan = intakeOps.resolveCaptureExtraction(
+  const plan = readIntakeValue(() => intakeOps.resolveCaptureExtraction(
     originals ? method ?? 'vision_llm' : method, original.mediaType, mineruSupports, { asyncPhotoDefault: true },
-  );
+  ));
   if (plan.cloud && !mineruToken()) throw new RequestError(503, 'MinerU 云识别尚未配置。');
   const matches = (prior: IntakeMetadata) => (prior.purposePreset ?? 'save_only') === purposePreset && (
     originals
@@ -114,6 +143,52 @@ function capturePlan(prepared: PreparedCapture, extraction: IntakeUpload['extrac
   );
   return { ...plan, originals, matches };
 }
+
+function parseBankConfirmRequest(materialId: string, value: Record<string, unknown>): ConfirmIntakeQuestionsInput {
+  if (value.confirmedByLearner !== true) throw new Error('加入题库需要学习者显式确认。');
+  return parseConfirmIntakeQuestions({
+    confirmedByLearner: true, materialId, expectedMaterialRev: value.expectedMaterialRev, items: value.items,
+    ...compact({ expectedIntakeRev: value.expectedIntakeRev, purpose: value.purpose, linkConcepts: value.linkConcepts }),
+  });
+}
+
+function classifyConfirmIntakeError(error: unknown) {
+  const { kind } = classifyKernelError(error);
+  if (isFactUnavailable(error)) return new RequestError(404, '找不到这份拍卷材料。');
+  if (error instanceof IntakeQuestionConfirmConflict) return new RequestError(409, error.message);
+  if (kind === 'revision_conflict' || kind === 'duplicate_command' || (error instanceof Error && error.message.startsWith('材料版本已变化'))) {
+    return new RequestError(409, '拍卷题目或材料版本已变化，请重新核对。');
+  }
+  return error;
+}
+
+const translateWith = (
+  opts: { readonly conflict?: (error: unknown) => string | null; readonly revConflict?: string; readonly duplicateCommand?: string },
+) => (error: unknown): unknown => {
+  const custom = opts.conflict?.(error);
+  if (custom) return new RequestError(409, custom);
+  const { kind } = classifyKernelError(error);
+  if (opts.revConflict && kind === 'revision_conflict') return new RequestError(409, opts.revConflict);
+  if (kind === 'not_found' || kind === 'denied') return new RequestError(404, '找不到这份原件。');
+  if (opts.duplicateCommand && kind === 'duplicate_command') return new RequestError(409, opts.duplicateCommand);
+  return error;
+};
+const translateIntakeAppendPagesError = translateWith({
+  conflict: err => (err instanceof IntakeAppendPagesConflict ? err.message : null),
+  revConflict: '原文版本已经变更，请刷新后再续拍加页。', duplicateCommand: '同一个续拍标识已经用于不同照片。',
+});
+const translateIntakeCorrectionError = translateWith({
+  conflict: err => (err instanceof Error && ['原文版本已经变更。', '题卡已变化，请重新核对。'].includes(err.message)
+    ? '这份文字已有新版本，请打开原文核对后再保存。' : null),
+  revConflict: '这份文字已有新版本，请打开原文核对后再保存。', duplicateCommand: '同一个更正标识已经用于不同文字。',
+});
+const translateIntakeVisionRetryError = translateWith({
+  conflict: err => (err instanceof IntakeVisionRetryConflict ? err.message : null),
+  revConflict: '原文版本已经变更，请刷新后再重试视觉识别。', duplicateCommand: '同一个重试标识已经用于不同请求。',
+});
+const translateIntakeResearchError = translateWith({
+  conflict: err => (err instanceof IntakeResearchConflict || err instanceof IntakeLearningConflict ? err.message : null),
+});
 
 export function openIntake(
   db: Db,
@@ -139,8 +214,19 @@ export function openIntake(
       bound,
       runtime,
     );
+  async function gradeIntakeView<T extends Parameters<typeof cardsWithCapturedGrades>[0]>(
+    load: Promise<T>, grade: (view: T) => Promise<CapturedPaperGrades | undefined>,
+  ) {
+    const view = await load;
+    try { return cardsWithCapturedGrades(view, await grade(view)); }
+    catch {
+      console.error('拍卷判分暂不可用，请重新打开题卡。');
+      return view;
+    }
+  }
+
   const grades = async (documentId: FactId, rev: number) => {
-    const deriver = loadedDeriver<{ documentId: FactId }, Parameters<typeof deriveCapturedPaperGrade>[0], CapturedPaperGrades>(
+    const deriver = loadedDeriver<{ documentId: FactId }, CapturedPaperGradeInput, CapturedPaperGrades>(
       await studioModule('activity'), 'activity/captured-paper-grade@1', gradeSlot.type,
     );
     const readGrades = createSettledDerivation(db, { learner: studioLearner, purpose: intakePurpose }, deriver);
@@ -164,10 +250,13 @@ export function openIntake(
   };
   const readFacts = (materialId: string, watermark?: string) =>
     factsFor(materialId, watermark).catch(e => {
-      throw intakeOps.translateIntakeReadError(e, e instanceof LifecycleError, isFactUnavailable(e));
+      if (e instanceof LifecycleError || e instanceof RequestError) throw e;
+      if (isFactUnavailable(e)) throw new RequestError(404, '这份材料或它的交入记录不存在。');
+      throw new RequestError(500, '这份材料的交入记录无法读取。');
     });
-  const projectFacts = (f: Awaited<ReturnType<typeof readFacts>>) =>
-    intakeOps.projectIntakeFacts(f.id, f.material.value, f.document.value, f.document.ref.rev, f.document.purpose);
+  const projectFacts = (f: Awaited<ReturnType<typeof readFacts>>) => readIntakeValue(() =>
+    intakeOps.projectIntakeFacts(f.id, f.material.value, f.document.value, f.document.ref.rev, f.document.purpose),
+  );
   const metadataFor = async (materialId: string, watermark?: string) => {
     const f = await readFacts(materialId, watermark);
     return { ...projectFacts(f), teaching: [f.material, f.document].every(row => grantsPurpose(row.purpose, 'teaching')) };
@@ -179,23 +268,24 @@ export function openIntake(
     type: string,
     id: CommandId,
     input: Json,
-    translate: (e: unknown, unavailable: boolean) => unknown,
+    translate: (e: unknown) => unknown,
     runner = exec,
   ) => {
     try {
       await runner({ purpose: intakePurpose, type, id, input });
     } catch (error) {
-      throw translate(error, isFactUnavailable(error));
+      throw translate(error);
     }
     return metadataFor(materialId);
   };
 
   async function capturePrepared(
     prepared: PreparedCapture,
-    input: Pick<IntakeUpload, 'signal' | 'extraction'>,
+    input: Pick<IntakeUpload, 'signal' | 'extraction' | 'deletionWatermark'>,
     blindDrop?: true,
   ) {
-    const { requestId, materialId, deletionWatermark, title, learnerNote, original, purposePreset, expiresAt } = prepared;
+    const { requestId, materialId, title, learnerNote, original, purposePreset, expiresAt } = prepared;
+    const deletionWatermark = submittedWatermark(input);
     const pages = 'pages' in prepared ? prepared.pages : [prepared];
     if (purposePreset === 'ephemeral_24h') return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, pages);
     const intakeId = intakeIdFor(materialId);
@@ -308,13 +398,17 @@ export function openIntake(
       return { original: entry, bytes: await objects.readPage(facts.id, page, entry) };
     },
     capture: async (input: IntakeUpload & { readonly blindDrop?: true }) => {
-      const prepared = intakeOps.prepareIntakeCapture(input, identifyIntake, hashIntake);
+      const prepared = prepareCapture(input);
       return capturePrepared({ ...prepared, bytes: input.bytes }, input, input.blindDrop);
     },
-    capturePages: async (input: intakeOps.IntakeMultiPageCaptureInput<Buffer>) =>
-      capturePrepared(intakeOps.prepareIntakeMultiPageCapture(input, identifyIntake, hashIntake), input),
+    capturePages: async (input: intakeOps.IntakeMultiPageCaptureInput<Buffer> & IntakeConnection) => {
+      const prepared = readIntakeValue(() => intakeOps.prepareIntakeMultiPageCapture(input, identifyIntake, hashIntake));
+      return capturePrepared(prepared, input);
+    },
     appendPages: async (input: intakeOps.IntakeAppendPagesInput<Buffer>) => {
-      const { materialId, requestId, data, pages } = intakeOps.prepareIntakeAppendPages(input, identifyIntake, hashIntake, intakeIdFor);
+      const { materialId, requestId, data, pages } = readIntakeValue(() =>
+        intakeOps.prepareIntakeAppendPages(input, identifyIntake, hashIntake, intakeIdFor),
+      );
       let installed = false;
       try {
         const current = await factsFor(materialId);
@@ -342,7 +436,7 @@ export function openIntake(
           },
         );
       } catch (error) {
-        throw intakeOps.translateIntakeAppendPagesError(error, isFactUnavailable(error));
+        throw translateIntakeAppendPagesError(error);
       }
       return { ...(await metadataFor(materialId)), created: installed };
     },
@@ -388,8 +482,7 @@ export function openIntake(
         id: commandId(stableId('intake-question-confirmation', clientRequest(value.requestId))),
         input: data,
       }).catch(error => {
-        const mapped = classifyConfirmIntakeError(error, isFactUnavailable(error));
-        throw mapped ? new RequestError(mapped.status, mapped.message) : error;
+        throw classifyConfirmIntakeError(error);
       });
       return {
         kind: 'bank' as const,
@@ -397,7 +490,8 @@ export function openIntake(
       };
     },
     paperReturn: <R>(input: IntakeUpload & Parameters<typeof paperReturnSelection>[0], papers: IntakePaperIngestor<R>) => {
-      const { requestId, materialId, deletionWatermark, detected, title, original } = intakeOps.prepareIntakeCapture(input, identifyIntake, hashIntake);
+      const { requestId, materialId, detected, title, original } = prepareCapture(input);
+      const deletionWatermark = submittedWatermark(input);
       return objects.withOriginal(materialId, input.bytes, original, (_, install) => {
         const upload = {
           command: intakeCaptureId(requestId),
@@ -408,18 +502,19 @@ export function openIntake(
           bytes: input.bytes,
           signal: input.signal,
         };
-        return papers.upload(intakeOps.resolvePaperReturnSelection(input, materialId, detected.kind), upload);
+        const selection = readIntakeValue(() => intakeOps.resolvePaperReturnSelection(input, materialId, detected.kind));
+        return papers.upload(selection, upload);
       });
     },
     correct: (input: intakeOps.IntakeCorrectInput, companionBasis?: unknown) => {
-      const { materialId, requestId, data } = intakeOps.prepareIntakeCorrection(input, intakeIdFor);
+      const { materialId, requestId, data } = readIntakeValue(() => intakeOps.prepareIntakeCorrection(input, intakeIdFor));
       return gradeIntakeView(
         runCommand(
           materialId,
           correctIntakeCommand,
           commandId(stableId('intake-correction', requestId)),
           data,
-          intakeOps.translateIntakeCorrectionError,
+          translateIntakeCorrectionError,
           companionBasis === undefined ? exec : request => host.lockedTx(async tx => {
             const read = host.read(tx, 'teaching');
             const material = await read.fact(data.materialId, { mode: 'following', requirePurpose: 'storage' });
@@ -435,13 +530,13 @@ export function openIntake(
       );
     },
     retryVision: (input: intakeOps.IntakeRetryVisionInput) => {
-      const { materialId, requestId, data } = intakeOps.prepareIntakeVisionRetry(input, intakeIdFor);
+      const { materialId, requestId, data } = readIntakeValue(() => intakeOps.prepareIntakeVisionRetry(input, intakeIdFor));
       return runCommand(
         materialId,
         retryVisionIntakeCommand,
         commandId(stableId('intake-vision-retry', requestId)),
         data,
-        intakeOps.translateIntakeVisionRetryError,
+        translateIntakeVisionRetryError,
         saveWith((tx, tick) => enqueueVisionIntake(tx, tick, data.intakeId)),
       );
     },
@@ -467,18 +562,18 @@ export function openIntake(
           }, tx)(cmd('activate', data.expectedRev + 1));
         });
       } catch (error) {
-        throw intakeOps.translateIntakeResearchError(error, isFactUnavailable(error));
+        throw translateIntakeResearchError(error);
       }
       return metadataFor(id);
     },
     setResearch: (materialId: string, input: unknown) => {
-      const { id, data } = intakeOps.prepareIntakeResearchPermission(materialId, input, intakeIdFor);
+      const { id, data } = readIntakeValue(() => intakeOps.prepareIntakeResearchPermission(materialId, input, intakeIdFor));
       return runCommand(
         id,
         setIntakeResearchCommand,
         commandId(stableId('intake-research', id, String(data.expectedRev), String(data.enabled))),
         data,
-        intakeOps.translateIntakeResearchError,
+        translateIntakeResearchError,
       );
     },
     questionCards: (id: string) =>
@@ -531,7 +626,7 @@ export async function handleIntakeRequest(
         : await intake.confirmDrafts(id, JSON.parse((await readBody(request, 1_048_576)).toString('utf8')), workbook);
       sendHttpJson(response, action.status, result);
     } catch (error) {
-      const { status, body } = intakeOps.formatIntakeErrorResponse(error, action.fallback, {
+      const { status, body } = formatIntakeErrorResponse(error, action.fallback, {
         syntaxMessage: error instanceof SyntaxError ? error.message : undefined,
       });
       sendHttpJson(response, status, body);
@@ -540,7 +635,7 @@ export async function handleIntakeRequest(
   };
   const card = cardRouteRegex.exec(pathname);
   if (card?.[1]) return handleCards(card[1], card[2] === 'question-cards');
-  const route = intakeOps.parseIntakeRoute(pathname, method);
+  const route = parseIntakeRoute(pathname, method);
   if (!route) return false;
   const connection = new AbortController();
   response.once('close', () => connection.abort());
@@ -550,31 +645,19 @@ export async function handleIntakeRequest(
     sendHttpJson(response, status, body);
     return true;
   };
-  const fail = (
-    error: unknown, fallback: string, options?: { includeCode?: boolean; syntaxMessage?: string; notFoundAs404?: boolean },
-  ) => {
-    const { status, body } = intakeOps.formatIntakeErrorResponse(error, fallback, options);
+  const fail = (error: unknown, fallback: string, options?: IntakeErrorOptions) => {
+    const { status, body } = formatIntakeErrorResponse(error, fallback, options);
     return send(status, body);
   };
   const runJson = async (
     fallback: string,
     action: () => Promise<unknown>,
     status = 200,
-    options?: { includeCode?: boolean; syntaxMessage?: string; notFoundAs404?: boolean },
+    options?: IntakeErrorOptions,
   ) => {
     try { return send(status, await action()); } catch (error) { return fail(error, fallback, options); }
   };
-  const rawContentType = typeof request.headers['content-type'] === 'string' ? request.headers['content-type'] : '';
-  const [contentType = ''] = rawContentType.split(';');
-  const mediaType = contentType.toLowerCase();
-  const readMultipart = async (invalidMessage: string) => {
-    const bytes = await readBody(request, intakeMultiPageBodyLimit + 512 * 1024);
-    try { return await new Response(new Uint8Array(bytes), { headers: { 'Content-Type': rawContentType } }).formData(); }
-    catch { throw new RequestError(400, invalidMessage); }
-  };
-  const readPages = (files: readonly File[]) => Promise.all(files.map(async file => ({
-    filename: file.name, declaredType: file.type, bytes: Buffer.from(await file.arrayBuffer()),
-  })));
+  const contentType = intakeContentType(request);
   const readJson = async (limit: number, requireObject?: string): Promise<Record<string, unknown>> => {
     const value: unknown = JSON.parse((await readBody(request, limit)).toString('utf8'));
     if (requireObject && !isRecord(value)) throw new RequestError(400, requireObject);
@@ -582,32 +665,17 @@ export async function handleIntakeRequest(
   };
   const receiveUpload = async () => {
     const { signal } = connection;
-    const created = (watermark: string, result: unknown) =>
-      send(intakeOps.isPendingVisionIntakeResult(result) ? 202 : 201, result, {
-        'X-Deletion-Watermark': watermark, 'Cache-Control': 'private, no-store',
-      });
     try {
-      if (mediaType !== 'multipart/form-data') {
-        const id = intakeOps.requireHeaderRequestId(request.headers);
-        const { watermark, fields } = intakeOps.buildHeaderIntakeInput(request.headers, id, mediaType, submittedWatermark);
-        const bytes = await readBody(request, intakeFileLimit);
-        return created(watermark, await intake.capture({ ...fields, signal, bytes }));
-      }
-      const form = await readMultipart('文件表单无法读取。');
-      const parsed = intakeOps.parseMultipartIntakeForm(form, Boolean(papers), submittedWatermark, { allowMultiple: true });
-      const { watermark, fields } = parsed;
-      if (parsed.kind === 'capture-pages') {
-        const pages = await readPages(parsed.files);
-        return created(watermark, await intake.capturePages({ ...fields, signal, pages }));
-      }
-      const upload: IntakeUpload = { ...fields, bytes: Buffer.from(await parsed.file.arrayBuffer()) };
-      if (parsed.kind === 'paper-return') {
-        return created(watermark, await intake.paperReturn({ ...upload, ...parsed.paperFields }, papers!));
-      }
-      const result = intakeOps.isBlindDropUpload(upload)
-        ? await captureBlindDrop(intake, { ...upload, signal })
-        : await intake.capture({ ...upload, signal });
-      return created(watermark, result);
+      const upload = await readIntakeUpload(request, papers ? 'with-papers' : 'intake');
+      const created = (result: unknown) =>
+        send(isPendingVisionIntakeResult(result) ? 202 : 201, result, {
+          'X-Deletion-Watermark': upload.input.deletionWatermark, 'Cache-Control': 'private, no-store',
+        });
+      if (upload.kind === 'capture-pages') return created(await intake.capturePages({ ...upload.input, signal }));
+      if (upload.kind === 'paper-return') return created(await intake.paperReturn(upload.input, papers!));
+      const input = { ...upload.input, signal };
+      const blindDrop = upload.multipart && intakeOps.isBlindDropUpload(input);
+      return created(blindDrop ? await captureBlindDrop(intake, input) : await intake.capture(input));
     } catch (error) {
       return fail(error, '交入未能完成。', { includeCode: true });
     }
@@ -617,7 +685,7 @@ export async function handleIntakeRequest(
       const { original, bytes } = page === undefined
         ? await intake.original(id).then(res => ({ original: res.metadata.original, bytes: res.bytes }))
         : await intake.originalPage(id, page);
-      if (!connection.signal.aborted) response.writeHead(200, intakeOps.originalDownloadHeaders(original, bytes.length)).end(bytes);
+      if (!connection.signal.aborted) response.writeHead(200, originalDownloadHeaders(original, bytes.length)).end(bytes);
       return true;
     } catch (error) {
       return fail(error, page === undefined ? '原件未能读取。' : '分页原件未能读取。');
@@ -639,10 +707,9 @@ export async function handleIntakeRequest(
     case 'original': return downloadOriginal(route.id);
     case 'original-page': return downloadOriginal(route.id, route.page);
     case 'append-pages':
-      if (mediaType !== 'multipart/form-data') return send(415, { error: '续拍加页需要 multipart/form-data 表单。' });
+      if (contentType.toLowerCase() !== 'multipart/form-data') return send(415, { error: '续拍加页需要 multipart/form-data 表单。' });
       return runJson('续拍加页未能完成。', async () => {
-        const { files, requestId, ...fields } = intakeOps.parseMultipartAppendPagesForm(await readMultipart('续拍表单无法读取。'));
-        return intake.appendPages({ materialId: route.id, requestId, ...fields, pages: await readPages(files) });
+        return intake.appendPages({ materialId: route.id, ...await readIntakeAppendPages(request) });
       }, 202);
     case 'correction': return runJson('更正未能保存。', async () => {
       const { requestId, expectedRev, draftId, partId, text, companionBasis } = await readJson(intakeTextLimit * 4 + 4096);

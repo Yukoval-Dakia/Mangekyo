@@ -1,9 +1,22 @@
 import { defineCommand } from '@mangekyo/kernel';
-import {
-  correctIntakeCommand, correctIntakeInput, correctIntakeExtractionText, intakeUpdateWrites, readEditableIntake,
-  type CorrectIntakeInput, type IntakeExtraction,
-} from '../views/intake-document.ts';
+import { failedPageExtraction } from '../facts/intake/extraction.ts';
+import { correctIntakeCommand, correctIntakeInput, type CorrectIntakeInput, type IntakeExtraction } from '../views/intake-document.ts';
+import { compact } from '../views/parse.ts';
 import { validateStructuredPaperDrafts, type StructuredPaperStudentAnswer } from '../views/vision-paper-ocr.ts';
+import { intakeUpdateWrites, readEditableIntake } from './intake/updates.ts';
+
+function correctIntakeExtraction(extraction: IntakeExtraction, input: CorrectIntakeInput): IntakeExtraction {
+  if ('draftId' in input) return correctAnswer(extraction, input);
+  const { text } = input;
+  const warning = '这段文字由你手动填写或更正。';
+  return compact({
+    ...extraction, status: 'corrected' as const, method: 'learner' as const, text, error: null,
+    warnings: [warning], truncated: false, characterCount: text.length,
+    stage: extraction.status === 'pending' ? 'ready' as const : extraction.stage,
+    pageExtractions: extraction.pageExtractions?.map(page => page.status === 'pending'
+      ? failedPageExtraction(page.page, page.method, '已保存更正正文，停止本页自动识别。') : page),
+  });
+}
 
 function correctAnswer(extraction: IntakeExtraction, input: Extract<CorrectIntakeInput, { draftId: string }>): IntakeExtraction {
   const drafts = extraction.drafts;
@@ -34,8 +47,7 @@ export default defineCommand({
   schema: { parse: correctIntakeInput },
   write: async (ctx, input) => {
     const { document, archived, material } = await readEditableIntake(ctx, input, msg => new Error(msg), '原文版本已经变更。');
-    const extraction = 'draftId' in input ? correctAnswer(archived.extraction, input)
-      : correctIntakeExtractionText(archived.extraction, input.text);
+    const extraction = correctIntakeExtraction(archived.extraction, input);
     return intakeUpdateWrites(material, input.intakeId, document.ref.rev, { ...archived, extraction });
   },
 });

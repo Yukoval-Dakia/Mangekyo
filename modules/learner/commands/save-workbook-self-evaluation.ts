@@ -1,9 +1,10 @@
 import { defineCommand, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
-import { saveWorkbookSelfEvaluation, selfEvaluationInput, workbookReviewId, workbookReviewWitness, workbookSelfEvaluationType } from '../views/workbook-review-values.ts';
+import { selfEvaluationFields } from '../facts/workbook/self-evaluation.ts';
+import { saveWorkbookSelfEvaluation, workbookReviewId, workbookReviewWitness, workbookSelfEvaluationType } from '../views/workbook-review-values.ts';
 
 export default defineCommand({
   type: saveWorkbookSelfEvaluation,
-  schema: { parse: selfEvaluationInput },
+  schema: { parse: selfEvaluationFields },
   requiredPurpose: 'storage',
   destructive: true,
   async write({ read }, input): Promise<FactWrite[]> {

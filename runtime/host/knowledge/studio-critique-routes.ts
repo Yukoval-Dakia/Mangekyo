@@ -20,11 +20,9 @@ import {
   STUCK_POINT_OPTIONS, type SelfCheckFlawInput,
 } from '@mangekyo/module-learner/views/autonomy-fading';
 import {
-  assertCuriosityWildernessPure, CURIOSITY_PURPOSE, formatRealityLens, selectCuriosityEcho, type CuriosityNote,
+  assertCuriosityWildernessPure, CURIOSITY_PURPOSE, formatRealityLens, manageOpenQuestionCommand, selectCuriosityEcho, type CuriosityNote,
 } from '@mangekyo/module-learner/views/curiosity-isolation';
-import {
-  manageOpenQuestionCommand, openQuestionType, parseOpenQuestion,
-} from '@mangekyo/module-learner/views/open-question-values';
+import openQuestion from '@mangekyo/module-learner/facts/open-question';
 import { playbookType } from '@mangekyo/module-learner/views/playbook';
 import { forecastType, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
@@ -377,8 +375,8 @@ export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): Ro
 
     kit.get('/api/me/open-questions', () =>
       host.snapshot(async tx => {
-        const rows = await listLiveFactRows(tx, { types: [openQuestionType], purpose: CURIOSITY_PURPOSE, order: 'id', limit: 20 });
-        return { purpose: CURIOSITY_PURPOSE, questions: rows.map(row => ({ id: row.id, ...parseOpenQuestion(row.data) })) };
+        const rows = await listLiveFactRows(tx, { types: [openQuestion.type], purpose: CURIOSITY_PURPOSE, order: 'id', limit: 20 });
+        return { purpose: CURIOSITY_PURPOSE, questions: rows.map(row => ({ id: row.id, ...openQuestion.schema.parse(row.data) })) };
       }),
     );
     kit.post('/api/me/open-questions', async input => {

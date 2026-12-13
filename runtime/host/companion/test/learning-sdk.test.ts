@@ -13,6 +13,7 @@ const concept = id('concept');
 const questions = [id('first'), id('second'), id('third')];
 const rev = 1 as Revision;
 const tick = '8' as Tick;
+
 const row = (key: string, type: string, data: unknown): LiveFactRow => ({
   id: factId(key), currentRev: rev, type, data, accessEpoch: tick, createdTick: tick, changedTick: tick, purpose: ['teaching'],
 });

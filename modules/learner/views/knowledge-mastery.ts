@@ -159,6 +159,81 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
   return result;
 }
 
+export type CalibrationEvidence = {
+  view: {
+    id: string;
+    key: string;
+    kind: string;
+    forecastId?: string;
+    status?: string;
+    observation?: { result: string; exposure: string };
+    evidence: readonly { id: string }[];
+  };
+  forecast: {
+    estimate: { kind: string; probability?: number; bucket?: { kcId: string } };
+    input: { target: { itemId: string; dimensions?: { kcId?: string } } };
+    method: { id: string; version: string };
+  };
+};
+
+export function selectExamCalibration<T extends CalibrationEvidence>(rows: readonly T[], conceptIds: ReadonlySet<string>) {
+  type Sample = { forecastId: string; observationId: string; conceptId: string; predicted: number; observed: number };
+  const selected: { row: T; sample: Sample }[] = [];
+  let calibrationMethod: string | undefined;
+  for (const row of rows) {
+    const { view, forecast } = row;
+    const { estimate, input } = forecast;
+    const conceptId = input.target.dimensions?.kcId ?? estimate.bucket?.kcId;
+    const methodRef = `${forecast.method.id}@${forecast.method.version}`;
+    const submission = view.evidence.at(-1)?.id;
+    if (
+      view.kind !== 'reconciliation' ||
+      !view.forecastId ||
+      !submission ||
+      !['matched', 'missed'].includes(view.status ?? '') ||
+      view.observation?.exposure !== 'independent' ||
+      !['correct', 'incorrect'].includes(view.observation.result) ||
+      estimate.kind !== 'probabilistic' ||
+      estimate.probability === undefined ||
+      conceptId === undefined || !conceptIds.has(conceptId) ||
+      (calibrationMethod !== undefined && calibrationMethod !== methodRef)
+    )
+      continue;
+    calibrationMethod = methodRef;
+    const sample = {
+      forecastId: view.forecastId,
+      observationId: JSON.stringify([submission, input.target.itemId]),
+      conceptId,
+      predicted: estimate.probability,
+      observed: view.observation.result === 'correct' ? 1 : 0,
+    };
+    selected.push({ row, sample });
+  }
+  return { selected, calibrationMethod };
+}
+
+export function examAttemptScore(row: Omit<ConceptAttemptEvidence, 'recordedTick'>, cutoff: number) {
+  if (row.exposure !== 'independent' || !(Date.parse(row.occurredAt) <= cutoff) || row.outcome === 'unknown') return;
+  if (row.outcome === 'correct') return 1;
+  if (row.outcome === 'incorrect') return 0;
+  return eventAttributedKcIds(row) === null ? row.scoreNorm : eventKcPartialScore(row, row.conceptId);
+}
+
+export function projectExamMastery(conceptId: FactId, scores: ReadonlyMap<string, number>) {
+  const independentAttemptCount = scores.size;
+  if (!independentAttemptCount) return;
+  let sum = 0;
+  for (const score of scores.values()) sum += score;
+  const mean = (1 + sum) / (independentAttemptCount + 2);
+  return {
+    conceptId,
+    mean,
+    uncertainty: Math.sqrt((mean * (1 - mean)) / (independentAttemptCount + 3)),
+    independentAttemptCount,
+    attemptIds: [...scores.keys()],
+  };
+}
+
 export function projectCalibrationSummary(reconciliations: readonly CalibrationInputRecord[], limit = 12): CalibrationSummary {
   const sorted = [...reconciliations].sort((a, b) => {
     const diff = BigInt(b.effectiveTick) - BigInt(a.effectiveTick);

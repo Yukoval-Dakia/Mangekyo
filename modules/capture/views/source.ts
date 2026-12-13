@@ -1,9 +1,9 @@
-import { factId, isJson, isRecord, type Asset as KernelAsset, type FactId, type FactSnapshot, type JsonObject } from '@mangekyo/kernel';
+import { isRecord, type Asset as KernelAsset, type FactId, type JsonObject } from '@mangekyo/kernel';
 import { parseAssetBlocks, type Block as AssetBlock, type ContentUnit } from '@mangekyo/module-content/views/asset-contract';
+import { captureId, captureObject as object, captureText as text, compact, opt, paperAssignment } from './parse.ts';
 import {
-  captureId, captureInt, captureObject as object, captureRev, captureText as text, compact, onlyKeys, opt, paperAssignment, sha256,
-} from './parse.ts';
-import { externalEpoch, externalRoot } from './external-selection.ts';
+  blockLayers, captureBlockBody, consent, externalMetadata, hasLearnerEdit, intakeBlob, parseWorkbookAttachment, timestamp,
+} from '../facts/source/envelope.ts';
 import type { ExternalRoot } from './external-values.ts';
 import { paperProcessPages, type PaperProcessPage } from './paper-process.ts';
 import { readStrokeTrace, type StrokeTrace } from './anchored-pdf-strokes.ts';
@@ -14,10 +14,7 @@ export const captureSourceCommand = 'capture.ingest';
 export const appendPaperRevisionCommand = 'capture.appendPaperRevision';
 export const confirmSourceCommand = 'capture.confirmSource';
 const sourceKinds = ['photo', 'pdf', 'text', 'document', 'url', 'voice', 'anki', 'external', 'paper-return'] as const;
-const blockLayers = ['source', 'material', 'prompt', 'handwriting', 'correction', 'annotation', 'reference-answer', 'rubric'] as const;
 const localSourceKinds = new Set<string>(sourceKinds.filter(kind => kind !== 'external'));
-const workbookAttachmentMediaTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const workbookItemPattern = /^[A-Za-z0-9_-]{1,40}$/;
 
 const hasExternalIdentifier = (row: Record<string, unknown>) =>
   typeof row.sourceSelectionId === 'string' || typeof row.connectorId === 'string';
@@ -57,93 +54,6 @@ export type SourceEnvelope = {
   readonly workbookAttachment?: WorkbookAttachmentSource;
 };
 
-function parseWorkbookAttachment(input: unknown, kind: SourceKind, originals: readonly Original[]): WorkbookAttachmentSource {
-  const row = object(input);
-  onlyKeys(row, ['paperId', 'itemId', 'scope'], '单题照片附件元数据无效。');
-  const { paperId, itemId, scope } = row;
-  if (scope !== 'inherit' && scope !== 'once') throw new Error('单题照片附件元数据无效。');
-  if (kind !== 'photo' || originals.length !== 1 || !workbookAttachmentMediaTypes.has(originals[0]!.mediaType)) {
-    throw new Error('单题照片附件必须是单张 PNG、JPEG 或 WebP 图片。');
-  }
-  const parsedItemId = opt(itemId, value => text(value, '题目标识', 40));
-  if (parsedItemId !== undefined && !workbookItemPattern.test(parsedItemId)) throw new Error('单题照片题目标识无效。');
-  return { paperId: captureId(paperId, '试卷标识'), scope, ...compact({ itemId: parsedItemId }) };
-}
-
-function timestamp(value: unknown, kind: SourceKind): string | null {
-  if (value === null && kind !== 'external') return null;
-  const iso = text(value, '原件时间', 24);
-  const date = new Date(iso);
-  if (!Number.isFinite(date.getTime()) || date.toISOString() !== iso) throw new Error('原件时间无效。');
-  return iso;
-}
-
-function intakeBlob(input: unknown): Original {
-  const row = object(input);
-  return {
-    blobRef: text(row.blobRef, '原件句柄', 500), name: text(row.name, '原件名称', 180),
-    mediaType: text(row.mediaType, '原件类型', 180),
-    size: captureInt(row.size, 1, Number.MAX_SAFE_INTEGER, '原件大小'), sha256: sha256(row.sha256),
-  };
-}
-
-function cropRef(input: unknown): Crop {
-  const { original, page, bbox } = object(input);
-  if (typeof original !== 'number' || !Number.isSafeInteger(original) || original < 0 ||
-      typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1 ||
-      !Array.isArray(bbox) || bbox.length !== 4 ||
-      !bbox.every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1)) {
-    throw new Error('原图坐标无效。');
-  }
-  const [left, top, right, bottom] = bbox as [number, number, number, number];
-  if (left >= right || top >= bottom) throw new Error('原图范围为空。');
-  return { original, page, bbox: [left, top, right, bottom] };
-}
-
-function legacyField(row: Record<string, unknown>, primary: string, suffix: string): unknown {
-  if (row[primary] !== undefined) return row[primary];
-  return Object.entries(row).find(([key, value]) => key.endsWith(suffix) && value !== undefined)?.[1];
-}
-
-function captureBlockBody(input: unknown): CaptureBlockBody {
-  const row = object(input);
-  const layer = row.layer as Layer;
-  if (row.kind !== 'capture' || !blockLayers.includes(layer)) throw new Error('内容块层无效。');
-  const location: Location = compact({
-    kind: 'capture' as const, layer,
-    itemId: opt(row.itemId, value => text(value, '题目标识', 200)),
-    slotId: opt(row.slotId, value => text(value, '作答位标识', 200)),
-    contentHash: opt(row.contentHash, value => sha256(value)),
-    crop_ref: opt(row.crop_ref, cropRef),
-  });
-  if (location.slotId && !location.itemId) throw new Error('作答位必须关联题目。');
-  const rawExternalBody = legacyField(row, 'externalBody', 'Body');
-  if (row.status === 'unknown') {
-    if (!location.crop_ref || row.text !== undefined || row.sticky !== undefined || row.author !== undefined || rawExternalBody !== undefined) {
-      throw new Error('未知内容必须保留局部原图，不得附确定文字。');
-    }
-    const candidates = row.candidates ?? [];
-    if (!Array.isArray(candidates) || candidates.length > 8) throw new Error('澄清候选无效。');
-    if (row.clarification !== undefined && row.clarification !== 'pending' && row.clarification !== 'asked') throw new Error('澄清状态无效。');
-    return {
-      ...location, status: 'unknown', crop_ref: location.crop_ref,
-      candidates: candidates.map(item => text(item, '澄清候选', 500)),
-      clarification: row.clarification ?? 'pending',
-    };
-  }
-  const edited = row.sticky !== undefined || row.author !== undefined;
-  if (row.status !== 'known' || (edited && (row.sticky !== true || row.author !== 'learner'))) {
-    throw new Error('内容块状态或作者无效。');
-  }
-  const externalBody = opt(rawExternalBody, object);
-  if (externalBody !== undefined && !isJson(externalBody)) throw new Error('外部原块语义无效。');
-  return compact({
-    ...location, status: 'known' as const, text: text(row.text, '块正文', 2_000_000, true),
-    ...(edited ? { sticky: true, author: 'learner' } as const : {}),
-    externalBody,
-  });
-}
-
 export function sourceBlocks(input: unknown, kind: SourceKind, originals: readonly Original[]): readonly Block[] {
   const blocks = parseAssetBlocks(input, captureBlockBody);
   const seen = new Set<string>();
@@ -169,8 +79,6 @@ export function requireSourceCropPage(crop: Crop | undefined, originals: readonl
   if (!validSourceCropPage(crop, originals)) throw new Error('单幅图片只支持原图第 1 页。');
 }
 
-const hasLearnerEdit = ({ body }: Block) => body.status === 'known' ? body.sticky : body.clarification === 'asked';
-
 function parsePaperAnswerEdits(input: unknown, kind: SourceKind, originals: readonly Original[]) {
   if (kind !== 'paper-return' || !Array.isArray(input)) throw new Error('纸卷作答更正无效。');
   return input.map(entry => {
@@ -181,11 +89,6 @@ function parsePaperAnswerEdits(input: unknown, kind: SourceKind, originals: read
     }
     return { runId: captureId(runId, '作答标识'), block };
   });
-}
-
-function consent(value: unknown, required: boolean, message: string): true | undefined {
-  if (required && value !== true) throw new Error(message);
-  return value === true ? true : undefined;
 }
 
 function paperMetadata(row: Record<string, unknown>, kind: SourceKind, originals: readonly Original[]) {
@@ -209,25 +112,6 @@ function paperMetadata(row: Record<string, unknown>, kind: SourceKind, originals
     workbookAttachment: opt(row.workbookAttachment, value => parseWorkbookAttachment(value, kind, originals)),
     pdfReturn: pdfReturn ? compact({ warped: pdfReturn.warped === true, strokeTrace, diagnostic }) : undefined,
   };
-}
-
-function externalMetadata(row: Record<string, unknown>, kind: SourceKind, blocks: readonly Block[]) {
-  const externalId = opt(row.externalId, value => text(value, '外部来源标识', 200));
-  const sourceSelectionId = opt(row.sourceSelectionId, value => text(value, '选源标识', 200));
-  const sourceSelectionEpoch = opt(row.sourceSelectionEpoch, externalEpoch);
-  const sourceRoot = opt(row.sourceRoot, externalRoot);
-  if ((sourceSelectionEpoch === undefined) !== (sourceRoot === undefined) || (sourceRoot && kind !== 'external')) {
-    throw new Error('原件选源见证无效。');
-  }
-  if (kind === 'external' && (!externalId || !sourceSelectionId)) throw new Error('外部快照缺少获准来源标识。');
-  const externalBlockRevisions = opt(legacyField(row, 'externalBlockRevisions', 'BlockRevisions'), value => {
-    const revisions = object(value);
-    const message = '外部块版本见证无效。';
-    if (kind !== 'external' || Object.keys(revisions).length !== blocks.length) throw new Error(message);
-    for (const { id } of blocks) captureRev(revisions[id], message);
-    return revisions as Record<string, number>;
-  });
-  return { externalId, sourceSelectionId, sourceRoot, sourceSelectionEpoch, externalBlockRevisions };
 }
 
 export function sourceEnvelope(input: unknown): SourceEnvelope {
@@ -266,44 +150,4 @@ export function sourceEnvelope(input: unknown): SourceEnvelope {
     transcriptConfirmed: kind === 'voice' ? true as const : undefined,
     retainAudio, urlReadConfirmed,
   });
-}
-
-export function sourceInputWrite(input: unknown, confirmed: boolean) {
-  const row = object(input);
-  if (row.purpose !== undefined && !Array.isArray(row.purpose)) throw new Error('原件用途无效。');
-  const envelope = row.paperReturn === undefined ? row.envelope : { ...object(row.envelope), paperReturn: row.paperReturn };
-  const id = text(row.id, '原件标识', 26);
-  const purpose: readonly string[] = row.purpose?.map(value => text(value, '原件用途', 100)) ?? ['storage'];
-  const data = sourceEnvelope(envelope);
-  if (data.paperAnswerEdits !== undefined) throw new Error('初次交入不能指定作答更正。');
-  for (const { body } of data.unit.blocks) requireSourceCropPage(body.crop_ref, data.originals);
-  if (data.externalBlockRevisions !== undefined) throw new Error('初次交入不能指定外部块版本。');
-  if (!purpose.includes('storage') || purpose.includes('all')) throw new Error('原件用途须显式指定。');
-  if (data.urlReadConfirmed && !purpose.includes('learning') && !purpose.includes('teaching')) {
-    throw new Error('仅保存的链接不能抓取正文。');
-  }
-  if (data.workbookAttachment?.scope === 'once' && purpose.some(use => use === 'background-research' || use === 'teaching' || use === 'learning')) {
-    throw new Error('仅本次使用的单题照片不能授予后台教研或教学用途。');
-  }
-  if (data.unit.blocks.some(hasLearnerEdit)) throw new Error('创建原件不能声明已澄清或手改。');
-  const write = { kind: 'create' as const, id: factId(id), factType: captureSourceType, data, purpose };
-  const needsConfirmation = data.transcriptConfirmed === true || data.urlReadConfirmed === true;
-  if (needsConfirmation !== confirmed) {
-    throw new Error(needsConfirmation ? '请由学习者确认转写或读取链接后保存。' : '本次交入无需确认，请直接保存原件。');
-  }
-  return write;
-}
-
-export function reviseSourceWrite(current: FactSnapshot, expectedRev: number, envelope: unknown) {
-  if (current.type !== captureSourceType || current.ref.rev !== expectedRev) throw new Error('原件版本已变更。');
-  const prior = sourceEnvelope(current.value);
-  const data = sourceEnvelope(envelope);
-  if (!isExternalSourceData(prior) || data.kind !== prior.kind || data.externalId !== prior.externalId ||
-      data.sourceSelectionEpoch !== prior.sourceSelectionEpoch || data.sourceRoot?.kind !== prior.sourceRoot?.kind ||
-      data.sourceRoot?.id !== prior.sourceRoot?.id || data.sourceSelectionId !== prior.sourceSelectionId ||
-      !prior.occurredAt || !data.occurredAt || data.occurredAt < prior.occurredAt ||
-      !prior.recordedAt || !data.recordedAt || data.recordedAt < prior.recordedAt) {
-    throw new Error('外部原件来源或时间不匹配。');
-  }
-  return { kind: 'revise' as const, id: current.ref.id, expectedRev: current.ref.rev, data };
 }

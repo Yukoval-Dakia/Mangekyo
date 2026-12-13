@@ -16,8 +16,8 @@ import propose from './commands/propose-playbook.ts';
 import retire from './commands/retire-playbook.ts';
 import lift from './derivers/intervention-lift.ts';
 import status from './derivers/understanding-status.ts';
-import { liftAssessment, reconciledLiftAssessment } from './views/intervention-lift-evidence.ts';
-import { interventionLiftKey, interventionLiftMethod, measureInterventionLift, type InterventionPair, type LiftInput } from './views/intervention-lift.ts';
+import { liftAssessment, measureInterventionLift, reconciledLiftAssessment } from './test/intervention-lift-v1.ts';
+import { interventionLiftKey, interventionLiftMethod, type InterventionPair, type LiftInput } from './views/intervention-lift.ts';
 import { playbook, readVerifiedPlaybook, verifiedStatus } from './views/playbook.ts';
 
 const identity = { playbookId: ref(0).id, strategyId: 'inspect-boundary', version: 1 };

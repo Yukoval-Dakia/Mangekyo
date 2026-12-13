@@ -1,8 +1,8 @@
 import {
   listFactsStatus, listLiveFactRows, type LiveFactRow, type ReadTransaction,
 } from '@mangekyo/kernel';
-import { claimType } from '@mangekyo/module-companion/views/claim';
-import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
+import { claimType } from './claim.ts';
+import { memoryAssertionType } from './memory-assertion.ts';
 
 const asRecord = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
 export const claimTurn = (d: Record<string, unknown> | null): string | null => {

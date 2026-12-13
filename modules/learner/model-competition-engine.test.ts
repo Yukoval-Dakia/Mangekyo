@@ -1,14 +1,14 @@
 import {
-  factId, learnerId, parseManifest, readEffectiveDerivation, revalidateManifest, type FactId, type Revision,
+  createPropagationHooks, derivationId, factId, learnerId, parseManifest, readEffectiveDerivation, revalidateManifest,
+  storeSettledValue, type FactId, type Revision,
 } from '@mangekyo/kernel';
 import { describe, expect, it } from 'vitest';
+import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import { withLearnerDatabase } from '../../kernel/test/learner-database.ts';
-import { isModelCompetitionOutput, modelCompetitionType } from './views/model-competition.ts';
+import { isModelCompetitionOutput, modelCompetitionDeriver as method, modelCompetitionType } from './views/model-competition.ts';
 import modelCompetitionDeriver from './derivers/model-competition.ts';
-import {
-  computeModelCompetition, deriveModelCompetitionSlot, extractModelCompetitionSamples, MODEL_COMPETITION_LN3,
-  projectModelCompetitionView, type ModelCompetitionAttemptSample,
-} from './views/model-competition-engine.ts';
+import { computeModelCompetition, extractModelCompetitionSamples, MODEL_COMPETITION_LN3 } from './derivers/model-competition/scoring.ts';
+import { projectModelCompetitionView, type ModelCompetitionAttemptSample, type ModelCompetitionGatherData } from './views/model-competition-engine.ts';
 
 const id = (n: number): FactId => factId(String(n).padStart(26, '0'));
 const sample = (n: number, verdict: 'correct' | 'incorrect', extra: Partial<ModelCompetitionAttemptSample> = {}): ModelCompetitionAttemptSample => ({
@@ -79,7 +79,7 @@ describe('MAN-9 quiet learner/model-competition@1', () => {
     }
   });
 
-  it('deriveModelCompetitionSlot persists effective slot with valid manifest and deriver file has only default export', async () => {
+  it('registered deriver persists effective slot with valid manifest and deriver file has only default export', async () => {
     const deriverMod = await import('./derivers/model-competition.ts');
     expect(Object.keys(deriverMod)).toEqual(['default']);
     const l = learnerId(id(98));
@@ -112,19 +112,27 @@ describe('MAN-9 quiet learner/model-competition@1', () => {
             submittedAt: '2026-12-03T00:00:00Z', paper: { questions: [{ id: 'q1' }] },
             feedback: [{ questionId: 'q1', result: 'correct' }],
           });
-          const committed = await deriveModelCompetitionSlot(tx, tick, {
-            conceptId: 'concept-newton',
-            attemptRefs: [
-              { id: a1, itemIds: ['q1'] },
-              { id: a2, itemIds: ['q1'] },
-              { id: a3, itemIds: ['q1'], zoneByItem: { q1: 'bifurcation' }, loadTier: 'high' },
-            ],
-          });
-          expect(committed).not.toBeNull();
-          expect(committed!.value.state).toBe('observed');
-          expect(committed!.value.high_load_passes).toBe(0);
         });
       });
+      const conceptId = 'concept-newton';
+      const { manifest, plan } = await gatherSnapshot(db, { learner: l, purpose: 'storage' }, ctx =>
+        modelCompetitionDeriver.gather(ctx, {
+          conceptId,
+          attemptRefs: [
+            { id: a1, itemIds: ['q1'] },
+            { id: a2, itemIds: ['q1'] },
+            { id: a3, itemIds: ['q1'], zoneByItem: { q1: 'bifurcation' }, loadTier: 'high' },
+          ],
+        }));
+      if (plan.kind !== 'input') throw new Error('Expected model evidence');
+      const outcome = await modelCompetitionDeriver.derive(plan.data as ModelCompetitionGatherData);
+      if (outcome.kind !== 'value') throw new Error('Expected model competition result');
+      expect(outcome.value.state).toBe('observed');
+      expect(outcome.value.high_load_passes).toBe(0);
+      await db.tx({ learner: l }, tx => tx.withLearnerWrite(tick => storeSettledValue(tx, tick, {
+        kind: 'publish', previous: null, slotType: modelCompetitionType, key: conceptId,
+        id: derivationId(id(24)), deriver: method, scope: { conceptId }, value: outcome.value, manifest,
+      }, createPropagationHooks([]))));
       await db.snapshot({ learner: l }, async tx => {
         const stored = await readEffectiveDerivation(tx, {
           slotType: modelCompetitionType, slotKey: 'concept-newton', requireCurrent: true,

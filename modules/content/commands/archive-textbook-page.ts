@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { parseTextbookHead } from '../views/textbook-writes.ts';
+import { parseTextbookHead } from './textbook/input.ts';
 import { correctTextbookPage, readTextbookHead } from './textbook/writes.ts';
 
 export default defineCommand({

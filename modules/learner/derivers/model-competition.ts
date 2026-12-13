@@ -2,13 +2,8 @@ import {
   defineDeriver, factId, readable, type GatherContext, type ModelCompetitionOutputV1,
 } from '@mangekyo/kernel';
 import { modelCompetitionType } from '../views/model-competition.ts';
-import {
-  computeModelCompetition, extractModelCompetitionSamples,
-  type ModelCompetitionAttemptRef, type ModelCompetitionAttemptSample,
-  type ModelCompetitionGatherData, type ModelCompetitionGatherKey,
-} from '../views/model-competition-engine.ts';
-
-export type { ModelCompetitionAttemptRef, ModelCompetitionGatherData, ModelCompetitionGatherKey };
+import type { ModelCompetitionAttemptSample, ModelCompetitionGatherData, ModelCompetitionGatherKey } from '../views/model-competition-engine.ts';
+import { computeModelCompetition, extractModelCompetitionSamples } from './model-competition/scoring.ts';
 
 const WORKBOOK_ATTEMPT_TYPE = 'activity.workbookAttempt';
 

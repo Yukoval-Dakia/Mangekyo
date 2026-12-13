@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { factId, learnerId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
-import { applyTextbookRevision, filterRebasedPreviewItems, parseTextbookRevision, previewTextbookRevision } from './textbook-edits.ts';
+import { applyTextbookRevision } from '../facts/textbook/revision.ts';
+import { filterRebasedPreviewItems, parseTextbookRevision, previewTextbookRevision } from './textbook-edits.ts';
 import { textbookPageType } from './textbook-page.ts';
 
 const id = factId('01KFS4AAA00000000000000001');

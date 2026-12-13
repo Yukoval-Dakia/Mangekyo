@@ -4,6 +4,7 @@ import { intakeQuestionId } from '@mangekyo/module-content/views/intake-question
 import { questionVerificationKey, questionVerificationType } from '@mangekyo/module-content/views/question-release';
 import { questionStateId, questionStateType } from '@mangekyo/module-content/views/question-state';
 import { expect, it } from 'vitest';
+import capturedPaperGrade from './derivers/captured-paper-grade.ts';
 import { readCapturedPaperGrades } from './views/captured-paper-grade.ts';
 import { capturedPaperPlanning } from './views/today-values.ts';
 
@@ -79,4 +80,19 @@ it('keeps unverified red marks alongside the verified review and removes only th
   expect((await plan('14')).pending).toMatchObject([{ minutes: 9, reason: '第 1 题核验判错。第 2、3 题有原卷红笔标记，待核对。' }]);
   expect((await plan('12')).pending).toMatchObject([{ minutes: 6, reason: '第 2、3 题有原卷红笔标记，待核对。' }]);
   expect((await plan('12', null)).freshSources).toMatchObject([{ redPenErrorCount: 3 }]);
+});
+
+it('拍卷判分的注册推导与即时投影在核验有效、代次变化和撤权时一致', async () => {
+  const { read, material, documentId, rev } = await capturedPaperFixture();
+  const { learner } = material.ref;
+  for (const epoch of ['1' as Tick, '0' as Tick, null]) {
+    const reader = read('12', rev, epoch);
+    const plan = await capturedPaperGrade.gather({ learner, read: reader, snapshotTick: '1' as Tick }, { documentId });
+    if (plan.kind !== 'input') throw new Error('判分没有生成可复验输入');
+    expect(plan.effects).toEqual([]);
+    const projected = await readCapturedPaperGrades(reader, documentId);
+    expect(await capturedPaperGrade.derive(plan.data)).toEqual({ kind: 'value', value: projected });
+    expect(projected.items).toHaveLength(epoch === '1' ? 1 : 0);
+  }
+  expect((await readCapturedPaperGrades(read('12', rev), documentId, new Set())).items).toEqual([]);
 });

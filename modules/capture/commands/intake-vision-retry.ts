@@ -1,10 +1,10 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { compact } from '../views/parse.ts';
 import {
-  canRetryVisionExtraction, intakeDocumentPages, intakeUpdateWrites, IntakeVisionRetryConflict,
-  pendingPageExtraction, pendingVisionExtraction, preserveReadyDrafts, readEditableIntake,
+  intakeDocumentPages, IntakeVisionRetryConflict,
+  pendingPageExtraction, pendingVisionExtraction,
   retryableVisionPages, retryVisionIntakeCommand, retryVisionIntakeInput,
 } from '../views/intake-document.ts';
+import { intakeUpdateWrites, queueVisionPages, readEditableIntake } from './intake/updates.ts';
 
 export default defineCommand({
   type: retryVisionIntakeCommand,
@@ -17,10 +17,11 @@ export default defineCommand({
     if (archived.extraction.status === 'corrected' || archived.extraction.method === 'learner') {
       throw new IntakeVisionRetryConflict('这份文字已由你手动更正，无法自动重跑覆盖。');
     }
-    if (!canRetryVisionExtraction(archived)) throw new IntakeVisionRetryConflict('当前交入记录不处于可重试视觉识别的状态。');
+    const retryable = retryableVisionPages(archived);
+    if (!retryable.length) throw new IntakeVisionRetryConflict('当前交入记录不处于可重试视觉识别的状态。');
 
     const allPages = intakeDocumentPages(archived);
-    const targetPages = input.pages ?? retryableVisionPages(archived);
+    const targetPages = input.pages ?? retryable;
     const overwritesLearnerAnswer = archived.extraction.drafts?.questions.some(question =>
       (archived.original.mediaType === 'application/pdf' || targetPages.includes(question.pageNumber ?? 1)) &&
       (question.studentAnswer.learnerCorrected || question.parts?.some(part => part.studentAnswer?.learnerCorrected)));
@@ -41,12 +42,7 @@ export default defineCommand({
         const current = existingByPage.get(page.page);
         return !targetSet.has(page.page) && current && current.status !== 'pending' ? current : pendingPageExtraction(page.page);
       });
-      const readyPages = new Set(nextPageExtractions.filter(item => item.status === 'ready').map(item => item.page));
-      nextExtraction = pendingVisionExtraction('queued', compact({
-        pageExtractions: nextPageExtractions,
-        preservedDrafts: preserveReadyDrafts(archived.extraction.drafts, readyPages),
-        preservedProcess: archived.extraction.paperProcess?.filter(page => readyPages.has(page.page)) ?? [],
-      }));
+      nextExtraction = queueVisionPages(archived.extraction, nextPageExtractions, 'retry');
     } else if (input.pages?.some(page => page !== 1)) {
       throw new IntakeVisionRetryConflict('单页试卷仅支持重试第 1 页。');
     }

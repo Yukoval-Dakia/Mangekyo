@@ -8,6 +8,7 @@ import {
   gitLogArgs,
   hotspots,
   ownCyclomaticComplexity,
+  ownershipSummary,
 } from './hotspot-report.mjs';
 
 const isFunctionWithBody = node =>
@@ -165,6 +166,33 @@ describe('collectFunctionComplexity', () => {
       [1, 'g', 2],
       [2, 'h', 1],
     ]);
+  });
+});
+
+describe('ownershipSummary', () => {
+  it('counts private files and nested callbacks even when logic moves out of a view', () => {
+    const files = new Map([
+      ['runtime/host/core/read.ts', 3],
+      ['modules/a/views/result.ts', 2],
+      ['modules/a/commands/quiz/save.ts', 4],
+      ['modules/a/facts/item.ts', 1],
+      ['modules/a/views/spec.test.ts', 10],
+      ['modules/a/views/fixtures/value.ts', 10],
+      ['executors/demo/index.ts', 10],
+    ]);
+    const functions = [
+      { file: 'runtime/host/core/read.ts', complexity: 3 },
+      { file: 'modules/a/views/result.ts', complexity: 2 },
+      { file: 'modules/a/commands/quiz/save.ts', complexity: 30 },
+      { file: 'modules/a/commands/quiz/save.ts', complexity: 2 },
+      { file: 'modules/a/views/spec.test.ts', complexity: 100 },
+      { file: 'executors/demo/index.ts', complexity: 100 },
+    ];
+    expect(ownershipSummary(files, functions)).toEqual({
+      host: { files: 1, lines: 3, functions: 1, branches: 2, maximum: 3, atLeast30: 0 },
+      views: { files: 1, lines: 2, functions: 1, branches: 1, maximum: 2, atLeast30: 0 },
+      otherModuleCode: { files: 2, lines: 5, functions: 2, branches: 30, maximum: 30, atLeast30: 1 },
+    });
   });
 });
 

@@ -1,8 +1,10 @@
-import { createCommandReadContext, factId, isFactNotFound, LifecycleError, listFactIds, readCurrentFactValues, stableId, type FactId, type ReadTransaction } from '@mangekyo/kernel';
+import {
+  createCommandReadContext, factId, isFactNotFound, listFactIds, readCurrentFactValues, stableId, type FactId, type ReadTransaction,
+} from '@mangekyo/kernel';
 import { frozenBankQuestionBasis } from '@mangekyo/module-content/views/asset-contract';
 import { eraseVocabDeckCommand, importVocabDeckCommand, updateVocabDeckCommand, vocabDeckChunkCount, vocabDeckChunkId, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import { declareVocabCueCommand, vocabCueType } from './vocab-cue-values.ts';
-import { vocabEncounterType } from './vocab-encounter.ts';
+import { recordVocabEncounterCommand, vocabEncounterType, vocabStudyKey } from './vocab-encounter.ts';
 import { completeVocabRehearsal, vocabRehearsalType } from './vocab-rehearsal.ts';
 import { markStudyText, studyMarkType, withdrawStudyMark } from './study-mark-values.ts';
 
@@ -13,7 +15,7 @@ const every = { includeRetracted: true, matchHistoricalRevisions: true } as cons
 const byField = async (tx: ReadTransaction, types: readonly string[], field: string, values: readonly string[]) =>
   (await Promise.all(values.map(value => listFactIds(tx, { types, jsonField: [field, value], ...every })))).flat();
 
-/** D06：交入材料永久删除时，关联的背诵/标词事实与命令载荷全部纳入擦除集合。 */
+/** D06：只读查找关联事实和含原稿的命令载荷类型。实际擦除由宿主执行。 */
 export async function memorizeErasurePlan(tx: ReadTransaction, materialId: string) {
   const direct = await byField(tx, [vocabCueType, vocabRehearsalType, studyMarkType], 'materialId', [materialId]);
   // 从这份材料生成的试卷按 Owner 裁决保留，但试卷上的标词及其完成记录随原稿一并擦除。
@@ -55,14 +57,13 @@ export async function memorizeErasurePlan(tx: ReadTransaction, materialId: strin
 
 /** D06：整包删除一本导入词书。绝不触碰 learner.studyMark / vocabCue / vocabRehearsal——试卷与阅读原件的标词独立存续。 */
 export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string, expectedRev?: number) {
-  const keyOf = (lang: 'en' | 'zh', head: string) => (lang === 'en' ? head.toLowerCase() : head).replace(/[\s\p{P}\p{S}]/gu, '');
   const entriesOf = async (root: string, entryCount: number) => {
     const chunkIds: FactId[] = [];
     for (let index = 0; index < vocabDeckChunkCount(entryCount); index += 1) chunkIds.push(vocabDeckChunkId(root, index));
     const keys: string[] = [];
     for (const row of await readCurrentFactValues(tx, chunkIds)) {
       for (const entry of (row.value as { entries?: readonly { head?: string; lang?: 'en' | 'zh' }[] }).entries ?? []) {
-        if (typeof entry.head === 'string' && entry.lang) keys.push(keyOf(entry.lang, entry.head));
+        if (typeof entry.head === 'string' && entry.lang) keys.push(vocabStudyKey(entry.lang, entry.head));
       }
     }
     return { chunkIds, keys };
@@ -71,8 +72,8 @@ export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string, ex
     if (isFactNotFound(error)) return undefined;
     throw error;
   });
-  if (!deck || deck.type !== vocabDeckType) throw new LifecycleError(404, '这本词书不存在或已删除。');
-  if (expectedRev !== undefined && deck.ref.rev !== expectedRev) throw new LifecycleError(409, '这本词书已在别处更新，请刷新后再试。');
+  if (!deck || deck.type !== vocabDeckType) return { kind: 'missing' as const, message: '这本词书不存在或已删除。' };
+  if (expectedRev !== undefined && deck.ref.rev !== expectedRev) return { kind: 'conflict' as const, message: '这本词书已在别处更新，请刷新后再试。' };
   const { entryCount = 0, mediaCount = 0 } = deck.value as { entryCount?: number; mediaCount?: number };
   const own = await entriesOf(deckId, entryCount);
   const ids = new Set<FactId>([deckId as FactId, ...own.chunkIds]);
@@ -81,7 +82,7 @@ export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string, ex
   const kept = new Set<string>();
   for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [studyMarkType] }))) {
     const value = row.value as { key?: string; language?: 'en' | 'zh'; withdrawn?: boolean };
-    if (typeof value.key === 'string' && value.withdrawn !== true) kept.add(keyOf(value.language ?? 'en', value.key));
+    if (typeof value.key === 'string' && value.withdrawn !== true) kept.add(vocabStudyKey(value.language ?? 'en', value.key));
   }
   for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [vocabDeckType] }))) {
     const value = row.value as { entryCount?: number; enabled?: boolean };
@@ -100,8 +101,9 @@ export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string, ex
     if (!kept.has(key) && liveLegacySchedules.has(legacyId)) ids.add(legacyId);
   }
   return {
+    kind: 'ready' as const,
     ids: [...ids],
     hasMedia: mediaCount > 0,
-    commandTypes: [importVocabDeckCommand, updateVocabDeckCommand, eraseVocabDeckCommand, 'learner.recordVocabEncounter'] as const,
+    commandTypes: [importVocabDeckCommand, updateVocabDeckCommand, eraseVocabDeckCommand, recordVocabEncounterCommand] as const,
   };
 }

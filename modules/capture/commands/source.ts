@@ -1,6 +1,7 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { captureSourceCommand, isExternalSourceData, sourceInputWrite } from '../views/source.ts';
-import { checkExternalAdmission } from '../views/external-source.ts';
+import { captureSourceCommand, isExternalSourceData } from '../views/source.ts';
+import { sourceInputWrite } from './source/ingest.ts';
+import { checkExternalAdmission } from './external/admission.ts';
 import { verifyExternalBlockHashes } from '../views/external-values.ts';
 
 export default defineCommand({

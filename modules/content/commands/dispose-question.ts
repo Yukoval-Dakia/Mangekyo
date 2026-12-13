@@ -1,7 +1,8 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { assetType, questionAsset } from '../views/asset-contract.ts';
 import { fields, pageId, record, revision } from '../views/parse.ts';
-import { parseQuestionDisposition, readQuestionState } from '../views/question-state.ts';
+import { parseQuestionDisposition } from '../facts/question/state.ts';
+import { readQuestionState } from '../views/question-state.ts';
 
 export default defineCommand({
   type: 'content.disposeQuestion', destructive: true,

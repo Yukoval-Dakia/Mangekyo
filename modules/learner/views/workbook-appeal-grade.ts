@@ -1,6 +1,6 @@
-import { factId, isFactUnavailable, parseManifest, stableId, type FactId, type FactSnapshot, type Manifest, type ReadContext, type Revision } from '@mangekyo/kernel';
-import { reviewObject, reviewRevision, workbookReviewTarget, type WorkbookReviewTarget } from './workbook-review-values.ts';
-import { workbookAppealScoring } from './workbook-appeal-evaluation.ts';
+import { factId, isFactUnavailable, stableId, type FactId, type FactSnapshot, type Manifest, type ReadContext, type Revision } from '@mangekyo/kernel';
+import { workbookAppealGrade } from '../facts/workbook/appeal.ts';
+import type { WorkbookReviewTarget } from './workbook-review-values.ts';
 
 export const alignWorkbookAppealGradePurpose = 'learner.alignWorkbookAppealGradePurpose';
 export const workbookAppealGradePurposes = (basis: Manifest) => basis.purpose === 'teaching' ? ['storage', 'teaching'] : ['storage'];
@@ -8,17 +8,6 @@ export const workbookAppealGradeType = 'learner.workbookAppealGrade';
 export const workbookAppealGradeId = ({ paperId, attemptId, itemId }: WorkbookReviewTarget, rev: Revision) =>
   factId(stableId(workbookAppealGradeType, paperId, attemptId, itemId, String(rev)));
 
-export function workbookAppealGrade(value: unknown) {
-  const row = reviewObject(value);
-  const target = workbookReviewTarget(row);
-  const resolution = workbookAppealScoring(row);
-  const basis = parseManifest(row.basis);
-  if (resolution.verdict === 'pending' || !['storage', 'teaching'].includes(basis.purpose) ||
-      !basis.inputs.length || basis.inputs.some(witness => witness.kind !== 'fact'))
-    throw new Error('改判依据无效。');
-  return { ...target, attemptRev: reviewRevision(row.attemptRev), verdict: resolution.verdict,
-    resolvedAt: resolution.resolvedAt, ...(resolution.score ? { score: resolution.score } : {}), basis };
-}
 export type WorkbookAppealGrade = ReturnType<typeof workbookAppealGrade>;
 type GradeBasisRef = Pick<FactSnapshot, 'type'> & Pick<FactSnapshot['ref'], 'id' | 'rev'>;
 export type WorkbookAppealGrades = ReadonlyMap<string, WorkbookAppealGrade & { ref: FactSnapshot['ref']; basisRefs: readonly GradeBasisRef[] }>;

@@ -1,5 +1,6 @@
 import type { Revision } from '@mangekyo/kernel';
-import { vocabCue, type VocabCueEvidence } from './vocab-cue-values.ts';
+import { vocabCue } from '../facts/vocabulary/cue.ts';
+import type { VocabCueEvidence } from './vocab-cue-values.ts';
 
 const sentenceLimit = 400;
 

@@ -1,11 +1,11 @@
 import { defineCommand } from '@mangekyo/kernel';
 import { assetType, questionAsset } from '../views/asset-contract.ts';
 import { readQuestionState } from '../views/question-state.ts';
-import { parseQuestionUndo, undoQuestionCommand } from '../views/question-writes.ts';
+import { parseQuestionUndo } from './question/input.ts';
 import { writeQuestionRevision } from './question/writes.ts';
 
 export default defineCommand({
-  type: undoQuestionCommand,
+  type: 'content.undoQuestionWrite',
   destructive: true,
   schema: { parse: parseQuestionUndo },
   async write(ctx, { id, expectedRev, priorRev }) {

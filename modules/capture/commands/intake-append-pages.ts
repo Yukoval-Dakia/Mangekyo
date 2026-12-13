@@ -1,11 +1,12 @@
 import { defineCommand } from '@mangekyo/kernel';
 import { compact } from '../views/parse.ts';
+import { failedPageExtraction } from '../facts/intake/extraction.ts';
 import {
   appendIntakePagesCommand, appendIntakePagesInput, IntakeAppendPagesConflict,
-  intakeDocumentPages, intakeUpdateWrites, maxIntakePhotoPages, pendingPageExtraction,
-  pendingVisionExtraction, preserveReadyDrafts, readEditableIntake,
+  intakeDocumentPages, maxIntakePhotoPages, pendingPageExtraction,
   type IntakeDocument, type IntakePageExtraction, type IntakePageOriginal,
 } from '../views/intake-document.ts';
+import { intakeUpdateWrites, queueVisionPages, readEditableIntake } from './intake/updates.ts';
 import { visionOcrSupports } from '../views/vision-paper-ocr.ts';
 
 function existingPageExtractions(archived: IntakeDocument): readonly IntakePageExtraction[] {
@@ -14,7 +15,7 @@ function existingPageExtractions(archived: IntakeDocument): readonly IntakePageE
   if (pages.length > 1) return pages.map(page => pendingPageExtraction(page.page));
   const { extraction } = archived;
   if (extraction.status === 'failed' && (extraction.method === 'vision_llm' || extraction.method === 'vision_fallback')) {
-    return [{ page: 1, status: 'failed', method: extraction.method, text: '', error: extraction.error ?? '视觉识别失败。', warnings: [], questionCount: 0 }];
+    return [failedPageExtraction(1, extraction.method, extraction.error ?? '视觉识别失败。')];
   }
   if (extraction.method === 'vision_fallback' || extraction.stage === 'fallback') {
     return [{ page: 1, status: 'fallback', method: 'vision_fallback', text: extraction.text, error: null, warnings: extraction.warnings, questionCount: 0 }];
@@ -57,12 +58,7 @@ export default defineCommand({
     const nextOriginals: IntakePageOriginal[] = [...priorPages, ...input.pages.map((page, offset) => ({ ...page, page: priorPages.length + offset + 1 }))];
     const priorPageExtractions = existingPageExtractions(archived);
     const nextPageExtractions = [...priorPageExtractions, ...input.pages.map((_, offset) => pendingPageExtraction(priorPages.length + offset + 1))];
-    const readyPages = new Set(priorPageExtractions.filter(item => item.status === 'ready').map(item => item.page));
-    const nextExtraction = pendingVisionExtraction('queued', compact({
-      pageExtractions: nextPageExtractions,
-      preservedDrafts: preserveReadyDrafts(archived.extraction.drafts, readyPages, true),
-      preservedProcess: archived.extraction.paperProcess,
-    }));
+    const nextExtraction = queueVisionPages(archived.extraction, nextPageExtractions, 'append');
     const autoTitleSuffix = `（共 ${priorPages.length} 页）`;
     const nextTitle = archived.title.endsWith(autoTitleSuffix)
       ? `${archived.title.slice(0, -autoTitleSuffix.length)}（共 ${nextOriginals.length} 页）` : archived.title;

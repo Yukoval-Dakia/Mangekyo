@@ -1,6 +1,7 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { fields, record } from '../views/parse.ts';
-import { edgePurposes, knowledgeEdgeEvidenceType, parseEdgeEvidence, parseEdgeWrite, verifyKnowledgeEdge } from '../views/knowledge-edge.ts';
+import { knowledgeEdgeEvidenceType, parseEdgeEvidence, parseEdgeWrite, verifyKnowledgeEdge } from '../views/knowledge-edge.ts';
+import { edgePurposes } from './knowledge-edge/purposes.ts';
 
 export default defineCommand({
   type: 'content.recordKnowledgeEdgeEvidence',

@@ -1,16 +1,14 @@
-import { answerControlView, type EffectRequest, type FactId, type GatherContext, type GatherInput, type Json, type Outcome, type Revision } from '@mangekyo/kernel';
+import { answerControlView, type Json, type Outcome } from '@mangekyo/kernel';
 import { validateArtifact } from '@mangekyo/presentation-runtime';
 import {
-  assetType, checkQuestionTeachingSources, freezeQuestionAssessment, parseAsset, publicQuestionBlocks, questionAsset, questionPrompt,
+  assetType, checkQuestionTeachingSources, parseAsset, publicQuestionBlocks, questionPrompt,
   type AssetReadContext, type Block, type QuestionAsset,
 } from './asset-contract.ts';
 import type { AnswerSlot } from './assessment.ts';
-import { compact, hasPurpose, pageId, record, revision } from './parse.ts';
+import { compact, jsonDeepEqual, pageId, record, revision } from './parse.ts';
 import { publicAnswerControls } from './question-controls.ts';
-import {
-  jsonObject, readQuestionVerificationEffect, sameEffectInput, verificationSteps,
-  type QuestionEffectReceipt, type SealedQuestionEffects,
-} from './question-effects.ts';
+import { readQuestionVerificationEffect } from '../derivers/question/receipts.ts';
+import { jsonObject, verificationSteps, type QuestionEffectReceipt, type SealedQuestionEffects } from './question-effects.ts';
 import { projectPublicCaptureMaterial, publicQuestionImage, readPublicSource } from './question-public-capture.ts';
 import {
   evaluateQuestionVerification, questionVerificationMethodVersion, questionVerificationReview,
@@ -24,32 +22,6 @@ export type { QuestionVerification, QuestionVerificationBasis } from './question
 export { questionVerificationEffectResult } from './question-effects.ts';
 export type { QuestionEffectReceipt as QuestionVerificationEffectReceipt } from './question-effects.ts';
 export const questionVerificationDeriver = 'content/question-verification';
-
-type QuestionVerificationPlanData = QuestionVerificationBasis & { readonly blockedReason?: string };
-type QuestionVerificationKey = { readonly id: FactId; readonly rev: Revision; readonly recheck?: number };
-
-export async function gather(
-  ctx: GatherContext, { id, rev, recheck = 0 }: QuestionVerificationKey,
-): Promise<GatherInput<QuestionVerificationPlanData>> {
-  const question = await ctx.read.fact(id, { mode: 'following' });
-  if (question.type !== assetType || question.ref.rev !== rev) throw new Error('只核验当前题版。');
-  const asset = questionAsset(question.value);
-  if (!hasPurpose(question.purpose, 'teaching')) throw new Error('题目未授权教学用途。');
-  await checkQuestionTeachingSources(ctx.read, asset);
-  if (!Number.isSafeInteger(recheck) || recheck < 0) throw new Error('复验代次无效。');
-  const data = { id, rev, accessEpoch: question.accessEpoch, recheck, methodVersion: questionVerificationMethodVersion };
-  const blocked = (reason: string): GatherInput<QuestionVerificationPlanData> => ({ kind: 'input', data: { ...data, blockedReason: reason }, effects: [] });
-  if (!asset.response_schema || !asset.assessment_contract) return blocked('题目缺少完整作答与评分契约。');
-  const contract = freezeQuestionAssessment(asset, { id, rev });
-  const slots = contract.items[0]!.slots;
-  const projection = await projectQuestionPrompt(ctx.read, asset, slots);
-  if (projection.kind === 'blocked') return blocked(projection.reason);
-  const publicInput = { ...projection.content, response_schema: slots, ref: { id, rev }, verification: data };
-  const effects: EffectRequest[] = verificationSteps.map(step => ({
-    ...step, input: step.stepKey === 'contract' ? { ...publicInput, contract } : publicInput,
-  }));
-  return { kind: 'input', data, effects };
-}
 
 export async function projectQuestionBlocks(
   read: AssetReadContext['read'], asset: QuestionAsset, slots?: readonly AnswerSlot[],
@@ -139,7 +111,7 @@ export function settle(sealed: SealedQuestionEffects, receipts: readonly Questio
   for (const step of verificationSteps) {
     const request = sealed.plan.effects.find(effect => effect.stepKey === step.stepKey);
     if (!request || request.label !== step.label || !jsonObject(request.input) ||
-        !request.input.verification || !sameEffectInput(request.input.verification, basis)) {
+        !request.input.verification || !jsonDeepEqual(request.input.verification, basis)) {
       return review('封存请求与题版或复验代次不一致。');
     }
     const checked = readQuestionVerificationEffect(sealed.id, request, receipts.find(entry => entry.request.stepKey === step.stepKey));

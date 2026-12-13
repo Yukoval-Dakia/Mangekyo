@@ -1,13 +1,12 @@
-import { defineCommand, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, type FactWrite, type Json } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, checkTextbookBasis, mergeTextbookBasis, type AssetBasis } from '../views/asset-contract.ts';
-import { compact, hasPurpose } from '../views/parse.ts';
-import { sameEffectInput } from '../views/question-effects.ts';
+import { compact, hasPurpose, jsonDeepEqual } from '../views/parse.ts';
 import { pinQuestionHintSource } from '../views/question-meta-source.ts';
 import { questionSolutionKey, questionTagKey, readQuestionMetaForUpdate, validateQuestionMetaReferences } from '../views/question-state.ts';
-import { parseQuestionMetaProposal, proposeQuestionMetaCommand } from '../views/question-writes.ts';
+import { parseQuestionMetaProposal } from '../views/question-authoring.ts';
 
 export default defineCommand({
-  type: proposeQuestionMetaCommand, destructive: true, schema: { parse: parseQuestionMetaProposal },
+  type: 'content.proposeQuestionMeta', destructive: true, schema: { parse: parseQuestionMetaProposal },
   async write(ctx, { id, expectedRev, expectedMetaRev, append_metadata, basis }): Promise<readonly FactWrite[]> {
     const target = await ctx.read.fact(id, { mode: 'following' });
     if (target.ref.rev !== expectedRev) throw new Error(`Fact revision conflict: ${id}`);
@@ -17,11 +16,11 @@ export default defineCommand({
     const { snapshot, draft: previous } = await readQuestionMetaForUpdate(ctx.read, target.ref);
     const conflict = () => { throw new Error(`Fact revision conflict: ${snapshot.ref.id}`); };
     if (expectedMetaRev !== undefined && snapshot.ref.rev !== expectedMetaRev) conflict();
-    function apply<Entry extends Parameters<typeof sameEffectInput>[0]>(existing: readonly Entry[], proposed: readonly Entry[], key: (entry: Entry) => string) {
+    function apply<Entry extends Json>(existing: readonly Entry[], proposed: readonly Entry[], key: (entry: Entry) => string) {
       const merged = new Map(existing.map(entry => [key(entry), entry]));
       for (const entry of proposed) {
         const before = merged.get(key(entry));
-        if (expectedMetaRev === undefined && before !== undefined && !sameEffectInput(before, entry)) conflict();
+        if (expectedMetaRev === undefined && before !== undefined && !jsonDeepEqual(before, entry)) conflict();
         merged.set(key(entry), entry);
       }
       return [...merged.values()];
@@ -41,7 +40,7 @@ export default defineCommand({
       if (!hasPurpose(target.purpose, 'teaching')) throw new Error('题目未授权教学用途。');
       await checkQuestionTeachingSources(ctx.read, { basis });
       ladder = await pin(proposedLadder, basis);
-      if (retained && !sameEffectInput(retained, ladder)) conflict();
+      if (retained && !jsonDeepEqual(retained, ladder)) conflict();
     }
     return [{
       kind: 'correct', id: snapshot.ref.id, expectedRev: snapshot.ref.rev,

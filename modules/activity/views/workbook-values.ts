@@ -1,46 +1,46 @@
 import {
-  factId, isJson,
-  type FactId, type FactRevisionBasis, type FactSnapshot, type Json, type JsonObject, type ReadContext, type Revision,
+  factId, isJson, type FactId, type FactRevisionBasis, type FactSnapshot, type Json, type JsonObject, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
-import { intakeWorkbookDiagram, type IntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
-import { parseTextbookBasis, type TextbookBasis } from '@mangekyo/module-content/views/asset-contract';
-import { absRational, compareRationals, numericAnswerRational, subtractRationals } from '@mangekyo/module-content/views/parse';
+import type { IntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
+import type { TextbookBasis } from '@mangekyo/module-content/views/asset-contract';
+import { numericAnswerRational } from '@mangekyo/module-content/views/parse';
 import type { QuestionTopologyInput } from '@mangekyo/module-content/views/question-release';
-import { assessmentRelease, isAssessmentErrorStage, type AssessmentErrorStage, type AssessmentRelease } from './assessment-values.ts';
+import { workbookAnswerResult } from '../facts/workbook/answers.ts';
+import attemptFact from '../facts/workbook-attempt.ts';
+import paperFact from '../facts/workbook-paper.ts';
 import {
-  QUESTION_ID_PATTERN, REQUEST_ID_PATTERN, checkedRecordParser, factIdParser, isDurationMs, isInt32Revision, isTick, isValidScore,
-  openFactOrNull, optionalRecord, parseEnum, parseFinite, parseUniqueList, patternParser, recordAt, recordParser, sameJsonValue,
-  int32Revision, textValue, tryFactId, tryOr, utcTimestamp,
-} from './validation.ts';
-import { gradingText } from './workbook-grading-rules.ts';
+  assessmentVerdicts, type feedbackResults, isQuestionId, isRawAnswer, isRubricVersion, maxQuestions, optionalText, record, text, timestamp,
+} from '../facts/workbook/fields.ts';
+import { draftQuestion, paperHeader, type WorkbookDiagramOverlay } from '../facts/workbook/questions.ts';
+import { assessmentConsent, workbookPacingFields, workbookPreSubmitRevisions } from '../facts/workbook/submission.ts';
+import { isAssessmentErrorStage, type AssessmentErrorStage, type AssessmentRelease } from './assessment-values.ts';
+import { isValidScore, openFactOrNull, optionalRecord, parseEnum, recordAt, sameJsonValue, tryOr } from './validation.ts';
 import {
-  checkWorkbookAttachmentsBasis, checkWorkbookQuestionAttachments, parseWorkbookAttemptBasis,
-  parseWorkbookQuestionAttachments, type WorkbookQuestionAttachments, type WorkbookQuestionAttachmentViews,
+  checkWorkbookQuestionAttachments, parseWorkbookQuestionAttachments,
+  type WorkbookQuestionAttachments, type WorkbookQuestionAttachmentViews,
 } from './workbook-attachments.ts';
+import {
+  independentlyAuthoredPaper, sourceQuestionRef, workbookAssessmentConsent,
+  workbookAttemptType, workbookPaperType, workbookRequestId,
+} from './workbook-reference-values.ts';
 
+export {
+  checkWorkbookPacingItems, independentlyAuthoredPaper, mayAssessItem, normalizeExactWorkbookAnswer,
+  sharedMaterialWitnesses, sourceQuestionRef, workbookAssessmentConsent, workbookAttemptType, workbookGradingVersion,
+  workbookPaperType, workbookRequestId, workbookRubricGradingVersion, workbookRubricVersion,
+} from './workbook-reference-values.ts';
 export { workbookCorrectCount, workbookQuestionsView, workbookQuestionView } from './workbook.ts';
 export { sameJsonValue as sameWorkbookJson } from './validation.ts';
 
-const isRubricVersion = (value: unknown): value is string => typeof value === 'string' && /^rubric-v[1-9][0-9]{0,3}$/.test(value);
-const maxQuestions = 100;
-const assessmentVerdicts = ['correct', 'partial', 'incorrect', 'pending'] as const;
-const feedbackResults = [...assessmentVerdicts, 'unanswered', 'self-check'] as const;
-
 export class WorkbookSourceMismatch extends Error {}
 export class WorkbookRevisionMismatch extends Error {}
-export const workbookPaperType = 'activity.workbookPaper';
-export const workbookAttemptType = 'activity.workbookAttempt';
 export const workbookResearchPurpose = 'background-research';
 export const setWorkbookResearchUse = 'activity.setWorkbookResearchUse';
 export const workbookRubricAssessmentType = 'activity.workbookRubricAssessment';
 export const workbookFormalAssessmentType = 'activity.workbookFormalAssessment';
 export const saveWorkbookPaperCommand = 'activity.saveWorkbookPaper';
 export const submitWorkbookAttemptCommand = 'activity.submitWorkbookAttempt';
-export const workbookGradingVersion = 'workbook-v1';
-export const workbookRubricGradingVersion = 'workbook-v2';
-export const workbookRubricVersion = 'rubric-v1';
 export const workbookRubricAssessmentVersion = 'workbook-rubric-assessment-v1';
-export const workbookAssessmentConsent = 'send-question-answer-rubric';
 export const workbookAssessmentPurpose = 'workbook-assessment';
 
 export type WorkbookSourceQuestionRef = { readonly id: string; readonly rev: Revision };
@@ -48,7 +48,9 @@ type WorkbookQuestionCore = {
   id: string; prompt: string; explanation: string | null; sourceQuestionRef?: WorkbookSourceQuestionRef;
   sharedMaterials?: readonly JsonObject[]; conceptIds?: readonly FactId[];
 };
-type InlineWorkbookQuestionCore = WorkbookQuestionCore & { diagramOverlay?: WorkbookDiagramOverlay; intakeDiagram?: IntakeWorkbookDiagram };
+export type InlineWorkbookQuestionCore = WorkbookQuestionCore & {
+  diagramOverlay?: WorkbookDiagramOverlay; intakeDiagram?: IntakeWorkbookDiagram;
+};
 export type WorkbookRubricQuestion = InlineWorkbookQuestionCore & { kind: 'rubric'; rubric: string; rubricVersion: string };
 export type WorkbookBankQuestion = WorkbookQuestionCore & {
   kind: 'bank'; sourceQuestionRef: WorkbookSourceQuestionRef; sourceAccessEpoch: string; interaction?: JsonObject;
@@ -127,157 +129,16 @@ export type WorkbookDetail = {
   source: WorkbookSourceView | null; questions: WorkbookQuestionView[]; attempts: WorkbookAttemptView[];
 };
 
-const record = recordParser(() => new Error('试卷记录格式无效。'));
-const text = (value: unknown, label: string, limit: number, preserveWhitespace = false): string =>
-  textValue(value, reason => new Error(reason === 'type' ? `${label}必须是文字。` : `${label}长度无效。`), { limit, preserveWhitespace, trimBeforeStorage: !preserveWhitespace });
-const optionalText = (value: unknown, label: string, limit: number): string | null =>
-  value == null || (typeof value === 'string' && !value.trim()) ? null : text(value, label, limit);
-const numberValue = (value: unknown, label: string): number => parseFinite(value, () => new Error(`${label}必须是数字。`));
-const timestamp = (value: unknown, label: string): string => utcTimestamp(value, () => new Error(`${label}格式无效。`), true);
-const isRawAnswer = (value: unknown): value is string | readonly Json[] | null => value === null || typeof value === 'string' || (Array.isArray(value) && isJson(value));
-const isQuestionId = (value: unknown): value is string => typeof value === 'string' && QUESTION_ID_PATTERN.test(value);
-const jsonObject = (value: unknown): JsonObject => {
-  const row = record(value);
-  if (!isJson(row)) throw new Error('冻结题项数据无效。');
-  return row;
-};
-const materialReference = factIdParser(() => new Error('来源材料标识无效。'));
-const invalidDiagram = () => new Error('图形作答区的题位、线段或标签无效。');
-const diagramRecord = recordParser(invalidDiagram);
-const overlayRecord = checkedRecordParser(invalidDiagram);
-const diagramCoord = (value: unknown): number => {
-  const n = parseFinite(value, invalidDiagram);
-  if (n < 0 || n > 1) throw invalidDiagram();
-  return n;
-};
-
-function workbookDiagramOverlay(value: unknown) {
-  const { slotId, lines, labels } = overlayRecord(value, ['slotId', 'lines', 'labels']);
-  if (typeof slotId !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/.test(slotId) ||
-      !Array.isArray(lines) || lines.length > 300 || !Array.isArray(labels) || labels.length > 100 || (!lines.length && !labels.length)) {
-    throw invalidDiagram();
-  }
-  return {
-    slotId,
-    lines: lines.map((line): readonly [number, number, number, number] => {
-      if (!Array.isArray(line) || line.length !== 4) throw invalidDiagram();
-      return [diagramCoord(line[0]), diagramCoord(line[1]), diagramCoord(line[2]), diagramCoord(line[3])];
-    }),
-    labels: labels.map(entry => {
-      const label = diagramRecord(entry);
-      const { x, y, text: labelText } = label;
-      if (Object.keys(label).length !== 3 || !gradingText(labelText, 60) || /[\p{Cc}\u2028\u2029]/u.test(labelText)) throw invalidDiagram();
-      return { x: diagramCoord(x), y: diagramCoord(y), text: labelText };
-    }),
-  };
-}
-type WorkbookDiagramOverlay = ReturnType<typeof workbookDiagramOverlay>;
-
-export function sourceQuestionRef(value: unknown): WorkbookSourceQuestionRef | undefined {
-  if (value == null) return undefined;
-  const row = optionalRecord(value);
-  if (!row || row.id === undefined || row.rev === undefined) throw new Error('来源题目引用必须是 {id, rev}。');
-  if (!isInt32Revision(row.rev)) throw new Error('来源题目版本无效。');
-  const id = tryFactId(row.id);
-  if (!id) throw new Error('来源题目标识无效。');
-  return { id, rev: row.rev };
-}
-
-export function sharedMaterialWitnesses(materials: readonly JsonObject[] | undefined): readonly TextbookBasis[] {
-  if (!materials?.length) return [];
-  const seen = new Map<string, TextbookBasis>();
-  for (const [w] of materials.map(e => parseTextbookBasis([e.source]))) {
-    const k = `${w!.id}:${w!.rev}`;
-    const held = seen.get(k);
-    if (held && (held.type !== w!.type || held.epoch !== w!.epoch)) throw new Error('共享材料来源见证冲突。');
-    if (!held) seen.set(k, w!);
-  }
-  return [...seen.values()];
-}
-
+export const workbookPaper = paperFact.schema.parse;
+export const workbookAttempt = attemptFact.schema.parse;
 export const workbookBankReference = (value: unknown) => {
   const row = record(value);
   return Object.keys(row).length === 1 ? sourceQuestionRef(row.sourceQuestionRef) : undefined;
 };
-export const independentlyAuthoredPaper = (paper: WorkbookPaper): boolean => paper.materialId === null && paper.questions.every(q => !q.sourceQuestionRef);
-export const normalizeExactWorkbookAnswer = (value: string): string => value.normalize('NFKC').trim().replace(/\s+/g, ' ');
-export const workbookRequestId = patternParser(REQUEST_ID_PATTERN, () => new Error('请求标识无效。'));
 export const isStandaloneWorkbookPaper = (value: unknown): boolean => {
   const paper = tryOr(() => workbookPaper(value));
   return Boolean(paper && !paper.assessmentRelease && independentlyAuthoredPaper(paper));
 };
-
-const alternatives = (value: unknown, limit: number): string[] =>
-  parseUniqueList(
-    value, 20, (entry, i) => text(entry, `第 ${i + 1} 条精确答案`, limit), normalizeExactWorkbookAnswer,
-    () => new Error('精确答案至少需要一条，最多二十条。'), () => new Error('精确答案不能重复。'), false,
-  );
-
-function optionalConceptIds(value: unknown, label: string): readonly FactId[] | undefined {
-  if (value == null) return undefined;
-  if (!Array.isArray(value) || value.length > 20) throw new Error(`${label}知识点列表无效。`);
-  const ids = Array.from(value, tryFactId);
-  if (!ids.every(id => id !== undefined)) throw new Error(`${label}知识点标识无效。`);
-  return ids.length ? [...new Set(ids)] : undefined;
-}
-
-function draftQuestion(row: Record<string, unknown>, index: number, stored = false): WorkbookQuestion {
-  const { kind } = row;
-  const label = `第 ${index + 1} 题`;
-  const id = `q${index + 1}`;
-  const source = sourceQuestionRef(row.sourceQuestionRef);
-  const conceptIds = optionalConceptIds(row.conceptIds, label);
-  if (row.diagramOverlay !== undefined && (kind === 'bank' || source)) throw new Error('图形作答区须由试卷作者随本卷题面提供。');
-  const prompt = text(row.prompt, `${label}题面`, source ? 8000 : 4000, Boolean(source));
-  const explanation = optionalText(row.explanation, `${label}解析`, 4000);
-  const materials = row.sharedMaterials;
-  if (materials !== undefined && (!Array.isArray(materials) || materials.length > 16)) throw new Error(`${label}共享材料无效。`);
-  const sharedMaterials = materials?.map(jsonObject);
-  if (sharedMaterials?.length && kind !== 'bank' && !tryOr(() => sharedMaterialWitnesses(sharedMaterials))) {
-    throw new Error(`${label}共享材料缺少有效来源见证。`);
-  }
-  if (kind === 'bank' && stored) {
-    const { sourceAccessEpoch, sourceBasis, verification, interaction, blocks } = row;
-    if (!source || !isTick(sourceAccessEpoch) || !sharedMaterials || (blocks !== undefined && !Array.isArray(blocks))) {
-      throw new Error('题库发放记录无效。');
-    }
-    return {
-      id, kind, prompt, explanation: null, sourceQuestionRef: source, sourceAccessEpoch,
-      sourceBasis: parseTextbookBasis(sourceBasis), verification: jsonObject(verification),
-      ...(conceptIds && { conceptIds }),
-      ...(blocks !== undefined && { blocks: blocks.map(jsonObject) }),
-      ...(interaction !== undefined && { interaction: jsonObject(interaction) }), sharedMaterials,
-    };
-  }
-  return inlineQuestion(row, {
-    id, prompt, explanation, ...(sharedMaterials?.length && { sharedMaterials }), ...(conceptIds && { conceptIds }),
-    ...(row.diagramOverlay !== undefined && { diagramOverlay: workbookDiagramOverlay(row.diagramOverlay) }),
-    ...(row.intakeDiagram !== undefined && { intakeDiagram: intakeWorkbookDiagram(row.intakeDiagram) }),
-    ...(source && { sourceQuestionRef: source }),
-  }, label, stored);
-}
-
-function inlineQuestion(row: Record<string, unknown>, core: InlineWorkbookQuestionCore, label: string, stored: boolean): WorkbookQuestion {
-  const { kind } = row;
-  if (kind === 'numeric') {
-    const tolerance = numberValue(row.tolerance, `${label}容差`);
-    if (tolerance < 0) throw new Error('容差不能小于零。');
-    return { ...core, kind, answer: numberValue(row.answer, `${label}答案`), tolerance, unit: optionalText(row.unit, `${label}单位`, 40) };
-  }
-  if (kind === 'exact') {
-    if (row.selfCheck !== undefined && typeof row.selfCheck !== 'boolean') throw new Error(`${label}自评设置无效。`);
-    const answers = alternatives(row.answers, core.sourceQuestionRef ? 4000 : 500);
-    return { ...core, kind, answers, selfCheck: row.selfCheck === true };
-  }
-  if (kind !== 'rubric') throw new Error(`${label}类型无效。`);
-  const { rubricVersion = stored ? undefined : workbookRubricVersion } = row;
-  if (!isRubricVersion(rubricVersion) || (!stored && rubricVersion !== workbookRubricVersion)) throw new Error(`${label}评分标准版本无效。`);
-  return { ...core, kind, rubric: text(row.rubric, `${label}评分标准`, 8000), rubricVersion };
-}
-
-const paperHeader = (row: Record<string, unknown>) => ({
-  title: text(row.title, '试卷标题', 240), materialId: row.materialId == null ? null : materialReference(row.materialId),
-});
 
 export function workbookDraft(input: unknown, bank?: ReadonlyMap<number, WorkbookBankQuestion>): WorkbookDraft {
   const row = record(input);
@@ -287,85 +148,6 @@ export function workbookDraft(input: unknown, bank?: ReadonlyMap<number, Workboo
     throw new Error('一份试卷需要 1 到 100 道题。');
   }
   return { ...header, questions: questions.map((q, i) => bank?.get(i) ?? draftQuestion(record(q), i)) };
-}
-
-export function workbookPaper(input: unknown): WorkbookPaper {
-  const row = record(input);
-  const parsed = parseUniqueList(row.questions, maxQuestions, (value, index) => {
-    const q = record(value);
-    if (!isQuestionId(q.id)) throw new Error(`第 ${index + 1} 题标识无效。`);
-    return { ...draftQuestion(q, index, true), id: q.id };
-  }, q => q.id, () => new Error('试卷题目数量无效。'), () => new Error('试卷题目标识重复。'), false);
-  const release = row.assessmentRelease === undefined ? undefined : assessmentRelease(row.assessmentRelease);
-  const released = new Set(release?.items.map(item => item.itemId));
-  if (parsed.some(item => item.kind === 'bank' && !released.has(item.id))) throw new Error('题库题项缺少冻结评估契约。');
-  return { ...paperHeader(row), savedAt: timestamp(row.savedAt, '保存时间'), questions: parsed, ...(release ? { assessmentRelease: release } : {}) };
-}
-
-const duration = (value: unknown, minimum: number): number => {
-  if (!isDurationMs(value, minimum)) throw new Error(`有效用时须为 ${minimum} 毫秒至 24 小时之间的整数毫秒。`);
-  return value;
-};
-
-function workbookPacingFields(row: Record<string, unknown>): Pick<WorkbookAttempt, 'paperRev' | 'pacing' | 'effectiveDurationMs'> {
-  const result: Pick<WorkbookAttempt, 'paperRev' | 'pacing' | 'effectiveDurationMs'> = {};
-  if (row.paperRev !== undefined) result.paperRev = int32Revision(row.paperRev, () => new Error('交卷卷版无效。'));
-  if (row.effectiveDurationMs !== undefined) result.effectiveDurationMs = duration(row.effectiveDurationMs, result.paperRev === undefined ? 1 : 0);
-  if (row.pacing === undefined) return result;
-  if (result.paperRev === undefined || result.effectiveDurationMs === undefined) throw new Error('逐题过程需要卷版和整卷有效用时。');
-  const pacing = record(row.pacing);
-  if (pacing.version !== 1 || Object.keys(pacing).length !== 2 || !Array.isArray(pacing.items) || pacing.items.length > maxQuestions) throw new Error('逐题过程版本或行数无效。');
-  const seen = new Set<string>();
-  let total = 0;
-  const items = Array.from(pacing.items, (value): WorkbookPacingV1['items'][number] => {
-    const { questionId, effectiveDurationMs, skipped, returned, ...extra } = record(value);
-    if (!isQuestionId(questionId) || seen.has(questionId)) throw new Error('逐题过程题位无效或重复。');
-    if (typeof skipped !== 'boolean' || typeof returned !== 'boolean' || (!skipped && returned) || Object.keys(extra).length) throw new Error('逐题过程的跳过或返回标记无效。');
-    const ms = duration(effectiveDurationMs, 0);
-    seen.add(questionId);
-    total += ms;
-    return { questionId, effectiveDurationMs: ms, ...(skipped ? { skipped, returned } : { skipped, returned: false }) };
-  });
-  if (total > result.effectiveDurationMs) throw new Error('逐题有效用时总和超过了整卷有效用时。');
-  result.pacing = { version: 1, items };
-  return result;
-}
-
-export function checkWorkbookPacingItems(paper: WorkbookPaper, pacing: WorkbookPacingV1 | undefined) {
-  if (!pacing) return;
-  const positions = new Set(paper.questions.map(q => q.id));
-  if (pacing.items.some(item => !positions.has(item.questionId))) throw new Error('逐题过程包含当前卷版没有的题位。');
-}
-
-export const mayAssessItem = (consent: boolean | string[] | typeof workbookAssessmentConsent | undefined, itemId: string) =>
-  consent === true || consent === workbookAssessmentConsent || (Array.isArray(consent) && consent.includes(itemId));
-
-function assessmentConsent(value: unknown): Pick<WorkbookAttemptRequest, 'assessmentConsent'> {
-  if (value === undefined) return {};
-  if (Array.isArray(value) && value.length <= 100 && value.every(id => typeof id === 'string' && id.length > 0 && id.length <= 240)) {
-    return { assessmentConsent: [...new Set<string>(value)].sort() };
-  }
-  if (value !== workbookAssessmentConsent) throw new Error('自动评阅授权格式无效。');
-  return { assessmentConsent: value };
-}
-
-function workbookPreSubmitRevisions(value: unknown): Pick<WorkbookAttemptRequest, 'preSubmitRevisions'> {
-  if (value === undefined) return {};
-  return {
-    preSubmitRevisions: parseUniqueList(
-      value, maxQuestions,
-      entry => {
-        const { draftRequestId, paperRev, itemId, originalAnswer, ...extra } = record(entry);
-        if (Object.keys(extra).length) throw new Error('交卷自检记录包含未知字段。');
-        const draftId = workbookRequestId(draftRequestId);
-        if (!isInt32Revision(paperRev)) throw new Error('交卷自检卷版无效。');
-        if (!isQuestionId(itemId)) throw new Error('交卷自检题位无效或重复。');
-        if (!isRawAnswer(originalAnswer)) throw new Error('交卷自检原答格式无效。');
-        return { draftRequestId: draftId, paperRev, itemId, originalAnswer };
-      },
-      entry => entry.itemId, () => new Error('交卷自检记录无效。'), () => new Error('交卷自检题位无效或重复。'),
-    ),
-  };
 }
 
 export function workbookAttemptRequest(input: unknown, mounted?: { paperId: FactId; submittedAt: string }): WorkbookAttemptRequest {
@@ -414,24 +196,7 @@ export function gradeWorkbookQuestion(
   paper: WorkbookPaper, question: WorkbookQuestion, supplied: unknown, index: number, hasAttachment = false,
 ): { answer: WorkbookAnswer; feedback: WorkbookAttemptFeedback } {
   const answer = normalizeWorkbookAnswer(paper, question, supplied, index);
-  let result: WorkbookAttemptFeedback['result'] = answer === null && !hasAttachment ? 'unanswered' : 'pending';
-  let expected: WorkbookExpected | null = null;
-  if (question.kind === 'numeric') {
-    const actual = answer === null ? null : numericAnswerRational(answer);
-    const [target, tol] = [numericAnswerRational(question.answer), numericAnswerRational(question.tolerance)];
-    const matches = actual && target && tol && compareRationals(absRational(subtractRationals(actual, target)), tol) <= 0;
-    if (actual) result = matches ? 'correct' : 'incorrect';
-    expected = { kind: 'numeric', value: question.answer, tolerance: question.tolerance, unit: question.unit };
-  } else if (question.kind === 'rubric') {
-    expected = { kind: 'rubric', rubric: question.rubric, rubricVersion: question.rubricVersion };
-  } else if (question.kind === 'exact') {
-    if (question.selfCheck && result !== 'unanswered') result = 'self-check';
-    else if (answer !== null) {
-      const actual = normalizeExactWorkbookAnswer(String(answer));
-      result = question.answers.some(exp => normalizeExactWorkbookAnswer(exp) === actual) ? 'correct' : 'incorrect';
-    }
-    expected = { kind: 'exact', values: [...question.answers] };
-  }
+  const { result, expected } = workbookAnswerResult(question, answer, hasAttachment);
   return { answer, feedback: { questionId: question.id, result, answer, expected, explanation: question.explanation } };
 }
 
@@ -450,84 +215,6 @@ export function gradeWorkbook(
   });
   if (feedback.every(({ result }) => result === 'unanswered')) throw new Error('请至少作答一题再交卷。');
   return { answers, feedback };
-}
-
-function parsedAnswer(question: WorkbookQuestion, value: unknown, index: number): WorkbookAnswer {
-  if (value === null || (question.kind !== 'numeric' && typeof value === 'string')) return value;
-  if (question.kind !== 'numeric' || (typeof value !== 'number' && typeof value !== 'string') || !numericAnswerRational(value)) {
-    throw new Error(`第 ${index + 1} 题归档答案无效。`);
-  }
-  return value === 0 ? 0 : value;
-}
-
-function storedExpected(question: WorkbookQuestion, value: unknown, index: number): WorkbookExpected | null {
-  if (question.kind === 'bank') {
-    if (value !== null) throw new Error('题库的私有规则保存在冻结评估契约中。');
-    return null;
-  }
-  const row = record(value);
-  if (question.kind === 'numeric' && row.kind === 'numeric' && typeof row.value === 'number' && Number.isFinite(row.value) &&
-      typeof row.tolerance === 'number' && Number.isFinite(row.tolerance) && row.tolerance >= 0) {
-    return { kind: 'numeric', value: row.value, tolerance: row.tolerance, unit: optionalText(row.unit, `第 ${index + 1} 题归档单位`, 40) };
-  }
-  if (row.kind === 'exact' && Array.isArray(row.values) && row.values.length) {
-    return { kind: 'exact', values: row.values.map((e, i) => text(e, `第 ${index + 1} 题第 ${i + 1} 条参考答案`, question.sourceQuestionRef ? 4000 : 500)) };
-  }
-  if (row.kind === 'rubric' && typeof row.rubric === 'string' && isRubricVersion(row.rubricVersion)) {
-    return { kind: 'rubric', rubric: text(row.rubric, `第 ${index + 1} 题归档评分标准`, 8000), rubricVersion: row.rubricVersion };
-  }
-  throw new Error(`第 ${index + 1} 题归档参考答案无效。`);
-}
-
-export function workbookAttempt(input: unknown): WorkbookAttempt {
-  const row = record(input);
-  const pap = workbookPaper(row.paper);
-  const paperId = factId(String(row.paperId));
-  const requestId = workbookRequestId(row.requestId);
-  const submittedAt = timestamp(row.submittedAt, '提交时间');
-  if (row.gradingVersion !== workbookGradingVersion && row.gradingVersion !== workbookRubricGradingVersion) throw new Error('这份作答的判分版本不被识别。');
-  const storedAnswers = record(row.answers);
-  const storedKeys = new Set(Object.keys(storedAnswers));
-  if (storedKeys.size !== pap.questions.length || !pap.questions.every(q => storedKeys.has(q.id))) throw new Error('归档作答与试卷不匹配。');
-  const answers = Object.fromEntries(pap.questions.map((q, i) => [q.id, parsedAnswer(q, storedAnswers[q.id] ?? null, i)])) as Record<string, WorkbookAnswer>;
-  const questionAttachments = parseWorkbookQuestionAttachments(row.questionAttachments);
-  const basis = parseWorkbookAttemptBasis(row.basis);
-  checkWorkbookQuestionAttachments(storedKeys, questionAttachments);
-  checkWorkbookAttachmentsBasis(questionAttachments, basis);
-  if (!Array.isArray(row.feedback) || row.feedback.length !== pap.questions.length) throw new Error('归档反馈与题目不匹配。');
-  const questionsById = new Map(pap.questions.map(q => [q.id, q]));
-  const feedbackById = new Map<string, WorkbookAttemptFeedback>();
-  row.feedback.forEach((entry, index) => {
-    const item = record(entry);
-    if (typeof item.questionId !== 'string') throw new Error('归档反馈缺少题目标识。');
-    const question = questionsById.get(item.questionId);
-    if (!question) throw new Error('归档反馈与题目不匹配。');
-    const result = parseEnum(item.result, feedbackResults, () => new Error('归档反馈结果无效。'));
-    const stored = answers[question.id]!;
-    const answer = item.answer === stored ? stored : parsedAnswer(question, item.answer, index);
-    const hasAttachment = (questionAttachments?.[question.id]?.length ?? 0) > 0;
-    const answered = answer !== null || hasAttachment;
-    if (answer !== stored || answered !== (result !== 'unanswered')) throw new Error('归档反馈与作答不匹配。');
-    if (question.kind === 'exact' && question.selfCheck && answered && result !== 'self-check') throw new Error('归档自评题不应被系统判分。');
-    if (answered && (question.kind === 'rubric' || question.kind === 'bank') && result !== 'pending') throw new Error('归档评分标准题应保持待评估。');
-    const automatic = question.kind === 'numeric' || (question.kind === 'exact' && !question.selfCheck);
-    const invalidAutoResult = result === 'self-check' || result === 'partial' || (result === 'pending' && answer !== null);
-    if (automatic && invalidAutoResult) throw new Error('归档反馈结果无效。');
-    if (feedbackById.has(item.questionId)) throw new Error('归档反馈题目重复。');
-    feedbackById.set(item.questionId, {
-      questionId: item.questionId, result, answer, expected: storedExpected(question, item.expected, index),
-      explanation: optionalText(item.explanation, `第 ${index + 1} 题归档解析`, 4000),
-    });
-  });
-  const pacing = workbookPacingFields(row);
-  checkWorkbookPacingItems(pap, pacing.pacing);
-  if (row.preSubmitRevised !== undefined && row.preSubmitRevised !== true) throw new Error('交卷自检改写标记无效。');
-  return {
-    paperId, requestId, submittedAt, gradingVersion: row.gradingVersion, paper: pap, answers,
-    ...(questionAttachments ? { questionAttachments } : {}), ...(basis ? { basis } : {}),
-    feedback: pap.questions.map(q => feedbackById.get(q.id)!), ...pacing, ...assessmentConsent(row.assessmentConsent),
-    ...(row.preSubmitRevised === true ? { preSubmitRevised: true as const } : {}),
-  };
 }
 
 const stringList = (value: unknown, label: string): string[] => {

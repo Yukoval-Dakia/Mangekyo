@@ -3,8 +3,7 @@ import {
   field, studyCaseIds, studyCurrentObjectSelection, studyMcpGrants, studyTurn, studyTurnType, turnResearchPurpose,
   type StudyCaseId, type StudyCurrentObjectSelection, type studyAttachmentRequest,
 } from './turn-values.ts';
-import { isSourceFactId } from './source-values.ts';
-import { isInt32Revision, recordParser, tryOr } from './validation.ts';
+import { recordParser, tryOr } from './validation.ts';
 
 const parseRecord = recordParser(() => new Error('记录格式无效'));
 export const object = (input: unknown): Record<string, unknown> => parseRecord(input);

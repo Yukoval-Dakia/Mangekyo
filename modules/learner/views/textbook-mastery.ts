@@ -5,9 +5,8 @@ import {
   eventAttributedKcIds, eventHasPositiveKcLink, eventHasScoredKcOutcome, eventIsOmitted, eventKcIsWeak,
   omissionMatchesEvent, type SliceOmission,
 } from './evidence-refs.ts';
-import {
-  defaultRetentionMethod, readPythonRetentionMethod, type CognitionBeliefSummary, type CognitionControlState, type CognitionEnvPolicy,
-  type CognitionOutput, type CognitionPriorBeliefMeta, type PythonRetentionMethod,
+import type {
+  CognitionBeliefSummary, CognitionControlState, CognitionEnvPolicy, CognitionOutput, CognitionPriorBeliefMeta,
 } from './retention.ts';
 import {
   buildFallbackCriterion, classifyMasteryState, compareId, DECIMAL_TICK_RE, deriveCanonicalOrigin,
@@ -38,9 +37,9 @@ export type TextbookMasteryEvidenceBatch = {
   readonly completeConceptIds?: readonly string[];
 };
 export type TextbookMasteryEvaluator = {
-  readonly methodVersion?: string;
-  derive(scope: TextbookMasteryScope, method: PythonRetentionMethod, slice: CanonicalEvidenceSliceV1, witnesses: readonly BusWitness[]): Promise<CognitionOutput | null>;
-  reopen(scope: TextbookMasteryScope, witnesses: readonly BusWitness[]): Promise<readonly BusWitness[]>;
+  readonly methodVersion: string;
+  evaluate(slice: CanonicalEvidenceSliceV2, witnesses: readonly BusWitness[]): Promise<CognitionOutput | null>;
+  reopen(witnesses: readonly BusWitness[]): Promise<readonly BusWitness[]>;
 };
 export type TextbookMasteryAnchor = {
   readonly kind: 'recent-error' | 'prior-stable'; readonly submissionId: string; readonly submissionRev: number;
@@ -325,9 +324,7 @@ export async function readConceptMastery(
   evidence: TextbookMasteryEvidenceBatch | null,
   evaluator: TextbookMasteryEvaluator,
 ) {
-  const version = evaluator.methodVersion ?? defaultRetentionMethod;
-  const method = readPythonRetentionMethod(version);
-  const batch = method && conceptIds.size ? evidence : null;
+  const batch = conceptIds.size ? evidence : null;
   const coveredBuckets = batch ? evidenceBuckets(batch, scope, conceptIds) : null;
   const buckets = coveredBuckets ?? new Map<string, ConceptBuckets | null>();
   const { events, hasIndependent, calculationWitnesses, stabilityWitnesses } = calculationEvidence(scope, buckets, batch);
@@ -346,15 +343,14 @@ export async function readConceptMastery(
     constraints: batch?.slice.constraints ?? { budget_min: null, locks: [], deadlines: [] },
     candidate_pool: batch?.slice.candidate_pool ?? [],
   });
-  const result = batch && method && hasIndependent
-    ? await evaluator.derive(scope, method, wireSlice as unknown as CanonicalEvidenceSliceV1, calculationWitnesses) : null;
+  const result = hasIndependent ? await evaluator.evaluate(wireSlice, calculationWitnesses) : null;
   const beliefsByKc = indexBeliefsByKc(result);
   const witnesses = uniqueWitnesses([...displayWitnesses, ...calculationWitnesses, ...stabilityWitnesses]);
-  const current = new Set((witnesses.length ? await evaluator.reopen(scope, witnesses) : []).map(witnessKey));
+  const current = new Set((witnesses.length ? await evaluator.reopen(witnesses) : []).map(witnessKey));
   const allowed = (ref: BusWitness) => current.has(witnessKey(ref));
 
   const projections = new Map<string, Projection>();
-  for (const [concept, entries] of verifiedRows(result, version, buckets)) {
+  for (const [concept, entries] of verifiedRows(result, evaluator.methodVersion, buckets)) {
     const history = conceptHistory(concept, entries, scope, allowed);
     if (history) projections.set(concept, projectConcept(history, beliefsByKc.get(concept)));
   }

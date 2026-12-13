@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type FactId } from '@mangekyo/kernel';
+import { classifyEvidenceNovelty } from '@mangekyo/module-activity/views/evidence';
 import { buildKbGardeningPlan } from '../../../../modules/companion/views/kb-gardening.ts';
 import { mistakeCrystalType } from '../../../../modules/companion/views/mistake-crystal-def.ts';
 import { retrieveStudioContext } from '../../knowledge/studio-retrieval.ts';
-import { classifyEvidenceNovelty } from '../learning-sdk.ts';
 
 describe('kb gardening host retrieval', () => {
   const id = (tail: string): FactId => factId(`01KFS4W4C000000000000000${tail}`);

@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
-import { createCommandHandler } from '../../../kernel/src/commands/handle.ts';
-import { createCommandReadContext } from '../../../kernel/src/commands/reads.ts';
-import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { openOrganizer } from '../../../runtime/host/knowledge/organizer.ts';
-import { studioLearner } from '../../../runtime/host/core/identity.ts';
-import { loadStudioTestModule } from '../../../runtime/host/companion/test/modules.ts';
+import { loadedDeriver, studioLearner, studioModule } from '../../../runtime/host/core/identity.ts';
+import todaySlot from '../../../modules/plan/slots/today.ts';
+import ruleFact from '../../../modules/plan/facts/rule.ts';
 import {
-  applyCandidateInformation, planToday, projectFreshMaterialCandidates, projectPendingCorrectionCandidates, sessionRule,
+  planTodayDeriver, projectFreshMaterialCandidates, projectPendingCorrectionCandidates, projectTodayCandidates,
 } from '../../../modules/plan/views/today.ts';
-import { checkPack } from '../../../modules/plan/views/offline-pack.ts';
+import { resolveTodayHostView, tomorrowWarmupDay } from '../../../modules/plan/views/today-extras.ts';
+import { extractTodaySignalsFromC5 } from '../../../modules/plan/views/today-c5-signals.ts';
+import { checkPack, packCandidates } from '../../../modules/plan/views/offline-pack.ts';
+
+const planModule = await studioModule('plan');
+const deriver = loadedDeriver(planModule, `${planTodayDeriver}@1`, todaySlot.type);
+function planToday(input) {
+  const result = deriver.derive({ ...input, observedThrough: '0' });
+  assert.equal(result.kind, 'value');
+  return result.value;
+}
 
 const base = {now:'2026-11-18T11:00:00Z', timeZone:'Asia/Tokyo', constraints:{budget_min:20,locks:['fixed'],deadlines:[]}};
 const noLocks = {...base.constraints, locks:[]};
@@ -41,13 +47,13 @@ test('已提交试卷的待订正题项自动流向今天并尊重主权与闭�
   assert.equal(correction.reason,'上次作答有 1 道错题与 1 道部分正确待订正。');
   assert.deepEqual(correction.pendingCorrection,{incorrectCount:1,partialCount:1,itemIds:['q1','q2'],attemptId:'paper-1-attempt',attemptRev:1});
   assert.ok(correction.evidence.includes('paper-1-attempt@1') && correction.evidence.includes('ev/q2r'));
-  // 同一 itemId 多来源合并：attempt 的 incorrect 不被 rubric 的 partial 软化。
+  // MAN-114 同题保留最后有效裁决，旧证据不会成为当前的订正依据。
   const merged = projectPendingCorrectionCandidates([pendingSource('paper-m',{items:[
     {itemId:'q1',outcome:'partial',source:'rubric',corrected:false,evidenceRef:'ev/q1r'},
     {itemId:'q1',outcome:'incorrect',source:'attempt',corrected:false,evidenceRef:'ev/q1a'},
   ]})])[0];
   assert.deepEqual([merged.pendingCorrection.incorrectCount,merged.pendingCorrection.partialCount],[1,0]);
-  assert.ok(merged.evidence.includes('ev/q1a') && merged.evidence.includes('ev/q1r'));
+  assert.deepEqual(merged.evidence, ['paper-m-attempt@1', 'ev/q1a']);
   // 同卷多次提交按最新 submittedAt 去重，不触发重复身份；旧 attempt 不另出候选。
   const dup = projectPendingCorrectionCandidates([
     pendingSource('paper-d',{attemptId:'old-attempt',submittedAt:'2026-11-17T09:00:00Z'}),
@@ -55,6 +61,11 @@ test('已提交试卷的待订正题项自动流向今天并尊重主权与闭�
   ]);
   assert.equal(dup.length,1);
   assert.equal(dup[0].pendingCorrection.attemptId,'new-attempt');
+  const corrected = pendingSource('paper-d', {
+    attemptId: 'independent-correct', submittedAt: '2026-11-18T10:00:00Z',
+    items: [{ itemId: 'q1', outcome: 'correct', source: 'attempt', corrected: false, evidenceRef: 'ev/right' }],
+  });
+  assert.deepEqual(projectPendingCorrectionCandidates([corrected, pendingSource('paper-d')]), []);
   const plan = planToday({...base,constraints:noLocks,candidates:[...dup,make('stale-paper',8,1)]});
   assert.equal(ids(plan)[0],'correction:paper-d@1');
   assert.match(plan.items[0].why.join(' '),/未订正/);
@@ -78,7 +89,9 @@ test('已提交试卷的待订正题项自动流向今天并尊重主权与闭�
   assert.deepEqual([big[0].minutes,ids(planToday({...base,constraints:{...noLocks,budget_min:null},candidates:big}))[0]],[15,'correction:paper-6@1']);
   // 非法输入与非法摘要被拒绝。
   assert.throws(()=>projectPendingCorrectionCandidates([pendingSource('bad',{paperRev:0})]),/超出范围/);
-  assert.throws(()=>projectPendingCorrectionCandidates([pendingSource('bad',{items:[{itemId:'q',outcome:'correct',source:'attempt',corrected:false,evidenceRef:'e'}]})]),/结果无效/);
+  assert.throws(() => projectPendingCorrectionCandidates([pendingSource('bad', {
+    items: [{ itemId: 'q', outcome: 'ungraded', source: 'attempt', corrected: false, evidenceRef: 'e' }],
+  })]), /无法识别的规划选项/);
   assert.throws(()=>planToday({...base,candidates:[make('x',5,0,{pendingCorrection:{incorrectCount:0,partialCount:0,itemIds:['q'],attemptId:'a',attemptRev:1}})]}),/订正汇总为空/);
   assert.throws(()=>planToday({...base,candidates:[make('x',5,0,{pendingCorrection:{incorrectCount:2,partialCount:0,itemIds:['q1','q1'],attemptId:'a',attemptRev:1}})]}),/汇总不一致/);
   assert.throws(()=>planToday({...base,candidates:[make('x',5,0,{pendingCorrection:{incorrectCount:1,partialCount:0,itemIds:['q1','q2'],attemptId:'a',attemptRev:1}})]}),/汇总不一致/);
@@ -130,20 +143,32 @@ test('固定周三晚，明日作业取消时仅重排未开始项；跨日、�
   assert.equal(planToday({...base,constraints:{...noLocks,budget_min:0},candidates:[]}).items.length,0);
   const before = planToday({...base,candidates,rules:[school]});
   const after = planToday({...base,candidates});
-  const screened = planToday({...base,candidates:applyCandidateInformation(candidates, [], [{ref:'convert'}, {ref:'fixed'}])});
+  const screened = planToday({
+    ...base,
+    candidates: candidates.map(c => ['convert', 'fixed'].includes(c.id) ? { ...c, excludedFromProbePool: true } : c),
+  });
   for (const [plan, expected] of [[before, ['graph','units']], [after, ['convert','graph']], [screened, ['graph','units']]])
     assert.deepEqual(ids(plan),expected);
   assert.deepEqual([before.protectedItems,before.totalMinutes,before.tradeoffs[0].activityId],[after.protectedItems,20,'convert']);
   const draft = make('draft',4,0,{state:'in-progress',date:before.day,draftRef:'draft@5'});
   const next = {...base,now:'2026-11-18T15:01:00Z',constraints:noLocks};
-  const session = sessionRule(base.now,base.timeZone,3,'tired');
+  const session = ruleFact.schema.parse({
+    kind: 'session', date: before.day, minutes: 3, condition: 'tired',
+    expiresAt: tomorrowWarmupDay(base.now, base.timeZone).startsAt,
+  });
   assert.equal(session.expiresAt,'2026-11-18T15:00:00.000Z');
-  const one = planToday({...next,candidates:applyCandidateInformation(candidates, [], [{ref:'pack/reading'}]),mode:'one-hand'});
+  const reading = packCandidates().find(c => c.id === 'pack/reading');
+  assert.ok(reading);
+  const one = planToday({ ...next, candidates: [...candidates, { ...reading, excludedFromProbePool: true }], mode: 'one-hand' });
   assert.ok(!one.shortlist.includes('pack/reading'));
   const long = {...next,candidates:[make('forty-four',44,1),make('forty-five',45,1),make('hour',60,1,{input:'voice'})],
     constraints:{...noLocks,budget_min:60},duration:'45min+'};
-  for (const [mode,expected] of [['any',['forty-five','hour']],['voice',['hour']],['one-hand',[]]])
-    assert.deepEqual(planToday({...long,mode}).shortlist,expected);
+  const signals = extractTodaySignalsFromC5({ blocks: [], totalEstimatedTokens: 0 });
+  for (const [mode, expected] of [['any', ['forty-five', 'hour']], ['voice', ['hour']], ['one-hand', ['hour']]]) {
+    const view = resolveTodayHostView({ ...long, mode }, [], [], []);
+    const projected = projectTodayCandidates(long.candidates, view, [], view.today, mode, signals, null);
+    assert.deepEqual(planToday({ ...long, mode, ...projected, includeBuiltinPacks: false }).shortlist, expected);
+  }
   const examScope = {kind:'exam',date:'2026-11-25',scope:['weak','formula'],weights:[{topic:'weak',weight:50},{topic:'formula',weight:50}]};
   const examCandidates = [make('weak',4,.2,{kind:'probe',retention:.2,examPrep:{kind:'archetype',coveredQuestionCount:12}}),
     make('uncertain',6,1,{kind:'probe'}),make('stable',3,1,{retention:.9}),make('card',3,0,{topic:'formula',examPrep:{kind:'first-aid'}})];
@@ -165,7 +190,7 @@ test('固定周三晚，明日作业取消时仅重排未开始项；跨日、�
   assert.deepEqual([afterExam.items.length,afterExam.scoreReview.status],[1,'below-expected-range']);
   assert.equal(scoredPlan({score:{earned:75,maximum:100}}).scoreReview.status,'within-expected-range');
   assert.equal(scoredPlan({forecastAssessment:{...forecast.assessment,rev:1}}).scoreReview.kind,'unknown');
-  const returnInput = {...campaignInput,...next,lastOpenedAt:'2026-10-27T11:00:00Z'};
+  const returnInput = { ...campaignInput, ...next, lastOpenedAt: '2026-10-27T11:00:00Z', explicitProbeOptIn: true };
   const returning = planToday(returnInput);
   assert.deepEqual(ids(returning),['uncertain','weak']);
   assert.deepEqual(returning.overview,{retained:['stable'],faded:['weak'],unknown:['uncertain','formula']});
@@ -183,16 +208,19 @@ test('固定周三晚，明日作业取消时仅重排未开始项；跨日、�
   }
 });
 
-test('Organizer 实库验收：空库、T-7 跨时区、考后切换、长假重排及规则回执',async t=>{
+test('Organizer 实库验收：空库、T-14 跨时区、考后切换、长假重排及规则回执',async t=>{
+  const { createCommandHandler, createCommandReadContext, gatherSnapshot } = await import('../../../kernel/src/host-api.ts');
+  const { testDatabaseUrl, withLearnerDatabase } = await import('../../../kernel/test/learner-database.ts');
+  const { openOrganizer } = await import('../../../runtime/host/knowledge/organizer.ts');
   t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-18T05:00:00Z')});
   const learner = studioLearner, goalId = '00000000000000000000000002';
   await withLearnerDatabase(learner, async db => {
-    const modules = await Promise.all(['activity','plan'].map(loadStudioTestModule));
+    const modules = [await studioModule('activity'), planModule];
     const hooks = {onFactsChanged:async()=>{}};
     const organizer = openOrganizer(db,...modules,hooks);
-    const today = params => organizer.today(new URLSearchParams(params));
+    const today = params => organizer.today(new URLSearchParams({ timeZone: base.timeZone, debugPack: '1', ...params }));
     const cold = await today();
-    assert.match(cold.budgetBasis,/未知/);
+    assert.match(cold.budgetBasis, /先排 15 分钟/);
     assert.deepEqual([cold.assumedMinutes,cold.items.length],[15,2]);
     const oneHand = await today({mode:'one-hand'});
     const fixedPack = oneHand.items[0].candidate;
@@ -202,19 +230,18 @@ test('Organizer 实库验收：空库、T-7 跨时区、考后切换、长假重
     const fifteen = await today({mode:'one-hand',duration:'15min'});
     const longer = await today({duration:'45min+'});
     assert.equal(fifteen.budgetMinutes,15); assert.ok(fifteen.items.every(i=>i.candidate.input==='tap'));
-    assert.deepEqual([longer.assumedMinutes,longer.items,longer.protectedItems],[45,[],[fixedPack]]);
+    assert.deepEqual([longer.assumedMinutes,longer.items,longer.protectedItems],[90,[],[fixedPack]]);
     await assert.rejects(()=>today({duration:'bad'}),{status:400});
     const handle = createCommandHandler(db,{modules,hooks});
     let n = 10;
     const req = (type,input,actor='learner')=>({learner,type,input,actor,purpose:'storage',id:String(++n).padStart(26,'0')});
     const read = (id,purpose='storage')=>db.snapshot({learner},tx=>createCommandReadContext(tx,purpose).fact(id,{mode:'following'}));
     await save('clear-filter-lock',null,packLock);
-    const [paper, pinned] = await Promise.all(['接着练','本人锁定'].map((title,i)=>handle(req('activity.saveWorkbookPaper',
-      {id:String(20+i).padStart(26,'0'),data:{title,materialId:null,savedAt:new Date().toISOString(),
-        questions:[{id:'q1',kind:'numeric',prompt:'2 + 3 = ?',answer:5,tolerance:0,unit:null,explanation:null}]}}))
-        .then(receipt => receipt.wrote[0].id+'@1')));
-    const lock = await save('today-lock',{kind:'lock',date:oneHand.day,activityId:pinned});
-    const exam = await save('exam',{kind:'exam',date:'2026-11-25',scope:['接着练'],weights:[{topic:'接着练',weight:100}]});
+    const previousExam = await save('previous-exam', { kind: 'exam', date: '2026-11-17', scope: [], weights: [] });
+    const recovery = await today();
+    assert.deepEqual([recovery.campaign, ids(recovery)], ['recovery', ['pack/reflection']]);
+    await save('clear-previous-exam', null, previousExam);
+    const exam = await save('exam',{kind:'exam',date:'2026-12-02',scope:['接着练'],weights:[{topic:'接着练',weight:100}]});
     for (const [timeZone,day,campaign] of [['America/Los_Angeles','2026-11-17','steady'],['Asia/Tokyo','2026-11-18','sprint']]) {
       const view = await today({timeZone});
       assert.deepEqual([view.day,view.campaign],[day,campaign]);
@@ -224,11 +251,13 @@ test('Organizer 实库验收：空库、T-7 跨时区、考后切换、长假重
     await save('resume-automatic',null,manual);
     const correctedExam = await save('correct-scope',{kind:'exam',date:'2026-11-25',scope:['本人锁定'],weights:[]},exam);
     const homework = await save('homework',{...school,date:oneHand.day,minutes:7});
-    const returning = () => today({lastOpenedAt:'2026-10-28T05:00:00Z'});
+    const returning = params => today({ lastOpenedAt: '2026-10-28T05:00:00Z', ...params });
+    // 仅在没有真实候选时使用内置包。锁定复盘项后，主动摸底每轮只余一个名额。
+    const reflection = await save('reflection', { kind: 'lock', date: oneHand.day, activityId: 'pack/reflection' });
     for (let completed=0;completed<2;completed++) {
-      const view = await returning();
+      const view = await returning({ probe: '1' });
       assert.deepEqual([view.returning,view.campaign,view.schoolMinutes,view.protectedItems.filter(c=>c.state!=='completed').map(c=>c.id),
-        view.totalMinutes + view.schoolMinutes <= view.budgetMinutes,view.items.length],[true,'sprint',7,[pinned],true,1]);
+        view.totalMinutes + view.schoolMinutes <= view.budgetMinutes,view.items.length],[true,'sprint',7,['pack/reflection'],true,1]);
       const {kind,id,rev} = view.items[0].candidate.open;
       assert.equal(kind,'pack');
       const submission = {requestId:'today-probe-'+completed,id,rev,choice:0,consent:'teaching'};
@@ -244,15 +273,25 @@ test('Organizer 实库验收：空库、T-7 跨时区、考后切换、长假重
         assert.deepEqual(saved.value,{...checked[0].record,submittedAt:new Date().toISOString(),offlinePack:{id,rev,choice:0,result:checked[0].result}});
       }
     }
+    const finished = await returning({ probe: '1' });
+    assert.equal(finished.protectedItems.filter(c => c.state === 'completed').length, 2);
+    assert.deepEqual(ids(finished), []);
+    await save('clear-reflection', null, reflection);
+    const [paper, pinned] = await Promise.all(['接着练','本人锁定'].map((title,i)=>handle(req('activity.saveWorkbookPaper',
+      {id:String(20+i).padStart(26,'0'),data:{title,materialId:null,savedAt:new Date().toISOString(),
+        questions:[{id:'q1',kind:'numeric',prompt:'2 + 3 = ?',answer:5,tolerance:0,unit:null,explanation:null}]}}))
+        .then(receipt => receipt.wrote[0].id+'@1')));
+    const lock = await save('today-lock',{kind:'lock',date:oneHand.day,activityId:pinned});
     const resumed = await returning();
-    assert.deepEqual(ids(resumed),[paper]);
-    assert.equal(resumed.protectedItems.filter(c=>c.state==='completed').length,2);
+    assert.deepEqual(ids(resumed), [paper]);
+    assert.deepEqual(resumed.protectedItems.map(c => c.id), [pinned]);
+    assert.equal(resumed.reentryConstraint.maxExtraItems, 1);
     const rest = await save('rest',{kind:'rest',date:oneHand.day});
     const rested = await returning();
     assert.deepEqual([ids(rested),rested.protectedItems,rested.conflicts.length],[[],resumed.protectedItems,1]);
     for (const [name, receipt] of [['rest', rest], ['homework', homework], ['lock', lock]])
       await save('clear-' + name, null, receipt);
-    for (const [date,campaign,expected] of [['26','recovery',['pack/reflection']],['28','steady',[paper,pinned]]]) {
+    for (const [date,campaign,expected] of [['26','recovery',[]],['28','steady',[paper,pinned]]]) {
       t.mock.timers.setTime(Date.parse('2026-11-'+date+'T05:00:00Z'));
       const view = await today();
       assert.deepEqual([view.campaign,ids(view).sort()],[campaign,expected.sort()]);
@@ -286,7 +325,6 @@ test('Organizer 实库验收：空库、T-7 跨时区、考后切换、长假重
     assert.deepEqual([(await handle(proposed)).state,(await read(goalId)).value.status],['proposed','active']);
     await handle.decideProposal({...req(proposed.type,{}),proposalId:proposed.id,selection:true},(_,input)=>input);
     assert.equal((await read(goalId)).value.status,'paused');
-    const deriver = modules[1].derivers.get('plan/today');
     const input = {...base,constraints:noLocks,candidates:[make('graph',8,.9,{goalId})]};
     for (const [i,status] of ['active','completed','exited'].entries()) {
       await handle(req('plan.setGoalStatus',{id:goalId,expectedRev:i+2,status}));
@@ -296,7 +334,7 @@ test('Organizer 实库验收：空库、T-7 跨时区、考后切换、长假重
       }));
       assert.deepEqual([fromFacts.plan.effects,fromFacts.manifest.inputs.map(w=>w.id).sort(),fromFacts.manifest.inputs.map(w=>w.mode)],
         [[],[goalId,exam.id].sort(),['following','following']]);
-      const plan = deriver.derive(fromFacts.plan.data).value;
+      const plan = (await deriver.derive(fromFacts.plan.data)).value;
       assert.deepEqual([plan.activeGoal,plan.shortlist.includes('graph')],[status==='active' ? goalId : null,status==='active']);
     }
     // 目标状态机：exited 是终态，不能复活后重新驱动自动备课；同状态幂等。

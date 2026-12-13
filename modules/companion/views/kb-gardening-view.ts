@@ -18,12 +18,6 @@ export type PlaybookRetireProposal = {
   readonly version: number; readonly liftId: string; readonly sticky: boolean; readonly title: string; readonly summary: string;
 };
 
-export class GardeningRejection extends Error {
-  constructor(readonly status: number, message: string, readonly code: string) {
-    super(message);
-  }
-}
-
 /** Deep-walk JSON for {id,rev,accessEpoch} or {id,rev,epoch} source-use witnesses. */
 export function collectSourceUses(data: unknown, out: HostSourceUse[] = []): HostSourceUse[] {
   if (Array.isArray(data)) {
@@ -99,20 +93,4 @@ export function mergeGardeningInbox(
     green.push(action);
   }
   return { ...plan, yellow, green, summary: { ...plan.summary, greenCount: green.length, yellowCount: yellow.length } };
-}
-
-/** Classify expected kernel command errors & gardening rejections into HTTP status codes. */
-export function classifyGardeningError(
-  error: unknown,
-  checks: { readonly isUnavailable: (e: unknown) => boolean; readonly isExternalUnconfirmed: (e: unknown) => boolean },
-): { status: number; message: string; code?: string } | null {
-  if (error instanceof GardeningRejection) return { status: error.status, message: error.message, code: error.code };
-  if (error && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number') return null;
-  if (checks.isExternalUnconfirmed(error)) return { status: 503, message: '暂时无法核对外部来源，请稍后重试。', code: 'external_source_unconfirmed' };
-  if (checks.isUnavailable(error)) return { status: 403, message: '目标或依据当前不可读。', code: 'access_denied' };
-  if (error instanceof Error) {
-    if (/Fact revision conflict|Fact already exists|冲突|已变化|已归档|已有同名/.test(error.message)) return { status: 409, message: error.message, code: 'command_conflict' };
-    if (/无效|缺少|不能|需要|仅能|不可|重复|超过|须与|重挂/.test(error.message)) return { status: 400, message: error.message, code: 'command_invalid' };
-  }
-  return null;
 }

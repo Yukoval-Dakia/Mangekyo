@@ -1,18 +1,16 @@
 import { createHash } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
-import { readFactCollection } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
 import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
-import { planRule, planRuleType, revokedDripIdsFromRules, type PlanRule } from '@mangekyo/module-plan/views/rules';
+import rule from '@mangekyo/module-plan/facts/rule';
+import { revokedDripIdsFromRules, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import {
   externalSourceReadScope, factReader, grantsPurpose, manifestValidFor, openStudioEndpointHost, RequestError, storageRead, studioLearner,
-  ulidExact,
+  ulidExact, type FactReader,
 } from '../core/index.ts';
 
-export type { FactReader } from '../core/index.ts';
-import type { FactReader } from '../core/index.ts';
 export type FactWitness = Extract<k.ManifestInput, { kind: 'fact' }>;
-export { factReader, grantsPurpose, manifestValidFor };
+export { factReader, grantsPurpose, manifestValidFor, type FactReader };
 export const asRecord = (input: unknown): Record<string, unknown> =>
   input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
 export const isPositiveInt = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
@@ -83,9 +81,9 @@ export const openUnconfirmedHost = (db: k.Db) =>
   );
 export async function readRevokedDripIds(tx: k.ReadTransaction): Promise<ReadonlySet<string>> {
   const planRules: PlanRule[] = [];
-  for await (const fact of readFactCollection(tx, storageRead(tx), [planRuleType])) {
+  for await (const fact of k.readFactCollection(tx, storageRead(tx), [rule.type])) {
     try {
-      planRules.push(planRule(fact.value));
+      planRules.push(rule.schema.parse(fact.value));
     } catch {}
   }
   return revokedDripIdsFromRules(planRules);

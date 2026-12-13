@@ -2,7 +2,7 @@ import type { FactId, JsonObject, QuestionMetaStickyFieldKeyWire, Revision } fro
 import { assetType, type AssetBasis } from '@mangekyo/module-content/views/asset-contract';
 import { compareText, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
 import { jsonDeepEqual } from '@mangekyo/module-content/views/parse';
-import { parseQuestionMetaProposal } from '@mangekyo/module-content/views/question-writes';
+import { parseQuestionMetaProposal } from '@mangekyo/module-content/views/question-authoring';
 import { questionSolutionKey, questionTagKey, validateQuestionMetaReferences, type QuestionMetaDraft } from '@mangekyo/module-content/views/question-state';
 
 export type QuestionMetaGap = 'missing_target_skill' | 'missing_discriminator' | 'missing_hint_ladder' | 'missing_time_calibration';

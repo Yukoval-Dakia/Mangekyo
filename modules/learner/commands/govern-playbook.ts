@@ -1,6 +1,8 @@
 import { defineCommand, factId, type FactWrite, type Revision } from '@mangekyo/kernel';
 import { integer, record, text } from '../views/memory-evidence.ts';
-import { applyGovernance, playbook, playbookType, playbookValidUntil, type PlaybookGovernanceAction } from '../views/playbook.ts';
+import { withPlaybookExpiry } from '../facts/playbook/values.ts';
+import { playbook, playbookType } from '../views/playbook.ts';
+import { applyGovernance, type PlaybookGovernanceAction } from './playbook/transitions.ts';
 
 function parseAction(value: unknown): PlaybookGovernanceAction {
   const input = record(value);
@@ -46,8 +48,7 @@ export default defineCommand({
     if (action.action === 'edit') {
       if (next.strategyId !== current.strategyId) throw new Error('治理编辑不可改换策略身份。');
     }
-    const validUntil = playbookValidUntil(next);
-    const data = validUntil === undefined ? next : { ...next, valid_until: validUntil };
+    const data = withPlaybookExpiry(next);
     return [{ kind: 'correct', id, expectedRev, data }];
   },
 });

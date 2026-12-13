@@ -4,13 +4,14 @@ import { forecastType, readAnyRetentionMethod, type RetentionForecast } from '@m
 import type { BackgroundLlmTransport } from '@mangekyo/teaching/authoring-shared';
 import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from '@mangekyo/teaching/skills/adversarial-skill';
 import * as k from '@mangekyo/kernel/host-api';
-import { excludeAttemptIdOf, loadPaperItemBacktrace } from '@mangekyo/module-activity/views/backtrace-evidence';
+import { workbookReadFailure } from '../core/activity-requests.ts';
+import { loadPaperItemBacktrace } from '@mangekyo/module-activity/views/backtrace-evidence';
 import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy } from '@mangekyo/module-activity/views/evidence-read';
 import * as nm from '@mangekyo/module-activity/views/near-miss-scan';
 import * as bt from '@mangekyo/module-activity/views/workbook-backtrace-values';
 import { memoWorkbookRead } from '@mangekyo/module-activity/views/workbook-context-read';
 import { workbookAttempt, workbookAttemptType, type WorkbookSourceQuestionRef } from '@mangekyo/module-activity/views/workbook-values';
-import { parseAdversarialInput, prepareAdversarialInput } from '@mangekyo/module-companion/views/adversarial-inputs';
+import { AdversarialInputError, parseAdversarialInput, prepareAdversarialInput } from '@mangekyo/module-companion/views/adversarial-inputs';
 import { backtrace } from '@mangekyo/module-plan/views/retention-backtrace';
 import { projectBacktraceFaultDrips } from '@mangekyo/module-plan/views/backtrace-drip';
 import { projectTransferBridge } from '@mangekyo/module-plan/views/transfer-bridge';
@@ -116,7 +117,7 @@ export function workbookBacktrace(tx: k.ReadTransaction, reader: FactReader, fac
   const birth = memoWorkbookRead((id: k.FactId) => readPosttestIssuanceBirth(tx, id));
   const readIssuance: typeof readPosttestIssuance = (_innerTx, read, id) =>
     readPosttestIssuance(tx, read, id, (_u, issuedId) => birth(issuedId));
-  const readWorkbookEvidence = studioWorkbookEvidence(retentionPurpose, () => true, readPosttestIssuance).readWorkbookEvidence;
+  const readWorkbookEvidence = studioWorkbookEvidence(retentionPurpose, () => true).readWorkbookEvidence;
   const oldTarget = memoWorkbookRead(async (paper: k.FactId, item: string) => {
     const proof = bt.workbookWitnessReader(reader, tx);
     return { old: await openRetentionTarget(tx, proof.read, paper, item), basis: proof.witnesses() };
@@ -215,17 +216,28 @@ export function workbookBacktrace(tx: k.ReadTransaction, reader: FactReader, fac
     ).then(v => v ?? null);
 }
 
+function adversarialInput<T>(parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    if (!(error instanceof AdversarialInputError)) throw error;
+    if (error.reason === 'malformed') throw hc.requestError(400, error.message);
+    throw hc.requestError(error.reason === 'unavailable' ? 404 : 400, error.message, 'invalid_input');
+  }
+}
+
 export function createAdversarialActivity(db: k.Db, deps: Omit<W3Deps, 'jobs'> = {}) {
   const host = hc.openStudioEndpointHost(db);
   const run = async (raw: Record<string, unknown>, signal?: AbortSignal) => {
     const requestId = hc.endpointRequestId(raw);
-    const request = parseAdversarialInput(raw);
+    const request = adversarialInput(() => parseAdversarialInput(raw));
     const resolution = (await hc.resolveAuthorizedProvider({ task: 'authoring', loadProvider: deps.loadProvider }))!;
     const { preparedInput, snapshots } = await host.snapshot(async tx => {
       const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, {
         purpose: hc.purpose, maySend: resolution.maySend, workbookEvidence: request.kind === 'mastery_bridge',
       });
-      return { preparedInput: prepareAdversarialInput(snap, request, new Date().toISOString()), snapshots };
+      const preparedInput = adversarialInput(() => prepareAdversarialInput(snap, request, new Date().toISOString()));
+      return { preparedInput, snapshots };
     });
     return hc.runConfirmedEndpointEffect(
       db,
@@ -257,7 +269,7 @@ export function createAdversarialActivity(db: k.Db, deps: Omit<W3Deps, 'jobs'> =
     durableHandler: () => ({
       prepare: async (raw: Record<string, unknown>) => {
         const requestId = hc.endpointRequestId(raw);
-        parseAdversarialInput(raw);
+        adversarialInput(() => parseAdversarialInput(raw));
         return { requestId, input: raw };
       },
       run: (ctx: { input: Record<string, unknown>; signal: AbortSignal }) => run(ctx.input, ctx.signal),
@@ -269,12 +281,12 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank, deps: W3Deps = {}): 
   const host = hc.openStudioEndpointHost(db);
   const nearMissOwner = hc.stableId('studio-near-miss-verify');
   const adversarial = createAdversarialActivity(db, deps);
-  const readChecks = { isReadDenied: k.isFactReadDenied, isNotFound: k.isFactNotFound, isUnavailable: k.isFactUnavailable };
   return kit => {
     kit.get('/api/papers/:ulid/items/:item/backtrace', ([rawPaper, rawItem], url) =>
       host.readGuarded(async (tx, check) => {
         const paperId = hc.endpointFactId(rawPaper!, '试卷标识');
-        const excludeAttemptId = excludeAttemptIdOf(url.searchParams.get('attemptId'));
+        const rawAttempt = url.searchParams.get('attemptId');
+        const excludeAttemptId = rawAttempt === null ? undefined : hc.endpointFactId(rawAttempt, '排除作答标识');
         const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, {
           purpose: 'storage',
           include: async (_, fact) => Boolean(await k.readable(() => hc.verifyExternalSourceFact(tx, fact, 'storage', check, true))),
@@ -287,10 +299,9 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank, deps: W3Deps = {}): 
           snap,
           snapshots,
           unavailable: k.isFactUnavailable,
-          readChecks,
           ...(excludeAttemptId !== undefined ? { excludeAttemptId } : {}),
           practice: await isPracticeWorkbook(tx, paperId),
-        });
+        }).catch(workbookReadFailure);
         const attemptFact = excludeAttemptId !== undefined ? snapshots.get(excludeAttemptId) : undefined;
         const attempt = attemptFact?.type === workbookAttemptType ? workbookAttempt(attemptFact.value) : null;
         const outcome = attempt?.paperId === paperId
@@ -315,13 +326,13 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank, deps: W3Deps = {}): 
         const digest = hc.endpointDigest(effectInput);
         return host.writeAtWatermark(watermark, async tx => {
           const read = hc.storageRead(tx);
-          const opened = await nm.readPaperItem(read, paperId, itemId, readChecks);
+          const opened = await nm.readPaperItem(read, paperId, itemId).catch(workbookReadFailure);
           const receipt = { ownerKind: 'session', ownerId: nearMissOwner, stepKey: requestId, label: 'near-miss-verify' } as const;
           const saved = await k.readEffectReceipt(tx, receipt);
           if (saved) {
             if (saved.input_digest !== digest || saved.state !== 'done')
               throw hc.requestError(409, '同一请求标识已用于不同题项。', 'duplicate_request_conflict');
-            return nm.reopenNearMissReceipt(read, saved.result, readChecks);
+            return nm.reopenNearMissReceipt(read, saved.result).catch(workbookReadFailure);
           }
           const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose });
           const scanned = await nm.scanNearMissVerify({

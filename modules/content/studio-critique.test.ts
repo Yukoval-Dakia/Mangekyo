@@ -23,7 +23,6 @@ import {
   isCuriosityIsolated,
   selectCuriosityEcho,
 } from '../learner/views/curiosity-isolation.ts';
-import { openQuestionType } from '../learner/views/open-question-values.ts';
 import openQuestionFact from '../learner/facts/open-question.ts';
 import manageOpenQuestionCmd from '../learner/commands/manage-open-question.ts';
 import {
@@ -79,9 +78,9 @@ describe('MAN-20 Studio Critique + Curiosity Wilderness + Autonomy Fading', () =
   it('isolates curiosity wilderness and open questions from cognition/plan and enforces echo/lens gates', async () => {
     const note = assertCuriosityWildernessPure({ id: 'c1', topic: '鲁迅杂文与电车节奏', excerpt: '城市叙事里的节奏停顿', tags: ['鲁迅', '叙事节奏'], createdAt: T0 });
     expect(isCuriosityIsolated({ purpose: [CURIOSITY_PURPOSE] })).toBe(true);
-    expect(isCuriosityIsolated({ type: openQuestionType })).toBe(true);
+    expect(isCuriosityIsolated({ type: openQuestionFact.type })).toBe(true);
     expect(() => assertCuriosityWildernessPure({ ...note, score: 90 })).toThrow();
-    const filtered = filterOutCuriosityFacts([{ type: 'activity.workbookAttempt', purpose: ['teaching'] }, { type: openQuestionType, purpose: [CURIOSITY_PURPOSE] }]);
+    const filtered = filterOutCuriosityFacts([{ type: 'activity.workbookAttempt', purpose: ['teaching'] }, { type: openQuestionFact.type, purpose: [CURIOSITY_PURPOSE] }]);
     expect(filtered).toHaveLength(1);
 
     expect(selectCuriosityEcho([note], { keywords: ['鲁迅', '叙事节奏'], nowIso: T1, hoursToNearestExam: 24 })).toBeNull();
@@ -92,7 +91,7 @@ describe('MAN-20 Studio Critique + Curiosity Wilderness + Autonomy Fading', () =
     expect(lens && Array.from(lens.text).length <= 40 && lens.hasDeadline === false).toBe(true);
     expect(formatRealityLens({ concept: '虚数', everydayContact: null })).toBeNull();
 
-    expect(openQuestionFact.type).toBe(openQuestionType);
+    expect(openQuestionFact.type).toBe('learner.openQuestion');
     const id = factId('01J00000000000000000000001');
     const parsed = manageOpenQuestionCmd.schema.parse({ action: 'add', id, question: '为什么对称性总对应守恒律？', now: T1 });
     const ctx = {

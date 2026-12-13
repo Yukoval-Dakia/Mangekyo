@@ -1,8 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
-import { classroomPrompt, seedClassroom, transitionClassroom } from './views/classroom.ts';
+import {
+  applyHandoutPatch,
+  freezeHandoutArchive,
+  recordHandoutQuestionAnswer,
+  updateHandoutArtifactState,
+} from './commands/classroom/handout.ts';
+import { transitionClassroom } from './commands/classroom/transition.ts';
+import { classroomPrompt, seedClassroom } from './views/classroom.ts';
 import { classroomReply, classroomStart, classroomTurn } from './views/classroom-values.ts';
-import { applyHandoutPatch, assertSafeArtifactView, buildHandoutFromDrafts, ClassroomConflict, ClassroomValidationError, freezeHandoutArchive, handoutBlockToTextbookBlock, projectPublicHandout, recordHandoutQuestionAnswer, updateHandoutArtifactState } from './views/classroom-handout.ts';
+import {
+  assertSafeArtifactView,
+  buildHandoutFromDrafts,
+  ClassroomConflict,
+  ClassroomValidationError,
+  handoutBlockToTextbookBlock,
+  projectPublicHandout,
+} from './views/classroom-handout.ts';
 
 const sampleArtifact={version:2,id:'optics_demo',revision:'r1',title:'全反射临界角',fallback:'入射角超过临界角时发生全反射。',sections:[{id:'s1',title:'光路',layout:'stack',nodes:[{kind:'text',id:'n1',text:'拖动角度观察折射。'}]}],};
 

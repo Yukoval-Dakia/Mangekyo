@@ -2,6 +2,7 @@ import { expect, test } from 'vitest';
 import { factId, type Revision, type Tick } from '@mangekyo/kernel';
 import {
   projectBatchConceptMastery, projectCalibrationSummary, type CalibrationInputRecord, type ConceptAttemptEvidence,
+  selectExamCalibration, examAttemptScore, projectExamMastery,
 } from './views/knowledge-mastery.ts';
 import { correctionRetentionObservation, evaluateRetention, reconcileRetention } from './views/retention.ts';
 
@@ -88,4 +89,42 @@ test('correction evidence evolves fragile->fading honestly without fabricating i
     status: 'contaminated',
     observation: { result: 'correct', exposure: { kind: 'exposed', level: 'solution_seen' } },
   });
+});
+
+test('exam calibration takes the first eligible method and keeps the original evidence in order', () => {
+  const view = {
+    id: 'a', key: 'first', kind: 'reconciliation', forecastId: 'forecast', status: 'matched',
+    observation: { result: 'correct', exposure: 'independent' }, evidence: [{ id: 'paper' }, { id: 'submission' }],
+  };
+  const forecast = {
+    method: { id: 'r', version: '2' }, estimate: { kind: 'probabilistic', probability: 0.7, bucket: { kcId: 'target' } },
+    input: { target: { itemId: 'item' } },
+  };
+  const other = { ...forecast, method: { id: 'r', version: '1' } };
+  const eligible = { view, forecast };
+  const missed = { view: { ...view, status: 'missed', observation: { result: 'incorrect', exposure: 'independent' } }, forecast };
+  const rows = [
+    { view: { ...view, status: 'contaminated' }, forecast: other },
+    { view: { ...view, evidence: [] }, forecast: other },
+    { view: { ...view, observation: { result: 'correct', exposure: 'exposed' } }, forecast: other },
+    { view, forecast: { ...other, estimate: { kind: 'probabilistic', bucket: { kcId: 'target' } } } },
+    eligible, { view, forecast: other }, missed,
+  ];
+  const result = selectExamCalibration(rows, new Set(['target']));
+  expect(result.calibrationMethod).toBe('r@2');
+  expect(result.selected.map(s => s.sample.observed)).toEqual([1, 0]);
+  expect(result.selected[0]?.row).toBe(eligible);
+  expect(result.selected[1]?.row).toBe(missed);
+  expect(result.selected[0]?.sample.observationId).toBe('["submission","item"]');
+  expect(selectExamCalibration(rows, new Set()).selected).toEqual([]);
+});
+
+test('exam mastery needs independent observations through the cut-off', () => {
+  const cutoff = Date.parse(asOf);
+  expect(examAttemptScore(attempt(id(1), { exposure: 'exposed' }), cutoff)).toBeUndefined();
+  expect(examAttemptScore(attempt(id(1), { occurredAt: '2026-11-21T12:00:00.001Z' }), cutoff)).toBeUndefined();
+  expect(examAttemptScore(attempt(id(1), { occurredAt: asOf }), cutoff)).toBe(1);
+  expect(projectExamMastery(id(1), new Map())).toBeUndefined();
+  expect(projectExamMastery(id(1), new Map([['a', 1], ['b', 0]])))
+    .toMatchObject({ independentAttemptCount: 2, mean: 0.5, attemptIds: ['a', 'b'] });
 });

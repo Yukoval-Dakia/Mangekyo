@@ -1,7 +1,8 @@
-import { defineCommand, factId, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
-import {
-  manageStandingDirectiveCommand, parseStandingDirectiveInput, serializeStandingDirective, standingDirective, standingDirectiveType,
-} from '../views/standing-directive.ts';
+import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
+import { toJson } from '../facts/shared/values.ts';
+import { manageStandingDirectiveCommand, standingDirective, standingDirectiveType, type StandingDirective } from '../views/standing-directive.ts';
+import { parseStandingDirectiveInput } from './research/directive-input.ts';
+import { readForCreation } from './research/current-fact.ts';
 import { researchPurpose } from '../views/research.ts';
 
 class DirectiveInputError extends Error {}
@@ -11,31 +12,26 @@ export default defineCommand({
   destructive: true,
   schema: { parse: parseStandingDirectiveInput },
   async write(ctx, input): Promise<readonly FactWrite[]> {
+    const id = factId(input.id);
     if (input.action === 'create') {
-      let existing: unknown = null;
-      try {
-        existing = await ctx.read.fact(factId(input.id), { mode: 'following' });
-      } catch (error) {
-        if (!isFactNotFound(error)) throw error;
-      }
-      if (existing) throw new DirectiveInputError('同标识嘱托已存在，请用修订操作。');
+      if (await readForCreation(ctx.read, id)) throw new DirectiveInputError('同标识嘱托已存在，请用修订操作。');
       return [{
         kind: 'create',
-        id: factId(input.id),
+        id,
         factType: standingDirectiveType,
         sticky: true,
         purpose: ['storage', researchPurpose],
-        data: serializeStandingDirective({
+        data: toJson<StandingDirective>({
           text: input.text, match: input.match ?? { kind: 'any_delta' }, status: 'active', directivesVersion: 1, fireCount: 0,
         }),
       }];
     }
-    const fact = await ctx.read.fact(factId(input.id), { mode: 'following' });
+    const fact = await ctx.read.fact(id, { mode: 'following' });
     if (fact.type !== standingDirectiveType) throw new DirectiveInputError('对象不是长期嘱托。');
     if (fact.ref.rev !== input.expectedRev) throw new DirectiveInputError('嘱托版本已变更，请重读后再操作。');
     const current = standingDirective(fact.value);
     const revise = (next: typeof current): readonly FactWrite[] => [{
-      kind: 'correct', id: factId(input.id), expectedRev: input.expectedRev, data: serializeStandingDirective(next),
+      kind: 'correct', id, expectedRev: input.expectedRev, data: toJson(next),
     }];
     switch (input.action) {
       case 'pause':

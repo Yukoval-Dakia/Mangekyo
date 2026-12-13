@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
 import { guardedPath } from '../deletion-watermark';
 import { vocabRehearsalId } from '../../../../modules/learner/views/vocab-rehearsal.ts';
-import { studyKey, studyMark } from '../../../../modules/learner/views/study-mark-values.ts';
+import studyMark from '../../../../modules/learner/facts/study-mark.ts';
+import { studyKey } from '../../../../modules/learner/views/study-mark-values.ts';
 import { studySentence } from '../../../../modules/learner/views/study-mark.ts';
 import { answerLabel, sourceLabel } from './answer-label';
 
@@ -15,7 +16,10 @@ it('P0-1/P1-2/D2: 水印守卫覆盖 memorize 写入口，回执键含修订号�
   expect(english.sentence.slice(english.wordIndex, english.wordIndex + 5)).toBe('heron');
   const chinese = studySentence('清风徐来，水波不兴。舞幽壑之潜蛟。', 10, 16);
   expect(chinese.sentence.slice(chinese.wordIndex, chinese.wordIndex + 6)).toBe('舞幽壑之潜蛟');
-  expect(studyMark({ kind: 'material', materialId: '01ARZ3NDEKTSV4RRFFQ69G5FAV', materialRev: 1, language: 'zh', region: 'passage', head: '潜蛟', start: 14, end: 16 }).key).toBe('潜蛟');
+  expect(studyMark.schema.parse({
+    kind: 'material', materialId: '01ARZ3NDEKTSV4RRFFQ69G5FAV', materialRev: 1, language: 'zh',
+    region: 'passage', head: '潜蛟', start: 14, end: 16,
+  }).key).toBe('潜蛟');
 });
 
 it('D1/D7/S3: 作答胶囊与出处标签如实，词库页彻底无内置起步记忆包', async () => {

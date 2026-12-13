@@ -6,36 +6,32 @@ import {
   commandId,
   eraseOriginal,
   factId,
+  LifecycleError,
   workerStorage,
   type CommandHooks,
   type Db,
   type DbTransaction,
-  type FactId,
   type Json,
   type ReadContext,
   type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { todaySettings } from '@mangekyo/module-activity/views/today-values';
 import { workbookStudyReaders } from '@mangekyo/module-activity/views/workbook-study-source';
 import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
+import studyMark from '@mangekyo/module-learner/facts/study-mark';
+import vocabEncounter from '@mangekyo/module-learner/facts/vocab-encounter';
 import { eraseVocabDeckPlan } from '@mangekyo/module-learner/views/memorize-erasure';
 import * as memRead from '@mangekyo/module-learner/views/memorize-read';
-import {
-  markStudyText,
-  openStudyMarkForWrite,
-  withdrawStudyMark,
-} from '@mangekyo/module-learner/views/study-mark-values';
+import { markStudyText, readCurrentStudyMark, studyMarkId, withdrawStudyMark } from '@mangekyo/module-learner/views/study-mark-values';
 import { StudyMarkUnavailable } from '@mangekyo/module-learner/views/study-mark';
 import { arr, rec, str } from '@mangekyo/module-learner/views/mastery';
 import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
-import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
-import {
-  recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput, type VocabEncounterInput,
-} from '@mangekyo/module-learner/views/vocab-encounter';
+import { recordVocabEncounterCommand, vocabEncounterId, type VocabEncounter } from '@mangekyo/module-learner/views/vocab-encounter';
 import { projectFaultMicrocardDrips } from '@mangekyo/module-plan/views/asymmetric-recipe';
 import { composeMemorizeSession } from '@mangekyo/module-plan/views/vocab-deck-practice';
+import { todaySettings } from '../core/activity-requests.ts';
 import * as hc from '../core/index.ts';
+import { readVocabSchedules } from '../knowledge/organizer.ts';
 import { vocabularyPaperStems } from '../knowledge/source-read.ts';
 import { purgeTtsCache } from '../core/tts-cache.ts';
 import { isPositiveInt, optionalFact, parseUlid, readRevokedDripIds } from './shared.ts';
@@ -121,13 +117,8 @@ let sharedMemorizePythonHost: PythonDeriverHost | undefined;
 export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioCommandHooks(), pythonHost?: PythonDeriverHost) {
   const host = hc.studioHost(db);
   const modules = async () => [await hc.studioModule('learner'), await hc.studioModule('content'), await hc.studioModule('activity')];
-  const deriveMemorizeCognition: memRead.MemorizeCognitionDerive = async slice => {
-    const result = await (pythonHost ?? (sharedMemorizePythonHost ??= createPythonDeriverHost())).derive('learner/cognition@6.1', slice, {
-      priorBundle: 'shipped',
-    });
-    return result.kind === 'ok' && result.outcome.kind === 'value' ? (result.outcome.value as CognitionOutput) : null;
-  };
-  const schedule = (asOf = new Date().toISOString()) => ({ derive: deriveMemorizeCognition, asOf });
+  const engine = () => pythonHost ?? (sharedMemorizePythonHost ??= createPythonDeriverHost());
+  const schedule = (tx: ReadTransaction, asOf = new Date().toISOString()) => readVocabSchedules(tx, asOf, engine);
   const stagingRoot = resolveIntakeDataDir() + '/vocab-staging';
   anki.scheduleVocabStagingSweep(stagingRoot);
   const owner = async () => `studio:${await workerStorage(db)}`;
@@ -142,14 +133,9 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         ({ ...base, questionSource: readers(inner).question.questionSource }),
     });
     const use = plan.type === markStudyText || plan.type === withdrawStudyMark || plan.type.startsWith('content.') ? 'storage' : hc.purpose;
-    return handler({
-      purpose: use,
-      type: plan.type,
-      id: commandId(hc.stableId(plan.type, plan.id, requestId)),
-      input: plan.input as Json,
-      ...(watermark === undefined ? {} : { deletionWatermark: watermark }),
-    }).catch(error => {
-      if (error instanceof StudyMarkUnavailable) throw fail(error.status, error.message);
+    const id = hc.stableId(plan.type, plan.id, requestId);
+    return handler(hc.endpointCommand(use, plan.type, id, plan.input as Json, watermark)).catch(error => {
+      if (error instanceof StudyMarkUnavailable) throw fail({ denied: 403, missing: 404, mismatch: 422 }[error.reason], error.message);
       throw error;
     });
   };
@@ -157,19 +143,26 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
     host.lockedTx(async tx => {
       const key = reqId(input.requestId);
       if ('withdrawn' in input) throw fail(400, '标词记录无效。');
-      const plan = hc.parseRequest(() => memRead.prepareStudyMark(input), '标词记录无效。');
-      const receipt = await run(tx, plan, key, watermark);
+      const value = hc.parseRequest(() => studyMark.schema.parse(input), '标词记录无效。');
+      const id = studyMarkId(value);
+      const receipt = await run(tx, { type: markStudyText, id, input: value }, key, watermark);
       const written = receipt.wrote[0];
       if (written) return { id: written.id, rev: written.rev };
-      const { current } = await openStudyMarkForWrite(storage(tx), plan.id as FactId);
+      const { current } = await readCurrentStudyMark(storage(tx), id);
       if (!current) throw new Error('找不到标词回执。');
       return { id: current.ref.id, rev: current.ref.rev };
     });
   const unmark = (input: Record<string, unknown>, watermark?: string) =>
     host.lockedTx(async tx => {
-      const plan = memRead.prepareStudyWithdraw(parseUlid(input.id, '标词记录无效。'));
-      return run(tx, plan, reqId(input.requestId), watermark);
+      const id = parseUlid(input.id, '标词记录无效。');
+      return run(tx, { type: withdrawStudyMark, id, input: { id } }, reqId(input.requestId), watermark);
     });
+  async function occurrence(tx: ReadTransaction, id: string, unavailable: string) {
+    const study = readers(tx);
+    const found = await memRead.readMemorizeOccurrence(tx, study, study.answer, id);
+    if (!found) throw fail(404, unavailable);
+    return found;
+  }
   const complete = (input: Record<string, unknown>, watermark?: string) =>
     host.lockedTx(async tx => {
       const key = reqId(input.requestId);
@@ -177,32 +170,30 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       if (kind !== 'personal' || typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)
         || new Date(day).toJSON()?.slice(0, 10) !== day)
         throw fail(400, '回看记录无效。');
-      const completion = { kind, id: parseUlid(input.id, '标词记录无效。'), day } as const;
-      const study = readers(tx);
-      const plan = await memRead.prepareMemorizeCompletion(tx, study, teaching(tx), study.answer, completion);
-      if (plan === null) throw fail(404, '这条原句当前无法回看。');
-      await run(tx, plan, key, watermark);
+      const { id, rev, mark } = await occurrence(tx, parseUlid(input.id, '标词记录无效。'), '这条原句当前无法回看。');
+      await run(tx, {
+        type: 'learner.completeStudyMark', id: `${id}:${rev}:${day}`,
+        input: { cueId: id, cueRev: rev, day, materialId: mark.kind === 'material' ? mark.materialId : mark.paperId },
+      }, key, watermark);
       return { completed: true };
     });
-  const card = (id: string) =>
+  const card = (id: string) => host.snapshot(tx => occurrence(tx, id, '这处原句当前无法回看。'));
+  const overview = (params: URLSearchParams) =>
     host.snapshot(async tx => {
       const study = readers(tx);
-      const found = await memRead.readMemorizeOccurrence(tx, study, study.answer, id);
-      if (!found) throw fail(404, '这处原句当前无法回看。');
-      return found;
-    });
-  const overview = (params: URLSearchParams) =>
-    host.snapshot(tx => {
-      const study = readers(tx);
-      return memRead.readMemorizeOverview(
-        tx, study, teaching(tx), study.answer, dayOf(params), limitOf(params.get('limit'), 8), storage(tx), schedule(),
-      );
+      const day = dayOf(params);
+      const limit = limitOf(params.get('limit'), 8);
+      const [personal, decks] = await Promise.all([
+        memRead.readDeckCards(tx, study, teaching(tx), study.answer, day, limit),
+        schedule(tx).then(({ schedules }) => memRead.readVocabDecks(tx, storage(tx), day, schedules)),
+      ]);
+      return { day, personal, decks };
     });
   const queue = (params: URLSearchParams) =>
     host.snapshot(tx => {
       const study = readers(tx);
       return memRead.readMemorizeQueue(
-        tx, study, teaching(tx), study.answer, dayOf(params), params.get('deck'), limitOf(params.get('size'), 20), schedule(),
+        tx, study, teaching(tx), study.answer, dayOf(params), params.get('deck'), limitOf(params.get('size'), 20),
       );
     });
   const session = (params: URLSearchParams) =>
@@ -215,8 +206,10 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         .map(v => v.trim())
         .filter(Boolean);
       const study = readers(tx);
-      const found = await memRead.readMemorizeSessionRows(tx, study, storage(tx), study.answer, { deckId, ...schedule() });
+      const asOf = new Date().toISOString();
+      const found = await memRead.readMemorizeSessionRows(tx, study, storage(tx), study.answer, deckId);
       if (!found) throw fail(404, '这本词书不存在或已删除。');
+      const { schedules, stoppingSignal } = await schedule(tx, asOf);
       const confusableMap = await memRead.readMemorizeConfusableMap(tx, teaching(tx));
       let rows = found.rows;
       if (!deckId || deckId === 'personal') {
@@ -242,17 +235,17 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         });
       }
       return {
-        cards: composeMemorizeSession(rows, found.schedules, day, limitOf(params.get('size'), 8), {
+        cards: composeMemorizeSession(rows, schedules, day, limitOf(params.get('size'), 8), {
           confusableMap,
           ...(contextHits.length ? { contextHits } : {}),
           ...(plan ? { plan } : {}),
         }),
         day,
         source: found.source,
-        ...(found.stoppingSignal ? { stoppingSignal: found.stoppingSignal } : {}),
+        ...(stoppingSignal ? { stoppingSignal } : {}),
       };
     });
-  async function recordMicrocard(tx: DbTransaction, encounter: VocabEncounterInput, watermark?: string) {
+  async function recordMicrocard(tx: DbTransaction, encounter: VocabEncounter & { requestKey: string }, watermark?: string) {
     const { dripId, signal, requestKey, conceptId } = encounter;
     if (!dripId) return;
     const outcome = signal.outcome !== 'correct' ? 'incorrect' : signal.hintUsed ? 'partial' : 'correct';
@@ -272,14 +265,16 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
   const encounter = (input: Record<string, unknown>, watermark?: string) =>
     host.lockedTx(async tx => {
       const requestKey = reqId(input.requestId);
-      const encounterData = hc.parseRequest(
-        () => vocabEncounterInput({ ...input, requestKey, createdAt: new Date().toISOString() }), '记忆记录无效。',
+      const data = hc.parseRequest(
+        () => vocabEncounter.schema.parse({ ...input, createdAt: new Date().toISOString() }), '记忆记录无效。',
       );
+      const encounterData = { ...data, requestKey: hc.clientRequest(requestKey) };
       const id = vocabEncounterId(encounterData.requestKey);
       if (!(await optionalFact(teaching(tx), id)))
         await run(tx, { type: recordVocabEncounterCommand, id, input: encounterData }, requestKey, watermark);
       const stabilizedCardCount = await recordMicrocard(tx, encounterData, watermark);
-      const value = (await memRead.readVocabEncounterSchedules(tx, schedule(encounterData.createdAt))).get(encounterData.key);
+      const { schedules } = await schedule(tx, encounterData.createdAt);
+      const value = schedules.get(encounterData.key);
       return {
         key: encounterData.key,
         level: value?.level ?? 0,
@@ -369,7 +364,8 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       };
     });
   const eraseDeck = (deckId: string, input: Record<string, unknown>) => {
-    if (!isPositiveInt(input.expectedRev) || input.confirmed !== true) throw fail(400, '删除确认无效。');
+    const { expectedRev } = input;
+    if (!isPositiveInt(expectedRev) || input.confirmed !== true) throw fail(400, '删除确认无效。');
     let hasMedia = true;
     return eraseOriginal(
       db,
@@ -379,10 +375,11 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         confirmed: true,
         requestId: commandId(hc.stableId('erase-vocab-deck', hc.clientRequest(input.requestId))),
         root: factId(deckId),
-        expectedRev: input.expectedRev,
+        expectedRev,
       },
       async tx => {
-        const plan = await eraseVocabDeckPlan(tx, deckId, input.expectedRev as number);
+        const plan = await eraseVocabDeckPlan(tx, deckId, expectedRev);
+        if (plan.kind !== 'ready') throw new LifecycleError(plan.kind === 'missing' ? 404 : 409, plan.message);
         hasMedia = plan.hasMedia;
         return plan;
       },

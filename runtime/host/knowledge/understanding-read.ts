@@ -33,7 +33,6 @@ import { undoTextbookCommand } from './textbook.ts';
 
 const companionTeachingMethods = [methodName, confirmedTeachingMethod, learningToolsMethod];
 
-const WINDOW_MS = 86_400_000;
 type WorkspaceWitness = { id: string; rev: number; epoch: string; type: string; mode: 'pinned' | 'following' };
 const claimWitness = (fact: FactSnapshot) => ({ id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');

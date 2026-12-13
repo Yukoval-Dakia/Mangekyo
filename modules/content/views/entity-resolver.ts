@@ -1,7 +1,9 @@
-import { cosineSimilarity as vectorCosine, type FactId } from '@mangekyo/kernel';
+import { cosineSimilarity as vectorCosine, factId, type FactId } from '@mangekyo/kernel';
 import { compareText, entityRedirectTarget, indexLatestById, purposeAllowed, pushMapValue } from './content-guard.ts';
 import { normalizeKnowledgeName, type KnowledgeEntityKind } from './knowledge-entity.ts';
-import { compact } from './parse.ts';
+import { assetType } from './asset-contract.ts';
+import { workspaceEntryType } from './knowledge-edge.ts';
+import { compact, isPlainObject } from './parse.ts';
 
 export type EntityEmbedding = { readonly model: string; readonly vector: readonly number[] };
 export type ResolvableEntityInput = {
@@ -83,6 +85,14 @@ export type ResolveKnowledgeEntityQuery = {
   readonly requiredPurpose?: string;
   readonly revokedIds?: ReadonlySet<FactId>;
   readonly thresholds?: EntityResolutionThresholds;
+};
+export type ProposalConceptSnapshot = {
+  readonly factsById: ReadonlyMap<string, { readonly type: string; readonly data: unknown }>;
+};
+export type ProposalConceptResolutionInput = {
+  readonly need: string;
+  readonly coverage: readonly string[];
+  readonly conceptIds?: readonly string[];
 };
 export type DuplicateEntityScanOptions = {
   readonly minScore?: number;
@@ -374,6 +384,74 @@ export function resolveKnowledgeEntity(
     [`最高分 ${score.toFixed(3)} 低于消歧阈值 ${disambiguation.toFixed(2)}，建议新建规范实体`],
     bounded.filter(c => c.score > 0),
   );
+}
+
+export function resolveProposalConceptIds(
+  snap: ProposalConceptSnapshot,
+  input: ProposalConceptResolutionInput,
+): readonly string[] {
+  const concepts: ResolvableEntityInput[] = [];
+  const parentById = new Map<string, string>();
+  for (const [id, fact] of snap.factsById) {
+    const data = isPlainObject(fact.data) ? fact.data : {};
+    const isConcept = fact.type === 'knowledge.concept' ||
+      ((fact.type === assetType || fact.type === workspaceEntryType) && data.kind === 'concept');
+    if (!isConcept) continue;
+    const title = [data.title, data.canonicalName, data.canonical_name, data.name]
+      .find((value): value is string => typeof value === 'string' && Boolean(value.trim()))
+      ?.trim();
+    if (!title) continue;
+    const mergedId = typeof data.merged_into === 'string'
+      ? data.merged_into
+      : typeof data.mergedInto === 'string' ? data.mergedInto : undefined;
+    if (mergedId) parentById.set(id, mergedId);
+    concepts.push({
+      id: factId(id), kind: 'concept', canonicalName: title,
+      aliases: Array.isArray(data.aliases) ? data.aliases.filter((alias: unknown): alias is string => typeof alias === 'string') : [],
+      ...(mergedId ? { merged_into: factId(mergedId) } : {}),
+    });
+  }
+  const rootOf = (id: string) => {
+    let current = id;
+    const seen = new Set([current]);
+    while (parentById.has(current)) {
+      const next = parentById.get(current)!;
+      if (seen.has(next)) {
+        break;
+      }
+      seen.add(next);
+      current = next;
+    }
+    return current;
+  };
+  const membersByRoot = new Map<string, Set<string>>();
+  for (const concept of concepts) {
+    const root = rootOf(concept.id);
+    const members = membersByRoot.get(root) ?? new Set([root]);
+    members.add(concept.id);
+    membersByRoot.set(root, members);
+  }
+  const merged = new Set<string>();
+  const addWithMerged = (id: string) => {
+    merged.add(id);
+    for (const member of membersByRoot.get(rootOf(id)) ?? []) merged.add(member);
+  };
+  for (const explicitId of input.conceptIds ?? []) addWithMerged(explicitId);
+  if (!concepts.length) return [...merged];
+  const need = input.need.trim();
+  const queries = [...new Set([
+    ...input.coverage,
+    ...(need.length >= 2 ? [need] : []),
+    ...need.split(/[\s,，、;；/]+/).filter(token => token.length >= 2),
+  ])].slice(0, 24);
+  for (const query of queries) {
+    const result = resolveKnowledgeEntity({ kind: 'concept', name: query }, concepts);
+    if (result.targetId) addWithMerged(result.targetId);
+    else if (result.decision === 'needs_agent_disambiguation') {
+      for (const candidate of result.candidates.filter(candidate => candidate.score > 0.7)) addWithMerged(candidate.entityId);
+    }
+  }
+  return [...merged];
 }
 
 function mergeRecommendation(left: ResolvableEntityInput, right: ResolvableEntityInput) {

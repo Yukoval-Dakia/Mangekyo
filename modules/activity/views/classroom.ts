@@ -1,8 +1,8 @@
 import { type DerivationId, type FactId } from '@mangekyo/kernel';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
-import { type Classroom, type ClassroomOperation, type classroomStart, type Step } from './classroom-values.ts';
+import { type Classroom, type classroomStart, type Step } from './classroom-values.ts';
 import {
-  buildFallbackHandout, ClassroomConflict, freezeHandoutArchive, type HandoutDocument,
+  buildFallbackHandout, ClassroomConflict, type HandoutDocument,
 } from './classroom-handout.ts';
 
 export { ClassroomConflict };
@@ -46,32 +46,6 @@ export function recoverClassroomAdjustment(state: Classroom, previous: FactId): 
 }
 
 export const activeClassroomStep = (state: Classroom) => state.steps.find(step => step.status === 'active');
-
-export function transitionClassroom(state: Classroom, op: ClassroomOperation, turnId: FactId): Classroom {
-  const active = activeClassroomStep(state);
-  if (op === 'archive' && (state.status === 'finished' || state.status === 'active')) {
-    const { pending: _p, ...base } = state;
-    const frozenHandout = state.handout ? freezeHandoutArchive(state.handout, new Date().toISOString()) : undefined;
-    return { ...base, status: 'archived', ...(frozenHandout ? { handout: frozenHandout } : {}) };
-  }
-  if (state.status !== 'active' || op === 'archive') throw new ClassroomConflict('课堂状态不支持此操作。');
-  if (state.pending && op !== 'finish') throw new ClassroomConflict('请先等课堂编排完成。');
-  if (!active && op !== 'finish') throw new ClassroomConflict('本课堂还没有可操作的步骤。');
-  if (op === 'adjust') {
-    if (!active || !state.steps.some(s => s.status === 'pending')) throw new ClassroomConflict('调整需要当前步骤及尚未呈现的内容。');
-    return { ...state, lastTurnId: turnId, pending: { turnId, kind: 'adjust' } };
-  }
-  const next = op === 'finish' ? undefined : state.steps.find(s => s.status === 'pending');
-  const { pending: _p, ...base } = state;
-  return {
-    ...base, ...(next ? { lastTurnId: turnId } : {}), status: next ? 'active' : 'finished',
-    steps: state.steps.map(step =>
-      step.id === next?.id ? { ...step, status: 'active', turnId }
-        : step === active ? { ...step, status: op === 'skip' ? 'skipped' : 'presented' }
-        : !next && step.status === 'pending' ? { ...step, status: 'skipped' } : step,
-    ),
-  };
-}
 
 export function classroomPrompt(mode: 'start' | 'adjust' | 'advance', state: Classroom, note?: string) {
   const topic = JSON.stringify(state.topic);

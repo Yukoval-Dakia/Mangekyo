@@ -32,15 +32,23 @@ import { posttestIssuanceType } from '@mangekyo/module-activity/views/retention-
 import {
   feedbackOf, isWorkbookUnavailable as isContextUnavailable, questionOf,
 } from '@mangekyo/module-activity/views/workbook-read-helpers';
+import { isInt32Revision, isPositiveRevision, tryFactId } from '@mangekyo/module-activity/views/validation';
 import { scoredFormalOutcome } from '@mangekyo/module-activity/views/workbook';
 import { selectWorkbookTrace, type WorkbookTraceProof } from '@mangekyo/module-activity/views/workbook-backtrace-values';
-import { includesBankReferences } from '@mangekyo/module-activity/views/workbook-bank';
+import { includesBankReferences, readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookCapsuleHandles, type CapsuleHandle } from '@mangekyo/module-activity/views/workbook-context-handles';
 import * as cr from '@mangekyo/module-activity/views/workbook-context-read';
-import { recordWorkbookCorrection } from '@mangekyo/module-activity/views/workbook-correction-values';
+import { completedLegacyRubric, sameWorkbookDraft } from '@mangekyo/module-activity/views/workbook-assessment-values';
+import {
+  prepareWorkbookAttachmentUpload, uniqueWorkbookAttachmentIds, WorkbookAttachmentError,
+  workbookAttachmentRecordedAt, workbookAttachmentUrl, type WorkbookAttachmentUploadInput,
+} from '@mangekyo/module-activity/views/workbook-attachments';
+import { recordWorkbookCorrection, workbookCorrectionTarget } from '@mangekyo/module-activity/views/workbook-correction-values';
 import * as ops from '@mangekyo/module-activity/views/workbook-operations';
-import { recordWorkbookPresentationCommand } from '@mangekyo/module-activity/views/workbook-presentation-values';
-import { workbookReadingContext, workbookReadingMount } from '@mangekyo/module-activity/views/workbook-presentation';
+import {
+  recordWorkbookPresentationCommand, workbookPresentation, WorkbookPresentationError,
+} from '@mangekyo/module-activity/views/workbook-presentation-values';
+import { authorizeWorkbookPresentation, workbookReadingContext } from '@mangekyo/module-activity/views/workbook-presentation';
 import * as wb from '@mangekyo/module-activity/views/workbook-values';
 import {
   formatWorkbookErrorCluster, matchWorkbookMisconceptions, projectWorkbookReview, readWorkbookAttempts,
@@ -51,7 +59,7 @@ import { captureSourceCommand } from '@mangekyo/module-capture/views/source';
 import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
 import { assemblePreSubmitRule, selectAuthorizedPreSubmitItems } from '@mangekyo/module-learner/views/diagnosis-slice';
 import {
-  projectPreSubmitPitfalls, type PreSubmitPitfall, type PreSubmitPitfallInput, type PreSubmitPitfallRead,
+  projectPreSubmitPitfalls, type PreSubmitPitfall, type PreSubmitPitfallRead,
 } from '@mangekyo/module-learner/views/pre-submit-pitfalls';
 import {
   recurringErrorCluster, type RecurringErrorItemRef, type RecurringErrorRead,
@@ -83,6 +91,20 @@ export type WorkbookContextAuthority = {
 
 export const historicalWorkbookMount = (tx: k.ReadTransaction, id: k.FactId, fact: k.FactSnapshot, read: k.ReadContext) =>
   cr.historicalWorkbookMount(tx, id, fact, read, isContextUnavailable);
+
+function workbookReadingMount(query: URLSearchParams) {
+  const version = (key: string) => {
+    const [raw, ...extra] = query.getAll(key);
+    const rev = Number(raw);
+    if (!raw || extra.length || !/^[1-9][0-9]*$/.test(raw) || !isInt32Revision(rev)) throw new WorkbookPresentationError('帮助版本无效。');
+    return rev;
+  };
+  const paperRev = version('paperRev');
+  if (!query.has('attemptId') && !query.has('attemptRev')) return { paperRev };
+  const [id, ...extra] = query.getAll('attemptId');
+  if (!id || extra.length) throw new WorkbookPresentationError('作答标识无效。');
+  return { paperRev, attemptRef: helpRef({ id, rev: version('attemptRev') }) };
+}
 
 export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.CommandHooks, authority: WorkbookContextAuthority) {
   const key = randomBytes(32);
@@ -333,7 +355,99 @@ export async function verifyWorkbookPreSubmitRevision(
   return false;
 }
 
-const paperIdOf = (value: unknown) => ops.workbookFactIdOf(value, '找不到这份试卷。');
+function fail(status: number, message: string): never {
+  throw new hc.RequestError(status, message);
+}
+
+function mapWorkbookReadFailure(error: unknown, missing: string, denied: string): never {
+  if (k.isFactNotFound(error)) fail(404, missing);
+  if (k.isFactReadDenied(error) || error instanceof wb.WorkbookSourceMismatch) fail(403, denied);
+  throw error;
+}
+
+function failAttachmentError(error: WorkbookAttachmentError): never {
+  const status = { invalid: 400, oversize: 413, media: 415, denied: 403, changed: 409 };
+  fail(status[error.reason], error.message);
+}
+
+export async function parseWorkbookAttachmentMultipart(rawBody: Uint8Array, contentType: string | undefined, headerWatermark?: string) {
+  if (contentType?.split(';')[0]?.trim().toLowerCase() !== 'multipart/form-data') fail(415, '需要 multipart/form-data 请求。');
+  let form: FormData;
+  try { form = await new Response(new Uint8Array(rawBody), { headers: { 'Content-Type': contentType } }).formData(); }
+  catch { fail(400, '文件表单无法读取。'); }
+  const file = form.get('file');
+  if (!file || typeof file === 'string' || form.getAll('file').length !== 1) fail(400, '请选择一张图片。');
+  const text = (field: string) => {
+    const values = form.getAll(field);
+    if (!values.length) return undefined;
+    if (values.length !== 1 || typeof values[0] !== 'string') fail(400, `表单字段无效或重复：${field}`);
+    return values[0];
+  };
+  const [itemId, requestId, scope] = [text('itemId'), text('requestId'), text('scope')];
+  const deletionWatermark = text('deletionWatermark') ?? headerWatermark;
+  return {
+    bytes: new Uint8Array(await file.arrayBuffer()), filename: file.name, declaredType: file.type,
+    ...(itemId === undefined ? {} : { itemId }), ...(requestId === undefined ? {} : { requestId }),
+    ...(scope === undefined ? {} : { scope }), ...(deletionWatermark === undefined ? {} : { deletionWatermark }),
+  };
+}
+
+const paperIdOf = (value: unknown) => tryFactId(value) ?? fail(404, '找不到这份试卷。');
+const attemptIdOf = (value: unknown) => tryFactId(value) ?? fail(404, '找不到这次作答。');
+const parseCorrectionInput = (paperId: string, attemptId: string, input: Record<string, unknown>) =>
+  hc.parseRequest(() => workbookCorrectionTarget({
+    paperId, attempt: { id: attemptId, rev: input.attemptRev }, itemId: input.itemId,
+    correctedAnswer: input.correctedAnswer === undefined ? input.answer : input.correctedAnswer, note: input.note,
+  }), '订正请求无效。');
+const submitConflict = () => fail(409, '同一个提交标识已经用于不同的作答。');
+const isLegacyWorkbookReplay = (data: wb.WorkbookAttemptRequest, existing: wb.WorkbookAttempt | null) =>
+  data.paperRev === undefined && existing !== null && existing.paperRev === undefined;
+const submitCommandId = (
+  data: wb.WorkbookAttemptRequest, legacyCommand: k.CommandId, versionedCommand: k.CommandId,
+) => data.paperRev === undefined ? legacyCommand : versionedCommand;
+const readSubmitRecord = (
+  tx: k.ReadTransaction, data: wb.WorkbookAttemptRequest, sealed: boolean, legacyReplay: boolean,
+  existing: wb.WorkbookAttempt | null, legacyCommand: k.CommandId, versionedCommand: k.CommandId,
+) => !sealed && !legacyReplay
+  ? readRecordedCommand(tx, versionedCommand)
+  : existing && data.preSubmitRevisions !== undefined ? readRecordedCommand(tx, legacyCommand) : undefined;
+const shouldReadVersionedReplay = (
+  sealed: boolean, legacyReplay: boolean, recorded: Awaited<ReturnType<typeof readRecordedCommand>> | null | undefined,
+  existing: wb.WorkbookAttempt | null,
+) => !sealed && !legacyReplay && (recorded || existing);
+const hasDifferentWorkbookIdentity = (
+  existing: wb.WorkbookAttempt | null, paperId: k.FactId, requestId: string,
+) => existing !== null && (existing.paperId !== paperId || existing.requestId !== requestId);
+const assertWorkbookSubmitMode = (sealed: boolean, data: wb.WorkbookAttemptRequest) => {
+  if (sealed && data.paperRev !== undefined) fail(400, '只有普通试卷接受逐题过程。');
+};
+const assertWorkbookSubmitRevision = (
+  data: wb.WorkbookAttemptRequest, revision: k.Revision,
+) => {
+  if (data.paperRev !== undefined && data.paperRev !== revision) fail(409, '卷版已变化，请刷新后交卷。');
+};
+const sameRecordedWorkbookSubmit = (
+  recorded: Awaited<ReturnType<typeof readRecordedCommand>> | null | undefined,
+  envelope: { actor: 'learner'; purpose: string; input: { id: k.FactId; data: wb.WorkbookAttemptRequest } },
+  data: wb.WorkbookAttemptRequest, saved: wb.WorkbookAttempt,
+) => recorded?.type === wb.submitWorkbookAttemptCommand && recorded.state === 'done' &&
+  wb.sameWorkbookJson(recorded.input, {
+    ...envelope, input: { id: envelope.input.id, data: { ...data, submittedAt: saved.submittedAt } },
+  });
+const sameSavedWorkbookAttempt = (
+  saved: wb.WorkbookAttempt, answers: Record<string, wb.WorkbookAnswer>, data: wb.WorkbookAttemptRequest,
+  sameRecordedSubmit: (saved: wb.WorkbookAttempt) => boolean,
+) => wb.sameWorkbookJson(saved.answers, answers) &&
+  wb.sameWorkbookJson(saved.assessmentConsent ?? null, data.assessmentConsent ?? null) &&
+  wb.sameWorkbookJson(saved.questionAttachments ?? null, data.questionAttachments ?? null) &&
+  (data.preSubmitRevisions === undefined || sameRecordedSubmit(saved));
+const submitError = (error: unknown): never => {
+  if (error instanceof WorkbookAttachmentError) return failAttachmentError(error);
+  if (isContextUnavailable(error)) return fail(403, '这份试卷或所选附件当前不可读取。');
+  if (error instanceof wb.WorkbookRevisionMismatch) return fail(409, error.message);
+  if (k.isKernelErrorKind(error, 'duplicate_command')) return submitConflict();
+  throw error;
+};
 const workbookUnavailable = (error: unknown) =>
   k.isFactUnavailable(error) || (error instanceof hc.RequestError && [403, 404].includes(error.status));
 type ClusterView = ReturnType<typeof formatWorkbookErrorCluster>;
@@ -352,9 +466,14 @@ type WorkbookDetailWithAssessment = Omit<wb.WorkbookDetail, 'attempts'> & {
   })[];
 };
 
-const readPaperSnapshot = (tx: k.ReadTransaction, id: k.FactId) =>
-  ops.readWorkbookPaperSnapshot(tx, id, ids => assertUnburned(tx, 'fact', ids));
-const readPaper = async (tx: k.ReadTransaction, id: k.FactId) => (await readPaperSnapshot(tx, id)).paper;
+export async function readWorkbookPaperSnapshot(tx: k.ReadTransaction, id: k.FactId) {
+  const snapshot = await ops.readWorkbookPaperSnapshot(tx, id, ids => assertUnburned(tx, 'fact', ids))
+    .catch(error => mapWorkbookReadFailure(error, '找不到这份试卷。', '这份试卷当前不可读取。'));
+  return snapshot ?? fail(404, '找不到这份试卷。');
+}
+const readAttempt = (tx: k.ReadTransaction, id: k.FactId) => ops.readWorkbookAttemptOrNull(tx, id)
+  .catch(error => mapWorkbookReadFailure(error, '找不到这次作答。', '这次作答当前不可读取。'));
+const readPaper = async (tx: k.ReadTransaction, id: k.FactId) => (await readWorkbookPaperSnapshot(tx, id)).paper;
 const readPaperOrNull = async (tx: k.ReadTransaction, id: k.FactId): Promise<wb.WorkbookPaper | null> =>
   (await factType(tx, id)) === wb.workbookPaperType ? readPaper(tx, id) : null;
 
@@ -532,25 +651,39 @@ export function openWorkbook(
     withQuestionSlot ? { bindCommandRead: (inner, _, base) => ({ ...base, slot: readCurrentQuestionVerification(inner) }) } : undefined,
   );
   const saveBank = async (tx: k.DbTransaction, input: unknown, actor: 'learner' | 'companion' = 'learner') => {
-    const prep = ops.prepareWorkbookBankSave(input);
-    await assertUnburned(tx, 'fact', prep.unburnedIds);
+    if (!k.isJson(input) || !k.isRecord(input)) fail(400, '题库组卷格式无效。');
+    const { requestId, title, questions, materialId, assessmentRelease } = input;
+    if (assessmentRelease !== undefined) fail(400, '题库题项的评估契约由服务器冻结。');
+    const paperId = hc.parseRequest(() => ops.workbookBankPaperId(requestId), '题库请求标识无效。');
+    const bankDraft: unknown = { title, questions, materialId: materialId ?? null };
+    if (!k.isJson(bankDraft) || !k.isRecord(bankDraft)) fail(400, '题库组卷格式无效。');
+    const refIds = Array.isArray(questions) ? questions.map(wb.workbookBankReference).flatMap(r => r ? [r.id] : []) : [];
+    const commandKey = k.commandId(hc.stableId('save-workbook-paper', paperId));
+    const deletionWatermark = hc.submittedWatermark(input);
+    await assertUnburned(tx, 'fact', [paperId, ...(typeof materialId === 'string' ? [materialId] : [])]);
     const previous = (
-      (await readRecordedCommand(tx, prep.commandKey))?.input as { input?: { savedAt?: string; bankDraft?: { partEdges?: k.JsonObject } } } | undefined
+      (await readRecordedCommand(tx, commandKey))?.input as {
+        input?: { savedAt?: string; bankDraft?: { partEdges?: k.JsonObject } };
+      } | undefined
     )?.input;
     try {
-      if (prep.refIds.length) await assertUnburned(tx, 'fact', prep.refIds);
-      const edges = previous ? previous.bankDraft?.partEdges : await workbookPartEdges(tx, prep.refIds);
-      const draft = edges && Object.keys(edges).length ? { ...prep.bankDraft, partEdges: edges } : prep.bankDraft;
+      if (refIds.length) await assertUnburned(tx, 'fact', refIds);
+      const edges = previous ? previous.bankDraft?.partEdges : await workbookPartEdges(tx, refIds);
+      const draft = edges && Object.keys(edges).length ? { ...bankDraft, partEdges: edges } : bankDraft;
       const receipt = await boundActivity(tx, true)({
-        actor, purpose: storagePurpose, id: prep.commandKey, type: wb.saveWorkbookPaperCommand,
-        deletionWatermark: prep.deletionWatermark,
-        input: { id: prep.paperId, bankDraft: draft, savedAt: previous?.savedAt ?? new Date().toISOString() },
+        actor, purpose: storagePurpose, id: commandKey, type: wb.saveWorkbookPaperCommand,
+        deletionWatermark,
+        input: { id: paperId, bankDraft: draft, savedAt: previous?.savedAt ?? new Date().toISOString() },
       });
-      if (receipt.state !== 'done' || !receipt.wrote.some(ref => ref.id === prep.paperId)) throw new hc.RequestError(409, '试卷发放未完成。');
-      await readPaper(tx, prep.paperId);
-      return { id: prep.paperId };
+      if (receipt.state !== 'done' || !receipt.wrote.some(ref => ref.id === paperId)) throw new hc.RequestError(409, '试卷发放未完成。');
+      await readPaper(tx, paperId);
+      return { id: paperId };
     } catch (error) {
-      ops.mapWorkbookBankSaveError(error);
+      if (error instanceof k.LifecycleError || error instanceof hc.RequestError) throw error;
+      if (error instanceof wb.WorkbookSourceMismatch || k.isKernelErrorKind(error, 'duplicate_command')) {
+        fail(409, '题版、来源、独立核验或请求标识已变化。');
+      }
+      fail(400, error instanceof Error ? error.message : '试卷格式无效。');
     }
   };
   const readAssessmentFor = (
@@ -558,14 +691,26 @@ export function openWorkbook(
   ): Parameters<typeof openWorkbookExamTimeValueBundle>[3] => (release, ref, epochs) =>
     readWorkbookAssessment(tx, release, ref, { ...epochs, ...(purpose ? { purpose } : {}), ...(maySend ? { maySend } : {}) });
 
-  const recordCorrection = (tx: k.DbTransaction, data: ReturnType<typeof ops.parseWorkbookCorrectionInput>, deletionWatermark: string) =>
-    ops.runWorkbookCorrection(
-      tx, data,
-      async (paper, ref) => (await formalAssessment(tx, paper, ref))?.result,
-      (id, target) => boundActivity(tx)({
-        purpose: storagePurpose, deletionWatermark, id: k.commandId(id), type: recordWorkbookCorrection, input: { id, data: target },
-      }),
-    );
+  async function recordCorrection(tx: k.DbTransaction, data: ReturnType<typeof workbookCorrectionTarget>, deletionWatermark: string) {
+    try {
+      const history = await ops.readWorkbookCorrectionHistory(
+        tx, data, async (paper, ref) => (await formalAssessment(tx, paper, ref))?.result,
+      );
+      if (!history) fail(409, '无法确认这次作答的原卷版本。');
+      if (history.matched) return history.matched;
+      const { accessEpoch, graded, hasPrior } = history;
+      const keyParts = [data.attempt.id, String(data.attempt.rev), String(accessEpoch), data.itemId];
+      if (hasPrior) keyParts.push(JSON.stringify([graded?.correctedAnswer ?? null, data.note ?? null]));
+      const id = k.factId(hc.stableId('workbook-correction', ...keyParts));
+      const saved = await boundActivity(tx)({
+        purpose: storagePurpose, deletionWatermark, id: k.commandId(id), type: recordWorkbookCorrection, input: { id, data },
+      });
+      assertDone(saved, '原订正记录当前不可使用。');
+      return { id, ...graded, ...(data.note !== undefined ? { note: data.note } : {}) };
+    } catch (error) {
+      return mapWorkbookReadFailure(error, '找不到订正对应的作答。', '订正对应的卷面或作答已不可用。');
+    }
+  }
 
   async function deriveExamTimeValue(
     bundle: AuthorizedExamTimeValueBundle, maySend?: (fact: k.FactSnapshot) => boolean,
@@ -588,10 +733,10 @@ export function openWorkbook(
     const gathered = await host.snapshot(async tx => {
       if ((await factType(tx, paperId)) === posttestIssuanceType) {
         try { return { detail: (await capsules.issued(tx, paperId)) as WorkbookDetailWithAssessment }; }
-        catch (error) { ops.mapWorkbookReadFailure(error, '找不到已发放的后测。', '后测当前不可读取。'); }
+        catch (error) { mapWorkbookReadFailure(error, '找不到已发放的后测。', '后测当前不可读取。'); }
       }
       const base = (await ops.loadWorkbookDetail(
-        tx, paperId, await readPaperSnapshot(tx, paperId),
+        tx, paperId, await readWorkbookPaperSnapshot(tx, paperId),
         capsules.questions(tx), (frozen, ref) => formalAssessment(tx, frozen, ref),
       )) as WorkbookDetailWithAssessment;
       if (base.sealedPractice) return { detail: base };
@@ -619,9 +764,9 @@ export function openWorkbook(
     };
   }
   return {
-    get, readPaperSnapshot,
+    get, readPaperSnapshot: readWorkbookPaperSnapshot,
     correct: (paperId: string, attemptId: string, input: Record<string, unknown>, deletionWatermark: string) => {
-      const data = ops.parseWorkbookCorrectionInput(paperId, attemptId, input);
+      const data = parseCorrectionInput(paperId, attemptId, input);
       return host.lockedTx(async tx => {
         await assertDeletionWatermark(tx, deletionWatermark);
         return recordCorrection(tx, data, deletionWatermark);
@@ -649,7 +794,7 @@ export function openWorkbook(
     preSubmitPitfalls: (id: string, options: WorkbookPreSubmitReadOptions = {}) =>
       host.snapshot(tx => readWorkbookPreSubmitPitfalls(tx, paperIdOf(id), { ...preSubmit, ...options })),
     async examTimeValue(paperValue: string, attemptValue: string, access: WorkbookExamTimeValueAccess = {}): Promise<ExamTimeValueView> {
-      const [paperId, attemptId] = [paperIdOf(paperValue), ops.workbookFactIdOf(attemptValue, '找不到这次作答。')];
+      const [paperId, attemptId] = [paperIdOf(paperValue), attemptIdOf(attemptValue)];
       const opened = await host.snapshot(async tx => {
         const bundle = await openWorkbookExamTimeValueBundle(tx, paperId, attemptId, readAssessmentFor(tx, access), access);
         if (bundle) return { bundle };
@@ -669,22 +814,44 @@ export function openWorkbook(
     readingLabels: (id: string, query: URLSearchParams, signal: AbortSignal) => capsules.labels(paperIdOf(id), query, signal),
     readingContext: (id: string, input: Record<string, unknown>, signal: AbortSignal) => capsules.event(paperIdOf(id), input, signal),
     sheet: (id: string) => host.snapshot(async tx => {
-      const { paper, revision } = await readPaperSnapshot(tx, paperIdOf(id));
+      const { paper, revision } = await readWorkbookPaperSnapshot(tx, paperIdOf(id));
       return { revision, title: paper.title, questions: wb.workbookQuestionsView(paper) };
     }),
-    recordPresentation: (id: string, input: unknown) => host.lockedTx(tx => ops.runWorkbookPresentation(
-      tx, id, input,
-      async (key, data) => {
+    recordPresentation: (id: string, input: unknown) => host.lockedTx(async tx => {
+      try {
+        const data = workbookPresentation(input);
+        if (data.paper.id !== id || 'issuanceId' in data) fail(400, '呈现卷面不匹配。');
+        const key = k.commandId(hc.stableId(recordWorkbookPresentationCommand, JSON.stringify(data)));
+        // 重放命令可能跳过 write，仍须以当前权限重开卷面和许可。
+        await authorizeWorkbookPresentation(hc.storageRead(tx), data);
         await boundActivity(tx)({ purpose: storagePurpose, id: key, type: recordWorkbookPresentationCommand, input: { id: key, data } });
-      },
-    )),
+        if (data.phase === 'permit') return { permit: key };
+        if (data.kind === 'solution' && data.phase === 'displayed') return { recorded: true, displayId: key };
+        return { recorded: true };
+      } catch (error) {
+        if (error instanceof WorkbookPresentationError) fail(400, error.message);
+        return mapWorkbookReadFailure(error, '找不到呈现的试卷。', '这份试卷当前不可读取。');
+      }
+    }),
     review: () => host.snapshot(tx => readWorkbookReview(tx, preSubmit)),
     async save(input: unknown): Promise<WorkbookDetailWithAssessment> {
       if (includesBankReferences(input)) return get((await host.lockedTx(tx => saveBank(tx, input))).id);
-      const { paperId, commandKey, draft, expectedIntakeRev } = ops.prepareWorkbookSavePaper(input, prepareWorkbookRelease);
-      const existing = await host.snapshot(tx => readPaperOrNull(tx, paperId));
+      const { paperId, draft, expectedIntakeRev } = hc.parseRequest(() => {
+        const row = asRecord(input);
+        const paperId = ops.workbookBankPaperId(row.requestId);
+        const draft: Omit<wb.WorkbookPaper, 'savedAt'> = wb.workbookDraft(input);
+        const { expectedIntakeRev, assessmentRelease } = row;
+        if (expectedIntakeRev !== undefined && !isPositiveRevision(expectedIntakeRev)) throw new Error('题卡版本无效。');
+        if (assessmentRelease !== undefined) draft.assessmentRelease = prepareWorkbookRelease(assessmentRelease, paperId, draft);
+        return { paperId, draft, expectedIntakeRev };
+      }, '试卷格式无效。');
+      const readExisting = () => host.snapshot(tx => readPaperOrNull(tx, paperId));
+      const checkDraft = (paper: wb.WorkbookPaper | null) => {
+        if (!paper || !sameWorkbookDraft(paper, draft)) fail(409, '同一个请求标识已经用于不同的试卷。');
+      };
+      const existing = await readExisting();
       if (existing) {
-        ops.assertSameWorkbookDraft(existing, draft);
+        checkDraft(existing);
         return get(paperId);
       }
       const { materialId } = draft;
@@ -694,38 +861,63 @@ export function openWorkbook(
       }
       try {
         await handle({
-          purpose: storagePurpose, id: commandKey, type: wb.saveWorkbookPaperCommand,
+          purpose: storagePurpose, id: k.commandId(hc.stableId('save-workbook-paper', paperId)), type: wb.saveWorkbookPaperCommand,
           input: { id: paperId, data: { ...draft, savedAt: new Date().toISOString() }, ...(expectedIntakeRev === undefined ? {} : { expectedIntakeRev }) },
         });
       } catch (error) {
-        await ops.handleWorkbookSavePaperError(error, draft, () => host.snapshot(tx => readPaperOrNull(tx, paperId)));
+        if (error instanceof wb.WorkbookSourceMismatch) fail(409, error.message);
+        if (k.isFactNotFound(error)) fail(409, '找不到引用的来源版本。');
+        if (k.isFactReadDenied(error)) fail(409, '来源材料已撤回，不能保存这份试卷。');
+        if (!k.isKernelErrorKind(error, 'duplicate_command')) throw error;
+        checkDraft(await readExisting());
       }
       return get(paperId);
     },
-    uploadAttachment(paperValue: string, input: Parameters<typeof ops.prepareWorkbookAttachmentRequest<Buffer>>[1]) {
-      if (!capture) throw new hc.RequestError(500, '原件存储模块未启用。');
-      const { paperId, explicitWatermark, prepared, originalId, cmdId } = ops.prepareWorkbookAttachmentRequest(paperValue, input, newUlid());
+    uploadAttachment(paperValue: string, input: WorkbookAttachmentUploadInput<Buffer> & { deletionWatermark?: unknown }) {
+      if (!capture) fail(500, '原件存储模块未启用。');
+      const paperId = paperIdOf(paperValue);
+      const explicitWatermark = input.deletionWatermark === undefined ? undefined : hc.submittedWatermark(input);
+      let prepared;
+      try { prepared = prepareWorkbookAttachmentUpload(input); }
+      catch (error) {
+        if (error instanceof WorkbookAttachmentError) failAttachmentError(error);
+        fail(400, error instanceof Error ? error.message : '单题图片上传请求无效。');
+      }
+      const { name, mimeType, size, scope, title, itemId } = prepared;
+      const requestId = prepared.requestId ?? newUlid();
+      const originalId = k.factId(hc.stableId('workbook-attachment', paperId, requestId));
+      const cmdId = k.commandId(hc.stableId('capture-workbook-attachment', paperId, requestId));
       const sha256 = hc.digest(input.bytes);
+      const blob = { name, mediaType: mimeType, size, sha256 };
+      const purpose = [storagePurpose, wb.workbookAssessmentPurpose, ...(scope === 'once' ? [] : [wb.workbookResearchPurpose])];
       const watermarkInput = explicitWatermark === undefined ? {} : { deletionWatermark: explicitWatermark };
       return host.lockedTx(async tx => {
         try {
           return await objects.withOriginal(
-            originalId, input.bytes, { name: prepared.name, mediaType: prepared.mimeType, size: prepared.size, sha256 },
+            originalId, input.bytes, blob,
             async (_, install) => {
               await assertUnburned(tx, 'fact', [paperId, originalId]);
               await assertUnburned(tx, 'command', [cmdId]);
               if (explicitWatermark !== undefined) await assertDeletionWatermark(tx, explicitWatermark);
               const watermark = explicitWatermark ?? (await readDeletionWatermark(tx));
-              const { paper } = await readPaperSnapshot(tx, paperId);
+              const { paper } = await readWorkbookPaperSnapshot(tx, paperId);
               const prior = await readRecordedCommand(tx, cmdId);
               const existing = prior ? await hc.storageRead(tx).fact(originalId, { mode: 'following' }) : null;
-              const { envelope, receipt } = ops.buildWorkbookAttachmentCapture({
-                paper, paperId, originalId, prepared, sha256, prior, captureCommandType: captureSourceCommand, existing,
-              });
+              if (itemId !== undefined && !paper.questions.some(q => q.id === itemId)) fail(400, '所选题号不在目标试卷中。');
+              if (prior && prior.type !== captureSourceCommand) fail(409, '同一个请求标识已用于其他操作。');
+              const envelope = {
+                kind: 'photo', retentionPolicy: 'retained', occurredAt: null,
+                recordedAt: (existing && workbookAttachmentRecordedAt(existing)) ?? new Date().toISOString(),
+                originals: [{ blobRef: originalId, ...blob }], unit: { kind: 'capture', title, blocks: [] },
+                workbookAttachment: { paperId, ...(itemId === undefined ? {} : { itemId }), scope },
+              };
+              const receipt = {
+                originalId, rev: (existing?.ref.rev ?? 1) as k.Revision, url: workbookAttachmentUrl(originalId), mimeType, scope,
+              };
               const saved = await host.boundHandler([capture], hc.createStudioCommandHooks(), tx)({
                 purpose: storagePurpose, type: captureSourceCommand, id: cmdId,
                 ...watermarkInput,
-                input: { id: originalId, envelope, purpose: [...prepared.purpose] },
+                input: { id: originalId, envelope, purpose },
               });
               assertDone(saved, '附件保存未完成。');
               if (!prior) await install();
@@ -733,50 +925,79 @@ export function openWorkbook(
             },
           );
         } catch (error) {
-          ops.mapWorkbookAttachmentUploadError(error);
+          if (k.isFactUnavailable(error)) fail(409, '附件原件状态已变更。');
+          if (k.isKernelErrorKind(error, 'duplicate_command')) fail(409, '同一个请求标识已经用于不同的附件。');
+          throw error;
         }
       });
     },
     async submit(id: string, input: unknown): Promise<WorkbookDetailWithAssessment> {
-      const prepared = ops.prepareWorkbookSubmit(id, input, new Date().toISOString());
+      const paperId = paperIdOf(id);
+      const data = hc.parseRequest(() => wb.workbookAttemptRequest(input, { paperId, submittedAt: new Date().toISOString() }), '作答格式无效。');
+      const attemptId = k.factId(hc.stableId('workbook-attempt', paperId, data.requestId));
+      const attachmentIds = uniqueWorkbookAttachmentIds(data.questionAttachments);
+      const legacyCommand = k.commandId(hc.stableId('submit-workbook-attempt', attemptId));
+      const versionedCommand = k.commandId(hc.stableId('submit-versioned-workbook-attempt', data.requestId));
       const deletionWatermark = hc.submittedWatermark(input);
       await host.lockedTx(async tx => {
         try {
-          await assertUnburned(tx, 'fact', [prepared.attemptId, prepared.paperId, ...prepared.attachmentIds]);
+          await assertUnburned(tx, 'fact', [attemptId, paperId, ...attachmentIds]);
           await assertDeletionWatermark(tx, deletionWatermark);
-          const snapshot = await readPaperSnapshot(tx, prepared.paperId);
-          const sealed = Boolean(snapshot.pending) || (await isPracticeWorkbook(tx, prepared.paperId));
-          const existing = await ops.readWorkbookAttemptOrNull(tx, prepared.attemptId);
-          const legacyReplay = !prepared.versioned && existing !== null && existing.paperRev === undefined;
-          if (!sealed) await assertUnburned(tx, 'command', [legacyReplay ? prepared.legacyCommand : prepared.versionedCommand]);
-          const recorded = !sealed && !legacyReplay
-            ? await readRecordedCommand(tx, prepared.versionedCommand)
-            : existing && prepared.data.preSubmitRevisions !== undefined
-              ? await readRecordedCommand(tx, prepared.legacyCommand)
-              : undefined;
-          const action = await ops.verifyWorkbookSubmit(
-            tx, { prepared, deletionWatermark, snapshot, sealed, existing, legacyReplay, recorded }, frozenSubmission,
-          );
-          if (action.kind !== 'submit') return;
-          if (action.pending) {
-            await submitWithPracticeCustody(host.boundDb(tx), activity, hooks, prepared.paperId, {
-              ...action.request, input: action.request.input as k.Json, learner: hc.studioLearner,
-            });
+          const snapshot = await readWorkbookPaperSnapshot(tx, paperId);
+          const sealed = Boolean(snapshot.pending) || (await isPracticeWorkbook(tx, paperId));
+          const existing = await readAttempt(tx, attemptId);
+          const legacyReplay = isLegacyWorkbookReplay(data, existing);
+          if (!sealed) await assertUnburned(tx, 'command', [submitCommandId(data, legacyCommand, versionedCommand)]);
+          const recorded = await readSubmitRecord(tx, data, sealed, legacyReplay, existing, legacyCommand, versionedCommand);
+          assertWorkbookSubmitMode(sealed, data);
+          if (hasDifferentWorkbookIdentity(existing, paperId, data.requestId)) submitConflict();
+          const envelope = { actor: 'learner' as const, purpose: storagePurpose, input: { id: attemptId, data } };
+          const sameRecordedSubmit = (saved: wb.WorkbookAttempt) =>
+            sameRecordedWorkbookSubmit(recorded, envelope, data, saved);
+          if (shouldReadVersionedReplay(sealed, legacyReplay, recorded, existing)) {
+            if (data.paperRev === undefined || !existing || !sameRecordedSubmit(existing)) return submitConflict();
+            const read = hc.storageRead(tx);
+            await read.fact(paperId, { mode: 'pinned', rev: data.paperRev });
+            await readFrozenWorkbookBank(read, existing.paper);
+            return;
+          }
+          assertWorkbookSubmitRevision(data, snapshot.revision);
+          const paper = existing?.paper ?? snapshot.paper;
+          const answers = hc.parseRequest(() => {
+            wb.checkWorkbookPacingItems(paper, data.pacing);
+            const { answers } = wb.gradeWorkbook(paper, data.answers, data.questionAttachments);
+            const release = paper.assessmentRelease;
+            if (release) frozenSubmission(release, { id: attemptId, rev: 1 as k.Revision }, answers, data.questionAttachments);
+            return answers;
+          }, '作答格式无效。');
+          if (existing) {
+            if (!sameSavedWorkbookAttempt(existing, answers, data, sameRecordedSubmit)) submitConflict();
+            return;
+          }
+          if (attachmentIds.length && await ops.hasWorkbookOnceAttachmentReuse(tx, paperId, attemptId, attachmentIds)) {
+            fail(409, '仅本次使用的图片附件已绑定到其他作答，请重新上传。');
+          }
+          const request = {
+            ...envelope, type: wb.submitWorkbookAttemptCommand, deletionWatermark, input: envelope.input as k.Json,
+            id: data.paperRev === undefined ? legacyCommand : versionedCommand,
+          };
+          if (snapshot.pending) {
+            await submitWithPracticeCustody(host.boundDb(tx), activity, hooks, paperId, { ...request, learner: hc.studioLearner });
           } else {
             await host.boundHandler([activity], hooks, tx, {
               bindCommandRead: (inner, _, base) =>
                 bindPreSubmitRevisionWitness(base, { verify: check => verifyWorkbookPreSubmitRevision(inner, check, preSubmit) }),
-            })({ ...action.request, input: action.request.input as k.Json });
+            })(request);
           }
         } catch (error) {
-          ops.mapWorkbookSubmitError(error);
+          submitError(error);
         }
       });
-      return get(prepared.paperId);
+      return get(paperId);
     },
     /** 多步推导原位单步修补：保留父提交修订，弱证据标记（assisted_weak，PRD 承诺 #9），返回重验后的 stepVerdicts。 */
     async repairStep(paperValue: string, attemptValue: string, input: unknown, deletionWatermark: string) {
-      const [paperId, attemptId] = [paperIdOf(paperValue), ops.workbookFactIdOf(attemptValue, '找不到这次作答。')];
+      const [paperId, attemptId] = [paperIdOf(paperValue), attemptIdOf(attemptValue)];
       const row = asRecord(input);
       const repairedStepIndex = typeof row.repairedStepIndex === 'number' && Number.isSafeInteger(row.repairedStepIndex) ? row.repairedStepIndex : -1;
       const revisedStepText = typeof row.revisedStepText === 'string' ? row.revisedStepText : '';
@@ -793,7 +1014,7 @@ export function openWorkbook(
         const repair = buildStepRepairRevisionInput({
           parentSubmissionId: attemptId, repairedStepIndex, originalSteps, revisedStepText,
         });
-        const correction = await recordCorrection(tx, ops.parseWorkbookCorrectionInput(paperValue, attemptValue, {
+        const correction = await recordCorrection(tx, parseCorrectionInput(paperId, attemptId, {
           attemptRev: original.ref.rev, itemId, correctedAnswer: repair.revisionText, requestId: row.requestId,
         }), deletionWatermark);
         return { original, repair, correction, itemId, originalSteps };
@@ -812,34 +1033,48 @@ export function openWorkbook(
       };
     },
     async assess(paperValue: string, attemptValue: string, input: unknown): Promise<WorkbookDetailWithAssessment> {
-      const { paperId, attemptId, request } = ops.parseWorkbookAssessmentParams(paperValue, attemptValue, input);
-      const selected = await host.snapshot(async tx =>
-        ops.selectWorkbookRubricAssessment(tx, paperId, await readPaper(tx, paperId), attemptId, request.questionId),
-      );
-      const settings = await hc.loadSettings('assessment');
-      ops.validateWorkbookRubricRoute({
-        request, inputRoute: (input as Record<string, unknown>).route, settings,
-        routeMatches: route => hc.routeMatchesInput(route, settings),
+      const [paperId, attemptId] = [paperIdOf(paperValue), attemptIdOf(attemptValue)];
+      const request = hc.parseRequest(() => wb.workbookAssessmentRequest(input), '评分标准批改请求无效。');
+      const selected = await host.snapshot(async tx => {
+        const paper = await readPaper(tx, paperId);
+        const attempt = await readAttempt(tx, attemptId);
+        if (!attempt || attempt.paperId !== paperId) fail(404, '找不到这次作答。');
+        const result = await ops.selectWorkbookRubricAssessment(tx, paperId, paper, attemptId, attempt, request.questionId);
+        if (result.state === 'unavailable') fail(result.kind === 'automatic' ? 409 : 400, result.reason);
+        if (result.state === 'source-unavailable') fail(409, '共享材料来源当前不可读取。');
+        return result;
       });
+      const settings = await hc.loadSettings('assessment');
+      if (request.publicSearchQuery && !settings.allowSearch) fail(400, '请在设置中启用公开检索。');
+      if (request.providerBaseUrl !== settings.baseUrl || !hc.routeMatchesInput(asRecord(input).route, settings)) {
+        fail(409, '模型端点已经变化，请重新确认本次批改。');
+      }
       const prior = selected.existing;
       if (prior && (prior.verdict !== 'pending' || prior.requestId === request.requestId)) return get(paperId);
       const generation = prior?.id ?? hc.stableId(
         'rubric-input', JSON.stringify(selected.manifest.inputs), request.providerBaseUrl, request.publicSearchQuery ?? '',
       );
       const runAssessmentEffect: NonNullable<Parameters<typeof assessWithAgent>[1]['runEffect']> = async (step, invoke) => {
-        const desc = ops.buildWorkbookRubricEffectInput({
-          attemptId, paperId, question: selected.question, request, baseUrl: settings.baseUrl, step, generation,
-        });
         const authorize = async (tx: k.DbTransaction) => {
           const current = await hc.loadSettings('assessment');
-          ops.validateWorkbookRubricPreSend({
-            sameProvider: hc.sameActiveProvider(settings, current), sameApiKey: current.apiKey === settings.apiKey,
-            isSearchStep: step.provider === 'tool:exa_search', allowSearch: current.allowSearch,
-            sameExaKey: current.exaApiKey === settings.exaApiKey, manifestValid: await manifestValid(tx, selected.manifest),
-          });
+          const sameProvider = hc.sameActiveProvider(settings, current) && current.apiKey === settings.apiKey;
+          const searchAuthorized = current.allowSearch && current.exaApiKey === settings.exaApiKey;
+          const valid = await manifestValid(tx, selected.manifest);
+          if (!sameProvider) fail(409, '模型配置已变化，请重新确认批改。');
+          if (step.provider === 'tool:exa_search' && !searchAuthorized) fail(409, '公开检索授权已撤回。');
+          if (!valid) fail(409, '批改依据已经变化。');
         };
+        const { question } = selected;
         const effect = await runEffect(
-          db, { learner: hc.studioLearner, ownerKind: 'session', ownerId: attemptId, ...desc },
+          db, {
+            learner: hc.studioLearner, ownerKind: 'session', ownerId: attemptId, label: 'workbook-rubric',
+            stepKey: `rubric:${question.id}:${generation}:${step.index}`,
+            input: {
+              assessmentVersion: wb.workbookRubricAssessmentVersion, attemptId, paperId,
+              questionId: question.id, rubricVersion: question.rubricVersion, consent: request.consent,
+              provider: settings.baseUrl, model: step.model, requestDigest: step.requestDigest,
+            },
+          },
           (id, checkDispatch) => {
             const dispatch: TeachingDispatch = send =>
               hc.dispatchLockedEffect(db, hc.studioLearner, checkDispatch, authorize, send, started => started);
@@ -847,7 +1082,12 @@ export function openWorkbook(
           },
           authorize, selected.independent && !request.publicSearchQuery ? { manifest: selected.manifest } : undefined,
         );
-        return ops.unwrapWorkbookRubricEffect(effect) as Awaited<ReturnType<typeof invoke>>;
+        if (effect.kind === 'unknown') {
+          const ref = effect.providerEffectId ? '请求标识 ' + effect.providerEffectId : '';
+          fail(409, '提供方的批改结果待核对，本次没有重复发送。' + ref);
+        }
+        if (typeof effect.result !== 'string') throw new Error('提供方返回的批改结果无效。');
+        return effect.result as Awaited<ReturnType<typeof invoke>>;
       };
       const result = await assessWithAgent({
         question: formatQuestionPromptWithSharedMaterials(selected.question),
@@ -856,10 +1096,13 @@ export function openWorkbook(
         provider: settings, runEffect: runAssessmentEffect, requireDispatch: true,
         allowSearch: settings.allowSearch, exaApiKey: settings.exaApiKey,
         ...(request.publicSearchQuery ? { publicSearchQuery: request.publicSearchQuery } : {}),
-      }).then(ops.resolveWorkbookRubricResult, error => ops.classifyWorkbookRubricError(error, err => err instanceof TeachingError));
-      const publication = ops.buildWorkbookRubricPublication({
-        attemptId, paperId, assessmentId: selected.assessmentId, generation, question: selected.question, request, result,
-        assessedAt: new Date().toISOString(), priorId: prior?.id,
+      }).then(wb.workbookAssessmentResult, error => {
+        if (error instanceof hc.RequestError) throw error;
+        if (error instanceof TeachingError) return { verdict: 'pending' as const, feedback: error.message, evidence: [], trace: [] };
+        fail(502, '批改未完成，原作答已保留。');
+      });
+      const value = completedLegacyRubric({
+        attemptId, paperId, question: selected.question, request, result, assessedAt: new Date().toISOString(),
         route: {
           providerBaseUrl: settings.baseUrl, requestedModel: settings.model,
           providerProtocol: settings.protocol, providerId: settings.activeProviderId,
@@ -868,7 +1111,11 @@ export function openWorkbook(
       await host.lockedTx(async tx => {
         if (!(await manifestValid(tx, selected.manifest))) throw new hc.RequestError(409, '本次批改依据已经变化。');
         if ((await allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior?.id) return;
-        await tx.withLearnerWrite(tick => k.storeSettledValue(tx, tick, { ...publication, manifest: selected.manifest }, hooks));
+        await tx.withLearnerWrite(tick => k.storeSettledValue(tx, tick, {
+          kind: 'publish', id: k.derivationId(hc.stableId('rubric-result', selected.assessmentId, generation, request.requestId)),
+          slotType: wb.workbookRubricAssessmentType, key: selected.assessmentId, deriver: wb.workbookRubricAssessmentVersion,
+          scope: { paperId, attemptId }, value, previous: prior?.id ? k.derivationId(prior.id) : null, manifest: selected.manifest,
+        }, hooks));
       });
       return get(paperId);
     },

@@ -18,11 +18,13 @@ const todayModes = ['any', 'one-hand', 'voice'] as const;
 const isInlineStandalonePaper = (paper: WorkbookPaper) =>
   !paper.assessmentRelease && !paper.questions.some(q => q.sourceQuestionRef);
 
-export function todaySettings(params: URLSearchParams, now: string) {
-  const mode = parseEnum(params.get('mode') ?? 'any', todayModes, () => new Error('学习模式无效。'));
-  const timeZone = params.get('timeZone') ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'Asia/Shanghai';
+export function todayCalendar(settings: {
+  mode?: string | null; timeZone?: string | null; lastOpenedAt?: string | null;
+}, now: string) {
+  const mode = parseEnum(settings.mode ?? 'any', todayModes, () => new Error('学习模式无效。'));
+  const timeZone = settings.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'Asia/Shanghai';
   const clock = new Intl.DateTimeFormat('en-CA', { timeZone, dateStyle: 'short' });
-  const previous = params.get('lastOpenedAt');
+  const previous = settings.lastOpenedAt;
   const parsed = previous ? tryOr(() => new Date(previous).toISOString()) : undefined;
   const lastOpenedAt = parsed && Date.parse(parsed) > Date.parse(now) ? now : parsed;
   return { mode, timeZone, now, ...(lastOpenedAt ? { lastOpenedAt } : {}), dayOf: (at: string) => clock.format(new Date(at)) };

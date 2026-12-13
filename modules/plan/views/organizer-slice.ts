@@ -1,26 +1,45 @@
-import type { Revision } from '@mangekyo/kernel';
-import { checkPack, packCandidates } from './offline-pack.ts';
-import { organizerTaskDoneInput, organizerTaskDraft } from './organizer-task-values.ts';
-import { integer } from './validation.ts';
+import { deriveExamTaper, examTaperReviewTopics, stableExamAssetTopics, type ExamTaperPolicy } from './exam-taper.ts';
+import type { GraphConceptCandidateSource } from './graph-candidates.ts';
+import { packCandidates } from './offline-pack.ts';
+import type { PlanRule } from './rules.ts';
+import { matchesC5Refusal } from './today-c5-signals.ts';
+import type { PlanCandidate } from './today.ts';
 
 export function mergePackCandidatesWithCompletion(completed: ReadonlySet<string | null>, day: string) {
   return packCandidates().map(c => completed.has(`${c.id}@${c.open?.rev}`) ? { ...c, state: 'completed' as const, date: day } : c);
 }
 
-export function parseOrganizerOpenRev(rawRev: string | null): Revision {
-  return integer(Number(rawRev), 1, 2147483647) as Revision;
+export const mergeStableTopics = (assets: readonly string[], topics: readonly string[]) =>
+  [...new Set([...assets, ...topics])].slice(0, 3);
+
+export const hasAnxiousSession = (rules: readonly PlanRule[], day: string, at: string) =>
+  rules.some(r => r.kind === 'session' && r.condition === 'anxious' && r.date === day && r.expiresAt > at);
+
+export function projectOfflineTopics(
+  day: string, rules: readonly PlanRule[], graph: readonly GraphConceptCandidateSource[], refusedTopics: readonly string[],
+) {
+  const allowed = (title: string) => !matchesC5Refusal({ title, topic: '' }, refusedTopics);
+  const weakTopics = graph.filter(c => allowed(c.title) && (c.retrievability === null || c.retrievability < 0.7))
+    .sort((a, b) => (a.retrievability ?? 0.5) - (b.retrievability ?? 0.5)).slice(0, 6).map(c => ({ id: c.id, title: c.title }));
+  const policy = deriveExamTaper(rules, day);
+  const exam = policy && policy.stage !== 'exam_day'
+    ? { policy, fallback: policy.scope.filter(allowed).slice(0, 3) }
+    : null;
+  return { weakTopics, exam };
 }
 
-export function parseOfflinePackSubmit(input: Record<string, unknown>) {
-  if (input.actor !== undefined || input.consent !== 'teaching') throw new Error('请确认保存本次学习记录。');
-  const idOfPack = typeof input.id === 'string' ? input.id : '';
-  return checkPack(idOfPack, integer(input.rev, 1, 2147483647), integer(input.choice, 0, 2147483647));
-}
-
-export function parseOrganizerTaskInput(input: unknown) {
-  const value = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-  if (typeof value.id === 'string' && value.id.length > 0) {
-    return { kind: 'done' as const, commandInput: organizerTaskDoneInput({ ...value, expectedRev: value.expectedRev ?? value.rev }) };
-  }
-  return { kind: 'create' as const, data: organizerTaskDraft(input) };
+export function projectOfflineExamTopics(
+  { policy, fallback }: { policy: ExamTaperPolicy; fallback: readonly string[] },
+  graph: readonly GraphConceptCandidateSource[], refusedTopics: readonly string[],
+  gathered?: { input: { candidates: readonly PlanCandidate[] }; stableExamTopics: readonly string[] },
+) {
+  if (!gathered) return {
+    pocketTopics: fallback,
+    stableTopics: policy.stage === 'quiet' ? stableExamAssetTopics(policy, graph, refusedTopics) : [],
+  };
+  const topics = examTaperReviewTopics(policy, gathered.input.candidates);
+  return {
+    pocketTopics: topics.pocketTopics.length ? topics.pocketTopics : fallback,
+    stableTopics: mergeStableTopics(gathered.stableExamTopics, topics.stableTopics),
+  };
 }

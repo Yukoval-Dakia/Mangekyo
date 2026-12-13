@@ -1,5 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { captureIntakeCommand, captureIntakeInput, intakeFactType, intakePreset, intakePurposes, intakeResearchPurpose, materialType } from '../views/intake-document.ts';
+import { captureIntakeCommand, intakeFactType, intakePreset, intakePurposes, intakeResearchPurpose, materialType } from '../views/intake-document.ts';
+import { captureIntakeInput } from './intake/updates.ts';
 
 export default defineCommand({
   type: captureIntakeCommand,

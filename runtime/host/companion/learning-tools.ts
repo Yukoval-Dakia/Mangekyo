@@ -12,18 +12,20 @@ import {
   commandId, factId, isFactUnavailable, readLearnerClock, recordLocalRead, snapshotFactReaders,
   type Db, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { todaySettings } from '@mangekyo/module-activity/views/today-values';
+import { tryOr } from '@mangekyo/module-activity/views/validation';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { memoryRetrieveQuery } from '@mangekyo/module-companion/views/belief';
 import { ClaimInputError } from '@mangekyo/module-companion/views/claim';
+import { truncateCodepoints } from '@mangekyo/module-companion/views/recall-budget';
 import { recallRegions, type ContextBundle, type MemoryIntent, type RegionPage } from '@mangekyo/module-companion/views/recall-packet';
-import { planRule } from '@mangekyo/module-plan/views/rules';
+import rule from '@mangekyo/module-plan/facts/rule';
 import { buildHomeworkTriage, parseHomeworkTriageInput, parseStormDeclaration } from '@mangekyo/module-plan/views/school-copilot';
 import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';
 import {
   enrichMountArgsWithCalcBindings, persistTurnCalcArtifacts, resolveSavePageWithCalcArtifacts,
 } from '../classroom-workbook/presentation-store.ts';
+import { todaySettings } from '../core/activity-requests.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { confirmExternalSourceRead, createExternalSourceReader, type ExternalSourceHost } from '../core/external-source-host.ts';
@@ -33,9 +35,8 @@ import { executeStudyMethodTool } from '../core/study-method.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import { questionReceiptsCurrent, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { verifyRetentionBases, type RetentionBasis } from '../knowledge/learner-radar.ts';
-import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { openStudioRetrieval } from '../knowledge/studio-retrieval.ts';
 import { readLearningSdk } from './learning-sdk.ts';
-import { retrieveStudioContext } from '../knowledge/studio-retrieval.ts';
 import type { openWorkspaceTools } from './workspace-agent.ts';
 
 const intents = ['tutoring', 'planning', 'execution', 'history'] as const satisfies readonly MemoryIntent[];
@@ -50,13 +51,10 @@ function canonicalWriteRef(value: unknown): string | undefined {
   const trimmed = trimmedText(value);
   if (!trimmed || trimmed === 'current_page' || trimmed === 'current_attempt') return undefined;
   if (!trimmed.startsWith('{')) return trimmed.replace(/@\d+$/, '') || undefined;
-  try {
+  return tryOr(() => {
     const parsed = JSON.parse(trimmed) as { fact?: { id?: unknown }; id?: unknown };
-    const id = parsed?.fact?.id ?? parsed?.id;
-    return trimmedText(id) || undefined;
-  } catch {
-    return undefined;
-  }
+    return trimmedText(parsed?.fact?.id ?? parsed?.id) || undefined;
+  });
 }
 
 const writeKeys: LearningTools['writeKeys'] = (name, args = {}) => {
@@ -148,7 +146,7 @@ export function openLearningTools(options: {
       let parsed: ReturnType<typeof parseHomeworkTriageInput>;
       try {
         parsed = parseHomeworkTriageInput(work, fallbackDay);
-        planRule(buildHomeworkTriage(parsed).writeOffRule);
+        rule.schema.parse(buildHomeworkTriage(parsed).writeOffRule);
       } catch (error) {
         return toolFailure('invalid_args', error instanceof Error ? error.message : '校内作业参数无效。', retry, 'topic');
       }
@@ -169,7 +167,7 @@ export function openLearningTools(options: {
     let storm: ReturnType<typeof parseStormDeclaration>;
     try {
       storm = parseStormDeclaration(sentence, day);
-      planRule(storm.rule);
+      rule.schema.parse(storm.rule);
     } catch (error) {
       return toolFailure('invalid_args', error instanceof Error ? error.message : '过载或缺课说明无效。', retry, 'sentence');
     }
@@ -198,16 +196,8 @@ export function openLearningTools(options: {
     await priorRead;
     const result = await studioHost(db).snapshot(async tx => {
       await authorize(tx);
-      let out: Awaited<ReturnType<typeof queryLearnerModel>> | undefined;
-      await retrieveStudioContext(
-        tx, { scene: 'companion_turn', query: question, anchors: [], maxBytes: 4096 }, maySend,
-        async (inner, req, driverPorts) => {
-          out = await queryLearnerModel(inner, { question: req.query, depth, anchors: req.anchors }, driverPorts);
-          return { items: [], graph: { nodeCount: 0, edgeCount: 0, capped: false } };
-        },
-        undefined, new Date(), await listMemoryHolds(tx),
-      );
-      return out!;
+      const retrieval = await openStudioRetrieval(tx, [], maySend);
+      return queryLearnerModel(tx, { question: truncateCodepoints(question, 320), depth, anchors: [] }, retrieval);
     });
     result.witnesses.forEach(w => options.track({ id: w.id, rev: w.rev, epoch: w.epoch, type: w.type, mode: w.mode ?? 'following' }));
     return { ok: true, data: result };

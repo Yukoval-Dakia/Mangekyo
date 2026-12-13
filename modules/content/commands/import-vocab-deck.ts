@@ -1,8 +1,8 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
 import { findFact } from '../views/parse.ts';
+import { importVocabDeckInput } from './vocab-deck/input.ts';
 import {
   importVocabDeckCommand,
-  importVocabDeckInput,
   vocabDeck,
   vocabDeckChunkId,
   vocabDeckChunkType,

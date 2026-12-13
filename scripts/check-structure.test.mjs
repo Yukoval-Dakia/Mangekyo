@@ -218,6 +218,7 @@ describe('check-structure Gate v2', () => {
       'modules/demo/package.json': JSON.stringify({
         name: '@mangekyo/module-demo',
         exports: {
+          '.': './module.ts',
           './facts/a': './facts/a.ts',
           './slots/b': './slots/b.ts',
           './views/c': './views/c.ts',
@@ -300,6 +301,16 @@ describe('check-structure Gate v2', () => {
       'modules/demo/types.d.ts': 'export type Entry = number;',
     });
     expect(declarationEntry.ok).toBe(true);
+  });
+
+  it('requires an explicit root for packages with a module declaration', async () => {
+    for (const exports of [undefined, {}, { '.': './types.d.ts' }]) {
+      const result = await check({
+        'modules/demo/package.json': JSON.stringify({ name: '@mangekyo/module-demo', exports }),
+        'modules/demo/module.ts': 'export default {};\n',
+      });
+      expect(result.violations.join('\n')).toContain('module package must export "." as "./module.ts"');
+    }
   });
 
   it('blocks renamed smuggled host files (-host-support.ts, -host-prepare.ts, -host-extras.ts, studio-*.ts)', async () => {

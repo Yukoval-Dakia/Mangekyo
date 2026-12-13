@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { matchesQuestionReceipt, type QuestionWriteStatus } from '@mangekyo/teaching/workspace-tools';
 import { providerIdentifier, providerViews, type StoredRoute } from '@mangekyo/teaching/workspace-provider-grants';
 import {
   commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied, mapKernelError,
+  assertDeletionWatermark, isFactUnavailable, readCommandsLog, readFactOrigin,
   readFactCommandBirth, stableId, type CommandHooks, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot,
-  type Json, type ReadTransaction,
+  type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { carryRubricAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { carryRubricAssessments } from '../core/workbook-assessment-read.ts';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { sourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
@@ -14,33 +16,32 @@ import { workbookPresentationType } from '@mangekyo/module-activity/views/workbo
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import {
-  activityQuestions, allowedTypes, categories, displayOf, encodeCursor, itemOf, purposesOf, workspaceCatalogPage, workspaceCatalogQuery,
-  WorkspaceCatalogInputError, workspaceRecordPage,
+  activityQuestions, allowedTypes, categories, displayOf, itemOf, purposesOf, workspaceRecordPage,
 } from '@mangekyo/module-activity/views/workspace';
 import { setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType, WorkspaceInputError, workspaceTeachingUse } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
-import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { isInt32Revision, isUlid } from '@mangekyo/module-activity/views/validation';
+import { AssetBasisError, assetType, checkQuestionTeachingSources, questionAsset } from '@mangekyo/module-content/views/asset-contract';
+import { questionStateId, readQuestionState } from '@mangekyo/module-content/views/question-state';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
-import {
-  buildUpdatedRouteEntry, buildWorkspaceTeachingCommand, isPlainObject, lookupTeachingFailure,
-  parseAdvancedWorkspaceListParams, projectWorkspacePreview, ulidFactPattern, validateRouteGrantInput,
-  type TeachingFailureReason,
-} from '@mangekyo/module-content/views/workspace-slice';
+import { isPlainObject, projectWorkspacePreview, ulidFactPattern } from '@mangekyo/module-content/views/workspace-slice';
+import { encodeCursor, WorkspaceCatalogInputError, workspaceCatalogPage, workspaceCatalogQuery } from '../core/activity-requests.ts';
 import { summarizeRecordFlowForList } from '@mangekyo/module-learner/views/record-flow';
-import { goalType } from '@mangekyo/module-plan/views/goal-values';
-import { organizerTaskType } from '@mangekyo/module-plan/views/organizer-task-values';
+import goal from '@mangekyo/module-plan/facts/goal';
+import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
 import { enhanceRecordPage } from './concept-visual.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { isRequestError, requestError } from '../core/endpoint-kit.ts';
-import { confirmExternalSourceRead } from '../core/external-source-host.ts';
-import { studioHost, studioLearner, syntheticStudyRecords, ulidExact } from '../core/identity.ts';
+import { confirmExternalSourceRead, createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
+import { storageRead, studioHost, studioLearner, syntheticStudyRecords, teachingRead, ulidExact } from '../core/identity.ts';
 import { materialIntakeLink } from '../core/reading.ts';
 import { loadRecordFlowSnapshot, readWorkspaceRecordFlow } from '../core/record-flow.ts';
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from '../core/settings.ts';
 import {
   readWorkspaceAccessRow, readWorkspaceAccessRows, workspaceAccessCatalog, type WorkspaceAccessRow,
 } from '@mangekyo/module-activity/views/workspace-catalog';
+import { saveQuestionCommand } from '../knowledge/authoring.ts';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence, resolveSource } from '../knowledge/source-read.ts';
 import { trySync } from '../core/read-support.ts';
 import { workspaceQuery } from '../knowledge/workspace-read.ts';
@@ -49,6 +50,45 @@ export { workspaceGrantRevision, type WorkspaceProviderView } from '@mangekyo/te
 export { displayOf, syntheticStudyRecords };
 export { externalTeachingRecipients, loadWorkspaceAccessRoutes } from '../core/settings.ts';
 
+const teachingFailureTable = {
+  settings: [400, '开放设置无效。'],
+  purpose: [400, '记录用途无效。'],
+  revision: [400, '记录版本无效。'],
+  missing: [404, '找不到这条学习记录。'],
+  'source-type': [400, '请选择教材、试卷或来源题。'],
+  conflict: [409, '这条记录已在别处更新。请刷新后再试。'],
+  'intake-mismatch': [409, '材料与交入记录不匹配。'],
+  'all-purposes': [409, '这条记录已设置为全部用途。'],
+  'no-purpose': [409, '这条记录当前没有可用的读取用途。'],
+} as const;
+
+function teachingFailure(reason: keyof typeof teachingFailureTable) {
+  const [status, message] = teachingFailureTable[reason];
+  return requestError(status, message);
+}
+
+function providerGrant(input: unknown) {
+  if (!isPlainObject(input) || typeof input.enabled !== 'boolean') throw requestError(400, '授权设置无效。');
+  if (typeof input.baseUrl !== 'string' || typeof input.protocol !== 'string') throw requestError(400, '模型端点或协议无效。');
+  return { enabled: input.enabled, baseUrl: input.baseUrl, protocol: input.protocol };
+}
+
+function routeGrant(previous: StoredRoute | undefined, provider: Omit<StoredRoute, 'enabled' | 'revision'>, enabled: boolean): StoredRoute {
+  const { baseUrl, protocol, credentialRevision } = provider;
+  const unchanged = previous?.enabled === enabled && previous.baseUrl === baseUrl
+    && previous.protocol === protocol && previous.credentialRevision === credentialRevision;
+  return { enabled, baseUrl, protocol, revision: unchanged ? previous.revision : randomUUID(),
+    ...(credentialRevision ? { credentialRevision } : {}) };
+}
+
+const advancedQueryKeys = ['conceptId', 'since', 'exposureFilter', 'tags', 'kinds'] as const;
+function parseAdvancedWorkspaceListParams(params: URLSearchParams): Record<string, unknown> | null {
+  if (!advancedQueryKeys.some(k => params.has(k))) return null;
+  const args: Record<string, unknown> = Object.fromEntries(params);
+  for (const name of ['tags', 'kinds', 'edgeKinds']) if (params.has(name)) args[name] = params.getAll(name);
+  if (params.has('hops')) args.hops = Number(params.get('hops'));
+  return args;
+}
 
 async function resolveLearnerSources(
   tx: ReadTransaction, target: unknown, check: ExternalSourceCheck, track?: (fact: FactSnapshot) => void,
@@ -63,21 +103,54 @@ async function resolveLearnerSources(
   return res;
 }
 
+const questionUndoId = (token: string) => commandId(stableId('undo-question-write', token));
+export async function questionWriteStatus(
+  tx: ReadTransaction, id: FactId, rev: number, token: string, check: ExternalSourceCheck,
+): Promise<QuestionWriteStatus> {
+  if (!isUlid(token) || !isInt32Revision(rev)) return 'missing';
+  const born = await readFactCommandBirth(tx, id, {
+    rev, factType: assetType, commandId: commandId(token), commandTypes: [saveQuestionCommand], author: 'companion',
+  });
+  if (born?.priorRev !== (rev === 1 ? null : rev - 1)) return 'missing';
+  const [saved] = await readCommandsLog(tx, { ids: [born.commandId] });
+  if (!saved?.tick || !matchesQuestionReceipt(tx.learner, id, rev, token, saved)) return 'missing';
+  // 新建撤回写入处置记录，题面仍停在第一版。
+  const undone = await readFactCommandBirth(tx, rev === 1 ? await questionStateId(id) : id, {
+    commandId: questionUndoId(token), commandTypes: ['content.undoQuestionWrite'], author: 'learner', rev: rev + 1,
+  });
+  if (undone) return rev === 1 ? 'withdrawn' : 'reverted';
+  try {
+    const read = storageRead(tx);
+    const head = await read.fact(id, { mode: 'following' });
+    if (head.ref.rev !== rev) return 'changed';
+    const { ref } = (await readQuestionState(read, id)).snapshot;
+    const state = await readFactOrigin(tx, ref.id, ref.rev);
+    if (!state || BigInt(state.tick) > BigInt(saved.tick)) return 'changed';
+    await checkQuestionTeachingSources(createExternalSourceReader(tx, { purpose: 'teaching', check }), questionAsset(head.value));
+    return 'saved';
+  } catch (error) {
+    if (isFactUnavailable(error) || error instanceof AssetBasisError) return 'changed';
+    throw error;
+  }
+}
+
 export function openWorkspaceAccess(
   db: Db, activity: LoadedModule, content: LoadedModule, capture: LoadedModule, plan: LoadedModule,
   onResearchChanged?: CommandHooks['onFactsChanged'],
 ) {
   const host = studioHost(db);
+  const hooks = createStudioCommandHooks({
+    async afterFactsChanged(tx, tick, changes) {
+      await carryRubricAssessments(tx, tick, changes);
+      await onResearchChanged?.(tx, tick, changes);
+    },
+  });
   const handle = host.boundHandler(
-    [activity, content, capture, plan],
-    createStudioCommandHooks({
-      async afterFactsChanged(tx, tick, changes) {
-        await carryRubricAssessments(tx, tick, changes);
-        await onResearchChanged?.(tx, tick, changes);
-      },
-    }),
+    [activity, content, capture, plan], hooks,
     undefined,
-    { crossModuleWrites: { [setWorkspaceTeachingCommand]: { set_purpose: [materialType, intakeFactType, goalType, organizerTaskType] } } },
+    { crossModuleWrites: {
+      [setWorkspaceTeachingCommand]: { set_purpose: [materialType, intakeFactType, goal.type, organizerTask.type] },
+    } },
   );
 
   const categoryViews = categories.map(({ id, label }) => ({ id, label }));
@@ -85,7 +158,6 @@ export function openWorkspaceAccess(
     if (!ulidExact.test(raw)) throw requestError(400, '学习记录标识无效。');
     return factId(raw);
   };
-  const teachingFailure = (reason: TeachingFailureReason) => requestError(...lookupTeachingFailure(reason));
   const catalogInput = <T>(parse: (params: URLSearchParams) => T, params: URLSearchParams): T => {
     try {
       return parse(params);
@@ -138,6 +210,30 @@ export function openWorkspaceAccess(
   return {
     categories: categoryViews,
     providers: providerList,
+    async undoQuestion(raw: string, input: Record<string, unknown>, watermark: string) {
+      const id = requireFactId(raw), { undo_token: token, expectedRev: rev } = input;
+      if (input.confirmed !== true || !isUlid(token) || !isInt32Revision(rev)) throw requestError(400, '请确认要撤回的题目和版本。');
+      return externalSourceReadScope(db, studioLearner).publishAfterChecks(async (tx, check) => {
+        await assertDeletionWatermark(tx, watermark);
+        return questionWriteStatus(tx, id, rev, token, check);
+      }, async (tx, status) => {
+        if (status === 'missing') throw requestError(404, '找不到题目撤回凭据。');
+        if (status === 'changed') throw requestError(409, '题目或依据已变更。');
+        const send = host.boundHandler([content], hooks, tx, {
+          bindCommandRead: (_, _req, read) => ({
+            ...read, fact: (fid, opts) => (rev === 1 || fid === id ? read : teachingRead(tx)).fact(fid, opts),
+          }),
+        });
+        const result = await send({
+          id: questionUndoId(token), type: 'content.undoQuestionWrite', purpose: 'storage', deletionWatermark: watermark,
+          input: { id, expectedRev: rev, priorRev: rev === 1 ? null : rev - 1 },
+        });
+        const ref = result.wrote[0];
+        if (result.state !== 'done' || ref?.id !== (rev === 1 ? await questionStateId(id) : id) || ref.rev !== rev + 1)
+          throw requestError(500, '题目撤回回执不符。');
+        return { status: rev === 1 ? 'withdrawn' : 'reverted', ref: { id, rev: rev === 1 ? rev : rev + 1 } };
+      });
+    },
     async undoObservation(id: string, input: Record<string, unknown>) {
       const token = input.undo_token;
       if (typeof token !== 'string' || !ulidFactPattern.test(token)) throw requestError(400, '撤回凭据无效。');
@@ -267,13 +363,16 @@ export function openWorkspaceAccess(
       if (!checked.ok) throw teachingFailure(checked.reason);
       if (!checked.changed) return { ...checked, changed: false };
       const { purpose, flags, row: current } = checked;
-      const spec = buildWorkspaceTeachingCommand(
-        current.type, use, itemId, expectedRev, enabled, setWorkspaceTeachingCommand, link?.id,
-      );
+      const textbook = current.type === textbookPageType;
+      const type = textbook
+        ? use === 'teaching' ? 'content.setTextbookTeaching' : 'content.setTextbookResearch'
+        : setWorkspaceTeachingCommand;
+      const data = { id: itemId, expectedRev, enabled,
+        ...(!textbook && use === 'background-research' ? { use } : {}), ...(link?.id ? { intakeId: link.id } : {}) };
       try {
         const receipt = await handle({
-          purpose, type: spec.type,
-          id: commandId(stableId('workspace-' + use, itemId, String(expectedRev), String(enabled))), input: spec.input as Json,
+          purpose, type,
+          id: commandId(stableId('workspace-' + use, itemId, String(expectedRev), String(enabled))), input: data,
         });
         const ref = receipt.wrote.find(w => w.id === current.id);
         if (!ref && !(link && receipt.wrote.some(w => w.id === link.id))) throw requestError(500, '这次设置没有返回记录。');
@@ -285,22 +384,19 @@ export function openWorkspaceAccess(
     setProvider(id: string, input: unknown) {
       if (!providerIdentifier.test(id)) throw requestError(400, '模型配置无效。');
       return host.lockedTx(async () => {
-        const parsed = validateRouteGrantInput({ ...(isPlainObject(input) ? input : {}), id }, providerIdentifier);
-        if (!parsed.ok) throw requestError(400, parsed.message);
+        const parsed = providerGrant(input);
         let settings = await loadSettings();
-        let provider = settings.providers.find(e => e.id === parsed.id);
+        let provider = settings.providers.find(e => e.id === id);
         if (!provider) throw requestError(404, '找不到这个模型配置。');
         if (parsed.enabled && (parsed.baseUrl !== provider.baseUrl || parsed.protocol !== provider.protocol))
           throw requestError(409, '模型端点或协议已变化，请重新确认授权。');
         if (parsed.enabled && !provider.credentialRevision) {
           await saveSettings({});
           settings = await loadSettings();
-          provider = settings.providers.find(e => e.id === parsed.id)!;
+          provider = settings.providers.find(e => e.id === id)!;
         }
         const stored = await readWorkspaceAccess();
-        stored.routes[provider.id] = buildUpdatedRouteEntry(
-          stored.routes[provider.id], provider, parsed.enabled, randomUUID(),
-        ) as StoredRoute;
+        stored.routes[provider.id] = routeGrant(stored.routes[provider.id], provider, parsed.enabled);
         await writeWorkspaceAccess(stored);
         return { providers: providerViews(settings, stored) };
       });

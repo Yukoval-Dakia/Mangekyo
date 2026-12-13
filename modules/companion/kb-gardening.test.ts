@@ -86,4 +86,32 @@ describe('园艺计划与授权边界', () => {
     expect(plan.yellow).toMatchObject([{ appendOnly: true, targetIds: [concept.id, id(7), id(8), id(9)] }]);
     expect(plan.red.map(r => r.blockedAction)).toEqual(['overwrite_user_authored_textbook']);
   });
+
+  it('急救卡仅归并整条重定向链可见的笔记，用排序首条标题，五条概念笔记才推荐决策树', () => {
+    const note = (n: number, targetId = concept.id) => ({
+      id: id(n), targetId, targetKind: 'concept' as const, summary: String(n), purpose, targetTitle: ` 笔记${n} `,
+    });
+    const plan = buildKbGardeningPlan({
+      nowIso, requiredPurpose: 'storage', revokedIds: new Set([id(10)]),
+      entities: [
+        concept, { ...concept, id: id(2), merged_into: concept.id },
+        { ...concept, id: id(3), merged_into: id(4) },
+        { ...concept, id: id(4), purpose: ['teaching'], merged_into: concept.id },
+      ],
+      mistakeNotes: [
+        note(9), note(5, id(2)), note(8), { ...note(7), sticky: true }, note(6),
+        note(10), note(11, id(3)), { ...note(12), purpose: ['teaching'] },
+        note(13, id(20)), note(14, id(20)),
+        ...[15, 16, 17, 18, 19].map(n => ({ ...note(n), targetKind: 'chapter' as const })),
+      ],
+    });
+    expect(plan.radar.excludedCount).toBe(4);
+    expect(plan.radar.compressionCandidates).toMatchObject([
+      { candidateKey: `chapter:${concept.id}`, recommendedArtifact: 'emergency_card', noteCount: 5, sticky: false },
+      {
+        candidateKey: `concept:${concept.id}`, targetTitle: '笔记5', recommendedArtifact: 'decision_tree',
+        noteIds: [5, 6, 7, 8, 9].map(id), noteSummaries: ['5', '6', '7', '8', '9'], sticky: true,
+      },
+    ]);
+  });
 });

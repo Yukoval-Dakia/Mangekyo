@@ -1,9 +1,8 @@
 import { defineCommand, derivationId, factId, type FactWrite, type Revision } from '@mangekyo/kernel';
 import { integer, openWitness, record, text, witnessList } from '../views/memory-evidence.ts';
-import {
-  applyLiftTransition, applyPlaybookLiftCommand, parseLiftVerdict, playbook, playbookType,
-  playbookValidUntil, readPlaybookLift,
-} from '../views/playbook.ts';
+import { parseLiftVerdict, withPlaybookExpiry } from '../facts/playbook/values.ts';
+import { applyPlaybookLiftCommand, playbook, playbookType, readPlaybookLift } from '../views/playbook.ts';
+import { applyLiftTransition } from './playbook/transitions.ts';
 
 export default defineCommand({
   type: applyPlaybookLiftCommand,
@@ -40,7 +39,6 @@ export default defineCommand({
       distinctDays: summary.distinctDays, lastEvidenceAt: summary.lastEvidenceAt, computedAt: summary.computedAt,
     } }, { allowStatus: true });
     const next = applyLiftTransition(current, stamped.lift!);
-    const validUntil = playbookValidUntil(next);
-    return [{ kind: 'correct', id, expectedRev, data: validUntil === undefined ? next : { ...next, valid_until: validUntil } }];
+    return [{ kind: 'correct', id, expectedRev, data: withPlaybookExpiry(next) }];
   },
 });

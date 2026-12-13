@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type Json, type Revision } from '@mangekyo/kernel';
 import { assessmentRelease, assessmentSubmission } from './views/assessment-values.ts';
-import { evaluateCodeSandboxCriterion, selectMinimalFailingCounterexample } from './views/code-sandbox-assessment.ts';
+import {
+  diagnoseCodeSandbox, planCodeSandboxCriterion, readCodeSandboxBatch, scoreCodeSandbox, selectMinimalFailingCounterexample,
+} from './views/code-sandbox-assessment.ts';
 
 const ref = (suffix: number) => ({ id: factId(`01ARZ3NDEKTSV4RRFFQ69G5F${suffix}`), rev: 1 as Revision });
 const releaseRef = ref(40);
@@ -26,8 +28,15 @@ function codeRelease(cases: readonly unknown[], parameters: Record<string, unkno
 function submission(release: ReturnType<typeof codeRelease>, value: unknown) {
   return assessmentSubmission({ releaseRef, submissionRef, answers: [{ itemId: 'code', slotId: 'answer', path: '', schemaVersion: 'v1', value }] }, release);
 }
-async function evaluate(release: ReturnType<typeof codeRelease>, value: unknown, report: unknown) {
-  const outcome = await evaluateCodeSandboxCriterion(release.items[0]!, release.items[0]!.criteria[0]!, submission(release, value), async () => report);
+function codePlan(release: ReturnType<typeof codeRelease>, value: unknown) {
+  const item = release.items[0]!;
+  const plan = planCodeSandboxCriterion(item, item.criteria[0]!, submission(release, value), true);
+  if ('state' in plan) throw new Error('Expected sandbox plan');
+  return plan;
+}
+function evaluate(release: ReturnType<typeof codeRelease>, value: unknown, report: unknown) {
+  const plan = codePlan(release, value);
+  const outcome = scoreCodeSandbox(diagnoseCodeSandbox(plan, readCodeSandboxBatch(plan.batches[0]!, report)));
   return { outcome, sandbox: (outcome.state === 'scored' || outcome.state === 'partial' ? outcome.sandboxResult : null) as Record<string, Json> | null };
 }
 const baseReport = { executorKind: 'isolated-code-sandbox', language: 'javascript' };
@@ -136,7 +145,7 @@ describe('MAN-108 traceFrames backward compatibility', () => {
         },
       }],
     }] });
-    const run = async (input: { sourceCode: string; cases: readonly { caseId: string }[] }) => ({
+    const reportFor = (input: { cases: readonly { caseId: string }[] }) => ({
       executorKind: 'isolated-code-sandbox', language: 'python',
       results: input.cases.map(c => ({
         caseId: c.caseId, status: 'failed', actualOutput: 'x',
@@ -144,7 +153,12 @@ describe('MAN-108 traceFrames backward compatibility', () => {
       })),
     });
     const answer = { kind: 'structured', value: { slotAnswers: { '①': '0' } } };
-    const outcome = await evaluateCodeSandboxCriterion(release.items[0]!, release.items[0]!.criteria[0]!, submission(release, answer), run);
+    const plan = codePlan(release, answer);
+    const [visible, hidden] = plan.batches;
+    expect(plan.batches.map(batch => batch.template)).toEqual(['public', 'hidden']);
+    const first = readCodeSandboxBatch(visible!, reportFor(visible!.input));
+    const combined = readCodeSandboxBatch(hidden!, reportFor(hidden!.input), first);
+    const outcome = scoreCodeSandbox(diagnoseCodeSandbox(plan, combined));
     const sandbox = (outcome.state === 'scored' || outcome.state === 'partial' ? outcome.sandboxResult : null) as Record<string, Json> | null;
     expect(outcome).toMatchObject({ state: 'scored', earned: 0 });
     expect(sandbox).toMatchObject({ verdict: 'failed', minimalFailingCaseId: 'tiny', breakpointLine: 3 });
@@ -163,7 +177,7 @@ describe('MAN-108 traceFrames backward compatibility', () => {
     ];
     const release = codeRelease(cases, { language: 'python' });
     const seenCalls: { caseIds: string[]; hasTraceHarness: boolean }[] = [];
-    const run = async (input: { sourceCode: string; cases: readonly { caseId: string; input: string }[] }) => {
+    const reportFor = (input: { sourceCode: string; cases: readonly { caseId: string; input: string }[] }) => {
       const hasTraceHarness = input.sourceCode.includes('sys.settrace');
       seenCalls.push({ caseIds: input.cases.map(c => c.caseId), hasTraceHarness });
       if (hasTraceHarness) {
@@ -180,10 +194,10 @@ describe('MAN-108 traceFrames backward compatibility', () => {
         results: input.cases.map(c => ({ caseId: c.caseId, status: 'failed', actualOutput: 'wrong' })),
       };
     };
-    const outcome = await evaluateCodeSandboxCriterion(
-      release.items[0]!, release.items[0]!.criteria[0]!,
-      submission(release, { kind: 'text', value: 'n = int(input())\nans = n + 1\nprint(ans)' }), run,
-    );
+    const plan = codePlan(release, { kind: 'text', value: 'n = int(input())\nans = n + 1\nprint(ans)' });
+    const first = plan.batches[0]!;
+    const diagnosis = diagnoseCodeSandbox(plan, readCodeSandboxBatch(first, reportFor(first.input)));
+    const outcome = scoreCodeSandbox(diagnosis, reportFor(diagnosis.traceInput!));
     const sandbox = (outcome.state === 'scored' || outcome.state === 'partial' ? outcome.sandboxResult : null) as Record<string, Json> | null;
     expect(seenCalls).toHaveLength(2);
     expect(seenCalls[0]).toEqual({ caseIds: ['long', 'tiny', 'secret'], hasTraceHarness: false });

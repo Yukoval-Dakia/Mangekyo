@@ -1,11 +1,12 @@
 import type { CanonicalEvidenceSliceV1, CriterionObservationV2, EvidenceEventV1, EvidenceEventV2 } from '@mangekyo/kernel';
+import { cognitiveRebuttal } from '../facts/cognition/rebuttal.ts';
 import { questionFamilyIndex } from '@mangekyo/module-content/views/archetype-folding';
 import { addSetValue, getOrInit } from '@mangekyo/module-content/views/content-guard';
 import { crisisScopeFromSnap, FLOW_FACT_TYPES, type FlowGraphSnapshot } from './record-flow.ts';
 import type { SliceOmission } from './evidence-refs.ts';
 import { evidenceTime } from './memory-evidence.ts';
 import {
-  cognitiveRebuttal, cognitiveRebuttalType, eventAttributionStatus, eventKcOutcome, eventKcPartialScore, formalItemCriteriaV2,
+  cognitiveRebuttalType, eventAttributionStatus, eventKcOutcome, eventKcPartialScore, formalItemCriteriaV2,
   projectCognitiveRebuttalsIntoEvents, type CognitiveRebuttalRecord,
 } from './evidence-slice-v2.ts';
 import type { CognitionRankedProbe } from './retention.ts';

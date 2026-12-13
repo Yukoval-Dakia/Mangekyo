@@ -1,10 +1,10 @@
 import { defineCommand, FactReadDeniedError, type FactWrite } from '@mangekyo/kernel';
 import {
   learnerPreferenceType,
-  preferencePurposesInput,
   setPreferencePurposesCommand,
   storagePurpose,
-} from '../views/preference-values.ts';
+} from '../views/understanding.ts';
+import { preferencePurposesInput } from './preference/input.ts';
 
 export default defineCommand({
   type: setPreferencePurposesCommand,

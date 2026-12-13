@@ -1,5 +1,5 @@
 import { defineFact, factId, isJson } from '@mangekyo/kernel';
-import { isNonEmptyStr, requireObj } from '../views/faculty-parse.ts';
+import { isNonEmptyStr, requireObj } from './shared/values.ts';
 
 function parse(value: unknown) {
   const row = requireObj(value, '再解读提议格式无效。');

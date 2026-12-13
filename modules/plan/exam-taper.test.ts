@@ -2,7 +2,8 @@ import { expect, it } from 'vitest';
 import { deriveExamTaper, examTaperReviewTopics, stableExamAssetTopics } from './views/exam-taper.ts';
 import { filterCandidatesByC5Refusals, type TodayC5Signals } from './views/today-c5-signals.ts';
 import type { PlanRule } from './views/rules.ts';
-import { planToday, type PlanCandidate } from './views/today.ts';
+import { planToday } from './derivers/today/schedule.ts';
+import type { PlanCandidate } from './views/today.ts';
 
 const aid: PlanCandidate = {
   id: 'old-aid', title: '回看漏项', topic: '物理', kind: 'review', minutes: 3, input: 'tap',

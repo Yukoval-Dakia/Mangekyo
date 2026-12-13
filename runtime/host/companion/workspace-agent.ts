@@ -9,7 +9,7 @@ import {
   type StudyImage, type WorkspaceWriteReceipt,
 } from '@mangekyo/teaching/workspace-tools';
 import { canonicalJsonString } from '@mangekyo/kernel';
-import { trySync } from '../core/read-support.ts';
+import { grantsPurpose, trySync } from '../core/read-support.ts';
 import {
   commandId, createAuthorizedFactReader, factId, isFactNotFound, isFactReadDenied, isFactUnavailable, isJson, isUneditedCompanionDraft,
   isKernelErrorKind, readable, recordLocalRead, stableId, type Db, type ExternalSourceRecipient, type FactId, type FactSnapshot,
@@ -18,7 +18,7 @@ import {
 import type { LearnerHost } from '../core/learner-host.ts';
 import { validateInteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
-import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-values';
+import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
 import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import { catchUnavailable, isUlid, optionalRecord, recordAt, tryFactId } from '@mangekyo/module-activity/views/validation';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
@@ -26,18 +26,23 @@ import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-
 import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
 import { projectOpenedLearning, type OpenedLearningRecord } from '@mangekyo/module-activity/views/workspace';
-import { workspaceAttemptTypes, workspaceEntry, workspaceEntryType, workspaceInput, WorkspaceInputError, workspaceProofKey, type WorkspaceWitness } from '@mangekyo/module-activity/views/workspace-entry-values';
+import {
+  saveWorkspaceEntryCommand, workspaceAttemptTypes, workspaceEntry, workspaceEntryType,
+  workspaceInput, WorkspaceInputError, workspaceProofKey, type WorkspaceWitness,
+} from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType, type IntakeOriginal } from '@mangekyo/module-capture/views/intake-document';
 import { openedAnswerCitations } from '@mangekyo/module-companion/views/belief';
+import { dedupeWitnesses } from '@mangekyo/module-companion/views/recall-budget';
 import type { ActivityCitation } from '@mangekyo/module-companion/views/understanding';
 import { parseSaveQuestion, QuestionAuthoringError } from '@mangekyo/module-content/views/question-authoring';
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import { questionMetaDraftId, questionStateId } from '@mangekyo/module-content/views/question-state';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
-import { buildWorkspaceQuestionCommands, pickOpenLearningBatchFailure } from '@mangekyo/module-content/views/workspace-slice';
+import { buildWorkspaceQuestionCommands } from '../knowledge/authoring.ts';
+import { pickOpenLearningBatchFailure } from '@mangekyo/module-content/views/workspace-slice';
 import { projectAgentRecordFlow } from '@mangekyo/module-learner/views/record-flow';
-import { goalType } from '@mangekyo/module-plan/views/goal-values';
-import { organizerTaskType } from '@mangekyo/module-plan/views/organizer-task-values';
+import goal from '@mangekyo/module-plan/facts/goal';
+import task from '@mangekyo/module-plan/facts/organizer-task';
 import { presentationCatalog } from '../../../surfaces/shared/presentation/index.ts';
 import { mountArtifact, type ReadArtifactAssessmentWitness } from '../classroom-workbook/presentation-store.ts';
 import { readWorkbookDiagnosis } from '../classroom-workbook/workbook-diagnosis.ts';
@@ -232,34 +237,33 @@ function openWorkspaceQuestion(
       const interaction = parsed.kind === 'create' ? parsed.question.interaction : parsed.patch.interaction;
       if (interaction !== undefined && !validateInteractiveArtifactV1(interaction).ok)
         throw new QuestionAuthoringError('invalid_args', 'interaction', '交互题面无效。');
-      const pins = [...new Map(witnesses().map(w => [revKey(w), w])).values()];
+      const pins = dedupeWitnesses(witnesses());
       const opened = await confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
         const read = createExternalSourceReader(tx, { purpose, recipient: maySend, check });
         await authorize(tx);
+        const reopenPin = ({ id, rev, epoch }: DraftWitness) => read.reopen({ id, rev, accessEpoch: epoch, mode: 'pinned' });
         const reopened = await Promise.all(
           pins
             .filter(w => parsed.kind === 'create' || w.id !== id)
-            .map(async w => ({ ...w, type: (await read.reopen({ id: w.id, rev: w.rev, accessEpoch: w.epoch, mode: 'pinned' })).type })),
+            .map(async w => ({ ...w, type: (await reopenPin(w)).type })),
         );
         if (parsed.kind === 'create') return { pins: reopened, commandPurpose: purpose };
         const targetPin = pins.find(w => w.id === id && w.rev === parsed.expected_rev) ?? pins.findLast(w => w.id === id);
         if (!targetPin) return { failure: toolFailure('evidence_not_opened', '请先打开本轮要修订的题目。', schema) };
         let commandPurpose = purpose;
-        const targetFact = await read
-          .reopen({ id: targetPin.id, rev: targetPin.rev, accessEpoch: targetPin.epoch, mode: 'pinned' })
-          .catch(async error => {
-            if (!isFactReadDenied(error) || error.reason !== 'purpose') throw error;
-            const stored = await createAuthorizedFactReader(tx, 'storage', maySend).fact(targetPin.id, {
-              mode: 'pinned', rev: targetPin.rev as Revision,
-            });
-            if (
-              stored.purpose.includes(purpose) || stored.purpose.includes('all') || stored.type !== assetType ||
-              stored.accessEpoch !== targetPin.epoch || !(await isUneditedCompanionDraft(tx, targetPin.id))
-            )
-              throw error;
-            commandPurpose = 'storage';
-            return stored;
+        const targetFact = await reopenPin(targetPin).catch(async error => {
+          if (!isFactReadDenied(error) || error.reason !== 'purpose') throw error;
+          const stored = await createAuthorizedFactReader(tx, 'storage', maySend).fact(targetPin.id, {
+            mode: 'pinned', rev: targetPin.rev as Revision,
           });
+          if (
+            grantsPurpose(stored.purpose, purpose) || stored.type !== assetType ||
+            stored.accessEpoch !== targetPin.epoch || !(await isUneditedCompanionDraft(tx, targetPin.id))
+          )
+            throw error;
+          commandPurpose = 'storage';
+          return stored;
+        });
         if (targetFact.type !== assetType || targetFact.ref.rev !== parsed.expected_rev) return { failure: questionConflict(schema) };
         const metaSnap = !Object.keys(parsed.patch).length
           ? await createAuthorizedFactReader(tx, commandPurpose, maySend)
@@ -334,7 +338,7 @@ export async function reopenWorkspaceBasis(
   host: LearnerHost, tx: ReadTransaction, witnesses: readonly WorkspaceWitness[], maySend: ExternalSourceRecipient,
 ) {
   const reader = createExternalSourceReader(tx, {
-    purpose: 'teaching', recipient: maySend, base: host.trackingReader(tx, 'teaching', maySend),
+    purpose, recipient: maySend, base: host.trackingReader(tx, purpose, maySend),
   });
   const bankWitnesses: WorkspaceWitness[] = [];
   let derivedSource = false;
@@ -350,7 +354,7 @@ export { workspaceInput, workspaceProofKey, type WorkspaceWitness };
 export type SeenWorkspaceItem = { id: string; title: string; text: string; workspace: true };
 
 const artifactTool = presentationTool(presentationCatalog.schema, presentationCatalog.bindings);
-const learningOverviewTypes: readonly string[] = [goalType, organizerTaskType];
+const learningOverviewTypes: readonly string[] = [goal.type, task.type];
 const MOUNT_WRAPPER_KEYS = new Set(['view', 'predictionPrompt', 'sentenceBreaks', 'calcBindings']);
 const MOUNT_VIEW_FOLD_KEYS = new Set([
   'version', 'id', 'revision', 'title', 'fallback', 'simpleSummary', 'specimenId', 'visualMode', 'detents',
@@ -580,6 +584,25 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     return { entries, byId };
   }
 
+  function readBeliefCitations({ entries, byId }: NonNullable<ReturnType<typeof admitRead>>) {
+    return host.snapshot(async tx => {
+      await authorize(tx);
+      const citations = [];
+      for (const { item, ref } of entries) {
+        if (
+          !ref || item.ok === false || (ref.anchor.kind !== 'whole' && ref.anchor.kind !== 'answer-slot') ||
+          (typeof item.content !== 'string' && typeof item.content !== 'number')
+        ) continue;
+        const source = await openObjectiveActivity(tx, factId(ref.fact.id), purpose, maySend);
+        if (source?.ref.rev !== ref.fact.rev) continue;
+        if (!byId.get(source.ref.id)?.some(w => w.rev === source.ref.rev && w.epoch === source.ref.accessEpoch)) continue;
+        const itemId = ref.anchor.kind === 'answer-slot' ? ref.anchor.itemId : undefined;
+        citations.push(...openedAnswerCitations(source, source.ref, String(item.content), itemId));
+      }
+      return citations;
+    });
+  }
+
   function admitPythonAttempts(value: ReadValue, text: string, witnesses: WorkspaceWitness[]) {
     if (value.ok !== true) return text;
     for (const w of witnesses) {
@@ -716,36 +739,11 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
 
     if (pythonAttempts) return admitPythonAttempts(value, text, witnesses);
     const admitted = admitRead(name, args, value, payload);
-    if (admitted && options.beliefTools && workspaceReadout) {
-      const citations = await host.snapshot(async tx => {
-        await authorize(tx);
-        const entries = [];
-        for (const { item, ref } of admitted.entries) {
-          if (
-            !ref || item.ok === false || (ref.anchor.kind !== 'whole' && ref.anchor.kind !== 'answer-slot') ||
-            (typeof item.content !== 'string' && typeof item.content !== 'number')
-          )
-            continue;
-          const source = await openObjectiveActivity(tx, factId(ref.fact.id), purpose, maySend);
-          if (
-            source?.ref.rev === ref.fact.rev &&
-            admitted.byId.get(source.ref.id)?.some(w => w.rev === source.ref.rev && w.epoch === source.ref.accessEpoch)
-          ) {
-            entries.push(
-              ...openedAnswerCitations(
-                source, source.ref, String(item.content), ref.anchor.kind === 'answer-slot' ? ref.anchor.itemId : undefined,
-              ),
-            );
-          }
-        }
-        return entries;
-      });
-      if (citations.length) {
-        citations.forEach(c => beliefEvidence.set(`${c.id}:${c.anchor}`, c));
-        return JSON.stringify({ ...value, belief_evidence: citations });
-      }
-    }
-    return text;
+    if (!admitted || !options.beliefTools || !workspaceReadout) return text;
+    const citations = await readBeliefCitations(admitted);
+    if (!citations.length) return text;
+    citations.forEach(c => beliefEvidence.set(`${c.id}:${c.anchor}`, c));
+    return JSON.stringify({ ...value, belief_evidence: citations });
   }
 
   function entryTarget(args: Record<string, unknown>, step: number) {
@@ -809,7 +807,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
         [await studioModule('activity')], createStudioCommandHooks({ afterFactsChanged: authorize }),
       );
       const receipt = await handle({
-        learner: studioLearner, actor: 'companion', purpose, id: key, type: 'activity.saveWorkspaceEntry',
+        learner: studioLearner, actor: 'companion', purpose, id: key, type: saveWorkspaceEntryCommand,
         input: { id, ...(rev !== undefined ? { expectedRev: rev } : {}), entry: entry as Json, basis },
       });
       const written = receipt.wrote[0];

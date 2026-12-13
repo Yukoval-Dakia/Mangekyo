@@ -24,11 +24,8 @@ import {
   type RawFlowDerivation,
   type RawFlowFact,
 } from '@mangekyo/module-learner/views/record-flow';
-import {
-  readWorkbookAppealGrade,
-  workbookAppealGrade,
-  workbookAppealGradeType,
-} from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import workbookAppealGrade from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import type { ExternalSourceGuardPort, ExternalSourceRecipient } from './context.ts';
 import { checkStudioExternalFact } from './external-source-host.ts';
 
@@ -137,8 +134,8 @@ async function loadRecordFlow(
     } catch {
       continue;
     }
-    if (row.type === workbookAppealGradeType) {
-      const { attemptId, attemptRev, paperId, itemId } = workbookAppealGrade(row.data);
+    if (row.type === workbookAppealGrade.type) {
+      const { attemptId, attemptRev, paperId, itemId } = workbookAppealGrade.schema.parse(row.data);
       const attempt = { id: attemptId, rev: attemptRev };
       if (!await readWorkbookAppealGrade(basis, paperId, attempt, itemId)) continue;
     }

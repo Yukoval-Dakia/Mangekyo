@@ -2,7 +2,7 @@ import type { FactSnapshot } from '@mangekyo/kernel';
 import { witnessIdentity } from '@mangekyo/module-learner/views/memory-evidence';
 import { preSubmitRevisionWitness } from '@mangekyo/module-learner/views/pre-submit-process';
 import { hypothesisStatus, memoryReceipt, saveBeliefCommand } from './belief.ts';
-import { claimRef, claimText, claimType, ClaimInputError } from './claim.ts';
+import { claimType } from './claim.ts';
 import { memoryAssertion, memoryAssertionType } from './memory-assertion.ts';
 import type { MemoryRegion } from './recall-packet.ts';
 import { reviewUnderstanding, teachingCitation, understandingPresentation, type ExtractedUnderstanding } from './understanding.ts';
@@ -111,25 +111,6 @@ export function matchesMemoryAssertionScope(
   const { validFrom, validUntil, conditions = [] } = memory.scope;
   if ((validFrom && validFrom > at) || (validUntil && validUntil <= at)) return false;
   return conditions.every(condition => condition === context || activeConditions?.includes(condition));
-}
-
-export function buildManageExtractedInput(id: string, input: Record<string, unknown>) {
-  if (input.action === 'toggle_sticky') {
-    if (typeof input.sticky !== 'boolean') throw new ClaimInputError('锁定状态无效。');
-    const { rev, accessEpoch } = claimRef({ id, rev: input.rev, accessEpoch: input.accessEpoch });
-    return {
-      status: input.sticky ? 'locked' as const : 'unlocked' as const,
-      commandInput: { id, action: 'toggle-sticky' as const, rev, accessEpoch, sticky: input.sticky },
-    };
-  }
-  if (input.action !== 'correct' && input.action !== 'forget') throw new ClaimInputError('记忆操作无效。');
-  const { rev, accessEpoch } = claimRef({ id, rev: input.rev, accessEpoch: input.accessEpoch });
-  return {
-    status: input.action === 'forget' ? 'withdrawn' as const : 'corrected' as const,
-    commandInput: input.action === 'forget'
-      ? { id, action: 'hide-for-undo' as const, rev, accessEpoch }
-      : { id, action: 'correct-extracted' as const, rev, accessEpoch, text: claimText(input.text, 600) },
-  };
 }
 
 export function parseRevokeSourceInput(

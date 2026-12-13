@@ -1,6 +1,6 @@
 import {
   listLiveFactRows, readFactCommandBirth,
-  type FactId, type FactSnapshot, type LearnerId, type ReadContext, type ReadTransaction, type Revision, type Tick,
+  type FactId, type FactSnapshot, type LearnerId, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { discoverPaperCapsules, verifyPaperCapsule } from '@mangekyo/module-content/views/paper-capsules';
 import {

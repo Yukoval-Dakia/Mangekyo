@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { resolveCampaignArc } from './campaign-arc.ts';
-import { planRule } from './rules.ts';
+import ruleFact from '../facts/rule.ts';
 
 it('战略阶段按本地日择近，同日取首场，考后恢复优先于远期整合', () => {
   const input = {
@@ -25,10 +25,10 @@ it('战略阶段按本地日择近，同日取首场，考后恢复优先于远�
 it('考试权重先校验全部字段，再检查主题范围、重复和总额', () => {
   const exam = { kind: 'exam', date: '2026-12-10', scope: ['甲', '甲', '乙'] };
   const first = { topic: '甲', weight: 60 };
-  const parse = (topic: string, weight: number) => planRule({ ...exam, weights: [first, { topic, weight }] });
+  const parse = (topic: string, weight: number) => ruleFact.schema.parse({ ...exam, weights: [first, { topic, weight }] });
   expect(parse('乙', 40)).toEqual({ ...exam, weights: [first, { topic: '乙', weight: 40 }] });
   expect(() => parse('甲', 0)).toThrow('范围、权重不一致。');
   expect(() => parse('乙', 41)).toThrow('范围、权重不一致。');
   expect(() => parse('丙', 0)).toThrow('范围、权重不一致。');
-  expect(() => planRule({ ...exam, scope: [], weights: [first, { topic: '乙', weight: -1 }] })).toThrow('数值超出范围。');
+  expect(() => ruleFact.schema.parse({ ...exam, scope: [], weights: [first, { topic: '乙', weight: -1 }] })).toThrow('数值超出范围。');
 });

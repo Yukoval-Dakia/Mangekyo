@@ -1,4 +1,5 @@
 import { defineFact } from '@mangekyo/kernel';
-import { storedPaperDefinition, paperIssuanceType } from '../views/paper.ts';
+import { paperIssuance, paperIssuanceType } from '../views/paper.ts';
+import { storedPaperDefinition } from './paper/definitions.ts';
 
-export default defineFact({ type: paperIssuanceType, schema: { parse: storedPaperDefinition } });
+export default defineFact({ type: paperIssuanceType, schema: { parse: input => storedPaperDefinition(input, paperIssuance(input)) } });

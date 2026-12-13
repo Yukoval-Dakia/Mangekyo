@@ -1,6 +1,6 @@
 import { createAuthorizedFactReader, factId, readable, type ExternalSourceCheck, type FactSnapshot, type ReadTransaction, type Revision } from '@mangekyo/kernel';
 import { studyObjectBasisDigest, type StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
-import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-values';
+import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diagnosis-contracts';
 import type { StudyCurrentObjectSelection } from '@mangekyo/module-activity/views/turn-values';

@@ -1,10 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import {
-  factId, learnerId, type FactId, type FactSnapshot, type Json, type ReadTransaction, type Revision, type Tick,
+  commandId, factId, learnerId, type FactId, type FactSnapshot, type Json, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
-import { openTextbook, readTextbookLinkedConcepts } from '../textbook.ts';
+import { parseTextbookRevision } from '@mangekyo/module-content/views/textbook-edits';
+import { openTextbook, readTextbookLinkedConcepts, TextbookConflictError } from '../textbook.ts';
 
 const learner = learnerId('01KFS4AAA00000000000000000');
 const id = (n: number) => factId('01KFS4AAA0000000000000000' + n);
@@ -94,4 +95,31 @@ it('compares pending edits against the teaching base and current storage page wi
   expect(openFact).toHaveBeenCalledTimes(2);
   expect(openFact).toHaveBeenCalledWith(page, { mode: 'pinned', rev: 1 }, 'teaching');
   expect(openFact).toHaveBeenCalledWith(page, { mode: 'following' }, 'storage');
+});
+
+it.each([
+  ['Fact does not exist: missing', 404, '找不到要编辑的教材或引用。'],
+  ['Fact revision conflict: 2', 409, '教材或提议已变更，请刷新。'],
+  ['教材差异的位置已变更：a', 409, '教材差异的位置已变更：a'],
+  ['教材依据已变更。', 403, '教材来源已变更。'],
+  ['找不到可撤回的教材变更。', 404, '找不到可撤回的教材变更。'],
+  ['插入位置无效。', 400, '插入位置无效。'],
+] as const)('教材提议保留写入错误映射 %s', async (cause, status, message) => {
+  openFact.mockRejectedValueOnce(new Error(cause));
+  const textbook = openTextbook({} as never, {} as never, {} as never);
+  await expect(textbook.proposal({ learner, id: page }, proposal.id)).rejects.toMatchObject({ status, message });
+});
+
+it('教材冲突序列化保留原编辑和当前页，仅在有回执时附上回执', () => {
+  const current = {
+    kind: 'textbook', id: page, rev: 2, learner, accessEpoch: '0', title: '教材', purpose: ['storage'], blocks: [], references: [],
+  } as const;
+  const originalEdit = parseTextbookRevision(proposal.input);
+  const code = 'CLIENT_EDIT_SEQ_CONFLICT';
+  const requestId = 'textbook-edit-1';
+  const args = [code, current, originalEdit, requestId] as const;
+  const expected = { error: '教材已在别处更新，原编辑已保留，请核对当前版本。', code, current, originalEdit, requestId };
+  expect(new TextbookConflictError(...args).toJSON()).toStrictEqual(expected);
+  const previousReceipt = { state: 'done', wrote: [], proposals: [], commandId: commandId(proposal.id) } as const;
+  expect(new TextbookConflictError(...args, previousReceipt).toJSON()).toStrictEqual({ ...expected, previousReceipt });
 });

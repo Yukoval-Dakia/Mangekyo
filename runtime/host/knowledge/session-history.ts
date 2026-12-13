@@ -1,6 +1,6 @@
 import {
   isFactUnavailable, listCurrentSlotFacts, parseManifest, readSlotStatus,
-  type ExternalSourceCheck, type FactSnapshot, type ReadTransaction,
+  type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel';
 import { unavailableReply, type TeachingFeedback } from '@mangekyo/teaching/session-feedback';
 import type { WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';

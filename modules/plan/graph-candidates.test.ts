@@ -6,7 +6,7 @@ import {
 import { flowEdge, flowFact } from '../learner/test/evidence.ts';
 import { projectGraphAndBankCandidates } from './views/graph-candidates.ts';
 import type { PlanRule } from './views/rules.ts';
-import { planToday } from './views/today.ts';
+import { planToday } from './derivers/today/schedule.ts';
 
 const ID_CONCEPT = '01ARZ3NDEKTSV4RRFFQ69G5FAV', ID_PREREQ = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
 const ID_QUESTION = '01ARZ3NDEKTSV4RRFFQ69G5FAX', ID_PAPER = '01ARZ3NDEKTSV4RRFFQ69G5FAY';

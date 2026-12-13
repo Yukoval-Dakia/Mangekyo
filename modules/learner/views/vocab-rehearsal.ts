@@ -1,5 +1,6 @@
 import { factId, listFactIds, readable, stableId, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
-import { materialText, textMaterialType, vocabCue, vocabCuePurpose, vocabCueType } from './vocab-cue-values.ts';
+import { vocabCue } from '../facts/vocabulary/cue.ts';
+import { materialText, textMaterialType, vocabCuePurpose, vocabCueType } from './vocab-cue-values.ts';
 import { sentenceWithWordAt } from './vocab-cue.ts';
 
 export const vocabRehearsalType = 'learner.vocabRehearsal';
@@ -9,15 +10,6 @@ export function vocabRehearsalRef(id: unknown, rev: unknown) {
   if (typeof id !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id) ||
       typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1) throw new Error('词位引用无效。');
   return { cueId: factId(id), cueRev: rev as Revision };
-}
-
-export function vocabRehearsal(input: unknown) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('回看记录无效。');
-  const value = input as Record<string, unknown>;
-  const { day, materialId } = value;
-  if (Object.keys(value).length !== 4 || typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
-      typeof materialId !== 'string') throw new Error('回看记录无效。');
-  return { ...vocabRehearsalRef(value.cueId, value.cueRev), materialId: factId(materialId), day };
 }
 
 export const vocabRehearsalId = (cueId: string, cueRev: number, day: string) => factId(stableId('vocab-rehearsal', cueId, String(cueRev), day));

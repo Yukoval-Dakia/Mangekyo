@@ -49,7 +49,6 @@ export type ReviewEvidence = ReturnType<typeof reviewEvidence>;
 export const retentionReviewEvidence = (permission: ReturnType<typeof retentionReviewPermission>) => ({
   kind: 'retention_posttest_miss' as const, reconciliationKey: permission.key, resultId: permission.resultId,
   forecast: 'correct' as const, observation: 'incorrect' as const, exposure: 'independent' as const,
-  href: `/api/retention/${permission.key}`,
 });
 
 async function openAttemptAttachments(access: ReviewAccess, attempt: ReturnType<typeof workbookAttempt>, questionId: string) {
@@ -136,14 +135,14 @@ export async function projectWorksheet(
   if (!material) return null;
   const { evidence, retention } = material;
   if (evidence) await access.storage.fact(ref.attemptId, { mode: 'following' });
-  const href = retention ? retention.href : `/api/papers/${evidence.paperId}/attempts/${ref.attemptId}/research/${id}/source`;
   return {
     fact,
+    retentionKey: retention?.reconciliationKey,
     worksheet: {
       id, ...result.draft, method: result.method, deliveredAt: result.deliveredAt, tier: 1, cost: result.actualUsdMicros ?? 0,
       ...(result.references && { references: result.references, unit: 'USD_MICROS' }),
       ...('todoId' in result ? { todoId: result.todoId, digest: result.digest } : { orderId: result.orderId }),
-      source: { ...ref, href },
+      source: ref,
     },
     source: evidence && { ...ref, ...evidence },
   };

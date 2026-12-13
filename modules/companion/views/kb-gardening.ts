@@ -42,8 +42,8 @@ export type KbCrystalInput = {
   readonly id: FactId; readonly rev: number; readonly conceptId: FactId; readonly patternKey: string; readonly rule: string;
   readonly sourceRefs: readonly { id: FactId; rev: number; epoch: string }[]; readonly withdrawn?: 'learner' | 'revoked';
 };
-export type KbMistakeNoteInput = {
-  readonly id: FactId; readonly targetId: FactId; readonly targetKind: 'chapter' | 'concept';
+export type KbMistakeNoteInput<Id extends string = FactId> = {
+  readonly id: Id; readonly targetId: Id; readonly targetKind: 'chapter' | 'concept';
   readonly targetTitle?: string; readonly summary: string; readonly createdAt?: string;
   readonly sticky?: boolean; readonly purpose?: readonly string[];
 };
@@ -64,9 +64,9 @@ export type KbDanglingReference = Omit<KbDanglingReferenceWire, 'holderId' | 'ta
   readonly holderId: FactId; readonly targetId: FactId; readonly resolvedTargetId?: FactId; readonly redirectChain?: readonly FactId[];
 };
 export type KbStaleUnusedDraft = Omit<KbStaleUnusedDraftWire, 'assetId' | 'rev'> & { readonly assetId: FactId; readonly rev?: Revision };
-export type KbCompressionCandidate = {
-  readonly candidateKey: string; readonly targetKind: 'chapter' | 'concept'; readonly targetId: FactId;
-  readonly targetTitle: string; readonly noteCount: number; readonly noteIds: readonly FactId[];
+export type KbCompressionCandidate<Id extends string = FactId> = {
+  readonly candidateKey: string; readonly targetKind: 'chapter' | 'concept'; readonly targetId: Id;
+  readonly targetTitle: string; readonly noteCount: number; readonly noteIds: readonly Id[];
   readonly noteSummaries: readonly string[]; readonly recommendedArtifact: 'emergency_card' | 'decision_tree';
   readonly hasUserAuthoredPage: boolean; readonly sticky: boolean;
 };
@@ -305,39 +305,56 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex) {
   return { radar, verified, replaceable };
 }
 
+export type KbCompressionCandidateProjection<Id extends string = FactId> =
+  Omit<KbCompressionCandidate<Id>, 'targetTitle' | 'hasUserAuthoredPage'> & {
+  readonly targetTitle: string | undefined;
+};
+export function projectCompressionCandidates<Id extends string>(
+  eligible: readonly KbMistakeNoteInput<Id>[], compare: (left: string, right: string) => number, minNotes = 3,
+): KbCompressionCandidateProjection<Id>[] {
+  const byTarget = new Map<string, KbMistakeNoteInput<Id>[]>();
+  for (const note of eligible) pushMapValue(byTarget, `${note.targetKind}:${note.targetId}`, note);
+  const candidates: KbCompressionCandidateProjection<Id>[] = [];
+  for (const [candidateKey, notes] of byTarget) {
+    if (notes.length < minNotes) continue;
+    notes.sort((l, r) => compare(l.id, r.id));
+    const { targetId, targetKind, targetTitle } = notes[0]!;
+    candidates.push({
+      candidateKey, targetKind, targetId, targetTitle, noteCount: notes.length,
+      noteIds: notes.map(n => n.id), noteSummaries: notes.map(n => n.summary),
+      recommendedArtifact: targetKind === 'concept' && notes.length >= 5 ? 'decision_tree' : 'emergency_card',
+      sticky: notes.some(n => n.sticky === true),
+    });
+  }
+  return candidates.sort((l, r) => r.noteCount - l.noteCount || compare(l.candidateKey, r.candidateKey));
+}
+
 function collectCompression(snapshot: KbGardeningSnapshot, ctx: KbIndex, authoredConcepts: ReadonlySet<FactId>) {
   const { entityById, pageById, visible, isRevoked, resolveRedirect } = ctx;
-  const compressionMinNotes = Math.max(1, Math.floor(snapshot.thresholds?.compressionMinNotes ?? 3));
+  const minNotes = Math.max(1, Math.floor(snapshot.thresholds?.compressionMinNotes ?? 3));
   let excludedCount = 0;
-  const notesByTarget = new Map<string, KbMistakeNoteInput[]>();
+  const eligible: KbMistakeNoteInput[] = [];
   for (const note of indexLatestById(snapshot.mistakeNotes).values()) {
     if (!visible(note) || isRevoked(note.targetId)) { excludedCount += 1; continue; }
     const target = note.targetKind === 'concept' && entityById.get(note.targetId);
     const redirect = target && entityRedirectTarget(target) !== null ? resolveRedirect(note.targetId) : undefined;
     if (redirect && !redirect.allAuthorized) { excludedCount += 1; continue; }
     const targetId = redirect?.resolved.finalId ?? note.targetId;
-    pushMapValue(notesByTarget, `${note.targetKind}:${targetId}`, redirect ? { ...note, targetId } : note);
+    eligible.push(redirect ? { ...note, targetId } : note);
   }
-  const compressionCandidates: KbCompressionCandidate[] = [];
-  for (const [candidateKey, notes] of notesByTarget) {
-    if (notes.length < compressionMinNotes) continue;
-    const sorted = notes.sort((l, r) => compareText(l.id, r.id));
-    const { targetId, targetKind } = sorted[0]!;
+  const candidates = projectCompressionCandidates(eligible, compareText, minNotes).map(group => {
+    const { targetId, targetKind } = group;
     const page = pageById.get(targetId);
     const entity = entityById.get(targetId);
     const pageTitle = page && visible(page) ? page.title : undefined;
     const entityTitle = entity && visible(entity) ? entity.canonicalName : undefined;
-    const hasUserAuthoredPage = authored(page) || (targetKind === 'concept' && authoredConcepts.has(targetId));
-    compressionCandidates.push({
-      candidateKey, targetKind, targetId, targetTitle: sorted[0]!.targetTitle?.trim() || pageTitle || entityTitle || targetId,
-      noteCount: sorted.length, noteIds: sorted.map(n => n.id), noteSummaries: sorted.map(n => n.summary),
-      recommendedArtifact: targetKind === 'concept' && sorted.length >= 5 ? 'decision_tree' : 'emergency_card',
-      hasUserAuthoredPage, sticky: page?.sticky === true || entity?.sticky === true || sorted.some(n => n.sticky === true),
-    });
-  }
-  compressionCandidates.sort((l, r) => r.noteCount - l.noteCount || compareText(l.candidateKey, r.candidateKey));
-
-  return { candidates: compressionCandidates, excludedCount };
+    return {
+      ...group, targetTitle: group.targetTitle?.trim() || pageTitle || entityTitle || targetId,
+      hasUserAuthoredPage: authored(page) || (targetKind === 'concept' && authoredConcepts.has(targetId)),
+      sticky: page?.sticky === true || entity?.sticky === true || group.sticky,
+    };
+  });
+  return { candidates, excludedCount };
 }
 
 type CrystalRef = Omit<KbMistakeSignal['evidence'][number], 'direction'>;

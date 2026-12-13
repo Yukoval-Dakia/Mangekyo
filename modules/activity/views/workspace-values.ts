@@ -1,9 +1,6 @@
-import type { CommandContext, FactId } from '@mangekyo/kernel';
+import type { FactId, ReadContext } from '@mangekyo/kernel';
 import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
-import {
-  WorkspaceInputError, workspaceAttemptTypes, workspaceEntry, workspaceEntryType, workspaceShareableTypes,
-  type WorkspaceEntryBasis, type WorkspaceEntryFields,
-} from './workspace-entry-values.ts';
+import { WorkspaceInputError, workspaceEntry, workspaceEntryType, type WorkspaceEntryBasis } from './workspace-entry-values.ts';
 
 export type LearningOverviewWitness = { readonly id: string; readonly rev: number; readonly type: string; readonly accessEpoch: string };
 export type LearningOverviewFact = LearningOverviewWitness & { readonly value: unknown };
@@ -19,7 +16,7 @@ export type LearningOverview = {
 };
 
 export async function verifyWorkspaceEntryBasis(
-  read: Pick<CommandContext['read'], 'fact'>, id: FactId, basis: readonly WorkspaceEntryBasis[],
+  read: Pick<ReadContext, 'fact'>, id: FactId, basis: readonly WorkspaceEntryBasis[],
 ): Promise<void> {
   const visited = new Set<string>();
   const visiting = new Set<string>([id]);
@@ -38,26 +35,4 @@ export async function verifyWorkspaceEntryBasis(
     visited.add(key);
   }
   for (const witness of basis) await visit(witness);
-}
-
-export async function verifyWorkspaceEntry(
-  ctx: CommandContext, id: FactId, entry: WorkspaceEntryFields, basis: readonly WorkspaceEntryBasis[],
-): Promise<void> {
-  await verifyWorkspaceEntryBasis(ctx.read, id, basis);
-  const sources = new Set(basis.map(w => w.id));
-  let hasAttempt = false;
-  for (const link of entry.links) {
-    if (!sources.has(link)) {
-      throw new WorkspaceInputError('links 中的记录尚未读取。请用 read_workspace 打开要关联的 id，或从本轮新建条目的回执复制 id。');
-    }
-    const fact = await ctx.read.fact(link, { mode: 'following' });
-    if (!workspaceShareableTypes.includes(fact.type)) throw new WorkspaceInputError('这条记录不能作为关联。');
-    if (entry.kind === 'relation' && (fact.type !== workspaceEntryType || workspaceEntry(fact.value).kind !== 'concept')) {
-      throw new WorkspaceInputError('关系两端必须是两个概念。');
-    }
-    hasAttempt ||= workspaceAttemptTypes.includes(fact.type);
-  }
-  if ((entry.kind === 'observation' || entry.kind === 'annotation') && !hasAttempt) {
-    throw new WorkspaceInputError('请在 links 中关联实际读取的原始作答。');
-  }
 }

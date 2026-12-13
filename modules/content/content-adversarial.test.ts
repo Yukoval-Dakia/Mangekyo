@@ -51,8 +51,8 @@ import {
 import { foldArchetypeClusters } from './views/archetype-folding.ts';
 import {
   authoringWitnessType,
-  buildAuthoredTextbookCommands,
-  buildCompanionTextbookRevisionProposal,
+  buildAuthoredTextbookDraft,
+  buildCompanionTextbookRevisionDraft,
   normalizeAuthoringWitness,
   TextbookAuthoringValidationError,
 } from './views/textbook-authoring.ts';
@@ -1213,7 +1213,7 @@ describe('adversarial textbook authoring', () => {
 
   it('deduplicates section bullets, nests pitfall bullets inside callouts and pads table rows', async () => {
     const source = { ...witness('03', { type: 'capture.source', kind: 'material' }), rev: 1 };
-    const built = await buildAuthoredTextbookCommands({
+    const built = await buildAuthoredTextbookDraft({
       requestId: 'adv-1',
       context: { witnesses: [source] },
       draft: {
@@ -1235,7 +1235,7 @@ describe('adversarial textbook authoring', () => {
         ],
       },
     });
-    const page = (built.commands[0]!.input as { page: { blocks: readonly { id: string; body: unknown }[] } }).page;
+    const page = built.page.page;
     const callout = page.blocks.find(b => b.id === 'section-1-callout');
     expect(JSON.stringify(callout?.body)).toContain('重复点');
     expect(JSON.stringify(callout?.body).match(/重复点/g)).toHaveLength(1);
@@ -1247,7 +1247,7 @@ describe('adversarial textbook authoring', () => {
   it('rejects malformed tables, oversized bullets and contradictory draft shapes', async () => {
     const source = { ...witness('04', { type: 'capture.source', kind: 'material' }), rev: 1 };
     const build = (sections: unknown, extra: Record<string, unknown> = {}) =>
-      buildAuthoredTextbookCommands({
+      buildAuthoredTextbookDraft({
         requestId: 'adv-2',
         context: { witnesses: [source] },
         draft: { mode: 'full', title: 't', sections, ...extra } as never,
@@ -1261,7 +1261,7 @@ describe('adversarial textbook authoring', () => {
     await expect(build([{ heading: 'h', kind: 'nonsense', body: 'b' }])).rejects.toThrow('类型无效');
     await expect(build([{ heading: ' ', kind: 'explanation', body: 'b' }])).rejects.toThrow();
     await expect(
-      buildAuthoredTextbookCommands({
+      buildAuthoredTextbookDraft({
         requestId: 'adv-3',
         context: { witnesses: [source] },
         draft: { mode: 'full', title: 't', summary: 's' },
@@ -1271,7 +1271,7 @@ describe('adversarial textbook authoring', () => {
 
   it('keeps unresolvable orphan blocks out of the page instead of corrupting the tree', async () => {
     const source = { ...witness('05', { type: 'capture.source', kind: 'material' }), rev: 1 };
-    const built = await buildAuthoredTextbookCommands({
+    const built = await buildAuthoredTextbookDraft({
       requestId: 'adv-4',
       context: { witnesses: [source] },
       draft: {
@@ -1283,14 +1283,14 @@ describe('adversarial textbook authoring', () => {
         ],
       },
     });
-    const page = (built.commands[0]!.input as { page: { blocks: readonly { id: string }[] } }).page;
+    const page = built.page.page;
     expect(page.blocks.map(b => b.id)).toEqual(['root']);
   });
 
   it('prefers explicitly selected sources in derived_from edges before unselected witnesses', async () => {
     const first = { ...witness('06', { type: 'capture.source', kind: 'material' }), rev: 1 };
     const second = { ...witness('07', { type: 'capture.source', kind: 'material' }), rev: 1 };
-    const built = await buildAuthoredTextbookCommands({
+    const built = await buildAuthoredTextbookDraft({
       requestId: 'adv-5',
       context: { witnesses: [first, second] },
       draft: {
@@ -1300,9 +1300,9 @@ describe('adversarial textbook authoring', () => {
         sections: [{ heading: 'h', kind: 'explanation', body: 'b' }],
       },
     });
-    const edges = built.commands.filter(c => c.type === 'content.createKnowledgeEdge');
+    const { edges } = built;
     expect(edges.length).toBeGreaterThan(0);
-    const firstEdge = edges[0]!.input as { edge: { kind: string; to: { sourceUse: { id: string } } } };
+    const firstEdge = edges[0]!.value as { edge: { kind: string; to: { sourceUse: { id: string } } } };
     expect(firstEdge.edge.kind).toBe('derived_from');
     expect(firstEdge.edge.to.sourceUse.id).toBe(second.id);
   });
@@ -1314,19 +1314,19 @@ describe('adversarial textbook authoring', () => {
       { id: 'child', parentId: 'intro', body: { kind: 'text', text: '子块' } },
       { id: 'outro', parentId: null, body: { kind: 'text', text: '末段' } },
     ];
-    const proposal = await buildCompanionTextbookRevisionProposal(
+    const proposal = await buildCompanionTextbookRevisionDraft(
       { id: pageId, rev: 3 as Revision, blocks },
       { rationale: '补充错因', proposedAddition: '新的补充段落' },
     );
-    expect(proposal.input.edits[0]).toMatchObject({ kind: 'insert_after', afterId: 'outro' });
+    expect(proposal.revision.edits[0]).toMatchObject({ kind: 'insert_after', afterId: 'outro' });
     expect(proposal.blockId).toMatch(/^companion-/);
-    const empty = await buildCompanionTextbookRevisionProposal(
+    const empty = await buildCompanionTextbookRevisionDraft(
       { id: pageId, rev: 1 as Revision, blocks: [] },
       { rationale: '首次补充', proposedAddition: '第一段' },
     );
-    expect(empty.input.edits[0]).toMatchObject({ kind: 'insert' });
+    expect(empty.revision.edits[0]).toMatchObject({ kind: 'insert' });
     await expect(
-      buildCompanionTextbookRevisionProposal(
+      buildCompanionTextbookRevisionDraft(
         { id: pageId, rev: 1 as Revision, blocks },
         { rationale: '空内容', proposedAddition: '   ' },
       ),

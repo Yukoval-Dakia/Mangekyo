@@ -1,10 +1,11 @@
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { learnerId } from '@mangekyo/kernel';
 import type { CanonicalEvidenceSliceV1, EvidenceEventV1, EvidenceEventV2, FactId, Revision, Tick } from '@mangekyo/kernel';
 import { createPythonDeriverHost } from '../../../../executors/python-deriver/host.ts';
 import { isCanonicalEvidenceSlice, isCanonicalEvidenceSliceV2 } from '../../../../executors/python-deriver/schema.ts';
 import { readConceptAttemptEvidence } from '../../../../modules/activity/views/concept-evidence.ts';
-import { buildGraphMasteryBatch, graphMasteryEvaluator } from '../../../../modules/activity/views/graph-mastery-evidence.ts';
+import { buildGraphMasteryBatch } from '../../../../modules/activity/views/graph-mastery-evidence.ts';
+import { masteryEvaluator } from '../mastery-evaluator.ts';
 import { conceptLinksFromSnap } from '@mangekyo/module-content/views/knowledge-edge';
 import { selectionEvidenceRows } from '@mangekyo/module-learner/views/question-selection';
 import { buildCanonicalEvidenceSliceV2, adaptV1SliceToV2, adaptV2SliceToV1, formalItemCriteriaV2 } from '../../../../modules/learner/views/evidence-slice-v2.ts';
@@ -54,16 +55,50 @@ const mastery = async (events: readonly EvidenceEventV1[], anchors: readonly Tex
   const captured: unknown[] = [];
   const evidence = { completeConceptIds: concepts, anchors, slice: { ...base, events, constraints: base.constraints } };
   const evaluator: Parameters<typeof readConceptMastery>[4] = {
-    derive: async (_s: unknown, method: { id: string; version: string }, slice: { events: readonly EvidenceEventV1[] }) => {
+    methodVersion: defaultRetentionMethod,
+    evaluate: async slice => {
       captured.push(JSON.stringify(slice.events));
       const first = slice.events[0];
-      return { method_version: `${method.id}@${method.version}`, state_vector: first ? [{ state: 'known', concept_id: first.concept_ids[0]!, item_novelty: first.item_novelty,
+      return { method_version: defaultRetentionMethod, state_vector: first ? [{ state: 'known', concept_id: first.concept_ids[0]!, item_novelty: first.item_novelty,
         representation: null, context: null, method: null, uncertainty: { kind: 'interval', low: .1, high: .9 }, evidence_refs: slice.events.map(e => ({ ref: e.ref, rev: e.rev })), r_now: .8 }] : [] };
     },
-    reopen: async (_s, witnesses) => witnesses,
+    reopen: async witnesses => witnesses,
   };
   return { view: await readConceptMastery(scope, new Set(concepts), [], evidence, evaluator), captured };
 };
+
+it.each(['graph', 'textbook'] as const)('MAN-212 %s 掌握度在计算前后复验授权，缺证据不计算', async surface => {
+  const host = createPythonDeriverHost();
+  onTestFinished(host.close);
+  const concepts = new Set(['c1', 'c2']);
+  const events = [...concepts].map(ref => ev({ ref, concept_ids: [ref], outcome: 'incorrect' }));
+  const evidence = { slice: { ...base, events }, anchors: events.map(event => anchorFor(event, 'i1')) };
+  const trace: string[] = [];
+  let revoked = false;
+  const evaluator = masteryEvaluator(surface, {
+    derive(method, slice) {
+      trace.push(method);
+      revoked = true;
+      return host.derive(method, slice);
+    },
+  }, async refs => {
+    trace.push('reopen');
+    return refs.map(ref => revoked && ref.id === 'c1' ? { ...ref, accessEpoch: '10' as Tick } : ref);
+  });
+  const empty = await readConceptMastery(scope, concepts, [], null, evaluator);
+  expect(empty.concept('c1').state).toBe('unknown');
+  expect(trace).toEqual([]);
+  const view = await readConceptMastery(scope, concepts, [], evidence, evaluator);
+  expect(trace).toEqual(surface === 'graph'
+    ? ['reopen', 'learner/cognition@6.1', 'reopen']
+    : ['reopen', 'learner/cognition@6.1', 'reopen', 'reopen']);
+  expect(view.concept('c1').state).toBe('unknown');
+  expect(view.concept('c2').state).toBe(surface === 'graph' ? 'fragile' : 'unknown');
+  trace.length = 0;
+  const denied = await readConceptMastery(scope, concepts, [], evidence, evaluator);
+  expect(denied.concept('c2').state).toBe('unknown');
+  expect(trace).toEqual(['reopen', 'reopen']);
+});
 
 it('textbook-mastery: criterion 归因零污染且多 item 乱序逐字节一致', async () => {
   const critEvent = ev({ concept_ids: ['c1', 'c2', 'c3', 'c4'], outcome: 'incorrect', criteria: [crit('c1')] });
@@ -224,7 +259,7 @@ it('生产链路: 4-KC formal assessment 零污染 + selectionEvidenceRows novel
       { ...scope, learner: lr },
       targetIds,
     );
-    const gv = await readConceptMastery({ ...scope, learner: lr }, new Set(targetIds), [], batch, graphMasteryEvaluator({ python: spyHost, reopen: async r => r }));
+    const gv = await readConceptMastery({ ...scope, learner: lr }, new Set(targetIds), [], batch, masteryEvaluator('graph', spyHost, async r => r));
     const sel = selectionEvidenceRows(evRes.attempts);
     const leaked = Boolean(opts?.denyId && (evRes.attempts.some(a => a.conceptId === opts.denyId || a.criteria?.some(c => c.kc_links.some(l => l.kc_id === opts.denyId))) || JSON.stringify(sel.events).includes(opts.denyId)));
     return { sawSql, attempts: evRes.attempts.length, leaked, splitWeight, states: [k1, k2, k3, k4].map(k => gv.concept(k).state), rows: evRes.attempts };

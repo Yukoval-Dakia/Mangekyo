@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
-  commandId, factId, listFactIds, listFactsStatus, listLiveFactRows, patchEffectResult, readCurrentFactValues,
+  commandId, factId, listFactIds, listFactsStatus, listLiveFactRows, patchEffectResult,
   readEffectReceipt, readFactRevHistory, readFactsWithRevs, recordCompletedEffect, stableId,
   type CommandHooks, type Db, type DurableJobHandler, type LoadedModule,
   type FactId, type Json, type ReadTransaction, type Revision,
@@ -10,17 +10,20 @@ import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import {
   buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill, type OnboardingExam, type OnboardingPlan,
 } from '@mangekyo/teaching/skills/onboarding-skill';
-import { configureResearch, researchPurpose, restoreResearchSettingsCommand } from '@mangekyo/module-companion/views/research';
-import { declarePreferenceCommand } from '@mangekyo/module-learner/views/preference-values';
+import {
+  configureResearch, researchPurpose, researchSettingsType, restoreResearchSettingsCommand,
+} from '@mangekyo/module-companion/views/research';
+import { declarePreferenceCommand, learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';
-import { setStudyGoal } from '@mangekyo/module-plan/views/goal-values';
-import { planRule, undoOnboardingCommand } from '@mangekyo/module-plan/views/rules';
+import goal from '@mangekyo/module-plan/facts/goal';
+import rule from '@mangekyo/module-plan/facts/rule';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { clientRequest, RequestError } from './endpoint-kit.ts';
 import { parseRequest, purpose, researchSettingsId, studioHost } from './identity.ts';
 import { loadSettings, syncWorkspaceRouteAuthorization, type ProviderSettings } from './settings.ts';
 
-type ManifestEntry = { factId: string; type: string; priorRev: number; priorRetracted?: boolean };
+type ManifestEntry = { factId: FactId; type: string; priorRev: number; priorRetracted?: boolean };
 type Options = {
   hooks?: CommandHooks;
   loadProvider?: () => Promise<ProviderSettings>;
@@ -28,30 +31,23 @@ type Options = {
   authorizeModel?: () => Promise<void>;
 };
 
-async function readFactState(tx: ReadTransaction, id: string, rev?: number) {
-  const [fact] = await readFactsWithRevs(tx, { ids: [id], includeRetracted: true, includeTombstoned: true, limit: 1 });
-  if (!fact) return undefined;
-  const [revision] = await readFactRevHistory(tx, {
-    factIds: [id], ...(rev !== undefined ? { rev } : { kind: 'value' }), order: 'rev_desc', limit: 1,
-  });
-  return { currentRev: fact.currentRev, sticky: fact.sticky, retractedRev: fact.retractedRev, revision };
-}
+const undoOnboardingCommand = 'plan.undoOnboardingWorkspace';
 
 async function undoItems(tx: ReadTransaction, manifest: ManifestEntry[]) {
   const items: { id: FactId; expectedRev: number; data?: Json; purpose?: readonly string[]; sticky?: boolean }[] = [];
+  const states = await listFactsStatus(tx, manifest.map(entry => entry.factId));
+  const byId = new Map(states.map(row => [row.id, row]));
   for (const entry of manifest.toReversed()) {
-    const retract = entry.priorRev === 0 || entry.priorRetracted;
-    const current = await readFactState(tx, entry.factId, retract ? undefined : entry.priorRev);
+    const current = byId.get(entry.factId);
     if (!current) continue;
-    const { currentRev: expectedRev, retractedRev, revision } = current;
-    if (retract) {
-      if (retractedRev === null) items.push({ id: factId(entry.factId), expectedRev });
-    } else if (revision && revision.sticky !== null) {
-      items.push({
-        id: factId(entry.factId), expectedRev, data: (revision.data ?? null) as Json,
-        purpose: revision.purpose, sticky: revision.sticky,
-      });
+    const { id, currentRev: expectedRev, retractedRev } = current;
+    if (entry.priorRev === 0 || entry.priorRetracted) {
+      if (retractedRev === null) items.push({ id, expectedRev });
+      continue;
     }
+    const [revision] = await readFactRevHistory(tx, { factIds: [id], rev: entry.priorRev });
+    if (revision && revision.sticky !== null)
+      items.push({ id, expectedRev, data: (revision.data ?? null) as Json, purpose: revision.purpose, sticky: revision.sticky });
   }
   return items;
 }
@@ -61,7 +57,7 @@ function examRule(exam: OnboardingExam, disciplines: OnboardingPlan['disciplines
   const scope = subjects.length ? subjects : disciplines.map(d => d.title);
   const base = scope.length ? Math.floor(100 / scope.length) : 0;
   const weights = scope.map((topic, i) => ({ topic, weight: i === scope.length - 1 ? 100 - base * i : base }));
-  return planRule({ kind: 'exam', date: exam.date, title: exam.title, scope, weights });
+  return { kind: 'exam', date: exam.date, title: exam.title, scope, weights };
 }
 
 const use = (id: FactId, rev?: Revision) => ({ id, rev: rev ?? (1 as Revision), accessEpoch: '0' });
@@ -137,8 +133,8 @@ export function openOnboarding(
   const moduleList = [modules.plan, modules.content, modules.companion, ...(modules.learner ? [modules.learner] : [])];
   const send = host.boundHandler(moduleList, hooks);
   const onboardingUndoFacts = [
-    'content.asset', 'content.knowledgeName', 'content.knowledgeEdge', 'content.disciplineContext',
-    'content.questionMetaDraft', 'content.questionState', 'learner.preference', 'companion.researchSettings',
+    assetType, 'content.knowledgeName', 'content.knowledgeEdge', 'content.disciplineContext',
+    'content.questionMetaDraft', 'content.questionState', learnerPreferenceType, researchSettingsType,
   ];
   const onboardingUndoWrites = { [undoOnboardingCommand]: { retract: onboardingUndoFacts, restore: onboardingUndoFacts } };
   const loadProvider = options.loadProvider ?? (() => loadSettings('onboarding'));
@@ -208,18 +204,19 @@ export function openOnboarding(
         },
       }, 'content.knowledgeEdge');
     const writeSchedule = async () => {
-      const saveRule = (key: string, suffix: string, data: Json) =>
-        write('plan.saveRule', key, { id: mkId('rule', suffix), expectedRev: null, data }, 'plan.rule', 'storage');
+      const saveRule = (key: string, data: Json, suffix = key) =>
+        write('plan.saveRule', key, { id: mkId('rule', suffix), expectedRev: null, data: rule.schema.parse(data) }, rule.type, 'storage');
 
       const goalId = mkId('goal');
-      await write(setStudyGoal, 'goal', { id: goalId, data: { text: plan.goalText, status: 'active' } }, 'activity.studyGoal', 'storage');
-      if (plan.campaign !== 'steady') await saveRule('r0', '0', planRule({ kind: 'campaign', campaign: plan.campaign }));
-      await saveRule('r1', '1', planRule({ kind: 'daily_budget', minutes: plan.dailyMinutes }));
+      const data = goal.schema.parse({ text: plan.goalText, status: 'active' });
+      await write('activity.setStudyGoal', 'goal', { id: goalId, data }, goal.type, 'storage');
+      if (plan.campaign !== 'steady') await saveRule('r0', { kind: 'campaign', campaign: plan.campaign }, '0');
+      await saveRule('r1', { kind: 'daily_budget', minutes: plan.dailyMinutes }, '1');
       for (const [i, exam] of (plan.exams ?? []).entries()) {
-        await saveRule(`exam:${i}`, `exam:${i}`, examRule(exam, plan.disciplines));
+        await saveRule(`exam:${i}`, examRule(exam, plan.disciplines));
       }
       for (const wd of plan.restWeekdays ?? []) {
-        await saveRule(`rest:${wd}`, `rest:${wd}`, planRule({ kind: 'rest_weekday', weekday: wd }));
+        await saveRule(`rest:${wd}`, { kind: 'rest_weekday', weekday: wd });
       }
       return goalId;
     };
@@ -246,7 +243,7 @@ export function openOnboarding(
       }
       const restored = await host.lockedTx(async tx => {
         const [existing] = await listFactsStatus(tx, [id]);
-        const name = await readFactState(tx, nameId);
+        const [name] = await readFactsWithRevs(tx, { ids: [nameId], includeRetracted: true, includeTombstoned: true });
         if (!name || name.retractedRev === null) return null;
         const handle = host.commandHandler([modules.content], hooks, tx);
         const receipt = await host.runCommand(handle, {
@@ -268,7 +265,7 @@ export function openOnboarding(
     const writeStarterQuestions = async () => {
       for (const [i, q] of plan.starterQuestions.entries()) {
         const id = mkId('q', q.key || String(i));
-        const qu = await write('content.saveQuestion', `q:${i}`, { id, purpose, asset: starterQuestion(q, concepts) }, 'content.asset');
+        const qu = await write('content.saveQuestion', `q:${i}`, { id, purpose, asset: starterQuestion(q, concepts) }, assetType);
         for (const ck of q.conceptKeys) {
           const cu = concepts.get(ck);
           if (cu)
@@ -281,17 +278,18 @@ export function openOnboarding(
         await write(declarePreferenceCommand, 'pref:memo', {
           id: mkId('pref', 'memo'), data: { text: plan.companionMemo.trim(), tags: ['onboarding'], scope: {} },
           teach: true, research: true,
-        }, 'learner.preference');
+        }, learnerPreferenceType);
       }
       const [researchStatus] = await host.snapshot(tx => listFactsStatus(tx, [researchSettingsId]));
       if (!researchStatus) {
         await write(configureResearch, 'research', { id: researchSettingsId, revision: 0, enabled: true },
-          'companion.researchSettings', researchPurpose).catch(() => {});
+          researchSettingsType, researchPurpose).catch(() => {});
       } else if (researchStatus.retractedRev !== null) {
         const priorRev = await host.lockedTx(async tx => {
-          const cur = await readFactState(tx, researchSettingsId);
+          const [cur] = await listFactsStatus(tx, [researchSettingsId]);
           if (!cur || cur.retractedRev === null) return null;
-          const prior = cur.revision?.data;
+          const [revision] = await readFactRevHistory(tx, { factIds: [researchSettingsId], kind: 'value', order: 'rev_desc', limit: 1 });
+          const prior = revision?.data;
           const data: Json = prior && typeof prior === 'object' && !Array.isArray(prior)
             ? { ...(prior as Record<string, Json>), enabled: true }
             : { enabled: true, coordinatorRef: randomUUID() };
@@ -302,7 +300,7 @@ export function openOnboarding(
           });
           return cur.currentRev;
         });
-        if (priorRev !== null) track({ factId: researchSettingsId, type: 'companion.researchSettings', priorRev, priorRetracted: true });
+        if (priorRev !== null) track({ factId: researchSettingsId, type: researchSettingsType, priorRev, priorRetracted: true });
       }
     };
 
@@ -333,21 +331,20 @@ export function openOnboarding(
     status: async () => {
       const [counts, provider] = await Promise.all([
         host.snapshot(async tx => {
-          const [assets, goalIds, examIds, memoryIds] = await Promise.all([
-            listLiveFactRows(tx, { types: ['content.asset'], purpose: 'storage', order: 'id' }),
-            listFactIds(tx, { types: ['activity.studyGoal'], purpose: 'storage', order: 'changed_desc' }),
-            listFactIds(tx, { types: ['plan.rule'], purpose: 'storage', jsonField: ['kind', 'exam'] }),
-            listFactIds(tx, { types: ['learner.preference', 'companion.claim'], purpose, limit: 500 }),
+          const [assets, goals, examIds, memoryIds] = await Promise.all([
+            listLiveFactRows(tx, { types: [assetType], purpose: 'storage', order: 'id' }),
+            listLiveFactRows(tx, { types: [goal.type], purpose: 'storage', order: 'changed_desc' }),
+            listFactIds(tx, { types: [rule.type], purpose: 'storage', jsonField: ['kind', 'exam'] }),
+            listFactIds(tx, { types: [learnerPreferenceType, 'companion.claim'], purpose, limit: 500 }),
           ]);
-          const [latestGoal] = await readCurrentFactValues(tx, goalIds.slice(0, 1));
           const byKind = { discipline: 0, concept: 0, question: 0 };
           for (const { data: value } of assets) {
             const k = (value as { kind?: unknown } | null)?.kind;
             if (k === 'discipline' || k === 'concept' || k === 'question') byKind[k] += 1;
           }
-          const goalText = (latestGoal?.value as { text?: unknown } | null)?.text;
+          const goalText = (goals[0]?.data as { text?: unknown } | null)?.text;
           return {
-            goals: goalIds.length,
+            goals: goals.length,
             memories: memoryIds.length,
             disciplines: byKind.discipline,
             concepts: byKind.concept,
@@ -443,7 +440,8 @@ export function openOnboarding(
         const row = await readEffectReceipt(tx, { ownerKind: 'session', ownerId, stepKey: 'onboarding-undo', label: 'onboarding-undo' });
         const result = row?.result as { manifest: ManifestEntry[]; undoneAtMs: number | null; expiresAtMs?: number } | undefined;
         if (!result) throw new RequestError(404, '未找到可撤回的初始化记录。');
-        if (result.undoneAtMs !== null) return { ok: true as const, status: 'undone' as const, revertedCount: result.manifest.length };
+        const receipt = { ok: true, status: 'undone', revertedCount: result.manifest.length } as const;
+        if (result.undoneAtMs !== null) return receipt;
         if (result.expiresAtMs !== undefined && now().getTime() > Number(result.expiresAtMs))
           throw new RequestError(409, '撤回时限（10 秒）已过，请在图谱或「我」页面中调整。', 'undo_expired');
         const undoCmdId = commandId(stableId('ob-undo', undoToken));
@@ -455,7 +453,7 @@ export function openOnboarding(
           });
         }
         await patchEffectResult(tx, { ownerKind: 'session', ownerId, stepKey: 'onboarding-undo' }, { undoneAtMs: now().getTime() });
-        return { ok: true as const, status: 'undone' as const, revertedCount: result.manifest.length };
+        return receipt;
       });
     },
   };

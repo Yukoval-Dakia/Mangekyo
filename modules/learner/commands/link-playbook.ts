@@ -1,11 +1,8 @@
 import { defineCommand, factId, type FactWrite, type Revision } from '@mangekyo/kernel';
+import { withPlaybookExpiry } from '../facts/playbook/values.ts';
 import { integer, record, text } from '../views/memory-evidence.ts';
-import { mergePlaybooks, openReflection, playbook, playbookType, playbookValidUntil, protectedPlaybook } from '../views/playbook.ts';
-
-function validUntilMirror(data: ReturnType<typeof playbook>) {
-  const validUntil = playbookValidUntil(data);
-  return validUntil === undefined ? data : { ...data, valid_until: validUntil };
-}
+import { mergePlaybooks } from './playbook/transitions.ts';
+import { openReflection, playbook, playbookType, protectedPlaybook } from '../views/playbook.ts';
 
 // Link-Before-Create write path. The similarity scan itself is a read-side
 // concern of the runtime/skill (pgvector cosine over C4 retrieval embeddings);
@@ -38,13 +35,11 @@ export default defineCommand({
     await openReflection(ctx.read, incoming);
     const writes: FactWrite[] = [];
     if (mode === 'merge') {
-      if (existing.polarity !== incoming.polarity) throw new Error('异极经验不能原地合并。');
-      if (incoming.version !== 1) throw new Error('合入的新经验须为初版。');
       const merged = mergePlaybooks(existing, incoming);
       const { teaching } = await openReflection(ctx.read, merged);
       if (!teaching && (target.purpose.includes('teaching') || target.purpose.includes('all')))
         throw new Error('合并依据不允许教学。');
-      writes.push({ kind: 'revise', id: targetId, expectedRev: targetRev, data: validUntilMirror(merged) });
+      writes.push({ kind: 'revise', id: targetId, expectedRev: targetRev, data: withPlaybookExpiry(merged) });
       return writes;
     }
     if (existing.polarity === incoming.polarity) throw new Error('同极经验应走原地合并。');
@@ -59,12 +54,15 @@ export default defineCommand({
       },
     };
     if (!preserveTarget && !protectedPlaybook(existing))
-      writes.push({ kind: 'revise', id: targetId, expectedRev: targetRev, data: validUntilMirror(disputed) });
+      writes.push({ kind: 'revise', id: targetId, expectedRev: targetRev, data: withPlaybookExpiry(disputed) });
     if (incoming.version !== 1) throw new Error('新建经验须为初版。');
     const { teaching } = await openReflection(ctx.read, incoming);
     writes.push({
-      kind: 'create', id: newId, factType: playbookType, data: validUntilMirror({ ...incoming, status: protectedPlaybook(incoming) ? incoming.status : 'disputed',
-        dedup_meta: { ...incoming.dedup_meta, conflictsWith: [...incoming.dedup_meta.conflictsWith, targetId] } }),
+      kind: 'create', id: newId, factType: playbookType,
+      data: withPlaybookExpiry({
+        ...incoming, status: protectedPlaybook(incoming) ? incoming.status : 'disputed',
+        dedup_meta: { ...incoming.dedup_meta, conflictsWith: [...incoming.dedup_meta.conflictsWith, targetId] },
+      }),
       purpose: ['storage', 'background-research', ...(teaching ? ['teaching'] : [])],
     });
     return writes;

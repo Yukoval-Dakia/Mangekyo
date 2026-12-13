@@ -1,8 +1,10 @@
 import { checkQuestionTeachingSources, formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
-import { parseCodeTestSuiteRule } from '@mangekyo/module-content/views/code-sandbox-contract';
+import { publicSandboxCriterion } from '@mangekyo/module-activity/views/code-sandbox-assessment';
 import {
   alignWorkbookAppealGradePurpose, readWorkbookAppealGrade, workbookAppealGradeId, workbookAppealGradePurposes,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import appealFact from '@mangekyo/module-learner/facts/workbook-grade-appeal';
+import evaluationFact from '@mangekyo/module-learner/facts/workbook-self-evaluation';
 import * as rev from '@mangekyo/module-learner/views/workbook-review-values';
 import * as revEval from '@mangekyo/module-learner/views/workbook-appeal-evaluation';
 import { assessWithAgent } from '@mangekyo/teaching/skills/assessment-skill';
@@ -11,7 +13,7 @@ import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import type { HostCommandInput } from '../core/learner-host.ts';
 import { runEffect } from '@mangekyo/kernel/host-api';
 import type { AssessmentResult } from '@mangekyo/module-activity/views/assessment-values';
-import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from '@mangekyo/module-activity/views/code-sandbox-assessment';
+import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from './workbook-code-sandbox.ts';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import {
   evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion,
@@ -37,7 +39,7 @@ const revisionPending = '作答版本已变化，原申诉待复核。';
 const unavailableMessage = '作答或原题当前不可读取。';
 type TeachingBasis = { facts: k.FactSnapshot[]; manifest: k.Manifest; verify: (tx: k.ReadTransaction) => Promise<void> };
 type Evaluation = { verdict: WorkbookAssessmentVerdict; score?: { earned: number; maximum: number }; feedback: string; model: string };
-type Appeal = ReturnType<typeof revEval.workbookGradeAppeal>;
+type Appeal = ReturnType<typeof appealFact.schema.parse>;
 
 const evidenceText = (outcomes: AssessmentResult['outcomes']) =>
   outcomes
@@ -82,7 +84,7 @@ export function openWorkbookAppealHost(
   async function requireAppeal(read: FactReader, id: k.FactId) {
     const fact = await optionalFact(read, id);
     if (!fact || fact.type !== rev.workbookGradeAppealType) return fail(404, '找不到该题的申诉。');
-    return { fact, appeal: revEval.workbookGradeAppeal(fact.value) };
+    return { fact, appeal: appealFact.schema.parse(fact.value) };
   }
 
   async function loadItem(read: FactReader, target: rev.WorkbookReviewTarget) {
@@ -236,7 +238,7 @@ export function openWorkbookAppealHost(
       for (const criterion of rule.criteria)
         outcomes.push(
           isSandbox && isCodeTestSuiteCriterion(criterion)
-            ? await evaluateCodeSandboxCriterion(rule, criterion, submission, options.runCodeSandbox!)
+            ? await evaluateCodeSandboxCriterion(rule, criterion, submission, options.runCodeSandbox)
             : evaluateBankCriterion(rule, criterion, submission),
         );
       const score = scoredFormalOutcome(attempt.paper, question.id, outcomes);
@@ -471,7 +473,7 @@ export function openWorkbookAppealHost(
         appeal.priorAssessmentSnapshot.assessmentId,
       );
       const resolved = await read.fact(id, { mode: 'following' });
-      return appealView(resolved, revEval.workbookGradeAppeal(resolved.value), item.attemptRef.rev);
+      return appealView(resolved, appealFact.schema.parse(resolved.value), item.attemptRef.rev);
     });
   }
   return {
@@ -491,10 +493,10 @@ export function openWorkbookAppealHost(
         await read.preloadFollowing(targets.flatMap(({ selfId, appealId }) => [selfId, appealId]));
         for (const { target, selfId, appealId } of targets) {
           const self = await optionalFact(read, selfId);
-          if (self?.type === rev.workbookSelfEvaluationType) selfEvaluations.push([target.itemId, rev.workbookSelfEvaluation(self.value)]);
+          if (self?.type === rev.workbookSelfEvaluationType) selfEvaluations.push([target.itemId, evaluationFact.schema.parse(self.value)]);
           const fact = await optionalFact(read, appealId);
           if (fact?.type === rev.workbookGradeAppealType) {
-            const appeal = revEval.workbookGradeAppeal(fact.value);
+            const appeal = appealFact.schema.parse(fact.value);
             appeals.push([
               target.itemId,
               appealView(fact, appeal, attemptRef.rev, undefined, await appealApplies(read, appeal, target, attemptRef)),
@@ -512,8 +514,10 @@ export function openWorkbookAppealHost(
       action: 'self' | 'appeal',
     ) => {
       const raw = { ...body, paperId, attemptId };
-      const input = hc.parseRequest(() => (action === 'self' ? rev.selfEvaluationInput(raw) : rev.appealInput(raw)), '复查请求无效。');
       const type = action === 'self' ? rev.saveWorkbookSelfEvaluation : rev.submitWorkbookAppeal;
+      const module = options.learnerModule ?? await hc.studioModule('learner');
+      const { schema } = hc.loadedCommandSchema(module, type);
+      const input = hc.parseRequest(() => schema.parse(raw), '复查请求无效。') as rev.WorkbookReviewTarget & { reason?: string };
       const id = rev.workbookReviewId(action === 'self' ? rev.workbookSelfEvaluationType : rev.workbookGradeAppealType, input);
       if (action === 'appeal' && body.evaluateNow !== undefined && typeof body.evaluateNow !== 'boolean') fail(400, '复核选项无效。');
       const saved = await host.lockedTx(async tx => {
@@ -531,12 +535,12 @@ export function openWorkbookAppealHost(
           throw error;
         }
         const fact = await read.fact(id, { mode: 'following' });
-        if (action === 'self') return rev.workbookSelfEvaluation(fact.value);
-        const appeal = revEval.workbookGradeAppeal(fact.value);
+        if (action === 'self') return evaluationFact.schema.parse(fact.value);
+        const appeal = appealFact.schema.parse(fact.value);
         if ('reason' in input && appeal.reason !== input.reason) return fail(409, '这题的申诉理由已留档。');
         return appealView(fact, appeal, item.attemptRef.rev, undefined, await appealApplies(read, appeal, input, item.attemptRef));
       });
-      return 'reason' in input && body.evaluateNow !== false ? reevaluate(input, watermark, input.reason) : saved;
+      return input.reason !== undefined && body.evaluateNow !== false ? reevaluate(input, watermark, input.reason) : saved;
     },
     reevaluate: (paperId: string, attemptId: string, itemId: string, watermark: string) =>
       reevaluate(
@@ -556,13 +560,13 @@ export function openWorkbookAppealHost(
         if (!paper.assessmentRelease || !rule || !criterion) return fail(404, '该题未配置代码测试套件。');
         return { rev: fact.ref.rev, release: paper.assessmentRelease, rule, criterion };
       });
-      const suite = parseCodeTestSuiteRule(opened.criterion);
-      const publicCases = suite.cases.filter(c => c.hidden !== true);
-      if (!publicCases.length) return { available: true, publicCaseCount: 0, message: '本题暂无公开样例，交卷后将在沙箱自动评测。' };
+      const publicCriterion = publicSandboxCriterion(opened.criterion);
+      const publicCaseCount = publicCriterion.parameters.cases.length;
+      if (!publicCaseCount) return { available: true, publicCaseCount, message: '本题暂无公开样例，交卷后将在沙箱自动评测。' };
       if (!options.runCodeSandbox) {
         return {
           available: false,
-          publicCaseCount: publicCases.length,
+          publicCaseCount,
           message: '当前未配置隔离代码沙箱执行器，暂无法在交卷前试跑公开样例。',
         };
       }
@@ -570,7 +574,6 @@ export function openWorkbookAppealHost(
         () => frozenWorkbookSubmission(opened.release, { id: pid, rev: opened.rev }, { [itemId]: answer }),
         '代码作答格式无效。',
       );
-      const publicCriterion = { ...opened.criterion, parameters: { ...suite, cases: publicCases } };
       const outcome = await evaluateCodeSandboxCriterion(
         { ...opened.rule, criteria: [publicCriterion] },
         publicCriterion,
@@ -580,7 +583,7 @@ export function openWorkbookAppealHost(
       const message = 'feedback' in outcome && outcome.feedback ? outcome.feedback : 'reason' in outcome ? outcome.reason : undefined;
       return {
         available: true,
-        publicCaseCount: publicCases.length,
+        publicCaseCount,
         ...('sandboxResult' in outcome && outcome.sandboxResult ? { sandboxResult: outcome.sandboxResult } : {}),
         ...(message ? { message } : {}),
       };

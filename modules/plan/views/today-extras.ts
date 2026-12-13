@@ -13,7 +13,7 @@ import {
 } from './school-copilot.ts';
 import type { SchoolPulseResult } from './school-pulse.ts';
 import { summarizeTodayC5Signals, type TodayC5Signals, type TodayC5Summary } from './today-c5-signals.ts';
-import type { TodayInput } from './today.ts';
+import type { PlanCandidate, TodayInput } from './today.ts';
 import { planTomorrowWarmup, tomorrowWarmupDay, type TomorrowWarmup } from './tomorrow-warmup.ts';
 import { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from './triage-policy.ts';
 import { asRecord, dayDistance, localDay } from './validation.ts';
@@ -119,17 +119,11 @@ export function collectTrackCompletionFromFact(
   return undefined;
 }
 
+type ScheduledItem = Pick<PlanCandidate, 'id' | 'title' | 'topic' | 'state' | 'refused'> & Parameters<typeof candidateTrackFor>[0];
+
 export function projectTodayTrackAllocation(
   recipe: SubjectTrackRecipe,
-  scheduled: readonly {
-    readonly id: string;
-    readonly title: string;
-    readonly topic: string;
-    readonly kind: string;
-    readonly minutes: number;
-    readonly state?: 'in-progress' | 'completed';
-    readonly refused?: boolean;
-  }[],
+  scheduled: readonly Readonly<ScheduledItem>[],
   effectiveBudgetMinutes?: number,
 ): TodayAsymmetricAllocationSummary {
   const budget = Math.min(recipe.totalBudgetMinutes, effectiveBudgetMinutes ?? recipe.totalBudgetMinutes);
@@ -166,11 +160,10 @@ export function resolveTodayHostView(
       ? { ...(bucket !== undefined ? { bucket } : {}), inputMode: settings.mode === 'one-hand' ? ('one_hand' as const) : ('any' as const) }
       : undefined;
   const today = settings.day ?? isoDayAt(settings.now, timeZone);
-  const lockedActivityIds = rules
-    .filter((r): r is Extract<PlanRule, { kind: 'lock' }> => r.kind === 'lock' && !r.warmup && r.date === today)
-    .map(r => r.activityId);
+  const lockedActivityIds: string[] = [];
   const deferredIds = new Set<string>();
   for (const r of rules) {
+    if (r.kind === 'lock' && !r.warmup && r.date === today) lockedActivityIds.push(r.activityId);
     if ((r.kind === 'defer' && today !== undefined && today < r.until) || (r.kind === 'replace' && r.date === today)) {
       deferredIds.add(r.activityId);
       deferredIds.add(r.activityId.replace(/@\d+$/, ''));

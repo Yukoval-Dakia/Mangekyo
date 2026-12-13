@@ -89,6 +89,33 @@ export function collectFunctionComplexity(sourceText, fileName) {
   return functions;
 }
 
+// A move out of views still counts towards the same module's production code.
+// Subtract the entry point of each function so extracting helpers cannot hide branches.
+export function ownershipSummary(lines, functions) {
+  const empty = () => ({ files: 0, lines: 0, functions: 0, branches: 0, maximum: 0, atLeast30: 0 });
+  const result = { host: empty(), views: empty(), otherModuleCode: empty() };
+  const owners = new Map();
+  for (const [file, count] of lines) {
+    if (!SOURCE_PATTERN.test(file) || TEST_OR_GENERATED_PATTERN.test(file)) continue;
+    const owner = file.startsWith('runtime/host/') ? result.host
+      : /^modules\/[^/]+\/views\//.test(file) ? result.views
+      : file.startsWith('modules/') ? result.otherModuleCode : undefined;
+    if (!owner) continue;
+    owner.files++;
+    owner.lines += count;
+    owners.set(file, owner);
+  }
+  for (const { file, complexity } of functions) {
+    const owner = owners.get(file);
+    if (!owner) continue;
+    owner.functions++;
+    owner.branches += complexity - 1;
+    owner.maximum = Math.max(owner.maximum, complexity);
+    if (complexity >= 30) owner.atLeast30++;
+  }
+  return result;
+}
+
 export function bucketByComplexity(functions) {
   const buckets = { '<=5': 0, '6-10': 0, '11-19': 0, '20-29': 0, '30+': 0 };
   for (const fn of functions) {
@@ -202,7 +229,7 @@ export async function buildHotspotReport(root, { since, days = 30, top = DEFAULT
     } catch {
       continue;
     }
-    lineCounts.set(file, text.split('\n').length);
+    lineCounts.set(file, text ? text.split('\n').length - Number(text.endsWith('\n')) : 0);
     functions.push(...collectFunctionComplexity(text, file));
   }
 
@@ -217,6 +244,7 @@ export async function buildHotspotReport(root, { since, days = 30, top = DEFAULT
     sourceFiles: sourceFiles.length,
     functions: functions.length,
     complexityDistribution: bucketByComplexity(functions),
+    ownership: ownershipSummary(lineCounts, functions),
     crossConfirmed: confirmed.map(fn => ({
       file: fn.file,
       line: fn.line,
@@ -287,6 +315,9 @@ function printReport(report) {
   const out = console.log;
   out(`hotspot-report: ${report.commits} commits / ${report.sourceFiles} source files / ${report.functions} functions, last ${report.windowDays}d`);
   out(`  own-complexity distribution: ${JSON.stringify(report.complexityDistribution)}`);
+  for (const [name, row] of Object.entries(report.ownership)) {
+    out(`  ${name}: ${row.lines} lines, ${row.functions} functions, ${row.branches} branches, max ${row.maximum}, 30+ ${row.atLeast30}`);
+  }
   out('');
   out(`  cross-confirmed (top-complexity function in a top-hotspot file): ${report.crossConfirmed.length}`);
   for (const fn of report.crossConfirmed) {

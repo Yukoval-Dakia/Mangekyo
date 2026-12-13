@@ -1,19 +1,17 @@
-import { classifyKernelError, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
+import type { FactId, FactSnapshot, Json, ReadContext, Revision } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQuestionAssessment, parseTextbookBasis, questionAsset, type AssetReadContext } from './asset-contract.ts';
 import { contentStableId, normalizeKnowledgeName } from './knowledge-entity.ts';
-import { choice, compact, fields, hasPurpose, isPlainObject, list, nonNegInt, opt, pageId, parseWireRef, record, revision, text } from './parse.ts';
+import { fields, hasPurpose, isPlainObject, pageId, parseWireRef, record, revision } from './parse.ts';
 import { parseQuestionMetadata } from './question-authoring.ts';
 import { pinQuestionHintSource } from './question-meta-source.ts';
 import { independentQuestionExecutions, type QuestionExecution } from './question-effects.ts';
-import { arithmeticPractice as parseArithmeticPractice } from './arithmetic-practice.ts';
+import { parseQuestionState } from '../facts/question/state.ts';
 
 export const questionStateType = 'content.questionState';
 export const questionMetaType = 'overlay.question_meta';
 export const questionVerificationType = 'content.questionVerification';
 export const questionVerificationMethodVersion = '4';
 export const questionMetaDraftType = 'content.questionMetaDraft';
-
-const dispositionActions = ['resume', 'stop', 'withdraw', 'recheck'] as const;
 
 export const questionKey = ({ id, rev }: { id: string; rev: number }) => `${id}:${rev}`;
 export const questionVerificationKey = (input: { id: string; rev: number; recheck?: number }) =>
@@ -33,27 +31,6 @@ export function matchesQuestionVerificationSlot(
     i.kind === 'fact' && i.mode === 'following' && i.id === basis.id && i.rev === basis.rev && i.accessEpoch === basis.accessEpoch));
 }
 
-export function parseSetQuestionTeachingInput(id: string, raw: Record<string, unknown> | undefined) {
-  const { requestId, expectedRev, allowed, includeSourceMaterial } = raw ?? {};
-  if (typeof requestId !== 'string' || !requestId.trim() || typeof expectedRev !== 'number' || !Number.isSafeInteger(expectedRev) ||
-      expectedRev < 1 || typeof allowed !== 'boolean' || (includeSourceMaterial !== undefined && typeof includeSourceMaterial !== 'boolean')) {
-    throw new Error('题库教学授权请求无效。');
-  }
-  return { questionId: pageId(id), requestId, expectedRev, allowed, includeSourceMaterial };
-}
-
-export function classifySetQuestionTeachingError(
-  error: unknown, flags?: { readonly notFound?: boolean; readonly deniedReason?: string | undefined },
-): { readonly status: 404 | 409; readonly message: string } | null {
-  const { kind, reason } = classifyKernelError(error);
-  const deniedReason = flags?.deniedReason ?? (kind === 'denied' ? reason : undefined);
-  const msg = error instanceof Error ? error.message : '';
-  if (flags?.notFound || kind === 'not_found' || (deniedReason !== undefined && deniedReason !== 'purpose')) return { status: 404, message: '找不到这道题。' };
-  if (deniedReason === 'purpose' || msg === '题目来源未授权教学用途或依据已变化。') return { status: 409, message: '题目来源未授权教学用途，请先开放对应来源材料的教学权限。' };
-  if (kind === 'revision_conflict' || msg === '题目基版已变化。') return { status: 409, message: '题目基版已变化，请刷新后再试。' };
-  return kind === 'duplicate_command' ? { status: 409, message: '同一个请求标识已经用于不同的教学授权。' } : null;
-}
-
 export function parseQuestionVerificationKey(key: string) {
   const [rawId, rawRev, rawRecheck] = key.split(':');
   try {
@@ -61,28 +38,6 @@ export function parseQuestionVerificationKey(key: string) {
     if (Number.isSafeInteger(version.recheck) && version.recheck >= 0 && questionVerificationKey(version) === key) return version;
   } catch { /* invalid coordinate */ }
   return undefined;
-}
-
-export function parseQuestionDisposition(input: unknown) {
-  const value = record(input);
-  fields(value, 'action', 'scope', 'reason');
-  const [action, scope, reason] = [choice(value.action, dispositionActions, '题目处置方式'), text(value.scope, '影响用途'), text(value.reason, '处置原因')];
-  if (scope.length > 160 || (action === 'withdraw' && scope !== 'all')) throw new Error('题目处置范围无效。');
-  if (reason.length > 2000) throw new Error('题目处置原因过长。');
-  return { action, scope, reason } as const;
-}
-
-export function parseQuestionState(input: unknown) {
-  const value = record(input);
-  fields(value, 'questionId', 'restrictions', 'last', 'recheck', 'arithmeticPractice');
-  const restrictions = list(value.restrictions).map(parseQuestionDisposition);
-  if (restrictions.length > 32 || new Set(restrictions.map(entry => entry.scope)).size !== restrictions.length ||
-      restrictions.some(entry => entry.action !== 'stop' && entry.action !== 'withdraw')) throw new Error('题目停发记录无效。');
-  return {
-    questionId: pageId(value.questionId), restrictions, recheck: nonNegInt(value.recheck, '复验代次'),
-    last: value.last === null ? null : parseQuestionDisposition(value.last),
-    ...compact({ arithmeticPractice: opt(value.arithmeticPractice, parseArithmeticPractice) }),
-  };
 }
 
 export async function readQuestionState(read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> }, id: FactId) {

@@ -1,11 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import * as k from '@mangekyo/kernel';
+import { querySlotDerivations, unchangedAssessmentBasis } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { isLocalQuestionCriterion } from '@mangekyo/module-activity/views/question-assessment';
 import { settledAssessmentState, type AssessmentRelease, type AssessmentRevisionRef, type FormalAssessmentValue } from '@mangekyo/module-activity/views/assessment-values';
 import { verifyWorkbookAttachmentManifestInputs } from '@mangekyo/module-activity/views/workbook-attachments';
 import {
   workbookAttemptType, workbookFormalAssessmentType, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
+  workbookRubricAssessmentType, workbookRubricAssessmentVersion,
 } from '@mangekyo/module-activity/views/workbook-values';
 import * as wb from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
@@ -246,4 +248,25 @@ export async function readWorkbookAssessment(
     if (!isAssessmentReadFailure(error)) throw error;
   }
   return result;
+}
+
+const rubricPropagation = k.createPropagationHooks([]);
+
+export async function carryRubricAssessments(tx: k.DbTransaction, tick: k.Tick, changes: readonly k.FactChange[]) {
+  const ids = changes
+    .filter(c => c.kind === 'set_purpose' && (c.factType === workbookAttemptType || c.factType === workbookPaperType))
+    .map(c => c.ref.id);
+  if (!ids.length) return;
+  for (const row of await querySlotDerivations(tx, { mode: 'archived', slotType: workbookRubricAssessmentType, ids })) {
+    const basis = await unchangedAssessmentBasis(tx, row);
+    if (!basis?.teaching || !k.isJson(row.value)) continue;
+    const manifest = k.parseManifest({ version: 1, learner: tx.learner, purpose: storagePurpose, gatherTick: tick, inputs: basis.inputs });
+    if ((await k.revalidateManifest(tx, manifest, 'teaching')).kind !== 'valid') continue;
+    await k.storeSettledValue(tx, tick, {
+      kind: 'carry', id: k.derivationId(k.stableId('rubric-purpose-carry', row.id, tick)),
+      slotType: workbookRubricAssessmentType, key: row.slot_key, deriver: workbookRubricAssessmentVersion,
+      scope: { paperId: basis.assessment.paperId, attemptId: basis.assessment.attemptId, originalAssessmentId: row.original_id ?? row.id },
+      value: row.value, manifest,
+    }, rubricPropagation);
+  }
 }

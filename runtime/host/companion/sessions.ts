@@ -3,7 +3,6 @@ import { globalTurnSteeringRegistry, runStructuredSkill, type StructuredSkillSpe
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import { describeBasisFact } from '@mangekyo/module-learner/views/record-flow';
 import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
-import { introductoryStudyCases as cases } from '@mangekyo/teaching/examples';
 import { projectTeachingFeedback, unavailableReply } from '@mangekyo/teaching/session-feedback';
 import {
   projectStaleWorkspaceWrite, revokedReplyWriteReceipts, workspaceWriteNeedsCurrentFact,
@@ -14,15 +13,13 @@ import {
   type CommandId, type DbTransaction, type LoadedModule, type Tick,
   type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import type { ForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
 import {
   isStudyCaseId, matchesStudyTurnReplay, requestedStudyBackgroundUnderstanding, studyCurrentObjectRequest,
   studyTurnForRouting, type StudyTurnReplay,
 } from '@mangekyo/module-activity/views/study-values';
-import { studyAttachmentRequest, studyMcpGrants, studyTurn } from '@mangekyo/module-activity/views/turn-values';
-import { tryOr } from '@mangekyo/module-activity/views/validation';
+import { studyAttachmentRequest, studyMcpGrants, studyTurn, type StudyCaseId } from '@mangekyo/module-activity/views/turn-values';
+import { isUlid, optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
 import { intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
-import { RequestError } from '@mangekyo/module-capture/views/request';
 import { openClassrooms } from '../classroom-workbook/classroom.ts';
 import { mountPermissionFields, turnArtifacts } from '../classroom-workbook/presentation-store.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
@@ -34,7 +31,7 @@ import {
 } from '../core/harness.ts';
 import {
   confirmedTeachingMethod, firstTurn, learningToolsMethod, methodName, modelRecipientId, nextTurn, purpose,
-  requestCommand, slotType, studioHost, studioLearner, studioModule, textbookUndoId, ulidExact,
+  requestCommand, RequestError, slotType, studioHost, studioLearner, studioModule, textbookUndoId,
 } from '../core/identity.ts';
 import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTurn, textSlice } from '../core/reading.ts';
 import { blockUnconfirmedTeachingWork, cancelPendingTurnWork, readSubmittedTurnReplay } from '../core/session-effects.ts';
@@ -52,6 +49,7 @@ import { currentObjectAlias, readCurrentLearningObject } from '../knowledge/curr
 import { studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
 import { recoverTurnMemoryReceipts } from '../research/memory-overview.ts';
 import type { RecallHttp } from './recall.ts';
+import { questionWriteStatus } from './workspace-access.ts';
 
 export const SESSION_TITLE_STEP_KEY = 'session-title:v1';
 export const SESSION_TITLE_LABEL = 'companion:session-title';
@@ -148,17 +146,17 @@ export function scheduleSessionTitle(
     );
     return title;
   })()
-    .then(saved => { if (saved) titleFailedAt.delete(input.sessionId); else titleFailedAt.set(input.sessionId, Date.now()); })
-    .catch(() => { titleFailedAt.set(input.sessionId, Date.now()); })
+    .catch(() => null)
+    .then(saved => {
+      if (saved) titleFailedAt.delete(input.sessionId);
+      else titleFailedAt.set(input.sessionId, Date.now());
+    })
     .finally(() => { titleInFlight.delete(input.sessionId); });
 }
 
 export { introductoryStudyCases as cases } from '@mangekyo/teaching/examples';
 export { unconfirmedReplyMessage, unavailableReplyMessage } from '@mangekyo/teaching/session-feedback';
-export type { WorkspaceWriteView } from '@mangekyo/teaching/workspace-tools';
-export { clientRequest } from '@mangekyo/module-capture/views/request';
-export { readOwnStudyTurn, readTeachingTurn } from '../core/reading.ts';
-export { RequestError };
+export { readOwnStudyTurn, RequestError };
 
 const confirmAccount = () =>
   new RequestError(409, '请重新选择材料或开始新对话，并确认当前模型账户。', 'provider_account_confirmation_required');
@@ -174,7 +172,8 @@ const storedRoute = (turn: StudyTurn) => ({
 const readOriginTurn = async (tx: ReadTransaction, session: string) =>
   studyTurnForRouting(studyTurn((await readOwnStudyTurn(tx, session)).value));
 
-export type CaseId = (typeof cases)[number]['id'] | 'companion' | 'riding';
+export type CaseId = StudyCaseId;
+export const isAgentCase = (selected: string) => selected === 'companion' || selected === 'riding';
 export function caseId(value: unknown): CaseId {
   if (!isStudyCaseId(value)) throw new RequestError(400, '对话类型无效。');
   return value;
@@ -202,9 +201,11 @@ async function readRecentConversations(tx: ReadTransaction) {
   return { result, missingTitles };
 }
 
-async function projectWrites(tx: ReadTransaction, writes: readonly WorkspaceWriteReceipt[]): Promise<WorkspaceWriteView[]> {
+async function projectWrites(
+  tx: ReadTransaction, writes: readonly WorkspaceWriteReceipt[], check: ExternalSourceCheck,
+): Promise<readonly WorkspaceWriteView[]> {
   const ids = writes.filter(workspaceWriteNeedsCurrentFact).map(w => w.id);
-  if (!ids.length) return writes as unknown as WorkspaceWriteView[];
+  if (!ids.length) return writes;
   const facts = new Map((await listFactsStatus(tx, ids)).map(row => [row.id, row]));
   const memoryTypes = new Set<string>();
   const pending = writes.map(write => {
@@ -218,7 +219,11 @@ async function projectWrites(tx: ReadTransaction, writes: readonly WorkspaceWrit
   const replaced = collectSupersededClaimIds(memoryTypes.size ? await listLiveFactRows(tx, { types: [...memoryTypes] }) : []);
   return Promise.all(
     pending.map(async ({ write, fact, savedPage, current, memoryType }) => {
-      if (current && (!memoryType || !replaced.get(memoryType)?.has(write.id))) return write as unknown as WorkspaceWriteView;
+      if (write.question?.status === 'saved') {
+        const status = await questionWriteStatus(tx, factId(write.id), write.rev, write.question.undo_token, check);
+        return status === 'saved' ? write : { id: write.id, rev: write.rev, title: '题目回执', question: { status } };
+      }
+      if (current && (!memoryType || !replaced.get(memoryType)?.has(write.id))) return write;
       const undone = Boolean(savedPage && (await readRecordedCommand(tx, textbookUndoId(savedPage.undo_token)))?.state === 'done');
       return projectStaleWorkspaceWrite(write, Boolean(fact?.retractedRev), undone);
     }),
@@ -240,11 +245,8 @@ async function readableTurnMounts(tx: ReadTransaction, session: string, timeline
 async function enrichWorkspaceBasis(tx: ReadTransaction, timeline: readonly SessionTurnView[], check: ExternalSourceCheck) {
   const wanted = new Map(timeline.flatMap(t => (t.feedback?.workspaceBasis ?? []).filter(w => !w.title).map(w => [basisKey(w), w])));
   if (!wanted.size) return;
-  const { rows } = await listPinnedTeachingMetadata(
-    tx,
-    [...wanted.values()].map(w => w.id),
-    [...wanted.values()].map(w => w.rev),
-  );
+  const refs = [...wanted.values()];
+  const { rows } = await listPinnedTeachingMetadata(tx, refs.map(w => w.id), refs.map(w => w.rev));
   const meta = new Map<string, { title?: string; kind?: string }>();
   for (const row of rows) {
     const key = basisKey(row);
@@ -300,7 +302,7 @@ async function readSessionView(
         const value = row.feedback ?? (unavailableReply(row.submission.model) as DisplayTurn);
         const rawWrites = row.feedback?.writes ?? [...(recovered.get(row.id) ?? []), ...(memory.get(row.id) ?? [])];
         const [writes, projectedRecall] = await Promise.all([
-          rawWrites.length ? projectWrites(tx, rawWrites) : undefined,
+          rawWrites.length ? projectWrites(tx, rawWrites, check) : undefined,
           row.derivationId && value.studyKit ? recall?.(session, row.id, row.derivationId, value.studyKit, scope) : undefined,
         ]);
         return {
@@ -349,7 +351,6 @@ export const getSession = (
   return scope.read((tx, check) => readSessionView(tx, session, check, knownMounts, scope, projectRecall));
 };
 
-const isAgentCase = (selected: CaseId) => selected === 'companion' || selected === 'riding';
 type TurnRequest = StudyTurnReplay & { id: FactId; command: CommandId; requestedRoute: unknown };
 const effectiveRequest = (request: TurnRequest, turnOnly?: boolean): TurnRequest =>
   turnOnly ? { ...request, grants: [], currentObject: undefined, allowBackgroundUnderstanding: false } : request;
@@ -369,13 +370,13 @@ const ephemeralScratchDrafts = new Map<string, EphemeralScratchDraft>();
 const boundedStr = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
 
 export function parseEphemeralScratchDraft(input: unknown): EphemeralScratchDraft | undefined {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
-  const o = input as Record<string, unknown>;
+  const o = optionalRecord(input);
+  if (!o) return undefined;
   const route = boundedStr(o.route, 200), title = boundedStr(o.title, 160);
   const strokeCount = typeof o.strokeCount === 'number' && Number.isSafeInteger(o.strokeCount) && o.strokeCount > 0 ? Math.min(o.strokeCount, 10_000) : 0;
   if (!route || !title || !strokeCount) return undefined;
   const questionId = boundedStr(o.questionId, 80), blockId = boundedStr(o.blockId, 80);
-  const paperId = typeof o.paperId === 'string' && ulidExact.test(o.paperId) ? o.paperId : undefined;
+  const paperId = isUlid(o.paperId) ? o.paperId : undefined;
   return {
     cropMode: o.cropMode === 'lasso' ? 'lasso' : 'ink', route, title, strokeCount, expiresAt: Date.now() + SCRATCH_DRAFT_TTL_MS,
     ...(questionId ? { questionId } : {}), ...(paperId ? { paperId } : {}), ...(blockId ? { blockId } : {}),
@@ -619,7 +620,7 @@ export async function openStudio(
     },
     answer: async (session: string, parent: unknown, input: unknown, reqId: string, ...rest: unknown[]) => {
       const text = requireText(input, '请输入 1 至 4000 字的回答。');
-      if (typeof parent !== 'string' || !ulidExact.test(parent)) throw new RequestError(400, '提交时须指明当前问题。');
+      if (!isUlid(parent)) throw new RequestError(400, '提交时须指明当前问题。');
       const req = buildTurnRequest(reqId, session, parent, text, rest);
       rememberEphemeralScratchDraft(req.id, rest[4]);
       const prior = await replay(req);

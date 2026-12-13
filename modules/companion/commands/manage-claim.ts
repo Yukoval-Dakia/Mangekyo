@@ -1,5 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { readClaimPredecessor, claimId, claimRecord, claimType, claimValue, ClaimInputError, manageClaimCommand, structuredClaim } from '../views/claim.ts';
+import { allowsTeaching, readClaimPredecessor } from './memory/claims.ts';
+import { claimId, claimRecord, claimType, claimValue, ClaimInputError, manageClaimCommand, structuredClaim } from '../views/claim.ts';
 
 export default defineCommand({
   type: manageClaimCommand,
@@ -17,7 +18,7 @@ export default defineCommand({
       ? structuredClaim({...data, authority: previous.authority, category: previous.category,
           scope: previous.scope, valid_until: previous.valid_until, refusal: previous.refusal})
       : data;
-    const teaching = data.action === 'correct' && (target.purpose.includes('teaching') || target.purpose.includes('all'));
+    const teaching = data.action === 'correct' && allowsTeaching(target);
     return [{kind: 'create', id, factType: claimType, data: { ...replacement, managed_at: new Date().toISOString() },
       purpose: teaching ? ['storage', 'teaching'] : ['storage']}];
   },

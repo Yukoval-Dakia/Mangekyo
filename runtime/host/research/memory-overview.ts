@@ -32,8 +32,7 @@ import {
 } from '@mangekyo/module-learner/views/mastery-mirror';
 import type { RefusalBoundary } from '@mangekyo/module-learner/views/cognition';
 import { playbookType } from '@mangekyo/module-learner/views/playbook';
-import { learnerPreferenceType } from '@mangekyo/module-learner/views/preference-values';
-import { preferenceUnderstanding } from '@mangekyo/module-learner/views/understanding';
+import { learnerPreferenceType, preferenceUnderstanding } from '@mangekyo/module-learner/views/understanding';
 import { classifyMasteryState, DAY_MS, masteryCrossing, num, toConceptMasteryStatus } from '@mangekyo/module-learner/views/mastery';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { forecastType, type CognitionPriorBeliefMeta, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
@@ -47,7 +46,7 @@ import { projectExamDayDecay, type ExamDecayNodeInput, type KnowledgeHubKind } f
 import {
   projectMetacognitivePatterns, type MetacognitiveObservation, type MetacognitivePatternView,
 } from '@mangekyo/module-plan/views/metacognitive-patterns';
-import { planRule, planRuleType } from '@mangekyo/module-plan/views/rules';
+import rule from '@mangekyo/module-plan/facts/rule';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { hasRemoteExternalSource, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { claimUndoToken, purpose as teachingPurpose, stableId } from '../core/identity.ts';
@@ -191,7 +190,7 @@ async function* openOverviewFacts<T extends { id: FactId }>(read: OverviewReader
 async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage: OverviewReader) {
   const [rows, derivations] = await Promise.all([
     listLiveFactRows(tx, {
-      types: [assetType, knowledgeEdgeType, workbookAttemptType, posttestSubmissionType, planRuleType],
+      types: [assetType, knowledgeEdgeType, workbookAttemptType, posttestSubmissionType, rule.type],
       order: 'changed_desc',
     }),
     readCurrentValueDerivations<RetentionForecast>(tx, forecastType, 64).catch(() => []),
@@ -226,9 +225,9 @@ async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage
           kind: edgeKind, verified, ...(edge.weight !== undefined ? { weight: edge.weight } : {}),
         });
       }
-    } else if (fact.type === planRuleType) {
-      const rule = trySync(() => planRule(fact.value));
-      if (rule?.kind === 'exam' && rule.date >= todayDay && (!examDate || rule.date < examDate)) examDate = rule.date;
+    } else if (fact.type === rule.type) {
+      const parsed = trySync(() => rule.schema.parse(fact.value));
+      if (parsed?.kind === 'exam' && parsed.date >= todayDay && (!examDate || parsed.date < examDate)) examDate = parsed.date;
     } else if (fact.type === workbookAttemptType || fact.type === posttestSubmissionType) {
       const parsed = trySync(() => workbookAttempt(fact.value));
       if (parsed) attempts.push({ fact, attempt: parsed });
@@ -470,7 +469,7 @@ async function readRuleItems(
     const current = parsed.version === 1 ? parsed : null;
     const reopen = current?.refusal?.reopen_condition;
     categories[category].push({
-      ...head, factType: claimType, category, text, sticky, validUntil, expired,
+      ...head, factType: 'companion.claim', category, text, sticky, validUntil, expired,
       origin: current?.origin ?? 'turn', authority: current?.authority ?? null,
       scope: scope.kind === 'object' ? { kind: 'object', object: scope.object } : scope,
       mayTeach: !expired && purposeAllows(fact.purpose, 'teaching') &&

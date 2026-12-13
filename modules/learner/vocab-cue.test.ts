@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { FactId, Revision } from '@mangekyo/kernel';
+import declareCue from './commands/declare-vocab-cue.ts';
+import { vocabCue } from './facts/vocabulary/cue.ts';
+import { normalizeWord } from './facts/vocabulary/fields.ts';
 import {
-  normalizeWord, vocabCue, vocabCueDeclareInput, vocabCueFactId, vocabCueSlotKey,
+  vocabCueFactId, vocabCueSlotKey,
   type VocabCueEvidence,
 } from './views/vocab-cue-values.ts';
 import { projectVocabCueReading, sentenceAt, uniqueEnglishWords, wordAt } from './views/vocab-cue.ts';
 
+const vocabCueDeclareInput = declareCue.schema.parse;
 const material = { id: 'MATERIAL-A', rev: 1 as Revision, title: '河边', text: 'The river carries cold water past the old mill. Heron waits.' };
 const offsetOf = (word: string) => material.text.toLowerCase().indexOf(word.toLowerCase());
 const cue = (n: number, word: string, state: 'known' | 'stuck' | 'cleared', offset = offsetOf(word)): VocabCueEvidence => ({

@@ -1,7 +1,7 @@
 import { defineFact } from '@mangekyo/kernel';
-import { workspaceEntry, workspaceEntryType, type WorkspaceEntry } from '../views/workspace-entry-values.ts';
+import { workspaceEntry, type WorkspaceEntry } from './workspace/entry.ts';
 
 export default defineFact<WorkspaceEntry>({
-  type: workspaceEntryType, schema: { parse: workspaceEntry },
+  type: 'activity.workspaceEntry', schema: { parse: workspaceEntry },
   correctableFields: () => ['/title', '/body', '/tags', '/links', '/answer', '/rubric', '/basis'],
 });

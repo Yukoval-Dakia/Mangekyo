@@ -1,10 +1,10 @@
 import { factId, readable, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { materialText, textMaterialType } from './vocab-cue-values.ts';
-import { studyKey, studyMarkType, type StudyMark } from './study-mark-values.ts';
+import { studyKey, type StudyMark } from './study-mark-values.ts';
 
 export type MarkedText = { readonly text: string; readonly title: string; readonly questionId?: string };
 export class StudyMarkUnavailable extends Error {
-  constructor(message: string, readonly status: 403 | 404 | 422) { super(message); }
+  constructor(message: string, readonly reason: 'denied' | 'missing' | 'mismatch') { super(message); }
 }
 
 /** 标记时绑定的那份来源正文：材料取钉住版本，题目取那次作答里冻结的题面。 */

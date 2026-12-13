@@ -14,20 +14,6 @@ export function isWorkbookAnswerDisplay(value: unknown) {
   return presentation.kind === 'solution' && presentation.phase === 'displayed';
 }
 
-export function workbookReadingMount(query: URLSearchParams) {
-  const version = (key: string) => {
-    const [raw, ...extra] = query.getAll(key);
-    const rev = Number(raw);
-    if (!raw || extra.length || !/^[1-9][0-9]*$/.test(raw) || !isInt32Revision(rev)) throw new WorkbookPresentationError('帮助版本无效。');
-    return rev;
-  };
-  const paperRev = version('paperRev');
-  if (!query.has('attemptId') && !query.has('attemptRev')) return { paperRev };
-  const [id, ...extra] = query.getAll('attemptId');
-  if (!id || extra.length) throw new WorkbookPresentationError('作答标识无效。');
-  return { paperRev, attemptRef: helpRef({ id, rev: version('attemptRev') }) };
-}
-
 export function workbookReadingContext(value: unknown) {
   const { paperRev, itemId, ref, phase, permit, displayRef, attemptRef } = object(value);
   if (!isInt32Revision(paperRev) || typeof itemId !== 'string' || !ITEM_ID_PATTERN.test(itemId) || typeof ref !== 'string' || !/^[\w-]{43}$/.test(ref)) throw new WorkbookPresentationError('帮助引用格式无效。');

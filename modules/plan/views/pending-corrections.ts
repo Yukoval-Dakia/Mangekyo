@@ -1,5 +1,6 @@
 import type { PlanCandidate } from './today.ts';
-import { instant, integer, object, oneOf, text } from './validation.ts';
+import { instant, object, oneOf, text } from '../facts/common/fields.ts';
+import { integer } from './validation.ts';
 
 export type PendingCorrectionItem = {
   itemId: string; outcome: 'correct' | 'incorrect' | 'partial'; source: 'attempt' | 'rubric' | 'formal'; corrected: boolean; evidenceRef: string;

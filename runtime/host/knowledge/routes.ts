@@ -14,9 +14,9 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import {
-  consumePublicLink, openPublicLink, publicLinkTextLimit, publicLinkWorkKey,
+  openPublicLinkTarget, verifyPublicLinkResult, openPublicLink, publicLinkTextLimit, publicLinkWorkKey,
   publicLinkDeriver as linkName, publicLinkSlot, publicLinkVersion,
-  type PublicLinkReadRequest, type PublicLinkTransport, type PublicLinkValue,
+  type PublicLinkReadRequest, type PublicLinkResponse, type PublicLinkValue,
 } from '@mangekyo/module-capture/views/public-link';
 import { captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { intakeDocument, intakeDocumentPages, maxIntakePhotoPages } from '@mangekyo/module-capture/views/intake-document';
@@ -43,6 +43,7 @@ import type { openTextbook } from './textbook.ts';
 import { createTtsRoutePack } from './tts-route.ts';
 
 export { isPrivateIp };
+type PublicLinkTransport = { readonly recipient: string; readPublicText(url: string): Promise<PublicLinkResponse> };
 const defaultLinkTransport: PublicLinkTransport = {
   recipient: 'studio:public-link',
   async readPublicText(href) {
@@ -117,11 +118,19 @@ export async function handlePublicLinkRead(
   const receipts: EffectReceipt[] = (await Promise.all(sealed.plan.effects.map(async effect => {
     const r = await runEffect(
       db, { learner, ownerKind: 'derivation', ownerId: sealed.id, ...effect },
-      (_p, check) => consumePublicLink(effect, b => db.snapshot({ learner }, tx => readSource(tx, b)), {
-        recipient: transport.recipient,
-        readPublicText: href => db.tx({ learner }, tx => check(tx).then(() => authorize(tx))).then(() =>
-          assertPublicUrl(href).then(() => transport.readPublicText(href), () => ({ status: 'restricted' as const }))),
-      }),
+      async (_p, check) => {
+        const resolve = (b: PublicLinkReadRequest) => db.snapshot({ learner }, tx => readSource(tx, b));
+        const target = await openPublicLinkTarget(effect, resolve, transport.recipient);
+        if (target.status !== 'authorized') return target;
+        let result: PublicLinkResponse;
+        try {
+          await db.tx({ learner }, tx => check(tx).then(() => authorize(tx)));
+          result = await assertPublicUrl(target.href).then(
+            () => transport.readPublicText(target.href), () => ({ status: 'restricted' as const }),
+          );
+        } catch { result = { status: 'failed' }; }
+        return verifyPublicLinkResult(target, resolve, result);
+      },
       authorize, { manifest: sealed.manifest },
     );
     return r.kind === 'done' ? [{ ownerId: sealed.id, request: effect, state: 'done' as const, result: r.result }] : [];

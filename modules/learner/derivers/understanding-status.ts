@@ -2,10 +2,19 @@
 // status shape from the playbook fact plus the v2 (or legacy-seeded) lift
 // outcome. The raw-evidence-only reflection guard (anti-echo-chamber) is
 // inherited from playbook.ts unchanged.
-import { defineDeriver, factId } from '@mangekyo/kernel';
+import { defineDeriver, factId, type FactId, type Revision } from '@mangekyo/kernel';
 import { openWitness } from '../views/memory-evidence.ts';
-import { openReflection, playbook, playbookGardeningProposal, playbookType, readPlaybookLift,
-  understandingStatusType, verifiedStatus } from '../views/playbook.ts';
+import { openReflection, playbook, playbookType, readPlaybookLift, retirePlaybookCommand,
+  understandingStatusType, verifiedStatus, type PlaybookStatus } from '../views/playbook.ts';
+
+function playbookGardeningProposal(id: FactId, expectedRev: Revision, status: PlaybookStatus) {
+  if (status.status !== 'demoted' || status.liftId === null) return null;
+  return {
+    light: 'yellow' as const,
+    dedupKey: `retire-playbook/${id}/${expectedRev}/${status.liftId}`,
+    command: { type: retirePlaybookCommand, input: { id, expectedRev, version: status.version, liftId: status.liftId } },
+  };
+}
 
 export default defineDeriver({
   name: 'learner/understanding-status', version: '2', slot: understandingStatusType,

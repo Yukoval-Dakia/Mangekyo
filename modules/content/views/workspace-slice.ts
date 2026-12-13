@@ -2,84 +2,18 @@ import type { FactId, JsonObject, LearnerId, ManifestInput, Revision } from '@ma
 import { assetType, questionAsset } from './asset-contract.ts';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeType, sourceUse } from './knowledge-edge.ts';
 import { compact, dedupeBy, isPlainObject, opt, parseWireRef, ulidPattern } from './parse.ts';
-import { QuestionAuthoringError, type parseSaveQuestion } from './question-authoring.ts';
+import { parseQuestionMetaProposal, QuestionAuthoringError, type parseSaveQuestion } from './question-authoring.ts';
 import { validateQuestionMetaReferences } from './question-state.ts';
-import { parseQuestionMetaProposal, parseQuestionWrite } from './question-writes.ts';
+import { parseQuestionDraft } from '../facts/question/draft.ts';
 import type { parseSavePage } from './textbook-edits.ts';
-import { textbookPageType } from './textbook-page.ts';
 
 export { assetType, isPlainObject };
 export const ulidFactPattern = ulidPattern;
 const wholeAnchor = { kind: 'whole' } as const;
-const advancedQueryKeys = ['conceptId', 'since', 'exposureFilter', 'tags', 'kinds'] as const;
 export const workspaceQueryAllowedFields = [
   'query', 'kind', 'kinds', 'tags', 'since', 'exposureFilter',
   'related', 'cursor', 'conceptId', 'hops', 'direction', 'edgeKinds',
 ] as const;
-
-const teachingFailureTable = {
-  settings: [400, '开放设置无效。'],
-  purpose: [400, '记录用途无效。'],
-  revision: [400, '记录版本无效。'],
-  missing: [404, '找不到这条学习记录。'],
-  'source-type': [400, '请选择教材、试卷或来源题。'],
-  conflict: [409, '这条记录已在别处更新。请刷新后再试。'],
-  'intake-mismatch': [409, '材料与交入记录不匹配。'],
-  'all-purposes': [409, '这条记录已设置为全部用途。'],
-  'no-purpose': [409, '这条记录当前没有可用的读取用途。'],
-} as const;
-
-export type TeachingFailureReason = keyof typeof teachingFailureTable;
-export const lookupTeachingFailure = (reason: TeachingFailureReason): readonly [number, string] => teachingFailureTable[reason];
-
-export function validateRouteGrantInput(
-  input: unknown,
-  providerPattern: RegExp,
-):
-  | { readonly ok: true; readonly id: string; readonly enabled: boolean; readonly baseUrl: string; readonly protocol: string }
-  | { readonly ok: false; readonly message: string } {
-  const value = isPlainObject(input) ? input : null;
-  if (!value || typeof value.enabled !== 'boolean') return { ok: false, message: '授权设置无效。' };
-  if (typeof value.id !== 'string' || !providerPattern.test(value.id)) return { ok: false, message: '模型配置无效。' };
-  if (typeof value.baseUrl !== 'string' || typeof value.protocol !== 'string') return { ok: false, message: '模型端点或协议无效。' };
-  return { ok: true, id: value.id, enabled: value.enabled, baseUrl: value.baseUrl, protocol: value.protocol };
-}
-
-export function buildUpdatedRouteEntry<TProtocol extends string>(
-  previous:
-    | {
-        readonly enabled: boolean;
-        readonly baseUrl: string;
-        readonly protocol: TProtocol;
-        readonly revision: string;
-        readonly credentialRevision?: string;
-      }
-    | undefined,
-  provider: { readonly baseUrl: string; readonly protocol: TProtocol; readonly credentialRevision?: string },
-  enabled: boolean,
-  freshRevision: string,
-) {
-  const unchanged =
-    previous?.enabled === enabled &&
-    previous.baseUrl === provider.baseUrl &&
-    previous.protocol === provider.protocol &&
-    previous.credentialRevision === provider.credentialRevision;
-  return {
-    enabled,
-    baseUrl: provider.baseUrl,
-    protocol: provider.protocol,
-    revision: unchanged ? previous.revision : freshRevision,
-    ...compact({ credentialRevision: provider.credentialRevision || undefined }),
-  };
-}
-
-export function parseAdvancedWorkspaceListParams(params: URLSearchParams): Record<string, unknown> | null {
-  if (!advancedQueryKeys.some(k => params.has(k))) return null;
-  const args: Record<string, unknown> = Object.fromEntries(params);
-  for (const name of ['tags', 'kinds', 'edgeKinds']) if (params.has(name)) args[name] = params.getAll(name);
-  if (params.has('hops')) args.hops = Number(params.get('hops'));
-  return args;
-}
 
 export function projectWorkspacePreview<
   T extends { readonly id: string; readonly rev: number; readonly sourceRef: unknown; readonly title: string; readonly content: unknown },
@@ -89,32 +23,6 @@ export function projectWorkspacePreview<
   if (anchorKind === 'question') return { id, rev, sourceRef, title, content: source.content };
   return wholePrompts === undefined ? source : { id, rev, sourceRef, title, content: wholePrompts };
 }
-
-export const buildWorkspaceTeachingCommand = (
-  currentType: string,
-  use: string,
-  itemId: FactId,
-  expectedRev: number,
-  enabled: boolean,
-  defaultCommand: string,
-  intakeId?: string,
-) => ({
-  type:
-    currentType === textbookPageType
-      ? use === 'teaching'
-        ? 'content.setTextbookTeaching'
-        : 'content.setTextbookResearch'
-      : defaultCommand,
-  input: {
-    id: itemId,
-    expectedRev,
-    enabled,
-    ...compact({
-      use: use === 'background-research' && currentType !== textbookPageType ? use : undefined,
-      intakeId: intakeId || undefined,
-    }),
-  },
-});
 
 type RelationRefLike = {
   readonly fact: { readonly id: string; readonly rev: number; readonly type: string };
@@ -236,23 +144,6 @@ export const findTextbookPreviewFailure = (
     ? (items.find(i => i.state === 'invalid')?.reason ?? '教材修改无效。')
     : null;
 
-export function classifyTextbookWriteError(
-  message: string,
-): {
-  readonly code: 'version_conflict' | 'basis_stale' | 'invalid_args';
-  readonly field: string;
-  readonly message: string;
-  readonly reopen: boolean;
-} | null {
-  if (message.startsWith('Fact revision conflict:') || message === 'Only an unedited companion draft can be revised') {
-    return { code: 'version_conflict', field: 'expected_rev', message: '教材版本已变更，请重新打开。', reopen: true };
-  }
-  if (message === '教材依据已变更。') return { code: 'basis_stale', field: 'links', message: '教材来源已变更。', reopen: true };
-  return /^(教材|请先打开教材块|引用|插入位置|来源)/.test(message)
-    ? { code: 'invalid_args', field: 'patch', message, reopen: false }
-    : null;
-}
-
 type QuestionWitness = { readonly id: FactId; readonly rev: number; readonly epoch: string; readonly type: string };
 
 function openedQuestionWitness(
@@ -315,7 +206,7 @@ export function buildDraftQuestionAsset(
   });
 }
 
-export type WorkspaceQuestionCommandOptions = {
+export type WorkspaceQuestionDraftOptions = {
   readonly id: FactId;
   readonly learner?: LearnerId;
   readonly purpose?: 'storage' | 'teaching';
@@ -337,26 +228,16 @@ function factIdLike(ref: string): string {
   throw new QuestionAuthoringError('invalid_args', 'ref', '题目标识无效。');
 }
 
-/** Build the create/revise write batch for one authored question, including append-only metadata. */
-export function buildWorkspaceQuestionCommands(parsed: ReturnType<typeof parseSaveQuestion>, options: WorkspaceQuestionCommandOptions) {
+export function buildWorkspaceQuestionDraft(parsed: ReturnType<typeof parseSaveQuestion>, options: WorkspaceQuestionDraftOptions) {
   const { id, learner } = options;
-  const commands: {
-    readonly key: string;
-    readonly type: 'content.saveQuestion' | 'content.proposeQuestionMeta';
-    readonly input: JsonObject;
-  }[] = [];
+  let question: JsonObject | undefined;
   let metaRev: number;
   if (parsed.kind === 'create') {
-    const checked = parseQuestionWrite({
+    question = parseQuestionDraft({
       id,
       asset: buildDraftQuestionAsset(parsed, options.basis, learner === undefined ? undefined : { learner }),
       ...compact({ purpose: options.purpose }),
-    });
-    commands.push({
-      key: 'question',
-      type: 'content.saveQuestion',
-      input: { id: checked.id, asset: checked.asset, ...compact({ purpose: options.purpose }) } as unknown as JsonObject,
-    });
+    }) as unknown as JsonObject;
     metaRev = 1;
   } else {
     if (factIdLike(parsed.ref) !== id) throw new QuestionAuthoringError('invalid_args', 'ref', '题目标识与本轮修订目标不一致。');
@@ -367,47 +248,33 @@ export function buildWorkspaceQuestionCommands(parsed: ReturnType<typeof parseSa
         sources: refBlocks(parsed.patch.sources, 'sources', options.basis, learner),
         shared_materials: refBlocks(parsed.patch.shared_materials, 'shared_materials', options.basis, learner),
       });
-      const checked = parseQuestionWrite({
+      question = parseQuestionDraft({
         id,
         expectedRev: parsed.expected_rev,
         patch: { ...parsed.patch, ...converted },
         basis: options.basis,
-      });
-      if (!('expectedRev' in checked)) throw new QuestionAuthoringError('invalid_args', 'patch', '题目修改需要局部差异。');
-      commands.push({
-        key: 'question',
-        type: 'content.saveQuestion',
-        input: { id, expectedRev: checked.expectedRev, patch: checked.patch, basis: checked.basis } as unknown as JsonObject,
-      });
+      }) as unknown as JsonObject;
       metaRev = parsed.expected_rev + 1;
     }
   }
+  let meta: JsonObject | undefined;
   if (parsed.append_metadata) {
     const basis = dedupeBy(
       [{ id, rev: metaRev, epoch: options.questionEpoch ?? '0', type: assetType }, ...options.basis],
       w => `${w.id}:${w.rev}`,
     );
-    const meta = parseQuestionMetaProposal({
+    const proposal = parseQuestionMetaProposal({
       id,
       expectedRev: metaRev,
       append_metadata: parsed.append_metadata,
       basis,
       ...compact({ expectedMetaRev: options.expectedMetaRev }),
     });
-    validateQuestionMetaReferences({ ...meta, sticky: true });
-    commands.push({
-      key: 'meta',
-      type: 'content.proposeQuestionMeta',
-      input: {
-        id,
-        expectedRev: meta.expectedRev,
-        append_metadata: meta.append_metadata,
-        basis: meta.basis,
-        ...compact({ expectedMetaRev: meta.expectedMetaRev }),
-      } as unknown as JsonObject,
-    });
+    validateQuestionMetaReferences({ ...proposal, sticky: true });
+    const { expectedMetaRev, ...draft } = proposal;
+    meta = { ...draft, ...compact({ expectedMetaRev }) } as unknown as JsonObject;
   }
-  return { commands };
+  return compact({ question, meta });
 }
 
 export const hasAttemptAnswerContent = (answers: Record<string, string | number | undefined | null>): boolean =>

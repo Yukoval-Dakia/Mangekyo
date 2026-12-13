@@ -1,8 +1,8 @@
 import { defineFact } from '@mangekyo/kernel';
-import { goalType, studyGoal } from '../views/goal-values.ts';
+import { studyGoal } from './goal/value.ts';
 
 export default defineFact({
-  type: goalType,
+  type: 'activity.studyGoal',
   schema: { parse: studyGoal },
   correctableFields: () => ['/status'],
 });

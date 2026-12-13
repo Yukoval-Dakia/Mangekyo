@@ -6,6 +6,7 @@ import {
   createCommandReadContext,
   factId,
   learnerId,
+  LifecycleError,
   stableId,
   type Db,
   type FactId,
@@ -16,7 +17,7 @@ import {
   type Tick,
 } from '@mangekyo/kernel/host-api';
 import { loadModuleDirectory, type LoadedModule } from '@mangekyo/kernel/host-api';
-import { RequestError } from '@mangekyo/module-capture/views/request';
+import { intakeRequestId } from '@mangekyo/module-capture/views/intake-operations';
 import { createLearnerHost, type LearnerHost } from './learner-host.ts';
 
 export { stableId };
@@ -62,6 +63,25 @@ export function toWitness(fact: FactSnapshot, mode?: 'pinned' | 'following') {
   return { id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type, ...(mode ? { mode } : {}) };
 }
 
+export class RequestError extends Error {
+  readonly status: number;
+  readonly responseCode?: string;
+  constructor(status: number, message: string, responseCode?: string) {
+    super(message);
+    this.status = status;
+    if (responseCode !== undefined) this.responseCode = responseCode;
+  }
+}
+
+export function submittedWatermark(input: unknown): string {
+  const raw = input && typeof input === 'object' && 'deletionWatermark' in input ? input.deletionWatermark : undefined;
+  if (raw === undefined) return '0';
+  if (typeof raw !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(raw)) throw new LifecycleError(400, '删除水位无效。');
+  return raw;
+}
+
+export const clientRequest = (value: unknown) => parseRequest(() => intakeRequestId(value));
+
 export function parseRequest<T>(parse: () => T, fallback = '请求格式无效。'): T {
   try {
     return parse();
@@ -105,7 +125,11 @@ export function loadedDeriver<Key, Input extends Json, Value>(module: LoadedModu
 
 export function loadedCommandSchema(module: LoadedModule, type: string): Pick<CommandDefinition, 'type' | 'schema'> {
   const entry = module.commands.get(type);
-  if (!type.startsWith(module.definition.name + '.') || !entry || entry.type !== type || typeof entry.write !== 'function') {
+  // The plan module owns these historical activity command IDs. Receipts and replay depend on their spelling.
+  const owner = module.definition.name;
+  const legacyTask = type === 'activity.organizerCreateTask' || type === 'activity.organizerSetTaskDone';
+  const matchesOwner = legacyTask ? owner === 'plan' : type.startsWith(owner + '.');
+  if (!matchesOwner || !entry || entry.type !== type || typeof entry.write !== 'function') {
     throw new Error(`Missing or incompatible command ${type}`);
   }
   const command = declarationOf(entry, 'command') as CommandDefinition;

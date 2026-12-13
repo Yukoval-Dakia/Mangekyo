@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import { factId } from '@mangekyo/kernel';
-import { matchesCaptureReplay, matchesMultiPageCaptureReplay, parseMultipartIntakeForm, prepareIntakeCapture, prepareIntakeMultiPageCapture } from './views/intake-operations.ts';
+import {
+  matchesCaptureReplay, matchesMultiPageCaptureReplay, prepareIntakeCapture, prepareIntakeMultiPageCapture,
+} from './views/intake-operations.ts';
 import { archivedIntake, intakeDocument, learnerNoteText, retainedWithoutExtraction } from './views/intake-document.ts';
 
 const sha = 'a'.repeat(64);
@@ -47,21 +49,4 @@ it('treats a changed note as a different batch and an identical note as a replay
   expect([matchesMultiPageCaptureReplay(priorPages, paged, '卷', 'local', '原话'),
     matchesMultiPageCaptureReplay(priorPages, paged, '卷', 'local'),
     matchesMultiPageCaptureReplay(notelessPrior, paged, '卷', 'local')]).toEqual([true, false, true]);
-});
-
-it('reads the learnerNote multipart field exactly once and rejects duplicates', () => {
-  const file = new File([new Uint8Array(4)], 'p1.png', { type: 'image/png' });
-  const formWith = (note?: string) => {
-    const form = new FormData();
-    form.set('requestId', 'r1');
-    form.set('deletionWatermark', '0');
-    if (note !== undefined) form.set('learnerNote', note);
-    form.set('file', file);
-    return form;
-  };  expect(parseMultipartIntakeForm(formWith('原话'), false, () => '0').fields.learnerNote).toBe('原话');
-  expect(parseMultipartIntakeForm(formWith(), false, () => '0').fields.learnerNote).toBeUndefined();
-  const dup = formWith();
-  dup.append('learnerNote', '一');
-  dup.append('learnerNote', '二');
-  expect(() => parseMultipartIntakeForm(dup, false, () => '0')).toThrow('learnerNote');
 });

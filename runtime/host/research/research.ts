@@ -5,19 +5,11 @@ import type { FactRevisionBasis } from '@mangekyo/kernel';
 import {
   commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, createPropagationHooks,
   factId, learnerId, listWorkByFamily, listWorkRows, lockLearner, readFactsWithRevs, readLearnerClock, withLearnerLock,
-  type BusWitness, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json,
-  type ReadContext, type ReadTransaction, type Tick,
-} from '@mangekyo/kernel/host-api';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
-import { expireResearchAnalysis, runEffect } from '@mangekyo/kernel/host-api';
-import {
-  acknowledgeStartedWork, cancelWork, failWork, finishWork, readReadyWork, readWork, type WorkRef, type WorkRequest,
-} from '@mangekyo/kernel/host-api';
-import { bindWorkPayload } from '@mangekyo/kernel/host-api';
-import {
+  expireResearchAnalysis, runEffect, acknowledgeStartedWork, bindWorkPayload, cancelWork, failWork, finishWork, readReadyWork, readWork,
   cancelResearchTodos, checkTodoTriggers, completeTodo, deferDispatchedTodo, emitTodo, enqueueWork,
   readLatestTodoUnavailable, readTodo, recordTodoEvent, rememberTodoUnavailable, saveFactWatermark, todoSlot,
-  type TodoDeferral, type TodoSpec,
+  type BusWitness, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type LoadedModule,
+  type ReadContext, type ReadTransaction, type Tick, type TodoDeferral, type TodoSpec, type WorkRef, type WorkRequest,
 } from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth, workbookLinkCandidates } from '@mangekyo/module-activity/views/evidence-read';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
@@ -45,8 +37,8 @@ import {
 } from '@mangekyo/module-companion/views/worksheet-policy';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { correctionRetestDue, scheduleCorrectionRetest, type RecordedCorrection } from '@mangekyo/module-learner/views/correction-check';
-import { goalType } from '@mangekyo/module-plan/views/goal-values';
-import { organizerTaskType } from '@mangekyo/module-plan/views/organizer-task-values';
+import goal from '@mangekyo/module-plan/facts/goal';
+import task from '@mangekyo/module-plan/facts/organizer-task';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, RequestError, resolveAuthorizedProvider, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, teachingRead } from '../core/identity.ts';
@@ -380,7 +372,7 @@ export function openResearch(
 async function hasReviewSignal(tx: ReadTransaction, reviewed: Tick) {
   const { rows } = await listResearchDeltas(
     tx, reviewed, researchSettingsType, workbookAttemptType, researchWorksheetType,
-    goalType, organizerTaskType, researchPurpose, DETAIL_LIMIT, retentionReviewPermissionType,
+    goal.type, task.type, researchPurpose, DETAIL_LIMIT, retentionReviewPermissionType,
   );
   const read = researchReader(tx);
   let discovery = false;
@@ -395,7 +387,7 @@ async function hasReviewSignal(tx: ReadTransaction, reviewed: Tick) {
     }
     const fact = await whenAvailable(() => read.fact(factId(row.id), { mode: 'following' }));
     if (!fact || !allowsResearch(fact)) continue;
-    if (row.type !== goalType && row.type !== organizerTaskType) discovery = true;
+    if (row.type !== goal.type && row.type !== task.type) discovery = true;
     if (row.type !== retentionReviewPermissionType || await activeRetentionReview(tx, fact)) hasEvent = true;
     if (row.type === workbookAttemptType) workbookAttempt(fact.value);
   }

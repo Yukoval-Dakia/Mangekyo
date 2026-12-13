@@ -46,7 +46,15 @@ export type ShadowCalibrationPkReport = {
   readonly memoryLayerBoundary: 'read_only_proposal';
 };
 export type CognitionHardGateResult = CognitionOutput & { readonly beliefs_v2?: readonly MasteryBeliefV2[] };
-export type CognitionHardGateDerive = (slice: ReturnType<typeof retentionSlice>, version: string) => Promise<CognitionHardGateResult>;
+export type CognitionHardGateSlice = ReturnType<typeof retentionSlice>;
+export type CognitionHardGateAuditInputs = {
+  readonly independent?: CognitionHardGateSlice;
+  readonly probe: CognitionHardGateSlice;
+};
+export type CognitionHardGateAuditResults = {
+  readonly independent?: CognitionHardGateResult;
+  readonly probe: CognitionHardGateResult;
+};
 
 type AssertWire<T extends U, U> = T;
 type _ShadowCalibrationPkWireCheck = AssertWire<ShadowCalibrationPkReport, ShadowCalibrationPkWire>;
@@ -251,7 +259,7 @@ function validateExtraGateCount(raw = 0, name: string): number {
   return raw;
 }
 
-export function createCognitionHardGateAuditor(derive: CognitionHardGateDerive, extra?: Partial<ShadowHardGates>) {
+export function createCognitionHardGateAuditor(extra?: Partial<ShadowHardGates>) {
   const extraTristate = validateExtraGateCount(extra?.tristateMislabelCount, 'tristateMislabelCount');
   const extraAssisted = validateExtraGateCount(extra?.assistedContaminationCount, 'assistedContaminationCount');
   const extraF37 = validateExtraGateCount(extra?.f37DriftCount, 'f37DriftCount');
@@ -260,32 +268,48 @@ export function createCognitionHardGateAuditor(derive: CognitionHardGateDerive, 
   let f37DriftCount = 0;
   let auditedCount = 0;
 
-  const auditedDerive: CognitionHardGateDerive = async (slice, version) => {
-    const result = await derive(slice, version);
+  const prepare = (slice: CognitionHardGateSlice, result: CognitionHardGateResult): CognitionHardGateAuditInputs => {
+    const independent = slice.events.some(event => event.help_level !== 'independent')
+      ? { ...slice, events: slice.events.filter(event => event.help_level === 'independent') }
+      : undefined;
+    const firstObserved = (result.beliefs_v2 ?? []).find(b => b.state === 'observed');
+    return {
+      ...(independent ? { independent } : {}),
+      probe: {
+        ...slice,
+        candidate_pool: [...slice.candidate_pool, {
+          ref: '__f37_audit_unanswered__',
+          concept_ids: firstObserved ? [firstObserved.kc_id] : ['__f37_audit_kc__'],
+          item_novelty: 'transfer' as const,
+          est_min: 3,
+        }],
+      },
+    };
+  };
+
+  const record = (
+    result: CognitionHardGateResult,
+    auditResults: CognitionHardGateAuditResults,
+  ) => {
     auditedCount += 1;
     for (const kcId of assertCognitionTristateInvariant(result).mislabeledKcIds) mislabeled.add(kcId);
-    if (slice.events.some(event => event.help_level !== 'independent')) {
-      const indepOnly = await derive({ ...slice, events: slice.events.filter(e => e.help_level === 'independent') }, version);
+    if (auditResults.independent) {
       const observedMap = (res: CognitionHardGateResult) => new Map(
         (res.beliefs_v2 ?? [])
           .filter((b): b is Extract<MasteryBeliefV2, { state: 'observed' }> => b.state === 'observed')
           .map(b => [b.kc_id, `${b.probability}:${b.stability_days}`]),
       );
       const fullMap = observedMap(result);
-      const cleanMap = observedMap(indepOnly);
+      const cleanMap = observedMap(auditResults.independent);
       if (fullMap.size !== cleanMap.size || [...fullMap].some(([k, v]) => cleanMap.get(k) !== v)) assistedContaminationCount += 1;
     }
-    const firstObserved = (result.beliefs_v2 ?? []).find(b => b.state === 'observed');
-    const probeResult = await derive({
-      ...slice,
-      candidate_pool: [...slice.candidate_pool, { ref: '__f37_audit_unanswered__', concept_ids: firstObserved ? [firstObserved.kc_id] : ['__f37_audit_kc__'], item_novelty: 'transfer' as const, est_min: 3 }],
-    }, version);
+    const probeResult = auditResults.probe;
     if (JSON.stringify(probeResult.beliefs_v2) !== JSON.stringify(result.beliefs_v2) ||
         JSON.stringify(probeResult.state_vector) !== JSON.stringify(result.state_vector)) f37DriftCount += 1;
-    return result;
   };
   return {
-    derive: auditedDerive,
+    prepare,
+    record,
     auditedCalls: () => auditedCount,
     getHardGates: (): ShadowHardGates => ({
       tristateMislabelCount: extraTristate + mislabeled.size,

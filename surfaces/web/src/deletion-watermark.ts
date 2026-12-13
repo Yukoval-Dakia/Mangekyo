@@ -83,6 +83,7 @@ export function guardedPath(path:string) {
     path === '/kb/gardening/undo' || path === '/research/playbooks/govern' || path === '/research/standing-directives' ||
     path === '/memorize/marks' || path === '/memorize/marks/withdraw' || path === '/memorize/complete' ||
     path === '/memorize/encounter' || path === '/memorize/import/commit' ||
+    /^\/workspace\/questions\/[0-9A-HJKMNP-TV-Z]{26}\/undo$/.test(path) ||
     /^\/materials\/[0-9A-HJKMNP-TV-Z]{26}\/vocab-cue$/.test(path) ||
     /^\/textbooks\/[0-9A-HJKMNP-TV-Z]{26}\/pulse\/questions$/.test(path) ||
     /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}\/items\/[^/]+\/near-miss-verify$/.test(path) ||
