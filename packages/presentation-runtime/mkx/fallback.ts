@@ -62,6 +62,17 @@ export function limitCompanionDiagrams(markdown: string) {
   });
 }
 
+// Rich SymVal attributes may appear in any order. Never evaluate expressions during export.
+function plainSymValue(source: string) {
+  const result = validateMkxSource(source);
+  const node = result.ok ? result.doc.children[0] : undefined;
+  if (node?.kind !== 'element') return source;
+  const { fallback, unit } = node.attrs;
+  const inner = node.children.map(child => child.kind === 'text' ? child.text : '').join('');
+  const value = typeof fallback === 'string' && fallback ? fallback : inner;
+  return value && typeof unit === 'string' && unit ? `${value} ${unit}` : value;
+}
+
 export function stripMkxToFallback(markdown: string, options?: { preserveSymbols: boolean }): string {
   if (options?.preserveSymbols) {
     return rewriteMkxFences(markdown, block => mkxSummary(block.fallback) ?? mkxSummary(block.title) ?? '（互动图解）');
@@ -73,6 +84,7 @@ export function stripMkxToFallback(markdown: string, options?: { preserveSymbols
       return outsideCode(segment.text, part => part
         .replace(MKX_SYM, '$3')
         .replace(MKX_SYM_VALUE, (_, _quote, _key, a, b) => a ?? b)
+        .replace(/<SymVal(?=\s)[^<>\n]*?(?:\/>|>[^<>\n]*<\/SymVal\s*>)/g, plainSymValue)
         .replace(/<\/?Sym(?:Val)?\b[^<>\n]*(?:>|$)/g, '')
         .replace(/\\sym\s*\{[\w.:-]{1,64}\}\s*(?=\{)/g, ''));
     }

@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from 'react';
-import { MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, type MkxElement } from '@mangekyo/presentation-runtime/mkx';
+import { MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, type MkxDocument, type MkxElement } from '@mangekyo/presentation-runtime/mkx';
 import MathText from '../../math-text.tsx';
 import { sanitizeSymKey } from '../page-doc-state.ts';
-import { brush, format, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
+import { brush, content, format, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
 import { MkxSimFrame } from './MkxSimFrame.tsx';
 import { MkxStage } from './MkxStage.tsx';
 
@@ -58,12 +58,50 @@ function formula({ attrs }: MkxElement, vars: Values) {
   return result.replace(/\$/g, '\\textdollar{}').replace(/\\([()[\]])/g, '$1').replace(/[\r\n]/g, ' ');
 }
 
-function children(node: MkxElement, scene: Scene) {
-  return node.children.map((n, i) => {
-    if (n.kind === 'element') return <MkxLayout key={i} node={n} scene={scene} />;
-    if (n.kind === 'expr') return text(n, scene.vars);
-    return n.text.trim() ? n.text : null;
+function inlineSymbol(node: MkxElement, scene: Scene) {
+  const { attrs, tag } = node;
+  const key = sanitizeSymKey(attrs.id);
+  if (!key) return null;
+  const isValue = tag === 'SymVal';
+  const value = isValue && Object.hasOwn(scene.values, key) ? scene.values[key] : undefined;
+  let label = content(node.children, scene.vars);
+  if (typeof value === 'number') {
+    const digits = Math.max(0, Math.min(10, numeric(attrs.precision, scene.vars)));
+    label = attrs.precision === undefined ? format(value) : value.toFixed(digits);
+  } else if (value !== undefined) label = String(value);
+  else if (isValue) label = text(attrs.fallback, scene.vars) || label;
+  const unit = text(attrs.unit, scene.vars);
+  return (
+    <span {...brush(node, scene, key)} role="button" className={isValue ? 'mk-sym mk-sym-value' : 'mk-sym'}
+      data-sym-value={isValue ? key : undefined} data-tone={raw(attrs.tone)}>
+      {label}{unit && ` ${unit}`}
+    </span>
+  );
+}
+
+export function renderMkxChildren(node: MkxElement | MkxDocument, scene: Scene) {
+  // Keep each sentence in a single grid item, with block siblings in their own tracks.
+  const result: ReactNode[] = [];
+  let run: ReactNode[] = [];
+  function flush() {
+    // At document level only symbol-bearing runs are part of the diagram.
+    if (run.some(child => typeof child !== 'string' || ('tag' in node && child.trim()))) {
+      result.push(<span key={`text-${result.length}`}>{run}</span>);
+    }
+    run = [];
+  }
+  node.children.forEach((n, i) => {
+    if (n.kind !== 'element') {
+      run.push(n.kind === 'expr' ? text(n, scene.vars) : n.text);
+    } else if (n.tag === 'Sym' || n.tag === 'SymVal') {
+      run.push(<MkxLayout key={i} node={n} scene={scene} />);
+    } else {
+      flush();
+      result.push(<MkxLayout key={i} node={n} scene={scene} />);
+    }
   });
+  flush();
+  return result;
 }
 
 function Navigation({ node, scene }: NodeProps) {
@@ -107,7 +145,7 @@ function Prediction({ node, scene }: NodeProps) {
   const [open, setOpen] = useState(false);
   return <>
     <strong>{text(node.attrs.prompt, scene.vars) || '先想一想，会发生什么？'}</strong>
-    {open ? <div>{text(node.attrs.reveal, scene.vars)}{children(node, scene)}</div> :
+    {open ? <div>{text(node.attrs.reveal, scene.vars)}{renderMkxChildren(node, scene)}</div> :
       <div className="mkx-choices">
         <button type="button" onClick={() => setOpen(true)}>揭示</button>
         <button type="button" onClick={() => setOpen(true)}>跳过</button>
@@ -132,7 +170,7 @@ function Control({ node, scene }: NodeProps) {
   if (tag === 'Preset') {
     const patch = preset(raw(a.set ?? a.values), vars);
     return <button type="button" onClick={() => update(patch)}>
-      {label || children(node, scene)}
+      {label || renderMkxChildren(node, scene)}
     </button>;
   }
   if (tag === 'Toggle') {
@@ -167,25 +205,25 @@ function body({ node, scene }: NodeProps): ReactNode {
       const display = a.precision && Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : value;
       return <>
         <span>{text(a.label ?? a.title, vars)}</span>
-        <strong>{display || children(node, scene)} <small>{text(a.unit, vars)}</small></strong>
+        <strong>{display || renderMkxChildren(node, scene)} <small>{text(a.unit, vars)}</small></strong>
         {a.delta && <small>{text(a.delta, vars)}</small>}
       </>;
     }
     case 'Fold': return <details open={!!numeric(a.open, vars)}>
-      <summary>{text(a.summary ?? a.title ?? a.label, vars) || '展开说明'}</summary>{children(node, scene)}
+      <summary>{text(a.summary ?? a.title ?? a.label, vars) || '展开说明'}</summary>{renderMkxChildren(node, scene)}
     </details>;
     case 'Compare': return <>
       {a.before && <div>{text(a.before, vars)}</div>}
       {a.after && <div>{text(a.after, vars)}</div>}
-      {children(node, scene)}
+      {renderMkxChildren(node, scene)}
     </>;
-    case 'Timeline': return children(node, scene).map((child, i) => child && <div key={i}>{child}</div>);
+    case 'Timeline': return renderMkxChildren(node, scene).map((child, i) => child && <div key={i}>{child}</div>);
     default: return <>
       {['Card', 'Callout'].includes(tag) && <>
         {(a.title || a.label) && <strong>{text(a.icon, vars)} {text(a.title ?? a.label, vars)}</strong>}
         {a.subtitle && <small>{text(a.subtitle, vars)}</small>}
       </>}
-      {children(node, scene)}
+      {renderMkxChildren(node, scene)}
     </>;
   }
 }
@@ -193,6 +231,7 @@ function body({ node, scene }: NodeProps): ReactNode {
 export function MkxLayout({ node, scene }: NodeProps) {
   const { tag, attrs: a } = node;
   if (!shown(node, scene.vars)) return null;
+  if (tag === 'Sym' || tag === 'SymVal') return inlineSymbol(node, scene);
   if (tag === 'Sim') return <MkxSimFrame node={node} scene={scene} />;
   if (tag === 'Stage') return <MkxStage node={node} scene={scene} />;
   if (!MKX_LAYOUT_TAGS.includes(tag)) return null;
