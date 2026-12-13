@@ -1,8 +1,9 @@
 import { expect } from 'vitest';
-import { factId, type Db } from '@mangekyo/kernel/host-api';
+import { factId, type Db, type Revision } from '@mangekyo/kernel/host-api';
 import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { estimateBlockTokens } from '@mangekyo/module-companion/views/learner-context-assembler';
-import { stableId, studioHost } from '../../../core/identity.ts';
+import { workbookAppealGradeId, workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import { stableId, studioHost, studioLearner } from '../../../core/identity.ts';
 import { createLearnerContextAssembler } from '../../../knowledge/learner-context.ts';
 import { openLearningTools } from '../../learning-tools.ts';
 import { readMemoryGateway } from '../../memory-gateway.ts';
@@ -54,12 +55,25 @@ export async function verifyCompanionInventory(db: Db) {
   } });
   const enable = (key: string) => send('activity.setWorkspaceTeaching', key + '-use', { id: id(key), expectedRev: 1, enabled: true });
   await enable('paper');
-  for (const key of ['first', 'second', 'third', 'hidden']) {
+  for (const key of ['first', 'second', 'third', 'overturned', 'hidden']) {
     await send('activity.submitWorkbookAttempt', key, {
       id: id(key), data: { paperId, requestId: id(key + 'req'), submittedAt: old, answers: { q: '83961' } },
     });
     if (key !== 'hidden') await enable(key);
   }
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    const appealId = workbookAppealGradeId({ paperId, attemptId: id('overturned'), itemId: 'q' }, 2 as Revision);
+    await seedStudioFact(tx, tick, appealId, workbookAppealGradeType, {
+      paperId, attemptId: id('overturned'), itemId: 'q', attemptRev: 2, verdict: 'correct', resolvedAt: now,
+      basis: {
+        version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: String(tick),
+        inputs: [
+          { kind: 'fact', id: id('overturned'), rev: 2, mode: 'pinned', accessEpoch: '1' },
+          { kind: 'fact', id: paperId, rev: 2, mode: 'pinned', accessEpoch: '1' },
+        ],
+      },
+    }, teaching);
+  }));
   const rubric = '内部评分依据';
   const written = id('written'), essay = id('essay');
   await send('activity.saveWorkbookPaper', 'written', { id: written, data: {
@@ -121,6 +135,7 @@ export async function verifyCompanionInventory(db: Db) {
     expect(text).toContain('第1题部分正确·概念与建模');
     expect(text).not.toMatch(/作答原文|内部评分依据|语文私密|物理暂不带入|英语未授权|91827|83961|私有解析/);
     expect(text).not.toContain(id('hidden'));
+    expect(text).not.toContain(id('overturned'));
   }
   expect(JSON.stringify(await call('search_learning', { subject: '化学' }))).not.toContain('数学复习大纲');
   await mutateFactAccess(db, [id('chem'), written], { purpose: ['storage'], bumpEpoch: true });

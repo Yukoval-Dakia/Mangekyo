@@ -15,7 +15,8 @@ import { intakeIdFor, purpose, toWitness } from '../core/identity.ts';
 import { cleanRecallExcerpt, permitsRecallFact, workbookRecallItemId } from './companion-recall.ts';
 import { formalAssessmentSlotKey, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import {
-  readWorkspaceAttemptAssessments, workspaceAssessmentBasis, workspaceToolError, type WorkspaceAssessmentBasis,
+  readWorkspaceAppealGrades, readWorkspaceAttemptAssessments, workspaceAssessmentBasis, workspaceToolError,
+  type WorkspaceAssessmentBasis,
 } from './workspace-read.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { openWorkbookQuestionSources, resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from './source-read.ts';
@@ -104,14 +105,18 @@ export async function readCompanionInventory(
     const subject = extractDiscipline(paper) ?? subjectFromTitle(title) ??
       (paper.materialId && subjects.get(paper.materialId)) ?? '未分类';
     const grades: Item['grades'] = [];
-    const assessed = trackGrade && paper.questions.some(q => q.kind === 'rubric' || q.kind === 'bank')
+    const assessed = trackGrade
       ? await readWorkspaceAttemptAssessments(tx, fact, maySend, b => grades.push(b), (...args) => { sources.push(args); })
+      : undefined;
+    const appeals = !trackGrade
+      ? await readWorkspaceAppealGrades(tx, fact, maySend, (...args) => { sources.push(args); })
       : undefined;
     const formal = trackGrade ? await formalGrade(tx, opened.attempt, fact, maySend, grades) : undefined;
     const wrong = feedback.flatMap(f => {
       const grade = assessed?.assessments.find(a => a.questionId === f.questionId);
+      const appeal = appeals?.get(f.questionId);
       const projected = formalItemOutcome(paper, f.questionId, formal);
-      const result = grade?.verdict ?? projected?.result ?? f.result;
+      const result = grade?.verdict ?? appeal?.verdict ?? projected?.result ?? f.result;
       if (result !== 'incorrect' && result !== 'partial') return [];
       const errorStage = grade ? canonicalErrorStage('errorStage' in grade && grade.errorStage) : projected?.errorStage ?? f.errorStage;
       return [{ questionId: f.questionId, result, errorStage }];
