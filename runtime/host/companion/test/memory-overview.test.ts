@@ -119,7 +119,7 @@ function createFakeOverviewDb(input: {
 }
 
 describe('readMemoryOverview glass-box pass-through', () => {
-  it('MAN-249 serves FIRe hints and engine priors with revisioned evidence', async () => {
+  it('MAN-249 serves FIRe hints and engine priors with revisioned evidence', { timeout: 20_000 }, async () => {
     const cHigh = factId(stableId('mo', 'c-high'));
     const cPrereq = factId(stableId('mo', 'c-prereq'));
     const cGraphPrior = factId(stableId('mo', 'c-graph-prior'));

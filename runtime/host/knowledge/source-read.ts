@@ -78,7 +78,7 @@ import {
 import { openTextbookReference, textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { arr, rec as objRec } from '@mangekyo/module-learner/views/mastery';
 import { traverseKnowledgeGraph, type Traversed } from '@mangekyo/module-plan/views/knowledge-traversal';
-import { teachingMemoryBasis } from './teaching-memory-basis.ts';
+import { explicitTurnFocus, teachingMemoryBasis } from './teaching-memory-basis.ts';
 import { externalSourceRecipient } from '../core/endpoint-kit.ts';
 import {
   checkStudioExternalFact,
@@ -561,7 +561,7 @@ export async function teachingResultAuthority(
       !(await teachingTurnAllowed(tx, turn, grantCurrent, origin))
     )
       return { state: 'withdrawn' } as const;
-    const memoryBasis = await teachingMemoryBasis(tx, manifest, turnId, recipient);
+    const memoryBasis = await teachingMemoryBasis(tx, manifest, turnId, recipient, explicitTurnFocus(turn, origin));
     if (!memoryBasis || (turn.learningToolsVersion === 1 && !await questionReceiptsCurrent(tx, turnId, use)))
       return { state: 'withdrawn' } as const;
     await externalSourceSendBasis(

@@ -8,6 +8,7 @@ import renderMath from 'rehype-katex';
 import { mathOptions } from './presentation/math-options.ts';
 import 'katex/dist/katex.min.css';
 import { transformCitationsToMarkdown, type IndexedCitation } from './shell/inline-citations';
+import { openReferenceWorkslot } from './shell/AppShell';
 import {
   hasSymDirective, MK_SYM_BOTH_PREFIX, MK_SYM_PREFIX, MK_SYM_VAL_PREFIX, parseSymHref,
   sanitizeSymKey, transformSymSpansToMarkdown, usePageDocState,
@@ -188,6 +189,11 @@ const MathText = memo(function MathText({ text, streaming = false, citations, on
           if (!entry) return null;
           const title = `${entry.badge} · ${entry.label}`;
           const ariaLabel = `参考来源 ${entry.index}：${title}`;
+          const recall = entry.recall;
+          if (recall) return (
+            <button type="button" className="mk-cite-badge mk-cite-badge--recall" title={title} aria-label={ariaLabel}
+              onClick={() => openReferenceWorkslot({ recall })}>{entry.index}</button>
+          );
           return entry.href ? (
             <a className="mk-cite-badge" href={entry.href} title={title} aria-label={ariaLabel} onClick={(e: MouseEvent<HTMLAnchorElement>) => handleSpaNavigation(e, entry.href!, onNavigate)}>
               {entry.index}

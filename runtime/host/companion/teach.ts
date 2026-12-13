@@ -317,11 +317,15 @@ export async function teach(
     stepKey: string, label: string, input: Json,
     readFn: (tx: ReadTransaction) => Promise<string>, authorize: (tx: DbTransaction) => Promise<void>,
   ) => recordLocalRead(db, { ...host.scope, ownerKind: 'session', ownerId: slotKey, stepKey, label, input }, readFn, authorize);
+  const sessionTurnIds = new Set<string>([slotKey]);
   const priorTurn = (id: string) =>
     host.snapshot(async tx => {
       const fact = await readOwnStudyTurn(tx, id);
       const teaching = grantsPurpose(fact.purpose, purpose);
-      if (teaching) ledger.trackFact(id, fact);
+      if (teaching) {
+        ledger.trackFact(id, fact);
+        sessionTurnIds.add(id);
+      }
       return { data: studyTurnForRouting(studyTurn(fact.value)), teaching };
     });
 
@@ -355,6 +359,7 @@ export async function teach(
     }
     const gatherTick = await host.clock(tx);
     const inputs = new Map([...ledger.inputs.values()].map(input => [canonicalJsonString(input), input]));
+    const contextFactIds = new Set<string>(contextInputs.flatMap(input => (input.kind === 'fact' ? [input.id] : [])));
     if (turnPurpose === purpose) {
       for (const input of contextInputs) inputs.set(canonicalJsonString(input), input);
     } else if (contextInputs.length) {
@@ -363,7 +368,16 @@ export async function teach(
       if (!(await teachingMemoryBasis(tx, style, slotKey, maySend))) stale();
     }
     const manifest = parseManifest({ version: 1, learner, purpose: turnPurpose, gatherTick, inputs: [...inputs.values()] });
-    const evidence = await teachingMemoryBasis(tx, manifest, slotKey, maySend);
+    const explicitIds = new Set<string>();
+    if (currentObject?.root.type === 'activity.workbookAttempt' && !contextFactIds.has(currentObject.root.id)) {
+      explicitIds.add(currentObject.root.id);
+    }
+    for (const id of sessionTurnIds) {
+      if (!contextFactIds.has(id)) explicitIds.add(id);
+    }
+    const evidence = await teachingMemoryBasis(
+      tx, manifest, slotKey, maySend, explicitIds.size ? { ids: explicitIds } : undefined,
+    );
     if (!evidence || !(await questionReceiptsCurrent(tx, slotKey, use))) stale();
     return { manifest, resources, usesRadarTodo: evidence!.usesRadarTodo };
   }
@@ -574,13 +588,15 @@ export async function teach(
             const candidates = scratchCandidates(slotKey, classroom);
             const preferences = jit?.sentPreferences ?? learningMemory?.sentPreferences ?? [];
             const context = await confirmExternalSourceRead(db, learner, async (tx, check) => {
+              const carePaused = await pausedForTurn(tx);
               const pacing = !classroom || classroom.mode === 'chat' ? {
                 sameProblemStuckRounds: sameProblemStuckRounds(slotKey, submission.parentId),
-                carePaused: await pausedForTurn(tx),
+                carePaused,
               } : undefined;
               return createLearnerContextAssembler(tx, {
                 ...(pacing && { pacing }),
                 externalCheck: check,
+                companionRecall: { carePaused, maySend },
                 alreadyInPrompt: [...preferences, ...(!classroom && answer ? [{ ...toWitness(turn, 'following'), text: answer }] : [])],
                 candidates,
               }).assemble({
