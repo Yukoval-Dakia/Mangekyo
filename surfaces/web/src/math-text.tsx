@@ -241,7 +241,7 @@ function MarkdownText({ text, streaming = false, citations, onNavigate, symScope
       a(props: AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps) {
         const href = typeof props.href === 'string' ? props.href : '';
         if (hasRecords && href.startsWith('/materials/records/')) {
-          const id = href.slice('/materials/records/'.length);
+          const id = href.slice('/materials/records/'.length).split(/[?#]/, 1)[0]!;
           const title = props.children === '查看关联材料' && cleanHumanText(recordTitles?.get(id));
           return <a className="tb-record-link" href={href} title={props.title}
             onClick={e => handleSpaNavigation(e, href, onNavigate ?? navigateSpa)}>

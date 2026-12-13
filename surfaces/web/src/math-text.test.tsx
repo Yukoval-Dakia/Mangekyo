@@ -60,3 +60,17 @@ it('MAN-318 preserves code, math, authored links and non-textbook prose', async 
   expect(root.querySelector('a')).toBeNull();
   expect(root.textContent).toBe(path);
 });
+
+it('MAN-318 preserves query params and hash fragments when rewriting bare material paths', async () => {
+  const withQuery = `${path}?block=L_1#sec-2`;
+  const withMechanism = `${other}?block=mechanism`;
+  mounted = await mountComponent(
+    <TextbookZoomProvider value={{ zoomLevel: 1, conceptTitles: new Map([[id, '半径']]) }}>
+      <BodyView body={{ kind: 'text', text: `见 ${withQuery}，以及 ${withMechanism}。` }} />
+    </TextbookZoomProvider>,
+  );
+  const links = [...mounted.container.querySelectorAll<HTMLAnchorElement>('a')];
+  expect(links.map(a => a.textContent)).toEqual(['半径', '查看关联材料']);
+  expect(links.map(a => a.getAttribute('href'))).toEqual([withQuery, withMechanism]);
+  expect(mounted.container.textContent).toBe('见 半径，以及 查看关联材料。');
+});
