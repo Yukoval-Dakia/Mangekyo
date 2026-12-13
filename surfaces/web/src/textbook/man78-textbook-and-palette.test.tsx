@@ -92,7 +92,7 @@ describe('MAN-78 living textbook polling & CommandPalette fixes', () => {
         defaultTab="textbooks"
         syncUrl={false}
         renderTextbooks={() => <StudioTextbooks editor={false} />}
-        renderBundle={() => <div data-testid="bundle-pane">概念打包</div>}
+        renderGraph={() => <div data-testid="graph-pane">概念中心</div>}
       />,
     );
     await flushMicrotasks(6);
@@ -109,9 +109,9 @@ describe('MAN-78 living textbook polling & CommandPalette fixes', () => {
     const fetchesBeforeSwitch = shelfFetches;
 
     // Switching away to another tab unmounts StudioTextbooks and stops all intervals.
-    const bundleTab = Array.from(view.container.querySelectorAll('[role="tab"]')).find(t => t.textContent?.includes('概念打包'))!;
-    await clickElement(bundleTab);
-    expect(view.container.querySelector('[data-testid="bundle-pane"]')).not.toBeNull();
+    const graphTab = Array.from(view.container.querySelectorAll('[role="tab"]')).find(t => t.textContent?.includes('概念中心'))!;
+    await clickElement(graphTab);
+    expect(view.container.querySelector('[data-testid="graph-pane"]')).not.toBeNull();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(20_000);

@@ -119,7 +119,7 @@ const QUICK_ACTIONS: readonly (BusQueryItem & { readonly keywords: string })[] =
     ['action:textbooks', '活教材书架', '打开个人活教材', '/textbooks', '教材 textbook'],
     ['action:classrooms', '近期课堂', '进入开课或回看旧课堂', '/classroom', '课堂 classroom'],
     ['action:mistakes', '错题复盘', '按规律回看错题本', '/review', '错题 mistake review'],
-    ['action:graph', '知识图谱', '查看概念、母题与方法网络', '/materials?tab=graph', '图谱 graph 概念'],
+    ['action:graph', '概念中心', '查看知识图谱、母题与方法网络', '/materials?tab=graph', '图谱 graph 概念'],
   ] as const
 ).map(([id, title, subtitle, href, keywords]) => ({ id, kind: 'action', title, subtitle, href, score: 1, keywords }));
 const KIND_HREF: Partial<Record<BusSurfaceKind, (enc: string) => string>> = {

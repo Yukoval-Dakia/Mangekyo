@@ -14,6 +14,7 @@ export interface QuestionVersionRef { readonly id: string; readonly rev: number 
 export interface PracticeHandle { readonly kind: 'activity'; readonly id: string; readonly rev: number; readonly [key: string]: unknown }
 
 export interface RawBankQuestion {
+  readonly conceptIds?: readonly string[];
   readonly id: string;
   readonly rev: number;
   readonly title: string;
@@ -37,6 +38,7 @@ export interface RawQuestionCatalogResponse {
 }
 
 export interface RawMistakeEntry {
+  readonly conceptIds?: readonly string[];
   readonly paperId: string;
   readonly title: string;
   readonly questionId: string;

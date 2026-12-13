@@ -1,7 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import type { Settings } from './api';
 import { MaterialsSurface } from './materials-v2/MaterialsSurface';
-import { ConceptBundleView } from './materials-v2/ConceptBundleView';
 import { VocabLibraryPanel } from './materials-v2/VocabLibraryPanel';
 import { VocabCueListHint } from './materials-v2/VocabCuePanel';
 import type { VocabCueReading } from './materials-v2/vocab-cue';
@@ -24,13 +23,14 @@ const StudioTextbooks = lazy(() => import('./textbook/StudioTextbooks'));
 export type CiteToCompanion = (citation: CompanionCitation) => void;
 
 function formatGraphCitation(node: KnowledgeGraphNode): CompanionCitation {
-  const { mastery, counts } = node;
+  const { mastery, questions, textbooks, sources } = node;
   const lines = [
-    `知识图谱节点：${node.title}`,
-    `掌握状态：${masteryLabel(mastery.status)}；独立作答 ${mastery.independentCount} 次；关联题 ${counts.questions}、教材 ${counts.textbooks}、笔记 ${counts.notes}`,
+    `概念：${node.title}`,
+    `掌握状态：${masteryLabel(mastery.status)}；独立作答 ${mastery.independentCount} 次`,
+    `关联题 ${questions.length}、活教材 ${textbooks.length}、原件与笔记 ${sources.length}`,
     ...(mastery.retrievability !== null ? [`可提取性估计：${Math.round(mastery.retrievability * 100)}%`] : []),
   ];
-  return { title: node.title, text: lines.join('\n'), topic: '知识图谱' };
+  return { title: node.title, text: lines.join('\n'), topic: '概念中心' };
 }
 
 function formatBankCitation(payload: CompanionCitationPayload): CompanionCitation {
@@ -140,11 +140,8 @@ export function MaterialsPage({
   const handleGraphCite = useCallback((node: KnowledgeGraphNode) => onCiteToCompanion?.(formatGraphCitation(node)), [onCiteToCompanion]);
   const handleBankCite = useCallback(async (payload: CompanionCitationPayload) => { onCiteToCompanion?.(formatBankCitation(payload)); }, [onCiteToCompanion],
   );
-  const handleSelectQuestion = useCallback(() => { onNavigate('/materials?tab=papers'); }, [onNavigate]);
-
-  const [focusNodeId, setFocusNodeId] = useState<string | null>(() =>
-    typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('focus'),
-  );
+  const handleSelectQuestion = (id: string) => onNavigate(`/materials/records/${encodeURIComponent(id)}`);
+  const [search, setSearch] = useState(() => new URLSearchParams(typeof location === 'undefined' ? '' : location.search));
   const [expandOriginals, setExpandOriginals] = useState(() =>
     typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'originals',
   );
@@ -152,7 +149,7 @@ export function MaterialsPage({
   useEffect(() => {
     const syncSearch = () => {
       const params = new URLSearchParams(window.location.search);
-      setFocusNodeId(params.get('focus'));
+      setSearch(params);
       if (params.get('tab') === 'originals') setExpandOriginals(true);
     };
     window.addEventListener('popstate', syncSearch);
@@ -163,10 +160,11 @@ export function MaterialsPage({
     <MaterialsSurface
       syncUrl historyMode="push" onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial}
       bankProps={{ onCiteToCompanion: handleBankCite, ...(onPracticeQuestion ? { onPracticeQuestion } : {}), onNavigate }}
-      renderBundle={() => <ConceptBundleView materials={materials} settings={settings} onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial} />}
       renderGraph={() => (
-        <KnowledgeGraphView settings={settings} onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial}
-          onSelectQuestion={handleSelectQuestion} onCiteToCompanion={handleGraphCite} focusNodeId={focusNodeId} />
+        <KnowledgeGraphView settings={settings} materials={materials} onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial}
+          onSelectQuestion={handleSelectQuestion} onCiteToCompanion={handleGraphCite}
+          initialMode={(search.get('tab') ?? search.get('view')) === 'graph' ? 'graph' : 'list'}
+          focusNodeId={search.get('focus') ?? search.get('concept')} />
       )}
       renderTextbooks={() => (
         <TextbooksAndNotesPanel

@@ -61,7 +61,7 @@ const OFFLINE_ITEMS: readonly CommandPaletteItem[] = (
     ['action:textbooks', 'textbook', '活教材书架', '打开个人活教材', '/textbooks'],
     ['action:classrooms', 'classroom', '近期课堂', '进入正式开课或回看旧课堂', '/classroom'],
     ['action:mistakes', 'mistake', '错题复盘', '按规律回看错题本', '/review'],
-    ['action:graph', 'concept', '知识图谱', '查看概念、母题与方法网络', '/materials?tab=graph'],
+    ['action:graph', 'concept', '概念中心', '查看知识图谱、母题与方法网络', '/materials?tab=graph'],
   ] as const
 ).map(([id, kind, title, subtitle, href]) => ({ id, kind, title, subtitle, href }));
 

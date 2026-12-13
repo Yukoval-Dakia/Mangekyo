@@ -334,21 +334,20 @@ export async function readConceptAttemptEvidence(
   return { attempts, incompleteConceptIds, windowTruncated };
 }
 
-export async function countPaperConceptQuestions(
+export async function readPaperConceptQuestions(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, unavailable: (error: unknown) => boolean,
-): Promise<ReadonlyMap<FactId, ReadonlySet<string>>> {
-  const byConcept = new Map<FactId, Set<string>>();
+) {
+  const byConcept = new Map<FactId, { id: string; title: string; paperId: string }[]>();
   for (const id of await listFactIds(asReadTx(tx), { types: [workbookPaperType], order: 'created_desc', limit: 256 })) {
     const fact = await openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
     const paper = fact?.type === workbookPaperType ? tryOr(() => workbookPaper(fact.value)) : undefined;
     if (!paper) continue;
-    for (const q of paper.questions) {
+    for (const [index, q] of paper.questions.entries()) {
       if (!q.conceptIds?.length) continue;
-      const qKey = q.sourceQuestionRef?.id ?? `${fact!.ref.id}#${q.id}`;
-      for (const cid of q.conceptIds) {
-        const set = byConcept.get(cid) ?? byConcept.set(cid, new Set()).get(cid)!;
-        set.add(qKey);
-      }
+      const item = {
+        id: q.sourceQuestionRef?.id ?? `${id}#${q.id}`, paperId: id, title: `${paper.title} · 第 ${index + 1} 题`,
+      };
+      for (const cid of q.conceptIds) pushToMap(byConcept, cid, item);
     }
   }
   return byConcept;

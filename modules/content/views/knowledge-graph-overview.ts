@@ -38,7 +38,11 @@ export type KnowledgeGraphMastery = {
   readonly reason?: 'no-independent-evidence' | 'incomplete-coverage' | 'unavailable';
 };
 export type KnowledgeGraphHubKind = KnowledgeEntityKind;
+type GraphResource = { id: string; title: string; factType?: string; paperId?: string };
 export type KnowledgeGraphNodeDraft = {
+  readonly questions: readonly GraphResource[];
+  readonly textbooks: readonly GraphResource[];
+  readonly sources: readonly GraphResource[];
   readonly chapters?: readonly { id: FactId; title: string }[];
   readonly id: FactId; readonly rev: Revision; readonly factType: 'content.asset' | 'activity.workspaceEntry';
   readonly entityKind: KnowledgeGraphHubKind; readonly title: string; readonly aliases: readonly string[];
@@ -143,13 +147,16 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
   const preloadIds = [...conceptRows.map(r => r.id), ...edgeRows.map(r => r.id), ...legacyLinkRows];
   if (preloadIds.length) await access.read.preloadFollowing?.(preloadIds);
 
-  type Hub = Omit<KnowledgeGraphNodeDraft, 'counts'>;
-  type Resources = { [K in keyof KnowledgeGraphNodeCounts]: Set<string> };
+  type Hub = Omit<KnowledgeGraphNodeDraft, 'counts' | 'questions' | 'textbooks' | 'sources'>;
+  type Resources = { [K in keyof KnowledgeGraphNodeCounts]: Map<string, GraphResource> };
+  const resourceOf = (fact: FactSnapshot, fallback: string): GraphResource => ({
+    id: fact.ref.id, factType: fact.type, title: firstNonEmpty(fact.value, 'title', 'name', 'fileName') ?? fallback,
+  });
   const chapters = new Map<FactId, Map<FactId, string>>();
   const nodeMap = new Map<FactId, Hub & { resources: Resources }>();
   const aliasToCanonical = new Map<FactId, FactId>();
   const registerNode = (node: Hub) => getOrInit(nodeMap, node.id, (): Hub & { resources: Resources } => ({
-    ...node, resources: { questions: new Set(), textbooks: new Set(), notes: new Set(), externalBlocks: new Set() },
+    ...node, resources: { questions: new Map(), textbooks: new Map(), notes: new Map(), externalBlocks: new Map() },
   }));
   await openEach(conceptRows, async ({ id, type }) => {
     if (type === assetType) {
@@ -173,7 +180,7 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
 
   const edgesById = new Map<FactId, KnowledgeGraphEdge>();
   const questionConceptLinks: QuestionConceptLink[] = [];
-  const variantQuestionLinks: (Omit<QuestionConceptLink, 'conceptId'> & { readonly baseId: FactId })[] = [];
+  const variantQuestionLinks: (Omit<QuestionConceptLink, 'conceptId'> & { readonly baseId: FactId; title: string })[] = [];
   const canonicalId = (id: FactId) => aliasToCanonical.get(id) ?? id;
   const resolveHub = (endpoint: KnowledgeEndpoint) =>
     isHubKind(endpoint.kind) && endpoint.blockId === undefined ? nodeMap.get(canonicalId(endpoint.sourceUse.id)) : undefined;
@@ -193,30 +200,34 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
     if (resource.kind === 'question') {
       const opened = await openKnowledgeQuestion(access, resource.sourceUse);
       if (!opened) return;
-      bucket.questions.add(opened.ref.id);
+      bucket.questions.set(opened.ref.id, resourceOf(opened, '关联题目'));
       if (['targets_concept', 'related_to', 'addresses_pitfall'].includes(edgeKind)) linkQuestion(conceptId, opened.ref, edgeRef);
       return;
     }
     const fact = await readKnowledgeUse(access, resource.sourceUse);
-    const resourceKey = `${fact.ref.id}#${resource.blockId ?? ''}`;
     if (isExternalSourceFact(fact)) {
-      if (await access.verifyFact?.(fact)) bucket.externalBlocks.add(resourceKey);
+      if (await access.verifyFact?.(fact)) bucket.externalBlocks.set(fact.ref.id, resourceOf(fact, '外部笔记'));
     } else if (resource.kind === 'chapter') {
       const current = await access.read.fact(fact.ref.id, { mode: 'following' });
       if (current.type === textbookPageType) {
         const page = textbookPageFrom(current);
         if (page.archived) return;
         await checkTextbookBasis(access.read, page.basis ?? []);
+        bucket.textbooks.set(current.ref.id, { id: current.ref.id, title: page.title });
         if (access.motifEvidence && isTextbookLinkKind(edgeKind)) {
           getOrInit(chapters, conceptId, () => new Map<FactId, string>()).set(current.ref.id, page.title);
         }
-      } else if (current.type === assetType) await checkTextbookBasis(access.read, parseAsset(current.value).basis ?? []);
-      bucket.textbooks.add(resourceKey);
+      } else if (current.type === assetType) {
+        await checkTextbookBasis(access.read, parseAsset(current.value).basis ?? []);
+        bucket.notes.set(current.ref.id, resourceOf(current, '教材原件'));
+      }
     } else if (
       (resource.kind === 'note' || (!access.motifEvidence && resource.kind === 'source'))
       && !(fact.type === workspaceEntryType && access.verifyFact && !await access.verifyFact(fact))
     ) {
-      bucket.notes.add(resourceKey);
+      const item = resourceOf(fact, resource.kind === 'note' ? '关联笔记' : '关联原件');
+      if (fact.type === 'activity.intakeDocument') item.id = firstNonEmpty(fact.value, 'materialId') ?? item.id;
+      bucket.notes.set(item.id, item);
     }
   };
 
@@ -262,7 +273,10 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
       if (!variant) return;
       const base = await openKnowledgeQuestion(access, to.sourceUse);
       if (!base || variant.ref.id === base.ref.id) return;
-      variantQuestionLinks.push({ questionId: variant.ref.id, questionRev: variant.ref.rev, baseId: base.ref.id, edgeRef });
+      variantQuestionLinks.push({
+        questionId: variant.ref.id, questionRev: variant.ref.rev, baseId: base.ref.id, edgeRef,
+        title: resourceOf(variant, '变式题').title,
+      });
     }
   });
 
@@ -274,18 +288,18 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
       const target = nodeMap.get(canonicalId(factId(link)));
       if (!target) continue;
       if (opened.value.kind === 'question') {
-        target.resources.questions.add(ref.id);
+        target.resources.questions.set(ref.id, resourceOf(opened.fact, '关联题目'));
         linkQuestion(target.id, ref, { id: ref.id, rev: ref.rev, type: workspaceEntryType });
-      } else target.resources.notes.add(`${ref.id}#`);
+      } else target.resources.notes.set(ref.id, resourceOf(opened.fact, '关联笔记'));
     }
   });
 
-  for (const { questionId, questionRev, baseId, edgeRef } of variantQuestionLinks) {
+  for (const { questionId, questionRev, baseId, edgeRef, title } of variantQuestionLinks) {
     for (const conceptId of directConcepts.get(baseId) ?? []) {
       const k = `${questionId}:${conceptId}`;
       if (seenQC.has(k)) continue;
       seenQC.add(k);
-      nodeMap.get(conceptId)!.resources.questions.add(questionId);
+      nodeMap.get(conceptId)!.resources.questions.set(questionId, { id: questionId, title });
       questionConceptLinks.push({ questionId, questionRev, conceptId, edgeRef });
     }
   }
@@ -321,9 +335,11 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
     const { questions, textbooks, notes, externalBlocks } = resources;
     const counts = { questions: questions.size, textbooks: textbooks.size, notes: notes.size, externalBlocks: externalBlocks.size };
     const linked = chapters.get(node.id);
-    return linked
-      ? { ...node, counts, chapters: [...linked].map(([id, title]) => ({ id, title })) }
-      : { ...node, counts };
+    return {
+      ...node, counts, questions: [...questions.values()], textbooks: [...textbooks.values()],
+      sources: [...notes.values(), ...externalBlocks.values()],
+      ...(linked ? { chapters: [...linked].map(([id, title]) => ({ id, title })) } : {}),
+    };
   });
   nodes.sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
   const edges = [...edgesById.values()].sort((a, b) => a.id.localeCompare(b.id));

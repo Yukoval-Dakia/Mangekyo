@@ -101,6 +101,9 @@ it(
           const countById = new Map((countedGraph.body.nodes as readonly { id: string; counts: { questions: number } }[]).map(n => [n.id, n.counts.questions]));
           expect(countById.get(id('c1'))).toBe(2);
           expect(countById.get(id('c2'))).toBe(1);
+          expect(countedGraph.body.nodes).toContainEqual(expect.objectContaining({
+            id: id('c2'), questions: [{ id: paperId + '#q2', paperId, title: '概念直绑练习卷 · 第 2 题' }],
+          }));
 
           // S11 fail-closed: submitting a separate unpresented paper does NOT update mastery.
           const unpresPaper = await api('POST', '/api/papers', {
@@ -219,7 +222,9 @@ it(
         const listRes = await api('GET', '/api/iqdb/questions');
         const list = (listRes.body as { questions: readonly Record<string, unknown>[] }).questions;
         const contractRow = list.find(q => q.id === id('q-contract'));
+        expect(list.find(q => q.id === id('q-inline'))?.conceptIds).toEqual([id('cB')]);
         expect(contractRow).toMatchObject({
+          conceptIds: [id('cA')],
           status: 'needs_verification',
           practiceReady: true,
           verificationStatus: 'unverified_ai',
@@ -308,6 +313,9 @@ it(
           });
           const paperId = String(saved.body.id);
           const attemptBody = await presentAndSubmit(api, paperId, ['q1', 'q2'], 'man70-c3-att', { q1: '7', q2: '5' });
+          expect(await workbook.review()).toContainEqual(expect.objectContaining({
+            paperId, questionId: 'q1', conceptIds: [id('cErr')],
+          }));
           const attemptId = String((attemptBody.attempts as readonly { id: string }[])[0]!.id);
 
           const beforeGraph = await api('GET', '/api/knowledge/graph');

@@ -8,6 +8,7 @@ import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import type { StudioRouteKit } from '../../core/context.ts';
 import { createHttpRouteKit, type CompiledHttpRoute } from '../../core/http-kit.ts';
 import { studioHost, studioLearner, studioModule } from '../../core/identity.ts';
+import { readMasterySnapshot } from '../graph-mastery-read.ts';
 import { createKnowledgeRoutePack } from '../routes.ts';
 import { openTextbook, readTextbookLinkedConcepts } from '../textbook.ts';
 
@@ -180,6 +181,12 @@ describe('MAN-62 bidirectional Living Textbook <-> Knowledge Graph Concept linki
       expect(anchored.linkedConcepts).toHaveLength(2);
       expect(anchored.linkedConcepts.some(c => c.edgeId === anchored.edgeId && c.blockId === 'b-formula')).toBe(true);
       expect(anchored.linkedConcepts.some(c => c.edgeId === first.edgeId && c.blockId === undefined)).toBe(true);
+
+      const { graph } = await studioHost(db).snapshot(tx =>
+        readMasterySnapshot(tx, 'storage', async () => {}, new Date().toISOString()));
+      const linked = graph.nodes.find(node => node.id === first.id);
+      expect(linked?.counts.textbooks).toBe(2);
+      expect(linked?.textbooks.map(page => page.id).sort()).toEqual([page1.id, page2.id].sort());
 
       // Verify worst-state masteryState derivation across masteryPulse.blocks (fragile > decaying > steady > unknown)
       const withPulse = await studioHost(db).snapshot(tx =>

@@ -20,6 +20,8 @@ import type {
 import { projectHelpExposure, type AdmittedHelpEvent } from './help-exposure.ts';
 
 export type ReviewEntry = {
+  sourceRef?: { id: string; rev: number };
+  conceptIds?: readonly string[];
   paperId: string; title: string; questionId: string; prompt: string;
   answer: string; expected: string; explanation: string | null; errorStage?: AssessmentErrorStage;
 };
@@ -223,6 +225,8 @@ export function workbookMistakes(
     const formalFeedback = outcomes.flatMap(o => 'feedback' in o && o.feedback ? [o.feedback] : []).join('\n') || null;
     result.push({
       paperId: attempt.paperId, title: attempt.paper.title, questionId: q.id, prompt: q.prompt, answer: String(f.answer),
+      ...(q.sourceQuestionRef ? { sourceRef: { id: q.sourceQuestionRef.id, rev: q.sourceQuestionRef.rev } } : {}),
+      ...(q.conceptIds?.length ? { conceptIds: q.conceptIds } : {}),
       expected: f.expected ? formatWorkbookExpected(f.expected) : '',
       explanation: appeal ? '按申诉复核结果判分。' : (grade?.feedback ?? formalFeedback ?? f.explanation),
       ...(errorStage ? { errorStage } : {}),

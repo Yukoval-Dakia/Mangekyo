@@ -10,27 +10,36 @@ import { attemptVerdictLabel, errorStageLabel, recordKindLabel, relationLabel } 
 import { chatRoute } from '../model-route.ts';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker.tsx';
 import { SelectionPlanPanel } from '../SelectionPlanPanel.tsx';
-import { navigateHref } from '../shared/safe-navigation.ts';
+import { paperPracticePath } from '../builtin-packs';
+import { link as textbookLink } from '../textbook/contract';
+import { ConceptTraces } from '../ui/ProcessTraceAnchorPill';
+import { materialPath } from '../workspace';
+import { handleInternalLinkClick, navigateHref } from '../shared/safe-navigation.ts';
 import { isRecord, isUlid, parseQuickPaperResponse } from '../shared/safe-values.ts';
 import { Banner, Button, Chip, Disclosure, SurfaceCard, type ChipTone } from '../ui';
 import { HoverPreviewCard } from '../ui/DeepWorkKit.tsx';
 import {
-  basisDescription, edgeKindLabel, masteryHint, masteryLabel, masterySummary,
-  microLessonTopic, relatedEdges, type RelatedRef,
+  basisDescription, masteryHint, masteryLabel, masterySummary,
+  microLessonTopic, relatedEdges,
 } from './layout.ts';
 import { MonsterShellStripOverlay, PastWorkContrastCard, type ContrastPairView, type ShellStripView } from './MotifContrastWidgets.tsx';
-import type { KnowledgeGraphNode, KnowledgeGraphResponse, MasteryStatus } from './types.ts';
+import type { ConceptResource, KnowledgeGraphNode, KnowledgeGraphResponse, MasteryStatus } from './types.ts';
 
 export const MASTERY_TONE: Readonly<Record<MasteryStatus, ChipTone>> = {
   steady: 'sage', fading: 'amber', fragile: 'danger', unknown: 'neutral',
 };
-const CONFUSABLE_KINDS = new Set(['contrasts_with', 'confusable', 'contradicts']);
 const BASIS_SPECIAL: Readonly<Record<string, string>> = {
   'content.asset': '知识资产', 'content.textbookPage': '教材页', 'content.knowledgeEdge': '概念关系',
   'activity.intakeDocument': '历史纸卷', 'learner.belief': '学习认知',
   'companion.memoryAssertion': '同伴记忆', 'companion.claim': '同伴断言',
 };
-const TEXTBOOK_MODES: readonly ['full' | 'cheatsheet', string][] = [['full', '生成活教材'], ['cheatsheet', '速查页']];
+const textbookHref = ({ id }: ConceptResource) => '/textbooks/page' + textbookLink({ id });
+function resourceHref({ id, factType, paperId }: ConceptResource) {
+  if (paperId) return paperPracticePath(paperId);
+  if (factType === 'capture.source' || factType === 'activity.intakeDocument') return materialPath(id);
+  if (factType === 'activity.organizerNote') return '/notes?id=' + encodeURIComponent(id);
+  return '/materials/records/' + encodeURIComponent(id);
+}
 
 function BasisList({
   basisRefs, flow, onNavigate,
@@ -69,37 +78,23 @@ function BasisList({
   );
 }
 
-function NeighborColumn({
-  title, emptyLabel, items, nodeById, onSelect,
-}: {
-  title: string; emptyLabel: string; items: readonly RelatedRef[];
-  nodeById: ReadonlyMap<string, KnowledgeGraphNode>; onSelect: (id: string) => void;
+function ResourceList({ label, items, href = resourceHref, onNavigate }: {
+  label: string; items: readonly ConceptResource[]; href?: (item: ConceptResource) => string;
+  onNavigate: ((href: string) => void) | undefined;
 }) {
   return (
-    <div className="kg-hop-col">
-      <p className="kg-hop-heading">{title}</p>
-      {!items.length ? <p className="kg-hop-empty">{emptyLabel}</p> : (
-        <ul className="kg-hop-list">
-          {items.map(ref => {
-            const target = nodeById.get(ref.id);
-            return (
-              <li key={`${ref.id}:${ref.kind}`}>
-                <button
-                  type="button" className="kg-hop-node" data-confusable={CONFUSABLE_KINDS.has(ref.kind) || undefined}
-                  disabled={!target} onClick={() => target && onSelect(target.id)}
-                >
-                  <HoverPreviewCard kind="concept" id={ref.id}><span className="kg-hop-node-title">{ref.title}</span></HoverPreviewCard>
-                  <span className="kg-hop-node-meta">
-                    {ref.pending ? '待核对 · ' : ''}{edgeKindLabel(ref.kind)}
-                    {target ? ` · ${masteryLabel(target.mastery.status)}` : ''}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </div>
+    <section aria-label={label}>
+      <h4 className="kg-card-title">{label}（{items.length}）</h4>
+      {items.length > 0 && <ul className="kg-row-list">
+        {items.map(item => (
+          <li key={item.id}>
+            <a className="kg-row-link" href={href(item)} onClick={e => handleInternalLinkClick(e, href(item), onNavigate)}>
+              {item.title}
+            </a>
+          </li>
+        ))}
+      </ul>}
+    </section>
   );
 }
 
@@ -112,17 +107,16 @@ const IDLE_AUTHORING: AuthoringState = {
 };
 
 export function ConceptDetailPanel({
-  node, nodes, edges, pending, showNeighborhood, onSelectNode, settings,
+  node, nodes, edges, pending, showTitle, onSelectNode, settings,
   onNavigate, onCaptureMaterial, onSelectQuestion, onCiteToCompanion, contrastPairs, shellStrip,
 }: {
   node: KnowledgeGraphNode; nodes: readonly KnowledgeGraphNode[]; edges: KnowledgeGraphResponse['edges'];
-  pending: KnowledgeGraphResponse['pendingProposals']; showNeighborhood: boolean; onSelectNode: (id: string) => void;
+  pending: KnowledgeGraphResponse['pendingProposals']; showTitle: boolean; onSelectNode: (id: string) => void;
   settings?: Settings | null | undefined; onNavigate?: ((href: string) => void) | undefined;
   onCaptureMaterial?: (() => void) | undefined; onSelectQuestion?: ((questionId: string) => void) | undefined;
   onCiteToCompanion?: ((node: KnowledgeGraphNode) => void) | undefined;
   contrastPairs?: readonly ContrastPairView[]; shellStrip?: ShellStripView | null;
 }) {
-  const nodeById = useMemo(() => new Map(nodes.map(n => [n.id, n])), [nodes]);
   const relations = useMemo(() => relatedEdges(node.id, nodes, edges, pending), [node.id, nodes, edges, pending]);
   const [lesson, setLesson] = useState<{ state: 'idle' | 'starting' | 'no-route' } | { state: 'error'; message: string }>({
     state: 'idle',
@@ -151,21 +145,6 @@ export function ConceptDetailPanel({
       ctrl.abort();
     };
   }, [node.id]);
-
-  const upstreamPrereqs = useMemo(() => relations.upstream.filter(r => !CONFUSABLE_KINDS.has(r.kind)), [relations.upstream]);
-  const confusableAndNext = useMemo(() => {
-    const seen = new Set<string>();
-    return [
-      ...relations.upstream.filter(r => CONFUSABLE_KINDS.has(r.kind)),
-      ...relations.downstream.filter(r => CONFUSABLE_KINDS.has(r.kind)),
-      ...relations.downstream.filter(r => !CONFUSABLE_KINDS.has(r.kind)),
-    ].filter(item => {
-      const k = `${item.id}:${item.kind}`;
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    });
-  }, [relations.downstream, relations.upstream]);
 
   const startMicroLesson = async () => {
     if (lesson.state === 'starting') return;
@@ -248,13 +227,6 @@ export function ConceptDetailPanel({
     }
   };
 
-  const statsLine = [
-    node.counts.questions > 0 && `${node.counts.questions} 道关联题`,
-    node.counts.textbooks > 0 && `${node.counts.textbooks} 个教材块`,
-    node.counts.notes > 0 && `${node.counts.notes} 条笔记`,
-    node.counts.notionBlocks > 0 && `${node.counts.notionBlocks} 处 Notion`,
-  ].filter(Boolean).join(' · ') || '暂无关联材料';
-
   const paperReview = node.mastery.recentPaperReview;
   const provGroups = flow
     ? [
@@ -280,33 +252,36 @@ export function ConceptDetailPanel({
       ].filter(g => g.length > 0)
     : [];
 
-  const summaryBlock = (
-    <>
-      <Chip tone={MASTERY_TONE[node.mastery.status]}>{masterySummary(node)}</Chip>
-      {showNeighborhood && <h3 className="kg-detail-title">{node.title}</h3>}
-      <p className="kg-muted">{masteryHint(node.mastery.status)}</p>
-      <p className="kg-muted tnum">{statsLine}</p>
-    </>
-  );
-  const neighborShared = { nodeById, onSelect: onSelectNode };
   const renderAuthoringError = (err: AuthoringUiError | null) =>
     err && <AuthoringFeedback error={err} className="m3-banner" linkClassName="kg-detail-link" onNavigate={onNavigate} />;
 
   return (
     <div className="kg-detail-body">
-      {showNeighborhood ? (
-        <SurfaceCard tone="low" pad="comfortable" className="kg-hop-stage" aria-label="1 跳概念邻域">
-          <NeighborColumn title="上游先修（1-hop）" emptyLabel="当前概念为基础起点，暂无上游先修" items={upstreamPrereqs} {...neighborShared} />
-          <SurfaceCard tone="lowest" pad="comfortable" className="kg-hop-center">{summaryBlock}</SurfaceCard>
-          <NeighborColumn title="易混邻居与后继" emptyLabel="暂无易混或下游概念" items={confusableAndNext} {...neighborShared} />
-        </SurfaceCard>
-      ) : (
-        <div className="kg-stack">
-          {summaryBlock}
-          {upstreamPrereqs.length > 0 && <NeighborColumn title="上游先修" emptyLabel="" items={upstreamPrereqs} {...neighborShared} />}
-          {confusableAndNext.length > 0 && <NeighborColumn title="易混邻居与后继" emptyLabel="" items={confusableAndNext} {...neighborShared} />}
-        </div>
-      )}
+      {showTitle && <h3 className="kg-detail-title">{node.title}</h3>}
+      <div className="kg-actions">
+        <Chip tone={MASTERY_TONE[node.mastery.status]}>{masterySummary(node)}</Chip>
+        <span className="kg-muted">{masteryHint(node.mastery.status)}</span>
+      </div>
+      <div className="kg-hop-stage">
+        {Object.entries(relations).map(([label, items]) => items.length > 0 && (
+          <section key={label} aria-label={label} className="kg-hop-col">
+            <h4 className="kg-hop-heading">{label}</h4>
+            <ul className="kg-hop-list">
+              {items.map(({ node: target, pending }) => (
+                <li key={target.id}>
+                  <button type="button" className="kg-hop-node" data-confusable={label === '易混对比' || undefined}
+                    onClick={() => onSelectNode(target.id)}>
+                    <HoverPreviewCard kind="concept" id={target.id}>
+                      <span className="kg-hop-node-title">{target.title}</span>
+                    </HoverPreviewCard>
+                    <span className="kg-hop-node-meta">{pending && '待核对 · '}{masteryLabel(target.mastery.status)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+      </div>
 
       <div className="kg-actions">
         <Button variant="filled" loading={lesson.state === 'starting'} onClick={() => void startMicroLesson()}>
@@ -315,16 +290,13 @@ export function ConceptDetailPanel({
         <Button variant="tonal" loading={paper.state === 'drawing'} onClick={() => void drawQuickPaper()}>
           {paper.state === 'drawing' ? '正在抽题…' : '抽题自测'}
         </Button>
-        {TEXTBOOK_MODES.map(([mode, label]) => (
-          <Button
-            key={mode} variant="outlined" size="sm" loading={textbook.busy === mode}
-            disabled={textbook.busy !== null} onClick={() => void generateTextbook(mode)}
-          >{label}</Button>
-        ))}
-        {onSelectQuestion && node.counts.questions > 0 && (
-          <Button variant="text" size="sm" onClick={() => onSelectQuestion(node.id)}>查看关联题</Button>
-        )}
-        {onCiteToCompanion && <Button variant="text" size="sm" onClick={() => onCiteToCompanion(node)}>引用到同伴</Button>}
+        {node.textbooks[0]
+          ? <Button variant="tonal" href={textbookHref(node.textbooks[0])} onNavigate={onNavigate}>开活教材</Button>
+          : <Button variant="outlined" loading={textbook.busy === 'full'} disabled={!!textbook.busy}
+              onClick={() => void generateTextbook('full')}>生成活教材</Button>}
+        <Button variant="outlined" size="sm" loading={textbook.busy === 'cheatsheet'} disabled={!!textbook.busy}
+          onClick={() => void generateTextbook('cheatsheet')}>速查页</Button>
+        {onCiteToCompanion && <Button variant="text" size="sm" onClick={() => onCiteToCompanion(node)}>问同伴</Button>}
         {onNavigate && (
           <Button variant="text" size="sm" onClick={() => onNavigate(`/materials/records/${encodeURIComponent(node.id)}`)}>完整脉络</Button>
         )}
@@ -372,6 +344,13 @@ export function ConceptDetailPanel({
         </SurfaceCard>
       )}
 
+      <SurfaceCard tone="low" pad="comfortable" className="kg-stack">
+        <ResourceList label="关联活教材" items={node.textbooks} href={textbookHref} onNavigate={onNavigate} />
+        <ResourceList label="关联题目" items={node.questions} onNavigate={onNavigate} />
+        <ResourceList label="原件与笔记" items={node.sources} onNavigate={onNavigate} />
+        <ResourceList label="错题" items={node.mistakes} onNavigate={onNavigate} />
+      </SurfaceCard>
+      <ConceptTraces id={node.id} />
       <PastWorkContrastCard pairs={contrastPairs ?? []} {...(onSelectQuestion ? { onSelectQuestion } : {})} />
       <MonsterShellStripOverlay strip={shellStrip} {...(onNavigate ? { onNavigate } : {})} />
 

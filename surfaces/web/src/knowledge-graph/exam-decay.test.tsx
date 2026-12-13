@@ -22,14 +22,19 @@ it('MAN-221 uses server counts at the target, after moving the slider and after 
       ],
     },
   };
+  const traces = vi.spyOn(api, 'api').mockResolvedValue([]);
   const flow = vi.spyOn(api, 'workspaceRecordFlow').mockRejectedValue(new Error('no workspace record'));
   const mounted = await mountComponent(createElement(KnowledgeGraphView, { data, fetchOnMount: false }));
   try {
     const { container } = mounted;
+    expect(container.querySelector('input[type=range]')).toBeNull();
+    await clickElement([...container.querySelectorAll('button')].find(button => button.textContent === '筛选')!);
     expect(container.textContent).toContain('60% 或以下 1 项');
     expect(container.textContent).toContain('另有 1 项未知');
     const slider = container.querySelector<HTMLInputElement>('input[type=range]')!;
     await setInputValue(slider, '0');
+    expect(container.textContent).toContain('保持率预览 · 今天');
+    expect(container.textContent).not.toContain('+0 天');
     expect(container.textContent).toContain('60% 或以下 0 项');
     await setInputValue(slider, '1');
     expect(container.textContent).toContain('保持率预测未知');
@@ -38,6 +43,7 @@ it('MAN-221 uses server counts at the target, after moving the slider and after 
     expect(container.textContent).toContain('60% 或以下 1 项');
   } finally {
     flow.mockRestore();
+    traces.mockRestore();
     await mounted.unmount();
   }
 });
