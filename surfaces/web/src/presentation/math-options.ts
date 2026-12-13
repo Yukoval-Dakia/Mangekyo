@@ -1,7 +1,11 @@
-import { SYM_KEY_RE } from './page-doc-state.ts';
+import { sanitizeSymKey } from './page-doc-state.ts';
 
-const trustSymHtmlData = (ctx: { command?: string; attributes?: Record<string, string> }) =>
-  ctx.command === '\\htmlData' && ctx.attributes !== undefined && Object.keys(ctx.attributes).length > 0 &&
-  Object.entries(ctx.attributes).every(([k, v]) => (k === 'data-sym' || k === 'data-sym-value') && SYM_KEY_RE.test(v));
+function isTrustedHtmlData(ctx: { command?: string; attributes?: Record<string, string> }): boolean {
+  if (ctx.command !== '\\htmlData' || !ctx.attributes) return false;
+  const entries = Object.entries(ctx.attributes);
+  return entries.length > 0 && entries.every(([key, value]) =>
+    (key === 'data-sym' || key === 'data-sym-value') && sanitizeSymKey(value) === value,
+  );
+}
 
-export const mathOptions = { trust: trustSymHtmlData, strict: 'ignore', throwOnError: false, maxSize: 10 } as const;
+export const mathOptions = { trust: isTrustedHtmlData, strict: 'ignore', throwOnError: false, maxSize: 10 } as const;

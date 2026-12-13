@@ -1,6 +1,6 @@
 import { createContext, createElement, useCallback, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import {
-  pageDocState, type PageDocStateSnapshot, type PageDocStateStore, type SymValue,
+  createPageDocStateStore, pageDocState, type PageDocStateSnapshot, type PageDocStateStore, type SymValue,
 } from '../../../shared/presentation/page-doc-state.ts';
 
 export {
@@ -19,13 +19,16 @@ const IDLE_SNAPSHOT: PageDocStateSnapshot = Object.freeze({ scopeId: '', activeS
 const noopSubscribe = () => () => {};
 
 export function PageDocStateProvider({
-  scopeId, store = pageDocState, children,
+  scopeId, store, children,
 }: {
   readonly scopeId: string;
   readonly store?: PageDocStateStore | undefined;
   readonly children?: ReactNode | undefined;
 }) {
-  const value = useMemo<PageDocScopeContextValue>(() => ({ scopeId, store }), [scopeId, store]);
+  // Keep the page store local to this mounted instance unless a caller explicitly shares one.
+  const value = useMemo<PageDocScopeContextValue>(() => ({
+    scopeId, store: store ?? createPageDocStateStore(),
+  }), [scopeId, store]);
   return createElement(PageDocStateContext.Provider, { value }, children);
 }
 

@@ -508,8 +508,7 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
   const selectTab = (id: string) => bridge.setState({ __activeTab: id });
   const visibleSections = isTabbed ? view.sections.filter(s => s.id === activeTabId) : view.sections;
 
-  return (
-    <PageDocStateProvider scopeId={symScopeId} store={symStore}>
+  const sheet = (
     <article
       className={isCanvasOnly ? 'av-sheet av-sheet--canvas-only' : 'av-sheet'}
       data-version={view.version}
@@ -593,6 +592,7 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
       )}
       {(calcBindings?.length || calcVerification) && <CalcBindingStrip bindings={calcBindings} verification={calcVerification} />}
     </article>
-    </PageDocStateProvider>
   );
+  if (inheritedScope?.scopeId === symScopeId) return sheet;
+  return <PageDocStateProvider scopeId={symScopeId} store={symStore}>{sheet}</PageDocStateProvider>;
 }
