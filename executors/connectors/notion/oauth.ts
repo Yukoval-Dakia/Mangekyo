@@ -7,6 +7,7 @@ import { assertSafeEndpointUrl, cancelBody, isLoopbackHost, readBoundedText } fr
 import { createCredentialVault, isNoMasterKey, withVaultLock, type CredentialVault } from '../credential-vault.ts';
 
 export const officialNotionEndpoint = 'https://mcp.notion.com/mcp';
+export const notionOAuthCallbackPath = '/api/connectors/notion/oauth/callback';
 const MCP_NAMESPACE = 'connector:notion:mcp';
 const REST_NAMESPACE = 'connector:notion:rest';
 const REST_FIELDS = ['clientId', 'clientSecret', 'redirectUri', 'accessToken', 'workspaceId', 'workspaceName', 'botId', 'connectedAt'] as const;
@@ -131,7 +132,7 @@ async function discover(): Promise<Server> {
   throw new NotionOAuthError('Notion 授权服务器元数据校验失败。', 502, 'notion_oauth_metadata_invalid');
 }
 
-function callbackUrl(host: string | undefined, path = '/api/notion/oauth/callback') {
+function callbackUrl(host: string | undefined, path: string) {
   if (!host || !/^(?:[a-z0-9.-]+|\[::1\])(?::\d{1,5})?$/i.test(host)) {
     throw new NotionOAuthError('Notion 回调地址无效。', 400, 'notion_oauth_redirect_invalid');
   }
@@ -155,7 +156,9 @@ function parseTokens(data: Fields, id: string, prior?: Grant): Grant {
   };
 }
 
-export async function startNotionOAuth(host: string | undefined, binder: string, vault?: CredentialVault, callbackPath = '/api/notion/oauth/callback') {
+export async function startNotionOAuth(
+  host: string | undefined, binder: string, vault?: CredentialVault, callbackPath = notionOAuthCallbackPath,
+) {
   const redirect = callbackUrl(host, callbackPath);
   const endpoint = resource();
   const server = await discover();
@@ -190,7 +193,8 @@ export async function startNotionOAuth(host: string | undefined, binder: string,
 }
 
 export async function completeNotionOAuthCallback(
-  params: URLSearchParams, binder: string, host: string | undefined, beforeConnect: () => Promise<unknown>, vault?: CredentialVault, callbackPath = '/api/notion/oauth/callback',
+  params: URLSearchParams, binder: string, host: string | undefined, beforeConnect: () => Promise<unknown>,
+  vault?: CredentialVault, callbackPath = notionOAuthCallbackPath,
 ) {
   const state = params.get('state') ?? '';
   return exclusiveMcp(async () => {
@@ -317,7 +321,7 @@ const envRestToken = () => text(process.env.MANGEKYO_NOTION_TOKEN, 4096);
 const restOrigin = () => text(process.env.MANGEKYO_NOTION_OAUTH_ORIGIN, 256) || 'https://api.notion.com';
 export const legacyNotionAccessToken = (vault?: CredentialVault) => readRestStore(vault).accessToken || envRestToken() || undefined;
 
-function restRedirect(host = '127.0.0.1:4317', callbackPath = '/api/notion/oauth/callback') {
+function restRedirect(host = '127.0.0.1:4317', callbackPath = notionOAuthCallbackPath) {
   const clean = text(host, 200) || '127.0.0.1:4317';
   const hostname = clean.startsWith('[') ? clean.slice(0, clean.indexOf(']') + 1) : clean.split(':')[0] ?? '';
   return `${isLoopbackHost(hostname) ? 'http' : 'https'}://${clean}${callbackPath}`;
@@ -350,7 +354,7 @@ export function legacyNotionSaveConfig(input: Record<string, unknown>, host?: st
   return legacyNotionStatus(host, vault);
 }
 
-export function legacyNotionStart(host?: string, vault?: CredentialVault, callbackPath = '/api/notion/oauth/callback') {
+export function legacyNotionStart(host?: string, vault?: CredentialVault, callbackPath = notionOAuthCallbackPath) {
   const config = restClient(readRestStore(vault));
   if (!config.id || !config.secret) throw new Error('尚未配置 Notion OAuth Client ID / Secret，请先填写或配置环境变量。');
   const uri = config.redirect || restRedirect(host, callbackPath), now = Date.now();

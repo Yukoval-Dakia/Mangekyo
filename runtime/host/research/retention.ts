@@ -39,7 +39,7 @@ import {
 import forecastSlot from '@mangekyo/module-learner/slots/forecast';
 import reconciliationSlot from '@mangekyo/module-learner/slots/reconciliation';
 import { clientRequest, RequestError } from '../core/endpoint-kit.ts';
-import { loadedDeriver, stableId, studioHost, studioModule } from '../core/identity.ts';
+import { fieldError, loadedDeriver, parseField, stableId, studioHost, studioModule } from '../core/identity.ts';
 import { retentionHistoryValid } from '../knowledge/retention-history.ts';
 import { isResearchUnavailable } from './research-shared.ts';
 import {
@@ -419,7 +419,7 @@ export function openRetention(
           return projectRetentionSlot(tx, key, existing);
         }
         const requestedAt = new Date().toISOString();
-        if (through <= requestedAt) fail(400, '预测截止时间须晚于当前。');
+        if (through <= requestedAt) throw fieldError('through', '预测截止时间须晚于当前。', through);
         const read = host.read(tx, retentionPurpose);
         const opened = await openRetentionTarget(tx, read, id, itemId);
         const cutoff = await evidenceWatermark(tx);
@@ -446,7 +446,7 @@ export function openRetention(
           return { key, state: (await projectRetentionSlot(tx, key, existing)).state };
         }
         const requestedAt = new Date().toISOString();
-        if (scheduledAt <= requestedAt) fail(400, '后测安排时间须晚于当前。');
+        if (scheduledAt <= requestedAt) throw fieldError('scheduledAt', '后测安排时间须晚于当前。', scheduledAt);
         const { forecastKey, forecastId, attemptId } = await currentRetentionReconciliation(tx, reconciliationKey);
         const { frozen, opened, read, window } = await currentRetentionForecast(tx, forecastKey);
         if (!opened.sealed || frozen.derivationId !== forecastId || attemptId !== posttestAttemptFor(posttestIdFor(forecastId)))
@@ -524,7 +524,7 @@ export function openRetention(
         reconcileRetentionAttempt(
           tx,
           await currentRetentionForecast(tx, forecastKey),
-          requestInput(() => recordId(input.attemptId)),
+          parseField(input.attemptId, 'attemptId', recordId),
         ),
       ),
     savePosttestPaper: (input: Record<string, unknown>) => write(tx => posttest.save(tx, input)),

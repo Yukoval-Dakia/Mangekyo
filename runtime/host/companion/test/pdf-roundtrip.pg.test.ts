@@ -44,9 +44,9 @@ studioPgTest('MAN-25 an authorized inline diagram survives save, export and zero
     const lifecycle = await fetch(studio.origin + '/api/lifecycle', { headers: auth });
     expect(lifecycle.status).toBe(200);
     const { watermark } = await lifecycle.json() as { watermark: string };
-    const template = await fetch(studio.origin + '/api/papers/blind-drop/template', { headers: auth });
-    expect(template.status).toBe(200);
-    const drop = new Uint8Array(await template.arrayBuffer());
+    const sourcePdf = await pdfLib.PDFDocument.create();
+    sourcePdf.addPage([595, 842]);
+    const drop = await sourcePdf.save();
     const requestId = createHash('sha256').update(drop).digest('hex');
     const dropHeaders = { ...auth, 'Content-Type': 'application/octet-stream', 'X-Deletion-Watermark': watermark };
     const blindDrop = (headers: Record<string, string>) =>

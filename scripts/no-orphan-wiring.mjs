@@ -20,8 +20,6 @@ const SERVER_ONLY_ROUTE_PREFIXES = [
   '/api/webhooks/',
   '/api/oauth/',
   '/api/connectors/',
-  '/api/notion/oauth',
-  '/api/notion/callback',
   '/api/auth/',
   '/api/export',
   '/api/archive',
@@ -50,14 +48,10 @@ const LEGACY_ORPHAN_COMMANDS = new Set([
 ]);
 const LEGACY_ORPHAN_DERIVERS = new Set();
 const LEGACY_ORPHAN_ROUTES = new Set([
-  '/api/cases',
-  '/api/plan/exam-forecast',
   '/api/retention/comparisons',
   '/api/retention/comparisons/:ulid',
   // SHRINK-ONLY: pre-existing uncalled routes exposed when route audit expanded from runtime/*/routes.ts to runtime/**/*.ts
-  '/api/memorize/queue',
   '/api/study-method-templates/undo',
-  '/api/system/embeddings/backfill',
 ]);
 
 function isProdSource(relPath) {

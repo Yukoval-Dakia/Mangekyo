@@ -24,6 +24,7 @@ const protectedPath = '/api/private';
 const authRequired = { error: '需要有效访问令牌。', code: 'auth_required' };
 const localOnly = { error: '此入口仅供本机页面使用。' };
 const invalidToken = { error: '配对令牌不正确，请核对后重试。', code: 'auth_invalid_token' };
+const invalidBody = { error: '请求格式无效。', code: 'invalid_body' };
 
 type TestResponse = { status: number; headers: IncomingHttpHeaders; body: unknown };
 type Send = (
@@ -129,7 +130,7 @@ describe('HTTP authentication and browser request guards', () => {
       const response = await send('POST', session, jsonType, ['{}']);
       expectHttp(response, 200, { authenticated: true, required: false });
       expect(response.headers['set-cookie']).toBeUndefined();
-      expectHttp(await send('POST', session, jsonType, ['null']), 400, { error: '请求格式无效。' });
+      expectHttp(await send('POST', session, jsonType, ['null']), 400, invalidBody);
       const logout = await send('DELETE', session);
       expectHttp(logout, 200, { authenticated: false, required: false });
       expect(logout.headers['set-cookie']?.[0]).toContain('Max-Age=0');
@@ -193,7 +194,7 @@ describe('body limits and client-safe errors', () => {
     const json = { ...auth, ...jsonType };
     return withHttp(async send => {
       for (const raw of ['[1]', 'null', 'true', '"string"', '{"value":', '{ }{ }', '']) {
-        expectHttp(await send('POST', protectedPath, json, [raw]), 400, { error: '请求格式无效。' });
+        expectHttp(await send('POST', protectedPath, json, [raw]), 400, invalidBody);
       }
       expectHttp(await send('POST', protectedPath, { ...auth, 'content-type': 'text/plain' }, ['{}']), 415, {
         error: '需要 JSON 请求。',
@@ -336,9 +337,9 @@ describe('mounted proposal approval invariants', () => {
 
       await withHttp(async send => {
         expectHttp(await send('POST', path(prepared.proposalId), jsonType, ['{}']), 401, authRequired);
-        expectHttp(await send('POST', path(prepared.proposalId), json, ['[]']), 400, { error: '请求格式无效。' });
+        expectHttp(await send('POST', path(prepared.proposalId), json, ['[]']), 400, invalidBody);
         expectHttp(await send('POST', path('bad-id'), json, ['{}']), 400, {
-          error: '提议标识无效。', code: 'invalid_request',
+          error: '提议标识无效。', code: 'invalid_request', field: 'proposalId',
         });
         expectHttp(await send('POST', path(stableId('unknown-proposal')), json, ['{}']), 404, {
           error: '找不到该提议。', code: 'proposal_not_found',

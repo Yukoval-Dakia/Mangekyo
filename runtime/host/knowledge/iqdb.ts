@@ -63,9 +63,11 @@ import {
 import { buildCognitionInputsFromSnap, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { foldingInputsFromSnapshots } from '@mangekyo/module-plan/views/archetype-folding-input';
 import {
-  clientRequest, RequestError, requestError, resolveAuthorizedProvider, rethrowEndpointError, runConfirmedEndpointEffect,
+  clientRequest, endpointFactId, RequestError, requestError, resolveAuthorizedProvider, rethrowEndpointError, runConfirmedEndpointEffect,
 } from '../core/endpoint-kit.ts';
-import { loadedDeriver, parseRequest, purpose, storageRead, studioHost, studioModule, teachingRead, ulidExact } from '../core/identity.ts';
+import {
+  fieldError, loadedDeriver, parseRequest, purpose, storageRead, studioHost, studioModule, teachingRead, ulidExact,
+} from '../core/identity.ts';
 import { intakeIdFor } from '../core/intake-lifecycle.ts';
 import { trySync } from '../core/read-support.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
@@ -125,22 +127,18 @@ function classifySetQuestionTeachingError(error: unknown) {
   return error;
 }
 
-function parseAuthorRequest(raw: Record<string, unknown>) {
+export function parseAuthorRequest(raw: Record<string, unknown>) {
   const requestId = clientRequest(raw.requestId);
   const { mode, count, format } = raw;
-  if (mode !== 'concept_gap' && mode !== 'mistake_variant') throw requestError(400, '出题模式无效。');
-  const optId = (v: unknown, msg: string) => {
-    if (v === undefined) return undefined;
-    if (typeof v !== 'string' || !ulidExact.test(v)) throw requestError(400, msg);
-    return factId(v);
-  };
-  const conceptId = optId(raw.conceptId, '知识点标识无效。');
-  const sourceQuestionId = optId(raw.sourceQuestionId, '原题标识无效。');
-  const attemptId = optId(raw.attemptId, '作答标识无效。');
+  if (mode !== 'concept_gap' && mode !== 'mistake_variant') throw fieldError('mode', '出题模式无效。', mode);
+  const optId = (field: string, label: string) => raw[field] === undefined ? undefined : endpointFactId(raw[field], label, field);
+  const conceptId = optId('conceptId', '知识点标识');
+  const sourceQuestionId = optId('sourceQuestionId', '原题标识');
+  const attemptId = optId('attemptId', '作答标识');
   if (count !== undefined && (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 3))
-    throw requestError(400, '出题数量须为 1 到 3。');
+    throw fieldError('count', '出题数量须为 1 到 3。', count);
   if (format !== undefined && format !== 'text' && format !== 'interactive' && format !== 'auto')
-    throw requestError(400, '题型格式无效。');
+    throw fieldError('format', '题型格式无效。', format);
   const topic = typeof raw.topic === 'string' ? raw.topic.trim().slice(0, 200) || undefined : undefined;
   const topicInput = compact({ conceptId, topic, sourceQuestionId, attemptId });
   return { requestId, mode, topicInput, authorOptions: compact({ count, format } as const), issuePaper: raw.issuePaper === true } as const;

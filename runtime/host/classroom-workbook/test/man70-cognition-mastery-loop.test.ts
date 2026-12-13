@@ -78,8 +78,7 @@ it(
             expect.objectContaining({ id: id('c1'), counts: expect.objectContaining({ questions: 0 }), mastery: expect.objectContaining({ status: 'unknown', independentCount: 0 }) }),
             expect.objectContaining({ id: id('c2'), counts: expect.objectContaining({ questions: 0 }), mastery: expect.objectContaining({ status: 'unknown', independentCount: 0 }) }),
           ]));
-          const coldForecast = await api('GET', '/api/plan/exam-forecast');
-          expect(coldForecast.body).toMatchObject({ kind: 'unknown', reason: 'cold_start' });
+          expect(await transparency.examForecast()).toMatchObject({ kind: 'unknown', reason: 'cold_start' });
 
           const saved = await api('POST', '/api/papers', {
             requestId: 'man70-c1-paper-1',
@@ -145,8 +144,7 @@ it(
           expect(Number(nodes.get(id('c2'))!.independentCount)).toBeGreaterThanOrEqual(2);
 
           // Exited cold_start & reached 100% weighted scope coverage (only awaiting posttest calibration reconciliations).
-          const liveForecast = await api('GET', '/api/plan/exam-forecast');
-          expect(liveForecast.body).toMatchObject({ kind: 'unknown', reason: 'uncalibrated_predictions' });
+          expect(await transparency.examForecast()).toMatchObject({ kind: 'unknown', reason: 'uncalibrated_predictions' });
         } finally {
           await close();
         }

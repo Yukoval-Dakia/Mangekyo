@@ -59,7 +59,7 @@ async function until(probe) {
 let temporalConnection;
 try {
   studio('web');
-  await until(async () => (await fetch(base + '/api/notion/settings').catch(() => undefined))?.ok);
+  await until(async () => (await fetch(base + '/api/connectors/notion/settings').catch(() => undefined))?.ok);
   await post('grant', { requestId: 'grant-course', expectedEpoch: '0', root: { kind: 'data-source', id: root },
     preset: 'learning', recipients: [reader] });
   const first = await post('sync', { requestId: 'sync-first' });

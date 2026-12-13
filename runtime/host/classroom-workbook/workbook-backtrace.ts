@@ -216,12 +216,12 @@ export function workbookBacktrace(tx: k.ReadTransaction, reader: FactReader, fac
     ).then(v => v ?? null);
 }
 
-function adversarialInput<T>(parse: () => T): T {
+function adversarialInput<T>(parse: () => T, raw?: Record<string, unknown>): T {
   try {
     return parse();
   } catch (error) {
     if (!(error instanceof AdversarialInputError)) throw error;
-    if (error.reason === 'malformed') throw hc.requestError(400, error.message);
+    if (error.reason === 'malformed' && error.field) throw hc.fieldError(error.field, error.message, raw?.[error.field]);
     throw hc.requestError(error.reason === 'unavailable' ? 404 : 400, error.message, 'invalid_input');
   }
 }
@@ -230,7 +230,7 @@ export function createAdversarialActivity(db: k.Db, deps: Omit<W3Deps, 'jobs'> =
   const host = hc.openStudioEndpointHost(db);
   const run = async (raw: Record<string, unknown>, signal?: AbortSignal) => {
     const requestId = hc.endpointRequestId(raw);
-    const request = adversarialInput(() => parseAdversarialInput(raw));
+    const request = adversarialInput(() => parseAdversarialInput(raw), raw);
     const resolution = (await hc.resolveAuthorizedProvider({ task: 'authoring', loadProvider: deps.loadProvider }))!;
     const { preparedInput, snapshots } = await host.snapshot(async tx => {
       const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, {
@@ -269,7 +269,7 @@ export function createAdversarialActivity(db: k.Db, deps: Omit<W3Deps, 'jobs'> =
     durableHandler: () => ({
       prepare: async (raw: Record<string, unknown>) => {
         const requestId = hc.endpointRequestId(raw);
-        adversarialInput(() => parseAdversarialInput(raw));
+        adversarialInput(() => parseAdversarialInput(raw), raw);
         return { requestId, input: raw };
       },
       run: (ctx: { input: Record<string, unknown>; signal: AbortSignal }) => run(ctx.input, ctx.signal),
@@ -292,9 +292,9 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank, deps: W3Deps = {}): 
   return kit => {
     kit.get('/api/papers/:ulid/items/:item/backtrace', ([rawPaper, rawItem], url) =>
       host.readGuarded(async (tx, check) => {
-        const paperId = hc.endpointFactId(rawPaper!, '试卷标识');
+        const paperId = hc.endpointFactId(rawPaper, '试卷标识', 'paperId');
         const rawAttempt = url.searchParams.get('attemptId');
-        const excludeAttemptId = rawAttempt === null ? undefined : hc.endpointFactId(rawAttempt, '排除作答标识');
+        const excludeAttemptId = rawAttempt === null ? undefined : hc.endpointFactId(rawAttempt, '排除作答标识', 'attemptId');
         const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, {
           purpose: 'storage',
           workbookEvidence: excludeAttemptId !== undefined,
@@ -331,12 +331,13 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank, deps: W3Deps = {}): 
         return faultMicrocardDrips.length ? { ...enriched, faultMicrocardDrips } : enriched;
       }),
     );
-    kit.post('/api/activities/adversarial', raw => (deps.jobs ? deps.jobs.runAndWait('adversarial_activity', raw) : adversarial.run(raw)));
+    kit.post('/api/activities/adversarial', async raw =>
+      deps.jobs ? { job: await deps.jobs.start('adversarial_activity', raw) } : adversarial.run(raw), deps.jobs ? 202 : 200);
     kit.offline(
       '/api/papers/:ulid/items/:item/near-miss-verify',
       (raw, watermark, [rawPaper, rawItem]) => {
         const requestId = hc.endpointRequestId(raw);
-        const paperId = hc.endpointFactId(rawPaper!, '试卷标识');
+        const paperId = hc.endpointFactId(rawPaper, '试卷标识', 'paperId');
         const itemId = rawItem!;
         const effectInput = { paperId, itemId };
         const digest = hc.endpointDigest(effectInput);

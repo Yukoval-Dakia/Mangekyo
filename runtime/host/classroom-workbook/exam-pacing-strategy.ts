@@ -103,7 +103,7 @@ export async function savePacingReminder(
   db: Db, hooks: CommandHooks, paperId: FactId, input: Record<string, unknown>,
   review: () => Promise<ExamPacingReview>, derive?: ExamPacingDeriver,
 ) {
-  const attemptId = parseUlid(input.attemptId, '配速提醒缺少作答依据。');
+  const attemptId = parseUlid(input.attemptId, '配速提醒缺少作答依据。', 'attemptId');
   const revision = input.attemptRev;
   if (!isPositiveInt(revision)) throw new RequestError(400, '缺少作答版本。');
   const token = commandId(stableId('save-pacing-reminder', paperId, endpointRequestId(input)));
@@ -157,7 +157,7 @@ export async function savePacingReminder(
 }
 
 export async function undoPacingReminder(db: Db, hooks: CommandHooks, paperId: FactId, input: Record<string, unknown>) {
-  const token = commandId(parseUlid(input.undo_token, '撤回凭据无效。'));
+  const token = commandId(parseUlid(input.undo_token, '撤回凭据无效。', 'undo_token'));
   const id = reminderId(paperId, token);
   const host = studioHost(db);
   return host.lockedTx(async tx => {

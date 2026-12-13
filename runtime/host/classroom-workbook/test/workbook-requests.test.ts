@@ -30,13 +30,12 @@ vi.mock('@mangekyo/module-learner/views/memorize-erasure', () => ({ eraseVocabDe
 vi.mock('@mangekyo/module-learner/views/memorize-read', () => ({ readMemorizeOccurrence: occurrence }));
 vi.mock('@mangekyo/module-activity/views/workbook-study-source', () => ({ workbookStudyReaders: () => ({}) }));
 
-it('对抗活动即时请求和耐久预检均保留无附加错误码的格式错误', async () => {
+it('对抗活动即时请求和耐久预检均返回相同的题目标识校验错误', async () => {
   const activity = createAdversarialActivity(db);
   const raw = { requestId, kind: 'spot_the_flaw', questionId: 'broken' };
   for (const invoke of [activity.run, activity.durableHandler().prepare]) {
     const error = await invoke(raw).catch(error => error);
-    expect(error).toMatchObject({ status: 400, message: '题目标识无效。' });
-    expect(error.responseCode).toBeUndefined();
+    expect(error).toMatchObject({ status: 400, message: '题目标识无效。', responseCode: 'invalid_field', field: 'questionId' });
   }
 });
 

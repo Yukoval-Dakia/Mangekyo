@@ -18,7 +18,7 @@ import { captureSourceCommand, captureSourceType, confirmSourceCommand, sourceEn
 type IntakeFailure = 'invalid' | 'confirmation-required' | 'missing' | 'too-large' | 'unsupported';
 export class IntakeInputError extends Error {
   readonly reason: IntakeFailure;
-  constructor(reason: IntakeFailure, message: string) {
+  constructor(reason: IntakeFailure, message: string, readonly field?: string) {
     super(message);
     this.reason = reason;
   }
@@ -96,11 +96,13 @@ export function planPdfPageBatches(totalPages: number, options?: PdfBatchOptions
   });
   return { totalPages, processedPages, truncated: totalPages > maxPages, batchSize, batches };
 }
-function validateIntakeValue<T>(fn: () => T, fallback: string): T {
-  try { return fn(); } catch (error) { throw new IntakeInputError('invalid', error instanceof Error ? error.message : fallback); }
+function validateIntakeValue<T>(fn: () => T, fallback: string, field?: string): T {
+  try { return fn(); } catch (error) { throw new IntakeInputError('invalid', error instanceof Error ? error.message : fallback, field); }
 }
-export const parseIntakePrivacy = (input: IntakePrivacyInput, now = Date.now()) =>
-  validateIntakeValue(() => intakeRetention(intakePreset(input.purposePreset), input.expiresAt, now), '交入用途无效。');
+export function parseIntakePrivacy(input: IntakePrivacyInput, now = Date.now()) {
+  const preset = validateIntakeValue(() => intakePreset(input.purposePreset), '交入用途无效。', 'purposePreset');
+  return validateIntakeValue(() => intakeRetention(preset, input.expiresAt, now), '交入到期时间无效。', 'expiresAt');
+}
 const extensionOf = (name: string): string => /\.([A-Za-z0-9]{1,10})$/.exec(name)?.[1]?.toLowerCase() ?? '';
 type FileUploadOpts = {
   readonly empty: string; readonly overFile: string; readonly unsupported: string;

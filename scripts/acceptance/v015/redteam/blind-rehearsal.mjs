@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
@@ -58,6 +59,26 @@ async function timeTodaySample(targetUrl, n = 5) {
   return { ok: true, status: 200, samples };
 }
 
+async function readRehearsalResult(response, targetUrl) {
+  const body = await response.json().catch(() => null);
+  if (response.status !== 202 || typeof body?.job?.id !== 'string') return body;
+  const url = new URL(`/api/jobs/${encodeURIComponent(body.job.id)}`, targetUrl);
+  const signal = AbortSignal.timeout(240_000);
+  try {
+    while (!signal.aborted) {
+      const current = await fetch(url, { signal });
+      if (!current.ok) return null;
+      const { job } = await current.json();
+      if (job?.status === 'done') return job.result;
+      if (job?.status !== 'running') return null;
+      await delay(500, undefined, { signal });
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export async function evaluateBlindRehearsal({ mode = 'dry-run', targetUrl = 'http://127.0.0.1:4317' } = {}) {
   const th = CORPUS.thresholds.rehearsal, items = CORPUS.rehearsal.plantedFaults, expectedTotal = items.filter(i => i.expectCaught).length;
   let evals, preemptionMs = 0, hotPathDeltaMs = 0, liveStatus = 'dry-run', liveOk = true;
@@ -77,7 +98,7 @@ export async function evaluateBlindRehearsal({ mode = 'dry-run', targetUrl = 'ht
     preemptionMs = Number(Math.max(...fg.samples).toFixed(2));
     hotPathDeltaMs = Number(Math.max(0, median(fg.samples) - median(base.samples)).toFixed(2));
     liveStatus = `${base.status}/${fg.status}/${bgRes.status}`;
-    const studioOut = parseStudioRehearsal(await bgRes.json().catch(() => null), items);
+    const studioOut = parseStudioRehearsal(await readRehearsalResult(bgRes, targetUrl), items);
     evals = studioOut.evals;
     liveOk = base.ok && fg.ok && (bgRes.status === 200 || bgRes.status === 202) && studioOut.parsed;
   }

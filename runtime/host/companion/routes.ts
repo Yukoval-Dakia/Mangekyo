@@ -10,7 +10,7 @@ import { openClaimFact } from '../research/memory-overview.ts';
 import type { openMemoryManagement } from './memory-management.ts';
 import { openMemoryNetwork } from '../research/memory-network.ts';
 import { recallDisplayToken, type RecallHttp } from './recall.ts';
-import { caseId, cases, getSession, recentConversations, type openStudio } from './sessions.ts';
+import { caseId, getSession, recentConversations, type openStudio } from './sessions.ts';
 import { correctionUnavailable, previewOriginalAnswer, requestedOriginalAnswer } from './original-answer.ts';
 import { serveSessionEvents } from './stream.ts';
 import type { openWorkspaceAccess } from './workspace-access.ts';
@@ -93,7 +93,6 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
       return { ok: true, ...(await readPersona()) };
     });
 
-    get('/api/cases', () => ({ cases }));
     get('/api/conversations', () => recentConversations(db));
     const turnTail = (i: Record<string, unknown>) =>
       [

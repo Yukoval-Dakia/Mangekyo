@@ -42,7 +42,7 @@ import {
   type EndpointFailureRecord,
 } from './http-kit.ts';
 import {
-  clientRequest, modelRecipientId, RequestError, stableId, studioHost, studioLearner, submittedWatermark, ulidExact,
+  clientRequest, fieldError, modelRecipientId, RequestError, stableId, studioHost, studioLearner, submittedWatermark, ulidExact,
 } from './identity.ts';
 import { loadSettings, readWorkspaceAccess } from './settings.ts';
 
@@ -62,10 +62,11 @@ const TRANSIENT_PROVIDER_CODES = new Set(['model_unavailable', 'provider_unavail
 const guardFor = (db: Db, sourceGuard?: ExternalSourceGuardPort) => sourceGuard ?? createStudioExternalSourceGuard(db);
 
 export { externalSourceRecipient };
-export const requestError = (status: number, message: string, code?: string) => new RequestError(status, message, code);
+export const requestError = (status: number, message: string, code?: string, field?: string) =>
+  new RequestError(status, message, code, field);
 export const isRequestError = (error: unknown) => error instanceof RequestError;
-export const endpointFactId = (value: string, label: string): FactId => {
-  if (!ulidExact.test(value)) throw requestError(400, `${label}无效。`);
+export const endpointFactId = (value: unknown, label: string, field: string): FactId => {
+  if (typeof value !== 'string' || !ulidExact.test(value)) throw fieldError(field, `${label}无效。`, value);
   return value as FactId;
 };
 export const endpointRequestId = (input: unknown) =>

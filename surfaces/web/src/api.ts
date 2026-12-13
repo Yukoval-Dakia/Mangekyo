@@ -155,7 +155,7 @@ export function sanitizeLearnerText(raw: string): string {
     ?? SANITIZE_RULES.reduce((acc, [re, rep]) => acc.replace(re, rep), trimmed).trim();
 }
 export class ApiError extends Error {
-  constructor(readonly status: number, message?: string, readonly code?: string, readonly next?: string) {
+  constructor(readonly status: number, message?: string, readonly code?: string, readonly next?: string, readonly field?: string) {
     const raw = message?.trim() ?? '', normalized = transportGuidance(raw) ?? sanitizeLearnerText(raw);
     super(isUsableLearnerText(normalized) ? normalized : httpStatusMessage(status));
   }
@@ -234,11 +234,11 @@ export function apiUpload<T>(path: string, form: FormData, options: {
           resolve(receipt);
           return;
         }
-        const body = xhr.response as { error?: unknown; code?: unknown } | null;
+        const body = xhr.response as { error?: unknown; code?: unknown; next?: unknown; field?: unknown } | null;
         reject(new ApiError(
           xhr.status,
           typeof body?.error === 'string' ? body.error : undefined,
-          typeof body?.code === 'string' ? body.code : undefined,
+          nonEmptyStr(body?.code), nonEmptyStr(body?.next), nonEmptyStr(body?.field),
         ));
       } catch (error) {
         reject(error);
@@ -269,6 +269,7 @@ async function readApiError(response: Response, fallbackMessage?: string, emitAu
   const failure = await response.json().catch(() => null);
   const error = new ApiError(
     response.status, nonEmptyStr(failure?.error) ?? fallbackMessage, nonEmptyStr(failure?.code), nonEmptyStr(failure?.next),
+    nonEmptyStr(failure?.field),
   );
   if (emitAuth && response.status === 401) notifyAuthRequired(error.message);
   return error;
@@ -472,20 +473,29 @@ export async function runDurableJob<TResult = unknown>(
   kind: string, requestIdValue: string, input: Record<string, unknown>, options: DurableJobOptions<TResult> = {},
 ): Promise<TResult> {
   const job = await startDurableJob<TResult>(kind, requestIdValue, input, options.signal);
+  return followDurableJob(job, options);
+}
+async function followDurableJob<TResult>(job: DurableJobRecord<TResult>, options: DurableJobOptions<TResult> = {}): Promise<TResult> {
   options.onJob?.(job);
   const settled = settleTerminalJob(job);
   return settled.done ? settled.value : subscribeDurableJobEvents<TResult>(job.id, options.onEvent, options.signal, 0);
 }
 async function runJobWithFallback<TResult>(
   kind: string, fallbackPath: string, reqId: string, jobInput: Record<string, unknown>,
-  options?: Pick<DurableJobOptions<TResult>, 'signal' | 'onJob' | 'onEvent'>, fallbackBody: object = jobInput,
+  options?: DurableJobOptions<TResult>, fallbackBody: object = jobInput,
 ): Promise<TResult> {
-  try { return await runDurableJob<TResult>(kind, reqId, jobInput, options); } catch (error) {
-    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
-      return apiPost<TResult>(fallbackPath, fallbackBody, optSignal(options?.signal));
+  let job: DurableJobRecord<TResult>;
+  try {
+    job = await startDurableJob<TResult>(kind, reqId, jobInput, options?.signal);
+  } catch (error) {
+    if (!(error instanceof ApiError) || (error.status !== 404 && error.status !== 405)) throw error;
+    const result = await apiPost<TResult | { job: DurableJobRecord<TResult> }>(fallbackPath, fallbackBody, optSignal(options?.signal));
+    if (result && typeof result === 'object' && 'job' in result && result.job) {
+      return followDurableJob(result.job as DurableJobRecord<TResult>, options);
     }
-    throw error;
+    return result as TResult;
   }
+  return followDurableJob(job, options);
 }
 
 export interface GenerateTextbookInput { requestId: string; topic?: string; conceptId?: string; mode?: 'full' | 'cheatsheet' }
@@ -647,10 +657,11 @@ export const undoOnboarding = (undoToken: string) =>
 export const runAdversarialActivity = <TResult>(
   body: Record<string, unknown> & { requestId: string }, signal?: AbortSignal,
 ): Promise<TResult> => runJobWithFallback('adversarial_activity', '/activities/adversarial', body.requestId, body, optSignal(signal));
-export function runResearchMaintenance(signal?: AbortSignal): Promise<ResearchMaintenanceRunResponse> {
+export function runResearchMaintenance(signal?: AbortSignal, automatic = false): Promise<ResearchMaintenanceRunResponse> {
   const reqId = requestId();
   return runJobWithFallback(
-    'research_maintenance', '/research/maintenance/run', reqId, { force: true }, optSignal(signal), { requestId: reqId },
+    'research_maintenance', automatic ? '/research/maintenance/run?automatic=1' : '/research/maintenance/run',
+    reqId, { force: !automatic }, optSignal(signal), { requestId: reqId },
   );
 }
 

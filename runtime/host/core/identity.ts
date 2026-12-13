@@ -66,27 +66,60 @@ export function toWitness(fact: FactSnapshot, mode?: 'pinned' | 'following') {
 export class RequestError extends Error {
   readonly status: number;
   readonly responseCode?: string;
-  constructor(status: number, message: string, responseCode?: string) {
+  readonly field?: string;
+  constructor(status: number, message: string, responseCode?: string, field?: string) {
     super(message);
     this.status = status;
-    if (responseCode !== undefined) this.responseCode = responseCode;
+    if (responseCode !== undefined || status === 400) this.responseCode = responseCode ?? 'invalid_request';
+    if (field !== undefined) this.field = field;
   }
+}
+
+export function fieldError(field: string, message: string, value: unknown): RequestError {
+  return new RequestError(400, message, value === undefined ? 'missing_field' : 'invalid_field', field);
+}
+
+export function requestText(value: unknown, field: string, message: string, maxLength = Infinity): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > maxLength) throw fieldError(field, message, value);
+  return value.trim();
 }
 
 export function submittedWatermark(input: unknown): string {
   const raw = input && typeof input === 'object' && 'deletionWatermark' in input ? input.deletionWatermark : undefined;
   if (raw === undefined) return '0';
-  if (typeof raw !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(raw)) throw new LifecycleError(400, '删除水位无效。');
+  if (typeof raw !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(raw))
+    throw Object.assign(new LifecycleError(400, '删除水位无效。', 'invalid_field'), { field: 'deletionWatermark' });
   return raw;
 }
 
-export const clientRequest = (value: unknown) => parseRequest(() => intakeRequestId(value));
+export const clientRequest = (value: unknown) => parseField(value, 'requestId', intakeRequestId);
+
+export function parseField<T>(value: unknown, field: string, parse: (value: unknown) => T, fallback?: string): T {
+  try {
+    return parse(value);
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
+    throw fieldError(field, error instanceof Error ? error.message : (fallback ?? '请求格式无效。'), value);
+  }
+}
 
 export function parseRequest<T>(parse: () => T, fallback = '请求格式无效。'): T {
   try {
     return parse();
   } catch (error) {
-    throw new RequestError(400, error instanceof Error ? error.message : fallback);
+    if (error instanceof RequestError) throw error;
+    if (error instanceof Error && 'field' in error && typeof error.field === 'string') {
+      const code = 'missing' in error && error.missing === true ? 'missing_field' : 'invalid_field';
+      throw new RequestError(400, error.message, code, error.field);
+    }
+    const issue = error instanceof Error && 'issues' in error && Array.isArray(error.issues) ? error.issues[0] : undefined;
+    const field = Array.isArray(issue?.path) ? issue.path.join('.') || undefined : undefined;
+    const message = error instanceof Error ? error.message : fallback;
+    if (field) {
+      const code = issue.received === 'undefined' ? 'missing_field' : 'invalid_field';
+      throw new RequestError(400, typeof issue.message === 'string' ? issue.message : message, code, field);
+    }
+    throw new RequestError(400, message, 'invalid_body');
   }
 }
 

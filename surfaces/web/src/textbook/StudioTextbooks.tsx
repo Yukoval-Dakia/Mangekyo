@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  api, ApiError, describeAuthoringError, generatePersonalTextbook, listDurableJobs, requestId, subscribeDurableJobEvents,
+  api, ApiError, describeAuthoringError, generatePersonalTextbook, listDurableJobs, requestId, runResearchMaintenance,
+  subscribeDurableJobEvents,
   type AuthoringUiError, type DurableJobRecord, type GenerateTextbookResponse,
 } from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
@@ -142,7 +143,7 @@ export default function StudioTextbooks({
     }
     kicked.current = true;
     let alive = true;
-    void api('/research/maintenance/run?automatic=1', { method: 'POST' })
+    void runResearchMaintenance(undefined, true)
       .then(() => { if (alive) index.reload(); })
       .catch(() => undefined);
     return () => { alive = false; };

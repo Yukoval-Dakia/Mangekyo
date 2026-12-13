@@ -11,7 +11,7 @@ import {
 import { EffectIdentityMismatch, runEffect } from '@mangekyo/kernel/host-api';
 import { createLearnerHost } from './learner-host.ts';
 
-export type HttpStatusErrorFactory = (status: number, message: string, code?: string) => Error;
+export type HttpStatusErrorFactory = (status: number, message: string, code?: string, field?: string) => Error;
 export type HttpRouteAction = (req: IncomingMessage, res: ServerResponse, params: readonly string[], url: URL) => Promise<void>;
 export type CompiledHttpRoute = { readonly method: string; readonly match: (path: string) => string[] | undefined; readonly action: HttpRouteAction };
 export type EndpointFailureRecord = { status: number; message: string; code?: string };
@@ -72,7 +72,7 @@ export async function readHttpJsonObject(
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Not a JSON object');
     return value as Record<string, unknown>;
   } catch {
-    throw makeError(400, '请求格式无效。');
+    throw makeError(400, '请求格式无效。', 'invalid_body');
   }
 }
 
@@ -296,7 +296,8 @@ export type SpaServerOptions = {
   readonly beforeRoutes?: (req: IncomingMessage, res: ServerResponse, path: string, method: string | undefined) => Promise<boolean>;
   readonly makeError: HttpStatusErrorFactory;
   readonly customErrorResponse?: (error: unknown) => { status: number; body: unknown } | undefined;
-  readonly isExpectedRequestError: (error: unknown) => { status: number; message: string; responseCode?: string } | undefined;
+  readonly isExpectedRequestError: (error: unknown) =>
+    { status: number; message: string; responseCode?: string; field?: string } | undefined;
 };
 
 export function createLocalSpaHttpServer(options: SpaServerOptions) {
@@ -331,7 +332,10 @@ export function createLocalSpaHttpServer(options: SpaServerOptions) {
   function formatError(error: unknown): { status: number; body: unknown } {
     const custom = options.customErrorResponse?.(error);
     if (custom) return custom;
-    if (error instanceof LifecycleError) return { status: error.status, body: { error: error.message, code: error.code } };
+    if (error instanceof LifecycleError) {
+      const field = 'field' in error && typeof error.field === 'string' ? error.field : undefined;
+      return { status: error.status, body: requestErrorBody(error.status, error.message, error.code, field) };
+    }
     if (error instanceof DurableJobFailure) {
       return {
         status: error.status,
@@ -343,10 +347,13 @@ export function createLocalSpaHttpServer(options: SpaServerOptions) {
     }
     const expected = options.isExpectedRequestError(error);
     if (!expected) console.error('studio request failed', error instanceof Error ? error.name : 'error');
-    const code = expected?.responseCode;
+    const status = expected?.status ?? 500;
     return {
-      status: expected?.status ?? 500,
-      body: { error: expected?.message ?? '服务未能完成请求。', ...(code ? { code } : {}), ...(code === 'model_unavailable' ? { next: 'settings' } : {}) },
+      status,
+      body: {
+        ...requestErrorBody(status, expected?.message ?? '服务未能完成请求。', expected?.responseCode, expected?.field),
+        ...(expected?.responseCode === 'model_unavailable' ? { next: 'settings' } : {}),
+      },
     };
   }
 
@@ -459,4 +466,9 @@ export function createLocalSpaHttpServer(options: SpaServerOptions) {
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
   return server;
+}
+
+export function requestErrorBody(status: number, message: string, code?: string, field?: string) {
+  const responseCode = code ?? (status === 400 ? 'invalid_request' : undefined);
+  return { error: message, ...(responseCode ? { code: responseCode } : {}), ...(field ? { field } : {}) };
 }

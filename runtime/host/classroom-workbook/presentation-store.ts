@@ -233,7 +233,7 @@ export async function mountArtifact(
 export async function actOnArtifact(db: k.Db, session: string, raw: Record<string, unknown>) {
   const host = hc.studioHost(db);
   const requestId = hc.clientRequest(raw.requestId);
-  const mountId = parseUlid(raw.mountId, '作品标识无效。');
+  const mountId = parseUlid(raw.mountId, '作品标识无效。', 'mountId');
   const read = () => externalScope(db, { readOnly: false }).read((tx, check) => readMount(tx, session, mountId, check));
   const { mount, grant, history, snapshot, release } = await read();
   const key = artifactIntentCommandId(requestId);
@@ -365,12 +365,12 @@ export function openShadowAudio(
     observations, save, asset,
     routes(kit: hc.StudioRouteKit) {
       kit.get('/api/activities/shadow-observations', (_p, url) =>
-        host.snapshot(tx => observations(tx, parseUlid(url.searchParams.get('mountId'), '作品挂载标识无效。'))),
+        host.snapshot(tx => observations(tx, parseUlid(url.searchParams.get('mountId') ?? undefined, '作品挂载标识无效。', 'mountId'))),
       );
       kit.offline('/api/activities/shadow-observations', (input, watermark) => save({ ...input, deletionWatermark: watermark }), 201);
       kit.raw('GET', '/api/artifacts/assets/:seg', async (_req, res, [id], url) => {
         if (!id || !sh.assetIdPattern.test(id)) throw new hc.RequestError(400, '示范音引用无效。');
-        const audio = await asset(parseUlid(url.searchParams.get('session'), '示范音引用无效。'), id);
+        const audio = await asset(parseUlid(url.searchParams.get('session') ?? undefined, '示范音引用无效。', 'session'), id);
         if (!audio) throw new hc.RequestError(404, '示范音暂不可读取。');
         const bytes = Buffer.from(audio.data, 'base64');
         sendPrivateBinary(res, audio.mediaType, bytes, { 'Content-Length': String(bytes.length) });
@@ -732,7 +732,7 @@ export async function readCalcArtifactById(db: k.Db, idRaw: string): Promise<{
   readonly id: k.FactId; readonly rev: number; readonly mediaType: string; readonly mediaKind: string;
   readonly name: string; readonly outputSha256: string; readonly buffer?: Buffer; readonly json?: k.JsonObject;
 }> {
-  const id = parseUlid(idRaw, '计算产物标识无效。');
+  const id = parseUlid(idRaw, '计算产物标识无效。', 'artifactId');
   const fact = await db.snapshot({ learner: hc.studioLearner }, async tx => {
     const status = (await k.listFactsStatus(tx, [id], calcArtifactFactType))[0];
     if (!status || status.retractedRev !== null) return null;

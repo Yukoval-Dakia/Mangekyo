@@ -1,8 +1,8 @@
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { readFactCollection } from '@mangekyo/kernel/host-api';
 import {
-  canonicalJsonString, createCommandReadContext, factId, isFactUnavailable, LifecycleError,
-  listActiveFactsByTypes, mapKernelError, parseManifest, readEffectiveDerivation, readFactCommandBirth, snapshotFactReaders,
+  createCommandReadContext, factId, isFactUnavailable, LifecycleError,
+  listActiveFactsByTypes, mapKernelError, parseManifest, readEffectiveDerivation, snapshotFactReaders,
   type CanonicalEvidenceSliceV1, type CommandHooks, type Db, type DurableJobManager, type ExternalSourceCheck,
   type FactId, type FactSnapshot, type ModelCompetitionOutputV1, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -25,12 +25,8 @@ import { tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookAttachmentFileLimit } from '@mangekyo/module-activity/views/workbook-attachments';
 import { hasUnverifiedBankQuestions } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import {
-  recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType,
-} from '@mangekyo/module-activity/views/workbook-presentation-values';
 import { ridingReview } from '@mangekyo/module-activity/views/workbook-views';
 import { workspaceEntry } from '@mangekyo/module-activity/views/workspace-entry-values';
-import { blindDropAlignmentTemplatePdf } from '@mangekyo/module-capture/views/blind-drop-alignment';
 import { intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import {
   projectFaultPatterns, type FaultBacktraceMistakeSource, type FaultMistakeCrystalSource,
@@ -42,7 +38,6 @@ import {
 } from '@mangekyo/module-content/views/asset-contract';
 import { readAuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { compact } from '@mangekyo/module-content/views/parse';
-import { mapDisplayedQuestionNumbers, ulidCursorPattern } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { isModelCompetitionOutput, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import {
@@ -58,7 +53,7 @@ import {
   captureBlindDrop, createExternalSourceReader, createStudioCommandHooks, endpointCommand, endpointFactId, endpointRequestId,
   intakeIdFor, parseRequest,
   loadAuthorizedRecordFlowSnapshot, openStudioEndpointHost, readBody, readJsonBody, RequestError, runAbortable,
-  sendJson, stableId, storageRead, studioHost, studyMethodRoutePack, submittedWatermark,
+  sendJson, stableId, storageRead, studioHost, submittedWatermark,
   type openIntake, type RoutePack, type StudioRouteKit,
 } from '../core/index.ts';
 import { readIntakeUpload } from '../core/intake-http.ts';
@@ -74,7 +69,7 @@ import { registerPdfRoundtripRoutes } from './pdf-roundtrip.ts';
 import { actOnArtifact, readCalcArtifactById } from './presentation-store.ts';
 import type { openPracticeAdmission } from './sealed-practice.ts';
 import {
-  grantsPurpose, loadWorkbookAttempt, manifestValidFor, openFact, openUnconfirmedHost, parseUlid, scanTypedFacts, sendPrivateBinary,
+  manifestValidFor, openFact, openUnconfirmedHost, parseUlid, scanTypedFacts, sendPrivateBinary,
   type FactReader,
 } from './shared.ts';
 import type { openTakeaway } from './takeaway.ts';
@@ -144,8 +139,8 @@ function examPacingRoutePack(
   return kit => {
     kit.get('/api/papers/exam-pacing', async (_params, url) => {
       const rawPaper = url.searchParams.get('paperId');
-      if (!rawPaper) return review();
-      const paperId = endpointFactId(rawPaper, '试卷标识');
+      if (rawPaper === null) return review();
+      const paperId = endpointFactId(rawPaper, '试卷标识', 'paperId');
       const opening = url.searchParams.get('view') === 'opening';
       const result = opening ? undefined : await review(paperId);
       const activeReminder = await host.readGuarded((tx, check) => readPacingReminder(tx, pacingRead(tx, check), paperId, true));
@@ -157,59 +152,6 @@ function examPacingRoutePack(
     kit.postOne('/api/papers/:ulid/exam-pacing-reminder/undo', (id, input) =>
       undoPacingReminder(db, hooks, factId(id), input));
   };
-}
-
-async function confirmedSolutionDisplay(tx: ReadTransaction, fact: FactSnapshot, paper: string, attempt: string) {
-  const display = tryOr(() => workbookPresentation(fact.value));
-  if (display?.kind !== 'solution' || display.phase !== 'displayed' ||
-    display.paper.id !== paper || display.submission?.id !== attempt) return;
-  const birth = await readFactCommandBirth(tx, fact.ref.id, {
-    rev: 1, factType: workbookPresentationType, commandTypes: [recordWorkbookPresentationCommand], author: 'learner',
-  });
-  return birth && canonicalJsonString(birth.data) === canonicalJsonString(fact.value) ? display : undefined;
-}
-
-export function readWorkbookDisplayAccess(db: Db, paper: string, attempt: string, after: string | null) {
-  if (after !== null && !ulidCursorPattern.test(after)) throw new RequestError(400, '展示记录翻页位置无效。');
-  const host = studioHost(db);
-  const unavailableMsg = '找不到这次作答的展示记录。';
-  return host.snapshot(async tx => {
-    try {
-      const { attempt: work } = await loadWorkbookAttempt(storageRead(tx), factId(paper), factId(attempt), unavailableMsg);
-      const items: { id: FactId; rev: number; teaching: boolean; paperRev: number; numbers: number[] }[] = [];
-      let cursor = after ? factId(after) : undefined;
-      for (;;) {
-        const { rows } = await listActiveFactsByTypes(tx, {
-          types: [workbookPresentationType],
-          purpose: 'storage',
-          ...(cursor ? { afterId: cursor } : {}),
-          limit: 100,
-        });
-        if (!rows.length) break;
-        const read = snapshotFactReaders(tx)('storage', () => true);
-        await read.preloadFollowing(rows.map(row => row.id));
-        for (const { id } of rows) {
-          const fact = await read.fact(id, { mode: 'following' });
-          const display = await confirmedSolutionDisplay(tx, fact, paper, attempt);
-          if (!display) continue;
-          if (items.length === 20) return { items, next: items.at(-1)!.id };
-          items.push({
-            id,
-            rev: fact.ref.rev,
-            teaching: grantsPurpose(fact.purpose, 'teaching'),
-            paperRev: display.paper.rev,
-            numbers: mapDisplayedQuestionNumbers(work.paper.questions, display.items),
-          });
-        }
-        if (rows.length < 100) break;
-        cursor = rows.at(-1)!.id;
-      }
-      return { items, next: null };
-    } catch (error) {
-      if (isFactUnavailable(error)) throw new RequestError(404, unavailableMsg);
-      throw error;
-    }
-  });
 }
 
 const faultBacktraces = (attemptId: string, data: unknown): FaultBacktraceMistakeSource[] => {
@@ -386,7 +328,7 @@ export async function issueGraphQuickPaperResponse(
   input: Record<string, unknown>,
   pythonHost?: PythonDeriverHost,
 ) {
-  const nodeId = parseUlid(nodeIdValue, '知识点标识无效。');
+  const nodeId = parseUlid(nodeIdValue, '知识点标识无效。', 'conceptId');
   const request = nodePracticeRequest(input, nodeId);
   if ('error' in request) throw new RequestError(400, request.error);
   const { canonicalId, paperIds, count, durationMinutes } = request;
@@ -512,15 +454,6 @@ export function registerBlindDropRoutes(kit: StudioRouteKit, intake: Pick<Return
     res.setHeader('X-Deletion-Watermark', upload.input.deletionWatermark);
     sendJson(res, 'extraction' in result && result.extraction.status === 'pending' ? 202 : 201, result);
   });
-  kit.raw('GET', '/api/papers/blind-drop/template', async (_req, res) => {
-    res
-      .writeHead(200, {
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': 'attachment; filename="scratch-a4.pdf"',
-        'X-Content-Type-Options': 'nosniff',
-      })
-      .end(blindDropAlignmentTemplatePdf());
-  });
   kit.raw('GET', '/api/papers/blind-drop/:ulid/diagram/:item', async (_req, res, [materialId, draftId]) => {
     if (!materialId || !draftId) throw new RequestError(404, '找不到图式裁切。');
     const host = studioHost(db);
@@ -581,9 +514,6 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
     offline('/api/papers/sealed-practice', (input, wm) => requireAdmission().admit(input, wm), 201);
     getOne('/api/papers/sealed-practice/:ulid/teaching', id => requireAdmission().getTeaching(id));
     putOne('/api/papers/sealed-practice/:ulid/teaching', (id, input) => requireAdmission().teaching(id, input));
-    get('/api/papers/:ulid/attempts/:ulid/answer-displays', ([p, a], url) =>
-      readWorkbookDisplayAccess(db, p!, a!, url.searchParams.get('after')),
-    );
     post('/api/papers/:ulid/attempts/:ulid/assessments', (input, [p, a]) => workbook.assess(p!, a!, input));
     post('/api/papers/:ulid/attempts/:ulid/critique-rechecks', (input, [p, a]) => workbook.recheckCritique(p!, a!, input));
     offline('/api/papers/:ulid/attempts/:ulid/corrections', (input, wm, [p, a]) => workbook.correct(p!, a!, input, wm));
@@ -734,7 +664,6 @@ export function w5RoutePack(
 ): RoutePack {
   const packs = [
     workbookAppealRoutePack(db, deps.hooks, deps.runCodeSandbox ? { runCodeSandbox: deps.runCodeSandbox } : {}),
-    studyMethodRoutePack(db),
     examPacingRoutePack(db, deps),
   ];
   return kit => {

@@ -2,8 +2,8 @@ import type { IncomingMessage } from 'node:http';
 import { isFactNotFound, isRecord, LifecycleError } from '@mangekyo/kernel/host-api';
 import { intakeFileLimit, intakeMultiPageBodyLimit, maxIntakePhotoPages } from '@mangekyo/module-capture/views/intake-document';
 import { IntakeInputError } from '@mangekyo/module-capture/views/intake-operations';
-import { readHttpBody } from './http-kit.ts';
-import { RequestError, submittedWatermark, ulidPattern } from './identity.ts';
+import { readHttpBody, requestErrorBody } from './http-kit.ts';
+import { fieldError, RequestError, submittedWatermark, ulidPattern } from './identity.ts';
 
 type IntakeRoute =
   | { readonly kind: 'lifecycle' | 'options' | 'intake' | 'voice' | 'voice-confirm' }
@@ -60,18 +60,20 @@ export function originalDownloadHeaders(original: { readonly name: string; reado
 function intakeFormText(form: FormData, field: string): string | undefined {
   const values = form.getAll(field);
   if (values.length === 0) return undefined;
-  if (values.length !== 1 || typeof values[0] !== 'string') throw new RequestError(400, '交入表单包含重复或无效的字段：' + field);
+  if (values.length !== 1 || typeof values[0] !== 'string') throw fieldError(field, '交入表单包含重复或无效的字段：' + field, values);
   return values[0];
 }
 
 function multipartFiles(form: FormData, allowMultiple = true): readonly File[] {
   const single = form.getAll('file');
   const multi = form.getAll('files');
-  if (single.length > 0 && multi.length > 0) throw new RequestError(400, '请统一使用 file 或 files 字段上传文件，不要混用。');
+  if (single.length > 0 && multi.length > 0)
+    throw fieldError('files', '请统一使用 file 或 files 字段上传文件，不要混用。', multi);
   const raw = single.length > 0 ? single : multi;
-  if (raw.some(v => !v || typeof v === 'string')) throw new RequestError(400, '文件表单字段无效。');
+  const field = single.length > 0 || !allowMultiple ? 'file' : 'files';
+  if (raw.some(v => !v || typeof v === 'string')) throw fieldError(field, '文件表单字段无效。', raw);
   const files = raw as File[];
-  if (files.length === 0 || (!allowMultiple && files.length !== 1)) throw new RequestError(400, '请选择一个文件。');
+  if (files.length === 0 || (!allowMultiple && files.length !== 1)) throw fieldError(field, '请选择一个文件。', files[0]);
   return files;
 }
 
@@ -122,7 +124,7 @@ async function readMultipart(request: IncomingMessage, limit: number, invalidMes
   const bytes = await readBody(request, limit + 512 * 1024);
   const headers = { 'Content-Type': request.headers['content-type'] ?? '' };
   try { return await new Response(new Uint8Array(bytes), { headers }).formData(); }
-  catch { throw new RequestError(400, invalidMessage); }
+  catch { throw new RequestError(400, invalidMessage, 'invalid_body'); }
 }
 
 const readPages = (files: readonly File[]) => Promise.all(files.map(async file => ({
@@ -140,7 +142,7 @@ export const intakeContentType = (request: IncomingMessage) => request.headers['
 async function readHeaderUpload(request: IncomingMessage, declaredType: string) {
   const { headers } = request;
   const requestId = headers['x-request-id'];
-  if (typeof requestId !== 'string' || requestId.trim() === '') throw new RequestError(400, '请求标识无效。');
+  if (typeof requestId !== 'string' || requestId.trim() === '') throw fieldError('requestId', '请求标识无效。', requestId);
   const deletionWatermark = submittedWatermark({ deletionWatermark: headers['x-deletion-watermark'] });
   const decode = (value: string | string[] | undefined) => typeof value === 'string'
     ? new TextDecoder().decode(Buffer.from(value, 'latin1')) : undefined;
@@ -181,24 +183,32 @@ const inputStatus = { invalid: 400, 'confirmation-required': 403, missing: 404, 
 export function readIntakeValue<T>(read: () => T): T {
   try { return read(); }
   catch (error) {
-    if (error instanceof IntakeInputError) throw new RequestError(inputStatus[error.reason], error.message);
+    if (error instanceof IntakeInputError) {
+      throw new RequestError(inputStatus[error.reason], error.message, error.field ? 'invalid_field' : undefined, error.field);
+    }
     throw error;
   }
 }
 
 export function formatIntakeErrorResponse(error: unknown, fallback: string, options?: IntakeErrorOptions) {
-  if (options?.syntaxMessage && error instanceof SyntaxError) return { status: 400, body: { error: options.syntaxMessage } };
-  if (error instanceof IntakeInputError) return { status: inputStatus[error.reason], body: { error: error.message } };
+  if (options?.syntaxMessage && error instanceof SyntaxError) {
+    return { status: 400, body: requestErrorBody(400, options.syntaxMessage, 'invalid_body') };
+  }
+  if (error instanceof IntakeInputError) {
+    const status = inputStatus[error.reason];
+    return { status, body: requestErrorBody(status, error.message, error.field ? 'invalid_field' : undefined, error.field) };
+  }
   if (error instanceof RequestError) {
-    const code = options?.includeCode && error.responseCode;
-    return { status: error.status, body: { error: error.message, ...(code ? { code } : {}) } };
+    const code = error.status === 400 || options?.includeCode ? error.responseCode : undefined;
+    return { status: error.status, body: requestErrorBody(error.status, error.message, code, error.field) };
   }
   if (error instanceof LifecycleError) {
-    const code = options?.includeCode && error.code;
-    return { status: error.status, body: { error: error.message, ...(code ? { code } : {}) } };
+    const code = error.status === 400 || options?.includeCode ? error.code : undefined;
+    const field = 'field' in error && typeof error.field === 'string' ? error.field : undefined;
+    return { status: error.status, body: requestErrorBody(error.status, error.message, code, field) };
   }
   if (options?.notFoundAs404) {
-    if (error instanceof SyntaxError) return { status: 400, body: { error: error.message } };
+    if (error instanceof SyntaxError) return { status: 400, body: requestErrorBody(400, error.message, 'invalid_body') };
     if (isFactNotFound(error) || (error instanceof Error && error.name === 'FactNotFoundError')) {
       return { status: 404, body: { error: error.message } };
     }

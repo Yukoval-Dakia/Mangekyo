@@ -684,7 +684,7 @@ export async function handleIntakeRequest(
   const contentType = intakeContentType(request);
   const readJson = async (limit: number, requireObject?: string): Promise<Record<string, unknown>> => {
     const value: unknown = JSON.parse((await readBody(request, limit)).toString('utf8'));
-    if (requireObject && !isRecord(value)) throw new RequestError(400, requireObject);
+    if (requireObject && !isRecord(value)) throw new RequestError(400, requireObject, 'invalid_body');
     return value as Record<string, unknown>;
   };
   const receiveUpload = async () => {

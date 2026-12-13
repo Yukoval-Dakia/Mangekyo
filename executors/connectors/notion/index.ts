@@ -9,7 +9,8 @@ import {
 import {
   completeNotionOAuthCallback, disconnectNotionOAuth, getNotionOAuthStatus, legacyNotionAccessToken,
   legacyNotionCallback, legacyNotionDisconnect, legacyNotionSaveConfig, legacyNotionStart, legacyNotionStatus,
-  notionGrantId, NotionOAuthError, officialNotionEndpoint, resolveNotionAccessToken, startNotionOAuth, testNotionEndpoint,
+  notionGrantId, notionOAuthCallbackPath, NotionOAuthError, officialNotionEndpoint, resolveNotionAccessToken,
+  startNotionOAuth, testNotionEndpoint,
 } from './oauth.ts';
 import { openNotionReadTransport, openRestNotionReadTransport } from './transport.ts';
 
@@ -24,7 +25,10 @@ export const NOTION_CONNECTOR_DESCRIPTOR: ConnectorDescriptor = {
   configSchema: [
     { key: 'clientId', label: 'OAuth Client ID', type: 'text', required: true, placeholder: '输入 Notion OAuth Client ID' },
     { key: 'clientSecret', label: 'OAuth Client Secret', type: 'secret', required: true, placeholder: '输入 Notion OAuth Client Secret' },
-    { key: 'redirectUri', label: '回调地址（可选）', type: 'url', required: false, placeholder: 'http://127.0.0.1:4317/api/notion/oauth/callback' },
+    {
+      key: 'redirectUri', label: '回调地址（可选）', type: 'url', required: false,
+      placeholder: `http://127.0.0.1:4317${notionOAuthCallbackPath}`,
+    },
   ],
   legacyRoutePrefix: '/api/notion', readToolAlias: 'read_notion_source',
 };

@@ -5,7 +5,8 @@ import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangek
 import rule from '@mangekyo/module-plan/facts/rule';
 import { revokedDripIdsFromRules, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import {
-  externalSourceReadScope, factReader, grantsPurpose, manifestValidFor, openStudioEndpointHost, RequestError, storageRead, studioLearner,
+  externalSourceReadScope, factReader, fieldError, grantsPurpose, manifestValidFor, openStudioEndpointHost, RequestError,
+  storageRead, studioLearner,
   ulidExact, type FactReader,
 } from '../core/index.ts';
 
@@ -26,9 +27,9 @@ export const parseRev = (value: unknown, message = '版本无效。'): k.Revisio
   if (!isPositiveInt(value)) throw new Error(message);
   return value as k.Revision;
 };
-export const parseUlid = (value: unknown, message: string): k.FactId => {
+export const parseUlid = (value: unknown, message: string, field: string): k.FactId => {
   if (typeof value === 'string' && ulidExact.test(value)) return k.factId(value);
-  throw new RequestError(400, message);
+  throw fieldError(field, message, value);
 };
 export const assertDone = (receipt: k.CommandReceipt, message: string): void => {
   if (receipt.state !== 'done') throw new RequestError(409, message);

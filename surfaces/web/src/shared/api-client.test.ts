@@ -157,6 +157,38 @@ describe('api transport core & helpers', () => {
     expect(urls).toEqual(['/api/jobs', '/api/textbooks/generate']);
   });
 
+  it('follows job receipts returned by the direct endpoint and never resubmits after acceptance', async () => {
+    const job = { id: 'job_textbook', status: 'running' };
+    const result = { id: 'tb_1', title: '牛顿定律' };
+    const onJob = vi.fn();
+    const fallback = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/jobs') return jsonResponse({ error: 'not found' }, 405);
+      if (url === '/api/textbooks/generate') return jsonResponse({ job }, 202);
+      return new Response(`id: 1\nevent: done\ndata: ${JSON.stringify(result)}\n\n`);
+    });
+    globalThis.fetch = fallback;
+    const input = { topic: '牛顿定律', requestId: submissionId() };
+    await expect(generatePersonalTextbook(input, { onJob })).resolves.toEqual(result);
+    expect(onJob).toHaveBeenCalledWith(job);
+    expect(fallback.mock.calls.map(([url]) => url)).toEqual([
+      '/api/jobs', '/api/textbooks/generate', '/api/jobs/job_textbook/events?after=0',
+    ]);
+
+    const accepted = vi.fn(async (url: RequestInfo | URL) => String(url) === '/api/jobs'
+      ? jsonResponse({ job }, 202) : jsonResponse({ error: '任务已移除' }, 404));
+    globalThis.fetch = accepted;
+    await expect(generatePersonalTextbook(input)).rejects.toMatchObject({ status: 404 });
+    expect(accepted.mock.calls.map(([url]) => url)).toEqual(['/api/jobs', '/api/jobs/job_textbook/events?after=0']);
+  });
+
+  it('exposes machine-readable validation fields in ApiError', async () => {
+    globalThis.fetch = vi.fn(async () => jsonResponse({ error: '请输入主题。', code: 'missing_field', field: 'topic' }, 400));
+    await expect(apiPost('/textbooks/generate', {})).rejects.toMatchObject({
+      status: 400, message: '请输入主题。', code: 'missing_field', field: 'topic',
+    });
+  });
+
   it('validates readReadingAids, issueGraphQuickPaper, updateTodayGoalStatus, and authoring helpers', async () => {
     const ulid = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
     globalThis.fetch = (async (input: RequestInfo | URL) => {

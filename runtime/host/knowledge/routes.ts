@@ -30,7 +30,7 @@ import { revision } from '@mangekyo/module-content/views/parse';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointFactId, endpointRequestId, RequestError, requestError, sendJson, submittedWatermark } from '../core/endpoint-kit.ts';
-import { loadedDeriver, stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
+import { fieldError, loadedDeriver, stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
 import { listErasureRequests, openIntakeObjects } from '../core/intake-lifecycle.ts';
 import { createBusSurfaceRoutePack } from './bus-surface.ts';
 import type { openIqdb } from './iqdb.ts';
@@ -71,7 +71,7 @@ export async function handlePublicLinkRead(
     readonly lookup?: (host: string) => Promise<readonly { readonly address: string }[]>; readonly hooks?: CandidateHooks;
   } = {},
 ) {
-  if (input.intent !== undefined && input.intent !== 'read-link') throw requestError(400, '读取链接须由学习者明确请求。');
+  if (input.intent !== undefined && input.intent !== 'read-link') throw fieldError('intent', '读取链接须由学习者明确请求。', input.intent);
   if (input.purpose !== 'learning' && input.purpose !== 'teaching')
     throw requestError(input.purpose === 'storage' ? 403 : 400, '仅保存的链接不能抓取正文，请先授权学习用途。');
   const learner = deps.learner ?? studioLearner;
@@ -82,7 +82,7 @@ export async function handlePublicLinkRead(
     throw error;
   });
   const transport = deps.transport ?? defaultLinkTransport;
-  const sourceId = endpointFactId(typeof input.sourceId === 'string' ? input.sourceId : '', '链接原件标识');
+  const sourceId = endpointFactId(input.sourceId, '链接原件标识', 'sourceId');
   const requestId = commandId(stableId('public-link', endpointRequestId(input)));
   const fact = await db.snapshot({ learner }, tx => createCommandReadContext(tx, purpose).fact(sourceId, { mode: 'following' }))
     .catch(e => {
@@ -179,7 +179,7 @@ async function handleGardeningPlaybookRetire(
   const parts = rest.startsWith('retire-playbook/') ? rest.slice('retire-playbook/'.length).split('/') : [];
   const rawTarget = parts[0] || (typeof body.playbookId === 'string' ? body.playbookId
     : Array.isArray(body.targetIds) ? String(body.targetIds[0] ?? '') : '');
-  const playbookId = endpointFactId(rawTarget, '策略标识');
+  const playbookId = endpointFactId(rawTarget, '策略标识', 'proposalId');
   const decisionId = commandId(stableId('proposal-decision', 'accept', proposalId));
   const host = studioHost(db);
   const state = await host.snapshot(async tx => {
@@ -213,7 +213,7 @@ export async function handleUnifiedProposalDecision(
   proposalId: string, action: 'accept' | 'reject', body: Record<string, unknown> = {},
 ) {
   if (proposalId.startsWith(RETIRE_PLAYBOOK_PREFIX)) return handleGardeningPlaybookRetire(db, proposalId, action, body);
-  if (!ulidExact.test(proposalId)) throw requestError(400, '提议标识无效。', 'invalid_request');
+  if (!ulidExact.test(proposalId)) throw requestError(400, '提议标识无效。', 'invalid_request', 'proposalId');
   const host = studioHost(db);
   const proposal = await host.snapshot(tx => readProposalById(tx, commandId(proposalId)));
   if (!proposal) throw requestError(404, '找不到该提议。', 'proposal_not_found');
@@ -245,7 +245,7 @@ const optWatermark = (input: Record<string, unknown>) => (input.deletionWatermar
 const parseRev = (url: URL) => {
   if (!url.searchParams.has('rev')) return undefined;
   const rev = Number(url.searchParams.get('rev'));
-  if (!Number.isInteger(rev) || rev < 1 || rev > 2147483647) throw new RequestError(400, '教材版本无效。');
+  if (!Number.isInteger(rev) || rev < 1 || rev > 2147483647) throw fieldError('rev', '教材版本无效。', rev);
   return rev;
 };
 export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
@@ -264,14 +264,15 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
       post('/api/knowledge/graph/motif-evidence', motifs.confirm, 201);
     }
     get('/api/iqdb/questions', () => iqdb.questions());
-    post('/api/iqdb/author', input => (jobs ? jobs.runAndWait('iqdb_author', input) : iqdb.author(input)), 201);
+    post('/api/iqdb/author', async input =>
+      jobs ? { job: await jobs.start('iqdb_author', input) } : iqdb.author(input), jobs ? 202 : 201);
     putOne('/api/iqdb/questions/:ulid/teaching', (id, input) => iqdb.setTeaching(id, input));
     offline('/api/iqdb/proposals', (input, wm) => iqdb.proposals(input, wm), 201);
     offline('/api/iqdb/papers', (input, wm) => iqdb.papers(input, wm), 201);
     getOne('/api/workspace/relations/proposals/:ulid', id => relationReview.proposal(id));
     postOne('/api/workspace/relations/proposals/:ulid', (id, { decision }) => {
       if (decision === 'accept' || decision === 'reject') return relationReview[decision](id);
-      throw new RequestError(400, '请选择采纳或拒绝此提议。');
+      throw fieldError('decision', '请选择采纳或拒绝此提议。', decision);
     });
     postOne('/api/workspace/relations/:ulid/undo', (id, input) => relationReview.undo(id, input));
     get('/api/textbooks', async (_p, url) => {
@@ -279,8 +280,9 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
       const shelf = await textbook.list({ learner: studioLearner, shelf: detailed });
       return detailed ? { ...shelf, ...(await maintenanceShelf?.(shelf.pages.length === 0)) } : shelf;
     });
-    post('/api/textbooks/generate', input =>
-      (jobs ? jobs.runAndWait('textbook_generate', input) : textbook.generate({ ...input, learner: studioLearner })), 201);
+    post('/api/textbooks/generate', async input =>
+      jobs ? { job: await jobs.start('textbook_generate', input) } : textbook.generate({ ...input, learner: studioLearner }),
+    jobs ? 202 : 201);
     post('/api/textbooks', ({ requestId, clientEditSeq, page }) =>
       textbook.create({ learner: studioLearner, requestId, clientEditSeq, page }), 201);
     offline('/api/textbooks/:ulid/pulse/questions', (input, _wm, [id]) => textbook.claim(tb(id!), input));
@@ -291,9 +293,11 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     postOne('/api/textbooks/:ulid/undo', (id, { undo_token }) => textbook.undo(tb(id), undo_token));
     postOne('/api/textbooks/:ulid/thought-pin', async (id, input) => {
       const { quote, blockId, expectedRev } = input;
-      if (typeof quote !== 'string' || !quote.trim() || /[\r\n\]]/u.test(quote) || [...quote].length > 60 ||
-          typeof blockId !== 'string' || !blockId.trim() || typeof expectedRev !== 'number' || !Number.isSafeInteger(expectedRev))
-        throw requestError(400, '请核对教材段落和要钉住的原话。');
+      const message = '请核对教材段落和要钉住的原话。';
+      if (typeof quote !== 'string' || !quote.trim() || /[\r\n\]]/u.test(quote) || [...quote].length > 60)
+        throw fieldError('quote', message, quote);
+      if (typeof blockId !== 'string' || !blockId.trim()) throw fieldError('blockId', message, blockId);
+      if (typeof expectedRev !== 'number' || !Number.isSafeInteger(expectedRev)) throw fieldError('expectedRev', message, expectedRev);
       const requestId = endpointRequestId(input);
       const pinId = stableId('feynman-pin', id, requestId);
       const result = await textbook.distillBlock({
@@ -347,10 +351,6 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     post('/api/today/pocket-cheatsheet/reconcile', (input, _p, _req, res) =>
       withWatermark(input, res, wm => organizer.reconcilePocketCheatsheet(input, wm)));
     get('/api/today/commute-audio', (_p, url) => organizer.commuteAudio(url.searchParams));
-    get('/api/organizer/index', async () => {
-      const { tasks, notes } = await organizer.snapshot(false);
-      return { tasks, notes: notes.map(({ id, title }) => ({ id, title })) };
-    });
     get('/api/organizer', (_p, url) => organizer.snapshot(true, url.searchParams.get('visualNoteId')));
     post('/api/organizer/(tasks|notes)', (input, [k], _req, res) =>
       k === 'tasks' ? organizer.task(input) : withWatermark(input, res, wm => organizer.note(input, wm)));
@@ -380,11 +380,15 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     get('/api/erasure/requests', () => listErasureRequests(db));
     kit.raw('GET', '/api/iqdb/questions/:ulid/image', async (_req, res, [id], url) => {
       const [rev, blockId, itemId] = [parseRev(url), url.searchParams.get('blockId'), url.searchParams.get('itemId')];
-      if (!id || !rev || Boolean(blockId) === Boolean(itemId)) throw new RequestError(400, '题图需要固定版本与题位或块标识。');
+      const message = '题图需要固定版本与题位或块标识。';
+      if (!rev) throw fieldError('rev', message, undefined);
+      if (!blockId && !itemId) throw fieldError('blockId', message, undefined);
+      if (blockId && itemId) throw fieldError('itemId', message, itemId);
       const send = (png: Buffer) => res.writeHead(200, {
         'Content-Type': 'image/png', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
       }).end(png);
-      const readImg = itemId ? readWorkbookQuestionImage(db, id, rev, itemId, send) : readQuestionImage(db, id, rev, blockId ?? '', send);
+      const readImg = itemId
+        ? readWorkbookQuestionImage(db, id!, rev, itemId, send) : readQuestionImage(db, id!, rev, blockId ?? '', send);
       if (!(await readImg.catch(() => undefined))) throw new RequestError(404, '题图暂不可读。');
     });
   };
