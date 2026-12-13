@@ -355,7 +355,7 @@ export async function teach(
     }
     const gatherTick = await host.clock(tx);
     const inputs = new Map([...ledger.inputs.values()].map(input => [canonicalJsonString(input), input]));
-    const contextFactIds = new Set(contextInputs.flatMap(input => (input.kind === 'fact' ? [input.id] : [])));
+    const contextFactIds = new Set<string>(contextInputs.flatMap(input => (input.kind === 'fact' ? [input.id] : [])));
     if (turnPurpose === purpose) {
       for (const input of contextInputs) inputs.set(canonicalJsonString(input), input);
     } else if (contextInputs.length) {
