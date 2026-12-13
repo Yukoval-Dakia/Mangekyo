@@ -346,6 +346,12 @@ function layer1For(mode: ProactivityMode, signals: TeachingCraftSignals, toolsOp
   ].join('\n');
 }
 
+export const companionRecallGuidance = [
+  '只在已核对的旧经历确实帮助眼前这一步时，自然地一起回忆。比如「还记得上个月那道题吗？这次也卡在同一个约束上。」',
+  '禁用数据库汇报腔，勿说「某日错因结晶记录显示……」，勿复述精确日期、记录 ID、事实名或内部标签。',
+  '只用客观学习经历或对方亲口说过的学科类比。不要主动重提私人情绪、家庭压力或暂时状态，也不要猜测缺失的回忆。',
+].join('\n');
+
 const buildLayer0 = (hasWorkspace?: boolean, toolsOpen?: boolean) =>
   layer0Base + (toolsOpen || hasWorkspace ? '' : layer0NoToolsGuard) + (hasWorkspace ? layer0Workspace : '');
 

@@ -23,7 +23,7 @@ import { callMcpTool, discoverMcpTools, type McpServer, type McpTurnConnections 
 import { pythonAttemptSelection } from './python-attempt-selection.ts';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
 import {
-  companionGenerativeUiGuidance, companionToolDiscipline, companionVisualModeGuidance,
+  companionGenerativeUiGuidance, companionRecallGuidance, companionToolDiscipline, companionVisualModeGuidance,
   composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, resolveHintRung, resolveProactivityMode,
   DEFAULT_TEACHING_SKILL_REGISTRY, inferTeachingCraftSignals, teachCompanionPrompt, type TeachingCraftSignals,
 } from './teaching-skills.ts';
@@ -535,6 +535,18 @@ export function collectToolCitations(allowedCitationIds: Set<string>, content: s
   collectAllowedCitationIds(preview, allowedCitationIds);
 }
 
+export function companionRecallCitations(context: AssembledLearnerContext | undefined) {
+  const refs = new Map(context?.witnesses.map(witness => [`${witness.id}:${witness.rev}`, witness]));
+  return (context?.blocks ?? []).flatMap(block => {
+    if ((block.id !== 'B6' && block.id !== 'B7') || !block.renderedText) return [];
+    return block.items.flatMap((item, index) => {
+      const witness = refs.get(`${item.factId}:${item.rev}`);
+      if (!witness || !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(witness.id)) return [];
+      return [{ witness, block: block.id, index: index + 1 }];
+    });
+  });
+}
+
 export function mergeTeachingCraft(base?: TeachingCraftSignals, host?: TeachingCraftSignals): TeachingCraftSignals | undefined {
   if (!base && !host) return undefined;
   return {
@@ -642,6 +654,14 @@ export function planCompanionTurn(
         .systemMessages.filter(m => m.content.trim().length > 0)
         .map(m => sys(m.content, m.cache))
     : [];
+  const recallCitations = prepare ? [] : companionRecallCitations(deps.assembledContext);
+  if (!prepare && (recallCitations.length || deps.learningMemory || jitContext || toolsOpen)) {
+    const markers = recallCitations.length ? [
+      '引述下列旧经历时，在那一句的句末标点前附一个对应标记。标记只用于静默溯源，勿把定位信息写进正文。',
+      ...recallCitations.map(({ block, index, witness }) => `${block} 第 ${index} 条 [[cite:${witness.id}]]`),
+    ] : [];
+    assembledMessages.push(sys([companionRecallGuidance, ...markers].join('\n'), 'dynamic'));
+  }
   const hasAssembledB2 = Boolean(deps.assembledContext?.blocks.some(b => b.id === 'B2' && b.renderedText.trim()));
   const usr = (content: string): AgentTurnMessage => ({ role: 'user', content });
   const messages: AgentTurnMessage[] = [

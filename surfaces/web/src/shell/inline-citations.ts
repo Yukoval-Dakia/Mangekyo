@@ -46,6 +46,13 @@ export interface TurnBasisChip {
   readonly label: string;
   readonly href: string | null;
   readonly id: string;
+  readonly recall?: RecallCitation;
+}
+
+export interface RecallCitation {
+  readonly id: string;
+  readonly rev: number;
+  readonly epoch: string;
 }
 
 export interface IndexedCitation extends TurnBasisChip {
@@ -69,12 +76,17 @@ function collectBasisChips(turn: Turn): TurnBasisChip[] {
   const chips: TurnBasisChip[] = [];
 
   for (const w of turn.workspaceBasis ?? []) {
-    if (!w.id || (w.type && SKIP_WITNESS_TYPES.has(w.type))) continue;
+    const recall = w.kind === 'memory' && isUlid(w.id) && w.rev > 0 && /^\d+$/.test(w.epoch)
+      ? { id: w.id, rev: w.rev, epoch: w.epoch } : undefined;
+    if (!w.id || (!recall && SKIP_WITNESS_TYPES.has(w.type))) continue;
     const key = `${w.id}:${w.rev ?? 0}`;
     if (seen.has(key)) continue;
     seen.add(key);
     coveredIds.add(w.id);
-    chips.push({ key, id: w.id, badge: witnessBadge(w), label: w.title?.trim() || titles.get(w.id) || typeLabel(w.type), href: witnessHref(w) });
+    chips.push({
+      key, id: w.id, badge: witnessBadge(w), label: w.title?.trim() || titles.get(w.id) || typeLabel(w.type),
+      href: recall ? null : witnessHref(w), ...(recall && { recall }),
+    });
   }
 
   for (const item of turn.reads) {

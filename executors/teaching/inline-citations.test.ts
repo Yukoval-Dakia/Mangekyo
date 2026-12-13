@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCiteSuffix } from '@mangekyo/presentation-runtime/inline-citations';
 import { companionInlineCitationGuidance } from './teaching-skills.ts';
 import { runCompanionAgent as runStudyAgent, runCompanionTurn } from './skills/companion-skill.ts';
+import { restrainReply } from './skills/companion-restraint.ts';
 import { buildLearningToolSpecs, learningHostDefinitions, type LearningTools } from './learning-tools.ts';
 import { externalSourceReadDefinition } from './external-source-read-tool.ts';
 import { presentationTool } from './workspace-tools.ts';
@@ -10,6 +11,43 @@ import { bodyOf, deps, providerModel, responseFrame, sseResponse, watchFetch } f
 const validA = '01ARZ3NDEKTSV4RRFFQ69G5FAV', validB = '01BX5ZZKBKACTAV9WEVGEMMVRY', fakeId = '01HZYX1234567890ABCDEFGHJK';
 
 describe('inline-citations', () => {
+  it('lets a natural C5 recollection cite its witnessed source even without tools', async () => {
+    const text = '上个月，你用数轴解释过分数。';
+    const send = watchFetch().mockResolvedValue(sseResponse(
+      responseFrame({ content: `记得上个月那道分数题吗？[[cite:${validA}]][[cite:${validB}]]` }, providerModel, 'stop') +
+      'data: [DONE]\n\n',
+    ));
+    const result = await runCompanionTurn('我应该怎么理解分数？', [], undefined, {
+      ...deps,
+      assembledContext: {
+        version: 1, surface: 'copilot', privacyProfile: 'standard', digest: 'context', totalEstimatedTokens: 24,
+        omissions: [], watermark: [], staleFallbackUsed: false,
+        blocks: [{
+          id: 'B7', cache: 'dynamic', estimatedTokens: 24, provenance: 'learner_declared', renderedText: text,
+          items: [{ text, factId: validA, rev: 1, sourceLabel: '先前作答', surfacesVisible: ['copilot'] }],
+        }],
+        witnesses: [
+          { id: validA, rev: 1, epoch: '0', type: 'activity.studyTurn' },
+          { id: validB, rev: 1, epoch: '0', type: 'content.asset' },
+        ],
+      },
+    });
+    expect(result.message).toBe(`记得上个月那道分数题吗？[[cite:${validA}]]`);
+    const messages = bodyOf(send.mock.calls[0]?.[1]).messages as { content: string }[];
+    const prompt = messages.map(message => message.content).join('\n');
+    expect(prompt).toContain(`B7 第 1 条 [[cite:${validA}]]`);
+    expect(prompt).toContain(`<data label="B7">\n${text}\n</data>`);
+    expect(prompt).toContain('禁用数据库汇报腔');
+    expect(prompt).toContain('还记得上个月那道题吗？');
+    expect(prompt).toContain('不要主动重提私人情绪、家庭压力或暂时状态');
+  });
+
+  it('counts prose toward the short hint budget without cutting through its citation', () => {
+    const clue = '先在两条数轴上找到共同的单位长度，再想想上个月那道分数题怎么标出三分之一';
+    const hint = `${clue}[[cite:${validA}]]。选好单位长度之后，从原点向右数三格。`;
+    expect(restrainReply(hint + '最后列式。', { hintRung: 1, maxSentences: 2, maxChars: 80 })).toBe(hint);
+  });
+
   it('normalizes allowed citations, strips malformed/trailing prefixes, and collects standalone ULIDs', () => {
     const allowed = new Set([validA, validB]);
     expect(sanitizeInlineCitations(`判别式须满足条件 [[cite: ${validA} ]] 且结合图像[[cite:${validB}]]。`, allowed)).toBe(`判别式须满足条件 [[cite:${validA}]] 且结合图像[[cite:${validB}]]。`);

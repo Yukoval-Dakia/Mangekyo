@@ -8,7 +8,7 @@ import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { forwardProgress, mapAgentErrorToTeachingError } from '../authoring-shared.ts';
 import {
-  buildCompanionSpecs, planCompanionTurn, collectToolCitations, ledgerFromRunEffect, mergeTeachingCraft,
+  buildCompanionSpecs, planCompanionTurn, collectToolCitations, companionRecallCitations, ledgerFromRunEffect, mergeTeachingCraft,
   type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle,
   type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
@@ -16,7 +16,9 @@ import { evaluateProbeReply, guardCompanionStream } from './companion-restraint.
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import type { FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
-import { collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCiteSuffix } from '@mangekyo/presentation-runtime/inline-citations';
+import {
+  collectAllowedCitationIds, extractCitedIds, sanitizeInlineCitations, stripIncompleteCiteSuffix,
+} from '@mangekyo/presentation-runtime/inline-citations';
 import type { LearningTools, StandingDirectiveDraft } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import { prepareAgentLesson, studyKit, type StudyKit } from '../study-kit.ts';
@@ -119,6 +121,9 @@ export async function runCompanionAgent(
     const previews = new Map<string, string>();
     const deliveries = new Map<string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]>();
     const allowedCitationIds = new Set<string>();
+    if (streamReply) {
+      for (const { witness } of companionRecallCitations(options.assembledContext)) allowedCitationIds.add(witness.id);
+    }
     const hasCitationTools = Boolean((workspace && !workspace.presentationOnly) || options.learningTools || options.memoryTools);
     for (const src of [
       options.jitContext ? JSON.stringify(options.jitContext) : undefined,
@@ -129,7 +134,7 @@ export async function runCompanionAgent(
       collectAllowedCitationIds(src, allowedCitationIds);
     }
     const messages = [...initial];
-    if (streamReply && hasCitationTools && !initial.some(m => m.role === 'system' && m.content.includes('[[cite:'))) {
+    if (streamReply && hasCitationTools && !initial.some(m => m.role === 'system' && m.content.includes(companionInlineCitationGuidance))) {
       const insertAt = messages.findIndex(m => m.role !== 'system');
       messages.splice(insertAt === -1 ? messages.length : insertAt, 0, { role: 'system', content: companionInlineCitationGuidance });
     }
@@ -621,6 +626,11 @@ export async function executeCompanionTurn<
   const feynmanMeta = teachCompanion && !isPrepareTurn
     ? feynmanTurnMeta(history.messages, submission.answer ?? answer, result.message)
     : undefined;
+  const citedIds = new Set(extractCitedIds(result.message));
+  const citedRecall = companionRecallCitations(assembledContext)
+    .filter(({ witness }) => citedIds.has(witness.id))
+    .map(({ witness }) => ({ ...witness, kind: 'memory', title: '过往学习' }));
+  const workspaceBasis = ledger.mergedWorkspaceBasis(workspace?.basis());
   return assembleCompanionFeedback({
     result: {
       ...result, ...(feynmanMeta?.active ? { feynman: feynmanMeta } : {}),
@@ -632,7 +642,9 @@ export async function executeCompanionTurn<
     expandedMemoryDigest: expandedMemory?.receipt.digest,
     writes: [...(workspace?.writes() ?? []), ...memoryWrites],
     memoryManagement: Boolean(turnMemory?.used()),
-    workspaceBasis: ledger.mergedWorkspaceBasis(workspace?.basis()),
+    workspaceBasis: citedRecall.length
+      ? [...workspaceBasis?.filter(w => !citedRecall.some(ref => ref.id === w.id && ref.rev === w.rev)) ?? [], ...citedRecall]
+      : workspaceBasis,
     workspaceReads: workspace?.reads() ?? [],
     jitAnchor: jit?.context.slots.anchor?.version, jitBridge: jit?.context.slots.bridge?.oldMistake,
     preference: pref?.text, memoryId, settings,

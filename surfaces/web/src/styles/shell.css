@@ -240,6 +240,8 @@
 a.mk-cite-badge:hover { background: var(--primary); color: var(--on-primary); }
 .mk-cite-badge:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .mk-cite-badge--static { cursor: default; }
+.mk-cite-badge--recall { min-width: 1em; background: transparent; color: var(--primary); border: 0; }
+.mk-cite-badge--recall:hover { text-decoration: underline; }
 .help-dialog { width: min(600px, calc(100vw - 24px)); }
 .help-quick-card kbd {
   display: inline-flex; align-items: center; justify-content: center; min-width: 22px; min-height: 20px; padding: 1px 6px;

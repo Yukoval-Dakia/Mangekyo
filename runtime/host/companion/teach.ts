@@ -574,13 +574,15 @@ export async function teach(
             const candidates = scratchCandidates(slotKey, classroom);
             const preferences = jit?.sentPreferences ?? learningMemory?.sentPreferences ?? [];
             const context = await confirmExternalSourceRead(db, learner, async (tx, check) => {
+              const carePaused = await pausedForTurn(tx);
               const pacing = !classroom || classroom.mode === 'chat' ? {
                 sameProblemStuckRounds: sameProblemStuckRounds(slotKey, submission.parentId),
-                carePaused: await pausedForTurn(tx),
+                carePaused,
               } : undefined;
               return createLearnerContextAssembler(tx, {
                 ...(pacing && { pacing }),
                 externalCheck: check,
+                companionRecall: { carePaused },
                 alreadyInPrompt: [...preferences, ...(!classroom && answer ? [{ ...toWitness(turn, 'following'), text: answer }] : [])],
                 candidates,
               }).assemble({

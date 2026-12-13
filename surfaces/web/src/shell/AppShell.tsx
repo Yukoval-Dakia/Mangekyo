@@ -31,6 +31,7 @@ const UnifiedCaptureSheet = lazyNamed(() => import('../ui/UnifiedCaptureSheet'),
 
 export type ReferenceRequest = {
   readingAid?: import('./ReferenceWorkslot').ReadingAidRequest;
+  recall?: import('./inline-citations').RecallCitation;
   ref?: string | undefined; id?: string | undefined; title?: string | undefined;
   returnAnchor?: { route: string; blockId?: string | undefined; scrollY: number } | undefined;
 };
@@ -157,7 +158,7 @@ export function AppShell({
     if (isAuthRequired()) setAuthRequired(true);
     const onOpenReference = (event: Event) => {
       const detail = (event as CustomEvent<ReferenceRequest>).detail;
-      if (!detail || (!detail.ref && !detail.id && !detail.readingAid)) return;
+      if (!detail || (!detail.ref && !detail.id && !detail.readingAid && !detail.recall)) return;
       setReadingReturn(null);
       setReferenceRequest(detail);
       openLens('reference');

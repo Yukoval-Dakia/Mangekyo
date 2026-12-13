@@ -33,11 +33,15 @@ import { purposeAllows, trySync } from '../core/read-support.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { readShadowEvidence, shadowCarePaused, shadowContextBasis } from './shadow-observations.ts';
+import {
+  createRecallTimeHorizon, isStudyRecollection, permitsCompanionRecall, permitsRecallFact, recallDate, workbookRecallExcerpt,
+} from './companion-recall.ts';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const asStr = (v: unknown, max = 360) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 const firstText = (...values: unknown[]) => asStr(values.find(isNonEmptyString));
 const recallTextList = (value: unknown) => asList(value).filter(isNonEmptyString);
+const isRecallBlock = (blockId: ContextBlockId) => blockId === 'B6' || blockId === 'B7';
 
 export function parseContextSurface(raw: string | null | undefined): ContextSurface {
   const candidate = (raw ?? 'copilot').trim();
@@ -176,7 +180,11 @@ function contextExclusions(allLive: readonly LiveFactRow[], authorized: Readonly
   return { preOmissions, claimTurns };
 }
 
-function contextWindow(authorized: readonly LiveFactRow[], allLive: readonly LiveFactRow[], nowMs: number) {
+function contextWindow(
+  authorized: readonly LiveFactRow[], allLive: readonly LiveFactRow[], nowMs: number,
+  rawRecallAllowed: (row: LiveFactRow) => boolean,
+  held?: ReadonlySet<string>,
+) {
   const superseded = collectSupersededClaimIds(allLive);
   // The watermark covers all authorized rows, including turns outside the context window.
   const authorizedIds = new Set<string>();
@@ -191,13 +199,22 @@ function contextWindow(authorized: readonly LiveFactRow[], allLive: readonly Liv
     if (rows.length < 160 && !superseded.get(row.type)?.has(row.id)) rows.push(row);
   }
   const { preOmissions, claimTurns } = contextExclusions(allLive, authorizedIds, nowMs);
+  if (held?.size) {
+    for (const row of allLive) {
+      if (!held.has(row.id) || !MEMORY_TYPES.has(row.type)) continue;
+      const data = asRec(row.data);
+      for (const ref of [...asList(data.evidence_refs), ...asList(data.evidence), ...asList(data.sourceRefs)]) {
+        if (typeof asRec(ref).id === 'string') claimTurns.add(asStr(asRec(ref).id));
+      }
+    }
+  }
   const stale = rawMax > consolidatedMax;
   const watermark: StalenessWatermarkCheck = {
     scopeKey: 'learner_memory', consolidatedTick: String(consolidatedMax), latestRawTick: String(rawMax), stale,
   };
   const freshRaw = !stale ? [] : authorized
     .filter(r => (r.type === 'activity.studyTurn' || r.type === 'activity.workbookAttempt') &&
-      !claimTurns.has(r.id) && BigInt(r.createdTick) > consolidatedMax)
+      !claimTurns.has(r.id) && BigInt(r.createdTick) > consolidatedMax && rawRecallAllowed(r))
     .sort((a, b) => compareTicksDesc(a.createdTick, b.createdTick) || compareAscii(a.id, b.id))
     .slice(0, 3);
   return { rows, preOmissions, watermark, freshRaw };
@@ -225,13 +242,15 @@ export async function openCrystalWitnesses(
   return crystal && !held.has(crystal.value.conceptId) && sources.length === crystal.value.sourceRefs.length ? sources : undefined;
 }
 
-async function memoryBasis(
-  tx: ReadTransaction, snapshot: FactSnapshot, input: AssembleLearnerContextInput, nowMs: number,
+export async function memoryBasis(
+  tx: ReadTransaction, snapshot: FactSnapshot,
+  input: Pick<AssembleLearnerContextInput, 'currentObject' | 'now' | 'recipientCheck'>, nowMs: number,
   purposes: readonly string[], held: ReadonlySet<string>, readers: FactReaders,
+  allowRecall?: (fact: FactSnapshot) => boolean,
 ) {
   const current = input.currentObject?.id;
   const accepted = async (facts: readonly (FactSnapshot | undefined)[]) =>
-    (await Promise.all(facts.map(f => f && input.recipientCheck(f)))).every(Boolean);
+    (await Promise.all(facts.map(f => f && (!allowRecall || allowRecall(f)) && input.recipientCheck(f)))).every(Boolean);
   if (snapshot.type === 'companion.claim') {
     const support = await activeClaimSupport(tx, snapshot, nowMs, current, held);
     if (!support || !purposes.some(p => [snapshot, ...support].every(f => purposeAllows(f.purpose, p)))) return;
@@ -304,6 +323,7 @@ function playbookCandidate(row: LiveFactRow, recall: PlaybookRecall) {
 export function createLearnerContextAssembler(
   tx: ReadTransaction, options: {
     readonly candidates?: readonly ContextCandidateItem[];
+    readonly companionRecall?: { readonly carePaused: boolean };
     readonly pacing?: { readonly carePaused: boolean; readonly sameProblemStuckRounds: number };
     readonly externalCheck?: ExternalSourceCheck;
     readonly alreadyInPrompt?: readonly (AssembledLearnerContext['witnesses'][number] & { readonly text: string })[];
@@ -312,7 +332,8 @@ export function createLearnerContextAssembler(
   return {
     async assemble(input: AssembleLearnerContextInput) {
       const heldFactIds = await listMemoryHolds(tx);
-      const nowMs = Date.parse(input.now) || Date.now();
+      const parsedNow = Date.parse(input.now);
+      const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
       const purposes = input.purposeMask.length ? input.purposeMask : SURFACE_BLOCK_MASKS[input.surface].defaultPurposeMask;
       const effectivePurposeMask = [...new Set(purposes)];
 
@@ -323,7 +344,17 @@ export function createLearnerContextAssembler(
         }),
         listLiveFactRows(tx, { types: [...CONTEXT_FACT_TYPES] }),
       ]);
-      const { rows, watermark, freshRaw, preOmissions } = contextWindow(authorized, allLive, nowMs);
+      const companion = options.companionRecall;
+      const recallPaused = companion && (companion.carePaused || input.privacyProfile === 'ephemeral_24h');
+      const soften = companion ? createRecallTimeHorizon(nowMs, input.timeZone) : undefined;
+      const occurredAt = new Map<string, string | number>();
+      const { rows, watermark, freshRaw, preOmissions } = contextWindow(authorized, allLive, nowMs, row => {
+        if (!companion) return true;
+        if (recallPaused || heldFactIds.has(row.id) || !permitsCompanionRecall(row.type, row.data, row.purpose)) return false;
+        return row.type === 'activity.studyTurn'
+          ? isStudyRecollection(rawEvidenceText(row))
+          : Boolean(workbookRecallExcerpt(row.data));
+      }, companion ? heldFactIds : undefined);
       const candidates: ContextCandidateItem[] = [];
       const pacingBasis: ContextBasis[number][] = [];
       let hoursToExam: number | null = null;
@@ -341,6 +372,9 @@ export function createLearnerContextAssembler(
       async function includeFact(row: LiveFactRow, blockId: ContextBlockId) {
         const omit = (cause: 'held' | 'purpose_denied') => { preOmissions.push({ cause, blockId, count: 1 }); };
         const snapshot = toSnapshot(tx, row);
+        const history = companion && isRecallBlock(blockId);
+        if (history && (recallPaused || !permitsRecallFact(snapshot))) return;
+        if (history && heldFactIds.has(row.id)) return omit('held');
         if (!await input.recipientCheck(snapshot)) return omit('purpose_denied');
         if (options.pacing && !heldFactIds.has(row.id)) {
           const data = asRec(row.data);
@@ -365,12 +399,20 @@ export function createLearnerContextAssembler(
           playbooks.push(playbookCandidate(row, recall));
           return;
         }
-        const candidate = candidateFromFact(row, blockId);
+        const candidate = companion && row.type === 'companion.carePause'
+          ? candidateFromFact({ ...row, data: {} }, blockId)
+          : candidateFromFact(row, blockId);
         if (!candidate && row.type !== 'companion.claim') return;
+        let date = history ? recallDate(row.data) : undefined;
+        const recallSupport = history ? (fact: FactSnapshot) => {
+          date ??= recallDate(fact.value);
+          return permitsRecallFact(fact);
+        } : undefined;
         const basis = MEMORY_TYPES.has(row.type)
-          ? await memoryBasis(tx, snapshot, input, nowMs, effectivePurposeMask, heldFactIds, factReaders)
+          ? await memoryBasis(tx, snapshot, input, nowMs, effectivePurposeMask, heldFactIds, factReaders, recallSupport)
           : [];
         if (!basis) return omit('purpose_denied');
+        if (date !== undefined) occurredAt.set(row.id, date);
         if (candidate) candidates.push({ ...candidate, basis });
       }
       for (const row of rows) {
@@ -383,15 +425,20 @@ export function createLearnerContextAssembler(
       candidates.push(...selected, ...await liveAnchors(input, effectivePurposeMask, factReaders));
       for (const row of freshRaw) {
         if (heldFactIds.has(row.id) || !(await input.recipientCheck(toSnapshot(tx, row)))) continue;
-        const text = rawEvidenceText(row);
+        const text = companion && row.type === 'activity.workbookAttempt'
+          ? asStr(workbookRecallExcerpt(row.data), 140)
+          : rawEvidenceText(row);
+        const date = companion ? recallDate(row.data) : undefined;
+        if (date !== undefined) occurredAt.set(row.id, date);
         if (text) candidates.push({
           blockId: 'B7', provenance: 'learner_declared', factId: row.id, rev: row.currentRev, epoch: String(row.accessEpoch),
-          factType: row.type, text, sourceLabel: '最新原始证据（巩固未追平直读）', conclusionTier: 'explicit', priority: 36,
+          factType: row.type, text, sourceLabel: companion ? '先前作答' : '最新原始证据（巩固未追平直读）',
+          conclusionTier: 'explicit', priority: 36,
         });
       }
 
       let consecutiveFailures = 0;
-      if (input.privacyProfile !== 'turn_only') {
+      if (input.privacyProfile !== 'turn_only' && !recallPaused) {
         if (input.surface === 'copilot' && options.externalCheck && effectivePurposeMask.includes('teaching') &&
             /跟读|连播|回听/u.test(input.query ?? '') && !options.pacing?.carePaused && !await shadowCarePaused(tx, nowMs)) {
           const observations = await readShadowEvidence(tx, input.now, { check: options.externalCheck, held: heldFactIds });
@@ -411,6 +458,7 @@ export function createLearnerContextAssembler(
         }
         const cog = await collectCognitionB6Signals(tx, {
           effectivePurposeMask, heldFactIds, factReaders, recipientCheck: input.recipientCheck,
+          ...(companion && { allowRecall: permitsRecallFact }),
           focusIds: new Set([...(input.currentObject ? [input.currentObject.id] : []), ...(input.anchorIds ?? [])]),
         });
         preOmissions.push(...cog.omissions);
@@ -437,7 +485,12 @@ export function createLearnerContextAssembler(
             ...options.pacing, nowMs, timeZone: input.timeZone, hoursToExam, consecutiveFailures, overriddenByLearner,
           }, question)
         : undefined;
-      const assembled = applySurfaceMask(input.surface, input.privacyProfile, unique, {
+      const visible = soften ? unique.flatMap(item => {
+        if (!isRecallBlock(item.blockId)) return [item];
+        if (recallPaused || !permitsCompanionRecall(item.factType ?? '', {}, [], item.text)) return [];
+        return [{ ...item, text: soften(item.text, occurredAt.get(item.factId ?? '')), sourceLabel: soften(item.sourceLabel) }];
+      }) : unique;
+      const assembled = applySurfaceMask(input.surface, input.privacyProfile, visible, {
         ...(pacing && { pacing, pacingBasis }),
         heldFactIds, preOmissions, watermark: [watermark], staleFallbackUsed: watermark.stale, hashFn: sha256,
         ...(input.tokenBudgetOverride !== undefined ? { tokenBudgetOverride: input.tokenBudgetOverride } : {}),
@@ -629,6 +682,7 @@ async function collectCognitionB6Signals(
     readonly effectivePurposeMask: readonly string[]; readonly heldFactIds: ReadonlySet<string>;
     readonly factReaders: FactReaders;
     readonly recipientCheck: AssembleLearnerContextInput['recipientCheck']; readonly focusIds: ReadonlySet<string>;
+    readonly allowRecall?: (fact: FactSnapshot) => boolean;
   },
 ): Promise<{
   readonly items: readonly ContextCandidateItem[];
@@ -654,7 +708,7 @@ async function collectCognitionB6Signals(
     const basis: ContextBasis[number][] = [];
     for (const { id, rev, accessEpoch, mode } of inputs) {
       const opened = await readAvailable(() => ctx.factReaders(purpose, () => true).reopen({ id, rev, accessEpoch, mode }));
-      if (!opened || !await ctx.recipientCheck(opened)) return 'purpose_denied';
+      if (!opened || ctx.allowRecall?.(opened) === false || !await ctx.recipientCheck(opened)) return 'purpose_denied';
       basis.push(toWitness(opened, mode));
     }
     return basis;
@@ -715,7 +769,7 @@ async function collectCognitionB6Signals(
     }
   }
   const resolveLabel = memoAsync(async (kcId: string) => {
-    const fallback = kcId.slice(0, 12);
+    const fallback = ctx.allowRecall ? '这个知识点' : kcId.slice(0, 12);
     if (!ulidExact.test(kcId) || ctx.heldFactIds.has(kcId)) return fallback;
     const snap = await firstForPurpose(ctx.effectivePurposeMask, async p => {
       const fact = await openFactWith(ctx.factReaders(p, () => true), kcId as FactId);
