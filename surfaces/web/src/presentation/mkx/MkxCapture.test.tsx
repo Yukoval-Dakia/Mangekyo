@@ -389,6 +389,10 @@ it('MAN-317 positions the assessment hit area on the mapped child and records ph
   Object.assign(drag, { getScreenCTM: () => new DOMMatrix(), setPointerCapture: vi.fn() });
   await act(async () => {
     hit.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 52 }));
+  });
+  expect(last()).toEqual({ kind: 'numeric', value: 1, unit: null });
+  expect(hit.getAttribute('cx')).toBe('50');
+  await act(async () => {
     drag.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, clientX: 62 }));
   });
   expect(last()).toEqual({ kind: 'numeric', value: 1.2, unit: null });

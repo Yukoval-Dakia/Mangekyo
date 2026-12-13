@@ -354,6 +354,7 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
       if (project && p) {
         const origin = vertical ? p.y : p.x;
         pointer.current.project = position => project(position - origin);
+        if (target) scalar(value, false);
         return;
       }
     }
