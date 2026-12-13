@@ -7,8 +7,9 @@ export function transitionClassroom(state: Classroom, op: ClassroomOperation, tu
   const active = state.steps.find(step => step.status === 'active');
   if (op === 'archive' && (state.status === 'finished' || state.status === 'active')) {
     const { pending: _pending, ...base } = state;
-    const frozenHandout = state.handout ? freezeArchive(state.handout, new Date().toISOString()) : undefined;
-    return { ...base, status: 'archived', ...(frozenHandout ? { handout: frozenHandout } : {}) };
+    const now = new Date().toISOString();
+    const frozenHandout = state.handout ? freezeArchive(state.handout, now) : undefined;
+    return { ...base, status: 'archived', finishedAt: state.finishedAt ?? now, ...(frozenHandout ? { handout: frozenHandout } : {}) };
   }
   if (state.status !== 'active' || op === 'archive') throw new ClassroomConflict('课堂状态不支持此操作。');
   if (state.pending && op !== 'finish') throw new ClassroomConflict('请先等课堂编排完成。');
@@ -21,6 +22,7 @@ export function transitionClassroom(state: Classroom, op: ClassroomOperation, tu
   const { pending: _pending, ...base } = state;
   return {
     ...base, ...(next ? { lastTurnId: turnId } : {}), status: next ? 'active' : 'finished',
+    ...(!next ? { finishedAt: new Date().toISOString() } : {}),
     steps: state.steps.map(step =>
       step.id === next?.id ? { ...step, status: 'active', turnId }
         : step === active ? { ...step, status: op === 'skip' ? 'skipped' : 'presented' }

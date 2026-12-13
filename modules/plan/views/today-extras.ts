@@ -54,6 +54,18 @@ export type TodayCopilotExtras = {
   readonly c5Summary: TodayC5Summary; readonly examLossAttribution?: PostExamLossAttributionView;
 };
 
+export function firstLessonReview(
+  day: string, timeZone: string, lesson: { id: string; topic: string; finishedAt: string },
+) {
+  const completed = localDay(lesson.finishedAt, timeZone);
+  if (!completed || dayDistance(completed, day) !== 1) return null;
+  return {
+    title: '明天验一验',
+    prompt: `昨天学了「${lesson.topic}」。换个例子，试着用 1 分钟说出关键条件，再回看讲义核对。`,
+    classroomId: lesson.id,
+  };
+}
+
 export function isoDayAt(instant: string, timeZone: string): string | undefined {
   return Number.isFinite(Date.parse(instant)) ? localDay(instant, timeZone) : undefined;
 }

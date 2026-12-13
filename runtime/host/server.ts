@@ -273,9 +273,8 @@ const durableJobs = openDurableJobs(db, {
         withActivityProgressPulse(async () => {
           const prepared = await prepareClassroomHandout(ctx.input, { db, requestId: ctx.requestId, signal: ctx.signal });
           return openClassrooms(db, activity, studioHooks).prepInBackground({
-            ...ctx.input, ...(prepared.targetMinutes ? { minutes: prepared.targetMinutes } : {}),
-            blocks: prepared.blocks, requestId: ctx.requestId, jobId: `job-${ctx.requestId}`,
-          });
+            ...ctx.input, requestId: ctx.requestId, jobId: `job-${ctx.requestId}`,
+          }, prepared);
         }, { signal: ctx.signal }),
     },
     research_maintenance: {

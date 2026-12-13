@@ -12,6 +12,7 @@ export type ClassroomOperation = (typeof classroomOperations)[number];
 export type Step = { id: string; title: string; status: 'pending' | 'active' | 'presented' | 'skipped'; turnId?: FactId };
 export type Classroom = {
   version?: 2; topic: string; minutes: number; sessionId: FactId; status: 'active' | 'finished' | 'archived';
+  isDay1FirstLesson?: true; finishedAt?: string;
   steps: Step[]; plans: { turnId: FactId; derivationId: DerivationId }[]; lastTurnId: FactId;
   studyMethodPlan?: StudyMethodPlanInstance; handout?: HandoutDocument;
   pending?: { turnId: FactId; kind: 'start' | 'adjust' };
@@ -56,6 +57,8 @@ export function classroomFact(input: unknown): Classroom {
   const { topic, minutes } = classroomStart(raw);
   const state: Classroom = {
     ...(raw.version === 2 ? { version: 2 as const } : {}), topic, minutes, status, steps, plans,
+    ...(raw.isDay1FirstLesson === true ? { isDay1FirstLesson: true as const } : {}),
+    ...(typeof raw.finishedAt === 'string' && Number.isFinite(Date.parse(raw.finishedAt)) ? { finishedAt: raw.finishedAt } : {}),
     sessionId: idField(raw.sessionId), lastTurnId: idField(raw.lastTurnId),
     ...(raw.studyMethodPlan === undefined ? {} : { studyMethodPlan: parseStudyMethodPlanInstance(raw.studyMethodPlan) }),
     ...(raw.handout === undefined ? {} : { handout: parseHandoutDocument(raw.handout) }),

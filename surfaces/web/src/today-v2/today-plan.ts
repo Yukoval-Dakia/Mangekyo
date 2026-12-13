@@ -257,7 +257,10 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
         setCachedSavedAt(null);
         setPlan(normalized);
         const watermark = observedDeletionWatermark();
-        void writeGuardedValue<CachedTodayPlan>(TODAY_PLAN_CACHE_KEY, { plan: normalized, savedAt: new Date().toISOString(), deletionWatermark: watermark }, watermark).catch(() => {});
+        const { firstLessonReview: _liveOnly, ...cachedPlan } = normalized;
+        void writeGuardedValue<CachedTodayPlan>(TODAY_PLAN_CACHE_KEY, {
+          plan: cachedPlan, savedAt: new Date().toISOString(), deletionWatermark: watermark,
+        }, watermark).catch(() => {});
         if (typeof value.openedAt === 'string') {
           if (value.reentryPlan?.triggered && !params.has('reentryWeek')) remember('today-reentry-start', value.openedAt);
           remember('today-last-open', value.openedAt);
