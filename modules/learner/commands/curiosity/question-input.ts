@@ -1,3 +1,4 @@
+import { assertCuriosityFields } from '../../views/curiosity-isolation.ts';
 import { factId, type FactId, type Revision } from '@mangekyo/kernel';
 import { optionalQuestionMeta } from '../../facts/curiosity/open-question.ts';
 import { instant, integer, record, text } from '../../views/memory-evidence.ts';
@@ -11,6 +12,7 @@ type ManageOpenQuestionInput = { readonly id: FactId; readonly now: string } & (
 
 export function parseManageOpenQuestionInput(value: unknown): ManageOpenQuestionInput {
   const raw = record(value);
+  assertCuriosityFields(raw);
   const id = factId(text(raw.id, 26));
   const now = instant(raw.now);
   if (raw.action === 'add') {

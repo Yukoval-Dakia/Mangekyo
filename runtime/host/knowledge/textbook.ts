@@ -1,3 +1,5 @@
+import type { CuriosityEchoCandidate } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { readCuriosity } from './curiosity.ts';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { pythonAttemptsLimit } from '@mangekyo/teaching/agent-tools';
@@ -499,10 +501,12 @@ export function openTextbook(
   }
   async function get(input: {
     learner: unknown; id: unknown; rev?: unknown; purpose?: unknown; expandAll?: boolean; preExamCalmShield?: boolean;
+    includeCuriosity?: boolean;
   }): Promise<
     | (TextbookPageView & {
         readonly elastic?: ElasticTextbookProjection; readonly preExamCalmShield?: boolean;
         readonly linkedConcepts: readonly TextbookLinkedConcept[];
+        readonly curiosityEcho?: CuriosityEchoCandidate | null;
       })
     | ReturnType<typeof legacyView>
   > {
@@ -526,7 +530,12 @@ export function openTextbook(
         ...(input.expandAll ? { expandAllOverride: true } : {}),
         ...(alignment ? { campaignPhase: alignment.campaignArc.phase } : {}),
       });
-      return { ...view, ...(pulseExtra ?? {}), elastic, preExamCalmShield, linkedConcepts, ...(transitionPrimer ? { transitionPrimer } : {}) };
+      const curiosityEcho = input.includeCuriosity && purpose === STORAGE && input.rev === undefined
+        ? (await readCuriosity(tx, [view.title, ...linkedConcepts.map(c => c.title)])).echo : null;
+      return {
+        ...view, ...pulseExtra, elastic, preExamCalmShield, linkedConcepts, ...(transitionPrimer ? { transitionPrimer } : {}),
+        ...(input.includeCuriosity ? { curiosityEcho } : {}),
+      };
     });
   }
   async function conflict(

@@ -5,6 +5,7 @@ import {
   CLASSROOM_STATUS_LABEL, CLASSROOM_STEP_STATUS, rejected, rememberRoom, roomApi, roomPath, sameJson,
   writeRoom, type Classroom, type ClassroomWrite, type HandoutBlock,
 } from './classroom-contract';
+import { CuriosityEcho } from './CuriosityEcho';
 import { ReadAloud } from './classroom-voice';
 import { ClassroomCopilotPane } from './ClassroomCopilotPane';
 import { ClassroomHandoutPane } from './ClassroomHandoutPane';
@@ -363,6 +364,9 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
           key={room.sessionId} room={room}
           onAdvance={canAdvance ? () => void handleAction('advance') : undefined} actionDisabled={actionsDisabled}
         />
+      )}
+      {room.status !== 'active' && !room.carePause && room.curiosityEcho && (
+        <CuriosityEcho key={room.curiosityEcho.noteId} echo={room.curiosityEcho} context={room.topic} />
       )}
     </div>
   );

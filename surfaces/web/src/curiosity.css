@@ -1,0 +1,23 @@
+@layer surfaces {
+  .curiosity-echo {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem 1rem;
+    padding-block: 1rem;
+    border-block-start: 1px solid var(--outline-variant);
+    color: var(--on-surface-variant);
+    font-size: var(--type-body-sm);
+    line-height: 1.65;
+  }
+  .curiosity-echo > span {
+    flex: 1 1 23rem;
+    min-width: 0;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+  }
+  .curiosity-echo > div { display: flex; flex-wrap: wrap; margin-inline-start: auto; }
+  .curiosity-echo > footer { flex-basis: 100%; text-align: end; }
+  @media print { .curiosity-echo { display: none; } }
+}

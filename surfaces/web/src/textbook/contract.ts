@@ -31,6 +31,7 @@ export type Page = TextbookPage & {
   };
   pulse?: { initial: PulseRows; read: PulseReader };
   linkedConcepts?: readonly TextbookLinkedConcept[];
+  curiosityEcho?: import('../CuriosityEcho').Echo | null;
   transitionPrimer?: import('./TransitionPrimerStrip.tsx').TransitionPrimerView | null;
 };
 export type Address = { id: string; rev?: number; block?: string };

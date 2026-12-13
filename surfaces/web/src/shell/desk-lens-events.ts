@@ -9,6 +9,7 @@ export type TextbookAsk = {
 };
 export type MotifAnchor = { edgeId: string; day: string; pageId?: string | undefined };
 export type BacktraceLensPayload = {
+  curiosity?: boolean;
   motif?: MotifAnchor;
   teachingAnchor?: TeachingAnchor | undefined;
   textbookAsk?: TextbookAsk;

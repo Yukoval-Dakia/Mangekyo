@@ -45,6 +45,7 @@ export type HandoutPatchOp =
   | { op: 'delete' | 'skip'; targetBlockId: string };
 
 export interface Classroom {
+  curiosityEcho?: import('./CuriosityEcho').Echo | null;
   id: string; rev: number; version?: 2; topic: string; minutes: number;
   status: 'active' | 'finished' | 'archived'; generation?: 'pending' | 'ready' | 'failed';
   adjustmentFailed?: true; carePause?: true; sessionId: string; steps: ClassroomStep[];

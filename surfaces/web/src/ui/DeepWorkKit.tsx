@@ -91,8 +91,9 @@ export async function copySourceLink(href: string) {
 
 export function SelectionAskBar({
   scopeSelector = '[data-ask-scope]', pageTitle = '当前阅读', defaultRev,
-  materialPurpose, materialText, onEnableLearning, onAsk, onAnnotate,
+  materialPurpose, materialText, onEnableLearning, onAsk, onAnnotate, extraAction,
 }: {
+  extraAction?: (text: string) => ReactNode;
   scopeSelector?: string; pageTitle?: string; defaultRev?: number;
   materialPurpose?: 'save_only' | 'learning' | 'turn_only' | 'private' | undefined;
   materialText?: string | undefined; onEnableLearning?: (() => void) | undefined;
@@ -279,7 +280,7 @@ export function SelectionAskBar({
 
   return (
     <span
-      className="dw-ask-bar" style={{ left: sel.x, top: sel.y }}
+      className="dw-ask-bar" data-extra={Boolean(extraAction) || undefined} style={{ left: extraAction ? undefined : sel.x, top: sel.y }}
       onMouseDown={e => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); }}
     >
       {confirmed ? (
@@ -313,6 +314,7 @@ export function SelectionAskBar({
             materialPurpose === 'save_only' ? '仅这次把选段带去问' : '问同伴',
             () => void ask(materialPurpose === 'save_only' || materialPurpose === 'turn_only'),
           )}
+          {extraAction?.(sel.text)}
           {onEnableLearning && barBtn('设为学习用途', onEnableLearning)}
           {canAnnotate && materialPurpose && barBtn('复制出处', () => void copy())}
           {canAnnotate && barBtn('划重点', () => void annotate('highlight'))}
