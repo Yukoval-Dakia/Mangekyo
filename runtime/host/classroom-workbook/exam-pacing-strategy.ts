@@ -102,46 +102,78 @@ export async function savePacingReminder(
   const token = commandId(stableId('save-pacing-reminder', paperId, endpointRequestId(input)));
   const id = reminderId(paperId, token);
   const host = studioHost(db);
-  const basis = await host.snapshot(async tx => {
+  const readBasis = () => host.snapshot(async tx => {
     const read = storageRead(tx);
     const { submitted } = await loadWorkbookAttempt(read, paperId, attemptId, '找不到这次作答。');
-    return gradingBasis(tx, read, submitted);
+    return {
+      rev: submitted.ref.rev,
+      hasResearch: grantsPurpose(submitted.purpose, workbookResearchPurpose),
+      basis: await gradingBasis(tx, read, submitted),
+    };
   });
-  const result = await review();
-  const positive = result.positiveStrategyExamples.find(row => row.attemptId === attemptId && row.attemptRev === revision)
-    ?? (result.status === 'ready' && derive ? await recoveredSkip(db, paperId, attemptId, revision, derive) : undefined);
+  const resolvePositive = async (targetRev: number) => {
+    const result = await review();
+    if (result.status !== 'ready') return undefined;
+    return result.positiveStrategyExamples.find(row => row.attemptId === attemptId && row.attemptRev === targetRev)
+      ?? (derive ? await recoveredSkip(db, paperId, attemptId, targetRev, derive) : undefined);
+  };
+  let snapshot = await readBasis();
+  let positive = await resolvePositive(revision);
   const modules = await Promise.all([studioModule('learner'), studioModule('activity')]);
-  return host.lockedTx(async tx => {
+  const saveAttempt = async (
+    targetRev: number, basis: string | null | undefined,
+    candidate: NonNullable<typeof positive> | undefined, allowGrant: boolean,
+  ) => host.lockedTx(async tx => {
     const read = storageRead(tx);
     let { submitted } = await loadWorkbookAttempt(read, paperId, attemptId, '找不到这次作答。');
     const saved = await readPacingReminder(tx, read, paperId, false);
-    if (saved?.id === id && saved.attemptId === attemptId) return { ...saved, undo_token: token };
+    if (saved?.id === id && saved.attemptId === attemptId) return { kind: 'done' as const, body: { ...saved, undo_token: token } };
     if (saved || await readRecordedCommand(tx, token)) throw changed();
-    if (result.status !== 'ready' || !positive || submitted.ref.rev !== revision) throw changed();
+    if (!candidate || submitted.ref.rev !== targetRev) throw changed();
     if (basis === undefined || basis !== await gradingBasis(tx, read, submitted)) throw changed();
-    let storedBasis = basis;
     const send = host.boundHandler(modules, hooks, tx);
     if (!grantsPurpose(submitted.purpose, workbookResearchPurpose)) {
+      if (!allowGrant) throw changed();
       if (input.allowResearch !== true) throw new RequestError(403, '请先确认允许这次作答用于后台教研。');
       await send({
         id: grantId(token), purpose: 'storage', type: setWorkbookResearchUse,
-        input: { paperId, attemptId, revision, allowed: true },
+        input: { paperId, attemptId, revision: targetRev, allowed: true },
       });
       submitted = await read.fact(attemptId, { mode: 'following' });
-      const nextBasis = await gradingBasis(tx, read, submitted);
-      if (nextBasis === undefined) throw changed();
-      storedBasis = nextBasis;
+      const postGrantBasis = await gradingBasis(tx, read, submitted);
+      if (postGrantBasis === undefined) throw changed();
+      if (postGrantBasis !== basis) return { kind: 'reverify' as const, rev: submitted.ref.rev, basis: postGrantBasis };
     }
-    const data = buildPacingReminderPlaybook(paperId, positive, {
+    const data = buildPacingReminderPlaybook(paperId, candidate, {
       id: attemptId, rev: submitted.ref.rev, accessEpoch: submitted.accessEpoch,
     });
     const receipt = await send({
-      id: token, purpose: 'storage', type: proposePlaybookCommand, input: { id, data, gradingBasis: storedBasis },
+      id: token, purpose: 'storage', type: proposePlaybookCommand, input: { id, data, gradingBasis: basis },
     });
     const ref = receipt.wrote.find(row => row.id === id);
     if (receipt.state !== 'done' || !ref) throw changed();
-    return { id, rev: ref.rev, line: data.action_how[0], undo_token: token };
+    return { kind: 'done' as const, body: { id, rev: ref.rev, line: data.action_how[0], undo_token: token } };
   });
+  const initial = positive;
+  const first = await saveAttempt(revision, snapshot.basis, positive, true);
+  if (first.kind === 'done') return first.body;
+  try {
+    positive = await resolvePositive(first.rev);
+    snapshot = await readBasis();
+    const sameClaim = positive && initial &&
+      positive.position === initial.position && positive.summaryLabel === initial.summaryLabel;
+    if (!sameClaim || snapshot.rev !== first.rev || snapshot.basis !== first.basis) throw changed();
+    const second = await saveAttempt(first.rev, snapshot.basis, positive, false);
+    if (second.kind !== 'done') throw changed();
+    return second.body;
+  } catch (error) {
+    const grant = grantId(token);
+    await undoCommand(db, {
+      learner: studioLearner, actor: 'learner', hooks, commandId: grant,
+      requestId: stableId('undo-pacing-grant-reverify', grant),
+    }).catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function undoPacingReminder(db: Db, hooks: CommandHooks, paperId: FactId, input: Record<string, unknown>) {

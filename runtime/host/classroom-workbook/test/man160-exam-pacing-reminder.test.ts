@@ -227,6 +227,61 @@ it('MAN-160 无预计用时也能由真实 Python 验证先跳后攻，不接受
       expect(await api('GET', `/api/papers/exam-pacing?paperId=${paperId}&view=opening`)).toMatchObject({
         body: { activeReminder: null },
       });
+
+      const appealOnlyPaperId = id('formal-appeal-only');
+      const appealRef = { id: appealOnlyPaperId, rev: 1 };
+      const appealOnlyRelease = prepareWorkbookRelease({
+        items: ids.map((itemId, index) => ({
+          itemId, promptRef: appealRef,
+          slots: [{ slotId: 'answer', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
+          criteria: [{
+            criterionId: 'result', inputs: [{ slotId: 'answer', path: '' }], evaluator: workbookTextEvaluator, maximum: 1,
+            missingEvidence: 'insufficient-evidence', parameters: { routeId: itemId },
+            source: { kind: 'product-rubric', ref: appealRef, path: `/questions/${index}/rubric` },
+          }],
+        })),
+      }, appealOnlyPaperId, draft);
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+        seedStudioFact(tx, tick, appealOnlyPaperId, workbookPaperType, {
+          ...draft, assessmentRelease: appealOnlyRelease, savedAt: at,
+        }, ['storage', workbookAssessmentPurpose])));
+      const zeroAssessment = openWorkbookAssessment(db, {
+        resolveAssessmentRoute: async id => ({
+          id, reserve: async () => true,
+          score: async ({ answer }, dispatch) => dispatch(async () => ({
+            state: 'scored', reportedModel: 'fixture', feedback: '未得分', quote: answer, earned: 0,
+          })),
+        }),
+      });
+      const zeroWorkbook = openWorkbook(db, await studioModule('activity'), { assessment: zeroAssessment, pythonHost });
+      const zeroSub = await zeroWorkbook.submit(appealOnlyPaperId, {
+        requestId: 'man160-zero', answers: { q1: '甲', q2: '乙' }, paperRev: 1, assessmentConsent: ids,
+        effectiveDurationMs: 2000, pacing: {
+          version: 1, items: ids.map((questionId, i) => ({ questionId, effectiveDurationMs: 1000, skipped: !i, returned: !i })),
+        },
+      });
+      await relayPending(db, ref => zeroAssessment.execute(ref));
+      const zeroAttemptId = factId(zeroSub.attempts[0]!.id);
+      const zeroTarget = { paperId: appealOnlyPaperId, attemptId: zeroAttemptId, itemId: 'q1' };
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+        const source = await storageRead(tx).fact(zeroAttemptId, { mode: 'following' });
+        const { rev } = source.ref;
+        const inputs = [{ kind: 'fact', id: zeroAttemptId, rev, accessEpoch: source.accessEpoch, mode: 'following' }];
+        await seedStudioFact(tx, tick, workbookAppealGradeId(zeroTarget, rev), workbookAppealGradeType, {
+          ...zeroTarget, attemptRev: rev, resolvedAt: new Date().toISOString(), verdict: 'correct',
+          score: { earned: 1, maximum: 1 },
+          basis: { version: 1, learner: studioLearner, purpose: 'storage', gatherTick: tick, inputs },
+        }, ['storage']);
+      }));
+      const rejected = await api('POST', `/api/papers/${appealOnlyPaperId}/exam-pacing-reminder`, {
+        requestId: 'man160-zero-save', attemptId: zeroAttemptId, attemptRev: 1, allowResearch: true,
+      });
+      expect(rejected.status).toBe(409);
+      const afterReject = await studioHost(db).snapshot(tx => storageRead(tx).fact(zeroAttemptId, { mode: 'following' }));
+      expect(afterReject.purpose).not.toContain('background-research');
+      expect(await api('GET', `/api/papers/exam-pacing?paperId=${appealOnlyPaperId}&view=opening`)).toMatchObject({
+        body: { activeReminder: null },
+      });
     } finally {
       await server.close();
       await pythonHost.close();
