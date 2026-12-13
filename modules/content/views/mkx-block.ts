@@ -1,6 +1,6 @@
 import { isSpoilerMarkup, type JsonObject } from '@mangekyo/kernel';
 import {
-  forbiddenMkxAssessmentText, mkxSummary, validateMkxAssessmentBindings, validateMkxSource,
+  forbiddenMkxAssessmentText, mkxSummary, stripInline, validateMkxAssessmentBindings, validateMkxSource,
 } from '@mangekyo/presentation-runtime/mkx';
 import { assessmentSlots, criterionInputs, type AnswerSlot } from './assessment.ts';
 import type { QuestionAsset, TextbookBlockBody } from './asset-contract.ts';
@@ -23,7 +23,8 @@ export function parseMkxBlock(input: unknown, mode: 'presentation' | 'assessment
   fields(value, 'kind', 'source', 'fallback', 'title');
   const source = text(value.source, '图解源码');
   const result = validateMkxSource(source, { mode, ...compact({ declaredSlots }) });
-  if (value.kind !== 'mkx' || !result.ok || !result.doc.children.some(node => node.kind === 'element') || isSpoilerMarkup(source)) {
+  if (value.kind !== 'mkx' || !result.ok || !result.doc.children.some(node => node.kind === 'element') ||
+      isSpoilerMarkup(source) || isSpoilerMarkup(stripInline(source, true))) {
     throw new Error('图解须为 16 KiB 以内的有效 mkx 演示，不能包含答案或评分契约。');
   }
   const fallback = diagramLabel(value.fallback, 1000);

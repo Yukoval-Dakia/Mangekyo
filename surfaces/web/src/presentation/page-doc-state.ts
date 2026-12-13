@@ -6,7 +6,7 @@ import {
 export {
   createPageDocStateStore, extractSymBridgePatch, hasSymDirective, MK_SYM_BOTH_PREFIX, MK_SYM_PREFIX,
   MK_SYM_VAL_PREFIX, pageDocState, parseSymHref, sanitizeSymKey, sanitizeSymValue, SYM_KEY_RE,
-  transformSymSpansToMarkdown, type PageDocStateSnapshot, type PageDocStateStore, type SymValue,
+  transformSymSpansToMarkdown, type SymRoleTone, type PageDocStateSnapshot, type PageDocStateStore, type SymValue,
 } from '../../../shared/presentation/page-doc-state.ts';
 
 export interface PageDocScopeContextValue {
@@ -15,7 +15,9 @@ export interface PageDocScopeContextValue {
 }
 
 const PageDocStateContext = createContext<PageDocScopeContextValue | null>(null);
-const IDLE_SNAPSHOT: PageDocStateSnapshot = Object.freeze({ scopeId: '', activeSym: null, values: Object.freeze({}) });
+const IDLE_SNAPSHOT: PageDocStateSnapshot = Object.freeze({
+  scopeId: '', activeSym: null, values: Object.freeze({}), symRoles: Object.freeze(Object.create(null)),
+});
 const noopSubscribe = () => () => {};
 
 export function PageDocStateProvider({
@@ -67,6 +69,7 @@ export function usePageDocState(scopeIdOverride?: string, storeOverride?: PageDo
     snapshot,
     activeSym: snapshot.activeSym,
     values: snapshot.values,
+    symRoles: snapshot.symRoles,
     setActiveSym,
     setSymValue,
     setSymValues,

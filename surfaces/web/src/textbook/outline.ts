@@ -62,7 +62,7 @@ export function tocEntryText(body: Body): { readonly title: string; readonly isF
 
 export function blockTitle(body: Body): string {
   switch (body.kind) {
-    case 'mkx': return body.fallback;
+    case 'mkx': return stripMkxToFallback(body.fallback);
     case 'text': return stripMkxToFallback(body.text);
     case 'formula': return stripMkxToFallback(body.latex);
     case 'table': return body.rows.flat().map(cell => stripMkxToFallback(cell)).join('　');

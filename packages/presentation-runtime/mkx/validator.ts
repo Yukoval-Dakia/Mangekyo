@@ -1,3 +1,4 @@
+import { isSymRoleTone } from './inline.ts';
 import { isMathExpr } from '../math-expr.ts';
 import { hasForbiddenCanvasCode } from '../normalize.ts';
 import {
@@ -44,7 +45,7 @@ const shapes = {
   Curve: ['expr', 'from', 'to', 'xMin', 'xMax', 'samples'],
 };
 const attributes: Record<string, readonly string[]> = {
-  ...layout, ...shapes,
+  ...layout, ...shapes, SymbolRole: [],
   Drag: ['bind', 'state', 'target', 'axis', 'mode', 'bounds', 'snap', 'path', 'x', 'y', 'cx', 'cy'],
   State: ['name', 'initial', 'value'], Derive: ['name', 'expr', 'value'],
   Sim: ['width', 'height', 'fps', 'controls', 'bind'],
@@ -130,6 +131,15 @@ function safeList(value: string): boolean {
 
 function validAttribute(tag: string, key: string, attr: MkxAttribute): boolean {
   const literal = typeof attr === 'string';
+  if (tag === 'SymbolRole') {
+    return key === 'sym' ? literal && validKey(attr) && !unsafe.test(attr) : key === 'tone' && isSymRoleTone(attr);
+  }
+  if (key === 'measure') return tag === 'Stack' && (attr === 'text' || attr === 'wide');
+  if (key === 'mode') {
+    if (tag === 'Drag') return attr === 'angle' || attr === 'onPath';
+    return tag === 'Compare' && (attr === 'columns' || attr === 'rows');
+  }
+  if (key === 'compact') return tag === 'Metric' && attr === true;
   if (tag === 'Sym' || tag === 'SymVal') {
     if (key === 'id' || key === 'sym') return literal && validKey(attr) && !unsafe.test(attr);
     if (links.has(key)) return false;
@@ -189,10 +199,21 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
   }
   let sliders = 0;
   let skippable: boolean | undefined;
+  const roots = new Set(doc.children);
   function check(node: MkxElement): string | undefined {
     const { tag, attrs } = node;
     if (!Object.hasOwn(attributes, tag) && !(capture && isCaptureTag(tag))) return `Unsupported mkx element: <${tag}>`;
     if (capture && tag === 'PredictGate') return 'PredictGate is presentation-only';
+    if (attrs.measure !== undefined && !roots.has(node)) return 'measure requires a root Stack';
+    if (tag === 'SymbolRole' && (!node.selfClosing || node.children.length || !attrs.sym || !attrs.tone)) {
+      return 'SymbolRole requires a self-closing declaration with sym and tone';
+    }
+    if (tag === 'Compare' && node.closed) {
+      const pairs = [attrs.before, attrs.after].filter(a => typeof a === 'object' || (typeof a === 'string' && a.trim()));
+      const children = node.children.filter(n => n.kind !== 'text' || n.text.trim());
+      const peer = (n: MkxNode) => n.kind === 'element' && ((capture && isCaptureTag(n.tag)) || isMkxRoot(n));
+      if (pairs.length + children.length !== 2 || !children.every(peer)) return 'Compare requires two peers';
+    }
     if ((tag === 'Sym' || tag === 'SymVal') && attrs.id === undefined) return `Invalid mkx attribute: <${tag} id>`;
     if (tag === 'Slider' && !(capture && attrs.bindSlot) && ++sliders > MKX_MAX_SLIDERS) return 'Too many sliders';
     if (tag === 'PredictGate') {

@@ -16,11 +16,12 @@ function paint(attr: MkxAttribute | undefined) {
   return role || undefined;
 }
 
-function ink(node: MkxElement, vars: Values) {
+function ink(node: MkxElement, vars: Values, tinted: boolean) {
   const a = node.attrs;
   const label = node.tag === 'Label';
-  const stroke = paint(a.stroke) ?? (label ? 'none' : paint(a.tone));
-  const fill = paint(a.fill) ?? (label ? paint(a.tone) ?? 'var(--on-surface, currentColor)' : undefined);
+  const role = tinted ? 'currentColor' : paint(a.tone);
+  const stroke = paint(a.stroke) ?? (label ? 'none' : role);
+  const fill = paint(a.fill) ?? (label ? role ?? 'var(--on-surface, currentColor)' : undefined);
   return {
     ...(stroke && { stroke }),
     ...(fill && { fill }),
@@ -112,10 +113,15 @@ export function MkxStage({ node, scene }: NodeProps) {
   if (width <= 0 || height <= 0) return <p>{scene.fallback}</p>;
   const box = { x, y, width, height };
   const origin = numbers(a.origin, vars);
+  const events = brush(node, scene);
   function shapes(parent: MkxElement): ReactNode {
     return parent.children.map((n, i) => {
       if (n.kind !== 'element' || !shown(n, vars)) return null;
-      const p = { ...ink(n, vars), ...brush(n, scene), 'aria-label': text(n.attrs.label ?? n.attrs.title, vars) || undefined };
+      const events = brush(n, scene);
+      const p = {
+        ...ink(n, vars, !!events['data-sym-tone']), ...events,
+        'aria-label': text(n.attrs.label ?? n.attrs.title, vars) || undefined,
+      };
       const b = n.attrs;
       const num = (key: string) => numeric(b[key], vars);
       const size = (key: string) => Math.max(0, num(key));
@@ -148,7 +154,8 @@ export function MkxStage({ node, scene }: NodeProps) {
   return (
     <svg className="mkx-Stage" viewBox={[x, y, width, height].join(' ')} style={{ aspectRatio: `${width} / ${height}` }}
       data-surface={raw(a.surface)} aria-label={text(a.label ?? a.title, vars) || '互动图解'}
-      stroke="currentColor" fill="none" strokeLinecap="round" strokeLinejoin="round" {...ink(node, vars)} {...brush(node, scene)}>
+      stroke="currentColor" fill="none" strokeLinecap="round" strokeLinejoin="round"
+      {...ink(node, vars, !!events['data-sym-tone'])} {...events}>
       <defs>
         <marker id={marker} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
           <path d="M0 0L10 5L0 10L2 5Z" fill="context-stroke" stroke="none" />

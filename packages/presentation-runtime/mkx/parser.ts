@@ -1,4 +1,5 @@
 import type { MkxSlot } from './assessment.ts';
+import { inlineEnd } from './inline.ts';
 import { sanitizeStreamingSvgPath } from './svg-path.ts';
 
 export interface MkxOptions {
@@ -23,6 +24,7 @@ export interface MkxElement {
   attrs: Record<string, MkxAttribute>;
   children: MkxNode[];
   closed: boolean;
+  selfClosing?: boolean;
   /** Only present on a closed Sim. Never inserted into the text tree. */
   raw?: string;
 }
@@ -201,7 +203,16 @@ export function parseMkx(source: string, { streaming = false, mode }: MkxOptions
     }
     if (source[pos] !== '<') {
       const start = pos;
-      while (pos < source.length && source[pos] !== '<' && source[pos] !== '{') pos++;
+      while (pos < source.length && source[pos] !== '<' && source[pos] !== '{') {
+        if (source[pos] === ':') {
+          const end = inlineEnd(source, pos);
+          if (end > pos && !/[<>]/.test(source.slice(pos, end))) {
+            pos = end;
+            continue;
+          }
+        }
+        pos++;
+      }
       children.push({ kind: 'text', text: source.slice(start, pos) });
       continue;
     }
@@ -257,6 +268,7 @@ export function parseMkx(source: string, { streaming = false, mode }: MkxOptions
     pos++;
     if (stack.length >= 64) return stop('Excessive nesting');
     const element: MkxElement = { kind: 'element', tag, attrs, children: [], closed };
+    if (closed) element.selfClosing = true;
     children.push(element);
     if (!closed) stack.push(element);
   }

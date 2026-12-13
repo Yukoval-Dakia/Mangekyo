@@ -1,12 +1,17 @@
-import { MKX_SYM, MKX_SYM_KEY_RE, MKX_SYM_VALUE, outsideCode } from '../../../packages/presentation-runtime/mkx/index.ts';
+import {
+  isSymRoleTone, type SymRoleTone, MKX_SYM, MKX_SYM_KEY_RE, MKX_SYM_VALUE, outsideCode,
+} from '../../../packages/presentation-runtime/mkx/index.ts';
 // Pure, zero-dependency, scope-isolated view-state bus for GenUI 3.7 three-way brushing
 // (prose <-> formula <-> micro_canvas via `data-sym` / `data-sym-value`). Strictly view-only; zero domain writes.
 
+export type { SymRoleTone };
+type Declarations = readonly (readonly [string, SymRoleTone])[];
 export type SymValue = string | number | boolean;
 
 export interface PageDocStateSnapshot {
   readonly scopeId: string;
   readonly activeSym: string | null;
+  readonly symRoles: Readonly<Record<string, SymRoleTone>>;
   readonly values: Readonly<Record<string, SymValue>>;
 }
 
@@ -15,6 +20,7 @@ export interface PageDocStateStore {
   setActiveSym(scopeId: string, sym: string | null): void;
   setSymValue(scopeId: string, key: string, value: SymValue): void;
   setSymValues(scopeId: string, patch: Readonly<Record<string, unknown>>): void;
+  registerSymRoles(scopeId: string, declarations: Declarations): () => void;
   subscribe(scopeId: string, listener: () => void): () => void;
   resetScope(scopeId: string): void;
 }
@@ -131,9 +137,11 @@ export function extractSymBridgePatch(patch: Readonly<Record<string, unknown>>):
 
 interface ScopeBucket {
   snapshot: PageDocStateSnapshot;
+  declarations: Set<Declarations>;
   listeners: Set<() => void>;
 }
 
+const EMPTY_ROLES: PageDocStateSnapshot['symRoles'] = Object.freeze(Object.create(null));
 const EMPTY_VALUES: Readonly<Record<string, SymValue>> = Object.freeze({});
 
 export function createPageDocStateStore(): PageDocStateStore {
@@ -143,7 +151,7 @@ export function createPageDocStateStore(): PageDocStateStore {
   const emptyFor = (scopeId: string): PageDocStateSnapshot => {
     let snap = emptySnapshots.get(scopeId);
     if (!snap) {
-      snap = Object.freeze({ scopeId, activeSym: null, values: EMPTY_VALUES });
+      snap = Object.freeze({ scopeId, activeSym: null, values: EMPTY_VALUES, symRoles: EMPTY_ROLES });
       emptySnapshots.set(scopeId, snap);
     }
     return snap;
@@ -152,7 +160,7 @@ export function createPageDocStateStore(): PageDocStateStore {
   const ensure = (scopeId: string): ScopeBucket => {
     let bucket = scopes.get(scopeId);
     if (!bucket) {
-      bucket = { snapshot: emptyFor(scopeId), listeners: new Set() };
+      bucket = { snapshot: emptyFor(scopeId), declarations: new Set(), listeners: new Set() };
       scopes.set(scopeId, bucket);
     }
     return bucket;
@@ -163,12 +171,42 @@ export function createPageDocStateStore(): PageDocStateStore {
   };
 
   const pruneIfIdle = (scopeId: string, bucket: ScopeBucket) => {
-    if (bucket.listeners.size === 0 && bucket.snapshot.activeSym === null && Object.keys(bucket.snapshot.values).length === 0) {
+    if (!bucket.listeners.size && !bucket.declarations.size && bucket.snapshot.activeSym === null &&
+        !Object.keys(bucket.snapshot.values).length) {
       scopes.delete(scopeId);
     }
   };
 
+  // Each mounted diagram owns a batch. A conflict stays neutral until its last conflicting owner leaves.
+  const refreshRoles = (bucket: ScopeBucket) => {
+    const next: Record<string, SymRoleTone> = Object.create(null);
+    const conflicts = new Set<string>();
+    for (const batch of bucket.declarations) {
+      for (const [key, tone] of batch) {
+        if (next[key] && next[key] !== tone) conflicts.add(key);
+        next[key] = tone;
+      }
+    }
+    for (const key of conflicts) delete next[key];
+    const prev = bucket.snapshot.symRoles;
+    if (Object.keys(prev).length === Object.keys(next).length && Object.keys(next).every(k => next[k] === prev[k])) return;
+    bucket.snapshot = Object.freeze({ ...bucket.snapshot, symRoles: Object.freeze(next) });
+    emit(bucket);
+  };
+
   return {
+    registerSymRoles(scopeId, declarations) {
+      const batch = declarations.filter(([key, tone]) => sanitizeSymKey(key) === key && isSymRoleTone(tone));
+      if (!scopeId || !batch.length) return () => {};
+      const bucket = ensure(scopeId);
+      bucket.declarations.add(batch);
+      refreshRoles(bucket);
+      return () => {
+        if (!bucket.declarations.delete(batch)) return;
+        refreshRoles(bucket);
+        pruneIfIdle(scopeId, bucket);
+      };
+    },
     getSnapshot(scopeId) {
       return scopes.get(scopeId)?.snapshot ?? emptyFor(scopeId);
     },
@@ -179,7 +217,7 @@ export function createPageDocStateStore(): PageDocStateStore {
       if (!existing && nextSym === null) return;
       const bucket = existing ?? ensure(scopeId);
       if (bucket.snapshot.activeSym === nextSym) return;
-      bucket.snapshot = Object.freeze({ scopeId, activeSym: nextSym, values: bucket.snapshot.values });
+      bucket.snapshot = Object.freeze({ ...bucket.snapshot, activeSym: nextSym });
       emit(bucket);
       pruneIfIdle(scopeId, bucket);
     },
@@ -191,7 +229,7 @@ export function createPageDocStateStore(): PageDocStateStore {
       const bucket = ensure(scopeId);
       if (Object.is(bucket.snapshot.values[cleanKey], cleanVal)) return;
       const nextValues = Object.freeze({ ...bucket.snapshot.values, [cleanKey]: cleanVal });
-      bucket.snapshot = Object.freeze({ scopeId, activeSym: bucket.snapshot.activeSym, values: nextValues });
+      bucket.snapshot = Object.freeze({ ...bucket.snapshot, values: nextValues });
       emit(bucket);
     },
     setSymValues(scopeId, patch) {
@@ -212,7 +250,7 @@ export function createPageDocStateStore(): PageDocStateStore {
         pruneIfIdle(scopeId, bucket);
         return;
       }
-      bucket.snapshot = Object.freeze({ scopeId, activeSym: bucket.snapshot.activeSym, values: Object.freeze(next) });
+      bucket.snapshot = Object.freeze({ ...bucket.snapshot, values: Object.freeze(next) });
       emit(bucket);
     },
     subscribe(scopeId, listener) {
@@ -229,6 +267,7 @@ export function createPageDocStateStore(): PageDocStateStore {
       if (!bucket) return;
       const empty = emptyFor(scopeId);
       const changed = bucket.snapshot !== empty;
+      bucket.declarations.clear();
       bucket.snapshot = empty;
       if (changed) emit(bucket);
       pruneIfIdle(scopeId, bucket);

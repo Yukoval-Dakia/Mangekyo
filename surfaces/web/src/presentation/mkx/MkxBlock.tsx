@@ -1,7 +1,8 @@
 import { useId, useLayoutEffect, useMemo, useRef } from 'react';
 import type { ArtifactVisualMode } from '@mangekyo/presentation-runtime';
 import {
-  isMkxRoot, mkxSummary, parseMkx, validateMkxDocument, type MkxElement, type MkxNode,
+  hasInline, isMkxRoot, isSymRoleTone, type SymRoleTone, type InlineNode,
+  mkxSummary, parseInline, parseMkx, validateMkxDocument, type MkxElement, type MkxNode,
 } from '@mangekyo/presentation-runtime/mkx';
 import { PageDocStateProvider, sanitizeSymKey, usePageDocScope, usePageDocState, type SymValue } from '../page-doc-state.ts';
 import { numeric, raw, type Scene, type Values } from './bindings.ts';
@@ -20,10 +21,19 @@ export interface MkxBlockProps {
 
 function prepare(source: string, streaming: boolean) {
   const doc = parseMkx(source, { streaming });
+  const inline = new Map<MkxNode, InlineNode[]>();
+  const count = { marks: 0, notes: 0 };
+  const roles: [string, SymRoleTone][] = [];
   const declarations = new Map<string, MkxElement>();
   function visit(nodes: MkxNode[]) {
     for (const n of nodes) {
+      if (n.kind === 'text' && hasInline(n.text, streaming)) {
+        inline.set(n, parseInline(n.text, { streaming, mkx: true }, count));
+      }
       if (n.kind !== 'element') continue;
+      if (n.tag === 'SymbolRole' && typeof n.attrs.sym === 'string' && isSymRoleTone(n.attrs.tone)) {
+        roles.push([n.attrs.sym, n.attrs.tone]);
+      }
       if (n.tag === 'State' || n.tag === 'Derive') {
         const name = raw(n.attrs.name ?? n.attrs.id);
         if (!sanitizeSymKey(name) || declarations.has(name)) doc.errors.push('Invalid state declaration');
@@ -40,7 +50,10 @@ function prepare(source: string, streaming: boolean) {
   }
   visit(doc.children);
   if (!validateMkxDocument(doc, source).ok) return;
-  return doc.children.some(isMkxRoot) ? { doc, declarations } : undefined;
+  const roots = doc.children.filter(isMkxRoot);
+  const measure = roots.some(n => n.attrs.measure === 'wide') ? 'wide' :
+    roots.some(n => n.attrs.measure === 'text') ? 'text' : undefined;
+  return roots.length || roles.length ? { doc, declarations, roles, measure, inline } : undefined;
 }
 
 type Model = NonNullable<ReturnType<typeof prepare>>;
@@ -80,7 +93,8 @@ interface BodyProps {
 }
 
 function Body({ model, scopeId, streaming, fallback }: BodyProps) {
-  const { values, activeSym, setActiveSym, setSymValues } = usePageDocState(scopeId);
+  const { store, values, symRoles, activeSym, setActiveSym, setSymValues } = usePageDocState(scopeId);
+  useLayoutEffect(() => store.registerSymRoles(scopeId, model.roles), [store, scopeId, model.roles]);
   const { vars, display } = useMemo(() => compute(model, values), [model, values]);
   const published = useRef<Record<string, SymValue>>({});
   const publishing = useRef(false);
@@ -106,7 +120,7 @@ function Body({ model, scopeId, streaming, fallback }: BodyProps) {
     setSymValues(compute(model, next).display);
   }
 
-  const scene: Scene = { vars, values, activeSym, setActiveSym, update, scopeId, streaming, fallback };
+  const scene: Scene = { inline: model.inline, vars, values, symRoles, activeSym, setActiveSym, update, scopeId, streaming, fallback };
   return renderMkxChildren(model.doc, scene);
 }
 
@@ -121,7 +135,7 @@ export function MkxBlock({ source, id, title, fallback, streaming = false, scope
 
   const body = <Body key={key} scopeId={key} model={model} fallback={description} streaming={streaming} />;
   return (
-    <article className="mkx" data-mkx-id={id} data-sym-scope={key} aria-busy={streaming}>
+    <article className="mkx" data-measure={model.measure} data-mkx-id={id} data-sym-scope={key} aria-busy={streaming}>
       {heading && <h3>{heading}</h3>}
       {scope || scopeId ? body : <PageDocStateProvider scopeId={key}>{body}</PageDocStateProvider>}
     </article>

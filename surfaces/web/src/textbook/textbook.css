@@ -150,6 +150,24 @@
   }
   .tb-block-concept-tag:hover { background: var(--secondary-container); }
   .tb-assist-status { margin: 8px 0 0; font-size: var(--type-body-sm); color: var(--primary); font-weight: 560; }
+  .tb-workspace .mkx[data-measure="wide"] { width: min(100%, 1040px); margin-inline: auto; }
+  .tb-workspace .mkx[data-measure="text"] { width: min(100%, 680px); }
+  .tb-annotated {
+    display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--space-sm); overflow-wrap: anywhere;
+  }
+  .tb-author-notes {
+    display: grid; align-content: start; gap: var(--space-xs); min-width: 0;
+    font-size: var(--type-body-sm); color: var(--on-surface-variant);
+  }
+  .tb-author-notes b { font-size: var(--type-meta); color: var(--ink-accent); }
+  @media screen and (min-width: 1180px) {
+    .tb-annotated:has(> .tb-author-notes):not(:has(.mkx[data-measure="wide"])) {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 22%); column-gap: var(--space-lg);
+    }
+    .tb-annotated > .tb-author-notes { padding-block-start: 36px; }
+    :is(.tb-elastic-block, .tb-bundle):has(> .tb-margin-notes) .tb-annotated > *,
+    main[data-narrow] .tb-annotated > * { grid-column: 1 / -1; }
+  }
   .tb-workspace .tb-text { margin: 0; max-width: min(40em, 680px); font-size: inherit; line-height: 1.82; color: var(--on-surface); }
   .tb-workspace .tb-text:has(.mkx, .md-table-wrap, .calc-artifact-figure) { max-width: none; }
   .tb-workspace .tb-text > :first-child, .tb-callout-body > :first-child { margin-top: 0; }

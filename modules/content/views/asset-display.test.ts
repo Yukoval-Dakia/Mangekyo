@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { QuestionAsset } from './asset-contract.ts';
-import { questionContractHints } from './asset-display.ts';
+import { assetSummary, publicQuestionBlocks, questionContractHints } from './asset-display.ts';
 
 const question: QuestionAsset = {
   kind: 'question',
@@ -57,4 +57,12 @@ it('returns empty hints when the assessment contract and solution blocks are abs
   const empty = { answer: undefined, rubric: undefined, equivalentAnswers: [], kcIds: [] };
   expect(questionContractHints(question)).toEqual(empty);
   expect(questionContractHints({ ...question, assessment_contract: [] })).toEqual(empty);
+});
+
+it('MAN-310 strips editorial syntax from search and checks reconstructed solution markers', () => {
+  const block = (text: string) => ({ id: 'b', parentId: 'prompt', body: { kind: 'text' as const, text } });
+  const clean = block(':mark[速度]{kind=key}和:ink[位移]{tone=accent}。:note[规定正方向]');
+  expect(assetSummary({ blocks: [clean] })).toBe('速度和位移。（规定正方向）');
+  const hidden = block('答:ink[案]{tone=warn}：42');
+  expect(publicQuestionBlocks({ ...question, blocks: [...question.blocks, hidden] })).toEqual(question.blocks);
 });

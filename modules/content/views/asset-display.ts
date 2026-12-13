@@ -1,7 +1,7 @@
 import type { AnswerSlot } from './assessment.ts';
 import { checkQuestionMkx } from './mkx-block.ts';
-import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
-import { isSpoilerBlockId, isSpoilerText, type JsonObject } from '@mangekyo/kernel';
+import { hasInline, stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
+import { isSpoilerBlockId, isSpoilerMarkup, isSpoilerText, type JsonObject } from '@mangekyo/kernel';
 import { parseAsset, questionPrompt, type Asset, type Block, type QuestionAsset } from './asset-contract.ts';
 import { compact, isPlainObject, jsonText } from './parse.ts';
 
@@ -27,7 +27,7 @@ const compactExcerpt = (raw: string, limit = 240): string => {
   return s.length > limit ? `${s.slice(0, limit)}…` : s;
 };
 export function assetBlockText(body: Block['body']): string {
-  if (body.kind === 'mkx') return body.fallback;
+  if (body.kind === 'mkx') return stripMkxToFallback(body.fallback);
   if (body.kind === 'text') return stripMkxToFallback(body.text);
   if (body.kind === 'formula') return stripMkxToFallback(body.latex);
   return '';
@@ -50,7 +50,8 @@ export function publicQuestionBlocks(asset: QuestionAsset, releaseSlots?: readon
     const { body } = block;
     const texts = body.kind === 'text' ? [body.text] : body.kind === 'formula' ? [body.latex]
       : body.kind === 'table' ? body.rows.flat() : body.kind === 'image' ? [body.alt] : [];
-    if (texts.some(isSpoilerText)) return false;
+    if (texts.some(text => isSpoilerText(text) ||
+      (hasInline(text) && isSpoilerMarkup(stripMkxToFallback(text))))) return false;
     if (block.parentId === null) {
       return block.id === asset.promptBlockId || body.kind === 'table' || body.kind === 'image' || body.kind === 'interaction' ||
         body.kind === 'sharedMaterial' || body.kind === 'reference' || body.kind === 'mkx';

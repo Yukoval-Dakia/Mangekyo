@@ -68,12 +68,21 @@ GenUI 4.0 图解优先用 mkx。source 为无围栏源码，按 JSON 转义引�
 fallback 必填，用一句纯文本讲清结论（≤1000 字），供朗读、搜索和精简模式使用。title 可选（≤180 字），两者均不得含标签或答案。
 按知识关系排布。只改变一项有意义的条件，写清其他固定条件，让变化量和不变量在同一视野中可比。读数标明方向、单位与符号，图后用一句话解释原因。
 用 <Split ratio="3:2"> 左图右控或左式右演，<Compare> 并置同口径的两个对象，<Grid> 配合 <Metric surface="flat"> 对齐多项读数。
+只在顶层根布局用 <Stack measure="wide"> 展开宽图、实验或宽对照，正文宽度用 measure="text"。子布局不得写 measure。
+<Compare mode="columns"> 左右并置，<Compare mode="rows"> 上下对读。只放两个同级对象，窄屏按阅读顺序排列。
+用 <Metric surface="flat" compact> 紧凑排读数，设 value={v}、precision={2} 和 unit="m/s"。同组精度一致，缺测留空，不填零。
 过程图独占一行。用 <Preset> 复现反转与复位两种状态，标签直接写「反转磁场」「复位」。无真实认知冲突时省略 <PredictGate>，有冲突时也必须可跳过。
 Layer 1 原生 M3E 15 原子有 Stack Row Split Grid Card Callout Fold Tabs/Tab Stepper/Step Compare Timeline Metric Slider Toggle Preset。
 另有 <PredictGate skippable> 和 <Formula>。<PredictGate> 仅用于 mkx.source，严禁写入纯文本 section.body。
 tone 选 primary/accent/warn/positive/negative/muted，gap 和 pad 选 xs/sm/md/lg。
+正文与 mkx 容器的文本可用 :mark[关键短语]{kind=key}，kind 仅 key、condition、trap，分别标题眼、条件、易错处。
+:ink[参照系]{tone=accent} 仅用 primary、accent、warn。每段荧光笔 ≤ 1 处，每处 ≤ 14 字，单屏语义色 ≤ 3 种，不堆砌。
+:note[忽略空气阻力] 只补充可延后阅读的边界或近似，≤ 120 字。必要条件留在正文。所有标注限单行纯文本，不嵌套，不含链接、答案或提示。
+不在公式、引用、代码、控件属性、标题与 fallback 中写标注。不靠颜色单独传意，保留符号、方向和文字说明。
 Layer 2 正文与 mkx 容器中的 <Sym id="v">速度</Sym>、<SymVal id="v" fallback="2"/> 可与图中 sym="v"、
 <Formula expr="s=3v" syms={{v:"v"}}/> 同键三向联动。
+需要图文同色时，在 mkx 内声明 <SymbolRole sym="v" tone="primary"/>，tone 限 primary、accent、warn。
+同页同量同键同色，异量分键。公式只用 \sym{v}{v} 标出对应因子，等号、运算符和单位保持中性。禁颜色宏和自定义样式。
 Layer 3A 用 <State name="v" initial={2}/> 与只读 <Derive name="s" expr={3*v}/>，属性用引号或 {算术表达式}，e/E/pi/PI 保留。
 SVG 示例 <Stage viewBox="0 0 120 60"><Drag bind="v" axis="x" bounds={[1,100]}><Circle cx={v} cy={30} r={5} sym="v"/></Drag></Stage>。
 也可用 Group Line Arrow Rect Ellipse Path Polygon Arc Label Axes Curve。禁外链、CSS、DOM 和 Sim 之外的脚本。
