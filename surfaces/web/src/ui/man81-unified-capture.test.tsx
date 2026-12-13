@@ -3,6 +3,7 @@ import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from '../__tests__/dom-harness';
 import { UnifiedCaptureSheet } from './UnifiedCaptureSheet';
+import { SavedMaterial } from '../workspace';
 
 const id = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 const href = '/materials/saved/' + id;
@@ -117,4 +118,51 @@ it('全局交入使用响应式弹层，拖入讲义直接预览文件信息', a
   expect(dialog.querySelector('.m3-capture-preview')?.textContent).toContain('讲义 · PDF');
   expect(dialog.querySelector('.m3-capture-pill')?.textContent).toContain('力学讲义.pdf');
   expect(post).not.toHaveBeenCalled();
+});
+
+it('仅保存链接详情页支持改为学习使用并刷新状态后读取链接，仅本轮链接不展示升级按钮', async () => {
+  await view.unmount();
+  const reload = vi.fn();
+  const calls: Array<{ url: string; method: string; body?: string }> = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (inputUrl, init) => {
+    const url = String(inputUrl);
+    const method = init?.method ?? 'GET';
+    const body = typeof init?.body === 'string' ? init.body : undefined;
+    calls.push({ url, method, ...(body ? { body } : {}) });
+    if (url === `/api/materials/${id}` && method === 'GET') {
+      return json({ ...saved, kind: 'url', text: address, captureReceipt: { state: 'saved_only', canUpgradeToLearning: true } });
+    }
+    if (url === `/api/materials/${id}/enable-learning` && method === 'POST') {
+      return json({ ...saved, kind: 'url', text: address, revision: 2, purposePreset: 'learning', teaching: true });
+    }
+    if (url === `/api/materials/${id}/public-link` && method === 'POST') {
+      return json({ result: { status: 'readable', text: '网页正文内容' } });
+    }
+    if (url.includes('/reading-position')) return json({ position: null });
+    return json({});
+  });
+  const linkMat = { id, title: '课堂链接', text: address, kind: 'url' as const, revision: 1, learningUse: false };
+  view = await mountComponent(<SavedMaterial id={id} library={{ data: { materials: [linkMat], goal: null }, error: false, reload }} />);
+  await flushMicrotasks();
+  expect(view.container.textContent).toContain('仅保存地址，未读取网页。');
+  await clickElement(button('改为学习使用'));
+  await flushMicrotasks();
+  expect(calls.find(c => c.url === `/api/materials/${id}/enable-learning`)?.body).toBe(JSON.stringify({ expectedRev: 1 }));
+  expect(reload).toHaveBeenCalled();
+  expect(view.container.textContent).toContain('已改为学习使用，现在可以按需读取链接。');
+  await clickElement(button('读取链接'));
+  await flushMicrotasks();
+  expect(calls.some(c => c.url === `/api/materials/${id}/public-link`)).toBe(true);
+  expect(view.container.textContent).toContain('网页正文内容');
+
+  await view.unmount();
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async inputUrl => {
+    const url = String(inputUrl);
+    if (url === `/api/materials/${id}`) return json({ ...saved, kind: 'url', text: address, purposePreset: 'turn_only' });
+    return json({});
+  });
+  view = await mountComponent(<SavedMaterial id={id} library={{ data: { materials: [linkMat], goal: null }, error: false, reload }} />);
+  await flushMicrotasks();
+  expect(view.container.textContent).toContain('仅本轮对话可用，未读取网页。');
+  expect(button('改为学习使用')).toBeUndefined();
 });

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { api, remember, remembered, requestId, type Settings } from './api';
+import { api, apiPost, formatLearnerError, remember, remembered, requestId, type Settings } from './api';
 import { EraseOriginal, ErasureProgress, readErasure } from './erasure';
 import { Icon } from './icons';
 import type { IntakeMetadata } from './intake';
@@ -84,18 +84,56 @@ export const materialPath = (id: string, blockId?: string) =>
   '/materials/saved/' + encodeURIComponent(id) + (blockId ? '#' + encodeURIComponent(blockId) : '');
 export const chatPath = (id: string) => '/companion?session=' + encodeURIComponent(id);
 
-function SavedLinkOriginal({ material, onErase }: { material: Material; onErase: () => void }) {
+function SavedLinkOriginal({
+  material, onChanged, onErase,
+}: {
+  material: Material; onChanged: () => void; onErase: () => void;
+}) {
+  const reading = useResource<IntakeMetadata>(material.learningUse ? null : `/materials/${encodeURIComponent(material.id)}`);
+  const [upgraded, setUpgraded] = useState<IntakeMetadata | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const current = upgraded ?? reading.data;
+  const learningUse = Boolean(material.learningUse || current?.teaching || current?.purposePreset === 'learning');
+  const revision = current?.revision ?? material.revision;
+  const canUpgrade = !learningUse && revision !== undefined
+    && current?.captureReceipt?.state === 'saved_only' && current.captureReceipt.canUpgradeToLearning;
+  const isTurnOnly = !learningUse && current?.purposePreset === 'turn_only';
+  async function enableLearning() {
+    if (busy || revision === undefined) return;
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const next = await apiPost<IntakeMetadata>(
+        `/materials/${encodeURIComponent(material.id)}/enable-learning`, { expectedRev: revision },
+      );
+      if (next.id !== material.id || (!next.teaching && next.purposePreset !== 'learning')) {
+        throw new Error('暂时无法确认学习用途。');
+      }
+      setUpgraded(next);
+      setMessage('已改为学习使用，现在可以按需读取链接。');
+      onChanged();
+    } catch (failure) {
+      setError(formatLearnerError(failure, '暂时没能更改用途，请稍后再试。'));
+      reading.reload();
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  }
   async function readLink() {
     setBusy(true);
+    setError('');
     try {
-      const reply = await api<{ result?: { status: string; text?: string } }>(`/materials/${material.id}/public-link`, {
-        method: 'POST', body: { intent: 'read-link', requestId: requestId(), purpose: 'teaching' },
-      });
+      const reply = await api<{ result?: { status: string; text?: string } }>(
+        `/materials/${encodeURIComponent(material.id)}/public-link`,
+        { method: 'POST', body: { intent: 'read-link', requestId: requestId(), purpose: 'teaching' } },
+      );
       setMessage(reply.result?.status === 'readable' && reply.result.text || '未能读取网页正文，可以复制原文交入。');
     } catch {
-      setMessage('暂时无法读取网页，请检查链接和用途后再试。');
+      setError('暂时无法读取网页，请检查链接和用途后再试。');
     } finally {
       setBusy(false);
     }
@@ -103,11 +141,23 @@ function SavedLinkOriginal({ material, onErase }: { material: Material; onErase:
   return (
     <section aria-label="公开链接">
       <p className="reading-plain-text">{material.text}</p>
-      {material.learningUse
-        ? <button className="tonal-button" disabled={busy} onClick={() => void readLink()}>{busy ? '正在读取…' : '读取链接'}</button>
-        : <p>仅保存地址，未读取网页。</p>}
+      {learningUse ? (
+        <button className="tonal-button" disabled={busy} onClick={() => void readLink()}>
+          {busy ? '正在读取…' : '读取链接'}
+        </button>
+      ) : (
+        <>
+          <p>{isTurnOnly ? '仅本轮对话可用，未读取网页。' : '仅保存地址，未读取网页。'}</p>
+          {canUpgrade && (
+            <button className="tonal-button" disabled={busy} onClick={() => void enableLearning()}>
+              {busy ? '正在切换…' : '改为学习使用'}
+            </button>
+          )}
+        </>
+      )}
       {message && <p role="status" className="reading-plain-text">{message}</p>}
-      {material.revision && <EraseOriginal id={material.id} revision={material.revision} onConfirmed={onErase} />}
+      {error && <p role="alert" className="error-text">{error}</p>}
+      {revision && <EraseOriginal id={material.id} revision={revision} onConfirmed={onErase} />}
     </section>
   );
 }
@@ -256,7 +306,7 @@ export function SavedMaterial({
               <a href={`/papers/new?material=${m.id}`}>自己编卷</a>
             </>}
           </div>}
-          {m.kind === 'url' ? <SavedLinkOriginal key={id} material={m} onErase={beginErasure} />
+          {m.kind === 'url' ? <SavedLinkOriginal key={id} material={m} onChanged={library.reload} onErase={beginErasure} />
             : m.kind === 'voice' ? <SavedVoiceOriginal id={id} onErase={beginErasure} /> : <Suspense
             fallback={
               <p role="status" className="muted">
