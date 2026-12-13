@@ -1,3 +1,4 @@
+import { lintTextbookBlocksPedagogy } from '@mangekyo/presentation-runtime/pedagogy-linter';
 import { runBackgroundSkill } from '@mangekyo/teaching/authoring-shared';
 import {
   facultyBlindRehearsalSkill, type BlindRehearsalVerdict,
@@ -184,11 +185,14 @@ export function openFacultyArtifacts(
     host.lockedTx(async tx => {
       await checkActive(tx, ctx.signal);
       await mandateForStep(tx, step, () => true);
-      await checkLearnerDraftBasis(tx, guard, draft);
+      const { page } = await checkLearnerDraftBasis(tx, guard, draft);
+      const lint = lintTextbookBlocksPedagogy(page.blocks);
+      if (!lint.ok) throw requestError(409, '教材交互图解未通过检查。');
       ctx.signal.throwIfAborted();
       const receipt = await host.boundHandler([content], hooks, tx)({
         actor: 'companion', purpose, type: 'content.createTextbookPage',
-        id: commandId(stableId('faculty-publish', draft.id)), input: draft.input,
+        id: commandId(stableId('faculty-publish', draft.id)),
+        input: { ...draft.input, page: { ...page, blocks: lint.blocks } } as Json,
       });
       return {
         wroteFactRefs: receipt.wrote.filter(ref => ref.id === factId(draft.id)).map(ref => ({ ...ref, type: 'content.textbookPage' })),
@@ -339,7 +343,14 @@ export function openFacultyArtifacts(
 
   const reviewChildArtifact: FacultyReviewPort = async (step, draft, ctx) => {
     const page = parseTextbookPage(draft.input.page);
-    const text = JSON.stringify(page.blocks);
+    const lint = lintTextbookBlocksPedagogy(page.blocks);
+    if (!lint.ok) {
+      return {
+        verdict: 'rework', summary: '请先修正教材中的交互图解。',
+        findings: lint.errors.map(detail => ({ severity: 'blocker', category: 'presentation_clarity', detail })),
+      };
+    }
+    const text = JSON.stringify(lint.blocks);
     if (text.length > 24_000) return { verdict: 'rework', findings: [], summary: '稿件超过盲审上限，请缩短。' };
     const budget = facultyModelBudget(step.zeroCostOnly ? 0 : step.retainedDraftId ? step.budgetUsd : step.budgetUsd / 2);
     return runPulsed('assessment', ctx.signal, async (route, audit) => {
@@ -358,7 +369,10 @@ export function openFacultyArtifacts(
       if (!sources.length) throw requestError(409, '盲审缺少可核对的原作。', 'basis_stale');
       const reviewed = await runArtifactEffect(
         'faculty-blind-review-v1', ctx, budget, route, audit, facts,
-        { draft: endpointDigest(draft.input), witnesses: endpointDigest(authoringWitnesses(facts, facts.keys()) as unknown as Json) },
+        {
+          draft: endpointDigest({ ...draft.input, page: { ...page, blocks: lint.blocks } } as Json),
+          witnesses: endpointDigest(authoringWitnesses(facts, facts.keys()) as unknown as Json),
+        },
         (requestId, transport) => runBackgroundSkill(facultyBlindRehearsalSkill, {
           targetArtifactId: draft.id,
           targetKind: step.targetKind === 'cheatsheet' || step.targetKind === 'living_mine' ? 'cheatsheet' : 'textbook_page',

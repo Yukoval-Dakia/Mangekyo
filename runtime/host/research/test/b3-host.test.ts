@@ -120,6 +120,18 @@ it('runs Lift, expired Watch and matched mandate through the host and retains a 
     const artifacts = openFacultyArtifacts(db, content, companion, hooks, enabled);
     const pageId = id('page');
     const page = { title: '区间边界', blocks: [], basis: [{ id: source, rev: ref.rev, epoch: ref.accessEpoch, type: sourceFact.type }] };
+    const quiz = { kind: 'micro_canvas', id: 'quiz', markup: '<input type=radio>' };
+    const view = { version: 2, id: 'demo', title: '教材演示', sections: [{ id: 's', nodes: [quiz] }] };
+    const blocks = [{ id: 'lab', parentId: null, body: { kind: 'interaction', view } }];
+    const rejected = await artifacts.reviewChildArtifact(
+      { goal: page.title, scopeKey: 'bounds', cruiseKey: 'bounds', budgetUsd: 1 },
+      { id: pageId, input: { page: { ...page, blocks } } },
+      { runId: 'man96', signal: new AbortController().signal },
+    );
+    expect(rejected).toMatchObject({
+      verdict: 'rework', findings: [{ severity: 'blocker', category: 'presentation_clarity', detail: expect.stringContaining('quiz') }],
+    });
+    expect(packets).toHaveLength(0);
     const review = vi.fn(async () => { throw new Error('review transport failed'); });
     const jobs = openDurableJobs(db, { learner: studioLearner, handlers: {
       [FACULTY_CHILD_JOB_KIND]: { lane: 'bg-staff-speculative', run: ctx => faculty.durableHandlers[FACULTY_CHILD_JOB_KIND]!.run(ctx) },

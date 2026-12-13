@@ -16,6 +16,7 @@
     "./streaming": "./streaming.ts",
     "./interleave": "./interleave.ts",
     "./inline-citations": "./inline-citations.ts",
+    "./pedagogy-linter": "./pedagogy-linter.ts",
     "./micro-canvas-kit": "./micro-canvas-kit.ts"
   }
 }
