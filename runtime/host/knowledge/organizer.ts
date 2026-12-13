@@ -94,6 +94,9 @@ import {
   loadedCommandSchema, loadedDeriver, parseRequest, purpose, purposeReader, studioHost, studioLearner, studioModule,
 } from '../core/identity.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
+import {
+  projectInterleavedDiscriminationCandidate, strategyAnswer, strategyEvidenceId, strategyPrompt,
+} from './interleaved-discrimination.ts';
 import { createLearnerContextAssembler } from './learner-context.ts';
 import { readKnowledgeSources, vocabularyPaperStems, type SourceAccess, type WorkspaceSourceRecipient } from './source-read.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
@@ -259,6 +262,7 @@ export function openOrganizer(
       graphSources: ReturnType<typeof collectGraphConceptSources>;
       assembled: Awaited<ReturnType<typeof assembleTodayC5>>; signals: TodayC5Signals;
     },
+    continuing?: string,
   ) {
     const alignment = await strategic.getAlignmentInTx(tx, params, settings.now).catch(() => null);
     const paused = (await carePause?.paused(tx)) === true;
@@ -267,6 +271,7 @@ export function openOrganizer(
     const tomorrowTarget = offline ? null : tryOr(() => tomorrowWarmupDay(restSettings.now, restSettings.timeZone)) ?? null;
     type Goal = NonNullable<TodayInput['goal']> & { rev: number };
     let goal: Goal | null = null;
+    let strategy: Awaited<ReturnType<typeof projectInterleavedDiscriminationCandidate>> = null;
     let hostView!: TodayHostView;
     let assembled!: Awaited<ReturnType<typeof assembleTodayC5>>;
     let c5Signals!: TodayC5Signals;
@@ -648,13 +653,25 @@ export function openOrganizer(
       );
 
       const todayCandidates = await projectCandidates(read, gatheredRules, flowSnap, snapshotTick);
+      assembled = offline?.assembled ?? await assembleTodayC5(tx, restSettings.now, restSettings.timeZone);
+      c5Signals = offline?.signals ?? extractTodaySignalsFromC5(assembled);
+      const rollingLoad = c5Signals.carePaused ? undefined : rollingLoadFor(gatheredRules);
+      if (!offline && !paused) {
+        strategy = await projectInterleavedDiscriminationCandidate(tx, {
+          day, now: restSettings.now, mode: rawMode, rules: gatheredRules,
+          daysToExam: hostView.campaignState.daysToExam, carePaused: c5Signals.carePaused,
+          lightDay: Boolean(rollingLoad?.compressed || c5Signals.fatigue || params.get('reducedPressure') === '1'),
+          restDay: c5Signals.restWeekdays?.includes(new Date(day).getUTCDay()) ?? false,
+          returned: hostView.reentryPlan.triggered || params.get('reentryWeek') === '1',
+          activityDays: [...rollingDays.values()].filter(row => row.active).map(row => row.day),
+        }, c5Signals.refusedTopics, continuing);
+        if (strategy) todayCandidates.push(strategy.candidate);
+      }
       const useBuiltinPacks = (
         params.get('debugPack') === '1' ||
         process.env.MANGEKYO_DEBUG_OFFLINE_PACK === '1' ||
         (noModel ? await noModel().catch(() => false) : false)
       ) && todayCandidates.length === 0;
-      assembled = offline?.assembled ?? await assembleTodayC5(tx, restSettings.now, restSettings.timeZone);
-      c5Signals = offline?.signals ?? extractTodaySignalsFromC5(assembled);
       const taper = deriveExamTaper(gatheredRules, day);
       if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, graphSources, c5Signals.refusedTopics);
       const source = useBuiltinPacks ? mergePackCandidatesWithCompletion(completed, day) : todayCandidates;
@@ -701,7 +718,6 @@ export function openOrganizer(
               ? { painPoints: [...enrichedPain, ...enrichedTraces.filter(trace => !painIds.has(trace.id))] }
               : {}),
           });
-      const rollingLoad = c5Signals.carePaused ? undefined : rollingLoadFor(gatheredRules);
       return {
         ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
         ...(goal ? { goal } : {}), rules: gatheredRules, candidates, firstWeekArc,
@@ -723,8 +739,21 @@ export function openOrganizer(
     return {
       input, stableExamTopics, goal: goal as Goal | null, paused, rawMode, hostView, c5Signals, rules, alignment,
       graphSources, tomorrowTarget, tomorrowCandidates, faultMicrocardDrips, previousCompletions, returnReceipts, examCorrections,
-      assembled, recallMeta,
+      assembled, recallMeta, strategy: strategy as Awaited<ReturnType<typeof projectInterleavedDiscriminationCandidate>>,
     };
+  }
+
+  async function scheduledStrategy(tx: ReadTransaction, params: URLSearchParams, continuing?: string) {
+    const settings = calendar(params);
+    const { input, strategy } = await gatherToday(tx, params, settings, undefined, continuing);
+    const outcome = await planTodayDeriver.derive(input);
+    if (!strategy || strategy.candidate.open?.id !== params.get('id') || params.get('rev') !== '1' || outcome.kind !== 'value')
+      throw requestError(409, '本次辨析已变化，请回到今天。');
+    const { items, protectedItems, totalMinutes, schoolMinutes, budgetMinutes } = outcome.value;
+    const scheduled = [...protectedItems, ...items.map(item => item.candidate)];
+    if (totalMinutes + schoolMinutes > budgetMinutes || !scheduled.some(c => c.id === strategy.candidate.id))
+      throw requestError(409, '今天的安排已变化，请重新打开。');
+    return { ...strategy, day: outcome.value.day, at: settings.now };
   }
 
   const loadOfflineContext = (params: URLSearchParams) =>
@@ -857,6 +886,10 @@ export function openOrganizer(
 
     open: async (params: URLSearchParams) => {
       const [kind, id] = [params.get('kind'), params.get('id') ?? ''];
+      if (kind === 'strategy_selection') return host.snapshot(async tx => {
+        const { pack } = await scheduledStrategy(tx, params);
+        return strategyPrompt(pack, 0);
+      });
       if (kind === 'vocab')
         return id === 'session'
           ? { kind: 'vocab', id: 'session', rev: 1, href: '/memorize/session?plan=today&from=/today' }
@@ -892,6 +925,28 @@ export function openOrganizer(
       return write(command.type, requestId, validate(command.schema.parse, target));
     },
     submit: async (input: Record<string, unknown>, wm?: string) => {
+      if (input.kind === 'strategy_selection') return host.writeAtWatermark(wm, async tx => {
+        if (input.consent !== purpose || input.actor !== undefined || typeof input.timeZone !== 'string' || input.rev !== 1)
+          throw requestError(400, '请确认保存本次学习记录。');
+        const requestId = clientRequest(input.requestId);
+        const id = validate(factId, input.id as string);
+        const index = validate(v => integer(v, 0, 1), input.index) as 0 | 1;
+        const choice = validate(v => integer(v, 0, 1), input.choice);
+        const params = new URLSearchParams({ id, rev: '1', timeZone: input.timeZone });
+        if (typeof input.lastOpenedAt === 'string') params.set('lastOpenedAt', input.lastOpenedAt);
+        if (typeof input.mode === 'string') params.set('mode', input.mode);
+        if (typeof input.duration === 'string') params.set('duration', input.duration);
+        const prior = index === 1 && await readable(() =>
+          host.read(tx, purpose).fact(strategyEvidenceId(id, 0), { mode: 'following' }));
+        if (index === 1 && !prior) throw requestError(409, '请从第一题开始。');
+        const { candidate, pack, day, at } = await scheduledStrategy(tx, params, prior ? 'strategy:' + id : undefined);
+        const { data, feedback } = strategyAnswer(pack, index, choice, candidate.id, day, at);
+        await host.boundHandler([activity], hooks, tx)(endpointCommand(
+          purpose, 'activity.recordEvidence', stableId('strategy-submit', requestId),
+          { id: strategyEvidenceId(id, index), data }, wm,
+        ));
+        return { feedback, next: index === 0 ? strategyPrompt(pack, 1) : null };
+      });
       if (input.kind !== 'vocab') {
         const { record, explanation, ...pack } = validate(parseOfflinePackSubmit, input);
         const requestId = clientRequest(input.requestId);

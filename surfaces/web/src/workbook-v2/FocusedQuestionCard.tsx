@@ -13,6 +13,7 @@ import { isRecord, parseStructuredBankAnswerRows, readTrimmed, type StructuredBa
 import { PEN_SCRATCH_STATE_EVENT, setDeskLensSpoilerShield, togglePenScratchLayer } from '../shell/desk-lens-events.ts';
 import { Button, Chip } from '../ui';
 import { recordHintExposure, runCodePublicSample } from './api.ts';
+import { BlindStrategyCard, type BlindStrategyProps } from './BlindStrategyCard';
 import { CodeSandboxCard, detectCodeQuestion } from './CodeSandboxCard.tsx';
 import { DerivationEcfPanel, type StepVerdictWire } from './DerivationEcfPanel.tsx';
 import { StuckReorientationRow } from './StuckReorientationRow.tsx';
@@ -368,7 +369,12 @@ export type FocusedQuestionCardProps = {
   onRepairStep?: ((repairedStepIndex: number, revisedStepText: string) => void) | undefined;
 };
 
-export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
+export function FocusedQuestionCard(props: FocusedQuestionCardProps | BlindStrategyProps) {
+  if ('hideChapterCue' in props) return <BlindStrategyCard {...props} />;
+  return <WorkbookQuestionCard {...props} />;
+}
+
+function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
   const {
     paperId, paperRev, index, total, question, answer, onAnswer, feedback, assessment,
     attemptId, attemptRev, submitted, disabled, onCite, hideSharedMaterial = false, scratch = '',

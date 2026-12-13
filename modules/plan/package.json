@@ -24,6 +24,7 @@
     "./views/fire-credit": "./views/fire-credit.ts",
     "./views/first-week-arc": "./views/first-week-arc.ts",
     "./views/graph-candidates": "./views/graph-candidates.ts",
+    "./views/interleaved-discrimination": "./views/interleaved-discrimination.ts",
     "./views/knowledge-graph-motif": "./views/knowledge-graph-motif.ts",
     "./views/knowledge-traversal": "./views/knowledge-traversal.ts",
     "./views/maintenance-policy": "./views/maintenance-policy.ts",
