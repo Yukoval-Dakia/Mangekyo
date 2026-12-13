@@ -37,7 +37,7 @@ const cases = [
     prompt: '将这段长度换算成米，允许 0.01 米的误差。',
     slots: [{ slotId: 'number', schemaVersion: '1', fields: [{ path: '', kind: 'numeric' }] }],
     evaluator: { id: 'numeric-tolerance', version: '1' },
-    parameters: { expected: 2.5, tolerance: 0.01, unit: 'm' },
+    parameters: { expected: 2.5, tolerance: 0.01, unit: 'm', significantFigures: 4 },
     answer: JSON.stringify([{ slotId: 'number', path: '', value: { kind: 'numeric', value: '2.506', unit: 'm' } }]),
   },
 ] as const;
@@ -170,7 +170,10 @@ it('无 WASM 时通过 IQDB 和图谱快卷保留固定题版，提交后执行�
           formalAssessment: {
             state: 'complete', score: { earned: 3, maximum: 4 },
             result: { outcomes: expect.arrayContaining([
-              expect.objectContaining({ itemId: itemIds['numeric-tolerance'], state: 'scored', earned: 2 }),
+              expect.objectContaining({
+                itemId: itemIds['numeric-tolerance'], state: 'scored', earned: 2,
+                grader_audit: { matched: true, proportion: 1, earned: 2, precisionMismatches: [] },
+              }),
               expect.objectContaining({
                 itemId: itemIds['code-test-suite'], state: 'scored', earned: 1,
                 sandboxResult: expect.objectContaining({

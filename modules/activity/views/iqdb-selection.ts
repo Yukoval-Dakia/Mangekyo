@@ -33,6 +33,7 @@ export type QuestionRef = ReturnType<typeof questionRef>;
 export function requiresBankPractice(asset: QuestionAsset): boolean {
   return asset.blocks.some(({ body }) => body.kind === 'interaction') || Boolean(asset.assessment_contract?.some(({ evaluator }) =>
     isRecord(evaluator) && typeof evaluator.id === 'string' && typeof evaluator.version === 'string' &&
+    !(evaluator.id === 'frozen-value-match' && evaluator.version === '1') &&
     isLocalQuestionCriterion({ evaluator: { id: evaluator.id, version: evaluator.version } }),
   ));
 }
@@ -138,13 +139,15 @@ export async function inspectBankQuestion(
         practiceReady = unverifiedBankContract !== undefined;
       } else if (asset.response_schema && asset.assessment_contract) {
         const ref = { id: fact.ref.id, rev: fact.ref.rev };
-        practiceReady = tryOr(() => {
+        unverifiedBankContract = tryOr(() => {
           const contract = freezeQuestionAssessment(asset, ref);
-          const item = contract.items[0]!;
-          if (tryOr(() => (validateBankItem(item, contract.releaseRef), true))) return true;
-          const sol = questionSolutionFields(asset);
-          return Boolean(sol.answer || sol.rubric || asset.assessment_contract!.some(c => c.parameters && typeof c.parameters === 'object'));
-        }) ?? false;
+          validateBankItem(contract.items[0]!, contract.releaseRef);
+          return contract;
+        });
+        const sol = questionSolutionFields(asset);
+        practiceReady = unverifiedBankContract !== undefined || Boolean(
+          sol.answer || sol.rubric || asset.assessment_contract.some(c => c.parameters && typeof c.parameters === 'object'),
+        );
       } else {
         const sol = questionSolutionFields(asset);
         practiceReady = Boolean(sol.answer || sol.rubric);
