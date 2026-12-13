@@ -117,3 +117,48 @@ studioPgTest('MAN-17 manual rubric checks attempt access before retrying a 503',
     expect(rows).toHaveLength(0);
   } finally { config.close(); await provider.close(); }
 });
+
+studioPgTest('MAN-279 同卷两题模型请求重叠，独立写回且不修改作答版本', async db => {
+  const workbook = openWorkbook(db, await loadStudioTestModule('activity'));
+  const paper = await workbook.save({
+    requestId: 'parallel-paper', title: '手动批改',
+    questions: ['6 × 7', '7 × 6'].map(prompt => ({ kind: 'rubric', prompt, rubric: '检查结果。' })),
+  });
+  const [attempt] = (await workbook.submit(paper.id, {
+    requestId: 'parallel-attempt', answers: { q1: '42', q2: '42' }, assessmentConsent: [],
+  })).attempts;
+  if (!attempt) throw new Error('Expected a manual rubric attempt');
+  const barrier = Promise.withResolvers<boolean>();
+  let requests = 0;
+  const provider = await startMockServer(async (_req, response) => {
+    requests++;
+    if (requests === 2) barrier.resolve(true);
+    await barrier.promise;
+    const delta = { content: JSON.stringify({ verdict: 'correct', checks: [{
+      criterion: '结果', status: 'correct', reference: '42', quote: '42', earned: 1, possible: 1,
+    }] }) };
+    const chunk = { model: 'assessment-fixture', choices: [{ delta, finish_reason: 'stop' }] };
+    response.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n');
+  });
+  const config = openStudioTestConfig('mangekyo-parallel-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
+  const timer = setTimeout(() => barrier.resolve(false), 5000);
+  try {
+    const settings = mockProviderSettings({ baseUrl: provider.origin + '/v1', model: 'assessment-fixture' });
+    config.writeSettings(settings);
+    const { model, baseUrl, protocol, reasoningEffort, activeProviderId: providerId } = settings;
+    await Promise.all(['q1', 'q2'].map(questionId => workbook.assess(paper.id, attempt.id, {
+      questionId, requestId: 'parallel-' + questionId, providerBaseUrl: baseUrl, consent: 'send-question-answer-rubric',
+      route: { model, baseUrl, protocol, reasoningEffort, providerId },
+    })));
+    expect(await barrier.promise).toBe(true);
+    expect(requests).toBe(2);
+    const [graded] = (await workbook.get(paper.id)).attempts;
+    expect(graded?.rev).toBe(attempt.rev);
+    expect(graded?.assessments.map(a => [a.questionId, a.verdict]).sort()).toEqual([['q1', 'correct'], ['q2', 'correct']]);
+  } finally {
+    clearTimeout(timer);
+    barrier.resolve(false);
+    config.close();
+    await provider.close();
+  }
+});

@@ -344,6 +344,7 @@ function StructuredSlotEditors({ question, schemaSlots, answer, disabled, onAnsw
 }
 
 export type FocusedQuestionCardProps = {
+  frozenTextOnly?: boolean;
   stuckReorientation?: StuckReorientation | undefined;
   paperId: string; paperRev?: number | undefined; index: number; total: number;
   question: FocusedQuestion; answer: string; onAnswer: (itemId: string, value: string) => void;
@@ -379,6 +380,27 @@ export type FocusedQuestionCardProps = {
 
 export function FocusedQuestionCard(props: FocusedQuestionCardProps | BlindStrategyProps) {
   if ('hideChapterCue' in props) return <BlindStrategyCard {...props} />;
+  if (props.submitted && props.frozenTextOnly) {
+    // Render only the pinned text. Markdown images, structured blocks, reading
+    // references, attachments and review tools all require the question grant.
+    const { question, index, total, assessment, reviewAttachments } = props;
+    const answer = formatSubmittedAnswer(props.submittedAnswer === undefined ? props.feedback?.answer : props.submittedAnswer, '');
+    const media = question.blocks?.length || question.sharedMaterials?.length || reviewAttachments?.length ||
+      (question.kind === 'bank' && question.interaction != null);
+    const score = assessment?.score;
+    return (
+      <article className="wbv2-card" tabIndex={-1} data-wbv2-question-id={question.id}
+        aria-label={`第 ${index + 1} 题，共 ${total} 题`}>
+        <header className="wbv2-qhead">
+          <Chip tone="sage">第 {index + 1} / {total} 题</Chip>
+          {assessment && <Chip>{verdictMeta(assessment)?.label}{score && ` 得分 ${score.earned} / ${score.maximum}`}</Chip>}
+        </header>
+        <div className="wbv2-prompt" style={{ whiteSpace: 'pre-wrap' }}>{question.prompt}</div>
+        {Boolean(media) && <p className="wbv2-attach-note info">正在准备附加材料…</p>}
+        {answer && <FeedbackRow label="你的作答"><span style={{ whiteSpace: 'pre-wrap' }}>{answer}</span></FeedbackRow>}
+      </article>
+    );
+  }
   return <WorkbookQuestionCard {...props} />;
 }
 
@@ -756,7 +778,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
           )}
           {props.assessEligible && props.onAssess && props.assessmentDestination && !currentResolution && (
             <AssessTrigger key={props.assessmentDestination.scope}
-              destination={props.assessmentDestination} assessing={props.assessing === true} onAssess={props.onAssess} />
+              destination={props.assessmentDestination} onAssess={props.onAssess} />
           )}
           {props.correction && props.onCorrect && (
             <div className="wbv2-correction-row">

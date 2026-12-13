@@ -223,14 +223,14 @@ export function RubricAssessmentCard({ assessment, draft, onRecheck, recheckBusy
   );
 }
 
-export function AssessTrigger({ assessing, onAssess, destination, count }: {
+export function AssessTrigger({ onAssess, destination, count, progress }: {
+  progress?: string;
   count?: number;
-  assessing: boolean;
   onAssess: () => void;
   destination: { model: string; baseUrl: string; authorized: boolean };
 }) {
   const [confirming, setConfirming] = useState(false);
-  if (assessing) return <p className="wbv2-attach-note info" role="status">正在批改…</p>;
+  if (progress) return <Button variant="tonal" size="sm" disabled>{progress}</Button>;
   if (!confirming || destination.authorized) {
     return (
       <Button variant="tonal" size="sm" onClick={() => destination.authorized ? onAssess() : setConfirming(true)}>

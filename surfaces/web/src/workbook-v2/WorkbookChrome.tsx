@@ -5,7 +5,7 @@ import { ExamTimeValueBar } from './ExamTimeValueBar.tsx';
 import { PdfExportButton } from './PdfExportReturnControls.tsx';
 import type { PaperUploadLock, UploadSummary } from './QuestionAttachmentUploader.tsx';
 import type { SittingDraft } from './sitting-draft.ts';
-import type { FocusedQuestion, PreSubmitPitfall, WorkbookV2Attempt, WorkbookV2Detail } from './types.ts';
+import type { FocusedQuestion, PreSubmitPitfall, ScorePair, WorkbookV2Attempt, WorkbookV2Detail } from './types.ts';
 
 const NAV_VERDICT_LABELS: Readonly<Record<string, string>> = {
   correct: '正确', incorrect: '待订正', partial: '部分正确', pending: '待批改', unanswered: '未作答',
@@ -14,12 +14,13 @@ const NAV_VERDICT_LABELS: Readonly<Record<string, string>> = {
 export function WorkbookHeader({
   paperId, paper, sitting, submittedAttempt, currentId, answeredCount, total,
   singleQuestionOnly, busy, preSubmitOpen, busyAction, watermarkReady,
-  retryIds, printHref, reviewHeadingRef,
+  retryIds, printHref, reviewHeadingRef, gradingProgress,
   onSelectAttempt, onContinueDraft, onRequestDiscard, onStartRedo, onRefreshPaper, onJumpToQuestion,
 }: {
   paperId: string; paper: WorkbookV2Detail; sitting: SittingDraft | null; submittedAttempt: WorkbookV2Attempt | null;
   currentId?: string | undefined; answeredCount: number; total: number; singleQuestionOnly: boolean;
   busy: boolean; preSubmitOpen: boolean; busyAction: boolean; watermarkReady: boolean;
+  gradingProgress?: string;
   retryIds: readonly string[]; printHref?: string | undefined; reviewHeadingRef: RefObject<HTMLHeadingElement | null>;
   onSelectAttempt: (attempt: WorkbookV2Attempt) => void; onContinueDraft: () => void;
   onRequestDiscard: () => void; onStartRedo: (focusIds: string[]) => void;
@@ -63,6 +64,7 @@ export function WorkbookHeader({
         <div className="wbv2-digest-title">
           <h1 className="wbv2-paper-title" ref={reviewHeadingRef} tabIndex={-1}>{paper.title || '试卷'}</h1>
           <Chip tone={hasUnknownSandbox ? 'info' : 'sage'} className="tnum">{scoreLabel}</Chip>
+          {gradingProgress && <span className="wbv2-progress tnum" role="status">{gradingProgress}</span>}
           {auditScore !== undefined && score && <Chip className="tnum">阅卷 {auditScore} / {score.maximum} 分</Chip>}
         </div>
         <div className="wbv2-digest-actions">
@@ -90,7 +92,9 @@ export function WorkbookHeader({
               ))}
             </select>
           )}
-          {gradingQueued && <Button variant="text" size="sm" onClick={onRefreshPaper}>刷新批改进度</Button>}
+          {gradingQueued && (
+            <Button variant="text" size="sm" disabled={busyAction} onClick={onRefreshPaper}>刷新批改进度</Button>
+          )}
           {submittedAttempt.formalAssessment?.reason && <span className="wbv2-confirm-text" role="status">{submittedAttempt.formalAssessment.reason}</span>}
         </div>
       )}
@@ -100,11 +104,12 @@ export function WorkbookHeader({
 }
 
 export function WorkbookQuestionNav({
-  questions, index, submitted, answered, flaggedItems, correctedItemIds, summariesByQuestion, verdictOf, onGo,
+  questions, index, submitted, answered, flaggedItems, correctedItemIds, summariesByQuestion, scoreOf, verdictOf, onGo,
 }: {
   questions: readonly FocusedQuestion[]; index: number; submitted: boolean;
   answered: ReadonlySet<string>; flaggedItems: ReadonlySet<string>; correctedItemIds: ReadonlySet<string>;
   summariesByQuestion: Readonly<Record<string, UploadSummary>>; verdictOf: (itemId: string) => string | undefined;
+  scoreOf?: (id: string) => ScorePair | undefined;
   onGo: (next: number) => void;
 }) {
   const navRef = useRef<HTMLDivElement>(null);
@@ -127,10 +132,16 @@ export function WorkbookQuestionNav({
             summary?.failed ? 'is-upload-error' : summary?.uploading && 'is-uploading',
             isCorrected || navVerdict === 'correct' ? 'is-correct' : navVerdict === 'incorrect' ? 'is-incorrect' : navVerdict === 'partial' && 'is-partial',
           ].filter(Boolean).join(' ');
-          const label = [`第 ${order + 1} 题`, flagged && '存疑', (navVerdict && NAV_VERDICT_LABELS[navVerdict]) || (isAnswered && '已作答')].filter(Boolean).join('，');
+          const score = submitted && scoreOf?.(question.id);
+          const label = [
+            `第 ${order + 1} 题`, flagged && '存疑', (navVerdict && NAV_VERDICT_LABELS[navVerdict]) || (isAnswered && '已作答'),
+            score && `得分 ${score.earned} / ${score.maximum}`,
+          ].filter(Boolean).join('，');
           return (
             <button key={question.id} type="button" aria-current={order === index ? 'step' : undefined} className={classes}
-              onClick={() => onGo(order)} aria-label={label}>{order + 1}</button>
+              onClick={() => onGo(order)} aria-label={label}>
+              {order + 1}{score && <small> · {score.earned}/{score.maximum}</small>}
+            </button>
           );
         })}
       </div>
