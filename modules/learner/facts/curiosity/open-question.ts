@@ -11,10 +11,16 @@ export type OpenQuestion = {
   readonly updatedAt: string;
 };
 
+export function parseQuestionTags(value: unknown): readonly string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new Error('常伴问题标签必须是字符串数组。');
+  return value.map(tag => text(tag, 48).trim());
+}
+
 export function optionalQuestionMeta(raw: Record<string, unknown>) {
   const domain = raw.domain === undefined ? undefined : text(raw.domain, 80).trim();
   const notes = raw.notes === undefined ? undefined : text(raw.notes, 1200).trim();
-  const tags = Array.isArray(raw.tags) ? raw.tags.map(tag => text(tag, 48).trim()) : [];
+  const tags = parseQuestionTags(raw.tags) ?? [];
   return { ...(tags.length ? { tags } : {}), ...(domain ? { domain } : {}), ...(notes ? { notes } : {}) };
 }
 

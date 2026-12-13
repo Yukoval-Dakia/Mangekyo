@@ -87,10 +87,26 @@ it('MAN-246 shares one isolated drawer and quiet period across actual textbook, 
       expect(all).toHaveLength(2);
       const q = all.find(entry => entry.question === question)!;
       expect(q.rev).toBe(1);
+      // 仅更新 tags 与清空 tags 均能通过校验并持久化，且影响回声关键词匹配。
+      const tagged = await api('POST', questions, { action: 'update', id: q.id, expectedRev: 1, tags: ['相量旋转', '欧拉'] });
+      expect(tagged.status, JSON.stringify(tagged.body)).toBe(201);
+      const updatedQ = (await get(questions)).questions.find(entry => entry.id === q.id)! as {
+        id: string; rev: number; tags?: string[];
+      };
+      expect(updatedQ.rev).toBe(2);
+      expect(updatedQ.tags).toEqual(['相量旋转', '欧拉']);
       expect((await get(wilderness)).notes).toHaveLength(3);
       await checkEcho(null);
       vi.setSystemTime(now + 7 * day);
-      const expected = expect.objectContaining({ sourceKind: 'open_question', noteId: q.id, rev: 1, topic: question });
+      expect((await get(wilderness + '?keywords=相量旋转')).echo).toMatchObject({ sourceKind: 'open_question', noteId: q.id, rev: 2 });
+      const cleared = await api('POST', questions, { action: 'update', id: q.id, expectedRev: 2, tags: [] });
+      expect(cleared.status, JSON.stringify(cleared.body)).toBe(201);
+      const clearedQ = (await get(questions)).questions.find(entry => entry.id === q.id)! as {
+        id: string; rev: number; tags?: string[];
+      };
+      expect(clearedQ.rev).toBe(3);
+      expect(clearedQ.tags).toBeUndefined();
+      const expected = expect.objectContaining({ sourceKind: 'open_question', noteId: q.id, rev: 3, topic: question });
       await checkEcho(expected);
       const echo = (await get(bookPath)).curiosityEcho!;
       expect(isCuriosityIsolated(echo)).toBe(true);
@@ -130,7 +146,7 @@ it('MAN-246 shares one isolated drawer and quiet period across actual textbook, 
       expect((await get(wilderness + '?hoursToExam=999')).echo).toBeNull();
       vi.setSystemTime(now + 24 * day);
       await checkEcho(expected);
-      expect((await api('POST', questions, { action: 'archive', id: q.id, expectedRev: q.rev })).status).toBe(201);
+      expect((await api('POST', questions, { action: 'archive', id: q.id, expectedRev: clearedQ.rev })).status).toBe(201);
       await checkEcho(null);
       await host.snapshot(async tx => {
         const rows = await listLiveFactRows(tx, { purpose: 'curiosity' });
