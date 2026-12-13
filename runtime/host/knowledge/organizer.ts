@@ -58,6 +58,7 @@ import {
 } from '@mangekyo/module-plan/views/organizer-slice';
 import ruleFact from '@mangekyo/module-plan/facts/rule';
 import { planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '@mangekyo/module-plan/views/rules';
+import { emptyRollingLoadDay, isLateNightInstant, projectRollingLoadSignal } from '@mangekyo/module-plan/views/rolling-load';
 import { extractTodaySignalsFromC5, type TodayC5Signals } from '@mangekyo/module-plan/views/today-c5-signals';
 import {
   buildTodayContinuity, collectTrackCompletionFromFact, projectTodayCopilotExtras, projectTodayTrackAllocation,
@@ -108,6 +109,25 @@ function collectExamReturn(receipts: PostExamReturnReceipt[], fact: FactSnapshot
     materialId, returnedAt, teachingAuthorized: intakeAuthorized && isTeaching(fact),
     originalHref: captured ? `/api/materials/${id}/original` : `/materials/saved/${id}`,
   });
+}
+
+function recordRollingAttempt(
+  row: ReturnType<typeof emptyRollingLoadDay>, fact: FactSnapshot, submittedAt: string, timeZone: string,
+) {
+  row.active = true;
+  row.lateNight ||= isLateNightInstant(submittedAt, timeZone);
+  if (fact.type !== workbookAttemptType) {
+    const text = (fact.value as { text?: unknown }).text;
+    row.emptySession ||= typeof text !== 'string' || !text.trim();
+    return;
+  }
+  const attempt = tryOr(() => workbookAttempt(fact.value));
+  if (!attempt) return;
+  row.totalItems += attempt.feedback.length;
+  row.skippedItems += attempt.pacing
+    ? attempt.pacing.items.filter(item => item.skipped && !item.returned).length
+    : attempt.feedback.filter(item => item.result === 'unanswered').length;
+  row.activeMinutes += (attempt.effectiveDurationMs ?? 0) / 60_000;
 }
 const recallTopic: Readonly<Record<PlanCandidate['kind'], string>> = {
   review: '复习巩固', probe: '诊断练习', counterexample: '反例辨析',
@@ -260,10 +280,20 @@ export function openOrganizer(
     const materials = new Map<string, FactSnapshot>();
     const paperById = new Map<string, FactSnapshot>();
     const attemptsById = new Map<string, FactSnapshot>();
+    const rollingDays = new Map<string, ReturnType<typeof emptyRollingLoadDay>>();
     const lastCompletedByTrack: Parameters<typeof collectTrackCompletionFromFact>[0] = {};
     let latestActivityAt: string | undefined;
     let texts = '';
     const firstIntake = new Map<string, ReturnType<typeof intakeDocument> | null>();
+
+    function rollingDay(key: string) {
+      if (offline || paused || key > day) return null;
+      const existing = rollingDays.get(key);
+      if (existing) return existing;
+      const row = emptyRollingLoadDay(key);
+      rollingDays.set(key, row);
+      return row;
+    }
 
     function recordCompletion(fact: FactSnapshot) {
       const submittedAt = factSubmittedAt(fact.value);
@@ -273,6 +303,10 @@ export function openOrganizer(
       else completed.add(todayCompletion(fact, day, dayOf));
       if (submittedAt && submittedAt > (latestActivityAt ?? '')) latestActivityAt = submittedAt;
       if (offline) return;
+      if (submittedAt && submittedDay) {
+        const row = rollingDay(submittedDay);
+        if (row) recordRollingAttempt(row, fact, submittedAt, restSettings.timeZone);
+      }
       if (fact.type === workbookAttemptType) attemptsById.set(fact.ref.id, fact);
       const parsed = collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
       if (parsed) microRecords.push(parsed);
@@ -312,9 +346,19 @@ export function openOrganizer(
             if (!offline && doc.title.startsWith('【考后封存】')) sealed.push({ materialId: doc.materialId, authorized });
             break;
           }
-          case captureSourceType:
+          case captureSourceType: {
             collectExamReturn(returnReceipts, fact);
+            const source = tryOr(() => sourceEnvelope(fact.value));
+            const capturedAt = source?.recordedAt ?? source?.occurredAt;
+            if (source?.kind === 'paper-return' && capturedAt) {
+              const row = rollingDay(dayOf(capturedAt));
+              if (row) {
+                row.schoolIngestWeight += 1;
+                row.lateNight ||= isLateNightInstant(capturedAt, restSettings.timeZone);
+              }
+            }
             break;
+          }
         }
         if (fact.type !== studyRecordType) pendingFacts.push(fact);
       }
@@ -419,6 +463,32 @@ export function openOrganizer(
       return todayCandidates;
     }
 
+    function rollingLoadFor(gatheredRules: readonly PlanRule[]) {
+      if (offline || paused) return undefined;
+      let proposedMinutesToday = 0;
+      const declaredMinutes = new Map<string, number>();
+      for (const rule of gatheredRules) {
+        if (rule.kind !== 'schoolwork' && rule.kind !== 'session') continue;
+        if (rule.date === day) proposedMinutesToday += rule.minutes;
+        else if (rule.date < day) declaredMinutes.set(rule.date, (declaredMinutes.get(rule.date) ?? 0) + rule.minutes);
+      }
+      for (const [date, minutes] of declaredMinutes) {
+        const row = rollingDay(date);
+        if (row && row.activeMinutes === 0) {
+          row.active = true;
+          row.activeMinutes = minutes;
+        }
+      }
+      const { daysSinceExam } = hostView.campaignState;
+      const result = projectRollingLoadSignal({
+        now: restSettings.now, timeZone: restSettings.timeZone, days: [...rollingDays.values()],
+        inactiveDays: hostView.inactiveDays, proposedMinutesToday,
+        postExamReentry: daysSinceExam !== null && daysSinceExam <= 3,
+        intensity: params.get('intensity') === 'normal' ? 'normal' : 'auto',
+      });
+      return result.state === 'steady' ? undefined : result;
+    }
+
     async function planInput({ read, snapshotTick }: GatherContext) {
       const current = await readGoal(tx, access, read);
       if (current.state === 'set' && 'witness' in current)
@@ -461,9 +531,11 @@ export function openOrganizer(
         undefined, new Date(restSettings.now),
       );
       const contentOrder = retrieval && retrievalContentOrder(candidates, retrieval);
+      const rollingLoad = c5Signals.carePaused ? undefined : rollingLoadFor(gatheredRules);
       return {
         ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
         ...(goal ? { goal } : {}), rules: gatheredRules, candidates,
+        ...(rollingLoad ? { rollingLoad } : {}),
         // The catalog already passed duration, lock, refusal and campaign filters. Do not refill it.
         ...(contentOrder?.length ? { contentOrder } : {}), includeBuiltinPacks: false, lastCompletedByTrack,
         explicitProbeOptIn: params.get('probe') === '1' || params.get('explicitProbeOptIn') === '1',
@@ -567,6 +639,7 @@ export function openOrganizer(
           anxious: hasAnxiousSession(input.rules ?? [], day, restSettings.now),
           alternatives: input.candidates.filter(c => shortlist.has(c.id)),
           rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
+          ...(input.rollingLoad ? { rollingLoad: input.rollingLoad } : {}),
           campaignState, reentryPlan: taper ? null : reentryPlan, asymmetricRecipe,
           steadyStateNote: buildSteadyStateNote({
             campaignPhase: alignment?.campaignArc.phase ?? campaignState.phase,
@@ -580,7 +653,7 @@ export function openOrganizer(
           }),
           asymmetricAllocation: projectTodayTrackAllocation(asymmetricRecipe, scheduled, today.budgetMinutes),
           tomorrowWarmup: resolveTomorrowWarmupPreview(restSettings.now, restSettings.timeZone, paused || Boolean(taper), {
-            ...input, candidates: tomorrowCandidates,
+            ...input, rollingLoad: null, candidates: tomorrowCandidates,
           }, tomorrowTarget),
           faultMicrocardDrips: taper ? [] : faultMicrocardDrips,
           continuity: buildTodayContinuity(hostView.inactiveDays, previousCompletions, items[0]?.candidate.title),

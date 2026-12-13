@@ -9,19 +9,29 @@ import {
 import { learningPythonReadLabel, questionExposureReceiptVersion } from '@mangekyo/teaching/question-read-receipts';
 import { canonicalJsonString, parseManifest, revalidateManifest } from '@mangekyo/kernel';
 import {
-  commandId, factId, isFactUnavailable, readLearnerClock, recordLocalRead, snapshotFactReaders,
+  commandId, factId, isFactUnavailable, readFactCollection, readLearnerClock, recordLocalRead, snapshotFactReaders,
   type Db, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
+import { factSubmittedAt } from '@mangekyo/module-activity/views/today-values';
+import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
 import { tryOr } from '@mangekyo/module-activity/views/validation';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { memoryRetrieveQuery } from '@mangekyo/module-companion/views/belief';
 import { ClaimInputError } from '@mangekyo/module-companion/views/claim';
 import { truncateCodepoints } from '@mangekyo/module-companion/views/recall-budget';
 import { recallRegions, type ContextBundle, type MemoryIntent, type RegionPage } from '@mangekyo/module-companion/views/recall-packet';
+import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import rule from '@mangekyo/module-plan/facts/rule';
+import { examClock } from '@mangekyo/module-plan/views/campaign-and-micro';
+import { orderedExams } from '@mangekyo/module-plan/views/exam-taper';
+import { emptyRollingLoadDay, projectRollingLoadSignal } from '@mangekyo/module-plan/views/rolling-load';
+import { planRuleType, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import { buildHomeworkTriage, parseHomeworkTriageInput, parseStormDeclaration } from '@mangekyo/module-plan/views/school-copilot';
 import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';
+import { isoDayAt } from '@mangekyo/module-plan/views/today-extras';
+import { DAY_MS } from '@mangekyo/module-plan/views/validation';
 import {
   enrichMountArgsWithCalcBindings, persistTurnCalcArtifacts, resolveSavePageWithCalcArtifacts,
 } from '../classroom-workbook/presentation-store.ts';
@@ -29,7 +39,7 @@ import { todaySettings } from '../core/activity-requests.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { confirmExternalSourceRead, createExternalSourceReader, type ExternalSourceHost } from '../core/external-source-host.ts';
-import { purpose, stableId, studioHost, studioLearner, studioModule, toWitness } from '../core/identity.ts';
+import { purpose, stableId, storageRead, studioHost, studioLearner, studioModule, toWitness } from '../core/identity.ts';
 import { readTeachingTurn } from '../core/reading.ts';
 import { executeStudyMethodTool } from '../core/study-method.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
@@ -46,6 +56,47 @@ const contextRetry = (intent: MemoryIntent | 'radar', query?: string) => ({
 const allowedReadKeys = new Set(['intent', 'horizon_hours', 'expand', 'query']);
 
 const trimmedText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+
+async function evaluateCompanionRampGuard(tx: ReadTransaction, now: string, today: string, timeZone: string, minutes: number) {
+  const rules: PlanRule[] = [];
+  const dayByKey = new Map<string, ReturnType<typeof emptyRollingLoadDay>>();
+  function recordMinutes(day: string, activeMinutes: number) {
+    const row = dayByKey.get(day) ?? emptyRollingLoadDay(day);
+    row.active = true;
+    row.activeMinutes += activeMinutes;
+    dayByKey.set(day, row);
+  }
+  const types = [planRuleType, workbookAttemptType, studyRecordType];
+  for await (const fact of readFactCollection(tx, storageRead(tx), types)) {
+    if (isCuriosityIsolated(fact)) continue;
+    if (fact.type === planRuleType) {
+      rules.push(rule.schema.parse(fact.value));
+      continue;
+    }
+    const submittedAt = factSubmittedAt(fact.value);
+    const day = submittedAt && isoDayAt(submittedAt, timeZone);
+    if (!day || day >= today) continue;
+    const attempt = fact.type === workbookAttemptType ? tryOr(() => workbookAttempt(fact.value)) : undefined;
+    recordMinutes(day, (attempt?.effectiveDurationMs ?? 0) / 60_000);
+  }
+  const latestActivity = [...dayByKey.keys()].sort().at(-1);
+  const declaredMinutes = new Map<string, number>();
+  for (const r of rules) {
+    if ((r.kind === 'schoolwork' || r.kind === 'session') && r.date < today) {
+      declaredMinutes.set(r.date, (declaredMinutes.get(r.date) ?? 0) + r.minutes);
+    }
+  }
+  for (const [day, minutes] of declaredMinutes) {
+    if (!dayByKey.get(day)?.activeMinutes) recordMinutes(day, minutes);
+  }
+  const latest = latestActivity ?? [...declaredMinutes.keys()].sort().at(-1);
+  const inactiveDays = latest ? (Date.parse(today) - Date.parse(latest)) / DAY_MS : 0;
+  const { daysSinceExam } = examClock(orderedExams(rules), today);
+  return projectRollingLoadSignal({
+    now, timeZone, days: [...dayByKey.values()], inactiveDays, proposedMinutesToday: minutes,
+    postExamReentry: daysSinceExam !== null && daysSinceExam <= 3,
+  }).rampUp;
+}
 
 function canonicalWriteRef(value: unknown): string | undefined {
   const trimmed = trimmedText(value);
@@ -155,11 +206,18 @@ export function openLearningTools(options: {
           surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'],
           recipientCheck: async fact => maySend(fact), now, timeZone,
         });
+        const proposedMinutes = buildHomeworkTriage(parsed).writeOffRule.minutes;
+        const rampUpGuard = await evaluateCompanionRampGuard(tx, now, fallbackDay, timeZone, proposedMinutes);
+        const firstStep = rampUpGuard?.steps[0];
         const { topic, writeOffRule, writeOffSummary, unstuckTrigger } = buildHomeworkTriage({
-          ...parsed, mistakeCrystals: extractTodaySignalsFromC5(assembled).mistakeCrystals,
+          ...parsed, ...(firstStep ? { minutes: Math.min(proposedMinutes, firstStep.minutesCap) } : {}),
+          mistakeCrystals: extractTodaySignalsFromC5(assembled).mistakeCrystals,
         });
         const { date, minutes } = writeOffRule;
-        return { data: writeOffRule, payload: { topic, date, minutes, writeOffSummary, unstuckTrigger } };
+        return {
+          data: writeOffRule,
+          payload: { topic, date, minutes, writeOffSummary, unstuckTrigger, ...(rampUpGuard ? { rampUpGuard } : {}) },
+        };
       });
     }
     const sentence = typeof work.sentence === 'string' ? work.sentence : typeof work.note === 'string' ? work.note : '';

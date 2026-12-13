@@ -6,6 +6,7 @@ import type { ExamScoreObservation, FrozenExamForecast } from './exam-forecast.t
 import type { FreshMaterialSummary } from './fresh-materials.ts';
 import type { PlanGoal } from './goal-values.ts';
 import type { PendingCorrectionSummary } from './pending-corrections.ts';
+import type { RollingLoadProjection } from './rolling-load.ts';
 import type { PlanRule } from './rules.ts';
 import { applyRoamMode, isRoamModeActive } from './school-copilot.ts';
 import { applySchoolPulseRelief } from './school-pulse.ts';
@@ -46,6 +47,7 @@ export type TodayInput = {
   now: string; timeZone: string; constraints: CanonicalEvidenceSliceV1['constraints']; candidates: readonly PlanCandidate[];
   goal?: PlanGoal; rules?: readonly PlanRule[];
   lastOpenedAt?: string; mode?: 'one-hand' | 'voice' | 'any'; duration?: TodayDuration; reducedPressure?: boolean;
+  rollingLoad?: RollingLoadProjection | null;
   contentOrder?: readonly string[]; includeBuiltinPacks?: boolean; frozenExamForecast?: FrozenExamForecast;
   examScore?: ExamScoreObservation; lastCompletedByTrack?: Readonly<Partial<Record<CurriculumTrack, string>>>;
   explicitProbeOptIn?: boolean; c5Signals?: TodayC5Signals; roamMode?: boolean;
