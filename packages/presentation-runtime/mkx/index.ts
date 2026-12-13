@@ -5,3 +5,5 @@ export * from './validator.ts';
 export {
   MKX_MAX_BLOCKS, limitCompanionDiagrams, MKX_SYM, MKX_SYM_VALUE, outsideCode, mkxSummary, stripMkxToFallback, stripPendingSymTail,
 } from './fallback.ts';
+export { SIM_CHANNEL, simBindings, simPatch, type SimState } from './sim.ts';
+export { SIM_SHELL } from './sim-shell.ts';

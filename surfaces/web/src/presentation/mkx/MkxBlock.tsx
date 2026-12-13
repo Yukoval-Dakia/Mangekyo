@@ -57,7 +57,7 @@ function compute(model: Model, values: Readonly<Record<string, SymValue>>) {
     for (const [name, { tag, attrs }] of pending) {
       const current = tag === 'State' ? values[name] : undefined;
       const expr = tag === 'State' ? attrs.initial ?? attrs.value ?? '0' : attrs.expr ?? attrs.value;
-      const value = typeof current === 'number' ? current : numeric(expr, vars, NaN);
+      const value = typeof current === 'number' || typeof current === 'boolean' ? Number(current) : numeric(expr, vars, NaN);
       if (!Number.isFinite(value)) continue;
       vars[name] = value;
       pending.delete(name);
@@ -65,6 +65,10 @@ function compute(model: Model, values: Readonly<Record<string, SymValue>>) {
     if (pending.size === previous) break;
   }
   const display: Record<string, SymValue> = { ...vars };
+  for (const [name, node] of model.declarations) {
+    const value = values[name];
+    if (node.tag === 'State' && value !== undefined && typeof value !== 'number') display[name] = value;
+  }
   for (const [name, node] of pending) {
     if (node.tag === 'Derive' && values[name] !== undefined) display[name] = '—';
   }
