@@ -4,7 +4,7 @@ import { offlinePaperCacheKey, readGuardedValue, writeGuardedValue } from '../of
 import type { ItemPacing } from '../workbook-pacing.ts';
 import type {
   AppealView, AttachmentReceipt, AttachmentScope, CodePublicSampleResult, DualBacktraceResult, L0Source, NearMissVerifyResult,
-  OwnWordsConceptWitness, PreSubmitPitfall, QuestionAttachmentsPayload, SelfEvaluationVerdict,
+  ExamPacingMirror, OwnWordsConceptWitness, PacingReminder, PreSubmitPitfall, QuestionAttachmentsPayload, SelfEvaluationVerdict,
   SelfEvaluationView, TakeawayReview, WorkbookReviewActions, WorkbookV2Detail,
 } from './types.ts';
 
@@ -90,6 +90,19 @@ export const submitAttempt = (paperId: string, body: SubmitAttemptBody) =>
   post<WorkbookV2Detail>(paperPath(paperId, '/attempts'), body);
 export const loadPreSubmitPitfalls = (paperId: string, signal?: AbortSignal) =>
   getNoStore<readonly PreSubmitPitfall[]>(paperPath(paperId, '/pre-submit-pitfalls'), signal);
+export const loadExamPacingMirror = (paperId: string, signal: AbortSignal) =>
+  getNoStore<ExamPacingMirror>(`/papers/exam-pacing?paperId=${enc(paperId)}`, signal);
+export const loadOpeningReminder = (paperId: string, signal: AbortSignal) =>
+  getNoStore<{ status?: 'unknown' | 'ready'; activeReminder: PacingReminder | null }>(
+    `/papers/exam-pacing?paperId=${enc(paperId)}&view=opening`, signal,
+  );
+export const loadPacingPermission = (paperId: string, attemptId: string, signal: AbortSignal) =>
+  getNoStore<{ allowed: boolean; revision: number }>(attemptPath(paperId, attemptId, '/research-permission'), signal);
+export const savePacingReminder = (
+  paperId: string, body: { requestId: string; attemptId: string; attemptRev: number; allowResearch: boolean },
+) => post<{ id: string; rev: number; undo_token: string; line: string }>(paperPath(paperId, '/exam-pacing-reminder'), body);
+export const undoPacingReminder = (paperId: string, undoToken: string) =>
+  post<{ status: 'undone'; id: string }>(paperPath(paperId, '/exam-pacing-reminder/undo'), { undo_token: undoToken });
 export const runCodePublicSample = (paperId: string, itemId: string, body: { answer: string }) =>
   post<CodePublicSampleResult>(paperPath(paperId, `/items/${enc(itemId)}/code-sample-run`), body);
 

@@ -17,6 +17,7 @@ import {
 } from './api.ts';
 import { WorkbookBacktraceReview } from './DualBacktraceDrawer.tsx';
 import type { BlindStrategyProps } from './BlindStrategyCard';
+import { ExamPacingMirrorCard, PacingOpeningReminder } from './ExamPacingMirror.tsx';
 import { FocusedQuestionCard } from './FocusedQuestionCard.tsx';
 import { MistakeVariantBar } from './MistakeVariantBar.tsx';
 import { usePaperAttachments } from './QuestionAttachmentUploader.tsx';
@@ -766,6 +767,9 @@ function WorkbookSession({
           setPaperUrlAttempt();
         }}
       />
+      {submittedAttempt && !singleQuestionOnly && !paper.sealedPractice && total > 1 && (
+        <ExamPacingMirrorCard key={reviewKey} paperId={paperId} attempt={submittedAttempt} onChange={refreshPaper} />
+      )}
       {draftError && (
         <Banner tone="danger" action={<Button variant="text" size="sm" onClick={onReload}>{singleQuestionOnly ? '重试' : '重新打开'}</Button>}>
           {draftError}
@@ -788,6 +792,8 @@ function WorkbookSession({
           flaggedItems={flaggedItems} correctedItemIds={correctedItemIds} summariesByQuestion={attachments.summariesByQuestion}
           verdictOf={effectiveVerdict} onGo={go} />
       )}
+      {!submittedAttempt && !singleQuestionOnly && !paper.sealedPractice && total > 1 &&
+        !sitting?.focusIds?.length && !answered.size && index === 0 && <PacingOpeningReminder paperId={paperId} />}
       {current && (
         <>
           {!presentation.allowed && (

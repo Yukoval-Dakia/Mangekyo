@@ -499,6 +499,18 @@
     background: var(--tertiary-container); color: var(--on-tertiary-container);
   }
   .wbv2-pitfall-head { margin: 0; font-size: var(--type-meta); font-weight: 680; }
+  .wbv2-pacing-mirror {
+    display: grid; gap: 10px; justify-items: start; padding: 12px 14px;
+    border-radius: var(--shape-lg); background: var(--surface-container-low);
+  }
+  .wbv2-pacing-lines { display: grid; gap: 6px; }
+  .wbv2-pacing-lines p, .wbv2-pacing-opening { margin: 0; font-size: var(--type-body-sm); line-height: 1.6; }
+  .wbv2-pacing-positive { color: var(--primary); }
+  .wbv2-pacing-bottleneck, .wbv2-pacing-saved, .wbv2-pacing-opening { color: var(--on-surface-variant); }
+  .wbv2-pacing-opening {
+    padding: 8px 12px; border-inline-start: 3px solid var(--primary);
+    border-radius: var(--shape-md); background: var(--surface-container-low);
+  }
   .wbv2-pitfall-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: var(--type-body-sm); }
   .wbv2-pitfall-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
   .wbv2-trace-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
