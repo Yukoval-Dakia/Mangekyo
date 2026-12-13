@@ -62,6 +62,7 @@ export type FeynmanTurnMetaWire = Readonly<{
 export interface Turn {
   /** Present only on non-quiet hint replies, as decided by the teaching executor. */
   hintRung?: 1 | 2 | 3;
+  epistemicProbe?: true;
   feynman?: FeynmanTurnMetaWire;
   workspaceBasis?: readonly TurnWorkspaceWitness[];
   backgroundUnderstanding?: { allowed: boolean; rev: number; accessEpoch: string };

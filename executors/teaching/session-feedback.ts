@@ -3,6 +3,9 @@ import type { StudyKit } from './study-kit.ts';
 
 export type TeachingFeedback = {
   classroomPlan?: string[]; studyKit?: StudyKit; trace?: string[]; completion?: 'receipts_only';
+  repliedAtMs?: number;
+  epistemicProbe?: true;
+  epistemicOutcome?: 'skipped_probe' | 'confirmed' | 'stuck';
   action: string; rationale: string; message: string; model: string; reasoningEffort?: string;
   evidenceIds: readonly string[]; reportedModel?: string; reads: readonly { id: string; title: string; text: string }[];
 };
@@ -16,7 +19,8 @@ export const unavailableReply = (model: string, unconfirmed = false): TeachingFe
 });
 
 export function projectTeachingFeedback<T extends TeachingFeedback, R extends { lesson: string }>(
-  { studyKit, classroomPlan: _plan, trace, ...feedback }: T, recall: R | undefined,
+  { studyKit, classroomPlan: _plan, repliedAtMs: _time, epistemicOutcome: _outcome, trace, ...feedback }: T,
+  recall: R | undefined,
 ) {
   return {
     ...feedback, ...(trace && { trace: trace.map(projectArtifactMountTrace) }),

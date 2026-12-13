@@ -109,11 +109,11 @@ it('沿已授权同一父链推进，不要求重新附带材料，切换对象�
   };
   const reply: HistoryReply<TurnWorkspaceWitness> = {
     id: 'r', manifest: { inputs: [] }, memoryBasis: { ids: new Set(), objects: [] },
-    value: { action: 'companion_reply', message: '先看单位。', reads: [] },
+    value: { action: 'companion_reply', message: '先看单位。', reads: [], repliedAtMs: 1200, epistemicOutcome: 'confirmed' },
   };
   const settings = mockSettings({ baseUrl: 'u', model: 'm', activeProviderId: 'default' });
   for (const focus of [undefined, 'a', 'b']) {
-    const submission = { ...prior, answer: half, parentId: 'p', currentObject: focus ? { basisDigest: focus } : undefined };
+    const submission: GuardableTurn = { ...prior, answer: half, parentId: 'p', currentObject: focus ? { basisDigest: focus } : undefined };
     const history = await walkCompanionHistory({ submission, settings, grants: [], slotType: 'reply' }, {
       readPriorTurn: async () => ({ ref: { id: 'p' as FactId, rev: 1 }, accessEpoch: '0' as Tick, data: prior }),
       readReply: async () => reply, savedExternalWitnesses: async (): Promise<readonly TurnWorkspaceWitness[]> => [],
@@ -122,6 +122,9 @@ it('沿已授权同一父链推进，不要求重新附带材料，切换对象�
       trackFact() {}, trackFeedback() {}, trackAssessment() {}, trackRetention() {}, trackExternal() {},
     });
     expect(history.messages).toHaveLength(2);
+    expect(history.probeHistory).toEqual(focus === 'b' ? { outcomes: [] } : {
+      parentReplyAtMs: 1200, parentLength: 5, outcomes: ['confirmed'],
+    });
     expect(resolveHintRung({ question: half }, history.hintHistory)?.hintRung).toBe(focus === 'b' ? undefined : 2);
   }
   const chain: Record<string, GuardableTurn> = {

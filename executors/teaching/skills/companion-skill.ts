@@ -12,7 +12,7 @@ import {
   type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle,
   type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
-import { guardCompanionStream } from './companion-restraint.ts';
+import { evaluateProbeReply, guardCompanionStream } from './companion-restraint.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import type { FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
@@ -27,7 +27,7 @@ import {
 import {
   assembleCompanionFeedback, composeCompanionMaterial, createOpenMemoryRegionHandler, isMetadataOnlyLearningMemory,
   shouldForwardCompanionProgress, validateFirstTurnJitConfig, walkCompanionHistory,
-  type GuardableTurn, type HistoryReply,
+  type GuardableTurn, type HistoryReply, type ProbeHistory, type ProbeOutcome,
 } from '../turn-context.ts';
 import { ChangedEvidence } from '../turn-errors.ts';
 import type {
@@ -110,7 +110,7 @@ function purePresentationWorkspace<TWitness extends TurnWorkspaceWitness, TWrite
 
 export async function runCompanionAgent(
   initial: AgentTurnMessage[],
-  options: StudyAgentOptions & { discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage },
+  options: StudyAgentOptions & { discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; probeOnly?: true },
   streamReply = false,
 ) {
   const connections = new McpTurnConnections();
@@ -151,8 +151,11 @@ export async function runCompanionAgent(
         if (delivery) deliveries.set(callId, delivery);
       },
     });
+    // Preserve the advertised tool schemas and cache key, but never execute a tool for a micro-check.
     const registry = new ToolRegistry({
-      specs,
+      specs: options.probeOnly ? specs.map(spec => ({
+        ...spec, execute: async () => ({ isError: true, content: '只需一句话，不使用工具。', summary: '未调用工具' }),
+      })) : specs,
       toolSurface: {
         kind: specs.some(spec => spec.discoverable) ? 'progressive' : 'resident',
         archive: Boolean(options.tools || options.learningTools),
@@ -270,6 +273,8 @@ export async function runCompanionTurn(
   completion?: 'receipts_only';
   carePause?: CarePauseSignal;
   hintRung?: HintRung;
+  epistemicProbe?: true;
+  epistemicOutcome?: ProbeOutcome;
 }> {
   if (typeof question !== 'string' || !question.trim() || question.length > 4000)
     throw new TeachingError('invalid_input', '请输入有效的学习问题。');
@@ -278,18 +283,27 @@ export async function runCompanionTurn(
   const unified = Boolean(dependencies.learningTools);
   const feynman = !prepare ? inferFeynmanPhase(publicHistory, question) : undefined;
   const turnDeps = feynman?.active && !dependencies.teachCompanion ? { ...dependencies, teachCompanion: true as const } : dependencies;
-  const { messages: turnMsgs, budget, quiet } = planCompanionTurn(question, publicHistory, material, turnDeps, prepare, preference);
+  const { messages: turnMsgs, budget, quiet, probe } = planCompanionTurn(question, publicHistory, material, turnDeps, prepare, preference);
   if (feynman?.active) {
     const at = turnMsgs.findIndex(m => m.role !== 'system');
     turnMsgs.splice(at === -1 ? turnMsgs.length : at, 0, { role: 'system', content: formatFeynmanRoundDirective(feynman) });
   }
   if (!prepare) {
-    const { onProgress, onTextDelta, finish } = guardCompanionStream(turnDeps, budget);
+    if (probe === 'skip') return { message: '好，先跳过。', epistemicOutcome: 'skipped_probe' };
+    const { onProgress, onTextDelta, finish } = guardCompanionStream(turnDeps, budget, probe);
     const result = await runCompanionAgent(turnMsgs, {
-      ...turnDeps, discoverTools: true, onProgress, ...(turnDeps.onTextDelta && { onTextDelta }),
+      ...turnDeps, ...(probe === 'ask' && { probeOnly: true as const }), discoverTools: true,
+      onProgress, ...(turnDeps.onTextDelta && { onTextDelta }),
     }, true);
     if (result.completion) return result;
-    return { ...result, message: await finish(result.message), ...(budget && !quiet && { hintRung: budget.hintRung }) };
+    const outcome = probe === 'evaluate' ? evaluateProbeReply(result.message).outcome : probe === 'stuck' ? 'stuck' : undefined;
+    return {
+      ...result, message: await finish(result.message),
+      ...(budget && !quiet && { hintRung: budget.hintRung }),
+      ...(probe === 'ask' && { epistemicProbe: true as const }),
+      ...(outcome && { epistemicOutcome: outcome }),
+      ...(outcome === 'stuck' && { hintRung: 1 as const }),
+    };
   }
   const result = await runCompanionAgent(turnMsgs, turnDeps);
   let kit = studyKit(extractJsonObject(result.message));
@@ -365,6 +379,7 @@ export async function executeCompanionTurn<
       hasJitRefusal: boolean;
       hasJitEvidence: boolean;
       priorReferenceIds: readonly string[];
+      probeHistory?: ProbeHistory;
     }) => Promise<TeachingCraftSignals | undefined>;
     expandLearningMemory: (e: TExpand, step: number) => Promise<CompanionMemoryPacket<TWitness, TExpand> | undefined>;
     withHistoryRead: <T>(
@@ -474,6 +489,9 @@ export async function executeCompanionTurn<
   const material = composeCompanionMaterial({ caseId: submission.caseId, ridingLesson, averageSpeed, attachment });
   const hostCraft = await ports.loadTeachingCraft?.({
     historyLength: history.messages.length,
+    ...(!teachCompanion && (!classroom || classroom.mode === 'chat') && {
+      probeHistory: history.probeHistory,
+    }),
     hasCurrentObject: Boolean(currentObject || submission.currentObject),
     hasContextMaterial: Boolean(material?.trim() || learningMemory?.context?.trim() || evidenceMessage?.trim()),
     hasJitRefusal: Boolean(jit?.context.slots.pedagogy?.refusal),
@@ -541,6 +559,8 @@ export async function executeCompanionTurn<
     {
       turnId: slotKey,
       hintHistory: history.hintHistory,
+      ...(history.probeHistory.parentProbe && { prevEpistemicProbe: true }),
+      ...(classroom?.mode === 'chat' && { classroomChat: true }),
       structuredLesson: Boolean(classroom && classroom.mode !== 'chat'),
       provider: settings,
       runEffect,

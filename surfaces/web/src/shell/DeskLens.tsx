@@ -183,15 +183,17 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
   turnOnly?: boolean | undefined; mounts: readonly ArtifactSnapshotV1[]; applySnapshot: ApplySnapshot;
   reload: () => void; discuss?: ((q: string, a: string) => void) | undefined; onNavigate?: ((href: string) => void) | undefined;
   onHint?: ((text: string) => void) | undefined;
+  onSkip?: ((text: string) => void) | undefined;
 }) {
   const { hintRung, message, action } = p.turn;
   const label = hintRung === 1 ? '再多给半步' : '展开讲透';
   const footer = !isCarePauseTurn(p.turn) && message?.trim() && (
     <div className="companion-footnote-line">
-      {p.onHint && action === 'companion_reply' && (hintRung === 1 || hintRung === 2) && (
+      {p.turn.epistemicProbe && p.onSkip && action === 'companion_reply' && <SkipProbe onSkip={p.onSkip} />}
+      {!p.turn.epistemicProbe && p.onHint && action === 'companion_reply' && (hintRung === 1 || hintRung === 2) && (
         <button type="button" className="companion-half-step" onClick={() => p.onHint?.(label)}>{label}</button>
       )}
-      {p.variant === 'page' && (
+      {!p.turn.epistemicProbe && p.variant === 'page' && (
         <SmBtn type="button" onClick={() => void copySource(stripArtifactAnchors(message), '已复制 Markdown 原文')}>复制 Markdown</SmBtn>
       )}
     </div>
@@ -565,6 +567,8 @@ export function CompanionCorePane({
             <CoreTurnItem closure={i === turns.length - 1 ? closure : undefined}
               key={turn.turnId ?? i} variant={variant} turn={turn} sessionId={session?.id} materialId={shared?.id} turnOnly={isTurnOnly}
               mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS} applySnapshot={chat.applySnapshot} reload={chat.reload} onNavigate={onNavigate}
+              onSkip={canRequestHint && i === turns.length - 1 && !quote && !pickedItems.length && !sendBlocked
+                ? text => { void chat.send(permitted, route, undefined, false, text); } : undefined}
               onHint={canRequestHint && i === turns.length - 1 ? requestHint : undefined}
               discuss={isPage && !pending && !fatalLock ? (q, a) => { chat.editDraft(`题目：${q}\n我的回答：${a}\n请根据我的回答指出下一步。`); textarea.current?.focus(); } : undefined} />
           ))}
@@ -912,4 +916,9 @@ export function UnifiedDeskLens(p: UnifiedDeskLensProps) {
       {LENS_TABS.map(tab => <div key={tab.id} className="desk-lens-slot" role="tabpanel" aria-label={tab.label} hidden={p.slot !== tab.id}>{panels[tab.id]}</div>)}
     </DialogHost>
   );
+}
+
+export function SkipProbe({ onSkip }: { onSkip: (text: string) => void }) {
+  const label = '真懂了，先跳过';
+  return <button type="button" className="companion-half-step" onClick={() => onSkip(label)}>{label}</button>;
 }

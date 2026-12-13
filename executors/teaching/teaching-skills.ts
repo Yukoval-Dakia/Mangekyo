@@ -18,6 +18,8 @@ export type MaintenanceAssetTemplateId = 'prereq_bridge_note' | 'confusion_contr
 export type TensionForkKind = 'general_vs_clever' | 'principle_vs_stoploss';
 /** Host-authoritative safety flags (carePaused/hasActiveRefusal/sealedAssessment) cannot be cleared by learner text. */
 export type TeachingCraftSignals = {
+  readonly epistemicCheckNeeded?: boolean | undefined;
+  readonly probeResponse?: 'evaluate' | 'stuck' | undefined;
   readonly restraintBudget?: RestraintBudget | undefined;
   readonly carePaused?: boolean | undefined; readonly hasActiveRefusal?: boolean | undefined;
   readonly sealedAssessment?: boolean | undefined; readonly prefersBrief?: boolean | undefined;
@@ -98,6 +100,7 @@ export function resolveHintRung(
 ): RestraintBudget | undefined {
   if (signals.carePaused || signals.dialoguePacing === 'stop_grilling_anchor') return { hintRung: 3, stopGrilling: true };
   if (signals.dialoguePacing === 'free_coexplore') return undefined;
+  if (signals.probeResponse === 'stuck') return { hintRung: 1, maxSentences: 2, maxChars: 80 };
   let level = 0;
   for (const turn of history) {
     if (turn.role === 'user') level = nextHintLevel(turn.content ?? '', level);
@@ -363,6 +366,12 @@ export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { re
   const selection = selectTeachingSkills(signals);
   const stop = budget?.hintRung === 3 && budget.stopGrilling;
   const explore = signals.dialoguePacing === 'free_coexplore';
+  if (selection.mode !== 'quiet' && !budget && !explore && signals.dialoguePacing !== 'stop_grilling_anchor') {
+    if (signals.epistemicCheckNeeded) return '只给 1 句不超过 50 字的反事实微验，以“如果”开头，轻轻换一个条件问刚才哪步仍成立。' +
+      '允许跳过，不欢呼、不打分、不提诊断、不调用工具，不附加解释或其他问题。';
+    if (signals.probeResponse === 'evaluate') return '核对上一问的回答。只有理由和结论都正确才以“对，”开头，用一句话简短确认。' +
+      '若确有错误，以“先看”开头给一个最小提示。证据不足、换题或没作答时正常回应，不猜测对错。';
+  }
   const parts: string[] = [];
   if (stop) {
     if (signals.sealedAssessment) parts.push('当前处于封卷评估期，绝不泄露答案、完整解法或可反推答案的关键步骤。');

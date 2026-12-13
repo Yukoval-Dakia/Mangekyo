@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { estimateTokens } from '@mangekyo/executor-agent-platform';
 import { HYPE_RE } from '../../../../modules/learner/views/mastery-mirror.ts';
 import type { GoldenScenario } from '../../golden-regression.ts';
-import { restrainReply } from '../../skills/companion-restraint.ts';
+import { counterfactualReply, restrainReply } from '../../skills/companion-restraint.ts';
 import {
   composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, DEFAULT_TEACHING_SKILL_REGISTRY, resolveHintRung,
 } from '../../teaching-skills.ts';
@@ -13,6 +13,21 @@ function tokens(name: string, text: string) {
 }
 
 export const companionScenarios: GoldenScenario[] = [
+  {
+    name: 'companion checks premature closure gently', group: 'companion',
+    run() {
+      const signals = { question: '懂了', epistemicCheckNeeded: true };
+      const prompt = composeCompanionDynamicPrompt({ signals });
+      assert.match(prompt, /1 句.*50 字.*反事实微验/);
+      for (const raw of ['太棒了！如果 x 为零，还能约分吗？再试三道题。', '如果 mild_overconfidence 呢？', '如果' + '很长'.repeat(30) + '？']) {
+        const reply = counterfactualReply(raw);
+        assert.match(reply, /^如果[^。！？]+？$/u);
+        assert.ok([...reply].length <= 50);
+        assert.doesNotMatch(reply, /欢呼|太棒|完全掌握|overconfidence|illusion|错觉/i);
+      }
+      return tokens(this.name, prompt);
+    },
+  },
   {
     name: 'companion corrects without flattery', group: 'companion',
     run() {

@@ -2,6 +2,7 @@
 const baselines: Readonly<Record<string, number>> = {
   'companion corrects without flattery': 712,
   'companion first hint stops': 73,
+  'companion checks premature closure gently': 106,
   'first-turn JIT': 780,
   'quiet healthy state': 61,
   'exam gap': 86,

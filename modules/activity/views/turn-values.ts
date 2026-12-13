@@ -74,6 +74,8 @@ export function studyTurn(input: unknown) {
   const optField = (key: string, limit: number) => value[key] === undefined ? undefined : field(value, key, limit);
   return compact({
     sessionId: factId(field(value, 'sessionId')), caseId,
+    ...(typeof value.submittedAtMs === 'number' && Number.isSafeInteger(value.submittedAtMs) &&
+      value.submittedAtMs > 0 && value.submittedAtMs <= 8.64e15 && { submittedAtMs: value.submittedAtMs }),
     parentId: value.parentId === null ? null : factId(field(value, 'parentId')), answer,
     allowBackgroundUnderstanding, classroom: opt(value.classroom, classroomTurn),
     learningToolsVersion: value.learningToolsVersion === 1 ? 1 as const : undefined,

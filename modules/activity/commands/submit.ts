@@ -9,7 +9,8 @@ export default defineCommand({
   async write(ctx, { id, data }): Promise<readonly FactWrite[]> {
     if (!data.turnOnly) {
       return [{
-        kind: 'create', id, factType: 'activity.studyTurn', data,
+        kind: 'create', id, factType: 'activity.studyTurn',
+        data: data.caseId === 'companion' ? { ...data, submittedAtMs: Date.now() } : data,
         purpose: data.allowBackgroundUnderstanding ? [storagePurpose, 'teaching', turnResearchPurpose] : ['teaching'],
       }];
     }

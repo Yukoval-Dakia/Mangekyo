@@ -183,3 +183,26 @@ it('普通题目引用切题后再发送，按被引用题项记录提示曝光�
     }]);
   } finally { await view.unmount(); }
 });
+
+it.each(['page', 'lens'] as const)('%s 微验只挂一枚跳过胶囊，点击直接提交且不要求评分', async mode => {
+  const probe: Turn = { ...turn, turnId: 't2', epistemicProbe: true, message: '如果速度减半，时间如何变化？' };
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(
+    { addEventListener() {}, removeEventListener() {}, close() {} } as unknown as EventSource,
+  );
+  const api = vi.spyOn(transport, 'api').mockResolvedValue({
+    id: 'session', currentTurnId: 't3', caseId: 'companion', status: 'ready',
+    turns: [probe, { ...turn, turnId: 't3', message: '好，先跳过。', hintRung: undefined }],
+  });
+  const view = await mount(mode, [{ ...probe, turnId: 't1' }, probe]);
+  try {
+    const chips = view.container.querySelectorAll<HTMLButtonElement>('.companion-half-step');
+    expect(chips).toHaveLength(1);
+    expect(chips[0]!.textContent).toBe('真懂了，先跳过');
+    expect(view.container.querySelector('input[type=range], [role=slider]')).toBeNull();
+    expect(view.container.textContent).not.toMatch(/overconfidence|理解度|掌握错觉/);
+    await clickElement(chips[0]!);
+    const sent = api.mock.calls.filter(([url]) => url.endsWith('/answers'));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]![1]).toMatchObject({ body: { parentId: 't2', answer: '真懂了，先跳过' } });
+  } finally { await view.unmount(); }
+});
