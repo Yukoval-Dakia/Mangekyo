@@ -1,3 +1,4 @@
+import { Interaction } from '../presentation/mkx/Interaction';
 import { CarePauseContext, useCheckCarePause } from './care-pause';
 import { StandingDirectiveCard } from './StandingDirectiveCard';
 import { recordHintExposure } from '../workbook-v2/api';
@@ -208,14 +209,12 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
   turnOnly?: boolean | undefined; mounts: readonly ArtifactSnapshotV1[]; applySnapshot: ApplySnapshot;
   reload: () => void; discuss?: ((q: string, a: string) => void) | undefined; onNavigate?: ((href: string) => void) | undefined;
   onHint?: ((text: string) => void) | undefined;
-  onSkip?: ((text: string) => void) | undefined;
 }) {
   const { hintRung, message, action } = p.turn;
   const paused = useContext(CarePauseContext).active;
   const label = hintRung === 1 ? '再多给半步' : '展开讲透';
   const footer = !isCarePauseTurn(p.turn) && message?.trim() && (
     <div className="companion-footnote-line">
-      {p.turn.epistemicProbe && p.onSkip && action === 'companion_reply' && <SkipProbe onSkip={p.onSkip} />}
       {!p.turn.epistemicProbe && p.onHint && action === 'companion_reply' && (hintRung === 1 || hintRung === 2) && (
         <button type="button" className="companion-half-step" onClick={() => p.onHint?.(label)}>{label}</button>
       )}
@@ -331,7 +330,8 @@ export function CompanionCorePane({
   const lastId = useRef<string | undefined>(initial?.id), appliedScratchRef = useRef('');
   const hintTargetRef = useRef<{ priorTurnId: string | null; target: PaperHintTarget } | null>(null);
   const recordedHintsRef = useRef<Set<string>>(new Set());
-  const pending = busy || binding || scratchUi.sending || session?.status === 'pending';
+  const prompt = session?.status === 'pending' ? chat.prompt : undefined;
+  const pending = busy || binding || scratchUi.sending || (session?.status === 'pending' && !prompt);
   const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed(isPage
     ? { threshold: 48, deps: [streamingReply, session?.turns.length] }
     : { containerRef: scrollRef, active, threshold: 48, deps: [session?.turns.length, streamingReply, pending] });
@@ -646,11 +646,11 @@ export function CompanionCorePane({
     {!isPage && !route && <CalmEmptyCard compact title="尚未配置可用模型" description="不连模型也能先翻看已有教材、错题与历史对话，配置好模型后即可实时提问。"
       action={onOpenSettings ? <SmBtn v="tonal" onClick={onOpenSettings}>前往学习设置</SmBtn> : undefined}
         offlineAction={onNavigate ? <SmBtn onClick={() => onNavigate('/materials')}>先看材料库</SmBtn> : undefined} />}
-    {!sourceAsk && !source && !turns.length && !pending && !unavailable && !interruptedReply && (isPage ? (
+    {!sourceAsk && !source && !turns.length && !prompt && !pending && !unavailable && !interruptedReply && (isPage ? (
       <div className="chat-welcome"><Mark /><h2>{caseId === 'riding' ? '讲义里哪一步想再聊聊？' : '你卡在哪一步？'}</h2>
         <p>{caseId === 'riding' ? '同伴会结合这趟骑行的路程和计时条件回答。' : '写下你的问题，也可以贴出自己的解法。'}</p></div>
     ) : route ? <CalmEmptyCard compact title="随时问同伴" description="直接写下卡住的一步，或点上方「引用」带上当前页面内容。" /> : null)}
-    {Boolean(turns.length || pending || interruptedReply) && (
+    {Boolean(turns.length || pending || prompt || interruptedReply) && (
       <TurnArtifactInteractionContext.Provider value={turnArtifactCallbacks}>
         <FeynmanRibbon feynman={live} />
         <ol className={isPage ? 'turns chat-thread' : 'drawer-thread'} data-purpose-mode={isTurnOnly ? 'turn_only' : undefined}>
@@ -660,12 +660,14 @@ export function CompanionCorePane({
               materialId={shared?.id} turnOnly={isTurnOnly || Boolean(curiosity)}
               mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS}
                 applySnapshot={chat.applySnapshot} reload={chat.reload} onNavigate={onNavigate}
-              onSkip={canRequestHint && i === turns.length - 1 && !quote && !pickedItems.length && !sendBlocked
-                ? text => { void chat.send(permitted, route, undefined, false, text); } : undefined}
               onHint={canRequestHint && i === turns.length - 1 ? requestHint : undefined}
               discuss={isPage && !pending && !fatalLock ? (q, a) =>
                 { chat.editDraft(`题目：${q}\n我的回答：${a}\n请根据我的回答指出下一步。`); textarea.current?.focus(); } : undefined} />
           ))}
+          {!pending && session?.pendingAnswer && <li className="learner-message"><span>你</span><p>{session.pendingAnswer}</p></li>}
+          {prompt && <li key={prompt.checkId}>
+            <Interaction prompt={prompt} onDone={() => chat.dismissPrompt(prompt.checkId)} />
+          </li>}
           {pending && <PendingThreadTurn variant={variant} chat={chat}
             pendingMounts={pendingMounts} steers={steer.list} onNavigate={onNavigate}
             progress={reconnecting ? '正在重连…' : progressLabel || (isPage ? '正在连接同伴…' : '同伴正在处理…')} />}
@@ -682,7 +684,6 @@ export function CompanionCorePane({
     {!pending && !turnScoped && motif && !quote && latest && (
       <MotifNoteConfirmation key={latest.turnId} anchor={motif} turn={latest} />
     )}
-    {!pending && session?.pendingAnswer && <div className="learner-message"><span>你</span><p>{session.pendingAnswer}</p></div>}
     <JumpToLatestButton visible={showJumpToLatest} onClick={() => scrollToBottom(true)} />
     <div className={isPage ? 'chat-notices' : 'desk-lens-notices'}>
       {unavailable && <RecoveryGuide status={session?.status === 'unknown' ? 'unknown' : 'failed'}
@@ -1091,9 +1092,4 @@ export function UnifiedDeskLens(p: UnifiedDeskLensProps) {
         aria-label={tab.label} hidden={p.slot !== tab.id}>{panels[tab.id]}</div>)}
     </DialogHost>
   );
-}
-
-export function SkipProbe({ onSkip }: { onSkip: (text: string) => void }) {
-  const label = '真懂了，先跳过';
-  return <button type="button" className="companion-half-step" onClick={() => onSkip(label)}>{label}</button>;
 }

@@ -31,6 +31,7 @@
     "./views/artifact-action-values": "./views/artifact-action-values.ts",
     "./views/assessment-publication": "./views/assessment-publication.ts",
     "./views/assessment-values": "./views/assessment-values.ts",
+    "./views/interactive-check": "./views/interactive-check.ts",
     "./views/backtrace-evidence": "./views/backtrace-evidence.ts",
     "./views/bus-preview": "./views/bus-preview.ts",
     "./views/captured-paper-grade": "./views/captured-paper-grade.ts",

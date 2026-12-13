@@ -1,6 +1,6 @@
 import { readLearnerRow, readSlotDerivations } from './commands/fact-queries.ts';
 import { queryOne, queryRows } from './db/insert.ts';
-import type { DbQuery, ReadTransaction, SqlValue } from './db/types.ts';
+import type { DbQuery, DbTransaction, ReadTransaction, SqlValue } from './db/types.ts';
 
 const IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const NON_EMPTY = "COALESCE(NULLIF(btrim(i.embed_text), ''), i.alias_text)";
@@ -318,3 +318,18 @@ export const readCoRetrievalNeighbors = (
   ORDER BY u.recorded_at DESC, u.event_id DESC LIMIT $8`,
 [tx.learner, opts.factId, opts.version, opts.asOf, opts.coFactType ?? 'learner.playbook',
   opts.feedback ?? 'used', opts.minAgeDays ?? 1, opts.limit ?? 64]);
+
+/** Index only the public summary. The current turn is a dependency for holds and revocation. */
+export async function indexLearningCheck(tx: DbTransaction, id: string) {
+  await tx.query(`INSERT INTO retrieval_index (
+      learner_id, fact_id, rev, fact_type, tier, valid_at, occurred_at, recorded_tick, search_tsv, alias_text,
+      concept_ids, basis_ids, tag_terms, exposure_kind, source_max_tick
+    ) SELECT f.learner_id, f.id, r.rev, f.type, 'warm', now(), (r.data->>'occurredAt')::timestamptz, r.tick,
+      retrieval_terms(r.data->>'promptSummary'), r.data->>'promptSummary',
+      ARRAY(SELECT jsonb_array_elements_text(r.data->'conceptIds')), ARRAY[r.data->>'turnId'], ARRAY[r.data->>'intent'],
+      CASE WHEN r.data->>'evidenceTier'='independent_witnessed' THEN 'independent' ELSE 'hinted' END, r.tick
+    FROM facts f JOIN fact_revs r ON (f.learner_id,f.id,f.current_rev)=(r.learner_id,r.fact_id,r.rev)
+    WHERE f.learner_id=$1 AND f.id=$2 AND f.type='activity.interactiveCheck' AND f.retracted_rev IS NULL
+      AND f.purpose && ARRAY['teaching','all'] AND r.purpose && ARRAY['teaching','all']
+      AND r.data->>'outcome'<>'skipped'`, [tx.learner, id]);
+}

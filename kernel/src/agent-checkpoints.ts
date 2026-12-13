@@ -1,4 +1,4 @@
-import type { Db, DbQuery, DbTransaction, LearnerId } from './db/types.ts';
+import type { Db, DbQuery, DbTransaction, LearnerId, ReadTransaction } from './db/types.ts';
 
 // Same installation lock as applyKernelSchema and ensureLearningRetrieval on clean and existing v24 stores.
 export async function ensureAgentCheckpoints(db: Db) {
@@ -33,7 +33,7 @@ export function createAgentCheckpointStore(db: Db, learner: LearnerId, sessionId
     const changed = await tx.query(
       `UPDATE agent_checkpoints SET status='abandoned', payload=NULL, checkpoint_id=NULL
        WHERE learner_id=$1 AND session_id=$2 AND status NOT IN ('abandoned', 'completed')
-       AND ($3::text IS NULL OR (turn_id=$3 AND status='suspended'))`,
+       AND ($3::text IS NULL OR (turn_id=$3 AND status='suspended' AND payload->'queued' IS NULL))`,
       [learner, sessionId, turnId ?? null],
     );
     return changed.rowCount > 0;
@@ -56,7 +56,11 @@ export function createAgentCheckpointStore(db: Db, learner: LearnerId, sessionId
           return { kind: 'completed' as const, result: saved?.result };
         }
         if (prior.status === 'suspended' && prior.checkpoint_id !== null) {
-          return { kind: 'suspended' as const, id: prior.checkpoint_id, payload: prior.payload };
+          const saved = prior.payload as { pending?: unknown; queued?: { content: string } };
+          return {
+            kind: 'suspended' as const, id: prior.checkpoint_id,
+            payload: saved.queued ? saved.pending : prior.payload, ...(saved.queued && { queued: saved.queued }),
+          };
         }
         return { kind: 'resumed' as const, payload: prior.payload };
       }
@@ -93,13 +97,15 @@ export function createAgentCheckpointStore(db: Db, learner: LearnerId, sessionId
         return undefined;
       }
       if (row.checkpoint_id !== ref.id) return undefined;
+      const saved = row.payload as { pending?: unknown; queued?: unknown };
+      if (saved.queued && JSON.stringify(saved.queued) !== JSON.stringify(result)) return undefined;
       await tx.query(
         `UPDATE agent_checkpoints SET status='resumed', checkpoint_id=NULL,
-           payload=json_build_object('pending',payload,'result',$4::json,'checkpointId',$5::text)
+           payload=json_build_object('pending',COALESCE(payload->'pending',payload),'result',$4::json,'checkpointId',$5::text)
          WHERE learner_id=$1 AND session_id=$2 AND turn_id=$3`,
         [learner, sessionId, ref.turnId, JSON.stringify(result), ref.id],
       );
-      return { kind: 'resumed' as const, pending: row.payload };
+      return { kind: 'resumed' as const, pending: saved.queued ? saved.pending : row.payload };
     }),
     finish: (turn: AgentTurn, result: unknown) => write(async tx => {
       const changed = await tx.query(
@@ -121,5 +127,39 @@ export function createAgentCheckpointStore(db: Db, learner: LearnerId, sessionId
       );
       return rows[0]?.status;
     },
+    async readPending(turnId: string) {
+      const { rows } = await db.query<{ payload: unknown }>(
+        `SELECT payload FROM agent_checkpoints
+         WHERE learner_id=$1 AND session_id=$2 AND turn_id=$3 AND status IN ('suspended', 'resumed')`,
+        [learner, sessionId, turnId],
+      );
+      const row = rows[0];
+      if (!row) return undefined;
+      const saved = row.payload as { pending?: unknown } | null;
+      return saved?.pending ?? row.payload;
+    },
   };
+}
+
+/** Read by the public interaction id or by the current turn, always within the learner snapshot. */
+export async function readAgentSuspension(
+  tx: ReadTransaction, key: { turnId: string } | { interactionId: string },
+) {
+  const selector = 'turnId' in key ? 'turn_id' : "payload#>>'{request,interaction,id}'";
+  const { rows } = await tx.query<Checkpoint & { payload: unknown }>(
+    `SELECT session_id AS "sessionId", turn_id AS "turnId", agent_id AS "agentId", checkpoint_id AS id, payload
+     FROM agent_checkpoints WHERE learner_id=$1 AND status='suspended' AND payload->'queued' IS NULL AND ${selector}=$2`,
+    [tx.learner, 'turnId' in key ? key.turnId : key.interactionId],
+  );
+  return rows[0];
+}
+
+/** Claim in the answer command transaction. Keep the original ordered JSON intact for the worker. */
+export async function queueAgentResponse(tx: DbTransaction, ref: Checkpoint, result: { content: string }) {
+  const changed = await tx.query(
+    `UPDATE agent_checkpoints SET payload=json_build_object('pending',payload,'queued',$5::json)
+     WHERE learner_id=$1 AND session_id=$2 AND turn_id=$3 AND checkpoint_id=$4 AND status='suspended' AND payload->'queued' IS NULL`,
+    [tx.learner, ref.sessionId, ref.turnId, ref.id, JSON.stringify(result)],
+  );
+  return changed.rowCount === 1;
 }

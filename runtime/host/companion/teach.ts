@@ -6,7 +6,8 @@ import classroomDeclaration from '@mangekyo/module-activity/facts/classroom';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-client';
 import { recordMemoryUtilization, recordTeachingMemoryUse } from '@mangekyo/executor-memory-engine/utilization';
-import { executeCompanionTurn } from '@mangekyo/teaching/skills/companion-skill';
+import { learnerInteraction } from './interactions.ts';
+import { executeCompanionTurn, InteractionSuspended } from '@mangekyo/teaching/skills/companion-skill';
 import { runIntroTeachingTurn } from '@mangekyo/teaching/skills/intro-diagnostic-skill';
 import {
   shouldActivateConceptualSurgery, type ConceptualSurgeryInput, type TeachingCraftSignals,
@@ -21,7 +22,7 @@ import { canonicalJsonString, manifestFactInputs, storeSettledValue } from '@man
 import {
   bindSessionPayloadSources, derivationId, factId, failWork, finishWork, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError,
   listEffectLabels, listFactIds, listLiveFactRows, parseManifest, readDerivationSlot, readEffectiveDerivation, readFactOrigin,
-  readReadyWork, readWork, recordLocalRead, runEffect, snapshotFactReaders, type WorkRef,
+  readReadyWork, readTurnStreamEvents, readWork, recordLocalRead, runEffect, snapshotFactReaders, type WorkRef,
   recipientId as makeRecipientId, stableId, turnOnlyPurpose, type Db, type DbTransaction,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type Json, type Manifest, type ReadTransaction,
   type StudyMethodTemplateWire, type Tick,
@@ -298,6 +299,8 @@ export async function teach(
   let learningMemory: MemoryPacket | undefined;
   // Rendered context is evidence for this reply, never an implicit source for a learner-requested write.
   let contextInputs: readonly ReturnType<typeof workspaceInput>[] = [];
+  let checkpointInputs: Manifest['inputs'] = [];
+  let answered = false;
   let contextIncludesShadow = false;
   let memoryScene: 'companion_turn' | 'classroom_prep' = 'companion_turn';
   let checkTurnAccount: (() => Promise<boolean>) | undefined;
@@ -358,7 +361,7 @@ export async function teach(
       if (!(await verifyRetentionBases(tx, ledger.retention.values(), maySend))) stale();
     }
     const gatherTick = await host.clock(tx);
-    const inputs = new Map([...ledger.inputs.values()].map(input => [canonicalJsonString(input), input]));
+    const inputs = new Map([...checkpointInputs, ...ledger.inputs.values()].map(input => [canonicalJsonString(input), input]));
     const contextFactIds = new Set<string>(contextInputs.flatMap(input => (input.kind === 'fact' ? [input.id] : [])));
     if (turnPurpose === purpose) {
       for (const input of contextInputs) inputs.set(canonicalJsonString(input), input);
@@ -431,6 +434,18 @@ export async function teach(
         const material = submission.attachment!.id;
         for (const id of [material, intakeIdFor(material)]) ledger.trackFact(id, await scoped.fact(id, { mode: 'following' }));
       } else if (!grantsPurpose(turn.purpose, purpose)) stale();
+      else if (submission.caseId === 'companion') {
+        // A resumed model sees earlier tool results too. Reauthorize their persisted inputs at dispatch and publish.
+        const [stream] = await readTurnStreamEvents(tx, { turnId: slotKey, ifTableMissing: 'empty' });
+        if (stream?.manifest) {
+          checkpointInputs = parseManifest(stream.manifest).inputs;
+          if (checkpointInputs.length) ledger.markWorkspaceDispatch();
+          for (const witness of await savedExternalSourceWitnesses(tx, checkpointInputs)) ledger.trackExternal(witness);
+          answered = (await listFactIds(tx, {
+            types: ['activity.interactiveCheck'], purpose, jsonField: ['turnId', slotKey], limit: 1,
+          })).length > 0;
+        }
+      }
       return { turn, submission };
     });
     ledger.trackFact(turn.ref.id, turn);
@@ -520,6 +535,10 @@ export async function teach(
       feedback = await executeCompanionTurn(
         {
           slotKey, slotType, submission, learningV1, ...(memoryTurn && { memoryTurn }), ledger,
+          ...(!submission.turnOnly && submission.caseId === 'companion' && origin.attachment?.mode !== 'prepare' &&
+            (!submission.classroom || submission.classroom.mode === 'chat') && {
+              interaction: learnerInteraction(db, submission.sessionId, slotKey, settings.visualMode === 'simple', answered),
+            }),
           allowDirectiveDraft: !origin.turnOnly && origin.attachment?.mode !== 'prepare',
           ...(original.teaching && origin.attachment ? { attachment: origin.attachment } : {}),
           settings, grants, mcpServers, ridingLesson, averageSpeed, onProgress, signal: turnAbort.signal,
@@ -774,6 +793,11 @@ export async function teach(
     if (companion && !isCrisis) scheduleFirstReplyTitle(db, submission, feedback);
   } catch (error) {
     if (cancelled()) return;
+    if (error instanceof InteractionSuspended) {
+      const session = await host.snapshot(async tx => studyTurn((await readOwnStudyTurn(tx, slotKey)).value).sessionId);
+      await publishTurnProgress(db, ref, slotKey, session, { phase: 'checking' }, validInputs, { force: true });
+      return;
+    }
     const failure = classifyTeachingFailure(error);
     if (!failure) throw error;
     await failTeaching(db, ref, job, failure);

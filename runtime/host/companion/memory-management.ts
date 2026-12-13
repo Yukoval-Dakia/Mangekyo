@@ -326,6 +326,20 @@ type TurnAssertionEntry = {
   quote: ReturnType<typeof claimEvidence> | null;
 };
 type Candidate = MemoryPacket['receipt']['basis'][number];
+type ManagementReadState = {
+  claims: MemoryPacket['bundle']['data']['claims'];
+  sent: MemoryPacket['receipt']['sent'];
+  ranges: [number, number][];
+};
+type TurnMemorySnapshot = {
+  readonly pending: readonly TurnMemoryEntry[];
+  readonly assertions: readonly TurnAssertionEntry[];
+  readonly targets: readonly string[];
+  readonly hypothesisTargets: readonly string[];
+  readonly candidates: readonly Candidate[];
+  readonly managementReads?: readonly (ManagementReadState & { readonly step: number })[];
+  readonly usedManagement: boolean;
+};
 const targetRef = (target: Candidate) => claimRef({ id: target.id, rev: target.rev, accessEpoch: target.epoch });
 
 export const memoryWriteReceipt = (
@@ -353,16 +367,16 @@ export function openTurnMemory(options: {
   const assertions: TurnAssertionEntry[] = [];
   const hypothesisTargets = new Set<string>();
   const targets = new Set<string>();
-  const managementReads = new Map<number, { packet: MemoryPacket; ranges: [number, number][] }>();
+  const managementReads = new Map<number, ManagementReadState>();
+  let restoredUsed = false;
   const offerManagement = (step: number, packet: MemoryPacket) => {
-    managementReads.set(step, { packet, ranges: [] });
+    managementReads.set(step, { claims: packet.bundle.data.claims, sent: packet.receipt.sent, ranges: [] });
   };
   function onDelivered({ step, output, start, end }: DeliveredToolRange) {
     const read = managementReads.get(step);
-    const claims = read?.packet.bundle.data.claims;
-    if (!read || !claims?.length) return;
+    if (!read || !read.claims?.length) return;
     read.ranges = mergeDeliveredRanges(read.ranges, [start, end]);
-    for (const ref of extractDeliveredClaimRefs(claims, output, read.ranges, read.packet.receipt.sent)) candidates.set(ref.id, ref);
+    for (const ref of extractDeliveredClaimRefs(read.claims, output, read.ranges, read.sent)) candidates.set(ref.id, ref);
   }
   const runLinkGuard = async (
     text: string,
@@ -529,5 +543,52 @@ export function openTurnMemory(options: {
       return written ? [memoryWriteReceipt(entry, written.rev, receipt.commandId)] : [];
     });
   }
-  return { execute, commit, hasPending, offerManagement, onDelivered, used: () => hasPending() || managementReads.size > 0 };
+  const snapshot = (): TurnMemorySnapshot => ({
+    pending: [...pending],
+    assertions: [...assertions],
+    targets: [...targets],
+    hypothesisTargets: [...hypothesisTargets],
+    candidates: [...candidates.values()],
+    ...(managementReads.size ? {
+      managementReads: [...managementReads].map(([step, { claims, sent, ranges }]) => ({
+        step, claims, sent, ranges: ranges.map(([s, e]): [number, number] => [s, e]),
+      })),
+    } : {}),
+    usedManagement: restoredUsed || managementReads.size > 0,
+  });
+  const restore = (saved: unknown) => {
+    if (!saved || typeof saved !== 'object') return;
+    const state = saved as Partial<TurnMemorySnapshot>;
+    if (Array.isArray(state.pending)) pending.splice(0, pending.length, ...state.pending);
+    if (Array.isArray(state.assertions)) assertions.splice(0, assertions.length, ...state.assertions);
+    if (Array.isArray(state.targets)) {
+      targets.clear();
+      for (const id of state.targets) if (typeof id === 'string') targets.add(id);
+    }
+    if (Array.isArray(state.hypothesisTargets)) {
+      hypothesisTargets.clear();
+      for (const id of state.hypothesisTargets) if (typeof id === 'string') hypothesisTargets.add(id);
+    }
+    if (Array.isArray(state.candidates)) {
+      candidates.clear();
+      for (const ref of state.candidates) if (ref && typeof ref.id === 'string') candidates.set(ref.id, ref);
+    }
+    if (Array.isArray(state.managementReads)) {
+      managementReads.clear();
+      for (const entry of state.managementReads) {
+        if (entry && typeof entry.step === 'number' && Array.isArray(entry.ranges)) {
+          const ranges: [number, number][] = [];
+          for (const r of entry.ranges as readonly unknown[]) {
+            if (Array.isArray(r) && typeof r[0] === 'number' && typeof r[1] === 'number') ranges.push([r[0], r[1]]);
+          }
+          managementReads.set(entry.step, { claims: entry.claims, sent: entry.sent, ranges });
+        }
+      }
+    }
+    restoredUsed = state.usedManagement === true;
+  };
+  return {
+    execute, commit, hasPending, offerManagement, onDelivered, snapshot, restore,
+    used: () => hasPending() || restoredUsed || managementReads.size > 0,
+  };
 }

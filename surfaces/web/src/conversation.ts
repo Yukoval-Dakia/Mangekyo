@@ -1,8 +1,9 @@
+import { useAbandonInteraction } from './use-abandon-interaction';
 import type { TextbookAsk } from './shell/desk-lens-events';
 import type { PacingWire } from './shell/dialogue-pacing';
 import { useEffect, useRef, useState } from 'react';
 import {
-  api, apiFetch, ApiError, formatLearnerError, remember, remembered, requestId, sessionEvents, sessionPath,
+  api, ApiError, formatLearnerError, remember, remembered, requestId, sessionEvents, sessionPath,
   type Session, type SessionEvent, type StudyAttachment,
 } from './api';
 import { saveOriginalAnswer, type AnswerPreview } from './original-answer';
@@ -30,6 +31,7 @@ type Operation = {
   sessionId?: string | undefined; label?: string | undefined; hasObject?: boolean | undefined;
 };
 type LiveState = {
+  prompt?: SessionEvent['prompt'];
   liveFeynman?: SessionEvent['feynman'];
   streamingReply?: string | undefined; interruptedReply?: string | undefined; thinkingText?: string | undefined;
   liveToolSteps: readonly LiveToolStep[]; liveArtifactPreviews: readonly LiveArtifactPreview[];
@@ -42,7 +44,7 @@ type UiState = {
 
 const EMPTY_LIVE: LiveState = { liveToolSteps: [], liveArtifactPreviews: [], reconnecting: false };
 const CLEAR_STREAM: Partial<LiveState> = {
-  liveFeynman: undefined,
+  prompt: undefined, liveFeynman: undefined,
   streamingReply: undefined, thinkingText: undefined, liveToolSteps: [], liveArtifactPreviews: [], progressLabel: undefined,
 };
 const INITIAL_UI: UiState = {
@@ -357,6 +359,15 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           }
           hydrateOnce();
         });
+        on('interaction_prompt', e => {
+          const event = receive(e);
+          if (event?.prompt && event.session.status === 'pending' && batch?.turn === event.session.currentTurnId &&
+              batch?.id === e.lastEventId && !lifecycle.isRetired(event.session.currentTurnId!)) {
+            frames.cancel();
+            deltaState = undefined;
+            patchLive({ prompt: event.prompt, streamingReply: undefined });
+          }
+        }, false);
         on('progress', e => {
           const update = receive(e);
           if (!update || update.session.status !== 'pending') return;
@@ -369,6 +380,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
             patchLive({ thinkingText: undefined, liveToolSteps: [], liveArtifactPreviews: [] });
           }
           const ids = update.authorizedMountIds;
+          patchLive({ prompt: undefined });
           batch = { id: e.lastEventId, turn, frame: update };
           if (ids !== undefined) {
             batch.order = new Map(Array.isArray(ids) && ids.every(id => typeof id === 'string') ? ids.map((id, i) => [id, i]) : []);
@@ -439,25 +451,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     };
   }, [active, bindMounts, caseId, refresh, seedHints, sessionId]);
 
-  const viewing = useRef<string | null>(null);
-  useEffect(() => {
-    viewing.current = active && caseId === 'companion' ? sessionId : null;
-    const turnId = session?.currentTurnId;
-    if (!viewing.current || !sessionId || session?.id !== sessionId || !turnId || session.status !== 'pending') return;
-    const abandon = () => {
-      void apiFetch(`/api${sessionPath(sessionId)}/abandon`, {
-        method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ turnId }), emitAuth: false,
-      }).catch(() => { /* The next submission also abandons an unanswered interaction. */ });
-    };
-    window.addEventListener('pagehide', abandon);
-    return () => {
-      window.removeEventListener('pagehide', abandon);
-      viewing.current = null;
-      // Let the next effect distinguish navigation from a normal turn update or StrictMode remount.
-      queueMicrotask(() => { if (viewing.current !== sessionId) abandon(); });
-    };
-  }, [active, caseId, sessionId, session?.id, session?.currentTurnId, session?.status]);
+  useAbandonInteraction(active && caseId === 'companion' ? sessionId : null,
+    session?.id === sessionId && session?.status === 'pending' ? session.currentTurnId : undefined);
 
   useEffect(() => setLive(EMPTY_LIVE), [sessionId]);
   useEffect(() => {
@@ -555,7 +550,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     const hasOverride = typeof overrideAnswer === 'string';
     const answer = (hasOverride ? overrideAnswer : draft?.text)?.trim();
     const parentId = session?.currentTurnId;
-    const canFollowUp = session && (session.status === 'ready' || session.status === 'failed' || session.status === 'unknown');
+    const canFollowUp = session && (live.prompt ||
+      session.status === 'ready' || session.status === 'failed' || session.status === 'unknown');
     if (!canFollowUp || !answer || !parentId || (!hasOverride && draft?.parentId !== parentId) || retryOperation || ui.accountConflict) {
       return Promise.resolve(false);
     }
@@ -631,6 +627,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
 
   return {
     ...ui, ...live, sessionId, session: visibleSession, applySnapshot,
+    dismissPrompt: (id: string) => setLive(prev => prev.prompt?.checkId === id ? { ...prev, prompt: undefined } : prev),
     correction, confirmOriginalAnswer, dismissCorrection: () => setCorrection(undefined),
     draft: draft?.text ?? '', outdatedDraft: Boolean(draft?.text.trim() && draft.parentId !== session?.currentTurnId),
     editDraft, clearInterruptedReply: () => patchLive({ interruptedReply: undefined }),

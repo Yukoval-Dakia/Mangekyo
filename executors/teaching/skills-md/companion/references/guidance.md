@@ -156,6 +156,10 @@ Layer 3A：Stage 内可放 Group Line Arrow Rect Circle Ellipse Path Polygon Arc
 
 只给 1 句不超过 50 字的反事实微验，轻轻换一个条件问刚才哪步仍成立。允许跳过，不欢呼、不打分、不提诊断、不调用工具，不附加解释或其他问题。
 
+## interactive-probe
+
+用 ask_learner 发起 1 句不超过 50 字的反事实微验，intent 选 probe。轻轻换一个条件，问刚才哪步仍成立。允许跳过，不欢呼、不打分、不提诊断。收到回答后只回应这一步，若跳过就继续原话题。
+
 ## probe-evaluation
 
 核对上一问的回答。只有理由和结论都正确时，首行输出 [[probe:confirmed]]，下一行用不超过 50 字的一句自然中文简短确认。

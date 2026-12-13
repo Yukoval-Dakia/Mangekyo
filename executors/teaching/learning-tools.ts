@@ -117,6 +117,8 @@ export type LearningTools = {
   ): Promise<LearningError | { ok: true; values: readonly PythonReadValue[]; warnings?: readonly LearningError[] }>;
   authorizeHandles(steps: readonly number[], consumerStep: number): Promise<LearningError | { ok: true }>;
   persistCalcArtifacts?(artifacts: readonly CalculationArtifact[], step: number): Promise<readonly PersistedCalcArtifact[]>;
+  snapshot?: () => unknown;
+  restore?: (state: unknown) => void;
   onDelivered?(range: DeliveredToolRange): void;
   writes(): readonly WorkspaceWriteReceipt[];
 };
@@ -755,16 +757,22 @@ export function sandboxSpec(
 export function buildLearningToolSpecs(
   host: LearningTools,
   model: string,
-  onMeta?: (callId: string, out: { preview?: string; delivery?: DeliveredToolRange; isError?: boolean }) => void,
+  onMeta?: (callId: string, out: { content?: string; preview?: string; delivery?: DeliveredToolRange; isError?: boolean }) => void,
 ): ToolSpec[] {
   const defs = { ...host.definitions, save_belief: saveBeliefDefinition };
   const residentWrites = defs.mount_artifact ? hostedWrites.filter(n => n !== 'manage_activity') : hostedWrites;
   const discoverables = [...onDemandTools, ...(defs.mount_artifact ? ['manage_activity' as const] : [])].flatMap(n => defs[n] ?? []);
   const emitMeta = (
     callId: string,
-    pub: { preview?: string | undefined; delivery?: DeliveredToolRange | undefined; isError?: boolean | undefined },
+    pub: {
+      content?: string | undefined;
+      preview?: string | undefined;
+      delivery?: DeliveredToolRange | undefined;
+      isError?: boolean | undefined;
+    },
   ) =>
     onMeta?.(callId, {
+      ...(pub.content ? { content: pub.content } : {}),
       ...(pub.preview ? { preview: pub.preview } : {}),
       ...(pub.delivery ? { delivery: pub.delivery } : {}),
       ...(pub.isError !== undefined ? { isError: pub.isError } : {}),

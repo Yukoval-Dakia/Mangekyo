@@ -1,6 +1,27 @@
 import unittest
 
 from cognition_v6 import derive
+from cognition_primitives import _extract_observations
+
+
+class InteractiveCheckTest(unittest.TestCase):
+    def test_hinted_check_never_trains_independent_stability(self):
+        check = {
+            "ref": "check", "rev": 1, "occurred_at": "2026-12-07T08:05:00Z", "concept_ids": ["kc"],
+            "method": "interactive_check", "help_level": "hinted", "item_novelty": "same",
+            "attribution_status": "single_kc_fallback", "outcome": "correct",
+        }
+        obs = _extract_observations({"events": [check]}, float("inf"), (1.0, 0.0, 0.1, 0.1), {})
+        self.assertEqual(len(obs["assisted_by_kc"]["kc"]), 1)
+        self.assertEqual(obs["independent_obs"], [])
+        prior = {**check, "ref": "prior", "occurred_at": "2026-12-06T08:00:00Z", "help_level": "independent", "method": "recall"}
+
+        def stability(events):
+            result = derive({"as_of_at": "2026-12-07T08:10:00Z", "events": events, "candidate_pool": []})
+            return result["beliefs_v2"][0]["control_state"]["s_long"]
+
+        self.assertGreater(stability([prior]), 0)
+        self.assertEqual(stability([prior, check]), stability([prior]))
 
 
 class ShadowSelfAssessmentTest(unittest.TestCase):

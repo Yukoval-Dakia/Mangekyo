@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
 import { factId, type Tick } from '@mangekyo/kernel';
+import type { AgentCheckpointStore } from '@mangekyo/executor-agent-platform';
 import { learningHostDefinitions, toolFailure } from './learning-tools.ts';
-import { executeCompanionTurn, runCompanionTurn } from './skills/companion-skill.ts';
+import { executeCompanionTurn, InteractionSuspended, runCompanionTurn } from './skills/companion-skill.ts';
 import { deps, mockChat, mockSettings, responseFrame, sseResponse, stubCompanionPorts, toolCall, watchFetch } from './test/chat.ts';
 import { createTurnWitnessLedger } from './turn-witness.ts';
 
@@ -114,4 +115,173 @@ it('MAN-287 分片到达的空回执承诺不会抢先显示', async () => {
   expect(result.message).toBe('先检查系数。' + noDraft + noMemory);
   expect(deltas.join('')).toBe(result.message);
   expect(progress.every(part => result.message.startsWith(part))).toBe(true);
+});
+
+it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提交', async () => {
+  const settings = mockSettings();
+  const slotKey = factId('28C93C39D892857746F46BACEC');
+  const slotType = 'activity.teachingFeedback';
+  const ledger = createTurnWitnessLedger({
+    slotType, proofKey: w => w.id, canonicalKey: JSON.stringify,
+    toInput: w => ({ kind: 'fact', id: factId(w.id), rev: w.rev, accessEpoch: w.epoch as Tick, mode: 'following' }),
+  });
+  ledger.trackFact(slotKey, { ref: { id: slotKey, rev: 1 }, accessEpoch: '0' as Tick });
+  let checkpoint: { id: string; payload: unknown } | undefined;
+  let resumedPayload: { pending: unknown; result: { content: string } } | undefined;
+  let completedResult: unknown;
+  const store: AgentCheckpointStore = {
+    sessionId: 's-suspend-memory',
+    async begin() {
+      if (completedResult !== undefined) return { kind: 'completed', result: completedResult };
+      if (resumedPayload) return { kind: 'resumed', payload: resumedPayload };
+      if (checkpoint) return { kind: 'suspended', id: checkpoint.id, payload: checkpoint.payload };
+      return undefined;
+    },
+    async save(ref, payload) { checkpoint = { id: ref.id, payload }; },
+    async take(ref, result) {
+      if (!checkpoint || checkpoint.id !== ref.id) return undefined;
+      resumedPayload = { pending: checkpoint.payload, result };
+      checkpoint = undefined;
+      return { kind: 'resumed', pending: resumedPayload.pending };
+    },
+    async abandon() { return false; },
+    async finish(_turn, result) { completedResult = result; resumedPayload = undefined; },
+  };
+  let savedCheckpointState: unknown;
+  const makeInteraction = (answered: boolean) => {
+    let capture: (() => unknown) | undefined;
+    return {
+      answered, store,
+      bindState(fn: () => unknown) { capture = fn; },
+      async loadState() { return savedCheckpointState; },
+      tool: {
+        name: 'ask_learner', label: '等你回答', access: 'serial' as const, journaled: false, maxCallsPerTurn: 2,
+        description: '追问', parameters: { type: 'object', properties: {} },
+        async execute() {
+          savedCheckpointState = capture?.();
+          return { kind: 'suspended' as const, interaction: { id: 'chk-1' }, checkpoint: { turnState: savedCheckpointState } };
+        },
+      },
+    };
+  };
+  const openedId = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+  const replyWithCite = `${claim}参考 [[cite:${openedId}]]。`;
+  let call = 0;
+  mockChat(() => {
+    if (call++ === 0) {
+      return [
+        toolCall('open-1', 'open_learning', { refs: [openedId] }),
+        toolCall('mgmt-1', 'read_context', { intent: 'management' }),
+        toolCall('save-page-1', 'save_page', { title: '牛顿定律' }),
+        toolCall('draft-1', draft, { kind: 'paper_returned', text: '复核错因' }),
+        toolCall('save-1', 'save_belief', {
+          category: 'directive', action: 'remember', kind: 'preference', quote_excerpt: '我喜欢先画图',
+        }),
+        toolCall('ask-1', 'ask_learner', {}),
+      ];
+    }
+    return replyWithCite;
+  });
+  const ports = stubCompanionPorts();
+  const committed: unknown[] = [];
+  let restoredCalcHandles: string[] = [];
+  const deliveredAfterResume: number[] = [];
+  const runOnce = (answered: boolean) => {
+    // 每次调用模拟跨进程重建空内存实例，验证检查点状态恢复。
+    let staged: string[] = [];
+    let workspaceWrites: { id: string; rev: number; title: string }[] = [];
+    let calcHandles: string[] = [];
+    return executeCompanionTurn({
+      slotKey, slotType, ledger, memoryTurn: slotKey, learningV1: true, settings, grants: [], mcpServers: [],
+      allowDirectiveDraft: true, interaction: makeInteraction(answered),
+      submission: {
+        caseId: 'companion', agentVersion: 2, workspaceRevision: 'w', answer,
+        sessionId: slotKey, model: settings.model, baseUrl: settings.baseUrl,
+      },
+      ridingLesson: { title: '', distanceKm: 0, movingMinutes: 0, stoppedMinutes: 0 }, averageSpeed: () => 0,
+      onProgress: async () => {}, runEffect: deps.runEffect,
+    }, {
+      ...ports,
+      assembleContext: async () => ({
+        version: 1, surface: 'copilot', privacyProfile: 'standard', digest: 'c', totalEstimatedTokens: 0,
+        omissions: [], watermark: [], staleFallbackUsed: false, blocks: [], witnesses: [],
+      }),
+      openWorkspace: () => ({
+        ...ports.openWorkspace(), publishedFormalArtifact: () => false,
+        writes: () => [...workspaceWrites],
+        snapshot: () => (workspaceWrites.length ? { writes: [...workspaceWrites] } : undefined),
+        restore: state => {
+          const items = (state as { writes?: { id: string; rev: number; title: string }[] } | undefined)?.writes;
+          if (Array.isArray(items)) workspaceWrites = [...items];
+        },
+        basis: () => [{ id: slotKey, rev: 1, epoch: '0', type: 'activity.studyTurn', mode: 'following' as const }],
+      }),
+      openTurnMemory: () => ({
+        execute: async () => '{}', onDelivered: () => {},
+        hasPending: () => staged.length > 0, used: () => staged.length > 0,
+        snapshot: () => ({ staged: [...staged] }),
+        restore: state => {
+          const items = (state as { staged?: string[] } | undefined)?.staged;
+          if (Array.isArray(items)) staged = [...items];
+        },
+        commit: async () => {
+          committed.push(...staged);
+          return staged.map(id => ({ id, rev: 1, title: '偏好' }));
+        },
+      }),
+      openLearningTools: () => ({
+        definitions: learningHostDefinitions(true, ['tutoring', 'management']),
+        onDelivered: range => {
+          if (answered) deliveredAfterResume.push(range.step);
+        },
+        execute: async name => {
+          if (name === 'open_learning') return { ok: true, data: { id: openedId, title: '受力分析笔记' } };
+          if (name === 'read_context') return { ok: true, data: { claims: [{ id: 'claim-1', text: '旧偏好' }] } };
+          if (name === 'save_page') {
+            workspaceWrites.push({ id: 'page-before-suspend', rev: 1, title: '牛顿定律' });
+            calcHandles.push('@calc_chart_1');
+            return { ok: true, data: { status: 'saved', id: 'page-before-suspend' } };
+          }
+          expect(name).toBe('save_belief');
+          staged.push('mem-before-suspend');
+          return { ok: true, data: { status: 'pending' } };
+        },
+        snapshot: () => (calcHandles.length ? { calcHandles: [...calcHandles] } : undefined),
+        restore: state => {
+          const items = (state as { calcHandles?: string[] } | undefined)?.calcHandles;
+          if (Array.isArray(items)) {
+            calcHandles = [...items];
+            restoredCalcHandles = [...items];
+          }
+        },
+        writeKeys: () => [], preparePython: async () => ({ ok: true, values: [] }),
+        authorizeHandles: async () => ({ ok: true }), writes: () => [...workspaceWrites],
+      }),
+    });
+  };
+  await expect(runOnce(false)).rejects.toBeInstanceOf(InteractionSuspended);
+  expect(committed).toEqual([]);
+  const begin = await store.begin({ agentId: 'companion', turnId: slotKey });
+  expect(begin?.kind).toBe('suspended');
+  if (begin?.kind !== 'suspended') throw new Error('expected suspended');
+  await store.take({ agentId: 'companion', turnId: slotKey, sessionId: store.sessionId, id: begin.id }, {
+    content: JSON.stringify({ ok: true, skipped: false }),
+  });
+  const feedback = await runOnce(true);
+  expect(committed).toEqual(['mem-before-suspend']);
+  expect(restoredCalcHandles).toEqual(['@calc_chart_1']);
+  expect(deliveredAfterResume).toHaveLength(1);
+  expect(feedback.message).toBe(replyWithCite);
+  expect(feedback.standingDirectiveDraft).toMatchObject({ match: { kind: 'paper_returned' } });
+  expect(feedback.writes).toEqual([
+    { id: 'page-before-suspend', rev: 1, title: '牛顿定律' },
+    { id: 'mem-before-suspend', rev: 1, title: '偏好' },
+  ]);
+  // 若完成检查点已写但提交前崩溃，重试重放 completed 结果时同样应恢复待提交状态。
+  const replayed = await runOnce(true);
+  expect(replayed.standingDirectiveDraft).toMatchObject({ match: { kind: 'paper_returned' } });
+  expect(replayed.writes).toEqual([
+    { id: 'page-before-suspend', rev: 1, title: '牛顿定律' },
+    { id: 'mem-before-suspend', rev: 1, title: '偏好' },
+  ]);
 });

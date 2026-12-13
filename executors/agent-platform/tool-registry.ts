@@ -33,6 +33,7 @@ export type ToolSuspension = {
 export type ToolSpec<TArgs = Record<string, unknown>> = {
   readonly name: string; readonly description: string; readonly parameters: Record<string, unknown>;
   readonly access: 'read' | 'serial' | ((args: TArgs) => ToolAccess); readonly label: string;
+  readonly maxCallsPerTurn?: number;
   readonly discoverable?: boolean; readonly journaled?: boolean; readonly validateArgs?: boolean;
   readonly summarizeArgs?: (args: TArgs) => string | undefined;
   readonly summarizeResult?: (args: TArgs, output: string) => string | undefined;

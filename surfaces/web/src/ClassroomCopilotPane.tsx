@@ -1,5 +1,7 @@
+import { useAbandonInteraction } from './use-abandon-interaction';
 import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './shell/dialogue-pacing';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Interaction } from './presentation/mkx/Interaction';
 import { api, sessionEvents, sessionPath, type Session, type SessionEvent, type Turn } from './api';
 import { chatClassroom, type Classroom, type HandoutBlock } from './classroom-contract';
 import { Dictation } from './classroom-voice';
@@ -7,7 +9,7 @@ import type { useConversation } from './conversation';
 import type { ApplySnapshot } from './presentation/TurnArtifact';
 import { EMPTY_MOUNTS, PendingThreadTurn, ThreadTurn } from './shell/CompanionThreadParts';
 import type { SpoilerShieldState } from './shell/desk-lens-events';
-import { SkipProbe, SpoilerShieldBanner } from './shell/DeskLens';
+import { SpoilerShieldBanner } from './shell/DeskLens';
 import {
   applyDeltaChunk, parseActivityEvent, parseDeltaEvent, progressDeltaState, reconcileProgressText, upsertToolStep,
   type DeltaState, type LiveToolStep,
@@ -72,6 +74,7 @@ export function ClassroomCopilotPane({
   const [live, setLive] = useState<CopilotLive>(EMPTY_LIVE);
   const [input, setInput] = useState('');
   const pacing = useLeaveSpaceGate(`${room.id}/${focusedBlock?.id ?? ''}`, Boolean(input.trim()));
+  const [prompt, setPrompt] = useState<SessionEvent['prompt']>();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -113,9 +116,18 @@ export function ClassroomCopilotPane({
           const turnId = update?.session.currentTurnId;
           return update && turnId && !lifecycle.isRetired(turnId) ? { update, turnId } : undefined;
         };
+        listen('interaction_prompt', ev => {
+          const hit = readTurnUpdate(ev.data);
+          if (hit && activeTurnRef.current === hit.turnId) {
+            deltaState = undefined;
+            setLive(prev => (prev.text ? { ...prev, text: '' } : prev));
+            setPrompt(hit.update.prompt);
+          }
+        });
         listen('progress', ev => {
           const hit = readTurnUpdate(ev.data);
           if (!hit || hit.update.session.status !== 'pending') return;
+          setPrompt(undefined);
           const { update, turnId } = hit;
           const reset = activeTurnRef.current !== turnId;
           if (reset) {
@@ -148,6 +160,7 @@ export function ClassroomCopilotPane({
         listen('complete', ev => {
           const hit = readTurnUpdate(ev.data);
           if (!hit) return;
+          setPrompt(undefined);
           const wasActive = activeTurnRef.current === hit.turnId;
           lifecycle.retire(hit.turnId);
           if (wasActive) activeTurnRef.current = undefined;
@@ -159,6 +172,7 @@ export function ClassroomCopilotPane({
           }
         });
         listen('session-error', () => {
+          setPrompt(undefined);
           lifecycle.terminate();
           deltaState = undefined;
           setLive(prev => ({ ...prev, text: '', notice: '', steps: [] }));
@@ -176,6 +190,8 @@ export function ClassroomCopilotPane({
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' });
   }, [turns.length, live.text, live.user]);
 
+  useAbandonInteraction(archived ? null : room.sessionId, prompt ? activeTurnRef.current : undefined);
+
   const submitMessage = useCallback(async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || sending || archived) return;
@@ -184,6 +200,7 @@ export function ClassroomCopilotPane({
     setLive({ text: '', steps: [], notice: PHASE_LABELS.queued, user: trimmed });
     try {
       const res = await chatClassroom(room.id, trimmed, focusedBlock?.id, pacing.metadata());
+      setPrompt(undefined);
       pacing.reset();
       activeTurnRef.current = res.turnId;
       setInput('');
@@ -242,8 +259,6 @@ export function ClassroomCopilotPane({
             <ol className="drawer-thread">
               {chatTurns.map((turn, idx) => (
                 <ThreadTurn key={turn.turnId ?? idx} variant="drawer" turn={turn} sessionId={room.sessionId}
-                  footer={turn.epistemicProbe && idx === chatTurns.length - 1 && !hasPending && !input && !sending && !archived &&
-                    <SkipProbe onSkip={text => void submitMessage(text)} />}
                   mounts={EMPTY_MOUNTS} applySnapshot={NOOP_SNAPSHOT} reload={reloadTurns} />
               ))}
               {hasPending && (
@@ -253,6 +268,8 @@ export function ClassroomCopilotPane({
             </ol>
           )}
         </div>
+        {prompt && !archived && <Interaction key={prompt.checkId} prompt={prompt}
+          onDone={() => setPrompt(prev => prev === prompt ? undefined : prev)} />}
         {error && <Banner tone="danger">{error}</Banner>}
         {!archived && (
           <form className="classroom-copilot-form" onSubmit={(e: FormEvent) => {

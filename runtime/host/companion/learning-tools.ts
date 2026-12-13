@@ -411,5 +411,23 @@ export function openLearningTools(options: {
         ? { ok: true }
         : toolFailure('access_revoked', '结果句柄的依据已不再获准。', learningToolFallback('open_tool_result')),
     writes: workspace.writes,
+    snapshot() {
+      if (!calcArtifacts.size && !pages.size) return undefined;
+      return { calcArtifacts: [...calcArtifacts.entries()], pages: [...pages.entries()] };
+    },
+    restore(saved: unknown) {
+      if (!saved || typeof saved !== 'object') return;
+      const state = saved as { calcArtifacts?: unknown; pages?: unknown };
+      if (Array.isArray(state.calcArtifacts)) {
+        for (const entry of state.calcArtifacts) {
+          if (Array.isArray(entry) && typeof entry[0] === 'string') calcArtifacts.set(entry[0], entry[1] as PersistedCalcArtifact);
+        }
+      }
+      if (Array.isArray(state.pages)) {
+        for (const entry of state.pages) {
+          if (Array.isArray(entry) && typeof entry[0] === 'string') pages.set(entry[0], entry[1] as RegionPage);
+        }
+      }
+    },
   };
 }

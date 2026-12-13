@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import pg from 'pg';
 import { expect, vi } from 'vitest';
+import { factId } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl } from '../../../../kernel/test/learner-database.ts';
 import { requestWork } from '../../../../kernel/src/work/index.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
@@ -63,4 +64,14 @@ studioPgTest('scopes stream progress writes and preserves the revision on duplic
   const replying = () => publishTurnProgress(db, work, turn, turn, { phase: 'replying', message: '收到' }, validate);
   await replying(); await replying();
   expect(await read()).toEqual([{ learner_id: studioLearner, phase: 'replying', message: '收到', revision: 2 }]);
+  const updatedManifest = async () => ({
+    version: 1 as const, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+    inputs: [{ kind: 'fact' as const, id: factId(turn), rev: 1, accessEpoch: tick, mode: 'following' as const }],
+  });
+  await publishTurnProgress(db, work, turn, turn, { phase: 'replying', message: '收到' }, updatedManifest, { force: true });
+  const forced = (await db.query<{ revision: number; manifest: { inputs: unknown[] } }>(
+    'SELECT revision, manifest FROM studio_turn_stream WHERE turn_id=$1', [turn],
+  )).rows[0];
+  expect(forced?.revision).toBe(3);
+  expect(forced?.manifest.inputs).toHaveLength(1);
 });

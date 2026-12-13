@@ -81,12 +81,15 @@ export async function publishTurnStreamProgress(
   sessionId: string,
   progress: { phase: string; message?: string },
   validate: (tx: ReadTransaction) => Promise<Manifest>,
+  options?: { force?: boolean },
 ): Promise<void> {
   await createLearnerHost(db, learner).lockedTx(async tx => {
     if ((await readReadyWork(tx, ref))?.slotKey !== turnId) return;
     const message = progress.phase === 'replying' ? (progress.message ?? '') : '';
     const serialized = JSON.stringify(await validate(tx));
-    const written = await upsertTurnStreamState(tx, { turnId, phase: progress.phase, message, manifestJson: serialized });
+    const written = await upsertTurnStreamState(tx, {
+      turnId, phase: progress.phase, message, manifestJson: serialized, ...(options?.force ? { force: true } : {}),
+    });
     if (written) await notifyTurnStreamSession(tx, sessionId, tx.learner);
   });
 }

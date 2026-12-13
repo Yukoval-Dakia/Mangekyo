@@ -117,11 +117,12 @@ export async function readTurnStreamEvents(
     WHERE learner_id=$1${byTurn ? ' AND turn_id=$2' : ''}`, byTurn ? [learner, opts.turnId!] : [learner]);
 }
 export const upsertTurnStreamState = async (
-  tx: DbTransaction, input: Readonly<{ turnId: string; phase: string; message: string; manifestJson: string }>,
+  tx: DbTransaction,
+  input: Readonly<{ turnId: string; phase: string; message: string; manifestJson: string; force?: boolean }>,
 ) => (await updateOrInsert(
   tx, () => tx.query(`UPDATE studio_turn_stream SET phase=$3, message=$4, manifest=$5, revision=revision+1
-    WHERE learner_id=$1 AND turn_id=$2 AND (phase, message) IS DISTINCT FROM ($3, $4)`,
-  [tx.learner, input.turnId, input.phase, input.message, input.manifestJson]),
+    WHERE learner_id=$1 AND turn_id=$2 AND ($6::boolean OR (phase, message) IS DISTINCT FROM ($3, $4))`,
+  [tx.learner, input.turnId, input.phase, input.message, input.manifestJson, input.force === true]),
   'studio_turn_stream',
   { learner_id: tx.learner, turn_id: input.turnId, phase: input.phase, message: input.message, manifest: input.manifestJson },
   ['learner_id', 'turn_id'],

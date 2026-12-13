@@ -108,7 +108,7 @@ function softPoint(fact: FactSnapshot, basis: GatewayWitness[], held: ReadonlySe
 
 export async function openStudioRetrieval(
   tx: ReadTransaction, anchors: readonly string[], recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride,
-  now = new Date(), heldTargets?: ReadonlySet<string>, scene?: 'workspace_search',
+  now = new Date(), heldTargets?: ReadonlySet<string>, scene?: 'workspace_search', ownTurn?: string,
 ) {
   const access = resolveAccess(tx, recipient);
   const held = heldTargets ?? await listMemoryHolds(tx);
@@ -173,6 +173,24 @@ export async function openStudioRetrieval(
     };
   }
   async function openSignal(fact: FactSnapshot, basis: GatewayWitness[], concept?: string): Promise<SoftSignal | undefined> {
+    if (fact.type === 'activity.interactiveCheck') {
+      const data = record(fact);
+      if (typeof data.turnId !== 'string' || data.outcome === 'skipped' || (ownTurn && data.turnId === ownTurn)) return;
+      const turn = await open(data.turnId);
+      if (!turn || turn.type !== 'activity.studyTurn' || record(turn).turnOnly) return;
+      if (typeof data.sessionId === 'string' && held.has(data.sessionId)) return;
+      basis.push(witness(turn));
+      if (!Array.isArray(data.conceptIds)) return;
+      for (const id of data.conceptIds) {
+        const node = await openNode(id);
+        if (!node?.concept) return;
+        basis.push(...node.witnesses);
+      }
+      return {
+        topic: 'context', state: 'context', text: short(data.promptSummary, 160),
+        why: '来自即时追问，可结合当时的回答复盘。', pedagogy: 0.4,
+      };
+    }
     if (fact.type === memoryAssertionType) return openAssertion(fact, basis, concept);
     if (fact.type === mistakeCrystalType) return openCrystal(fact, basis);
     if (['learner.studyMark', 'activity.workbookAttempt'].includes(fact.type)) return openActivitySignal(fact, access, basis);
@@ -221,9 +239,9 @@ export async function openStudioRetrieval(
 
 export async function retrieveStudioContext(
   tx: ReadTransaction, input: RetrievalInput, recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride, driver: Driver,
-  hard?: readonly HardStudyPoint[], now = new Date(), heldTargets?: ReadonlySet<string>,
+  hard?: readonly HardStudyPoint[], now = new Date(), heldTargets?: ReadonlySet<string>, ownTurn?: string,
 ) {
-  const ports = await openStudioRetrieval(tx, input.anchors, recipient, now, heldTargets);
+  const ports = await openStudioRetrieval(tx, input.anchors, recipient, now, heldTargets, undefined, ownTurn);
   let packet: RecallPacket | undefined;
   let graph = { nodeCount: 0, edgeCount: 0, capped: false };
   const result = await retrieveStudyContext(

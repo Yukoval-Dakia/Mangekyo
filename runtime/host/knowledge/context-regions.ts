@@ -400,7 +400,7 @@ export async function collectRecallRegions(
   const omissions: { cause: string; count: number }[] = [...dropped].map(([cause, count]) => ({ cause, count }));
   if (!wantsKeypoints) return { results, omissions, inventoryNotice: inventory?.notice };
   const { keypoints, graph, witnesses, bytes, expiresAt, packet } = await retrieveStudioContext(
-    tx, keypointRequest(options, automatic), canRecall, recallStudy, hard, new Date(at), held,
+    tx, keypointRequest(options, automatic), canRecall, recallStudy, hard, new Date(at), held, ownTurn,
   );
   omissions.push(...(packet?.omissions ?? []).map(({ cause, count, reason }) => ({ cause: reason ?? cause, count })));
   const hardCount = keypoints.filter(p => p.lane === 'hard').length;

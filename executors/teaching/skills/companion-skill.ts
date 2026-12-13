@@ -4,7 +4,7 @@ import {
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
   AgentBudgets, extractJsonObject, globalTurnSteeringRegistry, runAgent, ToolRegistry,
-  type AgentSpec, type AgentTurnMessage,
+  type AgentRunOptions, type AgentSpec, type AgentTurnMessage,
 } from '@mangekyo/executor-agent-platform';
 import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
@@ -109,6 +109,8 @@ function purePresentationWorkspace<TWitness extends TurnWorkspaceWitness, TWrite
   };
 }
 
+export class InteractionSuspended extends Error {}
+
 export async function runCompanionAgent(
   initial: AgentTurnMessage[],
   options: StudyAgentOptions & { discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; probeOnly?: true; useMkx?: boolean },
@@ -118,9 +120,11 @@ export async function runCompanionAgent(
   try {
     const workspace = options.tools?.workspace;
     const previews = new Map<string, string>();
-    const deliveries = new Map<string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]>();
-    const allowedCitationIds = new Set<string>();
-    const receipts = { draft: false, memory: false };
+    const deliveries = new Map<string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]>(
+      options.initialDeliveries ?? [],
+    );
+    const allowedCitationIds = new Set<string>(options.initialCitations ?? []);
+    const receipts = { draft: Boolean(options.initialReceipts?.draft), memory: Boolean(options.initialReceipts?.memory) };
     if (streamReply) {
       for (const { witness } of companionRecallCitations(options.assembledContext, options.turnId)) allowedCitationIds.add(witness.id);
     }
@@ -156,14 +160,16 @@ export async function runCompanionAgent(
         if (delivery) deliveries.set(callId, delivery);
       },
     });
-    const { specs, residentHints } = built;
+    const { residentHints } = built;
+    const specs = options.interaction ? [...built.specs, options.interaction.tool] : built.specs;
     const skills = built.skills ?? options.skillRegistry;
-    // Preserve the advertised tool schemas and cache key, but never execute a tool for a micro-check.
+    // Preserve the advertised tool schemas and cache key, but only permit the learner prompt during a micro-check.
     const registry = new ToolRegistry({
       synonyms: companionSynonyms,
-      specs: options.probeOnly ? [...specs, ...skills?.createTools() ?? []].map(spec => ({
-        ...spec, execute: async () => ({ isError: true, content: '只需一句话，不使用工具。', summary: '未调用工具' }),
-      })) : specs,
+      specs: options.probeOnly ? [...specs, ...skills?.createTools() ?? []].map(spec => {
+        if (spec === options.interaction?.tool) return spec;
+        return { ...spec, execute: async () => ({ isError: true, content: '只需一句话，不使用工具。', summary: '未调用工具' }) };
+      }) : specs,
       toolSurface: {
         kind: specs.some(spec => spec.discoverable) ? 'progressive' : 'resident',
         archive: Boolean(options.tools || options.learningTools),
@@ -172,6 +178,12 @@ export async function runCompanionAgent(
       ...(residentHints ? { residentHints, maxEmptyFindTools: 2 } : {}),
     });
     const mountGuard = createMountGuard(registry, options.useMkx);
+    for (const id of options.initialMounted ?? []) mountGuard.mounted.add(id);
+    options.bindAgentState?.(() => ({
+      citations: [...allowedCitationIds],
+      mounted: [...mountGuard.mounted],
+      deliveries: [...deliveries],
+    }));
     const cleanReply = (text: string) => {
       // JIT, read results and write receipts can independently reintroduce the current turn.
       if (options.turnId) allowedCitationIds.delete(options.turnId);
@@ -183,7 +195,10 @@ export async function runCompanionAgent(
     const confirmDelivery = options.learningTools?.onDelivered ?? options.onMemoryDelivered;
     const spec: AgentSpec<
       AgentTurnMessage[],
-      { message: string; reportedModel?: string; usage?: CompletionUsage; trace?: string[]; completion?: 'receipts_only' }
+      {
+        message: string; reportedModel?: string; usage?: CompletionUsage; trace?: string[];
+        completion?: 'receipts_only'; savedTurnState?: unknown;
+      }
     > = {
       id: 'companion',
       ...(skills && !options.probeOnly ? { skills } : {}),
@@ -218,7 +233,12 @@ export async function runCompanionAgent(
         const writes = options.learningTools?.writes() ?? workspace?.writes();
         for (const w of writes ?? []) collectAllowedCitationIds(w.id, allowedCitationIds);
         const msg = state.lastText ? cleanReply(state.lastText).trim() : '';
-        const meta = { ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}), ...(lastUsage ? { usage: lastUsage } : {}) };
+        const savedTurnState = options.captureTurnState?.();
+        const meta = {
+          ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}),
+          ...(lastUsage ? { usage: lastUsage } : {}),
+          ...(savedTurnState !== undefined ? { savedTurnState } : {}),
+        };
         if (!msg && writes?.length)
           return {
             message: '已为你完成这次保存。之后可以在「我」页面随时查看、修改或撤回。',
@@ -236,49 +256,54 @@ export async function runCompanionAgent(
       if (streamReply && options.onActivity) return options.onActivity(a);
     };
     const previewState = new Map<string, { lastAt: number; lastSig: string }>();
-    return (
-      await runAgent(spec, messages, {
-        provider: options.provider,
-        ...(options.signal ? { signal: options.signal } : {}),
-        ...(options.turnId ? { turnId: options.turnId, steeringRegistry: globalTurnSteeringRegistry } : {}),
-        effectLedger: ledgerFromRunEffect(
-          options.runEffect,
-          { jitContext: Boolean(options.jitContext), learningMemory: Boolean(options.learningMemory) },
-          u => {
-            lastUsage = u;
-          },
-        ),
-        requireDispatch: Boolean(options.jitContext),
-        legacyReadOrder: !options.learningTools,
-        ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
-        useRecoveryGuard: Boolean(options.learningTools),
-        sink: {
-          ...forwardProgress(options.onProgress),
-          ...(streamReply && options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
-          onThinking: delta => emit({ kind: 'thinking', delta }),
-          onToolStart: info => emit({ kind: 'tool', step: { ...info, status: 'running' } }),
-          onToolCallDelta: info => {
-            if (!streamReply || !options.onActivity || info.name !== 'mount_artifact' || mountGuard.exhausted()) return;
-            const now = Date.now();
-            const prev = previewState.get(info.id);
-            if (prev && now - prev.lastAt < PREVIEW_THROTTLE_MS) return;
-            const preview = extractStreamingArtifactPreview(info.arguments);
-            if (!preview) return;
-            const bounded = compactStreamingPreview(preview);
-            const sig = JSON.stringify(bounded);
-            if (prev?.lastSig === sig) return;
-            previewState.set(info.id, { lastAt: now, lastSig: sig });
-            return emit({ kind: 'artifact_preview', id: info.id, view: bounded });
-          },
-          onToolEnd: info => {
-            if (info.status === 'done' && info.name === 'propose_standing_directive') receipts.draft = true;
-            if (info.status === 'done' && info.name === 'save_belief') receipts.memory = true;
-            return emit({ kind: 'tool', step: info });
-          },
+    const runOptions: AgentRunOptions = {
+      provider: options.provider,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.turnId ? { turnId: options.turnId, steeringRegistry: globalTurnSteeringRegistry } : {}),
+      effectLedger: ledgerFromRunEffect(
+        options.runEffect,
+        { jitContext: Boolean(options.jitContext), learningMemory: Boolean(options.learningMemory) },
+        u => {
+          lastUsage = u;
         },
-      })
-    ).output;
+      ),
+      requireDispatch: Boolean(options.jitContext),
+      legacyReadOrder: !options.learningTools,
+      ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
+      useRecoveryGuard: Boolean(options.learningTools),
+      sink: {
+        ...forwardProgress(options.onProgress),
+        ...(streamReply && options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
+        onThinking: delta => emit({ kind: 'thinking', delta }),
+        onToolStart: info => emit({ kind: 'tool', step: { ...info, status: 'running' } }),
+        onToolCallDelta: info => {
+          if (!streamReply || !options.onActivity || info.name !== 'mount_artifact' || mountGuard.exhausted()) return;
+          const now = Date.now();
+          const prev = previewState.get(info.id);
+          if (prev && now - prev.lastAt < PREVIEW_THROTTLE_MS) return;
+          const preview = extractStreamingArtifactPreview(info.arguments);
+          if (!preview) return;
+          const bounded = compactStreamingPreview(preview);
+          const sig = JSON.stringify(bounded);
+          if (prev?.lastSig === sig) return;
+          previewState.set(info.id, { lastAt: now, lastSig: sig });
+          return emit({ kind: 'artifact_preview', id: info.id, view: bounded });
+        },
+        onToolEnd: info => {
+          if (info.status === 'done' && info.name === 'propose_standing_directive') receipts.draft = true;
+          if (info.status === 'done' && info.name === 'save_belief') receipts.memory = true;
+          return emit({ kind: 'tool', step: info });
+        },
+      },
+    };
+    if (!options.interaction) return (await runAgent(spec, messages, runOptions)).output;
+    const outcome = await runAgent(spec, messages, {
+      ...runOptions, checkpointStore: options.interaction.store, maxSuspensions: 2,
+    });
+    if (outcome.kind === 'suspended') throw new InteractionSuspended();
+    return outcome.result.output;
   } catch (error) {
+    if (error instanceof InteractionSuspended) throw error;
     throw mapAgentErrorToTeachingError(error);
   } finally {
     await connections.close();
@@ -302,6 +327,7 @@ export async function runCompanionTurn(
   hintRung?: HintRung;
   epistemicProbe?: true;
   epistemicOutcome?: ProbeOutcome;
+  savedTurnState?: unknown;
 }> {
   if (typeof question !== 'string' || !question.trim() || question.length > 4000)
     throw new TeachingError('invalid_input', '请输入有效的学习问题。');
@@ -378,6 +404,7 @@ export async function executeCompanionTurn<
     slotKey: string;
     slotType: string;
     submission: TTurn;
+    interaction?: StudyAgentOptions['interaction'];
     learningV1: boolean;
     mkxCanary?: boolean;
     allowDirectiveDraft?: boolean;
@@ -581,23 +608,93 @@ export async function executeCompanionTurn<
         },
       })
     : undefined;
+  let standingDirectiveDraft: StandingDirectiveDraft | undefined;
+  let restoredCitations: string[] = [];
+  let restoredMounted: string[] = [];
+  type SavedDelivery = readonly [string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]];
+  let restoredDeliveries: SavedDelivery[] = [];
+  let readAgentState: (() => {
+    readonly citations: readonly string[];
+    readonly mounted: readonly string[];
+    readonly deliveries: readonly SavedDelivery[];
+  }) | undefined;
+  type SuspendedTurnState = {
+    readonly memory?: unknown;
+    readonly directive?: StandingDirectiveDraft;
+    readonly workspace?: unknown;
+    readonly learningTools?: unknown;
+    readonly citations?: readonly string[];
+    readonly mounted?: readonly string[];
+    readonly deliveries?: readonly SavedDelivery[];
+  };
+  const interaction = !teachingCraft?.sealedAssessment && !teachingCraft?.carePaused ? params.interaction : undefined;
+  const applyTurnState = (saved: unknown) => {
+    if (!saved || typeof saved !== 'object') return;
+    const {
+      memory, directive, workspace: savedWorkspace, learningTools: savedTools, citations, mounted, deliveries,
+    } = saved as SuspendedTurnState;
+    if (memory !== undefined) turnMemory?.restore?.(memory);
+    if (directive) standingDirectiveDraft = directive;
+    if (savedWorkspace !== undefined) workspace?.restore?.(savedWorkspace);
+    if (savedTools !== undefined) toolsV1?.restore?.(savedTools);
+    if (Array.isArray(citations)) restoredCitations = citations.filter((id): id is string => typeof id === 'string');
+    if (Array.isArray(mounted)) restoredMounted = mounted.filter((id): id is string => typeof id === 'string');
+    if (Array.isArray(deliveries)) {
+      restoredDeliveries = deliveries.filter((entry): entry is SavedDelivery =>
+        Array.isArray(entry) && typeof entry[0] === 'string' && Boolean(entry[1]) && typeof entry[1] === 'object');
+    }
+  };
+  const captureTurnState = (): SuspendedTurnState | undefined => {
+    const memory = turnMemory?.used() ? turnMemory.snapshot?.() : undefined;
+    const savedWorkspace = workspace?.snapshot?.();
+    const savedTools = toolsV1?.snapshot?.();
+    const agent = readAgentState?.();
+    const citations = agent?.citations.length ? agent.citations : restoredCitations.length ? restoredCitations : undefined;
+    const mounted = agent?.mounted.length ? agent.mounted : restoredMounted.length ? restoredMounted : undefined;
+    const deliveries = agent?.deliveries.length ? agent.deliveries : restoredDeliveries.length ? restoredDeliveries : undefined;
+    if (
+      memory === undefined && !standingDirectiveDraft && savedWorkspace === undefined &&
+      savedTools === undefined && !citations && !mounted && !deliveries
+    ) return undefined;
+    return {
+      ...(memory !== undefined && { memory }),
+      ...(standingDirectiveDraft && { directive: standingDirectiveDraft }),
+      ...(savedWorkspace !== undefined && { workspace: savedWorkspace }),
+      ...(savedTools !== undefined && { learningTools: savedTools }),
+      ...(citations && { citations }),
+      ...(mounted && { mounted }),
+      ...(deliveries && { deliveries }),
+    };
+  };
+  if (interaction) {
+    applyTurnState(await interaction.loadState?.());
+    interaction.bindState?.(captureTurnState);
+  }
   const publishedFormalArtifact = workspace?.publishedFormalArtifact();
   const suppressDelta = Boolean(
     (classroom && classroom.mode !== 'advance' && classroom.mode !== 'chat') ||
       publishedFormalArtifact ||
       turnMemory?.hasPending(),
   );
-  let standingDirectiveDraft: StandingDirectiveDraft | undefined;
   const canOffer = params.allowDirectiveDraft && !submission.turnOnly &&
     submission.caseId === 'companion' && !classroom && !teachCompanion && attachment?.mode !== 'prepare' &&
     submission.attachment?.mode !== 'prepare' && !teachingCraft?.carePaused && !teachingCraft?.sealedAssessment &&
     !teachingCraft?.hasActiveRefusal && Boolean(submission.agentVersion);
-  const result = await runCompanionTurn(
+  const { savedTurnState, ...result } = await runCompanionTurn(
     answer,
     history.messages,
     material,
     {
       turnId: slotKey,
+      interaction,
+      ...(interaction && {
+        captureTurnState,
+        initialReceipts: { draft: Boolean(standingDirectiveDraft), memory: Boolean(turnMemory?.hasPending()) },
+        initialCitations: restoredCitations,
+        initialMounted: restoredMounted,
+        initialDeliveries: restoredDeliveries,
+        bindAgentState: fn => { readAgentState = fn; },
+      }),
       hintHistory: history.hintHistory,
       mkxCanary: submission.caseId === 'companion' && !classroom && !publishedFormalArtifact &&
         attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&
@@ -651,6 +748,7 @@ export async function executeCompanionTurn<
     isPrepareTurn,
     pref?.text,
   );
+  if (savedTurnState !== undefined) applyTurnState(savedTurnState);
   const generated = parseClassroomTurnReply(classroom?.mode, result.message, ports.parseClassroomReply);
   const memoryWrites =
     (await turnMemory?.commit().catch(err => {

@@ -1,0 +1,56 @@
+import { expect, it } from 'vitest';
+import { stableId, type FactSnapshot } from '@mangekyo/kernel';
+import { evaluateResponse, interactiveCheck, interactiveEvents, parseLearnerPrompt } from './views/interactive-check.ts';
+
+const slot = { slotId: 'x', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] };
+const answer = (value: string) => [{ slotId: 'x', path: '', value: { kind: 'text', value } }];
+const prompt = {
+  fallback: '二加二等于几？', intent: 'micro_check', slots: [slot],
+  promptMkx: '<InputSlot bindSlot="x" inputKind="text" placeholder="二加二等于几？"/>',
+  check: { evaluator: 'discrete', criteria: answer('四') },
+};
+const concept = stableId('concept', 'addition');
+const checkId = stableId('interactive', 'addition');
+const check = {
+  checkId, turnId: stableId('turn', 'addition'), promptSummary: prompt.fallback, intent: prompt.intent,
+  response: { answers: answer('四') }, conceptIds: [concept], occurredAt: '2026-12-07T08:00:00Z', outcome: 'correct',
+};
+function events(changes: object) {
+  const value = interactiveCheck({ ...check, ...changes });
+  return interactiveEvents({ value, ref: { id: checkId, rev: 1 } } as unknown as FactSnapshot);
+}
+
+it('默认有辅助，信心自评、无判分和跳过不进入认知观测', () => {
+  expect(events({})).toMatchObject([{
+    method: 'interactive_check', concept_ids: [concept], help_level: 'hinted', attribution_status: 'single_kc_fallback',
+  }]);
+  expect(events({ intent: 'self_check' })).toEqual([]);
+  expect(events({ outcome: 'unknown' })).toEqual([]);
+  expect(events({ outcome: 'skipped', response: { skipped: true } })).toEqual([]);
+  expect(() => events({ evidenceTier: 'independent_witnessed' })).toThrow();
+  expect(events({ intent: 'diagnose', evidenceTier: 'independent_witnessed' })[0]?.help_level).toBe('independent');
+});
+
+it('限制字节、槽位、知识点、泄题与外链，不能声明无法填写的字段或指定证据层级', () => {
+  for (const prefix of ['追'.repeat(2731), '<Submit/>', 'https://example.com', '答案：四']) {
+    expect(() => parseLearnerPrompt({ ...prompt, promptMkx: prefix + prompt.promptMkx }), prefix).toThrow();
+  }
+  const extra = Array.from({ length: 4 }, (_, i) => ({ ...slot, slotId: 's' + i }));
+  for (const changes of [
+    { conceptIds: [...extra.map(s => stableId('concept', s.slotId)), concept] },
+    { slots: [slot, ...extra] }, { slots: [slot, extra[0]] }, { evidenceTier: 'independent_witnessed' },
+    { fallback: '<Submit/>' }, { fallback: 'https://example.com' },
+  ]) expect(() => parseLearnerPrompt({ ...prompt, ...changes })).toThrow();
+});
+
+it('作答必须完全匹配槽位，禁止越权跳过，快速核验未命中只返回未知', () => {
+  const required = parseLearnerPrompt({ ...prompt, skippable: false });
+  for (const input of [{ skipped: true }, { answers: [] }, { answers: answer('四'), evidenceTier: 'independent_witnessed' },
+    { answers: [{ ...answer('四')[0], slotId: 'y' }] }, { answers: [...answer('四'), ...answer('五')] }]) {
+    expect(() => evaluateResponse(required, input)).toThrow();
+  }
+  expect(evaluateResponse(required, { answers: answer('五') }).outcome).toBe('incorrect');
+  const fast = parseLearnerPrompt({ ...prompt, check: { ...prompt.check, evaluator: 'fast_pass' } });
+  expect(evaluateResponse(fast, { answers: answer('四') }).outcome).toBe('correct');
+  expect(evaluateResponse(fast, { answers: answer('五') }).outcome).toBe('unknown');
+});

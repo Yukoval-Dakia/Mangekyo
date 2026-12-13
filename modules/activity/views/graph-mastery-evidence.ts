@@ -150,7 +150,9 @@ export function mapGraphConceptMastery(view: GraphConceptMasteryView, attempts: 
       baseStatus, latestIndependentAt: node.lastEvidenceAt, hasActiveMisconception: hasMisconception,
       corrections: conceptCorrections, asOfMs: Number.isFinite(asOfMs) ? asOfMs : Date.now(),
     });
-    const baseRefs = node.recentEvidenceRefs.map(ref => ({ id: ref.id, rev: ref.rev, type: types.get(`${ref.id}:${ref.rev}`) ?? posttestSubmissionType }));
+    const baseRefs = node.recentEvidenceRefs.map(ref => ({
+      id: ref.id, rev: ref.rev, type: types.get(`${ref.id}:${ref.rev}`) ?? ref.type ?? posttestSubmissionType,
+    }));
     const corrRefs = baseStatus === 'unknown' ? [] : conceptCorrections.map(c => c.submission);
     const seen = new Map([...baseRefs, ...corrRefs].map(r => [`${r.id}:${r.rev}:${r.type}`, r] as const));
     return [node.conceptId as FactId, {
