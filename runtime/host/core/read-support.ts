@@ -9,6 +9,23 @@ export const purposeAllows = grantsPurpose;
 export const factReader = (tx: k.ReadTransaction, use: string, maySend?: (fact: k.FactSnapshot) => boolean): FactReader =>
   maySend ? k.createAuthorizedFactReader(tx, use, maySend) : k.createCommandReadContext(tx, use);
 
+export function busFactReader(
+  tx: k.ReadTransaction, purpose: string, maySend: (fact: k.FactSnapshot) => boolean = () => true,
+): FactReader {
+  const preset = 'fact';
+  const scope = k.createBusScope(tx, {
+    actor: 'learner', purpose, maySend, defaultPreset: preset,
+    presets: new Map([[preset, (fact: k.FactSnapshot) => fact]]),
+  });
+  return {
+    async fact(id, options) {
+      const { items: [fact] } = await scope.resolve([{ id, ...options }], preset);
+      if (!fact) throw new k.FactNotFoundError(id);
+      return fact;
+    },
+  };
+}
+
 export function trySync<T>(fn: () => T): T | undefined {
   try {
     return fn();
