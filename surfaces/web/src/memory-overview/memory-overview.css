@@ -90,7 +90,7 @@
   .mn-misconception { display: flex; align-items: baseline; gap: 8px; font-size: var(--type-body-sm); margin: 0; }
   .mn-extra-misconceptions li {
     font-size: var(--type-body-sm); color: var(--on-surface-variant); padding-inline-start: 12px;
-    border-inline-start: 2px solid var(--outline-variant);
+    border-inline-start: 1px solid var(--outline-variant);
   }
   .mn-tag {
     background: var(--surface-container-high); border-radius: var(--shape-xs); font-size: 11px; padding: 1px 6px;

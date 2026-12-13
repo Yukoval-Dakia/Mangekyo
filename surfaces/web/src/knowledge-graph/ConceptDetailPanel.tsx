@@ -7,6 +7,7 @@ import {
 import { AuthoringFeedback } from '../AuthoringFeedback.tsx';
 import { rememberRoom, rejected, roomPath, writeRoom, type ClassroomWrite } from '../classroom-contract.ts';
 import { attemptVerdictLabel, errorStageLabel, recordKindLabel, relationLabel } from '../learning-labels.ts';
+import { Icon } from '../icons.tsx';
 import { chatRoute } from '../model-route.ts';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker.tsx';
 import { SelectionPlanPanel } from '../SelectionPlanPanel.tsx';
@@ -68,23 +69,50 @@ function BasisList({
   );
 }
 
-function ResourceList({ label, items, href = resourceHref, onNavigate }: {
-  label: string; items: readonly ConceptResource[]; href?: (item: ConceptResource) => string;
-  onNavigate: ((href: string) => void) | undefined;
+const resources = [
+  { key: 'textbooks', label: '关联活教材', icon: 'book' },
+  { key: 'questions', label: '关联题目', icon: 'practice' },
+  { key: 'sources', label: '原件与笔记', icon: 'document' },
+  { key: 'mistakes', label: '错题', icon: 'history' },
+] as const;
+
+function resourceMeta(key: typeof resources[number]['key'], item: ConceptResource) {
+  if (key === 'mistakes') return '曾答错';
+  if (key === 'textbooks') return '教材页';
+  if (key === 'questions') return item.paperId ? '试卷' : '题库';
+  if (item.factType === 'activity.organizerNote') return '笔记';
+  return item.factType === 'capture.source' || item.factType === 'activity.intakeDocument' ? '原件' : '记录';
+}
+
+function ResourceGroups({ node, onNavigate }: {
+  node: KnowledgeGraphNode; onNavigate: ((href: string) => void) | undefined;
 }) {
+  const groups = resources.filter(({ key }) => node[key].length);
+  if (!groups.length) return <p className="kg-muted">这个概念暂时还没有关联材料。</p>;
   return (
-    <section aria-label={label}>
-      <h4 className="kg-card-title">{label}（{items.length}）</h4>
-      {items.length > 0 && <ul className="kg-row-list">
-        {items.map(item => (
-          <li key={item.id}>
-            <a className="kg-row-link" href={href(item)} onClick={e => handleInternalLinkClick(e, href(item), onNavigate)}>
-              {item.title}
-            </a>
-          </li>
-        ))}
-      </ul>}
-    </section>
+    <div className="kg-resources">
+      {groups.map(({ key, label, icon }) => (
+        <section key={key} aria-label={label} className="kg-resource-group">
+          <h4 className="kg-card-title">
+            <Icon name={icon} />{label}<span className="kg-count">{node[key].length}</span>
+          </h4>
+          <ul className="kg-row-list">
+            {node[key].map(item => {
+              const href = key === 'textbooks' ? textbookHref(item) : resourceHref(item);
+              return (
+                <li key={item.id}>
+                  <a className="kg-row-link" href={href} onClick={e => handleInternalLinkClick(e, href, onNavigate)}>
+                    <span className="kg-resource-title">{item.title}</span>
+                    <span className="kg-row-meta" data-mistake={key === 'mistakes' || undefined}>{resourceMeta(key, item)}</span>
+                    <Icon name="chevron" />
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ))}
+    </div>
   );
 }
 
@@ -277,7 +305,7 @@ export function ConceptDetailPanel({
         ))}
       </div>
 
-      <div className="kg-actions">
+      <div className="kg-actions kg-study-actions" role="group" aria-label="学习操作">
         <Button variant="filled" loading={lesson.state === 'starting'} onClick={() => void startMicroLesson()}>
           {lesson.state === 'starting' ? '正在开课…' : '开 10 分钟微课'}
         </Button>
@@ -286,14 +314,20 @@ export function ConceptDetailPanel({
         </Button>
         {node.textbooks[0]
           ? <Button variant="tonal" href={textbookHref(node.textbooks[0])} onNavigate={onNavigate}>开活教材</Button>
-          : <Button variant="outlined" loading={textbook.busy === 'full'} disabled={!!textbook.busy}
+          : <Button variant="tonal" loading={textbook.busy === 'full'} disabled={!!textbook.busy}
               onClick={() => void generateTextbook('full')}>生成活教材</Button>}
-        <Button variant="outlined" size="sm" loading={textbook.busy === 'cheatsheet'} disabled={!!textbook.busy}
-          onClick={() => void generateTextbook('cheatsheet')}>速查页</Button>
-        {onCiteToCompanion && <Button variant="text" size="sm" onClick={() => onCiteToCompanion(node)}>问同伴</Button>}
-        {onNavigate && (
-          <Button variant="text" size="sm" onClick={() => onNavigate(`/materials/records/${encodeURIComponent(node.id)}`)}>完整脉络</Button>
-        )}
+        <Disclosure variant="inline" summary="更多操作" className="kg-more">
+          <div className="kg-actions">
+            <Button variant="text" size="sm" loading={textbook.busy === 'cheatsheet'} disabled={!!textbook.busy}
+              onClick={() => void generateTextbook('cheatsheet')}>速查页</Button>
+            {onCiteToCompanion && <Button variant="text" size="sm" onClick={() => onCiteToCompanion(node)}>问同伴</Button>}
+            {onNavigate && (
+              <Button variant="text" size="sm" onClick={() => onNavigate(`/materials/records/${encodeURIComponent(node.id)}`)}>
+                完整脉络
+              </Button>
+            )}
+          </div>
+        </Disclosure>
       </div>
 
       {lesson.state === 'no-route' && (
@@ -339,12 +373,7 @@ export function ConceptDetailPanel({
       )}
 
       {node.evolution?.mode !== 'compressed' && (
-        <SurfaceCard tone="low" pad="comfortable" className="kg-stack">
-          <ResourceList label="关联活教材" items={node.textbooks} href={textbookHref} onNavigate={onNavigate} />
-          <ResourceList label="关联题目" items={node.questions} onNavigate={onNavigate} />
-          <ResourceList label="原件与笔记" items={node.sources} onNavigate={onNavigate} />
-          <ResourceList label="错题" items={node.mistakes} onNavigate={onNavigate} />
-        </SurfaceCard>
+        <ResourceGroups node={node} onNavigate={onNavigate} />
       )}
       <ConceptTraces id={node.id} />
       <PastWorkContrastCard pairs={contrastPairs ?? []} {...(onSelectQuestion ? { onSelectQuestion } : {})} />

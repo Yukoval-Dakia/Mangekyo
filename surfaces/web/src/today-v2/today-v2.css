@@ -1,6 +1,6 @@
 /* 「今天」与「交入」— M3E v2 语义 Token 驱动，严格 600/768px 断点。 */
 @layer surfaces {
-  .tv2 { display: grid; gap: 24px; width: 100%; max-width: 780px; margin-inline: auto; color: var(--on-surface); min-width: 0; }
+  .tv2 { display: grid; gap: 24px; width: 100%; max-width: 1080px; margin-inline: auto; color: var(--on-surface); min-width: 0; }
   .tv2-body { display: grid; gap: 20px; min-width: 0; }
   .tv2-muted { color: var(--on-surface-variant); font-size: var(--type-body-sm); line-height: var(--type-body-sm-leading); }
   .tv2-error {

@@ -31,6 +31,7 @@ const cite = vi.fn();
 const find = (selector: string) => document.querySelector<HTMLElement>(selector)!;
 const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent === label)!;
 const group = (name: string) => find(`section[aria-label="${name}"]`);
+const titles = (name: string) => [...group(name).querySelectorAll('.kg-resource-title')].map(a => a.textContent);
 const links = (name: string) => [...group(name).querySelectorAll('a')].map(a => a.getAttribute('href'));
 
 async function render(search = '', desktop = true) {
@@ -101,6 +102,8 @@ it('MAN-79 preserves old material links and uses a single concept center', async
     expect(group('易混对比').querySelectorAll('button')).toHaveLength(1);
     expect(group('易混对比').textContent).toContain('积分');
     expect(view.container.innerHTML).not.toMatch(/1-hop|引用到透镜|notionBlocks|概念打包/);
+    await clickElement(button('更多操作'));
+    expect(button('更多操作').getAttribute('aria-expanded')).toBe('true');
     await clickElement(button('问同伴'));
     expect(cite).toHaveBeenCalledWith(expect.objectContaining({ title: '动量' }));
   } finally { await view.unmount(); }
@@ -110,20 +113,20 @@ it('MAN-79 derives each count, textbook action and every detail link from the sa
   const view = await render();
   try {
     expect(view.container.textContent).not.toMatch(/同名但未绑定|撤回题|未关联原件/);
-    expect(group('关联活教材').textContent).toContain('关联活教材（2）');
+    expect(group('关联活教材').querySelector('.kg-count')?.textContent).toBe('2');
     expect(links('关联活教材')).toEqual(['/textbooks/page#textbook=book', '/textbooks/page#textbook=book2']);
     const open = find('.kg-actions a');
     expect(open.textContent).toBe('开活教材');
     expect(button('生成活教材')).toBeUndefined();
     await clickElement(open);
     expect(navigate).toHaveBeenCalledWith(links('关联活教材')[0]);
-    expect(group('关联题目').textContent).toContain('关联题目（3）图谱直连题月考 · 第 2 题斜面滑块');
+    expect(titles('关联题目')).toEqual(['图谱直连题', '月考 · 第 2 题', '斜面滑块']);
     expect(links('关联题目')).toEqual(['/materials/records/direct', '/papers/p', '/materials/records/bank']);
-    expect(group('原件与笔记').textContent).toContain('原件与笔记（2）实验原卷课堂笔记');
+    expect(titles('原件与笔记')).toEqual(['实验原卷', '课堂笔记']);
     expect(links('原件与笔记')).toEqual(['/materials/saved/original', '/notes?id=note']);
-    expect(group('错题').textContent).toContain('错题（4）错题一错题二错题三错题四');
+    expect(titles('错题')).toEqual(['错题一', '错题二', '错题三', '错题四']);
     await clickElement(group('易混对比').querySelector('button')!);
-    expect(group('关联活教材').textContent).toBe('关联活教材（0）');
+    expect(group('关联活教材')).toBeNull();
     expect(button('生成活教材')).toBeTruthy();
     expect(find('.kg-actions').textContent).not.toContain('开活教材');
   } finally { await view.unmount(); }
@@ -158,5 +161,26 @@ it('MAN-79 keeps a compact toolbar, keyboard switch, filters and full details on
     expect(find('aside h2').textContent).toBe('积分');
     await pressKey(window, 'Escape');
     expect(find('.kg-detail-body')).toBeNull();
+  } finally { await view.unmount(); }
+});
+
+it('MAN-309 keeps resource navigation and shows only populated groups as the selected concept changes', async () => {
+  const view = await render('?tab=concepts&concept=b');
+  try {
+    expect(find('.kg-study-actions').querySelectorAll('.m3-btn--filled')).toHaveLength(1);
+    expect(find('.kg-study-actions').querySelectorAll('.m3-btn--tonal')).toHaveLength(2);
+    expect(group('错题').querySelectorAll('[data-mistake]')).toHaveLength(4);
+    await clickElement(group('错题').querySelector('a')!);
+    expect(navigate).toHaveBeenCalledWith('/papers/p');
+    await clickElement(group('进阶延伸').querySelector('button')!);
+    expect(document.querySelectorAll('.kg-resource-group')).toHaveLength(2);
+    expect(titles('错题')).toEqual(['错题一']);
+    expect(group('原件与笔记')).toBeNull();
+    expect(titles('关联题目')).toEqual(['斜面滑块']);
+    await clickElement(group('前置基础').querySelector('button')!);
+    await clickElement(group('易混对比').querySelector('button')!);
+    expect(find('.kg-resources')).toBeNull();
+    expect(find('.kg-detail-body').textContent).toContain('这个概念暂时还没有关联材料。');
+    expect(button('生成活教材')).toBeTruthy();
   } finally { await view.unmount(); }
 });

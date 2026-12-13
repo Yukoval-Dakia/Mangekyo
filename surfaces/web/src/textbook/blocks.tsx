@@ -150,14 +150,17 @@ function PedagogicalCalloutView({ callout }: { readonly callout: PedagogicalCall
         <div className="tb-steps">
           {steps.slice(0, revealed).map((step, idx) => (
             <div key={idx} className="tb-step-card">
-              <span className="tb-step-num">{step.title || `第 ${idx + 1} 步`}</span>
-              <div className="tb-callout-body"><MathText text={step.content} /></div>
+              <span className="tb-step-num">{idx + 1}</span>
+              <div className="tb-callout-body">
+                {step.title && <strong>{step.title}</strong>}
+                <MathText text={step.content} />
+              </div>
             </div>
           ))}
           <div className="tb-step-controls">
             <button type="button" className={`m3-btn m3-btn--${revealed < steps.length ? 'tonal' : 'text'} m3-btn--sm`}
               onClick={() => setRevealed(c => (c < steps.length ? c + 1 : 0))}>
-              {revealed === 0 ? `先想 3 秒，看第 1 步（共 ${steps.length} 步）`
+              {revealed === 0 ? `看第 1 步（共 ${steps.length} 步）`
                 : revealed < steps.length ? `继续看第 ${revealed + 1} 步` : '收起解题步骤'}
             </button>
             {revealed > 0 && revealed < steps.length && (
@@ -267,8 +270,11 @@ export function BodyView({ body, pageId, pageRev, blockId, pinned }: {
   }
   if (body.kind === 'table') {
     return (
-      <div className="tb-grid"><table><tbody>
-        {body.rows.map((r, i) => <tr key={i}>{r.map((c, j) => (
+      <div className="tb-grid"><table>
+        {body.rows[0] && <thead><tr>{body.rows[0].map((c, j) => (
+          <th key={j} scope="col"><MathText text={stripMkxToFallback(c, { preserveSymbols: true })} /></th>
+        ))}</tr></thead>}
+        <tbody>{body.rows.slice(1).map((r, i) => <tr key={i}>{r.map((c, j) => (
           <td key={j}><MathText text={stripMkxToFallback(c, { preserveSymbols: true })} /></td>
         ))}</tr>)}
       </tbody></table></div>
@@ -279,7 +285,7 @@ export function BodyView({ body, pageId, pageRev, blockId, pinned }: {
     const stateKey = `mangekyo:tb-bridge:${pageId ?? 'page'}:${blockId ?? 'blk'}`;
     return (
       <div className="tb-interaction-block">
-        <div className="tb-interaction-head">互动实验 · 拖动滑块亲自试一试</div>
+        <div className="tb-interaction-head">互动实验</div>
         <ArtifactView view={body.view} mount={{ mountId, stateRev: pageRev ?? 1 }} bridgeState={readBridgeState(stateKey)}
           readOnly={Boolean(pinned)} onAction={() => undefined} onBridgeStateChange={patch => {
             if (pinned) return;

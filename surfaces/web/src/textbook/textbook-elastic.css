@@ -35,11 +35,14 @@
     min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere;
   }
   .tb-bundle > .tb-margin-notes { margin-block-start: 6px; }
-  @media (min-width: 1180px) {
-    .tb-workspace .tb-reading-layout:has(.tb-margin-notes) { max-width: 1280px; }
-    .tb-workspace .tb-reading-layout:has(.tb-margin-notes) > main:not([data-narrow]) { max-width: 940px; }
+  @container reading (min-width: 900px) {
     :is(.tb-elastic-block, .tb-elastic-collapsed, .tb-bundle):has(> .tb-margin-notes) {
-      display: grid; grid-template-columns: minmax(0, 1fr) min(30%, 210px); column-gap: 18px; align-items: start;
+      display: grid; grid-template-columns: minmax(0, 1fr) clamp(210px, 22cqi, 240px); column-gap: 30px; align-items: start;
+    }
+    /* Full-width diagrams and tables keep their notes in reading order below them. */
+    .tb-elastic-block:has(.mkx, .tb-grid, .tb-interaction-block, .md-table-wrap, .calc-artifact-figure)
+      > :is(.tb-elastic-main, .tb-margin-notes) {
+      grid-column: 1 / -1; grid-row: auto; padding-block-start: 0;
     }
     .tb-bundle:has(> .tb-margin-notes) { position: relative; }
     .tb-bundle:has(> .tb-margin-notes) > span[id] { position: absolute; inset-block-start: 0; }
@@ -48,11 +51,12 @@
       grid-column: 2; grid-row: 1; border-inline-start: 1px solid var(--outline-variant); padding-inline-start: 12px;
     }
     .tb-bundle > .tb-margin-notes { grid-row: 1 / span 2; margin-block-start: 0; }
-    .tb-blocks article:has(> .tb-margin-tools) .tb-margin-notes { padding-block-start: 36px; }
+    @media (pointer: fine) {
+      .tb-blocks article:has(> .tb-margin-tools) .tb-margin-notes { padding-block-start: 36px; }
+    }
     .tb-elastic-block:has(> .tb-margin-notes) .reading-patch-margin { grid-column: 1; grid-row: auto; width: auto; }
   }
   @media (prefers-reduced-motion: reduce) { .tb-margin-notes { transition: none; } }
-  .tb-elastic-block[data-elastic-state="rethickening"] { padding-inline-start: 14px; border-inline-start: 3px solid var(--primary); }
   .tb-elastic-meta, .tb-deep-provenance { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .tb-elastic-meta, .tb-deep-provenance,
   .tb-minefield em { font-size: var(--type-meta); color: var(--on-surface-variant); font-style: normal; }
@@ -103,7 +107,7 @@
   .tb-deep-provenance { margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--outline-variant); }
   .tb-mastered-bridge {
     box-sizing: border-box; flex: 1 1 100%; min-width: 0; max-width: 100%; overflow-wrap: anywhere;
-    margin: 8px 0 12px; padding: 6px 12px; border-inline-start: 2px solid var(--outline-variant);
+    margin: 8px 0 12px; padding: 6px 12px; border-inline-start: 1px solid var(--outline-variant);
     border-radius: 0 var(--shape-sm) var(--shape-sm) 0; background: color-mix(in srgb, var(--surface-container-low) 65%, transparent);
     font-size: var(--type-meta); color: var(--on-surface-variant);
   }
@@ -142,10 +146,11 @@
     display: grid; gap: 4px; padding-block: 4px 8px; line-height: 1.55; overflow-wrap: anywhere; color: var(--on-surface);
   }
   .reading-patch-body a { width: fit-content; color: var(--primary); }
-  @container (min-width: 640px) {
-    .reading-patch-margin {
+  @container (min-width: 900px) {
+    .reading-patch-layout:not(:has(.mkx, .tb-grid, .tb-interaction-block, .md-table-wrap, .calc-artifact-figure))
+      > .reading-patch-margin {
       grid-column: 2; grid-row: 1; width: 240px; padding-inline-start: 10px; margin-inline-start: 8px;
-      border-inline-start: 2px solid var(--outline-variant);
+      border-inline-start: 1px solid var(--outline-variant);
     }
   }
 }
@@ -160,8 +165,8 @@
   .tb-reflection-row > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .tb-reflection-row > button { flex: none; white-space: nowrap; }
   .tb-reflection-pin {
-    border-inline-start: 2px solid var(--primary);
-    padding-inline-start: 0.75rem;
+    background: var(--surface-container-low); border-radius: var(--shape-sm);
+    padding: 0.5rem 0.75rem;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
