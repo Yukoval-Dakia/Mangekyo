@@ -1,6 +1,7 @@
 import { isRecord, pickString, readArray, readNumber } from '../shared/safe-values.ts';
 import type { ContrastPairView, MotifCardView, ShellStripView } from './MotifContrastWidgets.tsx';
 import type {
+  ConceptEvolutionCompression, EvolutionRef, EvolutionStep,
   ConceptResource, KnowledgeGraphEdge, KnowledgeGraphNode, KnowledgeGraphPendingProposal, KnowledgeGraphResponse, MasteryStatus,
 } from './types.ts';
 
@@ -21,6 +22,45 @@ function resources(raw: unknown) {
   return [...new Map(items.map(item => [item.id, item])).values()];
 }
 
+const readableLabel = (label: string) => label.replace(/[0-9A-HJKMNP-TV-Z]{26}/gu, '学习记录');
+
+function evolutionRef(value: unknown): EvolutionRef | null {
+  if (!isRecord(value)) return null;
+  const { kind } = value;
+  const id = pickString(value, 'id');
+  const title = pickString(value, 'title');
+  if (!id || !title || (kind !== 'source' && kind !== 'question' && kind !== 'mistake' && kind !== 'textbook')) return null;
+  const ref: EvolutionRef = { kind, id, title: readableLabel(title) };
+  for (const key of ['blockId', 'paperId', 'factType'] as const) {
+    const field = pickString(value, key);
+    if (field) ref[key] = field;
+  }
+  const rev = readNumber(value.rev);
+  if (rev && Number.isSafeInteger(rev) && rev > 0) ref.rev = rev;
+  return ref;
+}
+
+function evolution(raw: unknown): ConceptEvolutionCompression {
+  if (!isRecord(raw) || raw.mode !== 'compressed' || !isRecord(raw.idea)) return { mode: 'compact' };
+  const target = evolutionRef(raw.idea.target);
+  const canEditInPlace = raw.idea.canEditInPlace === true && target?.kind === 'textbook' && !!target.rev && !!target.blockId;
+  const steps = readArray<EvolutionStep>(raw.steps, row => {
+    if (!isRecord(row)) return null;
+    const { kind } = row;
+    const text = pickString(row, 'text');
+    const refs = readArray(row.refs, evolutionRef);
+    if (!text || !refs.length || (kind !== 'milestone' && kind !== 'scope' && kind !== 'notation')) return null;
+    const month = pickString(row, 'month') ?? '';
+    return { kind, text: readableLabel(text), refs, month: /^\d{4}-\d{2}$/.test(month) ? month : '' };
+  });
+  const idea = pickString(raw.idea, 'text')?.split(/(?<=[。！？!?])|(?<=\.)\s+|[\r\n]/u)[0];
+  return {
+    mode: 'compressed', steps: steps.slice(0, 3),
+    idea: { text: idea ? readableLabel(idea) : null, canEditInPlace, ...(target ? { target } : {}) },
+    active: readArray(raw.active, evolutionRef), settled: readArray(raw.settled, evolutionRef),
+  };
+}
+
 function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
   if (!isRecord(raw)) return null;
   const id = pickString(raw, 'id');
@@ -31,7 +71,7 @@ function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
     id,
     rev: readNumber(raw.rev) ?? 0,
     title: pickString(raw, 'title', 'name') ?? '未命名概念',
-    kind: 'concept',
+    kind: 'concept', evolution: evolution(raw.evolution),
     mastery: {
       status: MASTERY_MAP[pickString(mastery, 'status') ?? ''] ?? 'unknown',
       retrievability: typeof mastery.retrievability === 'number' ? mastery.retrievability : null,

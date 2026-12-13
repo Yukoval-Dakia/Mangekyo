@@ -6,11 +6,26 @@ export type MasteryFilter = 'all' | 'steady' | 'needs-work' | 'unknown';
 
 export type ConceptResource = { id: string; title: string; paperId?: string | undefined; factType?: string | undefined };
 
+export type EvolutionRef = ConceptResource & {
+  kind: 'textbook' | 'source' | 'question' | 'mistake';
+  blockId?: string; rev?: number;
+};
+export type EvolutionStep = {
+  kind: 'notation' | 'scope' | 'milestone'; month: string; text: string; refs: readonly EvolutionRef[];
+};
+export type ConceptEvolutionCompression = { mode: 'compact' } | {
+  mode: 'compressed';
+  idea: { text: string | null; canEditInPlace: boolean; target?: EvolutionRef };
+  steps: readonly EvolutionStep[];
+  active: readonly EvolutionRef[]; settled: readonly EvolutionRef[];
+};
+
 export type KnowledgeGraphNode = {
   id: string;
   rev: number;
   title: string;
   kind: 'concept';
+  evolution?: ConceptEvolutionCompression;
   mastery: {
     status: MasteryStatus;
     retrievability: number | null;

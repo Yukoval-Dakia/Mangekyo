@@ -44,7 +44,7 @@ function useGraphData(props: KnowledgeGraphViewProps) {
   const nodes = useMemo(() => linkResources(data.nodes, props.materials, shelf.data, catalog.data, reviews.data),
     [data.nodes, props.materials, shelf.data, catalog.data, reviews.data]);
   return {
-    ...data, nodes, extras, loading: props.loading ?? (graph.loading || shelf.loading),
+    ...data, nodes, extras, reloadGraph: graph.reload, loading: props.loading ?? (graph.loading || shelf.loading),
     error: props.error ?? (graph.error instanceof ApiError && graph.error.status === 404 ? null : graph.error?.message),
     incomplete: shelf.error || catalog.error || reviews.error,
   };
@@ -159,7 +159,7 @@ function TreeList({ flat, nodes, edges, pending, selectedId, onSelect, focusNode
 }
 
 export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
-  const { nodes, edges, pendingProposals: pending, extras, loading, error, incomplete } = useGraphData(props);
+  const { nodes, edges, pendingProposals: pending, extras, reloadGraph, loading, error, incomplete } = useGraphData(props);
   const isDesktop = useIsDesktop();
   const [filter, setFilter] = useState<MasteryFilter>('all');
   const [hubFilter, setHubFilter] = useState<'all' | GraphHubKind>('all');
@@ -255,6 +255,7 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
       key={selected.id} node={selected} nodes={nodes} edges={edges} pending={pending} showTitle={isDesktop}
       onSelectNode={selectNode} settings={props.settings} onNavigate={props.onNavigate}
       onCaptureMaterial={props.onCaptureMaterial} onSelectQuestion={props.onSelectQuestion} onCiteToCompanion={props.onCiteToCompanion}
+      onIdeaSaved={() => reloadGraph(true, true)}
       contrastPairs={selectedPairs} shellStrip={extras.meta.get(selected.id)?.shellStrip ?? null}
     />
   );

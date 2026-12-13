@@ -13,6 +13,7 @@
     "./views/asset-contract": "./views/asset-contract.ts",
     "./views/calc-artifact-binding": "./views/calc-artifact-binding.ts",
     "./views/code-sandbox-contract": "./views/code-sandbox-contract.ts",
+    "./views/concept-evolution-compression": "./views/concept-evolution-compression.ts",
     "./views/content-guard": "./views/content-guard.ts",
     "./views/critique-project": "./views/critique-project.ts",
     "./views/entity-resolver": "./views/entity-resolver.ts",

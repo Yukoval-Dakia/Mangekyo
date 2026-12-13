@@ -1,0 +1,109 @@
+import { expect, it } from 'vitest';
+import { factId, readLearnerClock } from '@mangekyo/kernel/host-api';
+import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { mutateFactAccess, seedStudioFact, simpleQuestionAsset } from '../../companion/test/fixtures/studio-pg.ts';
+import { stableId, studioLearner } from '../../core/identity.ts';
+import { openTransparency } from '../transparency.ts';
+
+const id = (key: string) => factId(stableId('man118', key));
+const scope = { learner: studioLearner };
+const endpoint = (kind: string, key: string, blockId?: string) => ({
+  kind, sourceUse: { id: id(key), rev: 1, accessEpoch: '0' }, ...(blockId ? { blockId } : {}),
+});
+const grant = ['storage', 'teaching'];
+const block = (text: string) => ({ id: 'key', parentId: null, body: { kind: 'text', text } });
+
+it('MAN-118 checks learner authorship, teaching grants on the entire path, and retraction on every graph read', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
+      const put = (key: string, type: string, value: object, purpose = grant, sticky = false) =>
+        seedStudioFact(tx, tick, id(key), type, value, purpose, { sticky });
+      const to = endpoint('concept', 'speed');
+      const connect = (from: ReturnType<typeof endpoint>, purpose = grant) =>
+        put('edge-' + from.sourceUse.id, 'content.knowledgeEdge', {
+          from, to, kind: from.kind === 'question' ? 'targets_concept' : 'explains',
+          scope: '运动', sourceUses: [from.sourceUse, to.sourceUse],
+        }, purpose);
+      await put('speed', 'content.asset', { kind: 'concept', title: '速度', blocks: [] });
+      for (const [key, text] of [
+        ['a', '速度（v）：位移与时间之比。考纲：必考。'],
+        ['b', '速度（u）：位移与时间之比。考纲：选考。'],
+        ['c', '[pin:先看方向。再看大小。] 速度有方向。'],
+        ['secret', '[pin:未授权原话] 仅保存。'],
+        ['hidden', '[pin:未授权关联] 仅保存关联。'],
+      ] as const) {
+        await put(key, 'content.textbookPage', { title: key, blocks: [block(text)] }, key === 'secret' ? ['storage'] : grant);
+        await connect(endpoint('chapter', key, 'key'), key === 'hidden' ? ['storage'] : grant);
+      }
+      await put('q', 'content.asset', simpleQuestionAsset('计算速度'));
+      await connect(endpoint('question', 'q'));
+      for (const purposePreset of ['turn_only', 'save_only', 'ephemeral_24h']) {
+        await put(purposePreset, 'activity.organizerNote', { title: '私密', text: '不要投影', purposePreset }, grant, true);
+        await connect(endpoint('note', purposePreset));
+      }
+    }));
+    const api = openTransparency(db);
+    const read = async () => (await api.knowledgeGraph()).nodes.find(node => node.id === id('speed'))?.evolution;
+    const before = await db.snapshot(scope, readLearnerClock);
+    const card = await read();
+    expect(card).toMatchObject({
+      mode: 'compressed',
+      idea: { text: '先看方向。', target: { id: id('c'), blockId: 'key', rev: 1 }, canEditInPlace: true },
+      steps: [{ kind: 'notation' }, { kind: 'scope' }],
+    });
+    expect(JSON.stringify(card)).not.toMatch(/未授权|私密|不要投影/);
+    if (card?.mode !== 'compressed') throw new Error('未压缩');
+    expect(card.active.map(item => item.id).sort()).toEqual(['a', 'b', 'c', 'q'].map(id).sort());
+    expect(await db.snapshot(scope, readLearnerClock)).toBe(before);
+    await mutateFactAccess(db, id('c'), { purpose: ['storage'] });
+    expect(await read()).toEqual({ mode: 'compact' });
+    await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
+      const from = endpoint('note', 'sticky');
+      const to = endpoint('concept', 'speed');
+      await seedStudioFact(tx, tick, id('sticky'), 'activity.organizerNote', {
+        title: '自留笔记', markdown: '位移先定正方向。保留后一句。', source: null,
+      }, grant, { sticky: true });
+      await seedStudioFact(tx, tick, id('sticky-link'), 'content.knowledgeEdge', {
+        kind: 'explains', from, to, scope: '运动', sourceUses: [from.sourceUse, to.sourceUse],
+      }, grant);
+    }));
+    expect(await read()).toMatchObject({ mode: 'compressed', idea: { text: '位移先定正方向。', canEditInPlace: true } });
+    await mutateFactAccess(db, id('sticky'), { retract: true });
+    await mutateFactAccess(db, id('c'), { purpose: grant });
+    expect(await read()).toMatchObject({ mode: 'compressed' });
+    await mutateFactAccess(db, id('edge-' + id('a')), { retract: true });
+    expect(await read()).toEqual({ mode: 'compact' });
+  }, { postgres: false });
+});
+
+it('uses only linked passages across months and never attributes an authored suggestion to the learner', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
+      const to = endpoint('concept', 'speed');
+      await seedStudioFact(tx, tick, id('speed'), 'content.asset', { kind: 'concept', title: '速度', blocks: [] }, grant);
+      for (const month of ['01', '02']) {
+        const from = endpoint('chapter', month, 'key');
+        await seedStudioFact(tx, tick, id(month), 'content.textbookPage', {
+          title: month + ' 月讲义', updatedAt: `2026-${month}-10T12:00:00Z`,
+          blocks: [
+            { ...block('[pin:其他概念的图钉] 无关联段落。'), id: 'other' },
+            block(month === '01' ? '先比较位移。' : '[pin:模型的建议] 再比较时间。第二句。'),
+          ],
+        }, grant, { author: month === '01' ? 'learner' : 'companion' });
+        await seedStudioFact(tx, tick, id('link-' + month), 'content.knowledgeEdge', {
+          kind: 'explains', from, to, scope: '运动', sourceUses: [from.sourceUse, to.sourceUse],
+        }, grant);
+      }
+    }));
+    const api = openTransparency(db);
+    const card = (await api.knowledgeGraph()).nodes[0]?.evolution;
+    expect(card).toMatchObject({
+      mode: 'compressed', idea: { text: '再比较时间。', target: { id: id('02'), blockId: 'key' } },
+      steps: [{ month: '2026-01' }, { month: '2026-02' }],
+      active: [{ id: id('02') }], settled: [{ id: id('01') }],
+    });
+    expect(JSON.stringify(card)).not.toMatch(/其他概念|模型的建议|第二句/);
+    await mutateFactAccess(db, id('01'), { bumpEpoch: true });
+    expect((await api.knowledgeGraph()).nodes[0]?.evolution).toEqual({ mode: 'compact' });
+  }, { postgres: false });
+});

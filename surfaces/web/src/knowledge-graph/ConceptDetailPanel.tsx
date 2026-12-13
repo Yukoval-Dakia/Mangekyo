@@ -10,10 +10,8 @@ import { attemptVerdictLabel, errorStageLabel, recordKindLabel, relationLabel } 
 import { chatRoute } from '../model-route.ts';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker.tsx';
 import { SelectionPlanPanel } from '../SelectionPlanPanel.tsx';
-import { paperPracticePath } from '../builtin-packs';
-import { link as textbookLink } from '../textbook/contract';
+import { ConceptEvolutionCard, resourceHref, textbookHref } from './ConceptEvolutionCard';
 import { ConceptTraces } from '../ui/ProcessTraceAnchorPill';
-import { materialPath } from '../workspace';
 import { handleInternalLinkClick, navigateHref } from '../shared/safe-navigation.ts';
 import { isRecord, isUlid, parseQuickPaperResponse } from '../shared/safe-values.ts';
 import { Banner, Button, Chip, Disclosure, SurfaceCard, type ChipTone } from '../ui';
@@ -33,14 +31,6 @@ const BASIS_SPECIAL: Readonly<Record<string, string>> = {
   'activity.intakeDocument': '历史纸卷', 'learner.belief': '学习认知',
   'companion.memoryAssertion': '同伴记忆', 'companion.claim': '同伴断言',
 };
-const textbookHref = ({ id }: ConceptResource) => '/textbooks/page' + textbookLink({ id });
-function resourceHref({ id, factType, paperId }: ConceptResource) {
-  if (paperId) return paperPracticePath(paperId);
-  if (factType === 'capture.source' || factType === 'activity.intakeDocument') return materialPath(id);
-  if (factType === 'activity.organizerNote') return '/notes?id=' + encodeURIComponent(id);
-  return '/materials/records/' + encodeURIComponent(id);
-}
-
 function BasisList({
   basisRefs, flow, onNavigate,
 }: { basisRefs: readonly unknown[]; flow: RecordFlowView | null; onNavigate?: ((href: string) => void) | undefined }) {
@@ -108,10 +98,11 @@ const IDLE_AUTHORING: AuthoringState = {
 
 export function ConceptDetailPanel({
   node, nodes, edges, pending, showTitle, onSelectNode, settings,
-  onNavigate, onCaptureMaterial, onSelectQuestion, onCiteToCompanion, contrastPairs, shellStrip,
+  onIdeaSaved, onNavigate, onCaptureMaterial, onSelectQuestion, onCiteToCompanion, contrastPairs, shellStrip,
 }: {
   node: KnowledgeGraphNode; nodes: readonly KnowledgeGraphNode[]; edges: KnowledgeGraphResponse['edges'];
   pending: KnowledgeGraphResponse['pendingProposals']; showTitle: boolean; onSelectNode: (id: string) => void;
+  onIdeaSaved?: () => void;
   settings?: Settings | null | undefined; onNavigate?: ((href: string) => void) | undefined;
   onCaptureMaterial?: (() => void) | undefined; onSelectQuestion?: ((questionId: string) => void) | undefined;
   onCiteToCompanion?: ((node: KnowledgeGraphNode) => void) | undefined;
@@ -262,6 +253,9 @@ export function ConceptDetailPanel({
         <Chip tone={MASTERY_TONE[node.mastery.status]}>{masterySummary(node)}</Chip>
         <span className="kg-muted">{masteryHint(node.mastery.status)}</span>
       </div>
+      {node.evolution?.mode === 'compressed' && (
+        <ConceptEvolutionCard card={node.evolution} onNavigate={onNavigate} onSaved={onIdeaSaved} />
+      )}
       <div className="kg-hop-stage">
         {Object.entries(relations).map(([label, items]) => items.length > 0 && (
           <section key={label} aria-label={label} className="kg-hop-col">
@@ -344,12 +338,14 @@ export function ConceptDetailPanel({
         </SurfaceCard>
       )}
 
-      <SurfaceCard tone="low" pad="comfortable" className="kg-stack">
-        <ResourceList label="关联活教材" items={node.textbooks} href={textbookHref} onNavigate={onNavigate} />
-        <ResourceList label="关联题目" items={node.questions} onNavigate={onNavigate} />
-        <ResourceList label="原件与笔记" items={node.sources} onNavigate={onNavigate} />
-        <ResourceList label="错题" items={node.mistakes} onNavigate={onNavigate} />
-      </SurfaceCard>
+      {node.evolution?.mode !== 'compressed' && (
+        <SurfaceCard tone="low" pad="comfortable" className="kg-stack">
+          <ResourceList label="关联活教材" items={node.textbooks} href={textbookHref} onNavigate={onNavigate} />
+          <ResourceList label="关联题目" items={node.questions} onNavigate={onNavigate} />
+          <ResourceList label="原件与笔记" items={node.sources} onNavigate={onNavigate} />
+          <ResourceList label="错题" items={node.mistakes} onNavigate={onNavigate} />
+        </SurfaceCard>
+      )}
       <ConceptTraces id={node.id} />
       <PastWorkContrastCard pairs={contrastPairs ?? []} {...(onSelectQuestion ? { onSelectQuestion } : {})} />
       <MonsterShellStripOverlay strip={shellStrip} {...(onNavigate ? { onNavigate } : {})} />

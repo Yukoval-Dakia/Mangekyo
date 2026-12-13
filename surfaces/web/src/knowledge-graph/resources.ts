@@ -15,6 +15,17 @@ export function linkResources(
   ));
   const bank = (catalog?.questions ?? []).filter(q => !q.revoked && q.authorized !== false);
   return nodes.map(node => {
+    // Shelf and review permit storage-only lookups. Keep the card, search, counts and actions
+    // on exactly the same teaching-authorized rows, including previously resolved mistakes.
+    if (node.evolution?.mode === 'compressed') {
+      const items = [...node.evolution.active, ...node.evolution.settled];
+      return {
+        ...node, textbooks: items.filter(item => item.kind === 'textbook'),
+        questions: items.filter(item => item.kind === 'question'),
+        sources: items.filter(item => item.kind === 'source'),
+        mistakes: items.filter(item => item.kind === 'mistake'),
+      };
+    }
     const textbooks = new Map(node.textbooks.map(item => [item.id, item]));
     for (const page of shelf?.pages ?? []) {
       if (page.conceptIds?.includes(node.id)) textbooks.set(page.id, page);

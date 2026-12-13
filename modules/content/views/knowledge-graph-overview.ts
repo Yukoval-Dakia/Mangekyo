@@ -21,6 +21,7 @@ import { textbookPageFrom, textbookPageType } from './textbook-page.ts';
 export type ContentReadScope = ReadTransaction;
 export type KnowledgeGraphOverviewAccess = KnowledgeReadAccess & {
   readonly read: KnowledgeReadAccess['read'] & { readonly preloadFollowing?: (ids: readonly FactId[]) => Promise<void> };
+  readonly evolutionEvidence?: boolean;
   readonly motifEvidence?: boolean;
   readonly verifyFact?: (fact: FactSnapshot) => Promise<boolean>;
 };
@@ -64,7 +65,11 @@ export type QuestionConceptLink = {
   readonly questionId: FactId; readonly questionRev: Revision; readonly conceptId: FactId;
   readonly edgeRef: { readonly id: FactId; readonly rev: Revision; readonly type: string };
 };
+export type EvolutionLink = {
+  fact: FactSnapshot; resource: GraphResource; blockId?: string; explains: boolean;
+};
 export type AuthorizedKnowledgeGraph = {
+  readonly evolutionLinks?: ReadonlyMap<FactId, readonly EvolutionLink[]>;
   readonly nodes: readonly KnowledgeGraphNodeDraft[]; readonly edges: readonly KnowledgeGraphEdge[];
   readonly pendingProposals: readonly KnowledgeGraphProposal[]; readonly questionConceptLinks: readonly QuestionConceptLink[];
 };
@@ -138,9 +143,13 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
   };
   const sourcesOk = async (uses: readonly KnowledgeSourceUse[]) =>
     allExternalSourcesOk(access, await Promise.all(uses.map(use => readKnowledgeUse(access, use))));
+  const evolutionLinks = access.evolutionEvidence && access.purpose === 'teaching'
+    ? new Map<FactId, EvolutionLink[]>() : undefined;
   const [liveRows, pendingResult] = await Promise.all([
-    listLiveFactRows(tx, { types: [assetType, workspaceEntryType, knowledgeEdgeType], order: 'id' }),
-    listPendingProposals(tx, 1024),
+    listLiveFactRows(tx, { types: [assetType, workspaceEntryType, knowledgeEdgeType], order: 'id',
+      ...(evolutionLinks ? { purpose: access.purpose } : {}),
+    }),
+    evolutionLinks ? { rows: [] } : listPendingProposals(tx, 1024),
   ]);
   const { conceptRows, edgeRows, legacyLinkRows } = graphCandidates(liveRows);
   const proposalRows = pendingResult.rows.filter(row => graphProposalCommandSet.has(row.type)).slice(0, 128);
@@ -205,21 +214,27 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
       return;
     }
     const fact = await readKnowledgeUse(access, resource.sourceUse);
+    const remember = (opened: FactSnapshot, item: GraphResource) => {
+      if (evolutionLinks) getOrInit(evolutionLinks, conceptId, (): EvolutionLink[] => []).push({
+        fact: opened, resource: item, explains: edgeKind === 'explains', ...compact({ blockId: resource.blockId }),
+      });
+      return item;
+    };
     if (isExternalSourceFact(fact)) {
-      if (await access.verifyFact?.(fact)) bucket.externalBlocks.set(fact.ref.id, resourceOf(fact, '外部笔记'));
+      if (await access.verifyFact?.(fact)) bucket.externalBlocks.set(fact.ref.id, remember(fact, resourceOf(fact, '外部笔记')));
     } else if (resource.kind === 'chapter') {
       const current = await access.read.fact(fact.ref.id, { mode: 'following' });
       if (current.type === textbookPageType) {
         const page = textbookPageFrom(current);
         if (page.archived) return;
         await checkTextbookBasis(access.read, page.basis ?? []);
-        bucket.textbooks.set(current.ref.id, { id: current.ref.id, title: page.title });
+        bucket.textbooks.set(current.ref.id, remember(current, { id: current.ref.id, title: page.title }));
         if (access.motifEvidence && isTextbookLinkKind(edgeKind)) {
           getOrInit(chapters, conceptId, () => new Map<FactId, string>()).set(current.ref.id, page.title);
         }
       } else if (current.type === assetType) {
         await checkTextbookBasis(access.read, parseAsset(current.value).basis ?? []);
-        bucket.notes.set(current.ref.id, resourceOf(current, '教材原件'));
+        bucket.notes.set(current.ref.id, remember(current, resourceOf(current, '教材原件')));
       }
     } else if (
       (resource.kind === 'note' || (!access.motifEvidence && resource.kind === 'source'))
@@ -227,7 +242,7 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
     ) {
       const item = resourceOf(fact, resource.kind === 'note' ? '关联笔记' : '关联原件');
       if (fact.type === 'activity.intakeDocument') item.id = firstNonEmpty(fact.value, 'materialId') ?? item.id;
-      bucket.notes.set(item.id, item);
+      bucket.notes.set(item.id, remember(fact, item));
     }
   };
 
@@ -290,7 +305,13 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
       if (opened.value.kind === 'question') {
         target.resources.questions.set(ref.id, resourceOf(opened.fact, '关联题目'));
         linkQuestion(target.id, ref, { id: ref.id, rev: ref.rev, type: workspaceEntryType });
-      } else target.resources.notes.set(ref.id, resourceOf(opened.fact, '关联笔记'));
+      } else {
+        const resource = resourceOf(opened.fact, '关联笔记');
+        target.resources.notes.set(ref.id, resource);
+        if (evolutionLinks) getOrInit(evolutionLinks, target.id, (): EvolutionLink[] => []).push({
+          fact: opened.fact, resource, explains: false,
+        });
+      }
     }
   });
 
@@ -343,7 +364,7 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
   });
   nodes.sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
   const edges = [...edgesById.values()].sort((a, b) => a.id.localeCompare(b.id));
-  return { nodes, edges, pendingProposals, questionConceptLinks };
+  return { nodes, edges, pendingProposals, questionConceptLinks, ...compact({ evolutionLinks }) };
 }
 
 export function composeKnowledgeGraphResponse(
