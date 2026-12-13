@@ -48,7 +48,7 @@ async function recoveryExclusions(tx: ReadTransaction, read: EvidenceReader) {
 
 export async function readRecoveryRhythms(
   tx: ReadTransaction, read: EvidenceReader, asOf: string, guard: AutonomyGuardState,
-  evidence: readonly ConceptEvidenceRow[], concepts: ReadonlySet<string>,
+  evidence: readonly ConceptEvidenceRow[], concepts: ReadonlySet<string>, windowTruncated = false,
 ) {
   const held = detectSafetyFallback(guard) || !concepts.size ? undefined : await recoveryExclusions(tx, read);
   const observations = held ? evidence.flatMap(row => {
@@ -62,7 +62,7 @@ export async function readRecoveryRhythms(
     return [{ ...row, exposure: { kind: row.exposure }, href }];
   }) : [];
   const rebuttals = await readMasteryRebuttals(tx, read, { purpose, asOf }, new Set(observations.map(row => row.conceptId)));
-  return projectRecoveryRhythms(observations, rebuttals, asOf, guard);
+  return projectRecoveryRhythms(observations, rebuttals, asOf, guard, { windowTruncated });
 }
 
 export type RecoveryRhythms = Awaited<ReturnType<typeof readRecoveryRhythms>>;
@@ -95,11 +95,11 @@ export async function readTodayRecoveryRhythm(
   }
   if (!targets.length) return;
   const concepts = new Set(targets.flatMap(target => target.conceptIds));
-  const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(
+  const { attempts, incompleteConceptIds, windowTruncated } = await readConceptAttemptEvidence(
     tx, read, graph.questionConceptLinks, isFactUnavailable,
   );
   for (const id of incompleteConceptIds) concepts.delete(id);
-  const rhythms = await readRecoveryRhythms(tx, read, asOf, guard, attempts, concepts);
+  const rhythms = await readRecoveryRhythms(tx, read, asOf, guard, attempts, concepts, windowTruncated);
   const footnotes = projectRecoveryFootnotes(targets, rhythms, asOf);
   return Object.keys(footnotes).length ? footnotes : undefined;
 }

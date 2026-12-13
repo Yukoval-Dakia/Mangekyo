@@ -236,7 +236,7 @@ function ThreadCard({
                           <li className="mn-recovery-rhythm">{rhythm.text}</li>
                         )}
                         <li className={`mn-attempt is-${a.verdict}`}>
-                          <span>第{a.ordinal}次</span>
+                          <span>{thread.recoveryRhythm?.windowTruncated ? `近期第${a.ordinal}次` : `第${a.ordinal}次`}</span>
                           <span aria-hidden="true">{VERDICT_MARK[a.verdict]}</span>
                           {href && <a href={href} onClick={linkClick(href)}>看原题</a>}
                           {a.occurredAt && <time dateTime={a.occurredAt}>{a.occurredAt.slice(0, 10)}</time>}

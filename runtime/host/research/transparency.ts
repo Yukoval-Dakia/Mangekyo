@@ -457,8 +457,10 @@ export function openTransparency(
         : [];
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
-        const { readers, read: readStorage, graph, attempts, incompleteConceptIds, retention, mastery, cognition, shadowEvidence } =
-          await readMastery(tx, 'storage', check, asOf);
+        const {
+          readers, read: readStorage, graph, attempts, incompleteConceptIds, attemptsWindowTruncated,
+          retention, mastery, cognition, shadowEvidence,
+        } = await readMastery(tx, 'storage', check, asOf);
         const weaknessSummary = await gatherWeaknessOverview(tx, {
           asOf, read: readStorage, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery,
         });
@@ -480,7 +482,7 @@ export function openTransparency(
         const calmShieldActive = overview.examDecay.calmShieldActive || alignment.campaignArc.policy.calmShield;
         const guard = await readRecoveryGuard(tx, asOf, timeZone, calmShieldActive, carePaused);
         const concepts = new Set(graph.nodes.map(node => node.id).filter(id => !incompleteConceptIds.has(id)));
-        const recoveryRhythms = await readRecoveryRhythms(tx, readStorage, asOf, guard, attempts, concepts);
+        const recoveryRhythms = await readRecoveryRhythms(tx, readStorage, asOf, guard, attempts, concepts, attemptsWindowTruncated);
         const memoryNetwork: MemoryNetworkView = await openMemoryNetwork(db).readNetwork({
           tx, snap, mastery, weaknessConceptIds: weaknessSummary.priorityConcepts.map(i => i.conceptId), overview, recoveryRhythms,
           mayReadForTeaching: async (id: string) =>

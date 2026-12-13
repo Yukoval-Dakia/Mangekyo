@@ -11,6 +11,7 @@ export type RecoveryPair = {
   readonly fellOrdinal: number;
   readonly recoveredOrdinal: number;
   readonly attemptOrdinals: readonly [number, number, number];
+  readonly windowTruncated?: true;
 };
 
 export type RecoveryObservation = {
@@ -44,7 +45,7 @@ function eligibleAttempts<T extends RecoveryObservation>(
   return unique.filter((_, index) => !rejected.has(index));
 }
 
-function latestRecoveryPair(attempts: readonly RecoveryObservation[]): RecoveryPair | undefined {
+function latestRecoveryPair(attempts: readonly RecoveryObservation[], windowTruncated = false): RecoveryPair | undefined {
   for (let index = attempts.length - 1; index >= 2; index--) {
     const [prior, fell, recovered] = [attempts[index - 2]!, attempts[index - 1]!, attempts[index]!];
     if (prior.outcome !== 'correct' || recovered.outcome !== 'correct') continue;
@@ -56,6 +57,7 @@ function latestRecoveryPair(attempts: readonly RecoveryObservation[]): RecoveryP
       fellAt: fell.occurredAt, recoveredAt: recovered.occurredAt,
       gapDays: Math.floor((recoveredMs - fellMs) / dayMs), fellKind: fell.outcome,
       fellOrdinal: index, recoveredOrdinal: index + 1, attemptOrdinals: [index - 1, index, index + 1],
+      ...(windowTruncated ? { windowTruncated: true as const } : {}),
     };
   }
   return undefined;
@@ -63,13 +65,14 @@ function latestRecoveryPair(attempts: readonly RecoveryObservation[]): RecoveryP
 
 export function projectRecoveryRhythms<T extends RecoveryObservation>(
   observations: readonly T[], rebuttals: readonly CognitiveRebuttalRecord[], asOf: string, guard: AutonomyGuardState,
+  options?: { readonly windowTruncated?: boolean },
 ) {
   const rhythms = new Map<string, { pair: RecoveryPair; attempts: { observation: T; ordinal: number }[] }>();
   if (detectSafetyFallback(guard)) return rhythms;
   const rebuttalsByConcept = Map.groupBy(rebuttals, ({ data }) => data.conceptId);
   for (const [concept, rows] of Map.groupBy(observations, row => row.conceptId)) {
     const sequence = eligibleAttempts(rows, rebuttalsByConcept.get(concept) ?? [], asOf);
-    const pair = latestRecoveryPair(sequence);
+    const pair = latestRecoveryPair(sequence, options?.windowTruncated);
     if (!pair) continue;
     const attempts = sequence.flatMap((observation, index) => {
       const ordinal = index + 1;
@@ -83,7 +86,8 @@ export function projectRecoveryRhythms<T extends RecoveryObservation>(
 export function recoveryRhythmCaption(pair: RecoveryPair) {
   const gap = pair.gapDays === 0 ? '不到一天' : `隔 ${pair.gapDays} 天`;
   const fall = pair.fellKind === 'incorrect' ? '这期间你忘了它一次' : '这期间你卡住过一次';
-  return `· ${gap} · ${fall} → 第 ${pair.recoveredOrdinal} 次自己想起来了`;
+  const recovered = pair.windowTruncated ? '之后自己想起来了' : `第 ${pair.recoveredOrdinal} 次自己想起来了`;
+  return `· ${gap} · ${fall} → ${recovered}`;
 }
 
 function relativeElapsed(at: string, asOf: string) {

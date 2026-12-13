@@ -81,6 +81,33 @@ it.each([
   } finally { await view.unmount(); }
 });
 
+it('MAN-170 截断窗口下时间线显式标注近期序号而非累计次数', async () => {
+  const [base] = SAMPLE_OVERVIEW_RAW.memoryNetwork.threads;
+  const attempts = (['correct', 'incorrect', 'correct'] as const).map((outcome, index) => ({
+    ordinal: index + 1, verdict: outcome, occurredAt: `2026-11-${index + 10}T10:00:00Z`,
+  }));
+  const rhythm = {
+    fellOrdinal: 2, recoveredOrdinal: 3, windowTruncated: true,
+    text: '· 隔 1 天 · 这期间你忘了它一次 → 之后自己想起来了',
+  };
+  const overview = normalizeOverview({
+    ...SAMPLE_OVERVIEW_RAW,
+    memoryNetwork: { ...SAMPLE_OVERVIEW_RAW.memoryNetwork, threads: [{ ...base, status: 'unknown', attempts, recoveryRhythm: rhythm }] },
+  });
+  const view = await mountComponent(createElement(ThreadCardsSection, {
+    threads: overview.memoryNetwork!.threads,
+    hypothesisActions: new Map(), onToggleHold: async () => {}, onCorrect: async () => {}, onForget: async () => {},
+  }));
+  try {
+    const toggle = [...view.container.querySelectorAll('button')].find(button => button.textContent === '演变记录')!;
+    await clickElement(toggle);
+    const strip = view.container.querySelector('.mn-timeline > .mn-recovery-rhythm');
+    expect(strip?.textContent).toBe(rhythm.text);
+    expect(strip?.previousElementSibling?.textContent).toContain('近期第2次');
+    expect(strip?.nextElementSibling?.textContent).toContain('近期第3次');
+  } finally { await view.unmount(); }
+});
+
 const SAMPLE_OVERVIEW_RAW = {
   asOf: '2026-11-20T08:00:00.000Z',
   calibration: { status: 'available', totalReconciliations: 4, confirmed: 3, missed: 1, recent: [] },

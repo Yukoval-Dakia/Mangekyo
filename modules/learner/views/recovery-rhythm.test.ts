@@ -101,4 +101,15 @@ describe('遗忘与复现节律', () => {
     const reviews = ['c3', 'c3', 'c1', 'c2'].map((id, i) => ({ id: `review-${i}`, conceptIds: [id] }));
     expect(Object.keys(projectRecoveryFootnotes(reviews, rhythms, now))).toEqual(['review-0', 'review-2']);
   });
+
+  it('截断窗口内不把窗口索引表述为累计作答次数', () => {
+    const rhythms = projectRecoveryRhythms(observations(['correct', 'incorrect', 'correct']), [], now, daytime, {
+      windowTruncated: true,
+    });
+    const pair = rhythms.get('c1')!.pair;
+    expect(pair.windowTruncated).toBe(true);
+    const caption = recoveryRhythmCaption(pair);
+    expect(caption).toBe('· 隔 14 天 · 这期间你忘了它一次 → 之后自己想起来了');
+    expect(caption).not.toContain('第 3 次');
+  });
 });

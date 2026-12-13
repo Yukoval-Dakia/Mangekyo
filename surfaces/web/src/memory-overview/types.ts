@@ -33,7 +33,7 @@ export type NetworkThread = {
     ordinal: number; verdict: 'correct' | 'incorrect' | 'partial' | 'unknown';
     occurredAt: string | null; errorStage?: string; href?: string | undefined;
   }[];
-  recoveryRhythm?: { fellOrdinal: number; recoveredOrdinal: number; text: string } | undefined;
+  recoveryRhythm?: { fellOrdinal: number; recoveredOrdinal: number; text: string; windowTruncated?: boolean } | undefined;
   misconceptions: readonly {
     id: string; summary: string; status: string; supportCount: number; contradictCount: number;
     held: boolean; href?: string | undefined;
