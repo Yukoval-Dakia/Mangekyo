@@ -27,13 +27,13 @@ import {
 } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { formalItemErrorStage, type AssessmentResult } from '@mangekyo/module-activity/views/assessment-values';
 import {
-  buildDerivationEcfView, buildStepRepairRevisionInput, revalidateRepairedChain,
+  buildStepRepairRevisionInput, submittedSteps,
 } from '@mangekyo/module-activity/views/derivation-ecf';
 import { posttestIssuanceType } from '@mangekyo/module-activity/views/retention-posttest';
 import {
   feedbackOf, isWorkbookUnavailable as isContextUnavailable, questionOf,
 } from '@mangekyo/module-activity/views/workbook-read-helpers';
-import { isInt32Revision, isPositiveRevision, tryFactId } from '@mangekyo/module-activity/views/validation';
+import { isInt32Revision, isPositiveRevision, ITEM_ID_PATTERN, tryFactId } from '@mangekyo/module-activity/views/validation';
 import { scoredFormalOutcome } from '@mangekyo/module-activity/views/workbook';
 import { selectWorkbookTrace, type WorkbookTraceProof } from '@mangekyo/module-activity/views/workbook-backtrace-values';
 import { hasUnverifiedBankQuestions, includesBankReferences, readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
@@ -718,18 +718,22 @@ export function openWorkbook(
       const history = await ops.readWorkbookCorrectionHistory(
         tx, data, async (paper, ref) => (await formalAssessment(tx, paper, ref))?.result,
       );
-      if (!history) fail(409, '无法确认这次作答的原卷版本。');
-      if (history.matched) return history.matched;
+      if (!history) fail(409, data.repairedStepIndex === undefined
+        ? '无法确认这次作答的原卷版本。' : '这次作答已变化或没有可修补的错题。');
+      if (history.stepVerdicts && !history.stepVerdicts.length) fail(409, '这道题没有可修补的推导。');
+      const projection = history.stepVerdicts ? { stepVerdicts: history.stepVerdicts } : {};
+      if (history.matched) return { ...history.matched, ...projection };
       const { accessEpoch, graded, hasPrior } = history;
       const keyParts = [data.attempt.id, String(data.attempt.rev), String(accessEpoch), data.itemId];
       if (hasPrior) keyParts.push(JSON.stringify([graded?.correctedAnswer ?? null, data.note ?? null]));
+      if (data.repairedStepIndex !== undefined) keyParts.push('step', String(data.repairedStepIndex));
       const id = k.factId(hc.stableId('workbook-correction', ...keyParts));
       const saved = await boundActivity(tx)({
         purpose: storagePurpose, deletionWatermark, id: k.commandId(id), type: recordWorkbookCorrection,
         input: { id, data, ...(purpose ? { purpose } : {}) },
       });
       assertDone(saved, '原订正记录当前不可使用。');
-      return { id, ...graded, ...(data.note !== undefined ? { note: data.note } : {}) };
+      return { id, ...graded, ...projection, ...(data.note !== undefined ? { note: data.note } : {}) };
     } catch (error) {
       return mapWorkbookReadFailure(error, '找不到订正对应的作答。', '订正对应的卷面或作答已不可用。');
     }
@@ -1191,39 +1195,44 @@ export function openWorkbook(
     /** 多步推导原位单步修补：保留父提交修订，弱证据标记（assisted_weak，PRD 承诺 #9），返回重验后的 stepVerdicts。 */
     async repairStep(paperValue: string, attemptValue: string, input: unknown, deletionWatermark: string) {
       const [paperId, attemptId] = [paperIdOf(paperValue), attemptIdOf(attemptValue)];
-      const row = asRecord(input);
-      const repairedStepIndex = typeof row.repairedStepIndex === 'number' && Number.isSafeInteger(row.repairedStepIndex) ? row.repairedStepIndex : -1;
-      const revisedStepText = typeof row.revisedStepText === 'string' ? row.revisedStepText : '';
-      const minimalQuestion = typeof row.minimalQuestion === 'string' ? row.minimalQuestion : undefined;
-      const result = await host.lockedTx(async tx => {
-        await assertDeletionWatermark(tx, deletionWatermark);
-        const original = await hc.storageRead(tx).fact(attemptId, { mode: 'following' });
-        if (original.type !== wb.workbookAttemptType) throw new hc.RequestError(404, '找不到这次作答。');
-        const attempt = wb.workbookAttempt(original.value);
-        const itemId = typeof row.itemId === 'string' ? row.itemId : '';
-        const answerText = typeof attempt.answers[itemId] === 'string' ? String(attempt.answers[itemId]) : '';
-        const originalSteps = answerText.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(step => ({ step }));
-        if (!itemId || originalSteps.length < 2) throw new hc.RequestError(409, '这道题没有多步推导可修补。');
-        const repair = buildStepRepairRevisionInput({
-          parentSubmissionId: attemptId, repairedStepIndex, originalSteps, revisedStepText,
-        });
-        const correction = await recordCorrection(tx, parseCorrectionInput(paperId, attemptId, {
-          attemptRev: original.ref.rev, itemId, correctedAnswer: repair.revisionText, requestId: row.requestId,
-        }), deletionWatermark);
-        return { original, repair, correction, itemId, originalSteps };
+      const { itemId, repairedStepIndex, revisedStepText, attemptRev } = hc.parseRequest(() => {
+        const row = asRecord(input);
+        const { itemId, repairedStepIndex, revisedStepText, attemptRev } = row;
+        wb.workbookRequestId(row.requestId);
+        if (typeof itemId !== 'string' || !ITEM_ID_PATTERN.test(itemId)) throw new Error('修补需要有效的题号。');
+        if (attemptRev !== undefined && !isPositiveRevision(attemptRev)) throw new Error('作答版本无效。');
+        if (typeof repairedStepIndex !== 'number' || !Number.isSafeInteger(repairedStepIndex) || repairedStepIndex < 0) {
+          throw new Error('修补步骤须为非负整数。');
+        }
+        if (typeof revisedStepText !== 'string' || !revisedStepText.trim()) throw new Error('修补步骤须为非空文字。');
+        return { itemId, repairedStepIndex, revisedStepText, attemptRev };
       });
-      const repairedValid = Boolean(result.correction.verdict === 'correct' || result.correction.verdict === 'partial');
-      const pinnedSteps = result.originalSteps.map((step, i) =>
-        i < result.repair.repairedStepIndex ? { ...step, valid: true } : i === result.repair.repairedStepIndex ? { ...step, valid: false } : step);
-      const base = buildDerivationEcfView({ steps: pinnedSteps, minimalQuestion, parentSubmissionId: result.original.ref.id });
-      return {
-        parentSubmissionId: String(result.original.ref.id), parentSubmissionRev: result.original.ref.rev,
-        repairedStepIndex: result.repair.repairedStepIndex, correctionId: result.correction.id,
-        revisionText: result.repair.revisionText, evidenceTrack: result.repair.evidenceTrack,
-        assistedAfterFeedback: result.repair.assistedAfterFeedback, independentStrongEvidence: result.repair.independentStrongEvidence,
-        stepVerdicts: revalidateRepairedChain(base.stepVerdicts, result.repair.repairedStepIndex, repairedValid),
-        firstDivergenceStep: base.firstDivergenceStep, minimalQuestion: base.minimalQuestion,
-      };
+      return host.lockedTx(async tx => {
+        await assertDeletionWatermark(tx, deletionWatermark);
+        const original = await hc.storageRead(tx).fact(attemptId, { mode: 'following' })
+          .catch(error => mapWorkbookReadFailure(error, '找不到这次作答。', '这次作答当前不可读取。'));
+        if (original.type !== wb.workbookAttemptType) fail(404, '找不到这次作答。');
+        const attempt = wb.workbookAttempt(original.value);
+        if (attempt.paperId !== paperId || !Object.hasOwn(attempt.answers, itemId)) fail(404, '找不到对应的作答题目。');
+        if (attemptRev !== undefined && attemptRev !== original.ref.rev) fail(409, '作答已变化，请重新打开原作答。');
+        const originalSteps = submittedSteps(attempt.answers[itemId]);
+        if (originalSteps.length < 2) fail(409, '这道题没有多步推导可修补。');
+        const repair = hc.parseRequest(() => buildStepRepairRevisionInput({
+          parentSubmissionId: attemptId, repairedStepIndex, originalSteps, revisedStepText,
+        }));
+        if (await isPracticeWorkbook(tx, paperId)) fail(409, '封闭练习不能单步修补。');
+        const data = parseCorrectionInput(paperId, attemptId, {
+          attemptRev: original.ref.rev, itemId, correctedAnswer: repair.revisionText,
+        });
+        const correction = await recordCorrection(tx, { ...data, repairedStepIndex }, deletionWatermark);
+        const stepVerdicts = correction.stepVerdicts ?? [];
+        const divergence = stepVerdicts.find(v => v.status === 'first_divergence');
+        return {
+          ...repair, parentSubmissionRev: original.ref.rev, correctionId: correction.id, stepVerdicts,
+          correctionVerdict: correction.verdict,
+          firstDivergenceStep: divergence?.stepIndex, minimalQuestion: divergence?.minimalQuestion,
+        };
+      });
     },
     assess: (paper: string, attempt: string, input: unknown) => assessRubric(paper, attempt, input),
     recheckCritique: (paper: string, attempt: string, input: unknown) => assessRubric(paper, attempt, input, true),

@@ -455,7 +455,7 @@ export function openTransparency(
         : [];
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
-        const { readers, read: readStorage, graph, attempts, retention, mastery, cognition } =
+        const { readers, read: readStorage, graph, attempts, retention, mastery, cognition, shadowEvidence } =
           await readMastery(tx, 'storage', check, asOf);
         const weaknessSummary = await gatherWeaknessOverview(tx, {
           asOf, read: readStorage, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery,
@@ -465,7 +465,7 @@ export function openTransparency(
         );
         const overview = await readMemoryOverview(tx, asOf, {
           readStorage, readTeaching: graphEvidenceReader(tx, readers, teachingPurpose, check),
-          check, calibration, attemptEvidence: attempts,
+          check, calibration, attemptEvidence: attempts, shadowEvidence,
           ...(dismissedAnthologyIds.length ? { dismissedAnthologyIds } : {}),
           ...(cognition ? { cognition } : {}),
         });

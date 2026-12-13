@@ -111,6 +111,7 @@ export type WorkbookCorrectionSummary = {
   readonly note?: string; readonly correctedAt: string;
 };
 export type WorkbookAttemptView = WorkbookAttemptMeta & {
+  readonly stepVerdicts?: Readonly<Record<string, readonly import('./derivation-ecf.ts').StepVerdict[]>>;
   id: string; rev?: Revision; correctionItemIds?: string[]; correctedItemIds?: string[];
   corrections?: Record<string, WorkbookCorrectionSummary>; gradingVersion: string;
   answers: Record<string, WorkbookAnswer>; questionAttachments?: WorkbookQuestionAttachmentViews; feedback: WorkbookAttemptFeedback[];

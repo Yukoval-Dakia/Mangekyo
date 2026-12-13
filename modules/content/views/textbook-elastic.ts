@@ -51,6 +51,7 @@ export type ElasticProjectionInput = {
   readonly expandAllOverride?: boolean; readonly preExamCalmShield?: boolean;
   readonly campaignPhase?: string; readonly maxRethicken?: number;
   readonly sedimentsByBlock?: Readonly<Record<string, readonly ElasticSedimentInput[]>>;
+  readonly shadowLinesByBlock?: ReadonlyMap<string, string>;
 };
 export type ElasticTextbookProjection = {
   readonly asOf: string; readonly expandAllActive: boolean; readonly preExamCalmShield: boolean;
@@ -206,17 +207,20 @@ export function projectElasticTextbook(input: ElasticProjectionInput): ElasticTe
       concepts.some(c => c.envPolicy?.local_scale === 'rethickening' || c.state === 'decaying' || isApproachingOrPastCrossing(c.crossingAt, asOfMs));
     const isSteadyCollapsible = layer === 'skill_scaffold' && !hasStruggle && !wantsRethicken &&
       concepts.length > 0 && concepts.every(c => c.state === 'steady');
+    const shadowLine = layer === 'skill_scaffold' && !metaInput?.sticky && !hasStruggle && !wantsRethicken
+      ? input.shadowLinesByBlock?.get(block.id) : undefined;
     return {
       block, index, concepts, layer, inlineMeta, origin, crossing: earliest?.at,
-      crossingMs: earliest?.ms ?? Infinity, retrievability, wantsRethicken, isSteadyCollapsible,
+      crossingMs: earliest?.ms ?? Infinity, retrievability, wantsRethicken, isSteadyCollapsible, shadowLine,
     };
   });
   const distinct = new Map(analyzed.flatMap(item => item.concepts.map(c => [c.conceptId, c] as const)));
   const allConcepts = [...distinct.values()];
-  const recommendedZoom = resolveRecommendedZoom({
+  const baselineZoom = resolveRecommendedZoom({
     expandAllActive, campaignPhase: input.campaignPhase,
     conceptCount: allConcepts.length, unknownConceptCount: allConcepts.filter(c => c.state === 'unknown').length,
   });
+  const recommendedZoom = baselineZoom === 0 && !expandAllActive && analyzed.some(block => block.shadowLine) ? 1 : baselineZoom;
   const selectedRethicken = new Set(
     expandAllActive || rethickenCap <= 0 ? [] : analyzed.filter(item => item.wantsRethicken)
       .sort((a, b) => (a.crossingMs - b.crossingMs) || (a.retrievability - b.retrievability) || (a.index - b.index))
@@ -224,13 +228,15 @@ export function projectElasticTextbook(input: ElasticProjectionInput): ElasticTe
   );
   const blocks: ElasticBlockProjectionWithSediments[] = analyzed.map(item => {
     const rethickenedByClock = item.layer !== 'thought_note' && !expandAllActive && selectedRethicken.has(item.block.id);
+    const shouldCollapse = item.isSteadyCollapsible || item.wantsRethicken || Boolean(item.shadowLine);
     const depth: ElasticDepthState = rethickenedByClock ? 'rethickening'
-      : item.layer !== 'thought_note' && !expandAllActive && (item.isSteadyCollapsible || item.wantsRethicken) ? 'collapsed'
+      : item.layer !== 'thought_note' && !expandAllActive && shouldCollapse ? 'collapsed'
       : 'expanded';
     const personalSediments = projectPersonalSediments(asOfMs, item.concepts, input.sedimentsByBlock?.[item.block.id]);
     return compact({
       blockId: item.block.id, parentId: item.block.parentId, outlineIndex: item.index, layer: item.layer, depth,
-      collapsedInvariantLine: depth === 'collapsed' ? buildCollapsedInvariantLine(item.block, item.inlineMeta) : undefined,
+      collapsedInvariantLine: depth === 'collapsed'
+        ? item.shadowLine ?? buildCollapsedInvariantLine(item.block, item.inlineMeta) : undefined,
       derivationOrigin: item.origin, derivationBadgeLabel: item.origin === 'canonical_root' ? ('母源' as const) : ('现场推' as const),
       rethickenedByClock, crossingAt: item.crossing, inlineMeta: item.inlineMeta, tripwireMaskCount: 0 as const,
       personalSediments,

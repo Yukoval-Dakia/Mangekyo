@@ -25,6 +25,7 @@ import {
   sameWorkbookCorrectionAttempt, workbookCorrectionItems,
 } from './workbook-correction.ts';
 import { workbookCorrectionTarget, workbookCorrectionType, type SavedCorrection } from './workbook-correction-values.ts';
+import { workbookStepVerdicts } from './workbook-derivation.ts';
 import { isWorkbookUnavailable } from './workbook-read-helpers.ts';
 import {
   independentlyAuthoredPaper, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
@@ -169,14 +170,22 @@ export async function loadWorkbookDetail<
     const latest = new Map((corrections?.get(id) ?? [])
       .filter(saved => sameWorkbookCorrectionAttempt(saved, fact) && correctionItemIds.includes(saved.itemId))
       .map(saved => [saved.itemId, saved]));
-    const correctedItemIds = correctionItemIds.filter(item => latest.has(item) && latest.get(item)?.verdict !== 'incorrect');
+    const correctedItemIds = correctionItemIds.filter(item => {
+      const saved = latest.get(item);
+      return saved && (saved.repairedStepIndex === undefined ? saved.verdict !== 'incorrect' : saved.verdict === 'correct');
+    });
     const summary = Object.fromEntries([...latest].map(([item, saved]) =>
       [item, { ...correctionReceipt(saved), correctedAt: saved.correctedAt }]));
+    const stepVerdicts = Object.fromEntries(sealedPractice ? [] : correctionItemIds.flatMap(itemId => {
+      const chain = workbookStepVerdicts(attempt, itemId, view.assessments, formal?.result, latest.get(itemId));
+      return chain.length ? [[itemId, chain] as const] : [];
+    }));
     const formalAssessmentView = formal && appeals?.size
       ? { ...formal.view, score: currentWorkbookScore(attempt.paper, formal.result, formal.view.score, appeals) ?? null }
       : formal?.view;
     attempts.push({
-      ...view, ...(questionAttachments ? { questionAttachments } : {}), rev, ...frozen,
+      ...view, ...(Object.keys(stepVerdicts).length ? { stepVerdicts } : {}),
+      ...(questionAttachments ? { questionAttachments } : {}), rev, ...frozen,
       ...(correctionItemIds.length ? { correctionItemIds } : {}), ...(correctedItemIds.length ? { correctedItemIds } : {}),
       ...(latest.size ? { corrections: summary } : {}), ...(formal ? { formalAssessment: formalAssessmentView } : {}),
     });
@@ -201,6 +210,7 @@ export async function readWorkbookCorrectionHistory(
     readWorkbookAppealGrades(read, attempt.paperId, fact.ref, [{ id: data.itemId }]),
   ]);
   if (!workbookCorrectionItems(attempt, grades, formal, appeals).includes(data.itemId)) {
+    if (data.repairedStepIndex !== undefined) return null;
     throw new WorkbookSourceMismatch('这道题没有可订正的错题或部分得分结果。');
   }
   const graded = data.correctedAnswer !== undefined
@@ -210,8 +220,15 @@ export async function readWorkbookCorrectionHistory(
   const prior = (await readWorkbookCorrections(ids, read, isFactUnavailable)).get(fact.ref.id)
     ?.filter(r => r.itemId === data.itemId && sameWorkbookCorrectionAttempt(r, fact)) ?? [];
   const match = prior.find(r => (data.correctedAnswer === undefined && data.note === undefined) ||
+    r.repairedStepIndex === data.repairedStepIndex &&
     (sameJsonValue(r.correctedAnswer ?? null, graded?.correctedAnswer ?? null) && (r.note ?? null) === (data.note ?? null)));
-  return { accessEpoch: fact.accessEpoch, hasPrior: prior.length > 0, matched: match && correctionReceipt(match), graded };
+  if (data.repairedStepIndex !== undefined && match && match !== prior.at(-1)) return null;
+  const stepVerdicts = data.repairedStepIndex === undefined ? undefined : workbookStepVerdicts(
+    attempt, data.itemId, appeals.has(data.itemId) ? [] : grades, formal, { ...graded, repairedStepIndex: data.repairedStepIndex },
+  );
+  const pinned = stepVerdicts?.find(v => v.status === 'first_divergence');
+  if (pinned && !pinned.tentative && pinned.stepIndex !== data.repairedStepIndex) return null;
+  return { accessEpoch: fact.accessEpoch, hasPrior: prior.length > 0, matched: match && correctionReceipt(match), graded, stepVerdicts };
 }
 
 export async function selectWorkbookRubricAssessment(

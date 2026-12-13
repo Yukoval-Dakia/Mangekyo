@@ -171,6 +171,7 @@ type OverviewOptions = {
   readonly lastMirrorShownAt?: string;
   readonly attemptEvidence?: readonly ConceptEvidenceRow[];
   readonly dismissedAnthologyIds?: readonly string[];
+  readonly shadowEvidence?: readonly import('../knowledge/shadow-observations.ts').AuthorizedShadowEvidence[];
 };
 
 async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage: OverviewReader) {
@@ -630,9 +631,14 @@ export async function readMemoryOverview(tx: ReadTransaction, asOf: string, opti
   const thresholdAnthology = await readThresholdAnthology(
     tx, options.readTeaching, asOf, options.attemptEvidence ?? [], options.dismissedAnthologyIds ?? [],
   );
+  const shadowSources = (options.shadowEvidence ?? []).slice(0, 5).map(({ evidence, href }) => ({
+    ref: evidence.ref, label: evidence.sourceLabel, sentence: evidence.sentence, rating: evidence.ratingLabel,
+    recordedAt: evidence.recordedAt, href,
+  }));
   return {
     asOf, categories, stickyDirectives, hypotheses, calibration: options.calibration,
     lanes: { rules, growth: hypotheses, playbooks }, ...glassBox, thresholdAnthology,
+    ...(shadowSources.length ? { shadowSources } : {}),
   };
 }
 

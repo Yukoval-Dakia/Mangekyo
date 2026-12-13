@@ -254,6 +254,13 @@ export type WorkbookV2Feedback = {
   sandboxResult?: CodeSandboxResultWire;
   codeSandboxResult?: CodeSandboxResultWire;
 };
+export type StepVerdictWire = {
+  readonly stepIndex: number; readonly stepText: string;
+  readonly status: 'valid' | 'first_divergence' | 'carried_forward_valid' | 'unknown';
+  readonly tentative?: true;
+  readonly minimalQuestion?: string | undefined; readonly affectedByStep?: number | undefined;
+};
+
 export type WorkbookV2Attempt = {
   id: string;
   rev?: number;
@@ -265,6 +272,7 @@ export type WorkbookV2Attempt = {
   answers?: Record<string, unknown>;
   feedback?: readonly WorkbookV2Feedback[];
   assessments?: readonly WorkbookV2Assessment[];
+  stepVerdicts?: Readonly<Record<string, readonly StepVerdictWire[]>>;
   correctionItemIds?: readonly string[];
   correctedItemIds?: readonly string[];
   questionAttachments?: ReviewAttachmentsMap;

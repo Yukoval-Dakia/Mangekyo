@@ -151,6 +151,9 @@ export type MemoryOverviewResponse = {
   examDecay?: ExamDecayView | undefined; fireEdges?: readonly FireFreshnessEdgeView[] | undefined;
   quietMasteryMirror?: QuietMasteryMirrorView | undefined;
   thresholdAnthology?: ThresholdAnthologyView | undefined;
+  shadowSources?: readonly {
+    ref: { id: string; rev: number }; label: string; sentence: string; rating: string; recordedAt: string; href: string;
+  }[];
 };
 
 export type MemoryOverviewState =

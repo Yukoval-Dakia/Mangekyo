@@ -3,6 +3,33 @@ import unittest
 from cognition_v6 import derive
 
 
+class ShadowSelfAssessmentTest(unittest.TestCase):
+    def test_self_assessment_has_zero_mastery_weight(self):
+        assessments = [{
+            "ref": f"shadow-{minute}", "rev": 1, "occurred_at": f"2026-12-07T08:{minute:02d}:00Z",
+            "concept_ids": ["pronunciation"], "help_level": "hinted", "item_novelty": "same",
+            "outcome": "correct", "method": "shadow_self_assessment",
+        } for minute in range(3)]
+        independent = [{
+            **assessment, "ref": f"answer-{minute}", "help_level": "independent", "method": "recall",
+        } for minute, assessment in enumerate(assessments)]
+        scope = {"as_of_at": "2026-12-07T08:10:00Z", "candidate_pool": []}
+
+        shadow_only = derive({**scope, "events": assessments})["beliefs_v2"][0]
+        self.assertEqual(shadow_only["state"], "unknown")
+        self.assertEqual(shadow_only["parameter_fit"]["effective_evidence"], 0.0)
+        independent_only = derive({**scope, "events": independent})["beliefs_v2"][0]
+        self.assertEqual(independent_only["state"], "observed")
+        self.assertGreater(independent_only["parameter_fit"]["effective_evidence"], 0.0)
+        combined = derive({**scope, "events": [*independent, *assessments]})["beliefs_v2"][0]
+        self.assertEqual(combined, independent_only)
+
+        difficulty = [{**assessments[0], "outcome": "incorrect"}]
+        uncertain = derive({**scope, "events": difficulty})["beliefs_v2"][0]
+        self.assertEqual(uncertain["state"], "unknown")
+        self.assertEqual(uncertain["env_policy"]["micro_response"], "hint")
+
+
 class FatigueStoppingSignalTest(unittest.TestCase):
     def stopping_signal(self, *answers):
         events = [

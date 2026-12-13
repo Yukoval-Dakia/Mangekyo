@@ -455,6 +455,18 @@ export function MemoryOverviewPanel({
           <CalibrationScorecardCard report={comparisons} calibration={state.data.calibration} />
           <QuietMasteryMirrorCard mirror={state.data.quietMasteryMirror} onNavigate={onNavigate} />
           <ThresholdAnthologySection anthology={state.data.thresholdAnthology} onNavigate={onNavigate} onChanged={changed} />
+          {Boolean(state.data.shadowSources?.length) && (
+            <section aria-label="跟读自评来源">
+              <h3>跟读自评</h3>
+              <ul>
+                {state.data.shadowSources?.map(source => (
+                  <li key={source.ref.id}>
+                    <a href={source.href}><q>{source.sentence}</q></a> · {source.rating} · {source.recordedAt.slice(0, 10)}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </>
       )}
 

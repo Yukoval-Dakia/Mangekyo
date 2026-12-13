@@ -9,6 +9,7 @@ export type StepVerdict = {
   readonly stepIndex: number;
   readonly stepText: string;
   readonly status: DerivationStepStatus;
+  readonly tentative?: true;
   readonly minimalQuestion?: string | undefined;
   readonly affectedByStep?: number | undefined;
 };
@@ -24,6 +25,14 @@ export const carriedForwardFootnote = (divergenceStep: number) =>
 
 const MAX_STEP_TEXT = 2000;
 const MAX_QUESTION = 120;
+
+export function submittedSteps(answer: unknown): DerivationStepInput[] {
+  if (typeof answer !== 'string') return [];
+  const lines = answer.split(/\r\n?|\n/u).map(line => line.trim()).filter(Boolean);
+  if (lines.some(line => line.length > MAX_STEP_TEXT || !isStorable(line))) return [];
+  return lines.map(step => ({ step }));
+}
+
 /** 剧透护栏：出现这些片段即视为泄露完整解答/最终答案。 */
 const SPOILER_PATTERN = /(?:答案|正解|最终结果|所以[=＝]|因此[=＝]|=[=＝]>?|完整解|参考解|正确答案|最终答|综上[，,]?\s*[=＝])/u;
 const EQUATION_CHAIN_PATTERN = /(?:=>|⇒|=\s*=|∴)/u;
@@ -140,6 +149,7 @@ export function buildStepRepairRevisionInput(params: {
   const index = params.repairedStepIndex;
   if (!Number.isSafeInteger(index) || index < 0 || index >= params.originalSteps.length) throw new Error('修补步骤越界。');
   const revised = cleanText(params.revisedStepText);
+  if (/[\r\n]/u.test(revised)) throw new Error('单步修补只能提交一行。');
   const steps = params.originalSteps.map((step, i) => (i === index ? revised : step.step));
   return {
     parentSubmissionId: factId(String(params.parentSubmissionId)),
@@ -184,6 +194,6 @@ export function revalidateRepairedChain(
     }
     return repairedValid
       ? { stepIndex: v.stepIndex, stepText: v.stepText, status: 'valid' }
-      : { stepIndex: v.stepIndex, stepText: v.stepText, status: 'first_divergence' };
+      : { ...v, status: 'first_divergence' };
   });
 }

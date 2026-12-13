@@ -3,7 +3,7 @@ import {
   readCurrentSlotOutcome, readCurrentValueDerivations,
   listLiveFactRows, manifestFactInputs, parseManifest, readAvailable, revalidateManifest, snapshotFactReaders,
   SURFACE_BLOCK_MASKS, type AssembleLearnerContextInput, type AssembledLearnerContext, type ContextBlockId,
-  type ContextSurface, type Db, type FactId, type FactSnapshot, type Json, type LearnerContextAssemblerPort,
+  type ContextSurface, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type LearnerContextAssemblerPort,
   type LiveFactRow, type OmissionLedgerEntry, type PrivacyProfile, type ReadTransaction, type Revision,
   type StalenessWatermarkCheck, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -32,6 +32,7 @@ import { studioLearner, toWitness, ulidExact, type purposeReader } from '../core
 import { purposeAllows, trySync } from '../core/read-support.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from './memory-holds.ts';
+import { readShadowEvidence, shadowCarePaused, shadowContextBasis } from './shadow-observations.ts';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const asStr = (v: unknown, max = 360) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
@@ -304,6 +305,7 @@ export function createLearnerContextAssembler(
   tx: ReadTransaction, options: {
     readonly candidates?: readonly ContextCandidateItem[];
     readonly pacing?: { readonly carePaused: boolean; readonly sameProblemStuckRounds: number };
+    readonly externalCheck?: ExternalSourceCheck;
     readonly alreadyInPrompt?: readonly (AssembledLearnerContext['witnesses'][number] & { readonly text: string })[];
   } = {},
 ) {
@@ -390,6 +392,23 @@ export function createLearnerContextAssembler(
 
       let consecutiveFailures = 0;
       if (input.privacyProfile !== 'turn_only') {
+        if (input.surface === 'copilot' && options.externalCheck && effectivePurposeMask.includes('teaching') &&
+            /跟读|连播|回听/u.test(input.query ?? '') && !options.pacing?.carePaused && !await shadowCarePaused(tx, nowMs)) {
+          const observations = await readShadowEvidence(tx, input.now, { check: options.externalCheck, held: heldFactIds });
+          for (const item of observations) {
+            const basis = await shadowContextBasis(tx, item, input.recipientCheck);
+            if (!basis) continue;
+            const { evidence, fact } = item;
+            candidates.push({
+              blockId: 'B7', provenance: 'learner_declared', conclusionTier: 'explicit', priority: 31,
+              factId: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, factType: fact.type, mode: 'following',
+              sourceLabel: evidence.sourceLabel,
+              text: `你上次跟读「${asStr(evidence.sentence, 140)}」时自评「${evidence.ratingLabel}」。`,
+              basis,
+            });
+            break;
+          }
+        }
         const cog = await collectCognitionB6Signals(tx, {
           effectivePurposeMask, heldFactIds, factReaders, recipientCheck: input.recipientCheck,
           focusIds: new Set([...(input.currentObject ? [input.currentObject.id] : []), ...(input.anchorIds ?? [])]),
