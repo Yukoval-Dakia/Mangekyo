@@ -170,6 +170,18 @@ it('延迟返回的已到期暂停响应会立即清除静谧态', async () => {
   expect(fetcher.mock.calls.some(([url]) => url.startsWith(pause))).toBe(false);
 });
 
+it('客户端时钟超前且服务端仍返回同一已到期暂停时，最多复核一次不循环请求', async () => {
+  vi.useFakeTimers();
+  const expiredAt = new Date(Date.now() - 60_000).toISOString();
+  const fetcher = vi.fn(async (path: string) =>
+    json(path === support ? { pause: { active: true, expiresAt: expiredAt } } : {}));
+  vi.stubGlobal('fetch', fetcher);
+  view = await mountComponent(shell());
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(find('[data-calm-deescalate]')).toBeNull();
+  expect(fetcher.mock.calls.filter(([url]) => url === support)).toHaveLength(2);
+});
+
 it('恢复请求超时时保留原状态和指引，可以稍后重试', async () => {
   const controller = new AbortController();
   const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);

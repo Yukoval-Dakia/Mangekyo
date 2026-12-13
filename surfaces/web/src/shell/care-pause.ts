@@ -31,6 +31,7 @@ export function useShellCarePause() {
   const expired = Boolean(data?.active && data.expiresAt && Date.parse(data.expiresAt) <= Date.now());
   const active = data?.active === true && !expired;
   const announced = useRef(false);
+  const recheckedExpiry = useRef<string | null>(null);
   useEffect(() => {
     const sync = (event: Event) => {
       const active: unknown = (event as CustomEvent).detail;
@@ -59,10 +60,15 @@ export function useShellCarePause() {
     const remaining = Date.parse(data.expiresAt) - Date.now();
     if (!Number.isFinite(remaining)) return;
     if (remaining <= 0) {
+      if (recheckedExpiry.current === data.expiresAt) return;
+      recheckedExpiry.current = data.expiresAt;
       replace({ active: false });
       return;
     }
-    const timer = window.setTimeout(() => replace({ active: false }), remaining);
+    const timer = window.setTimeout(() => {
+      recheckedExpiry.current = data.expiresAt ?? null;
+      replace({ active: false });
+    }, remaining);
     return () => window.clearTimeout(timer);
   }, [data, replace]);
 
