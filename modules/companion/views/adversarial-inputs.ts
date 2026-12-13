@@ -1,6 +1,7 @@
 import { assetType, parseAsset, questionPrompt, questionSolutionFields } from '@mangekyo/module-content/views/asset-contract';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import { compact } from '@mangekyo/module-content/views/parse';
+import { canonicalErrorStage, formatErrorStageLabel } from '@mangekyo/module-learner/views/mastery';
 import type { FlowGraphSnapshot, RawFlowFact } from '@mangekyo/module-learner/views/record-flow';
 import { independentConceptMasteryFromSnap } from '@mangekyo/module-learner/views/question-selection';
 import { optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
@@ -35,9 +36,6 @@ export type PreparedAdversarialInput =
   | { readonly kind: 'spot_the_flaw'; readonly input: AdversarialSpotInput }
   | { readonly kind: 'mastery_bridge'; readonly input: MasteryBridgeTarget & { readonly learnerStickingPoint?: string } };
 
-const STAGE_LABELS: Readonly<Record<string, string>> = {
-  reading: '审题漏条件', modeling: '概念模型错误', strategy: '思路卡壳', execution: '计算或执行失误', expression: '表达规范丢分',
-};
 const text = (v: unknown, limit = 500) =>
   typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, limit) || undefined : undefined;
 const conceptOf = (fact: RawFlowFact | undefined, id = fact?.id) => {
@@ -81,17 +79,21 @@ export function prepareAdversarialInput(
 type SpotOptions = { questionId?: string; attemptId?: string; conceptId?: string };
 
 function spotQuestion(snap: FlowGraphSnapshot, { questionId, attemptId }: SpotOptions) {
-  if (attemptId === undefined) return questionId === undefined ? undefined : { questionId, sourceIds: [questionId], feedback: undefined };
+  if (attemptId === undefined) {
+    return questionId === undefined ? undefined : { questionId, sourceIds: [questionId], feedback: undefined, assessment: undefined };
+  }
   const fact = snap.factsById.get(attemptId);
   if (fact?.type !== workbookAttemptType) return undefined;
   const attempt = tryOr(() => workbookAttempt(fact.data));
   if (!attempt) return undefined;
-  // workbookAttempt 已按试卷题序对齐反馈。
+  // workbookAttempt 已按试卷题序对齐反馈。错因阶段来自独立索引的已生效评阅。
   const items = attempt.paper.questions.flatMap(({ sourceQuestionRef: ref }, i) =>
     ref && (questionId === undefined || ref.id === questionId) ? [{ questionId: ref.id, feedback: attempt.feedback[i]! }] : []);
   const chosen = items.find(item => item.feedback.result === 'incorrect') ?? items.find(item => item.feedback.result === 'partial')
     ?? (items.length === 1 ? items[0] : undefined);
-  return chosen && { ...chosen, sourceIds: [fact.id, chosen.questionId] };
+  if (!chosen) return undefined;
+  const assessment = snap.assessmentsByKey.get(`${fact.id}:${chosen.feedback.questionId}`);
+  return { ...chosen, assessment, sourceIds: [fact.id, chosen.questionId] };
 }
 
 function linkedConcept(snap: FlowGraphSnapshot, questionId: string) {
@@ -122,7 +124,7 @@ function firstMisconception(snap: FlowGraphSnapshot, id: string) {
 export function extractSpotTheFlawInput(snap: FlowGraphSnapshot, options: SpotOptions): AdversarialSpotInput | undefined {
   const selected = spotQuestion(snap, options);
   if (!selected) return undefined;
-  const { questionId, sourceIds, feedback } = selected;
+  const { questionId, sourceIds, feedback, assessment } = selected;
   const fact = snap.factsById.get(questionId);
   if (fact?.type !== assetType) return undefined;
   const asset = tryOr(() => parseAsset(fact.data));
@@ -133,7 +135,7 @@ export function extractSpotTheFlawInput(snap: FlowGraphSnapshot, options: SpotOp
   const concept = options.conceptId === undefined ? linkedConcept(snap, questionId) : conceptOf(snap.factsById.get(options.conceptId));
   if (options.conceptId !== undefined && !concept) return undefined;
   if (concept) sourceIds.push(concept.id);
-  const errorStage = typeof feedback?.errorStage === 'string' ? feedback.errorStage : undefined;
+  const errorStage = canonicalErrorStage(assessment?.errorStage);
   return compact({
     questionId, prompt, sourceIds,
     title: text(asset.title, 120),
@@ -141,8 +143,7 @@ export function extractSpotTheFlawInput(snap: FlowGraphSnapshot, options: SpotOp
     correctSolution: solution.rubric || undefined,
     conceptId: concept?.id,
     conceptTitle: concept?.title,
-    errorStage,
-    errorStageLabel: errorStage === undefined ? undefined : STAGE_LABELS[errorStage] ?? errorStage,
+    ...(errorStage === null ? {} : { errorStage, errorStageLabel: formatErrorStageLabel(errorStage) }),
     misconceptionSummary: firstMisconception(snap, questionId) ?? (concept && firstMisconception(snap, concept.id)),
     learnerAnswer: text(feedback?.answer, 400),
   });

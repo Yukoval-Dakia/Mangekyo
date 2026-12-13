@@ -38,6 +38,7 @@ import {
 } from '@mangekyo/module-content/views/question-state';
 import { textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
+import { canonicalErrorStage, formatErrorStageLabel, type ErrorStage } from '@mangekyo/module-learner/views/mastery';
 import goal from '@mangekyo/module-plan/facts/goal';
 import {
   buildMaintenanceContext, chooseTextbookMaintenanceTarget, extractMaintenanceInputFromFlow, isMaintenanceCircuitOpen,
@@ -158,15 +159,15 @@ export function gatherReinterpretationEvidence(
   stickyIds: ReadonlySet<string> = new Set(),
   minAttempts = 3,
 ): ReinterpretationEvidence | null {
-  const byStage = new Map<string, { attemptId: string; questionId?: string; verdict: string; errorStage: string }[]>();
+  const byStage = new Map<ErrorStage, { attemptId: string; questionId?: string; verdict: string; errorStage: ErrorStage }[]>();
   for (const fact of snapshots.values()) {
     if (fact.type !== workbookAttemptType || !purposeAllows(fact.purpose, purpose) || isStickyFact(stickyIds, fact.ref.id, fact)) continue;
     const data = fact.value as Record<string, unknown>;
     const fb = Array.isArray(data.feedback) ? data.feedback : isRecord(data.feedback) ? [data.feedback] : [];
     const wrong = (fb as Record<string, unknown>[]).find(item => item?.result === 'incorrect');
     if (!wrong) continue;
-    const stage = typeof wrong.errorStage === 'string' && wrong.errorStage.trim() ? wrong.errorStage : 'unknown';
-    if ((byStage.get(stage)?.length ?? 0) >= 12) continue;
+    const stage = canonicalErrorStage(wrong.errorStage);
+    if (stage === null || (byStage.get(stage)?.length ?? 0) >= 12) continue;
     const questions = recordAt(data.paper)?.questions;
     const refId = Array.isArray(questions) ? recordAt(questions[0], 'sourceQuestionRef')?.id : undefined;
     pushToMap(byStage, stage, {
@@ -177,12 +178,13 @@ export function gatherReinterpretationEvidence(
   const best = [...byStage.entries()]
     .filter(([, l]) => l.length >= minAttempts)
     .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))[0];
-  return best
-    ? {
-        pattern: { id: `error-stage:${best[0]}`, label: `高频错因阶段：${best[0]}`, errorStage: best[0], errorStageLabel: best[0] },
-        attempts: best[1],
-      }
-    : null;
+  if (!best) return null;
+  const [stage, attempts] = best;
+  const errorStageLabel = formatErrorStageLabel(stage);
+  return {
+    pattern: { id: `error-stage:${stage}`, label: `高频错因阶段：${errorStageLabel}`, errorStage: stage, errorStageLabel },
+    attempts,
+  };
 }
 
 export const compressionCandidateAllowed = (c: MaintenanceCompressionCandidate): boolean => !c.sticky && !c.hasUserAuthoredPage;

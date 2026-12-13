@@ -269,7 +269,7 @@ export function ConceptDetailPanel({
               {attemptVerdictLabel(a.verdict)}
             </Chip>
           ),
-          meta: a.errorStage ? errorStageLabel(a.errorStage) : undefined,
+          meta: errorStageLabel(a.errorStage) ?? undefined,
         })),
         flow.misconceptions.slice(0, 3).map(m => ({
           key: m.id, href: m.evidenceHref || undefined, title: m.summary, tag: <Chip tone="amber">错因</Chip>, meta: undefined,

@@ -1,4 +1,7 @@
-import { crisisScopeFromSnap, formatErrorStageLabel, recordFlowAttemptQuestions, type FlowGraphSnapshot, type RawFlowFact } from '@mangekyo/module-learner/views/record-flow';
+import { canonicalErrorStage, formatErrorStageLabel, type ErrorStage } from '@mangekyo/module-learner/views/mastery';
+import {
+  crisisScopeFromSnap, recordFlowAttemptQuestions, type FlowGraphSnapshot, type RawFlowFact,
+} from '@mangekyo/module-learner/views/record-flow';
 import { asRecord, trimmedStr } from './validation.ts';
 
 export type MetacognitiveObservation = {
@@ -63,7 +66,7 @@ export type MetacognitivePatternView = {
   readonly suppressedSingletonsCount: number;
 };
 
-type NormalizedStage = 'reading' | 'modeling' | 'strategy' | 'execution' | 'expression';
+type NormalizedStage = ErrorStage;
 type HelpLevel = NonNullable<MetacognitiveObservation['helpLevel']>;
 type Evidence = MetacognitiveObservation & {
   readonly attemptId: string;
@@ -103,12 +106,6 @@ const clip = (value: string, max: number): string => {
   const clean = value.replace(/\s+/g, ' ').trim();
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 };
-
-function normalizedStage(value: unknown): NormalizedStage | undefined {
-  const s = trimmedStr(value).toLowerCase();
-  if (s === 'reading' || s === 'comprehension') return 'reading';
-  return s in STAGE_META ? (s as NormalizedStage) : undefined;
-}
 
 function parseVerdict(value: unknown): MetacognitiveObservation['verdict'] {
   const v = trimmedStr(value).toLowerCase();
@@ -179,7 +176,7 @@ function evidenceFromObservation(obs: MetacognitiveObservation, snap: FlowGraphS
   if (!id || isFuture(obs.occurredAt ?? null, asOfAt) || isCrisisEvidence(snap, [id, trimmedStr(obs.attemptId), trimmedStr(obs.sessionId)])) return undefined;
   const attemptId = trimmedStr(obs.attemptId) || id;
   const itemId = trimmedStr(obs.itemId) || trimmedStr(obs.questionId) || id;
-  const stage = normalizedStage(obs.errorStage);
+  const stage = canonicalErrorStage(obs.errorStage);
   const conf = parseConfidence(obs.confidence);
   const subject = normalizeSubject(trimmedStr(obs.subject));
   const questionId = trimmedStr(obs.questionId);
@@ -250,8 +247,8 @@ function evidenceFromAttempt(
   return Array.from(rows, ([itemId, row]) => {
     const id = `${attempt.id}:${itemId}`;
     const assessment = asRecord(snap.assessmentsByKey.get(id));
-    const stage = normalizedStage(assessment.errorStage) ??
-      (assessment.hasFormalOutcomes ? undefined : normalizedStage(row.errorStage) ?? normalizedStage(data.errorStage));
+    const stage = canonicalErrorStage(assessment.errorStage) ??
+      (assessment.hasFormalOutcomes ? null : canonicalErrorStage(row.errorStage) ?? canonicalErrorStage(data.errorStage));
     const confidence = parseConfidence(row.confidence) ?? parseConfidence(confidences[itemId]) ??
       parseConfidence(data.confidence) ?? parseConfidence(assessment.confidence);
     const help = assessment.helpLevel ?? row.helpLevel ?? row.help_level ?? helpLevels[itemId] ?? data.helpLevel ?? data.help_level;

@@ -15,6 +15,17 @@ const sample = (n: number, verdict: 'correct' | 'incorrect', extra: Partial<Mode
   attemptId: id(n), attemptRev: 1 as Revision, itemId: 'q1', submittedAt: `2026-12-0${n}T00:00:00.000Z`, verdict, independent: true, ...extra,
 });
 
+it('MAN-243 竞争模型的阶段标签采用权威短名，未知阶段不生成签名', () => {
+  const extract = (errorStage: string) => extractModelCompetitionSamples(id(1), 1 as Revision, {
+    feedback: [{ questionId: 'q1', result: 'incorrect', helpLevel: 'independent', errorStage }],
+  }, { id: id(1) })[0];
+  expect(extract('execution')).toMatchObject({ signature: 'stage:execution', signatureLabel: '常见计算与执行误区' });
+  expect(extract('comprehension')).toMatchObject({ signature: 'stage:reading', signatureLabel: '常见审题漏条件误区' });
+  const unknown = extract('unknown_slug');
+  expect(unknown?.signature).toBeUndefined();
+  expect(unknown?.signatureLabel).toBeUndefined();
+});
+
 describe('MAN-9 quiet learner/model-competition@1', () => {
   it('stays unknown on single error and opens K<=2 models only at >=2 independent same-signature errors', () => {
     const single = computeModelCompetition([sample(1, 'incorrect', { signature: 'force_maintains_motion' })]);

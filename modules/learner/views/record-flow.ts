@@ -960,9 +960,11 @@ function collectMisconceptions(
   for (const attempt of attempts) {
     const key = `${attempt.attemptId}:${attempt.itemId}`;
     if (!attempt.errorStage || attempt.verdict === 'correct' || coveredAttemptItems.has(key)) continue;
+    const label = formatErrorStageLabel(attempt.errorStage);
+    if (label === null) continue;
     coveredAttemptItems.add(key);
     out.push({
-      id: `error:${key}`, summary: `${attempt.paperTitle}（题 ${attempt.itemId}）出现${formatErrorStageLabel(attempt.errorStage)}阶段错因`,
+      id: `error:${key}`, summary: `${attempt.paperTitle}（题 ${attempt.itemId}）出现${label}阶段错因`,
       errorStage: attempt.errorStage, status: 'observed', supportCount: 1, contradictCount: 0, evidenceHref: attempt.href,
     });
   }

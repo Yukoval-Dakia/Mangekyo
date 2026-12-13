@@ -13,7 +13,7 @@ import type { CognitionRankedProbe } from './retention.ts';
 import {
   arr, canonicalErrorStage, compareId, ERROR_STAGE_ORDER, extractReleaseCriteriaByItem, formatErrorStageLabel,
   isCrisisAttemptData, num as finite, parseTickOptional as parseTick, rec, resolvePaperItemSourceMap,
-  str, ULID_RE, uniqueSorted,
+  str, ULID_RE, uniqueSorted, type ErrorStage,
 } from './mastery.ts';
 
 type Novelty = 'same' | 'isomorphic' | 'transfer';
@@ -806,11 +806,16 @@ function* authorizedAssessments(snap: FlowGraphSnapshot, authorized: (id: string
   }
 }
 
-function errorStageWeakConcepts(snap: FlowGraphSnapshot | undefined, focus: readonly string[]): ReadonlyMap<string, ReadonlySet<string>> {
-  const byStage = new Map(focus.map(str).filter(Boolean).map(stage => [canonicalErrorStage(stage), new Set<string>()]));
+function errorStageWeakConcepts(snap: FlowGraphSnapshot | undefined, focus: readonly string[]) {
+  const byStage = new Map<ErrorStage, Set<string>>();
+  for (const raw of focus) {
+    const stage = canonicalErrorStage(raw);
+    if (stage !== null) byStage.set(stage, new Set());
+  }
   if (!snap || !byStage.size) return byStage;
   const add = (stage: string, ids: readonly string[]) => {
-    const target = byStage.get(canonicalErrorStage(stage));
+    const key = canonicalErrorStage(stage);
+    const target = key === null ? undefined : byStage.get(key);
     if (!target) return;
     for (const id of ids) if (id && snap.factsById.has(id)) target.add(id);
   };
@@ -990,7 +995,10 @@ export function finalizeQuestionSelection(input: {
   const { coverageReport, gaps, exposedByTarget } = selectionCoverage(request, input.snap, candidates, selected, lockById);
   for (const [stage, ids] of weak) {
     if (ids.size && ![...ids].some(id => covered.has(id))) {
-      gaps.push({ kind: 'error_stage_unaddressed', detail: `本次选排尚未覆盖与「${formatErrorStageLabel(stage)}」相关的薄弱概念。`, errorStage: stage });
+      gaps.push({
+        kind: 'error_stage_unaddressed', errorStage: stage,
+        detail: `本次选排尚未覆盖与「${formatErrorStageLabel(stage)}」相关的薄弱概念。`,
+      });
     }
   }
   for (const [index, c] of budgetShortfalls.sort((a, b) => compareId(a.id, b.id)).entries()) {

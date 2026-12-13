@@ -1,5 +1,6 @@
 import type { DualBacktraceEntryWire, DualBacktraceResultWire, FactId, Revision } from '@mangekyo/kernel';
 import { addSetValue, compareText, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
+import { canonicalErrorStage, formatErrorStageLabel } from '@mangekyo/module-learner/views/mastery';
 
 export type DualBacktraceHelpExposure = 'none' | 'unexposed' | 'hint' | 'solution_seen' | 'worked_example' | 'assisted' | 'unknown';
 export type DualBacktraceIndependentHelpExposure = 'none' | 'unexposed';
@@ -58,9 +59,6 @@ export type DualBacktraceResult = Omit<DualBacktraceResultWire, 'target' | 'simi
   readonly independentSuccesses: readonly DualBacktraceIndependentSuccess[];
 };
 
-const STAGE_LABELS: Readonly<Record<string, string>> = {
-  reading: '审题漏条件', modeling: '概念模型错误', strategy: '思路卡壳', execution: '计算或执行失误', expression: '表达规范丢分',
-};
 const BASIS_LABELS: Readonly<Record<DualBacktraceMistakeMatchBasis, string>> = {
   error_stage: '同错步机理', archetype: '同母题', variant_family: '同变式族', concept: '同概念', same_question: '同题',
 };
@@ -68,7 +66,6 @@ const BASIS_WEIGHTS: Readonly<Record<DualBacktraceMistakeMatchBasis, number>> = 
   error_stage: 4, archetype: 3, variant_family: 3, concept: 2, same_question: 2,
 };
 
-const normalizeStage = (stage: string | null | undefined): string | null => stage?.trim() || null;
 const scoreBasis = (basis: readonly DualBacktraceMistakeMatchBasis[]) => basis.reduce((s, item) => s + BASIS_WEIGHTS[item], 0);
 
 function compareSubmittedAtDesc(left: string | undefined, right: string | undefined): number {
@@ -106,7 +103,7 @@ function buildEvidence<Help extends DualBacktraceHelpExposure>(
 
 function describeMechanism(errorStage: string | null, errorSummary: string | null | undefined, basis: readonly DualBacktraceMistakeMatchBasis[]) {
   const summary = errorSummary?.trim();
-  const stageText = errorStage !== null ? (STAGE_LABELS[errorStage] ?? errorStage) : null;
+  const stageText = formatErrorStageLabel(errorStage);
   if (basis.length === 1 && basis[0] === 'error_stage') {
     const label = stageText ? `仅同错步「${stageText}」` : '仅同错步';
     return summary ? `相似线索（${label}，非同知识点/母题）：${summary}` : `相似线索（${label}，非同知识点/母题，仅供参考）`;
@@ -241,7 +238,7 @@ function intersects(left: ReadonlySet<FactId>, right: ReadonlySet<FactId>) {
 
 function classifyAttempt(attempt: DualBacktraceAttemptInput, targetStage: string | null, sameBlocked: boolean) {
   if (attempt.verdict === 'incorrect' || attempt.verdict === 'partial') {
-    const stage = normalizeStage(attempt.errorStage);
+    const stage = canonicalErrorStage(attempt.errorStage);
     return targetStage === null || stage === targetStage ? { kind: 'mistake' as const, stage } : null;
   }
   const help = attempt.helpExposure;
@@ -257,7 +254,7 @@ export function buildDualBacktrace(input: BuildDualBacktraceInput): DualBacktrac
   const family = variantFamily(target.questionId, variants);
   const fallback = excluded?.chapterId;
   const targetChapterId = chapterFor(target, targetLinks) ?? (fallback !== undefined && !revokedIds?.has(fallback) ? fallback : undefined);
-  const targetStage = normalizeStage(target.errorStage);
+  const targetStage = canonicalErrorStage(target.errorStage);
   const similarMistakes: DualBacktraceSimilarMistake[] = [];
   const independentSuccesses: DualBacktraceIndependentSuccess[] = [];
 

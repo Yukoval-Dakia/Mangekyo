@@ -1,8 +1,9 @@
-// 后端枚举 → 学习者可读中文。未知纯英文标识符必须落到中文兜底。
+// 后端枚举 → 学习者可读中文。
 
-const ERROR_STAGE_LABELS: Record<string, string> = {
-  reading: '审题漏条件', comprehension: '审题漏条件', modeling: '概念与建模',
-  strategy: '思路与策略', execution: '计算与执行', expression: '表达规范',
+// 与 learner/views/mastery.ts 的短标签保持一致。
+const ERROR_STAGE_LABELS: Readonly<Record<string, string>> = {
+  reading: '审题漏条件', modeling: '概念与建模', strategy: '思路与策略',
+  execution: '计算与执行', expression: '表达规范',
 };
 
 const HYPOTHESIS_STATUS_LABELS: Record<string, string> = {
@@ -83,7 +84,13 @@ function labelFor(value: string | null | undefined, labels: Record<string, strin
   return labels[raw.toLowerCase()] ?? (containsNonAscii(raw) ? raw : fallback);
 }
 
-export const errorStageLabel = (stage: string | null | undefined) => labelFor(stage, ERROR_STAGE_LABELS, '其他失分环节');
+export function errorStageLabel(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const lowered = value.trim().toLowerCase();
+  const stage = lowered === 'comprehension' ? 'reading' : lowered;
+  return Object.hasOwn(ERROR_STAGE_LABELS, stage) ? ERROR_STAGE_LABELS[stage]! : null;
+}
+
 export const hypothesisStatusLabel = (status: string | null | undefined) => labelFor(status, HYPOTHESIS_STATUS_LABELS, '观察中') ?? '观察中';
 export const attemptVerdictLabel = (verdict: string | null | undefined) => labelFor(verdict, ATTEMPT_VERDICT_LABELS, '已作答') ?? '已作答';
 export const recordKindLabel = (kind: string | null | undefined) => labelFor(kind, RECORD_KIND_LABELS, '记录');
