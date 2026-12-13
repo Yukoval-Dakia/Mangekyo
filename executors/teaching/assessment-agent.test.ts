@@ -122,7 +122,7 @@ it('MAN-107 复核只发送目标声明，模型无法借量规总分给开放�
   expect(result.score).toBeUndefined();
   const messages = bodyOf(fetch.mock.calls[0]?.[1]).messages;
   expect(messages[0].content).toContain('最多 3 处');
-  expect(messages[0].content).toContain('25%');
+  expect(messages[0].content).toContain('严禁整段代写');
   expect(JSON.parse(messages.at(-1).content)).toEqual(input);
   mockChat(() => JSON.stringify({ critique, score: { earned: 1, maximum: 5 } }));
   expect((await assessWithAgent(input, deps)).critiqueRaw).toBeUndefined();

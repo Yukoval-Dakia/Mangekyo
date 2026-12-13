@@ -3,12 +3,11 @@ import { factId } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { classroomPaperId } from '@mangekyo/module-activity/views/classroom-handout';
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
-import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
-import { buildCanonicalEvidenceSliceV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { getSession } from '../../companion/sessions.ts';
 import { classroomPrepSkill, isLearnerDay1FirstLesson, prepareClassroomHandout } from '../../knowledge/classroom-prep.ts';
 import { executeEditHandoutBlocksTool, openClassrooms } from '../classroom.ts';
@@ -77,15 +76,16 @@ it('runs Classroom 2.0 end-to-end: background prep, AI handout patch, freeze gua
       )
         .rejects.toMatchObject({ status: 400 });
 
-      // 3. In-place question submit writes formal activity.workbookAttempt fact & freezes block
+      // 3. In-place question submit writes an assisted check & freezes block
       const submitted = await rooms.submitBlock(factId(prepped.id), 'b2', { requestId: 'sub-b2-0001', answer: '0.5' });
       const qBlock = submitted.classroom.handout?.blocks.find(b => b.id === 'b2');
       expect(qBlock?.status).toBe('answered');
       expect(qBlock?.kind === 'question' ? qBlock.answerState?.result : null).toBe('correct');
       const storedAttempt = await studioHost(db).snapshot(tx =>
-        tx.query<{ type: string }>('SELECT type FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, submitted.submissionId]),
+        tx.query<{ type: string }>('SELECT type FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, submitted.checkId]),
       );
-      expect(storedAttempt.rows[0]?.type).toBe(workbookAttemptType);
+      expect(storedAttempt.rows[0]?.type).toBe(interactiveCheckType);
+      expect((await db.query("SELECT 1 FROM facts WHERE type IN ('activity.workbookAttempt','activity.workbookPaper')")).rows).toEqual([]);
 
       // 4. Persist MangekyoBridge state on GenUI 2.0 artifact block
       const withState = await rooms.updateBlockState(factId(prepped.id), 'b3', { requestId: 'state-b3-0001', patch: { theta: 30, revealed: true },
@@ -219,13 +219,13 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
       const attemptRow = await studioHost(db).snapshot(tx =>
         tx.query<{ data: unknown; tick: string }>(
           'SELECT r.data, r.tick FROM fact_revs r JOIN facts f ON f.learner_id=r.learner_id AND f.id=r.fact_id AND f.current_rev=r.rev WHERE f.learner_id=$1 AND f.id=$2',
-          [studioLearner, sub.submissionId],
+          [studioLearner, sub.checkId],
         ),
       );
-      const parsedAttempt = workbookAttempt(attemptRow.rows[0]?.data);
-      expect(parsedAttempt.paper.questions[0]?.kind === 'exact' && parsedAttempt.paper.questions[0].selfCheck).toBe(true);
-      expect(parsedAttempt.feedback[0]?.result).toBe('self-check');
-      expect(parsedAttempt.feedback[0]?.explanation).toContain('随堂已受助');
+      expect(interactiveCheck(attemptRow.rows[0]?.data)).toMatchObject({
+        intent: 'micro_check', evidenceTier: 'assisted', outcome: 'correct', sessionId: prepped.sessionId,
+        response: { answers: [{ value: { kind: 'text', value: '0.5' } }] },
+      });
 
       const exposureRows = await studioHost(db).snapshot(tx =>
         tx.query<{ id: string; tick: string; data: { mount?: { activityId?: string } } }>(
@@ -315,7 +315,7 @@ it('MAN-140: auto-detects Day-1 first lesson, persists 3-min <=3-block micro-les
       expect(prepped.minutes).toBe(3);
       expect(prepped.handout?.blocks).toHaveLength(2);
 
-      // 4. Submit the single Day-1 micro-lesson question -> writes formal activity.workbookAttempt carrying conceptId into cognition@6.1 evidence
+      // 4. Submit the single Day-1 micro-lesson question -> preserves the concept without fabricating an independent result
       const submitted = await rooms.submitBlock(factId(prepped.id), 'blk-2', {
         requestId: 'man140-day1-submit-001',
         answer: '先画受力图，再沿加速度方向分解合外力。',
@@ -324,33 +324,13 @@ it('MAN-140: auto-detects Day-1 first lesson, persists 3-min <=3-block micro-les
         tx.query<{ id: string; rev: number; data: unknown }>(
           `SELECT f.id, f.current_rev AS rev, r.data FROM facts f JOIN fact_revs r ON f.learner_id=r.learner_id AND f.id=r.fact_id AND f.current_rev=r.rev
            WHERE f.learner_id=$1 AND f.id=$2 AND f.type=$3`,
-          [studioLearner, submitted.submissionId, workbookAttemptType],
+          [studioLearner, submitted.checkId, interactiveCheckType],
         ),
       );
       expect(attemptRow.rows).toHaveLength(1);
-      const attempt = workbookAttempt(attemptRow.rows[0]!.data);
-      expect(attempt.paper.questions[0]?.conceptIds).toEqual([conceptId]);
-      const slice = buildCanonicalEvidenceSliceV2({
-        clock_watermark: '1' as never,
-        as_of_at: attempt.submittedAt,
-        events: [{
-          ref: submitted.submissionId, rev: attemptRow.rows[0]!.rev,
-          fact_ref: { id: submitted.submissionId, rev: attemptRow.rows[0]!.rev },
-          attribution_status: 'single_kc_fallback',
-          occurred_at: attempt.submittedAt, concept_ids: attempt.paper.questions[0]!.conceptIds ?? [],
-          item_novelty: 'same', help_level: 'independent', outcome: 'correct',
-          claim_ids: [],
-        }],
-        concept_graph: { nodes: [{ kc_id: conceptId, kli_profile: 'procedural_fluency' }], edges: [] },
-        constraints: { budget_min: null, locks: [], deadlines: [] },
-        candidate_pool: [],
-        authorization: {
-          purpose: ['storage', 'teaching'], recipient_id: 'cognition@6.1',
-          inputs: [{ ref: { id: submitted.submissionId, rev: attemptRow.rows[0]!.rev }, access_epoch: '1' as never, mode: 'following', sticky: false }],
-        },
+      expect(interactiveCheck(attemptRow.rows[0]!.data)).toMatchObject({
+        checkId: submitted.checkId, conceptIds: [conceptId], evidenceTier: 'assisted', outcome: 'unknown',
       });
-      expect(slice.events).toHaveLength(1);
-      expect(slice.events[0]?.concept_ids).toEqual([conceptId]);
 
       // 5. After completing/archiving first classroom, Day-1 mode exits automatically -> normal 2-6 block prep resumes
       const latest = await rooms.get(factId(prepped.id));

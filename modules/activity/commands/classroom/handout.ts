@@ -1,11 +1,11 @@
 import { compareRationals, numericAnswerRational } from '@mangekyo/module-content/views/parse';
-import { factId, stableId, type FactId, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
+import { stableId, type FactId, type JsonObject, type Revision } from '@mangekyo/kernel';
 import {
   buildHandoutFromDrafts, ClassroomConflict, ClassroomValidationError, normalizeHandoutBlockDraft,
   type HandoutBlock, type HandoutDocument, type HandoutPatchOp, type HandoutQuestionAnswerState, type HandoutQuestionBlock,
 } from '../../views/classroom-handout.ts';
 import { isNonEmptyString, optionalRecord, textValue } from '../../views/validation.ts';
-import { workbookAttempt, workbookGradingVersion } from '../../views/workbook-values.ts';
+
 
 const validPatchOps = new Set(['insert', 'replace', 'delete', 'skip', 'present']);
 const bounded = (value: unknown, limit: number, preserveWhitespace = false): string =>
@@ -190,37 +190,6 @@ export const freezeHandoutArchive = (doc: HandoutDocument, frozenAt: string): Ha
     blocks: doc.blocks.map(b => (wasPresented(b) ? { ...b, frozenAtRev: b.frozenAtRev ?? doc.rev } : b)),
     archivedSnapshot: { frozenAt, rev: doc.rev },
   };
-
-export function buildClassroomAttemptFact(params: {
-  readonly classroomId: FactId; readonly topic: string; readonly block: HandoutQuestionBlock;
-  readonly requestId: string; readonly helpExposed?: boolean;
-}): Json {
-  const { classroomId, topic, block, requestId } = params;
-  const state = block.answerState;
-  if (!state) throw new ClassroomConflict('题目尚未作答，无法生成提交记录。');
-  const helpExposed = params.helpExposed === true || block.helpExposed === true;
-  const expectedVal = state.expected?.trim() || state.answer.trim() || 'self-check';
-  const req = /^[A-Za-z0-9_-]{8,100}$/.test(requestId) ? requestId : `cls_${stableId('cls-req', requestId)}`;
-  const cid = block.snapshot.conceptId?.trim();
-  const qMeta = {
-    ...(block.questionRef.source === 'iqdb' ? { sourceQuestionRef: { id: block.questionRef.id, rev: block.questionRef.rev } } : {}),
-    ...(cid && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(cid) ? { conceptIds: [factId(cid)] } : {}),
-  };
-  const selfCheck = helpExposed || state.result === 'self-check';
-  const baseExplanation = state.explanation?.trim() || null;
-  const explanation = helpExposed ? [baseExplanation, '[随堂已受助 · 不计独立掌握]'].filter(Boolean).join('\n') : baseExplanation;
-  return workbookAttempt({
-    paperId: factId(stableId('classroom-paper', classroomId, block.id)), requestId: req, submittedAt: state.submittedAt,
-    gradingVersion: workbookGradingVersion,
-    paper: {
-      title: `${topic} · ${block.title}`.slice(0, 180), materialId: null, savedAt: state.submittedAt,
-      questions: [{ id: 'q1', kind: 'exact', prompt: block.snapshot.prompt, answers: [expectedVal], selfCheck, explanation, ...qMeta }],
-    },
-    answers: { q1: state.answer },
-    feedback: [{ questionId: 'q1', result: selfCheck ? 'self-check' : state.result, answer: state.answer,
-      expected: { kind: 'exact', values: [expectedVal] }, explanation }],
-  }) as unknown as Json;
-}
 
 export const syncHandoutSteps = (doc: HandoutDocument, lastTurnId: FactId) =>
   doc.blocks.map(b => ({

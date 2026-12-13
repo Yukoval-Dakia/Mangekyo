@@ -3,8 +3,11 @@ import { runCompanionAgent as runStudyAgent } from './skills/companion-skill.ts'
 import { bodyOf, chatReply, deps, toolCall, watchFetch } from './test/chat.ts';
 
 it('blocks private search fragments and continues the reply when the audit times out', async () => {
-  const approved = '高中圆周运动受力分析';
-  const queries = ['张三 圆周运动', '沿弧走 圆周运动', '72分 圆周运动', 'TOKEN42 friction', '私人资料甲', '物理审核超时', approved];
+  const approved = ['高中圆周运动受力分析', '牛顿第二定律', '30 分钟'];
+  const queries = [
+    '张三 圆周运动', '沿弧走 圆周运动', '72分 圆周运动', 'TOKEN42 friction', '138 0013 8000', 'learner@example.com',
+    '11010119900101001X', '私人资料甲', '物理审核超时', ...approved,
+  ];
   const audited: string[] = [];
   const auditBodies: Record<string, unknown>[] = [];
   let round = 0;
@@ -27,19 +30,19 @@ it('blocks private search fragments and continues the reply when the audit times
         auditTimeout.abort(new DOMException('Public search audit timed out', 'TimeoutError'));
         init?.signal?.throwIfAborted();
       }
-      return chatReply(query === '私人资料甲' ? 'DENY' : 'ALLOW');
+      return chatReply(approved.includes(query) ? 'ALLOW' : 'DENY');
     }
     const query = queries[round++];
     return chatReply(query ? [toolCall(`search-${round}`, 'exa_search', { query })] : '已查证。');
   });
-  const result = await runStudyAgent([{ role: 'user', content: '我是张三, 原答:(沿弧走). I tried PrivateToken42 for acceleration. 成绩：72。' }], {
+  const result = await runStudyAgent([{ role: 'user', content: '姓名：张三, 原答:(沿弧走). PrivateToken42. 成绩：72。牛顿第二定律，30 分钟。' }], {
     ...deps, toolCallBudget: queries.length,
     tools: { allowSearch: true, checkPublicQuery: true, exaApiKey: 'fixture' },
   });
   const sent = send.mock.calls.filter(([url]) => url === 'https://api.exa.ai/search').map(([, init]) => bodyOf(init).query);
-  expect(audited).toEqual(['私人资料甲', '物理审核超时', approved]);
-  expect(auditBodies).toHaveLength(3);
+  expect(audited).toEqual(['沿弧走 圆周运动', '72分 圆周运动', 'TOKEN42 friction', '私人资料甲', '物理审核超时', ...approved]);
+  expect(auditBodies).toHaveLength(8);
   expect(auditBodies.every(body => body.max_tokens === 1024 && !('max_completion_tokens' in body))).toBe(true);
   expect(timeout).toHaveBeenCalledWith(8_000);
-  expect([sent, result.message]).toEqual([[approved], '已查证。']);
+  expect([sent, result.message]).toEqual([approved, '已查证。']);
 });

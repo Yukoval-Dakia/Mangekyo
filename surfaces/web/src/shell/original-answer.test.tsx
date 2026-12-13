@@ -41,13 +41,13 @@ it('MAN-214 先看原答与新值，取消不写，确认后核对服务端修�
   const prompt = () => view.container.querySelector('[aria-label="核对原答"]');
   const button = (text: string) => Array.from(prompt()!.querySelectorAll('button')).find(b => b.textContent === text)!;
   try {
-    await setInputValue(input, '第 3 题原答应是 B');
+    await setInputValue(input, '[更正原答] 3 B');
     await submit();
     expect(prompt()?.textContent).toContain('《期末练习》第 3 题');
     expect(prompt()?.textContent).toContain('原答为 D，要更正为 B');
     await clickElement(button('取消'));
     expect(prompt()).toBeNull();
-    expect(input.value).toBe('第 3 题原答应是 B');
+    expect(input.value).toBe('[更正原答] 3 B');
     expect(send.mock.calls.map(([path]) => path)).toEqual(['/care/support', '/strategic/alignment', '/sessions']);
     await submit();
     await clickElement(button('确认更正原答'));

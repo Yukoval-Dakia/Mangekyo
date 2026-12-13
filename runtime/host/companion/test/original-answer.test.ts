@@ -1,13 +1,12 @@
 import { expect, it } from 'vitest';
 import { requestedOriginalAnswer } from '../original-answer.ts';
 
-it('MAN-214 识别 PRD §2.2 的原答更正，只把带有新旧值的「我选的是」送去核对', () => {
-  const change = { number: '3', text: 'B', previous: 'D' };
-  expect(requestedOriginalAnswer('第 3 题我选的是 B，不是 D')).toEqual(change);
-  expect(requestedOriginalAnswer('第３题，我选的是ｂ，不是ｄ。')).toEqual(change);
-  expect(requestedOriginalAnswer('第3题我选的是B不是D')).toEqual(change);
-  expect(requestedOriginalAnswer('第3题我选的是D，不是B')).toEqual({ number: '3', text: 'D', previous: 'B' });
-  expect(requestedOriginalAnswer('第3题原答应是B')).toMatchObject({ number: '3', text: 'B' });
+it('只接受显式更正原答指令，不劫持题号开头的对话', () => {
+  expect(requestedOriginalAnswer('[更正原答] 3 D -> B')).toEqual({ number: '3', text: 'B', previous: 'D' });
+  expect(requestedOriginalAnswer('[更正原答] 3 -0.5')).toMatchObject({ number: '3', text: '-0.5' });
+  expect(requestedOriginalAnswer('[更正原答] 3 B -> B')).toBeNull();
+  expect(requestedOriginalAnswer('第3题我选的是B不是D')).toBeNull();
+  expect(requestedOriginalAnswer('第3题原答应是B')).toBeNull();
 });
 
 it.each([

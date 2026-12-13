@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCiteSuffix } from '@mangekyo/presentation-runtime/inline-citations';
 import { companionInlineCitationGuidance } from './teaching-skills.ts';
 import { runCompanionAgent as runStudyAgent, runCompanionTurn } from './skills/companion-skill.ts';
-import { restrainReply } from './skills/companion-restraint.ts';
 import { buildLearningToolSpecs, learningHostDefinitions, type LearningTools } from './learning-tools.ts';
 import { externalSourceReadDefinition } from './external-source-read-tool.ts';
 import { presentationTool } from './workspace-tools.ts';
@@ -45,12 +44,6 @@ describe('inline-citations', () => {
     expect(prompt).toContain('禁用数据库汇报腔');
     expect(prompt).toContain('还记得上个月那道题吗？');
     expect(prompt).toContain('不要主动重提私人情绪、家庭压力或暂时状态');
-  });
-
-  it('counts prose toward the short hint budget without cutting through its citation', () => {
-    const clue = '先在两条数轴上找到共同的单位长度，再想想上个月那道分数题怎么标出三分之一';
-    const hint = `${clue}[[cite:${validA}]]。选好单位长度之后，从原点向右数三格。`;
-    expect(restrainReply(hint + '最后列式。', { hintRung: 1, maxSentences: 2, maxChars: 80 })).toBe(hint);
   });
 
   it('normalizes allowed citations, strips malformed/trailing prefixes, and collects standalone ULIDs', () => {

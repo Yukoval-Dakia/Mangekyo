@@ -42,6 +42,13 @@ function summary(raw: unknown) {
   return text;
 }
 
+export function classroomCheckSummary(prompt: string, title: string) {
+  for (const candidate of [prompt, title]) {
+    try { return summary(candidate); } catch { /* A handout can contain rich text not allowed in a check summary. */ }
+  }
+  return '课堂随堂练习';
+}
+
 export function parseLearnerPrompt(input: unknown) {
   const row = strictRecord(input, '即时追问', ['promptMkx', 'slots', 'intent', 'conceptIds', 'fallback', 'skippable', 'check']);
   const promptMkx = nonEmptyText(row.promptMkx, '追问');

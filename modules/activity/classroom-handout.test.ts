@@ -3,7 +3,6 @@ import { factId, type Revision } from '@mangekyo/kernel';
 import { buildDegradedHandoutBlocks } from './views/classroom.ts';
 import {
   applyHandoutPatch,
-  buildClassroomAttemptFact,
   markHandoutQuestionHelpExposed,
   presentHandoutBlock,
   recordHandoutQuestionAnswer,
@@ -64,7 +63,7 @@ describe('classroom-handout P0 guards', () => {
     expect(batch.handout.blocks[2]?.status).toBe('presented');
   });
 
-  it('preserves helpExposed across answer recording & attempt fact and builds helpExposure payload', () => {
+  it('preserves helpExposed across answer recording and builds helpExposure payload', () => {
     const classroomId = factId('01J00000000000000000000010');
     const bankQuestionId = factId('01J00000000000000000000011');
     const doc = buildHandoutFromDrafts(
@@ -97,23 +96,13 @@ describe('classroom-handout P0 guards', () => {
     expect(exposed.changed).toBe(true);
     const subRef = { id: factId('01J00000000000000000000012'), rev: 1 as Revision };
 
-    // Helped answer q1 -> downgraded to self-check in formal workbookAttempt
     const helped = recordHandoutQuestionAnswer(exposed.handout, 'q1', {
       answer: '0.5',
       submissionRef: subRef,
       submittedAt: '2026-12-07T15:00:00.000Z',
     });
     expect(helped.block.helpExposed).toBe(true);
-    const helpedFact = buildClassroomAttemptFact({
-      classroomId,
-      topic: '全反射',
-      block: helped.block,
-      requestId: 'req-helped-01',
-    }) as { paper: { questions: { selfCheck: boolean }[] }; feedback: { result: string; explanation: string | null }[] };
-    expect(helpedFact.paper.questions[0]?.selfCheck).toBe(true);
-    expect(helpedFact.feedback[0]?.result).toBe('self-check');
-    expect(helpedFact.feedback[0]?.explanation).toContain('随堂已受助');
-
+    expect(helped.block.answerState?.result).toBe('correct');
     const exposureEvent = buildClassroomHelpExposure({
       classroomId,
       classroomRev: 1 as Revision,
@@ -125,20 +114,12 @@ describe('classroom-handout P0 guards', () => {
       expect(exposureEvent.alsoAppliesTo.map(i => i.itemId)).toContain(bankQuestionId);
     }
 
-    // Independent answer q2 -> remains exact graded correct
     const indep = recordHandoutQuestionAnswer(helped.handout, 'q2', {
       answer: '0.25',
       submissionRef: subRef,
       submittedAt: '2026-12-07T15:01:00.000Z',
     });
     expect(indep.block.helpExposed).toBeUndefined();
-    const indepFact = buildClassroomAttemptFact({
-      classroomId,
-      topic: '全反射',
-      block: indep.block,
-      requestId: 'req-indep-01',
-    }) as { paper: { questions: { selfCheck: boolean }[] }; feedback: { result: string }[] };
-    expect(indepFact.paper.questions[0]?.selfCheck).toBe(false);
-    expect(indepFact.feedback[0]?.result).toBe('correct');
+    expect(indep.block.answerState?.result).toBe('correct');
   });
 });

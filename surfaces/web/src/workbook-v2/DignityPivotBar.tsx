@@ -31,7 +31,7 @@ export const DIGNITY_PIVOT_ACTIONS: readonly DignityPivotAction[] = [
     id: 'stoploss_retest', label: '看思路，明天再练', hint: '先看解题思路，明天再独立做一道类似的题',
     intent: 'companion_prompt', hintLevel: 'solution', deskLensSlot: 'companion',
   },
-  { id: 'teach_companion', label: '我来教同伴', hint: '试着讲给同伴听，用四轮问答理清思路', intent: 'feynman', deskLensSlot: 'companion' },
+  { id: 'teach_companion', label: '我来教同伴', hint: '试着讲给同伴听，用反例核对思路', intent: 'feynman', deskLensSlot: 'companion' },
   { id: 'pen_scratch', label: '手写草稿', hint: '打开手写草稿', intent: 'pen_scratch' },
 ];
 

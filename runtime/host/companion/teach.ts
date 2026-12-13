@@ -9,7 +9,7 @@ import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-clie
 import { recordMemoryUtilization, recordTeachingMemoryUse } from '@mangekyo/executor-memory-engine/utilization';
 import { learnerInteraction } from './interactions.ts';
 import { executeCompanionTurn, InteractionSuspended } from '@mangekyo/teaching/skills/companion-skill';
-import { runIntroTeachingTurn } from '@mangekyo/teaching/skills/intro-diagnostic-skill';
+import { runIntroTeachingTurn } from '@mangekyo/teaching/intro-diagnostic';
 import {
   shouldActivateConceptualSurgery, type ConceptualSurgeryInput, type TeachingCraftSignals,
 } from '@mangekyo/teaching/teaching-skills';
@@ -428,7 +428,7 @@ export async function teach(
         const material = submission.attachment!.id;
         for (const id of [material, intakeIdFor(material)]) ledger.trackFact(id, await scoped.fact(id, { mode: 'following' }));
       } else if (!grantsPurpose(turn.purpose, purpose)) stale();
-      else if (submission.caseId === 'companion') {
+      else if (submission.caseId !== 'riding') {
         // A resumed model sees earlier tool results too. Reauthorize their persisted inputs at dispatch and publish.
         const [stream] = await readTurnStreamEvents(tx, { turnId: slotKey, ifTableMissing: 'empty' });
         if (stream?.manifest) {
@@ -634,14 +634,11 @@ export async function teach(
           loadTeachingCraft: context =>
             host.snapshot(async tx => {
               const basis: CalibrationBasis[] = [];
-              const text = submission.answer ?? '';
               const craft = await loadTeachingCraft(tx, {
                 ...(guard && submission.workspaceRevision && submission.caseId === 'companion' && !submission.turnOnly &&
-                  context.probeHistory && submission.attachment?.mode !== 'prepare' && {
+                  (!submission.classroom || submission.classroom.mode === 'chat') && submission.attachment?.mode !== 'prepare' && {
                     closure: {
-                      guard, history: context.probeHistory, maySend,
-                      text: submission.classroom ? text.replace(/^(?:\[[^\n]*\]\n)+/, '') : text,
-                      focusId: submission.currentObject?.id ?? context.probeHistory.focusId,
+                      guard, maySend, focusId: submission.currentObject?.id ?? context.focusId,
                       submittedAtMs: submission.submittedAtMs,
                     },
                   }),
@@ -750,6 +747,7 @@ export async function teach(
       if (selected !== 'independent' && selected !== 'workedExample') throw new Error('Unknown teaching case');
       feedback = await runIntroTeachingTurn(
         {
+          turnId: slotKey, interaction: learnerInteraction(db, submission.sessionId, slotKey, settings.visualMode === 'simple', answered),
           selected, parentId: submission.parentId, answer: submission.answer, settings,
           signal: turnAbort.signal, onProgress, runEffect: runModelEffect,
         },

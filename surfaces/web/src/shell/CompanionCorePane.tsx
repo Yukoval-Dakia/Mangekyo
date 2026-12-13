@@ -315,7 +315,7 @@ export function CompanionCorePane({
   const canClose = allowInvite && !pending && !unavailable && !chat.retryOperation && !chat.outdatedDraft &&
     !chat.accountConflict && !chat.refreshingConflict && !sendBlocked && !value.trim() && !quote && !pickedItems.length;
   const teachingSource = activeFocus?.teaching;
-  const invitation = turns.findLast(t => t.feynman?.round === 1);
+  const invitation = turns.findLast(t => t.feynman?.round === 1) ?? turns.findLast(t => t.feynman?.active);
   const closure = canClose && live?.defensePassed && (
     <FeynmanClosureActions key={latest?.turnId} turns={turns} pageId={lastRecord?.kind === 'page' ? lastRecord.id : undefined}
       anchor={teachingSource?.prompt && invitation?.answer?.includes(teachingSource.prompt) ? teachingSource.teachingAnchor : undefined}

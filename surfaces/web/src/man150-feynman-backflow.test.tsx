@@ -146,3 +146,37 @@ it('MAN-150 订正进入的独立验真按原题取一题，变式池空才交�
     expect(send).toHaveBeenCalledWith(expect.stringContaining('不附答案、解法或提示'));
   } finally { await view.unmount(); }
 });
+
+it('单回合内经 ask_learner 完成费曼修正（无 round=1 历史）仍保留教材锚点与收尾入口', async () => {
+  const events = Object.assign(new EventTarget(), { close: vi.fn() });
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(events as unknown as EventSource);
+  const read = mockPolicy();
+  const post = vi.spyOn(transport, 'apiPost').mockResolvedValue({ proposalId: 'pin-1' });
+  const seed = '我给你讲一遍「动量守恒」的思路，请先复述，再追问我一个隐藏前提。';
+  const singleTurn: transport.Turn = {
+    ...turn(3, true), turnId: 'turn-single', answer: seed,
+  };
+  const session: transport.Session = { id: 's-single', caseId: 'companion', currentTurnId: 'turn-single', status: 'ready', turns: [singleTurn] };
+  const page = { id: 'page-anchor', rev: 7, title: '动量守恒', blocks: [] };
+  read.mockImplementation(async path => {
+    if (path === '/care/support') return { pause: { active: false } };
+    if (path === '/strategic/alignment') return { campaignArc: { phase: 'steady' } };
+    if (path === '/textbooks/page-anchor') return page;
+    throw new Error(path);
+  });
+  const view = await mountComponent(
+    <CompanionCorePane mode="lens" settings={settings} initial={session} activeFocus={{
+      label: '动量守恒',
+      teaching: { prompt: seed, teachingAnchor: { kind: 'page', pageId: 'page-anchor', blockId: 'blk-1', rev: 7 } },
+    }} />,
+  );
+  try {
+    const pinButton = [...view.container.querySelectorAll('article .wbv2-feynman-closure button')]
+      .find(b => b.textContent === '把这句原话钉进活教材');
+    expect(pinButton).toBeTruthy();
+    await clickElement(pinButton!);
+    expect(post).toHaveBeenCalledExactlyOnceWith('/textbooks/page-anchor/thought-pin', {
+      requestId: 'turn-single', blockId: 'blk-1', quote, expectedRev: 7,
+    });
+  } finally { await view.unmount(); }
+});

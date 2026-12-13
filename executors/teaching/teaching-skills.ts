@@ -12,7 +12,7 @@ export type TeachingSkillCategory = 'bridge_extend' | 'proactive_intro';
 export type TeachingSkillId =
   | 'companion' | 'knowledge-bridge' | 'boundary-probe' | 'spiral-revisit' | 'concept-crystallizer' | 'curiosity-seeder'
   | 'gap-scout' | 'micro-sprint-guide' | 'conceptual-surgery' | 'master-teacher-craft'
-  | 'studio-critique-skill';
+  | 'studio-critique-skill' | 'feynman-rebuttal';
 export type MaintenanceAssetTemplateId = 'prereq_bridge_note' | 'confusion_contrast_card' | 'next_horizon_hook';
 export type TensionForkKind = 'general_vs_clever' | 'principle_vs_stoploss';
 /** Host-authoritative safety flags (carePaused/hasActiveRefusal/sealedAssessment) cannot be cleared by learner text. */
@@ -20,8 +20,6 @@ export type TeachingCraftSignals = {
   readonly targetConceptState?: 'fragile' | 'untested';
   readonly independentTransferSolved?: boolean;
   readonly epistemicCheckNeeded?: boolean | undefined;
-  readonly probeResponse?: 'evaluate' | 'stuck' | undefined;
-  readonly restraintBudget?: RestraintBudget | undefined;
   readonly carePaused?: boolean | undefined; readonly hasActiveRefusal?: boolean | undefined;
   readonly sealedAssessment?: boolean | undefined; readonly prefersBrief?: boolean | undefined;
   readonly coldStartEmpty?: boolean | undefined; readonly reentryTriggered?: boolean | undefined;
@@ -60,22 +58,6 @@ export function classroomPrepPrompt(firstLesson: boolean | undefined, rules: str
 
 export const companionText = teachingSkillSections('companion', 'guidance');
 
-const briefPatterns = ['直接说结论', '直接给结论', '别展开', '不要展开', '简短答', '不要扩展', '只回答这个'];
-const PHATIC_RE =
-  /^(?:你好|您好|嗨|哈喽|在吗|早上好|下午好|晚上好|hi|hello|hey|ping|test|测试(?:一下)?)(?:[\s，,。！!？?~～、·]*(?:测试(?:一下)?(?:路线|连接|连通性|响应|模型)?|在吗|你好|hello|hi|ping))?[\s，,。！!？?~～]*$/i;
-export const isPhaticGreeting = (text: string): boolean => {
-  const clean = text.replace(/\p{Cf}/gu, '').trim();
-  return clean.length > 0 && clean.length <= 28 && PHATIC_RE.test(clean);
-};
-const lostPatterns = ['不知道从哪学', '接下来学什么', '怎么入门', '帮我规划路线', '帮我规划学习路线'];
-const lateralPatterns = ['换个角度', '换种说法', '打个比方', '生活类比', '直观理解', '直觉上', '几何意义', '几何画面', '极限情况', '看特例', '形象一点'];
-const first30sPatterns = ['第一步怎么想', '怎么想到这一步', '怎么想到这步', '从哪下手', '怎么破题', '找题眼', '题眼在哪', '起手思路', '答案看懂了', '怎么切入'];
-
-const hasAny = (text: string, patterns: readonly string[]) => {
-  const clean = text.replace(/\p{Cf}/gu, '');
-  return patterns.some(p => clean.includes(p));
-};
-
 export type TeachingCraftInferenceInput = Readonly<{
   question?: string | undefined; publicHistory?: readonly { role: string }[] | undefined;
   jitSlots?: FirstTurnJitSlots | undefined; hasLearningTools?: boolean | undefined;
@@ -83,68 +65,9 @@ export type TeachingCraftInferenceInput = Readonly<{
   hasContextMaterial?: boolean | undefined; override?: TeachingCraftSignals | undefined;
 }>;
 
-export type HintRung = 1 | 2 | 3;
-export type RestraintBudget =
-  | { hintRung: 1; maxSentences: 2; maxChars: 80 }
-  | { hintRung: 2 }
-  | { hintRung: 3; stopGrilling: boolean };
-
-const HELP = /(?<!没)卡住|卡在|卡壳|没思路|不会|不懂|不明白|不理解|没懂|没明白|想不[通出]|做不出|从哪[里儿]?下手|怎么(?:办|做|解|想|入手|列式|切入|破题)/;
-const ASK_HINT = /给.{0,5}提示|提示一下|求提示|请提示|^提示[。！？!?]*$|\bhint\b/i;
-const EXPAND = /讲透|^展开[。！？!?]*$|详细一点|详细(?:讲|说|解释|拆解)|完整(?:讲|解|拆|过程|分析)|展开(?:讲|说|解释|拆解)|直接给(?:我)?(?:答案|解法|过程)/;
-const STOP_LOSS = /【温和止损|主动止损|请止损|别再问了|不要再问了/;
-const HALF_STEP = /^(?:再多给半步|再给半步|再提示一点|再讲半步|然后呢)[。！？!?]*$/;
-
-function nextHintLevel(text: string, previous: number, probeEvaluate = false) {
-  const request = text.replace(/\p{Cf}/gu, '').trim();
-  if (/^(?:我)?(?:没卡住|已经懂了|懂了|不用提示|我会做了)[。！？!?]*$/.test(request)) return 0;
-  if (HALF_STEP.test(request)) return previous ? previous + 1 : 0;
-  const noSpoilers = /(?:别|不要|不给|不许|禁止|不剧透|不要给出).{0,8}(?:完整|答案|讲透|展开)/;
-  if (STOP_LOSS.test(request) || (!hasAny(request, briefPatterns) && !noSpoilers.test(request) && EXPAND.test(request))) return 3;
-  return (!probeEvaluate && HELP.test(request)) || ASK_HINT.test(request) || hasAny(request, first30sPatterns)
-    ? previous + 1 : 0;
-}
-
-/** Only consecutive learner requests in the current focus advance the ladder. */
-export function resolveHintRung(
-  signals: TeachingCraftSignals,
-  history: readonly { role: string; content?: string }[] = [],
-): RestraintBudget | undefined {
-  if (signals.carePaused || signals.dialoguePacing === 'stop_grilling_anchor') return { hintRung: 3, stopGrilling: true };
-  if (signals.dialoguePacing === 'free_coexplore') return undefined;
-  if (signals.probeResponse === 'stuck') return { hintRung: 1, maxSentences: 2, maxChars: 80 };
-  let level = 0;
-  for (const turn of history) {
-    if (turn.role === 'user') level = nextHintLevel(turn.content ?? '', level);
-  }
-  level = nextHintLevel(signals.question ?? '', level, signals.probeResponse === 'evaluate');
-  if (level >= 3) return { hintRung: 3, stopGrilling: STOP_LOSS.test(signals.question ?? '') };
-  if (level === 2) return { hintRung: 2 };
-  if (level === 1) return { hintRung: 1, maxSentences: 2, maxChars: 80 };
-  return undefined;
-}
-
-function hintDirective(budget: RestraintBudget) {
-  const tag = `提示阶梯 hintRung=${budget.hintRung}，restraintBudget`;
-  if (budget.hintRung === 1) {
-    return `${tag} 最多 ${budget.maxSentences} 句、${budget.maxChars} 字。只给一个切入视角或一个聚焦追问，说完即停。不追加总结、图解或延伸。`;
-  }
-  if (budget.hintRung === 2) return `${tag} 只给一个具体起手步或横向直觉，讲完即停，不剧透最终答案或完整解法。`;
-  const start = budget.stopGrilling ? companionText('stop-anchor') : '';
-  return `${tag} ${start}完整拆解思路结构，讲清依据、微例和易错点。独立提交前不得泄露答案、完整解法或可反推答案的步骤。`;
-}
-
-const TENSION_FORK_RULES: readonly [TensionForkKind, RegExp][] = [
-  ['general_vs_clever', /(?:通法|通解|常规)[\s\S]{0,16}(?:巧解|巧法|秒杀|捷径)|(?:巧解|巧法|秒杀|捷径)[\s\S]{0,16}(?:通法|通解|常规)/],
-  ['principle_vs_stoploss', /(?:补原理|补基础|底层|吃透)[\s\S]{0,16}(?:止损|考前|来不及|保分)|(?:止损|考前|来不及|保分)[\s\S]{0,16}(?:补原理|补基础|底层|吃透)/],
-];
-const inferTensionFork = (question: string): TensionForkKind | undefined =>
-  TENSION_FORK_RULES.find(([, re]) => re.test(question))?.[0];
-
 export function inferTeachingCraftSignals(input: TeachingCraftInferenceInput): TeachingCraftSignals {
   const question = typeof input.question === 'string' ? input.question : '', slots = input.jitSlots, bridge = slots?.bridge;
-  const phatic = Boolean(question && isPhaticGreeting(question));
-  const coldStartEmpty = !phatic && (input.publicHistory?.length ?? 0) === 0 && input.hasCurrentObject === false &&
+  const coldStartEmpty = (input.publicHistory?.length ?? 0) === 0 && input.hasCurrentObject === false &&
     input.hasContextMaterial !== true && !slots?.anchor && !bridge && !slots?.misconception;
   const o = input.override ?? {};
   const flag = (a: boolean | undefined, b?: boolean) => (a === true || b === true ? true : undefined);
@@ -161,17 +84,11 @@ export function inferTeachingCraftSignals(input: TeachingCraftInferenceInput): T
     hasOldMistake: flag(Boolean(bridge?.oldMistake), o.hasOldMistake),
     hasMasteredAnchor: flag(Boolean(bridge?.masteredProblem), o.hasMasteredAnchor),
     hasMisconception: flag(Boolean(slots?.misconception), o.hasMisconception),
-    prefersBrief: flag(phatic || Boolean(question && hasAny(question, briefPatterns)), o.prefersBrief),
-    learnerLostOrExploring: flag(Boolean(question && hasAny(question, lostPatterns)), o.learnerLostOrExploring),
-    wantsLateralIntuition: flag(Boolean(question && hasAny(question, lateralPatterns)), o.wantsLateralIntuition),
-    wantsMasterFirst30s: flag(Boolean(question && hasAny(question, first30sPatterns)), o.wantsMasterFirst30s),
-    tensionFork: o.tensionFork ?? (question ? inferTensionFork(question) : undefined),
   };
 }
 
 const isQuietBlock = (s: TeachingCraftSignals) =>
-  s.carePaused === true || s.hasActiveRefusal === true || s.prefersBrief === true ||
-  (typeof s.question === 'string' && hasAny(s.question, briefPatterns));
+  s.carePaused === true || s.hasActiveRefusal === true || s.prefersBrief === true;
 
 export function resolveProactivityMode(signals: TeachingCraftSignals): ProactivityMode {
   if (isQuietBlock(signals) || signals.sealedAssessment === true) return 'quiet';
@@ -182,7 +99,7 @@ export function resolveProactivityMode(signals: TeachingCraftSignals): Proactivi
 const TEACHING_SKILL_ORDER: readonly TeachingSkillId[] = [
   'companion', 'knowledge-bridge', 'boundary-probe', 'spiral-revisit', 'concept-crystallizer', 'curiosity-seeder',
   'gap-scout', 'micro-sprint-guide', 'conceptual-surgery', 'master-teacher-craft',
-  'studio-critique-skill',
+  'studio-critique-skill', 'feynman-rebuttal',
 ];
 
 export function createTeachingSkillRegistry(playbooks?: readonly PlaybookSkillInput[]): SkillRegistry {
@@ -222,10 +139,7 @@ function resolveTensionContrastPrompt(signals: TeachingCraftSignals): string | u
 
 export function selectTeachingSkills(signals: TeachingCraftSignals): TeachingSkillSelection {
   const mode = resolveProactivityMode(signals);
-  const stop = signals.dialoguePacing === 'stop_grilling_anchor' ||
-    (signals.restraintBudget?.hintRung === 3 && signals.restraintBudget.stopGrilling);
-  if ((stop || (signals.restraintBudget?.hintRung === 2 && mode !== 'quiet'))
-      && !signals.sealedAssessment && !signals.hasActiveRefusal) {
+  if (signals.dialoguePacing === 'stop_grilling_anchor' && !signals.sealedAssessment && !signals.hasActiveRefusal) {
     const primary = skillById.get('master-teacher-craft')!;
     return { mode, primary, skills: [primary], estimatedTokens: primary.estimatedTokens };
   }
@@ -357,37 +271,20 @@ export function composeCompanionStaticSystemPrompt(
 }
 
 export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { readonly progressiveSkillTools?: boolean | undefined }): string {
-  const budget = input.signals && 'restraintBudget' in input.signals
-    ? input.signals.restraintBudget : resolveHintRung(input.signals ?? {});
-  const signals = { ...input.signals, restraintBudget: budget };
+  const signals = input.signals ?? {};
   const toolsOpen = input.toolsOpen === true || input.hasWorkspace === true || signals.hasLearningTools === true;
   const selection = selectTeachingSkills(signals);
-  const stop = budget?.hintRung === 3 && budget.stopGrilling;
+  const stop = signals.carePaused || signals.dialoguePacing === 'stop_grilling_anchor';
   const explore = signals.dialoguePacing === 'free_coexplore';
-  if (selection.mode !== 'quiet' && !budget && !explore && signals.dialoguePacing !== 'stop_grilling_anchor') {
-    if (signals.epistemicCheckNeeded) return companionText('probe');
-    if (signals.probeResponse === 'evaluate') return companionText('probe-evaluation');
+  if (stop) return [
+    ...(signals.sealedAssessment ? [companionText('stop-sealed')] : []),
+    companionText('stop'), companionText('stop-anchor'),
+  ].join('\n');
+  const parts = [explore && selection.mode !== 'quiet' ? companionText('coexplore') : layer1For(selection.mode, signals, toolsOpen)];
+  if (selection.mode !== 'quiet' && !explore) {
+    if (signals.independentTransferSolved) parts.push(companionText('transfer-solved'));
+    else if (signals.epistemicCheckNeeded || signals.targetConceptState) parts.push(companionText('interactive-probe'));
   }
-  const parts: string[] = [];
-  if (stop) {
-    if (signals.sealedAssessment) parts.push(companionText('stop-sealed'));
-    parts.push(companionText('stop'));
-  } else if (selection.mode === 'quiet' || (!budget && !explore)) {
-    parts.push(layer1For(selection.mode, signals, toolsOpen));
-  }
-  if (budget) {
-    parts.push(hintDirective(budget));
-    if (selection.mode === 'quiet' || (budget.hintRung === 3 && !stop)) return parts.join('\n');
-    if (budget.hintRung === 1) {
-      const primary = selection.primary;
-      if (primary && ['master-teacher-craft', 'spiral-revisit', 'knowledge-bridge'].includes(primary.id)) {
-        const card = input.progressiveSkillTools ? primary.id : primary.prompt;
-        parts.push(`只借用一个切入点，仍须遵守篇幅上限。教学技能·${primary.title}：${card}`);
-      }
-      return parts.join('\n');
-    }
-  }
-  if (explore && selection.mode !== 'quiet') parts.push(companionText('coexplore'));
   const surgeryPrompt = selection.skills.some(s => s.id === 'conceptual-surgery') && signals.conceptualSurgery
     ? composeConceptualSurgeryPrompt({ ...signals.conceptualSurgery, sealedAssessment: signals.sealedAssessment }) : null;
   const cards: string[] = input.progressiveSkillTools
@@ -400,7 +297,7 @@ export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { re
           ? `教学技能·${entry.title}：冷启动、长空白归来或明确迷茫时：拿出 1 条主线加 2 个轻量分支的微冲刺路线，每条都说明第一步做什么。不堆课程表，让学习者自己选。`
           : entry.id === 'conceptual-surgery' && surgeryPrompt ? `教学技能·${entry.title}：${entry.prompt}\n${surgeryPrompt}` : `教学技能·${entry.title}：${entry.prompt}`,
       );
-  if (!budget && !explore && !isQuietBlock(signals) &&
+  if (!explore && !isQuietBlock(signals) &&
       (selection.mode !== 'quiet' || signals.sealedAssessment === true) && signals.studyMethodTemplate) {
     cards.push(renderStudyMethodSkill(signals.studyMethodTemplate, signals.sealedAssessment !== undefined ? { sealedAssessment: signals.sealedAssessment } : undefined));
   }
@@ -415,7 +312,6 @@ export function composeCompanionSystemPrompt(input: CompanionPromptInput, crisis
   return `${buildLayer0(input.hasWorkspace, toolsOpen)}\n\n${composeCompanionDynamicPrompt(input)}\n\n${crisisGuidance}`;
 }
 
-export const teachingPrompt = teachingSkillBody('intro-diagnostic-skill');
 
 export const companionToolDiscipline = companionText('tool-discipline');
 export const classroomExplanationCraftGuidance = companionText('explanation-craft');
@@ -430,94 +326,7 @@ export function companionVisualModeGuidance(mode?: 'auto' | 'rich' | 'simple'): 
   return undefined;
 }
 export const companionInlineCitationGuidance = companionText('inline-citations');
-export const FEYNMAN_REBUTTAL_PHASES = ['paraphrase', 'counterexample', 'boundary_repair', 'independent_check'] as const;
-export type FeynmanRebuttalPhase = (typeof FEYNMAN_REBUTTAL_PHASES)[number];
-export type FeynmanPhaseState = Readonly<{ active: boolean; round: 1 | 2 | 3 | 4; phase: FeynmanRebuttalPhase }>;
 export const teachCompanionMarker = '[活动：我来教同伴]\n';
-export const teachCompanionExitMarker = '[结束我来教同伴]';
-const FEYNMAN_EXIT_RE = /\[结束我来教同伴\]|(?:退出|结束)「?我来教同伴」?|^(?:不讲了|先不讲了|换个话题)|【(?:换个视角看|微支架|温和止损)/;
-const NATURAL_TEACH_INVITE_RE = /(?:^|[，。！：])\s*(?:我(?:来)?给你讲(?:一遍|一下)|我(?:来)?讲给你听|听我复述一下|我来教教?你|我先把思路讲给你听)/u;
-const OTHER_ACTIVITY_RE = /\[活动：([^\]]+)\]/;
-const feynmanText = teachingSkillSections('feynman-rebuttal');
-const FEYNMAN_GUIDES = [
-  feynmanText('paraphrase'),
-  feynmanText('counterexample'),
-  feynmanText('boundary-repair'),
-  feynmanText('independent-check'),
-] as const;
-
-type FeynmanHistory = readonly { role: string; content?: string }[];
-export type FeynmanTurnMeta = FeynmanPhaseState & Readonly<{
-  defensePassed: boolean;
-  distilledLearnerQuote?: string;
-  blocksSpoiler: true;
-}>;
-
-function isTeachStart(text: string) {
-  return text.includes('[活动：我来教同伴]') ||
-    text.split('\n').some(line => NATURAL_TEACH_INVITE_RE.test(line) && !/(?:可以吗|好吗|行不行|[？?])\s*$/u.test(line));
-}
-
-// Only the learner's own words can become a thought pin. Keep the 60-character inline pin limit.
-function repairQuote(text: string) {
-  const clean = text.replace(teachCompanionMarker, '').trim();
-  if (/[？?]|不知道|不确定|没想好/u.test(clean)) return;
-  return clean.split(/[\r\n]+|(?<=[。！；])/u).find(line =>
-    line.trim().length >= 6 && [...line].length <= 60 && !line.includes(']'),
-  )?.trim();
-}
-
-export function feynmanTurnMeta(history: FeynmanHistory, currentText: string, reply = ''): FeynmanTurnMeta {
-  let turns = 0;
-  let repairAttempted = false;
-  let defensePassed = false;
-  let candidate: string | undefined;
-  let quote: string | undefined;
-  const confirm = (text: string) => {
-    if (repairAttempted && !defensePassed && /(?:^|[。！\n])\s*这次修补到位了[。！]/u.test(text)) {
-      defensePassed = true;
-      if (candidate) quote = candidate;
-    }
-    repairAttempted = false;
-    candidate = undefined;
-  };
-  for (const msg of [...history, { role: 'user', content: currentText }]) {
-    const text = msg.content?.trim() ?? '';
-    if (msg.role === 'assistant') confirm(text);
-    if (msg.role !== 'user' || !text) continue;
-    const tag = OTHER_ACTIVITY_RE.exec(text)?.[1];
-    if (FEYNMAN_EXIT_RE.test(text) || (tag && tag !== '我来教同伴')) {
-      turns = 0;
-      repairAttempted = false;
-      defensePassed = false;
-      quote = undefined;
-      candidate = undefined;
-      continue;
-    }
-    if (!turns && !isTeachStart(text)) continue;
-    turns++;
-    if (turns >= 3 && !defensePassed) {
-      repairAttempted = true;
-      candidate = repairQuote(text);
-    }
-  }
-  confirm(reply);
-  const round = Math.min(4, turns || 1) as FeynmanPhaseState['round'];
-  return {
-    active: turns > 0, round, phase: FEYNMAN_REBUTTAL_PHASES[round - 1]!,
-    defensePassed, ...(quote && { distilledLearnerQuote: quote }), blocksSpoiler: true,
-  };
-}
-
-export function inferFeynmanPhase(history: FeynmanHistory, currentText: string): FeynmanPhaseState {
-  const { active, round, phase } = feynmanTurnMeta(history, currentText);
-  return { active, round, phase };
-}
-
-export const formatFeynmanRoundDirective = (s: FeynmanPhaseState) =>
-  `【费曼反驳协议·当前阶段】第 ${s.round}/4 轮（${s.phase}）：${FEYNMAN_GUIDES[s.round - 1]!}`;
-export const teachCompanionPrompt =
-  feynmanText('protocol');
 
 export { formatCurrentDatePrompt } from '@mangekyo/executor-agent-platform';
 export {

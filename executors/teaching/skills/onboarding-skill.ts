@@ -13,6 +13,7 @@ const onboardingPrompt = teachingSkillBody('onboarding-skill').replace('{{rigor}
 
 export type OnboardingMode = 'llm' | 'offline_manual' | 'auto';
 export type OnboardingQuickPrefs = {
+  subjects?: string[]; restWeekdays?: number[]; exams?: OnboardingExam[];
   stage?: string; dailyMinutes?: number; campaign?: 'steady' | 'sprint' | 'recovery'; teachingStyle?: string
 };
 export type OnboardingInput = {
@@ -70,11 +71,6 @@ export function resolveOnboardingDiscipline<T extends { key: string; title: stri
   return partial.length === 1 ? partial[0]?.discipline : undefined;
 }
 
-const KNOWN_SUBJECTS = [
-  '语文', '数学', '英语', '物理', '化学', '生物', '历史', '地理', '政治',
-  '技术', '信息技术', '通用技术', '物理竞赛', '高等数学', '线性代数', '概率论', '计算机',
-];
-const WEEKDAY_MAP: Readonly<Record<string, number>> = { 日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 };
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_CAMPAIGNS = new Set(['steady', 'sprint', 'recovery']);
 const clampMins = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(480, Math.max(10, Math.round(v))) : undefined);
@@ -87,29 +83,10 @@ function validIsoDate(raw: string): string | null {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m! - 1 && dt.getUTCDate() === d ? raw : null;
 }
 
-function extractRestWeekdays(profileText: string): number[] {
-  const days = new Set<number>();
-  const re = /(?:每?周|星期)([日天一二三四五六])[^，。；\n]{0,10}(?:休息|休整|不学|放假|不安排)/g;
-  for (const m of profileText.matchAll(re)) {
-    const wd = WEEKDAY_MAP[m[1] ?? ''];
-    if (wd !== undefined) days.add(wd);
-  }
-  return [...days].sort((a, b) => a - b);
-}
-
-function extractProfileExams(profileText: string, subjects: readonly string[]): OnboardingExam[] {
-  const out: OnboardingExam[] = [];
-  const seen = new Set<string>();
-  const re = /(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*日?([^，。；\n]{0,24}(?:月考|期中|期末|选考|学考|高考|中考|联考|模拟考|考试))/g;
-  for (const m of profileText.matchAll(re)) {
-    const iso = validIsoDate(`${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`);
-    if (!iso || seen.has(iso)) continue;
-    seen.add(iso);
-    const label = cleanText(m[4], 40).replace(/^[的日\s]+/, '') || '阶段考试';
-    out.push({ title: label, date: iso, subjects: [...subjects] });
-    if (out.length >= 4) break;
-  }
-  return out;
+function weekdays(value: unknown) {
+  const days = (Array.isArray(value) ? value : []).filter((d): d is number =>
+    typeof d === 'number' && Number.isInteger(d) && d >= 0 && d <= 6);
+  return [...new Set(days)].sort((a, b) => a - b);
 }
 
 export function parseOnboardingInput(raw: unknown, currentDate: string, timeZone: string): OnboardingInput {
@@ -121,6 +98,11 @@ export function parseOnboardingInput(raw: unknown, currentDate: string, timeZone
     campaign = pickCampaign(qp?.campaign);
   const stage = cleanText(qp?.stage, 40),
     teachingStyle = cleanText(qp?.teachingStyle, 80);
+  const subjects = [...new Set(stringList(qp?.subjects, 4, 60))];
+  const exams = (Array.isArray(qp?.exams) ? qp.exams : []).slice(0, 6).flatMap(row => {
+    if (!isRecord(row) || typeof row.date !== 'string' || !validIsoDate(row.date)) return [];
+    return [{ date: row.date, title: cleanText(row.title, 60) || '阶段考试', subjects: stringList(row.subjects, 6, 60) }];
+  });
   return {
     profileText,
     currentDate,
@@ -128,6 +110,7 @@ export function parseOnboardingInput(raw: unknown, currentDate: string, timeZone
     mode: raw.mode === 'manual' || raw.mode === 'offline_manual' ? 'offline_manual'
       : raw.mode === 'smart' || raw.mode === 'llm' ? 'llm' : 'auto',
     quickPrefs: {
+      subjects, exams, restWeekdays: weekdays(qp?.restWeekdays),
       ...(stage ? { stage } : {}),
       ...(dm !== undefined ? { dailyMinutes: dm } : {}),
       ...(campaign ? { campaign } : {}),
@@ -153,13 +136,13 @@ function manualQuestions(disciplines: OnboardingPlan['disciplines'], concepts: O
 }
 
 export function buildManualOnboardingPlan(input: OnboardingInput): OnboardingPlan {
-  const subjects = KNOWN_SUBJECTS.filter(s => input.profileText.includes(s)).slice(0, 4);
+  const subjects = input.quickPrefs?.subjects ?? [];
   const picked = subjects.length ? subjects : ['核心学科'];
   const stage = input.quickPrefs?.stage || '当前阶段',
     dailyMinutes = input.quickPrefs?.dailyMinutes ?? 45,
     campaign = input.quickPrefs?.campaign ?? 'steady';
-  const exams = extractProfileExams(input.profileText, picked);
-  const restWeekdays = extractRestWeekdays(input.profileText);
+  const exams = input.quickPrefs?.exams ?? [];
+  const restWeekdays = input.quickPrefs?.restWeekdays ?? [];
   const disciplines = picked.map((title, i) => ({
     key: `d${i}`,
     title,
@@ -278,10 +261,8 @@ function parseOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInpu
       return iso ? { title: cleanText(e.title, 60) || '阶段考试', date: iso, subjects: subs.length ? subs : disciplineTitles } : null;
     })
     .filter((e): e is OnboardingExam => e !== null);
-  const exams = rawExams.length ? rawExams : extractProfileExams(input.profileText, disciplineTitles);
-  const rawRest = (Array.isArray(raw.restWeekdays) ? raw.restWeekdays : [])
-    .filter((d): d is number => typeof d === 'number' && Number.isInteger(d) && d >= 0 && d <= 6);
-  const restWeekdays = [...new Set([...rawRest, ...extractRestWeekdays(input.profileText)])].sort((a, b) => a - b);
+  const exams = rawExams.length ? rawExams : fallback.exams ?? [];
+  const restWeekdays = weekdays([...(fallback.restWeekdays ?? []), ...weekdays(raw.restWeekdays)]);
   return {
     goalText: cleanText(raw.goalText, 320) || fallback.goalText,
     campaign: pickCampaign(raw.campaign) ?? fallback.campaign,

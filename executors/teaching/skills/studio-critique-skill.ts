@@ -21,13 +21,11 @@ export type StudioCritiqueSkillOutput = Readonly<{
 }>;
 
 const MAX_ANCHORS = 3;
-const REWRITE_RATIO_LIMIT = 0.25;
 const REWRITE_BANNED_PHRASES = ['以下是为您重写', '修改后的完整版本', '完整改写稿', 'here is the rewritten'] as const;
 // 与 modules/activity/views/assessment-values.ts 的开放作答双轨批注共用同一组硬守卫上限（测试锁定，防漂移）。
 export const studioCritiqueAnchorCap = MAX_ANCHORS;
-export const studioCritiqueRewriteRatioLimit = REWRITE_RATIO_LIMIT;
 export const studioCritiqueBannedPhrases = REWRITE_BANNED_PHRASES;
-const critiqueText = teachingSkillSections('studio-critique-skill', 'prompt-protocol');
+const critiqueText = teachingSkillSections('studio-critique-protocol');
 const STUDIO_LAYER0 = critiqueText('role');
 const STUDIO_LAYER1 = critiqueText('protocol');
 const ACTION_PROMPTS: Record<StudioCritiqueAction, string> = {
@@ -42,16 +40,12 @@ function safeText(value: unknown, label: string, maxLen = 600): string {
   return value.trim();
 }
 
-function assertNotGhostwriting(draftBody: string | undefined, text: string): void {
+function assertNotGhostwriting(text: string): void {
   const lower = text.toLowerCase();
   if (REWRITE_BANNED_PHRASES.some(phrase => lower.includes(phrase))) throw new Error('不能全文代写，请指出具体问题，再提一个引导修改的问题。');
   const trimmed = text.trim(), len = Array.from(trimmed).length;
   const paragraphs = trimmed.split(/\r?\n\s*\r?\n+/).filter(p => Array.from(p.trim()).length >= 20);
   if (paragraphs.length > 1 && len >= 80) throw new Error('单次局部建议不得超过 1 个自然段，禁止全文代写。');
-  const draftLength = Array.from(draftBody?.trim() ?? '').length;
-  if (draftLength >= 80 && len >= 60 && len > draftLength * REWRITE_RATIO_LIMIT) {
-    throw new Error('单轮或单条批注超过原稿的 25%，请简短指出一处问题，再提一个问题。');
-  }
 }
 
 export function buildStudioCritiquePrompt({ now, ...payload }: StudioCritiqueSkillInput): ComposedPrompt {
@@ -89,10 +83,10 @@ export const studioCritiqueSkillSpec: StructuredSkillSpec<StudioCritiqueSkillInp
         const quote = safeText(rec.quote, `annotations[${idx}].quote`, 240);
         const observation = safeText(rec.observation, `annotations[${idx}].observation`, 280);
         const promptQuestion = safeText(rec.promptQuestion, `annotations[${idx}].promptQuestion`, 200);
-        assertNotGhostwriting(input.draftBody, `${observation} ${promptQuestion}`);
+        assertNotGhostwriting(`${observation} ${promptQuestion}`);
         return { id: safeText(rec.id ?? `a-${idx + 1}`, 'id', 48), quote, observation, promptQuestion };
       });
-      assertNotGhostwriting(input.draftBody, annotations.map(a => `${a.observation} ${a.promptQuestion}`).join(' '));
+      assertNotGhostwriting(annotations.map(a => `${a.observation} ${a.promptQuestion}`).join(' '));
       const codeSandboxSummary = typeof raw.codeSandboxSummary === 'string' && raw.codeSandboxSummary.trim()
         ? raw.codeSandboxSummary.trim().slice(0, 320) : undefined;
       const readabilityNotes = Array.isArray(raw.readabilityNotes)

@@ -50,13 +50,13 @@ export const CoreTurnItem = memo(function CoreTurnItem(p: {
   const label = hintRung === 1 ? '再多给半步' : '展开讲透';
   const footer = !isCarePauseTurn(p.turn) && message?.trim() && (
     <div className="companion-footnote-line">
-      {!p.turn.epistemicProbe && p.onHint && action === 'companion_reply' && (hintRung === 1 || hintRung === 2) && (
+      {p.onHint && action === 'companion_reply' && (hintRung === 1 || hintRung === 2) && (
         <button type="button" className="companion-half-step" onClick={() => p.onHint?.(label)}>{label}</button>
       )}
       {!p.turnOnly && !isTurnOnlySession({ turn: p.turn }) && action === 'companion_reply' && (
         <SaveCuriosity text={companionMarkdown(p.turn.answer?.trim() || message)} />
       )}
-      {!p.turn.epistemicProbe && p.variant === 'page' && (
+      {p.variant === 'page' && (
         <SmBtn type="button" onClick={() => void copySource(message, '已复制 Markdown')}>复制 Markdown</SmBtn>
       )}
     </div>

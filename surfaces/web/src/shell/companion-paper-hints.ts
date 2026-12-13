@@ -41,11 +41,11 @@ export function usePaperHintExposure(session: Session | null | undefined, active
     if (fromScratch && session.id) pendingScratchHintTargets.delete(session.id);
     if (pendingTarget && pendingTarget.priorTurnId !== last.turnId) hintTargetRef.current = null;
     if (last.action !== 'companion_reply' || isCarePauseTurn(last) || !last.message?.trim()) return;
-    if (last.hintRung !== 1 && last.hintRung !== 2 && last.hintRung !== 3) return;
-    const key = `${last.turnId}:${last.hintRung}`;
+    // 在试卷页收到同伴回复即记受助，避免未带旧 hintRung 的直接求助绕过独立性记录。
+    const key = last.turnId;
     if (recordedHintsRef.current.has(key)) return;
     recordedHintsRef.current.add(key);
-    const level = last.hintRung === 1 ? 'hint_l1' : last.hintRung === 2 ? 'hint_l2' : 'solution';
+    const level = last.hintRung === 3 ? 'solution' : last.hintRung === 2 ? 'hint_l2' : 'hint_l1';
     void recordHintExposure(target.paperId, {
       itemId: target.itemId, paperRev: target.paperRev, level, companionPrompt: true,
     }).catch(() => {});

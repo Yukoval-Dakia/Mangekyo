@@ -3,10 +3,9 @@ import {
   factId, isFactUnavailable, listLiveFactRows, snapshotFactReaders, type ExternalSourceRecipient, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { latestReadingEvidence, readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
-import { studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import { catchUnavailable, optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
 import {
-  gradeWorkbookQuestion, workbookAttempt, workbookAttemptType,
+  workbookAttempt, workbookAttemptType,
 } from '@mangekyo/module-activity/views/workbook-values';
 import evaluation from '@mangekyo/module-learner/facts/workbook-self-evaluation';
 import { detectSafetyFallback, type AutonomyGuardState } from '@mangekyo/module-learner/views/autonomy-fading';
@@ -14,8 +13,6 @@ import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowl
 import { epistemicCheckNeeded } from '@mangekyo/module-learner/views/metacognitive-calibration';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { projectMetacognitivePatterns, type MetacognitiveObservation } from '@mangekyo/module-plan/views/metacognitive-patterns';
-import { assertedNumber, isConfidentAssertion, isPrematureClosureSignal } from '@mangekyo/teaching/phatic-message';
-import type { ProbeHistory } from '@mangekyo/teaching/turn-context';
 import { purpose } from '../core/identity.ts';
 import { openWorkbookQuestionSources } from '../knowledge/source-read.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
@@ -28,37 +25,20 @@ export type CalibrationBasis = {
 export type ClosureContext = {
   guard: AutonomyGuardState;
   maySend?: ExternalSourceRecipient;
-  text: string;
   focusId?: string | undefined;
   submittedAtMs?: number | undefined;
-  history: ProbeHistory;
 };
-
-export function earlyClosure({ text, history, submittedAtMs }: ClosureContext) {
-  if (history.parentProbe || !isPrematureClosureSignal(text)) return false;
-  if (isConfidentAssertion(text)) return true;
-  if (!submittedAtMs || !history.parentReplyAtMs || (history.parentLength ?? 0) < 80) return false;
-  const elapsed = submittedAtMs - history.parentReplyAtMs;
-  return elapsed >= 0 && elapsed <= 3000;
-}
 
 const evidenceWindow = { purpose, limit: 32 };
 const privatePresets = new Set(['save_only', 'turn_only', 'ephemeral_24h']);
 
 function readClaim(fact: FactSnapshot) {
-  if (fact.type === evaluation.type) {
-    const rating = tryOr(() => evaluation.schema.parse(fact.value));
-    return rating?.verdict === 'mastered' ? rating : undefined;
-  }
-  const turn = tryOr(() => studyTurn(fact.value));
-  if (!turn?.submittedAtMs || turn.caseId !== 'companion' || turn.turnOnly || turn.classroom ||
-      turn.currentObject?.kind !== 'attempt' || !isConfidentAssertion(turn.answer ?? '')) return;
-  return { attemptRef: turn.currentObject, recordedAt: new Date(turn.submittedAtMs).toISOString(), itemId: undefined, paperId: undefined };
+  const rating = tryOr(() => evaluation.schema.parse(fact.value));
+  return rating?.verdict === 'mastered' ? rating : undefined;
 }
 
 export async function collectCalibration(tx: ReadTransaction, input: ClosureContext) {
-  if (input.history.parentProbe || !isPrematureClosureSignal(input.text) || detectSafetyFallback(input.guard)) return;
-  const calibrate = earlyClosure(input);
+  if (!input.focusId || detectSafetyFallback(input.guard)) return;
   const held = await listMemoryHolds(tx);
   const maySend: ExternalSourceRecipient = Object.assign((fact: FactSnapshot) => {
     const data = optionalRecord(fact.value);
@@ -67,7 +47,7 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
   }, input.maySend?.recipientId ? { recipientId: input.maySend.recipientId } : {});
   const read = snapshotFactReaders(tx)(purpose, maySend);
   const open = (id: string) => catchUnavailable(() => read.fact(factId(id), { mode: 'following' }), isFactUnavailable);
-  const focusId = input.focusId ?? input.history.focusId;
+  const focusId = input.focusId;
   const focus = focusId && await open(focusId);
   if (focusId && !focus) return;
   const witnesses = new Map<string, CalibrationBasis>();
@@ -85,7 +65,6 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
     return true;
   };
   const topics = new Set<FactSnapshot['ref']['id']>();
-  let factualConflict = false;
   if (focus) {
     recordWitness(focus, 'following');
     if (focus.type === 'content.asset' && optionalRecord(focus.value)?.kind === 'concept') topics.add(focus.ref.id);
@@ -94,10 +73,6 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
       const item = attempt.paper.questions.length === 1 && attempt.paper.questions[0];
       if (item && await verifyAttempt(focus)) {
         for (const id of item.conceptIds ?? []) topics.add(factId(id));
-        const number = assertedNumber(input.text);
-        if (item.kind === 'numeric' && number !== undefined) {
-          factualConflict = gradeWorkbookQuestion(attempt.paper, item, number, 0).feedback.result === 'incorrect';
-        }
       }
     }
   }
@@ -139,8 +114,8 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
       }
       if (!windowTruncated && state.reason === 'no-independent-evidence') targetConceptState = 'untested';
     }
-    const ratings = !calibrate ? [] : await listLiveFactRows(tx, {
-      types: [evaluation.type, studyTurnType], order: 'changed_desc', ...evidenceWindow,
+    const ratings = await listLiveFactRows(tx, {
+      types: [evaluation.type], order: 'changed_desc', ...evidenceWindow,
     });
     const used = new Set<string>();
     for (const { id } of ratings) {
@@ -181,8 +156,7 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
     snap: indexRecordFlowSnapshot([], []), observations, asOfAt,
   });
   const needed = epistemicCheckNeeded({
-    prematureClosure: true, guard: input.guard, topicIds: [...topics], factualConflict, masteryIllusionAlerts,
-    independentTransferSolved, outcomes: input.history.outcomes,
+    guard: input.guard, topicIds: [...topics], masteryIllusionAlerts, independentTransferSolved,
     metacognitiveEvents: observations.map(o => ({ claimedMastered: true, nextIndependentCorrect: o.verdict === 'correct' })),
   });
   if (!needed && !targetConceptState) return;

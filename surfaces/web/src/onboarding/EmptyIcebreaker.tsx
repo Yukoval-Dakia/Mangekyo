@@ -30,6 +30,9 @@ export function EmptyIcebreaker({
   const [busy, setBusy] = useState<'save' | 'learn' | 'goal' | null>(null);
   const [receipt, setReceipt] = useState<IntakeMetadata>();
   const [goal, setGoal] = useState(initialGoal);
+  const [subjectList, setSubjectList] = useState('');
+  const [examDate, setExamDate] = useState('');
+  const [restWeekdays, setRestWeekdays] = useState<number[]>([]);
   const [job, setJob] = useState<DurableJobRecord<OnboardingRunResult>>();
   const [error, setError] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
@@ -138,13 +141,24 @@ export function EmptyIcebreaker({
     e.preventDefault();
     const profileText = goal.trim();
     if (busy || profileText.length < 2) return;
-    if (goalRequest.current?.text !== profileText) goalRequest.current = { text: profileText, id: requestId() };
+    const subjects = [...new Set(subjectList.split(/[,，、]/u).map(s => s.trim()).filter(Boolean))];
+    if (subjects.length > 4 || subjects.some(s => s.length > 60)) {
+      setError('请先选最多四门学科，每个名称不超过 60 字。');
+      return;
+    }
+    const quickPrefs = {
+      ...(subjects.length && { subjects }),
+      ...(examDate && { exams: [{ title: '阶段考试', date: examDate, subjects }] }),
+      ...(restWeekdays.length && { restWeekdays }),
+    };
+    const text = JSON.stringify([profileText, quickPrefs]);
+    if (goalRequest.current?.text !== text) goalRequest.current = { text, id: requestId() };
     setBusy('goal');
     setError('');
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
     try {
       const result = await runDurableJob<OnboardingRunResult>('onboarding', goalRequest.current.id, {
-        profileText, timeZone, mode: 'auto',
+        profileText, timeZone, mode: 'auto', ...(Object.keys(quickPrefs).length && { quickPrefs }),
       }, {
         onJob: started => {
           setJob({ ...started, stage: null });
@@ -243,6 +257,25 @@ export function EmptyIcebreaker({
             placeholder="或者，写一句你现在想学的" onChange={e => setGoal(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault(); }}
           />
+          {hasModel === false && (
+            <details>
+              <summary>补充学科和时间安排（选填）</summary>
+              <label>学科<input className="tv2-input" value={subjectList} disabled={!!busy}
+                placeholder="用逗号分隔，最多四门" onChange={e => setSubjectList(e.target.value)} /></label>
+              <label>考试日期<input type="date" value={examDate} disabled={!!busy} onChange={e => setExamDate(e.target.value)} /></label>
+              <fieldset disabled={!!busy}>
+                <legend>每周休息日</legend>
+                {Array.from('日一二三四五六', (day, i) => (
+                  <label key={day}>
+                    <input type="checkbox" checked={restWeekdays.includes(i)} onChange={e => {
+                      const selected = e.target.checked;
+                      setRestWeekdays(days => selected ? [...days, i].sort() : days.filter(d => d !== i));
+                    }} />周{day}
+                  </label>
+                ))}
+              </fieldset>
+            </details>
+          )}
           <div className="tv2-focus-actions">
             {GOAL_HINTS.map(hint => (
               <button key={hint} type="button" className="m3-chip m3-chip--interactive" disabled={!!busy} onClick={() => setGoal(hint)}>

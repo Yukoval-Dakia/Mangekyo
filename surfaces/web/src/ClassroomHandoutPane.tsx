@@ -72,7 +72,7 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
             </div>
           ) : (
             <textarea rows={3} maxLength={4000} value={draft} disabled={disabled}
-              placeholder="写下你的思路或答案，提交后会记入学习记录…" onChange={e => onDraftChange(e.target.value)} />
+              placeholder="写下你的思路或答案，随堂作答不计入独立掌握度。" onChange={e => onDraftChange(e.target.value)} />
           )}
           <div className="classroom-question-submit-row">
             <Button variant="filled" size="sm" loading={busy} disabled={disabled} onClick={onSubmit}>提交作答</Button>
@@ -80,6 +80,7 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
         </div>
       ) : block.answerState ? (
         <div className="classroom-question-review">
+          <small>随堂检验 · 不计入独立掌握度</small>
           <div className="classroom-review-row">
             <strong>你的作答：</strong><span>{block.answerState.answer}</span>
             {verdict && <Chip tone={verdict.tone}>{verdict.label}</Chip>}

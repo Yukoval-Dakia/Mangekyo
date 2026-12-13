@@ -33,42 +33,10 @@ function normalizeClaim(raw: string): string {
     .replace(/\s+/gu, ' ').replace(/[。；;]+$/u, '').trim();
 }
 
-const directionOpposites = [
-  [['增大', '增加', '升高', '上升'], ['减小', '减少', '降低', '下降']],
-  [['偏高'], ['偏低']],
-] as const;
-
-function directionalClaim(step: string) {
-  for (const [index, directions] of directionOpposites.entries()) {
-    for (const [polarity, terms] of directions.entries()) {
-      const ending = terms.find(term => step.endsWith(term));
-      if (!ending) continue;
-      const subject = step.slice(0, -ending.length);
-      if (/^[\p{L}\p{N}_]{1,14}$/u.test(subject) && !/[不未无非若使导致因此或且则比于时当]/u.test(subject))
-        return { subject, index, polarity };
-    }
-  }
-  return undefined;
-}
-
-function oppositeDirections(a: string, b: string): boolean {
-  const first = a.split('→'), second = b.split('→');
-  if (first.length !== second.length) return false;
-  let opposite = false;
-  for (const [i, step] of first.entries()) {
-    const other = second[i]!;
-    if (step === other) continue;
-    const x = directionalClaim(step), y = directionalClaim(other);
-    if (!x || !y || x.subject !== y.subject || x.index !== y.index) return false;
-    opposite ||= x.polarity !== y.polarity;
-  }
-  return opposite;
-}
-
 export function compareAnswers(left: string, right: string): 'equivalent' | 'conflict' | 'unknown' {
   const mathematical = compareMathematicalAnswers(left, right);
   if (mathematical !== null) return mathematical ? 'equivalent' : 'conflict';
   const a = normalizeClaim(left), b = normalizeClaim(right);
   if (a && a === b) return 'equivalent';
-  return oppositeDirections(a, b) ? 'conflict' : 'unknown';
+  return 'unknown';
 }

@@ -21,6 +21,7 @@ const turn: Turn = {
   turnId: 't1', action: 'companion_reply', message: '先看单位。', answer: '不会做', hintRung: 1,
   model: 'm', reads: [], evidenceIds: [], rationale: '',
 };
+const { hintRung: _legacy, ...reply } = turn;
 function mount(mode: 'page' | 'lens', turns: Turn[], status: Session['status'] = 'ready') {
   const initial: Session = { id: 'session', currentTurnId: turns.at(-1)!.turnId!, caseId: 'companion', status, turns };
   return mountComponent(<CompanionCorePane mode={mode} settings={settings} initial={initial} active={false} />);
@@ -121,7 +122,7 @@ it('草稿提问切题后再发送，按草稿捕获的原题项记录提示曝�
   document.body.append(question);
   const replySession: Session = {
     id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'ready',
-    turns: [turn, { ...turn, turnId: 't2', hintRung: 1 }],
+    turns: [turn, { ...reply, turnId: 't2' }],
   };
   vi.spyOn(transport, 'sessionEvents').mockReturnValue(
     { addEventListener() {}, removeEventListener() {}, close() {} } as unknown as EventSource,
@@ -158,7 +159,7 @@ it('普通题目引用切题后再发送，按被引用题项记录提示曝光�
   document.body.append(question);
   const replySession: Session = {
     id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'ready',
-    turns: [turn, { ...turn, turnId: 't2', hintRung: 1 }],
+    turns: [turn, { ...reply, turnId: 't2' }],
   };
   vi.spyOn(transport, 'sessionEvents').mockReturnValue(
     { addEventListener() {}, removeEventListener() {}, close() {} } as unknown as EventSource,
@@ -177,6 +178,37 @@ it('普通题目引用切题后再发送，按被引用题项记录提示曝光�
     await setInputValue(input, '这题怎么做');
     const submitBtn = view.container.querySelector<HTMLButtonElement>('button[type=submit]')!;
     await clickElement(submitBtn);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const exposures = api.mock.calls.filter(([p]) => p === `/papers/${paperId}/help-exposure`);
+    expect(exposures).toHaveLength(1);
+    expect(exposures[0]).toEqual([`/papers/${paperId}/help-exposure`, {
+      method: 'POST', body: { paperRev: 5, itemId: 'q7', level: 'hint_l1', companionPrompt: true },
+    }]);
+  } finally { await view.unmount(); }
+});
+
+it('MAN-301 试卷页直接输入求助且回复无旧 hintRung 时仍记录当前题项的帮助曝光', async () => {
+  history.replaceState(null, '', `/papers/${paperId}`);
+  const question = document.createElement('article');
+  Object.assign(question.dataset, { wbv2QuestionId: 'q7', wbv2PaperRev: '5', wbv2PaperId: paperId });
+  document.body.append(question);
+  const replySession: Session = {
+    id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'ready',
+    turns: [turn, { ...reply, turnId: 't2' }],
+  };
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(
+    { addEventListener() {}, removeEventListener() {}, close() {} } as unknown as EventSource,
+  );
+  const api = vi.spyOn(transport, 'api').mockImplementation((async (path: string) => {
+    if (path === `/papers/${paperId}/help-exposure`) return { recorded: true };
+    return replySession;
+  }) as typeof transport.api);
+  const initial: Session = { id: 'session', currentTurnId: 't1', caseId: 'companion', status: 'ready', turns: [turn] };
+  const view = await mountComponent(<CompanionCorePane mode="lens" settings={settings} initial={initial} active={true} />);
+  try {
+    await setInputValue(view.container.querySelector('textarea')!, '给我提示');
+    await clickElement(view.container.querySelector<HTMLButtonElement>('button[type=submit]')!);
+    question.dataset.wbv2QuestionId = 'q8';
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     const exposures = api.mock.calls.filter(([p]) => p === `/papers/${paperId}/help-exposure`);
     expect(exposures).toHaveLength(1);

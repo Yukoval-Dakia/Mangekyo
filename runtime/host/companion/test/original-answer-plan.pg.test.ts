@@ -96,7 +96,7 @@ for (const entry of ['题卡', '同伴']) {
       let edit = { requestId: 'original-card-edit', draftId, expectedRev: 2, text: 'B' };
       if (entry === '同伴') {
         const response = await api('POST', '/api/sessions', {
-          caseId: 'companion', requestId: 'original-chat-edit', question: '第 3 题我选的是 B，不是 D',
+          caseId: 'companion', requestId: 'original-chat-edit', question: '[更正原答] 3 D -> B',
         });
         expect(response.body).toMatchObject({ kind: 'intake-correction', proposal: {
           materialId, original: 'D', number: '3', edit: { draftId, text: 'B', expectedRev: 2 },

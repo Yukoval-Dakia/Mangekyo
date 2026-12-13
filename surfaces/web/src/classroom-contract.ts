@@ -108,7 +108,7 @@ const postBlock = <T>(id: string, blockId: string, suffix: string, body: Record<
   api<T>(`${roomApi(id)}/blocks/${encodeURIComponent(blockId)}/${suffix}`, { method: 'POST', body: { requestId: requestId(), ...body } });
 
 export const submitHandoutBlock = (id: string, blockId: string, answer: string, helpExposed = false) =>
-  postBlock<{ classroom: Classroom; submissionId: string }>(id, blockId, 'submit', { answer, helpExposed });
+  postBlock<{ classroom: Classroom; checkId: string }>(id, blockId, 'submit', { answer, helpExposed });
 
 export const saveHandoutBlockState = (id: string, blockId: string, patch: Readonly<Record<string, unknown>>) =>
   postBlock<Classroom>(id, blockId, 'state', { patch });
