@@ -164,7 +164,8 @@ const cleanList = (raw: unknown, maxLen: number, maxItems: number) =>
   Array.isArray(raw) ? raw.map(v => cleanText(v, maxLen)).filter(Boolean).slice(0, maxItems) : [];
 
 type SectionLimits = {
-  readonly minBody: number; readonly cellMax: number; readonly sourceMax: number; readonly includeLatex?: boolean;
+  readonly minBody: number; readonly cellMax: number; readonly sourceMax: number;
+  readonly includeLatex?: boolean; readonly maxPitfallLen?: number | null;
 };
 
 // Keep gated conclusions out of plain prose, including an unfinished gate at the end of a reply.
@@ -241,8 +242,11 @@ function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>
       errors.push(`「${heading}」${issue}`);
       continue;
     }
-    if (pitfall && (body.length > 180 || pitfall.rows.some(row => row.length > 180))) {
-      errors.push(`「${heading}」pitfall 正文或单行超过 180 字。body 至多一句，长推导移回正文，用 misconception、whyWrong、criterion 或三行 bullets 对照。`);
+    const maxPitfallLen = opts.maxPitfallLen === undefined ? 180 : opts.maxPitfallLen;
+    if (pitfall && maxPitfallLen !== null && (body.length > maxPitfallLen || pitfall.rows.some(row => row.length > maxPitfallLen))) {
+      errors.push(
+        `「${heading}」pitfall 正文或单行超过 ${maxPitfallLen} 字。body 至多一句，长推导移回正文，用 misconception、whyWrong、criterion 或三行 bullets 对照。`,
+      );
       continue;
     }
     if (kind === 'interactive' && !mkx && !interaction) {

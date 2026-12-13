@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { AuthoringError } from '../authoring-shared.ts';
 import { facultyRepresentationResearchSkill } from './faculty-representation-research-skill.ts';
+import { compressChapterEmergencyCard } from './living-mine-skill.ts';
 import {
   assistTextbookBlockWithModel, authorTextbookWithModel, sanitizeTextbookSections, TextbookAssistSkill, TextbookAuthorSkill,
 } from './textbook-author-skill.ts';
@@ -115,6 +116,26 @@ it.each([
   expect(prompts[1]).toContain(reason);
   expect(result.draft.sections).toEqual([overview, { ...pitfall, body: '' }]);
   expect(sanitize(section)).toEqual([overview]);
+});
+
+it('keeps EmergencyCardSkill compatible with >180-char pitfalls when no repair round is configured', async () => {
+  const longPitfall = '开口方向漏看会导致判别式与单调区间判断整体反转。'.repeat(10);
+  const draft = {
+    title: '二次函数急救卡', summary: '3 分钟速查', tags: ['急救'],
+    sections: [
+      { heading: '易混决策树', kind: 'checklist', body: '先判开口再判判别式。', sourceIds: ['n1'] },
+      { heading: '错因陷阱', kind: 'pitfall', body: longPitfall, sourceIds: ['m1'] },
+    ],
+    sourceIds: ['n1'],
+  };
+  const result = await compressChapterEmergencyCard(
+    {
+      candidateKey: 'chapter:c7', targetKind: 'chapter', targetId: 'c7', targetTitle: '二次函数',
+      noteIds: ['n1'], mistakes: [{ id: 'm1', summary: '漏看开口' }],
+    },
+    { provider, transport: async () => ({ model: provider.model, content: JSON.stringify(draft) }) },
+  );
+  expect(result.draft.sections[1]?.body).toBe(longPitfall);
 });
 
 it('checks visible diagram text on chapter and assist paths without interpreting simulation comments as prose', () => {
