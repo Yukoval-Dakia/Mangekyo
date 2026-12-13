@@ -4,6 +4,7 @@ import { AuthoringFeedback } from '../AuthoringFeedback';
 import { Icon } from '../icons';
 import type { TodayMemorizeSummary } from '../memorize/session-model';
 import { nextIsoDay } from '../shared/format-time';
+import { EmptyIcebreaker } from '../onboarding/EmptyIcebreaker';
 import { Button, CalmEmptyCard, Chip, Disclosure, SegmentedItem, SurfaceCard } from '../ui';
 import { SteadyStateNoteLines } from './ExamTaperCard';
 import { cleanHumanText } from './shared';
@@ -302,14 +303,27 @@ export function ReadyMemorizeItem({
 
 export function TodayEmptyStart({
   emptyLibrary, hasGoal, roamActive, examTaperStage, expiredWindowLabel, authoringToday, authoringTodayError,
-  onAuthorTodayPaper, onOpenOnboarding, onNavigate, navigateTo,
+  onAuthorTodayPaper, hasModel, onOpenSettings, onLibrarySaved, onNavigate, navigateTo,
 }: {
   emptyLibrary?: boolean | undefined; hasGoal?: boolean | undefined; roamActive?: boolean | undefined;
   examTaperStage?: 'steady' | 'quiet' | 'exam_day' | null | undefined;
   expiredWindowLabel?: string | undefined; authoringToday: boolean; authoringTodayError: AuthoringUiError | null;
-  onAuthorTodayPaper: () => void; onOpenOnboarding?: (() => void) | undefined; onNavigate?: Nav; navigateTo: (href: string) => void;
+  onAuthorTodayPaper: () => void; hasModel?: boolean | undefined; onOpenSettings?: (() => void) | undefined;
+  onLibrarySaved?: (() => void) | undefined; onNavigate?: Nav; navigateTo: (href: string) => void;
 }) {
+  const [showReceipt, setShowReceipt] = useState(false);
   if (examTaperStage) return null;
+  if (!roamActive && !expiredWindowLabel && !hasGoal && (emptyLibrary || showReceipt)) {
+    return (
+      <EmptyIcebreaker
+        hasModel={hasModel} onNavigate={onNavigate} onOpenSettings={onOpenSettings} onApplied={onLibrarySaved}
+        onReceiptChange={visible => {
+          setShowReceipt(visible);
+          onLibrarySaved?.();
+        }}
+      />
+    );
+  }
   const intakeBtn = <Button variant="tonal" href="/intake" onNavigate={onNavigate}>交入一份材料</Button>;
   const filled = (label: string, props: { href?: string; onClick?: () => void; loading?: boolean }) => (
     <Button variant="filled" trailingIcon={ARROW} onNavigate={onNavigate} {...props}>{label}</Button>
@@ -327,18 +341,18 @@ export function TodayEmptyStart({
           action: filled('现在临时练 15 分钟', { href: '/today?' + todayParams('any', '15min') }),
           offlineAction: intakeBtn,
         }
-      : hasGoal || !emptyLibrary
+      : hasModel === false
         ? {
+            title: '今天暂时没有待办任务',
+            description: '可以先写下刚学到的内容，或交入一份材料。',
+            action: filled('写一条笔记', { href: '/notes' }),
+            offlineAction: intakeBtn,
+          }
+        : {
             title: '今天暂时没有待办任务',
             description: '你的学习空间已就绪，可以直接生成一份针对性练习，或展开下方离屏资料轻松听一遍。',
             action: filled(authoringToday ? '正在组卷…' : '生成一份练习', { loading: authoringToday, onClick: onAuthorTodayPaper }),
             offlineAction: intakeBtn,
-          }
-        : {
-            title: '先设置你的学习目标，或交入一份材料',
-            description: '告诉我你在学什么，或拍一张卷子、传一份讲义，今天就能直接开始。',
-            action: onOpenOnboarding ? filled('开始快速设置', { onClick: onOpenOnboarding }) : filled('交入一份材料', { href: '/intake' }),
-            offlineAction: onOpenOnboarding ? intakeBtn : undefined,
           };
   return (
     <>
