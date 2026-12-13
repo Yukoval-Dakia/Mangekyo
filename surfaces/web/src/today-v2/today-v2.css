@@ -76,6 +76,15 @@
     border-radius: var(--shape-md); background: var(--surface-container-lowest); color: var(--on-surface);
     font-size: var(--type-body-sm);
   }
+  .tv2-icebreaker { display: grid; gap: 16px; min-width: 0; overflow-wrap: anywhere; }
+  .tv2-icebreaker .tv2-focus-actions > .m3-btn { width: auto; max-width: 100%; height: auto; white-space: normal; }
+  .tv2-icebreaker .m3-chip { max-width: 100%; white-space: normal; height: auto; min-height: 32px; }
+  .tv2-icebreaker .tv2-input { width: 100%; box-sizing: border-box; }
+  .tv2-icebreaker textarea { min-height: 84px; padding: 10px 12px; resize: vertical; }
+  .tv2-icebreaker-receipt {
+    display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--shape-lg); background: var(--secondary-container);
+    color: var(--on-secondary-container); font-size: var(--type-body-sm);
+  }
   .tv2-copilot-receipt { font-size: var(--type-body-sm); }
   .tv2-hook-list li {
     display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; font-size: var(--type-body-sm); line-height: 1.55;

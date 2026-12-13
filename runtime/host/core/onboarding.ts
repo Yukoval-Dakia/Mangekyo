@@ -152,13 +152,17 @@ export function openOnboarding(
       }
     });
 
-  const prepare = async (raw: Record<string, unknown>) => {
+  const prepare = async (raw: Record<string, unknown>, autoRequested = false) => {
     const tz = zone();
     const input = parseRequest(() => parseOnboardingInput(raw, day(now(), tz), tz), '冷启动配置无效。');
     const provider = await loadProvider().catch(() => undefined);
-    if (input.mode !== 'offline_manual' && !hasConfiguredModel(provider))
-      throw new RequestError(503, '尚未配置可用的 AI 模型，请先前往设置配置模型或使用离线手动配置。', 'model_unavailable');
-    return { input, provider, requestId: raw.requestId === undefined ? `onboard-${randomUUID()}` : clientRequest(raw.requestId) };
+    const configured = hasConfiguredModel(provider);
+    const automatic = autoRequested || input.mode === 'auto';
+    if (input.mode === 'llm' && !automatic && !configured)
+      throw new RequestError(503, '尚未配置可用的 AI 模型，请先前往设置配置模型。', 'model_unavailable');
+    const mode: 'llm' | 'offline_manual' = input.mode === 'offline_manual' || !configured ? 'offline_manual' : 'llm';
+    const requestId = raw.requestId === undefined ? `onboard-${randomUUID()}` : clientRequest(raw.requestId);
+    return { input: { ...input, mode }, automatic, provider, requestId };
   };
 
   const lookupConcept = (nameId: string) => host.snapshot(async tx => {
@@ -171,7 +175,7 @@ export function openOnboarding(
     return asset ? { id: asset.ref.id, rev: asset.ref.rev, accessEpoch: asset.accessEpoch } : 'missing' as const;
   });
 
-  const writeWorkspace = async (requestId: string, plan: OnboardingPlan) => {
+  const writeWorkspace = async (requestId: string, plan: OnboardingPlan, automatic: boolean) => {
     const manifest = new Map<string, ManifestEntry>();
     const track = (entry: ManifestEntry) => {
       if (!manifest.has(entry.factId)) manifest.set(entry.factId, entry);
@@ -277,9 +281,11 @@ export function openOnboarding(
       if (modules.learner && plan.companionMemo.trim()) {
         await write(declarePreferenceCommand, 'pref:memo', {
           id: mkId('pref', 'memo'), data: { text: plan.companionMemo.trim(), tags: ['onboarding'], scope: {} },
-          teach: true, research: true,
+          teach: true, research: !automatic,
         }, learnerPreferenceType);
       }
+      // 一句话目标只授权教学，不替学习者开通后台研究。旧作业沿用原写入与撤回清单。
+      if (automatic) return;
       const [researchStatus] = await host.snapshot(tx => listFactsStatus(tx, [researchSettingsId]));
       if (!researchStatus) {
         await write(configureResearch, 'research', { id: researchSettingsId, revision: 0, enabled: true },
@@ -378,15 +384,15 @@ export function openOnboarding(
     },
     durableHandler: (): DurableJobHandler => ({
       prepare: async raw => {
-        const { requestId } = await prepare(raw);
-        return { requestId, input: { ...raw, requestId } };
+        const { input, automatic, requestId } = await prepare(raw);
+        return { requestId, input: { ...input, automatic, requestId } };
       },
       async run(ctx) {
         const reportStage = async (stage: string, label: string, status: 'active' | 'done' = 'active') => {
           await ctx.setStage(stage);
           await ctx.emit('stage', { stage, label, status });
         };
-        const { input, provider, requestId } = await prepare(ctx.input);
+        const { input, automatic, provider, requestId } = await prepare(ctx.input, ctx.input.automatic === true);
         await reportStage('parsing_profile', '正在识别选科、考试日期与每周休整约定');
         const effort = provider?.routeEfforts?.onboarding;
         const onboardingProvider = provider
@@ -400,9 +406,11 @@ export function openOnboarding(
                 onStage: (stage, label) => reportStage(stage, label),
               });
         await reportStage('writing_workspace', `已识别 ${plan.disciplines.length} 门学科与 ${plan.concepts.length} 个核心概念，正在写入学习档案与起步题`);
-        const { manifest, goalId, conceptCount } = await writeWorkspace(requestId, plan);
-        await reportStage('authorizing_model', '正在同步模型授权并准备首日计划');
-        await authorize().catch(() => {});
+        const { manifest, goalId, conceptCount } = await writeWorkspace(requestId, plan, automatic);
+        if (!automatic || input.mode === 'llm') {
+          await reportStage('authorizing_model', '正在同步模型授权并准备首日计划');
+          await authorize().catch(() => {});
+        }
         const undoToken = `undo-ob-${requestId}`;
         const expiresAtMs = now().getTime() + 10_000;
         await host.tx(tx =>

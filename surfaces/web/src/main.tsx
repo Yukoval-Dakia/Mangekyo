@@ -119,7 +119,7 @@ const EXACT_BREADCRUMBS: Record<string, string[]> = {
   '/plan': ['今天'],
   '/memorize': ['材料', '词书与背诵'],
   '/memorize/session': ['材料', '词书与背诵', '背诵'],
-  '/onboarding': ['快速设置'],
+  '/onboarding': ['开始'],
   '/companion': ['同伴'],
   '/me': ['我'],
   '/me/memory': ['我', '记忆网络'],
@@ -244,6 +244,10 @@ function App() {
   const chats = useResource<ChatLink[]>(needsOverview ? '/conversations' : null);
   const settings = useResource<Settings>(!printPaperMatch && posttest === null ? '/settings' : null);
   const onboarding = useResource<OnboardingStatus>(needsOverview ? '/onboarding/status' : null);
+  const refreshOverview = () => {
+    library.reload();
+    onboarding.reload();
+  };
   const aiRunning = useAiRunning();
 
   useEffect(() => {
@@ -344,9 +348,13 @@ function App() {
       content = (
         <TodaySurface
           key={surfaceKey} mode={mode} {...(duration ? { duration } : {})}
-          emptyLibrary={Boolean(library.data !== undefined && (library.data.materials ?? []).length === 0 && !onboarding.data?.completed && onboarding.data?.needsOnboarding !== false,
+          emptyLibrary={Boolean(
+            library.data !== undefined && (library.data.materials ?? []).length === 0 &&
+            !onboarding.data?.completed && onboarding.data?.needsOnboarding !== false
           )}
-          onNavigate={navigate} onOpenOnboarding={() => navigate('/onboarding')}
+          onNavigate={navigate} hasModel={onboarding.data?.hasModel}
+          onOpenSettings={() => open('settings')}
+          onLibrarySaved={refreshOverview}
         />
       );
     }
@@ -354,7 +362,8 @@ function App() {
     content = (
       <OnboardingSurface
         key="onboarding" onNavigate={navigate} onOpenSettings={() => open('settings')}
-        onApplied={() => { library.reload(); onboarding.reload(); }}
+        hasModel={onboarding.data?.hasModel}
+        onApplied={refreshOverview}
       />
     );
   } else if (builtinPack) {
@@ -481,7 +490,11 @@ function App() {
         {dialog === 'settings' && (
           <SettingsDialog
             onOpenResearch={() => { close(); navigate('/me?section=models'); }} onClose={close}
-            onSave={value => { settings.replace(value); setNotice('设置已保存。'); }}
+            onSave={value => {
+              settings.replace(value);
+              onboarding.reload();
+              setNotice('设置已保存。');
+            }}
           />
         )}
       </Suspense>

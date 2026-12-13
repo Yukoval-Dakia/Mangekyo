@@ -6,7 +6,7 @@ import { type CompletionTransport, type TeachingProvider } from '@mangekyo/execu
 import { buildStudyToolSpecs } from '../agent-tools.ts';
 import { mapAgentErrorToTeachingError } from '../authoring-shared.ts';
 
-export type OnboardingMode = 'llm' | 'offline_manual';
+export type OnboardingMode = 'llm' | 'offline_manual' | 'auto';
 export type OnboardingQuickPrefs = { stage?: string; dailyMinutes?: number; campaign?: 'steady' | 'sprint' | 'recovery'; teachingStyle?: string };
 export type OnboardingInput = { profileText: string; currentDate: string; timeZone: string; quickPrefs?: OnboardingQuickPrefs; mode?: OnboardingMode };
 export type OnboardingExam = { title: string; date: string; subjects: string[] };
@@ -31,7 +31,7 @@ export type OnboardingPlan = {
     difficulty: 'foundation' | 'core' | 'stretch';
   }[];
   honestyNote: string;
-  source: OnboardingMode;
+  source: Exclude<OnboardingMode, 'auto'>;
 };
 
 const KNOWN_SUBJECTS = [
@@ -89,7 +89,8 @@ export function parseOnboardingInput(raw: unknown, currentDate: string, timeZone
     profileText,
     currentDate,
     timeZone,
-    mode: raw.mode === 'offline_manual' ? 'offline_manual' : 'llm',
+    mode: raw.mode === 'manual' || raw.mode === 'offline_manual' ? 'offline_manual'
+      : raw.mode === 'smart' || raw.mode === 'llm' ? 'llm' : 'auto',
     quickPrefs: {
       ...(stage ? { stage } : {}),
       ...(dm !== undefined ? { dailyMinutes: dm } : {}),

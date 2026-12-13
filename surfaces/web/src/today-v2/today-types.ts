@@ -206,7 +206,9 @@ export type TodaySurfaceProps = {
   reentry?: ResumeBreadcrumbSnapshot | null;
   onNavigate?: (href: string) => void;
   onFocusDraft?: (snapshot: ResumeBreadcrumbSnapshot) => void;
-  onOpenOnboarding?: () => void;
+  hasModel?: boolean | undefined;
+  onOpenSettings?: (() => void) | undefined;
+  onLibrarySaved?: (() => void) | undefined;
   onCiteToCompanion?: (citation: CompanionCitation) => void;
   emptyLibrary?: boolean;
 };
