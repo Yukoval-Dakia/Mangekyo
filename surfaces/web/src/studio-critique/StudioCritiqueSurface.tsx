@@ -65,6 +65,7 @@ export function StudioCritiqueSurface() {
   const latestLoad = useRef(0);
   const latestProjects = useRef(0);
   const writtenProjects = useRef(new Map<string, { epoch: number; project: StudioProjectView }>());
+  const projectWriteTail = useRef<Promise<unknown>>(Promise.resolve());
   const latestCuriosity = useRef(0);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
@@ -128,31 +129,37 @@ export function StudioCritiqueSurface() {
   const canCritique = latestDraft && nextLayer && !latestDraft.annotations.some(note => note.layer.toLowerCase() === nextLayer);
 
   async function postAction(path: string, body: Record<string, unknown>, okMsg: string) {
-    try {
-      const result = await api<{ project?: StudioProjectView }>(path, { method: 'POST', body });
-      const project = result?.project;
-      if (project) {
-        const epoch = ++latestProjects.current;
-        writtenProjects.current.set(project.id, { epoch, project });
-        if (body.op === 'create') {
-          setActiveId(project.id);
-          void loadCuriosity(project);
+    const run = async () => {
+      try {
+        const result = await api<{ project?: StudioProjectView }>(path, { method: 'POST', body });
+        const project = result?.project;
+        if (project) {
+          const epoch = ++latestProjects.current;
+          writtenProjects.current.set(project.id, { epoch, project });
+          if (body.op === 'create') {
+            setActiveId(project.id);
+            void loadCuriosity(project);
+          }
+          setData(prev => ({
+            ...prev,
+            projects: prev.projects.some(item => item.id === project.id)
+              ? prev.projects.map(item => item.id === project.id ? project : item)
+              : [...prev.projects, project],
+          }));
         }
-        setData(prev => ({
-          ...prev,
-          projects: prev.projects.some(item => item.id === project.id)
-            ? prev.projects.map(item => item.id === project.id ? project : item)
-            : [...prev.projects, project],
-        }));
+        if (body.op === 'lock_spine' || body.op === 'create') setForms(f => ({ ...f, draftText: '' }));
+        setStatus(okMsg);
+        if (!project) await loadAll(autonomyUi.overrideFull);
+        return true;
+      } catch (err) {
+        setStatus(err instanceof ApiError ? '操作未通过护栏校验，请检查主干设定或层级顺序。' : '网络暂时不太稳定，请稍后重试。');
+        return false;
       }
-      if (body.op === 'lock_spine' || body.op === 'create') setForms(f => ({ ...f, draftText: '' }));
-      setStatus(okMsg);
-      if (!project) await loadAll(autonomyUi.overrideFull);
-      return true;
-    } catch (err) {
-      setStatus(err instanceof ApiError ? '操作未通过护栏校验，请检查主干设定或层级顺序。' : '网络暂时不太稳定，请稍后重试。');
-      return false;
-    }
+    };
+    if (path !== '/studio-critique/projects') return run();
+    const next = projectWriteTail.current.then(run, run);
+    projectWriteTail.current = next;
+    return next;
   }
 
   return (

@@ -156,3 +156,34 @@ it('MAN-155 写入新作品后，晚到的旧列表快照不会覆盖已确认�
     await view.unmount();
   }
 });
+
+it('MAN-155 作品写入按序串行提交，防止乱序响应回退已保存的新稿', async () => {
+  let resolveDraft!: (res: Response) => void;
+  const draftPending = new Promise<Response>(resolve => { resolveDraft = resolve; });
+  const ops: string[] = [];
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/studio-critique/projects' && init?.method === 'POST') {
+      const action = JSON.parse(String(init.body)) as { op: string; lens?: string };
+      ops.push(action.op);
+      if (action.op === 'draft') return draftPending;
+      return Response.json({ project: { ...submitted, activeLens: action.lens ?? 'reviewer' } }, { status: 201 });
+    }
+    if (url === '/api/studio-critique/projects') return Response.json({ projects: [locked] });
+    return Response.json({});
+  });
+  const view = await mountComponent(createElement(StudioCritiqueSurface));
+  const button = (label: string) => [...view.container.querySelectorAll('button')].find(el => el.textContent === label);
+  try {
+    await setInputValue(view.container.querySelector('textarea')!, body);
+    await clickElement(button('提交新稿')!);
+    await clickElement(button('审稿人')!);
+    expect(ops).toEqual(['draft']);
+    resolveDraft(Response.json({ project: submitted }, { status: 201 }));
+    await flushMicrotasks(12);
+    expect(ops).toEqual(['draft', 'lens']);
+    expect(view.container.textContent).toContain('请求结构批注');
+  } finally {
+    await view.unmount();
+  }
+});
