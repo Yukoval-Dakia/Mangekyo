@@ -179,3 +179,18 @@ it('MAN-280 同一题册跨多次作答的待订正题分别按各自作答关�
   expect(note.lines[1]).toContain('牛顿运动定律');
   expect(note.lines[1]).toContain('带电粒子在电场中的偏转');
 });
+
+it.each(['2026-12-05', '2026-12-07'])('MAN-334 %s 双向匹配学科，限制稳拿盘和留神盘范围', day => {
+  const scope = ['physics', 'CHEMISTRY', 'biology', '数学'];
+  const policy = deriveExamTaper([{ kind: 'exam', date: '2026-12-08', scope, weights: [] }], day)!;
+  const graph = [
+    { subject: '物理', title: '动量守恒' }, { subject: '化学', title: '盐类水解' },
+    { subject: '生物', title: '细胞分裂' }, { subject: 'mathematics', title: '函数' },
+    { subject: '历史', title: '商鞅变法' },
+  ].map(c => ({ ...c, conceptId: c.title, state: 'observed' as const, condition: 'shaky' as const }));
+  const review = projectExamReview(policy, [], ['biology'], graph, []);
+  expect(review.pocketTopics).toEqual(['动量守恒', '盐类水解', '函数']);
+  expect(review.concepts.map(c => c.title)).toEqual(review.pocketTopics);
+  const assets = graph.map(c => ({ ...c, masteryLevel: 'solid', retrievability: 0.9 })).reverse();
+  expect(stableExamAssetTopics(policy, assets)).toEqual(['函数', '细胞分裂', '盐类水解']);
+});

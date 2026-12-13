@@ -91,11 +91,8 @@ export async function checkMotifQuote(anchor: MotifAnchor, quote: string) {
 export function MotifNoteConfirmation({ anchor, turn }: { anchor: MotifAnchor; turn: Turn }) {
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'dismissed'>('idle');
   const [error, setError] = useState('');
-  const { turnId, message, answer } = turn;
-  if (turn.action !== 'companion_reply' || turn.carePause || !turnId || !answer || status === 'dismissed' ||
-      !/(?:^|\n)「反例成立」$/.test(message.trim())) return null;
-  const note = answer.startsWith('【拆类比边界】') ? answer.split('\n\n').slice(1).join('\n\n').trim() : answer.trim();
-  if (!note) return null;
+  const { turnId, motif } = turn;
+  if (turn.action !== 'companion_reply' || turn.carePause || !turnId || !motif?.learnerQuote || status === 'dismissed') return null;
   async function confirm() {
     setStatus('saving');
     setError('');
@@ -111,7 +108,7 @@ export function MotifNoteConfirmation({ anchor, turn }: { anchor: MotifAnchor; t
   if (status === 'saved') return <p role="status">已记入图谱，关联教材会同步显示。</p>;
   return <aside className="mc-box" aria-label="确认跨域边界笔记">
     <p className="mc-muted">确认后，这句原话会显示在图谱和两端教材中。</p>
-    <p className="mc-text">{note}</p>
+    <p className="mc-text">{motif.learnerQuote}</p>
     <div className="mc-chip-row">
       <Button size="sm" variant="tonal" disabled={status === 'saving'} onClick={() => void confirm()}>记入这条跨域边界笔记</Button>
       <Button size="sm" variant="text" disabled={status === 'saving'} onClick={() => setStatus('dismissed')}>暂不记入</Button>

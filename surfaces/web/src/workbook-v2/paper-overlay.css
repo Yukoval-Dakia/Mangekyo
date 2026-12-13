@@ -24,6 +24,8 @@
     padding: 0.35rem; border-radius: var(--shape-full, 999px); background: var(--surface-container-lowest);
     box-shadow: 0 2px 12px color-mix(in srgb, var(--on-surface) 18%, transparent);
   }
+  .paper-process-clarification .mkx-options { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+  .paper-process-clarification .mkx { margin: 0; }
   .paper-process-review .paper-process-clarification button { min-height: 32px; }
   .paper-process-correction-note {
     position: absolute; z-index: 1; width: max-content; max-width: 96%; box-sizing: border-box;

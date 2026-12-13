@@ -14,18 +14,22 @@ import { extractDiscipline, readAuthorizedKnowledgeGraph } from '@mangekyo/modul
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { busWitnessKey } from '@mangekyo/module-learner/views/memory-evidence';
 import { checkStudioExternalFact, createExternalSourceReader, verifyExternalSourceFact } from '../core/external-source-host.ts';
-import { purpose } from '../core/identity.ts';
+import { RequestError } from '../core/endpoint-kit.ts';
+import { groundedMotifPairs } from '@mangekyo/module-plan/views/motif-breakdown-prompt';
+import { purpose, ulidExact } from '../core/identity.ts';
 import { readCurrentQuestionVerification } from './iqdb.ts';
 import { readAuthorizedRetention } from './learner-radar.ts';
 import { masteryEvaluator } from './mastery-evaluator.ts';
 import { readActiveMisconceptionConceptIds } from './misconception-read.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { readShadowEvidence } from './shadow-observations.ts';
-import { createKnowledgeGraphAccess } from './source-read.ts';
+import { createKnowledgeGraphAccess, readMotifNote } from './source-read.ts';
 import {
   assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset, questionPrompt,
 } from '@mangekyo/module-content/views/asset-contract';
-import { knowledgeEdgeType, openKnowledgeEdgeRevision, type KnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import {
+  knowledgeEdgeEvidenceType, knowledgeEdgeType, openKnowledgeEdgeRevision, parseEdgeEvidence, type KnowledgeEdge,
+} from '@mangekyo/module-content/views/knowledge-edge';
 import { openQuestionMetaDraft, readQuestionState, validateQuestionMetaReferences } from '@mangekyo/module-content/views/question-state';
 import {
   buildInterleavedDiscriminationPack, interleavedQuiet, permitsInterleaving,
@@ -41,6 +45,41 @@ import { asRecord, trimmedStr } from '@mangekyo/module-plan/views/validation';
 export const graphEvidenceReader = (
   tx: ReadTransaction, readers: ReturnType<typeof snapshotFactReaders>, use: string, check: ExternalSourceCheck,
 ) => createExternalSourceReader(tx, { purpose: use, check, remoteOnly: true, base: readers(use, () => true) });
+
+export async function readMotifPairs(tx: ReadTransaction, check: ExternalSourceCheck, pageId?: string) {
+  const read = graphEvidenceReader(tx, snapshotFactReaders(tx), purpose, check);
+  if (pageId !== undefined && !ulidExact.test(pageId)) throw new RequestError(409, '教材位置已变化，请重新打开。');
+  const access = createKnowledgeGraphAccess(tx, read, purpose, check);
+  const graph = await readAuthorizedKnowledgeGraph(tx, { ...access, motifEvidence: true });
+  const concepts = new Set(graph.nodes.filter(n => n.chapters?.some(c => c.id === pageId)).map(n => n.id));
+  const edges = graph.edges.filter(edge => edge.kind === 'shares_motif' &&
+    (!pageId || concepts.has(edge.fromId) || concepts.has(edge.toId)));
+  if (!edges.length) return { read, pairs: [], concepts };
+  const { attempts } = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable);
+  const independent = new Set(attempts.filter(a =>
+    a.exposure === 'independent' && a.outcome !== 'unknown' && a.evidenceKind !== 'correction',
+  ).map(a => a.conceptId));
+  const pairs = groundedMotifPairs(graph.nodes.map(node => ({
+    ...node, notesCount: node.counts.notes, independentCount: Number(independent.has(node.id)),
+  })), edges);
+  return { read, pairs, concepts };
+}
+
+type PairContext = Awaited<ReturnType<typeof readMotifPairs>>;
+
+export async function readMotifNotes(tx: ReadTransaction, { read, pairs }: PairContext) {
+  const notes: { id: string; edgeId: string; text: string }[] = [];
+  if (!pairs.length) return notes;
+  const eligible = new Set(pairs.flatMap(pair => pair.edgeIds));
+  const rows = await listLiveFactRows(tx, { types: [knowledgeEdgeEvidenceType], purpose, order: 'created_desc' });
+  for (const row of rows) {
+    const { edge, motifNote } = parseEdgeEvidence(row.data);
+    if (!motifNote || !eligible.has(motifNote.edgeRef.id)) continue;
+    const note = await readable(() => readMotifNote(read, edge, motifNote));
+    if (note) notes.push({ id: row.id, edgeId: motifNote.edgeRef.id, text: note.text });
+  }
+  return notes;
+}
 
 export async function readMasterySnapshot(
   tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string,

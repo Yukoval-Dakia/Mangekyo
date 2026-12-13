@@ -446,6 +446,28 @@ function lineOf(sourceFile, node) {
   return sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
 }
 
+// MAN-301: keep conversation transitions on structured events and classroom evidence out of the bank.
+function checkInteractionBoundaries(file, source, violations) {
+  const classroom = file.startsWith('modules/activity/commands/classroom/');
+  const teaching = /^executors\/teaching\/(?:teaching-skills|learning-tools|skills\/(?:companion|studio-critique)-skill)\.ts$/;
+  const host = /^runtime\/host\/(?:companion\/(?:teach|interactions)|knowledge\/(?:routes|session-history|studio-critique-routes))\.ts$/;
+  if (!classroom && !teaching.test(file) && !host.test(file)) return;
+  function visit(node) {
+    const text = ts.isIdentifier(node) ? node.text : literalText(node);
+    if (classroom && ['buildClassroomAttemptFact', 'workbookAttemptType', 'activity.workbookAttempt'].includes(text)) {
+      violations.push(file + ':' + lineOf(source, node) + ': classroom checks must not create workbook attempts');
+    }
+    const pattern = ts.isRegularExpressionLiteral(node) ? node.text :
+      (ts.isCallExpression(node) || ts.isNewExpression(node)) && node.expression.getText(source) === 'RegExp'
+        ? node.arguments?.[0]?.getText(source) : undefined;
+    if (pattern && /\p{Script=Han}/u.test(pattern)) {
+      violations.push(file + ':' + lineOf(source, node) + ': use structured interaction signals instead of Chinese keyword matching');
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+}
+
 // Returns { specifiers, locations, dynamicUnknown, dynamicUnknownNodes } for one source file.
 // import('expr') / require(expr) with a non-literal argument, and type-position
 // import(expr).T, are counted in dynamicUnknown so module callers can fail closed.
@@ -2344,6 +2366,7 @@ export async function checkStructure(root, { baseRef } = {}) {
       if (budgeted && group.kind === 'module' && relToRoot.startsWith(`modules/${group.name}/views/`)) {
         checkViewBoundaries(sourceFile, relToRoot, violations);
       }
+      if (budgeted) checkInteractionBoundaries(relToRoot, sourceFile, violations);
       const { specifiers, locations, dynamicUnknown, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
       const testSupportHits = checkTestSupportImport({
         relToRoot,

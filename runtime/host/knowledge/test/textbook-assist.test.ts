@@ -113,11 +113,11 @@ it('prefers mkx, falls back to V2 and keeps independent formulas, checks, pinned
   const page = parseTextbookPage(result.commands[0]!.input.page);
   expect(page.blocks.map(block => block.id)).toEqual([
     'summary', 'section-1-lab', 'section-2-heading', 'section-2-body', 'section-2-formula',
-    'section-3-callout', 'section-3-question', 'section-4-lab', 'section-5-callout',
+    'section-3-heading', 'section-3-question', 'section-4-lab',
   ]);
   expect(page.blocks[1]).toEqual({ id: 'section-1-lab', parentId: null, body: { kind: 'mkx', ...diagram } });
   expect(page.blocks[4]?.body).toEqual({ kind: 'formula', latex: 'p=mv' });
-  expect(page.blocks[5]?.body).toMatchObject({ text: expect.stringContaining('- [x] 否') });
+  expect(JSON.stringify(page.blocks)).not.toContain('[!check]');
   expect(page.blocks[6]?.body).toEqual({
     kind: 'reference', role: 'question', presentation: 'embed',
     target: { type: 'content.asset', fact: { learner: studioLearner, id: questionId, rev: 3 }, anchor: { kind: 'whole' } },
@@ -213,10 +213,7 @@ describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
     expect(sanitized![1]?.interaction).toMatchObject({ version: 2, id: 'lab-momentum' });
     expect(sanitized![2]?.interaction).toBeUndefined();
     expect(sanitized![3]?.steps).toHaveLength(2);
-    expect(sanitized![5]?.options).toEqual([
-      { text: '系统所受合外力始终为零', correct: true },
-      { text: '系统内力做功之和为零', correct: false },
-    ]);
+    expect(sanitized![5]).not.toHaveProperty('options');
 
     const concept = { id: '01KFS4AAA00000000000000001', rev: 1, epoch: '0', type: 'content.asset', kind: 'concept', title: '动量守恒' };
     const built = await buildAuthoredTextbookCommands({
@@ -259,17 +256,7 @@ describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
       ].join('\n'),
     });
 
-    const check = page.blocks.find(b => b.id === 'section-6-callout');
-    expect(check?.body).toEqual({
-      kind: 'text',
-      text: [
-        '> [!check] 随读一键微检验',
-        '> 下列哪种情况系统动量一定守恒？',
-        '> - [x] 系统所受合外力始终为零',
-        '> - [ ] 系统内力做功之和为零',
-        '> 解析：内力成对抵消，是否守恒只看合外力。',
-      ].join('\n'),
-    });
+    expect(page.blocks.some(b => b.id.startsWith('section-6'))).toBe(false);
 
     // Prompt uses neutral GenUI 3.5 capability reference + research-driven representationPlan / craftPlaybooks
     const promptMsgs = TextbookAuthorSkill.buildPrompt({
@@ -306,7 +293,7 @@ describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
     expect(promptMsgs[1]?.content).toContain('先分方向对比再推导');
   });
 
-  it('TextbookAssistSkill formats analogy/micro_check callouts and validates/rejects interactive_lab artifacts', async () => {
+  it('TextbookAssistSkill formats analogy callouts and validates/rejects interactive_lab artifacts', async () => {
     const analogy = TextbookAssistSkill.parse(
       { heading: '划船反冲', body: '向后划水时\n船体获得向前冲量。' },
       '',
@@ -315,30 +302,6 @@ describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
     expect(analogy).toEqual({
       kind: 'text',
       text: '> [!intuition] 直觉换例 · 划船反冲\n> 向后划水时\n> 船体获得向前冲量。',
-    });
-
-    const check = TextbookAssistSkill.parse(
-      {
-        heading: '外力判据',
-        question: '若水平方向不受外力但竖直方向受重力，则：',
-        options: [
-          { text: '水平方向动量守恒', correct: true },
-          { text: '任何方向都不守恒', correct: false },
-        ],
-        explanation: '动量守恒可在单个合外力为零的方向独立成立。',
-      },
-      '',
-      { pageTitle: '动量守恒', targetText: '系统动量守恒', action: 'micro_check' },
-    );
-    expect(check).toEqual({
-      kind: 'text',
-      text: [
-        '> [!check] 随读微检验 · 外力判据',
-        '> 若水平方向不受外力但竖直方向受重力，则：',
-        '> - [x] 水平方向动量守恒',
-        '> - [ ] 任何方向都不守恒',
-        '> 解析：动量守恒可在单个合外力为零的方向独立成立。',
-      ].join('\n'),
     });
 
     const lab = TextbookAssistSkill.parse(
@@ -395,7 +358,7 @@ describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
 });
 
 describe('MAN-61 openTextbook(...).assist sticky-safe co-authoring endpoint', () => {
-  it('inserts analogy, interactive_lab, and micro_check AFTER a thought-pinned block without mutating it, supports undo & replay, and rejects 400/404', async () => {
+  it('inserts analogy and lab after a pinned block, supports undo and replay, and rejects retired actions', async () => {
     await withLearnerDatabase(studioLearner, async db => {
       const content = await studioModule('content');
       const hooks = createStudioCommandHooks();
@@ -420,18 +383,9 @@ describe('MAN-61 openTextbook(...).assist sticky-safe co-authoring endpoint', ()
               transport: async () => ({ model: 'test', content: JSON.stringify({ mkx: diagram }) }),
             });
           }
-          if (input.action === 'interactive_lab') {
-            return {
-              body: { kind: 'interaction', view: validLabV2 },
-              usage: { model: 'mock-assist', reportedModel: 'mock-assist', durationMs: 8 },
-            };
-          }
           return {
-            body: {
-              kind: 'text',
-              text: '> [!check] 随读微检验 · 守恒条件\n> 合外力为零时？\n> - [x] 动量守恒\n> - [ ] 动能必守恒\n> 解析：非弹性碰撞动能会损失。',
-            },
-            usage: { model: 'mock-assist', reportedModel: 'mock-assist', durationMs: 6 },
+            body: { kind: 'interaction', view: validLabV2 },
+            usage: { model: 'mock-assist', reportedModel: 'mock-assist', durationMs: 8 },
           };
         },
       });
@@ -508,28 +462,16 @@ describe('MAN-61 openTextbook(...).assist sticky-safe co-authoring endpoint', ()
         });
       }
 
-      // 3. micro_check inserts check callout block after b-pin; b-pin stays 100% untouched
-      const checkRes = await textbook.assist({
-        learner: studioLearner,
-        id: created.id,
-        requestId: 'assist-req-check',
-        blockId: 'b-pin',
-        action: 'micro_check',
-      });
-      expect(checkRes.page.kind === 'textbook' && checkRes.page.blocks.find(b => b.id === checkRes.insertedBlockId)?.body).toMatchObject({
-        kind: 'text',
-        text: expect.stringContaining('> [!check] 随读微检验'),
-      });
-      expect(checkRes.page.kind === 'textbook' && checkRes.page.blocks.find(b => b.id === 'b-pin')?.body).toEqual({
-        kind: 'text',
-        text: pinnedText,
-      });
+      await expect(textbook.assist({
+        learner: studioLearner, id: created.id, requestId: 'assist-req-check', blockId: 'b-pin', action: 'micro_check',
+      })).rejects.toMatchObject({ status: 400 });
+      expect(assistCalls).toBe(3);
 
       // 4. undo_token reverts the latest assist cleanly
-      const undone = await textbook.undo({ learner: studioLearner, id: created.id }, checkRes.undo_token);
+      const undone = await textbook.undo({ learner: studioLearner, id: created.id }, inserted.undo_token);
       expect(undone).toMatchObject({ status: 'reverted' });
       const afterUndo = await textbook.get({ learner: studioLearner, id: created.id });
-      expect(afterUndo.kind === 'textbook' && afterUndo.blocks.some(b => b.id === checkRes.insertedBlockId)).toBe(false);
+      expect(afterUndo.kind === 'textbook' && afterUndo.blocks.some(b => b.id === inserted.insertedBlockId)).toBe(false);
       expect(afterUndo.kind === 'textbook' && afterUndo.blocks.find(b => b.id === 'b-pin')?.body).toEqual({
         kind: 'text',
         text: pinnedText,

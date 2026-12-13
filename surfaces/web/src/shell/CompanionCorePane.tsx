@@ -259,8 +259,8 @@ export function CompanionCorePane({
       (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
     const signals = !turnScoped && caseId === 'companion' ? pacing.metadata() : undefined;
     const learnerAsk = textbookAsk && (textbookAsk.kind === 'text_ask' || (quote && textbookAsk.kind === 'voice_ask')) &&
-      !teaching && value.trim()
-      ? { ...textbookAsk, purpose: 'learning' as const, question: value.trim() } : undefined;
+      !teaching && (value.trim() || quote)
+      ? { ...textbookAsk, purpose: 'learning' as const, ...(value.trim() && { question: value.trim() }) } : undefined;
     const isScratchSubmit = Boolean(scratchAsk && !attachment && !source);
     const preferredHint = isScratchSubmit && scratchAsk
       ? { paperId: scratchAsk.context.paperId, itemId: scratchAsk.context.questionId }

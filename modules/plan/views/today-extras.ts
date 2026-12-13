@@ -1,3 +1,4 @@
+import { examScopeLabel, examScopeTitle } from '@mangekyo/contracts';
 import { candidateTrackFor, RECIPE_TEMPLATES, type CurriculumTrack, type SubjectTrackRecipe } from './asymmetric-recipe.ts';
 import {
   filterMicroActivities, resolveCampaignState, type MicroActivityCandidate,
@@ -255,11 +256,13 @@ export function projectPostExamLossAttribution(
   const seen = new Set<string>();
   for (const scope of scopes) {
     const scopeId = scope.scopeId.trim();
-    if (!scopeId || seen.has(scopeId)) continue;
-    seen.add(scopeId);
-    const result = attributeExamLoss(scopeId, policy);
-    const matched = policy.entries.find(e => e.scopeId === scopeId);
-    const item: PostExamLossAttributionItem = { ...result, scopeLabel: scope.label?.trim() || matched?.label?.trim() || scopeId };
+    const key = examScopeTitle(scopeId);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const matched = policy.entries.find(e => examScopeTitle(e.scopeId) === key);
+    const result = attributeExamLoss(matched?.scopeId ?? scopeId, policy);
+    const scopeLabel = examScopeLabel(scope, matched?.label);
+    const item: PostExamLossAttributionItem = { ...result, scopeId, scopeLabel };
     if (result.attribution === 'planned_concession') plannedConcessions.push(item);
     else unexpectedGaps.push(item);
   }

@@ -134,17 +134,6 @@ export function createStudioProject(input: {
   };
 }
 
-export function recordPressureTestChallenge(project: StudioProject, question: string, nowIso: string): StudioProject {
-  if (project.stage !== 'brief') throw new Error('仅在开题简报阶段可进行定骨前压测。');
-  if (project.brief.pressureTestQuestions.length >= MAX_PRESSURE_TEST_QUESTIONS)
-    throw new Error(`定骨前定向压测最多 ${MAX_PRESSURE_TEST_QUESTIONS} 刀。`);
-  return {
-    ...project,
-    brief: { ...project.brief, pressureTestQuestions: [...project.brief.pressureTestQuestions, trimmed(question, '压测问题')] },
-    updatedAt: requireIso(nowIso, '更新时间'),
-  };
-}
-
 export function lockStudioSpine(
   project: StudioProject,
   input: {
@@ -363,8 +352,6 @@ export function applyStudioProjectAction(
   }
   if (!current) throw new Error('未找到目标作品。');
   switch (op) {
-    case 'pressure_test':
-      return recordPressureTestChallenge(current, String(input.question ?? ''), nowIso);
     case 'lock_spine':
       return lockStudioSpine(current, {
         thesisOrGoal: String(input.thesisOrGoal ?? ''),

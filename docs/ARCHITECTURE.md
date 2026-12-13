@@ -253,12 +253,13 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 题目园艺 | `modules/content/views/{packet-triage,question-meta-effects}.ts` | 封存计划与回执核验 | 禁止变式题工厂 |
 | 例题对照（MAN-97） | `packages/presentation-runtime/worked-example.ts`、`runtime/host/knowledge/{autonomy-evidence,example-contrast}.ts`、`modules/learner/views/{misconception,autonomy-fading}.ts`、`surfaces/web/src/textbook/WorkedExampleView.tsx` | 教材与讲义按块匹配已获准的竞争旧直觉，共用独立作答和安全回退判定 | 点看只改变本地阅读状态，禁止写入作答或掌握度 |
 | 弹性教材 | `modules/content/views/{textbook-elastic,archetype-folding}.ts` | 母题剥壳，归类与选题共用题族连通索引 | |
-| 原文核验 | `modules/content/views/{critique-project,exam-spec,source-reconciler}.ts` | 考纲与公版原文核验，防全文代写精修 ≤25% 且 ≤1 段 | |
+| 原文核验 | `modules/content/views/{critique-project,exam-spec,source-reconciler}.ts` | 考纲与公版原文核验，精修按原稿锚点和禁止代写规则核验 | |
 | 缺口首切 | `modules/content/views/{reading-preflight,source-gap-cut}.ts` | 大块非题册原件由 `projectFirstCut` 零模型结构切分并匹配薄弱点与活跃错因 | 仅存储原件零抽取 |
 | 首切降级 | `modules/content/views/source-gap-cut.ts` | 最多两处 8–12 分钟切口，unknown 降级为 `reading_preflight@1` 主干段 | 尊重本人标注 sticky |
 | 校园共驾 | `modules/plan/commands/record-school-rule.ts`、`modules/plan/views/school-copilot.ts` | 拍照驱动 SchoolPulse 与纸质页码划题路线 | |
 | 维护 | `modules/plan/views/{maintenance-policy,silent-action-receipts}.ts` | 维护信号、执行资格、预算和静默回执 | |
 | 考试节律 | `modules/plan/views/{campaign-and-micro,exam-taper,today,today-c5-signals}.ts` | 考试排序、冲刺和恢复窗口，今天 C5 零模型直读 | |
+| 考试范围 | `packages/contracts/index.ts`（`examScopeTitle`）、`runtime/host/knowledge/exam-disciplines.ts` | 建档与考前考后共用学科别名，按授权来源归科 | |
 | 计划装配 | `runtime/host/knowledge/organizer.ts` | 同一快照复用筛选，离线主题提前返回，回退考试范围时先滤拒绝再截取 | |
 | 标词与卷面 | `modules/learner/views/study-mark-read.ts`、`modules/activity/views/workbook-study-source.ts` | 校验标词片段，冻结题面与作答依据，仅保留最近一卷 | |
 | 通勤 | `modules/plan/views/{vocab-deck-practice,offline-deliverables}.ts`、`surfaces/web/src/shared/{cloud-tts,commute-audio}.ts`、`surfaces/web/src/today-v2/TodayCommuteAudio.tsx` | 记忆卡交集命中、到期和新卡排序，口袋 A4 折叠卡拍回核销与书签落库，通勤串讲可选纯静听或提问后停 4 秒再揭晓，播放与离线预取共用分段键 | 禁止通勤盲测 |
@@ -278,7 +279,10 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts` | 开课装配、考期配速与卡壳改道 | |
 | 讲义换稿 | `modules/activity/commands/write-classroom.ts` | 重备复核外发授权并按独立请求去重，校验课堂版本后原子换稿，保留作答与学习记录。课堂内联题与讲义冻结同事务记录 activity.interactiveCheck | assisted，不创建正式试卷作答 |
 | 微验 | `runtime/host/companion/{metacognitive-evidence,interactions}.ts` | 已授权自评与独立作答提供线索，ask_learner 负责暂停和恢复 | |
-| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic}.ts`、`executors/teaching/skills-md/{companion,conceptual-surgery,discrimination,adversarial,boundary-probe,feynman-rebuttal,intro-diagnostic-skill,studio-critique-protocol}/SKILL.md` | 材料自测、10 秒自查、盲选与找茬共用 ask_learner，历史自测只读回放。首轮诊断与精修结构化协议单独装载 | 零谄媚、安全回退保留防剧透 |
+| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic}.ts` | 追问共用 ask_learner，历史自测只读回放 | 保留防剧透 |
+| 同伴自测 | `executors/teaching/skills-md/{companion,conceptual-surgery,discrimination,adversarial}/SKILL.md` | 材料与随读自测、10 秒自查、盲选与找茬 | 受助证据 |
+| 讲解追问 | `executors/teaching/skills-md/{boundary-probe,feynman-rebuttal,studio-critique-skill}/SKILL.md` | 拆边界、费曼与开题压力测试 | 可跳过 |
+| 专项协议 | `executors/teaching/skills-md/{intro-diagnostic-skill,studio-critique-protocol}/SKILL.md` | 首轮诊断与精修结构化协议单独装载 | |
 | 表达研究 | `executors/teaching/skills/faculty-representation-research-skill.ts` | 先诊断认知瓶颈和召回 craft Playbook，再规划信息层次与交互可视化 | 禁止硬编码提示词特调 |
 | 盲审 | `executors/teaching/skills/faculty-blind-rehearsal-skill.ts` | presentation_clarity 视觉表达门控 | 禁止盲审异常直接丢弃可读草稿 |
 | 创作 | `runtime/host/knowledge/{authoring,curiosity}.ts`、`modules/companion/views/maintenance-history.ts` | 题目与教材草稿装配成有序命令，维护历史投影 | |
@@ -290,7 +294,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 复盘投影 | `modules/capture/views/{paper,paper-answers,paper-process-assessment-view}.ts` | 原件与复盘投影 | |
 | 纸卷判分 | `modules/capture/views/paper-process-assessment.ts` | 以 `strokeTrace` 的停顿与擦除热区诊断过程 | |
 | 练习读取授权 | `runtime/host/classroom-workbook/workbook-teaching.ts` | 复用 `activity.setWorkspaceTeaching` 同事务切换试卷和当前作答，独立于送评及后台教研 | 禁止随交卷默许 |
-| 卷面回看 | `surfaces/web/src/workbook-v2/{ReadingWorkspace,paper-overlay,paper-overlay-review}.tsx` | 过程证据与批注 | |
+| 卷面回看 | `surfaces/web/src/workbook-v2/{ReadingWorkspace,paper-overlay,paper-overlay-review,exam-postmortem}.tsx` | 卷面锚点、过程证据与批注 | |
+| 复盘选择 | `surfaces/web/src/presentation/mkx/Interaction.tsx` | 歧义澄清、尾题归因用 MKX 单选 | 只更新原卷复盘 |
 | 课堂打印 | `surfaces/web/src/classroom-print.tsx` | 打印卷面 | |
 | 母题 | `modules/content/views/question-part-material.ts` | 母题依据按修订与授权代次匹配 | |
 | 学科判分 | `modules/content/views/{question-evaluators,question-topology,code-sandbox-contract}.ts` | 有效数字分轨、拓扑与电路等价 | 禁止各题型复制判分器 |
@@ -315,7 +320,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 旧题的 `variables`、`probeCount`、`tolerance` 和 `relativeTolerance` 不参与本地判分。
 
 开放论述和实验设计的原位批注使用「可核验事实 × unknown 诚实分轨」。`openCritiqueValue` 采用 `verifiableChecks` 和 `ungradableDimensions` 双轨契约。
-题面 `@check` / `@unknown` 声明数据驱动，零学科硬编码，≤3 处原稿锚点，≤25% 防代写。
+题面 `@check` / `@unknown` 声明数据驱动，零学科硬编码，≤3 处原稿锚点，核对原话与防代写规则。
 单句修改「只复核这处修改」走 `POST /api/papers/:ulid/attempts/:ulid/critique-rechecks` 并留存修订轨迹。
 主观维度在评估结果、投影和切片三层硬阻断于 `cognition@6.1` 之外。
 
@@ -374,7 +379,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 - **费曼反驳**　学习者主动讲解时加载 feynman-rebuttal，沿用获准工具，以 ask_learner 收集可跳过的修正。讲解与受助作答均不写独立掌握度。
   `surfaces/web/src/feynman-ui.tsx` 复用变式池和知识图谱单题；原话经 `runtime/host/knowledge/textbook.ts` 的段落蒸馏进入 L2 待审，保留原段。
 - **跨域边界共创（MAN-151）**　`modules/plan/views/motif-breakdown-prompt.ts` 只读筛选双端有笔记或独立作答的母题，沿用 FIRe 禁传规则。
-  `runtime/host/knowledge/motif-breakdown.ts` 按教学用途复核原边与对话，图谱和精读页脚共用每天一次的展示回执。
+  同伴用 report_motif_counterexample 提议反例，学习者确认后才记录。图谱和精读页脚共用每天一次的展示回执。
+  `runtime/host/knowledge/{routes,graph-mastery-read,source-read}.ts` 按教学用途复核原边、对话和即时追问原话，回读时重验来源版本与授权。
   学习者确认后，`content.recordKnowledgeEdgeEvidence` 仅追加边与作答见证及原话起点。两端读取时重开见证，边界笔记不能核验整条边。
 - **盲选起手式**　`modules/plan/views/interleaved-discrimination.ts` 只读筛选跨周易混对。
   `runtime/host/knowledge/graph-mastery-read.ts` 复核教学授权和图谱依据，`organizer.ts` 只排入三分钟邀请。同伴按需读取 discrimination，

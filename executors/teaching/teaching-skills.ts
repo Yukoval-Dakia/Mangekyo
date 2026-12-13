@@ -1,11 +1,33 @@
 import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import type { PlaybookSkillInput } from '@mangekyo/contracts/skill-spec';
 import { estimateTokens, SkillRegistry } from '@mangekyo/executor-agent-platform';
-import type { StudyMethodTemplateWire } from '@mangekyo/kernel';
+import type { ModelCompetitionOutputV1, StudyMethodTemplateWire } from '@mangekyo/kernel';
 import { registerCompanionSkills, teachingSkillBody, teachingSkillSections } from './skill-content.ts';
 import { clipText } from './authoring-shared.ts';
 import type { FirstTurnJitSlots } from './first-turn-jit.ts';
-import { composeConceptualSurgeryPrompt, type ConceptualSurgeryInput } from './skills/conceptual-surgery.ts';
+
+export type ConceptualSurgeryInput = {
+  conceptTitle: string;
+  competition: ModelCompetitionOutputV1;
+  anchor?: string;
+};
+
+const surgeryText = teachingSkillSections('conceptual-surgery', 'inhibition-anchor');
+function activeModels(competition?: ModelCompetitionOutputV1) {
+  return competition?.state === 'observed'
+    ? competition.competing_models.filter(m => m.sprt_state === 'plausible' || m.sprt_state === 'dominant') : [];
+}
+export const shouldActivateConceptualSurgery = (competition?: ModelCompetitionOutputV1) => activeModels(competition).length > 0;
+
+export function composeConceptualSurgeryPrompt({ conceptTitle, competition, anchor }: ConceptualSurgeryInput) {
+  const [model] = activeModels(competition).sort((a, b) => b.log_likelihood_ratio - a.log_likelihood_ratio);
+  if (!model) return null;
+  const evidence = {
+    conceptTitle: clipText(conceptTitle, 60), intuition: clipText(model.label, 80), state: model.sprt_state,
+    load: competition.relapse_state, reason: competition.reason, anchor: anchor && clipText(anchor, 24),
+  };
+  return [surgeryText('evidence-header'), JSON.stringify(evidence), surgeryText('quiet-evidence'), surgeryText('natural-check')].join('\n');
+}
 
 export type ProactivityMode = 'quiet' | 'balanced' | 'navigator';
 export type TeachingSkillCategory = 'bridge_extend' | 'proactive_intro';
@@ -286,7 +308,7 @@ export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { re
     else if (signals.epistemicCheckNeeded || signals.targetConceptState) parts.push(companionText('interactive-probe'));
   }
   const surgeryPrompt = selection.skills.some(s => s.id === 'conceptual-surgery') && signals.conceptualSurgery
-    ? composeConceptualSurgeryPrompt({ ...signals.conceptualSurgery, sealedAssessment: signals.sealedAssessment }) : null;
+    ? composeConceptualSurgeryPrompt(signals.conceptualSurgery) : null;
   const cards: string[] = input.progressiveSkillTools
     ? [
         ...(selection.skills.length ? [`本轮候选技能建议（按需调用 read_skill 加载细则）：${selection.skills.map(s => `${s.id}（${s.title}）`).join('、')}`] : []),
@@ -329,10 +351,6 @@ export const companionInlineCitationGuidance = companionText('inline-citations')
 export const teachCompanionMarker = '[活动：我来教同伴]\n';
 
 export { formatCurrentDatePrompt } from '@mangekyo/executor-agent-platform';
-export {
-  composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery,
-  type ConceptualSurgeryAnchor, type ConceptualSurgeryGenesis, type ConceptualSurgeryInput,
-} from './skills/conceptual-surgery.ts';
 export {
   buildFallbackMasterFirst30s, composeLateralIntuitionPrompt, composeMasterFirst30sPrompt, LATERAL_CHANNEL_LABELS,
   type LateralIntuitionAnchorRef, type LateralIntuitionChannel, type LateralIntuitionPromptInput,

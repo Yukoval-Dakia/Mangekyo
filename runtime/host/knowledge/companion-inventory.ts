@@ -1,3 +1,4 @@
+import { examScopeTitle } from '@mangekyo/contracts';
 import {
   countStorageOnlyFacts, listLiveFactRows, readAvailable, snapshotFactReaders,
   type FactSnapshot, type LiveFactRow, type ReadTransaction,
@@ -166,7 +167,8 @@ export function companionProfile(
   const label = '复习索引';
   const g = rec(goal?.value), e = rec(exam?.value);
   const target = truncateCodepoints(str(g.text) || str(g.title) || str(g.goal), 16);
-  const examTitle = truncateCodepoints(str(e.title) || arr(e.scope).map(str).join('、'), 10);
+  const scope = [...new Set(arr(e.scope).map(str).map(examScopeTitle))];
+  const examTitle = truncateCodepoints(str(e.title) || scope.join('、'), 10);
   let text = [
     notice?.notice, target && '目标' + target, exam && '考试' + truncateCodepoints(str(e.date), 10) + examTitle,
     items.length ? '获准原件/近45天错题' : '未列出不代表没有资料',

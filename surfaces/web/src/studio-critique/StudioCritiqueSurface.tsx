@@ -4,6 +4,7 @@ import { ProcessTraceAnchorPill, type RevisionPair } from '../ui/ProcessTraceAnc
 import { CuriosityEcho, exploreCuriosity, type Echo } from '../CuriosityEcho';
 import MathText from '../math-text';
 import { Banner, Button, Chip, ConnectedGroup, isImeComposing, SurfaceCard } from '../ui';
+import { openDeskLens } from '../shell/desk-lens-events';
 import './studio-critique.css';
 
 type Tab = 'studio' | 'curiosity' | 'autonomy';
@@ -222,6 +223,12 @@ export function StudioCritiqueSurface() {
                   <MathText text={active.summaryMarkdown} />
                 </div>
                 <div className="sc-row">
+                  {active.stage === 'brief' && (
+                    <Button size="sm" variant="tonal" onClick={() => openDeskLens('companion', {
+                      title: active.title, prompt: '请和我做一次开题压力测试，一次只问一个问题，允许跳过。',
+                      summary: '作品目标：' + active.brief.goal,
+                    })}>和同伴做开题压力测试</Button>
+                  )}
                   {(['reviewer', 'layperson', 'future_maintainer'] as const).map(lens => (
                     <Chip
                       key={lens}

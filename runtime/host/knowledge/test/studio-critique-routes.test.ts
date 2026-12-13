@@ -108,31 +108,30 @@ it('removes hardcoded autonomy mocks and derives readiness strictly from real co
   }, { postgres: false });
 }, 25_000);
 
-it('keeps edits made during provider lookup and skips model calls for explicit pressure questions', async () => {
+it('keeps edits made during provider lookup and rejects legacy pressure requests', async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const path = '/api/studio-critique/projects';
     const manual = mountHandlers({ db, loadProvider: async () => null });
     const id = 'concurrent-project';
     const snapshots = vi.spyOn(db, 'snapshot');
-    await manual.post(path, { op: 'create', id, title: '并发修改', goal: '保留手动问题' });
+    await manual.post(path, { op: 'create', id, title: '并发修改', goal: '保留手动修改' });
+    await manual.post(path, { op: 'lock_spine', id, thesis: '边界', structureNodes: ['开始', '结束'] });
+    await manual.post(path, { op: 'draft', id, body: '初稿' });
     const loadProvider = vi.fn(async () => {
-      await manual.post(path, { op: 'pressure_test', id, question: '先保留这条问题？' });
+      await manual.post(path, { op: 'draft', id, body: '并发修改' });
       return null;
     });
     const api = mountHandlers({ db, loadProvider });
-    const result = await api.post(path, { op: 'pressure_test', id, question: '  ' });
-    expect(result).toMatchObject({
-      skillSource: 'fallback', degraded: true, degradedReason: expect.stringContaining('未配置'),
-      project: { brief: { pressureTestQuestions: ['先保留这条问题？', expect.stringContaining('保留手动问题')] } },
-    });
-    await expect(api.post(path, { op: 'pressure_test', id, question: '第三条？' })).rejects.toMatchObject({ status: 400 });
+    await expect(api.post(path, { op: 'pressure_test', id })).rejects.toMatchObject({ status: 400 });
+    const result = await api.post(path, { op: 'lens', id, lens: 'reviewer' });
+    expect(result).toMatchObject({ project: { drafts: [{ body: '初稿' }, { body: '并发修改' }], activeLens: 'reviewer' } });
     expect(loadProvider).toHaveBeenCalledTimes(1);
     expect(snapshots).toHaveBeenCalledTimes(1);
     await expect(api.get(path)).resolves.toMatchObject({ projects: [(result as { project: unknown }).project], habits: [] });
   }, { postgres: false });
 }, 25_000);
 
-it('同一毫秒内连续写入的压测、主干和草稿按学习者时钟逐次保留', async () => {
+it('同一毫秒内连续写入的主干和草稿按学习者时钟逐次保留', async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const path = '/api/studio-critique/projects';
     const api = mountHandlers({ db, loadProvider: async () => null });
@@ -140,13 +139,11 @@ it('同一毫秒内连续写入的压测、主干和草稿按学习者时钟逐�
     vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(Date.parse('2026-12-12T00:00:00Z'));
     try {
       await api.post(path, { op: 'create', id, title: '并发修改', goal: '保留每一步' });
-      await api.post(path, { op: 'pressure_test', id, question: '谁负责收尾？' });
-      await api.post(path, { op: 'pressure_test', id, question: '如何保留修改？' });
       await api.post(path, { op: 'lock_spine', id, thesis: '边界', structureNodes: ['开始', '结束'] });
       await api.post(path, { op: 'draft', id, body: '同一毫秒内的草稿' });
       await expect(api.get(path)).resolves.toMatchObject({
         projects: [{
-          id, stage: 'draft', brief: { pressureTestQuestions: ['谁负责收尾？', '如何保留修改？'] },
+          id, stage: 'draft',
           spine: { pinned: true }, drafts: [{ body: '同一毫秒内的草稿' }],
         }],
       });
@@ -171,13 +168,6 @@ it('wires real lock_spine and studio-critique-skill with clean unconfigured fall
       await expect(
         degradedApi.post('/api/studio-critique/projects', { op: 'draft', id: pid, body: '直接写代码' }),
       ).rejects.toMatchObject({ status: 400 });
-
-      // Pressure test cleanly degrades when model is not configured
-      const pt = (await degradedApi.post('/api/studio-critique/projects', { op: 'pressure_test', id: pid })) as {
-        skillSource: string; degraded: boolean; project: { brief: { pressureTestQuestions: string[] } };
-      };
-      expect(pt).toMatchObject({ skillSource: 'fallback', degraded: true });
-      expect(pt.project.brief.pressureTestQuestions).toHaveLength(1);
 
       // Lock v0-spine accepts newline-separated structure nodes
       const locked = (await degradedApi.post('/api/studio-critique/projects', {
@@ -242,7 +232,6 @@ it('wires real lock_spine and studio-critique-skill with clean unconfigured fall
       })) as { project: { id: string; summaryMarkdown: string } };
       const spid = shortCreated.project.id;
       expect(shortCreated.project.summaryMarkdown).not.toMatch(/\(code\)|`draft`|v0-spine \(pinned\)|零污染/);
-      await degradedApi.post('/api/studio-critique/projects', { op: 'pressure_test', id: spid });
       await degradedApi.post('/api/studio-critique/projects', {
         op: 'lock_spine', id: spid, thesisOrGoal: '取消点前后必须满足状态不变量',
         structureNodes: '1. 状态封装\n2. Drop 兜底', counterTensions: '取消可能发生在任意 await',

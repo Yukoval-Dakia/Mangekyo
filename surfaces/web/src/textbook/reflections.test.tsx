@@ -2,6 +2,7 @@
 import { expect, it, vi } from 'vitest';
 import { MarkCorrectedButton } from '../workbook-v2/RubricAssessmentCard.tsx';
 import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import { consumePendingCompanionBacktrace } from '../shell/desk-lens-events';
 import * as api from '../api';
 import * as navigation from '../shared/safe-navigation';
 import { BlockTree } from './blocks.tsx';
@@ -71,7 +72,7 @@ it('订正反思默认仅保存，只有勾选学习用途才提交 teaching', a
   } finally { await harness.unmount(); }
 });
 
-it('MAN-307 先做微检验，手动开练时把引用中的固定题版交给题库', async () => {
+it('MAN-307 历史微检验只读，手动开练时把引用中的固定题版交给题库', async () => {
   const watermark = await import('../draft-watermark');
   vi.spyOn(watermark, 'useDraftWatermark').mockReturnValue({ ready: true, notice: null });
   const issue = vi.spyOn(api, 'api').mockRejectedValue(new Error('题版已变化'));
@@ -86,8 +87,8 @@ it('MAN-307 先做微检验，手动开练时把引用中的固定题版交给�
   const view = await mountComponent(<BlockTree page={data} editable={false} pinned={false} stage={vi.fn()} />);
   try {
     expect(view.container.querySelector('a[href="/materials/records/bank"]')).toBeTruthy();
-    await clickElement(view.container.querySelectorAll<HTMLButtonElement>('.tb-choice-btn')[1]!);
-    expect(view.container.textContent).toContain('答对了');
+    expect(view.container.querySelector('.tb-callout--check button')).toBeNull();
+    expect(view.container.querySelector('.tb-callout--check')?.textContent).toContain('否');
     expect(issue).not.toHaveBeenCalled();
     await clickElement([...view.container.querySelectorAll('button')].find(b => b.textContent === '用这个版本开练')!);
     expect(issue).toHaveBeenCalledWith('/iqdb/papers', {
@@ -96,5 +97,44 @@ it('MAN-307 先做微检验，手动开练时把引用中的固定题版交给�
   } finally {
     await view.unmount();
     vi.restoreAllMocks();
+  }
+});
+
+it('随读微检验带原段落与列表子项内容及授权页面对象打开同伴，不调用教材写入', async () => {
+  const onAssist = vi.fn();
+  const longText = '系统在惯性系中受合外力为零时总动量守恒，' + '注意内力成对出现且冲量相互抵消，'.repeat(12) + '尾句必须保留。';
+  const data = {
+    ...page, id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', accessEpoch: '0', purpose: ['teaching'],
+    blocks: [
+      { id: 'b', parentId: null, body: { kind: 'text' as const, text: longText } },
+      { id: 'list', parentId: null, body: { kind: 'list' as const, order: 'bullet' as const } },
+      { id: 'item1', parentId: 'list', body: { kind: 'text' as const, text: '先划定系统边界' } },
+      { id: 'item2', parentId: 'list', body: { kind: 'text' as const, text: '再核对合外力是否为零' } },
+    ],
+  };
+  const view = await mountComponent(<BlockTree page={data} editable pinned={false} stage={vi.fn()} onAssist={onAssist} />);
+  try {
+    const clickInside = (blockId: string, text: string) => clickElement(
+      [...view.container.querySelectorAll(`[data-block-id="${blockId}"] button`)].find(b => b.textContent?.includes(text))!,
+    );
+    await clickInside('b', 'AI 补强');
+    await clickInside('b', '出一道随读微检验');
+    expect(onAssist).not.toHaveBeenCalled();
+    const longPayload = consumePendingCompanionBacktrace();
+    expect(longPayload).toMatchObject({
+      prompt: expect.stringContaining('随读微检验'),
+      currentObject: { kind: 'page', id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', rev: 1 },
+      textbookAsk: { pageId: '01ARZ3NDEKTSV4RRFFQ69G5FAV', blockId: 'b', rev: 1 },
+    });
+    expect(longPayload?.anchorText).toContain('尾句必须保留。');
+
+    await clickInside('list', 'AI 补强');
+    await clickInside('list', '出一道随读微检验');
+    const listPayload = consumePendingCompanionBacktrace();
+    expect(listPayload?.anchorText).toContain('先划定系统边界');
+    expect(listPayload?.anchorText).toContain('再核对合外力是否为零');
+    expect(listPayload?.anchorText).not.toContain('要点列表');
+  } finally {
+    await view.unmount();
   }
 });

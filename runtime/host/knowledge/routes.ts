@@ -7,7 +7,7 @@ import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local
 import { digest } from '@mangekyo/executor-document-extraction/original';
 import {
   commandId, createCommandReadContext, createPropagationHooks, enqueueWork, factId, FactNotFoundError, FactReadDeniedError,
-  gatherSnapshot, readCurrentSlotOutcome,
+  gatherSnapshot, listEffectReceipts, readable, readCurrentSlotOutcome, type ExternalSourceCheck,
   runEffect, sealCandidate, submitCandidate,
   type CandidateHooks, type Db, type DbTransaction, type DurableJobManager, type EffectReceipt, type FactSnapshot,
   type LearnerId, type ReadTransaction, type SlotRef,
@@ -26,16 +26,24 @@ import { publicQuestionImage } from '@mangekyo/module-content/views/question-pub
 import {
   assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset,
 } from '@mangekyo/module-content/views/asset-contract';
-import { revision } from '@mangekyo/module-content/views/parse';
+import { studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
+import { knowledgeUseKey, motifCheckText, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import { buildMotifBreakdownPrompt, selectMotifBreakdownPrompt } from '@mangekyo/module-plan/views/motif-breakdown-prompt';
+import { localRollingDay } from '@mangekyo/module-plan/views/rolling-load';
+import { revision, sourceUseOf } from '@mangekyo/module-content/views/parse';
 import { handleUnifiedProposalDecision } from '../core/decisions.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointFactId, endpointRequestId, RequestError, requestError, sendJson, submittedWatermark } from '../core/endpoint-kit.ts';
-import { fieldError, loadedDeriver, stableId, studioHost, studioLearner, studioModule } from '../core/identity.ts';
+import { createStudioCommandHooks } from '../core/command-hooks.ts';
+import { externalSourceReadScope } from '../core/external-source-host.ts';
+import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
+import { fieldError, loadedDeriver, purpose, stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
 import { listErasureRequests, openIntakeObjects } from '../core/intake-lifecycle.ts';
 import { createBusSurfaceRoutePack } from './bus-surface.ts';
 import type { openIqdb } from './iqdb.ts';
 import { previewLearnerContext } from './learner-context.ts';
-import { openMotifBreakdown } from './motif-breakdown.ts';
+import { readMotifNotes, readMotifPairs } from './graph-mastery-read.ts';
+import { readSessionHistory } from './session-history.ts';
 import type { openOrganizer, openRelationReview } from './organizer.ts';
 import { openPacketTriageService } from './packet-triage.ts';
 import { createReadingPositionRoutePack } from './reading-position.ts';
@@ -160,6 +168,106 @@ const parseRev = (url: URL) => {
   if (!Number.isInteger(rev) || rev < 1 || rev > 2147483647) throw fieldError('rev', '教材版本无效。', rev);
   return rev;
 };
+const label = 'motif-breakdown';
+const stale = () => new RequestError(409, '边界共创依据已变化，请重新打开。');
+const owner = (tx: ReadTransaction, day: string) => stableId(label, tx.learner, day);
+const receipts = (tx: ReadTransaction, day: string) =>
+  listEffectReceipts(tx, { ownerKind: 'session', ownerId: owner(tx, day), labels: [label] });
+const today = () => {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+  return localRollingDay(new Date().toISOString(), zone)!.slice(0, 10);
+};
+
+async function prepareMotif(tx: ReadTransaction, check: ExternalSourceCheck, input: Record<string, unknown>, resume: boolean) {
+  const day = resume ? String(input.day) : today();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw stale();
+  const pageId = input.pageId === undefined ? undefined : String(input.pageId);
+  const shown = await receipts(tx, day);
+  if (!resume && shown.length) return null;
+  const context = await readMotifPairs(tx, check, pageId);
+  const pair = context.pairs.find(card => card.edgeIds[0] === input.edgeId);
+  if (!pair) return null;
+  const member = pair.members.find(m => !pageId || context.concepts.has(factId(m.nodeId)));
+  if (!member) return null;
+  const view = resume ? buildMotifBreakdownPrompt(pair)
+    : selectMotifBreakdownPrompt([pair], member.nodeId, shown.length);
+  if (!view) return null;
+  const edge = await context.read.fact(factId(view.edgeId), { mode: 'following' });
+  const token = stableId(owner(tx, day), knowledgeUseKey(sourceUseOf(edge)), pageId ?? '', view.prompt);
+  if (resume && !shown.some(entry => entry.step_key === token)) throw stale();
+  return { view: { ...view, day, pageId }, edge, token, read: context.read };
+}
+
+async function confirmedMotif(tx: ReadTransaction, check: ExternalSourceCheck, input: Record<string, unknown>) {
+  const prepared = await prepareMotif(tx, check, input, true);
+  if (!prepared || input.confirmed !== true || typeof input.turnId !== 'string' || !ulidExact.test(input.turnId)) throw stale();
+  const { view, edge, read } = prepared;
+  const turn = await readable(() => read.fact(factId(String(input.turnId)), { mode: 'following' }));
+  if (turn?.type !== studyTurnType) throw stale();
+  const submission = studyTurn(turn.value);
+  if (submission.caseId !== 'companion' || submission.turnOnly || submission.classroom ||
+      submission.attachment || !submission.answer) throw stale();
+  const history = await readSessionHistory(tx, submission.sessionId, check);
+  const index = history.findIndex(item => item.id === turn.ref.id);
+  const reply = history[index]?.feedback;
+  if (history[index]?.status !== 'ready') throw stale();
+  if (reply?.action !== 'companion_reply' || 'carePause' in reply || !reply.motif?.learnerQuote) throw stale();
+  const quote = `【${view.title}】\n${view.prompt}`;
+  const anchor = history.slice(0, index + 1).findLast(item => item.submission.answer?.startsWith('【拆类比边界】'));
+  const original = anchor?.submission.answer;
+  if (!anchor || (original !== quote && !original?.startsWith(quote + '\n\n'))) throw stale();
+  const source = await readable(() => read.fact(factId(anchor.id), { mode: 'following' }));
+  if (source?.type !== studyTurnType) throw stale();
+  const { learnerQuote, checkId } = reply.motif;
+  const probe = checkId && await readable(() => read.fact(factId(checkId), { mode: 'following' }));
+  const offset = !checkId && anchor.id === turn.ref.id ? quote.length : 0;
+  if (checkId ? !probe || motifCheckText(probe, turn.ref.id) !== learnerQuote
+    : submission.answer.slice(offset).trim() !== learnerQuote) throw stale();
+  const { verification: _proof, ...claim } = parseKnowledgeEdge(edge.value);
+  const motifNote = { edgeRef: sourceUseOf(edge), turnRef: sourceUseOf(turn), offset, ...(probe && { checkRef: sourceUseOf(probe) }) };
+  return { claim, motifNote };
+}
+
+export function openMotifBreakdown(db: Db) {
+  const scope = () => externalSourceReadScope(db, studioLearner);
+  return {
+    list: (pageId?: string) => scope().read(async (tx, check) => {
+      const context = await readMotifPairs(tx, check, pageId);
+      const notes = await readMotifNotes(tx, context);
+      const canOffer = !(await receipts(tx, today())).length;
+      const pairs = context.pairs.map(pair => ({ ...pair, edgeId: pair.edgeIds[0]! }));
+      return { pairs, notes, canOffer };
+    }),
+    offer: (input: Record<string, unknown>) => scope().publishAfterChecks(
+      (tx, check) => prepareMotif(tx, check, input, false),
+      async (tx, prepared) => {
+        if (!prepared) return null;
+        const { token, view } = prepared;
+        await bindStudioSessionEffectWriter(tx, owner(tx, view.day))(token, label, { token }, {});
+        return view;
+      },
+    ),
+    probe: (input: Record<string, unknown>) => scope().read(async (tx, check) => {
+      const prepared = await prepareMotif(tx, check, input, true);
+      if (!prepared) throw stale();
+      return prepared.view;
+    }),
+    confirm: (input: Record<string, unknown>) => scope().publishAfterChecks(
+      (tx, check) => confirmedMotif(tx, check, input),
+      async (tx, { claim, motifNote }) => {
+        const id = factId(stableId(label, motifNote.edgeRef.id, motifNote.turnRef.id));
+        const handle = studioHost(db).boundHandler([await studioModule('content')], createStudioCommandHooks(), tx);
+        const receipt = await handle({
+          type: 'content.recordKnowledgeEdgeEvidence', purpose, id: commandId(id),
+          input: { id, purpose, method: 'independent_check', edge: claim, motifNote },
+        });
+        if (receipt.state !== 'done' || receipt.wrote[0]?.id !== id) throw stale();
+        return { evidenceId: id, edgeId: motifNote.edgeRef.id };
+      },
+    ),
+  };
+}
+
 export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
   const { iqdb, textbook, relationReview, organizer, jobs, maintenanceShelf } = deps;
   const packetTriage = deps.packetTriage ?? openPacketTriageService(deps.db ? { db: deps.db } : {});

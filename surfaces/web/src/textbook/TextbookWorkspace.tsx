@@ -43,7 +43,7 @@ import './textbook.css';
 
 type PageRef = { id: string; title: string };
 const ASSIST_MSG: Record<TextbookAssistAction, string> = {
-  analogy: '已补充直觉例子', interactive_lab: '已插入互动图解', micro_check: '已生成随读微检验',
+  analogy: '已补充直觉例子', interactive_lab: '已插入互动图解',
 };
 const conceptHref = (conceptId: string) => '/materials?tab=concepts&concept=' + encodeURIComponent(conceptId);
 

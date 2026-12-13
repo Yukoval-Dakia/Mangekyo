@@ -1,3 +1,4 @@
+import { examScopeTitle } from '@mangekyo/contracts';
 import { deriveExamTaper, examTaperReviewTopics, stableExamAssetTopics, type ExamTaperPolicy } from './exam-taper.ts';
 import type { GraphConceptCandidateSource } from './graph-candidates.ts';
 import { packCandidates } from './offline-pack.ts';
@@ -19,7 +20,8 @@ export const hasAnxiousSession = (rules: readonly PlanRule[], day: string, at: s
 export function projectOfflineTopics(
   day: string, rules: readonly PlanRule[], graph: readonly GraphConceptCandidateSource[], refusedTopics: readonly string[],
 ) {
-  const allowed = (title: string) => !matchesC5Refusal({ title, topic: '' }, refusedTopics);
+  const refusals = [...refusedTopics, ...refusedTopics.map(examScopeTitle)];
+  const allowed = (title: string) => !matchesC5Refusal({ title, topic: '' }, refusals);
   const weakTopics = graph.filter(c => allowed(c.title) && (c.retrievability === null || c.retrievability < 0.7))
     .sort((a, b) => (a.retrievability ?? 0.5) - (b.retrievability ?? 0.5)).slice(0, 6).map(c => ({ id: c.id, title: c.title }));
   const policy = deriveExamTaper(rules, day);

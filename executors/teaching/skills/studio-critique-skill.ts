@@ -3,7 +3,7 @@ import { isRecord } from '@mangekyo/kernel';
 import { composePromptLayers, runStructuredSkill, type ComposedPrompt, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import type { CompletionTransport, TeachingProvider } from '@mangekyo/executor-llm-transport';
 
-export type StudioCritiqueAction = 'pressure_test' | 'layered_critique' | 'specimen_dissection' | 'reader_lens';
+export type StudioCritiqueAction = 'layered_critique' | 'specimen_dissection' | 'reader_lens';
 export type StudioCritiqueSkillInput = Readonly<{
   action: StudioCritiqueAction; projectKind: 'essay' | 'code' | 'research' | 'project';
   title: string; briefGoal: string; spineSummary?: string; draftBody?: string;
@@ -13,7 +13,7 @@ export type StudioCritiqueSkillInput = Readonly<{
   now?: Date | string;
 }>;
 export type StudioCritiqueSkillOutput = Readonly<{
-  action: StudioCritiqueAction; pressureTestQuestions?: readonly string[];
+  action: StudioCritiqueAction;
   layer?: 'macro' | 'meso' | 'micro';
   annotations?: readonly Readonly<{ id: string; quote: string; observation: string; promptQuestion: string }>[];
   codeSandboxSummary?: string; readabilityNotes?: readonly string[];
@@ -29,7 +29,6 @@ const critiqueText = teachingSkillSections('studio-critique-protocol');
 const STUDIO_LAYER0 = critiqueText('role');
 const STUDIO_LAYER1 = critiqueText('protocol');
 const ACTION_PROMPTS: Record<StudioCritiqueAction, string> = {
-  pressure_test: critiqueText('pressure_test'),
   layered_critique: critiqueText('layered_critique'),
   specimen_dissection: critiqueText('specimen_dissection'),
   reader_lens: critiqueText('reader_lens'),
@@ -64,15 +63,6 @@ export const studioCritiqueSkillSpec: StructuredSkillSpec<StudioCritiqueSkillInp
     { role: 'user', content: `请执行 ${input.action}，严格输出 JSON。` },
   ],
   parse(raw, _rawText, input) {
-    if (input.action === 'pressure_test') {
-      if (!Array.isArray(raw.pressureTestQuestions) || raw.pressureTestQuestions.length < 1 || raw.pressureTestQuestions.length > 2) {
-        throw new Error('开题压测必须返回 1–2 个问题。');
-      }
-      return {
-        action: 'pressure_test',
-        pressureTestQuestions: raw.pressureTestQuestions.map((q, idx) => safeText(q, `pressureTestQuestions[${idx}]`, 240)),
-      };
-    }
     if (input.action === 'layered_critique') {
       const layer = raw.layer === 'macro' || raw.layer === 'meso' || raw.layer === 'micro' ? raw.layer : input.critiqueLayer ?? 'macro';
       if (!Array.isArray(raw.annotations) || raw.annotations.length < 1 || raw.annotations.length > MAX_ANCHORS) {
