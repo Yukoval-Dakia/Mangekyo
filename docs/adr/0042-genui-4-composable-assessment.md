@@ -88,6 +88,17 @@
   - 所有确定性判定器均为 `modules/content/views/` 下的无状态纯函数（零 DB/SQL/网络/LLM/随机种子，不接收写入回调或 HTTP 上下文），经 `modules/content/package.json` 显式子路径导出供 `modules/activity/views/question-assessment.ts` 调用；
   - 所有算法设显式硬预算上限（单表达式 `256` 步、探针 `16` 点、图形 `128` 项、拓扑 `100k` 步、单槽位作答载荷 `<= 8 KiB`、单题总作答维持 `<= 16 KiB`），超限一律诚实返回 `state: 'ungradable'`。
 
+#### Phase A 判定参数
+
+| 判定器 | 服务端 `parameters` |
+| :--- | :--- |
+| `set-order-relation@1` | `kind: 'selection' \| 'order' \| 'pairs' \| 'groups'`。 `expected` 对应标识数组、配对数组或分桶对象。 `scoring` 默认 `exact`。多选另支持 `omissions-half`（非空纯子集得半分）和 `jaccard`。排序另支持 `lcs` 和 `inversion`（正确先后关系占完整参考序列的比例）。配对与归类另支持 `proportional`。 |
+| `symbolic-equivalence@1` | `expected` 为数学表达式，`variables` 将变量名映射到 `{ min, max }` 探针区间。 `probeCount` 默认 16，可声明 `tolerance`、`relativeTolerance`。参考式只在有限探针处比对，带变量时至少须有 4 个有效探针。可选 `formalExpected` 核对去空白后的表达式写法，结果单独计入 `grader_audit`。 |
+| `geometry-vector-constraint@1` | `constraints` 对各输入的点和有向线段分别按提交顺序建立零基索引。 `point-distance` 用 `index/target/tolerance`，`on-line` 用 `index/line/tolerance` 和可选 `segment`，`in-polygon` 用 `index/vertices/tolerance`。 `vector` 用 `index/target/originTolerance/angleToleranceDeg`，可加 `lengthRatio: { min, max }` 和 `relation: 'directed' \| 'parallel' \| 'perpendicular'`。 `reflection` 用 `incoming/outgoing/surface/pointTolerance/angleToleranceDeg`。线段由 `from/to` 指定，点支持 `{ x, y }` 或 `[x, y]`。按通过约束的比例给分。 |
+| `state-predicate@1` | `mode: 'inputs-only'` 用 `variables` 按标准输入顺序给数值字段命名。 `mode: 'sim-snapshot'` 则使用 `inputBounds`、`stateFields`、可选 `elapsedBounds` 与必填 `invariants`。状态字段支持 `number`、`boolean` 或固定长度 `{ kind: 'number-array' \| 'boolean-array', length }`，数组元素以 `变量名_索引` 引用。守恒量 `invariants` 必须全部通过才批改 `assertions`，二者合计最多 16 条。每条为 `{ expression, weight? }`，表达式返回 0 或 1，权重默认为 1。 `masteryWeightMode: 'formative-only'` 仍保留卷面得分，但排除于认知证据。 |
+
+`diagnosticRules[].when` 使用 `{ answers: AssessmentAnswerValue[] }`，按当前标准的 `inputs` 顺序精确匹配已核验的作答值。存在得分损失时采用首条匹配规则。字节预算以各作答值的 UTF-8 JSON 长度累计。同一槽位的各路径共享 8 KiB 上限，各槽位共享 16 KiB 单题上限。
+
 ### 裁决 4：防作弊、安全与跨契约 Linter 护栏
 1. **渲染安全零退步**：`mode="assessment"` 继续强制 [ADR-0037](0037-dangerous-html-ratchet.md) `dangerousHtml = 0`、`htmlSinkWrites = 0`（零新增白名单）、零外部 URL、零 `eval` / `new Function`；客户端永不执行任何判定器、永不信任客户端上报的 `earned` / `matched` / `errorStage`。
 2. **跨契约槽位一致性 Linter（`validateMkxAssessmentBindings`）**：

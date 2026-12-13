@@ -13,7 +13,7 @@ import { openAttachmentReader, recordParser, sameJsonValue, sameRevisionRef } fr
 import { readWorkbookQuestionAttachments, type WorkbookAttachmentEvidence } from './workbook-attachments.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import {
-  bankTextRubric, workbookGradingConstraints, workbookTextEvaluator, type GradingConstraints,
+  bankTextRubric, isWorkbookTextCriterion, workbookGradingConstraints, workbookTextEvaluator, type GradingConstraints,
 } from './workbook-grading-rules.ts';
 import { questionOf, releaseItemOf } from './workbook-read-helpers.ts';
 import {
@@ -23,7 +23,7 @@ import {
   type WorkbookRubricAssessment, type WorkbookRubricQuestion,
 } from './workbook-values.ts';
 
-export { workbookGradingConstraints, workbookTextEvaluator };
+export { bankTextRubric, workbookGradingConstraints, workbookTextEvaluator };
 export { sameRevisionRef as sameAssessmentRef } from './validation.ts';
 export {
   currentWorkbookScore, formalItemOutcome, publicBankAssessment, scoredFormalOutcome,
@@ -191,8 +191,9 @@ export async function readWorkbookAssessmentInputs(
     submission: frozenWorkbookSubmission(release, submissionRef, attempt.answers, attempt.questionAttachments),
     questions: Object.fromEntries(paper.questions.flatMap(q => {
       const item = byItem.get(q.id);
-      const rubric = !item ? undefined : q.kind === 'bank' ? bankTextRubric(item) : q.kind === 'rubric' ? q.rubric : undefined;
-      return rubric ? [[q.id, { prompt: formatQuestionPromptWithSharedMaterials(q), rubric }]] : [];
+      const criterion = item?.criteria.find(isWorkbookTextCriterion);
+      const rubric = q.kind === 'bank' && item && criterion ? bankTextRubric(item, criterion) : q.kind === 'rubric' ? q.rubric : undefined;
+      return item && rubric ? [[q.id, { prompt: formatQuestionPromptWithSharedMaterials(q), rubric }]] : [];
     })),
     ...(attachmentEntries.length ? { questionAttachments: Object.fromEntries(attachmentEntries) } : {}),
     independent: independentlyAuthoredPaper(paper) && independentlyAuthoredPaper(attempt.paper),

@@ -16,7 +16,7 @@ function point(value: unknown): Point {
 
 function segments(value: unknown): readonly Segment[] {
   const rows = list(value);
-  if (rows.length > 128) throw new Error('线段数量超出上限。');
+  if (rows.length > 128) throw new RangeError('线段数量超出上限。');
   return rows.map(raw => {
     const line = record(raw);
     fields(line, 'from', 'to', 'style');
@@ -34,7 +34,7 @@ function identifier(value: unknown): string {
 
 function circuitGraph(rawComponents: unknown, rawWires: unknown): readonly CircuitVertex[] {
   const [components, wires] = [list(rawComponents), list(rawWires)];
-  if (components.length > 48 || wires.length > 256) throw new Error('电路规模超出上限。');
+  if (components.length > 48 || components.length + wires.length > 128) throw new RangeError('电路规模超出上限。');
   const [pins, byComponent] = [[] as { readonly component: number; readonly name: string }[], new Map<string, Map<string, number>>()];
   const vertices = components.map((value, component) => {
     const row = record(value);
@@ -92,7 +92,7 @@ function parseTopology(value: unknown): Topology {
 
 export function topologyRule(value: unknown) {
   const row = record(value);
-  fields(row, 'expected', 'tolerance');
+  fields(row, 'expected', 'tolerance', 'diagnosticRules');
   const [expected, tolerance] = [parseTopology(row.expected), row.tolerance === undefined ? 0 : row.tolerance];
   if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance < 0 || (expected.kind === 'circuit' && row.tolerance !== undefined)) {
     throw new Error('线段坐标容差无效。');
@@ -166,7 +166,10 @@ function circuitsMatch(left: readonly CircuitVertex[], right: readonly CircuitVe
 
 export function matchesTopology({ expected, tolerance }: ReturnType<typeof topologyRule>, answer: unknown): boolean {
   let given: Topology;
-  try { given = parseTopology(answer); } catch (error) {
+  try {
+    given = parseTopology(answer);
+  } catch (error) {
+    if (error instanceof RangeError) throw error;
     if (error instanceof Error) return false;
     throw error;
   }

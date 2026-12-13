@@ -2,7 +2,7 @@ const SPOILER_KEYS = new Set([
   'expected', 'expectedanswer', 'gradingkey', 'rubric', 'solution', 'solutions', 'assessmentcontract', 'masterfirst30s',
   'answer', 'answers', 'referenceanswer', 'explanation', 'hints', 'hint', 'hintladder', 'workedexample', 'verification',
   'tolerance', 'criteria', 'keypoints', 'correct', 'iscorrect', 'canonicalanswer', 'modelanswer', 'gradingnotes',
-  'key', 'answerkey', 'correctanswer', 'correctsolution', 'equivalentanswers', 'paperansweredits', 'answerspec',
+  'diagnosticrules', 'key', 'answerkey', 'correctanswer', 'correctsolution', 'equivalentanswers', 'paperansweredits', 'answerspec',
 ]);
 const SPOILER_BLOCK_MARKERS = /(?:^|[-_.:])(?:ans|answers?|solutions?|rubrics?|explanation|hints?|grading|key)(?:$|[-_.:\d])/i;
 const PROTECTED_TYPES = new Set([

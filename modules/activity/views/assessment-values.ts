@@ -3,6 +3,8 @@ import {
   isNumericEquivalenceEvaluator, nonEmptyText as text, parseAssessmentJson, pointer, revisionRef, strictRecord as record, token,
   type AssessmentAnswerValue, type AssessmentCriterion, type AssessmentInputAddress, type AssessmentRelease, type AssessmentRevisionRef,
 } from '@mangekyo/module-content/views/assessment';
+import { fitsAssessmentAnswerBudget } from '@mangekyo/module-content/views/assessment-budget';
+import { symbolicEquivalenceEvaluator } from '@mangekyo/module-content/views/symbolic-equivalence';
 import { choice, numericAnswerRational } from '@mangekyo/module-content/views/parse';
 import { isPlainObject as plainObject, parseFinite, parseUniqueList, sameRevisionRef, scoreReleaseItem } from './validation.ts';
 
@@ -36,6 +38,7 @@ export function formalItemErrorStage(
 export type AssessmentSubmission = {
   readonly releaseRef: AssessmentRevisionRef;
   readonly submissionRef: AssessmentRevisionRef;
+  readonly overBudgetItems?: readonly string[];
   readonly answers: readonly (AssessmentInputAddress & {
     readonly itemId: string; readonly schemaVersion: string; readonly value: AssessmentAnswerValue;
   })[];
@@ -44,6 +47,7 @@ export type AssessmentSubmission = {
 const unresolvedStates = ['unsubmitted', 'pending', 'insufficient-evidence', 'blocked', 'failed', 'ungradable'] as const;
 const outcomeStates = ['scored', 'qualitative', 'partial', ...unresolvedStates] as const;
 const outcomeKeys = ['itemId', 'criterionId', 'state'];
+const scoredKeys = ['earned', 'feedback', 'evidence', 'errorStage', 'misconceptionTag', 'sandboxResult', 'grader_audit'];
 const precisionFields = ['significantFigures', 'decimalPlaces'] as const;
 
 type GraderAudit = {
@@ -53,7 +57,8 @@ type GraderAudit = {
 export type AssessmentCriterionOutcome = { readonly itemId: string; readonly criterionId: string } & (
   | {
       readonly state: 'scored'; readonly earned: number; readonly evidence: readonly AssessmentInputAddress[];
-      readonly feedback?: string; readonly errorStage?: AssessmentErrorStage; readonly sandboxResult?: Json; readonly grader_audit?: GraderAudit;
+      readonly feedback?: string; readonly errorStage?: AssessmentErrorStage; readonly misconceptionTag?: string;
+      readonly sandboxResult?: Json; readonly grader_audit?: GraderAudit;
     }
   | { readonly state: 'qualitative'; readonly feedback: string; readonly evidence: readonly AssessmentInputAddress[]; readonly errorStage?: AssessmentErrorStage }
   | {
@@ -124,10 +129,17 @@ export function assessmentSubmission(
   value: unknown,
   release: { readonly releaseRef: AssessmentRevisionRef; readonly items: readonly Pick<AssessmentItem, 'itemId' | 'slots'>[] },
 ): AssessmentSubmission {
-  const row = record(value, '提交', ['releaseRef', 'submissionRef', 'answers']);
+  const row = record(value, '提交', ['releaseRef', 'submissionRef', 'answers', 'overBudgetItems']);
   const releaseRef = revisionRef(row.releaseRef, '提交的发放');
   matchRef(releaseRef, release.releaseRef, '提交的发放');
-  const answers = uniqueList(
+  const overBudgetItems = new Set(row.overBudgetItems === undefined ? [] : uniqueList(
+    row.overBudgetItems, '超量题目', '超量题目', entry => {
+      const itemId = token(entry, '超量题目标识');
+      if (!release.items.some(item => item.itemId === itemId)) throw new Error('超量题目未声明。');
+      return itemId;
+    }, id => id,
+  ));
+  const rawAnswers = uniqueList(
     row.answers, '提交作答', '提交作答地址',
     entry => {
       const answer = record(entry, '作答', ['itemId', 'slotId', 'path', 'schemaVersion', 'value']);
@@ -137,16 +149,31 @@ export function assessmentSubmission(
       if (!slot || !field) throw new Error(`题目 ${itemId} 的作答位或路径未声明。`);
       if (answer.schemaVersion !== slot.schemaVersion) throw new Error(`作答位 ${slot.slotId} 的 schema 版本不匹配。`);
       if (!plainObject(answer.value) || answer.value.kind !== field.kind) throw new Error(`作答位 ${slot.slotId} 的字段类型不匹配。`);
-      return { itemId, ...address, schemaVersion: slot.schemaVersion, value: answerValue(answer.value, field.kind) };
+      return { itemId, ...address, schemaVersion: slot.schemaVersion, value: answer.value as AssessmentAnswerValue };
     },
     a => JSON.stringify([a.itemId, a.slotId, a.path]), true,
   );
-  return { releaseRef, submissionRef: revisionRef(row.submissionRef, '提交'), answers };
+  for (const [itemId, entries] of Map.groupBy(rawAnswers, answer => answer.itemId)) {
+    if (!fitsAssessmentAnswerBudget(entries)) overBudgetItems.add(itemId);
+  }
+  const answers = rawAnswers.filter(a => !overBudgetItems.has(a.itemId))
+    .map(a => ({ ...a, value: answerValue(a.value, a.value.kind) }));
+  return {
+    releaseRef, submissionRef: revisionRef(row.submissionRef, '提交'), answers,
+    ...(overBudgetItems.size ? { overBudgetItems: [...overBudgetItems] } : {}),
+  };
 }
 
 function graderAudit(value: unknown, criterion: AssessmentCriterion, conceptEarned: number, maximum: number): GraderAudit {
   const row = record(value, '阅卷核验', ['matched', 'proportion', 'earned', 'precisionMismatches']);
   const params = criterion.parameters;
+  if (criterion.evaluator.id === symbolicEquivalenceEvaluator.id && criterion.evaluator.version === symbolicEquivalenceEvaluator.version) {
+    if (!plainObject(params) || typeof params.formalExpected !== 'string' || typeof row.matched !== 'boolean' ||
+        !Array.isArray(row.precisionMismatches) || row.precisionMismatches.length !== 0 ||
+        row.proportion !== Number(row.matched) || row.earned !== (row.matched ? maximum : 0) ||
+        (row.matched && conceptEarned !== maximum)) throw new Error('符号形式核验结果无效。');
+    return { matched: row.matched, proportion: row.proportion, earned: row.earned, precisionMismatches: [] };
+  }
   if (
     !isNumericEquivalenceEvaluator(criterion.evaluator) ||
     !plainObject(params) || !precisionFields.some(f => Object.hasOwn(params, f)) || typeof row.matched !== 'boolean'
@@ -174,11 +201,12 @@ function graderAudit(value: unknown, criterion: AssessmentCriterion, conceptEarn
 }
 
 function outcome(value: unknown, release: AssessmentRelease, submission: AssessmentSubmission): AssessmentCriterionOutcome {
-  const row = record(value, '评估结果', [...outcomeKeys, 'earned', 'feedback', 'evidence', 'reason', 'errorStage', 'sandboxResult', 'grader_audit']);
+  const row = record(value, '评估结果', [...outcomeKeys, ...scoredKeys, 'reason']);
   const key = { itemId: token(row.itemId, '题目标识'), criterionId: token(row.criterionId, '标准标识') };
   const criterion = release.items.find(i => i.itemId === key.itemId)?.criteria.find(c => c.criterionId === key.criterionId);
   if (!criterion) throw new Error(`题目 ${key.itemId} 的标准 ${key.criterionId} 未声明。`);
   const state = choice(row.state, outcomeStates, '结果状态');
+  if (submission.overBudgetItems?.includes(key.itemId) && state !== 'ungradable') throw new Error('超量作答须标为无法评分。');
   const submitted = new Set(submission.answers.filter(a => a.itemId === key.itemId).map(inputKey));
   const available = new Set(criterion.inputs.map(inputKey).filter(k => submitted.has(k)));
   // 硬守卫：无冻结满分的条目（主观/审美维度）永不接受 scored 结果，杜绝伪总分流入掌握度折算。
@@ -198,12 +226,15 @@ function outcome(value: unknown, release: AssessmentRelease, submission: Assessm
     return { errorStage: choice(row.errorStage, assessmentErrorStages, '错步分类') };
   };
   if (state === 'scored') {
-    record(row, '评分结果', [...outcomeKeys, 'earned', 'evidence', 'feedback', 'errorStage', 'sandboxResult', 'grader_audit']);
+    record(row, '评分结果', [...outcomeKeys, ...scoredKeys]);
     if (!inputsComplete || criterion.maximum === null) throw new Error('正式计分须有完整标准输入及冻结满分。');
     const earned = finite(row.earned, '得分');
     if (earned < 0 || earned > criterion.maximum) throw new Error('得分超出冻结标准的分界。');
+    const misconceptionTag = row.misconceptionTag === undefined ? undefined : text(row.misconceptionTag, '错因标签');
+    if (misconceptionTag !== undefined && row.errorStage === undefined) throw new Error('错因标签须绑定错步分类。');
     return {
       ...key, state, earned, evidence,
+      ...(misconceptionTag === undefined ? {} : { misconceptionTag }),
       ...(row.feedback === undefined ? {} : { feedback: text(row.feedback, '评语') }),
       ...stageOf(earned === criterion.maximum), ...sandbox,
       ...(row.grader_audit === undefined ? {} : { grader_audit: graderAudit(row.grader_audit, criterion, earned, criterion.maximum) }),

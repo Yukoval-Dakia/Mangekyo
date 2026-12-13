@@ -53,17 +53,22 @@ export function workbookGradingConstraints(criteria: readonly AssessmentCriterio
   return { ...constraints, criterionRef: Object.fromEntries(refs), paragraphs: Object.fromEntries(passages) };
 }
 
-export function bankTextRubric(item: AssessmentRelease['items'][number]): string | undefined {
-  const criterion = item.criteria.find(rule => sameJsonValue(rule.evaluator, workbookTextEvaluator));
-  if (!criterion) return;
-  const slot = item.slots[0];
+export const isWorkbookTextCriterion = ({ evaluator }: Pick<AssessmentCriterion, 'evaluator'>) =>
+  sameJsonValue(evaluator, workbookTextEvaluator);
+
+export function bankTextRubric(item: AssessmentRelease['items'][number], criterion: AssessmentCriterion): string {
+  const [input] = criterion.inputs;
+  const field = item.slots.find(slot => slot.slotId === input?.slotId)?.fields.find(value => value.path === input?.path);
   const parameters = criterion.parameters;
-  if (item.criteria.length !== 1 || item.slots.length !== 1 || slot?.fields.length !== 1 ||
-      slot.fields[0]?.kind !== 'text' || slot.fields[0].path !== '' || criterion.inputs.length !== 1 ||
-      criterion.inputs[0]?.slotId !== slot.slotId || criterion.inputs[0].path !== '' ||
-      !isRecord(parameters) || !gradingText(parameters.rubric, 8000) || typeof parameters.routeId !== 'string' ||
+  if (criterion.inputs.length !== 1 || field?.kind !== 'text' || !isRecord(parameters) ||
+      !gradingText(parameters.rubric, 8000) || typeof parameters.routeId !== 'string' ||
       !/^[a-zA-Z0-9_./:@-]{1,128}$/.test(parameters.routeId)) {
     throw new Error('题库主观题须绑定文字作答位、量规与评阅路由。');
   }
   return parameters.rubric;
+}
+
+export function countsTowardWorkbookMastery(criterion: AssessmentCriterion) {
+  return criterion.evaluator.id !== 'state-predicate' || criterion.evaluator.version !== '1' ||
+    !isRecord(criterion.parameters) || criterion.parameters.masteryWeightMode !== 'formative-only';
 }

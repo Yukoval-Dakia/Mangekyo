@@ -127,7 +127,7 @@ export function isMathExpr(expr: string): boolean {
   }
 }
 
-export function evaluateMathExpr(expr: string, vars: Readonly<Record<string, number>>): number {
+function evaluateTree(tree: Expr, vars: Readonly<Record<string, number>>): number {
   const values: Record<string, number> = Object.create(null);
   let steps = 0;
   function visit(node: Expr): number {
@@ -156,8 +156,35 @@ export function evaluateMathExpr(expr: string, vars: Readonly<Record<string, num
   }
 
   try {
-    return visit(parse(expr));
+    return visit(tree);
   } catch {
     return Number.NaN;
   }
+}
+
+export function evaluateMathExpr(expr: string, vars: Readonly<Record<string, number>>): number {
+  try {
+    return evaluateTree(parse(expr), vars);
+  } catch {
+    return Number.NaN;
+  }
+}
+
+/** Compile once for assessment probes and reject over-budget or undeclared branches before evaluation. */
+export function compileAssessmentMathExpr(expr: string, variables: readonly string[]) {
+  const tree = parse(expr);
+  const names = new Set(variables);
+  const pending = [tree];
+  let steps = 0;
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (++steps > MAX_STEPS || (node.kind === 'variable' && !names.has(node.name))) invalid();
+    switch (node.kind) {
+      case 'call': pending.push(...node.args); break;
+      case 'unary': pending.push(node.arg); break;
+      case 'binary': pending.push(node.left, node.right); break;
+      case 'conditional': pending.push(node.test, node.yes, node.no); break;
+    }
+  }
+  return (vars: Readonly<Record<string, number>>) => evaluateTree(tree, vars);
 }

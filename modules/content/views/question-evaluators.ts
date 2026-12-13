@@ -102,7 +102,7 @@ function readNumericRule(criterion: AssessmentCriterion) {
   if (!ref) throw new Error('数值等价评估需要已知判定器。');
   const maximum = requireCriterionHeader(criterion, ref, '数值等价评估');
   const params = record(criterion.parameters);
-  fields(params, 'expected', 'tolerance', 'unit', 'acceptedUnits', ...precisionFields);
+  fields(params, 'expected', 'tolerance', 'unit', 'acceptedUnits', ...precisionFields, 'diagnosticRules');
   if (!Object.hasOwn(params, 'expected') || !Object.hasOwn(params, 'tolerance')) throw new Error('数值等价评估需要期望值与容差。');
   const expected = typeof params.expected === 'number' || typeof params.expected === 'string' ? numericAnswerRational(params.expected) : null;
   if (expected === null) throw new Error('期望数值无效。');
@@ -196,7 +196,7 @@ function comparableAnswer(value: unknown): AssessmentAnswerValue | null {
 
 function readMultiSchemeRule(criterion: AssessmentCriterion) {
   const [maximum, params] = [requireCriterionHeader(criterion, multiSchemeBestEvaluator, '多方案择优评估', false), record(criterion.parameters)];
-  fields(params, 'schemes');
+  fields(params, 'schemes', 'diagnosticRules');
   const rows = list(params.schemes);
   if (rows.length < 1 || rows.length > 16) throw new Error('多方案择优评估需要 1–16 套作答方案。');
   const schemeIds = new Set<string>();
@@ -272,7 +272,7 @@ export function evaluateMultiSchemeBest(criterion: AssessmentCriterion, answers:
 
 function readRangeRule(criterion: AssessmentCriterion) {
   const [maximum, params] = [requireCriterionHeader(criterion, rangeConstraintEvaluator, '范围约束评估'), record(criterion.parameters)];
-  fields(params, 'min', 'max', 'inclusiveMin', 'inclusiveMax', 'target', 'tolerance', 'unit', 'partialMargin');
+  fields(params, 'min', 'max', 'inclusiveMin', 'inclusiveMax', 'target', 'tolerance', 'unit', 'partialMargin', 'diagnosticRules');
   const [hasInterval, hasTarget] = [params.min !== undefined || params.max !== undefined, params.target !== undefined || params.tolerance !== undefined];
   if (hasInterval === hasTarget) throw new Error('范围约束评估需要区间模式或目标容差模式之一。');
   if ((params.inclusiveMin !== undefined && typeof params.inclusiveMin !== 'boolean') ||

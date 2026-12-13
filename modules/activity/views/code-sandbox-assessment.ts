@@ -4,6 +4,7 @@ import { isolatedCodeSandboxExecutorKind, parseCodeTestSuiteRule, projectCodeSan
 } from '@mangekyo/module-content/views/code-sandbox-contract';
 import { compact } from '@mangekyo/module-content/views/parse';
 import type { AssessmentCriterion, AssessmentCriterionOutcome, AssessmentRelease, AssessmentSubmission } from './assessment-values.ts';
+import { diagnosticRules, matchDiagnostic } from './assessment-diagnostics.ts';
 import { resolveCriterionEvidence } from './question-assessment.ts';
 import { isPositiveRevision } from './validation.ts';
 type Item = AssessmentRelease['items'][number];
@@ -16,6 +17,7 @@ export type SandboxBatch = { input: SandboxInput; template?: 'public' | 'hidden'
 type SandboxKey = Pick<AssessmentCriterionOutcome, 'itemId' | 'criterionId'>;
 export type SandboxPlan = {
   key: SandboxKey; criterion: AssessmentCriterion; evidence: AssessmentCriterion['inputs'];
+  diagnostic: ReturnType<typeof matchDiagnostic>;
   rule: Suite; sourceCode: string; batches: readonly SandboxBatch[];
 };
 export type FailingCounterexampleCase = {
@@ -237,17 +239,20 @@ export function planCodeSandboxCriterion(
   if (!resolved.ready) return resolved.outcome;
   const { key, answers: [answer], evidence } = resolved;
   if (!available) return { ...key, state: 'ungradable', reason: '未配置隔离代码沙箱执行器，此项无法客观评分。' };
-  const rule = parseCodeTestSuiteRule(criterion);
-  const { templateCode, language, limits, cases, entrypoint } = rule;
-  let sourceCode = templateCode;
   try {
+    const rule = parseCodeTestSuiteRule(criterion);
+    const diagnostic = matchDiagnostic(diagnosticRules(criterion), resolved.answers);
+    const { templateCode, language, limits, cases, entrypoint } = rule;
+    let sourceCode = templateCode;
     sourceCode ??= answer?.kind === 'text' ? answer.value : answer?.kind === 'structured' ? JSON.stringify(answer.value) : undefined;
     if (sourceCode === undefined) return { ...key, state: 'ungradable', reason: '作答形态无法作为代码执行。' };
     const batches = templateCode === undefined
       ? [{ input: compact({ language, sourceCode, limits, cases: cases.map(runnerCase), entrypoint }) }]
       : templateBatches(rule, sourceCode, answer?.kind === 'structured' ? answer.value : null);
-    if (!batches) return { ...key, state: 'scored', earned: 0, evidence, feedback: '请为冻结模板的各插槽提交表达式。' };
-    return { key, criterion, evidence, rule, sourceCode, batches };
+    if (!batches) {
+      return { ...key, state: 'scored', earned: 0, evidence, feedback: '请为冻结模板的各插槽提交表达式。', ...diagnostic };
+    }
+    return { key, criterion, evidence, rule, sourceCode, batches, diagnostic };
   } catch { return untrustedSandboxReport(key); }
 }
 export function diagnoseCodeSandbox(plan: SandboxPlan, { report, traceFrames }: SandboxReport) {
@@ -261,7 +266,7 @@ export function diagnoseCodeSandbox(plan: SandboxPlan, { report, traceFrames }: 
   })))?.caseId : undefined;
   const traceInput = minimalFailingCaseId ? counterexampleInput(rule, minimalFailingCaseId, sourceCode) : undefined;
   const diagnostic = minimalFailingCaseId ? outcomes.get(minimalFailingCaseId)?.stderr : undefined;
-  return { key, evidence, projection, verdict, abstainReason, line: line ?? diagnosticLine(diagnostic),
+  return { key, evidence, projection, verdict, abstainReason, diagnostic: plan.diagnostic, line: line ?? diagnosticLine(diagnostic),
     minimalFailingCaseId, traceFrames, traceInput };
 }
 export function scoreCodeSandbox(diagnosis: ReturnType<typeof diagnoseCodeSandbox>, trace?: unknown): AssessmentCriterionOutcome {
@@ -273,6 +278,8 @@ export function scoreCodeSandbox(diagnosis: ReturnType<typeof diagnoseCodeSandbo
   if (abstainReason) return { ...key, state: 'partial', evidence, reason: abstainReason, sandboxResult };
   if (projection.state === 'ungradable') return { ...key, state: 'ungradable', reason: '沙箱执行未返回任何用例结果，此项无法客观评分。' };
   if (projection.state === 'partial') return { ...key, state: 'partial', evidence, sandboxResult, reason: '沙箱报告缺失部分用例结果，仅能部分评分。' };
+  const missing = projection.missingCaseIds.length ? '，另有缺失用例不计入' : '';
   return { ...key, state: 'scored', earned: projection.earned, evidence, sandboxResult,
-    feedback: `代码测试通过 ${projection.passedCount}/${projection.totalCount} 个用例${projection.missingCaseIds.length ? '，另有缺失用例不计入' : ''}。` };
+    feedback: `代码测试通过 ${projection.passedCount}/${projection.totalCount} 个用例${missing}。`,
+    ...(projection.earned < projection.maximum ? diagnosis.diagnostic : {}) };
 }
