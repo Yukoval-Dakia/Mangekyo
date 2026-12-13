@@ -16,19 +16,19 @@ export function simBindings(attr: MkxAttribute | undefined): string[] | undefine
   return;
 }
 
-// Self-contained factory so the opaque shell can embed the exact same boundary check with MKX_SYM_KEY_RE.
-export function createSimPatch(keyPattern: RegExp) {
-  return function simPatch(value: unknown, bind?: readonly string[]): SimState {
-    const result: SimState = Object.create(null);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
-    for (const [key, v] of Object.entries(value)) {
-      if (!keyPattern.test(key) || ['__proto__', 'prototype', 'constructor'].includes(key)) continue;
-      if (bind !== undefined && !bind.includes(key)) continue;
-      if (typeof v === 'string') result[key] = v.slice(0, 240);
-      if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) result[key] = v;
-    }
-    return result;
-  };
+// Self-contained flat helper (no nested functions/closures) so tsx keepNames never injects __name into SIM_SHELL.
+export function filterSimPatch(value: unknown, bind: readonly string[] | undefined, keyPattern: RegExp): SimState {
+  const result: SimState = Object.create(null);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
+  for (const [key, v] of Object.entries(value)) {
+    if (!keyPattern.test(key) || ['__proto__', 'prototype', 'constructor'].includes(key)) continue;
+    if (bind !== undefined && !bind.includes(key)) continue;
+    if (typeof v === 'string') result[key] = v.slice(0, 240);
+    if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) result[key] = v;
+  }
+  return result;
 }
 
-export const simPatch = createSimPatch(MKX_SYM_KEY_RE);
+export function simPatch(value: unknown, bind?: readonly string[]): SimState {
+  return filterSimPatch(value, bind, MKX_SYM_KEY_RE);
+}

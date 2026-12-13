@@ -1,13 +1,14 @@
 import { SIM_FORBIDDEN_CODE, SIM_FORBIDDEN_FUNCTION } from '../normalize.ts';
 import { MKX_MAX_BYTES, MKX_SYM_KEY_RE } from './parser.ts';
-import { createSimPatch, SIM_CHANNEL } from './sim.ts';
+import { filterSimPatch, SIM_CHANNEL } from './sim.ts';
 
 // Embedded in the existing opaque shell. No model text is interpolated into the HTML response.
 export const SIM_SHELL = String.raw`
 function mountSim(init, send) {
   "use strict";
   const { width, height, fps, script, bind } = init;
-  const filter = (${createSimPatch})(${MKX_SYM_KEY_RE});
+  const filterPatch = ${filterSimPatch};
+  const filter = (value, allowed) => filterPatch(value, allowed, ${MKX_SYM_KEY_RE});
   const emit = (action, patch) => send({ type: "${SIM_CHANNEL}", action, patch });
   let failed = false;
   let running = false;
