@@ -3,26 +3,8 @@
   .access-records-head p { margin: 0; }
   .access-panel ul { list-style: none; padding: 0; margin: 0; }
 
-  .access-controls,
   .access-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .access-pagination { justify-content: space-between; color: var(--on-surface-variant); font-size: var(--type-body-sm); }
-
-  .access-search {
-    display: flex; align-items: center; gap: 8px; flex: 1 1 160px; padding-inline: 12px;
-    border: 1px solid var(--outline-variant); border-radius: var(--shape-md); background: var(--surface-container-lowest);
-  }
-  .access-search svg { flex: none; color: var(--on-surface-variant); }
-  .access-search input {
-    width: 100%; min-height: 44px; padding: 0; border: 0;
-    background: transparent; color: var(--on-surface); font-size: 16px;
-  }
-
-  .access-filter { display: flex; align-items: center; gap: 10px; color: var(--on-surface-variant); }
-  .access-filter select {
-    min-height: 44px; max-width: 100%; padding-inline: 10px 32px;
-    border: 1px solid var(--outline-variant); border-radius: var(--shape-md);
-    background: var(--surface-container-lowest); color: var(--on-surface); font-size: 16px;
-  }
 
   .access-record { padding: 14px; }
   .access-record-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }

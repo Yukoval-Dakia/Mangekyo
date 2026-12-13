@@ -45,19 +45,9 @@
   .record-action-bar { display: flex; gap: 8px; flex-wrap: wrap; }
   .record-related-list { list-style: none; display: grid; gap: 4px; margin: 0; padding: 0; }
   .record-related-list a { color: var(--primary); font-weight: 600; }
-  .workspace-search-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; margin: 12px 0 20px; }
-  .workspace-search-form .field { margin-top: 0; min-width: 0; }
-  .workspace-search-query { flex: 1 1 260px; }
-  .workspace-search-kind { flex: 0 1 180px; min-width: 140px; }
-  .workspace-search-submit { flex: none; min-height: 44px; padding-inline: 20px; }
 
   @media (max-width: 600px) {
     .record-flow { max-width: none; }
     .record-body { border-radius: var(--shape-md); }
-    .workspace-search-query, .workspace-search-kind { flex: 1 1 100%; }
-    .workspace-search-submit { width: 100%; }
   }
-}
-@layer overrides {
-  .workspace-search-form .field { margin-top: 0; }
 }

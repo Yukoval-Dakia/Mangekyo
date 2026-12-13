@@ -14,6 +14,7 @@ import { navigateHref } from './shared/safe-navigation';
 import { citeToCompanionDrawer } from './shell/AppShell';
 import { Banner } from './ui';
 import { PageTitle, ReadState, useResource } from './workspace';
+import { WorkspaceFilters } from './workspace-filters';
 import './workspace-records.css';
 
 type Entry = { id: string; kind?: string; rev: number; title: string; excerpt: string; author: string };
@@ -291,42 +292,29 @@ function NextActionsBar({
 }
 
 export function WorkspaceLibrary() {
-  const [search, setSearch] = useState('');
-  const [query, setQuery] = useState('');
-  const [cursor, setCursor] = useState('');
-  const [kind, setKind] = useState(() => new URLSearchParams(location.search).get('kind') ?? '');
+  const [filters, setFilters] = useState(() => {
+    const params = new URLSearchParams(location.search);
+    const kind = params.get('kind') ?? '';
+    return { kind: Object.hasOwn(NAMES, kind) ? kind : '', query: params.get('query') ?? '', cursor: params.get('cursor') ?? '' };
+  });
+  const { kind, query, cursor } = filters;
+  function show(next: typeof filters) {
+    const url = new URL(location.href);
+    for (const [key, value] of Object.entries(next)) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    history.replaceState(history.state, '', url);
+    setFilters(next);
+  }
   const accessParams = new URLSearchParams({ category: 'entry', kind, query, cursor });
   const resource = useResource<{ items: Entry[]; nextCursor: string | null }>(`/workspace/access?${accessParams}`);
   return (
     <>
       <PageTitle title="同伴工作区"><a className="text-button" href="/materials">返回材料</a></PageTitle>
-      <form
-        className="library-actions workspace-search-form"
-        onSubmit={e => {
-          e.preventDefault();
-          setCursor('');
-          setQuery(search);
-        }}
-      >
-        <label className="field workspace-search-query">
-          <span>查找题目、教材、学情和概念关系</span>
-          <input placeholder="输入关键词…" value={search} onChange={e => setSearch(e.target.value)} />
-        </label>
-        <label className="field workspace-search-kind">
-          <span>类别</span>
-          <select
-            value={kind}
-            onChange={e => {
-              setCursor('');
-              setKind(e.target.value);
-            }}
-          >
-            <option value="">全部</option>
-            {Object.entries(NAMES).map(([v, label]) => <option value={v} key={v}>{label}</option>)}
-          </select>
-        </label>
-        <button type="submit" className="tonal-button workspace-search-submit">查找</button>
-      </form>
+      <WorkspaceFilters label="查找题目、教材、学情和概念关系" category={kind} query={query}
+        options={[{ value: '', label: '全部' }, ...Object.entries(NAMES).map(([value, label]) => ({ value, label }))]}
+        onChange={(kind, query) => show({ kind, query, cursor: '' })} />
       <ReadState resource={resource} />
       <ul className="read-list">
         {resource.data?.items.map(item => (
@@ -338,9 +326,9 @@ export function WorkspaceLibrary() {
         ))}
       </ul>
       {resource.data?.items.length === 0 && <p>没有找到对应的学习条目。</p>}
-      {cursor && <button className="text-button" onClick={() => setCursor('')}>返回第一页</button>}
+      {cursor && <button className="text-button" onClick={() => show({ ...filters, cursor: '' })}>返回第一页</button>}
       {resource.data?.nextCursor && (
-        <button className="text-button" onClick={() => setCursor(resource.data!.nextCursor!)}>下一页</button>
+        <button className="text-button" onClick={() => show({ ...filters, cursor: resource.data!.nextCursor! })}>下一页</button>
       )}
     </>
   );

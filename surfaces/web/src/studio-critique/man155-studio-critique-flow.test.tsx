@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clickElement, flushMicrotasks, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import { clickElement, flushMicrotasks, mountComponent, pressKey, setInputValue } from '../__tests__/dom-harness.ts';
 import { StudioCritiqueSurface } from './StudioCritiqueSurface.tsx';
 
 const id = 'man155';
 const body = '实验存在误差。';
 const brief = {
-  id, title: '新开放作品', stage: 'brief', brief: { goal: '分析误差' }, spine: null,
+  id, title: '为什么实验总有误差？', stage: 'brief', brief: { goal: '分析误差' }, spine: null,
   drafts: [], summaryMarkdown: '实验报告', allowedNextLayers: ['macro'],
 };
 const locked = { ...brief, stage: 'spine', spine: { thesisOrGoal: '误差' } };
@@ -66,7 +66,9 @@ it('MAN-155 新建作品后先锁主干，再在同一稿逐层请求红笔批�
   const press = (label: string) => clickElement(button(label)!);
   try {
     await press('新建作品');
-    expect(view.container.querySelector('select')?.value).toBe(id);
+    await setInputValue(view.container.querySelector('input')!, brief.title);
+    await clickElement(button('确认创建')!);
+    expect(view.container.querySelector('[aria-checked=true]')?.textContent).toContain(brief.title);
     const field = view.container.querySelector('textarea')!;
     expect(field.getAttribute('aria-label')).toBe('作品主干');
     await setInputValue(field, '误差\n现象\n  ');
@@ -109,13 +111,17 @@ it('MAN-155 新建作品后先锁主干，再在同一稿逐层请求红笔批�
 it('MAN-155 未提供可用层级时，只对尚无批注的草稿提供结构批注', async () => {
   const projects = [
     { ...submitted, allowedNextLayers: undefined },
-    { ...reviewed('macro', note.observation, []), id: 'reviewed' },
+    { ...reviewed('macro', note.observation, []), id: 'reviewed', title: '已批注' },
   ];
   vi.stubGlobal('fetch', async () => Response.json({ projects }));
   const view = await mountComponent(createElement(StudioCritiqueSurface));
   try {
     expect(view.container.textContent).toContain('请求结构批注');
-    await setInputValue(view.container.querySelector('select')!, 'reviewed');
+    expect(view.container.querySelector('select')).toBeNull();
+    const reviewedProject = view.container.querySelectorAll('[role=radio]')[1]!;
+    expect(reviewedProject.textContent).toContain('已批注');
+    await clickElement(reviewedProject);
+    expect(reviewedProject.getAttribute('aria-checked')).toBe('true');
     expect(view.container.textContent).toContain(note.observation);
     expect(view.container.textContent).not.toContain('请求结构批注');
   } finally {
@@ -141,15 +147,17 @@ it('MAN-155 写入新作品后，晚到的旧列表快照不会覆盖已确认�
   const button = (label: string) => [...view.container.querySelectorAll('button')].find(el => el.textContent === label);
   try {
     await clickElement(button('新建作品')!);
-    expect(view.container.querySelector('select')?.value).toBe(id);
+    await setInputValue(view.container.querySelector('input')!, brief.title);
+    await clickElement(button('确认创建')!);
+    expect(view.container.querySelector('[aria-checked=true]')?.textContent).toContain(brief.title);
     resolveAutonomy(Response.json({
       decision: { calmLabel: '自动' }, craftFirst: { prompt: '先试一试', escapeActionLabel: '查看引导' },
       selfCheckLens: [], soloFlight: { durationMinutes: 5, exitActionLabel: '结束' },
     }));
     await flushMicrotasks(8);
-    const select = view.container.querySelector('select') as HTMLSelectElement;
-    expect(select.value).toBe(id);
-    expect([...select.options].map(option => option.value)).toEqual(['older', id]);
+    const projects = [...view.container.querySelectorAll('[role=radio]')];
+    expect(projects.map(p => p.textContent)).toEqual(['旧作品（已定主干）', brief.title + '（开题简报）']);
+    expect(projects[1]?.getAttribute('aria-checked')).toBe('true');
     await clickElement(button('独立演练')!);
     expect(view.container.textContent).toContain('自动');
   } finally {
@@ -183,6 +191,38 @@ it('MAN-155 作品写入按序串行提交，防止乱序响应回退已保存�
     await flushMicrotasks(12);
     expect(ops).toEqual(['draft', 'lens']);
     expect(view.container.textContent).toContain('请求结构批注');
+  } finally {
+    await view.unmount();
+  }
+});
+
+it('MAN-161 可以取消起笔，空标题与输入法选字都不会建作品，回车仅提交修整后的标题', async () => {
+  const posts: unknown[] = [];
+  vi.stubGlobal('fetch', async (_: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== 'POST') return Response.json({});
+    posts.push(JSON.parse(String(init.body)));
+    return Response.json({ project: brief });
+  });
+  const view = await mountComponent(createElement(StudioCritiqueSurface));
+  const press = (label: string) => clickElement([...view.container.querySelectorAll('button')].find(el => el.textContent === label)!);
+  try {
+    await press('新建作品');
+    await press('取消');
+    expect(view.container.querySelector('input')).toBeNull();
+    await press('新建作品');
+    const input = view.container.querySelector('input')!;
+    await setInputValue(input, '   ');
+    await pressKey(input, 'Enter');
+    expect(view.container.querySelector('button[disabled]')?.textContent).toContain('确认创建');
+    await setInputValue(input, '  ' + brief.title + '  ');
+    await pressKey(input, 'Enter', { isComposing: true });
+    await act(async () => { input.dispatchEvent(new Event('compositionstart', { bubbles: true })); });
+    await pressKey(input, 'Enter');
+    expect(posts).toEqual([]);
+    await act(async () => { input.dispatchEvent(new Event('compositionend', { bubbles: true })); });
+    await pressKey(input, 'Enter');
+    expect(posts).toEqual([expect.objectContaining({ op: 'create', title: brief.title })]);
+    expect(view.container.querySelector('input')).toBeNull();
   } finally {
     await view.unmount();
   }

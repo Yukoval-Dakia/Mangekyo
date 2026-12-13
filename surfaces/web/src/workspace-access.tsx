@@ -4,6 +4,7 @@ import { RecordQuestionLink, teachingPage } from './current-record';
 import { latestKey } from './deletion-watermark';
 import { Icon } from './icons';
 import { handleInternalLinkClick } from './shared/safe-navigation';
+import { WorkspaceFilters } from './workspace-filters';
 import './workspace-access.css';
 
 type EntryKind = 'question' | 'page' | 'concept' | 'relation' | 'observation' | 'annotation';
@@ -64,13 +65,14 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
   textbookAccess?: boolean; onNavigate?: ((href: string) => void) | undefined;
 }) {
   const [nav, setNav] = useState<{
-    category: string; query: string; cursor?: string | undefined; stack: (string | undefined)[]; search: string; version: number;
-  }>({ category: textbookAccess ? 'textbook' : 'all', query: '', stack: [undefined], search: '', version: 0 });
+    category: string; query: string; stack: string[]; version: number;
+  }>({ category: textbookAccess ? 'textbook' : 'all', query: '', stack: [], version: 0 });
 
+  const cursor = nav.stack.at(-1);
   const [list, setList] = useState<{
-    page?: AccessPage | undefined; categories: { id: string; label: string }[];
+    page?: AccessPage | undefined;
     loading: boolean; loadFailed: boolean; error: string; notice: string;
-  }>({ categories: [], loading: true, loadFailed: false, error: '', notice: '' });
+  }>({ loading: true, loadFailed: false, error: '', notice: '' });
 
   const [detail, setDetail] = useState<{
     openId?: string | undefined; busyId?: string | undefined; cache: Record<string, AccessDetail>;
@@ -84,11 +86,11 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
     const params = new URLSearchParams();
     if (nav.category !== 'all') params.set('category', nav.category);
     if (nav.query) params.set('query', nav.query);
-    if (nav.cursor) params.set('cursor', nav.cursor);
+    if (cursor) params.set('cursor', cursor);
     api<AccessPage>('/workspace/access' + (params.size ? '?' + params : ''), { signal: controller.signal })
       .then(result => {
         if (!controller.signal.aborted) {
-          setList(prev => ({ ...prev, page: result, categories: result.categories, loading: false }));
+          setList(prev => ({ ...prev, page: result, loading: false }));
         }
       })
       .catch(failure => {
@@ -97,23 +99,16 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
         }
       });
     return () => controller.abort();
-  }, [nav.category, nav.query, nav.cursor, nav.version]);
+  }, [nav.category, nav.query, cursor, nav.version]);
 
-  function applyView(category: string, query: string, nextSearch = nav.search) {
-    setNav(prev => ({ ...prev, category, query, cursor: undefined, stack: [undefined], search: nextSearch }));
+  function applyView(category: string, query: string) {
+    setNav(prev => ({ ...prev, category, query, stack: [] }));
     setDetail(prev => ({ ...prev, openId: undefined }));
     setList(prev => ({ ...prev, notice: '', error: '' }));
   }
 
-  function stepPage(delta: 1 | -1) {
-    if (list.loading) return;
-    if (delta === 1 && list.page?.nextCursor) {
-      const nextCursor = list.page.nextCursor;
-      setNav(prev => ({ ...prev, cursor: nextCursor, stack: [...prev.stack, nextCursor] }));
-    } else if (delta === -1 && nav.stack.length > 1) {
-      const nextStack = nav.stack.slice(0, -1);
-      setNav(prev => ({ ...prev, cursor: nextStack.at(-1), stack: nextStack }));
-    }
+  function stepPage(next?: string | null) {
+    setNav(prev => ({ ...prev, stack: next ? [...prev.stack, next] : prev.stack.slice(0, -1) }));
   }
 
   async function loadDetail(id: string, offset: number) {
@@ -210,29 +205,9 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
       <div className="access-records-head">
         <p className="field-help">撤回教学授权后，同伴后续无法再为教学读取该条记录。</p>
       </div>
-      <div className="access-controls">
-        <label className="access-search">
-          <Icon name="search" />
-          <input
-            aria-label="搜索学习记录" value={nav.search} maxLength={120} placeholder="搜索标题或正文"
-            onChange={e => setNav(prev => ({ ...prev, search: e.target.value }))}
-            onKeyDown={e => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                applyView(nav.category, nav.search.trim());
-              }
-            }}
-          />
-        </label>
-        <button type="button" className="tonal-button" disabled={busy} onClick={() => applyView(nav.category, nav.search.trim())}>搜索</button>
-        {nav.query && <button type="button" className="text-button" disabled={busy} onClick={() => applyView(nav.category, '', '')}>清除搜索</button>}
-      </div>
-      <label className="access-filter">
-        <span>类型</span>
-        <select value={nav.category} disabled={busy} onChange={e => applyView(e.target.value, nav.query)}>
-          {[{ id: 'all', label: '全部记录' }, ...list.categories].map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
-        </select>
-      </label>
+      <WorkspaceFilters label="搜索学习记录" category={nav.category} query={nav.query} disabled={detail.revoking}
+        options={[{ value: 'all', label: '全部记录' }, ...(list.page?.categories ?? []).map(({ id, label }) => ({ value: id, label }))]}
+        onChange={applyView} />
 
       {list.error && <p role="alert" className="error-text">{list.error}</p>}
       {list.loadFailed && <button type="button" className="text-button" onClick={reload}>重新读取</button>}
@@ -311,11 +286,12 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
         })}
       </ul>
 
-      {(nav.stack.length > 1 || list.page?.nextCursor) && (
+      {(cursor || list.page?.nextCursor) && (
         <div className="access-pagination">
-          <button type="button" className="text-button" disabled={busy || nav.stack.length <= 1} onClick={() => stepPage(-1)}>上一页</button>
-          <span>第 {nav.stack.length} 页</span>
-          <button type="button" className="text-button" disabled={busy || !list.page?.nextCursor} onClick={() => stepPage(1)}>下一页</button>
+          <button type="button" className="text-button" disabled={busy || !cursor} onClick={() => stepPage()}>上一页</button>
+          <span>第 {nav.stack.length + 1} 页</span>
+          <button type="button" className="text-button" disabled={busy || !list.page?.nextCursor}
+            onClick={() => stepPage(list.page?.nextCursor)}>下一页</button>
         </div>
       )}
     </section>
