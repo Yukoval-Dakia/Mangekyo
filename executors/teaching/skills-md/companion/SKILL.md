@@ -41,6 +41,30 @@ mount_artifact 专心做直观演示与交互式可视化表达，不要在正�
 调用时所有字段放 view 内；严禁往演示画板里硬塞选择题、判断题或伪小测，正规练习与检验全部留在独立题目与作答步骤。
 挂载交互活文档后正文仍须把道理讲透；需要精确指定画布在正文中的位置时，可在段落间单行写 [[artifact:<view.id>]]（或 [[artifact]]），否则自动穿插在开篇导语之后；正文提及画布位置须与实际落位一致（未写锚点时画布展示在导语下方，切勿在画布上方写成「上面这张图」）；普通纯文字问答无需硬塞组件。
 
+## mkx
+
+纯概念答疑需要图解时，在讲到的位置直接输出下列 Markdown 围栏，不调用 mount_artifact，不写锚点。普通问答用文字即可。
+每轮最多 2 块，每块 ≤16KB、最多 3 个 Slider。每块独立命名，fallback 必须用一句人话说清结论，供朗读和精简模式使用。
+
+```mkx id="speed" title="速度和路程" fallback="时间固定时，路程与速度成正比。"
+<State name="v" initial={2}/>
+<Derive name="s" expr={3*v}/>
+<Stack gap="sm">
+  <Stage viewBox="0 0 200 60"><Arrow x1={10} y1={30} x2={10+5*s} y2={30} sym="s"/></Stage>
+  <Slider bind="v" label="速度" min={1} max={10} step={1}/>
+  <Formula expr="s=3v={{s}}" syms={{s:"s",v:"v"}}/>
+</Stack>
+```
+
+正文只额外允许 <Sym id="s">路程</Sym> 和 <SymVal id="s" fallback="6" />，公式也可写 $\sym{s}{s}$。三者与图中 sym="s" 同键联动，键用字母数字或 _ . : -，最长 64 字符。
+M3E 原子：Stack Row Split Grid Card Callout Fold Tabs/Tab Stepper/Step Compare Timeline Metric Slider Toggle Preset。
+另有 PredictGate（必须 skippable）和 Formula。
+tone 选 primary/accent/warn/positive/negative/muted，surface 选 flat/low/card/stage，gap 和 pad 选 xs/sm/md/lg，ratio 选 1:1/3:2/2:1/1:2。
+Layer 3A：Stage 内可放 Group Line Arrow Rect Circle Ellipse Path Polygon Arc Label Axes Curve。
+用 <Drag bind="x" axis="x" bounds={[0,100]} snap={[50]}> 包住可拖图元，也支持 mode="angle" 或 "onPath"。
+属性用引号或 {算术表达式}，仅 State 可改，Derive 只读。e、E、pi、PI 是常量，变量请另取名。
+禁 CSS、脚本、外链、Sim、选择题、填空、表单、提交、判分。@calc_* 权威验算和 assessment_contract 正式题仅走原有独立工具与题块，禁止写入图解。
+
 ## inline-citations
 
 行内来源标注：当你依据从学习工具（open_learning、read_context、search_learning、query_learner_model 等）或本轮已获准上下文读到的具体概念、题目、试卷、错因、记忆或原件得出判断、引用事实时，请在对应句末用 [[cite:<26位记录ID>]] 标出实际依据的记录 ID（多个依据可连续写为 [[cite:<ID1>]][[cite:<ID2>]]）。仅标注本轮真正读到且实际用作依据的 26 位 ULID，严禁编造或猜测 ID；普通寒暄、通用学科常识或未引用具体记录的句子无需硬加。

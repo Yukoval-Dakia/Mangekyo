@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseMkx, splitMkxSegments, stripMkxToFallback, type MkxElement } from './index.ts';
+import { limitCompanionDiagrams, parseMkx, splitMkxSegments, stripMkxToFallback, stripPendingSymTail, type MkxElement } from './index.ts';
 
 const streaming = { streaming: true };
 const fence = '```';
@@ -27,6 +27,25 @@ describe('Markdown fence boundaries', () => {
       expect(splitMkxSegments(prefix, streaming).some(s => s.kind === 'text')).toBe(false);
     }
     expect(stripMkxToFallback('前\r\n' + block + '\r\n后')).toBe('前\r\n斜率随角度变化\r\n后');
+  });
+
+  it('preserves accepted fences verbatim and summarizes invalid or excess blocks on finalization', () => {
+    const block = [header, '<Card>图</Card>', fence].join('\r\n');
+    const lead = [block, '中间', block, ''].join('\n');
+    expect(limitCompanionDiagrams(lead + block + '\n后')).toBe(lead + '斜率随角度变化\n后');
+    for (const invalid of ['<Slider bind="v"/>'.repeat(4), '好'.repeat(5600), '<Card>@calc_1</Card>']) {
+      expect(limitCompanionDiagrams([header, invalid, fence].join('\n'))).toBe('斜率随角度变化');
+    }
+    expect(limitCompanionDiagrams(header + '\n<Stage')).toBe('斜率随角度变化');
+  });
+
+  it('holds only incomplete symbol directives outside code', () => {
+    for (const text of ['a < b', 'x < 0', 'List<T>', '`<Sym`', 'a < b\n```xml\n<Sym id="x"']) {
+      expect(stripPendingSymTail(text)).toBe(text);
+    }
+    const label = '<Sym id="v">速度</Sym>';
+    expect(stripPendingSymTail(label)).toBe(label);
+    for (let i = 1; i < label.length; i++) expect(stripPendingSymTail('前' + label.slice(0, i))).toBe('前');
   });
 
   it('falls back to title or a safe placeholder and respects other code fences', () => {

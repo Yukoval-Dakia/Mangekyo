@@ -2,4 +2,6 @@ export { MKX_MAX_BYTES, parseMkx, splitMkxSegments } from './parser.ts';
 export type { MkxAttribute, MkxDocument, MkxElement, MkxExpression, MkxNode, MkxOptions, MkxSegment } from './parser.ts';
 export { sanitizeStreamingSvgPath } from './svg-path.ts';
 export * from './validator.ts';
-export { stripMkxToFallback } from './fallback.ts';
+export {
+  MKX_MAX_BLOCKS, limitCompanionDiagrams, MKX_SYM, MKX_SYM_VALUE, outsideCode, mkxSummary, stripMkxToFallback, stripPendingSymTail,
+} from './fallback.ts';

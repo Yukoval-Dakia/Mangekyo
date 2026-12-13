@@ -115,7 +115,7 @@ it('exposes mount_artifact as resident and suppresses prepare/guarded companion 
   }
 });
 
-it('exposes pure-conceptual mount_artifact without workspaceRevision while blocking workspace & @calc access', async () => {
+it.each([true, false])('keeps pure mount_artifact and denies workspace & @calc with mkx=%s', async mkxCanary => {
   const presentationTool = {
     type: 'function' as const,
     function: {
@@ -128,6 +128,7 @@ it('exposes pure-conceptual mount_artifact without workspaceRevision while block
   const toolReplies: Record<string, unknown>[] = [];
   mockChat((body, round) => {
     const names = body.tools.map(t => t.function.name);
+    expect(body.messages.some(m => m.role === 'system' && m.content.includes('```mkx'))).toBe(mkxCanary);
     expect(names).toContain('mount_artifact');
     expect(names).not.toContain('search_workspace');
     expect(names).not.toContain('read_workspace');
@@ -148,6 +149,7 @@ it('exposes pure-conceptual mount_artifact without workspaceRevision while block
   const basePorts = stubCompanionPorts();
   const feedback = await executeCompanionTurn(
     {
+      mkxCanary,
       slotKey: 'slot-pure',
       slotType: 'reply',
       submission: {

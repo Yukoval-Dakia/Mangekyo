@@ -1,3 +1,4 @@
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import {
   deletionWatermark, exportLearnerArchive, isFactUnavailable, readFactsWithRevs, readFactWatermarkState, snapshotFactReaders,
   type Db, type ExternalSourceCheck, type ReadTransaction,
@@ -94,6 +95,14 @@ async function readSelections(tx: ReadTransaction, read: FactReader, research: F
   return { notes, methods, directives };
 }
 
+export function renderStudyFolio(input: StudyFolioInput) {
+  return renderReadableStudyFolio({
+    ...input,
+    notes: input.notes.map(note => ({ ...note, text: stripMkxToFallback(note.text) })),
+    directives: input.directives.map(rule => ({ ...rule, text: stripMkxToFallback(rule.text) })),
+  });
+}
+
 async function edition(tx: ReadTransaction) {
   return { watermark: await deletionWatermark(tx), observed: (await readFactWatermarkState(tx)).observed };
 }
@@ -107,7 +116,7 @@ async function readFolio(tx: ReadTransaction, check: ExternalSourceCheck, dismis
   });
   const anthology = await readThresholdAnthology(tx, read, new Date().toISOString(), attempts, dismissed);
   const selections = await readSelections(tx, read, graphEvidenceReader(tx, readers, researchPurpose, check));
-  return { ...await edition(tx), ...renderReadableStudyFolio({ ...selections, anthology }) };
+  return { ...await edition(tx), ...renderStudyFolio({ ...selections, anthology }) };
 }
 
 export function createExportRoutePack(db: Db): RoutePack {

@@ -1,4 +1,6 @@
-import { extractStreamingArtifactPreview, type InteractiveArtifactV2 } from '@mangekyo/presentation-runtime';
+import {
+  extractStreamingArtifactPreview, limitCompanionDiagrams, type InteractiveArtifactV2,
+} from '@mangekyo/presentation-runtime';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
   AgentBudgets, extractJsonObject, globalTurnSteeringRegistry, runAgent, ToolRegistry,
@@ -17,7 +19,7 @@ import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.t
 import type { FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
 import {
-  collectAllowedCitationIds, extractCitedIds, sanitizeInlineCitations, stripIncompleteCiteSuffix,
+  collectAllowedCitationIds, extractCitedIds, sanitizeInlineCitations, stripPendingCiteTail,
 } from '@mangekyo/presentation-runtime/inline-citations';
 import type { LearningTools, StandingDirectiveDraft } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
@@ -179,7 +181,7 @@ export async function runCompanionAgent(
       buildInitialMessages: m => m,
       ...(registry.definitions().length ? { tools: () => registry } : {}),
       transformContext: ctx => projectWorkspaceContext(ctx, { get: m => previews.get(m.tool_call_id) }, 60_000),
-      transformStreamText: v => sanitizeInlineCitations(stripIncompleteCiteSuffix(v), allowedCitationIds),
+      transformStreamText: v => sanitizeInlineCitations(stripPendingCiteTail(v), allowedCitationIds),
       onModelAccepted(ctx) {
         if (!confirmDelivery) return;
         for (const m of ctx) {
@@ -205,7 +207,8 @@ export async function runCompanionAgent(
             ...meta,
           };
         if (!msg || msg.length > 12_000) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
-        return { message: msg, ...meta, ...(state.trace.length ? { trace: state.trace } : {}) };
+        const message = options.tools?.workspace?.presentationOnly ? limitCompanionDiagrams(msg) : msg;
+        return { message, ...meta, ...(state.trace.length ? { trace: state.trace } : {}) };
       },
     };
     const emit = (a: TeachingActivity) => {
@@ -346,6 +349,7 @@ export async function executeCompanionTurn<
     slotType: string;
     submission: TTurn;
     learningV1: boolean;
+    mkxCanary?: boolean;
     allowDirectiveDraft?: boolean;
     memoryTurn?: string;
     teachingCraft?: TeachingCraftSignals;
@@ -564,6 +568,8 @@ export async function executeCompanionTurn<
     {
       turnId: slotKey,
       hintHistory: history.hintHistory,
+      mkxCanary: submission.caseId === 'companion' && !classroom &&
+        (params.mkxCanary ?? process.env.MANGEKYO_COMPANION_MKX === '1'),
       ...(canOffer && { offerDirective: (draft: StandingDirectiveDraft) => { standingDirectiveDraft = draft; } }),
       ...(history.probeHistory.parentProbe && {
         prevEpistemicProbe: true,

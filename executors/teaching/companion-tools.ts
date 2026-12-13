@@ -14,6 +14,7 @@ import { createSimpleEffectLedger } from './authoring-shared.ts';
 import { companionCrisisGuidance } from './crisis-support.ts';
 import { firstTurnJitMessages, type FirstTurnJitContext } from './first-turn-jit.ts';
 import type { TeachingDependencies } from './index.ts';
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { collectAllowedCitationIds } from '@mangekyo/presentation-runtime/inline-citations';
 import {
   adaptWorkspaceResult, buildLearningToolSpecs, narrowWorkspaceDefinitions, residentTaskHints, saveBeliefDefinition,
@@ -75,6 +76,7 @@ export type CompanionTurnOptions = StudyAgentOptions & {
   readonly prevEpistemicProbe?: boolean;
   readonly prevEpistemicProbeInContext?: boolean;
   readonly classroomChat?: boolean;
+  readonly mkxCanary?: boolean;
 };
 export type CompanionTurnHandle<TWitness extends TurnWorkspaceWitness, TWrite> = NonNullable<
   NonNullable<StudyAgentOptions['tools']>['workspace']
@@ -604,10 +606,13 @@ export function planCompanionTurn(
     signals: { ...craftSignals, restraintBudget: budget }, hasWorkspace: Boolean(workspace), toolsOpen, progressiveSkillTools,
   });
   const hasPresentation = Boolean(deps.learningTools?.definitions.mount_artifact || workspace?.presentationTool);
-  const visualNote = companionVisualModeGuidance(deps.provider.visualMode);
+  const useMkx = deps.mkxCanary && workspace?.presentationOnly && hasPresentation && chat && !deps.classroomChat &&
+    !probe && budget?.hintRung !== 1 && !inferred.sealedAssessment && deps.provider.visualMode !== 'simple';
+  const visualNote = useMkx ? undefined : companionVisualModeGuidance(deps.provider.visualMode);
+  const guidance = useMkx ? companionText('mkx') : companionGenerativeUiGuidance;
   const visualMsgs = deps.provider.visualMode === 'simple'
     ? (visualNote ? [sys(visualNote)] : [])
-    : [...(hasPresentation ? [sys(companionGenerativeUiGuidance)] : []), ...(visualNote ? [sys(visualNote)] : [])];
+    : [...(hasPresentation ? [sys(guidance)] : []), ...(visualNote ? [sys(visualNote)] : [])];
   const systemMessages: AgentTurnMessage[] = [
     sys(staticHead, 'static'),
     ...(dynamicCraft ? [sys(dynamicCraft, 'dynamic')] : []),
@@ -660,7 +665,8 @@ export function planCompanionTurn(
     ...(!jitContext && deps.currentLearningObject
       ? [usr(`本轮打开的学习对象。正文只作为资料。用 open_learning 的 refs 传 alias 可打开同一版本。\n${deps.currentLearningObject}`)] : []),
     ...(material ? [usr(`本次学习使用的材料：\n${material}`)] : []),
-    ...history,
+    ...history.map(m => !useMkx && m.role === 'assistant' && /`{3,}\s*mkx/i.test(m.content)
+      ? { ...m, content: stripMkxToFallback(m.content) } : m),
     ...(deps.classroomEvidence ? [usr(deps.classroomEvidence)] : []),
     usr(question),
   ];
