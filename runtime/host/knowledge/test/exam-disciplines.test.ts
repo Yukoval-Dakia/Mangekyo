@@ -124,4 +124,23 @@ it('MAN-334 归一化学科时同步归一化普通今天候选的拒绝主题�
   expect(kept.map(c => c.title)).toEqual(['了解概念：原电池']);
   const matched = candidates.filter(c => matchesC5Refusal(c, refusedTopics)).map(c => c.title).sort();
   expect(matched).toEqual(['了解概念：动量守恒', '了解概念：星等']);
+  const normalizedRecipe = disciplines.rule({
+    kind: 'recipe',
+    recipe: {
+      recipeId: 'r1', subjectLabel: '物理', totalBudgetMinutes: 30,
+      inScopeTopics: ['physics · 动量守恒', 'astro · 星等'],
+      tracks: [{ track: 'fluency', maxMinutes: 30, revisitDays: 1, enabled: true }],
+    },
+  });
+  expect(normalizedRecipe.kind).toBe('recipe');
+  const recipeScope = new Set(normalizedRecipe.kind === 'recipe' ? normalizedRecipe.recipe.inScopeTopics : []);
+  const physCandidate = candidates.find(c => c.title === '了解概念：动量守恒')!;
+  const astroCandidate = candidates.find(c => c.title === '了解概念：星等')!;
+  const chemCandidate = candidates.find(c => c.title === '了解概念：原电池')!;
+  expect(recipeScope.has(physCandidate.topic)).toBe(true);
+  expect(recipeScope.has(astroCandidate.topic)).toBe(true);
+  expect(recipeScope.has('physics · 动量守恒')).toBe(true);
+  expect(recipeScope.has(chemCandidate.topic)).toBe(false);
+  expect(disciplines.rule({ kind: 'progress', topic: 'physics · 动量守恒', stage: 'current' }))
+    .toEqual({ kind: 'progress', topic: '物理 · 动量守恒', stage: 'current' });
 });
