@@ -120,9 +120,10 @@ describe('MAN-141 first-week arc on Today', () => {
     expect(view.container.textContent).not.toMatch(/连续|打卡|勋章|XP|每日任务|新手任务/u);
     expect(view.container.querySelectorAll('input, textarea, select, form')).toHaveLength(0);
 
+    const ruleCalls = () => state.apiCalls.filter(call => call.path === '/today/rules');
     await clickElement(findButton(view.container, '先按常规来')!);
     await flushMicrotasks();
-    expect(state.apiCalls[0]).toMatchObject({
+    expect(ruleCalls()[0]).toMatchObject({
       path: '/today/rules',
       body: { expectedRev: null, data: { kind: 'standard_rhythm', date: '2026-12-09' } },
     });
@@ -136,7 +137,7 @@ describe('MAN-141 first-week arc on Today', () => {
 
     await clickElement(findButton(remounted.container, '撤回')!);
     await flushMicrotasks();
-    expect(state.apiCalls[1]).toMatchObject({
+    expect(ruleCalls()[1]).toMatchObject({
       path: '/today/rules',
       body: { id: 'rule-day4-1', expectedRev: 1, data: null },
     });
