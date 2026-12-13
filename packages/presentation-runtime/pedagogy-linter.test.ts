@@ -157,6 +157,10 @@ describe('ArtifactPedagogyLinter (MAN-96)', () => {
     expect(lintArtifactPedagogy(generatedCss).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
     const sectioned = lintArtifactPedagogy(makeCanvasArtifact({ markup: '<section>12</section><section>34</section>' }));
     expect(sectioned.view.sections[0]!.nodes[0]).toMatchObject({ kind: 'annotatedText', paragraphs: ['12', '34'] });
+    const mdTable = makeCanvasArtifact({
+      markup: '<table><tr><th>式</th><th>值</th></tr><tr><td>x*y*z</td><td>&lt;A&gt;</td></tr></table>',
+    });
+    expect(lintArtifactPedagogy(mdTable).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
   });
 
   it('checks primitive extents, negative origins and nested local viewBoxes', () => {
@@ -172,6 +176,16 @@ describe('ArtifactPedagogyLinter (MAN-96)', () => {
         + '<use href="#s" width="10" height="10"/></svg>',
     });
     expect(lintArtifactPedagogy(defsSymbol).ok).toBe(true);
+    const cssTransformed = makeCanvasArtifact({
+      markup: '<svg viewBox="0 0 20 20"><g style="transform:translateX(-100px)">'
+        + '<circle cx="110" cy="10" r="5" fill="var(--primary)"/></g></svg>',
+    });
+    expect(lintArtifactPedagogy(cssTransformed).ok).toBe(true);
+    const sheetTransformed = makeCanvasArtifact({
+      markup: '<svg viewBox="0 0 20 20"><circle class="shift" cx="110" cy="10" r="5" fill="var(--primary)"/></svg>',
+      style: '.shift { transform: translateX(-100px); }',
+    });
+    expect(lintArtifactPedagogy(sheetTransformed).ok).toBe(true);
   });
 
   it('changes only paint, preserves fragments and CSS fallbacks, and rejects over-budget repairs', () => {

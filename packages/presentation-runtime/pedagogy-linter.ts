@@ -64,8 +64,13 @@ function overflows(tag: string, attrs: Map<string, string>, box: Box) {
   return outside(x, y) || (tag === 'rect' && outside(x + value('width'), y + value('height')));
 }
 
-function inspect(markup: string) {
+const cssTransform = /(?:^|[;{\s])(?:transform|translate|scale|rotate)\s*:/i;
+const hasTransform = (values: Map<string, string>) => values.has('transform') || cssTransform.test(values.get('style') ?? '');
+
+function inspect(markup: string, style: string) {
   const quizCopy = question.test(markup);
+  const sheetTransforms = cssTransform.test(style)
+    || [...markup.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].some(([, css]) => cssTransform.test(css ?? ''));
   let controls = 0;
   let assessment = false;
   let dynamic = false;
@@ -95,11 +100,11 @@ function inspect(markup: string) {
       if (!raw.endsWith('/>')) defsDepth++;
     } else if (tag === 'svg' || tag === 'g') {
       const values = readAttributes(rawAttrs);
-      const current = tag === 'svg' ? viewBox(values.get('viewbox')) : values.has('transform') ? undefined : box;
+      const current = tag === 'svg' ? viewBox(values.get('viewbox')) : hasTransform(values) ? undefined : box;
       if (!raw.endsWith('/>')) boxes.push(current);
-    } else if (defsDepth === 0 && box && /^(rect|circle|ellipse|line|text|polygon|polyline)$/.test(tag)) {
+    } else if (!sheetTransforms && defsDepth === 0 && box && /^(rect|circle|ellipse|line|text|polygon|polyline)$/.test(tag)) {
       const values = readAttributes(rawAttrs);
-      if (!values.has('transform') && overflows(tag, values, box)) overflow = true;
+      if (!hasTransform(values) && overflows(tag, values, box)) overflow = true;
     }
   }
   return { controls, assessment: assessment || (controls > 0 && quizCopy), dynamic, overflow };
@@ -150,6 +155,7 @@ function plain(s: string): string | null {
   return lossy ? null : decoded.replace(/\s+/g, ' ').trim();
 }
 
+const mdUnsafeCell = /[*_`[\]<>\\$~|]|^(?:[#>-]|\d+\.)/;
 function nativeContent(node: MicroCanvasNodeV2, markup: string): InteractiveNodeV2 {
   const { id, label = id } = node;
   const content = markup.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
@@ -161,6 +167,7 @@ function nativeContent(node: MicroCanvasNodeV2, markup: string): InteractiveNode
       row.split(/<t[hd]\b[^>]*>/i).slice(1).map(plain));
     if (rawRows.some(row => row.some(cell => cell === null))) return node;
     const rows = rawRows as string[][];
+    if (rows.some(row => row.some(cell => mdUnsafeCell.test(cell)))) return node;
     const header = rows[0];
     if (header && header.length > 1 && rows.length > 1 && rows.every(row => row.length === header.length)) {
       const dimensions = header.slice(1).map((text, i) => ({ id: `${id}_d${i}`, label: text }));
@@ -225,7 +232,7 @@ function lintCanvas(
   if (typeof markup !== 'string' || typeof style !== 'string' || typeof (node.script ?? '') !== 'string') {
     return report('INVALID_CANVAS', '画布内容格式无效', '请使用字符串提供画布、样式和脚本。');
   }
-  const { controls, assessment, dynamic, overflow } = inspect(markup);
+  const { controls, assessment, dynamic, overflow } = inspect(markup, style);
   if (role === 'demo' && (assessment || /\b(?:MangekyoBridge|bridge)\s*\.\s*submit\s*\(/.test(node.script ?? ''))) {
     return report('DEMO_ASSESSMENT_LEAK', '演示画布内含作答表单', '请将选择题或填空移到独立的练习。');
   }
