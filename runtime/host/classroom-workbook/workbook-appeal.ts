@@ -414,7 +414,7 @@ ${rubric}`,
     }
     const first = reviews[0]!;
     if (maximum > 0 && unscoredVerdicts.length > 0) {
-      return { pending: '原卷同时包含计分标准与无分数量规，暂时无法汇总为单一整题结论，申诉待复核。' };
+      return { pending: '原卷同时包含计分标准与不计分评分项，暂时无法汇总为单一整题结论，申诉待复核。' };
     }
     const score = maximum > 0 ? { earned, maximum } : undefined;
     const verdict = score ? verdictFromScore(score) : aggregateUnscoredVerdicts(unscoredVerdicts);
