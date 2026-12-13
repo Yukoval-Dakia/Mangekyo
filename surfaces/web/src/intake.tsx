@@ -10,6 +10,7 @@ import { navigateHref } from './shared/safe-navigation';
 import { formatFileSize } from './today-v2/shared';
 import { Banner, Disclosure } from './ui';
 import { copySourceLink, SelectionAskBar } from './ui/DeepWorkKit';
+import type { CaptureReceiptData } from './ui/CaptureReceipt';
 import { PaperOverlayReview } from './workbook-v2/paper-overlay-review';
 import './intake.css';
 
@@ -41,6 +42,7 @@ type SchoolPulseMeta = Readonly<{
 }>;
 type SchoolPulseDrafts = SchoolPulseMeta & { questions: readonly unknown[] };
 export type IntakeMetadata = {
+  captureReceipt?: CaptureReceiptData;
   learnerNote?: string; purposePreset?: 'save_only' | 'learning' | 'turn_only'; revision: number; teaching?: boolean;
   id: string; title: string; text: string; characterCount: number; truncated: boolean; fullText: string | null;
   extraction: SchoolPulseMeta & {

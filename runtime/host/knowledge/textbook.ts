@@ -62,6 +62,7 @@ import {
   type MinefieldThoughtPin, type TextbookMinefieldPayload,
 } from '@mangekyo/module-plan/views/textbook-minefield';
 import { selectTransitionPrimer, type TransitionPrimer, type TransitionPrimerConcept } from '@mangekyo/module-plan/views/transfer-bridge';
+import { openReceiptSource } from '../core/capture-receipt.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import {
@@ -533,6 +534,64 @@ export function openTextbook(
     if (current.kind !== 'textbook') throw requestError(409, '旧笔记是只读内容，不能作为教材修订。');
     throw new TextbookConflictError(code, current, originalEdit, requestId, previousReceipt);
   }
+  async function distillInTransaction(
+    tx: DbTransaction, learner: LearnerId, id: FactId, requestId: string, candidates: readonly ClassroomDistillCandidate[],
+    nowIso: string, preExamCalmShield: boolean, stickyBlockIds?: readonly string[], basis?: TextbookRevision['basis'],
+    expectedRev?: number,
+  ) {
+    const { fact, page: basePage } = await readTextbookHead(tx, id);
+    if (expectedRev !== undefined && fact.ref.rev !== expectedRev)
+      throw requestError(409, '教材已更新，请重新核对段落。');
+    const stickyIds = new Set<string>(stickyBlockIds ?? []);
+    for (const blk of basePage.blocks)
+      if (parseBlockInlineMetadata(blk).thoughtPin || classifyBlockLayer(blk) === 'thought_note') stickyIds.add(blk.id);
+    const patch = applyClassroomDistillPatch({
+      pageId: id, page: basePage, candidates, stickyBlockIds: stickyIds, nowIso, preExamCalmShield,
+    });
+    let currentRev = fact.ref.rev;
+    let l1Undo = patch.l1Undo;
+    const existingIds = new Set(basePage.blocks.map(b => b.id));
+    if (expectedRev !== undefined && candidates.some(c => c.newBlockId && existingIds.has(c.newBlockId)))
+      throw requestError(409, '原话已钉入教材，请刷新后查看。');
+    if (!patch.suppressedByShield && patch.l1Applied.length > 0) {
+      const byBlock = new Map<string, TextbookEdit>();
+      for (const cand of patch.l1Applied) {
+        const edit = candidateToEdit(cand, existingIds);
+        byBlock.set(edit.blockId, edit);
+      }
+      const l1CmdId = commandId(stableId('textbook-distill-l1', learner, id, requestId));
+      const l1Receipt = await sendContent(learner, tx, {
+        actor: 'learner', purpose: STORAGE, type: reviseTextbookCommand, id: l1CmdId,
+        input: { id, expectedRev: currentRev, clientEditSeq: currentRev + 1, edits: [...byBlock.values()],
+          updateSource: 'material', ...compact({ basis }) },
+      });
+      currentRev = l1Receipt.wrote[0]!.rev;
+      if (l1Undo) {
+        const undoToken = signClassroomUndo(await workerStorage(tx), learner, id, l1CmdId, Date.parse(l1Undo.expiresAt));
+        l1Undo = { ...l1Undo, undoToken };
+      }
+    }
+    const l2ProposalIds: CommandId[] = [];
+    if (!patch.suppressedByShield && patch.l2Parked.length > 0) {
+      const l2Purpose = preferredPurpose(fact.purpose);
+      for (const parked of patch.l2Parked) {
+        const l2Edit = candidateToEdit(parked.candidate, new Set(existingIds));
+        const pId = commandId(stableId('textbook-distill-l2', learner, id, requestId, parked.patchId));
+        await sendContent(learner, tx, {
+          actor: 'companion', purpose: l2Purpose, type: reviseTextbookCommand, id: pId,
+          input: { id, expectedRev: currentRev, clientEditSeq: currentRev + 1, edits: [l2Edit],
+            updateSource: 'material', ...compact({ basis }) },
+        });
+        l2ProposalIds.push(pId);
+      }
+    }
+    return {
+      pageId: id, rev: currentRev, suppressedByShield: patch.suppressedByShield, l1Applied: patch.l1Applied,
+      ...(l1Undo ? { l1Undo, undoToken: l1Undo.undoToken } : {}),
+      l2Parked: patch.l2Parked, l2ProposalIds, l2Archived: patch.l2Archived, skippedBlockIds: patch.skippedBlockIds,
+      href: `/textbooks/page#textbook=${encodeURIComponent(id)}`,
+    };
+  }
   return {
     get,
     minefield: async (input: { learner: unknown; id: unknown; rev?: unknown; purpose?: unknown }) => {
@@ -609,57 +668,57 @@ export function openTextbook(
       const [learner, id, requestId] = [defaultLearner(input.learner), parsedPageId(input.pageId), clientRequest(input.requestId)];
       const [nowIso, preExamCalmShield] = [input.nowIso ?? new Date().toISOString(), await readCalmShield(input.preExamCalmShield)];
       const candidates = distillClassroomBlocks({ classroomId: input.classroomId, items: input.items });
+      return writeTx(learner, tx => distillInTransaction(
+        tx, learner, id, requestId, candidates, nowIso, preExamCalmShield, input.stickyBlockIds, undefined, input.expectedRev,
+      ));
+    },
+    mergeReceipt: async (materialId: string, input: Record<string, unknown>) => {
+      const learner = studioLearner;
+      const requestId = clientRequest(input.requestId);
+      const material = parsedPageId(materialId);
+      if (await readCalmShield()) throw requestError(409, '考前静默期间不改动教材，原件已收好。');
       return writeTx(learner, async tx => {
-        const { fact, page: basePage } = await readTextbookHead(tx, id);
-        if (input.expectedRev !== undefined && fact.ref.rev !== input.expectedRev)
-          throw requestError(409, '教材已更新，请重新核对段落。');
-        const stickyIds = new Set<string>(input.stickyBlockIds ?? []);
-        for (const blk of basePage.blocks)
-          if (parseBlockInlineMetadata(blk).thoughtPin || classifyBlockLayer(blk) === 'thought_note') stickyIds.add(blk.id);
-        const patch = applyClassroomDistillPatch({
-          pageId: id, page: basePage, candidates, stickyBlockIds: stickyIds, nowIso, preExamCalmShield,
-        });
-        let currentRev = fact.ref.rev;
-        let l1Undo = patch.l1Undo;
-        const existingIds = new Set(basePage.blocks.map(b => b.id));
-        if (input.expectedRev !== undefined && candidates.some(c => c.newBlockId && existingIds.has(c.newBlockId)))
-          throw requestError(409, '原话已钉入教材，请刷新后查看。');
-        if (!patch.suppressedByShield && patch.l1Applied.length > 0) {
-          const byBlock = new Map<string, TextbookEdit>();
-          for (const cand of patch.l1Applied) {
-            const edit = candidateToEdit(cand, existingIds);
-            byBlock.set(edit.blockId, edit);
-          }
-          const l1CmdId = commandId(stableId('textbook-distill-l1', learner, id, requestId));
-          const l1Receipt = await sendContent(learner, tx, {
-            actor: 'learner', purpose: STORAGE, type: reviseTextbookCommand, id: l1CmdId,
-            input: { id, expectedRev: currentRev, clientEditSeq: currentRev + 1, edits: [...byBlock.values()], updateSource: 'material' },
+        const { receipt, source, doc, target } = await openReceiptSource(tx, material, input.expectedRev);
+        const action = receipt.suggestedActions[0];
+        if (receipt.state !== 'learning' || action?.kind !== 'merge_textbook' || action.pageId !== input.pageId ||
+            action.pageRev !== input.pageRev || receipt.matchedConcept.id !== input.conceptId)
+          throw requestError(409, '教材或概念落点已变更，请刷新后重试。');
+        const text = [doc.learnerNote, doc.extraction.text].filter(Boolean).join('\n').trim().slice(0, 2000).toWellFormed();
+        if (!text) throw requestError(409, '还没有可并入的文字，请等待识别或补充原文。');
+        const body = { kind: 'text' as const, text };
+        const basis = [{ id: source.ref.id, rev: source.ref.rev, epoch: source.accessEpoch, type: source.type }];
+        const blockId = `intake-${material}`;
+        if (!target) {
+          const id = factId(stableId('capture-page', learner, material, requestId));
+          const cmd = commandId(stableId('capture-page-create', id));
+          const page = {
+            title: receipt.matchedConcept.title, blocks: [{ id: blockId, parentId: null, body }], basis, updateSource: 'material',
+          };
+          await sendContent(learner, tx, {
+            actor: 'companion', purpose: teaching, type: createTextbookCommand, id: cmd,
+            input: { id, clientEditSeq: 1, purpose: [STORAGE, teaching], page },
           });
-          currentRev = l1Receipt.wrote[0]!.rev;
-          if (l1Undo) {
-            const undoToken = signClassroomUndo(await workerStorage(tx), learner, id, l1CmdId, Date.parse(l1Undo.expiresAt));
-            l1Undo = { ...l1Undo, undoToken };
-          }
+          return { pageId: id, undo_token: cmd };
         }
-        const l2ProposalIds: CommandId[] = [];
-        if (!patch.suppressedByShield && patch.l2Parked.length > 0) {
-          const l2Purpose = preferredPurpose(fact.purpose);
-          for (const parked of patch.l2Parked) {
-            const l2Edit = candidateToEdit(parked.candidate, new Set(existingIds));
-            const pId = commandId(stableId('textbook-distill-l2', learner, id, requestId, parked.patchId));
-            await sendContent(learner, tx, {
-              actor: 'companion', purpose: l2Purpose, type: reviseTextbookCommand, id: pId,
-              input: { id, expectedRev: currentRev, clientEditSeq: currentRev + 1, edits: [l2Edit], updateSource: 'material' },
-            });
-            l2ProposalIds.push(pId);
-          }
-        }
-        return {
-          pageId: id, rev: currentRev, suppressedByShield: patch.suppressedByShield, l1Applied: patch.l1Applied,
-          ...(l1Undo ? { l1Undo, undoToken: l1Undo.undoToken } : {}),
-          l2Parked: patch.l2Parked, l2ProposalIds, l2Archived: patch.l2Archived, skippedBlockIds: patch.skippedBlockIds,
-          href: `/textbooks/page#textbook=${encodeURIComponent(id)}`,
-        };
+        const { book, before } = target;
+        const id = factId(book.id);
+        const { page } = await readTextbookHead(tx, id);
+        if (page.blocks.some(block => block.id === blockId)) throw requestError(409, '这份原件已经并入教材。');
+        const candidates = distillClassroomBlocks({
+          classroomId: source.ref.id,
+          items: [{
+            id: material, kind: 'explanation', operation: 'insert_after', targetBlockId: book.blockId,
+            newBlockId: blockId, body, summary: doc.title,
+          }],
+        });
+        const patch = await distillInTransaction(
+          tx, learner, id, stableId('capture-merge', material, requestId), candidates,
+          new Date().toISOString(), false, book.sticky ? [book.blockId] : [], basis,
+        );
+        if (patch.undoToken) return { pageId: id, undo_token: patch.undoToken };
+        const proposalId = patch.l2ProposalIds[0];
+        if (!proposalId) throw requestError(409, '教材内容已变更。');
+        return { pageId: id, proposalId, blockId, before, addition: text };
       });
     },
     undo: async (input: { learner: unknown; id: unknown; nowIso?: string }, token: unknown) => {

@@ -57,10 +57,12 @@ it('变式只继承母题的直接概念，去重并保留依据，复验失败�
   add('v1A', { ...relation('v1', 'A'), from: question('v1'), kind: 'supports' }, knowledgeEdgeType);
   const external = add('source', { kind: 'external' }, 'capture.source');
   add('sourceA', { ...relation('source', 'A'), from: { kind: 'note', sourceUse: use('source') } }, knowledgeEdgeType);
+  add('intake', { materialId: use('intake').id }, 'activity.intakeDocument');
+  add('intakeA', { ...relation('intake', 'A'), from: { kind: 'source', sourceUse: use('intake') } }, knowledgeEdgeType);
   let checks = 0;
   const graph = await readAuthorizedKnowledgeGraph(tx, { ...access, verifyFact: async f => f.ref.id !== external || ++checks === 1 });
   expect(checks).toBe(2);
-  expect(graph.nodes[0]).toMatchObject({ title: 'A', counts: { questions: 2, externalBlocks: 0 } });
+  expect(graph.nodes[0]).toMatchObject({ title: 'A', counts: { questions: 2, notes: 1, externalBlocks: 0 } });
   expect(graph.questionConceptLinks.map(link => [link.questionId, link.edgeRef.id])).toEqual([
     [use('base').id, use('base').id], [use('v1').id, use('v1base').id],
   ]);

@@ -12,6 +12,7 @@
     "./views/anchored-pdf-strokes": "./views/anchored-pdf-strokes.ts",
     "./views/blind-drop": "./views/blind-drop.ts",
     "./views/blind-drop-alignment": "./views/blind-drop-alignment.ts",
+    "./views/capture-receipt": "./views/capture-receipt.ts",
     "./views/classroom-pdf-content": "./views/classroom-pdf-content.ts",
     "./views/diagram-crop": "./views/diagram-crop.ts",
     "./views/external-block-work": "./views/external-block-work.ts",

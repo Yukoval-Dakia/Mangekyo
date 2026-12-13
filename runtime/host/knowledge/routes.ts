@@ -278,6 +278,7 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     getOne('/api/textbooks/:ulid/proposals', id => textbook.proposals(tb(id)));
     get('/api/textbooks/:ulid/proposals/:ulid', ([id, proposalId]) => textbook.proposal(tb(id!), proposalId!));
     post('/api/textbooks/:ulid/proposals/:ulid', ({ blockIds }, [id, proposalId]) => textbook.proposal(tb(id!), proposalId!, { blockIds }));
+    postOne('/api/materials/:ulid/receipt-textbook', (id, input) => textbook.mergeReceipt(id, input));
     postOne('/api/textbooks/:ulid/undo', (id, { undo_token }) => textbook.undo(tb(id), undo_token));
     postOne('/api/textbooks/:ulid/thought-pin', async (id, input) => {
       const { quote, blockId, expectedRev } = input;

@@ -44,7 +44,16 @@
   .m3-capture-receipt[data-state="synced"] strong { color: var(--primary); }
   .m3-capture-receipt-copy { font-size: 0.875rem; }
   .m3-capture-receipt-note { font-size: 0.8125rem; opacity: 0.85; white-space: pre-wrap; word-break: break-word; }
-  .m3-capture-receipt-actions { display: flex; gap: 8px; justify-content: flex-end; }
+  .m3-capture-receipt-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+  .m3-capture-landing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 6px; }
+  .m3-capture-landing .m3-capture-hint { flex-basis: 100%; }
+  .m3-capture-landing .sop-trigger, .m3-capture-receipt .m3-btn { white-space: normal; height: auto; max-width: 100%; }
+  .m3-capture-receipt { min-width: 0; overflow-wrap: anywhere; }
+  .m3-capture-diff { background: var(--surface); padding: 12px; border-radius: var(--shape-md); }
+  .m3-capture-diff ins {
+    display: block; padding: 8px; white-space: pre-wrap; text-decoration: none;
+    color: var(--on-primary-container); background: var(--primary-container);
+  }
 
   @media (pointer: coarse), (max-width: 839px) {
     .m3-capture-pill, .m3-capture-slot1-actions button, .m3-capture-footer button { min-height: 44px; }

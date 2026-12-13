@@ -73,29 +73,32 @@ export async function rasterizeIntakePdf(bytes: Buffer, limit: number, signal?: 
 
 export const extractIntakePdfLocally = (bytes: Buffer, limit: number) => extractLocalDocument('pdf', '-', bytes, limit);
 
-export async function extractLocalDocument(kind: DocumentKind, storedPath: string, bytes: Buffer, textLimit: number) {
-  if (kind === 'text') {
-    try {
-      const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      let text = (decoded.startsWith('\uFEFF') ? decoded.slice(1) : decoded).replace(/\r\n?/g, '\n');
-      if (text.includes('\u0000')) throw new Error('文本包含无效控制字符。');
-      if (!text.trim()) throw new Error('这个文本文件没有可读内容。');
-      const truncated = text.length > textLimit;
-      if (truncated) text = text.slice(0, textLimit);
-      return {
-        status: 'ok' as const,
-        method: 'utf8' as const,
-        text,
-        error: null,
-        warnings: truncated ? ['文本超过本地抽取上限，已保存前 200 万字。'] : [],
-        pages: null,
-        truncated,
-        characterCount: text.length,
-      };
-    } catch (error) {
-      return failure('utf8', error instanceof Error ? error.message : '文本抽取失败。');
-    }
+// 仅解码本人交入的 UTF-8 原文，供私有选段和批注使用，不运行文档识别。
+export function readOriginalText(bytes: Buffer, textLimit: number) {
+  try {
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    let text = (decoded.startsWith('\uFEFF') ? decoded.slice(1) : decoded).replace(/\r\n?/g, '\n');
+    if (text.includes('\u0000')) throw new Error('文本包含无效控制字符。');
+    if (!text.trim()) throw new Error('这个文本文件没有可读内容。');
+    const truncated = text.length > textLimit;
+    if (truncated) text = text.slice(0, textLimit);
+    return {
+      status: 'ok' as const,
+      method: 'utf8' as const,
+      text,
+      error: null,
+      warnings: truncated ? ['文本超过本地抽取上限，已保存前 200 万字。'] : [],
+      pages: null,
+      truncated,
+      characterCount: text.length,
+    };
+  } catch (error) {
+    return failure('utf8', error instanceof Error ? error.message : '文本抽取失败。');
   }
+}
+
+export async function extractLocalDocument(kind: DocumentKind, storedPath: string, bytes: Buffer, textLimit: number) {
+  if (kind === 'text') return readOriginalText(bytes, textLimit);
   if (platform() !== 'darwin') return failedFromSwift(kind, '当前系统只支持 UTF-8 文本原样读取；原件已保存。');
   const script = fileURLToPath(new URL('./extract-document.swift', import.meta.url));
   try {

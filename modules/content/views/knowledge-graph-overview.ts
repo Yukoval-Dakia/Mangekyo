@@ -203,7 +203,10 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
         await checkTextbookBasis(access.read, page.basis ?? []);
       } else if (current.type === assetType) await checkTextbookBasis(access.read, parseAsset(current.value).basis ?? []);
       bucket.textbooks.add(resourceKey);
-    } else if (resource.kind === 'note' && !(fact.type === workspaceEntryType && access.verifyFact && !await access.verifyFact(fact))) {
+    } else if (
+      (resource.kind === 'note' || resource.kind === 'source')
+      && !(fact.type === workspaceEntryType && access.verifyFact && !await access.verifyFact(fact))
+    ) {
       bucket.notes.add(resourceKey);
     }
   };
