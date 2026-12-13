@@ -139,10 +139,17 @@ describe('ArtifactPedagogyLinter (MAN-96)', () => {
 
     const decoded = lintArtifactPedagogy(makeCanvasArtifact({ markup: '<p>&#945; &le; 1 &amp; &#x3B2; &ge; 0</p>' }));
     expect(decoded.view.sections[0]!.nodes[0]).toMatchObject({ kind: 'annotatedText', paragraphs: ['α ≤ 1 & β ≥ 0'] });
-    for (const lossy of ['<p>x<sup>2</sup></p>', '<p>H<sub>2</sub>O</p>', '<p>A &unknownEntity; B</p>']) {
+    for (const lossy of [
+      '<p>x<sup>2</sup></p>', '<p>H<sub>2</sub>O</p>', '<p>A &unknownEntity; B</p>',
+      '<style>.hidden{display:none}</style><p>题目</p><p class="hidden">答案</p>',
+      '<p>题目</p><p style="visibility:hidden">答案</p>',
+      '<p>题目</p><p hidden>答案</p>',
+    ]) {
       const preserved = makeCanvasArtifact({ markup: lossy });
       expect(lintArtifactPedagogy(preserved).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
     }
+    const styledHidden = makeCanvasArtifact({ markup: '<p>题目</p><p class="ans">答案</p>', style: '.ans{display:none}' });
+    expect(lintArtifactPedagogy(styledHidden).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
   });
 
   it('checks primitive extents, negative origins and nested local viewBoxes', () => {
@@ -152,6 +159,12 @@ describe('ArtifactPedagogyLinter (MAN-96)', () => {
     }
     const inside = box('<svg viewBox="0 0 50 50"><text x="40" y="40">#fff</text></svg><line x1="-10" y2="10"/>');
     expect(lintArtifactPedagogy(inside).view).toBe(inside);
+    const defsSymbol = makeCanvasArtifact({
+      markup: '<svg viewBox="0 0 20 20"><defs><symbol id="s" viewBox="0 0 200 200">'
+        + '<circle cx="100" cy="100" r="50" fill="var(--primary)"/></symbol></defs>'
+        + '<use href="#s" width="10" height="10"/></svg>',
+    });
+    expect(lintArtifactPedagogy(defsSymbol).ok).toBe(true);
   });
 
   it('changes only paint, preserves fragments and CSS fallbacks, and rejects over-budget repairs', () => {

@@ -70,12 +70,15 @@ function inspect(markup: string) {
   let assessment = false;
   let dynamic = false;
   let overflow = false;
+  let defsDepth = 0;
+  const svgDefContainer = /^(?:defs|symbol|marker|pattern|clippath|mask)$/;
   const boxes: (Box | undefined)[] = [];
   for (const [raw, name, attrs] of markup.matchAll(tags)) {
     if (!name) continue;
     const tag = name.toLowerCase();
     const rawAttrs = attrs!.replace(/\/$/, '');
     if (raw.startsWith('</')) {
+      if (svgDefContainer.test(tag)) defsDepth = Math.max(0, defsDepth - 1);
       if (tag === 'svg' || tag === 'g') boxes.pop();
       continue;
     }
@@ -88,11 +91,13 @@ function inspect(markup: string) {
     if (tag === 'form' || (tag === 'button' && quizCopy)) assessment = true;
     if (/^(svg|canvas|button|details|img|math|script|video|audio)$/.test(tag) || linked.test(rawAttrs)) dynamic = true;
     const box = boxes.at(-1);
-    if (tag === 'svg' || tag === 'g') {
+    if (svgDefContainer.test(tag)) {
+      if (!raw.endsWith('/>')) defsDepth++;
+    } else if (tag === 'svg' || tag === 'g') {
       const values = readAttributes(rawAttrs);
       const current = tag === 'svg' ? viewBox(values.get('viewbox')) : values.has('transform') ? undefined : box;
       if (!raw.endsWith('/>')) boxes.push(current);
-    } else if (box && /^(rect|circle|ellipse|line|text|polygon|polyline)$/.test(tag)) {
+    } else if (defsDepth === 0 && box && /^(rect|circle|ellipse|line|text|polygon|polyline)$/.test(tag)) {
       const values = readAttributes(rawAttrs);
       if (!values.has('transform') && overflows(tag, values, box)) overflow = true;
     }
@@ -108,6 +113,12 @@ const entities: Record<string, string> = {
   Delta: 'Δ', Sigma: 'Σ', Omega: 'Ω', mdash: '—', ndash: '–', hellip: '…', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’',
 };
 const lossyInline = /<(?:sup|sub|ruby|rt|rp)\b/i;
+const hiddenCss = new RegExp(
+  '(?:display\\s*:\\s*none|visibility\\s*:\\s*(?:hidden|collapse)'
+    + '|opacity\\s*:\\s*0(?:\\.0+)?(?:\\s*[;}\'"]|$)|content-visibility\\s*:\\s*hidden)',
+  'i',
+);
+const hiddenAttr = /<[a-z][^>]*\s(?:hidden(?:\s*=|\s|\/|>)|aria-hidden\s*=\s*['"]?true\b)/i;
 function plain(s: string): string | null {
   let lossy = false;
   const decoded = s.replace(tags, '').replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]+);/gi, (raw, key: string) => {
@@ -132,7 +143,7 @@ function plain(s: string): string | null {
 function nativeContent(node: MicroCanvasNodeV2, markup: string): InteractiveNodeV2 {
   const { id, label = id } = node;
   const content = markup.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
-  if (lossyInline.test(content)) return node;
+  if (lossyInline.test(content) || hiddenAttr.test(content) || hiddenCss.test(markup) || hiddenCss.test(node.style ?? '')) return node;
   // Only transpose a single rectangular comparison table. Preserve surrounding prose and ragged rows as text.
   const table = content.replace(/<\/?(?:div|section|article)\b[^>]*>/gi, '').trim();
   if (/^<table\b/i.test(table) && /<\/table>$/i.test(table) && !/<(?:caption|table)\b/i.test(table.slice(1))) {
