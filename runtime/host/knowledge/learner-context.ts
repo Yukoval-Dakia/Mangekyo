@@ -14,7 +14,10 @@ import {
   STATIC_BLOCKS, WATERMARK_CONSOLIDATED_TYPES, WATERMARK_RAW_TYPES, claimBlock, type ContextCandidateItem,
 } from '@mangekyo/module-companion/views/learner-context-assembler';
 import { openMistakeCrystals, readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
-import { formatPersonaPrompt, PERSONA_REDLINE_SUFFIX } from '@mangekyo/module-companion/views/persona';
+import { detectSafetyFallback } from '@mangekyo/module-learner/views/autonomy-fading';
+import { isHypothesisBoundaryQuestion } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { deriveDialoguePacingMode } from '@mangekyo/module-learner/views/dialogue-pacing';
+import { formatPersonaPrompt, isTemporaryFullSupportActive, PERSONA_REDLINE_SUFFIX } from '@mangekyo/module-companion/views/persona';
 import { inferConclusionTier } from '@mangekyo/module-companion/views/understanding';
 import {
   interventionLiftType, pickPlaybookRecall, playbookLiftMethod, playbookLiftSlotKey, statusFromLift,
@@ -299,14 +302,23 @@ function playbookCandidate(row: LiveFactRow, recall: PlaybookRecall) {
   } as const;
 }
 
+function localHourAt(nowMs: number, timeZone: string) {
+  const localTime = new Intl.DateTimeFormat('en-GB', {
+    timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  const [hour, minute] = localTime.format(nowMs).split(':').map(Number);
+  return hour! + minute! / 60;
+}
+
 export function createLearnerContextAssembler(
   tx: ReadTransaction, options: {
     readonly candidates?: readonly ContextCandidateItem[];
+    readonly pacing?: { readonly carePaused: boolean; readonly sameProblemStuckRounds: number };
     readonly alreadyInPrompt?: readonly (AssembledLearnerContext['witnesses'][number] & { readonly text: string })[];
   } = {},
-): LearnerContextAssemblerPort {
+) {
   return {
-    async assemble(input: AssembleLearnerContextInput): Promise<AssembledLearnerContext> {
+    async assemble(input: AssembleLearnerContextInput) {
       const heldFactIds = await listMemoryHolds(tx);
       const nowMs = Date.parse(input.now) || Date.now();
       const purposes = input.purposeMask.length ? input.purposeMask : SURFACE_BLOCK_MASKS[input.surface].defaultPurposeMask;
@@ -321,6 +333,9 @@ export function createLearnerContextAssembler(
       ]);
       const { rows, watermark, freshRaw, preOmissions } = contextWindow(authorized, allLive, nowMs);
       const candidates: ContextCandidateItem[] = [];
+      const pacingBasis: ContextBasis[number][] = [];
+      let hoursToExam: number | null = null;
+      let overriddenByLearner = false;
       const playbooks: ReturnType<typeof playbookCandidate>[] = [];
       const factReaders = snapshotFactReaders(tx);
 
@@ -335,6 +350,22 @@ export function createLearnerContextAssembler(
         const omit = (cause: 'held' | 'purpose_denied') => { preOmissions.push({ cause, blockId, count: 1 }); };
         const snapshot = toSnapshot(tx, row);
         if (!await input.recipientCheck(snapshot)) return omit('purpose_denied');
+        if (options.pacing && !heldFactIds.has(row.id)) {
+          const data = asRec(row.data);
+          if (row.type === 'companion.persona') {
+            overriddenByLearner = isTemporaryFullSupportActive({
+              temporaryFullSupportUntil: asStr(data.temporaryFullSupportUntil),
+            }, input.now);
+          } else if (input.privacyProfile !== 'turn_only' && blockId === 'B3') {
+            const exam = row.type === 'plan.rule' && data.kind === 'exam' ? data.date : data.examDate;
+            const examAt = Date.parse(asStr(exam));
+            const hours = (examAt - nowMs) / 3_600_000;
+            if (hours >= 0 && hours <= 48 && (hoursToExam === null || hours < hoursToExam)) {
+              hoursToExam = hours;
+              pacingBasis.push(toWitness(snapshot, 'following'));
+            }
+          }
+        }
         if (row.type === 'learner.playbook') {
           if (heldFactIds.has(row.id)) return omit('held');
           const recall = await readPlaybookRecall(snapshot, nowMs, reopenPlaybook, tx);
@@ -367,6 +398,7 @@ export function createLearnerContextAssembler(
         });
       }
 
+      let consecutiveFailures = 0;
       if (input.privacyProfile !== 'turn_only') {
         const cog = await collectCognitionB6Signals(tx, {
           effectivePurposeMask, heldFactIds, factReaders, recipientCheck: input.recipientCheck,
@@ -374,6 +406,10 @@ export function createLearnerContextAssembler(
         });
         preOmissions.push(...cog.omissions);
         candidates.push(...cog.items);
+        if (cog.failures.length === 2) {
+          consecutiveFailures = 2;
+          pacingBasis.push(...cog.failures.flat());
+        }
       }
 
       candidates.push(...(options.candidates ?? []));
@@ -386,13 +422,28 @@ export function createLearnerContextAssembler(
           w.type === item.factType && w.mode === 'following' && w.text === item.text,
         );
       });
-      return applySurfaceMask(input.surface, input.privacyProfile, unique, {
+      const question = input.query?.replace(/^(?:\[[^\n]*\]\n)+/, '').trim() ?? '';
+      const pacing = options.pacing && !input.blindRehearsal && !SURFACE_BLOCK_MASKS[input.surface].stripPersona
+        ? deriveDialoguePacingMode({
+            safetyFallbackReason: detectSafetyFallback({
+              localHour: localHourAt(nowMs, input.timeZone), hoursToExam, consecutiveFailures,
+              carePaused: options.pacing.carePaused,
+            }),
+            overriddenByLearner,
+          }, {
+            frustrationCue: question, sameProblemStuckRounds: options.pacing.sameProblemStuckRounds,
+          }, question.startsWith('【好奇心旷野】') || isHypothesisBoundaryQuestion(question))
+        : undefined;
+      const assembled = applySurfaceMask(input.surface, input.privacyProfile, unique, {
+        ...(pacing && { pacing, pacingBasis }),
         heldFactIds, preOmissions, watermark: [watermark], staleFallbackUsed: watermark.stale, hashFn: sha256,
         ...(input.tokenBudgetOverride !== undefined ? { tokenBudgetOverride: input.tokenBudgetOverride } : {}),
         ...(input.blindRehearsal !== undefined ? { blindRehearsal: input.blindRehearsal } : {}),
       });
+      if (!pacing || pacing.mode === 'leave_space' || !assembled.blocks.some(block => block.id === 'B1')) return assembled;
+      return { ...assembled, dialoguePacing: pacing.mode };
     },
-  };
+  } satisfies LearnerContextAssemblerPort;
 }
 
 export async function previewLearnerContext(
@@ -574,7 +625,11 @@ async function collectCognitionB6Signals(
     readonly factReaders: FactReaders;
     readonly recipientCheck: AssembleLearnerContextInput['recipientCheck']; readonly focusIds: ReadonlySet<string>;
   },
-): Promise<{ readonly items: readonly ContextCandidateItem[]; readonly omissions: readonly OmissionLedgerEntry[] }> {
+): Promise<{
+  readonly items: readonly ContextCandidateItem[];
+  readonly omissions: readonly OmissionLedgerEntry[];
+  readonly failures: ContextBasis[];
+}> {
   const [forecasts, rawCognition] = await Promise.all([
     readCurrentValueDerivations<unknown>(tx, 'predict.forecast', 24).catch(() => []),
     readCurrentValueDerivations<unknown>(tx, 'learner.cognition', 8).catch(() => []),
@@ -582,7 +637,8 @@ async function collectCognitionB6Signals(
   const merged = [...forecasts, ...rawCognition].sort(
     (a, b) => compareTicksDesc(a.effective_tick, b.effective_tick) || compareAscii(a.id, b.id),
   );
-  if (!merged.length) return { items: [], omissions: [] };
+  if (!merged.length) return { items: [], omissions: [], failures: [] };
+  const observations = new Map<string, { at: string; failed: boolean; basis: ContextBasis }>();
   const omissions: OmissionLedgerEntry[] = [];
   async function openBasis(manifest: ReturnType<typeof parseManifest>) {
     const purpose = await firstForPurpose(ctx.effectivePurposeMask, async p =>
@@ -633,6 +689,14 @@ async function collectCognitionB6Signals(
       continue;
     }
     if (isProjected) {
+      const input = asRec(val.input);
+      for (const raw of asList(input.observations)) {
+        const obs = asRec(raw);
+        if (asRec(obs.exposure).kind !== 'independent' || !['correct', 'incorrect'].includes(asStr(obs.result))) continue;
+        const submission = asRec(obs.submission);
+        const key = JSON.stringify([submission.id, submission.rev, asRec(input.target).itemId]);
+        observations.set(key, { at: asStr(obs.submittedAt), failed: obs.result === 'incorrect', basis });
+      }
       const est = asRec(val.estimate);
       stopping ??= stoppingSignal(est.stoppingSignal, basis);
       const dimKc = asStr(recordAt(val, 'input', 'target', 'dimensions')?.kcId);
@@ -672,5 +736,6 @@ async function collectCognitionB6Signals(
     || ((ENV_ACTION_PRIORITY[b.action] ?? 0) - (ENV_ACTION_PRIORITY[a.action] ?? 0)) || compareAscii(a.kcId, b.kcId),
   )[0];
   if (chosen) pushB6('交互策略', 28, `env_policy(${await resolveLabel(chosen.kcId)}): ${chosen.text}`, chosen.basis);
-  return { items, omissions };
+  const recent = [...observations.values()].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 2);
+  return { items, omissions, failures: recent.filter(o => o.failed).map(o => o.basis) };
 }

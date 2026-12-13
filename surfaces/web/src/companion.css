@@ -49,6 +49,16 @@
     0%, 100% { opacity: 0.9; transform: scaleY(1); }
     50% { opacity: 0.25; transform: scaleY(0.84); }
   }
+  /* MAN-146 leave_space: a soft breathing presence beside the composer; never a nudge. */
+  .companion-leave-space-hint {
+    margin: 0; padding: 2px 4px 0; font-size: var(--type-body-sm); color: var(--on-surface-variant);
+    animation: companion-leave-space-breathe 2.8s ease-in-out infinite;
+  }
+  @keyframes companion-leave-space-breathe {
+    0%, 100% { opacity: 0.45; }
+    50% { opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) { .companion-leave-space-hint { animation: none; opacity: 0.8; } }
 
   .personal-chat .learner-message,
   .companion-drawer-user {

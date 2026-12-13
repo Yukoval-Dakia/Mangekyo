@@ -1,3 +1,4 @@
+import { sameProblemStuckRounds } from '../core/dialogue-pacing.ts';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import classroomDeclaration from '@mangekyo/module-activity/facts/classroom';
@@ -557,8 +558,14 @@ export async function teach(
             const { classroom, answer, currentObject: focus } = submission;
             const candidates = scratchCandidates(slotKey, classroom);
             const preferences = jit?.sentPreferences ?? learningMemory?.sentPreferences ?? [];
-            const context = await host.snapshot(tx =>
-              createLearnerContextAssembler(tx, {
+            const context = await host.snapshot(async tx => {
+              const pacing = !classroom || classroom.mode === 'chat' ? {
+                sameProblemStuckRounds: sameProblemStuckRounds(slotKey, submission.parentId),
+                carePaused: carePause?.paused ? await carePause.paused(tx)
+                  : (await readCarePause(storageRead(tx), factId(stableId('care-pause', studioLearner)))).active,
+              } : undefined;
+              return createLearnerContextAssembler(tx, {
+                ...(pacing && { pacing }),
                 alreadyInPrompt: [...preferences, ...(!classroom && answer ? [{ ...toWitness(turn, 'following'), text: answer }] : [])],
                 candidates,
               }).assemble({
@@ -567,8 +574,8 @@ export async function teach(
                 ...(focus && { currentObject: { id: focus.id, rev: focus.rev, kind: focus.kind ?? 'object' } }),
                 recipientCheck: async fact => maySend(fact), now: new Date().toISOString(),
                 timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
-              }),
-            );
+              });
+            });
             contextInputs = context.witnesses.map(workspaceInput);
             if (contextInputs.length) ledger.markWorkspaceDispatch();
             context.witnesses.forEach(ledger.trackExternal);

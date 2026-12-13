@@ -101,13 +101,11 @@
     background: var(--secondary-container); color: var(--on-secondary-container); font-size: var(--type-body-sm);
   }
   .update-ready-bar span { flex: 1 1 200px; min-width: 0; }
-  .me-v2-persona-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 
   @media (pointer: coarse), (max-width: 840px) {
     .sd-panel :is(button, a) { min-height: 44px; }
     .sd-panel :is(input, textarea, select) { font-size: 16px; }
   }
-  @media (max-width: 840px) { .me-v2-persona-grid { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 600px) {
     .me-v2-tabs .m3-connected-item { padding-inline: 8px; gap: 4px; font-size: 12.5px; min-width: 0; }
     .me-v2-tabs .m3-connected-item svg { width: 15px; height: 15px; flex: none; }

@@ -1,3 +1,4 @@
+import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './shell/dialogue-pacing';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { api, sessionEvents, sessionPath, type Session, type SessionEvent, type Turn } from './api';
 import { chatClassroom, type Classroom, type HandoutBlock } from './classroom-contract';
@@ -70,6 +71,7 @@ export function ClassroomCopilotPane({
   const [turns, setTurns] = useState<Turn[]>([]);
   const [live, setLive] = useState<CopilotLive>(EMPTY_LIVE);
   const [input, setInput] = useState('');
+  const pacing = useLeaveSpaceGate(`${room.id}/${focusedBlock?.id ?? ''}`, Boolean(input.trim()));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -181,7 +183,8 @@ export function ClassroomCopilotPane({
     setError('');
     setLive({ text: '', steps: [], notice: PHASE_LABELS.queued, user: trimmed });
     try {
-      const res = await chatClassroom(room.id, trimmed, focusedBlock?.id);
+      const res = await chatClassroom(room.id, trimmed, focusedBlock?.id, pacing.metadata());
+      pacing.reset();
       activeTurnRef.current = res.turnId;
       setInput('');
     } catch (err) {
@@ -190,7 +193,7 @@ export function ClassroomCopilotPane({
     } finally {
       setSending(false);
     }
-  }, [archived, focusedBlock?.id, room.id, sending]);
+  }, [archived, focusedBlock?.id, room.id, sending, pacing]);
 
   const chatTurns = useMemo<Turn[]>(() => turns.filter((t, i) => i > 0 || Boolean(t.message)).map((t, i) => {
     if (i > 0 && t.answer) return { ...t, answer: stripClassroomPromptPrefixes(t.answer) };
@@ -266,7 +269,7 @@ export function ClassroomCopilotPane({
               ref={composerRef} rows={3} maxLength={2000} value={input} disabled={sending}
               aria-label={focusedBlock ? `针对「${focusedBlock.title}」向随堂讲师提问` : '向随堂讲师提问或调整后续讲义'}
               placeholder={focusedBlock ? `针对「${focusedBlock.title}」插话追问或调整后续讲义…` : '直接插话追问，或让讲师调整后面的未学讲义…'}
-              onChange={e => setInput(e.target.value)}
+              onChange={e => { pacing.recordEdit(e.target.value.length < input.length); setInput(e.target.value); }}
               onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
                   e.preventDefault();
@@ -274,6 +277,7 @@ export function ClassroomCopilotPane({
                 }
               }}
             />
+            {!sending && pacing.muted && <p className="companion-leave-space-hint">{LEAVE_SPACE_HINT}</p>}
             <div className="classroom-copilot-foot">
               <Dictation append={spoken => setInput(prev => (prev ? `${prev} ${spoken}` : spoken).slice(0, 2000))} />
               <Button type="submit" variant="filled" size="sm" loading={sending} disabled={sending || !input.trim()}>发送</Button>

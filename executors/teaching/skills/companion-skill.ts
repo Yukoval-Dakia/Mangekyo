@@ -347,7 +347,7 @@ export async function executeCompanionTurn<
     loadCurrentObject: () => Promise<{ view: unknown; basis: readonly TWitness[]; basisDigest: string } | undefined>;
     loadPreference: () => Promise<{ text: string; witness?: TWitness } | undefined>;
     loadLearningMemory: () => Promise<CompanionMemoryPacket<TWitness, TExpand> | undefined>;
-    assembleContext?: () => Promise<AssembledLearnerContext | undefined>;
+    assembleContext?: () => Promise<(AssembledLearnerContext & Pick<TeachingCraftSignals, 'dialoguePacing'>) | undefined>;
     loadTeachingCraft?: (ctx: {
       historyLength: number;
       hasCurrentObject: boolean;
@@ -414,6 +414,7 @@ export async function executeCompanionTurn<
       {
         turnId: slotKey, provider: settings, runEffect, onProgress,
         ...(assembledContext ? { assembledContext } : {}),
+        ...(assembledContext?.dialoguePacing && { teachingCraft: { dialoguePacing: assembledContext.dialoguePacing } }),
         ...(onTextDelta ? { onTextDelta } : {}),
       },
     );
@@ -469,7 +470,8 @@ export async function executeCompanionTurn<
     hasJitEvidence: Boolean(jit?.context.slots.anchor || jit?.context.slots.bridge || jit?.context.slots.misconception),
     priorReferenceIds: [...inherited.values()].map(w => w.id),
   });
-  const teachingCraft = mergeTeachingCraft(params.teachingCraft, hostCraft);
+  const teachingCraft = mergeTeachingCraft(params.teachingCraft, assembledContext?.dialoguePacing
+    ? { ...hostCraft, dialoguePacing: assembledContext.dialoguePacing } : hostCraft);
   if (pref?.witness) inherited.set(`${pref.witness.id}:${pref.witness.rev}`, pref.witness);
   const hasTurnInput = ledger.inputs.get(slotKey)?.kind === 'fact';
   const beliefTools =

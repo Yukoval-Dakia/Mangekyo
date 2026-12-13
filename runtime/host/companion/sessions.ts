@@ -1,3 +1,4 @@
+import { rememberRevisionBurst } from '../core/dialogue-pacing.ts';
 import { createHash } from 'node:crypto';
 import { globalTurnSteeringRegistry, runStructuredSkill, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
@@ -401,6 +402,13 @@ export function peekEphemeralScratchDraft(turnId: string): EphemeralScratchDraft
 }
 export function clearEphemeralScratchDraft(turnId: string): void { ephemeralScratchDrafts.delete(turnId); }
 
+function rememberPacing(req: TurnRequest, rest: readonly unknown[]) {
+  rememberEphemeralScratchDraft(req.id, rest[4]);
+  const scratch = peekEphemeralScratchDraft(req.id);
+  const focus = [req.currentObject?.id ?? req.session, scratch?.paperId, scratch?.questionId, scratch?.blockId];
+  rememberRevisionBurst(req.id, rest[5], JSON.stringify(focus));
+}
+
 function buildTurnRequest(
   req: string, session: string, parent: string | null, answer: string | null,
   [requestedMcp, requestedRoute, requestedObject, requestedBackground]: unknown[], attachment?: TurnRequest['attachment'],
@@ -615,18 +623,20 @@ export async function openStudio(
         if (!attachment) throw new RequestError(400, '请选择材料或其片段。');
       }
       const req = buildTurnRequest(reqId, firstTurn(reqId), null, answer, rest, attachment);
-      if (selected === 'companion') rememberEphemeralScratchDraft(req.id, rest[4]);
+      if (selected === 'companion') rememberPacing(req, rest);
       return (await replay(req)) ?? submitOrReplay(req, selected);
     },
     answer: async (session: string, parent: unknown, input: unknown, reqId: string, ...rest: unknown[]) => {
       const text = requireText(input, '请输入 1 至 4000 字的回答。');
       if (!isUlid(parent)) throw new RequestError(400, '提交时须指明当前问题。');
       const req = buildTurnRequest(reqId, session, parent, text, rest);
-      rememberEphemeralScratchDraft(req.id, rest[4]);
       const prior = await replay(req);
       if (prior) return prior;
       const last = await lastTurn(session, parent);
-      if (last.status !== 'pending') return submitOrReplay(req, last.submission.caseId);
+      if (last.status !== 'pending') {
+        if (last.submission.caseId === 'companion') rememberPacing(req, rest);
+        return submitOrReplay(req, last.submission.caseId);
+      }
       if (last.submission.caseId !== 'companion') throw new RequestError(409, '请先等同伴完成这一轮。');
       const existing = steerReqs.get(reqId);
       if (existing && (existing.turnId !== last.id || existing.text !== text))

@@ -1,3 +1,4 @@
+import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './dialogue-pacing';
 import { stripArtifactAnchors } from '@mangekyo/presentation-runtime';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
@@ -321,7 +322,7 @@ export function CompanionCorePane({
     const text = (value.trim() || activeScratch.userBubble).slice(0, 4000);
     setScratchUi(prev => ({ ...prev, sending: true, error: '' }));
     try {
-      const extra = { currentObject, scratchDraft: scratchDraftWire(activeScratch) };
+      const extra = { currentObject, scratchDraft: scratchDraftWire(activeScratch), pacing: pacing.metadata() };
       if (sessionId && session?.currentTurnId) {
         await postTurn(`${sessionPath(sessionId)}/answers`, { ...extra, parentId: session.currentTurnId, answer: text });
         chat.reload();
@@ -371,19 +372,21 @@ export function CompanionCorePane({
     pinToBottom();
     const effectiveRecord = turnScoped ? undefined :
       (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
+    const signals = !turnScoped && caseId === 'companion' ? pacing.metadata() : undefined;
     let ok = false;
     if (turnScoped && (sessionId || !isTurnOnly)) ok = await startPrivateTurn(value.trim());
     else if (scratchAsk && !attachment && !source) ok = await submitScratchTurn(scratchAsk, effectiveRecord);
-    else if (attachment && !sessionId) ok = await chat.start(value.trim(), attachment, undefined, route);
+    else if (attachment && !sessionId) ok = await chat.start(value.trim(), attachment, undefined, route, undefined, undefined, signals);
     else if (sessionId) {
       const hasExtra = pickedItems.length > 0 || Boolean(quote);
       const override = appendCanvasSummary(hasExtra ? composedPayload : rawDraft, bridgeStatesRef.current, 4000) ?? (hasExtra ? composedPayload : undefined);
-      ok = await chat.send(permitted, route, effectiveRecord, allowBg, override);
+      ok = await chat.send(permitted, route, effectiveRecord, allowBg, override, signals);
     } else if (excerptValid) {
       const att: StudyAttachment | undefined = source ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' } : undefined;
-      ok = await chat.start(turnScoped ? rawDraft : composedPayload, att, permitted, route, effectiveRecord, allowBg);
+      ok = await chat.start(turnScoped ? rawDraft : composedPayload, att, permitted, route, effectiveRecord, allowBg, signals);
     }
     if (ok) {
+      pacing.reset();
       bridgeStatesRef.current = {};
       if (!sessionId) { setOpening(''); remember(draftKey, null); }
       if (pickedItems.length > 0) setPickedItems([]);
@@ -413,7 +416,9 @@ export function CompanionCorePane({
   const toolbarLocked = pending || fatalLock || Boolean(chat.retryOperation);
   const inputLocked = (pending && !canSteer) || fatalLock || Boolean(chat.retryOperation) || (!isPage && !route);
   const activeValue = canSteer ? steer.draft : value;
+  const pacing = useLeaveSpaceGate(draftKey, Boolean(activeValue.trim()));
   const activeEdit = (text: string) => {
+    pacing.recordEdit(text.length < activeValue.length);
     chat.dismissCorrection();
     if (canSteer) setSteer(prev => ({ ...prev, draft: text.slice(0, 4000) }));
     else editText(text);
@@ -576,6 +581,7 @@ export function CompanionCorePane({
         placeholder={canSteer ? '同伴正在生成中，输入补充或新方向按发送可实时转向…' : !route ? '配置模型后即可直接在这里提问'
           : !turnScoped && pickedItems.length > 0 ? '补充你想追问的问题（可留空直接发送已选学习项）…' : teaching ? '用自己的话解释原理或方法…' : isPage ? '写给学习同伴…' : '写下卡住的那一步…'}
         onChange={e => activeEdit(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) e.currentTarget.form?.requestSubmit(); }} />
+      {!pending && pacing.muted && <p className="companion-leave-space-hint">{LEAVE_SPACE_HINT}</p>}
       <SpeechDictationButton key={draftKey} append={spoken => activeEdit(activeValue + spoken)} disabled={inputLocked} send={sendControl} />
     </form>
   );
