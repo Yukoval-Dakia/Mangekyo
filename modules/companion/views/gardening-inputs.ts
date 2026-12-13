@@ -23,7 +23,7 @@ export async function listGardeningContent(tx: ReadTransaction) {
 export async function listGardeningDependencies(tx: ReadTransaction) {
   const rows = await gardeningRows(tx, [
     'activity.workbookAttempt', 'activity.workbookPaper', 'content.questionState', 'capture.source',
-    'activity.workspaceEntry', 'companion.memoryAssertion', 'companion.mistakeCrystal',
+    'activity.workspaceEntry', 'companion.strategicBypass',
   ]);
   return { rows: rows.map(reference) };
 }

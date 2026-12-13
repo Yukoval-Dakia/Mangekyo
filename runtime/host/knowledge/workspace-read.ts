@@ -11,6 +11,8 @@ import {
   type ReadTransaction,
   type Tick,
 } from '@mangekyo/kernel';
+import { revision } from '@mangekyo/module-content/views/parse';
+import { revisionsOnlyChangeGrants } from '@mangekyo/kernel/host-api';
 import { optionalRecord, recordAt } from '@mangekyo/module-activity/views/validation';
 import { workbookWitnessesBy } from '@mangekyo/module-activity/views/evidence-read';
 import { readTeachingAttemptAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
@@ -134,12 +136,18 @@ export async function workspaceAssessmentBasis(
   const facts = extractAssessmentManifestFacts(manifest.inputs, attemptId, syntheticStudyRecords);
   if (!facts || !facts.some(f => f.id === attemptId) || !facts.some(f => f.id === paperId)) return;
   return readAvailable(async () => {
+    const authorized: WorkspaceAssessmentBasis['facts'] = [];
     for (const ref of facts) {
-      const fact = await guardAccess(tx, ref, { purpose, maySend });
+      // A frozen release can predate its teaching grant. Keep the manifest epoch and verify the entire revision interval.
+      const release = slot.slotType === workbookFormalAssessmentType && ref.id === paperId && ref.mode === 'pinned';
+      const fact = await guardAccess(tx, release
+        ? { id: ref.id, mode: 'following', accessEpoch: ref.accessEpoch } : ref, { purpose, maySend });
+      if (release && !await revisionsOnlyChangeGrants(tx, ref.id, revision(ref.rev), fact.ref.rev)) return;
+      authorized.push(release ? { ...ref, mode: 'following', rev: fact.ref.rev } : ref);
       if (ref.id === attemptId && fact.type !== workbookAttemptType) return;
       if (ref.id === paperId && fact.type !== workbookPaperType) return;
     }
-    return { slot, facts };
+    return { slot, facts: authorized };
   });
 }
 
@@ -169,6 +177,7 @@ export async function readWorkspaceAttemptAssessments(
   trackFact: SourceTrack,
 ) {
   const appeals = await readWorkspaceAppealGrades(tx, attempt, maySend, trackFact);
+  const gradeIds = new Map<string, string>();
   const assessments = [...appeals.values()].map(grade => ({
     questionId: grade.itemId,
     verdict: grade.verdict,
@@ -184,10 +193,11 @@ export async function readWorkspaceAttemptAssessments(
     const basis = await workspaceAssessmentBasis(tx, ref as AssessmentSlot, maySend);
     if (basis) {
       track(basis);
+      gradeIds.set(assessment.questionId, ref.derivationId);
       assessments.push(assessment);
     }
   }
-  return { assessments, appeals };
+  return { assessments, appeals, gradeIds };
 }
 
 export async function workspaceQuery(tx: ReadTransaction, args: Arguments, access: SourceAccess) {

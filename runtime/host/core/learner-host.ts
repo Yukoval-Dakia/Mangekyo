@@ -1,3 +1,5 @@
+import { appendMisconception, contributions, evidenceTypes } from '@mangekyo/module-learner/views/misconception';
+import { createPropagationHooks } from '@mangekyo/kernel/host-api';
 import {
   commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, lockLearner,
   readAvailable, readLearnerClock, stableId, withinLearnerTransaction, withLearnerLock,
@@ -11,14 +13,40 @@ export type HostCommandInput = Pick<CommandRequest, 'type' | 'input' | 'purpose'
   requestId?: string; id?: CommandId; actor?: CommandRequest['actor'];
 }>;
 type CommandExtraOptions = Pick<CommandRuntimeOptions, 'bindCommandRead' | 'crossModuleWrites'>;
-export function createLearnerHost(db: Db, learner: LearnerId, options: { actor?: CommandRequest['actor'] } = {}) {
+export function createLearnerHost(db: Db, learner: LearnerId, options: {
+  actor?: CommandRequest['actor']; learnerModule?: () => Promise<LoadedModule>;
+} = {}) {
   const scope = { learner } as const, actor = options.actor ?? 'learner';
   const snapshot = <T>(read: (tx: ReadTransaction) => Promise<T>, opts?: SnapshotOptions) => db.snapshot(scope, read, opts);
   const tx = <T>(run: (tx: DbTransaction) => Promise<T>) => db.tx(scope, run);
   const lockedTx = <T>(run: (tx: DbTransaction) => Promise<T>) => withLearnerLock(db, scope, run);
   const boundDb = (boundTx: DbTransaction) => withinLearnerTransaction(db, boundTx);
   const commandHandler = (modules: readonly LoadedModule[], hooks: CommandHooks, boundTx?: DbTransaction, extra?: CommandExtraOptions) =>
-    createCommandHandler(boundTx ? boundDb(boundTx) : db, { modules, hooks, ...extra });
+    createCommandHandler(boundTx ? boundDb(boundTx) : db, {
+      modules, ...extra, hooks: {
+        ...hooks,
+        async onFactsChanged(tx, tick, changes) {
+          await hooks.onFactsChanged(tx, tick, changes);
+          if (!options.learnerModule) return;
+          for (const { factType, kind, ref } of changes) {
+            if (!evidenceTypes.has(factType) || kind === 'retract') continue;
+            const source = await readAvailable(() => createCommandReadContext(tx, 'storage').fact(ref.id, { mode: 'following' }));
+            if (!source || source.ref.rev !== ref.rev) continue;
+            if (factType === 'activity.studyTurn') {
+              if ((source.value as { currentObject?: { kind: string } }).currentObject?.kind !== 'attempt') continue;
+            } else if (factType !== 'activity.workbookCorrection' && !contributions(source).length) continue;
+            const handle = createCommandHandler(boundDb(tx), {
+              modules: [await options.learnerModule()], hooks: createPropagationHooks([]),
+            });
+            await handle({
+              learner, actor: 'companion', purpose: 'storage', type: appendMisconception,
+              id: commandId(stableId(appendMisconception, ref.id, String(ref.rev), source.accessEpoch)),
+              input: { id: ref.id, rev: ref.rev, accessEpoch: source.accessEpoch },
+            });
+          }
+        },
+      },
+    });
   const runCommand = (handle: (request: CommandRequest) => Promise<CommandReceipt>, command: HostCommandInput) => handle({
     learner, actor: command.actor ?? actor, purpose: command.purpose, type: command.type,
     input: command.input as Json, id: command.id ?? commandId(stableId(command.type, command.requestId ?? '')),

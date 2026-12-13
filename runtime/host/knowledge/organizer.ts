@@ -1,3 +1,4 @@
+import { readMisconceptions } from './misconceptions.ts';
 import { readWarmStartAnchor } from './textbook-reflections.ts';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import type { RecallPacket } from '@mangekyo/contracts/recall';
@@ -220,6 +221,14 @@ export function projectOrganizerCandidatesForDay(
     ...projectFreshMaterialCandidates(freshSources, now),
     ...graphAndBank,
   ];
+}
+
+export async function examMisconceptions(tx: ReadTransaction, conceptIds: readonly string[], check: ExternalSourceCheck) {
+  if (!conceptIds.length) return [];
+  const { items } = await readMisconceptions(tx, () => true, conceptIds, {
+    check: async fact => { await check(fact); return true; },
+  });
+  return items.map(({ value }) => ({ factId: value.id, rule: value.rule }));
 }
 
 export function openOrganizer(
@@ -719,6 +728,10 @@ export function openOrganizer(
           reviewWindow, todayCandidates, c5Signals.refusedTopics, concepts, snapshot.attempts,
         );
         examPocketTopics = review?.pocketTopics;
+        if (review) {
+          const ids = review.concepts.map(c => c.conceptId);
+          c5Signals = { ...c5Signals, mistakeCrystals: await examMisconceptions(tx, ids, check) };
+        }
         if (!offline) steadyStateNote = buildSteadyStateNote({
           campaignPhase, reentry, concepts: review?.concepts ?? concepts,
           ...(review ? { pocketTopics: review.pocketTopics } : {}),
@@ -825,10 +838,13 @@ export function openOrganizer(
         const gathered = await gatherToday(tx, params, calendarSettings, check, {
           flowSnap, graphSources, assembled, signals, candidateRules,
         });
-        return { ...offline, examTaperTopics: projectOfflineExamTopics(exam, graphSources, signals.refusedTopics, gathered) };
+        return {
+          ...offline, mistakeCrystals: gathered.paused || gathered.c5Signals.carePaused ? [] : gathered.c5Signals.mistakeCrystals,
+          examTaperTopics: projectOfflineExamTopics(exam, graphSources, signals.refusedTopics, gathered),
+        };
       } catch (error) {
         console.warn('离线复习主题无法筛选，采用考试范围。', error instanceof RequestError ? error.status : 'unavailable');
-        return { ...offline, examTaperTopics: projectOfflineExamTopics(exam, graphSources, signals.refusedTopics) };
+        return { ...offline, mistakeCrystals: [], examTaperTopics: projectOfflineExamTopics(exam, graphSources, signals.refusedTopics) };
       }
     });
 
@@ -880,7 +896,12 @@ export function openOrganizer(
         const { day, protectedItems, items } = today;
         const scheduled = [...protectedItems, ...items.map(i => i.candidate)];
         const shortlist = new Set(today.shortlist);
+        const pocketNotes = taper && taper.stage !== 'exam_day' && !paused && !c5Signals.carePaused
+          ? buildPocketCheatSheetData({ day, mistakeCrystals: c5Signals.mistakeCrystals, examTaperTopics: taper })
+              .panels.flatMap(p => p.items).filter(i => i.tag === '错因结晶' || i.tag === '考前防雷').slice(0, 3)
+          : [];
         const examTaper = taper && {
+          pocketNotes,
           ...taper,
           ...(reentryPlan.triggered && reentryPlan.inactiveDays >= 14 ? { longBreakReentry: true } : {}),
           stableTopics: mergeStableTopics(stableExamTopics, taper.stableTopics, taper.pocketTopics),

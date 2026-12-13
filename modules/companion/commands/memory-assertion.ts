@@ -66,6 +66,10 @@ export default defineCommand({
     if (action === 'correct-extracted' && !isExtractedUnderstanding(current.value))
       return [{ kind: 'correct', id, expectedRev, data: { ...memoryAssertion(current.value), text: input.text } }];
     const prior = extractedUnderstanding(current.value);
+    if (prior.kind === 'misconception') {
+      if (action === 'forget-extracted' || action === 'forget-hypothesis') return [{ kind: 'retract', id, expectedRev }];
+      throw new ClaimInputError('旧错因仅供回看。');
+    }
     if (prior.belief?.forgotten) throw new ClaimInputError('假设已撤回。');
     if (action === 'forget-hypothesis') {
       if (!prior.belief) throw new ClaimInputError('假设已撤回。');

@@ -18,7 +18,7 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { factSubmittedAt } from '@mangekyo/module-activity/views/today-values';
 import { workbookStudyReaders } from '@mangekyo/module-activity/views/workbook-study-source';
-import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
+import { readMisconceptions } from '../knowledge/misconceptions.ts';
 import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import studyMark from '@mangekyo/module-learner/facts/study-mark';
 import vocabEncounter from '@mangekyo/module-learner/facts/vocab-encounter';
@@ -260,10 +260,10 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       let rows = found.rows;
       let reviewSnapshot: FlowGraphSnapshot | undefined;
       if (!deckId || deckId === 'personal') {
-        const [revokedIds, { snap }, { crystals }] = await Promise.all([
+        const [revokedIds, { snap }, { items: crystals }] = await Promise.all([
           readRevokedDripIds(tx),
           hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose }),
-          readMistakeCrystals(tx, () => true),
+          readMisconceptions(tx, () => true),
         ]);
         reviewSnapshot = snap;
         const { faultWitnesses, contextHits: hits, ...context } = await extractMemorizeFlowContext(tx, snap, plan === 'today');

@@ -8,6 +8,7 @@
     color: var(--on-surface); font-size: var(--type-body); line-height: var(--type-body-leading);
     max-width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 18px; padding-bottom: 18px;
   }
+  .wbv2-content { display: contents; }
 
   /* 1. 通用排布、标题与弱化文案 */
   .wbv2-paper-head, .wbv2-digest-row, .wbv2-qhead, .wbv2-shared-head, .wbv2-reading-head,
@@ -591,6 +592,21 @@
 
   @media (max-width: 599px) {
     .wbv2 { padding-top: 10px; }
+    .wbv2-desk-note { flex: 1 0 100%; margin-inline-start: 0; }
+
+    /* 专注做题时让操作坞按实际高度占位，检查词、上传提示和按钮换行都不覆盖题卡。 */
+    .product-shell[data-focus] .shell-body:has(.page-stage > .wbv2 > .wbv2-bottom-dock) {
+      height: 100dvh;
+      .app-top-bar { flex-shrink: 0; }
+      .page-body, .page-stage { display: flex; flex-direction: column; min-height: 0; }
+      .wbv2 { min-height: 0; padding-block: 0; }
+      .wbv2-content {
+        display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; gap: inherit;
+        overflow-y: auto; margin-inline: -8px; padding: 10px 8px 4px;
+      }
+      .wbv2-bottom-dock { position: static; flex-shrink: 0; }
+    }
+
     .wbv2-paper-head { padding-top: 6px; scroll-margin-top: calc(var(--top-bar-height, 56px) + 14px); }
     .wbv2-paper-title { line-height: 1.35; overflow-wrap: anywhere; }
     .wbv2-card { padding: 16px; border-radius: var(--shape-lg); }

@@ -14,7 +14,7 @@ const events = new Map<string, MaintenanceEventTrigger>([
   ['capture.source', 'material_ingested'], ['activity.textMaterial', 'material_ingested'], [workbookAttemptType, 'paper_submitted'],
   ['activity.classroom', 'classroom_ended'], ['activity.classroomSession', 'classroom_ended'], ['plan.rule', 'campaign_shifted'],
 ]);
-const competitionTypes = new Set([workbookAttemptType, workbookFormalAssessmentType, 'learner.evaluation', mistakeCrystalType]);
+const competitionTypes = new Set([workbookAttemptType, workbookFormalAssessmentType, 'learner.evaluation', 'learner.misconception', mistakeCrystalType]);
 export const triggersModelCompetition = (changes: ResearchChanges) =>
   changes.some(change => change.kind !== 'retract' && competitionTypes.has(change.factType));
 

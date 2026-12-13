@@ -157,3 +157,18 @@ describe('MAN-9 quiet learner/model-competition@1', () => {
     }, { postgres: false });
   });
 });
+
+it('MAN-303 只采纳命中签名的竞争模型输出，区分低负荷抑制、高负荷化解与复发', async () => {
+  const { misconceptionStatus } = await import('./views/misconception.ts');
+  const signature = 'force_maintains_motion';
+  const base = [sample(1, 'incorrect', { signature }), sample(2, 'incorrect', { signature })];
+  const low = [...base, sample(3, 'correct', { zone: 'bifurcation', loadTier: 'low_load' })];
+  const relapse = [...low, sample(4, 'incorrect', { signature, loadTier: 'high_load', isExam: true })];
+  const resolved = [...relapse, sample(5, 'correct', { zone: 'bifurcation', loadTier: 'high_load' })];
+  expect(misconceptionStatus(false, signature)).toBe('suspected');
+  expect(misconceptionStatus(true, signature)).toBe('active');
+  expect(misconceptionStatus(false, 'unrelated', computeModelCompetition(low))).toBe('suspected');
+  expect(misconceptionStatus(true, signature, computeModelCompetition(low))).toBe('suppressed_low_load');
+  expect(misconceptionStatus(true, signature, computeModelCompetition(relapse))).toBe('relapsed');
+  expect(misconceptionStatus(true, signature, computeModelCompetition(resolved))).toBe('resolved');
+});

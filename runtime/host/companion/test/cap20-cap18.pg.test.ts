@@ -27,7 +27,7 @@ import { recallLearnerMemory } from '../../knowledge/learner-context.ts';
 import { purpose as teachingPurpose, stableId, studioLearner as learner } from '../../core/identity.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { openWorkbookAssessment, workbookTextEvaluator } from '../../classroom-workbook/workbook-assessment.ts';
-import { buildPreSubmitPitfallRule } from '../../classroom-workbook/workbook.ts';
+import { buildPreSubmitPitfallRule } from '../../knowledge/workbook-pre-submit.ts';
 import type { PreSubmitPitfallRuleCandidate } from '../../knowledge/workbook-pre-submit.ts';
 import { loadStudioTestModule } from './modules.ts';
 import { displayPaperItems, studioPgTest } from './fixtures/studio-pg.ts';

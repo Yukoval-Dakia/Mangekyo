@@ -20,7 +20,9 @@ import {
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { triggersModelCompetition, type ResearchChanges } from '@mangekyo/module-companion/views/maintenance-history';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
-import { mistakeCrystal, mistakeCrystalType, type MistakeCrystal } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import type { OpenedMisconception } from '@mangekyo/module-learner/views/misconception';
+import { readMisconceptions } from '../knowledge/misconceptions.ts';
+import { grantsPurpose } from '../core/read-support.ts';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import { blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
 import {
@@ -66,7 +68,7 @@ export type SignalInquiryEntry = {
 
 type WeakTopic = { readonly key: string; readonly topic: string; readonly conceptId?: string; readonly rationale: string };
 
-function surgeryPlan(parsed: MistakeCrystal, title: string, competition: ModelCompetitionOutputV1) {
+function surgeryPlan(parsed: OpenedMisconception['value'], title: string, competition: ModelCompetitionOutputV1) {
   const { activeModel } = projectModelCompetitionView(competition);
   const key = `surgery:${parsed.conceptId}:${activeModel?.model_id ?? parsed.patternKey}:${competition.relapse_state}`;
   const prompt = composeConceptualSurgeryPrompt({
@@ -139,7 +141,7 @@ export async function dispatchFacultySignals(input: {
 
   const scan = await host.snapshot(async tx => {
     const [crystals, classrooms, blackboardRows, stickyIds, flow] = await Promise.all([
-      parseLiveFacts(tx, { types: [mistakeCrystalType], order: 'changed_desc', limit: 24 }, mistakeCrystal),
+      readMisconceptions(tx, fact => grantsPurpose(fact.purpose, researchPurpose)),
       listLiveFacts(tx, { types: ['activity.classroom'], jsonField: ['status', 'active'], limit: 24 }),
       listLiveFacts(tx, { types: [blackboardEntryType], jsonField: ['kind', 'finding'], limit: 60 }),
       scanStickyFactIds(tx),
@@ -165,21 +167,18 @@ export async function dispatchFacultySignals(input: {
     const topics: WeakTopic[] = [];
     const seenConcepts = new Set<string>();
 
-    for (const { id, rev, parsed } of crystals) {
-      if (parsed.withdrawn || seenConcepts.has(parsed.conceptId)) continue;
+    for (const { fact: { ref: { id, rev } }, value: parsed, sources } of crystals.items.slice(0, 24)) {
+      if (seenConcepts.has(parsed.conceptId)) continue;
       seenConcepts.add(parsed.conceptId);
       const title = await titleOf(parsed.conceptId);
-      const compRow = await readEffectiveDerivation(tx, {
-        slotType: modelCompetitionType, slotKey: parsed.conceptId, requireCurrent: true,
-      });
-      const competition = compRow?.value;
+      const competition = parsed.competition;
       const active = isModelCompetitionOutput(competition) && shouldActivateConceptualSurgery(competition);
       const key = `${active ? 'comp' : 'crystal'}-${parsed.conceptId}`;
       topics.push({ key, topic: title, conceptId: parsed.conceptId, rationale: parsed.rule });
       if (!active) continue;
       const plan = surgeryPlan(parsed, title, competition);
       if (plan && !dismissed.has(plan.key) && !existingSummaries.has(plan.summary)) {
-        surgeries.push({ ...plan, refs: [{ id, rev }] });
+        surgeries.push({ ...plan, refs: [{ id, rev }, ...sources.map(s => ({ id: s.ref.id, rev: s.ref.rev }))] });
       }
     }
 
@@ -285,7 +284,6 @@ function pitfallRules({ id, type, data }: LiveFactRow): PreSubmitPitfallRuleCand
     return data.sticky === true && data.authority === 'directive' && data.valid_until === null ? [{ kind: 'sticky', ...rule }] : [];
   }
   if (!Array.isArray(data.evidence_refs) || !data.evidence_refs.length) return [];
-  if (data.kind === 'misconception') return [{ kind: 'misconception', stage: 'supported', ...rule }];
   if (data.version === 2 && data.kind === 'observation' && optionalRecord(data.belief)?.forgotten === false) {
     return [{ kind: 'metacognitive_habit', stage: 'supported', ...rule }];
   }
@@ -303,7 +301,16 @@ export function createStudioPreSubmitAuthority(db: Db): WorkbookPreSubmitAuthori
         types: [type], purposes: [scope.purpose], order: 'changed_desc', limit: 40,
       });
       const [claims, assertions] = await Promise.all([recent(claimType), recent(memoryAssertionType)]);
-      return [...claims, ...assertions].flatMap(pitfallRules);
+      const { items } = await readMisconceptions(tx, () => true);
+      const rules = [...claims, ...assertions].flatMap(pitfallRules);
+      for (const { fact, value, sources } of items) {
+        if (!isAssessmentErrorStage(value.errorStage) || !value.sourceRefs.length) continue;
+        rules.push({
+          id: fact.ref.id, kind: 'misconception', stage: value.status === 'relapsed' ? 'relapsed' : 'supported',
+          errorStage: value.errorStage, conceptIds: value.conceptIds, extraBasis: sources.map(s => busWitnessOf(s)),
+        });
+      }
+      return rules;
     },
     async loadHistory(tx, scope, paperId) {
       const rows = await listLiveFactRows(tx, {
@@ -373,7 +380,7 @@ export function createStudioPreSubmitAuthority(db: Db): WorkbookPreSubmitAuthori
 async function gatherCompetitionPlan(tx: ReadTransaction) {
   const [attempts, crystals, edges, helps] = await Promise.all([
     parseLiveFacts(tx, { types: [workbookAttemptType], purpose: storagePurpose, order: 'created_desc', limit: 80 }, workbookAttempt),
-    parseLiveFacts(tx, { types: [mistakeCrystalType], purpose: storagePurpose, limit: 60 }, mistakeCrystal),
+    readMisconceptions(tx, () => true, undefined, { includeResolved: true }),
     listLiveFacts(tx, { types: ['content.knowledgeEdge'], jsonField: ['kind', 'targets_concept'], limit: 200 }),
     listLiveFacts(tx, { types: [helpExposureType], limit: 200 }),
   ]);
@@ -390,7 +397,7 @@ async function gatherCompetitionPlan(tx: ReadTransaction) {
     const conceptId = endpoint(value, 'to');
     if (questionId && conceptId) pushToMap(conceptsByQuestion, questionId, conceptId);
   }
-  const sources = crystals.flatMap(({ parsed }) => parsed.withdrawn ? [] : parsed.sourceRefs.map(ref => ({
+  const sources = crystals.items.flatMap(({ value: parsed }) => parsed.sourceRefs.map(ref => ({
     ...ref, conceptId: parsed.conceptId, signature: parsed.patternKey, label: parsed.rule,
   })));
   const byAttempt = Map.groupBy(sources, ref => ref.id);

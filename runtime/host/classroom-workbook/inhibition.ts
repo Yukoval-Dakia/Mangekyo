@@ -1,5 +1,5 @@
 import {
-  factId, isFactReadDenied, parseManifest, readFactsWithRevs, readLearnerClock, readSlotDerivations, snapshotFactReaders,
+  factId, isFactReadDenied, readFactsWithRevs, readLearnerClock, snapshotFactReaders,
   type Db, type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { busWitnessOf, openFrozenPreSubmitPaper } from '@mangekyo/module-activity/views/pre-submit-revision';
@@ -9,10 +9,9 @@ import {
 } from '@mangekyo/module-activity/views/workbook-values';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import { faultPatternCheck } from '@mangekyo/module-companion/views/fault-pattern';
-import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
-import { isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
+import { readMisconceptions } from '../knowledge/misconceptions.ts';
 import {
-  advanceCompetitionLoad, competitionSignature, projectModelCompetitionView, projectPreSubmitInhibitionCue,
+  advanceCompetitionLoad, projectModelCompetitionView, projectPreSubmitInhibitionCue,
 } from '@mangekyo/module-learner/views/model-competition-engine';
 import { stableId, storageRead, studioHost } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
@@ -23,7 +22,7 @@ import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
 import { openKnowledgeEdge } from '../knowledge/source-read.ts';
 import { openStrategicAlignment } from '../knowledge/strategic-alignment.ts';
-import { manifestValidFor, openFact } from './shared.ts';
+import { openFact } from './shared.ts';
 
 async function competitionFor(
   tx: ReadTransaction, conceptId: string, mayUse: (fact: FactSnapshot) => boolean,
@@ -32,32 +31,16 @@ async function competitionFor(
   const read = snapshotFactReaders(tx)('teaching', mayUse);
   const concept = await openFact(read, factId(conceptId));
   if (!concept || !['content.asset', 'activity.workspaceEntry'].includes(concept.type)) return;
-  const [slot] = await readSlotDerivations(tx, {
-    slotTypes: [modelCompetitionType], slotKey: conceptId, derivers: [modelCompetitionDeriver],
-    lifecycles: ['effective'], onlyLive: true, currentOnly: true, limit: 1,
-  });
-  if (!slot || !isModelCompetitionOutput(slot.value) || slot.value.state !== 'observed') return;
-  const manifest = parseManifest(slot.manifest);
-  if (!await manifestValidFor(tx, manifest, 'teaching', true)) return;
-  const refs = manifest.inputs.filter(input => input.kind === 'fact');
-  if (!refs.length || refs.length !== manifest.inputs.length) return;
-  const view = projectModelCompetitionView(slot.value);
-  if (!view.evidenceRefs.every(e => refs.some(ref => ref.id === e.id && ref.rev === e.rev))) return;
-  await read.preloadFollowing(refs.map(ref => ref.id));
-  for (const ref of refs) {
-    const source = await openFact(read, ref.id);
-    if (source?.type !== workbookAttemptType || source.ref.rev !== ref.rev || source.accessEpoch !== ref.accessEpoch) return;
-  }
-  const { crystals } = await readMistakeCrystals(tx, mayUse, [conceptId]);
-  for (const { value } of crystals) {
-    const signature = competitionSignature(value.patternKey);
-    if (!view.competingModels.some(model => model.model_id === signature)) continue;
+  const { items } = await readMisconceptions(tx, mayUse, [conceptId], { includeResolved: true });
+  for (const { value, sources } of items) {
+    if (!value.competition || !value.gatherTick) continue;
+    const view = projectModelCompetitionView(value.competition);
     const tenSecondCheck = faultPatternCheck(value.rule);
     if (!tenSecondCheck) continue;
     const challenges = new Set<string>();
     let valid = true;
     for (const ref of value.sourceRefs) {
-      const source = await openFact(read, ref.id, { mode: 'pinned', rev: ref.rev });
+      const source = sources.find(s => s.ref.id === ref.id && s.ref.rev === ref.rev);
       const attempt = source && trySync(() => workbookAttempt(source.value));
       const question = attempt?.paper.questions.find(q => q.id === ref.itemId);
       const grade = attempt?.feedback.find(f => f.questionId === ref.itemId);
@@ -70,7 +53,7 @@ async function competitionFor(
       if (key && grade.result === 'incorrect' && view.evidenceRefs.some(e => e.id === ref.id && e.rev === ref.rev)) challenges.add(key);
     }
     if (valid && challenges.size) {
-      return { view, tenSecondCheck, challenges: expandChallengeSet(challenges, variantNeighbors), gatherTick: slot.gatherTick };
+      return { view, tenSecondCheck, challenges: expandChallengeSet(challenges, variantNeighbors), gatherTick: value.gatherTick };
     }
   }
   return undefined;

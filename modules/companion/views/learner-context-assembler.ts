@@ -54,7 +54,7 @@ export const STATIC_BLOCKS: Partial<Record<string, ContextBlockId>> = {
 };
 const RAW_EVIDENCE_TYPES = new Set(['activity.studyTurn', 'activity.workbookAttempt']);
 export const WATERMARK_RAW_TYPES = new Set([...RAW_EVIDENCE_TYPES, 'learner.preference', 'companion.claim']);
-export const WATERMARK_CONSOLIDATED_TYPES = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal']);
+export const WATERMARK_CONSOLIDATED_TYPES = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal', 'learner.misconception']);
 export const MEMORY_TYPES = new Set(['companion.claim', ...WATERMARK_CONSOLIDATED_TYPES]);
 export const CONTEXT_FACT_TYPES: ReadonlySet<string> = new Set([...Object.keys(STATIC_BLOCKS), 'companion.carePause', ...MEMORY_TYPES]);
 export const ASSEMBLY_TYPES: readonly string[] = [...CONTEXT_FACT_TYPES, ...RAW_EVIDENCE_TYPES];

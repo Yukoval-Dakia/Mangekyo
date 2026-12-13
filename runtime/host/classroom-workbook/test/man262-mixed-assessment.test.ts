@@ -6,7 +6,8 @@ import { openStudioTestConfig } from '../../companion/test/fixtures/studio-confi
 import { startMockServer, startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { simpleQuestionAsset } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
-import { stableId, studioLearner } from '../../core/identity.ts';
+import { readMisconceptions } from '../../knowledge/misconceptions.ts';
+import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { saveLearnerSettings } from '../../core/settings.ts';
 import { workbookAppealRoutePack } from '../workbook-appeal.ts';
 import { openWorkbookAssessment, workbookAssessmentSlot } from '../workbook-assessment.ts';
@@ -71,7 +72,10 @@ it('同题离散直判、Fast-Pass 和文字量规按地址处理，并保护私
       },
     });
     const workbook = openWorkbook(db, activity, { assessment });
-    const paper = await workbook.save({ requestId: 'man262-paper', title: '混排', questions: [{ sourceQuestionRef: ref }] });
+    const conceptId = factId(stableId('man262-concept'));
+    const paper = await workbook.save({
+      requestId: 'man262-paper', title: '混排', questions: [{ sourceQuestionRef: ref, conceptIds: [conceptId] }],
+    });
     const publicPaper = JSON.stringify(await workbook.get(paper.id));
     const secrets = [gold, rubric, '私有量规乙', 'diagnosticRules', 'private-test', 'private-unit-test', 'private-unit-tag'];
     for (const secret of secrets) expect(publicPaper).not.toContain(secret);
@@ -141,6 +145,11 @@ it('同题离散直判、Fast-Pass 和文字量规按地址处理，并保护私
         { answer: '文字例子', rubric: '总分 2 分\n私有量规乙', maximum: 2 },
       ]);
       expect(JSON.stringify(prompts)).not.toContain(gold);
+      const causes = () => studioHost(db).snapshot(tx => readMisconceptions(tx, () => true, [conceptId]));
+      expect((await causes()).items).toHaveLength(0);
+      await workbook.setTeaching(paper.id, attemptId!, { paperRev: 1, attemptRev: 1, enabled: true });
+      // The frozen bank release still lacks teaching authorization. A later attempt grant cannot open it.
+      expect((await causes()).items).toEqual([]);
     } finally {
       await studio.close();
       await provider.close();

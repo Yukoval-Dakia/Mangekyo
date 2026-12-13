@@ -26,7 +26,7 @@ import {
   bindPulseReader, isTextbookPulseUnavailable, parseTextbookPulseClaim, projectTextbookPulse, reopenPulseWitnesses,
   textbookPulseClaimMatches, textbookPulseKnowledgeEdges,
 } from '@mangekyo/module-activity/views/textbook-pulse-evidence';
-import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
+import { readMisconceptions } from './misconceptions.ts';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import {
@@ -283,9 +283,10 @@ export async function readTextbookMinefield(
     }
   }
   const mistakeCrystals = topConcepts.length
-    ? await readMistakeCrystals(tx, ownFact(tx), topConcepts)
-        .then(({ crystals }) => crystals.map(({ fact, value }) => ({
-          id: fact.ref.id, conceptId: value.conceptId, rule: value.rule, sourceCount: value.sourceRefs.length,
+    ? await readMisconceptions(tx, ownFact(tx), topConcepts)
+        .then(({ items: crystals }) => crystals.map(({ fact, value }) => ({
+          id: fact.ref.id, conceptId: value.conceptId, rule: value.rule,
+          sourceCount: value.evidenceRefs.filter(e => e.direction === 'support').length,
         }))).catch(err => (isTextbookPulseUnavailable(err) ? [] : Promise.reject(err)))
     : [];
   return projectTextbookMinefield({ page, masteryPulse, conceptTitles, thoughtPins, mistakeCrystals });
@@ -588,7 +589,10 @@ export function openTextbook(
         ...textbookPageFrom(fact).reflectionDecisions?.map(item => item.sourceId) ?? [],
         ...reflections?.pending.map(item => item.sourceId) ?? [],
       ]);
-      const sedimentsByBlock = latest ? await readElasticSediments(tx, view, masteryByBlock, asOf, reflectionIds) : {};
+      const { sedimentsByBlock, anchors } = latest
+        ? await readElasticSediments(tx, view, masteryByBlock, asOf, reflectionIds)
+        : { sedimentsByBlock: {}, anchors: new Map<never, never>() };
+      const pinned = new Set(reflections?.pinned.map(item => item.blockId));
       const shadowLinesByBlock = new Map<string, string>();
       if (latest && !input.expandAll) {
         const bySentence = Map.groupBy(await readShadowEvidence(tx, asOf, { check }), row => row.evidence.sentence.trim());
@@ -601,7 +605,9 @@ export function openTextbook(
         dogEaredBlockIds: new Set(Object.keys(dogEaredMap)),
         page: { title: view.title, blocks: view.blocks }, asOf, masteryByBlock, preExamCalmShield, sedimentsByBlock,
         shadowLinesByBlock,
-        blockMeta: Object.fromEntries(reflections?.pinned.map(item => [item.blockId, { sticky: true }]) ?? []),
+        blockMeta: Object.fromEntries(view.blocks.map(({ id }) => [id, {
+          ...(pinned.has(id) && { sticky: true }), ...(anchors.has(id) && { faultInhibitionAnchor: anchors.get(id)! }),
+        }])),
         ...(input.expandAll ? { expandAllOverride: true } : {}),
         ...(alignment ? { campaignPhase: alignment.campaignArc.phase } : {}),
       });

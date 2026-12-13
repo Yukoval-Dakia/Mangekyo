@@ -40,7 +40,7 @@ export type AuthoredQuestionDraft = MkxQuestionFields & {
   readonly mode: QuestionAuthorMode; readonly title: string; readonly prompt: string; readonly answer: string;
   readonly explanation: string; readonly rubric: readonly string[]; readonly hints: readonly [string, string, string];
   readonly difficulty: QuestionDifficulty; readonly conceptIds: readonly string[]; readonly sourceIds: readonly string[];
-  readonly sourceQuestionId?: string; readonly errorStage?: string; readonly mistakeReason?: string;
+  readonly sourceQuestionId?: string; readonly errorStage?: string;
   readonly variantRationale?: string; readonly variant?: AuthoredQuestionVariant; readonly discriminator?: AuthoredQuestionDiscriminator;
   readonly pythonCheck?: string; readonly format?: 'text' | 'interactive'; readonly interaction?: InteractiveArtifactV1;
   readonly parts?: readonly AuthoredQuestionPart[]; readonly verification: AuthoredQuestionVerification;
@@ -300,8 +300,7 @@ function sanitizeQuestions(
     if (format === 'interactive' && !interactionPayload && !mkx) continue;
     const pythonCheck = cleanPythonCheck(item.pythonCheck),
       errorStage = cleanText(item.errorStage, 80) || context.sourceQuestion?.errorStage || undefined;
-    const mistakeReason = cleanText(item.mistakeReason, 500),
-      variantRationale = cleanText(item.variantRationale, 800);
+    const variantRationale = cleanText(item.variantRationale, 800);
     const variant = sanitizeVariant(item.variant),
       discriminator = sanitizeDiscriminator(item.discriminator);
     existing.add(promptKey);
@@ -324,7 +323,6 @@ function sanitizeQuestions(
       sourceIds: whitelistedIds(item.sourceIds, sources, 12),
       ...(context.sourceQuestion ? { sourceQuestionId: context.sourceQuestion.id } : {}),
       ...(errorStage ? { errorStage } : {}),
-      ...(mistakeReason ? { mistakeReason } : {}),
       ...(variantRationale ? { variantRationale } : {}),
       ...(variant ? { variant } : {}),
       ...(discriminator ? { discriminator } : {}),

@@ -2,7 +2,7 @@ import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { readFactCollection } from '@mangekyo/kernel/host-api';
 import {
   createCommandReadContext, factId, isFactUnavailable, LifecycleError,
-  listActiveFactsByTypes, mapKernelError, parseManifest, readEffectiveDerivation, snapshotFactReaders,
+  listActiveFactsByTypes, mapKernelError, snapshotFactReaders,
   type CanonicalEvidenceSliceV1, type CommandHooks, type Db, type DurableJobManager, type ExternalSourceCheck,
   type FactId, type FactSnapshot, type ModelCompetitionOutputV1, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -31,7 +31,7 @@ import { intakeFactType, materialType } from '@mangekyo/module-capture/views/int
 import {
   projectFaultPatterns, type FaultBacktraceMistakeSource, type FaultMistakeCrystalSource,
 } from '@mangekyo/module-companion/views/fault-pattern';
-import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import { readMisconceptions } from '../knowledge/misconceptions.ts';
 import {
   applyAssetQuestionSolutions, parseAsset, questionContractHints, questionPrompt, resolveQuestionSharedMaterials,
   type QuestionSolutionFields,
@@ -39,7 +39,6 @@ import {
 import { readAuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { compact } from '@mangekyo/module-content/views/parse';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
-import { isModelCompetitionOutput, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import {
   buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates, type QuestionSelectionPlan,
 } from '@mangekyo/module-learner/views/question-selection';
@@ -69,7 +68,7 @@ import { registerPdfRoundtripRoutes } from './pdf-roundtrip.ts';
 import { actOnArtifact, readCalcArtifactById } from './presentation-store.ts';
 import type { openPracticeAdmission } from './sealed-practice.ts';
 import {
-  manifestValidFor, openFact, openUnconfirmedHost, parseUlid, scanTypedFacts, sendPrivateBinary,
+  openFact, openUnconfirmedHost, parseUlid, scanTypedFacts, sendPrivateBinary,
   type FactReader,
 } from './shared.ts';
 import type { openTakeaway } from './takeaway.ts';
@@ -171,30 +170,19 @@ export async function loadFaultPatternsForLearner(db: Db, conceptId?: string) {
     const read = snapshotFactReaders(tx)(storagePurpose, () => true);
     const crystals: FaultMistakeCrystalSource[] = [];
     const attributed = new Set<string>();
-    for await (const snap of scanTypedFacts(tx, read, mistakeCrystalType, {
-      purpose: storagePurpose,
-      order: 'changed_desc',
-      limit: 60,
-      ...(conceptId ? { jsonField: ['conceptId', conceptId] as const } : {}),
-    })) {
-      const crystal = tryOr(() => mistakeCrystal(snap.value));
-      if (!crystal || crystal.withdrawn) continue;
-      const evidence = await Promise.all(
-        crystal.sourceRefs.map(async ref => {
-          const source = await openFact(read, ref.id, { mode: 'pinned', rev: ref.rev });
-          return source?.type === workbookAttemptType && source.accessEpoch === ref.accessEpoch
-            ? (faultBacktraces(ref.id, source.value).find(row => row.itemId === ref.itemId) ?? null)
-            : null;
-        }),
-      );
-      if (evidence.some(row => row === null)) continue;
-      for (const ref of crystal.sourceRefs) attributed.add(`${ref.id}:${ref.rev}:${ref.itemId}`);
+    const { items } = await readMisconceptions(tx, () => true, conceptId ? [conceptId] : undefined);
+    for (const { fact: snap, value: crystal, sources } of items) {
+      const evidence = crystal.sourceRefs.flatMap(ref => {
+        const source = sources.find(s => s.ref.id === ref.id);
+        attributed.add(`${ref.id}:${ref.rev}:${ref.itemId}`);
+        return faultBacktraces(ref.id, source?.value).filter(row => row.itemId === ref.itemId);
+      });
       crystals.push({
         id: snap.ref.id,
         conceptId: crystal.conceptId,
         patternKey: crystal.patternKey,
         rule: crystal.rule,
-        backtraces: evidence.filter(row => row !== null),
+        backtraces: evidence,
       });
     }
     const conceptTitles: Record<string, string> = {};
@@ -203,14 +191,8 @@ export async function loadFaultPatternsForLearner(db: Db, conceptId?: string) {
       const data = (await openFact(read, factId(id)))?.value as { title?: unknown; canonicalName?: unknown } | undefined;
       const title = data?.title ?? data?.canonicalName;
       if (typeof title === 'string' && title.trim()) conceptTitles[id] = title;
-      const existing = await readEffectiveDerivation(tx, { slotType: modelCompetitionType, slotKey: id, requireCurrent: true });
-      if (
-        existing &&
-        isModelCompetitionOutput(existing.value) &&
-        (await manifestValidFor(tx, parseManifest(existing.manifest), storagePurpose, true))
-      ) {
-        competitions[id] = existing.value;
-      }
+      const observed = items.find(m => m.value.conceptId === id && m.value.competition)?.value.competition;
+      if (observed) competitions[id] = observed;
     }
     const unattributed: FaultBacktraceMistakeSource[] = [];
     if (!conceptId) {

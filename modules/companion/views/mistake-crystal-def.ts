@@ -3,7 +3,8 @@ import { crystalId, crystalRecord, crystalRevision } from '../facts/memory/cryst
 
 /** Rebuildable misconception rule distilled from at least three independently graded attempts; never a second truth store. */
 export const mistakeCrystalType = 'companion.mistakeCrystal';
-export const publishMistakeCrystalCommand = 'companion.publishMistakeCrystal';
+export const bypassType = 'companion.strategicBypass';
+export const recordBypass = 'companion.recordBypass';
 export const CRYSTAL_RULE_CHARS = 90;
 export const CRYSTAL_MIN_SOURCES = 3;
 
@@ -33,10 +34,6 @@ export function crystalSourceRefs(value: unknown): readonly CrystalSourceRef[] {
   });
   if (new Set(refs.map(ref => ref.id)).size < CRYSTAL_MIN_SOURCES) throw new Error('错因规律至少需要三次不同作答。');
   return refs;
-}
-
-export function patternKeyOf(text: string) {
-  return text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '').slice(0, 120);
 }
 
 export function mistakeCrystal(value: unknown): MistakeCrystal {

@@ -1,28 +1,27 @@
 import {
-  countStorageOnlyFacts, derivationId, listLiveFactRows, readAvailable, snapshotFactReaders,
+  countStorageOnlyFacts, listLiveFactRows, readAvailable, snapshotFactReaders,
   type FactSnapshot, type LiveFactRow, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { organizerNote, organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
 import { allowsPurpose, memoAsync, tryOr } from '@mangekyo/module-activity/views/validation';
-import { formalItemOutcome } from '@mangekyo/module-activity/views/workbook';
+import { readGradedMistakes, readMisconceptions } from './misconceptions.ts';
 import {
-  workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookRubricAssessmentType,
+  workbookAttemptType, workbookFormalAssessmentType, workbookRubricAssessmentType,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { subjectFromTitle } from '@mangekyo/module-content/views/textbook-view';
-import { arr, canonicalErrorStage, DAY_MS, ERROR_STAGE_META, rec, str } from '@mangekyo/module-learner/views/mastery';
+import { arr, DAY_MS, ERROR_STAGE_META, rec, str } from '@mangekyo/module-learner/views/mastery';
 import { estimateBlockTokens, type ContextCandidateItem } from '@mangekyo/module-companion/views/learner-context-assembler';
 import { truncateCodepoints } from '@mangekyo/module-companion/views/recall-budget';
 import { intakeIdFor, purpose, toWitness } from '../core/identity.ts';
 import { cleanRecallExcerpt, permitsRecallFact, workbookRecallItemId } from './companion-recall.ts';
-import { formalAssessmentSlotKey, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import {
-  readWorkspaceAppealGrades, readWorkspaceAttemptAssessments, workspaceAssessmentBasis, workspaceToolError,
+  workspaceToolError,
   type WorkspaceAssessmentBasis,
 } from './workspace-read.ts';
 import { listMemoryHolds } from './memory-holds.ts';
-import { openWorkbookQuestionSources, resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from './source-read.ts';
+import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from './source-read.ts';
 
 export const companionOriginalTypes = [materialType, organizerNoteType];
 
@@ -37,24 +36,6 @@ const discipline = (value: unknown) => {
   const label = extractDiscipline(value);
   return label && (subjectFromTitle(label) ?? label);
 };
-
-async function formalGrade(
-  tx: ReadTransaction, attempt: ReturnType<typeof workbookAttempt>, fact: FactSnapshot, maySend: WorkspaceSourceRecipient,
-  grades: Item['grades'],
-) {
-  const release = attempt.paper.assessmentRelease;
-  if (!release) return;
-  const grade = await readWorkbookAssessment(tx, release, fact.ref, { purpose, maySend });
-  if (grade.state !== 'complete' || !('derivationId' in grade) || !grade.derivationId) return;
-  const slotType = workbookFormalAssessmentType;
-  const slotKey = formalAssessmentSlotKey(slotType, grade.releaseRef, grade.submissionRef);
-  const basis = await workspaceAssessmentBasis(tx, {
-    kind: 'slot', mode: 'following', slotType, slotKey, derivationId: derivationId(grade.derivationId),
-  }, maySend);
-  if (!basis) return;
-  grades.push(basis);
-  return grade;
-}
 
 export async function readCompanionInventory(
   tx: ReadTransaction, recipient: WorkspaceSourceRecipient, nowMs: number,
@@ -117,6 +98,7 @@ export async function readCompanionInventory(
       id: row.id, rev: row.currentRev, title, subject, kind: note ? 'note' : 'material', mistakes: 0, excerpt: '已授权原件',
     }, sources);
   }
+  const { items: causes } = await readMisconceptions(tx, maySend);
   for (const row of candidates) {
     if (row.type !== workbookAttemptType || held.has(row.id)) continue;
     const pending = trackGrade && arr(rec(row.data).feedback).some(f => rec(f).result === 'pending');
@@ -124,33 +106,13 @@ export async function readCompanionInventory(
     const at = Date.parse(str(rec(row.data).submittedAt));
     if (!(at <= nowMs && nowMs - at <= recentWindow)) continue;
     const fact = await readAvailable(() => read.fact(row.id, { mode: 'following' }));
-    if (!fact || !tryOr(() => workbookAttempt(fact.value))) continue;
-    const sources: Item['sources'] = [[fact, 'following']];
-    const opened = await openWorkbookQuestionSources(tx, fact, {
-      purpose, maySend, track: (...args) => { sources.push(args); },
-    });
-    if (!opened) continue;
-    const { paper, feedback } = opened.attempt;
+    if (!fact) continue;
+    const result = await readGradedMistakes(tx, fact, maySend, Boolean(trackGrade));
+    if (!result) continue;
+    const { paper, sources, grades, wrong } = result;
     const title = truncateCodepoints(cleanRecallExcerpt(paper.title), 48);
     const fallback = discipline(paper) ?? subjectFromTitle(title) ??
       (paper.materialId && subjects.get(paper.materialId)) ?? '未分类';
-    const grades: Item['grades'] = [];
-    const assessed = trackGrade
-      ? await readWorkspaceAttemptAssessments(tx, fact, maySend, b => grades.push(b), (...args) => { sources.push(args); })
-      : undefined;
-    const appeals = !trackGrade
-      ? await readWorkspaceAppealGrades(tx, fact, maySend, (...args) => { sources.push(args); })
-      : undefined;
-    const formal = trackGrade ? await formalGrade(tx, opened.attempt, fact, maySend, grades) : undefined;
-    const wrong = feedback.flatMap(f => {
-      const grade = assessed?.assessments.find(a => a.questionId === f.questionId);
-      const appeal = appeals?.get(f.questionId);
-      const projected = formalItemOutcome(paper, f.questionId, formal);
-      const result = grade?.verdict ?? appeal?.verdict ?? projected?.result ?? f.result;
-      if (result !== 'incorrect' && result !== 'partial') return [];
-      const errorStage = grade ? canonicalErrorStage('errorStage' in grade && grade.errorStage) : projected?.errorStage ?? f.errorStage;
-      return [{ questionId: f.questionId, result, errorStage }];
-    });
     const bySubject = new Map<string, { excerpts: string[]; concepts: Set<string>; sources: Item['sources'] }>();
     for (const f of wrong) {
       const index = paper.questions.findIndex(q => q.id === f.questionId);
@@ -169,8 +131,11 @@ export async function readCompanionInventory(
         group.sources.push(...linked.sources);
         group.concepts.add(linked.id);
       }
+      const cause = causes.find(c => c.value.sourceRefs.some(r => r.id === fact.ref.id && r.itemId === f.questionId));
+      if (cause) for (const s of [cause.fact, ...cause.sources]) group.sources.push([s, 'following']);
       const stage = f.errorStage ? '·' + ERROR_STAGE_META[f.errorStage].shortLabel : '';
-      group.excerpts.push(`第${index + 1}题${f.result === 'partial' ? '部分正确' : '答错'}${stage}`);
+      const reminder = cause && cause.value.patternKey !== 'unclassified' ? '，' + cause.value.rule : '';
+      group.excerpts.push(`第${index + 1}题${f.result === 'partial' ? '部分正确' : '答错'}${stage}${reminder}`);
       bySubject.set(subject, group);
     }
     for (const [subject, group] of bySubject) {

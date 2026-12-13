@@ -25,7 +25,7 @@ import {
   locateQuoteInBlocks, projectPassageLocation,
   type PassageGranularity, type PassageProjection, type PassageTextBlock,
 } from '@mangekyo/module-capture/views/passage-location';
-import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
+import { readMisconceptions } from './misconceptions.ts';
 import {
   restrictedReadingPreset, selectMasteredTransferBridge, type MasteredBridgeCandidate, type MasteredTransferBridge,
 } from '@mangekyo/module-content/views/mastered-transfer-bridge';
@@ -977,7 +977,7 @@ export async function readReadingAids(
         const answer = latest.get(cid);
         return answer?.submission.type === workbookAttemptType && (answer.outcome === 'incorrect' || answer.outcome === 'partial');
       }) : [];
-      const crystals = mistakes.length ? (await readMistakeCrystals(tx, allowed, mistakes)).crystals : [];
+      const crystals = mistakes.length ? (await readMisconceptions(tx, allowed, mistakes)).items : [];
       const patches = [];
       for (const prereqId of eligible) {
         const answer = latest.get(prereqId);

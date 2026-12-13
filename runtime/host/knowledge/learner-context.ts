@@ -16,7 +16,7 @@ import {
   applySurfaceMask, ASSEMBLY_TYPES, CONTEXT_FACT_TYPES, createOmissionLedger, MEMORY_TYPES,
   STATIC_BLOCKS, WATERMARK_CONSOLIDATED_TYPES, WATERMARK_RAW_TYPES, claimBlock, type ContextCandidateItem,
 } from '@mangekyo/module-companion/views/learner-context-assembler';
-import { openMistakeCrystals, readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
+import { readMisconceptions } from './misconceptions.ts';
 import { resolveTurnPacing } from '../core/dialogue-pacing.ts';
 import { formatPersonaPrompt, isTemporaryFullSupportActive, PERSONA_REDLINE_SUFFIX } from '@mangekyo/module-companion/views/persona';
 import { inferConclusionTier } from '@mangekyo/module-companion/views/understanding';
@@ -24,7 +24,7 @@ import {
   interventionLiftType, pickPlaybookRecall, playbookLiftMethod, playbookLiftSlotKey, statusFromLift,
 } from '@mangekyo/module-learner/views/playbook';
 import {
-  buildAuthoringBasis, mistakeCrystalBasisInputs, textbookQuestionLimit, type AuthoringBasisInput, type AuthoringCandidateQuestion,
+  buildAuthoringBasis, textbookQuestionLimit, type AuthoringBasisInput, type AuthoringCandidateQuestion,
 } from '@mangekyo/module-learner/views/authoring-basis';
 import { witness } from '@mangekyo/module-learner/views/memory-evidence';
 import { arr as asList, DAY_MS, rec as asRec, str } from '@mangekyo/module-learner/views/mastery';
@@ -87,9 +87,7 @@ function activeBlock(type: string, data: Record<string, unknown>, nowMs: number,
   if (isExpired(data, nowMs)) return null;
   if (type === 'companion.carePause') return data.active === false || data.resumedAt ? null : 'B0';
   if (type === 'companion.claim') return claimBlock(data);
-  if (type === 'companion.mistakeCrystal') {
-    return data.kind === 'strategic_bypass' || data.withdrawn || data.cognitive_state === 'resolved' ? null : 'B6';
-  }
+  if (type === 'companion.memoryAssertion' && data.kind === 'misconception') return null;
   if (type === 'companion.memoryAssertion')
     return asRec(data.belief).forgotten === true || data.cognitive_state === 'resolved' ? null : 'B7';
   if (checkPlanDates && type === 'plan.rule') {
@@ -168,8 +166,6 @@ function candidateFromFact(row: LiveFactRow, blockId: ContextBlockId): ContextCa
       const steps = asList(d.steps).map(s => asStr(asRec(s).title || s, 80)).filter(Boolean).slice(0, 4);
       return mk('learner_declared', [firstText(d.name, d.title), steps.join(' → ')].filter(Boolean).join('：'), '具名学法模板', 30);
     }
-    case 'companion.mistakeCrystal':
-      return mk('system_inferred', firstText(d.rule, d.summary, d.text), '错因结晶', 32, { conclusionTier: 'deductive' });
     case 'companion.memoryAssertion': {
       const text = asStr(d.text);
       if (!text) return null;
@@ -268,21 +264,6 @@ function rawEvidenceText(row: LiveFactRow) {
     .map(f => asStr(f.note || f.questionId, 60)).filter(Boolean).slice(0, 2).join('；');
 }
 
-async function openCrystalWitnesses(
-  snapshot: FactSnapshot, read: ReturnType<typeof purposeReader>, held: ReadonlySet<string>,
-): Promise<FactSnapshot[] | undefined> {
-  const sources: FactSnapshot[] = [];
-  const { crystals: [crystal] } = await openMistakeCrystals(async () => [snapshot], async ref => {
-    const source = await read.reopen({
-      id: ref.id as FactId, rev: ref.rev, accessEpoch: ref.accessEpoch as Tick, mode: 'pinned', type: 'activity.workbookAttempt',
-    });
-    if (!held.has(ref.id)) sources.push(source);
-    return source;
-  });
-  // A context witness covers the entire rule, even when three other sources are still live.
-  return crystal && !held.has(crystal.value.conceptId) && sources.length === crystal.value.sourceRefs.length ? sources : undefined;
-}
-
 export async function memoryBasis(
   tx: ReadTransaction, snapshot: FactSnapshot,
   input: Pick<AssembleLearnerContextInput, 'currentObject' | 'now' | 'recipientCheck'>, nowMs: number,
@@ -300,10 +281,6 @@ export async function memoryBasis(
   }
   return firstForPurpose<ContextBasis>(purposes, async purpose => {
     if (!purposeAllows(snapshot.purpose, purpose)) return;
-    if (snapshot.type === 'companion.mistakeCrystal') {
-      const sources = await openCrystalWitnesses(snapshot, readers(purpose, fact => !held.has(fact.ref.id)), held);
-      return sources && await accepted(sources) ? sources.map(f => toWitness(f, 'pinned')) : undefined;
-    }
     const basis = await assertionSupport(tx, snapshot, purpose, current, input.now);
     if (!basis?.length || basis.some(ref => held.has(ref.id))) return;
     const reader = readers(purpose, () => true);
@@ -594,6 +571,17 @@ export function createLearnerContextAssembler(
             break;
           }
         }
+        if (effectivePurposeMask.includes('teaching') && authorized.some(r => r.type === 'learner.misconception' ||
+            (r.type === 'companion.mistakeCrystal' && asRec(r.data).conceptId) || asRec(r.data).kind === 'misconception')) {
+          const { items } = await readMisconceptions(tx,
+            f => !companion || (permitsRecallFact(f) && (!companion.maySend || companion.maySend(f))),
+            undefined, { check: async f => input.recipientCheck(f) });
+          for (const { fact, value, sources } of items) candidates.push({
+            blockId: 'B6', provenance: 'system_inferred', conclusionTier: 'inductive', priority: 32,
+            factId: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, factType: fact.type, mode: 'following',
+            text: value.rule, sourceLabel: '错因结晶', basis: sources.map(s => toWitness(s, 'pinned')),
+          });
+        }
         const cog = await collectCognitionB6Signals(tx, {
           effectivePurposeMask, heldFactIds, factReaders, recipientCheck: input.recipientCheck,
           ...(companion && { allowRecall: permitsRecallFact }),
@@ -681,16 +669,16 @@ export async function loadAuthoringBasis(
   tx: ReadTransaction, input: LoadAuthoringBasisInput, maySend: (fact: FactSnapshot) => boolean,
 ) {
   const anchorIds = [...new Set([...(input.conceptId ? [input.conceptId] : []), ...(input.conceptIds ?? [])])];
-  const [{ snap, snapshots }, heldFactIds, assembledContext, { crystals }, craft] = await Promise.all([
+  const [{ snap, snapshots }, heldFactIds, assembledContext, { items: crystals }, craft] = await Promise.all([
     loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'teaching', maySend }),
     listMemoryHolds(tx),
     assembleTeachingContext(tx, input.surface ?? 'copilot', maySend, { ...(input.topic ? { query: input.topic } : {}), anchorIds }),
-    readMistakeCrystals(tx, maySend, input.conceptIds),
+    readMisconceptions(tx, maySend, anchorIds),
     input.includeCraftPlaybooks
       ? collectCraftPlaybookSignals(tx, 'teaching', maySend, anchorIds) : Promise.resolve({ playbooks: [], facts: [] }),
   ]);
   const context = buildAuthoringBasis({
-    ...input, snap, heldFactIds, mistakeCrystals: mistakeCrystalBasisInputs(crystals, heldFactIds),
+    ...input, snap, heldFactIds, misconceptions: crystals,
     assembledContext,
   });
   const witnessIds = new Set(context.witnessFactIds);
@@ -726,7 +714,10 @@ export async function loadAuthoringBasis(
     }
   }
   const basis = new Map(snapshots);
-  for (const { fact } of crystals) if (basis.has(fact.ref.id) || witnessIds.has(fact.ref.id)) basis.set(fact.ref.id, fact);
+  for (const { fact, sources } of crystals) {
+    if (!witnessIds.has(fact.ref.id)) continue;
+    for (const source of [fact, ...sources]) basis.set(source.ref.id, source);
+  }
   for (const fact of craft.facts) basis.set(fact.ref.id, fact);
   return {
     context: candidateQuestions.length ? { ...context, candidateQuestions, witnessFactIds: [...witnessIds] } : context,
@@ -1023,7 +1014,7 @@ const defaultTokenizer: FirstTurnJitTokenizer = {
   countTextTokens: t => boundTokens(t) + 4,
   countInputTokens: f => f.reduce((s, m) => s + boundTokens(m.content) + 12, 8),
 };
-const jitCandidateTypes = ['companion.mistakeCrystal', 'learner.playbook', 'companion.claim', 'learner.preference'] as const;
+const jitCandidateTypes = ['learner.playbook', 'companion.claim', 'learner.preference'] as const;
 export function studioJitCounter(counters: readonly StudioJitCounter[], settings: RouteSettings) {
   const endpoint = providerEndpoint(settings);
   return counters.length
@@ -1137,17 +1128,24 @@ async function firstTurnSlots(
       continue;
     }
     if (row.type === 'companion.claim' && (data.authority !== 'directive' || data.valid_until != null)) continue;
-    const slot = block === 'B0' ? 'refusal' : block === 'B6' ? 'misconception'
-      : row.type === 'learner.preference' ? 'prefRule' : 'claimRule';
-    const raw = slot === 'misconception' ? data.rule : data.text;
-    if (captured[slot] || typeof raw !== 'string' || !raw.trim() || (slot === 'misconception' && !permitsRecallFact(fact))) continue;
+    const slot = block === 'B0' ? 'refusal' : row.type === 'learner.preference' ? 'prefRule' : 'claimRule';
+    const raw = data.text;
+    if (captured[slot] || typeof raw !== 'string' || !raw.trim()) continue;
     const support = MEMORY_TYPES.has(row.type) ? await memoryBasis(
-      tx, fact, input, nowMs, [teachingPurpose], held, snapshotFactReaders(tx), slot === 'misconception' ? permitsRecallFact : undefined,
+      tx, fact, input, nowMs, [teachingPurpose], held, snapshotFactReaders(tx),
     ) : [];
     if (!support) continue;
     extraBasis.push(...support, toWitness(fact, 'following'));
-    const text = slot === 'misconception' ? cleanRecallExcerpt(raw) : raw;
-    captured[slot] = { ref: row.id, rev: fact.ref.rev, text: textSlice(text, 0, textLimits[slot]).content };
+    captured[slot] = { ref: row.id, rev: fact.ref.rev, text: textSlice(raw, 0, textLimits[slot]).content };
+  }
+  if (turnTick !== undefined) {
+    const { items } = await readMisconceptions(tx, f => permitsRecallFact(f) && maySend(f), undefined, { before: turnTick });
+    const hit = items.find(m => concepts.has(m.value.conceptId)) ?? items[0];
+    if (hit) {
+      extraBasis.push(...hit.sources.map(s => toWitness(s, 'pinned')), toWitness(hit.fact, 'following'));
+      const text = textSlice(cleanRecallExcerpt(hit.value.rule), 0, textLimits.misconception).content;
+      captured.misconception = { ref: hit.fact.ref.id, rev: hit.fact.ref.rev, text };
+    }
   }
   const { misconception, refusal, prefRule, claimRule } = captured;
   const selected = pickPlaybookRecall(playbookCandidates);

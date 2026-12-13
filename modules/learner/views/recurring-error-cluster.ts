@@ -149,10 +149,15 @@ Promise<RecurringErrorCluster | null> {
 
   async function misconceptionKeys(row: RecurringErrorEvidence) {
     return (await Promise.all((row.misconceptions ?? []).map(async ({ ref, stage, basis }) => {
-      if (ref.type !== 'companion.memoryAssertion' || ref.mode !== 'following' ||
+      if (!['companion.memoryAssertion', 'learner.misconception', 'companion.mistakeCrystal'].includes(ref.type) ||
+          ref.mode !== 'following' ||
           (stage !== 'supported' && stage !== 'relapsed') || !basis.length) return;
       const [hypothesis, current] = await Promise.all([reopen(ref), canOpen(basis)]);
-      return current && hypothesisMatches(hypothesis, row, basis) ? witnessKey(ref) : undefined;
+      if (!current || !hypothesis) return;
+      if (ref.type === 'companion.memoryAssertion') return hypothesisMatches(hypothesis, row, basis) ? witnessKey(ref) : undefined;
+      if (row.event.claim_ids.includes(ref.id) && basis.some(b => b.id === row.submission.id && b.rev === row.submission.rev))
+        return witnessKey(ref);
+      return undefined;
     }))).filter(key => key !== undefined);
   }
 

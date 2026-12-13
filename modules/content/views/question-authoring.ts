@@ -217,7 +217,6 @@ export type AuthoredQuestionDraftInput = {
   readonly sourceIds?: readonly string[];
   readonly sourceQuestionId?: string;
   readonly errorStage?: string;
-  readonly mistakeReason?: string;
   readonly variantRationale?: string;
   readonly variant?: {
     readonly familyId?: string;
@@ -290,7 +289,7 @@ function authoredVariant(draft: AuthoredQuestionDraftInput, sourceQuestionId: Fa
     return value?.map(item => item.trim()) ?? [fallback];
   };
   const preserved = conditions(input?.preserved, '核心考查目标与解题模型');
-  const changed = conditions(input?.changed, draft.variantRationale?.trim() || draft.mistakeReason?.trim() || '题面条件与具体情境');
+  const changed = conditions(input?.changed, draft.variantRationale?.trim() || '题面条件与具体情境');
   if (preserved.some(item => changed.includes(item))) invalid('variant', '保留条件与改变条件不能重叠。');
   const relation = input?.relation ?? (changed.length === 1 ? 'single_condition' : 'representation_transfer');
   const spoilsNext = input?.spoilsNext ?? 'unknown';
@@ -591,7 +590,7 @@ export async function buildAuthoredQuestionDrafts(input: {
     questions.push({ id, prompt, draftIndex: item.draftIndex, ...compact({ difficulty: draft.difficulty || undefined }) });
     const addWitnessEdge = async (kind: string, name: string, to: Witness, extra?: JsonObject) => {
       const targetKind = authoringEndpointKind(to) ?? invalid('witnesses', '知识边端点体裁无效。');
-      const scope = safeSlice(draft.variantRationale ?? draft.mistakeReason ?? draft.explanation ?? item.prompt, 1000);
+      const scope = safeSlice(draft.variantRationale ?? draft.explanation ?? item.prompt, 1000);
       edges.push({ name, value: await relation(kind, targetKind, authoringSourceUse(to), scope, extra) });
     };
     for (const concept of concepts) await addWitnessEdge('targets_concept', `concept-${concept.id}`, concept);
