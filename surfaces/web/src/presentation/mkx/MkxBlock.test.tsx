@@ -283,12 +283,13 @@ describe('MAN-256 原生 mkx', () => {
     const group = [
       '<Group translate={[1,2]} rotate={x}><Rect width={x} height={y} rx={2} fill="accent"/>',
       '<Ellipse cx={x} cy={y} rx={3} ry={4}/><Polygon points={[[0,0],[10,10],[0,20]]}/>',
-      '<Arc cx={20} cy={30} r={8} start={0} end={270}/><Line x1={x} y2={y} stroke="var(--primary)"/>',
+      '<Arc cx={20} cy={30} r={8} start={0} end={270}/><Line x1={x} y2={y} stroke="primary"/>',
       '<Axes origin={[0,50]} xStep={10} xLabel="时间"/><Curve expr={1/x} from={-1} to={1} samples={4}/>',
       '<Label sym="F" text="F={F}" anchor="middle"/></Group>',
     ].join('');
     await diagram(stage(group) + stage('<Arrow x2={30} y2={40}/>'));
     expect(find('rect').getAttribute('width')).toBe('10');
+    expect(find('line[x1="10"]').getAttribute('stroke')).toBe('var(--primary)');
     expect(find('rect').getAttribute('fill')).toMatch(/^var\(--/);
     expect(find('ellipse').getAttribute('cy')).toBe('20');
     expect(find('polygon').getAttribute('points')).toBe('0 0 10 10 0 20');
@@ -346,7 +347,7 @@ describe('MAN-256 原生 mkx', () => {
     mounted = await mountComponent(<MkxBlock source={formula} visualMode="simple" fallback="力的大小" />);
     expect(contents()).toBe('力的大小');
     for (const source of ['', '<Sta', '<State name="x"/>', '<script/>', '<PredictGate>答案</PredictGate>',
-      '<Stage><Line stroke="url(//bad)"/></Stage>', '<Slider/>'.repeat(4)]) {
+      '<Stage><Line stroke="url(//bad)"/></Stage>', '<Stage><Line stroke="var(--primary)"/></Stage>', '<Slider/>'.repeat(4)]) {
       await mounted.rerender(<MkxBlock source={source} streaming fallback="图示" />);
       expect(contents()).toBe('图示');
     }

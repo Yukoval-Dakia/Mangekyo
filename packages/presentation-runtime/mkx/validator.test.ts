@@ -54,7 +54,7 @@ describe('mkx vocabulary and pedagogy', () => {
       for (const value of ['""', '"bad key"', '"__proto__"', '"prototype"', '"constructor"', '{x}', '"https:evil"']) {
         const id = key === 'id' ? '' : ' id="L2"';
         expect(validateMkxSource(`<${tag}${id} ${key}=${value}/>`)).toEqual({
-          ok: false, error: `Invalid mkx attribute: <${tag} ${key}>`,
+          ok: false, error: `Invalid mkx attribute value: <${tag} ${key}>`,
         });
       }
     }
@@ -129,9 +129,44 @@ describe('resource and Sim guardrails', () => {
     });
   }
 
+  it.each(['#3b82f6', 'blue', 'var(--primary)'])('MAN-325 diagnoses invalid paint %s', value => {
+    for (const key of ['stroke', 'fill']) {
+      const result = validateMkxSource(`<Stage><Line ${key}="${value}"/></Stage>`);
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.error).toContain(`Invalid mkx attribute value: <Line ${key}> "${value}"`);
+      expect(result.error).toContain('primary | accent | warn | positive | negative | muted | currentColor | none');
+      for (const hint of ['#mk-...', 'url(#mk-...)', 'hex', 'CSS', 'var(--...)']) expect(result.error).toContain(hint);
+    }
+  });
+
+  it('MAN-325 accepts semantic paint and local paint references', () => {
+    const colors = ['primary', 'accent', 'warn', 'positive', 'negative', 'muted', 'currentColor', 'none', '#mk-grad', 'url(#mk-grad)'];
+    for (const color of colors) {
+      expect(valid(`<Line stroke="${color}"/>`)).toBe(true);
+    }
+  });
+
+  it('MAN-325 distinguishes unknown attributes from invalid enum values', () => {
+    expect(validateMkxSource('<Line color="primary"/>')).toEqual({
+      ok: false, error: 'Unsupported mkx attribute: <Line color>',
+    });
+    for (const [key, allowed] of [
+      ['tone', 'primary | accent | warn | positive | negative | muted'], ['surface', 'flat | low | card | stage'],
+      ['ratio', '1:1 | 3:2 | 2:1 | 1:2'], ['gap', 'xs | sm | md | lg'], ['pad', 'xs | sm | md | lg'],
+    ] as const) {
+      const result = validateMkxSource(`<Split ${key}="bad"/>`);
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining(`attribute value: <Split ${key}> "bad"`) });
+      if (!result.ok) expect(result.error).toContain(allowed);
+    }
+    const role = validateMkxSource('<SymbolRole sym="v" tone="muted"/>');
+    expect(role).toMatchObject({ ok: false, error: expect.stringContaining('primary | accent | warn') });
+    if (!role.ok) expect(role.error).not.toContain('positive');
+  });
+
   it('checks the entire paint value and denies URL tricks in other attributes', () => {
-    expect(valid('<Rect fill="url(#mk-gradient)" stroke="var(--mk-ink)"/>')).toBe(true);
-    expect(valid('<Line markerEnd="url(var(--arrow))"/>')).toBe(true);
+    expect(valid('<Rect fill="url(#mk-gradient)" stroke="var(--mk-ink)"/>')).toBe(false);
+    expect(valid('<Line markerEnd="url(var(--arrow))"/>')).toBe(false);
     for (const value of ['url(#x)', 'URL( //evil )', 'url(#mk-x) url(data:x)', 'url(https://evil)', 'url( javascript:x )']) {
       expect(valid('<Path stroke="' + value + '"/>')).toBe(false);
       expect(valid('<Label text="' + value + '"/>')).toBe(false);

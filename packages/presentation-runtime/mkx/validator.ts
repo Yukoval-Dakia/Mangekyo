@@ -63,7 +63,9 @@ const common = new Set(['id', 'label', 'title', 'sym', 'visible']);
 const links = new Set(['href', 'xlink:href', 'src']);
 const svg = new Set(['stroke', 'fill', 'strokeWidth', 'opacity', 'dash', 'markerEnd', 'markerStart', 'clipPath']);
 const paint = new Set(['stroke', 'fill', 'markerEnd', 'markerStart', 'clipPath']);
-const local = /^(?:#mk-[\w.:-]+|var\(--[\w-]+\))$/;
+const paintTokens = [...MKX_TOKENS.tone, 'currentColor', 'none'];
+const localRef = /^#mk-[\w.:-]+$/;
+const linkVariable = /^var\(--[\w-]+\)$/;
 const url = /^url\(\s*(["']?)(\S+?)\1\s*\)$/i;
 const unsafe = /(?:https?|javascript|vbscript|data|file|ftp|blob)\s*:|^\s*\/\/|@calc_|assessment[_-]?contract/i;
 
@@ -129,28 +131,44 @@ function safeList(value: string): boolean {
   }
 }
 
-function validAttribute(tag: string, key: string, attr: MkxAttribute): boolean {
+function attributeError(tag: string, key: string, attr: MkxAttribute): string | undefined {
+  const unsupported = `Unsupported mkx attribute: <${tag} ${key}>`;
+  const invalid = `Invalid mkx attribute value: <${tag} ${key}>`;
   const literal = typeof attr === 'string';
+  const received = () => JSON.stringify(typeof attr === 'object' ? `{${attr.expr}}` : attr).slice(0, 100);
+  const expected = (tokens: readonly string[]) => `${invalid} ${received()}，请用引号填写下列值之一：${tokens.join(' | ')}。`;
   if (tag === 'SymbolRole') {
-    return key === 'sym' ? literal && validKey(attr) && !unsafe.test(attr) : key === 'tone' && isSymRoleTone(attr);
+    if (key === 'tone') return isSymRoleTone(attr) ? undefined : expected(MKX_TOKENS.tone.filter(isSymRoleTone));
+    if (key !== 'sym') return unsupported;
+    return literal && validKey(attr) && !unsafe.test(attr) ? undefined : invalid;
   }
-  if (key === 'measure') return tag === 'Stack' && (attr === 'text' || attr === 'wide');
-  if (key === 'mode') {
-    if (tag === 'Drag') return attr === 'angle' || attr === 'onPath';
-    return tag === 'Compare' && (attr === 'columns' || attr === 'rows');
+  if (key === 'measure' && tag === 'Stack') return attr === 'text' || attr === 'wide' ? undefined : expected(['text', 'wide']);
+  if (key === 'mode' && (tag === 'Drag' || tag === 'Compare')) {
+    const modes = tag === 'Drag' ? ['angle', 'onPath'] : ['columns', 'rows'];
+    return literal && modes.includes(attr) ? undefined : expected(modes);
   }
-  if (key === 'compact') return tag === 'Metric' && attr === true;
+  if (key === 'compact' && tag === 'Metric') return attr === true ? undefined : invalid;
   if (tag === 'Sym' || tag === 'SymVal') {
-    if (key === 'id' || key === 'sym') return literal && validKey(attr) && !unsafe.test(attr);
-    if (links.has(key)) return false;
+    if (key === 'id' || key === 'sym') return literal && validKey(attr) && !unsafe.test(attr) ? undefined : invalid;
+    if (links.has(key)) return unsupported;
   }
   if (Object.hasOwn(MKX_TOKENS, key)) {
     const tokens: readonly string[] = MKX_TOKENS[key as keyof typeof MKX_TOKENS];
-    return literal && tokens.includes(attr);
+    return literal && tokens.includes(attr) ? undefined : expected(tokens);
   }
-  if (links.has(key)) return literal && local.test(attr);
+  if (links.has(key)) return literal && (localRef.test(attr) || linkVariable.test(attr)) ? undefined : invalid;
   const drawing = Object.hasOwn(shapes, tag) && svg.has(key);
-  if (!common.has(key) && !drawing && !attributes[tag]?.includes(key)) return false;
+  if (!common.has(key) && !drawing && !attributes[tag]?.includes(key)) return unsupported;
+  if (paint.has(key)) {
+    if (literal && !unsafe.test(attr) && (paintTokens.includes(attr) || localRef.test(url.exec(attr)?.[2] ?? attr))) return;
+    return `${invalid} ${received()}，只允许 ${paintTokens.join(' | ')} 或本地引用 #mk-...、url(#mk-...)。`
+      + '禁止 hex 色值、CSS 色名和 var(--...)。';
+  }
+  return validValue(tag, key, attr) ? undefined : invalid;
+}
+
+function validValue(tag: string, key: string, attr: MkxAttribute): boolean {
+  const literal = typeof attr === 'string';
   if (key === 'target' || key === 'state') {
     return literal && !unsafe.test(attr) && attr.split(/[,\s]+/).every(validKey);
   }
@@ -158,10 +176,6 @@ function validAttribute(tag: string, key: string, attr: MkxAttribute): boolean {
   if (attr === true) return ['skippable', 'controls', 'display', 'open', 'wrap', 'checked', 'visible'].includes(key);
   const value = literal ? attr : attr.expr;
   if (unsafe.test(value)) return false;
-  if (paint.has(key)) {
-    const ref = url.exec(value)?.[2] ?? value;
-    return literal && (['none', 'currentColor', ...MKX_TOKENS.tone].includes(value) || local.test(ref));
-  }
   if (/url\s*\(/i.test(value)) return false;
   if (tag === 'Preset' && (key === 'set' || key === 'values') && !literal) return !!parseMkxPreset(value);
   if (key === 'syms') return !!parseMkxSyms(value);
@@ -205,7 +219,9 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
     if (!Object.hasOwn(attributes, tag) && !(capture && isCaptureTag(tag))) return `Unsupported mkx element: <${tag}>`;
     if (capture && tag === 'PredictGate') return 'PredictGate is presentation-only';
     if (attrs.measure !== undefined && !roots.has(node)) return 'measure requires a root Stack';
-    if (tag === 'SymbolRole' && (!node.selfClosing || node.children.length || !attrs.sym || !attrs.tone)) {
+    if (tag === 'SymbolRole' && (
+      !node.selfClosing || node.children.length || attrs.sym === undefined || attrs.tone === undefined
+    )) {
       return 'SymbolRole requires a self-closing declaration with sym and tone';
     }
     if (tag === 'Compare' && node.closed) {
@@ -214,7 +230,7 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
       const peer = (n: MkxNode) => n.kind === 'element' && ((capture && isCaptureTag(n.tag)) || isMkxRoot(n));
       if (pairs.length + children.length !== 2 || !children.every(peer)) return 'Compare requires two peers';
     }
-    if ((tag === 'Sym' || tag === 'SymVal') && attrs.id === undefined) return `Invalid mkx attribute: <${tag} id>`;
+    if ((tag === 'Sym' || tag === 'SymVal') && attrs.id === undefined) return `Missing mkx attribute: <${tag} id>`;
     if (tag === 'Slider' && !(capture && attrs.bindSlot) && ++sliders > MKX_MAX_SLIDERS) return 'Too many sliders';
     if (tag === 'PredictGate') {
       const flag = attrs.skippable;
@@ -235,7 +251,8 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
         continue;
       }
       if (capture && validCaptureAttribute(tag, key, attr)) continue;
-      if (!validAttribute(tag, key, attr)) return `Invalid mkx attribute: <${tag} ${key}>`;
+      const error = attributeError(tag, key, attr);
+      if (error) return error;
     }
     return;
   }

@@ -56,6 +56,9 @@ it('uses the same native diagram guide for chapter and assist', () => {
     for (const word of ['GenUI 4.0', 'mkx', 'fallback', '16 KiB', '3 个 <Slider>', '<Drag', '<Sim', 'onStep', '判分']) {
       expect(prompt[0]?.content).toContain(word);
     }
+    expect(prompt[0]?.content).toContain('primary | accent | warn | positive | negative | muted | currentColor | none');
+    expect(prompt[0]?.content).toContain('url(#mk-...)');
+    expect(prompt[0]?.content).toContain('var(--...)');
     expect(prompt[0]?.content).toContain('<PredictGate> 仅用于 mkx.source，严禁写入纯文本 section.body');
   }
 });
@@ -232,7 +235,8 @@ it('preserves the substantive section if a broken lab has no safe fallback, with
 it.each([
   ['<Bad/>', 'Unsupported mkx element: <Bad>'],
   ['<Stack><Slider bind="r"/></Stack>', '<Slider bind="r"> 请补全中文 label'],
-  ['<Circle radius="3"/>', 'Invalid mkx attribute: <Circle radius>'],
+  ['<Circle radius="3"/>', 'Unsupported mkx attribute: <Circle radius>'],
+  ['<Stage><Line stroke="#3b82f6"/></Stage>', 'primary | accent | warn | positive | negative | muted | currentColor | none'],
 ] as const)('MAN-305 sends %s diagnostics to one repair round in both skills', async (source, reason) => {
   for (const full of [true, false]) {
     const prompts: string[] = [];
@@ -278,7 +282,9 @@ it('MAN-305 never emits a lab with only instructions, even after a failed repair
     attempts++;
     return { model: provider.model, content: JSON.stringify(chapter({ body })) };
   };
-  await expect(authorTextbookWithModel(input.context, { provider, transport })).rejects.toThrow('围栏未闭合');
+  await expect(authorTextbookWithModel(input.context, { provider, transport })).rejects.toMatchObject({
+    message: '这一章没能生成，请稍后重试。', cause: expect.objectContaining({ message: expect.stringContaining('围栏未闭合') }),
+  });
   expect(attempts).toBe(2);
 });
 
@@ -291,3 +297,56 @@ it('MAN-305 strips gated answers and stray tags only from prose', () => {
   const text = '<Sym id="v">速度</Sym>变化。';
   expect(parse({ kind: 'explanation', body: instruction + gate + text })?.body).toBe(instruction + text);
 });
+
+const brokenLine = '<Stage><Line stroke="blue"/></Stage>';
+const brokenLab = { ...lab, mkx: { source: brokenLine, fallback } };
+
+it('MAN-325 requests a precise repair first, then preserves the fallback and surrounding sections in order', async () => {
+  const prompts: string[] = [];
+  const validLab = { ...lab, heading: '相对速度', mkx: { source: native, fallback } };
+  const draft = { ...chapter({}), sections: [overview, { ...brokenLab, body: instruction }, validLab, pitfall] };
+  const transport = async (_endpoint: string, payload: string) => {
+    prompts.push(JSON.parse(payload).messages.at(-1).content);
+    return { model: provider.model, content: JSON.stringify(draft) };
+  };
+  const result = await authorTextbookWithModel(input.context, { provider, transport });
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1]).toContain('<Line stroke> "blue"');
+  expect(prompts[1]).toContain('primary | accent | warn | positive | negative | muted | currentColor | none');
+  expect(prompts[1]).toContain('url(#mk-...)');
+  expect(result.draft.sections).toEqual([
+    overview, { heading: lab.heading, kind: 'explanation', body: fallback }, validLab, { ...pitfall, body: '' },
+  ]);
+});
+
+it.each([
+  [overview, { ...lab, mkx: { source: brokenLine } }, pitfall],
+  [overview, { ...lab, mkx: { source: brokenLine, fallback: '答案：5' } }, pitfall],
+  [brokenLab, brokenLab],
+  [brokenLab],
+  [overview, brokenLab, { ...pitfall, body: '当堂检查' }],
+  [overview, { ...brokenLab, heading: '当堂检查' }],
+  [overview, { ...lab, mkx: { source: brokenLine + '<Card>当堂检查</Card>', fallback } }],
+  [overview, brokenLab, { ...lab, mkx: { source: brokenLine } }],
+].map(sections => ({ sections })))('MAN-325 refuses unsafe, incomplete or entirely degraded drafts (%#)', async ({ sections }) => {
+  const content = JSON.stringify({ ...chapter({}), sections });
+  const transport = async () => ({ model: provider.model, content });
+  await expect(authorTextbookWithModel(input.context, { provider, transport })).rejects.toMatchObject({
+    status: 502, code: 'model_failed', message: '这一章没能生成，请稍后重试。', cause: expect.any(Error),
+  });
+});
+
+it.each(['not JSON', JSON.stringify({ mkx: { source: brokenLine }, sections: [overview, lab] })])(
+  'MAN-325 keeps parser and diagram diagnostics internal for both skills (%#)', async content => {
+    const transport = async () => ({ model: provider.model, content });
+    for (const call of [
+      () => authorTextbookWithModel(input.context, { provider, transport }),
+      () => assistTextbookBlockWithModel(assist, { provider, transport }),
+    ]) {
+      await expect(call()).rejects.toMatchObject({
+        message: expect.stringMatching(/^[\p{Script=Han}，。]+$/u),
+        cause: expect.objectContaining({ message: expect.stringMatching(/JSON|mkx/) }),
+      });
+    }
+  },
+);

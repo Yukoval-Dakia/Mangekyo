@@ -1,8 +1,11 @@
 import { teachingSkillSections } from '../skill-content.ts';
 import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
-import { cleanText, isRecord, PromptComposer, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import {
-  isMkxRoot, mkxSummary, stripInline, splitMkxSegments, stripMkxToFallback, validateMkxSource, type MkxNode, type MkxSegment,
+  AgentError, cleanText, isRecord, PromptComposer, whitelistedIds, type StructuredSkillSpec,
+} from '@mangekyo/executor-agent-platform';
+import {
+  isMkxRoot, mkxSummary, parseMkx, stripInline, splitMkxSegments, stripMkxToFallback, validateMkxDocument,
+  type MkxNode, type MkxSegment,
 } from '@mangekyo/presentation-runtime/mkx';
 import { isSpoilerMarkup, type AssembledLearnerContext } from '@mangekyo/kernel';
 import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
@@ -120,17 +123,18 @@ function editorialError(...values: (string | undefined)[]) {
   return undefined;
 }
 
-function diagramTextError(nodes: readonly MkxNode[]): string | undefined {
+function diagramTextError(nodes: readonly MkxNode[], checkSliders = true): string | undefined {
   for (const node of nodes) {
     if (node.kind === 'expr') continue;
-    if (node.kind === 'element' && node.tag === 'Slider') {
+    if (checkSliders && node.kind === 'element' && node.tag === 'Slider') {
       const label = node.attrs.label ?? node.attrs.title;
       if (typeof label !== 'string' || !/\p{Script=Han}/u.test(label)) {
         return `<Slider bind="${node.attrs.bind ?? ''}"> 请补全中文 label，写明所调的量，有单位时用 unit 标明。`;
       }
     }
     const error = node.kind === 'text' ? editorialError(node.text)
-      : editorialError(...Object.values(node.attrs).filter(value => typeof value === 'string')) ?? diagramTextError(node.children);
+      : editorialError(...Object.values(node.attrs).filter(value => typeof value === 'string'))
+        ?? diagramTextError(node.children, checkSliders);
     if (error) return error;
   }
   return undefined;
@@ -138,7 +142,7 @@ function diagramTextError(nodes: readonly MkxNode[]): string | undefined {
 
 function readDiagram(
   raw: Record<string, unknown>, embedded?: Extract<MkxSegment, { kind: 'mkx' }>,
-): { mkx?: TextbookDiagram; fallback?: string; error?: string; editorial?: string } {
+): { mkx?: TextbookDiagram; fallback?: string; error?: string; editorial?: string; invalidDiagram?: boolean } {
   if (!embedded && raw.mkx === undefined && raw.source === undefined) return { error: '缺少 mkx 或有效的 interaction' };
   const data = isRecord(raw.mkx) ? raw.mkx : raw;
   const value = typeof raw.mkx === 'string' ? raw.mkx : data.source;
@@ -154,8 +158,13 @@ function readDiagram(
   if (fence?.closed === false) return fail('mkx 围栏未闭合');
   if (source.includes('```')) return fail('mkx.source 只能包含单个图解的源码');
   if (!source.isWellFormed() || source.includes('\0')) return fail('mkx.source 含非法字符');
-  const result = validateMkxSource(source);
-  if (!result.ok) return fail(result.error);
+  const doc = parseMkx(source);
+  const result = validateMkxDocument(doc, source);
+  if (!result.ok) {
+    const editorial = diagramTextError(doc.children, false);
+    if (editorial) return { editorial };
+    return { ...fail(result.error), invalidDiagram: true };
+  }
   if (!result.doc.children.some(isMkxRoot)) return fail('mkx.source 缺少可渲染的图解元素');
   if (isSpoilerMarkup(source) || isSpoilerMarkup(stripInline(source, true))) return fail('mkx.source 含剧透标记');
   if (!fallback) return fail('缺少安全的纯文本 fallback');
@@ -222,6 +231,7 @@ function pitfallFields(item: Record<string, unknown>, cellMax: number) {
 function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>, opts: SectionLimits) {
   if (!Array.isArray(rawSections)) return null;
   const errors: string[] = [];
+  const degraded: string[] = [];
   const sections: AuthoredTextbookSection[] = [];
   for (const item of rawSections) {
     if (!isRecord(item) || sections.length >= 64) continue;
@@ -236,7 +246,7 @@ function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>
     const text = fenced ? parts.map(part => part.kind === 'text' ? part.text : '').join(' ') : prose;
     let body = cleanText(stripPredictionGates(text), 8_000);
     const embedded = item.mkx === undefined && item.source === undefined ? fenced : undefined;
-    const { mkx, fallback, error, editorial } = readDiagram(item, embedded);
+    const { mkx, fallback, error, editorial, invalidDiagram } = readDiagram(item, embedded);
     const interaction = !mkx && item.interaction !== undefined ? validateInteraction(item.interaction) : undefined;
     const pitfall = kind === 'pitfall' ? pitfallFields(item, opts.cellMax) : undefined;
     const bullets = pitfall?.bullets ?? cleanList(item.bullets, opts.cellMax, 12);
@@ -260,7 +270,9 @@ function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>
       continue;
     }
     if (kind === 'interactive' && !mkx && !interaction) {
-      errors.push(`「${heading}」mkx 校验失败：${error}`);
+      const diagnostic = `「${heading}」mkx 校验失败：${error}`;
+      if (invalidDiagram && fallback) degraded.push(diagnostic);
+      else errors.push(diagnostic);
       if (fallback) sections.push({ heading, kind: 'explanation', body: fallback });
       continue;
     }
@@ -280,16 +292,19 @@ function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>
       ...(interaction ? { interaction } : {}), ...(sourceIds.length ? { sourceIds } : {}),
     });
   }
-  return { sections, errors };
+  return { sections, errors, degraded };
 }
 
-function sanitizeDraft(raw: Record<string, unknown>, context: ConceptAuthoringContext, mode: TextbookAuthorMode): AuthoredTextbookDraft {
+function sanitizeDraft(
+  raw: Record<string, unknown>, context: ConceptAuthoringContext, mode: TextbookAuthorMode, repaired: boolean,
+): AuthoredTextbookDraft {
   const allowed = new Set([
     ...(context.sourceSnippets?.map(s => s.id) ?? []), ...(context.concept ? [context.concept.id] : []), ...(context.witnessFactIds ?? []),
   ]);
   const parsed = parseSections(raw.sections, allowed, { minBody: 8, cellMax: 500, sourceMax: 16, includeLatex: true });
   if (!parsed) throw new AuthoringError('model_failed', '这次没能生成教材章节，请重试。');
-  const { sections, errors } = parsed;
+  const { sections, errors, degraded } = parsed;
+  if (!repaired || degraded.length === sections.length) errors.push(...degraded);
   const title = cleanText(raw.title, 240);
   const summary = cleanText(raw.summary, 600);
   const issue = editorialError(title, summary);
@@ -297,6 +312,7 @@ function sanitizeDraft(raw: Record<string, unknown>, context: ConceptAuthoringCo
   if (errors.length) throw new AuthoringError('model_failed', errors.join('\n'));
   if (!title || !summary || sections.length < 2)
     throw new AuthoringError('model_failed', '教材内容还不完整，请重新生成。');
+  if (degraded.length) console.warn('[textbook-author] 已保留图解说明', degraded);
   const tags = [...new Set(cleanList(raw.tags, 40, 24))].slice(0, 12);
   return { mode, title, summary, tags, sections, sourceIds: whitelistedIds(raw.sourceIds, allowed, 16) };
 }
@@ -315,19 +331,37 @@ export const TextbookAuthorSkill: StructuredSkillSpec<
     const user = `请围绕「${context.topic.trim()}」生成${mode === 'full' ? '完整教材' : '考前速查页'}。上下文：\n${JSON.stringify(serializable)}`;
     return buildLayeredMessages(sysPrompt(mode), assembledContext, user);
   },
-  parse: (extracted, _raw, { context, mode }) => sanitizeDraft(extracted, context, mode),
+  parse: (extracted, _raw, { context, mode }, phase) => sanitizeDraft(extracted, context, mode, phase === 'repair'),
   repairPrompt: (_raw, reason) => [
     `教材校验失败：${reason}`,
     '修正出错的章节，保留其余内容。每个 interactive 节必须有有效的 mkx（含 source 和纯文本 fallback）或 interaction。',
     '只返回完整教材 JSON，不要添加围栏或解释。',
   ].join('\n'),
 };
+
+export function textbookFailureMessage(action: 'generate' | 'assist', code?: string) {
+  if (code === 'model_unavailable') return '教材助手暂时不可用，请检查模型设置后重试。';
+  if (code === 'timeout') return '教材助手响应超时，请稍后重试。';
+  return action === 'generate' ? '这一章没能生成，请稍后重试。' : '这次没能写好这一段，请稍后重试。';
+}
+
+function textbookFailure(action: 'generate' | 'assist', cause: unknown): never {
+  const code = cause instanceof AuthoringError ? cause.code : 'model_failed';
+  const timeout = cause instanceof Error && cause.cause instanceof AgentError && cause.cause.code === 'timeout';
+  const message = textbookFailureMessage(action, timeout ? 'timeout' : code);
+  if (cause instanceof AuthoringError && (!cause.cause || (cause.cause instanceof AgentError && !cause.cause.cause))) {
+    console.warn('[textbook]', action, cause.message);
+  }
+  throw new AuthoringError(code, message, { cause });
+}
+
 export async function authorTextbookWithModel(
   context: ConceptAuthoringContext, options: TextbookAuthorOptions = {},
 ): Promise<TextbookAuthorResult> {
   if (!context.topic?.trim()) throw new AuthoringError('invalid_input', '教材生成需要非空主题。');
   const mode = options.mode ?? (context.mode === 'cheatsheet' ? 'cheatsheet' : 'full');
-  const { output: draft, usage } = await runAuthoringSkill(TextbookAuthorSkill, { context, mode }, options);
+  const { output: draft, usage } = await runAuthoringSkill(TextbookAuthorSkill, { context, mode }, options)
+    .catch(error => textbookFailure('generate', error));
   return { draft, usage };
 }
 const ASSIST_PROMPTS: Record<TextbookAssistAction, string> = {
@@ -382,6 +416,7 @@ export async function assistTextbookBlockWithModel(
   input: TextbookAssistInput, options: BackgroundSkillOptions = {},
 ): Promise<TextbookAssistOutput> {
   if (!input.targetText?.trim()) throw new AuthoringError('invalid_input', '共创助手需要非空目标段落。');
-  const { output: body, usage } = await runAuthoringSkill(TextbookAssistSkill, input, options);
+  const { output: body, usage } = await runAuthoringSkill(TextbookAssistSkill, input, options)
+    .catch(error => textbookFailure('assist', error));
   return { body, usage };
 }
