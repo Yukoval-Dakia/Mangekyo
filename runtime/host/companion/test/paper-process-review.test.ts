@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
 import { digest } from '../../../../executors/document-extraction/original.ts';
 import { extractIntakePaperProcess } from '../../../../executors/document-extraction/paper-process-vision.ts';
-import { createCommandReadContext, factId, type Revision } from '@mangekyo/kernel/host-api';
+import { createCommandReadContext, factId, readFactRevHistory, type Revision } from '@mangekyo/kernel/host-api';
 import type { FactWrite } from '@mangekyo/kernel';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
@@ -95,6 +95,16 @@ it('unblocks the same handwriting with an optional reading and excludes later is
     expect({ legacyForced, newForced, reduction: (legacyForced - newForced) / legacyForced }).toEqual({
       legacyForced: 5, newForced: 0, reduction: 1,
     });
+
+    const reading = recorded.pages[0]?.assessment.clarification[0];
+    if (!reading) throw new Error('缺少模糊读法');
+    await papers.recordReview({ ...current, revision: recorded.revision, review: { realExam: true, choices: { [reading.id]: 'second' } } });
+    const [saved] = await db.snapshot({ learner: studioLearner }, tx =>
+      readFactRevHistory(tx, { factIds: [current.runId], order: 'rev_desc', limit: 1 }));
+    expect(saved).toMatchObject({ sticky: true, correctsRev: recorded.revision });
+    const reloaded = (await papers.review(current)).pages[0]?.assessment;
+    expect(reloaded?.clarification).toMatchObject([{ state: 'second' }]);
+    expect(reloaded?.steps.find(s => s.id === reading.id)).toMatchObject({ text: '5', ekfWeight: 0 });
 
     const step = process.questions[0]?.steps[0];
     if (!step) throw new Error('Paper fixture has no refined steps.');

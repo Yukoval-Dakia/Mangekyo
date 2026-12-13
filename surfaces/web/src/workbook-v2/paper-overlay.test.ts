@@ -74,7 +74,7 @@ describe('PaperOverlay four-layer ink stack and stroke hotspot projection', () =
     expect(projectHotspotMarkers(sampleHotspots, { itemId: 'q2', slotId: 'answer' })).toEqual([]);
   });
 
-  it('renders M3E four-layer switcher, opacity control, pass badges, and hotspot markers', () => {
+  it('defaults to first-pass ink with a two-state correction switch and visible hotspots', () => {
     const page: PaperOverlayPage = {
       sourceId: 'SRC1',
       page: 1,
@@ -101,15 +101,14 @@ describe('PaperOverlay four-layer ink stack and stroke hotspot projection', () =
       image: () => '/api/capture/papers/ISS1/process/image?sourceId=SRC1&page=1',
       selectReading: () => {},
     }));
-    expect(html).toContain('四层墨水回看切换条');
-    expect(html).toContain('原卷底图');
-    expect(html).toContain('黑笔首做');
-    expect(html).toContain('红笔订正');
-    expect(html).toContain('红黑叠层');
-    expect(html).toContain('过程热区');
-    expect(html).toContain('墨水透明度');
+    expect(html).toContain('黑红订正对照');
+    expect(html).toContain('看首做原迹');
+    expect(html).toContain('叠看红笔订正');
+    expect(html).not.toContain('四层墨水回看切换条');
+    expect(html).not.toContain('墨水透明度');
     expect(html).toContain(sampleSlot.cleanRef!.replaceAll('&', '&amp;'));
-    expect(html).toContain(sampleSlot.compositeOverlayRef!.replaceAll('&', '&amp;'));
+    expect(html).toContain(sampleSlot.inkMaskRef.replaceAll('&', '&amp;'));
+    expect(html).not.toContain(sampleSlot.compositeOverlayRef!.replaceAll('&', '&amp;'));
     expect(html).toContain('停顿 4.2s');
     expect(html).toContain('擦除 3 次');
   });

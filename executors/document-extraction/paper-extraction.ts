@@ -1,6 +1,11 @@
 import sharp from 'sharp';
 import { readDocumentImage } from './image.ts';
 import { digest } from './original.ts';
+import { firstPassImage } from './paper-ink.ts';
+
+export async function paperFirstPass(bytes: Buffer) {
+  return (await firstPassImage(bytes))?.masked;
+}
 
 export type PixelBox = readonly [number, number, number, number];
 export type PaperOriginal = { readonly bytes: Buffer; readonly mediaType: string; readonly sha256: string };

@@ -1,6 +1,6 @@
 import type { ServerResponse } from 'node:http';
 import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
-import { resolvePaperCrop } from '@mangekyo/executor-document-extraction/paper-extraction';
+import { paperFirstPass, resolvePaperCrop } from '@mangekyo/executor-document-extraction/paper-extraction';
 import { readPdfCrop } from '@mangekyo/executor-document-extraction/pdf-return-extractor-export';
 import * as k from '@mangekyo/kernel/host-api';
 import { activityEvidenceEventRef } from '@mangekyo/module-activity/views/evidence';
@@ -602,11 +602,14 @@ async function readPaperReview({ tx, read, input }: OpenReview) {
 
 async function planPaperReviewImage(
   { read, input }: Omit<OpenReview, 'tx'>,
-  selector: { readonly sourceId: string | null; readonly stepId: string | null },
+  selector: { readonly sourceId: string | null; readonly stepId: string | null; readonly firstPass?: boolean },
 ) {
   const page = (await readPaperProcessRun(read, reviewRequestFor(input))).pages.find(entry => entry.sourceId === selector.sourceId);
   if (!page) throw new hc.RequestError(404, '这页纸卷原件暂不可读取。');
-  return { original: page.original, sourceId: page.sourceId, originalPage: 1, crop: paperReviewCrop(page.process, selector.stepId) };
+  return {
+    original: page.original, sourceId: page.sourceId, originalPage: 1,
+    crop: paperReviewCrop(page.process, selector.stepId), firstPass: selector.firstPass,
+  };
 }
 
 type ReviewImagePlan = Awaited<ReturnType<typeof planPaperReviewImage | typeof planIntakePaperReviewImage>>;
@@ -618,6 +621,10 @@ async function readPaperReviewImage(db: k.Db, plan: ReviewImagePlan) {
   const page = raster ? (await rasterizeIntakePdf(bytes, maxIntakePhotoPages))[raster.page - 1] : bytes;
   if (!page || (raster && hc.digest(page) !== raster.sha256)) throw new hc.RequestError(404, '这页纸卷图像与原件不符。');
   const mediaType = raster ? 'image/png' : original.mediaType;
+  if (!crop && plan.firstPass) {
+    const masked = await paperFirstPass(page);
+    if (masked) return { mediaType: 'image/png', bytes: masked };
+  }
   if (!crop) return { mediaType, bytes: page };
   const image = await resolvePaperCrop({ mediaType, bytes: page, sha256: raster?.sha256 ?? original.sha256 }, crop);
   if (!image) throw new hc.RequestError(404, '这处纸面裁图暂不可读取。');
@@ -653,7 +660,7 @@ async function readIntakePaperReview(tx: k.ReadTransaction, read: k.ReadContext,
 
 async function planIntakePaperReviewImage(
   read: k.ReadContext,
-  selector: { readonly materialId: string; readonly pageNumber: number; readonly stepId: string | null },
+  selector: { readonly materialId: string; readonly pageNumber: number; readonly stepId: string | null; readonly firstPass?: boolean },
 ) {
   const page = (await readCapturedRun(read, selector.materialId)).run.pages.find(entry => entry.process.page === selector.pageNumber);
   if (!page) throw new hc.RequestError(404, '这页纸卷原件暂不可读取。');
@@ -662,6 +669,7 @@ async function planIntakePaperReviewImage(
     original: page.original,
     sourceId: page.sourceId,
     originalPage: pdf ? 1 : selector.pageNumber,
+    firstPass: selector.firstPass,
     ...(pdf ? { raster: { page: page.process.page, sha256: page.process.sha256 } } : {}),
     crop: paperReviewCrop(page.process, selector.stepId),
   };
@@ -688,6 +696,7 @@ export function paperProcessReviewRoutePack(
         res,
         await papers.reviewImage(issuedReviewRequest(id!, url), {
           sourceId: url.searchParams.get('sourceId'),
+          firstPass: url.searchParams.get('layer') === 'ink',
           stepId: url.searchParams.get('stepId'),
         }),
       ),
@@ -696,7 +705,10 @@ export function paperProcessReviewRoutePack(
     postOne('/api/materials/:ulid/paper-process', (id, input) => papers.recordIntakeReview(id, input));
     raw('GET', '/api/materials/:ulid/paper-process/image', async (_req, res, [id], url) =>
       papers.intakeReviewImage(
-        { materialId: id!, pageNumber: Number(url.searchParams.get('page')), stepId: url.searchParams.get('stepId') },
+        {
+          materialId: id!, pageNumber: Number(url.searchParams.get('page')), stepId: url.searchParams.get('stepId'),
+          firstPass: url.searchParams.get('layer') === 'ink',
+        },
         image => sendReviewImage(res, image),
       ),
     );

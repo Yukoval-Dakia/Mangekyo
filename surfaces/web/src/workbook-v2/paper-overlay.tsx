@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ImgHTMLAttributes } from 'react';
 import { apiFetch, sanitizeLearnerText } from '../api';
+import { openDeskLens } from '../shell/desk-lens-events.ts';
 import { ProcessTraceAnchorPill } from '../ui/ProcessTraceAnchorPill';
 import './paper-overlay.css';
 
@@ -36,10 +37,15 @@ export type PaperOverlayPage = {
     }[];
     readonly clarification: readonly {
       readonly id: string; readonly alternatives: readonly [string, string]; readonly state: 'optional' | Choice;
+      readonly evidenceCropRef: Crop; readonly changesConclusion: boolean; readonly downstreamResolves: boolean;
+    }[];
+    readonly redCorrectionAlignment?: readonly {
+      readonly stepId: string; readonly status: 'fixed_step' | 'answer_only' | 'unverified'; readonly note: string;
     }[];
     readonly processSignals?: readonly ('hesitation_hotspot' | 'erase_rework')[];
   };
 };
+type OverlayStep = PaperOverlayPage['assessment']['steps'][number];
 
 export const INK_LAYER_OPTIONS: readonly { readonly mode: InkLayerMode; readonly label: string }[] = [
   { mode: 'clean', label: '原卷底图' },
@@ -48,6 +54,10 @@ export const INK_LAYER_OPTIONS: readonly { readonly mode: InkLayerMode; readonly
   { mode: 'overlay', label: '红黑叠层' },
   { mode: 'hotspots', label: '过程热区' },
 ];
+const REVIEW_INK_OPTIONS = [
+  { mode: 'ink', label: '看首做原迹' },
+  { mode: 'overlay', label: '叠看红笔订正' },
+] as const;
 
 export type InkStackLayer = {
   readonly key: string; readonly src: string; readonly alt: string;
@@ -111,6 +121,32 @@ function position({ bbox: [left, top, right, bottom] }: Crop, width: number, hei
   };
 }
 
+function beside({ bbox: [left, top, , bottom] }: Crop, width: number, height: number): CSSProperties {
+  const offset = (left * 100) / width;
+  const vertical = top + bottom < height ? { top: `${bottom * 100 / height}%` } : { bottom: `${100 - top * 100 / height}%` };
+  return { left: `${offset}%`, transform: `translateX(-${offset}%)`, ...vertical };
+}
+
+function firstDeviation({ steps, grader_audit, redCorrectionAlignment }: PaperOverlayPage['assessment']) {
+  const student = steps.filter(s => s.track === 'student_work' || s.track === 'execution');
+  const error = student.find(s => s.track === 'execution' || s.conceptual_cause
+    || redCorrectionAlignment?.some(item => item.stepId === s.id && item.status !== 'unverified'));
+  if (error) return error;
+  const audited = grader_audit.map(a => steps.filter(step => step.question === a.index)[a.step]);
+  return student.find(s => audited.includes(s));
+}
+
+function companionPayload(page: PaperOverlayPage, step: OverlayStep, image: (stepId?: string) => string) {
+  const crop = image(step.id);
+  const context = `原卷上下文：第 ${page.page} 页，第 ${step.question} 题`;
+  return {
+    title: `原卷第 ${page.page} 页 · 第 ${step.question} 题`, anchorText: step.text,
+    prompt: '请带我核对这一步的思路，不要直接代写完整答案。',
+    summary: crop && crop !== image() ? `${context}\n局部裁图：${crop}` : context,
+    mistakeSummary: step.conceptual_cause,
+  };
+}
+
 function formatPassTime(iso?: string) {
   const parsed = iso ? Date.parse(iso) : Number.NaN;
   return Number.isFinite(parsed)
@@ -171,24 +207,46 @@ export function PaperImage({ src, ...props }: ImgHTMLAttributes<HTMLImageElement
 }
 
 export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
-  readonly page: PaperOverlayPage; readonly image: (stepId?: string) => string;
-  readonly selectReading: (id: string, choice: Choice) => void;
+  readonly page: PaperOverlayPage; readonly image: (stepId?: string, firstPass?: boolean) => string;
+  readonly selectReading: (id: string, choice: Choice) => void | boolean | Promise<void | boolean>;
   readonly busy: boolean; readonly diagnose?: (() => void) | undefined;
 }) {
   const [audit, setAudit] = useState(false);
   const [shownStep, setShownStep] = useState<string>();
-  const [layerMode, setLayerMode] = useState<InkLayerMode>('overlay');
-  const [inkOpacity, setInkOpacity] = useState(1);
-  const [slotIndex, setSlotIndex] = useState(0);
+  const [layerMode, setLayerMode] = useState<'ink' | 'overlay'>('ink');
+  const firstDivergence = firstDeviation(page.assessment);
+  const [selectedSlot, setSlot] = useState<number>();
   const [selectedHotspotKey, setSelectedHotspotKey] = useState<string | null>(null);
-  const { steps, grader_audit, clarification } = page.assessment;
+  const [dismissedReadings, setDismissedReadings] = useState<ReadonlySet<string>>(new Set());
+  const pending = useRef(false);
+  const { steps, grader_audit, clarification, redCorrectionAlignment } = page.assessment;
   const slots = page.slots ?? [], hotspots = page.strokeHotspots ?? [];
-  const activeSlot = slots[Math.min(slotIndex, Math.max(0, slots.length - 1))];
-  const stackLayers = activeSlot ? resolveInkLayerStack(activeSlot, layerMode, inkOpacity) : [];
+  const slotIndex = selectedSlot ?? Math.max(0, slots.findIndex(slot => slot.index === firstDivergence?.question));
+  const activeSlot = slots[slotIndex] ?? slots[0];
+  const stackLayers = activeSlot ? resolveInkLayerStack(activeSlot, layerMode) : [];
   const slotMarkers = activeSlot ? projectHotspotMarkers(hotspots, activeSlot) : [];
   const selectedMarker = slotMarkers.find(m => m.key === selectedHotspotKey) ?? null;
   const pageMarkers = projectHotspotMarkers(hotspots, 'page');
-  const showLayerBar = slots.length > 0 || hotspots.length > 0;
+  const reading = clarification.find(item => item.state === 'optional' && item.changesConclusion === true
+    && item.downstreamResolves === false && !dismissedReadings.has(item.id));
+  async function resolveReading(id: string, choice: Choice) {
+    if (busy || pending.current || dismissedReadings.has(id)) return;
+    pending.current = true;
+    setDismissedReadings(current => new Set(current).add(id));
+    let saved = false;
+    try {
+      saved = await selectReading(id, choice) !== false;
+    } catch {
+      // 复盘区负责展示请求错误，恢复原位选择以便重试。
+    } finally {
+      pending.current = false;
+      if (!saved) setDismissedReadings(current => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+    }
+  }
 
   if (page.state === 'blurred') return (
     <p>第 {page.page} 页的笔迹暂时看不清。
@@ -217,74 +275,90 @@ export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
           ))}
         </div>
       )}
-      {showLayerBar && (
-        <div style={{ display: 'grid', gap: 8 }}>
-          <div role="group" aria-label="四层墨水回看切换条" style={barStyle}>
-            {INK_LAYER_OPTIONS.map(opt => (
-              <button key={opt.mode} type="button" aria-pressed={layerMode === opt.mode} style={pillStyle(layerMode === opt.mode)}
-                onClick={() => setLayerMode(opt.mode)}>{opt.label}</button>
-            ))}
-            {layerMode !== 'clean' && (
-              <label style={{
-                display: 'inline-flex', alignItems: 'center', gap: 6, marginInlineStart: 'auto', fontSize: 'var(--type-meta, 0.8rem)',
-              }}>
-                墨水透明度
-                <input type="range" min={20} max={100} value={Math.round(inkOpacity * 100)} aria-label="墨水透明度"
-                  onChange={e => setInkOpacity(Number(e.currentTarget.value) / 100)} />
-              </label>
-            )}
-          </div>
-          {slots.length > 1 && (
-            <div role="group" aria-label="题位切换" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {slots.map((slot, i) => (
-                <button key={`${slot.itemId}:${slot.slotId}:${i}`} type="button" aria-pressed={slotIndex === i}
-                  style={pillStyle(slotIndex === i)} onClick={() => setSlotIndex(i)}>第 {slot.number} 题</button>
-              ))}
-            </div>
-          )}
-          {activeSlot && stackLayers.length > 0 && (
-            <div data-ink-layer-viewer={layerMode} style={stackBoxStyle}>
-              {stackLayers.map((layer, idx) => (
-                <PaperImage key={layer.key} src={layer.src} alt={layer.alt} loading="lazy" style={{
-                  display: 'block', width: '100%', height: 'auto', opacity: layer.opacity,
-                  ...(idx > 0 ? { position: 'absolute', inset: 0, height: '100%', objectFit: 'contain' } : {}),
-                  ...(layer.blendMode ? { mixBlendMode: layer.blendMode } : {}),
-                }} />
-              ))}
-              {slotMarkers.map(m => (
-                <button key={m.key} type="button" title={m.title} data-hotspot-kind={m.kind} aria-pressed={selectedHotspotKey === m.key}
-                  onClick={() => setSelectedHotspotKey(prev => (prev === m.key ? null : m.key))}
-                  style={{ ...markerStyle(m.kind, layerMode === 'hotspots' || selectedHotspotKey === m.key),
-                    pointerEvents: 'auto', cursor: 'pointer', left: m.left, top: m.top }}>
-                  {m.label}
-                </button>
-              ))}
-            </div>
-          )}
-          {selectedMarker && activeSlot && (
-            <div role="region" aria-label="手写热区避坑锚" style={barStyle}>
-              <span>{selectedMarker.title}</span>
-              {page.traceSource && <ProcessTraceAnchorPill disabled={busy} trace={{
-                ...page.traceSource, kind: 'stroke_hotspot', index: selectedMarker.index,
-              }} />}
-            </div>
-          )}
+      <div style={{ display: 'grid', gap: 8 }}>
+        <div role="group" aria-label="黑红订正对照" style={barStyle}>
+          {REVIEW_INK_OPTIONS.map(opt => (
+            <button key={opt.mode} type="button" aria-pressed={layerMode === opt.mode} style={pillStyle(layerMode === opt.mode)}
+              onClick={() => setLayerMode(opt.mode)}>{opt.label}</button>
+          ))}
         </div>
-      )}
+        {slots.length > 1 && (
+          <div role="group" aria-label="题位切换" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {slots.map((slot, i) => (
+              <button key={`${slot.itemId}:${slot.slotId}:${i}`} type="button" aria-pressed={slotIndex === i}
+                style={pillStyle(slotIndex === i)} onClick={() => setSlot(i)}>第 {slot.number} 题</button>
+            ))}
+          </div>
+        )}
+        {activeSlot && stackLayers.length > 0 && (
+          <div data-ink-layer-viewer={layerMode} style={stackBoxStyle}>
+            {stackLayers.map((layer, idx) => (
+              <PaperImage key={layer.key} src={layer.src} alt={layer.alt} loading="lazy" style={{
+                display: 'block', width: '100%', height: 'auto', opacity: layer.opacity,
+                ...(idx > 0 ? { position: 'absolute', inset: 0, height: '100%', objectFit: 'contain' } : {}),
+                ...(layer.blendMode ? { mixBlendMode: layer.blendMode } : {}),
+              }} />
+            ))}
+            {slotMarkers.map(m => (
+              <button key={m.key} type="button" title={m.title} data-hotspot-kind={m.kind} aria-pressed={selectedHotspotKey === m.key}
+                onClick={() => setSelectedHotspotKey(prev => (prev === m.key ? null : m.key))}
+                style={{ ...markerStyle(m.kind, selectedHotspotKey === m.key),
+                  pointerEvents: 'auto', cursor: 'pointer', left: m.left, top: m.top }}>
+                {m.label}
+              </button>
+            ))}
+          </div>
+        )}
+        {selectedMarker && activeSlot && (
+          <div role="region" aria-label="手写热区避坑锚" style={barStyle}>
+            <span>{selectedMarker.title}</span>
+            {page.traceSource && <ProcessTraceAnchorPill disabled={busy} trace={{
+              ...page.traceSource, kind: 'stroke_hotspot', index: selectedMarker.index,
+            }} />}
+          </div>
+        )}
+      </div>
       <button type="button" className="tonal-button" aria-pressed={audit} onClick={() => setAudit(value => !value)}>
         {audit ? '切回作答步骤' : '切到 18 秒阅卷视角'}
       </button>
       <div className="paper-process-photo" data-grader-view={audit || undefined} style={{ aspectRatio: `${page.width} / ${page.height}` }}>
-        <PaperImage src={image()} alt={`第 ${page.page} 页作答原图`} loading="lazy" />
+        <PaperImage src={image(undefined, !audit && layerMode === 'ink')} alt={`第 ${page.page} 页作答原图`} />
+        {layerMode === 'overlay' && page.passes?.some(pass => pass.kind === 'red') && slots.map(slot =>
+          slot.bbox && <PaperImage key={`${slot.itemId}:${slot.slotId}`} alt="" src={slot.redInkRef}
+            className="paper-process-red" style={position({ bbox: slot.bbox }, 1, 1)} />)}
         {audit
           ? grader_audit.map(anchor => <span key={`${anchor.index}.${anchor.kind}.${anchor.step}`}
               className="paper-process-anchor" style={position(anchor.evidenceCropRef, page.width, page.height)} />)
           : steps.filter(step => step.track === 'student_work' || step.track === 'execution').map(step =>
-              <span key={step.id} className="paper-process-step" style={position(step.evidenceCropRef, page.width, page.height)} />)}
+              <button key={step.id} type="button" className="paper-process-step" data-step-id={step.id}
+                data-first-divergence={firstDivergence?.id === step.id || undefined}
+                aria-label={`第 ${step.question} 题步骤：${step.text || '原图待核对'}；问同伴`}
+                style={position(step.evidenceCropRef, page.width, page.height)}
+                onClick={() => openDeskLens('companion', companionPayload(page, step, image))} />)}
+        {!audit && redCorrectionAlignment?.map(item => {
+          const step = steps.find(candidate => candidate.id === item.stepId);
+          return step ? <span key={item.stepId} className="paper-process-correction-note"
+            data-correction-status={item.status} title={item.note}
+            style={beside(step.evidenceCropRef, page.width, page.height)}>{item.note}</span> : null;
+        })}
         {!audit && pageMarkers.map(m => (
           <span key={`page:${m.key}`} title={m.title} data-hotspot-kind={m.kind}
-            style={{ ...markerStyle(m.kind, layerMode === 'hotspots'), left: m.left, top: m.top }}>{m.label}</span>
+            style={{ ...markerStyle(m.kind, false), left: m.left, top: m.top }}>{m.label}</span>
         ))}
+        {!audit && reading && (
+          <div className="paper-process-clarification" data-clarification-id={reading.id}
+            role="group" aria-label="这一处你写的是哪一种？" style={beside(reading.evidenceCropRef, page.width, page.height)}>
+            是
+            <button type="button" className="tonal-button" disabled={busy}
+              onClick={() => resolveReading(reading.id, 'first')}>{reading.alternatives[0]}</button>
+            还是
+            <button type="button" className="tonal-button" disabled={busy}
+              onClick={() => resolveReading(reading.id, 'second')}>{reading.alternatives[1]}</button>
+            ？
+            <button type="button" className="text-button" disabled={busy}
+              onClick={() => resolveReading(reading.id, 'insufficient-evidence')}>保持未知</button>
+          </div>
+        )}
       </div>
       {audit ? (grader_audit.length
         ? <ul>{grader_audit.map(a => <li key={`${a.index}.${a.kind}.${a.step}`}>第 {a.index} 题 · {a.patch}</li>)}</ul>
@@ -300,27 +374,6 @@ export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
             </li>
           ))}</ol>}
       {!audit && page.feedback && <p>{page.feedback}</p>}
-      {!audit && clarification.map(item => (
-        <div key={item.id} className="paper-process-choice">
-          {item.state === 'optional' ? (
-            <>
-              <p>这一处你写的是哪一种？</p>
-              <PaperImage className="paper-process-crop" src={image(item.id)} alt="两种读法对应的原图区域" loading="lazy" />
-              <div className="study-actions">
-                <button type="button" className="tonal-button" disabled={busy}
-                  onClick={() => selectReading(item.id, 'first')}>{item.alternatives[0]}</button>
-                <button type="button" className="tonal-button" disabled={busy}
-                  onClick={() => selectReading(item.id, 'second')}>{item.alternatives[1]}</button>
-                <button type="button" className="text-button" disabled={busy}
-                  onClick={() => selectReading(item.id, 'insufficient-evidence')}>先跳过</button>
-              </div>
-            </>
-          ) : (
-            <p>{item.state === 'insufficient-evidence' ? '已跳过，证据不足。'
-              : `已记录读法「${item.alternatives[item.state === 'first' ? 0 : 1]}」。`}</p>
-          )}
-        </div>
-      ))}
     </article>
   );
 }

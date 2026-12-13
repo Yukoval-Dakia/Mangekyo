@@ -1,7 +1,9 @@
 import { expect, it } from 'vitest';
 import { summarizeStrokeHotspots, type StrokeTrace } from './views/anchored-pdf-strokes.ts';
-import type { PaperProcessPage, PaperProcessStep } from './views/paper-process.ts';
+import { paperProcessQuestion, type PaperProcessPage, type PaperProcessStep } from './views/paper-process.ts';
 import { assessPaperProcess, executionFingerprint, wisePaperFeedback } from './views/paper-process-assessment.ts';
+import { paperProcessDecoders } from './views/paper-process-decode.ts';
+import { refinePdfSteps } from './views/pdf-process-diagnostic.ts';
 
 const sha256 = 'a'.repeat(64);
 const rawStep:PaperProcessStep={ink:'student',trace:'clear',text:'x > 0',evidenceCropRef:{page:1,sha256,bbox:[20,30,110,70]},changesConclusion:false,downstreamResolves:true,};
@@ -40,6 +42,58 @@ it('offers two dismissible readings only when they flip the conclusion and algeb
   const result = assessPaperProcess(input, { choices: { [id]: 'insufficient-evidence' } });
   expect(result.clarification).toMatchObject([{id,state:'insufficient-evidence',alternatives:['0','6']},{id:`${sha256}.1.4`,state:'optional'},]);
   expect(result.competence_evidence).toEqual([]);
+});
+
+it('只重算已确认的读法，保持未知和原始证据都不变', () => {
+  const input = page([ambiguous, ambiguous]);
+  const id = `${sha256}.1.0`;
+  const result = assessPaperProcess(input, { choices: { [id]: 'second', [`${sha256}.1.1`]: 'insufficient-evidence' } });
+  expect(result.clarification[0]).toMatchObject({ state: 'second', changesConclusion: true, downstreamResolves: false });
+  expect(result.steps).toMatchObject([
+    { track: 'student_work', text: '6', ekfWeight: 0 },
+    { track: 'unverified_hypothesis', ekfWeight: 0 },
+  ]);
+  expect(result.competence_evidence).toEqual([]);
+  expect(input.questions[0]?.steps[0]).toEqual(ambiguous);
+});
+
+it.each(['fixed_step', 'answer_only', 'unverified'])('同题红笔对照 %s 经过解码、精读和重投影仍锚定黑笔原步', status => {
+  const annotation = { status, note: '对照本步原迹', stepId: '模型不能指定目标' };
+  const step = { ...rawStep, bbox: rawStep.evidenceCropRef.bbox, redCorrectionAlignment: annotation };
+  const decode = (hasRedInk: boolean, redOnly = false) => paperProcessDecoders.question(
+    { steps: [step], audits: [] }, page([]),
+    { index: 1, number: '1', hasRedInk, redOnlyAt: () => redOnly, toPixels: box => box },
+  );
+  const coarse = decode(true);
+  const fine = decode(false);
+  expect(fine.steps[0]?.redCorrectionAlignment).toBeUndefined();
+  expect(decode(true, true).steps[0]?.redCorrectionAlignment).toBeUndefined();
+  const question = refinePdfSteps(coarse, fine);
+  expect(assessPaperProcess({ ...page([]), questions: [question] }).redCorrectionAlignment)
+    .toEqual([{ stepId: `${sha256}.1.0`, status, note: annotation.note }]);
+  const split = { ...fine, steps: [rawStep, rawStep] };
+  expect(refinePdfSteps(coarse, split)).toEqual(split);
+});
+
+it('忽略无效的红笔订正判定，兼容未提供对照的原卷', () => {
+  const question = paperProcessQuestion({
+    index: 1,
+    number: '1',
+    audits: [],
+    steps: [
+      { ...rawStep, redCorrectionAlignment: { status: 'answer_only', note: '红笔只补出最终结果，本步尚未改写' } },
+      { ...rawStep, redCorrectionAlignment: { status: 'correct', note: '不接受自定义结论' } },
+    ],
+  }, { page: 1, sha256, width: 800, height: 1000, state: 'ready' });
+  expect(question.steps[0]?.redCorrectionAlignment).toEqual({
+    status: 'answer_only', note: '红笔只补出最终结果，本步尚未改写',
+  });
+  expect(question.steps[1]?.redCorrectionAlignment).toBeUndefined();
+  const result = assessPaperProcess({ ...page([]), questions: [question] });
+  expect(result.redCorrectionAlignment).toEqual([{
+    stepId: `${sha256}.1.0`, status: 'answer_only', note: '红笔只补出最终结果，本步尚未改写',
+  }]);
+  expect(assessPaperProcess(page([])).redCorrectionAlignment).toBeUndefined();
 });
 
 it('counts confirmed slips across distinct runs and releases three repeated checks only within 48 hours', () => {

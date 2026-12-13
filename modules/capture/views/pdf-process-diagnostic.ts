@@ -3,6 +3,28 @@ import { paperRedLoss, paperProcessQuestion, type PaperProcessPage, type PaperPr
 
 export const recordPdfProcessDiagnostic = 'capture.recordPdfProcessDiagnostic';
 
+// 精读仅接收黑笔图。只有两次识别的步骤能一对一定位时，才沿用整页对照。
+export function refinePdfSteps(coarse: PaperProcessQuestion, fine: PaperProcessQuestion) {
+  if (coarse.index !== fine.index || !coarse.steps.some(step => step.redCorrectionAlignment)) return fine;
+  const matches = fine.steps.map(step => {
+    const [l, t, r, b] = step.evidenceCropRef.bbox;
+    return coarse.steps.filter(candidate => {
+      const [x, y, u, v] = candidate.evidenceCropRef.bbox;
+      const width = Math.min(r, u) - Math.max(l, x);
+      const height = Math.min(b, v) - Math.max(t, y);
+      return width > 0 && height > 0 && width * height >= 0.5 * Math.max((r - l) * (b - t), (u - x) * (v - y));
+    });
+  });
+  const steps = fine.steps.map((step, index) => {
+    const candidates = matches[index];
+    const source = candidates?.length === 1 ? candidates[0] : undefined;
+    if (!source?.redCorrectionAlignment || step.ink !== 'student' || step.trace !== 'clear'
+      || matches.some((others, i) => i !== index && others.includes(source))) return step;
+    return { ...step, redCorrectionAlignment: source.redCorrectionAlignment };
+  });
+  return { ...fine, steps };
+}
+
 export function pdfProcessDiagnostic(value: unknown, page: PaperProcessPage) {
   if (!Array.isArray(value)) throw new Error('PDF 题位诊断无效。');
   return value.map(entry => {

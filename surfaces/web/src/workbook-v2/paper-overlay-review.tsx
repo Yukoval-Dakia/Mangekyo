@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api, formatLearnerError } from '../api';
 import { ReadState, useResource } from '../workspace';
 import { ExamPostmortem, type Postmortem } from './exam-postmortem';
@@ -25,11 +25,6 @@ type View = {
   };
 };
 
-function localExamTime(timestamp?: number) {
-  if (timestamp === undefined) return '';
-  return new Date(timestamp - new Date(timestamp).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-}
-
 export function PaperOverlayReview({ path, runId }: { readonly path: string; readonly runId?: string }) {
   const query = runId ? `?runId=${encodeURIComponent(runId)}` : '';
   const resource = useResource<View>(path + query);
@@ -38,23 +33,32 @@ export function PaperOverlayReview({ path, runId }: { readonly path: string; rea
   const [error, setError] = useState('');
   const view = resource.error ? undefined : latest ?? resource.data;
   const busy = busyMode !== null;
+  const inFlight = useRef(false);
 
-  async function runAction(mode: 'save' | 'diagnose', endpoint: string, body: object, fallbackError: string) {
-    if (busy) return;
+  async function runAction(
+    mode: 'save' | 'diagnose', endpoint: string, body: object, fallbackError: string,
+  ) {
+    if (inFlight.current) return false;
+    inFlight.current = true;
     setBusyMode(mode);
     setError('');
     try {
       setLatest(await api<View>(endpoint, { method: 'POST', body: { ...(runId ? { runId } : {}), ...body } }));
+      return true;
     } catch (failure) {
       setError(formatLearnerError(failure, fallbackError));
       setLatest(undefined);
       resource.reload();
+      return false;
     } finally {
+      inFlight.current = false;
       setBusyMode(null);
     }
   }
 
-  const save = (review: Review) => view?.revision && void runAction('save', path, { revision: view.revision, review }, '这次选择暂未保存。');
+  const save = (review: Review) => view?.revision
+    ? runAction('save', path, { revision: view.revision, review }, '这次选择暂未保存。')
+    : false;
   const diagnose = (sourceId: string) => void runAction('diagnose', path + '/diagnostic', { sourceId }, '本页诊断暂不可用。');
   const fingerprint = view?.execution_fingerprint;
 
@@ -66,13 +70,14 @@ export function PaperOverlayReview({ path, runId }: { readonly path: string; rea
       {view && !view.pages.length && <p>暂无可用的纸面步骤。可用学习用途拍回清楚的原图。</p>}
       {busyMode === 'diagnose' && <p role="status">正在分析本页笔迹…</p>}
       {view?.pages.map(page => (
-        <PaperOverlay key={page.sourceId} page={page} busy={busy}
+        <PaperOverlay key={`${view.runId}.${page.sourceId}.${page.page}`} page={page} busy={busy}
           diagnose={page.canDiagnosePdf ? () => diagnose(page.sourceId) : undefined}
-          image={stepId => {
+          image={(stepId, firstPass) => {
             const params = new URLSearchParams(query);
             params.set('sourceId', page.sourceId);
             params.set('page', String(page.page));
             if (stepId) params.set('stepId', stepId);
+            if (firstPass) params.set('layer', 'ink');
             return `/api${path}/image?${params}`;
           }}
           selectReading={(id, choice) => save({ ...view.review, choices: { ...view.review.choices, [id]: choice } })} />
@@ -98,16 +103,6 @@ export function PaperOverlayReview({ path, runId }: { readonly path: string; rea
         <>
           <h3>个人易错提醒</h3>
           <ul>{fingerprint.counts.map(c => <li key={c.type}>{c.check} · {c.papers} 份作答有记录</li>)}</ul>
-          <form className="study-actions" onSubmit={e => {
-            e.preventDefault();
-            const time = Date.parse(String(new FormData(e.currentTarget).get('examAt') ?? ''));
-            if (Number.isFinite(time)) save({ ...view.review, examAt: time });
-          }}>
-            <label className="field issued-field">下次考试时间
-              <input type="datetime-local" name="examAt" required defaultValue={localExamTime(view.review.examAt)} disabled={busy} />
-            </label>
-            <button type="submit" className="tonal-button" disabled={busy}>保存时间</button>
-          </form>
           {fingerprint.preExamChecks.length > 0 && (
             <>
               <h3>考前自查</h3>
