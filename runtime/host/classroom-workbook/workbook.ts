@@ -67,6 +67,7 @@ import {
 } from '@mangekyo/module-learner/views/recurring-error-cluster';
 import * as hc from '../core/index.ts';
 import { readCurrentQuestionVerification, workbookPartEdges, type IssueBank } from '../knowledge/iqdb.ts';
+import { tracePitfalls } from '../knowledge/process-trace.ts';
 import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import {
   isWorkbookExternalSource, retentionPurpose, selectedWorkbookRead, studioWorkbookEvidence,
@@ -318,13 +319,15 @@ export async function readWorkbookPreSubmitPitfalls(
   if (paperFact?.type !== wb.workbookPaperType) return [];
   const observedThrough = await k.readLearnerClock(tx);
   const candidates = options.rules ?? (await options.loadRules?.(tx, scope, paperId)) ?? [];
-  if (!candidates.length) return [];
+  const trace = use === hc.purpose && scope.recipient === 'learner'
+    ? await tracePitfalls(tx, paperFact, maySend) : [];
+  if (!candidates.length) return trace;
   const rules = (await Promise.all(candidates.map(c => buildPreSubmitPitfallRule(tx, scope, maySend, c))))
     .filter((r): r is PitfallRule => r !== undefined);
-  if (!rules.length) return [];
+  if (!rules.length) return trace;
   const history = options.history ?? (await options.loadHistory?.(tx, scope, paperId)) ?? [];
   const evidence = studioWorkbookEvidence(use, maySend);
-  return projectPreSubmitPitfalls({
+  const base = await projectPreSubmitPitfalls({
     scope,
     reopen: (_scope, ref) =>
       openFact(authorized, ref.id, ref.mode === 'following' ? { mode: 'following' } : { mode: 'pinned', rev: ref.rev }),
@@ -337,6 +340,7 @@ export async function readWorkbookPreSubmitPitfalls(
       ),
     }),
   }, { asOfAt: options.asOfAt ?? new Date().toISOString(), observedThrough, paper: busWitnessOf(paperFact, 'following'), history, rules });
+  return [...base, ...trace];
 }
 
 export async function verifyWorkbookPreSubmitRevision(

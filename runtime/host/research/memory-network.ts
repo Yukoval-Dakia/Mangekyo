@@ -20,6 +20,7 @@ import {
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
 import { parseRequest, stableId, studioLearner, studioModule } from '../core/identity.ts';
+import { readProcessTraces, resolveProcessTrace } from '../knowledge/process-trace.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { readMemoryChangeCounts } from './research-reads.ts';
 import type { MemoryOverviewResponse } from './memory-overview.ts';
@@ -236,6 +237,9 @@ export function openMemoryNetwork(db: Db) {
     const request = endpointRequestId(input);
     const id = action === 'declare' ? factId(stableId('learner-preference', request)) : factId(String(input.id));
     const key = commandId(stableId('memory-preference-command', action, id, request));
+    const trace = input.processTrace !== undefined;
+    if (trace && (action !== 'declare' || Object.keys(input).some(k => !['requestId', 'processTrace'].includes(k))))
+      throw requestError(400, '避坑锚仅接受过程定位信息。');
     const entryId = action === 'declare' ? input.anthologyEntryId : undefined;
     if (entryId !== undefined && (typeof entryId !== 'string' || !/^anthology:[A-F0-9]{26}$/.test(entryId))) {
       throw requestError(400, '跃迁条目标识无效。');
@@ -253,11 +257,14 @@ export function openMemoryNetwork(db: Db) {
     const modules = [await studioModule('learner')];
     const hooks = createStudioCommandHooks();
     const send = async (tx?: DbTransaction) => {
+      const anchor = trace && tx ? await resolveProcessTrace(tx, input.processTrace) : undefined;
+      if (trace && !anchor) throw requestError(409, '过程记录已变更或未授权教学，请检查来源后重试。');
       const recorded = tx ? await readRecordedCommand(tx, key) : undefined;
       const previousInput = recorded?.input as { input?: { research?: unknown } } | undefined;
       const replayResearch = recorded?.type === declarePreferenceCommand && previousInput?.input?.research === true;
       const research = input.research === true || replayResearch;
-      const body = action === 'declare' ? { id, teach: true, research, data }
+      const body = anchor ? { id, teach: true, research: false, data: anchor.data, processTrace: anchor.ref }
+        : action === 'declare' ? { id, teach: true, research, data }
         : action === 'revise' ? { id, expectedRev: input.expectedRev, preserveScope: true, data }
         : action === 'purposes' ? { id, expectedRev: input.expectedRev, teaching: input.teaching === true, research }
         : { id, expectedRev: input.expectedRev };
@@ -265,14 +272,18 @@ export function openMemoryNetwork(db: Db) {
     };
     const receipt = action === 'declare' && typeof input.research !== 'boolean' ? await host.lockedTx(send) : await send();
     const ref = receipt.wrote[0] ?? { id, rev: 0 };
-    return entryId
+    return entryId || trace
       ? { ref, undo_token: receipt.commandId }
       : { ref };
   }
   return {
     readNetwork: readMemoryNetwork,
+    conceptTraces: (id?: string) => host.snapshot(async tx =>
+      (await readProcessTraces(tx))
+        .filter(a => id ? a.conceptIds.includes(factId(id)) : !a.conceptIds.length).map(a => a.summary)),
+
     mutatePreference: async (action: PreferenceAction, input: Record<string, unknown>) => {
-      if (action !== 'purposes') validateMemoryPreference(action, input);
+      if (action !== 'purposes' && input.processTrace === undefined) validateMemoryPreference(action, input);
       return preferenceWrite(action, input).catch(rethrowPreferenceError);
     },
     declareCognitiveRebuttal: async (input: Record<string, unknown>) => {

@@ -8,6 +8,7 @@ import {
   recordCompletedEffect, revalidateManifest,
   type Db, type DbTransaction, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
+import { critiqueRevisionPairs, isProcessTracePurposeAllowed } from '@mangekyo/module-activity/views/process-trace-asset';
 import { ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-values';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
@@ -56,14 +57,21 @@ const toStringList = (value: unknown): string[] =>
 
 const enrichProject = (project: StudioProject) => ({
   ...project,
+  revisionPairs: critiqueRevisionPairs(project, project.drafts.length),
   summaryMarkdown: buildStudioSummaryMarkdown(project),
   latestDiff: project.drafts.length >= 2 ? computeDraftRevisionDiff(project.drafts.at(-2)!, project.drafts.at(-1)!) : null,
   allowedNextLayers: allowedNextCritiqueLayers(project),
 });
 
-async function readProjects(tx: ReadTransaction) {
+export async function readProjects(tx: ReadTransaction) {
   const history = await readEffects<unknown>(tx, STUDIO_OWNER, 'studio-project');
-  return new Map(history.map(parseStudioProject).map(project => [project.id, project] as const));
+  const projects = new Map<string, StudioProject>();
+  for (const raw of history) {
+    const project = parseStudioProject(raw);
+    if (isProcessTracePurposeAllowed((raw as StudioProject).purpose)) projects.set(project.id, project);
+    else projects.delete(project.id);
+  }
+  return projects;
 }
 
 const CRITIQUE_FALLBACK: Record<CritiqueLayer, { obs: string; q: string }> = {

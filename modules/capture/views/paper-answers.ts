@@ -65,7 +65,7 @@ export async function readPaperProcessRun(read: ReadContext, request: PaperRunRe
     const hotspots = source.pdfReturn?.strokeTrace && sheet
       ? summarizeStrokeHotspots(source.pdfReturn.strokeTrace, sheet.slots, sheet) : [];
     pages.push(compact({
-      sourceId: fact.ref.id, original, process: diagnostic ? projectPdfProcess(process, diagnostic) : process,
+      sourceId: fact.ref.id, sourceRev: fact.ref.rev, original, process: diagnostic ? projectPdfProcess(process, diagnostic) : process,
       canDiagnosePdf: Boolean(source.pdfReturn && !diagnostic && sheet?.slots.length),
       pdfMeta: source.pdfReturn ? { source, sheet } : undefined,
       strokeHotspots: hotspots.length ? hotspots : undefined,

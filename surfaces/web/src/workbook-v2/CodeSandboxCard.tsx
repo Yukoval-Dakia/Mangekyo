@@ -1,6 +1,7 @@
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { formatLearnerError } from '../api.ts';
 import { isRecord, parseStructuredBankAnswerRows, readArray, readBoolean, readNumber, readSafeInt, readStringList, readTrimmed } from '../shared/safe-values.ts';
+import { ProcessTraceAnchorPill, type CodeTraceSource } from '../ui/ProcessTraceAnchorPill';
 import { Button, Chip } from '../ui';
 import { openDeskLens, type BacktraceLensPayload } from '../shell/desk-lens-events.ts';
 import { CodeTemplateEditor, type CodeTemplate } from './CodeTemplateEditor.tsx';
@@ -160,7 +161,8 @@ export function buildBreakpointCompanionPayload(input: {
   ].join('\n');
   return { title: '带着这一行问同伴', prompt, anchorText: codeLine, summary: '客观执行快照直传；代码风格保持 unknown，不计入掌握度。' };
 }
-export function PythonTraceStepper({ frames, sourceCode, heading = '逐行变量轨迹', subtitle, breakpointLine, onAskCompanion }: {
+export function PythonTraceStepper({ frames, sourceCode, heading = '逐行变量轨迹', subtitle, breakpointLine, anchor, onAskCompanion }: {
+  readonly anchor?: CodeTraceSource | undefined;
   readonly frames: readonly CodeTraceFrameWire[]; readonly sourceCode?: string | undefined;
   readonly heading?: string | undefined; readonly subtitle?: string | undefined; readonly breakpointLine?: number | undefined;
   readonly onAskCompanion?: ((frame: CodeTraceFrameWire | undefined) => void) | undefined;
@@ -211,6 +213,9 @@ export function PythonTraceStepper({ frames, sourceCode, heading = '逐行变量
           aria-label="逐行变量步进滑块" onChange={e => setStep(Number(e.currentTarget.value))} />
         <Button variant="tonal" size="sm" disabled={idx >= caseFrames.length - 1} onClick={() => setStep(s => Math.min(caseFrames.length - 1, s + 1))}>下一步</Button>
         <Button variant="tonal" size="sm" onClick={jumpToException}>跳到异常行</Button>
+        {anchor && idx === caseFrames.findIndex(f => f.line === breakpointLine) && (
+          <ProcessTraceAnchorPill trace={{ ...anchor, kind: 'code_trace_frame', index: idx, caseId: frame.caseId, line: frame.line }} />
+        )}
         {onAskCompanion && <Button variant="text" size="sm" onClick={() => onAskCompanion(frame)}>带着这一行问同伴</Button>}
       </div>
       {sourceLines.length > 0 && (
@@ -260,7 +265,8 @@ function adjustIndent(value: string, start: number, end: number, dir: 'indent' |
   const nextValue = value.slice(0, lineStart) + lines.join('\n') + value.slice(lineEnd);
   return { nextValue, nextStart, nextEnd: Math.max(nextStart, end + totalDelta) };
 }
-function CaseOutcomesZone({ result, heading, subtitle, traceSource }: {
+function CaseOutcomesZone({ result, heading, subtitle, traceSource, anchor }: {
+  readonly anchor?: CodeTraceSource | undefined;
   readonly result: NonNullable<ReturnType<typeof normalizeCodeSandboxResult>>;
   readonly heading: string; readonly subtitle?: string | undefined; readonly traceSource?: string | undefined;
 }) {
@@ -321,6 +327,8 @@ function CaseOutcomesZone({ result, heading, subtitle, traceSource }: {
       </section>
       {replayFrames.length > 0 ? (
         <PythonTraceStepper frames={replayFrames} sourceCode={traceSource} breakpointLine={result.breakpointLine}
+          anchor={result.verifiedIsolatedExecutor && result.verdict === 'failed' && minimalCaseId
+            && minimalCaseId === result.minimalFailingCaseId ? anchor : undefined}
           heading={minimalCaseId ? '最小失败反例单步现场' : '逐行变量轨迹'} onAskCompanion={askCompanion}
           subtitle={minimalCaseId ? `反例 ${minimalCaseId}：输入字节最短、轨迹帧数最少；逐帧均为真实执行，不做臆测。` : undefined} />
       ) : minimalCaseId ? (
@@ -334,10 +342,11 @@ function CaseOutcomesZone({ result, heading, subtitle, traceSource }: {
   );
 }
 export function CodeSandboxCard({
-  spec, rawAnswer, submittedRawAnswer, onRawAnswerChange, submitted, disabled, sandboxResult, onRunPublicSample,
+  spec, rawAnswer, submittedRawAnswer, onRawAnswerChange, submitted, disabled, sandboxResult, anchor, onRunPublicSample,
 }: {
   readonly spec: CodeQuestionSpec; readonly rawAnswer: string; readonly submittedRawAnswer?: string | null | undefined;
   readonly onRawAnswerChange: (encoded: string) => void; readonly submitted: boolean; readonly disabled?: boolean | undefined;
+  readonly anchor?: CodeTraceSource | undefined;
   readonly sandboxResult?: CodeSandboxResultWire | unknown;
   readonly onRunPublicSample?: ((encodedAnswer: string) => Promise<CodePublicSampleResult>) | undefined;
 }) {
@@ -440,7 +449,7 @@ export function CodeSandboxCard({
         </div>
       ) : (
         <div className="wbv2-code-editor-wrap">
-          <CaseOutcomesZone result={result} heading="客观测试用例结果" traceSource={traceSource} />
+          <CaseOutcomesZone result={result} anchor={anchor} heading="客观测试用例结果" traceSource={traceSource} />
           <section className="wbv2-code-zone wbv2-code-zone--qualitative" aria-label="主观建议区（保持 unknown）">
             <div className="wbv2-code-head"><h4>主观建议 · 同侪观察</h4><Chip tone="amber">保持 unknown</Chip></div>
             <p className="wbv2-code-muted">代码风格与优雅度不作客观评判（保持 unknown，不计入掌握度）；本区与客观运行结果物理隔离。</p>

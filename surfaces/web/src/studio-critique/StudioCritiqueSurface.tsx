@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
 import { openDeskLens } from '../shell/desk-lens-events';
+import { ProcessTraceAnchorPill, type RevisionPair } from '../ui/ProcessTraceAnchorPill';
 import MathText from '../math-text';
 import { Banner, Button, Chip, ConnectedGroup, SurfaceCard } from '../ui';
 import './studio-critique.css';
@@ -20,6 +21,8 @@ type StudioProjectView = {
   }[];
   activeLens: Lens | null;
   summaryMarkdown: string;
+  revisionPairs?: RevisionPair[];
+  allowedNextLayers?: string[];
   latestDiff: { summary: string } | null;
 };
 type CuriosityNoteView = { id: string; topic: string; excerpt: string };
@@ -87,10 +90,14 @@ export function StudioCritiqueSurface() {
 
   const active = data.projects.find(p => p.id === activeId) ?? data.projects[0] ?? null;
   const latestDraft = active?.drafts.at(-1) ?? null;
+  const outline = forms.draftText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const nextLayer = active?.allowedNextLayers?.at(-1);
 
   async function postAction(path: string, body: Record<string, unknown>, okMsg: string) {
     try {
-      await api(path, { method: 'POST', body });
+      const result = await api<{ project?: StudioProjectView }>(path, { method: 'POST', body });
+      if (body.op === 'create' && result?.project) setActiveId(result.project.id);
+      if (body.op === 'lock_spine' || body.op === 'create') setForms(f => ({ ...f, draftText: '' }));
       setStatus(okMsg);
       await loadAll(autonomyUi.overrideFull);
     } catch (err) {
@@ -116,7 +123,10 @@ export function StudioCritiqueSurface() {
           <SurfaceCard tone="low" className="sc-panel">
             <div className="sc-row">
               {data.projects.length > 0 && (
-                <select className="sc-select" aria-label="选择开放作品" value={active?.id ?? ''} onChange={e => setActiveId(e.target.value)}>
+                <select className="sc-select" aria-label="选择开放作品" value={active?.id ?? ''} onChange={e => {
+                  setActiveId(e.target.value);
+                  setForms(f => ({ ...f, draftText: '' }));
+                }}>
                 {data.projects.map(p => (
                   <option key={p.id} value={p.id}>
                     {p.title}（{STAGE_LABELS[p.stage] ?? p.stage}）
@@ -156,26 +166,24 @@ export function StudioCritiqueSurface() {
                 </div>
                 <textarea
                   className="sc-field"
-                  aria-label="作品草稿内容"
+                  aria-label={active.stage === 'brief' ? '作品主干' : '作品草稿内容'}
                   rows={5}
                   value={forms.draftText}
                   onChange={e => setForms(f => ({ ...f, draftText: e.target.value }))}
-                  placeholder="在此打磨草稿（已定主干后可逐版迭代打磨）…"
+                  placeholder={active.stage === 'brief' ? '首行写核心论点，再分行列出至少两个结构节点。' : '在此打磨草稿…'}
                 />
                 <div className="sc-row">
-                  <Button
-                    variant="filled"
-                    size="sm"
-                    onClick={() =>
-                      void postAction(
-                        '/studio-critique/projects',
-                        { op: 'draft', id: active.id, body: forms.draftText },
-                        '已记录新稿版本。',
-                      )
-                    }
-                  >
-                    提交新稿
-                  </Button>
+                  {active.stage === 'brief' ? (
+                    <Button variant="filled" size="sm" disabled={outline.length < 3}
+                      onClick={() => void postAction('/studio-critique/projects', {
+                        op: 'lock_spine', id: active.id, thesis: outline[0], structureNodes: outline.slice(1),
+                      }, '已锁定作品主干，可以提交初稿。')}>确认并锁定主干</Button>
+                  ) : (
+                    <Button variant="filled" size="sm" disabled={!forms.draftText.trim()}
+                      onClick={() => void postAction('/studio-critique/projects', {
+                        op: 'draft', id: active.id, body: forms.draftText,
+                      }, '已记录新稿版本。')}>提交新稿</Button>
+                  )}
                   {active.latestDiff && <span className="sc-muted">{active.latestDiff.summary}</span>}
                 </div>
                 <p className="sc-muted">当前主线：{active.spine?.thesisOrGoal ?? active.brief.goal}</p>
@@ -186,6 +194,17 @@ export function StudioCritiqueSurface() {
           </SurfaceCard>
           <SurfaceCard as="aside" tone="low" className="sc-panel">
             <h2 className="sc-h2">分层红笔锚点（每轮 ≤ 3 处）</h2>
+            {active && latestDraft && nextLayer && !latestDraft.annotations.length && (
+              <Button size="sm" variant="tonal" onClick={() => void postAction('/studio-critique/projects', {
+                op: 'critique', id: active.id, layer: nextLayer,
+              }, '已为本稿标注修改建议。')}>请求{LAYER_LABELS[nextLayer]}批注</Button>
+            )}
+            {active?.revisionPairs?.map(({ ref, summary }) => (
+              <article key={ref.noteId} className="sc-note">
+                <p>{summary}</p>
+                <ProcessTraceAnchorPill trace={ref} />
+              </article>
+            ))}
             {latestDraft?.annotations.length ? (
               latestDraft.annotations.map(note => (
                 <article key={note.id} className="sc-note">

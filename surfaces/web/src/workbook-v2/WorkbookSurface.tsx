@@ -7,6 +7,7 @@ import { subscribeQueueChanged } from '../offline/client-store.ts';
 import type { OutboxReplayEvent } from '../offline-queue.ts';
 import { openDeskLens, setDeskLensSpoilerShield } from '../shell/desk-lens-events.ts';
 import { Banner, Button, Disclosure, EmptyState, LoadingIndicator } from '../ui';
+import { subscribeProcessTraces } from '../ui/ProcessTraceAnchorPill';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { isImeComposing } from '../ui/ime';
 import { QuestionPresentation, useWorkbookPresentation } from '../workbook-presentation.tsx';
@@ -339,6 +340,8 @@ function WorkbookSession({
     ).map(q => q.id)),
     [questions, items, attachments.summariesByQuestion],
   );
+  const silent = paper?.sealedPractice || paper?.examMode;
+  const visiblePitfalls = answered.size ? cachedPitfalls : cachedPitfalls?.filter(p => p.showBeforeAnswer);
   const toggleFlag = (itemId: string) => mutateSitting(draft => ({
     ...draft, currentId: itemId,
     flaggedIds: draft.flaggedIds.includes(itemId) ? draft.flaggedIds.filter(id => id !== itemId) : [...draft.flaggedIds, itemId],
@@ -379,9 +382,24 @@ function WorkbookSession({
     return () => { flushActiveTiming(false); offs.forEach(off => off()); };
   }, [checkingDraft, submittedAttempt, sitting?.frozen, current?.id, flushActiveTiming]);
   useEffect(() => {
-    if (!paper || paper.sealedPractice || submittedAttempt || checkingDraft) { setCachedPitfalls(null); return; }
-    return runAbortable(s => loadPreSubmitPitfalls(paperId, s), setCachedPitfalls, () => setCachedPitfalls(null));
-  }, [paperId, paper?.id, paper?.sealedPractice, submittedAttempt, checkingDraft]);
+    if (!paper || silent || submittedAttempt || checkingDraft) {
+      setCachedPitfalls(null);
+      return;
+    }
+    let cancel = runAbortable(s => loadPreSubmitPitfalls(paperId, s), setCachedPitfalls, () => setCachedPitfalls(null));
+    const refresh = () => {
+      cancel();
+      pendingCheck.current?.abort();
+      setPreSubmit(CLOSED_PRESUBMIT);
+      setCachedPitfalls(null);
+      cancel = runAbortable(s => loadPreSubmitPitfalls(paperId, s), setCachedPitfalls);
+    };
+    const unsubscribe = subscribeProcessTraces(refresh);
+    return () => {
+      cancel();
+      unsubscribe();
+    };
+  }, [paperId, paper?.id, paper?.revision, silent, submittedAttempt, checkingDraft]);
 
   const go = useCallback((next: number, focus = false) => {
     const target = questions[next];
@@ -504,6 +522,10 @@ function WorkbookSession({
     };
     setSubmitError('');
     setActionError('');
+    if (silent) {
+      openWith([]);
+      return;
+    }
     if (cachedPitfalls !== null) { openWith(cachedPitfalls); return; }
     const controller = new AbortController();
     pendingCheck.current = controller;
@@ -514,7 +536,10 @@ function WorkbookSession({
       openWith(pitfalls, unavailable);
     };
     void loadPreSubmitPitfalls(paperId, controller.signal).then(
-      pitfalls => { setCachedPitfalls(pitfalls); finish(pitfalls); },
+      pitfalls => {
+        if (!controller.signal.aborted) setCachedPitfalls(pitfalls);
+        finish(pitfalls);
+      },
       failure => finish([], !(failure instanceof ApiError && failure.status === 404)),
     );
   }
@@ -646,7 +671,6 @@ function WorkbookSession({
   }, [mode]);
 
   const draft = current && items[current.id];
-  const silent = paper?.sealedPractice || paper?.examMode;
   const cueItem = !silent && !submittedAttempt && !checkingDraft && presentation.allowed && !sitting?.frozen &&
     !preSubmit.open && (draft?.answer.trim() || draft?.scratch?.trim()) ? current?.id : undefined;
   const cueKey = JSON.stringify([paperId, paper?.revision, cueItem, sitting?.requestId, deletionGeneration]);
@@ -866,11 +890,11 @@ function WorkbookSession({
           )}
         </>
       )}
-      {!submittedAttempt && !preSubmit.open && answered.size > 0 && cachedPitfalls && cachedPitfalls.length > 0 && (
+      {!silent && !submittedAttempt && !preSubmit.open && visiblePitfalls && visiblePitfalls.length > 0 && (
         <aside className="wbv2-pitfall-strip" aria-label="卷前防踩坑提醒">
           <p className="wbv2-pitfall-head">卷前防踩坑提醒（无剧透，可直接交卷）</p>
           <ul className="wbv2-pitfall-list">
-            {cachedPitfalls.map(pitfall => (
+            {visiblePitfalls.map(pitfall => (
               <li key={pitfall.text}>
                 <span>{pitfall.text}</span>
                 {pitfall.anchors.map(anchor => (

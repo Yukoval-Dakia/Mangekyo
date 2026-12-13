@@ -1,3 +1,4 @@
+import { ConceptTraces } from '../ui/ProcessTraceAnchorPill';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   api, assistPersonalTextbook, formatLearnerError, issueGraphQuickPaper, linkTextbookConcept, requestId, unlinkTextbookConcept,
@@ -145,6 +146,7 @@ export function CoverConceptStrip({
             </button>
             {open && (
               <div className="tb-menu" role="menu">
+                <ConceptTraces key={c.id} id={c.id} />
                 <button type="button" disabled={busy} onClick={() => void drawPaper(c)}>{busy ? '正在抽题…' : '抽巩固题'}</button>
                 <a href={conceptHref(c.id)} onClick={() => setActiveId(null)}>进入知识点与错题</a>
                 <button type="button" onClick={() => {

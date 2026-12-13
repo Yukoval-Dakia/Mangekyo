@@ -152,6 +152,7 @@ export type ExamTimeValueView = {
 );
 
 export type PreSubmitPitfall = {
+  readonly showBeforeAnswer?: true;
   readonly text: string;
   readonly anchors: readonly { readonly itemId: string; readonly number: number }[];
 };
