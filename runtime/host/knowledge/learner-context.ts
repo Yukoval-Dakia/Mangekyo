@@ -602,10 +602,12 @@ function stoppingSignal(raw: unknown, basis: ContextBasis) {
   const reason = asStr(s.reason, 40);
   if (typeof s.stop_recommended !== 'boolean' || !reason) return;
   if (!s.stop_recommended && reason === 'no_observed_kcs') return { text: '', basis };
+  const fatigueKind: ContextCandidateItem['fatigue_kind'] = s.stop_recommended && reason === 'fatigue_early_stop'
+    && (s.fatigue_kind === 'rush' || s.fatigue_kind === 'slow') ? s.fatigue_kind : null;
   const counts = `(d=${Number(s.due_count) || 0} u=${Number(s.high_uncertainty_count) || 0} e=${Number(s.exam_urgent_count) || 0})`;
   const message = reason === 'fatigue_early_stop' ? 'fatigue_early_stop 疲惫早停: 建议收工'
     : s.stop_recommended ? `建议收工(${reason})` : `节奏(${reason})`;
-  return { text: `${message} ${counts}`, basis };
+  return { text: `${message} ${counts}`, basis, fatigueKind };
 }
 
 function interactionPolicy(raw: unknown) {
@@ -720,9 +722,13 @@ async function collectCognitionB6Signals(
     return asStr(data.title, 20) || asStr(data.canonicalName, 20) || fallback;
   });
   const items: ContextCandidateItem[] = [];
-  const pushB6 = (sourceLabel: string, priority: number, text: string, basis: ContextBasis) =>
-    items.push({ blockId: 'B6', provenance: 'system_inferred', sourceLabel, conclusionTier: 'deductive', priority, text, basis });
-  if (stopping?.text) pushB6('早停信号', 25, stopping.text, stopping.basis);
+  const pushB6 = (
+    sourceLabel: string, priority: number, text: string, basis: ContextBasis, fatigueKind?: ContextCandidateItem['fatigue_kind'],
+  ) => items.push({
+    blockId: 'B6', provenance: 'system_inferred', sourceLabel, conclusionTier: 'deductive', priority, text, basis,
+    ...(fatigueKind !== undefined ? { fatigue_kind: fatigueKind } : {}),
+  });
+  if (stopping?.text) pushB6('早停信号', 25, stopping.text, stopping.basis, stopping.fatigueKind);
   if (cramming[0]) {
     const names = await Promise.all(cramming.map(kc => resolveLabel(kc.kcId)));
     pushB6('防伪熟练', 26, `cramming_risk: ${names.join('、')} 伪熟练,换表征/复测`, cramming[0].basis);

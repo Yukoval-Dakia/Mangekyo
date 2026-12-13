@@ -326,6 +326,7 @@
       "required": ["stop_recommended", "reason", "due_count", "high_uncertainty_count", "exam_urgent_count"],
       "properties": {
         "stop_recommended": { "type": "boolean" }, "reason": { "$ref": "#/$defs/text" },
+        "fatigue_kind": { "anyOf": [{ "enum": ["rush", "slow"] }, { "type": "null" }] },
         "due_count": { "$ref": "#/$defs/nonnegInt" }, "high_uncertainty_count": { "$ref": "#/$defs/nonnegInt" },
         "exam_urgent_count": { "$ref": "#/$defs/nonnegInt" }
       }

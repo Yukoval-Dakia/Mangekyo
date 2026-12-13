@@ -3,6 +3,7 @@ import {
   filterMicroActivities, resolveCampaignState, type MicroActivityCandidate,
   type CampaignStateView, type MicroTimeBucket,
 } from './campaign-and-micro.ts';
+import { resolveCampaignArc } from './campaign-arc.ts';
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
 import type { PlanGoal } from './goal-values.ts';
 import { packCandidates } from './offline-pack.ts';
@@ -268,6 +269,8 @@ export function projectTodayCopilotExtras(input: {
   readonly rules: readonly (RuleRef & { data: PlanRule })[];
   readonly queryMode?: string | null;
   readonly c5Signals: TodayC5Signals;
+  readonly calmShieldActive?: boolean | undefined;
+  readonly carePaused?: boolean;
   readonly protectedItems: readonly { readonly title: string; readonly state?: string; readonly date?: string; readonly minutes: number }[];
   readonly items: readonly { readonly candidate: { readonly topic: string } }[];
   readonly schoolPulse?: SchoolPulseResult | null;
@@ -278,6 +281,10 @@ export function projectTodayCopilotExtras(input: {
   const roamMode = isRoamModeActive(rules, input.day, input.queryMode, input.c5Signals);
   const schoolStorm = activeStormRule(rules, input.day);
   const completedToday = input.protectedItems.filter(i => i.state === 'completed' && i.date === input.day);
+  const calmShieldActive = input.calmShieldActive ?? resolveCampaignArc({
+    now: input.now, timeZone: input.timeZone,
+    exams: rules.flatMap(r => (r.kind === 'exam' ? [{ ref: r.id, date: r.date }] : [])),
+  }).policy.calmShield;
   const examLossAttribution =
     input.triagePolicy && input.examLossScopes?.length
       ? projectPostExamLossAttribution(input.examLossScopes, input.triagePolicy)
@@ -294,7 +301,9 @@ export function projectTodayCopilotExtras(input: {
       optimalStopMinutes: input.c5Signals.optimalStopMinutes,
       eveningCutoffHour: input.c5Signals.eveningCutoffHour,
       stormActive: schoolStorm !== null,
-      fatigueDetected: input.c5Signals.fatigueDetected,
+      fatigue: input.c5Signals.fatigue,
+      calmShieldActive,
+      carePaused: input.carePaused || input.c5Signals.carePaused,
     }),
     preClassHook: buildPreClassHook({
       schoolPulse: input.schoolPulse ?? null,

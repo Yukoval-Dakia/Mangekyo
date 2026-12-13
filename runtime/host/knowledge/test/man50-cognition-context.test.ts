@@ -174,7 +174,7 @@ describe('MAN-50: iqdb cognition@6.1 ranked_probes + C5 B6 + cognitive PPR', () 
               value: {
                 method_version: 'cognition@6.1',
                 stopping_signal: {
-                  stop_recommended: true, reason: 'fatigue_early_stop',
+                  stop_recommended: true, reason: 'fatigue_early_stop', fatigue_kind: 'rush',
                   due_count: 1, high_uncertainty_count: 2, exam_urgent_count: 1,
                 },
                 beliefs_v2: [{
@@ -224,7 +224,7 @@ describe('MAN-50: iqdb cognition@6.1 ranked_probes + C5 B6 + cognitive PPR', () 
       expect(b6Copilot!.estimatedTokens).toBeLessThanOrEqual(150);
 
       const todaySignals = extractTodaySignalsFromC5(todayCtx);
-      expect(todaySignals.fatigueDetected).toBe(true);
+      expect(todaySignals.fatigue).toEqual({ kind: 'rush' });
       expect(todaySignals.cognitionCues.length).toBeGreaterThanOrEqual(4);
 
       expect(turnOnlyCtx.blocks.find(b => b.id === 'B6')?.items ?? []).toEqual([]);
@@ -244,7 +244,45 @@ describe('MAN-50: iqdb cognition@6.1 ranked_probes + C5 B6 + cognitive PPR', () 
         }),
       );
       expect(heldCtx.blocks.find(b => b.id === 'B6')?.items ?? []).toEqual([]);
+      expect(extractTodaySignalsFromC5(heldCtx).fatigue).toBeNull();
       expect(heldCtx.omissions.some(o => o.blockId === 'B6' && o.cause === 'held')).toBe(true);
+    }, { postgres: false });
+  });
+
+  it('only carries a recognized subtype from a projected forecast that recommends a fatigue stop', async () => {
+    await withLearnerDatabase(studioLearner, async db => {
+      const host = studioHost(db);
+      const basis = factId(stableId('m182-forecast', 'attempt'));
+      const base = { stop_recommended: true, reason: 'fatigue_early_stop' };
+      const cases = [
+        { signal: { ...base, fatigue_kind: 'slow' }, fatigue: { kind: 'slow' } },
+        { signal: base, fatigue: null },
+        { signal: { ...base, fatigue_kind: 'other' }, fatigue: null },
+        { signal: { ...base, reason: 'all_clear', fatigue_kind: 'rush' }, fatigue: null },
+        { signal: { ...base, stop_recommended: false, fatigue_kind: 'rush' }, fatigue: null },
+      ];
+      await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, basis, assetType, {
+        kind: 'concept', title: '受力分析',
+      }, ['storage', 'teaching'])));
+      for (const [index, { signal, fatigue }] of cases.entries()) {
+        const id = stableId('m182-forecast', String(index));
+        await host.lockedTx(tx => tx.withLearnerWrite(tick => seedDerivationSlot(tx, tick, {
+          id, slotType: forecastType, slotKey: id, deriver: 'learner/retention-forecast@1', pending: 'none',
+          value: {
+            kind: 'value',
+            value: { method: { id: 'cognition', version: '6.1' }, estimate: { stoppingSignal: signal } },
+          },
+          manifest: {
+            version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+            inputs: [{ kind: 'fact', id: basis, rev: 1 as Revision, accessEpoch: '0', mode: 'following' }],
+          },
+        })));
+        const context = await host.snapshot(tx => createLearnerContextAssembler(tx).assemble({
+          surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'],
+          recipientCheck: async () => true, now: '2026-12-07T10:00:00Z', timeZone: 'Asia/Shanghai',
+        }));
+        expect(extractTodaySignalsFromC5(context).fatigue).toEqual(fatigue);
+      }
     }, { postgres: false });
   });
 
