@@ -5,8 +5,10 @@ import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { playbook } from '@mangekyo/module-learner/views/playbook';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import {
-  mutateFactAccess, questionAssessmentContract, seedDerivationSlot, seedStudioFact, simpleQuestionAsset, studioPgTest,
+  displayPaperItems, mutateFactAccess, questionAssessmentContract, seedDerivationSlot, seedStudioFact,
+  simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
+import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { readPlaybookRecall } from '../../knowledge/learner-context.ts';
@@ -166,25 +168,24 @@ studioPgTest('MAN-285 普通练习交卷前测可经变式边重开、单对撤�
   const python = createPythonDeriverHost();
   const batch = { db, learner: studioLearner, hooks, python, executeCommand: bindLiftCommand(db, studioLearner, learner, hooks) };
   const writer = createPosttestWriter((tx, req) => host.commandHandler([activity], hooks, tx)(req));
+  const wb = openWorkbook(db, activity);
   const preAttempts: FactId[] = [];
-  const origQ = oid('orig-q');
-  const origPrompt = '原题最小整数？';
-  await sendTeach('content.saveQuestion', 'orig', {
-    id: origQ, purpose: 'teaching', asset: { ...simpleQuestionAsset('原题', origPrompt), ...questionAssessmentContract('1') },
-  });
   vi.useFakeTimers({ toFake: ['Date'] });
   try {
     for (let i = 1; i <= 9; i++) {
-      const varQ = oid('var-q' + i);
-      const varPrompt = `变式最小整数 ${i}？`;
+      const origQ = oid('orig-q' + i), varQ = oid('var-q' + i);
+      const origPrompt = `原题最小整数 ${i}？`, varPrompt = `变式最小整数 ${i}？`;
+      await sendTeach('content.saveQuestion', 'orig-' + i, {
+        id: origQ, purpose: 'teaching', asset: { ...simpleQuestionAsset('原题', origPrompt), ...questionAssessmentContract('1') },
+      });
       await sendTeach('content.saveQuestion', 'var-' + i, {
         id: varQ, purpose: 'teaching', asset: { ...simpleQuestionAsset('变式', varPrompt), ...questionAssessmentContract('1') },
       });
       const edge = {
         kind: 'variant_of', scope: '区间边界',
-        from: { kind: 'question', sourceUse: oref('orig-q') },
+        from: { kind: 'question', sourceUse: oref('orig-q' + i) },
         to: { kind: 'question', sourceUse: oref('var-q' + i) },
-        sourceUses: [oref('orig-q'), oref('var-q' + i)],
+        sourceUses: [oref('orig-q' + i), oref('var-q' + i)],
         variant: { familyId: origQ, relation: 'numbers_only', preserved: ['区间'], changed: ['数值'], spoilsNext: 'none' },
       };
       await sendTeach('content.recordKnowledgeEdgeEvidence', 'proof-' + i, {
@@ -199,14 +200,17 @@ studioPgTest('MAN-285 普通练习交卷前测可经变式边重开、单对撤�
       await sendStorage('activity.saveWorkbookPaper', 'pre-paper-' + i, {
         id: prePaper, data: {
           title: '普通练习卷', materialId: null, savedAt: at(1),
-          questions: [{ id: 'pre-q', kind: 'exact', prompt: origPrompt, answers: ['1'], sourceQuestionRef: oref('orig-q') }],
+          questions: [{ id: 'pre-q', kind: 'exact', prompt: origPrompt, answers: ['1'], sourceQuestionRef: oref('orig-q' + i) }],
         },
       });
+      await sendStorage('activity.setWorkspaceTeaching', 'teach-pre-paper-' + i, { id: prePaper, expectedRev: 1, enabled: true });
+      await displayPaperItems(wb, prePaper, 2, ['pre-q']);
       await sendStorage('activity.submitWorkbookAttempt', 'pre-attempt-' + i, {
-        id: preAttempt, data: { paperId: prePaper, requestId: 'pre-attempt-' + i, submittedAt: at(2), answers: { 'pre-q': '0' } },
+        id: preAttempt, data: {
+          paperId: prePaper, paperRev: 2, requestId: 'pre-attempt-' + i, submittedAt: at(2), answers: { 'pre-q': '0' },
+        },
       });
-      await mutateFactAccess(db, prePaper, { purpose });
-      await mutateFactAccess(db, preAttempt, { purpose });
+      await sendStorage('activity.setWorkspaceTeaching', 'teach-pre-attempt-' + i, { id: preAttempt, expectedRev: 1, enabled: true });
       const key = oid('post' + i), forecastId = derivationId(stableId('forecast-ord', key)), requestedAt = at(i + 2);
       vi.setSystemTime(new Date(requestedAt));
       const { id: postPaper, itemId } = await host.lockedTx(tx => writer.save(tx, {
@@ -222,7 +226,7 @@ studioPgTest('MAN-285 普通练习交卷前测可经变式边重开、单对撤�
           target: { ...target, condition: 'variant', dimensions: { kcId: 'bounds' } },
           canonicalEvidence: {
             clock_watermark: tick, as_of_at: requestedAt, events: [{
-              ref: preAttempt, rev: 1, occurred_at: at(2), concept_ids: ['bounds'], item_novelty: 'isomorphic',
+              ref: preAttempt, rev: 2, occurred_at: at(2), concept_ids: ['bounds'], item_novelty: 'isomorphic',
               help_level: 'independent', outcome: 'incorrect', score_norm: 0, claim_ids: [],
             }],
           },

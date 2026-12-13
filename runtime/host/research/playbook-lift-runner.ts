@@ -47,7 +47,7 @@ import {
 } from './research-shared.ts';
 import {
   openRetentionTarget, posttestAttemptFor, posttestIdFor, readComparableWorkbookEvidence, readItemDimensions,
-  readPosttestIssuance, readWorkbookObservation, retentionPurpose, studioWorkbookEvidence,
+  readPosttestIssuance, readPreSubmitIndependence, readWorkbookObservation, retentionPurpose, studioWorkbookEvidence,
 } from '../knowledge/posttest-reads.ts';
 
 export { selectCognitionPrior, type LiftForecastRow };
@@ -381,6 +381,20 @@ function createLiftEvidenceReader(
     const paperId = issued?.issuance.paper.id ?? (attempt.paperId as FactId);
     return itemId ? { fact, opened: await openRetentionTarget(tx, read, paperId, itemId) } : null;
   }
+  async function projectAttempt(
+    fact: FactSnapshot, obs: RetentionObservation, opened: Awaited<ReturnType<typeof openRetentionTarget>>,
+  ): Promise<LiftAttemptObservation | null> {
+    let resolved = obs;
+    if (fact.type === workbookAttemptType && obs.exposure.kind === 'unknown') {
+      const paper = { id: opened.target.paper.id, rev: workbookAttempt(fact.value).paperRev ?? opened.target.paper.rev };
+      const { process } = await readPreSubmitIndependence(tx, paper, opened.target.itemId, fact.ref, obs.admittedAt);
+      resolved = { ...obs, exposure: process.exposure };
+    }
+    const projected = observationToAttempt(fact, resolved, opened);
+    return projected && {
+      ...projected, concepts: await readItemDimensions(tx, read, opened.question.sourceQuestionRef, cutoff),
+    };
+  }
   return {
     learner, cutoff, fact: read.fact,
     rememberExposure: row => history.set(row.eventSource, row),
@@ -437,13 +451,7 @@ function createLiftEvidenceReader(
     observeAttempt: (attemptId, targetItemId, frozenTarget) =>
       readIfAvailable(async () => {
         const ctx = await openSubmissionTarget(attemptId, false, targetItemId);
-        if (ctx) {
-          const obs = await readWorkbookObservation(tx, read, ctx.opened, attemptId);
-          const projected = observationToAttempt(ctx.fact, obs, ctx.opened);
-          return projected && {
-            ...projected, concepts: await readItemDimensions(tx, read, ctx.opened.question.sourceQuestionRef, cutoff),
-          };
-        }
+        if (ctx) return projectAttempt(ctx.fact, await readWorkbookObservation(tx, read, ctx.opened, attemptId), ctx.opened);
         if (!frozenTarget) return null;
         const openedTarget = await openRetentionTarget(tx, read, frozenTarget.paper.id, frozenTarget.itemId);
         if (openedTarget.target.paper.rev !== frozenTarget.paper.rev
@@ -453,10 +461,7 @@ function createLiftEvidenceReader(
         const fact = await read.fact(attemptId, { mode: 'following' });
         if (fact.type !== workbookAttemptType) return null;
         const { evidence, opened } = await readComparableWorkbookEvidence(tx, read, openedTarget, attemptId, cutoff);
-        const projected = observationToAttempt(fact, evidence.observation, opened);
-        return projected && {
-          ...projected, concepts: await readItemDimensions(tx, read, opened.question.sourceQuestionRef, cutoff),
-        };
+        return projectAttempt(fact, evidence.observation, opened);
       }),
     observePosttest: (attemptId, forecast) =>
       readIfAvailable(async () => {
