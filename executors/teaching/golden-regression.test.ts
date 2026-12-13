@@ -3,16 +3,18 @@ import { detectSafetyFallback } from '../../modules/learner/views/autonomy-fadin
 import { composeCompanionDynamicPrompt, selectTeachingSkills } from './teaching-skills.ts';
 import { expect, it } from 'vitest';
 import { goldenPassThreshold, runGoldenRegressions } from './golden-regression.ts';
+import { companionScenarios } from './test/golden/companion.ts';
 import { scoutScenarios } from './test/golden/scout.ts';
 import { toolScenarios } from './test/golden/tools.ts';
 
-it('runs the 15 Scout and 10 tool golden regressions', async () => {
+it('runs the 15 Scout, 10 tool and 2 companion golden regressions', async () => {
   expect(scoutScenarios).toHaveLength(15);
   expect(toolScenarios).toHaveLength(10);
-  const report = await runGoldenRegressions([...scoutScenarios, ...toolScenarios]);
+  expect(companionScenarios).toHaveLength(2);
+  const report = await runGoldenRegressions([...scoutScenarios, ...toolScenarios, ...companionScenarios]);
   const failures = report.results.filter(result => !result.passed);
   expect(failures.map(({ scenario, error }) => `${scenario.name}: ${String(error)}`)).toEqual([]);
-  expect(report).toMatchObject({ total: 25, passed: 25, repairs: 7 });
+  expect(report).toMatchObject({ total: 27, passed: 27, repairs: 7 });
   for (const rate of [report.passRate, report.triageRate, report.healingRate])
     expect(rate).toBeGreaterThanOrEqual(goldenPassThreshold);
 }, 60_000);

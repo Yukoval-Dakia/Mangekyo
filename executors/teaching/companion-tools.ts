@@ -23,7 +23,7 @@ import { pythonAttemptSelection } from './python-attempt-selection.ts';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
 import {
   companionGenerativeUiGuidance, companionToolDiscipline, companionVisualModeGuidance,
-  composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, composeCompanionSystemPrompt,
+  composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, resolveHintRung, resolveProactivityMode,
   DEFAULT_TEACHING_SKILL_REGISTRY, inferTeachingCraftSignals, teachCompanionPrompt, type TeachingCraftSignals,
 } from './teaching-skills.ts';
 import { learningToolError } from './tool-error.ts';
@@ -64,7 +64,12 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
     workspace?: StudyWorkspaceTools;
   };
 };
-export type CompanionTurnOptions = StudyAgentOptions & { readonly teachingCraft?: TeachingCraftSignals; readonly teachCompanion?: true };
+export type CompanionTurnOptions = StudyAgentOptions & {
+  readonly teachingCraft?: TeachingCraftSignals;
+  readonly teachCompanion?: true;
+  readonly hintHistory?: readonly CompanionMessage[];
+  readonly structuredLesson?: boolean;
+};
 export type CompanionTurnHandle<TWitness extends TurnWorkspaceWitness, TWrite> = NonNullable<
   NonNullable<StudyAgentOptions['tools']>['workspace']
 > & {
@@ -529,14 +534,18 @@ export function mergeTeachingCraft(base?: TeachingCraftSignals, host?: TeachingC
   };
 }
 
-export function buildCompanionTurnMessages(
+export function buildCompanionTurnMessages(...args: Parameters<typeof planCompanionTurn>) {
+  return planCompanionTurn(...args).messages;
+}
+
+export function planCompanionTurn(
   question: string,
   publicHistory: readonly CompanionMessage[],
   material: string | undefined,
   deps: CompanionTurnOptions,
   prepare: boolean,
   preference?: string,
-): AgentTurnMessage[] {
+) {
   const unified = Boolean(deps.learningTools),
     workspace = unified ? undefined : deps.tools?.workspace,
     { jitContext } = deps;
@@ -555,37 +564,31 @@ export function buildCompanionTurnMessages(
     hasWriteTools: unified || Boolean(workspace && !workspace.presentationOnly) || Boolean(deps.memoryTools),
     hasCurrentObject, hasContextMaterial, override: deps.teachingCraft,
   });
-  const cacheTopology = Boolean(
-    unified || deps.assembledContext || deps.currentLearningObject || deps.editHandoutBlocks,
-  );
+  const budget = prepare || deps.structuredLesson || deps.teachCompanion ? undefined
+    : resolveHintRung(craftSignals, deps.hintHistory ?? publicHistory);
+  const quiet = resolveProactivityMode(craftSignals) === 'quiet';
   const progressiveSkillTools = Boolean(deps.skillRegistry || unified);
   const sys = (content: string, cache?: 'static' | 'dynamic'): AgentTurnMessage => (
     { role: 'system', content, ...(cache ? { cache } : {}) }
   );
   const staticHead = prepare
     ? `${deps.tools || unified ? prepareAgentLesson : prepareLesson}\n\n${companionCrisisGuidance}`
-    : cacheTopology
-      ? composeCompanionStaticSystemPrompt(
-          { hasWorkspace: Boolean(workspace), toolsOpen, includeSkillCatalog: progressiveSkillTools, skillRegistry: deps.skillRegistry },
-          companionCrisisGuidance,
-        )
-      : composeCompanionSystemPrompt({ signals: craftSignals, hasWorkspace: Boolean(workspace), toolsOpen }, companionCrisisGuidance);
-  const dynamicCraft = !prepare && cacheTopology
-    ? composeCompanionDynamicPrompt({ signals: craftSignals, hasWorkspace: Boolean(workspace), toolsOpen, progressiveSkillTools })
-    : '';
+    : composeCompanionStaticSystemPrompt(
+        { hasWorkspace: Boolean(workspace), toolsOpen, includeSkillCatalog: progressiveSkillTools, skillRegistry: deps.skillRegistry },
+        companionCrisisGuidance,
+      );
+  const dynamicCraft = prepare ? '' : composeCompanionDynamicPrompt({
+    signals: { ...craftSignals, restraintBudget: budget }, hasWorkspace: Boolean(workspace), toolsOpen, progressiveSkillTools,
+  });
   const hasPresentation = Boolean(deps.learningTools?.definitions.mount_artifact || workspace?.presentationTool);
   const visualNote = companionVisualModeGuidance(deps.provider.visualMode);
   const visualMsgs = deps.provider.visualMode === 'simple'
     ? (visualNote ? [sys(visualNote)] : [])
     : [...(hasPresentation ? [sys(companionGenerativeUiGuidance)] : []), ...(visualNote ? [sys(visualNote)] : [])];
   const systemMessages: AgentTurnMessage[] = [
-    ...(cacheTopology
-      ? [
-          sys(staticHead, 'static'),
-          ...(dynamicCraft ? [sys(dynamicCraft, 'dynamic')] : []),
-          sys(formatCurrentDatePrompt(), 'dynamic'),
-        ]
-      : [sys(`${staticHead}\n\n${formatCurrentDatePrompt()}`)]),
+    sys(staticHead, 'static'),
+    ...(dynamicCraft ? [sys(dynamicCraft, 'dynamic')] : []),
+    sys(formatCurrentDatePrompt(), 'dynamic'),
     ...(deps.teachCompanion && !prepare ? [sys(teachCompanionPrompt)] : []),
     ...(deps.learningTools?.definitions.save_method_template ? [sys(
       '共同拟定具名学法时先与学习者核对名称与步骤。请对方用单独一行「请保存学法〈名称〉」或「请修订学法〈名称〉」确认后，用 find_tools 查找 save_method_template 并用 call_discovered_tool 调用。',
@@ -613,7 +616,7 @@ export function buildCompanionTurnMessages(
     : [];
   const hasAssembledB2 = Boolean(deps.assembledContext?.blocks.some(b => b.id === 'B2' && b.renderedText.trim()));
   const usr = (content: string): AgentTurnMessage => ({ role: 'user', content });
-  return [
+  const messages: AgentTurnMessage[] = [
     ...systemMessages, ...assembledMessages, ...(jitContext ? firstTurnJitMessages(jitContext, deps.provider) : []),
     ...(!jitContext && !deps.learningMemory && !hasAssembledB2 && preference && [...preference].length <= 80
       ? [usr(`我主动保存的教学偏好（作为表达方式的参考，不作为掌握程度的依据）：\n${preference}`)] : []),
@@ -626,4 +629,5 @@ export function buildCompanionTurnMessages(
     ...(deps.classroomEvidence ? [usr(deps.classroomEvidence)] : []),
     usr(question),
   ];
+  return { messages, budget, quiet };
 }

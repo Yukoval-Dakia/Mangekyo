@@ -752,6 +752,7 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
 
   return (
     <article className={splitLayout ? 'wbv2-card is-split' : 'wbv2-card'} tabIndex={-1} data-wbv2-question-id={question.id}
+      data-wbv2-paper-id={paperId} data-wbv2-paper-rev={paperRev}
       aria-label={`第 ${index + 1} 题，共 ${total} 题`} onPaste={handlePaste}>
       <header className="wbv2-qhead">
         <span className="wbv2-qnum">

@@ -14,9 +14,7 @@ import {
   STATIC_BLOCKS, WATERMARK_CONSOLIDATED_TYPES, WATERMARK_RAW_TYPES, claimBlock, type ContextCandidateItem,
 } from '@mangekyo/module-companion/views/learner-context-assembler';
 import { openMistakeCrystals, readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
-import { detectSafetyFallback } from '@mangekyo/module-learner/views/autonomy-fading';
-import { isHypothesisBoundaryQuestion } from '@mangekyo/module-learner/views/curiosity-isolation';
-import { deriveDialoguePacingMode } from '@mangekyo/module-learner/views/dialogue-pacing';
+import { resolveTurnPacing } from '../core/dialogue-pacing.ts';
 import { formatPersonaPrompt, isTemporaryFullSupportActive, PERSONA_REDLINE_SUFFIX } from '@mangekyo/module-companion/views/persona';
 import { inferConclusionTier } from '@mangekyo/module-companion/views/understanding';
 import {
@@ -302,14 +300,6 @@ function playbookCandidate(row: LiveFactRow, recall: PlaybookRecall) {
   } as const;
 }
 
-function localHourAt(nowMs: number, timeZone: string) {
-  const localTime = new Intl.DateTimeFormat('en-GB', {
-    timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
-  const [hour, minute] = localTime.format(nowMs).split(':').map(Number);
-  return hour! + minute! / 60;
-}
-
 export function createLearnerContextAssembler(
   tx: ReadTransaction, options: {
     readonly candidates?: readonly ContextCandidateItem[];
@@ -424,15 +414,9 @@ export function createLearnerContextAssembler(
       });
       const question = input.query?.replace(/^(?:\[[^\n]*\]\n)+/, '').trim() ?? '';
       const pacing = options.pacing && !input.blindRehearsal && !SURFACE_BLOCK_MASKS[input.surface].stripPersona
-        ? deriveDialoguePacingMode({
-            safetyFallbackReason: detectSafetyFallback({
-              localHour: localHourAt(nowMs, input.timeZone), hoursToExam, consecutiveFailures,
-              carePaused: options.pacing.carePaused,
-            }),
-            overriddenByLearner,
-          }, {
-            frustrationCue: question, sameProblemStuckRounds: options.pacing.sameProblemStuckRounds,
-          }, question.startsWith('【好奇心旷野】') || isHypothesisBoundaryQuestion(question))
+        ? resolveTurnPacing({
+            ...options.pacing, nowMs, timeZone: input.timeZone, hoursToExam, consecutiveFailures, overriddenByLearner,
+          }, question)
         : undefined;
       const assembled = applySurfaceMask(input.surface, input.privacyProfile, unique, {
         ...(pacing && { pacing, pacingBasis }),

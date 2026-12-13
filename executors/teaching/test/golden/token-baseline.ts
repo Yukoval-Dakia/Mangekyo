@@ -1,5 +1,7 @@
 // Fixed estimates for the serialized fixtures at the introduction of this gate.
 const baselines: Readonly<Record<string, number>> = {
+  'companion corrects without flattery': 712,
+  'companion first hint stops': 73,
   'first-turn JIT': 780,
   'quiet healthy state': 61,
   'exam gap': 86,

@@ -8,10 +8,11 @@ import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { forwardProgress, mapAgentErrorToTeachingError } from '../authoring-shared.ts';
 import {
-  buildCompanionSpecs, buildCompanionTurnMessages, collectToolCitations, ledgerFromRunEffect, mergeTeachingCraft,
+  buildCompanionSpecs, planCompanionTurn, collectToolCitations, ledgerFromRunEffect, mergeTeachingCraft,
   type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle,
   type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
+import { guardCompanionStream } from './companion-restraint.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import type { FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
@@ -20,7 +21,8 @@ import type { LearningTools } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import { prepareAgentLesson, studyKit, type StudyKit } from '../study-kit.ts';
 import {
-  companionInlineCitationGuidance, formatFeynmanRoundDirective, inferFeynmanPhase, type TeachingCraftSignals,
+  companionInlineCitationGuidance, formatFeynmanRoundDirective, inferFeynmanPhase,
+  type HintRung, type TeachingCraftSignals,
 } from '../teaching-skills.ts';
 import {
   assembleCompanionFeedback, composeCompanionMaterial, createOpenMemoryRegionHandler, isMetadataOnlyLearningMemory,
@@ -267,6 +269,7 @@ export async function runCompanionTurn(
   trace?: string[];
   completion?: 'receipts_only';
   carePause?: CarePauseSignal;
+  hintRung?: HintRung;
 }> {
   if (typeof question !== 'string' || !question.trim() || question.length > 4000)
     throw new TeachingError('invalid_input', '请输入有效的学习问题。');
@@ -275,13 +278,20 @@ export async function runCompanionTurn(
   const unified = Boolean(dependencies.learningTools);
   const feynman = !prepare ? inferFeynmanPhase(publicHistory, question) : undefined;
   const turnDeps = feynman?.active && !dependencies.teachCompanion ? { ...dependencies, teachCompanion: true as const } : dependencies;
-  const turnMsgs = buildCompanionTurnMessages(question, publicHistory, material, turnDeps, prepare, preference);
+  const { messages: turnMsgs, budget, quiet } = planCompanionTurn(question, publicHistory, material, turnDeps, prepare, preference);
   if (feynman?.active) {
     const at = turnMsgs.findIndex(m => m.role !== 'system');
     turnMsgs.splice(at === -1 ? turnMsgs.length : at, 0, { role: 'system', content: formatFeynmanRoundDirective(feynman) });
   }
-  const result = await runCompanionAgent(turnMsgs, prepare ? turnDeps : { ...turnDeps, discoverTools: true }, !prepare);
-  if (!prepare) return result;
+  if (!prepare) {
+    const { onProgress, onTextDelta, finish } = guardCompanionStream(turnDeps, budget);
+    const result = await runCompanionAgent(turnMsgs, {
+      ...turnDeps, discoverTools: true, onProgress, ...(turnDeps.onTextDelta && { onTextDelta }),
+    }, true);
+    if (result.completion) return result;
+    return { ...result, message: await finish(result.message), ...(budget && !quiet && { hintRung: budget.hintRung }) };
+  }
+  const result = await runCompanionAgent(turnMsgs, turnDeps);
   let kit = studyKit(extractJsonObject(result.message));
   if (!kit && (dependencies.tools || unified)) {
     const rep = await runCompanionAgent(
@@ -529,6 +539,8 @@ export async function executeCompanionTurn<
     material,
     {
       turnId: slotKey,
+      hintHistory: history.hintHistory,
+      structuredLesson: Boolean(classroom && classroom.mode !== 'chat'),
       provider: settings,
       runEffect,
       ...(params.signal ? { signal: params.signal } : {}),

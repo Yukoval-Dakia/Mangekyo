@@ -13,6 +13,7 @@ import type { TurnFactWitness, TurnSlotInput, TurnTrackedReply, TurnWorkspaceWit
 type McpGrant = { readonly id: string; readonly url: string; readonly allowedTools: string[] };
 export type GuardableTurn = {
   readonly caseId: string;
+  readonly currentObject?: { readonly basisDigest: string } | undefined;
   readonly turnOnly?: true;
   readonly sessionId: string;
   readonly parentId?: string | null | undefined;
@@ -365,6 +366,8 @@ export async function walkCompanionHistory<
   },
 ) {
   const { submission, settings, grants, preference, memoryId, learningMemoryDigest, slotType } = params;
+  const hintHistory: CompanionMessage[] = [];
+  let hintFocus = submission.currentObject?.basisDigest;
   let historyNotice = '',
     previousId = submission.parentId,
     historyTokens = 0;
@@ -482,8 +485,14 @@ export async function walkCompanionHistory<
     for (const input of previousInputs) {
       if (input.kind === 'slot' && input.slotType === slotType && input.mode === 'following') coveredReplies.add(input.derivationId);
     }
-    messages.unshift({ role: 'user', content: previous.answer }, { role: 'assistant', content: response.message });
+    const request: CompanionMessage = { role: 'user', content: previous.answer };
+    // A follow-up need not reattach the object. Only count authorized turns up to a focus change or skipped turn.
+    if (count === hintHistory.length) {
+      hintFocus ??= previous.currentObject?.basisDigest;
+      if (previous.currentObject?.basisDigest === hintFocus) hintHistory.unshift(request);
+    }
+    messages.unshift(request, { role: 'assistant', content: response.message });
     previousId = previous.parentId;
   }
-  return { messages, historyNotice, retain, priorBasis };
+  return { messages, historyNotice, retain, priorBasis, hintHistory };
 }

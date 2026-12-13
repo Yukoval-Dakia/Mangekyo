@@ -52,6 +52,8 @@ export interface TurnWorkspaceWitness extends ContextWitness {
   readonly writeBasis?: true; readonly jitBasis?: true; readonly title?: string; readonly kind?: string;
 }
 export interface Turn {
+  /** Present only on non-quiet hint replies, as decided by the teaching executor. */
+  hintRung?: 1 | 2 | 3;
   workspaceBasis?: readonly TurnWorkspaceWitness[];
   backgroundUnderstanding?: { allowed: boolean; rev: number; accessEpoch: string };
   turnId?: string; artifacts?: unknown; trace?: string[];

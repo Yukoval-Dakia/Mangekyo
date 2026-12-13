@@ -1,3 +1,4 @@
+import { recordHintExposure } from '../workbook-v2/api';
 import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './dialogue-pacing';
 import { stripArtifactAnchors } from '@mangekyo/presentation-runtime';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -155,13 +156,39 @@ const scratchDraftWire = (s: ScratchAskPayload) => ({
   ...(s.context.questionId ? { questionId: s.context.questionId } : {}), ...(s.context.paperId ? { paperId: s.context.paperId } : {}), ...(s.context.blockId ? { blockId: s.context.blockId } : {}),
 });
 const EmptySlot = ({ title, description }: { title: string; description: string }) => <div className="companion-sheet-scroll"><CalmEmptyCard compact title={title} description={description} /></div>;
+function recordCompanionHint(rung: 1 | 2) {
+  const paperId = PAPER_ROUTE.exec(location.pathname)?.[1];
+  if (!paperId) return;
+  const question = document.querySelector<HTMLElement>('[data-wbv2-question-id]');
+  const itemId = question?.dataset.wbv2QuestionId;
+  const paperRev = Number(question?.dataset.wbv2PaperRev);
+  if (!itemId || question?.dataset.wbv2PaperId !== paperId || !Number.isSafeInteger(paperRev) || paperRev < 1) return;
+  void recordHintExposure(paperId, {
+    itemId, paperRev, level: rung === 1 ? 'hint_l1' : 'hint_l2', companionPrompt: true,
+  }).catch(() => {});
+}
+
 const CoreTurnItem = memo(function CoreTurnItem(p: {
   variant: 'page' | 'drawer'; turn: Turn; sessionId?: string | undefined; materialId?: string | undefined;
   turnOnly?: boolean | undefined; mounts: readonly ArtifactSnapshotV1[]; applySnapshot: ApplySnapshot;
   reload: () => void; discuss?: ((q: string, a: string) => void) | undefined; onNavigate?: ((href: string) => void) | undefined;
+  onHint?: ((text: string) => void) | undefined;
 }) {
-  const footer = p.variant === 'page' && !isCarePauseTurn(p.turn) && p.turn.message?.trim()
-    ? <div className="companion-footnote-line"><SmBtn type="button" onClick={() => void copySource(stripArtifactAnchors(p.turn.message!), '已复制 Markdown 原文')}>复制 Markdown</SmBtn></div> : undefined;
+  const { hintRung, message, action } = p.turn;
+  const label = hintRung === 1 ? '再多给半步' : '展开讲透';
+  const footer = !isCarePauseTurn(p.turn) && message?.trim() && (
+    <div className="companion-footnote-line">
+      {p.onHint && action === 'companion_reply' && (hintRung === 1 || hintRung === 2) && (
+        <button type="button" className="companion-half-step" onClick={() => {
+          p.onHint?.(label);
+          recordCompanionHint(hintRung);
+        }}>{label}</button>
+      )}
+      {p.variant === 'page' && (
+        <SmBtn type="button" onClick={() => void copySource(stripArtifactAnchors(message), '已复制 Markdown 原文')}>复制 Markdown</SmBtn>
+      )}
+    </div>
+  );
   return (
     <ReadAloudPurposeContext.Provider value={p.turnOnly || isTurnOnlySession({ turn: p.turn }) ? 'turn_only' : undefined}>
       <ReadReply.Provider value={p.variant === 'page'}>
@@ -423,6 +450,11 @@ export function CompanionCorePane({
     if (canSteer) setSteer(prev => ({ ...prev, draft: text.slice(0, 4000) }));
     else editText(text);
   };
+  const requestHint = useCallback((text: string) => {
+    editText(text);
+    textarea.current?.focus();
+  }, [editText]);
+  const canRequestHint = !inputLocked && !pending && !rawDraft && !isTurnOnly && session?.status === 'ready';
   const proposal = chat.correction && 'proposal' in chat.correction && !fatalLock && !chat.outdatedDraft && !isTurnOnly
     ? chat.correction.proposal : undefined;
   const stopBtn = <Button type="button" variant="danger" size={isPage && !canSteer ? undefined : 'sm'} disabled={chat.cancelling} onClick={() => void chat.cancel()}>{chat.cancelling ? '正在停止…' : '停止生成'}</Button>;
@@ -470,6 +502,7 @@ export function CompanionCorePane({
           {turns.map((turn, i) => (
             <CoreTurnItem key={turn.turnId ?? i} variant={variant} turn={turn} sessionId={session?.id} materialId={shared?.id} turnOnly={isTurnOnly}
               mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS} applySnapshot={chat.applySnapshot} reload={chat.reload} onNavigate={onNavigate}
+              onHint={canRequestHint && i === turns.length - 1 ? requestHint : undefined}
               discuss={isPage && !pending && !fatalLock ? (q, a) => { chat.editDraft(`题目：${q}\n我的回答：${a}\n请根据我的回答指出下一步。`); textarea.current?.focus(); } : undefined} />
           ))}
           {pending && <PendingThreadTurn variant={variant} chat={chat} pendingMounts={pendingMounts} steers={steer.list} onNavigate={onNavigate}
