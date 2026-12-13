@@ -72,7 +72,7 @@ const text = (value: unknown, label: string): string => {
   if (typeof value !== 'string' || !value.trim() || value.includes('\u0000')) throw badTemplate(`${label}无效。`);
   return value;
 };
-const optionalRequestId = (value: unknown) => (value === undefined || value === '' ? undefined : text(value, '请求标识'));
+const optionalRequestId = (value: unknown) => (value === undefined || value === '' ? undefined : text(value, '本次操作信息'));
 const assertAllowedKeys = (row: Record<string, unknown>, allowed: ReadonlySet<string>, label: string) => {
   for (const field of Object.keys(row)) if (!allowed.has(field)) throw badTemplate(`${label}包含未知字段：${field}。`);
 };
@@ -187,12 +187,12 @@ async function saveTemplate(tx: DbTransaction, raw: unknown) {
   } catch (error) {
     throw error instanceof StudyMethodInvariantError ? error : badTemplate(error instanceof Error ? error.message : '学法模板格式无效。');
   }
-  if (outerId !== undefined && innerId !== undefined && outerId !== innerId) throw badTemplate('内外层请求标识不一致。');
+  if (outerId !== undefined && innerId !== undefined && outerId !== innerId) throw badTemplate('这次提交的信息不一致，请刷新后重试。');
   const requestId = optionalRequestId(outerId ?? innerId);
   const token = resolveSaveUndoToken(template);
   const normalized = Object.freeze({ ...template, undoToken: token });
   const input = { template: normalized };
-  const replayed = await readReplay(tx, requestId, APPEND_LABEL, input, '同一请求标识已用于不同的学法模板内容。');
+  const replayed = await readReplay(tx, requestId, APPEND_LABEL, input, '学法模板和上次提交的不同，请刷新后再保存。');
   if (replayed !== undefined) {
     const res = record(replayed);
     return { template: parseStudyMethodTemplate(res.template), undoToken: text(res.undoToken, '撤销令牌') };
@@ -228,7 +228,7 @@ async function undoTemplate(tx: DbTransaction, raw: unknown) {
   const requestId = optionalRequestId(row.requestId);
   const templateId = undoTemplateId(undoToken);
   if (!templateId) throw notFound('找不到对应的学法模板版本。');
-  const replayed = await readReplay(tx, requestId, UNDO_LABEL, { undoToken }, '同一请求标识已用于不同的撤销内容。');
+  const replayed = await readReplay(tx, requestId, UNDO_LABEL, { undoToken }, '要撤销的内容和上次不同，请刷新后重试。');
   if (replayed !== undefined) {
     const r = record(replayed);
     return {
@@ -241,7 +241,7 @@ async function undoTemplate(tx: DbTransaction, raw: unknown) {
   const history = (await replayHistories(tx)).get(templateId);
   const top = history?.activeStack.at(-1);
   if (!history || !top) {
-    if (history?.seenUndoTokens.has(undoToken)) throw conflict('此撤销令牌已被使用，请携带原请求标识重放。');
+    if (history?.seenUndoTokens.has(undoToken)) throw conflict('这次改动已经撤销，请刷新查看。');
     if (builtInOf(templateId)) throw conflict('内置学法模板不可撤销。');
     throw notFound('找不到对应的学法模板版本。');
   }

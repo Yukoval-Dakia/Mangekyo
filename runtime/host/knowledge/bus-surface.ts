@@ -32,7 +32,9 @@ import {
 import {
   projectReadingMicroPatches, selectReadingPrerequisites, type ReadingBlock, type ReadingPrerequisite,
 } from '@mangekyo/module-content/views/reading-preflight';
-import { compareReadingPassages, quoteAtOffsets, selectReadingSource, type ReadingDifference } from '@mangekyo/module-content/views/source-reconciler';
+import {
+  compareReadingPassages, quoteAtOffsets, selectReadingSource, type ReadingDifference
+} from '@mangekyo/module-content/views/source-reconciler';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import {
   AssetBasisError, assetType, checkTextbookBasis, parseAsset, parseTextbookBasis, textbookPageFrom, textbookPageType,
@@ -727,7 +729,8 @@ export async function readReadingAids(
         await read.preloadFollowing(matched);
         const opened = await Promise.all(
           matched.map(id =>
-            openKnowledgeWalkEdge({ learner: tx.learner, read }, id, { mode: 'pinned', acceptEdge, classifyMalformed: true }).catch(quietAid),
+            openKnowledgeWalkEdge({ learner: tx.learner, read }, id, { mode: 'pinned', acceptEdge, classifyMalformed: true })
+              .catch(quietAid),
           ),
         );
         return opened.flatMap(item => (item ? [{ fact: item.fact, edge: item.original }] : []));
@@ -1196,7 +1199,7 @@ async function openAnnotations(db: Db, tx: DbTransaction, sourceId: FactId) {
       if (!recorded) return;
       const sub = (recorded.input as { input: { digest: string; data: unknown } }).input;
       if (recorded.type !== annotationCommand || recorded.state !== 'done' || sub.digest !== annotationDigest(input))
-        throw new RequestError(409, '请求标识已用于不同的标注内容。', 'annotation_conflict');
+        throw new RequestError(409, '标注内容和上次不同，请刷新后重试。', 'annotation_conflict');
       return annotationFact.schema.parse(sub.data);
     },
   };
@@ -1224,7 +1227,7 @@ export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) 
     ? ''
     : String(input.note ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, 500).toWellFormed();
   if (!ulidExact.test(sourceId)) bad('标注来源标识无效。');
-  if (!requestId) bad('请求标识无效。');
+  if (!requestId) bad('这次操作无效，请重试。');
   if (!payload || payload.id !== sourceId) bad('标注引用句柄无效。');
   if (kind !== 'highlight' && kind !== 'note') bad('标注类型无效。');
   if (kind === 'note' && !deleted && !note) bad('笔记内容不能为空。');

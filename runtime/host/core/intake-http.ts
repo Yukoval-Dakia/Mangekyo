@@ -142,7 +142,7 @@ export const intakeContentType = (request: IncomingMessage) => request.headers['
 async function readHeaderUpload(request: IncomingMessage, declaredType: string) {
   const { headers } = request;
   const requestId = headers['x-request-id'];
-  if (typeof requestId !== 'string' || requestId.trim() === '') throw fieldError('requestId', '请求标识无效。', requestId);
+  if (typeof requestId !== 'string' || requestId.trim() === '') throw fieldError('requestId', '这次操作无效，请重试。', requestId);
   const deletionWatermark = submittedWatermark({ deletionWatermark: headers['x-deletion-watermark'] });
   const decode = (value: string | string[] | undefined) => typeof value === 'string'
     ? new TextDecoder().decode(Buffer.from(value, 'latin1')) : undefined;

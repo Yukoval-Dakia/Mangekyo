@@ -25,7 +25,7 @@ export class IntakeInputError extends Error {
 }
 
 export function intakeRequestId(value: unknown): string {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(value)) throw new IntakeInputError('invalid', '请求标识无效。');
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(value)) throw new IntakeInputError('invalid', '这次操作无效，请重试。');
   return value;
 }
 
@@ -303,7 +303,9 @@ export function prepareIntakeCorrection(input: IntakeCorrectInput, intakeIdFor: 
   return validateIntakeValue(() => {
     const materialId = factId(input.materialId as string);
     const { expectedRev, draftId, partId, text } = input;
-    return { materialId, requestId, data: correctIntakeInput({ materialId, intakeId: intakeIdFor(materialId), expectedRev, draftId, partId, text }) };
+    return {
+      materialId, requestId, data: correctIntakeInput({ materialId, intakeId: intakeIdFor(materialId), expectedRev, draftId, partId, text })
+    };
   }, '更正无效。');
 }
 export function prepareIntakeVisionRetry(input: IntakeRetryVisionInput, intakeIdFor: (id: FactId) => FactId) {

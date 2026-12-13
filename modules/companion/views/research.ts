@@ -48,8 +48,14 @@ export function researchRetentionDays(value: unknown): number {
   throw new Error('后台分析资料保留期无效。');
 }
 
+export function researchDailyBudgetUsd(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 &&
+      Math.round(value * 10_000) / 10_000 === value) return value;
+  throw new Error('请输入 0 到 100 美元的每日上限，最多保留四位小数。');
+}
+
 export function researchSettings(value: unknown, defaults = { retentionDays: defaultResearchRetentionDays, jitPrep: true }) {
-  const { enabled, coordinatorRef, pace, retentionDays, jitPrep } = object(value);
+  const { enabled, coordinatorRef, pace, retentionDays, jitPrep, dailyBudgetUsd } = object(value);
   if (typeof coordinatorRef !== 'string' ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(coordinatorRef))
     throw new Error('教研协调器标识无效。');
@@ -59,6 +65,7 @@ export function researchSettings(value: unknown, defaults = { retentionDays: def
     pace: pace === undefined ? defaultResearchPace : researchPace(pace),
     retentionDays: retentionDays === undefined ? defaults.retentionDays : researchRetentionDays(retentionDays),
     jitPrep: jitPrep === undefined ? defaults.jitPrep : researchEnabled(jitPrep),
+    ...(dailyBudgetUsd !== undefined && { dailyBudgetUsd: researchDailyBudgetUsd(dailyBudgetUsd) }),
   };
 }
 

@@ -15,7 +15,9 @@ import { createLearnerHost } from './learner-host.ts';
 
 export type HttpStatusErrorFactory = (status: number, message: string, code?: string, field?: string) => Error;
 export type HttpRouteAction = (req: IncomingMessage, res: ServerResponse, params: readonly string[], url: URL) => Promise<void>;
-export type CompiledHttpRoute = { readonly method: string; readonly match: (path: string) => string[] | undefined; readonly action: HttpRouteAction };
+export type CompiledHttpRoute = {
+  readonly method: string; readonly match: (path: string) => string[] | undefined; readonly action: HttpRouteAction
+};
 export type EndpointFailureRecord = { status: number; message: string; code?: string };
 
 export const MEMORIZE_UPLOAD_MAX_BYTES = 64 * 1024 * 1024;
@@ -105,13 +107,20 @@ export function compileHttpPattern(path: string) {
 
 export function createHttpRouteKit(
   routes: CompiledHttpRoute[],
-  options: { readonly readJson: (req: IncomingMessage) => Promise<Record<string, unknown>>; readonly parseWatermark: (input: Record<string, unknown>) => string },
+  options: {
+    readonly readJson: (req: IncomingMessage) => Promise<Record<string, unknown>>;
+    readonly parseWatermark: (input: Record<string, unknown>) => string
+  },
 ) {
-  const raw = (method: string, path: string, action: HttpRouteAction) => { routes.push({ method, match: compileHttpPattern(path).match, action }); };
+  const raw = (method: string, path: string, action: HttpRouteAction) => {
+    routes.push({ method, match: compileHttpPattern(path).match, action });
+  };
   const json = (method: string, path: string, run: (params: readonly string[], url: URL) => Promise<unknown> | unknown) =>
     raw(method, path, async (_req, res, params, url) => sendHttpJson(res, 200, await run(params, url)));
   type StatusSpec = number | ((result: unknown) => number);
-  type BodyHandler = (input: Record<string, unknown>, params: readonly string[], req: IncomingMessage, res: ServerResponse) => Promise<unknown>;
+  type BodyHandler = (
+    input: Record<string, unknown>, params: readonly string[], req: IncomingMessage, res: ServerResponse
+  ) => Promise<unknown>;
   const withBody = (method: 'POST' | 'PUT', path: string, run: BodyHandler, status: StatusSpec = 200) =>
     raw(method, path, async (req, res, params) => {
       const result = await run(await options.readJson(req), params, req, res);
@@ -119,7 +128,8 @@ export function createHttpRouteKit(
     });
   const get = (path: string, run: (params: readonly string[], url: URL) => Promise<unknown> | unknown) => json('GET', path, run);
   const post = (path: string, run: BodyHandler, status: StatusSpec = 200) => withBody('POST', path, run, status);
-  const put = (path: string, run: (input: Record<string, unknown>, params: readonly string[]) => Promise<unknown>) => withBody('PUT', path, run);
+  const put = (path: string, run: (input: Record<string, unknown>, params: readonly string[]) => Promise<unknown>) =>
+    withBody('PUT', path, run);
   const offline = (
     path: string,
     run: (input: Record<string, unknown>, watermark: string, params: readonly string[]) => Promise<unknown>,
@@ -134,7 +144,8 @@ export function createHttpRouteKit(
     raw, json, get, post, put, offline, routes, runAbortable: runHttpAbortable,
     pendingStatus: (result: unknown) => ((result as { state?: string }).state === 'pending' ? 202 : 200),
     getOne: (path: string, read: (id: string) => Promise<unknown>) => get(path, ([id]) => read(id!)),
-    putOne: (path: string, writeOne: (id: string, input: Record<string, unknown>) => Promise<unknown>) => put(path, (input, [id]) => writeOne(id!, input)),
+    putOne: (path: string, writeOne: (id: string, input: Record<string, unknown>) => Promise<unknown>) =>
+      put(path, (input, [id]) => writeOne(id!, input)),
     postOne: (path: string, writeOne: (id: string, input: Record<string, unknown>) => Promise<unknown>, status: StatusSpec = 200) =>
       post(path, (input, [id]) => writeOne(id!, input), status),
   };
@@ -167,8 +178,7 @@ export async function runDurableEndpointEffect(
       throw error;
     }
   }, hooks.authorize).catch(error => {
-    if (error instanceof EffectIdentityMismatch)
-      throw hooks.makeError(409, '这次提交的内容与上次不同，请刷新后再试。', 'duplicate_request_conflict');
+    if (error instanceof EffectIdentityMismatch) throw hooks.makeError(409, '这次的设置和上次不同，请重新提交。', 'duplicate_request_conflict');
     throw hooks.mapError(error) ?? error;
   });
   if (effect.kind === 'done') return effect.result;
@@ -183,7 +193,7 @@ export async function runDurableEndpointEffect(
     if (mapped) throw mapped;
     if (hooks.isKnownRequestError(thrown)) throw thrown;
   }
-  throw hooks.makeError(409, '暂时无法确认上次操作是否完成。请稍后查看结果，先不要重复提交。', 'effect_outcome_unknown');
+  throw hooks.makeError(409, '刚才这次生成没确认成功，请重新试一次。', 'effect_outcome_unknown');
 }
 
 export const dispatchLockedEffect = <T, R>(
@@ -227,7 +237,8 @@ const microCanvasShellBuf = Buffer.from([
   'var bh=document.body?document.body.offsetHeight:0;',
   'post({type:"mangekyo:height",height:Math.min(6000,Math.max(r.scrollHeight,r.offsetHeight,bh,120)+12)});}',
   'function syncHeight(){measure();if(typeof requestAnimationFrame==="function")requestAnimationFrame(measure);}',
-  'function setBody(h,mp){var r=document.getElementById("mc-root")||document.body,c=mp&&window.MangekyoCanvas;if(c&&c.morph)c.morph(r,h);else if(r)r.innerHTML=h;}',
+  'function setBody(h,mp){var r=document.getElementById("mc-root")||document.body,c=mp&&window.MangekyoCanvas;' +
+    'if(c&&c.morph)c.morph(r,h);else if(r)r.innerHTML=h;}',
   'function runScript(s){if(typeof s==="string"&&s.trim()&&s!==lastScript){lastScript=s;',
   'var sc=document.createElement("script");sc.textContent=s;document.body.appendChild(sc);}}',
   'window.addEventListener("error",function(ev){',
@@ -461,7 +472,8 @@ export function createLocalSpaHttpServer(options: SpaServerOptions) {
   }
 
   const server = createServer(async (req, res) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff').setHeader('Referrer-Policy', 'no-referrer').setHeader('Content-Security-Policy', defaultCsp);
+    res.setHeader('X-Content-Type-Options', 'nosniff').setHeader('Referrer-Policy', 'no-referrer')
+      .setHeader('Content-Security-Policy', defaultCsp);
     try {
       const { url, path, origin, isApi, isOAuth, canRead } = checkRequest(req);
       const { method } = req;

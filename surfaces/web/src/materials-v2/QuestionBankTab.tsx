@@ -492,7 +492,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
         ? { linkHref: await resolveSourceMaterialHref(question), linkLabel: '去原件页开放教学权限' }
         : undefined;
       const canRetry = includeSource && isConflict && serverMessage !== undefined &&
-        !serverMessage.includes('版本') && !serverMessage.includes('请求标识');
+        !/(版本|请求标识|教学授权和上次提交的不同)/.test(serverMessage);
       setTeachingNotice({
         key: teachingKey, tone: 'error', text, ...(link ?? {}),
         ...(sourceDenied || canRetry ? { sourceConfirm: { busy: false } } : {}),

@@ -9,7 +9,7 @@ export function parsePublicLinkRequest(input: unknown) {
   }
   return {
     intent: row.intent, learner: learnerId(captureText(row.learner, '学习者标识', 26)),
-    requestId: commandId(captureText(row.requestId, '读取请求标识', 26)), target: captureRef(row.target),
+    requestId: commandId(captureText(row.requestId, '本次读取信息', 26)), target: captureRef(row.target),
     accessEpoch: captureEpoch(row.accessEpoch), purpose: row.purpose, recipient: captureText(row.recipient, '链接接收方标识', 200),
   } as const;
 }

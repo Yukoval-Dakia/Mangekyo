@@ -7,7 +7,9 @@ import {
   readWorkbookAssessmentInputs, workbookTextEvaluator,
 } from '../views/workbook-assessment-values.ts';
 import { gradeWorkbookCorrectionAnswer } from '../views/workbook-correction.ts';
-import { gradeWorkbook, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from '../views/workbook-values.ts';
+import {
+  gradeWorkbook, workbookAssessmentRequest, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
+} from '../views/workbook-values.ts';
 import { scoreReleaseItem } from '../views/validation.ts';
 import { retentionFreezeRequest } from '../views/retention-posttest.ts';
 
@@ -30,6 +32,10 @@ const stored = {
   paperId: id, paper, requestId: 'request-1', submittedAt: savedAt, gradingVersion: 'workbook-v2',
   ...gradeWorkbook(paper, { a: 'Ａ   B', b: 'B', d: '1/5' }), assessmentConsent: ['a'],
 };
+
+it('MAN-292 未确认批改时提示先确认', () => {
+  expect(() => workbookAssessmentRequest({ questionId: 'c', requestId: 'request-1' })).toThrow('请先确认后再开始批改。');
+});
 
 it('交卷、乱序归档与订正保持同一精确答案、容差边界、自检和未作答语义', () => {
   const attempt = workbookAttempt({ ...stored, feedback: [...stored.feedback].reverse() });
@@ -136,7 +142,8 @@ it('评阅输入只含冻结作答、评分依据和本次授权，卷面授权�
     releaseRef: ref, items: [{
       itemId: 'c', promptRef: ref, slots: [{ slotId: 'answer', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
       criteria: [{
-        criterionId: 'explain', parameters: { routeId: 'local' }, inputs: [{ slotId: 'answer', path: '' }], evaluator: workbookTextEvaluator, maximum: 1,
+        criterionId: 'explain', parameters: { routeId: 'local' }, inputs: [{ slotId: 'answer', path: '' }],
+        evaluator: workbookTextEvaluator, maximum: 1,
         missingEvidence: 'insufficient-evidence', source: { kind: 'product-rubric', ref, path: '/questions/2/rubric' },
       }],
     }],

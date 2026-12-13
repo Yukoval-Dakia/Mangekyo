@@ -13,10 +13,12 @@ import type {
   FlywheelScheduleRequest, FlywheelStepOutcome, FlywheelTriggerKind, FlywheelWatchSpec, OrchestratorDecisionEnvelope,
 } from '@mangekyo/kernel';
 import {
-  commandId, createAuthorizedFactReader, createCommandReadContext, factId, isFactUnavailable, listFactIds, readAvailable,
-  readFactRevHistory, runEffect, stableId as kernelStableId, type CommandHooks, type Db, type DbTransaction,
-  type DurableJobHandler, type DurableJobManager, type FactId, type FactReadOptions, type FactSnapshot, type Json,
-  type ReadContext, type ReadTransaction,
+  acknowledgeStartedWork, commandId, createAuthorizedFactReader, createCommandReadContext, factId, finishWork,
+  isFactUnavailable, listFactIds, readAvailable,
+  listEffectRows, newUlid, patchEffectResult, readFactRevHistory, recordCompletedEffect, runEffect, stableId as kernelStableId,
+  type CommandHooks, type Db, type DbTransaction, type DurableJobHandler, type DurableJobManager,
+  type FactId, type FactReadOptions, type FactSnapshot, type Json,
+  type ReadContext, type ReadTransaction, type WorkRef, workerStorage,
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import {
@@ -47,10 +49,12 @@ import { createStudioExternalSourceGuard } from '../core/external-source-host.ts
 import {
   clientRequest, confirmedEndpointCall, isRequestError, requestError, resolveAuthorizedProvider, runAuthorizedModelRoute,
 } from '../core/endpoint-kit.ts';
+import type { FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import { runDurableEndpointEffect } from '../core/http-kit.ts';
 import { stableId, studioHost, studioLearner, ulidExact } from '../core/identity.ts';
 import { readPlaybookEvidence } from '../knowledge/learner-context.ts';
 import type { FacultyDraft, FacultyReviewPort } from './faculty-artifacts.ts';
+import { facultyEvents, readFacultyWakeEvent } from './faculty-wake.ts';
 import { dispatchFacultySignals } from './faculty-signals.ts';
 import { scanForegroundActive } from './research-maintenance.ts';
 import {
@@ -60,11 +64,7 @@ import { openDirectiveActions } from './standing-mandates.ts';
 import { readCarePauseStatus } from '../core/care-pause.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 
-export function resolveCruiseBudgetUsd(raw: string | undefined): number {
-  if (!raw?.trim()) return 0;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.min(100, Math.round(parsed * 10_000) / 10_000) : 0;
-}
+export { resolveCruiseBudgetUsd } from './faculty-budget.ts';
 
 export { standingDirectiveType };
 
@@ -126,6 +126,10 @@ export const FACULTY_CRUISE_EFFECT_LABEL = 'faculty-cruise-v1';
 const FACULTY_CRUISE_MANDATES_EFFECT_LABEL = 'faculty-cruise-mandates-v1';
 const PURPOSE = 'background-research';
 const MAX_NOW = 4;
+const EVENT_COOLDOWN_MS = 4 * 60 * 60_000;
+const EVENT_WAKE_OWNER = stableId('faculty-event-wake');
+const EVENT_WAKE_LABEL = 'faculty-event-wake-v1';
+const MATCHED_WAKE_LABEL = 'faculty-matched-wake-v1';
 const BEAT_RECHECK_MS: Record<CadenceBeat, number> = { fast: 5 * 60_000, medium: 30 * 60_000, slow: MS_PER_DAY };
 const mandateMarkCommandId = (id: string, runId: string) =>
   commandId(kernelStableId(manageStandingDirectiveCommand, stableId('mandate-execution', id, runId)));
@@ -152,7 +156,8 @@ export type FacultyOrchestratorDeps = {
   ) => Promise<string>;
   readonly publishChildArtifact?: FacultyPublishPort; readonly isResearchEnabled?: (tx: ReadTransaction) => Promise<boolean>;
   readonly loadProvider?: NonNullable<Parameters<typeof runAuthorizedModelRoute>[2]>['loadProvider'];
-  readonly cruiseBudgetUsd?: number; readonly now?: () => number;
+  readonly storeId?: string; readonly cruiseBudgetUsd?: number; readonly now?: () => number;
+  readonly reserveSpend?: FacultySpendReservation;
 };
 
 const stableFactId = (...parts: string[]): FactId => factId(stableId(...parts));
@@ -321,6 +326,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
   const hooks = deps.hooks ?? createStudioCommandHooks();
   const now = () => deps.now?.() ?? Date.now();
   const learnerKey = String(studioLearner);
+  const readBudgetUsd = async (tx: ReadTransaction) => (await currentResearchSettings(tx))?.dailyBudgetUsd ?? deps.cruiseBudgetUsd ?? 0;
   const configured = deps.isResearchEnabled ?? (async (tx: ReadTransaction) => (await currentResearchSettings(tx))?.enabled === true);
   const isEnabled = async (tx: ReadTransaction) => await configured(tx) && !(await readCarePauseStatus(tx, now())).active;
   const researchEnabled = () => host.snapshot(isEnabled);
@@ -456,7 +462,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         return typeof mid === 'string' ? [mid] : [];
       }));
     };
-    const configuredBudgetUsd = deps.cruiseBudgetUsd ?? 0;
+    const configuredBudgetUsd = await host.snapshot(readBudgetUsd);
     let directiveIds: readonly string[];
     if (request.wakeHint?.directiveIds) {
       directiveIds = request.wakeHint.directiveIds;
@@ -533,10 +539,11 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       return runAuthorizedModelRoute('background', async (route, audit) => {
         const routeLocalFree = isLocalZeroCostProvider(route.provider);
         if (configuredBudgetUsd <= 0 && !routeLocalFree) {
-          throw requestError(409, '后台付费巡航额度为零，跳过云端模型调用。', 'cruise_budget_zero');
+          throw requestError(409, '每日后台整理额度为零。', 'cruise_budget_zero');
         }
         const cruiseBudget = facultyModelBudget(
           configuredBudgetUsd > 0 ? (configuredBudgetUsd * 0.5 ** (audit(undefined).fallbackHop + 1)) / (2 * batchCount) : 0,
+          deps.reserveSpend,
         );
         const live = async (tx: ReadTransaction) => {
           signal.throwIfAborted();
@@ -719,7 +726,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
   }
 
   async function admittedChild(raw: FacultyChildStepInput) {
-    const configured = deps.cruiseBudgetUsd ?? 0;
+    const configured = await host.snapshot(readBudgetUsd);
     const allowZeroCost = configured <= 0 && (raw.zeroCostOnly === true || await localRouteAvailable('authoring'));
     const budgetUsd = configured > 0 ? Math.min(raw.budgetUsd, configured) : 0;
     if (!raw.goal || !raw.scopeKey || !Number.isFinite(budgetUsd) || (budgetUsd <= 0 && !allowZeroCost)) return undefined;
@@ -769,27 +776,76 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     },
   };
 
-  const requestOrchestratorRef = (): string => {
-    const hex = createHash('sha256').update(`faculty-orchestrator:${learnerKey}`).digest('hex');
+  const requestOrchestratorRef = async (): Promise<string> => {
+    const storeId = deps.storeId ?? await workerStorage(db);
+    const hex = createHash('sha256').update(JSON.stringify(['faculty-orchestrator', storeId, learnerKey])).digest('hex');
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
   };
+  let facultyStarted = false;
+  async function ensureFacultyStarted(
+    start: (orchestratorRef: string, wakeRef: string) => Promise<unknown>, wakeRef?: string,
+  ): Promise<boolean> {
+    if ((!wakeRef && facultyStarted) || !(await host.snapshot(configured))) return false;
+    await start(await requestOrchestratorRef(), wakeRef ?? newUlid());
+    facultyStarted = true;
+    return true;
+  }
+
   async function wakeOnEvent(
     client: TemporalClient, taskQueue: string, wakeRef: string,
     event: MandateWakeEvent & { readonly kind: FacultyWakeEventKind },
   ): Promise<boolean> {
-    if (!(await researchEnabled())) return false;
-    const { directiveIds, watchMatches } = await host.snapshot(async tx => ({
-      directiveIds: matchStandingDirectives(await listStandingDirectives(tx), event).map(r => r.directiveId),
-      watchMatches: (await listPendingWatches(tx)).some(r => watchMatchesEvent(r.watch, event, now())),
-    }));
-    if (!directiveIds.length && !watchMatches) return false;
-    await startOrWakeFacultyOrchestrator(client, requestOrchestratorRef(), wakeRef, { taskQueue }, {
-      beat: 'fast', eventKind: event.kind, directiveIds, source: 'event',
+    const admitted = await host.lockedTx(async tx => {
+      if (!(await isEnabled(tx))) return;
+      const at = now();
+      const delivery = { ownerId: EVENT_WAKE_OWNER, stepKey: wakeRef };
+      const receipts = await listEffectRows(tx, { ...delivery, labels: [EVENT_WAKE_LABEL, MATCHED_WAKE_LABEL] });
+      if (receipts.some(row => (row.result as { signalled: boolean }).signalled)) return;
+      const directiveIds = matchStandingDirectives(await listStandingDirectives(tx), event).map(row => row.directiveId);
+      if (directiveIds.length || (await listPendingWatches(tx)).some(row => watchMatchesEvent(row.watch, event, at)))
+        return { directiveIds, fallback: false };
+      if (!isHighSignalWake(event)) return;
+
+      const filter = { ownerId: EVENT_WAKE_OWNER, label: EVENT_WAKE_LABEL };
+      const [last] = await listEffectRows(tx, { ...filter, limit: 1 });
+      const prior = last?.result as { at: number; signalled: boolean } | undefined;
+      if (last?.stepKey === wakeRef) return { directiveIds, fallback: true };
+      if (receipts.length || (prior && at - prior.at < EVENT_COOLDOWN_MS)) return;
+      await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
+        ...filter, ownerKind: 'session', stepKey: wakeRef, input: {}, result: { at, signalled: false },
+      }));
+      return { directiveIds, fallback: true };
     });
+    if (!admitted) return false;
+    await startOrWakeFacultyOrchestrator(client, await requestOrchestratorRef(), wakeRef, { taskQueue }, {
+      beat: 'fast', eventKind: event.kind, directiveIds: admitted.directiveIds, source: 'event',
+    });
+    await host.lockedTx(async tx => {
+      const delivery = { ownerId: EVENT_WAKE_OWNER, stepKey: wakeRef };
+      if (admitted.fallback) await patchEffectResult(tx, { ...delivery, label: EVENT_WAKE_LABEL }, { signalled: true });
+      else await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
+        ...delivery, label: MATCHED_WAKE_LABEL, ownerKind: 'session', input: {}, result: { signalled: true },
+      }));
+    });
+    facultyStarted = true;
+    return true;
+  }
+  async function relayWake(client: TemporalClient, taskQueue: string, slotKey: string, ref: WorkRef, id: string) {
+    const [kind, sourceId] = slotKey.split(':');
+    if (kind === facultyEvents.settings) {
+      await ensureFacultyStarted(
+        (orchestratorRef, wakeRef) => startOrWakeFacultyOrchestrator(client, orchestratorRef, wakeRef, { taskQueue }), id,
+      );
+    } else if (kind && sourceId) {
+      const event = await host.snapshot(tx => readFacultyWakeEvent(tx, kind, factId(sourceId)));
+      if (event) await wakeOnEvent(client, taskQueue, id, event);
+    }
+    await acknowledgeStartedWork(db, id);
+    await finishWork(db, ref);
     return true;
   }
   return {
-    advance, wakeOnEvent, requestOrchestratorRef, scanEntropy: scanDataEntropy,
+    advance, ensureFacultyStarted, relayWake, wakeOnEvent, requestOrchestratorRef, scanEntropy: scanDataEntropy,
     durableHandlers: { [FACULTY_CHILD_JOB_KIND]: childHandler } as Readonly<Record<string, DurableJobHandler>>,
     async runChild(executionRef: string, signal: AbortSignal): Promise<void> {
       if (!deps.jobs) throw new Error('faculty child execution requires a durable job manager');
@@ -807,6 +863,10 @@ type MandateWakeEvent = {
   readonly kind: string; readonly summary: string;
   readonly mistakes?: string;
 };
+const isHighSignalWake = (event: MandateWakeEvent & { readonly kind: FacultyWakeEventKind }) =>
+  event.kind === facultyEvents.material || event.kind === facultyEvents.connector || event.kind === facultyEvents.rebuttal ||
+  ((event.kind === facultyEvents.attempt || event.kind === facultyEvents.assessed) && Boolean(event.mistakes));
+
 type MatchedMandate = {
   readonly directiveId: FactId; readonly rev: number; readonly text: string; readonly matchKind: StandingDirective['match']['kind'];
 };

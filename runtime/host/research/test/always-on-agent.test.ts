@@ -340,7 +340,7 @@ describe('Always-On FacultyOrchestrator signal dispatch, model-competition sched
         } as never),
       });
       const zeroRes = await facultyZeroCloud.advance(
-        { orchestratorRef: facultyZeroCloud.requestOrchestratorRef(), wakeHint: { beat: 'medium', source: 'timer' } },
+        { orchestratorRef: await facultyZeroCloud.requestOrchestratorRef(), wakeHint: { beat: 'medium', source: 'timer' } },
         new AbortController().signal,
       );
       expect(zeroRes.status).toBe('advanced');
@@ -396,7 +396,7 @@ describe('Always-On FacultyOrchestrator signal dispatch, model-competition sched
       });
       const localRes = await facultyLocal.advance(
         {
-          orchestratorRef: facultyLocal.requestOrchestratorRef(),
+          orchestratorRef: await facultyLocal.requestOrchestratorRef(),
           cruiseAtMs: nowMs,
           wakeHint: { beat: 'medium', source: 'timer' },
         },
@@ -412,7 +412,7 @@ describe('Always-On FacultyOrchestrator signal dispatch, model-competition sched
       nowMs += 10 * 60_000;
       await facultyLocal.advance(
         {
-          orchestratorRef: facultyLocal.requestOrchestratorRef(),
+          orchestratorRef: await facultyLocal.requestOrchestratorRef(),
           cruiseAtMs: nowMs,
           wakeHint: { beat: 'medium', source: 'timer' },
         },

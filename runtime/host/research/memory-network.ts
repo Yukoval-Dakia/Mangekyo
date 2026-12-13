@@ -25,6 +25,7 @@ import { checkDogEarTarget, parseDogEarScope } from '../knowledge/textbook-dog-e
 import { readProcessTraces, resolveProcessTrace } from '../knowledge/process-trace.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import type { RecoveryRhythms } from '../knowledge/recovery-rhythm.ts';
+import { enqueueFacultyFactWakes } from './faculty-wake.ts';
 import { readMemoryChangeCounts } from './research-reads.ts';
 import type { MemoryOverviewResponse } from './memory-overview.ts';
 
@@ -312,7 +313,9 @@ export function openMemoryNetwork(db: Db) {
         declaredAt: typeof input.declaredAt === 'string' && input.declaredAt.trim() ? input.declaredAt : new Date().toISOString(),
       }), '纠偏参数无效。');
       const id = factId(stableId('learner-cognitive-rebuttal', request));
-      const handle = host.boundHandler([await studioModule('learner')], createStudioCommandHooks());
+      const handle = host.boundHandler(
+        [await studioModule('learner')], createStudioCommandHooks({ afterFactsChanged: enqueueFacultyFactWakes }),
+      );
       const receipt = await handle(
         endpointCommand('storage', declareCognitiveRebuttalCommand, stableId('cognitive-rebuttal-command', id, request), {
           id, teach: true, research: input.research !== false, data,

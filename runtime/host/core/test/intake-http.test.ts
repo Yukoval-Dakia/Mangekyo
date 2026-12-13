@@ -143,7 +143,7 @@ describe('intake routing, download headers and failures', () => {
     await expect(erase(id, invalid)).rejects.toMatchObject({ status: 403 });
     const error = await erase(id, { ...invalid, confirmation: 'permanently-delete-original' }).catch(error => error);
     expect(isRequestError(error)).toBe(true);
-    expect(error).toMatchObject({ status: 400, message: '请求标识无效。' });
+    expect(error).toMatchObject({ status: 400, message: '这次操作无效，请重试。' });
     expect(remove).not.toHaveBeenCalled();
   });
 

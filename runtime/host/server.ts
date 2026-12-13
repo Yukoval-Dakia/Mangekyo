@@ -14,18 +14,15 @@ import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '@mangekyo/
 import { workCancellationSignal, type WorkFailureCause } from '@mangekyo/temporal/worker';
 import { createPgDb } from '@mangekyo/kernel/host-api';
 import {
-  attachPgNotificationListener, createAuthorizedFactReader, ensureDatabaseSchema, ExternalSourceTemporaryError, factId,
-  getDbNotificationBus, openDurableJobs, readAvailable, WORK_OUTBOX_CHANNEL,
+  attachPgNotificationListener, ensureDatabaseSchema, ExternalSourceTemporaryError,
+  getDbNotificationBus, openDurableJobs, WORK_OUTBOX_CHANNEL,
 } from '@mangekyo/kernel/host-api';
 import { deriveDeclarationSurface } from '@mangekyo/kernel';
 import { applyKernelSchema, ensureLearningRetrieval, workerStorage } from '@mangekyo/kernel/host-api';
-import { newUlid } from '@mangekyo/kernel/host-api';
 import {
-  acknowledgeStartedWork, ensureRoutedTodoTrigger, finishWork, readWork, relayPending, type WorkRef,
+  acknowledgeStartedWork, ensureRoutedTodoTrigger, readWork, relayPending, type WorkRef,
 } from '@mangekyo/kernel/host-api';
-import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { externalBlockDeriver } from '@mangekyo/module-capture/views/external-block-work';
-import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { questionVerificationType } from '@mangekyo/module-content/views/question-verification';
 import { defaultRetentionMethod } from '@mangekyo/module-learner/views/retention';
 import {
@@ -53,14 +50,15 @@ import {
 } from './knowledge/index.ts';
 import { currentResearchSettings, initialResearchSettings } from './knowledge/research-settings.ts';
 import { bindTtsCarePause } from './knowledge/tts-route.ts';
+import { openFacultyBudget, resolveCruiseBudgetUsd } from './research/faculty-budget.ts';
+import { enqueueFacultyFactWakes, facultyWakeSlot } from './research/faculty-wake.ts';
 import { openFacultyArtifacts } from './research/faculty-artifacts.ts';
 import { FACULTY_CHILD_JOB_KIND, openFacultyOrchestrator, type FacultyOrchestrator } from './research/faculty-orchestrator.ts';
 import {
   backgroundExtractionRecipient, bindLiftCommand, correctionRetestDeriver, createDefaultCorrectionAuthority,
   createModelCompetitionScheduler, createStudioPreSubmitAuthority,
-  enqueueFacultyWake, facultyEvents, facultyWakeSlot, readFacultyAttempt,
   isRetentionSlot, openKnowledgeMaintenance, openPlaybookEffectiveness, openResearch, openRetention,
-  openRetentionComparison, openStandingMandates, openTransparency, prepareClassroomHandout, resolveCruiseBudgetUsd,
+  openRetentionComparison, openStandingMandates, openTransparency, prepareClassroomHandout,
   retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport,
 } from './research/index.ts';
 import { openPlaybookDistiller, type LiftRecomputeResult } from './research/playbook-lift-runner.ts';
@@ -146,8 +144,13 @@ bindTtsCarePause(async () => (await carePause.read()).active);
 const silentGardening = openSilentGardening(db, {
   carePause, content, learner, companion, masterySnapshot: openTransparency(db).masterySnapshot,
 });
-const research = openResearch(db, activity, companion, understandingTransport,
-  createDefaultCorrectionAuthority((tx, id, question) => workbook.issueCorrectionPractice(tx, id, question)), carePause);
+const fallbackBudgetUsd = resolveCruiseBudgetUsd(process.env.MANGEKYO_CRUISE_BUDGET_USD);
+const facultyBudget = openFacultyBudget(db, fallbackBudgetUsd);
+const research = openResearch(
+  db, activity, companion, understandingTransport,
+  createDefaultCorrectionAuthority((tx, id, question) => workbook.issueCorrectionPractice(tx, id, question)),
+  carePause, { fallbackBudgetUsd },
+);
 const embeddingSync = createEmbeddingSyncScheduler(db, studioLearner, {
   onSynced: r => console.log(`[embeddings] synced ${r.indexed} facts for ${r.model} (${r.dim}d, remaining=${r.remaining})`),
 });
@@ -165,20 +168,7 @@ let scheduleMaintEvent: ((t: Parameters<typeof maintenance.triggerForEvent>[0]) 
 let runLiftBatch: (asOf: string, signal: AbortSignal) => Promise<readonly LiftRecomputeResult[]>;
 const onStudioFactsChanged: typeof research.activityChanged = async (tx, tick, changes) => {
   await research.activityChanged(tx, tick, changes);
-  if (changes.some(c => c.factType === captureSourceType || c.factType === workbookAttemptType) && (await facultyEnabled(tx))) {
-    const read = createAuthorizedFactReader(tx, 'background-research', () => true);
-    for (const change of changes) {
-      if (change.kind !== 'create' && change.kind !== 'revise') continue;
-      const event = change.factType === workbookAttemptType
-        ? facultyEvents.attempt
-        : change.factType === captureSourceType &&
-            isExternalSourceData((await readAvailable(() => read.fact(change.ref.id, { mode: 'following' })))?.value)
-          ? facultyEvents.connector
-          : undefined;
-      if (event)
-        await enqueueFacultyWake(tx, tick, event, change.ref.id);
-    }
-  }
+  await enqueueFacultyFactWakes(tx, tick, changes);
   afterFactUpdate(changes);
 };
 
@@ -273,12 +263,14 @@ const durableJobs = openDurableJobs(db, {
       prepare: async input => ({ requestId: parseAuthorRequest(input).requestId, input }),
       run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal),
     },
-    adversarial_activity: { ...createAdversarialActivity(db).durableHandler(), lane: 'interactive-fast' },
+    adversarial_activity: { ...createAdversarialActivity(db, {}, facultyBudget.reserve).durableHandler(), lane: 'interactive-fast' },
     classroom_prep: {
       lane: 'user-async',
       run: ctx =>
         withActivityProgressPulse(async () => {
-          const prepared = await prepareClassroomHandout(ctx.input, { db, requestId: ctx.requestId, signal: ctx.signal });
+          const prepared = await prepareClassroomHandout(ctx.input, {
+            db, requestId: ctx.requestId, signal: ctx.signal, reserveFacultySpend: facultyBudget.reserve,
+          });
           return openClassrooms(db, activity, studioHooks).prepInBackground({
             ...ctx.input, requestId: ctx.requestId, jobId: `job-${ctx.requestId}`,
           }, prepared);
@@ -306,16 +298,16 @@ runLiftBatch = async (asOf, signal) =>
     },
     { asOf, signal },
   )).results;
-const distillPlaybook = openPlaybookDistiller(db, learner, studioHooks, facultyEnabled);
+const distillPlaybook = openPlaybookDistiller(db, learner, studioHooks, facultyEnabled, facultyBudget.reserve);
 const faculty: FacultyOrchestrator = openFacultyOrchestrator({
-  db, modules: [companion, learner, content, activity], jobs: durableJobs,
+  db, storeId, modules: [companion, learner, content, activity], jobs: durableJobs,
   flywheel: {
     schedule: async req =>
       req.entrypoint === 'intervention-lift-batch' ? (await maintenance.reviewLift(req.signal)) !== null
         : req.entrypoint === 'playbook-distiller' ? distillPlaybook(req) : false,
   },
-  ...openFacultyArtifacts(db, content, companion, studioHooks, facultyEnabled),
-  cruiseBudgetUsd: resolveCruiseBudgetUsd(process.env.MANGEKYO_CRUISE_BUDGET_USD),
+  ...openFacultyArtifacts(db, content, companion, studioHooks, facultyEnabled, facultyBudget.reserve),
+  cruiseBudgetUsd: fallbackBudgetUsd, reserveSpend: facultyBudget.reserve,
 });
 scheduleMaintEvent = eventTrigger =>
   void durableJobs.start('research_maintenance', {
@@ -410,6 +402,7 @@ async function runWorkerLoop(signal: AbortSignal) {
   const queue = (process.env.MANGEKYO_TASK_QUEUE || 'mangekyo-studio') + '-' + storeId;
   const temporalAddress = process.env.TEMPORAL_ADDRESS || '127.0.0.1:7423';
   const temporalNamespace = process.env.TEMPORAL_NAMESPACE || 'default';
+  const facultyRef = await faculty.requestOrchestratorRef();
   const coordinator = Object.assign(
     (async (request, sig) => {
       const decision = await research.advance(request, sig);
@@ -424,28 +417,17 @@ async function runWorkerLoop(signal: AbortSignal) {
     {
       faculty: {
         advance: (request: Parameters<FacultyOrchestrator['advance']>[0], sig: AbortSignal) =>
-          withPreemptible(active => faculty.advance(request, active), sig),
+          request.orchestratorRef === facultyRef
+            ? withPreemptible(active => faculty.advance(request, active), sig)
+            : Promise.resolve({ status: 'disabled' as const }),
         runChild: (ref: string, sig: AbortSignal) => withPreemptible(active => faculty.runChild(ref, active), sig),
       },
     },
   );
-  const facultyRef = faculty.requestOrchestratorRef();
-  const ensureFacultyStarted = async () => {
-    if (!(await studioHost(db).snapshot(async tx => (await currentResearchSettings(tx))?.enabled === true))) return;
-    const connection = await Connection.connect({ address: temporalAddress });
-    try {
-      await startOrWakeFacultyOrchestrator(new Client({ connection, namespace: temporalNamespace }), facultyRef, newUlid(), {
-        taskQueue: queue,
-      });
-    } finally {
-      await connection.close();
-    }
-  };
-  let facultyStarted = false;
   const pulse = <T>(fn: (sig: AbortSignal) => Promise<T>, sig = workCancellationSignal()) =>
     withActivityProgressPulse(() => fn(sig), { signal: sig });
   const executeResearch = (ref: WorkRef, terminal: boolean) => withPreemptible(sig => research.execute(ref, terminal, sig));
-  const externalSources = openStudioExternalSourceHost(db, capture, { afterFactsChanged: research.activityChanged });
+  const externalSources = openStudioExternalSourceHost(db, capture, { afterFactsChanged: onStudioFactsChanged });
   const teachWork = (ref: WorkRef) =>
     withInteractive(() => pulse(() => teach(db, ref, artifactWitness, jitCounters, research.turnCompleted, carePause, externalSources)));
 
@@ -526,10 +508,15 @@ async function runWorkerLoop(signal: AbortSignal) {
     acknowledgeStartedWork: (id, route) => acknowledgeStartedWork(db, id, route),
     relayPending: async (dispatch, route) => {
       await relayPending(db, dispatch, route);
-      if (!route && !facultyStarted) {
-        await ensureFacultyStarted();
-        facultyStarted = true;
-      }
+      if (!route) await faculty.ensureFacultyStarted(async (orchestratorRef, wakeRef) => {
+        const connection = await Connection.connect({ address: temporalAddress });
+        try {
+          const client = new Client({ connection, namespace: temporalNamespace });
+          await startOrWakeFacultyOrchestrator(client, orchestratorRef, wakeRef, { taskQueue: queue });
+        } finally {
+          await connection.close().catch(() => undefined);
+        }
+      });
     },
     relayDurableJobs: async (dispatch, lane) => {
       await durableJobs.relayPendingJobs(job => dispatch(job.executionRef!, job.lane), lane);
@@ -539,25 +526,7 @@ async function runWorkerLoop(signal: AbortSignal) {
       const work = await readWork(db, ref);
       if (!work) return true;
       if (work.slotType !== facultyWakeSlot) return research.relayWake(client, queue, ref, id);
-      const [kind, sourceId] = work.slotKey.split(':');
-      if (sourceId && (kind === facultyEvents.connector || kind === facultyEvents.attempt || kind === facultyEvents.assessed)) {
-        const event = await studioHost(db).snapshot(async tx => {
-          if (kind === facultyEvents.attempt || kind === facultyEvents.assessed) return readFacultyAttempt(tx, factId(sourceId), kind);
-          const source = await readAvailable(() =>
-            createAuthorizedFactReader(tx, 'background-research', () => true).fact(factId(sourceId), { mode: 'following' }),
-          );
-          if (!source) return null;
-          if (source.type === captureSourceType && isExternalSourceData(source.value)) {
-            const envelope = sourceEnvelope(source.value);
-            return { kind, summary: [envelope.connectorId, envelope.unit.title].filter(Boolean).join(' ') };
-          }
-          return { kind, summary: kind };
-        });
-        if (event) await faculty.wakeOnEvent(client, queue, id, event);
-      }
-      await acknowledgeStartedWork(db, id);
-      await finishWork(db, ref);
-      return true;
+      return faculty.relayWake(client, queue, work.slotKey, ref, id);
     },
     onStop: () => stopRuntime(true), signal,
   });

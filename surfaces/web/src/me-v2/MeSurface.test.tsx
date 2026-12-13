@@ -201,4 +201,59 @@ describe('MeSurface 三栏信息架构（MAN-80）', () => {
     expect(trigger!.getAttribute('aria-expanded')).toBe('true');
     await view.unmount();
   });
+
+  it('MAN-283 显示本机和零额度状态，确认每日上限后立即显示已开启深度整理', async () => {
+    const fetch = vi.mocked(globalThis.fetch);
+    const previous = fetch.getMockImplementation()!;
+    const writes: unknown[] = [];
+    let status = 'local_free';
+    let dailyBudgetUsd = 0;
+    let revision = 2;
+    fetch.mockImplementation(async (input, init) => {
+      if (!String(input).endsWith('/api/research/settings')) return previous(input, init);
+      if (init?.method === 'PUT') {
+        writes.push(JSON.parse(String(init.body)));
+        status = 'cloud_budget_active';
+        dailyBudgetUsd = 0.1;
+        revision = 3;
+      }
+      return Response.json({ enabled: true, jitPrep: true, revision, status, dailyBudgetUsd });
+    });
+    const panel = async () => {
+      const view = await mountComponent(meSurface('privacy'));
+      const trigger = [...view.container.querySelectorAll('button')]
+        .find(button => button.textContent?.includes('后台整理') && button.textContent?.includes('自动备课'));
+      await clickElement(trigger!);
+      return view;
+    };
+    try {
+      const local = await panel();
+      expect(local.container.textContent).toContain('后台整理可以在本机自动进行，不产生模型费用');
+      await local.unmount();
+
+      status = 'cloud_budget_zero';
+      const cloud = await panel();
+      try {
+        expect(cloud.container.textContent).toContain('深度整理和自动备课已暂停');
+        const input = cloud.container.querySelector<HTMLInputElement>('input[step="0.0001"]')!;
+        expect(input.value).toBe('0');
+        const confirm = [...cloud.container.querySelectorAll('button')]
+          .find(button => button.textContent?.includes('确认并保存上限'))!;
+        expect(confirm.disabled).toBe(true);
+        await setInputValue(input, '0.1');
+        expect(writes).toEqual([]);
+        expect(confirm.disabled).toBe(false);
+        await clickElement(confirm);
+        expect(writes).toEqual([expect.objectContaining({
+          enabled: true, revision: 2, dailyBudgetUsd: 0.1, confirmPaidResearch: true,
+        })]);
+        expect(cloud.container.textContent).toContain('深度整理和自动备课可在空闲时运行');
+        expect(input.value).toBe('0.1');
+      } finally {
+        await cloud.unmount();
+      }
+    } finally {
+      fetch.mockImplementation(previous);
+    }
+  });
 });

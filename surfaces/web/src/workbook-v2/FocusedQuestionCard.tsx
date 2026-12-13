@@ -432,7 +432,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
     if (typeof window === 'undefined') return;
     setDeskLensSpoilerShield(submitted
       ? { active: false }
-      : { active: true, label: '做题防剧透隔离', reason: '未交卷期间右侧透镜仅提供启发，不泄露原题答案' });
+      : { active: true, label: '还没交卷', reason: '同伴侧栏只给提示，不直接透答案' });
     return () => { if (!submitted) setDeskLensSpoilerShield({ active: false }); };
   }, [submitted]);
   const artifact = useMemo(() => {

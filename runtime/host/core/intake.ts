@@ -255,7 +255,7 @@ export function openIntake(
       if (watermark !== undefined) await lifecycle.checkCapture(tx, id, watermark);
       const read = host.read(tx, intakePurpose);
       const material = await read.fact(id, { mode: 'following' });
-      if (watermark !== undefined && material.type === captureSourceType) throw new RequestError(409, '同一个请求标识已用于纸卷拍回。');
+      if (watermark !== undefined && material.type === captureSourceType) throw new RequestError(409, '上次提交的是纸卷照片，请重新交入。');
       const document = await read.fact(intakeId, { mode: 'following' });
       const teaching = [material, document].every(row => grantsPurpose(row.purpose, 'teaching'));
       const captureReceipt = includeReceipt ? (await projectReceipt(tx, intakeDocument(document.value), teaching)).receipt : undefined;
@@ -310,7 +310,7 @@ export function openIntake(
       if (!matches(prior)) throw new RequestError(409, conflict);
       return { ...prior, created: false };
     };
-    const prior = await replay('同一个请求标识已经用于不同文件或标题。');
+    const prior = await replay('文件或标题和上次不同，请重新交入。');
     if (prior) return prior;
     const extract = async (staged: readonly string[]) => {
       if (cloud) return pendingMineruExtraction();
@@ -349,7 +349,7 @@ export function openIntake(
       });
     } catch (error) {
       if (error instanceof LifecycleError) throw error;
-      const conflict = '同一个请求标识已经用于不同内容。';
+      const conflict = '内容和上次不同，请重新交入。';
       const raced = await replay(conflict);
       if (raced) return raced;
       if (isKernelErrorKind(error, 'duplicate_command')) throw new RequestError(409, conflict);

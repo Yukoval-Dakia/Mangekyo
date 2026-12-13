@@ -19,7 +19,7 @@ export type OwnWordsConceptWitness = { readonly id: FactId; readonly rev: number
 
 export const text = (value: unknown): string =>
   textValue(value, () => new Error('口诀须为 60 字以内的文字。'), { limit: takeawayTextLimit, preserveWhitespace: true });
-export const requestId = patternParser(REQUEST_ID_PATTERN, () => new Error('口诀请求标识无效。'));
+export const requestId = patternParser(REQUEST_ID_PATTERN, () => new Error('这次口诀操作无效，请重试。'));
 export const itemId = patternParser(ITEM_ID_PATTERN, () => new Error('口诀题位无效。'));
 const reqFactId = (v: unknown) => factId(typeof v === 'string' ? v : '');
 

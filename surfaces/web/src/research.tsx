@@ -5,7 +5,20 @@ import { Icon } from './icons';
 import { ReadState, useResource } from './workspace';
 
 type Sheet = { id: string; title: string; steps: string[]; source: { href: string } };
-type ResearchPreferences = { revision: number; enabled: boolean; jitPrep: boolean };
+const researchStatusCopy = {
+  disabled: '后台整理已关闭。你可以随时重新开启。',
+  paused: '安心暂停期间，后台整理会先停一停。',
+  local_free: '后台整理可以在本机自动进行，不产生模型费用。',
+  cloud_budget_zero: '目前只做基础整理。每日上限是 0 美元，深度整理和自动备课已暂停。',
+  cloud_budget_active: '深度整理和自动备课可在空闲时运行，以你设定的每日上限为限。',
+  cloud_budget_used: '今天的后台整理额度已用完，深度整理和自动备课将在明天恢复。',
+  cloud_price_unavailable: '目前只做基础整理。确认云端模型的价格后，才能开始深度整理和自动备课。',
+  model_unavailable: '目前只做基础整理。连接并授权模型后，可开启深度整理和自动备课。',
+} as const;
+type ResearchPreferences = {
+  revision: number; enabled: boolean; jitPrep: boolean; dailyBudgetUsd: number; status: keyof typeof researchStatusCopy;
+};
+type ResearchUpdate = Partial<Pick<ResearchPreferences, 'enabled' | 'jitPrep' | 'dailyBudgetUsd'>>;
 export const RESEARCH_SETTINGS_CHANGED_EVENT = 'research-settings-changed';
 
 export { CARE_PAUSE_CHANGED_EVENT };
@@ -37,24 +50,32 @@ export function ResearchSettings({ hideCarePause }: { hideCarePause?: boolean })
   const care = useResource<{ pause: { active: boolean; expiresAt: string | null } }>(omitCarePause ? null : '/care/support');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [budgetDraft, setBudgetDraft] = useState<string | null>(null);
   const preferences = resource.data;
   const reloadCare = care.reload;
 
+  const reloadPreferences = resource.reload;
   useEffect(() => {
-    if (omitCarePause) return;
-    const syncCare = () => reloadCare();
+    const syncCare = () => {
+      if (!omitCarePause) reloadCare();
+      reloadPreferences();
+    };
     window.addEventListener(CARE_PAUSE_CHANGED_EVENT, syncCare);
     return () => window.removeEventListener(CARE_PAUSE_CHANGED_EVENT, syncCare);
-  }, [omitCarePause, reloadCare]);
-  async function save(update: Partial<ResearchPreferences>) {
+  }, [omitCarePause, reloadCare, reloadPreferences]);
+  async function save(update: ResearchUpdate) {
     if (!preferences || busy) return;
     setBusy(true);
     setMessage('');
     try {
       const saved = await api<ResearchPreferences>('/research/settings', {
-        method: 'PUT', body: { revision: preferences.revision, enabled: preferences.enabled, ...update, requestId: requestId() },
+        method: 'PUT', body: {
+          revision: preferences.revision, enabled: preferences.enabled, ...update, requestId: requestId(),
+          ...(update.dailyBudgetUsd && { confirmPaidResearch: true }),
+        },
       });
       resource.replace(saved);
+      if (update.dailyBudgetUsd !== undefined) setBudgetDraft(null);
       window.dispatchEvent(new CustomEvent(RESEARCH_SETTINGS_CHANGED_EVENT, { detail: saved.enabled }));
     } catch {
       setMessage('设置尚未保存，请核对当前状态后重试。');
@@ -69,6 +90,11 @@ export function ResearchSettings({ hideCarePause }: { hideCarePause?: boolean })
     } catch { setMessage('未能确认安心暂停状态，请重试。'); }
     finally { setBusy(false); }
   }
+  const budget = budgetDraft ?? String(preferences?.dailyBudgetUsd ?? 0);
+  const validBudget = /^\d+(?:\.\d{1,4})?$/.test(budget) && Number(budget) <= 100;
+  const statusCopy = preferences && (researchStatusCopy[preferences.status] ?? (
+    preferences.enabled ? '后台整理会按你最近的学习情况自动调整。' : researchStatusCopy.disabled
+  ));
   return (
     <>
     <ReadState resource={resource} />
@@ -93,11 +119,24 @@ export function ResearchSettings({ hideCarePause }: { hideCarePause?: boolean })
         <p className="field-help">暂停期间不整理也不催练，学习记录原样保留；24 小时后自动恢复。</p>
       </div>
             )}
-      <p className="field-help" role="status">
-        {preferences.enabled
-          ? '后台整理的快慢由教研团按你最近的学习情况自动调整，分析资料也会按需要自动清理，你不用做任何选择。'
-          : '后台整理已关闭，不会整理也不会分析你的学习记录。'}
-      </p>
+      <p className="field-help" role="status">{statusCopy}</p>
+      {preferences.dailyBudgetUsd !== undefined && (
+        <div className="research-controls">
+          <label>
+            每日后台教研预算上限（美元）
+            <input type="number" min="0" max="100" step="0.0001" inputMode="decimal" value={budget} disabled={busy}
+              onChange={event => setBudgetDraft(event.target.value)} />
+          </label>
+          <p className="field-help">
+            保存大于 0 的金额，即允许教研团在这个上限内使用付费模型。设为 0 可随时停止后续付费调用。
+          </p>
+          <button type="button" className="tonal-button"
+            disabled={busy || !validBudget || Number(budget) === preferences.dailyBudgetUsd}
+            onClick={() => void save({ dailyBudgetUsd: Number(budget) })}>
+            确认并保存上限
+          </button>
+        </div>
+      )}
     </>)}
     {message && (
         <p role="alert" className="error-text">{message}</p>

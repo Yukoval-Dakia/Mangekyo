@@ -90,12 +90,17 @@ Temporal UI 改由独立服务 `temporal-ui`（`temporalio/ui:2.42.1`）提供�
 | `MANGEKYO_SETTINGS_FILE` | 模型供应商配置 | `/data/config/provider.json` |
 | `MANGEKYO_WORKSPACE_ACCESS_FILE` | 工作区访问路由 | `/data/config/workspace-access.json` |
 | `MANGEKYO_LLM_BASE_URL` / `MANGEKYO_LLM_API_KEY` | 首次默认模型 | 可选；也可在 UI 保存 |
+| `MANGEKYO_CRUISE_BUDGET_USD` | 每日后台教研美元上限。学习者保存的上限优先，含显式保存的 0 | 0 |
+| `MANGEKYO_FACULTY_MODEL_RATES` | 云端后台教研的价格上界，按供应商配置 ID 提供 `model`、`inputPerMillion`、`outputPerMillion`。输入与输出价格均为每百万单位的美元金额 | 未设价格时保留基础整理 |
 | `MANGEKYO_MINERU_TOKEN` | MinerU 云识别 | 可选 |
 | `MANGEKYO_CITATION_SECRET` | 引文签名 | 推荐用 `openssl rand -hex 32` 生成，所有宿主进程共用并随部署机密备份。缺失或留白时启动会告警，各进程各用临时密钥，重启或切换进程后需重新获取引文。首次从旧默认配置升级或轮换密钥也需重新获取。 |
 | `MANGEKYO_NOTION_TOKEN` | Notion 集成 | 可选 |
 | `MANGEKYO_PYTHON` / `MANGEKYO_SWIFT` | 本机计算/抽取工具 | 可选 |
 | `MANGEKYO_IQDB_LOCAL_WASM` | IQDB 本机核验模块 | 可选 |
 | `MANGEKYO_RETENTION_METHOD` | 保持方法覆盖 | 默认 `cognition@6.1` |
+
+日限额在宿主的本地午夜重置。每次云端发送前按费用上界占用额度，发送失败或用量低于上界时，当天仍保留已登记的额度。
+分开部署 Web 和 Worker 时，请为两者使用同一时区和价格配置。
 
 **安全**：`.env` 已被 `.gitignore` 的 `.env*` 规则忽略。`deploy/.env.example` 只含占位符与注释，不含真实密钥。生产环境请使用强随机密码，并通过秘密管理器注入。
 

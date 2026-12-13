@@ -5,7 +5,7 @@ import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterType } fro
 function vocabEncounterInput(input: unknown) {
   const encounter = vocabEncounter(input);
   const { requestKey } = input as { requestKey?: unknown };
-  if (typeof requestKey !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(requestKey)) throw new Error('请求标识无效。');
+  if (typeof requestKey !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(requestKey)) throw new Error('这次操作无效，请重试。');
   return { ...encounter, requestKey };
 }
 

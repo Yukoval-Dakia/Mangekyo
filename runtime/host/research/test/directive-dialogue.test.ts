@@ -144,7 +144,7 @@ it('MAN-245 起草零授权 → 本人 HTTP 确认 → 已授权错题唤醒 →
       const work = await readWork(db, ref);
       if (work?.slotType === facultyWakeSlot) pending.push(work.slotKey);
     });
-    expect(pending).toEqual(['workbook.attempt:' + attempt]);
+    expect(pending.filter(key => !key.startsWith('settings:'))).toEqual(['workbook.attempt:' + attempt]);
     const schedule = vi.fn(async () => true);
     const faculty = openFacultyOrchestrator({ db, modules, flywheel: { schedule }, loadProvider: async () => flatten(defaultStored()) });
     const skill = vi.spyOn(authoring, 'runBackgroundSkill').mockResolvedValue({
@@ -161,7 +161,7 @@ it('MAN-245 起草零授权 → 本人 HTTP 确认 → 已授权错题唤醒 →
     const trigger = async () => faculty.wakeOnEvent(client, 'man245', wakeRef, (await event())!);
     await care.pause('man245-held');
     expect(await trigger()).toBe(false);
-    const check = () => faculty.advance({ orchestratorRef: faculty.requestOrchestratorRef() }, new AbortController().signal);
+    const check = async () => faculty.advance({ orchestratorRef: await faculty.requestOrchestratorRef() }, new AbortController().signal);
     expect(await check()).toMatchObject({ status: 'waiting' });
     expect(skill).not.toHaveBeenCalled();
     await care.resume();
@@ -170,7 +170,7 @@ it('MAN-245 起草零授权 → 本人 HTTP 确认 → 已授权错题唤醒 →
     const wakeHint = signal[1].signalArgs[1];
     expect(wakeHint.directiveIds).toEqual([mandateId]);
     expect(JSON.stringify(wakeHint)).not.toContain('受力分析');
-    await faculty.advance({ orchestratorRef: faculty.requestOrchestratorRef(), wakeRef, wakeHint }, new AbortController().signal);
+    await faculty.advance({ orchestratorRef: await faculty.requestOrchestratorRef(), wakeRef, wakeHint }, new AbortController().signal);
     expect(skill).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       mandates: [expect.objectContaining({ id: mandateId, text: third.draft?.text })],
     }), expect.anything());

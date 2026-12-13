@@ -29,14 +29,20 @@ describe('onboarding-skill', () => {
       disciplines: [{ key: 'd0', title: '物理', learningScope: '力学', mastery: '中档题稳定', assessment: ['限时测'], boundaries: ['不超纲'] }],
       concepts: [{ key: 'c0', subject: '物理', title: '牛顿第二定律', summary: 'F=ma', semesterTag: '高二上' }],
       edges: [],
-      starterQuestions: [{ key: 'q0', subject: '物理', title: '斜面受力', prompt: '求加速度', answer: 'g*sin(theta)', rubric: '受力分析', conceptKeys: ['c0'], difficulty: 'core' }],
-      honestyNote: '常规估算',
+      starterQuestions: [{
+        key: 'q0', subject: '物理', title: '斜面受力', prompt: '求加速度', answer: 'g*sin(theta)',
+        rubric: '受力分析', conceptKeys: ['c0'], difficulty: 'core',
+      }],
+      honestyNote: '按rubric自评或由我批改，RUBRICS见 https://example.org/rubric?q=rubrics。另见Rubric，保留rubricId。',
     };
     const okTransport: CompletionTransport = async () => ({
       model: 'gpt-4o', content: JSON.stringify(validPlan), usage: { prompt_tokens: 10, completion_tokens: 20 },
     });
-    const res = await runOnboardingSkill(parseOnboardingInput({ profileText: '高二物理期中' }, '2026-12-01', 'Asia/Shanghai'), { provider, transport: okTransport });
+    const res = await runOnboardingSkill(parseOnboardingInput({ profileText: '高二物理期中' }, '2026-12-01', 'Asia/Shanghai'),
+      { provider, transport: okTransport });
     expect(res.plan).toMatchObject({ source: 'llm', goalText: '高二物理期中前十', campaign: 'sprint' });
+    expect(res.plan.honestyNote).toBe('按参考要点自评或由我批改，参考要点见 https://example.org/rubric?q=rubrics。另见参考要点，保留rubricId。');
+    expect(res.plan.starterQuestions[0]?.rubric).toBe('受力分析');
     expect(res.usage?.inputTokens).toBe(10);
 
     const badTransport: CompletionTransport = async () => ({ model: 'gpt-4o', content: 'not json' });
@@ -47,7 +53,9 @@ describe('onboarding-skill', () => {
 
   it('extracts Zhejiang 技术 subjects, exam dates, and weekly rest days without truncating 200-char goals (MAN-71)', async () => {
     const profile = '我是浙江高二选考物理、化学、技术的学生，2026年12月9日高二月考，每周六彻底休息不安排学习任务，每天学习60分钟。';
-    const manual = buildManualOnboardingPlan(parseOnboardingInput({ profileText: profile, mode: 'offline_manual' }, '2026-11-08', 'Asia/Shanghai'));
+    const manual = buildManualOnboardingPlan(
+      parseOnboardingInput({ profileText: profile, mode: 'offline_manual' }, '2026-11-08', 'Asia/Shanghai'),
+    );
     expect(manual.disciplines.map(d => d.title)).toEqual(['物理', '化学', '技术']);
     expect(manual.exams).toEqual([{ title: '高二月考', date: '2026-12-09', subjects: ['物理', '化学', '技术'] }]);
     expect(manual.restWeekdays).toEqual([6]);
@@ -74,7 +82,7 @@ describe('onboarding-skill', () => {
     expect(stages.map(([s]) => s)).toEqual(['parsing_profile', 'planning_curriculum']);
   });
 
-  it('MAN-132: preserves full multi-character exam subjects, assessments, boundaries, and conceptKeys without 6-char truncation', async () => {
+  it('MAN-132: preserves long exam subjects, assessments, boundaries, and conceptKeys without truncation', async () => {
     const longSubjects = ['多元微积分', '大学物理·波动光学', 'Rust 异步并发'];
     const llmTransport: CompletionTransport = async () => ({
       model: 'gpt-4o',
@@ -98,7 +106,7 @@ describe('onboarding-skill', () => {
             rubric: '核对半波损失', conceptKeys: ['concept_wave_optics_1'], difficulty: 'core',
           },
         ],
-        honestyNote: '常规估算',
+        honestyNote: '按rubric自评或由我批改，RUBRICS见 https://example.org/rubric?q=rubrics。另见Rubric，保留rubricId。',
       }),
     });
     const res = await runOnboardingSkill(parseOnboardingInput({ profileText: '大学物理波动光学与Rust异步并发' }, '2026-12-01', 'Asia/Shanghai'), {

@@ -205,7 +205,7 @@ export function openLibrary(
   });
   const write = (type: string, requestId: string, input: k.Json, deletionWatermark?: string) =>
     exec(hc.endpointCommand(storagePurpose, type, hc.stableId('library', requestId), input, deletionWatermark)).catch(error => {
-      throw k.mapKernelError(error, { duplicate_command: () => hc.requestError(409, '同一个请求标识已经用于不同内容。') });
+      throw k.mapKernelError(error, { duplicate_command: () => hc.requestError(409, '内容和上次不同，请刷新后重新提交。') });
     });
   return {
     vocabCue: openVocabCueHost(db, learner, hooks),

@@ -2,7 +2,7 @@ import { TeachingError } from '@mangekyo/executor-llm-transport';
 
 export class UncertainEffect extends Error {
   constructor(requestId: string | null) {
-    super('提供方的执行结果待核对，本轮已停止自动调用。' + (requestId ? '请求标识 ' + requestId : ''));
+    super('还没确认这次生成的结果，已暂停自动重试。' + (requestId ? '查询编号 ' + requestId : ''));
   }
 }
 

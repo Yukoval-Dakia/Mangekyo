@@ -151,7 +151,7 @@ it('runs Lift, expired Watch and matched mandate through the host and retains a 
     const signalArgs = (wake.mock.calls as unknown as [string, { signalArgs: [string, { directiveIds: string[] }] }][])
       [0]![1].signalArgs;
     expect(signalArgs[1].directiveIds).toEqual([mandate]);
-    const request = { orchestratorRef: faculty.requestOrchestratorRef(), wakeHint: signalArgs[1] };
+    const request = { orchestratorRef: await faculty.requestOrchestratorRef(), wakeHint: signalArgs[1] };
     const signal = new AbortController().signal;
     const status = async (fact: typeof watch) => host.snapshot(async tx => (await host.read(tx, purpose).fact(fact, { mode: 'following' })).value);
     const advance = (key: string) => faculty.advance({ ...request, wakeRef: id(key) }, signal);

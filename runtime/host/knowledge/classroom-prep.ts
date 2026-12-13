@@ -9,7 +9,7 @@ import {
 import { normalizeHandoutBlockDraft } from '@mangekyo/module-activity/views/classroom-handout';
 import { resolveAuthorizedProvider, type Settings } from '../core/endpoint-kit.ts';
 import { studioHost } from '../core/identity.ts';
-import { facultyModelBudget } from '../core/faculty-model-budget.ts';
+import { facultyModelBudget, type FacultySpendReservation } from '../core/faculty-model-budget.ts';
 
 export type ClassroomPrepSkillInput = {
   readonly topic: string; readonly minutes: number; readonly conceptId?: string; readonly rationale?: string;
@@ -25,6 +25,7 @@ export type PrepareClassroomHandoutOptions = {
   readonly db?: Db; readonly requestId?: string; readonly signal?: AbortSignal;
   readonly loadProvider?: () => Promise<Settings | null>;
   readonly transport?: BackgroundLlmTransport; readonly timeoutMs?: number;
+  readonly reserveFacultySpend?: FacultySpendReservation;
 };
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -149,7 +150,10 @@ export async function prepareClassroomHandout(
   if (backgroundCruise && budgetUsd <= 0 && !isLocalZeroCostProvider(route.provider)) return fallback('cruise_budget_zero');
 
   const transport = options.transport ?? (backgroundCruise
-    ? facultyModelBudget(budgetUsd)(route.provider.activeProviderId, async () => { options.signal?.throwIfAborted(); })
+    ? facultyModelBudget(budgetUsd, options.reserveFacultySpend)(route.provider.activeProviderId, async () => {
+      options.signal?.throwIfAborted();
+      await route.authorize?.();
+    })
     : undefined);
 
   try {
