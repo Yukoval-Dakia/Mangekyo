@@ -1,3 +1,5 @@
+import { parseWorkedExample } from '@mangekyo/presentation-runtime/worked-example';
+import { WorkedExampleView } from './textbook/WorkedExampleView';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   distillHandoutBlock, handoutReady, patchClassroomHandout, reprepareHandout, saveHandoutBlockState, submitHandoutBlock,
@@ -277,6 +279,9 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
 
       <ol className="classroom-handout-blocks">
         {handout.blocks.map((block, index) => {
+          const prose = block.kind === 'explanation'
+            ? stripMkxToFallback(block.markdown, { preserveSymbols: visualMode !== 'simple' }) : '';
+          const example = prose && parseWorkedExample(prose);
           const isFrozen = archived || block.status === 'presented' || block.status === 'answered';
           const isAiUpdated = !archived && block.updatedByAiRev === handout.rev && block.status === 'unpresented';
           const distillHref = distilledLinks[block.id] ?? (block.kind !== 'question' && block.distilledToPageId ? `/textbooks/page#textbook=${encodeURIComponent(block.distilledToPageId)}` : undefined);
@@ -306,7 +311,9 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                   <div className="classroom-block-body">
                     {block === intro && <MasteredBridgeStrip bridge={links?.masteredBridge} />}
                     <ReadingPatchMargin blockId={block.id} patches={links?.prereqMicroPatches}>
-                      <MathText text={stripMkxToFallback(block.markdown, { preserveSymbols: visualMode !== 'simple' })} />
+                      {example
+                        ? <WorkedExampleView key={prose} example={example} contrast={room.exampleContrasts?.[block.id]} />
+                        : <MathText text={prose} />}
                     </ReadingPatchMargin>
                     {matchedPattern && index === 0 && (
                       <div className="classroom-block-anchor"><InhibitionAnchorCard pattern={matchedPattern} compact /></div>

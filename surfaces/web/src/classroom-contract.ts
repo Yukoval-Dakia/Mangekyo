@@ -1,3 +1,4 @@
+import type { ExampleContrasts } from '@mangekyo/presentation-runtime/worked-example';
 import type { Body } from './textbook/contract';
 import type { PacingWire } from './shell/dialogue-pacing';
 import { api, ApiError, remember, remembered, requestId } from './api';
@@ -56,6 +57,7 @@ export const handoutReady = (room: HandoutStatus) => room.handoutReady === true 
 export const DRAFT_LABEL = '自查草稿 · 可重新备讲义';
 
 export interface Classroom extends HandoutStatus {
+  readonly exampleContrasts?: ExampleContrasts;
   isDay1FirstLesson?: true;
   curiosityEcho?: import('./CuriosityEcho').Echo | null;
   id: string; rev: number; version?: 2; topic: string; minutes: number;

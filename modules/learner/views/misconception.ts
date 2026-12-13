@@ -170,3 +170,59 @@ export function foldMisconceptions(rows: Observation[], signals = new Map<string
   }
   return result;
 }
+
+// A slot may describe two competing patterns. Never borrow the stronger one's label for the other pattern.
+type ExampleCause = Pick<OpenedMisconception['value'], 'competition' | 'patternKey' | 'status' | 'inhibitionAnchor' | 'errorStage'>;
+export function competingIntuition(value: ExampleCause) {
+  const { competition, patternKey, status, inhibitionAnchor, errorStage } = value;
+  if (status === 'resolved' || competition?.state !== 'observed' || !competition.evidence_refs.length) return;
+  const signature = competitionSignature(patternKey);
+  const model = projectModelCompetitionView({
+    ...competition, competing_models: competition.competing_models.filter(m => m.model_id === signature),
+  }).activeModel;
+  if (!model || !model.evidence_count || !Number.isFinite(model.log_likelihood_ratio)) return;
+  return { ...inhibitionAnchor, errorStage, strength: model.log_likelihood_ratio };
+}
+
+const shortcuts = {
+  reading: ['题目里的限定只影响写法，计算时可以略去。', '这样一来，同一个结果就能用于所有情形。'],
+  modeling: ['题型相似，所用的关系式也一定相同。', '只要把数值换成题里给出的量，就能得到结果。'],
+  strategy: ['先假定要证的结论成立，从它往回推。', '既然能推回已知条件，原结论就一定成立。'],
+  execution: ['变形前后的符号可以直接照抄。', '于是把原来的符号一直沿用到最后。'],
+  expression: ['数值相同就代表同一个量。', '于是只写数值，省去单位和取值范围。'],
+} as const;
+
+type ExampleSource = {
+  title: string; body: string;
+  steps?: readonly { title?: string; content: string }[];
+};
+
+// Use complete lines only. A fragment of a display equation can change the meaning of a step.
+function shortLine(text: string) {
+  const line = text.trim().split(/\r?\n/)[0];
+  return line && line.length <= 96 && !line.includes('$$') ? line : undefined;
+}
+
+export function projectExampleContrast(example: ExampleSource, cue: NonNullable<ReturnType<typeof competingIntuition>>) {
+  const { trap, check, errorStage } = cue;
+  const step = example.steps?.[0];
+  const start = shortLine(example.body) ?? shortLine(example.title) ?? '先列出题中的已知条件。';
+  const opening = step && (shortLine(step.content) ?? shortLine(step.title ?? ''));
+  const [shortcut, consequence] = shortcuts[errorStage ?? 'modeling'];
+  // The scheduler can use the corrective rule itself as a model label. Never teach that rule as the mistake.
+  const distinct = trap !== check && !/^常见.+误区$/u.test(trap);
+  const intuition = distinct ? trap : shortcut;
+  const lines = [start];
+  if (opening && opening !== start && (errorStage === 'execution' || errorStage === 'expression')) lines.push(opening);
+  const slipIndex = lines.length;
+  const slip = distinct ? `把「${trap}」当作已知条件。` : shortcut;
+  // A signed quantity in the actual solution gives a concrete consequence of dropping the sign.
+  const signed = example.steps?.flatMap(s => [...s.content.matchAll(/\$-([a-zA-Z0-9]{1,12})\$/gu)])[0]?.[1];
+  if (signed && /正负|符号|正的|方向/u.test(trap) && errorStage === 'execution') {
+    lines.push(distinct ? slip : '这里求的是大小，方向可以先略去。', `所以直接取正值 $+${signed}$。`);
+  } else {
+    const skip = !distinct && check !== (errorStage && ERROR_STAGE_META[errorStage].hint);
+    lines.push(slip, skip ? `这样就可以省去「${check.replace(/。$/u, '')}」这一步。` : consequence);
+  }
+  return { lines, slipIndex, intuition, check };
+}

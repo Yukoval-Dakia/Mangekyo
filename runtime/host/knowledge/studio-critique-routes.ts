@@ -4,8 +4,7 @@ import {
   runStudioCritiqueSkill, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,
 } from '@mangekyo/teaching/skills/studio-critique-skill';
 import {
-  commandId, factId, listLiveFactRows, listEffectReceipts, parseManifest, readCurrentValueDerivations,
-  recordCompletedEffect, revalidateManifest,
+  commandId, factId, listLiveFactRows, listEffectReceipts, recordCompletedEffect,
   type Db, type DbTransaction, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { critiqueRevisionPairs, isProcessTracePurposeAllowed } from '@mangekyo/module-activity/views/process-trace-asset';
@@ -26,7 +25,7 @@ import {
 } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { cooldownLabel, curiosityOwner, readCuriosity, readOpenQuestions, readQuietHours } from './curiosity.ts';
 import { playbookType } from '@mangekyo/module-learner/views/playbook';
-import { forecastType, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
+import { readAutonomyEvidence } from './autonomy-evidence.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { RequestError, resolveAuthorizedProvider } from '../core/endpoint-kit.ts';
@@ -225,45 +224,7 @@ const STAGE_TO_FLAW: Partial<Record<string, { kind: SelfCheckFlawInput['kind']; 
 };
 
 async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
-  const rawForecasts = await readCurrentValueDerivations<RetentionForecast>(tx, forecastType, 40);
-  const validForecasts: RetentionForecast[] = [];
-  for (const row of rawForecasts) {
-    if (row.value.kind !== 'value') continue;
-    const { method } = row.value.value;
-    if (`${method.id}@${method.version}` !== 'cognition@6.1' && !row.deriver.includes('cognition@6.1')) continue;
-    const verdict = await revalidateManifest(tx, parseManifest(row.manifest)).catch(() => null);
-    if (verdict?.kind === 'valid') validForecasts.push(row.value.value);
-  }
-  const indepObs = new Map<string, { at: string; result: 'correct' | 'incorrect' }>();
-  for (const fc of validForecasts) {
-    for (const obs of fc.input.observations ?? []) {
-      if (obs.exposure.kind !== 'independent' || (obs.result !== 'correct' && obs.result !== 'incorrect')) continue;
-      const key = `${obs.submission.id}:${obs.submission.rev}:${fc.input.target.itemId}`;
-      if (!indepObs.has(key)) indepObs.set(key, { at: obs.submittedAt, result: obs.result });
-    }
-  }
-  const sortedObs = [...indepObs.values()].sort((a, b) => a.at.localeCompare(b.at));
-  const runLength = (target: 'correct' | 'incorrect') =>
-    sortedObs.length - 1 - sortedObs.findLastIndex(o => o.result !== target);
-  let streak = runLength('correct');
-  const consecutiveFailures = runLength('incorrect');
-  const recent = sortedObs.slice(-12);
-  let recentCount = recent.length;
-  let recentAccuracy = recentCount > 0 ? recent.filter(o => o.result === 'correct').length / recentCount : 0;
-
-  if (recentCount === 0 && validForecasts.length > 0) {
-    const probs = validForecasts.flatMap(fc =>
-      fc.estimate.kind === 'probabilistic' && (fc.estimate.controlState?.n_indep ?? 0) > 0
-        ? [{ n: fc.estimate.controlState!.n_indep, p: fc.estimate.masteryProb ?? fc.estimate.probability }]
-        : [],
-    );
-    if (probs.length > 0) {
-      recentCount = probs.reduce((sum, item) => sum + item.n, 0);
-      recentAccuracy = probs.reduce((sum, item) => sum + item.p, 0) / probs.length;
-      if (recentAccuracy >= 0.75) streak = Math.min(recentCount, Math.round(recentCount * recentAccuracy));
-    }
-  }
-
+  const { validForecasts, streak, recentAccuracy, recentCount, consecutiveFailures } = await readAutonomyEvidence(tx);
   const readFactVals = (types: readonly string[], limit: number) =>
     listLiveFactRows(tx, { types, purpose: 'storage', order: 'id', limit });
   const [{ carePaused, hoursToNearestExam: hoursToExam }, tacticRows, attemptRows] = await Promise.all([

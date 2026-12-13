@@ -3,6 +3,8 @@ import { studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-v
 import { optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookCorrection, workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { readExampleContrasts } from './example-contrast.ts';
+import type { ExampleContrasts } from '@mangekyo/presentation-runtime/worked-example';
 import { readMisconceptions } from './misconceptions.ts';
 import {
   allowsPersonalSediments, recentSediment, type ElasticMasteryConceptInput, type ElasticSedimentInput,
@@ -11,11 +13,13 @@ import type { TextbookPageView } from '@mangekyo/module-content/views/textbook-v
 
 export async function readElasticSediments(
   tx: ReadTransaction, page: TextbookPageView, mastery: Readonly<Record<string, readonly ElasticMasteryConceptInput[]>>, asOf: string,
-  reflectionIds: ReadonlySet<string> = new Set(),
+  reflectionIds: ReadonlySet<string> = new Set(), preExamCalmShield = false,
 ) {
   const out: Record<string, ElasticSedimentInput[]> = Object.create(null);
   const anchors = new Map<string, { trigger: string; trap: string; check: string }>();
-  const result = { sedimentsByBlock: out, anchors };
+  const result: { sedimentsByBlock: typeof out; anchors: typeof anchors; exampleContrasts?: ExampleContrasts } = {
+    sedimentsByBlock: out, anchors,
+  };
   if (!allowsPersonalSediments(page.purpose) || ('archived' in page && page.archived)) return result;
   const now = Date.parse(asOf);
   const blocks = new Set(page.blocks.map(block => block.id));
@@ -60,6 +64,12 @@ export async function readElasticSediments(
   const own = (fact: { ref: { learner: string }; purpose: readonly string[] }) =>
     fact.ref.learner === tx.learner && allowsPersonalSediments(fact.purpose);
   const { items: crystals } = await readMisconceptions(tx, own, [...byConcept.keys()]);
+  if (!preExamCalmShield && crystals.length) {
+    const examples = page.blocks.flatMap(({ id, body }) => body.kind === 'text'
+      ? [{ id, text: body.text, concepts: mastery[id]?.map(c => c.conceptId) ?? [] }] : []);
+    const contrasts = await readExampleContrasts(tx, examples, asOf, crystals);
+    if (contrasts) result.exampleContrasts = contrasts;
+  }
   const attemptConcepts = new Map<string, Set<string>>();
   const sourceKey = (paper: string, id: string, rev: number, epoch: string, item: string) =>
     JSON.stringify([paper, id, rev, epoch, item]);
