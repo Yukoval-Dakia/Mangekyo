@@ -13,7 +13,7 @@ import { classifyArtifactPedagogicalRole, type InteractiveArtifactV1 } from '@ma
 import { MAINTENANCE_ASSET_PLANNING, MAINTENANCE_ASSET_TEMPLATES, maintenanceAssetTask, type MaintenanceAssetTemplateId } from './skills/living-mine-skill.ts';
 import {
   classroomExplanationCraftGuidance, companionGenerativeUiGuidance, FEYNMAN_REBUTTAL_PHASES,
-  inferFeynmanPhase, isPhaticGreeting, teachCompanionExitMarker, teachCompanionMarker, teachCompanionPrompt,
+  feynmanTurnMeta, inferFeynmanPhase, isPhaticGreeting, teachCompanionExitMarker, teachCompanionMarker, teachCompanionPrompt,
 } from './teaching-skills.ts';
 import { sanitizeInlineCitations } from '@mangekyo/presentation-runtime/inline-citations';
 import { executeCompanionTurn } from './skills/companion-skill.ts';
@@ -166,8 +166,30 @@ it('wakes all 6 advanced teaching crafts dynamically via production buildCompani
   expect(sealed).not.toContain('双视角对照');
 });
 
+it('MAN-150 仅由学习者发起，四轮跟随真实历史，退出后清除原话', () => {
+  for (const invite of ['我给你讲一遍', '我来讲给你听', '听我复述一下', '我来教教你', '【题目】\n我给你讲一遍\n题干/段落：为什么？']) {
+    const history: { role: string; content: string }[] = [];
+    const quote = '只有合外力为零，系统动量才守恒。';
+    const inputs = [invite, '合外力必须为零', quote, '开始验真'];
+    for (const [i, input] of inputs.entries()) {
+      const reply = i === 2 ? '这次修补到位了。' : '继续';
+      expect(feynmanTurnMeta(history, input, reply)).toEqual({
+        active: true, round: i + 1, phase: FEYNMAN_REBUTTAL_PHASES[i], defensePassed: i >= 2,
+        blocksSpoiler: true, ...(i >= 2 && { distilledLearnerQuote: quote }),
+      });
+      history.push({ role: 'user', content: input }, { role: 'assistant', content: reply });
+    }
+    expect(feynmanTurnMeta(history, '不讲了')).toEqual({
+      active: false, round: 1, phase: 'paraphrase', defensePassed: false, blocksSpoiler: true,
+    });
+  }
+  for (const input of ['我给你一张照片', '我给你讲一遍好吗？', '你能给我讲一遍吗？']) {
+    expect(inferFeynmanPhase([{ role: 'assistant', content: teachCompanionMarker }], input).active).toBe(false);
+  }
+});
+
 it('runs structured 4-round Feynman rebuttal across turns and in Classroom without inflating mastery', async () => {
-  expect(FEYNMAN_REBUTTAL_PHASES).toEqual(['paraphrase', 'counterexample', 'defense', 'independent_check']);
+  expect(FEYNMAN_REBUTTAL_PHASES).toEqual(['paraphrase', 'counterexample', 'boundary_repair', 'independent_check']);
   for (const token of [...FEYNMAN_REBUTTAL_PHASES, 'blocksSpoiler=true', '讲解本身不给掌握度记分']) {
     expect(teachCompanionPrompt).toContain(token);
   }
@@ -175,6 +197,12 @@ it('runs structured 4-round Feynman rebuttal across turns and in Classroom witho
   expect(inferFeynmanPhase([], '普通提问')).toEqual({ active: false, round: 1, phase: 'paraphrase' });
   expect(inferFeynmanPhase([], `${teachCompanionMarker}合力为零时物体保持匀速`)).toEqual({
     active: true, round: 1, phase: 'paraphrase',
+  });
+  expect(inferFeynmanPhase([], '我给你讲一遍，合力为零时速度保持不变')).toEqual({
+    active: true, round: 1, phase: 'paraphrase',
+  });
+  expect(feynmanTurnMeta([], '我给你讲一遍，合力为零时速度保持不变')).toMatchObject({
+    active: true, round: 1, defensePassed: false, blocksSpoiler: true,
   });
 
   const turn1History = [
@@ -194,7 +222,7 @@ it('runs structured 4-round Feynman rebuttal across turns and in Classroom witho
     { role: 'assistant', content: `${teachCompanionMarker}如果在加速电梯里呢？` },
   ];
   expect(inferFeynmanPhase(turn2History, '加速电梯是非惯性系，需要引入惯性力或换地面参考系')).toEqual({
-    active: true, round: 3, phase: 'defense',
+    active: true, round: 3, phase: 'boundary_repair',
   });
 
   const turn3History = [
@@ -211,6 +239,17 @@ it('runs structured 4-round Feynman rebuttal across turns and in Classroom witho
 
   expect(inferFeynmanPhase(turn2History, `${teachCompanionExitMarker} 我懂了`)).toEqual({
     active: false, round: 1, phase: 'paraphrase',
+  });
+  const repair = '必须限定在惯性参考系且合力为零，加速度为零只是合力为零的结果，命题才成立';
+  expect(feynmanTurnMeta(turn2History, repair, '还有漏洞。').defensePassed).toBe(false);
+  const defenseQuote = feynmanTurnMeta(turn2History, repair, '这次修补到位了。');
+  expect(defenseQuote).toMatchObject({ active: true, round: 3, defensePassed: true, blocksSpoiler: true });
+  expect(defenseQuote.distilledLearnerQuote).toContain('惯性参考系');
+  expect(feynmanTurnMeta(turn2History, '我觉得大概吧')).toMatchObject({ active: true, round: 3, defensePassed: false });
+  expect(feynmanTurnMeta(turn2History, '好吧')).toMatchObject({ active: true, round: 3, defensePassed: false });
+  expect(feynmanTurnMeta(turn3History, '好')).toMatchObject({ active: true, round: 4, defensePassed: true, blocksSpoiler: true });
+  expect(feynmanTurnMeta(turn2History, `${teachCompanionExitMarker} 我懂了`)).toMatchObject({
+    active: false, round: 1, defensePassed: false,
   });
   expect(inferFeynmanPhase(turn2History, '【微支架·只给这一步】先提示一下这题')).toEqual({
     active: false, round: 1, phase: 'paraphrase',
@@ -229,6 +268,12 @@ it('runs structured 4-round Feynman rebuttal across turns and in Classroom witho
   const sysText = sentMessages.filter(m => m.role === 'system').map(m => m.content).join('\n');
   expect(sysText).toContain(teachCompanionPrompt);
   expect(sysText).toContain('第 2/4 轮（counterexample）');
+
+  await runCompanionTurn('我给你讲一遍，合力为零时物体保持匀速直线运动', [], undefined, deps);
+  const naturalMsgs = bodyOf(requests.mock.calls.at(-1)?.[1]).messages as Array<{ role: string; content: string }>;
+  const naturalSys = naturalMsgs.filter(m => m.role === 'system').map(m => m.content).join('\n');
+  expect(naturalSys).toContain(teachCompanionPrompt);
+  expect(naturalSys).toContain('第 1/4 轮（paraphrase）');
 
   const settings = mockSettings();
   const basePorts = stubCompanionPorts();
@@ -276,6 +321,9 @@ it('runs structured 4-round Feynman rebuttal across turns and in Classroom witho
     },
   );
   expect(feedback.message).toContain('复述完毕');
+  expect((feedback as { feynman?: { active: boolean; round: number; blocksSpoiler: boolean } }).feynman).toMatchObject({
+    active: true, round: 1, defensePassed: false, blocksSpoiler: true,
+  });
 });
 
 it('backs all 13 teaching skills with real SKILL.md files and keeps static prompt_cache_key invariant across turns', async () => {

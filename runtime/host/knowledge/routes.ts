@@ -279,6 +279,23 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     get('/api/textbooks/:ulid/proposals/:ulid', ([id, proposalId]) => textbook.proposal(tb(id!), proposalId!));
     post('/api/textbooks/:ulid/proposals/:ulid', ({ blockIds }, [id, proposalId]) => textbook.proposal(tb(id!), proposalId!, { blockIds }));
     postOne('/api/textbooks/:ulid/undo', (id, { undo_token }) => textbook.undo(tb(id), undo_token));
+    postOne('/api/textbooks/:ulid/thought-pin', async (id, input) => {
+      const { quote, blockId, expectedRev } = input;
+      if (typeof quote !== 'string' || !quote.trim() || /[\r\n\]]/u.test(quote) || [...quote].length > 60 ||
+          typeof blockId !== 'string' || !blockId.trim() || typeof expectedRev !== 'number' || !Number.isSafeInteger(expectedRev))
+        throw requestError(400, '请核对教材段落和要钉住的原话。');
+      const requestId = endpointRequestId(input);
+      const pinId = stableId('feynman-pin', id, requestId);
+      const result = await textbook.distillBlock({
+        pageId: id, classroomId: requestId, requestId, expectedRev, stickyBlockIds: [blockId.trim()],
+        items: [{
+          id: pinId, kind: 'explanation', operation: 'insert_after', targetBlockId: blockId, newBlockId: pinId,
+          body: { kind: 'text', text: `[pin:${quote}]` }, summary: '学习者在反例后补充的原话',
+        }],
+      });
+      if (!result.l2ProposalIds.length) throw requestError(409, '当前暂不能添加这条教材建议。');
+      return { href: result.href, proposalId: result.l2ProposalIds[0] };
+    }, 201);
     postOne('/api/textbooks/:ulid/assist', (id, input) => textbook.assist({ ...input, ...tb(id) }), 201);
     postOne('/api/textbooks/:ulid/concepts', (id, input) => textbook.linkConcept({ ...input, ...tb(id) }), 201);
     kit.json('DELETE', '/api/textbooks/:ulid/concepts/:ulid', ([id, edgeId]) => textbook.unlinkConcept({ ...tb(id!), edgeId: edgeId! }));

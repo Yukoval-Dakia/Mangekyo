@@ -49,7 +49,7 @@ type Phase = TeachingProgress['phase'];
 async function readTurnState(
   tx: ReadTransaction, row: Awaited<ReturnType<typeof listCurrentSlotFacts>>[number], classroom: ReturnType<typeof studyTurn>['classroom'],
 ) {
-  const value = row.value as { message?: unknown; studyKit?: unknown } | null;
+  const value = row.value as { message?: unknown; studyKit?: unknown; feynman?: unknown } | null;
   const message = typeof value?.message === 'string' ? value.message : null;
   const isPreparedSeed = classroom?.mode === 'prepared' ||
     (classroom?.mode === 'start' && !row.derivationId && !row.settled && !row.error && !(await readSlotStatus(tx, slotType, row.id)));
@@ -102,6 +102,7 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
         message: hideReply ? (authority === 'unconfirmed' ? unconfirmedReplyMessage : unavailableReplyMessage) : message,
         hasStudyKit: !hideReply && Boolean(value && Object.hasOwn(value, 'studyKit')),
         studyKit: value?.studyKit,
+        feynman: status === 'ready' && !hideReply && authority === 'authorized' ? value?.feynman : undefined,
         phase: (stream?.phase as Phase | undefined) ?? null,
         revision: stream?.revision ?? null,
         draft: authority === 'authorized' ? (stream?.message ?? null) : null,
@@ -182,7 +183,9 @@ export function serveSessionEvents(
           kind: 'complete',
           eventId: completeKey,
           seenIds: mountSeenIds,
-          frame: mountFrame + formatSseEvent('complete', completeKey, { session, ...(message && { message }), ...(recall && { recall }) }),
+          frame: mountFrame + formatSseEvent('complete', completeKey, {
+            session, ...(message && { message }), ...(recall && { recall }), ...(row.feynman ? { feynman: row.feynman } : {}),
+          }),
           onDelivered() {
             commitMountKey();
             lastCompleteKey = completeKey;

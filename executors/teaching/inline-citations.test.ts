@@ -79,7 +79,7 @@ describe('inline-citations', () => {
     ]);
     // Activity ids, method-step kinds, manage_activity actions, GenUI node kinds, and the forbidden assessment field.
     const nonToolPromptIdentifiers = new Set([
-      'assessment_contract', 'independent_check', 'independent_transfer', 'micro_canvas', 'pivot_actions',
+      'assessment_contract', 'boundary_repair', 'independent_check', 'independent_transfer', 'micro_canvas', 'pivot_actions',
       'reconcile_schoolwork', 'report_overload', 'teach_companion',
     ]);
     const mentioned = new Set(

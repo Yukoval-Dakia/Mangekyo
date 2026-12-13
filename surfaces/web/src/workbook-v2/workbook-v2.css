@@ -132,17 +132,19 @@
     background: var(--surface-container-lowest); color: var(--on-surface);
   }
   .wbv2-feynman-steps {
-    list-style: none; margin: 0; padding: 0;
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px;
+    position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: repeat(4, minmax(max-content, 1fr));
+    list-style: none; margin: 4px auto 8px; padding: 4px; gap: 3px; width: min(100%, 760px); overflow-x: auto;
+    border-radius: var(--shape-md); background: var(--surface-container-low);
   }
   .wbv2-feynman-steps li {
-    display: grid; gap: 2px; padding: 7px 9px; border-radius: var(--shape-md);
-    background: var(--surface-container-lowest); font-size: 12px; color: var(--on-surface-variant);
+    padding: 5px 4px; border-radius: var(--shape-md); font-size: 11px; text-align: center;
+    color: var(--on-surface-variant); white-space: nowrap;
   }
   .wbv2-feynman-steps li[data-status="current"] {
-    background: var(--secondary-container); color: var(--on-secondary-container);
+    background: var(--secondary-container); color: var(--on-secondary-container); font-weight: 660;
   }
-  .wbv2-feynman-steps strong { font-weight: 660; color: inherit; }
+  .wbv2-feynman-steps li[data-status="done"] { color: var(--primary); }
+  .wbv2-feynman-closure { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .wbv2-reading-drawer .iqdb-passage-paragraph {
     font-size: var(--type-body); line-height: var(--type-body-leading);
   }

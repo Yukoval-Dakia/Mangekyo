@@ -51,7 +51,16 @@ export interface TurnCarePause {
 export interface TurnWorkspaceWitness extends ContextWitness {
   readonly writeBasis?: true; readonly jitBasis?: true; readonly title?: string; readonly kind?: string;
 }
+export type FeynmanTurnMetaWire = Readonly<{
+  active: boolean;
+  round: 1 | 2 | 3 | 4;
+  phase: 'paraphrase' | 'counterexample' | 'boundary_repair' | 'independent_check';
+  defensePassed: boolean;
+  distilledLearnerQuote?: string;
+  blocksSpoiler: true;
+}>;
 export interface Turn {
+  feynman?: FeynmanTurnMetaWire;
   workspaceBasis?: readonly TurnWorkspaceWitness[];
   backgroundUnderstanding?: { allowed: boolean; rev: number; accessEpoch: string };
   turnId?: string; artifacts?: unknown; trace?: string[];
@@ -75,6 +84,7 @@ export interface Session extends PartialMountPermissions {
   error?: string; pendingAnswer?: string; currentTurnId?: string | null;
 }
 export type SessionEvent = PartialMountPermissions & {
+  feynman?: FeynmanTurnMetaWire;
   authorizedMountIds?: string[];
   session: Pick<Session, 'id' | 'caseId' | 'status' | 'currentTurnId' | 'pendingAnswer'>;
   phase?: 'queued' | 'thinking' | 'reading' | 'checking' | 'replying'; message?: string;

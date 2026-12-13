@@ -41,7 +41,10 @@ describe('MAN-110 transfer bridge, 60s transition primer & steady-state note', (
     await flushMicrotasks();
     expect(before.container.querySelector('.wbv2-bridge')).toBeNull();
     expect(before.container.textContent).not.toContain('看当年那步原迹');
-    expect(calls).toHaveLength(0);
+    expect(calls).toEqual([
+      { url: '/api/care/support', method: 'GET' },
+      { url: '/api/strategic/alignment', method: 'GET' },
+    ]);
     await before.unmount();
 
     const after = await mountComponent(

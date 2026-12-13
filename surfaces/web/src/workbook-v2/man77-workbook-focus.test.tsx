@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { act, useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import * as transport from '../api';
+import { consumePendingCompanionBacktrace } from '../shell/desk-lens-events';
 import { OPEN_PEN_SCRATCH_EVENT, notifyPenScratchState } from '../shell/desk-lens-events.ts';
 import { FocusedQuestionCard, parseObjectiveChoices } from './FocusedQuestionCard.tsx';
 import { WorkbookBottomDock } from './WorkbookChrome.tsx';
@@ -16,8 +18,29 @@ const CHOICE_QUESTION: FocusedQuestion = {
 };
 
 describe('MAN-77 workbook focus experience', () => {
+  beforeEach(() => {
+    vi.spyOn(transport, 'api').mockImplementation(async path =>
+      path === '/care/support' ? { pause: { active: false } } : { campaignArc: { phase: 'steady' } });
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('MAN-150 订正记录确认后才邀请，用题干开启同伴讲解', async () => {
+    const card = (recorded: boolean) => (
+      <FocusedQuestionCard paperId="paper-1" index={0} total={1} question={CHOICE_QUESTION}
+        answer="A" onAnswer={() => {}} submitted correction={{ attemptRev: 1, recorded }} />
+    );
+    const view = await mountComponent(card(false));
+    const invite = () => view.container.querySelector('[data-feynman-invite="correction"]');
+    try {
+      expect(invite()).toBeNull();
+      await view.rerender(card(true));
+      expect(invite()?.textContent).toBe('用自己的话讲给同伴听');
+      await clickElement(invite()!);
+      expect(consumePendingCompanionBacktrace()?.anchorText).toContain('动量守恒');
+    } finally { await view.unmount(); }
   });
 
   it('MAN-222 逐级请求，错题项或失败回执不展开，切换卷版清空已读内容', async () => {

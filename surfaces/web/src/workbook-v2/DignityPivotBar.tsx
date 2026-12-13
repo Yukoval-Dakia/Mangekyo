@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { formatLearnerError } from '../api.ts';
-import { teachCompanionMarker } from '../conversation.ts';
+import { FeynmanRibbon, feynmanSeedPrompt, useFeynmanInvites, useLensFeynman } from '../feynman-ui';
 import { submitCognitiveRebuttal } from '../memory-overview/memory-overview-data.ts';
 import { openDeskLens, togglePenScratchLayer, type BacktraceLensPayload, type DeskLensSlot } from '../shell/desk-lens-events.ts';
 import { Button, Chip } from '../ui';
@@ -36,30 +36,13 @@ export const DIGNITY_PIVOT_ACTIONS: readonly DignityPivotAction[] = [
   { id: 'pen_scratch', label: '手写草稿', hint: '打开触控笔/手写草稿层', intent: 'pen_scratch' },
 ];
 
-export type FeynmanStepPhase = 'paraphrase' | 'counterexample' | 'defense' | 'independent_check';
-export type FeynmanPhaseStep = Readonly<{
-  round: 1 | 2 | 3 | 4; phase: FeynmanStepPhase; label: string;
-  description: string; spoilerGuarded: true; status: 'done' | 'current' | 'upcoming';
-}>;
-
-const FEYNMAN_DEFS: readonly Omit<FeynmanPhaseStep, 'status'>[] = [
-  { round: 1, phase: 'paraphrase', label: '1. 忠实复述', description: '复述你的推理，只点出 1 个隐藏前提', spoilerGuarded: true },
-  { round: 2, phase: 'counterexample', label: '2. 边界反例', description: '构造 1 个极限或反例挑战该前提', spoilerGuarded: true },
-  { round: 3, phase: 'defense', label: '3. 修正辩护', description: '诚实评估你的修补，不讨好不敷衍', spoilerGuarded: true },
-  { round: 4, phase: 'independent_check', label: '4. 独立检验', description: '防剧透独立迁移题，讲解不计掌握度', spoilerGuarded: true },
-];
-
-export function buildFeynmanPhaseSteps(activeRound: 1 | 2 | 3 | 4 = 1): readonly FeynmanPhaseStep[] {
-  return FEYNMAN_DEFS.map(step => ({
-    ...step, status: step.round < activeRound ? 'done' : step.round === activeRound ? 'current' : 'upcoming',
-  }));
-}
+export { buildFeynmanPhaseSteps } from '../feynman-ui';
 
 const PROMPT_HEAD: Partial<Record<DignityPivotActionId, (title: string) => string>> = {
   lateral_angle: t => `【换个视角看·生活/图像角度】我在「${t}」想换个切入角。请用生活类比或几何图像帮我看清直觉与结构，只启发不剧透步骤或答案。`,
   one_step_scaffold: t => `【微支架·只给这一步】我在「${t}」当前这一步卡住了，请只给这一步的最小方向脚手架，绝不给出完整解法或答案。`,
   stoploss_retest: t => `【温和止损·约明日复测】我在「${t}」先止损保节奏：请帮我看清关键思路与易错边界，并约明天一道换参独立复测（本次讲解不计掌握度）。`,
-  teach_companion: t => `${teachCompanionMarker}我想用自己的话把「${t}」的思路讲给你听，请按四轮费曼反驳协议先忠实复述并只追问 1 个隐藏前提。`,
+  teach_companion: feynmanSeedPrompt,
 };
 
 export function buildDignityPivotPrompt(
@@ -120,8 +103,11 @@ export function DignityPivotBar({
   const [busyId, setBusyId] = useState<DignityPivotActionId | null>(null);
   const [note, setNote] = useState('');
   const shouldOpenLens = openLensOnPrompt ?? (context === 'workbook' || !onPromptCompanion);
+  const allowed = useFeynmanInvites();
+  const live = useLensFeynman(activeId === 'teach_companion');
   const actions = DIGNITY_PIVOT_ACTIONS.filter(
-    a => (!hideDefer || a.id !== 'defer_for_later') && (!hidePenScratch || a.id !== 'pen_scratch'),
+    a => (allowed || a.id !== 'teach_companion') &&
+      (!hideDefer || a.id !== 'defer_for_later') && (!hidePenScratch || a.id !== 'pen_scratch'),
   );
 
   async function handleAction(action: DignityPivotAction) {
@@ -152,7 +138,9 @@ export function DignityPivotBar({
     }
     const promptText = buildDignityPivotPrompt(action.id, { title, prompt, draft });
     onPromptCompanion?.({ actionId: action.id, label: action.label, prompt: promptText });
-    if (shouldOpenLens && action.deskLensSlot && typeof window !== 'undefined') openDeskLens(action.deskLensSlot);
+    if (shouldOpenLens && action.deskLensSlot && typeof window !== 'undefined') {
+      openDeskLens(action.deskLensSlot, !onPromptCompanion ? { title, prompt: promptText } : undefined);
+    }
     if (action.id === 'teach_companion') setNote('已切入四轮费曼反驳协议：讲清思路后经反例与独立题验证，不以讲解虚增掌握度。');
     else if (action.id === 'stoploss_retest') setNote('已切换温和止损：先看清关键思路，明日安排换参独立复测。');
   }
@@ -168,13 +156,7 @@ export function DignityPivotBar({
           </Chip>
         ))}
       </div>
-      {activeId === 'teach_companion' && (
-        <ol className="wbv2-feynman-steps" aria-label="费曼反驳四轮协议">
-          {buildFeynmanPhaseSteps(1).map(step => (
-            <li key={step.phase} data-status={step.status}><strong>{step.label}</strong><span>{step.description}</span></li>
-          ))}
-        </ol>
-      )}
+      {allowed && <FeynmanRibbon feynman={live} />}
       {note && <p className="wbv2-pivot-note" role="status">{note}</p>}
     </section>
   );

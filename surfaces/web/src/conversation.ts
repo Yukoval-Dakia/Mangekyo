@@ -29,6 +29,7 @@ type Operation = {
   sessionId?: string | undefined; label?: string | undefined; hasObject?: boolean | undefined;
 };
 type LiveState = {
+  liveFeynman?: SessionEvent['feynman'];
   streamingReply?: string | undefined; interruptedReply?: string | undefined; thinkingText?: string | undefined;
   liveToolSteps: readonly LiveToolStep[]; liveArtifactPreviews: readonly LiveArtifactPreview[];
   progressLabel?: string | undefined; reconnecting: boolean;
@@ -40,6 +41,7 @@ type UiState = {
 
 const EMPTY_LIVE: LiveState = { liveToolSteps: [], liveArtifactPreviews: [], reconnecting: false };
 const CLEAR_STREAM: Partial<LiveState> = {
+  liveFeynman: undefined,
   streamingReply: undefined, thinkingText: undefined, liveToolSteps: [], liveArtifactPreviews: [], progressLabel: undefined,
 };
 const INITIAL_UI: UiState = {
@@ -400,7 +402,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           const unchanged = !refresh && !stateRef.current.session?.mounts.length &&
             baseline?.currentTurnId === update.session.currentTurnId && baseline?.status === update.session.status;
           if (unchanged) return patchLive({ ...CLEAR_STREAM, ...partialPatch });
-          patchLive({ ...CLEAR_STREAM, ...partialPatch, streamingReply: update.message });
+          patchLive({ ...CLEAR_STREAM, ...partialPatch, streamingReply: update.message, liveFeynman: update.feynman });
           void hydrate('complete', update.session);
         }, false);
         on('session-error', e => {
