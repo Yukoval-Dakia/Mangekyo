@@ -10,7 +10,8 @@ export type MkxSlot = {
     readonly hostTextFallback?: boolean;
   }[];
 };
-type Criterion = { readonly inputs: readonly { readonly slotId: string; readonly path: string }[] };
+type SlotAddress = { readonly slotId: string; readonly path: string };
+type Criterion = { readonly inputs: readonly SlotAddress[] };
 type BindingResult = { ok: true } | { ok: false; error: string };
 
 const capture = {
@@ -127,6 +128,7 @@ const address = (slotId: string, path: string) => JSON.stringify([slotId, path])
 /** Source validation checks forward references only. Other blocks may cover the remaining fields. */
 export function checkMkxCaptures(
   docs: readonly MkxDocument[], slots?: readonly MkxSlot[], criteria?: readonly Criterion[], prompt = false,
+  covered?: readonly SlotAddress[],
 ): BindingResult {
   const fields = new Map<string, MkxSlot['fields'][number]>();
   const reachable = new Set<string>();
@@ -141,6 +143,10 @@ export function checkMkxCaptures(
       fields.set(key, field);
       if (field.kind === 'attachment' || (field.kind === 'text' && field.hostTextFallback === true)) reachable.add(key);
     }
+  }
+  for (const item of covered ?? []) {
+    const key = address(item.slotId, item.path);
+    if (fields.has(key)) reachable.add(key);
   }
   function visit(nodes: readonly MkxNode[], parent?: string): string | undefined {
     for (const node of nodes) {
@@ -188,6 +194,7 @@ export function checkMkxCaptures(
 /** Pass all validated public documents for one question or learner prompt. */
 export function validateMkxAssessmentBindings(
   doc: MkxDocument | readonly MkxDocument[], slots: readonly MkxSlot[], criteria: readonly Criterion[] = [],
+  covered?: readonly SlotAddress[],
 ): BindingResult {
-  return checkMkxCaptures('children' in doc ? [doc] : doc, slots, criteria);
+  return checkMkxCaptures('children' in doc ? [doc] : doc, slots, criteria, false, covered);
 }

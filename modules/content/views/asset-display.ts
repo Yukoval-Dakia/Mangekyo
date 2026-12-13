@@ -63,7 +63,11 @@ export function publicQuestionBlocks(asset: QuestionAsset, releaseSlots?: readon
   if (diagrams.length !== asset.blocks.filter(block => block.body.kind === 'mkx').length) {
     throw new Error('题面交互不能位于私有解答中。');
   }
-  checkQuestionMkx(diagrams, asset, releaseSlots);
+  const interactions = blocks.flatMap(({ body }) => body.kind === 'interaction' ? [body.view] : []);
+  if (diagrams.length) {
+    const prompt = interactions.length ? questionPrompt(asset) : undefined;
+    checkQuestionMkx(diagrams, asset, releaseSlots, { ...compact({ prompt }), interactions });
+  }
   return blocks;
 }
 

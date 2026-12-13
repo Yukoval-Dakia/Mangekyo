@@ -86,3 +86,49 @@ it('combines visible blocks across the question and accepts only explicit host t
   const invalid = { ...note, fields: [{ kind: 'numeric', path: '', hostTextFallback: true }] };
   expect(() => questionAsset({ ...asset, response_schema: [...slots, invalid] })).toThrow();
 });
+
+it('merges existing interaction controls into whole-question slot reachability alongside display-only mkx', async () => {
+  const promptText = '选择正确的节拍组合。';
+  const choiceSlots = [{ slotId: 'choice', schemaVersion: '1', fields: [{ path: '', kind: 'structured' }] }] as const;
+  const choiceCriterion = {
+    criterionId: 'c1', inputs: [{ slotId: 'choice', path: '' }], evaluator: { id: 'exact', version: '1' },
+    parameters: { expected: ['a'] }, maximum: 1, missingEvidence: 'insufficient-evidence',
+  };
+  const interaction = {
+    version: 1,
+    fallback: promptText,
+    sections: [{
+      nodes: [
+        {
+          kind: 'selection', id: 'choice', label: '选项', layout: 'beats', tail: '', selected: [],
+          items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+        },
+        { kind: 'action', id: 'submit', intent: 'submit', inputs: ['choice'] },
+      ],
+    }],
+  };
+  const displayMkx = { kind: 'mkx', source: '<Card>题面示意</Card>', fallback: '题面示意' } as const;
+  const saved = parseSaveQuestion({
+    title: '节奏选择', prompt: promptText, interaction, mkx: displayMkx,
+    response_schema: choiceSlots, assessment_contract: [choiceCriterion],
+  });
+  if (saved.kind !== 'create') throw new Error('Expected creation');
+  const asset = buildDraftQuestionAsset(saved, []);
+  expect(questionAsset(asset).blocks).toHaveLength(3);
+  expect(publicQuestionBlocks(asset)).toHaveLength(3);
+  expect(await projectQuestionPrompt(read, asset, choiceSlots)).toMatchObject({ kind: 'ready' });
+
+  const tampered = {
+    ...interaction,
+    sections: [{
+      nodes: [
+        { ...interaction.sections[0]!.nodes[0]!, selected: ['a'] },
+        interaction.sections[0]!.nodes[1]!,
+      ],
+    }],
+  };
+  expect(() => parseSaveQuestion({
+    title: '节奏选择', prompt: promptText, interaction: tampered, mkx: displayMkx,
+    response_schema: choiceSlots, assessment_contract: [choiceCriterion],
+  })).toThrow();
+});

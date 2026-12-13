@@ -119,7 +119,7 @@ export function parseQuestionMetadata(input: unknown, allowEmpty = false) {
   return { solutions, tags, ...compact({ hint_ladder: ladder }) };
 }
 
-function frozenFields(value: Record<string, unknown>, revise = false) {
+function frozenFields(value: Record<string, unknown>, revise = false, prompt?: string) {
   const result = compact({
     mkx: opt(value.mkx, input => parseMkxBlock({ kind: 'mkx', ...record(input) }, 'assessment').body),
     response_schema: jsonArray32(value.response_schema, 'response_schema', '作答位'),
@@ -129,7 +129,12 @@ function frozenFields(value: Record<string, unknown>, revise = false) {
     shared_materials: opt(value.shared_materials, v => references(v, 'shared_materials')),
   });
   // A partial revision inherits its schema from the pinned version. Validate the merged asset on write.
-  if (result.mkx && (!revise || result.response_schema)) checkQuestionMkx([result.mkx], result);
+  if (result.mkx && (!revise || result.response_schema)) {
+    checkQuestionMkx([result.mkx], result, undefined, {
+      ...compact({ prompt }),
+      interactions: result.interaction ? [result.interaction] : [],
+    });
+  }
   return result;
 }
 
@@ -139,12 +144,13 @@ export function parseSaveQuestion(input: unknown) {
     const metadata = compact({ append_metadata: opt(value.append_metadata, parseQuestionMetadata) });
     if (value.ref === undefined) {
       fields(value, ...questionFields, 'append_metadata');
+      const prompt = bounded(value.prompt, 'prompt', 8000);
       return {
         kind: 'create' as const,
         question: {
           title: bounded(value.title, 'title', 240).trim(),
-          prompt: bounded(value.prompt, 'prompt', 8000),
-          ...frozenFields(value),
+          prompt,
+          ...frozenFields(value, false, prompt),
         },
         ...metadata,
       };
