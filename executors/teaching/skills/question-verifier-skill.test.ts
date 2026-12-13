@@ -20,6 +20,13 @@ it.each([
   ['[0,1]', '[0,1]', '[1,0]', 'conflict'],
   ['接触电阻增大→电流减小→读数偏低', '接触电阻增大 -> 电流减小 -> 读数偏低。', '接触电阻增大⇒电流减小⇒读数偏低', 'verified'],
   ['接触电阻增大→电流减小→读数偏低', '接触电阻增大→电流增加→读数偏高', '接触电阻增大→电流减小→读数偏低', 'conflict'],
+  ['2(1+sqrt(2))', '2(1+sqrt(2))', '2(1+sqrt(2))', 'verified'],
+  ['2²', '4', '4', 'verified'],
+  ['2²', '22', '22', 'conflict'],
+  ['10⁻³', '0.001', '1e-3', 'verified'],
+  ['10⁻³', '7', '7', 'conflict'],
+  ['(1) 2²；(2) 10⁻³', '(1) 4；(2) 0.001', '①4；②1e-3', 'verified'],
+  ['(1) 2²；(2) 10⁻³', '(1) 22；(2) 7', '(1) 22；(2) 7', 'conflict'],
 ])('compares the full authored answer %s with both blind solves', async (answer, first, second, status) => {
   const solutions = [first, second];
   const solve = mockChat((_, round) => JSON.stringify({ answer: solutions[round] }));

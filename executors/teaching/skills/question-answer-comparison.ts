@@ -1,9 +1,10 @@
-import { compareMathematicalAnswers } from '../python-ast-check.ts';
+import { compareMathematicalAnswers, preserveUnicodeExponents } from '../python-ast-check.ts';
 
 const circled = '①②③④⑤⑥⑦⑧⑨⑩';
 
 export function numberedAnswers(answer: string): ReadonlyMap<number, string> {
-  const text = answer.replace(/[①②③④⑤⑥⑦⑧⑨⑩]/gu, char => `(${circled.indexOf(char) + 1})`).normalize('NFKC');
+  const uncircled = answer.replace(/[①②③④⑤⑥⑦⑧⑨⑩]/gu, char => `(${circled.indexOf(char) + 1})`);
+  const text = preserveUnicodeExponents(uncircled).normalize('NFKC');
   const markers = [...text.matchAll(/(?<![=+*/^_.,-])\((\d{1,2})\)(?!\s*[+*/^=])|(?:^|[\s;。])([1-9]\d?)\.(?!\d)/gu)];
   const parts = new Map<number, string>();
   for (const [index, marker] of markers.entries()) {
@@ -23,7 +24,7 @@ export function answerParts(answer: string): readonly string[] | undefined {
 }
 
 function normalizeClaim(raw: string): string {
-  return raw.normalize('NFKC').trim()
+  return preserveUnicodeExponents(raw).normalize('NFKC').trim()
     .replace(/\s*(?:-{1,2}>|=>|→|⇒|\\(?:longrightarrow|rightarrow|implies|to)\b)\s*/gu, '→')
     .replace(/\s+/gu, ' ').replace(/[。；;]+$/u, '').trim();
 }

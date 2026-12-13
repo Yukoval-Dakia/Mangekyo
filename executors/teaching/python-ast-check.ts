@@ -298,8 +298,22 @@ function stripOuterParens(value: string): string {
   return out;
 }
 
+const SUPERSCRIPT_EXPONENTS: Readonly<Record<string, string>> = {
+  '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9',
+  '⁺': '+', '⁻': '-', '⁽': '(', '⁾': ')', 'ⁿ': 'n', 'ⁱ': 'i',
+};
+
+/** Preserve Unicode superscript powers before NFKC flattens them into adjacent digits or minus signs. */
+export function preserveUnicodeExponents(raw: string): string {
+  return raw.replace(/\^?([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾ⁿⁱ]+)/gu, (_, run: string) => {
+    const mapped = [...run].map(ch => SUPERSCRIPT_EXPONENTS[ch] ?? ch).join('');
+    if (/^[+-]?\d+$|^[A-Za-z]$/u.test(mapped) || stripOuterParens(mapped) !== mapped) return `^${mapped}`;
+    return `^(${mapped})`;
+  });
+}
+
 function normalizeAnswer(raw: string): string {
-  let text = raw.normalize('NFKC').trim().replace(/−/gu, '-')
+  let text = preserveUnicodeExponents(raw).normalize('NFKC').trim().replace(/−/gu, '-')
     .replace(/\$\$|\\\[|\\\]|\\\(|\\\)|\$/gu, '').replace(/\\(?:left|right)(?:\.|(?![A-Za-z]))/gu, '');
   for (let i = 0; i < 5; i++) {
     const next = text
@@ -353,7 +367,8 @@ function decimalExact(raw: string): Exact | null {
 }
 
 function exactRational(raw: string): Exact | null {
-  const [left, right, extra] = normalizeScientificNotation(raw.normalize('NFKC').replace(/−/gu, '-')).split('/');
+  const normalized = preserveUnicodeExponents(raw).normalize('NFKC').replace(/−/gu, '-');
+  const [left, right, extra] = normalizeScientificNotation(normalized).split('/');
   if (left === undefined || extra !== undefined) return null;
   const numerator = decimalExact(stripOuterParens(left.trim()));
   const denominator = right === undefined ? { numerator: 1n, denominator: 1n } : decimalExact(stripOuterParens(right.trim()));
@@ -470,11 +485,8 @@ function constantValue(expression: string): number | null {
   if (!/^(?:[\d.eE+*/^()\s-]|sqrt|pi)+$/u.test(arithmetic)) return null;
   // The plot evaluator binds unary signs before powers. Leave mixed notation for semantic review.
   if (/[+-]\s*(?:\d+(?:\.\d+)?|pi|(?:sqrt)?\([^()]*\))\s*\^/u.test(arithmetic)) return null;
-  try {
-    return evaluateMathExpr(arithmetic, {});
-  } catch {
-    return null;
-  }
+  const value = evaluateMathExpr(arithmetic, {});
+  return Number.isFinite(value) ? value : null;
 }
 
 function quantity(raw: string) {
