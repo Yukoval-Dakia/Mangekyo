@@ -12,10 +12,15 @@ import type { FocusedQuestion } from './types.ts';
 const QUESTION: FocusedQuestion = { id: 'q-1', kind: 'exact', selfCheck: false, prompt: '求闭合回路中的感应电动势。' };
 const CARD = { paperId: 'paper-1', paperRev: 1, index: 0, total: 1, question: QUESTION, answer: '', onAnswer: () => {} };
 const BACKTRACE = {
-  target: { questionId: 'question-old' }, similarMistakes: [], independentSuccesses: [], excludedRevokedCount: 0,
+  target: { conceptIds: ['concept-1'] }, independentSuccesses: [], excludedRevokedCount: 0,
+  similarMistakes: [{
+    evidence: { attemptId: 'attempt-old', questionId: 'paper-old', paperId: 'paper-old', itemId: 'q-old', helpExposure: 'none' },
+    inference: { crossChapter: false, errorStage: 'modeling', mechanismSummary: '建模时漏掉系统边界' },
+  }],
   transferBridge: {
     lines: ['两处题面不同，卡住的是同一母题骨架：建模时漏掉系统边界', '当年在「第二章 力与运动」也遇到这一步；只对照结构，不背题面。'],
-    traceLabel: '看当年那步原迹', traceTarget: { attemptId: 'attempt-old', questionId: 'question-old', paperId: 'paper-old' },
+    traceLabel: '看当年那步原迹',
+    traceTarget: { attemptId: 'attempt-old', questionId: 'paper-old', paperId: 'paper-old', itemId: 'q-old' },
   },
 };
 
@@ -60,6 +65,7 @@ describe('MAN-110 transfer bridge, 60s transition primer & steady-state note', (
 
     await clickElement(buttonOf(bridge!, '看当年那步原迹'));
     expect(document.body.textContent).toContain('历史练习对照');
+    expect(document.body.querySelector('a[href="/papers/paper-old?attempt=attempt-old&item=q-old"]')?.textContent).toBe('查看原题');
     expect(calls.every(call => call.method === 'GET')).toBe(true);
     await after.unmount();
   });

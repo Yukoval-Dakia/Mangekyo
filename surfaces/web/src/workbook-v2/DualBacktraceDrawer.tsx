@@ -45,6 +45,10 @@ function BacktraceCard({
   excerptParts: readonly string[]; onNavigateQuestion?: ((href: string) => void) | undefined; onCite?: DualBacktraceDrawerProps['onCite'];
 }) {
   const citedPaperId = readTrimmed(evidence.paperId) ?? (evidence.questionId === questionId ? paperId : '');
+  const citedItemId = evidence.itemId ?? evidence.questionId;
+  const originHref = evidence.paperId && evidence.itemId
+    ? `/papers/${encodeURIComponent(evidence.paperId)}?${new URLSearchParams({ attempt: evidence.attemptId, item: evidence.itemId })}`
+    : `/materials/records/${encodeURIComponent(evidence.questionId)}`;
   const summaryNode = (
     <div className="wbv2-bt-evidence">
       {evidence.questionTitle && <p className="wbv2-bt-question-title">{evidence.questionTitle}</p>}
@@ -71,11 +75,11 @@ function BacktraceCard({
       {noteFirst ? <>{noteNode}{summaryNode}</> : <>{summaryNode}{noteNode}</>}
       <div className="wbv2-bt-card-actions">
         {evidence.questionId.trim() && (
-          <Button variant="text" size="sm" href={`/materials/records/${encodeURIComponent(evidence.questionId)}`} onNavigate={onNavigateQuestion}>{originLabel}</Button>
+          <Button variant="text" size="sm" href={originHref} onNavigate={onNavigateQuestion}>{originLabel}</Button>
         )}
         {onCite && (
           <Button variant="text" size="sm" onClick={() => onCite({
-            kind: 'question', paperId: citedPaperId, itemId: evidence.questionId,
+            kind: 'question', paperId: citedPaperId, itemId: citedItemId,
             title: evidence.questionTitle ?? defaultTitle,
             excerpt: excerptParts.filter(Boolean).join(' · ').slice(0, 240), focusLabel,
           })}>问同伴</Button>
@@ -198,7 +202,7 @@ function DualBacktraceDrawerInner({
               <ul className="wbv2-bt-list">
                 {similarMistakes.map(({ evidence, inference }) => (
                   <BacktraceCard
-                    key={`${evidence.attemptId}:${evidence.questionId}`} evidence={evidence}
+                    key={`${evidence.attemptId}:${evidence.itemId ?? evidence.questionId}`} evidence={evidence}
                     badge={errorStageLabel(inference.errorStage) ?? undefined} badgeTone="amber" crossChapter={inference.crossChapter}
                     note={inference.mechanismSummary} noteTone="is-warn" answerLabel="当时作答"
                     metaNote={[HELP_EXPOSURE_LABELS[evidence.helpExposure], evidence.chapterTitle, formatIsoDate(evidence.submittedAt)].filter(Boolean).join(' · ')}
@@ -243,7 +247,7 @@ function DualBacktraceDrawerInner({
               <ul className="wbv2-bt-list">
                 {independentSuccesses.map(({ evidence, inference }) => (
                   <BacktraceCard
-                    key={`${evidence.attemptId}:${evidence.questionId}`} evidence={evidence}
+                    key={`${evidence.attemptId}:${evidence.itemId ?? evidence.questionId}`} evidence={evidence}
                     badge="独立做对" badgeTone="sage" crossChapter={inference.crossChapter}
                     note={inference.transferBridge} noteTone="is-ok" noteFirst answerLabel="独立作答"
                     metaNote={['无提示独立做对', evidence.chapterTitle, formatIsoDate(evidence.submittedAt)].filter(Boolean).join(' · ')}

@@ -5,9 +5,11 @@ export type DualBacktraceHelpExposure = 'none' | 'unexposed' | 'hint' | 'solutio
 export type DualBacktraceIndependentHelpExposure = 'none' | 'unexposed';
 export type DualBacktraceAttemptInput = {
   readonly attemptId: FactId; readonly attemptRev?: Revision; readonly questionId: FactId; readonly questionRev?: Revision;
+  readonly paperId?: FactId; readonly itemId?: string; readonly materialId?: FactId;
   readonly questionTitle?: string; readonly questionPrompt?: string;
   readonly verdict: 'correct' | 'partial' | 'incorrect'; readonly helpExposure: DualBacktraceHelpExposure;
   readonly independent?: boolean; readonly errorStage?: string | null; readonly errorSummary?: string | null;
+  readonly rebutted?: boolean;
   readonly learnerAnswer?: string; readonly learnerQuote?: string; readonly durationMs?: number; readonly submittedAt?: string;
   readonly chapterId?: FactId; readonly chapterTitle?: string; readonly textbookPageId?: FactId;
   readonly conceptIds?: readonly FactId[]; readonly archetypeIds?: readonly FactId[];
@@ -19,15 +21,18 @@ export type DualBacktraceEdgeInput = {
 };
 export type DualBacktraceTarget = {
   readonly questionId?: FactId; readonly conceptIds?: readonly FactId[]; readonly archetypeIds?: readonly FactId[];
+  readonly paperId?: FactId; readonly itemId?: string; readonly materialId?: FactId;
   readonly errorStage?: string | null; readonly chapterId?: FactId; readonly excludeAttemptId?: FactId;
 };
 export type DualBacktraceMistakeMatchBasis = 'error_stage' | 'concept' | 'archetype' | 'variant_family' | 'same_question';
 export type DualBacktraceSuccessMatchBasis = 'concept' | 'archetype' | 'variant_family' | 'same_question';
 export type DualBacktraceEvidence<Help extends DualBacktraceHelpExposure = DualBacktraceHelpExposure> = {
   readonly attemptId: FactId; readonly attemptRev?: Revision; readonly questionId: FactId; readonly questionRev?: Revision;
+  readonly paperId?: FactId; readonly itemId?: string; readonly materialId?: FactId;
   readonly questionTitle?: string; readonly learnerAnswer?: string; readonly learnerQuote?: string; readonly helpExposure: Help;
   readonly submittedAt?: string; readonly durationMs?: number; readonly chapterId?: FactId; readonly chapterTitle?: string;
   readonly textbookPageId?: FactId; readonly sourceImageRef?: string; readonly provenance: 'learner_evidence';
+  readonly rebutted?: boolean;
 };
 type DualBacktraceInferenceWire = Omit<DualBacktraceEntryWire['inference'], 'matchBasis'>;
 export type DualBacktraceMistakeStrength = 'same_cause' | 'similar_clue';
@@ -82,6 +87,10 @@ function buildEvidence<Help extends DualBacktraceHelpExposure>(
     attemptId: attempt.attemptId, questionId: attempt.questionId, helpExposure, provenance: 'learner_evidence',
     ...(attempt.attemptRev !== undefined ? { attemptRev: attempt.attemptRev } : {}),
     ...(attempt.questionRev !== undefined ? { questionRev: attempt.questionRev } : {}),
+    ...(attempt.paperId !== undefined ? { paperId: attempt.paperId } : {}),
+    ...(attempt.itemId !== undefined ? { itemId: attempt.itemId } : {}),
+    ...(attempt.materialId !== undefined && !revokedIds?.has(attempt.materialId) ? { materialId: attempt.materialId } : {}),
+    ...(attempt.rebutted && { rebutted: true }),
     ...(attempt.questionTitle !== undefined ? { questionTitle: attempt.questionTitle } : {}),
     ...(attempt.learnerAnswer !== undefined ? { learnerAnswer: attempt.learnerAnswer } : {}),
     ...(attempt.learnerQuote !== undefined ? { learnerQuote: attempt.learnerQuote } : {}),
@@ -119,22 +128,33 @@ function compareRanked<T extends {
     compareText(a.evidence.attemptId, b.evidence.attemptId);
 }
 
+function sameQuestion(attempt: DualBacktraceAttemptInput, target: DualBacktraceTarget) {
+  // 自编题以原卷事实为来源锚点，卷内题项才标识具体题目。
+  if (attempt.questionId === attempt.paperId) {
+    return target.questionId === undefined && attempt.paperId === target.paperId && attempt.itemId === target.itemId;
+  }
+  return attempt.questionId === target.questionId;
+}
+
 function eligibleAttempts(input: BuildDualBacktraceInput) {
   const latest = new Map<string, DualBacktraceAttemptInput>();
   const retracted = new Set<FactId>();
   for (const a of input.attempts) {
     if (a.retracted === true) retracted.add(a.attemptId);
-    latest.set(`${a.attemptId}\0${a.questionId}`, a);
+    latest.set(`${a.attemptId}\0${a.itemId ?? a.questionId}`, a);
   }
   const active: DualBacktraceAttemptInput[] = [];
   const targetHistory: DualBacktraceAttemptInput[] = [];
   let excluded: DualBacktraceAttemptInput | undefined;
   for (const a of latest.values()) {
-    if (retracted.has(a.attemptId) || input.revokedIds?.has(a.attemptId) || input.revokedIds?.has(a.questionId)) continue;
+    if (retracted.has(a.attemptId) || input.revokedIds?.has(a.attemptId) || input.revokedIds?.has(a.questionId) ||
+        (a.paperId !== undefined && input.revokedIds?.has(a.paperId))) continue;
     if (!purposeAllowed(a.purpose, input.requiredPurpose)) continue;
     active.push(a);
-    if (a.questionId === input.target.questionId) targetHistory.push(a);
-    if (a.attemptId === input.target.excludeAttemptId) excluded ??= a;
+    if (sameQuestion(a, input.target)) targetHistory.push(a);
+    if (a.attemptId === input.target.excludeAttemptId && (input.target.itemId === undefined || a.itemId === input.target.itemId)) {
+      excluded ??= a;
+    }
   }
   return { active, targetHistory, excluded, excludedRevokedCount: latest.size - active.length };
 }
@@ -243,7 +263,7 @@ export function buildDualBacktrace(input: BuildDualBacktraceInput): DualBacktrac
 
   for (const attempt of active) {
     if (attempt.attemptId === target.excludeAttemptId) continue;
-    const sameQ = attempt.questionId === target.questionId;
+    const sameQ = sameQuestion(attempt, target);
     const match = classifyAttempt(attempt, targetStage, sameQ && input.allowSameQuestionSuccess !== true);
     if (!match) continue;
     const links = linksFor(attempt);
@@ -286,7 +306,7 @@ export function buildDualBacktrace(input: BuildDualBacktraceInput): DualBacktrac
   }
   const limit = input.limit !== undefined && Number.isFinite(input.limit) ? Math.max(0, Math.floor(input.limit)) : 5;
   return {
-    target,
+    target: targetChapterId === undefined ? target : { ...target, chapterId: targetChapterId },
     similarMistakes: similarMistakes.sort(compareRanked).slice(0, limit),
     independentSuccesses: independentSuccesses.sort(compareRanked).slice(0, limit),
     excludedRevokedCount,
