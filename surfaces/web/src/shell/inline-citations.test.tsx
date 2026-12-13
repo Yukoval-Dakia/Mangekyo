@@ -77,4 +77,23 @@ describe('MAN-313 同伴回复依据', () => {
       await view.unmount();
     }
   });
+
+  it('未解析出原件标识的旧交入依据保留记录详情链接，合并到原件后保留交入读取摘录', async () => {
+    const legacy = resolveTurnCitations(turn([intake]));
+    expect(legacy.all[0]).toMatchObject({ badge: '原件', id: intakeId, href: `/materials/records/${intakeId}` });
+
+    const excerpt = '两杆满足 L1*v1 = L2*v2 时回路感应电动势为零。';
+    const mergedTurn: Turn = {
+      ...turn([material, intake]),
+      reads: [{ id: intakeId, title, text: excerpt }],
+    };
+    const view = await mountComponent(<TurnFootnote turn={mergedTurn} />);
+    try {
+      await clickElement(view.container.querySelector('.companion-footnote-line button')!);
+      expect(view.container.textContent).toContain(excerpt);
+      expect(view.container.querySelector('a.companion-footnote-jump')?.getAttribute('href')).toBe(href);
+    } finally {
+      await view.unmount();
+    }
+  });
 });

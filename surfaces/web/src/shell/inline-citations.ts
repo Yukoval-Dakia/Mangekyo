@@ -69,12 +69,12 @@ function witnessBadge(w: TurnWorkspaceWitness) {
   return kind && Object.hasOwn(WITNESS_KIND_LABELS, kind) ? WITNESS_KIND_LABELS[kind]! : typeLabel(w.type);
 }
 
-function witnessHref(type: string, id: string): string | null {
+function witnessHref(type: string, id: string, savedMaterial = false): string | null {
   if (type === 'companion.memoryAssertion' || type === 'companion.claim' || type === 'learner.belief') return '/me?section=memory';
   if (type === 'plan.goal' || type === 'activity.studyGoal') return '/me?section=goals';
   if (!isUlid(id)) return null;
   const encoded = encodeURIComponent(id);
-  if (isIntake(type) || isTextMaterial(type) || type === 'capture.source') return `/materials/saved/${encoded}`;
+  if (isTextMaterial(type) || type === 'capture.source' || (isIntake(type) && savedMaterial)) return `/materials/saved/${encoded}`;
   if (type === 'activity.workbookPaper') return `/papers/${encoded}`;
   return `/materials/records/${encoded}`;
 }
@@ -85,6 +85,7 @@ export interface TurnBasisChip {
   readonly label: string;
   readonly href: string | null;
   readonly id: string;
+  readonly readIds?: readonly string[];
   readonly recall?: RecallCitation;
 }
 
@@ -128,23 +129,36 @@ function buildTurnBasisChips(turn: Turn) {
   }
 
   const chips = new Map<string, TurnBasisChip>();
+  const readIdsByKey = new Map<string, string[]>();
   const keyById = new Map<string, string>();
+  const trackReadId = (key: string, candidateId: string) => {
+    const list = readIdsByKey.get(key) ?? [];
+    if (!list.includes(candidateId)) list.push(candidateId);
+    readIdsByKey.set(key, list);
+    return list;
+  };
   for (const w of basis) {
     const recall = w.kind === 'memory' && isUlid(w.id) && w.rev > 0 && /^\d+$/.test(w.epoch)
       ? { id: w.id, rev: w.rev, epoch: w.epoch } : undefined;
     if (!w.id || (!recall && SKIP_WITNESS_TYPES.has(w.type))) continue;
     const title = w.title?.trim() || titles.get(w.id);
     const material = !recall && (isIntake(w.type) || isTextMaterial(w.type));
-    const id = material && isIntake(w.type)
-      ? (isUlid(w.materialId) ? w.materialId : (title && materialByTitle.get(title)) || w.id)
-      : w.id;
+    const resolvedMaterialId = material && isIntake(w.type)
+      ? (isUlid(w.materialId) ? w.materialId : (title && materialByTitle.get(title)) || undefined)
+      : undefined;
+    const id = resolvedMaterialId ?? w.id;
+    const savedMaterial = isTextMaterial(w.type) || resolvedMaterialId !== undefined;
     const key = material ? `material:${id}` : `${w.id}:${w.rev ?? 0}`;
     if (!keyById.has(w.id)) keyById.set(w.id, key);
+    trackReadId(key, id);
+    const readIds = trackReadId(key, w.id);
     if (chips.has(key)) continue;
     chips.set(key, {
       key, id, badge: material ? typeLabel(w.type) : witnessBadge(w),
       label: (material && titles.get(id)) || title || typeLabel(w.type),
-      href: recall ? null : witnessHref(w.type, id), ...(recall && { recall }),
+      href: recall ? null : witnessHref(w.type, id, savedMaterial),
+      readIds,
+      ...(recall && { recall }),
     });
   }
 
@@ -153,6 +167,7 @@ function buildTurnBasisChips(turn: Turn) {
     const materialKey = `material:${item.id}`;
     if (chips.has(materialKey)) {
       keyById.set(item.id, materialKey);
+      trackReadId(materialKey, item.id);
       continue;
     }
     const key = `read:${item.id}`;

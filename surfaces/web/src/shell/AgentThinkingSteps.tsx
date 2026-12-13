@@ -136,7 +136,9 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
 
   const previewChips = basisItems.slice(0, 2);
   const activeItem = allItems.find((item) => item.key === selectedKey) ?? allItems[0];
-  const rawExcerpt = activeItem ? turn.reads.find((item) => item.id === activeItem.id)?.text.trim() : undefined;
+  const rawExcerpt = activeItem
+    ? turn.reads.find((item) => (item.id === activeItem.id || activeItem.readIds?.includes(item.id)) && item.text.trim())?.text.trim()
+    : undefined;
   const excerpt = rawExcerpt && stripMkxToFallback(rawExcerpt);
 
   function inspectChip(key: string) {
