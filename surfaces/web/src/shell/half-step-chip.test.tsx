@@ -194,7 +194,7 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
   vi.spyOn(transport, 'apiFetch').mockResolvedValue(new Response('{}'));
   const post = vi.spyOn(transport, 'apiPost').mockResolvedValue({});
   const prompt = {
-    checkId: 'probe', promptMkx: '<InputSlot inputKind="text" bindSlot="s"/>', fallback: '速度减半会怎样？',
+    checkId: 'probe', promptMkx: '<InputSlot inputKind="text" label="你的判断" bindSlot="s"/>', fallback: '速度减半会怎样？',
     slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }], skippable: mode === 'page',
   };
   localStorage.setItem('mangekyo:visual-mode', mode === 'page' ? 'simple' : 'rich');
@@ -216,7 +216,7 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
       expect(post).toHaveBeenCalledWith('/interactions/probe/respond', { skipped: true });
     } else {
       expect(skip).toBeUndefined();
-      await setInputValue(block!.querySelector<HTMLInputElement>('[aria-label="s"]')!, '时间翻倍');
+      await setInputValue(block!.querySelector<HTMLInputElement>('[aria-label="你的判断"]')!, '时间翻倍');
       await clickElement(buttons.find(b => b.textContent === '提交回答')!);
       expect(post).toHaveBeenCalledWith('/interactions/probe/respond', {
         answers: [{ slotId: 's', path: '', value: { kind: 'text', value: '时间翻倍' } }],
