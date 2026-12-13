@@ -638,13 +638,17 @@ describe('MAN-50 cognition@6.1 mastery projection & unified graph/KLI/exam input
             beliefs_v2: [
               {
                 kc_id: cCram, state: 'observed', probability: 0.88, r_now: 0.84, stability_days: 1.2,
-                control_state: { n_indep: 3, cramming_risk: true, s_long: 1.2 },
+                control_state: { n_indep: 3, max_interval_days: 0.2, s_long: 1.2, cramming_risk: true },
               },
               {
                 kc_id: cFragile, state: 'observed', probability: 0.42, r_now: 0.38, stability_days: 0.9,
                 control_state: { n_indep: 2, cramming_risk: false, s_long: 0.9 },
               },
-              { kc_id: cPrior, state: 'prior_belief', prior_reason: 'fire', probability: 0.67, interval: [0.45, 0.85] },
+              {
+                kc_id: cPrior, state: 'prior_belief', prior_reason: 'fire', probability: 0.67, interval: [0.45, 0.85],
+                control_state: { cramming_risk: true },
+              },
+              { kc_id: cEmpty, state: 'unknown', control_state: { cramming_risk: true } },
             ],
           },
         },
@@ -654,7 +658,10 @@ describe('MAN-50 cognition@6.1 mastery projection & unified graph/KLI/exam input
     expect(projectRecordFlow(cSolid, snap)!.mastery).toEqual({
       level: 'solid', score: 0.91, retrievability: 0.86, evidenceCount: 4, beliefState: 'observed', stabilityDays: 14.5,
     });
-    expect(projectRecordFlow(cCram, snap)!.mastery).toMatchObject({ level: 'developing', beliefState: 'observed', score: 0.88 });
+    expect(projectRecordFlow(cCram, snap)!.mastery).toMatchObject({
+      level: 'developing', beliefState: 'observed', score: 0.88, crammingRisk: true,
+    });
+    expect(projectRecordFlow(cFragile, snap)!.mastery).not.toHaveProperty('crammingRisk');
     expect(projectRecordFlow(cFragile, snap)!.mastery).toMatchObject({ level: 'fragile', beliefState: 'observed', retrievability: 0.38 });
     expect(projectRecordFlow(cPrior, snap)!.mastery).toEqual({
       level: 'unknown', score: null, retrievability: null, evidenceCount: 0,

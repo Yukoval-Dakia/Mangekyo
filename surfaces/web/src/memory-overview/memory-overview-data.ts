@@ -100,6 +100,7 @@ const sanitizeConceptProfiles = (raw: unknown): ConceptBeliefProfile[] =>
         fitStatus === 'regularized_map' || fitStatus === 'individualized_map' || fitStatus === 'unknown';
       return {
         conceptId: p.conceptId, title: p.title, beliefState: beliefStateOf(p.beliefState),
+        ...(p.beliefState === 'observed' && p.crammingRisk === true ? { crammingRisk: true } : {}),
         priorBelief: isRecord(p.priorBelief) && typeof p.priorBelief.priorReason === 'string'
           ? { priorReason: p.priorBelief.priorReason, ...(prob !== null ? { probability: prob } : {}) } : null,
         stabilityDays: finiteNum(p.stabilityDays), retrievability: finiteNum(p.retrievability),

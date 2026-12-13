@@ -384,6 +384,7 @@ export function conceptForecastSignals(
     return [{
       effectiveTick: view.effectiveTick, observedThrough: input.observedThrough, probability: estimate.probability,
       interval: estimate.interval,
+      ...(estimate.controlState?.cramming_risk === true ? { crammingRisk: true } : {}),
       ...(crossingAt ? { crossingAt } : {}), ...(estimate.bucket?.kcId ? { kcId: estimate.bucket.kcId } : {}),
       ...(fitStatus ? { fitStatus } : {}),
       paperQuestionIds: ref ? [`${ref.id}:${ref.rev}`] : [],

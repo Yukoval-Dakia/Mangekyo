@@ -11,6 +11,7 @@ export type { ConceptMasteryStatus } from './mastery.ts';
 export type ConceptMasteryBasisRef = { readonly id: FactId; readonly rev: Revision; readonly type: string };
 
 export type ConceptMasteryView = {
+  readonly crammingRisk?: boolean;
   readonly masteryCrossingAt?: string;
   readonly masteryInterval?: readonly [number, number];
   readonly fitStatus?: ParameterFitStatus;
@@ -29,6 +30,7 @@ export type ConceptAttemptEvidence = {
 };
 
 export type ConceptForecastSignal = {
+  readonly crammingRisk?: boolean;
   readonly interval?: readonly [number, number];
   readonly conceptId: FactId; readonly effectiveTick: Tick; readonly observedThrough: Tick;
   readonly probability: number; readonly crossingAt?: string; readonly basisRefs: readonly ConceptMasteryBasisRef[];
@@ -156,6 +158,7 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
     });
     result.set(conceptId, {
       status: corrected.status, retrievability, independentCount: independent.length,
+      ...(usableForecast?.crammingRisk === true ? { crammingRisk: true } : {}),
       ...(usableForecast?.interval ? { masteryInterval: usableForecast.interval } : {}),
       ...(usableForecast?.crossingAt ? { masteryCrossingAt: usableForecast.crossingAt } : {}),
       ...(usableForecast?.fitStatus ? { fitStatus: usableForecast.fitStatus } : {}),
@@ -263,12 +266,9 @@ export function projectCalibrationSummary(reconciliations: readonly CalibrationI
 }
 
 export function extractConceptForecastSignals(
-  forecasts: readonly {
-    readonly effectiveTick: Tick; readonly observedThrough: Tick; readonly probability: number;
-    readonly interval?: readonly [number, number];
-    readonly crossingAt?: string; readonly kcId?: string; readonly fitStatus?: ParameterFitStatus;
-    readonly paperQuestionIds: readonly string[]; readonly basisRefs: readonly ConceptMasteryBasisRef[];
-  }[],
+  forecasts: readonly (Omit<ConceptForecastSignal, 'conceptId'> & {
+    readonly kcId?: string; readonly paperQuestionIds: readonly string[];
+  })[],
   conceptIdSet: ReadonlySet<string>,
   conceptsByQuestion: ReadonlyMap<string, readonly FactId[]>,
 ): readonly ConceptForecastSignal[] {
@@ -282,6 +282,7 @@ export function extractConceptForecastSignals(
         conceptId, effectiveTick: row.effectiveTick, observedThrough: row.observedThrough,
         probability: row.probability, ...(row.crossingAt ? { crossingAt: row.crossingAt } : {}), basisRefs: row.basisRefs,
         ...(row.interval ? { interval: row.interval } : {}),
+        ...(row.crammingRisk === true ? { crammingRisk: true } : {}),
         ...(row.fitStatus ? { fitStatus: row.fitStatus } : {}),
       });
     }

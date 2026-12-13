@@ -157,6 +157,7 @@ export function mapGraphConceptMastery(view: GraphConceptMasteryView, attempts: 
     const seen = new Map([...baseRefs, ...corrRefs].map(r => [`${r.id}:${r.rev}:${r.type}`, r] as const));
     return [node.conceptId as FactId, {
       status: corr.status, retrievability: node.retrievability, independentCount: node.independentAttempts,
+      ...(corr.status !== 'unknown' && node.crammingRisk === true ? { crammingRisk: true } : {}),
       ...(node.masteryCrossingAt ? { masteryCrossingAt: node.masteryCrossingAt } : {}),
       ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
       ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),

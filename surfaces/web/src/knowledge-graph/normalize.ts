@@ -66,6 +66,8 @@ function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
   const id = pickString(raw, 'id');
   if (!id) return null;
   const mastery = isRecord(raw.mastery) ? raw.mastery : {};
+  const status = MASTERY_MAP[pickString(mastery, 'status') ?? ''] ?? 'unknown';
+  const observed = status !== 'unknown' && (mastery.beliefState === undefined || mastery.beliefState === 'observed');
   const paper = isRecord(mastery.recentPaperReview) ? mastery.recentPaperReview : null;
   return {
     id,
@@ -73,7 +75,8 @@ function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
     title: pickString(raw, 'title', 'name') ?? '未命名概念',
     kind: 'concept', evolution: evolution(raw.evolution),
     mastery: {
-      status: MASTERY_MAP[pickString(mastery, 'status') ?? ''] ?? 'unknown',
+      status,
+      ...(observed && mastery.crammingRisk === true ? { crammingRisk: true } : {}),
       retrievability: typeof mastery.retrievability === 'number' ? mastery.retrievability : null,
       independentCount: readNumber(mastery.independentCount) ?? 0,
       basisRefs: refs(mastery.basisRefs ?? mastery.sourceRefs),

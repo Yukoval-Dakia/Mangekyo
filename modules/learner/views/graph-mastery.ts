@@ -31,6 +31,7 @@ export type GraphConceptMasteryNode = {
   readonly status: GraphMasteryStatus;
   readonly retrievability: number | null;
   readonly stabilityDays?: number;
+  readonly crammingRisk?: boolean;
   readonly fitStatus?: ParameterFitStatus;
   readonly masteryInterval?: readonly [number, number];
   readonly masteryProbability?: number;
@@ -89,6 +90,7 @@ export async function projectGraphConceptMastery(
         conceptId,
         status: toGraphMasteryStatus(projection.state),
         retrievability: detail.retrievability,
+        ...(detail.controlState?.cramming_risk === true ? { crammingRisk: true } : {}),
         ...(detail.stabilityDays !== undefined ? { stabilityDays: detail.stabilityDays } : {}),
         ...(detail.fitStatus ? { fitStatus: detail.fitStatus } : {}),
         ...(detail.masteryInterval ? { masteryInterval: detail.masteryInterval } : {}),

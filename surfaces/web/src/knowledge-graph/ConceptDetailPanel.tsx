@@ -6,7 +6,7 @@ import {
 } from '../api.ts';
 import { AuthoringFeedback } from '../AuthoringFeedback.tsx';
 import { rememberRoom, rejected, roomPath, writeRoom, type ClassroomWrite } from '../classroom-contract.ts';
-import { attemptVerdictLabel, errorStageLabel, recordKindLabel, relationLabel } from '../learning-labels.ts';
+import { attemptVerdictLabel, CRAMMING_RISK_LABEL, errorStageLabel, recordKindLabel, relationLabel } from '../learning-labels.ts';
 import { Icon } from '../icons.tsx';
 import { AnswerCorrection, submissionTarget } from '../memory-overview/InlineCorrection';
 import { MasteryEvidence } from '../memory-overview/MasteryEvidence';
@@ -294,6 +294,9 @@ export function ConceptDetailPanel({
         <Chip tone={MASTERY_TONE[node.mastery.status]} selected={expanded}
           onClick={() => setExpandedConcept(expanded ? undefined : node.id)}>{masterySummary(node)}</Chip>
         <span className="kg-muted">{masteryHint(node.mastery.status)}</span>
+        {node.mastery.status !== 'unknown' && node.mastery.crammingRisk === true && (
+          <span className="kg-muted" data-cramming-risk="true">{CRAMMING_RISK_LABEL}</span>
+        )}
       </div>
       {expanded && (
         <MasteryEvidence key={node.id} conceptId={node.id} onChange={onIdeaSaved} onNavigate={onNavigate}

@@ -34,13 +34,15 @@ const group = (name: string) => find(`section[aria-label="${name}"]`);
 const titles = (name: string) => [...group(name).querySelectorAll('.kg-resource-title')].map(a => a.textContent);
 const links = (name: string) => [...group(name).querySelectorAll('a')].map(a => a.getAttribute('href'));
 
-async function render(search = '', desktop = true) {
+async function render(search = '', desktop = true, mastery?: Record<string, unknown>) {
   history.replaceState(null, '', '/materials' + search);
   vi.spyOn(window, 'matchMedia').mockImplementation(query =>
     Object.assign(new EventTarget(), { matches: desktop, media: query }) as MediaQueryList);
   vi.spyOn(transport, 'workspaceRecordFlow').mockRejectedValue(new Error('暂无记录'));
   vi.spyOn(transport, 'api').mockImplementation(async path => {
-    if (path === '/knowledge/graph') return graph;
+    if (path === '/knowledge/graph') {
+      return mastery ? { ...graph, nodes: graph.nodes.map(n => n.id === 'a' ? { ...n, mastery } : n) } : graph;
+    }
     if (path === '/textbooks?shelf=1') return { pages: [
       { id: 'book', title: '碰撞讲义', conceptIds: ['b'] },
       { id: 'book2', title: '守恒定律', conceptIds: ['b'] },
@@ -67,6 +69,28 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   history.replaceState(null, '', '/materials');
+});
+
+it.each([
+  [{ status: 'fading', crammingRisk: true }, true],
+  [{ status: 'steady', crammingRisk: false }, false],
+  [{ status: 'steady', crammingRisk: 'true' }, false],
+  [{ status: 'unknown', crammingRisk: true }, false],
+  [{ status: 'fading', beliefState: 'prior_belief', crammingRisk: true }, false],
+  [{ status: 'fading', beliefState: 'unknown', crammingRisk: true }, false],
+] as const)('MAN-330 图谱掌握详情只为集中练习的实测概念显示中性提示 %j', async (mastery, visible) => {
+  const view = await render('?tab=graph&concept=a', true, mastery);
+  try {
+    expect(find('.kg-detail-title').textContent).toBe('速度');
+    expect(view.container.querySelectorAll('[data-cramming-risk]')).toHaveLength(visible ? 1 : 0);
+    if (visible) {
+      const label = find('.kg-detail-body .kg-actions [data-cramming-risk="true"]');
+      expect(label.textContent).toBe('刚集中练完手感热 · 隔 1–2 天再看一次才算真稳');
+      expect(label.className).toBe('kg-muted');
+    }
+  } finally {
+    await view.unmount();
+  }
 });
 
 it('MAN-79 preserves old material links and uses a single concept center', async () => {

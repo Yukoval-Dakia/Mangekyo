@@ -120,6 +120,52 @@ function createFakeOverviewDb(input: {
 }
 
 describe('readMemoryOverview glass-box pass-through', () => {
+  it('MAN-330 仅实测预测带集中练习标记，实时推导覆盖旧预测后可静默退场', async () => {
+    const asOf = '2026-11-20T08:00:00.000Z';
+    const learner = learnerId(stableId('test-learner', 'overview'));
+    const recent = factId(stableId('mo', 'recent'));
+    const spaced = factId(stableId('mo', 'spaced'));
+    const prior = factId(stableId('mo', 'prior'));
+    const unseen = factId(stableId('mo', 'unseen'));
+    const facts = [recent, spaced, prior, unseen].map(id => ({ id, type: 'content.asset', data: { kind: 'concept', title: id } }));
+    const derivations = [recent, spaced, prior].map(id => ({
+      id: stableId('forecast', id), slot_type: 'predict.forecast', slot_key: id,
+      deriver: 'learner/retention-forecast@1', effective_tick: '25',
+      manifest: {
+        version: 1, learner, purpose: 'teaching', gatherTick: '20',
+        inputs: [{ kind: 'fact', id, rev: 1, accessEpoch: '0', mode: 'following' }],
+      },
+      value: { kind: 'value', value: {
+        input: { target: { dimensions: { kcId: id } } },
+        estimate: {
+          ...(id === prior ? { kind: 'unknown', priorBelief: { priorReason: 'graph' } } : { kind: 'probabilistic', probability: 0.88 }),
+          controlState: { n_indep: 3, max_interval_days: 0.2, s_long: 1.2, cramming_risk: id !== spaced },
+        },
+      } },
+    }));
+    const env = createFakeOverviewDb({ facts, derivations });
+    const options = {
+      ...env, calibration: { status: 'unknown' as const, totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] },
+    };
+    const before = await readMemoryOverview(env.tx, asOf, options);
+    expect(before.conceptProfiles.filter(p => p.crammingRisk).map(p => p.conceptId)).toEqual([recent]);
+    expect(before.beliefState).toEqual({ [recent]: 'observed', [spaced]: 'observed', [prior]: 'prior_belief', [unseen]: 'unknown' });
+
+    const node = {
+      status: 'fading', independentAttempts: 3, retrievability: 0.88, lastEvidenceAt: asOf, recentEvidenceRefs: [],
+    } as const;
+    const after = await readMemoryOverview(env.tx, asOf, {
+      ...options,
+      cognition: { asOf, concepts: [
+        { ...node, conceptId: recent, crammingRisk: false },
+        { ...node, conceptId: spaced, crammingRisk: true },
+        { ...node, conceptId: unseen, status: 'unknown', crammingRisk: true },
+      ] },
+    });
+    expect(after.conceptProfiles.filter(p => p.crammingRisk).map(p => p.conceptId)).toEqual([spaced]);
+    expect(after.conceptProfiles.find(p => p.conceptId === recent)).not.toHaveProperty('crammingRisk');
+  });
+
   it('MAN-249 serves FIRe hints and engine priors with revisioned evidence', { timeout: 20_000 }, async () => {
     const cHigh = factId(stableId('mo', 'c-high'));
     const cPrereq = factId(stableId('mo', 'c-prereq'));

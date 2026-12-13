@@ -13,13 +13,17 @@ const concept = { conceptId: '01J00000000000000000000001', title: '链式求导'
 const long = '（按通用水平估的，做够 8 题后会按你的情况修正）';
 const short = '（按通用水平估的）';
 
-async function readStrip(profile: Record<string, unknown>, flags: Record<string, unknown> = {}) {
+function mountThread(profile: Record<string, unknown>, flags: Record<string, unknown> = {}) {
   const initialOverview = normalizeOverview({
     memoryNetwork: { threads: [{ ...concept, status: 'steady' }] },
     conceptProfiles: [{ ...concept, beliefState: 'observed', ...profile }],
     ...flags,
   });
-  const view = await mountComponent(<MemoryOverviewPanel initialOverview={initialOverview} initialComparisons={null} />);
+  return mountComponent(<MemoryOverviewPanel initialOverview={initialOverview} initialComparisons={null} />);
+}
+
+async function readStrip(profile: Record<string, unknown>, flags: Record<string, unknown> = {}) {
+  const view = await mountThread(profile, flags);
   try {
     const strip = view.container.querySelector('.mn-meta-strip')!;
     expect(strip.querySelector('button, a, svg, [role], progress, [class*="badge"]')).toBeNull();
@@ -29,6 +33,28 @@ async function readStrip(profile: Record<string, unknown>, flags: Record<string,
     await view.unmount();
   }
 }
+
+it.each([
+  ['observed', true, true],
+  ['observed', false, false],
+  ['observed', 'true', false],
+  ['prior_belief', true, false],
+  ['unknown', true, false],
+] as const)('MAN-330 我页按实测状态显示中性间隔提示 (%s, %s)', async (beliefState, crammingRisk, visible) => {
+  const view = await mountThread({ beliefState, crammingRisk });
+  try {
+    const strip = view.container.querySelector('.mn-meta-strip')!;
+    expect(strip).not.toBeNull();
+    expect(view.container.querySelectorAll('[data-cramming-risk]')).toHaveLength(visible ? 1 : 0);
+    if (visible) {
+      const label = strip.querySelector('[data-cramming-risk="true"]')!;
+      expect(label.textContent).toBe('刚集中练完手感热 · 隔 1–2 天再看一次才算真稳');
+      expect(label.className).toBe('mn-tag');
+    }
+  } finally {
+    await view.unmount();
+  }
+});
 
 it('将完整限定词放在首个估算后，同一条上其余数值只加短句', async () => {
   const both = { fitStatus: 'prior_locked', stabilityDays: 12.6, examProjectedRetrievability: 0.63 };

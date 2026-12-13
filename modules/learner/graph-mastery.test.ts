@@ -336,6 +336,29 @@ it('keeps wide multi-novelty predictions fading and accepts narrow multi-item ev
   });
 });
 
+it.each([
+  ['observed', true, true],
+  ['observed', false, false],
+  ['prior_belief', true, false],
+  ['unknown', true, false],
+] as const)('MAN-330 图谱只采用实测信念的集中练习标记 (%s, %s)', async (state, cramming_risk, visible) => {
+  const { evidenceFor, evaluator } = host([event('solid', 1, 'correct')]);
+  const control_state = {
+    mu: 1, var: 1, sigma2: 1, mu_dot: 0, s_long: 1.2, s_short: 2, r_long: 0.8, r_short: 0.9,
+    r_mrr: 0.6, i_enc: 1, i_ret: 1, n_indep: 3, max_interval_days: 0.2, cramming_risk, exam_urgency: 0,
+  };
+  const view = await projectGraphConceptMastery(
+    { ...scope, concepts: [{ conceptId: 'solid' }] }, evidenceFor(['solid']), {
+      ...evaluator,
+      evaluate: async slice => ({
+        ...await evaluator.evaluate(slice),
+        beliefs_v2: [{ kc_id: 'solid', state, control_state }],
+      }),
+    },
+  );
+  expect(view.concepts[0]!.crammingRisk).toBe(visible ? true : undefined);
+});
+
 it('MAN-221 does not treat the dynamic review target as a 60 percent forecast', () => {
   const time = '2026-12-30T00:00:00Z';
   expect(masteryCrossing(time, 0.6)).toBe(time);

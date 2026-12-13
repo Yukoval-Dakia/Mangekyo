@@ -1,7 +1,7 @@
 import { Fragment, useContext, useState } from 'react';
 import { issueGraphQuickPaper } from '../api';
 import { Icon } from '../icons';
-import { errorStageLabel } from '../learning-labels.ts';
+import { CRAMMING_RISK_LABEL, errorStageLabel } from '../learning-labels.ts';
 import { handleInternalLinkClick, navigateHref } from '../shared/safe-navigation';
 import { CarePauseContext } from '../shell/care-pause';
 import { Button, Chip, ConnectedGroup, runOptimisticUndoAction, SurfaceCard, type ChipTone } from '../ui';
@@ -70,6 +70,7 @@ function ThreadCard({
   const graphHref = memoryReturnHref(`/materials?tab=graph&focus=${encodeURIComponent(thread.conceptId)}`);
   const beliefState: ConceptBeliefState = profile?.beliefState ?? (thread.attempts.length > 0 ? 'observed' : 'unknown');
   const beliefMeta = BELIEF_META[beliefState];
+  const crammingRisk = profile?.beliefState === 'observed' && profile.crammingRisk === true;
   const stabilityDays = profile?.stabilityDays ?? null;
   const effectiveFire = fireBadge ?? profile?.fireBadge ?? null;
   const evidenceItems = [
@@ -144,7 +145,7 @@ function ThreadCard({
         {beliefState === 'prior_belief' ? '这是根据相关题目和基础知识估计的。你还没独立做过这道题，可以随时更正。' : thread.statusText}
       </p>
 
-      {(stabilityDays !== null || projPct !== null || effectiveFire || forecast) && (
+      {(stabilityDays !== null || projPct !== null || effectiveFire || forecast || crammingRisk) && (
         <div className="mn-meta-strip">
           {stabilityDays !== null && (
             <span className="mn-tag">记忆稳态约 {Math.round(stabilityDays)} 天{firstQualifier}</span>
@@ -159,6 +160,7 @@ function ThreadCard({
             <span className={`mn-tag${willCross ? ' is-warn' : ''}`}>{forecast}{crossing != null && forecastQualifier}</span>
           )}
           {effectiveFire && <span className="mn-tag">{effectiveFire}</span>}
+          {crammingRisk && <span className="mn-tag" data-cramming-risk="true">{CRAMMING_RISK_LABEL}</span>}
         </div>
       )}
 

@@ -26,6 +26,7 @@ export type RecordFlowMastery = {
   readonly level: RecordFlowMasteryLevel; readonly score: number | null;
   readonly retrievability: number | null; readonly evidenceCount: number;
   readonly beliefState?: 'observed' | 'prior_belief' | 'unknown';
+  readonly crammingRisk?: boolean;
   readonly stabilityDays?: number | null; readonly priorBelief?: RecordFlowPriorBelief;
 };
 export type CognitionConceptEdgeKind = 'prereq_of' | 'confuses_with' | 'contrasts_with' | 'subskill_of' | 'encompasses';
@@ -406,6 +407,7 @@ function indexCognitionDerivation(val: Record<string, unknown>, deriv: RawFlowDe
     put(kcId, {
       level: classifyFlowMastery(score, rNow, cram, interval), score, retrievability: rNow, evidenceCount: ev,
       beliefState: 'observed', ...(stab !== null ? { stabilityDays: stab } : {}),
+      ...(cram === true ? { crammingRisk: true } : {}),
     }, 2);
   };
   const putPrior = (kcId: string, reason: string, prior: Record<string, unknown>) => {
