@@ -173,6 +173,9 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
         <ThreadTurn variant={p.variant} turn={p.turn} sessionId={p.sessionId} materialId={p.materialId} mounts={p.mounts}
           applySnapshot={p.applySnapshot} reload={p.reload} discuss={p.discuss} onNavigate={p.onNavigate}
           footer={<>{p.closure}{footer}</>} />
+        {p.variant === 'page' && !p.closure && p.turn.answer?.startsWith(teachCompanionMarker) && !p.turn.carePause?.active && (
+          <li className="turn"><a href="/today?duration=3min">去「今天」选独立练习</a>，找一道需要用到刚才方法的新题，独立作答。</li>
+        )}
       </ReadReply.Provider>
     </ReadAloudPurposeContext.Provider>
   );

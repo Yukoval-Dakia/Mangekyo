@@ -416,10 +416,16 @@ function repairQuote(text: string) {
 
 export function feynmanTurnMeta(history: FeynmanHistory, currentText: string, reply = ''): FeynmanTurnMeta {
   let turns = 0;
+  let repairAttempted = false;
+  let defensePassed = false;
   let candidate: string | undefined;
   let quote: string | undefined;
   const confirm = (text: string) => {
-    if (candidate && /(?:^|[。！\n])\s*这次修补到位了[。！]/u.test(text)) quote = candidate;
+    if (repairAttempted && !defensePassed && /(?:^|[。！\n])\s*这次修补到位了[。！]/u.test(text)) {
+      defensePassed = true;
+      if (candidate) quote = candidate;
+    }
+    repairAttempted = false;
     candidate = undefined;
   };
   for (const msg of [...history, { role: 'user', content: currentText }]) {
@@ -429,19 +435,24 @@ export function feynmanTurnMeta(history: FeynmanHistory, currentText: string, re
     const tag = OTHER_ACTIVITY_RE.exec(text)?.[1];
     if (FEYNMAN_EXIT_RE.test(text) || (tag && tag !== '我来教同伴')) {
       turns = 0;
+      repairAttempted = false;
+      defensePassed = false;
       quote = undefined;
       candidate = undefined;
       continue;
     }
     if (!turns && !isTeachStart(text)) continue;
     turns++;
-    if (turns === 3) candidate = repairQuote(text);
+    if (turns >= 3 && !defensePassed) {
+      repairAttempted = true;
+      candidate = repairQuote(text);
+    }
   }
   confirm(reply);
   const round = Math.min(4, turns || 1) as FeynmanPhaseState['round'];
   return {
     active: turns > 0, round, phase: FEYNMAN_REBUTTAL_PHASES[round - 1]!,
-    defensePassed: Boolean(quote), ...(quote && { distilledLearnerQuote: quote }), blocksSpoiler: true,
+    defensePassed, ...(quote && { distilledLearnerQuote: quote }), blocksSpoiler: true,
   };
 }
 

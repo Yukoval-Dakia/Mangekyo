@@ -248,6 +248,14 @@ it('runs structured 4-round Feynman rebuttal across turns and in Classroom witho
   expect(feynmanTurnMeta(turn2History, '我觉得大概吧')).toMatchObject({ active: true, round: 3, defensePassed: false });
   expect(feynmanTurnMeta(turn2History, '好吧')).toMatchObject({ active: true, round: 3, defensePassed: false });
   expect(feynmanTurnMeta(turn3History, '好')).toMatchObject({ active: true, round: 4, defensePassed: true, blocksSpoiler: true });
+  const longUnpunctuated = '必须先限定在惯性参考系内并且确认物体所受合外力严格为零同时排除加速电梯等非惯性系干扰才能得出匀速直线运动或静止的完整边界结论';
+  const longPassed = feynmanTurnMeta(turn2History, longUnpunctuated, '这次修补到位了。');
+  expect(longPassed).toMatchObject({ active: true, round: 3, defensePassed: true, blocksSpoiler: true });
+  expect(longPassed.distilledLearnerQuote).toBeUndefined();
+  const failedRound3 = [...turn2History, { role: 'user', content: '还是因为速度不变' }, { role: 'assistant', content: '这里还有漏洞，需要说明参考系。' }];
+  const passedRound4 = feynmanTurnMeta(failedRound3, '换到惯性参考系且合力为零才成立', '这次修补到位了。');
+  expect(passedRound4).toMatchObject({ active: true, round: 4, defensePassed: true, blocksSpoiler: true });
+  expect(passedRound4.distilledLearnerQuote).toBe('换到惯性参考系且合力为零才成立');
   expect(feynmanTurnMeta(turn2History, `${teachCompanionExitMarker} 我懂了`)).toMatchObject({
     active: false, round: 1, defensePassed: false,
   });

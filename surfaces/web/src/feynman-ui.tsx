@@ -122,7 +122,7 @@ export function FeynmanClosureActions({ turns, pageId, anchor, onCheck }: Contex
   const current = turns.at(-1);
   const meta = current?.feynman;
   const quote = meta?.distilledLearnerQuote;
-  if (!meta?.active || meta.round < 3 || !meta.defensePassed || !meta.blocksSpoiler || !quote) return null;
+  if (!meta?.active || meta.round < 3 || !meta.defensePassed || !meta.blocksSpoiler) return null;
 
   async function actOnReply(action: 'pin' | 'check') {
     setBusy(true);
@@ -152,7 +152,7 @@ export function FeynmanClosureActions({ turns, pageId, anchor, onCheck }: Contex
         return;
       }
       const blockId = anchored?.blockId ?? linked?.blockId ?? (page && feynmanCore(page));
-      if (!page || !blockId || !current?.turnId) {
+      if (!quote || !page || !blockId || !current?.turnId) {
         setNotice('还没有找到唯一对应的教材段落。可以从教材页发起讲解。');
         return;
       }
@@ -171,8 +171,9 @@ export function FeynmanClosureActions({ turns, pageId, anchor, onCheck }: Contex
   return (
     <div className="wbv2-feynman-closure">
       <Button variant="tonal" size="sm" disabled={busy} onClick={() => void actOnReply('check')}>顺手做 1 道换壳独立验真</Button>
-      {href ? <a href={href}>原话已提交，去教材审阅</a> :
-        <Button variant="outlined" size="sm" disabled={busy} onClick={() => void actOnReply('pin')}>把这句原话钉进活教材</Button>}
+      {href ? <a href={href}>原话已提交，去教材审阅</a> : quote ? (
+        <Button variant="outlined" size="sm" disabled={busy} onClick={() => void actOnReply('pin')}>把这句原话钉进活教材</Button>
+      ) : null}
       {notice && <span role="status">{notice}</span>}
     </div>
   );
