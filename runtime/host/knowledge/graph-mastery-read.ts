@@ -90,7 +90,7 @@ export async function readMasterySnapshot(
     incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
   });
   return {
-    readers, read, graph, attempts, retention, shadowEvidence, ...(cognition ? { cognition: cognition.view } : {}),
+    readers, read, graph, attempts, incompleteConceptIds, retention, shadowEvidence, ...(cognition ? { cognition: cognition.view } : {}),
     mastery: await withCapturedPaperReview(
       tx, { ...read, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery,
     ),

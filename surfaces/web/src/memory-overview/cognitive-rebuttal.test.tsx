@@ -16,7 +16,7 @@ it('撤回认知反驳时使用本次回执，并重新读取学情', async () =
   }));
   const request = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
-    if (path === '/api/memory/overview') return Response.json(readOverview());
+    if (new URL(path, 'http://local').pathname === '/api/memory/overview') return Response.json(readOverview());
     if (path === '/api/memory/rebuttals') {
       expect(init?.method).toBe('POST');
       expect(JSON.parse(String(init?.body))).toMatchObject({ conceptId, kind: 'lucky_guess' });

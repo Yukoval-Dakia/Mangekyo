@@ -165,6 +165,7 @@ export type TodayFirstWeekArc = {
 
 export type TodayPlanV2 = {
   day: string;
+  recoveryRhythm?: Readonly<Record<string, string>>;
   firstWeekArc?: TodayFirstWeekArc | null;
   firstLessonReview?: { title: string; prompt: string; classroomId: string } | null;
   openedAt: string;
@@ -215,7 +216,7 @@ export type TodaySurfaceProps = {
   emptyLibrary?: boolean;
 };
 
-export type ScheduledEntry = TodayPlanItem & { isProtected: boolean };
+export type ScheduledEntry = TodayPlanItem & { isProtected: boolean; recoveryRhythm?: string };
 export type ActiveRoom = {
   id: string; topic: string; activeStepTitle?: string; handoutReady?: boolean; blockCount?: number; preparedByJobId?: string;
 };

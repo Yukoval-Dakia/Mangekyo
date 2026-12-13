@@ -6,14 +6,14 @@ import {
 import { campaignArcType } from '@mangekyo/module-plan/views/campaign-arc';
 import { planRuleType } from '@mangekyo/module-plan/views/rules';
 import { extractStrategicStateFromFacts } from '@mangekyo/module-plan/views/strategic-alignment';
-import { asRecord, isValidIsoDay } from '@mangekyo/module-plan/views/validation';
+import { asRecord, isValidIsoDay, localDay } from '@mangekyo/module-plan/views/validation';
 import { readCarePauseStatus } from '../core/care-pause.ts';
 import { stableId } from '../core/identity.ts';
 
 export const curiosityOwner = (learner: string) => stableId('curiosity-wilderness-v1', learner);
 export const cooldownLabel = 'curiosity-echo-dismissed';
 
-export async function readQuietHours(tx: ReadTransaction, now: number) {
+export async function readQuietHours(tx: ReadTransaction, now: number, timeZone?: string) {
   const [care, rows] = await Promise.all([
     readCarePauseStatus(tx, now),
     listLiveFactRows(tx, {
@@ -24,12 +24,15 @@ export async function readQuietHours(tx: ReadTransaction, now: number) {
   const { exams } = extractStrategicStateFromFacts(facts, []);
   const dates = facts.filter(row => row.type === 'plan.goal' || row.type === 'activity.studyGoal')
     .flatMap(({ data }) => [data.examDate, data.deadline, data.targetDate]);
+  const asOf = new Date(now).toISOString();
+  const today = timeZone ? localDay(asOf, timeZone) ?? asOf.slice(0, 10) : asOf.slice(0, 10);
   let hoursToNearestExam: number | null = null;
   for (const date of [...dates, ...exams.map(exam => exam.date)]) {
     if (typeof date !== 'string') continue;
     // A date-only milestone stays quiet through the exam day.
-    const ms = isValidIsoDay(date) && date === new Date(now).toISOString().slice(0, 10) ? now : Date.parse(date);
-    const hours = (ms - now) / 3_600_000;
+    const hours = isValidIsoDay(date) && (timeZone || date === today)
+      ? (Date.parse(date) - Date.parse(today)) / 3_600_000
+      : (Date.parse(date) - now) / 3_600_000;
     if (hours >= 0 && (hoursToNearestExam === null || hours < hoursToNearestExam)) hoursToNearestExam = hours;
   }
   return { carePaused: care.active, hoursToNearestExam };

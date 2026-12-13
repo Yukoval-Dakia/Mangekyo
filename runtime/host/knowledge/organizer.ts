@@ -97,6 +97,7 @@ import {
 } from '../core/identity.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { readMasterySnapshot } from './graph-mastery-read.ts';
+import { readTodayRecoveryRhythm } from './recovery-rhythm.ts';
 import { readShadowWarmup } from './shadow-observations.ts';
 import {
   projectInterleavedDiscriminationCandidate, strategyAnswer, strategyEvidenceId, strategyPrompt,
@@ -849,6 +850,10 @@ export function openOrganizer(
             .flatMap(c => (c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : [])),
         };
         const campaignPhase = alignment?.campaignArc.phase ?? campaignState.phase;
+        const recoveryRhythm = today.resting ? undefined : await readTodayRecoveryRhythm(tx, check, scheduled, {
+          asOf: restSettings.now, timeZone: restSettings.timeZone, carePaused: paused || Boolean(c5Signals.carePaused),
+          calmShield: campaignPhase === 'shield' || Boolean(alignment?.campaignArc.policy.calmShield),
+        });
         const shadowWarmup = paused || today.resting || taper?.stage === 'exam_day'
           ? undefined : await readShadowWarmup(tx, restSettings.now, check);
         const reentry = reentryPlan?.triggered === true;
@@ -866,6 +871,7 @@ export function openOrganizer(
         }
         return {
           ...today,
+          ...(recoveryRhythm ? { recoveryRhythm } : {}),
           ...(examTaper ? { examTaper } : {}),
           anxious: hasAnxiousSession(input.rules ?? [], day, restSettings.now),
           alternatives: input.candidates.filter(c => shortlist.has(c.id)),

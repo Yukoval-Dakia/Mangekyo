@@ -23,7 +23,7 @@ export function sameProblemStuckRounds(turnId: string, parentId: string | null, 
   return prior && prior.expiresAt > now && prior.focus === current.focus ? 2 : 1;
 }
 
-function localHourAt(nowMs: number, timeZone: string) {
+export function localHourAt(nowMs: number, timeZone: string) {
   const localTime = new Intl.DateTimeFormat('en-GB', {
     timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   });

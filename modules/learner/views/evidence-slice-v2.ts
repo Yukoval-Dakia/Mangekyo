@@ -140,14 +140,14 @@ const normalizeEvent = (event: SliceEvent): EvidenceEventV2 => ({
 });
 
 
-const eventTargetsConcept = (event: EvidenceEventV2, conceptId: string) =>
+const eventTargetsConcept = (event: Pick<EvidenceEventV2, 'concept_ids' | 'criteria'>, conceptId: string) =>
   event.concept_ids.includes(conceptId) || Boolean(event.criteria?.some(c => c.kc_links.some(l => l.kc_id === conceptId)));
 const eventConceptCount = (event: EvidenceEventV2) => {
   const ids = new Set(event.concept_ids);
   for (const criterion of event.criteria ?? []) for (const link of criterion.kc_links) ids.add(link.kc_id);
   return ids.size;
 };
-function targetMatchesEvent(event: EvidenceEventV2, targetId: string): boolean {
+function targetMatchesEvent(event: Pick<EvidenceEventV2, 'ref' | 'rev' | 'fact_ref' | 'item_id'>, targetId: string): boolean {
   if (event.ref === targetId || eventFactRef(event).id === targetId) return true;
   const hash = targetId.indexOf('#');
   if (hash <= 0) return false;
@@ -155,7 +155,10 @@ function targetMatchesEvent(event: EvidenceEventV2, targetId: string): boolean {
   if (eventFactRef(event).id !== submissionId) return false;
   return event.item_id === targetItemId || event.ref === JSON.stringify([submissionId, targetItemId]);
 }
-function rebuttalTargets(events: readonly EvidenceEventV2[], data: CognitiveRebuttal): number[] {
+type RebuttalEvent = Pick<EvidenceEventV2, 'ref' | 'rev' | 'fact_ref' | 'item_id' | 'concept_ids' | 'criteria' |
+  'help_level' | 'occurred_at'> & { readonly outcome: EvidenceEventV2['outcome'] | 'partial' };
+
+export function rebuttalTargets(events: readonly RebuttalEvent[], data: CognitiveRebuttal): number[] {
   const { kind, targetSubmissionId: targetId, conceptId, declaredAt } = data;
   if (kind !== 'lucky_guess' && kind !== 'execution_slip') return [];
   const outcomes = [kind === 'lucky_guess' ? 'correct' : 'incorrect', 'partial'];
