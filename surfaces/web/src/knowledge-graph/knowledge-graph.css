@@ -54,6 +54,15 @@
   .kg-row-meta { flex: none; }
   .kg-ellipsis { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .kg-detail-pane, .kg-detail-body { display: grid; gap: 14px; min-width: 0; }
+  .kg-evolution { overflow-wrap: anywhere; }
+  .kg-evolution .kg-idea { margin: 0 0 6px; font-size: var(--type-body); line-height: 1.65; }
+  .kg-evolution input { width: 100%; min-width: 0; padding: 10px; font: inherit; }
+  .kg-evolution .kg-step {
+    display: grid; gap: 5px; padding: 6px 12px; border-inline-start: 2px solid var(--outline-variant);
+    font-size: var(--type-body-sm);
+  }
+  .kg-evolution section { padding-block: 8px; }
+  .kg-evolution section li { min-height: 36px; }
   .kg-hop-stage { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); }
   .kg-hop-stage:empty { display: none; }
   .kg-hop-col { display: grid; align-content: start; gap: 8px; min-width: 0; }

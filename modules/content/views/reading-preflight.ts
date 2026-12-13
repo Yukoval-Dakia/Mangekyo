@@ -129,7 +129,7 @@ const visibleProse = (text: string) => text
   .replace(/!?\[([^\]]*)\]\([^)]+\)/gu, '$1')
   .trim();
 
-function readingSentence(quote: string) {
+export function readingSentence(quote: string) {
   const prose = visibleProse(quote);
   if (/^>\s*\[!|^\s*[[{`]|"(?:[^"]+)"\s*:|\b(?:blockId|sourceUse|accessEpoch|factId|prereqId)\b/u.test(prose)) return;
   const line = prose.split(/\r?\n/u).find(row => row.trim() && !/^\s*#/u.test(row))?.trim();

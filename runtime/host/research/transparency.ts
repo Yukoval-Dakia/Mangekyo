@@ -43,6 +43,7 @@ import { RequestError } from '../core/endpoint-kit.ts';
 import { externalSourceReadScope, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { readConceptEvolution } from '../knowledge/concept-evolution.ts';
 import { graphEvidenceReader, readMasterySnapshot } from '../knowledge/graph-mastery-read.ts';
 import { openStrategicAlignment } from '../knowledge/strategic-alignment.ts';
 import type { TextbookPulseHost } from '../knowledge/textbook.ts';
@@ -372,7 +373,8 @@ export function openTransparency(
       const usePurpose = requested ?? 'storage';
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
-        const { read, graph, attempts, mastery } = await readMastery(tx, usePurpose, check, asOf);
+        const { readers, read, graph, attempts, mastery } = await readMastery(tx, usePurpose, check, asOf);
+        const evolution = graph.nodes.length ? await readConceptEvolution(tx, readers, check, usePurpose) : undefined;
         const base = composeKnowledgeGraphResponse(asOf, graph, mastery);
         const blankScopes = await openStrategicAlignment(db, { learner }).readStrategicBlankScopes(tx);
         const dimmedNodes = applyStrategicBlankDimming(
@@ -435,7 +437,8 @@ export function openTransparency(
           if (!pastWorkMap.has(a.questionId)) pastWorkMap.set(a.questionId, { attemptId: a.submission.id, occurredAt: a.occurredAt });
         }
         return {
-          ...base, nodes: dimmedNodes, crossDomainMotifs,
+          ...base, crossDomainMotifs,
+          nodes: dimmedNodes.map(node => ({ ...node, evolution: evolution?.get(node.id) ?? { mode: 'compact' as const } })),
           pendingProposals: base.pendingProposals.map(proposal => {
             if (!proposal.edgeKind) return proposal;
             const action = (decision: 'accept' | 'reject') => ({

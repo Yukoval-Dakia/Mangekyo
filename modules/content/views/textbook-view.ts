@@ -36,7 +36,7 @@ function stripSymMarkup(source: string): string {
   });
 }
 
-function shelfExcerpt(blocks: ReturnType<typeof textbookPageFrom>['blocks']): string | undefined {
+export function shelfExcerpt(blocks: ReturnType<typeof textbookPageFrom>['blocks']): string | undefined {
   for (const { body } of blocks) {
     const raw = body.kind === 'text' ? body.text : body.kind === 'formula' ? body.latex : '';
     if (!raw) continue;
