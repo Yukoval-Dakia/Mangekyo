@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { api } from '../api';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
+import { schoolReliefNote } from '../shared/school-relief';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
 import { TodayCommuteAudio, TtsStatusLine, type TtsNotice } from './TodayCommuteAudio';
 import type { SchoolRuleRef, StoredRule, TodayHomeworkTriageState, TodayPreClassHook, TodaySchoolStorm } from './today-types';
@@ -116,20 +117,18 @@ function CoPilotPanel({
   };
   const activeSchoolwork = homeworkTriage?.activeSchoolwork ?? [];
   const activePulse = schoolPulse ?? fetchedPulse?.schoolPulse ?? null;
-  const relievedChapters = activePulse?.relievedChapters ?? [];
+  const reliefNote = schoolReliefNote(activePulse?.relievedChapters ?? []);
   const activeRoutes = paperPageRoutes ?? activePulse?.paperPageRoutes ?? fetchedPulse?.paperPageRoutes ?? [];
   const firstRouteHref = activeRoutes[0]?.triageId
     ? `/materials?tab=papers&triage=${encodeURIComponent(activeRoutes[0].triageId)}`
     : null;
   return (
     <section className="tv2-copilot" aria-label="校园共驾与离屏资料">
-      {(relievedChapters.length > 0 || activeRoutes.length > 0) && (
-        <SurfaceCard tone="low" className="tv2-copilot-receipt" aria-label="拍照感应校内进度与纸质划题路线">
-          {relievedChapters.length > 0 && (
+      {(reliefNote || activeRoutes.length > 0) && (
+        <SurfaceCard tone="low" className="tv2-copilot-receipt" aria-label="今日练习调整与纸质划题路线">
+          {reliefNote && (
             <div className="tv2-focus-chips">
-              <Chip tone="sage">
-                根据照片，已减少这些章节的重复练习： {relievedChapters.map(c => c.label).join('、')}
-              </Chip>
+              <Chip tone="sage">{reliefNote}</Chip>
             </div>
           )}
           {activeRoutes.length > 0 && (

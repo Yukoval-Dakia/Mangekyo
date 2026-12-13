@@ -239,7 +239,7 @@ it('MAN-212 召回前按微时段保护顺序筛选，锁定不绕过拒绝、�
   alignment.mockResolvedValueOnce(projectStrategicAlignment({
     now, campaign: { manualOverride: 'converge', dormantScopes: [{ scopeId: dormant }] },
     triagePolicy: { entries: [{ scopeId: parked, tier: 'parked', updatedAt: now }], maxFocusFronts: 3 },
-    schoolPulse: { recentIngests10d: [{ id: 'notes', chapterId: '三角', ingestedAt: now, itemCount: 6 }] },
+    schoolPulse: { recentIngests10d: [{ id: 'notes', sourceKind: 'notes', chapterId: '三角', ingestedAt: now, itemCount: 6 }] },
     capacity: { subjects: [] },
   }));
   const result = await (await organizer()).today(new URLSearchParams({ timeZone: 'UTC', duration: '3min', mode: 'roam' }));
