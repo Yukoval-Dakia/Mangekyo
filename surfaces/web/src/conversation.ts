@@ -512,7 +512,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   function start(
     question?: string, attachment?: StudyAttachment, mcpGrants?: McpGrant[], route?: Route,
     currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean, pacing?: PacingWire,
-    textbookAsk?: TextbookAsk & { purpose: 'learning' },
+    textbookAsk?: TextbookAsk & { purpose: 'learning'; question?: string },
   ): Promise<boolean> {
     if (inFlight.current || retryOperation) return Promise.resolve(false);
     patchUi({ accountConflict: false });
@@ -530,7 +530,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   function send(
     mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject,
     allowBackgroundUnderstanding?: boolean, overrideAnswer?: string, pacing?: PacingWire,
-    textbookAsk?: TextbookAsk & { purpose: 'learning' },
+    textbookAsk?: TextbookAsk & { purpose: 'learning'; question?: string },
   ): Promise<boolean> {
     const hasOverride = typeof overrideAnswer === 'string';
     const answer = (hasOverride ? overrideAnswer : draft?.text)?.trim();

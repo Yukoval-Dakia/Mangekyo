@@ -30,13 +30,16 @@ it('按授权、页修订和块回读真实追问，三次独立稳过才淡出�
     };
     const now = Date.now();
     const ago = (seconds: number) => new Date(now - seconds * 1000).toISOString();
-    const ask = (kind: string, seconds: number, answer: string, accessEpoch = '0') => {
-      const id = factId(stableId('ask', answer));
+    const ask = (kind: string, seconds: number, answer: string, accessEpoch = '0', question?: string) => {
+      const id = factId(stableId('ask', answer, question ?? ''));
       return handle({
         type: 'activity.submitTurn', purpose: 'teaching', requestId: 'ask-' + id,
         input: { id, data: {
           caseId: 'companion', sessionId: id, parentId: null, answer, model: 'test', baseUrl: 'https://example.invalid',
-          textbookAsk: { kind, purpose: 'learning', pageId: page.id, rev: page.rev, blockId: 'a', accessEpoch, occurredAt: ago(seconds) },
+          textbookAsk: {
+            kind, purpose: 'learning', pageId: page.id, rev: page.rev, blockId: 'a', accessEpoch, occurredAt: ago(seconds),
+            ...(question ? { question } : {}),
+          },
         } },
       });
     };
@@ -75,8 +78,13 @@ it('按授权、页修订和块回读真实追问，三次独立稳过才淡出�
       await expect(ask('ink_ask', 30, '过期授权', '9')).rejects.toThrow();
       await ask('ink_ask', 30, '这一步能约掉吗？');
       expect(await first()).toMatchObject([{ kind: 'ink_ask', text: '这一步能约掉吗？' }]);
-      await ask('voice_ask', 20, '引用原文\n\n为什么守恒？');
-      expect(await first()).toMatchObject([{ kind: 'voice_ask', text: '为什么守恒？' }]);
+      await ask('voice_ask', 25, '引用原文\n\n为什么可以忽略摩擦力？\n\n我觉得它会改变总动量。');
+      expect(await first()).toMatchObject([{ kind: 'voice_ask', text: '为什么可以忽略摩擦力？ 我觉得它会改变总动量。' }]);
+      await ask(
+        'voice_ask', 20, '引用上段\n\n引用下段\n\n为什么守恒？\n\n再举个反例。', '0',
+        '为什么守恒？\n\n再举个反例。',
+      );
+      expect(await first()).toMatchObject([{ kind: 'voice_ask', text: '为什么守恒？ 再举个反例。' }]);
       expect((await get(page.rev)).elastic!.blocks[0]!.personalSediments).toEqual([]);
       results.push('correct', 'correct', 'repeat');
       expect(await first()).toHaveLength(1);

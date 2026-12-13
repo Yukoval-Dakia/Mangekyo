@@ -232,12 +232,14 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
       mode: 'page', settings, quote: '教材引用', activeFocus: { label: '动量守恒', textbookAsk },
     }));
     if (allowed) await choose(view.container, '交给教研团一起学');
-    await setInputValue(view.container.querySelector('textarea')!, '为什么守恒？');
+    await setInputValue(view.container.querySelector('textarea')!, '为什么可以忽略摩擦力？\n\n我觉得它会改变总动量。');
     await clickElement(view.container.querySelector('button[type="submit"]')!);
     await flushMicrotasks(12);
     const call = fetchLog.find(item => item.url.endsWith('/api/sessions'));
     const body = JSON.parse(String(call?.init?.body));
-    expect(body.textbookAsk).toEqual(allowed ? { ...textbookAsk, purpose: 'learning' } : undefined);
+    expect(body.textbookAsk).toEqual(
+      allowed ? { ...textbookAsk, purpose: 'learning', question: '为什么可以忽略摩擦力？\n\n我觉得它会改变总动量。' } : undefined,
+    );
     await view.unmount();
   });
 

@@ -45,12 +45,19 @@ function studyCurrentObject(input: unknown) {
 }
 
 export function textbookAskTarget(input: unknown) {
-  const { pageId, rev, accessEpoch, kind, blockId, purpose } = object(input);
+  const { pageId, rev, accessEpoch, kind, blockId, purpose, question } = object(input);
+  const badQuestion = question !== undefined &&
+    (typeof question !== 'string' || !question.trim() || question.length > 400);
   if (purpose !== 'learning' || !isSourceFactId(pageId) || !isInt32Revision(rev) || !isTick(accessEpoch) ||
-      (kind !== 'ink_ask' && kind !== 'voice_ask') || typeof blockId !== 'string' || !blockId.trim() || blockId.length > 200) {
+      (kind !== 'ink_ask' && kind !== 'voice_ask') || typeof blockId !== 'string' || !blockId.trim() ||
+      blockId.length > 200 || badQuestion) {
     throw new Error('教材追问位置无效。');
   }
-  return { pageId: factId(pageId), rev, accessEpoch, kind, blockId, purpose } as const;
+  const cleanQuestion = typeof question === 'string' ? question.trim() : undefined;
+  return {
+    pageId: factId(pageId), rev, accessEpoch, kind, blockId, purpose,
+    ...(cleanQuestion ? { question: cleanQuestion } : {}),
+  } as const;
 }
 
 function textbookAsk(input: unknown) {

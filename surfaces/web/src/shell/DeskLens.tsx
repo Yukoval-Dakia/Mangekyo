@@ -387,7 +387,7 @@ export function CompanionCorePane({
       (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
     const signals = !turnScoped && caseId === 'companion' ? pacing.metadata() : undefined;
     const voiceAsk = quote && textbookAsk?.kind === 'voice_ask' && value.trim()
-      ? { ...textbookAsk, purpose: 'learning' as const } : undefined;
+      ? { ...textbookAsk, purpose: 'learning' as const, question: value.trim().slice(0, 400) } : undefined;
     let ok = false;
     if (turnScoped && (sessionId || !isTurnOnly)) ok = await startPrivateTurn(value.trim());
     else if (scratchAsk && !attachment && !source) ok = await submitScratchTurn(scratchAsk, effectiveRecord);

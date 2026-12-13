@@ -31,8 +31,12 @@ export async function readElasticSediments(
     const turn = tryOr(() => studyTurn(raw));
     const ask = turn?.textbookAsk;
     if (!turn?.answer || !ask || ask.pageId !== page.id || ask.rev !== page.rev || ask.accessEpoch !== page.accessEpoch) continue;
-    // 朗读插话的第一段是同伴侧栏生成的教材引文，贴条只呈现学习者发出的追问。
-    const text = ask.kind === 'voice_ask' ? turn.answer.split('\n\n').at(-1)! : turn.answer;
+    // 朗读插话优先读取显式追问正文；缺省时仅剥离首段教材引文，保留多段追问。
+    const stripLeadingQuote = (answer: string) => {
+      const splitAt = answer.indexOf('\n\n');
+      return splitAt >= 0 ? answer.slice(splitAt + 2).trim() || answer : answer;
+    };
+    const text = ask.question ?? (ask.kind === 'voice_ask' ? stripLeadingQuote(turn.answer) : turn.answer);
     add(ask.blockId, {
       kind: ask.kind, text, occurredAt: ask.occurredAt, purposes: row.purpose,
       anchor: { id: row.id, rev: row.currentRev, sessionId: turn.sessionId },
