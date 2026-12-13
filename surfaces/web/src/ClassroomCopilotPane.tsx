@@ -118,7 +118,11 @@ export function ClassroomCopilotPane({
         };
         listen('interaction_prompt', ev => {
           const hit = readTurnUpdate(ev.data);
-          if (hit && activeTurnRef.current === hit.turnId) setPrompt(hit.update.prompt);
+          if (hit && activeTurnRef.current === hit.turnId) {
+            deltaState = undefined;
+            setLive(prev => (prev.text ? { ...prev, text: '' } : prev));
+            setPrompt(hit.update.prompt);
+          }
         });
         listen('progress', ev => {
           const hit = readTurnUpdate(ev.data);

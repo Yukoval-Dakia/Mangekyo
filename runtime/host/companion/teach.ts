@@ -795,7 +795,7 @@ export async function teach(
     if (cancelled()) return;
     if (error instanceof InteractionSuspended) {
       const session = await host.snapshot(async tx => studyTurn((await readOwnStudyTurn(tx, slotKey)).value).sessionId);
-      await publishTurnProgress(db, ref, slotKey, session, { phase: 'checking' }, validInputs);
+      await publishTurnProgress(db, ref, slotKey, session, { phase: 'checking' }, validInputs, { force: true });
       return;
     }
     const failure = classifyTeachingFailure(error);

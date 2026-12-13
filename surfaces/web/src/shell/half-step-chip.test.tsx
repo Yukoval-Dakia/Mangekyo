@@ -201,6 +201,7 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
   const view = await mountComponent(<CompanionCorePane mode={mode} settings={settings} initial={session} active />);
   try {
     await act(async () => {
+      stream.dispatchEvent(new MessageEvent('delta', { data: JSON.stringify({ turnId: 't2', seq: 0, delta: '先想一下。' }) }));
       for (const name of ['progress', 'interaction_prompt']) stream.dispatchEvent(new MessageEvent(name, {
         lastEventId: 't2:1', data: JSON.stringify({ session, phase: 'checking', ...(name === 'interaction_prompt' && { prompt }) }),
       }));
@@ -224,6 +225,11 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
     }
     expect(api.mock.calls.filter(([url]) => url.endsWith('/answers'))).toHaveLength(0);
     expect(view.container.querySelector('.mkx-interaction')).toBeNull();
+    await act(async () => {
+      stream.dispatchEvent(new MessageEvent('delta', { data: JSON.stringify({ turnId: 't2', seq: 0, delta: '续跑结论' }) }));
+      await new Promise(resolve => setTimeout(resolve, 25));
+    });
+    expect(view.container.textContent).toContain('续跑结论');
   } finally { await view.unmount(); }
 });
 

@@ -363,7 +363,9 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           const event = receive(e);
           if (event?.prompt && event.session.status === 'pending' && batch?.turn === event.session.currentTurnId &&
               batch?.id === e.lastEventId && !lifecycle.isRetired(event.session.currentTurnId!)) {
-            patchLive({ prompt: event.prompt });
+            frames.cancel();
+            deltaState = undefined;
+            patchLive({ prompt: event.prompt, streamingReply: undefined });
           }
         }, false);
         on('progress', e => {

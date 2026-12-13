@@ -49,7 +49,8 @@ export const publishTurnProgress = (
   sessionId: string,
   progress: TeachingProgress,
   validate: (tx: ReadTransaction) => Promise<Manifest>,
-) => publishTurnStreamProgress(db, studioLearner, ref, turnId, sessionId, progress, validate);
+  options?: { force?: boolean },
+) => publishTurnStreamProgress(db, studioLearner, ref, turnId, sessionId, progress, validate, options);
 
 type Phase = TeachingProgress['phase'];
 
