@@ -2,6 +2,7 @@ import {
   buildDerivationEcfView, revalidateRepairedChain, stepValidityAgainstReference, submittedSteps,
   type DerivationStepInput, type StepVerdict,
 } from './derivation-ecf.ts';
+import { parseTraceSteps } from './question-assessment.ts';
 import { optionalRecord } from './validation.ts';
 import { normalizeExactWorkbookAnswer } from './workbook-reference-values.ts';
 import { reviewedSteps, type StepAssessment } from './workbook-step-checks.ts';
@@ -52,10 +53,14 @@ export function workbookStepVerdicts(
   attempt: WorkbookAttempt, itemId: string, grades: readonly WorkbookRubricAssessmentView[],
   formal?: StepAssessment, correction?: StepCorrection,
 ): readonly StepVerdict[] {
-  const steps = submittedSteps(attempt.answers[itemId]);
-  if (steps.length < 2) return [];
   const question = attempt.paper.questions.find(q => q.id === itemId);
   const item = attempt.paper.assessmentRelease?.items.find(i => i.itemId === itemId);
+  const answer = attempt.answers[itemId];
+  const [slot] = item?.slots ?? [];
+  const isTrace = item?.slots.length === 1 && slot?.fields.length === 1 && slot.fields[0]?.kind === 'trace';
+  const lines = isTrace && typeof answer === 'string' ? parseTraceSteps(answer).map(step => step.step).join('\n') : answer;
+  const steps = submittedSteps(lines);
+  if (steps.length < 2) return [];
   if (!question || item?.criteria.some(c => c.evaluator.id === 'code-test-suite')) return [];
   const feedback = attempt.feedback.find(f => f.questionId === itemId);
   const comments = (formal?.outcomes ?? []).flatMap(o => {
@@ -81,9 +86,9 @@ export function workbookStepVerdicts(
   const explanation = feedback?.explanation;
   if (explanation && hasCalculations(submittedSteps(explanation))) solutions.push(explanation);
   const reference = closestReference(steps, solutions);
-  const { reviewed, hasChecks, numbered } = reviewedSteps(steps, itemId, grade, formal, item?.criteria);
+  const { reviewed, hasChecks, numbered, structured } = reviewedSteps(steps, itemId, grade, formal, item?.criteria);
   const failed = steps.findIndex((_, i) => reviewed.get(i) === false);
-  const textStep = markedStep(comments, steps.length, reviewed);
+  const textStep = failed < 0 && !structured ? markedStep(comments, steps.length, reviewed) : undefined;
   const marked = failed >= 0 ? failed : textStep;
   if (marked === undefined && hasChecks) return [];
   const explicit = /推导|列式|求证|证明|演算/u.test(question.prompt);
@@ -109,7 +114,9 @@ export function workbookStepVerdicts(
     minimalQuestion,
   });
   const verdicts = base.stepVerdicts.map(v => {
-    if (reviewed.get(v.stepIndex)) return { stepIndex: v.stepIndex, stepText: v.stepText, status: 'valid' as const };
+    if (reviewed.get(v.stepIndex)) return {
+      ...v, status: structured && v.stepIndex > index ? 'carried_forward_valid' as const : 'valid' as const,
+    };
     if (v.stepIndex === failed) return { ...v, tentative: false };
     if (v.stepIndex < index && !compared[v.stepIndex]?.valid) return { ...v, status: 'unknown' as const };
     return tentative && v.stepIndex === index ? { ...v, tentative: true as const } : v;

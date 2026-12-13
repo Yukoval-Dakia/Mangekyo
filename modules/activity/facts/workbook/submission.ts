@@ -45,6 +45,17 @@ export function assessmentConsent(value: unknown): Pick<WorkbookAttemptRequest, 
   return { assessmentConsent: value };
 }
 
+export function assessmentDestination(value: unknown): Pick<WorkbookAttemptRequest, 'assessmentDestination'> {
+  if (value === undefined) return {};
+  const { providerId, baseUrl, model, protocol, accountRevision } = record(value);
+  if ([providerId, baseUrl, model, protocol, accountRevision].some(
+    field => typeof field !== 'string' || !field.trim() || field.length > 512,
+  )) throw new Error('批改模型确认信息无效。');
+  return { assessmentDestination: { providerId, baseUrl, model, protocol, accountRevision } as NonNullable<
+    WorkbookAttemptRequest['assessmentDestination']
+  > };
+}
+
 export function workbookPreSubmitRevisions(value: unknown): Pick<WorkbookAttemptRequest, 'preSubmitRevisions'> {
   if (value === undefined) return {};
   return {

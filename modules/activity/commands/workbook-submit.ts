@@ -57,6 +57,7 @@ export default defineCommand({
         ...(data.effectiveDurationMs === undefined ? {} : { effectiveDurationMs: data.effectiveDurationMs }),
         ...(data.paperRev === undefined ? {} : { paperRev: data.paperRev }),
         ...(data.pacing === undefined ? {} : { pacing: data.pacing }),
+        ...(data.assessmentDestination && { assessmentDestination: data.assessmentDestination }),
         ...(data.assessmentConsent === undefined ? {} : { assessmentConsent: data.assessmentConsent }),
         ...(preSubmitRevised ? { preSubmitRevised: true as const } : {}),
       },

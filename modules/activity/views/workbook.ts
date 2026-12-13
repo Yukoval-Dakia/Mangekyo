@@ -17,6 +17,7 @@ import type {
   WorkbookAttempt, WorkbookAttemptView, WorkbookExpected, WorkbookFeedback, WorkbookPaper,
   WorkbookQuestion, WorkbookQuestionView, WorkbookRubricAssessmentView, WorkbookSourceView, WorkbookSummary,
 } from './workbook-values.ts';
+import { mayNeedWorkbookModelReview } from './question-assessment.ts';
 import { countsTowardWorkbookMastery } from './workbook-grading-rules.ts';
 import { projectHelpExposure, type AdmittedHelpEvent } from './help-exposure.ts';
 
@@ -82,7 +83,7 @@ export function workbookQuestionView(
     responseSchema: item.slots, sharedMaterials: question.sharedMaterials,
     ...(question.verification.status === 'unverified_ai' ? { verificationStatus: 'unverified_ai' as const } : {}),
     ...(question.blocks ? { blocks: question.blocks } : {}),
-    ...(item.criteria.some(c => c.evaluator.id === 'workbook-text-rubric') ? { requiresAssessmentConsent: true as const } : {}),
+    ...(item.criteria.some(mayNeedWorkbookModelReview) ? { requiresAssessmentConsent: true as const } : {}),
     ...(suite ? { codeSandbox, codeLanguage: suite.language } : {}),
     ...(topologyInputs.length ? { topologyInputs } : {}),
     ...(question.interaction === undefined ? {} : { interaction: question.interaction }),

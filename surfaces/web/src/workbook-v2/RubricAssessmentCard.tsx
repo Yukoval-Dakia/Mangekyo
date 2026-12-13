@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { assessmentNote, errorStageLabel } from '../learning-labels.ts';
 import MathText from '../math-text.tsx';
 import { Button, Chip } from '../ui';
-import type { VerifiableCheckState, WorkbookV2Assessment, WorkbookV2Critique, WorkbookV2VerifiableCheck } from './types.ts';
+import type { VerifiableCheckState, WorkbookCheck, WorkbookV2Assessment, WorkbookV2Critique, WorkbookV2VerifiableCheck } from './types.ts';
 
 export { errorStageLabel };
 
@@ -163,6 +163,26 @@ export function verdictMeta(assessment: Pick<WorkbookV2Assessment, 'verdict'> | 
   return { label: '待订正', tone: 'warn' };
 }
 
+const checkLabels = { met: '满足', partial: '部分满足', unmet: '未满足', pending: '待核对' } as const;
+
+export function AssessmentChecks({ checks }: { checks: readonly WorkbookCheck[] }) {
+  return (
+    <section className="wbv2-feedback-row" aria-label="逐项批改">
+      <span className="wbv2-feedback-label">逐项批改</span>
+      <ul className="wbv2-evidence-list">
+        {checks.map((check, index) => (
+          <li key={index}>
+            <strong><MathText text={assessmentNote(check.criterion)} /></strong>{' · '}{checkLabels[check.status]}
+            {check.possible !== undefined && ` · ${check.earned} / ${check.possible} 分`}
+            {check.reference && <div><MathText text={assessmentNote(check.reference)} /></div>}
+            {(check.quote || check.evidence) && <q><MathText text={check.quote || check.evidence} /></q>}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function RubricAssessmentCard({ assessment, draft, onRecheck, recheckBusy, destination }: {
   destination?: { model: string; baseUrl: string } | undefined;
   assessment: WorkbookV2Assessment;
@@ -180,13 +200,14 @@ export function RubricAssessmentCard({ assessment, draft, onRecheck, recheckBusy
           {score && <Chip tone="info">得分 {score.earned} / {score.maximum}</Chip>}
         </div>
       )}
-      {assessment.feedback.trim() !== '' && (
+      {assessment.checks?.some(check => check.reference) && <AssessmentChecks checks={assessment.checks} />}
+      {!assessment.checks?.some(check => check.reference) && assessment.feedback.trim() !== '' && (
         <div className="wbv2-feedback-row">
           <span className="wbv2-feedback-label">批改说明</span>
           <div className="wbv2-feedback-value"><MathText text={assessmentNote(assessment.feedback)} /></div>
         </div>
       )}
-      {assessment.evidence.length > 0 && (
+      {!assessment.checks?.some(check => check.reference) && assessment.evidence.length > 0 && (
         <div className="wbv2-feedback-row">
           <span className="wbv2-feedback-label">原文依据</span>
           <ul className="wbv2-evidence-list">

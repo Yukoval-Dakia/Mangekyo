@@ -20,7 +20,7 @@ import {
   independentlyAuthoredPaper, mayAssessItem, workbookAssessmentConsent, workbookAssessmentPurpose,
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentVersion,
   type WorkbookAssessmentRequest, type WorkbookAttempt, type WorkbookDraft, type WorkbookPaper,
-  type WorkbookRubricAssessment, type WorkbookRubricQuestion,
+  type WorkbookRubricAssessment, type WorkbookRubricQuestion, type WorkbookAssessmentDestination,
 } from './workbook-values.ts';
 
 export { bankTextRubric, workbookGradingConstraints, workbookTextEvaluator };
@@ -53,9 +53,12 @@ export type WorkbookEvaluation = {
 };
 export type FrozenWorkbookAssessmentInputs = {
   release: AssessmentRelease; submission: AssessmentSubmission;
-  questions: Record<string, { prompt: string; rubric: string }>;
+  questions: Record<string, {
+    prompt: string; rubric?: string; reference?: string; source?: { id: string; rev: Revision };
+  }>;
   questionAttachments?: Record<string, readonly WorkbookAttachmentEvidence[]>;
   consent: boolean | string[]; independent?: boolean;
+  assessmentDestination?: WorkbookAssessmentDestination;
 };
 type WorkbookAssessmentScope = {
   releaseRef: AssessmentRevisionRef; submissionRef: AssessmentRevisionRef; releaseEpoch: string; submissionEpoch: string;
@@ -156,8 +159,11 @@ async function readAssessmentAttempt(read: Pick<ReadContext, 'fact'>, scope: Wor
   return workbookAttempt(attempt.value);
 }
 
-export async function assertWorkbookAssessmentConsent(read: Pick<ReadContext, 'fact'>, scope: WorkbookAssessmentScope, itemId: string) {
-  if (!mayAssessItem((await readAssessmentAttempt(read, scope)).assessmentConsent, itemId)) throw new AssessmentInputUnavailable();
+export async function assertWorkbookAssessmentConsent(
+  read: Pick<ReadContext, 'fact'>, scope: WorkbookAssessmentScope, itemId: string, automatic = false,
+) {
+  const { assessmentConsent } = await readAssessmentAttempt(read, scope);
+  if (!(automatic && assessmentConsent === undefined) && !mayAssessItem(assessmentConsent, itemId)) throw new AssessmentInputUnavailable();
 }
 
 export async function readWorkbookAssessmentInputs(
@@ -193,11 +199,16 @@ export async function readWorkbookAssessmentInputs(
       const item = byItem.get(q.id);
       const criterion = item?.criteria.find(isWorkbookTextCriterion);
       const rubric = q.kind === 'bank' && item && criterion ? bankTextRubric(item, criterion) : q.kind === 'rubric' ? q.rubric : undefined;
-      return item && rubric ? [[q.id, { prompt: formatQuestionPromptWithSharedMaterials(q), rubric }]] : [];
+      return item ? [[q.id, {
+        prompt: formatQuestionPromptWithSharedMaterials(q),
+        ...(rubric && { rubric }), ...(q.explanation && { reference: q.explanation }),
+        ...(q.kind === 'bank' && { source: q.sourceQuestionRef }),
+      }]] : [];
     })),
     ...(attachmentEntries.length ? { questionAttachments: Object.fromEntries(attachmentEntries) } : {}),
     independent: independentlyAuthoredPaper(paper) && independentlyAuthoredPaper(attempt.paper),
     consent: attempt.assessmentConsent === workbookAssessmentConsent ? true : (attempt.assessmentConsent ?? false),
+    ...(attempt.assessmentDestination && { assessmentDestination: attempt.assessmentDestination }),
   };
 }
 

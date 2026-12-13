@@ -1,5 +1,5 @@
 import { isRecord } from '@mangekyo/kernel';
-import type { AssessmentCriterion, AssessmentRelease } from './assessment-values.ts';
+import { isAssessmentErrorStage, type AssessmentErrorStage, type AssessmentCriterion, type AssessmentRelease } from './assessment-values.ts';
 import { isStorable, isValidScore, sameJsonValue } from './validation.ts';
 
 export const workbookTextEvaluator = { id: 'workbook-text-rubric', version: '1' } as const;
@@ -8,7 +8,8 @@ export const gradingText = (value: unknown, limit: number): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= limit && isStorable(value);
 
 export type WorkbookCheck = {
-  criterion: string; status: 'met' | 'unmet' | 'partial'; evidence: string; stepIndex?: number;
+  criterion: string; status: 'met' | 'unmet' | 'partial' | 'pending'; evidence: string; stepIndex?: number;
+  quote?: string; reference?: string; earned?: number; possible?: number; stepRef?: string; errorStage?: AssessmentErrorStage;
 };
 
 /** 保留判定与原答摘录的对应关系。旧批改只保存了去重后的摘录，不能按数组下标配对。 */
@@ -17,14 +18,27 @@ export function workbookChecks(value: unknown): readonly WorkbookCheck[] | undef
   const checks: WorkbookCheck[] = [];
   for (const row of value) {
     if (!isRecord(row)) return;
-    const { criterion = '', evidence = '', stepIndex, earned, maximum } = row;
+    const { criterion = '', quote, evidence = quote ?? '', stepIndex, earned, maximum, possible, reference, stepRef, errorStage } = row;
     if (criterion !== '' && !gradingText(criterion, 100)) return;
     if (evidence !== '' && !gradingText(evidence, 500)) return;
     if (stepIndex !== undefined && (typeof stepIndex !== 'number' || !Number.isSafeInteger(stepIndex) || stepIndex < 0)) return;
+    if (quote !== undefined && quote !== evidence) return;
+    if (reference !== undefined && !gradingText(reference, 320)) return;
+    if (stepRef !== undefined && !gradingText(stepRef, 100)) return;
+    if (errorStage !== undefined && !isAssessmentErrorStage(errorStage)) return;
+    const points = { earned, maximum: possible };
+    if (possible !== undefined && !isValidScore(points)) return;
     const score = { earned, maximum };
     const status = row.status ?? row.state ?? (isValidScore(score) ? score.earned === score.maximum ? 'met' : 'unmet' : undefined);
-    if (status !== 'met' && status !== 'unmet' && status !== 'partial') return;
-    checks.push({ criterion, evidence, status, ...(stepIndex === undefined ? {} : { stepIndex }) });
+    if (status !== 'met' && status !== 'unmet' && status !== 'partial' && status !== 'pending') return;
+    if (isValidScore(points) && ((status === 'met' && points.earned !== points.maximum) ||
+        (status === 'unmet' && points.earned !== 0))) return;
+    checks.push({
+      criterion, evidence, status, ...(stepIndex === undefined ? {} : { stepIndex }),
+      ...(typeof quote === 'string' && { quote }), ...(reference !== undefined && { reference }),
+      ...(stepRef !== undefined && { stepRef }), ...(errorStage !== undefined && { errorStage }),
+      ...(isValidScore(points) && { earned: points.earned, possible: points.maximum }),
+    });
   }
   return checks;
 }

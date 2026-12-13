@@ -13,8 +13,8 @@ it.each([
   expect(result.verdict).toBe(expected);
   expect(result.evidence).toEqual(expected === 'pending' ? [] : ['150÷3=45']);
   expect(result.checks).toEqual(expected === 'pending' ? undefined : [
-    { criterion: '总量模型', status: 'met', evidence: quote },
-    { criterion: '除法', status: 'unmet', evidence: quote },
+    { criterion: '总量模型', status: 'met', evidence: quote, quote, reference: '用总路程除以总时间' },
+    { criterion: '除法', status: 'unmet', evidence: quote, quote, reference: '150÷3=50' },
   ]);
 });
 
@@ -60,8 +60,8 @@ it('keeps ordinary rubric grading to one model round', async () => {
   expect(result.verdict).toBe('correct');
   expect(fetch).toHaveBeenCalledTimes(1);
   const body = bodyOf(fetch.mock.calls[0]?.[1]);
-  expect(body.messages[0].content).toContain('常规文字或数学 Rubric 不需要多余工具探测');
-  expect(body.tools.map((tool: {function: {name: string}}) => tool.function.name)).toEqual(['python', 'open_tool_result']);
+  expect(body.messages[0].content).toContain('主动调用 python_check');
+  expect(body.tools.map((tool: {function: {name: string}}) => tool.function.name)).toEqual(['open_tool_result', 'python_check']);
 });
 
 it('admits witnessed 5-value error_stage and rejects invalid or full-credit values', async () => {
@@ -126,3 +126,22 @@ it('MAN-107 复核只发送目标声明，模型无法借量规总分给开放�
   mockChat(() => JSON.stringify({ critique, score: { earned: 1, maximum: 5 } }));
   expect((await assessWithAgent(input, deps)).critiqueRaw).toBeUndefined();
 });
+
+it.each(['解：\\frac{1}{2}，\n得分。', '解：\\frac{9}{2}，\n得分。'])(
+  '规范化作答和材料引用，同时拒收不同数值的引文 %s', async quote => {
+    const answer = '解 : \\frac { 1 }{2}, 得分。';
+    const material = '原文（试验），　记录。';
+    mockChat(() => JSON.stringify({ verdict: 'correct', checks: [
+      { criterion: '计算', status: 'correct', reference: '按原文计算', criterionRef: 'ref', quote,
+        materialQuote: '原文(试验),\n记录.' },
+    ] }));
+    const result = await assessWithAgent({
+      question: '请结合材料', answer, rubric: '核对计算', criterionRef: { ref: { paragraphId: 'p', charSpan: [0, material.length] } },
+      paragraphs: { p: material },
+    }, deps);
+    if (quote.includes('{9}')) expect(result.verdict).toBe('pending');
+    else expect(result).toMatchObject({
+      verdict: 'correct', checks: [{ quote: answer }], materialEvidence: [{ materialQuote: material, quote: answer }],
+    });
+  },
+);

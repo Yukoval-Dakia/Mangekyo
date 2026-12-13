@@ -355,6 +355,7 @@ export type FocusedQuestionCardProps = {
   onSavedTakeawayChange?: ((itemId: string, next: SavedTakeawayState | null) => void) | undefined;
   attemptId?: string | undefined; attemptRev?: number | undefined; assessment?: WorkbookV2Assessment | undefined;
   assessEligible?: boolean | undefined; assessing?: boolean | undefined; onAssess?: (() => void) | undefined;
+  assessmentDetails?: ReactNode; assessmentStatus?: string | undefined;
   onRecheckCritique?: ((checkId: string, revisedAnswer: string) => void) | undefined;
   critiqueRecheckBusy?: boolean | undefined;
   assessmentDestination?: { model: string; baseUrl: string; authorized: boolean; scope: string } | undefined;
@@ -706,6 +707,8 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
               )}
             </section>
           )}
+          {props.assessmentDetails}
+          {props.assessmentStatus && <p role="status">{props.assessmentStatus}</p>}
           {props.stepVerdicts && props.stepVerdicts.length >= 2 && (
             <DerivationEcfPanel stepVerdicts={props.stepVerdicts} busy={props.repairBusy === true} onRepairStep={props.onRepairStep} />
           )}

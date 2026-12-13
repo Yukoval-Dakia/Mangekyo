@@ -55,7 +55,7 @@ it('正式评阅按题序执行，未授权、未交和超预算题不发送', a
     });
     await relayPending(db, ref => assessment.execute(ref));
     expect(events).toEqual([
-      'route:q1', 'reserve:q1:512', 'score:q1:甲', 'route:q3', 'reserve:q3:512', 'route:q5', 'reserve:q5:512', 'score:q5:戊',
+      'route:q1', 'reserve:q1:4096', 'score:q1:甲', 'route:q3', 'reserve:q3:4096', 'route:q5', 'reserve:q5:4096', 'score:q5:戊',
     ]);
     const result = (await workbook.get(paperId)).attempts[0]?.formalAssessment;
     expect(result).toMatchObject({

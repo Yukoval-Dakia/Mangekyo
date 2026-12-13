@@ -12,7 +12,7 @@ import {
   assessmentVerdicts, type feedbackResults, isQuestionId, isRawAnswer, isRubricVersion, maxQuestions, optionalText, record, text, timestamp,
 } from '../facts/workbook/fields.ts';
 import { draftQuestion, paperHeader, type WorkbookDiagramOverlay } from '../facts/workbook/questions.ts';
-import { assessmentConsent, workbookPacingFields, workbookPreSubmitRevisions } from '../facts/workbook/submission.ts';
+import { assessmentConsent, assessmentDestination, workbookPacingFields, workbookPreSubmitRevisions } from '../facts/workbook/submission.ts';
 import {
   isAssessmentErrorStage, openCritiqueValue, type AssessmentErrorStage, type AssessmentRelease, type OpenCritique,
 } from './assessment-values.ts';
@@ -76,7 +76,11 @@ type WorkbookPacingV1 = {
   version: 1; items: ({ questionId: string; effectiveDurationMs: number } & ({ skipped: false; returned: false } | { skipped: true; returned: boolean }))[];
 };
 type WorkbookAttemptMeta = { paperRev?: Revision; pacing?: WorkbookPacingV1; requestId: string; submittedAt: string; effectiveDurationMs?: number };
+export type WorkbookAssessmentDestination = {
+  providerId: string; baseUrl: string; model: string; protocol: string; accountRevision: string;
+};
 type WorkbookAttemptShared = WorkbookAttemptMeta & {
+  assessmentDestination?: WorkbookAssessmentDestination;
   paperId: string; questionAttachments?: WorkbookQuestionAttachments; assessmentConsent?: typeof workbookAssessmentConsent | string[];
 };
 export type WorkbookAttempt = WorkbookAttemptShared & {
@@ -177,7 +181,8 @@ export function workbookAttemptRequest(input: unknown, mounted?: { paperId: Fact
     paperId: mounted?.paperId ?? factId(String(row.paperId)), requestId: workbookRequestId(row.requestId),
     submittedAt: timestamp(mounted?.submittedAt ?? row.submittedAt, '提交时间'), answers: given,
     ...(questionAttachments ? { questionAttachments } : {}),
-    ...workbookPacingFields(row), ...assessmentConsent(row.assessmentConsent), ...workbookPreSubmitRevisions(row.preSubmitRevisions),
+    ...workbookPacingFields(row), ...assessmentConsent(row.assessmentConsent), ...assessmentDestination(row.assessmentDestination),
+    ...workbookPreSubmitRevisions(row.preSubmitRevisions),
   };
 }
 

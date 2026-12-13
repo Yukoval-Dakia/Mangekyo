@@ -81,6 +81,7 @@ import { loadPaperHintsAndTakeaways } from './takeaway.ts';
 import {
   frozenSubmission, openWorkbookAssessment, prepareWorkbookRelease,
 } from './workbook-assessment.ts';
+import { canAutomaticallyGrade, matchesAssessmentDestination } from './workbook-assessment-agent.ts';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 type FactReader = Pick<k.ReadContext, 'fact'>;
@@ -451,6 +452,7 @@ const sameSavedWorkbookAttempt = (
   saved: wb.WorkbookAttempt, answers: Record<string, wb.WorkbookAnswer>, data: wb.WorkbookAttemptRequest,
   sameRecordedSubmit: (saved: wb.WorkbookAttempt) => boolean,
 ) => wb.sameWorkbookJson(saved.answers, answers) &&
+  wb.sameWorkbookJson(saved.assessmentDestination ?? null, data.assessmentDestination ?? null) &&
   wb.sameWorkbookJson(saved.assessmentConsent ?? null, data.assessmentConsent ?? null) &&
   wb.sameWorkbookJson(saved.questionAttachments ?? null, data.questionAttachments ?? null) &&
   (data.preSubmitRevisions === undefined || sameRecordedSubmit(saved));
@@ -818,7 +820,16 @@ export function openWorkbook(
     };
   }
 
-  async function assessRubric(paperValue: string, attemptValue: string, input: unknown, recheck = false) {
+  async function assessRubric(
+    paperValue: string, attemptValue: string, input: unknown, recheck = false,
+  ): Promise<WorkbookDetailWithAssessment> {
+    await recordRubricAssessment(paperValue, attemptValue, input, recheck);
+    return get(paperIdOf(paperValue));
+  }
+
+  async function recordRubricAssessment(
+    paperValue: string, attemptValue: string, input: unknown, recheck: boolean, automatic = false,
+  ) {
     const [paperId, attemptId] = [paperIdOf(paperValue), attemptIdOf(attemptValue)];
     const revision = recheck ? hc.parseRequest(() => wb.workbookCritiqueRecheckRequest(input), '没能提交这处修改，请刷新后重试。') : undefined;
     const request: wb.WorkbookAssessmentRequest = revision ??
@@ -846,7 +857,7 @@ export function openWorkbook(
     const prior = selected.existing;
     if (revision && !prior?.critique) fail(409, '请先完成整题批注。');
     if (prior?.requestId === request.requestId || (!revision && prior && (prior.critique || prior.verdict !== 'pending'))) {
-      return get(paperId);
+      return;
     }
     const focus = revision && prior?.critique
       ? hc.parseRequest(() => ops.critiqueRevision(
@@ -865,7 +876,7 @@ export function openWorkbook(
         const sameProvider = hc.sameActiveProvider(settings, current) && current.apiKey === settings.apiKey;
         const searchAuthorized = current.allowSearch && current.exaApiKey === settings.exaApiKey;
         const valid = await manifestValid(tx, selected.manifest);
-        if (!sameProvider) fail(409, '模型配置已变化，请重新确认批改。');
+        if (!sameProvider || (automatic && !(await canAutomaticallyGrade(current)))) fail(409, '模型配置已变化，请重新确认批改。');
         if (step.provider === 'tool:exa_search' && !searchAuthorized) fail(409, '公开检索授权已撤回。');
         if (!valid) fail(409, '批改依据已经变化。');
         if (revision && (await allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior?.id) {
@@ -900,6 +911,7 @@ export function openWorkbook(
     const answer = revision?.revisedAnswer ?? selected.answer;
     const assessed = await assessWithAgent({
       question: formatQuestionPromptWithSharedMaterials(selected.question),
+      ...(selected.question.explanation && { context: { referenceSolution: selected.question.explanation } }),
       answer, rubric: selected.question.rubric, ...(definition && { critique: definition }),
     }, {
       provider: settings, runEffect: runAssessmentEffect, requireDispatch: true,
@@ -943,10 +955,38 @@ export function openWorkbook(
       await tx.withLearnerWrite(tick => k.storeSettledValue(tx, tick, {
         kind: 'publish', id: k.derivationId(hc.stableId('rubric-result', selected.assessmentId, generation, request.requestId)),
         slotType: wb.workbookRubricAssessmentType, key: selected.assessmentId, deriver: wb.workbookRubricAssessmentVersion,
-        scope: { paperId, attemptId }, value, previous: prior?.id ? k.derivationId(prior.id) : null, manifest: selected.manifest,
+        scope: { paperId, attemptId }, value: {
+          ...value,
+          ...('qualitySignals' in assessed && assessed.qualitySignals?.length && {
+            questionQuality: { source: selected.question.sourceQuestionRef ?? { id: paperId }, signals: assessed.qualitySignals },
+          }),
+        }, previous: prior?.id ? k.derivationId(prior.id) : null, manifest: selected.manifest,
       }, hooks));
     });
-    return get(paperId);
+  }
+
+  async function assessLegacySubmission(paperId: k.FactId, attemptId: k.FactId) {
+    const attempt = await host.snapshot(tx => readAttempt(tx, attemptId));
+    if (!attempt) return;
+    const items = attempt.paper.questions.filter(q => q.kind === 'rubric' &&
+      !attempt.paper.assessmentRelease?.items.some(item => item.itemId === q.id) && Boolean(attempt.answers[q.id]));
+    if (!items.length) return;
+    const settings = await hc.loadSettings('assessment').catch(() => undefined);
+    if (!settings?.baseUrl) return;
+    const automatic = await canAutomaticallyGrade(settings);
+    const approved = matchesAssessmentDestination(settings, attempt.assessmentDestination);
+    for (const { id } of items) {
+      const explicit = approved && wb.mayAssessItem(attempt.assessmentConsent, id);
+      const included = attempt.assessmentConsent === undefined || wb.mayAssessItem(attempt.assessmentConsent, id);
+      if (!explicit && (!automatic || !included)) continue;
+      await recordRubricAssessment(paperId, attemptId, {
+        requestId: hc.stableId('automatic-workbook-assessment', attemptId, id), questionId: id,
+        consent: wb.workbookAssessmentConsent, providerBaseUrl: settings.baseUrl,
+        accountRevision: hc.providerAccount(settings)?.accountRevision, localOnly: isLocalZeroCostProvider(settings),
+        route: { providerId: settings.activeProviderId, baseUrl: settings.baseUrl, model: settings.model,
+          protocol: settings.protocol, reasoningEffort: settings.reasoningEffort },
+      }, false, !explicit).catch(() => { /* Keep the saved submission available if a model cannot grade this item. */ });
+    }
   }
 
   return {
@@ -1204,6 +1244,7 @@ export function openWorkbook(
           return submitError(error);
         }
       });
+      await assessLegacySubmission(paperId, attemptId);
       const [detail, graduation] = await Promise.all([
         get(paperId), created && data.paperRev ? inhibition.feedback(paperId, data.paperRev, attemptId) : undefined,
       ]);

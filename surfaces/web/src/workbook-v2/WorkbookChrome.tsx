@@ -140,13 +140,15 @@ export function WorkbookQuestionNav({
 
 export function WorkbookSubmitConfirm({
   answeredCount, total, loading, unavailable, pitfalls, modelGradingIdsCount, modelGradingTotal,
-  modelName, submissionBlocked, onJumpToItem, onSubmit, onBackToBlank,
+  modelName, automaticGrading, canApproveGrading, submissionBlocked, onJumpToItem, onSubmit, onBackToBlank,
 }: {
   answeredCount: number; total: number; loading: boolean; unavailable: boolean;
   pitfalls: readonly PreSubmitPitfall[]; modelGradingIdsCount: number; modelGradingTotal: number;
-  modelName?: string | undefined; submissionBlocked: boolean;
+  modelName?: string | undefined; submissionBlocked: boolean; automaticGrading?: boolean; canApproveGrading?: boolean;
   onJumpToItem: (itemId: string) => void; onSubmit: (gradeWithModel: boolean) => void; onBackToBlank: () => void;
 }) {
+  const needsApproval = !automaticGrading && canApproveGrading && modelGradingIdsCount > 0;
+  const gradesOnSubmit = Boolean(automaticGrading && modelGradingIdsCount);
   const containerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     containerRef.current?.focus();
@@ -174,16 +176,23 @@ export function WorkbookSubmitConfirm({
           </ul>
         </div>
       )}
-      {modelGradingIdsCount > 0 ? (
-        <p>模型批改会把 {modelGradingIdsCount} 道已选题的题目、共用阅读材料、评分要求、你的作答和手写图发给{modelName ? ` ${modelName} ` : '已选模型'}。选择「只保存作答」时，这些题只记录答案。</p>
-      ) : modelGradingTotal > 0 && <p>这些题会只保存作答。</p>}
+      {needsApproval && (
+        <p>
+          整卷批改会把已选的 {modelGradingIdsCount} 道题、共用材料、评分要求和作答发给 {modelName || '所选模型'}，可能产生费用。
+        </p>
+      )}
+      {gradesOnSubmit && <p>交卷后会自动批改已选的 {modelGradingIdsCount} 道题。</p>}
+      {!needsApproval && !gradesOnSubmit && modelGradingTotal > 0 && <p>需要模型批改的作答会先保存。</p>}
       <div className="wbv2-confirm-actions">
-        {modelGradingIdsCount > 0 && (
+        {needsApproval && (
           <Button variant="filled" size="sm" disabled={submissionBlocked} onClick={() => onSubmit(true)}>交卷并批改</Button>
         )}
-        <Button variant={modelGradingIdsCount ? 'tonal' : 'filled'} size="sm" disabled={submissionBlocked} onClick={() => onSubmit(false)}>
-          {modelGradingTotal ? '只保存作答' : loading ? '直接交卷' : answeredCount < total ? '交已做部分' : '确认交卷'}
+        <Button variant={needsApproval ? 'tonal' : 'filled'} size="sm" disabled={submissionBlocked} onClick={() => onSubmit(gradesOnSubmit)}>
+          {needsApproval ? '只保存作答' : loading ? '直接交卷' : answeredCount < total ? '交已做部分' : '确认交卷'}
         </Button>
+        {gradesOnSubmit && (
+          <Button variant="text" size="sm" disabled={submissionBlocked} onClick={() => onSubmit(false)}>只保存作答</Button>
+        )}
         <Button variant="text" size="sm" onClick={onBackToBlank}>回去看</Button>
       </div>
     </div>

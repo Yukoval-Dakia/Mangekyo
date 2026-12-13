@@ -4,7 +4,7 @@ import { enqueue } from '../offline-queue';
 import { isRecord, parseStructuredBankAnswerRows } from '../shared/safe-values.ts';
 import type { ItemPacing } from '../workbook-pacing';
 import { forgetSubmission, freezeSubmission, readFrozenSubmission } from '../workbook-submission';
-import { ApiError, deletedSubmission, isNotFound, submitAttempt } from './api.ts';
+import { ApiError, deletedSubmission, isNotFound, submitAttempt, type SubmitAttemptBody } from './api.ts';
 import type {
   Confidence, FocusedQuestion, PendingAttachment, QuestionAttachmentsPayload, WorkbookV2Attempt, WorkbookV2Detail,
 } from './types';
@@ -183,7 +183,7 @@ export function buildSubmissionBody(
       .flatMap(entry => (entry.state.phase === 'done' ? [{ originalId: entry.state.originalId, rev: entry.state.rev }] : []));
     if (done.length) questionAttachments[q.id] = done;
   }
-  const requiresConsent = questions.filter(q => q.kind === 'bank' && q.requiresAssessmentConsent === true).map(q => q.id);
+  const requiresConsent = questions.filter(q => q.kind === 'rubric' || (q.kind === 'bank' && q.requiresAssessmentConsent === true)).map(q => q.id);
   const preSubmitRevisions = checkSnapshot && paper.revision !== undefined
     ? questions.flatMap(q => {
         const orig = checkSnapshot.get(q.id);
@@ -199,7 +199,7 @@ export function buildSubmissionBody(
     ...(paper.sealedPractice !== true && paper.revision !== undefined ? { paperRev: paper.revision } : {}),
     ...buildAttemptTiming(paper, active, liveTiming),
     ...(preSubmitRevisions.length ? { preSubmitRevisions } : {}),
-    ...(assessmentConsent ? { assessmentConsent } : {}),
+    ...(requiresConsent.length ? { assessmentConsent: assessmentConsent ?? [] } : {}),
   };
 }
 
@@ -244,6 +244,7 @@ export async function dispatchFrozenAttempt(args: {
   itemsByQuestion: Readonly<Record<string, readonly PendingAttachment[]>>; checkSnapshot: ReadonlyMap<string, string> | null;
   consentedIds: readonly string[]; frozenRaw: string | null; isCurrentSitting: () => boolean;
   liveTiming?: Readonly<Record<string, ItemTiming>>;
+  assessmentDestination?: SubmitAttemptBody['assessmentDestination'];
 }): Promise<SubmitDispatchResult> {
   const { paperId, paper, questions, active, itemsByQuestion, checkSnapshot, consentedIds, frozenRaw, isCurrentSitting, liveTiming } = args;
   let immutablePayload: Awaited<ReturnType<typeof freezeSubmission>> | undefined;
@@ -252,7 +253,8 @@ export async function dispatchFrozenAttempt(args: {
     const immutable = active.frozen
       ? await readFrozenSubmission(paperId, active.requestId, isCurrentSitting)
       : await freezeSubmission(paperId, active.requestId, isCurrentSitting, () => ({
-          ...body, deletionWatermark: bindDeletionWatermark(active.requestId),
+          ...body, ...(args.assessmentDestination && { assessmentDestination: args.assessmentDestination }),
+          deletionWatermark: bindDeletionWatermark(active.requestId),
         }));
     immutablePayload = immutable;
     if (!immutable || !isCurrentSitting()) throw new Error('无法核对原交卷请求，请重新打开试卷。');

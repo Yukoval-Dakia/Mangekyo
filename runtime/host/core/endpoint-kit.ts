@@ -157,7 +157,10 @@ export async function runAuthorizedModelRoute<T>(
     route: ProviderResolution,
     audit: (reported: string | undefined) => ServedModelAudit,
   ) => Promise<{ readonly result: T; readonly servedModel?: string }>,
-  options: { loadProvider?: (() => Promise<Settings | null>) | undefined; signal?: AbortSignal | undefined } = {},
+  options: {
+    loadProvider?: (() => Promise<Settings | null>) | undefined; signal?: AbortSignal | undefined;
+    assessmentAuthorization?: (profile: Settings['providers'][number]) => string | false | undefined;
+  } = {},
 ) {
   if (options.loadProvider) {
     const route = (await resolveAuthorizedProvider({ task, loadProvider: options.loadProvider }))!;
@@ -179,8 +182,14 @@ export async function runAuthorizedModelRoute<T>(
       settings,
       task,
       async ({ routeId, profile, audit }) => {
-        const grant = async () => workspaceGrantRevision((await readWorkspaceAccess()).routes, profile);
-        const revision = await grant();
+        const specialGrant = (current: typeof profile) =>
+          task === 'assessment' ? options.assessmentAuthorization?.(current) : undefined;
+        const grant = async (current: typeof profile) => {
+          const special = specialGrant(current);
+          if (special === false) return undefined;
+          return special ?? workspaceGrantRevision((await readWorkspaceAccess()).routes, current);
+        };
+        const revision = await grant(profile);
         if (!revision)
           throw new RequestError(
             403,
@@ -204,7 +213,7 @@ export async function runAuthorizedModelRoute<T>(
             cur.baseUrl !== profile.baseUrl ||
             cur.protocol !== profile.protocol ||
             cur.model !== profile.model ||
-            (await grant()) !== revision ||
+            (await grant(cur)) !== revision ||
             (live.activeProviderId !== routeId && !(live.fallbackRoutes?.[task] ?? []).includes(routeId))
           )
             throw new RequestError(409, `模型「${profile.model}」的授权或配置已变更。请确认设置后重新发起。`, 'provider_not_authorized');
