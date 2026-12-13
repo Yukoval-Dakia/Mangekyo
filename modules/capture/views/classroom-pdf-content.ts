@@ -1,3 +1,4 @@
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { isRecord, validateArtifact, type Artifact, type ViewNode } from '@mangekyo/presentation-runtime';
 import type { PdfContent, PdfDiagram, PdfPrintPiece } from './anchored-pdf.ts';
 
@@ -13,7 +14,7 @@ type Range = Extract<ViewNode, { kind: 'range' }>;
 type Scene = Extract<ViewNode, { kind: 'scene' }>;
 type Mount = { readonly view: Artifact; readonly saved: ReadonlyMap<string, Record<string, unknown>> };
 
-const prose = (text: string): PdfContent => ({ kind: 'text', text });
+const prose = (text: string): PdfContent => ({ kind: 'text', text: stripMkxToFallback(text) });
 const list = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
 
 function linePlot(values: readonly number[], domain: readonly number[]): PdfDiagram {
@@ -119,6 +120,8 @@ function printMount({ view, saved }: Mount): PdfContent[] {
 }
 
 function handoutContent(block: Record<string, unknown>): PdfContent[] {
+  if (block.kind === 'mkx' && typeof block.fallback === 'string') return [prose(block.fallback)];
+  if (block.kind === 'artifact' && isRecord(block.view) && typeof block.view.fallback === 'string') return [prose(block.view.fallback)];
   if (block.kind === 'explanation' && typeof block.markdown === 'string' && block.markdown.trim()) return [prose(block.markdown)];
   if (block.kind !== 'question' || !isRecord(block.snapshot) || typeof block.snapshot.prompt !== 'string') return [];
   const content = [prose(block.snapshot.prompt)];
@@ -149,7 +152,7 @@ export function classroomPdfContent({ classroom, session }: PrintSnapshot) {
         ? [...list(turn?.artifacts), ...list(session.artifacts)] : turn?.artifacts;
       pdfContent.push(...mounts(rows, classroom.sessionId, turnId));
     }
-    return { itemId: id, blockId: id, text, pdfContent };
+    return { itemId: id, blockId: id, text: stripMkxToFallback(text), pdfContent };
   };
   const handout = list(classroom.handout?.blocks).filter(isRecord)
     .filter(block => block.status === 'presented' || block.status === 'answered');

@@ -63,7 +63,10 @@ import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangek
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/module-content/views/textbook-view';
 import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
-import { assetBodyReference, assetType, parseAsset, questionPrompt, type Asset } from '@mangekyo/module-content/views/asset-contract';
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
+import {
+  assetBlockText, assetBodyReference, assetType, parseAsset, questionPrompt, type Asset,
+} from '@mangekyo/module-content/views/asset-contract';
 import {
   KnowledgeEdgeBasisError,
   knowledgeEdgeEvidenceType,
@@ -180,7 +183,7 @@ async function projectAsset(
   if (anchor.kind !== 'whole' && !questionAnchor(anchor)) return;
   if (anchor.kind === 'whole' && isNamedConcept(asset)) {
     const content = asset.blocks
-      .map(({ body }) => body.kind === 'text' ? body.text : body.kind === 'formula' ? body.latex : '')
+      .map(({ body }) => assetBlockText(body))
       .filter(Boolean)
       .join('\n\n');
     return { projection: { kind: 'concept', title: asset.title, content: content || asset.title } };
@@ -188,7 +191,7 @@ async function projectAsset(
   const practice = pinnedQuestion ? undefined : await openArithmeticPractice(reader, fact.ref.id, fact);
   const question = practice ?? (asset.kind === 'question' ? { title: asset.title, prompt: questionPrompt(asset) } : undefined);
   if (!question) return;
-  return { projection: { kind: 'question', title: question.title, content: question.prompt }, state: practice?.state };
+  return { projection: { kind: 'question', title: question.title, content: stripMkxToFallback(question.prompt) }, state: practice?.state };
 }
 
 async function resolveSourceInner(

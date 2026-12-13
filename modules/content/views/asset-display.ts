@@ -1,3 +1,4 @@
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { isSpoilerBlockId, isSpoilerText, type JsonObject } from '@mangekyo/kernel';
 import { parseAsset, questionPrompt, type Asset, type Block, type QuestionAsset } from './asset-contract.ts';
 import { compact, isPlainObject, jsonText } from './parse.ts';
@@ -18,15 +19,20 @@ export type AssetWorkspaceDisplay = {
 const answerLabelPattern = /^(?:参考答案|标准答案|答案)\s*[：:]\s*(.*)$/;
 const rubricLabelPattern = /^(?:评分要点|评分标准|解析|解题思路|要点|说明)\s*[：:]\s*(.*)$/;
 
-const cleanDisplayText = (raw: string): string => raw.replace(/\u0000/g, '');
+const cleanDisplayText = (raw: string): string => stripMkxToFallback(raw).replace(/\u0000/g, '');
 const compactExcerpt = (raw: string, limit = 240): string => {
   const s = cleanDisplayText(raw).replace(/\s+/g, ' ').trim();
   return s.length > limit ? `${s.slice(0, limit)}…` : s;
 };
-const blockPlainText = (block: Block): string =>
-  block.body.kind === 'text' ? block.body.text : block.body.kind === 'formula' ? block.body.latex : '';
+export function assetBlockText(body: Block['body']): string {
+  if (body.kind === 'mkx') return body.fallback;
+  if (body.kind === 'text') return stripMkxToFallback(body.text);
+  if (body.kind === 'formula') return stripMkxToFallback(body.latex);
+  return '';
+}
+const blockPlainText = (block: Block): string => assetBlockText(block.body);
 const renderAssetBlocks = (blocks: readonly Block[]): string => blocks.flatMap(block =>
-  block.body.kind === 'table' ? block.body.rows.map(r => r.join(' ｜ ')) : blockPlainText(block),
+  block.body.kind === 'table' ? block.body.rows.map(r => r.map(cell => stripMkxToFallback(cell)).join(' ｜ ')) : blockPlainText(block),
 ).filter(Boolean).join('\n\n');
 
 export function assetSummary(asset: Pick<Asset, 'blocks'>, limit = 200): string | null {
@@ -45,7 +51,7 @@ export function publicQuestionBlocks(asset: QuestionAsset): readonly Block[] {
     if (texts.some(isSpoilerText)) return false;
     if (block.parentId === null) {
       return block.id === asset.promptBlockId || body.kind === 'table' || body.kind === 'image' || body.kind === 'interaction' ||
-        body.kind === 'sharedMaterial' || body.kind === 'reference';
+        body.kind === 'sharedMaterial' || body.kind === 'reference' || body.kind === 'mkx';
     }
     const parent = byId.get(block.parentId);
     return Boolean(parent && (parent.id === asset.promptBlockId || parent.parentId !== null) && isPublic(parent));
@@ -143,7 +149,7 @@ export function applyAssetQuestionSolutions<Q extends QuickPaperDraftQuestion>(
 export function assetWorkspaceDisplay(value: unknown): AssetWorkspaceDisplay {
   const asset = parseAsset(value);
   if (asset.kind === 'question') {
-    const prompt = questionPrompt(asset);
+    const prompt = stripMkxToFallback(questionPrompt(asset));
     const { answer, rubric } = questionSolutionFields(asset);
     const text = cleanDisplayText([prompt, answer && `参考答案\n${answer}`, rubric && `评分要点\n${rubric}`].filter(Boolean).join('\n\n'));
     return { title: asset.title, kind: 'question', text, excerpt: compactExcerpt(prompt || asset.title), question: { prompt, ...compact({ answer, rubric }) } };

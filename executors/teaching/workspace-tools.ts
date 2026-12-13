@@ -79,6 +79,46 @@ const textbookBlockBody = {
     target: { anyOf: [text, { type: 'object' }] }, allOf: { type: 'array', items: { type: 'object' } },
   },
 };
+function savePageTool(bodySchema: object) {
+  return toolDef('save_page',
+    '新建教材传 title 与 content 或 blocks。' +
+    '修改先用 open_learning 打开教材页或指定块，再传 ref（页 id、sourceRef JSON 或 current_page）、expected_rev 与 patch。' +
+    'target 是块 id；insert_after 另传新 block_id；replace_anchor 传恰好出现一次的原文 anchor 与替换 content。' +
+    'links 使用本轮实际打开的来源 id。' +
+    'insert_artifacts 可传本轮 @calc_* 句柄将验算图表或摘要插入教材。' +
+    '本人编辑过的页返回可选差异，尚未应用。', {
+    title: text, content: text, tags: strings, links: { ...strings, maxItems: openLearningLimit }, ref: text, expected_rev: integer,
+    insert_artifacts: { ...strings, maxItems: 16 },
+    blocks: {
+      type: 'array', minItems: 1, maxItems: 64,
+      items: {
+        type: 'object', required: ['id', 'parentId', 'body'], additionalProperties: false,
+        properties: { id: text, parentId: { type: ['string', 'null'] }, body: bodySchema },
+      },
+    },
+    patch: {
+      type: 'array', minItems: 1, maxItems: 24,
+      items: {
+        type: 'object', required: ['op', 'target'], additionalProperties: false,
+        properties: {
+          op: { type: 'string', enum: ['replace_block', 'insert_after', 'replace_anchor', 'delete_block'] },
+          target: text, block_id: text, anchor: text, content: { anyOf: [text, bodySchema] },
+        },
+      },
+    },
+  });
+}
+
+export const diagramSavePageTool = savePageTool({
+  anyOf: [textbookBlockBody, {
+    type: 'object', additionalProperties: false, required: ['kind', 'source', 'fallback'],
+    properties: {
+      kind: { enum: ['mkx'] }, title: { ...text, maxLength: 180 },
+      source: { ...text, description: '仅演示用的 mkx 源文本，不含围栏、答案、评分表单或 @calc_，上限 16 KiB。' },
+      fallback: { ...text, maxLength: 1000, description: '朗读与精简模式使用的纯文本摘要。' },
+    },
+  }],
+});
 // This order and wire schema are part of the provider request digest for v1 turns.
 export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
   toolDef('read_learner_radar', '读取当前获准的冻结保持预测和对账、目标、未完成任务、先修查询入口及可用卷面。缺证时保留未知。', {
@@ -108,27 +148,7 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
   toolDef('record_observation', '从本轮已打开的原答记录一条可撤回的推断。evidence_refs 使用读回的引用或记录 id。', {
     title: text, text, evidence_refs: { ...strings, minItems: 1, maxItems: openLearningLimit },
   }, ['title', 'text', 'evidence_refs']),
-  toolDef('save_page', '新建教材传 title 与 content 或 blocks。修改先用 open_learning 打开教材页或指定块，再传 ref（页 id、sourceRef JSON 或 current_page）、expected_rev 与 patch。target 是块 id；insert_after 另传新 block_id；replace_anchor 传恰好出现一次的原文 anchor 与替换 content。links 使用本轮实际打开的来源 id。insert_artifacts 可传本轮 @calc_* 句柄将验算图表或摘要插入教材。本人编辑过的页返回可选差异，尚未应用。', {
-    title: text, content: text, tags: strings, links: { ...strings, maxItems: openLearningLimit }, ref: text, expected_rev: integer,
-    insert_artifacts: { ...strings, maxItems: 16 },
-    blocks: {
-      type: 'array', minItems: 1, maxItems: 64,
-      items: {
-        type: 'object', required: ['id', 'parentId', 'body'], additionalProperties: false,
-        properties: { id: text, parentId: { type: ['string', 'null'] }, body: textbookBlockBody },
-      },
-    },
-    patch: {
-      type: 'array', minItems: 1, maxItems: 24,
-      items: {
-        type: 'object', required: ['op', 'target'], additionalProperties: false,
-        properties: {
-          op: { type: 'string', enum: ['replace_block', 'insert_after', 'replace_anchor', 'delete_block'] },
-          target: text, block_id: text, anchor: text, content: { anyOf: [text, textbookBlockBody] },
-        },
-      },
-    },
-  }),
+  savePageTool(textbookBlockBody),
   toolDef('save_relation', '保存知识图谱有向边，from 指向 to。先用 open_learning 打开两个端点（概念或题目）及补充来源的整份记录，传本轮打开的 id 或 sourceRef JSON。普通推断返回待本人采纳的 proposed。只有本轮打开且与此边一致的既存核验证明才可传入 verification 并直接保存。', {
     kind: { ...text, description: '图谱边类型。例：prereq_of（先修到后继）、contrasts_with（易混对照）、targets_concept（题到考查概念）、variant_of（变式）。' },
     from: text, to: text, scope: { ...text, maxLength: 1000 }, sources: { ...strings, maxItems: openLearningLimit - 2 },

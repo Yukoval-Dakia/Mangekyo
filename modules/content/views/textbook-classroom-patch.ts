@@ -1,5 +1,6 @@
-import type { ReflectionDecision } from './asset-contract.ts';
-import { allowsPersonalSediments, readBlockAnnotations } from './textbook-elastic.ts';
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
+import { parseTextbookBlockBody, type ReflectionDecision } from './asset-contract.ts';
+import { allowsPersonalSediments, readBlockAnnotations, stickyTextbookBlocks } from './textbook-elastic.ts';
 import { compact, dedupeBy, isPlainObject, jsonDeepEqual } from './parse.ts';
 import { restoreSelectedBlocks } from '../facts/textbook/revision.ts';
 import type { TextbookBlock, TextbookBlockBody, TextbookPage } from './textbook-page.ts';
@@ -8,7 +9,7 @@ export const L1_UNDO_WINDOW_MS = 10_000;
 export const MAX_L2_PARKED_PER_PAGE = 2;
 export const L2_PARKED_TTL_MS = 14 * 86_400_000;
 
-export type ClassroomDistillKind = 'explanation' | 'counterexample' | 'interaction';
+export type ClassroomDistillKind = 'explanation' | 'counterexample' | 'interaction' | 'mkx';
 export type ClassroomDistillCandidate = {
   readonly id: string; readonly classroomId: string; readonly turnId?: string; readonly kind: ClassroomDistillKind;
   readonly targetBlockId: string; readonly operation: 'replace' | 'insert_after'; readonly newBlockId?: string;
@@ -45,10 +46,12 @@ export function distillClassroomBlocks(input: {
     const id = item.id.trim();
     if (!targetBlockId || !id || (item.body.kind === 'interaction' && !isPlainObject(item.body.view))) return [];
     const operation = item.operation ?? 'replace';
+    const body = parseTextbookBlockBody(item.body);
     return [compact({
       id, classroomId: input.classroomId, turnId: item.turnId || undefined, kind: item.kind, targetBlockId, operation,
       newBlockId: operation === 'insert_after' ? insertBlockId(targetBlockId, id, item.newBlockId) : undefined,
-      body: item.body, summary: item.summary.trim(), sourceLabel: item.sourceLabel ? item.sourceLabel.trim() : undefined,
+      body, summary: body.kind === 'mkx' ? body.fallback : stripMkxToFallback(item.summary).trim(),
+      sourceLabel: item.sourceLabel ? item.sourceLabel.trim() : undefined,
     })];
   });
   return dedupeBy(valid, item => `${item.targetBlockId}::${item.id}`, true);
@@ -82,10 +85,8 @@ export function applyClassroomDistillPatch(input: {
   const baseMs = Date.parse(input.nowIso) || 0;
   const prunedExisting = pruneExpiredParkedPatches(input.existingParked ?? [], input.nowIso);
   const suppressedByShield = input.preExamCalmShield === true;
-  const stickySet = new Set(input.stickyBlockIds);
-  for (const edit of input.page.reflectionDecisions ?? []) {
-    if (edit.decision === 'accept') stickySet.add(edit.blockId);
-  }
+  const stickySet = stickyTextbookBlocks(input.page);
+  for (const id of input.stickyBlockIds) stickySet.add(id);
   let workingBlocks: readonly TextbookBlock[] = input.page.blocks;
   const l1Applied: ClassroomDistillCandidate[] = [];
   const skippedBlockIds: string[] = [];

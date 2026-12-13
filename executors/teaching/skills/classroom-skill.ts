@@ -104,8 +104,10 @@ export const editHandoutBlocksTool = {
                 type: 'object',
                 properties: {
                   id: idStr,
-                  kind: { type: 'string', enum: ['explanation', 'question', 'artifact'] },
+                  kind: { type: 'string', enum: ['explanation', 'question', 'artifact', 'mkx'] },
                   title: { type: 'string', maxLength: 180 },
+                  source: { type: 'string', maxLength: 16384, description: 'mkx 演示源码，不带围栏，不含判分或权威计算。' },
+                  fallback: { type: 'string', maxLength: 1000, description: 'mkx 图解的纯文本摘要。' },
                   markdown: { type: 'string', maxLength: 8000 },
                   conceptId: idStr,
                   snapshot: obj,

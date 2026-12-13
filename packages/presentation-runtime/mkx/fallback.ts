@@ -62,7 +62,10 @@ export function limitCompanionDiagrams(markdown: string) {
   });
 }
 
-export function stripMkxToFallback(markdown: string): string {
+export function stripMkxToFallback(markdown: string, options?: { preserveSymbols: boolean }): string {
+  if (options?.preserveSymbols) {
+    return rewriteMkxFences(markdown, block => mkxSummary(block.fallback) ?? mkxSummary(block.title) ?? '（互动图解）');
+  }
   if (!markdown.includes('`') && !markdown.includes('<Sym') && !markdown.includes('\\sym')) return markdown;
   return splitMkxSegments(markdown, { streaming: true }).map(segment => {
     if (segment.kind === 'text') {

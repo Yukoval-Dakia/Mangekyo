@@ -2,7 +2,7 @@ import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { workspaceEntryKinds, type WorkspaceAccessRow as AccessRow } from './workspace-catalog.ts';
 import type { FactSnapshot } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
-import { assetType, assetWorkspaceDisplay } from '@mangekyo/module-content/views/asset-contract';
+import { assetBlockText, assetType, assetWorkspaceDisplay } from '@mangekyo/module-content/views/asset-contract';
 import {
   parseTextbookPage, textbookPageFrom, textbookPageType, type TextbookBlockBody,
 } from '@mangekyo/module-content/views/textbook-page';
@@ -83,13 +83,7 @@ export function textSlice(text: string, offset: number, limit = 4000) {
   return { content: text.slice(start, end), offset: start, nextOffset: end < text.length ? end : null };
 }
 export const textbookText = (body: TextbookBlockBody, tableSep = ' | '): string =>
-  body.kind === 'text'
-    ? body.text
-    : body.kind === 'formula'
-      ? body.latex
-      : body.kind === 'table'
-        ? body.rows.map(row => row.join(tableSep)).join('\n')
-        : '';
+  body.kind === 'table' ? body.rows.map(row => row.map(cell => stripMkxToFallback(cell)).join(tableSep)).join('\n') : assetBlockText(body);
 const textbookBlocksText = (blocks: readonly { readonly body: TextbookBlockBody }[], tableSep = ' | ') =>
   blocks.map(({ body }) => textbookText(body, tableSep)).filter(Boolean).join('\n\n');
 
@@ -271,6 +265,7 @@ export const sourceSearchExcerpt = (fact: FactSnapshot, content: SourceProjectio
     const qs = fact.type !== workspaceEntryType ? questionSet(fact)?.questions : undefined;
     const raw = qs
       ? qs.map(q => q.prompt).join(' ')
+      : fact.type === textbookPageType && typeof content === 'string' ? content
       : fact.type === goalFact.type
         ? (goalFact.schema.parse(fact.value).text ?? '')
         : fact.type === taskFact.type

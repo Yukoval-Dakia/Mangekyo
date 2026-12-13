@@ -9,7 +9,7 @@ import { pythonReads, runCalculationDefinition, type PythonRead, type PythonRead
 import { createGuidedToolError, formatToolErrorMessage } from './tool-error.ts';
 import { nameTool, posIntSchema, resolveToolHandles, stringListSchema, textSchema, toolDef, unexpectedToolField } from './tool-input.ts';
 import {
-  workspaceDefinitions,
+  diagramSavePageTool, workspaceDefinitions,
   type ReceiveStudyImage, type StudyImage, type WorkspaceWriteReceipt,
 } from './workspace-tools.ts';
 
@@ -234,6 +234,7 @@ export const workspaceToolAliases = {
   search_learning: 'search_workspace', open_learning: 'open_learning', save_page: 'save_page', save_edge: 'save_relation',
 } as const;
 const workspaceDefinitionByName = new Map(workspaceDefinitions.map(def => [def.function.name, def]));
+workspaceDefinitionByName.set('save_page', diagramSavePageTool);
 const renamed = <K extends keyof typeof workspaceToolAliases>(name: K) => {
   const def = workspaceDefinitionByName.get(workspaceToolAliases[name])!;
   return nameTool(def, name);

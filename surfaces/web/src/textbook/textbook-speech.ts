@@ -1,3 +1,4 @@
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import type { Block, Body } from './contract.ts';
 
@@ -143,13 +144,14 @@ function textUnits(raw: string): SpeechUnit[] {
 }
 
 function bodyUnits(body: Body): SpeechUnit[] {
-  if (body.kind === 'text') return textUnits(body.text);
-  if (body.kind === 'formula') return [{ text: formulaSpeech(body.latex) }];
+  if (body.kind === 'text') return textUnits(stripMkxToFallback(body.text));
+  if (body.kind === 'mkx') return [{ text: body.fallback }];
+  if (body.kind === 'formula') return [{ text: formulaSpeech(stripMkxToFallback(body.latex)) }];
   if (body.kind === 'table') {
     const columns = body.rows.reduce((widest, row) => Math.max(widest, row.length), 0);
     return [{ text: `这是一张表格，共 ${body.rows.length} 行 ${columns} 列，请看屏幕。` }];
   }
-  if (body.kind === 'image') return [{ text: body.alt.trim() ? `插图：${body.alt.trim()}。` : '这里有一张插图，请看一眼。' }];
+  if (body.kind === 'image') return [{ text: body.alt.trim() ? `插图：${stripMkxToFallback(body.alt).trim()}。` : '这里有一张插图，请看一眼。' }];
   if (body.kind === 'list') return [{ text: '这里是一个列表，请按屏幕上的顺序阅读。' }];
   if (body.kind === 'interaction') return [{ text: '互动实验：请跟着屏幕上的步骤动手试一遍。', stepIndex: 0 }];
   if (body.kind === 'reference') return [{ text: '这一段附有出处，可以在屏幕上展开核对。' }];
@@ -185,7 +187,7 @@ export function segmentSpeechText(input: string, limit = SEGMENT_LIMIT): string[
 }
 
 export function normalizeTextbookBlockForSpeech(block: SpeechBlock): SpeechQueueItem[] {
-  const lead = typeof block.spokenLead === 'string' ? block.spokenLead.trim() : '';
+  const lead = typeof block.spokenLead === 'string' ? stripMkxToFallback(block.spokenLead).trim() : '';
   const units = lead ? [{ text: lead }] : bodyUnits(block.body);
   const items: SpeechQueueItem[] = [];
   for (const unit of units) {

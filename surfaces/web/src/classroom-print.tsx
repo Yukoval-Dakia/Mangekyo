@@ -1,3 +1,4 @@
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { useCallback, useMemo, useState } from 'react';
 import { api, isCarePauseTurn, type Session } from './api';
 import { CLASSROOM_STEP_STATUS, roomApi, roomPath, type Classroom } from './classroom-contract';
@@ -38,26 +39,29 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
         {handout ? blocks.map(block => (
           <li key={block.id}>
             <h2>{block.title}</h2>
-            {block.kind === 'explanation' && <Message text={block.markdown} />}
+            {block.kind === 'explanation' && <Message text={stripMkxToFallback(block.markdown)} />}
             {block.kind === 'question' && (
               <>
-                <Message text={block.snapshot.prompt} />
+                <Message text={stripMkxToFallback(block.snapshot.prompt)} />
                 {Boolean(block.snapshot.choices?.length) && (
                   <ul className="classroom-print-choices" aria-label="题目选项">
                     {block.snapshot.choices!.map((choice, idx) => (
-                      <li key={`${block.id}-choice-${idx}`}><MathText text={choice} /></li>
+                      <li key={`${block.id}-choice-${idx}`}><MathText text={stripMkxToFallback(choice)} /></li>
                     ))}
                   </ul>
                 )}
-                {block.answerState && <p>我的作答：{block.answerState.answer}</p>}
+                {block.answerState && <p>我的作答：{stripMkxToFallback(block.answerState.answer)}</p>}
                 {block.answerState?.expected && (
-                  <div className="classroom-print-expected"><strong>参考答案：</strong><MathText text={block.answerState.expected} /></div>
+                  <div className="classroom-print-expected">
+                    <strong>参考答案：</strong><MathText text={stripMkxToFallback(block.answerState.expected)} />
+                  </div>
                 )}
-                {block.answerState?.explanation && <Message text={block.answerState.explanation} />}
+                {block.answerState?.explanation && <Message text={stripMkxToFallback(block.answerState.explanation)} />}
               </>
             )}
+            {block.kind === 'mkx' && <p>{block.fallback}</p>}
             {block.kind === 'artifact' && (
-              <p>{typeof block.view.fallback === 'string' ? block.view.fallback : '交互图解（打印回退）'}</p>
+              <p>{typeof block.view.fallback === 'string' ? stripMkxToFallback(block.view.fallback) : '交互图解（打印回退）'}</p>
             )}
           </li>
         )) : steps.map(step => {
@@ -68,7 +72,9 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
             <li key={step.id}>
               <h2>{step.title}</h2>
               {step.status !== 'presented' && <p className="classroom-paper-status">{CLASSROOM_STEP_STATUS[step.status]}</p>}
-              {(turn?.message || mounts.length > 0) && <InterleavedTurnBody message={turn?.message ?? ''} mounts={mounts} live={false} />}
+              {(turn?.message || mounts.length > 0) && (
+                <InterleavedTurnBody message={stripMkxToFallback(turn?.message ?? '')} mounts={mounts} live={false} />
+              )}
             </li>
           );
         })}

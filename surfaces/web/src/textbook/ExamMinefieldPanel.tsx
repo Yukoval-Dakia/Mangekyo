@@ -5,7 +5,9 @@ import { extractBlockThoughtPin } from './blocks.tsx';
 import type { Body, Page, PageMinefieldInput } from './contract.ts';
 import { blockTitle } from './outline.ts';
 
-const KIND_LABEL: Partial<Record<Body['kind'], string>> = { formula: '核心公式', table: '对照表', text: '要点', reference: '关联旧作' };
+const KIND_LABEL: Partial<Record<Body['kind'], string>> = {
+  formula: '核心公式', table: '对照表', text: '要点', reference: '关联旧作', mkx: '图解要点',
+};
 const PITFALL_CUE = /易错|陷阱|错因|注意|易混|误区/;
 const CLEAN_TEXT_RE = /\[pin:[^\]]+\]\s*|^>\s*\[!(?:intuition|example|pitfall|check)\]\s*|^#+\s*/gimu;
 
@@ -29,7 +31,7 @@ export function ExamMinefieldPanel({ page, pinned = false }: { readonly page: Pa
     const label = KIND_LABEL[b.body.kind] ?? '页面要点';
     if (PITFALL_CUE.test(raw) || (b.body.kind === 'reference' && b.body.role === 'work')) {
       blockPitfalls.push({ id: b.id, cue: `${label} #${blockPitfalls.length + 1}`, text });
-    } else if (b.body.kind === 'formula' || b.body.kind === 'text') {
+    } else if (b.body.kind === 'formula' || b.body.kind === 'text' || b.body.kind === 'mkx') {
       invariants.push({ id: b.id, cue: `${label} #${invariants.length + 1}`, text });
     }
   }

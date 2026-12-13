@@ -1,8 +1,9 @@
 import {
-  isJson, learnerId, parseFactRevisionBasis,
+  isJson, isSpoilerBlockId, isSpoilerText, learnerId, parseFactRevisionBasis,
   type Asset as KernelAsset, type FactId, type FactRef, type FactRevisionBasis,
   type FactSnapshot, type JsonObject, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
+import { mkxSummary, validateMkxSource } from '@mangekyo/presentation-runtime/mkx';
 import { bindQuestionAssessment } from './assessment.ts';
 import { parseKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import {
@@ -44,6 +45,7 @@ export type TextbookBlockBody =
       readonly target: 'question' | 'work';
       readonly allOf: readonly { readonly field: 'knowledge' | 'method' | 'condition'; readonly id: string }[];
     }
+  | { readonly kind: 'mkx'; readonly source: string; readonly fallback: string; readonly title?: string }
   | { readonly kind: 'interaction'; readonly view: JsonObject; readonly bridgeState?: JsonObject };
 export type BlockBody = TextbookBlockBody | { readonly kind: 'sharedMaterial'; readonly source: AssetReference };
 type TypedBody = { readonly kind: string };
@@ -281,6 +283,22 @@ function objectData(input: unknown): JsonObject {
   return value;
 }
 
+function containsAssessment(source: string) {
+  if (isSpoilerText(source.replace(/<[^>]*>/g, '\n')) || /(?:答案|解析|评分标准|评分要点)\s*[：:]/u.test(source)) return true;
+  for (const match of source.matchAll(/\b([a-zA-Z_][\w-]*)["']?\s*[:=]/g)) {
+    if (isSpoilerBlockId(match[1])) return true;
+  }
+  return false;
+}
+
+function diagramLabel(input: unknown, limit: number) {
+  const label = mkxSummary(text(input, '图解说明'));
+  if (!label || label.length > limit || containsAssessment(label) || /@calc_|assessment[_-]?contract/i.test(label)) {
+    throw new Error('图解标题和摘要须为简短、不含答案的纯文本。');
+  }
+  return label;
+}
+
 export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
   const value = record(input);
   switch (value.kind) {
@@ -319,6 +337,18 @@ export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
       });
       if (!allOf.length) throw new Error('关联视图必须有结构条件。');
       return { kind: 'related', target: choice(value.target, ['question', 'work'] as const, '关联视图目标'), allOf };
+    }
+    case 'mkx': {
+      fields(value, 'kind', 'source', 'fallback', 'title');
+      const source = text(value.source, '图解源码');
+      const result = validateMkxSource(source);
+      if (!result.ok || !result.doc.children.some(node => node.kind === 'element') ||
+          containsAssessment(source)) {
+        throw new Error('图解须为 16 KiB 以内的有效 mkx 演示，不能包含答案或评分契约。');
+      }
+      const fallback = diagramLabel(value.fallback, 1000);
+      const title = opt(value.title, v => diagramLabel(v, 180));
+      return { kind: 'mkx', source, fallback, ...compact({ title }) };
     }
     case 'interaction': {
       fields(value, 'kind', 'view', 'bridgeState');

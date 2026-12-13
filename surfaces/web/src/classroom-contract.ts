@@ -1,3 +1,4 @@
+import type { Body } from './textbook/contract';
 import type { PacingWire } from './shell/dialogue-pacing';
 import { api, ApiError, remember, remembered, requestId } from './api';
 import type { MasterFirst30sWire } from './workbook-v2/MasterCraftPanel.tsx';
@@ -23,6 +24,7 @@ type HandoutBlockBase = {
 };
 
 export type HandoutBlock =
+  | (HandoutBlockBase & Extract<Body, { kind: 'mkx' }> & { distilledToPageId?: string })
   | (HandoutBlockBase & { kind: 'explanation'; markdown: string; conceptId?: string; distilledToPageId?: string })
   | (HandoutBlockBase & {
       kind: 'question'; questionRef: { id: string; rev: number; source: 'iqdb' | 'work' | 'inline' };

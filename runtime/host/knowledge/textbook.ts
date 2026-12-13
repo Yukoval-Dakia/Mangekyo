@@ -25,6 +25,7 @@ import {
   textbookPulseClaimMatches, textbookPulseKnowledgeEdges,
 } from '@mangekyo/module-activity/views/textbook-pulse-evidence';
 import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import {
   createKnowledgeEdgeCommand, knowledgeEdgeType, parseEdgeWrite, withdrawKnowledgeEdgeCommand,
@@ -40,7 +41,7 @@ import {
   parseSavePage, parseTextbookRevision, previewTextbookRevision, selectTextbookEdits, type TextbookEdit, type TextbookRevision,
 } from '@mangekyo/module-content/views/textbook-edits';
 import {
-  classifyBlockLayer, extractBlockSummaryText, parseBlockInlineMetadata, projectElasticTextbook,
+  extractBlockSummaryText, projectElasticTextbook, stickyTextbookBlocks,
   type ElasticMasteryConceptInput, type ElasticTextbookProjection,
 } from '@mangekyo/module-content/views/textbook-elastic';
 import {
@@ -157,10 +158,13 @@ const preferredPurpose = (purposes: readonly string[]): 'storage' | 'teaching' =
 const extractConceptTitle = (value: Record<string, unknown>, fallback: string) =>
   str(value.title) || str(value.canonicalName) || fallback;
 const extractConceptSummary = (value: Record<string, unknown>): string | undefined => {
-  const blocks = (Array.isArray(value.blocks) ? value.blocks : []) as { body?: { kind?: string; text?: unknown } }[];
-  const hit = blocks.find(b => b?.body?.kind === 'text' && typeof b.body.text === 'string' && b.body.text.trim());
-  const text = (hit?.body?.text as string | undefined) ?? (typeof value.summary === 'string' ? value.summary : '');
-  return clip(text, 120) || undefined;
+  const blocks = (Array.isArray(value.blocks) ? value.blocks : []) as { body?: { kind?: string; text?: unknown; fallback?: unknown } }[];
+  for (const block of blocks) {
+    const body = block?.body;
+    const text = body?.kind === 'mkx' ? body.fallback : body?.kind === 'text' ? body.text : undefined;
+    if (typeof text === 'string' && text.trim()) return clip(stripMkxToFallback(text), 120) || undefined;
+  }
+  return typeof value.summary === 'string' ? clip(stripMkxToFallback(value.summary), 120) || undefined : undefined;
 };
 async function chapterEdges(tx: ReadTransaction, page: string, purpose: string, order: 'changed_desc' | 'id') {
   const rows = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, order });
@@ -515,10 +519,12 @@ export function openTextbook(
     const { items, rebaseable } = proposal.state === 'pending' && current.ref.rev !== edit.expectedRev
       ? filterRebasedPreviewItems(basePage, textbookPageFrom(current), rawItems)
       : { items: rawItems, rebaseable: false };
+    const sticky = stickyTextbookBlocks(basePage);
+    const reviewed = items.map(item => sticky.has(item.edit.blockId) ? { ...item, sticky: true } : item);
     const key = decisionId(proposal.id);
     const decision = await readRecordedCommand(tx, key);
     return projectTextbookProposalView(
-      proposal, base, items, current.ref.rev, decision?.receipt as CommandReceipt | undefined, key, rebaseable,
+      proposal, base, reviewed, current.ref.rev, decision?.receipt as CommandReceipt | undefined, key, rebaseable,
     );
   }
   async function get(input: {
@@ -600,11 +606,8 @@ export function openTextbook(
     const { fact, page: basePage } = await readTextbookHead(tx, id);
     if (expectedRev !== undefined && fact.ref.rev !== expectedRev)
       throw requestError(409, '教材已更新，请重新核对段落。');
-    const stickyIds = new Set<string>(stickyBlockIds ?? []);
-    for (const blk of basePage.blocks)
-      if (parseBlockInlineMetadata(blk).thoughtPin || classifyBlockLayer(blk) === 'thought_note') stickyIds.add(blk.id);
     const patch = applyClassroomDistillPatch({
-      pageId: id, page: basePage, candidates, stickyBlockIds: stickyIds, nowIso, preExamCalmShield,
+      pageId: id, page: basePage, candidates, stickyBlockIds: stickyBlockIds ?? [], nowIso, preExamCalmShield,
     });
     let currentRev = fact.ref.rev;
     let l1Undo = patch.l1Undo;

@@ -1,8 +1,7 @@
 // @vitest-environment happy-dom
-import { createContext, runInContext } from 'node:vm';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SIM_CHANNEL, SIM_SHELL } from '@mangekyo/presentation-runtime/mkx';
+import { connectSim } from '../../__tests__/sim-harness.ts';
 import { clickElement, mountComponent, setInputValue, type MountedHarness } from '../../__tests__/dom-harness.ts';
 import MathText from '../../math-text.tsx';
 import { createPageDocStateStore, PageDocStateProvider } from '../page-doc-state.ts';
@@ -40,60 +39,7 @@ afterEach(async () => {
   delete document.documentElement.dataset.theme;
 });
 
-// Run the actual opaque-shell program with a deterministic RAF clock. VM strict scope models the inline module.
-async function connect() {
-  const iframe = find<HTMLIFrameElement>('iframe');
-  const win = { postMessage: vi.fn() } as unknown as Window;
-  Object.defineProperty(iframe, 'contentWindow', { value: win });
-  const fillRect = vi.fn();
-  const raw = { fillRect, reset: vi.fn(), fillStyle: '' };
-  let next: ((now: number) => void) | undefined;
-  let now = 0;
-  let cost = 0;
-  let clock = 0;
-  const context = createContext({
-    TextEncoder,
-    performance: { now: () => clock += cost },
-    requestAnimationFrame(fn: typeof next) {
-      next = fn;
-      return 1;
-    },
-    cancelAnimationFrame() { next = undefined; },
-    document: {
-      body: { style: {}, replaceChildren: vi.fn() },
-      createElement: () => ({ style: {}, remove: vi.fn(), getContext: () => raw, addEventListener: vi.fn() }),
-      head: {
-        appendChild(el: { textContent: string }) {
-          runInContext('(function(){"use strict";\n' + el.textContent + '\n})();', context);
-        },
-      },
-    },
-  }, { codeGeneration: { strings: false, wasm: false } });
-  const mount = runInContext('globalThis.window = globalThis;\n' + SIM_SHELL + '\nmountSim', context);
-  let nonce = '';
-  let handle: (msg: unknown) => void;
-  function receive(data: object, origin = 'null') {
-    window.dispatchEvent(new MessageEvent('message', { source: win, origin, data: { type: SIM_CHANNEL, nonce, ...data } }));
-  }
-  const sent = vi.spyOn(win, 'postMessage').mockImplementation(msg => {
-    if (msg.action === 'init') {
-      nonce = msg.nonce;
-      handle = mount(msg, receive);
-    } else if (msg.nonce === nonce) handle(msg);
-  });
-  await act(async () => { iframe.dispatchEvent(new Event('load')); });
-  async function frames(count: number, duration: number) {
-    cost = duration;
-    await act(async () => {
-      for (let i = 0; i < count; i++) {
-        const fn = next!;
-        next = undefined;
-        fn(now += 20);
-      }
-    });
-  }
-  return { raw, receive, frames, sent, running: () => !!next };
-}
+const connect = () => connectSim(find<HTMLIFrameElement>('iframe'));
 
 describe('MAN-258 MkxSimFrame', () => {
   it('reserves geometry, starts only on close, and falls back without disclosing code', async () => {

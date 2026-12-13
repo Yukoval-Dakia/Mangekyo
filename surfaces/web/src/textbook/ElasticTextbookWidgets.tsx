@@ -39,7 +39,7 @@ export interface TextbookZoomContextValue {
   readonly blockMeta?: ReadonlyMap<string, { readonly kind: string; readonly summary: string }> | undefined;
 }
 
-const SKELETON_ANCHORS = new Set(['heading', 'formula', 'table', 'interaction']);
+const SKELETON_ANCHORS = new Set(['heading', 'formula', 'table', 'interaction', 'mkx']);
 const makePres = (zoomLevel: TextbookZoomLevel, mode: BlockZoomMode, showBody: boolean, deep = false): BlockZoomPresentation => ({
   zoomLevel, mode, showBody, showCollapsedInvariant: !showBody, showAnchorsAndPins: true,
   showProvenanceAndDiffs: deep, enableInlineDeepPractice: deep,

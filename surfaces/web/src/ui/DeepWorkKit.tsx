@@ -327,8 +327,9 @@ export function SelectionAskBar({
 }
 
 export function InlineDiffView({
-  before, after, sticky, onAccept, onReject, onUndo, acceptLabel = '采纳', rejectLabel = '拒绝', reason,
+  before, after, details, sticky, onAccept, onReject, onUndo, acceptLabel = '采纳', rejectLabel = '拒绝', reason,
 }: {
+  details?: ReactNode;
   before: string; after: string; sticky?: boolean; onAccept?: () => void; onReject?: () => void; onUndo?: () => void;
   acceptLabel?: string; rejectLabel?: string; reason?: string;
 }) {
@@ -341,6 +342,7 @@ export function InlineDiffView({
         {sticky && <em className="dw-pill">手写保护·不覆盖</em>}
       </div>
       {before !== after && <div className="dw-diff-body"><del>{before}</del><ins>{after}</ins></div>}
+      {details}
       {reason && <p className="field-help">{reason}</p>}
       <div className="dw-diff-actions">
         {actions.map(([label, handler]) => handler && (
