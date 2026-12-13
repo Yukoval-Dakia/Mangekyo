@@ -1,8 +1,10 @@
+import { DIALOGUE_PACING } from '@mangekyo/contracts';
 import { expect, it } from 'vitest';
 import { deriveAutonomyReadiness, type AutonomyFadingDecision } from './autonomy-fading.ts';
 import { deriveDialoguePacingMode, dialoguePacingLabel, type DialogueMicroSignals, type DialoguePacingMode } from './dialogue-pacing.ts';
 import { isHypothesisBoundaryQuestion } from './curiosity-isolation.ts';
 
+const { revisionBurst, pauseStartMs, pauseEndMs } = DIALOGUE_PACING;
 const calm: Pick<AutonomyFadingDecision, 'safetyFallbackReason' | 'overriddenByLearner'> = {
   safetyFallbackReason: null,
   overriddenByLearner: false,
@@ -37,9 +39,10 @@ it('gentle_probe is the measured default when nothing signals otherwise', () => 
 it('leave_space when the pen scratch layer is in sustained use, draft bursts, or a short thinking pause; strictly mute', () => {
   for (const signals of [
     { isScratching: true },
-    { draftRevisionCount: 3 },
+    { draftRevisionCount: revisionBurst },
     { draftRevisionCount: 12 },
-    { thinkingPauseMs: 2500 },
+    { thinkingPauseMs: pauseStartMs },
+    { thinkingPauseMs: pauseEndMs - 1 },
     { thinkingPauseMs: 20_000 },
   ]) {
     const d = modesOf(signals);
@@ -50,6 +53,9 @@ it('leave_space when the pen scratch layer is in sustained use, draft bursts, or
     expect(d.pacingDirective).toContain('不问');
   }
   expect(modesOf({ isScratching: false, draftRevisionCount: 2, thinkingPauseMs: 1200 }).mode).toBe('gentle_probe');
+  expect(modesOf({ draftRevisionCount: revisionBurst - 1 }).mode).toBe('gentle_probe');
+  expect(modesOf({ thinkingPauseMs: pauseStartMs - 1 }).mode).toBe('gentle_probe');
+  expect(modesOf({ thinkingPauseMs: pauseEndMs }).mode).toBe('gentle_probe');
   expect(modesOf({ thinkingPauseMs: 120_000 }).mode).toBe('gentle_probe');
 });
 

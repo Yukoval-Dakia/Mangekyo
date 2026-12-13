@@ -1,3 +1,4 @@
+import { DIALOGUE_PACING } from '@mangekyo/contracts';
 import {
   deleteSessionEffects, isRecord, listEffectRows, recordCompletedEffect, stableId, type CommandHooks, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -33,7 +34,8 @@ const burstLabel = 'local:turn-burst-v1';
 
 export function revisionBurst(raw: unknown, focus: readonly unknown[], now = Date.now()) {
   const count = optionalRecord(raw)?.draftRevisionCount;
-  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 3 || count > 10_000) return;
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) ||
+      count < DIALOGUE_PACING.revisionBurst || count > DIALOGUE_PACING.maxDraftRevisions) return;
   return { focus: stableId('turn-focus', JSON.stringify(focus)), expiresAt: now + lifetime };
 }
 
@@ -101,7 +103,7 @@ export function resolveTurnPacing(input: {
   const { sameProblemStuckRounds, overriddenByLearner, hoursToExam, consecutiveFailures, carePaused } = input;
   const guard = {
     localHour: localHourAt(input.nowMs, input.timeZone), hoursToExam, consecutiveFailures, carePaused,
-    frictionSignalActive: sameProblemStuckRounds >= 2,
+    frictionSignalActive: sameProblemStuckRounds >= DIALOGUE_PACING.stuckRounds,
   };
   const safetyFallbackReason = resolveHintRungSafetyFallback(guard);
   const decision = deriveDialoguePacingMode(

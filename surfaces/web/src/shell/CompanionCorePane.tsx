@@ -1,0 +1,542 @@
+import { companionMarkdown } from '@mangekyo/presentation-runtime';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  api, formatLearnerError, isCarePauseTurn, remember, remembered, requestId, sessionPath,
+  type Session, type Settings, type StudyAttachment,
+} from '../api';
+import '../companion.css';
+import { teachCompanionMarker, useConversation } from '../conversation';
+import { recordFromSession, recordLabel, type CurrentObject } from '../current-record';
+import { FeynmanClosureActions, FeynmanRibbon, lensFeynman, useFeynmanInvites } from '../feynman-ui';
+import { checkMotifQuote, MotifNoteConfirmation } from '../knowledge-graph/MotifBreakdown';
+import { Icon, Mark } from '../icons';
+import { Message } from '../message';
+import { Interaction } from '../presentation/mkx/Interaction';
+import { formatCanvasStateSummary, TurnArtifactInteractionContext, type TurnArtifactCallbacks } from '../presentation/TurnArtifact';
+import { PurposeCapsule } from '../purpose-capsule';
+import { RecoveryGuide } from '../recovery';
+import { SpeechDictationButton } from '../shared/SpeechControls';
+import type { IntakePurpose } from '../intake-purpose';
+import {
+  Banner, Button, CalmEmptyCard, Chip, extractSingleCurrentObject, formatStudyObjectCompanionContext,
+  IconButton, isImeComposing, JumpToLatestButton, StudyObjectChips, studyObjectKey,
+  StudyObjectPickerTrigger, useAutoScrollFeed, type StudyObjectItem,
+} from '../ui';
+import { materialPath, type Material } from '../workspace';
+import { useCheckCarePause } from './care-pause';
+import {
+  readPaperHintTarget, rememberScratchHintTarget, usePaperHintExposure, type PaperHintRef, type PaperHintTarget,
+} from './companion-paper-hints';
+import { providerDisplayName, useCompanionRoute } from './companion-route';
+import { useCompanionSteer } from './companion-steer';
+import { CompanionMaterialFocus, materialSections } from './CompanionMaterialFocus';
+import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn } from './CompanionThreadParts';
+import { copySource, CoreTurnItem } from './CoreTurnItem';
+import type { BacktraceLensPayload, ScratchAskPayload, TextbookAsk } from './desk-lens-events';
+import { SmBtn } from './DeskLensParts';
+import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './dialogue-pacing';
+import { isTurnOnlySession, usePrivateTurn } from './private-turn';
+import { scratchDraftWire, ScratchPreview, useScratchDraft } from './ScratchPreview';
+import { SourceInquiry } from './SourceInquiry';
+
+export type DrawerFocus = {
+  label: string;
+  currentObject?: CurrentObject;
+  textbookAsk?: TextbookAsk | undefined;
+  sourceAsk?: BacktraceLensPayload['sourceAsk'];
+  teaching?: Pick<BacktraceLensPayload, 'teachingAnchor' | 'prompt'>;
+};
+
+type BridgeMap = Record<string, Readonly<Record<string, unknown>>>;
+const appendCanvasSummary = (text: string, states: BridgeMap, maxLen?: number): string | undefined => {
+  const summary = formatCanvasStateSummary(states);
+  const combined = summary && !text.includes('当前交互画布状态：') ? `${text}\n${summary}` : undefined;
+  return combined && (maxLen === undefined || combined.length <= maxLen) ? combined : undefined;
+};
+
+export interface CompanionCorePaneProps {
+  startWithReading?: boolean;
+  mode: 'page' | 'lens';
+  active?: boolean | undefined;
+  caseId?: string | undefined;
+  initial?: Session | undefined;
+  settings: Settings | undefined;
+  source?: Material | undefined;
+  prepare?: boolean | undefined;
+  entry?: CurrentObject | undefined;
+  curiosity?: boolean | undefined;
+  motif?: BacktraceLensPayload['motif'];
+  quote?: string | undefined;
+  quoteHintItem?: PaperHintRef | undefined;
+  attachment?: StudyAttachment | undefined;
+  onClearQuote?: ((sent?: boolean) => void) | undefined;
+  scratchAsk?: ScratchAskPayload | null | undefined;
+  onClearScratch?: (() => void) | undefined;
+  onSessionReady?: ((session: Session) => void) | undefined;
+  activeFocus?: DrawerFocus | undefined;
+  onOpenSettings?: (() => void) | undefined;
+  onNavigate?: ((href: string) => void) | undefined;
+  onSessionCreated?: ((sessionId: string) => void) | undefined;
+  onReloadChats?: (() => void) | undefined;
+}
+
+export function CompanionCorePane({
+  mode, startWithReading = false, active = true, caseId = 'companion', initial, settings: allSettings, source, prepare = false, entry,
+  curiosity, motif, quote = '', quoteHintItem, attachment, onClearQuote, scratchAsk,
+  onClearScratch, onSessionReady, activeFocus, onOpenSettings,
+  onNavigate, onSessionCreated, onReloadChats,
+}: CompanionCorePaneProps) {
+  const isPage = mode === 'page', variant = isPage ? 'page' : 'drawer';
+  const chat = useConversation(caseId, active, initial, false);
+  const { session, sessionId, busy, streamingReply, interruptedReply, progressLabel, reconnecting } = chat;
+  const preparing = initial ? initial.attachment?.mode === 'prepare' : prepare;
+  const shared = session?.attachment ?? initial?.attachment;
+  const {
+    route, reviewingRoute, loadingRoute, routeError, routeUnavailable, routeChanged, sendBlocked, reviewNewRoute, finishReview,
+  } = useCompanionRoute(allSettings, {
+    preparing, hasSource: Boolean(source), hasShared: Boolean(shared), accountConflict: chat.accountConflict,
+  });
+  const isTurnOnly = isTurnOnlySession({ source, attachment: attachment ?? shared, session: session ?? initial });
+  const [turnPurpose, setTurnPurpose] = useState<IntakePurpose>(startWithReading ? 'learning' : 'save_only');
+  const turnScoped = Boolean(curiosity) || isTurnOnly || turnPurpose === 'turn_only';
+  const { binding, setBinding, bindingError, setBindingError, startPrivateTurn } = usePrivateTurn(chat.start);
+  const permitted = useMemo(() => (turnScoped ? [] : (allSettings?.mcpServers ?? [])
+    .filter(s => s.enabled && s.allowedTools.length)
+    .map(({ id, url, allowedTools }) => ({ id, url, allowedTools }))), [allSettings?.mcpServers, turnScoped]);
+  const { scratchUi, setScratchUi, keepScratchAsDraft } = useScratchDraft(scratchAsk);
+  const [openingRecord, setOpeningRecord] = useState(entry);
+  const [pickedItems, setPickedItems] = useState<StudyObjectItem[]>([]);
+  const [keepForTurn, setKeepForTurn] = useState<string>();
+  const lastRecord = recordFromSession(session?.currentObject);
+  const choiceKey = lastRecord && `${session?.currentTurnId ?? ''}:${lastRecord.kind}:${lastRecord.id}:${lastRecord.rev}`;
+  const displayedRecord = sessionId ? lastRecord : openingRecord;
+  const selectedRecord = !sessionId || (choiceKey && choiceKey === keepForTurn) ? displayedRecord : undefined;
+  const drawerKey = curiosity ? 'curiosity' : motif ? `motif:${motif.edgeId}:${motif.day}` : initial?.id ?? 'new';
+  const openingKey = isPage
+    ? `free-chat:${source ? `${source.id}:${prepare}` : openingRecord ? `${openingRecord.kind}:${openingRecord.id}` : caseId}`
+    : `draft:drawer:${drawerKey}`;
+  const draftKey = sessionId ? `free-chat:${sessionId}` : openingKey;
+  const [opening, setOpening] = useState(() => {
+    if (curiosity) return '';
+    const saved = remembered(draftKey);
+    if (saved !== null) return saved;
+    if (!isPage) return '';
+    const query = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
+    if (prepare && query?.get('probe') === '1') return '请根据这段材料出几道摸底题，等我答完再讲解。';
+    return prepare ? '请结合这段材料准备一份短讲义和可以自测的练习题。'
+      : query?.has('review')
+        ? '根据我这些实际错答，我在哪一步可能有困难？请引用其中一题，给我一道能验证你判断的追问。' : '';
+  });
+  const sections = useMemo(() => materialSections(source?.text ?? ''), [source?.text]);
+  const [excerptIndex, setExcerptIndex] = useState(0);
+  const activeExcerptIndex = Math.min(excerptIndex, Math.max(0, sections.length - 1));
+  const excerpt = sections[activeExcerptIndex], excerptValid = !source || Boolean(excerpt?.text);
+  const scrollRef = useRef<HTMLDivElement>(null), textarea = useRef<HTMLTextAreaElement>(null);
+  const lastId = useRef<string | undefined>(initial?.id), appliedScratchRef = useRef('');
+  const prompt = session?.status === 'pending' ? chat.prompt : undefined;
+  const pending = busy || binding || scratchUi.sending || (session?.status === 'pending' && !prompt);
+  const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed(isPage
+    ? { threshold: 48, deps: [streamingReply, session?.turns.length] }
+    : { containerRef: scrollRef, active, threshold: 48, deps: [session?.turns.length, streamingReply, pending] });
+  useEffect(() => {
+    if (!sessionId || sessionId === lastId.current) return;
+    lastId.current = sessionId;
+    remember(openingKey, null);
+    onSessionCreated?.(sessionId);
+    onReloadChats?.();
+  }, [sessionId, openingKey, onSessionCreated, onReloadChats]);
+  useEffect(() => {
+    if (!isPage || !sessionId || session?.status !== 'ready' || (session.turns.length ?? 0) !== 1) return;
+    const timer = window.setTimeout(() => onReloadChats?.(), 2600);
+    return () => window.clearTimeout(timer);
+  }, [isPage, sessionId, session?.status, session?.turns.length, onReloadChats]);
+  useEffect(() => setExcerptIndex(0), [source?.id]);
+  const sessionFailed = session?.status === 'failed' || session?.status === 'unknown';
+  const fatalLock = Boolean(chat.invalidated), unavailable = sessionFailed || fatalLock;
+  const rawDraft = sessionId ? chat.draft : opening;
+  const teaching = caseId === 'companion' && !prepare && !attachment && rawDraft.startsWith(teachCompanionMarker);
+  const value = teaching ? rawDraft.slice(teachCompanionMarker.length) : rawDraft;
+  const maxLength = 4000 - (teaching ? teachCompanionMarker.length : 0);
+  const allowBg = (caseId === 'companion' && !turnScoped && !teaching && !motif) || undefined;
+  const canBindQuestion = caseId === 'companion' && !prepare && !attachment && !source && !scratchAsk && !teaching;
+  const edit = useCallback((text: string) => {
+    if (sessionId) chat.editDraft(text);
+    else {
+      setOpening(text);
+      if (!curiosity) remember(draftKey, text || null);
+    }
+  }, [sessionId, chat.editDraft, draftKey, curiosity]);
+  const editText = useCallback((text: string) => edit((teaching ? teachCompanionMarker : '') + text.slice(0, maxLength)),
+    [edit, teaching, maxLength]);
+  useEffect(() => {
+    if (!scratchAsk || appliedScratchRef.current === scratchAsk.id) return;
+    appliedScratchRef.current = scratchAsk.id;
+    setScratchUi({ sending: false, saving: false, savedId: '', error: '' });
+    editText(scratchAsk.userBubble);
+    textarea.current?.focus();
+  }, [scratchAsk, editText]);
+
+  const bodyWithItems = pickedItems.length > 0 ? formatStudyObjectCompanionContext(pickedItems, value) : value;
+  const composedPayload = (teaching ? teachCompanionMarker : '') + [quote, bodyWithItems].filter(Boolean).join('\n\n');
+  const privateText = curiosity ? [quote, value].filter(Boolean).join('\n\n') : value;
+  const messageTooLong = (turnScoped ? privateText : composedPayload).length > 4000;
+  const canSendContent = attachment || turnScoped
+    ? Boolean((sessionId ? value : privateText).trim()) : Boolean(value.trim() || pickedItems.length > 0 || quote || scratchAsk);
+  const mountsByTurnId = useMemo(() => mountsByTurn(session?.mounts), [session?.mounts]);
+  const bridgeStatesRef = useRef<BridgeMap>({});
+  const turnArtifactCallbacks = useMemo<TurnArtifactCallbacks>(() => ({
+    onPivotAction(prompt) {
+      const text = prompt.trim();
+      if (!text || pending || fatalLock || Boolean(chat.retryOperation)) return;
+      editText(appendCanvasSummary(text, bridgeStatesRef.current) ?? text);
+      textarea.current?.focus();
+    },
+    onBridgeStateChange(mountId, patch) { bridgeStatesRef.current[mountId] = { ...(bridgeStatesRef.current[mountId] ?? {}), ...patch }; },
+  }), [pending, fatalLock, chat.retryOperation, editText]);
+  const postTurn = (path: string, body: Record<string, unknown>, reqId = requestId()) =>
+    api<Session>(path, {
+      method: 'POST', body: { requestId: reqId, route, mcpGrants: permitted, allowBackgroundUnderstanding: allowBg, ...body },
+    });
+  const { canSteer, steer, editSteer, submitSteer } = useCompanionSteer({
+    mode: caseId,
+    pending: pending && !curiosity && !binding,
+    sessionId,
+    sessionStatus: session?.status,
+    currentTurnId: session?.currentTurnId,
+    unavailable,
+    cancelling: chat.cancelling,
+    hasRetry: Boolean(chat.retryOperation),
+  }, postTurn, chat.reload, pinToBottom);
+
+  const textbookAsk = turnPurpose === 'learning' && !turnScoped && !attachment && !source && !pickedItems.length
+    ? activeFocus?.textbookAsk : undefined;
+  async function submitScratchTurn(
+    activeScratch: ScratchAskPayload, currentObject: CurrentObject | undefined, paperTarget: PaperHintTarget | null,
+  ): Promise<boolean> {
+    const text = (value.trim() || activeScratch.userBubble).slice(0, 4000);
+    setScratchUi(prev => ({ ...prev, sending: true, error: '' }));
+    try {
+      const extra = {
+        currentObject, scratchDraft: scratchDraftWire(activeScratch), pacing: pacing.metadata(),
+        ...(textbookAsk && textbookAsk === activeScratch.context.textbookAsk &&
+          { textbookAsk: { ...textbookAsk, purpose: 'learning' } }),
+      };
+      if (sessionId && session?.currentTurnId) {
+        await postTurn(`${sessionPath(sessionId)}/answers`, { ...extra, parentId: session.currentTurnId, answer: text });
+        chat.reload();
+      } else {
+        const created = await postTurn('/sessions', { ...extra, caseId, question: text });
+        if (paperTarget) rememberScratchHintTarget(created.id, paperTarget);
+        onSessionReady?.(created);
+        onReloadChats?.();
+      }
+      onClearScratch?.();
+      return true;
+    } catch (error) {
+      setScratchUi(prev => ({ ...prev, error: formatLearnerError(error, '暂时未能送出草稿提问，草稿已保留，可重试。') }));
+      return false;
+    } finally {
+      setScratchUi(prev => ({ ...prev, sending: false }));
+    }
+  }
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (canSteer) return void submitSteer();
+    if (proposal || pending || sendBlocked || fatalLock || !canSendContent || messageTooLong ||
+        chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
+    pinToBottom();
+    if (motif && !turnScoped) {
+      setBindingError('');
+      setBinding(true);
+      const allowed = await checkMotifQuote(motif, quote).catch(() => false);
+      setBinding(false);
+      if (!allowed) {
+        setBindingError('共创依据已变化，本轮没有发送。请移除引用或开始新对话。');
+        return;
+      }
+    }
+    const effectiveRecord = turnScoped ? undefined :
+      (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
+    const signals = !turnScoped && caseId === 'companion' ? pacing.metadata() : undefined;
+    const learnerAsk = textbookAsk && (textbookAsk.kind === 'text_ask' || (quote && textbookAsk.kind === 'voice_ask')) &&
+      !teaching && value.trim()
+      ? { ...textbookAsk, purpose: 'learning' as const, question: value.trim() } : undefined;
+    const isScratchSubmit = Boolean(scratchAsk && !attachment && !source);
+    const preferredHint = isScratchSubmit && scratchAsk
+      ? { paperId: scratchAsk.context.paperId, itemId: scratchAsk.context.questionId }
+      : quote && quoteHintItem ? quoteHintItem : undefined;
+    const paperTarget = !turnScoped ? readPaperHintTarget(preferredHint) : null;
+    trackPaperHint(paperTarget);
+    let ok = false;
+    if (turnScoped && (sessionId || !isTurnOnly)) ok = await startPrivateTurn(privateText.trim(), canBindQuestion, route);
+    else if (isScratchSubmit && scratchAsk) ok = await submitScratchTurn(scratchAsk, effectiveRecord, paperTarget);
+    else if (attachment && !sessionId) ok = await chat.start(value.trim(), attachment, undefined, route, undefined, undefined, signals);
+    else if (sessionId) {
+      const hasExtra = pickedItems.length > 0 || Boolean(quote);
+      const override = appendCanvasSummary(hasExtra ? composedPayload : rawDraft,
+        bridgeStatesRef.current, 4000) ?? (hasExtra ? composedPayload : undefined);
+      ok = await chat.send(permitted, route, effectiveRecord, allowBg, override, signals, learnerAsk);
+    } else if (excerptValid) {
+      const att: StudyAttachment | undefined = source ? { id: source.id, title: source.title,
+        text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' } : undefined;
+      ok = await chat.start(turnScoped ? rawDraft : composedPayload, att, permitted, route, effectiveRecord, allowBg, signals, learnerAsk);
+    }
+    if (ok) {
+      pacing.reset();
+      bridgeStatesRef.current = {};
+      if (!sessionId) {
+        setOpening('');
+        remember(draftKey, null);
+      }
+      if (pickedItems.length > 0) setPickedItems([]);
+      if (!curiosity && (quote || attachment)) onClearQuote?.(!turnScoped && !isScratchSubmit);
+      if (sessionId && turnScoped) remember(`draft:session:${sessionId}`, null);
+      setTurnPurpose('save_only');
+    }
+    finishReview();
+  }
+  const clearOpeningRecord = () => {
+    remember(openingKey, null);
+    remember(`free-chat:${caseId}`, opening);
+    setOpeningRecord(undefined);
+    history.replaceState(null, '', '/companion');
+  };
+  const turns = session?.turns ?? [];
+  const trackPaperHint = usePaperHintExposure(session, active, isTurnOnly);
+  const latest = turns.at(-1);
+  useCheckCarePause(isCarePauseTurn(latest) ? latest?.turnId ?? session?.id : undefined);
+  const allowInvite = useFeynmanInvites(active && caseId === 'companion' && !turnScoped && !isCarePauseTurn(latest));
+  const live = isCarePauseTurn(latest) ? undefined : chat.liveFeynman ?? latest?.feynman;
+  useEffect(() => {
+    if (isPage || !active) return;
+    lensFeynman.dispatch(live);
+    return () => { lensFeynman.dispatch(undefined); };
+  }, [live, isPage, active]);
+  const canClose = allowInvite && !pending && !unavailable && !chat.retryOperation && !chat.outdatedDraft &&
+    !chat.accountConflict && !chat.refreshingConflict && !sendBlocked && !value.trim() && !quote && !pickedItems.length;
+  const teachingSource = activeFocus?.teaching;
+  const invitation = turns.findLast(t => t.feynman?.round === 1);
+  const closure = canClose && live?.defensePassed && (
+    <FeynmanClosureActions key={latest?.turnId} turns={turns} pageId={lastRecord?.kind === 'page' ? lastRecord.id : undefined}
+      anchor={teachingSource?.prompt && invitation?.answer?.includes(teachingSource.prompt) ? teachingSource.teachingAnchor : undefined}
+      onCheck={prompt => {
+        pinToBottom();
+        void chat.send(permitted, route, undefined, undefined, prompt);
+      }} />
+  );
+  const pendingMounts = session?.status === 'pending' && session.currentTurnId
+    ? (mountsByTurnId.get(session.currentTurnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS;
+  const toolbarLocked = pending || fatalLock || Boolean(chat.retryOperation);
+  const inputLocked = (pending && !canSteer) || fatalLock || Boolean(chat.retryOperation) || (!isPage && !route);
+  const activeValue = canSteer ? steer.draft : value;
+  const pacing = useLeaveSpaceGate(draftKey, Boolean(activeValue.trim()));
+  const activeEdit = (text: string) => {
+    pacing.recordEdit(text.length < activeValue.length);
+    chat.dismissCorrection();
+    if (canSteer) editSteer(text);
+    else editText(text);
+  };
+  const requestHint = useCallback((text: string) => {
+    editText(text);
+    textarea.current?.focus();
+  }, [editText]);
+  const canRequestHint = !inputLocked && !pending && !rawDraft && !isTurnOnly && !curiosity && session?.status === 'ready';
+  const proposal = chat.correction && 'proposal' in chat.correction && !fatalLock && !chat.outdatedDraft && !isTurnOnly
+    ? chat.correction.proposal : undefined;
+  const stopBtn = <Button type="button" variant="danger" size={isPage && !canSteer ? undefined : 'sm'}
+    disabled={chat.cancelling} onClick={() => void chat.cancel()}>{chat.cancelling ? '正在停止…' : '停止生成'}</Button>;
+  const steerDisabled = steer.sending || !steer.draft.trim() || steer.draft.length > 4000;
+  const steerBtn = <SmBtn type="submit" v="filled" title="中途插话转向（⌘ / Ctrl + Enter）"
+    trailingIcon={<Icon name="send" />} disabled={steerDisabled}>{steer.sending ? '发送中…' : '插话'}</SmBtn>;
+  const sendControl = canSteer ? <div className="companion-steer-actions">{steerBtn}{stopBtn}</div> : pending && sessionId ? stopBtn : (
+    <Button type="submit" variant="filled" size={isPage ? undefined : 'sm'} title="发送（⌘ / Ctrl + Enter）" trailingIcon={<Icon name="send" />}
+      disabled={Boolean(proposal) || sendBlocked || (!sessionId && !excerptValid) || !canSendContent || messageTooLong ||
+        inputLocked || chat.refreshingConflict || chat.outdatedDraft}>
+      {reviewingRoute ? '确认发送' : '发送'}
+    </Button>
+  );
+  const interruptedAction = <><SmBtn type="button" onClick={() => void copySource(interruptedReply!, '已复制已生成内容')}>复制已生成</SmBtn>
+    <SmBtn type="button" onClick={chat.retry}>重试</SmBtn></>;
+  const problemAction = chat.retryOperation || chat.problem?.source === 'read'
+    ? <SmBtn onClick={chat.retry}>{chat.retryOperation ? '重试原请求' : '重试'}</SmBtn> : undefined;
+  const routeHost = attachment && route ? `${URL.canParse(route.baseUrl)
+    ? new URL(route.baseUrl).host : route.providerId} / ${route.model}` : '';
+  const pickerLabel = pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '选学习项';
+  const sourceAsk = activeFocus?.sourceAsk;
+  const threadContent = <>
+    {sourceAsk && <SourceInquiry source={sourceAsk} busy={pending || fatalLock || Boolean(chat.retryOperation)}
+      recipient={route?.accountRevision && !sendBlocked && !routeChanged ? providerDisplayName(allSettings, route) : null}
+      onAsk={(prompt, selected) => chat.start(prompt, selected, [], route, undefined, false)} />}
+    {isPage && shared && <a className="context-tag" href={materialPath(shared.id)}><Icon name="book" />{shared.title}</a>}
+    {isPage && source && !sessionId && (
+      <CompanionMaterialFocus source={source} prepare={prepare} sections={sections} activeExcerptIndex={activeExcerptIndex}
+        setExcerptIndex={setExcerptIndex} disabled={busy || Boolean(chat.retryOperation)}
+        recipient={providerDisplayName(allSettings, route)} />
+    )}
+    {!isPage && !route && <CalmEmptyCard compact title="尚未配置可用模型" description="不连模型也能先翻看已有教材、错题与历史对话，配置好模型后即可实时提问。"
+      action={onOpenSettings ? <SmBtn v="tonal" onClick={onOpenSettings}>前往学习设置</SmBtn> : undefined}
+        offlineAction={onNavigate ? <SmBtn onClick={() => onNavigate('/materials')}>先看材料库</SmBtn> : undefined} />}
+    {!sourceAsk && !source && !turns.length && !prompt && !pending && !unavailable && !interruptedReply && (isPage ? (
+      <div className="chat-welcome"><Mark /><h2>{caseId === 'riding' ? '讲义里哪一步想再聊聊？' : '你卡在哪一步？'}</h2>
+        <p>{caseId === 'riding' ? '同伴会结合这趟骑行的路程和计时条件回答。' : '写下你的问题，也可以贴出自己的解法。'}</p></div>
+    ) : route ? <CalmEmptyCard compact title="随时问同伴" description="直接写下卡住的一步，或点上方「引用」带上当前页面内容。" /> : null)}
+    {Boolean(turns.length || pending || prompt || interruptedReply) && (
+      <TurnArtifactInteractionContext.Provider value={turnArtifactCallbacks}>
+        <FeynmanRibbon feynman={live} />
+        <ol className={isPage ? 'turns chat-thread' : 'drawer-thread'} data-purpose-mode={isTurnOnly ? 'turn_only' : undefined}>
+          {turns.map((turn, i) => (
+            <CoreTurnItem closure={i === turns.length - 1 ? closure : undefined}
+              key={turn.turnId ?? i} variant={variant} turn={turn} sessionId={session?.id}
+              materialId={shared?.id} turnOnly={isTurnOnly || Boolean(curiosity)}
+              mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS}
+                applySnapshot={chat.applySnapshot} reload={chat.reload} onNavigate={onNavigate}
+              onHint={canRequestHint && i === turns.length - 1 ? requestHint : undefined}
+              discuss={isPage && !pending && !fatalLock ? (q, a) => {
+                chat.editDraft(`题目：${q}\n我的回答：${a}\n请根据我的回答指出下一步。`);
+                textarea.current?.focus();
+              } : undefined} />
+          ))}
+          {!pending && session?.pendingAnswer && <li className="learner-message"><span>你</span><p>{session.pendingAnswer}</p></li>}
+          {prompt && <li key={prompt.checkId}>
+            <Interaction prompt={prompt} onDone={() => chat.dismissPrompt(prompt.checkId)} />
+          </li>}
+          {pending && <PendingThreadTurn variant={variant} chat={chat}
+            pendingMounts={pendingMounts} steers={steer.list} onNavigate={onNavigate}
+            progress={reconnecting ? '正在重连…' : progressLabel || (isPage ? '正在连接同伴…' : '同伴正在处理…')} />}
+          {!pending && interruptedReply && (
+            <li key="interrupted" className={isPage ? 'turn' : 'drawer-turn'}>
+              <article className={isPage ? 'companion-turn' : 'companion-drawer-reply'}>
+              <Banner tone="amber" onDismiss={chat.clearInterruptedReply} action={interruptedAction}>连接中断，已保留已生成内容</Banner>
+              <Message text={companionMarkdown(interruptedReply)} onNavigate={onNavigate} />
+            </article></li>
+          )}
+        </ol>
+      </TurnArtifactInteractionContext.Provider>
+    )}
+    {!pending && !turnScoped && motif && !quote && latest && (
+      <MotifNoteConfirmation key={latest.turnId} anchor={motif} turn={latest} />
+    )}
+    <JumpToLatestButton visible={showJumpToLatest} onClick={() => scrollToBottom(true)} />
+    <div className={isPage ? 'chat-notices' : 'desk-lens-notices'}>
+      {unavailable && <RecoveryGuide status={session?.status === 'unknown' ? 'unknown' : 'failed'}
+        detail={session?.error} resendLabel="重新发送" resendDisabled={pending}
+        onOpenLink={onNavigate ? href => onNavigate(href) : undefined} onResend={() => {
+          if (sessionFailed && session?.pendingAnswer && !sendBlocked && !pending && !chat.retryOperation) {
+            pinToBottom();
+            if (turnScoped) void startPrivateTurn(session.pendingAnswer, canBindQuestion, route);
+            else void chat.send(permitted, route, activeFocus?.currentObject ?? selectedRecord, allowBg, session.pendingAnswer);
+          } else chat.retry();
+        }} />}
+      {proposal && (
+        <section className="m3-card" aria-label="核对原答">
+          <h3>《{proposal.title}》第 {proposal.number} 题</h3>
+          <p>原答为 <strong>{proposal.original}</strong>，要更正为 <strong>{proposal.edit.text}</strong> 吗？</p>
+          <Button type="button" variant="text" disabled={pending} onClick={chat.dismissCorrection}>取消</Button>
+          <Button type="button" variant="filled" disabled={pending} onClick={async () => {
+            if (await chat.confirmOriginalAnswer()) edit('');
+          }}>确认更正原答</Button>
+        </section>
+      )}
+      {chat.correction && 'message' in chat.correction && (
+        <Banner tone="info" onDismiss={chat.dismissCorrection}>{chat.correction.message}</Banner>
+      )}
+      {chat.problem && <Banner tone="danger" action={problemAction}>{chat.problem.message}</Banner>}
+      {(chat.outdatedDraft || chat.conflict) && <Banner tone="amber"
+        action={<SmBtn onClick={() => chat.editDraft(chat.draft)}>用于当前问题</SmBtn>}>问题已经更新。</Banner>}
+    </div>
+  </>;
+  const dangerBanners = [bindingError, routeError, steer.error, scratchUi.error,
+    !canSteer && messageTooLong ? '问题超出长度上限，请缩短后发送。' : ''].filter(Boolean);
+  const settingsBtn = !route ? <Button variant="text" size="sm" {...(onOpenSettings
+    ? { onClick: onOpenSettings } : { href: '/me?section=models' })}>打开学习设置</Button> : undefined;
+  const confirmHref = shared ? `/companion?material=${encodeURIComponent(shared.id)}${preparing ? '&mode=prepare' : ''}` : '/companion';
+  const showRouteReview = isPage && !sessionId && !pending && !chat.retryOperation && !reviewingRoute && route
+    && (routeUnavailable || chat.accountConflict || chat.problem?.source === 'write' || routeChanged);
+  const composerForm = (
+    <form className={isPage ? 'chat-composer' : 'companion-drawer-composer'}
+      onSubmit={e => void submit(e)} data-purpose-mode={turnScoped ? 'turn_only' : undefined}>
+      {scratchAsk && (
+        <ScratchPreview scratchAsk={scratchAsk} scratchUi={scratchUi} keepScratchAsDraft={keepScratchAsDraft}
+          onClearScratch={onClearScratch} />
+      )}
+      {(attachment || (quote && (!turnScoped || curiosity))) && (
+        <div className="companion-quote-chip">
+          <span>{attachment?.selection?.once ? '仅本轮 · ' : ''}{attachment?.text ?? quote}{routeHost &&
+            <small> · 接收方 {routeHost}</small>}</span>
+          {onClearQuote && <IconButton label="移除引用" size="sm" onClick={() => onClearQuote()}><Icon name="close" /></IconButton>}
+        </div>
+      )}
+      {isPage && displayedRecord && !turnScoped && (
+        <div className="companion-record-bar"><span>{sessionId ? '关联记录：' : '本次关联：'}{recordLabel(displayedRecord)}</span>{sessionId
+          ? <label><input type="checkbox" disabled={toolbarLocked} checked={Boolean(selectedRecord)}
+            onChange={e => setKeepForTurn(e.target.checked ? choiceKey : undefined)} />下轮继续带上</label>
+          : <SmBtn onClick={clearOpeningRecord}>解除关联</SmBtn>}</div>
+      )}
+      {chat.accountConflict && <Banner tone="amber">模型配置刚刚改过，草稿已保留，确认后用新模型继续。{isPage && sessionId &&
+        <> <a href={confirmHref} target="_blank" rel="noreferrer">在新对话中确认</a></>}</Banner>}
+      {isPage && routeUnavailable && <Banner tone="info" action={settingsBtn}>{!route
+        ? '还没有连接模型，先在学习设置里选一个即可开始对话。' : '模型配置刚刚改过，确认后用新模型继续。'}</Banner>}
+      {showRouteReview && <SmBtn disabled={loadingRoute} onClick={() => void reviewNewRoute()}>确认后用新模型继续</SmBtn>}
+      {dangerBanners.map((msg, i) => <Banner key={i} tone="danger">{msg}</Banner>)}
+      {!turnScoped && turnPurpose === 'save_only' && (
+        <div className="field-help">
+          草稿只保存在本地，发送后同伴会结合你授权的学习资料来回答。
+          {startWithReading && !sessionId && route && (
+            <SmBtn type="button" disabled={toolbarLocked} onClick={() => setTurnPurpose('learning')}>
+              允许同伴阅读本对话
+            </SmBtn>
+          )}
+        </div>
+      )}
+      {curiosity && <p className="field-help">这段灵感只随本轮发给所选模型，不进入复习计划。继续聊会另开一轮。</p>}
+      {!curiosity && turnScoped && (sessionId || !isTurnOnly) && (
+        <p className="field-help">发送会将问题存为仅本人可回看的单轮材料，并另开对话，不带入引用或学习项。</p>
+      )}
+      {isTurnOnly && <div className="companion-privacy-bar" role="status"><Chip
+        tone="amber">🔒 仅本轮隐私模式</Chip><span>本轮不会带入外部工具或写入后台整理。</span></div>}
+      <div className="companion-mode-bar" role="toolbar" aria-label="对话模式">
+        <PurposeCapsule
+          value={turnScoped ? 'turn_only' : turnPurpose} disabled={toolbarLocked || isTurnOnly || Boolean(curiosity)}
+          onChange={purpose => {
+            setBindingError('');
+            setTurnPurpose(purpose);
+          }}
+          unavailable={{
+            ...(!canBindQuestion && { turn_only: '请在没有附件、草稿或教学活动的普通对话中使用。' }),
+            ephemeral_24h: '同伴对话暂不支持阅后即焚；需要时请在「交入」里选它。',
+          }}
+        />
+        {!turnScoped && !attachment && (
+          <StudyObjectPickerTrigger selected={pickedItems} onChange={setPickedItems} disabled={toolbarLocked || !route}
+            title="选要带给同伴的学习项" label={pickerLabel} />
+        )}
+        {(allowInvite || teaching || live?.active) && !prepare && !turnScoped && !attachment && (
+          <SmBtn type="button" v={teaching || live?.active ? 'filled' : 'tonal'} disabled={toolbarLocked || !route}
+            aria-pressed={teaching || Boolean(live?.active)}
+            onClick={() => {
+              if (live?.active) edit('结束我来教同伴' + (value ? '\n' + value.slice(0, 3990) : ''));
+              else edit(teaching ? value : teachCompanionMarker + value.slice(0, 4000 - teachCompanionMarker.length));
+              textarea.current?.focus();
+            }}>{teaching || live?.active ? '退出「我来教同伴」' : '我来教同伴'}</SmBtn>
+        )}
+      </div>
+      {pickedItems.length > 0 && !turnScoped && (
+        <StudyObjectChips items={pickedItems} disabled={toolbarLocked}
+          onRemove={item => setPickedItems(prev => prev.filter(x => studyObjectKey(x) !== studyObjectKey(item)))} />
+      )}
+      <textarea ref={textarea} aria-label={canSteer ? '中途插话给同伴' : '给同伴的话'} rows={isPage ? 3 : 2}
+        maxLength={canSteer ? 4000 : maxLength} value={activeValue} disabled={inputLocked}
+        placeholder={canSteer ? '同伴正在生成中，输入补充或新方向按发送可实时转向…' : !route ? '配置模型后即可直接在这里提问'
+          : !turnScoped && pickedItems.length > 0 ? '补充你想追问的问题（可留空直接发送已选学习项）…' : teaching
+            ? '用自己的话解释原理或方法…' : isPage ? '写给学习同伴…' : '写下卡住的那一步…'}
+        onChange={e => activeEdit(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) &&
+          !isImeComposing(e)) e.currentTarget.form?.requestSubmit(); }} />
+      {!pending && pacing.muted && <p className="companion-leave-space-hint">{LEAVE_SPACE_HINT}</p>}
+      <SpeechDictationButton key={draftKey} append={spoken => activeEdit(activeValue + spoken)} disabled={inputLocked} send={sendControl} />
+    </form>
+  );
+  if (isPage) return <section className="personal-chat" aria-label="学习同伴">{threadContent}{composerForm}</section>;
+  return <><div ref={scrollRef} className="companion-sheet-scroll">{threadContent}</div>
+    <footer className="m3-sheet-footer">{composerForm}</footer></>;
+}

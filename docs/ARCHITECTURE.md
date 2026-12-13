@@ -271,6 +271,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 嘱托与早报 | `modules/companion/views/standing-directive.ts`、`runtime/host/research/{standing-mandates,overnight-digest}.ts` | 触发、本人确认与摘要 | |
 | 静默维护 | `runtime/host/research/{silent-action-receipts,playbook-lift-runner,research-maintenance}.ts` | 静默回执、干预与教研触发 | |
 | 教研编排 | `runtime/host/research/{faculty-orchestrator,faculty-artifacts}.ts` | 教研团编排，basisDigest 三击熔断、<200ms 抢占 | |
+| 对话留白 | `packages/contracts/index.ts`（`DIALOGUE_PACING`） | Web 与学习者视图共用书写判定，宿主复用删改与卡题阈值 | 禁止各层重复定义阈值 |
 | 同伴节拍 | `runtime/host/core/{dialogue-pacing,silent-action-effects}.ts` | 同伴节拍、安全回退与静默维护回执 | |
 | 备课 | `runtime/host/knowledge/classroom-prep.ts`、`modules/activity/views/classroom-handout.ts` | 首课短提示、常规备课，今天和课堂共用讲义来源与就绪状态 | |
 | 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts` | 开课装配、考期配速与卡壳改道 | |
@@ -395,6 +396,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 - **前置原位补读（MAN-137）**　`runtime/host/knowledge/bus-surface.ts` 在教学快照内复验教材或讲义、先修边、独立作答与唯一解释。
   `modules/content/views/reading-preflight.ts` 按阅读顺序定位首次引用，每页至多两条。错因只取同题见证或已核验的失分环节。
   活教材与课堂共用 `surfaces/web/src/textbook/ElasticTextbookWidgets.tsx` 原位展开，不触发测验，不写掌握度。
+- **桌面透镜**　`surfaces/web/src/shell/DeskLens.tsx` 统一装配三槽位，`CompanionLensSlot.tsx` 管理聚焦与引用，
+  `BacktraceSlotView.tsx` 展示双轨证据，`CompanionCorePane.tsx` 由侧栏与同伴完整页共用。
 - **对话节拍**　`modules/learner/views/dialogue-pacing.ts` 只读推导四态。书写留白仅在本地生效，提交后由同伴与课堂共享动态 B1，沿用人格事实与防剧透红线。
 - **校园共驾**　`manage_activity` 的核销和过载操作以 `companion` 身份调用 `plan.recordSchoolRule`。它只接受 `expectedRev: null` 和上述两种规则。命令成功后返回 `undo_token`、规则 ID 和修订号。「今天」按读到的规则 ID、类型和修订撤回，沿用学习者的 `plan.saveRule`。
 - **宿主写入边界**　验算产物由 `activity.recordCalcArtifact` 写入，复核建议由 `companion.proposeLiveOverlay` 以可读作答为依据写入。订正复测需复验变式边、题目版本、可发状态和既往曝光，经题库组卷命令发放可打开的练习。宿主 API 不导出 `applyFactWrites`。
