@@ -10,6 +10,7 @@ import {
   type Db, type DbTransaction, type Json, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { EffectIdentityMismatch, runEffect } from '@mangekyo/kernel/host-api';
+import { activeActivityAttempt } from '@mangekyo/temporal';
 import { createLearnerHost } from './learner-host.ts';
 
 export type HttpStatusErrorFactory = (status: number, message: string, code?: string, field?: string) => Error;
@@ -155,13 +156,22 @@ export async function runDurableEndpointEffect(
   invoke: (providerEffectId: string, checkDispatch: (tx: DbTransaction) => Promise<void>) => Promise<Json>,
   hooks: {
     readonly makeError: HttpStatusErrorFactory; readonly mapError: (error: unknown) => Error | undefined;
-    readonly isKnownRequestError: (error: unknown) => boolean;
-    readonly authorize?: (tx: ReadTransaction) => Promise<void>; readonly signal?: AbortSignal;
+    readonly isKnownRequestError: (error: unknown) => boolean; readonly authorize?: (tx: ReadTransaction) => Promise<void>;
+    readonly signal?: AbortSignal; readonly localZeroCost?: boolean; readonly hasDispatched?: () => boolean;
   },
 ): Promise<Json> {
   const { learner, ...rest } = identity;
   let thrown: unknown;
-  const effect = await runEffect(db, { learner, ownerKind: 'session', ...rest }, async (providerEffectId, checkDispatch) => {
+  hooks.signal?.throwIfAborted();
+  const attempt = hooks.localZeroCost ? activeActivityAttempt() : undefined;
+  const localAttempt = attempt?.identity;
+  const cancellation = hooks.signal && {
+    signal: hooks.signal,
+    safeToRelease: () => hooks.localZeroCost === true || hooks.hasDispatched?.() === false,
+  };
+  const effect = await runEffect(db, {
+    learner, ownerKind: 'session', ...rest, ...(localAttempt && { localAttempt }), ...(cancellation && { cancellation }),
+  }, async (providerEffectId, checkDispatch) => {
     try { return await invoke(providerEffectId, checkDispatch); }
     catch (error) {
       thrown = error;
@@ -172,6 +182,11 @@ export async function runDurableEndpointEffect(
     throw hooks.mapError(error) ?? error;
   });
   if (effect.kind === 'done') return effect.result;
+  // A displaced worker must not mark the newer attempt's durable job failed.
+  if (effect.superseded && attempt) {
+    attempt.abort();
+    throw new Error('Effect reservation no longer active');
+  }
   if (thrown !== undefined) {
     if (hooks.signal?.aborted) throw thrown;
     const mapped = hooks.mapError(thrown);

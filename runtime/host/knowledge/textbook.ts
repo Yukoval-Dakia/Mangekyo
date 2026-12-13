@@ -72,7 +72,7 @@ import { openReceiptSource } from '../core/capture-receipt.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import {
-  clientRequest, isRequestError, RequestError, requestError, rethrowEndpointError, runAuthorizedModelRoute,
+  authoringTransport, clientRequest, isRequestError, RequestError, requestError, rethrowEndpointError, runAuthorizedModelRoute,
   runConfirmedEndpointEffect, type ProviderResolution,
 } from '../core/endpoint-kit.ts';
 import { checkStudioExternalFact, confirmExternalSourceRead } from '../core/external-source-host.ts';
@@ -458,7 +458,7 @@ export function openTextbook(
     const prep = await opts.prepare(resolution);
     const out = await runConfirmedEndpointEffect(db, {
       scope: opts.scope, requestId: effectReqId(resolution, opts.requestId), learner: opts.learner,
-      signal: opts.signal, purpose: prep.purpose, maySend: resolution.maySend, facts: prep.facts,
+      provider: resolution.provider, signal: opts.signal, purpose: prep.purpose, maySend: resolution.maySend, facts: prep.facts,
       authorize: resolution.authorize, input: prep.input, missing: () => new Error(opts.missing),
     }, async effectId => {
       const output = await prep.run(effectId);
@@ -1020,6 +1020,7 @@ export function openTextbook(
           });
           if (!context.topic?.trim()) throw new RequestError(400, '缺少教材主题，无法生成教材。');
           prepared = { context, witnesses };
+          await onStage?.('thinking');
           return {
             purpose: teaching, facts: snapshots,
             input: {
@@ -1027,7 +1028,6 @@ export function openTextbook(
               ...(allConceptIds.length ? { conceptIds: allConceptIds } : {}), provider: resolution.provider.model,
             } as Json,
             run: async providerEffectId => {
-              await onStage?.('thinking');
               let representationPlan;
               if (mode === 'full' && researchFn) {
                 try {
@@ -1039,7 +1039,7 @@ export function openTextbook(
                     ...(craftPlaybooks.length ? { craftPlaybooks } : {}),
                   }, {
                     provider: resolution.provider, requestId: stableId(providerEffectId, 'rep-research'),
-                    timeoutMs: 60_000, ...(signal ? { signal } : {}),
+                    transport: authoringTransport, timeoutMs: 60_000, ...(signal ? { signal } : {}),
                   });
                   representationPlan = res.plan;
                 } catch (err) {
@@ -1048,7 +1048,10 @@ export function openTextbook(
               }
               return authorFn(
                 { ...context, ...(craftPlaybooks.length ? { craftPlaybooks } : {}), ...(representationPlan ? { representationPlan } : {}) },
-                { mode, provider: resolution.provider, requestId: providerEffectId, ...(signal ? { signal } : {}) },
+                {
+                  mode, provider: resolution.provider, requestId: providerEffectId, transport: authoringTransport,
+                  ...(signal ? { signal } : {}),
+                },
               );
             },
           };
@@ -1113,7 +1116,9 @@ export function openTextbook(
               pageTitle: snap.page.title, targetText: snap.targetText, action,
               ...(snap.surroundingContext ? { surroundingContext: snap.surroundingContext } : {}),
               ...(note ? { note } : {}), ...(assembledContext ? { assembledContext } : {}),
-            }, { provider: resolution.provider, requestId: providerEffectId, ...(signal ? { signal } : {}) }),
+            }, {
+              provider: resolution.provider, requestId: providerEffectId, transport: authoringTransport, ...(signal ? { signal } : {}),
+            }),
           };
         },
       });

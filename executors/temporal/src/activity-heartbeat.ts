@@ -2,11 +2,15 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { cancellationSignal, heartbeat } from '@temporalio/activity';
 import { ApplicationFailure, CancelledFailure } from '@temporalio/common';
 
+type ActivityAttempt = Readonly<{ scope: string; number: number }>;
+
 type HeartbeatLease = {
+  readonly attempt: ActivityAttempt | undefined;
   lastProgressAt: number;
   readonly now: () => number;
   readonly sendHeartbeat: () => void;
   readonly signal: AbortSignal | undefined;
+  readonly stall: AbortController;
   stallSignal?: AbortSignal;
 };
 
@@ -14,12 +18,18 @@ type HeartbeatLease = {
 export const activeActivitySignal = (): AbortSignal | undefined => activeLease.getStore()?.stallSignal;
 
 const activeLease = new AsyncLocalStorage<HeartbeatLease>();
+export function activeActivityAttempt() {
+  const lease = activeLease.getStore();
+  return lease?.attempt && { identity: lease.attempt, abort: () => lease.stall.abort() };
+}
 
 /** Record forward progress inside an active Temporal activity without attaching business payloads. */
-export function reportActivityProgress(): boolean {
+export function reportActivityProgress(deferHeartbeat = false): boolean {
   const lease = activeLease.getStore();
   if (!lease || (lease.stallSignal ?? lease.signal)?.aborted) return false;
   lease.lastProgressAt = lease.now();
+  // High-frequency stream reads only renew the lease. The lane timer sends the heartbeat.
+  if (deferHeartbeat) return true;
   try {
     lease.sendHeartbeat();
   } catch {
@@ -29,6 +39,7 @@ export function reportActivityProgress(): boolean {
 }
 
 export interface ActivityHeartbeatOptions {
+  readonly attempt?: ActivityAttempt;
   readonly intervalMs: number;
   readonly stallTimeoutMs: number;
   readonly signal?: AbortSignal;
@@ -68,12 +79,12 @@ export async function runWithActivityHeartbeat<T>(
 ): Promise<T> {
   const now = options.now ?? Date.now;
   const sendHeartbeat = options.sendHeartbeat ?? (() => heartbeat());
-  const lease: HeartbeatLease = { lastProgressAt: now(), now, sendHeartbeat, signal: options.signal };
+  const stall = new AbortController();
+  const lease: HeartbeatLease = { lastProgressAt: now(), now, sendHeartbeat, signal: options.signal, attempt: options.attempt, stall };
   return activeLease.run(lease, async () => {
-    const stall = new AbortController();
     lease.stallSignal = lease.signal ? AbortSignal.any([lease.signal, stall.signal]) : stall.signal;
     const timer = setInterval(() => {
-      if (lease.signal?.aborted || now() - lease.lastProgressAt >= options.stallTimeoutMs) {
+      if (lease.stallSignal?.aborted || now() - lease.lastProgressAt >= options.stallTimeoutMs) {
         stall.abort();
         clearInterval(timer);
       } else sendHeartbeat();

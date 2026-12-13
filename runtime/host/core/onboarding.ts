@@ -16,7 +16,7 @@ import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import goal from '@mangekyo/module-plan/facts/goal';
 import rule from '@mangekyo/module-plan/facts/rule';
 import { createStudioCommandHooks } from './command-hooks.ts';
-import { clientRequest, RequestError } from './endpoint-kit.ts';
+import { authoringTransport, clientRequest, RequestError } from './endpoint-kit.ts';
 import { parseRequest, purpose, studioHost } from './identity.ts';
 import { loadSettings, syncWorkspaceRouteAuthorization, type ProviderSettings } from './settings.ts';
 import { prepareWorkspace, type ManifestEntry, type OnboardingModules } from './onboarding-workspace.ts';
@@ -208,7 +208,7 @@ export function openOnboarding(
             input.mode === 'offline_manual'
               ? { plan: buildManualOnboardingPlan(input), usage: undefined }
               : await runOnboardingSkill(input, {
-                  provider: onboardingProvider!, signal: ctx.signal, requestId, allowSearch: false,
+                  provider: onboardingProvider!, signal: ctx.signal, requestId, allowSearch: false, transport: authoringTransport,
                   onStage: (stage, label) => reportStage(stage, label),
                 });
           await reportStage('writing_workspace', '正在准备学习档案与起步题');

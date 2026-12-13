@@ -13,13 +13,18 @@ import type { WorkRef, WorkRequest } from './demand.ts';
 import { newUlid } from './identity.ts';
 import { assertPayloadWork } from './payload.ts';
 
+type LocalAttempt = Readonly<{ scope: string; number: number }>;
+
 export type EffectRequest = Readonly<{
   learner: string; ownerKind: 'derivation' | 'session'; ownerId: string; stepKey: string; label: string;
+  // Session endpoints only. Never infer replay safety from a missing response.
+  localAttempt?: LocalAttempt;
+  cancellation?: Readonly<{ signal: AbortSignal; safeToRelease: () => boolean }>;
   input: Json; payloadWork?: WorkRef; status?: Readonly<{ expiresAtMs: number; data: JsonObject }>;
 }>;
 export type EffectResult =
   | Readonly<{ kind: 'done'; result: Json }>
-  | Readonly<{ kind: 'unknown'; providerEffectId: string | null; inFlight?: true }>;
+  | Readonly<{ kind: 'unknown'; providerEffectId: string | null; inFlight?: true; superseded?: true }>;
 export type CompletedEffectRecord = Readonly<{
   ownerKind: 'derivation' | 'session'; ownerId: string; stepKey: string; label: string; input: Json; result: Json;
   providerEffectId?: string; budgetRoute?: string; reservedUsdMicros?: number; actualUsdMicros?: number | null;
@@ -38,6 +43,7 @@ export class EffectIdentityMismatch extends Error {}
 
 type EffectIdentity = readonly [string, EffectRequest['ownerKind'], string, string, string];
 type EffectRow = {
+  local_attempt: LocalAttempt | null;
   input_digest: string; basis_current: boolean; has_result: boolean; legacy: boolean;
   provider_effect_id: string | null; budget_route: string | null; reserved_usd_micros: string | null;
   prepaid_generation: string | null; payload_work_id: string | null; state: 'started' | 'done' | 'unknown'; result: unknown;
@@ -192,6 +198,8 @@ export async function runEffect(
       new Set(stages.followups).size !== stages.followups.length)))) {
     throw new Error('Invalid effect stage reservation');
   }
+  const endpoint = ownerKind === 'session' && !budget && !work && !basis;
+  const localAttempt = endpoint ? request.localAttempt : undefined;
   const reservation = await db.tx({ learner }, async tx => {
     await lockLearner(tx, learner);
     await assertUnburned(tx, 'fact', [ownerId]);
@@ -202,8 +210,10 @@ export async function runEffect(
     if (work) await assertPayloadWork(tx, work);
     await authorize?.(tx);
     const prior = await queryOne<EffectRow>(tx, `SELECT input_digest, provider_effect_id, state, result, budget_route,
+      input->'localAttempt' AS local_attempt,
       reserved_usd_micros::text, prepaid_generation::text, payload_work_id, input_basis IS NULL AS legacy,
       result IS NOT NULL AS has_result, ${MAY_SETTLE} AS basis_current FROM effects WHERE ${BY_IDENTITY}`, identity);
+    let reclaim = false;
     if (prior && prior.prepaid_generation === null) {
       if (prior.input_digest !== digest || !samePrice(prior, budget)) {
         throw new EffectIdentityMismatch('Effect identity already used with different input');
@@ -219,7 +229,10 @@ export async function runEffect(
         if (!prior.basis_current) throw new Error('Effect inputs no longer authorized');
         return { kind: 'done', result: json.parse(prior.result) } as const;
       }
-      return {
+      // A dead worker cannot clean up. Only a later attempt of the same activity may replace its local reservation.
+      reclaim = !!localAttempt && prior.basis_current && !prior.has_result && prior.state === 'started'
+        && !!prior.local_attempt && prior.local_attempt.scope === localAttempt.scope && prior.local_attempt.number < localAttempt.number;
+      if (!reclaim) return {
         kind: 'unknown', providerEffectId: prior.provider_effect_id,
         ...(budget && prior.state === 'started' ? { inFlight: true as const } : {}),
       } as const;
@@ -228,16 +241,24 @@ export async function runEffect(
       if (!prior || prior.prepaid_generation !== work!.generation || prior.payload_work_id !== work!.workId || !samePrice(prior, budget)) {
         throw new EffectIdentityMismatch('Effect stage has no matching work reservation');
       }
-    } else if (prior) throw new EffectIdentityMismatch('Effect stage must claim its work reservation');
+    } else if (prior && !reclaim) throw new EffectIdentityMismatch('Effect stage must claim its work reservation');
     else if (budget && stages) await reserveFollowups(tx, identity, work!, budget, stages.followups, true);
     else if (budget) await requireBudget(tx, budget, 1);
     const providerEffectId = newUlid();
-    const inputMetadata = request.status ? { ...effectInputMetadata(input), status: request.status } : effectInputMetadata(input);
+    const metadata = effectInputMetadata(input);
+    const inputMetadata = request.status || localAttempt
+      ? { ...metadata, ...(request.status && { status: request.status }), ...(localAttempt && { localAttempt }) }
+      : metadata;
     return tx.withLearnerWrite(async tick => {
+      if (reclaim) {
+        await tx.query(`DELETE FROM effects WHERE ${BY_IDENTITY} AND state='started' AND provider_effect_id=$6`,
+          [...identity, prior!.provider_effect_id]);
+      }
       if (stages === 'claim') await tx.query(`DELETE FROM effects WHERE ${BY_IDENTITY} AND prepaid_generation IS NOT NULL`, identity);
       await tx.insert('effects', {
         learner_id: learner, owner_kind: ownerKind, owner_id: ownerId, step_key: stepKey, label, input_digest: digest,
-        input: inputMetadata === null ? null : JSON.stringify(inputMetadata), provider_effect_id: providerEffectId,
+        input: inputMetadata === null ? null : JSON.stringify(inputMetadata),
+        provider_effect_id: providerEffectId,
         state: 'started', started_tick: tick, input_basis: basis ? JSON.stringify(basis) : null,
         ...(work && { payload_work_id: work.workId }),
         ...(budget && { reserved_usd_micros: budget.reserveUsdMicros, budget_route: budget.route }),
@@ -247,6 +268,7 @@ export async function runEffect(
   });
   if (reservation.kind !== 'invoke') return reservation;
   let dispatchError: { value: unknown } | undefined;
+  let supersededAtDispatch = false;
   const checkDispatch = async (tx: DbTransaction) => {
     try {
       if (tx.learner !== learner) throw new Error('Effect dispatch learner mismatch');
@@ -255,7 +277,15 @@ export async function runEffect(
       if (!basis) await assertDeletionWatermark(tx, reservation.deletionWatermark);
       const active = await queryOne(tx, `SELECT 1 FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6
         AND provider_effect_id=$7 AND ${MAY_SETTLE}`, [...identity, reservation.tick, reservation.providerEffectId]);
-      if (!active) throw new LifecycleError(409, '原发送凭据已失效。', 'effect_dispatch_stale');
+      if (!active) {
+        if (localAttempt) {
+          const current = await queryOne<{ provider_effect_id: string }>(
+            tx, `SELECT provider_effect_id FROM effects WHERE ${BY_IDENTITY}`, identity,
+          );
+          if (!current || current.provider_effect_id !== reservation.providerEffectId) supersededAtDispatch = true;
+        }
+        throw new LifecycleError(409, '原发送凭据已失效。', 'effect_dispatch_stale');
+      }
     } catch (error) {
       dispatchError = { value: error };
       throw error;
@@ -273,8 +303,17 @@ export async function runEffect(
   try {
     invoked = { value: canonicalizeJson(await invoke(reservation.providerEffectId, checkDispatch)) };
   } catch (error) {
+    // Cancellation may also invalidate authorize(). Release only this attempt, without publishing any result.
+    if (endpoint && request.cancellation?.signal.aborted && request.cancellation.safeToRelease()) {
+      await db.tx({ learner }, tx => tx.withLearnerWrite(() => tx.query(
+        `DELETE FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6 AND provider_effect_id=$7
+          AND result IS NULL AND ${MAY_SETTLE}`, [...identity, reservation.tick, reservation.providerEffectId],
+      )));
+      throw error;
+    }
     if (dispatchError && error === dispatchError.value) {
       if (budget) await db.tx({ learner }, tx => tx.withLearnerWrite(() => settleActualAmount(tx, 0))).catch(() => {});
+      if (supersededAtDispatch) return { kind: 'unknown', providerEffectId: reservation.providerEffectId, superseded: true } as const;
       throw error;
     }
     outcome = { kind: 'unknown', providerEffectId: reservation.providerEffectId };
@@ -309,7 +348,10 @@ export async function runEffect(
     }
     const updated = await tx.query(`UPDATE effects SET state=$6, result=$7, ended_tick=$8, input=input-'status'
       WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$9`, [...identity, outcome.kind, encoded, tick, reservation.tick]);
-    if (updated.rowCount !== 1) throw new Error('Effect reservation no longer active');
+    if (updated.rowCount !== 1) {
+      if (localAttempt) return { kind: 'unknown', providerEffectId: reservation.providerEffectId, superseded: true } as const;
+      throw new Error('Effect reservation no longer active');
+    }
     return outcome;
   }));
 }

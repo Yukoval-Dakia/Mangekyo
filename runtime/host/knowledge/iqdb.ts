@@ -63,7 +63,8 @@ import {
 import { buildCognitionInputsFromSnap, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { foldingInputsFromSnapshots } from '@mangekyo/module-plan/views/archetype-folding-input';
 import {
-  clientRequest, endpointFactId, RequestError, requestError, resolveAuthorizedProvider, rethrowEndpointError, runConfirmedEndpointEffect,
+  authoringTransport, clientRequest, endpointFactId, RequestError, requestError, resolveAuthorizedProvider, rethrowEndpointError,
+  runConfirmedEndpointEffect,
 } from '../core/endpoint-kit.ts';
 import {
   fieldError, loadedDeriver, parseRequest, purpose, requestText, storageRead, studioHost, studioModule, teachingRead, ulidExact,
@@ -746,7 +747,7 @@ export function openIqdb(
         db,
         {
           scope: 'iqdb-author', requestId, facts: prepared.snapshots, maySend: resolution.maySend, purpose, signal,
-          authorize: prepared.authorize,
+          authorize: prepared.authorize, provider: resolution.provider,
           input: {
             mode, ...topicInput, ...authorOptions,
             ...(issuePaper ? { issuePaper } : {}), provider: resolution.provider.model,
@@ -756,7 +757,7 @@ export function openIqdb(
         providerEffectId =>
           authorFn(prepared.context, {
             mode, ...authorOptions,
-            provider: resolution.provider, requestId: providerEffectId, verify: true,
+            provider: resolution.provider, requestId: providerEffectId, verify: true, transport: authoringTransport,
             ...(signal ? { signal } : {}), ...(authoring?.pythonVerifier ? { pythonVerifier: authoring.pythonVerifier } : {}),
           }),
       );
