@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseSkillMarkdown, projectPlaybookToSkill, renderAvailableSkillsCatalog } from '@mangekyo/contracts/skill-spec';
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
 import {
-  AgentBudgets, runAgent, runAgentStep, runStructuredSkill, runSubagent, SkillRegistry, ToolRegistry, UsageAggregator,
+  AgentBudgets, runAgent, runStructuredSkill, runSubagent, SkillRegistry, ToolRegistry, UsageAggregator,
   type AgentHarnessHooks, type AgentSpec, type EffectLedgerPort, type StructuredSkillSpec,
 } from './index.ts';
 
@@ -13,8 +13,8 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     expect(AgentBudgets).toEqual({
       default: { maxRounds: 20, toolCallBudget: 12, stride: 16 },
       singleShot: { maxRounds: 2, toolCallBudget: 1 },
-      companionBrief: { maxRounds: 7, toolCallBudget: 6, stride: 8 },
-      companionFull: { maxRounds: 13, toolCallBudget: 12, stride: 16 },
+      brief: { maxRounds: 7, toolCallBudget: 6, stride: 8 },
+      full: { maxRounds: 13, toolCallBudget: 12, stride: 16 },
     });
   });
 
@@ -270,7 +270,7 @@ metadata:
     expect(seenAssistantWire.at(-1)?.reasoning_content).toBeUndefined();
   });
 
-  it('persists committed compaction checkpoints without prefix churn and restores archived handles across single_step', async () => {
+  it('persists committed compaction checkpoints without prefix churn and restores archived handles across rounds', async () => {
     const compactor = vi.fn(async () => '- 目标：核查 01M7WXCJFCDRQA3J4WW4HKBB2W\n- 下一步：给出结论');
     const onCompaction = vi.fn();
     const seenPrefixes: string[] = [];
@@ -325,19 +325,9 @@ metadata:
       return { model: provider.model, content: '跨步读取成功。' };
     };
 
-    const s0 = await runAgentStep(null, spec, null, { provider: tightProvider, stepMode: 'single_step', transport });
-    expect(s0.kind).toBe('continue');
-    if (s0.kind !== 'continue') throw new Error('expected continue');
-    const serialized0 = JSON.parse(JSON.stringify(s0.state));
-    const s1 = await runAgentStep(serialized0, spec, null, { provider: tightProvider, stepMode: 'single_step', transport });
-    expect(s1.kind).toBe('continue');
-    if (s1.kind !== 'continue') throw new Error('expected continue');
-    const serialized1 = JSON.parse(JSON.stringify(s1.state));
-    const s2 = await runAgentStep(serialized1, spec, null, { provider: tightProvider, stepMode: 'single_step', transport });
-    expect(s2.kind).toBe('done');
-    if (s2.kind !== 'done') throw new Error('expected done');
-
-    expect(s2.result.output).toBe('跨步读取成功。');
+    const result = await runAgent(spec, null, { provider: tightProvider, transport });
+    expect(result.output).toBe('跨步读取成功。');
+    expect(result.state.archivedResults?.[handle]?.value).toContain('PAYLOAD_START_');
     expect(compactor).toHaveBeenCalledTimes(1);
     expect(onCompaction).toHaveBeenCalledTimes(1);
     // Prefix (system + committed checkpoint summary) stays byte-for-byte identical across steps 0, 1, 2!

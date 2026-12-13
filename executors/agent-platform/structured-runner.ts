@@ -43,9 +43,9 @@ export type StructuredRunResult<TOutput> = {
 function defaultRepairPrompt(rawText: string, reason: string): string {
   const snippet = safeSlice(rawText, 12_000);
   return [
-    `上一次输出未能通过 JSON 校验（原因：${reason}）。`,
-    '请仅返回一个完整、语法完全合法的 JSON 对象（不要输出 Markdown 围栏或多余说明）。',
-    snippet.trim() ? `上次输出供修复参考：\n${snippet}` : '上次输出为空，请直接重新生成完整 JSON。',
+    `Previous JSON failed validation (${reason}).`,
+    'Return one valid, complete JSON object without Markdown fences or commentary.',
+    snippet.trim() ? `Previous output:\n${snippet}` : 'The previous output was empty. Generate a complete JSON object.',
   ].join('\n\n');
 }
 
@@ -149,12 +149,12 @@ export async function runStructuredSkill<TInput, TOutput>(
   }
   if (!attempt.text.trim()) {
     if (!attempt.truncated) throw new EmptyStructuredResponseError(skill.id);
-    throw new AgentError('model_failed', `模型（${skill.id}）返回了空响应。`);
+    throw new AgentError('model_failed', `Empty model response for ${skill.id}.`);
   }
 
   const tryExtractAndParse = (text: string): TOutput => {
     const obj = skill.extractObject?.(text, input) ?? extractJsonObject(text);
-    if (!obj) throw new AgentError('model_failed', `模型（${skill.id}）输出不是合法 JSON 对象。`);
+    if (!obj) throw new AgentError('model_failed', `Invalid JSON object for ${skill.id}.`);
     return skill.parse(obj, text, input);
   };
   const trySalvage = (primaryText: string, fallbackText?: string): StructuredRunResult<TOutput> | null => {
@@ -189,7 +189,7 @@ export async function runStructuredSkill<TInput, TOutput>(
   } catch (parseErr) {
     if (attempt.truncated) return orSalvage(parseErr, attempt.text);
     if (autoRepairRounds <= 0) throw parseErr;
-    const reason = parseErr instanceof Error ? parseErr.message : 'JSON 校验失败';
+    const reason = parseErr instanceof Error ? parseErr.message : 'Invalid JSON';
     const repairMsg = skill.repairPrompt ? skill.repairPrompt(attempt.text, reason, input) : defaultRepairPrompt(attempt.text, reason);
     const repaired = await invokeOnce(
       [...initialMessages, { role: 'assistant', content: safeSlice(attempt.text, 12_000) }, { role: 'user', content: repairMsg }],

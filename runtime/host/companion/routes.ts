@@ -123,6 +123,9 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     post('/api/sessions/:ulid/recall/display', (input, [id], req) => recall.display(id!, input, req.headers));
     postOne('/api/sessions/:ulid/recall/submit', (id, input) => recall.submit(id, input));
     get('/api/sessions/:ulid', ([id], url) => getSession(db, id!, recall.project, knownMountIds(url.searchParams)));
+    postOne('/api/sessions/:ulid/abandon', async (id, input) => ({
+      abandoned: typeof input.turnId === 'string' && ulidExact.test(input.turnId) && await studio.abandonInteraction(id, input.turnId),
+    }));
     postOne('/api/sessions/:ulid/answers', async (id, i) => {
       const intent = requestedOriginalAnswer(i.answer);
       if (intent) {

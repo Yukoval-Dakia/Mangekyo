@@ -7,7 +7,8 @@ import {
 } from '@mangekyo/contracts/agent-harness';
 import { createToolError } from '@mangekyo/contracts/tool-error';
 import {
-  checkProviderOutcome, inferModelCapabilities, invokeWatchedCompletion, LlmTransportError, profileFor, providerEndpoint, providerIdentifier,
+  classifyFatalProviderError, checkProviderOutcome, inferModelCapabilities, invokeWatchedCompletion, LlmTransportError,
+  profileFor, providerEndpoint, providerIdentifier,
   providerProtocol, sanitizeProtocolMarkup, verifyTeachingModel,
   type ChatContentPart, type Completion, type CompletionTransport, type FunctionCall, type ProviderHooks,
   type ProviderTurn, type TeachingProvider,
@@ -20,10 +21,14 @@ import {
 } from './sanitize-kit.ts';
 import type { SkillRegistry } from './skill-registry.ts';
 import {
-  callDiscoveredToolName, createRecoveryGuard, createToolResultArchive, executeToolBatch, invokeDiscoveredTool,
+  callDiscoveredToolName, createRecoveryGuard, createToolResultArchive, executeToolBatch,
   ToolRegistry, validateToolSpecArgs,
-  type EffectLedgerPort, type ToolContext, type ToolExecutionOutput, type ToolImage,
+  type EffectLedgerPort, type ToolContext, type ToolExecutionOutput, type ToolImage, type ToolSuspension,
 } from './tool-registry.ts';
+
+import {
+  SuspendCall, suspensionLimit, type AgentCheckpoint, type AgentOutcome, type PendingTurn, type Resume, type SuspendableOptions,
+} from './suspension.ts';
 
 export type { EffectLedgerPort, EffectLedgerRequest } from './tool-registry.ts';
 export type { SteeringAdapter, SteeringChannel, SteeringEntry, SteeringKind, StreamEventSink } from '@mangekyo/contracts/agent-harness';
@@ -128,8 +133,8 @@ export type AgentTurnState = {
 export const AgentBudgets = {
   default: { maxRounds: 20, toolCallBudget: 12, stride: 16 },
   singleShot: { maxRounds: 2, toolCallBudget: 1 },
-  companionBrief: { maxRounds: 7, toolCallBudget: 6, stride: 8 },
-  companionFull: { maxRounds: 13, toolCallBudget: 12, stride: 16 },
+  brief: { maxRounds: 7, toolCallBudget: 6, stride: 8 },
+  full: { maxRounds: 13, toolCallBudget: 12, stride: 16 },
 } as const;
 
 export type AgentSpec<TInput, TOutput> = {
@@ -157,7 +162,7 @@ export type AgentSpec<TInput, TOutput> = {
 
 export type AgentRunOptions = {
   readonly provider: TeachingProvider; readonly turnId?: string; readonly requestId?: string;
-  readonly stepMode?: 'full' | 'single_step'; readonly steering?: SteeringChannel;
+  readonly steering?: SteeringChannel;
   readonly steeringRegistry?: TurnSteeringRegistry; readonly effectLedger?: EffectLedgerPort;
   readonly effectMetadata?: Record<string, unknown>; readonly requireDispatch?: boolean | 'each-request';
   readonly legacyReadOrder?: boolean; readonly turnTimeoutMs?: number; readonly transport?: CompletionTransport;
@@ -167,13 +172,10 @@ export type AgentRunOptions = {
   readonly doomLoop?: DoomLoopConfig | false; readonly compactor?: ContextCompactor; readonly hooks?: AgentHarnessHooks;
   readonly thinkingConfig?: { readonly maxTotalChars?: number; readonly flushChars?: number; readonly flushIntervalMs?: number };
   readonly sink?: StreamEventSink; readonly onCheckpoint?: (state: AgentTurnState) => void | Promise<void>;
-  readonly now?: () => number; readonly resumeState?: AgentTurnState;
+  readonly now?: () => number;
 };
 
 export type AgentRunResult<TOutput> = { readonly output: TOutput; readonly state: AgentTurnState; readonly usage: AgentUsage };
-export type AgentStepResult<TOutput> =
-  | { readonly kind: 'continue'; readonly state: AgentTurnState }
-  | { readonly kind: 'done'; readonly result: AgentRunResult<TOutput> };
 
 export class ThinkingFlusher {
   private buffer = '';
@@ -238,7 +240,7 @@ function wireMessagesFor(
       out.push(rest);
       if (image) {
         pendingImages.push(
-          { type: 'text', text: `工具 ${msg.tool_call_id} 返回的图像结果` },
+          { type: 'text', text: `Image from tool ${msg.tool_call_id}` },
           { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } },
         );
       }
@@ -256,7 +258,7 @@ function parseToolOutcomeMeta(content: string, explicitError?: boolean): { reado
   if (content.trim().startsWith('{')) {
     try {
       const parsed: unknown = JSON.parse(content);
-      if (isRecord(parsed) && (parsed.ok === false || parsed.state === 'rejected' || typeof parsed.error === 'string')) {
+      if (isRecord(parsed) && (parsed.ok === false || typeof parsed.error === 'string')) {
         return { status: 'error', errorCode: typeof parsed.code === 'string' ? parsed.code : typeof parsed.error === 'string' ? parsed.error : 'tool_error' };
       }
     } catch { /* plain text output */ }
@@ -284,20 +286,20 @@ const cloneState = (state: AgentTurnState): AgentTurnState => ({
   }),
 });
 
-export async function runAgentStep<TInput, TOutput>(
-  stateInput: AgentTurnState | null, spec: AgentSpec<TInput, TOutput>, input: TInput, options: AgentRunOptions,
-): Promise<AgentStepResult<TOutput>> {
+async function runLoop<TInput, TOutput>(
+  spec: AgentSpec<TInput, TOutput>, input: TInput, options: AgentRunOptions | SuspendableOptions, resume?: Resume,
+): Promise<AgentOutcome<TOutput>> {
+  const store = 'checkpointStore' in options ? options.checkpointStore : undefined;
+  const pending = resume?.pending;
+  const remaining = pending?.remaining ?? suspensionLimit(options);
+  const stateInput = pending?.state;
   const now = options.now ?? (() => Date.now());
   const profile = profileFor(options.provider), protocol = providerProtocol(options.provider), endpoint = providerEndpoint(options.provider);
   const capabilities = options.provider.capabilities ?? inferModelCapabilities(profile.model);
   const turnId = stateInput?.turnId ?? options.turnId ?? `${spec.id}-${randomUUID()}`;
   const baseRequestId = normalizeRequestId(options.requestId ?? turnId, spec.id);
 
-  const registry = options.steeringRegistry ?? globalTurnSteeringRegistry;
-  const ownsRegistration = !options.steering && !registry.hasTurn(turnId);
-  const steering = options.steering ?? registry.registerTurn(turnId);
-  let completedTurn = false;
-
+  const identity = { agentId: spec.id, turnId };
   const roundActivatedSkills: string[] = [];
   let toolRegistry = spec.tools ? await spec.tools(input) : undefined;
   const skillRegistry = typeof spec.skills === 'function' ? await spec.skills(input) : spec.skills;
@@ -306,7 +308,7 @@ export async function runAgentStep<TInput, TOutput>(
     for (const tool of skillRegistry.createTools({
       onSkillActivated: name => { if (!roundActivatedSkills.includes(name)) roundActivatedSkills.push(name); },
     })) {
-      if (!toolRegistry.has(tool.name)) toolRegistry.register(tool);
+      toolRegistry.register(tool);
     }
   }
 
@@ -321,7 +323,7 @@ export async function runAgentStep<TInput, TOutput>(
   const hookList = [spec.hooks, options.hooks].filter((h): h is AgentHarnessHooks => Boolean(h));
 
   const state: AgentTurnState = stateInput
-    ? cloneState(stateInput)
+    ? cloneState({ ...stateInput, startedAtMs: stateInput.startedAtMs + Math.max(0, now() - pending!.suspendedAt) })
     : {
         turnId, round: 0, messages: await spec.buildInitialMessages(input), trace: [],
         toolCallCount: 0, nudges: 0, midFlowRetries: 0, continuations: 0,
@@ -335,7 +337,7 @@ export async function runAgentStep<TInput, TOutput>(
   state.continuations ??= 0;
 
   const archive = createToolResultArchive(state.archivedResults);
-  const recovery = options.useRecoveryGuard === false ? null : createRecoveryGuard(toolRegistry);
+  const recovery = options.useRecoveryGuard === false ? null : createRecoveryGuard(toolRegistry, pending?.recovery);
   const usage = new UsageAggregator(profile.model, state.startedAtMs);
   if (stateInput) usage.addRaw(state);
   const syncUsageToState = () => {
@@ -356,6 +358,10 @@ export async function runAgentStep<TInput, TOutput>(
     );
     return JSON.parse(raw);
   };
+
+  const registry = options.steeringRegistry ?? globalTurnSteeringRegistry;
+  const ownsRegistration = !options.steering && !registry.hasTurn(turnId);
+  const steering = options.steering ?? registry.registerTurn(turnId);
 
   const pollSteerWithLedger = async (roundBase: number, round: number, toolCount: number, includeFollowUp = false) => {
     const parsed = await runLedgerJson(
@@ -379,14 +385,16 @@ export async function runAgentStep<TInput, TOutput>(
     return Array.isArray(parsed) ? (parsed as SteeringEntry[]) : [];
   };
   const runJournaledTool = async (
-    name: string, args: unknown, round: number, stepIndex: number, journaled: boolean, run: () => Promise<ToolExecutionOutput>,
-  ): Promise<ToolExecutionOutput> => {
+    name: string, args: unknown, round: number, stepIndex: number, journaled: boolean,
+    run: () => Promise<ToolExecutionOutput | ToolSuspension>,
+  ): Promise<ToolExecutionOutput | ToolSuspension> => {
     if (!options.effectLedger || !journaled) return run();
     const raw = await options.effectLedger.runEffect(
       { index: stepIndex, provider: `tool:${name}`, model: profile.model, requestDigest: sha256Hex(JSON.stringify({ name, args, round })) },
       async () => JSON.stringify(await run()),
     );
     const parsed: unknown = JSON.parse(raw);
+    if (isRecord(parsed) && parsed.kind === 'suspended' && isRecord(parsed.interaction)) return parsed as ToolSuspension;
     return isRecord(parsed) && typeof parsed.content === 'string' ? (parsed as ToolExecutionOutput) : { content: raw };
   };
 
@@ -421,7 +429,7 @@ export async function runAgentStep<TInput, TOutput>(
     });
 
     const executeInvoke = async (clientRequestId: string, dispatch?: <T>(send: () => Promise<T>) => Promise<T>): Promise<string> => {
-      if (options.requireDispatch && !dispatch) throw new AgentError('model_unavailable', '学习资料需要宿主复验后才能发送。');
+      if (options.requireDispatch && !dispatch) throw new AgentError('model_unavailable', 'Host dispatch authorization required.');
       const dispatchEachRequest = options.requireDispatch === 'each-request' && !options.transport;
       let emittedDelta = '', lastProgressText = '', lastProgressAt = 0, sawTools = false;
       let roundReportedModel: string | undefined;
@@ -451,7 +459,9 @@ export async function runAgentStep<TInput, TOutput>(
             await options.sink?.onProgress?.({ phase: 'reading' });
           }
           if (info?.id && info?.name) {
-            await options.sink?.onToolStart?.({ id: `${state.round}:${info.id}`, name: info.name, label: toolRegistry?.get(info.name)?.label ?? `调用工具 · ${info.name}` });
+            await options.sink?.onToolStart?.({
+              id: `${state.round}:${info.id}`, name: info.name, label: toolRegistry?.get(info.name)?.label ?? `Tool · ${info.name}`,
+            });
           }
         },
         ...(options.sink?.onToolCallDelta ? {
@@ -484,11 +494,11 @@ export async function runAgentStep<TInput, TOutput>(
         let turnSignal = options.signal;
         if (options.turnTimeoutMs !== undefined) {
           const remaining = state.startedAtMs + options.turnTimeoutMs - now();
-          if (remaining <= 0) throw new AgentError('timeout', '本轮教学用时已达上限。');
+          if (remaining <= 0) throw new AgentError('timeout', 'Agent turn timed out.');
           const deadline = AbortSignal.timeout(remaining);
           turnSignal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
         }
-        return invokeWatchedCompletion(endpoint, body, options.provider, clientRequestId, hooks, options.transport, turnSignal, '智能体模型');
+        return invokeWatchedCompletion(endpoint, body, options.provider, clientRequestId, hooks, options.transport, turnSignal, 'Model');
       };
       const rawResult = options.requireDispatch && dispatch && !dispatchEachRequest ? await dispatch(send) : await send();
       await thinkingFlusher.flush();
@@ -581,22 +591,25 @@ export async function runAgentStep<TInput, TOutput>(
     if (check.disableTools) closeTools('doom_loop', true);
     return check;
   };
-  const finishTurn = async (): Promise<AgentStepResult<TOutput>> => {
-    completedTurn = true;
+  const finishTurn = async (): Promise<AgentOutcome<TOutput>> => {
     const finalState = cloneState(state);
-    return { kind: 'done', result: { output: await spec.finalize(finalState, input), state: finalState, usage: usage.finish(now()) } };
+    const output = await spec.finalize(finalState, input);
+    const result: AgentRunResult<TOutput> = { output, state: finalState, usage: usage.finish(now()) };
+    await store?.finish(identity, result);
+    return { kind: 'done', result };
   };
 
   try {
     while (state.round < maxRounds + Math.min(1, state.protocolLeakRetries ?? 0)) {
-      if (options.signal?.aborted) throw new AgentError('aborted', '智能体运行已取消。');
+      if (options.signal?.aborted) throw new AgentError('aborted', 'Agent run cancelled.');
       const round = state.round;
+      const replay = pending?.state.round === round ? resume : undefined;
       roundActivatedSkills.length = 0;
+      if (replay) roundActivatedSkills.push(...replay.pending.roundSkills);
       let roundBase = state.effectBase ?? round * stride;
-      const stepOrContinue = (toolCount: number): AgentStepResult<TOutput> | null => {
+      const advance = (toolCount: number) => {
         state.round += 1;
         state.effectBase = roundBase + Math.max(stride, toolCount + 2);
-        return options.stepMode === 'single_step' ? { kind: 'continue', state: cloneState(state) } : null;
       };
       const activeSet = new Set(state.activeDiscoveredTools);
       const definitions = state.toolsEnabled && toolRegistry ? toolRegistry.definitions(activeSet) : [];
@@ -607,11 +620,14 @@ export async function runAgentStep<TInput, TOutput>(
 
       let turn: Awaited<ReturnType<typeof invokeModelRound>>;
       try {
-        turn = await invokeModelRound(roundBase, allowTools, definitions, round === 0 ? 'init' : `step-${round}`);
+        turn = replay ? replay.pending.turn as typeof turn
+          : await invokeModelRound(roundBase, allowTools, definitions, round === 0 ? 'init' : `step-${round}`);
       } catch (rawError) {
         const err = mapTransportErrorToAgentError(rawError);
         const httpStatus = typeof (rawError as { httpStatus?: unknown })?.httpStatus === 'number'
           ? (rawError as { httpStatus: number }).httpStatus : undefined;
+        const detail = isRecord(rawError) ? [rawError.code, rawError.type, err.message].join(' ') : err.message;
+        if (classifyFatalProviderError(httpStatus, detail)) throw err;
         if (round === 0 && allowTools && spec.fallbackToJsonOnTool400 !== false &&
             err.code === 'model_unavailable' && (httpStatus === 400 || /HTTP 400\b/.test(err.message))) {
           state.toolsEnabled = false;
@@ -623,50 +639,62 @@ export async function runAgentStep<TInput, TOutput>(
           turn = await invokeModelRound(roundBase, false, [], 'init-notools');
         } else if (state.usedTools && state.midFlowRetries < maxMidFlowRetries && !options.signal?.aborted &&
             (err.code === 'model_failed' || err.code === 'timeout' ||
-             (err.code === 'model_unavailable' && !/HTTP 40[01234]\b|余额|额度|权限|鉴权|密钥|无效|未配置/.test(err.message)))) {
+             (err.code === 'model_unavailable' && !/HTTP 40[01234]\b/.test(err.message) && ![400, 404].includes(httpStatus ?? 0)))) {
           state.midFlowRetries += 1;
-          state.messages.push({ role: 'user', content: '上一轮响应未能完整传回，已保存的工具进展保留有效。请继续完成剩余步骤。' });
-          const next = stepOrContinue(0);
-          if (next) return next;
+          state.messages.push({ role: 'user', content: 'Response interrupted. Continue from the saved tool results.' });
+          advance(0);
           continue;
         } else throw err;
       }
 
-      const prevPartial = state.lastTruncated && (state.continuations ?? 0) > 0 ? state.lastText : '';
-      state.lastText = prevPartial && turn.content ? `${prevPartial}${turn.content}` : turn.content || prevPartial;
-      state.lastTruncated = turn.truncated;
-
+      if (!replay) {
+        const prevPartial = state.lastTruncated && (state.continuations ?? 0) > 0 ? state.lastText : '';
+        state.lastText = prevPartial && turn.content ? `${prevPartial}${turn.content}` : turn.content || prevPartial;
+        state.lastTruncated = turn.truncated;
+      }
       if (turn.toolCalls.length > 0) {
-        if (!allowTools || !toolRegistry) throw new AgentError('budget_exceeded', '本轮工具调用次数超过预算上限。');
-        const remainingBudget = Math.max(0, toolCallBudget - state.toolCallCount);
+        if ((!allowTools && !replay) || !toolRegistry) throw new AgentError('budget_exceeded', 'Tool budget exceeded.');
+        const remainingBudget = replay?.pending.remainingBudget ?? Math.max(0, toolCallBudget - state.toolCallCount);
         if (spec.strictToolBudget && turn.toolCalls.length > remainingBudget) {
-          throw new AgentError('budget_exceeded', '本轮工具调用次数超过预算上限。');
+          throw new AgentError('budget_exceeded', 'Tool budget exceeded.');
         }
-        state.usedTools = true;
-        state.toolCallCount += Math.min(turn.toolCalls.length, remainingBudget);
-        if (turn.toolCalls.length >= remainingBudget) closeTools('budget');
+        if (!replay) {
+          state.usedTools = true;
+          state.toolCallCount += Math.min(turn.toolCalls.length, remainingBudget);
+          if (turn.toolCalls.length >= remainingBudget) closeTools('budget');
 
-        state.messages.push({
-          role: 'assistant', content: turn.content || null, tool_calls: turn.toolCalls,
-          ...(turn.providerTurn ? { providerTurn: turn.providerTurn } : {}),
-          ...(turn.reasoningContent ? { reasoningContent: turn.reasoningContent } : {}),
-        });
-        await options.sink?.onProgress?.({ phase: 'checking' });
+          state.messages.push({
+            role: 'assistant', content: turn.content || null, tool_calls: turn.toolCalls,
+            ...(turn.providerTurn ? { providerTurn: turn.providerTurn } : {}),
+            ...(turn.reasoningContent ? { reasoningContent: turn.reasoningContent } : {}),
+          });
+          await options.sink?.onProgress?.({ phase: 'checking' });
+        }
 
         const calls = turn.toolCalls.map((call, idx) => {
           let args: unknown;
           try { args = JSON.parse(call.function.arguments); } catch { /* reported as invalid_args */ }
-          return { call, parsedArgs: isRecord(args) ? args : null, overBudget: idx >= remainingBudget };
+          const proxy = call.function.name === callDiscoveredToolName;
+          const target = proxy && isRecord(args) && typeof args.tool === 'string' ? args.tool : '';
+          const resolved = proxy && toolRegistry.has(callDiscoveredToolName) && toolRegistry.get(target)?.discoverable;
+          const raw = resolved && isRecord(args) ? (args.arguments === undefined ? {} : args.arguments) : args;
+          return {
+            call, name: resolved ? target : call.function.name, parsedArgs: isRecord(raw) ? raw : null,
+            overBudget: idx >= remainingBudget, position: idx,
+          };
         });
-        const roundToolTelemetry: ToolCallTelemetry[] = [];
+        const roundToolTelemetry: ToolCallTelemetry[] = replay?.pending.telemetry ?? [];
+        let priorRecovery = recovery?.snapshot();
 
         const runOneCall = async (
-          { call, parsedArgs, overBudget }: (typeof calls)[number], position: number, priorRead?: Promise<unknown>,
+          { call, name, parsedArgs, overBudget, position }: (typeof calls)[number], _index: number, priorRead?: Promise<unknown>,
         ): Promise<ToolExecutionOutput & { summary: string }> => {
-          const name = call.function.name, toolSpec = toolRegistry.get(name);
-          const label = toolSpec?.label ?? `调用工具 · ${name}`, argSummary = parsedArgs && toolSpec?.summarizeArgs?.(parsedArgs);
+          const toolSpec = toolRegistry.get(name);
+          const resumed = replay && replay.pending.position === position;
+          if (store) priorRecovery = recovery?.snapshot();
+          const label = toolSpec?.label ?? `Tool · ${name}`, argSummary = parsedArgs && toolSpec?.summarizeArgs?.(parsedArgs);
           const stepId = `${round}:${call.id}`, startedAt = now();
-          await options.sink?.onToolStart?.({ id: stepId, name, label, ...(argSummary ? { summary: argSummary } : {}) });
+          if (!resumed) await options.sink?.onToolStart?.({ id: stepId, name, label, ...(argSummary ? { summary: argSummary } : {}) });
 
           const makeCtx = (stepIndex: number): ToolContext => ({
             round, step: stepIndex, callId: call.id, priorRead: priorRead ?? Promise.resolve(), archive,
@@ -677,20 +705,21 @@ export async function runAgentStep<TInput, TOutput>(
 
           let preTripped = false;
           const execInner = async (): Promise<ToolExecutionOutput & { summary: string }> => {
-            if (overBudget) return toolFail('limit_exceeded', '本轮工具预算已达上限，请直接基于已有结果完成答复。', '工具预算已满');
-            if (!parsedArgs) return toolFail('invalid_args', '工具参数必须是合法的 JSON 对象。', '工具参数无效', { field: 'arguments' });
+            if (overBudget) return toolFail('limit_exceeded', 'Use existing results.', 'Tool budget exhausted');
+            if (!parsedArgs) return toolFail('invalid_args', 'Expected JSON object.', 'Invalid args', { field: 'arguments' });
+            if (resumed) return { ...replay.result, summary: replay.result.summary ?? label };
             for (const h of hookList) {
               const decision = await h.beforeToolCall?.({ round, name, args: parsedArgs, state });
-              if (decision?.block) return toolFail('access_revoked', decision.reason, `钩子拦截 · ${name}`);
+              if (decision?.block) return toolFail('access_revoked', decision.reason, `Blocked · ${name}`);
             }
             if (doomLoopCfg !== false && state.doomLoop) {
               const preLoop = handleLoopCheck(checkAndRecordDoomLoop(state.doomLoop, round, name, parsedArgs, 'pending', doomLoopCfg));
               preTripped = preLoop.tripped;
-              if (preTripped) return toolFail('limit_exceeded', preLoop.reason ?? '触发防死循环熔断。', `死循环熔断 · ${name}`);
+              if (preTripped) return toolFail('limit_exceeded', preLoop.reason ?? 'Loop detected.', `Loop · ${name}`);
             }
             if (!toolSpec || (toolSpec.discoverable && !state.activeDiscoveredTools.includes(name))) {
-              const msg = toolSpec?.discoverable ? `工具 ${name} 须经 call_discovered_tool 代理调用（先由 find_tools 授权）。` : `当前回合未开放工具 ${name}。`;
-              return toolFail('tool_unavailable', msg, `工具不可用 · ${name}`, { next: { tool: 'find_tools', args: { query: name } } });
+              const msg = toolSpec?.discoverable ? `Authorize ${name} with find_tools.` : `Unknown tool ${name}.`;
+              return toolFail('tool_unavailable', msg, `Unavailable · ${name}`, { next: { tool: 'find_tools', args: { query: name } } });
             }
             if (name === 'find_tools') {
               const found = await toolRegistry.findTools(parsedArgs.query);
@@ -701,22 +730,11 @@ export async function runAgentStep<TInput, TOutput>(
             }
             const stepIndex = roundBase + position + 1;
             if (name === callDiscoveredToolName) {
-              const targetName = typeof parsedArgs.tool === 'string' ? parsedArgs.tool : '', targetArgs = parsedArgs.arguments;
-              const targetSpec = targetName ? toolRegistry.get(targetName) : undefined;
-              if (targetSpec?.discoverable && !state.activeDiscoveredTools.includes(targetName)) {
-                return toolFail('tool_unavailable', `工具 ${targetName} 尚未在本轮通过 find_tools 授权。`, `工具未授权 · ${targetName}`, {
-                  next: { tool: 'find_tools', args: { query: targetName } },
-                });
-              }
-              const out = await runJournaledTool(
-                targetName, targetArgs, round, stepIndex, Boolean(targetSpec && targetSpec.journaled !== false),
-                () => invokeDiscoveredTool(toolRegistry, parsedArgs.tool, targetArgs, makeCtx(stepIndex)),
-              );
-              return { ...out, summary: out.summary ?? (isRecord(targetArgs) ? targetSpec?.summarizeResult?.(targetArgs, out.content) : undefined) ?? `${targetSpec?.label ?? label} · ${safeSlice(out.content, 120)}` };
+              return toolFail('invalid_args', 'Expected a discoverable tool name', 'Invalid tool', { field: 'tool' });
             }
-            if (options.validateToolArgs !== false) {
+            if (call.function.name === callDiscoveredToolName || options.validateToolArgs !== false) {
               const schemaErr = validateToolSpecArgs(toolSpec, parsedArgs);
-              if (schemaErr) return { ...schemaErr, summary: `参数校验失败 · ${name}` };
+              if (schemaErr) return { ...schemaErr, summary: `Invalid arguments · ${name}` };
             }
             const out = await runJournaledTool(
               name, parsedArgs, round, stepIndex, name !== 'open_tool_result' && toolSpec.journaled !== false,
@@ -725,7 +743,13 @@ export async function runAgentStep<TInput, TOutput>(
                 return typeof rawOut === 'string' ? { content: rawOut } : rawOut;
               },
             );
-            return { ...out, summary: out.summary ?? toolSpec.summarizeResult?.(parsedArgs, out.content) ?? `${label} · ${safeSlice(out.content, 120)}` };
+            if ('kind' in out) {
+              if (store && remaining > 0) throw new SuspendCall(out, position);
+              return toolFail('limit_exceeded', 'Suspension unavailable. Continue without user input.', 'Suspension limit');
+            }
+            const summary = out.summary ?? toolSpec.summarizeResult?.(parsedArgs, out.content)
+              ?? `${label} · ${safeSlice(out.content, 120)}`;
+            return { ...out, summary };
           };
 
           const emitEnd = async (out: ToolExecutionOutput & { summary: string }) => {
@@ -745,44 +769,59 @@ export async function runAgentStep<TInput, TOutput>(
           };
 
           try {
-            const result = !parsedArgs || overBudget || name === 'find_tools' || !recovery
+            const authorized = toolSpec && (!toolSpec.discoverable || state.activeDiscoveredTools.includes(name));
+            const result = !parsedArgs || overBudget || name === 'find_tools' || !authorized || !recovery
               ? await execInner() : await recovery.run(name, parsedArgs, execInner);
             return await emitEnd(result);
           } catch (error) {
+            if (error instanceof SuspendCall) throw error;
             if (isFatalToolError(error, options.signal)) {
               await options.sink?.onToolEnd?.({ id: stepId, name, label, status: 'error', durationMs: Math.max(0, now() - startedAt), ...(argSummary ? { summary: argSummary } : {}) });
               throw error;
             }
-            const errMsg = error instanceof Error ? safeSlice(error.message, 300) : '工具执行发生异常。';
+            const errMsg = error instanceof Error ? safeSlice(error.message, 300) : 'Tool failed.';
             return await emitEnd({
-              content: JSON.stringify({ ok: false, code: 'tool_error', message: `工具 ${name} 执行异常：${errMsg}` }),
-              summary: `工具异常 · ${name}`, isError: true,
+              content: JSON.stringify({ ok: false, code: 'tool_error', message: `${name} failed: ${errMsg}` }),
+              summary: `Error · ${name}`, isError: true,
             });
           }
         };
 
-        await executeToolBatch(calls, {
-          readLimit: 4,
-          ...(options.legacyReadOrder ? { legacyReadOrder: true } : {}),
-          access: ({ call, parsedArgs, overBudget }) => {
-            const name = call.function.name;
-            if (overBudget || !parsedArgs || name === 'find_tools' || name === 'open_tool_result') return 'read';
-            if (name === callDiscoveredToolName) {
-              const target = typeof parsedArgs.tool === 'string' ? parsedArgs.tool : '';
-              return target && isRecord(parsedArgs.arguments) ? toolRegistry.accessFor(target, parsedArgs.arguments) : 'serial';
-            }
-            return toolRegistry.accessFor(name, parsedArgs);
-          },
-          execute: runOneCall,
-          append({ call }, result) {
-            state.trace.push(result.summary);
-            const isErr = parseToolOutcomeMeta(result.content, result.isError).status === 'error';
-            state.messages.push({
-              role: 'tool', tool_call_id: call.id, name: call.function.name, content: result.content,
-              ...(result.image ? { image: result.image } : {}), ...(isErr ? { is_error: true } : {}),
-            });
-          },
-        });
+        const offset = replay?.pending.position ?? 0;
+        if (replay && calls[offset]?.call.id !== replay.pending.tool_call_id) throw new Error('Invalid pending tool call');
+        try {
+          await executeToolBatch(calls.slice(offset), {
+            readLimit: 4,
+            ...(options.legacyReadOrder ? { legacyReadOrder: true } : {}),
+            access: ({ name, parsedArgs, overBudget }) => {
+              // No later write may pass an interaction, including within a parallel provider batch.
+              if (store) return 'serial';
+              if (overBudget || !parsedArgs || name === 'find_tools' || name === 'open_tool_result') return 'read';
+              return toolRegistry.accessFor(name, parsedArgs);
+            },
+            execute: runOneCall,
+            append({ call }, result) {
+              state.trace.push(result.summary);
+              const isErr = parseToolOutcomeMeta(result.content, result.isError).status === 'error';
+              state.messages.push({
+                role: 'tool', tool_call_id: call.id, name: call.function.name, content: result.content,
+                ...(result.image ? { image: result.image } : {}), ...(isErr ? { is_error: true } : {}),
+              });
+            },
+          });
+        } catch (error) {
+          if (!(error instanceof SuspendCall) || !store) throw error;
+          const checkpoint = { ...identity, sessionId: store.sessionId, id: randomUUID() };
+          const { request, position } = error;
+          state.archivedResults = archive.snapshot();
+          state.activatedSkills = [...new Set([...state.activatedSkills!, ...roundActivatedSkills])];
+          await store.save(checkpoint, {
+            state, position, turn, remainingBudget, remaining: remaining - 1, suspendedAt: now(),
+            tool_call_id: calls[position]!.call.id, roundSkills: roundActivatedSkills, telemetry: roundToolTelemetry,
+            ...(priorRecovery ? { recovery: priorRecovery } : {}), request,
+          } satisfies PendingTurn);
+          return { kind: 'suspended', checkpoint, interaction: request.interaction };
+        }
 
         state.archivedResults = archive.snapshot();
         for (const sk of roundActivatedSkills) {
@@ -793,8 +832,7 @@ export async function runAgentStep<TInput, TOutput>(
         for (const steer of polled.steers) state.messages.push({ role: 'user', content: steer.text });
         await options.onCheckpoint?.(cloneState(state));
         if (spec.isComplete?.(state, input)) return await finishTurn();
-        const next = stepOrContinue(turn.toolCalls.length);
-        if (next) return next;
+        advance(turn.toolCalls.length);
         continue;
       }
 
@@ -802,16 +840,16 @@ export async function runAgentStep<TInput, TOutput>(
       let nextTurn: { texts: readonly string[]; assistant?: string } | null = null;
       if (turn.protocolSwallowed) {
         if ((state.protocolLeakRetries ?? 0) >= 1) {
-          throw new AgentError('model_failed', '模型未能生成可读回复（检测到原始协议标记泄漏），请重试本轮。');
+          throw new AgentError('model_failed', 'Model returned only protocol markup.');
         }
         state.protocolLeakRetries = (state.protocolLeakRetries ?? 0) + 1;
         closeTools('final_round');
         state.lastText = '';
-        nextTurn = { texts: ['上一轮输出仅包含内部工具调用协议标记，未产出可读正文。工具调用已关闭，严禁输出任何协议标签或原始代码，请直接用清晰自然的中文回答。'] };
+        nextTurn = { texts: ['Tools are disabled. Answer in the user language without protocol markup.'] };
       } else if (turn.truncated && maxContinuations > 0 && (state.continuations ?? 0) < maxContinuations && turn.content.trim()) {
         state.continuations = (state.continuations ?? 0) + 1;
         nextTurn = {
-          texts: ['上一轮输出因长度上限被截断，请紧接刚才的结尾继续补完剩余内容，不要重复已输出部分。'],
+          texts: ['Continue the truncated reply from its last word without repeating it.'],
           assistant: safeSlice(turn.content, 16_000),
         };
       } else {
@@ -834,25 +872,50 @@ export async function runAgentStep<TInput, TOutput>(
       if (nextTurn) {
         if (nextTurn.assistant) state.messages.push({ role: 'assistant', content: nextTurn.assistant });
         for (const content of nextTurn.texts) state.messages.push({ role: 'user', content });
-        const next = stepOrContinue(0);
-        if (next) return next;
+        advance(0);
         continue;
       }
       return await finishTurn();
     }
     return await finishTurn();
   } finally {
-    if (ownsRegistration && (completedTurn || options.stepMode !== 'single_step')) registry.unregisterTurn(turnId);
+    if (ownsRegistration) registry.unregisterTurn(turnId);
   }
 }
 
-export async function runAgent<TInput, TOutput>(
-  spec: AgentSpec<TInput, TOutput>, input: TInput, options: AgentRunOptions,
-): Promise<AgentRunResult<TOutput>> {
-  let state: AgentTurnState | null = options.resumeState ?? null;
-  while (true) {
-    const step = await runAgentStep(state, spec, input, { ...options, stepMode: 'full' });
-    if (step.kind === 'done') return step.result;
-    state = step.state;
+export function runAgent<I, O>(spec: AgentSpec<I, O>, input: I, options: SuspendableOptions): Promise<AgentOutcome<O>>;
+export function runAgent<I, O>(spec: AgentSpec<I, O>, input: I, options: AgentRunOptions): Promise<AgentRunResult<O>>;
+export async function runAgent<I, O>(spec: AgentSpec<I, O>, input: I, options: AgentRunOptions | SuspendableOptions) {
+  if ('checkpointStore' in options) {
+    suspensionLimit(options);
+    const turnId = options.turnId ?? `${spec.id}-${randomUUID()}`;
+    const identity = { agentId: spec.id, turnId };
+    const prior = await options.checkpointStore.begin(identity);
+    if (prior?.kind === 'completed') {
+      return { kind: 'done' as const, result: prior.result as AgentRunResult<O> };
+    }
+    if (prior?.kind === 'suspended') {
+      const checkpoint = { ...identity, sessionId: options.checkpointStore.sessionId, id: prior.id };
+      return { kind: 'suspended' as const, checkpoint, interaction: (prior.payload as PendingTurn).request.interaction };
+    }
+    return runLoop(spec, input, { ...options, turnId }, prior?.kind === 'resumed' ? (prior.payload as Resume) : undefined);
   }
+  const outcome = await runLoop(spec, input, options);
+  return outcome.kind === 'suspended' ? outcome : outcome.result;
+}
+
+export async function resumeAgent<I, O>(
+  checkpoint: AgentCheckpoint, toolResult: ToolExecutionOutput | ({ ok: boolean } & Record<string, unknown>),
+  spec: AgentSpec<I, O>, input: I, options: SuspendableOptions,
+): Promise<AgentOutcome<O>> {
+  suspensionLimit(options);
+  if (checkpoint.agentId !== spec.id || checkpoint.sessionId !== options.checkpointStore.sessionId ||
+      (options.turnId !== undefined && options.turnId !== checkpoint.turnId)) {
+    throw new AgentError('invalid_input', 'Checkpoint scope mismatch');
+  }
+  const result = 'ok' in toolResult ? { content: JSON.stringify(toolResult), isError: !toolResult.ok } : toolResult;
+  const taken = await options.checkpointStore.take(checkpoint, result);
+  if (!taken) throw new AgentError('invalid_input', 'Checkpoint no longer pending');
+  if (taken.kind === 'completed') return { kind: 'done' as const, result: taken.result as AgentRunResult<O> };
+  return runLoop(spec, input, { ...options, turnId: checkpoint.turnId }, { pending: taken.pending as PendingTurn, result });
 }

@@ -25,6 +25,11 @@ export type ToolExecutionOutput = {
   readonly content: string; readonly preview?: string; readonly summary?: string;
   readonly image?: ToolImage; readonly delivery?: unknown; readonly isError?: boolean;
 };
+export type ToolSuspension = {
+  readonly kind: 'suspended';
+  readonly interaction: Record<string, unknown>;
+  readonly checkpoint?: unknown;
+};
 export type ToolSpec<TArgs = Record<string, unknown>> = {
   readonly name: string; readonly description: string; readonly parameters: Record<string, unknown>;
   readonly access: 'read' | 'serial' | ((args: TArgs) => ToolAccess); readonly label: string;
@@ -33,7 +38,7 @@ export type ToolSpec<TArgs = Record<string, unknown>> = {
   readonly summarizeResult?: (args: TArgs, output: string) => string | undefined;
   readonly recoveryTarget?: (args: TArgs) => string;
   readonly parseArgs?: (raw: Record<string, unknown>) => TArgs;
-  readonly execute: (args: TArgs, ctx: ToolContext) => Promise<ToolExecutionOutput | string>;
+  readonly execute: (args: TArgs, ctx: ToolContext) => Promise<ToolExecutionOutput | ToolSuspension | string>;
 };
 export type ToolDefinition = {
   readonly type: 'function';
@@ -141,10 +146,12 @@ export function createToolResultArchive(initial?: Readonly<Record<string, Archiv
   const handle = (ref: string): ArchivedHandleEntry | undefined => values.get(ref);
   const snapshot = (): Record<string, ArchivedHandleEntry> => Object.fromEntries(values.entries());
 
-  function publish(tool: string, step: number, output: string, thresholdBytes = 8192): ToolExecutionOutput {
+  function publish(
+    tool: string, step: number, output: string, thresholdBytes = 8192, kind: 'res' | 'calc' = 'res',
+  ): ToolExecutionOutput {
     const bytes = Buffer.byteLength(output);
     if (bytes <= thresholdBytes) return { content: output };
-    const handleId = store(tool === 'run_calculation' || tool === 'python' ? 'calc' : 'res', step, output);
+    const handleId = store(kind, step, output);
     let headEnd = Math.min(600, output.length);
     if (splitsUtf16Surrogate(output, headEnd)) headEnd--;
     let tailStart = Math.max(headEnd, output.length - 300);
@@ -158,7 +165,7 @@ export function createToolResultArchive(initial?: Readonly<Record<string, Archiv
   function open(args: Record<string, unknown>): ToolExecutionOutput {
     const ref = typeof args.handle === 'string' ? args.handle : '';
     const entry = values.get(ref);
-    if (!entry) return toolErrorOut('not_found', '请使用本轮工具结果中提供的句柄。', { field: 'handle' });
+    if (!entry) return toolErrorOut('not_found', 'Unknown result handle.', { field: 'handle' });
     const range = openArchivedTextRange(ref, entry.value, args);
     if (!range.ok) return toolErrorOut('invalid_args', range.message, { field: range.field });
     const { start, end, totalChars, truncated, text, matchedLines } = range;
@@ -179,8 +186,8 @@ export function createToolResultArchive(initial?: Readonly<Record<string, Archiv
 
 export const openToolResultSpec: ToolSpec = {
   name: 'open_tool_result',
-  description: '按本轮句柄读取工具原始结果，支持 start、length（≤8000）或 query 关键词定位。',
-  access: 'read', label: '展开工具结果',
+  description: 'Read a result by handle with start and length (up to 8000), or a query.',
+  access: 'read', label: 'Open result',
   parameters: {
     type: 'object', required: ['handle'], additionalProperties: false,
     properties: {
@@ -198,44 +205,18 @@ const maximumQuery = 500, maximumMatches = 3, minSemanticScore = 0.28, rrfK = 60
 
 export const findToolsSpec: ToolSpec = {
   name: 'find_tools',
-  description: '按任务关键词或准确名称查找本轮已授权的按需工具。匹配工具的参数定义在结果中返回，之后用 call_discovered_tool 传入工具名与参数对象调用。',
+  description: 'Find authorized tools by keyword or name. Use call_discovered_tool with the returned schema.',
   parameters: {
     type: 'object', required: ['query'], additionalProperties: false,
     properties: { query: { type: 'string', minLength: 1, maxLength: maximumQuery } },
   },
-  access: 'read', journaled: false, label: '查找可用工具',
+  access: 'read', journaled: false, label: 'Find tools',
   execute: async () => '',
 };
-const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase();
 const hasHan = /\p{Script=Han}/u;
 const wireName = /^mcp_[a-z0-9_-]*_[a-f0-9]{12}$/;
-
-const SYNONYM_GROUPS: readonly (readonly string[])[] = [
-  ['搜索', '检索', '联网', '网页', '查找', 'search', 'web', 'exa', 'internet', 'lookup'],
-  ['笔记', '文档', '页面', 'external', 'page', 'doc', 'docs', 'note', 'notes'],
-  ['计算', '验算', '代码', '程序', 'python', 'calc', 'calculation', 'math', 'code', 'compute'],
-  ['记忆', '偏好', '记住', 'memory', 'belief', 'preference', 'remember'],
-  ['教材', '讲义', '课本', 'textbook', 'page', 'lesson'],
-  ['题目', '出题', '练习', '试卷', 'question', 'paper', 'quiz', 'exercise'],
-  ['图谱', '概念', '关系', '知识边', 'graph', 'concept', 'edge', 'relation'],
-  ['日程', '考试', '计划', '日历', 'schedule', 'exam', 'plan', 'calendar'],
-];
-
-const SYNONYM_MAP = new Map<string, Set<string>>();
-const HAN_SYNONYMS: string[] = [];
-for (const group of SYNONYM_GROUPS) {
-  for (const raw of group) {
-    const key = normalize(raw);
-    let peers = SYNONYM_MAP.get(key);
-    if (!peers) SYNONYM_MAP.set(key, (peers = new Set<string>()));
-    for (const peer of group) {
-      const p = normalize(peer);
-      if (p !== key) peers.add(p);
-    }
-    if (hasHan.test(key)) HAN_SYNONYMS.push(key);
-  }
-}
 
 const vectorCache = new Map<string, readonly number[]>();
 function rememberVector(key: string, vector: readonly number[]): void {
@@ -255,16 +236,13 @@ const words = (text: string) => new Set(
 const paramKeys = (schema: unknown): string =>
   isRecord(schema) && isRecord(schema.properties) ? Object.keys(schema.properties).join(' ') : '';
 
-function expandTerms(exactQuery: string, rawQuery: string): Map<string, number> {
+function expandTerms(exactQuery: string, rawQuery: string, groups: readonly (readonly string[])[] = []): Map<string, number> {
   const weights = new Map<string, number>();
   for (const term of [...(exactQuery.match(/\p{Script=Han}{2,}/gu) ?? []), ...words(rawQuery)]) weights.set(term, 1);
-  for (const term of [...weights.keys()]) {
-    for (const peer of SYNONYM_MAP.get(term) ?? []) if (!weights.has(peer)) weights.set(peer, 0.65);
-  }
-  for (const han of HAN_SYNONYMS) {
-    if (!exactQuery.includes(han)) continue;
-    if (!weights.has(han)) weights.set(han, 0.9);
-    for (const peer of SYNONYM_MAP.get(han) ?? []) if (!weights.has(peer)) weights.set(peer, 0.65);
+  const exact = new Set(weights.keys());
+  for (const group of groups) {
+    if (!group.some(term => exact.has(term) || (hasHan.test(term) && exactQuery.includes(term)))) continue;
+    for (const term of group) if (!exact.has(term)) weights.set(term, exactQuery.includes(term) ? 0.9 : 0.65);
   }
   return weights;
 }
@@ -313,38 +291,18 @@ export function createMcpToolSpecs(
 
 export const callDiscoveredToolName = 'call_discovered_tool';
 
-export async function invokeDiscoveredTool(
-  registry: ToolRegistry, targetName: unknown, targetArgs: unknown, ctx: ToolContext,
-): Promise<ToolExecutionOutput> {
-  if (typeof targetName !== 'string' || !targetName.trim()) {
-    return toolErrorOut('invalid_args', '请传要调用的工具名。', { field: 'tool' });
-  }
-  if (targetName === callDiscoveredToolName || targetName === 'find_tools' || targetName === 'open_tool_result') {
-    return toolErrorOut('invalid_args', '该工具不支持代理调用。', { field: 'tool' });
-  }
-  const spec = registry.get(targetName);
-  if (!spec) return toolErrorOut('not_found', `没有名为 ${targetName} 的工具，请用 find_tools 查询准确名称。`, { field: 'tool' });
-  if (!spec.discoverable) return toolErrorOut('invalid_args', `工具 ${targetName} 是本轮常驻工具，请直接调用。`, { field: 'tool' });
-  const args = isRecord(targetArgs) ? targetArgs : targetArgs === undefined ? {} : null;
-  if (args === null) return toolErrorOut('invalid_args', 'arguments 必须是 JSON 对象。', { field: 'arguments' });
-  const schemaErr = validateToolSpecArgs(spec, args);
-  if (schemaErr) return schemaErr;
-  const rawOut = await spec.execute(spec.parseArgs ? spec.parseArgs(args) : args, ctx);
-  return typeof rawOut === 'string' ? { content: rawOut } : rawOut;
-}
-
 const callDiscoveredToolSpec: ToolSpec = {
   name: callDiscoveredToolName,
-  description: '调用经 find_tools 在本轮发现并授权的工具。传入准确工具名与其参数对象。',
+  description: 'Call a tool authorized by find_tools with its exact name and arguments.',
   parameters: {
     type: 'object', required: ['tool'], additionalProperties: false,
     properties: {
-      tool: { type: 'string', minLength: 1, maxLength: 200, description: 'find_tools 返回的工具名' },
-      arguments: { type: 'object', description: '按 find_tools 返回的参数定义填写的 JSON 对象' },
+      tool: { type: 'string', minLength: 1, maxLength: 200, description: 'Name from find_tools' },
+      arguments: { type: 'object', description: 'Arguments matching the discovered schema' },
     },
   },
-  access: 'serial', journaled: false, label: '调用已发现工具',
-  async execute() { throw new Error('代理工具必须通过本轮发现与授权入口调用。'); },
+  access: 'serial', journaled: false, label: 'Call discovered tool',
+  async execute() { throw new Error('Discovery requires agent dispatch.'); },
 };
 
 type ToolSurface = { readonly kind: 'none' } | { readonly kind: 'resident' | 'progressive'; readonly archive: boolean };
@@ -358,6 +316,7 @@ export class ToolRegistry {
     readonly specs?: readonly ToolSpec<any>[]; readonly embedTexts?: EmbedToolTexts;
     readonly toolSurface?: ToolSurface;
     readonly residentHints?: Readonly<Record<string, readonly string[]>>;
+    readonly synonyms?: readonly (readonly string[])[];
     readonly maxEmptyFindTools?: number;
   } = {}) {
     this.options = { toolSurface: { ...toolSurface }, ...search };
@@ -406,14 +365,14 @@ export class ToolRegistry {
       matchedNames, content: JSON.stringify(payload), summary,
     });
     if (typeof query !== 'string' || query.length > maximumQuery || !query.trim()) {
-      return reply(createToolError('invalid_args', '查询需填写任务关键词或准确工具名，最多 500 个字符。', { field: 'query' }), '查找工具 · 参数错误');
+      return reply(createToolError('invalid_args', 'Expected 1 to 500 characters.', { field: 'query' }), 'Invalid query');
     }
     const trimmed = query.trim();
     const resident = [...this.specs.values()].filter(s => s.discoverable !== true);
     const exactResident = resident.find(s => s.name === trimmed);
     if (exactResident) {
       this.emptyFindToolsCount = 0;
-      return reply({ ok: true, data: { tool: exactResident.name, available: true, parameters: exactResident.parameters } }, '查找工具');
+      return reply({ ok: true, data: { tool: exactResident.name, available: true, parameters: exactResident.parameters } }, 'Find tools');
     }
     const lowerQuery = trimmed.toLowerCase();
     const { residentHints, embedTexts, maxEmptyFindTools } = this.options;
@@ -440,7 +399,7 @@ export class ToolRegistry {
     const docCount = Math.max(1, catalog.length), avgDl = totalDocLen / docCount || 1;
     const idf = (term: string) => Math.log(1 + (docCount - (df.get(term) ?? 0) + 0.5) / ((df.get(term) ?? 0) + 0.5));
     const exactQuery = normalize(trimmed), exactWireName = wireName.test(exactQuery);
-    const weighted = exactWireName ? new Map<string, number>() : expandTerms(exactQuery, query);
+    const weighted = exactWireName ? new Map<string, number>() : expandTerms(exactQuery, query, this.options.synonyms);
     type Entry = (typeof catalog)[number];
     type Scored = { entry: Entry; exact: boolean; name: string[]; description: string[]; score: number; semScore: number };
     const byName = (a: Entry, b: Entry) => (a.spec.name < b.spec.name ? -1 : a.spec.name > b.spec.name ? 1 : 0);
@@ -496,13 +455,11 @@ export class ToolRegistry {
     if (picked.length === 0) {
       if (looseResident) {
         this.emptyFindToolsCount = 0;
-        return reply({ ok: true, data: { tool: looseResident.name, available: true } }, '查找工具');
+        return reply({ ok: true, data: { tool: looseResident.name, available: true } }, 'Find tools');
       }
       this.emptyFindToolsCount += 1;
       if (maxEmptyFindTools !== undefined && this.emptyFindToolsCount >= maxEmptyFindTools) {
-        return reply(createToolError('limit_exceeded', '本轮工具查找已两次无匹配，请直接使用已开放的常驻工具答复。', {
-          next: { tool: 'find_tools', args: { query: 'save_belief' } },
-        }), '查找工具 · 已收敛');
+        return reply(createToolError('limit_exceeded', 'Discovery limit reached. Use the available tools.'), 'Discovery limit');
       }
     } else this.emptyFindToolsCount = 0;
 
@@ -514,15 +471,18 @@ export class ToolRegistry {
         : { by: 'semantic' as const },
     }));
     const message = items.length
-      ? '匹配工具已获本轮授权。请用 call_discovered_tool 调用：tool 传返回的 name，arguments 按 parameters 定义填写。'
-      : '本轮没有匹配的已授权工具。可换用更具体的任务词或准确工具名，也可用当前工具继续。';
-    return reply({ items, message }, `查找工具 · ${items.length ? `${items.length} 项匹配` : '无匹配'}`, picked.map(p => p.entry.spec.name));
+      ? 'Use call_discovered_tool with tool set to the returned name and arguments matching parameters.'
+      : 'No matches. Try an exact name or use available tools.';
+    return reply({ items, message }, `Found ${items.length} tools`, picked.map(p => p.entry.spec.name));
   }
 }
 
-export function createRecoveryGuard(registry?: ToolRegistry) {
-  const offered = new Map<string, string>();
-  const state = new Map<string, 'offered' | 'recovering' | 'retry' | 'finished'>();
+type RecoveryPhase = 'offered' | 'recovering' | 'retry' | 'finished';
+type RecoverySnapshot = { offered: [string, string][]; state: [string, RecoveryPhase][] };
+
+export function createRecoveryGuard(registry?: ToolRegistry, initial?: RecoverySnapshot) {
+  const offered = new Map(initial?.offered);
+  const state = new Map(initial?.state);
   const targetFor = (tool: string, args: Record<string, unknown>): string => {
     const custom = registry?.get(tool)?.recoveryTarget?.(args);
     if (custom !== undefined) return custom;
@@ -531,6 +491,7 @@ export function createRecoveryGuard(registry?: ToolRegistry) {
   };
 
   return {
+    snapshot: (): RecoverySnapshot => ({ offered: [...offered], state: [...state] }),
     async run<T extends { content: string; summary?: string }>(
       name: string, parsedArgs: Record<string, unknown>, invoke: () => Promise<T>,
     ): Promise<T> {
@@ -541,8 +502,8 @@ export function createRecoveryGuard(registry?: ToolRegistry) {
       const retry = !recovery && current === 'retry';
       if ((!recovery && chain && state.has(chain)) || (!recovery && !retry && current)) {
         return {
-          content: JSON.stringify({ ...createToolError('limit_exceeded', '本次恢复机会已用完，请说明仍缺少的依据。'), recovery_exhausted: true }),
-          summary: '工具恢复已用完',
+          content: JSON.stringify({ ...createToolError('limit_exceeded', 'No more recovery attempts.'), recovery_exhausted: true }),
+          summary: 'Recovery exhausted',
         } as T;
       }
       if (recovery && chain) state.set(chain, 'recovering');

@@ -1,3 +1,4 @@
+import { companionSynonyms } from './companion-tools.ts';
 import { expect, it, vi } from 'vitest';
 import { PassThrough } from 'node:stream';
 import { ChildProcess, spawn } from 'node:child_process';
@@ -117,7 +118,7 @@ it('calls Exa with bounded fields, hides credentials on success/401, and handles
   const mZ = await reg1.findTools('zeta'), mA = await reg1.findTools('alpha');
   expect([...mA.matchedNames, ...mZ.matchedNames]).toEqual(['mcp_alpha_000000000002'.slice(0, 4) === 'mcp_' ? mA.matchedNames[0] : '', mZ.matchedNames[0]]);
   const hybridTools = [makeTool('notes_query_db', 'Query pages in an external workspace', { database_id: { type: 'string' } }), makeTool('plot_canvas', 'Render interactive 2D curves on SVG canvas', { expression: { type: 'string' } })];
-  const reg2 = new ToolRegistry({ specs: createMcpToolSpecs(port, [{ server, tools: hybridTools }]) });
+  const reg2 = new ToolRegistry({ synonyms: companionSynonyms, specs: createMcpToolSpecs(port, [{ server, tools: hybridTools }]) });
   expect(JSON.parse((await reg2.findTools('查一下我的笔记')).content).items[0]).toMatchObject({ name: expect.stringContaining('notes_query_db'), match: { by: 'keywords' } });
   const embedSpy = vi.fn(async (texts: readonly string[], inputType: 'query' | 'document') =>
     inputType === 'document' ? texts.map(t => (t.includes('plot_canvas') ? [1, 0] : [0, 1])) : texts.map(t => (t.includes('画函数图像') ? [0.99, 0.05] : [0, 0])));
@@ -125,7 +126,10 @@ it('calls Exa with bounded fields, hides credentials on success/401, and handles
   expect(JSON.parse((await reg3.findTools('帮我画函数图像')).content).items[0]).toMatchObject({ name: expect.stringContaining('plot_canvas'), match: { by: 'semantic' } });
   await reg3.findTools('再画函数图像');
   expect(embedSpy.mock.calls.filter(c => c[1] === 'document')).toHaveLength(1);
-  const reg4 = new ToolRegistry({ specs: createMcpToolSpecs(port, [{ server, tools: hybridTools }]), embedTexts: async () => { throw new Error('embed offline'); } });
+  const reg4 = new ToolRegistry({
+    synonyms: companionSynonyms, specs: createMcpToolSpecs(port, [{ server, tools: hybridTools }]),
+    embedTexts: async () => { throw new Error('embed offline'); },
+  });
   expect(JSON.parse((await reg4.findTools('找我的笔记')).content).items[0]).toMatchObject({ name: expect.stringContaining('notes_query_db') });
 });
 

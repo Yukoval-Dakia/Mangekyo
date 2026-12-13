@@ -53,7 +53,7 @@ describe('model-discovery & frontier context management', () => {
     ];
     const pruned = manageAgentContextWindow(toolHeavy, tinyCaps);
     expect(pruned.prunedToolMessages).toBe(1);
-    expect(pruned.messages.find(m => m.tool_call_id === 'c1')?.content).toContain('较早工具输出已折叠');
+    expect(pruned.messages.find(m => m.tool_call_id === 'c1')?.content).toContain('Earlier output folded');
 
     const overflowHistory: ContextMessageLike[] = [
       { role: 'system', content: '你是学习同伴。' },

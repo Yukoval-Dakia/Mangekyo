@@ -1,7 +1,7 @@
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { rememberRevisionBurst } from '../core/dialogue-pacing.ts';
 import { createHash } from 'node:crypto';
-import { globalTurnSteeringRegistry, runStructuredSkill, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { abandonAgent, globalTurnSteeringRegistry, runStructuredSkill, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import { describeBasisFact } from '@mangekyo/module-learner/views/record-flow';
 import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
@@ -11,7 +11,9 @@ import {
   type WorkspaceWriteReceipt, type WorkspaceWriteView,
 } from '@mangekyo/teaching/workspace-tools';
 import {
-  ensureLearnerRow, factId, listFactsStatus, listLiveFactRows, readAvailable, readRecordedCommand, recordCompletedEffect, requestWork,
+  createAgentCheckpointStore, ensureAgentCheckpoints, ensureLearnerRow, factId, listFactsStatus, listLiveFactRows,
+  readAvailable, readRecordedCommand,
+  recordCompletedEffect, requestWork,
   type CommandId, type DbTransaction, type LoadedModule, type Tick,
   type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -508,6 +510,7 @@ export async function openStudio(
   const handleSubmit = host.boundHandler([activity, ...sources], hooks, undefined, {
     crossModuleWrites: { 'activity.submitTurn': { set_purpose: [materialType, intakeFactType] } },
   });
+  await ensureAgentCheckpoints(db);
   await ensureLearnerRow(db, studioLearner);
   await blockUnconfirmedTeachingWork(host.lockedTx, slotType, confirmAccount().message);
   const isJitEnabled = typeof enableJit === 'function' ? enableJit : async () => enableJit;
@@ -519,6 +522,18 @@ export async function openStudio(
     if (answering && last.submission.classroom) throw new RequestError(409, '请在课堂步骤内完成学习活动。');
     if (answering && last.id !== answering) throw new RequestError(409, '此题已有回答，请刷新后查看下一步。');
     return last;
+  }
+  async function abandonInteraction(session: string, turnId: string) {
+    const store = createAgentCheckpointStore(db, studioLearner, session);
+    if (await store.status(turnId) !== 'suspended' || !await abandonAgent(store, turnId)) return false;
+    const last = await lastTurn(session);
+    if (last.id === turnId && last.status === 'pending') {
+      await cancelPendingTurnWork({
+        db, learner: studioLearner, slotType, purpose, turnId,
+        model: last.submission.model, turnOnly: last.submission.turnOnly,
+      });
+    }
+    return true;
   }
   const sessionReply = async (session: string, turnOnly?: boolean) => ({
     ...(await loadSession(session)),
@@ -626,6 +641,7 @@ export async function openStudio(
 
   return {
     classrooms: openClassrooms(db, activity, hooks),
+    abandonInteraction,
     start: async (selected: CaseId, reqId: string, question?: unknown, shared?: unknown, ...rest: unknown[]) => {
       const answer = isAgentCase(selected) ? requestText(question, 'question', '请输入 1 至 4000 字的问题。', 4000) : null;
       let attachment;
@@ -645,7 +661,8 @@ export async function openStudio(
       const prior = await replay(req);
       if (prior) return prior;
       const last = await lastTurn(session, parent);
-      if (last.status !== 'pending') {
+      const abandoned = await abandonInteraction(session, parent);
+      if (abandoned || last.status !== 'pending') {
         if (last.submission.caseId === 'companion') rememberPacing(req, rest);
         return submitOrReplay(req, last.submission.caseId);
       }
@@ -662,7 +679,8 @@ export async function openStudio(
     },
     cancel: async (session: string) => {
       const last = await lastTurn(session);
-      const cancelled = last.status === 'pending' && (await cancelPendingTurnWork({
+      const cancelled = await abandonInteraction(session, last.id) ||
+        last.status === 'pending' && (await cancelPendingTurnWork({
         db, learner: studioLearner, slotType, purpose, turnId: last.id,
         model: last.submission.model, turnOnly: last.submission.turnOnly,
       }));

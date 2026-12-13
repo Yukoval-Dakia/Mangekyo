@@ -1,3 +1,4 @@
+import { teachingToolResult } from './tool-result.ts';
 import { createHash } from 'node:crypto';
 import { isRecord, type JsonObject, type ToolError, type ToolErrorCode } from '@mangekyo/kernel';
 import {
@@ -35,12 +36,11 @@ export function standingDirectiveSpec(offer: (draft: StandingDirectiveDraft) => 
       const { kind, examDate } = args;
       const text = typeof args.text === 'string' ? args.text.trim() : '';
       const domain = typeof args.domain === 'string' ? args.domain.trim() : '';
-      const invalid = () => ({
-        isError: true, summary: '未起草嘱托',
-        content: formatLearningResult(toolFailure('invalid_args', '请核对触发条件和单句任务，临考需明确日期。', {
+      const invalid = () => teachingToolResult(
+        formatLearningResult(toolFailure('invalid_args', '请核对触发条件和单句任务，临考需明确日期。', {
           tool: 'propose_standing_directive', args: {},
-        })),
-      });
+        })), { summary: '未起草嘱托' },
+      );
       if (!text || text.length > 120 || /[\r\n]/.test(text + domain) || domain.length > 40 ||
           (args.domain !== undefined && !domain)) return invalid();
       const scope = domain ? { domain } : {};
@@ -58,7 +58,7 @@ export function standingDirectiveSpec(offer: (draft: StandingDirectiveDraft) => 
       }
       const draft = { text: `${when}，后台帮你${text}`, match };
       offer(draft);
-      return { summary: '已起草长期嘱托，待确认', content: JSON.stringify({ ok: true, pending: draft }) };
+      return teachingToolResult({ ok: true, pending: draft }, { summary: '已起草长期嘱托，待确认' });
     },
   });
 }
@@ -668,9 +668,8 @@ export function buildLearningToolSpecs(
   const defs = { ...host.definitions, save_belief: saveBeliefDefinition };
   const residentWrites = defs.mount_artifact ? hostedWrites.filter(n => n !== 'manage_activity') : hostedWrites;
   const discoverables = [...onDemandTools, ...(defs.mount_artifact ? ['manage_activity' as const] : [])].flatMap(n => defs[n] ?? []);
-  const failOut = (err: LearningError, summary?: string) => ({
-    content: formatLearningResult(err), isError: true as const, ...(summary ? { summary } : {}),
-  });
+  const failOut = (err: LearningError, summary?: string) =>
+    teachingToolResult(formatLearningResult(err), summary ? { summary } : {});
   const badArgs = (tool: string, message: string, field?: string) =>
     failOut(toolFailure('invalid_args', message, learningToolFallback(tool), field));
   const emitMeta = (
@@ -708,7 +707,8 @@ export function buildLearningToolSpecs(
       ? 'read'
       : name === 'external_source_read'
         ? a => (a.refresh === true ? 'serial' : 'read')
-        : a => host.writeKeys(name as HostedWrite, a) as ToolAccess;
+        : a => name === 'mount_artifact' || (name === 'manage_activity' && a.action === 'mount_artifact')
+          ? 'serial' : host.writeKeys(name as HostedWrite, a) as ToolAccess;
     return defineToolSpec(def, {
       access, discoverable, journaled: false, label: toolDisplayLabel(name),
       summarizeArgs: a => toolCallSummary(name, a), recoveryTarget: a => learningTarget(name, a),
@@ -730,12 +730,12 @@ export function buildLearningToolSpecs(
         const output = formatLearningResult(val);
         if (!val.ok) {
           onMeta?.(ctx.callId, { isError: true });
-          return { content: output, summary: `学习工具 · ${name}`, isError: true };
+          return failOut(val, `学习工具 · ${name}`);
         }
         const radar = name === 'read_context' && args.intent === 'radar' && isRecord(val.data) && 'in_flight_todos' in val.data;
         const pub = publishLearningWithArchive(ctx.archive, name, ctx.step, output, [], radar);
         emitMeta(ctx.callId, pub);
-        return { ...pub, summary: `学习工具 · ${name}`, ...(image ? { image: image as ToolImage } : {}) };
+        return teachingToolResult(pub.content, { ...pub, summary: `学习工具 · ${name}`, ...(image ? { image: image as ToolImage } : {}) });
       },
     });
   };
@@ -782,7 +782,7 @@ export function buildLearningToolSpecs(
       });
       const pub = publishLearningWithArchive(ctx.archive, 'run_calculation', ctx.step, payload, res.artifacts);
       emitMeta(ctx.callId, pub);
-      return { ...pub, summary: '完成 Python 计算' };
+      return teachingToolResult(pub.content, { ...pub, summary: '完成 Python 计算' });
     },
   });
   const openResultSpec: ToolSpec = {
@@ -796,11 +796,9 @@ export function buildLearningToolSpecs(
       const entry = accessRes.handles[handle]!;
       if (entry.mediaType) {
         return args.start === undefined && args.length === undefined && args.query === undefined
-          ? {
-              content: formatLearningResult({ ok: true, data: { handle } }),
-              image: { mediaType: entry.mediaType, data: entry.value },
-              summary: '读取工具结果',
-            }
+          ? teachingToolResult(formatLearningResult({ ok: true, data: { handle } }), {
+              image: { mediaType: entry.mediaType, data: entry.value }, summary: '读取工具结果',
+            })
           : badArgs('open_tool_result', '图像句柄不接受分页或查询参数。');
       }
       const opened = ctx.archive.open(args);
@@ -809,7 +807,7 @@ export function buildLearningToolSpecs(
         delivery: opened.delivery as DeliveredToolRange | undefined,
         isError: opened.isError,
       });
-      return { ...opened, summary: '读取工具结果' };
+      return teachingToolResult(opened.content, { ...opened, summary: '读取工具结果' });
     },
   };
   return [
@@ -845,13 +843,13 @@ export function createLearningTurnAdapter(host: LearningTools, model: string) {
       const invalid = validateToolSpecArgs(spec, args);
       if (invalid) {
         const error = JSON.parse(invalid.content) as { message?: string; field?: string };
-        return {
-          content: formatLearningResult(toolFailure('invalid_args', error.message ?? '工具参数无效。', learningToolFallback(name), error.field)),
-          isError: true,
-        };
+        return teachingToolResult(formatLearningResult(
+          toolFailure('invalid_args', error.message ?? '工具参数无效。', learningToolFallback(name), error.field),
+        ));
       }
       const out = await spec.execute(args, { round: 0, step, callId: `call-${step}`, priorRead, archive });
-      return typeof out === 'string' ? { content: out } : out;
+      if (typeof out !== 'string' && 'kind' in out) throw new Error('Interaction requires an agent turn');
+      return typeof out === 'string' ? teachingToolResult(out) : out;
     },
   };
 }

@@ -8,3 +8,4 @@ export * from './skill-registry.ts';
 export * from './agent-runner.ts';
 export * from './subagent.ts';
 export * from './structured-runner.ts';
+export * from './suspension.ts';
