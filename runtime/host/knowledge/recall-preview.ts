@@ -6,7 +6,7 @@ import { citationExcerpt, extractedUnderstanding, isExtractedUnderstanding } fro
 import { arr, rec } from '@mangekyo/module-learner/views/mastery';
 import { teachingRead } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
-import { openFactWith } from './claim-evidence.ts';
+import { openClaimBasis, openFactWith, parseStoredClaim } from './claim-evidence.ts';
 import { cleanRecallExcerpt, isStudyRecollection, permitsCompanionRecall, recallText } from './companion-recall.ts';
 import { memoryBasis, openAuthorizedWorkbookRecall } from './learner-context.ts';
 import { listMemoryHolds } from './memory-holds.ts';
@@ -46,6 +46,7 @@ export async function readRecallPreview(
   if (!root || root.ref.rev !== rev || root.accessEpoch !== epoch || !permitsCompanionRecall(root.type, root.value, root.purpose)) return;
   const data = rec(root.value);
   const sources: FactSnapshot[] = [];
+  let claimExcerpt: string | undefined;
   if (MEMORY_TYPES.has(root.type)) {
     if (root.type === 'companion.claim' && claimBlock(data) !== 'B6') return;
     if (data.withdrawn || data.cognitive_state === 'resolved' || rec(data.belief).forgotten === true) return;
@@ -61,11 +62,23 @@ export async function readRecallPreview(
       },
     }, now.getTime(), ['teaching'], held, snapshotFactReaders(tx), fact => permitsCompanionRecall(fact.type, fact.value, fact.purpose));
     if (!basis?.length) return;
+    if (root.type === 'companion.claim') {
+      const claim = parseStoredClaim(root.value);
+      const read = teachingRead(tx);
+      const opened = claim ? await openClaimBasis(tx, claim, fid => openFactWith(read, fid), currentObject?.id) : undefined;
+      if (!opened || 'cause' in opened) return;
+      if (!permitsCompanionRecall(opened.source.type, opened.source.value, opened.source.purpose, opened.excerpt)) return;
+      claimExcerpt = opened.excerpt;
+    }
   } else if (root.type === 'activity.studyTurn') {
     if (!isStudyRecollection(recallText(data.answer))) return;
     sources.push(root);
   } else if (root.type === 'activity.workbookAttempt') {
     sources.push(root);
+  }
+  if (claimExcerpt !== undefined) {
+    const excerpt = cleanRecallExcerpt(claimExcerpt);
+    return excerpt ? { excerpt: [...excerpt].slice(0, 360).join('') } : undefined;
   }
   for (const source of sources) {
     const original = await originalExcerpt(tx, source, root, held);

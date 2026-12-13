@@ -582,7 +582,7 @@ export async function teach(
               return createLearnerContextAssembler(tx, {
                 ...(pacing && { pacing }),
                 externalCheck: check,
-                companionRecall: { carePaused },
+                companionRecall: { carePaused, maySend },
                 alreadyInPrompt: [...preferences, ...(!classroom && answer ? [{ ...toWitness(turn, 'following'), text: answer }] : [])],
                 candidates,
               }).assemble({

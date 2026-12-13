@@ -33,7 +33,7 @@ import { purposeAllows, trySync } from '../core/read-support.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { readShadowEvidence, shadowCarePaused, shadowContextBasis } from './shadow-observations.ts';
-import { openWorkbookQuestionSources } from './source-read.ts';
+import { openWorkbookQuestionSources, type WorkspaceSourceRecipient } from './source-read.ts';
 import {
   createRecallTimeHorizon, isStudyRecollection, permitsCompanionRecall, permitsRecallFact,
   recallDate, workbookRecallExcerpt, workbookRecallItemId,
@@ -288,11 +288,17 @@ export async function openAuthorizedWorkbookRecall(
   purposes: readonly string[],
   held: ReadonlySet<string>,
   recipientCheck: (fact: FactSnapshot) => boolean | Promise<boolean> = () => true,
+  maySend?: WorkspaceSourceRecipient,
 ): Promise<{ readonly excerpt: string; readonly basis: ContextBasis } | undefined> {
   const targetItem = workbookRecallItemId(submission.value, itemId);
   if (!targetItem) return;
   const excerpt = workbookRecallExcerpt(submission.value, targetItem);
   if (!excerpt) return;
+  const recipientId = maySend?.recipientId ?? (recipientCheck as WorkspaceSourceRecipient).recipientId;
+  const recallMaySend: WorkspaceSourceRecipient = Object.assign(
+    (fact: FactSnapshot) => (!maySend || maySend(fact)) && !held.has(fact.ref.id) && permitsRecallFact(fact),
+    recipientId ? { recipientId } : {},
+  );
   return firstForPurpose(purposes, async purpose => {
     if (!purposeAllows(submission.purpose, purpose)) return;
     const tracked: { fact: FactSnapshot; mode: 'pinned' | 'following' }[] = [];
@@ -300,7 +306,7 @@ export async function openAuthorizedWorkbookRecall(
     try {
       opened = await openWorkbookQuestionSources(tx, submission, {
         purpose,
-        maySend: fact => !held.has(fact.ref.id) && permitsRecallFact(fact),
+        maySend: recallMaySend,
         track: (fact, mode) => { tracked.push({ fact, mode: mode ?? 'following' }); },
       }, targetItem);
     } catch {
@@ -358,7 +364,7 @@ function playbookCandidate(row: LiveFactRow, recall: PlaybookRecall) {
 export function createLearnerContextAssembler(
   tx: ReadTransaction, options: {
     readonly candidates?: readonly ContextCandidateItem[];
-    readonly companionRecall?: { readonly carePaused: boolean };
+    readonly companionRecall?: { readonly carePaused: boolean; readonly maySend?: WorkspaceSourceRecipient };
     readonly pacing?: { readonly carePaused: boolean; readonly sameProblemStuckRounds: number };
     readonly externalCheck?: ExternalSourceCheck;
     readonly alreadyInPrompt?: readonly (AssembledLearnerContext['witnesses'][number] & { readonly text: string })[];
@@ -465,7 +471,7 @@ export function createLearnerContextAssembler(
         let basis: ContextBasis = [];
         if (companion && row.type === 'activity.workbookAttempt') {
           const verified = await openAuthorizedWorkbookRecall(
-            tx, snapshot, undefined, effectivePurposeMask, heldFactIds, input.recipientCheck,
+            tx, snapshot, undefined, effectivePurposeMask, heldFactIds, input.recipientCheck, companion.maySend,
           );
           if (!verified) {
             preOmissions.push({ cause: 'purpose_denied', blockId: 'B7', count: 1 });

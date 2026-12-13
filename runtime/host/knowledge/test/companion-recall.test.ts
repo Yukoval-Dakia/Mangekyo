@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { factId, listLiveFactRows } from '@mangekyo/kernel/host-api';
+import { factId, listLiveFactRows, type FactSnapshot } from '@mangekyo/kernel/host-api';
+import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openMemoryManagement } from '../../companion/memory-management.ts';
@@ -139,11 +140,13 @@ it('MAN-128 召回冻结题面前复验题源与接收人授权并将依赖纳�
     await send('activity.setWorkspaceTeaching', 'src-att-use', { id: attemptId, expectedRev: 1, enabled: true }, 'storage');
     const [attRow] = await host.snapshot(tx => listLiveFactRows(tx, { types: ['activity.workbookAttempt'] }));
 
-    const assembleWith = (denyId?: string) => host.snapshot(tx =>
-      createLearnerContextAssembler(tx, { companionRecall: { carePaused: false } }).assemble({
+    const assembleWith = (denyId?: string) => host.snapshot(tx => {
+      const maySend = Object.assign((fact: FactSnapshot) => fact.ref.id !== denyId, { recipientId: 'model:companion-test' });
+      return createLearnerContextAssembler(tx, { companionRecall: { carePaused: false, maySend } }).assemble({
         ...input, privacyProfile: 'standard', query: '斜面滑块怎么做？',
-        recipientCheck: async fact => fact.ref.id !== denyId,
-      }));
+        recipientCheck: async fact => maySend(fact),
+      });
+    });
     const ok = await assembleWith();
     expect(recalls(ok).map(b => b.renderedText).join('\n')).toContain('求斜面滑块加速度');
     expect(ok.witnesses.map(w => w.id)).toEqual(expect.arrayContaining([attemptId, paperId, matId]));
@@ -157,5 +160,32 @@ it('MAN-128 召回冻结题面前复验题源与接收人授权并将依赖纳�
     expect(recalls(await assembleWith()).map(b => b.renderedText).join('\n')).not.toContain('求斜面滑块加速度');
     expect(await host.snapshot(tx => readRecallPreview(tx, attemptId, attRow!.currentRev, String(attRow!.accessEpoch), new Date(now))))
       .toBeUndefined();
+  }, { postgres: false });
+});
+
+it('MAN-128 断言溯源按证据摘录返回原话，覆盖长消息后段与修正链', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const host = studioHost(db);
+    const turnId = id('long-turn'), claimId = id('long-claim'), correctedId = id('long-claim-corrected');
+    const prefix = '这是一段很长的背景铺垫，用来确保真正的学科类比位于三百六十个字符之后。'.repeat(12);
+    const quote = '我把电势差类比成水位差，水流方向由高低决定';
+    const answer = `${prefix}${quote}`;
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, turnId, 'activity.studyTurn', {
+        caseId: 'companion', answer, memoryVersion: 1, workspaceRevision: 'w1',
+      }, enabled);
+      await seedStudioFact(tx, tick, claimId, 'companion.claim', structuredClaim({
+        action: 'remember', category: 'claim', origin: 'turn',
+        text: quote, scope: { kind: 'general' }, valid_until: null, supersedes: null,
+        evidence_refs: [{ id: turnId, rev: 1, accessEpoch: '0', start: answer.indexOf(quote), excerpt: quote }],
+      }), enabled);
+      await seedStudioFact(tx, tick, correctedId, 'companion.claim', structuredClaim({
+        action: 'correct', category: 'claim', origin: 'learner',
+        text: '用电势差类比水位差更容易记', scope: { kind: 'general' }, valid_until: null,
+        supersedes: { id: claimId, rev: 1, accessEpoch: '0' }, evidence_refs: [],
+      }), enabled);
+    }));
+    expect(await host.snapshot(tx => readRecallPreview(tx, correctedId, 1, '0', new Date(now))))
+      .toEqual({ excerpt: quote });
   }, { postgres: false });
 });
