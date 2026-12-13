@@ -13,10 +13,10 @@ import type {
   FlywheelScheduleRequest, FlywheelStepOutcome, FlywheelTriggerKind, FlywheelWatchSpec, OrchestratorDecisionEnvelope,
 } from '@mangekyo/kernel';
 import {
-  createAuthorizedFactReader, createCommandReadContext, factId, isFactUnavailable, listFactIds, readAvailable,
-  stableId as kernelStableId, type CommandHooks, type Db, type DbTransaction, type DurableJobHandler,
-  type DurableJobManager, type FactId, type FactReadOptions, type FactSnapshot, type Json, type ReadContext,
-  type ReadTransaction,
+  commandId, createAuthorizedFactReader, createCommandReadContext, factId, isFactUnavailable, listFactIds, readAvailable,
+  readFactRevHistory, runEffect, stableId as kernelStableId, type CommandHooks, type Db, type DbTransaction,
+  type DurableJobHandler, type DurableJobManager, type FactId, type FactReadOptions, type FactSnapshot, type Json,
+  type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import {
@@ -123,9 +123,12 @@ type CruiseEffectResult =
 
 export const FACULTY_CHILD_JOB_KIND = 'faculty_child';
 export const FACULTY_CRUISE_EFFECT_LABEL = 'faculty-cruise-v1';
+const FACULTY_CRUISE_MANDATES_EFFECT_LABEL = 'faculty-cruise-mandates-v1';
 const PURPOSE = 'background-research';
 const MAX_NOW = 4;
 const BEAT_RECHECK_MS: Record<CadenceBeat, number> = { fast: 5 * 60_000, medium: 30 * 60_000, slow: MS_PER_DAY };
+const mandateMarkCommandId = (id: string, runId: string) =>
+  commandId(kernelStableId(manageStandingDirectiveCommand, stableId('mandate-execution', id, runId)));
 
 export type FacultyFlywheelPort = { readonly schedule?: (request: FlywheelScheduleRequest) => Promise<boolean> };
 export type FacultyChildStepInput = {
@@ -446,12 +449,29 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     if (signal.aborted) return wait();
 
     const configuredBudgetUsd = deps.cruiseBudgetUsd ?? 0;
-    const directiveIds = request.wakeHint?.directiveIds ?? (eventKind ? [] : await host.snapshot(async tx => {
-      const today = isoDayAt(new Date(wallNow).toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone);
-      if (!today) return [];
-      const scheduled = (await listStandingDirectives(tx)).filter(row => row.directive.match.kind === 'exam_approaching');
-      return matchStandingDirectives(scheduled, { kind: 'exam_approaching', summary: today }).map(row => row.directiveId);
-    }));
+    let directiveIds: readonly string[];
+    if (request.wakeHint?.directiveIds) {
+      directiveIds = request.wakeHint.directiveIds;
+    } else if (eventKind) {
+      directiveIds = [];
+    } else {
+      const pinned = await runEffect(
+        db,
+        {
+          learner: studioLearner, ownerKind: 'session', ownerId: stableId('studio-endpoint-effects'),
+          stepKey: stableId('faculty-cruise-mandates', cruiseKey), label: FACULTY_CRUISE_MANDATES_EFFECT_LABEL,
+          input: { beat, wakeRef: request.wakeRef ?? null, cruiseKey },
+        },
+        async () => host.snapshot(async tx => {
+          const today = isoDayAt(new Date(wallNow).toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+          if (!today) return [];
+          const scheduled = (await listStandingDirectives(tx)).filter(row => row.directive.match.kind === 'exam_approaching');
+          return matchStandingDirectives(scheduled, { kind: 'exam_approaching', summary: today }).map(row => row.directiveId);
+        }),
+      );
+      if (pinned.kind !== 'done' || !Array.isArray(pinned.result)) return wait();
+      directiveIds = pinned.result.filter((id): id is string => typeof id === 'string');
+    }
     const batchCount = Math.max(1, Math.ceil(directiveIds.length / MAX_NOW));
     const split = beatBudgetSplit(beat, configuredBudgetUsd > 0 ? configuredBudgetUsd : 1);
     const phase1 = await host.snapshot(async tx => {
@@ -638,18 +658,34 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         const application = await host.lockedTx(async tx => {
           if (!(await isEnabled(tx)) || (await scanForegroundActive(tx)) || signal.aborted) return;
           const read = createAuthorizedFactReader(tx, PURPOSE, resolved.maySend);
+          const firedInCruise = new Set<string>();
           for (const w of resolved.witnesses) {
             const cur = await readAvailable(() => read.fact(w.id, { mode: 'following' }));
-            if (!cur || cur.ref.rev !== w.rev || cur.accessEpoch !== w.epoch) return;
+            if (!cur || cur.accessEpoch !== w.epoch) return;
+            if (cur.ref.rev !== w.rev) {
+              const isMandate = resolved.mandates.some(m => m.id === w.id && m.rev === w.rev);
+              if (!isMandate || cur.ref.rev !== w.rev + 1 || cur.type !== standingDirectiveType ||
+                  standingDirective(cur.value).status !== 'active') return;
+              const markCmds = [
+                mandateMarkCommandId(w.id, cruiseKey),
+                ...resolved.output.decisions
+                  .filter(d => d.decision === 'Now' && d.mandateId === w.id)
+                  .map(d => mandateMarkCommandId(w.id, `run-${stableId('faculty-child', cruiseKey, d.dedupKey, w.id)}`)),
+              ];
+              const marked = await readFactRevHistory(tx, { factIds: [w.id], rev: cur.ref.rev, commandIds: markCmds, limit: 1 });
+              if (!marked.length) return;
+              firedInCruise.add(w.id);
+            }
           }
           const app = await applyCruiseOutput(tx, resolved.output, cruiseKey, nowMs, dueWatches, signal);
           for (const row of phase1.expiredWatches) await consumeWatch(tx, row, 'cancelled');
-          return app;
+          return { ...app, firedInCruise };
         });
         if (!application) continue;
         advanced ||= application.inquiriesProposed > 0;
         for (const decision of application.nowDecisions) {
           if (signal.aborted) break;
+          if (decision.mandateId && application.firedInCruise.has(decision.mandateId)) continue;
           spawnedChildren += await dispatchNow(decision, resolved, dueWatches);
         }
       }

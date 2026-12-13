@@ -7,13 +7,13 @@ import { loadStudioTestModules, studioTestCommands } from '../../companion/test/
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { zeroEffectCircuitState, type ZeroEffectOutcome } from '@mangekyo/module-companion/views/data-entropy';
 import { beatBudgetSplit } from '@mangekyo/module-companion/views/faculty-overview';
-import { directiveMatchesEvent, standingDirective } from '@mangekyo/module-companion/views/standing-directive';
+import { directiveMatchesEvent, manageStandingDirectiveCommand, standingDirective } from '@mangekyo/module-companion/views/standing-directive';
 import { parseFacultyCruiseOutput, type FacultyCruiseInput } from '../../../../executors/teaching/skills/faculty-orchestrator-skill.ts';
 import { facultyBlindRehearsalSkill } from '../../../../executors/teaching/skills/faculty-blind-rehearsal-skill.ts';
 import { facultyRepresentationResearchSkill } from '../../../../executors/teaching/skills/faculty-representation-research-skill.ts';
 import {
   dreamingAdmission, dreamingFailureCircuitState, FACULTY_CHILD_JOB_KIND, openFacultyOrchestrator,
-  type DreamingFailureRecord,
+  openStandingMandates, type DreamingFailureRecord,
 } from '../faculty-orchestrator.ts';
 import {
   classifyCruiseBeat, conformFlywheelStepOutcome, toOrchestratorDecisionEnvelope,
@@ -372,5 +372,65 @@ describe('MAN-64 faculty representation research & presentation_clarity blind re
     expect(verdict.verdict).toBe('rework');
     expect(verdict.findings[0]?.category).toBe('presentation_clarity');
   });
+});
+
+it('MAN-245 同次定时巡航命中多条临考嘱托并在中断后重试时，固定嘱托集合且幂等续跑剩余嘱托', async ({ onTestFinished }) => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const modules = await loadStudioTestModules('companion');
+    const [companion] = modules;
+    const { send } = studioTestCommands(db, modules, 'exam-retry', 'background-research');
+    const m1 = factId(stableId('exam-mandate-1'));
+    const m2 = factId(stableId('exam-mandate-2'));
+    await send(manageStandingDirectiveCommand, 'exam-create-1', {
+      action: 'create', id: m1, text: '考前三天检查力学错题', match: { kind: 'exam_approaching', examDate: '2027-01-02' },
+    });
+    await send(manageStandingDirectiveCommand, 'exam-create-2', {
+      action: 'create', id: m2, text: '考前三天检查电磁易错点', match: { kind: 'exam_approaching', examDate: '2027-01-02' },
+    });
+    const cruiseAtMs = Date.parse('2026-12-30T12:00:00.000Z');
+    const scheduled: string[] = [];
+    let failSecond = true;
+    const schedule = vi.fn(async (req: { readonly entrypoint: string }) => {
+      if (req.entrypoint === 'concept-map-reorg' && failSecond) {
+        failSecond = false;
+        throw new Error('transient-temporal-error');
+      }
+      scheduled.push(req.entrypoint);
+      return true;
+    });
+    const skill = vi.spyOn(authoring, 'runBackgroundSkill').mockResolvedValue({
+      usage: { model: 'offline', durationMs: 1 },
+      output: {
+        decisions: [
+          {
+            decision: 'Now', dedupKey: 'exam-m1', goal: '力学考前复核', scopeKey: 'mech', budgetUsd: 0.1,
+            rationale: '临考嘱托1', mandateId: m1, entrypoint: 'playbook-distiller',
+          },
+          {
+            decision: 'Now', dedupKey: 'exam-m2', goal: '电磁考前复核', scopeKey: 'em', budgetUsd: 0.1,
+            rationale: '临考嘱托2', mandateId: m2, entrypoint: 'concept-map-reorg',
+          },
+        ],
+        inquiryProposals: [],
+      },
+    });
+    onTestFinished(() => skill.mockRestore());
+    const faculty = openFacultyOrchestrator({
+      db, modules, isResearchEnabled: async () => true, flywheel: { schedule },
+      loadProvider: async () => flatten(defaultStored()), now: () => cruiseAtMs,
+    });
+    const request = { orchestratorRef: faculty.requestOrchestratorRef(), cruiseAtMs };
+    await expect(faculty.advance(request, new AbortController().signal)).rejects.toThrow('transient-temporal-error');
+    const mandates = openStandingMandates(db, companion);
+    const mid = new Map((await mandates.read()).map(row => [row.id, row.directive.fireCount]));
+    expect(mid.get(m1)).toBe(1);
+    expect(mid.get(m2)).toBe(0);
+    await expect(faculty.advance(request, new AbortController().signal)).resolves.toMatchObject({ status: 'waiting' });
+    expect(skill).toHaveBeenCalledTimes(1);
+    expect(scheduled).toEqual(['playbook-distiller', 'concept-map-reorg']);
+    const after = new Map((await mandates.read()).map(row => [row.id, row.directive.fireCount]));
+    expect(after.get(m1)).toBe(1);
+    expect(after.get(m2)).toBe(1);
+  }, { postgres: false });
 });
 
