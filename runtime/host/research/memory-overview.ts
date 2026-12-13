@@ -34,7 +34,7 @@ import {
 } from '@mangekyo/module-learner/views/mastery-mirror';
 import type { RefusalBoundary } from '@mangekyo/module-learner/views/cognition';
 import { playbookType } from '@mangekyo/module-learner/views/playbook';
-import { learnerPreferenceType, preferenceUnderstanding } from '@mangekyo/module-learner/views/understanding';
+import { learnerPreferenceType, preferenceUnderstanding, textbookDogEarActivity } from '@mangekyo/module-learner/views/understanding';
 import { classifyMasteryState, DAY_MS, masteryCrossing, num, toConceptMasteryStatus } from '@mangekyo/module-learner/views/mastery';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import {
@@ -610,10 +610,12 @@ export async function readMemoryOverview(tx: ReadTransaction, asOf: string, opti
   const now = Date.parse(asOf);
   const [claims, preferences, assertions] = await Promise.all([
     queryCurrentMemoryClaims(tx, { learner: true }),
-    listLiveFactRows(tx, { types: [learnerPreferenceType], order: 'created_desc', limit: 50 }),
+    listLiveFactRows(tx, { types: [learnerPreferenceType], order: 'created_desc' }),
     listLiveFactRows(tx, { types: [memoryAssertionType], order: 'changed_desc' }),
   ]);
-  const categories = await readRuleItems(tx, claims.slice(0, 50), preferences, asOf, now, options);
+  // 先排除阅读偏好，避免密集折角占满最近 50 条记忆的名额。
+  const visible = preferences.filter(row => asRecord(asRecord(row.data)?.scope)?.activity !== textbookDogEarActivity);
+  const categories = await readRuleItems(tx, claims.slice(0, 50), visible.slice(0, 50), asOf, now, options);
   const hypotheses = await readHypotheses(tx, assertions, options);
   const stickyDirectives = Object.values(categories).flat()
     .filter(item => !item.expired && (item.sticky || item.authority === 'directive'));

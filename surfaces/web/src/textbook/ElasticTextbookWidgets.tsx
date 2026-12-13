@@ -10,7 +10,10 @@ export type PersonalSediment = {
   readonly sourceLabel: string; readonly date: string; readonly text: string;
   readonly anchor?: { readonly id: string; readonly rev: number; readonly sessionId?: string };
 };
-export type ElasticBlockView = ElasticBlockProjection & { readonly personalSediments?: readonly PersonalSediment[] };
+export type ElasticBlockView = ElasticBlockProjection & {
+  readonly personalSediments?: readonly PersonalSediment[];
+  readonly dogEared?: boolean;
+};
 export type TextbookZoomLevel = 0 | 1 | 2 | 3;
 export const TEXTBOOK_ZOOM_LEVELS = [
   { level: 3 as const, code: 'scan', label: '考前速览', title: '一屏看懂核心结论与个人易错点' },
@@ -138,10 +141,16 @@ export function ReadingPatchMargin({ blockId, patches, children }: {
   );
 }
 
-export function ElasticBlockChrome({ block, expandAll = false, children }: {
+export function ElasticBlockChrome({ block, expandAll = false, bundleOpen, dogEars, open, onOpenChange, children }: {
+  readonly bundleOpen?: boolean;
+  readonly open?: boolean;
+  readonly onOpenChange?: (open: boolean) => void;
+  readonly dogEars?: { pending: boolean; toggle: (blockId: string) => void } | undefined;
   readonly block?: ElasticBlockView | undefined; readonly expandAll?: boolean; readonly children: ReactNode;
 }) {
-  const [opened, setOpened] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const opened = open ?? localOpen;
+  const setOpened = onOpenChange ?? setLocalOpen;
   const ctx = useContext(TextbookZoomContext);
   if (!block) return <>{children}</>;
   const effectiveZoom: TextbookZoomLevel = ctx ? ctx.zoomLevel : expandAll ? 0 : 1;
@@ -150,7 +159,8 @@ export function ElasticBlockChrome({ block, expandAll = false, children }: {
   const pres = resolveBlockZoomPresentation(effectiveZoom, block.depth, meta?.kind ?? 'text');
   const { inlineMeta: m } = block;
   const sediments = block.personalSediments ?? [];
-  if (!pres.showBody && !expandAll && !opened) {
+  const inBundle = effectiveZoom === 1 && bundleOpen;
+  if (!pres.showBody && !expandAll && !opened && !inBundle) {
     return (
       <ReadingPatchMargin blockId={block.blockId} patches={ctx?.prereqMicroPatches}>
         <div className="m3-card tb-elastic-collapsed" data-elastic-state={pres.mode}
@@ -166,7 +176,8 @@ export function ElasticBlockChrome({ block, expandAll = false, children }: {
   }
   const hasMeta = block.depth === 'rethickening' || m.thoughtPin || m.physicalPageRef;
   return (
-    <div className="tb-elastic-block" data-elastic-state={block.depth} data-reading-mode={modeCode} data-layer={block.layer}>
+    <div className="tb-elastic-block" data-elastic-state={inBundle ? 'expanded' : block.depth}
+      data-reading-mode={modeCode} data-layer={block.layer}>
       <PersonalSedimentStrip items={sediments} />
       {hasMeta && (
         <div className="tb-elastic-meta">
@@ -176,6 +187,12 @@ export function ElasticBlockChrome({ block, expandAll = false, children }: {
       )}
       {renderAnchor(m.faultInhibitionAnchor)}
       <ReadingPatchMargin blockId={block.blockId} patches={ctx?.prereqMicroPatches}>{children}</ReadingPatchMargin>
+      {dogEars && (block.dogEared || (effectiveZoom === 1 && block.depth === 'collapsed')) && (
+        <button type="button" className="m3-btn m3-btn--text m3-btn--sm tb-dogear"
+          disabled={dogEars.pending} aria-pressed={Boolean(block.dogEared)} onClick={() => dogEars.toggle(block.blockId)}>
+          {block.dogEared ? '已折角 · 抚平' : '折角留展'}
+        </button>
+      )}
       {pres.showProvenanceAndDiffs && (
         <div className="tb-deep-provenance" aria-label="出处溯源">
           {block.derivationBadgeLabel && <span className="m3-chip">{block.derivationBadgeLabel}</span>}
@@ -190,7 +207,7 @@ export function ElasticBlockChrome({ block, expandAll = false, children }: {
           })}>侧栏对读</button>
         </div>
       )}
-      {!pres.showBody && opened && !expandAll && (
+      {!pres.showBody && opened && !expandAll && !inBundle && (
         <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm tb-elastic-fold" onClick={() => setOpened(false)}>收起细节</button>
       )}
     </div>

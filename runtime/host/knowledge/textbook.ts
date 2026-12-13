@@ -82,6 +82,7 @@ import { readCurrentQuestionVerification } from './iqdb.ts';
 import { assembleTeachingContext, loadAuthoringBasis } from './learner-context.ts';
 import { masteryEvaluator } from './mastery-evaluator.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
+import { readDogEars } from './textbook-dog-ears.ts';
 import { readElasticSediments } from './textbook-sediments.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
 import { nestedCommandInput } from '@mangekyo/module-content/views/textbook-undo-journal';
@@ -505,6 +506,7 @@ export function openTextbook(
     includeCuriosity?: boolean;
   }): Promise<
     | (TextbookPageView & {
+        readonly dogEaredMap?: Awaited<ReturnType<typeof readDogEars>>;
         readonly elastic?: ElasticTextbookProjection; readonly preExamCalmShield?: boolean;
         readonly linkedConcepts: readonly TextbookLinkedConcept[];
         readonly curiosityEcho?: CuriosityEchoCandidate | null;
@@ -518,16 +520,19 @@ export function openTextbook(
       const fact = await readFact(tx, check, purpose, pageId(input.id), input.rev);
       if (fact.type === organizerNoteType) return legacyView(fact);
       if (fact.type !== textbookPageType) throw requestError(404, '这份内容不是个人教材或旧笔记。');
-      const { view, pulseExtra, masteryPulse: mp } = await readPageAndPulse(tx, check, purpose, fact, input.rev === undefined);
+      const latest = input.rev === undefined;
+      const { view: page, pulseExtra, masteryPulse: mp } = await readPageAndPulse(tx, check, purpose, fact, latest);
+      const dogEaredMap = latest && purpose === STORAGE ? await readDogEars(tx, page) : {};
+      const view = { ...page, dogEaredMap };
       const linkedConcepts = await readTextbookLinkedConcepts(tx, check, { id: view.id, purpose }, mp);
       const transitionPrimer = await readTransitionPrimer(tx, view, mp, linkedConcepts, alignment?.campaignArc.phase, preExamCalmShield)
         .catch(error => { if (isFactUnavailable(error)) return null; throw error; });
       const masteryByBlock: Record<string, readonly ElasticMasteryConceptInput[]> = Object.create(null);
       for (const blk of mp?.blocks ?? []) if (blk.concepts?.length) masteryByBlock[blk.blockId] = blk.concepts;
       const asOf = new Date().toISOString();
-      const sedimentsByBlock = input.rev === undefined ? await readElasticSediments(tx, view, masteryByBlock, asOf) : {};
+      const sedimentsByBlock = latest ? await readElasticSediments(tx, view, masteryByBlock, asOf) : {};
       const shadowLinesByBlock = new Map<string, string>();
-      if (input.rev === undefined && !input.expandAll) {
+      if (latest && !input.expandAll) {
         const bySentence = Map.groupBy(await readShadowEvidence(tx, asOf, { check }), row => row.evidence.sentence.trim());
         for (const { id, body } of view.blocks) {
           const selfAssessment = body.kind === 'text' ? bySentence.get(body.text.trim())?.[0]?.evidence : undefined;
@@ -535,6 +540,7 @@ export function openTextbook(
         }
       }
       const elastic = projectElasticTextbook({
+        dogEaredBlockIds: new Set(Object.keys(dogEaredMap)),
         page: { title: view.title, blocks: view.blocks }, asOf, masteryByBlock, preExamCalmShield, sedimentsByBlock,
         shadowLinesByBlock,
         ...(input.expandAll ? { expandAllOverride: true } : {}),

@@ -96,6 +96,25 @@ describe('MAN-139 zero-switch auto thickness & personal sediments', () => {
     expect(out.autoThinSummary).toBe('已按你的掌握进度收薄了 1 段已稳基础');
   });
 
+  it('MAN-142 折角覆盖自动收薄与回厚，保留独立稳固次数决定的个人真迹', () => {
+    const input = {
+      page: samplePage, asOf, masteryByBlock: { ...revisitMastery, b1: [steady('c1', 3)] },
+      sedimentsByBlock: {
+        b1: [{ kind: 'mistake' as const, conceptId: 'c1', text: '漏掉外力', occurredAt: asOf, purposes: ['teaching'] }],
+      },
+    };
+    const out = projectElasticTextbook({ ...input, dogEaredBlockIds: new Set(['b1', 'b2']) });
+    expect(out.blocks[0]).toMatchObject({ depth: 'expanded', dogEared: true, personalSediments: [] });
+    expect(out.blocks[1]).toMatchObject({ depth: 'expanded', dogEared: true, rethickenedByClock: false });
+    expect(out.rethickenedBlockIds).toEqual(['b3', 'b4']);
+    expect(out.autoThinnedCount).toBe(0);
+    expect(out.autoThinSummary).toBe('');
+    const restored = projectElasticTextbook(input);
+    expect(restored.autoThinnedCount).toBe(1);
+    expect(restored.blocks[0]?.depth).toBe('collapsed');
+    expect(restored.rethickenedBlockIds).toEqual(['b2', 'b4']);
+  });
+
   it('考前态 recommends the dense trunk view for converge/shield, and expandAllOverride still wins', () => {
     const converge = projectElasticTextbook({ page: samplePage, asOf, masteryByBlock: revisitMastery, campaignPhase: 'converge' });
     expect(converge.recommendedZoom).toBe(2);

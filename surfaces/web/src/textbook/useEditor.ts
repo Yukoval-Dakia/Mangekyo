@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, apiFetch, formatLearnerError } from '../api';
 import { seenKey, type Address, type Block, type Edit, type Page } from './contract.ts';
+import { useDogEars } from './useDogEars.ts';
 import { pulseRows } from './pulse-projection.ts';
 
 export type Draft = { base: number; seq: number; original: Block | null; edit: Edit };
@@ -88,6 +89,16 @@ export function useEditor(address: Address) {
   const ready = page !== null;
   const pinned = address.rev !== undefined;
   const { id, rev } = address;
+  const dogEars = useDogEars(page, async () => {
+    const next = await readPage({ id }).catch(() => null);
+    if (!next?.elastic || !next.dogEaredMap || next.id !== id || next.rev !== page?.rev || next.accessEpoch !== page.accessEpoch) {
+      say('折角显示未更新，请重新打开教材。');
+      return;
+    }
+    const { elastic, dogEaredMap } = next;
+    show(current => current?.rev === next.rev && current.accessEpoch === next.accessEpoch
+      ? { ...current, elastic, dogEaredMap } : current);
+  });
   const syncDraft = (value: Draft | null) => {
     active.current = value;
     setDraft(value);
@@ -226,7 +237,7 @@ export function useEditor(address: Address) {
   }, '暂时无法对齐本机草稿。');
 
   return {
-    page, draft, edit, ready, busy, pinned, conflict, lastReceipt, notice, undo,
+    page, dogEars, draft, edit, ready, busy, pinned, conflict, lastReceipt, notice, undo,
     save, quickCommit, stage, abandon, rebase, reread: () => retry(n => n + 1),
   };
 }
