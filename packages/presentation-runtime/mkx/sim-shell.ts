@@ -143,9 +143,8 @@ function mountSim(init, send) {
     frame = requestAnimationFrame(tick);
   }
 
-  // An inline module supplies strict, private top-level bindings and undefined 'this'.
-  // Shadow the realm's ambient names (including inherited ones). The source is a standalone
-  // module body, never nested inside a function literal that unmatched braces could escape.
+  // An inline module supplies strict, private bindings and undefined 'this'. Shadow the realm's
+  // ambient names in the outer module scope so user bindings (e.g. length, name) never collide.
   const safe = new Set(["undefined", "NaN", "Infinity", "Math", "Number", "String", "Boolean",
     "Array", "Object", "JSON", "Map", "Set", "Float32Array", "Float64Array", "Uint8Array",
     "Int32Array", "parseFloat", "parseInt", "isFinite", "isNaN", "Error", "RangeError", "TypeError"]);
@@ -179,7 +178,8 @@ function mountSim(init, send) {
       fail();
     }
   };
-  module.textContent = "let " + [...hidden].join(",") + ";\n" + script + "\n;__mkRegister(onReset,onStep,onDraw);";
+  module.textContent =
+    "let " + [...hidden].join(",") + ";\n(() => {\n" + script + "\n;__mkRegister(onReset,onStep,onDraw);\n})();";
   document.head.appendChild(module);
 
   return msg => {

@@ -35,7 +35,7 @@ function checkSimChannel(shell: string) {
   const parent = { postMessage: (msg: unknown) => posted.push(msg) };
   const listeners: Record<string, (event: unknown) => void> = {};
   const context = createContext({
-    parent, TextEncoder, performance: { now: () => 0 },
+    parent, TextEncoder, performance: { now: () => 0 }, length: 0, name: 'ambient', status: 'ok',
     addEventListener: (key: string, fn: (event: unknown) => void) => { listeners[key] = fn; },
     requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
     document: {
@@ -55,8 +55,10 @@ function checkSimChannel(shell: string) {
   const init = {
     action: 'init', fps: 60, width: 320, height: 180, bind: ['x'],
     script: [
-      'function onReset(s){s.x=0}',
-      'function onStep(dt,s){s.x++}',
+      'const length = 2; let name = "pendulum"; var status = "ready";',
+      'if (typeof performance !== "undefined") throw Error("ambient leak");',
+      'function onReset(s){s.x=length-2}',
+      'function onStep(dt,s){if(name && status) s.x++}',
       'function onDraw(ctx,s,sim){sim.setState({x:s.x, leaked:2})}',
     ].join('\n'),
   };
