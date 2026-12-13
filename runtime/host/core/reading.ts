@@ -114,8 +114,10 @@ export async function attachmentSources(
   }
   if (restricted) {
     if (!allowsRestrictedAttachment(facts, document, once, binding)) return;
-  } else if (preset === 'save_only' || preset === 'learning' || fact.type === captureSourceType) {
-    if (!facts.every(row => grantsPurpose(row.purpose, 'teaching'))) return;
+  } else if (document || fact.type === captureSourceType || selection) {
+    if (preset === 'save_only' || !facts.every(row => grantsPurpose(row.purpose, 'teaching'))) return;
+    const teaching = busFactReader(tx, purpose);
+    if (!await readable(() => Promise.all(facts.map(row => teaching.fact(row.ref.id, { mode: 'following' }))))) return;
   }
   const bindingNow = restricted && binding?.phase === 'bind';
   const witnesses = facts.map(({ ref, accessEpoch }) => ({

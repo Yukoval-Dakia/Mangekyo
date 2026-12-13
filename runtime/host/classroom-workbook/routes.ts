@@ -549,7 +549,7 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
     postOne('/api/papers/:ulid/presentation', (id, input) => workbook.recordPresentation(id, input));
     get('/api/review', async () => [...(await workbook.review()), ...ridingReview(await practice.read())]);
     get('/api/workspace', () => library.snapshot());
-    get('/api/materials/:ulid/reading', ([id]) => library.reading(id!));
+    get('/api/materials/:ulid/reading', ([id], url) => library.reading(id!, url.searchParams.get('purpose') === 'teaching'));
     get('/api/materials/vocab-cues', (_p, url) => library.vocabCue.list((url.searchParams.get('ids') ?? '').split(',').filter(Boolean)));
     get('/api/materials/:ulid/vocab-cue', ([id]) => library.vocabCue.read(id!));
     offline(

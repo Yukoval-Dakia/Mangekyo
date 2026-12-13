@@ -33,8 +33,11 @@ function LinkedChat({ id, onNewChat, ...rest }: RoomProps & { id: string }) {
 }
 
 function MaterialChat({ id, prepare, ...rest }: RoomProps & { id: string; prepare: boolean }) {
-  const source = useResource<Material>(`/materials/${encodeURIComponent(id)}/reading`);
+  const source = useResource<Material>(`/materials/${encodeURIComponent(id)}/reading?purpose=teaching`);
   if (!source.data) return <><PageTitle title="读取材料" /><ReadState resource={source} /><a href="/materials">返回材料</a></>;
+  if (source.data.learningUse === false && !isTurnOnlySession({ source: source.data })) {
+    return <><PageTitle title="这份原件仅供本人查看" /><a href={`/materials/saved/${id}`}>返回原件</a></>;
+  }
   return <ChatRoom key={`material:${id}:${prepare}`} mode="companion" source={source.data} prepare={prepare} {...rest} />;
 }
 

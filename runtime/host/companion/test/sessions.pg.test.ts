@@ -32,14 +32,14 @@ const saved = (db: Db, id: string) => db.snapshot({ learner: studioLearner }, as
 studioPgTest('enables workspace tools for authorized attachment turns and serves materialId-only reads', async db => {
   const [activity, capture, content] = await loadStudioTestModules('activity', 'capture', 'content');
   const { send } = studioTestCommands(db, [activity, capture, content], 'sess', 'storage', {
-    crossModuleWrites: { ...intakeWriteTargets, 'activity.setWorkspaceTeaching': { set_purpose: ['activity.textMaterial'] } },
+    crossModuleWrites: intakeWriteTargets,
   });
   const material = async (key: string, text: string, granted: boolean) => {
     const materialId = stableId('session-material', key), intakeId = stableId('intake-document', materialId);
     await send('activity.captureIntake', 'cap-' + key, { materialId, intakeId, title: '材料',
+      ...(granted && { purposePreset: 'learning' }),
       original: { name: 'doc.txt', mediaType: 'text/plain', size: text.length, sha256: 'a'.repeat(64) },
       extraction: { status: 'ok', method: 'utf8', text, error: null, warnings: [], pages: null, truncated: false, characterCount: text.length } });
-    if (granted) await send('activity.setWorkspaceTeaching', 'grant-' + key, { id: materialId, expectedRev: 1, enabled: true });
     return materialId;
   };
   const studio = await openStudio(db, activity);
@@ -108,8 +108,8 @@ studioPgTest('enables workspace tools for authorized attachment turns and serves
   await expect(studio.start('companion', 'req-forged', '伪造', { id: fullId, title: '材料', text: '不在原文里的伪造选段', mode: 'ask' }, undefined, route)).rejects.toMatchObject({ status: 400 });
 
   const freshId = await material('fresh', '刚拍材料未授教学。', false);
-  const fresh = await studio.start('companion', 'req-fresh', '刚拍的卷子问同伴', { id: freshId, mode: 'ask' }, undefined, route);
-  expect(await saved(db, fresh.id)).toMatchObject({ workspaceRevision: 'wrev-1', learningToolsVersion: 1, memoryVersion: 1, agentVersion: 2 });
+  await expect(studio.start('companion', 'req-fresh', '刚拍的卷子问同伴', { id: freshId, mode: 'ask' }, undefined, route))
+    .rejects.toMatchObject({ status: 400 });
 
   access(false);
   const plainTurn = await saved(db, (await studio.start('companion', 'req-plain', '自由问', { id: fullId, mode: 'ask' }, undefined, route)).id);
