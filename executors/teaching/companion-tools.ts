@@ -48,7 +48,12 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   initialReceipts?: { draft?: boolean; memory?: boolean };
   initialCitations?: readonly string[];
   initialMounted?: readonly string[];
-  bindAgentState?: (capture: () => { readonly citations: readonly string[]; readonly mounted: readonly string[] }) => void;
+  initialDeliveries?: readonly (readonly [string, DeliveredToolRange])[];
+  bindAgentState?: (capture: () => {
+    readonly citations: readonly string[];
+    readonly mounted: readonly string[];
+    readonly deliveries: readonly (readonly [string, DeliveredToolRange])[];
+  }) => void;
   captureTurnState?: () => unknown;
   turnId?: string;
   onRound?: (telemetry: import('@mangekyo/contracts/agent-harness').AgentRoundTelemetry) => void;

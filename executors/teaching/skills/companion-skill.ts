@@ -120,7 +120,9 @@ export async function runCompanionAgent(
   try {
     const workspace = options.tools?.workspace;
     const previews = new Map<string, string>();
-    const deliveries = new Map<string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]>();
+    const deliveries = new Map<string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]>(
+      options.initialDeliveries ?? [],
+    );
     const allowedCitationIds = new Set<string>(options.initialCitations ?? []);
     const receipts = { draft: Boolean(options.initialReceipts?.draft), memory: Boolean(options.initialReceipts?.memory) };
     if (streamReply) {
@@ -177,7 +179,11 @@ export async function runCompanionAgent(
     });
     const mountGuard = createMountGuard(registry, options.useMkx);
     for (const id of options.initialMounted ?? []) mountGuard.mounted.add(id);
-    options.bindAgentState?.(() => ({ citations: [...allowedCitationIds], mounted: [...mountGuard.mounted] }));
+    options.bindAgentState?.(() => ({
+      citations: [...allowedCitationIds],
+      mounted: [...mountGuard.mounted],
+      deliveries: [...deliveries],
+    }));
     const cleanReply = (text: string) => {
       // JIT, read results and write receipts can independently reintroduce the current turn.
       if (options.turnId) allowedCitationIds.delete(options.turnId);
@@ -605,7 +611,13 @@ export async function executeCompanionTurn<
   let standingDirectiveDraft: StandingDirectiveDraft | undefined;
   let restoredCitations: string[] = [];
   let restoredMounted: string[] = [];
-  let readAgentState: (() => { readonly citations: readonly string[]; readonly mounted: readonly string[] }) | undefined;
+  type SavedDelivery = readonly [string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]];
+  let restoredDeliveries: SavedDelivery[] = [];
+  let readAgentState: (() => {
+    readonly citations: readonly string[];
+    readonly mounted: readonly string[];
+    readonly deliveries: readonly SavedDelivery[];
+  }) | undefined;
   type SuspendedTurnState = {
     readonly memory?: unknown;
     readonly directive?: StandingDirectiveDraft;
@@ -613,18 +625,24 @@ export async function executeCompanionTurn<
     readonly learningTools?: unknown;
     readonly citations?: readonly string[];
     readonly mounted?: readonly string[];
+    readonly deliveries?: readonly SavedDelivery[];
   };
   const interaction = !teachingCraft?.sealedAssessment && !teachingCraft?.carePaused ? params.interaction : undefined;
   const applyTurnState = (saved: unknown) => {
     if (!saved || typeof saved !== 'object') return;
-    const { memory, directive, workspace: savedWorkspace, learningTools: savedTools, citations, mounted } =
-      saved as SuspendedTurnState;
+    const {
+      memory, directive, workspace: savedWorkspace, learningTools: savedTools, citations, mounted, deliveries,
+    } = saved as SuspendedTurnState;
     if (memory !== undefined) turnMemory?.restore?.(memory);
     if (directive) standingDirectiveDraft = directive;
     if (savedWorkspace !== undefined) workspace?.restore?.(savedWorkspace);
     if (savedTools !== undefined) toolsV1?.restore?.(savedTools);
     if (Array.isArray(citations)) restoredCitations = citations.filter((id): id is string => typeof id === 'string');
     if (Array.isArray(mounted)) restoredMounted = mounted.filter((id): id is string => typeof id === 'string');
+    if (Array.isArray(deliveries)) {
+      restoredDeliveries = deliveries.filter((entry): entry is SavedDelivery =>
+        Array.isArray(entry) && typeof entry[0] === 'string' && Boolean(entry[1]) && typeof entry[1] === 'object');
+    }
   };
   const captureTurnState = (): SuspendedTurnState | undefined => {
     const memory = turnMemory?.used() ? turnMemory.snapshot?.() : undefined;
@@ -633,9 +651,10 @@ export async function executeCompanionTurn<
     const agent = readAgentState?.();
     const citations = agent?.citations.length ? agent.citations : restoredCitations.length ? restoredCitations : undefined;
     const mounted = agent?.mounted.length ? agent.mounted : restoredMounted.length ? restoredMounted : undefined;
+    const deliveries = agent?.deliveries.length ? agent.deliveries : restoredDeliveries.length ? restoredDeliveries : undefined;
     if (
       memory === undefined && !standingDirectiveDraft && savedWorkspace === undefined &&
-      savedTools === undefined && !citations && !mounted
+      savedTools === undefined && !citations && !mounted && !deliveries
     ) return undefined;
     return {
       ...(memory !== undefined && { memory }),
@@ -644,6 +663,7 @@ export async function executeCompanionTurn<
       ...(savedTools !== undefined && { learningTools: savedTools }),
       ...(citations && { citations }),
       ...(mounted && { mounted }),
+      ...(deliveries && { deliveries }),
     };
   };
   if (interaction) {
@@ -672,6 +692,7 @@ export async function executeCompanionTurn<
         initialReceipts: { draft: Boolean(standingDirectiveDraft), memory: Boolean(turnMemory?.hasPending()) },
         initialCitations: restoredCitations,
         initialMounted: restoredMounted,
+        initialDeliveries: restoredDeliveries,
         bindAgentState: fn => { readAgentState = fn; },
       }),
       hintHistory: history.hintHistory,

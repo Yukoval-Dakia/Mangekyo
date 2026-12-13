@@ -171,6 +171,7 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
     if (call++ === 0) {
       return [
         toolCall('open-1', 'open_learning', { refs: [openedId] }),
+        toolCall('mgmt-1', 'read_context', { intent: 'management' }),
         toolCall('save-page-1', 'save_page', { title: '牛顿定律' }),
         toolCall('draft-1', draft, { kind: 'paper_returned', text: '复核错因' }),
         toolCall('save-1', 'save_belief', {
@@ -184,6 +185,7 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
   const ports = stubCompanionPorts();
   const committed: unknown[] = [];
   let restoredCalcHandles: string[] = [];
+  const deliveredAfterResume: number[] = [];
   const runOnce = (answered: boolean) => {
     // 每次调用模拟跨进程重建空内存实例，验证检查点状态恢复。
     let staged: string[] = [];
@@ -228,9 +230,13 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
         },
       }),
       openLearningTools: () => ({
-        definitions: learningHostDefinitions(false, ['tutoring']),
+        definitions: learningHostDefinitions(true, ['tutoring', 'management']),
+        onDelivered: range => {
+          if (answered) deliveredAfterResume.push(range.step);
+        },
         execute: async name => {
           if (name === 'open_learning') return { ok: true, data: { id: openedId, title: '受力分析笔记' } };
+          if (name === 'read_context') return { ok: true, data: { claims: [{ id: 'claim-1', text: '旧偏好' }] } };
           if (name === 'save_page') {
             workspaceWrites.push({ id: 'page-before-suspend', rev: 1, title: '牛顿定律' });
             calcHandles.push('@calc_chart_1');
@@ -264,6 +270,7 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
   const feedback = await runOnce(true);
   expect(committed).toEqual(['mem-before-suspend']);
   expect(restoredCalcHandles).toEqual(['@calc_chart_1']);
+  expect(deliveredAfterResume).toHaveLength(1);
   expect(feedback.message).toBe(replyWithCite);
   expect(feedback.standingDirectiveDraft).toMatchObject({ match: { kind: 'paper_returned' } });
   expect(feedback.writes).toEqual([
