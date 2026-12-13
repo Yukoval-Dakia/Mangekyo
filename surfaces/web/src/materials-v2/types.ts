@@ -20,6 +20,7 @@ export interface RawBankQuestion {
   readonly title: string;
   readonly prompt: string;
   readonly status: BankQuestionStatus | string;
+  readonly verificationSummary?: string;
   readonly mastery?: string;
   readonly state?: string;
   readonly sourceLabel?: string;
@@ -38,6 +39,7 @@ export interface RawQuestionCatalogResponse {
 }
 
 export interface RawMistakeEntry {
+  readonly attemptId?: string;
   readonly conceptIds?: readonly string[];
   readonly paperId: string;
   readonly title: string;
@@ -66,6 +68,7 @@ export interface NormalizedBankQuestion {
   readonly prompt: string;
   readonly status: BankQuestionStatus;
   readonly statusLabel: string;
+  readonly verificationSummary?: string;
   readonly canPractice: boolean;
   readonly teachingAuthorized: boolean;
   readonly mastery?: NormalizedMasteryState;
@@ -77,6 +80,7 @@ export interface NormalizedBankQuestion {
 }
 
 export interface NormalizedMistakeItem {
+  readonly attemptId?: string;
   readonly key: string;
   readonly paperId: string;
   readonly questionId: string;

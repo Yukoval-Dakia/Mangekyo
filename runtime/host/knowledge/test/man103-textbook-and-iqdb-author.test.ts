@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { factId, type DbTransaction, type FactId, type Tick } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
@@ -6,9 +6,11 @@ import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge
 import type { ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
+import { openWorkbook } from '../../classroom-workbook/workbook.ts';
+import { studioTestCommands } from '../../companion/test/modules.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
 import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
-import { openIqdb } from '../iqdb.ts';
+import { openIqdb, type IqdbAuthoringDeps } from '../iqdb.ts';
 import { openTextbook } from '../textbook.ts';
 
 const C_LENZ = factId(stableId('man103', 'concept-lenz'));
@@ -38,10 +40,11 @@ function authoredQuestion(context: ConceptAuthoringContext, suffix = '') {
   };
 }
 
-async function seedConcept(tx: DbTransaction, tick: Tick, id: FactId, title: string) {
+async function seedConcept(tx: DbTransaction, tick: Tick, id: FactId, title: string, tags?: readonly string[]) {
   await seedStudioFact(tx, tick, id, assetType, {
     kind: 'concept', title,
     blocks: [{ id: 'summary', parentId: null, body: { kind: 'text', text: `${title}的条件、结论与典型边界。` } }],
+    ...(tags ? { tags: [...tags] } : {}),
   }, ['storage', 'teaching']);
 }
 
@@ -165,3 +168,67 @@ describe('MAN-103 textbook and iqdb authoring basis', () => {
     }, { postgres: false });
   }, 20_000);
 });
+
+it('MAN-266 targets the chosen concept, subject and authorized frozen mistake and retains the verification note',
+  { timeout: 20_000 }, async () => {
+    await withLearnerDatabase(studioLearner, async db => {
+      const [activity, content] = await Promise.all([studioModule('activity'), studioModule('content')]);
+      await studioHost(db).lockedTx(tx => tx.withLearnerWrite(async tick => {
+        await seedConcept(tx, tick, C_LENZ, '楞次定律', ['学科：物理']);
+        await seedConcept(tx, tick, C_TODAY, '细胞呼吸', ['学科：生物']);
+      }));
+      const { send } = studioTestCommands(db, [activity], 'man266-targeting', 'storage');
+      const attemptId = factId(stableId('man266-attempt'));
+      const submittedAt = new Date().toISOString();
+      const wrongPrompt = '改变线圈方向后，比较感应电流。';
+      await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: {
+        title: '电磁感应', savedAt: submittedAt, questions: [
+          { id: 'q1', kind: 'exact', prompt: wrongPrompt, answers: ['反向'], explanation: '方向由磁通量变化决定' },
+          { id: 'q2', kind: 'exact', prompt: '写出电压单位。', answers: ['V'] },
+        ],
+      } });
+      await send('activity.submitWorkbookAttempt', 'submit', { id: attemptId, data: {
+        paperId, requestId: 'man266-workbook-submit', submittedAt, answers: { q1: '同向', q2: 'V' },
+      } });
+      const workbook = openWorkbook(db, activity);
+      expect(await workbook.review()).toContainEqual(expect.objectContaining({ attemptId, questionId: 'q1', occurredAt: submittedAt }));
+      const summary = '独立盲解完成 1/2 路。待人工核验。';
+      let generated = 0;
+      const authorQuestions = vi.fn<NonNullable<IqdbAuthoringDeps['authorQuestions']>>(async context => ({
+        questions: [{
+          ...authoredQuestion(context as ConceptAuthoringContext, String(++generated)),
+          verification: { status: 'unverified' as const, method: 'none' as const, solverAnswers: ['2'], pythonChecked: false, summary },
+        }],
+        usage: { model: 'man103-model', durationMs: 1 },
+      }));
+      const iqdb = openIqdb(db, false, workbook.issueBank, content, createStudioCommandHooks(), activity, undefined, {
+        loadProvider: provider, authorQuestions,
+      });
+      await iqdb.author({ requestId: 'man266-specific-concept', mode: 'concept_gap', conceptId: C_TODAY });
+      expect(authorQuestions.mock.calls[0]?.[0]).toMatchObject({ conceptIds: [C_TODAY] });
+      await iqdb.author({ requestId: 'man266-specific-subject', mode: 'concept_gap', subject: '物理' });
+      expect(authorQuestions.mock.calls[1]?.[0]).toMatchObject({ topic: '物理', conceptIds: [C_LENZ] });
+
+      const target = { mode: 'concept_gap', attemptId, mistakeItemId: 'q1' };
+      await expect(iqdb.author({ ...target, requestId: 'man266-no-teaching-use' })).rejects.toMatchObject({ status: 404 });
+      await send('activity.setWorkspaceTeaching', 'grant-paper', { id: paperId, expectedRev: 1, enabled: true });
+      await send('activity.setWorkspaceTeaching', 'grant-attempt', { id: attemptId, expectedRev: 1, enabled: true });
+      await expect(iqdb.author({ ...target, mistakeItemId: 'q2', requestId: 'man266-correct-item' }))
+        .rejects.toMatchObject({ status: 404 });
+      expect(authorQuestions).toHaveBeenCalledTimes(2);
+      const authored = await iqdb.author({ ...target, requestId: 'man266-specific-mistake' });
+      expect(authorQuestions.mock.calls[2]?.[0]).toMatchObject({
+        mistakes: [expect.objectContaining({ attemptId, itemId: 'q1', questionPrompt: wrongPrompt })],
+      });
+      expect(authored.questions).toMatchObject([{ verificationStatus: 'unverified_ai', verification: { summary } }]);
+      const questionId = authored.questions[0]!.id;
+      expect((await iqdb.questions()).questions).toContainEqual(expect.objectContaining({
+        id: questionId, verificationStatus: 'unverified_ai', verificationSummary: summary,
+      }));
+
+      await send('activity.setWorkspaceTeaching', 'withdraw-paper', { id: paperId, expectedRev: 2, enabled: false });
+      await expect(iqdb.author({ ...target, requestId: 'man266-paper-revoked' })).rejects.toMatchObject({ status: 404 });
+      expect(authorQuestions).toHaveBeenCalledTimes(3);
+    }, { postgres: false });
+  },
+);

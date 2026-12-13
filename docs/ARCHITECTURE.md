@@ -223,6 +223,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   第 9 项逐题批改入口复核本机限制与账户版本。付费确认只覆盖当前作答和接收模型，整卷批改沿用逐题授权校验。
 - **耗时入口的 HTTP 回执（MAN-83）**　教材生成、题库出题、对抗性练习和教研维护入队后即返回 `202 { job }`。
   客户端复用 `/api/jobs/:id` 读取状态和 `/api/jobs/:id/events` 订阅进展。未装配耐久作业的宿主返回原有直接执行结果。
+- **独立盲解（MAN-266）**　题库命题复用 `runDualBlindSolve` 保留可用的盲解结果，经确定性比对及轻量语义复核裁决。
+  单路可用或语义仍需复核时保留题目并附待核验摘要。
 - **可读学习手账（MAN-138）**　`runtime/host/research/study-folio.ts` 在授权快照中复核来源、实证和删除状态，复用 `runtime/host/research/threshold-anthology.ts` 的门槛见证。
   `modules/learner/views/readable-study-folio.ts` 复用 `season-molt.ts` 过滤规则，只排印四节正文。个人 JSON 归档仍由内核原接口生成。
 - **活教材边注与复学（MAN-152）**　`runtime/host/knowledge/textbook-reflections.ts` 在教学授权内重开原始订正、同伴追问及概念关联。

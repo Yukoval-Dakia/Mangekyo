@@ -203,6 +203,7 @@ export type DualBlindSolveInput<TDraft, TAnswer> = {
   readonly draft: TDraft;
   readonly solvers: readonly [StructuredSkillSpec<TDraft, TAnswer>, StructuredSkillSpec<TDraft, TAnswer>];
   readonly equivalent: (left: TAnswer, right: TAnswer) => boolean;
+  readonly allowUnavailableSolver?: boolean;
 };
 export type DualBlindSolveResult<TAnswer> = { readonly solverAnswers: readonly TAnswer[]; readonly agreed: boolean; readonly usage: AgentUsage };
 
@@ -218,7 +219,9 @@ export async function runDualBlindSolve<TDraft, TAnswer>(
   const solverAnswers: TAnswer[] = [];
   for (const item of settled) {
     if (item.status === 'rejected') {
-      if (item.reason instanceof AgentError && item.reason.code === 'model_unavailable') throw item.reason;
+      if (!input.allowUnavailableSolver && item.reason instanceof AgentError && item.reason.code === 'model_unavailable') {
+        throw item.reason;
+      }
       continue;
     }
     solverAnswers.push(item.value.output);

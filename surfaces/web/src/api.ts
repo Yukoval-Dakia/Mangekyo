@@ -514,10 +514,12 @@ export interface GenerateTextbookResponse {
 export type QuestionAuthorFormat = 'auto' | 'text' | 'interactive';
 export interface AuthorQuestionsInput {
   requestId: string; mode: 'concept_gap' | 'mistake_variant'; conceptId?: string; sourceQuestionId?: string;
+  subject?: string; mistakeItemId?: string;
   attemptId?: string; topic?: string; count?: 1 | 2 | 3; issuePaper?: boolean; forceGenerate?: boolean; format?: QuestionAuthorFormat;
 }
 export interface AuthoredQuestionSummary {
   id: string; prompt: string; difficulty?: string; href: string; format?: 'text' | 'interactive';
+  verificationStatus?: 'verified' | 'unverified_ai';
   verification?: { status: 'verified' | 'conflict' | 'unverified'; method: string; pythonChecked?: boolean; summary?: string };
 }
 export type SelectionPlanGapItem = Readonly<{
@@ -583,6 +585,7 @@ export const unlinkTextbookConcept = (pageId: string, edgeId: string) =>
 export function describeAuthoringOrigin(response: AuthorQuestionsResponse): string | null {
   if (response.source === 'variant_pool') return '已从题库选出你还没做过的同类题';
   const verified = response.questions.filter(q => q.verification?.status === 'verified');
+  if (verified.length && verified.length < response.questions.length) return `${verified.length} 道题的两次解答一致`;
   return verified.length
     ? (verified.some(q => q.verification?.pythonChecked) ? '已用 Python 验算' : '答案已核对') : null;
 }

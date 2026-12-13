@@ -49,6 +49,7 @@ export function normalizeBankQuestions(rawQuestions: readonly RawBankQuestion[] 
     if (!id || rev === undefined) return null;
     const status: BankQuestionStatus = q.status in BANK_STATUS_LABELS ? (q.status as BankQuestionStatus) : 'needs_verification';
     const dateLabel = formatIsoDate(q.date);
+    const verificationSummary = humanText(q.verificationSummary);
     const sourceLabel = humanText(q.sourceLabel);
     const refs = readArray(q.compound?.practiceRefs, ref =>
       isRecord(ref) && typeof ref.id === 'string' && readSafeInt(ref.rev, 1) !== undefined
@@ -62,6 +63,7 @@ export function normalizeBankQuestions(rawQuestions: readonly RawBankQuestion[] 
       prompt: typeof q.prompt === 'string' ? q.prompt.trim() : '',
       status,
       statusLabel: BANK_STATUS_LABELS[status],
+      ...(verificationSummary ? { verificationSummary } : {}),
       canPractice: status === 'release_ready',
       teachingAuthorized: q.teachingAuthorized !== false,
       ...(typeof q.mastery === 'string' ? { mastery: toMastery(q.mastery) } : {}),
@@ -88,10 +90,12 @@ export function normalizeMistakeItems(rawMistakes: readonly RawMistakeEntry[] | 
     const questionId = readTrimmed(entry.questionId);
     if (!paperId || !questionId) return null;
     const cluster = entry.recurringErrorCluster;
+    const attemptId = readTrimmed(entry.attemptId);
     return {
       key: `${paperId}:${questionId}`,
       paperId,
       questionId,
+      ...(attemptId ? { attemptId } : {}),
       title: humanText(entry.title) ?? '原卷错题',
       prompt: readTrimmed(entry.prompt) ?? '',
       answer: readTrimmed(entry.answer) ?? '',
