@@ -67,7 +67,12 @@ it('MAN-308 gives authors and researchers the current publication and layout gui
     for (const word of ['出版级', 'GenUI 4.0', '<Split ratio="3:2">', '<Grid>', '<Metric surface="flat">', '<Compare>', '<Preset>']) {
       expect(prompt).toContain(word);
     }
-    expect(prompt).not.toMatch(/MangekyoCanvas\.drag|data-sym|:mark|:ink|:note|<SymbolRole|measure="wide"|body 写观察任务/);
+    for (const word of [
+      ':mark[', ':ink[', ':note[', '<SymbolRole sym="v" tone="primary"/>', '<Stack measure="wide">',
+      '<Compare mode="columns">', '<Compare mode="rows">', '<Metric surface="flat" compact>',
+      '每段荧光笔 ≤ 1 处', '每处 ≤ 14 字', '单屏语义色 ≤ 3 种', '不嵌套',
+    ]) expect(prompt).toContain(word);
+    expect(prompt).not.toMatch(/MangekyoCanvas\.drag|data-sym|body 写观察任务/);
   }
   expect(research).not.toMatch(/母思想|画布[一二]/);
   for (const mode of ['full', 'cheatsheet'] as const) {
@@ -222,6 +227,7 @@ it.each([
 it.each([
   [{ source: native }, 'fallback'],
   [{ source: '<Card>答案：1</Card>', fallback }, '剧透标记'],
+  [{ source: '<Card>答:mark[案]{kind=trap}：1</Card>', fallback }, '剧透标记'],
   [{ source: '```mkx\n<Card/>', fallback }, '围栏未闭合'],
   [{ source: '<State name="v"/>', fallback }, '缺少可渲染'],
 ] as const)('distinguishes diagram errors (%#)', (mkx, reason) => {

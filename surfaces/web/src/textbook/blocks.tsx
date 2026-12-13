@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import type { TextbookLinkedConcept } from '../api';
 import MathTextView from '../math-text.tsx';
-import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
+import { stripInline, stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
+import { AuthorNotes } from '../presentation/mkx/Inline';
 import { MkxBlock } from '../presentation/mkx/MkxBlock';
 import { useVisualMode } from '../presentation/visual-mode';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
@@ -159,7 +160,7 @@ function PedagogicalCalloutView({ callout }: { readonly callout: PedagogicalCall
             <div key={idx} className="tb-step-card">
               <span className="tb-step-num">{idx + 1}</span>
               <div className="tb-callout-body">
-                {step.title && <strong>{step.title}</strong>}
+                {step.title && <strong>{stripInline(step.title)}</strong>}
                 <MathText text={step.content} />
               </div>
             </div>
@@ -183,7 +184,7 @@ function PedagogicalCalloutView({ callout }: { readonly callout: PedagogicalCall
               data-state={picked === null ? undefined : opt.correct ? 'correct' : picked === idx ? 'wrong' : undefined}
               onClick={() => setPicked(idx)}>
               <span className="tb-choice-key">{opt.label}</span>
-              <span className="tb-choice-text"><MathText text={opt.text} /></span>
+              <span className="tb-choice-text"><MathText text={stripInline(opt.text)} /></span>
             </button>
           ))}
           {picked !== null && (
@@ -262,31 +263,34 @@ function BlockResourceLink({ page, block }: { page: Page; block: Block }) {
   );
 }
 
-function Diagram({ body, id }: { body: Extract<Body, { kind: 'mkx' }>; id: string | undefined }) {
-  return <MkxBlock {...body} id={id} visualMode={useVisualMode()} />;
+function EditorialTable({ rows }: Extract<Body, { kind: 'table' }>) {
+  const rich = useVisualMode() !== 'simple';
+  const cell = (text: string) => <MathText text={stripMkxToFallback(text, { preserveSymbols: rich })} />;
+  const table = <div className="tb-grid"><table>
+    {rows[0] && <thead><tr>{rows[0].map((c, j) => <th key={j} scope="col">{cell(c)}</th>)}</tr></thead>}
+    <tbody>{rows.slice(1).map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}>{cell(c)}</td>)}</tr>)}</tbody>
+  </table></div>;
+  return rich && rows.some(r => r.some(c => c.includes(':note['))) ? <AuthorNotes>{table}</AuthorNotes> : table;
+}
+
+function EditorialBody({ body, id }: { body: Extract<Body, { kind: 'mkx' | 'text' }>; id: string | undefined }) {
+  const visualMode = useVisualMode();
+  const simple = visualMode === 'simple';
+  const content = body.kind === 'mkx' ? <MkxBlock {...body} id={id} visualMode={visualMode} /> :
+    renderTextWithCalcImages(stripMkxToFallback(body.text, { preserveSymbols: !simple }));
+  const source = body.kind === 'mkx' ? body.source : body.text;
+  return !simple && source.includes(':note[') ? <AuthorNotes>{content}</AuthorNotes> : content;
 }
 
 export function BodyView({ body, pageId, pageRev, blockId, pinned }: {
   body: Body; pageId?: string; pageRev?: number; blockId?: string; pinned?: boolean;
 }) {
-  if (body.kind === 'mkx') return <Diagram body={body} id={blockId} />;
-  if (body.kind === 'text') return renderTextWithCalcImages(stripMkxToFallback(body.text, { preserveSymbols: true }));
+  if (body.kind === 'mkx' || body.kind === 'text') return <EditorialBody body={body} id={blockId} />;
   if (body.kind === 'formula') {
     const latex = stripMkxToFallback(body.latex, { preserveSymbols: true });
     return <div className="tb-formula"><MathText text={`$$\n${latex}\n$$`} /></div>;
   }
-  if (body.kind === 'table') {
-    return (
-      <div className="tb-grid"><table>
-        {body.rows[0] && <thead><tr>{body.rows[0].map((c, j) => (
-          <th key={j} scope="col"><MathText text={stripMkxToFallback(c, { preserveSymbols: true })} /></th>
-        ))}</tr></thead>}
-        <tbody>{body.rows.slice(1).map((r, i) => <tr key={i}>{r.map((c, j) => (
-          <td key={j}><MathText text={stripMkxToFallback(c, { preserveSymbols: true })} /></td>
-        ))}</tr>)}
-      </tbody></table></div>
-    );
-  }
+  if (body.kind === 'table') return <EditorialTable {...body} />;
   if (body.kind === 'interaction') {
     const mountId = `tb-${pageId ?? 'page'}-${blockId ?? 'blk'}-v${pageRev ?? 1}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 96);
     const stateKey = `mangekyo:tb-bridge:${pageId ?? 'page'}:${blockId ?? 'blk'}`;

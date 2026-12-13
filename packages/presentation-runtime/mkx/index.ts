@@ -2,8 +2,9 @@ export { MKX_MAX_BYTES, parseMkx, splitMkxSegments } from './parser.ts';
 export type { MkxAttribute, MkxDocument, MkxElement, MkxExpression, MkxNode, MkxOptions, MkxSegment } from './parser.ts';
 export { sanitizeStreamingSvgPath } from './svg-path.ts';
 export * from './validator.ts';
+export * from './inline.ts';
 export {
-  MKX_MAX_BLOCKS, limitCompanionDiagrams, MKX_SYM, MKX_SYM_VALUE, outsideCode, mkxSummary, stripMkxToFallback, stripPendingSymTail,
+  MKX_MAX_BLOCKS, limitCompanionDiagrams, MKX_SYM, MKX_SYM_VALUE, mkxSummary, stripMkxToFallback, stripPendingSymTail,
 } from './fallback.ts';
 export { SIM_CHANNEL, simBindings, simPatch, type SimState } from './sim.ts';
 export { SIM_SHELL } from './sim-shell.ts';

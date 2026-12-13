@@ -539,7 +539,7 @@ input[type="checkbox"][role="switch"]:disabled { opacity: 0.48; cursor: default;
 .study-cards .m3e-disclosure p, .review-item .m3e-disclosure p { margin: 12px 0 0; }
 .study-cards .study-actions { margin-top: 18px; }
 .review-item h2 { font-size: 1.15rem; line-height: 1.6; }
-[data-ask-scope] mark[data-hl] {
+mark.mk-hl, [data-ask-scope] mark[data-hl] {
   color: var(--on-surface); border-radius: 3px; padding: 0 2px;
   -webkit-box-decoration-break: clone; box-decoration-break: clone;
 }
@@ -547,6 +547,26 @@ input[type="checkbox"][role="switch"]:disabled { opacity: 0.48; cursor: default;
 [data-ask-scope] mark[data-hl="green"] { background: var(--hl-sage); }
 [data-ask-scope] mark[data-hl="blue"] { background: var(--hl-sky); }
 [data-ask-scope] mark[data-hl="pink"] { background: var(--hl-coral); }
+
+mark.mk-hl {
+  --stroke: var(--hl-sage);
+  background: linear-gradient(transparent 16%, var(--stroke) 16% 94%, transparent 94%);
+}
+.mk-hl[data-hl-kind="condition"] { --stroke: var(--hl-sky); }
+.mk-hl[data-hl-kind="trap"] { --stroke: var(--hl-coral); }
+.mk-ink { font-weight: 560; }
+[data-ink-tone="primary"], [data-sym-tone="primary"] { color: var(--ink-primary); }
+[data-ink-tone="accent"], [data-sym-tone="accent"] { color: var(--ink-accent); }
+[data-ink-tone="warn"], [data-sym-tone="warn"] { color: var(--ink-warn); }
+.mk-note-ref, .mk-note-toggle { color: var(--ink-accent); font: 600 var(--type-meta) / 1 var(--font-sans); }
+.mk-note-toggle { vertical-align: super; border: 0; padding: 2px 4px; background: none; cursor: pointer; }
+.mk-note { color: var(--on-surface-variant); font-size: var(--type-body-sm); overflow-wrap: anywhere; }
+.mk-note[data-open="false"] { display: none; }
+@media print {
+  mark.mk-hl, [data-ask-scope] mark[data-hl] { background: none; text-decoration: underline; }
+  .mk-note-toggle { display: none; }
+  .mk-note[data-open] { display: inline; }
+}
 
 /* --- 13. Canonical Responsive Breakpoints (600 / 840px) --- */
 @media (pointer: coarse), (max-width: 839px) {

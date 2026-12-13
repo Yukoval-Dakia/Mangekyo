@@ -163,7 +163,8 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
       const radians = value * Math.PI / 180;
       point = { x: cx + radius * Math.cos(radians), y: cy + radius * Math.sin(radians) };
     } else if (path && !xy) point = position ?? { x: cx, y: cy };
-    return <circle cx={point.x} cy={point.y} r={8} fill="var(--primary)" stroke="var(--surface-container-lowest)" />;
+    return <circle cx={point.x} cy={point.y} r={8} fill={events['data-sym-tone'] ? 'currentColor' : 'var(--primary)'}
+      stroke="var(--surface-container-lowest)" />;
   }
 
   function scalar(n: number, magnet: boolean) {

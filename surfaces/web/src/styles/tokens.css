@@ -9,6 +9,7 @@
   --hl-sage: #D9EFE1; --ink-sage: #17593A;
   --hl-coral: #FADFD9; --ink-coral: #A83228;
   --hl-sky: #DCEBF7; --ink-sky: #1E5485;
+  --ink-primary: var(--ink-sage); --ink-accent: var(--ink-sky); --ink-warn: var(--ink-coral);
 
   /* 1. Typography Stacks & Optical Defaults */
   --font-sans:
@@ -92,6 +93,7 @@
   --hl-sage: #183526; --ink-sage: #86D8A6;
   --hl-coral: #3E1F1D; --ink-coral: #F4A79E;
   --hl-sky: #1A2E42; --ink-sky: #8BC2F2;
+  --ink-primary: var(--ink-sage); --ink-accent: var(--ink-sky); --ink-warn: var(--ink-coral);
 
   /* M3E Dark 5-Level Surface Ramp (Deep Botanical Charcoal) */
   --surface: #0E1210; --surface-container-lowest: #141916; --surface-container-low: #181E1A;

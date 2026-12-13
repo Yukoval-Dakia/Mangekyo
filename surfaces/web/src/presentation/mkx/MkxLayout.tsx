@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, type MkxDocument, type MkxElement } from '@mangekyo/presentation-runtime/mkx';
+import { Inline, InlineNotesOnly } from './Inline.tsx';
 import MathText from '../../math-text.tsx';
 import { sanitizeSymKey } from '../page-doc-state.ts';
 import { brush, content, format, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
@@ -91,9 +92,13 @@ export function renderMkxChildren(node: MkxElement | MkxDocument, scene: Scene) 
     run = [];
   }
   node.children.forEach((n, i) => {
-    if (n.kind !== 'element') {
+    if (n.kind === 'element' && n.tag === 'SymbolRole') return;
+    const parts = scene.inline.get(n);
+    if (parts) {
+      parts.forEach((part, j) => run.push(<Inline key={i + '-' + j} node={part} />));
+    } else if (n.kind !== 'element') {
       run.push(n.kind === 'expr' ? text(n, scene.vars) : n.text);
-    } else if (n.tag === 'Sym' || n.tag === 'SymVal') {
+    } else if ((n.tag === 'Sym' || n.tag === 'SymVal') && !('tag' in node && node.tag === 'Compare')) {
       run.push(<MkxLayout key={i} node={n} scene={scene} />);
     } else {
       flush();
@@ -170,7 +175,7 @@ function Control({ node, scene }: NodeProps) {
   if (tag === 'Preset') {
     const patch = preset(raw(a.set ?? a.values), vars);
     return <button type="button" onClick={() => update(patch)}>
-      {label || renderMkxChildren(node, scene)}
+      {label || content(node.children, vars)}
     </button>;
   }
   if (tag === 'Toggle') {
@@ -201,8 +206,10 @@ function body({ node, scene }: NodeProps): ReactNode {
     }
     case 'Metric': {
       const value = text(a.value, vars);
-      const digits = Math.max(0, Math.min(10, numeric(a.precision, vars)));
-      const display = a.precision && Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : value;
+      const digits = Math.max(0, Math.min(10, numeric(a.precision, vars, 2)));
+      const number = typeof a.value === 'object' ? numeric(a.value, vars, NaN) : value.trim() ? Number(value) : NaN;
+      const fixed = Number.isFinite(number) ? number.toFixed(digits).replace(/^-0(?=\.0+$|$)/, '0') : '—';
+      const display = a.compact || a.precision ? fixed : value;
       return <>
         <span>{text(a.label ?? a.title, vars)}</span>
         <strong>{display || renderMkxChildren(node, scene)} <small>{text(a.unit, vars)}</small></strong>
@@ -210,7 +217,8 @@ function body({ node, scene }: NodeProps): ReactNode {
       </>;
     }
     case 'Fold': return <details open={!!numeric(a.open, vars)}>
-      <summary>{text(a.summary ?? a.title ?? a.label, vars) || '展开说明'}</summary>{renderMkxChildren(node, scene)}
+      <summary>{text(a.summary ?? a.title ?? a.label, vars) || '展开说明'}</summary>
+      <InlineNotesOnly>{renderMkxChildren(node, scene)}</InlineNotesOnly>
     </details>;
     case 'Compare': return <>
       {a.before && <div>{text(a.before, vars)}</div>}
@@ -237,6 +245,7 @@ export function MkxLayout({ node, scene }: NodeProps) {
   if (!MKX_LAYOUT_TAGS.includes(tag)) return null;
   return (
     <div {...brush(node, scene)} className={`mkx-node mkx-${tag}`}
+      data-measure={a.measure} data-mode={a.mode} data-compact={a.compact}
       data-tone={raw(a.tone)} data-surface={raw(a.surface)} data-ratio={raw(a.ratio)}
       data-gap={raw(a.gap)} data-pad={raw(a.pad)} data-align={raw(a.align)}
       data-columns={tag === 'Grid' ? numeric(a.columns ?? a.cols, scene.vars, 2) : undefined}>

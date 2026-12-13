@@ -8,6 +8,14 @@ const valid = (source: string) => validateMkxSource(source).ok;
 describe('mkx vocabulary and pedagogy', () => {
   it('allows the declared vocabulary and semantic tokens', () => {
     for (const tag of MKX_TAGS) {
+      if (tag === 'SymbolRole') {
+        expect(valid('<SymbolRole sym="v" tone="accent"/>')).toBe(true);
+        continue;
+      }
+      if (tag === 'Compare') {
+        expect(valid('<Compare before="旧" after="新"/>')).toBe(true);
+        continue;
+      }
       const flag = tag === 'PredictGate' ? ' skippable' : ['Sym', 'SymVal'].includes(tag) ? ' id="L2"' : '';
       expect(valid('<' + tag + flag + ' />'), tag).toBe(true);
     }

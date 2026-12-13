@@ -4,9 +4,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { validateMkxSource } from '@mangekyo/presentation-runtime/mkx';
 import { clickElement, flushMicrotasks, mountComponent, pressKey, type MountedHarness } from '../__tests__/dom-harness.ts';
 import { ClassroomHandoutPane } from '../ClassroomHandoutPane.tsx';
+import MathText from '../math-text.tsx';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
 import { TextbookWorkspace } from './TextbookWorkspace.tsx';
-import { blockSource } from './blocks.tsx';
+import { blockSource, BodyView } from './blocks.tsx';
 import { tocEntryText } from './outline.ts';
 import { normalizeTextbookBlockForSpeech } from './textbook-speech.ts';
 import type { Page } from './contract.ts';
@@ -194,3 +195,40 @@ for (const surface of ['教材', '讲义'] as const) {
     expect(root.textContent).not.toMatch(/<Sim|<Stage|onStep/);
   });
 }
+
+it('MAN-310 renders marks and ink in Markdown tables while keeping fallbacks free of directives', async () => {
+  const text = [
+    ':mark[易错]{kind=trap} :ink[符号]{tone=warn} :note[仅指大小]',
+    '', '| 甲 | 乙 |', '| --- | --- |', '| :mark[光滑]{kind=condition} | :ink[速度]{tone=accent} |',
+  ].join('\n');
+  const body = { kind: 'text', text } as const;
+  mounted = await mountComponent(<BodyView body={body} />);
+  const root = mounted.container;
+  expect(root.querySelector('mark[data-hl-kind="trap"]')?.textContent).toBe('易错');
+  expect(root.querySelector('.mk-ink[data-ink-tone="warn"]')?.textContent).toBe('符号');
+  expect(root.querySelector('td mark')?.textContent).toBe('光滑');
+  expect(root.querySelector('td .mk-ink')?.textContent).toBe('速度');
+  expect(root.querySelector('a')).toBeNull();
+  const block = { ...page.blocks[0]!, body };
+  for (const s of [blockSource(block), tocEntryText(body).title, JSON.stringify(normalizeTextbookBlockForSpeech(block))]) {
+    expect(s).toContain('易错');
+    expect(s).not.toMatch(/:mark|:ink|:note|kind=|tone=/);
+  }
+  await mounted.rerender(<BodyView body={{ kind: 'text', text: ':note[<img onerror=alert(1)>]' }} />);
+  expect(root.querySelector('img, .mk-note-toggle')).toBeNull();
+});
+
+it('MAN-310 suppresses unfinished tails and keeps punctuation adjacent to a mark', async () => {
+  mounted = await mountComponent(<MathText text="已知!:mark[方向]{kind=key}，随后:ink[未完" streaming />);
+  expect(mounted.container.textContent).toBe('已知!方向，随后');
+  expect(mounted.container.querySelector('mark')?.textContent).toBe('方向');
+  expect(mounted.container.querySelector('img, a')).toBeNull();
+});
+
+it('MAN-310 keeps author notes readable without controls in simple mode', async () => {
+  localStorage.setItem('mangekyo:visual-mode', 'simple');
+  const text = ':mark[方向]{kind=key}与:ink[速度]{tone=accent}:note[相对地面]';
+  mounted = await mountComponent(<BodyView body={{ kind: 'text', text }} />);
+  expect(mounted.container.textContent).toBe('方向与速度（相对地面）');
+  expect(mounted.container.querySelector('mark, .mk-ink, .mk-note-toggle')).toBeNull();
+});

@@ -20,11 +20,13 @@ describe('page-doc-state (scoped view-only brushing bus)', () => {
 
     expect(store.getSnapshot('scope-a')).toEqual({
       scopeId: 'scope-a',
+      symRoles: {},
       activeSym: 'theta',
       values: { regime: '即将滑动' },
     });
     expect(store.getSnapshot('scope-b')).toEqual({
       scopeId: 'scope-b',
+      symRoles: {},
       activeSym: null,
       values: {},
     });
@@ -39,6 +41,7 @@ describe('page-doc-state (scoped view-only brushing bus)', () => {
     store.resetScope('scope-a');
     expect(store.getSnapshot('scope-a')).toEqual({
       scopeId: 'scope-a',
+      symRoles: {},
       activeSym: null,
       values: {},
     });
@@ -118,4 +121,22 @@ describe('MAN-256 正文符号白名单', () => {
     const prose = 'a < b，List<T>，<Sym id="x" onclick="bad()">x</Sym>';
     expect(transformSymSpansToMarkdown(prose)).toBe(prose);
   });
+});
+
+it('resolves symbol colors across live owners, retaining conflicts through value and focus updates', () => {
+  const store = createPageDocStateStore();
+  const roles = () => store.getSnapshot('a').symRoles;
+  const remove = store.registerSymRoles('a', [['v', 'warn'], ['p', 'accent']]);
+  expect(Object.isFrozen(roles())).toBe(true);
+  expect(store.getSnapshot('b').symRoles).toEqual({});
+  const undo = store.registerSymRoles('a', [['v', 'primary'], ['v', 'warn'], ['p', 'accent']]);
+  store.setActiveSym('a', 'v');
+  store.setSymValue('a', 'p', 1);
+  expect(roles()).toEqual({ p: 'accent' });
+  undo();
+  expect(roles()).toEqual({ p: 'accent', v: 'warn' });
+  store.resetScope('a');
+  store.registerSymRoles('a', [['v', 'primary']]);
+  remove();
+  expect(roles()).toEqual({ v: 'primary' });
 });
