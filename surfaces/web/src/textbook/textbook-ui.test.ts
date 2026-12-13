@@ -262,9 +262,33 @@ describe('MAN-61 Living Textbook 2.0: Pedagogical callout parser & renderers', (
     expect(html).toContain('光滑轨道弹性碰撞');
     expect(html).toContain('质量 m 的小球以 v0 撞向静止的 2m 小球。');
     expect(html).toContain('看第 1 步（共 2 步）');
+    expect(html).not.toContain('先想 3 秒');
     // Non-spoiler: step answers must NOT appear before learner reveals them
     expect(html).not.toContain('列动量守恒方程');
     expect(html).not.toContain('联立动能守恒解得反弹速度');
+  });
+
+  it('MAN-308 keeps the judgment before a semantic definition list and preserves alternate labels', () => {
+    const body = '安培力仍向左。';
+    const rows = [
+      ['触发', '只反转磁场', 'trigger'], ['误区', '电流反向，力也反向', 'misconception'],
+      ['原因', '磁场同时反向', 'reason'], ['判据', '比较两个因子的符号', 'criterion'], ['核对', '磁场为零时力为零', 'criterion'],
+    ] as const;
+    const text = ['> [!pitfall] 安培力的方向', '> ' + body, ...rows.map(([label, value]) => `> ${label}：${value}`)].join('\n');
+    expect(parsePedagogicalCallout(text)).toEqual({
+      kind: 'pitfall', title: '安培力的方向', body, pitfallRows: rows.map(([label, value]) => ({ label, value })),
+    });
+    const html = renderToStaticMarkup(createElement(BodyView, { body: { kind: 'text', text } }));
+    expect(html.indexOf(body)).toBeGreaterThan(0);
+    expect(html.indexOf(body)).toBeLessThan(html.indexOf('<dl class="tb-pitfall-rows">'));
+    for (const [label, value, role] of rows) {
+      expect(html).toContain(`data-role="${role}"><dt>${label}</dt><dd>`);
+      expect(html.split(value)).toHaveLength(2);
+    }
+    for (const label of ['陷阱', '本质原因', '正解', '正确判据', '核查']) {
+      const raw = `> [!pitfall] 方向\n> - ${label}: 两个因子同时反向`;
+      expect(parsePedagogicalCallout(raw)).toMatchObject({ body: '', pitfallRows: [{ label, value: '两个因子同时反向' }] });
+    }
   });
 
   it('parses and renders structured pitfall alerts and 1-tap micro-checks without spoiling answers', () => {

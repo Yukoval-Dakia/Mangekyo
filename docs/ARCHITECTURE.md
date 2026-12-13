@@ -265,6 +265,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   IQDB 和图谱快卷仍冻结受支持的结构化题版，并保留 `unverified_ai` 标记。冻结与作答沿用题版、来源和教学用途校验。
 - **活教材**　`runtime/host/knowledge/textbook-sediments.ts` 复用教学授权和作答证据，向弹性投影提供近 30 天的错因、订正与明确授权的块级追问。
   `activity.studyTurn` 仅关联已发送追问的位置和时间，不归档临时草稿或声音。
+  MAN-308 表达研究与编书共用现行 mkx 指南。编书沿用一次具名修复，易错点的触发、误区、原因与判据经 `textbook-authoring.ts`
+  投影为原有 `[!pitfall]` 文本块，Web 的 `blocks.tsx` 按定义列表呈现，同时兼容旧稿正文和列表行。
 - **跟读自评（MAN-164）**　`modules/activity/views/shadow-observation-evidence.ts` 与
   `runtime/host/knowledge/shadow-observations.ts` 共用挂载授权与观察投影。只在依据指向唯一概念时将自评送入
   `cognition@6.1` 辅助通道。自评对掌握度更新的权重为零，「还差口气」可作为提示信号。

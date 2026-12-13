@@ -2,7 +2,7 @@ import { teachingSkillSections } from '../skill-content.ts';
 import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
 import { cleanText, isRecord, PromptComposer, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import {
-  isMkxRoot, mkxSummary, splitMkxSegments, stripMkxToFallback, validateMkxSource, type MkxSegment,
+  isMkxRoot, mkxSummary, splitMkxSegments, stripMkxToFallback, validateMkxSource, type MkxNode, type MkxSegment,
 } from '@mangekyo/presentation-runtime/mkx';
 import { isSpoilerMarkup, type AssembledLearnerContext } from '@mangekyo/kernel';
 import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
@@ -52,6 +52,10 @@ export type AuthoredTextbookSection = {
   readonly mkx?: TextbookDiagram;
   readonly questionId?: string;
   readonly heading: string; readonly kind: TextbookSectionKind; readonly body: string;
+  readonly trigger?: string;
+  readonly misconception?: string;
+  readonly whyWrong?: string;
+  readonly criterion?: string | readonly string[];
   readonly latex?: string; readonly bullets?: readonly string[]; readonly table?: readonly (readonly string[])[];
   readonly steps?: readonly string[]; readonly options?: readonly AuthoredTextbookCheckOption[];
   readonly explanation?: string; readonly interaction?: Record<string, unknown>; readonly sourceIds?: readonly string[];
@@ -97,9 +101,34 @@ function diagramLabel(value: unknown, limit: number) {
   return undefined;
 }
 
+// Match explicit editorial labels only. A canvas can also be the subject of an art lesson.
+const productionLabels = [
+  '互动画布', '互动图解', '拖动之前先猜', '请先拖动', '先只盯', '下面是一个交互组件',
+  '本页要解决什么', '一句话带走', '当堂检查',
+];
+function editorialError(...values: (string | undefined)[]) {
+  for (const value of values) {
+    if (!value) continue;
+    const label = value.match(/画布\s*[一二12](?=$|[\s\p{P}]|中|展示|显示|上展示)|(?<![父字])母思想/u)?.[0]
+      ?? productionLabels.find(term => value.includes(term));
+    if (label) return `含禁用元话术「${label}」，请改写为具体学科问题或条件，去掉界面名称和操作口令。`;
+  }
+  return undefined;
+}
+
+function diagramTextError(nodes: readonly MkxNode[]): string | undefined {
+  for (const node of nodes) {
+    if (node.kind === 'expr') continue;
+    const error = node.kind === 'text' ? editorialError(node.text)
+      : editorialError(...Object.values(node.attrs).filter(value => typeof value === 'string')) ?? diagramTextError(node.children);
+    if (error) return error;
+  }
+  return undefined;
+}
+
 function readDiagram(
   raw: Record<string, unknown>, embedded?: Extract<MkxSegment, { kind: 'mkx' }>,
-): { mkx?: TextbookDiagram; fallback?: string; error?: string } {
+): { mkx?: TextbookDiagram; fallback?: string; error?: string; editorial?: string } {
   if (!embedded && raw.mkx === undefined && raw.source === undefined) return { error: '缺少 mkx 或有效的 interaction' };
   const data = isRecord(raw.mkx) ? raw.mkx : raw;
   const value = typeof raw.mkx === 'string' ? raw.mkx : data.source;
@@ -107,6 +136,9 @@ function readDiagram(
   const segments = splitMkxSegments(code);
   const fence = embedded ?? (segments.length === 1 && segments[0]?.kind === 'mkx' ? segments[0] : undefined);
   const fallback = diagramLabel(data.fallback ?? raw.fallback ?? fence?.fallback, 1000);
+  const title = diagramLabel(data.title ?? raw.title ?? fence?.title, 180);
+  const labelError = editorialError(title, fallback);
+  if (labelError) return { editorial: labelError };
   const fail = (error: string) => fallback ? { fallback, error } : { error };
   const source = fence?.source.trim() ?? code;
   if (fence?.closed === false) return fail('mkx 围栏未闭合');
@@ -117,7 +149,8 @@ function readDiagram(
   if (!result.doc.children.some(isMkxRoot)) return fail('mkx.source 缺少可渲染的图解元素');
   if (isSpoilerMarkup(source)) return fail('mkx.source 含剧透标记');
   if (!fallback) return fail('缺少安全的纯文本 fallback');
-  const title = diagramLabel(data.title ?? raw.title ?? fence?.title, 180);
+  const editorial = diagramTextError(result.doc.children);
+  if (editorial) return { editorial };
   return { mkx: { source, fallback, ...(title ? { title } : {}) } };
 }
 
@@ -154,9 +187,30 @@ export function sanitizeTextbookSections(rawSections: unknown, allowedSources: R
   return parseSections(rawSections, allowedSources, opts)?.sections ?? null;
 }
 
+function pitfallFields(item: Record<string, unknown>, cellMax: number) {
+  const line = (value: unknown) => typeof value === 'string' ? cleanText(stripPredictionGates(value), cellMax) : '';
+  const trigger = line(item.trigger);
+  const misconception = line(item.misconception);
+  const whyWrong = line(item.whyWrong);
+  const criterion = Array.isArray(item.criterion)
+    ? [...new Set(item.criterion.map(line).filter(Boolean))].slice(0, 2)
+    : line(item.criterion);
+  const bullets = Array.isArray(item.bullets) ? item.bullets.map(line).filter(Boolean).slice(0, 12) : [];
+  const rows = [trigger, misconception, whyWrong, criterion, ...bullets].flat().filter(Boolean);
+  return {
+    rows, bullets,
+    fields: {
+      ...(trigger ? { trigger } : {}),
+      ...(misconception ? { misconception } : {}),
+      ...(whyWrong ? { whyWrong } : {}),
+      ...(criterion.length ? { criterion } : {}),
+    },
+  };
+}
+
 function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>, opts: SectionLimits) {
   if (!Array.isArray(rawSections)) return null;
-  const diagramErrors: string[] = [];
+  const errors: string[] = [];
   const sections: AuthoredTextbookSection[] = [];
   for (const item of rawSections) {
     if (!isRecord(item) || sections.length >= 64) continue;
@@ -171,36 +225,48 @@ function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>
     const text = fenced ? parts.map(part => part.kind === 'text' ? part.text : '').join(' ') : prose;
     let body = cleanText(stripPredictionGates(text), 8_000);
     const embedded = item.mkx === undefined && item.source === undefined ? fenced : undefined;
-    const { mkx, fallback, error } = readDiagram(item, embedded);
+    const { mkx, fallback, error, editorial } = readDiagram(item, embedded);
     const interaction = !mkx && item.interaction !== undefined ? validateInteraction(item.interaction) : undefined;
+    const pitfall = kind === 'pitfall' ? pitfallFields(item, opts.cellMax) : undefined;
+    const bullets = pitfall?.bullets ?? cleanList(item.bullets, opts.cellMax, 12);
+    const steps = cleanList(item.steps, 800, 8);
+    const options = sanitizeOptions(item.options);
+    const explanation = cleanText(item.explanation, 1_000);
+    const table = Array.isArray(item.table)
+      ? item.table.filter(Array.isArray).map(r => r.map(v => cleanText(v, opts.cellMax)).slice(0, 6))
+          .filter(r => r.some(Boolean)).slice(0, 12) : [];
+    const issue = editorial ?? editorialError(heading, body, cleanText(interaction?.title), ...(pitfall?.rows ?? bullets),
+      ...steps, ...options.map(option => option.text), explanation, ...table.flat());
+    if (issue) {
+      errors.push(`「${heading}」${issue}`);
+      continue;
+    }
+    if (pitfall && (body.length > 180 || pitfall.rows.some(row => row.length > 180))) {
+      errors.push(`「${heading}」pitfall 正文或单行超过 180 字。body 至多一句，长推导移回正文，用 misconception、whyWrong、criterion 或三行 bullets 对照。`);
+      continue;
+    }
     if (kind === 'interactive' && !mkx && !interaction) {
-      diagramErrors.push(`「${heading}」mkx 校验失败：${error}`);
+      errors.push(`「${heading}」mkx 校验失败：${error}`);
       if (fallback) sections.push({ heading, kind: 'explanation', body: fallback });
       continue;
     }
-    if (kind !== 'interactive' && body.length < opts.minBody) {
+    const hasContent = pitfall ? body || pitfall.rows.length : body.length >= opts.minBody;
+    if (kind !== 'interactive' && !hasContent) {
       if (!fallback || interaction) continue;
       body = [body, fallback].filter(Boolean).join(' ');
     }
     const questionId = kind === 'check' && typeof item.questionId === 'string' && allowedSources.has(item.questionId)
       ? item.questionId : undefined;
     const latex = opts.includeLatex ? cleanText(item.latex, 4_000) : '';
-    const bullets = cleanList(item.bullets, opts.cellMax, 12);
-    const table = Array.isArray(item.table)
-      ? item.table.filter(Array.isArray).map(r => r.map(v => cleanText(v, opts.cellMax)).slice(0, 6))
-          .filter(r => r.some(Boolean)).slice(0, 12) : [];
-    const steps = cleanList(item.steps, 800, 8);
-    const options = sanitizeOptions(item.options);
-    const explanation = cleanText(item.explanation, 1_000);
     const sourceIds = whitelistedIds(item.sourceIds, allowedSources, opts.sourceMax);
     sections.push({
-      heading, kind, body, ...(mkx ? { mkx } : {}), ...(questionId ? { questionId } : {}),
+      heading, kind, body, ...pitfall?.fields, ...(mkx ? { mkx } : {}), ...(questionId ? { questionId } : {}),
       ...(latex ? { latex } : {}), ...(bullets.length ? { bullets } : {}), ...(table.length ? { table } : {}),
       ...(steps.length ? { steps } : {}), ...(options.length ? { options } : {}), ...(explanation ? { explanation } : {}),
       ...(interaction ? { interaction } : {}), ...(sourceIds.length ? { sourceIds } : {}),
     });
   }
-  return { sections, diagramErrors };
+  return { sections, errors };
 }
 
 function sanitizeDraft(raw: Record<string, unknown>, context: ConceptAuthoringContext, mode: TextbookAuthorMode): AuthoredTextbookDraft {
@@ -209,10 +275,12 @@ function sanitizeDraft(raw: Record<string, unknown>, context: ConceptAuthoringCo
   ]);
   const parsed = parseSections(raw.sections, allowed, { minBody: 8, cellMax: 500, sourceMax: 16, includeLatex: true });
   if (!parsed) throw new AuthoringError('model_failed', '这次没能生成教材章节，请重试。');
-  const { sections, diagramErrors } = parsed;
-  if (diagramErrors.length) throw new AuthoringError('model_failed', diagramErrors.join('\n'));
+  const { sections, errors } = parsed;
   const title = cleanText(raw.title, 240);
   const summary = cleanText(raw.summary, 600);
+  const issue = editorialError(title, summary);
+  if (issue) errors.push(`书名或摘要${issue}`);
+  if (errors.length) throw new AuthoringError('model_failed', errors.join('\n'));
   if (!title || !summary || sections.length < 2)
     throw new AuthoringError('model_failed', '教材内容还不完整，请重新生成。');
   const tags = [...new Set(cleanList(raw.tags, 40, 24))].slice(0, 12);
@@ -265,17 +333,22 @@ export const TextbookAssistSkill: StructuredSkillSpec<TextbookAssistInput, Textb
   repairPrompt: (_raw, reason) => `共创内容校验失败：${reason}\n按上述原因修正，直接返回符合原要求的完整 JSON 对象。`,
   parse: (raw, _text, { action }) => {
     if (action === 'interactive_lab') {
-      const { mkx, error } = readDiagram(raw);
+      const { mkx, error, editorial } = readDiagram(raw);
+      if (editorial) throw new AuthoringError('model_failed', editorial);
       if (mkx) return { kind: 'mkx', ...mkx };
       const title = cleanText(raw.title, 160);
       for (const candidate of [raw.interaction, raw.view, raw]) {
         if (!isRecord(candidate)) continue;
         const view = validateInteraction(title && !candidate.title ? { ...candidate, title } : candidate);
+        const issue = editorialError(cleanText(view?.title));
+        if (issue) throw new AuthoringError('model_failed', issue);
         if (view) return { kind: 'interaction', view };
       }
       throw new AuthoringError('model_failed', `互动实验没能通过安全或格式检查：${error}`);
     }
     const heading = cleanText(raw.heading, 120);
+    const issue = editorialError(heading, cleanText(raw.body), cleanText(raw.question), cleanText(raw.explanation));
+    if (issue) throw new AuthoringError('model_failed', issue);
     if (action === 'analogy') {
       const lines = typeof raw.body === 'string' ? raw.body.split(/\r?\n/).map(l => cleanText(l, 1_500)).filter(Boolean) : [];
       if (!heading || !lines.length) throw new AuthoringError('model_failed', '直觉换例缺少标题或正文。');
