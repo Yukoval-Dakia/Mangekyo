@@ -5,7 +5,7 @@ import {
 import {
   buildCaptureLearnabilityReceipt, captureActions, type CaptureBook, type CaptureReceiptConceptEntry,
 } from '@mangekyo/module-capture/views/capture-receipt';
-import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
+import { intakeDocument, intakeFactType, materialType, type IntakeExtraction } from '@mangekyo/module-capture/views/intake-document';
 import {
   assetType, checkQuestionTeachingSources, parseAsset, parseTextbookPage, textbookPageType,
 } from '@mangekyo/module-content/views/asset-contract';
@@ -19,6 +19,8 @@ import { checkStudioExternalFact } from './external-source-host.ts';
 import { intakeIdFor, purpose, RequestError, stableId, teachingRead, ulidExact } from './identity.ts';
 import type { HostCommandInput } from './learner-host.ts';
 import { trySync } from './read-support.ts';
+import { digest } from './intake-lifecycle.ts';
+import { projectVoiceSource, voiceSource } from './intake-voice-source.ts';
 
 const scopeFor = (id: string) => `交入概念包/${id}`;
 
@@ -92,10 +94,30 @@ async function bookFor(tx: ReadTransaction, concept: { id: string | null; title:
   return undefined;
 }
 
-export async function projectReceipt(tx: ReadTransaction, document: ReturnType<typeof intakeDocument>, learningUse: boolean) {
+export function voiceReceiptDocument(fact: FactSnapshot, source: NonNullable<ReturnType<typeof voiceSource>>, pending = false) {
+  const { id, title, text, purposePreset } = projectVoiceSource(fact, source);
+  const bytes = Buffer.from(text);
+  const extraction: IntakeExtraction = {
+    status: pending ? 'pending' : 'ok', method: 'learner', text, error: null, warnings: [],
+    characterCount: text.length, truncated: false, pages: null,
+  };
+  return {
+    materialId: id, title, purposePreset, extraction, learnerNote: '',
+    original: { name: '口述转写.txt', mediaType: 'text/plain' as const, size: bytes.length, sha256: digest(bytes) },
+  };
+}
+
+type ReceiptDocument = Pick<
+  ReturnType<typeof intakeDocument>, 'materialId' | 'title' | 'purposePreset' | 'original' | 'extraction' | 'learnerNote'
+>;
+
+export async function projectReceipt(
+  tx: ReadTransaction, document: ReceiptDocument, learningUse: boolean, sourceId = intakeIdFor(document.materialId),
+) {
   const input = { learningUse, document };
   if (!learningUse || document.purposePreset !== 'learning') {
-    return { receipt: buildCaptureLearnabilityReceipt(input) };
+    const receipt = buildCaptureLearnabilityReceipt(input);
+    return { receipt: { ...receipt, canUpgradeToLearning: sourceId !== document.materialId && receipt.canUpgradeToLearning } };
   }
   const concepts = await conceptCatalog(tx);
   const [link] = await listLiveFactRows(tx, {
@@ -103,7 +125,7 @@ export async function projectReceipt(tx: ReadTransaction, document: ReturnType<t
   });
   const edge = link && trySync(() => parseKnowledgeEdge(link.data));
   const linked = edge?.kind === 'related_to' && edge.from.kind === 'source' && edge.to.kind === 'concept'
-    && edge.from.sourceUse.id === intakeIdFor(document.materialId) && await edgeAllowed(tx, edge)
+    && edge.from.sourceUse.id === sourceId && await edgeAllowed(tx, edge)
     ? concepts.find(c => c.id === edge.to.sourceUse.id) : undefined;
   const receipt = buildCaptureLearnabilityReceipt({ ...input, concepts, ...(linked ? { linked } : {}) });
   if (receipt.state !== 'learning') return { receipt };
@@ -119,6 +141,12 @@ export async function openReceiptSource(tx: ReadTransaction, id: FactId, expecte
     throw error;
   });
   const material = await open(id);
+  const voice = voiceSource(material);
+  if (voice) {
+    if (material.ref.rev !== expectedRev) throw new RequestError(409, '原件已变化，请刷新后重试。');
+    const doc = voiceReceiptDocument(material, voice);
+    return { source: material, doc, ...await projectReceipt(tx, doc, true, id) };
+  }
   const source = await open(intakeIdFor(id));
   if (material.type !== materialType || source.type !== intakeFactType || source.ref.rev !== expectedRev)
     throw new RequestError(409, '原件已变化，请刷新后重试。');

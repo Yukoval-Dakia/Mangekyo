@@ -13,7 +13,12 @@
     display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
   }
   .m3-capture-slot1-copy { font-size: var(--type-meta); color: var(--on-surface-variant); }
-  .m3-capture-title, .m3-capture-input {
+  .m3-capture-voice { display: contents; }
+  .m3-capture-voice > button { touch-action: none; user-select: none; }
+  .m3-capture-voice > button:disabled { opacity: 0.45; }
+  .m3-capture-voice-draft { flex-basis: 100%; }
+  .m3-capture-voice-draft label { display: grid; gap: 6px; margin-block-end: 8px; }
+  .m3-capture-title, .m3-capture-input, .m3-capture-voice-draft textarea {
     width: 100%; border: 1px solid var(--outline-variant); border-radius: var(--shape-lg); background: var(--surface-container-low);
     color: var(--on-surface); padding: 10px 14px; font-size: var(--type-body); line-height: 1.6;
   }

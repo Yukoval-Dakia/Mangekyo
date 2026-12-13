@@ -8,6 +8,7 @@ import { isTransientPurpose, purposePresets, readStoredPurpose, rememberPurpose,
 } from '../intake-purpose';
 import { enqueue } from '../offline-queue';
 import { PurposeCapsule } from '../purpose-capsule';
+import { SpeechDictationButton } from '../shared/SpeechControls';
 import { Button } from './Button';
 import { CaptureReceipt } from './CaptureReceipt';
 import { Chip } from './Chip';
@@ -46,6 +47,19 @@ const IMAGE_EXT = /\.(?:png|jpe?g|webp|heic|heif|avif|tiff?)$/i;
 const LINK_RE = /^https?:\/\/\S+$/i;
 const isPhoto = (f: File) => f.type.startsWith('image/') || IMAGE_EXT.test(f.name);
 const needsVision = (f: File) => VISION_TYPES.has(f.type) || f.type === 'application/pdf' || /\.pdf$/i.test(f.name) || IMAGE_EXT.test(f.name);
+
+async function postVoice<T>(path: string, input: object, watermark: string, signal: AbortSignal): Promise<T> {
+  const current = await synchronizeDeletion();
+  if (current !== watermark) throw new Error('删除状态已变化，请重新录制。');
+  const response = await apiFetch(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...input, deletionWatermark: watermark }), signal,
+  });
+  verifyGenerationReceipt(response, watermark);
+  const value = await response.json();
+  if (!response.ok) throw new ApiError(response.status, value.error ?? '口述交入暂未完成，请重试。', value.code);
+  return value as T;
+}
 
 export async function submitIntake({
   id, purposePreset, extraction, title, note, files, text, signal,
@@ -192,6 +206,43 @@ export function UnifiedCaptureSheet({
     if (titleDraftKey) clearTitle();
   }
 
+  function showReceipt(value: IntakeMetadata, title: string, pageCount: number | null, note?: string) {
+    const blockId = value.blocks?.[0]?.id;
+    const hash = blockId ? `#${encodeURIComponent(blockId)}` : '';
+    const href = `/materials/saved/${encodeURIComponent(value.id)}${hash}`;
+    setReceipt({
+      state: 'synced', id: value.id, href, metadata: value, pageCount: value.pageCount ?? pageCount,
+      title: value.title || title, ...(note ? { note } : {}),
+    });
+    return { id: value.id, href, metadata: value, sealedBox };
+  }
+
+  async function confirmVoice({ audioRef, watermark }: { audioRef: string; watermark: string }, transcript: string) {
+    if (busy || isTransientPurpose(effectivePurpose)) return false;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    setReceipt(null);
+    const ctrl = new AbortController();
+    reqRef.current = ctrl;
+    try {
+      const value = await postVoice<IntakeMetadata>('/api/intake/voice/confirm', {
+        audioRef, transcript, transcriptConfirmed: true, purposePreset: effectivePurpose,
+      }, watermark, ctrl.signal);
+      if (value.kind !== 'voice' || value.purposePreset !== effectivePurpose || !value.captureReceipt || !value.id) {
+        throw new Error('服务端回执与本次口述不符，草稿已保留。');
+      }
+      const result = showReceipt(value, '口述', null);
+      if (embedded) onSaved?.(result);
+      return true;
+    } catch (failure) {
+      setError(formatLearnerError(failure, '口述尚未确认，转写草稿已保留。'));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function runSubmit(purposePreset: IntakePurpose) {
     const useVision = purposePreset === 'learning' && hasImage;
     const extraction = useVision ? 'vision_llm' : 'local';
@@ -249,13 +300,8 @@ export function UnifiedCaptureSheet({
         finish({ temporary: value, sealedBox });
         if (!embedded) onSaved?.({ temporary: value, sealedBox });
       } else {
-        const href = `/materials/saved/${encodeURIComponent(value.id)}`;
-        setReceipt({
-          state: 'synced', id: value.id, href, metadata: value,
-          pageCount: value.pageCount ?? (value.original.mediaType === 'application/pdf' ? null : files.length || 1),
-          title: value.title || finalTitle, ...(note ? { note } : {}),
-        });
-        finish({ id: value.id, href, metadata: value, sealedBox });
+        const pageCount = value.original.mediaType === 'application/pdf' ? null : files.length || 1;
+        finish(showReceipt(value, finalTitle, pageCount, note));
       }
     } catch (failure) {
       setError(formatLearnerError(failure, '交入尚未确认，草稿与附件已保留，请重试。'));
@@ -295,6 +341,11 @@ export function UnifiedCaptureSheet({
           <button type="button" className="m3-chip m3-chip--interactive" aria-pressed={sealedBox} disabled={busy} onClick={() => setSealedBox(v => !v)}>
             {sealedBox ? '考后情绪封存盒 · 已开启' : '考后情绪封存盒'}
           </button>
+          {(open || embedded) && <SpeechDictationButton disabled={busy || isTransientPurpose(effectivePurpose)} source={{
+            transcribe: (audio, watermark, signal) =>
+              postVoice('/api/intake/voice', { audio, mimeType: 'audio/wav' }, watermark, signal),
+            confirm: confirmVoice,
+          }} />}
         </div>
       </div>
       {sealedBox && <Banner tone="sage">已切为情绪安全封存盒：仅私人保存，不评分、不催练、不触发后台教研，等你心情平复再打开。</Banner>}
@@ -357,9 +408,14 @@ export function UnifiedCaptureSheet({
           <p className="m3-capture-temp">{temporaryText || '本机没有识别出文字。'}</p>
         </Disclosure>
       )}
-      {receipt?.metadata?.captureReceipt && !sealedBox && receipt.metadata.purposePreset !== 'turn_only' ? (
+      {receipt?.metadata?.captureReceipt && (!sealedBox || receipt.metadata.kind === 'voice') &&
+        receipt.metadata.purposePreset !== 'turn_only' ? (
         <CaptureReceipt key={receipt.id} initial={receipt.metadata} embedded={embedded} progress={progress}
           dismiss={() => { setReceipt(null); if (!embedded) onClose?.(); }}
+          openOriginal={receipt.metadata.kind === 'voice' && receipt.href ? () => {
+            if (embedded) onNavigate?.(receipt.href!);
+            else onSaved?.({ id: receipt.metadata!.id, href: receipt.href!, metadata: receipt.metadata!, sealedBox });
+          } : undefined}
           updated={metadata => {
             if (embedded) onSaved?.({ id: metadata.id, href: receipt.href!, metadata, sealedBox });
           }}

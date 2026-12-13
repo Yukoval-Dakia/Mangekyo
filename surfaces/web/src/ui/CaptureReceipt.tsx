@@ -23,9 +23,10 @@ type MergeResult =
   | { pageId: string; undo_token: string }
   | { pageId: string; proposalId: string; blockId: string; before: string; addition: string };
 
-export function CaptureReceipt({ initial, updated, dismiss, embedded, progress }: {
+export function CaptureReceipt({ initial, updated, dismiss, embedded, progress, openOriginal }: {
   progress: IntakeMetadata | undefined;
   initial: IntakeMetadata; updated: (next: IntakeMetadata) => void; dismiss: () => void; embedded: boolean;
+  openOriginal?: (() => void) | undefined;
 }) {
   const [local, setMeta] = useState(initial);
   const managed = progress?.id === local.id;
@@ -155,6 +156,7 @@ export function CaptureReceipt({ initial, updated, dismiss, embedded, progress }
           return <Button key={action.kind} size="sm" variant={index ? 'text' : 'tonal'} onClick={() => perform(action)}
             disabled={busy || (!original && action.kind !== 'link_concept_bundle')}>{action.label}</Button>;
         })}
+        {openOriginal && <Button size="sm" variant="text" onClick={openOriginal}>打开材料</Button>}
         <Button size="sm" variant="text" onClick={dismiss}>收好了</Button>
       </div>
     </div>

@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createCredentialVault } from '@mangekyo/executor-connectors';
+import { MAX_VOICE_BODY_BYTES } from '@mangekyo/executor-llm-transport/speech';
 import { extractLocalDocument, identifyLocalDocument, readOriginalText } from '@mangekyo/executor-document-extraction/local';
 import {
   mineruSubmissionFailure, mineruSupports, pollMineru, submitMineruChecked,
@@ -60,6 +61,7 @@ import {
   completeVisionIntake, enqueueVisionIntake, resolveVisionIntakeConfig,
   type VisionIntakeInput, type VisionOcrCallTelemetry,
 } from './intake-vision.ts';
+import { openIntakeVoice } from './intake-voice.ts';
 
 export { intakeSwiftTimeoutMs } from '@mangekyo/executor-document-extraction/local';
 export { readBody };
@@ -204,6 +206,7 @@ export function openIntake(
   const exec = host.boundHandler(runtime.modules, hooks, undefined, runtime);
   const objects = openIntakeObjects(db);
   const lifecycle = openIntakeLifecycle(db, objects.erase);
+  const voice = openIntakeVoice(db, captureModule, hooks);
   const saveWith = (before: (tx: DbTransaction, tick: Tick) => Promise<void>, bound?: DbTransaction) =>
     host.boundHandler(
       runtime.modules,
@@ -387,6 +390,7 @@ export function openIntake(
 
   return {
     lifecycle,
+    voice,
     metadata: metadataFor,
     cloudOriginal: (materialId: string, sha256: string) => objects.read(materialId, { sha256 }),
     original: async (materialId: string) => {
@@ -550,7 +554,7 @@ export function openIntake(
     linkConcept: async (materialId: string, input: Record<string, unknown>) => {
       const id = factId(materialId);
       await host.lockedTx(tx => linkReceiptConcept(tx, id, input, host.boundHandler([content], hooks, tx)));
-      return metadataFor(id);
+      return await voice.metadata(id) ?? metadataFor(id);
     },
     enableLearning: async (materialId: string, input: unknown) => {
       const id = factId(materialId);
@@ -702,9 +706,13 @@ export async function handleIntakeRequest(
   };
   const downloadOriginal = async (id: string, page?: number) => {
     try {
-      const { original, bytes } = page === undefined
-        ? await intake.original(id).then(res => ({ original: res.metadata.original, bytes: res.bytes }))
-        : await intake.originalPage(id, page);
+      const readOriginal = async () => {
+        const voice = await intake.voice.original(factId(id));
+        if (voice) return voice;
+        const { metadata, bytes } = await intake.original(id);
+        return { original: metadata.original, bytes };
+      };
+      const { original, bytes } = await (page === undefined ? readOriginal() : intake.originalPage(id, page));
       if (!connection.signal.aborted) response.writeHead(200, originalDownloadHeaders(original, bytes.length)).end(bytes);
       return true;
     } catch (error) {
@@ -719,7 +727,24 @@ export async function handleIntakeRequest(
     }
     case 'options': return send(200, await intakeOptions());
     case 'intake': return receiveUpload();
-    case 'material-read': return runJson('这份材料的交入记录无法读取。', () => intake.metadata(route.id));
+    case 'voice':
+    case 'voice-confirm': {
+      if (contentType !== 'application/json') return send(415, { error: '口述交入需要 JSON 请求。' });
+      try {
+        const confirming = route.kind === 'voice-confirm';
+        const input = await readJson(confirming ? 24_576 : MAX_VOICE_BODY_BYTES, '口述请求格式无效。');
+        const { signal } = connection;
+        const result = confirming ? await intake.voice.confirm(input, signal) : await intake.voice.transcribe(input, signal);
+        return send(confirming ? 201 : 200, result, {
+          'Cache-Control': 'private, no-store', 'X-Deletion-Watermark': submittedWatermark(input),
+        });
+      } catch (error) {
+        return fail(error, '口述交入未能完成。', { includeCode: true, syntaxMessage: '口述请求格式无效。' });
+      }
+    }
+    case 'material-read':
+      return runJson('这份材料的交入记录无法读取。', async () =>
+        await intake.voice.metadata(factId(route.id)) ?? intake.metadata(route.id));
     case 'erasure':
       return contentType !== 'application/json'
         ? send(415, { error: '需要 JSON 请求。' })

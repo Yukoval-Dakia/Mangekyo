@@ -17,6 +17,10 @@
 
 ## 当前接线与证据
 
-Studio 在 `runtime/host/knowledge/routes.ts` 注册 `POST /api/materials/:ulid/public-link`。学习者显式请求时，宿主绑定实际接收方，按需执行推导与受限读取，不依赖后台 worker 轮询。宿主回归见 `runtime/host/knowledge/test/unified-proposals-and-public-link.test.ts`。本次未验证公开网站的实际传输与浏览器操作。口述的录制、转写和确认仍缺宿主入口。
+Studio 在 `runtime/host/knowledge/routes.ts` 注册 `POST /api/materials/:ulid/public-link`。学习者显式请求时，宿主绑定实际接收方，按需执行推导与受限读取，不依赖后台 worker 轮询。宿主回归见 `runtime/host/knowledge/test/unified-proposals-and-public-link.test.ts`。
 
-模块验收使用独占 PostgreSQL 与本机合成 transport。经模块加载器、命令处理器和内核效果账本覆盖仅保存零工作零外发、请求与用途拒绝、版本及访问代次不符、授权正文与来源重开、效果重放、受限与空正文、在途撤权及用途撤回。口述覆盖回执绑定、同伴提议无法写 Asset、本人更正确认、默认仅留文本及显式音频元数据。录音对象存储和清理、浏览器录制与真实外部传输均未运行。
+口述使用 `POST /api/intake/voice` 与 `POST /api/intake/voice/confirm`，由 Studio 既有学习者入口保护。录音句柄在宿主内存中保存五分钟，绑定录音和删除水位，确认成功后释放。云端转写沿用 ASR 执行器及照护暂停检查，宿主按 WAV 采样数强制 60 秒上限。选择学习用途后，已确认的文字通过 `capture.layeredExtraction` 生效；两种持久用途都返回 MAN-126 回执，并在材料原件列表提供稳定的转写块链接。
+
+宿主回归 `runtime/host/core/test/intake-voice.test.ts` 使用本机模拟 ASR，验证照护暂停、60 秒上限、命令确认门、同伴提议、默认释放录音、显式留存与下载、材料列表、稳定块、提取槽和回执。组件回归 `surfaces/web/src/ui/man126-capture-receipt.test.tsx` 使用模拟麦克风，验证照护暂停、先交还草稿再由本人确认、默认仅留文字，以及复用原回执。真实浏览器麦克风、外部 ASR 和公开网站网络传输未实测。
+
+公开链接的模块验收使用独占 PostgreSQL 与本机合成 transport。经模块加载器、命令处理器和内核效果账本覆盖仅保存零工作零外发、请求与用途拒绝、版本及访问代次不符、授权正文与来源重开、效果重放、受限与空正文、在途撤权及用途撤回。

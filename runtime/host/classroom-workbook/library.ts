@@ -1,6 +1,7 @@
 import * as k from '@mangekyo/kernel/host-api';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { materialType, textMaterial } from '@mangekyo/module-content/views/text-material';
 import vocabCue from '@mangekyo/module-learner/facts/vocab-cue';
 import * as vc from '@mangekyo/module-learner/views/vocab-cue';
@@ -217,18 +218,26 @@ export function openLibrary(
         const read = k.snapshotFactReaders(tx)(storagePurpose, () => true);
         const readValue = (id: string) =>
           read.fact(k.factId(id), { mode: 'following' }).then(
-            f => ({ value: f.value, learningUse: grantsPurpose(f.purpose, 'teaching') }),
+            f => f,
             e => (k.isFactReadDenied(e) ? null : Promise.reject(e)),
           );
         const [materialIds, [latestGoal]] = await Promise.all([
-          k.listFactIds(tx, { types: [materialType], includeRetracted: true, order: 'created_desc' }),
+          k.listFactIds(tx, { types: [materialType, captureSourceType], includeRetracted: true, order: 'created_desc' }),
           k.listFactIds(tx, { types: [goal.type], includeRetracted: true, order: 'created_desc', limit: 1 }),
         ]);
         await read.preloadFollowing(materialIds);
         const materials = [];
         for (const id of materialIds) {
           const fact = await readValue(id);
-          if (fact !== null) materials.push({ id, learningUse: fact.learningUse, ...textMaterial(fact.value) });
+          if (!fact) continue;
+          const learningUse = grantsPurpose(fact.purpose, 'teaching');
+          if (fact.type === materialType) materials.push({ id, learningUse, ...textMaterial(fact.value) });
+          else {
+            const voice = hc.voiceSource(fact);
+            if (!voice) continue;
+            const { blocks, teaching, ...material } = hc.projectVoiceSource(fact, voice);
+            materials.push({ ...material, learningUse, blockId: blocks[0]?.id });
+          }
         }
         const current = latestGoal ? await readValue(latestGoal) : null;
         return { materials, goal: current === null ? null : goal.schema.parse(current.value).text };

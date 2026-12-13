@@ -76,7 +76,7 @@ describe('capture source projections and extraction witnesses', () => {
     await expect(layered.gather(snapshot(visual, ['storage']).ctx, key)).rejects.toThrow('识别用途');
     await expect(layered.gather(ctx, { ...key, accessEpoch: '1' })).rejects.toThrow('原件版本');
     const plan = await layered.gather(ctx, key);
-    if (plan.kind !== 'input') throw new Error('missing visual extraction plan');
+    if (plan.kind !== 'input' || !('effect' in plan.data)) throw new Error('missing visual extraction plan');
     expect(ctx.read.fact).toHaveBeenLastCalledWith(id, { mode: 'pinned', rev: target.rev });
     expect(plan.data.source).toEqual({ kind: 'pdf', originals: PDF_ORIG });
     const request = plan.data.effect;
