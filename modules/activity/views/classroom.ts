@@ -35,13 +35,14 @@ export const seedClassroom = (
 });
 
 export function seedFirstLesson(
-  state: Pick<Classroom, 'topic' | 'sessionId' | 'studyMethodPlan'>, blocks: readonly unknown[] = [], preparedByJobId?: string,
+  state: Pick<Classroom, 'topic' | 'sessionId' | 'studyMethodPlan'>, blocks: readonly unknown[] = [],
+  preparedByJobId?: string, source: HandoutDocument['source'] = 'model',
 ): Classroom {
   const valid = blocks.filter((b): b is Record<string, unknown> => Boolean(b) && typeof b === 'object');
   const trimmed = trimDay1Blocks(valid);
   const drafts = trimmed.length ? trimmed : buildDegradedHandoutBlocks(state.topic, undefined, undefined, true);
   const handout = buildHandoutFromDrafts(drafts, {
-    presentFirst: true, ...(preparedByJobId ? { preparedByJobId } : {}),
+    presentFirst: true, source: trimmed.length ? source : 'fallback', ...(preparedByJobId ? { preparedByJobId } : {}),
   });
   return {
     ...seedClassroom({ topic: state.topic, minutes: firstLessonSettings.minutes }, state.sessionId, state.studyMethodPlan, handout),
@@ -108,7 +109,7 @@ export function classroomPrompt(mode: 'start' | 'adjust' | 'advance', state: Cla
 const DAY1_TOMORROW_HOOK = '今天这块已经打通了，明天我会挑一道换了场景的小题，花 1 分钟帮你验一下稳不稳。';
 export const DAY1_PREP_RULES = [
   '【首日首课 · 3 分钟单点顿悟微课约束（isDay1FirstLesson=true）】',
-  '硬裁剪为 ≤3 块、目标时长 3 分钟（explanation + 唯一 1 道同骨架 question + 可选 0–1 轻 artifact）；零 15 题摸底考、零导览气泡墙、零寒暄。',
+  '硬裁剪为 ≤3 块、目标时长 3 分钟，只需 explanation + 唯一 1 道同骨架 question，零 15 题摸底考、零寒暄。',
   '第 1 步（30s）：直奔学习者眼前 1 个真卡点，用 1 个横向直觉画面或极限特例点破最糊涂的一层纸（复用 master-teacher-craft）。',
   '第 2 步（60s）：在讲解末尾抛 1 句极轻反问（≤2 句节制），请学习者用自己的话把刚亮起来的逻辑顺一遍，完成无感自述核对。',
   '第 3 步（90s）：仅出唯一 1 道同骨架轻量小题验真（严禁多题卷），并在 gradingKey.explanation 末尾平静收尾并埋下明日钩子：' +

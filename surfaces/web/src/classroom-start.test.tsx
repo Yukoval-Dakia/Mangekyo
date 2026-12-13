@@ -359,3 +359,83 @@ it('MAN-270 allows unconfigured direct start only for the first classroom and bl
     await followUp.unmount();
   }
 });
+
+const draftRoom = {
+  id: 'room', rev: 4, topic: '双杆模型', sessionId: 'session', minutes: 3, status: 'active', steps: [],
+  handoutReady: false, handoutDegraded: true, preparedByJobId: 'job-289', blockCount: 2, generation: 'ready',
+  handout: { version: 2, rev: 1, blocks: [
+    { id: 'a', title: '先自查', kind: 'explanation', markdown: '写出已知条件。', status: 'presented' },
+    { id: 'b', title: '检验', kind: 'question', questionRef: { source: 'inline', id: 'q', rev: 1 },
+      snapshot: { prompt: '有什么已知条件？', kind: 'rubric' }, status: 'unpresented' },
+  ] },
+};
+
+it.each(['today', 'classroom'])('MAN-289 labels a background draft honestly on /%s', async surface => {
+  history.replaceState(null, '', '/' + surface);
+  apiMock.mockImplementation(async (path: string) => {
+    if (path === '/classrooms?status=active') return { items: [draftRoom] };
+    if (path === '/review') return [{ question: { title: draftRoom.topic }, prompt: '左杆初速度是多少？' }];
+    if (path.startsWith('/today?')) return {
+      day: '2026-12-09', timeZone: 'Asia/Shanghai', totalMinutes: 3, assumedMinutes: 3,
+      items: [], manualItems: [], protectedItems: [], alternatives: [], rules: [], actions: [],
+    };
+    return { items: [], templates: [], personal: [], decks: [] };
+  });
+  const view = await mountComponent(surface === 'today' ? <TodaySurface mode="any" /> : <ClassroomStart settings={MOCK_SETTINGS} />);
+  try {
+    await flushMicrotasks(8);
+    const text = view.container.textContent;
+    expect(text).toContain('自查草稿 · 可重新备讲义');
+    expect(text).not.toMatch(/已备好活讲义|立即开讲|后台已备好本课讲义|活讲义已?就绪/);
+    expect(view.container.querySelector('a[href="/classroom/room"]')).not.toBeNull();
+    if (surface === 'classroom') {
+      expect(view.container.querySelector('.classroom-course-card')?.textContent).toContain('自查草稿');
+      expect(view.container.querySelector('.classroom-course-card.is-ready')).toBeNull();
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+it('MAN-289 keeps retries available on failure and swaps the draft in place on success', async () => {
+  const posts: unknown[] = [];
+  const pending = Promise.withResolvers<unknown>();
+  apiMock.mockImplementation(async (path: string, init?: unknown) => {
+    if (path === '/classrooms/room') return draftRoom;
+    if (path === '/classrooms/room/reprepare-handout') {
+      posts.push(init);
+      if (posts.length === 1) return draftRoom;
+      return pending.promise;
+    }
+    return { running: [], recentTools: [], patterns: [], turns: [] };
+  });
+  const view = await mountComponent(<ClassroomRoom id="room" />);
+  const button = () => [...view.container.querySelectorAll('button')].find(b => b.textContent === '重新备好讲义');
+  try {
+    expect(button()).toBeTruthy();
+    const textarea = view.container.querySelector('textarea')!;
+    await setInputValue(textarea, '保留草稿');
+    expect(button()?.disabled).toBe(true);
+    await setInputValue(textarea, '');
+    await clickElement(button()!);
+    expect(posts).toEqual([{ method: 'POST', body: { expectedRev: 4, requestId: 'req-man149' } }]);
+    expect(view.container.textContent).toContain('请稍后再试');
+    const retry = button()!;
+    await clickElement(retry);
+    expect(retry.disabled).toBe(true);
+    await clickElement(retry);
+    expect(posts).toHaveLength(2);
+    pending.resolve({
+      ...draftRoom, rev: 5, handoutDegraded: false, handoutReady: true,
+      handout: { version: 2, rev: 2, blocks: [
+        { id: 'new', title: '正式讲解', kind: 'explanation', markdown: '先看两杆间的相对运动。', status: 'presented' },
+      ] },
+    });
+    await flushMicrotasks(8);
+    expect(view.container.textContent).toContain('正式讲解');
+    expect(view.container.textContent).not.toMatch(/先自查|请稍后再试/);
+    expect(button()).toBeUndefined();
+  } finally {
+    await view.unmount();
+  }
+});

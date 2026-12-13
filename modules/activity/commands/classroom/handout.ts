@@ -1,7 +1,7 @@
 import { compareRationals, numericAnswerRational } from '@mangekyo/module-content/views/parse';
 import { factId, stableId, type FactId, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
 import {
-  ClassroomConflict, ClassroomValidationError, normalizeHandoutBlockDraft,
+  buildHandoutFromDrafts, ClassroomConflict, ClassroomValidationError, normalizeHandoutBlockDraft,
   type HandoutBlock, type HandoutDocument, type HandoutPatchOp, type HandoutQuestionAnswerState, type HandoutQuestionBlock,
 } from '../../views/classroom-handout.ts';
 import { isNonEmptyString, optionalRecord, textValue } from '../../views/validation.ts';
@@ -31,6 +31,27 @@ function findBlockIndex(blocks: readonly HandoutBlock[], blockId: string, missin
 }
 
 const wasPresented = (block: HandoutBlock) => block.status === 'presented' || block.status === 'answered';
+
+export function replaceDegradedHandout(
+  classroomId: FactId, doc: HandoutDocument, drafts: readonly Record<string, unknown>[],
+): HandoutDocument {
+  if (doc.archivedSnapshot || doc.source !== 'fallback') throw new ClassroomConflict('只能重新准备进行中的自查草稿。');
+  // The first placeholder was presented automatically. Keep actual progress and all references to learner work.
+  const retained = doc.blocks.filter((block, index) =>
+    block.status === 'answered' || block.status === 'skipped' || (index > 0 && wasPresented(block)) ||
+    (block.kind === 'question' ? block.helpExposed || block.submissionRef || block.answerState : block.distilledToPageId) ||
+    (block.kind === 'artifact' && block.bridgeState) || block.updatedByAiRev,
+  );
+  const rev = doc.rev + 1;
+  // Never reuse a draft ID for a different question, even if a stale submission arrives after replacement.
+  const fresh = buildHandoutFromDrafts(drafts.map((block, i) => ({
+    ...block, id: stableId('reprepared-block', classroomId, String(rev), String(i)),
+  })), { source: 'model', presentFirst: true });
+  if (fresh.blocks.length + retained.length > 32) throw new ClassroomConflict('已有学习记录较多，已保留原讲义。');
+  const blocks = fresh.blocks.map((block, i) => i ? block : { ...block, frozenAtRev: rev });
+  return { ...fresh, rev, blocks: [...blocks, ...retained] };
+}
+
 function insertionIndex(blocks: readonly HandoutBlock[], anchor: unknown): number {
   if (anchor === undefined) return blocks.length;
   if (!isNonEmptyString(anchor)) throw new ClassroomValidationError('insert 操作的 afterBlockId 必须是非空字符串。');

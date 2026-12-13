@@ -59,6 +59,7 @@ it.each(['start', 'prep'])('MAN-252 %s opens a single first lesson and offers a 
       expect(started.status, JSON.stringify(started.body)).toBe(202);
       const room = started.body.classroom ?? started.body;
       expect(room).toMatchObject({ isDay1FirstLesson: true, minutes: 3 });
+      expect(room).toMatchObject({ handoutSource: 'fallback', handoutDegraded: true, handoutReady: false });
       expect(room.handout?.blocks.length).toBeLessThanOrEqual(3);
       expect(room.handout?.blocks.map(b => b.kind)).toEqual(['explanation', 'question']);
       const custom = await api('POST', path, {
@@ -67,6 +68,7 @@ it.each(['start', 'prep'])('MAN-252 %s opens a single first lesson and offers a 
       });
       expect(custom.status, JSON.stringify(custom.body)).toBe(202);
       const supplied = custom.body.classroom ?? custom.body;
+      expect(supplied).toMatchObject({ handoutSource: 'caller', handoutDegraded: false, handoutReady: true });
       expect(supplied.handout?.blocks).toHaveLength(4);
       expect(supplied.isDay1FirstLesson).toBeUndefined();
       const longId = 'first-lesson-explanation-block-0123456789abcd';

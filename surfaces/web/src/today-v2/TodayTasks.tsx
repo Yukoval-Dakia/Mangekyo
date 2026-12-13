@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import type { AuthoringUiError } from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
+import { DRAFT_LABEL, handoutReady } from '../classroom-contract';
 import { Icon } from '../icons';
 import type { TodayMemorizeSummary } from '../memorize/session-model';
 import { nextIsoDay } from '../shared/format-time';
@@ -208,12 +209,15 @@ export function ResumeCard({
 }
 
 export function FocusRoomCard({ room, onNavigate }: { room: ActiveRoom; onNavigate?: Nav }) {
-  const ready = Boolean(room.handoutReady || room.preparedByJobId);
-  const why = ready
+  const ready = handoutReady(room);
+  const why = room.handoutDegraded ? '可以先做自查，也可以进课堂重新准备讲义。' : ready
     ? '后台已备好本课讲义，点开即讲。'
     : room.activeStepTitle ? `上次停在：${room.activeStepTitle}` : '顺着上次的讲义与思路继续。';
   const chips = (
-    <><Chip tone="sage">{ready ? '已备好活讲义 · 立即开讲' : '进行中的课堂'}</Chip>{room.blockCount ? <Chip>{room.blockCount} 块讲义</Chip> : null}</>
+    <>
+      <Chip tone={ready ? 'sage' : 'info'}>{room.handoutDegraded ? DRAFT_LABEL : ready ? '已备好活讲义 · 立即开讲' : '进行中的课堂'}</Chip>
+      {ready && room.blockCount ? <Chip>{room.blockCount} 块讲义</Chip> : null}
+    </>
   );
   return (
     <FocusCard

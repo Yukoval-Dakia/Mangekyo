@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
+import { buildDegradedHandoutBlocks } from './views/classroom.ts';
 import {
   applyHandoutPatch,
   buildClassroomAttemptFact,
@@ -9,13 +10,29 @@ import {
 } from './commands/classroom/handout.ts';
 import {
   buildClassroomHelpExposure,
+  buildFallbackHandout,
   buildHandoutFromDrafts,
   classroomPaperId,
   composeClassroomChatPrompt,
+  parseHandoutDocument,
+  projectHandoutStatus,
   unansweredHandoutQuestions,
 } from './views/classroom-handout.ts';
 
 describe('classroom-handout P0 guards', () => {
+  it('MAN-289 recognizes both legacy draft templates without treating every old handout as a draft', () => {
+    const selfCheck = buildHandoutFromDrafts(buildDegradedHandoutBlocks('惯性'), { presentFirst: true });
+    const { source: _source, ...outline } = buildFallbackHandout('惯性');
+    for (const legacy of [selfCheck, outline]) {
+      expect(projectHandoutStatus(parseHandoutDocument(legacy))).toEqual({
+        handoutSource: 'fallback', handoutDegraded: true, handoutReady: false,
+      });
+    }
+    const formal = buildHandoutFromDrafts([{ kind: 'explanation', title: '惯性', markdown: '先看冰球。' }]);
+    expect(projectHandoutStatus(parseHandoutDocument(formal))).toEqual({ handoutDegraded: false, handoutReady: true });
+    expect(projectHandoutStatus()).toEqual({ handoutDegraded: false, handoutReady: false });
+  });
+
   it('advances unpresented explanation blocks via present op and freezes them', () => {
     const doc = buildHandoutFromDrafts(
       [

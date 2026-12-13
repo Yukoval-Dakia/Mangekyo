@@ -46,7 +46,16 @@ export type HandoutPatchOp =
   | { op: 'replace'; targetBlockId: string; block: Record<string, unknown> }
   | { op: 'delete' | 'skip'; targetBlockId: string };
 
-export interface Classroom {
+export interface HandoutStatus {
+  handoutSource?: 'caller' | 'model' | 'fallback';
+  handoutReady?: boolean;
+  handoutDegraded?: boolean;
+}
+
+export const handoutReady = (room: HandoutStatus) => room.handoutReady === true && !room.handoutDegraded;
+export const DRAFT_LABEL = '自查草稿 · 可重新备讲义';
+
+export interface Classroom extends HandoutStatus {
   isDay1FirstLesson?: true;
   curiosityEcho?: import('./CuriosityEcho').Echo | null;
   id: string; rev: number; version?: 2; topic: string; minutes: number;
@@ -90,6 +99,9 @@ export const rememberRoom = (id: string, topic = '') =>
 
 export type ClassroomWrite = { path: string; body: { requestId: string } & Record<string, unknown> };
 export const writeRoom = (op: ClassroomWrite) => api<Classroom>(op.path, { method: 'POST', body: op.body });
+export const reprepareHandout = (id: string, expectedRev: number) => writeRoom({
+  path: roomApi(id) + '/reprepare-handout', body: { requestId: requestId(), expectedRev },
+});
 export const rejected = (err: unknown) => err instanceof ApiError && err.status >= 400 && err.status < 500;
 
 const postBlock = <T>(id: string, blockId: string, suffix: string, body: Record<string, unknown>) =>

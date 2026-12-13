@@ -148,7 +148,10 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
   const presentSentRef = useRef<Set<string>>(new Set());
 
   const patchIo = useCallback((p: Partial<RoomIo>) => setIo(prev => ({ ...prev, ...p })), []);
-  const applyRoom = useCallback((next: Classroom) => setRoom(prev => (sameJson(prev, next) ? prev : next)), []);
+  const applyRoom = useCallback((next: Classroom) => setRoom(prev => {
+    if (prev?.id === next.id && prev.rev > next.rev) return prev;
+    return sameJson(prev, next) ? prev : next;
+  }), []);
 
   useEffect(() => { presentSentRef.current.clear(); }, [id]);
   useEffect(() => {
