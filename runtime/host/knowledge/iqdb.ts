@@ -1,7 +1,9 @@
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { openLocalQuestionVerifiers } from '@mangekyo/teaching/iqdb-local-effect';
-import { authorQuestionsWithModel, type PythonCheckVerifier } from '@mangekyo/teaching/skills/question-author-skill';
+import {
+  authorQuestionsWithModel, questionFailureMessage, type PythonCheckVerifier,
+} from '@mangekyo/teaching/skills/question-author-skill';
 import {
   assertDeletionWatermark, deletionWatermark, gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy,
   failWork, readReadyWork, recordLocalRead, requestCatalogedWork, runEffect, type LoadedModule, type WorkRef,
@@ -750,7 +752,13 @@ export function openIqdb(
             provider: resolution.provider, requestId: providerEffectId, verify: true, transport: authoringTransport,
             ...(signal ? { signal } : {}), ...(authoring?.pythonVerifier ? { pythonVerifier: authoring.pythonVerifier } : {}),
           }),
-      );
+      ).catch(error => {
+        // Replayed failures bypass the current authoring skill.
+        if (error instanceof RequestError && error.responseCode === 'model_failed') {
+          throw requestError(error.status, questionFailureMessage(error.message), error.responseCode);
+        }
+        throw error;
+      });
 
       const examSpec = raw.examSpec !== undefined ? parseExamSpecProfile(raw.examSpec) : authoring?.examSpec;
       const groundedText = typeof raw.groundedPassageText === 'string' && raw.groundedPassageText.trim()

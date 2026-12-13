@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { deletionWatermark, factId, type DbTransaction, type FactId, type Tick } from '@mangekyo/kernel/host-api';
+import { deletionWatermark, factId, openDurableJobs, type DbTransaction, type FactId, type Tick } from '@mangekyo/kernel/host-api';
+import { AuthoringError } from '@mangekyo/teaching/authoring-shared';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
@@ -9,6 +10,7 @@ import { stableId, studioHost, studioLearner, studioModule } from '../../core/id
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { studioTestCommands } from '../../companion/test/modules.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
+import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { openIqdb, type IqdbAuthoringDeps } from '../iqdb.ts';
 import { TextbookAuthorSkill } from '@mangekyo/teaching/skills/textbook-author-skill';
@@ -49,6 +51,42 @@ async function seedConcept(tx: DbTransaction, tick: Tick, id: FactId, title: str
     ...(tags ? { tags: [...tags] } : {}),
   }, ['storage', 'teaching']);
 }
+
+it('MAN-328 sanitizes iqdb author failures for durable jobs, HTTP and receipt replay', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const content = await studioModule('content');
+    await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick => seedConcept(tx, tick, C_LENZ, '楞次定律')));
+    const fail = vi.fn(async () => {
+      throw new AuthoringError('model_failed', 'mkx_invalid: Invalid mkx attribute <Line stroke> PRIVATE');
+    });
+    const iqdb = openIqdb(db, false, async () => ({ id: paperId }), content, createStudioCommandHooks(), undefined, undefined, {
+      loadProvider: provider, authorQuestions: fail,
+    });
+    const input = { mode: 'concept_gap', conceptId: C_LENZ, format: 'interactive' };
+    const jobs = openDurableJobs(db, {
+      learner: studioLearner,
+      handlers: { iqdb_author: { run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal) } },
+    });
+    const job = await jobs.start('iqdb_author', { ...input, requestId: 'man328-job' });
+    await jobs.executeByExecutionRef(job.executionRef!);
+    const message = '新题还没通过检查，请再试一次。';
+    expect(await jobs.get(job.id)).toMatchObject({
+      status: 'failed', error: { status: 502, code: 'model_failed', message },
+    });
+    const { origin, close } = await startStudioHttp(db, { iqdb });
+    try {
+      const api = studioJsonApi(origin, { strict: true });
+      const post = () => api('POST', '/api/iqdb/author', { ...input, requestId: 'man328-http' });
+      for (const response of [await post(), await post()]) {
+        expect(response).toMatchObject({ status: 502, body: { code: 'model_failed', error: message } });
+        expect(JSON.stringify(response.body)).not.toMatch(/mkx|stroke|PRIVATE/);
+      }
+      expect(fail).toHaveBeenCalledTimes(2);
+    } finally {
+      await close();
+    }
+  }, { postgres: false });
+}, 20_000);
 
 describe('MAN-103 textbook and iqdb authoring basis', () => {
   it('iqdb.author never sends memoryHeld notes, assertions, or mistake crystals into context or witnesses', async () => {

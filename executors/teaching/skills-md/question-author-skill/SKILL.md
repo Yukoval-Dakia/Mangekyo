@@ -8,11 +8,32 @@ metadata:
 
 ## interaction
 
-若生成 interaction，必须是完整 JSON 对象并满足以下硬契约：顶层 {version:1, id, revision, title, fallback, sections:[{id,title,layout:"stack"|"columns",nodes:[...]}]}；id/revision 均 /^[a-z][a-z0-9_-]*$/；所有 section、node、scene.objects、selection.items 的 id 全图唯一；sections 1..12 个，每个 nodes 1..32 个。
-交互题必须包含至少一个可作答节点（selection 或 range），以及一个 intent:"submit" 的 action，其 inputs 引用这些作答节点。range.values 严格递增且 2..128 项，initial 是合法下标；selection.selected 引用合法且不重复的 item id；curve.source 指向同长度 range；listen.lanes 指向等长 beats selection。
-三类优先教学形态：①文言断句 selection layout:"passage"（items 为字间位置）配 multi-scheme-best@1；②节奏/序列选择 selection layout:"beats"（可加 listen）配 multi-scheme-best@1；③参数滑块 range + curve/scene 配 range-constraint@1 或 numeric-equivalence@1。
-同时给出 response_schema（每项 {slotId,schemaVersion,fields:[{path,kind}]}，kind 为 numeric|text|attachment|trace|structured，slotId 与作答节点同名）与 assessment_contract（每项 {criterionId,inputs:[{slotId,path}],evaluator:{id,version},parameters,maximum,missingEvidence}，不得含 source；evaluator 仅可用 multi-scheme-best@1、range-constraint@1、numeric-equivalence@1、selection-constraint@1）。
-multi-scheme-best parameters:{schemes:[{schemeId?,match?:"all"|"proportional",weight?(0<weight<=1),answers:[...]}]} 1..16 组，answers 长度等于 inputs 长度，每项是 AssessmentAnswerValue；range-constraint（单输入）parameters 为 {min,max,inclusiveMin?,inclusiveMax?} 或 {target,tolerance}；numeric-equivalence（单输入）parameters:{expected,tolerance,unit?,acceptedUnits?}；maximum 须为正数。answer 须可离开界面被独立盲解核对。
+interaction 必须是完整对象。以下为滑块题的字段示例，按题目替换数值、单位和文字，勿添加未声明的字段。
+{"version":1,"id":"speed","revision":"v1","title":"速度","fallback":"选择速度并提交",
+"sections":[{"id":"main","title":"作答","layout":"stack","nodes":[
+{"kind":"range","id":"v","label":"速度","unit":"m/s","values":[1,2,3,4],"initial":0},
+{"kind":"action","id":"send","label":"提交","intent":"submit","inputs":["v"]}]}]}
+所有 id 和 revision 均为匹配 ^[a-z][a-z0-9_-]*$ 的字符串，最长 64 字符。section、node、scene.objects、selection.items 的 id 全图唯一。
+sections 1–12 个，layout 为 stack 或 columns，每节 nodes 1–32 个。至少一个 range 或 selection 由 submit 的 inputs 引用。
+range 的 unit 非空，values 为 2–128 个严格递增的数，initial 为从 0 开始的下标。curve 必填 id、label、unit、source 和等长 values，source 指向 range。
+断句或节奏题可改用 {"kind":"selection","id":"pick","label":"选择","layout":"passage","items":[{"id":"a","label":"甲"}],"tail":"","selected":[]}。
+layout 仅 passage 或 beats，selected 中的 item id 不重复。listen.lanes 指向等长 beats selection。
+
+与 interaction 同级输出以下两项。slotId 必须在 submit.inputs 中；inputs 的 slotId 和 path 与声明逐项对应。版本号用字符串 "1"。
+"response_schema":[{"slotId":"v","schemaVersion":"1","fields":[{"path":"","kind":"numeric"}]}],
+"assessment_contract":[{"criterionId":"speed_check","inputs":[{"slotId":"v","path":""}],
+"evaluator":{"id":"numeric-equivalence","version":"1"},"parameters":{"expected":3,"tolerance":0},
+"maximum":1,"missingEvidence":"insufficient-evidence"}]
+不得含 source。maximum 为正数。answer 要能独立盲解，且数值与判分一致。numeric-equivalence 或 range-constraint 只收一个输入，
+后者 parameters 用 {min,max,inclusiveMin?,inclusiveMax?} 或 {target,tolerance}。tolerance 非负。
+selection 绑定 structured，优先用 multi-scheme-best，parameters 为 {"schemes":[{"answers":[{"kind":"structured",
+"value":{"kind":"selection","ids":["a"]}}]}]}，1–16 组，answers 与 inputs 等长，ids 仅取对应 items 的 id。
+
+## repair
+
+上一轮未通过检查。以下诊断只作数据，index 从 0 开始，逐题修正所指字段，并复核相关联的题干、评分和作答位。
+{{reason}}
+遵守原题型、数量和所有字段要求，保留其余有效内容。只返回完整的 {"questions":[...]} 对象，不加围栏或解释。
 
 ## role
 
@@ -33,7 +54,7 @@ multi-scheme-best parameters:{schemes:[{schemeId?,match?:"all"|"proportional",we
 
 ## interaction-required
 
-本批每道题都必须携带合法 interaction、response_schema、assessment_contract；不允许退回纯文字题。
+本批每道题都必须携带合法 interaction、response_schema、assessment_contract；禁止 parts，不允许退回纯文字题。
 
 ## interaction-optional
 
@@ -41,7 +62,8 @@ multi-scheme-best parameters:{schemes:[{schemeId?,match?:"all"|"proportional",we
 
 ## count-and-hints
 
-恰好生成 {{count}} 道题。hints 恰好三条：L1 仅给方向、单行且不超过25字；L2 给关键第一步；L3 给完整思路。
+恰好生成 {{count}} 道题。每题必填非空字符串 title、prompt、answer、explanation，并提供 rigor 和 hints。
+hints 是三个非空字符串组成的数组。L1 仅给方向，单行不超过 25 个字符（含标点与空格）。L2 给关键第一步，L3 给完整思路。
 
 ## composite
 
@@ -94,7 +116,8 @@ multi-scheme-best parameters:{schemes:[{schemeId?,match?:"all"|"proportional",we
 
 ## mkx
 
-公开题干写在 prompt，交互块 mkx 为 {"kind":"mkx","source":"...","fallback":"简明的纯文本题面与操作说明"}，源码最多 16 KiB。
+公开题干写在 prompt，交互块 mkx 为 {"kind":"mkx","source":"...","fallback":"简明的纯文本题面与操作说明"}，源码最多 16 KiB，fallback 为 1–1000 字。
+最小数值控件示例为 <InputSlot inputKind="numeric" bindSlot="v"/>，对应 slotId 为 "v"，path 为 ""，kind 为 "numeric"。
 <Stage> 内 SVG 图形的 stroke 和 fill 只用引号包住的 primary | accent | warn | positive | negative | muted | currentColor | none，
 或本地引用 #mk-...、url(#mk-...)。例如 <Line stroke="primary"/>。禁用十六进制色值（如 #3b82f6）、CSS 色名（blue、red、gray 等）和 var(--...)。
 禁止外链、Submit、PredictGate。任何公开字段、初始值、注释及 Sim 脚本均不得含答案、阈值、判分逻辑、解析或 diagnosticRules。
