@@ -13,7 +13,7 @@ import { Icon } from './icons';
 import { readSession, type MountedSession } from './presentation/session-artifacts';
 import { navigateSpa } from './shared/safe-navigation';
 import { useAiActivity } from './shell/aiActivity';
-import { CarePauseNotice } from './shell/CarePauseNotice';
+import { useCheckCarePause } from './shell/care-pause';
 import { InterleavedTurnBody } from './shell/CompanionThreadParts';
 import { setDeskLensSpoilerShield } from './shell/desk-lens-events';
 import { Banner, Button, Chip, LoadingIndicator, SurfaceCard, useLiveResource } from './ui';
@@ -84,7 +84,6 @@ function ClassroomLegacySteps({
   return (
     <section className="classroom-stage" aria-label="课堂记录">
       {error && <Banner tone="danger">{error}</Banner>}
-      {room.carePause && <CarePauseNotice />}
       {!room.steps.length ? <Banner tone="amber">本课堂暂无步骤记录。</Banner> : (
         <ol className="classroom-legacy-list">
           {room.steps.map((step, idx) => {
@@ -97,7 +96,6 @@ function ClassroomLegacySteps({
                   <strong>{idx + 1}. {step.title}</strong>
                   <Chip tone={step.status === 'active' ? 'sage' : 'neutral'}>{CLASSROOM_STEP_STATUS[step.status]}</Chip>
                 </header>
-                {isCare && <CarePauseNotice />}
                 {(turn?.message || mounts.length > 0) && (
                   <div className="classroom-legacy-body">
                     <InterleavedTurnBody message={turn?.message ?? ''} mounts={mounts} live={false} />
@@ -120,6 +118,7 @@ function ClassroomLegacySteps({
 
 export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiActivity?: (() => void) | undefined }) {
   const [room, setRoom] = useState<Classroom>();
+  useCheckCarePause(room?.carePause ? room.sessionId : undefined);
   const [io, setIo] = useState<RoomIo>({ readError: '', writeError: '', busy: false, syncing: false });
   const focusKey = `classroom:focus:${id}`;
   const [focus, setFocus] = useState<{ blockId: string | null; prefill?: string | undefined }>(() => {

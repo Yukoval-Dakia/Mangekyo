@@ -1,3 +1,4 @@
+import { CARE_PAUSE_CHANGED_EVENT } from '../shell/care-pause';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, remember, remembered } from '../api';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
@@ -177,6 +178,7 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
       reload();
     };
     const timer = window.setInterval(refreshClock, 60_000);
+    window.addEventListener(CARE_PAUSE_CHANGED_EVENT, reload);
     window.addEventListener('online', refreshOnResume);
     document.addEventListener('visibilitychange', refreshOnResume);
     const unsub = subscribeDeletionWatermark(() => {
@@ -192,6 +194,7 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
     });
     return () => {
       window.clearInterval(timer);
+      window.removeEventListener(CARE_PAUSE_CHANGED_EVENT, reload);
       window.removeEventListener('online', refreshOnResume);
       document.removeEventListener('visibilitychange', refreshOnResume);
       unsub();

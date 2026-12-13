@@ -41,9 +41,6 @@
   .me-v2-goal-text p {
     font-size: var(--type-body-lg); line-height: var(--type-body-lg-leading); white-space: pre-wrap; overflow-wrap: anywhere;
   }
-  .me-v2-care-card {
-    background: var(--surface-container-lowest); border-radius: var(--shape-lg); padding: 16px 18px; display: grid; gap: 8px;
-  }
   .me-v2-enhanced-purpose { display: grid; gap: 8px; padding-top: 8px; }
 
   .me-v2-disclosures { border-radius: var(--shape-xl); background: var(--surface-container-low); overflow: hidden; }

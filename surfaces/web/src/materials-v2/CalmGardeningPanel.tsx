@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api, ApiError, submissionId } from '../api';
 import { Banner, Button, Chip, SurfaceCard } from '../ui';
 import { formatCalmBadgeCount } from '../ui/DeepWorkKit';
+import { CarePauseContext } from '../shell/care-pause';
 import { useResource } from '../workspace';
 
 export type CalmGardeningYellowKind =
@@ -94,7 +95,8 @@ export function CalmGardeningPanel({ onChanged, guard }: {
   const [splitDrafts, setSplitDrafts] = useState<Record<string, string>>({});
   const [activeId, setActiveId] = useState<string | null>(null);
   const [seenLedger] = useState(readFirstSeenLedger);
-  const careState = useResource<{ pause?: { active?: boolean } }>('/care/support');
+  const paused = useContext(CarePauseContext).active;
+  const careState = useResource<{ pause?: { active?: boolean } }>(paused ? null : '/care/support');
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -173,7 +175,7 @@ export function CalmGardeningPanel({ onChanged, guard }: {
   const visibleKinds = (countsByKind.get('retire_playbook') ?? 0) > 0 ? [...CORE_KINDS, 'retire_playbook' as const] : CORE_KINDS;
   const expandedId = activeId && yellow.some(p => p.proposalId === activeId) ? activeId : yellow[0]?.proposalId ?? null;
   const expanded = yellow.find(p => p.proposalId === expandedId) ?? null;
-  const carePaused = guard?.carePaused ?? careState.data?.pause?.active === true;
+  const carePaused = paused || (guard?.carePaused ?? careState.data?.pause?.active === true);
   if (isGardeningCalmSilent({ suppressDiffs: guard?.suppressDiffs, campaignPhase: guard?.campaignPhase, carePaused })) return null;
 
   return (

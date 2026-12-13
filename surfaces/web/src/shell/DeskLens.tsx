@@ -1,8 +1,9 @@
+import { CarePauseContext, useCheckCarePause } from './care-pause';
 import { StandingDirectiveCard } from './StandingDirectiveCard';
 import { recordHintExposure } from '../workbook-v2/api';
 import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './dialogue-pacing';
 import { stripArtifactAnchors } from '@mangekyo/presentation-runtime';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   api, apiFetch, formatLearnerError, isCarePauseTurn, remember, remembered, requestId, sessionPath, submissionId,
   type Session, type Settings, type StudyAttachment, type Turn,
@@ -190,6 +191,7 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
   onSkip?: ((text: string) => void) | undefined;
 }) {
   const { hintRung, message, action } = p.turn;
+  const paused = useContext(CarePauseContext).active;
   const label = hintRung === 1 ? '再多给半步' : '展开讲透';
   const footer = !isCarePauseTurn(p.turn) && message?.trim() && (
     <div className="companion-footnote-line">
@@ -218,7 +220,7 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
                   sessionId={p.sessionId} turnId={p.turn.turnId} />
               )}
           </>} />
-        {p.variant === 'page' && !p.closure && p.turn.answer?.startsWith(teachCompanionMarker) && !p.turn.carePause?.active && (
+        {!paused && p.variant === 'page' && !p.closure && p.turn.answer?.startsWith(teachCompanionMarker) && !isCarePauseTurn(p.turn) && (
           <li className="turn"><a href="/today?duration=3min">去「今天」选独立练习</a>，找一道需要用到刚才方法的新题，独立作答。</li>
         )}
       </ReadReply.Provider>
@@ -523,6 +525,7 @@ export function CompanionCorePane({
     }).catch(() => {});
   }, [active, isTurnOnly, session?.id, session?.status, turns]);
   const latest = turns.at(-1);
+  useCheckCarePause(isCarePauseTurn(latest) ? latest?.turnId ?? session?.id : undefined);
   const allowInvite = useFeynmanInvites(active && caseId === 'companion' && !turnScoped && !isCarePauseTurn(latest));
   const live = isCarePauseTurn(latest) ? undefined : chat.liveFeynman ?? latest?.feynman;
   useEffect(() => {

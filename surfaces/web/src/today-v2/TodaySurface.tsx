@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   api, ApiError, authorIqdbQuestions, describeAuthoringError,
   issueGraphQuickPaper, requestId, submissionId, type AuthoringUiError,
@@ -8,7 +8,8 @@ import { summarizeTodayMemorize } from '../memorize/session-model';
 import { offlinePackCacheKey, readGuardedValue, subscribeQueueChanged, writeGuardedValue } from '../offline/client-store';
 import { enqueue, type OutboxReplayEvent } from '../offline/offline-outbox';
 import { navigateHref } from '../shared/safe-navigation';
-import { citeToCompanionDrawer } from '../shell/AppShell';
+import { CarePauseContext, useCheckCarePause } from '../shell/care-pause';
+import { citeToCompanionDrawer, openHelpSheet } from '../shell/AppShell';
 import {
   Banner, Button, CalmEmptyCard, Chip, ConnectedGroup, Disclosure,
   DurableJobProgressBar, LoadingIndicator, SegmentedList, showUndoToast, SurfaceCard, type ConnectedOption,
@@ -118,7 +119,7 @@ export function TodaySurface({
     Workbook: typeof import('../workbook-v2').WorkbookSurface;
     activity: BlindStrategyProps['activity']; initial: StrategyPrompt;
   } | null>(null);
-  const [busyMode, setBusyMode] = useState<null | 'rule' | 'resume'>(null);
+  const [savingRule, setSavingRule] = useState(false);
   const [probeOptIn, setProbeOptIn] = useState(() => new URLSearchParams(location.search).get('probe') === '1');
   const [mutationError, setMutationError] = useState('');
   const [conflictActivity, setConflictActivity] = useState<TodayCandidate>();
@@ -144,12 +145,15 @@ export function TodaySurface({
     mode, duration, timeZone, probeOptIn, friction !== null,
   );
   const cachedOfflineKeys = useCachedOfflineKeys();
+  const { active: carePaused } = useContext(CarePauseContext);
+  useCheckCarePause(rawPlan?.paused && !offline ? rawPlan.day : undefined);
   const plan = rawPlan as TodayPlanExtended | null;
+  const paused = carePaused || plan?.paused;
   const weekArc = plan?.firstWeekArc?.active ? plan.firstWeekArc : null;
-  const memorizeActive = Boolean(plan && !plan.paused && !plan.resting && !offline && !plan.roamMode?.active);
+  const memorizeActive = Boolean(plan && !paused && !plan.resting && !offline && !plan.roamMode?.active);
   const memorizeOverview = useMemorizeOverview(memorizeActive);
   const inPostExam = Boolean(
-    plan && !plan.paused && !offline &&
+    plan && !paused && !offline &&
     (plan.postExamAutopsy?.state === 'window' || plan.campaign === 'recovery' || plan.campaignArc?.phase === 'reset'),
   );
 
@@ -166,7 +170,7 @@ export function TodaySurface({
   }, [inPostExam, timeZone]);
 
   useEffect(() => {
-    if (offline || !plan || typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (paused || offline || !plan || typeof navigator !== 'undefined' && !navigator.onLine) return;
     const packs = [...plan.protectedItems, ...plan.items.map(i => i.candidate)]
       .filter(c => c.state !== 'completed' && c.open?.kind === 'pack')
       .slice(0, 2);
@@ -183,7 +187,7 @@ export function TodaySurface({
         .catch(() => {});
     }
     return () => ac.abort();
-  }, [offline, plan, cachedOfflineKeys]);
+  }, [paused, offline, plan, cachedOfflineKeys]);
 
   useEffect(() => {
     if (!pack.active || !pack.queued) return;
@@ -229,9 +233,9 @@ export function TodaySurface({
     meta?: { readonly replacementTitle?: string; readonly standardLine?: string; readonly undoToken?: string },
   ) => {
     if (data && (data.kind === 'defer' || data.kind === 'replace')) recordLocalFriction();
-    if (busyMode !== null) return;
+    if (savingRule) return;
     void runLocked('busy', async () => {
-      setBusyMode('rule');
+      setSavingRule(true);
       setMutationError('');
       setConflictActivity(undefined);
       setQueuedNotice('');
@@ -277,26 +281,24 @@ export function TodaySurface({
           setConflictActivity(allPlanCandidates(plan).find(c => c.id === activityId));
           setMutationError('今日安排已更新，请按最新安排调整。');
         } else setApiError(failure, '调整暂时没有生效，请稍后再试。');
-      } finally { setBusyMode(null); }
-    });
-  };
-
-  const resumeCarePause = () => {
-    if (busyMode !== null) return;
-    void runLocked('busy', async () => {
-      setBusyMode('resume');
-      setMutationError('');
-      try {
-        await api('/care/pause/resume', { method: 'POST', body: { requestId: requestId() } });
-        window.dispatchEvent(new CustomEvent('mangekyo:care-pause-changed', { detail: { active: false } }));
-        reload();
-      } catch (failure) { setApiError(failure, '解除安心暂停暂时没有生效，请稍后再试。'); }
-      finally { setBusyMode(null); }
+      } finally { setSavingRule(false); }
     });
   };
 
   useEffect(() => subscribeDeletionWatermark(() => setBlind(null)), []);
-  if (blind && plan && !plan.paused && !plan.resting && !offline) {
+  if (paused) {
+    return (
+      <section className="tv2" aria-label="今天">
+        <h1>今天</h1>
+        <QuietStatusCard
+          ariaLabel="安心暂停中" title="现在可以放心缓一缓"
+          body={<p className="tv2-focus-why">学习记录都在，休息的这段时间不用补回来。</p>}
+          actions={<Button variant="tonal" onClick={openHelpSheet}>需要帮助</Button>}
+        />
+      </section>
+    );
+  }
+  if (blind && plan && !plan.resting && !offline) {
     return <blind.Workbook hideChapterCue initial={blind.initial} activity={blind.activity}
       onExit={() => { setBlind(null); reload(); }} />;
   }
@@ -318,7 +320,7 @@ export function TodaySurface({
 
   const findRule = (kind: string, pred: (d: ExtendedRulePayload) => boolean) =>
     plan.rules.find(r => r.data.kind === kind && pred(r.data as ExtendedRulePayload));
-  const locked = busyMode !== null || Boolean(issue.conceptId) || authoring.busy;
+  const locked = savingRule || Boolean(issue.conceptId) || authoring.busy;
   const restRule = findRule('rest', d => d.date === plan.day);
   const roamRule = findRule('roam', d => d.date === plan.day);
   const standardRhythmRule = findRule('standard_rhythm', d => d.date === plan.day);
@@ -468,13 +470,13 @@ export function TodaySurface({
   const doneEntries = scheduledEntries.filter(e => e.candidate.state === 'completed');
   const hasScheduledVocab = openEntries.some(e => e.candidate.open?.kind === 'vocab');
   const todayMemorize = memorizeActive ? summarizeTodayMemorize(memorizeOverview, hasScheduledVocab) : null;
-  const activeDay = !plan.paused && !plan.resting;
+  const activeDay = !plan.resting;
   const examQuiet = plan.examTaper?.stage === 'quiet';
   const resumeSnapshot = activeDay ? (reentry ?? plan.reentry ?? null) : null;
   const reentryPlan = activeDay && plan.reentryPlan?.triggered ? plan.reentryPlan : null;
   const manualItems = plan.manualItems ?? [];
   const autopsy =
-    plan.postExamAutopsy?.originalHref && plan.postExamAutopsy.state === 'window' && !plan.paused &&
+    plan.postExamAutopsy?.originalHref && plan.postExamAutopsy.state === 'window' &&
     (!offline || Date.parse(plan.postExamAutopsy.windowEndsAt ?? '') >= Date.now())
       ? plan.postExamAutopsy : null;
 
@@ -498,7 +500,7 @@ export function TodaySurface({
   const upcomingExamNote = nextExam
     ? nextExam.daysToExam === 0 ? ` · 今日${nextExam.title || '考试'}` : ` · 距${nextExam.title || '考试'} ${nextExam.daysToExam} 天`
     : '';
-  const warmup = !plan.paused ? (plan.tomorrowWarmup ?? null) : null;
+  const warmup = plan.tomorrowWarmup ?? null;
   const existingWarmupRule = warmup ? findRule('lock', d => d.warmup?.timeZone === warmup.timeZone) : undefined;
   const showWarmup = Boolean(warmup && (warmup.state === 'locked' || (warmup.state === 'suggested' && !dismissed.warmup)));
   const derivedLoss = classifyExamLossScopes(
@@ -536,7 +538,7 @@ export function TodaySurface({
           <h1>今天</h1>
           <span className="tv2-muted tnum">
             {formatDayLabel(plan.day)}{plan.totalMinutes > 0 && ` · 约 ${plan.totalMinutes} 分钟`}{upcomingExamNote}
-            {plan.paused && ' · 安心暂停中'}{roamActive && ' · 只听不考'}
+            {roamActive && ' · 只听不考'}
           </span>
         </div>
         <div className="tv2-bar-controls">
@@ -547,7 +549,7 @@ export function TodaySurface({
         </div>
       </header>
 
-      {weekArc?.day4 && !plan.paused && !plan.resting && (
+      {weekArc?.day4 && !plan.resting && (
         <div className="tv2-focus-actions" data-first-week="day4" role="status">
           <p className="tv2-muted">
             {standardRhythmRule ? weekArc.day4.override.standardLine : weekArc.day4.quietLine}
@@ -622,7 +624,7 @@ export function TodaySurface({
       )}
 
       <div className="tv2-body m3-calm-crossfade" data-roam={roamActive ? 'true' : 'false'}>
-        {!offline && !plan.paused && <OvernightDigestNote onNavigate={onNavigate} />}
+        {!offline && <OvernightDigestNote onNavigate={onNavigate} />}
         <ExamTaperSection
           plan={plan} evening={evening} offline={offline}
           mode={mode} {...(duration ? { duration } : {})} {...(onNavigate ? { onNavigate } : {})}
@@ -650,19 +652,7 @@ export function TodaySurface({
           {plan.rollingLoad.headline}
         </Banner>
       )}
-      {plan.paused ? (
-          <QuietStatusCard
-            ariaLabel="安心暂停中" title="现在可以放心缓一缓"
-            chips={<><Chip tone="amber">安心暂停中</Chip><Chip tone="sage">零欠账 · 不扣进度</Chip></>}
-            body={<p className="tv2-focus-why">已为你暂停学习提醒与后台教研整理，暂停期间不会产生任何逾期欠账，已有学习记录完整保留。随时准备好后再恢复即可。</p>}
-            actions={<>
-              <Button variant="filled" loading={busyMode === 'resume'} disabled={locked || offline} onClick={resumeCarePause}>
-                {busyMode === 'resume' ? '正在恢复…' : '解除安心暂停'}
-              </Button>
-              <Button variant="tonal" href="/me?section=privacy" onNavigate={onNavigate}>查看安全支持与设置</Button>
-            </>}
-          />
-        ) : plan.resting ? (
+        {plan.resting ? (
           <QuietStatusCard
             ariaLabel="今天休息" title={restRule ? '今晚先休息' : '今天安心休息'}
             body={<p className="tv2-focus-why">{restRule ? '今天已标记为休息，不会计入任何欠账。' : plan.budgetBasis || '今天已按你的学习规则设为休息日，不会计入任何欠账。'}</p>}
@@ -727,7 +717,7 @@ export function TodaySurface({
             )}
             {renderReadyDisclosure(overflowReadyEntries, manualItems.length ? '继续做' : '更多备选任务', '更多备选任务')}
             {renderReadyDisclosure(doneEntries, `今天已完成 ${doneEntries.length} 项`, '已完成任务')}
-            {focusKind === 'none' && !manualItems.length && !doneEntries.length && !plan.paused && !plan.examTaper && (
+            {focusKind === 'none' && !manualItems.length && !doneEntries.length && !plan.examTaper && (
               <TodayEmptyStart
                 emptyLibrary={emptyLibrary} hasGoal={Boolean(plan.goal)} roamActive={roamActive}
                 expiredWindowLabel={formatExpiredWindowLabel(plan)} authoringToday={authoring.busy}
@@ -758,16 +748,14 @@ export function TodaySurface({
           />
         )}
 
-        {!plan.paused && (
-          <TodayCoPilotPanel
-            day={plan.day} timeZone={timeZone} offline={offline} preClassHook={plan.preClassHook ?? null}
-            examQuiet={examQuiet}
-            {...(plan.homeworkTriage ? { homeworkTriage: plan.homeworkTriage } : {})}
-            schoolStorm={plan.schoolStorm ?? null} schoolRules={plan.rules}
-            onRetractSchoolRule={clearRule} locked={locked} onPlanChanged={reload} onCompanionHandoff={handoffToCompanion}
-          />
-        )}
-        {weekArc?.day7 && !plan.paused && (
+        <TodayCoPilotPanel
+          day={plan.day} timeZone={timeZone} offline={offline} preClassHook={plan.preClassHook ?? null}
+          examQuiet={examQuiet}
+          {...(plan.homeworkTriage ? { homeworkTriage: plan.homeworkTriage } : {})}
+          schoolStorm={plan.schoolStorm ?? null} schoolRules={plan.rules}
+          onRetractSchoolRule={clearRule} locked={locked} onPlanChanged={reload} onCompanionHandoff={handoffToCompanion}
+        />
+        {weekArc?.day7 && (
           <section className="tv2-section" aria-label="首周真实证据">
             <p className="tv2-muted">{weekArc.day7.sentence}</p>
             <div className="tv2-focus-actions">
