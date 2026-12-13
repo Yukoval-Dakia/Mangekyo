@@ -21,6 +21,7 @@ import {
   isUlid, optionalRecord, pushToMap, readClockOrZero, recordAt, sameRevisionRef, tryOr,
 } from './validation.ts';
 import { activityEvidenceSlice, type ActivityEvidenceObservation } from './evidence.ts';
+import { readMasteryRebuttals } from './mastery-rebuttals.ts';
 import { workbookWitnessReader } from './workbook-backtrace-values.ts';
 import {
   openControlledSubmission, openRetentionTarget, readWorkbookEvidence,
@@ -269,12 +270,13 @@ export async function enrichTextbookPulseBlocks(input: {
       conceptId, targetEdges, complete: true,
       variantEdgeIds: edgeIdsOf(edgeRows, 'variant_of'), archetypeEdgeIds: edgeIdsOf(edgeRows, 'instance_of'),
     }, readExposure, readDuration);
-    const { envPolicy, crossingAt, retrievability, canonicalOrigin } = concept;
+    const { envPolicy, crossingAt, retrievability, canonicalOrigin, masteryInterval } = concept;
     const kind = history?.kind === 'recent-error' ? 'recent-error' : 'prior-stable';
     return {
       conceptId: id, state,
       ...(envPolicy !== undefined && { envPolicy }), ...(crossingAt !== undefined && { crossingAt }),
       ...(retrievability !== undefined && { retrievability }), ...(canonicalOrigin !== undefined && { canonicalOrigin }),
+      ...(masteryInterval && { masteryInterval }),
       ...(question && { anchor: { kind, href: pulseQuestionHref(question) } }),
       ...(candidate && { candidate: { key: JSON.stringify([pageId, id, candidate.id, candidate.rev]) } }),
     };
@@ -326,6 +328,7 @@ export async function projectTextbookPulse(
   const evidenceBatch = !slice || !gathered ? null : {
     slice: { ...slice, omissions: [...(slice.omissions ?? []), ...gathered.omissions] },
     anchors: gathered.anchors, ...(completeConceptIds ? { completeConceptIds } : {}),
+    rebuttals: await readMasteryRebuttals(readTx, read, scope, conceptIds, isTextbookPulseUnavailable),
   };
   const mastery = await projectTextbookMastery(
     { ...scope, blocks: proofs.map(({ blockId, page: blockPage, basis, concepts }) => ({ blockId, page: blockPage, basis, concepts })) },

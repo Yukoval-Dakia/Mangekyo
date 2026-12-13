@@ -9,8 +9,9 @@ import type { TextbookMasteryEvidenceBatch, TextbookMasteryScope } from '@mangek
 import { readCapturedPaperGrades } from './captured-paper-grade.ts';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from './concept-evidence.ts';
 import { posttestSubmissionType } from './retention-posttest.ts';
-import { busWitnessOf } from './validation.ts';
+import { asReadTx, busWitnessOf } from './validation.ts';
 import { activityEvidenceSlice } from './evidence.ts';
+import { readMasteryRebuttals } from './mastery-rebuttals.ts';
 
 type EvidenceRead = Parameters<typeof readConceptAttemptEvidence>[1];
 type ConceptEvidence = Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
@@ -104,11 +105,13 @@ export async function buildGraphMasteryBatch(
   const conceptGraph: CanonicalEvidenceSliceV2['concept_graph'] = input.conceptGraph ?? {
     nodes: conceptIds.map(kc_id => ({ kc_id, kli_profile: 'procedural_fluency' as const })), edges: [],
   };
+  const rebuttals = await readMasteryRebuttals(asReadTx(input.tx), input.read, scope, requested, input.isUnavailable);
   return {
     slice: activityEvidenceSlice(scope.clockWatermark, scope.asOf, undefined, observations, {
       conceptGraph, authorization: { purpose: [scope.purpose], recipient_id: scope.recipientId, inputs: [] },
     }),
     anchors: anchored.map(({ anchor }) => anchor),
+    rebuttals,
     completeConceptIds: conceptIds.filter(id => !incomplete.has(id)),
   };
 }
@@ -152,6 +155,7 @@ export function mapGraphConceptMastery(view: GraphConceptMasteryView, attempts: 
     return [node.conceptId as FactId, {
       status: corr.status, retrievability: node.retrievability, independentCount: node.independentAttempts,
       ...(node.masteryCrossingAt ? { masteryCrossingAt: node.masteryCrossingAt } : {}),
+      ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
       ...(corr.correctionCount > 0 && baseStatus !== 'unknown' ? { correctionCount: corr.correctionCount } : {}),
       ...(corr.lastCorrectionAt && baseStatus !== 'unknown' ? { lastCorrectionAt: corr.lastCorrectionAt } : {}),
       basisRefs: [...seen.values()], ...(corr.status === 'unknown' ? { reason: 'no-independent-evidence' as const } : {}),

@@ -24,6 +24,7 @@ import {
   type CalibrationEvidence, type ConceptMasteryView,
 } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { reconciliationType } from '@mangekyo/module-learner/views/retention';
+import type { GraphConceptMasteryView } from '@mangekyo/module-learner/views/graph-mastery';
 import { pushToMap } from '@mangekyo/module-activity/views/validation';
 import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '@mangekyo/module-learner/views/weakness-error-summary';
 import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '@mangekyo/module-plan/views/archetype-folding-input';
@@ -166,6 +167,7 @@ type ExamEvidence = {
   attempts: readonly Pick<ConceptEvidenceRow, 'conceptId' | 'submission' | 'questionId' | 'itemId' | 'occurredAt'
     | 'outcome' | 'scoreNorm' | 'exposure' | 'criteria' | 'basisRefs'>[];
   mastery: ReadonlyMap<FactId, { status: string }>;
+  cognition?: GraphConceptMasteryView;
   retention: {
     reconciliations: readonly (CalibrationEvidence & {
       facts: readonly { input: Extract<ManifestInput, { kind: 'fact' }> }[];
@@ -223,6 +225,7 @@ export async function gatherExamScoreForecast(
   const conceptIds = new Set(scope.filter(r => weightedTopics.has(r.topic)).flatMap(r => r.conceptIds));
   const witnesses: ManifestInput[] = [factBasis(fact, 'following')];
   const mastery: ExamScoreForecastInput['mastery'][number][] = [];
+  const cognitionByConcept = evidence.cognition && new Map(evidence.cognition.concepts.map(node => [node.conceptId, node]));
   const byConcept = Map.groupBy(evidence.attempts, row => row.conceptId);
   const cutoff = Date.parse(asOf);
   for (const id of conceptIds) {
@@ -244,8 +247,23 @@ export async function gatherExamScoreForecast(
     }
     const estimate = projectExamMastery(id, scores);
     if (!estimate) continue;
-    mastery.push(estimate);
+    if (cognitionByConcept) {
+      const observed = cognitionByConcept.get(id);
+      if (!finiteProbability(observed?.masteryProbability) || !observed?.masteryInterval) continue;
+      const [low, high] = observed.masteryInterval;
+      if (!finiteProbability(low) || !finiteProbability(high) || high < low) continue;
+      mastery.push({
+        ...estimate, mean: observed.masteryProbability,
+        // cognition@6.1 提供 95% 区间，考试估计器接收标准差。
+        uncertainty: (high - low) / (2 * 1.96),
+      });
+    } else {
+      mastery.push(estimate);
+    }
     witnesses.push(factBasis(concept, 'following'));
+  }
+  for (const { id, rev, accessEpoch, mode } of evidence.cognition?.basis ?? []) {
+    if (mode === 'following' || mode === 'pinned') witnesses.push({ kind: 'fact', id, rev, accessEpoch, mode });
   }
 
   const { selected, calibrationMethod } = selectExamCalibration(evidence.retention.reconciliations, conceptIds);
@@ -359,8 +377,8 @@ export function openTransparency(
     const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable);
     const retention = await readRetention(tx, check, retentionUse);
     const conceptIds = graph.nodes.map(n => n.id);
-    const mastery = pulseHost
-      ? (await projectGraphMastery({
+    const cognition = pulseHost
+      ? await projectGraphMastery({
           tx, links: graph.questionConceptLinks, read, isUnavailable: isFactUnavailable,
           evidence: { attempts, incompleteConceptIds },
           scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: await readLearnerClock(tx) },
@@ -375,14 +393,15 @@ export function openTransparency(
             }
           }
           return opened;
-        }))).mastery
-      : projectBatchConceptMastery({
+        }))
+      : undefined;
+    const mastery = cognition?.mastery ?? projectBatchConceptMastery({
           asOf, conceptIds, attempts,
           forecasts: conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, conceptIds),
           incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
         });
     return {
-      readers, read, graph, attempts, retention,
+      readers, read, graph, attempts, retention, ...(cognition ? { cognition: cognition.view } : {}),
       mastery: await withCapturedPaperReview(
         tx, { ...read, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery,
       ),
@@ -498,7 +517,7 @@ export function openTransparency(
         : [];
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
-        const { readers, read: readStorage, graph, attempts, retention, mastery } =
+        const { readers, read: readStorage, graph, attempts, retention, mastery, cognition } =
           await readMasterySnapshot(tx, 'storage', check, asOf);
         const weaknessSummary = await gatherWeaknessOverview(tx, {
           asOf, read: readStorage, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery,
@@ -509,6 +528,7 @@ export function openTransparency(
         const overview = await readMemoryOverview(tx, asOf, {
           readStorage, readTeaching: gatedReader(tx, readers, teachingPurpose, check), check, calibration, attemptEvidence: attempts,
           ...(dismissedAnthologyIds.length ? { dismissedAnthologyIds } : {}),
+          ...(cognition ? { cognition } : {}),
         });
         const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
           purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact),

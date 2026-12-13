@@ -64,6 +64,7 @@ export type ConceptBeliefProfile = {
   readonly conceptId: FactId; readonly title: string; readonly beliefState: ConceptBeliefState;
   readonly priorBelief: CognitionPriorBeliefMeta | null; readonly stabilityDays: number | null;
   readonly retrievability: number | null; readonly crossingAt: string | null; readonly independentCount: number;
+  readonly masteryInterval?: readonly [number, number];
   readonly fireBadge: string | null; readonly examProjectedRetrievability: number | null;
   readonly examWillCrossBeforeTarget: boolean | null;
   readonly evidenceRefs: readonly { readonly id: string; readonly rev: number; readonly href?: string }[];
@@ -175,6 +176,7 @@ type OverviewOptions = {
   readonly readTeaching: Pick<ReadContext, 'fact'>;
   readonly check: ExternalSourceCheck;
   readonly calibration: CalibrationSummary;
+  readonly cognition?: import('@mangekyo/module-learner/views/graph-mastery').GraphConceptMasteryView;
   readonly weaknessSummary?: WeaknessAndErrorSummaryView;
   readonly metacognitivePatterns?: MetacognitivePatternView;
   readonly lastMirrorShownAt?: string;
@@ -244,10 +246,10 @@ async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage
 type GlassBoxInputs = Awaited<ReturnType<typeof readGlassBoxInputs>>;
 
 async function readOverviewForecasts(
-  tx: ReadTransaction, { concepts, derivations }: GlassBoxInputs, { readStorage, readTeaching }: OverviewOptions,
+  tx: ReadTransaction, { concepts, derivations }: GlassBoxInputs, { readStorage, readTeaching, cognition }: OverviewOptions,
 ) {
   const forecasts = new Map<FactId, Pick<ConceptBeliefProfile,
-    'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt'>>();
+    'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt' | 'masteryInterval'>>();
   for (const row of derivations) {
     if (row.value.kind !== 'value') continue;
     const m = trySync(() => parseManifest(row.manifest));
@@ -273,6 +275,14 @@ async function readOverviewForecasts(
     }
   }
 
+  for (const node of cognition?.concepts ?? []) {
+    if (node.status === 'unknown') continue;
+    forecasts.set(factId(node.conceptId), {
+      beliefState: 'observed', priorBelief: null, retrievability: node.retrievability,
+      stabilityDays: node.stabilityDays ?? null, crossingAt: node.masteryCrossingAt ?? null,
+      ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
+    });
+  }
   return forecasts;
 }
 
@@ -378,6 +388,7 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
     decayInputs.push({ id, entityKind, ...mastery });
     return {
       conceptId: id, ...mastery, beliefState, priorBelief, independentCount,
+      ...(fc?.masteryInterval ? { masteryInterval: fc.masteryInterval } : {}),
       fireBadge: fireBadgeByPrereq.get(id) ?? null, evidenceRefs: st?.refs ?? [],
     };
   });

@@ -9,4 +9,5 @@ export type CognitiveRebuttal = {
 };
 export type CognitiveRebuttalRecord = { readonly id: string; readonly rev: number; readonly data: CognitiveRebuttal };
 
-export const cognitiveRebuttalSignal = (kind: CognitiveRebuttalKind, rebuttalId: string) => `rebuttal:${kind}:${rebuttalId}`;
+export const cognitiveRebuttalSignal = (kind: CognitiveRebuttalKind, rebuttalId: string, conceptId?: string) =>
+  conceptId ? `rebuttal:${kind}:${rebuttalId}:${conceptId}` : `rebuttal:${kind}:${rebuttalId}`;
