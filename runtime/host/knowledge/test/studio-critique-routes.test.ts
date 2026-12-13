@@ -196,6 +196,7 @@ it('wires real lock_spine and studio-critique-skill with clean unconfigured fall
       };
       expect(fallbackCrit).toMatchObject({ skillSource: 'fallback', degraded: true });
       expect(fallbackCrit.project.drafts.at(-1)?.annotations[0]?.layer).toBe('macro');
+      expect(fallbackCrit.project).toMatchObject({ allowedNextLayers: ['macro', 'meso'] });
 
       // Configured provider invokes real runStudioCritiqueSkill for meso critique + reader lens
       const llmApi = mountHandlers({
@@ -223,6 +224,12 @@ it('wires real lock_spine and studio-critique-skill with clean unconfigured fall
       };
       expect(llmCrit).toMatchObject({ skillSource: 'llm', degraded: false });
       expect(llmCrit.project.drafts.at(-1)?.annotations[0]).toMatchObject({ id: 'm1', layer: 'meso' });
+      expect(llmCrit.project).toMatchObject({ allowedNextLayers: ['macro', 'meso', 'micro'] });
+      await expect(degradedApi.post('/api/studio-critique/projects', {
+        op: 'critique', id: pid, layer: 'micro',
+      })).resolves.toMatchObject({
+        project: { drafts: [{ critiqueLayer: 'micro' }], allowedNextLayers: ['macro', 'meso', 'micro'] },
+      });
 
       const lensRes = (await llmApi.post('/api/studio-critique/projects', { op: 'lens', id: pid, lens: 'future_maintainer' })) as {
         skillSource: string; degraded: boolean; readerLensNote: string;
