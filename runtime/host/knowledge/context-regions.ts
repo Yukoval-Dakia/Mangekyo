@@ -372,8 +372,10 @@ export async function collectRecallRegions(
       add('experience', { value: { turn: turn.ref.id, outcome: status }, sent: [witness(turn)] });
   }
 
-  if (wants('chronicle') && intent === 'history') {
-    for (const item of await readCompanionInventory(tx, maySend, Date.parse(at), options.trackGrade, held)) {
+  const inventory = wants('chronicle') && intent === 'history'
+    ? await readCompanionInventory(tx, maySend, Date.parse(at), options.trackGrade, held) : undefined;
+  if (inventory) {
+    for (const item of inventory.items) {
       if (options.trackGrade) item.grades.forEach(options.trackGrade);
       const witnesses = inventoryWitnesses(item);
       const sent = witnesses.filter(w => w.id === item.value.id);
@@ -396,7 +398,7 @@ export async function collectRecallRegions(
   if (wantsScopedMemory || wantsCourse || wantsAnswer) await collectLinkedMemory();
 
   const omissions: { cause: string; count: number }[] = [...dropped].map(([cause, count]) => ({ cause, count }));
-  if (!wantsKeypoints) return { results, omissions };
+  if (!wantsKeypoints) return { results, omissions, inventoryNotice: inventory?.notice };
   const { keypoints, graph, witnesses, bytes, expiresAt, packet } = await retrieveStudioContext(
     tx, keypointRequest(options, automatic), canRecall, recallStudy, hard, new Date(at), held,
   );

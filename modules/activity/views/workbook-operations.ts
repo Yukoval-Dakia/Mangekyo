@@ -11,7 +11,7 @@ import { materialType, storagePurpose, textMaterial } from './library-values.ts'
 import { openSealedPractice, practiceCustodyId, readPracticeCustody } from './sealed-practice.ts';
 import { practiceCustodyType } from './practice-custody-values.ts';
 import {
-  asReadTx, asRecords, catchUnavailable, compareAscii, compareCreatedId, compareTicksDesc,
+  allowsPurpose, asReadTx, asRecords, catchUnavailable, compareAscii, compareCreatedId, compareTicksDesc,
   openAttachmentReader, openFactOrNull, optionalRecord, recordAt, sameJsonValue,
 } from './validation.ts';
 import { legacyRubricInput, rubricAssessmentIdentity } from './workbook-assessment-values.ts';
@@ -41,7 +41,7 @@ type FactRevisionRef = { id: FactId; rev: Revision };
 type PaperMount = { paper: FactRevisionRef; epoch: string };
 export type WorkbookPaperSnapshot =
   | { paper: WorkbookPaper; revision: Revision; pending: true; epoch?: undefined }
-  | { paper: WorkbookPaper; revision: Revision; epoch: string; pending?: undefined };
+  | { paper: WorkbookPaper; revision: Revision; epoch: string; pending?: undefined; teaching?: boolean };
 
 const storageRead = (tx: ReadTransaction) => createCommandReadContext(tx, storagePurpose);
 const factTypeOf = async (tx: ReadTransaction, id: FactId): Promise<string | null> => (await listFactsStatus(tx, [id]))[0]?.type ?? null;
@@ -107,7 +107,7 @@ export async function readWorkbookPaperSnapshot(
   const fact = await read.fact(id, { mode: 'following' });
   const paper = workbookPaper(fact.value);
   await readFrozenWorkbookBank(read, paper);
-  return { paper, revision: fact.ref.rev, epoch: fact.accessEpoch };
+  return { paper, revision: fact.ref.rev, epoch: fact.accessEpoch, teaching: allowsPurpose(fact.purpose, 'teaching') };
 }
 
 export async function readWorkbookAttemptOrNull(tx: ReadTransaction, id: FactId): Promise<WorkbookAttempt | null> {
@@ -186,6 +186,9 @@ export async function loadWorkbookDetail<
       : formal?.view;
     attempts.push({
       ...view, ...(Object.keys(stepVerdicts).length ? { stepVerdicts } : {}),
+      ...(!sealedPractice && !snapshot.pending && {
+        teaching: Boolean(snapshot.teaching && allowsPurpose(fact.purpose, 'teaching')),
+      }),
       ...(questionAttachments ? { questionAttachments } : {}), rev, ...frozen,
       ...(correctionItemIds.length ? { correctionItemIds } : {}), ...(correctedItemIds.length ? { correctedItemIds } : {}),
       ...(latest.size ? { corrections: summary } : {}), ...(formal ? { formalAssessment: formalAssessmentView } : {}),

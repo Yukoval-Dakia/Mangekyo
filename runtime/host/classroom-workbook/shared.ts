@@ -70,7 +70,7 @@ export async function loadWorkbookAttempt(
     const attempt = workbookAttempt(submitted.value);
     if (attempt.paperId !== paperId) throw new RequestError(404, unavailableMessage);
     if (checkPaperRev && attempt.paperRev !== undefined) await read.fact(paperId, { mode: 'pinned', rev: attempt.paperRev });
-    return { attempt, submitted, attemptRef: { id: submitted.ref.id, rev: submitted.ref.rev } };
+    return { paper, attempt, submitted, attemptRef: { id: submitted.ref.id, rev: submitted.ref.rev } };
   } catch (error) {
     if (k.isFactUnavailable(error)) throw new RequestError(404, unavailableMessage);
     throw error;

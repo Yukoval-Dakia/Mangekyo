@@ -269,6 +269,7 @@ export type StepVerdictWire = {
 };
 
 export type WorkbookV2Attempt = {
+  teaching?: boolean;
   id: string;
   rev?: number;
   paperRev?: number;

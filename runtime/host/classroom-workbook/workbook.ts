@@ -75,6 +75,7 @@ import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from 
 import {
   isWorkbookExternalSource, retentionPurpose, selectedWorkbookRead, studioWorkbookEvidence,
 } from '../knowledge/posttest-reads.ts';
+import { openWorkbookTeaching, parseCorrectionPurpose } from './workbook-teaching.ts';
 import { workbookInhibition } from './inhibition.ts';
 import { isPracticeWorkbook, submitWithPracticeCustody } from './sealed-practice.ts';
 import { asRecord, assertDone, externalScope, manifestValid, openFact, verdictFromScore } from './shared.ts';
@@ -84,7 +85,7 @@ import {
   frozenSubmission, openWorkbookAssessment, prepareWorkbookRelease,
 } from './workbook-assessment.ts';
 import { canAutomaticallyGrade, matchesAssessmentDestination } from './workbook-assessment-agent.ts';
-import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
+import { carryRubricAssessments, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 type FactReader = Pick<k.ReadContext, 'fact'>;
 export type WorkbookQuestionWithContext = wb.WorkbookQuestionView & { readingContext?: CapsuleHandle[] };
@@ -412,11 +413,6 @@ const parseCorrectionInput = (paperId: string, attemptId: string, input: Record<
     paperId, attempt: { id: attemptId, rev: input.attemptRev }, itemId: input.itemId,
     correctedAnswer: input.correctedAnswer === undefined ? input.answer : input.correctedAnswer, note: input.note,
   }), '订正请求无效。');
-const parseCorrectionPurpose = (value: unknown): 'teaching' | undefined => {
-  if (value === undefined || value === storagePurpose) return undefined;
-  if (value === 'teaching') return 'teaching';
-  fail(400, '订正用途只支持仅存储或用于教学。');
-};
 const submitConflict = () => fail(409, '同一个提交标识已经用于不同的作答。');
 const isLegacyWorkbookReplay = (data: wb.WorkbookAttemptRequest, existing: wb.WorkbookAttempt | null) =>
   data.paperRev === undefined && existing !== null && existing.paperRev === undefined;
@@ -484,7 +480,7 @@ type WorkbookDetailWithAssessment = Omit<wb.WorkbookDetail, 'attempts'> & {
   inhibitionGraduation?: { itemId: string; text: string; attemptId: string };
   assessmentReleaseRef?: FormalAssessmentView['releaseRef'];
   attempts: (wb.WorkbookAttemptView & {
-    rev: number; formalAssessment?: FormalAssessmentView; legacyAssessmentQueued?: true; paperRev?: number;
+    rev: number; teaching?: boolean; formalAssessment?: FormalAssessmentView; legacyAssessmentQueued?: true; paperRev?: number;
     examTimeValue?: ExamTimeValueView; questions: WorkbookQuestionWithContext[];
   })[];
 };
@@ -674,6 +670,7 @@ export function openWorkbook(
   const hooks = hc.createStudioCommandHooks({
     async afterFactsChanged(tx, tick, changes) {
       await assessment.afterFactsChanged(tx, tick, changes);
+      await carryRubricAssessments(tx, tick, changes);
       const read = hc.storageRead(tx);
       for (const { ref, kind, factType: changedType } of changes) {
         if (changedType !== wb.workbookAttemptType || (kind !== 'create' && kind !== 'correct')) continue;
@@ -1069,6 +1066,7 @@ export function openWorkbook(
 
   return {
     get, readPaperSnapshot: readWorkbookPaperSnapshot, verificationConfigured, executeLegacyRubricWork,
+    setTeaching: openWorkbookTeaching(host, boundActivity, get),
     correct: (paperId: string, attemptId: string, input: Record<string, unknown>, deletionWatermark: string) => {
       const data = parseCorrectionInput(paperId, attemptId, input);
       const purpose = parseCorrectionPurpose(input.purpose);
