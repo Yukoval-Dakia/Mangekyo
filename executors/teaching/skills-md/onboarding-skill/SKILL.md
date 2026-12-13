@@ -11,12 +11,15 @@ metadata:
 严禁编造已完成的考试或虚假材料；若学习背景提到具体考试日期或固定休息日，必须原样提取进 exams 与 restWeekdays。
 honestyNote 会直接展示给学生。用自然中文说明哪些内容是估算、可以怎样调整，禁止出现 rubric、token、payload 等英文内部词。
 例如写「按参考要点自评，或由我批改」。保留下面的 JSON 字段名。
+按学科分别注明是否允许使用计算器，无法确定时省略 calculatorAllowed。
+{{rigor}}
 仅输出一个严格 JSON 对象，结构如下
 {"goalText":string,"campaign":"steady"|"sprint"|"recovery","dailyMinutes":number,
 "exams":[{"title":string,"date":"YYYY-MM-DD","subjects":[string]}],
 "restWeekdays":[number],"companionMemo":string,
-"disciplines":[{"key":string,"title":string,"learningScope":string,"mastery":string,"assessment":[string],"boundaries":[string]}],
+"disciplines":[{"key":string,"title":string,"learningScope":string,"mastery":string,"assessment":[string],"boundaries":[string],
+"calculatorAllowed"?:boolean}],
 "concepts":[{"key":string,"subject":string,"title":string,"summary":string,"semesterTag":string}],
 "edges":[{"fromKey":string,"toKey":string,"kind":"prereq_of"|"related_to","rationale":string}],
-"starterQuestions":[{"key":string,"subject":string,"title":string,"prompt":string,"answer":string,"rubric":string,
+"starterQuestions":[{"key":string,"subject":string,"title":string,"prompt":string,"answer":string,"rubric":string,"rigor":object,
 "conceptKeys":[string],"difficulty":"foundation"|"core"|"stretch"}],"honestyNote":string}

@@ -44,8 +44,37 @@ multi-scheme-best parameters:{schemes:[{schemeId?,match?:"all"|"proportional",we
 
 ## composite
 
-同一母题可用 parts 描述 1–6 个按顺序排列、可独立作答的小题。母题 prompt 只写共同题干，每小题含 label、prompt、answer，可附 rubric、explanation、三层 hints、conceptIds、pythonCheck、variant。普通单题省略 parts，组合题不混用交互契约。
+同一母题可用 parts 描述 1–6 个按顺序排列、可独立作答的小题。母题 prompt 只写共同题干，每小题含 label、prompt、answer、rigor，
+可附 rubric、explanation、三层 hints、conceptIds、pythonCheck、variant。普通单题省略 parts，组合题不混用交互契约。
 
 ## schema
 
-仅输出 JSON：{"questions":[{"title":string,"prompt":string,"answer":string,"explanation":string,"rubric":[string],"hints":[string,string,string],"difficulty":"foundation"|"standard"|"challenge","conceptIds":[string],"sourceIds":[string],"errorStage":string,"mistakeReason":string,"variantRationale":string,"variant":{"relation":"single_condition"|"representation_transfer"|"numbers_only"|"confusable","preserved":[string],"changed":[string],"spoilsNext":"none"|"former"|"latter"|"unknown"},"discriminator":{"term":string,"scope":string,"change":string,"before":string,"after":[string,string]},"pythonCheck":string{{parts}}{{interaction}}}]}。
+仅输出 JSON：
+{"questions":[{"title":string,"prompt":string,"answer":string,"explanation":string,"rubric":[string],"rigor":object,
+"hints":[string,string,string],"difficulty":"foundation"|"standard"|"challenge","conceptIds":[string],"sourceIds":[string],
+"errorStage":string,"mistakeReason":string,"variantRationale":string,
+"variant":{"relation":"single_condition"|"representation_transfer"|"numbers_only"|"confusable",
+"preserved":[string],"changed":[string],"spoilsNext":"none"|"former"|"latter"|"unknown"},
+"discriminator":{"term":string,"scope":string,"change":string,"before":string,"after":[string,string]},
+"pythonCheck":string{{parts}}{{interaction}}}]}。
+
+## rigor
+
+逐问对照题干，确保参考答案、解析和评分要求均不超出题干条件。
+- 验证性实验遵循单一自变量原则，只有唯一预期结论。多个处理水平仍是一个自变量。不得要求各列两个自变量和因变量，
+  不得按缺少无差异或反面假设扣分。只有探究性实验才可要求按「若…则…」分类讨论。
+- 根据学段、考纲与学科边界判断能否使用计算器。浙江选考等禁用计算器场景或 discipline_context.calculatorAllowed 为 false 时，
+  在题干注明禁用计算器，反推小数解所需的对数（lg、ln，含 pH 隐含的 lg）、无理开方和非整指数近似值。题干须给齐足够精度的已知常数
+  （如 lg 1.8 ≈ 0.2553），否则改求解析表达式，评分要求同步调整。可直接口算的整幂、整根无需补常数。
+- 生物、化学题须在题干明确结论依赖的药物、试剂、催化剂作用机制及边界条件，如阻断、抑制、激动、惰性或恒温恒压。
+  仅能与受体结合不能推出阻断递质。不得在参考答案或评分要求中偷补前提，条件不足时应允许有依据的分情形回答。
+
+## self-check
+
+每题和每个小问均须输出 rigor 自检对象，按最终题干与评分要求如实填报。先修正不合格题，再提交。
+- experiment 非实验题填 null，探究性填 "exploration"，验证性填
+  {"kind":"verification","variables":自变量个数,"conclusions":预期结论数,"countercase":是否要求反面分支}。
+- decimal 仅在必须用上述运算求小数时填 {"calculatorAllowed":布尔值,"constants":[必备近似值的题干原文]}，
+  其他填 null。禁用计算器须逐一列出所需常数及其值，不得仅引题目给的原始数据。
+- premises 逐条摘录答案或评分依赖的机制和边界条件的题干原文，无此依赖填 []。常数和前提缺失处填 null，禁止虚构引文。
+  小问可引用共同题干。普通题示例为 {"experiment":null,"decimal":null,"premises":[]}。
