@@ -118,6 +118,8 @@ export async function savePacingReminder(
     if (saved?.id === id && saved.attemptId === attemptId) return { ...saved, undo_token: token };
     if (saved || await readRecordedCommand(tx, token)) throw changed();
     if (result.status !== 'ready' || !positive || submitted.ref.rev !== revision) throw changed();
+    if (basis === undefined || basis !== await gradingBasis(tx, read, submitted)) throw changed();
+    let storedBasis = basis;
     const send = host.boundHandler(modules, hooks, tx);
     if (!grantsPurpose(submitted.purpose, workbookResearchPurpose)) {
       if (input.allowResearch !== true) throw new RequestError(403, '请先确认允许这次作答用于后台教研。');
@@ -126,12 +128,16 @@ export async function savePacingReminder(
         input: { paperId, attemptId, revision, allowed: true },
       });
       submitted = await read.fact(attemptId, { mode: 'following' });
+      const nextBasis = await gradingBasis(tx, read, submitted);
+      if (nextBasis === undefined) throw changed();
+      storedBasis = nextBasis;
     }
-    if (basis === undefined || basis !== await gradingBasis(tx, read, submitted)) throw changed();
     const data = buildPacingReminderPlaybook(paperId, positive, {
       id: attemptId, rev: submitted.ref.rev, accessEpoch: submitted.accessEpoch,
     });
-    const receipt = await send({ id: token, purpose: 'storage', type: proposePlaybookCommand, input: { id, data, gradingBasis: basis } });
+    const receipt = await send({
+      id: token, purpose: 'storage', type: proposePlaybookCommand, input: { id, data, gradingBasis: storedBasis },
+    });
     const ref = receipt.wrote.find(row => row.id === id);
     if (receipt.state !== 'done' || !ref) throw changed();
     return { id, rev: ref.rev, line: data.action_how[0], undo_token: token };

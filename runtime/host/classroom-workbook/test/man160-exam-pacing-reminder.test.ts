@@ -206,21 +206,24 @@ it('MAN-160 无预计用时也能由真实 Python 验证先跳后攻，不接受
       expect(await api('GET', `/api/papers/exam-pacing?paperId=${paperId}`)).toMatchObject({
         body: { status: 'ready', positiveStrategyExamples: [] },
       });
+      const target = { paperId, attemptId: factId(attemptId), itemId: 'q1' };
+      const seedAppeal = (verdict: 'correct' | 'incorrect', earned: number) =>
+        db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+          const source = await storageRead(tx).fact(target.attemptId, { mode: 'following' });
+          const { rev } = source.ref;
+          const inputs = [{ kind: 'fact', id: target.attemptId, rev, accessEpoch: source.accessEpoch, mode: 'following' }];
+          await seedStudioFact(tx, tick, workbookAppealGradeId(target, rev), workbookAppealGradeType, {
+            ...target, attemptRev: rev, resolvedAt: new Date().toISOString(), verdict, score: { earned, maximum: 1 },
+            basis: { version: 1, learner: studioLearner, purpose: 'storage', gatherTick: tick, inputs },
+          }, ['storage']);
+        }));
+      await seedAppeal('correct', 1);
       const line = '上次第 1 题先跳过，回头再做时拿到了分。';
       expect(await save()).toMatchObject({ status: 200, body: { line } });
       expect(await api('GET', `/api/papers/exam-pacing?paperId=${paperId}&view=opening`)).toMatchObject({
         body: { activeReminder: { line, attemptId } },
       });
-      const target = { paperId, attemptId: factId(attemptId), itemId: 'q1' };
-      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-        const source = await storageRead(tx).fact(target.attemptId, { mode: 'following' });
-        const { rev } = source.ref;
-        const inputs = [{ kind: 'fact', id: target.attemptId, rev, accessEpoch: source.accessEpoch, mode: 'following' }];
-        await seedStudioFact(tx, tick, workbookAppealGradeId(target, rev), workbookAppealGradeType, {
-          ...target, attemptRev: rev, resolvedAt: new Date().toISOString(), verdict: 'incorrect', score: { earned: 0, maximum: 1 },
-          basis: { version: 1, learner: studioLearner, purpose: 'storage', gatherTick: tick, inputs },
-        }, ['storage']);
-      }));
+      await seedAppeal('incorrect', 0);
       expect(await api('GET', `/api/papers/exam-pacing?paperId=${paperId}&view=opening`)).toMatchObject({
         body: { activeReminder: null },
       });
