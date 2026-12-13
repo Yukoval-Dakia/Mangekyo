@@ -6,8 +6,9 @@ import {
   eventAttributedKcIds, eventHasPositiveKcLink, eventHasScoredKcOutcome, eventIsOmitted, eventKcIsWeak,
   omissionMatchesEvent, type SliceOmission,
 } from './evidence-refs.ts';
-import type {
-  CognitionBeliefSummary, CognitionControlState, CognitionEnvPolicy, CognitionOutput, CognitionPriorBeliefMeta,
+import {
+  readParameterFitStatus, type CognitionBeliefSummary, type CognitionControlState, type CognitionEnvPolicy,
+  type CognitionOutput, type CognitionPriorBeliefMeta, type ParameterFitStatus,
 } from './retention.ts';
 import {
   buildFallbackCriterion, classifyMasteryState, compareId, DECIMAL_TICK_RE, deriveCanonicalOrigin,
@@ -70,6 +71,7 @@ export type VerifiedConceptMasteryDetail = {
   readonly masteryProbability?: number;
   readonly masteryInterval?: readonly [number, number];
   readonly stabilityDays?: number;
+  readonly fitStatus?: ParameterFitStatus;
 };
 
 type ScoredEvent = Exclude<EvidenceEventV1, { readonly help_level: 'unknown' }>;
@@ -282,6 +284,7 @@ function projectConcept(history: NonNullable<ReturnType<typeof conceptHistory>>,
     (row.uncertainty.kind === 'interval' ? [row.uncertainty.low, row.uncertainty.high] as const : undefined);
   const uncertainty = interval ? { masteryInterval: interval } : {};
   const probability = belief?.probability ?? row.mastery_prob;
+  const fitStatus = readParameterFitStatus(belief?.parameter_fit?.fit_status);
   return {
     concept: {
       conceptId, state, ...(anchor ? { anchor } : {}), ...policy, ...crossing, ...uncertainty,
@@ -292,6 +295,7 @@ function projectConcept(history: NonNullable<ReturnType<typeof conceptHistory>>,
       retrievability: row.r_now!, attempts, ...crossing, ...policy, ...uncertainty,
       ...(probability !== undefined ? { masteryProbability: probability } : {}),
       ...(row.stability_days !== undefined ? { stabilityDays: row.stability_days } : {}),
+      ...(fitStatus ? { fitStatus } : {}),
       ...(belief?.control_state ? { controlState: belief.control_state } : {}),
       ...(priorBelief ? { priorBelief } : {}),
     },

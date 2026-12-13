@@ -1,5 +1,6 @@
 import type { BusWitness, FactId, Revision } from '@mangekyo/kernel';
 import { evidenceTime } from './memory-evidence.ts';
+import type { ParameterFitStatus } from './retention.ts';
 import {
   isLocalMasteryWitness, readConceptMastery,
   type TextbookMasteryEvaluator, type TextbookMasteryEvidenceBatch, type TextbookMasteryScope,
@@ -29,6 +30,7 @@ export type GraphConceptMasteryNode = {
   readonly status: GraphMasteryStatus;
   readonly retrievability: number | null;
   readonly stabilityDays?: number;
+  readonly fitStatus?: ParameterFitStatus;
   readonly masteryInterval?: readonly [number, number];
   readonly masteryProbability?: number;
   readonly masteryCrossingAt?: string;
@@ -87,6 +89,7 @@ export async function projectGraphConceptMastery(
         status: toGraphMasteryStatus(projection.state),
         retrievability: detail.retrievability,
         ...(detail.stabilityDays !== undefined ? { stabilityDays: detail.stabilityDays } : {}),
+        ...(detail.fitStatus ? { fitStatus: detail.fitStatus } : {}),
         ...(detail.masteryInterval ? { masteryInterval: detail.masteryInterval } : {}),
         ...(detail.masteryProbability !== undefined ? { masteryProbability: detail.masteryProbability } : {}),
         ...(crossingAt ? { masteryCrossingAt: crossingAt } : {}),

@@ -538,8 +538,12 @@ export function openTransparency(
           mayReadForTeaching: async (id: string) =>
             Boolean(await readable(() => readers(teachingPurpose, () => true).fact(factId(id), { mode: 'following' }))),
         });
+        const carePaused = (await extras?.carePaused?.(tx)) ?? false;
+        const calmShieldActive = overview.examDecay.calmShieldActive ||
+          (await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, undefined, asOf)).campaignArc.policy.calmShield;
         return {
           ...overview, weaknessSummary, ...projectMetacognitivePatterns({ snap, asOfAt: asOf }), memoryNetwork,
+          carePaused, calmShieldActive,
           ...(extras?.gardening ? { gardening: await extras.gardening(tx, check) } : {}),
         };
       });

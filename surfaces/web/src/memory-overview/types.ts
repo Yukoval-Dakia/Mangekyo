@@ -1,3 +1,4 @@
+import type { MasteryBeliefV2 } from '@mangekyo/contracts/wire';
 import type { ReactNode } from 'react';
 import type { Settings } from '../api';
 
@@ -67,6 +68,7 @@ export type ConceptPriorBelief = { priorReason: string; probability?: number; in
 export type ConceptBeliefProfile = {
   conceptId: string; title: string; beliefState: ConceptBeliefState; priorBelief: ConceptPriorBelief | null;
   stabilityDays: number | null; retrievability: number | null; crossingAt: string | null; independentCount: number;
+  readonly fitStatus?: NonNullable<MasteryBeliefV2['parameter_fit']>['fit_status'];
   fireBadge: string | null; examProjectedRetrievability: number | null; examWillCrossBeforeTarget: boolean | null;
   evidenceRefs: readonly { id: string; rev: number; href?: string | undefined }[];
 };
@@ -137,6 +139,8 @@ export type RebuttalKind = 'already_mastered' | 'guessed_downgrade' | 'careless_
 
 export type MemoryOverviewResponse = {
   asOf: string; calibration: CalibrationSummary;
+  readonly carePaused?: boolean | undefined;
+  readonly calmShieldActive?: boolean | undefined;
   lanes?: { rules: readonly unknown[]; playbooks: readonly GlassBoxPlaybookItem[] } | undefined;
   memoryNetwork?: MemoryNetworkView | undefined; gardening?: GardeningHealth | undefined;
   conceptProfiles?: readonly ConceptBeliefProfile[] | undefined;
