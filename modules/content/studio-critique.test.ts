@@ -11,7 +11,6 @@ import {
   lockStudioSpine,
   markPortfolioSaved,
   noFullRewriteGuard,
-  recordPressureTestChallenge,
   recordVoiceHabit,
   setReaderLens,
 } from './views/critique-project.ts';
@@ -41,9 +40,6 @@ describe('MAN-20 Studio Critique + Curiosity Wilderness + Autonomy Fading', () =
   it('runs Brief -> v0-spine -> Draft -> layered critique -> diff -> portfolio with zero cognition pollution', () => {
     let p = createStudioProject({ id: 'proj-1', title: '城市夜行散文', kind: 'essay', goal: '写清楚夜班公交上的疏离感', nowIso: T0 });
     expect(isStudioProjectExcludedFromCognition({ type: 'content.studioProject', value: p })).toBe(true);
-    p = recordPressureTestChallenge(p, '如果删掉第一段夜景描写，主冲突还在吗？', T0);
-    p = recordPressureTestChallenge(p, '反方视角会如何理解司机的沉默？', T0);
-    expect(() => recordPressureTestChallenge(p, '第三刀应被拒绝', T0)).toThrow();
     expect(() => appendDraftRevision(p, { body: '未定骨草稿', nowIso: T0 })).toThrow();
 
     p = lockStudioSpine(p, { thesisOrGoal: '沉默不是冷漠而是疲惫中的体面', structureNodes: ['上车观察', '转折对话', '下车回望'], nowIso: T0 });

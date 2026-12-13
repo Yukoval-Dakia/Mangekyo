@@ -91,10 +91,6 @@ function buildSafeAnchor(
 const LENS_NAMES: Record<ReaderLens, string> = { reviewer: '审稿人', layperson: '外行读者', future_maintainer: '半年后维护者' };
 
 function buildFallbackSkillOutput(input: StudioCritiqueSkillInput): StudioCritiqueSkillOutput {
-  if (input.action === 'pressure_test') {
-    const goal = input.briefGoal.slice(0, 60);
-    return { action: 'pressure_test', pressureTestQuestions: [`围绕「${goal}」，如果删掉你最依赖的那个论据或模块，主干是否还成立？`] };
-  }
   if (input.action === 'layered_critique') {
     const layer = input.critiqueLayer ?? 'macro';
     const anchor = buildSafeAnchor(layer, input.draftBody ?? '', input.title, `fallback-${layer}-1`);
@@ -136,7 +132,6 @@ async function invokeStudioSkill(deps: StudioCritiqueRouteDeps, input: StudioCri
 
 function requiresStudioSkill(op: string, input: Record<string, unknown>, specimen: Record<string, unknown>) {
   switch (op) {
-    case 'pressure_test': return !input.question || !String(input.question).trim();
     case 'critique': return !Array.isArray(input.annotations) || !input.annotations.length;
     case 'lens': return input.lens != null;
     case 'specimen': return !specimen.structuralContrast || !specimen.counterfactualPrompt;
@@ -167,11 +162,6 @@ async function assistProject(
   if (!project) return {};
   const base = { projectKind: project.kind, title: project.title, briefGoal: project.brief.goal, now };
   const draft = project.drafts.at(-1);
-  if (op === 'pressure_test') {
-    const { output, ...meta } = await invokeStudioSkill(deps, { ...base, action: 'pressure_test' });
-    input.question = output.pressureTestQuestions?.[0] ?? '';
-    return meta;
-  }
   if (op === 'specimen') {
     const mentorExcerpt = String(spec.mentorExcerpt ?? input.mentorExcerpt ?? '');
     const learnerStuckExcerpt = String(spec.learnerStuckExcerpt ?? input.learnerStuckExcerpt ?? draft?.body ?? '');

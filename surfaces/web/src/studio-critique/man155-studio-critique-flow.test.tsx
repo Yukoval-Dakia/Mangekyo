@@ -2,6 +2,7 @@
 import { act, createElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, pressKey, setInputValue } from '../__tests__/dom-harness.ts';
+import { consumePendingCompanionBacktrace } from '../shell/desk-lens-events';
 import { StudioCritiqueSurface } from './StudioCritiqueSurface.tsx';
 
 const id = 'man155';
@@ -71,6 +72,9 @@ it('MAN-155 新建作品后先锁主干，再在同一稿逐层请求红笔批�
     await setInputValue(view.container.querySelector('input')!, brief.title);
     await clickElement(button('确认创建')!);
     expect(view.container.querySelector('[aria-checked=true]')?.textContent).toContain(brief.title);
+    await press('和同伴做开题压力测试');
+    expect(consumePendingCompanionBacktrace()).toMatchObject({ title: brief.title, summary: '作品目标：分析误差' });
+    expect(posts).toHaveLength(1);
     const field = view.container.querySelector('textarea')!;
     expect(field.getAttribute('aria-label')).toBe('作品主干');
     await setInputValue(field, '误差\n现象\n  ');

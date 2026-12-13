@@ -1,6 +1,6 @@
 import { useContext, useState, type ReactNode } from 'react';
 import { BankPractice } from '../bank-practice';
-import type { TextbookLinkedConcept } from '../api';
+import type { TextbookAssistAction, TextbookLinkedConcept } from '../api';
 import MathTextView from '../math-text.tsx';
 import { stripInline, stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { AuthorNotes } from '../presentation/mkx/Inline';
@@ -13,18 +13,17 @@ import { Disclosure } from '../ui/Disclosure';
 import { showUndoToast } from '../ui/UndoToast.tsx';
 import { link, type Block, type Body, type Edit, type Page, type QuickEdit } from './contract.ts';
 import { ElasticBlockChrome, TextbookZoomContext, type ElasticBlockView } from './ElasticTextbookWidgets.tsx';
-import { blockTitle, outline, REF_ROLES, relatedLabel } from './outline.ts';
+import { blockExcerpt, blockTitle, outline, REF_ROLES, relatedLabel } from './outline.ts';
 import { SteadyBookmark, useSteadyBookmarks } from './SteadyBookmark.tsx';
 import { BlockPulseMarks } from './TextbookPulse';
 
-export type TextbookAssistAction = 'analogy' | 'interactive_lab' | 'micro_check';
+export type { TextbookAssistAction } from '../api';
 export type PedagogicalCalloutKind = 'intuition' | 'example' | 'pitfall' | 'check';
-export interface PedagogicalCheckOption { readonly label: string; readonly text: string; readonly correct: boolean }
 export interface PedagogicalCallout {
   readonly kind: PedagogicalCalloutKind; readonly title: string; readonly body: string;
   readonly steps?: readonly { readonly title?: string; readonly content: string }[];
   readonly pitfallRows?: readonly { readonly label: string; readonly value: string }[];
-  readonly options?: readonly PedagogicalCheckOption[]; readonly explanation?: string;
+  readonly explanation?: string;
 }
 
 export const blockNames = {
@@ -54,7 +53,7 @@ const KICKERS: Record<PedagogicalCalloutKind, string> = {
   intuition: '直觉锚点', example: '分步例题', pitfall: '易错提醒', check: '随读微检验',
 };
 const ASSIST_ITEMS: readonly [TextbookAssistAction, string][] = [
-  ['analogy', '换个更直觉的例子'], ['interactive_lab', '插一个可拖动图解'], ['micro_check', '出一道随读微检验'],
+  ['analogy', '换个更直觉的例子'], ['interactive_lab', '插一个可拖动图解'],
 ];
 const PIN_MAX = 60;
 const recordHref = (id: string) => `/materials/records/${encodeURIComponent(id)}`;
@@ -108,36 +107,17 @@ export function parsePedagogicalCallout(raw: string): PedagogicalCallout | null 
       .filter(s => s.content || s.title);
     return { kind, title, body: stem.join('\n').trim(), ...(steps.length ? { steps } : {}) };
   }
-  const stem: string[] = [];
-  const options: PedagogicalCheckOption[] = [];
-  const explain: string[] = [];
-  let inExplain = false;
-  for (const line of rest) {
-    const t = line.trim();
-    const exp = !inExplain ? t.match(CHECK_EXPLAIN_RE) : null;
-    if (exp) { inExplain = true; if (exp[1]?.trim()) explain.push(exp[1].trim()); }
-    else if (inExplain) explain.push(line);
-    else {
-      const opt = t.match(CHECK_OPT_RE);
-      if (opt) {
-        options.push({
-          label: String.fromCharCode(65 + options.length),
-          text: opt[2]!.trim().replace(/^[A-H][.、)]\s*/, ''), correct: opt[1] !== ' ',
-        });
-      } else stem.push(line);
-    }
-  }
-  const explanation = explain.join('\n').trim();
-  return { kind, title, body: stem.join('\n').trim(), ...(options.length ? { options } : {}), ...(explanation ? { explanation } : {}) };
+  const split = rest.findIndex(line => CHECK_EXPLAIN_RE.test(line.trim()));
+  const body = rest.slice(0, split < 0 ? undefined : split).map(line => line.trim().replace(CHECK_OPT_RE, '\n$2\n')).join('\n').trim();
+  const explanation = split < 0 ? '' : rest.slice(split).join('\n').trim().replace(CHECK_EXPLAIN_RE, '$1');
+  return { kind, title, body, ...(explanation && { explanation }) };
 }
 
 function PedagogicalCalloutView({ callout }: { readonly callout: PedagogicalCallout }) {
   const [revealed, setRevealed] = useState(0);
-  const [picked, setPicked] = useState<number | null>(null);
   const [openExplain, setOpenExplain] = useState(false);
   const kicker = KICKERS[callout.kind];
   const steps = callout.steps ?? [];
-  const options = callout.options ?? [];
   return (
     <section className={`tb-callout tb-callout--${callout.kind}`} aria-label={callout.title}>
       <div className="tb-callout-head">
@@ -178,25 +158,7 @@ function PedagogicalCalloutView({ callout }: { readonly callout: PedagogicalCall
           </div>
         </div>
       )}
-      {callout.kind === 'check' && options.length > 0 && (
-        <div className="tb-choices" role="group" aria-label="微检验选项">
-          {options.map((opt, idx) => (
-            <button key={opt.label} type="button" className="tb-choice-btn" aria-pressed={picked === idx}
-              data-state={picked === null ? undefined : opt.correct ? 'correct' : picked === idx ? 'wrong' : undefined}
-              onClick={() => setPicked(idx)}>
-              <span className="tb-choice-key">{opt.label}</span>
-              <span className="tb-choice-text"><MathText text={stripInline(opt.text)} /></span>
-            </button>
-          ))}
-          {picked !== null && (
-            <div className="tb-check-feedback" data-tone={options[picked]?.correct ? 'sage' : 'amber'} role="status">
-              <strong>{options[picked]?.correct ? '答对了' : '再对照一下'}</strong>
-              {callout.explanation && <div className="tb-check-explain"><MathText text={callout.explanation} /></div>}
-            </div>
-          )}
-        </div>
-      )}
-      {callout.kind === 'check' && !options.length && callout.explanation && (
+      {callout.kind === 'check' && callout.explanation && (
         <div className="tb-step-controls">
           <button type="button" className="m3-btn m3-btn--tonal m3-btn--sm" onClick={() => setOpenExplain(v => !v)}>
             {openExplain ? '收起要点解析' : '查看要点解析'}
@@ -451,6 +413,14 @@ export function BlockTree({
     const isPinned = Boolean(pins?.length || currentPin || children.some(c => Boolean(extractBlockThoughtPin(c.body))));
     const openKind = panel?.id === block.id ? panel.kind : null;
     const assisting = assistingBlockId === block.id;
+    const canTeach = !pinned && Boolean(page.purpose?.some(p => p === 'teaching' || p === 'all'));
+    const ask = (prompt?: string) => openDeskLens('companion', {
+      ...(canTeach && { currentObject: { kind: 'page' as const, id: page.id, rev: page.rev } }),
+      ...(canTeach && page.accessEpoch ? {
+        textbookAsk: { kind: 'text_ask', pageId: page.id, rev: page.rev, accessEpoch: page.accessEpoch, blockId: block.id },
+      } : {}),
+      title: page.title, conceptId: page.id, conceptTitle: page.title, anchorText: blockExcerpt(block, tree), prompt,
+    });
     const blockConcepts = linkedConcepts?.filter(c => c.blockId === block.id) ?? [];
     const List = block.body.kind === 'list' && block.body.order === 'number' ? 'ol' : 'ul';
     return (
@@ -461,12 +431,7 @@ export function BlockTree({
             if (dir) { e.preventDefault(); move(dir); }
           }}>
           <div className="tb-margin-tools" data-active={openKind || assisting ? 'true' : undefined}>
-            <button type="button" className="tb-tool-btn" onClick={() => openDeskLens('companion', {
-              ...(!pinned && page.accessEpoch && page.purpose?.some(p => p === 'teaching' || p === 'all') ? {
-                textbookAsk: { kind: 'text_ask', pageId: page.id, rev: page.rev, accessEpoch: page.accessEpoch, blockId: block.id },
-              } : {}),
-              title: page.title, conceptId: page.id, conceptTitle: page.title, anchorText: blockTitle(block.body).slice(0, 140),
-            })}>问同伴</button>
+            <button type="button" className="tb-tool-btn" onClick={() => ask()}>问同伴</button>
             {editable && onAssist && (
               <Disclosure className="tb-popover" variant="inline" summary={assisting ? '补强中…' : 'AI 补强'}
                 triggerClassName="tb-tool-btn" open={openKind === 'assist'}
@@ -474,7 +439,12 @@ export function BlockTree({
                 <div className="tb-menu">{ASSIST_ITEMS.map(([act, label]) => (
                   <button key={act} type="button" disabled={busy || Boolean(assistingBlockId)}
                     onClick={closeAnd(() => void onAssist(block, act))}>{label}</button>
-                ))}</div>
+                ))}
+                  <button type="button" disabled={busy || Boolean(assistingBlockId)}
+                    onClick={closeAnd(() => ask('请围绕这段出一道可以跳过的随读微检验，等我回答再讲。'))}>
+                    出一道随读微检验
+                  </button>
+                </div>
               </Disclosure>
             )}
             {editable && onQuickCommit && (

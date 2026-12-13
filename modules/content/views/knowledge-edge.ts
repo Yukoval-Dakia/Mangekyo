@@ -263,6 +263,16 @@ export function parseEdgeWrite(input: unknown) {
   return { id: pageId(value.id), purpose, edge: parseEdgeClaim(value.edge), ...compact({ existingPrerequisiteEdgeIds }) };
 }
 
+export function motifCheckText(check: FactSnapshot, turnId: string) {
+  const data = record(check.value);
+  if (check.type !== 'activity.interactiveCheck' || data.checkId !== check.ref.id || data.turnId !== turnId ||
+      data.intent !== 'probe' || data.outcome === 'skipped') return;
+  const { answers } = record(data.response);
+  if (!Array.isArray(answers) || answers.length !== 1) return;
+  const answer = answers[0]?.value;
+  if (answer?.kind === 'text' && typeof answer.value === 'string') return answer.value.trim();
+}
+
 export function parseEdgeEvidence(input: unknown) {
   const value = record(input);
   fields(value, 'method', 'edge', 'motifNote');
@@ -270,13 +280,14 @@ export function parseEdgeEvidence(input: unknown) {
   const method = choice(value.method, ['trusted_source', 'independent_check'] as const, '核验方式');
   const motifNote = opt(value.motifNote, raw => {
     const note = record(raw);
-    fields(note, 'edgeRef', 'turnRef', 'offset');
+    fields(note, 'edgeRef', 'turnRef', 'offset', 'checkRef');
     const offset = note.offset;
     if (edge.kind !== 'shares_motif' || method !== 'independent_check' ||
         typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= 4000) {
       throw new Error('跨域反例必须指向共享母题和本人作答。');
     }
-    return { edgeRef: sourceUse(note.edgeRef), turnRef: sourceUse(note.turnRef), offset };
+    const checkRef = opt(note.checkRef, sourceUse);
+    return { edgeRef: sourceUse(note.edgeRef), turnRef: sourceUse(note.turnRef), offset, ...compact({ checkRef }) };
   });
   return { method, edge, ...compact({ motifNote }) };
 }

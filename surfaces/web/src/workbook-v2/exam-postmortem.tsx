@@ -1,3 +1,5 @@
+import { ChoicePrompt } from '../presentation/mkx/Interaction';
+
 export type Postmortem = {
   readonly complete: boolean;
   readonly layers: readonly { readonly kind: string; readonly label: string; readonly points: number;
@@ -23,12 +25,8 @@ export function ExamPostmortem({ report, busy, onTailReason }: {
     </div>)}</dl>
     {report.tailItems.length > 0 && <div>
       <p>卷尾连续空白 · 第 {report.tailItems.join('、')} 题</p>
-      <div className="study-actions">
-        <button type="button" className="tonal-button" aria-pressed={report.tailReason === 'no_time'} disabled={busy}
-          onClick={() => onTailReason('no_time')}>没时间做</button>
-        <button type="button" className="tonal-button" aria-pressed={report.tailReason === 'calculation'} disabled={busy}
-          onClick={() => onTailReason('calculation')}>考场算错</button>
-      </div>
+      <ChoicePrompt label="卷尾空白的原因" busy={busy} selected={report.tailReason}
+        choices={[['no_time', '没时间做'], ['calculation', '考场算错']]} onSelect={onTailReason} />
     </div>}
     {report.contracts.length > 0 && <><h3>下次考试动作</h3>
       <ol>{report.contracts.map(action => <li key={action.id}>{action.text}</li>)}</ol></>}

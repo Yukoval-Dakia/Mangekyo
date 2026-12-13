@@ -72,7 +72,7 @@ import {
   knowledgeEdgeEvidenceType,
   knowledgeEdgeType,
   knowledgeUseKey,
-  matchingKnowledgeEdgeEvidence,
+  matchingKnowledgeEdgeEvidence, motifCheckText,
   parseEdgeEvidence,
   parseKnowledgeEdge,
   type KnowledgeEdge,
@@ -440,6 +440,26 @@ function edgeProjection(fact: FactSnapshot, edge: KnowledgeEdge, refs: Awaited<R
   };
 }
 
+export async function readMotifNote(
+  reader: Pick<SourceReader, 'fact'>, edge: ReturnType<typeof parseEdgeEvidence>['edge'],
+  motifNote: NonNullable<ReturnType<typeof parseEdgeEvidence>['motifNote']>,
+) {
+  const useOf = (fact: FactSnapshot) => ({ id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
+  const target = await reader.fact(motifNote.edgeRef.id, { mode: 'following' });
+  const turn = await reader.fact(motifNote.turnRef.id, { mode: 'following' });
+  if (target.type !== knowledgeEdgeType || knowledgeUseKey(useOf(target)) !== knowledgeUseKey(motifNote.edgeRef)) return;
+  const { verification: _proof, ...claim } = parseKnowledgeEdge(target.value);
+  if (!isDeepStrictEqual(claim, edge) || turn.type !== studyTurnType ||
+      knowledgeUseKey(useOf(turn)) !== knowledgeUseKey(motifNote.turnRef)) return;
+  const parsedTurn = studyTurn(turn.value);
+  if (parsedTurn.caseId !== 'companion' || parsedTurn.turnOnly) return;
+  const check = motifNote.checkRef && await reader.fact(motifNote.checkRef.id, { mode: 'following' });
+  if (check && knowledgeUseKey(useOf(check)) !== knowledgeUseKey(motifNote.checkRef!)) return;
+  const text = check ? motifCheckText(check, turn.ref.id) : parsedTurn.answer?.slice(motifNote.offset).trim();
+  if (!text) return;
+  return { target, turn, check, text };
+}
+
 export const openKnowledgeEdgeEvidence = (tx: ReadTransaction, input: string | SourceRefV1, access: SourceAccess) =>
   catchUnavailable(async () => {
     const reads = graphReads(tx, access);
@@ -447,20 +467,14 @@ export const openKnowledgeEdgeEvidence = (tx: ReadTransaction, input: string | S
     if (!proof) return;
     const { method, edge, motifNote } = parseEdgeEvidence(proof.value);
     if (motifNote) {
-      const useOf = (fact: FactSnapshot) => ({ id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
-      const target = await reads.reader.fact(motifNote.edgeRef.id, { mode: 'following' });
-      const turn = await reads.reader.fact(motifNote.turnRef.id, { mode: 'following' });
-      if (target.type !== knowledgeEdgeType || knowledgeUseKey(useOf(target)) !== knowledgeUseKey(motifNote.edgeRef)) return;
-      const { verification: _proof, ...claim } = parseKnowledgeEdge(target.value);
-      if (!isDeepStrictEqual(claim, edge) || turn.type !== studyTurnType ||
-          knowledgeUseKey(useOf(turn)) !== knowledgeUseKey(motifNote.turnRef)) return;
-      const parsedTurn = studyTurn(turn.value);
-      const text = parsedTurn.caseId === 'companion' && !parsedTurn.turnOnly ? parsedTurn.answer?.slice(motifNote.offset).trim() : '';
-      if (!text) return;
+      const note = await readMotifNote(reads.reader, edge, motifNote);
+      if (!note) return;
+      const { target, turn, check, text } = note;
       const refs = await readKnowledgeSources(tx, edge, access, reads);
       refs.opened.forEach(w => access.track?.(...w));
       access.track?.(target, 'following');
       access.track?.(turn, 'following');
+      if (check) access.track?.(check, 'following');
       access.track?.(proof, 'pinned');
       return {
         ...edgeProjection(proof, edge, refs), title: '跨域边界笔记', noteType: 'motif_note' as const,

@@ -39,8 +39,7 @@ export type AuthoredTextbookSection = {
   readonly heading: string;
   readonly latex?: string; readonly bullets?: readonly string[];
   readonly table?: readonly (readonly string[])[]; readonly steps?: readonly string[];
-  readonly options?: readonly { readonly text: string; readonly correct?: boolean }[];
-  readonly explanation?: string; readonly interaction?: Record<string, unknown>; readonly sourceIds?: readonly string[];
+  readonly interaction?: Record<string, unknown>; readonly sourceIds?: readonly string[];
 } & ({
   readonly kind: 'pitfall';
   readonly body?: string;
@@ -106,15 +105,6 @@ function labBody(section: AuthoredTextbookSection): TextbookBlockBody | undefine
     return { kind: 'interaction', view: norm.view as unknown as JsonObject };
   return undefined;
 }
-function cleanOptions(raw: AuthoredTextbookSection['options']) {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw) || raw.length > 8) invalid('检验选项最多 8 项。');
-  return raw.map(o => {
-    if (!o || typeof o !== 'object') invalid('检验选项无效。');
-    return { text: clean(o.text, '检验选项', 500), correct: o.correct === true };
-  });
-}
-
 export function normalizeAuthoringWitness(input: AuthoringWitnessInput): NormalizedWitness | undefined {
   const [epoch, rev] = [input.accessEpoch ?? input.epoch ?? '0', input.rev ?? 1];
   const validRev = typeof rev === 'number' && Number.isInteger(rev) && rev >= 1 && rev <= 2_147_483_647;
@@ -212,8 +202,6 @@ function sectionBlocks(
   const heading = clean(section.heading, '章节标题', 240);
   const bullets = cleanList(section.bullets, '列表项', 64);
   const steps = cleanList(section.steps, '例题步骤', 8);
-  const options = cleanOptions(section.options);
-  const explanation = section.explanation?.trim() ? clean(section.explanation, '检验解析', 2000) : undefined;
   const lab = labBody(section);
   const blocks: TextbookBlock[] = [];
   if (section.kind === 'interactive' && lab) {
@@ -227,12 +215,19 @@ function sectionBlocks(
     const body = clean(section.body, '章节正文');
     blocks.push(calloutBlock(`${prefix}-callout`, 'example', heading, [body, ...steps.flatMap(s => ['---step---', s])]));
   } else if (section.kind === 'check') {
-    const lines = [
-      clean(section.body, '章节正文'),
-      ...options.map(o => `- [${o.correct ? 'x' : ' '}] ${o.text}`),
-      ...(explanation ? [`解析：${explanation}`] : []),
+    const question = candidates.find(w => w.id === section.questionId);
+    if (!learner || !question) return [];
+    const fact = { learner, id: question.id as FactId, rev: question.rev as Revision };
+    return [
+      textBlock(prefix + '-heading', '## ' + heading),
+      {
+        id: prefix + '-question', parentId: null,
+        body: {
+          kind: 'reference', role: 'question', presentation: 'embed',
+          target: { fact, type: 'content.asset', anchor: { kind: 'whole' } },
+        },
+      },
     ];
-    blocks.push(calloutBlock(`${prefix}-callout`, 'check', heading, lines));
   } else {
     blocks.push(textBlock(`${prefix}-heading`, heading.startsWith('#') ? heading : `## ${heading}`), textBlock(`${prefix}-body`, clean(section.body, '章节正文')));
   }
@@ -250,19 +245,6 @@ function sectionBlocks(
   if (section.table !== undefined) {
     const rows = tableRows(section.table);
     blocks.push({ id: `${prefix}-table`, parentId: null, body: { kind: 'table', rows } });
-  }
-  if (learner && section.kind === 'check' && section.questionId) {
-    const question = candidates.find(w => w.id === section.questionId);
-    if (question) {
-      const fact = { learner, id: question.id as FactId, rev: question.rev as Revision };
-      blocks.push({
-        id: `${prefix}-question`, parentId: null,
-        body: {
-          kind: 'reference', role: 'question', presentation: 'embed',
-          target: { fact, type: 'content.asset', anchor: { kind: 'whole' } },
-        },
-      });
-    }
   }
   return blocks;
 }

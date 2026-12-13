@@ -64,17 +64,12 @@ it.each(['$$E = BLv$$', '$$\nE = BLv\n$$', '\\[E = BLv\\]'])('块级公式 %s �
   expect(getComputedStyle(display).textAlign).toBe('center');
 });
 
-it('随读微检验的行内与块级分式均铺满选项余宽并左对齐', async () => {
+it('历史随读微检验只读展示行内和块级分式，隐藏答案标记', async () => {
   const text = '> [!check] 选择分式\n> - [x] $\\frac{1}{2}$\n> - [ ] $$\\frac{2}{3}$$';
   mounted = await mountComponent(<div className="tb-blocks"><BodyView body={{ kind: 'text', text }} /></div>);
-  const choices = mounted.container.querySelectorAll('.tb-choice-text');
-  expect(choices).toHaveLength(2);
-  expect(choices[0]!.querySelector('p[data-standalone-math="true"] .mfrac')).toBeTruthy();
-  expect(choices[1]!.querySelector('.katex-display .mfrac')).toBeTruthy();
-  for (const choice of choices) {
-    expect(getComputedStyle(choice).flexGrow).toBe('1');
-    const formula = choice.querySelector('.katex')!;
-    expect(getComputedStyle(formula.parentElement!).textAlign).toBe('left');
-    expect(getComputedStyle(formula).textAlign).toBe('left');
-  }
+  const body = mounted.container.querySelector('.tb-callout-body')!;
+  expect(body.querySelectorAll('.mfrac')).toHaveLength(2);
+  expect(body.querySelector('.katex-display .mfrac')).toBeTruthy();
+  expect(body.textContent).not.toContain('[x]');
+  expect(body.querySelector('button, input')).toBeNull();
 });

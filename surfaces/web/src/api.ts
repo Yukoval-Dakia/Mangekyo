@@ -69,6 +69,7 @@ export interface Turn {
     draftId: string; text: string; expiresAtMs: number;
     match: { kind: 'concept_mistake' | 'paper_returned' | 'exam_approaching'; domain?: string; examDate?: string };
   };
+  motif?: { learnerQuote: string };
   feynman?: FeynmanTurnMetaWire;
   workspaceBasis?: readonly TurnWorkspaceWitness[];
   backgroundUnderstanding?: { allowed: boolean; rev: number; accessEpoch: string };
@@ -572,7 +573,7 @@ export const generatePersonalTextbook = (
   input: GenerateTextbookInput, options?: Pick<DurableJobOptions<GenerateTextbookResponse>, 'signal' | 'onJob' | 'onEvent'>,
 ): Promise<GenerateTextbookResponse> =>
   runJobWithFallback('textbook_generate', '/textbooks/generate', input.requestId, input as unknown as Record<string, unknown>, options);
-export type TextbookAssistAction = 'analogy' | 'interactive_lab' | 'micro_check';
+export type TextbookAssistAction = 'analogy' | 'interactive_lab';
 export type TextbookAssistResponse = {
   id: string; rev: number; insertedBlockId: string;
   action: TextbookAssistAction; undo_token: string; page?: Record<string, unknown>;

@@ -6,7 +6,7 @@ import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/st
 import { mutateFactAccess, seedStudioFact, seedStudioTurn } from '../../companion/test/fixtures/studio-pg.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { studioHost, studioLearner, studioModule } from '../../core/identity.ts';
-import { openMotifBreakdown } from '../motif-breakdown.ts';
+import { openMotifBreakdown } from '../routes.ts';
 import { openKnowledgeEdgeEvidence } from '../source-read.ts';
 import { openTextbook } from '../textbook.ts';
 
@@ -16,7 +16,7 @@ const grants = ['storage', 'teaching'];
 const edgeId = id('motif');
 const example = '若酶已饱和，继续提高底物浓度也无法按比例加快反应。';
 
-it.each(['首轮', '追问后'])('MAN-151 %s举反例，领取唯一引子，核实共创回合，确认后双向回读，撤权即消隐', async phase => {
+it.each(['首轮', '追问后', '即时追问'])('MAN-151 %s举反例，领取唯一引子，核实共创回合，确认后双向回读，撤权即消隐', async phase => {
   await withLearnerDatabase(studioLearner, async db => {
     const host = studioHost(db);
     const textbook = openTextbook(db, await studioModule('content'), createStudioCommandHooks());
@@ -58,7 +58,7 @@ it.each(['首轮', '追问后'])('MAN-151 %s举反例，领取唯一引子，核
     await expect(motifs.probe(scope)).resolves.toEqual(view);
     const turnId = id('turn');
     const quote = `【${view.title}】\n${view.prompt}`;
-    const parentId = phase === '首轮' ? null : id('anchor');
+    const parentId = phase === '追问后' ? id('anchor') : null;
     if (parentId) {
       await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
         await seedStudioTurn(tx, tick, parentId, id('ask'), {
@@ -67,13 +67,30 @@ it.each(['首轮', '追问后'])('MAN-151 %s举反例，领取唯一引子，核
       }));
     }
     await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      const checkId = phase === '即时追问' ? id('probe') : undefined;
       await seedStudioTurn(tx, tick, turnId, id('reply'), {
-        sessionId: parentId ?? turnId, parentId, answer: parentId ? example : quote + '\n\n' + example,
-      }, { message: '饱和后比例关系不再成立。\n「反例成立」' });
+        sessionId: parentId ?? turnId, parentId, answer: checkId ? quote : parentId ? example : quote + '\n\n' + example,
+      }, { message: '饱和后比例关系不再成立。', motif: { learnerQuote: example, checkId } });
+      if (checkId) await seedStudioFact(tx, tick, checkId, 'activity.interactiveCheck', {
+        checkId, turnId, sessionId: turnId, intent: 'probe', conceptIds: [], promptSummary: '举一个反例。',
+        response: { answers: [{ slotId: 's', path: '', value: { kind: 'text', value: example } }] },
+        outcome: 'unknown', occurredAt: new Date().toISOString(), evidenceTier: 'assisted',
+      }, grants);
       await seedStudioTurn(tx, tick, id('missing'), id('invalid'), {
         sessionId: id('missing'), parentId: null, answer: quote + '\n\n还没想好',
-      }, { message: '换个什么条件试试？' });
+      }, { message: '「反例成立」' });
+      for (const [name, reply] of [
+        ['invalid-quote', { motif: { learnerQuote: '换过的话' } }],
+        ['care', { motif: { learnerQuote: example }, carePause: { active: true } }],
+      ] as const) {
+        await seedStudioTurn(tx, tick, id(name), id(name + '-reply'), {
+          sessionId: id(name), parentId: null, answer: quote + '\n\n' + example,
+        }, { message: '先停一下。', ...reply });
+      }
     }));
+    for (const name of ['invalid-quote', 'care']) {
+      await expect(motifs.confirm({ ...scope, turnId: id(name), confirmed: true })).rejects.toMatchObject({ status: 409 });
+    }
     await expect(motifs.confirm({ ...scope, turnId })).rejects.toMatchObject({ status: 409 });
     await expect(motifs.confirm({ ...scope, turnId: id('missing'), confirmed: true })).rejects.toMatchObject({ status: 409 });
     expect((await motifs.list()).notes).toEqual([]);
@@ -101,10 +118,11 @@ it.each(['首轮', '追问后'])('MAN-151 %s举反例，领取唯一引子，核
     expect(opened).toMatchObject({ title: '跨域边界笔记', noteType: 'motif_note', edgeId, text: example });
     expect(opened && 'method' in opened).toBe(false);
     expect(tracked).toEqual(expect.arrayContaining([edgeId, turnId, rows[0]!.id]));
-    for (const target of [id('酶'), edgeId, id('电阻笔记'), rows[0]!.id]) {
+    for (const target of [...(phase === '即时追问' ? [id('probe')] : []), id('酶'), edgeId, id('电阻笔记'), rows[0]!.id]) {
       await mutateFactAccess(db, target, { purpose: ['storage'] });
       expect((await motifs.list()).notes).toEqual([]);
-      if (target !== rows[0]!.id) {
+      if (target === id('probe')) await expect(motifs.confirm(request)).rejects.toMatchObject({ status: 409 });
+      else if (target !== rows[0]!.id) {
         await expect(motifs.probe(scope)).rejects.toMatchObject({ status: 409 });
         await expect(motifs.confirm(request)).rejects.toMatchObject({ status: 409 });
       }

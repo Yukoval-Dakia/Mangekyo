@@ -45,7 +45,7 @@ export function buildMotifBreakdownPrompt(card: CrossDomainMotifCard) {
     `共享骨架：${card.sharedSkeleton}`,
     `失效参考：${card.analogyBreakdown}`,
     '如果我还没举出反例，只追问一个条件，不剧透。若反例不成立，指出断点，追问缺的一角。',
-    '只有我本轮亲自提出了有效反例，先解释失效条件、补全遗漏，再在末尾另起一行写「反例成立」（含括号）。',
+    '只有我亲自提出了有效反例，才解释失效条件，并让我决定是否保存原话。',
   ].map(line => line.replace(/\s+/g, ' ')).join('\n');
   return {
     edgeId: card.edgeIds[0]!, title, prompt,

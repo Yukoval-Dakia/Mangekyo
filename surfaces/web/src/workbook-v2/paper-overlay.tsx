@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ImgHTMLAttributes
 import { apiFetch, sanitizeLearnerText } from '../api';
 import { openDeskLens, type ScratchAskMimeType } from '../shell/desk-lens-events.ts';
 import { ProcessTraceAnchorPill } from '../ui/ProcessTraceAnchorPill';
+import { ChoicePrompt } from '../presentation/mkx/Interaction';
 import './paper-overlay.css';
 
 type Crop = { readonly bbox: readonly [number, number, number, number] };
@@ -401,15 +402,9 @@ export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
         {!audit && reading && (
           <div className="paper-process-clarification" data-clarification-id={reading.id}
             role="group" aria-label="这一处你写的是哪一种？" style={beside(reading.evidenceCropRef, page.width, page.height)}>
-            是
-            <button type="button" className="tonal-button" disabled={busy}
-              onClick={() => resolveReading(reading.id, 'first')}>{reading.alternatives[0]}</button>
-            还是
-            <button type="button" className="tonal-button" disabled={busy}
-              onClick={() => resolveReading(reading.id, 'second')}>{reading.alternatives[1]}</button>
-            ？
-            <button type="button" className="text-button" disabled={busy}
-              onClick={() => resolveReading(reading.id, 'insufficient-evidence')}>保持未知</button>
+            <ChoicePrompt<Choice> label="这一处你写的是哪一种？" busy={busy} choices={[
+              ['first', reading.alternatives[0]], ['second', reading.alternatives[1]], ['insufficient-evidence', '保持未知'],
+            ]} onSelect={choice => resolveReading(reading.id, choice)} />
           </div>
         )}
       </div>

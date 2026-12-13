@@ -216,7 +216,7 @@ export function MkxCapture({ node, scene, target, plain, render }: Props) {
     const id = raw(item.attrs.value ?? item.attrs.id);
     const content = plain(item).trim();
     const fallback = ordinal(items.length);
-    const label = content || caption(item, scene.vars) || fallback;
+    const label = scene.capture?.choiceLabels?.get(id) ?? (content || caption(item, scene.vars) || fallback);
     const body = scene.simple ? label : <>
       {render(item)}
       {!content && renderMathRuns(label)}

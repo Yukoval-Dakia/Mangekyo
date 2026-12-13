@@ -77,8 +77,10 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
       setActiveSession(undefined);
       setScratchAsk(null);
     }
+    const obj = isValidCurrentObject(incoming.currentObject) ? incoming.currentObject : undefined;
     setCitationFocus({
       label: incoming.conceptTitle?.trim() || incoming.title.trim(),
+      ...(obj && { currentObject: obj }),
       textbookAsk: incoming.textbookAsk, sourceAsk: incoming.sourceAsk,
       ...(incoming.teachingAnchor && { teaching: { teachingAnchor: incoming.teachingAnchor, prompt: incoming.prompt } }),
     });

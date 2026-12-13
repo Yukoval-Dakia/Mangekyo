@@ -1,3 +1,4 @@
+import type { CurrentObject } from '../current-record';
 import { defineWindowEvent } from '../ui/event-bus';
 
 export type DeskLensSlot = 'companion' | 'reference' | 'backtrace';
@@ -15,6 +16,7 @@ export type BacktraceLensPayload = {
   motif?: MotifAnchor;
   teachingAnchor?: TeachingAnchor | undefined;
   textbookAsk?: TextbookAsk;
+  currentObject?: CurrentObject | undefined;
   title: string; conceptId?: string | undefined; conceptTitle?: string | undefined; prompt?: string | undefined;
   summary?: string | undefined; paperId?: string | undefined; itemId?: string | undefined; attemptId?: string | undefined;
   mistakeSummary?: string | undefined; anchorText?: string | undefined;

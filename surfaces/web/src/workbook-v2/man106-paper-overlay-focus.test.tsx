@@ -48,9 +48,10 @@ describe('MAN-106 原卷一步定焦与黑红订正对照', () => {
 
   it('无题位的拍照页也能切换黑红，保留易错提醒、考前自查及原有复盘选择', async () => {
     const page = makePage();
-    const review = { realExam: false, choices: { previous: 'first' }, examAt: 123 };
+    const review = { realExam: true, choices: { previous: 'first' }, examAt: 123 };
     const payload = {
-      revision: 3, runId: 'run', review, postmortem: null,
+      revision: 3, runId: 'run', review,
+      postmortem: { complete: true, layers: [], tailItems: [12], tailReason: 'no_time', contracts: [], reconciled: [] },
       execution_fingerprint: {
         counts: [{ type: 'carryover', papers: 2, check: '回看前一步' }],
         preExamChecks: [{ type: 'carryover', papers: 2, check: '回看前一步' }],
@@ -64,7 +65,10 @@ describe('MAN-106 原卷一步定焦与黑红订正对照', () => {
         changesConclusion: true, downstreamResolves: false, evidenceCropRef: firstCrop,
       }];
       const assessment = { ...page.assessment, clarification };
-      return Response.json({ ...payload, pages: [{ ...page, slots: [], assessment }] });
+      const saved = writes.at(-1) as { review: typeof review } | undefined;
+      return Response.json({
+        ...payload, revision: 3 + writes.length, review: saved?.review ?? review, pages: [{ ...page, slots: [], assessment }],
+      });
     }));
     const element = <PaperOverlayReview path="/materials/one/paper-process" />;
     const view = await mountComponent(element);
@@ -79,6 +83,12 @@ describe('MAN-106 原卷一步定焦与黑红订正对照', () => {
       expect(photo.getAttribute('src')).not.toContain('layer=ink');
       await clickElement(view.container.querySelector('[data-clarification-id] button:last-child')!);
       expect(writes).toEqual([{ revision: 3, review: { ...review, choices: { previous: 'first', reading: 'insufficient-evidence' } } }]);
+      const tail = view.container.querySelectorAll('.paper-process-review [role="radio"]');
+      expect(tail[0]?.getAttribute('aria-checked')).toBe('true');
+      await clickElement(tail[1]!);
+      expect(writes[1]).toEqual({
+        revision: 4, review: { ...review, choices: { previous: 'first', reading: 'insufficient-evidence' }, tailReason: 'calculation' },
+      });
       await view.rerender(<div />);
       await view.rerender(element);
       await flushMicrotasks();
@@ -153,7 +163,8 @@ describe('MAN-106 原卷一步定焦与黑红订正对照', () => {
       expect(view.container.querySelectorAll('[data-clarification-id]')).toHaveLength(1);
       const capsule = view.container.querySelector('[data-clarification-id="reading-1"]')!;
       expect(capsule.closest('.paper-process-photo')).not.toBeNull();
-      expect(capsule.textContent).toContain('是向左还是向右？');
+      const radios = capsule.querySelectorAll('[data-capture="prompt"] [role="radio"]');
+      expect([...radios].map(node => node.textContent)).toEqual(['向左', '向右', '保持未知']);
       expect(capsule.textContent).toContain('保持未知');
       await clickElement(capsule.querySelector('button')!);
       expect(selectReading).toHaveBeenCalledWith('reading-1', 'first');

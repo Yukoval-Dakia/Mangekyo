@@ -61,7 +61,7 @@ function mockStudio(revoked = false) {
       return {
         id: turnId, currentTurnId: turnId, caseId: 'companion', status: 'ready',
         turns: [{
-          turnId, answer, message: '饱和打破了线性条件。\n「反例成立」', action: 'companion_reply',
+          turnId, answer, message: '饱和打破了线性条件。', motif: { learnerQuote: note }, action: 'companion_reply',
           model: 'test', reads: [], evidenceIds: [], rationale: '',
         }],
       };

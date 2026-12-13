@@ -10,6 +10,7 @@ export type MkxAnswer =
   | { kind: 'structured'; value: JsonObject };
 
 export interface CaptureProps {
+  choiceLabels?: ReadonlyMap<string, string>;
   declaredSlots?: readonly MkxSlot[];
   slotValues?: readonly StructuredBankAnswerRow[] | Readonly<Record<string, MkxAnswer>>;
   readOnly?: boolean;
