@@ -455,13 +455,13 @@ export function CompanionCorePane({
     if (fromScratch && session.id) pendingScratchHintTargets.delete(session.id);
     if (pendingTarget && pendingTarget.priorTurnId !== last.turnId) hintTargetRef.current = null;
     if (last.action !== 'companion_reply' || isCarePauseTurn(last) || !last.message?.trim()) return;
-    if (last.hintRung !== 1 && last.hintRung !== 2) return;
+    if (last.hintRung !== 1 && last.hintRung !== 2 && last.hintRung !== 3) return;
     const key = `${last.turnId}:${last.hintRung}`;
     if (recordedHintsRef.current.has(key)) return;
     recordedHintsRef.current.add(key);
+    const level = last.hintRung === 1 ? 'hint_l1' : last.hintRung === 2 ? 'hint_l2' : 'solution';
     void recordHintExposure(target.paperId, {
-      itemId: target.itemId, paperRev: target.paperRev,
-      level: last.hintRung === 1 ? 'hint_l1' : 'hint_l2', companionPrompt: true,
+      itemId: target.itemId, paperRev: target.paperRev, level, companionPrompt: true,
     }).catch(() => {});
   }, [active, isTurnOnly, session?.id, session?.status, turns]);
   const pendingMounts = session?.status === 'pending' && session.currentTurnId ? (mountsByTurnId.get(session.currentTurnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS;
