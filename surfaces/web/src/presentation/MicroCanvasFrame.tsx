@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
 import katexCss from 'katex/dist/katex.min.css?raw';
 import { mathOptions } from './math-options.ts';
+import { normalizeMathLineBreaks } from '../math-blocks.ts';
 import { MICRO_CANVAS_KIT_CSS } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import type { MangekyoBridge, MicroCanvasNodeV2 } from '@mangekyo/contracts/presentation';
 import { validateBridgeMessage } from '../../../shared/presentation/index.ts';
@@ -21,7 +22,7 @@ export function renderCanvasMath(tex: string, displayMode = false): string {
   try {
     // KaTeX drops data attributes in MathML-only output. Keep native MathML for unmarked formulas.
     const output = clean.includes('\\htmlData') ? 'htmlAndMathml' : 'mathml';
-    return katex.renderToString(clean, { ...mathOptions, output, displayMode });
+    return katex.renderToString(normalizeMathLineBreaks(clean), { ...mathOptions, output, displayMode });
   } catch {
     return clean.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   }
@@ -31,7 +32,8 @@ export function hydrateCanvasMarkupMath(markup: string): string {
   if (!markup || !markup.includes('data-tex')) return markup;
   return markup.replace(
     /(<([a-z][a-z0-9-]*)\b[^>]*\bdata-tex(-block)?=(?:"([^"]*)"|'([^']*)')[^>]*>)([\s\S]*?)(<\/\2>)/gi,
-    (full, open: string, _tag: string, block: string | undefined, dq: string | undefined, sq: string | undefined, inner: string, close: string) => {
+    (full, open: string, _tag: string, block: string | undefined,
+      dq: string | undefined, sq: string | undefined, inner: string, close: string) => {
       if (inner.includes('<math')) return full;
       const tex = unescapeAttr(dq ?? sq ?? '');
       return tex.trim() ? `${open}${renderCanvasMath(tex, Boolean(block))}${close}` : full;
@@ -248,7 +250,8 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
     const serialized = safeJson([activeSym, symValues]);
     if (serialized === lastSymJsonRef.current) return;
     lastSymJsonRef.current = serialized;
-    frameWin.postMessage({ nonce: nonceRef.current, type: 'mangekyo:state', state: { __symActive: activeSym, __symValues: symValues } }, '*');
+    const state = { __symActive: activeSym, __symValues: symValues };
+    frameWin.postMessage({ nonce: nonceRef.current, type: 'mangekyo:state', state }, '*');
   }, [ready, symScopeId, activeSym, symValues]);
 
   useEffect(() => {

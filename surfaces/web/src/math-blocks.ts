@@ -4,6 +4,14 @@
  */
 
 const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
+const TEX_LENGTH = /^-?(?:\d+(?:\.\d*)?|\.\d+)\s*(?:pt|pc|in|bp|cm|mm|dd|cc|sp|em|ex|mu)$/i;
+
+/** Only for parsed TeX bodies. Separate a new row's [Na^+] from the optional \\[4pt] spacing argument. */
+export function normalizeMathLineBreaks(tex: string): string {
+  return tex.replace(/(?<!\\)(\\\\\*?)\s*\[([^[\]]*)\]/g, (match, command: string, value: string) =>
+    TEX_LENGTH.test(value.trim()) ? match : `${command}{}[${value}]`,
+  );
+}
 
 /**
  * Splits markdown into alternating [plain, fencedCode, plain, fencedCode, ...] segments,
