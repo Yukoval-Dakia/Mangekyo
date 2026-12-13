@@ -11,6 +11,7 @@ import '../companion.css';
 import { teachCompanionMarker, useConversation } from '../conversation';
 import { recordFromSession, recordLabel, teachingPage, type CurrentObject } from '../current-record';
 import { FeynmanClosureActions, FeynmanRibbon, lensFeynman, useFeynmanInvites } from '../feynman-ui';
+import { checkMotifQuote, MotifNoteConfirmation } from '../knowledge-graph/MotifBreakdown';
 import { Icon, Mark } from '../icons';
 import { Message, ReadReply } from '../message';
 import { chatRoute, type Route } from '../model-route';
@@ -215,8 +216,9 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
 export interface CompanionCorePaneProps {
   mode: 'page' | 'lens'; active?: boolean | undefined; caseId?: string | undefined; initial?: Session | undefined;
   settings: Settings | undefined; source?: Material | undefined; prepare?: boolean | undefined; entry?: CurrentObject | undefined;
+  motif?: BacktraceLensPayload['motif'];
   quote?: string | undefined; quoteHintItem?: PaperHintRef | undefined; attachment?: StudyAttachment | undefined;
-  onClearQuote?: (() => void) | undefined;
+  onClearQuote?: ((sent?: boolean) => void) | undefined;
   scratchAsk?: ScratchAskPayload | null | undefined; onClearScratch?: (() => void) | undefined;
   onSessionReady?: ((session: Session) => void) | undefined; activeFocus?: DrawerFocus | undefined;
   onOpenSettings?: (() => void) | undefined; onNavigate?: ((href: string) => void) | undefined;
@@ -224,7 +226,7 @@ export interface CompanionCorePaneProps {
 }
 export function CompanionCorePane({
   mode, active = true, caseId = 'companion', initial, settings: allSettings, source, prepare = false, entry,
-  quote = '', quoteHintItem, attachment, onClearQuote, scratchAsk, onClearScratch, onSessionReady, activeFocus, onOpenSettings,
+  motif, quote = '', quoteHintItem, attachment, onClearQuote, scratchAsk, onClearScratch, onSessionReady, activeFocus, onOpenSettings,
   onNavigate, onSessionCreated, onReloadChats,
 }: CompanionCorePaneProps) {
   const isPage = mode === 'page', variant = isPage ? 'page' : 'drawer';
@@ -263,7 +265,10 @@ export function CompanionCorePane({
   const choiceKey = lastRecord && `${session?.currentTurnId ?? ''}:${lastRecord.kind}:${lastRecord.id}:${lastRecord.rev}`;
   const displayedRecord = sessionId ? lastRecord : openingRecord;
   const selectedRecord = !sessionId || (choiceKey && choiceKey === keepForTurn) ? displayedRecord : undefined;
-  const openingKey = isPage ? `free-chat:${source ? `${source.id}:${prepare}` : openingRecord ? `${openingRecord.kind}:${openingRecord.id}` : caseId}` : `draft:drawer:${initial?.id ?? 'new'}`;
+  const drawerKey = motif ? `motif:${motif.edgeId}:${motif.day}` : initial?.id ?? 'new';
+  const openingKey = isPage
+    ? `free-chat:${source ? `${source.id}:${prepare}` : openingRecord ? `${openingRecord.kind}:${openingRecord.id}` : caseId}`
+    : `draft:drawer:${drawerKey}`;
   const draftKey = sessionId ? `free-chat:${sessionId}` : openingKey;
   const [opening, setOpening] = useState(() => {
     const saved = remembered(draftKey);
@@ -304,7 +309,7 @@ export function CompanionCorePane({
   const teaching = caseId === 'companion' && !prepare && !attachment && rawDraft.startsWith(teachCompanionMarker);
   const value = teaching ? rawDraft.slice(teachCompanionMarker.length) : rawDraft;
   const maxLength = 4000 - (teaching ? teachCompanionMarker.length : 0);
-  const allowBg = (caseId === 'companion' && !turnScoped && !teaching) || undefined;
+  const allowBg = (caseId === 'companion' && !turnScoped && !teaching && !motif) || undefined;
   const canBindQuestion = caseId === 'companion' && !prepare && !attachment && !source && !scratchAsk && !teaching;
   const edit = useCallback((text: string) => {
     if (sessionId) chat.editDraft(text);
@@ -421,6 +426,16 @@ export function CompanionCorePane({
     if (proposal || pending || sendBlocked || fatalLock || !canSendContent || messageTooLong ||
         chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
     pinToBottom();
+    if (motif && !turnScoped) {
+      setBindingError('');
+      setBinding(true);
+      const allowed = await checkMotifQuote(motif, quote).catch(() => false);
+      setBinding(false);
+      if (!allowed) {
+        setBindingError('共创依据已变化，本轮没有发送。请移除引用或开始新对话。');
+        return;
+      }
+    }
     const effectiveRecord = turnScoped ? undefined :
       (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
     const signals = !turnScoped && caseId === 'companion' ? pacing.metadata() : undefined;
@@ -449,7 +464,7 @@ export function CompanionCorePane({
       bridgeStatesRef.current = {};
       if (!sessionId) { setOpening(''); remember(draftKey, null); }
       if (pickedItems.length > 0) setPickedItems([]);
-      if (quote || attachment) onClearQuote?.();
+      if (quote || attachment) onClearQuote?.(!turnScoped && !isScratchSubmit);
       if (sessionId && turnScoped) remember(`draft:session:${sessionId}`, null);
       setTurnPurpose('save_only');
     }
@@ -591,6 +606,9 @@ export function CompanionCorePane({
         </ol>
       </TurnArtifactInteractionContext.Provider>
     )}
+    {!pending && !turnScoped && motif && !quote && latest && (
+      <MotifNoteConfirmation key={latest.turnId} anchor={motif} turn={latest} />
+    )}
     {!pending && session?.pendingAnswer && <div className="learner-message"><span>你</span><p>{session.pendingAnswer}</p></div>}
     <JumpToLatestButton visible={showJumpToLatest} onClick={() => scrollToBottom(true)} />
     <div className={isPage ? 'chat-notices' : 'desk-lens-notices'}>
@@ -642,7 +660,7 @@ export function CompanionCorePane({
       {(attachment || (quote && !turnScoped)) && (
         <div className="companion-quote-chip">
           <span>{attachment?.selection?.once ? '仅本轮 · ' : ''}{attachment?.text ?? quote}{routeHost && <small> · 接收方 {routeHost}</small>}</span>
-          {onClearQuote && <IconButton label="移除引用" size="sm" onClick={onClearQuote}><Icon name="close" /></IconButton>}
+          {onClearQuote && <IconButton label="移除引用" size="sm" onClick={() => onClearQuote()}><Icon name="close" /></IconButton>}
         </div>
       )}
       {isPage && displayedRecord && !turnScoped && (
@@ -707,6 +725,7 @@ export interface CompanionLensSlotProps {
   onOpenCompanion: (href: string) => void; onOpenSettings: () => void; pendingCitation?: (CompanionCitationPayload & { seq: number }) | undefined;
 }
 function formatBacktraceCompanionQuote(incoming: BacktraceLensPayload): string {
+  if (incoming.motif) return `【${incoming.title}】\n${incoming.prompt}`;
   const parts = [
     incoming.mistakeSummary?.trim(),
     incoming.prompt?.trim(),
@@ -717,6 +736,7 @@ function formatBacktraceCompanionQuote(incoming: BacktraceLensPayload): string {
 }
 export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onOpenCompanion, onOpenSettings, pendingCitation }: CompanionLensSlotProps) {
   const [cite, setCite] = useState<{
+    motif?: BacktraceLensPayload['motif'];
     quote: string; attachment?: StudyAttachment | undefined; seq: number; hintItem?: PaperHintRef | undefined;
   }>({ quote: '', seq: 0 });
   const [scratchAsk, setScratchAsk] = useState<ScratchAskPayload | null>(() => consumePendingScratchAsk());
@@ -731,20 +751,26 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
   const acceptBacktrace = useCallback((incoming: BacktraceLensPayload) => {
     setDismissedFocusKey('');
     patchHistory({ show: false });
+    if (incoming.motif) {
+      setActiveSession(undefined);
+      setScratchAsk(null);
+    }
     setCitationFocus({
       label: incoming.conceptTitle?.trim() || incoming.title.trim(),
       textbookAsk: incoming.textbookAsk,
       ...(incoming.teachingAnchor && { teaching: { teachingAnchor: incoming.teachingAnchor, prompt: incoming.prompt } }),
     });
-    patchCite({
-      attachment: undefined, quote: formatBacktraceCompanionQuote(incoming),
+    setCite(previous => ({
+      ...previous, attachment: undefined, motif: incoming.motif, quote: formatBacktraceCompanionQuote(incoming),
+      ...(incoming.motif && { seq: previous.seq + 1 }),
       hintItem: incoming.itemId ? { paperId: incoming.paperId, itemId: incoming.itemId } : undefined,
-    });
+    }));
   }, []);
   const acceptScratchAsk = useCallback((incoming: ScratchAskPayload) => {
     setDismissedFocusKey('');
     patchHistory({ show: false });
     setCitationFocus({ label: incoming.context.title, textbookAsk: incoming.context.textbookAsk });
+    setCite(previous => previous.motif ? { ...previous, quote: '', motif: undefined } : previous);
     setScratchAsk(incoming);
     if (incoming.context.paperId && incoming.context.questionId && !recordedExposureIds.current.has(incoming.id)) {
       recordedExposureIds.current.add(incoming.id);
@@ -783,7 +809,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     const label = pendingCitation.focusLabel?.trim() || pendingCitation.title.trim();
     setCitationFocus(obj || label ? { label: label || '这条学习记录', ...(obj ? { currentObject: obj } : {}) } : null);
     patchCite({
-      attachment: undefined,
+      attachment: undefined, motif: undefined,
       quote: `【引用学习项：${pendingCitation.title.trim()}】${topic ? `\n主题：${topic}` : ''}\n${excerpt.slice(0, 800)}`,
       hintItem: pendingCitation.itemId ? { paperId: pendingCitation.paperId, itemId: pendingCitation.itemId } : undefined,
     });
@@ -813,7 +839,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     try {
       const loaded = await api<Session>(sessionPath(chatId));
       if (!isCompanionCase(loaded.caseId)) return onOpenCompanion(`/classroom?session=${encodeURIComponent(chatId)}`);
-      patchCite({ attachment: undefined });
+      patchCite({ attachment: undefined, motif: undefined, ...(cite.motif && { quote: '' }) });
       setActiveSession(loaded);
       setHistoryUi({ show: false, loading: false, error: '' });
     } catch { patchHistory({ loading: false, error: '暂时无法读取这段历史对话。' }); }
@@ -826,6 +852,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     if (sel?.anchorNode?.parentElement?.closest('[data-ask-scope][data-source-id]')) return;
     const current = readPaperHintTarget();
     patchCite({
+      motif: undefined,
       quote: `【引用当前页面：${pageLabel}】\n${(sel?.toString().trim() || contextTitle || pageLabel).slice(0, 800)}`,
       hintItem: current ? { paperId: current.paperId, itemId: current.itemId } : undefined,
     });
@@ -842,7 +869,13 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
         <div className="desk-lens-toolbar-actions">
           {!SAVED_ROUTE.test(route) && !RECORD_ROUTE.test(route) && !cite.attachment && <SmBtn v="tonal" onClick={citePage}>引用</SmBtn>}
           {recentChats.length > 0 && <SmBtn onClick={() => patchHistory({ show: !historyUi.show })}>{historyUi.show ? '返回对话' : '历史'}</SmBtn>}
-          {activeSession && !historyUi.show && <SmBtn onClick={() => setActiveSession(undefined)}>新对话</SmBtn>}
+          {activeSession && !historyUi.show && <SmBtn onClick={() => {
+            if (cite.motif) {
+              patchCite({ quote: '', motif: undefined });
+              setCitationFocus(null);
+            }
+            setActiveSession(undefined);
+          }}>新对话</SmBtn>}
           <SmBtn onClick={() => onOpenCompanion(fullHref)}>完整页</SmBtn>
         </div>
       </div>
@@ -857,8 +890,10 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
         </div>
       ) : (
         <CompanionCorePane key={activeSession?.id ?? `new:${cite.seq}`} mode="lens" active={open} initial={activeSession} settings={settings}
-          quote={cite.quote} quoteHintItem={cite.hintItem} attachment={cite.attachment}
-          onClearQuote={() => patchCite({ quote: '', attachment: undefined, hintItem: undefined })}
+          motif={cite.motif} quote={cite.quote} quoteHintItem={cite.hintItem} attachment={cite.attachment}
+          onClearQuote={sent => patchCite({
+            quote: '', attachment: undefined, hintItem: undefined, motif: sent ? cite.motif : undefined,
+          })}
           scratchAsk={scratchAsk} onClearScratch={() => { setScratchAsk(null); clearPendingScratchAsk(); }}
           onSessionReady={setActiveSession} onOpenSettings={onOpenSettings} onReloadChats={chats.reload} onNavigate={onOpenCompanion} activeFocus={shownFocus ?? undefined} />
       )}

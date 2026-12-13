@@ -291,7 +291,9 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
       <div className="kg-layout">
         <div className="kg-list-pane">
           {viewMode === 'motifs'
-            ? <MotifConstellationPanel motifs={extras.motifs} onSelectNode={selectMotifNode} />
+            ? <MotifConstellationPanel
+                motifs={extras.motifs} onSelectNode={selectMotifNode} allowInvite={!extras.calmShield}
+              />
             : <TreeList nodes={visibleNodes} edges={edges} pending={pending} selectedId={activeSelectedId} onSelect={selectNode} focusNodeId={focusedInGraph?.id ?? null} dimmedIds={dimmedIds} />}
         </div>
         {isDesktop && detailBody && <aside className="kg-detail-pane" aria-label="概念邻域与详情">{detailBody}</aside>}

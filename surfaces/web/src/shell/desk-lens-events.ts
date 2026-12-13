@@ -7,7 +7,9 @@ export type TeachingAnchor =
 export type TextbookAsk = {
   kind: 'ink_ask' | 'voice_ask'; pageId: string; rev: number; accessEpoch: string; blockId: string;
 };
+export type MotifAnchor = { edgeId: string; day: string; pageId?: string | undefined };
 export type BacktraceLensPayload = {
+  motif?: MotifAnchor;
   teachingAnchor?: TeachingAnchor | undefined;
   textbookAsk?: TextbookAsk;
   title: string; conceptId?: string | undefined; conceptTitle?: string | undefined; prompt?: string | undefined;

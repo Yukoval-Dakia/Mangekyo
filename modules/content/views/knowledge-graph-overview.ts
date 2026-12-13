@@ -14,12 +14,14 @@ import {
 import { knowledgeEntityKinds, openKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import { isKnowledgeUnavailable, openKnowledgeQuestion, type KnowledgeReadAccess } from './knowledge-reads.ts';
 import { compact, isPlainObject, record } from './parse.ts';
+import { isTextbookLinkKind } from './textbook-mastery-pulse.ts';
 import { parseTextbookRevision } from './textbook-edits.ts';
 import { textbookPageFrom, textbookPageType } from './textbook-page.ts';
 
 export type ContentReadScope = ReadTransaction;
 export type KnowledgeGraphOverviewAccess = KnowledgeReadAccess & {
   readonly read: KnowledgeReadAccess['read'] & { readonly preloadFollowing?: (ids: readonly FactId[]) => Promise<void> };
+  readonly motifEvidence?: boolean;
   readonly verifyFact?: (fact: FactSnapshot) => Promise<boolean>;
 };
 export type KnowledgeGraphNodeCounts = { readonly questions: number; readonly textbooks: number; readonly notes: number; readonly externalBlocks: number };
@@ -37,6 +39,7 @@ export type KnowledgeGraphMastery = {
 };
 export type KnowledgeGraphHubKind = KnowledgeEntityKind;
 export type KnowledgeGraphNodeDraft = {
+  readonly chapters?: readonly { id: FactId; title: string }[];
   readonly id: FactId; readonly rev: Revision; readonly factType: 'content.asset' | 'activity.workspaceEntry';
   readonly entityKind: KnowledgeGraphHubKind; readonly title: string; readonly aliases: readonly string[];
   readonly summary: string | null; readonly discipline?: string; readonly counts: KnowledgeGraphNodeCounts;
@@ -142,6 +145,7 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
 
   type Hub = Omit<KnowledgeGraphNodeDraft, 'counts'>;
   type Resources = { [K in keyof KnowledgeGraphNodeCounts]: Set<string> };
+  const chapters = new Map<FactId, Map<FactId, string>>();
   const nodeMap = new Map<FactId, Hub & { resources: Resources }>();
   const aliasToCanonical = new Map<FactId, FactId>();
   const registerNode = (node: Hub) => getOrInit(nodeMap, node.id, (): Hub & { resources: Resources } => ({
@@ -203,10 +207,13 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
         const page = textbookPageFrom(current);
         if (page.archived) return;
         await checkTextbookBasis(access.read, page.basis ?? []);
+        if (access.motifEvidence && isTextbookLinkKind(edgeKind)) {
+          getOrInit(chapters, conceptId, () => new Map<FactId, string>()).set(current.ref.id, page.title);
+        }
       } else if (current.type === assetType) await checkTextbookBasis(access.read, parseAsset(current.value).basis ?? []);
       bucket.textbooks.add(resourceKey);
     } else if (
-      (resource.kind === 'note' || resource.kind === 'source')
+      (resource.kind === 'note' || (!access.motifEvidence && resource.kind === 'source'))
       && !(fact.type === workspaceEntryType && access.verifyFact && !await access.verifyFact(fact))
     ) {
       bucket.notes.add(resourceKey);
@@ -313,7 +320,10 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
   const nodes = Array.from(nodeMap.values(), ({ resources, ...node }) => {
     const { questions, textbooks, notes, externalBlocks } = resources;
     const counts = { questions: questions.size, textbooks: textbooks.size, notes: notes.size, externalBlocks: externalBlocks.size };
-    return { ...node, counts };
+    const linked = chapters.get(node.id);
+    return linked
+      ? { ...node, counts, chapters: [...linked].map(([id, title]) => ({ id, title })) }
+      : { ...node, counts };
   });
   nodes.sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
   const edges = [...edgesById.values()].sort((a, b) => a.id.localeCompare(b.id));
