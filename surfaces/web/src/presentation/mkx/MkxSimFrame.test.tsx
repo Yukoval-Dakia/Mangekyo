@@ -68,13 +68,17 @@ describe('MAN-258 MkxSimFrame', () => {
     mounted = await mountComponent(
       <PageDocStateProvider scopeId="rods" store={store}>
         <MathText text={'<SymVal id="v" fallback="待定" />'} />
-        <MkxBlock source={source} />
+        <MkxBlock source={source.replace('<Sim ', '<Sim sym="v" ') +
+          '<Card><Sym id="v">速度</Sym> <SymVal id="v"/> <SymVal id="moving"/> <SymVal id="label"/></Card>'} />
       </PageDocStateProvider>,
     );
     const { raw, receive, frames, sent, running } = await connect();
     expect(raw.fillRect).toHaveBeenCalledWith(6, 0, 320, 180);
     expect(raw.fillStyle).toBe('#123456');
     expect(values()).toEqual({ v: 6, B: 1, moving: false, label: '静止' });
+    expect(find('.mkx-Card').textContent).toBe('速度 6 false 静止');
+    await clickElement(find('.mkx-Card .mk-sym'));
+    expect(find('.mkx-Sim').getAttribute('data-sym-active')).toBe('true');
     await act(async () => {
       receive({ nonce: 'wrong', action: 'state', patch: { v: 99 } });
       receive({ action: 'state', patch: { v: 99 } }, 'https://example.com');
@@ -83,6 +87,7 @@ describe('MAN-258 MkxSimFrame', () => {
     expect(values().v).toBe(6);
     await frames(1, 10);
     expect(values()).toEqual({ v: 5.9, B: 1, moving: true, label: '感应' });
+    expect(find('.mkx-Card').textContent).toBe('速度 5.9 true 感应');
     expect(find('[data-sym-value]').textContent).toBe('5.9');
     expect(find('.mkx-Formula').textContent).toContain('5.9');
     await clickElement(button('暂停'));

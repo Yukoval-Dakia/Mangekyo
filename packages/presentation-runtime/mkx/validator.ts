@@ -24,6 +24,7 @@ const layout = {
   Slider: ['bind', 'min', 'max', 'step', 'value', 'unit'],
   Toggle: ['bind', 'value', 'checked'], Preset: ['set', 'values'],
   PredictGate: ['skippable', 'prompt', 'reveal'], Formula: ['expr', 'syms', 'display'],
+  Sym: [], SymVal: ['fallback', 'unit', 'precision'],
 };
 
 const endpoints = ['x1', 'y1', 'x2', 'y2'];
@@ -48,6 +49,10 @@ export const MKX_LAYOUT_TAGS = Object.keys(layout);
 export const MKX_SVG_TAGS = Object.keys(shapes);
 export const MKX_TAGS = Object.keys(attributes);
 export const MKX_MAX_SLIDERS = 3;
+
+export function isMkxRoot(node: MkxNode): node is MkxElement {
+  return node.kind === 'element' && (MKX_LAYOUT_TAGS.includes(node.tag) || node.tag === 'Stage' || node.tag === 'Sim');
+}
 
 const common = new Set(['id', 'label', 'title', 'sym', 'visible']);
 const links = new Set(['href', 'xlink:href', 'src']);
@@ -121,6 +126,10 @@ function safeList(value: string): boolean {
 
 function validAttribute(tag: string, key: string, attr: MkxAttribute): boolean {
   const literal = typeof attr === 'string';
+  if (tag === 'Sym' || tag === 'SymVal') {
+    if (key === 'id' || key === 'sym') return literal && validKey(attr) && !unsafe.test(attr);
+    if (links.has(key)) return false;
+  }
   if (Object.hasOwn(MKX_TOKENS, key)) {
     const tokens: readonly string[] = MKX_TOKENS[key as keyof typeof MKX_TOKENS];
     return literal && tokens.includes(attr);
@@ -166,7 +175,8 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string): MkxVal
   let sliders = 0;
   function check(node: MkxElement): string | undefined {
     const { tag, attrs } = node;
-    if (!Object.hasOwn(attributes, tag)) return 'Unsupported mkx element';
+    if (!Object.hasOwn(attributes, tag)) return `Unsupported mkx element: <${tag}>`;
+    if ((tag === 'Sym' || tag === 'SymVal') && attrs.id === undefined) return `Invalid mkx attribute: <${tag} id>`;
     if (tag === 'Slider' && ++sliders > MKX_MAX_SLIDERS) return 'Too many sliders';
     if (tag === 'PredictGate') {
       const flag = attrs.skippable;
@@ -178,7 +188,7 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string): MkxVal
       return 'Invalid Sim body';
     }
     for (const [key, attr] of Object.entries(attrs)) {
-      if (!validAttribute(tag, key, attr)) return 'Invalid mkx attribute';
+      if (!validAttribute(tag, key, attr)) return `Invalid mkx attribute: <${tag} ${key}>`;
     }
     return;
   }

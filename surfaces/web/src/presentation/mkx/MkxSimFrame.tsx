@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SIM_CHANNEL, simBindings, simPatch, type SimState } from '@mangekyo/presentation-runtime/mkx';
 import { makeNonce, readM3ETokens } from '../canvas-theme.ts';
 import { usePageDocState } from '../page-doc-state.ts';
-import { numeric, raw, type NodeProps } from './bindings.ts';
+import { brush, numeric, raw, type NodeProps } from './bindings.ts';
 
 function simTheme() {
   const { theme, tokens } = readM3ETokens();
@@ -98,7 +98,7 @@ function Session({ node, scene }: NodeProps) {
   }
 
   return (
-    <div className="mkx-node mkx-Sim">
+    <div className="mkx-node mkx-Sim" {...brush(node, scene)}>
       <div className="mkx-sim-surface" style={{ aspectRatio: width + ' / ' + height }}>
         {live && !failed && (
           <iframe ref={iframe} src="/sandbox/micro-canvas" sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={init}

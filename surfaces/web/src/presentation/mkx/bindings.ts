@@ -1,12 +1,13 @@
 import type { KeyboardEvent, PointerEvent, SyntheticEvent } from 'react';
 import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import type { MkxAttribute, MkxElement, MkxNode } from '@mangekyo/presentation-runtime/mkx';
-import { sanitizeSymKey } from '../page-doc-state.ts';
+import { sanitizeSymKey, type SymValue } from '../page-doc-state.ts';
 
 type Attr = MkxAttribute | undefined;
 export type Values = Record<string, number>;
 export interface Scene {
   vars: Values;
+  values: Readonly<Record<string, SymValue>>;
   streaming: boolean;
   fallback: string;
   scopeId: string;
@@ -53,8 +54,7 @@ export function shown(node: MkxElement, vars: Values) {
   return node.attrs.visible === undefined || Boolean(numeric(node.attrs.visible, vars));
 }
 
-export function brush(node: MkxElement, scene: Scene) {
-  const key = sanitizeSymKey(node.attrs.sym);
+export function brush(node: MkxElement, scene: Scene, key = sanitizeSymKey(node.attrs.sym)) {
   if (!key) return {};
   const active = scene.activeSym === key;
   const activate = (e: SyntheticEvent) => {

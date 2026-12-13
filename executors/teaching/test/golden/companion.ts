@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { estimateTokens } from '@mangekyo/executor-agent-platform';
 import { HYPE_RE } from '../../../../modules/learner/views/mastery-mirror.ts';
 import type { GoldenScenario } from '../../golden-regression.ts';
-import { counterfactualReply, restrainReply } from '../../skills/companion-restraint.ts';
+import { counterfactualReply, evaluateProbeReply, restrainReply } from '../../skills/companion-restraint.ts';
 import {
   composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, DEFAULT_TEACHING_SKILL_REGISTRY, resolveHintRung,
 } from '../../teaching-skills.ts';
@@ -19,9 +19,17 @@ export const companionScenarios: GoldenScenario[] = [
       const signals = { question: '懂了', epistemicCheckNeeded: true };
       const prompt = composeCompanionDynamicPrompt({ signals });
       assert.match(prompt, /1 句.*50 字.*反事实微验/);
+      const question = '只改摩擦系数，受力方向会变吗？';
+      assert.equal(counterfactualReply(question), question);
+      const evaluation = composeCompanionDynamicPrompt({ signals: { probeResponse: 'evaluate' } });
+      for (const [outcome, message] of [['confirmed', '没错，方向不变。'], ['stuck', '我们先回到条件看看。']]) {
+        const header = `[[probe:${outcome}]]`;
+        assert.ok(evaluation.includes(header));
+        assert.deepEqual(evaluateProbeReply(header + '\n' + message), { message, outcome });
+      }
       for (const raw of ['太棒了！如果 x 为零，还能约分吗？再试三道题。', '如果 mild_overconfidence 呢？', '如果' + '很长'.repeat(30) + '？']) {
         const reply = counterfactualReply(raw);
-        assert.match(reply, /^如果[^。！？]+？$/u);
+        assert.match(reply, /^[^。！？]+？$/u);
         assert.ok([...reply].length <= 50);
         assert.doesNotMatch(reply, /欢呼|太棒|完全掌握|overconfidence|illusion|错觉/i);
       }

@@ -15,7 +15,7 @@ import {
   type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle,
   type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
-import { evaluateProbeReply, guardCompanionStream } from './companion-restraint.ts';
+import { guardCompanionStream } from './companion-restraint.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import type { FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
@@ -305,15 +305,19 @@ export async function runCompanionTurn(
   }
   if (!prepare) {
     if (probe === 'skip') return { message: '好，先跳过。', epistemicOutcome: 'skipped_probe' };
-    const { onProgress, onTextDelta, finish } = guardCompanionStream(turnDeps, budget, probe);
+    const { guardEffect, onProgress, onTextDelta, finish } = guardCompanionStream(turnDeps, budget, probe);
     const result = await runCompanionAgent(turnMsgs, {
       ...turnDeps, useMkx, ...(probe === 'ask' && { probeOnly: true as const }), discoverTools: true,
-      onProgress, ...(turnDeps.onTextDelta && { onTextDelta }),
+      runEffect: guardEffect(turnDeps.runEffect), onProgress, ...(turnDeps.onTextDelta && { onTextDelta }),
+      // Reasoning and tool previews can echo the private evaluation header before the reply is validated.
+      ...(probe && turnDeps.onActivity && { onActivity: (activity: TeachingActivity) => {
+        if (activity.kind === 'tool') return turnDeps.onActivity?.(activity);
+      } }),
     }, true);
     if (result.completion) return result;
-    const outcome = probe === 'evaluate' ? evaluateProbeReply(result.message).outcome : probe === 'stuck' ? 'stuck' : undefined;
+    const { message, outcome } = await finish(result.message);
     return {
-      ...result, message: await finish(result.message),
+      ...result, message,
       ...(budget && !quiet && { hintRung: budget.hintRung }),
       ...(probe === 'ask' && { epistemicProbe: true as const }),
       ...(outcome && { epistemicOutcome: outcome }),

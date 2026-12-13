@@ -1,11 +1,11 @@
 import { useId, useLayoutEffect, useMemo, useRef } from 'react';
 import type { ArtifactVisualMode } from '@mangekyo/presentation-runtime';
 import {
-  MKX_LAYOUT_TAGS, mkxSummary, parseMkx, validateMkxDocument, type MkxElement, type MkxNode,
+  isMkxRoot, mkxSummary, parseMkx, validateMkxDocument, type MkxElement, type MkxNode,
 } from '@mangekyo/presentation-runtime/mkx';
 import { PageDocStateProvider, sanitizeSymKey, usePageDocScope, usePageDocState, type SymValue } from '../page-doc-state.ts';
 import { numeric, raw, type Scene, type Values } from './bindings.ts';
-import { MkxLayout } from './MkxLayout.tsx';
+import { renderMkxChildren } from './MkxLayout.tsx';
 import './mkx.css';
 
 export interface MkxBlockProps {
@@ -40,10 +40,7 @@ function prepare(source: string, streaming: boolean) {
   }
   visit(doc.children);
   if (!validateMkxDocument(doc, source).ok) return;
-  const nodes = doc.children.filter((n): n is MkxElement =>
-    n.kind === 'element' && (MKX_LAYOUT_TAGS.includes(n.tag) || n.tag === 'Stage' || n.tag === 'Sim'),
-  );
-  return nodes.length ? { nodes, declarations } : undefined;
+  return doc.children.some(isMkxRoot) ? { doc, declarations } : undefined;
 }
 
 type Model = NonNullable<ReturnType<typeof prepare>>;
@@ -109,8 +106,8 @@ function Body({ model, scopeId, streaming, fallback }: BodyProps) {
     setSymValues(compute(model, next).display);
   }
 
-  const scene: Scene = { vars, activeSym, setActiveSym, update, scopeId, streaming, fallback };
-  return model.nodes.map((node, i) => <MkxLayout key={i} node={node} scene={scene} />);
+  const scene: Scene = { vars, values, activeSym, setActiveSym, update, scopeId, streaming, fallback };
+  return renderMkxChildren(model.doc, scene);
 }
 
 export function MkxBlock({ source, id, title, fallback, streaming = false, scopeId, visualMode }: MkxBlockProps) {

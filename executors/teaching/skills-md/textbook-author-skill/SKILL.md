@@ -44,8 +44,10 @@ metadata:
 GenUI 4.0 图解优先用 mkx。source 为无围栏源码，按 JSON 转义引号和换行，单块 ≤16 KiB、最多 3 个 <Slider>。
 fallback 必填，用一句纯文本讲清结论（≤1000 字），供朗读、搜索和精简模式使用。title 可选（≤180 字），两者均不得含标签或答案。
 Layer 1 原生 M3E 15 原子有 Stack Row Split Grid Card Callout Fold Tabs/Tab Stepper/Step Compare Timeline Metric Slider Toggle Preset。
-另有 <PredictGate skippable> 和 <Formula>。tone 选 primary/accent/warn/positive/negative/muted，gap 和 pad 选 xs/sm/md/lg。
-Layer 2 正文 <Sym id="v">速度</Sym>、<SymVal id="v" fallback="2"/> 与图中 sym="v"、<Formula expr="s=3v" syms={{v:"v"}}/> 同键三向联动。
+另有 <PredictGate skippable> 和 <Formula>。<PredictGate> 仅用于 mkx.source，严禁写入纯文本 section.body。
+tone 选 primary/accent/warn/positive/negative/muted，gap 和 pad 选 xs/sm/md/lg。
+Layer 2 正文与 mkx 容器中的 <Sym id="v">速度</Sym>、<SymVal id="v" fallback="2"/> 可与图中 sym="v"、
+<Formula expr="s=3v" syms={{v:"v"}}/> 同键三向联动。
 Layer 3A 用 <State name="v" initial={2}/> 与只读 <Derive name="s" expr={3*v}/>，属性用引号或 {算术表达式}，e/E/pi/PI 保留。
 SVG 示例 <Stage viewBox="0 0 120 60"><Drag bind="v" axis="x" bounds={[1,100]}><Circle cx={v} cy={30} r={5} sym="v"/></Drag></Stage>。
 也可用 Group Line Arrow Rect Ellipse Path Polygon Arc Label Axes Curve。禁外链、CSS、DOM 和 Sim 之外的脚本。

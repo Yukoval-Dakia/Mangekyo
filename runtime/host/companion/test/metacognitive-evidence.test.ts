@@ -97,7 +97,7 @@ it('只从实时教学授权下的自评和下一次独立作答形成话题提�
       mode: 'pinned',
       fact: expect.objectContaining({ ref: expect.objectContaining({ id: id('paperb'), rev: 2 }) }),
     }));
-    await runDialogue(db, activity);
+    await runDialogue(db, activity, 'evaluate');
     // 冻结试卷按 rev 1 授权教学后又被修订到 rev 2 时，校准证据必须保留 pinned 模式，整轮 teach 不被误判为过期。
     const pinnedPaper = {
       title: 'd', savedAt: at(4), materialId: null,
@@ -110,7 +110,7 @@ it('只从实时教学授权下的自评和下一次独立作答形成话题提�
     } });
     await grant('d');
     await write([{ kind: 'correct', id: id('paperd'), expectedRev: 1 as Revision, data: { ...pinnedPaper, title: 'd-revised' } }], ++n);
-    await runDialogue(db, activity, 'man145-pinned-', '我确定答案是5', id('d'));
+    await runDialogue(db, activity, 'skip', 'man145-pinned-', '我确定答案是5', id('d'));
     await attempt('c', 6, 8, '9');
     expect((await craft('懂了', { submittedAtMs: Date.parse(at(8)), history: {
       parentReplyAtMs: Date.parse(at(8)) - 2000, parentLength: 90, outcomes: [],
@@ -123,13 +123,14 @@ it('只从实时教学授权下的自评和下一次独立作答形成话题提�
 
 async function runDialogue(
   db: Parameters<typeof openStudio>[0], activity: Parameters<typeof openStudio>[1],
-  prefix = 'man145-', closeText = '懂了', attemptId = id('a'),
+  response: 'evaluate' | 'skip', prefix = 'man145-', closeText = '懂了', attemptId = id('a'),
 ) {
   const config = openStudioTestConfig(prefix);
   const sent: string[] = [];
   const model = await startMockServer((_req, res, body) => {
     sent.push(body);
-    const content = body.includes('反事实微验') ? '如果加数减一，和还一样吗？' : '把两个加数放到数轴上，先标出起点，再向右移动。'.repeat(5);
+    const content = body.includes('[[probe:confirmed]]') ? '[[probe:confirmed]]\n没错，和也减一。[[probe:confirmed]]'
+      : body.includes('反事实微验') ? '[[probe:ask]]加数减一，和还一样吗？' : '把两个加数放到数轴上，先标出起点，再向右移动。'.repeat(5);
     res.setHeader('Content-Type', 'text/event-stream');
     res.end(responseFrame({ content }, 'test-model', 'stop') + 'data: [DONE]\n\n');
   });
@@ -160,9 +161,14 @@ async function runDialogue(
       { kind: 'attempt', id: attemptId, rev: 2 });
     expect(await settle(session.id)).toMatchObject({ action: 'companion_reply' });
     const probe = await studio.answer(session.id, session.id, closeText, `${prefix}close`, undefined, route);
-    expect(await settle(probe.currentTurnId)).toMatchObject({ epistemicProbe: true, message: '如果加数减一，和还一样吗？' });
+    expect(await settle(probe.currentTurnId)).toMatchObject({ epistemicProbe: true, message: '加数减一，和还一样吗？' });
     const check = sent.find(body => body.includes('反事实微验'));
     expect(check).not.toMatch(/mild_overconfidence|masteryIllusionAlerts|skipped_probe/);
+    if (response === 'evaluate') {
+      const reply = await studio.answer(session.id, probe.currentTurnId, '不一样，因为一个加数减一，和也减一', `${prefix}reply`, undefined, route);
+      expect(await settle(reply.currentTurnId)).toMatchObject({ epistemicOutcome: 'confirmed', message: '没错，和也减一。' });
+      return;
+    }
     const count = sent.length;
     const skip = await studio.answer(session.id, probe.currentTurnId, '真懂了，先跳过', `${prefix}skip`, undefined, route);
     expect(await settle(skip.currentTurnId)).toMatchObject({ epistemicOutcome: 'skipped_probe', message: '好，先跳过。' });
