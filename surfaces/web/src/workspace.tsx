@@ -3,6 +3,7 @@ import { api, remember, remembered, requestId, type Settings } from './api';
 import { EraseOriginal, ErasureProgress, readErasure } from './erasure';
 import { Icon } from './icons';
 import type { IntakeMetadata } from './intake';
+import { SourceOutline } from './materials-v2/SourceOutline';
 import { MaterialReadingPosition, ReadingResumeHint, ReadingText, readingScope } from './reading-position';
 import { DialogHost, useLiveResource } from './ui';
 
@@ -11,6 +12,7 @@ const VocabCuePanel = lazy(() => import('./materials-v2/VocabCuePanel').then(m =
 const MathText = lazy(() => import('./math-text'));
 
 export type Material = {
+  borrowedSliceCount?: number; lastOpenedAt?: string | null;
   id: string; title: string; text: string; savedAt?: string; learningUse?: boolean; kind?: 'voice'; blockId?: string;
 };
 export type Workspace = { materials: Material[]; goal: string | null };
@@ -186,7 +188,7 @@ export function SavedMaterial({
       </a>
       <ReadState resource={library} />
       {m ? (
-        <MaterialReadingPosition key={m.id} sourceId={m.id}>
+        <MaterialReadingPosition key={m.id} sourceId={m.id} onSaved={library.reload}>
           <PageTitle title={m.title} meta={`${sourceLabel} · ${purposeLabel}`}>
             {questionCardCount > 0 && (
               <a className="intake-cards-jump" href="#intake-question-cards" onClick={jumpToQuestionCards}>
@@ -195,7 +197,8 @@ export function SavedMaterial({
             )}
           </PageTitle>
           <ReadingResumeHint />
-          {cutBar && (
+          {m.learningUse && !m.kind && <SourceOutline id={m.id} />}
+          {cutBar && m.learningUse && (
             <section className="m3-card intake-details" aria-label="本次咬合切口">
               <p><strong>本次咬合切口</strong> · 只切今天用得上的一小段，读完就收口。</p>
               <a className="text-button" href={`#:~:text=${encodeURIComponent(cutBar.quote.slice(0, 40))}`}>{cutBar.label} ↓ 直跳原文页段</a>
@@ -205,12 +208,14 @@ export function SavedMaterial({
             </section>
           )}
           {(m.kind !== 'voice' || m.learningUse) && <div className="study-actions material-actions">
+            {m.learningUse && <>
             <a className="primary-button" href={`/companion?mode=prepare&material=${m.id}`}>
               让同伴备课
             </a>
             <a className="tonal-button" href={`/companion?material=${m.id}`}>
               带原文提问
             </a>
+            </>}
             {m.kind !== 'voice' && <>
               <a href={`/notes?material=${m.id}`}>写笔记</a>
               <a href={`/papers/new?material=${m.id}`}>自己编卷</a>

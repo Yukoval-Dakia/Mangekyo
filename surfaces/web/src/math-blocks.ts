@@ -213,7 +213,7 @@ function lastUnescapedTexDelimiter(text: string, close: boolean): number {
  * Splits markdown into stable top-level blocks on blank lines while keeping
  * fenced code blocks, multi-line `$$...$$` / `\[...\]` display math, and pipe tables intact.
  */
-export function splitMarkdownBlocks(source: string): string[] {
+export function splitMarkdownBlocks(source: string, separateHeadings = false): string[] {
   if (!source) return [];
   const lines = source.split('\n');
   const blocks: string[] = [];
@@ -262,6 +262,12 @@ export function splitMarkdownBlocks(source: string): string[] {
         current.push(line);
         continue;
       }
+    }
+    if (separateHeadings && inFence === null && !inDisplayMath &&
+        /^(?:#{1,6}\s+|第[一二三四五六七八九十百\d]+[章节讲部]|chapter\s+\d+|附录|查表)/iu.test(trimmed)) {
+      flush();
+      blocks.push(trimmed);
+      continue;
     }
     if (inFence === null && !inDisplayMath && trimmed === '') {
       flush();

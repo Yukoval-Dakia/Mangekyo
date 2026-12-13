@@ -8,7 +8,9 @@ export type TextbookAsk = {
   kind: 'ink_ask' | 'voice_ask' | 'text_ask'; pageId: string; rev: number; accessEpoch: string; blockId: string;
 };
 export type MotifAnchor = { edgeId: string; day: string; pageId?: string | undefined };
+export type SourceAsk = { id: string; materialRev: number; intakeRev?: number; start: number; quote: string };
 export type BacktraceLensPayload = {
+  sourceAsk?: SourceAsk;
   curiosity?: boolean;
   motif?: MotifAnchor;
   teachingAnchor?: TeachingAnchor | undefined;

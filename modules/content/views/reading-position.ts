@@ -1,4 +1,4 @@
-import { factId, readable, stableId, type FactId, type ReadContext } from '@mangekyo/kernel';
+import { factId, readable, stableId, type FactId, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
 import { fields, pageId, record, text } from './parse.ts';
 
 export const readingPositionType = 'content.readingPosition';
@@ -19,7 +19,9 @@ export function readingPosition(value: unknown) {
   return { sourceId, paragraphAnchor, updatedAt, ...(sectionHeading === undefined ? {} : { sectionHeading }) };
 }
 
-export async function readReadingPosition(read: Pick<ReadContext, 'fact'>, sourceId: FactId) {
+export async function readReadingPosition(
+  read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> }, sourceId: FactId,
+) {
   const fact = await readable(() => read.fact(readingPositionId(sourceId), { mode: 'following' }));
   if (fact?.type !== readingPositionType) return null;
   const position = readingPosition(fact.value);

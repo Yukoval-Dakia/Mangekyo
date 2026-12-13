@@ -40,6 +40,7 @@ import {
   OPEN_DESK_LENS_EVENT, type BacktraceLensPayload, type DeskLensSlot, type OpenDeskLensDetail,
   type ScratchAskPayload, type SpoilerShieldState, type TextbookAsk,
 } from './desk-lens-events';
+import { SourceInquiry } from './SourceInquiry';
 import { ReferenceWorkslot } from './ReferenceWorkslot';
 const EXCERPT_LIMIT = 3000, SPLIT_SEPS = ['\n\n', '\n', '。', '！', '？', '. ', '! ', '? ', '；', '; ', ' '];
 const RECORD_ROUTE = /^\/materials\/records\/([0-9A-HJKMNP-TV-Z]{26})/, PAPER_ROUTE = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})/;
@@ -50,6 +51,7 @@ export const DEFAULT_SPOILER_LABEL = '防剧透隔离生效 · 仅启发不给�
 export type DrawerFocus = {
   label: string; currentObject?: CurrentObject;
   textbookAsk?: TextbookAsk | undefined;
+  sourceAsk?: BacktraceLensPayload['sourceAsk'];
   teaching?: Pick<BacktraceLensPayload, 'teachingAnchor' | 'prompt'>;
 };
 type FocusableRecord = { id: string; rev: number; title: string; kind?: string; category?: string; teaching?: boolean };
@@ -583,7 +585,11 @@ export function CompanionCorePane({
       value={String(activeExcerptIndex)} onChange={value => setExcerptIndex(Number(value))}
       options={sections.map(({ label }, i) => ({ value: String(i), label, disabled: busy || Boolean(chat.retryOperation) }))} />
   ) : <p className="field-help">{excerpt ? '这份材料会一起带给同伴。' : '这份材料暂时没有可读正文，可以先打开原文查看。'}</p>;
+  const sourceAsk = activeFocus?.sourceAsk;
   const threadContent = <>
+    {sourceAsk && <SourceInquiry source={sourceAsk} busy={pending || fatalLock || Boolean(chat.retryOperation)}
+      recipient={route?.accountRevision && !sendBlocked && !routeChanged ? providerDisplayName(allSettings, route) : null}
+      onAsk={(prompt, selected) => chat.start(prompt, selected, [], route, undefined, false)} />}
     {isPage && shared && <a className="context-tag" href={materialPath(shared.id)}><Icon name="book" />{shared.title}</a>}
     {isPage && source && !sessionId && (
       <SurfaceCard tone="low" pad="compact" className="source-focus">
@@ -598,7 +604,7 @@ export function CompanionCorePane({
     )}
     {!isPage && !route && <CalmEmptyCard compact title="尚未配置可用模型" description="不连模型也能先翻看已有教材、错题与历史对话，配置好模型后即可实时提问。"
       action={onOpenSettings ? <SmBtn v="tonal" onClick={onOpenSettings}>前往学习设置</SmBtn> : undefined} offlineAction={onNavigate ? <SmBtn onClick={() => onNavigate('/materials')}>先看材料库</SmBtn> : undefined} />}
-    {!source && !turns.length && !pending && !unavailable && !interruptedReply && (isPage ? (
+    {!sourceAsk && !source && !turns.length && !pending && !unavailable && !interruptedReply && (isPage ? (
       <div className="chat-welcome"><Mark /><h2>{caseId === 'riding' ? '讲义里哪一步想再聊聊？' : '你卡在哪一步？'}</h2><p>{caseId === 'riding' ? '同伴会结合这趟骑行的路程和计时条件回答。' : '写下你的问题，也可以贴出自己的解法。'}</p></div>
     ) : route ? <CalmEmptyCard compact title="随时问同伴" description="直接写下卡住的一步，或点上方「引用」带上当前页面内容。" /> : null)}
     {Boolean(turns.length || pending || interruptedReply) && (
@@ -773,18 +779,19 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
   const acceptBacktrace = useCallback((incoming: BacktraceLensPayload) => {
     setDismissedFocusKey('');
     patchHistory({ show: false });
-    if (incoming.motif || incoming.curiosity) {
+    if (incoming.motif || incoming.curiosity || incoming.sourceAsk) {
       setActiveSession(undefined);
       setScratchAsk(null);
     }
     setCitationFocus({
       label: incoming.conceptTitle?.trim() || incoming.title.trim(),
-      textbookAsk: incoming.textbookAsk,
+      textbookAsk: incoming.textbookAsk, sourceAsk: incoming.sourceAsk,
       ...(incoming.teachingAnchor && { teaching: { teachingAnchor: incoming.teachingAnchor, prompt: incoming.prompt } }),
     });
     setCite(previous => ({
-      curiosity: incoming.curiosity, attachment: undefined, motif: incoming.motif, quote: formatBacktraceCompanionQuote(incoming),
-      seq: incoming.motif || incoming.curiosity || previous.curiosity ? previous.seq + 1 : previous.seq,
+      curiosity: incoming.curiosity, attachment: undefined, motif: incoming.motif,
+      quote: incoming.sourceAsk ? '' : formatBacktraceCompanionQuote(incoming),
+      seq: incoming.sourceAsk || incoming.motif || incoming.curiosity || previous.curiosity ? previous.seq + 1 : previous.seq,
       hintItem: incoming.itemId ? { paperId: incoming.paperId, itemId: incoming.itemId } : undefined,
     }));
   }, []);
@@ -842,6 +849,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     setDismissedFocusKey('');
     if (prevRoutePath.current === routePath) return;
     prevRoutePath.current = routePath;
+    setCitationFocus(prev => prev?.sourceAsk ? null : prev);
     setScratchAsk(null);
     clearPendingScratchAsk();
     clearPendingCompanionBacktrace();
@@ -864,6 +872,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
       const loaded = await api<Session>(sessionPath(chatId));
       if (!isCompanionCase(loaded.caseId)) return onOpenCompanion(`/classroom?session=${encodeURIComponent(chatId)}`);
       setCite({ seq: cite.seq, quote: cite.motif || cite.curiosity ? '' : cite.quote });
+      setCitationFocus(prev => prev?.sourceAsk ? null : prev);
       setActiveSession(loaded);
       setHistoryUi({ show: false, loading: false, error: '' });
     } catch { patchHistory({ loading: false, error: '暂时无法读取这段历史对话。' }); }

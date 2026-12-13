@@ -65,6 +65,7 @@ import {
   type MinefieldThoughtPin, type TextbookMinefieldPayload,
 } from '@mangekyo/module-plan/views/textbook-minefield';
 import { selectTransitionPrimer, type TransitionPrimer, type TransitionPrimerConcept } from '@mangekyo/module-plan/views/transfer-bridge';
+import { interrogateSource } from './source-interrogation.ts';
 import { openReceiptSource } from '../core/capture-receipt.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
@@ -710,6 +711,23 @@ export function openTextbook(
       return writeTx(learner, tx => distillInTransaction(
         tx, learner, id, requestId, candidates, nowIso, preExamCalmShield, input.stickyBlockIds, undefined, input.expectedRev,
       ));
+    },
+    interrogate: async (materialId: string, input: Record<string, unknown>) => {
+      const learner = studioLearner;
+      if (input.action !== 'quote') return hostFor(learner).snapshot(tx => interrogateSource(tx, materialId, input));
+      const requestId = clientRequest(input.requestId);
+      if (await readCalmShield()) throw requestError(409, '考前静默期间不改动教材，原件已收好。');
+      return writeTx(learner, async tx => {
+        const result = await interrogateSource(tx, materialId, input);
+        if (result.kind !== 'quote') return result;
+        const { revision, title } = result;
+        const proposalId = commandId(stableId('source-quote', learner, materialId, requestId));
+        const receipt = await sendContent(learner, tx, {
+          actor: 'companion', purpose: teaching, type: reviseTextbookCommand, id: proposalId, input: revision,
+        });
+        if (receipt.state !== 'proposed') throw requestError(409, '未能提交待审摘录。');
+        return { kind: 'proposed' as const, title, pageId: revision.id, proposalId };
+      });
     },
     mergeReceipt: async (materialId: string, input: Record<string, unknown>) => {
       const learner = studioLearner;

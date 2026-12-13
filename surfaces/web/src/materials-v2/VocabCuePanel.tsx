@@ -33,7 +33,9 @@ function anchoredVocabulary(text: string, scope: string, tokens: readonly VocabT
       if (tokenEnd > end) break;
       token = tokens[++tokenIndex];
     }
-    return <span key={anchor} id={anchor} data-reading-paragraph tabIndex={-1}>{children}</span>;
+    return <span key={anchor} id={anchor} data-reading-start={offset} data-reading-paragraph tabIndex={-1}>
+      {children}
+    </span>;
   });
 }
 

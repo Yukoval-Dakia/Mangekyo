@@ -47,7 +47,7 @@ function formatBankCitation(payload: CompanionCitationPayload): CompanionCitatio
   return { title: payload.title, text: lines.join('\n'), topic: kindLabel };
 }
 
-function OriginalsOverview({ materials, onNavigate, onRefreshMaterials, vocabCues,
+export function OriginalsOverview({ materials, onNavigate, onRefreshMaterials, vocabCues,
 }: {
   readonly materials: readonly Material[];
   readonly onNavigate: (href: string) => void;
@@ -55,6 +55,9 @@ function OriginalsOverview({ materials, onNavigate, onRefreshMaterials, vocabCue
   readonly vocabCues: Resource<{ cues: Record<string, VocabCueReading> }> | undefined;
 }) {
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [query, setQuery] = useState('');
+  const term = query.trim().toLocaleLowerCase();
+  const matches = term ? materials.filter(item => item.title.toLocaleLowerCase().includes(term)) : materials;
   return (
     <section className="mv2-originals" aria-label="原件与笔记">
       <SurfaceCard as="section" tone="low" pad="comfortable" className="mv2-originals-list" aria-label="已交入原件">
@@ -67,23 +70,29 @@ function OriginalsOverview({ materials, onNavigate, onRefreshMaterials, vocabCue
             刷新
           </Button>
         </div>
-        {materials.length ? (
+        {materials.length > 0 && <label className="mv2-search">
+          <Icon name="search" />
+          <input type="search" aria-label="搜索原件标题" placeholder="搜索原件标题" value={query} onChange={e => setQuery(e.target.value)} />
+        </label>}
+        {matches.length ? (
           <SegmentedList ariaLabel="已交入原件列表">
-            {materials.map(m => {
+            {matches.map(m => {
               const href = materialPath(m.id, m.blockId);
               return (
                 <SegmentedItem key={m.id} className="mv2-original-row">
                   <a href={href} onClick={e => { e.preventDefault(); onNavigate(href); }}>
                     <strong>{m.title || '未命名原件'}</strong>
                     {m.kind === 'voice' && <small>口述</small>}
-                    <span>{m.text ? m.text.slice(0, 80) : '打开查看原件内容与出处。'}</span>
-                    <VocabCueListHint reading={vocabCues?.data?.cues[m.id]} />
+                    <span>已借用 {m.borrowedSliceCount ?? 0} 处 · 上次翻阅 {m.lastOpenedAt
+                      ? <time dateTime={m.lastOpenedAt}>{new Date(m.lastOpenedAt).toLocaleString('zh-CN')}</time>
+                      : '暂无记录'}</span>
+                    {m.text.length < 1200 && <VocabCueListHint reading={vocabCues?.data?.cues[m.id]} />}
                   </a>
                 </SegmentedItem>
               );
             })}
           </SegmentedList>
-        ) : (
+        ) : materials.length ? <p className="field-help">没有匹配的原件，试试其他标题。</p> : (
           <EmptyState
             compact title="还没有交入原件" description="导入 PDF、纸卷照片或一段文字后，这里会直接列出可打开的原件。"
             action={<Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={() => onNavigate('/intake')}>交入材料</Button>}

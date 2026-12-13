@@ -43,6 +43,7 @@
     "./views/reading-preflight": "./views/reading-preflight.ts",
     "./views/reading-position": "./views/reading-position.ts",
     "./views/source-gap-cut": "./views/source-gap-cut.ts",
+    "./views/source-interrogation-view": "./views/source-interrogation-view.ts",
     "./views/source-reconciler": "./views/source-reconciler.ts",
     "./views/study-method-template": "./views/study-method-template.ts",
     "./views/text-material": "./views/text-material.ts",

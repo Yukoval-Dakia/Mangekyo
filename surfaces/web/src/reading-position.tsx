@@ -7,7 +7,8 @@ import './reading-position.css';
 type Position = { paragraphAnchor: string };
 type Bookmark = Position & { updatedAt: string };
 type ReadingAccess = { position: Position | null; canSave: boolean };
-type Resume = { position: Position | null; jump: Position | null; resume: () => void };
+type Jump = Position | { offset: number };
+type Resume = { position: Position | null; jump: Jump | null; resume: () => void; locate: (offset: number) => void };
 const ReadingResume = createContext<Resume | null>(null);
 const paragraphSelector = '[data-reading-paragraph]';
 const dwellMs = 8000;
@@ -32,27 +33,27 @@ export function ReadingText({ text, scope, render, plain }: {
   const blocks = useMemo(() => {
     let start = 1;
     let end = 0;
-    return splitMarkdownBlocks(text).map(block => {
+    return splitMarkdownBlocks(text, true).map(block => {
       const paragraphs = numberParagraphs(block, { start, scope });
       start += paragraphs.length;
       const offset = text.indexOf(block, end);
       const before = text.slice(end, offset);
       end = offset + block.length;
-      return { block, anchor: paragraphs[0]!.anchor, before, end };
+      return { block, offset, anchor: paragraphs[0]!.anchor, before, end };
     });
   }, [text, scope]);
   if (plain) return (
     <div style={{ whiteSpace: 'pre-wrap' }}>
-      {blocks.map(({ before, block, anchor }) => (
+      {blocks.map(({ before, block, anchor, offset }) => (
         <Fragment key={anchor}>
-          {before}<span id={anchor} data-reading-paragraph tabIndex={-1}>{block}</span>
+          {before}<span id={anchor} data-reading-start={offset} data-reading-paragraph tabIndex={-1}>{block}</span>
         </Fragment>
       ))}
       {text.slice(blocks.at(-1)?.end ?? 0)}
     </div>
   );
-  return blocks.map(({ block, anchor }) => (
-    <div key={anchor} id={anchor} data-reading-paragraph tabIndex={-1}>{render(block)}</div>
+  return blocks.map(({ block, anchor, offset }) => (
+    <div key={anchor} id={anchor} data-reading-start={offset} data-reading-paragraph tabIndex={-1}>{render(block)}</div>
   ));
 }
 
@@ -144,9 +145,13 @@ async function savePosition(path: string, bookmark: Bookmark) {
   return response.ok && (await response.json())?.saved === true;
 }
 
-export function MaterialReadingPosition({ sourceId, children }: { sourceId: string; children: ReactNode }) {
+export function MaterialReadingPosition({ sourceId, children, onSaved }: {
+  sourceId: string; children: ReactNode; onSaved?: () => void;
+}) {
+  const savedCallback = useRef(onSaved);
+  useEffect(() => { savedCallback.current = onSaved; }, [onSaved]);
   const [access, setAccess] = useState<ReadingAccess>();
-  const [jump, setJump] = useState<Position | null>(null);
+  const [jump, setJump] = useState<Jump | null>(null);
   const article = useRef<HTMLElement>(null);
   const path = `/materials/${encodeURIComponent(sourceId)}/reading-position`;
 
@@ -171,7 +176,10 @@ export function MaterialReadingPosition({ sourceId, children }: { sourceId: stri
       const bookmark = pending;
       pending = undefined;
       void savePosition(path, bookmark).then(done => {
-        if (done) saved = bookmark.paragraphAnchor;
+        if (done) {
+          saved = bookmark.paragraphAnchor;
+          savedCallback.current?.();
+        }
       }).catch(() => undefined);
     };
     window.addEventListener('pagehide', flush);
@@ -186,7 +194,9 @@ export function MaterialReadingPosition({ sourceId, children }: { sourceId: stri
     const root = article.current;
     if (!jump || !root) return;
     const locate = () => {
-      const node = document.getElementById(jump.paragraphAnchor);
+      const node = 'offset' in jump
+        ? [...root.querySelectorAll<HTMLElement>('[data-reading-start]')].findLast(p => Number(p.dataset.readingStart) <= jump.offset)
+        : document.getElementById(jump.paragraphAnchor);
       if (!node || !root.contains(node) || node.closest('[inert]')) return false;
       node.scrollIntoView?.({ block: 'center' });
       node.focus({ preventScroll: true });
@@ -202,7 +212,7 @@ export function MaterialReadingPosition({ sourceId, children }: { sourceId: stri
   const resume = () => { if (position) setJump({ ...position }); };
   return (
     <article ref={article} className="reading-paper">
-      <ReadingResume.Provider value={{ position, jump, resume }}>{children}</ReadingResume.Provider>
+      <ReadingResume.Provider value={{ position, jump, resume, locate: offset => setJump({ offset }) }}>{children}</ReadingResume.Provider>
     </article>
   );
 }

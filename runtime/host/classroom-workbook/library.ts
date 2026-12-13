@@ -7,8 +7,9 @@ import vocabCue from '@mangekyo/module-learner/facts/vocab-cue';
 import * as vc from '@mangekyo/module-learner/views/vocab-cue';
 import * as vcv from '@mangekyo/module-learner/views/vocab-cue-values';
 import goal from '@mangekyo/module-plan/facts/goal';
+import { sourceReading, sourceShelf } from '../knowledge/source-interrogation.ts';
 import * as hc from '../core/index.ts';
-import { grantsPurpose, manifestValid, openFact, optionalFact, type FactReader } from './shared.ts';
+import { manifestValid, openFact, optionalFact, type FactReader } from './shared.ts';
 
 type Material = { readonly id: string; readonly rev: k.Revision; readonly title: string; readonly text: string };
 type OpenedMaterial = { readonly kind: 'open'; readonly material: Material } | { readonly kind: 'denied' } | { readonly kind: 'missing' };
@@ -208,11 +209,7 @@ export function openLibrary(
     });
   return {
     vocabCue: openVocabCueHost(db, learner, hooks),
-    reading: async (id: string) => {
-      const material = await host.snapshot(tx => hc.readMaterialText(tx, id));
-      if (!material) throw hc.requestError(404, '找不到这份材料。');
-      return material;
-    },
+    reading: (id: string, forCompanion = false) => host.snapshot(tx => sourceReading(tx, id, forCompanion)),
     snapshot: () =>
       host.snapshot(async tx => {
         const read = k.snapshotFactReaders(tx)(storagePurpose, () => true);
@@ -226,17 +223,18 @@ export function openLibrary(
           k.listFactIds(tx, { types: [goal.type], includeRetracted: true, order: 'created_desc', limit: 1 }),
         ]);
         await read.preloadFollowing(materialIds);
+        const shelf = await sourceShelf(tx, materialIds);
         const materials = [];
         for (const id of materialIds) {
           const fact = await readValue(id);
           if (!fact) continue;
-          const learningUse = grantsPurpose(fact.purpose, 'teaching');
-          if (fact.type === materialType) materials.push({ id, learningUse, ...textMaterial(fact.value) });
+          const entry = await shelf(fact);
+          if (fact.type === materialType) materials.push({ id, ...entry, ...textMaterial(fact.value) });
           else {
             const voice = hc.voiceSource(fact);
             if (!voice) continue;
             const { blocks, teaching, ...material } = hc.projectVoiceSource(fact, voice);
-            materials.push({ ...material, learningUse, blockId: blocks[0]?.id });
+            materials.push({ ...material, ...entry, blockId: blocks[0]?.id });
           }
         }
         const current = latestGoal ? await readValue(latestGoal) : null;
