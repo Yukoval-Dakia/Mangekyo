@@ -46,6 +46,7 @@
     "./views/pre-submit-pitfalls": "./views/pre-submit-pitfalls.ts",
     "./views/pre-submit-process": "./views/pre-submit-process.ts",
     "./views/question-selection": "./views/question-selection.ts",
+    "./views/readable-study-folio": "./views/readable-study-folio.ts",
     "./views/record-flow": "./views/record-flow.ts",
     "./views/recurring-error-cluster": "./views/recurring-error-cluster.ts",
     "./views/retention": "./views/retention.ts",

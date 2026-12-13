@@ -14,19 +14,16 @@ import {
 } from '@mangekyo/module-learner/views/model-competition';
 import { playbook, playbookType, playbookValidUntil } from '@mangekyo/module-learner/views/playbook';
 import { learnerPreferenceType, preferenceUnderstanding } from '@mangekyo/module-learner/views/understanding';
-import { purposeAllows, trySync, type FactReader } from '../core/read-support.ts';
+import { allowsFolioSource } from '@mangekyo/module-learner/views/readable-study-folio';
+import { trySync, type FactReader } from '../core/read-support.ts';
 import { matchesRef, openFactWith } from '../knowledge/claim-evidence.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 
-const privatePurpose = /^(?:turn[-_]only|save_only|ephemeral_24h)(?:$|:)/;
-function teachingFacts(read: FactReader, held: ReadonlySet<string>) {
+export function teachingFacts(read: FactReader, held: ReadonlySet<string>) {
   return memoAsync(async (id: FactId) => {
     if (held.has(id)) return;
     const fact = await openFactWith(read, id);
-    if (!fact || !purposeAllows(fact.purpose, 'teaching') || fact.purpose.some(p => privatePurpose.test(p))) return;
-    const preset = optionalRecord(fact.value)?.purposePreset;
-    if (typeof preset === 'string' && privatePurpose.test(preset)) return;
-    return fact;
+    return fact && allowsFolioSource(fact) ? fact : undefined;
   });
 }
 type Open = ReturnType<typeof teachingFacts>;
@@ -94,6 +91,22 @@ async function readWitness(row: ConceptEvidenceRow, open: Open, openAttempt: Ret
   return { work, title, excerpt, feedbackCorrect, highLoad: Boolean(attempt.pacing) || attempt.paper.questions.length >= 4 };
 }
 
+export async function readOwnWordsPin(value: unknown, open: Open) {
+  if (!isOwnWordsClaim(value)) return;
+  const claim = optionalRecord(value);
+  const scope = optionalRecord(claim?.scope);
+  const paperId = optionalRecord(scope?.anchor)?.paperId;
+  if (!scope || typeof claim?.text !== 'string' || !Array.isArray(scope.basis)) return;
+  const basis = trySync(() => witnessList(scope.basis));
+  const paper = typeof paperId === 'string' ? trySync(() => factId(paperId)) : undefined;
+  if (!basis || !paper || !await open(paper)) return;
+  const current = await Promise.all(basis.map(async ref => matchesRef(await open(ref.id), ref)));
+  if (!current.every(Boolean)) return;
+  return {
+    conceptId: scope.object, text: claim.text, ...(typeof claim.savedAt === 'string' ? { recordedAt: claim.savedAt } : {}),
+  };
+}
+
 async function readExtras(tx: ReadTransaction, open: Open, asOf: string) {
   const pins: Array<NonNullable<AnthologyInput['pins']>[number]> = [];
   const playbooks: Array<NonNullable<AnthologyInput['playbooks']>[number]> = [];
@@ -104,16 +117,9 @@ async function readExtras(tx: ReadTransaction, open: Open, asOf: string) {
   for (const row of rows) {
     const fact = await open(row.id);
     if (!fact) continue;
-    if (fact.type === ownWordsClaimType && isOwnWordsClaim(fact.value)) {
-      const claim = optionalRecord(fact.value);
-      const scope = optionalRecord(claim?.scope);
-      const paperId = optionalRecord(scope?.anchor)?.paperId;
-      if (typeof scope?.object !== 'string' || typeof claim?.text !== 'string' || !Array.isArray(scope.basis)) continue;
-      const basis = trySync(() => witnessList(scope.basis));
-      const paper = typeof paperId === 'string' ? trySync(() => factId(paperId)) : undefined;
-      if (!basis || !paper || !await open(paper)) continue;
-      const current = await Promise.all(basis.map(async ref => matchesRef(await open(ref.id), ref)));
-      if (current.every(Boolean)) pins.push({ conceptId: scope.object, text: claim.text });
+    if (fact.type === ownWordsClaimType) {
+      const pin = await readOwnWordsPin(fact.value, open);
+      if (typeof pin?.conceptId === 'string') pins.push({ conceptId: pin.conceptId, text: pin.text });
     } else if (fact.type === playbookType) {
       const pb = trySync(() => playbook(fact.value, { allowStatus: true }));
       if (!pb || pb.status !== 'verified' || pb.polarity !== 'effective' || pb.counterexamples.length) continue;

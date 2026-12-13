@@ -115,3 +115,22 @@
   }
   @media (max-width: 359px) { .me-v2-tabs .m3-connected-item svg { display: none; } }
 }
+
+.me-v2-export-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.me-v2-export-actions button { white-space: normal; height: auto; min-height: 40px; }
+.study-folio-print { display: none; }
+@media print {
+  body:has(> .study-folio-print) > :not(.study-folio-print) { display: none !important; }
+  .study-folio-print {
+    display: block; color: #20201e; font: 12pt/1.85 "Songti SC", "Noto Serif CJK SC", serif;
+    overflow-wrap: anywhere; orphans: 3; widows: 3;
+  }
+  .study-folio-print :is(h1, h2, h3) { break-after: avoid; line-height: 1.4; margin: 1.4em 0 .6em; }
+  .study-folio-print h1 { font-size: 19pt; margin-top: 0; border-bottom: 1pt solid; padding-bottom: .6em; }
+  .study-folio-print h2 { font-size: 15pt; }
+  .study-folio-print h3 { font-size: 13pt; }
+  .study-folio-print :is(blockquote, ol, ul) { break-inside: avoid; margin: .6em 0; padding-inline-start: 1.6em; }
+  .study-folio-print blockquote { border-inline-start: 2pt solid #91968c; padding-inline-start: 1em; }
+  .study-folio-print ol { list-style: decimal; }
+  .study-folio-print ul { list-style: disc; }
+}
