@@ -164,3 +164,34 @@ it('保留上下标数学结构，不把 10-3 与 10⁻³ 或 x2 与 x²/x₂ �
   expect(result.verdict).toBe('pending');
   expect(result.evidence).toEqual([]);
 });
+
+it('支持 ... 与 …… 省略号有序多段引文，同时拒收乱序、编造或超长越界引文', async () => {
+  const answer = '对照组置于黑暗环境，实验组置于光照环境，培养一段时间后测定氧气释放量，预期实验组氧气释放量高于对照组，说明光能促进光合作用。';
+  expect(assessmentQuote(answer, '实验组置于光照环境……预期实验组氧气释放量高于对照组')).toBe(
+    '实验组置于光照环境，培养一段时间后测定氧气释放量，预期实验组氧气释放量高于对照组',
+  );
+  expect(assessmentQuote(answer, '对照组置于黑暗环境...测定氧气释放量...说明光能促进光合作用')).toBe(
+    '对照组置于黑暗环境，实验组置于光照环境，培养一段时间后测定氧气释放量，预期实验组氧气释放量高于对照组，说明光能促进光合作用',
+  );
+  expect(assessmentQuote(answer, '……说明光能促进光合作用……')).toBe('说明光能促进光合作用');
+  expect(assessmentQuote(answer, '预期实验组氧气释放量高于对照组……实验组置于光照环境')).toBeUndefined();
+  expect(assessmentQuote(answer, '实验组置于光照环境……预期对照组高于实验组')).toBeUndefined();
+  expect(assessmentQuote(answer, '……')).toBeUndefined();
+  expect(assessmentQuote('溶液浓度为 10⁻³ mol/L 且满足 x² = 4', '10-3……x2')).toBeUndefined();
+
+  const longAnswer = '实验组置于光照环境，' + '控制温度湿度与二氧化碳浓度保持一致，'.repeat(32) + '预期实验组氧气释放量显著高于对照组。';
+  const longExcerpt = assessmentQuote(longAnswer, '实验组置于光照环境……预期实验组氧气释放量显著高于对照组');
+  expect(longExcerpt).toBe('预期实验组氧气释放量显著高于对照组');
+  expect(longAnswer.includes(longExcerpt!)).toBe(true);
+
+  mockChat(() => JSON.stringify({
+    verdict: 'correct',
+    checks: [{
+      criterion: '实验预期', status: 'correct', reference: '写明光照组高于黑暗组',
+      quote: '实验组置于光照环境……预期实验组氧气释放量高于对照组', earned: 4, possible: 4,
+    }],
+  }));
+  const graded = await assessWithAgent({ question: '写明实验预期', answer, rubric: '总分4分。' }, deps);
+  expect(graded).toMatchObject({ verdict: 'correct', score: { earned: 4, maximum: 4 } });
+  expect(answer.includes(graded.checks![0]!.quote)).toBe(true);
+});

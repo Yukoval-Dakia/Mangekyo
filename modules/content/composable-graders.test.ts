@@ -41,8 +41,8 @@ it('gives literal full credit and escalates equivalent forms or unsupported synt
     expect(grade(value)).toEqual({ state: 'escalate' });
   }
   expect(grade(Array(128).fill('1').join('+'))).toEqual({ state: 'escalate' });
-  expect(grade(Array(129).fill('1').join('+'))).toMatchObject({ state: 'ungradable' });
-  expect(grade(['u', ...Array(128).fill('1')].join('+'))).toMatchObject({ state: 'ungradable' });
+  expect(grade(Array(129).fill('1').join('+'))).toEqual({ state: 'escalate' });
+  expect(grade(['u', ...Array(128).fill('1')].join('+'))).toEqual({ state: 'escalate' });
   const tooManyProbes = criterion(symbolicEquivalenceEvaluator, { expected: '1', probeCount: 17 });
   expect(evaluateSymbolicEquivalence(tooManyProbes, [{ kind: 'text', value: '1' }])).toMatchObject({ state: 'ungradable' });
 });

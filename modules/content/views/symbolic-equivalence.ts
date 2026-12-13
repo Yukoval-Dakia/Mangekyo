@@ -1,4 +1,4 @@
-import { compileAssessmentMathExpr, MathExpressionBudgetExceeded } from '@mangekyo/presentation-runtime/math-expr';
+import { compileAssessmentMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import type { AnswerSlot, AssessmentAnswerValue, AssessmentCriterion } from './assessment.ts';
 import { criterionEvaluator, mathVariable, nonNegative, numericBounds, requireInputKinds } from './composable-grading.ts';
 import { fields, intInRange, record, text } from './parse.ts';
@@ -27,14 +27,7 @@ function readRule(criterion: AssessmentCriterion, slots?: readonly AnswerSlot[])
   return ([answer]: readonly AssessmentAnswerValue[]) => {
     if (answer?.kind !== 'text') throw new Error('符号判定须绑定文字作答。');
     const actual = answer.value.trim();
-    if (actual !== expected) {
-      try {
-        compileAssessmentMathExpr(actual, names);
-      } catch (error) {
-        if (!(error instanceof SyntaxError) || error instanceof MathExpressionBudgetExceeded) throw error;
-      }
-      return { state: 'escalate' as const };
-    }
+    if (actual !== expected) return { state: 'escalate' as const };
     return {
       state: 'scored' as const, proportion: 1,
       ...(formal === undefined ? {} : { formalMatch: actual === formal }),

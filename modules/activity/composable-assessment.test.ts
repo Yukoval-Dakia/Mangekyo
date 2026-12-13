@@ -85,6 +85,13 @@ it('keeps Fast-Pass diagnostics in the saved review signal without creating a sc
   const scored = evaluateBankCriterion(item, expression!, hit);
   expect(scored).toMatchObject({ state: 'scored', earned: 3, grader_audit: { matched: false, earned: 0 } });
   expect(workbookCriterionReview(expression!, scored)).toBeUndefined();
+
+  const longExpr = frozenWorkbookSubmission(release, submissionRef, { q1: Array(129).fill('1').join('+') });
+  const escalated = evaluateBankCriterion(item, expression!, longExpr);
+  expect(escalated).toMatchObject({ state: 'pending', escalation: { reason: 'fast-pass-miss' } });
+  expect(workbookCriterionReview(expression!, escalated)).toEqual({
+    kind: 'fast-pass', escalation: { reason: 'fast-pass-miss' },
+  });
 });
 
 it('excludes formative snapshot points from the evidence projection', () => {
