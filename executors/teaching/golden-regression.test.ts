@@ -1,3 +1,6 @@
+import { deriveDialoguePacingMode } from '../../modules/learner/views/dialogue-pacing.ts';
+import { detectSafetyFallback } from '../../modules/learner/views/autonomy-fading.ts';
+import { composeCompanionDynamicPrompt, selectTeachingSkills } from './teaching-skills.ts';
 import { expect, it } from 'vitest';
 import { goldenPassThreshold, runGoldenRegressions } from './golden-regression.ts';
 import { scoutScenarios } from './test/golden/scout.ts';
@@ -13,3 +16,17 @@ it('runs the 15 Scout and 10 tool golden regressions', async () => {
   for (const rate of [report.passRate, report.triageRate, report.healingRate])
     expect(rate).toBeGreaterThanOrEqual(goldenPassThreshold);
 }, 30_000);
+
+it('连续受挫停追问切换直观锚点', () => {
+  const safetyFallbackReason = detectSafetyFallback({ localHour: 14, consecutiveFailures: 2 });
+  const decision = deriveDialoguePacingMode({ safetyFallbackReason, overriddenByLearner: false });
+  expect(decision.mode).toBe('stop_grilling_anchor');
+  const signals = { dialoguePacing: 'stop_grilling_anchor' as const, coldStartEmpty: true, hasOldMistake: true };
+  expect(selectTeachingSkills(signals).skills.map(skill => skill.id)).toEqual(['master-teacher-craft']);
+  const prompt = composeCompanionDynamicPrompt({ signals });
+  expect(prompt).toContain('停止追问，只给 1 个直观锚点');
+  expect(prompt).not.toMatch(/第四拍|轻钩子|微冲刺/);
+  const sealed = composeCompanionDynamicPrompt({ signals: { ...signals, sealedAssessment: true } });
+  expect(sealed).toContain('封卷评估期');
+  expect(sealed).toContain('绝不泄露答案');
+});

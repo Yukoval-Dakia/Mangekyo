@@ -7,6 +7,13 @@ export const manageOpenQuestionCommand = 'learner.manageOpenQuestion' as const;
 
 const FORBIDDEN_UTILITARIAN_FIELDS = ['score', 'grade', 'mastery', 'dueAt', 'overdue', 'drill', 'quiz', 'retentionScore'] as const;
 const REALITY_LENS_FORBIDDEN_WORDS = ['打卡', '截止', 'DDL', 'ddl', '限时', '必做', '提交作业'] as const;
+const HYPOTHESIS_PATTERNS: readonly RegExp[] = [
+  /如果.{0,24}(?:会怎样|会怎么样|会成立|还会|还成立|怎么办|会发生)/,
+  /(?:要是|假如|假设|设想|假设说).{0,24}(?:呢|会|那)/,
+  /(?:边界|极限|极端|临界|特例|反例).{0,24}(?:吗|呢|怎样|如何|会不会|[?？])/,
+  /(?:会不会|是不是|能不能|可不可能|有没有可能|还(?:会|能)).{0,16}(?:推翻|矛盾|不成立|失败|反例|平衡|成立|守恒|为零|相等)/,
+  /为什么.{0,16}(?:不能|不行|必须是|非.{0,4}不可)/,
+];
 
 export type CuriosityNote = {
   readonly id: string;
@@ -30,6 +37,10 @@ export type RealityObservationLens = {
   readonly hasDeadline: false;
   readonly hasCheckIn: false;
 };
+
+/** Detects a hypothetical or edge-case question at the curiosity boundary. */
+export const isHypothesisBoundaryQuestion = (question: string): boolean =>
+  HYPOTHESIS_PATTERNS.some(pattern => pattern.test(question));
 /** Kernel-boundary defense-in-depth predicate isolating curiosity wilderness facts. */
 export function isCuriosityIsolated(fact: { readonly type?: string; readonly purpose?: readonly string[]; readonly value?: unknown }): boolean {
   if (fact.type === openQuestionType) return true;
@@ -118,5 +129,3 @@ export function formatRealityLens(input: { readonly concept: string; readonly ev
     hasCheckIn: false,
   };
 }
-
-

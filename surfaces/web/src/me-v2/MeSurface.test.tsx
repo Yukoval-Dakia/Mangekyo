@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { createElement, type ReactElement } from 'react';
+import { act, createElement, type ReactElement } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
+import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
 import { MeSurface } from './MeSurface.tsx';
 import { personaSummaryText } from './CompanionPersonaCard.tsx';
 
@@ -24,9 +24,19 @@ function countOccurrences(text: string, needle: string): number {
 }
 
 beforeAll(() => {
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input instanceof Request ? input.url : input);
+    if (url.includes('/api/learner/autonomy-readiness')) {
+      return Response.json({ decision: { readiness: 'guided_fade' } });
+    }
     if (url.includes('/api/me/persona')) {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        const until = new Date(Date.now() + 86_400_000).toISOString();
+        return Response.json({ persona: {
+          addressAs: body.updateAddress ?? '你', ...(body.temporaryFullSupport && { temporaryFullSupportUntil: until }),
+        } });
+      }
       return new Response(
         JSON.stringify({
           persona: { addressAs: '你', tone: 'warm', strictness: 'balanced', hintPacing: 'gradual' },
@@ -70,7 +80,7 @@ describe('MeSurface 三栏信息架构（MAN-80）', () => {
     const view = await mountComponent(meSurface('privacy'));
     const text = view.container.textContent ?? '';
     expect(text).toContain('同伴表达风格');
-    expect(text).toContain('温暖平等');
+    expect(text).toContain('我会少提示一点');
     expect(text).not.toContain('称呼:你|');
     expect(text).not.toContain('|温和');
     expect(text).not.toContain('双模型同上下文试驾');
@@ -81,24 +91,42 @@ describe('MeSurface 三栏信息架构（MAN-80）', () => {
     await view.unmount();
   });
 
-  it('personaSummaryText 用自然中文描述，不含任何管道拼接语法', () => {
-    const summary = personaSummaryText({ addressAs: '小林', tone: 'warm', strictness: 'balanced', hintPacing: 'gradual' });
-    expect(summary).toContain('「小林」');
-    expect(summary).toContain('温暖平等');
-    expect(summary).toContain('阶梯渐进');
-    expect(summary).not.toContain('|');
+  it('只显示一个可选称呼，不暴露旧风格选项和提示词', async () => {
+    const view = await mountComponent(meSurface('privacy'));
+    const card = view.container.querySelector('[aria-labelledby="persona-card-title"]')!;
+    expect(card.querySelectorAll('select, form')).toHaveLength(0);
+    expect(card.querySelectorAll('input')).toHaveLength(1);
+    expect(personaSummaryText('solo_ready')).toContain('自己核对');
+    await setInputValue(card.querySelector('input')!, '小林');
+    const save = [...card.querySelectorAll('button')].find(b => b.textContent?.includes('保存称呼'))!;
+    await clickElement(save);
+    expect(card.querySelector('input')!.value).toBe('小林');
+    expect(save.disabled).toBe(true);
+    await view.unmount();
   });
 
-  it('支持零表单即时切换「需要完整帮助 / 恢复自动放手」', async () => {
-    window.localStorage.removeItem('mangekyo.autonomyOverride');
+  it('服务端临时支持可撤销，24 小时回弹，不写本地覆盖键', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     const view = await mountComponent(meSurface('privacy'));
-    const btn = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('需要完整帮助'));
-    expect(btn).toBeTruthy();
-    await clickElement(btn!);
-    expect(view.container.textContent).toContain('恢复自动放手');
-    expect(window.localStorage.getItem('mangekyo.autonomyOverride')).toBe('full_support');
-    await view.unmount();
-    window.localStorage.removeItem('mangekyo.autonomyOverride');
+    try {
+      const buttons = [...view.container.querySelectorAll('button')];
+      const toggle = buttons.find(b => b.textContent?.includes('今天累了，多托我一点'))!;
+      const reset = buttons.find(b => b.textContent?.includes('不对？恢复自然基线'))!;
+      await clickElement(toggle);
+      expect(toggle.getAttribute('aria-pressed')).toBe('true');
+      await clickElement(reset);
+      expect(toggle.getAttribute('aria-pressed')).toBe('false');
+      await clickElement(toggle);
+      await act(async () => { await vi.advanceTimersByTimeAsync(86_399_999); });
+      expect(toggle.getAttribute('aria-pressed')).toBe('true');
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(toggle.getAttribute('aria-pressed')).toBe('false');
+      expect(view.container.textContent).toContain('我会少提示一点');
+      expect(window.localStorage.getItem('mangekyo.autonomyOverride')).toBeNull();
+    } finally {
+      await view.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('后台整理 Disclosure 可交互展开，含保留期与频率控制', async () => {

@@ -23,6 +23,7 @@
     "./slots/reconciliation": "./slots/reconciliation.ts",
     "./views/authoring-basis": "./views/authoring-basis.ts",
     "./views/autonomy-fading": "./views/autonomy-fading.ts",
+    "./views/dialogue-pacing": "./views/dialogue-pacing.ts",
     "./views/cognition": "./views/cognition.ts",
     "./views/cognitive-rebuttal-values": "./views/cognitive-rebuttal-values.ts",
     "./views/correction-check": "./views/correction-check.ts",

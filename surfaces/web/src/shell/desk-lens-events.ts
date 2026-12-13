@@ -25,7 +25,7 @@ export const PEN_SCRATCH_STATE_EVENT = 'mangekyo:pen-scratch-state';
 const openDeskLensEvent = defineWindowEvent<OpenDeskLensDetail>(OPEN_DESK_LENS_EVENT);
 const updateSpoilerShieldEvent = defineWindowEvent<SpoilerShieldState>(UPDATE_SPOILER_SHIELD_EVENT);
 const openPenScratchEvent = defineWindowEvent<{ open?: boolean | undefined }>(OPEN_PEN_SCRATCH_EVENT);
-const penScratchStateEvent = defineWindowEvent<{ open: boolean }>(PEN_SCRATCH_STATE_EVENT);
+const penScratchStateEvent = defineWindowEvent<{ open: boolean; writing: boolean }>(PEN_SCRATCH_STATE_EVENT);
 function createPendingSlot<T>() {
   let value: T | null = null;
   return {
@@ -62,5 +62,5 @@ export const setDeskLensSpoilerShield = (state: SpoilerShieldState) =>
   updateSpoilerShieldEvent.dispatch(state);
 export const togglePenScratchLayer = (open?: boolean) =>
   openPenScratchEvent.dispatch({ ...(open === undefined ? {} : { open }) });
-export const notifyPenScratchState = (open: boolean) =>
-  penScratchStateEvent.dispatch({ open });
+export const notifyPenScratchState = (open: boolean, writing = false) =>
+  penScratchStateEvent.dispatch({ open, writing });

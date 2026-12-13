@@ -1,5 +1,8 @@
 import { commandId, factId, type Db } from '@mangekyo/kernel/host-api';
-import { companionPersonaType, formatPersonaPrompt, normalizeCompanionPersona, parseCompanionPersona, savePersonaCommand } from '@mangekyo/module-companion/views/persona';
+import {
+  companionPersonaType, effectiveCompanionPersona, formatPersonaPrompt, isTemporaryFullSupportActive,
+  normalizeCompanionPersona, parseCompanionPersona, savePersonaCommand, withTemporaryFullSupport,
+} from '@mangekyo/module-companion/views/persona';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointRequestId, RequestError, sendJson, type RoutePack } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
@@ -50,15 +53,35 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     const readPersona = () => studioHost(db).snapshot(async tx => {
       const fact = await openClaimFact(tx, personaId, 'storage');
       const row = fact?.type === companionPersonaType ? fact : undefined;
-      const persona = normalizeCompanionPersona(row?.value);
-      return { persona, revision: row?.ref.rev ?? 0, promptPreview: formatPersonaPrompt(persona), redlineNote: '仅调表达，不改防剧透与安全红线。' };
+      const raw = normalizeCompanionPersona(row?.value);
+      const persona = effectiveCompanionPersona(raw, new Date().toISOString());
+      return {
+        persona, revision: row?.ref.rev ?? 0, promptPreview: formatPersonaPrompt(persona),
+        redlineNote: '仅调表达，不改防剧透与安全红线。',
+        temporaryFullSupportActive: isTemporaryFullSupportActive(persona, new Date().toISOString()),
+      };
     });
     get('/api/me/persona', readPersona);
     put('/api/me/persona', async input => {
       let data: ReturnType<typeof parseCompanionPersona>;
-      try { data = parseCompanionPersona(input.persona ?? input); }
-      catch (err) { throw new RequestError(400, err instanceof Error ? err.message : '同伴人格格式无效。'); }
       const current = await readPersona();
+      try {
+        if (typeof input.updateAddress === 'string') {
+          data = parseCompanionPersona({ ...current.persona, addressAs: input.updateAddress });
+        } else if (input.restoreBaseline === true) {
+          data = parseCompanionPersona({ addressAs: current.persona.addressAs });
+        } else if (typeof input.temporaryFullSupport === 'boolean') {
+          data = withTemporaryFullSupport(current.persona, input.temporaryFullSupport, new Date().toISOString());
+        } else {
+          const parsed = parseCompanionPersona(input.persona ?? input);
+          const until = current.persona.temporaryFullSupportUntil;
+          if (parsed.temporaryFullSupportUntil && Date.parse(parsed.temporaryFullSupportUntil) > Date.now()) {
+            throw new Error('请使用临时支持开关。');
+          }
+          data = until && !parsed.temporaryFullSupportUntil ? { ...parsed, temporaryFullSupportUntil: until } : parsed;
+        }
+      }
+      catch (err) { throw new RequestError(400, err instanceof Error ? err.message : '同伴人格格式无效。'); }
       const handle = studioHost(db).boundHandler([await studioModule('companion')], createStudioCommandHooks());
       await handle({
         purpose: 'storage', type: savePersonaCommand,
@@ -71,14 +94,15 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     get('/api/cases', () => ({ cases }));
     get('/api/conversations', () => recentConversations(db));
     const turnTail = (i: Record<string, unknown>) =>
-      [endpointRequestId(i), i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding, i.scratchDraft] as const;
+      [endpointRequestId(i), i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding, i.scratchDraft, i.pacing] as const;
     post('/api/sessions', async i => {
       const selected = caseId(i.caseId), req = endpointRequestId(i);
       const intent = selected === 'companion' && requestedOriginalAnswer(i.question);
       if (intent && i.scratchDraft) throw new RequestError(409, '请先保留草稿，再打开原卷更正原答。');
       if (intent) return i.currentObject ? correctionUnavailable() : previewOriginalAnswer(db, req, intent, i.attachment);
       return studio.start(
-        selected, req, i.question, i.attachment, i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding, i.scratchDraft,
+        selected, req, i.question, i.attachment, i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding,
+        i.scratchDraft, i.pacing,
       );
     }, 202);
     raw('GET', '/api/sessions/:ulid/events', (_req, res, [id], url) =>

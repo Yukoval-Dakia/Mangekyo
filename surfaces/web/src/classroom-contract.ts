@@ -1,3 +1,4 @@
+import type { PacingWire } from './shell/dialogue-pacing';
 import { api, ApiError, remember, remembered, requestId } from './api';
 import type { MasterFirst30sWire } from './workbook-v2/MasterCraftPanel.tsx';
 
@@ -106,9 +107,9 @@ export const patchClassroomHandout = (id: string, expectedRev: number, operation
     method: 'POST', body: { requestId: requestId(), expectedRev, operations },
   });
 
-export const chatClassroom = (id: string, message: string, blockId?: string) =>
+export const chatClassroom = (id: string, message: string, blockId?: string, pacing?: PacingWire) =>
   api<{ classroom: Classroom; turnId: string }>(`${roomApi(id)}/chat`, {
-    method: 'POST', body: { requestId: requestId(), message, ...(blockId ? { blockId } : {}) },
+    method: 'POST', body: { requestId: requestId(), message, ...(pacing && { pacing }), ...(blockId ? { blockId } : {}) },
   });
 
 export const prepClassroom = (input: { topic: string; minutes?: number }) =>

@@ -123,8 +123,12 @@ export function PenScratchLayer({ route, open: controlledOpen, initialOpen = fal
   useEffect(() => {
     if (open && !ptr.current.penAuto) patchDraw({ manualDraw: true });
     if (!open) ptr.current.penAuto = false;
-    notifyPenScratchState(eligible && open);
-  }, [eligible, open, patchDraw]);
+  }, [open, patchDraw]);
+  const writing = Boolean(draw.activeStroke);
+  useEffect(() => {
+    notifyPenScratchState(eligible && open, eligible && open && writing);
+  }, [eligible, open, writing]);
+  useEffect(() => () => { notifyPenScratchState(false); }, []);
   const routePath = route.split(/[?#]/)[0] ?? route, prevRouteRef = useRef(routePath);
   useEffect(() => {
     if (prevRouteRef.current === routePath) return;
