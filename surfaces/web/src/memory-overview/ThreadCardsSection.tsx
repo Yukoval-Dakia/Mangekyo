@@ -316,14 +316,15 @@ export function ThreadCardsSection({
   const fireByPrereq = new Map((fireEdges ?? []).map(e => [e.prereqConceptId, e.badgeLabel]));
   const weakRefsById = new Map((weaknessSummary?.priorityConcepts ?? []).map(c => [c.conceptId, c.evidenceRefs]));
   const knownIds = new Set(threads.filter(t => t.status !== 'unknown').map(t => t.conceptId));
-  const priorThreads: NetworkThread[] = (conceptProfiles ?? [])
-    .filter(p => p.beliefState === 'prior_belief' && !knownIds.has(p.conceptId))
+  const additionalThreads: NetworkThread[] = (conceptProfiles ?? [])
+    .filter(p => !knownIds.has(p.conceptId) && (p.beliefState === 'prior_belief' || p.fireBadge || fireByPrereq.has(p.conceptId)))
     .map(p => ({
       conceptId: p.conceptId, title: p.title, status: 'unknown',
-      statusText: '由关联题与先修关系推估，尚未经本题独立实测。',
+      statusText: p.beliefState === 'prior_belief'
+        ? '由关联题与先修关系推估，尚未经本题独立实测。' : '已有高阶题的独立作答线索。',
       attempts: [], misconceptions: [], neighbors: [], evidenceHrefs: [],
     }));
-  const visible = [...threads.filter(t => t.status !== 'unknown'), ...priorThreads];
+  const visible = [...threads.filter(t => t.status !== 'unknown'), ...additionalThreads];
 
   return (
     <section className="mn-threads" aria-labelledby="mn-threads-title">
@@ -353,7 +354,7 @@ export function ThreadCardsSection({
             if (!group.length) return null;
             return (
               <li key={status}>
-                <h3>{status === 'unknown' ? '由相关题推估' : STATUS_LABEL[status]}</h3>
+                <h3>{status === 'unknown' ? '关联线索' : STATUS_LABEL[status]}</h3>
                 <ul>
                   {group.map(thread => (
                     <li key={thread.conceptId}>

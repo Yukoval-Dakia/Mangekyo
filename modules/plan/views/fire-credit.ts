@@ -7,7 +7,8 @@ export type VerifiedPrereqEdge = {
   readonly kind: FirePropagatingEdgeKind | 'shares_motif' | (string & {}); readonly verified: boolean; readonly weight?: number;
 };
 export type SynthesisStepEvidence = {
-  readonly submissionId: string; readonly conceptId: string; readonly conceptLabel?: string;
+  readonly submissionId: string; readonly submissionRev: number;
+  readonly conceptId: string; readonly conceptLabel?: string;
   readonly outcome: 'correct' | 'partial' | 'incorrect' | 'unknown';
   readonly helpLevel: 'independent' | 'hinted' | 'solution_seen' | 'unknown';
   readonly stepIds: readonly string[]; readonly totalSteps?: number; readonly scoreNorm?: number;
@@ -20,7 +21,8 @@ export type FireCreditInput = {
   readonly creditDecay?: number; readonly deductionThreshold?: number; readonly maxCreditPerPrereq?: number;
 };
 export type FireCreditSource = {
-  readonly submissionId: string; readonly edgeId: string; readonly edgeKind?: FirePropagatingEdgeKind;
+  readonly submissionId: string; readonly submissionRev: number;
+  readonly edgeId: string; readonly edgeKind?: FirePropagatingEdgeKind;
   readonly advancedConceptId: string; readonly advancedLabel: string; readonly stepIds: readonly string[]; readonly appliedCredit: number;
 };
 export type FireFreshnessEdgeProjection = {
@@ -33,7 +35,8 @@ export type FirePrereqCredit = {
   readonly beliefEffect: 'implicit_fire'; readonly promotesToObserved: false; readonly sources: readonly FireCreditSource[]; readonly rationale: string;
 };
 export type FireUpwardFailureNotice = {
-  readonly prereqConceptId: string; readonly higherConceptId: string; readonly submissionId: string; readonly edgeId: string; readonly rationale: string;
+  readonly prereqConceptId: string; readonly higherConceptId: string; readonly edgeId: string;
+  readonly submissionId: string; readonly submissionRev: number; readonly rationale: string;
 };
 export type FireCreditSummary = {
   readonly savedReviewCount: number; readonly headline: string; readonly credits: readonly FirePrereqCredit[]; readonly skippedEvidenceIds: readonly string[];
@@ -91,7 +94,8 @@ export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
       blockedSet.add(ev.conceptId);
       for (const { edgeId, higherId } of byPrereq.get(ev.conceptId) ?? []) {
         upwardFailureNotices.push({
-          prereqConceptId: ev.conceptId, higherConceptId: higherId, submissionId: ev.submissionId, edgeId,
+          prereqConceptId: ev.conceptId, higherConceptId: higherId, edgeId,
+          submissionId: ev.submissionId, submissionRev: ev.submissionRev,
           rationale: `底层先修「${labelOf(ev.conceptId, ev.conceptLabel)}」独立失误，已上行穿透提高高阶节点「${labelOf(higherId)}」不确定度并阻断向下核销。`,
         });
       }
@@ -116,7 +120,7 @@ export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
       if (applied <= 0) continue;
       bucket.total = roundTo(Math.min(maxCredit, bucket.total + applied), 4);
       bucket.sources.push({
-        submissionId: ev.submissionId, edgeId, edgeKind: kind,
+        submissionId: ev.submissionId, submissionRev: ev.submissionRev, edgeId, edgeKind: kind,
         advancedConceptId: ev.conceptId, advancedLabel: labelOf(ev.conceptId, ev.conceptLabel), stepIds: steps, appliedCredit: applied,
       });
       buckets.set(prereqId, bucket);

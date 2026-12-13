@@ -111,6 +111,7 @@ export function resolveCompressionOutcome(input: CompressionInputs & {
   readonly outcome: 'correct' | 'partial' | 'incorrect';
   readonly helpLevel: 'independent' | 'hinted' | 'solution_seen';
   readonly submissionId: string;
+  readonly submissionRev: number;
   readonly stepIds?: readonly string[];
 }): CompressionOutcomeResolution {
   const { motifConceptId, coveredPrereqIds } = input.selection;
@@ -127,7 +128,8 @@ export function resolveCompressionOutcome(input: CompressionInputs & {
         edges,
         conceptLabels: Object.fromEntries(input.nodes.map(node => [node.conceptId, node.title])),
         evidence: [{
-          submissionId: input.submissionId, conceptId: motifConceptId, outcome: input.outcome,
+          submissionId: input.submissionId, submissionRev: input.submissionRev, conceptId: motifConceptId,
+          outcome: input.outcome,
           helpLevel: input.helpLevel, stepIds: input.stepIds,
         }],
       },

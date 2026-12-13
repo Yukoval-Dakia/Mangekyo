@@ -410,7 +410,7 @@ export function openTransparency(
         }));
         const conceptLabels = Object.fromEntries(dimmedNodes.map(n => [n.id, n.title]));
         const fireEvidence: SynthesisStepEvidence[] = attempts.map(a => ({
-          submissionId: a.submission.id, conceptId: a.conceptId,
+          submissionId: a.submission.id, submissionRev: a.submission.rev, conceptId: a.conceptId,
           ...(conceptLabels[a.conceptId] ? { conceptLabel: conceptLabels[a.conceptId] } : {}),
           outcome: a.outcome, stepIds: [a.itemId ?? a.questionId],
           ...(a.scoreNorm !== undefined ? { scoreNorm: a.scoreNorm } : {}),

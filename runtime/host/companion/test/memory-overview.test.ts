@@ -3,8 +3,13 @@ import {
   FactNotFoundError, factId, learnerId,
   type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
+import * as fireCredit from '@mangekyo/module-plan/views/fire-credit';
+import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { claimUndoToken, stableId } from '../../core/identity.ts';
 import { queryCurrentMemoryClaims, readActiveMisconceptionConceptIds, readMemoryOverview } from '../../research/memory-overview.ts';
+import { openTransparency } from '../../research/transparency.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { seedDerivationSlot } from './fixtures/studio-pg.ts';
 
 type SeedFact = {
   readonly id: FactId;
@@ -114,7 +119,7 @@ function createFakeOverviewDb(input: {
 }
 
 describe('readMemoryOverview glass-box pass-through', () => {
-  it('projects authorized forecasts, FIRe priors, exam decay and independent mastery evidence', async () => {
+  it('MAN-249 serves FIRe hints and engine priors with revisioned evidence', async () => {
     const cHigh = factId(stableId('mo', 'c-high'));
     const cPrereq = factId(stableId('mo', 'c-prereq'));
     const cGraphPrior = factId(stableId('mo', 'c-graph-prior'));
@@ -129,12 +134,18 @@ describe('readMemoryOverview glass-box pass-through', () => {
     const asOf = '2026-11-20T08:00:00.000Z';
 
     const use = (id: FactId) => ({ id, rev: 1, accessEpoch: '0' });
+    const prereq = {
+      kind: 'prereq_of', scope: 'calculus',
+      from: { kind: 'concept', sourceUse: use(cPrereq) },
+      to: { kind: 'concept', sourceUse: use(cHigh) },
+      sourceUses: [use(cPrereq), use(cHigh)],
+    };
     const facts: SeedFact[] = [
-      { id: cHigh, type: 'content.asset', data: { kind: 'concept', canonicalName: '链式求导', aliases: [], merged_into: null } },
-      { id: cPrereq, type: 'content.asset', data: { kind: 'concept', canonicalName: '复合函数拆解', aliases: [], merged_into: null } },
-      { id: cGraphPrior, type: 'content.asset', data: { kind: 'concept', canonicalName: '隐函数求导', aliases: [], merged_into: null } },
-      { id: cUnknown, type: 'content.asset', data: { kind: 'concept', canonicalName: '曲率半径', aliases: [], merged_into: null } },
-      { id: proof, type: 'content.knowledgeEdgeEvidence', data: { method: 'trusted_source' } },
+      { id: cHigh, type: 'content.asset', data: { kind: 'concept', title: '链式求导', blocks: [], aliases: [], merged_into: null } },
+      { id: cPrereq, type: 'content.asset', data: { kind: 'concept', title: '复合函数拆解', blocks: [], aliases: [], merged_into: null } },
+      { id: cGraphPrior, type: 'content.asset', data: { kind: 'concept', title: '隐函数求导', blocks: [], aliases: [] } },
+      { id: cUnknown, type: 'content.asset', data: { kind: 'concept', title: '曲率半径', blocks: [], aliases: [], merged_into: null } },
+      { id: proof, type: 'content.knowledgeEdgeEvidence', data: { method: 'trusted_source', edge: prereq } },
       {
         id: factId(stableId('mo', 'e-target')),
         type: 'content.knowledgeEdge',
@@ -148,13 +159,7 @@ describe('readMemoryOverview glass-box pass-through', () => {
       {
         id: factId(stableId('mo', 'e-prereq')),
         type: 'content.knowledgeEdge',
-        data: {
-          kind: 'prereq_of', scope: 'calculus',
-          from: { kind: 'concept', sourceUse: use(cPrereq) },
-          to: { kind: 'concept', sourceUse: use(cHigh) },
-          sourceUses: [use(cPrereq), use(cHigh)],
-          verification: use(proof),
-        },
+        data: { ...prereq, verification: use(proof) },
       },
       {
         id: examRule,
@@ -183,6 +188,7 @@ describe('readMemoryOverview glass-box pass-through', () => {
       {
         id: attNew,
         type: 'activity.workbookAttempt',
+        rev: 3,
         data: {
           paperId: paperNew, requestId: 'req-new-1', submittedAt: '2026-11-18T09:00:00.000Z', gradingVersion: 'workbook-v1',
           paper: {
@@ -204,7 +210,7 @@ describe('readMemoryOverview glass-box pass-through', () => {
     const learner = learnerId(stableId('test-learner', 'overview'));
     const mkManifest = (id: FactId) => ({
       version: 1, learner, purpose: 'teaching', gatherTick: '20',
-      inputs: [{ kind: 'fact', id, rev: 1, accessEpoch: '0', mode: 'following' }],
+      inputs: [{ kind: 'fact', id, rev: facts.find(f => f.id === id)?.rev ?? 1, accessEpoch: '0', mode: 'following' }],
     });
     const derivations: SeedDerivation[] = [
       {
@@ -278,7 +284,7 @@ describe('readMemoryOverview glass-box pass-through', () => {
 
     expect(result.beliefState).toEqual({
       [cHigh]: 'observed',
-      [cPrereq]: 'prior_belief',
+      [cPrereq]: 'unknown',
       [cGraphPrior]: 'prior_belief',
       [cUnknown]: 'unknown',
     });
@@ -290,9 +296,10 @@ describe('readMemoryOverview glass-box pass-through', () => {
     expect(highProfile).toMatchObject({
       beliefState: 'observed', stabilityDays: 18.5, retrievability: 0.86, fitStatus: 'prior_locked',
       crossingAt: '2026-11-28T08:00:00.000Z', examWillCrossBeforeTarget: true,
+      evidenceRefs: expect.arrayContaining([{ id: attNew, rev: 3, href: `/papers/${paperNew}` }]),
     });
     expect(prereqProfile).toMatchObject({
-      beliefState: 'prior_belief', priorBelief: { priorReason: 'fire' }, stabilityDays: null,
+      beliefState: 'unknown', priorBelief: null, stabilityDays: null,
       retrievability: null, examProjectedRetrievability: null, examWillCrossBeforeTarget: null,
     });
     expect(prereqProfile?.fireBadge).toContain('FIRe');
@@ -315,6 +322,67 @@ describe('readMemoryOverview glass-box pass-through', () => {
         present: { independentStepExcerpt: '求 cos(3x^2) 的导数', href: `/papers/${paperNew}` },
       });
     }
+
+    await withLearnerDatabase(learner, async db => {
+      await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+        for (const { id, type, rev = 1, data } of facts) {
+          const scope = { learner_id: learner, purpose: ['storage', 'teaching'], sticky: false };
+          await tx.insert('facts', { ...scope, id, type, current_rev: rev, created_tick: tick, changed_tick: tick });
+          for (let revision = 1; revision <= rev; revision++) {
+            await tx.insert('fact_revs', {
+              ...scope, fact_id: id, rev: revision, kind: 'value', author: 'learner', command_id: id,
+              tick, data: JSON.stringify(data),
+            });
+          }
+        }
+      }));
+
+      const transparency = openTransparency(db, undefined, learner);
+      const { origin, close } = await startStudioHttp(db, { transparency });
+      const computeCredit = vi.spyOn(fireCredit, 'computeFireCredit');
+      try {
+        const api = studioJsonApi<Awaited<ReturnType<typeof transparency.memoryOverview>>>(origin, { strict: true });
+        const profile = async () => {
+          const response = await api('GET', '/api/memory/overview');
+          expect(response.status, JSON.stringify(response.body)).toBe(200);
+          return response.body.conceptProfiles.find(p => p.conceptId === cPrereq);
+        };
+        expect(await profile()).toMatchObject({
+          beliefState: 'unknown', priorBelief: null, fireBadge: expect.stringContaining('FIRe'),
+        });
+        expect(computeCredit).toHaveBeenCalledWith(expect.objectContaining({
+          evidence: expect.arrayContaining([expect.objectContaining({ submissionId: attNew, submissionRev: 3 })]),
+        }));
+
+        const priorBelief = {
+          priorReason: 'fire', probability: 0.32, interval: [0.2, 0.47], basisRefs: [{ id: attNew, rev: 3 }],
+        };
+        await db.tx({ learner }, tx => tx.withLearnerWrite(tick => seedDerivationSlot(tx, tick, {
+          id: stableId('mo', 'fc-fire'), slotType: 'predict.forecast', slotKey: stableId('mo', 'k-fire'),
+          deriver: 'learner/retention-forecast@1', manifest: { ...mkManifest(attNew), gatherTick: tick },
+          value: {
+            kind: 'value',
+            value: {
+              method: { id: 'cognition', version: '6.1' },
+              estimate: { kind: 'unknown', reason: 'prior-belief-only:fire', priorBelief },
+              input: {
+                target: {
+                  activity: 'frozen-workbook-item', paper: { id: paperNew, rev: 1 }, itemId: 'i1', condition: 'same-item',
+                  gradingVersion: 'workbook-v1', dimensions: { kcId: cPrereq },
+                },
+                window: { requestedAt: asOf, through: '2026-11-25T09:05:00.000Z' }, observedThrough: tick, observations: [],
+              },
+            },
+          },
+        })));
+        const fromEngine = await profile();
+        expect(fromEngine?.beliefState).toBe('prior_belief');
+        expect(fromEngine?.priorBelief).toEqual(priorBelief);
+      } finally {
+        computeCredit.mockRestore();
+        await close();
+      }
+    }, { postgres: false });
   });
 
   it('drops revoked concepts and unauthorized forecast derivations cleanly', async () => {

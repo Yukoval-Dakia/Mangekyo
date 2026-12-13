@@ -91,7 +91,8 @@ describe('FIRe 母题作答决议 resolveCompressionOutcome', () => {
   };
   it('独立答对产出可直接喂给 computeFireCredit 的信用输入，且只刷新 prior_belief 绝不伪造 observed', () => {
     const resolution = resolveCompressionOutcome({
-      selection, edges, nodes, outcome: 'correct', helpLevel: 'independent', submissionId: 'sub-1', stepIds: ['step-a'],
+      selection, edges, nodes, outcome: 'correct', helpLevel: 'independent',
+      submissionId: 'sub-1', submissionRev: 3, stepIds: ['step-a'],
     });
     expect(resolution).toMatchObject({ kind: 'credit', beliefState: 'prior_belief' });
     if (resolution.kind !== 'credit') return;
@@ -100,18 +101,19 @@ describe('FIRe 母题作答决议 resolveCompressionOutcome', () => {
     for (const credit of summary.credits) {
       expect(credit.beliefEffect).toBe('implicit_fire');
       expect(credit.promotesToObserved).toBe(false);
+      expect(credit.sources).toMatchObject([{ submissionId: 'sub-1', submissionRev: 3 }]);
     }
     expect(JSON.stringify(summary)).not.toContain('"observed"');
   });
   it('受助答对不进入信用通路（helped 不算独立掌握）', () => {
     const resolution = resolveCompressionOutcome({
-      selection, edges, nodes, outcome: 'correct', helpLevel: 'hinted', submissionId: 'sub-2',
+      selection, edges, nodes, outcome: 'correct', helpLevel: 'hinted', submissionId: 'sub-2', submissionRev: 1,
     });
     expect(resolution.kind).toBe('fallback');
   });
   it('答错温和拆回最薄弱先修点，零惩罚', () => {
     const resolution = resolveCompressionOutcome({
-      selection, edges, nodes, outcome: 'incorrect', helpLevel: 'independent', submissionId: 'sub-3',
+      selection, edges, nodes, outcome: 'incorrect', helpLevel: 'independent', submissionId: 'sub-3', submissionRev: 1,
     });
     expect(resolution.kind).toBe('fallback');
     if (resolution.kind !== 'fallback') return;
@@ -129,7 +131,8 @@ describe('FIRe 压缩平静回执 projectCompressionReceipt', () => {
       leverageScore: 3.6, badgeLabel: '省力清盘 · 1 题带过 4 个旧点', minMinutes: 3,
     };
     const resolution = resolveCompressionOutcome({
-      selection, edges, nodes, outcome: 'correct', helpLevel: 'independent', submissionId: 'sub-1', stepIds: ['step-a'],
+      selection, edges, nodes, outcome: 'correct', helpLevel: 'independent',
+      submissionId: 'sub-1', submissionRev: 1, stepIds: ['step-a'],
     });
     if (resolution.kind !== 'credit') throw new Error('unreachable');
     const summary = computeFireCredit(resolution.fireInput);
@@ -159,7 +162,7 @@ it('MAN-124 同一先修点去重，未知且无到期依据或未授权的节�
 it('MAN-124 信用不足一次抵扣时不宣称已稳住', () => {
   const summary = computeFireCredit({
     edges: [{ ...edges[0]!, weight: 0.4 }],
-    evidence: [{ conceptId: 'adv', submissionId: 's', outcome: 'correct', helpLevel: 'independent', stepIds: ['a'] }],
+    evidence: [{ conceptId: 'adv', submissionId: 's', submissionRev: 1, outcome: 'correct', helpLevel: 'independent', stepIds: ['a'] }],
   });
   expect(summary.credits).toHaveLength(1);
   expect(projectCompressionReceipt(summary)).toBeNull();
