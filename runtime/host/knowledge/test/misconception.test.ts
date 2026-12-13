@@ -9,6 +9,7 @@ import { mutateFactAccess, seedStudioFact } from '../../companion/test/fixtures/
 import { createLearnerContextAssembler, loadAuthoringBasis } from '../learner-context.ts';
 import { examMisconceptions } from '../organizer.ts';
 import { readMisconceptions } from '../misconceptions.ts';
+import { readRecallPreview } from '../recall-preview.ts';
 import { readElasticSediments } from '../textbook-sediments.ts';
 
 const id = (key: string) => factId(stableId('MAN-303', key));
@@ -116,4 +117,55 @@ it('MAN-303 同一错因合并授权证据，出题、活教材、考前口袋�
     expect(await consumers()).toEqual(Array(4).fill(undefined));
     await mutateFactAccess(db, attempt, { purpose, bumpEpoch: true });
     expect((await read()).items).toEqual([]);
+  }, { postgres: Boolean(testDatabaseUrl) }));
+
+it('MAN-303 暂不带入收起聚合后的整条错因，且回忆预览精确定位多错题作答中的对应题位', { timeout: 30000 }, () =>
+  withLearnerDatabase(studioLearner, async db => {
+    const host = studioHost(db);
+    const send = host.boundHandler([await studioModule('activity'), await studioModule('learner')], createStudioCommandHooks());
+    const c1 = id('c1'), c2 = id('c2'), pMulti = id('paper-multi'), att1 = id('att-1'), att2 = id('att-2');
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, c1, 'content.asset', {
+        kind: 'concept', title: '牛顿第一定律', canonicalName: '牛顿第一定律', aliases: [], merged_into: null,
+      }, purpose);
+      await seedStudioFact(tx, tick, c2, 'content.asset', {
+        kind: 'concept', title: '欧姆定律', canonicalName: '欧姆定律', aliases: [], merged_into: null,
+      }, purpose);
+    }));
+    await send({
+      type: 'activity.saveWorkbookPaper', purpose: 'storage', requestId: 'man303-multi-paper',
+      input: { id: pMulti, data: {
+        title: '综合练习', savedAt: now,
+        questions: [
+          { id: 'q1', kind: 'exact', prompt: '第一题惯性判断', answers: ['是'], explanation: '惯性看质量', conceptIds: [c1] },
+          { id: 'q2', kind: 'exact', prompt: '第二题欧姆计算', answers: ['2'], explanation: '电压除以电阻', conceptIds: [c2] },
+        ],
+      } },
+    });
+    const grant = (fid: string) => send({
+      type: 'activity.setWorkspaceTeaching', purpose: 'storage', requestId: 'grant-' + fid, input: { id: fid, expectedRev: 1, enabled: true },
+    });
+    await grant(pMulti);
+    await send({
+      type: 'activity.submitWorkbookAttempt', purpose: 'storage', requestId: 'man303-multi-att1',
+      input: { id: att1, data: { paperId: pMulti, requestId: 'man303-multi-a1', submittedAt: now, answers: { q1: '否', q2: '9' } } },
+    });
+    await grant(att1);
+    await send({
+      type: 'activity.submitWorkbookAttempt', purpose: 'storage', requestId: 'man303-multi-att2',
+      input: { id: att2, data: { paperId: pMulti, requestId: 'man303-multi-a2', submittedAt: now, answers: { q1: '否', q2: '2' } } },
+    });
+    await grant(att2);
+    const items = (await host.snapshot(tx => readMisconceptions(tx, () => true))).items;
+    const m1 = items.find(i => i.value.conceptId === c1)!;
+    const m2 = items.find(i => i.value.conceptId === c2)!;
+    expect(m1.value.sourceRefs).toHaveLength(2);
+    const preview2 = await host.snapshot(tx => readRecallPreview(tx, m2.fact.ref.id, m2.fact.ref.rev, m2.fact.accessEpoch));
+    expect(preview2?.excerpt).toContain('第二题欧姆计算');
+    expect(preview2?.excerpt).not.toContain('第一题惯性判断');
+    await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, id('hold-m1'), 'companion.memoryHold', { target: m1.fact.ref.id, held: true }, ['storage'])));
+    const afterHold = (await host.snapshot(tx => readMisconceptions(tx, () => true))).items;
+    expect(afterHold.some(i => i.value.conceptId === c1)).toBe(false);
+    expect(afterHold.some(i => i.value.conceptId === c2)).toBe(true);
   }, { postgres: Boolean(testDatabaseUrl) }));

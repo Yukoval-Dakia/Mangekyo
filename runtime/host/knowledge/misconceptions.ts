@@ -226,14 +226,18 @@ export async function readMisconceptions(
   options: { before?: bigint; includeResolved?: boolean; check?: (fact: FactSnapshot) => Promise<boolean> } = {},
 ) {
   const held = await listMemoryHolds(tx);
-  const maySend = (fact: FactSnapshot) => !held.has(fact.ref.id) && !held.has(str(rec(fact.value).sessionId)) &&
+  const rootAllowed = (fact: FactSnapshot) => !held.has(str(rec(fact.value).sessionId)) &&
     !rec(fact.value).turnOnly && recipient(fact);
-  const reader = snapshotFactReaders(tx)('teaching', maySend);
-  const open: Open = async (id, ref) => {
-    const fact = await readAvailable(() => ref ? reader.reopen({ ...ref, mode: 'pinned' })
-      : reader.fact(factId(id), { mode: 'following' }));
+  const maySend = (fact: FactSnapshot) => !held.has(fact.ref.id) && rootAllowed(fact);
+  const readers = snapshotFactReaders(tx);
+  const rootReader = readers('teaching', rootAllowed);
+  const reader = readers('teaching', maySend);
+  const openWith = (r: ReturnType<typeof readers>): Open => async (id, ref) => {
+    const fact = await readAvailable(() => ref ? r.reopen({ ...ref, mode: 'pinned' })
+      : r.fact(factId(id), { mode: 'following' }));
     return fact && (!options.check || await options.check(fact)) ? fact : undefined;
   };
+  const rootOpen = openWith(rootReader), open = openWith(reader);
   const live = await listLiveFactRows(tx, {
     types: [misconceptionType, mistakeCrystalType, 'companion.memoryAssertion'], order: 'changed_desc',
   });
@@ -247,23 +251,26 @@ export async function readMisconceptions(
     const concept = str(d.conceptId ?? rec(d.scope).object);
     return !d.withdrawn && !held.has(concept) && (!concepts?.length || concepts.includes(concept));
   });
-  if (rows.length) await reader.preloadFollowing(rows.map(r => r.id));
+  if (rows.length) await rootReader.preloadFollowing(rows.map(r => r.id));
   const observations: Observation[] = [], unsupported = [];
   for (const row of rows) {
-    const fact = await open(row.id);
+    const fact = await rootOpen(row.id);
     if (!fact) continue;
     const item = fact.type === misconceptionType ? await observe(tx, fact, open, maySend, replaced)
       : fact.type === mistakeCrystalType ? await legacyCrystal(fact, open) : await legacyAssertion(tx, fact, open);
     if (item && (!options.check || fact.type !== misconceptionType ||
         (await Promise.all(item.sources.map(s => options.check!(s)))).every(Boolean))) observations.push(item);
-    else unsupported.push({ id: row.id, rev: row.currentRev });
+    else if (!held.has(row.id)) unsupported.push({ id: row.id, rev: row.currentRev });
   }
   const signals = new Map<string, Competition>();
   for (const concept of new Set(observations.map(o => o.conceptId))) {
     const signal = await competition(tx, concept, open);
     if (signal) signals.set(concept, signal);
   }
-  const items = foldMisconceptions(observations, signals).filter(m => options.includeResolved || m.value.status !== 'resolved');
+  const isHeldGroup = (m: OpenedMisconception) =>
+    held.has(m.value.id) || held.has(m.fact.ref.id) || m.sources.some(s => held.has(s.ref.id));
+  const items = foldMisconceptions(observations, signals)
+    .filter(m => !isHeldGroup(m) && (options.includeResolved || m.value.status !== 'resolved'));
   return { items, unsupported };
 }
 export function diagnosisCrystals(diagnosis: { readonly concept_history?: unknown }, crystals: readonly OpenedMisconception[]) {
