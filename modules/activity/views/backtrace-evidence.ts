@@ -128,6 +128,7 @@ const witnessedExposure = new Map<string, DualBacktraceHelpExposure>([
 async function scanBacktraceHelpLevels(
   tx: ActivityEvidenceReadScope, read: Pick<ReadContext, 'fact'>, rows: readonly BacktraceItemRow[],
   snapshots: ReadonlyMap<string, FactSnapshot>, evidence: FlowGraphSnapshot['workbookEvidence'], unavailable: (error: unknown) => boolean,
+  verifyMistakes = false,
 ): Promise<ReadonlyMap<string, DualBacktraceHelpExposure>> {
   if (!rows.length) return new Map();
   const readTx = asReadTx(tx);
@@ -166,7 +167,7 @@ async function scanBacktraceHelpLevels(
       levels.set(key, known);
       continue;
     }
-    if (input.verdict !== 'correct' || witnessed >= 40) continue;
+    if ((!verifyMistakes && input.verdict !== 'correct') || witnessed >= 40) continue;
     witnessed += 1;
     const found = await catchUnavailable(async () => (await openAttempt(input.attemptId, paperId))?.(itemId), unavailable);
     const level = found && witnessedExposure.get(found.process.helpLevel);
@@ -296,7 +297,9 @@ export async function loadPaperItemBacktrace(input: {
     if (await canReadBank(row.input.attemptId)) rows.push(row);
   }
   if (submitted && submittedRow && !rows.includes(submittedRow)) rows.push(submittedRow);
-  const levels = await scanBacktraceHelpLevels(input.tx, input.read, rows, input.snapshots, input.snap.workbookEvidence, input.unavailable);
+  const levels = await scanBacktraceHelpLevels(
+    input.tx, input.read, rows, input.snapshots, input.snap.workbookEvidence, input.unavailable, Boolean(submitted),
+  );
   const errorStage = latestItemErrorStage(input.snap, input.paperId, input.itemId);
   const edges = await snapBacktraceEdges(snapshot.ref.learner, input.read, input.snap);
   const targetConceptIds = [...new Set([
