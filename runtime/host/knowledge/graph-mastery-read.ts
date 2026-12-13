@@ -1,10 +1,10 @@
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import {
   isFactUnavailable, readable, readLearnerClock, snapshotFactReaders,
-  type BusWitness, type ExternalSourceCheck, type FactId, type ReadTransaction,
+  type BusWitness, type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
-  conceptForecastSignals, countPaperConceptQuestions, readConceptAttemptEvidence,
+  conceptForecastSignals, readPaperConceptQuestions, readConceptAttemptEvidence,
 } from '@mangekyo/module-activity/views/concept-evidence';
 import { projectGraphMastery, withCapturedPaperReview } from '@mangekyo/module-activity/views/graph-mastery-evidence';
 import { shadowCognitionEvent } from '@mangekyo/module-activity/views/shadow-observation-evidence';
@@ -32,20 +32,15 @@ export async function readMasterySnapshot(
   const readers = snapshotFactReaders(tx);
   const read = graphEvidenceReader(tx, readers, use, check);
   const graphRaw = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing));
-  const paperQuestionsByConcept = await countPaperConceptQuestions(tx, read, isFactUnavailable);
-  const linkedQByConcept = new Map<FactId, Set<string>>();
-  for (const link of graphRaw.questionConceptLinks) {
-    const set = linkedQByConcept.get(link.conceptId) ?? linkedQByConcept.set(link.conceptId, new Set()).get(link.conceptId)!;
-    set.add(link.questionId);
-  }
+  const paperQuestionsByConcept = await readPaperConceptQuestions(tx, read, isFactUnavailable);
   const graph = {
     ...graphRaw,
     nodes: graphRaw.nodes.map(node => {
       const extra = paperQuestionsByConcept.get(node.id);
-      if (!extra?.size) return node;
-      const linked = linkedQByConcept.get(node.id);
-      const added = [...extra].filter(k => !linked?.has(k)).length;
-      return added ? { ...node, counts: { ...node.counts, questions: node.counts.questions + added } } : node;
+      if (!extra) return node;
+      const byId = new Map(node.questions.map(item => [item.id, item]));
+      for (const item of extra) if (!byId.has(item.id)) byId.set(item.id, item);
+      return { ...node, questions: [...byId.values()], counts: { ...node.counts, questions: byId.size } };
     }),
   };
   const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check);

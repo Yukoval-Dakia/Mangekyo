@@ -401,9 +401,21 @@ export function openIqdb(
     questions: () =>
       host.snapshot(async tx => {
         const { rows } = await projectQuestionBankStructure(tx, await listQuestions(tx));
-        const { snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage' });
+        const { snapshots, snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage' });
+        const linked = new Map<string, Set<string>>();
+        for (const { questionId, questionRev, conceptId } of conceptLinksFromSnap(snap)) {
+          if (snapshots.get(questionId)?.ref.rev === questionRev) addSetValue(linked, questionId, conceptId);
+        }
+        const questions = rows.map(row => {
+          const fact = snapshots.get(row.id);
+          const asset = fact?.ref.rev === row.rev ? tryParseQuestion(fact) : null;
+          if (!asset) return row;
+          const ids = new Set([...(linked.get(row.id) ?? []), ...questionContractHints(asset).kcIds]);
+          const conceptIds = [...ids].filter(id => snapshots.has(id));
+          return conceptIds.length ? { ...row, conceptIds } : row;
+        });
         return {
-          questions: rows,
+          questions,
           archetypeFolding: foldArchetypeClusters({ ...foldingInputsFromSnapshots(snapshots), requiredPurpose: 'storage' }),
         };
       }),

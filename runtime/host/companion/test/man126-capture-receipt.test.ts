@@ -60,8 +60,12 @@ it('MAN-126 仅保存不识别，授权后按实时教学目录投影，改挂�
         state: 'learning', matchedConcept: { id: allowed, title: '抛物线' }, fragmentKind: 'single_question',
         suggestedActions: [{ kind: 'practice_focus' }, { kind: 'link_concept_bundle' }],
       });
-      const graphNotes = async (conceptId: string) =>
-        (await openTransparency(db).knowledgeGraph()).nodes.find(node => node.id === conceptId)?.counts.notes;
+      const graphNotes = async (conceptId: string) => {
+        const node = (await openTransparency(db).knowledgeGraph()).nodes.find(item => item.id === conceptId)!;
+        expect(node.sources).toHaveLength(node.counts.notes);
+        if (node.sources.length) expect(node.sources[0]?.id).toBe(saved.id);
+        return node.counts.notes;
+      };
       expect(await graphNotes(allowed)).toBe(0);
       expect((await link(privateId, body.revision)).status).toBe(403);
       expect((await link(allowed, body.revision)).body.captureReceipt).toMatchObject({ linked: true });

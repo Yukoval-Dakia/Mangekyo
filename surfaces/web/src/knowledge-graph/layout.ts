@@ -1,4 +1,3 @@
-import { relationLabel } from '../learning-labels.ts';
 import type {
   KnowledgeGraphEdge, KnowledgeGraphNode, KnowledgeGraphPendingProposal, MasteryFilter, MasteryStatus,
 } from './types.ts';
@@ -18,7 +17,6 @@ const MASTERY_HINTS: Record<MasteryStatus, string> = {
 
 export const masteryLabel = (status: MasteryStatus): string => MASTERY_LABELS[status];
 export const masteryHint = (status: MasteryStatus): string => MASTERY_HINTS[status];
-export const edgeKindLabel = (kind: string): string => relationLabel(kind) ?? '关联';
 export const basisDescription = (refs: readonly unknown[]): string => (refs.length === 0 ? '暂无依据记录' : `依据 ${refs.length} 条`);
 
 export function matchesFilter(node: KnowledgeGraphNode, filter: MasteryFilter): boolean {
@@ -40,8 +38,8 @@ export function microLessonTopic(node: KnowledgeGraphNode): string {
     unknown: '掌握情况尚待核对，请先梳理要点',
   };
   const details = [
-    node.counts.questions > 0 && `${node.counts.questions} 道关联题`,
-    node.counts.textbooks > 0 && `${node.counts.textbooks} 个教材块`,
+    node.questions.length > 0 && `${node.questions.length} 道关联题`,
+    node.textbooks.length > 0 && `${node.textbooks.length} 份活教材`,
   ].filter(Boolean);
   return [
     `围绕知识点「${node.title}」上一节 10 分钟微课`,
@@ -50,13 +48,7 @@ export function microLessonTopic(node: KnowledgeGraphNode): string {
   ].filter(Boolean).join('，').slice(0, 280);
 }
 
-export type TreeEntry = {
-  node: KnowledgeGraphNode;
-  edgeKind?: string;
-  pending: boolean;
-  summary?: string;
-  children: TreeEntry[];
-};
+export type TreeEntry = { node: KnowledgeGraphNode; children: TreeEntry[] };
 
 function sortByMasteryThenTitle(list: readonly KnowledgeGraphNode[]): KnowledgeGraphNode[] {
   return [...list].sort(
@@ -70,43 +62,27 @@ export function buildTreeForest(
   pending: readonly KnowledgeGraphPendingProposal[],
 ): TreeEntry[] {
   const byId = new Map(nodes.map(node => [node.id, node]));
-  const dependents = new Map<string, { childId: string; edgeKind: string; pending: boolean; summary?: string }[]>();
+  const dependents = new Map<string, KnowledgeGraphNode[]>();
   const hasUpstream = new Set<string>();
-
-  const link = (parentId: string, childId: string, edgeKind: string, pendingFlag: boolean, summary?: string) => {
-    if (!byId.has(parentId) || !byId.has(childId)) return;
-    const list = dependents.get(parentId) ?? [];
-    list.push({ childId, edgeKind, pending: pendingFlag, ...(summary !== undefined ? { summary } : {}) });
-    dependents.set(parentId, list);
-    hasUpstream.add(childId);
-  };
-
-  for (const edge of edges) {
-    if (!HIERARCHY_KINDS.has(edge.kind)) continue;
-    const [from, to] = edge.kind === 'successor' ? [edge.to, edge.from] : [edge.from, edge.to];
-    link(from, to, edge.kind, false);
-  }
-  for (const proposal of pending) {
-    if (HIERARCHY_KINDS.has(proposal.kind)) link(proposal.from, proposal.to, proposal.kind, true, proposal.summary);
+  for (const { from, to, kind } of [...edges, ...pending]) {
+    const child = byId.get(to);
+    if (!child || !byId.has(from) || !HIERARCHY_KINDS.has(kind)) continue;
+    const list = dependents.get(from) ?? [];
+    list.push(child);
+    dependents.set(from, list);
+    hasUpstream.add(to);
   }
 
   const placed = new Set<string>();
   const expand = (node: KnowledgeGraphNode, depth: number): TreeEntry => {
     placed.add(node.id);
-    if (depth >= MAX_TREE_DEPTH) return { node, pending: false, children: [] };
-    const direct = dependents.get(node.id) ?? [];
     const children: TreeEntry[] = [];
-    for (const dep of [...direct.filter(d => !d.pending), ...direct.filter(d => d.pending)]) {
-      if (placed.has(dep.childId)) continue;
-      const child = byId.get(dep.childId);
-      if (!child) continue;
-      const entry = expand(child, depth + 1);
-      entry.edgeKind = dep.edgeKind;
-      entry.pending = dep.pending;
-      if (dep.summary !== undefined) entry.summary = dep.summary;
-      children.push(entry);
+    if (depth < MAX_TREE_DEPTH) {
+      for (const child of dependents.get(node.id) ?? []) {
+        if (!placed.has(child.id)) children.push(expand(child, depth + 1));
+      }
     }
-    return { node, pending: false, children };
+    return { node, children };
   };
 
   const roots: TreeEntry[] = [];
@@ -116,23 +92,30 @@ export function buildTreeForest(
   return roots;
 }
 
-export type RelatedRef = { id: string; title: string; kind: string; pending: boolean; summary?: string };
+export type RelatedRef = { node: KnowledgeGraphNode; pending: boolean };
+const CONFUSABLE = new Set(['contrasts_with', 'confusable', 'contradicts']);
 
 export function relatedEdges(
   nodeId: string,
   nodes: readonly KnowledgeGraphNode[],
   edges: readonly KnowledgeGraphEdge[],
   pending: readonly KnowledgeGraphPendingProposal[],
-): { upstream: RelatedRef[]; downstream: RelatedRef[] } {
-  const titleOf = new Map(nodes.map(n => [n.id, n.title]));
-  const upstream: RelatedRef[] = [];
-  const downstream: RelatedRef[] = [];
-  const push = (from: string, to: string, kind: string, isPending: boolean, summary?: string) => {
-    const extra = summary !== undefined ? { summary } : {};
-    if (to === nodeId) upstream.push({ id: from, title: titleOf.get(from) ?? from, kind, pending: isPending, ...extra });
-    if (from === nodeId) downstream.push({ id: to, title: titleOf.get(to) ?? to, kind, pending: isPending, ...extra });
-  };
-  for (const edge of edges) push(edge.from, edge.to, edge.kind, false);
-  for (const proposal of pending) push(proposal.from, proposal.to, proposal.kind, true, proposal.summary);
-  return { upstream, downstream };
+) {
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const groups: Record<string, RelatedRef[]> = { 前置基础: [], 进阶延伸: [], 易混对比: [], 相关概念: [] };
+  const seen = new Set<string>();
+  for (const edge of [...edges, ...pending]) {
+    const { from, to, kind } = edge;
+    if (to !== nodeId && from !== nodeId) continue;
+    const node = byId.get(to === nodeId ? from : to);
+    if (!node || node.id === nodeId) continue;
+    const label = CONFUSABLE.has(kind) ? '易混对比'
+      : !HIERARCHY_KINDS.has(kind) ? '相关概念'
+      : to === nodeId ? '前置基础' : '进阶延伸';
+    const key = label + node.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    groups[label]!.push({ node, pending: 'summary' in edge });
+  }
+  return groups;
 }

@@ -1,9 +1,10 @@
 @layer surfaces {
   .mv2-root, .mv2-bank, .mv2-tabs-shell, .mv2-tabpanel { min-width: 0; max-width: 100%; }
-  .mv2-root { display: grid; gap: 18px; }
+  .mv2-root { display: grid; gap: 10px; }
   .mv2-tabpanel[hidden] { display: none; }
   .mv2-tabs-group { width: fit-content; max-width: 100%; }
-  .mv2-hero { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+  .mv2-hero { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; }
+  .mv2-tabs-shell { flex: 1; }
   .mv2-hero-copy, .mv2-slot-copy { min-width: 0; display: grid; gap: 4px; }
   .mv2-hero-copy h1 {
     margin: 0; font-size: var(--type-display); line-height: var(--type-display-leading); letter-spacing: var(--type-display-tracking);
@@ -181,7 +182,10 @@
     .mv2-card-grid { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); align-items: start; }
   }
   @media (max-width: 599px) {
-    .mv2-hero { align-items: flex-start; }
+    .mv2-hero { gap: 6px; }
+    .mv2-hero-copy:not(:has(p)) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .mv2-hero-action .m3-btn[aria-label] { width: 44px; height: 44px; padding: 0; }
+    .mv2-hero-action .m3-btn[aria-label] span { display: none; }
     .mv2-bank-toolbar { padding: 10px; }
     .mv2-search { flex-basis: 100%; min-height: 44px; }
     .mv2-cluster-top, .vc-panel { padding: 14px; }

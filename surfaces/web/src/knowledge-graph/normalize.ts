@@ -1,7 +1,7 @@
 import { isRecord, pickString, readArray, readNumber } from '../shared/safe-values.ts';
 import type { ContrastPairView, MotifCardView, ShellStripView } from './MotifContrastWidgets.tsx';
 import type {
-  KnowledgeGraphEdge, KnowledgeGraphNode, KnowledgeGraphPendingProposal, KnowledgeGraphResponse, MasteryStatus,
+  ConceptResource, KnowledgeGraphEdge, KnowledgeGraphNode, KnowledgeGraphPendingProposal, KnowledgeGraphResponse, MasteryStatus,
 } from './types.ts';
 
 const refs = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
@@ -10,13 +10,23 @@ const MASTERY_MAP: Readonly<Record<string, MasteryStatus>> = {
   steady: 'steady', solid: 'steady', fading: 'fading', due: 'fading', fragile: 'fragile', weak: 'fragile', unknown: 'unknown',
 };
 
+function resources(raw: unknown) {
+  const items = readArray<ConceptResource>(raw, item => {
+    if (!isRecord(item)) return null;
+    const id = pickString(item, 'id');
+    const title = pickString(item, 'title', 'name');
+    if (!id || !title) return null;
+    return { id, title, factType: pickString(item, 'factType'), paperId: pickString(item, 'paperId') };
+  });
+  return [...new Map(items.map(item => [item.id, item])).values()];
+}
+
 function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
   if (!isRecord(raw)) return null;
   const id = pickString(raw, 'id');
   if (!id) return null;
   const mastery = isRecord(raw.mastery) ? raw.mastery : {};
   const paper = isRecord(mastery.recentPaperReview) ? mastery.recentPaperReview : null;
-  const counts = isRecord(raw.counts) ? raw.counts : {};
   return {
     id,
     rev: readNumber(raw.rev) ?? 0,
@@ -35,12 +45,11 @@ function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
         },
       } : {}),
     },
-    counts: {
-      questions: readNumber(counts.questions) ?? 0,
-      textbooks: readNumber(counts.textbooks) ?? 0,
-      notes: readNumber(counts.notes) ?? 0,
-      notionBlocks: readNumber(counts.externalBlocks) ?? readNumber(counts.notionBlocks) ?? 0,
-    },
+    discipline: pickString(raw, 'discipline', 'subject') ?? '未分类',
+    questions: resources(raw.questions),
+    textbooks: resources(raw.textbooks ?? raw.chapters),
+    sources: resources(raw.sources),
+    mistakes: resources(raw.mistakes),
   };
 }
 
@@ -109,11 +118,6 @@ export type GraphExtras = {
   targetDate: string | undefined;
   meta: ReadonlyMap<string, GraphMeta>;
 };
-export const EMPTY_EXTRAS: GraphExtras = {
-  target: decayCount(null), daily: [], targetOffset: 0,
-  motifs: [], pairs: [], fireCount: 0, calmShield: false, shieldNotice: null, targetDate: undefined, meta: new Map(),
-};
-
 export function readGraphExtras(raw: unknown): GraphExtras {
   const r = isRecord(raw) ? raw : {};
   const meta = new Map<string, GraphMeta>();

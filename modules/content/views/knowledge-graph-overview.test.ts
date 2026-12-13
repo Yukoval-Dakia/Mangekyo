@@ -63,6 +63,8 @@ it('变式只继承母题的直接概念，去重并保留依据，复验失败�
   const graph = await readAuthorizedKnowledgeGraph(tx, { ...access, verifyFact: async f => f.ref.id !== external || ++checks === 1 });
   expect(checks).toBe(2);
   expect(graph.nodes[0]).toMatchObject({ title: 'A', counts: { questions: 2, notes: 1, externalBlocks: 0 } });
+  expect(graph.nodes[0]?.questions.map(q => q.id)).toEqual(expect.arrayContaining([use('base').id, use('v1').id]));
+  expect(graph.nodes[0]?.sources).toMatchObject([{ id: use('intake').id }]);
   expect(graph.questionConceptLinks.map(link => [link.questionId, link.edgeRef.id])).toEqual([
     [use('base').id, use('base').id], [use('v1').id, use('v1base').id],
   ]);

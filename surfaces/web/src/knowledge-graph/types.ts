@@ -1,7 +1,10 @@
+import type { Material } from '../workspace';
 import type { Settings } from '../api.ts';
 
 export type MasteryStatus = 'steady' | 'fading' | 'fragile' | 'unknown';
 export type MasteryFilter = 'all' | 'steady' | 'needs-work' | 'unknown';
+
+export type ConceptResource = { id: string; title: string; paperId?: string | undefined; factType?: string | undefined };
 
 export type KnowledgeGraphNode = {
   id: string;
@@ -15,7 +18,11 @@ export type KnowledgeGraphNode = {
     basisRefs: readonly unknown[];
     recentPaperReview?: { correct: number; incorrect: number; basisRefs: readonly unknown[] };
   };
-  counts: { questions: number; textbooks: number; notes: number; notionBlocks: number };
+  discipline: string;
+  questions: readonly ConceptResource[];
+  textbooks: readonly ConceptResource[];
+  sources: readonly ConceptResource[];
+  mistakes: readonly ConceptResource[];
 };
 
 export type KnowledgeGraphEdge = {
@@ -46,6 +53,8 @@ export type KnowledgeGraphResponse = {
 
 export type KnowledgeGraphViewProps = {
   data?: KnowledgeGraphResponse | null;
+  materials?: readonly Material[] | undefined;
+  initialMode?: 'graph' | 'list';
   loading?: boolean;
   error?: string | null;
   fetchOnMount?: boolean;

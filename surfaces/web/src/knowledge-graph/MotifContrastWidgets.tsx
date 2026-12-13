@@ -168,7 +168,7 @@ export function ExamDecayTimelineBar({
     <SurfaceCard tone="low" pad="compact" className={`mc-card${calmShieldActive ? ' mc-decay-calm' : ''}`} aria-label="考日衰减时间轴预览">
       <div className="mc-row-head">
         <label className="mc-slider-label">
-          <span>保持率预览 · {targetDateLabel ?? `+${dayOffset} 天`}</span>
+          <span>保持率预览 · {targetDateLabel ?? (dayOffset ? `${dayOffset} 天后` : '今天')}</span>
           <input type="range" disabled={maxDays === 0} min={0} max={maxDays} step={1} value={dayOffset}
             onChange={e => onDayOffsetChange(Number(e.target.value))} />
         </label>
