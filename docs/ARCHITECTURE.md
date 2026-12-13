@@ -219,14 +219,14 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 记录流 | `modules/learner/views/{record-flow,question-selection}.ts`、`runtime/host/core/record-flow.ts` | 一次投影后裁剪同伴视角，按题目与题族索引首次接触 | |
 | 保持预测 | `modules/activity/views/learner-radar-support.ts`、`runtime/host/knowledge/learner-radar.ts` | 装配预测与对账依据，外发前逐项复验 | |
 | 干预回放 | `modules/learner/views/{intervention-lift,retention-replay}.ts` | 干预窗口与独立回放样本选择 | |
-| 检索存储 | `kernel/src/{commands/fact-queries,retrieval-store,work/work-queries}.ts` | 类型化查询与检索存储 | 禁止内核外裸 SQL 或模块回调袋 |
+| 检索存储 | `kernel/src/{commands/fact-queries,retrieval-store,work/work-queries}.ts` | 类型化查询与检索存储，`countStorageOnlyFacts` 仅返回排除暂停带入的记录后的份数，不返回标识或正文 | 禁止内核外裸 SQL 或模块回调袋 |
 | 检索水位 | `kernel/src/retrieval-store.ts` | `readRetrievalMaxTick` 按调用者指定的事实类型查询，知识边类型由 `retrieval-graph.ts` 持有 | |
 | 召回 | `executors/memory-engine/` | 今天计划、伴学与 dialectic 统一走 `facade.ts` 的 `recallStudy`，单预算、单嵌入配置、`degraded[]` 回执 | |
 | 检索 | `executors/memory-engine/retrieve.ts` | PG18 pgvector halfvec(512) Filtered HNSW、15 步认知 PPR、Staleness-Aware | |
 | 工作区搜索 | `runtime/host/knowledge/workspace-read.ts`、`modules/activity/views/workspace-search.ts` | 仅融合预算内同模型、正余弦和直接事实见证匹配的向量命中 | |
 | C5 契约 | `packages/contracts/learner-context.ts` | `ContextBlockId`、`CONTEXT_BLOCK_CATALOG`、`SURFACE_BLOCK_MASKS` 统一定义块号、目录与表面掩码 | |
 | C5 窗口 | `modules/companion/views/learner-context-assembler.ts` | B0–B9 掩码、窗口、水位与回退策略 | `STATIC_BLOCKS` 仅映射 B1/B2/B3/B5/B8 |
-| 同伴复习 | `runtime/host/knowledge/companion-inventory.ts` | B3 复习索引上限 150 tokens，与分科检索、历史回顾共用原件和批改题源授权复验 | |
+| 同伴复习 | `runtime/host/knowledge/companion-inventory.ts` | B3 复习索引上限 150 tokens，与分科检索、历史回顾共用逐题概念和题源授权复验。近 45 天仅保存的含错作答只报总份数，不入见证 | |
 | 上下文装配 | `runtime/host/knowledge/learner-context.ts` | `LearnerContextAssembler` 统一 C5、首轮 JIT 与记忆召回，复验用途、证据与暂停状态 | 禁止各表面私拼上下文 |
 | 暂停记忆 | `runtime/host/knowledge/memory-holds.ts` | 行内引文经同一 `/api/bus/resolve` 核对原文，ReferenceWorkslot 可原位写入 `memoryHold` | 暂停条目零泄漏 |
 | 记忆区域 | `runtime/host/knowledge/context-regions.ts` | 按意图投影授权区域，预算裁剪后仅标记完整装包的偏好 | 原始作答不占候选窗口 |
@@ -285,6 +285,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 纸面闭环 | `modules/capture/views/{anchored-pdf-strokes,exam-postmortem,anchored-pdf,blind-drop,paper-pdf-content}.ts` | 笔迹热区、校外纸卷盲投 | |
 | 复盘投影 | `modules/capture/views/{paper,paper-answers,paper-process-assessment-view}.ts` | 原件与复盘投影 | |
 | 纸卷判分 | `modules/capture/views/paper-process-assessment.ts` | 以 `strokeTrace` 的停顿与擦除热区诊断过程 | |
+| 练习读取授权 | `runtime/host/classroom-workbook/workbook-teaching.ts` | 复用 `activity.setWorkspaceTeaching` 同事务切换试卷和当前作答，独立于送评及后台教研 | 禁止随交卷默许 |
 | 卷面回看 | `surfaces/web/src/workbook-v2/{ReadingWorkspace,paper-overlay,paper-overlay-review}.tsx` | 过程证据与批注 | |
 | 课堂打印 | `surfaces/web/src/classroom-print.tsx` | 打印卷面 | |
 | 母题 | `modules/content/views/question-part-material.ts` | 母题依据按修订与授权代次匹配 | |

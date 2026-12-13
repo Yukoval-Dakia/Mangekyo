@@ -1,5 +1,8 @@
 import { expect } from 'vitest';
 import { factId, type Db, type Revision } from '@mangekyo/kernel/host-api';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { openWorkbook } from '../../../classroom-workbook/workbook.ts';
+import { inventoryWitnesses, readCompanionInventory, type TrackGrade } from '../../../knowledge/companion-inventory.ts';
 import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { estimateBlockTokens } from '@mangekyo/module-companion/views/learner-context-assembler';
 import { workbookAppealGradeId, workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
@@ -110,23 +113,11 @@ export async function verifyCompanionInventory(db: Db) {
   expect(memory).toMatch(/本轮提及.*电荷守恒/);
   expect(memory).toMatch(/当前会话.*物料守恒/);
   expect(memory).toMatch(/历史会话.*质子守恒/);
-  const authorize = async () => {}, track = () => {};
-  const workspace = openWorkspaceTools({ db, turn, prior: [], authorize, track, maySend, trackAssessment: trackGrade });
-  const tools = openLearningTools({
-    db, turn, workspace, authorize, track, maySend, manageBeliefs: false, trackRetention: () => {},
-    authorizeRemote: async () => true, saveBelief: async () => '', onDelivered: () => {},
-    readContext: async (intent, step) => (await recallLearnerMemory({
-      db, owner: { kind: 'session', id: turn, step: String(step) }, scope: { preference: {}, links: [] },
-      intent, maxBytes: 8192, maySend, authorize, sessionId, ownTurn: turn, trackGrade,
-    }))?.bundle,
-  });
-  let step = 0;
-  const call = (name: 'read_context' | 'search_learning', args: Record<string, string>) => tools.execute(name, args, {
-    step: ++step, handles: {}, receiveImage: () => {}, priorRead: Promise.resolve(),
-  });
+  const call = inventoryTools(db, turn, sessionId, maySend, trackGrade);
   for (const result of [await call('search_learning', { subject: '全部' }), await call('read_context', { intent: 'history' })]) {
     expect(result).toMatchObject({ ok: true });
     const text = JSON.stringify(result);
+    expect(result).toMatchObject({ data: { unauthorizedAttemptCount: 1 } });
     expect(text).toContain('化学笔记');
     expect(text).toContain('数学复习大纲');
     expect(text).toContain('地理笔记');
@@ -142,4 +133,134 @@ export async function verifyCompanionInventory(db: Db) {
   expect(JSON.stringify(await assemble())).not.toMatch(/化学1\/3|生物0\/1/);
   expect(await call('search_learning', { subject: '化学' })).toMatchObject({ ok: true, data: { results: [] } });
   expect(JSON.stringify(await call('read_context', { intent: 'history' }))).not.toMatch(/化学笔记|配套练习|生物小测/);
+}
+
+function inventoryTools(
+  db: Db, turn: ReturnType<typeof id>, sessionId: ReturnType<typeof id>,
+  maySend: (fact: { ref: { id: string } }) => boolean, trackGrade: TrackGrade,
+) {
+  const authorize = async () => {}, track = () => {};
+  const workspace = openWorkspaceTools({ db, turn, prior: [], authorize, track, maySend, trackAssessment: trackGrade });
+  const tools = openLearningTools({
+    db, turn, workspace, authorize, track, maySend, manageBeliefs: false, trackRetention: () => {},
+    authorizeRemote: async () => true, saveBelief: async () => '', onDelivered: () => {},
+    readContext: async (intent, step) => (await recallLearnerMemory({
+      db, owner: { kind: 'session', id: turn, step: String(step) }, scope: { preference: {}, links: [] },
+      intent, maxBytes: 8192, maySend, authorize, sessionId, ownTurn: turn, trackGrade,
+    }))?.bundle,
+  });
+  let step = 0;
+  return (name: 'read_context' | 'search_learning', args: Record<string, string>) => tools.execute(name, args, {
+    step: ++step, handles: {}, receiveImage: () => {}, priorRead: Promise.resolve(),
+  });
+}
+
+export async function verifyWorkbookSharing(db: Db) {
+  const host = studioHost(db);
+  const [activity] = await loadStudioTestModules('activity');
+  const workbook = openWorkbook(db, activity);
+  const subjects = ['物理', '化学', '生物'];
+  const sessionId = id('session'), turn = id('turn');
+  const maySend = () => true;
+  const call = inventoryTools(db, turn, sessionId, maySend, () => {});
+  const profile = async () => {
+    const context = await host.snapshot(tx => createLearnerContextAssembler(tx, {
+      companionRecall: { carePaused: false, workspace: true, sessionId, turnId: turn, maySend, trackGrade: () => {} },
+    }).assemble({
+      surface: 'copilot', privacyProfile: 'standard', purposeMask: ['teaching'], now: new Date().toISOString(),
+      timeZone: 'Asia/Shanghai', recipientCheck: async () => true,
+    }));
+    const line = context.blocks.find(b => b.id === 'B3')!.renderedText.split('\n').find(l => l.includes('复习索引'))!;
+    expect(estimateBlockTokens(line)).toBeLessThanOrEqual(150);
+    return line;
+  };
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    for (const subject of subjects) {
+      await seedStudioFact(tx, tick, id(subject), assetType, {
+        kind: 'concept', title: subject + '概念', tags: ['学科：高中' + subject],
+        blocks: [{ id: 'summary', parentId: null, body: { kind: 'text', text: '概念摘要' } }],
+      }, teaching);
+    }
+    for (const key of ['held', 'expired', 'right', 'future']) {
+      const days = key === 'expired' ? -46 : key === 'future' ? 1 : 0;
+      await seedStudioFact(tx, tick, id(key), 'activity.workbookAttempt', {
+        paperId: id(key + '-paper'), submittedAt: new Date(Date.now() + days * 86400000).toISOString(),
+        feedback: [{ result: key === 'right' ? 'correct' : 'incorrect' }],
+      }, ['storage']);
+    }
+    await seedStudioFact(tx, tick, id('hold'), 'companion.memoryHold', { target: id('held'), held: true }, ['storage']);
+  }));
+  const paper = await workbook.save({
+    requestId: 'man319-paper', title: '浙江高二物化生三科综合测验',
+    questions: subjects.map((subject, i) => ({
+      prompt: '保密题干' + i, conceptIds: [id(subject)],
+      ...(i === 2 ? { kind: 'rubric', rubric: '判分依据' } : { kind: 'exact', answers: ['参考答案'] }),
+    })),
+  });
+  const result = await workbook.submit(paper.id, {
+    requestId: 'man319-attempt', paperRev: 1, answers: { q1: '私密作答', q2: '错答', q3: '错答' }, assessmentConsent: ['q3'],
+  });
+  const attempt = result.attempts[0]!;
+  expect(attempt.teaching).toBe(false);
+  await seedRubricAssessment(db, {
+    paperId: factId(paper.id), attemptId: factId(attempt.id), questionId: 'q3', mode: 'following',
+    rubric: '判分依据', verdict: 'incorrect', evidence: ['错答'], feedback: '错误原因',
+  });
+  const inventory = () => host.snapshot(tx => readCompanionInventory(tx, maySend, Date.now(), () => {}));
+  const search = (subject: string) => call('search_learning', { subject });
+  const history = () => call('read_context', { intent: 'history' });
+  const privateOnly = async () => {
+    const index = await profile();
+    expect(index).toContain('1份近期练习未开启同伴读取授权');
+    expect((await inventory()).items).toEqual([]);
+    const replies = [await search('全部'), await search('化学'), await history()];
+    for (const reply of replies) {
+      expect(reply).toMatchObject({ ok: true, data: { unauthorizedAttemptCount: 1, notice: expect.stringContaining('未开启同伴读取授权') } });
+    }
+    const text = JSON.stringify([index, replies]);
+    expect(text).not.toMatch(/物理|化学|生物|浙江|保密题干|私密作答|参考答案|错答|判分依据|错误原因/);
+    expect(text).not.toContain(attempt.id);
+    expect(text).not.toContain(paper.id);
+  };
+  await privateOnly();
+  const toggle = (enabled: boolean, rev: number) =>
+    workbook.setTeaching(paper.id, attempt.id, { paperRev: rev, attemptRev: rev, enabled });
+  const granted = await toggle(true, 1);
+  expect(granted.attempts[0]).toMatchObject({ teaching: true, rev: 2 });
+  const index = await profile();
+  const current = await inventory();
+  expect(current.notice).toBeUndefined();
+  expect(current.items).toHaveLength(3);
+  const past = await history();
+  expect(JSON.stringify([past, index])).not.toMatch(/未分类|未开启同伴读取授权/);
+  for (const [i, subject] of subjects.entries()) {
+    const expected = { subject, mistakes: 1, excerpt: `第${i + 1}题答错` };
+    expect(index).toContain(subject + '0/1');
+    const item = current.items.find(entry => entry.value.subject === subject)!;
+    expect(item.value).toMatchObject(expected);
+    expect(inventoryWitnesses(item).map(w => w.id)).toContain(id(subject));
+    expect(await search(subject)).toMatchObject({ ok: true, data: { results: [expected] } });
+    expect(past).toMatchObject({ data: { data: { chronicle: expect.arrayContaining([expect.objectContaining(expected)]) } } });
+  }
+  await mutateFactAccess(db, id('物理'), { purpose: ['storage'], bumpEpoch: true });
+  expect(await search('物理')).toMatchObject({ data: { results: [] } });
+  expect(await search('未分类')).toMatchObject({ data: { results: [{ excerpt: '第1题答错' }] } });
+  expect((await toggle(false, 2)).attempts[0]).toMatchObject({ teaching: false, rev: 3 });
+  await expect(toggle(true, 1)).rejects.toThrow();
+  await privateOnly();
+  const single = await workbook.save({
+    requestId: 'man319-single', title: '生物测验', questions: [{ kind: 'rubric', prompt: '保密题干', rubric: '判分依据' }],
+  });
+  const answer = (await workbook.submit(single.id, {
+    requestId: 'man319-single-attempt', paperRev: 1, answers: { q1: '错答' }, assessmentConsent: ['q1'],
+  })).attempts[0]!;
+  await seedRubricAssessment(db, {
+    paperId: factId(single.id), attemptId: factId(answer.id), questionId: 'q1', mode: 'following',
+    rubric: '判分依据', verdict: 'partial', evidence: ['错答'],
+  });
+  expect((await inventory()).notice?.unauthorizedAttemptCount).toBe(2);
+  await workbook.setTeaching(single.id, answer.id, { paperRev: 1, attemptRev: 1, enabled: true });
+  expect(await search('生物')).toMatchObject({ data: { unauthorizedAttemptCount: 1, results: [{ mistakes: 1 }] } });
+  await workbook.setTeaching(single.id, answer.id, { paperRev: 2, attemptRev: 2, enabled: false });
+  expect((await inventory()).notice?.unauthorizedAttemptCount).toBe(2);
 }

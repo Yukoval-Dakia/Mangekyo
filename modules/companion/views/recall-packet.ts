@@ -17,7 +17,10 @@ export type RegionPage = { region: MemoryRegion; start: number; basisDigest: str
 type Omission =
   | { region: MemoryRegion; reason: 'unknown' | 'basis_stale'; cause?: string; count?: number }
   | { region: MemoryRegion; reason: 'budget'; expand: RegionPage };
-export type ContextBundle = { intent: MemoryIntent; data: Partial<Record<MemoryRegion, Json[]>>; omitted: Omission[] };
+type InventoryNotice = { unauthorizedAttemptCount: number; notice: string };
+export type ContextBundle = {
+  intent: MemoryIntent; data: Partial<Record<MemoryRegion, Json[]>>; omitted: Omission[];
+} & Partial<InventoryNotice>;
 type RecallWitness = { id: string; rev: number };
 export type SentWitness<W> = W & { fragment?: { itemId: string; slotId: 'answer'; end?: number } | { field: 'answer'; start: number; end: number } };
 export type RecallItem<W> = { value: Json; sent: SentWitness<W>[]; basis?: W[]; expiresAt?: string };
@@ -36,10 +39,11 @@ export function recallRegions(intent: MemoryIntent, maxBytes: number, expand?: R
 export function recallPacket<W extends RecallWitness>(
   intent: MemoryIntent, regions: readonly MemoryRegion[], results: RecallRegions<W>, maxBytes: number, digest: Digest,
   page?: RegionPage, extraOmissions?: readonly { cause: string; count: number }[], automatic = false,
+  inventoryNotice?: InventoryNotice,
 ) {
   const metadata = (extraOmissions ?? []).map(({ cause, count }): Omission => ({ region: 'keypoints', reason: 'unknown', cause, count }));
   const packMax = maxBytes - (automatic && metadata.length ? Buffer.byteLength(JSON.stringify(metadata)) : 0);
-  const bundle: ContextBundle = { intent, data: {}, omitted: [] };
+  const bundle: ContextBundle = { intent, ...inventoryNotice, data: {}, omitted: [] };
   const selected: RecallItem<W>[] = [];
 
   const digests = new Map<MemoryRegion, string>();

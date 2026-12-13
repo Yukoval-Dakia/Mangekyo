@@ -1215,7 +1215,7 @@ async function assembleRecall(snapshot: ContextRead, options: MemoryRequest) {
   const collected = await collectRecallRegions(snapshot, options, regions, automatic);
   const assembled = recallPacket(
     intent, regions, collected.results, automatic ? Math.min(3200, maxBytes) : maxBytes,
-    sha256, expand, collected.omissions, automatic,
+    sha256, expand, collected.omissions, automatic, collected.inventoryNotice,
   );
   const packet = collected.packet;
   // Only the single keypoint group that survived packing will be visible in the automatic user message.

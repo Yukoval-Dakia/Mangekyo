@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Banner, Button, Chip, FloatingToolbar } from '../ui';
 import { normalizeCodeSandboxResult } from './CodeSandboxCard.tsx';
 import { ExamTimeValueBar } from './ExamTimeValueBar.tsx';
@@ -150,17 +150,34 @@ export function WorkbookQuestionNav({
   );
 }
 
+export function WorkbookTeachingChoice({ checked, disabled, onChange }: {
+  checked: boolean; disabled: boolean; onChange: (enabled: boolean) => void;
+}) {
+  return (
+    <div className="wbv2-confirm-text">
+      <label>
+        <input type="checkbox" checked={checked} disabled={disabled} onChange={event => onChange(event.currentTarget.checked)} />
+        允许同伴与教研团读取这份练习与错题
+      </label>
+      <p>开启后，同伴可读取试卷和这次作答，帮你跨科复盘错题。关闭后这次作答只留给自己，送评选择不变。</p>
+    </div>
+  );
+}
+
 export function WorkbookSubmitConfirm({
   answeredCount, total, loading, unavailable, pitfalls, modelGradingIdsCount, modelGradingTotal,
-  modelName, automaticGrading, canApproveGrading, submissionBlocked, onJumpToItem, onSubmit, onBackToBlank,
+  modelName, automaticGrading, canApproveGrading, submissionBlocked, offerTeaching, onJumpToItem, onSubmit, onBackToBlank,
 }: {
   answeredCount: number; total: number; loading: boolean; unavailable: boolean;
   pitfalls: readonly PreSubmitPitfall[]; modelGradingIdsCount: number; modelGradingTotal: number;
   modelName?: string | undefined; submissionBlocked: boolean; automaticGrading?: boolean; canApproveGrading?: boolean;
-  onJumpToItem: (itemId: string) => void; onSubmit: (gradeWithModel: boolean) => void; onBackToBlank: () => void;
+  offerTeaching?: boolean;
+  onJumpToItem: (itemId: string) => void; onSubmit: (gradeWithModel: boolean, teaching: boolean) => void; onBackToBlank: () => void;
 }) {
+  const [teaching, setTeaching] = useState(false);
   const needsApproval = !automaticGrading && canApproveGrading && modelGradingIdsCount > 0;
   const gradesOnSubmit = Boolean(automaticGrading && modelGradingIdsCount);
+  const skipGrading = teaching ? '交卷，暂不批改' : '只保存作答';
   const containerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     containerRef.current?.focus();
@@ -195,15 +212,17 @@ export function WorkbookSubmitConfirm({
       )}
       {gradesOnSubmit && <p>交卷后会自动批改已选的 {modelGradingIdsCount} 道题。</p>}
       {!needsApproval && !gradesOnSubmit && modelGradingTotal > 0 && <p>需要模型批改的作答会先保存。</p>}
+      {offerTeaching && <WorkbookTeachingChoice checked={teaching} disabled={submissionBlocked} onChange={setTeaching} />}
       <div className="wbv2-confirm-actions">
         {needsApproval && (
-          <Button variant="filled" size="sm" disabled={submissionBlocked} onClick={() => onSubmit(true)}>交卷并批改</Button>
+          <Button variant="filled" size="sm" disabled={submissionBlocked} onClick={() => onSubmit(true, teaching)}>交卷并批改</Button>
         )}
-        <Button variant={needsApproval ? 'tonal' : 'filled'} size="sm" disabled={submissionBlocked} onClick={() => onSubmit(gradesOnSubmit)}>
-          {needsApproval ? '只保存作答' : loading ? '直接交卷' : answeredCount < total ? '交已做部分' : '确认交卷'}
+        <Button variant={needsApproval ? 'tonal' : 'filled'} size="sm" disabled={submissionBlocked}
+          onClick={() => onSubmit(gradesOnSubmit, teaching)}>
+          {needsApproval ? skipGrading : loading ? '直接交卷' : answeredCount < total ? '交已做部分' : '确认交卷'}
         </Button>
         {gradesOnSubmit && (
-          <Button variant="text" size="sm" disabled={submissionBlocked} onClick={() => onSubmit(false)}>只保存作答</Button>
+          <Button variant="text" size="sm" disabled={submissionBlocked} onClick={() => onSubmit(false, teaching)}>{skipGrading}</Button>
         )}
         <Button variant="text" size="sm" onClick={onBackToBlank}>回去看</Button>
       </div>
