@@ -5,7 +5,7 @@ import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openMemoryManagement } from '../../companion/memory-management.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { mutateFactAccess, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
-import { createRecallTimeHorizon } from '../companion-recall.ts';
+import { createRecallTimeHorizon, permitsCompanionRecall } from '../companion-recall.ts';
 import { createLearnerContextAssembler } from '../learner-context.ts';
 import { readRecallPreview } from '../recall-preview.ts';
 
@@ -21,6 +21,12 @@ it('MAN-128 使用本地日历和注入的时间判断记忆距离', () => {
   expect(soften('2026-12-06T16:30:00Z、2026-12-04、2026-11-29、2026-11-21、2026-11-12、2026-08-03'))
     .toBe('今天、前几天、上周、两周前、上个月、几个月前');
   expect(soften('2026-11-12T10:20:30.123+08:00 那道方程题')).toBe('上个月 那道方程题');
+  expect(permitsCompanionRecall('companion.memoryAssertion', {
+    text: '可回忆的旧记忆断言', scope: { subject: '物理', validUntil: '2026-12-20T00:00:00Z' },
+  }, enabled)).toBe(true);
+  expect(permitsCompanionRecall('companion.memoryAssertion', {
+    version: 2, kind: 'state', text: '只在今天生效的临时状态', ttl: '2026-12-08T00:00:00Z',
+  }, enabled)).toBe(false);
 });
 
 it('MAN-128 同伴动态记忆自然呈现，保留见证并在每轮复验授权、暂停和暂不带入', async () => {

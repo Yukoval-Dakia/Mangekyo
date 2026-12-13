@@ -19,9 +19,8 @@ export const recallText = (value: unknown) => typeof value === 'string' ? value.
 
 export function permitsCompanionRecall(type: string, value: unknown, purpose: readonly string[], text = ''): boolean {
   const data = rec(value);
-  const scope = rec(data.scope);
   if (type === 'companion.carePause' || data.turnOnly === true) return false;
-  if ([data.ttl, data.valid_until, data.expiresAt, scope.validUntil].some(value => value != null)) return false;
+  if ([data.ttl, data.valid_until, data.expiresAt].some(value => value != null)) return false;
   if ([data.purposePreset, data.privacyProfile, data.privacyScope, data.retention, ...purpose].some(value =>
     typeof value === 'string' && (privatePresets.has(value.replaceAll('-', '_')) || value.startsWith('turn-only:')),
   )) return false;
