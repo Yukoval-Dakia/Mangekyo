@@ -14,13 +14,31 @@ import {
   sanitizeSymKey, transformSymSpansToMarkdown, usePageDocState,
 } from './presentation/page-doc-state.ts';
 import { handleSpaNavigation } from './today-v2/shared';
-import { normalizeMathDelimiters, parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks } from './math-blocks';
+import {
+  normalizeMathDelimiters, normalizeMathLineBreaks, parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks,
+} from './math-blocks';
 
 export { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks };
 
 const MK_CITE_PREFIX = '#mk-cite-';
 const REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [math];
+
+function prepareMath(node: MarkdownElement) {
+  const classes = node.properties.className;
+  // Both remark-math and fenced math blocks emit <code class="language-math">.
+  if (node.tagName === 'code' && Array.isArray(classes) && classes.includes('language-math')) {
+    for (const child of node.children) {
+      if (child.type === 'text') child.value = normalizeMathLineBreaks(child.value);
+    }
+    return;
+  }
+  for (const child of node.children) if (child.type === 'element') prepareMath(child);
+}
+
 const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [
+  () => (tree) => {
+    for (const node of tree.children) if (node.type === 'element') prepareMath(node);
+  },
   [renderMath, mathOptions],
 ];
 const RICH_TEXT_RE = /[$\\`*_~[\]<>#|\n]|^\s*(?:[-+•]|\d+\.)\s|https?:\/\//;
@@ -41,7 +59,8 @@ const MathBlock = memo(function MathBlock({ block, components }: { readonly bloc
   if (table) {
     const cellComponents = components ? { ...components, ...INLINE_CELL_COMPONENTS } : INLINE_CELL_COMPONENTS;
     const renderCell = (content: string) => (
-      <Markdown skipHtml remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} urlTransform={urlTransform} components={cellComponents}>
+      <Markdown skipHtml remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS}
+        urlTransform={urlTransform} components={cellComponents}>
         {content}
       </Markdown>
     );
@@ -51,7 +70,9 @@ const MathBlock = memo(function MathBlock({ block, components }: { readonly bloc
           <thead>
             <tr>
               {table.headers.map((cell, ci) => (
-                <th key={ci} style={table.alignments[ci] !== 'left' ? { textAlign: table.alignments[ci] } : undefined}>{renderCell(cell)}</th>
+                <th key={ci} style={table.alignments[ci] !== 'left' ? { textAlign: table.alignments[ci] } : undefined}>
+                  {renderCell(cell)}
+                </th>
               ))}
             </tr>
           </thead>
@@ -59,7 +80,9 @@ const MathBlock = memo(function MathBlock({ block, components }: { readonly bloc
             {table.rows.map((row, ri) => (
               <tr key={ri}>
                 {table.headers.map((_, ci) => (
-                  <td key={ci} style={table.alignments[ci] !== 'left' ? { textAlign: table.alignments[ci] } : undefined}>{renderCell(row[ci] ?? '')}</td>
+                  <td key={ci} style={table.alignments[ci] !== 'left' ? { textAlign: table.alignments[ci] } : undefined}>
+                    {renderCell(row[ci] ?? '')}
+                  </td>
                 ))}
               </tr>
             ))}
@@ -69,7 +92,8 @@ const MathBlock = memo(function MathBlock({ block, components }: { readonly bloc
     );
   }
   return (
-    <Markdown skipHtml remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} urlTransform={urlTransform} {...(components ? { components } : {})}>
+    <Markdown skipHtml remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS}
+      urlTransform={urlTransform} {...(components ? { components } : {})}>
       {block}
     </Markdown>
   );
@@ -194,7 +218,8 @@ const MathText = memo(function MathText({ text, streaming = false, citations, on
               onClick={() => openReferenceWorkslot({ recall })}>{entry.index}</button>
           );
           return entry.href ? (
-            <a className="mk-cite-badge" href={entry.href} title={title} aria-label={ariaLabel} onClick={(e: MouseEvent<HTMLAnchorElement>) => handleSpaNavigation(e, entry.href!, onNavigate)}>
+            <a className="mk-cite-badge" href={entry.href} title={title} aria-label={ariaLabel}
+              onClick={(e: MouseEvent<HTMLAnchorElement>) => handleSpaNavigation(e, entry.href!, onNavigate)}>
               {entry.index}
             </a>
           ) : (
