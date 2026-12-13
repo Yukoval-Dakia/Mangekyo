@@ -89,6 +89,8 @@ export type SubmitAttemptBody = {
 };
 export const submitAttempt = (paperId: string, body: SubmitAttemptBody) =>
   post<WorkbookV2Detail>(paperPath(paperId, '/attempts'), body);
+export const setAttemptTeaching = (paperId: string, attemptId: string, paperRev: number, attemptRev: number, enabled: boolean) =>
+  post<WorkbookV2Detail>(attemptPath(paperId, attemptId, '/teaching'), { paperRev, attemptRev, enabled });
 export const loadPreSubmitCue = (paperId: string, rev: number, itemId: string, signal: AbortSignal) =>
   getNoStore<{ itemId: string; text: string; justGraduated: false } | null>(
     paperPath(paperId, `/items/${enc(itemId)}/inhibition?paperRev=${rev}`), signal,

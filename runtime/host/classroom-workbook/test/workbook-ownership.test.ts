@@ -54,7 +54,7 @@ beforeEach(() => {
   fact.mockImplementation(async (id: string) => {
     const row = saved.get(id);
     if (!row) throw new FactNotFoundError();
-    return { ...row, ref: { id, rev: 1, learner: '01KFS4AAA00000000000000000' }, accessEpoch: '3' };
+    return { ...row, ref: { id, rev: 1, learner: '01KFS4AAA00000000000000000' }, purpose: ['storage'], accessEpoch: '3' };
   });
   rows.mockImplementation(async () => [...saved].flatMap(([id, row]) =>
     row.type === workbookCorrectionType ? [{ id, data: row.value, createdTick: '5' }] : []));

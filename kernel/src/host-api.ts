@@ -6,6 +6,7 @@ export {
 } from './spoiler-policy.ts';
 export { type CrossModuleWrites } from './commands/contracts.ts';
 export { readFactCollection, readFactType, readValueRevisions } from './commands/fact-collection.ts';
+export { countStorageOnlyFacts } from './commands/fact-queries.ts';
 export { readCommandProposals, readProposalById, readRecordedCommand, undoCommand } from './commands/handle.ts';
 export { isUneditedCompanionDraft } from './commands/writes.ts';
 export {

@@ -17,7 +17,7 @@ import { QuestionPresentation, useWorkbookPresentation } from '../workbook-prese
 import type { Resource } from '../workspace.tsx';
 import {
   ApiError, loadFaultPatterns, loadPaper, loadPreSubmitCue, loadPreSubmitPitfalls, loadReviewActions,
-  markCorrected, recheckCritique, type FaultPatternWire,
+  markCorrected, recheckCritique, setAttemptTeaching, type FaultPatternWire,
 } from './api.ts';
 import { WorkbookBacktraceReview } from './DualBacktraceDrawer.tsx';
 import type { BlindStrategyProps } from './BlindStrategyCard';
@@ -36,10 +36,13 @@ import type {
   CompanionCitation, L0Source, OpenedHintState, PreSubmitPitfall, SavedTakeawayState,
   WorkbookMaterialAnchor, WorkbookReviewActions, WorkbookV2Assessment, WorkbookV2Attempt, WorkbookV2Detail,
 } from './types.ts';
-import { WorkbookBottomDock, WorkbookHeader, WorkbookQuestionNav, WorkbookSubmitConfirm } from './WorkbookChrome.tsx';
+import {
+  WorkbookBottomDock, WorkbookHeader, WorkbookQuestionNav, WorkbookSubmitConfirm, WorkbookTeachingChoice,
+} from './WorkbookChrome.tsx';
 
 type PreSubmitState = { open: boolean; loading: boolean; unavailable: boolean; pitfalls: readonly PreSubmitPitfall[] };
 type SubmitState = { busy: boolean; error: string; queued: boolean };
+type ReviewAction = 'assess' | 'correct' | 'recheck' | 'repair' | 'teaching';
 const CLOSED_PRESUBMIT: PreSubmitState = { open: false, loading: false, unavailable: false, pitfalls: [] };
 const IDLE_SUBMIT: SubmitState = { busy: false, error: '', queued: false };
 
@@ -107,7 +110,7 @@ function WorkbookSession({
   const [reviewReload, reloadReview] = useState(0);
   const [reviewLoad, setReviewLoad] = useState<{ key: string; data?: WorkbookReviewActions; error?: string }>();
   const [focusItemId, setFocusItemId] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<{ kind: 'assess' | 'correct' | 'recheck' | 'repair'; itemId: string } | null>(null);
+  const [busyAction, setBusyAction] = useState<{ kind: ReviewAction; itemId: string } | null>(null);
   const [actionError, setActionError] = useState('');
   const [backtraceOpen, setBacktraceOpen] = useState(false);
   const [faultPattern, setFaultPattern] = useState<FaultPatternWire | null>(null);
@@ -450,7 +453,7 @@ function WorkbookSession({
     else if (event.key === 'ArrowRight' && index < total - 1) { event.preventDefault(); go(index + 1, true); }
   }), [go, index, total]);
 
-  async function submit(gradeWithModel = false) {
+  async function submit(gradeWithModel = false, teaching = false) {
     if (!paper || paper.id !== paperId || !watermark.ready || attachments.lock.locked || submitLock.current || submittedAttempt ||
       attachmentWarning) return;
     if ((!sitting?.frozen && !answered.size) || !flushDraft()) return;
@@ -487,11 +490,20 @@ function WorkbookSession({
         ...(assessmentDestination && { assessmentDestination }),
       });
       if (outcome.kind === 'ok') {
+        let detail = outcome.paper;
+        if (teaching && paper.revision) {
+          try {
+            // Only grant against the original submission. A later revocation must win over a delayed response.
+            detail = await setAttemptTeaching(paperId, outcome.attempt.id, paper.revision, 1, true);
+          } catch {
+            setActionError('交卷成功，但没能确认读取权限。请刷新后核对开关。');
+          }
+        }
         justSubmitted.current = true;
         resetLocalSitting(null);
         setGraduation(outcome.paper.inhibitionGraduation);
-        setSubmittedAttempt(outcome.attempt);
-        setPaper(outcome.paper);
+        setSubmittedAttempt(detail.attempts?.find(a => a.id === outcome.attempt.id) ?? outcome.attempt);
+        setPaper(detail);
         setIndex(0);
       } else if (outcome.kind === 'deleted') {
         resetLocalSitting(frozenRaw, active.requestId);
@@ -501,7 +513,10 @@ function WorkbookSession({
           retireDraft(paperId, frozenRaw, active.requestId);
           setSubmitError(outcome.message);
         }
-      } else if (outcome.kind === 'queued') setSubmitState(s => ({ ...s, queued: true }));
+      } else if (outcome.kind === 'queued') {
+        setSubmitState(s => ({ ...s, queued: true }));
+        if (teaching) setSubmitError('联网交卷后，请在结果页开启同伴读取权限。');
+      }
       else if (outcome.kind === 'error') {
         setSubmitError(outcome.cause !== undefined ? formatLearnerError(outcome.cause, outcome.message) : outcome.message);
       }
@@ -654,7 +669,7 @@ function WorkbookSession({
     if (!controller.signal.aborted) applyLoadedPaper(next);
   }
   async function runReviewAction(
-    kind: 'assess' | 'correct' | 'recheck' | 'repair', itemId: string, task: () => Promise<void>, onError: (caught: unknown) => string,
+    kind: ReviewAction, itemId: string, task: () => Promise<void>, onError: (caught: unknown) => string,
   ) {
     if (!submittedAttempt || busyAction) return;
     setActionError('');
@@ -924,6 +939,13 @@ function WorkbookSession({
           setPaperUrlAttempt();
         }}
       />
+      {submittedAttempt?.rev && paper.revision && !paper.sealedPractice && (
+        <WorkbookTeachingChoice checked={submittedAttempt.teaching === true} disabled={Boolean(busyAction) || busy}
+          onChange={enabled => void runReviewAction('teaching', submittedAttempt.id, async () => {
+            refreshAbortRef.current?.abort();
+            applyLoadedPaper(await setAttemptTeaching(paperId, submittedAttempt.id, paper.revision!, submittedAttempt.rev!, enabled));
+          }, () => '没能确认读取权限，请刷新后核对开关。')} />
+      )}
       {destination && (pendingIds.length > 0 || grading.progress) && total > 1 && !singleQuestionOnly && (
         <AssessTrigger key={scope} destination={destination}
           progress={grading.progress} count={pendingIds.length} onAssess={() => handleAssess(pendingIds)} />
@@ -1034,7 +1056,8 @@ function WorkbookSession({
           automaticGrading={automaticGrading} canApproveGrading={canApproveGrading}
           modelGradingTotal={modelGradingItems.length} modelName={assessmentSettings?.model} submissionBlocked={submissionBlocked}
           onJumpToItem={itemId => { closeSubmitCard(); jumpToQuestion(itemId); }}
-          onSubmit={gradeWithModel => { closeSubmitCard(); void submit(gradeWithModel); }}
+          offerTeaching={!paper.sealedPractice && Boolean(paper.revision)}
+          onSubmit={(gradeWithModel, teaching) => { closeSubmitCard(); void submit(gradeWithModel, teaching); }}
           onBackToBlank={() => {
             closeSubmitCard();
             const blank = questions.find(q => !answered.has(q.id));

@@ -25,7 +25,7 @@ import { dispatchLockedEffect, RequestError, storageRead } from '../core/index.t
 import { manifestValid } from './shared.ts';
 import {
   assessmentExecutionFailed, assessmentInputsBlocked, authorizeBankBasis, formalAssessmentSlotKey, isAssessmentReadFailure,
-  type AssessmentScope,
+  readSavedWorkbookAssessment, type AssessmentScope,
 } from '../core/workbook-assessment-read.ts';
 
 export async function registerFormalAssessment(
@@ -34,6 +34,7 @@ export async function registerFormalAssessment(
   policy: CandidatePolicy,
   release: k.FactSnapshot,
   submission: k.FactSnapshot,
+  options?: { reuseSlot?: true | 'renewScope' },
 ) {
   const scope: AssessmentScope = {
     releaseRef: { id: release.ref.id, rev: release.ref.rev },
@@ -43,7 +44,7 @@ export async function registerFormalAssessment(
   };
   const slotType = policy.slot.type;
   const slotKey = formalAssessmentSlotKey(slotType, scope.releaseRef, scope.submissionRef);
-  await requestCatalogedWork(tx, tick, { slotType, slotKey, deriver: policy.deriver }, JSON.stringify(scope));
+  await requestCatalogedWork(tx, tick, { slotType, slotKey, deriver: policy.deriver }, JSON.stringify(scope), options);
 }
 
 export function createDefaultWorkbookAssessmentHost(
@@ -119,15 +120,41 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
   const safeHost: WorkbookAssessmentHost = resolved === undefined
     ? (runCodeSandbox === undefined ? host : withoutRunner)
     : { ...host, runCodeSandbox: resolved.run };
+  const unfinishedFormalWork = (tx: k.DbTransaction, slotType: string) =>
+    k.listWorkRows(tx, { slotTypes: [slotType], states: ['ready', 'waiting', 'blocked'] });
   const afterFactsChanged: k.CommandHooks['onFactsChanged'] = async (tx, tick, changes) => {
     const read = storageRead(tx);
     for (const { ref, kind, factType } of changes) {
       const publish = factType === workbookPaperType && kind === 'create';
-      const assess = factType === workbookAttemptType && (kind === 'create' || kind === 'correct');
-      if (!publish && !assess) continue;
+      const paperGrant = factType === workbookPaperType && kind === 'set_purpose';
+      const assess = factType === workbookAttemptType && (kind === 'create' || kind === 'correct' || kind === 'set_purpose');
+      if (!publish && !paperGrant && !assess) continue;
       const fact = await read.fact(ref.id, { mode: 'following' });
       if (publish) {
         verifyPublication(workbookPaper(fact.value), safeHost.readVerifiedEvidence);
+        continue;
+      }
+      if (paperGrant) {
+        const paper = workbookPaper(fact.value);
+        const release = paper.assessmentRelease?.releaseRef;
+        if (!release) continue;
+        const policy = wb.workbookAssessmentPolicyFor(paper);
+        const frozen = await read.fact(release.id, { mode: 'pinned', rev: release.rev });
+        for (const row of await unfinishedFormalWork(tx, policy.slot.type)) {
+          const scope = row.slotScopeKeys as Partial<AssessmentScope> | null;
+          if (
+            scope?.releaseRef?.id !== release.id || scope.releaseRef.rev !== release.rev ||
+            scope.releaseEpoch === frozen.accessEpoch || !scope.submissionRef?.id ||
+            !Number.isInteger(scope.submissionRef.rev)
+          ) continue;
+          let attempt: k.FactSnapshot;
+          try { attempt = await read.fact(k.factId(scope.submissionRef.id), { mode: 'following' }); }
+          catch (error) { if (k.isFactUnavailable(error)) continue; throw error; }
+          if (attempt.type !== workbookAttemptType || attempt.ref.rev !== scope.submissionRef.rev) continue;
+          if (await readSavedWorkbookAssessment(tx, release, attempt, fact)) continue;
+          await k.cancelPendingWork(tx, tick, [row], 'fact-access-changed', { includeBlockedSlotTypes: [policy.slot.type] });
+          await registerFormalAssessment(tx, tick, policy, frozen, attempt, { reuseSlot: 'renewScope' });
+        }
         continue;
       }
       const { paper } = workbookAttempt(fact.value);
@@ -135,6 +162,18 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
       if (!release) continue;
       const policy = wb.workbookAssessmentPolicyFor(paper);
       const frozen = await read.fact(release.id, { mode: 'pinned', rev: release.rev });
+      if (kind === 'set_purpose') {
+        const currentPaper = await read.fact(release.id, { mode: 'following' });
+        if (await readSavedWorkbookAssessment(tx, release, fact, currentPaper)) continue;
+        const superseded = (await unfinishedFormalWork(tx, policy.slot.type)).filter(row => {
+          const scope = row.slotScopeKeys as Partial<AssessmentScope> | null;
+          return scope?.submissionRef?.id === fact.ref.id &&
+            Number.isInteger(scope.submissionRef.rev) && scope.submissionRef.rev < fact.ref.rev;
+        });
+        if (superseded.length) {
+          await k.cancelPendingWork(tx, tick, superseded, 'fact-access-changed', { includeBlockedSlotTypes: [policy.slot.type] });
+        }
+      }
       await registerFormalAssessment(tx, tick, policy, frozen, fact);
     }
   };

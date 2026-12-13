@@ -116,6 +116,88 @@ export function listLiveFactRows(tx: ReadTransaction, q: LiveFactRowsQuery): Pro
   if (!built) return Promise.resolve([]);
   return queryRows<LiveFactRow>(tx, `SELECT ${FACT_BASE_COLS}, ${LIVE_PURPOSE} AS purpose ${FACT_REV_JOIN} ${built.tail}`, built.params);
 }
+/** Count only. Neither identifiers nor JSON values cross the database boundary. */
+export async function countStorageOnlyFacts(tx: ReadTransaction, q: {
+  type: string; timeField: string; since: string; through: string;
+  parentField: string; excludedIds: readonly string[]; containsAny: readonly Record<string, unknown>[];
+  resultSlot: { type: string; factField: string; verdictField: string; verdicts: readonly string[] };
+  formalSlotType?: string;
+}) {
+  const row = await queryOne<{ count: number }>(tx,
+    `SELECT count(*)::int AS count ${FACT_REV_JOIN}
+     WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND r.kind='value' AND ${NOT_TOMBSTONED}
+       AND 'storage'=ANY(${LIVE_PURPOSE}) AND NOT (${LIVE_PURPOSE} && ARRAY['teaching','all']::text[])
+       AND NOT (f.id=ANY($3::text[]) OR (r.data->>($4::text))=ANY($3::text[]))
+       AND (r.data->>($5::text)) BETWEEN $6 AND $7
+       AND (r.data @> ANY($8::jsonb[]) OR EXISTS (
+         SELECT 1 FROM slot_state s JOIN derivations d
+           ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,coalesce(s.current_id,s.last_id))
+         WHERE s.learner_id=f.learner_id AND s.slot_type=$9 AND d.scope_keys->>($10::text)=f.id
+           AND NOT d.is_shadow AND d.selection_ended_tick IS NULL AND d.effective_tick>=d.gather_tick
+           AND d.value->>($11::text)=ANY($12::text[])
+           AND ((s.current_id=d.id AND d.lifecycle='effective' AND d.invalidated_tick IS NULL)
+             OR (s.current_id IS NULL AND d.lifecycle='stale' AND d.error->>'reason'='fact-access-changed'
+               -- A grant change archives a grade. Count it only across uninterrupted purpose changes on both facts.
+               AND d.manifest->>'purpose'='storage' AND jsonb_array_length(d.manifest->'inputs')=2
+               AND 2=(
+                 SELECT count(DISTINCT b.id) FROM jsonb_array_elements(d.manifest->'inputs') i
+                 JOIN facts b ON b.learner_id=f.learner_id AND b.id=i->>'id'
+                 WHERE i->>'kind'='fact' AND i->>'mode'='following' AND b.id IN (f.id,r.data->>($4::text))
+                   AND b.retracted_rev IS NULL AND 'storage'=ANY(b.purpose)
+                   AND b.current_rev-(i->>'rev')::int=b.access_epoch-(i->>'accessEpoch')::bigint
+                   AND NOT EXISTS (
+                     SELECT 1 FROM fact_revs v WHERE v.learner_id=b.learner_id AND v.fact_id=b.id
+                       AND v.rev>=(i->>'rev')::int AND (v.kind<>'value' OR NOT 'storage'=ANY(v.purpose))
+                   )
+               )))
+       ) OR ($13::text IS NOT NULL AND EXISTS (
+         SELECT 1 FROM slot_state s JOIN derivations d
+           ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,coalesce(s.current_id,s.last_id))
+         WHERE s.learner_id=f.learner_id AND s.slot_type=$13
+           AND d.scope_keys->'submissionRef'->>'id'=f.id
+           AND d.scope_keys->'releaseRef'->>'id'=r.data->>($4::text)
+           AND d.scope_keys->'releaseRef'->>'rev'=r.data->'paper'->'assessmentRelease'->'releaseRef'->>'rev'
+           AND (d.scope_keys->'submissionRef'->>'rev')::int<=f.current_rev
+           AND NOT EXISTS (
+             SELECT 1 FROM slot_state s2
+             WHERE s2.learner_id=f.learner_id AND s2.slot_type=$13
+               AND s2.scope_keys->'submissionRef'->>'id'=f.id
+               AND s2.scope_keys->'releaseRef'=d.scope_keys->'releaseRef'
+               AND (s2.scope_keys->'submissionRef'->>'rev')::int>(d.scope_keys->'submissionRef'->>'rev')::int
+               AND (s2.scope_keys->'submissionRef'->>'rev')::int<=f.current_rev
+               AND coalesce(s2.current_id,s2.last_id) IS NOT NULL
+           )
+           AND NOT d.is_shadow AND d.selection_ended_tick IS NULL AND d.effective_tick>=d.gather_tick
+           AND d.value->>'kind'='value'
+           AND (EXISTS (
+             SELECT 1 FROM jsonb_array_elements(coalesce(d.value->'value'->'criteria','[]'::jsonb)) c
+             WHERE c->>'outcome'='scored' AND (c->>'maximum')::double precision>0
+               AND (c->>'earned')::double precision<(c->>'maximum')::double precision
+           ) OR EXISTS (
+             SELECT 1 FROM jsonb_array_elements(coalesce(d.value->'value'->'result'->'outcomes','[]'::jsonb)) o
+             WHERE o->>'verdict'=ANY($12::text[])
+           ))
+           AND ((s.current_id=d.id AND d.lifecycle='effective' AND d.invalidated_tick IS NULL)
+             OR (s.current_id IS NULL AND d.lifecycle='stale' AND d.error->>'reason'='fact-access-changed'
+               AND 2=(
+                 SELECT count(DISTINCT b.id) FROM jsonb_array_elements(d.manifest->'inputs') i
+                 JOIN facts b ON b.learner_id=f.learner_id AND b.id=i->>'id'
+                 WHERE i->>'kind'='fact'
+                   AND ((b.id=f.id AND i->>'mode'='following') OR (b.id=r.data->>($4::text) AND i->>'mode'='pinned'))
+                   AND b.retracted_rev IS NULL AND (d.manifest->>'purpose')=ANY(b.purpose)
+                   AND NOT EXISTS (
+                     SELECT 1 FROM fact_revs base JOIN fact_revs v ON (v.learner_id,v.fact_id)=(base.learner_id,base.fact_id)
+                     WHERE base.learner_id=b.learner_id AND base.fact_id=b.id AND base.rev=(i->>'rev')::int AND v.rev>=base.rev
+                       AND (v.kind<>'value' OR v.data<>base.data OR NOT (d.manifest->>'purpose')=ANY(v.purpose))
+                   )
+               )))
+       )))`,
+    [tx.learner, q.type, q.excludedIds, q.parentField, q.timeField, q.since, q.through,
+      q.containsAny.map(value => JSON.stringify(value)), q.resultSlot.type, q.resultSlot.factField,
+      q.resultSlot.verdictField, q.resultSlot.verdicts, q.formalSlotType ?? null],
+  );
+  return row?.count ?? 0;
+}
 export function readFactsWithRevs(tx: MaybeLearnerQuery, q: FactsWithRevsQuery = {}) {
   type Row = LiveFactRow & Readonly<{
     retractedRev: number | null; sticky: boolean; author: string; tombstoned: boolean; anyLearnerRev: boolean;

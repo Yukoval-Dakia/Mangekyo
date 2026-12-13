@@ -514,6 +514,7 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
     offline('/api/papers/sealed-practice', (input, wm) => requireAdmission().admit(input, wm), 201);
     getOne('/api/papers/sealed-practice/:ulid/teaching', id => requireAdmission().getTeaching(id));
     putOne('/api/papers/sealed-practice/:ulid/teaching', (id, input) => requireAdmission().teaching(id, input));
+    post('/api/papers/:ulid/attempts/:ulid/teaching', (input, [p, a]) => workbook.setTeaching(p!, a!, input));
     post('/api/papers/:ulid/attempts/:ulid/assessments', (input, [p, a]) => workbook.assess(p!, a!, input));
     post('/api/papers/:ulid/attempts/:ulid/critique-rechecks', (input, [p, a]) => workbook.recheckCritique(p!, a!, input));
     offline('/api/papers/:ulid/attempts/:ulid/corrections', (input, wm, [p, a]) => workbook.correct(p!, a!, input, wm));
