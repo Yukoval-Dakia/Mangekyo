@@ -1,3 +1,4 @@
+import { readMisconceptions } from './misconceptions.ts';
 import type { RecallPacket } from '@mangekyo/contracts/recall';
 import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { memoAsync } from '@mangekyo/module-activity/views/validation';
@@ -5,7 +6,7 @@ import { trySync } from '../core/read-support.ts';
 import { memoryAssertion, memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import type { KeypointCandidate } from '@mangekyo/module-companion/views/memory-keypoints';
 import { matchesMemoryAssertionScope } from '@mangekyo/module-companion/views/memory-slice';
-import { CRYSTAL_RULE_CHARS, mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import { CRYSTAL_RULE_CHARS, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import {
   retrieveStudyContext, type GatewayWitness, type HardStudyPoint, type RankedPoint, type RetrievalInput
 } from '@mangekyo/module-companion/views/study-context';
@@ -37,7 +38,7 @@ type Driver = (
 
 const witness = (fact: FactSnapshot): GatewayWitness => toWitness(fact, 'following');
 const CONCEPTS = new Set(['concept', 'method', 'archetype']);
-const AUTHORS = new Set(['observation', 'misconception', 'state']);
+const AUTHORS = new Set(['observation', 'state']);
 const record = (fact: FactSnapshot) => fact.value as Record<string, unknown>;
 const short = (value: unknown, cap: number) => (typeof value === 'string' ? compressKeypointText(value, cap).text : '');
 function conceptInfo(fact: FactSnapshot) {
@@ -148,7 +149,7 @@ export async function openStudioRetrieval(
       const current = await openUnderstanding(fact.value, access, now, basis);
       if (!current) return;
       const signal = { ...misconception, text: short(current.text, 60) };
-      return current.kind === 'misconception' ? signal : { ...signal, topic: 'mastery', pedagogy: 0.7 };
+      return { ...signal, topic: 'mastery', pedagogy: 0.7 };
     }
     const assertion = trySync(() => memoryAssertion(fact.value));
     if (!assertion || !matchesMemoryAssertionScope(assertion, now.toISOString(), undefined, anchors)) return;
@@ -156,20 +157,24 @@ export async function openStudioRetrieval(
       basis.some(ref => ref.id === item.id && ref.rev === item.rev && ref.epoch === item.accessEpoch))) return;
     return { ...misconception, text: short(assertion.text, 60) };
   }
-  async function openCrystal(fact: FactSnapshot, basis: GatewayWitness[]): Promise<SoftSignal | undefined> {
-    const crystal = trySync(() => mistakeCrystal(fact.value));
-    if (!crystal || crystal.withdrawn || held.has(crystal.conceptId)) return;
-    for (const ref of crystal.sourceRefs) {
-      const source = await open(ref.id);
-      if (!source || source.ref.rev !== ref.rev || source.accessEpoch !== ref.accessEpoch) return;
-      const fb = record(source).feedback;
-      if (!Array.isArray(fb) || !fb.some(item => item && typeof item === 'object' &&
-          item.questionId === ref.itemId && ['incorrect', 'partial'].includes(String(item.result)))) return;
-      basis.push(witness(source));
+  const causes = memoAsync(async (concept: string) => {
+    const canRead = typeof recipient === 'function' ? recipient : () => true;
+    return (await readMisconceptions(tx, canRead, concept ? [concept] : undefined)).items;
+  });
+  async function openCause(fact: FactSnapshot, basis: GatewayWitness[]): Promise<SoftSignal | undefined> {
+    const raw = record(fact);
+    const concept = String(raw.conceptId ?? (raw.scope as { object?: string })?.object ?? '');
+    if (held.has(concept)) return;
+    const item = (await causes(concept)).find(m => m.fact.ref.id === fact.ref.id);
+    if (!item || (ownTurn && item.sources.some(s => s.ref.id === ownTurn))) return;
+    for (const s of item.sources) {
+      if (!await openMatching(witness(s))) return;
+      basis.push(witness(s));
     }
+    const { value } = item;
     return {
-      topic: 'misconception', text: short(crystal.rule, CRYSTAL_RULE_CHARS), state: 'observed',
-      why: '由至少三次已授权失分作答凝练出的稳定错因规律。', pedagogy: 0.98, cluster: crystal.conceptId,
+      topic: 'misconception', text: short(value.rule, CRYSTAL_RULE_CHARS), state: 'observed',
+      why: '依据已授权的学习记录。', pedagogy: 0.98, cluster: value.conceptId,
     };
   }
   async function openSignal(fact: FactSnapshot, basis: GatewayWitness[], concept?: string): Promise<SoftSignal | undefined> {
@@ -191,8 +196,9 @@ export async function openStudioRetrieval(
         why: '来自即时追问，可结合当时的回答复盘。', pedagogy: 0.4,
       };
     }
+    if (fact.type === mistakeCrystalType || fact.type === 'learner.misconception' ||
+        (fact.type === memoryAssertionType && record(fact).kind === 'misconception')) return openCause(fact, basis);
     if (fact.type === memoryAssertionType) return openAssertion(fact, basis, concept);
-    if (fact.type === mistakeCrystalType) return openCrystal(fact, basis);
     if (['learner.studyMark', 'activity.workbookAttempt'].includes(fact.type)) return openActivitySignal(fact, access, basis);
     if (scene === 'workspace_search') {
       const data = record(fact);

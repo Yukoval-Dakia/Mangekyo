@@ -3,6 +3,7 @@ import { factId, stableId } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { studioHost, studioLearner, studioModule } from '../../core/identity.ts';
+import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { readElasticSediments } from '../textbook-sediments.ts';
 import { openTextbook, readTextbookMinefield } from '../textbook.ts';
 
@@ -229,8 +230,8 @@ describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real 
 
   it('readTextbookMinefield loads real verified mistakeCrystals and decaying pulse pitfalls from database', async () => {
     await withLearnerDatabase(studioLearner, async db => {
-      const [activity, content, companion] = await Promise.all([
-        studioModule('activity'), studioModule('content'), studioModule('companion'),
+      const [activity, content] = await Promise.all([
+        studioModule('activity'), studioModule('content'),
       ]);
       const hooks = createStudioCommandHooks();
       const textbook = openTextbook(db, content, hooks);
@@ -295,23 +296,13 @@ describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real 
       const grantedId = await recordRealCorrection('红笔先画受力图', 'q1');
       await recordRealCorrection('其他题位', 'q2', 'teaching');
 
-      const handleCompanion = studioHost(db).boundHandler([companion], hooks);
-      await handleCompanion({
-        type: 'companion.publishMistakeCrystal',
-        purpose: 'teaching',
-        requestId: 'pub-crystal-01',
-        input: {
-          action: 'publish',
-          id: crystalId,
-          data: {
-            conceptId,
-            patternKey: 'momentum-external-force',
-            rule: '列动量守恒前必须先核对系统合外力是否为零。',
-            sourceRefs: attempts.map(id => ({ id, rev: 2, accessEpoch: '1', itemId: 'q1' })),
-            supersedes: null,
-          },
-        },
-      });
+      await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick =>
+        seedStudioFact(tx, tick, crystalId, 'companion.mistakeCrystal', {
+          conceptId, patternKey: 'momentum-external-force',
+          rule: '列动量守恒前必须先核对系统合外力是否为零。',
+          sourceRefs: attempts.map(id => ({ id, rev: 2, accessEpoch: '1', itemId: 'q1' })),
+        }),
+      ));
 
       const created = await textbook.create({
         learner: studioLearner,
@@ -327,7 +318,10 @@ describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real 
       const page = await textbook.get({ learner: studioLearner, id: created.id });
       if (page.kind !== 'textbook') throw new Error('教材读取失败');
       const readSediments = () => studioHost(db).snapshot(tx =>
-        readElasticSediments(tx, page, { b1: [{ conceptId, state: 'decaying' }] }, new Date().toISOString()),
+        readElasticSediments(tx, page, { b1: [{ conceptId, state: 'decaying' }] }, new Date().toISOString()).then(result => {
+          expect(result.anchors.get('b1')?.check).toBe(result.sedimentsByBlock.b1?.[0]?.text);
+          return result.sedimentsByBlock;
+        }),
       );
       expect((await readSediments()).b1?.filter(entry => entry.kind === 'correction')).toEqual([]);
       await handleActivity({
@@ -377,9 +371,7 @@ describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real 
           sourceCount: 3,
         },
       ]);
-      expect(minefield.pitfalls).toEqual([
-        { id: conceptId, title: '动量守恒定律', detail: '列动量守恒前必须先核对系统合外力是否为零。' },
-      ]);
+      expect(minefield.pitfalls).toEqual([]);
       expect(minefield.thoughtPins).toEqual([{ id: 'block-pin-b1', note: '先看外力再列式' }]);
     }, { postgres: false });
   }, 20_000);

@@ -232,7 +232,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 记忆区域 | `runtime/host/knowledge/context-regions.ts` | 按意图投影授权区域，预算裁剪后仅标记完整装包的偏好 | 原始作答不占候选窗口 |
 | 记忆分页 | `modules/companion/views/{memory-claims,understanding,recall-packet}.ts` | 替代关系、理解版本与分页 | 按相同见证与原文排除已入请求的完整偏好和当轮提问 |
 | 管理凭据 | `runtime/host/research/memory-overview.ts` | 批量核对管理凭据 | |
-| 来源复核 | `runtime/host/knowledge/{claim-evidence,assertion-evidence}.ts` | 核对更正前驱、原话、作答及其授权。首轮和 C5 共用错因结晶逐条来源复验 | |
+| M1 一等错因（MAN-303） | `modules/learner/{facts/misconception,commands/append-misconception,views/misconception}.ts`、`runtime/host/knowledge/misconceptions.ts` | 在来源事务内按修订、授权代次、概念和题位追加见证。读取时重开有效批改与竞争模型槽位，按概念和错误模式归并。出题、教材锚点、口袋卡和同伴共用投影 | 禁止新增旧结晶或错因断言，禁止各端自行推算概率、合并错因或重建检查语 |
+| 来源复核 | `runtime/host/knowledge/{claim-evidence,assertion-evidence}.ts` | 核对更正前驱、原话、作答及其授权。首轮和 C5 通过 M1 逐条复验来源 | |
 | 伴学 | `runtime/host/companion/teach.ts`、`runtime/host/knowledge/teaching-memory-basis.ts` | 发送与发布前复验见证、期限和暂停状态 | B6/B7 软化时间，隔离私人情绪和短期状态 |
 | 认知反驳 | `modules/learner/{views/model-competition,views/cognitive-rebuttal-values,facts/cognitive-rebuttal}.ts` | 被动竞争心智模型 | |
 | 反驳声明 | `modules/learner/commands/declare-cognitive-rebuttal.ts` | `learner/model-competition@1` | |
@@ -395,7 +396,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 - **校园共驾**　`manage_activity` 的核销和过载操作以 `companion` 身份调用 `plan.recordSchoolRule`。它只接受 `expectedRev: null` 和上述两种规则。命令成功后返回 `undo_token`、规则 ID 和修订号。「今天」按读到的规则 ID、类型和修订撤回，沿用学习者的 `plan.saveRule`。
 - **宿主写入边界**　验算产物由 `activity.recordCalcArtifact` 写入，复核建议由 `companion.proposeLiveOverlay` 以可读作答为依据写入。订正复测需复验变式边、题目版本、可发状态和既往曝光，经题库组卷命令发放可打开的练习。宿主 API 不导出 `applyFactWrites`。
 - **同题卡壳再定位（MAN-165）**　单题展示回执按既有连续失败口径核验母题、战略取舍和战役。仅在来源齐备且允许提示时返回一句定位。
-  `companion.publishMistakeCrystal` 的单题放行分支仅保存题源标识与时间，复用园艺撤销日志，不参与错因推导或考试归因。
+  `companion.recordBypass` 的单题放行仅保存题源标识与时间，复用园艺撤销日志，不参与错因推导或考试归因。
 - **独立作答证据**　宿主在同一授权快照中按需复核展示与帮助记录。Learner 按提交、修订、题项和概念对齐见证，选题和迁移桥共用事件投影。迁移桥至少需要两条不同、可评分且无反驳的独立证据。教材引子只取作答投影。
   `modules/activity/views/backtrace-evidence.ts` 从获准的原卷、材料和知识边读取跨场依据。自编题以原卷与题项定位。
   `runtime/host/knowledge/graph-mastery-read.ts` 为图谱与「今天」稳态提示共用掌握度读取，沿用独立作答与 cognition@6.1。

@@ -25,7 +25,6 @@
     "./views/memory-keypoints": "./views/memory-keypoints.ts",
     "./views/memory-slice": "./views/memory-slice.ts",
     "./views/mistake-crystal-def": "./views/mistake-crystal-def.ts",
-    "./views/mistake-crystal-read": "./views/mistake-crystal-read.ts",
     "./views/objective-evidence": "./views/objective-evidence.ts",
     "./views/orchestrator-watch": "./views/orchestrator-watch.ts",
     "./views/persona": "./views/persona.ts",

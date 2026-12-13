@@ -31,6 +31,7 @@ export function beliefInput(input: unknown) {
   const assertions = hypotheses.map(value => {
     const entry = claimRecord(value);
     const data = extractedUnderstanding(entry.data);
+    if (data.kind === 'misconception') throw new ClaimInputError('错因请随作答或订正记录。');
     const quote = entry.quote === null ? null : claimEvidence(entry.quote);
     if (data.belief?.turn !== turnId || data.sticky || (data.belief.forgotten ? quote?.id !== turnId : quote !== null)) {
       throw new ClaimInputError('假设变更缺少当前回合依据。');

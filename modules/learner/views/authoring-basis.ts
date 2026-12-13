@@ -8,7 +8,7 @@ import {
   type FlowGraphSnapshot, type RawFlowFact, type RecordFlowMasteryLevel, type RecordFlowView,
 } from './record-flow.ts';
 import { mistakeSummary } from './record-flow-mistakes.ts';
-import { arr, compareId, formatErrorStageLabel, rec, str } from './mastery.ts';
+import { type ErrorStage, arr, compareId, formatErrorStageLabel, rec, str } from './mastery.ts';
 import { getOrInit } from '@mangekyo/module-content/views/content-guard';
 
 export type ConceptAuthoringMode = 'full' | 'cheatsheet' | 'concept_gap' | 'mistake_variant';
@@ -38,13 +38,16 @@ export type AuthoringSourceQuestionContext = {
   readonly errorStage?: string; readonly errorStageLabel?: string; readonly mistakeSummary?: string;
 };
 export type AuthoringForgettingTrend = 'stable' | 'fading' | 'urgent' | 'unknown';
-export type AuthoringMistakeCrystal = {
-  readonly id: string; readonly conceptId: string; readonly rule: string; readonly sourceFactIds?: readonly string[];
-};
 export type ConceptAuthoringOptions = {
   readonly heldFactIds?: ReadonlySet<string>; readonly assembledContext?: AssembledLearnerContext;
   readonly goalBasis?: { readonly id: string; readonly title: string; readonly text?: string };
-  readonly bootstrapSkeleton?: boolean; readonly mistakeCrystals?: readonly AuthoringMistakeCrystal[];
+  readonly bootstrapSkeleton?: boolean; readonly misconceptions?: readonly {
+    fact: { ref: { id: string } }; sources: readonly { ref: { id: string } }[];
+    value: {
+      conceptId: string; rule: string; errorStage?: ErrorStage | undefined;
+      sourceRefs?: readonly { id: string; itemId: string }[];
+    };
+  }[];
   readonly scene?: 'today_practice';
 };
 export type ConceptAuthoringContext = {
@@ -72,20 +75,7 @@ export type AuthoringBasisRequest = ConceptAuthoringQuery & Omit<ConceptAuthorin
   readonly snap: FlowGraphSnapshot;
   readonly heldFactIds: ReadonlySet<string>;
 };
-export type AuthoringBasisInput = Omit<AuthoringBasisRequest, 'snap' | 'heldFactIds' | 'assembledContext' | 'mistakeCrystals'>;
-
-export function mistakeCrystalBasisInputs(
-  crystals: readonly {
-    readonly fact: { readonly ref: { readonly id: string } };
-    readonly value: { readonly conceptId: string; readonly rule: string; readonly sourceRefs: readonly { readonly id: string }[] };
-  }[],
-  heldFactIds: ReadonlySet<string>,
-): AuthoringMistakeCrystal[] {
-  return crystals.flatMap(({ fact, value }) =>
-    heldFactIds.has(fact.ref.id) || heldFactIds.has(value.conceptId) || value.sourceRefs.some(ref => heldFactIds.has(ref.id))
-      ? []
-      : [{ id: fact.ref.id, conceptId: value.conceptId, rule: value.rule, sourceFactIds: value.sourceRefs.map(ref => ref.id) }]);
-}
+export type AuthoringBasisInput = Omit<AuthoringBasisRequest, 'snap' | 'heldFactIds' | 'assembledContext' | 'misconceptions'>;
 
 type AttemptSelection = {
   readonly attempt: RawFlowFact; readonly itemId: string; readonly prompt: string; readonly sourceQuestionId: string
@@ -253,10 +243,7 @@ function sourceContext(
   const verdict = assessment?.verdict || str(row?.result) || undefined;
   const errorStage = assessment?.errorStage || str(row?.errorStage) || undefined;
   const errorStageLabel = formatErrorStageLabel(errorStage);
-  const misconception = (snap.assertionsByRef.get(attempt.id) ?? []).find(assertion =>
-    canUse(assertion, snap, held) && text(rec(assertion.data).text) &&
-    arr(rec(assertion.data).evidence).some(e => str(rec(e).id) === attempt.id && str(rec(e).itemId) === selection.itemId));
-  const mistakeSummary = text(rec(misconception?.data).text) || (errorStageLabel
+  const mistakeSummary = (errorStageLabel
     ? `${errorStageLabel}：作答需要针对该环节复盘。`
     : verdict === 'incorrect' || verdict === 'partial' ? '本次作答未完全正确，需对照原题与作答复盘。' : undefined);
   return {
@@ -368,15 +355,13 @@ function authoringMistakes(request: AuthoringBasisRequest, selectedFlows: readon
       const source = id ? snap.factsById.get(id) : undefined;
       const questionId = canUse(source, snap, held) ? id : undefined;
       const questionPrompt = text(question?.prompt, 1200) || (questionId ? questionFields(source).prompt : '');
-      const assertion = (snap.assertionsByRef.get(attempt.attemptId) ?? []).find(fact =>
-        canUse(fact, snap, held) && arr(rec(fact.data).evidence).some(raw => str(rec(raw).itemId) === attempt.itemId));
       const { learnerAnswer } = itemAnswer(snap.factsById.get(attempt.attemptId)!, attempt.itemId, 800);
       const label = attempt.errorStage ? formatErrorStageLabel(attempt.errorStage) : undefined;
       return {
         attemptId: attempt.attemptId, paperId: attempt.paperId, paperTitle: attempt.paperTitle, itemId: attempt.itemId,
         ...(questionId ? { questionId } : {}), ...(questionPrompt ? { questionPrompt } : {}), verdict: attempt.verdict,
         ...(attempt.errorStage && label ? { errorStage: attempt.errorStage, errorStageLabel: label } : {}),
-        summary: text(rec(assertion?.data).text) || mistakeSummary(attempt, snap, label),
+        summary: mistakeSummary(attempt, snap, label),
         ...(learnerAnswer ? { learnerAnswer } : {}), occurredAt: isoOrNull(attempt.occurredAt),
       };
     });
@@ -469,23 +454,20 @@ function directAuthoringBasis(request: AuthoringBasisRequest): ConceptAuthoringC
     if (duplicate >= 0) mistakes.splice(duplicate, 1);
     mistakes.unshift(mistake);
   }
-  const crystals = (request.mistakeCrystals ?? []).filter(crystal =>
-    !held.has(crystal.id) && !(crystal.sourceFactIds ?? []).some(factId => held.has(factId)) &&
-    (conceptIds.length ? conceptIds.includes(crystal.conceptId)
-      : assembled.ids.has(crystal.id) || topicMatchesText(crystal.rule, parsedTopic)));
-  mistakes.push(...crystals.slice(0, 4).map(crystal => ({ summary: crystal.rule, occurredAt: null })));
+  const causes = (request.misconceptions ?? []).filter(({ fact, value, sources }) =>
+    ![fact, ...sources].some(s => held.has(s.ref.id)) && (conceptIds.length ? conceptIds.includes(value.conceptId)
+      : assembled.ids.has(fact.ref.id) || topicMatchesText(value.rule, parsedTopic)));
+  for (const { value } of causes.slice(0, 4)) {
+    const index = mistakes.findIndex(m => value.sourceRefs?.some(r => r.id === m.attemptId && r.itemId === m.itemId));
+    if (index < 0) mistakes.push({ summary: value.rule, occurredAt: null });
+    else mistakes[index] = { ...mistakes[index]!, summary: value.rule };
+  }
 
   const stickingPoints: AuthoringStickingPoint[] = [
-    ...selectedFlows.flatMap(item => item.misconceptions)
-      .filter(item => !held.has(item.id) && canUse(snap.factsById.get(item.id), snap, held))
-      .map(item => {
-        const label = item.errorStage ? formatErrorStageLabel(item.errorStage) : undefined;
-        return {
-          kind: 'misconception' as const, id: item.id, title: label ? `${label}错因` : '薄弱错因', excerpt: item.summary,
-          ...(item.errorStage && label ? { errorStage: item.errorStage, errorStageLabel: label } : {}),
-          occurredAt: isoOrNull(snap.factsById.get(item.id)?.createdTick ?? null),
-        };
-      }),
+    ...causes.map(({ fact, value }) => ({
+      kind: 'misconception' as const, id: fact.ref.id, title: '薄弱错因', excerpt: value.rule, occurredAt: null,
+      ...(value.errorStage && { errorStage: value.errorStage, errorStageLabel: formatErrorStageLabel(value.errorStage) }),
+    })),
     ...selectedFlows.flatMap(item => item.discussions)
       .filter(item => !held.has(item.turnId) && !snap.feedbackByTurnId.get(item.turnId)?.isCrisis)
       .map(item => ({
@@ -493,11 +475,11 @@ function directAuthoringBasis(request: AuthoringBasisRequest): ConceptAuthoringC
       })),
   ].slice(0, 8);
 
-  const crystalIds = new Set(crystals.map(crystal => crystal.id));
+  const causeIds = new Set(causes.flatMap(({ fact, sources }) => [fact, ...sources].map(s => s.ref.id as string)));
   const relatedIds = new Set([
     ...selectedFlows.flatMap(item => [...item.graphNeighbors, ...item.provenance, ...item.derived])
       .map(item => item.id).filter(id => id !== 'onboarding' && !held.has(id)),
-    ...conceptIds, ...(explicit ? [] : assembled.ids), ...crystalIds, ...(sourceQuestion ? [sourceQuestion.id] : []),
+    ...conceptIds, ...(explicit ? [] : assembled.ids), ...causeIds, ...(sourceQuestion ? [sourceQuestion.id] : []),
     ...mistakes.flatMap(m => [m.paperId, m.questionId].filter((id): id is string => Boolean(id))),
   ]);
   const materials = authoringMaterials(request, relatedIds, parsedTopic);
@@ -511,7 +493,7 @@ function directAuthoringBasis(request: AuthoringBasisRequest): ConceptAuthoringC
     ...mistakes.flatMap(m => [m.attemptId, m.paperId].filter((id): id is string => Boolean(id))),
     ...stickingPoints.map(({ id }) => id.startsWith('error:') ? id.slice(6).split(':')[0] ?? '' : id),
   ]).filter(id => id !== 'onboarding' && !held.has(id) &&
-    ((hasGoalSkeleton && id === goalId) || crystalIds.has(id) || canUse(snap.factsById.get(id), snap, held)));
+    ((hasGoalSkeleton && id === goalId) || causeIds.has(id) || canUse(snap.factsById.get(id), snap, held)));
 
   const discipline = mode === 'concept_gap' || mode === 'mistake_variant'
     ? questionDiscipline(witnessFlows, snap, witnessFactIds) : undefined;

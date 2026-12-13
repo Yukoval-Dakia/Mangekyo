@@ -19,7 +19,7 @@ import {
 } from '@mangekyo/module-activity/views/workbook-views';
 import { intakeTextOf } from '@mangekyo/module-activity/views/workspace';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
-import { diagnosisCrystals, readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
+import { diagnosisCrystals, readMisconceptions } from '../knowledge/misconceptions.ts';
 import {
   readAuthorizedKnowledgeGraph,
   type AuthorizedKnowledgeGraph,
@@ -210,7 +210,7 @@ export async function readWorkbookDiagnosis(tx: k.ReadTransaction, reference: st
     return (
       diagnosis && {
         ...diagnosis,
-        mistake_crystals: diagnosisCrystals(diagnosis, (await readMistakeCrystals(tx, access.maySend)).crystals),
+        mistake_crystals: diagnosisCrystals(diagnosis, (await readMisconceptions(tx, access.maySend)).items),
       }
     );
   });

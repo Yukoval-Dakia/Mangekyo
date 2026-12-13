@@ -9,6 +9,7 @@ import { trySync } from '../core/read-support.ts';
 import { openClaimBasis, openFactWith, parseStoredClaim } from './claim-evidence.ts';
 import { cleanRecallExcerpt, isStudyRecollection, permitsCompanionRecall, recallText } from './companion-recall.ts';
 import { memoryBasis, openAuthorizedWorkbookRecall } from './learner-context.ts';
+import { readMisconceptions } from './misconceptions.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
 async function originalExcerpt(
@@ -47,7 +48,12 @@ export async function readRecallPreview(
   const data = rec(root.value);
   const sources: FactSnapshot[] = [];
   let claimExcerpt: string | undefined;
-  if (MEMORY_TYPES.has(root.type)) {
+  if (root.type === 'learner.misconception' || root.type === 'companion.mistakeCrystal' || data.kind === 'misconception') {
+    const { items } = await readMisconceptions(tx, f => permitsCompanionRecall(f.type, f.value, f.purpose));
+    const cause = items.find(item => item.fact.ref.id === id);
+    if (!cause) return;
+    sources.push(...cause.sources);
+  } else if (MEMORY_TYPES.has(root.type)) {
     if (root.type === 'companion.claim' && claimBlock(data) !== 'B6') return;
     if (data.withdrawn || data.cognitive_state === 'resolved' || rec(data.belief).forgotten === true) return;
     const current = await listLiveFactRows(tx, { types: [root.type] });

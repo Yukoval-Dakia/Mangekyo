@@ -1,9 +1,7 @@
-import { patternKeyOf } from './mistake-crystal-def.ts';
 import type {
   FactId, KbDanglingReferenceWire, KbEntropyRadarWire, KbGardeningDuplicateTargetIdsWire,
   KbGardeningPlanWire, KbStaleUnusedDraftWire, Revision,
 } from '@mangekyo/kernel';
-import { factId, stableId } from '@mangekyo/kernel';
 import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import {
   addSetValue, compareText, entityRedirectTarget, getOrInit, indexLatestById, parseIsoMs, parseOptionalIsoMs, purposeAllowed, pushMapValue,
@@ -30,18 +28,6 @@ export type KbEdgeInput = {
   readonly id: FactId; readonly kind: string; readonly fromId: FactId; readonly toId: FactId;
   readonly sticky?: boolean; readonly purpose?: readonly string[]; readonly verified?: boolean;
 };
-export type KbMistakeSignal = {
-  readonly id: FactId; readonly rev: number; readonly epoch: string; readonly text: string; readonly conceptIds: readonly FactId[];
-  readonly evidence: readonly { id: FactId; rev: number; epoch: string; itemId: string; direction: string }[];
-  readonly forgotten?: boolean; readonly superseded?: boolean; readonly purpose?: readonly string[]; readonly errorStage?: string;
-};
-export type KbAttemptOutcome = Pick<KbMistakeSignal, 'id' | 'rev' | 'epoch'> & {
-  readonly incorrectItems: readonly string[]; readonly purpose: readonly string[];
-};
-export type KbCrystalInput = {
-  readonly id: FactId; readonly rev: number; readonly conceptId: FactId; readonly patternKey: string; readonly rule: string;
-  readonly sourceRefs: readonly { id: FactId; rev: number; epoch: string }[]; readonly withdrawn?: 'learner' | 'revoked';
-};
 export type KbMistakeNoteInput<Id extends string = FactId> = {
   readonly id: Id; readonly targetId: Id; readonly targetKind: 'chapter' | 'concept';
   readonly targetTitle?: string; readonly summary: string; readonly createdAt?: string;
@@ -49,15 +35,14 @@ export type KbMistakeNoteInput<Id extends string = FactId> = {
 };
 export type KbGardeningThresholds = {
   readonly duplicateMinScore?: number; readonly staleDraftDays?: number;
-  readonly compressionMinNotes?: number; readonly coarseConceptMinQuestions?: number; readonly crystalMinAttempts?: number;
+  readonly compressionMinNotes?: number; readonly coarseConceptMinQuestions?: number;
 };
 export type KbGardeningSnapshot = {
   readonly nowIso: string; readonly requiredPurpose?: string; readonly revokedIds?: ReadonlySet<FactId>;
   readonly entities?: readonly KbEntityAssetInput[]; readonly textbookPages?: readonly KbTextbookPageInput[];
   readonly questions?: readonly KbQuestionInput[]; readonly edges?: readonly KbEdgeInput[];
   readonly knownLiveIds?: ReadonlySet<FactId>; readonly mistakeNotes?: readonly KbMistakeNoteInput[];
-  readonly mistakeSignals?: readonly KbMistakeSignal[]; readonly attemptOutcomes?: readonly KbAttemptOutcome[];
-  readonly crystals?: readonly KbCrystalInput[]; readonly thresholds?: KbGardeningThresholds;
+  readonly thresholds?: KbGardeningThresholds;
 };
 export type KbDanglingReferenceReason = KbDanglingReferenceWire['reason'];
 export type KbDanglingReference = Omit<KbDanglingReferenceWire, 'holderId' | 'targetId' | 'resolvedTargetId' | 'redirectChain'> & {
@@ -81,7 +66,7 @@ export type KbEntropyRadarReport = Pick<KbEntropyRadarWire, 'scannedAt' | 'exclu
 export type GardeningGreenActionKind =
   | 'repoint_redirected_reference' | 'archive_stale_unused_draft'
   | 'strategic_bypass'
-  | 'normalize_equivalent_alias' | 'retire_invalid_edge' | 'publish_mistake_crystal' | 'retire_mistake_crystal';
+  | 'normalize_equivalent_alias' | 'retire_invalid_edge';
 export type GardeningGreenAction = {
   readonly actionId: string; readonly tier: 'green'; readonly actionKind: GardeningGreenActionKind;
   readonly executed?: boolean;
@@ -92,8 +77,7 @@ export type GardeningGreenAction = {
     readonly previousStatus?: 'draft'; readonly nextStatus?: 'archived';
     readonly keepId?: FactId; readonly alias?: string; readonly addAlias?: boolean;
     readonly supersededBy?: FactId; readonly goneTargetId?: FactId; readonly reasonCode?: 'revoked' | 'superseded';
-    readonly crystalId?: FactId; readonly conceptId?: FactId; readonly patternKey?: string; readonly rule?: string;
-    readonly sourceRefs?: readonly { id: FactId; rev: number; epoch: string; itemId: string }[]; readonly expectedRev?: number;
+    readonly crystalId?: FactId;
   };
   readonly suggestedCommand: string;
 };
@@ -133,37 +117,6 @@ function exactlyEquivalent(l: KbEntityAssetInput, r: KbEntityAssetInput) {
   return [l.canonicalName, ...(l.aliases ?? [])].some(n => names.has(normalizeKnowledgeName(n)));
 }
 const edgeKey = (e: KbEdgeInput) => JSON.stringify([e.kind, e.fromId, e.toId]);
-function charBigrams(text: string): ReadonlySet<string> {
-  const chars = [...text];
-  const grams = new Set<string>();
-  if (chars.length === 1) grams.add(chars[0]!);
-  for (let i = 1; i < chars.length; i += 1) grams.add(chars[i - 1]! + chars[i]!);
-  return grams;
-}
-
-function bigramDice(left: ReadonlySet<string>, right: ReadonlySet<string>): number {
-  if (!left.size || !right.size) return 0;
-  let shared = 0;
-  for (const gram of left) if (right.has(gram)) shared += 1;
-  return (2 * shared) / (left.size + right.size);
-}
-
-function crystalRule(conceptTitle: string, count: number, text: string) {
-  const trimmed = text.trim();
-  if (!trimmed) return '';
-  const suffix = `常见错因（${count}次）：`;
-  let head = `${conceptTitle}${suffix}`;
-  if ([...head].length > 88) head = `${[...conceptTitle].slice(0, Math.max(1, 87 - [...suffix].length)).join('')}…${suffix}`;
-  let rule = head;
-  for (const clause of trimmed.split(/(?<=[。！？；;，,])/u)) {
-    if ([...rule].length + [...clause].length > 90) break;
-    rule += clause;
-  }
-  if (rule !== head) return rule;
-  const budget = 90 - [...head].length;
-  return budget >= 2 ? `${head}${[...trimmed].slice(0, budget - 1).join('')}…` : '';
-}
-
 function createKbIndex(snapshot: KbGardeningSnapshot) {
   const requiredPurpose = snapshot.requiredPurpose?.trim() || undefined;
   const entityById = indexLatestById(snapshot.entities);
@@ -358,84 +311,6 @@ function collectCompression(snapshot: KbGardeningSnapshot, ctx: KbIndex, authore
   return { candidates, excludedCount };
 }
 
-type CrystalRef = Omit<KbMistakeSignal['evidence'][number], 'direction'>;
-function supportedMistake(signal: KbMistakeSignal, outcomes: ReadonlyMap<FactId, KbAttemptOutcome>) {
-  if (signal.forgotten || signal.superseded || !purposeAllowed(signal.purpose, 'teaching') || !signal.text.trim()) return;
-  let supportMargin = 0;
-  const validRefs: CrystalRef[] = [];
-  for (const { id, rev, itemId, direction } of signal.evidence) {
-    if (direction === 'contradict') supportMargin -= 1;
-    if (direction !== 'support') continue;
-    supportMargin += 1;
-    const outcome = outcomes.get(id);
-    if (outcome && purposeAllowed(outcome.purpose, 'teaching') && outcome.rev >= rev && outcome.incorrectItems.includes(itemId))
-      validRefs.push({ id, rev: outcome.rev, epoch: outcome.epoch, itemId });
-  }
-  const patternKey = patternKeyOf(signal.text);
-  if (supportMargin <= 0 || !validRefs.length || !patternKey) return;
-  return { patternKey, grams: charBigrams(patternKey), text: signal.text, stage: signal.errorStage?.trim() || undefined, validRefs };
-}
-
-type CrystalGroup = {
-  conceptId: FactId; patternKey: string; grams: ReadonlySet<string>; text: string;
-  stages: Set<string>; anchored: boolean; attempts: Map<FactId, CrystalRef>;
-};
-type CandidateSignal = NonNullable<ReturnType<typeof supportedMistake>> & { conceptId: FactId };
-function closestCluster(item: CandidateSignal, clusters: readonly CrystalGroup[] = []) {
-  let best: CrystalGroup | undefined;
-  let bestScore = -1;
-  for (const cluster of clusters) {
-    const score = bigramDice(item.grams, cluster.grams);
-    if (score < (item.stage && cluster.stages.has(item.stage) ? 0.35 : 0.55)) continue;
-    const preferred = best && Math.abs(score - bestScore) <= 1e-9 &&
-      (cluster.anchored !== best.anchored ? cluster.anchored : compareText(cluster.patternKey, best.patternKey) < 0);
-    if (score > bestScore + 1e-9 || preferred) [best, bestScore] = [cluster, score];
-  }
-  return best;
-}
-
-function groupMistakes(snapshot: KbGardeningSnapshot, { resolveRedirect }: KbIndex) {
-  // Mistake crystals: one rebuildable rule per concept + fuzzy error cluster, grounded in >= 3 graded attempts.
-  const minAttempts = Math.max(3, Math.floor(snapshot.thresholds?.crystalMinAttempts ?? 3));
-  const outcomes = indexLatestById(snapshot.attemptOutcomes);
-  const crystals = indexLatestById(snapshot.crystals);
-  const groups = new Map<string, CrystalGroup>();
-  const clustersByConcept = new Map<FactId, CrystalGroup[]>();
-  const registerGroup = (conceptId: FactId, patternKey: string, grams: ReadonlySet<string>, anchored: boolean) => {
-    const group: CrystalGroup = { conceptId, patternKey, grams, anchored, text: '', stages: new Set(), attempts: new Map() };
-    groups.set(`${conceptId}|${patternKey}`, group);
-    pushMapValue(clustersByConcept, conceptId, group);
-    return group;
-  };
-  for (const c of [...crystals.values()].sort((l, r) => compareText(l.patternKey, r.patternKey) || compareText(l.id, r.id))) {
-    if (c.withdrawn === 'revoked' || !c.patternKey || groups.has(`${c.conceptId}|${c.patternKey}`)) continue;
-    registerGroup(c.conceptId, c.patternKey, charBigrams(c.patternKey), true);
-  }
-  const attach = (group: CrystalGroup, item: CandidateSignal) => {
-    if (!group.text) group.text = item.text;
-    if (item.stage) group.stages.add(item.stage);
-    for (const ref of item.validRefs) group.attempts.set(ref.id, ref);
-  };
-  const fuzzyQueue: CandidateSignal[] = [];
-  for (const signal of [...(snapshot.mistakeSignals ?? [])].sort((l, r) => compareText(l.id, r.id))) {
-    const candidate = supportedMistake(signal, outcomes);
-    if (!candidate) continue;
-    for (const rawConcept of signal.conceptIds) {
-      const { resolved, allAuthorized } = resolveRedirect(rawConcept);
-      if (!allAuthorized || resolved.finalId === null) continue;
-      const item = { ...candidate, conceptId: resolved.finalId };
-      const exact = groups.get(`${item.conceptId}|${item.patternKey}`);
-      if (exact) attach(exact, item);
-      else fuzzyQueue.push(item);
-    }
-  }
-  for (const item of fuzzyQueue) {
-    const best = closestCluster(item, clustersByConcept.get(item.conceptId));
-    attach(best ?? registerGroup(item.conceptId, item.patternKey, item.grams, false), item);
-  }
-  return { groups, crystals, minAttempts };
-}
-
 const greenActions = (green: GardeningGreenAction[]) => (
   actionId: string, actionKind: GardeningGreenActionKind, targetKind: GardeningGreenAction['targetKind'],
   targetId: FactId, title: string, reason: string, undoKey: string, preview: GardeningGreenAction['preview'], suggestedCommand: string,
@@ -443,36 +318,6 @@ const greenActions = (green: GardeningGreenAction[]) => (
   actionId, tier: 'green', actionKind, targetKind, targetId, title, reason, reversible: true,
   undo_token: `undo:kb-garden:${actionKind}:${undoKey}`, preview, suggestedCommand,
 });
-
-function planCrystals(snapshot: KbGardeningSnapshot, ctx: KbIndex, addGreen: ReturnType<typeof greenActions>) {
-  const { crystals, groups, minAttempts } = groupMistakes(snapshot, ctx);
-  for (const group of groups.values()) {
-    if (group.attempts.size < minAttempts) continue;
-    const rule = crystalRule(ctx.entityById.get(group.conceptId)?.canonicalName ?? '这个概念', group.attempts.size, group.text);
-    if (!rule) continue;
-    const crystalId = factId(stableId('mistake-crystal', group.conceptId, group.patternKey));
-    const existing = crystals.get(crystalId);
-    const sourceRefs = [...group.attempts.values()].sort((l, r) => compareText(l.id, r.id)).slice(0, 8);
-    const sameSet = Boolean(existing && existing.sourceRefs.length === sourceRefs.length &&
-      sourceRefs.every(ref => existing.sourceRefs.some(s => s.id === ref.id && s.rev === ref.rev && s.epoch === ref.epoch)));
-    if (existing && sameSet && (existing.withdrawn === 'learner' || (!existing.withdrawn && existing.rule === rule))) continue;
-    addGreen(`green:crystal:${crystalId}:${existing?.rev ?? 'new'}`, 'publish_mistake_crystal', 'crystal', crystalId,
-      existing ? '更新一条错因规律' : '整理出一条错因规律',
-      `同一概念下已有 ${group.attempts.size} 次同模式失分作答，已凝练成可重建的错因规律（可 7 天内撤销）`,
-      crystalId, { crystalId, conceptId: group.conceptId, patternKey: group.patternKey, rule, sourceRefs,
-        ...(existing ? { expectedRev: existing.rev } : {}) },
-      'companion.publishMistakeCrystal');
-  }
-  for (const crystal of crystals.values()) {
-    if (crystal.withdrawn) continue;
-    const group = groups.get(`${crystal.conceptId}|${crystal.patternKey}`);
-    if (group && group.attempts.size >= minAttempts) continue;
-    addGreen(`green:retire_crystal:${crystal.id}`, 'retire_mistake_crystal', 'crystal', crystal.id, '退库一条失去足够依据的错因规律',
-      '支撑这条规律的原始作答已不足三次，已退出使用并保留溯源（来源撤权导致的退库不可撤销）',
-      crystal.id, { crystalId: crystal.id, expectedRev: crystal.rev },
-      'companion.publishMistakeCrystal');
-  }
-}
 
 /** Build deterministic green/yellow/red autonomy gardening plan from snapshot with strict sticky & user-textbook guardrails. */
 export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningInboxPlan {
@@ -563,7 +408,6 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
       edge.id, { supersededBy, reasonCode: 'superseded' }, 'content.withdrawKnowledgeEdge');
   }
 
-  planCrystals(snapshot, ctx, addGreen);
 
   for (const draft of radar.staleUnusedDrafts) {
     if (draft.sticky) {

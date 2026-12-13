@@ -36,16 +36,16 @@ export function ExamMinefieldPanel({ page, pinned = false }: { readonly page: Pa
     }
   }
   const crystals = (active?.mistakeCrystals ?? []).slice(0, 4);
-  const crystalIds = new Set(crystals.flatMap(c => [c.id, c.conceptId]));
-  const crystalRules = new Set(crystals.map(c => c.rule.trim()));
   const seenPins = new Set<string>();
   const allPins = [...(active?.thoughtPins ?? []), ...inlinePins].filter(p => {
     const k = p.note.trim();
     return Boolean(k && !seenPins.has(k) && seenPins.add(k));
   });
   const personal = [
-    ...crystals.map(c => ({ id: `cry-${c.id}`, cue: `错因晶体 · ${c.conceptTitle}`, text: c.rule, meta: `${c.sourceCount} 次真实错题沉淀` })),
-    ...(active?.pitfalls ?? []).filter(p => !crystalIds.has(p.id) && !crystalRules.has(p.detail.trim())).slice(0, 4)
+    ...crystals.map(c => ({
+      id: `cry-${c.id}`, cue: `易错点 · ${c.conceptTitle}`, text: c.rule, meta: c.sourceCount ? `来自 ${c.sourceCount} 条记录` : '',
+    })),
+    ...(active?.pitfalls ?? []).slice(0, 4)
       .map(p => ({ id: `pit-${p.id}`, cue: p.title, text: p.detail, meta: '' })),
     ...allPins.slice(0, 3).map(p => ({ id: `pin-${p.id}`, cue: '思维图钉', text: p.note, meta: '' })),
   ];

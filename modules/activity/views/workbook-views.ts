@@ -65,20 +65,6 @@ export async function projectWorkbookReview(
   return result;
 }
 
-export function matchWorkbookMisconceptions<W>(
-  facts: readonly FactSnapshot[], submissionId: string, itemId: string,
-  subWitness: W, toWitness: (fact: FactSnapshot) => W,
-): { readonly ref: W; readonly stage: 'supported'; readonly basis: [W] }[] {
-  return facts.flatMap(mf => {
-    const refs = (mf.value as { evidence_refs?: unknown }).evidence_refs;
-    const matched = Array.isArray(refs) && refs.some(r =>
-      r && typeof r === 'object' && (r as { id?: unknown }).id === submissionId &&
-      (r as { anchor?: unknown }).anchor === itemId && (r as { direction?: unknown }).direction === 'support',
-    );
-    return matched ? [{ ref: toWitness(mf), stage: 'supported' as const, basis: [subWitness] as [W] }] : [];
-  });
-}
-
 export function formatWorkbookErrorCluster(
   ref: string,
   cluster: RecurringErrorCluster,

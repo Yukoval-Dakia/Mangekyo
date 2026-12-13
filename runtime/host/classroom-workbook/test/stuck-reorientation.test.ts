@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { factId, listLiveFactRows } from '@mangekyo/kernel/host-api';
 import { workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
-import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import { bypassType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
@@ -83,7 +83,7 @@ it('MAN-165 同题连错才展示，放行跨作答生效，可从记忆撤销�
       const result = await studioJsonApi(server.origin)('POST', '/api/kb/gardening/undo', undo);
       expect(result.status).toBe(200);
     } finally { await server.close(); }
-    const crystals = await host.snapshot(tx => listLiveFactRows(tx, { types: [mistakeCrystalType], purpose: 'storage', order: 'id' }));
+    const crystals = await host.snapshot(tx => listLiveFactRows(tx, { types: [bypassType], purpose: 'storage', order: 'id' }));
     expect(crystals).toMatchObject([{ data: { kind: 'strategic_bypass', questionId: question.id, withdrawn: 'learner' } }]);
     await expect(workbook.bypass(id, body)).rejects.toMatchObject({ status: 409 });
     expect(await display(await fail('third'))).toBeDefined();

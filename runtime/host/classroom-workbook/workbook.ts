@@ -1,3 +1,4 @@
+import { readMisconceptions } from '../knowledge/misconceptions.ts';
 import { failureSlopeThreshold } from '@mangekyo/module-learner/views/autonomy-fading';
 import { randomBytes } from 'node:crypto';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
@@ -24,7 +25,7 @@ import {
 } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import {
-  bindPreSubmitRevisionWitness, busWitnessOf, collectPreSubmitRuleBasis, openFrozenPreSubmitPaper, type PreSubmitRevisionCheck,
+  bindPreSubmitRevisionWitness, busWitnessOf, openFrozenPreSubmitPaper, type PreSubmitRevisionCheck,
 } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { formalItemErrorStage, type AssessmentResult } from '@mangekyo/module-activity/views/assessment-values';
 import {
@@ -55,13 +56,13 @@ import {
 import { authorizeWorkbookPresentation, workbookReadingContext } from '@mangekyo/module-activity/views/workbook-presentation';
 import * as wb from '@mangekyo/module-activity/views/workbook-values';
 import {
-  formatWorkbookErrorCluster, matchWorkbookMisconceptions, projectWorkbookReview, readWorkbookAttempts,
+  formatWorkbookErrorCluster, projectWorkbookReview, readWorkbookAttempts,
   readWorkbookSummaries, type ReviewEntry,
 } from '@mangekyo/module-activity/views/workbook-views';
 import { workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceCommand } from '@mangekyo/module-capture/views/source';
 import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
-import { assemblePreSubmitRule, selectAuthorizedPreSubmitItems } from '@mangekyo/module-learner/views/diagnosis-slice';
+import { selectAuthorizedPreSubmitItems } from '@mangekyo/module-learner/views/diagnosis-slice';
 import {
   projectPreSubmitPitfalls, type PreSubmitPitfall, type PreSubmitPitfallRead,
 } from '@mangekyo/module-learner/views/pre-submit-pitfalls';
@@ -302,18 +303,8 @@ export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.C
 }
 
 import {
-  type PitfallRule, type PreSubmitPitfallRuleCandidate, type WorkbookPreSubmitAuthority, type WorkbookPreSubmitReadOptions,
+  buildPreSubmitPitfallRule, type PitfallRule, type WorkbookPreSubmitAuthority, type WorkbookPreSubmitReadOptions,
 } from '../knowledge/workbook-pre-submit.ts';
-
-export async function buildPreSubmitPitfallRule(
-  tx: k.ReadTransaction, scope: PreSubmitPitfallRead['scope'], maySend: WorkspaceSourceRecipient, candidate: PreSubmitPitfallRuleCandidate,
-): Promise<PitfallRule | undefined> {
-  const collected = await collectPreSubmitRuleBasis({
-    read: k.createAuthorizedFactReader(tx, scope.purpose, maySend), isDenied: k.isFactReadDenied,
-    kind: candidate.kind, id: candidate.id, ...(candidate.extraBasis ? { extraBasis: candidate.extraBasis } : {}),
-  });
-  return collected ? assemblePreSubmitRule(candidate, collected.ref, collected.basis) : undefined;
-}
 
 export async function readWorkbookPreSubmitPitfalls(
   tx: k.ReadTransaction, paperId: k.FactId, options: WorkbookPreSubmitReadOptions = {},
@@ -570,10 +561,7 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
   const asOfAt = new Date().toISOString();
   const evidence = studioWorkbookEvidence(use, maySend);
   const birthOf = cr.memoWorkbookRead((ref: k.FactSnapshot['ref']) => readActivitySubmissionBirth(tx, ref, wb.workbookAttemptType));
-  const misconceptionFacts = preSubmit?.openItem ? [] : (await Promise.all(
-    (await k.listActiveFactsByTypes(tx, { types: ['companion.memoryAssertion'], purpose: use, limit: 40 }))
-      .rows.map(r => openFact(authorized, r.id)),
-  )).filter((f): f is k.FactSnapshot => Boolean(f && (f.value as { kind?: unknown })?.kind === 'misconception'));
+  const causes = preSubmit?.openItem ? [] : (await readMisconceptions(tx, maySend)).items;
   const questionEvidence = async (source: wb.WorkbookSourceQuestionRef | undefined, through: k.Tick) => {
     if (!source) return { concepts: [], question: undefined };
     const links = await evidence.readItemConceptLinks(tx, source, through, edgeId =>
@@ -611,7 +599,11 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
     const { concepts, question } = await questionEvidence(source, cutoff.observedThrough);
     const subW = busWitnessOf(row.fact, 'pinned');
     const activity = busWitnessOf(paperFact);
-    const misconceptions = matchWorkbookMisconceptions(misconceptionFacts, row.fact.ref.id, itemId, subW, busWitnessOf);
+    const misconceptions = causes.filter(({ value }) =>
+      value.sourceRefs.some(r => r.id === row.fact.ref.id && r.rev === row.fact.ref.rev && r.itemId === itemId))
+      .map(({ fact, sources }) => ({
+        ref: busWitnessOf(fact), stage: 'supported' as const, basis: [subW, ...sources.map(s => busWitnessOf(s))],
+      }));
     return {
       submission: subW, itemId, activity,
       source: question ? { ref: busWitnessOf(question, 'pinned'), itemId: 'question' } : { ref: activity, itemId },

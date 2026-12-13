@@ -52,7 +52,14 @@ it.skipIf(!testDatabaseUrl)('Teaching-Craft-Host safety, refusal & reentry', () 
   const crystalId = idOf('tc', 'crystal-newton');
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
     await seed(tx, tick, conceptId, 'content.asset', { kind: 'concept', title: '牛顿第一定律' });
-    await seed(tx, tick, crystalId, 'companion.mistakeCrystal', { conceptId, patternKey: 'force-speed', rule: '误把速度当受力' });
+    const attempts = [1, 2, 3].map(n => idOf('tc', 'attempt-' + n));
+    for (const id of attempts) await seed(tx, tick, id, 'activity.workbookAttempt', {
+      feedback: [{ questionId: 'q', result: 'incorrect' }],
+    });
+    await seed(tx, tick, crystalId, 'companion.mistakeCrystal', {
+      conceptId, patternKey: 'aristotle', rule: '误把速度当受力',
+      sourceRefs: attempts.map(id => ({ id, rev: 1, accessEpoch: '0', itemId: 'q' })),
+    });
     await storeSettledValue(
       tx,
       tick,
@@ -71,7 +78,7 @@ it.skipIf(!testDatabaseUrl)('Teaching-Craft-Host safety, refusal & reentry', () 
           low_load_passes: 1,
           high_load_passes: 0,
           relapse_state: 'suppressed_low_load',
-          evidence_refs: [],
+          evidence_refs: attempts.map(id => ({ id, rev: 1 })),
           reason: 'relapsed_under_load',
         },
         manifest: {
@@ -79,7 +86,9 @@ it.skipIf(!testDatabaseUrl)('Teaching-Craft-Host safety, refusal & reentry', () 
           learner: studioLearner,
           purpose: 'teaching',
           gatherTick: tick,
-          inputs: [{ kind: 'fact', id: conceptId as never, rev: 1 as never, mode: 'following', accessEpoch: '0' as never }],
+          inputs: attempts.map(id => ({
+            kind: 'fact', id: id as never, rev: 1 as never, mode: 'following', accessEpoch: '0' as never,
+          })),
         },
         kind: 'publish',
         previous: null,

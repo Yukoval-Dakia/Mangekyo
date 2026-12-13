@@ -1,3 +1,7 @@
+import * as k from '@mangekyo/kernel/host-api';
+import { busWitnessOf, collectPreSubmitRuleBasis } from '@mangekyo/module-activity/views/pre-submit-revision';
+import { assemblePreSubmitRule } from '@mangekyo/module-learner/views/diagnosis-slice';
+import { readMisconceptions } from './misconceptions.ts';
 import type { BusWitness, FactId, ReadTransaction } from '@mangekyo/kernel';
 import type { PreSubmitPitfallInput, PreSubmitPitfallRead } from '@mangekyo/module-learner/views/pre-submit-pitfalls';
 import type { RecurringErrorItemRef } from '@mangekyo/module-learner/views/recurring-error-cluster';
@@ -21,3 +25,22 @@ export type WorkbookPreSubmitAuthority = {
 export type WorkbookPreSubmitReadOptions = WorkbookPreSubmitAuthority & {
   readonly asOfAt?: string; readonly rules?: readonly PreSubmitPitfallRuleCandidate[]; readonly history?: readonly RecurringErrorItemRef[];
 };
+
+export async function buildPreSubmitPitfallRule(
+  tx: k.ReadTransaction, scope: PreSubmitPitfallRead['scope'], maySend: WorkspaceSourceRecipient, candidate: PreSubmitPitfallRuleCandidate,
+): Promise<PitfallRule | undefined> {
+  if (candidate.kind === 'misconception' && candidate.extraBasis) {
+    const { items } = await readMisconceptions(tx, maySend, candidate.conceptIds);
+    const item = items.find(m => m.fact.ref.id === candidate.id && m.value.errorStage === candidate.errorStage);
+    if (!item) return;
+    return {
+      ...assemblePreSubmitRule(candidate, busWitnessOf(item.fact), item.sources.map(s => busWitnessOf(s))),
+      supportingItems: item.value.sourceRefs,
+    };
+  }
+  const collected = await collectPreSubmitRuleBasis({
+    read: k.createAuthorizedFactReader(tx, scope.purpose, maySend), isDenied: k.isFactReadDenied,
+    kind: candidate.kind, id: candidate.id, ...(candidate.extraBasis ? { extraBasis: candidate.extraBasis } : {}),
+  });
+  return collected ? assemblePreSubmitRule(candidate, collected.ref, collected.basis) : undefined;
+}

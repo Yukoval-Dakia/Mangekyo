@@ -18,7 +18,7 @@ export function ExamTaperSection({
     <>
       {!offline && taper && (
         <ExamTaperCard
-          key={JSON.stringify([taper.date, taper.stage, taper.pocketTopics, taper.stableTopics])}
+          key={JSON.stringify([taper.date, taper.stage, taper.pocketNotes, taper.stableTopics])}
           data={{ ...taper, reviews, ...(steadyStateNote ? { steadyStateNote } : {}) }}
           onNavigate={onNavigate}
         />

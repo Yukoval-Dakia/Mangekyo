@@ -9,7 +9,7 @@ import {
   SpeechDictationButton, stitchTranscriptChunks, transcribeWavChunk,
 } from '../shared/SpeechControls';
 import {
-  buildFallbackPocketItems, ExamTaperCard, reconcilePocketCard, verbalizeRecapForTts, type ExamTaperCardData,
+  ExamTaperCard, reconcilePocketCard, verbalizeRecapForTts, type ExamTaperCardData,
 } from './ExamTaperCard';
 import { fetchTodayPlanWithRecovery, sanitizeLastOpenedAt } from './today-plan';
 import { persistCommuteBookmark } from './TodayCommuteAudio';
@@ -20,6 +20,7 @@ const quietData: ExamTaperCardData = {
   title: '物理期末',
   stableTopics: ['牛顿第二定律'],
   pocketTopics: ['电磁感应', '动量守恒'],
+  pocketNotes: [{ id: 'cause', detail: '先看磁通量的变化方向。' }],
   reviews: [],
 };
 
@@ -48,7 +49,7 @@ describe('MAN-59: ExamTaperCard, commute bookmark persistence & unified 60s clou
     expect(html).not.toContain('exam-taper-print');
 
     expect(verbalizeRecapForTts('由 $\\frac{v^2}{R}$ 推导出 $a \\leq g$')).not.toMatch(/[$\\^{}]/);
-    expect(buildFallbackPocketItems(quietData).map(r => r.code)).toEqual(['PK-01', 'PK-02', 'PK-03']);
+    expect(html).toContain('先看磁通量的变化方向。');
 
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       stabilizedCount: 1, flaggedCount: 1,
@@ -161,7 +162,7 @@ describe('MAN-59: ExamTaperCard, commute bookmark persistence & unified 60s clou
 
   it('MAN-130: renders calm empty state with disabled print button when ExamTaperCard has no pocket topics', () => {
     const emptyHtml = renderToStaticMarkup(createElement(ExamTaperCard, {
-      data: { ...quietData, pocketTopics: [], stableTopics: [] },
+      data: { ...quietData, pocketNotes: [], pocketTopics: [], stableTopics: [] },
     }));
     expect(emptyHtml).toContain('近期暂无需要特别防雷的错因，安心休息即可。');
     expect(emptyHtml).not.toContain('核销');

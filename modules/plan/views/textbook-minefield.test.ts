@@ -53,9 +53,7 @@ describe('MAN-55 projectTextbookMinefield decaying state + real mistake crystals
     });
 
     expect(out.pitfalls).toEqual([
-      { id: cDecaying, title: '动量守恒条件', detail: '总把内力误算为外力导致动量守恒判错。' },
       { id: cFragile, title: '临界角全反射', detail: '当前处于薄弱/易波动区间，建议先做一次原位抽背。' },
-      { id: crystal2, title: '完全非弹性碰撞', detail: '碰撞末态共速漏乘总质量 (m1+m2)。' },
     ]);
     expect(out.mistakeCrystals).toEqual([
       {

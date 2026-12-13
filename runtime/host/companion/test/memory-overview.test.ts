@@ -408,20 +408,12 @@ describe('readMemoryOverview glass-box pass-through', () => {
 describe('current memory window', () => {
   const type = 'companion.memoryAssertion';
   const id = (n: number) => factId(String(n).padStart(26, '0'));
-  it('preloads the current misconception window without replacing superseded or inaccessible rows', async () => {
-    const facts = Array.from({ length: 65 }, (_, i) => ({
-      id: id(i), type, data: {
-        version: 2, kind: 'misconception', belief: { supersedes: i === 64 ? { id: id(0) } : null },
-      },
+  it('does not classify malformed or superseded misconception references as active', async () => {
+    const facts = [1, 2].map(n => ({
+      id: id(n), type, data: { version: 2, kind: 'misconception', belief: { supersedes: n === 2 ? { id: id(1) } : null } },
     }));
-    const { tx, readStorage, check } = createFakeOverviewDb({ facts, deniedIds: new Set([id(1)]) });
-    const preloadFollowing = vi.fn(async () => {});
-    const fact = vi.spyOn(readStorage, 'fact');
-    const active = await readActiveMisconceptionConceptIds(tx, { ...readStorage, preloadFollowing }, check);
-    const expected = facts.slice(1, 64).map(row => row.id);
-    expect(preloadFollowing.mock.calls).toEqual([[expected]]);
-    expect(fact.mock.calls.map(([key]) => key)).toEqual(expected);
-    expect(active.size).toBe(0);
+    const { tx, readStorage, check } = createFakeOverviewDb({ facts });
+    expect(await readActiveMisconceptionConceptIds(tx, readStorage, check)).toEqual(new Set());
   });
 
   it('uses belief turn before citation, includes inaccessible successors in supersession and filters before paging', async () => {

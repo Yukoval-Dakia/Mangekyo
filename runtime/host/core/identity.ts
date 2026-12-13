@@ -45,7 +45,8 @@ export const ulidPattern = '[0-9A-HJKMNP-TV-Z]{26}';
 export const ulidExact = new RegExp(`^${ulidPattern}$`);
 
 export const studioHost = (db: Db, options: { learner?: LearnerId; actor?: 'learner' | 'companion' } = {}): LearnerHost =>
-  createLearnerHost(db, options.learner ?? studioLearner, { ...(options.actor ? { actor: options.actor } : {}) });
+  createLearnerHost(db, options.learner ?? studioLearner, { learnerModule: () => studioModule('learner'),
+    ...(options.actor ? { actor: options.actor } : {}) });
 export const storageRead = (tx: ReadTransaction) => createCommandReadContext(tx, 'storage');
 export const teachingRead = (tx: ReadTransaction) => createCommandReadContext(tx, 'teaching');
 export const purposeReader = (tx: ReadTransaction, maySend: (fact: FactSnapshot) => boolean) =>

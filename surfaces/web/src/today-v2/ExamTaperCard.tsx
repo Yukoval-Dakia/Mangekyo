@@ -19,7 +19,7 @@ export type PocketReconcileReceipt = {
 type PocketCardRow = { readonly code: string; readonly topic: string; readonly detail: string };
 type SheetApiData = {
   readonly panels?: readonly {
-    readonly items: readonly { readonly id: string; readonly code?: string; readonly title: string; readonly detail: string }[];
+    readonly items: readonly { readonly id: string; readonly code: string; readonly title: string; readonly detail: string }[];
   }[];
 };
 
@@ -45,19 +45,6 @@ export function verbalizeRecapForTts(raw: string): string {
     .replace(/\\[a-zA-Z]+|[$\\^{}`*_#]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-const pocketReminder = (topic: string) => `想一想「${topic}」里容易忽略的地方，回忆一个熟悉的检查方法就好。`;
-
-export function buildFallbackPocketItems(data: ExamTaperCardData): readonly PocketCardRow[] {
-  const topics = [...new Set([...data.pocketTopics, ...data.stableTopics].map(t => t.trim()).filter(Boolean))];
-  return topics.slice(0, 6).map((topic, i) => ({
-    code: `PK-${String(i + 1).padStart(2, '0')}`,
-    topic,
-    detail: data.pocketTopics.includes(topic)
-      ? pocketReminder(topic)
-      : `用自己的话回想一个你已经掌握的要点：${topic}。`,
-  }));
-}
-
 export async function reconcilePocketCard(marks: readonly PocketCardMarkPayload[], reqId = submissionId()): Promise<PocketReconcileReceipt> {
   const deletionWatermark = bindDeletionWatermark(reqId) || observedDeletionWatermark();
   return api<PocketReconcileReceipt>('/today/pocket-cheatsheet/reconcile', {
@@ -70,14 +57,14 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
   const [speaking, setSpeaking] = useState(false);
   const [audioStatus, setAudioStatus] = useState('');
   const [reconcileOpen, setReconcileOpen] = useState(false);
-  const [pocketRows, setPocketRows] = useState<readonly PocketCardRow[]>(() => buildFallbackPocketItems(data));
+  const [pocketRows, setPocketRows] = useState<readonly PocketCardRow[]>([]);
   const [marks, setMarks] = useState<Record<string, 'checked' | 'flagged'>>({});
   const [reconciling, setReconciling] = useState(false);
   const [reconcileStatus, setReconcileStatus] = useState('');
   const stopTimer = useRef<number | undefined>(undefined);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  const notes = data.pocketTopics.slice(0, 3).map(pocketReminder);
-  const recap = [...data.stableTopics.map(topic => `用自己的话回想一个你已经掌握的要点：${topic}。`), ...notes];
+  const notes = data.pocketNotes ?? [];
+  const recap = [...data.stableTopics.map(topic => `用自己的话回想一个你已经掌握的要点：${topic}。`), ...data.pocketTopics];
 
   useEffect(() => () => { window.clearTimeout(stopTimer.current); cloudAudioPlayer.stop(); }, []);
 
@@ -114,9 +101,12 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
     try {
       const sheet = await api<SheetApiData>(`/today/pocket-cheatsheet?timeZone=${encodeURIComponent(timeZone)}`, { cache: 'no-store' });
       const loaded = (sheet.panels ?? []).flatMap(p => p.items)
-        .map((item, idx) => ({ code: item.code ?? `PK-${String(idx + 1).padStart(2, '0')}`, topic: item.title, detail: item.detail }));
-      if (loaded.length) setPocketRows(loaded);
-    } catch { /* fallback to local taper rows */ }
+        .map(item => ({ code: item.code, topic: item.title, detail: item.detail }));
+      setPocketRows(loaded);
+    } catch {
+      setPocketRows([]);
+      setReconcileStatus('口袋卡暂时打不开，请稍后再试。');
+    }
   }
 
   async function submitReconcile() {
@@ -171,7 +161,7 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
         <SurfaceCard as="section" tone="lowest" className="tv2-focus">
           <h2>考前口袋防雷卡</h2>
           {notes.length > 0
-            ? <ol>{notes.map(text => <li key={text}>{text}</li>)}</ol>
+            ? <ol>{notes.map(item => <li key={item.id}>{item.detail}</li>)}</ol>
             : <p className="tv2-focus-why">近期暂无需要特别防雷的错因，安心休息即可。</p>}
           <div className="tv2-focus-actions">
             <Button variant="tonal" disabled={!notes.length} onClick={openUnifiedPrintSheet}>打印 A4 三折口袋卡</Button>

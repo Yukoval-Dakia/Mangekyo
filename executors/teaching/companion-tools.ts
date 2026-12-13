@@ -509,7 +509,7 @@ export function collectToolCitations(allowedCitationIds: Set<string>, content: s
 }
 
 const RECALL_CITATION_TYPES = new Set([
-  'companion.claim', 'companion.memoryAssertion', 'companion.mistakeCrystal', 'activity.studyTurn', 'activity.workbookAttempt',
+  'companion.claim', 'companion.memoryAssertion', 'companion.mistakeCrystal', 'learner.misconception', 'activity.studyTurn', 'activity.workbookAttempt',
 ]);
 
 export function companionRecallCitations(context: AssembledLearnerContext | undefined, turnId?: string) {

@@ -99,7 +99,7 @@ it('静默整理排除已撤销目标，预算只取前十二条，每次执行�
   expect(fixture.write.mock.calls.filter(([, label]) => label === 'kb-gardening-green')).toHaveLength(11);
 });
 
-it('错因规律使用当前作答代次，执行前撤销一条教学授权就不足三条依据', async () => {
+it('园艺不再根据历史断言写入错因结晶', async () => {
   const purpose = ['storage', 'teaching'];
   const attempts = [2, 3, 4].map(n => ({
     ...row, id: id(n), type: 'activity.workbookAttempt', purpose, rev: 2, accessEpoch: String(n),
@@ -119,14 +119,6 @@ it('错因规律使用当前作答代次，执行前撤销一条教学授权就�
     .mockResolvedValueOnce({ rows: rows.map(r => r.id === id(2) ? { ...r, purpose: ['storage'] } : r) })
     .mockResolvedValue({ rows });
   const run = gardening();
-  await expect(run()).resolves.toMatchObject({ scanned: 1, applied: [], skipped: [expect.any(Object)] });
+  await expect(run()).resolves.toMatchObject({ scanned: 0, applied: [] });
   expect(fixture.command).not.toHaveBeenCalled();
-  await expect(run()).resolves.toMatchObject({ scanned: 1, skipped: [] });
-  expect(fixture.command).toHaveBeenCalledTimes(1);
-  expect(fixture.command.mock.calls[0]?.[0]).toMatchObject({
-    type: 'companion.publishMistakeCrystal', purpose: 'storage',
-    input: { action: 'publish', data: {
-      conceptId: id(1), sourceRefs: attempts.map(({ id, rev, accessEpoch }) => ({ id, rev, accessEpoch, direction: 'support' })),
-    } },
-  });
 });

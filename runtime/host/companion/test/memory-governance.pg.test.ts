@@ -6,7 +6,7 @@ import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-cry
 import {
   GARDENING_GREEN_LABEL, gardeningOwnerId, gardeningRoutePack, openSilentGardening, readGardeningEffects,
 } from '../../knowledge/kb-gardening.ts';
-import { diagnosisCrystals, readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
+import { diagnosisCrystals, readMisconceptions } from '../../knowledge/misconceptions.ts';
 import { mentionsKeypoint } from '../../../../executors/memory-engine/utilization.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
@@ -85,19 +85,15 @@ studioPgTest('silent gardening: alias merge, edge retirement, crystals, tiers, d
       masterySnapshot: async () => ({ mastery: new Map([[c, { status: 'steady', independentCount: 2 }]]), attempts: [] }) });
     const first = await silent() as { applied: string[]; skipped: unknown[] };
     expect(first.skipped).toEqual([]);
-    expect(first.applied.map(action => action.split(':')[1])).toEqual(expect.arrayContaining(['alias', 'supersede_edge', 'retire_edge', 'crystal']));
+    expect(first.applied.map(action => action.split(':')[1])).toEqual(expect.arrayContaining(['alias', 'supersede_edge', 'retire_edge']));
     expect((await value(db, b))!.merged_into).toBe(a);
     expect((await value(db, a))!.aliases).toEqual(['链式法则']);
     expect([await gone(db, id('strong')), await gone(db, id('weak')), await gone(db, id('dangling'))]).toEqual([false, true, true]);
-    const crystalId = (await row(db, 'SELECT id FROM facts WHERE learner_id=$1 AND type=$2', [studioLearner, mistakeCrystalType]))!.id as FactId;
-    const crystal = (await value(db, crystalId))!;
-    expect(crystal.sourceRefs).toHaveLength(3);
-    expect([...String(crystal.rule)].length).toBeLessThanOrEqual(90);
-    expect([await tier(db, crystalId), await tier(db, c), await tier(db, id('hypothesis-0'))]).toEqual(['warm', 'cold', 'hot']);
+    expect(await row(db, 'SELECT id FROM facts WHERE learner_id=$1 AND type=$2', [studioLearner, mistakeCrystalType])).toBeUndefined();
     expect(await tier(db, a)).toBeTruthy();
-    const opened = await db.snapshot({ learner: studioLearner }, tx => readMistakeCrystals(tx, () => true));
-    expect(opened.crystals).toHaveLength(1);
-    expect(diagnosisCrystals({ concept_history: { state: 'observed', concepts: [{ conceptId: a }] } }, opened.crystals)[0]?.rule).toBe(crystal.rule);
+    const opened = await db.snapshot({ learner: studioLearner }, tx => readMisconceptions(tx, () => true));
+    expect(opened.items).toHaveLength(1);
+    expect(diagnosisCrystals({ concept_history: { state: 'observed', concepts: [{ conceptId: a }] } }, opened.items)[0]?.rule).toBe('把切线斜率和函数值混在一起');
     expect(mentionsKeypoint('你把切线斜率和函数值混在一起了', 'ChainRule常见错因（3次）：把切线斜率和函数值混在一起')).toBe(true);
     const effects = await db.snapshot({ learner: studioLearner }, async tx => (await readGardeningEffects(tx)).green.map(item => ({ actionId: item.actionId, token: item.undoToken, at: item.recordedAt })));
     expect(effects.every(item => Boolean(item.at))).toBe(true);
@@ -105,9 +101,7 @@ studioPgTest('silent gardening: alias merge, edge retirement, crystals, tiers, d
     await seedMistake(paper, 'att4', 'hypothesis-3', '把切线斜率和函数值混在一起');
     const updated = await silent() as { applied: string[]; skipped: unknown[] };
     expect(updated.skipped).toEqual([]);
-    expect(updated.applied.map(action => action.split(':')[1])).toContain('crystal');
-    expect(await row(db, 'SELECT current_rev, sticky FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, crystalId])).toMatchObject({ current_rev: 2, sticky: false });
-    expect(((await value(db, crystalId))!.sourceRefs as unknown[]).length).toBe(4);
+    expect(updated.applied.some(action => action.includes('crystal'))).toBe(false);
     expect((await row(db, 'SELECT sticky FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, b]))!.sticky).toBe(false);
 
     const server = await startStudioHttp(db, { routePacks: [gardeningRoutePack(db, { carePause: openCarePause(db, companion), content, learner, companion })] });
@@ -126,42 +120,10 @@ studioPgTest('silent gardening: alias merge, edge retirement, crystals, tiers, d
         expect(((await readGardeningEffects(tx)).green.find(item => item.actionId === retired.actionId)!.result.action as Record<string, unknown>).title).toBeUndefined();
       });
       await mutateFactAccess(db, [attempts[0]!, attempts[1]!], { purpose: ['storage'], bumpEpoch: true });
-      expect((await db.query('SELECT 1 FROM retrieval_index WHERE learner_id=$1 AND fact_id=$2', [studioLearner, crystalId])).rowCount).toBe(0);
-      expect((await db.snapshot({ learner: studioLearner }, tx => readMistakeCrystals(tx, () => true))).crystals).toEqual([]);
-      expect(((await silent()) as { applied: string[] }).applied.map(action => action.split(':')[1])).toContain('retire_crystal');
-      expect(await value(db, crystalId)).toMatchObject({ withdrawn: 'revoked', rule: '', sourceRefs: [] });
-      const publish = (await db.snapshot({ learner: studioLearner }, async tx => (await readGardeningEffects(tx)).green.find(item => item.actionId === `green:crystal:${crystalId}:1`)))!;
-      expect((await post('POST', '/api/kb/gardening/undo', { actionId: publish.actionId, undo_token: publish.undoToken, requestId: 'undo-crystal-revoked' })).status).toBe(409);
+      const remaining = await db.snapshot({ learner: studioLearner }, tx => readMisconceptions(tx, () => true));
+      expect(remaining.items.flatMap(m => m.sources.map(s => s.ref.id))).not.toContain(attempts[0]);
     } finally { await server.close(); }
     expect((await value(db, b))!.merged_into).toBeNull();
-
-    const rePaper = await seedPaper('rePaper', '再测');
-    const reAttempts: FactId[] = [];
-    for (let i = 0; i < 3; i++) reAttempts.push(await seedMistake(rePaper, `re${i + 1}`, `re-hypothesis-${i}`, '忘记先对内层函数求导'));
-    const reRun = await silent() as { applied: string[]; skipped: unknown[] };
-    expect(reRun.skipped).toEqual([]);
-    const reCrystalId = reRun.applied.find(action => action.startsWith('green:crystal:'))!.split(':')[2]! as FactId;
-    expect(await tier(db, reCrystalId)).toBe('warm');
-    const toggle = async (attempt: FactId, tag: string, enabled: boolean) => {
-      const rev = (await row(db, 'SELECT current_rev FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, attempt]))!.current_rev as number;
-      await send('activity.setWorkspaceTeaching', `${tag}-${attempt}-${rev}`, { id: attempt, expectedRev: rev, enabled }, 'learner', 'storage');
-    };
-    await toggle(reAttempts[0]!, 're-off', false);
-    expect(await tier(db, reCrystalId)).toBeUndefined();
-    await toggle(reAttempts[0]!, 're-on', true);
-    expect(await tier(db, reCrystalId)).toBeUndefined();
-    expect(((await silent()) as { applied: string[] }).applied.map(action => action.split(':')[1])).toContain('crystal');
-    expect(await tier(db, reCrystalId)).toBe('warm');
-    expect(await row(db, 'SELECT current_rev, sticky FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, reCrystalId])).toMatchObject({ current_rev: 2, sticky: false });
-    await toggle(reAttempts[1]!, 're-off2', false);
-    await toggle(reAttempts[0]!, 're-off2', false);
-    expect(await tier(db, reCrystalId)).toBeUndefined();
-    await toggle(reAttempts[0]!, 're-on-partial', true);
-    expect(((await silent()) as { applied: string[] }).applied.map(action => action.split(':')[1])).not.toContain('crystal');
-    expect(await tier(db, reCrystalId)).toBeUndefined();
-    await toggle(reAttempts[1]!, 're-on-final', true);
-    expect(((await silent()) as { applied: string[] }).applied.map(action => action.split(':')[1])).toContain('crystal');
-    expect(await tier(db, reCrystalId)).toBe('warm');
 
     const hopSrc = id('hop-src'), hopMid = id('hop-mid'), hopLeaf = id('hop-leaf');
     await send('activity.organizerCreateNote', 'hop-src', { id: hopSrc, title: '源笔记', markdown: '导数', materialId: null }, 'learner', 'storage');
@@ -171,7 +133,8 @@ studioPgTest('silent gardening: alias merge, edge retirement, crystals, tiers, d
         await seedStudioFact(tx, '1' as Tick, fid, ftype, data, ['storage', 'teaching'], { author: 'companion' });
       await tx.query(`UPDATE effects SET result=jsonb_set(result,'{recordedAt}','"2020-01-01T00:00:00.000Z"') WHERE learner_id=$1 AND owner_id=$2 AND label=$3 AND result ? 'undo'`, [studioLearner, gardeningOwnerId, GARDENING_GREEN_LABEL]);
       await tx.withLearnerWrite(tick => tx.insert('erasure_requests', { learner_id: studioLearner, request_id: 'er-p05', root_id: 'er-root', expected_rev: 1, generation: tick }));
-      expect(await expireGardeningJournal(tx, new Date())).toBeGreaterThan(0);
+      // All remaining undo entries have already expired or been consumed. No crystal journal is written.
+      expect(await expireGardeningJournal(tx, new Date())).toBe(0);
     });
     await send('activity.setWorkspaceTeaching', 'hop-src-off', { id: hopSrc, expectedRev: 2, enabled: false }, 'learner', 'storage');
     expect([await tier(db, hopMid), await tier(db, hopLeaf)]).toEqual([undefined, undefined]);

@@ -4,7 +4,7 @@ import {
 import type { workbookPresentation } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import type { WorkbookAttemptView, WorkbookSourceQuestionRef } from '@mangekyo/module-activity/views/workbook-values';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
-import { mistakeCrystalType, publishMistakeCrystalCommand, strategicBypass } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import { bypassType, mistakeCrystalType, recordBypass, strategicBypass } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import { knowledgeEdgeType, openKnowledgeWalkEdge, readKnowledgeUse } from '@mangekyo/module-content/views/knowledge-edge';
 import { listKnowledgeEdgeCandidateIds } from '@mangekyo/module-content/views/knowledge-edge-candidates';
 import { isKnowledgeUnavailable, openKnowledgeQuestion } from '@mangekyo/module-content/views/knowledge-reads';
@@ -70,7 +70,7 @@ function consecutiveFailures(attempts: readonly WorkbookAttemptView[], item: str
 
 async function latestBypass(tx: ReadTransaction, questionId: string) {
   const rows = await listLiveFactRows(tx, {
-    types: [mistakeCrystalType], purpose: 'storage', jsonField: ['questionId', questionId], order: 'created_desc',
+    types: [bypassType, mistakeCrystalType], purpose: 'storage', jsonField: ['questionId', questionId], order: 'created_desc',
   });
   for (const row of rows) {
     const bypass = strategicBypass(row.data);
@@ -150,7 +150,7 @@ export async function saveBypass(
   if (await readRecordedCommand(tx, commandId(id))) throw stale();
   const at = now.toISOString();
   const receipt = await handle({
-    id: commandId(id), actor: 'companion', purpose: 'storage', type: publishMistakeCrystalCommand,
+    id: commandId(id), actor: 'companion', purpose: 'storage', type: recordBypass,
     input: { id, action: 'strategic_bypass', data: { kind: 'strategic_bypass', questionId, at } },
   });
   if (receipt.state !== 'done' || receipt.wrote[0]?.id !== id) throw stale();

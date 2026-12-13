@@ -1,9 +1,9 @@
-import { listLiveFactRows, readAvailable, snapshotFactReaders, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import { listLiveFactRows, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import { optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookCorrection, workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
+import { readMisconceptions } from './misconceptions.ts';
 import {
   allowsPersonalSediments, recentSediment, type ElasticMasteryConceptInput, type ElasticSedimentInput,
 } from '@mangekyo/module-content/views/textbook-elastic';
@@ -14,7 +14,9 @@ export async function readElasticSediments(
   reflectionIds: ReadonlySet<string> = new Set(),
 ) {
   const out: Record<string, ElasticSedimentInput[]> = Object.create(null);
-  if (!allowsPersonalSediments(page.purpose) || ('archived' in page && page.archived)) return out;
+  const anchors = new Map<string, { trigger: string; trap: string; check: string }>();
+  const result = { sedimentsByBlock: out, anchors };
+  if (!allowsPersonalSediments(page.purpose) || ('archived' in page && page.archived)) return result;
   const now = Date.parse(asOf);
   const blocks = new Set(page.blocks.map(block => block.id));
   const add = (blockId: string, entry: ElasticSedimentInput) => {
@@ -54,22 +56,22 @@ export async function readElasticSediments(
       byConcept.set(conceptId, ids);
     }
   }
-  if (!byConcept.size) return out;
+  if (!byConcept.size) return result;
   const own = (fact: { ref: { learner: string }; purpose: readonly string[] }) =>
     fact.ref.learner === tx.learner && allowsPersonalSediments(fact.purpose);
-  const { crystals } = await readMistakeCrystals(tx, own, [...byConcept.keys()]);
-  const read = snapshotFactReaders(tx)('teaching', own);
+  const { items: crystals } = await readMisconceptions(tx, own, [...byConcept.keys()]);
   const attemptConcepts = new Map<string, Set<string>>();
   const sourceKey = (paper: string, id: string, rev: number, epoch: string, item: string) =>
     JSON.stringify([paper, id, rev, epoch, item]);
-  for (const { fact, value } of crystals) {
+  for (const { fact, value, sources } of crystals) {
     const { conceptId, rule, sourceRefs } = value;
+    for (const block of byConcept.get(conceptId) ?? []) {
+      if (!anchors.has(block)) anchors.set(block, value.inhibitionAnchor);
+    }
     for (const ref of sourceRefs) {
-      const attempt = await readAvailable(() => read.reopen({ ...ref, mode: 'pinned' }));
-      if (attempt?.type !== workbookAttemptType || attempt.accessEpoch !== ref.accessEpoch || attempt.ref.rev !== ref.rev) continue;
-      const data = optionalRecord(attempt.value);
-      if (!Array.isArray(data?.feedback) || !data.feedback.some(item =>
-        item.questionId === ref.itemId && ['incorrect', 'partial'].includes(item.result))) continue;
+      const attempt = sources.find(s => s.ref.id === ref.id && s.type === workbookAttemptType);
+      const data = optionalRecord(attempt?.value);
+      if (!data) continue;
       if (typeof data.paperId === 'string') {
         const key = sourceKey(data.paperId, ref.id, ref.rev, ref.accessEpoch, ref.itemId);
         const ids = attemptConcepts.get(key) ?? new Set<string>();
@@ -83,7 +85,7 @@ export async function readElasticSediments(
       });
     }
   }
-  if (!attemptConcepts.size) return out;
+  if (!attemptConcepts.size) return result;
   const corrections = await listLiveFactRows(tx, { types: [workbookCorrectionType], purposes, order: 'changed_desc', limit: 128 });
   for (const row of corrections) {
     if (reflectionIds.has(row.id)) continue;
@@ -97,5 +99,5 @@ export async function readElasticSediments(
       });
     }
   }
-  return out;
+  return result;
 }

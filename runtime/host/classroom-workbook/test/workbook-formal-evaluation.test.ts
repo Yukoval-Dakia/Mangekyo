@@ -4,6 +4,7 @@ import { workbookAssessmentPurpose, workbookDraft, workbookPaperType } from '@ma
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
+import { readMisconceptions } from '../../knowledge/misconceptions.ts';
 import { readCompanionInventory } from '../../knowledge/companion-inventory.ts';
 import { openWorkbookAssessment, prepareWorkbookRelease, workbookTextEvaluator } from '../workbook-assessment.ts';
 import { openWorkbook } from '../workbook.ts';
@@ -130,10 +131,13 @@ it('MAN-273 正式评估按各项原文定位，修补回执与重读使用同�
 it('MAN-319 正式批改排队中切换同伴读取授权仍可完成批改，未授权正式错题计入提示份数', async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const paperId = factId(stableId('formal-teaching-toggle'));
+    const conceptId = factId(stableId('formal-teaching-concept'));
     const ref = { id: paperId, rev: 1 };
     const draft = workbookDraft({
       title: '正式批改测验', materialId: null,
-      questions: [{ id: 'q1', kind: 'rubric', prompt: '写出表达式', rubric: '列式准确', explanation: null }],
+      questions: [{
+        id: 'q1', kind: 'rubric', prompt: '写出表达式', rubric: '列式准确', explanation: null, conceptIds: [conceptId],
+      }],
     });
     const assessmentRelease = prepareWorkbookRelease({
       items: [{
@@ -178,6 +182,10 @@ it('MAN-319 正式批改排队中切换同伴读取授权仍可完成批改，�
     expect(afterGrant.find(row => row.id === first.id)?.formalAssessment).toMatchObject({ state: 'complete' });
     expect(afterGrant.find(row => row.id === second.id)?.formalAssessment).toMatchObject({ state: 'complete' });
     expect(scoreCalls).toBe(2);
+    const causes = () => studioHost(db).snapshot(tx => readMisconceptions(tx, () => true, [conceptId]));
+    expect((await causes()).items.map(m => m.value)).toMatchObject([{
+      conceptId, status: 'active', evidenceRefs: [expect.objectContaining({ id: first.id, kind: 'formal' })],
+    }]);
     const inv = () => studioHost(db).snapshot(tx => readCompanionInventory(tx, () => true, Date.now(), () => {}));
     // 第二份未授权且正式批改确认为错题，应计入未授权提示份数。
     expect((await inv()).notice?.unauthorizedAttemptCount).toBe(1);
@@ -186,5 +194,6 @@ it('MAN-319 正式批改排队中切换同伴读取授权仍可完成批改，�
     await relayPending(db, work => assessment.execute(work));
     expect(scoreCalls).toBe(2);
     expect((await inv()).notice?.unauthorizedAttemptCount).toBe(2);
+    expect((await causes()).items).toEqual([]);
   }, { postgres: false });
 }, 25_000);

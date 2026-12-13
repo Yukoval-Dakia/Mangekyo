@@ -193,9 +193,11 @@ it('按顺序保留目标和错因结晶的外部见证，封存目标和结晶�
   const snap = indexRecordFlowSnapshot([flowFact(C_LENZ, 'content.asset', '10', { kind: 'concept', title: '楞次' })], []);
   const read = (...held: string[]) => buildAuthoringBasis({
     snap, heldFactIds: new Set(held), conceptId: C_LENZ, goalBasis: { id: G_GOAL, title: '目标' },
-    mistakeCrystals: [{ id: M_SAFE, conceptId: C_LENZ, rule: '磁通量', sourceFactIds: [N_HELD] }],
+    misconceptions: [{
+      fact: { ref: { id: M_SAFE } }, value: { conceptId: C_LENZ, rule: '磁通量' }, sources: [{ ref: { id: N_HELD } }],
+    }],
   });
-  expect(read()).toMatchObject({ hasSufficientBasis: true, witnessFactIds: [C_LENZ, G_GOAL, M_SAFE] });
+  expect(read()).toMatchObject({ hasSufficientBasis: true, witnessFactIds: [C_LENZ, G_GOAL, M_SAFE, N_HELD] });
   expect(read(G_GOAL, N_HELD)).toMatchObject({
     emptyReason: 'no_supporting_materials', mistakes: [], witnessFactIds: [C_LENZ],
   });

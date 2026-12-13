@@ -12,6 +12,7 @@ vi.mock('@mangekyo/kernel/host-api', async importOriginal => ({
   ...await importOriginal<typeof import('@mangekyo/kernel/host-api')>(),
   listLiveFactRows: async () => [],
 }));
+vi.mock('../../knowledge/memory-holds.ts', () => ({ listMemoryHolds: async () => new Set() }));
 vi.mock('../../core/record-flow.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../../core/record-flow.ts')>(),
   loadAuthorizedRecordFlowSnapshot: vi.fn(),

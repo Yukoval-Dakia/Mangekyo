@@ -74,29 +74,20 @@ export function projectTextbookMinefield(input: TextbookMinefieldInput): Textboo
     if (note && !pinsByKey.has(`inline:${block.id}`)) pinsByKey.set(`inline:${block.id}`, { id: `block-pin-${block.id}`, note });
   }
   const titleOf = (id: string) => conceptTitles.get(id) ?? id;
-  const crystalsById = new Map<string, { id: string; conceptId: string; conceptTitle: string; rule: string; sourceCount: number }>();
-  const crystalRuleByConcept = new Map<string, string>();
-  for (const c of input.mistakeCrystals ?? []) {
-    const rule = c.rule.trim();
-    if (!rule || crystalsById.has(c.id)) continue;
-    crystalsById.set(c.id, { id: c.id, conceptId: c.conceptId, conceptTitle: titleOf(c.conceptId), rule, sourceCount: c.sourceCount ?? 3 });
-    if (!crystalRuleByConcept.has(c.conceptId)) crystalRuleByConcept.set(c.conceptId, rule);
-  }
-  const mistakeCrystals = [...crystalsById.values()];
+  const mistakeCrystals = (input.mistakeCrystals ?? []).map(c => ({
+    ...c, conceptTitle: titleOf(c.conceptId), sourceCount: c.sourceCount ?? 0,
+  }));
   const pitfalls = new Map<string, { id: string; title: string; detail: string }>();
   for (const block of pulseBlocks) {
     for (const c of block.concepts ?? []) {
       const isRecentErr = c.anchor?.kind === 'recent-error';
       if (pitfalls.has(c.conceptId) || (!isRecentErr && !WEAK_STATES.has(c.state))) continue;
-      const fallback = isRecentErr
+      if (mistakeCrystals.some(m => m.conceptId === c.conceptId)) continue;
+      const detail = isRecentErr
         ? '近期存在真实错题记录，考前建议优先核对条件与边界。'
         : c.state === 'decaying' ? '临近遗忘阈值，考前建议先做一次原位抽背巩固。' : '当前处于薄弱/易波动区间，建议先做一次原位抽背。';
-      const detail = crystalRuleByConcept.get(c.conceptId) ?? fallback;
       pitfalls.set(c.conceptId, { id: c.conceptId, title: titleOf(c.conceptId), detail });
     }
-  }
-  for (const c of mistakeCrystals) {
-    if (!pitfalls.has(c.conceptId) && !pitfalls.has(c.id)) pitfalls.set(c.id, { id: c.id, title: c.conceptTitle, detail: c.rule });
   }
   return {
     pitfalls: [...pitfalls.values()].slice(0, 6),

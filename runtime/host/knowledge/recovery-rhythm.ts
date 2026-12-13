@@ -3,7 +3,7 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
 import { readMasteryRebuttals } from '@mangekyo/module-activity/views/mastery-rebuttals';
-import { isUlid } from '@mangekyo/module-activity/views/validation';
+import { isUlid, optionalRecord } from '@mangekyo/module-activity/views/validation';
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { extractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
@@ -39,6 +39,10 @@ async function recoveryExclusions(tx: ReadTransaction, read: EvidenceReader) {
   for (const id of held) {
     if (!isUlid(id)) continue;
     const fact = await readable(() => read.fact(factId(id), { mode: 'following' }));
+    if (fact?.type === 'learner.misconception' || fact?.type === 'companion.mistakeCrystal') {
+      const concept = optionalRecord(fact.value)?.conceptId;
+      if (typeof concept === 'string') excluded.add(concept);
+    }
     if (fact?.type !== memoryAssertionType) continue;
     const assertion = trySync(() => extractedUnderstanding(fact.value));
     if (assertion?.kind === 'misconception' && assertion.scope.kind === 'object') excluded.add(assertion.scope.object);
