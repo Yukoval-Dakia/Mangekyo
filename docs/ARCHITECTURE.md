@@ -274,6 +274,9 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   客户端复用 `/api/jobs/:id` 读取状态和 `/api/jobs/:id/events` 订阅进展。未装配耐久作业的宿主返回原有直接执行结果。
 - **独立盲解（MAN-266）**　题库命题复用 `runDualBlindSolve` 保留可用的盲解结果，经确定性比对及轻量语义复核裁决。
   单路可用或语义仍需复核时保留题目并附待核验摘要。
+- **后台补题与组合题（MAN-286）**　后台维护与交互命题共用 `executors/teaching/skills/question-rigor.ts` 的题干校验，
+  经 `question-verifier-skill.ts` 排除冲突和 Python 验算失败，待核验草稿保留摘要。组合题沿用固定版本的母题材料，
+  `modules/content/views/question-authoring.ts` 在独立展示的回执中展开共同条件。
 - **可读学习手账（MAN-138）**　`runtime/host/research/study-folio.ts` 在授权快照中复核来源、实证和删除状态，复用 `runtime/host/research/threshold-anthology.ts` 的门槛见证。
   `modules/learner/views/readable-study-folio.ts` 复用 `season-molt.ts` 过滤规则，只排印四节正文。个人 JSON 归档仍由内核原接口生成。
 - **活教材边注与复学（MAN-152）**　`runtime/host/knowledge/textbook-reflections.ts` 在教学授权内重开原始订正、同伴追问及概念关联。

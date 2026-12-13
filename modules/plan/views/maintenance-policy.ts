@@ -63,6 +63,7 @@ export type SuggestedPrepNote = { readonly title: string; readonly focusConceptI
 export type SuggestedTextbookUpdate = { readonly pageId: string; readonly conceptIds?: readonly string[]; readonly changeSummary: string; readonly rationale: string; readonly suggestedAddition?: string };
 export type SuggestedMaintenanceQuestion = {
   readonly conceptId: string; readonly prompt: string; readonly answer: string; readonly explanation: string;
+  readonly pythonCheck?: string;
   readonly difficulty?: 'foundation' | 'standard' | 'challenge'; readonly errorStage?: string; readonly rationale: string;
 };
 export type MaintenanceProposal = {
@@ -673,6 +674,7 @@ export function planMaintenanceActions(
     return {
       dedupKey: `maintenance-question:${context.currentDate}:${conceptId}:${slug}`,
       conceptId, conceptUse: useOf(conceptId), prompt, answer, explanation,
+      ...(raw.pythonCheck ? { pythonCheck: raw.pythonCheck } : {}),
       ...(raw.difficulty ? { difficulty: raw.difficulty } : {}), ...(errorStage ? { errorStage } : {}),
       rationale: cleanBounded(raw.rationale, 500) || '依据概念掌握与题目库存生成的维护练习',
     };

@@ -35,7 +35,7 @@ studioPgTest('runs knowledge maintenance host end-to-end on PostgreSQL', async d
     },
     verifyQuestion: async draft => draft.answer === '1'
       ? { status: 'verified', method: 'dual_solve', solverAnswers: ['1', '1'], pythonChecked: false, summary: '双解一致' }
-      : { status: 'unverified', method: 'none', solverAnswers: [], pythonChecked: false },
+      : { status: 'conflict', method: 'dual_solve', solverAnswers: ['1', '2'], pythonChecked: false },
     loadProvider: async () => activeProvider,
     agent: async ctx => {
       onAgentEnter?.(); if (agentGate) await agentGate; if (nextAgentErr) throw nextAgentErr; agentCalls += 1;

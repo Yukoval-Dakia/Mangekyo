@@ -1,4 +1,5 @@
 import { teachingSkillBody } from '../skill-content.ts';
+import { passesRigorCheck, questionPromptWithMaterials, rigorSelfCheck } from './question-rigor.ts';
 import { cleanText, isRecord, stringList, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import {
   mapAgentErrorToTeachingError,
@@ -28,6 +29,7 @@ export type KnowledgeMaintenanceTextbookUpdate = Readonly<{
 }>;
 export type KnowledgeMaintenanceQuestionSuggestion = Readonly<{
   conceptId: string; prompt: string; answer: string; explanation: string;
+  pythonCheck?: string;
   difficulty?: 'foundation' | 'standard' | 'challenge'; errorStage?: string; rationale: string;
 }>;
 export type KnowledgeMaintenanceProposal = Readonly<{
@@ -43,8 +45,7 @@ const noopProposal = (rationale: string): KnowledgeMaintenanceProposal => ({
   shouldAct: false, rationale, suggestedEdges: [], suggestedSummaryUpdates: [],
 });
 
-const sysPrompt =
-  teachingSkillBody('maintenance-skill');
+const sysPrompt = [teachingSkillBody('maintenance-skill'), rigorSelfCheck].join('\n');
 
 function buildUserPrompt(context: KnowledgeMaintenanceContext): string {
   const target = context.textbookTarget,
@@ -147,13 +148,18 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
   const suggestedQuestions: KnowledgeMaintenanceQuestionSuggestion[] = [];
   for (const item of Array.isArray(raw.suggestedQuestions) ? raw.suggestedQuestions : []) {
     if (suggestedQuestions.length >= 2 || !isRecord(item)) continue;
-    const conceptId = typeof item.conceptId === 'string' ? item.conceptId.trim() : '', prompt = cleanText(item.prompt, 8_000);
+    const conceptId = typeof item.conceptId === 'string' ? item.conceptId.trim() : '';
+    const prompt = cleanText(questionPromptWithMaterials(item, 2400, raw), 2400);
+    if (!passesRigorCheck(item.rigor, prompt)) continue;
+    const pythonCheck = typeof item.pythonCheck === 'string' ? item.pythonCheck.trim() : '';
+    if (item.pythonCheck !== undefined && (!pythonCheck || pythonCheck.length > 500)) continue;
     const answer = cleanText(item.answer, 4_000), explanation = cleanText(item.explanation, 4_000), rationale = cleanText(item.rationale, 320);
     if (!conceptIds.has(conceptId) || !prompt || !answer || !explanation || !rationale) continue;
     const difficulty = item.difficulty === 'foundation' || item.difficulty === 'standard' || item.difficulty === 'challenge' ? item.difficulty : undefined;
     const errorStage = cleanText(item.errorStage, 80);
     suggestedQuestions.push({
       conceptId, prompt, answer, explanation, rationale,
+      ...(pythonCheck ? { pythonCheck } : {}),
       ...(difficulty ? { difficulty } : {}), ...(errorStage ? { errorStage } : {}),
     });
   }

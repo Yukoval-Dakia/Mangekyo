@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { authorQuestionsWithModel, QuestionAuthorSkill } from './question-author-skill.ts';
+import { authorQuestionsWithModel, isSelfContainedPrompt, QuestionAuthorSkill } from './question-author-skill.ts';
 import { TeachingError, type CompletionTransport } from '@mangekyo/executor-llm-transport';
 import { deps } from '../test/chat.ts';
 
@@ -81,4 +81,50 @@ it('allows a premise in the shared stem, never in another part or only in the an
   expect(() => parse(q)).toThrow('检查');
   expect(() => parse({ ...q, parts: [part, { ...part, label: '乙', prompt: mechanism }] })).toThrow('检查');
   expect(parse({ ...q, prompt: mechanism })).toHaveLength(1);
+});
+
+it.each([
+  'A 写出该溶液的电荷守恒等式。', '(1) 求该混合液的 pH。', '分析上述过程对平衡的影响。',
+  'B 描述该装置的作用。', 'C 分析该实验的变量。', '（1）写出上述反应的方程式。',
+  '1. 如图所示，计算电阻。', '① 判断该过程是否吸热。', '② 求 pH。',
+  '25℃ 下，求上述溶液的 pH。', '已知电路中电阻为 10 Ω，分析该反应的产物。',
+])('MAN-286 拒绝缺少母题条件的设问 %s', prompt => {
+  expect(() => parse({ ...base, prompt, rigor })).toThrow('检查');
+});
+
+const solutionStem = '25℃ 时向 0.10 mol/L CH3COOH 溶液中加入少量 CH3COONa 固体，';
+const chargeQuestion = '写出该溶液的电荷守恒等式。';
+
+it.each([
+  solutionStem + chargeQuestion, 'A ' + solutionStem + chargeQuestion,
+  '（1）等体积混合 0.1 mol/L 盐酸和 0.1 mol/L NaOH 溶液，求该混合液的 pH。',
+  'B 电源和灯泡串联组成闭合电路，说明该装置怎样工作。',
+  '1. 镁在氧气中燃烧，写出该反应的方程式。', '① 计算 2 + 3。',
+  '将气体等温压缩至原体积的一半，分析上述过程对平衡的影响。',
+])('MAN-286 保留已给足条件的题目 %s', prompt => {
+  expect(parse({ ...base, prompt, rigor })[0]?.prompt).toBe(prompt);
+});
+
+it('把随题返回的材料拼入实际题干，校验共同条件，不能借用兄弟题的条件', () => {
+  const prompt = 'A ' + chargeQuestion;
+  const sharedMaterials = [{ pieces: [{ text: solutionStem }] }];
+  const question = { ...base, prompt, rigor: { ...rigor, premises: ['0.10 mol/L'] } };
+  expect(parse({ ...question, sharedMaterials })[0]?.prompt).toBe(solutionStem + '\n' + prompt);
+  const batch = QuestionAuthorSkill.parse({ questions: [question], sharedMaterials }, '', {
+    context: { topic: '弱酸' }, mode: 'concept_gap', count: 1, format: 'text',
+  });
+  expect(batch[0]?.prompt).toBe(solutionStem + '\n' + prompt);
+  expect(() => parse({ ...question, sharedMaterials: [{ pieces: [] }] })).toThrow('检查');
+  const part = { label: 'A', prompt: chargeQuestion, answer: '电荷守恒', rigor };
+  expect(parse({ ...base, prompt: solutionStem, rigor, parts: [part] })).toHaveLength(1);
+  const other = { ...part, label: 'B', prompt: solutionStem };
+  expect(() => parse({ ...base, prompt: '回答下列问题。', rigor, parts: [other, part] })).toThrow('检查');
+});
+
+it('只有实际保留的图示才可作为装置背景，文字题不能用被丢弃的交互绕过检查', () => {
+  const prompt = '如图所示，说明该装置的工作原理。';
+  const interaction = { sections: [{ nodes: [{ kind: 'scene' }] }] };
+  expect(isSelfContainedPrompt(prompt, interaction)).toBe(true);
+  expect(isSelfContainedPrompt(prompt, { sections: [{ nodes: [{ kind: 'action' }] }] })).toBe(false);
+  expect(() => parse({ ...base, prompt, rigor, interaction })).toThrow('检查');
 });

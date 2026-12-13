@@ -46,6 +46,8 @@ multi-scheme-best parameters:{schemes:[{schemeId?,match?:"all"|"proportional",we
 
 同一母题可用 parts 描述 1–6 个按顺序排列、可独立作答的小题。母题 prompt 只写共同题干，每小题含 label、prompt、answer、rigor，
 可附 rubric、explanation、三层 hints、conceptIds、pythonCheck、variant。普通单题省略 parts，组合题不混用交互契约。
+多个设问共用背景时，优先把完整材料放在母题 prompt 并使用 parts。若分为多道独立题，逐题复制共同条件到 prompt，
+或随该题提供 sharedMaterials 数组，每项为 {"pieces":[{"text":"共同条件原文"}]}。不要跨题引用材料或其他小问的结果。
 
 ## schema
 
@@ -61,6 +63,8 @@ multi-scheme-best parameters:{schemes:[{schemeId?,match?:"all"|"proportional",we
 ## rigor
 
 逐问对照题干，确保参考答案、解析和评分要求均不超出题干条件。
+- 每个设问必须能凭本题及所附共用材料独立作答。小题编号不能代替母题干。写「该溶液」「上述过程」等之前，
+  交代所指对象、浓度、装置、操作和必要条件。没有随题提供图示时不得说「如图」。缺少条件先补全或重写。
 - 验证性实验遵循单一自变量原则，只有唯一预期结论。多个处理水平仍是一个自变量。不得要求各列两个自变量和因变量，
   不得按缺少无差异或反面假设扣分。只有探究性实验才可要求按「若…则…」分类讨论。
 - 根据学段、考纲与学科边界判断能否使用计算器。浙江选考等禁用计算器场景或 discipline_context.calculatorAllowed 为 false 时，
