@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
-import { api } from '../api';
+import { pollIntake } from '../intake-progress';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
 import { Icon } from '../icons';
 import type { IntakeMetadata } from '../intake';
@@ -95,22 +95,7 @@ export function IntakeSurface({ onNavigate, library }: IntakeSurfaceProps) {
 
   useEffect(() => {
     if (!organizingId) return;
-    const path = `/materials/${encodeURIComponent(organizingId)}`;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll(attempts: number) {
-      if (!document.hidden) {
-        const next = await api<IntakeMetadata>(path, { signal: controller.signal, cache: 'no-store' }).catch(() => null);
-        if (controller.signal.aborted || observedDeletionWatermark() !== generation) return;
-        if (next && next.id === organizingId) {
-          setCapture({ generation, metadata: next });
-          if (statusFromMetadata(next) !== 'organizing') return;
-        }
-      }
-      if (attempts > 1) timer = setTimeout(() => void poll(attempts - 1), 5000);
-    }
-    timer = setTimeout(() => void poll(60), 5000);
-    return () => { controller.abort(); clearTimeout(timer); };
+    return pollIntake(organizingId, metadata => setCapture({ generation, metadata }));
   }, [generation, organizingId]);
 
   const materials: IntakeFeedEntry[] = (library.data?.materials ?? []).slice(0, 20).map(m => ({
@@ -144,7 +129,7 @@ export function IntakeSurface({ onNavigate, library }: IntakeSurfaceProps) {
       </header>
       <SurfaceCard as="div" tone="lowest" className="tv2-intake-sheet-host" aria-label="交入投递区">
         <Suspense fallback={<LoadingIndicator label="正在打开交入表单…" />}>
-          <UnifiedCaptureSheet embedded draftKey="draft:intake:text" onSaved={captured} onNavigate={onNavigate} />
+          <UnifiedCaptureSheet embedded progress={receipt} draftKey="draft:intake:text" onSaved={captured} onNavigate={onNavigate} />
         </Suspense>
       </SurfaceCard>
       {organizingId && (

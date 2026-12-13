@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createCredentialVault } from '@mangekyo/executor-connectors';
-import { extractLocalDocument, identifyLocalDocument } from '@mangekyo/executor-document-extraction/local';
+import { extractLocalDocument, identifyLocalDocument, readOriginalText } from '@mangekyo/executor-document-extraction/local';
 import {
   mineruSubmissionFailure, mineruSupports, pollMineru, submitMineruChecked,
   type MineruMediaType, type readMineru, type submitMineru,
@@ -38,6 +38,7 @@ import {
 import { compact } from '@mangekyo/module-content/views/parse';
 import { questionMetaDraftType, questionStateType } from '@mangekyo/module-content/views/question-state';
 import { materialType } from '@mangekyo/module-content/views/text-material';
+import { linkReceiptConcept, projectReceipt } from './capture-receipt.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { IntakePaperIngestor } from './context.ts';
 import { grantsPurpose } from './read-support.ts';
@@ -237,7 +238,7 @@ export function openIntake(
     );
   };
 
-  const factsFor = (materialId: string, watermark?: string) => {
+  const factsFor = (materialId: string, watermark?: string, includeReceipt = false) => {
     const id = factId(materialId);
     const intakeId = intakeIdFor(id);
     return host.snapshot(async tx => {
@@ -245,11 +246,14 @@ export function openIntake(
       const read = host.read(tx, intakePurpose);
       const material = await read.fact(id, { mode: 'following' });
       if (watermark !== undefined && material.type === captureSourceType) throw new RequestError(409, '同一个请求标识已用于纸卷拍回。');
-      return { id, material, document: await read.fact(intakeId, { mode: 'following' }), intakeId };
+      const document = await read.fact(intakeId, { mode: 'following' });
+      const teaching = [material, document].every(row => grantsPurpose(row.purpose, 'teaching'));
+      const captureReceipt = includeReceipt ? (await projectReceipt(tx, intakeDocument(document.value), teaching)).receipt : undefined;
+      return { id, material, document, intakeId, teaching, captureReceipt };
     });
   };
-  const readFacts = (materialId: string, watermark?: string) =>
-    factsFor(materialId, watermark).catch(e => {
+  const readFacts = (materialId: string, watermark?: string, includeReceipt = false) =>
+    factsFor(materialId, watermark, includeReceipt).catch(e => {
       if (e instanceof LifecycleError || e instanceof RequestError) throw e;
       if (isFactUnavailable(e)) throw new RequestError(404, '这份材料或它的交入记录不存在。');
       throw new RequestError(500, '这份材料的交入记录无法读取。');
@@ -258,8 +262,8 @@ export function openIntake(
     intakeOps.projectIntakeFacts(f.id, f.material.value, f.document.value, f.document.ref.rev, f.document.purpose),
   );
   const metadataFor = async (materialId: string, watermark?: string) => {
-    const f = await readFacts(materialId, watermark);
-    return { ...projectFacts(f), teaching: [f.material, f.document].every(row => grantsPurpose(row.purpose, 'teaching')) };
+    const f = await readFacts(materialId, watermark, true);
+    return { ...projectFacts(f), teaching: f.teaching, captureReceipt: f.captureReceipt! };
   };
   const metadataOrNull = (materialId: string, watermark: string) =>
     metadataFor(materialId, watermark).catch(e => (e instanceof RequestError && e.status === 404 ? null : Promise.reject(e)));
@@ -302,7 +306,9 @@ export function openIntake(
       if (cloud) return pendingMineruExtraction();
       if (asyncVision) return pendingVisionExtraction('queued', { pageCount: pages.length });
       const first = pages[0]!;
-      if (purposePreset === 'save_only' && (originals || first.detected.kind !== 'text')) return retainedWithoutExtraction;
+      if (purposePreset === 'save_only') {
+        return !originals && first.detected.kind === 'text' ? readOriginalText(first.bytes, intakeTextLimit) : retainedWithoutExtraction;
+      }
       return originals
         ? extractLocalPages(pages, staged)
         : extractLocalDocument(first.detected.kind as LocalDocumentKind, staged[0]!, first.bytes, intakeTextLimit);
@@ -540,6 +546,11 @@ export function openIntake(
         saveWith((tx, tick) => enqueueVisionIntake(tx, tick, data.intakeId)),
       );
     },
+    linkConcept: async (materialId: string, input: Record<string, unknown>) => {
+      const id = factId(materialId);
+      await host.lockedTx(tx => linkReceiptConcept(tx, id, input, host.boundHandler([content], hooks, tx)));
+      return metadataFor(id);
+    },
     enableLearning: async (materialId: string, input: unknown) => {
       const id = factId(materialId);
       const data = parseRequest(
@@ -715,6 +726,8 @@ export async function handleIntakeRequest(
       const { requestId, expectedRev, draftId, partId, text, companionBasis } = await readJson(intakeTextLimit * 4 + 4096);
       return intake.correct({ materialId: route.id, requestId, expectedRev, draftId, partId, text }, companionBasis);
     }, 200, { syntaxMessage: '更正请求格式无效。' });
+    case 'receipt-concept':
+      return runJson('未能收进概念包。', async () => intake.linkConcept(route.id, await readJson(4096)));
     case 'enable-learning':
     case 'research-permission':
       return runJson('原件用途未能更新。', async () => {
