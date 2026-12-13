@@ -1,17 +1,15 @@
 import {
-  commandId, listEffectRows, readable, readCommandsLog, readFactRevHistory, snapshotFactReaders, undoCommand,
+  listEffectRows, readable, readCommandsLog, readFactRevHistory, snapshotFactReaders,
   type CommandId, type Db, type ExternalSourceCheck, type FactId, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { createStudioCommandHooks } from '../core/command-hooks.ts';
-import { RequestError } from '../core/endpoint-kit.ts';
+import { OVERNIGHT_WINDOW_MS, undoOvernight } from '../core/decisions.ts';
 import { createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
-import { stableId } from '../core/identity.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import { FACULTY_CRUISE_EFFECT_LABEL } from './faculty-orchestrator.ts';
 import { MAINTENANCE_CALL_LABEL, MAINTENANCE_LABEL } from './research-maintenance.ts';
 import { isRecord } from './research-shared.ts';
 
-export const OVERNIGHT_WINDOW_MS = 86_400_000;
+export { OVERNIGHT_WINDOW_MS };
 export const OVERNIGHT_DIGEST_LIMIT = 2;
 const SCAN_LIMIT = 96;
 const TEXTBOOK_EFFECT = 'background-textbook-created-v1';
@@ -142,30 +140,8 @@ export function openOvernightDigest(deps: Readonly<{
       };
     });
   };
-  const undo = async (input: Record<string, unknown>) => {
-    const token = digestUndoToken(input);
-    // 新成果可能挤掉旧卡片，展示上限不应缩短已领凭据的撤回期。
-    const [item] = await scope().read((tx, check) => readOvernightOutcomes(tx, now(), check, token));
-    if (!item) throw new RequestError(404, '找不到这条仍在 24 小时内的后台成果。');
-    if (now() - Date.parse(item.changedAt) > OVERNIGHT_WINDOW_MS) {
-      throw new RequestError(409, '这条后台成果已超过 24 小时撤回期。');
-    }
-    const requestId = typeof input.requestId === 'string' && input.requestId.trim() ? input.requestId : stableId('overnight-undo', token);
-    const receipt = await undoCommand(deps.db, {
-      learner: deps.learner, commandId: token, requestId, actor: 'learner', hooks: createStudioCommandHooks(),
-    }).catch((error: unknown) => {
-      if (error instanceof Error && /Fact revision conflict|Command already undone|Command is not undoable/.test(error.message)) {
-        throw new RequestError(409, '这条成果已有后续变化，无法整体撤回。');
-      }
-      throw error;
-    });
-    return { status: 'undone' as const, commandId: receipt.commandId, ref: receipt.wrote[0] };
-  };
+  // 展示上限不应缩短已领凭据的撤回期。
+  const undo = (input: Record<string, unknown>) => undoOvernight(deps.db, deps.learner, input, now, token =>
+    scope().read(async (tx, check) => (await readOvernightOutcomes(tx, now(), check, token))[0]));
   return { read, undo };
 }
-
-const digestUndoToken = (input: Record<string, unknown>): CommandId => {
-  const token = typeof input.undo_token === 'string' ? input.undo_token.trim() : '';
-  if (!token) throw new RequestError(400, '请选择要撤回的改动。');
-  try { return commandId(token); } catch { throw new RequestError(400, '没能确认要撤回的改动，请刷新后重试。'); }
-};

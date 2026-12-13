@@ -29,7 +29,7 @@ import { purposeAllows } from '../core/read-support.ts';
 import { listCompletedCompanionTurns } from './companion-turn-reads.ts';
 import { currentResearchSettings, whenAvailable } from './research-settings.ts';
 import { openWorkbookQuestionSources, resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
-import { undoTextbookCommand } from './textbook.ts';
+import { undoTextbookCommand } from '../core/decisions.ts';
 
 const companionTeachingMethods = [methodName, confirmedTeachingMethod, learningToolsMethod];
 

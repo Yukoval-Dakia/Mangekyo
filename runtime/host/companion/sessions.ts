@@ -53,7 +53,7 @@ import {
   type DisplayTurn, type SessionTurnView,
 } from '../knowledge/session-history.ts';
 import { currentObjectAlias, readCurrentLearningObject } from '../knowledge/current-learning-object.ts';
-import { studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
+import { studioJitCounter, type StudioJitCounter } from '../knowledge/learner-context.ts';
 import { recoverTurnMemoryReceipts } from '../research/memory-overview.ts';
 import type { RecallHttp } from './recall.ts';
 import { questionWriteStatus } from './workspace-access.ts';

@@ -6,7 +6,8 @@ import {
 import * as fireCredit from '@mangekyo/module-plan/views/fire-credit';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { claimUndoToken, stableId } from '../../core/identity.ts';
-import { queryCurrentMemoryClaims, readActiveMisconceptionConceptIds, readMemoryOverview } from '../../research/memory-overview.ts';
+import { queryCurrentMemoryClaims } from '../../knowledge/claim-evidence.ts';
+import { readActiveMisconceptionConceptIds, readMemoryOverview } from '../../research/memory-overview.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { seedDerivationSlot } from './fixtures/studio-pg.ts';

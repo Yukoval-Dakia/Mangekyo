@@ -19,7 +19,7 @@ import { stableId, studioLearner } from '../../core/identity.ts';
 import { listErasureRequests } from '../../core/intake-lifecycle.ts';
 import { openOnboarding } from '../../core/onboarding.ts';
 import { createLearnerContextAssembler, previewLearnerContext } from '../../knowledge/learner-context.ts';
-import { prepareFirstTurnJit, studioJitCounter } from '../first-turn-jit.ts';
+import { prepareFirstTurnJit, studioJitCounter } from '../../knowledge/learner-context.ts';
 import { getSession } from '../sessions.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';

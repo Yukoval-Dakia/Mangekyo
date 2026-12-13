@@ -54,7 +54,10 @@ import { grantsPurpose, manifestValidFor } from '../core/read-support.ts';
 import { failTeachingWorkHost, isTurnCancelled, registerActiveTurn, releaseActiveTurn } from '../core/session-effects.ts';
 import { checkProviderAccount, loadSettings } from '../core/settings.ts';
 import { readCurrentTeachingFeedback } from '@mangekyo/module-companion/views/teaching-feedback';
-import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
+import {
+  createLearnerContextAssembler, jitWitnessesCurrent, prepareFirstTurnJit, recallLearnerMemory, studioJitCounter,
+  type MemoryPacket, type StudioJitCounter,
+} from '../knowledge/learner-context.ts';
 import {
   companionReplyStartedLabel, companionReplyTrackingLabel, questionReceiptsCurrent, teachingResultAuthority,
 } from '../knowledge/source-read.ts';
@@ -63,9 +66,7 @@ import {
   isWorkspaceAssessmentSlot, workspaceAssessmentBasis, type WorkspaceAssessmentBasis,
 } from '../knowledge/workspace-read.ts';
 import { readCurrentLearningObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
-import { jitWitnessesCurrent, prepareFirstTurnJit, studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
 import { openLearningTools } from './learning-tools.ts';
-import { readMemoryGateway, type MemoryPacket } from './memory-gateway.ts';
 import { isMemoryConflict, openTurnMemory } from './memory-management.ts';
 import { teachingMemoryBasis } from '../knowledge/teaching-memory-basis.ts';
 import { caseId, isAgentCase, scheduleSessionTitle } from './sessions.ts';
@@ -497,12 +498,12 @@ export async function teach(
       };
       const memoryTurn = submission.memoryVersion === 1 ? slotKey : undefined;
       let expandedMemoryRegion = false;
-      type MemoryOptions = Partial<Pick<Parameters<typeof readMemoryGateway>[0],
+      type MemoryOptions = Partial<Pick<Parameters<typeof recallLearnerMemory>[0],
         'intent' | 'expand' | 'query' | 'beliefTools' | 'scene' | 'retrievalQuery' | 'retrievalAnchors'>>;
       const memoryGateway = async (step: string, overrides: MemoryOptions, required = true) => {
         if (overrides.expand && expandedMemoryRegion) return undefined;
         expandedMemoryRegion ||= Boolean(overrides.expand);
-        const packet = await readMemoryGateway({
+        const packet = await recallLearnerMemory({
           db, scope: memoryScopeForObject(currentObject), intent: 'tutoring', maySend, sessionId: submission.sessionId,
           owner: { kind: 'session', id: slotKey, step }, maxBytes: overrides.expand ? 16_384 : 8192,
           trackGrade: ledger.trackAssessment, ...(memoryTurn && { ownTurn: memoryTurn }), authorize: authorizeMemory, ...overrides,

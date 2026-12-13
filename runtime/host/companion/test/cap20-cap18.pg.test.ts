@@ -23,7 +23,7 @@ import liftDeriver from '../../../../modules/learner/derivers/intervention-lift.
 import statusDeriver from '../../../../modules/learner/derivers/understanding-status.ts';
 import { interventionLiftKey } from '@mangekyo/module-learner/views/intervention-lift';
 import { playbook, playbookType, readVerifiedPlaybook } from '@mangekyo/module-learner/views/playbook';
-import { readMemoryGateway } from '../memory-gateway.ts';
+import { recallLearnerMemory } from '../../knowledge/learner-context.ts';
 import { purpose as teachingPurpose, stableId, studioLearner as learner } from '../../core/identity.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { openWorkbookAssessment, workbookTextEvaluator } from '../../classroom-workbook/workbook-assessment.ts';
@@ -133,7 +133,10 @@ studioPgTest('verifies Capability 20 preSubmitRevised producer, counterexamples,
 
   const hypFactId = id('hyp-fact');
   await writeFacts(db, [{ kind: 'create', id: hypFactId, factType: 'companion.memoryAssertion', purpose: allUse, data: { version: 2, kind: 'observation', text: '审题自检后能改对', scope: { kind: 'general' }, ttl: null, sticky: false, undo_token: id('hyp-undo'), belief: { turn: turnId, supersedes: null, forgotten: false }, evidence_refs: [{ ...posWitness, anchor: 'q3', excerpt: '10', direction: 'support' }] } }], 'seed-hyp');
-  const gateway = (step: string) => readMemoryGateway({ db, owner: { kind: 'derivation', id: id('gw-owner'), step }, scope: { preference: {}, links: [] }, intent: 'management', maxBytes: 8192, maySend: () => true, authorize: async () => {}, beliefTools: true });
+  const gateway = (step: string) => recallLearnerMemory({
+    db, owner: { kind: 'derivation', id: id('gw-owner'), step }, scope: { preference: {}, links: [] },
+    intent: 'management', maxBytes: 8192, maySend: () => true, authorize: async () => {}, beliefTools: true,
+  });
   expect((await gateway('memory'))?.bundle.data.claims?.[0]).toMatchObject({ id: hypFactId, process: { preSubmitRevised: [posWitness] } });
 
   const pbPosId = id('pb-pos'), pbNegId = id('pb-neg');

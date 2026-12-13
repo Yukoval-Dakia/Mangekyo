@@ -41,7 +41,12 @@ it('replays identical saves, rejects conflicting requests and restores the activ
   const open = (version: number) =>
     instantiateStudyMethodForClassroom(tx, studyMethodTemplateOwnerId, 'custom', version, 'lesson', '2026-12-12T00:00:00Z');
   await expect(open(2)).resolves.toMatchObject({ templateName: update.name });
-  await expect(post({ undoToken }, '/undo')).resolves.toMatchObject({ restoredVersion: 1 });
+  const undo = (token: string) => post({ undoToken: token, requestId: 'undo-revision' }, '/undo');
+  const restored = await undo(undoToken);
+  expect(restored).toMatchObject({ restoredVersion: 1 });
+  await expect(undo(undoToken)).resolves.toEqual(restored);
+  await expect(undo('undo:method-template:custom:v1')).rejects.toMatchObject({ status: 409 });
+  expect(effects).toHaveLength(3);
   await expect(open(2)).resolves.toBeUndefined();
   await expect(open(1)).resolves.toMatchObject({ templateName: template.name });
   await expect(post({ undoToken: 'undo:method-template:custom:v1:create' }, '/undo')).resolves.toMatchObject({ restoredVersion: null });

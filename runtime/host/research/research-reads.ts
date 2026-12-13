@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isExtractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import {
   listEffectRows, listFactsStatus, listLiveFactRows, listTombstonedIds, listWorkByFamily, listWorkRows,
   readFactCommandBirth, readFactOrigin, readFactsWithRevs, readFactWatermarkState, readSlotDerivations,
@@ -11,14 +10,6 @@ const asObj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ?
 const compareIdAsc = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const compareTickDesc = (a: string, b: string) => (BigInt(b) > BigInt(a) ? 1 : BigInt(b) < BigInt(a) ? -1 : 0);
 const ALL_WORK_STATES = ['pending', 'ready', 'waiting', 'satisfied', 'cancelled', 'blocked', 'unavailable', 'denied'] as const;
-
-function jsonContains(superset: unknown, subset: unknown): boolean {
-  if (subset === null || typeof subset !== 'object') return superset === subset;
-  if (Array.isArray(subset)) return Array.isArray(superset) && subset.every(item => superset.some(cand => jsonContains(cand, item)));
-  if (!superset || typeof superset !== 'object' || Array.isArray(superset)) return false;
-  const sup = superset as Record<string, unknown>;
-  return Object.entries(subset as Record<string, unknown>).every(([k, v]) => Object.hasOwn(sup, k) && jsonContains(sup[k], v));
-}
 
 export async function listAiActivityWork(tx: ReadTransaction, feedbackSlot: string) {
   const rows = (await listWorkRows(tx, { states: ['pending', 'ready', 'waiting', 'blocked'], order: 'requested_desc' }))
@@ -64,53 +55,6 @@ export async function listAiActivityEffects(tx: ReadTransaction) {
       fact_erased: erased.has(e.ownerId),
     })),
   };
-}
-
-export const listScopedUnderstandingIds = async (tx: ReadTransaction, factType: string, context: string | null, linked: readonly string[] = []) => {
-  const targets = new Set(context ? [context, ...linked] : linked);
-  const rows = (await listLiveFactRows(tx, { types: [factType], purpose: 'teaching', order: 'changed_desc' }))
-    .filter(r => {
-      const d = asObj(r.data);
-      const scope = asObj(d?.scope);
-      if (!d || !isExtractedUnderstanding(d) || 'belief' in d) return false;
-      return scope?.kind === 'general' || (scope?.kind === 'object' && typeof scope.object === 'string' && targets.has(scope.object));
-    })
-    .slice(0, 24)
-    .map(r => ({ id: r.id as string }));
-  return { rows };
-};
-
-export async function listScopedMemoryIds(
-  tx: ReadTransaction, preferenceType: string | null, memoryType: string | null,
-  scopeJson: string, linksJson: string, includeUnavailable = false,
-) {
-  const types = [preferenceType, memoryType].filter((t): t is string => Boolean(t));
-  if (!types.length) return { rows: [] as { id: string; type: string }[] };
-  const scope = asObj(JSON.parse(scopeJson)) ?? {};
-  const links: unknown[] = JSON.parse(linksJson);
-  const live = await listLiveFactRows(tx, { types, ...(includeUnavailable ? {} : { purpose: 'teaching' }), order: 'changed_desc' });
-  const counts = new Map<string, number>();
-  const picked: { id: string; type: string; changedTick: string }[] = [];
-  for (const row of live) {
-    const d = asObj(row.data);
-    if (!d) continue;
-    let matches = false;
-    if (preferenceType && row.type === preferenceType) {
-      matches = d.scope !== undefined && jsonContains(scope, d.scope);
-    } else if (memoryType && row.type === memoryType) {
-      const rs = asObj(d.scope);
-      const subjectOk = typeof rs?.subject === 'string' && typeof scope.subject === 'string' && rs.subject === scope.subject;
-      const activityOk = rs?.activity == null || (typeof scope.activity === 'string' && String(rs.activity) === scope.activity);
-      const linkOk = Array.isArray(d.links) && links.some(link => (d.links as unknown[]).some(entry => jsonContains(entry, link)));
-      matches = subjectOk && activityOk && linkOk;
-    }
-    if (!matches) continue;
-    const count = (counts.get(row.type) ?? 0) + 1;
-    counts.set(row.type, count);
-    if (count <= 24) picked.push(row);
-  }
-  picked.sort((a, b) => compareTickDesc(a.changedTick, b.changedTick) || compareIdAsc(a.id, b.id));
-  return { rows: picked.map(({ id, type }) => ({ id, type })) };
 }
 
 export const readMemoryChangeCounts = async (tx: ReadTransaction, factType: string, since: string) => {

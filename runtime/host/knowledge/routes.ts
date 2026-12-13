@@ -7,10 +7,10 @@ import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local
 import { digest } from '@mangekyo/executor-document-extraction/original';
 import {
   commandId, createCommandReadContext, createPropagationHooks, enqueueWork, factId, FactNotFoundError, FactReadDeniedError,
-  gatherSnapshot, isFactUnavailable, isRecord, mapKernelError, readCurrentSlotOutcome, readFactsWithRevs, readProposalById,
-  readRecordedCommand, runEffect, sealCandidate, submitCandidate,
+  gatherSnapshot, readCurrentSlotOutcome,
+  runEffect, sealCandidate, submitCandidate,
   type CandidateHooks, type Db, type DbTransaction, type DurableJobManager, type EffectReceipt, type FactSnapshot,
-  type Json, type LearnerId, type ReadTransaction, type SlotRef,
+  type LearnerId, type ReadTransaction, type SlotRef,
 } from '@mangekyo/kernel/host-api';
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import {
@@ -27,10 +27,10 @@ import {
   assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset,
 } from '@mangekyo/module-content/views/asset-contract';
 import { revision } from '@mangekyo/module-content/views/parse';
-import { createStudioCommandHooks } from '../core/command-hooks.ts';
+import { handleUnifiedProposalDecision } from '../core/decisions.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointFactId, endpointRequestId, RequestError, requestError, sendJson, submittedWatermark } from '../core/endpoint-kit.ts';
-import { fieldError, loadedDeriver, stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
+import { fieldError, loadedDeriver, stableId, studioHost, studioLearner, studioModule } from '../core/identity.ts';
 import { listErasureRequests, openIntakeObjects } from '../core/intake-lifecycle.ts';
 import { createBusSurfaceRoutePack } from './bus-surface.ts';
 import type { openIqdb } from './iqdb.ts';
@@ -152,94 +152,6 @@ export interface KnowledgeRouteDeps {
   readonly packetTriage?: ReturnType<typeof openPacketTriageService>; readonly jobs?: DurableJobManager;
   readonly maintenanceShelf?: (empty: boolean) => Promise<Record<string, unknown>>;
   readonly publicLinkDeps?: Parameters<typeof handlePublicLinkRead>[2];
-}
-const PROPOSAL_MODULES = new Set(['activity', 'capture', 'companion', 'content', 'learner', 'plan']);
-const RETIRE_PLAYBOOK_PREFIX = 'yellow:retire_playbook:';
-function translateProposalError(error: unknown): never {
-  if (error instanceof RequestError) throw error;
-  if (isFactUnavailable(error)) throw requestError(409, '提议目标或依据已不可用。', 'proposal_unavailable');
-  throw mapKernelError(error, {
-    proposal_not_found: () => requestError(404, '找不到该提议。', 'proposal_not_found'),
-    proposal_decided: () => requestError(409, '提议已被处理。', 'proposal_decided'),
-    revision_conflict: () => requestError(409, '目标事实版本已变化，请刷新后重试。', 'revision_conflict'),
-    duplicate_command: () => requestError(409, '同一审批请求已用于不同操作。', 'duplicate_command'),
-    retracted: () => requestError(409, '提议目标已撤回。', 'proposal_unavailable'),
-    otherwise: () => {
-      if (!(error instanceof Error)) return error;
-      if (/已变化|冲突|已存在|缺少/.test(error.message)) return requestError(409, error.message, 'proposal_conflict');
-      return /无效|不能|须|需要|最多/.test(error.message) ? requestError(400, error.message, 'invalid_request') : error;
-    },
-  });
-}
-async function handleGardeningPlaybookRetire(
-  db: Db, proposalId: string, action: 'accept' | 'reject', body: Record<string, unknown>,
-) {
-  if (action === 'reject') return { status: 'rejected' as const, proposalId, commandType: 'learner.retirePlaybook' };
-  const rest = proposalId.slice(RETIRE_PLAYBOOK_PREFIX.length);
-  const parts = rest.startsWith('retire-playbook/') ? rest.slice('retire-playbook/'.length).split('/') : [];
-  const rawTarget = parts[0] || (typeof body.playbookId === 'string' ? body.playbookId
-    : Array.isArray(body.targetIds) ? String(body.targetIds[0] ?? '') : '');
-  const playbookId = endpointFactId(rawTarget, '策略标识', 'proposalId');
-  const decisionId = commandId(stableId('proposal-decision', 'accept', proposalId));
-  const host = studioHost(db);
-  const state = await host.snapshot(async tx => {
-    const recorded = await readRecordedCommand(tx, decisionId);
-    if (recorded?.state === 'done') return { replayed: recorded.receipt as { commandId?: string; wrote?: unknown } };
-    const [row] = await readFactsWithRevs(tx, { types: ['learner.playbook'], ids: [playbookId] });
-    if (!row) return null;
-    const { version, governance } = isRecord(row.data) ? row.data : {};
-    const sticky = row.sticky || (isRecord(governance) && governance.sticky === true);
-    return { rev: row.currentRev, version: typeof version === 'number' ? version : 1, sticky };
-  });
-  if (!state) throw requestError(404, '找不到待退场策略或策略已退场。', 'proposal_not_found');
-  const confirmed = (cid: string, wrote: unknown) => ({
-    status: 'confirmed' as const, proposalId, commandType: 'learner.retirePlaybook', commandId: cid, wrote,
-  });
-  if ('replayed' in state) return confirmed(state.replayed?.commandId ?? decisionId, state.replayed?.wrote ?? []);
-  if (state.sticky) throw requestError(403, '该策略已设置 sticky 保护，严禁自动退场。', 'red_guardrail');
-  const parsedRev = parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : undefined;
-  const expectedRev = typeof body.expectedRev === 'number' ? body.expectedRev : (parsedRev ?? state.rev);
-  if (expectedRev !== state.rev) throw requestError(409, '策略版本已变化，请刷新后重试。', 'revision_conflict');
-  const liftId = parts[2] || (typeof body.liftId === 'string' ? body.liftId : undefined);
-  const version = typeof body.version === 'number' ? body.version : state.version;
-  const receipt = await host.boundHandler([await studioModule('learner')], createStudioCommandHooks({}))({
-    actor: 'learner', purpose: liftId ? 'background-research' : 'storage', type: 'learner.retirePlaybook', id: decisionId,
-    input: (liftId ? { id: playbookId, expectedRev, version, liftId } : { id: playbookId, expectedRev }) as Json,
-  }).catch(translateProposalError);
-  return confirmed(receipt.commandId, receipt.wrote);
-}
-export async function handleUnifiedProposalDecision(
-  db: Db, handlers: Pick<KnowledgeRouteDeps, 'relationReview' | 'textbook'>,
-  proposalId: string, action: 'accept' | 'reject', body: Record<string, unknown> = {},
-) {
-  if (proposalId.startsWith(RETIRE_PLAYBOOK_PREFIX)) return handleGardeningPlaybookRetire(db, proposalId, action, body);
-  if (!ulidExact.test(proposalId)) throw requestError(400, '提议标识无效。', 'invalid_request', 'proposalId');
-  const host = studioHost(db);
-  const proposal = await host.snapshot(tx => readProposalById(tx, commandId(proposalId)));
-  if (!proposal) throw requestError(404, '找不到该提议。', 'proposal_not_found');
-  if (proposal.type === 'content.createKnowledgeEdge') return handlers.relationReview[action](proposalId);
-  const input = isRecord(proposal.input) ? proposal.input : {};
-  if (proposal.type === 'content.reviseTextbookPage') {
-    const pageId = input.id;
-    if (typeof pageId !== 'string' || !ulidExact.test(pageId)) throw requestError(400, '教材提议缺少有效页标识。');
-    const tbScope = { learner: studioLearner, id: pageId };
-    const blockIds = action === 'reject'
-      ? [] : Array.isArray(body.blockIds) ? body.blockIds : (await handlers.textbook.proposal(tbScope, proposalId)).blockIds;
-    return handlers.textbook.proposal(tbScope, proposalId, { blockIds });
-  }
-  const modName = proposal.type.split('.')[0] ?? '';
-  if (!PROPOSAL_MODULES.has(modName)) throw requestError(400, `暂不支持审批该类提议：${proposal.type}`);
-  const handle = host.commandHandler([await studioModule(modName)], createStudioCommandHooks({}));
-  const purpose = proposal.type === 'learner.retirePlaybook' && input.liftId != null
-    ? 'background-research' : (proposal.purpose || 'storage');
-  const receipt = await handle.decideProposal({
-    learner: studioLearner, id: commandId(stableId('proposal-decision', action, proposalId)),
-    type: proposal.type, purpose, proposalId: commandId(proposalId), selection: action,
-  }, action === 'accept' ? async (_tx, proposedInput) => proposedInput : async () => null).catch(translateProposalError);
-  return {
-    status: action === 'accept' ? ('confirmed' as const) : ('rejected' as const),
-    proposalId, commandType: proposal.type, commandId: receipt.commandId, wrote: receipt.wrote,
-  };
 }
 const optWatermark = (input: Record<string, unknown>) => (input.deletionWatermark !== undefined ? submittedWatermark(input) : undefined);
 const parseRev = (url: URL) => {

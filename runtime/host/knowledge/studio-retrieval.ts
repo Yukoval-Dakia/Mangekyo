@@ -1,3 +1,4 @@
+import type { RecallPacket } from '@mangekyo/contracts/recall';
 import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { memoAsync } from '@mangekyo/module-activity/views/validation';
 import { trySync } from '../core/read-support.ts';
@@ -32,7 +33,7 @@ type SoftPoint = KeypointCandidate & { lane: 'soft'; topic: 'misconception' | 'm
 type SoftSignal = Pick<SoftPoint, 'topic' | 'text' | 'state' | 'why'> & { pedagogy: number; cluster?: string | undefined };
 type Driver = (
   tx: ReadTransaction, input: RetrievalInput, ports: Awaited<ReturnType<typeof openStudioRetrieval>>,
-) => Promise<{ items: readonly RankedPoint[]; graph: { nodeCount: number; edgeCount: number; capped: boolean } }>;
+) => Promise<{ packet?: RecallPacket; items: readonly RankedPoint[]; graph: { nodeCount: number; edgeCount: number; capped: boolean } }>;
 
 const witness = (fact: FactSnapshot): GatewayWitness => toWitness(fact, 'following');
 const CONCEPTS = new Set(['concept', 'method', 'archetype']);
@@ -223,17 +224,19 @@ export async function retrieveStudioContext(
   hard?: readonly HardStudyPoint[], now = new Date(), heldTargets?: ReadonlySet<string>,
 ) {
   const ports = await openStudioRetrieval(tx, input.anchors, recipient, now, heldTargets);
+  let packet: RecallPacket | undefined;
   let graph = { nodeCount: 0, edgeCount: 0, capped: false };
   const result = await retrieveStudyContext(
     tx, input,
     async (inner, request) => {
       const recalled = await driver(inner, request, ports);
+      packet = recalled.packet;
       graph = recalled.graph;
       return recalled.items;
     },
     ports.held, hard,
   );
-  return { ...result, graph };
+  return { ...result, graph, packet };
 }
 
 export function retrievalContentOrder(
