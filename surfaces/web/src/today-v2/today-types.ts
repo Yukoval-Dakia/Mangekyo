@@ -31,7 +31,13 @@ export type ResumeBreadcrumbSnapshot = {
   readonly lastActionAt: number | string;
 };
 
+type WarmStartAnchor = { readonly minutes: 2 } & (
+  | { readonly kind: 'shelf' }
+  | { readonly kind: 'thoughtPin' | 'core'; readonly conceptId: string; readonly pageId: string; readonly blockId: string }
+);
 export type TodayReentryPlan = {
+  readonly inactiveDays?: number;
+  readonly warmStartAnchor?: WarmStartAnchor | null;
   readonly triggered: boolean;
   readonly headline: string;
   readonly reassuranceMessage: string;

@@ -118,11 +118,11 @@ describe('MAN-110 transfer bridge, 60s transition primer & steady-state note', (
         triggered: true, headline: '欢迎回来', reassuranceMessage: '按你的节奏。',
         buckets: { likelyStillSolid: [], likelyFaded: [] }, probeItems: [], suppressedOverdueCount: 1,
       },
-      offline: false, locked: false, probeOptIn: false, issuingConceptId: '',
-      onEnableProbe: () => {}, onIssueConcept: () => {}, steadyStateNote: note,
+      offline: false,
     }));
-    expect(reentryHtml).toContain('稳拿盘：动量守恒');
-    expect(reentryHtml).toContain('未摸底暂不瞎猜：未测内容');
+    expect(reentryHtml).toContain('旧日程已安静收起，不欠账');
+    expect(reentryHtml).toContain('href="/textbooks"');
+    expect(reentryHtml).not.toMatch(/动量守恒|未测内容|摸底/);
     expect(taperHtml + reentryHtml).not.toMatch(/倒计时|预测分|排名|score-gauge|countdown/);
   });
 });

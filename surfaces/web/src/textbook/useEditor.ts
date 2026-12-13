@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, apiFetch, formatLearnerError } from '../api';
-import { seenKey, type Address, type Block, type Edit, type Page } from './contract.ts';
+import { seenKey, type Address, type Block, type Edit, type Page, type QuickEdit } from './contract.ts';
 import { useDogEars } from './useDogEars.ts';
 import { pulseRows } from './pulse-projection.ts';
 
 export type Draft = { base: number; seq: number; original: Block | null; edit: Edit };
 export type ReceiptDetail = { category: string; seq: number; base: number; rev?: number; block: string };
 type WirePage = Omit<Page, 'pulse'> & { kind: string; masteryPulse?: unknown };
-const EDIT_CATEGORIES: Record<Edit['kind'], string> = { rewrite: '改写', insert: '新增', move: '移动', delete_block: '删除' };
+const EDIT_CATEGORIES: Record<QuickEdit['kind'], string> = {
+  learner_reflection_pin: '教材边注', rewrite: '改写', insert: '新增', move: '移动', delete_block: '删除',
+};
 const draftKey = (pageId: string) => 'mangekyo.textbook.' + JSON.stringify(['studio', pageId]);
 
 function readDraft(pageId: string): Draft | null {
@@ -50,7 +52,7 @@ async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>): Promise<Page>
   };
 }
 
-async function revisePage(request: { id: string; expectedRev: number; clientEditSeq: number; edits: [Edit] }) {
+async function revisePage(request: { id: string; expectedRev: number; clientEditSeq: number; edits: [QuickEdit] }) {
   const { id, clientEditSeq } = request;
   const res = await apiFetch('/api/textbooks/' + encodeURIComponent(id), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -143,7 +145,7 @@ export function useEditor(address: Address) {
   }, '暂时无法保存本机草稿。');
 
   async function commitRevision(opts: {
-    base: number; seq: number; edit: Edit; conflictMsg: string; mismatchMsg: string; errorMsg: string;
+    base: number; seq: number; edit: QuickEdit; conflictMsg: string; mismatchMsg: string; errorMsg: string;
     onSaved: (nextPage: Page) => void;
   }): Promise<boolean> {
     lock.current = true;
@@ -152,7 +154,8 @@ export function useEditor(address: Address) {
       const receipt = await revisePage({ id, expectedRev: opts.base, clientEditSeq: opts.seq, edits: [opts.edit] });
       if (!alive.current) return false;
       if (receipt.page.id !== id || receipt.page.rev <= opts.base) throw new Error(opts.mismatchMsg);
-      receiptFor({
+      if (opts.edit.kind === 'learner_reflection_pin') receiptFor(null);
+      else receiptFor({
         category: receipt.kind === 'conflict' ? '版本冲突' : EDIT_CATEGORIES[opts.edit.kind],
         seq: opts.seq, base: opts.base, rev: receipt.page.rev, block: opts.edit.blockId,
       });
@@ -164,6 +167,7 @@ export function useEditor(address: Address) {
       opts.onSaved(receipt.page);
       return true;
     } catch (error) {
+      if (alive.current && opts.edit.kind === 'learner_reflection_pin') retry(n => n + 1);
       if (alive.current) say(formatLearnerError(error, opts.errorMsg));
       return false;
     } finally {
@@ -204,7 +208,7 @@ export function useEditor(address: Address) {
     });
   }
 
-  async function quickCommit(nextEdit: Edit, original: Block | null): Promise<boolean> {
+  async function quickCommit(nextEdit: QuickEdit, original: Block | null): Promise<boolean> {
     if (lock.current || !page || pinned) return false;
     return commitRevision({
       base: page.rev, seq: nextDraftSeq(id), edit: nextEdit,
@@ -214,6 +218,7 @@ export function useEditor(address: Address) {
         if (original && nextEdit.kind === 'rewrite') {
           setUndo({ rev: nextPage.rev, edit: { kind: 'rewrite', blockId: original.id, body: original.body } });
         }
+        if (nextEdit.kind === 'learner_reflection_pin') return;
         say('已保存思维图钉 · 版本 ' + nextPage.rev);
       },
     });

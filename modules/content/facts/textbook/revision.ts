@@ -20,7 +20,9 @@ export function sameTextbookBlockPosition(before: TextbookPage, after: TextbookP
   return previous.every(blockId => !retained.has(blockId) || oldPred.has(blockId) === newPred.has(blockId));
 }
 
-function applyEdit(blocks: readonly TextbookBlock[], edit: TextbookEdit): readonly TextbookBlock[] {
+function applyEdit(
+  blocks: readonly TextbookBlock[], edit: Exclude<TextbookEdit, { kind: 'learner_reflection_pin' }>,
+): readonly TextbookBlock[] {
   const existing = blocks.find(block => block.id === edit.blockId);
   if (existing && (edit.kind === 'insert' || edit.kind === 'insert_after')) throw new Error(`教材块已存在：${edit.blockId}`);
   if (edit.kind === 'delete_block' || edit.kind === 'rewrite') {
@@ -58,6 +60,13 @@ function applyEdit(blocks: readonly TextbookBlock[], edit: TextbookEdit): readon
 
 export function applyTextbookEdit(page: TextbookPage, edit: TextbookEdit): TextbookPage {
   if (page.archived) throw new Error('教材已归档。');
+  if (edit.kind === 'learner_reflection_pin') {
+    const prior = page.reflectionDecisions ?? [];
+    if (!page.blocks.some(block => block.id === edit.blockId) || prior.some(item => item.sourceId === edit.sourceId)) {
+      throw new Error('教材边注已变化。');
+    }
+    return { ...page, reflectionDecisions: [...prior, edit] };
+  }
   if (
     (edit.kind === 'insert' || edit.kind === 'insert_after') &&
     (page.retiredBlockIds?.includes(edit.blockId) || page.movedBlocks?.some(move => move.blockId === edit.blockId))

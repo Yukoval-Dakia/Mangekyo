@@ -121,7 +121,7 @@ export function TodaySurface({
     activity: BlindStrategyProps['activity']; initial: StrategyPrompt;
   } | null>(null);
   const [savingRule, setSavingRule] = useState(false);
-  const [probeOptIn, setProbeOptIn] = useState(() => new URLSearchParams(location.search).get('probe') === '1');
+  const [probeOptIn] = useState(() => new URLSearchParams(location.search).get('probe') === '1');
   const [mutationError, setMutationError] = useState('');
   const [conflictActivity, setConflictActivity] = useState<TodayCandidate>();
   const [queuedNotice, setQueuedNotice] = useState('');
@@ -487,12 +487,12 @@ export function TodaySurface({
     (!offline || Date.parse(plan.postExamAutopsy.windowEndsAt ?? '') >= Date.now())
       ? plan.postExamAutopsy : null;
 
-  const focusKind = resumeSnapshot ? 'resume' : !activeDay ? 'none'
+  const focusKind = reentryPlan ? 'reentry' : resumeSnapshot ? 'resume' : !activeDay ? 'none'
     : activeRoom && !examQuiet ? 'room' : openEntries.length > 0 ? 'task' : todayMemorize ? 'memorize' : 'none';
 
   const remainingEntries = focusKind === 'task' ? openEntries.slice(1) : openEntries;
-  const showMemorizeInList = focusKind !== 'memorize' && activeDay && Boolean(todayMemorize);
-  const readyLimit = showMemorizeInList ? 1 : 2;
+  const showMemorizeInList = !reentryPlan && focusKind !== 'memorize' && activeDay && Boolean(todayMemorize);
+  const readyLimit = reentryPlan ? 0 : showMemorizeInList ? 1 : 2;
   const visibleReadyEntries = remainingEntries.slice(0, readyLimit);
   const overflowReadyEntries: ScheduledEntry[] = [
     ...remainingEntries.slice(readyLimit),
@@ -555,8 +555,9 @@ export function TodaySurface({
           <ConnectedGroup options={FILTER_OPTIONS} value={activeFilterKey(mode, duration)} onNavigate={onNavigate} ariaLabel="按可用时间筛选" />
         </div>
       </header>
+      {reentryPlan && <TodayReentryCard reentryPlan={reentryPlan} offline={offline} onNavigate={onNavigate} />}
 
-      {plan.firstLessonReview && activeDay && !offline && !roamActive && (
+      {!reentryPlan && plan.firstLessonReview && activeDay && !offline && !roamActive && (
         <div className="tv2-focus-actions">
           <p className="tv2-muted">「{plan.firstLessonReview.title}」 · {plan.firstLessonReview.prompt}</p>
           <Button variant="text" size="sm" href={roomPath(plan.firstLessonReview.classroomId)} onNavigate={onNavigate}>
@@ -681,16 +682,6 @@ export function TodaySurface({
           />
         ) : (
           <>
-            {reentryPlan && (
-              <TodayReentryCard
-                reentryPlan={reentryPlan}
-                maxMinutes={plan.reentryConstraint?.active ? plan.reentryConstraint.maxMinutes : undefined}
-                offline={offline} locked={locked} probeOptIn={probeOptIn} issuingConceptId={issue.conceptId}
-                onEnableProbe={() => setProbeOptIn(true)}
-                onIssueConcept={conceptId => issueConceptPaper(conceptId, 1)}
-                {...(plan.steadyStateNote ? { steadyStateNote: plan.steadyStateNote } : {})}
-              />
-            )}
             {showPostExamCard && (
               <PostExamRecoveryCard
                 originalHref={autopsy?.originalHref} correction={autopsy?.correction} offline={offline}
@@ -719,7 +710,7 @@ export function TodaySurface({
             {focusKind === 'memorize' && todayMemorize && (
               <ReadyMemorizeItem summary={todayMemorize} featured onNavigate={onNavigate} />
             )}
-            {plan.shadowWarmup && (
+            {!reentryPlan && plan.shadowWarmup && (
               <Button variant="text" size="sm" href={plan.shadowWarmup.href} onNavigate={onNavigate}>回听上次跟读的那句话</Button>
             )}
             {(showMemorizeInList || visibleReadyEntries.length > 0) && (
@@ -795,7 +786,7 @@ export function TodaySurface({
         />
       )}
 
-      {unknownItems.length > 0 && (
+      {!reentryPlan && unknownItems.length > 0 && (
         <p className="tv2-unknown-line">
           还不确定掌握情况：{unknownItems.slice(0, 2).join('、')}
           {unknownItems.length > 2 ? ` 等 ${unknownItems.length} 项` : ''} · 有空顺手摸底即可

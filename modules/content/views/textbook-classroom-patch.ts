@@ -1,3 +1,5 @@
+import type { ReflectionDecision } from './asset-contract.ts';
+import { allowsPersonalSediments, readBlockAnnotations } from './textbook-elastic.ts';
 import { compact, dedupeBy, isPlainObject, jsonDeepEqual } from './parse.ts';
 import { restoreSelectedBlocks } from '../facts/textbook/revision.ts';
 import type { TextbookBlock, TextbookBlockBody, TextbookPage } from './textbook-page.ts';
@@ -81,6 +83,9 @@ export function applyClassroomDistillPatch(input: {
   const prunedExisting = pruneExpiredParkedPatches(input.existingParked ?? [], input.nowIso);
   const suppressedByShield = input.preExamCalmShield === true;
   const stickySet = new Set(input.stickyBlockIds);
+  for (const edit of input.page.reflectionDecisions ?? []) {
+    if (edit.decision === 'accept') stickySet.add(edit.blockId);
+  }
   let workingBlocks: readonly TextbookBlock[] = input.page.blocks;
   const l1Applied: ClassroomDistillCandidate[] = [];
   const skippedBlockIds: string[] = [];
@@ -146,4 +151,58 @@ export function resolveParkedPatch(input: {
     parked: input.parked.filter(item => item.patchId !== target.patchId),
     resolved: { ...target, status: input.decision === 'accept' ? 'accepted' : 'dismissed' },
   };
+}
+
+// 原话只在本次授权的读取快照中展开。教材修订仅记录该来源的决定，避免撤权后留下正文副本。
+export type LearnerReflection = Omit<ReflectionDecision, 'kind' | 'decision'> & {
+  readonly author: string;
+  readonly purposes: readonly string[];
+  readonly tombstoned: boolean;
+} & (
+  | { readonly origin: 'workbook'; readonly note: string; readonly questionLabel: string; readonly corrected: boolean }
+  | { readonly origin: 'companion'; readonly question: string; readonly answer: string }
+);
+
+export type ReflectionPatch = Omit<ReflectionDecision, 'decision'> & {
+  readonly level: 2; readonly badgeCount: 0; readonly sourceLabel: string; readonly thoughtPin: string;
+  readonly sticky: boolean;
+};
+
+function learnerWords(source: LearnerReflection) {
+  if (source.author !== 'learner' || source.tombstoned || !allowsPersonalSediments(source.purposes)) return;
+  if (source.origin === 'workbook') return source.corrected && source.note.trim() ? source.note : undefined;
+  const { question, answer } = source;
+  if (!(answer.trim() === question || answer.trim().endsWith('\n\n' + question)) || /[?？]/u.test(question)) return;
+  const insight = /^(?:啊[，！! ]*)?(?:我(?:现在|终于|好像|突然)?(?:明白了|懂了|想通了|悟了)|原来|顿悟[：:])/u;
+  const text = question.trim();
+  if (insight.test(text) && text.replace(insight, '').replace(/[\s\p{P}]/gu, '').length >= 2) return question;
+  return undefined;
+}
+
+export function projectReflectionPins(page: TextbookPage, sources: readonly LearnerReflection[]) {
+  const decisions = new Map(page.reflectionDecisions?.map(item => [item.sourceId, item]));
+  const blocks = new Set(page.blocks.map(block => block.id));
+  const seen = new Set<string>();
+  const words = new Set(page.blocks.map(block => readBlockAnnotations(block).thoughtPin?.trim()));
+  const pending: ReflectionPatch[] = [];
+  const pinned: ReflectionPatch[] = [];
+  for (const source of sources) {
+    const { sourceId, sourceRev, accessEpoch, blockId, conceptId } = source;
+    if (!conceptId || !blocks.has(blockId) || seen.has(sourceId)) continue;
+    const decision = decisions.get(sourceId);
+    if (decision && (decision.decision !== 'accept' || decision.sourceRev !== sourceRev ||
+        decision.accessEpoch !== accessEpoch || decision.conceptId !== conceptId || decision.blockId !== blockId)) continue;
+    const thoughtPin = learnerWords(source);
+    if (!thoughtPin || words.has(thoughtPin.trim())) continue;
+    seen.add(sourceId);
+    words.add(thoughtPin.trim());
+    const sourceLabel = source.origin === 'workbook' ? `上次做【${source.questionLabel}】你自己记下了这句` : '上次和同伴聊到这里，你说';
+    const patch: ReflectionPatch = {
+      kind: 'learner_reflection_pin', level: 2, badgeCount: 0, sourceId, sourceRev, accessEpoch,
+      blockId, conceptId, thoughtPin, sourceLabel, sticky: Boolean(decision),
+    };
+    if (decision) pinned.push(patch);
+    else if (pending.length < MAX_L2_PARKED_PER_PAGE) pending.push(patch);
+  }
+  return { pending, pinned };
 }

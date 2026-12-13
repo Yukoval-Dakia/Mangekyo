@@ -122,3 +122,20 @@
     }
   }
 }
+
+@layer surfaces {
+  .tb-reflection-row, .tb-reflection-pin {
+    color: var(--on-surface-variant);
+    margin-block: 0.5rem;
+    font-size: 0.875rem;
+  }
+  .tb-reflection-row { display: flex; align-items: center; gap: 0.5rem; }
+  .tb-reflection-row > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .tb-reflection-row > button { flex: none; white-space: nowrap; }
+  .tb-reflection-pin {
+    border-inline-start: 2px solid var(--primary);
+    padding-inline-start: 0.75rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}

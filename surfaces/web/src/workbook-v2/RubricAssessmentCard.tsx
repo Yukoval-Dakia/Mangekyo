@@ -222,11 +222,29 @@ export function AssessTrigger({ assessing, onAssess, destination }: {
   );
 }
 
-export function MarkCorrectedButton({ busy, recorded, onMark }: { busy: boolean; recorded: boolean; onMark: () => void }) {
+export type CorrectionReflection = { note?: string; purpose?: 'teaching' };
+export function MarkCorrectedButton({ busy, recorded, onMark }: {
+  busy: boolean; recorded: boolean; onMark: (reflection: CorrectionReflection) => void;
+}) {
+  const [note, setNote] = useState('');
+  const [share, setShare] = useState(false);
   if (recorded) return <Chip tone="sage" className="wbv2-corrected-badge">已订正</Chip>;
   return (
-    <Button variant="tonal" size="sm" loading={busy} disabled={busy} onClick={onMark}>
-      {busy ? '正在记录…' : '标记已完成订正'}
-    </Button>
+    <div className="wbv2-correction-note">
+      <label>订正反思（可选）
+        <textarea value={note} rows={2} maxLength={2000} disabled={busy} onChange={event => {
+          setNote(event.target.value);
+          if (!event.target.value.trim()) setShare(false);
+        }} />
+      </label>
+      {note.trim() && <label>
+        <input type="checkbox" checked={share} disabled={busy} onChange={event => setShare(event.target.checked)} />
+        允许这条订正用于学习，在关联教材段旁提示我的原话
+      </label>}
+      <Button variant="tonal" size="sm" loading={busy} disabled={busy}
+        onClick={() => onMark(note.trim() ? { note, ...(share ? { purpose: 'teaching' } : {}) } : {})}>
+        {busy ? '正在记录…' : '标记已完成订正'}
+      </Button>
+    </div>
   );
 }

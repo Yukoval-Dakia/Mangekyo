@@ -44,6 +44,9 @@ export async function writeTextbookRevision(
 ): Promise<readonly FactWrite[]> {
   const current = await ctx.read.fact(input.id, { mode: 'following' });
   if (current.ref.rev !== input.expectedRev) throw new Error(`Fact revision conflict: ${input.id}`);
+  if (kind === 'revise' && input.edits.some(edit => edit.kind === 'learner_reflection_pin')) {
+    throw new Error('教材边注只能由本人确认。');
+  }
   const { updateSource: _, ...body } = await applyTextbookRevision(ctx, textbookPageFrom(current), input, kind === 'revise');
   return [
     {

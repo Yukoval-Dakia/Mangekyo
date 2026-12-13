@@ -135,7 +135,7 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
     expect(ruleFact.schema.parse({ kind: 'storm', date: '2026-12-05', until: '2026-12-06', note: '两张数学卷', severity: 'overload' })).toMatchObject({ kind: 'storm', severity: 'overload' });
     const reentry = buildLongBreakReentryPlan({ inactiveDays: 25, concepts: [{ conceptId: 'c1', title: '力学', retentionProbability: 0.4 }] });
     expect(reentry.headline).toBe('欢迎回来，按今天的状态接着走就行');
-    expect(reentry.reassuranceMessage).toContain('想轻摸底时再点即可');
+    expect(reentry.reassuranceMessage).toContain('花 2 分钟翻翻自己的教材');
 
     const review = cand({ id: 'r1', title: '牛顿定律回顾', topic: '力学', kind: 'review' });
     const probe = cand({ id: 'p1', title: '电磁感应摸底', topic: '电磁', kind: 'probe', minutes: 3, information: 0.9 });

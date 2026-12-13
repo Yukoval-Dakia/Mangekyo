@@ -6,7 +6,7 @@ import type { TodayMemorizeSummary } from '../memorize/session-model';
 import { nextIsoDay } from '../shared/format-time';
 import { EmptyIcebreaker } from '../onboarding/EmptyIcebreaker';
 import { Button, CalmEmptyCard, Chip, Disclosure, SegmentedItem, SurfaceCard } from '../ui';
-import { SteadyStateNoteLines } from './ExamTaperCard';
+import { link } from '../textbook/contract.ts';
 import { cleanHumanText } from './shared';
 import {
   actionVerb, conceptRecordHref, isConceptCandidate, kindLabel, openLink, todayParams,
@@ -371,51 +371,22 @@ export function TodayEmptyStart({
 }
 
 export function TodayReentryCard({
-  reentryPlan, maxMinutes, offline, probeOptIn, issuingConceptId, onEnableProbe, onIssueConcept, steadyStateNote,
-}: {
-  reentryPlan: TodayReentryPlan; maxMinutes?: number | undefined; offline: boolean; locked: boolean;
-  probeOptIn: boolean; issuingConceptId: string;
-  onEnableProbe: () => void; onIssueConcept: (conceptId: string) => void;
-  steadyStateNote?: { readonly lines: readonly [string, string, string] } | null | undefined;
-}) {
-  const solidCount = reentryPlan.buckets.likelyStillSolid.length;
-  const fadedCount = reentryPlan.buckets.likelyFaded.length;
-  const solidNames = reentryPlan.buckets.likelyStillSolid.map(b => b.title).filter(Boolean).slice(0, 2);
-  const fadedNames = reentryPlan.buckets.likelyFaded.map(b => b.title).filter(Boolean).slice(0, 2);
-  if (solidCount + fadedCount + reentryPlan.probeItems.length + reentryPlan.suppressedOverdueCount === 0) return null;
-  const bucketCue = [
-    solidNames.length ? `还稳着：${solidNames.join('、')}` : '',
-    fadedNames.length ? `值得 5 分钟热身：${fadedNames.join('、')}` : '',
-  ].filter(Boolean).join(' · ');
+  reentryPlan, offline, onNavigate,
+}: { reentryPlan: TodayReentryPlan; offline: boolean; onNavigate?: Nav }) {
+  const { inactiveDays, buckets, warmStartAnchor: anchor } = reentryPlan;
+  const solid = buckets.likelyStillSolid.flatMap(item => item.title?.trim() ? [item.title.trim()] : []).slice(0, 2);
+  const greeting = inactiveDays ? `离开这 ${inactiveDays} 天` : '欢迎回来';
+  const assets = solid.length ? `${solid.map(title => `【${title}】`).join('')}的底子${solid.length > 1 ? '都' : ''}还稳着`
+    : '今天可以慢慢找回手感';
+  const href = anchor && anchor.kind !== 'shelf'
+    ? '/textbooks/page' + link({ id: anchor.pageId, block: anchor.blockId, warmStart: anchor.conceptId })
+    : '/textbooks';
   return (
-    <FocusCard
-      tone="low" className="tv2-reentry-quiet" ariaLabel="回归概览"
-      chips={<>
-        {solidCount + fadedCount > 0 && <Chip tone="sage">已稳 {solidCount} · 待回温 {fadedCount}</Chip>}
-        {reentryPlan.suppressedOverdueCount > 0 && <Chip>已自动收起 {reentryPlan.suppressedOverdueCount} 项旧日程</Chip>}
-      </>}
-    >
-      <p className="tv2-muted">
-        <strong>{reentryPlan.headline || '欢迎回来，按今天的状态接着走就行'}</strong> —{' '}
-        {bucketCue ? `${bucketCue}。` : maxMinutes !== undefined
-          ? `今天只安排至多 1 件 ${maxMinutes} 分钟内的小事，其余按真实状态慢慢来；想休息时随时可停，没有任何欠账。`
-          : reentryPlan.reassuranceMessage}
-      </p>
-      <SteadyStateNoteLines note={steadyStateNote} />
-      {reentryPlan.probeItems.length > 0 && (
-        <Disclosure variant="inline" summary="想顺手轻摸底？">
-          <div className="tv2-focus-actions">
-            {!probeOptIn && <Button variant="text" size="sm" disabled={offline} onClick={onEnableProbe}>切到轻摸底视图</Button>}
-            {reentryPlan.probeItems.slice(0, 3).map(probe => (
-              <Button
-                key={probe.conceptId} variant="tonal" size="sm"
-                loading={issuingConceptId === probe.conceptId} disabled={offline || Boolean(issuingConceptId)}
-                onClick={() => onIssueConcept(probe.conceptId)}
-              >轻摸底：{probe.title}</Button>
-            ))}
-          </div>
-        </Disclosure>
-      )}
+    <FocusCard tone="low" className="tv2-reentry-quiet" ariaLabel="回归概览">
+      <p className="tv2-muted">{greeting}，{assets}，旧日程已安静收起，不欠账。</p>
+      <Button variant="tonal" disabled={offline} href={href} onNavigate={onNavigate}>
+        {anchor?.kind === 'thoughtPin' ? '花 2 分钟，重读自己的图钉' : '花 2 分钟，翻翻活教材'}
+      </Button>
     </FocusCard>
   );
 }

@@ -83,6 +83,7 @@ import { assembleTeachingContext, loadAuthoringBasis } from './learner-context.t
 import { masteryEvaluator } from './mastery-evaluator.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { readDogEars } from './textbook-dog-ears.ts';
+import { readReflectionPins } from './textbook-reflections.ts';
 import { readElasticSediments } from './textbook-sediments.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
 import { nestedCommandInput } from '@mangekyo/module-content/views/textbook-undo-journal';
@@ -506,6 +507,7 @@ export function openTextbook(
     includeCuriosity?: boolean;
   }): Promise<
     | (TextbookPageView & {
+        readonly reflections?: Awaited<ReturnType<typeof readReflectionPins>>;
         readonly dogEaredMap?: Awaited<ReturnType<typeof readDogEars>>;
         readonly elastic?: ElasticTextbookProjection; readonly preExamCalmShield?: boolean;
         readonly linkedConcepts: readonly TextbookLinkedConcept[];
@@ -523,14 +525,22 @@ export function openTextbook(
       const latest = input.rev === undefined;
       const { view: page, pulseExtra, masteryPulse: mp } = await readPageAndPulse(tx, check, purpose, fact, latest);
       const dogEaredMap = latest && purpose === STORAGE ? await readDogEars(tx, page) : {};
-      const view = { ...page, dogEaredMap };
+      const reflections = latest && purpose === STORAGE ? await readReflectionPins(tx, fact, check) : undefined;
+      const view = {
+        ...page, dogEaredMap,
+        ...(reflections && { reflections: preExamCalmShield ? { ...reflections, pending: [] } : reflections }),
+      };
       const linkedConcepts = await readTextbookLinkedConcepts(tx, check, { id: view.id, purpose }, mp);
       const transitionPrimer = await readTransitionPrimer(tx, view, mp, linkedConcepts, alignment?.campaignArc.phase, preExamCalmShield)
         .catch(error => { if (isFactUnavailable(error)) return null; throw error; });
       const masteryByBlock: Record<string, readonly ElasticMasteryConceptInput[]> = Object.create(null);
       for (const blk of mp?.blocks ?? []) if (blk.concepts?.length) masteryByBlock[blk.blockId] = blk.concepts;
       const asOf = new Date().toISOString();
-      const sedimentsByBlock = latest ? await readElasticSediments(tx, view, masteryByBlock, asOf) : {};
+      const reflectionIds = new Set([
+        ...textbookPageFrom(fact).reflectionDecisions?.map(item => item.sourceId) ?? [],
+        ...reflections?.pending.map(item => item.sourceId) ?? [],
+      ]);
+      const sedimentsByBlock = latest ? await readElasticSediments(tx, view, masteryByBlock, asOf, reflectionIds) : {};
       const shadowLinesByBlock = new Map<string, string>();
       if (latest && !input.expandAll) {
         const bySentence = Map.groupBy(await readShadowEvidence(tx, asOf, { check }), row => row.evidence.sentence.trim());
@@ -543,6 +553,7 @@ export function openTextbook(
         dogEaredBlockIds: new Set(Object.keys(dogEaredMap)),
         page: { title: view.title, blocks: view.blocks }, asOf, masteryByBlock, preExamCalmShield, sedimentsByBlock,
         shadowLinesByBlock,
+        blockMeta: Object.fromEntries(reflections?.pinned.map(item => [item.blockId, { sticky: true }]) ?? []),
         ...(input.expandAll ? { expandAllOverride: true } : {}),
         ...(alignment ? { campaignPhase: alignment.campaignArc.phase } : {}),
       });
@@ -914,6 +925,15 @@ export function openTextbook(
             const priorInput = typeof prior.input === 'string' ? JSON.parse(prior.input) : prior.input;
             const same = canonicalJsonString((priorInput as { input: unknown }).input) === canonicalJsonString(originalEdit);
             return { kind: same ? ('replay' as const) : ('conflict' as const), receipt: prior.receipt };
+          }
+          const edit = originalEdit.edits[0];
+          if (!prior && edit?.kind === 'learner_reflection_pin') {
+            const { fact } = await readTextbookHead(tx, originalEdit.id);
+            const { pending } = await readReflectionPins(tx, fact);
+            if (purpose !== STORAGE || !pending.some(item => item.sourceId === edit.sourceId && item.sourceRev === edit.sourceRev &&
+                item.accessEpoch === edit.accessEpoch && item.conceptId === edit.conceptId && item.blockId === edit.blockId)) {
+              throw requestError(409, '原话或授权已变化，请刷新教材。');
+            }
           }
           return {
             kind: 'written' as const,

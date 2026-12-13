@@ -180,29 +180,27 @@ describe('TodayTasks warmup, exam loss attribution, offline pack, and exam rules
       )?.id,
     ).toBe('alt-light');
 
-    const reentryHtml = renderToStaticMarkup(
-      createElement(TodayReentryCard, {
-        reentryPlan: {
-          triggered: true,
-          headline: '欢迎回来，按今天的状态接着走就行',
-          reassuranceMessage: '长假旧日程已自动收起。',
-          buckets: {
-            likelyStillSolid: [{ conceptId: 'c1', title: '牛顿第二定律' }, { conceptId: 'c2', title: '能量守恒' }],
-            likelyFaded: [{ conceptId: 'c3', title: '电磁感应' }],
-          },
-          probeItems: [],
-          suppressedOverdueCount: 4,
+  });
+
+  it('MAN-152 离开 14 天先稳资产，只提供一枚教材回温入口', () => {
+    const reentryHtml = renderToStaticMarkup(createElement(TodayReentryCard, {
+      reentryPlan: {
+        triggered: true, inactiveDays: 14, headline: '欢迎回来', reassuranceMessage: '旧日程已自动收起。',
+        buckets: {
+          likelyStillSolid: [{ conceptId: 'c1', title: '牛顿第二定律' }, { conceptId: 'c2', title: '能量守恒' }],
+          likelyFaded: [{ conceptId: 'c3', title: '电磁感应' }],
         },
-        offline: false,
-        locked: false,
-        probeOptIn: false,
-        issuingConceptId: '',
-        onEnableProbe: () => {},
-        onIssueConcept: () => {},
-      }),
-    );
-    expect(reentryHtml).toContain('还稳着：牛顿第二定律、能量守恒');
-    expect(reentryHtml).toContain('值得 5 分钟热身：电磁感应');
+        probeItems: ['c3', 'c4', 'c5'].map(conceptId => ({ conceptId, title: '电磁感应' })),
+        suppressedOverdueCount: 48,
+        warmStartAnchor: { kind: 'thoughtPin', minutes: 2, pageId: 'p', blockId: 'b', conceptId: 'c3' },
+      },
+      offline: false,
+    }));
+    expect(reentryHtml).toContain('离开这 14 天，【牛顿第二定律】【能量守恒】的底子都还稳着');
+    expect(reentryHtml).toContain('2 分钟');
+    expect(reentryHtml).toContain('/textbooks/page#textbook=p&amp;block=b&amp;warmStart=c3');
+    expect(reentryHtml.match(/<(?:a|button)\b/g)).toHaveLength(1);
+    expect(reentryHtml).not.toMatch(/逾期|48|摸底|连胜|中断|电磁感应/);
   });
 
   it('MAN-111 partitions cached offline items first, mutes online-only items, and shows honest pending-grade state', () => {

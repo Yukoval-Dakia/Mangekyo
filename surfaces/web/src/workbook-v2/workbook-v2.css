@@ -1,5 +1,8 @@
 /* Mangekyō workbook-v2 — M3E v2 Focus Paper & Restrained Review */
 @layer surfaces {
+  .wbv2-correction-note { display: grid; gap: 8px; width: 100%; color: var(--on-surface-variant); }
+  .wbv2-correction-note textarea { display: block; width: 100%; min-width: 0; resize: vertical; }
+  .wbv2-correction-note button { justify-self: start; }
   .wbv2-back-link { display: inline-flex; align-items: center; min-height: 36px; }
   .wbv2 {
     color: var(--on-surface); font-size: var(--type-body); line-height: var(--type-body-leading);
