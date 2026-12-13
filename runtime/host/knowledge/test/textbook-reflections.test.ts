@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest';
-import { factId, stableId } from '@mangekyo/kernel/host-api';
+import { derivationId, factId, parseManifest, stableId, storeSettledValue } from '@mangekyo/kernel/host-api';
+import {
+  workbookRubricAssessmentType, workbookRubricAssessmentVersion, workbookRubricVersion,
+} from '@mangekyo/module-activity/views/workbook-values';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { studioHost, studioLearner as learner, studioModule } from '../../core/identity.ts';
@@ -56,17 +59,47 @@ it('MAN-152 按实际授权回读订正与同伴原话，拒绝、钉入及撤�
       type: 'activity.saveWorkbookPaper', purpose: 'storage', requestId: 'reflections-paper',
       input: { id: paperId, data: {
         title: '守恒练习', savedAt: now,
-        questions: [{ id: 'q1', kind: 'exact', prompt: '是否守恒', answers: ['是'], explanation: '看外力', conceptIds: [conceptId] }],
+        questions: [
+          { id: 'q1', kind: 'exact', prompt: '是否守恒', answers: ['是'], explanation: '看外力', conceptIds: [conceptId] },
+          {
+            id: 'q2', kind: 'rubric', prompt: '说明为何守恒', rubric: '写清系统边界与合外力为零',
+            rubricVersion: workbookRubricVersion, conceptIds: [conceptId],
+          },
+        ],
       } },
     });
     await handle({
       type: 'activity.submitWorkbookAttempt', purpose: 'storage', requestId: 'reflections-attempt',
-      input: { id: attempt, data: { paperId, requestId: 'reflections-attempt-01', submittedAt: now, answers: { q1: '否' } } },
+      input: { id: attempt, data: { paperId, requestId: 'reflections-attempt-01', submittedAt: now, answers: { q1: '否', q2: '没有外力' } } },
     });
+    const rubricNote = '说明守恒必须先划定研究系统，再检验合外力。';
+    const rubricCorrection = factId(stableId('reflections-rubric-correction'));
+    await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick => storeSettledValue(tx, tick, {
+      kind: 'publish', previous: null, id: derivationId(stableId('reflections-rubric-grade', attempt)),
+      slotType: workbookRubricAssessmentType, key: `${attempt}:q2`, deriver: workbookRubricAssessmentVersion,
+      scope: { paperId, attemptId: attempt },
+      manifest: parseManifest({
+        version: 1, learner, purpose: 'storage', gatherTick: tick,
+        inputs: [
+          { kind: 'fact', id: paperId, rev: 1, accessEpoch: '0', mode: 'following' },
+          { kind: 'fact', id: attempt, rev: 1, accessEpoch: '0', mode: 'following' },
+        ],
+      }),
+      value: {
+        paperId, attemptId: attempt, questionId: 'q2', requestId: 'reflections-rubric-grade-01',
+        verdict: 'incorrect', feedback: '未说明研究系统边界', evidence: ['未说明研究系统边界'], trace: [],
+        assessedAt: now, providerBaseUrl: 'https://example.invalid',
+        assessmentVersion: workbookRubricAssessmentVersion, rubricVersion: workbookRubricVersion, rubric: '写清系统边界与合外力为零',
+      },
+    }, { onSlotChanged: async () => {} })));
     // 默认试卷与作答仅保留 storage 用途；仅将订正本身授权为 teaching 时反思即可正常回流活教材。
     await handle({
       type: 'activity.recordWorkbookCorrection', purpose: 'storage', requestId: 'reflections-correction',
       input: { id: correction, data: { paperId, note, attempt: { id: attempt, rev: 1 }, itemId: 'q1', correctedAnswer: '是' } },
+    });
+    await handle({
+      type: 'activity.recordWorkbookCorrection', purpose: 'storage', requestId: 'reflections-rubric-correction',
+      input: { id: rubricCorrection, data: { paperId, note: rubricNote, attempt: { id: attempt, rev: 1 }, itemId: 'q2' } },
     });
     expect((await get()).pending.map(item => item.thoughtPin)).toEqual([question]);
     await share(correction, 1, true);
@@ -88,5 +121,8 @@ it('MAN-152 按实际授权回读订正与同伴原话，拒绝、钉入及撤�
     expect(await get()).toEqual({ pending: [], pinned: [] });
     expect(await warm()).toMatchObject({ kind: 'core' });
     await expect(decide(0, 'accept', 3, 4)).rejects.toThrow();
+    // rubric 题在原始 feedback.result === 'pending'、经评分标准批改判错后授权订正，同样应正常回流活教材。
+    await share(rubricCorrection, 1, true);
+    expect((await get()).pending.map(item => item.thoughtPin)).toEqual([rubricNote]);
   }, { postgres: false });
 }, 30_000);

@@ -7,8 +7,11 @@ import { pulseDimensions } from '@mangekyo/module-activity/views/textbook-pulse-
 import { studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import { catchUnavailable, tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookCorrection, workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
+import { readWorkbookCorrectionHistory } from '@mangekyo/module-activity/views/workbook-operations';
 import { openWorkbookStudySource } from '@mangekyo/module-activity/views/workbook-study-source';
-import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import {
+  workbookAttempt, workbookAttemptType, WorkbookSourceMismatch, type WorkbookPaper,
+} from '@mangekyo/module-activity/views/workbook-values';
 import { knowledgeEdgeType, openKnowledgeWalkEdge, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import { isKnowledgeUnavailable } from '@mangekyo/module-content/views/knowledge-reads';
 import { chapterConceptPair } from '@mangekyo/module-content/views/textbook-mastery-pulse';
@@ -19,6 +22,7 @@ import {
   selectWarmStartAnchor, type LongBreakReentryPlan, type TextbookAnchor,
 } from '@mangekyo/module-plan/views/exam-pacing-and-reentry';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
+import { isAssessmentReadFailure, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 const unavailable = (error: unknown) => isKnowledgeUnavailable({ isUnavailable: isFactUnavailable }, error);
 
@@ -70,6 +74,16 @@ export async function readReflectionPins(
   if (page.archived || !allowsPersonalSediments(fact.purpose)) return empty;
   const read = teachingReader(tx, check);
   const storage = storageReader(tx);
+  const formalResult = async (paper: WorkbookPaper, ref: { id: FactId; rev: Revision }) => {
+    if (!paper.assessmentRelease) return;
+    try {
+      const view = await readWorkbookAssessment(tx, paper.assessmentRelease, ref);
+      return 'result' in view ? view.result : undefined;
+    } catch (error) {
+      if (isAssessmentReadFailure(error) || unavailable(error)) return;
+      throw error;
+    }
+  };
   const links = acceptedLinks ?? await teachingLinks(tx, read, { pageId: fact.ref.id });
   if (!links.length) return empty;
   const valid = await catchUnavailable(async () => {
@@ -123,8 +137,12 @@ export async function readReflectionPins(
       const attempt = workbookAttempt(submission.value);
       const index = attempt.paper.questions.findIndex(q => q.id === data.itemId);
       const question = attempt.paper.questions[index];
-      const result = attempt.feedback.find(item => item.questionId === data.itemId)?.result;
-      if (!question || (result !== 'incorrect' && result !== 'partial')) continue;
+      if (!question) continue;
+      const eligible = await catchUnavailable(
+        () => readWorkbookCorrectionHistory(tx, { paperId: data.paperId, attempt: data.attempt, itemId: data.itemId }, formalResult),
+        error => unavailable(error) || error instanceof WorkbookSourceMismatch,
+      );
+      if (!eligible) continue;
       let concepts = question.conceptIds;
       if (!concepts?.length && question.sourceQuestionRef) {
         const birth = await readActivitySubmissionBirth(tx, submission.ref, workbookAttemptType);
