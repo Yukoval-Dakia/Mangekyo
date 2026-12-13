@@ -88,44 +88,44 @@ const textAnswer = (value: string): AssessmentAnswerValue => ({ kind: 'text', va
 describe('adversarial numeric equivalence: spelling, units, precision audit', () => {
   it('accepts Unicode minus and full-width scientific notation after NFKC normalization', () => {
     const rule = numericRule({ expected: '0.024', tolerance: 0 });
-    expect(evaluateNumericEquivalence(rule, [textAnswer('２.４０×１０^-２')]).earned).toBe(4);
+    expect(evaluateNumericEquivalence(rule, [textAnswer('２.４０×１０^-２')])).toMatchObject({ state: 'scored', earned: 4 });
     const negative = numericRule({ expected: '-0.024', tolerance: 0 });
-    expect(evaluateNumericEquivalence(negative, [textAnswer('−2.4e-2')]).earned).toBe(4);
-    expect(evaluateNumericEquivalence(negative, [textAnswer('−0.024')]).earned).toBe(4);
-    expect(evaluateNumericEquivalence(rule, [textAnswer('−2.4e-2')]).earned).toBe(0);
-    expect(evaluateNumericEquivalence(rule, [textAnswer('2.4e−2')]).earned).toBe(4);
+    expect(evaluateNumericEquivalence(negative, [textAnswer('−2.4e-2')])).toMatchObject({ state: 'scored', earned: 4 });
+    expect(evaluateNumericEquivalence(negative, [textAnswer('−0.024')])).toMatchObject({ state: 'scored', earned: 4 });
+    expect(evaluateNumericEquivalence(rule, [textAnswer('−2.4e-2')])).toEqual({ state: 'escalate' });
+    expect(evaluateNumericEquivalence(rule, [textAnswer('2.4e−2')])).toMatchObject({ state: 'scored', earned: 4 });
   });
 
   it.each(['abc', '', '  ', '2.4e', '1/0', '0.024e1x', 'e-2'])(
-    'scores malformed or mismatched answer %j as zero without throwing',
+    'escalates malformed or mismatched answer %j without throwing',
     value => {
       const rule = numericRule({ expected: '0.024', tolerance: 0 });
-      expect(evaluateNumericEquivalence(rule, [textAnswer(value)])).toMatchObject({ matched: false, earned: 0, proportion: 0 });
+      expect(evaluateNumericEquivalence(rule, [textAnswer(value)])).toEqual({ state: 'escalate' });
     },
   );
 
   it('rejects trailing operators as part of the unit so smuggled arithmetic cannot pass', () => {
     const rule = numericRule({ expected: '0.024', tolerance: 0 });
     for (const value of ['0.024 *2', '0.024 /1', '0.024 ^1', '0.024 ×2']) {
-      expect(evaluateNumericEquivalence(rule, [textAnswer(value)]).earned).toBe(0);
+      expect(evaluateNumericEquivalence(rule, [textAnswer(value)])).toEqual({ state: 'escalate' });
     }
   });
 
   it('collapses repeated whitespace before the unit but never inside unit characters', () => {
     const rule = numericRule({ expected: '5', tolerance: 0, acceptedUnits: ['m/s'] });
-    expect(evaluateNumericEquivalence(rule, [textAnswer('5   m/s')]).earned).toBe(4);
-    expect(evaluateNumericEquivalence(rule, [textAnswer('5 m / s')]).earned).toBe(0);
+    expect(evaluateNumericEquivalence(rule, [textAnswer('5   m/s')])).toMatchObject({ state: 'scored', earned: 4 });
+    expect(evaluateNumericEquivalence(rule, [textAnswer('5 m / s')])).toEqual({ state: 'escalate' });
   });
 
   it('scores exact fractions rationally and honors inclusive tolerance boundaries', () => {
     const exact = numericRule({ expected: '3/4', tolerance: 0 });
-    expect(evaluateNumericEquivalence(exact, [textAnswer('0.75')]).earned).toBe(4);
-    expect(evaluateNumericEquivalence(exact, [textAnswer('6/8')]).earned).toBe(4);
-    expect(evaluateNumericEquivalence(exact, [textAnswer('0.7500000000001')]).earned).toBe(0);
+    expect(evaluateNumericEquivalence(exact, [textAnswer('0.75')])).toMatchObject({ state: 'scored', earned: 4 });
+    expect(evaluateNumericEquivalence(exact, [textAnswer('6/8')])).toMatchObject({ state: 'scored', earned: 4 });
+    expect(evaluateNumericEquivalence(exact, [textAnswer('0.7500000000001')])).toEqual({ state: 'escalate' });
     const tolerant = numericRule({ expected: '0.5', tolerance: 0.1 });
-    expect(evaluateNumericEquivalence(tolerant, [textAnswer('0.6')]).earned).toBe(4);
-    expect(evaluateNumericEquivalence(tolerant, [textAnswer('0.6000000000001')]).earned).toBe(0);
-    expect(evaluateNumericEquivalence(tolerant, [textAnswer('0.3999999999999')]).earned).toBe(0);
+    expect(evaluateNumericEquivalence(tolerant, [textAnswer('0.6')])).toMatchObject({ state: 'scored', earned: 4 });
+    expect(evaluateNumericEquivalence(tolerant, [textAnswer('0.6000000000001')])).toEqual({ state: 'escalate' });
+    expect(evaluateNumericEquivalence(tolerant, [textAnswer('0.3999999999999')])).toEqual({ state: 'escalate' });
   });
 
   it('throws for the wrong number of answer fields instead of silently reading the first', () => {
@@ -167,18 +167,15 @@ describe('adversarial numeric equivalence: spelling, units, precision audit', ()
 
   it('never audits precision for a numerically wrong answer even if the spelling is precise', () => {
     const rule = numericRule({ expected: '0.024', tolerance: 0, significantFigures: 3 });
-    expect(evaluateNumericEquivalence(rule, [textAnswer('9.99')])).toMatchObject({
-      earned: 0,
-      grader_audit: { earned: 0, precisionMismatches: [] },
-    });
+    expect(evaluateNumericEquivalence(rule, [textAnswer('9.99')])).toEqual({ state: 'escalate' });
   });
 
   it('enforces acceptedUnits exactly and collapses only inner whitespace runs', () => {
     const rule = numericRule({ expected: '5', tolerance: 0, acceptedUnits: ['m/s', 'km/h'] });
-    expect(evaluateNumericEquivalence(rule, [textAnswer('5 m/s')]).earned).toBe(4);
-    expect(evaluateNumericEquivalence(rule, [textAnswer('5 km/h')]).earned).toBe(4);
-    expect(evaluateNumericEquivalence(rule, [textAnswer('5')]).earned).toBe(0);
-    expect(evaluateNumericEquivalence(rule, [textAnswer('5 M/S')]).earned).toBe(0);
+    expect(evaluateNumericEquivalence(rule, [textAnswer('5 m/s')])).toMatchObject({ state: 'scored', earned: 4 });
+    expect(evaluateNumericEquivalence(rule, [textAnswer('5 km/h')])).toMatchObject({ state: 'scored', earned: 4 });
+    expect(evaluateNumericEquivalence(rule, [textAnswer('5')])).toEqual({ state: 'escalate' });
+    expect(evaluateNumericEquivalence(rule, [textAnswer('5 M/S')])).toEqual({ state: 'escalate' });
   });
 
   it('rejects duplicate accepted units and a default unit outside the accepted list', () => {
@@ -193,7 +190,7 @@ describe('adversarial numeric equivalence: spelling, units, precision audit', ()
   it('reads structured range-kind answers but rejects non-finite and array values', () => {
     const rule = numericRule({ expected: '10', tolerance: 0 });
     const hit: AssessmentAnswerValue = { kind: 'structured', value: { kind: 'range', value: 10 } as JsonObject };
-    expect(evaluateNumericEquivalence(rule, [hit]).earned).toBe(4);
+    expect(evaluateNumericEquivalence(rule, [hit])).toMatchObject({ state: 'scored', earned: 4 });
     for (const bad of [
       { kind: 'range', value: Number.NaN },
       { kind: 'range', value: Number.POSITIVE_INFINITY },
@@ -201,10 +198,10 @@ describe('adversarial numeric equivalence: spelling, units, precision audit', ()
       { kind: 'other', value: 10 },
     ]) {
       expect(
-        evaluateNumericEquivalence(rule, [{ kind: 'structured', value: bad as JsonObject }]).earned,
-      ).toBe(0);
+        evaluateNumericEquivalence(rule, [{ kind: 'structured', value: bad as JsonObject }]),
+      ).toEqual({ state: 'escalate' });
     }
-    expect(evaluateNumericEquivalence(rule, [{ kind: 'structured', value: [] }]).earned).toBe(0);
+    expect(evaluateNumericEquivalence(rule, [{ kind: 'structured', value: [] }])).toEqual({ state: 'escalate' });
   });
 });
 
@@ -218,28 +215,17 @@ describe('adversarial multi-scheme and range evaluators', () => {
     { slotId: 'b', schemaVersion: '1', fields: [{ path: '', kind: 'numeric' }] },
   ];
 
-  it('scales proportional credit by weight and selects the highest weighted scheme', () => {
+  it('escalates partial matches and schemes that carry less than full credit', () => {
     const rule = multiCriterion([
-      { schemeId: 's1', weight: 1, match: 'proportional',
-        answers: [{ kind: 'text', value: 'x' }, { kind: 'numeric', value: 2, unit: null }] },
-      { schemeId: 's2', weight: 0.5, match: 'proportional',
-        answers: [{ kind: 'text', value: 'y' }, { kind: 'numeric', value: 2, unit: null }] },
-    ]);
-    const partial = evaluateMultiSchemeBest(rule, [textAnswer('x'), { kind: 'numeric', value: 9, unit: null }]);
-    expect(partial).toMatchObject({ proportion: 0.5, earned: 2, bestSchemeIndex: 0, bestSchemeId: 's1' });
-    const tied = evaluateMultiSchemeBest(rule, [textAnswer('y'), { kind: 'numeric', value: 2, unit: null }]);
-    expect(tied).toMatchObject({ proportion: 0.5, bestSchemeIndex: 0, bestSchemeId: 's1' });
-    const stronger = multiCriterion([
       { schemeId: 's1', weight: 1, match: 'proportional',
         answers: [{ kind: 'text', value: 'x' }, { kind: 'numeric', value: 2, unit: null }] },
       { schemeId: 's2', weight: 0.6, match: 'proportional',
         answers: [{ kind: 'text', value: 'y' }, { kind: 'numeric', value: 2, unit: null }] },
     ]);
-    expect(evaluateMultiSchemeBest(stronger, [textAnswer('y'), { kind: 'numeric', value: 2, unit: null }]))
-      .toMatchObject({ proportion: 0.6, bestSchemeIndex: 1, bestSchemeId: 's2' });
-    const none = evaluateMultiSchemeBest(rule, [textAnswer('z'), { kind: 'numeric', value: 9, unit: null }]);
-    expect(none).toMatchObject({ matched: false, proportion: 0, earned: 0 });
-    expect(none).not.toHaveProperty('bestSchemeIndex');
+    for (const [text, value] of [['x', 9], ['y', 2], ['z', 9]] as const) {
+      expect(evaluateMultiSchemeBest(rule, [textAnswer(text), { kind: 'numeric', value, unit: null }]))
+        .toEqual({ state: 'escalate' });
+    }
   });
 
   it('keeps the first scheme when two schemes tie exactly on proportion', () => {
@@ -266,9 +252,9 @@ describe('adversarial multi-scheme and range evaluators', () => {
       value: { kind: 'selection', ids: [...ids] } as unknown as JsonObject,
     });
     const hit = evaluateMultiSchemeBest(rule, [selection(['b', 'a']), { kind: 'numeric', value: 1, unit: null }]);
-    expect(hit.proportion).toBe(1);
-    expect(evaluateMultiSchemeBest(rule, [selection(['a']), { kind: 'numeric', value: 1, unit: null }]).proportion).toBe(0);
-    expect(evaluateMultiSchemeBest(rule, [selection(['a', 'c']), { kind: 'numeric', value: 1, unit: null }]).proportion).toBe(0);
+    expect(hit).toMatchObject({ state: 'scored', proportion: 1 });
+    expect(evaluateMultiSchemeBest(rule, [selection(['a']), { kind: 'numeric', value: 1, unit: null }])).toEqual({ state: 'escalate' });
+    expect(evaluateMultiSchemeBest(rule, [selection(['a', 'c']), { kind: 'numeric', value: 1, unit: null }])).toEqual({ state: 'escalate' });
   });
 
   it('keeps trace equality strict on step order and JSON key order, and text answers case-sensitive', () => {
@@ -279,18 +265,18 @@ describe('adversarial multi-scheme and range evaluators', () => {
       { kind: 'trace', steps: [{ step: 's1', value: { a: 1, b: 2 } }] },
       textAnswer('Yes'),
     ]);
-    expect(exact.proportion).toBe(1);
+    expect(exact).toMatchObject({ state: 'scored', proportion: 1 });
     const reordered = evaluateMultiSchemeBest(rule, [
       { kind: 'trace', steps: [{ step: 's1', value: { b: 2, a: 1 } }] },
       textAnswer('Yes'),
     ]);
-    expect(reordered.proportion).toBe(0);
+    expect(reordered).toEqual({ state: 'escalate' });
     expect(
       evaluateMultiSchemeBest(rule, [
         { kind: 'trace', steps: [{ step: 's1', value: { a: 1, b: 2 } }] },
         textAnswer('yes'),
-      ]).proportion,
-    ).toBe(0);
+      ]),
+    ).toEqual({ state: 'escalate' });
   });
 
   it('rejects malformed scheme definitions instead of coercing them', () => {
@@ -320,22 +306,22 @@ describe('adversarial multi-scheme and range evaluators', () => {
     }), [{ slotId: 'result', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }])).toThrow('一致');
   });
 
-  it('evaluates interval endpoints with exclusive/inclusive semantics and linear partial credit', () => {
+  it('honors interval endpoint rules and escalates the former partial-margin cases', () => {
     const inclusive = criterion(rangeConstraintEvaluator, { min: 0, max: 10 });
-    expect(evaluateRangeConstraint(inclusive, [{ kind: 'numeric', value: 0, unit: null }]).proportion).toBe(1);
-    expect(evaluateRangeConstraint(inclusive, [{ kind: 'numeric', value: 10, unit: null }]).proportion).toBe(1);
+    expect(evaluateRangeConstraint(inclusive, [{ kind: 'numeric', value: 0, unit: null }])).toMatchObject({ state: 'scored', proportion: 1 });
+    expect(evaluateRangeConstraint(inclusive, [{ kind: 'numeric', value: 10, unit: null }])).toMatchObject({ state: 'scored', proportion: 1 });
     const exclusive = criterion(rangeConstraintEvaluator, { min: 0, max: 10, inclusiveMin: false, inclusiveMax: false });
-    expect(evaluateRangeConstraint(exclusive, [{ kind: 'numeric', value: 0, unit: null }]).proportion).toBe(0);
-    expect(evaluateRangeConstraint(exclusive, [{ kind: 'numeric', value: 10, unit: null }]).proportion).toBe(0);
-    expect(evaluateRangeConstraint(exclusive, [{ kind: 'numeric', value: 5, unit: null }]).proportion).toBe(1);
+    expect(evaluateRangeConstraint(exclusive, [{ kind: 'numeric', value: 0, unit: null }])).toEqual({ state: 'escalate' });
+    expect(evaluateRangeConstraint(exclusive, [{ kind: 'numeric', value: 10, unit: null }])).toEqual({ state: 'escalate' });
+    expect(evaluateRangeConstraint(exclusive, [{ kind: 'numeric', value: 5, unit: null }])).toMatchObject({ state: 'scored', proportion: 1 });
     const partial = criterion(rangeConstraintEvaluator, { min: 0, max: 10, partialMargin: 4 });
-    expect(evaluateRangeConstraint(partial, [{ kind: 'numeric', value: 11, unit: null }]).proportion).toBeCloseTo(0.75, 12);
-    expect(evaluateRangeConstraint(partial, [{ kind: 'numeric', value: 14, unit: null }]).proportion).toBe(0);
-    expect(evaluateRangeConstraint(partial, [{ kind: 'numeric', value: -4, unit: null }]).proportion).toBe(0);
-    expect(evaluateRangeConstraint(partial, [{ kind: 'numeric', value: -3.999, unit: null }]).proportion).toBeGreaterThan(0);
+    expect(evaluateRangeConstraint(partial, [{ kind: 'numeric', value: 11, unit: null }])).toEqual({ state: 'escalate' });
+    expect(evaluateRangeConstraint(partial, [{ kind: 'numeric', value: 14, unit: null }])).toEqual({ state: 'escalate' });
+    expect(evaluateRangeConstraint(partial, [{ kind: 'numeric', value: -4, unit: null }])).toEqual({ state: 'escalate' });
+    expect(evaluateRangeConstraint(partial, [{ kind: 'numeric', value: -3.999, unit: null }])).toEqual({ state: 'escalate' });
     const target = criterion(rangeConstraintEvaluator, { target: 100, tolerance: 5 });
-    expect(evaluateRangeConstraint(target, [{ kind: 'numeric', value: 105, unit: null }]).proportion).toBe(1);
-    expect(evaluateRangeConstraint(target, [{ kind: 'numeric', value: 106, unit: null }]).proportion).toBe(0);
+    expect(evaluateRangeConstraint(target, [{ kind: 'numeric', value: 105, unit: null }])).toMatchObject({ state: 'scored', proportion: 1 });
+    expect(evaluateRangeConstraint(target, [{ kind: 'numeric', value: 106, unit: null }])).toEqual({ state: 'escalate' });
   });
 
   it('rejects contradictory range rule configurations at validation time', () => {

@@ -1,3 +1,4 @@
+import { countsTowardWorkbookMastery } from './workbook-grading-rules.ts';
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   createCommandReadContext, factId, isFactUnavailable,
@@ -195,7 +196,9 @@ export async function readWorkbookEvidence<Tx extends ActivityEvidenceReadScope>
       events,
     );
   }
-  const appeal = controlled
+  const item = releaseItemOf(paper, target.itemId);
+  const excludesFormative = item?.criteria.some(c => !countsTowardWorkbookMastery(c));
+  const appeal = controlled || excludesFormative
     ? undefined
     : await readWorkbookAppealGrade(
         read, attempt.paperId, submission.ref, target.itemId,

@@ -69,7 +69,7 @@ export function parseCodeTestSuiteRule(criterion: AssessmentCriterion): CodeTest
   if (criterion.maximum === null || !Number.isFinite(criterion.maximum) || criterion.maximum <= 0) throw new Error('代码测试套件评估需要正数冻结满分。');
   if (criterion.inputs.length !== 1) throw new Error('代码测试套件评估只支持单个作答字段。');
   const params = record(criterion.parameters);
-  fields(params, 'language', 'entrypoint', 'limits', 'cases', 'qualitativeDimensions', 'templateCode');
+  fields(params, 'language', 'entrypoint', 'limits', 'cases', 'qualitativeDimensions', 'templateCode', 'diagnosticRules');
   const language = choice(params.language, codeLanguages, '代码语言');
   const entrypoint = opt(params.entrypoint, v => text(v, '代码入口点'));
   const templateCode = opt(params.templateCode, v => text(v, '冻结代码模板'));

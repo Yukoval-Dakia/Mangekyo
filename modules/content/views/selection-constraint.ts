@@ -11,7 +11,7 @@ function readRule(criterion: AssessmentCriterion) {
     throw new Error('选择约束需要已知判定器版本和冻结满分。');
   }
   const params = record(criterion.parameters);
-  fields(params, 'domains', 'test');
+  fields(params, 'domains', 'test', 'diagnosticRules');
   const allDomains = list(params.domains).map(entries => {
     const domain = new Map<string, string>();
     const values = new Set<string>();

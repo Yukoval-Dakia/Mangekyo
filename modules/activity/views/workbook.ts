@@ -17,6 +17,7 @@ import type {
   WorkbookAttempt, WorkbookAttemptView, WorkbookExpected, WorkbookFeedback, WorkbookPaper,
   WorkbookQuestion, WorkbookQuestionView, WorkbookRubricAssessmentView, WorkbookSourceView, WorkbookSummary,
 } from './workbook-values.ts';
+import { countsTowardWorkbookMastery } from './workbook-grading-rules.ts';
 import { projectHelpExposure, type AdmittedHelpEvent } from './help-exposure.ts';
 
 export type ReviewEntry = {
@@ -94,6 +95,11 @@ export const workbookCorrectCount = (feedback: readonly Pick<WorkbookFeedback, '
   feedback.filter(({ result }) => result === 'correct').length;
 export const publicBankAssessment = (value: FormalAssessmentValue) => ({
   ...value,
+  result: { ...value.result, outcomes: value.result.outcomes.map(outcome =>
+    outcome.state === 'pending' && outcome.escalation
+      ? { ...outcome, escalation: { reason: outcome.escalation.reason } }
+      : outcome,
+  ) },
   criteria: value.criteria.map(({ source, ...criterion }) => ({ ...criterion, source: { kind: source.kind, ref: source.ref } })),
 });
 export const scoredFormalOutcome = (
@@ -125,7 +131,9 @@ export function formalItemOutcome(
   const item = releaseItemOf(paper, itemId);
   if (!release || !formal || formal.state !== 'complete' || !formal.result || !item ||
     !sameRevisionRef(release.releaseRef, formal.releaseRef)) return;
-  const projected = formalItemCriteriaV2(formal.result.outcomes.filter(o => o.itemId === itemId), item.criteria);
+  const criteria = item.criteria.filter(countsTowardWorkbookMastery);
+  const projected = formalItemCriteriaV2(formal.result.outcomes.filter(o =>
+    o.itemId === itemId && criteria.some(c => c.criterionId === o.criterionId)), criteria);
   return {
     result: projected.outcome,
     ...(projected.scoreNorm === null ? {} : { scoreNorm: projected.scoreNorm }),
@@ -163,7 +171,7 @@ export function workbookAttemptView(
       const stage = item.result === 'correct' ? undefined : (formalStage ?? rubricStage);
       return { ...item, ...(stage ? { errorStage: stage } : {}), ...sandbox };
     }
-    const result = outcomes.every(o => o.state === 'scored') ? formalVerdict(attempt.paper, item.questionId, outcomes) : undefined;
+    const result = formalVerdict(attempt.paper, item.questionId, outcomes);
     if (!result) return sandboxResult === undefined ? item : { ...item, ...sandbox };
     return { ...item, ...(result !== 'correct' && formalStage ? { errorStage: formalStage } : {}), result, ...sandbox };
   });

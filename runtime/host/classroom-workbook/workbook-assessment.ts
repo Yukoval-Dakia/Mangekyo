@@ -10,7 +10,8 @@ import { failWork, readReadyWork, readWork, requestCatalogedWork, runEffect, typ
 import type { ReadVerifiedAssessmentPublicationEvidence } from '@mangekyo/module-activity/views/assessment-publication';
 import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from './workbook-code-sandbox.ts';
 import {
-  evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion,
+  evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion, resolveCriterionEvidence,
+  workbookCriterionReview,
 } from '@mangekyo/module-activity/views/question-assessment';
 import * as wb from '@mangekyo/module-activity/views/workbook-assessment-values';
 import type { AssessmentCriterion, AssessmentItem } from '@mangekyo/module-content/views/assessment';
@@ -233,20 +234,28 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
         if (isBank) await authorizeBankBasis(tx, scope.releaseRef);
         if (!(await readReadyWork(tx, ref)) || !(await manifestValid(tx, sealed.manifest))) throw new wb.AssessmentInputUnavailable();
       };
-      const answers = Map.groupBy(submission.answers, entry => entry.itemId);
       const evaluate = async (item: AssessmentItem, criterion: AssessmentCriterion): Promise<wb.WorkbookEvaluation> => {
-        if (isBank && isLocalQuestionCriterion(criterion)) {
-          if (!isCodeTestSuiteCriterion(criterion)) return { outcome: evaluateBankCriterion(item, criterion, submission) };
+        if (isBank && isCodeTestSuiteCriterion(criterion)) {
           await db.snapshot(learnerScope, authorize);
           return { outcome: await evaluateCodeSandboxCriterion(item, criterion, submission, safeHost.runCodeSandbox) };
         }
         const { itemId } = item;
-        const key = { itemId, criterionId: criterion.criterionId };
-        const answer = answers.get(itemId)?.[0]?.value;
+        const local = isBank && isLocalQuestionCriterion(criterion) ? evaluateBankCriterion(item, criterion, submission) : undefined;
+        const review = workbookCriterionReview(criterion, local);
+        if (isBank && review?.kind !== 'rubric') {
+          // MAN-276 consumes Fast-Pass escalation here once the semantic review route is available.
+          return { outcome: local ?? { itemId, criterionId: criterion.criterionId, state: 'ungradable', reason: '题库评估方法不可用。' } };
+        }
+        const resolved = resolveCriterionEvidence(item, criterion, submission);
+        if (!resolved.ready) {
+          const { outcome } = resolved;
+          return { outcome: outcome.state === 'unsubmitted' ? { ...outcome, reason: '未交此作答位。' } : outcome };
+        }
+        const { key, answers: [answer] } = resolved;
         const attachments = questionAttachments?.[itemId];
         if (answer?.kind !== 'text' && !(answer?.kind === 'attachment' && attachments?.length))
-          return { outcome: { ...key, state: 'unsubmitted', reason: '未交此作答位。' } };
-        const { routeId } = criterion.parameters as { routeId: string };
+          return { outcome: { ...key, state: 'insufficient-evidence', reason: '未提供此标准可评阅的文字或附件。' } };
+        const { routeId, rubric: bankRubric } = criterion.parameters as { routeId: string; rubric?: string };
         if (!mayAssessItem(consent, itemId)) return { outcome: { ...key, state: 'blocked', reason: '本次提交缺少外发评阅授权。' } };
         const route = await safeHost.resolveAssessmentRoute?.(routeId);
         if (!route || routeId !== route.id) return { outcome: { ...key, state: 'blocked', reason: '自动评估路由或凭据不可用。' } };
@@ -254,7 +263,7 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
         const constraints = wb.workbookGradingConstraints([criterion], prompt);
         const input = {
           prompt,
-          rubric,
+          rubric: bankRubric ?? rubric,
           ...key,
           ...constraints,
           answer: answer.kind === 'text' ? answer.value : '',
@@ -321,9 +330,12 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
         );
         return { ...evaluation, constraints };
       };
+      const entries = release.items.flatMap(item => item.criteria.map(criterion => ({ item, criterion })));
       const evaluated: wb.WorkbookEvaluation[] = [];
-      for (const item of release.items) {
-        for (const criterion of item.criteria) evaluated.push(await evaluate(item, criterion));
+      for (const local of [true, false]) {
+        for (const [index, { item, criterion }] of entries.entries()) {
+          if ((isBank && isLocalQuestionCriterion(criterion)) === local) evaluated[index] = await evaluate(item, criterion);
+        }
       }
       await submit({ kind: 'value', value: wb.workbookAssessmentValue(release, submission, evaluated) });
     } catch (error) {

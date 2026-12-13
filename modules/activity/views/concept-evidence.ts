@@ -6,6 +6,7 @@ import {
 import type { QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { indexLinksByQuestionRev } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
+import { countsTowardWorkbookMastery } from './workbook-grading-rules.ts';
 import { extractConceptForecastSignals } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { masteryCrossing } from '@mangekyo/module-learner/views/mastery';
 import { readParameterFitStatus, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
@@ -126,7 +127,8 @@ async function verifiedFormalItems(
       const entries = byItem.get(id);
       if (!entries) return;
       const meta = new Map(metadata.get(id)?.map(c => [c.criterionId, c]));
-      return formalItemCriteriaV2(entries.map(entry => {
+      const relevant = criteria ? entries.filter(entry => criteria.some(c => c.criterionId === entry.criterionId)) : entries;
+      return formalItemCriteriaV2(relevant.map(entry => {
         const c = meta.get(entry.criterionId);
         return {
           criterionId: entry.criterionId, state: entry.state,
@@ -214,8 +216,11 @@ export async function readConceptAttemptEvidence(
     for (const question of paper.questions) {
       const matched = await match(question.sourceQuestionRef);
       const releaseCriteria = releases.get(question.id)?.[0]?.criteria;
-      if (matched.length || question.conceptIds?.length || releaseCriteria?.some(c => c.kcLinks?.length)) {
-        questions.push({ question, matched, releaseCriteria });
+      const masteryCriteria = releaseCriteria?.filter(countsTowardWorkbookMastery);
+      if (masteryCriteria?.length === 0) continue;
+      if (matched.length || question.conceptIds?.length || masteryCriteria?.some(c => c.kcLinks?.length)) {
+        const excluded = releaseCriteria?.length !== masteryCriteria?.length;
+        questions.push({ question, matched, releaseCriteria: masteryCriteria, excluded });
       }
     }
     if (!questions.length) return;
@@ -283,8 +288,8 @@ export async function readConceptAttemptEvidence(
       }
       return 'unknown';
     };
-    const itemGrade = async ({ question, matched, releaseCriteria }: typeof questions[number]) => {
-      const appeal = await readWorkbookAppealGrade(read, attempt.paperId, submission.ref, question.id);
+    const itemGrade = async ({ question, matched, releaseCriteria, excluded }: typeof questions[number]) => {
+      const appeal = excluded ? undefined : await readWorkbookAppealGrade(read, attempt.paperId, submission.ref, question.id);
       if (appeal) {
         const matchedIds = new Set(matched.map(link => link.conceptId));
         const links = releaseCriteria?.flatMap(c => c.kcLinks ?? []) ?? [];

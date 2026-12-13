@@ -9,7 +9,7 @@ import { assessmentRelease, type AssessmentRelease } from './assessment-values.t
 import { inspectBankQuestion } from './iqdb-selection.ts';
 import { validateBankItem } from './question-assessment.ts';
 import { allowsPurpose, memoAsync } from './validation.ts';
-import { bankTextRubric, workbookGradingConstraints } from './workbook-grading-rules.ts';
+import { isWorkbookTextCriterion, workbookGradingConstraints } from './workbook-grading-rules.ts';
 import {
   isWorkbookBankReference, sharedMaterialWitnesses, workbookAttempt, workbookAttemptType, workbookBankReference, workbookDraft,
   workbookPaper, workbookPaperType, WorkbookSourceMismatch,
@@ -74,7 +74,9 @@ async function freezeQuestion(
     ...(blocks ? { blocks } : {}), ...(controls[0] ? { interaction: controls[0] } : {}),
     sharedMaterials: sharedMaterials.map(({ source: { id, rev, type }, ...material }) => ({ ...material, source: { id, rev, type } })),
   };
-  if (bankTextRubric(item)) workbookGradingConstraints(item.criteria, formatQuestionPromptWithSharedMaterials(question));
+  for (const criterion of item.criteria.filter(isWorkbookTextCriterion)) {
+    workbookGradingConstraints([criterion], formatQuestionPromptWithSharedMaterials(question));
+  }
   return { question, item };
 }
 

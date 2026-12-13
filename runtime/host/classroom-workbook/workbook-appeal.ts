@@ -16,11 +16,12 @@ import type { AssessmentResult } from '@mangekyo/module-activity/views/assessmen
 import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from './workbook-code-sandbox.ts';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import {
-  evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion,
+  evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion, resolveCriterionEvidence,
+  workbookCriterionReview,
 } from '@mangekyo/module-activity/views/question-assessment';
 import { matchingRubricAssessment, scoredFormalOutcome, workbookGradingConstraints } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
-import { bankTextRubric } from '@mangekyo/module-activity/views/workbook-grading-rules';
+import { bankTextRubric, isWorkbookTextCriterion } from '@mangekyo/module-activity/views/workbook-grading-rules';
 import { feedbackOf, questionOf, releaseItemOf } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import {
   gradeWorkbook, mayAssessItem, sharedMaterialWitnesses, workbookAssessmentPurpose, workbookFormalAssessmentType,
@@ -46,6 +47,12 @@ const evidenceText = (outcomes: AssessmentResult['outcomes']) =>
     .map(entry => ('feedback' in entry ? entry.feedback : 'reason' in entry ? entry.reason : undefined))
     .filter(Boolean)
     .join('\n');
+
+function aggregateUnscoredVerdicts(verdicts: readonly WorkbookAssessmentVerdict[]): WorkbookAssessmentVerdict {
+  if (verdicts.every(entry => entry === 'correct')) return 'correct';
+  if (verdicts.every(entry => entry === 'incorrect')) return 'incorrect';
+  return 'partial';
+}
 
 const appealView = (fact: k.FactSnapshot, appeal: Appeal, attemptRev: number, message = '已留档，等待独立复核。', applies = true) => ({
   ...appeal,
@@ -243,6 +250,9 @@ export function openWorkbookAppealHost(
         );
       const score = scoredFormalOutcome(attempt.paper, question.id, outcomes);
       const model = isSandbox ? 'code-sandbox' : 'frozen-bank-rules';
+      if (outcomes.some((outcome, i) => workbookCriterionReview(rule.criteria[i]!, outcome)?.kind === 'fast-pass')) {
+        return { verdict: 'pending', feedback: '作答仍需要进一步复核。', model };
+      }
       if (!score)
         return {
           verdict: 'pending',
@@ -274,6 +284,7 @@ export function openWorkbookAppealHost(
     input: { question: string; rubric: string; answer: string; appeal: { reason: string; prior: revEval.PriorWorkbookAssessment } },
     openTeaching: (tx: k.ReadTransaction, maySend: (fact: k.FactSnapshot) => boolean) => Promise<TeachingBasis | { pending: string }>,
     local?: Evaluation,
+    criterionId?: string,
   ): Promise<(Evaluation & { verify?: TeachingBasis['verify']; basis?: k.Manifest }) | { pending: string }> {
     if (local) return local;
     const route = await hc.resolveAuthorizedProvider({ task: 'assessment', background: true });
@@ -302,7 +313,8 @@ export function openWorkbookAppealHost(
             learner: hc.studioLearner,
             ownerKind: 'session',
             ownerId: id,
-            stepKey: `${revision}:${route.workspaceRevision}:${step.index}`,
+            stepKey: criterionId === undefined ? `${revision}:${route.workspaceRevision}:${step.index}`
+              : JSON.stringify([revision, route.workspaceRevision, criterionId, step.index]),
             label: 'workbook-grade-appeal',
             input: { ...step },
           },
@@ -337,17 +349,82 @@ export function openWorkbookAppealHost(
   function appealInput({ question, feedback, rule }: Awaited<ReturnType<typeof loadItem>>, appeal: Appeal) {
     const maximum =
       rule?.criteria.reduce((sum, criterion) => sum + (criterion.maximum ?? 0), 0) ?? appeal.priorAssessmentSnapshot.score?.maximum;
-    const bankRubric = question.kind === 'bank' && rule ? bankTextRubric(rule) : undefined;
-    const rubric = question.kind === 'rubric' ? question.rubric : (bankRubric ?? JSON.stringify(rule?.criteria ?? feedback.expected));
+    const rubric = question.kind === 'rubric' ? question.rubric : JSON.stringify(feedback.expected);
     const prompt = formatQuestionPromptWithSharedMaterials(question);
     const input = {
       question: prompt,
       answer: String(feedback.answer ?? ''),
-      ...((question.kind === 'rubric' || bankRubric) && rule ? workbookGradingConstraints(rule.criteria, prompt) : {}),
+      ...(question.kind === 'rubric' && rule ? workbookGradingConstraints(rule.criteria, prompt) : {}),
       rubric: maximum ? '总分 ' + maximum + ' 分\n' + rubric : rubric,
       appeal: { reason: appeal.reason, prior: appeal.priorAssessmentSnapshot },
     };
     return { input, maximum };
+  }
+
+  async function reevaluateBankRubrics(
+    item: Awaited<ReturnType<typeof loadItem>>, appeal: Appeal, fact: k.FactSnapshot,
+    openTeaching: Parameters<typeof evaluateAppeal>[3],
+  ): ReturnType<typeof evaluateAppeal> {
+    const { attempt, attemptRef, question, rule } = item;
+    const release = attempt.paper.assessmentRelease;
+    if (!release || !rule || !rule.criteria.some(isWorkbookTextCriterion)) return { pending: '暂时无法读取原卷对文字作答的评分要求。' };
+    const submission = frozenWorkbookSubmission(release, attemptRef, attempt.answers, attempt.questionAttachments);
+    const prompt = formatQuestionPromptWithSharedMaterials(question);
+    const reviews: (Evaluation & { verify?: TeachingBasis['verify']; basis?: k.Manifest })[] = [];
+    const unscoredVerdicts: WorkbookAssessmentVerdict[] = [];
+    const feedback: string[] = [];
+    let earned = 0;
+    let maximum = 0;
+    for (const criterion of rule.criteria) {
+      if (!isLocalQuestionCriterion(criterion)) continue;
+      const outcome = isCodeTestSuiteCriterion(criterion)
+        ? await evaluateCodeSandboxCriterion(rule, criterion, submission, options.runCodeSandbox)
+        : evaluateBankCriterion(rule, criterion, submission);
+      if (workbookCriterionReview(criterion, outcome)?.kind === 'fast-pass') return { pending: '作答仍需要进一步复核。' };
+      if (outcome.state !== 'scored') return { pending: '客观标准缺少可核验得分，申诉待复核。' };
+      earned += outcome.earned;
+      maximum += criterion.maximum!;
+    }
+    const single = rule.criteria.length === 1;
+    const { score: _score, feedback: _feedback, ...prior } = appeal.priorAssessmentSnapshot;
+    for (const criterion of rule.criteria.filter(isWorkbookTextCriterion)) {
+      const resolved = resolveCriterionEvidence(rule, criterion, submission);
+      const answer = resolved.ready ? resolved.answers[0] : undefined;
+      if (answer?.kind !== 'text') return { pending: '缺少需要复核的文字作答，申诉待复核。' };
+      const rubric = bankTextRubric(rule, criterion);
+      if (prompt.length > 16_000) return { pending: '原卷复核材料超出当前评阅容量，申诉待复核。' };
+      const reviewed = await evaluateAppeal(fact.ref.id, fact.ref.rev, {
+        question: prompt, answer: answer.value,
+        rubric: criterion.maximum === null ? rubric : `总分 ${criterion.maximum} 分
+${rubric}`,
+        ...workbookGradingConstraints([criterion], prompt),
+        appeal: { reason: appeal.reason, prior: single ? appeal.priorAssessmentSnapshot : { ...prior, verdict: 'pending', feedback: '' } },
+      }, openTeaching, undefined, single ? undefined : criterion.criterionId);
+      if ('pending' in reviewed) return reviewed;
+      if (reviewed.verdict === 'pending') return { pending: reviewed.feedback };
+      if (criterion.maximum !== null) {
+        if (reviewed.score?.maximum !== criterion.maximum) return { pending: '复核得分与原卷规定的满分不一致。' };
+        earned += reviewed.score.earned;
+        maximum += criterion.maximum;
+      } else {
+        unscoredVerdicts.push(reviewed.verdict);
+      }
+      feedback.push(reviewed.feedback);
+      reviews.push(reviewed);
+    }
+    const first = reviews[0]!;
+    if (maximum > 0 && unscoredVerdicts.length > 0) {
+      return { pending: '原卷同时包含计分标准与不计分评分项，暂时无法汇总为单一整题结论，申诉待复核。' };
+    }
+    const score = maximum > 0 ? { earned, maximum } : undefined;
+    const verdict = score ? verdictFromScore(score) : aggregateUnscoredVerdicts(unscoredVerdicts);
+    return {
+      verdict, ...(score && { score }),
+      model: first.model, feedback: feedback.join('\n'), ...(first.basis && { basis: first.basis }),
+      async verify(tx) {
+        for (const review of reviews) await review.verify?.(tx);
+      },
+    };
   }
 
   async function reevaluate(target: rev.WorkbookReviewTarget, watermark: string, expectedReason?: string) {
@@ -426,10 +503,13 @@ export function openWorkbookAppealHost(
     if (local && appeal.attemptRef.rev !== item.attemptRef.rev) return current(revisionPending);
     if (!local && (feedback.answer === null || attempt.questionAttachments?.[target.itemId]?.length))
       return current('现有作答需按原卷核对附件或缺失证据，申诉待复核。');
+    if (question.kind === 'bank' && appeal.attemptRef.rev !== item.attemptRef.rev) return current(revisionPending);
     const { input, maximum } = appealInput(item, appeal);
-    if (!local && Math.max(input.question.length, input.answer.length, input.rubric.length) > 16_000)
+    const bankRubrics = question.kind === 'bank' && !local;
+    if (!local && !bankRubrics && Math.max(input.question.length, input.answer.length, input.rubric.length) > 16_000)
       return current('原卷复核材料超出当前评阅容量，申诉待复核。');
-    const result = await evaluateAppeal(id, fact.ref.rev, input, openTeaching, local);
+    const result = bankRubrics ? await reevaluateBankRubrics(item, appeal, fact, openTeaching)
+      : await evaluateAppeal(id, fact.ref.rev, input, openTeaching, local);
     if ('pending' in result) return current(result.pending);
     const { verdict } = result;
     if (verdict === 'pending' || (maximum && result.score?.maximum !== maximum))

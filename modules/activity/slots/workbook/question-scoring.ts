@@ -1,5 +1,3 @@
-import { isExtendedQuestionEvaluator, selectionConstraintEvaluator } from '@mangekyo/module-content/views/assessment';
-import { codeTestSuiteEvaluator } from '@mangekyo/module-content/views/code-sandbox-contract';
 import { compareRationals, numericAnswerRational } from '@mangekyo/module-content/views/parse';
 import {
   assessmentSubmission, type AssessmentAnswerValue, type AssessmentCriterion, type AssessmentRelease, type AssessmentRevisionRef,
@@ -7,24 +5,18 @@ import {
 import { sameJsonValue } from '../../views/validation.ts';
 
 type Item = AssessmentRelease['items'][number];
-const frozenValueEvaluator = { id: 'frozen-value-match', version: '1' };
-
-export function localQuestionMethod({ evaluator }: Pick<AssessmentCriterion, 'evaluator'>) {
-  if (sameJsonValue(evaluator, selectionConstraintEvaluator)) return 'selection';
-  if (sameJsonValue(evaluator, frozenValueEvaluator)) return 'frozen';
-  if (isExtendedQuestionEvaluator(evaluator)) return 'extended';
-  return sameJsonValue(evaluator, codeTestSuiteEvaluator) ? 'code' : undefined;
-}
+export const frozenValueEvaluator = { id: 'frozen-value-match', version: '1' } as const;
 
 export function frozenAnswerSets(item: Item, criterion: AssessmentCriterion, releaseRef: AssessmentRevisionRef) {
-  const parameters = criterion.parameters as { alternatives?: unknown; value?: unknown } | null;
+  const raw = criterion.parameters as { alternatives?: unknown; value?: unknown; diagnosticRules?: unknown } | null;
+  const { diagnosticRules: _, ...parameters } = raw ?? {};
   let sets = parameters?.alternatives;
-  if (parameters && Object.keys(parameters).length === 1 && Object.hasOwn(parameters, 'value') && criterion.inputs.length === 1) {
+  if (Object.keys(parameters).length === 1 && Object.hasOwn(parameters, 'value') && criterion.inputs.length === 1) {
     const addr = criterion.inputs[0]!;
     const kind = item.slots.find(s => s.slotId === addr.slotId)?.fields.find(f => f.path === addr.path)?.kind;
     sets = [[{ kind, value: parameters.value, ...(kind === 'numeric' ? { unit: null } : {}) }]];
   }
-  if (!localQuestionMethod(criterion) || criterion.maximum === null || !parameters || Object.keys(parameters).length !== 1 ||
+  if (!sameJsonValue(criterion.evaluator, frozenValueEvaluator) || criterion.maximum === null || Object.keys(parameters).length !== 1 ||
       !Array.isArray(sets) || !sets.length || sets.length > 16) {
     throw new Error('固定值规则需要满分和 1–16 套作答方案。');
   }
@@ -36,6 +28,7 @@ export function frozenAnswerSets(item: Item, criterion: AssessmentCriterion, rel
         ...input, itemId: item.itemId, schemaVersion: item.slots.find(s => s.slotId === input.slotId)?.schemaVersion, value: set[i],
       })),
     }, { releaseRef, items: [item] });
+    if (parsed.overBudgetItems?.length) throw new Error('固定方案超出作答预算。');
     if (parsed.answers.some(({ value }) => value.kind === 'attachment')) throw new Error('固定值规则不评估附件引用。');
     return parsed.answers.map(({ value }) => value);
   });

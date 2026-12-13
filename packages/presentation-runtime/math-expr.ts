@@ -33,12 +33,19 @@ function invalid(): never {
   throw new SyntaxError('Invalid or out-of-bounds math expression');
 }
 
+export class MathExpressionBudgetExceeded extends SyntaxError {
+  constructor() {
+    super('Invalid or out-of-bounds math expression');
+  }
+}
+
 function finite(value: number): number {
   return Number.isFinite(value) ? value : invalid();
 }
 
 function parse(expr: string): Expr {
-  if (typeof expr !== 'string' || expr.length > MAX_EXPR_LENGTH) invalid();
+  if (typeof expr !== 'string') invalid();
+  if (expr.length > MAX_EXPR_LENGTH) throw new MathExpressionBudgetExceeded();
   const tokens = expr.match(/(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[A-Za-z_]\w*|<=|>=|==|!=|&&|\|\||\S/g) ?? [];
   let pos = 0;
   function take(token: string): boolean {
@@ -76,7 +83,7 @@ function parse(expr: string): Expr {
   }
 
   function expression(depth: number, min = 0): Expr {
-    if (depth > MAX_PARSE_DEPTH) invalid();
+    if (depth > MAX_PARSE_DEPTH) throw new MathExpressionBudgetExceeded();
     let left = primary(depth);
     while (pos < tokens.length) {
       const op = tokens[pos]!;
@@ -127,7 +134,7 @@ export function isMathExpr(expr: string): boolean {
   }
 }
 
-export function evaluateMathExpr(expr: string, vars: Readonly<Record<string, number>>): number {
+function evaluateTree(tree: Expr, vars: Readonly<Record<string, number>>): number {
   const values: Record<string, number> = Object.create(null);
   let steps = 0;
   function visit(node: Expr): number {
@@ -156,8 +163,38 @@ export function evaluateMathExpr(expr: string, vars: Readonly<Record<string, num
   }
 
   try {
-    return visit(parse(expr));
+    return visit(tree);
   } catch {
     return Number.NaN;
   }
+}
+
+export function evaluateMathExpr(expr: string, vars: Readonly<Record<string, number>>): number {
+  try {
+    return evaluateTree(parse(expr), vars);
+  } catch {
+    return Number.NaN;
+  }
+}
+
+/** Compile once and reject over-budget or undeclared branches before evaluation. */
+export function compileAssessmentMathExpr(expr: string, variables: readonly string[]) {
+  const tree = parse(expr);
+  const names = new Set(variables);
+  const pending = [tree];
+  let steps = 0;
+  let undeclared = false;
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (++steps > MAX_STEPS) throw new MathExpressionBudgetExceeded();
+    if (node.kind === 'variable' && !names.has(node.name)) undeclared = true;
+    switch (node.kind) {
+      case 'call': pending.push(...node.args); break;
+      case 'unary': pending.push(node.arg); break;
+      case 'binary': pending.push(node.left, node.right); break;
+      case 'conditional': pending.push(node.test, node.yes, node.no); break;
+    }
+  }
+  if (undeclared) invalid();
+  return (vars: Readonly<Record<string, number>>) => evaluateTree(tree, vars);
 }
