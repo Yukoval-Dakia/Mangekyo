@@ -1,4 +1,5 @@
 import { isRecord, type EvidenceFactRefV2, type FactId, type ModelCompetitionOutputV1, type Revision } from '@mangekyo/kernel';
+import { canonicalErrorStage, formatErrorStageLabel } from '../../views/mastery.ts';
 import {
   advanceCompetitionLoad, competitionLoadTier, competitionSignature, type ModelCompetitionAttemptRef, type ModelCompetitionAttemptSample,
 } from '../../views/model-competition-engine.ts';
@@ -119,10 +120,10 @@ export function extractModelCompetitionSamples(
     if (allowed && !allowed.has(itemId)) continue;
     const verdict = asVerdict(entry.result);
     if (!verdict) continue;
-    const errorStage = typeof entry.errorStage === 'string' ? entry.errorStage : undefined;
+    const errorStage = canonicalErrorStage(entry.errorStage);
     const mapped = ref.signatureByItem?.[itemId];
     const signature = mapped?.signature ?? (verdict === 'incorrect' && errorStage ? `stage:${errorStage}` : undefined);
-    const signatureLabel = mapped?.label ?? (errorStage ? `常见${errorStage}误区` : undefined);
+    const signatureLabel = mapped?.label ?? (errorStage ? `常见${formatErrorStageLabel(errorStage)}误区` : undefined);
     // Fail-closed: assisted or unverified completions NEVER count as inhibition passes.
     const independent = ref.independentByItem ? ref.independentByItem[itemId] === true : helpLevel === 'independent';
     const zone = ref.zoneByItem?.[itemId];

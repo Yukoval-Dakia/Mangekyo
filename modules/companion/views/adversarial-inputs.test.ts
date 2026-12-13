@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { gradeWorkbook, workbookGradingVersion, workbookPaper } from '@mangekyo/module-activity/views/workbook-values';
 import { questionTextBlocks } from '@mangekyo/module-content/views/asset-contract';
+import { ERROR_STAGE_META, ERROR_STAGE_ORDER } from '@mangekyo/module-learner/views/mastery';
 import { indexRecordFlowSnapshot, type RawFlowFact } from '@mangekyo/module-learner/views/record-flow';
 import { AdversarialInputError, extractSpotTheFlawInput, parseAdversarialInput, prepareAdversarialInput } from './adversarial-inputs.ts';
 
@@ -42,4 +43,13 @@ it('selects by paper order, keeps the first wrong answer and only falls back for
   });
   expect(extractSpotTheFlawInput(snap, { attemptId, questionId: id(1) })?.learnerAnswer).toBe('A');
   expect(extractSpotTheFlawInput(snap, { attemptId, conceptId: id(5) })).toBeUndefined();
+  const withStage = (errorStage: string) => extractSpotTheFlawInput(indexRecordFlowSnapshot([attempt, ...assets], [{
+    id: 'rubric', slotType: 'activity.workbookRubricAssessment', slotKey: `${attemptId}:q2`,
+    value: { attemptId, questionId: 'q2', verdict: 'incorrect', errorStage },
+  }]), { attemptId });
+  for (const stage of ERROR_STAGE_ORDER) {
+    expect(withStage(stage)).toMatchObject({ errorStage: stage, errorStageLabel: ERROR_STAGE_META[stage].shortLabel });
+  }
+  expect(withStage('comprehension')).toMatchObject({ errorStage: 'reading', errorStageLabel: ERROR_STAGE_META.reading.shortLabel });
+  expect(withStage('unknown_slug')).toEqual(extractSpotTheFlawInput(snap, { attemptId }));
 });

@@ -1,6 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type FactId, type Revision } from '@mangekyo/kernel';
-import { foldArchetypeClusters } from '@mangekyo/module-content/views/archetype-folding'; import { buildDualBacktrace, type DualBacktraceAttemptInput } from './dual-backtrace.ts';
+import { foldArchetypeClusters } from '@mangekyo/module-content/views/archetype-folding';
+import { ERROR_STAGE_META, ERROR_STAGE_ORDER } from '@mangekyo/module-learner/views/mastery';
+import { buildDualBacktrace, type DualBacktraceAttemptInput } from './dual-backtrace.ts';
+
+it('MAN-243 回溯采用权威短名，未知阶段不构成同错步依据', () => {
+  const questionId = factId('01KFS4W3B00000000000000001');
+  const attemptId = factId('01KFS4W3B00000000000000002');
+  const backtrace = (errorStage: string, targetStage = errorStage) => buildDualBacktrace({
+    target: { questionId, errorStage: targetStage },
+    attempts: [{ attemptId, questionId, verdict: 'incorrect', helpExposure: 'none', errorStage }],
+  }).similarMistakes[0]?.inference;
+  for (const stage of ERROR_STAGE_ORDER) {
+    expect(backtrace(stage)?.mechanismSummary).toContain(`「${ERROR_STAGE_META[stage].shortLabel}」`);
+  }
+  expect(backtrace('comprehension', 'reading')).toEqual(backtrace('reading'));
+  expect(backtrace('unknown_slug')).toMatchObject({
+    errorStage: null, matchBasis: ['same_question'], mechanismSummary: '基于同题匹配，历史曾出现相似失误',
+  });
+});
+
 describe('Wave Feature-3 W3-B: archetype clustering & dual backtrace', () => {
   const id = (tail: string): FactId => factId(`01KFS4W3B000000000000000${tail}`);
   it('folds instance_of, transitive variant_of family, unique shared_concept and enforces revocation/purpose gates', () => {

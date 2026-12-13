@@ -3,6 +3,7 @@ import { formatLearnerError, requestId } from '../api';
 import { subscribeDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
 import { pendingErasures, readErasure } from '../erasure';
 import { Icon } from '../icons';
+import { errorStageLabel } from '../learning-labels.ts';
 import { CalmGardeningPanel } from '../materials-v2/CalmGardeningPanel';
 import { handleInternalLinkClick } from '../shared/safe-navigation';
 import { Banner, Button, Chip, ConnectedGroup, LoadingIndicator, SideSheet, SurfaceCard, runOptimisticUndoAction } from '../ui';
@@ -246,6 +247,10 @@ function WeaknessMetacogDigest({
   const alerts = metacognitive?.masteryIllusionAlerts ?? [];
   const hasWeak = weakness?.status === 'ready';
   if (!hasWeak && !habits.length && !alerts.length && !examDecay?.calmShieldNotice) return null;
+  const stageTags = (weakness?.topErrorStages ?? []).flatMap(({ stage, count }) => {
+    const label = errorStageLabel(stage);
+    return label ? [<span key={stage} className="mn-tag">{label} · {count} 次</span>] : [];
+  }).slice(0, 3);
   const extraLists = [
     habits.slice(0, 2).map(h => <li key={h.id}><strong>{h.label}</strong>：{h.preStartHint}（{h.confidenceNote}）</li>),
     alerts.slice(0, 2).map(a => <li key={a.id}>高把握失误提醒：{a.counterexampleTarget}</li>),
@@ -256,11 +261,7 @@ function WeaknessMetacogDigest({
       {hasWeak && weakness && (
         <div>
           <p className="mn-sub">{weakness.summary}</p>
-          {weakness.topErrorStages.length > 0 && (
-            <div className="mn-meta-strip">
-              {weakness.topErrorStages.slice(0, 3).map(s => <span key={s.stage} className="mn-tag">{s.label} · {s.count} 次</span>)}
-            </div>
-          )}
+          {stageTags.length > 0 && <div className="mn-meta-strip">{stageTags}</div>}
         </div>
       )}
       {extraLists.map((items, idx) => items.length > 0 && <ul key={idx} className="mn-extra-misconceptions">{items}</ul>)}

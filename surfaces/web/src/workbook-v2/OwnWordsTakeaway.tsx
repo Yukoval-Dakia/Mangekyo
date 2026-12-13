@@ -216,7 +216,7 @@ export function OwnWordsTakeawayEditor({
   const daysLabel = formatDaysAgo(review?.takeawaySavedAt, review?.submittedAt);
   const hasPriorTakeaway = reviewText !== null || review?.takeawayRev !== undefined || Boolean(review?.takeawaySavedAt);
   const pureIndependentHit = Boolean(review && hasPriorTakeaway && review.result === 'correct' && (review.helpLevel === 'independent' || review.helpLevel === 0));
-  const stageText = review?.errorStage?.trim() ? errorStageLabel(review.errorStage.trim()) ?? '关键推演步骤' : null;
+  const stageText = errorStageLabel(review?.errorStage);
   const lostWithErrorStage = Boolean(review && reviewText && (review.result === 'incorrect' || review.result === 'partial') && review.helpLevel !== 'unknown' && stageText);
   const formattedExpected = formatExpectedValue(review?.expected);
 
