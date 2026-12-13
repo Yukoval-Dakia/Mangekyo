@@ -77,12 +77,26 @@ export function TextbookZoomRail({ zoomLevel, onZoomChange, compact = false }: {
   );
 }
 
-const renderBadges = (b: ElasticBlockView) => (
-  <>
-    {b.inlineMeta.physicalPageRef && <span className="m3-chip">{b.inlineMeta.physicalPageRef.formatted}</span>}
-    {b.inlineMeta.thoughtPin && <span className="tb-elastic-pin">📌 {b.inlineMeta.thoughtPin}</span>}
-  </>
-);
+export function MarginNotes({ blocks, children }: {
+  readonly blocks: readonly ElasticBlockView[];
+  readonly children?: ReactNode;
+}) {
+  const notes = blocks.filter(({ inlineMeta: m }) => m.thoughtPin || m.physicalPageRef || m.faultInhibitionAnchor);
+  if (!notes.length && !children) return null;
+  return (
+    <aside className="tb-margin-notes" aria-label="页边批注">
+      {notes.map(({ blockId, inlineMeta: m }) => (
+        <div key={blockId} className="tb-elastic-meta">
+          {m.physicalPageRef && <span className="m3-chip">{m.physicalPageRef.formatted}</span>}
+          {m.thoughtPin && <span className="tb-elastic-pin">📌 {m.thoughtPin}</span>}
+          <FaultInhibitionAnchorStrip anchor={m.faultInhibitionAnchor} />
+        </div>
+      ))}
+      {children}
+    </aside>
+  );
+}
+
 export function FaultInhibitionAnchorStrip({ anchor }: {
   readonly anchor: ElasticBlockView['inlineMeta']['faultInhibitionAnchor'];
 }) {
@@ -146,7 +160,8 @@ export function ReadingPatchMargin({ blockId, patches, children }: {
   );
 }
 
-export function ElasticBlockChrome({ block, expandAll = false, bundleOpen, dogEars, open, onOpenChange, children }: {
+export function ElasticBlockChrome({ block, sourceLink, expandAll = false, bundleOpen, dogEars, open, onOpenChange, children }: {
+  readonly sourceLink?: ReactNode;
   readonly bundleOpen?: boolean;
   readonly open?: boolean;
   readonly onOpenChange?: (open: boolean) => void;
@@ -157,7 +172,7 @@ export function ElasticBlockChrome({ block, expandAll = false, bundleOpen, dogEa
   const opened = open ?? localOpen;
   const setOpened = onOpenChange ?? setLocalOpen;
   const ctx = useContext(TextbookZoomContext);
-  if (!block) return <>{children}</>;
+  if (!block) return <>{children}{sourceLink}</>;
   const effectiveZoom: TextbookZoomLevel = ctx ? ctx.zoomLevel : expandAll ? 0 : 1;
   const modeCode = readingModeCode(effectiveZoom);
   const meta = ctx?.blockMeta?.get(block.blockId);
@@ -170,51 +185,53 @@ export function ElasticBlockChrome({ block, expandAll = false, bundleOpen, dogEa
       <ReadingPatchMargin blockId={block.blockId} patches={ctx?.prereqMicroPatches}>
         <div className="m3-card tb-elastic-collapsed" data-elastic-state={pres.mode}
           data-reading-mode={modeCode} data-block-id={block.blockId}>
-          <PersonalSedimentStrip items={sediments} />
-          <span className="tb-elastic-invariant">{block.collapsedInvariantLine ?? meta?.summary ?? '已掌握的核心要点'}</span>
-          {renderBadges(block)}
-          <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm" onClick={() => setOpened(true)}>展开细看</button>
-          <FaultInhibitionAnchorStrip anchor={m.faultInhibitionAnchor} />
+          <div className="tb-collapsed-summary">
+            <PersonalSedimentStrip items={sediments} />
+            <span className="tb-elastic-invariant">{block.collapsedInvariantLine ?? meta?.summary ?? '已掌握的核心要点'}</span>
+            <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm" onClick={() => setOpened(true)}>展开细看</button>
+          </div>
+          <MarginNotes blocks={[block]} />
         </div>
       </ReadingPatchMargin>
     );
   }
-  const hasMeta = block.depth === 'rethickening' || m.thoughtPin || m.physicalPageRef;
   return (
     <div className="tb-elastic-block" data-elastic-state={inBundle ? 'expanded' : block.depth}
       data-reading-mode={modeCode} data-layer={block.layer}>
-      <PersonalSedimentStrip items={sediments} />
-      {hasMeta && (
-        <div className="tb-elastic-meta">
-          {block.depth === 'rethickening' && <span className="m3-chip" data-tone="sage">近期易忘 · 已展开细节</span>}
-          {renderBadges(block)}
-        </div>
-      )}
-      <FaultInhibitionAnchorStrip anchor={m.faultInhibitionAnchor} />
-      <ReadingPatchMargin blockId={block.blockId} patches={ctx?.prereqMicroPatches}>{children}</ReadingPatchMargin>
-      {dogEars && (block.dogEared || (effectiveZoom === 1 && block.depth === 'collapsed')) && (
-        <button type="button" className="m3-btn m3-btn--text m3-btn--sm tb-dogear"
-          disabled={dogEars.pending} aria-pressed={Boolean(block.dogEared)} onClick={() => dogEars.toggle(block.blockId)}>
-          {block.dogEared ? '已折角 · 抚平' : '折角留展'}
-        </button>
-      )}
-      {pres.showProvenanceAndDiffs && (
-        <div className="tb-deep-provenance" aria-label="出处溯源">
-          {block.derivationBadgeLabel && <span className="m3-chip">{block.derivationBadgeLabel}</span>}
-          {block.crossingAt && <span className="m3-chip">建议复看 {block.crossingAt.slice(0, 10)}</span>}
-          {ctx?.pageId && (
-            <a className="text-button"
-              href={`/materials/records/${encodeURIComponent(ctx.pageId)}?block=${encodeURIComponent(block.blockId)}`}>出处溯源</a>
-          )}
-          <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm" onClick={() => openDeskLens('backtrace', {
-            title: ctx?.pageTitle ?? '活教材精读溯源', conceptId: ctx?.pageId, conceptTitle: ctx?.pageTitle,
-            summary: '活教材精读溯源', anchorText: m.thoughtPin ?? block.collapsedInvariantLine ?? meta?.summary,
-          })}>侧栏对读</button>
-        </div>
-      )}
-      {!pres.showBody && opened && !expandAll && !inBundle && (
-        <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm tb-elastic-fold" onClick={() => setOpened(false)}>收起细节</button>
-      )}
+      <div className="tb-elastic-main">
+        <PersonalSedimentStrip items={sediments} />
+        {block.depth === 'rethickening' && <span className="m3-chip" data-tone="sage">近期易忘 · 已展开细节</span>}
+        <ReadingPatchMargin blockId={block.blockId} patches={ctx?.prereqMicroPatches}>{children}</ReadingPatchMargin>
+        {dogEars && (block.dogEared || (effectiveZoom === 1 && block.depth === 'collapsed')) && (
+          <button type="button" className="m3-btn m3-btn--text m3-btn--sm tb-dogear"
+            disabled={dogEars.pending} aria-pressed={Boolean(block.dogEared)} onClick={() => dogEars.toggle(block.blockId)}>
+            {block.dogEared ? '已折角 · 抚平' : '折角留展'}
+          </button>
+        )}
+        {!pres.showBody && opened && !expandAll && !inBundle && (
+          <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm tb-elastic-fold"
+            onClick={() => setOpened(false)}>收起细节</button>
+        )}
+      </div>
+      <MarginNotes blocks={[block]}>
+        {sourceLink || pres.showProvenanceAndDiffs ? (
+          <div className="tb-deep-provenance" aria-label="出处溯源">
+            {sourceLink}
+            {pres.showProvenanceAndDiffs && <>
+              {block.derivationBadgeLabel && <span className="m3-chip">{block.derivationBadgeLabel}</span>}
+              {block.crossingAt && <span className="m3-chip">建议复看 {block.crossingAt.slice(0, 10)}</span>}
+              {ctx?.pageId && (
+                <a className="text-button"
+                  href={`/materials/records/${encodeURIComponent(ctx.pageId)}?block=${encodeURIComponent(block.blockId)}`}>出处溯源</a>
+              )}
+              <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm" onClick={() => openDeskLens('backtrace', {
+                title: ctx?.pageTitle ?? '活教材精读溯源', conceptId: ctx?.pageId, conceptTitle: ctx?.pageTitle,
+                summary: '活教材精读溯源', anchorText: m.thoughtPin ?? block.collapsedInvariantLine ?? meta?.summary,
+              })}>侧栏对读</button>
+            </>}
+          </div>
+        ) : null}
+      </MarginNotes>
     </div>
   );
 }

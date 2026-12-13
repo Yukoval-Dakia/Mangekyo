@@ -14,7 +14,11 @@ const TOKEN_NAMES = [
   '--secondary', '--secondary-container', '--on-secondary-container',
   '--tertiary', '--tertiary-container', '--on-tertiary-container',
   '--error', '--error-container', '--info-container', '--on-info-container',
-  '--font-sans', '--font-mono',
+  '--on-error', '--on-error-container', '--font-sans', '--font-mono',
+  '--motion-expressive-spatial-fast', '--dur-expressive-spatial-fast',
+  '--motion-standard-spatial-fast', '--dur-standard-spatial-fast',
+  '--motion-standard-spatial-default', '--dur-standard-spatial-default',
+  '--motion-effects-fast', '--dur-effects-fast',
 ] as const;
 
 // The sandbox cannot load external fonts. Keep the layout rules so its accessible
@@ -279,12 +283,18 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
 
   useEffect(() => {
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
-    const observer = new MutationObserver(() => {
+    const refresh = () => {
       const frameWin = iframeRef.current?.contentWindow;
       if (frameWin) postTheme(frameWin);
-    });
+    };
+    const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    motion?.addEventListener('change', refresh);
+    const observer = new MutationObserver(refresh);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      motion?.removeEventListener('change', refresh);
+    };
   }, []);
 
   const frameKey = retrySeq > 0 ? `${microCanvasFrameKey(node)}:${retrySeq}` : microCanvasFrameKey(node);
