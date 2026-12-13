@@ -67,7 +67,10 @@ import {
 export { researchDecision, reviewGoal };
 
 export const facultyWakeSlot = 'companion.facultyWake';
-export const facultyEvents = { connector: 'connector.delta', attempt: 'workbook.attempt' } as const;
+export const facultyEvents = {
+  connector: 'connector.delta', attempt: 'workbook.attempt', assessed: 'on_attempt_assessed',
+} as const;
+export type FacultyAttemptEventKind = typeof facultyEvents.attempt | typeof facultyEvents.assessed;
 
 export async function enqueueFacultyWake(
   tx: DbTransaction, tick: Tick, event: typeof facultyEvents[keyof typeof facultyEvents], id: FactId,
@@ -75,7 +78,9 @@ export async function enqueueFacultyWake(
   await enqueueWork(tx, tick, { slotType: facultyWakeSlot, slotKey: `${event}:${id}`, deriver: 'studio/faculty-wake-v1' });
 }
 
-export async function readFacultyAttempt(tx: ReadTransaction, id: FactId) {
+export async function readFacultyAttempt(
+  tx: ReadTransaction, id: FactId, kind: FacultyAttemptEventKind = facultyEvents.attempt,
+) {
   const fact = await whenAvailable(() => researchReader(tx).fact(id, { mode: 'following' }));
   if (fact?.type !== workbookAttemptType || !allowsResearch(fact)) return;
   const attempt = workbookAttempt(fact.value);
@@ -96,10 +101,15 @@ export async function readFacultyAttempt(tx: ReadTransaction, id: FactId) {
     }
   }
   const feedback = formalResult ? workbookAttemptView(fact.ref.id, attempt, [], formalResult).feedback : attempt.feedback;
-  const wrong = new Set(feedback.filter(item => item.result === 'incorrect' || item.result === 'partial').map(item => item.questionId));
+  const pendingBank = kind === facultyEvents.assessed
+    ? new Set(attempt.feedback.filter(item => item.result === 'pending').map(item => item.questionId))
+    : undefined;
+  const wrong = new Set(feedback.filter(item =>
+    (item.result === 'incorrect' || item.result === 'partial') && (!pendingBank || pendingBank.has(item.questionId)),
+  ).map(item => item.questionId));
   const mistakes = paper.questions.filter(q => wrong.has(q.id)).map(q => q.prompt);
   return {
-    kind: facultyEvents.attempt, summary: [paper.title, ...paper.questions.map(q => q.prompt)].join(' '),
+    kind, summary: [paper.title, ...paper.questions.map(q => q.prompt)].join(' '),
     ...(mistakes.length && { mistakes: [paper.title, ...mistakes].join(' ') }),
   };
 }
@@ -245,7 +255,8 @@ export function openResearch(
 
   const assessmentCompleted = async (tx: DbTransaction, tick: Tick, attemptId: FactId) => {
     if (!(await settings(tx))?.enabled || (await held(tx))) return;
-    if (await readFacultyAttempt(tx, attemptId)) await enqueueFacultyWake(tx, tick, facultyEvents.attempt, attemptId);
+    const assessed = await readFacultyAttempt(tx, attemptId, facultyEvents.assessed);
+    if (assessed?.mistakes) await enqueueFacultyWake(tx, tick, facultyEvents.assessed, attemptId);
   };
 
   const advance = async ({ coordinatorRef }: { coordinatorRef: string }, signal: AbortSignal) =>

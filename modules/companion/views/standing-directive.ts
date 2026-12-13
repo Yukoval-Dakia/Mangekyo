@@ -20,7 +20,10 @@ export function directiveMatchesEvent(directive: StandingDirective, event: {
     return event.kind === 'exam_approaching' && !directive.lastFiredAt && days > 0 && days <= 3;
   }
   if (match.kind !== 'keywords') {
-    if (event.kind !== 'workbook.attempt') return false;
+    const allowed = match.kind === 'concept_mistake'
+      ? event.kind === 'workbook.attempt' || event.kind === 'on_attempt_assessed'
+      : event.kind === 'workbook.attempt';
+    if (!allowed) return false;
     const source = match.kind === 'concept_mistake' ? event.mistakes : event.summary;
     return Boolean(source && (!match.domain || source.toLowerCase().includes(match.domain.toLowerCase())));
   }

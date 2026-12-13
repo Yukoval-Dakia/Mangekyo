@@ -530,9 +530,9 @@ async function runWorkerLoop(signal: AbortSignal) {
       if (!work) return true;
       if (work.slotType !== facultyWakeSlot) return research.relayWake(client, queue, ref, id);
       const [kind, sourceId] = work.slotKey.split(':');
-      if (sourceId && (kind === facultyEvents.connector || kind === facultyEvents.attempt)) {
+      if (sourceId && (kind === facultyEvents.connector || kind === facultyEvents.attempt || kind === facultyEvents.assessed)) {
         const event = await studioHost(db).snapshot(async tx => {
-          if (kind === facultyEvents.attempt) return readFacultyAttempt(tx, factId(sourceId));
+          if (kind === facultyEvents.attempt || kind === facultyEvents.assessed) return readFacultyAttempt(tx, factId(sourceId), kind);
           const source = await readAvailable(() =>
             createAuthorizedFactReader(tx, 'background-research', () => true).fact(factId(sourceId), { mode: 'following' }),
           );

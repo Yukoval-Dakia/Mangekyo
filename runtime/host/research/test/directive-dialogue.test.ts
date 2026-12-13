@@ -202,8 +202,12 @@ it('MAN-245 题库正式评阅判错后（先授权后评阅 & 先评阅后授�
     const workbook = openWorkbook(db, activity, { assessment, onResearchFactsChanged: research.workbookChanged });
     const { send } = studioTestCommands(db, [activity, companion, content], 'man245-bank', 'storage');
     const mandateId = factId(stableId('man245-bank-mandate'));
+    const paperMandateId = factId(stableId('man245-bank-paper-mandate'));
     await send('companion.manageStandingDirective', 'mandate', {
       action: 'create', id: mandateId, text: '受力分析错题复核', match,
+    }, 'background-research');
+    await send('companion.manageStandingDirective', 'paper-mandate', {
+      action: 'create', id: paperMandateId, text: '交卷后整理受力分析', match: { kind: 'paper_returned', domain: '受力分析' },
     }, 'background-research');
     const qid = factId(stableId('man245-bank-q'));
     await send('content.saveQuestion', 'bank-q', {
@@ -234,7 +238,7 @@ it('MAN-245 题库正式评阅判错后（先授权后评阅 & 先评阅后授�
       return { wakes, grades };
     };
     const directives = await openStandingMandates(db, companion).read();
-    // 路径 1：提交时已带教研用途，评阅前 mistakes 为空；正式评阅生效时由 onCompleted 自动投递唤醒并命中错题嘱托。
+    // 路径 1：提交时已带教研用途，评阅前仅命中交卷嘱托；正式评阅生效时只投递 on_attempt_assessed，仅命中错题嘱托不重复触发交卷嘱托。
     const firstSub = await workbook.submit(bank.id, { requestId: 'man245-bank-a1', answers: { q1: '9' } });
     const a1 = factId(firstSub.attempts[0]!.id);
     const fullPurposes = ['storage', 'workbook-assessment', purpose];
@@ -243,26 +247,28 @@ it('MAN-245 题库正式评阅判错后（先授权后评阅 & 先评阅后授�
     const beforeGrade = await host.snapshot(tx => readFacultyAttempt(tx, a1));
     expect(beforeGrade).toMatchObject({ kind: 'workbook.attempt' });
     expect(beforeGrade?.mistakes).toBeUndefined();
+    expect(matchStandingDirectives(directives, beforeGrade!).map(r => r.directiveId)).toEqual([paperMandateId]);
     const batch1 = await drain();
     expect(batch1.grades).toHaveLength(1);
     await assessment.execute(batch1.grades[0]!);
     const afterGrade = await drain();
-    expect(afterGrade.wakes).toContain('workbook.attempt:' + a1);
-    const ev1 = await host.snapshot(tx => readFacultyAttempt(tx, a1));
+    expect(afterGrade.wakes).toContain('on_attempt_assessed:' + a1);
+    expect(afterGrade.wakes).not.toContain('workbook.attempt:' + a1);
+    const ev1 = await host.snapshot(tx => readFacultyAttempt(tx, a1, 'on_attempt_assessed'));
     expect(ev1?.mistakes).toContain('受力分析');
     expect(matchStandingDirectives(directives, ev1!).map(r => r.directiveId)).toEqual([mandateId]);
-    // 路径 2：先完成正式评阅再授权教研 -> 未授权时不唤醒；授权后跨版本读取已存评阅并命中错题嘱托。
+    // 路径 2：先完成正式评阅再授权教研 -> 未授权时不唤醒；授权后跨版本读取已存评阅并同时命中交卷与错题嘱托。
     const secondSub = await workbook.submit(bank.id, { requestId: 'man245-bank-a2', answers: { q1: '8' } });
     const a2 = factId(secondSub.attempts[0]!.id);
     const batch2 = await drain();
     expect(batch2.wakes).not.toContain('workbook.attempt:' + a2);
     expect(batch2.grades).toHaveLength(1);
     await assessment.execute(batch2.grades[0]!);
-    expect((await drain()).wakes).not.toContain('workbook.attempt:' + a2);
+    expect((await drain()).wakes).toEqual([]);
     await research.allow(bank.id, a2, { requestId: 'man245-bank-allow2', revision: 1, allowed: true });
     expect((await drain()).wakes).toContain('workbook.attempt:' + a2);
     const ev2 = await host.snapshot(tx => readFacultyAttempt(tx, a2));
     expect(ev2?.mistakes).toContain('受力分析');
-    expect(matchStandingDirectives(directives, ev2!).map(r => r.directiveId)).toEqual([mandateId]);
+    expect(matchStandingDirectives(directives, ev2!).map(r => r.directiveId).sort()).toEqual([mandateId, paperMandateId].sort());
   }, { postgres: false });
 });
