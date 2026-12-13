@@ -32,8 +32,9 @@ it.each(['start', 'prep'])('MAN-252 %s opens a single first lesson and offers a 
       const host = studioHost(db);
       const turn = await host.snapshot(tx => teachingRead(tx).fact(room.sessionId, { mode: 'following' }));
       expect(JSON.stringify(turn.value).includes('isDay1FirstLesson=true')).toBe(Boolean(room.isDay1FirstLesson));
+      const longId = 'first-lesson-explanation-block-0123456789abcd';
       const blocks = [
-        { id: 'a', kind: 'explanation', title: '直觉', markdown: '阻力趋于零时，速度保持不变。' },
+        { id: longId, kind: 'explanation', title: '直觉', markdown: '阻力趋于零时，速度保持不变。' },
         { id: 'b', kind: 'explanation', title: '边界', markdown: '改变速度需要合外力。' },
         { id: 'c', kind: 'question', title: '检验', snapshot: { kind: 'rubric', prompt: '冰面无摩擦时会怎样？' } },
         { id: 'd', kind: 'question', title: '加练', snapshot: { kind: 'rubric', prompt: '换成木板呢？' } },
@@ -66,7 +67,8 @@ it.each(['start', 'prep'])('MAN-252 %s opens a single first lesson and offers a 
       const supplied = custom.body.classroom ?? custom.body;
       expect(supplied.handout?.blocks).toHaveLength(4);
       expect(supplied.isDay1FirstLesson).toBeUndefined();
-      if (mode === 'start') expect(await deliver(room)).toEqual(['a', 'c']);
+      const longId = 'first-lesson-explanation-block-0123456789abcd';
+      if (mode === 'start') expect(await deliver(room)).toEqual([longId, 'c']);
       const op = mode === 'start' ? 'finish' : 'archive';
       const closed = await api('POST', [root, room.id, op].join('/'), { requestId: 'man252-close', expectedRev: room.rev });
       expect(closed.status, JSON.stringify(closed.body)).toBe(200);
@@ -75,7 +77,7 @@ it.each(['start', 'prep'])('MAN-252 %s opens a single first lesson and offers a 
       expect(second.status).toBe(202);
       expect(second.body.isDay1FirstLesson).toBeUndefined();
       expect(second.body.minutes).toBe(25);
-      expect(await deliver(second.body)).toEqual(['a', 'b', 'c', 'd']);
+      expect(await deliver(second.body)).toEqual([longId, 'b', 'c', 'd']);
       expect(await review()).toBeNull();
 
       vi.setSystemTime('2026-03-01T15:02:00Z');

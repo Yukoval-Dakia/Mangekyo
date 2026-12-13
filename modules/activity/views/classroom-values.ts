@@ -46,7 +46,10 @@ export function classroomFact(input: unknown): Classroom {
     const { id, title, status: stepStatus, turnId } = object(entry);
     const parsedStatus = parseEnum(stepStatus, ['pending', 'active', 'presented', 'skipped'] as const, () => new Error('课堂步骤状态无效。'));
     if ((parsedStatus === 'active' || parsedStatus === 'presented') && turnId === undefined) throw new Error('缺少课堂步骤回合。');
-    return { id: boundedText(id, 32), title: boundedText(title, 180), status: parsedStatus, ...(turnId === undefined ? {} : { turnId: idField(turnId) }) };
+    return {
+      id: boundedText(id, 64), title: boundedText(title, 180), status: parsedStatus,
+      ...(turnId === undefined ? {} : { turnId: idField(turnId) }),
+    };
   });
   const plans = raw.plans.map(entry => {
     const plan = object(entry);
