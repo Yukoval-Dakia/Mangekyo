@@ -47,13 +47,14 @@ it('offers discovery with only a handout editor and executes only the authorized
     if (round) replies.push(JSON.parse(body.messages.at(-1)!.content));
     if (round === 0) return [['call_discovered_tool', { tool, arguments: args }]];
     if (round === 1) return [['find_tools', { query: tool }]];
-    if (round === 2) return [['call_discovered_tool', { tool, arguments: args }]];
+    if (round === 2) return [['call_discovered_tool', { tool, arguments: { operations: [] } }]];
+    if (round === 3) return [['call_discovered_tool', { tool, arguments: args }]];
     return undefined;
   });
   await runCompanionAgent([{ role: 'user', content: '跳过下一块。' }], { ...deps, editHandoutBlocks });
-  expect(catalogs).toEqual(Array(4).fill(['call_discovered_tool', 'find_tools']));
+  expect(catalogs).toEqual(Array(5).fill(['call_discovered_tool', 'find_tools']));
   expect(replies).toMatchObject([
-    { code: 'tool_unavailable' }, { items: [{ name: tool }] }, { ok: true },
+    { code: 'tool_unavailable' }, { items: [{ name: tool }] }, { code: 'invalid_args' }, { ok: true },
   ]);
   expect(editHandoutBlocks).toHaveBeenCalledExactlyOnceWith(args);
 });
@@ -103,6 +104,31 @@ it('projects every learning tool while the frozen provider catalog keeps its pro
   await turn(host);
   expect(catalogs).toEqual(Array(4).fill(companionNames));
   expect(authorizeHandles.mock.calls).toEqual([[[17], 33]]);
+});
+
+it('rechecks the same archived source before reading it, calculating from it or inserting it into a page', async () => {
+  const authorizeHandles = vi.fn(async () => toolFailure('access_revoked', '已撤权。', { tool: 'read_context', args: {} }));
+  const execute = vi.fn<LearningTools['execute']>(async () => ({ ok: true, data: { text: '内容'.repeat(2000) } }));
+  const preparePython = vi.fn<LearningTools['preparePython']>();
+  const adapter = createLearningTurnAdapter({ ...binding(execute), authorizeHandles, preparePython }, model);
+  const call = (name: string, args: ToolArgs, step: number) => adapter.execute(name, args, step, Promise.resolve());
+  const archived = await call('open_learning', { refs: 'source' }, 1);
+  const { handle } = JSON.parse(archived!.content);
+  expect(typeof handle).toBe('string');
+
+  const cases: [string, ToolArgs][] = [
+    ['open_tool_result', { handle }],
+    ['run_calculation', { code: 'print(1)', inputs: [handle, handle] }],
+    ['save_page', { ref: 'page', insert_artifacts: [handle] }],
+  ];
+  for (const [index, [name, args]] of cases.entries()) {
+    const out = await call(name, args, index + 2);
+    expect(out?.isError).toBe(true);
+    expect(JSON.parse(out!.content)).toMatchObject({ ok: false, code: 'access_revoked' });
+  }
+  expect(authorizeHandles.mock.calls).toEqual([[[1], 2], [[1], 3], [[1], 4]]);
+  expect(preparePython).not.toHaveBeenCalled();
+  expect(execute).toHaveBeenCalledTimes(1);
 });
 
 it.each([
