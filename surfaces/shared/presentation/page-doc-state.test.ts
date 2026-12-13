@@ -91,3 +91,31 @@ describe('page-doc-state (scoped view-only brushing bus)', () => {
     expect(parseSymHref('#mk-sym-__proto__')).toBeNull();
   });
 });
+
+describe('MAN-256 正文符号白名单', () => {
+  it('accepts paired symbols and both value spellings alongside historical spans', () => {
+    const source = [
+      '<Sym id="F_n.1:a-b">支持力</Sym>', "<SymVal id = 'x' fallback='0 N'/>",
+      '<SymVal id="y" fallback="待定" ></SymVal>', '<span data-sym-value="z">旧值</span>',
+    ];
+    expect(source.map(hasSymDirective)).toEqual([true, true, true, true]);
+    expect(transformSymSpansToMarkdown(source.join(' '))).toBe(
+      '[支持力](#mk-sym-F_n.1:a-b) [0 N](#mk-sym-val-x) [待定](#mk-sym-val-y) [旧值](#mk-sym-val-z)',
+    );
+  });
+
+  it('leaves invalid names, attributes, ordinary comparisons and code unchanged', () => {
+    const tag = '<Sym id="ok">x</Sym><SymVal id="ok" fallback="1"/>';
+    for (const code of ['`' + tag + '`', '``a` ' + tag + '``', '```ts\n' + tag + '\n```', '~~~\n' + tag, '    ' + tag]) {
+      expect(transformSymSpansToMarkdown(code)).toBe(code);
+      expect(hasSymDirective(code)).toBe(false);
+    }
+    for (const key of ['__proto__', 'constructor', 'prototype', ' x', 'x'.repeat(65), 'a b', 'a=']) {
+      const bad = tag.replaceAll('ok', key);
+      expect(transformSymSpansToMarkdown(bad)).toBe(bad);
+      expect(hasSymDirective(bad)).toBe(false);
+    }
+    const prose = 'a < b，List<T>，<Sym id="x" onclick="bad()">x</Sym>';
+    expect(transformSymSpansToMarkdown(prose)).toBe(prose);
+  });
+});

@@ -129,6 +129,7 @@ function SymInline({
   readonly children?: ReactNode;
 }) {
   const { activeSym, values, setActiveSym } = usePageDocState(scopeId);
+  symKey ??= valKey;
   const active = Boolean(symKey && activeSym === symKey);
   const liveVal = valKey && Object.hasOwn(values, valKey) ? values[valKey] : undefined;
   const cls = [baseClass, symKey ? 'mk-sym' : '', valKey ? 'mk-sym-value' : '', active ? 'is-sym-active' : '']
@@ -136,6 +137,8 @@ function SymInline({
   const interactive = symKey ? {
     role: 'button' as const,
     tabIndex: 0,
+    onFocus: () => setActiveSym(symKey),
+    onBlur: () => { if (active) setActiveSym(null); },
     onPointerEnter: (e: PointerEvent<HTMLSpanElement>) => { if (e.pointerType !== 'touch') setActiveSym(symKey); },
     onPointerLeave: (e: PointerEvent<HTMLSpanElement>) => { if (e.pointerType !== 'touch' && active) setActiveSym(null); },
     onClick: () => setActiveSym(active ? null : symKey),

@@ -22,7 +22,7 @@ export const SYM_KEY_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 export const MK_SYM_PREFIX = '#mk-sym-';
 export const MK_SYM_VAL_PREFIX = '#mk-sym-val-';
 export const MK_SYM_BOTH_PREFIX = '#mk-sym-both-';
-const SYM_DETECT_RE = /\bdata-sym(?:-value)?=|\\htmlData\s*\{[^}]*sym(?:-value)?=|#mk-sym(?:-val|-both)?-/;
+const SYM_DETECT_RE = /<Sym(?:Val)?\s|\bdata-sym(?:-value)?=|\\sym\s*\{|\\htmlData\s*\{[^}]*sym(?:-value)?=|#mk-sym(?:-val|-both)?-/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SYM_VALUE_CHARS = 240;
 
@@ -39,38 +39,68 @@ export function sanitizeSymValue(raw: unknown): SymValue | undefined {
   return undefined;
 }
 
-export function hasSymDirective(text: string): boolean {
-  return Boolean(text && SYM_DETECT_RE.test(text));
-}
-
 const SPAN_OPEN_RE = /<span\b([^>]*)>([\s\S]*?)<\/span>/gi;
 const ATTR_SYM_RE = /\bdata-sym=(?:"([^"]+)"|'([^']+)')/i;
 const ATTR_VAL_RE = /\bdata-sym-value=(?:"([^"]+)"|'([^']+)')/i;
+const SYM = /<Sym\s+id\s*=\s*(["'])([\w.:-]{1,64})\1\s*>([^<>\n]*)<\/Sym\s*>/g;
+const VALUE = /<SymVal\s+id\s*=\s*(["'])([\w.:-]{1,64})\1\s+fallback\s*=\s*(?:"([^"<>\n]*)"|'([^'<>\n]*)')\s*(?:\/>|>\s*<\/SymVal\s*>)/g;
 
-/**
- * Safely lifts allowlisted `<span data-sym="...">` and `<span data-sym-value="...">`
- * into internal `#mk-sym-*` links before `react-markdown` runs with `skipHtml`.
- * Leaves fenced/inline code blocks and ordinary prose completely untouched.
- */
+// Keep multi-backtick spans, tilde fences and unfinished streaming examples opaque.
+function outsideCode(source: string, transform: (part: string) => string) {
+  const marker = /^[ \t]*(`{3,}|~{3,})[^\n]*|^ {4}[^\n]*|^\t[^\n]*|`+/gm;
+  let start = 0;
+  let result = '';
+  for (let match; (match = marker.exec(source));) {
+    const fence = match[1];
+    if (fence) {
+      const close = new RegExp('^[ \\t]*' + fence[0] + '{' + fence.length + ',}[ \\t]*\\r?$', 'gm');
+      close.lastIndex = marker.lastIndex;
+      marker.lastIndex = close.exec(source) ? close.lastIndex : source.length;
+    } else if (match[0].startsWith('`')) {
+      const end = new RegExp('(?<!`)' + match[0] + '(?!`)', 'g');
+      end.lastIndex = marker.lastIndex;
+      marker.lastIndex = end.exec(source) ? end.lastIndex : source.length;
+    }
+    result += transform(source.slice(start, match.index)) + source.slice(match.index, marker.lastIndex);
+    start = marker.lastIndex;
+  }
+  return result + transform(source.slice(start));
+}
+
+function inlineSymbols(part: string) {
+  const label = (text: string) => text.replace(/\\*[[\]]|\\+$/g, part => part.replace(/[\\[\]]/g, '\\$&'));
+  const annotated = part.replace(/\\sym\s*\{([^{}]*)\}\s*(?=\{)/g, (_, key) =>
+    sanitizeSymKey(key) === key ? '\\htmlData{sym=' + key + '}' : '',
+  );
+  return annotated.replace(SYM, (full, _, key, text) =>
+    sanitizeSymKey(key) ? `[${label(text)}](${MK_SYM_PREFIX}${key})` : full,
+  ).replace(VALUE, (full, _, key, a, b) =>
+    sanitizeSymKey(key) ? `[${label(a ?? b)}](${MK_SYM_VAL_PREFIX}${key})` : full,
+  ).replace(SPAN_OPEN_RE, (full, attrs: string, inner: string) => {
+    const symMatch = ATTR_SYM_RE.exec(attrs);
+    const valMatch = ATTR_VAL_RE.exec(attrs);
+    const symKey = sanitizeSymKey(symMatch?.[1] ?? symMatch?.[2]);
+    const valKey = sanitizeSymKey(valMatch?.[1] ?? valMatch?.[2]);
+    if (!symKey && !valKey) return full;
+    const safeInner = inner.replace(/[\[\]]/g, '\\$&');
+    if (symKey && valKey) return `[${safeInner}](${MK_SYM_BOTH_PREFIX}${symKey}~${valKey})`;
+    if (valKey) return `[${safeInner}](${MK_SYM_VAL_PREFIX}${valKey})`;
+    return `[${safeInner}](${MK_SYM_PREFIX}${symKey})`;
+  });
+}
+
+export function hasSymDirective(text: string): boolean {
+  if (!text || !SYM_DETECT_RE.test(text)) return false;
+  let found = false;
+  outsideCode(text, part => {
+    if (/\\htmlData\s*\{[^}]*sym(?:-value)?=|#mk-sym-/.test(part) || inlineSymbols(part) !== part) found = true;
+    return part;
+  });
+  return found;
+}
+
 export function transformSymSpansToMarkdown(source: string): string {
-  if (!source || !source.includes('data-sym')) return source;
-  return source
-    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
-    .map((part, idx) => {
-      if (idx % 2 === 1 || !part.includes('data-sym')) return part;
-      return part.replace(SPAN_OPEN_RE, (full, attrs: string, inner: string) => {
-        const symMatch = ATTR_SYM_RE.exec(attrs);
-        const valMatch = ATTR_VAL_RE.exec(attrs);
-        const symKey = sanitizeSymKey(symMatch?.[1] ?? symMatch?.[2]);
-        const valKey = sanitizeSymKey(valMatch?.[1] ?? valMatch?.[2]);
-        if (!symKey && !valKey) return full;
-        const safeInner = inner.replace(/\[/g, '\\[').replace(/\]/g, '\\]');
-        if (symKey && valKey) return `[${safeInner}](${MK_SYM_BOTH_PREFIX}${symKey}~${valKey})`;
-        if (valKey) return `[${safeInner}](${MK_SYM_VAL_PREFIX}${valKey})`;
-        return `[${safeInner}](${MK_SYM_PREFIX}${symKey})`;
-      });
-    })
-    .join('');
+  return SYM_DETECT_RE.test(source) ? outsideCode(source, inlineSymbols) : source;
 }
 
 export function parseSymHref(href: string): { readonly symKey?: string; readonly valKey?: string } | null {
