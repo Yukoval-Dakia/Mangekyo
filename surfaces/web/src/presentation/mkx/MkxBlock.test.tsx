@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MICRO_CANVAS_KIT_CSS } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import { clickElement, mountComponent, pressKey, setInputValue, type MountedHarness } from '../../__tests__/dom-harness.ts';
 import MathText from '../../math-text.tsx';
 import { createPageDocStateStore, PageDocStateProvider } from '../page-doc-state.ts';
@@ -306,5 +307,20 @@ describe('MAN-256 原生 mkx', () => {
     expect(contents()).toContain('左右');
     expect(find('.mkx-Split').dataset.ratio).toBe('3:2');
     expect(styles).toMatch(/@media \(max-width: 560px\)[^{]*\{[^}]*\.mkx-Split[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+  });
+
+  it('MAN-277 preserves stylesheet-inherited group stroke and fill in MICRO_CANVAS_KIT_CSS', async () => {
+    mounted = await mountComponent(<style id="kit-css">{MICRO_CANVAS_KIT_CSS}</style>);
+    const rules = Array.from((find('#kit-css') as HTMLStyleElement).sheet?.cssRules ?? [])
+      .filter((r): r is CSSStyleRule => 'selectorText' in r);
+    const paintRules = rules
+      .filter(r => r.style.getPropertyValue('fill') || r.style.getPropertyValue('stroke'))
+      .map(r => [r.selectorText, r.style.getPropertyValue('fill'), r.style.getPropertyValue('stroke')]);
+    expect(paintRules).toEqual([
+      [':where(svg:not([fill]))', 'currentColor', ''],
+      [':where(svg svg:not([fill]))', 'inherit', ''],
+      [':where(svg text:not([fill]), svg tspan:not([fill]))', 'inherit', ''],
+      [':where(svg mask:not([fill]))', 'initial', ''],
+    ]);
   });
 });
