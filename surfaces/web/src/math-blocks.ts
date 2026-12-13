@@ -331,9 +331,11 @@ const protectedSpan = [
   /^(?: {4}|\t).*/.source,
 ].join('|');
 
+export const textbookRecordPath = /(?<![\w/])\/materials\/records\/[0-9A-HJKMNP-TV-Z]{26}(?![\w/])/g;
+
 export function normalizeMathDelimiters(text: string, textbook = false) {
   const { parts } = splitByFences(text);
-  const prose = (part: string) => textbook ? wrapBareMath(part) : part;
+  const prose = (part: string) => textbook ? wrapBareMath(part).replace(textbookRecordPath, '[查看关联材料]($&)') : part;
   return parts.map((part, i) => {
     if (i % 2) return part;
     let out = '', start = 0;

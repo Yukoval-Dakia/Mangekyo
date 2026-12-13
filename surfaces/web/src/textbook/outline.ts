@@ -1,4 +1,5 @@
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
+import { textbookRecordPath } from '../math-blocks.ts';
 import type { Block, Body } from './contract.ts';
 
 export const REF_ROLES = { work: '我的旧作', question: '关联题目', citation: '资料来源' } as const;
@@ -10,7 +11,8 @@ const STRIP_PIN_RE = /\[pin:[^\]]+\]\s*/gu;
 const STRIP_CALLOUT_RE = /^\[!(?:intuition|example|pitfall|check|step)\]\s*/i;
 
 export function stripSymMarkup(source: string): string {
-  const text = stripMkxToFallback(source).replace(/<\/?span\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi, '');
+  const text = stripMkxToFallback(source).replace(textbookRecordPath, '关联材料')
+    .replace(/<\/?span\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi, '');
   if (!text.includes('\\htmlData')) return text;
   // Only discard braces belonging to a wrapper. Preserve ordinary TeX groups and escaped delimiters.
   const wrappers: boolean[] = [];

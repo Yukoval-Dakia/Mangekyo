@@ -69,7 +69,7 @@ export function ExamMinefieldPanel({ page, pinned = false }: { readonly page: Pa
                   onClick={() => setRevealed(p => new Set([...p, item.id]))}>翻看要点</button></>
               ) : (
                 <>
-                  <span className="tb-minefield-text"><MathText text={item.text} /></span>
+                  <span className="tb-minefield-text"><MathText textbook text={item.text} /></span>
                   {cloze && <em>（仅自检回想，不影响掌握记录）</em>}
                 </>
               )}
@@ -83,7 +83,7 @@ export function ExamMinefieldPanel({ page, pinned = false }: { readonly page: Pa
         {!pitfalls.length && !loading ? <p>当前章节暂无个人易错点或思维图钉。</p> : (
           <ul>{pitfalls.map(p => (
             <li key={p.id}>
-              <strong>{p.cue}</strong>：<span className="tb-minefield-text"><MathText text={p.text} /></span>
+              <strong>{p.cue}</strong>：<span className="tb-minefield-text"><MathText textbook text={p.text} /></span>
               {p.meta && <em className="tb-crystal-meta">（{p.meta}）</em>}
             </li>
           ))}</ul>

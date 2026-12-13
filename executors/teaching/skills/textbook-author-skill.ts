@@ -110,6 +110,9 @@ function editorialError(...values: (string | undefined)[]) {
   for (const value of values) {
     if (!value) continue;
     const visible = stripInline(value);
+    if (/\/materials\/records\/|\/api\/|\b[0-9A-HJKMNP-TV-Z]{26}\b/.test(visible)) {
+      return '含内部路径或 ULID，请改用概念名或材料标题，来源 ID 仅写入结构化引用字段。';
+    }
     const label = visible.match(/画布\s*[一二12](?=$|[\s\p{P}]|中|展示|显示|上展示)|(?<![父字])母思想/u)?.[0]
       ?? productionLabels.find(term => visible.includes(term));
     if (label) return `含禁用元话术「${label}」，请改写为具体学科问题或条件，去掉界面名称和操作口令。`;
@@ -120,6 +123,12 @@ function editorialError(...values: (string | undefined)[]) {
 function diagramTextError(nodes: readonly MkxNode[]): string | undefined {
   for (const node of nodes) {
     if (node.kind === 'expr') continue;
+    if (node.kind === 'element' && node.tag === 'Slider') {
+      const label = node.attrs.label ?? node.attrs.title;
+      if (typeof label !== 'string' || !/\p{Script=Han}/u.test(label)) {
+        return `<Slider bind="${node.attrs.bind ?? ''}"> 请补全中文 label，写明所调的量，有单位时用 unit 标明。`;
+      }
+    }
     const error = node.kind === 'text' ? editorialError(node.text)
       : editorialError(...Object.values(node.attrs).filter(value => typeof value === 'string')) ?? diagramTextError(node.children);
     if (error) return error;
@@ -352,7 +361,9 @@ export const TextbookAssistSkill: StructuredSkillSpec<TextbookAssistInput, Textb
       throw new AuthoringError('model_failed', `互动实验没能通过安全或格式检查：${error}`);
     }
     const heading = cleanText(raw.heading, 120);
-    const issue = editorialError(heading, cleanText(raw.body), cleanText(raw.question), cleanText(raw.explanation));
+    const options = sanitizeOptions(raw.options);
+    const issue = editorialError(heading, cleanText(raw.body), cleanText(raw.question), cleanText(raw.explanation),
+      ...options.map(option => option.text));
     if (issue) throw new AuthoringError('model_failed', issue);
     if (action === 'analogy') {
       const lines = typeof raw.body === 'string' ? raw.body.split(/\r?\n/).map(l => cleanText(l, 1_500)).filter(Boolean) : [];
@@ -360,7 +371,6 @@ export const TextbookAssistSkill: StructuredSkillSpec<TextbookAssistInput, Textb
       return { kind: 'text', text: quoteCallout('intuition', `直觉换例 · ${heading}`, lines) };
     }
     const question = cleanText(raw.question, 1_000);
-    const options = sanitizeOptions(raw.options);
     const explanation = cleanText(raw.explanation, 1_000);
     if (!heading || !question || options.length < 2 || !options.some(o => o.correct))
       throw new AuthoringError('model_failed', '随读微检验缺少题干或有效选项。');

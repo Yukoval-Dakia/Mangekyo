@@ -60,6 +60,36 @@ it('uses the same native diagram guide for chapter and assist', () => {
   }
 });
 
+it('MAN-318 prompts for a mechanism diagram, restrained annotations and readable references', () => {
+  const full = TextbookAuthorSkill.buildPrompt(input)[0]!.content;
+  for (const phrase of ['核心机制节至少安排 1 处 <Stage> + <SymbolRole>', ':mark[', ':note[', '必填中文 label',
+    '禁止输出原始内部路径', '/materials/records/<ULID>', '/api/...', '26 位 ULID']) {
+    expect(full).toContain(phrase);
+  }
+});
+
+it('MAN-318 checks the displayed slider label and accepts a readable legacy title', () => {
+  const diagram = (attr: string) => ({ mkx: { source: `<Stack><Slider bind="r" ${attr}/></Stack>`, fallback } });
+  for (const attr of ['label=" "', 'label="r"', 'title="radius_2"', 'label="r" title="半径"']) {
+    expect(() => parse(diagram(attr))).toThrow('补全中文 label');
+    expect(sanitize(diagram(attr))).toEqual([overview]);
+  }
+  expect(parse(diagram('title="半径"'))?.mkx).toBeDefined();
+});
+
+it('MAN-318 keeps record ids in structured references only', () => {
+  const id = 'E2121E3B16792DA5FD5CCD30BF';
+  const path = `/materials/records/${id}`;
+  for (const content of [{ body: path }, { bullets: [`概念页：${path}`] }, { steps: ['/api/materials'] }, { body: id }]) {
+    const section = { ...overview, ...content };
+    expect(() => parse(section)).toThrow('含内部路径或 ULID');
+    expect(sanitize(section)).toEqual([overview]);
+  }
+  const draft = chapter({ ...overview, sourceIds: [id] });
+  const context = { topic, concept: { id, title: topic } };
+  expect(TextbookAuthorSkill.parse(draft, '', { ...input, context }).sections[1]?.sourceIds).toEqual([id]);
+});
+
 it('MAN-308 gives authors and researchers the current publication and layout guidance', () => {
   const research = facultyRepresentationResearchSkill.buildPrompt({ topic, mode: 'full' })[0]!.content;
   const full = TextbookAuthorSkill.buildPrompt(input)[0]!.content;
@@ -201,6 +231,7 @@ it('preserves the substantive section if a broken lab has no safe fallback, with
 
 it.each([
   ['<Bad/>', 'Unsupported mkx element: <Bad>'],
+  ['<Stack><Slider bind="r"/></Stack>', '<Slider bind="r"> 请补全中文 label'],
   ['<Circle radius="3"/>', 'Invalid mkx attribute: <Circle radius>'],
 ] as const)('MAN-305 sends %s diagnostics to one repair round in both skills', async (source, reason) => {
   for (const full of [true, false]) {

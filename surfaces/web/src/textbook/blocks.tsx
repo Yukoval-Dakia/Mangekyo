@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
 import type { TextbookLinkedConcept } from '../api';
 import MathTextView from '../math-text.tsx';
 import { stripInline, stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
@@ -11,7 +11,7 @@ import { openDeskLens } from '../shell/desk-lens-events';
 import { Disclosure } from '../ui/Disclosure';
 import { showUndoToast } from '../ui/UndoToast.tsx';
 import { link, type Block, type Body, type Edit, type Page, type QuickEdit } from './contract.ts';
-import { ElasticBlockChrome, type ElasticBlockView } from './ElasticTextbookWidgets.tsx';
+import { ElasticBlockChrome, TextbookZoomContext, type ElasticBlockView } from './ElasticTextbookWidgets.tsx';
 import { blockTitle, outline, REF_ROLES, relatedLabel } from './outline.ts';
 import { SteadyBookmark, useSteadyBookmarks } from './SteadyBookmark.tsx';
 import { BlockPulseMarks } from './TextbookPulse';
@@ -208,7 +208,8 @@ function PedagogicalCalloutView({ callout }: { readonly callout: PedagogicalCall
 }
 
 function MathText({ text }: { text: string }) {
-  return <MathTextView textbook text={text} />;
+  const titles = useContext(TextbookZoomContext)?.conceptTitles;
+  return <MathTextView textbook text={text} recordTitles={titles} />;
 }
 
 function renderTextWithCalcImages(text: string) {
