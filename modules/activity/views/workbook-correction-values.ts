@@ -1,4 +1,5 @@
 import { factId, type FactId } from '@mangekyo/kernel';
+import { stepRepairEvidenceTrack, submittedSteps } from './derivation-ecf.ts';
 import { helpRef } from './help-exposure-values.ts';
 import { retentionDeadline } from './retention-posttest.ts';
 import { isTick, ITEM_ID_PATTERN, parseEnum, textValue } from './validation.ts';
@@ -32,8 +33,12 @@ export function workbookCorrectionTarget(input: unknown) {
   if (typeof paperId !== 'string' || typeof itemId !== 'string' || !ITEM_ID_PATTERN.test(itemId)) throw new Error('订正需要原卷、作答和题位。');
   const correctedAnswer = optionalCorrectedAnswer(row.correctedAnswer ?? row.answer);
   const note = optionalCorrectionNote(row.note);
+  const index = row.repairedStepIndex;
+  if (index !== undefined && (typeof index !== 'number' || !Number.isSafeInteger(index) ||
+    index < 0 || index >= submittedSteps(correctedAnswer).length)) throw new Error('修补步骤越界。');
   return {
     paperId: factId(paperId), attempt: helpRef(attempt), itemId,
+    ...(index === undefined ? {} : { repairedStepIndex: index, evidenceTrack: stepRepairEvidenceTrack }),
     ...(correctedAnswer !== undefined ? { correctedAnswer } : {}), ...(note !== undefined ? { note } : {}),
   };
 }

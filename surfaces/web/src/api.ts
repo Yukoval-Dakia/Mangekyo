@@ -301,6 +301,18 @@ export const apiPost = <T>(path: string, body: object, options: Omit<ApiRequestO
   apiJson<T>(path, { ...options, method: 'POST', body });
 export const api = apiJson;
 
+export type StepRepairRequest = {
+  requestId: string; attemptRev: number; itemId: string; repairedStepIndex: number; revisedStepText: string;
+};
+export type StepRepairReceipt = {
+  parentSubmissionId: string; parentSubmissionRev: number; correctionId: string; correctionVerdict: string;
+  evidenceTrack: 'assisted_weak'; assistedAfterFeedback: true; independentStrongEvidence: false;
+  repairedStepIndex: number; revisionText: string; firstDivergenceStep?: number; minimalQuestion?: string;
+  stepVerdicts: readonly import('./workbook-v2/types.ts').StepVerdictWire[];
+};
+export const repairStep = (paperId: string, attemptId: string, body: StepRepairRequest) =>
+  apiPost<StepRepairReceipt>(`/papers/${encodeURIComponent(paperId)}/attempts/${encodeURIComponent(attemptId)}/step-repairs`, body);
+
 export function requestId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   const parts = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
