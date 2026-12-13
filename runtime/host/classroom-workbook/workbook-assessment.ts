@@ -145,6 +145,7 @@ export type WorkbookAssessmentHost = {
   readonly readVerifiedEvidence?: ReadVerifiedAssessmentPublicationEvidence;
   readonly resolveAssessmentRoute?: (routeId: string) => Promise<WorkbookAssessmentRoute | null>;
   readonly runCodeSandbox?: CodeSandboxRunner;
+  readonly onCompleted?: (tx: k.DbTransaction, tick: k.Tick, submissionId: k.FactId) => Promise<void>;
 };
 const propagation = k.createPropagationHooks([]);
 const maxOutputTokens = 512;
@@ -212,7 +213,18 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
       }));
       const sealed = await sealCandidate(checkedDb, ref, activePolicy, gathered);
       if (sealed.kind !== 'sealed') return;
-      const submit = (value: unknown) => submitCandidate(checkedDb, ref, activePolicy, sealed.id, value, propagation);
+      const submit = (value: { readonly kind: 'value' | 'failed'; readonly [key: string]: unknown }) =>
+        submitCandidate(
+          checkedDb, ref, activePolicy, sealed.id, value,
+          value.kind === 'value' && safeHost.onCompleted
+            ? {
+                async onSlotChanged(tx, tick, change) {
+                  await propagation.onSlotChanged(tx, tick, change);
+                  if (change.kind === 'effective') await safeHost.onCompleted!(tx, tick, k.factId(scope.submissionRef.id));
+                },
+              }
+            : propagation,
+        );
       if (terminalFailure) return void (await submit({ kind: 'failed', reason: assessmentExecutionFailed }));
       const { release, submission, questions, questionAttachments, consent, independent } =
         sealed.plan.data as wb.FrozenWorkbookAssessmentInputs;

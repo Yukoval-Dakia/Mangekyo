@@ -198,6 +198,7 @@ const codeSandbox: WorkbookAssessmentHost['runCodeSandbox'] =
   resolveCodeSandboxRunner()?.run as WorkbookAssessmentHost['runCodeSandbox'];
 const workbookAssessment = openWorkbookAssessment(db, {
   ...createDefaultWorkbookAssessmentHost(), ...(codeSandbox ? { runCodeSandbox: codeSandbox } : {}), ...(assessmentHost ?? {}),
+  onCompleted: research.assessmentCompleted,
 });
 const retentionComparison = openRetentionComparison(db, pythonHost);
 const configuredRetentionMethod = process.env.MANGEKYO_RETENTION_METHOD || defaultRetentionMethod;

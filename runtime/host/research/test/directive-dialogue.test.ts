@@ -1,20 +1,28 @@
 import { expect, it, vi } from 'vitest';
-import { acknowledgeStartedWork, factId, listLiveFactRows, newUlid, readWork, relayPending } from '@mangekyo/kernel/host-api';
+import {
+  acknowledgeStartedWork, factId, finishWork, listLiveFactRows, newUlid, readWork, relayPending,
+  type Revision, type WorkRef,
+} from '@mangekyo/kernel/host-api';
 import { defaultStored, flatten } from '@mangekyo/executor-llm-transport/settings';
 import * as authoring from '@mangekyo/teaching/authoring-shared';
 import { responseFrame, toolCall } from '../../../../executors/teaching/test/chat.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
+import { openWorkbookAssessment, workbookAssessmentSlot } from '../../classroom-workbook/workbook-assessment.ts';
 import { createHostCoreHttp } from '../../companion/http.ts';
 import { getSession, openStudio } from '../../companion/sessions.ts';
 import { prepareSessionEvents } from '../../companion/stream.ts';
 import { teach } from '../../companion/teach.ts';
+import { readVerificationContext, readyVerification, seedVerification } from '../../companion/test/fixtures/question-verification.ts';
 import { mockProviderSettings, openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { closeServer, freePort, listenLoopback, startMockServer, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { loadStudioTestModules } from '../../companion/test/modules.ts';
+import { mutateFactAccess, questionAssessmentContract, simpleQuestionAsset } from '../../companion/test/fixtures/studio-pg.ts';
+import { loadStudioTestModules, studioFactEpoch, studioTestCommands } from '../../companion/test/modules.ts';
 import { openCarePause } from '../../core/care-pause.ts';
-import { learningToolsMethod, studioHost, studioLearner } from '../../core/identity.ts';
-import { openFacultyOrchestrator, openStandingMandates, standingDirectiveType } from '../faculty-orchestrator.ts';
+import { learningToolsMethod, stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import {
+  matchStandingDirectives, openFacultyOrchestrator, openStandingMandates, standingDirectiveType,
+} from '../faculty-orchestrator.ts';
 import { facultyWakeSlot, openResearch, readFacultyAttempt } from '../research.ts';
 import { createResearchRoutePack, type ResearchRouteDeps } from '../routes.ts';
 
@@ -181,4 +189,80 @@ it('MAN-245 起草零授权 → 本人 HTTP 确认 → 已授权错题唤醒 →
     await research.allow(paper.id, attempt, { requestId: 'man245-revoke', revision: 2, allowed: false });
     expect(await event()).toBeUndefined();
   }, { postgres: Boolean(testDatabaseUrl) });
+});
+
+it('MAN-245 题库正式评阅判错后（先授权后评阅 & 先评阅后授权）均能匹配错题嘱托并唤醒教研', { timeout: 30_000 }, async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const [activity, companion, content] = await loadStudioTestModules('activity', 'companion', 'content');
+    const host = studioHost(db);
+    const care = openCarePause(db, companion);
+    const research = openResearch(db, activity, companion, undefined, undefined, care);
+    await research.reconcile();
+    const assessment = openWorkbookAssessment(db, { onCompleted: research.assessmentCompleted });
+    const workbook = openWorkbook(db, activity, { assessment, onResearchFactsChanged: research.workbookChanged });
+    const { send } = studioTestCommands(db, [activity, companion, content], 'man245-bank', 'storage');
+    const mandateId = factId(stableId('man245-bank-mandate'));
+    await send('companion.manageStandingDirective', 'mandate', {
+      action: 'create', id: mandateId, text: '受力分析错题复核', match,
+    }, 'background-research');
+    const qid = factId(stableId('man245-bank-q'));
+    await send('content.saveQuestion', 'bank-q', {
+      id: qid, purpose: 'teaching',
+      asset: { ...simpleQuestionAsset('受力分析', '受力分析：斜面物块加速度？'), ...questionAssessmentContract('5') },
+    }, 'teaching');
+    const { tick, recheck } = await readVerificationContext(db, studioLearner, qid);
+    const ref = { id: qid, rev: 1 as Revision, accessEpoch: await studioFactEpoch(db)(qid), recheck };
+    await seedVerification(db, studioLearner, ref, tick, 'content/question-verification', readyVerification(ref, '5'), true);
+    const bank = await host.lockedTx(tx => workbook.issueBank(tx, {
+      requestId: 'man245-bank-paper',
+      draft: { title: '力学题库卷', questions: [{ sourceQuestionRef: { id: qid, rev: 1 as Revision } }] },
+    }));
+    const drain = async () => {
+      const wakes: string[] = [];
+      const grades: WorkRef[] = [];
+      await relayPending(db, async (workRef, intent) => {
+        const work = await readWork(db, workRef);
+        if (work?.slotType === facultyWakeSlot) {
+          wakes.push(work.slotKey);
+          await acknowledgeStartedWork(db, intent);
+          await finishWork(db, workRef);
+        } else if (work?.slotType === workbookAssessmentSlot) {
+          const started = await acknowledgeStartedWork(db, intent);
+          if (started) grades.push(started);
+        }
+      });
+      return { wakes, grades };
+    };
+    const directives = await openStandingMandates(db, companion).read();
+    // 路径 1：提交时已带教研用途，评阅前 mistakes 为空；正式评阅生效时由 onCompleted 自动投递唤醒并命中错题嘱托。
+    const firstSub = await workbook.submit(bank.id, { requestId: 'man245-bank-a1', answers: { q1: '9' } });
+    const a1 = factId(firstSub.attempts[0]!.id);
+    const fullPurposes = ['storage', 'workbook-assessment', purpose];
+    await mutateFactAccess(db, a1, { purpose: fullPurposes });
+    await db.query('UPDATE fact_revs SET purpose=$1 WHERE learner_id=$2 AND fact_id=$3', [fullPurposes, studioLearner, a1]);
+    const beforeGrade = await host.snapshot(tx => readFacultyAttempt(tx, a1));
+    expect(beforeGrade).toMatchObject({ kind: 'workbook.attempt' });
+    expect(beforeGrade?.mistakes).toBeUndefined();
+    const batch1 = await drain();
+    expect(batch1.grades).toHaveLength(1);
+    await assessment.execute(batch1.grades[0]!);
+    const afterGrade = await drain();
+    expect(afterGrade.wakes).toContain('workbook.attempt:' + a1);
+    const ev1 = await host.snapshot(tx => readFacultyAttempt(tx, a1));
+    expect(ev1?.mistakes).toContain('受力分析');
+    expect(matchStandingDirectives(directives, ev1!).map(r => r.directiveId)).toEqual([mandateId]);
+    // 路径 2：先完成正式评阅再授权教研 -> 未授权时不唤醒；授权后跨版本读取已存评阅并命中错题嘱托。
+    const secondSub = await workbook.submit(bank.id, { requestId: 'man245-bank-a2', answers: { q1: '8' } });
+    const a2 = factId(secondSub.attempts[0]!.id);
+    const batch2 = await drain();
+    expect(batch2.wakes).not.toContain('workbook.attempt:' + a2);
+    expect(batch2.grades).toHaveLength(1);
+    await assessment.execute(batch2.grades[0]!);
+    expect((await drain()).wakes).not.toContain('workbook.attempt:' + a2);
+    await research.allow(bank.id, a2, { requestId: 'man245-bank-allow2', revision: 1, allowed: true });
+    expect((await drain()).wakes).toContain('workbook.attempt:' + a2);
+    const ev2 = await host.snapshot(tx => readFacultyAttempt(tx, a2));
+    expect(ev2?.mistakes).toContain('受力分析');
+    expect(matchStandingDirectives(directives, ev2!).map(r => r.directiveId)).toEqual([mandateId]);
+  }, { postgres: false });
 });

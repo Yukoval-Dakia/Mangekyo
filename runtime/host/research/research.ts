@@ -13,6 +13,7 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth, workbookLinkCandidates } from '@mangekyo/module-activity/views/evidence-read';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { workbookBankPaperId } from '@mangekyo/module-activity/views/workbook-operations';
 import {
   sameWorkbookJson, setWorkbookResearchUse, workbookAttempt, workbookAttemptType,
@@ -42,6 +43,7 @@ import task from '@mangekyo/module-plan/facts/organizer-task';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, RequestError, resolveAuthorizedProvider, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, teachingRead } from '../core/identity.ts';
+import { readSavedWorkbookAssessment, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { readMissedPosttest } from '../knowledge/learner-radar.ts';
 import { eligibleExtraction } from '../knowledge/understanding-read.ts';
 import { scanForegroundActive } from './research-maintenance.ts';
@@ -76,8 +78,25 @@ export async function enqueueFacultyWake(
 export async function readFacultyAttempt(tx: ReadTransaction, id: FactId) {
   const fact = await whenAvailable(() => researchReader(tx).fact(id, { mode: 'following' }));
   if (fact?.type !== workbookAttemptType || !allowsResearch(fact)) return;
-  const { paper, feedback } = workbookAttempt(fact.value);
-  const wrong = new Set(feedback.filter(item => item.result === 'incorrect').map(item => item.questionId));
+  const attempt = workbookAttempt(fact.value);
+  const { paper } = attempt;
+  let formalResult;
+  if (paper.assessmentRelease && paper.questions.some(q => q.kind === 'bank')) {
+    const direct = await readWorkbookAssessment(tx, paper.assessmentRelease, fact.ref).catch(() => undefined);
+    if (direct && 'result' in direct && direct.result) {
+      formalResult = direct.result;
+    } else {
+      const paperFact = await whenAvailable(() =>
+        createCommandReadContext(tx, storagePurpose).fact(paper.assessmentRelease!.releaseRef.id, { mode: 'following' }),
+      );
+      const saved = paperFact
+        ? await readSavedWorkbookAssessment(tx, paper.assessmentRelease.releaseRef, fact, paperFact).catch(() => undefined)
+        : undefined;
+      formalResult = saved?.result;
+    }
+  }
+  const feedback = formalResult ? workbookAttemptView(fact.ref.id, attempt, [], formalResult).feedback : attempt.feedback;
+  const wrong = new Set(feedback.filter(item => item.result === 'incorrect' || item.result === 'partial').map(item => item.questionId));
   const mistakes = paper.questions.filter(q => wrong.has(q.id)).map(q => q.prompt);
   return {
     kind: facultyEvents.attempt, summary: [paper.title, ...paper.questions.map(q => q.prompt)].join(' '),
@@ -224,6 +243,11 @@ export function openResearch(
       await enqueueWork(tx, tick, wake);
   };
 
+  const assessmentCompleted = async (tx: DbTransaction, tick: Tick, attemptId: FactId) => {
+    if (!(await settings(tx))?.enabled || (await held(tx))) return;
+    if (await readFacultyAttempt(tx, attemptId)) await enqueueFacultyWake(tx, tick, facultyEvents.attempt, attemptId);
+  };
+
   const advance = async ({ coordinatorRef }: { coordinatorRef: string }, signal: AbortSignal) =>
     withActivityProgressPulse(
       () =>
@@ -275,7 +299,7 @@ export function openResearch(
     );
 
   return {
-    read, permission, retentionReview, workbookChanged, activityChanged, turnCompleted, advance,
+    read, permission, retentionReview, workbookChanged, activityChanged, turnCompleted, assessmentCompleted, advance,
     async configure(input: Record<string, unknown>) {
       const { requestId, revision, value: enabled } = researchSettingInput(input, 0, 'enabled');
       const choices: Record<string, string | number | boolean> = revision === 0 ? initialResearchSettings() : {};
