@@ -285,6 +285,7 @@ describe('MAN-62 bidirectional Living Textbook <-> Knowledge Graph Concept linki
     await withLearnerDatabase(studioLearner, async db => {
       const content = await studioModule('content');
       const hooks = createStudioCommandHooks();
+      const mkx = { source: '<Formula expr="x=2x+1"/>', fallback: '该递推的不动点是负一。' };
       const textbook = openTextbook(db, content, hooks, undefined, undefined, {
         loadProvider: async () => ({
           ...mockProviderSettings({ id: 'mock', baseUrl: 'http://127.0.0.1:3425/v1', model: 'mock-author', reasoningEffort: 'low', apiKey: '' }),
@@ -297,7 +298,10 @@ describe('MAN-62 bidirectional Living Textbook <-> Knowledge Graph Concept linki
             summary: '多概念联结生成测试摘要。',
             tags: [],
             sourceIds: [],
-            sections: [{ heading: '核心方法', kind: 'explanation', body: '将不动点法与特征根法统一到递推通项体系中。' }],
+            sections: [
+              { heading: '核心方法', kind: 'explanation', body: '将不动点法与特征根法统一到递推通项体系中。' },
+              { heading: '不动点', kind: 'interactive', body: '', mkx },
+            ],
           },
           usage: { model: 'mock-author', reportedModel: 'mock-author', durationMs: 4 },
         }),
@@ -336,6 +340,7 @@ describe('MAN-62 bidirectional Living Textbook <-> Knowledge Graph Concept linki
       const page = await textbook.get({ learner: studioLearner, id: generated.id });
       expect(page.kind).toBe('textbook');
       if (page.kind === 'textbook') {
+        expect(page.blocks).toContainEqual({ id: 'section-2-lab', parentId: null, body: { kind: 'mkx', ...mkx } });
         expect(page.linkedConcepts.map(c => c.id).sort()).toEqual([c1.id, c2.id].sort());
       }
     }, { postgres: false });

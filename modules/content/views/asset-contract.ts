@@ -1,5 +1,5 @@
 import {
-  isJson, isSpoilerBlockId, isSpoilerText, learnerId, parseFactRevisionBasis,
+  isJson, isSpoilerMarkup, learnerId, parseFactRevisionBasis,
   type Asset as KernelAsset, type FactId, type FactRef, type FactRevisionBasis,
   type FactSnapshot, type JsonObject, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
@@ -283,17 +283,9 @@ function objectData(input: unknown): JsonObject {
   return value;
 }
 
-function containsAssessment(source: string) {
-  if (isSpoilerText(source.replace(/<[^>]*>/g, '\n')) || /(?:答案|解析|评分标准|评分要点)\s*[：:]/u.test(source)) return true;
-  for (const match of source.matchAll(/\b([a-zA-Z_][\w-]*)["']?\s*[:=]/g)) {
-    if (isSpoilerBlockId(match[1])) return true;
-  }
-  return false;
-}
-
 function diagramLabel(input: unknown, limit: number) {
   const label = mkxSummary(text(input, '图解说明'));
-  if (!label || label.length > limit || containsAssessment(label) || /@calc_|assessment[_-]?contract/i.test(label)) {
+  if (!label || label.length > limit || isSpoilerMarkup(label) || /@calc_|assessment[_-]?contract/i.test(label)) {
     throw new Error('图解标题和摘要须为简短、不含答案的纯文本。');
   }
   return label;
@@ -343,7 +335,7 @@ export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
       const source = text(value.source, '图解源码');
       const result = validateMkxSource(source);
       if (!result.ok || !result.doc.children.some(node => node.kind === 'element') ||
-          containsAssessment(source)) {
+          isSpoilerMarkup(source)) {
         throw new Error('图解须为 16 KiB 以内的有效 mkx 演示，不能包含答案或评分契约。');
       }
       const fallback = diagramLabel(value.fallback, 1000);

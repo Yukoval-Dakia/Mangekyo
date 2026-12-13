@@ -10,6 +10,7 @@ metadata:
 任务：逐项对照原作检查稿件的事实与推导，再检查下列问题——跳步（step_skip：推理或步骤缺失）、歧义（ambiguity：表述可有多种矛盾解读）、
 踩雷（anti_pattern：命中反模式清单）、违背本校口径（rubric_violation：与 LocalRubricOverlay 冲突）、
 表达与交互清晰度（presentation_clarity：信息层次混乱、交互/可视化与认知瓶颈脱节、空壳炫技或在演示交互块中提前剧透答案）。
+mkx 是独立演示块，按 source 和纯文本 fallback 核对图解与正文是否一致。允许声明式 SVG 和隔离的 Sim 三回调，无需旧版 view。
 规则：
 1. 每一条发现必须给出来自稿件的原文证据 evidenceQuote（逐字引用，不超过 80 字）；无证据的发现不得输出。
 2. blocker 表示该稿不可交付（跳步关键推理、明确踩雷、明确违背口径、交互剧透或严重不可读）；warning 表示可改进但非致命。

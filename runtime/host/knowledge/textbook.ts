@@ -1055,7 +1055,7 @@ export function openTextbook(
       const built = await buildAuthoredTextbookCommands({
         requestId, draft: authored.draft, purpose: teaching,
         context: {
-          hasSufficientBasis: true, topic: prepared.context.topic,
+          learner, hasSufficientBasis: true, topic: prepared.context.topic,
           ...(prepared.context.concept ? { conceptId: prepared.context.concept.id } : {}),
           ...(prepared.context.conceptIds.length ? { conceptIds: prepared.context.conceptIds } : {}), witnesses: prepared.witnesses,
         },

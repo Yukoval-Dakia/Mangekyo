@@ -121,18 +121,17 @@ export function runBudgetedFacultyEffect<T extends { readonly usage: { readonly 
   },
   invoke: (requestId: string, transport: ReturnType<ReturnType<typeof facultyModelBudget>>) => Promise<T>,
 ) {
-  const authorize = async () => {
+  // The endpoint already holds a transaction. Transport dispatches recheck in a fresh snapshot.
+  const authorize = async (tx: ReadTransaction) => {
     await opts.route.authorize?.();
-    await studioHost(db).snapshot(async tx => {
-      await opts.checkActive(tx);
-      await recheckFactBasis(
-        tx,
-        opts.purpose,
-        opts.facts.values(),
-        opts.route.maySend,
-        opts.staleMessage ? { message: opts.staleMessage } : undefined,
-      );
-    });
+    await opts.checkActive(tx);
+    await recheckFactBasis(
+      tx,
+      opts.purpose,
+      opts.facts.values(),
+      opts.route.maySend,
+      opts.staleMessage ? { message: opts.staleMessage } : undefined,
+    );
   };
   return runConfirmedEndpointEffect(
     db,
@@ -149,7 +148,8 @@ export function runBudgetedFacultyEffect<T extends { readonly usage: { readonly 
       input: opts.input,
     },
     async requestId => {
-      const output = await invoke(requestId, opts.budget(opts.route.provider.activeProviderId, authorize));
+      const transport = opts.budget(opts.route.provider.activeProviderId, () => studioHost(db).snapshot(authorize));
+      const output = await invoke(requestId, transport);
       return { ...output, servedModelAudit: opts.audit(output.usage.reportedModel) };
     },
   );

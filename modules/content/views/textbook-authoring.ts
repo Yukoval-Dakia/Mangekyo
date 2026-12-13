@@ -1,5 +1,5 @@
 import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
-import type { FactId, JsonObject, Revision, Tick } from '@mangekyo/kernel';
+import type { FactId, JsonObject, LearnerId, Revision, Tick } from '@mangekyo/kernel';
 import { applyTextbookEdit } from '../facts/textbook/revision.ts';
 import { parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
 import {
@@ -7,7 +7,9 @@ import {
 } from './knowledge-edge.ts';
 import { contentStableId } from './knowledge-entity.ts';
 import { compact, dedupeBy, safeSlice, storable, ulidPattern } from './parse.ts';
-import { parseTextbookBasis, parseTextbookPage, type TextbookBasis, type TextbookBlock } from './textbook-page.ts';
+import {
+  parseTextbookBasis, parseTextbookBlockBody, parseTextbookPage, type TextbookBasis, type TextbookBlock, type TextbookBlockBody,
+} from './textbook-page.ts';
 
 export class TextbookAuthoringNotFoundError extends Error {
   readonly code = 'no_sufficient_basis' as const;
@@ -21,6 +23,7 @@ export type AuthoringWitnessInput = {
   readonly type?: string; readonly kind?: string; readonly title?: string;
 };
 export type TextbookAuthoringContextInput = {
+  readonly learner?: LearnerId;
   readonly hasSufficientBasis?: boolean; readonly hasBasis?: boolean; readonly emptyReason?: string; readonly topic?: string;
   readonly concept?: AuthoringWitnessInput & { readonly title: string; readonly summary?: string | null };
   readonly conceptId?: string; readonly conceptIds?: readonly string[]; readonly conceptTitle?: string;
@@ -28,6 +31,8 @@ export type TextbookAuthoringContextInput = {
   readonly witnesses?: readonly AuthoringWitnessInput[]; readonly witnessFactIds?: readonly string[];
 };
 export type AuthoredTextbookSection = {
+  readonly mkx?: Omit<Extract<TextbookBlockBody, { kind: 'mkx' }>, 'kind'>;
+  readonly questionId?: string;
   readonly heading: string;
   readonly kind:
     | 'overview' | 'intuition' | 'explanation' | 'formula' | 'interactive'
@@ -75,10 +80,21 @@ function cleanList(value: readonly string[] | undefined, field: string, limit: n
   if (!Array.isArray(value) || value.length > limit) invalid(`${field}最多 ${limit} 项。`);
   return [...new Set(value.map(item => clean(item, field, 8000)))];
 }
-function validInteraction(raw: unknown): JsonObject | undefined {
+function labBody(section: AuthoredTextbookSection): TextbookBlockBody | undefined {
+  if (section.mkx) {
+    const { source, fallback, title } = section.mkx;
+    try {
+      return parseTextbookBlockBody({ kind: 'mkx', source, fallback, ...(title ? { title } : {}) });
+    } catch {
+      // Older drafts may carry both formats. Retain the verified V2 lab or prose.
+    }
+  }
+  const raw = section.interaction;
   if (raw === undefined) return undefined;
   const norm = normalizeArtifact(raw);
-  return norm.ok && verifyArtifactSecurityAndBindings(norm.view).ok ? (norm.view as unknown as JsonObject) : undefined;
+  if (norm.ok && verifyArtifactSecurityAndBindings(norm.view).ok)
+    return { kind: 'interaction', view: norm.view as unknown as JsonObject };
+  return undefined;
 }
 function cleanOptions(raw: AuthoredTextbookSection['options']) {
   if (raw === undefined) return [];
@@ -161,7 +177,9 @@ function tableRows(table: NonNullable<AuthoredTextbookSection['table']>) {
   return table.map(row => [...row.map((c: string) => c.trim()), ...Array.from({ length: width - row.length }, () => '')]);
 }
 
-function sectionBlocks(section: AuthoredTextbookSection, index: number): TextbookBlock[] {
+function sectionBlocks(
+  section: AuthoredTextbookSection, index: number, witnesses: readonly NormalizedWitness[], learner?: LearnerId,
+): TextbookBlock[] {
   const prefix = `section-${index + 1}`;
   if (!SECTION_KINDS.has(section.kind)) invalid(`第 ${index + 1} 节类型无效。`);
   const heading = clean(section.heading, '章节标题', 240);
@@ -169,9 +187,9 @@ function sectionBlocks(section: AuthoredTextbookSection, index: number): Textboo
   const steps = cleanList(section.steps, '例题步骤', 8);
   const options = cleanOptions(section.options);
   const explanation = section.explanation?.trim() ? clean(section.explanation, '检验解析', 2000) : undefined;
-  const interaction = validInteraction(section.interaction);
+  const lab = labBody(section);
   const blocks: TextbookBlock[] = [];
-  if (section.kind === 'interactive' && interaction) {
+  if (section.kind === 'interactive' && lab) {
     const intro = typeof section.body === 'string' ? section.body.trim() : '';
     if (intro && intro !== heading) blocks.push(textBlock(`${prefix}-body`, clean(section.body, '章节正文')));
   } else if (section.kind === 'intuition') {
@@ -191,7 +209,7 @@ function sectionBlocks(section: AuthoredTextbookSection, index: number): Textboo
   } else {
     blocks.push(textBlock(`${prefix}-heading`, heading.startsWith('#') ? heading : `## ${heading}`), textBlock(`${prefix}-body`, clean(section.body, '章节正文')));
   }
-  if (interaction) blocks.push({ id: `${prefix}-lab`, parentId: null, body: { kind: 'interaction', view: interaction } });
+  if (lab) blocks.push({ id: `${prefix}-lab`, parentId: null, body: lab });
   if (section.latex !== undefined)
     blocks.push({ id: `${prefix}-formula`, parentId: null, body: { kind: 'formula', latex: clean(section.latex, '公式', 4000) } });
   if (bullets.length && section.kind !== 'pitfall') {
@@ -205,6 +223,19 @@ function sectionBlocks(section: AuthoredTextbookSection, index: number): Textboo
   if (section.table !== undefined) {
     const rows = tableRows(section.table);
     blocks.push({ id: `${prefix}-table`, parentId: null, body: { kind: 'table', rows } });
+  }
+  if (learner && section.kind === 'check' && section.questionId) {
+    const question = witnesses.find(w => w.id === section.questionId && w.type === 'content.asset:question');
+    if (question) {
+      const fact = { learner, id: question.id as FactId, rev: question.rev as Revision };
+      blocks.push({
+        id: `${prefix}-question`, parentId: null,
+        body: {
+          kind: 'reference', role: 'question', presentation: 'embed',
+          target: { fact, type: 'content.asset', anchor: { kind: 'whole' } },
+        },
+      });
+    }
   }
   return blocks;
 }
@@ -225,7 +256,9 @@ function boundedBlocks(blocks: readonly TextbookBlock[]) {
   return out;
 }
 
-function textbookBlocks(draft: AuthoredTextbookDraftInput, purpose: 'storage' | 'teaching'): readonly TextbookBlock[] {
+function textbookBlocks(
+  draft: AuthoredTextbookDraftInput, purpose: 'storage' | 'teaching', witnesses: readonly NormalizedWitness[], learner?: LearnerId,
+): readonly TextbookBlock[] {
   if (!['full', 'cheatsheet'].includes(draft.mode) || !['storage', 'teaching'].includes(purpose))
     invalid('教材模式或用途无效。');
   const { sections, blocks, summary } = draft;
@@ -234,7 +267,7 @@ function textbookBlocks(draft: AuthoredTextbookDraftInput, purpose: 'storage' | 
     invalid('教材章节须为 1–64 节。');
   if (blocks !== undefined) return Array.isArray(blocks) ? blocks : invalid('教材块须为列表。');
   const intro = summary?.trim() ? [textBlock('summary', clean(summary, '摘要'))] : [];
-  return [...intro, ...(sections ?? []).flatMap(sectionBlocks)];
+  return [...intro, ...(sections ?? []).flatMap((section, index) => sectionBlocks(section, index, witnesses, learner))];
 }
 
 function chapterSources(draft: AuthoredTextbookDraftInput, witnesses: readonly NormalizedWitness[], explained: ReadonlySet<string>) {
@@ -259,7 +292,7 @@ export async function buildAuthoredTextbookDraft(input: {
   const requestId = clean(input.requestId, 'requestId', 128);
   const { context, draft, purpose = 'teaching' } = input;
   const witnesses = collectWitnesses(context);
-  const rawBlocks = textbookBlocks(draft, purpose);
+  const rawBlocks = textbookBlocks(draft, purpose, witnesses, context.learner);
   const concept = witnesses.find(
     w => authoringEndpointKind(w) === 'concept' && (context.concept?.id === w.id || context.conceptId === w.id),
   );

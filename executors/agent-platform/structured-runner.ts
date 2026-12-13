@@ -23,6 +23,7 @@ export type StructuredSkillSpec<TInput, TOutput> = {
   readonly jsonSchema?: StructuredJsonSchema;
   readonly responseFormat?: ResponseFormatSpec;
   readonly buildPrompt: (input: TInput) => readonly AgentTurnMessage[];
+  readonly extractObject?: (rawText: string, input: TInput) => Record<string, unknown> | undefined;
   readonly parse: (extracted: Record<string, unknown>, rawText: string, input: TInput) => TOutput;
   readonly repairPrompt?: (rawText: string, reason: string, input: TInput) => string;
   readonly salvageTruncated?: (rawText: string, input: TInput) => Record<string, unknown> | null;
@@ -152,7 +153,7 @@ export async function runStructuredSkill<TInput, TOutput>(
   }
 
   const tryExtractAndParse = (text: string): TOutput => {
-    const obj = extractJsonObject(text);
+    const obj = skill.extractObject?.(text, input) ?? extractJsonObject(text);
     if (!obj) throw new AgentError('model_failed', `模型（${skill.id}）输出不是合法 JSON 对象。`);
     return skill.parse(obj, text, input);
   };
