@@ -46,6 +46,9 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
     loadState?: () => Promise<unknown>;
   } | undefined;
   initialReceipts?: { draft?: boolean; memory?: boolean };
+  initialCitations?: readonly string[];
+  initialMounted?: readonly string[];
+  bindAgentState?: (capture: () => { readonly citations: readonly string[]; readonly mounted: readonly string[] }) => void;
   captureTurnState?: () => unknown;
   turnId?: string;
   onRound?: (telemetry: import('@mangekyo/contracts/agent-harness').AgentRoundTelemetry) => void;
@@ -95,6 +98,8 @@ export type CompanionTurnHandle<TWitness extends TurnWorkspaceWitness, TWrite> =
   writes: () => readonly TWrite[];
   basis: () => readonly TWitness[];
   reads: () => readonly { id: string; title: string; text: string }[];
+  snapshot?: () => unknown;
+  restore?: (state: unknown) => void;
 };
 export type CompanionMemoryHandle<TWrite> = {
   execute: NonNullable<StudyAgentOptions['memoryTools']>;
@@ -389,7 +394,7 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
   const draftSpecs = cfg.offerDirective ? [standingDirectiveSpec(cfg.offerDirective)] : [];
   if (cfg.learningTools) {
     const learningSpecs = buildLearningToolSpecs(cfg.learningTools, model, (callId, out) => {
-      cfg.onResultMeta(callId, 'learning', Boolean(out.isError), '', out.preview, out.delivery);
+      cfg.onResultMeta(callId, 'learning', Boolean(out.isError), out.content ?? '', out.preview, out.delivery);
     });
     return {
       skills: cfg.skillRegistry ?? DEFAULT_TEACHING_SKILL_REGISTRY,

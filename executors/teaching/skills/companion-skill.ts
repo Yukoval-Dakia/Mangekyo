@@ -121,7 +121,7 @@ export async function runCompanionAgent(
     const workspace = options.tools?.workspace;
     const previews = new Map<string, string>();
     const deliveries = new Map<string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]>();
-    const allowedCitationIds = new Set<string>();
+    const allowedCitationIds = new Set<string>(options.initialCitations ?? []);
     const receipts = { draft: Boolean(options.initialReceipts?.draft), memory: Boolean(options.initialReceipts?.memory) };
     if (streamReply) {
       for (const { witness } of companionRecallCitations(options.assembledContext, options.turnId)) allowedCitationIds.add(witness.id);
@@ -176,6 +176,8 @@ export async function runCompanionAgent(
       ...(residentHints ? { residentHints, maxEmptyFindTools: 2 } : {}),
     });
     const mountGuard = createMountGuard(registry, options.useMkx);
+    for (const id of options.initialMounted ?? []) mountGuard.mounted.add(id);
+    options.bindAgentState?.(() => ({ citations: [...allowedCitationIds], mounted: [...mountGuard.mounted] }));
     const cleanReply = (text: string) => {
       // JIT, read results and write receipts can independently reintroduce the current turn.
       if (options.turnId) allowedCitationIds.delete(options.turnId);
@@ -601,18 +603,40 @@ export async function executeCompanionTurn<
       })
     : undefined;
   let standingDirectiveDraft: StandingDirectiveDraft | undefined;
-  type SuspendedTurnState = { readonly memory?: unknown; readonly directive?: StandingDirectiveDraft };
+  let restoredCitations: string[] = [];
+  let restoredMounted: string[] = [];
+  let readAgentState: (() => { readonly citations: readonly string[]; readonly mounted: readonly string[] }) | undefined;
+  type SuspendedTurnState = {
+    readonly memory?: unknown;
+    readonly directive?: StandingDirectiveDraft;
+    readonly workspace?: unknown;
+    readonly citations?: readonly string[];
+    readonly mounted?: readonly string[];
+  };
   const interaction = !teachingCraft?.sealedAssessment && !teachingCraft?.carePaused ? params.interaction : undefined;
   const applyTurnState = (saved: unknown) => {
     if (!saved || typeof saved !== 'object') return;
-    const { memory, directive } = saved as SuspendedTurnState;
+    const { memory, directive, workspace: savedWorkspace, citations, mounted } = saved as SuspendedTurnState;
     if (memory !== undefined) turnMemory?.restore?.(memory);
     if (directive) standingDirectiveDraft = directive;
+    if (savedWorkspace !== undefined) workspace?.restore?.(savedWorkspace);
+    if (Array.isArray(citations)) restoredCitations = citations.filter((id): id is string => typeof id === 'string');
+    if (Array.isArray(mounted)) restoredMounted = mounted.filter((id): id is string => typeof id === 'string');
   };
   const captureTurnState = (): SuspendedTurnState | undefined => {
     const memory = turnMemory?.used() ? turnMemory.snapshot?.() : undefined;
-    if (memory === undefined && !standingDirectiveDraft) return undefined;
-    return { ...(memory !== undefined && { memory }), ...(standingDirectiveDraft && { directive: standingDirectiveDraft }) };
+    const savedWorkspace = workspace?.snapshot?.();
+    const agent = readAgentState?.();
+    const citations = agent?.citations.length ? agent.citations : restoredCitations.length ? restoredCitations : undefined;
+    const mounted = agent?.mounted.length ? agent.mounted : restoredMounted.length ? restoredMounted : undefined;
+    if (memory === undefined && !standingDirectiveDraft && savedWorkspace === undefined && !citations && !mounted) return undefined;
+    return {
+      ...(memory !== undefined && { memory }),
+      ...(standingDirectiveDraft && { directive: standingDirectiveDraft }),
+      ...(savedWorkspace !== undefined && { workspace: savedWorkspace }),
+      ...(citations && { citations }),
+      ...(mounted && { mounted }),
+    };
   };
   if (interaction) {
     applyTurnState(await interaction.loadState?.());
@@ -638,6 +662,9 @@ export async function executeCompanionTurn<
       ...(interaction && {
         captureTurnState,
         initialReceipts: { draft: Boolean(standingDirectiveDraft), memory: Boolean(turnMemory?.hasPending()) },
+        initialCitations: restoredCitations,
+        initialMounted: restoredMounted,
+        bindAgentState: fn => { readAgentState = fn; },
       }),
       hintHistory: history.hintHistory,
       mkxCanary: submission.caseId === 'companion' && !classroom && !publishedFormalArtifact &&

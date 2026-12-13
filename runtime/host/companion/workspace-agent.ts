@@ -890,6 +890,47 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     publishedFormalArtifact: () => publishedFormalArtifact,
     reads: () => [...opened.values()],
     writes: () => [...receipts.values()],
+    snapshot() {
+      const hasState = publishedFormalArtifact || receipts.size > 0 || opened.size > 0 || beliefEvidence.size > 0 ||
+        pageOpened.size > 0 || relationOpened.size > 0 || overviewBasis.size > 0 || openedAnswers.size > 0 || produced.size > 0;
+      if (!hasState) return undefined;
+      return {
+        publishedFormalArtifact,
+        sources: [...sources.entries()],
+        overviewBasis: [...overviewBasis.entries()],
+        writeBasis: [...writeBasis.entries()],
+        opened: [...opened.entries()],
+        openedAnswers: [...openedAnswers.entries()],
+        beliefEvidence: [...beliefEvidence.entries()],
+        produced: [...produced.entries()],
+        receipts: [...receipts.entries()],
+        pageSources: [...pageSources.entries()],
+        pageOpened: [...pageOpened.entries()],
+        relationOpened: [...relationOpened.entries()],
+      };
+    },
+    restore(saved: unknown) {
+      if (!saved || typeof saved !== 'object') return;
+      const state = saved as Record<string, unknown>;
+      if (state.publishedFormalArtifact === true) publishedFormalArtifact = true;
+      const merge = <V>(target: Map<string, V>, raw: unknown) => {
+        if (!Array.isArray(raw)) return;
+        for (const entry of raw) {
+          if (Array.isArray(entry) && typeof entry[0] === 'string') target.set(entry[0], entry[1] as V);
+        }
+      };
+      merge(sources, state.sources);
+      merge(overviewBasis, state.overviewBasis);
+      merge(writeBasis, state.writeBasis);
+      merge(opened, state.opened);
+      merge(openedAnswers, state.openedAnswers);
+      merge(beliefEvidence, state.beliefEvidence);
+      merge(produced, state.produced);
+      merge(receipts, state.receipts);
+      merge(pageSources, state.pageSources);
+      merge(pageOpened, state.pageOpened);
+      merge(relationOpened, state.relationOpened);
+    },
     basis() {
       const basis = new Map([...options.prior, ...sources.values(), ...overviewBasis.values()].map(w => [workspaceProofKey(w), w]));
       [...(options.learningBasis?.() ?? []), ...writeBasis.values()].forEach(w => basis.set(workspaceProofKey(w), w));

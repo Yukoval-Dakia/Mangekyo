@@ -164,10 +164,14 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
       },
     };
   };
+  const openedId = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+  const replyWithCite = `${claim}参考 [[cite:${openedId}]]。`;
   let call = 0;
   mockChat(() => {
     if (call++ === 0) {
       return [
+        toolCall('open-1', 'open_learning', { refs: [openedId] }),
+        toolCall('save-page-1', 'save_page', { title: '牛顿定律' }),
         toolCall('draft-1', draft, { kind: 'paper_returned', text: '复核错因' }),
         toolCall('save-1', 'save_belief', {
           category: 'directive', action: 'remember', kind: 'preference', quote_excerpt: '我喜欢先画图',
@@ -175,13 +179,14 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
         toolCall('ask-1', 'ask_learner', {}),
       ];
     }
-    return claim;
+    return replyWithCite;
   });
   const ports = stubCompanionPorts();
   const committed: unknown[] = [];
   const runOnce = (answered: boolean) => {
     // 每次调用模拟跨进程重建空内存实例，验证检查点状态恢复。
     let staged: string[] = [];
+    let workspaceWrites: { id: string; rev: number; title: string }[] = [];
     return executeCompanionTurn({
       slotKey, slotType, ledger, memoryTurn: slotKey, learningV1: true, settings, grants: [], mcpServers: [],
       allowDirectiveDraft: true, interaction: makeInteraction(answered),
@@ -199,6 +204,12 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
       }),
       openWorkspace: () => ({
         ...ports.openWorkspace(), publishedFormalArtifact: () => false,
+        writes: () => [...workspaceWrites],
+        snapshot: () => (workspaceWrites.length ? { writes: [...workspaceWrites] } : undefined),
+        restore: state => {
+          const items = (state as { writes?: { id: string; rev: number; title: string }[] } | undefined)?.writes;
+          if (Array.isArray(items)) workspaceWrites = [...items];
+        },
         basis: () => [{ id: slotKey, rev: 1, epoch: '0', type: 'activity.studyTurn', mode: 'following' as const }],
       }),
       openTurnMemory: () => ({
@@ -211,18 +222,23 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
         },
         commit: async () => {
           committed.push(...staged);
-          return staged.map(id => ({ id }));
+          return staged.map(id => ({ id, rev: 1, title: '偏好' }));
         },
       }),
       openLearningTools: () => ({
         definitions: learningHostDefinitions(false, ['tutoring']),
         execute: async name => {
+          if (name === 'open_learning') return { ok: true, data: { id: openedId, title: '受力分析笔记' } };
+          if (name === 'save_page') {
+            workspaceWrites.push({ id: 'page-before-suspend', rev: 1, title: '牛顿定律' });
+            return { ok: true, data: { status: 'saved', id: 'page-before-suspend' } };
+          }
           expect(name).toBe('save_belief');
           staged.push('mem-before-suspend');
           return { ok: true, data: { status: 'pending' } };
         },
         writeKeys: () => [], preparePython: async () => ({ ok: true, values: [] }),
-        authorizeHandles: async () => ({ ok: true }), writes: () => [],
+        authorizeHandles: async () => ({ ok: true }), writes: () => [...workspaceWrites],
       }),
     });
   };
@@ -236,11 +252,17 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
   });
   const feedback = await runOnce(true);
   expect(committed).toEqual(['mem-before-suspend']);
-  expect(feedback.message).toBe(claim);
+  expect(feedback.message).toBe(replyWithCite);
   expect(feedback.standingDirectiveDraft).toMatchObject({ match: { kind: 'paper_returned' } });
-  expect(feedback.writes).toEqual([{ id: 'mem-before-suspend' }]);
+  expect(feedback.writes).toEqual([
+    { id: 'page-before-suspend', rev: 1, title: '牛顿定律' },
+    { id: 'mem-before-suspend', rev: 1, title: '偏好' },
+  ]);
   // 若完成检查点已写但提交前崩溃，重试重放 completed 结果时同样应恢复待提交状态。
   const replayed = await runOnce(true);
   expect(replayed.standingDirectiveDraft).toMatchObject({ match: { kind: 'paper_returned' } });
-  expect(replayed.writes).toEqual([{ id: 'mem-before-suspend' }]);
+  expect(replayed.writes).toEqual([
+    { id: 'page-before-suspend', rev: 1, title: '牛顿定律' },
+    { id: 'mem-before-suspend', rev: 1, title: '偏好' },
+  ]);
 });
