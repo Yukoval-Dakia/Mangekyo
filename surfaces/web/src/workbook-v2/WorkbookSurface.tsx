@@ -638,6 +638,7 @@ function WorkbookSession({
         if (attempt.id !== result.parentSubmissionId || attempt.rev !== result.parentSubmissionRev) return attempt;
         const corrected = new Set(attempt.correctedItemIds);
         if (result.correctionVerdict === 'correct') corrected.add(itemId);
+        else corrected.delete(itemId);
         return {
           ...attempt, correctedItemIds: [...corrected],
           stepVerdicts: { ...attempt.stepVerdicts, [itemId]: result.stepVerdicts },

@@ -95,7 +95,8 @@ it('MAN-250 待确认分岔点允许学习者选择其他待核验步骤并按�
     id: paperId, title: '力学', revision: 1, questions,
     attempts: [{
       id: attemptId, rev: 1, paperRev: 1, requestId: 'orig-tentative', submittedAt: '2026-12-10T02:00:00Z', questions,
-      answers: { q1: answer }, feedback: [{ questionId: 'q1', result: 'incorrect', answer }], correctionItemIds: ['q1'],
+      answers: { q1: answer }, feedback: [{ questionId: 'q1', result: 'incorrect', answer }],
+      correctionItemIds: ['q1'], correctedItemIds: ['q1'],
       stepVerdicts: { q1: [
         { stepIndex: 0, stepText: 'ma=F', status: 'first_divergence', tentative: true },
         { stepIndex: 1, stepText: 'a=m/F', status: 'unknown' },
@@ -127,6 +128,7 @@ it('MAN-250 待确认分岔点允许学习者选择其他待核验步骤并按�
   const view = await mountComponent(<WorkbookSurface paperId={paperId} initialPaper={paper} />);
   const { container } = view;
   try {
+    expect(container.querySelector('.wbv2-corrected-badge')).not.toBeNull();
     const step2Btn = container.querySelector<HTMLButtonElement>('button[aria-label="修补第 2 步"]')!;
     expect(step2Btn).not.toBeNull();
     await clickElement(step2Btn);
@@ -138,6 +140,7 @@ it('MAN-250 待确认分岔点允许学习者选择其他待核验步骤并按�
     expect(bodies[0]).toMatchObject({ itemId: 'q1', repairedStepIndex: 1, revisedStepText: 'a=F/m' });
     expect(container.querySelector('.wbv2-ecf-step.is-valid')?.textContent).toContain('a=F/m');
     expect(container.querySelector('button[aria-label="修补第 2 步"]')).toBeNull();
+    expect(container.querySelector('.wbv2-corrected-badge')).toBeNull();
   } finally { await view.unmount(); }
 });
 
