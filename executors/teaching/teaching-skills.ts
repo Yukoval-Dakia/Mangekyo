@@ -78,20 +78,19 @@ export type RestraintBudget =
   | { hintRung: 2 }
   | { hintRung: 3; stopGrilling: boolean };
 
-const HELP = /(?<!没)卡住|卡在|卡壳|没思路|不懂|不明白|不理解|没懂|没明白|想不[通出]|做不出|从哪[里儿]?下手|怎么(?:办|做|解|想|入手|列式|切入|破题)/;
-const CANNOT_SOLVE = /不会(?:做|算|写|解|这道?题)|(?:^|[，,。！!？?\s])(?:我|还是|仍然?|真|实在|确实|完全)不会(?:$|[，,。！!？?…~\s])/;
+const HELP = /(?<!没)卡住|卡在|卡壳|没思路|不会|不懂|不明白|不理解|没懂|没明白|想不[通出]|做不出|从哪[里儿]?下手|怎么(?:办|做|解|想|入手|列式|切入|破题)/;
 const ASK_HINT = /给.{0,5}提示|提示一下|求提示|请提示|^提示[。！？!?]*$|\bhint\b/i;
 const EXPAND = /讲透|^展开[。！？!?]*$|详细一点|详细(?:讲|说|解释|拆解)|完整(?:讲|解|拆|过程|分析)|展开(?:讲|说|解释|拆解)|直接给(?:我)?(?:答案|解法|过程)/;
 const STOP_LOSS = /【温和止损|主动止损|请止损|别再问了|不要再问了/;
 const HALF_STEP = /^(?:再多给半步|再给半步|再提示一点|再讲半步|然后呢)[。！？!?]*$/;
 
-function nextHintLevel(text: string, previous: number) {
+function nextHintLevel(text: string, previous: number, probeEvaluate = false) {
   const request = text.replace(/\p{Cf}/gu, '').trim();
   if (/^(?:我)?(?:没卡住|已经懂了|懂了|不用提示|我会做了)[。！？!?]*$/.test(request)) return 0;
   if (HALF_STEP.test(request)) return previous ? previous + 1 : 0;
   const noSpoilers = /(?:别|不要|不给|不许|禁止|不剧透|不要给出).{0,8}(?:完整|答案|讲透|展开)/;
   if (STOP_LOSS.test(request) || (!hasAny(request, briefPatterns) && !noSpoilers.test(request) && EXPAND.test(request))) return 3;
-  return HELP.test(request) || CANNOT_SOLVE.test(request) || ASK_HINT.test(request) || hasAny(request, first30sPatterns)
+  return (!probeEvaluate && HELP.test(request)) || ASK_HINT.test(request) || hasAny(request, first30sPatterns)
     ? previous + 1 : 0;
 }
 
@@ -107,7 +106,7 @@ export function resolveHintRung(
   for (const turn of history) {
     if (turn.role === 'user') level = nextHintLevel(turn.content ?? '', level);
   }
-  level = nextHintLevel(signals.question ?? '', level);
+  level = nextHintLevel(signals.question ?? '', level, signals.probeResponse === 'evaluate');
   if (level >= 3) return { hintRung: 3, stopGrilling: STOP_LOSS.test(signals.question ?? '') };
   if (level === 2) return { hintRung: 2 };
   if (level === 1) return { hintRung: 1, maxSentences: 2, maxChars: 80 };

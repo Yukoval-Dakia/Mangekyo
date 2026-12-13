@@ -75,6 +75,10 @@ it('解释成立才确认，明确卡住直接接第一阶，换题不判对', a
   expect(evaluateProbeReply('我们换个话题。').outcome).toBeUndefined();
   expect(evaluateProbeReply('先看变号的条件。').outcome).toBe('stuck');
   expect(evaluateProbeReply('对，分母不能为零。再做一题。').message).toBe('对，分母不能为零。');
+  expect(evaluateProbeReply('对，$4! = 24$，所以结果是 24。再做一题。')).toEqual({
+    message: '对，$4! = 24$，所以结果是 24。', outcome: 'confirmed',
+  });
+  expect(counterfactualReply('如果把 $4!$ 换成 $3!$，结果变多少？再来一题。')).toBe('如果把 $4!$ 换成 $3!$，结果变多少？');
   mockChat(() => '对，分母不能为零。');
   expect((await runCompanionTurn('不能，因为分母不能为零', [], undefined, follow)).epistemicOutcome).toBe('confirmed');
   expect(await runCompanionTurn('我不确定', [], undefined, follow)).toMatchObject({ hintRung: 1, epistemicOutcome: 'stuck' });

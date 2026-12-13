@@ -15,6 +15,8 @@ const hint = (question: string, ...history: string[]) => resolveHintRung({ quest
 
 it('只计算连续求助，推进短语不能凭空起步或跨过普通对话', () => {
   expect(resolveHintRung({ question: ask })).toEqual({ hintRung: 1, maxSentences: 2, maxChars: 80 });
+  for (const plain of ['不会', '不会。', '这一步不会']) expect(hint(plain)).toBe(1);
+  expect(hint('不会', ask)).toBe(2);
   expect(hint('仍然不会', ask)).toBe(2);
   expect(hint('没懂', ask, '还不明白')).toBe(3);
   expect(hint(half, ask)).toBe(2);
