@@ -562,8 +562,10 @@ export async function diagnosePdfReturnPage(db: Db, open: (tx: ReadTransaction) 
                   () => withBoundedFetch(href, {
                     ...requestInit, redirect: 'error', timeoutMs: 600_000, ...(outer ? { signal: outer } : {}),
                   }, async (response, signal) => {
-                    // Keep the Anthropic stream limit authoritative; only the deadline and body cancellation live here.
-                    const bytes = response.body ? await readBoundedBytes(response, Number.MAX_SAFE_INTEGER, undefined, signal) : undefined;
+                    // Enforce the 16 MiB vision stream ceiling while buffering so oversized responses abort immediately.
+                    const bytes = response.body
+                      ? await readBoundedBytes(response, 16 * 1024 * 1024, () => new Error('Vision response too large'), signal)
+                      : undefined;
                     const headers = new Headers(response.headers);
                     headers.delete('content-length');
                     headers.delete('content-encoding');
