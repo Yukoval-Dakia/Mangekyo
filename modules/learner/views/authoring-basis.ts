@@ -7,6 +7,7 @@ import {
   describeBasisFact, agentFlowFromRecord, projectRecordFlow, recordFlowAttemptQuestions,
   type FlowGraphSnapshot, type RawFlowFact, type RecordFlowMasteryLevel, type RecordFlowView,
 } from './record-flow.ts';
+import { mistakeSummary } from './record-flow-mistakes.ts';
 import { arr, compareId, formatErrorStageLabel, rec, str } from './mastery.ts';
 import { getOrInit } from '@mangekyo/module-content/views/content-guard';
 
@@ -61,7 +62,9 @@ export type ConceptAuthoringContext = {
   readonly relatedConcepts: readonly { readonly id: string; readonly title: string; readonly relation: string }[];
   readonly mistakes: readonly AuthoringMistakeRecord[]; readonly stickingPoints: readonly AuthoringStickingPoint[];
   readonly sourceSnippets: readonly AuthoringBasisSnippet[];
-  readonly existingTextbookPages: readonly { readonly id: string; readonly rev: number; readonly title: string; readonly excerpt?: string }[];
+  readonly existingTextbookPages: readonly {
+    readonly id: string; readonly rev: number; readonly title: string; readonly excerpt?: string
+  }[];
   readonly existingQuestionPrompts: readonly string[]; readonly sourceQuestion?: AuthoringSourceQuestionContext;
   readonly witnessFactIds: readonly string[]; readonly assembledContext?: AssembledLearnerContext;
 };
@@ -84,7 +87,9 @@ export function mistakeCrystalBasisInputs(
       : [{ id: fact.ref.id, conceptId: value.conceptId, rule: value.rule, sourceFactIds: value.sourceRefs.map(ref => ref.id) }]);
 }
 
-type AttemptSelection = { readonly attempt: RawFlowFact; readonly itemId: string; readonly prompt: string; readonly sourceQuestionId: string };
+type AttemptSelection = {
+  readonly attempt: RawFlowFact; readonly itemId: string; readonly prompt: string; readonly sourceQuestionId: string
+};
 type TopicQuery = { readonly normalized: string; readonly phrases: readonly string[]; readonly tokens: readonly string[] };
 const isSnippetKind = (kind?: string): kind is AuthoringBasisSnippet['kind'] => !!kind && Object.hasOwn(ORIGIN_LABELS, kind);
 const ORIGIN_LABELS: Readonly<Record<AuthoringBasisSnippet['kind'], string>> = {
@@ -367,12 +372,11 @@ function authoringMistakes(request: AuthoringBasisRequest, selectedFlows: readon
         canUse(fact, snap, held) && arr(rec(fact.data).evidence).some(raw => str(rec(raw).itemId) === attempt.itemId));
       const { learnerAnswer } = itemAnswer(snap.factsById.get(attempt.attemptId)!, attempt.itemId, 800);
       const label = attempt.errorStage ? formatErrorStageLabel(attempt.errorStage) : undefined;
-      const reason = label ? `出现${label}阶段错因` : '作答未完全正确，需要复盘';
       return {
         attemptId: attempt.attemptId, paperId: attempt.paperId, paperTitle: attempt.paperTitle, itemId: attempt.itemId,
         ...(questionId ? { questionId } : {}), ...(questionPrompt ? { questionPrompt } : {}), verdict: attempt.verdict,
         ...(attempt.errorStage && label ? { errorStage: attempt.errorStage, errorStageLabel: label } : {}),
-        summary: text(rec(assertion?.data).text) || `${attempt.paperTitle}（题 ${attempt.itemId}）${reason}`,
+        summary: text(rec(assertion?.data).text) || mistakeSummary(attempt, snap, label),
         ...(learnerAnswer ? { learnerAnswer } : {}), occurredAt: isoOrNull(attempt.occurredAt),
       };
     });
@@ -484,7 +488,9 @@ function directAuthoringBasis(request: AuthoringBasisRequest): ConceptAuthoringC
       }),
     ...selectedFlows.flatMap(item => item.discussions)
       .filter(item => !held.has(item.turnId) && !snap.feedbackByTurnId.get(item.turnId)?.isCrisis)
-      .map(item => ({ kind: 'discussion' as const, id: item.turnId, title: item.title, excerpt: item.excerpt, occurredAt: isoOrNull(item.occurredAt) })),
+      .map(item => ({
+        kind: 'discussion' as const, id: item.turnId, title: item.title, excerpt: item.excerpt, occurredAt: isoOrNull(item.occurredAt)
+      })),
   ].slice(0, 8);
 
   const crystalIds = new Set(crystals.map(crystal => crystal.id));

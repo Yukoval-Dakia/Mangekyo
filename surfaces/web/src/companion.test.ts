@@ -19,7 +19,8 @@ const productionSources = Object.entries(import.meta.glob('./**/*.{ts,tsx}', { q
 
 const settings = {
   providers: [
-    { id: 'cloud', label: '课堂云助手', baseUrl: 'https://api.openai.example/v1', model: 'm', protocol: 'openai', reasoningEffort: 'low', hasKey: true },
+    { id: 'cloud', label: '课堂云助手', baseUrl: 'https://api.openai.example/v1',
+      model: 'm', protocol: 'openai', reasoningEffort: 'low', hasKey: true },
   ],
 } as unknown as Settings;
 
@@ -122,7 +123,9 @@ it('renders AI-Native FacultyDeskCard without heavy creation forms', () => {
   expect(html).toContain('确认回复中的草案后生效');
   expect(html).not.toContain('<select');
   expect(html).toContain('教学法实证本');
-  expect(html).toContain('盲审草稿架');
+  expect(html).toContain('aria-label="教研团备课草稿"');
+  expect(html).toContain('教研团备课草稿（0）');
+  expect(html).toContain('暂时没有需要你查看的备课草稿。');
   expect(html).not.toContain('<form');
 });
 
@@ -143,8 +146,11 @@ it('renders Companion new-chat button as a live reset trigger and reacts to live
 
 it('reserves a readable tail gap above the sticky companion composer at desktop and mobile widths', () => {
   expect(companionCss).toMatch(/\.personal-chat \.chat-thread \{[^}]*padding-bottom: var\(--companion-composer-clearance\)/u);
-  expect(Number(companionCss.match(/\.personal-chat \{ --companion-composer-clearance: (\d+)px;/u)?.[1])).toBeGreaterThanOrEqual(112);
-  expect(Number(companionCss.match(/--companion-composer-clearance: calc\((\d+)px \+ env\(safe-area-inset-bottom\)\)/u)?.[1])).toBeGreaterThan(120);
+  expect(Number(companionCss.match(
+    /\.personal-chat \{ --companion-composer-clearance: (\d+)px;/u)?.[1])).toBeGreaterThanOrEqual(112);
+  expect(Number(companionCss.match(
+    /--companion-composer-clearance: calc\((\d+)px \+ env\(safe-area-inset-bottom\)\)/u,
+  )?.[1])).toBeGreaterThan(120);
   expect(companionCss).toMatch(/@media \(max-width: 839px\) \{[\s\S]*?--companion-composer-clearance: calc\(/u);
 });
 

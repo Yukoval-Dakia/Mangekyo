@@ -31,7 +31,7 @@ function conceptPractice({ title, masteryLevel, errorStageCount, linkedQuestionC
   const weak = errorStageCount > 0 || masteryLevel === 'fragile';
   if (weak) return {
     weak, kind: 'review' as const, title: `巩固薄弱概念：${title}`,
-    reason: errorStageCount > 0 ? `存在 ${errorStageCount} 条未闭环错因` : '这部分最近容易出错',
+    reason: errorStageCount > 0 ? `还有 ${errorStageCount} 处易错点待巩固` : '这部分最近容易出错',
   };
   if (masteryLevel === 'unknown') return {
     weak, kind: 'probe' as const, title: `摸底自测：${title}（${Math.min(5, linkedQuestionCount)} 题）`,
@@ -40,7 +40,7 @@ function conceptPractice({ title, masteryLevel, errorStageCount, linkedQuestionC
   return { weak, kind: 'review' as const, title: `进阶巩固：${title}`, reason: '' };
 }
 
-/** Project knowledge-graph concepts, linked bank questions, mastery/error signals, and exam scope rules into `/today` `PlanCandidate` entries. */
+/** Project concepts, linked questions, mastery, errors and exam scope into today’s plan candidates. */
 export function projectGraphAndBankCandidates(
   sources: readonly GraphConceptCandidateSource[],
   rules: readonly PlanRule[],
