@@ -321,6 +321,7 @@ export function createTurnProgressHandler(params: {
 export type ProbeOutcome = 'skipped_probe' | 'confirmed' | 'stuck';
 export type ProbeHistory = {
   parentProbe?: true;
+  parentProbeInContext?: true;
   focusId?: string;
   parentReplyAtMs?: number;
   parentLength?: number;
@@ -509,7 +510,10 @@ export async function walkCompanionHistory<
       if (count === 0) {
         const refs = response.workspaceBasis?.filter(w => w.type === 'activity.workbookAttempt' || w.type === 'content.asset');
         if (!probeHistory.focusId && refs?.length === 1) probeHistory.focusId = refs[0]!.id;
-        if (response.epistemicProbe) probeHistory.parentProbe = true;
+        if (response.epistemicProbe) {
+          probeHistory.parentProbe = true;
+          if (!retrievalChanged) probeHistory.parentProbeInContext = true;
+        }
         if (response.repliedAtMs !== undefined) {
           probeHistory.parentReplyAtMs = response.repliedAtMs;
           probeHistory.parentLength = response.message.trim().length;

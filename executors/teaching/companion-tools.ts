@@ -71,6 +71,7 @@ export type CompanionTurnOptions = StudyAgentOptions & {
   readonly hintHistory?: readonly CompanionMessage[];
   readonly structuredLesson?: boolean;
   readonly prevEpistemicProbe?: boolean;
+  readonly prevEpistemicProbeInContext?: boolean;
   readonly classroomChat?: boolean;
 };
 export type CompanionTurnHandle<TWitness extends TurnWorkspaceWitness, TWrite> = NonNullable<
@@ -572,7 +573,7 @@ export function planCompanionTurn(
   const text = (deps.classroomChat ? question.replace(/^(?:\[[^\n]*\]\n)+/, '') : question).trim();
   const skip = chat && deps.prevEpistemicProbe && text === '真懂了，先跳过';
   const allowed = chat && !quiet && (!inferred.dialoguePacing || inferred.dialoguePacing === 'gentle_probe');
-  const responding = allowed && deps.prevEpistemicProbe && !skip;
+  const responding = allowed && deps.prevEpistemicProbe && deps.prevEpistemicProbeInContext !== false && !skip;
   const stuck = responding && !/^(?:我)?(?:没卡住|不会变|不成立|不会成立|不会改变)/.test(text) &&
     /不懂|不会|不明白|想不出|不知道|卡住|卡在|没懂|没明白|想不通|没思路|不确定/.test(text);
   const epistemicCheckNeeded = allowed && !deps.prevEpistemicProbe && inferred.epistemicCheckNeeded === true &&

@@ -559,7 +559,10 @@ export async function executeCompanionTurn<
     {
       turnId: slotKey,
       hintHistory: history.hintHistory,
-      ...(history.probeHistory.parentProbe && { prevEpistemicProbe: true }),
+      ...(history.probeHistory.parentProbe && {
+        prevEpistemicProbe: true,
+        prevEpistemicProbeInContext: Boolean(history.probeHistory.parentProbeInContext),
+      }),
       ...(classroom?.mode === 'chat' && { classroomChat: true }),
       structuredLesson: Boolean(classroom && classroom.mode !== 'chat'),
       provider: settings,

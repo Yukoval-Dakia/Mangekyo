@@ -1,9 +1,11 @@
 import { expect, it } from 'vitest';
+import { factId, type Revision, type Tick } from '@mangekyo/kernel';
 import { prepareOpenAiCacheTopology } from '@mangekyo/executor-llm-transport';
 import { planCompanionTurn } from './companion-tools.ts';
 import { runCompanionTurn, type TeachingCraftSignals } from './index.ts';
-import { deps, mockChat, model, responseFrame, sseResponse, watchFetch } from './test/chat.ts';
+import { deps, mockChat, mockSettings, model, responseFrame, sseResponse, watchFetch } from './test/chat.ts';
 import { counterfactualReply, evaluateProbeReply } from './skills/companion-restraint.ts';
+import { walkCompanionHistory, type GuardableTurn } from './turn-context.ts';
 
 const teachingCraft = { epistemicCheckNeeded: true };
 const enabled = { ...deps, teachingCraft };
@@ -71,4 +73,44 @@ it('解释成立才确认，明确卡住直接接第一阶，换题不判对', a
   mockChat(() => '对，分母不能为零。');
   expect((await runCompanionTurn('不能，因为分母不能为零', [], undefined, follow)).epistemicOutcome).toBe('confirmed');
   expect(await runCompanionTurn('我不确定', [], undefined, follow)).toMatchObject({ hintRung: 1, epistemicOutcome: 'stuck' });
+});
+
+it('历史微验因检索摘要变化被省略时，保留直接跳过但不启用回答判定', async () => {
+  const omitted = { ...follow, prevEpistemicProbeInContext: false };
+  expect(planCompanionTurn('真懂了，先跳过', [], undefined, omitted, false).probe).toBe('skip');
+  expect(planCompanionTurn('懂了', [], undefined, omitted, false).probe).toBeUndefined();
+  expect(planCompanionTurn('会加倍', [], undefined, omitted, false).probe).toBeUndefined();
+  expect(planCompanionTurn('我不确定', [], undefined, omitted, false).probe).toBeUndefined();
+  const settings = mockSettings({ baseUrl: 'u', model: 'm', activeProviderId: 'default' });
+  const base: GuardableTurn = { caseId: 'companion', sessionId: 's1', answer: '懂了', baseUrl: 'u', model: 'm' };
+  const submission: GuardableTurn = { ...base, parentId: 't1', answer: '会加倍' };
+  const walk = (digest: string) => walkCompanionHistory(
+    { submission, settings, grants: [], learningMemoryDigest: digest, slotType: 'teaching.feedback' },
+    {
+      readPriorTurn: async () => ({
+        ref: { learner: 'l' as never, id: factId('01J00000000000000000000001'), rev: 1 as Revision },
+        accessEpoch: '1' as Tick, data: { ...base, parentId: null },
+      }),
+      readReply: async () => ({
+        id: 'd1', manifest: { inputs: [] }, memoryBasis: { ids: new Set<string>(), objects: [] },
+        value: {
+          action: 'companion_reply', message: '如果分母变零呢？', epistemicProbe: true as const,
+          learningMemoryDigest: 'digest-old', reads: [],
+        },
+      }),
+      savedExternalWitnesses: async () => [],
+      isAssessmentSlot: () => false, isRetentionSlot: () => false,
+      readAssessmentBasis: async () => undefined, readRetentionBasis: async () => undefined,
+      confirmExternalSend: async () => {}, proofKey: () => '', trackFact: () => {},
+      trackAssessment: () => {}, trackRetention: () => {}, trackExternal: () => {}, trackFeedback: () => {},
+    },
+  );
+  const changed = await walk('digest-new');
+  expect(changed.messages).toHaveLength(0);
+  expect(changed.probeHistory.parentProbe).toBe(true);
+  expect(changed.probeHistory.parentProbeInContext).toBeUndefined();
+  const same = await walk('digest-old');
+  expect(same.messages).toHaveLength(2);
+  expect(same.probeHistory.parentProbe).toBe(true);
+  expect(same.probeHistory.parentProbeInContext).toBe(true);
 });
