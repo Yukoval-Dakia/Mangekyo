@@ -35,6 +35,7 @@ export async function projectQuestionBlocks(
   } catch {
     return { kind: 'blocked', reason: '题面交互与作答字段不匹配，或含有不能公开的内容。' } as const;
   }
+  const hasMkx = blocks.some(({ body }) => body.kind === 'mkx');
   for (const { id, body } of blocks) {
     if (body.kind === 'reference' && body.role === 'question') return { kind: 'blocked', reason: '题目含未能安全投影的嵌套题。' } as const;
     if (body.kind === 'image') {
@@ -45,7 +46,7 @@ export async function projectQuestionBlocks(
     const diagram = body.view.kind === 'diagram_overlay';
     const projection = slots && (diagram
       ? projectTopologyDiagram(body.view, questionTopologyInputs(asset.assessment_contract, slots))
-      : publicAnswerControls(body.view, questionPrompt(asset), slots));
+      : publicAnswerControls(body.view, questionPrompt(asset), slots, hasMkx));
     if (!projection || controls.length || (!diagram && !validateArtifact(answerControlView(projection)).ok)) {
       return { kind: 'blocked', reason: '交互块无法投影为明确的公开作答选项。' } as const;
     }

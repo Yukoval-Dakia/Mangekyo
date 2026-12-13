@@ -53,7 +53,7 @@ function interactionCovered(
     return projected ? [{ slotId: projected.slotId, path: projected.path }] : [];
   }
   const fallback = context?.prompt ?? (typeof view.fallback === 'string' ? view.fallback : '');
-  const projected = publicAnswerControls(view, fallback, slots);
+  const projected = publicAnswerControls(view, fallback, slots, true);
   if (!projected || !Array.isArray(projected.controls)) return [];
   const byId = new Map(slots.map(slot => [slot.slotId, slot]));
   const covered: { slotId: string; path: string }[] = [];

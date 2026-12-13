@@ -137,4 +137,25 @@ it('merges existing interaction controls into whole-question slot reachability a
     patch: { mkx: displayMkx, response_schema: choiceSlots },
   });
   expect(revised).toMatchObject({ kind: 'revise', patch: { mkx: displayMkx } });
+
+  const reasonSlot = { slotId: 'reason', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] } as const;
+  const hybridSlots = [...choiceSlots, reasonSlot] as const;
+  const hybridCriteria = [
+    choiceCriterion,
+    {
+      criterionId: 'c2', inputs: [{ slotId: 'reason', path: '' }], evaluator: { id: 'exact', version: '1' },
+      parameters: { expected: '拍点一致' }, maximum: 1, missingEvidence: 'insufficient-evidence',
+    },
+  ];
+  const hybridMkx = { kind: 'mkx', source: '<InputSlot inputKind="text" bindSlot="reason"/>', fallback: '填写理由' } as const;
+  const hybridSaved = parseSaveQuestion({
+    title: '选择与说明', prompt: promptText, interaction, mkx: hybridMkx,
+    response_schema: hybridSlots, assessment_contract: hybridCriteria,
+  });
+  if (hybridSaved.kind !== 'create') throw new Error('Expected creation');
+  const hybridAsset = buildDraftQuestionAsset(hybridSaved, []);
+  expect(questionAsset(hybridAsset).blocks).toHaveLength(3);
+  expect(await projectQuestionPrompt(read, hybridAsset, hybridSlots)).toMatchObject({ kind: 'ready' });
+  const extraSlot = { slotId: 'extra', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] } as const;
+  expect(() => questionAsset({ ...hybridAsset, response_schema: [...hybridSlots, extraSlot] })).toThrow();
 });
