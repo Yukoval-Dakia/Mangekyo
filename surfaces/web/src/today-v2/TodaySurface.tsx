@@ -123,6 +123,7 @@ export function TodaySurface({
   const [authoring, setAuthoring] = useState<{ busy: boolean; error: AuthoringUiError | null }>({ busy: false, error: null });
   const [friction, setFriction] = useState<{ focusTopic: string | null } | null>(null);
   const [dismissed, setDismissed] = useState({ signOff: false, warmup: false });
+  const [rhythmOverride, setRhythmOverride] = useState<string | null>(null);
   const [triageEntries, setTriageEntries] = useState<readonly TriagePolicyEntryView[]>([]);
   const [pack, setPack] = useState<{
     active: OpenedOfflinePack | null; submitting: boolean; queued: boolean; result: PackResult | null;
@@ -139,6 +140,7 @@ export function TodaySurface({
   );
   const cachedOfflineKeys = useCachedOfflineKeys();
   const plan = rawPlan as TodayPlanExtended | null;
+  const weekArc = plan?.firstWeekArc?.active ? plan.firstWeekArc : null;
   const memorizeActive = Boolean(plan && !plan.paused && !plan.resting && !offline && !plan.roamMode?.active);
   const memorizeOverview = useMemorizeOverview(memorizeActive);
   const inPostExam = Boolean(
@@ -302,6 +304,18 @@ export function TodaySurface({
   const roamActive = Boolean(plan.roamMode?.active || roamRule || mode === 'roam');
   const navigateTo = (href: string) => navigateHref(href, onNavigate);
   const restToday = () => applyRule({ kind: 'rest', date: plan.day });
+  const keepStandardRhythm = () => {
+    if (!weekArc?.day4) return;
+    const { undoToken, standardLine } = weekArc.day4.override;
+    setRhythmOverride(undoToken);
+    showUndoToast({
+      phase: 'success',
+      message: standardLine,
+      undoLabel: '撤回',
+      undoToken,
+      onUndo: () => setRhythmOverride(current => (current === undoToken ? null : current)),
+    });
+  };
   const clearRule = (rule: StoredRule) => applyRule(null, rule);
 
   function toggleRoamMode() {
@@ -500,6 +514,17 @@ export function TodaySurface({
         </div>
       </header>
 
+      {weekArc?.day4 && !plan.paused && !plan.resting && (
+        <div className="tv2-focus-actions" data-first-week="day4" role="status">
+          <p className="tv2-muted">
+            {rhythmOverride === weekArc.day4.override.undoToken ? weekArc.day4.override.standardLine : weekArc.day4.quietLine}
+          </p>
+          {rhythmOverride !== weekArc.day4.override.undoToken && (
+            <Button variant="text" size="sm" onClick={keepStandardRhythm}>{weekArc.day4.override.label}</Button>
+          )}
+        </div>
+      )}
+
       {plan.roamMode?.suggested && !roamActive && (
         <Banner tone="sage" action={<Button variant="text" size="sm" disabled={locked} onClick={toggleRoamMode}>一键切到只听不考</Button>}>
           根据你近期的学习节奏，今天切到「只听不考」漫游模式会更省力。
@@ -666,6 +691,16 @@ export function TodaySurface({
             schoolStorm={plan.schoolStorm ?? null} schoolRules={plan.rules}
             onRetractSchoolRule={clearRule} locked={locked} onPlanChanged={reload} onCompanionHandoff={handoffToCompanion}
           />
+        )}
+        {weekArc?.day7 && !plan.paused && (
+          <section className="tv2-section" aria-label="首周真实证据">
+            <p className="tv2-muted">{weekArc.day7.sentence}</p>
+            <div className="tv2-focus-actions">
+              {weekArc.day7.evidence.map((item, index) => (
+                <a key={`${item.href}:${index}`} className="tv2-inline-link" href={item.href}>{item.label}</a>
+              ))}
+            </div>
+          </section>
         )}
       </div>
 

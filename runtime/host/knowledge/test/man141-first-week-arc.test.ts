@@ -1,0 +1,61 @@
+import { expect, it } from 'vitest';
+import { factId } from '../../../../kernel/src/declarations/ids.ts';
+import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { materialType } from '@mangekyo/module-content/views/text-material';
+import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
+import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
+import { studioLearner } from '../../core/identity.ts';
+import { openOrganizer } from '../organizer.ts';
+
+it('MAN-141: Day 2 carries the real yesterday mistake into Today top-card reason and isolates save_only materials', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const [activity, plan] = await loadStudioTestModules('activity', 'plan');
+    const hooks = { onFactsChanged: async () => {} };
+    const { send } = studioTestCommands(db, [activity, plan], 'man141-arc', 'storage', { hooks });
+    const paperId = '01ARZ3NDEKTSV4RRFFQ69G5FA6';
+    const attemptId = '01ARZ3NDEKTSV4RRFFQ69G5FA7';
+    const saveOnlyMaterialId = factId('01ARZ3NDEKTSV4RRFFQ69G5FA8');
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(
+        tx,
+        tick,
+        saveOnlyMaterialId,
+        materialType,
+        { title: '仅保存私密材料', text: '不授权教学的草稿', savedAt: '2026-12-08T22:30:00.000Z' },
+        ['storage'],
+      );
+    }));
+    await send('activity.saveWorkbookPaper', 'man141-paper', {
+      id: paperId,
+      data: {
+        title: '楞次定律方向 · 首日微课',
+        savedAt: '2026-12-08T21:00:00.000Z',
+        questions: [{ id: 'q1', kind: 'numeric', prompt: '楞次定律方向', answer: 2, tolerance: 0, unit: null, explanation: null }],
+      },
+    });
+    await send('activity.submitWorkbookAttempt', 'man141-attempt', {
+      id: attemptId,
+      data: { paperId, requestId: 'man141-attempt', submittedAt: '2026-12-08T21:05:00.000Z', answers: { q1: '9' } },
+    });
+
+    const day2Organizer = openOrganizer(db, activity, plan, hooks, undefined, undefined, () => '2026-12-09T10:00:00.000Z');
+    const today = await day2Organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
+    expect(today.firstWeekArc).toMatchObject({
+      active: true,
+      accountAgeDays: 1,
+      day2: {
+        day: 2,
+        conceptTitle: '楞次定律方向',
+        workMinutes: 3,
+        href: `/papers/${paperId}?from=/today&attempt=${attemptId}&item=q1`,
+      },
+    });
+    expect(today.items[0]?.why[0]).toContain('昨天你花 3 分钟弄通了「楞次定律方向」');
+    expect(today.items[0]?.candidate.title).toContain('楞次定律方向');
+    expect(JSON.stringify(today.firstWeekArc)).not.toContain('仅保存私密材料');
+
+    const day10Organizer = openOrganizer(db, activity, plan, hooks, undefined, undefined, () => '2026-12-18T10:00:00.000Z');
+    const day10 = await day10Organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
+    expect(day10.firstWeekArc).toEqual({ active: false });
+  }, { postgres: false });
+}, 25_000);

@@ -510,6 +510,16 @@ function rankCandidate(candidate: PlanCandidate, ctx: ScoringContext, tradeoffs:
   const info = candidate.information ?? (candidate.retention === undefined ? 0 : 4 * candidate.retention * (1 - candidate.retention));
   const why = [candidate.reason];
   let score = 20 + 30 * info + (1 - (candidate.retention ?? 1)) * 12;
+  const day2 = ctx.input.firstWeekArc?.active ? ctx.input.firstWeekArc.day2 : null;
+  if (day2) {
+    const hit = candidate.open?.id === day2.conceptId ||
+      candidate.topic.includes(day2.conceptTitle) ||
+      candidate.title.includes(day2.conceptTitle);
+    if (hit) {
+      score += 90;
+      why.unshift(day2.memoryReason);
+    }
+  }
   const add: AddScore = (delta, note) => {
     score += delta;
     if (note) why.push(note);
@@ -566,7 +576,13 @@ function selectTodayItems(params: ScoringContext & {
     }
   }
   const actions = ['defer', 'replace', 'rest', 'lock'] as const;
-  const suggested = selected.map(({ candidate, why }) => ({ candidate, why, actions }));
+  const day2Reason = params.input.firstWeekArc?.active ? params.input.firstWeekArc.day2?.memoryReason ?? null : null;
+  const day2Included = day2Reason !== null && selected.some(({ why }) => why.includes(day2Reason));
+  const suggested = selected.map(({ candidate, why }, index) => ({
+    candidate,
+    why: index === 0 && day2Reason && !day2Included ? [day2Reason, ...why] : why,
+    actions,
+  }));
   const items = params.input.reducedPressure ? [] : suggested;
   const reentryConstraint = reentryFirstDay ? {
     active: true as const,
@@ -678,8 +694,10 @@ export function planToday(input: TodayInput) {
     explicitPackIds,
     pendingProtectedCount: reservation.pendingProtected.length,
   });
+  const weekArc = input.firstWeekArc?.active ? input.firstWeekArc : null;
   return {
     day,
+    firstWeekArc: weekArc ?? { active: false as const },
     ...projectExamPlan(input, policy),
     returning,
     ...selection,

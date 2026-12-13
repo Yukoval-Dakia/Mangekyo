@@ -116,8 +116,33 @@ export type TodayExamTaper = {
   readonly reviews: readonly { readonly title: string; readonly open: ActivityRef }[];
 };
 
+export type TodayFirstWeekArc = {
+  readonly active: boolean;
+  readonly accountAgeDays?: number;
+  readonly day2?: {
+    readonly conceptTitle: string;
+    readonly workMinutes: number;
+    readonly memoryReason: string;
+    readonly conceptId?: string;
+    readonly href?: string;
+  } | null;
+  readonly day4?: {
+    readonly quietLine: string;
+    readonly override: {
+      readonly label: string;
+      readonly undoToken: string;
+      readonly standardLine: string;
+    };
+  } | null;
+  readonly day7?: {
+    readonly sentence: string;
+    readonly evidence: readonly { readonly label: string; readonly href: string }[];
+  } | null;
+};
+
 export type TodayPlanV2 = {
   day: string;
+  firstWeekArc?: TodayFirstWeekArc | null;
   openedAt: string;
   overview: { retained: string[]; faded: string[]; unknown: string[] } | null;
   goal: { id: string; rev: number; text: string | null; status: string } | null;

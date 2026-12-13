@@ -33,10 +33,12 @@ export type MasteryMirrorResult =
   | { readonly status: 'cooldown'; readonly nextEligibleAt: string; readonly remainingDays: number }
   | { readonly status: 'no_eligible_pair'; readonly reason: 'missing_witness' | 'gap_too_short' | 'not_unprompted' };
 
-const HYPE_RE = /(?:太棒了|真厉害|恭喜你?|加油|绝了|太强了|了不起|冲鸭|你真棒|超级棒|awesome|congrats|congratulations|great job|amazing|keep it up|well done|you nailed it)/giu;
-const EMOJI_RE = /[🎉🏆🥇🥈🥉🎖🏅🔥👏✨💪🌟🙌🎊]/gu;
+export const HYPE_RE =
+  /(?:太棒了|真厉害|恭喜你?|加油|绝了|太强了|了不起|冲鸭|你真棒|超级棒|awesome|congrats|congratulations|great job|amazing|keep it up|well done|you nailed it)/giu;
+export const EMOJI_RE = /[🎉🏆🥇🥈🥉🎖🏅🔥👏✨💪🌟🙌🎊]/gu;
 
-function sanitizeText(input: string): string {
+/** Shared anti-hype sanitizer for quiet memory views (mastery mirror and first-week arc). */
+export function sanitizeMirrorText(input: string): string {
   return input
     .replace(EMOJI_RE, '')
     .replace(HYPE_RE, '')
@@ -51,7 +53,7 @@ function matchWitnesses(previous: readonly MirrorPastWitness[], current: readonl
   const earliestPast = new Map<string, { witness: MirrorPastWitness; ms: number; excerpt: string }>();
   for (const past of previous) {
     const ms = Date.parse(past.occurredAt);
-    const excerpt = sanitizeText(past.stuckExcerpt);
+    const excerpt = sanitizeMirrorText(past.stuckExcerpt);
     if (!Number.isFinite(ms) || ms > nowMs || !excerpt) continue;
     const prev = earliestPast.get(past.conceptId);
     if (!prev || ms < prev.ms || (ms === prev.ms && past.workRefId < prev.witness.workRefId)) {
@@ -71,7 +73,7 @@ function matchWitnesses(previous: readonly MirrorPastWitness[], current: readonl
     if (!present.unprompted) continue;
     reason = 'gap_too_short';
     const presentMs = Date.parse(present.occurredAt);
-    const independentStepExcerpt = sanitizeText(present.independentStepExcerpt);
+    const independentStepExcerpt = sanitizeMirrorText(present.independentStepExcerpt);
     const spanMs = presentMs - pastEntry.ms;
     if (!Number.isFinite(presentMs) || presentMs > nowMs || !independentStepExcerpt || spanMs < 14 * DAY_MS) continue;
     if (!best || (presentMs - best.presentMs || spanMs - best.spanMs || compareId(best.present.conceptId, present.conceptId)) > 0) {
@@ -109,7 +111,7 @@ export function projectQuietMasteryMirror(input: {
     card: {
       id: `mirror:${past.conceptId}:${past.workRefId}:${present.workRefId}`,
       conceptId: past.conceptId,
-      conceptTitle: sanitizeText(past.conceptTitle) || past.conceptId,
+      conceptTitle: sanitizeMirrorText(past.conceptTitle) || past.conceptId,
       generatedAt: input.nowIso,
       weeksAgo,
       past: {

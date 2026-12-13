@@ -35,6 +35,7 @@ import {
 } from '@mangekyo/module-content/views/knowledge-edge';
 import { projectFirstCut, sourceGapCutInputForMaterial } from '@mangekyo/module-content/views/source-gap-cut';
 import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs } from '@mangekyo/module-content/views/workspace-slice';
+import cognitiveRebuttalFact from '@mangekyo/module-learner/facts/cognitive-rebuttal';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { projectVocabSchedule, readVocabPracticeWords, readVocabScheduleEvidence } from '@mangekyo/module-learner/views/memorize-read';
@@ -49,6 +50,7 @@ import type { GatherContext, Tick } from '@mangekyo/kernel';
 import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
 import todaySlot from '@mangekyo/module-plan/slots/today';
 import { deriveExamTaper, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
+import { projectFirstWeekArc, type FirstWeekTrace } from '@mangekyo/module-plan/views/first-week-arc';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
 } from '@mangekyo/module-plan/views/offline-deliverables';
@@ -256,6 +258,7 @@ export function openOrganizer(
     const previousDay = new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
     const pendingFacts: FactSnapshot[] = [];
     const microRecords: MicroDrillProgressRecord[] = [];
+    const weekTraces: FirstWeekTrace[] = [];
     const [completed, tomorrowCompleted] = [new Set<string | null>(), new Set<string | null>()];
     const materials = new Map<string, FactSnapshot>();
     const paperById = new Map<string, FactSnapshot>();
@@ -273,9 +276,42 @@ export function openOrganizer(
       else completed.add(todayCompletion(fact, day, dayOf));
       if (submittedAt && submittedAt > (latestActivityAt ?? '')) latestActivityAt = submittedAt;
       if (offline) return;
-      if (fact.type === workbookAttemptType) attemptsById.set(fact.ref.id, fact);
+      if (fact.type === workbookAttemptType) {
+        attemptsById.set(fact.ref.id, fact);
+        if (submittedAt !== undefined) {
+          const attempt = tryOr(() => workbookAttempt(fact.value));
+          const minutes = attempt?.effectiveDurationMs === undefined ? undefined : attempt.effectiveDurationMs / 60_000;
+          for (const question of attempt?.paper.questions ?? []) {
+            const outcome = attempt?.feedback.find(item => item.questionId === question.id)?.result;
+            if (outcome !== 'correct' && outcome !== 'partial' && outcome !== 'incorrect') continue;
+            weekTraces.push({
+              id: `${fact.ref.id}:${question.id}`,
+              at: submittedAt,
+              title: question.prompt.slice(0, 120),
+              ...(question.conceptIds?.[0] ? { conceptId: question.conceptIds[0] } : {}),
+              ...(minutes === undefined ? {} : { minutes }),
+              outcome,
+              format: 'practice',
+              ...(question.kind === 'exact' && question.selfCheck ? { independent: false } : {}),
+              purpose: fact.purpose,
+              href: `/papers/${attempt!.paperId}?from=/today&attempt=${fact.ref.id}&item=${question.id}`,
+            });
+          }
+        }
+      }
       const parsed = collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
-      if (parsed) microRecords.push(parsed);
+      if (parsed) {
+        microRecords.push(parsed);
+        weekTraces.push({
+          id: `${fact.ref.id}:${parsed.taskId}`,
+          at: parsed.recordedAt ?? `${parsed.day}T12:00:00.000Z`,
+          title: parsed.taskId,
+          ...(parsed.conceptId ? { conceptId: parsed.conceptId } : {}),
+          ...(parsed.outcome === 'unknown' ? {} : { outcome: parsed.outcome }),
+          format: parsed.kind === 'sensory_anchor' ? 'visual' : parsed.kind === 'dual_source' ? 'reading' : 'practice',
+          purpose: fact.purpose,
+        });
+      }
       if (!submittedAt || submittedDay !== previousDay) return;
       const title = fact.type === workbookAttemptType
         ? (fact.value as { paper?: { title?: unknown } }).paper?.title : (fact.value as { title?: unknown }).title;
@@ -298,6 +334,22 @@ export function openOrganizer(
           case studyRecordType:
             recordCompletion(fact);
             break;
+          case cognitiveRebuttalType: {
+            if (offline) break;
+            const rebuttal = tryOr(() => cognitiveRebuttalFact.schema.parse(fact.value));
+            if (rebuttal) {
+              weekTraces.push({
+                id,
+                at: rebuttal.declaredAt,
+                title: rebuttal.note ?? rebuttal.conceptId,
+                conceptId: rebuttal.conceptId,
+                ...(rebuttal.kind === 'lucky_guess' || rebuttal.kind === 'feel_shaky' ? { outcome: 'partial' as const } : {}),
+                format: 'practice',
+                purpose: fact.purpose,
+              });
+            }
+            break;
+          }
           case materialType:
             materials.set(id, fact);
             if (!paused && isTeaching(fact) && texts.length < 2000) {
@@ -374,6 +426,21 @@ export function openOrganizer(
         allAssessments(tx),
         visibleIntakeRepractice(pendingFacts, read),
       ]);
+      if (!offline) {
+        for (const source of captures.freshSources) {
+          const material = materials.get(source.id);
+          if (!material || !isTeaching(material)) continue;
+          weekTraces.push({
+            id: `fresh:${source.id}`,
+            at: source.savedAt,
+            title: source.title,
+            format: 'visual',
+            ...(source.redPenErrorCount ? { outcome: 'incorrect' as const } : {}),
+            purpose: material.purpose,
+            href: `/materials/saved/${source.id}`,
+          });
+        }
+      }
       const cutSignals = !captures.freshSources.length ? [] : graphSources.flatMap(({ id, title, masteryLevel, errorStageCount }) => {
         if (masteryLevel !== 'fragile' && masteryLevel !== 'developing') return [];
         const status = masteryLevel === 'fragile' ? 'weak' as const : 'shaky' as const;
@@ -461,9 +528,27 @@ export function openOrganizer(
         undefined, new Date(restSettings.now),
       );
       const contentOrder = retrieval && retrievalContentOrder(candidates, retrieval);
+      const conceptTitles = new Map(graphSources.map(source => [source.id, source.title]));
+      // Facts carry logical ticks, not wall-clock creation, so the first real trace anchors Day 1.
+      const firstTraceAt = weekTraces.map(trace => trace.at).filter(at => Number.isFinite(Date.parse(at))).sort()[0];
+      const firstTraceDay = firstTraceAt ? dayOf(firstTraceAt) : day;
+      const accountAgeDays = Math.max(0, Math.round(
+        (Date.parse(`${day}T00:00:00Z`) - Date.parse(`${firstTraceDay}T00:00:00Z`)) / 86_400_000,
+      ));
+      const firstWeekArc = offline || paused
+        ? { active: false as const }
+        : projectFirstWeekArc({
+            accountAgeDays,
+            now: restSettings.now,
+            timeZone: restSettings.timeZone,
+            traces: weekTraces.map(trace => ({
+              ...trace,
+              ...(trace.conceptId ? { conceptTitle: conceptTitles.get(trace.conceptId) ?? trace.title } : {}),
+            })),
+          });
       return {
         ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
-        ...(goal ? { goal } : {}), rules: gatheredRules, candidates,
+        ...(goal ? { goal } : {}), rules: gatheredRules, candidates, firstWeekArc,
         // The catalog already passed duration, lock, refusal and campaign filters. Do not refill it.
         ...(contentOrder?.length ? { contentOrder } : {}), includeBuiltinPacks: false, lastCompletedByTrack,
         explicitProbeOptIn: params.get('probe') === '1' || params.get('explicitProbeOptIn') === '1',
