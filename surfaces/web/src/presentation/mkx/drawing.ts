@@ -79,6 +79,60 @@ export function circuit(edges: Edge[], ports: Terminal[]) {
 }
 
 type Segment = { x0: number; y0: number; x1: number; y1: number; len: number; acc: number };
+export type Matrix = readonly [number, number, number, number, number, number];
+export const ID_MATRIX: Matrix = [1, 0, 0, 1, 0, 0];
+
+export function mulMatrix(m1: Matrix, m2: Matrix): Matrix {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+export function invertMatrix(m: Matrix): Matrix | undefined {
+  const det = m[0] * m[3] - m[1] * m[2];
+  if (!det || !Number.isFinite(det)) return;
+  return [
+    m[3] / det,
+    -m[1] / det,
+    -m[2] / det,
+    m[0] / det,
+    (m[2] * m[5] - m[3] * m[4]) / det,
+    (m[1] * m[4] - m[0] * m[5]) / det,
+  ];
+}
+
+export function applyMatrix(m: Matrix, p: { x: number; y: number }) {
+  return { x: m[0] * p.x + m[2] * p.y + m[4], y: m[1] * p.x + m[3] * p.y + m[5] };
+}
+
+export function parseSvgTransform(spec: string | undefined): Matrix {
+  if (!spec) return ID_MATRIX;
+  let result: Matrix = ID_MATRIX;
+  for (const match of spec.matchAll(/(translate|rotate|scale|matrix|skewX|skewY)\(([^)]+)\)/g)) {
+    const fn = match[1]!;
+    const v = match[2]!.trim().split(/[\s,]+/).map(Number);
+    if (!v.length || v.some(n => !Number.isFinite(n))) continue;
+    let next: Matrix = ID_MATRIX;
+    if (fn === 'translate') next = [1, 0, 0, 1, v[0] ?? 0, v[1] ?? 0];
+    else if (fn === 'scale') next = [v[0] ?? 1, 0, 0, v[1] ?? v[0] ?? 1, 0, 0];
+    else if (fn === 'matrix' && v.length === 6) next = [v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!];
+    else if (fn === 'skewX') next = [1, 0, Math.tan((v[0] ?? 0) * Math.PI / 180), 1, 0, 0];
+    else if (fn === 'skewY') next = [1, Math.tan((v[0] ?? 0) * Math.PI / 180), 0, 1, 0, 0];
+    else if (fn === 'rotate') {
+      const rad = (v[0] ?? 0) * Math.PI / 180;
+      const [cos, sin] = [Math.cos(rad), Math.sin(rad)];
+      const [cx, cy] = [v[1] ?? 0, v[2] ?? 0];
+      next = [cos, sin, -sin, cos, cx - cos * cx + sin * cy, cy - sin * cx - cos * cy];
+    }
+    result = mulMatrix(result, next);
+  }
+  return result;
+}
 
 const PATH_ARITY: Record<string, number> = { M: 2, L: 2, T: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, A: 7, Z: 0 };
 

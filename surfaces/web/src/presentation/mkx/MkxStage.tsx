@@ -3,7 +3,7 @@ import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import { sanitizeStreamingSvgPath, type MkxAttribute, type MkxElement } from '@mangekyo/presentation-runtime/mkx';
 import { brush, content, format, numbers, numeric, raw, shown, text, type NodeProps, type Values } from './bindings.ts';
 import { binding } from './capture.ts';
-import { sampleSvgPath } from './drawing.ts';
+import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, sampleSvgPath, type Matrix } from './drawing.ts';
 import { MkxDrawLayer } from './MkxDrawLayer.tsx';
 import { clamp, dragRange, MkxDrag, type Box } from './MkxDrag.tsx';
 
@@ -183,43 +183,66 @@ export function MkxStage({ node, scene }: NodeProps) {
   </>;
 }
 
-function findStagePath(parent: MkxElement, pathName: string): string {
+function findStagePath(
+  parent: MkxElement, pathName: string, vars: Values, ctm: Matrix = ID_MATRIX,
+): { d: string; matrix: Matrix } | undefined {
   const targetId = pathName.replace(/^#/, '');
   for (const child of parent.children) {
     if (child.kind !== 'element') continue;
-    if (child.tag === 'Path' && raw(child.attrs.id) === targetId) return raw(child.attrs.d);
+    if (child.tag === 'Path' && raw(child.attrs.id) === targetId) return { d: raw(child.attrs.d), matrix: ctm };
     if (child.tag === 'Group') {
-      const nested = findStagePath(child, pathName);
+      const childCtm = mulMatrix(ctm, parseSvgTransform(transform(child, vars)));
+      const nested = findStagePath(child, pathName, vars, childCtm);
       if (nested) return nested;
     }
   }
-  return '';
+  return undefined;
 }
 
-function DragInputs({ stage, node, scene, box }: NodeProps & { stage: MkxElement; box: Box }) {
+function projectBox(view: Box, ctm: Matrix): Box {
+  const inv = invertMatrix(ctm);
+  if (!inv) return view;
+  const [a, b, c, d, e, f] = inv;
+  const x = view.x + view.width / 2;
+  const y = view.y + view.height / 2;
+  const width = Math.abs(a * view.width) + Math.abs(c * view.height);
+  const height = Math.abs(b * view.width) + Math.abs(d * view.height);
+  return { x: a * x + c * y + e - width / 2, y: b * x + d * y + f - height / 2, width, height };
+}
+
+function DragInputs({ stage, node, scene, box, ctm = ID_MATRIX }: NodeProps & { stage: MkxElement; box: Box; ctm?: Matrix }) {
   return <>{node.children.map((child, i) => {
     if (child.kind !== 'element') return null;
-    if (child.tag === 'Group') return <DragInputs key={i} stage={stage} node={child} scene={scene} box={box} />;
+    if (child.tag === 'Group') {
+      const childCtm = mulMatrix(ctm, parseSvgTransform(transform(child, scene.vars)));
+      return <DragInputs key={i} stage={stage} node={child} scene={scene} box={box} ctm={childCtm} />;
+    }
     const target = binding({ node: child, scene });
     if (!target || child.tag !== 'Drag') return null;
     const onPath = child.attrs.mode === 'onPath';
     const point = child.attrs.mode !== 'angle' && !['x', 'y'].includes(raw(child.attrs.axis));
-    const range = dragRange(child, scene.vars, box);
+    const localBox = projectBox(box, ctm);
+    const range = dragRange(child, scene.vars, localBox);
     if (point && onPath) {
       const pathName = raw(child.attrs.path);
-      const track = sampleSvgPath(findStagePath(stage, pathName) || pathName);
+      const found = findStagePath(stage, pathName, scene.vars);
+      const track = sampleSvgPath(found ? found.d : pathName);
       if (!track) return <div className="mkx-choices" key={i}><small>{target.label} · 轨迹未就绪</small></div>;
+      const invDrag = invertMatrix(ctm);
+      const toDrag = found ? (invDrag ? mulMatrix(invDrag, found.matrix) : found.matrix) : ID_MATRIX;
+      const fromDrag = invertMatrix(toDrag);
       const px = target.data.x;
       const py = target.data.y;
       const hasPoint = typeof px === 'number' && typeof py === 'number';
-      const progress = hasPoint ? String(Number(track.nearestT({ x: px, y: py }).toFixed(4))) : '';
+      const savedPathPt = hasPoint && fromDrag ? applyMatrix(fromDrag, { x: px, y: py }) : hasPoint ? { x: px, y: py } : undefined;
+      const progress = savedPathPt ? String(Number(track.nearestT(savedPathPt).toFixed(4))) : '';
       return <div className="mkx-choices" key={i}>
         <label>{target.label} 轨迹进度
           <input type="number" min={0} max={1} step="any" disabled={target.disabled} value={progress}
             onChange={e => {
               const parsed = e.currentTarget.valueAsNumber;
               if (!Number.isFinite(parsed)) return;
-              const pt = track.at(clamp(parsed, 0, 1));
+              const pt = applyMatrix(toDrag, track.at(clamp(parsed, 0, 1)));
               const x = clamp(pt.x, range.x[0], range.x[1]);
               const y = clamp(pt.y, range.y[0], range.y[1]);
               target.structured({ kind: 'point', x, y });

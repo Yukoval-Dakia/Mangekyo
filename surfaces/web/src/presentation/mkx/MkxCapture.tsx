@@ -32,8 +32,15 @@ function Choices({ items, node, target }: ListProps) {
   const single = max === 1;
   const ids = readStringList(target.data.ids);
   function choose(id: string) {
-    if (!single && (ids.includes(id) ? ids.length <= min : ids.length >= max)) return;
-    const next = single ? [id] : ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id];
+    const exact = min >= max;
+    if (!single && !exact && (ids.includes(id) ? ids.length <= min : ids.length >= max)) return;
+    const next = single
+      ? [id]
+      : ids.includes(id)
+        ? ids.filter(x => x !== id)
+        : ids.length >= max
+          ? [...ids.slice(1), id]
+          : [...ids, id];
     target.structured({ kind: 'selection', ids: next });
   }
   return <div className="mkx-options" role={single ? 'radiogroup' : 'group'} aria-label={target.label}

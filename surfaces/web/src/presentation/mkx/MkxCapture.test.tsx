@@ -66,6 +66,20 @@ it('enforces min and max selection without blocking keyboard navigation', async 
   expect(last().value.ids).toEqual(['b']);
 });
 
+it('allows editing an exact-count multi-select ChoiceGroup instead of deadlocking', async () => {
+  await show(choice.replace('maxSelect="1"', 'minSelect="2" maxSelect="2"')
+    .replace('</ChoiceGroup>', '<Choice value="c">丙</Choice></ChoiceGroup>'));
+  await clickElement(button('甲'));
+  await clickElement(button('乙'));
+  expect(last().value.ids).toEqual(['a', 'b']);
+  await clickElement(button('甲'));
+  expect(last().value.ids).toEqual(['b']);
+  await clickElement(button('丙'));
+  expect(last().value.ids).toEqual(['b', 'c']);
+  await clickElement(button('甲'));
+  expect(last().value.ids).toEqual(['c', 'a']);
+});
+
 it('previews expressions through MathText and keeps code, numeric units and escaped paths distinct', async () => {
   await show('<InputSlot inputKind="expr" bindSlot="e"/><InputSlot inputKind="code" bindSlot="code"/>' +
     '<InputSlot inputKind="numeric" bindSlot="n" bindPath="/a~1b/~0" unit="cm"/>');
@@ -267,16 +281,18 @@ it('falls back to viewport clamping when snapGrid has no grid points inside Stag
   expect(last().value).toEqual({ kind: 'points', points: [[2.5, 3]] });
 });
 
-it('constrains onPath 2D Drag in textOnly mode to path progress rather than arbitrary coordinates', async () => {
+it('constrains onPath 2D Drag in textOnly mode to path progress and respects Group transforms', async () => {
   const source = stage(
     '<Path id="diag" d="M0 0L100 100"/>' +
+    '<Group translate={[20,10]}><Path id="shifted" d="M0 0L50 0"/></Group>' +
     '<Drag mode="onPath" path="#diag" bindSlot="p1"/>' +
-    '<Drag mode="onPath" path="M0 10L100 10" bounds={[20,0,80,100]} bindSlot="p2"/>',
+    '<Drag mode="onPath" path="M0 10L100 10" bounds={[20,0,80,100]} bindSlot="p2"/>' +
+    '<Drag mode="onPath" path="#shifted" bindSlot="p3"/>',
   );
   await show(source, { textOnly: true });
   expect(find('svg')).toBeNull();
   const inputs = [...mounted.container.querySelectorAll<HTMLInputElement>('input[type=number]')];
-  expect(inputs).toHaveLength(2);
+  expect(inputs).toHaveLength(3);
   expect([inputs[0]!.min, inputs[0]!.max]).toEqual(['0', '1']);
   await setInputValue(inputs[0]!, '0.5');
   expect(last().value).toEqual({ kind: 'point', x: 50, y: 50 });
@@ -284,6 +300,10 @@ it('constrains onPath 2D Drag in textOnly mode to path progress rather than arbi
   expect(last().value).toEqual({ kind: 'point', x: 20, y: 10 });
   await setInputValue(inputs[1]!, '1');
   expect(last().value).toEqual({ kind: 'point', x: 80, y: 10 });
+  await setInputValue(inputs[2]!, '0');
+  expect(last().value).toEqual({ kind: 'point', x: 20, y: 10 });
+  await setInputValue(inputs[2]!, '1');
+  expect(last().value).toEqual({ kind: 'point', x: 70, y: 10 });
 });
 
 it('treats root slot maps as controlled and never edits a locked list or pair', async () => {
