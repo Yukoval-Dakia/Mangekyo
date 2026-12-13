@@ -131,7 +131,7 @@ const validRev = (rev?: number): rev is number => rev !== undefined && Number.is
 /** The permit commits the possibility of exposure. Only the mounted foreground view confirms display. */
 export function useWorkbookPresentation(
   paperId: string, revision: number | undefined, items: readonly string[],
-  binding?: {kind: 'question' | 'solution'; attempt: {id: string; rev?: number}},
+  binding?: {kind: 'question' | 'solution'; attempt: {id: string; rev?: number}; recheckKey?: string},
 ) {
   const visible = useVisibleDocument();
   const [retry, setRetry] = useState(0);
@@ -170,6 +170,7 @@ export function useWorkbookPresentation(
   }, [request, path, key, payload]);
   const current = receipt?.key === key ? receipt : undefined;
   const permit = request && current?.permit;
+  const recheck = binding?.recheckKey ?? '';
   useEffect(() => {
     if (!permit) return;
     const controller = new AbortController();
@@ -192,7 +193,7 @@ export function useWorkbookPresentation(
       });
     });
     return () => { cancelAnimationFrame(frame); controller.abort(); };
-  }, [path, payload, key, permit, confirmRetry]);
+  }, [path, payload, key, permit, confirmRetry, recheck]);
 
   const unconfirmed = confirmationError?.key === key ? confirmationError.error : undefined;
   return {

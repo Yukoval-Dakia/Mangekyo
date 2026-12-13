@@ -167,10 +167,13 @@ function WorkbookSession({
     return assessmentByQuestion.get(itemId)?.verdict ?? feedbackByQuestion.get(itemId)?.result;
   };
 
+  const currentReviewVerdict = current ? effectiveVerdict(current.id) : undefined;
+  const currentCorrected = current ? correctedItemIds.has(current.id) : false;
+  const stuckEligible = Boolean(submittedAttempt && current && currentReviewVerdict === 'incorrect' && !currentCorrected);
   const activeItems = useMemo(() => (current ? [current.id] : []), [current]);
   const presentation = useWorkbookPresentation(
     paperId, submittedAttempt ? submittedAttempt.paperRev : paper?.revision, activeItems,
-    submittedAttempt ? { kind: 'question', attempt: submittedAttempt } : undefined,
+    submittedAttempt ? { kind: 'question', attempt: submittedAttempt, recheckKey: stuckEligible ? 'incorrect' : '' } : undefined,
   );
   const currentFeedback = current ? feedbackByQuestion.get(current.id) : undefined;
   const solutionEligible = currentFeedback?.expected != null &&
@@ -622,7 +625,6 @@ function WorkbookSession({
     return () => { setDeskLensSpoilerShield({ active: false }); };
   }, [mode]);
 
-  const currentReviewVerdict = current ? effectiveVerdict(current.id) : undefined;
   const currentMistake = Boolean(submittedAttempt && current && isMistake(currentReviewVerdict));
   const currentConceptId = currentFeedback?.dualBacktrace?.target?.conceptIds?.[0];
   useEffect(() => {
@@ -652,7 +654,6 @@ function WorkbookSession({
   const reviewFeedback = currentFeedback && solutionEligible && !solutionPresentation.allowed
     ? { ...currentFeedback, expected: null, explanation: null } : currentFeedback;
   const currentAssessment = current ? assessmentByQuestion.get(current.id) : undefined;
-  const currentCorrected = current ? correctedItemIds.has(current.id) : false;
   const currentAssessEligible = submittedAttempt !== null && current?.kind === 'rubric' && currentFeedback?.answer != null &&
     (currentAssessment === undefined || currentAssessment.verdict === 'pending') && Boolean(assessmentSettings);
   const currentCorrection = submittedAttempt && current && currentFeedback && (currentCorrected || isMistake(currentReviewVerdict)) &&
@@ -684,7 +685,7 @@ function WorkbookSession({
 
   const activeCard = current ? (
     <FocusedQuestionCard
-      stuckReorientation={currentReviewVerdict === 'incorrect' && !currentCorrected ? presentation.stuckReorientation : undefined}
+      stuckReorientation={stuckEligible ? presentation.stuckReorientation : undefined}
       key={submittedAttempt ? `${reviewKey}:${current.id}` : `${paperId}:${current.id}`}
       paperId={paperId} paperRev={submittedAttempt ? (submittedAttempt.paperRev ?? paper.revision) : paper.revision}
       index={index} total={total} question={current} answer={submittedAttempt ? '' : currentItem.answer}
