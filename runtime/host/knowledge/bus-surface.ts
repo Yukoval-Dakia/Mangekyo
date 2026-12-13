@@ -7,9 +7,11 @@ import {
   type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isSpoilerBlockId, publicBusQuestionBlocks, stripSpoilerFields } from '@mangekyo/module-activity/views/bus-preview';
-import { latestReadingEvidence, readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import {
+  conceptForecastSignals, latestReadingEvidence, readConceptAttemptEvidence,
+} from '@mangekyo/module-activity/views/concept-evidence';
 import annotationFact from '@mangekyo/module-activity/facts/passage-annotation';
-import { classroomType } from '@mangekyo/module-activity/views/classroom-values';
+import { classroomFact, classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import {
   INT32_MAX, isInt32Revision, memoAsync, optionalRecord, REQUEST_ID_PATTERN, tryOr,
@@ -23,6 +25,9 @@ import {
   type PassageGranularity, type PassageProjection, type PassageTextBlock,
 } from '@mangekyo/module-capture/views/passage-location';
 import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import {
+  restrictedReadingPreset, selectMasteredTransferBridge, type MasteredBridgeCandidate, type MasteredTransferBridge,
+} from '@mangekyo/module-content/views/mastered-transfer-bridge';
 import { selectReadingPrerequisites, type ReadingPrerequisite } from '@mangekyo/module-content/views/reading-preflight';
 import { compareReadingPassages, quoteAtOffsets, selectReadingSource, type ReadingDifference } from '@mangekyo/module-content/views/source-reconciler';
 import { materialType } from '@mangekyo/module-content/views/text-material';
@@ -41,6 +46,7 @@ import type { RoutePack } from '../core/context.ts';
 import { endpointDigest, RequestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
 import { stableId, storageRead, studioHost, studioLearner, studioModule, teachingRead, ulidExact } from '../core/identity.ts';
+import { readAuthorizedRetention } from './learner-radar.ts';
 import { isMaterialIntakePair, materialIntakeLink } from '../core/reading.ts';
 
 export { stripSpoilerFields };
@@ -72,6 +78,7 @@ type ReadingAidPassage = {
 type ReadingAids = {
   readonly comparison: (ReadingDifference & { readonly passages: readonly [ReadingAidPassage, ReadingAidPassage] }) | null;
   readonly prerequisites: readonly ReadingPrerequisite<ReadingAidPassage>[];
+  readonly masteredBridge?: MasteredTransferBridge | null;
 };
 
 const ANNOTATION_OWNER = stableId('bus-passage-annotations-v1', studioLearner);
@@ -448,7 +455,7 @@ async function readAidPassage(
     await checkTextbookBasis(read, asset.basis ?? []);
   } else if (fact.type === materialType) {
     const intake = await linkedIntake(tx, current, 'teaching');
-    if (intake && objVal(intake.value).purposePreset === 'turn_only') return;
+    if (intake && restrictedReadingPreset(objVal(intake.value).purposePreset)) return;
   } else if (fact.type !== captureSourceType) return;
   if (isSpoilerBlockId(bId) || isScanLikeWithoutCoordinates(fact)) return;
   // 对读只签发唯一的完整公开块。用本次授权正文重建签名，拒绝旧坐标或旧正文。
@@ -464,6 +471,17 @@ async function readAidPassage(
       ? `/materials/saved/${encodeURIComponent(fact.ref.id)}?ref=${encodeURIComponent(ref)}`
       : recordSourceHref(fact, { kind: 'block', blockId: bId });
   return { ref, rev: targetRev, latestRev: current.ref.rev, title: projectFact(fact).title, quote: span.quote, href };
+}
+
+function bridgeDiscipline(fact: FactSnapshot) {
+  const value = objVal(fact.value);
+  const direct = trimmed(value.discipline) || trimmed(value.subject);
+  if (direct) return direct;
+  for (const tag of toList(value.tags)) {
+    const label = /^(?:discipline|subject|学科)\s*[:：]\s*(.+)$/i.exec(trimmed(tag))?.[1]?.trim();
+    if (label) return label;
+  }
+  return undefined;
 }
 
 export async function readReadingAids(
@@ -487,7 +505,7 @@ export async function readReadingAids(
         ...authorized,
         async fact<Value = Json>(...args: Parameters<typeof authorized.fact>) {
           const fact = await authorized.fact<Value>(...args);
-          if (['save_only', 'turn_only'].includes(String(objVal(fact.value).purposePreset)) || objVal(fact.value).archived === true)
+          if (restrictedReadingPreset(objVal(fact.value).purposePreset) || objVal(fact.value).archived === true)
             throw new FactNotFoundError(fact.ref.id);
           return fact;
         },
@@ -521,9 +539,85 @@ export async function readReadingAids(
         );
         return opened.flatMap(item => (item ? [{ fact: item.fact, edge: item.original }] : []));
       };
+      const targetLinksFor = async (ids: readonly FactId[]): Promise<QuestionConceptLink[]> => {
+        if (!ids.length) return [];
+        const targets = await edges(['targets_concept'], 'to', ids,
+          ({ from, to }) => from.kind === 'question' && to.kind === 'concept' && ids.includes(to.sourceUse.id),
+        );
+        return targets.map(({ fact, edge: { from, to } }) => ({
+          conceptId: to.sourceUse.id, questionId: from.sourceUse.id, questionRev: from.sourceUse.rev,
+          edgeRef: { ...fact.ref, type: fact.type },
+        }));
+      };
+      const readBridge = async (targets: readonly FactId[]): Promise<MasteredTransferBridge | null> => {
+        const bridges = await edges(
+          ['shares_motif', 'related_to', 'contrasts_with'], 'either', targets,
+          ({ from, to, verification }) => Boolean(verification) && from.kind === 'concept' && to.kind === 'concept' &&
+            !from.blockId && !to.blockId && targets.includes(from.sourceUse.id) !== targets.includes(to.sourceUse.id),
+        );
+        const pairs = bridges.map(({ fact, edge }) => {
+          const target = targets.includes(edge.to.sourceUse.id) ? edge.to : edge.from;
+          return { edgeId: fact.ref.id, edge, target: target.sourceUse, source: otherEp(edge, target.sourceUse.id).sourceUse };
+        });
+        const ids = [...new Set(pairs.map(pair => pair.source.id))];
+        const links = await targetLinksFor(ids);
+        if (!links.length) return null;
+        const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, read, links, unavailableAid);
+        const asOf = new Date().toISOString();
+        const latest = latestReadingEvidence(attempts, new Set(ids), asOf);
+        if (!latest.size) return null;
+        const retention = await readAuthorizedRetention(tx, { callerPurpose: 'teaching', maySend: () => true }, async fact =>
+          !!await read.fact(fact.ref.id, { mode: 'pinned', rev: fact.ref.rev }).catch(quietAid),
+        );
+        // freezeCognition 只为已观测信念生成概率预测。拒绝仅凭时间衰减估出的 steady。
+        const observed = retention.forecasts.filter(({ forecast: { method, estimate } }) =>
+          method.id === 'cognition' && method.version === '6.1' && estimate.kind === 'probabilistic',
+        );
+        const forecasts = conceptForecastSignals(observed, links, ids);
+        const mastery = projectBatchConceptMastery({ asOf, conceptIds: ids, attempts, incompleteConceptIds, forecasts });
+        const candidates: MasteredBridgeCandidate[] = [];
+        for (const { edgeId, edge, source, target } of pairs) {
+          const state = mastery.get(source.id);
+          const hit = latest.get(source.id);
+          if (state?.status !== 'steady' || state.retrievability === null || state.independentCount < 2) continue;
+          if (!hit || hit.outcome !== 'correct' || hit.evidenceKind === 'correction') continue;
+          const [src, tgt, submission, question] = await Promise.all([
+            read.fact(source.id, { mode: 'following' }).catch(quietAid),
+            read.fact(target.id, { mode: 'following' }).catch(quietAid),
+            read.fact(hit.submission.id, { mode: 'pinned', rev: hit.submission.rev }).catch(quietAid),
+            read.fact(hit.questionId, { mode: 'pinned', rev: hit.questionRev }).catch(quietAid),
+          ]);
+          if (src?.ref.rev !== source.rev || tgt?.ref.rev !== target.rev || submission?.type !== hit.submission.type || !question) continue;
+          const prompt = extractPassageBlocks(question).find(b => b.id === objVal(question.value).promptBlockId);
+          if (!prompt) continue;
+          const span = locateQuoteInBlocks([prompt], { start: 0, end: prompt.text.length, granularity: 'passage', occurrenceIndex: 0 });
+          if (!span) continue;
+          const ref = encodePassageRef(passagePayloadFromProjection(hit.questionId, hit.questionRev, span));
+          if (!decodePassageRef(ref)) continue;
+          candidates.push({
+            edgeId, edgeKind: edge.kind, sharedSkeleton: edge.motifBridge?.sharedSkeleton ?? edge.scope,
+            motifDisciplines: edge.motifBridge?.disciplines,
+            sourceConceptId: source.id, sourceTitle: projectFact(src).title, sourceDiscipline: bridgeDiscipline(src),
+            targetConceptId: target.id, targetTitle: projectFact(tgt).title, targetDiscipline: bridgeDiscipline(tgt),
+            beliefState: 'observed', masteryStatus: state.status, masteredAt: hit.occurredAt, purpose: src.purpose,
+            provenanceRef: { label: '回看原题', ref },
+          });
+        }
+        return selectMasteredTransferBridge({ candidates, asOfIso: asOf });
+      };
       const passage = (target: KnowledgeEndpoint, pinnedRef?: string) =>
         readAidPassage(tx, read, target.sourceUse.id, target.sourceUse.rev, target.blockId!, pinnedRef);
       const id = sourceId as FactId;
+      const origin = await read.fact(id, { mode: 'following' });
+      if (origin.type === classroomType) {
+        if (selection || origin.ref.rev !== rev) return noReadingAids;
+        const room = classroomFact(origin.value);
+        if (room.status !== 'active' || room.handout?.archivedSnapshot) return noReadingAids;
+        const intro = room.handout?.blocks.find(b => b.kind === 'explanation' && b.status !== 'skipped' && b.conceptId);
+        if (intro?.kind !== 'explanation' || intro.id !== blockId || !intro.conceptId || !ulidExact.test(intro.conceptId))
+          return noReadingAids;
+        return { ...noReadingAids, masteredBridge: await readBridge([intro.conceptId as FactId]) };
+      }
       const anchors = await edges(
         alignmentKinds,
         'either',
@@ -592,21 +686,15 @@ export async function readReadingAids(
         relations.set(edge.from.sourceUse.id, Math.max(relations.get(edge.from.sourceUse.id) ?? 0, edge.weight ?? edge.confidence ?? 0));
       }
       const ids = [...relations.keys()];
-      if (!ids.length) return { comparison, prerequisites: [] };
-      const targets = await edges(['targets_concept'], 'to', ids,
-        ({ from, to }) => from.kind === 'question' && to.kind === 'concept' && relations.has(to.sourceUse.id),
-      );
-      const links: QuestionConceptLink[] = targets.map(({ fact, edge: { from, to } }) => ({
-        conceptId: to.sourceUse.id, questionId: from.sourceUse.id, questionRev: from.sourceUse.rev,
-        edgeRef: { ...fact.ref, type: fact.type },
-      }));
-      if (!links.length) return { comparison, prerequisites: [] };
+      const masteredBridge = selection ? null : await readBridge([...concepts.keys()]);
+      const links = await targetLinksFor(ids);
+      if (!links.length) return { comparison, prerequisites: [], masteredBridge };
 
       const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, read, links, unavailableAid);
       const asOf = new Date().toISOString();
       const mastery = projectBatchConceptMastery({ asOf, conceptIds: ids, attempts, incompleteConceptIds });
       const eligible = ids.filter(cid => mastery.get(cid)?.status === 'fragile' || mastery.get(cid)?.status === 'fading');
-      if (!eligible.length) return { comparison, prerequisites: [] };
+      if (!eligible.length) return { comparison, prerequisites: [], masteredBridge };
 
       const explanations = Map.groupBy(await alignments(eligible, ['explains']), ({ edge }) => edge.to.sourceUse.id);
       const latest = latestReadingEvidence(attempts, new Set(eligible), asOf);
@@ -645,6 +733,7 @@ export async function readReadingAids(
       const prerequisites = selectReadingPrerequisites(patches);
       return {
         comparison,
+        masteredBridge,
         prerequisites: selection?.mode === 'prerequisite'
           ? prerequisites.filter(i => i.explanation.ref === selection.refs[0])
           : prerequisites,
@@ -916,6 +1005,7 @@ export const createBusSurfaceRoutePack =
       return selection
         ? aids
         : {
+            masteredBridge: aids.masteredBridge ?? null,
             comparison: aids.comparison?.passages.map(({ ref }) => ref) ?? null,
             prerequisites: aids.prerequisites.map(({ prereqId, label, explanation }) => ({ prereqId, label, ref: explanation.ref })),
           };

@@ -6,6 +6,8 @@ import {
 import { Icon } from './icons';
 import MathText from './math-text';
 import { ArtifactView } from './presentation/ArtifactView';
+import { MasteredBridgeStrip } from './textbook/MasteredBridgeStrip';
+import { useReadingAidLinks } from './textbook/ReadingOrbitRail';
 import { Banner, Button, Chip, SurfaceCard } from './ui';
 import { loadFaultPatterns, type FaultPatternWire } from './workbook-v2/api';
 import { DignityPivotBar, SlipMisconceptionMicroProbe } from './workbook-v2/DignityPivotBar';
@@ -87,6 +89,10 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
 }: ClassroomHandoutPaneProps) {
   const handout = room.handout!;
   const archived = room.status === 'archived' || Boolean(handout.archivedSnapshot);
+  const intro = handout.blocks.find(b => b.kind === 'explanation' && b.status !== 'skipped' && b.conceptId);
+  const links = useReadingAidLinks(intro && !archived && !room.carePause && room.status === 'active'
+    ? { sourceId: room.id, rev: room.rev, blockId: intro.id }
+    : undefined);
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
   const [busyBlockId, setBusyBlockId] = useState<string | null>(null);
   const [distilledLinks, setDistilledLinks] = useState<Record<string, string>>({});
@@ -242,6 +248,7 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
                 </header>
                 {block.kind === 'explanation' && (
                   <div className="classroom-block-body">
+                    {block === intro && <MasteredBridgeStrip bridge={links?.masteredBridge} />}
                     <MathText text={block.markdown} />
                     {matchedPattern && index === 0 && (
                       <div className="classroom-block-anchor"><InhibitionAnchorCard pattern={matchedPattern} compact /></div>
