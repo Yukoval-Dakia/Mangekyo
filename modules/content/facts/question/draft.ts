@@ -2,7 +2,7 @@ import { parseTextbookBasis, questionAsset } from '../../views/asset-contract.ts
 import { choice, compact, fields, opt, pageId, record, revision } from '../../views/parse.ts';
 
 export const questionFields = [
-  'title', 'prompt', 'response_schema', 'assessment_contract', 'interaction', 'sources', 'shared_materials',
+  'title', 'prompt', 'response_schema', 'assessment_contract', 'interaction', 'mkx', 'sources', 'shared_materials',
 ] as const;
 const purposes = ['storage', 'teaching'] as const;
 export const questionPurpose = (value: unknown) => opt(value, v => choice(v, purposes, '题目用途'));

@@ -190,7 +190,7 @@ export function buildDraftQuestionAsset(
   basis: readonly QuestionWitness[],
   options?: { readonly learner?: LearnerId },
 ) {
-  const { prompt, title, interaction, sources, shared_materials, ...contract } = parsed.question;
+  const { prompt, title, interaction, mkx, sources, shared_materials, ...contract } = parsed.question;
   return questionAsset({
     kind: 'question',
     title,
@@ -199,6 +199,7 @@ export function buildDraftQuestionAsset(
     basis,
     blocks: [
       { id: 'prompt', parentId: null, body: { kind: 'text', text: prompt } },
+      ...(mkx ? [{ id: 'mkx', parentId: null, body: mkx }] : []),
       ...(interaction === undefined ? [] : [{ id: 'interaction', parentId: null, body: { kind: 'interaction', view: interaction } }]),
       ...(refBlocks(sources, 'sources', basis, options?.learner) ?? []),
       ...(refBlocks(shared_materials, 'shared_materials', basis, options?.learner) ?? []),
@@ -244,6 +245,7 @@ export function buildWorkspaceQuestionDraft(parsed: ReturnType<typeof parseSaveQ
     metaRev = parsed.expected_rev;
     if (Object.keys(parsed.patch).length > 0) {
       const converted = compact({
+        mkx: opt(parsed.patch.mkx, body => [{ id: 'mkx', parentId: null, body }]),
         interaction: opt(parsed.patch.interaction, view => [{ id: 'interaction', parentId: null, body: { kind: 'interaction', view } }]),
         sources: refBlocks(parsed.patch.sources, 'sources', options.basis, learner),
         shared_materials: refBlocks(parsed.patch.shared_materials, 'shared_materials', options.basis, learner),

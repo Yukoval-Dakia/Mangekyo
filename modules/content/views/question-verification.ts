@@ -29,7 +29,13 @@ export async function projectQuestionBlocks(
 ) {
   const checked = new Map<string, StructuredImageBlock | StructuredInteractionBlock>();
   const controls = [];
-  for (const { id, body } of publicQuestionBlocks(asset)) {
+  let blocks: readonly Block[];
+  try {
+    blocks = publicQuestionBlocks(asset, slots);
+  } catch {
+    return { kind: 'blocked', reason: '题面交互与作答字段不匹配，或含有不能公开的内容。' } as const;
+  }
+  for (const { id, body } of blocks) {
     if (body.kind === 'reference' && body.role === 'question') return { kind: 'blocked', reason: '题目含未能安全投影的嵌套题。' } as const;
     if (body.kind === 'image') {
       if (!await publicQuestionImage(read, asset, body.source)) return { kind: 'blocked', reason: '图像缺少已授权的公开题面区域。' } as const;

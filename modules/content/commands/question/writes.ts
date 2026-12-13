@@ -2,7 +2,8 @@ import type { CommandContext, FactId, FactSnapshot, FactWrite, Revision } from '
 import { arithmeticPractice, arithmeticQuestionId, openArithmeticPractice } from '../../views/arithmetic-practice.ts';
 import {
   assetBodyReference, assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQuestionAssessment,
-  mergeTextbookBasis, parseAssetBlocks, questionAsset, requireTextbookBodyBasis, verifyAssetBlockReference,
+  mergeTextbookBasis, parseAssetBlocks, parseQuestionBlockBody, questionAsset, requireTextbookBodyBasis,
+  verifyAssetBlockReference,
   type AssetReadContext, type Block, type QuestionAsset,
 } from '../../views/asset-contract.ts';
 import { compact, fields, findFact, hasPurpose, record, revision, text } from '../../views/parse.ts';
@@ -12,7 +13,7 @@ import {
 } from '../../views/question-state.ts';
 
 function patchAsset(asset: QuestionAsset, { patch, basis }: Extract<ReturnType<typeof parseQuestionWrite>, { expectedRev: number }>) {
-  const { prompt, sources, shared_materials, interaction, ...contract } = patch;
+  const { prompt, sources, shared_materials, interaction, mkx, ...contract } = patch;
   const original = asset.blocks.find(block => block.id === asset.promptBlockId)!;
   let blocks = [...asset.blocks];
   if (prompt !== undefined) {
@@ -29,9 +30,12 @@ function patchAsset(asset: QuestionAsset, { patch, basis }: Extract<ReturnType<t
     };
     blocks = blocks.map(block => (block === original ? revised : block));
   }
-  for (const [input, kind] of [[sources, 'reference'], [shared_materials, 'sharedMaterial'], [interaction, 'interaction']] as const) {
+  const replacements = [
+    [sources, 'reference'], [shared_materials, 'sharedMaterial'], [interaction, 'interaction'], [mkx, 'mkx'],
+  ] as const;
+  for (const [input, kind] of replacements) {
     if (input === undefined) continue;
-    const edits = parseAssetBlocks(input);
+    const edits = parseAssetBlocks(input, parseQuestionBlockBody);
     if (edits.some(block => block.body.kind !== kind || block.parentId !== null)) throw new Error('替换块类型不匹配。');
     blocks = [...blocks.filter(block => block.body.kind !== kind), ...edits];
   }

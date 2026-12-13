@@ -1,9 +1,9 @@
 import {
-  isJson, isSpoilerMarkup, learnerId, parseFactRevisionBasis,
+  isJson, learnerId, parseFactRevisionBasis,
   type Asset as KernelAsset, type FactId, type FactRef, type FactRevisionBasis,
   type FactSnapshot, type JsonObject, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
-import { mkxSummary, validateMkxSource } from '@mangekyo/presentation-runtime/mkx';
+import { parseMkxBlock } from './mkx-block.ts';
 import { bindQuestionAssessment } from './assessment.ts';
 import { parseKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import {
@@ -283,14 +283,6 @@ function objectData(input: unknown): JsonObject {
   return value;
 }
 
-function diagramLabel(input: unknown, limit: number) {
-  const label = mkxSummary(text(input, '图解说明'));
-  if (!label || label.length > limit || isSpoilerMarkup(label) || /@calc_|assessment[_-]?contract/i.test(label)) {
-    throw new Error('图解标题和摘要须为简短、不含答案的纯文本。');
-  }
-  return label;
-}
-
 export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
   const value = record(input);
   switch (value.kind) {
@@ -330,18 +322,8 @@ export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
       if (!allOf.length) throw new Error('关联视图必须有结构条件。');
       return { kind: 'related', target: choice(value.target, ['question', 'work'] as const, '关联视图目标'), allOf };
     }
-    case 'mkx': {
-      fields(value, 'kind', 'source', 'fallback', 'title');
-      const source = text(value.source, '图解源码');
-      const result = validateMkxSource(source);
-      if (!result.ok || !result.doc.children.some(node => node.kind === 'element') ||
-          isSpoilerMarkup(source)) {
-        throw new Error('图解须为 16 KiB 以内的有效 mkx 演示，不能包含答案或评分契约。');
-      }
-      const fallback = diagramLabel(value.fallback, 1000);
-      const title = opt(value.title, v => diagramLabel(v, 180));
-      return { kind: 'mkx', source, fallback, ...compact({ title }) };
-    }
+    case 'mkx':
+      return parseMkxBlock(value, 'presentation').body;
     case 'interaction': {
       fields(value, 'kind', 'view', 'bridgeState');
       const view = objectData(value.view);
@@ -379,6 +361,11 @@ export function parseBlockBody(input: unknown): BlockBody {
   if (value.kind !== 'sharedMaterial') return parseTextbookBlockBody(value);
   fields(value, 'kind', 'source');
   return { kind: 'sharedMaterial', source: parseTextbookReference(value.source) };
+}
+
+export function parseQuestionBlockBody(input: unknown): BlockBody {
+  const value = record(input);
+  return value.kind === 'mkx' ? parseMkxBlock(value, 'assessment').body : parseBlockBody(value);
 }
 
 export function parseAssetBlocks(input: unknown): readonly Block[];
@@ -428,7 +415,7 @@ export function parseAsset(input: unknown): Asset {
   const common = ['kind', 'title', 'blocks', 'basis'];
   if (kind === 'question') {
     fields(value, ...common, 'promptBlockId', 'response_schema', 'assessment_contract');
-    const blocks = parseAssetBlocks(value.blocks);
+    const blocks = parseAssetBlocks(value.blocks, parseQuestionBlockBody);
     const promptBlockId = key(value.promptBlockId);
     if (blocks.length > 128 || !blocks.some(b => b.id === promptBlockId && b.body.kind === 'text'))
       throw new Error('题目需要一个固定题干块。');
@@ -437,13 +424,15 @@ export function parseAsset(input: unknown): Asset {
       if (!rows.length || rows.length > 32) throw new Error('题目评估声明需要 1–32 项。');
       return rows.map(objectData);
     };
-    return {
+    const asset: QuestionAsset = {
       kind,
       ...parseUnit(value),
       blocks,
       promptBlockId,
       ...compact({ response_schema: opt(value.response_schema, contract), assessment_contract: opt(value.assessment_contract, contract) }),
     };
+    if (blocks.some(block => block.body.kind === 'mkx')) publicQuestionBlocks(asset);
+    return asset;
   }
   const base = () => ({ ...parseUnit(value), blocks: parseAssetBlocks(value.blocks), ...parseTags(value) });
   if (kind === 'discipline') {
@@ -566,7 +555,7 @@ export const freezeQuestionAssessment = (asset: QuestionAsset, { id, rev }: Pick
 };
 
 export const interactiveQuestionSlots = (asset: QuestionAsset, ref: Pick<FactRef, 'id' | 'rev'>) =>
-  asset.response_schema && asset.assessment_contract && asset.blocks.some(({ body }) => body.kind === 'interaction')
+  asset.response_schema && asset.assessment_contract && asset.blocks.some(({ body }) => body.kind === 'interaction' || body.kind === 'mkx')
     ? freezeQuestionAssessment(asset, ref).items[0]?.slots : undefined;
 
 type QuestionSource = ({ readonly mode: 'pinned' } & AssetBasis) | ({ readonly mode: 'following' } & FactRevisionBasis);

@@ -1,3 +1,5 @@
+import type { AnswerSlot } from './assessment.ts';
+import { checkQuestionMkx } from './mkx-block.ts';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { isSpoilerBlockId, isSpoilerText, type JsonObject } from '@mangekyo/kernel';
 import { parseAsset, questionPrompt, type Asset, type Block, type QuestionAsset } from './asset-contract.ts';
@@ -41,7 +43,7 @@ export function assetSummary(asset: Pick<Asset, 'blocks'>, limit = 200): string 
 }
 
 /** Unclassified sibling text/formulas are legacy grading notes. Solution markers make the branch private. */
-export function publicQuestionBlocks(asset: QuestionAsset): readonly Block[] {
+export function publicQuestionBlocks(asset: QuestionAsset, releaseSlots?: readonly AnswerSlot[]): readonly Block[] {
   const byId = new Map(asset.blocks.map(block => [block.id, block]));
   const isPublic = (block: Block): boolean => {
     if (isSpoilerBlockId(block.id)) return false;
@@ -56,7 +58,13 @@ export function publicQuestionBlocks(asset: QuestionAsset): readonly Block[] {
     const parent = byId.get(block.parentId);
     return Boolean(parent && (parent.id === asset.promptBlockId || parent.parentId !== null) && isPublic(parent));
   };
-  return asset.blocks.filter(isPublic);
+  const blocks = asset.blocks.filter(isPublic);
+  const diagrams = blocks.flatMap(({ body }) => body.kind === 'mkx' ? [body] : []);
+  if (diagrams.length !== asset.blocks.filter(block => block.body.kind === 'mkx').length) {
+    throw new Error('题面交互不能位于私有解答中。');
+  }
+  checkQuestionMkx(diagrams, asset, releaseSlots);
+  return blocks;
 }
 
 export function questionSolutionFields(asset: QuestionAsset): QuestionSolutionFields {

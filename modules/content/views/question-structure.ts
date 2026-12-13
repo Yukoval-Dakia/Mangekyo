@@ -18,6 +18,7 @@ export type StructuredImageBlock = {
   readonly id: string;
   readonly question?: { readonly id: string; readonly rev: number };
 };
+export type StructuredMkxBlock = Extract<Block['body'], { kind: 'mkx' }> & { readonly id: string };
 export type StructuredInteractionBlock = { readonly kind: 'interaction'; readonly view: JsonObject; readonly id: string };
 export type StructuredListBlock = {
   readonly kind: 'list';
@@ -42,7 +43,7 @@ export type StructuredSharedMaterialBlock = {
 };
 export type StructuredBlock =
   | StructuredTextBlock | StructuredFormulaBlock | StructuredTableBlock | StructuredImageBlock
-  | StructuredInteractionBlock | StructuredListBlock | StructuredReferenceBlock;
+  | StructuredMkxBlock | StructuredInteractionBlock | StructuredListBlock | StructuredReferenceBlock;
 export type StructuredPart = {
   readonly id: string;
   readonly rev: number;
@@ -142,6 +143,7 @@ export function projectSharedMaterialBlock(input: StructureMaterialInput): Struc
     title = input.title?.trim() || null;
     for (const { body } of orderedBlocks({ ...input.asset, blocks: publicQuestionBlocks(input.asset) })) {
       if (body.kind === 'text') paragraphs.push(...numberParagraphs(body.text));
+      else if (body.kind === 'mkx') paragraphs.push(...numberParagraphs(body.fallback));
       else if (body.kind === 'formula') {
         const latex = normalizeStoredLatex(body.latex);
         const n = paragraphs.length + 1;
@@ -168,6 +170,7 @@ function structuredBlock({ id, body }: Block): StructuredBlock | null {
     const t = normalizeStoredText(body.text).trim();
     return t ? { kind: 'text', id, text: t } : null;
   }
+  if (body.kind === 'mkx') return { id, ...body };
   if (body.kind === 'formula') return { kind: 'formula', id, latex: normalizeStoredLatex(body.latex) };
   if (body.kind === 'table') return { kind: 'table', id, rows: body.rows.map(row => row.map(normalizeStoredText)) };
   return body.kind === 'reference' ? { kind: 'reference', id, role: body.role } : null;
@@ -277,6 +280,6 @@ export function truncateSafeMath(text: string, limit: number): string {
 export function backgroundSummary(structure: QuestionStructure | null, limit = 120): string {
   if (!structure) return '';
   const material = structure.sharedMaterial?.paragraphs.map(p => p.text).join('');
-  const stem = structure.blocks.flatMap(b => (b.kind === 'text' ? [b.text] : [])).join(' ');
+  const stem = structure.blocks.flatMap(b => b.kind === 'text' ? [b.text] : b.kind === 'mkx' ? [b.fallback] : []).join(' ');
   return truncateSafeMath(material || stem || structure.prompt, limit);
 }

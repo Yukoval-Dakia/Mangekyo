@@ -27,6 +27,7 @@ function printBlocks(blocks: readonly PublicBlock[] | undefined, question: Quest
       case 'image': return [{ kind: 'image', alt: block.alt, crop: { question, blockId: block.id } }];
       case 'list': return block.items.flatMap((item, index) => [{ kind: 'text', text: block.order === 'number' ? `${index + 1}.` : '•' }, ...printBlocks([item], question)]);
       case 'reference': return [{ kind: 'text', text: block.role === 'citation' ? '引用' : '参阅作品' }];
+      case 'mkx': return [{ kind: 'text', text: block.fallback }];
       case 'interaction': return [];
     }
   });
