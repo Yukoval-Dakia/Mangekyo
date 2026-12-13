@@ -122,14 +122,15 @@ export function openCapturePapers(
       facts: [issued, current],
     };
   }
-  const paperRequest = <T>(work: () => Promise<T>) =>
+  const paperRequest = <T>(work: () => Promise<T>, background = false) =>
     work().catch(error => {
       if (error instanceof k.LifecycleError) throw error;
       if (error instanceof paperOps.PaperExtractionError)
         throw new hc.RequestError(error.reason === 'missing-pin' ? 422 : 409, error.message);
       if (k.isFactUnavailable(error)) throw new hc.RequestError(404, '找不到当前可读取的纸面依据。');
       if (error instanceof AnchoredPdfError || error instanceof AssetBasisError
-          || error instanceof WorkbookPresentationError || (error instanceof Error && error.constructor === Error)) throw stale();
+          || error instanceof WorkbookPresentationError
+          || (!background && error instanceof Error && error.constructor === Error)) throw stale();
       throw error;
     });
   const ifAvailable = <T>(work: () => Promise<T>) =>
@@ -204,7 +205,9 @@ export function openCapturePapers(
   }
   const write = <T>(
     run: (read: k.ReadContext, command: PaperStudioCommand, tx: k.DbTransaction) => Promise<T>,
-    options: { readonly cleanPdf?: string; readonly source?: k.FactId; readonly issuances?: readonly k.FactId[] } = {},
+    options: {
+      readonly cleanPdf?: string; readonly source?: k.FactId; readonly issuances?: readonly k.FactId[]; readonly background?: boolean;
+    } = {},
   ) =>
     paperRequest(async () => {
       const scope = externalScope(db, { readOnly: true });
@@ -236,15 +239,15 @@ export function openCapturePapers(
           },
         },
       );
-    });
+    }, options.background);
   const vision = hc.openPaperReturnVision(db, capture, hooks, options,
-    async (tx, request) => {
+    (tx, request) => paperRequest(async () => {
       const read = learnerRead(tx, externalScope(db, { readOnly: true }).check(tx));
       const basis = await readPdfDiagnosticPage(read, request);
       await admitSource(tx, read, basis.issue, basis.issuingSource);
       await paperOps.openIssuedPaper(read, request.issuanceId);
       return basis;
-    },
+    }),
     (ref, request, result) => write(async (_read, command, tx) => {
       await result.authorize(tx);
       const { fact, issuance } = result.basis;
@@ -253,7 +256,7 @@ export function openCapturePapers(
         diagnostic: result.diagnostic, items: result.items,
       }, undefined, result.watermark);
       if (!await k.finishWork(host.boundDb(tx), ref)) throw stale();
-    }, { issuances: [request.issuanceId] }),
+    }, { issuances: [request.issuanceId], background: true }),
     (tx, id, page) => printedBasis(tx, learnerRead(tx, externalScope(db, { readOnly: true }).check(tx)), id, page),
   );
   return {

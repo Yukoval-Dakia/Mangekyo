@@ -7,8 +7,9 @@ import { type CompletionTransport, type TeachingProvider } from '@mangekyo/execu
 import { sandboxSpec } from '../learning-tools.ts';
 import { buildSearchSpecs } from '../agent-tools.ts';
 import { mapAgentErrorToTeachingError } from '../authoring-shared.ts';
+import { passesRigorCheck, rigorSelfCheck } from './question-rigor.ts';
 
-const onboardingPrompt = teachingSkillBody('onboarding-skill');
+const onboardingPrompt = teachingSkillBody('onboarding-skill').replace('{{rigor}}', rigorSelfCheck);
 
 export type OnboardingMode = 'llm' | 'offline_manual' | 'auto';
 export type OnboardingQuickPrefs = {
@@ -25,7 +26,10 @@ export type OnboardingPlan = {
   exams?: OnboardingExam[];
   restWeekdays?: number[];
   companionMemo: string;
-  disciplines: { key: string; title: string; learningScope: string; mastery: string; assessment: string[]; boundaries: string[] }[];
+  disciplines: {
+    key: string; title: string; learningScope: string; mastery: string;
+    assessment: string[]; boundaries: string[]; calculatorAllowed?: boolean;
+  }[];
   concepts: { key: string; subject: string; title: string; summary: string; semesterTag: string }[];
   edges: { fromKey: string; toKey: string; kind: 'prereq_of' | 'related_to'; rationale: string }[];
   starterQuestions: {
@@ -175,6 +179,7 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
       mastery: cleanText(d.mastery, 160) || '稳定独立作答',
       assessment: stringList(d.assessment, 6, 80),
       boundaries: stringList(d.boundaries, 6, 80),
+      ...(typeof d.calculatorAllowed === 'boolean' ? { calculatorAllowed: d.calculatorAllowed } : {}),
     }))
     .filter(d => d.title);
   const concepts = (Array.isArray(raw.concepts) ? raw.concepts : [])
@@ -203,6 +208,7 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
     .filter(isRecord)
     .slice(0, 6)
     .map((q, i) => ({
+      rigor: q.rigor,
       key: cleanText(q.key, 40) || `q${i}`,
       subject: cleanText(q.subject, 60) || (disciplines[0]?.title ?? '核心学科'),
       title: cleanText(q.title, 100),
@@ -215,7 +221,11 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
         | 'core'
         | 'stretch',
     }))
-    .filter(q => q.title && q.prompt && q.answer);
+    .filter(q => {
+      const discipline = disciplines.find(d => d.title === q.subject || d.key === q.subject);
+      return q.title && q.prompt && q.answer && passesRigorCheck(q.rigor, q.prompt, discipline?.calculatorAllowed);
+    })
+    .map(({ rigor, ...question }) => question);
   if (!disciplines.length || !concepts.length) throw new Error('学习计划还缺少学科或知识点。');
   const disciplineTitles = disciplines.map(d => d.title);
   const rawExams: OnboardingExam[] = (Array.isArray(raw.exams) ? raw.exams : [])

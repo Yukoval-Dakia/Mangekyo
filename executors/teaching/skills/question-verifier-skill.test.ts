@@ -141,3 +141,31 @@ it('runs the Python AST check without a model and blocks a false result', async 
     status: 'unverified', summary: expect.stringContaining('0/2 路'),
   });
 });
+
+it.each([
+  [[], 'verified'],
+  [undefined, 'unverified'],
+  [[{ kind: 'missing-given', detail: '' }], 'unverified'],
+  [[{ kind: 'missing-given', detail: '题干未给出反应容器恒压条件。' }], 'conflict'],
+])('checks shared and part rubrics even on matching solves, with audit %j', async (qualitySignals, status) => {
+  const part = { label: '甲', prompt: '体积变化如何？', answer: '增大', rubric: ['按恒压推理'] };
+  const draft = {
+    title: '气体', prompt: '定量理想气体升温。甲 体积变化如何？', answer: '增大', rubric: ['按给定边界分析'],
+    parts: [part], partAnswers: [part.answer],
+  };
+  const messages: string[] = [];
+  const transport: CompletionTransport = async (_url, raw, _key, id) => {
+    const user = JSON.parse(raw).messages[1].content;
+    if (id.includes('-solve-')) {
+      messages.push(user);
+      return { content: JSON.stringify({ answer: ['增大'] }) };
+    }
+    messages.push(user);
+    return { content: JSON.stringify({ comparisons: [], qualitySignals }) };
+  };
+  const result = await verifyAuthoredQuestionDraft(draft, { provider: deps.provider, requestId: 'review', transport });
+  expect(messages).toHaveLength(3);
+  for (const blind of messages.slice(0, 2)) expect(blind).not.toMatch(/按恒压推理|按给定边界分析|增大/);
+  expect(JSON.parse(messages[2]!)).toMatchObject({ rubric: draft.rubric, parts: [part], comparisons: [] });
+  expect(result.status).toBe(status);
+});

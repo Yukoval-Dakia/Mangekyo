@@ -452,6 +452,9 @@ export function openPaperReturnVision(
       await publishPdf(ref, request, result);
     } catch (error) {
       signal?.throwIfAborted();
+      // Leave the generation ready on execution failures so Temporal can replay the saved stage receipts.
+      const permanent = error instanceof RequestError && error.status < 500 && ![408, 429].includes(error.status);
+      if (!permanent && !k.isFactUnavailable(error) && !(error instanceof k.LifecycleError)) throw error;
       const failure = error instanceof RequestError ? error : stale();
       const code = failure.responseCode;
       await k.failWork(db, ref, (tx, tick) => k.markSlotFailed(tx, paperVisionSlot, id, {

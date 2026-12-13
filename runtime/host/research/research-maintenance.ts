@@ -387,7 +387,9 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       const witnesses = authoringWitnesses(snapshots, conceptIds);
       if (!witnesses.length) continue;
       const verEff = await modelCall(`verify:${draft.dedupKey}`, { draft: draft.dedupKey }, id => {
-        const q = { title: draft.prompt.slice(0, 80), prompt: draft.prompt, answer: draft.answer };
+        const q = {
+          title: draft.prompt.slice(0, 80), prompt: draft.prompt, answer: draft.answer, explanation: draft.explanation,
+        };
         return verifyQuestion(q, { provider, requestId: id }) as unknown as Promise<Json>;
       });
       const verification = verEff?.outcome === 'ok' ? (verEff.value as Awaited<ReturnType<typeof verifyQuestion>>) : undefined;

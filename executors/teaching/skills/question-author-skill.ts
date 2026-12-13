@@ -7,6 +7,7 @@ import { submittedInputIds, validateInteractiveArtifactV1, type InteractiveArtif
 import { sanitizeAssessmentContract, sanitizeResponseSchema } from './question-assessment-contract.ts';
 import { numericAnswerValue } from '../python-ast-check.ts';
 import { verifyAuthoredQuestionDraft, type AuthoredQuestionVerification, type PythonCheckVerifier } from './question-verifier-skill.ts';
+import { passesRigorCheck, rigorSelfCheck, type QuestionDiscipline } from './question-rigor.ts';
 import type { ConceptAuthoringContext } from './textbook-author-skill.ts';
 
 export type { AuthoredQuestionVerification, PythonCheckVerifier } from './question-verifier-skill.ts';
@@ -48,8 +49,9 @@ export type QuestionAuthorOptions = BackgroundSkillOptions & {
 export type QuestionAuthorResult = { readonly questions: readonly AuthoredQuestionDraft[]; readonly usage: AuthoringUsage };
 
 type SanitizedQuestionCandidate = Omit<AuthoredQuestionDraft, 'verification'>;
+type QuestionContext = ConceptAuthoringContext & { readonly discipline_context?: QuestionDiscipline };
 type AuthorTaskInput = {
-  readonly context: ConceptAuthoringContext; readonly mode: QuestionAuthorMode; readonly count: number;
+  readonly context: QuestionContext; readonly mode: QuestionAuthorMode; readonly count: number;
   readonly format: QuestionAuthorFormat; readonly validateInteraction?: QuestionAuthorOptions['validateInteraction'];
 };
 
@@ -66,6 +68,7 @@ function systemPrompt(mode: QuestionAuthorMode, count: number, format: QuestionA
       ? questionText('concept-gap')
       : questionText('variant'),
     questionText('python-check'),
+    rigorSelfCheck,
     ...(format === 'interactive'
       ? [questionText('interaction-required'), interactiveInstructions]
       : format === 'auto'
@@ -193,7 +196,9 @@ function sanitizeInteraction(item: Record<string, unknown>, validate?: QuestionA
   return { interaction: checked.view, responseSchema, assessmentContract };
 }
 
-function sanitizeParts(raw: unknown, concepts: ReadonlySet<string>): readonly AuthoredQuestionPart[] | null {
+function sanitizeParts(
+  raw: unknown, concepts: ReadonlySet<string>, shared: string, calculatorAllowed?: boolean,
+): readonly AuthoredQuestionPart[] | null {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 6) return null;
   const parts: AuthoredQuestionPart[] = [],
     labels = new Set<string>();
@@ -203,6 +208,7 @@ function sanitizeParts(raw: unknown, concepts: ReadonlySet<string>): readonly Au
       prompt = cleanBody(v.prompt, 8_000),
       answer = cleanBody(v.answer, 4_000);
     if (!label || !prompt || !answer || labels.has(label)) return null;
+    if (!passesRigorCheck(v.rigor, shared + '\n' + prompt, calculatorAllowed)) return null;
     const explanation = cleanBody(v.explanation, 4_000);
     const rubric = Array.isArray(v.rubric)
       ? v.rubric.map(i => cleanText(i, 500))
@@ -264,8 +270,10 @@ function sanitizeQuestions(
       hints = sanitizeHints(item.hints);
     const promptKey = normalizedPrompt(prompt);
     if (!title || !prompt || !answer || !explanation || !hints || existing.has(promptKey)) continue;
+    const calculatorAllowed = context.discipline_context?.calculatorAllowed;
+    if (!passesRigorCheck(item.rigor, prompt, calculatorAllowed)) continue;
     const interactionPayload = format === 'text' || item.interaction === undefined ? null : sanitizeInteraction(item, validateInteraction);
-    const parts = item.parts === undefined ? undefined : sanitizeParts(item.parts, concepts);
+    const parts = item.parts === undefined ? undefined : sanitizeParts(item.parts, concepts, prompt, calculatorAllowed);
     if (
       parts === null ||
       (parts &&
@@ -338,7 +346,7 @@ export const QuestionAuthorSkill: StructuredSkillSpec<AuthorTaskInput, Sanitized
 };
 
 export async function authorQuestionsWithModel(
-  context: ConceptAuthoringContext,
+  context: QuestionContext,
   options: QuestionAuthorOptions,
 ): Promise<QuestionAuthorResult> {
   if (options.mode === 'mistake_variant' && !context.sourceQuestion?.prompt?.trim())
@@ -355,14 +363,15 @@ export async function authorQuestionsWithModel(
       candidates.map(async (c, index) => ({
         ...c,
         verification: await verifyAuthoredQuestionDraft(
-          c.parts
-            ? {
-                ...c,
-                prompt: [c.prompt, ...c.parts.map(p => `${p.label} ${p.prompt}`)].join('\n\n'),
-                partAnswers: c.parts.map(p => p.answer),
-                partPythonChecks: c.parts.flatMap(p => (p.pythonCheck ? [p.pythonCheck] : [])),
-              }
-            : c,
+          {
+            ...c, topic: context.topic,
+            ...(context.discipline_context && { discipline_context: context.discipline_context }),
+            ...(c.parts && {
+              prompt: [c.prompt, ...c.parts.map(p => `${p.label} ${p.prompt}`)].join('\n\n'),
+              partAnswers: c.parts.map(p => p.answer),
+              partPythonChecks: c.parts.flatMap(p => (p.pythonCheck ? [p.pythonCheck] : [])),
+            }),
+          },
           { ...options, ...(options.requestId !== undefined ? { requestId: `${options.requestId}:${index}` } : {}) },
         ),
       })),

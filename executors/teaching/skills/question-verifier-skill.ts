@@ -5,6 +5,8 @@ import {
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { resolveBackgroundProvider, type BackgroundSkillOptions } from '../authoring-shared.ts';
 import { runIsolatedPythonCheck, type PythonCheckVerifier } from '../python-ast-check.ts';
+import { assessmentQualityIssues, type QuestionQualityIssue } from './assessment-quality.ts';
+import { rigorRules, type QuestionDiscipline } from './question-rigor.ts';
 import { answerParts, compareAnswers, numberedAnswers } from './question-answer-comparison.ts';
 
 export { answersEquivalent, numericAnswerValue, runIsolatedPythonCheck, type PythonCheckVerifier } from '../python-ast-check.ts';
@@ -15,8 +17,16 @@ export type AuthoredQuestionVerification = {
   readonly solverAnswers: readonly string[]; readonly pythonChecked: boolean;
   readonly pythonPassed?: boolean; readonly notes?: string; readonly summary?: string;
 };
-export type QuestionVerificationDraft = {
-  readonly title: string; readonly prompt: string; readonly answer: string;
+type Solution = {
+  readonly answer: string;
+  readonly rubric?: string | readonly string[];
+  readonly explanation?: string;
+};
+export type QuestionVerificationDraft = Solution & {
+  readonly title: string; readonly prompt: string;
+  readonly topic?: string;
+  readonly discipline_context?: QuestionDiscipline;
+  readonly parts?: readonly (Solution & { readonly label: string; readonly prompt: string })[];
   readonly pythonCheck?: string; readonly partAnswers?: readonly string[]; readonly partPythonChecks?: readonly string[];
 };
 export type QuestionVerificationOptions = Omit<BackgroundSkillOptions, 'maxTokens' | 'now'> & {
@@ -34,14 +44,15 @@ function makeBlindSolver(slot: 1 | 2): StructuredSkillSpec<QuestionVerificationD
     : verifierText('independent');
   return {
     id: `question-solve-${slot}`, mode: 'background_light', autoRepairRounds: 0,
-    buildPrompt: ({ title, prompt, partAnswers }) => {
+    buildPrompt: ({ title, prompt, partAnswers, discipline_context }) => {
       const instruction = partAnswers
         ? base.replace('{"answer": string}', '{"answer": string[]}') +
           '组合题在 answer 中依题面顺序逐项输出最终答案，每项保留必要单位与条件。'
         : base;
+      const problem = { title, prompt, calculatorAllowed: discipline_context?.calculatorAllowed };
       return [
         { role: 'system', content: instruction + '\n' + forms },
-        { role: 'user', content: `请独立求解以下题目。\n${JSON.stringify({ title, prompt })}` },
+        { role: 'user', content: `请独立求解以下题目。\n${JSON.stringify(problem)}` },
       ];
     },
     parse(parsed, _raw, { partAnswers }) {
@@ -77,30 +88,40 @@ async function verifyPythonChecks(expressions: readonly string[], options: Quest
 
 type AnswerPair = { readonly part: number; readonly left: string; readonly right: string };
 type SemanticReview = {
-  readonly title: string; readonly prompt: string; readonly pairs: readonly AnswerPair[];
+  readonly draft: QuestionVerificationDraft; readonly pairs: readonly AnswerPair[];
 };
 type SemanticVerdict = 'equivalent' | 'conflict' | 'unknown';
 
-const semanticJudge: StructuredSkillSpec<SemanticReview, readonly SemanticVerdict[]> = {
+type ReviewResult = {
+  readonly verdicts: readonly SemanticVerdict[];
+  readonly issues: readonly QuestionQualityIssue[] | undefined;
+};
+
+const semanticJudge: StructuredSkillSpec<SemanticReview, ReviewResult> = {
   id: 'question-answer-equivalence',
   mode: 'background_light',
   maxTokens: 1_000,
   autoRepairRounds: 0,
-  buildPrompt: ({ title, prompt, pairs }) => [
-    { role: 'system', content: verifierText('semantic-review') },
+  buildPrompt: ({ draft, pairs }) => [
+    { role: 'system', content: rigorRules + '\n' + verifierText('semantic-review') },
     { role: 'user', content: JSON.stringify({
-      title, prompt, comparisons: pairs.map((pair, index) => ({ ...pair, pair: index + 1 })),
+      title: draft.title, prompt: draft.prompt, topic: draft.topic, discipline_context: draft.discipline_context,
+      answer: draft.answer, rubric: draft.rubric, explanation: draft.explanation,
+      parts: draft.parts?.map(({ label, prompt, answer, rubric, explanation }) => ({ label, prompt, answer, rubric, explanation })),
+      comparisons: pairs.map((pair, index) => ({ ...pair, pair: index + 1 })),
     }) },
   ],
-  parse({ comparisons }, _raw, { pairs }) {
-    if (!Array.isArray(comparisons)) return [];
-    return pairs.map((_, index) => {
+  parse({ comparisons, qualitySignals }, _raw, { pairs }) {
+    const issues = assessmentQualityIssues(qualitySignals);
+    if (!Array.isArray(comparisons)) return { verdicts: [], issues };
+    const verdicts = pairs.map<SemanticVerdict>((_, index) => {
       const matches = comparisons.filter(comparison => comparison?.pair === index + 1);
       if (matches.length !== 1) return 'unknown';
       const { verdict, reason } = matches[0];
       if (verdict === 'conflict' && typeof reason === 'string' && reason.trim()) return 'conflict';
       return verdict === 'equivalent' ? 'equivalent' : 'unknown';
     });
+    return { verdicts, issues };
   },
 };
 
@@ -157,15 +178,15 @@ function compareSolves(expected: readonly string[], solverAnswers: readonly stri
   return { unknown, conflicts, incomplete };
 }
 
-async function reviewUnknownPairs(draft: QuestionVerificationDraft, pairs: readonly AnswerPair[], run?: StructuredRunOptions) {
-  if (!run || !pairs.length) return [];
+async function reviewQuestion(draft: QuestionVerificationDraft, pairs: readonly AnswerPair[], run?: StructuredRunOptions) {
+  if (!run) return;
   try {
-    const { output, truncated } = await runStructuredSkill(semanticJudge, { title: draft.title, prompt: draft.prompt, pairs }, {
+    const { output, truncated } = await runStructuredSkill(semanticJudge, { draft, pairs }, {
       ...run, timeoutMs: Math.min(SEMANTIC_TIMEOUT_MS, run.timeoutMs ?? SEMANTIC_TIMEOUT_MS),
     });
-    return truncated ? [] : output;
+    return truncated ? undefined : output;
   } catch {
-    return [];
+    return;
   }
 }
 
@@ -195,24 +216,32 @@ export async function verifyAuthoredQuestionDraft(
   const method = hasDual ? (pythonChecked ? 'dual_solve_and_python' : 'dual_solve') : pythonChecked ? 'python_only' : 'none';
   const evidence = { method, solverAnswers, pythonChecked, ...(pythonChecked ? { pythonPassed } : {}) } as const;
   const { unknown, conflicts, incomplete } = compareSolves(parts ?? [draft.answer], solverAnswers);
-  const reviewed = conflicts.size || pythonPassed === false ? [] : await reviewUnknownPairs(draft, unknown, run);
+  // Answer-only comparisons keep the two-solve fast path. Authored drafts also need an independent premise audit.
+  const audit = draft.rubric !== undefined || draft.explanation !== undefined ||
+    !!draft.parts || !!draft.discipline_context || !!draft.topic;
+  const review = !conflicts.size && pythonPassed !== false && (audit || unknown.length)
+    ? await reviewQuestion(draft, unknown, run) : undefined;
+  const reviewed = review?.verdicts ?? [];
   if (options.signal?.aborted) throw new TeachingError('provider_timeout', '后台模型请求已取消。');
   for (const [index, verdict] of reviewed.entries()) {
     if (verdict === 'conflict') conflicts.add(unknown[index]!.part);
   }
-  if (conflicts.size || pythonPassed === false) {
+  if (conflicts.size || pythonPassed === false || review?.issues?.length) {
     const reasons = [
       pythonPassed === false && 'Python 验算结果为假',
+      review?.issues?.length && '题干缺少必要条件或与评分要求冲突',
       conflicts.size && (parts ? `第 ${[...conflicts].join('、')} 问存在答案冲突` : '参考答案与独立盲解存在实质冲突'),
     ].filter(Boolean);
     return { ...evidence, status: 'conflict', summary: reasons.join('；'), notes: reasons.join('；') };
   }
   const pythonNote = pythonPassed ? 'Python 验算通过' : python ? 'Python 验算未完成' : '';
-  if (hasDual && !unknown.length && !incomplete && (!python || pythonPassed === true)) {
+  const auditMissing = audit && review?.issues === undefined;
+  if (!auditMissing && hasDual && !unknown.length && !incomplete && (!python || pythonPassed === true)) {
     const summary = pythonPassed ? '已通过独立双解与 Python 验算' : '已通过独立双解验算';
     return { ...evidence, status: 'verified', summary };
   }
   const reasons = [
+    auditMissing && '题干与评分要求仍需复核',
     !hasDual && `独立盲解完成 ${solverAnswers.length}/2 路`,
     incomplete && '部分小题缺少可比对的答案',
     unknown.length && (reviewed.length === unknown.length && reviewed.every(v => v === 'equivalent')

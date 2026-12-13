@@ -1,3 +1,5 @@
+import { openCapturePapers } from '../../classroom-workbook/capture-papers.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { queuedVision } from '../../classroom-workbook/test/fixtures/queued-vision.ts';
 import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
@@ -28,7 +30,7 @@ const studentStep = (text: string, bbox: PaperBox) => ({
 const local = (name: string, run: (db: Db) => Promise<void>) =>
   it(name, { timeout: 30_000 }, () => withLearnerDatabase(studioLearner, run, { postgres: Boolean(testDatabaseUrl) }));
 
-type Options = { readonly emptyFine?: true; readonly breakTransport?: true; readonly revoke?: true };
+type Options = { readonly emptyFine?: true; readonly breakTransport?: true; readonly revoke?: true; readonly rollback?: true };
 type View = { readonly revision: number; readonly pages: readonly { readonly width: number; readonly height: number;
   readonly assessment: { readonly steps: readonly { readonly text: string; readonly id: string;
     readonly evidenceCropRef: { readonly bbox: PaperBox } }[] } }[] };
@@ -64,7 +66,7 @@ async function withReturnedPaper(db: Db, options: Options, run: (fixture: {
   config.writeSettings({ version: 2, activeProviderId: vision.id, mcpServers: [], allowSearch: false, providers: [vision], routes: { vision: vision.id } });
   config.writeAccess({ version: 1, routes: { [vision.id]: { enabled: true, baseUrl: vision.baseUrl, protocol: vision.protocol,
     revision: 'vision-grant-2', credentialRevision: vision.credentialRevision } } });
-  const { papers, studio, workbook } = await openActivityCaptureStudio(db);
+  const { activity, capture, papers, studio, workbook } = await openActivityCaptureStudio(db);
   const { origin } = studio;
   try {
     ({ id: paperId } = await workbook.save({ requestId: 'man25-diagnostic', title: '题位诊断卷',
@@ -130,6 +132,14 @@ async function withReturnedPaper(db: Db, options: Options, run: (fixture: {
       expect((await post(url + '/diagnostic', { sourceId, generation: 'stale' })).status).toBe(409);
       expect(sent).toHaveLength(count);
       const ref = await queuedVision(db, sourceId);
+      if (options.rollback) {
+        const worker = openCapturePapers(db, capture, activity, createStudioCommandHooks({
+          afterFactsChanged: async () => { throw new Error('temporary publish failure'); },
+        }));
+        await expect(worker.executePageVision(ref, false)).rejects.toThrow('temporary publish failure');
+        expect(await (await poll()).json()).toEqual(pending);
+        expect(sent).toHaveLength(4);
+      }
       await papers.executePageVision(ref, false);
       await papers.executePageVision(ref, false);
       return poll();
@@ -209,4 +219,10 @@ local('MAN-25 stops diagnostic sends and publication when the original issuance 
     expect(sent).toHaveLength(1);
     const { rows } = await db.query('SELECT rev FROM fact_revs WHERE fact_id=$1', [sourceId]);
     expect(rows).toEqual([{ rev: 1 }]);
+  }));
+
+local('MAN-298 retries a rolled-back PDF publication on another worker without resending any vision stage', db =>
+  withReturnedPaper(db, { rollback: true }, async ({ diagnose, sent }) => {
+    expect((await diagnose()).status).toBe(200);
+    expect(sent).toHaveLength(4);
   }));

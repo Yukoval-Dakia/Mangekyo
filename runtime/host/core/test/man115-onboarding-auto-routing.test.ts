@@ -53,7 +53,7 @@ describe('MAN-115 一句话目标', () => {
   it('有模型时使用真实智能流程，配置在排队后撤销则安全回退', { timeout: 30_000 }, () =>
     withLearnerDatabase(studioLearner, async db => {
       const response = {
-        goalText: '物理期中前复习受力分析', disciplines: [{ title: '物理', learningScope: '受力分析' }],
+        goalText: '物理期中前复习受力分析', disciplines: [{ title: '物理', learningScope: '受力分析', calculatorAllowed: false }],
         concepts: [{ title: '牛顿第二定律', subject: '物理' }], companionMemo: '先画受力图',
       };
       const server = await startMockServer((_req, res) => {
@@ -77,7 +77,7 @@ describe('MAN-115 一句话目标', () => {
         const assets = await db.snapshot({ learner: studioLearner }, tx => listLiveFactRows(tx, { types: [assetType] }));
         const discipline = assets.map(row => parseAsset(row.data)).find(asset => asset.kind === 'discipline');
         expect(discipline?.discipline_context).toMatchObject({
-          learningScope: '受力分析',
+          learningScope: '受力分析', calculatorAllowed: false,
           assessment: [expect.stringContaining('物理')], boundaries: [expect.stringContaining('物理')],
         });
         await onboarding.undo({ undoToken: 'undo-ob-man115-smart' });
