@@ -310,7 +310,7 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     kit.json('DELETE', '/api/textbooks/:ulid/concepts/:ulid', ([id, edgeId]) => textbook.unlinkConcept({ ...tb(id!), edgeId: edgeId! }));
     get('/api/textbooks/:ulid/minefield', ([id], url) => textbook.minefield({ ...tb(id!), rev: parseRev(url) }));
     get('/api/textbooks/:ulid', ([id], url) => textbook.get({
-      ...tb(id!), rev: parseRev(url), ...(url.searchParams.get('expandAll') === '1' ? { expandAll: true } : {}),
+      ...tb(id!), includeCuriosity: true, rev: parseRev(url), ...(url.searchParams.get('expandAll') === '1' ? { expandAll: true } : {}),
     }));
     postOne('/api/textbooks/:ulid', (id, { requestId, clientEditSeq, expectedRev, edits }) =>
       textbook.revise({ ...tb(id), requestId, expectedRev, clientEditSeq, edits }));

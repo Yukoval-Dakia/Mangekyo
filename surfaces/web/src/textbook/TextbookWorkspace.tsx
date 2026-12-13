@@ -4,6 +4,7 @@ import {
   api, assistPersonalTextbook, formatLearnerError, issueGraphQuickPaper, linkTextbookConcept, requestId, unlinkTextbookConcept,
   type TextbookLinkedConcept,
 } from '../api';
+import { CuriosityEcho, SaveCuriosity } from '../CuriosityEcho';
 import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { feynmanCore, QuietFeynmanInvite } from '../feynman-ui.tsx';
 import { normalizeKnowledgeGraphResponse } from '../knowledge-graph/normalize';
@@ -600,7 +601,11 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
             <MotifFooter key={`${page.id}:${page.rev}:${page.accessEpoch}:${concepts.map(c => c.id).join()}`} pageId={page.id} />
           )}
           {page && !calmShield && <PageProposals key={page.id} id={page.id} />}
-          <SelectionAskBar {...(page?.title ? { pageTitle: page.title } : {})} {...(page ? { defaultRev: page.rev } : {})} />
+          {ready && !pinned && zoomLevel !== 3 && page?.curiosityEcho && (
+            <CuriosityEcho key={page.curiosityEcho.noteId} echo={page.curiosityEcho} context={page.title} />
+          )}
+          <SelectionAskBar {...(page?.title ? { pageTitle: page.title } : {})} {...(page ? { defaultRev: page.rev } : {})}
+            extraAction={text => <SaveCuriosity key={text} text={text} />} />
         </main>
         {tocItems.length > 0 && (
           <ReadingTocRail items={tocItems} {...(blockId || address.block ? { activeId: 'tb-' + (blockId || address.block) } : {})}

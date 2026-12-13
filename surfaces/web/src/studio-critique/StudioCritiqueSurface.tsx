@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
-import { openDeskLens } from '../shell/desk-lens-events';
 import { ProcessTraceAnchorPill, type RevisionPair } from '../ui/ProcessTraceAnchorPill';
+import { CuriosityEcho, exploreCuriosity, type Echo } from '../CuriosityEcho';
 import MathText from '../math-text';
 import { Banner, Button, Chip, ConnectedGroup, SurfaceCard } from '../ui';
 import './studio-critique.css';
@@ -26,7 +26,7 @@ type StudioProjectView = {
   latestDiff: { summary: string } | null;
 };
 type CuriosityNoteView = { id: string; topic: string; excerpt: string };
-type OpenQuestionView = { id: string; question: string; status: 'active' | 'archived' };
+type Shelf = { pages?: { title: string }[]; legacyNotes?: { title: string }[] };
 type AutonomyView = {
   decision: { calmLabel: string };
   craftFirst: { prompt: string; escapeActionLabel: string };
@@ -50,12 +50,11 @@ export function StudioCritiqueSurface() {
   const [data, setData] = useState<{
     projects: StudioProjectView[];
     notes: CuriosityNoteView[];
-    questions: OpenQuestionView[];
-    echoPrompt: string | null;
+    echo: Echo | null;
     autonomy: AutonomyView | null;
-  }>({ projects: [], notes: [], questions: [], echoPrompt: null, autonomy: null });
+  }>({ projects: [], notes: [], echo: null, autonomy: null });
   const [activeId, setActiveId] = useState('');
-  const [forms, setForms] = useState({ draftText: '', topic: '', excerpt: '', openQ: '' });
+  const [forms, setForms] = useState({ draftText: '', openQ: '' });
   const [autonomyUi, setAutonomyUi] = useState<{ overrideFull: boolean; soloActive: boolean; revealed: Record<string, boolean> }>({
     overrideFull: false,
     soloActive: false,
@@ -63,26 +62,31 @@ export function StudioCritiqueSurface() {
   });
   const [status, setStatus] = useState('');
 
+  const latestLoad = useRef(0);
   const loadAll = useCallback(async (fullSupport: boolean) => {
-    const [pRes, cRes, qRes, aRes] = await Promise.all([
+    const load = ++latestLoad.current;
+    const [pRes, aRes] = await Promise.all([
       safeApi<{ projects?: StudioProjectView[] }>('/studio-critique/projects', {}),
-      safeApi<{ notes?: CuriosityNoteView[]; echo?: { prompt?: string } }>('/curiosity/wilderness', {}),
-      safeApi<{ questions?: OpenQuestionView[] }>('/me/open-questions', {}),
       safeApi<AutonomyView | null>(
         `/learner/autonomy-readiness?streak=4&accuracy=0.85&tactics=先画受力边界&override=${fullSupport ? 'full_support' : 'auto'}`,
         null,
       ),
     ]);
     const projects = Array.isArray(pRes.projects) ? pRes.projects : [];
+    const project = projects.find(p => p.id === activeId) ?? projects[0];
+    const shelf = project ? undefined : await safeApi<Shelf>('/textbooks', {});
+    const recent = shelf?.pages?.[0] ?? shelf?.legacyNotes?.[0];
+    const keywords = project ? [project.title, project.brief.goal].join(',') : recent?.title;
+    const query = new URLSearchParams(keywords ? { keywords } : { context: 'recent' });
+    const cRes = await safeApi<{ notes?: CuriosityNoteView[]; echo?: Echo }>(`/curiosity/wilderness?${query}`, {});
+    if (load !== latestLoad.current) return;
     setData(prev => ({
       projects,
       notes: Array.isArray(cRes.notes) ? cRes.notes : [],
-      questions: Array.isArray(qRes.questions) ? qRes.questions : [],
-      echoPrompt: cRes.echo?.prompt ?? null,
+      echo: cRes.echo ?? null,
       autonomy: aRes ?? prev.autonomy,
     }));
-    if (projects[0]) setActiveId(prev => prev || projects[0]!.id);
-  }, []);
+  }, [activeId]);
 
   useEffect(() => {
     void loadAll(autonomyUi.overrideFull);
@@ -100,8 +104,10 @@ export function StudioCritiqueSurface() {
       if (body.op === 'lock_spine' || body.op === 'create') setForms(f => ({ ...f, draftText: '' }));
       setStatus(okMsg);
       await loadAll(autonomyUi.overrideFull);
+      return true;
     } catch (err) {
       setStatus(err instanceof ApiError ? '操作未通过护栏校验，请检查主干设定或层级顺序。' : '网络暂时不太稳定，请稍后重试。');
+      return false;
     }
   }
 
@@ -222,88 +228,31 @@ export function StudioCritiqueSurface() {
       )}
 
       {tab === 'curiosity' && (
-        <div className="sc-grid">
-          <SurfaceCard tone="low" className="sc-panel">
-            <h2 className="sc-h2">随手灵感（不打分、不进复习计划）</h2>
-            {data.echoPrompt && <div className="sc-note">{data.echoPrompt}</div>}
-            <input
-              className="sc-field"
-              aria-label="灵感主题"
-              value={forms.topic}
-              onChange={e => setForms(f => ({ ...f, topic: e.target.value }))}
-              placeholder="主题（例如：一道妙解、一篇短评、一个物理现象）"
-            />
-            <textarea
-              className="sc-field"
-              aria-label="灵感摘录"
-              rows={3}
-              value={forms.excerpt}
-              onChange={e => setForms(f => ({ ...f, excerpt: e.target.value }))}
-              placeholder="随手记下想法，不会自动变成复习待办…"
-            />
-            <div className="sc-row">
-              <Button
-              variant="filled"
-              size="sm"
-              onClick={async () => {
-                if (!forms.topic.trim() || !forms.excerpt.trim()) return;
-                await postAction(
-                  '/curiosity/wilderness',
-                  { topic: forms.topic, excerpt: forms.excerpt, tags: ['wilderness'] },
-                  '已保存到灵感本。',
-                );
-                setForms(f => ({ ...f, topic: '', excerpt: '' }));
-              }}
-            >
-              记下来
-            </Button>
-            </div>
-            <ul className="sc-list">
-              {data.notes.map(n => (
-                <li key={n.id}>
-                  <strong>{n.topic}</strong> — {n.excerpt}
-                </li>
-              ))}
-            </ul>
-          </SurfaceCard>
-          <SurfaceCard as="aside" tone="low" className="sc-panel">
-            <h2 className="sc-h2">长期想弄懂的问题</h2>
-            <div className="sc-row">
-              <input
-                className="sc-field sc-select"
-                aria-label="新增长期问题"
-                value={forms.openQ}
-                onChange={e => setForms(f => ({ ...f, openQ: e.target.value }))}
-                placeholder="写下一个想慢慢琢磨的问题…"
-              />
-              <Button
-                variant="filled"
-                size="sm"
-                onClick={() =>
-                  forms.openQ.trim() &&
-                  void postAction('/me/open-questions', { action: 'add', question: forms.openQ }, '已添加到问题清单。').then(() =>
-                    setForms(f => ({ ...f, openQ: '' })),
-                  )
-                }
-              >
-                添加
-              </Button>
-            </div>
-            <ul className="sc-list">
-              {data.questions
-                .filter(q => q.status === 'active')
-                .map(q => (
-                  <li key={q.id}>
-                    {q.question}
-                    <Button type="button" size="sm" variant="text"
-                      onClick={() => openDeskLens('companion', { title: '好奇心旷野', prompt: q.question })}>
-                      和同伴一起探索
-                    </Button>
-                  </li>
-                ))}
-            </ul>
-          </SurfaceCard>
-        </div>
+        <SurfaceCard tone="low" className="sc-panel">
+          <h2 className="sc-h2">好奇心抽屉</h2>
+          {data.echo && (
+            <CuriosityEcho key={data.echo.noteId} echo={data.echo} context={active?.title ?? '随手灵感'}
+              onArchive={id => setData(prev => ({ ...prev, echo: null, notes: prev.notes.filter(n => n.id !== id) }))} />
+          )}
+          <div className="sc-row">
+            <input className="sc-field sc-select" aria-label="随手灵感" maxLength={240} value={forms.openQ}
+              onChange={e => setForms(f => ({ ...f, openQ: e.target.value }))} placeholder="写下一个想慢慢琢磨的问题…" />
+            <Button variant="tonal" size="sm" disabled={!forms.openQ.trim()} onClick={async () => {
+              const body = { action: 'add', question: forms.openQ, purpose: 'curiosity' };
+              if (await postAction('/me/open-questions', body, '已放进好奇心抽屉。')) {
+                setForms(f => f.openQ === body.question ? { ...f, openQ: '' } : f);
+              }
+            }}>记下来</Button>
+          </div>
+          {data.notes.map(n => (
+            <article key={n.id} className="sc-note">
+              <strong>{n.topic}</strong>
+              {n.excerpt && <p>{n.excerpt}</p>}
+              <Button type="button" size="sm" variant="text"
+                onClick={() => exploreCuriosity(n.topic, active?.title ?? '随手灵感', n.excerpt)}>和同伴一起探索</Button>
+            </article>
+          ))}
+        </SurfaceCard>
       )}
 
       {tab === 'autonomy' && (

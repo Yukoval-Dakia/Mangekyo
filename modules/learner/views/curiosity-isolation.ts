@@ -24,7 +24,23 @@ export type CuriosityNote = {
   readonly curiosityWilderness: true;
   readonly createdAt: string;
 };
+export type CuriosityQuestion = {
+  readonly id: string;
+  readonly rev?: number;
+  readonly question: string;
+  readonly domain?: string;
+  readonly notes?: string;
+  readonly tags?: readonly string[];
+  readonly status?: 'active' | 'open' | 'archived';
+  readonly archivedAt?: string | null;
+  readonly createdAt: string;
+  readonly purpose?: readonly string[];
+};
 export type CuriosityEchoCandidate = {
+  readonly sourceKind: 'open_question' | 'legacy_note';
+  readonly purpose: readonly ['curiosity'];
+  readonly rev?: number;
+  readonly excerpt?: string;
   readonly noteId: string;
   readonly topic: string;
   readonly prompt: string;
@@ -57,11 +73,15 @@ export function filterOutCuriosityFacts<T extends { readonly type?: string; read
   return facts.filter(fact => !isCuriosityIsolated(fact));
 }
 
-export function assertCuriosityWildernessPure(entry: unknown): CuriosityNote {
-  const raw = record(entry);
+export function assertCuriosityFields(raw: Record<string, unknown>) {
   for (const field of FORBIDDEN_UTILITARIAN_FIELDS) {
     if (raw[field] !== undefined) throw new Error(`无功利好奇心旷野禁止携带评估或复习债字段：${field}。`);
   }
+}
+
+export function assertCuriosityWildernessPure(entry: unknown): CuriosityNote {
+  const raw = record(entry);
+  assertCuriosityFields(raw);
   return {
     id: text(raw.id, 64).trim(),
     topic: text(raw.topic, 120).trim(),
@@ -73,45 +93,71 @@ export function assertCuriosityWildernessPure(entry: unknown): CuriosityNote {
   };
 }
 
+// Keep short concept names intact. Longer Chinese headings also match embedded concepts
+// without requiring word separators. Latin terms match complete words only.
+const commonTerms = new Set(['为什么', '是什么', '怎么办', '有没有', '的关系', 'the', 'how', 'what', 'why', 'and', 'is', 'of', 'to', 'in']);
 function tokenizeTerms(input: string): string[] {
-  return input.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(token => token.length >= 2);
+  const words = input.normalize('NFKC').toLowerCase().match(/\p{Script=Han}+|(?:(?!\p{Script=Han})[\p{L}\p{N}])+/gu) ?? [];
+  return words.flatMap(word => {
+    if (word.length < 2) return [];
+    if (!/\p{Script=Han}/u.test(word)) return [word];
+    const chars = Array.from(word);
+    const terms = [word];
+    for (let i = 0; i + 3 <= chars.length; i++) terms.push(chars.slice(i, i + 3).join(''));
+    return terms;
+  }).filter(term => !commonTerms.has(term));
 }
 
-/** Selects at most one calm Echo of the Past when a >=7d curiosity note resonates with current lesson. */
 export function selectCuriosityEcho(
-  notes: readonly CuriosityNote[],
-  context: { readonly keywords: readonly string[]; readonly nowIso: string; readonly lastEchoAtIso?: string | null; readonly hoursToNearestExam?: number | null },
+  notes: readonly (CuriosityNote | CuriosityQuestion)[],
+  context: {
+    readonly keywords: readonly string[];
+    readonly nowIso: string;
+    readonly lastEchoAtIso?: string | null;
+    readonly hoursToNearestExam?: number | null;
+    readonly carePaused?: boolean;
+  },
 ): CuriosityEchoCandidate | null {
-  if (context.hoursToNearestExam != null && context.hoursToNearestExam <= 48) return null;
+  if (context.carePaused || (context.hoursToNearestExam != null && !(context.hoursToNearestExam > 48))) return null;
   const nowMs = evidenceTime(context.nowIso);
   if (!Number.isFinite(nowMs)) return null;
   if (context.lastEchoAtIso) {
     const lastMs = evidenceTime(context.lastEchoAtIso);
-    if (Number.isFinite(lastMs) && nowMs - lastMs < 14 * DAY_MS) return null;
+    if (!Number.isFinite(lastMs) || nowMs - lastMs < 14 * DAY_MS) return null;
   }
-  const queryTerms = new Set(context.keywords.flatMap(k => [...tokenizeTerms(k), k.trim().toLowerCase()]).filter(t => t.length >= 2));
-  if (!queryTerms.size) return null;
+  const terms = new Set(context.keywords.flatMap(tokenizeTerms));
+  if (!terms.size) return null;
 
   let best: CuriosityEchoCandidate | null = null;
   for (const note of notes) {
-    const createdMs = evidenceTime(note.createdAt);
-    if (!Number.isFinite(createdMs)) continue;
-    const ageDays = (nowMs - createdMs) / DAY_MS;
-    if (ageDays < 7) continue;
-    const corpus = `${note.topic} ${note.tags.join(' ')} ${note.excerpt}`.toLowerCase();
+    const question = 'question' in note;
+    if (question && (note.archivedAt || (note.status !== undefined && note.status !== 'active' && note.status !== 'open'))) continue;
+    const source = question && !note.purpose ? { type: openQuestionType, value: note } : note;
+    if (!isCuriosityIsolated(source)) continue;
+    if (note.purpose && (note.purpose.length !== 1 || note.purpose[0] !== CURIOSITY_PURPOSE)) continue;
+    if (FORBIDDEN_UTILITARIAN_FIELDS.some(field => field in note)) continue;
+    const ageDays = Math.floor((nowMs - evidenceTime(note.createdAt)) / DAY_MS);
+    if (!(ageDays >= 7)) continue;
+    const topic = question ? note.question : note.topic;
+    const excerpt = question ? note.notes : note.excerpt;
+    const corpus = [topic, excerpt, question ? note.domain : '', ...note.tags ?? []].join(' ').normalize('NFKC').toLowerCase();
+    const words = new Set(tokenizeTerms(corpus));
     let matched = 0;
-    for (const term of queryTerms) if (corpus.includes(term)) matched += 1;
-    const resonanceScore = matched / queryTerms.size;
-    if (!(matched >= 2 || (queryTerms.size <= 2 && resonanceScore >= 0.5))) continue;
-    if (!best || resonanceScore > best.resonanceScore) {
-      best = {
-        noteId: note.id,
-        topic: note.topic,
-        prompt: `旧日回声：之前你在好奇心旷野里记过「${note.topic}」，和今天这一节的结构有意思地呼应上了。`,
-        resonanceScore: Number(resonanceScore.toFixed(3)),
-        ageDays: Math.floor(ageDays),
-      };
+    for (const term of terms) {
+      if (words.has(term) || (/^\p{Script=Han}{2}$/u.test(term) && corpus.includes(term))) matched++;
     }
+    const resonanceScore = matched / terms.size;
+    if (!matched || (best && resonanceScore <= best.resonanceScore)) continue;
+    const short = Array.from(topic.replace(/\s+/gu, ' '));
+    const label = short.length > 38 ? short.slice(0, 37).join('') + '…' : short.join('');
+    best = {
+      sourceKind: question ? 'open_question' : 'legacy_note',
+      purpose: [CURIOSITY_PURPOSE],
+      ...(question && note.rev !== undefined ? { rev: note.rev } : {}),
+      ...(excerpt ? { excerpt } : {}),
+      noteId: note.id, topic, ageDays, resonanceScore,
+      prompt: `旧日回声 · ${ageDays} 天前你随手记过「${label}」\n今天这一节，或许能拼上当时缺的那一块。`,
+    };
   }
   return best;
 }
