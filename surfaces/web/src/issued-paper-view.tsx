@@ -163,7 +163,7 @@ export function IssuedPaperView({ paper, print }: { paper: IssuedPaper; print: b
               </header>
               {sheet.pieces.map((piece, i) => (
                 <div className="issued-line" data-prompt={piece.itemId !== null || undefined} key={i}>
-                  {piece.text.replace(/[0-9A-HJKMNP-TV-Z]{26}/g, '')}
+                  {piece.text}
                 </div>
               ))}
             </section>

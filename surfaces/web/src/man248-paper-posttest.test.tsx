@@ -97,7 +97,9 @@ async function papers() {
       catalog.issued.unshift(fresh);
       return Response.json({ ...fresh, pages: [{ number: 1, pieces: [] }], presentation: null });
     }
-    return Response.json({ ...paper, pages: [{ number: 1, pieces: [{ itemId: null, text: id }] }], presentation: null });
+    return Response.json({
+      ...paper, pages: [{ number: 1, pieces: [{ itemId: null, text: '核对序列 ACGTACGTACGTACGTACGTACGTACGT' }] }], presentation: null,
+    });
   });
   const view = await mountComponent(createElement(IssuedPapers));
   const card = view.container.querySelectorAll('article')[1]!;
@@ -118,7 +120,10 @@ it('重名纸卷直接导出和重印，保留发卷入口与日期，卷面不�
       { url: list + '/reprint', body: { issuanceId: id } },
     ]);
     expect(container.textContent).toContain('第 1 / 1 页');
-    checkDom(container);
+    expect(container.querySelector('.issued-line')?.textContent).toBe('核对序列 ACGTACGTACGTACGTACGTACGTACGT');
+    expect(container.innerHTML).not.toContain(id);
+    expect(container.innerHTML).not.toContain(other);
+    checkDom(container.querySelector('.issued-sheets header')!);
     await clickElement(button('新卷 · 1'));
     await clickElement(button('发行纸卷'));
     expect(writes.at(-1)).toMatchObject({ url: list + '/issue', body: { source, epoch: '0' } });
