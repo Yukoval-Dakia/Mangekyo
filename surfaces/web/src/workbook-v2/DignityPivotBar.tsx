@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { formatLearnerError } from '../api.ts';
 import { FeynmanRibbon, feynmanSeedPrompt, useFeynmanInvites, useLensFeynman } from '../feynman-ui';
-import { submitCognitiveRebuttal } from '../memory-overview/memory-overview-data.ts';
+import { submitCognitiveRebuttal, undoCognitiveRebuttal } from '../memory-overview/memory-overview-data.ts';
 import { openDeskLens, togglePenScratchLayer, type BacktraceLensPayload, type DeskLensSlot } from '../shell/desk-lens-events.ts';
-import { Button, Chip } from '../ui';
+import { Button, Chip, runOptimisticUndoAction } from '../ui';
 import { recordHintExposure, type HintExposureLevel, type LateralChannelWire } from './api.ts';
 import type { ExamTimeValueState } from './types.ts';
 import './workbook-v2.css';
@@ -195,9 +195,24 @@ export function SlipMisconceptionMicroProbe({
     setError('');
     const outcome = classifyMicroProbeOutcome({ choice: 'careless_slip', title, timeValueState, tenSecondCheck });
     try {
-      const receipt = await submitCognitiveRebuttal({ kind: 'careless_slip', conceptId: conceptId ?? itemId, title });
+      const submitted = await runOptimisticUndoAction({
+        pendingMessage: '正在保存手滑归因…',
+        successMessage: receipt => receipt.message,
+        execute: () => submitCognitiveRebuttal({
+          kind: 'careless_slip', conceptId: conceptId ?? itemId, title,
+          targetSubmissionId: attemptId ? `${attemptId}#${itemId}` : undefined,
+        }),
+        getUndoToken: receipt => receipt.undo?.undoToken,
+        onUndo: async (_token, { undo }) => {
+          if (!undo) return;
+          await undoCognitiveRebuttal(undo);
+          setSelected(null);
+          setStatusText('');
+        },
+      });
+      if (!submitted.ok) throw submitted.error;
       setSelected('careless_slip');
-      setStatusText(receipt || outcome.summary);
+      setStatusText(submitted.result.message || outcome.summary);
     } catch (caught) {
       setError(formatLearnerError(caught, '暂时未能保存手滑归因，可稍后重试。'));
     } finally {

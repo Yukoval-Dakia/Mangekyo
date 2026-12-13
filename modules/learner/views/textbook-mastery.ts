@@ -1,5 +1,6 @@
 import type { BusWitness, CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, EvidenceEventV1, LearnerId, Tick } from '@mangekyo/kernel';
 import { buildCanonicalEvidenceSliceV2 } from './evidence-slice-v2.ts';
+import { cognitiveRebuttalType, type CognitiveRebuttalRecord } from './cognitive-rebuttal-values.ts';
 import { busWitnessKey as witnessKey, isAttemptEvidenceType } from './memory-evidence.ts';
 import {
   eventAttributedKcIds, eventHasPositiveKcLink, eventHasScoredKcOutcome, eventIsOmitted, eventKcIsWeak,
@@ -35,6 +36,7 @@ export type TextbookMasteryEvidenceBatch = {
   readonly slice: CanonicalEvidenceSliceV1 | CanonicalEvidenceSliceV2;
   readonly anchors: readonly TextbookMasteryEvidenceAnchor[];
   readonly completeConceptIds?: readonly string[];
+  readonly rebuttals?: readonly (CognitiveRebuttalRecord & { readonly witness: BusWitness })[];
 };
 export type TextbookMasteryEvaluator = {
   readonly methodVersion: string;
@@ -51,6 +53,7 @@ export type TextbookMasteryConcept = { readonly conceptId: string } & (
       readonly state: 'steady' | 'decaying' | 'fragile'; readonly anchor?: TextbookMasteryAnchor;
       readonly envPolicy?: CognitionEnvPolicy; readonly crossingAt?: string;
       readonly retrievability?: number; readonly canonicalOrigin?: CanonicalDerivationOrigin;
+      readonly masteryInterval?: readonly [number, number];
     }
 );
 export type TextbookMasteryView = {
@@ -64,6 +67,9 @@ export type VerifiedConceptMasteryDetail = {
   readonly retrievability: number; readonly crossingAt?: string; readonly attempts: readonly Attempt[];
   readonly envPolicy?: CognitionEnvPolicy; readonly controlState?: CognitionControlState;
   readonly priorBelief?: CognitionPriorBeliefMeta;
+  readonly masteryProbability?: number;
+  readonly masteryInterval?: readonly [number, number];
+  readonly stabilityDays?: number;
 };
 
 type ScoredEvent = Exclude<EvidenceEventV1, { readonly help_level: 'unknown' }>;
@@ -272,14 +278,20 @@ function projectConcept(history: NonNullable<ReturnType<typeof conceptHistory>>,
   const priorBelief = extractPriorBeliefMeta(belief);
   const policy = belief?.env_policy ? { envPolicy: belief.env_policy } : {};
   const crossing = crossingAt ? { crossingAt } : {};
+  const interval = belief?.interval ??
+    (row.uncertainty.kind === 'interval' ? [row.uncertainty.low, row.uncertainty.high] as const : undefined);
+  const uncertainty = interval ? { masteryInterval: interval } : {};
+  const probability = belief?.probability ?? row.mastery_prob;
   return {
     concept: {
-      conceptId, state, ...(anchor ? { anchor } : {}), ...policy, ...crossing,
+      conceptId, state, ...(anchor ? { anchor } : {}), ...policy, ...crossing, ...uncertainty,
       ...(belief ? { retrievability: belief.r_now ?? row.r_now! } : {}),
       ...(canonicalOrigin ? { canonicalOrigin } : {}),
     },
     detail: {
-      retrievability: row.r_now!, ...(row.crossing_at ? { crossingAt: row.crossing_at } : {}), attempts, ...crossing, ...policy,
+      retrievability: row.r_now!, attempts, ...crossing, ...policy, ...uncertainty,
+      ...(probability !== undefined ? { masteryProbability: probability } : {}),
+      ...(row.stability_days !== undefined ? { stabilityDays: row.stability_days } : {}),
       ...(belief?.control_state ? { controlState: belief.control_state } : {}),
       ...(priorBelief ? { priorBelief } : {}),
     },
@@ -327,7 +339,11 @@ export async function readConceptMastery(
   const batch = conceptIds.size ? evidence : null;
   const coveredBuckets = batch ? evidenceBuckets(batch, scope, conceptIds) : null;
   const buckets = coveredBuckets ?? new Map<string, ConceptBuckets | null>();
-  const { events, hasIndependent, calculationWitnesses, stabilityWitnesses } = calculationEvidence(scope, buckets, batch);
+  const { events, hasIndependent, calculationWitnesses: attemptBasis, stabilityWitnesses } = calculationEvidence(scope, buckets, batch);
+  const rebuttals = batch?.rebuttals?.filter(({ id, rev, data, witness }) =>
+    Boolean(buckets.get(data.conceptId)?.size) && witness.type === cognitiveRebuttalType && witness.mode === 'following' &&
+    witness.id === id && witness.rev === rev && isLocalMasteryWitness(witness, scope)) ?? [];
+  const calculationWitnesses = uniqueWitnesses([...attemptBasis, ...rebuttals.map(r => r.witness)]);
   const batchV2 = batch?.slice as Partial<CanonicalEvidenceSliceV2> | undefined;
   const projectedEvents: EvidenceEventV1[] = events.map(([event, concept_ids]) => {
     const originalCount = new Set(event.concept_ids).size;
@@ -339,7 +355,7 @@ export async function readConceptMastery(
     as_of_at: scope.asOf, clock_watermark: scope.clockWatermark,
     authorization: batchV2?.authorization ?? { purpose: [scope.purpose], recipient_id: scope.recipientId, inputs: [] },
     ...(batchV2?.concept_graph ? { concept_graph: batchV2.concept_graph } : {}),
-    events: projectedEvents,
+    events: projectedEvents, rebuttals,
     constraints: batch?.slice.constraints ?? { budget_min: null, locks: [], deadlines: [] },
     candidate_pool: batch?.slice.candidate_pool ?? [],
   });
@@ -350,13 +366,15 @@ export async function readConceptMastery(
   const allowed = (ref: BusWitness) => current.has(witnessKey(ref));
 
   const projections = new Map<string, Projection>();
-  for (const [concept, entries] of verifiedRows(result, evaluator.methodVersion, buckets)) {
+  const currentResult = rebuttals.every(({ witness }) => allowed(witness)) ? result : null;
+  for (const [concept, entries] of verifiedRows(currentResult, evaluator.methodVersion, buckets)) {
     const history = conceptHistory(concept, entries, scope, allowed);
     if (history) projections.set(concept, projectConcept(history, beliefsByKc.get(concept)));
   }
 
   return {
     allowed,
+    calculationWitnesses,
     detail: (conceptId: string): VerifiedConceptMasteryDetail | undefined => projections.get(conceptId)?.detail,
     concept: (conceptId: string): TextbookMasteryConcept => projections.get(conceptId)?.concept ?? {
       conceptId, state: 'unknown',

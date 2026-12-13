@@ -36,7 +36,8 @@ export async function storeSettledValue(tx: DbTransaction, tick: Tick, selection
     await tx.query(`UPDATE slot_state SET current_id=$4,last_id=$4,changed_tick=$5,last_error=NULL WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`, values);
   } else {
     await updateOrInsert(tx, () => tx.query(
-      `UPDATE slot_state SET current_id=$4,last_id=$4,changed_tick=$5 WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`, values,
+      `UPDATE slot_state SET current_id=$4,last_id=$4,changed_tick=$5,last_error=NULL
+       WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`, values,
     ), 'slot_state', {
       learner_id: tx.learner, slot_type: slotType, slot_key: key, current_id: id, last_id: id, changed_tick: tick, scope_keys: scope,
     }, ['learner_id', 'slot_type', 'slot_key']);

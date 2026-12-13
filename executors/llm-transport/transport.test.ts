@@ -17,6 +17,7 @@ import {
   DEFAULT_TTFT_MS,
   invokeWatchedCompletion,
   LlmTransportError,
+  RouteCapabilityError,
   type CompletionTransport,
   parseDiscoveredModel,
   postWatchedCompletion,
@@ -198,6 +199,38 @@ describe('@mangekyo/executor-llm-transport', () => {
     expect(() => checkCompletionRequest(huge, JSON.stringify({ model: huge.model, max_tokens: maxOut, messages: msgs }))).not.toThrow();
     expect(resolveModelMaxOutputTokens({ baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' })).toBe(128_000);
     expect(resolveModelMaxOutputTokens({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-v3' })).toBe(8_192);
+  });
+
+  describe('completion context budget', () => {
+    const contextWindow = 1_048_576;
+    const provider = {
+      baseUrl: 'https://api.example.com/v1',
+      model: 'group/powerful',
+      capabilities: { ...inferModelCapabilities('group/powerful'), contextWindow, maxOutputTokens: contextWindow },
+    };
+    const body = (approximateInputTokens: number, output?: Record<string, number>) => JSON.stringify({
+      messages: [{ role: 'user', content: 'x'.repeat(Math.floor(approximateInputTokens * 3.6)) }],
+      ...output,
+    });
+
+    it('accepts omitted output with a normal prompt when the gateway declares the whole window as output', () => {
+      expect(() => checkCompletionRequest(provider, body(2_000))).not.toThrow();
+    });
+
+    it.each([contextWindow - 128, contextWindow + 1_000])('rejects omitted output with ~%i input tokens', input => {
+      expect(() => checkCompletionRequest(provider, body(input))).toThrow(RouteCapabilityError);
+    });
+
+    it.each(['max_tokens', 'max_completion_tokens'])('rejects an explicit %s that overflows the window', field => {
+      expect(() => checkCompletionRequest(provider, body(2_000, { [field]: contextWindow - 1_000 })))
+        .toThrow(RouteCapabilityError);
+    });
+
+    it('still reserves the declared output budget when it is below the window', () => {
+      const regular = { ...provider, capabilities: { ...provider.capabilities, contextWindow: 128_000, maxOutputTokens: 8_192 } };
+      expect(() => checkCompletionRequest(regular, body(119_000))).not.toThrow();
+      expect(() => checkCompletionRequest(regular, body(120_000))).toThrow(RouteCapabilityError);
+    });
   });
 
   it('verifies model families, gateway router aliases, and configurable alias maps without false 502 rejections', () => {

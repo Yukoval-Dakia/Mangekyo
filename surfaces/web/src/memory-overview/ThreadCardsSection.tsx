@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { issueGraphQuickPaper } from '../api';
 import { Icon } from '../icons';
 import { handleInternalLinkClick, navigateHref } from '../shared/safe-navigation';
-import { Button, Chip, ConnectedGroup, SurfaceCard, type ChipTone } from '../ui';
+import { Button, Chip, ConnectedGroup, runOptimisticUndoAction, SurfaceCard, type ChipTone } from '../ui';
 import { MemoryActionBar, useMemoryTask, type KeypointHandlers } from './KeypointsPreviewCard';
-import { submitCognitiveRebuttal } from './memory-overview-data';
+import { submitCognitiveRebuttal, undoCognitiveRebuttal } from './memory-overview-data';
 import type {
   ConceptBeliefProfile, ConceptBeliefState, ExamDecayNodeView, ExamDecayView,
   FireFreshnessEdgeView, NetworkThread, RebuttalKind, WeaknessSummaryView,
@@ -12,7 +12,7 @@ import type {
 
 type ThreadHandlers = Omit<KeypointHandlers, 'heldIds' | 'sourceLinks'> & {
   onChanged?: (() => void) | undefined;
-  onRebuttal?: (input: Parameters<typeof submitCognitiveRebuttal>[0]) => Promise<string>;
+  onRebuttal?: typeof submitCognitiveRebuttal;
 };
 
 const STATUS_LABEL: Record<NetworkThread['status'], string> = { fragile: '需巩固', shaky: '易混淆', steady: '已稳住', unknown: '待摸底' };
@@ -58,7 +58,6 @@ function ThreadCard({
 }) {
   const [open, setOpen] = useState({ history: false, extras: false, managing: false, evidence: false });
   const [text, setText] = useState('');
-  const [receipt, setReceipt] = useState('');
   const [quickState, setQuickState] = useState<'idle' | 'busy' | 'error'>('idle');
   const { busy, error, setError, run } = useMemoryTask();
   const primary = thread.misconceptions[0];
@@ -98,15 +97,22 @@ function ThreadCard({
   }
 
   function handleRebuttal(kind: RebuttalKind) {
-    setReceipt('');
     void run(async () => {
       const submit = handlers.onRebuttal ?? submitCognitiveRebuttal;
-      const msg = await submit({
-        kind, conceptId: thread.conceptId, title: thread.title,
-        primaryId: primary?.id, primaryHeld: held, correctAction: actions?.correct,
+      const submitted = await runOptimisticUndoAction({
+        pendingMessage: '正在保存纠偏…',
+        successMessage: result => result.message,
+        execute: () => submit({
+          kind, conceptId: thread.conceptId, title: thread.title, primaryId: primary?.id, primaryHeld: held,
+        }),
+        getUndoToken: result => result.undo?.undoToken,
+        onUndo: async (_token, { undo }) => {
+          if (!undo) return;
+          await undoCognitiveRebuttal(undo);
+          handlers.onChanged?.();
+        },
       });
-      setReceipt(msg);
-      handlers.onChanged?.();
+      if (submitted.ok) handlers.onChanged?.();
     });
   }
 
@@ -236,7 +242,6 @@ function ThreadCard({
           {held ? '恢复计入' : '先别算这块'}
         </Button>
       </div>
-      {receipt && <p className="mn-receipt" role="status">{receipt}</p>}
 
       <footer className="mn-thread-actions">
         <Button variant="tonal" size="sm" loading={quickState === 'busy'} onClick={() => void quickPaper()}>去练 1 题</Button>

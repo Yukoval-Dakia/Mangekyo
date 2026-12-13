@@ -91,6 +91,8 @@ function estimateWireInputTokens(messages: readonly unknown[], tools?: unknown):
   return Math.ceil(nonAscii * 1.45 + (text.length - nonAscii) / 3.6) + imageTokens;
 }
 
+const minimumCompletionOutputTokens = 256;
+
 /**
  * Derive outbound `max_tokens` from the active model's capabilities (`maxOutputTokens`
  * and `contextWindow` headroom), optionally bounded downward by an explicit caller ceiling.
@@ -114,10 +116,10 @@ export function resolveModelMaxOutputTokens(
   }
   if (opts?.messages && caps.contextWindow > 0) {
     const estimatedInput = estimateWireInputTokens(opts.messages, opts.tools);
-    const headroom = Math.max(256, caps.contextWindow - estimatedInput);
+    const headroom = Math.max(minimumCompletionOutputTokens, caps.contextWindow - estimatedInput);
     limit = Math.min(limit, headroom);
   }
-  return Math.max(256, Math.floor(limit));
+  return Math.max(minimumCompletionOutputTokens, Math.floor(limit));
 }
 
 /** Check the actual outbound prompt after the caller has compacted eligible history.
@@ -139,7 +141,11 @@ export function checkCompletionRequest(provider: TeachingProvider, body: string)
 
   const input = estimateWireInputTokens(wire.messages, wire.tools);
   const requestedOutput = wire.max_completion_tokens ?? wire.max_tokens;
-  const output = typeof requestedOutput === 'number' && requestedOutput > 0 ? requestedOutput : caps.maxOutputTokens;
+  // A gateway can advertise the whole window as its output ceiling. Reserve room for both input and output.
+  const defaultOutput = caps.maxOutputTokens < caps.contextWindow
+    ? caps.maxOutputTokens
+    : Math.min(minimumCompletionOutputTokens, Math.ceil(caps.contextWindow / 4));
+  const output = typeof requestedOutput === 'number' && requestedOutput > 0 ? requestedOutput : defaultOutput;
   if (input + output > caps.contextWindow) {
     throw new RouteCapabilityError(
       `模型「${model}」的上下文窗口为 ${caps.contextWindow} token，本次输入估算 ${input} token，另需预留 ${output} token 输出。` +
