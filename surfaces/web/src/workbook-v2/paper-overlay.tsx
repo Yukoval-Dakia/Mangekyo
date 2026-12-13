@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ImgHTMLAttributes } from 'react';
 import { apiFetch, sanitizeLearnerText } from '../api';
-import { openDeskLens } from '../shell/desk-lens-events.ts';
+import { openDeskLens, type ScratchAskMimeType } from '../shell/desk-lens-events.ts';
 import { ProcessTraceAnchorPill } from '../ui/ProcessTraceAnchorPill';
 import './paper-overlay.css';
 
@@ -136,15 +136,35 @@ function firstDeviation({ steps, grader_audit, redCorrectionAlignment }: PaperOv
   return student.find(s => audited.includes(s));
 }
 
-function companionPayload(page: PaperOverlayPage, step: OverlayStep, image: (stepId?: string) => string) {
-  const crop = image(step.id);
-  const context = `原卷上下文：第 ${page.page} 页，第 ${step.question} 题`;
+const SUPPORTED_CROP_MIMES: readonly ScratchAskMimeType[] = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
+
+function companionPayload(page: PaperOverlayPage, step: OverlayStep) {
   return {
-    title: `原卷第 ${page.page} 页 · 第 ${step.question} 题`, anchorText: step.text,
+    title: `原卷第 ${page.page} 页 · 第 ${step.question} 题`,
+    anchorText: step.text,
     prompt: '请带我核对这一步的思路，不要直接代写完整答案。',
-    summary: crop && crop !== image() ? `${context}\n局部裁图：${crop}` : context,
+    summary: `原卷上下文：第 ${page.page} 页，第 ${step.question} 题`,
     mistakeSummary: step.conceptual_cause,
   };
+}
+
+async function loadStepCropImage(src: string): Promise<{ imageDataUrl: string; mimeType: ScratchAskMimeType } | null> {
+  try {
+    const res = await apiFetch(src);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    const rawMime = blob.type.split(';')[0]?.trim().toLowerCase() ?? '';
+    const mimeType = SUPPORTED_CROP_MIMES.find(item => item === rawMime);
+    if (!mimeType) return null;
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return { imageDataUrl: `data:${mimeType};base64,${btoa(binary)}`, mimeType };
+  } catch {
+    return null;
+  }
 }
 
 function formatPassTime(iso?: string) {
@@ -219,6 +239,39 @@ export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
   const [selectedHotspotKey, setSelectedHotspotKey] = useState<string | null>(null);
   const [dismissedReadings, setDismissedReadings] = useState<ReadonlySet<string>>(new Set());
   const pending = useRef(false);
+  const askSeq = useRef(0);
+  async function askStepCompanion(step: OverlayStep) {
+    const seq = ++askSeq.current;
+    const backtrace = companionPayload(page, step);
+    const cropUrl = image(step.id);
+    const loaded = cropUrl && cropUrl !== image() ? await loadStepCropImage(cropUrl) : null;
+    if (seq !== askSeq.current) return;
+    if (!loaded) {
+      openDeskLens('companion', backtrace);
+      return;
+    }
+    const [left, top, right, bottom] = step.evidenceCropRef.bbox;
+    const userBubble = [
+      backtrace.summary,
+      step.text ? `这一步作答：${step.text}` : '',
+      step.conceptual_cause ? `易错线索：${step.conceptual_cause}` : '',
+      backtrace.prompt,
+    ].filter(Boolean).join('\n');
+    openDeskLens('companion', {
+      backtrace,
+      scratchAsk: {
+        id: `paper-step:${page.sourceId}:${step.id}:${seq}`,
+        imageDataUrl: loaded.imageDataUrl,
+        mimeType: loaded.mimeType,
+        cropMode: 'lasso',
+        strokeCount: 1,
+        bounds: { x: left, y: top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) },
+        context: { route: typeof location === 'undefined' ? '' : location.pathname, title: backtrace.title },
+        userBubble,
+        persisted: false,
+      },
+    });
+  }
   const { steps, grader_audit, clarification, redCorrectionAlignment } = page.assessment;
   const slots = page.slots ?? [], hotspots = page.strokeHotspots ?? [];
   const slotIndex = selectedSlot ?? Math.max(0, slots.findIndex(slot => slot.index === firstDivergence?.question));
@@ -334,7 +387,7 @@ export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
                 data-first-divergence={firstDivergence?.id === step.id || undefined}
                 aria-label={`第 ${step.question} 题步骤：${step.text || '原图待核对'}；问同伴`}
                 style={position(step.evidenceCropRef, page.width, page.height)}
-                onClick={() => openDeskLens('companion', companionPayload(page, step, image))} />)}
+                onClick={() => void askStepCompanion(step)} />)}
         {!audit && redCorrectionAlignment?.map(item => {
           const step = steps.find(candidate => candidate.id === item.stepId);
           return step ? <span key={item.stepId} className="paper-process-correction-note"

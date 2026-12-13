@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { summarizeStrokeHotspots, type StrokeTrace } from './views/anchored-pdf-strokes.ts';
 import { paperProcessQuestion, type PaperProcessPage, type PaperProcessStep } from './views/paper-process.ts';
 import { assessPaperProcess, executionFingerprint, wisePaperFeedback } from './views/paper-process-assessment.ts';
+import { projectPaperProcessReview } from './views/paper-process-assessment-view.ts';
 import { paperProcessDecoders } from './views/paper-process-decode.ts';
 import { refinePdfSteps } from './views/pdf-process-diagnostic.ts';
 
@@ -156,4 +157,35 @@ it('enriches process signals and neutral feedback from stroke hotspots without f
     { signal: 'hesitation_hotspot', papers: 2 },
     { signal: 'erase_rework', papers: 2 },
   ]);
+});
+
+it('falls back to upcoming study-goal exam clock when review.examAt is unset or expired', () => {
+  const slipPage = page([{ ...rawStep, execution_slip_type: 'carryover' }]);
+  const now = Date.UTC(2026, 11, 10, 0, 0, 0);
+  const upcoming = now + 24 * 3600_000;
+  const expired = now - 2 * 3600_000;
+  const prior = { runId: 'r0', revision: 1, complete: true, expected: [1], pages: [{ sourceId: 's0', process: slipPage }] };
+  const unset = projectPaperProcessReview(
+    { runId: 'r1', revision: 1, complete: true, expected: [1], pages: [{ sourceId: 's1', process: slipPage }] },
+    [prior], now, undefined, upcoming,
+  );
+  expect(unset.execution_fingerprint.preExamChecks.map(item => item.type)).toEqual(['carryover']);
+  const expiredView = projectPaperProcessReview(
+    {
+      runId: 'r2', revision: 1, complete: true, expected: [1],
+      review: { realExam: false, choices: {}, examAt: expired },
+      pages: [{ sourceId: 's2', process: slipPage }],
+    },
+    [prior], now, undefined, upcoming,
+  );
+  expect(expiredView.execution_fingerprint.preExamChecks.map(item => item.type)).toEqual(['carryover']);
+  const explicitFar = projectPaperProcessReview(
+    {
+      runId: 'r3', revision: 1, complete: true, expected: [1],
+      review: { realExam: false, choices: {}, examAt: now + 72 * 3600_000 },
+      pages: [{ sourceId: 's3', process: slipPage }],
+    },
+    [prior], now, undefined, upcoming,
+  );
+  expect(explicitFar.execution_fingerprint.preExamChecks).toEqual([]);
 });

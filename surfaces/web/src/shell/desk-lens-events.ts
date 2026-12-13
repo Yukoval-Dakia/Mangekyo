@@ -23,8 +23,9 @@ export type ScratchAskContext = {
   readonly questionId?: string | undefined; readonly paperId?: string | undefined; readonly blockId?: string | undefined;
 };
 export type ScratchAskBounds = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+export type ScratchAskMimeType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/svg+xml';
 export type ScratchAskPayload = {
-  readonly id: string; readonly imageDataUrl: string; readonly mimeType: 'image/png' | 'image/svg+xml';
+  readonly id: string; readonly imageDataUrl: string; readonly mimeType: ScratchAskMimeType;
   readonly cropMode: 'lasso' | 'ink'; readonly strokeCount: number; readonly bounds: ScratchAskBounds;
   readonly context: ScratchAskContext; readonly userBubble: string; readonly persisted: false;
 };

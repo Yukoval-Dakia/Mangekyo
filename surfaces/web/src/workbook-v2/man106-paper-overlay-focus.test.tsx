@@ -3,7 +3,7 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent } from '../__tests__/dom-harness.ts';
 import {
-  clearPendingCompanionBacktrace, OPEN_DESK_LENS_EVENT, type OpenDeskLensDetail,
+  clearPendingCompanionBacktrace, clearPendingScratchAsk, OPEN_DESK_LENS_EVENT, type OpenDeskLensDetail,
 } from '../shell/desk-lens-events.ts';
 import { PaperOverlay, type PaperInkSlot, type PaperOverlayPage } from './paper-overlay.tsx';
 import { PaperOverlayReview } from './paper-overlay-review.tsx';
@@ -41,6 +41,7 @@ const overlay = (page: PaperOverlayPage, selectReading: SelectReading = () => {}
 describe('MAN-106 原卷一步定焦与黑红订正对照', () => {
   afterEach(() => {
     clearPendingCompanionBacktrace();
+    clearPendingScratchAsk();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -194,18 +195,35 @@ describe('MAN-106 原卷一步定焦与黑红订正对照', () => {
     }
   });
 
-  it('点击原卷步骤直连同伴，并携带步骤文本、裁图和页题上下文', async () => {
+  it('点击原卷步骤直连同伴，通过图像上下文传递局部裁图与步骤信息，失败时回退文本上下文', async () => {
     const events: OpenDeskLensDetail[] = [];
     const listener = (event: Event) => events.push((event as CustomEvent<OpenDeskLensDetail>).detail);
     window.addEventListener(OPEN_DESK_LENS_EVENT, listener);
+    const pngBytes = new Uint8Array([137, 80, 78, 71]);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('step-2')) {
+        return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+      }
+      return new Response(null, { status: 404 });
+    }));
     const view = await mountComponent(overlay(makePage()));
     try {
       await clickElement(view.container.querySelector('[data-step-id="step-2"]')!);
+      await flushMicrotasks(8);
       expect(events).toHaveLength(1);
       expect(events[0]?.slot).toBe('companion');
-      expect(events[0]?.backtrace?.anchorText).toBe('F = ma');
-      expect(events[0]?.backtrace?.summary).toContain('原卷上下文：第 3 页，第 1 题');
-      expect(events[0]?.backtrace?.summary).toContain(image('step-2'));
+      expect(events[0]?.scratchAsk?.mimeType).toBe('image/png');
+      expect(events[0]?.scratchAsk?.imageDataUrl).toMatch(/^data:image\/png;base64,/);
+      expect(events[0]?.scratchAsk?.userBubble).toContain('原卷上下文：第 3 页，第 1 题');
+      expect(events[0]?.scratchAsk?.userBubble).toContain('F = ma');
+      expect(events[0]?.scratchAsk?.bounds).toEqual({ x: 20, y: 100, width: 240, height: 60 });
+
+      await clickElement(view.container.querySelector('[data-step-id="step-1"]')!);
+      await flushMicrotasks(8);
+      expect(events).toHaveLength(2);
+      expect(events[1]?.scratchAsk).toBeUndefined();
+      expect(events[1]?.backtrace?.anchorText).toBe('设加速度为 a');
+      expect(events[1]?.backtrace?.summary).toBe('原卷上下文：第 3 页，第 1 题');
     } finally {
       await view.unmount();
       window.removeEventListener(OPEN_DESK_LENS_EVENT, listener);

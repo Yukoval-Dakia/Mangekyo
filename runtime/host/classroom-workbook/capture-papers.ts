@@ -552,6 +552,18 @@ function paperReviewCrop(process: PaperProcessPage, stepId: string | null) {
   throw new hc.RequestError(404, '这处纸面裁图暂不可读取。');
 }
 
+async function readNearestExamAt(tx: k.ReadTransaction, now: number): Promise<number | undefined> {
+  const rows = await k.listLiveFactRows(tx, {
+    types: ['plan.goal', 'activity.studyGoal'], purpose: 'storage', order: 'id', limit: 20,
+  });
+  const upcoming = rows
+    .map(row => row.data as { examDate?: unknown; deadline?: unknown; targetDate?: unknown } | null)
+    .map(d => [d?.examDate, d?.deadline, d?.targetDate].find((v): v is string => typeof v === 'string' && Boolean(v.trim())))
+    .map(raw => (raw ? Date.parse(raw) : Number.NaN))
+    .filter(ts => Number.isFinite(ts) && ts >= now);
+  return upcoming.length ? Math.min(...upcoming) : undefined;
+}
+
 async function readPaperReview({ tx, read, input }: OpenReview) {
   const current = await readPaperProcessRun(read, reviewRequestFor(input));
   const earlier = [];
@@ -566,8 +578,12 @@ async function readPaperReview({ tx, read, input }: OpenReview) {
       });
     if (run?.pages.length) earlier.push(run);
   }
-  const now = Date.now(), linked = await linkedPaperCompetence(tx, read, current, new Date(now).toISOString());
-  const view = projectPaperProcessReview(current, earlier, now, linked);
+  const now = Date.now();
+  const [linked, nearestExamAt] = await Promise.all([
+    linkedPaperCompetence(tx, read, current, new Date(now).toISOString()),
+    readNearestExamAt(tx, now),
+  ]);
+  const view = projectPaperProcessReview(current, earlier, now, linked, nearestExamAt);
   const r4 = (n: number) => Math.round(Math.min(1, Math.max(0, n)) * 1e4) / 1e4;
   const bySource = new Map<string, (typeof current.pages)[number]>(current.pages.map(page => [page.sourceId, page]));
   const pages = view.pages.map(page => {
@@ -655,7 +671,8 @@ async function readIntakePaperReview(tx: k.ReadTransaction, read: k.ReadContext,
     const inspected = material?.type === materialType ? capturedPaperProcessRun(document, prior) : undefined;
     if (inspected?.pages.length) earlier.push(inspected);
   }
-  return projectPaperProcessReview(run, earlier, Date.now());
+  const now = Date.now();
+  return projectPaperProcessReview(run, earlier, now, undefined, await readNearestExamAt(tx, now));
 }
 
 async function planIntakePaperReviewImage(
