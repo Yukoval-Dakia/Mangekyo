@@ -25,6 +25,7 @@ export type FormalReleaseCriterionLike = {
 };
 export type FormalCriterionOutcomeLike = Pick<FormalReleaseCriterionLike, 'criterionId' | 'kcLinks' | 'interaction'> &
   Partial<Pick<FormalReleaseCriterionLike, 'maximum' | 'evaluator' | 'inputs'>> & {
+    readonly ungradable?: boolean;
     readonly state?: string; readonly outcome?: string; readonly earned?: number | null; readonly errorStage?: string;
   };
 export type FormalItemAssessmentProjection = {
@@ -45,7 +46,7 @@ const scoredResult = (earned: number, maximum: number) => ({
 } as const);
 
 function projectCriterion(entry: FormalCriterionOutcomeLike, release?: FormalReleaseCriterionLike) {
-  const maximum = num(release?.maximum ?? entry.maximum);
+  const maximum = num(release ? release.maximum : entry.maximum);
   const earned = num(entry.earned);
   const state = entry.state ?? entry.outcome;
   const score = state === 'scored' && maximum !== null && maximum > 0 && earned !== null ? scoredResult(earned, maximum) : undefined;
@@ -87,6 +88,12 @@ export function formalItemCriteriaV2(
   const unscored = new Set<CriterionObservationV2['outcome']>();
   for (const entry of outcomes) {
     if (!entry.criterionId) continue;
+    if (entry.ungradable || entry.state === 'ungradable' || entry.outcome === 'ungradable') {
+      if (entry.state === 'scored' || entry.outcome === 'scored' || entry.earned != null) {
+        throw new Error(`ungradable 维度 ${entry.criterionId} 禁止携带分数进入 cognition@6.1 掌握度折算。`);
+      }
+      continue;
+    }
     const { criterion, score, state } = projectCriterion(entry, byId.get(entry.criterionId));
     criteria.push(criterion);
     if (criterion.error_stage) stages.add(criterion.error_stage);

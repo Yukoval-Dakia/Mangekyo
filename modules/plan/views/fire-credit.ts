@@ -44,7 +44,7 @@ const isPropagatingKind = (kind: string): kind is FirePropagatingEdgeKind =>
   kind === 'prereq_of' || kind === 'encompasses' || kind === 'subskill_of';
 const finiteOr = (v: number | undefined, fallback: number) => (v !== undefined && Number.isFinite(v) ? v : fallback);
 
-function propagationLinks(edges: readonly VerifiedPrereqEdge[]) {
+export function propagationLinks(edges: readonly VerifiedPrereqEdge[]) {
   type EdgeLink = { edgeId: string; kind: FirePropagatingEdgeKind; prereqId: string; higherId: string; weight: number };
   const bestEdges = new Map<string, EdgeLink>();
   for (const { edgeId, kind, fromConceptId: from, toConceptId: to, verified, weight } of edges) {

@@ -14,7 +14,9 @@ import { Button, Chip } from '../ui';
 import { recordHintExposure, runCodePublicSample } from './api.ts';
 import { CodeSandboxCard, detectCodeQuestion } from './CodeSandboxCard.tsx';
 import { DerivationEcfPanel, type StepVerdictWire } from './DerivationEcfPanel.tsx';
-import { DignityPivotBar, SlipMisconceptionMicroProbe } from './DignityPivotBar.tsx';
+import { StuckReorientationRow } from './StuckReorientationRow.tsx';
+import type { StuckReorientation } from './types.ts';
+import { buildDignityPivotPrompt, DignityPivotBar, SlipMisconceptionMicroProbe } from './DignityPivotBar.tsx';
 import { MasterCraftPanel } from './MasterCraftPanel.tsx';
 import { OwnWordsHint, OwnWordsTakeawayEditor, formatExpectedValue } from './OwnWordsTakeaway.tsx';
 import { type PaperAttachmentController, QuestionAttachmentUploader, ReviewAttachmentWall } from './QuestionAttachmentUploader.tsx';
@@ -336,6 +338,7 @@ function StructuredSlotEditors({ question, schemaSlots, answer, disabled, onAnsw
 }
 
 export type FocusedQuestionCardProps = {
+  stuckReorientation?: StuckReorientation | undefined;
   paperId: string; paperRev?: number | undefined; index: number; total: number;
   question: FocusedQuestion; answer: string; onAnswer: (itemId: string, value: string) => void;
   attachmentController?: PaperAttachmentController | undefined;
@@ -346,6 +349,8 @@ export type FocusedQuestionCardProps = {
   onSavedTakeawayChange?: ((itemId: string, next: SavedTakeawayState | null) => void) | undefined;
   attemptId?: string | undefined; attemptRev?: number | undefined; assessment?: WorkbookV2Assessment | undefined;
   assessEligible?: boolean | undefined; assessing?: boolean | undefined; onAssess?: (() => void) | undefined;
+  onRecheckCritique?: ((checkId: string, revisedAnswer: string) => void) | undefined;
+  critiqueRecheckBusy?: boolean | undefined;
   assessmentDestination?: { model: string; baseUrl: string } | undefined;
   scratch?: string; onScratchChange?: (value: string) => void;
   correction?: { attemptRev: number; recorded: boolean } | undefined; correctionBusy?: boolean | undefined;
@@ -467,7 +472,8 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
   const currentResolution = appeal?.status === 'resolved' && !appeal.stale ? appeal.resolution : undefined;
   const reviewStatus = currentResolution?.verdict ?? assessment?.verdict ?? feedback?.result;
   const showMicroProbe = submitted && (reviewStatus === 'wrong' || reviewStatus === 'incorrect' || reviewStatus === 'partial');
-  const verdict = verdictMeta(currentResolution) ?? verdictMeta(assessment) ??
+  const verdict = verdictMeta(currentResolution) ?? (assessment?.critique ? { label: '已批注', tone: 'info' as const } : null) ??
+    verdictMeta(assessment) ??
     (feedback ? (VERDICT_MAP[feedback.result] ?? { label: '未作答', tone: 'info' as const }) : null);
   const rawShownAnswer = formatSubmittedAnswer(
     props.submittedAnswer === undefined ? feedback?.answer : props.submittedAnswer, submitted ? '' : answer,
@@ -539,6 +545,13 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
           ? ({ id: question.sourceQuestionRef.id, rev: question.sourceQuestionRef.rev } as Parameters<typeof QuestionContext>[0]['source'])
           : undefined}
       />
+      {submitted && props.stuckReorientation && paperRev && attemptId && attemptRev && (hintLadder?.l1 || onCite) && (
+        <StuckReorientationRow key={props.stuckReorientation.token} offer={props.stuckReorientation}
+          paperId={paperId} paperRev={paperRev} itemId={question.id} attemptRef={{ id: attemptId, rev: attemptRev }}
+          hasHint={Boolean(hintLadder?.l1)} onStep={() => onCite?.(makeCite(
+            qLabel, buildDignityPivotPrompt('one_step_scaffold', { title: qLabel, prompt: question.prompt }), '只看下一步', true,
+          ))} />
+      )}
       {!submitted && (
         <DignityPivotBar
           context="workbook" itemId={question.id} title={qLabel} prompt={question.prompt}
@@ -711,7 +724,11 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
             </section>
           )}
           {props.reviewAttachments && props.reviewAttachments.length > 0 && <ReviewAttachmentWall attachments={props.reviewAttachments} />}
-          {assessment && !currentResolution && <RubricAssessmentCard assessment={assessment} />}
+          {assessment && !currentResolution && (
+            <RubricAssessmentCard assessment={assessment} destination={props.assessmentDestination}
+              draft={typeof props.submittedAnswer === 'string' ? props.submittedAnswer : answer}
+              onRecheck={props.onRecheckCritique} recheckBusy={props.critiqueRecheckBusy} />
+          )}
           {props.assessEligible && props.onAssess && props.assessmentDestination && !currentResolution && (
             <AssessTrigger key={props.assessmentDestination.baseUrl + props.assessmentDestination.model}
               destination={props.assessmentDestination} assessing={props.assessing === true} onAssess={props.onAssess} />

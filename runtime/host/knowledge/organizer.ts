@@ -53,6 +53,8 @@ import type { GatherContext, Tick } from '@mangekyo/kernel';
 import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
 import todaySlot from '@mangekyo/module-plan/slots/today';
 import { deriveExamTaper, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
+import { collectCompressionInputs, compressionGapDays, selectCompressionMotif } from '@mangekyo/module-plan/views/fire-compression';
+import { annotateCompressionMotif, projectGraphAndBankCandidates } from '@mangekyo/module-plan/views/graph-candidates';
 import { projectFirstWeekArc, type FirstWeekTrace } from '@mangekyo/module-plan/views/first-week-arc';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
@@ -70,7 +72,7 @@ import {
   resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
 } from '@mangekyo/module-plan/views/today-extras';
 import {
-  planTodayDeriver as todayName, projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates,
+  planTodayDeriver as todayName, projectFreshMaterialCandidates, projectPendingCorrectionCandidates,
   projectTodayCandidates, todayDuration, type PlanCandidate, type TodayInput, type TodayPlan,
 } from '@mangekyo/module-plan/views/today';
 import { integer } from '@mangekyo/module-plan/views/validation';
@@ -586,12 +588,19 @@ export function openOrganizer(
       const corrections = await collectPendingCorrectionSources(pendingFacts, assessments, storageRead);
       const pendingCorrections = [...projectPendingCorrectionCandidates(corrections), ...captures.pending];
       if (!offline) await projectCorrections(read, pendingCorrections, gatheredRules, flowSnap);
-      const graphAndBank = projectGraphAndBankCandidates(graphSources, gatheredRules);
+      const { lastOpenedAt, now } = restSettings;
+      const selection = !offline && !paused && lastOpenedAt && hostView.inactiveDays >= compressionGapDays
+        ? selectCompressionMotif({ ...collectCompressionInputs(flowSnap, now, graphSources), lastOpenedAt, now, requirePractice: true })
+        : null;
+      const graphAndBank = projectGraphAndBankCandidates(
+        graphSources, gatheredRules, selection ? { motifConceptId: selection.motifConceptId } : undefined,
+      );
       if (offline && goal) for (const candidate of graphAndBank) candidate.goalId = goal.id;
       const papers = [...paperById.values()];
       const forDay = (done: ReadonlySet<string | null>, date: string, at: string) =>
         projectOrganizerCandidatesForDay(
-          papers, done, date, at, freshSources, pendingCorrections, graphAndBank, visibleIntakePapers,
+          papers, done, date, at, freshSources, pendingCorrections,
+          date === day ? annotateCompressionMotif(graphAndBank, selection) : graphAndBank, visibleIntakePapers,
         );
       const todayCandidates = forDay(completed, day, restSettings.now);
       if (vocabRehearsal) todayCandidates.push(vocabRehearsal);

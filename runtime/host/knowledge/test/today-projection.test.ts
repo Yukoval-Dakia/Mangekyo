@@ -237,6 +237,34 @@ it('MAN-212 召回前按微时段保护顺序筛选，锁定不绕过拒绝、�
   expect(retrieval.mock.calls[0]?.[1]).toMatchObject({ anchors: [locked, first, last] });
 });
 
+it('MAN-124 断档满七天后从当前图谱选出一条高杠杆回温项', async () => {
+  const motif = stableId('motif');
+  const ids = ['one', 'two', 'three'].map(value => stableId('prereq', value));
+  const meta = { rev: 2, author: 'learner', createdTick: '5', purpose: ['storage', 'teaching'] };
+  const concepts = [...ids, motif].map(id => ({
+    ...meta, id, type: 'content.asset', data: { kind: 'concept', title: id === motif ? '二次函数综合' : id },
+  }));
+  const edges = ids.map(id => ({
+    ...meta, id: stableId('edge', id), type: 'content.knowledgeEdge',
+    data: { kind: 'prereq_of', verified: true, from: { sourceUse: { id } }, to: { sourceUse: { id: motif } } },
+  }));
+  const question = { ...meta, id: stableId('item'), type: 'content.asset', data: { kind: 'question', title: '综合题' } };
+  const link = {
+    ...meta, id: stableId('link'), type: 'content.knowledgeEdge',
+    data: { kind: 'targets_concept', from: { sourceUse: { id: question.id } }, to: { sourceUse: { id: motif } } },
+  };
+  const snap = indexRecordFlowSnapshot([...concepts, ...edges, question, link], []);
+  const masteryByConcept = new Map(concepts.map(({ id }) => [id, {
+    level: 'developing' as const, retrievability: 0.5, score: null, evidenceCount: 2,
+  }]));
+  flow.mockResolvedValueOnce({ ...snap, masteryByConcept });
+  const result = await (await organizer()).today(new URLSearchParams({ lastOpenedAt: '2026-12-04T09:00:00Z', timeZone: 'UTC' }));
+  expect(result.items).toHaveLength(1);
+  expect(result.items[0]?.candidate).toMatchObject({
+    linkedQuestionCount: 1, compression: { motifConceptId: motif, coveredPrereqCount: 3 },
+  });
+});
+
 it.each([false, true])('图谱标题激活未到期词需要教学用途 · %s', async teaching => {
   const concept = {
     id: stableId('today-concept'), type: 'content.asset', rev: 1, author: 'learner', createdTick: '1',

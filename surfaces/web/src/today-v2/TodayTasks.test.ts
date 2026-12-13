@@ -20,6 +20,13 @@ import {
 } from './TodayTasks.tsx';
 
 describe('TodayTasks warmup, exam loss attribution, offline pack, and exam rules', () => {
+  it('单题放行不进入考试范围或缺省归因', () => {
+    const entries = [{ scopeId: 'question:abc', tier: 'parked' as const }];
+    for (const scopes of [[], entries]) {
+      expect(classifyExamLossScopes(scopes, entries)).toMatchObject({ plannedConcessions: [], unexpectedGaps: [] });
+    }
+  });
+
   it('classifies capped/parked scopes as guilt-free planned concessions vs core/focus as unexpected gaps', () => {
     const result = classifyExamLossScopes(
       [

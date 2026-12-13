@@ -551,6 +551,7 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
       readWorkbookDisplayAccess(db, p!, a!, url.searchParams.get('after')),
     );
     post('/api/papers/:ulid/attempts/:ulid/assessments', (input, [p, a]) => workbook.assess(p!, a!, input));
+    post('/api/papers/:ulid/attempts/:ulid/critique-rechecks', (input, [p, a]) => workbook.recheckCritique(p!, a!, input));
     offline('/api/papers/:ulid/attempts/:ulid/corrections', (input, wm, [p, a]) => workbook.correct(p!, a!, input, wm));
     offline('/api/papers/:ulid/attempts/:ulid/step-repairs', (input, wm, [p, a]) => workbook.repairStep(p!, a!, input, wm));
     offline('/api/papers/:ulid(?:/attempts/:ulid)?/takeaways(?:/(open|display|undo))?', (input, _wm, [p, a, action]) =>
@@ -577,6 +578,7 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
       runAbortable(res, s => workbook.readingLabels(id!, url.searchParams, s)),
     );
     abortablePost('/api/papers/:ulid/reading-context', (input, signal, [id]) => workbook.readingContext(id!, input, signal));
+    postOne('/api/papers/:ulid/bypass', (id, input) => workbook.bypass(id, input));
     postOne('/api/papers/:ulid/presentation', (id, input) => workbook.recordPresentation(id, input));
     get('/api/review', async () => [...(await workbook.review()), ...ridingReview(await practice.read())]);
     get('/api/workspace', () => library.snapshot());
