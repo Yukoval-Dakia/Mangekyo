@@ -5,6 +5,7 @@ import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-ha
 import * as transport from '../api.ts';
 import * as deletion from '../deletion-watermark.ts';
 import * as api from './api.ts';
+import { FocusedQuestionCard } from './FocusedQuestionCard.tsx';
 import { WorkbookSurface } from './WorkbookSurface.tsx';
 import type { WorkbookV2Detail } from './types.ts';
 
@@ -138,4 +139,28 @@ it('MAN-250 待确认分岔点允许学习者选择其他待核验步骤并按�
     expect(container.querySelector('.wbv2-ecf-step.is-valid')?.textContent).toContain('a=F/m');
     expect(container.querySelector('button[aria-label="修补第 2 步"]')).toBeNull();
   } finally { await view.unmount(); }
+});
+
+it('MAN-250 非自评精确答案题保持单行最终答案输入，不诱导分行推导导致误判', async () => {
+  const strictView = await mountComponent(
+    <FocusedQuestionCard paperId="p1" paperRev={1} index={0} total={2}
+      question={{ id: 'q1', kind: 'exact', prompt: '求末速度', selfCheck: false }}
+      answer="" onAnswer={() => {}} submitted={false} />,
+  );
+  try {
+    const exactInput = strictView.container.querySelector<HTMLInputElement>('.wbv2-answer input[aria-label="答案"]');
+    expect(exactInput).not.toBeNull();
+    expect(exactInput?.placeholder).toBe('写下你的答案');
+    expect(strictView.container.querySelector('.wbv2-answer textarea[aria-label="答案"]')).toBeNull();
+  } finally { await strictView.unmount(); }
+  const selfCheckView = await mountComponent(
+    <FocusedQuestionCard paperId="p1" paperRev={1} index={1} total={2}
+      question={{ id: 'q2', kind: 'exact', prompt: '自评推导过程', selfCheck: true }}
+      answer="" onAnswer={() => {}} submitted={false} />,
+  );
+  try {
+    const area = selfCheckView.container.querySelector<HTMLTextAreaElement>('.wbv2-answer textarea[aria-label="答案"]');
+    expect(area).not.toBeNull();
+    expect(area?.placeholder).toContain('推导过程可分行填写');
+  } finally { await selfCheckView.unmount(); }
 });

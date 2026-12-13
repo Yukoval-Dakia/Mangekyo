@@ -613,7 +613,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
                   })}
                 </div>
               )}
-              {question.kind === 'numeric' || (question.kind === 'exact' && objectiveChoices.length >= 2)
+              {question.kind === 'numeric' || (question.kind === 'exact' && (!question.selfCheck || objectiveChoices.length >= 2))
                 ? <input type="text" inputMode={question.kind === 'numeric' ? 'decimal' : undefined} value={answer} disabled={disabled}
                     placeholder={objectiveChoices.length >= 2 ? '可直接点选上方选项，或手工输入答案' : '写下你的答案'}
                     onChange={e => onAnswer(question.id, e.currentTarget.value)} aria-label="答案" />
