@@ -64,6 +64,73 @@ export function standingDirectiveSpec(offer: (draft: StandingDirectiveDraft) => 
   });
 }
 
+export type FeynmanPhase = 'paraphrase' | 'counterexample' | 'boundary_repair' | 'independent_check';
+export type FeynmanTurnMeta = Readonly<{
+  active: true;
+  round: 1 | 2 | 3 | 4;
+  phase: FeynmanPhase;
+  defensePassed: boolean;
+  distilledLearnerQuote?: string;
+  blocksSpoiler: true;
+}>;
+const feynmanRounds: Readonly<Record<FeynmanPhase, 1 | 2 | 3 | 4>> = {
+  paraphrase: 1, counterexample: 2, boundary_repair: 3, independent_check: 4,
+};
+const feynmanProgressDefinition = toolDef(
+  'report_feynman_progress', '记录当前「我来教同伴」费曼反驳阶段；学习者修正成立时同步通过信号与逐字原话。', {
+    phase: { type: 'string', enum: ['paraphrase', 'counterexample', 'boundary_repair', 'independent_check'] },
+    defensePassed: { type: 'boolean', description: '仅在 boundary_repair 或 independent_check 修正成立时为 true。' },
+    learnerQuote: {
+      type: 'string', minLength: 1, maxLength: 60,
+      description: '修正成立时逐字摘录学习者的一句关键原话（不超过 60 字，不可改写）。',
+    },
+  }, ['phase'],
+);
+
+export function feynmanProgressSpec(
+  record: (state: FeynmanTurnMeta) => void,
+  learnerTexts: () => readonly string[],
+): ToolSpec {
+  return defineToolSpec(feynmanProgressDefinition, {
+    access: 'serial', journaled: false, label: '记录费曼讲解进度',
+    async execute(args) {
+      const invalid = (message: string, field?: string) => teachingToolResult(
+        formatLearningResult(toolFailure('invalid_args', message, { tool: 'report_feynman_progress', args: {} }, field)),
+        { summary: '未更新费曼进度' },
+      );
+      const phase = typeof args.phase === 'string' && Object.hasOwn(feynmanRounds, args.phase)
+        ? (args.phase as FeynmanPhase) : undefined;
+      if (!phase) return invalid('请选择有效的费曼讲解阶段。', 'phase');
+      if (args.defensePassed !== undefined && typeof args.defensePassed !== 'boolean') {
+        return invalid('defensePassed 必须为布尔值。', 'defensePassed');
+      }
+      const round = feynmanRounds[phase];
+      const defensePassed = args.defensePassed === true;
+      if (defensePassed && round < 3) return invalid('仅在补充条件或独立核验阶段才可标记修正通过。', 'defensePassed');
+      let quote: string | undefined;
+      if (args.learnerQuote !== undefined) {
+        if (!defensePassed || typeof args.learnerQuote !== 'string') {
+          return invalid('仅在修正通过时提供学习者原话。', 'learnerQuote');
+        }
+        quote = args.learnerQuote.trim();
+        if (!quote || /[\r\n\]]/u.test(quote) || [...quote].length > 60) {
+          return invalid('learnerQuote 须为 60 字以内的单行原话。', 'learnerQuote');
+        }
+        if (!learnerTexts().some(src => src.includes(quote!))) {
+          return invalid('learnerQuote 必须逐字摘自学习者本轮或历史作答原话，不能改写或编造。', 'learnerQuote');
+        }
+      }
+      const state: FeynmanTurnMeta = {
+        active: true, round, phase, defensePassed, ...(quote ? { distilledLearnerQuote: quote } : {}), blocksSpoiler: true,
+      };
+      record(state);
+      return teachingToolResult(
+        { ok: true, feynman: state }, { summary: defensePassed ? '费曼修正已通过' : '已记录费曼讲解阶段' },
+      );
+    },
+  });
+}
+
 export const hostedReads = ['search_learning', 'open_learning', 'read_context'] as const;
 export const hostedWrites = ['save_page', 'save_question', 'save_belief', 'save_edge', 'manage_activity'] as const;
 export const onDemandTools = ['external_source_read', 'save_method_template', 'query_learner_model'] as const;
@@ -473,6 +540,7 @@ export function learningHostDefinitions(
 
 export const residentTaskHints: Readonly<Record<string, readonly string[]>> = {
   propose_standing_directive: ['长期嘱托', '盯紧', '考前', '交卷后'],
+  report_feynman_progress: ['费曼', '我来教同伴', '反例修正', '原话'],
   save_belief: ['记忆', '记住', '牢记', '偏好', '长期', '更正', '忘记', '撤回', 'belief', 'memory', 'remember', 'forget', 'preference'],
   retrieve_memory: ['检索记忆', '查记忆', '旧记忆', 'retrieve'],
   save_page: ['保存教材', '写教材', '修改教材', 'save_page'],
@@ -508,6 +576,7 @@ export const residentTaskHints: Readonly<Record<string, readonly string[]>> = {
 
 const toolLabels: Record<string, string> = {
   propose_standing_directive: '起草长期嘱托',
+  report_feynman_progress: '记录费曼讲解进度',
   search_workspace: '检索学习资料',
   search_learning: '检索学习资料',
   open_learning: '打开学习原文',

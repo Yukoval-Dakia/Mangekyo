@@ -22,7 +22,7 @@ import type { TeachingActivity, TeachingDependencies } from '../index.ts';
 import {
   collectAllowedCitationIds, extractCitedIds, sanitizeInlineCitations, stripPendingCiteTail,
 } from '@mangekyo/presentation-runtime/inline-citations';
-import type { LearningTools, StandingDirectiveDraft } from '../learning-tools.ts';
+import type { FeynmanTurnMeta, LearningTools, StandingDirectiveDraft } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import { prepareAgentLesson, studyKit, type StudyKit } from '../study-kit.ts';
 import {
@@ -46,7 +46,7 @@ export type {
   CompanionTurnOptions, PreparedPythonAttempts, StudyAgentOptions,
 };
 const nonCitationTools = new Set([
-  'exa_search', 'read_file', 'write_file', 'find_tools', 'run_sandbox', 'read_skill', 'read_skill_resource',
+  'exa_search', 'read_file', 'write_file', 'find_tools', 'run_sandbox', 'read_skill', 'read_skill_resource', 'report_feynman_progress',
 ]);
 const PREVIEW_THROTTLE_MS = 120;
 const PREVIEW_MAX_BYTES = 65_536;
@@ -109,6 +109,35 @@ function purePresentationWorkspace<TWitness extends TurnWorkspaceWitness, TWrite
 
 export class InteractionSuspended extends Error {}
 
+function extractLearnerUtterances(messages: readonly AgentTurnMessage[]): string[] {
+  const askIds = new Set<string>();
+  const out: string[] = [];
+  for (const msg of messages) {
+    if (msg.role === 'user') {
+      if (typeof msg.content === 'string') out.push(msg.content);
+      else if (Array.isArray(msg.content)) {
+        for (const part of msg.content) {
+          if (part.type === 'text' && typeof part.text === 'string') out.push(part.text);
+        }
+      }
+      continue;
+    }
+    if (msg.role === 'assistant' && Array.isArray(msg.tool_calls)) {
+      for (const call of msg.tool_calls) if (call.function.name === 'ask_learner') askIds.add(call.id);
+      continue;
+    }
+    if (msg.role === 'tool' && askIds.has(msg.tool_call_id) && typeof msg.content === 'string') {
+      try {
+        const parsed = JSON.parse(msg.content) as { answers?: readonly { value?: { kind?: unknown; value?: unknown } }[] };
+        for (const item of parsed.answers ?? []) {
+          if (item?.value?.kind === 'text' && typeof item.value.value === 'string') out.push(item.value.value);
+        }
+      } catch { /* ignore non-json tool payloads */ }
+    }
+  }
+  return out;
+}
+
 export async function runCompanionAgent(
   initial: AgentTurnMessage[],
   options: StudyAgentOptions & { discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; useMkx?: boolean },
@@ -148,10 +177,12 @@ export async function runCompanionAgent(
       const insertAt = messages.findIndex(m => m.role !== 'system');
       messages.splice(insertAt === -1 ? messages.length : insertAt, 0, { role: 'system', content: companionSchoolCopilotGuidance });
     }
+    let liveMessages: readonly AgentTurnMessage[] = messages;
     const built = await buildCompanionSpecs({
       ...options,
       connections,
       privateSources: () => messages.flatMap(m => typeof m.content === 'string' && m.role !== 'system' ? [m.content] : []),
+      learnerTexts: () => extractLearnerUtterances(liveMessages),
       onResultMeta(callId, name, isError, content, preview, delivery) {
         if (!nonCitationTools.has(name) && !name.startsWith('mcp_') && !isError) collectToolCitations(allowedCitationIds, content, preview);
         if (preview) previews.set(callId, preview);
@@ -196,7 +227,10 @@ export async function runCompanionAgent(
       id: 'companion',
       ...(skills ? { skills } : {}),
       hooks: {
-        beforeToolCall: mountGuard.beforeToolCall,
+        beforeToolCall: input => {
+          liveMessages = input.state.messages;
+          return mountGuard.beforeToolCall?.(input);
+        },
         afterModelCall: ({ telemetry }) => options.onRound?.(telemetry),
       },
       transformToolResult: mountGuard.transformToolResult,
@@ -586,6 +620,7 @@ export async function executeCompanionTurn<
       })
     : undefined;
   let standingDirectiveDraft: StandingDirectiveDraft | undefined;
+  let feynman: FeynmanTurnMeta | undefined;
   let restoredCitations: string[] = [];
   let restoredMounted: string[] = [];
   type SavedDelivery = readonly [string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]];
@@ -598,6 +633,7 @@ export async function executeCompanionTurn<
   type SuspendedTurnState = {
     readonly memory?: unknown;
     readonly directive?: StandingDirectiveDraft;
+    readonly feynman?: FeynmanTurnMeta;
     readonly workspace?: unknown;
     readonly learningTools?: unknown;
     readonly citations?: readonly string[];
@@ -609,10 +645,11 @@ export async function executeCompanionTurn<
   const applyTurnState = (saved: unknown) => {
     if (!saved || typeof saved !== 'object') return;
     const {
-      memory, directive, workspace: savedWorkspace, learningTools: savedTools, citations, mounted, deliveries,
+      memory, directive, feynman: savedFeynman, workspace: savedWorkspace, learningTools: savedTools, citations, mounted, deliveries,
     } = saved as SuspendedTurnState;
     if (memory !== undefined) turnMemory?.restore?.(memory);
     if (directive) standingDirectiveDraft = directive;
+    if (savedFeynman) feynman = savedFeynman;
     if (savedWorkspace !== undefined) workspace?.restore?.(savedWorkspace);
     if (savedTools !== undefined) toolsV1?.restore?.(savedTools);
     if (Array.isArray(citations)) restoredCitations = citations.filter((id): id is string => typeof id === 'string');
@@ -631,12 +668,13 @@ export async function executeCompanionTurn<
     const mounted = agent?.mounted.length ? agent.mounted : restoredMounted.length ? restoredMounted : undefined;
     const deliveries = agent?.deliveries.length ? agent.deliveries : restoredDeliveries.length ? restoredDeliveries : undefined;
     if (
-      memory === undefined && !standingDirectiveDraft && savedWorkspace === undefined &&
+      memory === undefined && !standingDirectiveDraft && !feynman && savedWorkspace === undefined &&
       savedTools === undefined && !citations && !mounted && !deliveries
     ) return undefined;
     return {
       ...(memory !== undefined && { memory }),
       ...(standingDirectiveDraft && { directive: standingDirectiveDraft }),
+      ...(feynman && { feynman }),
       ...(savedWorkspace !== undefined && { workspace: savedWorkspace }),
       ...(savedTools !== undefined && { learningTools: savedTools }),
       ...(citations && { citations }),
@@ -654,10 +692,10 @@ export async function executeCompanionTurn<
       publishedFormalArtifact ||
       turnMemory?.hasPending(),
   );
-  const canOffer = params.allowDirectiveDraft && !submission.turnOnly &&
-    submission.caseId === 'companion' && !classroom && attachment?.mode !== 'prepare' &&
-    submission.attachment?.mode !== 'prepare' && !teachingCraft?.carePaused && !teachingCraft?.sealedAssessment &&
-    !teachingCraft?.hasActiveRefusal && Boolean(submission.agentVersion);
+  const canFeynman = !submission.turnOnly && submission.caseId === 'companion' && !classroom &&
+    attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&
+    !teachingCraft?.carePaused && !teachingCraft?.sealedAssessment && !teachingCraft?.hasActiveRefusal;
+  const canOffer = params.allowDirectiveDraft && canFeynman && Boolean(submission.agentVersion);
   const { savedTurnState, ...result } = await runCompanionTurn(
     answer,
     history.messages,
@@ -677,6 +715,7 @@ export async function executeCompanionTurn<
         attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&
         (params.mkxCanary ?? process.env.MANGEKYO_COMPANION_MKX === '1'),
       ...(canOffer && { offerDirective: (draft: StandingDirectiveDraft) => { standingDirectiveDraft = draft; } }),
+      ...(canFeynman && { recordFeynman: (state: FeynmanTurnMeta) => { feynman = state; } }),
       ...(classroom?.mode === 'chat' && { classroomChat: true }),
       structuredLesson: Boolean(classroom && classroom.mode !== 'chat'),
       provider: settings,
@@ -739,6 +778,7 @@ export async function executeCompanionTurn<
     result: {
       ...result, message,
       ...(standingDirectiveDraft && !result.carePause && !result.completion && { standingDirectiveDraft }),
+      ...(feynman && !result.carePause && !result.completion && { feynman }),
     },
     generated, publishedFormalArtifact: Boolean(workspace?.publishedFormalArtifact()), attachment,
     historyNotice: history.historyNotice,

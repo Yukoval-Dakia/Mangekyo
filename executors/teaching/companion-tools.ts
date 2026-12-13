@@ -17,8 +17,9 @@ import type { TeachingDependencies } from './index.ts';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { collectAllowedCitationIds } from '@mangekyo/presentation-runtime/inline-citations';
 import {
-  adaptWorkspaceResult, buildLearningToolSpecs, sandboxSpec, narrowWorkspaceDefinitions, residentTaskHints, saveBeliefDefinition,
-  standingDirectiveSpec, toolCallSummary, toolDisplayLabel, type DeliveredToolRange, type LearningTools,
+  adaptWorkspaceResult, buildLearningToolSpecs, feynmanProgressSpec, sandboxSpec, narrowWorkspaceDefinitions, residentTaskHints,
+  saveBeliefDefinition, standingDirectiveSpec, toolCallSummary, toolDisplayLabel,
+  type DeliveredToolRange, type FeynmanTurnMeta, type LearningTools,
 } from './learning-tools.ts';
 import { callMcpTool, discoverMcpTools, type McpServer, type McpTurnConnections } from './mcp-client.ts';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
@@ -58,6 +59,7 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   onRound?: (telemetry: import('@mangekyo/contracts/agent-harness').AgentRoundTelemetry) => void;
   learningTools?: LearningTools;
   offerDirective?: Parameters<typeof standingDirectiveSpec>[0];
+  recordFeynman?: (state: FeynmanTurnMeta) => void;
   beliefTools?: boolean;
   jitContext?: FirstTurnJitContext;
   assembledContext?: AssembledLearnerContext;
@@ -140,12 +142,13 @@ export type PreparedPythonAttempts =
 export type CompanionToolsConfig = Readonly<
   Pick<
     StudyAgentOptions,
-    'offerDirective' | 'provider' | 'runEffect' | 'learningTools' | 'memoryTools' | 'openMemoryRegion'
+    'offerDirective' | 'recordFeynman' | 'provider' | 'runEffect' | 'learningTools' | 'memoryTools' | 'openMemoryRegion'
     | 'editHandoutBlocks' | 'beliefTools' | 'tools'
   >
 > & {
   readonly connections: McpTurnConnections;
   readonly privateSources?: () => string[];
+  readonly learnerTexts?: () => readonly string[];
   readonly discoverTools?: boolean;
   readonly skillRegistry?: SkillRegistry;
   readonly onResultMeta: (
@@ -394,7 +397,10 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
       ]
     : [];
 
-  const draftSpecs = cfg.offerDirective ? [standingDirectiveSpec(cfg.offerDirective)] : [];
+  const draftSpecs = [
+    ...(cfg.offerDirective ? [standingDirectiveSpec(cfg.offerDirective)] : []),
+    ...(cfg.recordFeynman ? [feynmanProgressSpec(cfg.recordFeynman, cfg.learnerTexts ?? (() => []))] : []),
+  ];
   if (cfg.learningTools) {
     const learningSpecs = buildLearningToolSpecs(cfg.learningTools, model, (callId, out) => {
       cfg.onResultMeta(callId, 'learning', Boolean(out.isError), out.content ?? '', out.preview, out.delivery);

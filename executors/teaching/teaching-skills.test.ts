@@ -16,7 +16,9 @@ import {
 } from './teaching-skills.ts';
 import { sanitizeInlineCitations } from '@mangekyo/presentation-runtime/inline-citations';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
-import { bodyOf, deps, mockChat, model, providerModel, toolCall, watchFetch } from './test/chat.ts';
+import { bodyOf, deps, mockChat, mockSettings, model, providerModel, stubCompanionPorts, toolCall, watchFetch } from './test/chat.ts';
+import { executeCompanionTurn } from './skills/companion-skill.ts';
+import { createTurnWitnessLedger } from './turn-witness.ts';
 
 const ev = { ref: 'r1', rev: 1, text: '旧答证据' };
 const compose = (signals: Parameters<typeof composeCompanionSystemPrompt>[0]['signals']) => composeCompanionSystemPrompt({ signals }, companionCrisisGuidance);
@@ -244,4 +246,55 @@ it('只按宿主信号选择节律，保留引用净化', () => {
 
   const validId = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
   expect(sanitizeInlineCitations(`结论[^]见[[cite:${validId}]]与[[cite:bad-id]]。`, new Set([validId]))).toBe(`结论见[[cite:${validId}]]与。`);
+});
+
+it('report_feynman_progress 结构化同步费曼完成信号，拦截改写原话并受安全保护约束', async () => {
+  const quote = '只有合外力为零，系统动量才守恒。';
+  const settings = mockSettings();
+  const toolResults: string[] = [];
+  mockChat((body, round) => {
+    for (const m of body.messages) if (m.role === 'tool' && typeof m.content === 'string') toolResults.push(m.content);
+    if (round === 0) {
+      return [
+        toolCall('bad-phase', 'report_feynman_progress', { phase: 'paraphrase', defensePassed: true, learnerQuote: quote }),
+        toolCall('fake-quote', 'report_feynman_progress', { phase: 'boundary_repair', defensePassed: true, learnerQuote: 'AI改写的话' }),
+        toolCall('ok-close', 'report_feynman_progress', { phase: 'boundary_repair', defensePassed: true, learnerQuote: quote }),
+      ];
+    }
+    return '你的条件补充得很准确，可以试一道独立题核对。';
+  });
+  const passed = await executeCompanionTurn({
+    slotKey: 'slot', slotType: 'reply', learningV1: false, settings, grants: [], mcpServers: [],
+    submission: {
+      sessionId: 'session', caseId: 'companion', agentVersion: 1, baseUrl: settings.baseUrl, model,
+      answer: `${teachCompanionMarker}${quote}`,
+    },
+    ridingLesson: { title: '课', distanceKm: 1, movingMinutes: 1, stoppedMinutes: 1 }, averageSpeed: () => 1,
+    onProgress: async () => {}, runEffect: (step, invoke) => invoke(String(step.index)),
+    ledger: createTurnWitnessLedger({
+      slotType: 'reply', toInput: w => ({ kind: 'fact', id: w.id, rev: w.rev, accessEpoch: w.epoch, mode: 'following' }),
+      proofKey: w => w.id, canonicalKey: i => (i.kind === 'fact' ? i.id : JSON.stringify(i)),
+    }),
+  }, stubCompanionPorts());
+  expect(toolResults.filter(c => c.includes('invalid_args'))).toHaveLength(2);
+  expect(passed.feynman).toEqual({
+    active: true, round: 3, phase: 'boundary_repair', defensePassed: true, distilledLearnerQuote: quote, blocksSpoiler: true,
+  });
+
+  mockChat(body => {
+    expect(body.tools?.some(t => t.function.name === 'report_feynman_progress') ?? false).toBe(false);
+    return '先休息一下。';
+  });
+  const paused = await executeCompanionTurn({
+    slotKey: 'slot', slotType: 'reply', learningV1: false, settings, grants: [], mcpServers: [],
+    submission: { sessionId: 'session', caseId: 'companion', agentVersion: 1, baseUrl: settings.baseUrl, model, answer: quote },
+    teachingCraft: { carePaused: true },
+    ridingLesson: { title: '课', distanceKm: 1, movingMinutes: 1, stoppedMinutes: 1 }, averageSpeed: () => 1,
+    onProgress: async () => {}, runEffect: (step, invoke) => invoke(String(step.index)),
+    ledger: createTurnWitnessLedger({
+      slotType: 'reply', toInput: w => ({ kind: 'fact', id: w.id, rev: w.rev, accessEpoch: w.epoch, mode: 'following' }),
+      proofKey: w => w.id, canonicalKey: i => (i.kind === 'fact' ? i.id : JSON.stringify(i)),
+    }),
+  }, stubCompanionPorts());
+  expect(paused.feynman).toBeUndefined();
 });

@@ -5,6 +5,7 @@ export type TeachingFeedback = {
   classroomPlan?: string[]; studyKit?: StudyKit; trace?: string[]; completion?: 'receipts_only';
   repliedAtMs?: number;
   standingDirectiveDraft?: import('./learning-tools.ts').StandingDirectiveDraft;
+  feynman?: import('./learning-tools.ts').FeynmanTurnMeta;
   epistemicOutcome?: 'skipped_probe' | 'confirmed' | 'stuck';
   action: string; rationale: string; message: string; model: string; reasoningEffort?: string;
   evidenceIds: readonly string[]; reportedModel?: string; reads: readonly { id: string; title: string; text: string }[];
