@@ -278,6 +278,7 @@ it('MAN-160 无预计用时也能由真实 Python 验证先跳后攻，不接受
       });
       expect(rejected.status).toBe(409);
       const afterReject = await studioHost(db).snapshot(tx => storageRead(tx).fact(zeroAttemptId, { mode: 'following' }));
+      expect(afterReject.ref.rev).toBe(1);
       expect(afterReject.purpose).not.toContain('background-research');
       expect(await api('GET', `/api/papers/exam-pacing?paperId=${appealOnlyPaperId}&view=opening`)).toMatchObject({
         body: { activeReminder: null },
