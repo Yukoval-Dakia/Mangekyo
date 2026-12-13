@@ -504,7 +504,7 @@ export function openTransparency(
           retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view] : [])),
         );
         const overview = await readMemoryOverview(tx, asOf, {
-          readStorage, readTeaching: gatedReader(tx, readers, teachingPurpose, check), check, calibration,
+          readStorage, readTeaching: gatedReader(tx, readers, teachingPurpose, check), check, calibration, attemptEvidence: attempts,
         });
         const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
           purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact),

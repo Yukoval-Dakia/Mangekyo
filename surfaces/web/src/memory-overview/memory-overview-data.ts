@@ -5,7 +5,8 @@ import type {
   CalibrationCurveBinView, CalibrationSummary, ConceptBeliefProfile, ConceptBeliefState, ExamDecayView,
   FireFreshnessEdgeView, GardeningHealth, MemoryActionSpec, MemoryItemActions, MemoryNetworkView,
   MemoryOverviewResponse, MetacognitivePatternsView, NetworkDirective, NetworkThread,
-  QuietMasteryMirrorView, RebuttalKind, RetentionComparisonReport, WeaknessEvidenceRefView, WeaknessSummaryView,
+  QuietMasteryMirrorView, RebuttalKind, RetentionComparisonReport, ThresholdAnthologyEntryView, ThresholdAnthologyView,
+  WeaknessEvidenceRefView, WeaknessSummaryView,
 } from './types';
 
 const ACTION_KEYS = ['correct', 'forget', 'undo', 'toggleSticky', 'masteredMute'] as const;
@@ -163,6 +164,37 @@ function sanitizeMirror(raw: unknown): QuietMasteryMirrorView | undefined {
   };
 }
 
+function sanitizeAnthology(raw: unknown): ThresholdAnthologyView | undefined {
+  if (!isRecord(raw) || !Array.isArray(raw.quarters)) return undefined;
+  const side = (v: Record<string, unknown>) => {
+    const href = sanitizeHref(v.href);
+    return { workRefId: str(v.workRefId), occurredAt: str(v.occurredAt), monthLabel: str(v.monthLabel), ...(href ? { href } : {}) };
+  };
+  const quarters = asArray<unknown>(raw.quarters).flatMap(q => {
+    if (!isRecord(q)) return [];
+    const key = str(q.key);
+    const label = str(q.label);
+    const entries = asArray<unknown>(q.entries).flatMap((e): ThresholdAnthologyEntryView[] => {
+      if (!isRecord(e) || !str(e.id) || !isRecord(e.past) || !isRecord(e.present) || e.toneVerified !== true) return [];
+      const kind = e.present.kind;
+      if (kind !== 'independent' && kind !== 'inhibited_under_load') return [];
+      const stuckExcerpt = str(e.past.stuckExcerpt);
+      const excerpt = str(e.present.excerpt);
+      if (!stuckExcerpt.trim() || !excerpt.trim()) return [];
+      const pin = isRecord(e.pin) && typeof e.pin.text === 'string' ? { text: e.pin.text } : null;
+      const playbook = isRecord(e.playbook) && typeof e.playbook.id === 'string'
+        ? { id: e.playbook.id, strategyId: str(e.playbook.strategyId) } : null;
+      return [{
+        id: str(e.id), conceptId: str(e.conceptId), conceptTitle: str(e.conceptTitle), quarterKey: key, quarterLabel: label,
+        past: { ...side(e.past), stuckExcerpt }, present: { ...side(e.present), excerpt, kind },
+        pin, playbook, note: str(e.note) || null, toneVerified: true,
+      }];
+    }).slice(0, 5);
+    return entries.length ? [{ key, label, entries }] : [];
+  });
+  return { asOf: str(raw.asOf), totalEntries: quarters.reduce((n, q) => n + q.entries.length, 0), quarters };
+}
+
 export function normalizeOverview(value: unknown): MemoryOverviewResponse {
   if (!isRecord(value)) throw new Error('记忆总览格式无效。');
   const cal = isRecord(value.calibration) ? value.calibration : {};
@@ -198,6 +230,7 @@ export function normalizeOverview(value: unknown): MemoryOverviewResponse {
     fireEdges: Array.isArray(value.fireEdges)
       ? asArray<FireFreshnessEdgeView>(value.fireEdges).filter(e => isRecord(e) && typeof e.prereqConceptId === 'string') : undefined,
     quietMasteryMirror: sanitizeMirror(value.quietMasteryMirror),
+    thresholdAnthology: sanitizeAnthology(value.thresholdAnthology),
   };
 }
 
@@ -326,3 +359,26 @@ export async function submitCognitiveRebuttal(input: {
 }
 
 export const memoryOverviewDefaults = { fetchOverview: fetchMemoryOverview, fetchComparisons: fetchRetentionComparisons };
+
+/** 「收起这条」：旧卡壳的隐去只存本机，不上云、不删原件；随时可由学习者在本机清空。 */
+const ANTHOLOGY_DISMISSED_KEY = 'mangekyo.memory-overview.anthology.dismissed';
+export function readDismissedAnthologyIds(): readonly string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ANTHOLOGY_DISMISSED_KEY) ?? '[]');
+    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+export function dismissAnthologyEntry(id: string, previous: readonly string[]): readonly string[] {
+  const next = [...new Set([...readDismissedAnthologyIds(), ...previous, id])];
+  try { localStorage.setItem(ANTHOLOGY_DISMISSED_KEY, JSON.stringify(next)); } catch { /* ignore storage restrictions */ }
+  return next;
+}
+
+export const postAnthologyNote = (anthologyEntryId: string, text: string) =>
+  api<{ ref: { id: string; rev: number }; undo_token: string }>('/memory/preferences', {
+    method: 'POST', body: { requestId: requestId(), anthologyEntryId, text },
+  });
+export const retractAnthologyNote = (id: string, rev: number, undoToken: string) =>
+  postMemoryPreference({ action: 'retract', expectedRev: rev, requestId: requestId(), undo_token: undoToken }, id);

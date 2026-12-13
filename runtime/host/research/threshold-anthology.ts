@@ -1,0 +1,163 @@
+import {
+  factId, isFactUnavailable, listLiveFactRows, parseManifest, readCurrentValueDerivations, revalidateManifest,
+  type FactId, type ReadTransaction,
+} from '@mangekyo/kernel/host-api';
+import type { ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
+import { isOwnWordsClaim, ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-values';
+import { catchUnavailable, memoAsync, optionalRecord } from '@mangekyo/module-activity/views/validation';
+import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
+import { workbookAttempt, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
+import { witnessList } from '@mangekyo/module-learner/views/memory-evidence';
+import { projectThresholdAnthology, type AnthologyInput } from '@mangekyo/module-learner/views/mastery-mirror';
+import {
+  isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType,
+} from '@mangekyo/module-learner/views/model-competition';
+import { playbook, playbookType, playbookValidUntil } from '@mangekyo/module-learner/views/playbook';
+import { learnerPreferenceType, preferenceUnderstanding } from '@mangekyo/module-learner/views/understanding';
+import { purposeAllows, trySync, type FactReader } from '../core/read-support.ts';
+import { matchesRef, openFactWith } from '../knowledge/claim-evidence.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+
+const privatePurpose = /^(?:turn[-_]only|save_only|ephemeral_24h)(?:$|:)/;
+function teachingFacts(read: FactReader, held: ReadonlySet<string>) {
+  return memoAsync(async (id: FactId) => {
+    if (held.has(id)) return;
+    const fact = await openFactWith(read, id);
+    if (!fact || !purposeAllows(fact.purpose, 'teaching') || fact.purpose.some(p => privatePurpose.test(p))) return;
+    const preset = optionalRecord(fact.value)?.purposePreset;
+    if (typeof preset === 'string' && privatePurpose.test(preset)) return;
+    return fact;
+  });
+}
+type Open = ReturnType<typeof teachingFacts>;
+
+// 槽按概念聚合，只有当前清单中被实际引用的高负荷作答可以走这条路径。
+async function inhibitedAttempts(tx: ReadTransaction, open: Open) {
+  const eligible = new Set<string>();
+  const slots = await readCurrentValueDerivations(tx, modelCompetitionType, 64);
+  for (const row of slots) {
+    if (row.deriver !== modelCompetitionDeriver || row.value.kind !== 'value') continue;
+    const value = row.value.value;
+    if (!isModelCompetitionOutput(value) || value.state !== 'observed' ||
+        value.relapse_state !== 'inhibited_under_load' || value.high_load_passes < 1) continue;
+    const manifest = trySync(() => parseManifest(row.manifest));
+    if (!manifest || (await revalidateManifest(tx, manifest, 'teaching')).kind !== 'valid') continue;
+    const inputs = manifest.inputs.filter(i => i.kind === 'fact');
+    const current = await Promise.all(inputs.map(async ref => matchesRef(await open(ref.id), ref)));
+    if (!current.every(Boolean)) continue;
+    for (const ref of value.evidence_refs) {
+      if (ref && inputs.some(i => i.id === ref.id && i.rev === ref.rev)) eligible.add(`${row.slot_key}:${ref.id}:${ref.rev}`);
+    }
+  }
+  return eligible;
+}
+
+function openAttempts(read: FactReader, open: Open) {
+  return memoAsync(async (id: FactId) => {
+    const fact = await open(id);
+    const attempt = fact && trySync(() => workbookAttempt(fact.value));
+    if (!attempt || !await open(factId(attempt.paperId))) return;
+    if (attempt.paper.materialId && !await open(factId(attempt.paper.materialId))) return;
+    for (const ref of attempt.basis ?? []) {
+      if (!matchesRef(await open(ref.id), { rev: ref.rev, accessEpoch: ref.epoch })) return;
+    }
+    return catchUnavailable(async () => {
+      await readFrozenWorkbookBank(read, attempt.paper);
+      return attempt;
+    }, error => isFactUnavailable(error) || error instanceof WorkbookSourceMismatch);
+  });
+}
+
+async function readWitness(row: ConceptEvidenceRow, open: Open, openAttempt: ReturnType<typeof openAttempts>) {
+  if (!row.itemId || row.evidenceKind === 'correction' || row.outcome === 'unknown') return;
+  const { submission, conceptId, questionId, questionRev, basisRefs } = row;
+  const fact = await open(submission.id);
+  if (!fact || fact.ref.rev !== submission.rev || fact.type !== submission.type) return;
+  const concept = await open(conceptId);
+  const title = optionalRecord(concept?.value)?.canonicalName ?? optionalRecord(concept?.value)?.title;
+  if (!concept || typeof title !== 'string' || (await open(questionId))?.ref.rev !== questionRev) return;
+  for (const ref of basisRefs) {
+    const current = await open(ref.id);
+    if (current?.ref.rev !== ref.rev || current.type !== ref.type) return;
+  }
+  const attempt = await openAttempt(submission.id);
+  if (!attempt) return;
+  const question = attempt.paper.questions.find(q => q.id === row.itemId);
+  const answer = attempt.answers[row.itemId];
+  if (!question || answer == null || !String(answer).trim()) return;
+  const excerpt = `${question.prompt} · 我的作答：${answer}`;
+  const query = new URLSearchParams({ attempt: submission.id, item: row.itemId });
+  const work = {
+    workRefId: `${submission.id}:${row.itemId}`, conceptId, occurredAt: attempt.submittedAt, href: `/papers/${attempt.paperId}?${query}`,
+  };
+  return { work, title, excerpt, highLoad: Boolean(attempt.pacing) || attempt.paper.questions.length >= 4 };
+}
+
+async function readExtras(tx: ReadTransaction, open: Open, asOf: string) {
+  const pins: Array<NonNullable<AnthologyInput['pins']>[number]> = [];
+  const playbooks: Array<NonNullable<AnthologyInput['playbooks']>[number]> = [];
+  const notes: Array<NonNullable<AnthologyInput['notes']>[number]> = [];
+  const rows = await listLiveFactRows(tx, {
+    types: [ownWordsClaimType, playbookType, learnerPreferenceType], order: 'changed_desc', purpose: 'teaching',
+  });
+  for (const row of rows) {
+    const fact = await open(row.id);
+    if (!fact) continue;
+    if (fact.type === ownWordsClaimType && isOwnWordsClaim(fact.value)) {
+      const claim = optionalRecord(fact.value);
+      const scope = optionalRecord(claim?.scope);
+      const paperId = optionalRecord(scope?.anchor)?.paperId;
+      if (typeof scope?.object !== 'string' || typeof claim?.text !== 'string' || !Array.isArray(scope.basis)) continue;
+      const basis = trySync(() => witnessList(scope.basis));
+      const paper = typeof paperId === 'string' ? trySync(() => factId(paperId)) : undefined;
+      if (!basis || !paper || !await open(paper)) continue;
+      const current = await Promise.all(basis.map(async ref => matchesRef(await open(ref.id), ref)));
+      if (current.every(Boolean)) pins.push({ conceptId: scope.object, text: claim.text });
+    } else if (fact.type === playbookType) {
+      const pb = trySync(() => playbook(fact.value, { allowStatus: true }));
+      if (!pb || pb.status !== 'verified' || pb.polarity !== 'effective' || pb.counterexamples.length) continue;
+      const expiry = playbookValidUntil(pb);
+      if (expiry && expiry <= asOf) continue;
+      const current = await Promise.all(pb.evidence_refs.map(async ref => matchesRef(await open(ref.id), ref)));
+      if (!current.every(Boolean)) continue;
+      for (const conceptId of pb.scope.triggerConcepts) {
+        playbooks.push({ conceptId, id: row.id, strategyId: pb.strategyId, verified: true });
+      }
+    } else if (fact.type === learnerPreferenceType) {
+      const note = trySync(() => preferenceUnderstanding(fact.value));
+      const entryId = note?.scope.context;
+      if (note?.sticky && entryId?.startsWith('anthology:')) {
+        notes.push({ entryId, text: note.text, recordedAt: String(row.changedTick).padStart(24, '0') });
+      }
+    }
+  }
+  return { pins, playbooks, notes };
+}
+
+export async function readThresholdAnthology(
+  tx: ReadTransaction, readTeaching: FactReader, nowIso: string, attempts: readonly ConceptEvidenceRow[], dismissedIds: readonly string[],
+) {
+  const pastWitnesses: Array<AnthologyInput['pastWitnesses'][number]> = [];
+  const presentWitnesses: Array<AnthologyInput['presentWitnesses'][number]> = [];
+  const input = { pastWitnesses, presentWitnesses, nowIso, dismissedIds };
+  if (!attempts.length) return projectThresholdAnthology(input);
+  const open = teachingFacts(readTeaching, await listMemoryHolds(tx));
+  const openAttempt = openAttempts(readTeaching, open);
+  const inhibited = await inhibitedAttempts(tx, open);
+  for (const row of attempts) {
+    const witness = await readWitness(row, open, openAttempt);
+    if (!witness) continue;
+    const { work, excerpt, title, highLoad } = witness;
+    if (row.outcome === 'incorrect' || row.outcome === 'partial') {
+      pastWitnesses.push({ ...work, conceptTitle: title, stuckExcerpt: excerpt });
+    } else if (row.outcome === 'correct' && row.exposure === 'independent' && row.helpLevel === 'independent') {
+      const confirmed = highLoad && inhibited.has(`${row.conceptId}:${row.submission.id}:${row.submission.rev}`);
+      presentWitnesses.push({
+        ...work, unprompted: true, independentStepExcerpt: excerpt,
+        ...(confirmed ? { breakthrough: 'inhibited_under_load' as const } : {}),
+      });
+    }
+  }
+  if (!pastWitnesses.length || !presentWitnesses.length) return projectThresholdAnthology(input);
+  return projectThresholdAnthology({ ...input, ...await readExtras(tx, open, nowIso) });
+}

@@ -532,3 +532,129 @@ describe('current memory window', () => {
     expect(overview.categories.claim[0]?.basis).toEqual([{ kind: 'learner-declaration', ...ref, id: id(1) }]);
   });
 });
+
+describe('MAN-136 /memory/overview 门槛跃迁实证录', () => {
+  const id = (key: string) => factId(stableId('anthology', key));
+  const ref = (key: string) => ({ id: id(key), rev: 1 as Revision, accessEpoch: '0' as Tick });
+  const asOf = '2026-11-20T08:00:00.000Z';
+  const calibration = { status: 'unknown' as const, totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] };
+  const makeCase = (key: string, submittedAt: string, outcome: 'correct' | 'incorrect') => {
+    const paperId = id(`paper-${key}`);
+    const answer = outcome === 'correct' ? 4 : 2;
+    const paper = {
+      title: '导数练习', materialId: null, savedAt: submittedAt,
+      questions: [{
+        id: 'item', kind: 'numeric', prompt: '求 x² 在 x=2 的导数', answer: 4, tolerance: 0, unit: null,
+        explanation: null, sourceQuestionRef: { id: id('q'), rev: 1 },
+      }],
+    };
+    const submission = { id: id(key), type: 'activity.workbookAttempt', rev: 1 as Revision };
+    const data = {
+      paperId, paper, requestId: `anthology-${key}`, submittedAt, gradingVersion: 'workbook-v1', answers: { item: answer },
+      paperRev: 1, effectiveDurationMs: 2000, pacing: { version: 1, items: [] },
+      feedback: [{
+        questionId: 'item', result: outcome, answer, expected: { kind: 'numeric', value: 4, tolerance: 0, unit: null }, explanation: null,
+      }],
+    };
+    const evidence = {
+      conceptId: id('kc'), submission, questionId: id('q'), questionRev: 1 as Revision, itemId: 'item',
+      occurredAt: submittedAt, recordedTick: '10' as Tick, outcome, exposure: 'independent', helpLevel: 'independent',
+      basisRefs: [
+        { id: paperId, rev: 1 as Revision, type: 'activity.workbookPaper' },
+        { id: id('edge'), rev: 1 as Revision, type: 'content.knowledgeEdge' },
+      ],
+    } as const;
+    return { facts: [{ ...submission, data }, { id: paperId, type: 'activity.workbookPaper', data: paper }], evidence };
+  };
+  const old = makeCase('old', '2026-09-10T09:00:00.000Z', 'incorrect');
+  const recent = makeCase('recent', '2026-11-18T09:00:00.000Z', 'correct');
+  const base: SeedFact[] = [
+    { id: id('kc'), type: 'content.asset', data: { kind: 'concept', canonicalName: '链式求导' } },
+    { id: id('q'), type: 'content.asset', data: { kind: 'question' } },
+    { id: id('edge'), type: 'content.knowledgeEdge', data: {
+      kind: 'targets_concept', scope: 'calculus', from: { kind: 'question', sourceUse: ref('q') },
+      to: { kind: 'concept', sourceUse: ref('kc') }, sourceUses: [ref('q'), ref('kc')],
+    } },
+    ...old.facts, ...recent.facts,
+  ];
+  async function overview(
+    seed: Partial<Parameters<typeof createFakeOverviewDb>[0]> = {},
+    options: Partial<Parameters<typeof readMemoryOverview>[2]> = {},
+  ) {
+    const env = createFakeOverviewDb({ facts: base, ...seed });
+    const result = await readMemoryOverview(env.tx, asOf, {
+      ...env, calibration, attemptEvidence: [old.evidence, recent.evidence], ...options,
+    });
+    return result.thresholdAnthology;
+  }
+
+  it('按真实作答摘录并挂接可用口诀、已验证讲法和本条声明，撤权后单独移除附件', async () => {
+    const entry = (await overview()).quarters[0]!.entries[0]!;
+    expect(entry).toMatchObject({
+      past: { stuckExcerpt: '求 x² 在 x=2 的导数 · 我的作答：2', href: `/papers/${id('paper-old')}?attempt=${id('old')}&item=item` },
+      present: {
+        excerpt: '求 x² 在 x=2 的导数 · 我的作答：4', kind: 'independent',
+        href: `/papers/${id('paper-recent')}?attempt=${id('recent')}&item=item`,
+      },
+    });
+    expect(await overview({}, { dismissedAnthologyIds: [entry.id] })).toEqual({ asOf, quarters: [], totalEntries: 0 });
+    const facts = [...base, {
+      id: id('pin'), type: 'activity.ownWordsTakeaway', data: {
+        version: 1, authority: 'directive', category: 'claim', origin: 'learner', action: 'remember',
+        scope: {
+          kind: 'object', object: id('kc'), anchor: { paperId: id('paper-old'), itemId: 'item' }, basis: [ref('kc'), ref('old')],
+        },
+        evidence_refs: [], supersedes: null, sticky: true, text: '先看内层', valid_until: null,
+      },
+    }, {
+      id: id('note'), type: 'learner.preference', data: { scope: { context: entry.id }, text: '先分层！' },
+    }, {
+      id: id('pb'), type: 'learner.playbook', data: {
+        version: 1, strategyId: '拆解', status: 'verified', scope: { triggerConcepts: [id('kc')] },
+        preconditions: ['复合函数'], strategy_steps: ['拆成两层'], counterexamples: [], exit_conditions: ['完成'],
+        reflection: { rationale: '分层求导', metric: '订正', evidence_refs: [ref('old')] },
+      },
+    }];
+    expect((await overview({ facts })).quarters[0]!.entries[0]).toMatchObject({
+      pin: { text: '先看内层' }, playbook: { strategyId: '拆解' }, note: '先分层。',
+    });
+    const deniedTeachingIds = new Set([id('pb'), id('pin'), id('note')]);
+    expect((await overview({ facts, deniedTeachingIds })).quarters[0]!.entries[0]).toMatchObject({
+      pin: null, playbook: null, note: null,
+    });
+  });
+
+  it('D06：storage 可见但 teaching 已撤回的见证、原卷、题源与概念均不能入选', async () => {
+    for (const key of ['old', 'recent', 'paper-old', 'paper-recent', 'q', 'kc', 'edge']) {
+      expect((await overview({ deniedTeachingIds: new Set([id(key)]) })).totalEntries).toBe(0);
+    }
+    for (const purpose of [['storage'], ['teaching', 'turn-only'], ['teaching', 'ephemeral_24h'], ['teaching', 'save_only']]) {
+      const facts = base.map(f => f.id === id('recent') ? { ...f, purpose } : f);
+      expect((await overview({ facts })).totalEntries).toBe(0);
+    }
+    const assisted = { ...recent.evidence, exposure: 'exposed' as const, helpLevel: 'hinted' as const };
+    expect((await overview({}, { attemptEvidence: [old.evidence, assisted] })).totalEntries).toBe(0);
+  });
+
+  it('只允许本次高负荷作答有当前有效的 model-competition@1 实证时提前入选', async () => {
+    const earlier = makeCase('earlier', '2026-09-12T09:00:00.000Z', 'correct');
+    const facts = [...base, ...earlier.facts];
+    const options = { attemptEvidence: [old.evidence, earlier.evidence] };
+    const derivation: SeedDerivation = {
+      id: id('model'), slot_type: 'learner.modelCompetition', slot_key: id('kc'), effective_tick: '25',
+      deriver: 'learner/model-competition@1',
+      manifest: {
+        version: 1, learner: stableId('test-learner', 'overview'), purpose: 'storage', gatherTick: '20',
+        inputs: ['earlier', 'recent'].map(k => ({ kind: 'fact', mode: 'following', ...ref(k) })),
+      },
+      value: { kind: 'value', value: {
+        state: 'observed', competing_models: [], camouflage_zone: false, high_load_passes: 1, low_load_passes: 0,
+        relapse_state: 'inhibited_under_load', evidence_refs: [ref('earlier')],
+      } },
+    };
+    const seed = { facts, derivations: [derivation] };
+    expect((await overview({ facts }, options)).totalEntries).toBe(0);
+    expect((await overview(seed, options)).quarters[0]!.entries[0]!.present.kind).toBe('inhibited_under_load');
+    expect((await overview({ ...seed, deniedTeachingIds: new Set([id('recent')]) }, options)).totalEntries).toBe(0);
+  });
+});

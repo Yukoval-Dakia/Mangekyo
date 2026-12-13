@@ -12,6 +12,7 @@ import {
   memoryOverviewDefaults, postGardeningUndo, postMasteredMute, postMemoryHold, runActionSpec, summarizeCalibrationScorecard,
 } from './memory-overview-data';
 import { memoryReturnHref, ThreadCardsSection } from './ThreadCardsSection';
+import { ThresholdAnthologySection } from './ThresholdAnthologySection';
 import type {
   CalibrationSummary, ExamDecayView, GardeningHealth, GardeningRecentItem, MemoryActionSpec, MemoryNetworkView,
   MemoryOverviewPanelProps, MemoryOverviewState, MetacognitivePatternsView, QuietMasteryMirrorView,
@@ -451,6 +452,7 @@ export function MemoryOverviewPanel({
         <>
           <CalibrationScorecardCard report={comparisons} calibration={state.data.calibration} />
           <QuietMasteryMirrorCard mirror={state.data.quietMasteryMirror} onNavigate={onNavigate} />
+          <ThresholdAnthologySection anthology={state.data.thresholdAnthology} onNavigate={onNavigate} onChanged={changed} />
         </>
       )}
 
