@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { parseManifest } from '@mangekyo/kernel/host-api';
-import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
+import { readMisconceptions } from '../misconceptions.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { mutateFactAccess, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
@@ -25,11 +25,11 @@ it('shares pinned reads across crystals but checks every recipient and rejects a
     await host.snapshot(async tx => {
       const queries = vi.spyOn(tx, 'query');
       const checked: string[] = [];
-      const result = await readMistakeCrystals(tx, fact => {
+      const result = await readMisconceptions(tx, fact => {
         if (fact.type === 'activity.workbookAttempt') checked.push(fact.ref.id);
         return true;
       });
-      expect(result.crystals).toHaveLength(2);
+      expect(result.items).toHaveLength(2);
       expect(checked).toEqual([...attempts, ...attempts]);
       expect(queries.mock.calls.filter(([, params]) => attempts.includes(String(params?.[1])))).toHaveLength(3);
     });
@@ -54,11 +54,11 @@ it('shares pinned reads across crystals but checks every recipient and rejects a
     const kept = partial.blocks.find(b => b.id === 'B6')?.items;
     expect(kept).toHaveLength(1);
     expect(partial.witnesses.map(w => w.id)).toEqual([...attempts, kept?.[0]?.factId]);
-    const denied = await host.snapshot(tx => readMistakeCrystals(tx, fact => fact.ref.id !== attempts[0]));
+    const denied = await host.snapshot(tx => readMisconceptions(tx, fact => fact.ref.id !== attempts[0]));
     expect(denied.unsupported).toHaveLength(2);
-    const read = () => host.snapshot(tx => readMistakeCrystals(tx, () => true));
+    const read = () => host.snapshot(tx => readMisconceptions(tx, () => true));
     await mutateFactAccess(db, attempts[0]!, { purpose: ['storage'], bumpEpoch: true });
-    expect((await read()).crystals).toHaveLength(0);
+    expect((await read()).items).toHaveLength(0);
     const revoked = await assemble();
     expect(revoked.blocks.find(b => b.id === 'B6')).toBeUndefined();
     expect(revoked.witnesses).toEqual([]);

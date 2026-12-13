@@ -36,7 +36,7 @@ export const GARDENING_GREEN_LABEL = 'kb-gardening-green';
 export const GARDENING_UNDO_LABEL = 'kb-gardening-undo';
 export const COMPANION_GENERATED_TAG = 'studio:companion-generated';
 export const SILENT_GREEN_KINDS: readonly string[] = [
-  'normalize_equivalent_alias', 'retire_invalid_edge', 'publish_mistake_crystal', 'retire_mistake_crystal', 'repoint_redirected_reference',
+  'normalize_equivalent_alias', 'retire_invalid_edge', 'repoint_redirected_reference',
 ];
 export type GardeningHostDeps = {
   readonly carePause: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> };
@@ -90,7 +90,7 @@ const guardSticky = (row: HostContentRow, msg: string) => { if (row.sticky) guar
 const requireLive = (entries: Map<string, HostContentRow>, id: unknown, fail: (msg: string) => never, msg: string) =>
   (typeof id === 'string' ? liveEntry(entries, id) : undefined) ?? fail(msg);
 const crystalRow = (id: string, row?: Partial<AuxRow>): HostContentRow => ({
-  id: factId(id), type: 'companion.mistakeCrystal', rev: row?.rev ?? (0 as Revision), accessEpoch: row?.accessEpoch ?? '0',
+  id: factId(id), type: 'companion.strategicBypass', rev: row?.rev ?? (0 as Revision), accessEpoch: row?.accessEpoch ?? '0',
   purpose: row?.purpose ?? [], sticky: false, retracted: row?.retracted ?? false,
   anyLearnerRev: false, data: row?.data ?? {}, revoked: row?.retracted ?? false,
 });
@@ -103,17 +103,9 @@ const withdrawEdgeCmd = (key: string, id: string, expectedRev: Revision) =>
 const createEdgeCmd = (key: string, id: FactId, purpose: 'storage' | 'teaching', edge: Record<string, unknown>) =>
   cmd('content.createKnowledgeEdge', 'learner', key, { id, purpose, edge }, purpose);
 const undoTextbookCmd = (key: string, input: Record<string, unknown>) => cmd('content.undoTextbookWrite', 'learner', key, input);
-const crystalCmd = (key: string, input: Record<string, unknown>) =>
-  cmd('companion.publishMistakeCrystal', 'companion', key, input, 'storage');
 const disposeQuestionCmd = (key: string, id: string, expectedRev: Revision, stateRev: number, action: 'stop' | 'resume', reason: string) =>
   cmd('content.disposeQuestion', 'learner', key, { id, expectedRev, stateRev, disposition: { action, scope: 'all', reason } });
 const stripEdgeVerification = ({ verification: _v, ...claim }: Record<string, unknown>): Record<string, unknown> => claim;
-const refsOf = (v: unknown) => arr(v).flatMap(item => {
-  const ref = rec(item);
-  return typeof ref.id === 'string' && typeof ref.rev === 'number'
-    ? [{ id: factId(ref.id), rev: ref.rev, epoch: String(ref.accessEpoch ?? ''),
-         itemId: String(ref.itemId ?? ref.anchor ?? ''), direction: String(ref.direction ?? '') }] : [];
-});
 const asIso = (v: unknown): string | undefined =>
   typeof v === 'string' && !Number.isNaN(Date.parse(v)) && v.includes('T') ? v : undefined;
 const purposeOf = (purposes: readonly string[]): 'teaching' | 'storage' => (purposeAllowed(purposes, 'teaching') ? 'teaching' : 'storage');
@@ -276,26 +268,6 @@ async function readDependencies(
   const stoppedQuestionIds = new Set<FactId>();
   const attemptCounts = new Map<FactId, number>();
   const externalRefCounts = new Map<FactId, number>();
-  const attemptOutcomes: SnapItems<'attemptOutcomes'> = [];
-  const mistakeSignals: SnapItems<'mistakeSignals'> = [];
-  const crystals: SnapItems<'crystals'> = [];
-  const supersededAssertions = new Set(
-    auxTyped.filter(a => a.type === 'companion.memoryAssertion')
-      .map(a => rec(rec(a.data.belief).supersedes).id).filter((id): id is string => typeof id === 'string'),
-  );
-  function addMistakeSignal({ id, rev, accessEpoch: epoch, purpose }: AuxRow, data: AuxRow['data']) {
-    const scope = rec(data.scope);
-    const conceptIds = new Set<FactId>();
-    for (const link of arr(data.links).map(rec)) {
-      if (link.kind === 'concept' && typeof link.id === 'string') conceptIds.add(link.id as FactId);
-    }
-    if (scope.kind === 'object' && typeof scope.object === 'string') conceptIds.add(scope.object as FactId);
-    mistakeSignals.push({
-      id, rev, epoch, text: String(data.text ?? ''), purpose, conceptIds: [...conceptIds],
-      evidence: refsOf(Array.isArray(data.evidence_refs) ? data.evidence_refs : data.evidence),
-      forgotten: rec(data.belief).forgotten === true, superseded: supersededAssertions.has(id),
-    });
-  }
   for (const aux of auxTyped) {
     const { id, rev, accessEpoch: epoch, purpose, type } = aux;
     if (aux.retracted || (type === 'capture.source' &&
@@ -315,22 +287,9 @@ async function readDependencies(
         if (attempt) bump(attemptCounts, qId);
         bump(externalRefCounts, qId);
       }
-      if (!attempt) continue;
-      const incorrect = arr(data.feedback).map(rec)
-        .filter(i => i.result === 'incorrect' || i.result === 'partial').map(i => String(i.questionId));
-      attemptOutcomes.push({ id, rev, epoch, purpose, incorrectItems: [...new Set(incorrect)] });
-    } else if (type === 'companion.memoryAssertion') addMistakeSignal(aux, data);
-    else if (type === 'companion.mistakeCrystal') {
-      entries.set(id, crystalRow(id, aux));
-      if (data.kind === 'strategic_bypass') continue;
-      crystals.push({
-        id, rev, conceptId: String(data.conceptId) as FactId, patternKey: String(data.patternKey ?? ''), rule: String(data.rule ?? ''),
-        sourceRefs: refsOf(data.sourceRefs).map(({ id, rev, epoch }) => ({ id, rev, epoch })),
-        ...(data.withdrawn === 'learner' || data.withdrawn === 'revoked' ? { withdrawn: data.withdrawn } : {}),
-      });
-    }
+    } else if (type === 'companion.strategicBypass') entries.set(id, crystalRow(id, aux));
   }
-  return { stoppedQuestionIds, attemptCounts, externalRefCounts, attemptOutcomes, mistakeSignals, crystals };
+  return { stoppedQuestionIds, attemptCounts, externalRefCounts };
 }
 
 export async function readGardeningEffects(tx: ReadTransaction) {
@@ -465,7 +424,6 @@ function planAcceptCommands(
 const stale = (msg: string): never => reject(409, msg, 'action_stale');
 function greenTarget({ actionKind, targetId }: GardeningGreenAction, entries: Map<string, HostContentRow>) {
   const row = entries.get(targetId);
-  if (actionKind === 'publish_mistake_crystal' && !row) return crystalRow(targetId);
   // 允许退休已撤权但仍存在的边，其余动作只接受可读目标。
   if (actionKind === 'retire_invalid_edge') return row?.type === 'content.knowledgeEdge' && !row.retracted ? row : undefined;
   return liveEntry(entries, targetId);
@@ -495,7 +453,6 @@ async function planGreenCommands(
   }
   if (actionKind === 'normalize_equivalent_alias') return planAliasMerge(green, target, entries);
   if (actionKind === 'retire_invalid_edge') return planEdgeRetirement(green, target, entries);
-  if (actionKind === 'publish_mistake_crystal' || actionKind === 'retire_mistake_crystal') return planCrystal(green, entries);
   if (actionKind === 'repoint_redirected_reference') return planRepoint(green, target, entries);
   return stale('该绿灯动作类型不支持执行。');
 }
@@ -538,23 +495,6 @@ function planEdgeRetirement(green: GardeningGreenAction, target: HostContentRow,
     originalEdge: stripEdgeVerification(target.data), originalPurpose: purposeOf(target.purpose),
     ...(typeof goneTargetId === 'string' ? { goneTargetId } : {}),
   });
-}
-function planCrystal(green: GardeningGreenAction, entries: Map<string, HostContentRow>) {
-  const { actionId, actionKind } = green;
-  const { crystalId, expectedRev, conceptId, patternKey, rule, sourceRefs } = green.preview;
-  if (typeof crystalId !== 'string') return stale('错因规律标识缺失。');
-  const existing = entries.get(crystalId);
-  if (existing?.revoked || existing?.retracted || (expectedRev !== undefined && existing?.rev !== expectedRev))
-    stale('错因规律已变化，请刷新后重试。');
-  if (actionKind === 'retire_mistake_crystal')
-    return greenPlan(green, [crystalCmd(`crystal-retire:${actionId}`, { action: 'withdraw', id: crystalId, expectedRev, by: 'revoked' })],
-      { kind: 'retired_crystal', crystalId });
-  if (typeof conceptId !== 'string' || typeof patternKey !== 'string' || typeof rule !== 'string' ||
-      !Array.isArray(sourceRefs) || sourceRefs.length < 3) return stale('错因规律缺少完整依据。');
-  return greenPlan(green, [crystalCmd(`crystal:${actionId}`, {
-    action: 'publish', id: crystalId, ...(existing ? { expectedRev: existing.rev } : {}),
-    data: { conceptId, patternKey, rule, sourceRefs: sourceRefs.map(ref => ({ ...ref, accessEpoch: ref.epoch, direction: 'support' })) },
-  })], { kind: 'undo_crystal', crystalId, priorRev: existing?.rev ?? null });
 }
 function planRepoint(green: GardeningGreenAction, target: HostContentRow, entries: Map<string, HostContentRow>) {
   const { actionId, targetKind, targetId, preview } = green;
@@ -676,10 +616,7 @@ async function planGardeningUndo(
   }
   if (undo.kind === 'undo_crystal') {
     const crystal = requireAuthorized(String(undo.crystalId));
-    const priorRev = typeof undo.priorRev === 'number' ? undo.priorRev : null;
-    return [crystalCmd(`undo-crystal:${undoToken}`, priorRev === null
-      ? { action: 'withdraw', ...revOf(crystal), by: 'learner' }
-      : { action: 'restore', ...revOf(crystal), priorRev })];
+    return [cmd('companion.recordBypass', 'companion', `undo-bypass:${undoToken}`, { action: 'withdraw', ...revOf(crystal) })];
   }
   return unavail(undo.kind === 'retired_crystal' ? '来源授权已撤销，无法恢复这条错因规律。' : '暂时不支持撤回这次整理。');
 }

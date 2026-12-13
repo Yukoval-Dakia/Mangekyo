@@ -33,7 +33,10 @@ describe('MAN-10 Elastic Living Textbook', () => {
     expect(before.blocks.every(b => b.tripwireMaskCount === 0)).toBe(true);
     expect(before.policy).toEqual({ tripwireMasks: 0, popupQuizzes: 0, midParagraphInterruptions: 0 });
 
-    const crossed = projectElasticTextbook({ page: samplePage, asOf: '2026-12-06T00:00:00.000Z', masteryByBlock });
+    const crossed = projectElasticTextbook({
+      page: samplePage, asOf: '2026-12-06T00:00:00.000Z', masteryByBlock,
+      blockMeta: { b2: { faultInhibitionAnchor: { trigger: '两车相撞', trap: '漏算摩擦外力', check: '先画系统受力' } } },
+    });
     expect(crossed.rethickenedBlockIds).toEqual(['b2', 'b3']);
     expect(crossed.rethickenedBlockIds.length).toBeLessThanOrEqual(2);
     expect(crossed.blocks.map(b=>[b.blockId,b.outlineIndex])).toEqual([['b1',0],['b2',1],['b3',2],['b4',3],['b5',4],]);

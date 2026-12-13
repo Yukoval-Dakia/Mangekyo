@@ -55,7 +55,7 @@ multi-scheme-best parameters:{schemes:[{schemeId?,match?:"all"|"proportional",we
 仅输出 JSON：
 {"questions":[{"title":string,"prompt":string,"answer":string,"explanation":string,"rubric":[string],"rigor":object,
 "hints":[string,string,string],"difficulty":"foundation"|"standard"|"challenge","conceptIds":[string],"sourceIds":[string],
-"errorStage":string,"mistakeReason":string,"variantRationale":string,
+"errorStage":string,"variantRationale":string,
 "variant":{"relation":"single_condition"|"representation_transfer"|"numbers_only"|"confusable",
 "preserved":[string],"changed":[string],"spoilsNext":"none"|"former"|"latter"|"unknown"},
 "discriminator":{"term":string,"scope":string,"change":string,"before":string,"after":[string,string]},

@@ -1,12 +1,9 @@
-import { listLiveFactRows, type ExternalSourceCheck, type FactId, type ReadContext, type ReadTransaction } from '@mangekyo/kernel/host-api';
-import { hypothesisStatus } from '@mangekyo/module-companion/views/belief';
-import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
-import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
+import { type ExternalSourceCheck, type FactId, type ReadContext, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import { readMisconceptions } from './misconceptions.ts';
 import { openObjectiveCitations } from '@mangekyo/module-companion/views/objective-evidence';
-import { extractedUnderstanding, reviewUnderstanding, type ExtractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
+import { type ExtractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import { hasRemoteExternalSource } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose } from '../core/identity.ts';
-import { trySync } from '../core/read-support.ts';
 import { openFactWith } from './claim-evidence.ts';
 import { openHypothesisObject } from './current-learning-object.ts';
 import { openUnderstandingCitations } from './understanding-read.ts';
@@ -38,24 +35,14 @@ export async function* openOverviewFacts<T extends { id: FactId }>(read: Overvie
 export async function readActiveMisconceptionConceptIds(
   tx: ReadTransaction, readStorage: OverviewReader, check: ExternalSourceCheck,
 ): Promise<ReadonlySet<string>> {
-  const active = new Set<string>();
-  const live = await listLiveFactRows(tx, { types: [memoryAssertionType], order: 'changed_desc' });
-  const superseded = collectSupersededClaimIds(live).get(memoryAssertionType);
-  const rows = live.filter(r => {
-    const d = r.data;
-    return d !== null && typeof d === 'object' && 'version' in d && 'kind' in d &&
-      String(d.version) === '2' && d.kind === 'misconception' && 'belief' in d;
-  });
-  const current = rows.slice(0, 64).filter(row => !superseded?.has(row.id));
   const verify = overviewSourceCheck(check);
-  for await (const { fact } of openOverviewFacts(readStorage, current)) {
-    const data = trySync(() => extractedUnderstanding(fact.value));
-    if (!data?.belief || data.belief.forgotten || data.scope.kind !== 'object') continue;
-    if (hypothesisStatus(data) === 'disputed') continue;
-    const evidence = await openUnderstandingEvidence(tx, data, verify);
-    if (!evidence) continue;
-    const reviewed = reviewUnderstanding(fact.ref.id, data, evidence.sources);
-    if (reviewed.kind === 'value' && reviewed.value.outcome.kind === 'supported') active.add(data.scope.object);
-  }
-  return active;
+  const { items } = await readMisconceptions(tx, () => true, undefined, {
+    check: async fact => {
+      const current = await openFactWith(readStorage, fact.ref.id);
+      if (!current || current.ref.rev !== fact.ref.rev || current.accessEpoch !== fact.accessEpoch) return false;
+      await verify(fact);
+      return true;
+    },
+  });
+  return new Set(items.map(item => item.value.conceptId));
 }

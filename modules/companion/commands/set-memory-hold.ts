@@ -4,7 +4,7 @@ import memoryHold from '../facts/memory-hold.ts';
 import { setMemoryHoldCommand } from '../views/memory-keypoints.ts';
 
 const holdableTypes = new Set([
-  'companion.claim', 'companion.memoryAssertion', 'companion.mistakeCrystal', 'learner.preference', 'learner.playbook',
+  'companion.claim', 'companion.memoryAssertion', 'companion.mistakeCrystal', 'learner.misconception', 'learner.preference', 'learner.playbook',
   'activity.studyTurn', 'activity.workbookAttempt',
 ]);
 

@@ -41,7 +41,6 @@ const samplePage: Page = {
   ],
   minefield: {
     pitfalls: [
-      { id: 'c1', title: '动量守恒条件', detail: '容易忽略桌面摩擦外力导致误用守恒。' },
       { id: 'c2', title: '临界碰撞', detail: '近期易忘，考前建议先遮盖抽背一次巩固。' },
     ],
     mistakeCrystals: [
@@ -58,14 +57,14 @@ const samplePage: Page = {
 };
 
 describe('MAN-61 Living Textbook 2.0: Exam scan panel & 1-click thought pin', () => {
-  it('renders warm exam scan headings, mistake crystals, deduplicates pitfalls/pins, and purges jargon', () => {
+  it('renders warm exam scan headings, mistake crystals, renders separate pitfalls and deduplicates pins, and purges jargon', () => {
     const html = renderToStaticMarkup(createElement(ExamMinefieldPanel, { page: samplePage }));
     expect(html).toContain('考前速览 · 动量守恒与弹性碰撞');
     expect(html).toContain('一眼过核心结论与你的易错点，随时开启遮盖抽背。');
     expect(html).toContain('核心结论与公式');
     expect(html).toContain('个人易错与思维图钉');
-    expect(html).toContain('错因晶体 · 动量守恒条件');
-    expect(html).toContain('4 次真实错题沉淀');
+    expect(html).toContain('易错点 · 动量守恒条件');
+    expect(html).toContain('来自 4 条记录');
     expect(html).toContain('临界碰撞');
     expect(html).toContain('思维图钉');
     expect(html.match(/容易忽略桌面摩擦外力导致误用守恒。/g)).toHaveLength(1);

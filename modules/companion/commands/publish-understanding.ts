@@ -30,6 +30,7 @@ export default defineCommand({
   async write(ctx, entries): Promise<readonly FactWrite[]> {
     const writes: FactWrite[] = [];
     for (const {id, data, prior} of entries) {
+      if (data.kind === 'misconception') throw new ClaimInputError('错因请随作答或订正记录。');
       if (data.sticky || (data.ttl && data.ttl <= new Date().toISOString()))
         throw new ClaimInputError('抽取结果已失效或由本人管理。');
       let teaching = true;

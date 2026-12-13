@@ -139,12 +139,10 @@ export function parseBlockInlineMetadata(block: TextbookBlock, override?: Elasti
   const annotations = readBlockAnnotations(block);
   const rawPin = override?.thoughtPin ?? annotations.thoughtPin;
   const bookMatch = rawText.match(/\[book:([^|\]]+)\|([^\]]+)\]/u);
-  const anchorMatch = rawText.match(/\[anchor:([^|\]]+)\|([^|\]]+)\|([^\]]+)\]/u);
   const rawMargin = override?.marginAnnotation ?? annotations.marginAnnotation;
   return compact({
     thoughtPin: rawPin?.trim() ? truncateChars(rawPin, THOUGHT_PIN_MAX_CHARS) : undefined,
-    faultInhibitionAnchor: override?.faultInhibitionAnchor ??
-      (anchorMatch ? { trigger: anchorMatch[1]!.trim(), trap: anchorMatch[2]!.trim(), check: anchorMatch[3]!.trim() } : undefined),
+    faultInhibitionAnchor: override?.faultInhibitionAnchor,
     physicalPageRef: override?.physicalPageRef
       ? formatPhysicalPageRef(override.physicalPageRef.bookTitle, override.physicalPageRef.pageLabel)
       : bookMatch ? formatPhysicalPageRef(bookMatch[1]!, bookMatch[2]!) : undefined,

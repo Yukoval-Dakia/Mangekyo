@@ -11,6 +11,7 @@ type PitfallRule = {
   readonly errorStage: ErrorStage;
   readonly conceptIds: readonly string[];
   readonly basis: readonly BusWitness[];
+  readonly supportingItems?: readonly { id: string; rev: number; accessEpoch: string; itemId: string }[];
 } & ({ readonly kind: 'misconception' | 'metacognitive_habit'; readonly stage: HypothesisStage }
    | { readonly kind: 'sticky' });
 
@@ -147,10 +148,13 @@ Promise<PreSubmitPitfall[]> {
     const fact = await open(rule.ref);
     const value = fields(fact?.value);
     if (!fact || !value) return;
-    const cited = sticky ? null : supportRows(value.evidence_refs, rule.basis);
+    const projected = rule.kind === 'misconception' && rule.supportingItems &&
+      ['learner.misconception', 'companion.mistakeCrystal', 'companion.memoryAssertion'].includes(fact.type);
+    const refs = projected ? rule.supportingItems?.map(r => ({ ...r, anchor: r.itemId, direction: 'support' })) : value.evidence_refs;
+    const cited = sticky ? null : supportRows(refs, rule.basis);
     if (sticky && !await isCurrentSticky(fact, value, rule.basis, scope.purpose, open)) return;
-    if (!sticky && (fact.type !== 'companion.memoryAssertion' || !cited?.size)) return;
-    if (rule.kind === 'misconception' && value.kind !== 'misconception') return;
+    if (!sticky && ((!projected && fact.type !== 'companion.memoryAssertion') || !cited?.size)) return;
+    if (!projected && rule.kind === 'misconception' && value.kind !== 'misconception') return;
     if (rule.kind === 'metacognitive_habit' && !await supportsHabit(rule, value)) return;
     if (value.ttl != null && (typeof value.ttl !== 'string' || !(asOf < evidenceTime(value.ttl)))) return;
     if (!await canOpen(rule.basis)) return;

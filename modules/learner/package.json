@@ -40,6 +40,7 @@
     "./views/memorize-read": "./views/memorize-read.ts",
     "./views/memory-evidence": "./views/memory-evidence.ts",
     "./views/metacognitive-calibration": "./views/metacognitive-calibration.ts",
+    "./views/misconception": "./views/misconception.ts",
     "./views/model-competition": "./views/model-competition.ts",
     "./views/model-competition-engine": "./views/model-competition-engine.ts",
     "./views/playbook": "./views/playbook.ts",

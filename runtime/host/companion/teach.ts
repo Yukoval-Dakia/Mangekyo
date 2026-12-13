@@ -1,3 +1,4 @@
+import { readMisconceptions } from '../knowledge/misconceptions.ts';
 import { collectCalibration, type CalibrationBasis, type ClosureContext } from './metacognitive-evidence.ts';
 import { readTurnHints, type EphemeralScratchDraft } from '../core/dialogue-pacing.ts';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
@@ -21,7 +22,7 @@ import { createTurnWitnessLedger } from '@mangekyo/teaching/turn-witness';
 import { canonicalJsonString, manifestFactInputs, storeSettledValue } from '@mangekyo/kernel';
 import {
   bindSessionPayloadSources, derivationId, factId, failWork, finishWork, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError,
-  listEffectLabels, listFactIds, listLiveFactRows, parseManifest, readDerivationSlot, readEffectiveDerivation, readFactOrigin,
+  listEffectLabels, listFactIds, listLiveFactRows, parseManifest, readDerivationSlot, readFactOrigin,
   readReadyWork, readTurnStreamEvents, readWork, recordLocalRead, runEffect, snapshotFactReaders, type WorkRef,
   recipientId as makeRecipientId, stableId, turnOnlyPurpose, type Db, type DbTransaction,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type Json, type Manifest, type ReadTransaction,
@@ -37,7 +38,6 @@ import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-value
 import { catchUnavailable, optionalRecord, recordAt } from '@mangekyo/module-activity/views/validation';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import { claimType, turnClaimWitness } from '@mangekyo/module-companion/views/claim';
-import { isModelCompetitionOutput, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import { executeEditHandoutBlocksTool } from '../classroom-workbook/classroom.ts';
 import { readClassroomMountEvidence, type ReadArtifactAssessmentWitness } from '../classroom-workbook/presentation-store.ts';
 import { sealedAssessment } from '../classroom-workbook/sealed-practice.ts';
@@ -51,7 +51,7 @@ import {
   storageRead, studioHost, studioLearner, teachingRead, toWitness,
 } from '../core/identity.ts';
 import { attachmentCurrent, readOwnStudyTurn, readTeachingTurn } from '../core/reading.ts';
-import { grantsPurpose, manifestValidFor } from '../core/read-support.ts';
+import { grantsPurpose } from '../core/read-support.ts';
 import { failTeachingWorkHost, isTurnCancelled, registerActiveTurn, releaseActiveTurn } from '../core/session-effects.ts';
 import { checkProviderAccount, loadSettings } from '../core/settings.ts';
 import { readCurrentTeachingFeedback } from '@mangekyo/module-companion/views/teaching-feedback';
@@ -180,26 +180,20 @@ async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly str
     hasOldMistake?: true; hasBridgeEvidence?: true;
   } = {};
   for (const fact of facts) {
-    const data = optionalRecord(fact.value) ?? {};
-    if (fact.type === 'companion.mistakeCrystal' && !data.withdrawn) {
-      out.hasMisconception = true;
-      out.hasOldMistake = true;
-      if (typeof data.conceptId === 'string') conceptIds.add(data.conceptId);
-    } else if (fact.type === 'companion.memoryAssertion' && data.kind === 'misconception') {
-      out.hasMisconception = true;
-      const cid = asStr(optionalRecord(data.scope)?.object);
-      if (cid) conceptIds.add(cid);
-    } else if (fact.type === 'activity.workbookCorrection') out.hasOldMistake = true;
+    if (fact.type === 'activity.workbookCorrection') out.hasOldMistake = true;
     else if (fact.type === 'activity.organizerNote') out.hasBridgeEvidence = true;
     else if (fact.type === 'content.asset') conceptIds.add(fact.ref.id);
   }
+  const { items } = await readMisconceptions(tx, () => true);
   let best: { conceptId: string; competition: ConceptualSurgeryInput['competition']; score: number } | undefined;
-  for (const cid of [...conceptIds].slice(0, 8)) {
-    const row = await readEffectiveDerivation(tx, { slotType: modelCompetitionType, slotKey: cid, requireCurrent: true });
-    if (!row || !isModelCompetitionOutput(row.value) || !shouldActivateConceptualSurgery(row.value)) continue;
-    if (!(await manifestValidFor(tx, parseManifest(row.manifest), purpose, true))) continue;
-    const score = Math.max(...row.value.competing_models.map(m => m.log_likelihood_ratio), 0);
-    if (!best || score > best.score) best = { conceptId: cid, competition: row.value, score };
+  for (const { fact, value, sources } of items) {
+    if (!ids.includes(fact.ref.id) && !conceptIds.has(value.conceptId) && !sources.some(s => ids.includes(s.ref.id))) continue;
+    out.hasMisconception = true;
+    out.hasOldMistake = true;
+    const { competition } = value;
+    if (!competition || !shouldActivateConceptualSurgery(competition)) continue;
+    const score = Math.max(...competition.competing_models.map(m => m.log_likelihood_ratio), 0);
+    if (!best || score > best.score) best = { conceptId: value.conceptId, competition, score };
   }
   if (best) {
     const concept = optionalRecord((await open(best.conceptId))?.value);
@@ -222,7 +216,7 @@ export async function loadTeachingCraft(
     carePaused ? false : reentry(tx, input.slotKey, input.historyLength, now),
     mayStartCold && emptyHistory(tx, input.slotKey),
     input.classroom ? classroomTemplate(tx, input.classroomId, input.sessionId) : undefined,
-    loadCraftEvidence(tx, input.referenceIds),
+    carePaused ? {} : loadCraftEvidence(tx, input.referenceIds),
   ]);
   const calibration = input.closure && !carePaused && !sealed && !refusal ? await collectCalibration(tx, input.closure) : undefined;
   if (calibration) basis.push(...calibration.basis);

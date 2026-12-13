@@ -15,6 +15,7 @@ const review: TodayCandidate = {
 };
 const taper = {
   stage: 'steady', date: '2026-12-13', title: '物理期末', stableTopics: [], pocketTopics: ['电磁感应'],
+  pocketNotes: [{ id: 'topic', detail: '再看看电磁感应。' }],
   reviews: [{ title: review.title, open: review.open }],
 };
 const todayPlan = {
@@ -63,7 +64,8 @@ describe('考前区段随今天安排加载', () => {
 
   it('MAN-280 考前三天与长假归来重合时，只有一句衔接，留神盘与防雷卡一致且不加任务', async () => {
     const topics = ['动量守恒与碰撞模型', '电磁感应双杆模型'];
-    const examTaper = { ...taper, date: '2026-12-14', pocketTopics: topics, reviews: [], longBreakReentry: true };
+    const examTaper = { ...taper, date: '2026-12-14', pocketTopics: topics, reviews: [],
+      pocketNotes: topics.map(detail => ({ id: detail, detail })), longBreakReentry: true };
     const steadyStateNote = { lines: ['稳拿盘：慢慢来。', `留神盘：${topics.join('、')}；轻轻留神，不临时加题。`, '不估分。'] };
     vi.stubGlobal('fetch', async (url: string) => url.startsWith('/api/today?')
       ? Response.json({ ...todayPlan, openedAt: new Date().toISOString(), items: [], totalMinutes: 0, examTaper, steadyStateNote })
@@ -85,11 +87,13 @@ describe('考前区段随今天安排加载', () => {
   });
 
   it('MAN-280 防雷卡变空时关闭勾选面板，禁止打印和再次打开', async () => {
-    const request = vi.fn(async () => Response.json({ panels: [] }));
+    const request = vi.fn(async () => Response.json({ panels: [{ items: [
+      { id: 'topic', title: '电磁感应', detail: '再看看电磁感应。', code: 'PK-01' },
+    ] }] }));
     vi.stubGlobal('fetch', request);
     const section = (pocketTopics: string[]) => (
       <ExamTaperSection
-        plan={{ examTaper: { ...taper, stage: 'steady', reviews: [], pocketTopics } }}
+        plan={{ examTaper: { ...taper, stage: 'steady', reviews: [], pocketTopics, pocketNotes: pocketTopics.map(detail => ({ id: detail, detail })) } }}
         evening={false} offline={false}
       />
     );

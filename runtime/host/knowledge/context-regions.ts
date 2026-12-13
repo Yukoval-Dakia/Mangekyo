@@ -30,6 +30,7 @@ import { purpose, slotType, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
+import { readMisconceptions } from './misconceptions.ts';
 import { inventoryWitnesses, readCompanionInventory } from './companion-inventory.ts';
 import { conversationOrigin, permitsRecallFact } from './companion-recall.ts';
 import { openUnderstandingCitations } from './understanding-read.ts';
@@ -246,6 +247,7 @@ export async function collectRecallRegions(
     if (!canRecall(fact)) return;
     const value = trySync(() => extractedUnderstanding(fact.value));
     if (!value) return drop('revoked');
+    if (value.kind === 'misconception') return;
     if (value.ttl && value.ttl <= at) return drop('expired');
     const sources = await openUnderstandingCitations(tx, value.evidence_refs, purpose, canRecall);
     if (sources.length !== value.evidence_refs.length) return drop('revoked');
@@ -396,6 +398,18 @@ export async function collectRecallRegions(
     await collectCandidates(rows, 'skip', collectUnderstanding);
   }
   if (wantsScopedMemory || wantsCourse || wantsAnswer) await collectLinkedMemory();
+  if (wantsMemory && !management) {
+    const anchors = [...scope.links.map(link => String(link.id)), ...(options.retrievalAnchors ?? [])];
+    const { items } = await readMisconceptions(tx, canRecall);
+    for (const { fact, value, sources } of items) {
+      if (anchors.length && !anchors.includes(value.conceptId) && !sources.some(s => anchors.includes(s.ref.id))) continue;
+      if (ownTurn && sources.some(s => s.ref.id === ownTurn)) continue;
+      add('memory', {
+        value: { kind: 'misconception', id: value.id, text: value.rule, status: value.status, conceptId: value.conceptId },
+        sent: [witness(fact)], basis: sources.map(witness),
+      });
+    }
+  }
 
   const omissions: { cause: string; count: number }[] = [...dropped].map(([cause, count]) => ({ cause, count }));
   if (!wantsKeypoints) return { results, omissions, inventoryNotice: inventory?.notice };

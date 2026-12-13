@@ -517,7 +517,7 @@ export const extractionInstructions = [
   '复核已有理解、带有效期的短期状态或独立性 unknown 的客观题项观察填 activity，不作为新的长期画像。',
   '条目字段为 retention、target（原理解 ID 或 null）、kind、text、scope（{kind:"general"} 或 {kind:"object",object:活动 ID}）、' +
   'ttl（绝对 UTC ISO 时间或 null）、evidence_refs。',
-  'kind 只允许 preference、claim、state、observation、misconception、playbook。短期状态必须带 TTL，不超过活动首次处理的 24 小时。',
+  'kind 只允许 preference、claim、state、observation、playbook。短期状态必须带 TTL，不超过活动首次处理的 24 小时。',
   '每条证据提供片段的 id、rev、accessEpoch、anchor、逐字 excerpt、direction（support、contradict 或 unresolved）。必须引用本次活动。',
   '独立性 unknown 的来源题只可记为本次活动对象的 observation，不得归因为机制或独立反证。',
   '复核既有理解时使用 target 并保留其 kind、text、scope、ttl，只提交本次活动的增量证据。单次作答、非独立作答、资料内容和点击行为最多支持弱观察。没有证据时返回空数组。',
@@ -576,6 +576,7 @@ export function extractUnderstandings(
       throw new ClaimInputError('证据必须来自本次获准打开的活动。');
     }
     const observation = questionObservation(source, ref0, data);
+    if (data.kind === 'misconception') return [];
     if (source.quoteOnly && (target || data.kind !== 'observation'))
       throw new ClaimInputError('回合抽取只接受待核验的观察。');
     const durable = retention === 'preference' || retention === 'constraint' || retention === 'recurring_pattern';

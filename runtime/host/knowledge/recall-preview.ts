@@ -3,16 +3,18 @@ import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memo
 import { MEMORY_TYPES, claimBlock } from '@mangekyo/module-companion/views/learner-context-assembler';
 import { admittedActivityFragments } from '@mangekyo/module-companion/views/activity-evidence';
 import { citationExcerpt, extractedUnderstanding, isExtractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
-import { arr, rec } from '@mangekyo/module-learner/views/mastery';
+import { arr, rec, str } from '@mangekyo/module-learner/views/mastery';
 import { teachingRead } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
 import { openClaimBasis, openFactWith, parseStoredClaim } from './claim-evidence.ts';
 import { cleanRecallExcerpt, isStudyRecollection, permitsCompanionRecall, recallText } from './companion-recall.ts';
 import { memoryBasis, openAuthorizedWorkbookRecall } from './learner-context.ts';
+import { readMisconceptions } from './misconceptions.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
 async function originalExcerpt(
   tx: ReadTransaction, source: FactSnapshot, root: FactSnapshot, held: ReadonlySet<string>,
+  itemIds?: ReadonlyMap<string, string>,
 ): Promise<string> {
   const data = rec(source.value);
   if (root.type === 'companion.memoryAssertion' && isExtractedUnderstanding(root.value)) {
@@ -31,7 +33,8 @@ async function originalExcerpt(
     const rootData = rec(root.value);
     const ref = [...arr(rootData.sourceRefs), ...arr(rootData.evidence_refs), ...arr(rootData.evidence)]
       .map(rec).find(ref => ref.id === source.ref.id);
-    const itemId = typeof ref?.itemId === 'string' ? ref.itemId : undefined;
+    const rootItemId = str(rec(rootData.source).id) === source.ref.id ? str(rootData.itemId) || undefined : undefined;
+    const itemId = itemIds?.get(source.ref.id) ?? rootItemId ?? (typeof ref?.itemId === 'string' ? ref.itemId : undefined);
     return (await openAuthorizedWorkbookRecall(tx, source, itemId, ['teaching'], held))?.excerpt ?? '';
   }
   return '';
@@ -46,8 +49,19 @@ export async function readRecallPreview(
   if (!root || root.ref.rev !== rev || root.accessEpoch !== epoch || !permitsCompanionRecall(root.type, root.value, root.purpose)) return;
   const data = rec(root.value);
   const sources: FactSnapshot[] = [];
+  const itemIds = new Map<string, string>();
   let claimExcerpt: string | undefined;
-  if (MEMORY_TYPES.has(root.type)) {
+  if (root.type === 'learner.misconception' || root.type === 'companion.mistakeCrystal' || data.kind === 'misconception') {
+    const { items } = await readMisconceptions(tx, f => permitsCompanionRecall(f.type, f.value, f.purpose));
+    const cause = items.find(item => item.fact.ref.id === id);
+    if (!cause) return;
+    const rootSourceId = str(rec(data.source).id);
+    if (root.type === 'learner.misconception' && rootSourceId && str(data.itemId)) itemIds.set(rootSourceId, str(data.itemId));
+    for (const ref of [...cause.value.sourceRefs, ...cause.value.evidenceRefs]) {
+      if (ref.itemId && !itemIds.has(ref.id)) itemIds.set(ref.id, ref.itemId);
+    }
+    sources.push(...cause.sources);
+  } else if (MEMORY_TYPES.has(root.type)) {
     if (root.type === 'companion.claim' && claimBlock(data) !== 'B6') return;
     if (data.withdrawn || data.cognitive_state === 'resolved' || rec(data.belief).forgotten === true) return;
     const current = await listLiveFactRows(tx, { types: [root.type] });
@@ -81,7 +95,7 @@ export async function readRecallPreview(
     return excerpt ? { excerpt: [...excerpt].slice(0, 360).join('') } : undefined;
   }
   for (const source of sources) {
-    const original = await originalExcerpt(tx, source, root, held);
+    const original = await originalExcerpt(tx, source, root, held, itemIds);
     if (!permitsCompanionRecall(source.type, source.value, source.purpose, original)) continue;
     const excerpt = cleanRecallExcerpt(original);
     if (excerpt) return { excerpt: [...excerpt].slice(0, 360).join('') };

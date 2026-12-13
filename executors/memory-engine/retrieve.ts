@@ -30,12 +30,13 @@ type Candidate = RankingCandidate & {
 };
 
 const names = new Set(['content.asset', 'content.knowledgeName', 'activity.workspaceEntry']);
-const consolidatedTypes = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal']);
+const consolidatedTypes = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal', 'learner.misconception']);
 // Only names are aliases. Two questions or pages about the same concept remain distinct results.
 const candidateId = (row: IndexCandidate) => row.type === 'content.knowledgeName' ? row.concepts[0] ?? row.id : row.id;
 
 export type RetrievalPorts = GraphPorts & {
   readonly openCandidate: (row: IndexCandidate) => Promise<RetrievedPoint | undefined>;
+  readonly loadExtraCandidates?: (concepts: readonly string[]) => Promise<readonly IndexCandidate[]>;
   readonly embedding?: { model: string; vector: readonly number[] };
   readonly now?: Date;
   readonly held: ReadonlySet<string>;
@@ -221,12 +222,32 @@ export async function recallStudyCandidates(
   const now = ports.now ?? (pgvec.dbNow ? new Date(pgvec.dbNow.getTime() + 1) : new Date(Date.now() + 10));
 
   // Run Lane S (Filtered HNSW), Lane B (BM25/trgm), Lane T (Temporal Window), and Staleness Check in parallel.
-  const [semanticRes, lexicalRaw, temporalRaw, staleness] = await Promise.all([
+  const [semanticRes, lexicalRaw, temporalRaw, staleness, extraCandidates] = await Promise.all([
     querySemanticLane(tx, now, heldArr, ports.embedding, pgvec),
     queryLexicalLane(tx, input.query, now, heldArr),
     queryRetrievalIndexText(asReadTx(tx), { mode: 'temporal', now, held: heldArr }),
     checkStalenessAndRawFallback(tx, now, heldArr, input.anchors),
+    ports.loadExtraCandidates ? ports.loadExtraCandidates(input.anchors) : Promise.resolve([]),
   ]);
+
+  const dedupeRows = (base: readonly IndexCandidate[], extra: readonly IndexCandidate[]) => {
+    if (!extra.length) return [...base];
+    const seen = new Set(base.map(r => r.id));
+    return [...base, ...extra.filter(r => !seen.has(r.id))];
+  };
+  const qTerms = queryTerms(input.query);
+  const qGrams = ngrams(input.query);
+  const extraLexical = input.query.trim()
+    ? extraCandidates
+        .map(row => {
+          const text = row.terms.normalize('NFKC').toLowerCase();
+          const score = Math.max(dice(qGrams, ngrams(row.terms)), qTerms.some(t => text.includes(t)) ? 0.35 : 0);
+          return { row: { ...row, lexical: score }, score };
+        })
+        .filter(entry => entry.score >= 0.07)
+        .sort((a, b) => b.score - a.score || a.row.id.localeCompare(b.row.id))
+        .map(entry => entry.row)
+    : [];
 
   const [semanticRows, lexicalRows, temporalRows, freshRawRows] = await Promise.all([
     filterCorrectedAttempts(tx, semanticRes.rows),
@@ -252,7 +273,8 @@ export async function recallStudyCandidates(
       return cached ?? undefined;
     }
     const view = await ports.openCandidate(row);
-    const memoryType = row.type === 'companion.memoryAssertion' && view?.point.topic === 'misconception' ? 'misconception' : row.type;
+    const memoryType = (row.type === 'companion.memoryAssertion' || row.type === 'learner.misconception') &&
+      view?.point.topic === 'misconception' ? 'misconception' : row.type;
     const candidate: Candidate | undefined = view && !view.witnesses.some(ref => ports.held.has(ref.id)) ? {
       id: candidateId(row), summary: view.point.text, concepts: row.concepts, memoryType, tier: row.tier,
       point: {
@@ -290,7 +312,7 @@ export async function recallStudyCandidates(
   };
 
   // Lane B (R2): Lexical
-  const r2 = await openList(lexicalRows, 10);
+  const r2 = await openList(dedupeRows(lexicalRows, extraLexical), 10);
 
   // Lane G (R1): Strictly Row-Stochastic 15-Step Cognitive PPR
   const seeds = new Set(
@@ -307,7 +329,13 @@ export async function recallStudyCandidates(
   const hasUnexplainedSignal = (row: IndexCandidate) =>
     Boolean(input.query) || !row.concepts.some(id => explained.has(id)) || !names.has(row.type);
 
-  const graphRows = await filterCorrectedAttempts(tx, await queryGraphNodesLane(tx, [...graphIds], now, heldArr));
+  const extraGraph = extraCandidates.filter(
+    row => row.concepts.some(id => graphIds.has(id)) || row.basis.some(id => graphIds.has(id)),
+  );
+  const graphRows = dedupeRows(
+    await filterCorrectedAttempts(tx, await queryGraphNodesLane(tx, [...graphIds], now, heldArr)),
+    extraGraph,
+  );
   const sortedGraphRows = graphRows
     .filter(hasUnexplainedSignal)
     .sort((a, b) => {
@@ -326,7 +354,8 @@ export async function recallStudyCandidates(
     r3Candidates = semanticRows.filter(hasUnexplainedSignal);
   } else {
     const grams = ngrams(input.query);
-    const pool = [...new Map([...lexicalRows, ...graphRows, ...temporalRows].map(r => [r.id, r])).values()];
+    const pool = [...new Map([...lexicalRows, ...extraLexical, ...graphRows, ...temporalRows, ...extraCandidates]
+      .map(r => [r.id, r])).values()];
     r3Candidates = pool
       .filter(hasUnexplainedSignal)
       .map(row => ({ row, score: positiveFallbackScore(row, grams, graphIds) }))
@@ -345,7 +374,7 @@ export async function recallStudyCandidates(
   });
 
   // Lane T (R4): Stratified Temporal Window + Staleness-Aware Fresh Raw Facts
-  const r4 = await openList([...freshRawRows, ...temporalRows], 10);
+  const r4 = await openList(dedupeRows([...freshRawRows, ...temporalRows], extraCandidates), 10);
 
   const lanes: Record<RetrievalChannel, Candidate[]> = { R1: r1, R2: r2, R3: r3, R4: r4 };
   const ranked = rankRetrieval(lanes, !!input.anchors.length, now.getTime(), 12, {
