@@ -175,19 +175,35 @@ async function scanBacktraceHelpLevels(
   return levels;
 }
 
+function rowConceptIds(
+  row: BacktraceItemRow['input'],
+  edges: readonly DualBacktraceEdgeInput[],
+  evidence: FlowGraphSnapshot['workbookEvidence'],
+): readonly string[] {
+  const cached = evidence?.get(`${row.attemptId}:${row.attemptRev}:${row.itemId}`)?.concepts;
+  if (cached?.size) return [...cached];
+  return [...new Set([
+    ...(row.conceptIds ?? []),
+    ...edges.filter(e => e.kind === 'targets_concept' && e.fromId === row.questionId).map(e => e.toId),
+    ...edges.filter(e => (e.kind === 'instance_of' || e.kind === 'canonical_archetype') && e.fromId === row.questionId)
+      .flatMap(arch => edges.filter(e => e.kind === 'targets_concept' && e.fromId === arch.toId).map(e => e.toId)),
+  ])];
+}
+
 async function rebuttedBacktraceItems(
   tx: ActivityEvidenceReadScope, read: Pick<ReadContext, 'fact'>, rows: readonly BacktraceItemRow[],
   levels: ReadonlyMap<string, DualBacktraceHelpExposure>, evidence: FlowGraphSnapshot['workbookEvidence'],
+  edges: readonly DualBacktraceEdgeInput[],
 ) {
   const asOf = new Date().toISOString();
   const observations: ActivityEvidenceObservation[] = [];
   for (const { input: row } of rows) {
     const { attemptId, attemptRev, itemId, submittedAt, verdict } = row;
     if (attemptRev === undefined || levels.get(`${attemptId}:${itemId}`) !== 'none' || submittedAt > asOf) continue;
-    const concepts = evidence?.get(`${attemptId}:${attemptRev}:${itemId}`)?.concepts;
-    if (!concepts?.size) continue;
+    const concepts = rowConceptIds(row, edges, evidence);
+    if (!concepts.length) continue;
     observations.push({
-      submission: { id: attemptId, rev: attemptRev }, itemId, occurredAt: submittedAt, concepts: [...concepts],
+      submission: { id: attemptId, rev: attemptRev }, itemId, occurredAt: submittedAt, concepts,
       novelty: 'same', helpLevel: 'independent', result: verdict,
     });
   }
@@ -290,7 +306,9 @@ export async function loadPaperItemBacktrace(input: {
       .flatMap(arch => edges.filter(e => e.kind === 'targets_concept' && e.fromId === arch.toId).map(e => e.toId)),
   ])].sort();
   const materialId = paperMaterial(input.snap, paper);
-  const rebutted = submitted ? await rebuttedBacktraceItems(input.tx, input.read, rows, levels, input.snap.workbookEvidence) : new Set();
+  const rebutted = submitted
+    ? await rebuttedBacktraceItems(input.tx, input.read, rows, levels, input.snap.workbookEvidence, edges)
+    : new Set();
   const independent = submitted && levels.get(`${submitted.attemptId}:${submitted.itemId}`) === 'none' &&
     !rebutted.has(activityEvidenceEventRef(submitted.attemptId, submitted.itemId));
   return {
