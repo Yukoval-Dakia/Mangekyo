@@ -130,3 +130,31 @@ it.skipIf(!testDatabaseUrl)('preserves a custom turn limit and archive across mo
     expect(calls).toBe(3);
   });
 });
+
+it.skipIf(!testDatabaseUrl)('reenters after a worker exits during begin, suspension or claim without reviving old turns', async () => {
+  await withLearnerDatabase(learner, async db => {
+    await ensureAgentCheckpoints(db);
+    const store = createAgentCheckpointStore(db, learner, 'retry');
+    const identity = { agentId: spec.id, turnId: 'original' };
+    await store.begin(identity);
+    let calls = 0;
+    const transport: CompletionTransport = async (_, body) => {
+      if (++calls === 1) return { model: provider.model, toolCalls: [call('a', 'ask')] };
+      expect(JSON.parse(body).messages.at(-1)).toMatchObject({ tool_call_id: 'a', content: answer.content });
+      return { model: provider.model, content: 'done' };
+    };
+    const options = { provider, transport, checkpointStore: createAgentCheckpointStore(db, learner, 'retry'), turnId: identity.turnId };
+    const start = await runAgent(spec, null, options);
+    if (start.kind !== 'suspended') throw new Error('Expected suspension');
+    expect(await runAgent(spec, null, options)).toEqual(start);
+    expect(calls).toBe(1);
+    await store.take(start.checkpoint, answer);
+    expect(await runAgent(spec, null, options)).toMatchObject({ kind: 'done', result: { output: 'done' } });
+    expect(calls).toBe(2);
+    expect(await store.status(identity.turnId)).toBeUndefined();
+    await store.begin({ ...identity, turnId: 'old' });
+    await store.begin({ ...identity, turnId: 'new' });
+    await expect(store.begin({ ...identity, turnId: 'old' })).rejects.toThrow('superseded');
+    expect(await store.status('new')).toBe('active');
+  });
+});

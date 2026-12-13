@@ -7,9 +7,10 @@ type AgentTurn = { readonly agentId: string; readonly turnId: string };
 export type AgentCheckpoint = AgentTurn & { readonly sessionId: string; readonly id: string };
 export type AgentCheckpointStore = {
   readonly sessionId: string;
-  begin(turn: AgentTurn): Promise<void>;
+  /** A retry returns the prior suspension, or the claimed answer with a null id. */
+  begin(turn: AgentTurn): Promise<void | { id: string | null; payload: unknown }>;
   save(ref: AgentCheckpoint, payload: unknown): Promise<void>;
-  take(ref: AgentCheckpoint): Promise<unknown>;
+  take(ref: AgentCheckpoint, result: ToolExecutionOutput): Promise<unknown>;
   abandon(turnId: string): Promise<boolean>;
   finish(turn: AgentTurn): Promise<void>;
 };

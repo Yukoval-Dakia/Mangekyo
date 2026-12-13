@@ -359,7 +359,6 @@ async function runLoop<TInput, TOutput>(
     return JSON.parse(raw);
   };
 
-  if (store && !resume) await store.begin(identity);
   const registry = options.steeringRegistry ?? globalTurnSteeringRegistry;
   const ownsRegistration = !options.steering && !registry.hasTurn(turnId);
   const steering = options.steering ?? registry.registerTurn(turnId);
@@ -594,10 +593,11 @@ async function runLoop<TInput, TOutput>(
   };
   const finishTurn = async (): Promise<AgentOutcome<TOutput>> => {
     const finalState = cloneState(state);
-    return { kind: 'done', result: { output: await spec.finalize(finalState, input), state: finalState, usage: usage.finish(now()) } };
+    const output = await spec.finalize(finalState, input);
+    await store?.finish(identity);
+    return { kind: 'done', result: { output, state: finalState, usage: usage.finish(now()) } };
   };
 
-  let suspended = false;
   try {
     while (state.round < maxRounds + Math.min(1, state.protocolLeakRetries ?? 0)) {
       if (options.signal?.aborted) throw new AgentError('aborted', 'Agent run cancelled.');
@@ -819,7 +819,6 @@ async function runLoop<TInput, TOutput>(
             tool_call_id: calls[position]!.call.id, roundSkills: roundActivatedSkills, telemetry: roundToolTelemetry,
             ...(priorRecovery ? { recovery: priorRecovery } : {}), request,
           } satisfies PendingTurn);
-          suspended = true;
           return { kind: 'suspended', checkpoint, interaction: request.interaction };
         }
 
@@ -880,15 +879,25 @@ async function runLoop<TInput, TOutput>(
     return await finishTurn();
   } finally {
     if (ownsRegistration) registry.unregisterTurn(turnId);
-    if (!suspended) await store?.finish(identity);
   }
 }
 
 export function runAgent<I, O>(spec: AgentSpec<I, O>, input: I, options: SuspendableOptions): Promise<AgentOutcome<O>>;
 export function runAgent<I, O>(spec: AgentSpec<I, O>, input: I, options: AgentRunOptions): Promise<AgentRunResult<O>>;
 export async function runAgent<I, O>(spec: AgentSpec<I, O>, input: I, options: AgentRunOptions | SuspendableOptions) {
+  if ('checkpointStore' in options) {
+    suspensionLimit(options);
+    const turnId = options.turnId ?? `${spec.id}-${randomUUID()}`;
+    const identity = { agentId: spec.id, turnId };
+    const prior = await options.checkpointStore.begin(identity);
+    if (prior && prior.id !== null) {
+      const checkpoint = { ...identity, sessionId: options.checkpointStore.sessionId, id: prior.id };
+      return { kind: 'suspended' as const, checkpoint, interaction: (prior.payload as PendingTurn).request.interaction };
+    }
+    return runLoop(spec, input, { ...options, turnId }, prior?.payload as Resume | undefined);
+  }
   const outcome = await runLoop(spec, input, options);
-  return 'checkpointStore' in options || outcome.kind === 'suspended' ? outcome : outcome.result;
+  return outcome.kind === 'suspended' ? outcome : outcome.result;
 }
 
 export async function resumeAgent<I, O>(
@@ -901,7 +910,7 @@ export async function resumeAgent<I, O>(
     throw new AgentError('invalid_input', 'Checkpoint scope mismatch');
   }
   const result = 'ok' in toolResult ? { content: JSON.stringify(toolResult), isError: !toolResult.ok } : toolResult;
-  const pending = await options.checkpointStore.take(checkpoint) as PendingTurn | undefined;
+  const pending = await options.checkpointStore.take(checkpoint, result) as PendingTurn | undefined;
   if (!pending) throw new AgentError('invalid_input', 'Checkpoint no longer pending');
   return runLoop(spec, input, options, { pending, result });
 }

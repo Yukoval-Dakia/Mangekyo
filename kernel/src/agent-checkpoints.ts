@@ -15,7 +15,7 @@ async function defineAgentCheckpoints(tx: DbQuery) {
     status text NOT NULL CHECK (status IN ('active', 'suspended', 'resumed', 'abandoned')),
     checkpoint_id text, payload json,
     PRIMARY KEY (learner_id, session_id, turn_id),
-    CHECK ((status = 'suspended') = (payload IS NOT NULL)),
+    CHECK ((status IN ('suspended','resumed')) = (payload IS NOT NULL)),
     CHECK ((status = 'suspended') = (checkpoint_id IS NOT NULL))
   )`);
   await tx.query(`CREATE UNIQUE INDEX IF NOT EXISTS agent_checkpoints_current ON agent_checkpoints (learner_id, session_id)
@@ -41,10 +41,23 @@ export function createAgentCheckpointStore(db: Db, learner: LearnerId, sessionId
   return {
     sessionId,
     begin: (turn: AgentTurn) => write(async tx => {
+      const { rows: [prior] } = await tx.query<{
+        agent_id: string; status: string; checkpoint_id: string | null; payload: unknown;
+      }>(
+        `SELECT agent_id, status, checkpoint_id, payload FROM agent_checkpoints
+         WHERE learner_id=$1 AND session_id=$2 AND turn_id=$3 FOR UPDATE`,
+        [learner, sessionId, turn.turnId],
+      );
+      if (prior) {
+        if (prior.agent_id !== turn.agentId || prior.status === 'abandoned') throw new Error('Agent turn superseded');
+        if (prior.status === 'active') return;
+        return { id: prior.checkpoint_id, payload: prior.payload };
+      }
       await abandon(tx);
       await tx.insert('agent_checkpoints', {
         learner_id: learner, session_id: sessionId, turn_id: turn.turnId, agent_id: turn.agentId, status: 'active',
       });
+      return undefined;
     }),
     abandon: (turnId: string) => write(tx => abandon(tx, turnId)),
     save: (ref: Checkpoint, payload: unknown) => write(async tx => {
@@ -55,7 +68,7 @@ export function createAgentCheckpointStore(db: Db, learner: LearnerId, sessionId
       );
       if (!changed.rowCount) throw new Error('Agent turn superseded');
     }),
-    take: (ref: Checkpoint) => write(async tx => {
+    take: (ref: Checkpoint, result: unknown) => write(async tx => {
       if (ref.sessionId !== sessionId) return undefined;
       const { rows } = await tx.query<{ payload: unknown }>(
         `SELECT payload FROM agent_checkpoints WHERE learner_id=$1 AND session_id=$2 AND turn_id=$3
@@ -64,9 +77,10 @@ export function createAgentCheckpointStore(db: Db, learner: LearnerId, sessionId
       );
       if (!rows.length) return undefined;
       await tx.query(
-        `UPDATE agent_checkpoints SET status='resumed', payload=NULL, checkpoint_id=NULL
+        `UPDATE agent_checkpoints SET status='resumed', checkpoint_id=NULL,
+           payload=json_build_object('pending',payload,'result',$4::json)
          WHERE learner_id=$1 AND session_id=$2 AND turn_id=$3`,
-        [learner, sessionId, ref.turnId],
+        [learner, sessionId, ref.turnId, JSON.stringify(result)],
       );
       return rows[0]!.payload;
     }),
