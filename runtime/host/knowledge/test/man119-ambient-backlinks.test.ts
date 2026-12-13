@@ -250,3 +250,40 @@ it('经真实批注命令创建后默认私密，显式授予教学用途后浮�
     }
   }, { postgres: false });
 }, 30_000);
+
+it('积累超过 256 条无关来源批注后仍能按关联来源命中并预览历史回响', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const { read, close } = await setup(db);
+    try {
+      const createdAt = daysAgo(40);
+      const otherSource = id('unrelated-source');
+      const otherProj = locateQuoteInBlocks([{ id: 'b', text }], { blockId: 'b', quote: text })!;
+      const otherRef = encodePassageRef(passagePayloadFromProjection(otherSource, 1 as Revision, otherProj));
+      const targetId = factId('Z'.repeat(26));
+      await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
+        await seedStudioFact(tx, tick, otherSource, 'content.textbookPage', {
+          title: '无关章节', blocks: [block('b', text)],
+        }, teaching);
+        for (let i = 0; i < 260; i++) {
+          const fillerId = factId('0'.repeat(22) + String(i).padStart(4, '0'));
+          await seedStudioFact(tx, tick, fillerId, 'activity.passageAnnotation', {
+            annotationId: fillerId, sourceId: otherSource, kind: 'note', requestId: 'fill-' + i,
+            createdAt, updatedAt: createdAt, note: '类比：无关批注内容。', ref: otherRef, rev: 1,
+            anchor: { blockId: 'b' }, basis: [{ id: otherSource, rev: 1, epoch: '0' }],
+          }, teaching, { author: 'learner' });
+        }
+        const targetRef = encodePassageRef(passagePayloadFromProjection(id('old'), 1 as Revision, otherProj));
+        await seedStudioFact(tx, tick, targetId, 'activity.passageAnnotation', {
+          annotationId: targetId, sourceId: id('old'), kind: 'note', requestId: 'late-target',
+          createdAt, updatedAt: createdAt, note: '类比：速度就像水流。', ref: targetRef, rev: 1,
+          anchor: { blockId: 'b' }, basis: [{ id: id('old'), rev: 1, epoch: '0' }],
+        }, teaching, { author: 'learner' });
+      }));
+      const links = (await read()).ambientBacklinks;
+      expect(links).toMatchObject([{ relationLabel: '你 1 个月前的类比', excerpt: '类比：速度就像水流。', ageDays: 40 }]);
+      expect((await read(links[0]!.ref)).ambientPassage?.quote).toBe(text);
+    } finally {
+      await close();
+    }
+  }, { postgres: false });
+}, 30_000);

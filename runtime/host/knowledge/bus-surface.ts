@@ -529,35 +529,41 @@ async function ambientNotes(
   aligned: readonly AmbientEdge[], anchors: ReadonlyMap<FactId, AmbientEdge>,
 ) {
   const targets = new Map<string, AmbientEdge[]>();
+  const targetSources = new Set<FactId>();
   for (const item of aligned.filter(strongAlignment)) {
     const concept = alignmentConcept(item);
     const anchor = anchors.get(concept.sourceUse.id);
     if (!anchor || epKey(alignmentConcept(anchor)) !== epKey(concept)) continue;
     const target = otherEp(item.edge, concept.sourceUse.id);
     targets.set(epKey(target), [anchor, item]);
+    targetSources.add(target.sourceUse.id);
   }
   const backlinks: AmbientBacklink[] = [];
   if (!targets.size) return backlinks;
-  const actor = previewActor(fact => {
-    if (!readingAllowed(fact.purpose, fact.value)) return;
-    const note = tryOr(() => annotationFact.schema.parse(fact.value));
-    if (!note || note.annotationId !== fact.ref.id || note.deleted || note.kind !== 'note' || !note.note) return;
+  const rowsBySource = await Promise.all([...targetSources].sort().map(sourceId => listLiveFactRows(tx, {
+    types: [annotationFact.type], purpose: 'teaching', jsonField: ['sourceId', sourceId], order: 'id',
+  })));
+  const candidates = rowsBySource.flat().flatMap(row => {
+    if (!readingAllowed(row.purpose, row.data)) return [];
+    const note = tryOr(() => annotationFact.schema.parse(row.data));
+    if (!note || note.annotationId !== row.id || note.deleted || note.kind !== 'note' || !note.note) return [];
     const ageDays = ageInDays(note.updatedAt);
-    if (!(ageDays >= 21 && ageInDays(note.createdAt) >= 21)) return;
+    if (!(ageDays >= 21 && ageInDays(note.createdAt) >= 21)) return [];
     const relation = noteRelation(note.note, ageDays);
-    if (!relation) return;
+    if (!relation) return [];
     const payload = decodePassageRef(note.ref);
-    if (!payload?.b || !payload.ch || payload.id !== note.sourceId || payload.rev !== note.rev) return;
+    if (!payload?.b || !payload.ch || payload.id !== note.sourceId || payload.rev !== note.rev) return [];
     const path = targets.get(JSON.stringify([payload.id, payload.rev, payload.b]));
-    if (!path || payload.b !== note.anchor.blockId) return;
-    return { fact, note, payload, path, ageDays, ...relation };
+    if (!path || payload.b !== note.anchor.blockId) return [];
+    return [{ row, note, payload, path, ageDays, ...relation }];
   });
-  const { items } = await createBusScope(tx, actor).query({ types: [annotationFact.type], limit: 32 });
-  const authors = await listRevisionProvenance(tx, items.map(item => item.fact.ref));
-  for (const { fact, note, payload, path, ageDays, excerpt, relationLabel } of items) {
-    if (!authors.some(row => row.id === fact.ref.id && row.author === 'learner')) continue;
-    const evidence = await read.fact(fact.ref.id, { mode: 'following' }).catch(quietAid);
-    if (!evidence || evidence.ref.rev !== fact.ref.rev || evidence.accessEpoch !== fact.accessEpoch) continue;
+  const authors = await listRevisionProvenance(
+    tx, candidates.map(({ row }) => ({ id: row.id, rev: row.currentRev as Revision })),
+  );
+  for (const { row, note, payload, path, ageDays, excerpt, relationLabel } of candidates) {
+    if (!authors.some(entry => entry.id === row.id && entry.author === 'learner')) continue;
+    const evidence = await read.fact(row.id, { mode: 'following' }).catch(quietAid);
+    if (!evidence || evidence.ref.rev !== row.currentRev || evidence.accessEpoch !== row.accessEpoch) continue;
     const sources = await Promise.all(note.basis.map(w => read.fact(w.id, { mode: 'following' }).catch(quietAid)));
     if (!note.basis.every((w, i) => sources[i]?.ref.rev === w.rev && sources[i]?.accessEpoch === w.epoch)) continue;
     const source = sources.find(item => item?.ref.id === payload.id);
