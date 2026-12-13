@@ -29,7 +29,7 @@ it.each([true, false])('keeps an unresolved batch and rejects a batch with only 
   });
   if (preserve) {
     await expect(result).resolves.toMatchObject({
-      questions: [{ verification: { status: 'unverified', summary: expect.stringContaining('1/2 路') } }],
+      questions: [{ verification: { status: 'unverified', summary: expect.stringContaining('已完成 1/2 次答案核对') } }],
     });
   } else {
     await expect(result).rejects.toMatchObject({ status: 502, message: expect.stringContaining('实质答案冲突') });
@@ -45,6 +45,21 @@ const experiment = { kind: 'verification', variables: 1, conclusions: 1, counter
 const parse = (question: object, calculatorAllowed = false) => QuestionAuthorSkill.parse({ questions: [question] }, '', {
   context: { topic: '浙江选考', discipline_context: { calculatorAllowed } }, mode: 'concept_gap', count: 1, format: 'text',
 });
+
+it.each(['True', 'False', '1 == 1', '2==2', 'bool("insulin")', '"3 + 4" == "3 + 4"', '-1e-3 < 0 # 1 + 2'])(
+  'MAN-324 纯文字实验题丢弃占位验算 %s', pythonCheck => {
+    expect(parse({ ...base, rigor: { ...rigor, experiment }, pythonCheck })[0]).not.toHaveProperty('pythonCheck');
+  },
+);
+
+it.each([
+  'abs(x - y) < 1e-6', 'math.sqrt(9) == 3', 'sum({1, 2}) == 3', 'all(x**2 == 4 for x in [-2, 2])',
+  'len({1, 1, 2}) == 2', 'solve(Eq(x, 3), x) == [3]', 'Fraction(1, 3) == Fraction(2, 6)',
+])(
+  'MAN-324 保留计算检验 %s', pythonCheck => {
+    expect(parse({ ...base, prompt: '检验给定数值是否满足方程。', rigor, pythonCheck })[0]).toHaveProperty('pythonCheck', pythonCheck);
+  },
+);
 
 it.each([{ variables: 2 }, { conclusions: 2 }, { countercase: true }])('rejects inconsistent verification %j', change => {
   expect(() => parse({ ...base, rigor: { ...rigor, experiment: { ...experiment, ...change } } })).toThrow('检查');

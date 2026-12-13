@@ -37,6 +37,7 @@ it.each([
   const solve = mockChat((_, round) => JSON.stringify({ answer: solutions[round] }));
   const result = await verifyAuthoredQuestionDraft({ title: '临界值核对', prompt: '求所有临界条件。', answer }, { provider: deps.provider });
   expect(result).toMatchObject({ status, method: 'dual_solve' });
+  if (status === 'verified') expect(result.summary).toBe('答案已核对');
   expect(result.solverAnswers).toEqual(solutions);
   expect(solve).toHaveBeenCalledTimes(2);
 });
@@ -116,7 +117,7 @@ it('keeps the surviving solver when the other times out, even with a true Python
   expect(transport).toHaveBeenCalledTimes(2);
   expect(result).toMatchObject({
     status: 'unverified', method: 'python_only', solverAnswers: ['2'], pythonPassed: true,
-    summary: expect.stringContaining('1/2 路'),
+    summary: expect.stringContaining('已完成 1/2 次答案核对；数值验算已通过'),
   });
 });
 
@@ -133,12 +134,34 @@ it('degrades when the semantic judge is unavailable and honors a shorter caller 
   expect(result).toMatchObject({ status: 'unverified', summary: expect.stringContaining('仍需复核') });
 });
 
+it('MAN-324 整题和小题只有占位式时不执行验算，也不记录通过', async () => {
+  const pythonVerifier = vi.fn(async () => ({ ran: true, passed: true }));
+  const draft = {
+    title: '胰岛素对照实验', prompt: '说明如何设置对照组。', answer: '注射等量生理盐水。',
+    pythonCheck: 'True', partPythonChecks: ['False', '1 == 1', '2 == 2', 'bool("insulin")', '"a" == "a"', 'True or 1 + 1 == 3'],
+  };
+  const result = await verifyAuthoredQuestionDraft(draft, { pythonVerifier });
+  expect(pythonVerifier).not.toHaveBeenCalled();
+  expect(result).toMatchObject({ method: 'none', pythonChecked: false, summary: '已完成 0/2 次答案核对。待人工核验。' });
+  expect(result).not.toHaveProperty('pythonPassed');
+});
+
+it('MAN-324 组合题仅执行有计算内容的小题验算', async () => {
+  const result = await verifyAuthoredQuestionDraft({
+    title: '面积', prompt: '计算长 3 宽 4 的矩形面积。', answer: '12',
+    pythonCheck: 'False', partPythonChecks: ['abs(3 * 4 - 12) < 1e-9', 'bool("insulin")'],
+  });
+  expect(result).toMatchObject({
+    method: 'python_only', pythonChecked: true, pythonPassed: true, summary: expect.stringContaining('数值验算已通过'),
+  });
+});
+
 it('runs the Python AST check without a model and blocks a false result', async () => {
   const draft = { title: '计算', prompt: '算出结果。', answer: '3' };
   const result = await verifyAuthoredQuestionDraft({ ...draft, pythonCheck: '1 + 1 == 3' });
-  expect(result).toMatchObject({ status: 'conflict', pythonPassed: false, summary: expect.stringContaining('Python') });
+  expect(result).toMatchObject({ status: 'conflict', pythonPassed: false, summary: '数值验算未通过' });
   await expect(verifyAuthoredQuestionDraft(draft)).resolves.toMatchObject({
-    status: 'unverified', summary: expect.stringContaining('0/2 路'),
+    status: 'unverified', summary: expect.stringContaining('已完成 0/2 次答案核对'),
   });
 });
 

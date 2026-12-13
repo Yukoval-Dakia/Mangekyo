@@ -321,8 +321,8 @@ function questionMetadataDraft(
     draft.explanation?.trim(),
     `参考答案：${answer}`,
     rubric && `评分要点：${rubric}`,
-    draft.verification && `独立验算：${draft.verification.summary?.trim() ||
-      (draft.verification.status === 'verified' ? '已通过独立验算' : '待人工核验')}`,
+    draft.verification && (draft.verification.summary?.trim() ||
+      (draft.verification.status === 'verified' ? '答案已核对' : '待人工核验')),
   ]
     .filter(Boolean)
     .join('\n');

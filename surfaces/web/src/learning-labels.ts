@@ -5,8 +5,19 @@ export const assessmentNote = (text: string) => text
   .replace(/保持 unknown/g, '暂时无法判断')
   .replace(/代码沙箱仅产出客观测试结果，定性维度/g, '测试只检查代码运行结果，代码风格')
   .replace(/^已按评分标准完成评阅。$/g, '已完成批改。')
-  .replace(/^独立验算：(?:已通过独立验算|dual_solve(?:_and_python)?|python_only|none)$/gm, '已核对答案')
-  .replace(/^独立验算：/gm, '答案核对：');
+  .replace(/^独立验算：none$/gm, '尚未核对')
+  .replace(/^独立验算：(?:dual_solve(?:_and_python)?|python_only)$/gm, '答案已核对')
+  .replace(/^独立验算：/gm, '')
+  .replace(/尚未执行独立验算/g, '尚未核对')
+  .replace(/参考答案与独立盲解存在实质冲突/g, '答案核对存在冲突')
+  .replace(/独立盲解完成 (\d+\/2) 路/g, '已完成 $1 次答案核对')
+  .replace(/已通过独立双解(?:与 Python 验算|验算)|已通过独立验算|已用 Python 验算/g, '答案已核对')
+  // 旧题可能只执行了恒真占位式，不能据此宣称数值正确。
+  .replace(/；Python 验算通过(?=。|$)/gm, '')
+  .replace(/Python 验算通过/g, '验算已通过')
+  .replace(/Python 验算未完成/g, '数值验算未完成')
+  .replace(/Python 验算结果为假/g, '数值验算未通过')
+  .replace(/独立盲解|独立双解|独立验算/g, '答案核对');
 
 // 与 learner/views/mastery.ts 的短标签保持一致。
 const ERROR_STAGE_LABELS: Readonly<Record<string, string>> = {

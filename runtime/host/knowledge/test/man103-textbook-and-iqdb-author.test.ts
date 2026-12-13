@@ -192,7 +192,7 @@ it('MAN-266 targets the chosen concept, subject and authorized frozen mistake an
       } });
       const workbook = openWorkbook(db, activity);
       expect(await workbook.review()).toContainEqual(expect.objectContaining({ attemptId, questionId: 'q1', occurredAt: submittedAt }));
-      const summary = '独立盲解完成 1/2 路。待人工核验。';
+      const summary = '已完成 1/2 次答案核对。待人工核验。';
       let generated = 0;
       const authorQuestions = vi.fn<NonNullable<IqdbAuthoringDeps['authorQuestions']>>(async context => ({
         questions: [{

@@ -251,6 +251,29 @@ except Exception as err:
     print(json.dumps({'ran': False, 'detail': f'{type(err).__name__}: {err}'[:240]}))
 `.trim();
 
+const numericFunctions = new Set([
+  'abs', 'round', 'pow', 'Fraction', 'Decimal', 'sqrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
+  'log', 'log10', 'log2', 'exp', 'floor', 'ceil', 'gcd', 'lcm', 'comb', 'perm', 'factorial', 'isclose', 'isfinite',
+  'mean', 'median', 'solve', 'Eq',
+]);
+
+// 只筛掉出题时明显的占位式。语法、可用函数和资源限制仍由隔离的 AST 验算器检查。
+export function hasPythonCalculation(expression: string): boolean {
+  if (/^True\s+or\b/.test(expression)) return false;
+  // 字符串、注释里的算式和科学计数法中的正负号都不算运算。
+  const code = expression
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*$/gm, ' ')
+    .replace(/(\d\.?)[eE][+-]?\d+/g, '$1')
+    .replace(/\b(?:True|False|None|not|and|or|in|is)\b/g, ',');
+  if (/[\w.)\]}]\s*(?:[+*/%&|^-]|<<|>>)/.test(code)) return true;
+  if (/\b(?:pi|tau|e|inf|math\.\w+)\b/.test(code)) return true;
+  for (const [name] of code.matchAll(/\b[a-zA-Z_]\w*(?=\s*\()/g)) {
+    if (numericFunctions.has(name)) return true;
+  }
+  if (/\blen\s*\(\s*[[{(]\s*[+-]?\d/.test(code)) return true;
+  return /\d/.test(code) && /\b(?:sum|min|max|range|sorted|set|for)\b/.test(code);
+}
+
 /** Run an arithmetic/logic verification expression inside an isolated Python AST sandbox. */
 export async function runIsolatedPythonCheck(
   expression: string,
