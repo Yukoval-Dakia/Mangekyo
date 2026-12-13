@@ -1,6 +1,6 @@
 # ADR-0032：基线方向门禁补洞与缺失行数桶回填
 
-2026-12-10｜已采用（`MAN-204`，承接 [ADR-0021](0021-baseline-raise-requires-adr.md) 的基线方向审计，不改变 [ADR-0020](0020-ratchet-cadence-and-line-targets.md) 的 Shrink-Only 语义）。
+2026-12-10｜已采用（`MAN-204`，承接 [ADR-0021](0021-baseline-raise-requires-adr.md) 的基线方向审计，不改变 ADR-0020 的 Shrink-Only 语义）。
 
 ## 背景
 

@@ -2,7 +2,7 @@
 
 2026-12-13 ｜ 已采用
 
-延续 [ADR-0020](0020-ratchet-cadence-and-line-targets.md) 与 [ADR-0039](0039-private-construct-implementations.md) 的结构门禁体系，修订 `scripts/ratchet-baselines.json` 中包级总行数基线的执行模式，同步更新其中的 `lineBudgetsMode` 与 `note` 字段。
+延续 ADR-0020 与 [ADR-0039](0039-private-construct-implementations.md) 的结构门禁体系，修订 `scripts/ratchet-baselines.json` 中包级总行数基线的执行模式，同步更新其中的 `lineBudgetsMode` 与 `note` 字段。
 
 ## 起因
 

@@ -14,4 +14,4 @@
 
 ## 代价与后续
 
-本批新增单一 recall 门面、embedding profile 调度和 `degraded[]` 账本。执行器集中承担候选入选和回执。旧区域分页仍负责最终上下文包，记忆总览仍使用独立的投影预算。R3 删除这两条旧路径及其适配代码，实测回收行数后再收紧上限。实体解析的 cosine 由 content lane 收口。R3 重新测量执行器与宿主行数，并按 [ADR-0020](0020-ratchet-cadence-and-line-targets.md) 收紧上限。
+本批新增单一 recall 门面、embedding profile 调度和 `degraded[]` 账本。执行器集中承担候选入选和回执。旧区域分页仍负责最终上下文包，记忆总览仍使用独立的投影预算。R3 删除这两条旧路径及其适配代码，实测回收行数后再收紧上限。实体解析的 cosine 由 content lane 收口。R3 重新测量执行器与宿主行数，并按 ADR-0020（后由 [ADR-0040](0040-advisory-package-line-budgets.md) 调整为软观测）收紧上限。

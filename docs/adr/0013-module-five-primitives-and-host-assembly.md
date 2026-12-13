@@ -1,6 +1,6 @@
 # ADR-0013：模块五构件修正（只读视图 View）与 `runtime/*` 按域分治装配
 
-2026-12-03｜已采用（延伸并取代 [ADR-0012](superseded/0012-studio-host-boundary.md)，同步修订 `docs/PRD.md §5/§8/§9/§11`、`GLOSSARY.md`、`AGENTS.md`、`docs/ARCHITECTURE.md` 与 `scripts/check-structure.mjs`）。
+2026-12-03｜已采用（延伸并取代 ADR-0012，同步修订 `docs/PRD.md §5/§8/§9/§11`、`GLOSSARY.md`、`AGENTS.md`、`docs/ARCHITECTURE.md` 与 `scripts/check-structure.mjs`）。
 
 ## 背景
 
