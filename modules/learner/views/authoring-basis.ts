@@ -1,5 +1,7 @@
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
-import { parseAsset, questionPrompt, questionSolutionFields } from '@mangekyo/module-content/views/asset-contract';
+import {
+  parseAsset, parseDisciplineContext, questionPrompt, questionSolutionFields, type DisciplineContext,
+} from '@mangekyo/module-content/views/asset-contract';
 import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
   describeBasisFact, agentFlowFromRecord, projectRecordFlow, recordFlowAttemptQuestions,
@@ -45,6 +47,7 @@ export type ConceptAuthoringOptions = {
   readonly scene?: 'today_practice';
 };
 export type ConceptAuthoringContext = {
+  readonly discipline_context?: DisciplineContext;
   readonly mode: ConceptAuthoringMode; readonly hasSufficientBasis: boolean; readonly topic: string;
   readonly emptyReason?: 'no_matching_concept_or_source' | 'source_question_not_found' | 'no_supporting_materials';
   readonly concept?: {
@@ -433,6 +436,21 @@ function assessAuthoringBasis(
   return { mode, hasSufficientBasis: emptyReason === undefined, ...(emptyReason ? { emptyReason } : {}), ...basis };
 }
 
+function questionDiscipline(flows: readonly RecordFlowView[], snap: FlowGraphSnapshot, witnesses: readonly string[]) {
+  let first: DisciplineContext | undefined;
+  for (const { kind, id } of flows.flatMap(flow => flow.provenance)) {
+    if (kind !== 'discipline' || !witnesses.includes(id)) continue;
+    const raw = rec(snap.factsById.get(id)?.data).discipline_context;
+    if (!raw) continue;
+    try {
+      const context = parseDisciplineContext(raw);
+      if (context.calculatorAllowed === false) return context;
+      first ??= context;
+    } catch { /* Legacy discipline assets may only describe the learning scope. */ }
+  }
+  return first;
+}
+
 function directAuthoringBasis(request: AuthoringBasisRequest): ConceptAuthoringContext {
   const { snap, heldFactIds: held } = request;
   const topic = str(request.subject) || str(request.topic);
@@ -489,7 +507,10 @@ function directAuthoringBasis(request: AuthoringBasisRequest): ConceptAuthoringC
   ]).filter(id => id !== 'onboarding' && !held.has(id) &&
     ((hasGoalSkeleton && id === goalId) || crystalIds.has(id) || canUse(snap.factsById.get(id), snap, held)));
 
+  const discipline = mode === 'concept_gap' || mode === 'mistake_variant'
+    ? questionDiscipline(witnessFlows, snap, witnessFactIds) : undefined;
   return assessAuthoringBasis(mode, hasGoalSkeleton, {
+    ...(discipline && { discipline_context: discipline }),
     topic: topic || concept?.title || mistake?.questionPrompt?.slice(0, 120) || '', ...(concept ? { concept } : {}), conceptIds,
     mastery, relatedConcepts, mistakes, stickingPoints, ...materials, ...(sourceQuestion ? { sourceQuestion } : {}), witnessFactIds,
     ...(assembled.value ? { assembledContext: assembled.value } : {}),

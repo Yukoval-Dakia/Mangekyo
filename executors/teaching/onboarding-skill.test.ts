@@ -31,6 +31,7 @@ describe('onboarding-skill', () => {
       edges: [],
       starterQuestions: [{
         key: 'q0', subject: '物理', title: '斜面受力', prompt: '求加速度', answer: 'g*sin(theta)',
+        rigor: { experiment: null, decimal: null, premises: [] },
         rubric: '受力分析', conceptKeys: ['c0'], difficulty: 'core',
       }],
       honestyNote: '按rubric自评或由我批改，RUBRICS见 https://example.org/rubric?q=rubrics。另见Rubric，保留rubricId。',
@@ -103,6 +104,7 @@ describe('onboarding-skill', () => {
         starterQuestions: [
           {
             key: 'q0', subject: '大学物理·波动光学', title: '薄膜干涉判断', prompt: '求最小厚度', answer: 'lambda/4n',
+            rigor: { experiment: null, decimal: null, premises: [] },
             rubric: '核对半波损失', conceptKeys: ['concept_wave_optics_1'], difficulty: 'core',
           },
         ],
@@ -118,4 +120,33 @@ describe('onboarding-skill', () => {
     expect(res.plan.disciplines[0]?.boundaries).toEqual(['不拓展非线性光学']);
     expect(res.plan.starterQuestions[0]?.conceptKeys).toEqual(['concept_wave_optics_1']);
   });
+});
+
+it('摸底自检过滤错误评分分支、缺常数和未声明机制，保留合格题', async () => {
+  const rigor = { experiment: null, decimal: null, premises: [] };
+  const base = { title: '弱酸', subject: '化学', prompt: '写出 pH 的表达式。', answer: '3 − ½ lg 1.8', rigor };
+  const experiment = { kind: 'verification', variables: 1, conclusions: 1, countercase: true };
+  const decimal = { calculatorAllowed: true, constants: [] };
+  const plan = {
+    disciplines: [{ title: '化学', calculatorAllowed: false }], concepts: [{ subject: '化学', title: '电离' }],
+    starterQuestions: [
+      { ...base, prompt: '验证温度影响反应速率。', rubric: '无差异分支占一分', rigor: { ...rigor, experiment } },
+      { ...base, prompt: '求 pH，保留两位小数。', rigor: { ...rigor, decimal } },
+      { ...base, prompt: '加入试剂 A 后如何变化？', rigor: { ...rigor, premises: ['A 是催化剂'] } },
+      base,
+    ],
+  };
+  let system = '';
+  const transport: CompletionTransport = async (_url, raw) => {
+    system = JSON.parse(raw).messages[0].content;
+    return { model: provider.model, content: JSON.stringify(plan) };
+  };
+  const input = parseOnboardingInput({ profileText: '浙江选考' }, '2026-12-01', 'Asia/Shanghai');
+  const result = await runOnboardingSkill(input, { provider, transport });
+  expect(system).toContain('单一自变量');
+  expect(system).toContain('唯一预期结论');
+  expect(system).toContain('非整指数');
+  expect(system).toContain('阻断');
+  expect(result.plan.starterQuestions).toMatchObject([{ prompt: base.prompt }]);
+  expect(result.plan.starterQuestions[0]).not.toHaveProperty('rigor');
 });

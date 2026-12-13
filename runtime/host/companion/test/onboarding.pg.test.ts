@@ -21,7 +21,10 @@ const llmPlan = {
     { key: 'c2', subject: '物理', title: '动能定理', summary: 'W=ΔEk', semesterTag: '高二下' },
   ],
   edges: [{ fromKey: 'c1', toKey: 'c2', kind: 'prereq_of', rationale: '先受力再能量' }],
-  starterQuestions: [{ key: 'q1', subject: '物理', title: '斜面受力', prompt: '求光滑斜面加速度', answer: '$a=g\\sin\\theta$', rubric: '受力分解', conceptKeys: ['c1'], difficulty: 'core' }],
+  starterQuestions: [{
+    key: 'q1', subject: '物理', title: '斜面受力', prompt: '求光滑斜面加速度', answer: '$a=g\\sin\\theta$',
+    rubric: '受力分解', conceptKeys: ['c1'], difficulty: 'core', rigor: { experiment: null, decimal: null, premises: [] },
+  }],
   honestyNote: '常规校历估算。',
 };
 

@@ -114,6 +114,7 @@ export async function prepareWorkspace(
       id: mkId('disc', d.key || String(i)), purpose: ['storage', 'teaching'], title: d.title,
       discipline_context: {
         learningScope, mastery,
+        ...(d.calculatorAllowed === undefined ? {} : { calculatorAllowed: d.calculatorAllowed }),
         assessment: assessment.length ? assessment : [`用一道${d.title}短练习或一次口头讲解，检验自己掌握了多少。`],
         boundaries: boundaries.length ? boundaries : [`先围绕${d.title}的当前学习目标，暂时跳过还没学到的内容。`],
       },

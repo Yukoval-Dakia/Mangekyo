@@ -52,6 +52,7 @@ type TypedBody = { readonly kind: string };
 export type Block<Body extends TypedBody = BlockBody> = { readonly id: string; readonly parentId: string | null; readonly body: Body };
 export type TextbookBlock = Block<TextbookBlockBody>;
 export type DisciplineContext = {
+  readonly calculatorAllowed?: boolean;
   readonly learningScope: string;
   readonly mastery: string;
   readonly assessment: readonly string[];
@@ -122,11 +123,16 @@ export const textbookUpdateSource = (value: unknown): TextbookUpdateSource =>
 
 export function parseDisciplineContext(input: unknown): DisciplineContext {
   const value = record(input);
-  fields(value, 'learningScope', 'mastery', 'assessment', 'boundaries');
+  fields(value, 'learningScope', 'mastery', 'assessment', 'boundaries', 'calculatorAllowed');
+  const { calculatorAllowed } = value;
+  if (calculatorAllowed !== undefined && typeof calculatorAllowed !== 'boolean') throw new Error('请说明是否允许使用计算器。');
   const assessment = list(value.assessment).map(rule => text(rule, '评估方式'));
   const boundaries = list(value.boundaries).map(rule => text(rule, '评估边界'));
   if (!assessment.length || !boundaries.length) throw new Error('请说明学科评估方式与客观边界。');
-  return { learningScope: text(value.learningScope, '学习范围'), mastery: text(value.mastery, '掌握标准'), assessment, boundaries };
+  return {
+    learningScope: text(value.learningScope, '学习范围'), mastery: text(value.mastery, '掌握标准'), assessment, boundaries,
+    ...(calculatorAllowed === undefined ? {} : { calculatorAllowed }),
+  };
 }
 
 function parseTextbookPageState(value: Record<string, unknown>, blocks: readonly { readonly id: string }[]): TextbookPageState {

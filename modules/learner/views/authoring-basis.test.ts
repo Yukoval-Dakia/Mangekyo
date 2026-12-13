@@ -50,6 +50,24 @@ function crisisDerivation(turnId: string): RawFlowDerivation {
 }
 
 describe('modules/learner/views/authoring-basis', () => {
+  it('uses the linked calculator policy only for authorized discipline witnesses', () => {
+    const discipline = id('D1');
+    const discipline_context = {
+      calculatorAllowed: false, assessment: ['浙江选考'], boundaries: ['禁用计算器'], learningScope: '高中化学', mastery: '弱酸近似计算',
+    };
+    const snap = indexRecordFlowSnapshot([
+      flowFact(discipline, 'content.asset', '1', { kind: 'discipline', title: '化学', blocks: [], discipline_context }),
+      flowFact(C_LENZ, 'content.asset', '2', {
+        kind: 'concept', title: '电离平衡', basis: [{ id: discipline, rev: 1, type: 'content.asset', epoch: '0' }],
+      }),
+    ], []);
+    const context = (held: string[]) => buildAuthoringBasis({
+      snap, heldFactIds: new Set(held), conceptId: C_LENZ, mode: 'concept_gap',
+    });
+    expect(context([]).discipline_context).toEqual(discipline_context);
+    expect(context([discipline]).discipline_context).toBeUndefined();
+  });
+
   it('L1 uses explicit conceptIds, sourceQuestionId, and attemptId anchors', () => {
     const facts = [
       concept(C_LENZ, '楞次定律'),
