@@ -111,6 +111,20 @@ it('MAN-147 长文从预览外摘句，采纳后只计一次，单独撤回提�
       expect(await textbook.get(scope)).toMatchObject({ rev: 2, blocks: [original, { body: { text: quote } }] });
       expect((await api('GET', root + '/reading')).body).toMatchObject({ borrowedSliceCount: 1 });
       expect((await api('GET', '/api/workspace')).body).toMatchObject({ materials: [{ id, borrowedSliceCount: 1 }] });
+      await textbook.revise({
+        learner, id: page.id, expectedRev: 2, clientEditSeq: 3, requestId: 'man147-delete-quote',
+        edits: [{ kind: 'delete_block', blockId: blockIds[0]! }],
+      });
+      expect((await api('GET', root + '/reading')).body).toMatchObject({ borrowedSliceCount: 0 });
+      expect((await api('GET', '/api/workspace')).body).toMatchObject({ materials: [{ id, borrowedSliceCount: 0 }] });
+      const requote = await api('POST', root + '/interrogate', { ...body, requestId: 'man147-long-requote' });
+      expect(requote.body).toMatchObject({ kind: 'proposed' });
+      const requoteProposal = await textbook.proposal(scope, requote.body.proposalId);
+      const nextBlockIds = requoteProposal.items.map(item => item.edit.blockId);
+      expect(nextBlockIds[0]).not.toBe(blockIds[0]);
+      expect(await textbook.proposal(scope, requote.body.proposalId, { blockIds: nextBlockIds })).toMatchObject({ status: 'applied' });
+      expect((await api('GET', '/api/workspace')).body).toMatchObject({ materials: [{ id, borrowedSliceCount: 1 }] });
+      expect((await api('POST', root + '/interrogate', { ...body, requestId: 'man147-dup-requote' })).status).toBe(409);
       await mutateFactAccess(db, document, { purpose: ['storage'], bumpEpoch: true });
       expect(await bind()).toBeUndefined();
       expect((await api('GET', root + '/reading?purpose=teaching')).status).toBe(403);

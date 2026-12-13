@@ -15,19 +15,23 @@ export function canInterrogate(grants: readonly Grant[]) {
 }
 
 const quotePrefix = (sourceId: string) => `quote-${sourceId}-`;
+const isSourceSliceBlock = (blockId: string, sourceId: string) =>
+  blockId.startsWith(quotePrefix(sourceId)) || blockId === `intake-${sourceId}`;
 
-/** Count live citations, never suggestions or page revisions. Older imports only carry a page-level basis. */
+/** Count live citations, never suggestions or page revisions. Legacy page-level imports have no retired/moved slice history. */
 export function borrowedSlices(pages: readonly TextbookPage[]) {
   const counts = new Map<string, number>();
   for (const page of pages) {
     if (page.archived) continue;
     const ids = new Set(page.basis?.map(source => source.id));
     for (const { body } of page.blocks) if (body.kind === 'reference') ids.add(body.target.fact.id);
+    const removed = [...(page.retiredBlockIds ?? []), ...(page.movedBlocks ?? []).map(move => move.blockId)];
     for (const id of ids) {
       const blocks = page.blocks.filter(block =>
-        block.id.startsWith(quotePrefix(id)) || block.id === `intake-${id}` ||
-        (block.body.kind === 'reference' && block.body.target.fact.id === id));
-      counts.set(id, (counts.get(id) ?? 0) + Math.max(1, blocks.length));
+        isSourceSliceBlock(block.id, id) || (block.body.kind === 'reference' && block.body.target.fact.id === id));
+      const count = blocks.length > 0 ? blocks.length
+        : removed.some(blockId => isSourceSliceBlock(blockId, id)) ? 0 : 1;
+      if (count > 0) counts.set(id, (counts.get(id) ?? 0) + count);
     }
   }
   return counts;
@@ -94,6 +98,18 @@ export function groundedSlice(source: Original, start: unknown, quote: unknown, 
     blockId: quotePrefix(source.id) + stableId(String(start), quote),
     body: { kind: 'text' as const, text: quote },
   };
+}
+
+export function allocateQuoteBlockId(page: TextbookPage, baseBlockId: string): string | null {
+  if (page.blocks.some(block => block.id === baseBlockId || block.id.startsWith(`${baseBlockId}-`))) return null;
+  const used = new Set([
+    ...page.blocks.map(b => b.id), ...(page.retiredBlockIds ?? []), ...(page.movedBlocks ?? []).map(m => m.blockId),
+  ]);
+  if (!used.has(baseBlockId)) return baseBlockId;
+  for (let n = 2; ; n++) {
+    const candidate = `${baseBlockId}-${n}`;
+    if (!used.has(candidate)) return candidate;
+  }
 }
 
 /** Keep an explicit source link ahead of a title match. Ambiguous pages need a learner choice. */

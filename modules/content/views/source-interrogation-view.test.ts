@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import { factId, stableId, type Revision } from '@mangekyo/kernel';
-import { borrowedSlices, groundedSlice, quietShelfEntry, sourceInterrogationView } from './source-interrogation-view.ts';
+import {
+  allocateQuoteBlockId, borrowedSlices, groundedSlice, quietShelfEntry, sourceInterrogationView,
+} from './source-interrogation-view.ts';
 
 const id = factId(stableId('source-147'));
 const source = {
@@ -22,10 +24,18 @@ it('按有效教材的具体借用位置计数，不重复计入同页依据，�
   const basis = [{ id, rev: 1 as Revision, epoch: '0', type: 'activity.textMaterial' }];
   const block = (key: string) => ({ id: key, parentId: null, body: { kind: 'text' as const, text: key } });
   const page = { title: '教材', blocks: [block('intro'), block(`quote-${id}-a`), block(`quote-${id}-b`)], basis };
-  const counts = borrowedSlices([page, { ...page, archived: true }, { ...page, blocks: [block('legacy')] }]);
+  const counts = borrowedSlices([
+    page,
+    { ...page, archived: true },
+    { ...page, blocks: [block('legacy')] },
+    { ...page, blocks: [block('intro')], retiredBlockIds: [`quote-${id}-a`] },
+  ]);
   const date = '2025-01-01T10:00:00.000Z';
   expect(quietShelfEntry(id, counts, date)).toEqual({ borrowedSliceCount: 3, lastOpenedAt: date });
   expect(quietShelfEntry('another', counts, null)).toEqual({ borrowedSliceCount: 0, lastOpenedAt: null });
+  const base = `quote-${id}-slice`;
+  expect(allocateQuoteBlockId({ title: '教材', blocks: [block('intro')], retiredBlockIds: [base] }, base)).toBe(`${base}-2`);
+  expect(allocateQuoteBlockId({ title: '教材', blocks: [block(`${base}-2`)], retiredBlockIds: [base] }, base)).toBeNull();
 });
 
 it('只允许连续逐字原话，拒绝断句拼接、改标点及错误位置', () => {

@@ -6,8 +6,8 @@ import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { readingPositionId, readReadingPosition } from '@mangekyo/module-content/views/reading-position';
 import {
-  borrowedSlices, canInterrogate, groundedSlice, matchSourceBook, parallelPassage, quietShelfEntry, sourceInterrogationView,
-  type SourceBook,
+  allocateQuoteBlockId, borrowedSlices, canInterrogate, groundedSlice, matchSourceBook, parallelPassage,
+  quietShelfEntry, sourceInterrogationView, type SourceBook,
 } from '@mangekyo/module-content/views/source-interrogation-view';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { parseTextbookPage, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
@@ -128,10 +128,11 @@ export async function interrogateSource(tx: ReadTransaction, id: string, input: 
     return { kind: 'compare' as const, title, passage, difference };
   }
   const last = book.page.blocks.at(-1);
-  if (!last || book.page.blocks.some(block => block.id === slice.blockId)) throw new RequestError(409, '教材已变化或已有这句原话。');
+  const blockId = last ? allocateQuoteBlockId(book.page, slice.blockId) : null;
+  if (!last || !blockId) throw new RequestError(409, '教材已变化或已有这句原话。');
   const basis = facts.map(({ ref, type, accessEpoch }) => ({ id: ref.id, rev: ref.rev, type, epoch: accessEpoch }));
   const afterId = aligned && target ? target.blockId : last.id;
-  const edit = { kind: 'insert_after', afterId, ...slice };
+  const edit = { kind: 'insert_after', afterId, blockId, body: slice.body };
   return {
     kind: 'quote' as const, title,
     revision: { id: book.id, expectedRev: book.rev, clientEditSeq: book.rev + 1, edits: [edit], basis, updateSource: 'material' },
