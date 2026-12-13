@@ -14,11 +14,13 @@ const prior = factId('D'.repeat(26));
 const later = factId('E'.repeat(26));
 const facts = new Map<string, FactSnapshot>();
 const fact = vi.fn(async (id: string) => facts.get(id)!);
+const listLiveFactRows = vi.fn(async (): Promise<Array<{ type: string; data: unknown }>> => []);
 const read = { fact, slot: vi.fn(), range: vi.fn() };
 const runCommand = vi.fn(async () => ({ state: 'done' }));
 vi.mock('@mangekyo/kernel/host-api', async original => ({
   ...await original<typeof import('@mangekyo/kernel/host-api')>(),
   listFactIds: async () => [later, runId, prior],
+  listLiveFactRows: () => listLiveFactRows(),
   createCommandReadContext: () => read,
   assertUnburned: async () => {},
 }));
@@ -41,6 +43,8 @@ vi.mock('../shared.ts', () => ({
 async function reviewFixture() {
   facts.clear();
   runCommand.mockClear();
+  listLiveFactRows.mockReset();
+  listLiveFactRows.mockResolvedValue([]);
   const save = (id: string, type: string, value: unknown, purpose = ['storage', 'teaching']) =>
     facts.set(id, { ref: { learner, id, rev: 1 }, accessEpoch: '0', type, value, purpose } as unknown as FactSnapshot);
   save(workbook, 'activity.workbookPaper', { title: '卷', questions: [{ id: 'q1', prompt: '1+2' }] });
@@ -108,4 +112,28 @@ it('counts current and older PDF hotspots, retains overlays, and drops revoked p
   const old = facts.get(workbook)!;
   facts.set(workbook, { ...old, accessEpoch: '1' as FactSnapshot['accessEpoch'] });
   await expect(papers.pdfBasis(issuanceId)).rejects.toMatchObject({ status: 409 });
+});
+
+it('falls back to upcoming plan.rule exam date for pre-exam checks', async () => {
+  const { papers, issuanceId, sourceId, save } = await reviewFixture();
+  for (const id of [sourceId, factId('G'.repeat(26))]) {
+    const val = facts.get(id)!.value as { paperProcess: Array<Record<string, unknown>> };
+    const sha256 = String(val.paperProcess[0]!.sha256);
+    save(id, 'capture.source', {
+      ...val,
+      paperProcess: [{ ...val.paperProcess[0]!, questions: [{
+        index: 1, number: '1', audits: [], steps: [{
+          text: '1+2=-3', ink: 'student', trace: 'clear',
+          changesConclusion: true, downstreamResolves: false, execution_slip_type: 'missed_negation',
+          evidenceCropRef: { page: 1, bbox: [10, 10, 80, 40], sha256 },
+        }],
+      }] }],
+    });
+  }
+  const withoutGoal = await papers.review({ runId, issuanceId });
+  expect(withoutGoal.execution_fingerprint.preExamChecks).toEqual([]);
+  const soon = new Date(Date.now() + 24 * 3600_000).toISOString();
+  listLiveFactRows.mockResolvedValueOnce([{ type: 'plan.rule', data: { kind: 'exam', date: soon } }]);
+  const withGoal = await papers.review({ runId, issuanceId });
+  expect(withGoal.execution_fingerprint.preExamChecks).toMatchObject([{ type: 'missed_negation', papers: 2 }]);
 });

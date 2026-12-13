@@ -554,12 +554,20 @@ function paperReviewCrop(process: PaperProcessPage, stepId: string | null) {
 
 async function readNearestExamAt(tx: k.ReadTransaction, now: number): Promise<number | undefined> {
   const rows = await k.listLiveFactRows(tx, {
-    types: ['plan.goal', 'activity.studyGoal'], purpose: 'storage', order: 'id', limit: 20,
+    types: ['plan.rule', 'plan.goal', 'activity.studyGoal'], purpose: 'storage', order: 'changed_desc',
   });
+  const today = new Date(now).toISOString().slice(0, 10);
   const upcoming = rows
-    .map(row => row.data as { examDate?: unknown; deadline?: unknown; targetDate?: unknown } | null)
-    .map(d => [d?.examDate, d?.deadline, d?.targetDate].find((v): v is string => typeof v === 'string' && Boolean(v.trim())))
-    .map(raw => (raw ? Date.parse(raw) : Number.NaN))
+    .flatMap(row => {
+      const d = row.data as {
+        kind?: unknown; date?: unknown; examDate?: unknown; deadline?: unknown; targetDate?: unknown;
+      } | null;
+      return row.type === 'plan.rule'
+        ? (d?.kind === 'exam' ? [d.date] : [])
+        : [d?.examDate, d?.deadline, d?.targetDate];
+    })
+    .filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
+    .map(raw => (/^\d{4}-\d{2}-\d{2}$/.test(raw) && raw === today ? now : Date.parse(raw)))
     .filter(ts => Number.isFinite(ts) && ts >= now);
   return upcoming.length ? Math.min(...upcoming) : undefined;
 }
