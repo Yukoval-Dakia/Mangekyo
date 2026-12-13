@@ -12,7 +12,7 @@ export const imageCropEdgeLimit = 512;
 export type ImageCrop = { left: number; top: number; width: number; height: number };
 export type StudyImage = { mediaType: 'image/png'; data: string };
 export type ReceiveStudyImage = (image: StudyImage) => void;
-export const openLearningSearchNext = { tool: 'search_workspace' as const, args: {}, why: '从当前可读结果选择引用。' };
+export const openLearningSearchNext = { tool: 'search_learning' as const, args: {}, why: '从当前可读结果选择引用。' };
 type Part = { kind: 'whole' | 'assessment' } | { kind: 'question'; index: number } | { kind: 'block'; blockId: string };
 export type OpenLearningArgs = { refs: string[]; part: Part; lens: 'raw' | 'diagnose' };
 type OpenImageArgs = { refs: [string]; part: { kind: 'image_crop'; crop?: ImageCrop }; lens: 'raw' };
@@ -26,8 +26,23 @@ function imageCrop(value: unknown): ImageCrop | undefined {
   return { left, top, width, height };
 }
 
+function learningRefs(args: Record<string, unknown>): unknown {
+  const fields = ['refs', 'id', 'ref'].filter(key => Object.hasOwn(args, key));
+  if (fields.length !== 1) return;
+  const raw = args[fields[0]!];
+  if (typeof raw !== 'string') return fields[0] === 'refs' ? raw : undefined;
+  const value = raw.trim();
+  if (!value.startsWith('[')) return [raw];
+  if (fields[0] !== 'refs' || value.length > openLearningLimit * 4096 * 6 + 128) return;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return;
+  }
+}
+
 export function parseOpenLearningArgs(args: Record<string, unknown>) {
-  const refs = typeof args.refs === 'string' ? [args.refs] : args.refs;
+  const refs = learningRefs(args);
   if (!Array.isArray(refs) || !refs.length || !refs.every(ref => typeof ref === 'string' && ref.trim() && ref.length <= 4096)) {
     return learningToolError('invalid_args', 'refs', `refs 须为 1–${openLearningLimit} 个可打开的引用。`, openLearningSearchNext);
   }
@@ -125,7 +140,9 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
     scope: { type: 'object', additionalProperties: false, properties: { subject_id: text, kc_ids: { ...strings, maxItems: 8 } } },
     horizon_hours: { type: 'integer', minimum: 1, maximum: 168, description: '只看观察窗口在未来指定小时内截止的保持记录。' },
   }),
-  toolDef('open_learning', '打开 1–8 个已获准的学习对象。refs 可传 id、sourceRef JSON 字符串或这些引用的数组。已交卷作答用 lens: diagnose 读取题面、原答、评估和帮助曝光。part 支持 question:<题号>、block:<教材块标识>、assessment，或从单个交入材料读 PNG/JPEG 原图的 image_crop。省略 crop 时先查原图尺寸。', {
+  toolDef('open_learning', '打开 1–8 个已获准的学习对象。refs 可传 id、sourceRef JSON 字符串或这些引用的数组。' +
+    '已交卷作答用 lens: diagnose 读取题面、原答、评估和帮助曝光。' +
+    'part 支持 question:<题号>、block:<教材块标识>、assessment，或从单个交入材料读 PNG/JPEG 原图的 image_crop。省略 crop 时先查原图尺寸。', {
     refs: { anyOf: [text, { type: 'array', minItems: 1, maxItems: openLearningLimit, items: text }] }, part: text,
     lens: { type: 'string', enum: ['raw', 'diagnose'] },
     crop: {
@@ -149,7 +166,8 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
     title: text, text, evidence_refs: { ...strings, minItems: 1, maxItems: openLearningLimit },
   }, ['title', 'text', 'evidence_refs']),
   savePageTool(textbookBlockBody),
-  toolDef('save_relation', '保存知识图谱有向边，from 指向 to。先用 open_learning 打开两个端点（概念或题目）及补充来源的整份记录，传本轮打开的 id 或 sourceRef JSON。普通推断返回待本人采纳的 proposed。只有本轮打开且与此边一致的既存核验证明才可传入 verification 并直接保存。', {
+  toolDef('save_relation', '保存知识图谱有向边，from 指向 to。先用 open_learning 打开两个端点（概念或题目）及补充来源的整份记录，传本轮打开的 id 或 sourceRef JSON。' +
+    '普通推断返回待本人采纳的 proposed。只有本轮打开且与此边一致的既存核验证明才可传入 verification 并直接保存。', {
     kind: { ...text, description: '图谱边类型。例：prereq_of（先修到后继）、contrasts_with（易混对照）、targets_concept（题到考查概念）、variant_of（变式）。' },
     from: text, to: text, scope: { ...text, maxLength: 1000 }, sources: { ...strings, maxItems: openLearningLimit - 2 },
     verification: text,
@@ -163,12 +181,14 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
   }, ['kind', 'from', 'to', 'scope']),
   // Retired six-in-one entry kept only for versioned agentVersion 1 replay. New turns use
   // narrowWorkspaceDefinitions (save_page / save_question / save_edge), never this name.
-  toolDef('save_workspace', '兼容旧工作区条目。个人教材使用 save_page，有向图谱使用 save_relation。新建旧条目给 kind、title、body；修改给 id 和变动字段。出题时 body 只写题面，解答放 answer，评分放 rubric。links 填来源 id，旧关系条目按起点、终点排列。', {
+  toolDef('save_workspace', '兼容旧工作区条目。个人教材使用 save_page，有向图谱使用 save_relation。新建旧条目给 kind、title、body；修改给 id 和变动字段。' +
+    '出题时 body 只写题面，解答放 answer，评分放 rubric。links 填来源 id，旧关系条目按起点、终点排列。', {
     kind: { type: 'string', enum: workspaceKinds }, title: text, body: text, tags: strings, links: strings,
     answer: text, rubric: text, id: { type: 'string', pattern: '^[0-9A-HJKMNP-TV-Z]{26}$', description: '仅更新时用已有 id；创建时省略。' }, rev: integer,
   }),
 ];
-export const retrieveMemoryDefinition = toolDef('retrieve_memory', '查找目前获准使用的旧记忆。根据学习者的自然语言判断目标，含糊时先问清。query 可省略，或传可能出现在旧条目中的一小段原文字词。', { query: text });
+export const retrieveMemoryDefinition = toolDef('retrieve_memory',
+  '查找目前获准使用的旧记忆。根据学习者的自然语言判断目标，含糊时先问清。query 可省略，或传可能出现在旧条目中的一小段原文字词。', { query: text });
 export const memoryToolDefinitions = [retrieveMemoryDefinition];
 
 type WriteReference = { id: string; rev: number; title: string };
@@ -228,7 +248,8 @@ export function presentationTool(schema: object, bindings: string) {
   const line = { type: 'array', minItems: 1, maxItems: 128, items: text }, obj = { type: 'object' }, objs = { type: 'array', items: obj };
   const v2Schema = {
     type: 'object',
-    description: 'GenUI 3.5 InteractiveArtifactV2（version: 2，兼容 version: 1）。支持 sectionLayout("stack"|"tabs"|"split")、presets、skippable:true 的 predictGate 与 micro_canvas；禁含 assessment_contract。',
+    description: 'GenUI 3.5 InteractiveArtifactV2（version: 2，兼容 version: 1）。支持 sectionLayout("stack"|"tabs"|"split")' +
+      '、presets、skippable:true 的 predictGate 与 micro_canvas；禁含 assessment_contract。',
     oneOf: [{
       type: 'object', required: ['version', 'id', 'title', 'sections'],
       properties: {
@@ -249,7 +270,8 @@ export function presentationTool(schema: object, bindings: string) {
     ],
   };
   return toolDef('mount_artifact',
-    '本轮常驻工具（直接调用，勿经 find_tools）。用 GenUI 2.0 view 挂载交互图解/对照/演变轴/精读批注/micro_canvas；所有字段放 view 内，仅含公开图景与题面（排除答案、评分依据与 assessment_contract），正规练习留给独立题目步骤。需冻结预测传 predictionPrompt；正式断句传 sentenceBreaks（仅 v1）。' + bindings, {
+    '本轮常驻工具（直接调用，勿经 find_tools）。用 GenUI 2.0 view 挂载交互图解/对照/演变轴/精读批注/micro_canvas；' +
+    '所有字段放 view 内，仅含公开图景与题面（排除答案、评分依据与 assessment_contract），正规练习留给独立题目步骤。需冻结预测传 predictionPrompt；正式断句传 sentenceBreaks（仅 v1）。' + bindings, {
       view: v2Schema, predictionPrompt: { ...text, maxLength: 160 },
       sentenceBreaks: {
         anyOf: [
@@ -301,8 +323,10 @@ export function radarArguments(args: Record<string, unknown>, isFactId: (value: 
 
 export function observationToolInput(args: Record<string, unknown>, isReference: (value: string) => boolean) {
   const { title, text: body, evidence_refs: refs } = args;
-  if (typeof title !== 'string' || !title.trim() || typeof body !== 'string' || !body.trim()) return learningToolError('invalid_args', 'text', '请填写标题和作为推断的观察正文。');
-  if (!Array.isArray(refs) || !refs.length || refs.length > openLearningLimit || !refs.every(ref => typeof ref === 'string' && ref.length <= 4096 && isReference(ref))) {
+  if (typeof title !== 'string' || !title.trim() || typeof body !== 'string' || !body.trim())
+    return learningToolError('invalid_args', 'text', '请填写标题和作为推断的观察正文。');
+  if (!Array.isArray(refs) || !refs.length || refs.length > openLearningLimit ||
+      !refs.every(ref => typeof ref === 'string' && ref.length <= 4096 && isReference(ref))) {
     return learningToolError('invalid_args', 'evidence_refs', '请提供 1–8 个原答引用。');
   }
   return { title, text: body, refs: refs as string[] };
@@ -311,7 +335,8 @@ export function observationToolInput(args: Record<string, unknown>, isReference:
 export function validateWorkspaceToolArgs(name: string, args: Record<string, unknown>) {
   const def = workspaceDefinitions.find(t => t.function.name === name);
   if (!def) return learningToolError('tool_unavailable', undefined, '请从本轮提供的工作区工具中选择。');
-  const fields = def.function.parameters.properties;
+  const properties = def.function.parameters.properties;
+  const fields = name === 'open_learning' ? { ...properties, id: text, ref: text } : properties;
   const unknown = unexpectedToolField(args, fields);
   if (!unknown) return undefined;
   return {

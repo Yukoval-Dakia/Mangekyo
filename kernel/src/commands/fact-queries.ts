@@ -1,6 +1,7 @@
 import { buildWhere, type MaybeLearnerQuery, queryOne, queryRows, requireLearner } from '../db/insert.ts';
 import type { DbQuery, DbTransaction, ReadTransaction, SqlValue } from '../db/types.ts';
 import type { CommandId, FactId, LearnerId, Revision, Tick } from '../declarations/ids.ts';
+import { learningKind } from '../retrieval-learning.ts';
 import { listEffectRows } from '../work/work-queries.ts';
 
 const FACT_REV_JOIN = 'FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)';
@@ -78,7 +79,8 @@ export type LexicalFactsSearchQuery = Readonly<{
   order?: 'relevance' | 'created_desc'; limit: number;
 }>;
 export type CompletedEffectsQuery = Readonly<{ ownerKind: string; ownerId: string; label: string }>;
-export type SlotFailure = Readonly<{ status: 'blocked' | 'failed' | 'unknown' | 'unavailable'; code?: string; message?: string; reason?: string }>;
+export type SlotFailure = Readonly<{ status: 'blocked' | 'failed' | 'unknown' | 'unavailable';
+  code?: string; message?: string; reason?: string }>;
 export type CurrentSlotQuery = Readonly<{
   factType: string; slotType: string; keyField?: string; keyValue?: string; newestFirst?: boolean; limit?: number;
 }>;
@@ -329,9 +331,20 @@ export async function searchFactsLexical(tx: ReadTransaction, q: LexicalFactsSea
   const trigram = trgmSchema ? `"${trgmSchema.replaceAll('"', '""')}".word_similarity` : undefined;
   const params: SqlValue[] = [tx.learner, q.types, text];
   const splitHan = (expr: string) => `regexp_replace(${expr}, '([㐀-䶿一-鿿豈-﫿])', ' \\1 ', 'g')`;
-  const fts = `(to_tsvector('simple', ${SEARCH_DOC}) @@ plainto_tsquery('simple', $3::text) ` +
-    `OR to_tsvector('simple', ${splitHan(SEARCH_DOC)}) @@ phraseto_tsquery('simple', ${splitHan('$3::text')}))`;
-  const score = trigram ? `${trigram}($3::text, ${SEARCH_DOC})` : '0::real';
+  const terms = text.split(/\s+/u, 32).filter(Boolean);
+  const multi = terms.length > 1;
+  const phrases = multi ? `phrases AS MATERIALIZED (
+    SELECT DISTINCT phraseto_tsquery('simple', ${splitHan('term')}) AS phrase
+    FROM unnest($${params.push(terms)}::text[]) term
+  ),` : '';
+  // bool_and preserves adjacency inside each phrase. bool_or widens only the multi-term lane.
+  const termJoin = multi ? `CROSS JOIN LATERAL (
+    SELECT bool_and(hit) AS strict, bool_or(hit) AS relaxed, count(*) FILTER (WHERE hit) AS matched
+    FROM (SELECT document @@ phrase AS hit FROM phrases) hits
+  ) ranks` : '';
+  const fts = multi ? 'strict' : `(to_tsvector('simple', doc) @@ plainto_tsquery('simple', $3::text)
+    OR document @@ phraseto_tsquery('simple', ${splitHan('$3::text')}))`;
+  const score = trigram ? `${trigram}($3::text, doc)` : '0::real';
   const where = ['f.learner_id=$1', 'f.type=ANY($2::text[])', 'f.retracted_rev IS NULL'];
   if (q.excludedIds?.length) where.push(`NOT (f.id=ANY($${params.push(q.excludedIds)}::text[]))`);
   if (q.excludeTypeIds?.ids.length) {
@@ -340,6 +353,10 @@ export async function searchFactsLexical(tx: ReadTransaction, q: LexicalFactsSea
   if (q.purpose) {
     const p = params.push(q.purpose);
     where.push("r.kind='value'", `f.purpose && ARRAY[$${p},'all']::text[]`, `r.purpose && ARRAY[$${p},'all']::text[]`);
+  }
+  if (q.purpose === 'teaching') {
+    where.push(`(NOT ${learningKind('f.type', 'r.data')} OR EXISTS (
+      SELECT 1 FROM retrieval_index i WHERE (i.learner_id,i.fact_id,i.rev)=(f.learner_id,f.id,f.current_rev)))`);
   }
   if (q.entryKindFilter?.kinds.length) {
     const [t, ks] = [params.push(q.entryKindFilter.type), params.push(q.entryKindFilter.kinds)];
@@ -361,14 +378,24 @@ export async function searchFactsLexical(tx: ReadTransaction, q: LexicalFactsSea
   }
   if (q.cursor) where.push(`(f.created_tick, f.id) < ($${params.push(q.cursor.tick)}::bigint, $${params.push(q.cursor.id)}::text)`);
   const bornJoin = q.includeOriginAuthor ? 'JOIN fact_revs born ON (born.learner_id,born.fact_id,born.rev)=(f.learner_id,f.id,1)' : '';
-  const orderSql = q.order === 'created_desc' ? 'created_tick DESC, id DESC' : 'fts DESC, score DESC, created_tick DESC, id DESC';
-  const rows = await queryRows<Row>(tx, `WITH matches AS (
+  const orderSql = q.order === 'created_desc' ? 'created_tick DESC, id DESC'
+    : 'matched DESC, strict_hit DESC, score DESC, created_tick DESC, id DESC';
+  const widen = terms.length === 2 ? 'NOT EXISTS (SELECT 1 FROM matches WHERE strict_hit)' : 'true';
+  const rows = await queryRows<Row>(tx, `WITH ${phrases} docs AS (
     SELECT f.learner_id AS learner, f.id, f.type, r.rev, f.access_epoch::text AS "accessEpoch", f.purpose, f.created_tick,
-      f.created_tick::text AS "createdTick", ${q.includeOriginAuthor ? 'born.author' : 'NULL::text AS author'},
-      CASE WHEN $3='' THEN false ELSE ${fts} END AS fts, CASE WHEN $3='' THEN 0 ELSE ${score} END AS score
-    ${FACT_REV_JOIN} ${bornJoin} WHERE ${where.join(' AND ')}
-  ) SELECT learner, id, type, rev, "accessEpoch", purpose, "createdTick", author, fts, score>=0.45 AS trgm
-    FROM matches WHERE $3='' OR fts OR score>=0.45 ORDER BY ${orderSql} LIMIT $${params.push(q.limit)}`, params);
+      f.created_tick::text AS "createdTick", ${q.includeOriginAuthor ? 'born.author' : 'NULL::text AS author'}, ${SEARCH_DOC} AS doc
+    ${FACT_REV_JOIN} ${bornJoin} WHERE ${where.join(' AND ')} AND ${NOT_TOMBSTONED}
+  ), vectors AS ${multi ? 'MATERIALIZED' : ''} (
+    SELECT *, CASE WHEN $3<>'' THEN to_tsvector('simple', ${splitHan('doc')}) END AS document FROM docs
+  ), matches AS (
+    SELECT learner, id, type, rev, "accessEpoch", purpose, created_tick, "createdTick", author,
+      CASE WHEN $3='' THEN false ELSE ${fts} END AS strict_hit, CASE WHEN $3='' THEN 0 ELSE ${score} END AS score,
+      ${multi ? 'matched, relaxed' : '0 AS matched, false AS relaxed'}
+    FROM vectors ${termJoin}
+  ) SELECT learner, id, type, rev, "accessEpoch", purpose, "createdTick", author,
+      strict_hit OR (relaxed AND ${widen}) AS fts, score>=0.45 AS trgm
+    FROM matches WHERE $3='' OR strict_hit OR (relaxed AND ${widen}) OR score>=0.45
+    ORDER BY ${orderSql} LIMIT $${params.push(q.limit)}`, params);
   return { rows, trigramUnavailable: Boolean(text && !trigram) };
 }
 export const listCompletedEffects = async (tx: ReadTransaction, q: CompletedEffectsQuery) => {

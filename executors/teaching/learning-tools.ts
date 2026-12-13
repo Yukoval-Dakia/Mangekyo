@@ -255,7 +255,7 @@ function adaptWorkspaceError(value: WorkspaceFailure, name: HostedTool, catalog?
   const redirect =
     next === 'read_workspace'
       ? 'open_learning'
-      : next === 'search_workspace' && !catalog
+      : next === 'search_workspace'
         ? 'search_learning'
         : next === 'save_relation'
           ? 'save_edge'
@@ -291,7 +291,7 @@ export function adaptWorkspaceResult(raw: string, name: HostedTool, catalog?: 'w
   const warnings: LearningError[] = [];
   const items = value.items.map((item: unknown) => {
     if (!isRecord(item) || item.ok !== false) return item;
-    const warning = adaptWorkspaceError({ ...item, next: { tool: 'search_workspace', args: {} } }, name, catalog);
+    const warning = adaptWorkspaceError({ ...item, next: { tool: 'search_learning', args: {} } }, name, catalog);
     warnings.push(warning);
     return warning;
   });

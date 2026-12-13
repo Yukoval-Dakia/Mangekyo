@@ -80,7 +80,9 @@ export async function searchWorkspaceRecords(
   let semantic;
   if (criteria.query) {
     const anchors = criteria.related ? [criteria.related] : [];
-    const ports = await openStudioRetrieval(tx, anchors, access.recipient === 'learner' ? 'learner' : access.maySend);
+    const ports = await openStudioRetrieval(
+      tx, anchors, access.recipient === 'learner' ? 'learner' : access.maySend, undefined, undefined, 'workspace_search',
+    );
     const result = await recallStudy(tx, {
       scene: 'workspace_search', query: criteria.query, anchors, recipient: access.recipient,
     }, ports);
@@ -104,7 +106,7 @@ export const isWorkspaceAssessmentSlot = (type: string) => type === workbookRubr
 
 export const workspaceToolError = (...args: Parameters<typeof learningToolError>) => JSON.stringify(learningToolError(...args));
 const workspaceSourceUnavailable = workspaceToolError('not_found', 'id', '未找到当前可读的学习记录。', {
-  tool: 'search_workspace',
+  tool: 'search_learning',
   args: {},
   why: '查询当前已授权的学习记录。',
 });
@@ -241,7 +243,7 @@ export async function workspaceSearch(
       result.code,
       result.field ?? 'query',
       result.error,
-      result.code === 'basis_stale' ? { tool: 'search_workspace', args: query, why: '去掉旧分页位置，重新查询。' } : undefined,
+      result.code === 'basis_stale' ? { tool: 'search_learning', args: query, why: '去掉旧分页位置，重新查询。' } : undefined,
     );
   }
   return result ? JSON.stringify(result) : workspaceSourceUnavailable;

@@ -18,7 +18,7 @@ import {
   getDbNotificationBus, openDurableJobs, readAvailable, WORK_OUTBOX_CHANNEL,
 } from '@mangekyo/kernel/host-api';
 import { deriveDeclarationSurface } from '@mangekyo/kernel';
-import { applyKernelSchema, workerStorage } from '@mangekyo/kernel/host-api';
+import { applyKernelSchema, ensureLearningRetrieval, workerStorage } from '@mangekyo/kernel/host-api';
 import { newUlid } from '@mangekyo/kernel/host-api';
 import {
   acknowledgeStartedWork, ensureRoutedTodoTrigger, finishWork, readWork, relayPending, type WorkRef,
@@ -121,6 +121,7 @@ const db = createPgDb(pool, { schema });
 if (mode !== 'worker') {
   await ensureDatabaseSchema(pool, schema);
   await applyKernelSchema(db);
+  await ensureLearningRetrieval(db);
   await ensureRoutedTodoTrigger(db);
   await prepareSessionEvents(db);
   await syncEnvModelWorkspaceAuthorization().catch(() => {});
@@ -411,7 +412,8 @@ async function runWorkerLoop(signal: AbortSignal) {
   const coordinator = Object.assign(
     (async (request, sig) => {
       const decision = await research.advance(request, sig);
-      if (decision.status === 'waiting' && !signal.aborted && !preemption.isInteractiveActive() && (await maintenance.shouldAutoDispatch())) {
+      if (decision.status === 'waiting' && !signal.aborted && !preemption.isInteractiveActive() &&
+          (await maintenance.shouldAutoDispatch())) {
         void durableJobs
           .start('research_maintenance', { requestId: `auto-maint-${Math.floor(Date.now() / (30 * 60_000))}`, force: false })
           .catch(() => undefined);

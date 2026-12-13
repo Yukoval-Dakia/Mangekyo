@@ -1,4 +1,6 @@
 import type { RecallItem, RecallPacket, RecallWitness } from '@mangekyo/contracts/recall';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
 import { readLearnerClock, rrfFuse, searchFactsLexical, type FactSnapshot } from '@mangekyo/kernel';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
 import { isSourceFactId } from './source-values.ts';
@@ -11,13 +13,15 @@ import type { LearningOverviewWitness } from './workspace-values.ts';
 
 export { workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds } from './workspace.ts';
 export const candidateLimit = 256;
+const searchableTypes = new Set([...workspaceShareableTypes, assetType, textbookPageType, intakeFactType]);
 
 export type WorkspaceCandidate = { learner: string } & LearningOverviewWitness;
 export type WorkspaceCandidateChannel = { matched: 'semantic'; candidates: readonly WorkspaceCandidate[] };
 type WorkspaceRecall = WorkspaceCandidateChannel & { recall: Pick<RecallPacket, 'receipt' | 'degraded' | 'omissions'> };
 type LexicalCandidate = WorkspaceCandidate & { fts: boolean; trgm: boolean };
 type Match = 'fts' | 'trgm' | 'semantic';
-export type SearchFilters = { kinds: readonly string[]; tags: readonly string[]; since: string | null; exposureFilter: 'exposed' | 'unexposed' | 'unknown' | null };
+export type SearchFilters = { kinds: readonly string[]; tags: readonly string[]; since: string | null;
+  exposureFilter: 'exposed' | 'unexposed' | 'unknown' | null };
 export type SearchQuery = SearchFilters & { query: string; related?: string; cursor?: string };
 export type SearchableWorkspaceSource<Ref> = {
   readonly kind?: string | undefined; readonly title: string; readonly content: string | number | null;
@@ -31,7 +35,8 @@ export class WorkspaceSearchError extends Error {
 export function queryStrings(value: unknown, field: string, allowed?: readonly string[]) {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > 32 || value.some(item =>
-    typeof item !== 'string' || !item.trim() || item.length > workspaceTagLimit || !isStorable(item) || (allowed && !allowed.includes(item)))) {
+    typeof item !== 'string' || !item.trim() || item.length > workspaceTagLimit || !isStorable(item) ||
+    (allowed && !allowed.includes(item)))) {
     throw new WorkspaceSearchError(`${field} 含无效值。`);
   }
   return [...new Set<string>(value)];
@@ -43,7 +48,8 @@ function parseSince(value: unknown) {
     throw new WorkspaceSearchError('since 需为 ISO 日期或带时区的 ISO 时间。');
   }
   const [day, time] = [new Date(value.slice(0, 10)), new Date(value)];
-  if (Number.isNaN(time.valueOf()) || Number.isNaN(day.valueOf()) || day.toISOString().slice(0, 10) !== value.slice(0, 10)) throw new WorkspaceSearchError('since 时间无效。');
+  if (Number.isNaN(time.valueOf()) || Number.isNaN(day.valueOf()) || day.toISOString().slice(0, 10) !== value.slice(0, 10))
+    throw new WorkspaceSearchError('since 时间无效。');
   return time.toISOString();
 }
 
@@ -51,7 +57,8 @@ export function parseWorkspaceSearch(args: Record<string, unknown>): SearchQuery
   const { query = '', related, cursor, exposureFilter = null } = args;
   if (typeof query !== 'string' || query.length > 300 || !isStorable(query)) throw new WorkspaceSearchError('query 请传不超过 300 字的纯文本关键词。');
   if (related !== undefined && !isSourceFactId(related)) throw new WorkspaceSearchError('related 需要记录 id。');
-  if (cursor !== undefined && (typeof cursor !== 'string' || !/^[a-f0-9]{24}:[a-f0-9]{24}$/.test(cursor))) throw new WorkspaceSearchError('请使用上次结果中的 cursor。', 'cursor');
+  if (cursor !== undefined && (typeof cursor !== 'string' || !/^[a-f0-9]{24}:[a-f0-9]{24}$/.test(cursor)))
+    throw new WorkspaceSearchError('请使用上次结果中的 cursor。', 'cursor');
   if (args.kind !== undefined && args.kinds !== undefined) throw new WorkspaceSearchError('请选择 kind 或 kinds。');
   const kinds = queryStrings(args.kind === undefined ? args.kinds : [args.kind], 'kinds', workspaceRecordKinds);
   if (exposureFilter !== null && exposureFilter !== 'exposed' && exposureFilter !== 'unexposed' && exposureFilter !== 'unknown') {
@@ -98,7 +105,7 @@ export function projectWorkspaceRecall(learner: string, input: {
     // R3 also ranks n-grams. Only admit the direct witness after ranking and budget allocation.
     if (!factRef || !channels.includes('R3') || receipt.embedding.status !== 'used') return [];
     const direct = witnesses.find(w => w.id === factRef.id && w.rev === factRef.rev);
-    if (!direct || !workspaceShareableTypes.includes(direct.type)) return [];
+    if (!direct || !searchableTypes.has(direct.type)) return [];
     const { id, rev, type, epoch } = direct;
     if (!input.vectorMatches.some(w => w.id === id && w.rev === rev && w.type === type && w.epoch === epoch)) return [];
     return [{ learner, id, rev, type, accessEpoch: epoch }];
@@ -127,13 +134,16 @@ export function projectWorkspaceSearchResult<Ref>(
   source: SearchableWorkspaceSource<Ref>, fact: FactSnapshot, filters: SearchFilters,
   excerptOf = sourceSearchExcerpt,
 ) {
-  const kind = source.kind ?? workspaceRecordKind(fact.type) ?? fact.type;
+  const kind = source.kind ?? (fact.type === intakeFactType ? 'material' : workspaceRecordKind(fact.type)) ?? fact.type;
   const tags = source.tags ?? [];
   const time = workspaceOccurredAt(fact);
   if ((filters.kinds.length && !filters.kinds.includes(kind)) || !filters.tags.every(tag => tags.includes(tag)) ||
-      (filters.since && (!time || time < filters.since)) || (filters.exposureFilter && (filters.exposureFilter !== 'unknown' || kind !== 'question'))) return;
+      (filters.since && (!time || time < filters.since)) ||
+      (filters.exposureFilter && (filters.exposureFilter !== 'unknown' || kind !== 'question'))) return;
   return {
-    id: fact.ref.id, rev: fact.ref.rev, kind, title: source.title, excerpt: excerptOf(fact, source.content),
+    id: fact.ref.id, rev: fact.ref.rev, kind, title: source.title,
+    excerpt: fact.type === assetType && kind === 'question' && typeof source.content === 'string'
+      ? source.content.slice(0, 240).toWellFormed() : excerptOf(fact, source.content),
     occurredAt: time, tags, sourceRef: source.sourceRef, ...(kind === 'question' ? { exposure: 'unknown' as const } : {}),
   };
 }
@@ -147,7 +157,9 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
   tx: ActivityEvidenceReadScope,
   criteria: SearchQuery,
   options: { readonly purpose: string; readonly recipient: string; readonly syntheticIds: readonly string[]; readonly pageSize?: number },
-  resolve: (id: string) => Promise<{ readonly source: Source; readonly fact?: FactSnapshot; readonly opened: readonly Witness[] } | undefined>,
+  resolve: (id: string) => Promise<{
+    readonly source: Source; readonly fact?: FactSnapshot; readonly opened: readonly Witness[]
+  } | undefined>,
   related: Source | undefined,
   semantic: WorkspaceRecall | undefined,
 ) {
@@ -167,9 +179,11 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
   let nextCursor: string | undefined;
   let lastCursor: string | undefined;
   for (const { candidate, matched } of fuseWorkspaceCandidates(rows, semantic)) {
-    if (returned.has(candidate.id) || candidate.learner !== tx.learner || !isSourceFactId(candidate.id) || !workspaceShareableTypes.includes(candidate.type)) continue;
+    if (returned.has(candidate.id) || candidate.learner !== tx.learner ||
+        !isSourceFactId(candidate.id) || !searchableTypes.has(candidate.type)) continue;
     const opened = await resolve(candidate.id);
-    if (!opened?.source || !opened.fact || opened.fact.type !== candidate.type || opened.fact.ref.rev !== candidate.rev || opened.fact.accessEpoch !== candidate.accessEpoch ||
+    if (!opened?.source || !opened.fact || opened.fact.type !== candidate.type ||
+        opened.fact.ref.rev !== candidate.rev || opened.fact.accessEpoch !== candidate.accessEpoch ||
         (criteria.related && !related?.links?.includes(candidate.id) && !opened.source.links?.includes(criteria.related))) continue;
     const result = projectWorkspaceSearchResult<Source['sourceRef']>(opened.source, opened.fact, criteria);
     if (!result) continue;
@@ -190,7 +204,8 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
   }
   if (!afterCursor) throw new WorkspaceSearchError('查询或记录已变化，请去掉 cursor 重查。', 'cursor', 'basis_stale');
   return {
-    results, witnesses, ...(nextCursor ? { cursor: nextCursor } : {}), candidateWindow: candidateLimit, unappliedFilters: unappliedWorkspaceFilters(criteria),
+    results, witnesses, ...(nextCursor ? { cursor: nextCursor } : {}),
+    candidateWindow: candidateLimit, unappliedFilters: unappliedWorkspaceFilters(criteria),
     ...(semantic ? { recall: semantic.recall } : {}),
     ...(trigramUnavailable ? { retrievalWarnings: ['pg_trgm_unavailable'] } : {}),
   };

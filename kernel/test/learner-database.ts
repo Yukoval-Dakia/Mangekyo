@@ -3,6 +3,7 @@ import pg from 'pg';
 import { createPgliteDb } from '../src/db/pglite.ts';
 import { createPgDb } from '../src/db/pg.ts';
 import type { Db } from '../src/db/types.ts';
+import { ensureLearningRetrieval } from '../src/retrieval-learning.ts';
 import { applyKernelSchema } from '../src/schema.ts';
 
 export const testDatabaseUrl = process.env.MANGEKYO_TEST_DATABASE_URL;
@@ -42,6 +43,7 @@ async function acquirePooledSchema(pool: pg.Pool, connectionString: string): Pro
   try {
     await lockClient.query("SELECT pg_advisory_lock(hashtext('mangekyo_test_schema_init'))");
     await applyKernelSchema(db);
+    await ensureLearningRetrieval(db);
   } finally {
     await lockClient.query("SELECT pg_advisory_unlock(hashtext('mangekyo_test_schema_init'))").catch(() => {});
     lockClient.release();
@@ -54,9 +56,12 @@ async function acquirePooledSchema(pool: pg.Pool, connectionString: string): Pro
     .map(r => r.tablename)
     .filter(t => !KEEP_SEEDED_TABLES.has(t))
     .map(t => `${schema}."${t.replace(/"/g, '""')}"`);
-  const resetSql = tables.length
-    ? `TRUNCATE TABLE ${tables.join(', ')} RESTART IDENTITY CASCADE; DROP TRIGGER IF EXISTS studio_confirmed_teaching ON ${schema}.fact_revs; DROP TRIGGER IF EXISTS stop_effect_publication ON ${schema}.effects; DROP TABLE IF EXISTS ${schema}.handoff;`
-    : `DROP TRIGGER IF EXISTS studio_confirmed_teaching ON ${schema}.fact_revs; DROP TRIGGER IF EXISTS stop_effect_publication ON ${schema}.effects; DROP TABLE IF EXISTS ${schema}.handoff;`;
+  const resetSql = [
+    tables.length ? `TRUNCATE TABLE ${tables.join(', ')} RESTART IDENTITY CASCADE;` : '',
+    `DROP TRIGGER IF EXISTS studio_confirmed_teaching ON ${schema}.fact_revs;`,
+    `DROP TRIGGER IF EXISTS stop_effect_publication ON ${schema}.effects;`,
+    `DROP TABLE IF EXISTS ${schema}.handoff;`,
+  ].join(' ');
   return { schema, resetSql };
 }
 
@@ -94,6 +99,7 @@ export async function withLearnerDatabase(learner: string, run: (db: Db) => Prom
     if (postgres) await db.query('CREATE SCHEMA ' + schema);
     try {
       await initialize(db);
+      if (initialize === applyKernelSchema) await ensureLearningRetrieval(db);
       await db.query('INSERT INTO learners (id) VALUES ($1)', [learner]);
       await run(db);
     } finally {
