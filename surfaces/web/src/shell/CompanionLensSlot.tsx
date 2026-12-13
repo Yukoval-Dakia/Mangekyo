@@ -1,0 +1,252 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, sessionPath, type Session, type Settings, type StudyAttachment } from '../api';
+import { teachingPage, type CurrentObject } from '../current-record';
+import { Icon } from '../icons';
+import { isRecord, isUlid } from '../shared/safe-values';
+import { Banner, CalmEmptyCard, IconButton, SegmentedItem, SegmentedList, useLiveResource } from '../ui';
+import type { ChatLink, Resource } from '../workspace';
+import type { CompanionCitationPayload } from './AppShell';
+import { CompanionCorePane, type DrawerFocus } from './CompanionCorePane';
+import { PAPER_ROUTE, readPaperHintTarget, type PaperHintRef } from './companion-paper-hints';
+import { SmBtn } from './DeskLensParts';
+import {
+  clearPendingCompanionBacktrace, clearPendingScratchAsk, consumePendingCompanionBacktrace, consumePendingScratchAsk,
+  OPEN_DESK_LENS_EVENT, type BacktraceLensPayload, type OpenDeskLensDetail,
+  type ScratchAskPayload,
+} from './desk-lens-events';
+
+const RECORD_ROUTE = /^\/materials\/records\/([0-9A-HJKMNP-TV-Z]{26})/;
+const SAVED_ROUTE = /^\/materials\/saved\/([0-9A-HJKMNP-TV-Z]{26})/;
+type FocusableRecord = { id: string; rev: number; title: string; kind?: string; category?: string; teaching?: boolean };
+const isCompanionCase = (id: string) => id === 'companion' || id === 'riding';
+
+const isValidCurrentObject = (v: unknown): v is CurrentObject => isRecord(v) && Object.keys(v).length === 3
+  && (v.kind === 'attempt' || v.kind === 'page') && isUlid(v.id) && typeof v.rev === 'number' && Number.isSafeInteger(v.rev) && v.rev > 0;
+const focusFromRecord = (r: FocusableRecord): DrawerFocus => {
+  const kind = r.category === 'attempt' || r.kind === 'attempt' ? 'attempt' : teachingPage(r) ? 'page' : null;
+  return kind && Number.isSafeInteger(r.rev) && r.rev > 0 ? { label: r.title,
+    currentObject: { kind, id: r.id, rev: r.rev } } : { label: r.title };
+};
+
+export interface CompanionLensSlotProps {
+  open: boolean;
+  route: string;
+  pageLabel: string;
+  settings: Settings | undefined;
+  chats: Resource<ChatLink[]>;
+  onOpenCompanion: (href: string) => void;
+  onOpenSettings: () => void;
+  pendingCitation?: (CompanionCitationPayload & { seq: number }) | undefined;
+}
+
+function formatBacktraceCompanionQuote(incoming: BacktraceLensPayload): string {
+  if (incoming.curiosity) return `【好奇心旷野 · ${incoming.title}】\n${incoming.prompt}`;
+  if (incoming.motif) return `【${incoming.title}】\n${incoming.prompt}`;
+  const parts = [
+    incoming.mistakeSummary?.trim(),
+    incoming.prompt?.trim(),
+    incoming.anchorText?.trim() ? `锚点片段：${incoming.anchorText.trim()}` : '',
+    incoming.summary?.trim(),
+  ].filter(Boolean);
+  return `【${incoming.title.trim()}】${parts.length ? `\n${parts.join('\n')}` : ''}`.slice(0, 1200);
+}
+
+export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onOpenCompanion,
+  onOpenSettings, pendingCitation }: CompanionLensSlotProps) {
+  const [cite, setCite] = useState<{
+    curiosity?: boolean | undefined;
+    motif?: BacktraceLensPayload['motif'];
+    quote: string;
+    attachment?: StudyAttachment | undefined;
+    seq: number;
+    hintItem?: PaperHintRef | undefined;
+  }>({ quote: '', seq: 0 });
+  const [scratchAsk, setScratchAsk] = useState<ScratchAskPayload | null>(() => consumePendingScratchAsk());
+  const [contextTitle, setContextTitle] = useState(pageLabel);
+  const [activeSession, setActiveSession] = useState<Session | undefined>(undefined);
+  const [historyUi, setHistoryUi] = useState({ show: false, loading: false, error: '' });
+  const lastCitationSeq = useRef(0), recordedExposureIds = useRef(new Set<string>());
+  const [citationFocus, setCitationFocus] = useState<DrawerFocus | null>(null);
+  const [dismissedFocusKey, setDismissedFocusKey] = useState('');
+  const patchHistory = (p: Partial<typeof historyUi>) => setHistoryUi(prev => ({ ...prev, ...p }));
+  const patchCite = (p: Partial<typeof cite>) => setCite(prev => ({ ...prev, ...p }));
+  const acceptBacktrace = useCallback((incoming: BacktraceLensPayload) => {
+    setDismissedFocusKey('');
+    patchHistory({ show: false });
+    if (incoming.motif || incoming.curiosity || incoming.sourceAsk) {
+      setActiveSession(undefined);
+      setScratchAsk(null);
+    }
+    setCitationFocus({
+      label: incoming.conceptTitle?.trim() || incoming.title.trim(),
+      textbookAsk: incoming.textbookAsk, sourceAsk: incoming.sourceAsk,
+      ...(incoming.teachingAnchor && { teaching: { teachingAnchor: incoming.teachingAnchor, prompt: incoming.prompt } }),
+    });
+    setCite(previous => ({
+      curiosity: incoming.curiosity, attachment: undefined, motif: incoming.motif,
+      quote: incoming.sourceAsk ? '' : formatBacktraceCompanionQuote(incoming),
+      seq: incoming.sourceAsk || incoming.motif || incoming.curiosity || previous.curiosity ? previous.seq + 1 : previous.seq,
+      hintItem: incoming.itemId ? { paperId: incoming.paperId, itemId: incoming.itemId } : undefined,
+    }));
+  }, []);
+  const acceptScratchAsk = useCallback((incoming: ScratchAskPayload) => {
+    setDismissedFocusKey('');
+    patchHistory({ show: false });
+    setCitationFocus({ label: incoming.context.title, textbookAsk: incoming.context.textbookAsk });
+    setCite(previous => previous.curiosity ? { quote: '', seq: previous.seq + 1 }
+      : previous.motif ? { ...previous, quote: '', motif: undefined } : previous);
+    setScratchAsk(incoming);
+    if (incoming.context.paperId && incoming.context.questionId && !recordedExposureIds.current.has(incoming.id)) {
+      recordedExposureIds.current.add(incoming.id);
+      void api(`/papers/${encodeURIComponent(incoming.context.paperId)}/help-exposure`, { method: 'POST',
+        body: { itemId: incoming.context.questionId, level: 'hint_l1' } }).catch(() => {});
+    }
+  }, []);
+  useEffect(() => {
+    if (scratchAsk) acceptScratchAsk(scratchAsk);
+    const pendingBacktrace = consumePendingCompanionBacktrace();
+    if (pendingBacktrace) acceptBacktrace(pendingBacktrace);
+  }, []);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOpenLens = (event: Event) => {
+      const detail = (event as CustomEvent<OpenDeskLensDetail>).detail;
+      if (detail?.slot !== 'companion') return;
+      if (detail.scratchAsk) {
+        clearPendingScratchAsk();
+        acceptScratchAsk(detail.scratchAsk);
+      } else if (detail.backtrace) {
+        clearPendingCompanionBacktrace();
+        acceptBacktrace(detail.backtrace);
+      }
+    };
+    window.addEventListener(OPEN_DESK_LENS_EVENT, onOpenLens);
+    return () => window.removeEventListener(OPEN_DESK_LENS_EVENT, onOpenLens);
+  }, [acceptScratchAsk, acceptBacktrace]);
+  useEffect(() => { if (open) setContextTitle(document.querySelector<HTMLHeadingElement>(
+    '#main-content h1, #main-content h2')?.textContent?.trim() || pageLabel); }, [open, route, pageLabel]);
+  useEffect(() => {
+    if (!pendingCitation || pendingCitation.seq === lastCitationSeq.current) return;
+    lastCitationSeq.current = pendingCitation.seq;
+    setDismissedFocusKey('');
+    patchHistory({ show: false });
+    if (pendingCitation.attachment) {
+      setActiveSession(undefined);
+      setCitationFocus({ label: pendingCitation.title });
+      return setCite({ quote: '', attachment: pendingCitation.attachment, seq: pendingCitation.seq, hintItem: undefined });
+    }
+    const topic = pendingCitation.topic?.trim(), excerpt = pendingCitation.text.trim() || pendingCitation.title.trim();
+    const obj = isValidCurrentObject(pendingCitation.currentObject) ? pendingCitation.currentObject : null;
+    const label = pendingCitation.focusLabel?.trim() || pendingCitation.title.trim();
+    setCitationFocus(obj || label ? { label: label || '这条学习记录', ...(obj ? { currentObject: obj } : {}) } : null);
+    patchCite({
+      attachment: undefined, motif: undefined, curiosity: undefined,
+      quote: `【引用学习项：${pendingCitation.title.trim()}】${topic ? `\n主题：${topic}` : ''}\n${excerpt.slice(0, 800)}`,
+      hintItem: pendingCitation.itemId ? { paperId: pendingCitation.paperId, itemId: pendingCitation.itemId } : undefined,
+    });
+  }, [pendingCitation]);
+  const routePath = route.split(/[?#]/)[0] ?? route, prevRoutePath = useRef(routePath);
+  useEffect(() => {
+    setDismissedFocusKey('');
+    if (prevRoutePath.current === routePath) return;
+    prevRoutePath.current = routePath;
+    setCitationFocus(prev => prev?.sourceAsk ? null : prev);
+    setScratchAsk(null);
+    clearPendingScratchAsk();
+    clearPendingCompanionBacktrace();
+    setCite(prev => prev.curiosity ? { seq: prev.seq + 1, quote: '' } : prev);
+  }, [route, routePath]);
+  const routeRecordId = RECORD_ROUTE.exec(route)?.[1];
+  const recordRes = useLiveResource<FocusableRecord>({ path: routeRecordId
+    ? `/workspace/access/records/${encodeURIComponent(routeRecordId)}` : null, enabled: open && Boolean(routeRecordId) });
+  const routeFocus = useMemo<DrawerFocus | null>(() => {
+    if (routeRecordId) return recordRes.data?.id === routeRecordId &&
+      Number.isSafeInteger(recordRes.data.rev) ? focusFromRecord(recordRes.data) : null;
+    const label = PAPER_ROUTE.test(route) ? '答题书桌' : SAVED_ROUTE.test(route) ? '这份已保存材料' : null;
+    return label ? { label } : null;
+  }, [routeRecordId, recordRes.data, route]);
+  const activeFocus = citationFocus ?? routeFocus;
+  const activeFocusKey = activeFocus?.currentObject
+    ? `obj:${activeFocus.currentObject.kind}:${activeFocus.currentObject.id}:${activeFocus.currentObject.rev}`
+    : activeFocus ? `label:${routeRecordId ?? route}:${activeFocus.label}` : '';
+  const shownFocus = activeFocus && activeFocusKey !== dismissedFocusKey ? activeFocus : null;
+  async function openHistory(chatId: string) {
+    patchHistory({ loading: true, error: '' });
+    try {
+      const loaded = await api<Session>(sessionPath(chatId));
+      if (!isCompanionCase(loaded.caseId)) return onOpenCompanion(`/classroom?session=${encodeURIComponent(chatId)}`);
+      setCite({ seq: cite.seq, quote: cite.motif || cite.curiosity ? '' : cite.quote });
+      setCitationFocus(prev => prev?.sourceAsk ? null : prev);
+      setActiveSession(loaded);
+      setHistoryUi({ show: false, loading: false, error: '' });
+    } catch { patchHistory({ loading: false, error: '暂时无法读取这段历史对话。' }); }
+  }
+  const recentChats = useMemo(() => (chats.data ?? []).filter(i => isCompanionCase(i.caseId)).slice(0, 6), [chats.data]);
+  const focusLabelText = shownFocus ? shownFocus.label : contextTitle;
+  const fullHref = activeSession ? `/companion?session=${encodeURIComponent(activeSession.id)}` : '/companion';
+  const citePage = () => {
+    const sel = window.getSelection();
+    if (sel?.anchorNode?.parentElement?.closest('[data-ask-scope][data-source-id]')) return;
+    const current = readPaperHintTarget();
+    patchCite({
+      motif: undefined,
+      quote: `【引用当前页面：${pageLabel}】\n${(sel?.toString().trim() || contextTitle || pageLabel).slice(0, 800)}`,
+      hintItem: current ? { paperId: current.paperId, itemId: current.itemId } : undefined,
+    });
+    patchHistory({ show: false });
+  };
+  return (
+    <div className="desk-lens-companion-wrap">
+      <div className="desk-lens-toolbar">
+        <div className="companion-focus-bar">
+          <span className={`drawer-focus-dot${shownFocus?.currentObject ? ' drawer-focus-dot--bound' : ''}`} aria-hidden="true" />
+          <span className="companion-focus-bar-label" title={focusLabelText}>{shownFocus
+            ? `聚焦：${focusLabelText}` : `当前：${focusLabelText}`}</span>
+          {shownFocus && <IconButton label="取消聚焦" size="sm"
+            onClick={() => setDismissedFocusKey(activeFocusKey)}><Icon name="close" /></IconButton>}
+        </div>
+        <div className="desk-lens-toolbar-actions">
+          {!SAVED_ROUTE.test(route) && !RECORD_ROUTE.test(route) && !cite.attachment && !cite.curiosity && (
+            <SmBtn v="tonal" onClick={citePage}>引用</SmBtn>
+          )}
+          {recentChats.length > 0 &&
+            <SmBtn onClick={() => patchHistory({ show: !historyUi.show })}>{historyUi.show ? '返回对话' : '历史'}</SmBtn>}
+          {activeSession && !historyUi.show && <SmBtn onClick={() => {
+            if (cite.motif || cite.curiosity) {
+              setCite({ seq: cite.seq + 1, quote: '' });
+              setCitationFocus(null);
+            }
+            setActiveSession(undefined);
+          }}>新对话</SmBtn>}
+          <SmBtn onClick={() => onOpenCompanion(fullHref)}>完整页</SmBtn>
+        </div>
+      </div>
+      {historyUi.show ? (
+        <div className="companion-sheet-scroll">
+          {historyUi.loading && <p className="drawer-hint" role="status">正在读取历史对话…</p>}
+          {historyUi.error && <Banner tone="danger">{historyUi.error}</Banner>}
+          {chats.error && <Banner tone="amber">暂时无法读取最近对话。</Banner>}
+          {recentChats.length > 0 ? <SegmentedList ariaLabel="最近对话">{recentChats.map(item => (
+            <SegmentedItem key={item.id}><button type="button" className="companion-history-btn"
+              onClick={() => void openHistory(item.id)}><span>{item.title}</span><Icon name="chevron" /></button></SegmentedItem>
+          ))}</SegmentedList> : !chats.error ? <CalmEmptyCard compact title="还没有历史对话" description="开始提问后，最近的对话会保存在这里。" /> : null}
+        </div>
+      ) : (
+        <CompanionCorePane key={activeSession?.id ?? `new:${cite.seq}`}
+          mode="lens" active={open} initial={activeSession} settings={settings}
+          curiosity={cite.curiosity} motif={cite.motif} quote={cite.quote} quoteHintItem={cite.hintItem} attachment={cite.attachment}
+          onClearQuote={sent => {
+            if (!sent && citationFocus?.textbookAsk) setCitationFocus(null);
+            if (cite.curiosity) setCite({ quote: '', seq: cite.seq + 1 });
+            else patchCite({ quote: '', attachment: undefined, hintItem: undefined, motif: sent ? cite.motif : undefined });
+          }}
+          scratchAsk={scratchAsk} onClearScratch={() => {
+            setScratchAsk(null);
+            clearPendingScratchAsk();
+          }}
+          onSessionReady={setActiveSession} onOpenSettings={onOpenSettings} onReloadChats={chats.reload}
+            onNavigate={onOpenCompanion} activeFocus={shownFocus ?? undefined} />
+      )}
+    </div>
+  );
+}

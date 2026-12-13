@@ -1,20 +1,19 @@
+import { DIALOGUE_PACING, isDialogueWritingActive, type DialogueWritingSignals } from '@mangekyo/contracts';
 import { useEffect, useState } from 'react';
 import { PEN_SCRATCH_STATE_EVENT } from './desk-lens-events';
 
-export type PacingWire = { readonly draftRevisionCount: number; readonly thinkingPauseMs: number; readonly isScratching: boolean };
+export type PacingWire = DialogueWritingSignals;
+const { pauseStartMs, pauseEndMs, maxDraftRevisions } = DIALOGUE_PACING;
 export const LEAVE_SPACE_HINT = '等你写完，随时叫我';
-const pauseStart = 2500;
-const pauseEnd = 90_000;
 
 export function deriveLocalPacing(signals: PacingWire) {
-  const pausing = signals.thinkingPauseMs >= pauseStart && signals.thinkingPauseMs < pauseEnd;
-  return signals.isScratching || signals.draftRevisionCount >= 3 || pausing ? 'leave_space' : 'active';
+  return isDialogueWritingActive(signals) ? 'leave_space' : 'active';
 }
 
 export function pacingWire(signals: PacingWire): PacingWire {
   const clamp = (value: number, max: number) => Math.max(0, Math.min(max, Math.trunc(value) || 0));
   return {
-    draftRevisionCount: clamp(signals.draftRevisionCount, 10_000),
+    draftRevisionCount: clamp(signals.draftRevisionCount, maxDraftRevisions),
     thinkingPauseMs: clamp(signals.thinkingPauseMs, 3_600_000),
     isScratching: signals.isScratching === true,
   };
@@ -37,15 +36,18 @@ export function useLeaveSpaceGate(scope: string, hasDraft: boolean) {
   useEffect(() => {
     setPause(0);
     if (!edit.at || !hasDraft) return;
-    const start = setTimeout(() => setPause(pauseStart), pauseStart);
-    const end = setTimeout(() => setPause(pauseEnd), pauseEnd);
-    return () => { clearTimeout(start); clearTimeout(end); };
+    const start = setTimeout(() => setPause(pauseStartMs), pauseStartMs);
+    const end = setTimeout(() => setPause(pauseEndMs), pauseEndMs);
+    return () => {
+      clearTimeout(start);
+      clearTimeout(end);
+    };
   }, [edit, hasDraft]);
   function recordEdit(deleting: boolean) {
     const at = Date.now();
     setEdit(prev => ({
       at, deleting, revisions: prev.revisions + Number(deleting && !prev.deleting),
-      burst: at - prev.at < pauseStart ? prev.burst + 1 : 1,
+      burst: at - prev.at < pauseStartMs ? prev.burst + 1 : 1,
     }));
   }
   function metadata() {
@@ -58,7 +60,9 @@ export function useLeaveSpaceGate(scope: string, hasDraft: boolean) {
     setEdit(emptyEdit);
   }
   const muted = deriveLocalPacing({
-    isScratching, draftRevisionCount: hasDraft && pause < pauseEnd ? edit.burst : 0, thinkingPauseMs: hasDraft ? pause : 0,
+    isScratching,
+    draftRevisionCount: hasDraft && pause < pauseEndMs ? edit.burst : 0,
+    thinkingPauseMs: hasDraft ? pause : 0,
   }) === 'leave_space';
   return { muted, metadata, recordEdit, reset };
 }

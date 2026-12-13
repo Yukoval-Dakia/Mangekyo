@@ -1,5 +1,14 @@
+import { DIALOGUE_PACING } from '@mangekyo/contracts';
 import { expect, it } from 'vitest';
 import { revisionBurst, parseEphemeralScratchDraft, resolveTurnPacing, sameProblemStuckRounds } from '../../core/dialogue-pacing.ts';
+
+it('宿主按契约接收删改计数，低于起点或超过传输上限时忽略', () => {
+  const burst = (draftRevisionCount: number) => revisionBurst({ draftRevisionCount }, ['q']);
+  expect(burst(DIALOGUE_PACING.revisionBurst - 1)).toBeUndefined();
+  expect(burst(DIALOGUE_PACING.revisionBurst)).toBeDefined();
+  expect(burst(DIALOGUE_PACING.maxDraftRevisions)).toBeDefined();
+  expect(burst(DIALOGUE_PACING.maxDraftRevisions + 1)).toBeUndefined();
+});
 
 it('只承认同题相邻两轮删改，换题、无删改和超时均中断', () => {
   const meta = { draftRevisionCount: 3, isScratching: true, thinkingPauseMs: 3000 };

@@ -245,6 +245,9 @@ importers:
 
   modules/learner:
     dependencies:
+      '@mangekyo/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@mangekyo/kernel':
         specifier: workspace:*
         version: link:../../kernel

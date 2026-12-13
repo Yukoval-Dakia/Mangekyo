@@ -1,9 +1,32 @@
 // @vitest-environment happy-dom
+import * as contracts from '@mangekyo/contracts';
+import { deriveDialoguePacingMode } from '../../../../modules/learner/views/dialogue-pacing.ts';
 import { act, createElement } from 'react';
 import { mountComponent } from '../__tests__/dom-harness';
 import { notifyPenScratchState } from './desk-lens-events';
 import { expect, it, vi } from 'vitest';
 import { deriveLocalPacing, LEAVE_SPACE_HINT, pacingWire, useLeaveSpaceGate } from './dialogue-pacing';
+
+it('Web 与 learner 都通过契约的同一书写判定决定留白', () => {
+  const calm = { safetyFallbackReason: null, overriddenByLearner: false };
+  const shared = vi.spyOn(contracts, 'isDialogueWritingActive');
+  try {
+    for (const [thinkingPauseMs, draftRevisionCount, muted] of [
+      [2_499, 0, false], [2_500, 0, true], [89_999, 0, true], [90_000, 0, false],
+      [0, 2, false], [0, 3, true], [0, 4, true],
+    ] as const) {
+      const signals = { thinkingPauseMs, draftRevisionCount, isScratching: false };
+      shared.mockClear();
+      expect(deriveLocalPacing(signals)).toBe(muted ? 'leave_space' : 'active');
+      expect(shared).toHaveBeenCalledWith(signals);
+      shared.mockClear();
+      expect(deriveDialoguePacingMode(calm, signals).muteThisTurn).toBe(muted);
+      expect(shared).toHaveBeenCalledWith(signals);
+    }
+  } finally {
+    shared.mockRestore();
+  }
+});
 
 it('leave_space gates productive silence: pen scratching, draft bursts, or short thinking pauses', () => {
   expect(deriveLocalPacing({ isScratching: true, draftRevisionCount: 0, thinkingPauseMs: 0 })).toBe('leave_space');
@@ -40,6 +63,7 @@ it('pacingWire only carries the three scalar fields and clamps them; no draft te
 });
 
 it('只在书写与短暂停顿时本地留白，不把正常输入当成连续删改', async () => {
+  const { pauseStartMs, pauseEndMs, revisionBurst } = contracts.DIALOGUE_PACING;
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   let gate!: ReturnType<typeof useLeaveSpaceGate>;
   function Probe() {
@@ -54,11 +78,21 @@ it('只在书写与短暂停顿时本地留白，不把正常输入当成连续�
     await act(async () => { notifyPenScratchState(true, false); });
     expect(gate.muted).toBe(false);
     await act(async () => { gate.recordEdit(false); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
-    expect(gate.muted).toBe(true);
-    await act(async () => { await vi.advanceTimersByTimeAsync(87_500); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(pauseStartMs - 1); });
     expect(gate.muted).toBe(false);
-    await act(async () => { for (let i = 0; i < 10; i++) gate.recordEdit(false); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(gate.muted).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(pauseEndMs - pauseStartMs - 1);
+    });
+    expect(gate.muted).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(gate.muted).toBe(false);
+    await act(async () => {
+      for (let i = 1; i < revisionBurst; i++) gate.recordEdit(false);
+    });
+    expect(gate.muted).toBe(false);
+    await act(async () => { gate.recordEdit(false); });
     expect(gate.muted).toBe(true);
     expect(gate.metadata()?.draftRevisionCount).toBe(0);
     await act(async () => { for (const deleting of [true, true, false, true]) gate.recordEdit(deleting); });

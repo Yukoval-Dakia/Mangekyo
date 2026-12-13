@@ -1,3 +1,4 @@
+import { DIALOGUE_PACING, isDialogueWritingActive, type DialogueWritingSignals } from '@mangekyo/contracts';
 import type { AutonomyFadingDecision } from './autonomy-fading.ts';
 
 const FRUSTRATION_PHRASES = ['算了', '好烦', '看不懂', '不想猜了', '脑子转不动了'] as const;
@@ -16,14 +17,8 @@ const PACING_DIRECTIVES = {
 const PACING_LABELS = {
   leave_space: '留白', stop_grilling_anchor: '停追问给锚点', gentle_probe: '微问', free_coexplore: '自由共探',
 } as const;
-const SCRATCH_DRAFT_REVISION_BURST = 3;
-const THINKING_PAUSE_MS = 2_500;
-const THINKING_PAUSE_MAX_MS = 90_000;
 
-export type DialogueMicroSignals = Readonly<{
-  readonly isScratching?: boolean;
-  readonly draftRevisionCount?: number;
-  readonly thinkingPauseMs?: number;
+export type DialogueMicroSignals = Partial<DialogueWritingSignals> & Readonly<{
   readonly sameProblemStuckRounds?: number;
   readonly frustrationCue?: string;
 }>;
@@ -40,11 +35,6 @@ const hasFrustrationCue = (text: string): boolean => {
   return clean.length <= 40 && FRUSTRATION_PHRASES.some(phrase => clean.includes(phrase));
 };
 
-const writingActive = (signals: DialogueMicroSignals): boolean =>
-  signals.isScratching === true || (signals.draftRevisionCount ?? 0) >= SCRATCH_DRAFT_REVISION_BURST ||
-  (signals.thinkingPauseMs !== undefined && signals.thinkingPauseMs >= THINKING_PAUSE_MS &&
-    signals.thinkingPauseMs < THINKING_PAUSE_MAX_MS);
-
 export const dialoguePacingLabel = (mode: DialoguePacingMode): string => PACING_LABELS[mode];
 
 /** Pure four-state pacing. Only scalar signals are accepted, so draft text cannot enter the result. */
@@ -54,10 +44,10 @@ export function deriveDialoguePacingMode(
   isCuriosityBoundary = false,
 ): DialoguePacingDecision {
   const frustrated = typeof microSignals.frustrationCue === 'string' && hasFrustrationCue(microSignals.frustrationCue);
-  const stuck = (microSignals.sameProblemStuckRounds ?? 0) >= 2;
+  const stuck = (microSignals.sameProblemStuckRounds ?? 0) >= DIALOGUE_PACING.stuckRounds;
   const guarded = autonomyDecision.safetyFallbackReason !== null || autonomyDecision.overriddenByLearner;
   const mode: DialoguePacingMode = frustrated || stuck || guarded ? 'stop_grilling_anchor'
-    : isCuriosityBoundary ? 'free_coexplore' : writingActive(microSignals) ? 'leave_space' : 'gentle_probe';
+    : isCuriosityBoundary ? 'free_coexplore' : isDialogueWritingActive(microSignals) ? 'leave_space' : 'gentle_probe';
   return {
     mode,
     readonlySummary: PACING_SUMMARIES[mode],
