@@ -41,6 +41,7 @@
     "./views/rules": "./views/rules.ts",
     "./views/school-copilot": "./views/school-copilot.ts",
     "./views/school-pulse": "./views/school-pulse.ts",
+    "./views/silent-action-receipts": "./views/silent-action-receipts.ts",
     "./views/strategic-alignment": "./views/strategic-alignment.ts",
     "./views/stuck-reorientation": "./views/stuck-reorientation.ts",
     "./views/textbook-minefield": "./views/textbook-minefield.ts",

@@ -5,7 +5,7 @@ import { ReadState, useResource } from './workspace';
 
 type Sheet = { id: string; title: string; steps: string[]; source: { href: string } };
 type ResearchPreferences = { revision: number; enabled: boolean; jitPrep: boolean };
-const researchSettingsChanged = 'research-settings-changed';
+export const RESEARCH_SETTINGS_CHANGED_EVENT = 'research-settings-changed';
 
 export const CARE_PAUSE_CHANGED_EVENT = 'mangekyo:care-pause-changed';
 export const CarePauseHiddenContext = createContext(false);
@@ -49,11 +49,11 @@ export function ResearchSettings({ hideCarePause }: { hideCarePause?: boolean })
     setBusy(true);
     setMessage('');
     try {
-      resource.replace(await api<ResearchPreferences>('/research/settings', {
+      const saved = await api<ResearchPreferences>('/research/settings', {
         method: 'PUT', body: { revision: preferences.revision, enabled: preferences.enabled, ...update, requestId: requestId() },
-      }),
-      );
-      window.dispatchEvent(new Event(researchSettingsChanged));
+      });
+      resource.replace(saved);
+      window.dispatchEvent(new CustomEvent(RESEARCH_SETTINGS_CHANGED_EVENT, { detail: saved.enabled }));
     } catch {
       setMessage('设置尚未保存，请核对当前状态后重试。');
       resource.reload();
@@ -63,9 +63,10 @@ export function ResearchSettings({ hideCarePause }: { hideCarePause?: boolean })
     setBusy(true);
     setMessage('');
     try {
-      await api(care.data?.pause.active ? '/care/pause/resume' : '/care/pause', { method: 'POST', body: { requestId: requestId() } });
+      const active = !care.data?.pause.active;
+      await api(active ? '/care/pause' : '/care/pause/resume', { method: 'POST', body: { requestId: requestId() } });
       care.reload();
-      window.dispatchEvent(new CustomEvent(CARE_PAUSE_CHANGED_EVENT));
+      window.dispatchEvent(new CustomEvent(CARE_PAUSE_CHANGED_EVENT, { detail: active }));
     } catch { setMessage('未能确认安心暂停状态，请重试。'); }
     finally { setBusy(false); }
   }
@@ -151,13 +152,13 @@ export function ReconciliationResearch({ recordKey }: { recordKey: string }) {
     refresh();
     document.addEventListener('visibilitychange', refresh);
     window.addEventListener('focus', refresh);
-    window.addEventListener(researchSettingsChanged, refresh);
+    window.addEventListener(RESEARCH_SETTINGS_CHANGED_EVENT, refresh);
     return () => {
       activeRead.current?.abort();
       activeRead.current = null;
       document.removeEventListener('visibilitychange', refresh);
       window.removeEventListener('focus', refresh);
-      window.removeEventListener(researchSettingsChanged, refresh);
+      window.removeEventListener(RESEARCH_SETTINGS_CHANGED_EVENT, refresh);
     };
   }, [refresh]);
 

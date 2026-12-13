@@ -47,6 +47,7 @@ import type { TextbookPulseHost } from '../knowledge/textbook.ts';
 import { readAiActivity } from './ai-activity.ts';
 import { finiteProbability, MS_PER_DAY } from './research-shared.ts';
 import { openOvernightDigest } from './overnight-digest.ts';
+import { openSilentActionReceipts } from './silent-action-receipts.ts';
 
 const paperTypes = new Set<string>([workbookPaperType, retentionPaperType, posttestIssuanceType]);
 
@@ -489,6 +490,7 @@ export function openTransparency(
 
     aiActivity: () => readScope((tx, check) => readAiActivity(tx, new Date().toISOString(), check)),
     overnightDigest: overnight.read,
+    silentActionReceipts: openSilentActionReceipts(db, learner, extras?.carePaused),
     undoOvernight: overnight.undo,
   };
 }

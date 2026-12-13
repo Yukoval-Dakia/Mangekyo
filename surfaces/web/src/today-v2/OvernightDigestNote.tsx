@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import { api, requestId } from '../api';
+import { RESEARCH_SETTINGS_CHANGED_EVENT } from '../research';
 import { handleInternalLinkClick, safeInternalHref } from '../shared/safe-navigation';
 import { Button, Disclosure, SurfaceCard, useLiveResource } from '../ui';
+
+import './overnight-digest.css';
 
 export type OvernightDigestItem = {
   readonly id: string;
@@ -100,7 +103,7 @@ export function OvernightDigestNote({ onNavigate }: { readonly onNavigate?: Navi
         body: { requestId: requestId(), revision: current.revision, enabled: isPaused },
       });
       replace({ ...digest, paused: !saved.enabled });
-      window.dispatchEvent(new Event('research-settings-changed'));
+      window.dispatchEvent(new CustomEvent(RESEARCH_SETTINGS_CHANGED_EVENT, { detail: saved.enabled }));
     } catch { setPauseFailed(true); } finally { setPauseBusy(false); }
   }
   return (
