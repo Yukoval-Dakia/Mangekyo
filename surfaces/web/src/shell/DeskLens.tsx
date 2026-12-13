@@ -9,6 +9,7 @@ import { ReadAloudPurposeContext } from '../classroom-voice';
 import '../companion.css';
 import { teachCompanionMarker, useConversation } from '../conversation';
 import { recordFromSession, recordLabel, teachingPage, type CurrentObject } from '../current-record';
+import { FeynmanClosureActions, FeynmanRibbon, lensFeynman, useFeynmanInvites } from '../feynman-ui';
 import { Icon, Mark } from '../icons';
 import { Message, ReadReply } from '../message';
 import { chatRoute, type Route } from '../model-route';
@@ -41,7 +42,10 @@ const SAVED_ROUTE = /^\/materials\/saved\/([0-9A-HJKMNP-TV-Z]{26})/;
 const AUTO_SPOILER_ROUTE = /^\/(?:papers\/[0-9A-HJKMNP-TV-Z]{26}|classroom\/(?:session|[0-9A-HJKMNP-TV-Z]{26}))(?:[/?#]|$)/;
 const LENS_TABS: readonly { id: DeskLensSlot; label: string }[] = [{ id: 'companion', label: '同伴' }, { id: 'reference', label: '参考材料' }, { id: 'backtrace', label: '双轨溯源' }];
 export const DEFAULT_SPOILER_LABEL = '防剧透隔离生效 · 仅启发不给答案';
-export type DrawerFocus = { label: string; currentObject?: CurrentObject };
+export type DrawerFocus = {
+  label: string; currentObject?: CurrentObject;
+  teaching?: Pick<BacktraceLensPayload, 'teachingAnchor' | 'prompt'>;
+};
 type FocusableRecord = { id: string; rev: number; title: string; kind?: string; category?: string; teaching?: boolean };
 type BridgeMap = Record<string, Readonly<Record<string, unknown>>>;
 type SmBtnProps = {
@@ -156,6 +160,7 @@ const scratchDraftWire = (s: ScratchAskPayload) => ({
 });
 const EmptySlot = ({ title, description }: { title: string; description: string }) => <div className="companion-sheet-scroll"><CalmEmptyCard compact title={title} description={description} /></div>;
 const CoreTurnItem = memo(function CoreTurnItem(p: {
+  closure?: ReactNode;
   variant: 'page' | 'drawer'; turn: Turn; sessionId?: string | undefined; materialId?: string | undefined;
   turnOnly?: boolean | undefined; mounts: readonly ArtifactSnapshotV1[]; applySnapshot: ApplySnapshot;
   reload: () => void; discuss?: ((q: string, a: string) => void) | undefined; onNavigate?: ((href: string) => void) | undefined;
@@ -166,8 +171,9 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
     <ReadAloudPurposeContext.Provider value={p.turnOnly || isTurnOnlySession({ turn: p.turn }) ? 'turn_only' : undefined}>
       <ReadReply.Provider value={p.variant === 'page'}>
         <ThreadTurn variant={p.variant} turn={p.turn} sessionId={p.sessionId} materialId={p.materialId} mounts={p.mounts}
-          applySnapshot={p.applySnapshot} reload={p.reload} discuss={p.discuss} onNavigate={p.onNavigate} footer={footer} />
-        {p.variant === 'page' && p.turn.answer?.startsWith(teachCompanionMarker) && !p.turn.carePause?.active && (
+          applySnapshot={p.applySnapshot} reload={p.reload} discuss={p.discuss} onNavigate={p.onNavigate}
+          footer={<>{p.closure}{footer}</>} />
+        {p.variant === 'page' && !p.closure && p.turn.answer?.startsWith(teachCompanionMarker) && !p.turn.carePause?.active && (
           <li className="turn"><a href="/today?duration=3min">去「今天」选独立练习</a>，找一道需要用到刚才方法的新题，独立作答。</li>
         )}
       </ReadReply.Provider>
@@ -412,6 +418,26 @@ export function CompanionCorePane({
     history.replaceState(null, '', '/companion');
   };
   const turns = session?.turns ?? [];
+  const latest = turns.at(-1);
+  const allowInvite = useFeynmanInvites(active && caseId === 'companion' && !turnScoped && !isCarePauseTurn(latest));
+  const live = isCarePauseTurn(latest) ? undefined : chat.liveFeynman ?? latest?.feynman;
+  useEffect(() => {
+    if (isPage || !active) return;
+    lensFeynman.dispatch(live);
+    return () => { lensFeynman.dispatch(undefined); };
+  }, [live, isPage, active]);
+  const canClose = allowInvite && !pending && !unavailable && !chat.retryOperation && !chat.outdatedDraft &&
+    !chat.accountConflict && !chat.refreshingConflict && !sendBlocked && !value.trim() && !quote && !pickedItems.length;
+  const teachingSource = activeFocus?.teaching;
+  const invitation = turns.findLast(t => t.feynman?.round === 1);
+  const closure = canClose && live?.defensePassed && (
+    <FeynmanClosureActions key={latest?.turnId} turns={turns} pageId={lastRecord?.kind === 'page' ? lastRecord.id : undefined}
+      anchor={teachingSource?.prompt && invitation?.answer?.includes(teachingSource.prompt) ? teachingSource.teachingAnchor : undefined}
+      onCheck={prompt => {
+        pinToBottom();
+        void chat.send(permitted, route, undefined, undefined, prompt);
+      }} />
+  );
   const pendingMounts = session?.status === 'pending' && session.currentTurnId ? (mountsByTurnId.get(session.currentTurnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS;
   const toolbarLocked = pending || fatalLock || Boolean(chat.retryOperation);
   const inputLocked = (pending && !canSteer) || fatalLock || Boolean(chat.retryOperation) || (!isPage && !route);
@@ -466,9 +492,11 @@ export function CompanionCorePane({
     ) : route ? <CalmEmptyCard compact title="随时问同伴" description="直接写下卡住的一步，或点上方「引用」带上当前页面内容。" /> : null)}
     {Boolean(turns.length || pending || interruptedReply) && (
       <TurnArtifactInteractionContext.Provider value={turnArtifactCallbacks}>
+        <FeynmanRibbon feynman={live} />
         <ol className={isPage ? 'turns chat-thread' : 'drawer-thread'} data-purpose-mode={isTurnOnly ? 'turn_only' : undefined}>
           {turns.map((turn, i) => (
-            <CoreTurnItem key={turn.turnId ?? i} variant={variant} turn={turn} sessionId={session?.id} materialId={shared?.id} turnOnly={isTurnOnly}
+            <CoreTurnItem closure={i === turns.length - 1 ? closure : undefined}
+              key={turn.turnId ?? i} variant={variant} turn={turn} sessionId={session?.id} materialId={shared?.id} turnOnly={isTurnOnly}
               mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS} applySnapshot={chat.applySnapshot} reload={chat.reload} onNavigate={onNavigate}
               discuss={isPage && !pending && !fatalLock ? (q, a) => { chat.editDraft(`题目：${q}\n我的回答：${a}\n请根据我的回答指出下一步。`); textarea.current?.focus(); } : undefined} />
           ))}
@@ -568,9 +596,14 @@ export function CompanionCorePane({
           <StudyObjectPickerTrigger selected={pickedItems} onChange={setPickedItems} disabled={toolbarLocked || !route}
             title="选要带给同伴的学习项" label={pickerLabel} />
         )}
-        {caseId === 'companion' && !prepare && !turnScoped && !attachment && (
-          <SmBtn type="button" v={teaching ? 'filled' : 'tonal'} disabled={toolbarLocked || !route} aria-pressed={teaching}
-            onClick={() => { edit(teaching ? value : teachCompanionMarker + value.slice(0, 4000 - teachCompanionMarker.length)); textarea.current?.focus(); }}>{teaching ? '退出「我来教同伴」' : '我来教同伴'}</SmBtn>
+        {(allowInvite || teaching || live?.active) && !prepare && !turnScoped && !attachment && (
+          <SmBtn type="button" v={teaching || live?.active ? 'filled' : 'tonal'} disabled={toolbarLocked || !route}
+            aria-pressed={teaching || Boolean(live?.active)}
+            onClick={() => {
+              if (live?.active) edit('结束我来教同伴' + (value ? '\n' + value.slice(0, 3990) : ''));
+              else edit(teaching ? value : teachCompanionMarker + value.slice(0, 4000 - teachCompanionMarker.length));
+              textarea.current?.focus();
+            }}>{teaching || live?.active ? '退出「我来教同伴」' : '我来教同伴'}</SmBtn>
         )}
       </div>
       {pickedItems.length > 0 && !turnScoped && (
@@ -615,7 +648,10 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
   const acceptBacktrace = useCallback((incoming: BacktraceLensPayload) => {
     setDismissedFocusKey('');
     patchHistory({ show: false });
-    setCitationFocus({ label: incoming.conceptTitle?.trim() || incoming.title.trim() });
+    setCitationFocus({
+      label: incoming.conceptTitle?.trim() || incoming.title.trim(),
+      ...(incoming.teachingAnchor && { teaching: { teachingAnchor: incoming.teachingAnchor, prompt: incoming.prompt } }),
+    });
     patchCite({ attachment: undefined, quote: formatBacktraceCompanionQuote(incoming) });
   }, []);
   const acceptScratchAsk = useCallback((incoming: ScratchAskPayload) => {
