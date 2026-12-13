@@ -80,6 +80,7 @@ export interface NormalizedBankQuestion {
 }
 
 export interface NormalizedMistakeItem {
+  readonly conceptId?: string;
   readonly attemptId?: string;
   readonly key: string;
   readonly paperId: string;

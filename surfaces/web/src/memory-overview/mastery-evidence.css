@@ -1,0 +1,15 @@
+@layer surfaces {
+  .mastery-evidence {
+    display: grid;
+    gap: 4px;
+    margin-block: 6px;
+    padding: 10px 12px;
+    border-radius: var(--shape-lg);
+    background: var(--surface-container-low);
+    color: var(--on-surface-variant);
+    font-size: var(--type-body-sm);
+    line-height: 1.5;
+  }
+  .mastery-evidence-actions { display: flex; align-items: start; flex-wrap: wrap; }
+  .mastery-evidence-actions .m3-btn { white-space: normal; text-align: start; height: auto; }
+}

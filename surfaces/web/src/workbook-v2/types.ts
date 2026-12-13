@@ -83,6 +83,7 @@ export type CodeSandboxConfig = {
 
 export type TopologyInput = { readonly slotId: string; readonly path: string; readonly kind: 'diagram' | 'circuit' };
 type QuestionBase = {
+  readonly conceptIds?: readonly string[];
   id: string;
   prompt: string;
   sharedMaterials?: readonly unknown[];

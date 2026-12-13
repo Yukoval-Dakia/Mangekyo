@@ -21,6 +21,7 @@ import { CodeSandboxCard, detectCodeQuestion } from './CodeSandboxCard.tsx';
 import { DerivationEcfPanel, type StepVerdictWire } from './DerivationEcfPanel.tsx';
 import { StuckReorientationRow } from './StuckReorientationRow.tsx';
 import type { StuckReorientation } from './types.ts';
+import { AnswerCorrection, submissionTarget } from '../memory-overview/InlineCorrection';
 import { buildDignityPivotPrompt, DignityPivotBar, SlipMisconceptionMicroProbe } from './DignityPivotBar.tsx';
 import { MasterCraftPanel } from './MasterCraftPanel.tsx';
 import { OwnWordsHint, OwnWordsTakeawayEditor, formatExpectedValue } from './OwnWordsTakeaway.tsx';
@@ -364,6 +365,7 @@ function StructuredSlotEditors({ question, schemaSlots, answer, disabled, onAnsw
 }
 
 export type FocusedQuestionCardProps = {
+  onCorrection?: () => void;
   frozenTextOnly?: boolean;
   stuckReorientation?: StuckReorientation | undefined;
   paperId: string; paperRev?: number | undefined; index: number; total: number;
@@ -542,6 +544,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
   const appeal = props.reviewActions?.appeal;
   const currentResolution = appeal?.status === 'resolved' && !appeal.stale ? appeal.resolution : undefined;
   const reviewStatus = currentResolution?.verdict ?? assessment?.verdict ?? feedback?.result;
+  const conceptId = question.conceptIds?.[0] ?? feedback?.dualBacktrace?.target?.conceptIds?.[0];
   const showMicroProbe = submitted && (reviewStatus === 'wrong' || reviewStatus === 'incorrect' || reviewStatus === 'partial');
   const verdict = verdictMeta(currentResolution) ?? (assessment?.critique ? { label: '已批注', tone: 'info' as const } : null) ??
     verdictMeta(assessment) ??
@@ -772,7 +775,8 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
             <DerivationEcfPanel stepVerdicts={props.stepVerdicts} busy={props.repairBusy === true} onRepairStep={props.onRepairStep} />
           )}
           {showMicroProbe && (
-            <SlipMisconceptionMicroProbe itemId={question.id} conceptId={feedback?.dualBacktrace?.target?.conceptIds?.[0]} title={qLabel}
+            <SlipMisconceptionMicroProbe itemId={question.id} conceptId={conceptId} title={qLabel}
+              onCorrection={props.onCorrection}
               prompt={excerptOf(question.prompt, 180)} paperId={paperId} attemptId={attemptId}
               verdict={reviewStatus === 'partial' ? 'partial' : 'incorrect'}
               timeValueState={props.timeValueState} tenSecondCheck={props.tenSecondCheck}
@@ -848,6 +852,10 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
           <Chip tone="sage">第 {index + 1} / {total} 题</Chip>
           {submitted && verdict && (
             <Chip tone={verdict.tone === 'ok' ? 'sage' : verdict.tone === 'warn' ? 'danger' : 'info'}>{verdict.label}</Chip>
+          )}
+          {submitted && reviewStatus === 'correct' && conceptId && attemptId && (
+            <AnswerCorrection guessed conceptId={conceptId} targetSubmissionId={submissionTarget(attemptId, question.id)}
+              onChange={props.onCorrection} />
           )}
         </span>
         {onCite && (

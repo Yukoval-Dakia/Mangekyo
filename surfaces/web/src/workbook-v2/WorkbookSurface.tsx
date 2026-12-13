@@ -786,7 +786,7 @@ function WorkbookSession({
   useEffect(() => { setGraduation(undefined); }, [deletionGeneration]);
 
   const currentMistake = Boolean(submittedAttempt && current && isMistake(currentReviewVerdict));
-  const currentConceptId = currentFeedback?.dualBacktrace?.target?.conceptIds?.[0];
+  const currentConceptId = current?.conceptIds?.[0] ?? currentFeedback?.dualBacktrace?.target?.conceptIds?.[0];
   useEffect(() => {
     if (!currentMistake) { setFaultPattern(null); return; }
     return runAbortable(
@@ -876,6 +876,7 @@ function WorkbookSession({
         repairBusy: busyAction !== null,
         onRepairStep: submittedAttempt.rev
           ? (index: number, text: string) => handleRepair(current.id, index, text) : undefined,
+        onCorrection: () => void refreshPaper().catch(() => setActionError('暂时无法刷新卷面，请稍后再试。')),
         reviewAttachments: submittedAttempt.questionAttachments?.[current.id], feedback: reviewFeedback,
         submittedAnswer: currentSubmittedAnswer, savedTakeaway: savedTakeaways[current.id],
         onSavedTakeawayChange: (id: string, next: SavedTakeawayState | null) => setSavedTakeaways(p => ({ ...p, [id]: next })),
