@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MKX_MAX_BYTES, simBindings, simPatch, validateMkxSource } from './index.ts';
+import { MKX_MAX_BYTES, MKX_SYM_KEY_RE, SIM_SHELL, simBindings, simPatch, validateMkxSource } from './index.ts';
 
 describe('MAN-258 Sim boundaries', () => {
   it('rejects ambient capabilities, DOM sinks and aliases while accepting plain physics', () => {
@@ -35,5 +35,6 @@ describe('MAN-258 Sim boundaries', () => {
     expect(simPatch(input, ['y'])).toEqual({ y: false });
     expect(simPatch(input, [])).toEqual({});
     expect(simPatch(['x'])).toEqual({});
+    expect(SIM_SHELL).toContain(String(MKX_SYM_KEY_RE));
   });
 });

@@ -41,8 +41,8 @@
     "runtimeTotal": 40248,
     "surfacesShared": 1317,
     "surfacesWeb": 53364,
-    "surfacesWebFileMax": 1650,
-    "singleFileMax": 15000,
+    "surfacesWebFileMax": 1100,
+    "singleFileMax": 1350,
     "modules": {
       "activity": 12540,
       "capture": 7319,

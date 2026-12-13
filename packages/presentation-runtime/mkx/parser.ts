@@ -31,6 +31,7 @@ export interface MkxDocument {
 }
 
 export const MKX_MAX_BYTES = 16 * 1024;
+export const MKX_SYM_KEY_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 export function exceedsMkxBudget(source: string): boolean {
   return source.length > MKX_MAX_BYTES || new TextEncoder().encode(source).length > MKX_MAX_BYTES;
 }
