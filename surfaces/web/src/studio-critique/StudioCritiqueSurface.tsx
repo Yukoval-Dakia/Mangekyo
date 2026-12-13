@@ -64,6 +64,7 @@ export function StudioCritiqueSurface() {
 
   const latestLoad = useRef(0);
   const latestProjects = useRef(0);
+  const writtenProjects = useRef(new Map<string, { epoch: number; project: StudioProjectView }>());
   const latestCuriosity = useRef(0);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
@@ -85,7 +86,7 @@ export function StudioCritiqueSurface() {
 
   const loadAll = useCallback(async (fullSupport: boolean) => {
     const load = ++latestLoad.current;
-    const projectsEpoch = ++latestProjects.current;
+    const projectsEpoch = latestProjects.current;
     const [pRes, aRes] = await Promise.all([
       safeApi<{ projects?: StudioProjectView[] }>('/studio-critique/projects', {}),
       safeApi<AutonomyView | null>(
@@ -94,15 +95,23 @@ export function StudioCritiqueSurface() {
       ),
     ]);
     if (load !== latestLoad.current) return;
-    const projects = Array.isArray(pRes.projects) ? pRes.projects : [];
-    const applyProjects = projectsEpoch === latestProjects.current;
+    const fetched = Array.isArray(pRes.projects) ? pRes.projects : [];
+    const merged = fetched.map(item => {
+      const newer = writtenProjects.current.get(item.id);
+      return newer && newer.epoch > projectsEpoch ? newer.project : item;
+    });
+    for (const [pid, entry] of writtenProjects.current) {
+      if (entry.epoch > projectsEpoch && !merged.some(item => item.id === pid)) {
+        merged.push(entry.project);
+      }
+    }
     setData(prev => ({
       ...prev,
-      projects: applyProjects ? projects : prev.projects,
+      projects: merged,
       autonomy: aRes ?? prev.autonomy,
     }));
-    if (applyProjects) {
-      const project = projects.find(p => p.id === activeIdRef.current) ?? projects[0];
+    if (projectsEpoch === latestProjects.current) {
+      const project = merged.find(p => p.id === activeIdRef.current) ?? merged[0];
       await loadCuriosity(project);
     }
   }, [loadCuriosity]);
@@ -123,7 +132,8 @@ export function StudioCritiqueSurface() {
       const result = await api<{ project?: StudioProjectView }>(path, { method: 'POST', body });
       const project = result?.project;
       if (project) {
-        latestProjects.current += 1;
+        const epoch = ++latestProjects.current;
+        writtenProjects.current.set(project.id, { epoch, project });
         if (body.op === 'create') {
           setActiveId(project.id);
           void loadCuriosity(project);

@@ -147,7 +147,9 @@ it('MAN-155 写入新作品后，晚到的旧列表快照不会覆盖已确认�
       selfCheckLens: [], soloFlight: { durationMinutes: 5, exitActionLabel: '结束' },
     }));
     await flushMicrotasks(8);
-    expect(view.container.querySelector('select')?.value).toBe(id);
+    const select = view.container.querySelector('select') as HTMLSelectElement;
+    expect(select.value).toBe(id);
+    expect([...select.options].map(option => option.value)).toEqual(['older', id]);
     await clickElement(button('独立演练')!);
     expect(view.container.textContent).toContain('自动');
   } finally {
