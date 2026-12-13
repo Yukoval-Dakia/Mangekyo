@@ -424,9 +424,7 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     const learningSpecs = buildLearningToolSpecs(cfg.learningTools, model, (callId, out) => {
       cfg.onResultMeta(callId, 'learning', Boolean(out.isError), '', out.preview, out.delivery);
     });
-    const skillSpecs = cfg.skillRegistry || cfg.learningTools.freezeDiscoveredTools
-      ? (cfg.skillRegistry ?? DEFAULT_TEACHING_SKILL_REGISTRY).createTools()
-      : [];
+    const skillSpecs = (cfg.skillRegistry ?? DEFAULT_TEACHING_SKILL_REGISTRY).createTools();
     return {
       specs: [...learningSpecs, ...skillSpecs, ...handoutSpec, ...builtinSpecs.filter(s => s.name === 'exa_search'), ...mcpSpecs],
       residentHints: residentTaskHints,
@@ -558,9 +556,9 @@ export function buildCompanionTurnMessages(
     hasCurrentObject, hasContextMaterial, override: deps.teachingCraft,
   });
   const cacheTopology = Boolean(
-    deps.learningTools?.freezeDiscoveredTools || deps.assembledContext || deps.currentLearningObject || deps.editHandoutBlocks,
+    unified || deps.assembledContext || deps.currentLearningObject || deps.editHandoutBlocks,
   );
-  const progressiveSkillTools = Boolean(deps.skillRegistry || deps.learningTools?.freezeDiscoveredTools);
+  const progressiveSkillTools = Boolean(deps.skillRegistry || unified);
   const sys = (content: string, cache?: 'static' | 'dynamic'): AgentTurnMessage => (
     { role: 'system', content, ...(cache ? { cache } : {}) }
   );

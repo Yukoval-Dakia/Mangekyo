@@ -288,7 +288,6 @@ it('backs all 13 teaching skills with real SKILL.md files and keeps static promp
 
   const mockLearningTools = {
     definitions: learningHostDefinitions(false, ['tutoring']),
-    freezeDiscoveredTools: true,
     execute: async () => ({ ok: true as const, data: {} }),
     writes: () => [],
     writeKeys: () => [],

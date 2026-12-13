@@ -149,11 +149,12 @@ export async function runCompanionAgent(
         if (delivery) deliveries.set(callId, delivery);
       },
     });
-    const progressive = options.editHandoutBlocks !== undefined
-      || (options.learningTools ? options.learningTools.freezeDiscoveredTools : specs.some(spec => spec.discoverable));
     const registry = new ToolRegistry({
       specs,
-      toolSurface: { kind: progressive ? 'progressive' : 'resident', archive: Boolean(options.tools || options.learningTools) },
+      toolSurface: {
+        kind: specs.some(spec => spec.discoverable) ? 'progressive' : 'resident',
+        archive: Boolean(options.tools || options.learningTools),
+      },
       ...(options.embedTexts ? { embedTexts: options.embedTexts } : {}),
       ...(residentHints ? { residentHints, maxEmptyFindTools: 2 } : {}),
     });

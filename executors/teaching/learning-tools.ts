@@ -47,7 +47,6 @@ export type PersistedCalcArtifact = Readonly<{
   previewSummary?: string;
 }>;
 export type LearningTools = {
-  readonly freezeDiscoveredTools?: boolean;
   definitions: Definitions<HostedRead | Exclude<HostedWrite, 'save_belief'>> & Partial<Definitions<OnDemandTool | 'mount_artifact'>>;
   execute(
     name: HostedTool,
