@@ -145,10 +145,10 @@ export function evaluateBankCriterion(item: Item, criterion: AssessmentCriterion
       if (result.state === 'escalate') return escalate();
       if (result.state === 'ungradable') return { ...key, ...result };
       const maximum = criterion.maximum!;
+      const earned = maximum * result.proportion;
       const matched = result.formalMatch;
-      const audit = matched === undefined ? undefined
-        : { matched, proportion: Number(matched), earned: matched ? maximum : 0, precisionMismatches: [] };
-      return score(maximum * result.proportion, audit);
+      if (matched === undefined || optionalRecord(criterion.parameters)?.formalExpected === undefined) return score(earned);
+      return score(earned, { matched, proportion: Number(matched), earned: matched ? maximum : 0, precisionMismatches: [] });
     }
     if (criterion.maximum === null || !method || method === 'code') throw new Error('确定性判题规则无效。');
     const proportion = method === 'selection' ? Number(matchesSelectionConstraint(criterion, complete))

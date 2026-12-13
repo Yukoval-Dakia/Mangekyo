@@ -54,7 +54,7 @@ it('MAN-276 从交卷到正式回执，公平给分、核验等价式、保留�
             criterionId: 'process', evaluator: { id: symbolic ? 'symbolic-equivalence' : 'workbook-text-rubric', version: '1' },
             maximum: index === 2 ? 3 : 1, missingEvidence: 'insufficient-evidence', inputs: [{ slotId: 'answer', path: '' }],
             parameters: symbolic
-              ? { expected: fixture.solution, variables: { x: { min: -4, max: 4 } } }
+              ? { expected: fixture.solution }
               : { rubric: fixture.rubric, routeId: 'review' },
           }],
         },
