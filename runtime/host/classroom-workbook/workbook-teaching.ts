@@ -41,11 +41,13 @@ export function openWorkbookTeaching<T>(
           input: { id, expectedRev, enabled },
         }), '读取权限未更新，请刷新后重试。');
       };
-      await change(submitted);
+      // 先更新卷面再更新作答，使未完成的正式批改按最新卷面代次与新作答修订重新登记。
       // 保留其他已明确授权的作答所依赖的卷面。
-      if (enabled || !(await listFactIds(tx, {
-        types: [workbookAttemptType], jsonField: ['paperId', paperId], purpose: 'teaching', limit: 1,
-      })).length) await change(paper);
+      const otherTeaching = !enabled && (await listFactIds(tx, {
+        types: [workbookAttemptType], jsonField: ['paperId', paperId], purpose: 'teaching',
+      })).some(otherId => otherId !== attemptId);
+      if (enabled || !otherTeaching) await change(paper);
+      await change(submitted);
     });
     return get(paperId);
   };

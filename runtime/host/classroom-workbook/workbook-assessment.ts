@@ -25,7 +25,7 @@ import { dispatchLockedEffect, RequestError, storageRead } from '../core/index.t
 import { manifestValid } from './shared.ts';
 import {
   assessmentExecutionFailed, assessmentInputsBlocked, authorizeBankBasis, formalAssessmentSlotKey, isAssessmentReadFailure,
-  type AssessmentScope,
+  readSavedWorkbookAssessment, type AssessmentScope,
 } from '../core/workbook-assessment-read.ts';
 
 export async function registerFormalAssessment(
@@ -123,7 +123,7 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
     const read = storageRead(tx);
     for (const { ref, kind, factType } of changes) {
       const publish = factType === workbookPaperType && kind === 'create';
-      const assess = factType === workbookAttemptType && (kind === 'create' || kind === 'correct');
+      const assess = factType === workbookAttemptType && (kind === 'create' || kind === 'correct' || kind === 'set_purpose');
       if (!publish && !assess) continue;
       const fact = await read.fact(ref.id, { mode: 'following' });
       if (publish) {
@@ -135,6 +135,10 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
       if (!release) continue;
       const policy = wb.workbookAssessmentPolicyFor(paper);
       const frozen = await read.fact(release.id, { mode: 'pinned', rev: release.rev });
+      if (kind === 'set_purpose') {
+        const currentPaper = await read.fact(release.id, { mode: 'following' });
+        if (await readSavedWorkbookAssessment(tx, release, fact, currentPaper)) continue;
+      }
       await registerFormalAssessment(tx, tick, policy, frozen, fact);
     }
   };

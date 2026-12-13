@@ -68,6 +68,7 @@ export async function readCompanionInventory(
     since: new Date(nowMs - recentWindow).toISOString(), through: new Date(nowMs).toISOString(),
     containsAny: verdicts.map(result => ({ feedback: [{ result }] })),
     resultSlot: { type: workbookRubricAssessmentType, factField: 'attemptId', verdictField: 'verdict', verdicts },
+    formalSlotType: workbookFormalAssessmentType,
   });
   const notice = unauthorizedAttemptCount
     ? { unauthorizedAttemptCount, notice: `另有${unauthorizedAttemptCount}份近期练习未开启同伴读取授权，开启后可跨科复盘` }
