@@ -13,7 +13,7 @@ import { ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-valu
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   allowedNextCritiqueLayers, applyStudioProjectAction, buildStudioSummaryMarkdown, computeDraftRevisionDiff,
-  noFullRewriteGuard, parseStudioProject, recordVoiceHabit,
+  critiqueOrderMessage, noFullRewriteGuard, parseStudioProject, recordVoiceHabit,
   type CritiqueLayer, type ReaderLens, type StudioAnchorAnnotation, type StudioProject, type VoiceHabitRecord,
 } from '@mangekyo/module-content/views/critique-project';
 import {
@@ -122,7 +122,7 @@ async function invokeStudioSkill(deps: StudioCritiqueRouteDeps, input: StudioCri
     output: buildFallbackSkillOutput(input), skillSource: 'fallback', degraded: true, degradedReason,
   });
   const route = await resolveAuthorizedProvider({ task: 'companion', loadProvider: deps.loadProvider }).catch(() => null);
-  if (!route) return fallback('未配置可用教学模型，已干净降级为本地结构检查。');
+  if (!route) return fallback('未配置可用的教学模型，这次先在本地检查文章结构。');
   try {
     const output = await runStudioCritiqueSkill(input, {
       provider: route.provider, ...(deps.transport ? { transport: deps.transport } : {}),
@@ -130,7 +130,7 @@ async function invokeStudioSkill(deps: StudioCritiqueRouteDeps, input: StudioCri
     return { output, skillSource: 'llm', degraded: false };
   } catch (error) {
     const detail = error instanceof Error ? `（${error.message}）` : '';
-    return fallback(`模型精评暂不可用${detail}，已降级为本地结构检查。`);
+    return fallback(`模型精评暂不可用${detail}，这次先在本地检查文章结构。`);
   }
 }
 
@@ -187,7 +187,7 @@ async function assistProject(
   }
   if (!draft) {
     if (op === 'lens') return {};
-    throw new RequestError(400, '尚无草稿版本，无法附加分层红笔批注。');
+    throw new RequestError(400, '请先保存草稿，再请求红笔批注。');
   }
   const spine = project.spine?.thesisOrGoal ? { spineSummary: project.spine.thesisOrGoal } : {};
   if (op === 'lens') {
@@ -199,7 +199,7 @@ async function assistProject(
   const allowed = project.allowedNextLayers;
   const layer = (typeof input.layer === 'string' ? input.layer : allowed[0] ?? 'macro') as CritiqueLayer;
   if (!allowed.includes(layer)) {
-    throw new RequestError(400, `分层红笔须遵循 Macro → Meso → Micro 顺序，当前可选：${allowed.join(' / ')}。`);
+    throw new RequestError(400, critiqueOrderMessage(allowed));
   }
   const { output, ...meta } = await invokeStudioSkill(deps, {
     ...base, action: 'layered_critique', draftBody: draft.body, critiqueLayer: layer, ...spine,

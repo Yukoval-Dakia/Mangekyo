@@ -40,7 +40,7 @@ function BasisList({
     const key = id ? `basis:${id}` : `basis-${index}`;
     if (seen.has(key)) return [];
     seen.add(key);
-    if (!id) return [{ key, badge: '依据', label: '一条学习依据记录', href: null }];
+    if (!id) return [{ key, badge: '记录', label: '一次学习活动', href: null }];
     const type = isRecord(raw) && typeof raw.type === 'string' ? raw.type
       : isRecord(raw) && typeof raw.kind === 'string' ? raw.kind : undefined;
     const label = (type && (BASIS_SPECIAL[type] ?? recordKindLabel(type.split('.').at(-1)))) || '学习记录';
@@ -50,7 +50,7 @@ function BasisList({
       href: isUlid(id) ? `/materials/records/${encodeURIComponent(id)}` : null,
     }];
   });
-  if (!evidence.length) return <p className="kg-muted">尚无依据记录。</p>;
+  if (!evidence.length) return <p className="kg-muted">还没有学习记录。</p>;
   return (
     <ul className="kg-row-list">
       {evidence.map(item => {
@@ -350,7 +350,7 @@ export function ConceptDetailPanel({
       <PastWorkContrastCard pairs={contrastPairs ?? []} {...(onSelectQuestion ? { onSelectQuestion } : {})} />
       <MonsterShellStripOverlay strip={shellStrip} {...(onNavigate ? { onNavigate } : {})} />
 
-      <Disclosure variant="card" lazy summary={`独立作答掌握度依据 · ${basisDescription(node.mastery.basisRefs)}`}>
+      <Disclosure variant="card" lazy summary={basisDescription(node.mastery.basisRefs)}>
         <BasisList basisRefs={node.mastery.basisRefs} flow={flow} onNavigate={onNavigate} />
       </Disclosure>
       {paperReview && (
@@ -359,7 +359,7 @@ export function ConceptDetailPanel({
         </Disclosure>
       )}
       {provGroups.length > 0 && (
-        <Disclosure variant="card" lazy summary="来源溯源与证据记录">
+        <Disclosure variant="card" lazy summary="相关来源">
           <div className="kg-stack">
             {provGroups.map((group, idx) => (
               <ul key={idx} className="kg-row-list">

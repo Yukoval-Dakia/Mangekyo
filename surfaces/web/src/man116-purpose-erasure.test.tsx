@@ -261,6 +261,7 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
       return json({ error: 'unhandled in test' }, 503);
     };
     const view = await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings }));
+    expect(view.container.textContent).toContain('草稿只保存在本地，发送后同伴会结合你授权的学习资料来回答。');
     await setInputValue(view.container.querySelector('textarea')!, '普通学习对话');
     await clickElement(view.container.querySelector('button[type="submit"]')!);
     await flushMicrotasks(12);

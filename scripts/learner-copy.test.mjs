@@ -10,20 +10,35 @@ const jargon = [
   '冻结评分标准', '上游原件或派生来源', '备用路由', '路由变更', '世代 #', '独立加密临时载荷', '视觉识别路由',
   '独立验算', '评估方式与客观边界', '量规', '记录缺口', '保持 unknown', '可核验硬核查',
 ];
-const forbidden = new RegExp(jargon.join('|'));
+const secondPass = [
+  '尚待核对', '尚未独立验证', '尚无足够独立证据', '独立作答掌握度依据', '暂无依据记录', '尚无依据记录', '来源溯源与证据记录',
+  '当前生效画像预览', '玻璃盒透视', '学习表面', '表面生效透视', '带入区块', '新鲜原件直读', '三泳道', '巩固未追平直读原件',
+  '红笔锚点', '分层红笔', '最高杠杆', '每轮红笔硬顶', '草稿仅自己可见', '点击发送会使用所选模型', '按普通对话处理',
+  '泊入', '核销', '静默清零', '高效甜点边缘', '已妥善收口',
+  '完整抽取', '抽取失败', '已抽取文字', '部分抽取', '自动抽取到文字', '自动抽取文字', '后台可用你保存的更正文字', '允许后台使用更正文字',
+];
+const roots = ['surfaces/web/src', 'runtime/host', 'modules', 'surfaces/shared', 'executors/teaching'];
 
 // 只解析命中候选词的文件。跳过注释、标识符和用于翻译历史报错的正则。
-it.each(['surfaces/web/src', 'runtime/host'])('MAN-275 %s 的提示、标签和报错用学习者能理解的说法', dir => {
+it.each(roots)('MAN-275 / MAN-281 %s 的提示、标签和报错用学习者能理解的说法', dir => {
   const hits = [];
+  const terms = dir === 'surfaces/web/src' || dir === 'runtime/host' ? [...jargon, ...secondPass] : secondPass;
+  const general = new RegExp(terms.join('|'));
+  // 记忆预览按字数展示。模型用量明细仍需要准确的计费单位。
+  const memory = new RegExp(general.source + '|\\btokens?\\b', 'i');
   const files = readdirSync(join(root, dir), { recursive: true, encoding: 'utf8' })
     .filter(path => /\.tsx?$/.test(path) && !/(^|\/)(?:__tests__|test|node_modules|dist)\/|\.(?:test|spec|d)\./.test(path));
   expect(files.length).toBeGreaterThan(0);
   for (const file of files) {
     const path = join(dir, file);
+    const forbidden = path.includes('/memory-overview/') ? memory : general;
     const source = readFileSync(join(root, path), 'utf8');
     if (!forbidden.test(source)) continue;
     const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
     function inspect(node) {
+      // 历史工具检索词只用于匹配输入，不会作为提示显示。
+      if (path === 'executors/teaching/learning-tools.ts' && ts.isVariableDeclaration(node) &&
+        node.name.getText(tree) === 'residentTaskHints') return;
       if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node) || ts.isJsxText(node)) {
         const term = forbidden.exec(node.text)?.[0];
         if (term) hits.push(`${path}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1} ${term}`);

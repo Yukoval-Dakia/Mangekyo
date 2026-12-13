@@ -15,7 +15,7 @@ export const MASTERY_META: Readonly<
   steady: { label: '已稳', tone: 'steady', chipTone: 'sage' },
   due: { label: '待固', tone: 'due', chipTone: 'amber' },
   weak: { label: '未稳', tone: 'weak', chipTone: 'danger' },
-  unknown: { label: '尚待核对', tone: 'unknown', chipTone: 'neutral' },
+  unknown: { label: '还没测过', tone: 'unknown', chipTone: 'neutral' },
 };
 
 export const BANK_STATUS_LABELS: Readonly<Record<BankQuestionStatus, string>> = {

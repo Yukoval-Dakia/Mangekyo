@@ -104,7 +104,7 @@ it(
           topic: '导数单调性大卷',
           date: day,
           minutes: 30,
-          writeOffSummary: expect.stringContaining('已核销今日校内作业「导数单调性大卷」（30 分钟）'),
+          writeOffSummary: expect.stringContaining('已记录今日校内作业「导数单调性大卷」（30 分钟）'),
           unstuckTrigger: {
             spoilerProtected: true,
             sentence: expect.stringContaining('先核对定义域端点'),

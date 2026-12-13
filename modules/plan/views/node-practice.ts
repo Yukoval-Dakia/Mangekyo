@@ -125,7 +125,7 @@ function buildReason(selected: readonly NormalizedCandidate[], foldedCount: numb
   if (redPen > 0) parts.push(`优先纳入 ${redPen} 道红笔错题`);
   if (wrong > 0) parts.push(`${redPen > 0 ? '' : '优先纳入 '}${wrong} 道未独立做对题`);
   if (hinted > 0) parts.push(`${hinted} 道曾受助做对题需独立复核`);
-  if (unverified > 0) parts.push(`${unverified} 道尚待核对题补足辨别证据`);
+  if (unverified > 0) parts.push(`${unverified} 道题帮你看看掌握得怎么样`);
   if (stale > 0) parts.push(`${stale} 道距今较久题间隔复测`);
   if (hasPrereq) parts.push('并衔接直接先修薄弱点');
   if (foldedCount > 0) parts.push(`已按母题原型折叠跳过 ${foldedCount} 道同型变式`);

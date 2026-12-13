@@ -363,8 +363,18 @@ describe('inline-citations & aiActivity helpers', () => {
       canRetryVision: false,
     };
     const intakeHtml = renderToStaticMarkup(createElement(MaterialOriginal, { id: ULID_A, receipt: sealedReceipt }));
+    expect(intakeHtml).toContain('aria-label="原件与识别文字"');
     expect(intakeHtml).toContain('我准备好了，解封复盘');
-    expect(intakeHtml).not.toContain('没有自动抽取到文字');
+    expect(intakeHtml).not.toContain('没有自动识别出文字');
+    for (const backgroundResearch of ['private', 'allowed'] as const) {
+      const receipt: IntakeMetadata = {
+        ...sealedReceipt, title: '复习笔记', backgroundResearch, extraction: { ...sealedReceipt.extraction, status: 'ok' },
+      };
+      const html = renderToStaticMarkup(createElement(MaterialOriginal, { id: ULID_A, receipt }));
+      expect(html).toContain('已识别文字');
+      expect(html).toContain('教研团会按你修改后的文字继续帮你整理。');
+      expect(html.includes('开启后，教研团')).toBe(backgroundResearch === 'private');
+    }
 
     const dispatched: string[] = [];
     const origWindow = globalThis.window;

@@ -184,9 +184,9 @@ export function buildDignifiedSignOff(input: DignifiedSignOffInput): DignifiedSi
   const bankedLabel = bankedCount > 0 && firstTitle ? `（${firstTitle}${bankedCount > 1 ? '等' : ''}）` : '';
   const genericLine =
     bankedCount > 0
-      ? `今天已稳住 ${bankedCount} 项${bankedLabel}，大脑已到高效甜点边缘。`
+      ? `今天完成了 ${bankedCount} 项${bankedLabel}，辛苦啦。`
       : input.stormActive
-        ? '今日校内负担已报备，课外额外加餐已静默清零。'
+        ? '已经记下今天的校内安排，课外就不再加练了。'
         : '今晚到点就收工，不必在疲惫时段硬加一轮。';
   const line1 = trigger === 'optimal_stop_fatigue_rush'
     ? '刚才连着 3 题都是一两秒内答的、都没对——先停一下，比再刷两题管用。'
@@ -194,7 +194,7 @@ export function buildDignifiedSignOff(input: DignifiedSignOffInput): DignifiedSi
       ? '后半段每题花的时间是前面的近两倍，错了 2 题——今天到这儿，剩下的明天更快。'
       : genericLine;
   const line2 =
-    parkedCount > 0 ? `剩余 ${parkedCount} 项已静默泊入明晚，现在合上书就是最好的节奏。` : '今日安排已妥善收口，现在合上书就是最好的节奏。';
+    parkedCount > 0 ? `剩下的 ${parkedCount} 项已顺延到明晚，现在合上书就是最好的节奏。` : '今天就到这里，现在合上书就是最好的节奏。';
   return {
     visible: trigger !== 'none', trigger, line1, line2, bankedCount, parkedCount,
     ...(trigger === 'optimal_stop_fatigue_rush' ? { hintLine: '下次先在心里过一遍再答' } : {}),
@@ -251,7 +251,7 @@ export function buildHomeworkTriage(input: HomeworkTriageInput): HomeworkTriageR
   return {
     topic,
     writeOffRule: { kind: 'schoolwork', date: input.day, topic, minutes },
-    writeOffSummary: `已核销今日校内作业「${topic}」（${minutes} 分钟），已免除同主题可选刷题，保留锁定项、订正和到期任务。`,
+    writeOffSummary: `已记录今日校内作业「${topic}」（${minutes} 分钟），今天不用额外练习这个主题，锁定项、订正和到期任务仍保留。`,
     unstuckTrigger: {
       sentence,
       spoilerProtected: true,

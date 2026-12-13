@@ -1,3 +1,4 @@
+import type { AssembledLearnerContext, ContextBlockId, OmissionCause } from '@mangekyo/contracts/learner-context';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { Icon } from '../icons';
@@ -80,17 +81,24 @@ const PREVIEW_SURFACES: { value: SurfaceId; label: string }[] = [
   { value: 'faculty_orchestrator', label: '后台教研' },
 ];
 
-type LiveContextPreview = {
-  surface: string;
-  totalEstimatedTokens: number;
-  staleFallbackUsed?: boolean;
-  blocks: readonly { id: string }[];
-  omissions: readonly { cause: string; blockId: string; count: number; reason?: string }[];
+type LiveContextPreview = Pick<AssembledLearnerContext, 'surface' | 'blocks' | 'omissions' | 'totalEstimatedTokens'>;
+
+function approximateLength({ blocks, totalEstimatedTokens }: LiveContextPreview) {
+  // 优先数实际带入的中英文字符。只有用量估计时，按中英混排约一字一个词元粗估。
+  const length = blocks.every(block => typeof block.renderedText === 'string')
+    ? blocks.reduce((n, block) => n + Array.from(block.renderedText.replace(/\s/g, '')).length, 0)
+    : totalEstimatedTokens;
+  return length < 100 ? length : Math.round(length / 50) * 50;
+}
+
+const BACKGROUND_LABELS: Record<ContextBlockId, string> = {
+  B0: '安全与边界', B1: '同伴的说话方式', B2: '我的偏好', B3: '学习目标', B4: '当前材料',
+  B5: '学习方法', B6: '掌握情况', B7: '过往学习记录', B8: '参考资料', B9: '未带入说明',
 };
 
-const OMISSION_CAUSE_LABELS: Record<string, string> = {
-  held: '已暂不带入', turn_only: '仅本轮隐私隔离', save_only: '仅保存未授权教学',
-  purpose_denied: '用途或写隔离拦截', budget: '超出预算裁剪', stale_fallback: '巩固未追平直读原件', surface_masked: '当前学习面屏蔽',
+const OMISSION_CAUSE_LABELS: Record<Exclude<OmissionCause, 'stale_fallback'>, string> = {
+  held: '你选择了暂不带入', turn_only: '这次只聊一轮', save_only: '只保存在材料里', no_workspace_grant: '还没有授权使用工作区',
+  purpose_denied: '未授权用于这个场景', budget: '这次能参考的内容有限', surface_masked: '这个场景用不到',
 };
 
 export function KeypointRow({ point, handlers }: { point: NetworkKeypoint; handlers: KeypointHandlers }) {
@@ -169,6 +177,10 @@ export function KeypointsPreviewCard({ keypoints, expanded, onExpand, ...handler
     return () => controller.abort();
   }, [surface, keypoints.length, handlers.heldIds.size]);
 
+  // 使用最新原件是读取方式的变化，不代表少带入了一项背景。
+  const omissions = livePreview?.omissions.flatMap(o => o.cause === 'stale_fallback' ? [] : [{
+    ...o, label: OMISSION_CAUSE_LABELS[o.cause] ?? '本次未参考',
+  }]) ?? [];
   const hard = keypoints.filter(p => p.lane === 'hard');
   const soft = keypoints.filter(p => p.lane === 'soft');
   const visible = [...hard, ...soft].slice(0, 2);
@@ -202,30 +214,28 @@ export function KeypointsPreviewCard({ keypoints, expanded, onExpand, ...handler
     <SurfaceCard as="section" className="mn-preview" aria-labelledby="mn-preview-title">
       <div className="mn-preview-head mn-surface-head">
         <div>
-          <h2 id="mn-preview-title">当前生效画像预览（玻璃盒透视）</h2>
-          <p className="mn-sub">所见即模型所见：切换 5 个学习表面查看实际带入区块与省略说明。</p>
+          <h2 id="mn-preview-title">同伴当前看到的背景</h2>
+          <p className="mn-sub">切换不同场景，看看 AI 本次会参考哪些内容。</p>
         </div>
-        <ConnectedGroup role="radiogroup" size="sm" ariaLabel="5 表面生效透视" value={surface} onChange={setSurface} options={PREVIEW_SURFACES} />
+        <ConnectedGroup role="radiogroup" size="sm" ariaLabel="切换学习场景" value={surface} onChange={setSurface} options={PREVIEW_SURFACES} />
       </div>
 
-      {livePreview && (
+      {livePreview?.surface === surface && (
         <div className="mn-surface-matrix">
           <div className="mn-surface-meta">
-            <Chip tone="sage">{livePreview.blocks.length} 个带入区块</Chip>
-            <Chip tone="neutral">约 {livePreview.totalEstimatedTokens} tokens</Chip>
-            {livePreview.staleFallbackUsed && <Chip tone="amber">已触发新鲜原件直读</Chip>}
-            {livePreview.omissions.length > 0 && (
+            <Chip tone="sage">带入 {livePreview.blocks.length} 项背景 · 约 {approximateLength(livePreview)} 字</Chip>
+            {omissions.length > 0 && (
               <button type="button" className="mn-collapse-toggle" aria-expanded={omissionsOpen} onClick={() => setOmissionsOpen(v => !v)}>
-                <span>本次未带入说明（{livePreview.omissions.reduce((s, o) => s + o.count, 0)} 项）</span>
+                <span>本次未带入说明（{omissions.reduce((s, o) => s + o.count, 0)} 项）</span>
                 <span className={`mn-chevron ${omissionsOpen ? 'is-open' : ''}`}><Icon name="chevron" /></span>
               </button>
             )}
           </div>
-          {omissionsOpen && livePreview.omissions.length > 0 && (
+          {omissionsOpen && omissions.length > 0 && (
             <ul className="mn-omission-ledger" aria-label="本次未带入说明">
-              {livePreview.omissions.map((o, idx) => (
+              {omissions.map((o, idx) => (
                 <li key={`${o.blockId}-${o.cause}-${idx}`}>
-                  <strong>{o.blockId}</strong> · {OMISSION_CAUSE_LABELS[o.cause] ?? o.cause}（{o.count} 项）{o.reason ? ` — ${o.reason}` : ''}
+                  <strong>{BACKGROUND_LABELS[o.blockId] ?? '学习背景'}</strong> · {o.label}（{o.count} 项）
                 </li>
               ))}
             </ul>

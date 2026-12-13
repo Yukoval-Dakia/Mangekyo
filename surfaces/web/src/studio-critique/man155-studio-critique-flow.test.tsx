@@ -65,6 +65,8 @@ it('MAN-155 新建作品后先锁主干，再在同一稿逐层请求红笔批�
   const button = (label: string) => [...view.container.querySelectorAll('button')].find(el => el.textContent === label);
   const press = (label: string) => clickElement(button(label)!);
   try {
+    expect(view.container.textContent).toContain('红笔批注（每轮最多 3 处）');
+    expect(view.container.textContent).toContain('按「结构 → 段落 → 字句」挑出最值得先改的 3 处。');
     await press('新建作品');
     await setInputValue(view.container.querySelector('input')!, brief.title);
     await clickElement(button('确认创建')!);

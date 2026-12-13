@@ -44,13 +44,13 @@ function safeText(value: unknown, label: string, maxLen = 600): string {
 
 function assertNotGhostwriting(draftBody: string | undefined, text: string): void {
   const lower = text.toLowerCase();
-  if (REWRITE_BANNED_PHRASES.some(phrase => lower.includes(phrase))) throw new Error('检测到全文代写倾向，请改为锚点诊断与反问。');
+  if (REWRITE_BANNED_PHRASES.some(phrase => lower.includes(phrase))) throw new Error('不能全文代写，请指出具体问题，再提一个引导修改的问题。');
   const trimmed = text.trim(), len = Array.from(trimmed).length;
   const paragraphs = trimmed.split(/\r?\n\s*\r?\n+/).filter(p => Array.from(p.trim()).length >= 20);
   if (paragraphs.length > 1 && len >= 80) throw new Error('单次局部建议不得超过 1 个自然段，禁止全文代写。');
   const draftLength = Array.from(draftBody?.trim() ?? '').length;
   if (draftLength >= 80 && len >= 60 && len > draftLength * REWRITE_RATIO_LIMIT) {
-    throw new Error('单轮或单条批注超过原稿 25% 上限，请压缩为简短锚点观察与追问（或仅走 L2 局部 Diff）。');
+    throw new Error('单轮或单条批注超过原稿的 25%，请简短指出一处问题，再提一个问题。');
   }
 }
 
@@ -82,7 +82,7 @@ export const studioCritiqueSkillSpec: StructuredSkillSpec<StudioCritiqueSkillInp
     if (input.action === 'layered_critique') {
       const layer = raw.layer === 'macro' || raw.layer === 'meso' || raw.layer === 'micro' ? raw.layer : input.critiqueLayer ?? 'macro';
       if (!Array.isArray(raw.annotations) || raw.annotations.length < 1 || raw.annotations.length > MAX_ANCHORS) {
-        throw new Error(`分层红笔必须返回 1–${MAX_ANCHORS} 条锚点批注。`);
+        throw new Error(`每轮红笔批注请选 1–${MAX_ANCHORS} 处。`);
       }
       const annotations = raw.annotations.map((entry, idx) => {
         const rec = isRecord(entry) ? entry : {};

@@ -163,12 +163,12 @@ function CoPilotPanel({
       )}
 
       {activeSchoolwork.length > 0 && (
-        <SurfaceCard tone="low" className="tv2-copilot-receipt" aria-label="今日已核销校内作业">
+        <SurfaceCard tone="low" className="tv2-copilot-receipt" aria-label="今日已记录的校内作业">
           <div className="tv2-focus-chips">
             {activeSchoolwork.map((sw, i) => (
               <span key={sw.id ?? `${sw.topic}-${i}`}>
-                <Chip tone="sage">已核销：{sw.topic} · {sw.minutes} 分钟</Chip>
-                {retract(sw, 'schoolwork', '撤回核销')}
+                <Chip tone="sage">已记录：{sw.topic} · {sw.minutes} 分钟</Chip>
+                {retract(sw, 'schoolwork', '撤回作业记录')}
               </span>
             ))}
           </div>

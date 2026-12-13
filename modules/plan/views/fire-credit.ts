@@ -100,7 +100,7 @@ export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
         upwardFailureNotices.push({
           prereqConceptId: ev.conceptId, higherConceptId: higherId, edgeId,
           submissionId: ev.submissionId, submissionRev: ev.submissionRev,
-          rationale: `底层先修「${labelOf(ev.conceptId, ev.conceptLabel)}」独立失误，已上行穿透提高高阶节点「${labelOf(higherId)}」不确定度并阻断向下核销。`,
+          rationale: `独立练习「${labelOf(ev.conceptId, ev.conceptLabel)}」时出了错，「${labelOf(higherId)}」的掌握情况需要再看看，基础练习先保留。`,
         });
       }
       skippedEvidenceIds.push(ev.submissionId);

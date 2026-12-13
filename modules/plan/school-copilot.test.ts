@@ -124,8 +124,8 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
     const input = {
       now: '2026-12-05T08:00:00Z', timeZone: 'Asia/Shanghai', completedTitles: ['正交分解'], remainingCount: 1,
     };
-    const clearLine = '今天已稳住 1 项（正交分解），大脑已到高效甜点边缘。';
-    const parkedLine = '剩余 1 项已静默泊入明晚，现在合上书就是最好的节奏。';
+    const clearLine = '今天完成了 1 项（正交分解），辛苦啦。';
+    const parkedLine = '剩下的 1 项已顺延到明晚，现在合上书就是最好的节奏。';
 
     it('explains rushing, slowing, and an ordinary time limit with the same parking line', () => {
       expect(buildDignifiedSignOff({ ...input, fatigue: { kind: 'rush' } })).toEqual({
@@ -221,7 +221,7 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
     expect(protectedDay.protectedItems.map(item => item.id)).toContain(lesson.id);
   });
 
-  it('已核销的校内作业免除当天同主题的可选复习，保留锁定项，撤回后可重新入选', () => {
+  it('已记录的校内作业免除当天同主题的可选复习，保留锁定项，撤回后可重新入选', () => {
     const duplicate = cand({ id: 'more', title: '课外再练', topic: '代数', retention: 0.5 });
     const base = {
       now: '2026-12-05T08:00:00.000Z', timeZone: 'UTC', constraints: { budget_min: 60, locks: [], deadlines: [] },
@@ -280,6 +280,7 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
 
     const triage = buildHomeworkTriage({ day: '2026-12-05', topic: '圆周运动', minutes: 40, stuckPrompt: '向心力列式卡住' });
     expect(triage.writeOffRule).toEqual({ kind: 'schoolwork', date: '2026-12-05', topic: '圆周运动', minutes: 40 });
+    expect(triage.writeOffSummary).toBe('已记录今日校内作业「圆周运动」（40 分钟），今天不用额外练习这个主题，锁定项、订正和到期任务仍保留。');
     expect(triage.unstuckTrigger.spoilerProtected).toBe(true);
 
     const storm = parseStormDeclaration('今天数学两张卷子，缺了一节物理', '2026-12-05');

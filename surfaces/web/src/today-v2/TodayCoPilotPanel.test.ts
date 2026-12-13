@@ -54,7 +54,8 @@ it('renders quiet active schoolwork chips, companion handoff prompt, and pre-cla
   });
   expect(html).not.toMatch(/<form\b/i);
   expect(html).not.toMatch(/<input\b/i);
-  expect(html).toContain('已核销：导数单调性大卷 · 30 分钟');
+  expect(html).toContain('aria-label="今日已记录的校内作业"');
+  expect(html).toContain('已记录：导数单调性大卷 · 30 分钟');
   expect(html).toContain('有校内作业或突发情况，直接和同伴说一声即可自动调整今日安排');
   expect(html).toContain('和同伴说一声');
   expect(html).toContain('课前 90 秒抓手');
@@ -68,8 +69,8 @@ it('only offers withdrawal for the exact rule and revision behind the schoolwork
     schoolRules: [{ id: 'report', rev, data: { kind: 'schoolwork', date: baseProps.day } }],
     onRetractSchoolRule: () => {},
   });
-  expect(display(2)).toContain('撤回核销');
-  expect(display(3)).not.toContain('撤回核销');
+  expect(display(2)).toContain('撤回作业记录');
+  expect(display(3)).not.toContain('撤回作业记录');
 });
 
 it('同日多条保护和同名作业分别撤回，提交中禁用撤回', async () => {
@@ -93,11 +94,11 @@ it('同日多条保护和同名作业分别撤回，提交中禁用撤回', asyn
   const buttons = (text: string) => [...view.container.querySelectorAll('button')].filter(b => b.textContent === text);
   try {
     await clickElement(buttons('解除保护')[0]!);
-    await clickElement(buttons('撤回核销')[1]!);
+    await clickElement(buttons('撤回作业记录')[1]!);
     expect(selected).toEqual([storm, duplicate]);
     await view.rerender(panel(true));
     expect(buttons('解除保护')[0]?.disabled).toBe(true);
-    expect(buttons('撤回核销').map(b => b.disabled)).toEqual([true, true]);
+    expect(buttons('撤回作业记录').map(b => b.disabled)).toEqual([true, true]);
   } finally {
     await view.unmount();
   }
