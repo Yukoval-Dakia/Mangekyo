@@ -251,18 +251,29 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   useEffect(() => {
     speaking.current?.classList.remove('is-speaking');
     speaking.current = null;
-    if (!speech.anchor) return;
-    const article = [...(container.current?.querySelectorAll<HTMLElement>('article[data-block-id]') ?? [])]
-      .find(node => node.dataset.blockId === speech.anchor?.blockId);
-    if (!article) return;
-    article.classList.add('is-speaking');
-    article.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    syncCanvasSpeechStep(article, speech.anchor.stepIndex);
-    speaking.current = article;
+    const anchor = speech.anchor;
+    const root = container.current;
+    if (!anchor || !root) return;
+    const attach = () => {
+      const article = [...root.querySelectorAll<HTMLElement>('article[data-block-id]')]
+        .find(node => node.dataset.blockId === anchor.blockId);
+      if (!article) return false;
+      article.classList.add('is-speaking');
+      article.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      syncCanvasSpeechStep(article, anchor.stepIndex);
+      speaking.current = article;
+      return true;
+    };
+    if (attach()) return;
+    const observer = new MutationObserver(() => {
+      if (attach()) observer.disconnect();
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
   }, [speech.anchor]);
   useEffect(() => () => speaking.current?.classList.remove('is-speaking'), []);
 
-  useEffect(() => { setConcepts(page?.linkedConcepts ?? []); }, [page]);
+  useEffect(() => { setConcepts(page?.linkedConcepts ?? []); }, [page?.linkedConcepts]);
   const conceptTitles = useMemo(() => new Map(concepts.map(c => [c.id, c.title])), [concepts]);
 
   useEffect(() => {
@@ -284,7 +295,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
     if (scrollTarget) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); setScrollTarget(null); }
     else if (location.hash.startsWith('#textbook=')) el.scrollIntoView({ block: 'center', behavior: 'instant' });
     el.focus({ preventScroll: true });
-  }, [ready, address.block, id, scrollTarget, page]);
+  }, [ready, address.block, id, scrollTarget, page?.rev]);
 
   const start = (change: Edit, original: Block | null) => { setMenu(null); ed.stage(change, original); };
   const handleAssist = async (block: Block, action: TextbookAssistAction) => {
@@ -438,7 +449,9 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
             </>,
           },
         } : {})}
-        elasticBlocks={elasticMap}
+        elasticBlocks={elasticMap} guided={zoomLevel === 1}
+        activeBlockId={speech.anchor?.blockId}
+        dogEars={pinned ? undefined : ed.dogEars}
         conceptFooter={editable && zoomLevel !== 3 && core ? {
           blockId: core,
           content: <QuietFeynmanInvite title={page.title} source="textbook" suppressed={calmShield}

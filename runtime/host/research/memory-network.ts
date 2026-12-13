@@ -20,6 +20,7 @@ import {
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
 import { parseRequest, stableId, studioLearner, studioModule } from '../core/identity.ts';
+import { checkDogEarTarget, parseDogEarScope } from '../knowledge/textbook-dog-ears.ts';
 import { readProcessTraces, resolveProcessTrace } from '../knowledge/process-trace.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { readMemoryChangeCounts } from './research-reads.ts';
@@ -235,7 +236,11 @@ export function openMemoryNetwork(db: Db) {
   const host = openStudioEndpointHost(db);
   async function preferenceWrite(action: PreferenceAction, input: Record<string, unknown>) {
     const request = endpointRequestId(input);
-    const id = action === 'declare' ? factId(stableId('learner-preference', request)) : factId(String(input.id));
+    const dogEar = action === 'declare' && input.scope !== undefined ? parseDogEarScope(input.scope) : undefined;
+    if (dogEar && (input.anthologyEntryId !== undefined || input.teach === true || input.research === true)) {
+      throw requestError(400, '折角只能保存为个人阅读偏好。');
+    }
+    const id = dogEar?.id ?? (action === 'declare' ? factId(stableId('learner-preference', request)) : factId(String(input.id)));
     const key = commandId(stableId('memory-preference-command', action, id, request));
     const trace = input.processTrace !== undefined;
     if (trace && (action !== 'declare' || Object.keys(input).some(k => !['requestId', 'processTrace'].includes(k))))
@@ -260,19 +265,22 @@ export function openMemoryNetwork(db: Db) {
       const anchor = trace && tx ? await resolveProcessTrace(tx, input.processTrace) : undefined;
       if (trace && !anchor) throw requestError(409, '过程记录已变更或未授权教学，请检查来源后重试。');
       const recorded = tx ? await readRecordedCommand(tx, key) : undefined;
+      if (dogEar && tx && !recorded) await checkDogEarTarget(tx, dogEar.data.scope);
       const previousInput = recorded?.input as { input?: { research?: unknown } } | undefined;
       const replayResearch = recorded?.type === declarePreferenceCommand && previousInput?.input?.research === true;
       const research = input.research === true || replayResearch;
       const body = anchor ? { id, teach: true, research: false, data: anchor.data, processTrace: anchor.ref }
+        : dogEar ? { id, teach: false, research: false, data: dogEar.data }
         : action === 'declare' ? { id, teach: true, research, data }
         : action === 'revise' ? { id, expectedRev: input.expectedRev, preserveScope: true, data }
         : action === 'purposes' ? { id, expectedRev: input.expectedRev, teaching: input.teaching === true, research }
         : { id, expectedRev: input.expectedRev };
       return host.boundHandler(modules, hooks, tx)({ id: key, type: preferenceCommands[action], purpose: 'storage', input: body as Json });
     };
-    const receipt = action === 'declare' && typeof input.research !== 'boolean' ? await host.lockedTx(send) : await send();
+    const locked = action === 'declare' && (dogEar || typeof input.research !== 'boolean');
+    const receipt = locked ? await host.lockedTx(send) : await send();
     const ref = receipt.wrote[0] ?? { id, rev: 0 };
-    return entryId || trace
+    return entryId || trace || dogEar
       ? { ref, undo_token: receipt.commandId }
       : { ref };
   }

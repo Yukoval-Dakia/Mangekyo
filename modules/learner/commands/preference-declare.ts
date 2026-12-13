@@ -3,6 +3,7 @@ import {
   declarePreferenceCommand,
   learnerPreferenceType,
   storagePurpose,
+  textbookDogEarActivity,
 } from '../views/understanding.ts';
 import { preferenceDeclareInput } from './preference/input.ts';
 
@@ -16,7 +17,8 @@ export default defineCommand({
       id,
       factType: learnerPreferenceType,
       data,
-      purpose: [
+      ...(data.scope.activity === textbookDogEarActivity ? { sticky: true, recreateIfRetracted: true } : {}),
+      purpose: data.scope.activity === textbookDogEarActivity ? [storagePurpose] : [
         storagePurpose,
         ...(teach ? ['teaching'] : []),
         ...(research ? ['background-research'] : []),

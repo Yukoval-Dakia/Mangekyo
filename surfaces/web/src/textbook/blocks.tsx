@@ -9,6 +9,7 @@ import { showUndoToast } from '../ui/UndoToast.tsx';
 import { link, type Block, type Body, type Edit, type Page } from './contract.ts';
 import { ElasticBlockChrome, type ElasticBlockView } from './ElasticTextbookWidgets.tsx';
 import { blockTitle, outline, REF_ROLES, relatedLabel } from './outline.ts';
+import { SteadyBookmark, useSteadyBookmarks } from './SteadyBookmark.tsx';
 import { BlockPulseMarks } from './TextbookPulse';
 
 export type TextbookAssistAction = 'analogy' | 'interactive_lab' | 'micro_check';
@@ -347,12 +348,15 @@ export function blockSource(block: Block, children: readonly Block[] = []): stri
 
 export function BlockTree({
   page, editable, pinned, stage, onQuickCommit, onAssist, assistingBlockId,
-  busy = false, expandAll = false, elasticBlocks, readingComparison, linkedConcepts, onLinkBlockConcept, conceptFooter,
+  guided = true, activeBlockId, dogEars, busy = false, expandAll = false, elasticBlocks,
+  readingComparison, linkedConcepts, onLinkBlockConcept, conceptFooter,
 }: {
   page: Page; editable: boolean; pinned: boolean; stage: (edit: Edit, original: Block | null) => void;
   onQuickCommit?: (edit: Edit, original: Block | null) => Promise<boolean>;
   onAssist?: (block: Block, action: TextbookAssistAction) => Promise<void> | void;
-  assistingBlockId?: string | null; busy?: boolean; expandAll?: boolean;
+  assistingBlockId?: string | null; busy?: boolean; expandAll?: boolean; guided?: boolean;
+  activeBlockId?: string | undefined;
+  dogEars?: { pending: boolean; toggle: (blockId: string) => void } | undefined;
   conceptFooter?: { blockId: string; content: ReactNode } | undefined;
   elasticBlocks?: ReadonlyMap<string, ElasticBlockView>; readingComparison?: { blockId: string; trigger: ReactNode };
   linkedConcepts?: readonly TextbookLinkedConcept[]; onLinkBlockConcept?: (block: Block) => void;
@@ -373,7 +377,24 @@ export function BlockTree({
   const insertText = (parentId: string | null, beforeId: string | null) =>
     stage({ kind: 'insert', blockId: crypto.randomUUID(), parentId, beforeId, body: newBodies.text }, null);
 
-  function row(block: Block) {
+  const bookmarks = useSteadyBookmarks(elasticBlocks);
+  function renderList(list: readonly Block[], numbered = false): ReactNode {
+    if (!guided || expandAll || !elasticBlocks) return list.map(block => row(block));
+    const positions = numbered ? new Map(list.map((block, index) => [block.id, index + 1])) : undefined;
+    const groups = bookmarks.group(list, block => Boolean(tree.get(block.id)?.length));
+    return groups.map(group => {
+      const start = positions?.get(group[0]!.id);
+      return group.length === 1 ? row(group[0]!, false, start) : (
+        <SteadyBookmark key={'run:' + group[0]!.id} blocks={group} views={elasticBlocks} row={row}
+          numbered={numbered} {...(start !== undefined ? { start } : {})}
+          {...(activeBlockId ? { activeBlockId } : {})}
+          open={bookmarks.opened.has(group[0]!.id)} onChange={open => bookmarks.toggle(group, open)} />
+      );
+    });
+  }
+
+  function row(block: Block, bundleOpen = false, orderNumber?: number) {
+    const view = elasticBlocks?.get(block.id);
     const move = (dir: 'up' | 'down' | 'in' | 'out') => {
       const p = placement(block, page, dir);
       if (editable && p) stage({ kind: 'move', blockId: block.id, ...p }, block);
@@ -386,7 +407,7 @@ export function BlockTree({
     const blockConcepts = linkedConcepts?.filter(c => c.blockId === block.id) ?? [];
     const List = block.body.kind === 'list' && block.body.order === 'number' ? 'ol' : 'ul';
     return (
-      <li key={block.id}>
+      <li key={block.id} {...(orderNumber !== undefined ? { value: orderNumber } : {})}>
         <article tabIndex={-1} id={'tb-' + block.id} data-block-id={block.id} data-thought-pinned={isPinned ? 'true' : undefined}
           onKeyDown={e => {
             const dir = e.target === e.currentTarget && e.altKey && editable ? KEY_DIRS[e.key] : undefined;
@@ -469,16 +490,21 @@ export function BlockTree({
               <button type="button" disabled={busy} onClick={() => setPanel(null)}>收起</button>
             </form>
           )}
-          <ElasticBlockChrome block={elasticBlocks?.get(block.id)} expandAll={expandAll}>
+          <ElasticBlockChrome block={view} expandAll={expandAll} bundleOpen={bundleOpen} dogEars={dogEars}
+            {...(guided && view?.depth === 'collapsed' ? {
+              open: bookmarks.opened.has(block.id), onOpenChange: (open: boolean) => bookmarks.toggle([block], open),
+            } : {})}>
             <BodyView body={block.body} pageId={page.id} pageRev={page.rev} blockId={block.id} pinned={pinned} />
             <BlockResourceLink page={page} block={block} />
           </ElasticBlockChrome>
           {conceptFooter?.blockId === block.id && conceptFooter.content}
           {assisting && <p className="tb-assist-status" role="status">教研团正在补强这一节…</p>}
         </article>
-        {children.length > 0 && <List className={block.body.kind === 'list' ? 'tb-items' : 'tb-nested'}>{children.map(row)}</List>}
+        {children.length > 0 && (
+          <List className={block.body.kind === 'list' ? 'tb-items' : 'tb-nested'}>{renderList(children, List === 'ol')}</List>
+        )}
       </li>
     );
   }
-  return <ul className="tb-blocks">{(tree.get(null) ?? []).map(row)}</ul>;
+  return <ul className="tb-blocks">{renderList(tree.get(null) ?? [])}</ul>;
 }

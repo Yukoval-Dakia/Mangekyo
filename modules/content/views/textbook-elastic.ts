@@ -43,6 +43,7 @@ export type PersonalSediment = {
 };
 export type ElasticBlockProjectionWithSediments = ElasticBlockProjection & {
   readonly personalSediments: readonly PersonalSediment[];
+  readonly dogEared?: boolean;
 };
 export type ElasticProjectionInput = {
   readonly page: Pick<TextbookPage, 'title' | 'blocks' | 'tags'>; readonly asOf: string;
@@ -50,6 +51,7 @@ export type ElasticProjectionInput = {
   readonly blockMeta?: Readonly<Record<string, ElasticBlockMetadataInput>>;
   readonly expandAllOverride?: boolean; readonly preExamCalmShield?: boolean;
   readonly campaignPhase?: string; readonly maxRethicken?: number;
+  readonly dogEaredBlockIds?: ReadonlySet<string>;
   readonly sedimentsByBlock?: Readonly<Record<string, readonly ElasticSedimentInput[]>>;
   readonly shadowLinesByBlock?: ReadonlyMap<string, string>;
 };
@@ -211,6 +213,7 @@ export function projectElasticTextbook(input: ElasticProjectionInput): ElasticTe
       ? input.shadowLinesByBlock?.get(block.id) : undefined;
     return {
       block, index, concepts, layer, inlineMeta, origin, crossing: earliest?.at,
+      dogEared: input.dogEaredBlockIds?.has(block.id),
       crossingMs: earliest?.ms ?? Infinity, retrievability, wantsRethicken, isSteadyCollapsible, shadowLine,
     };
   });
@@ -222,14 +225,14 @@ export function projectElasticTextbook(input: ElasticProjectionInput): ElasticTe
   });
   const recommendedZoom = baselineZoom === 0 && !expandAllActive && analyzed.some(block => block.shadowLine) ? 1 : baselineZoom;
   const selectedRethicken = new Set(
-    expandAllActive || rethickenCap <= 0 ? [] : analyzed.filter(item => item.wantsRethicken)
+    expandAllActive || rethickenCap <= 0 ? [] : analyzed.filter(item => item.wantsRethicken && !item.dogEared)
       .sort((a, b) => (a.crossingMs - b.crossingMs) || (a.retrievability - b.retrievability) || (a.index - b.index))
       .slice(0, rethickenCap).map(item => item.block.id),
   );
   const blocks: ElasticBlockProjectionWithSediments[] = analyzed.map(item => {
     const rethickenedByClock = item.layer !== 'thought_note' && !expandAllActive && selectedRethicken.has(item.block.id);
     const shouldCollapse = item.isSteadyCollapsible || item.wantsRethicken || Boolean(item.shadowLine);
-    const depth: ElasticDepthState = rethickenedByClock ? 'rethickening'
+    const depth: ElasticDepthState = item.dogEared ? 'expanded' : rethickenedByClock ? 'rethickening'
       : item.layer !== 'thought_note' && !expandAllActive && shouldCollapse ? 'collapsed'
       : 'expanded';
     const personalSediments = projectPersonalSediments(asOfMs, item.concepts, input.sedimentsByBlock?.[item.block.id]);
@@ -239,7 +242,7 @@ export function projectElasticTextbook(input: ElasticProjectionInput): ElasticTe
         ? item.shadowLine ?? buildCollapsedInvariantLine(item.block, item.inlineMeta) : undefined,
       derivationOrigin: item.origin, derivationBadgeLabel: item.origin === 'canonical_root' ? ('母源' as const) : ('现场推' as const),
       rethickenedByClock, crossingAt: item.crossing, inlineMeta: item.inlineMeta, tripwireMaskCount: 0 as const,
-      personalSediments,
+      personalSediments, dogEared: item.dogEared || undefined,
     });
   });
   const collapsedCount = blocks.filter(b => b.depth === 'collapsed').length;
