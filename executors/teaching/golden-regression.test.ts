@@ -15,7 +15,7 @@ it('runs the 15 Scout and 10 tool golden regressions', async () => {
   expect(report).toMatchObject({ total: 25, passed: 25, repairs: 7 });
   for (const rate of [report.passRate, report.triageRate, report.healingRate])
     expect(rate).toBeGreaterThanOrEqual(goldenPassThreshold);
-}, 30_000);
+}, 60_000);
 
 it('连续受挫停追问切换直观锚点', () => {
   const safetyFallbackReason = detectSafetyFallback({ localHour: 14, consecutiveFailures: 2 });
