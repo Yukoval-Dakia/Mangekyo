@@ -251,10 +251,11 @@ const controlledHistory = [posttestIssuanceType, posttestSubmissionType, helpExp
 const regularHistory = [workbookAttemptType, workbookPresentationType];
 const readWorkbookHistory = (tx: ActivityEvidenceReadScope) => readRev1Facts(tx, [...controlledHistory, ...regularHistory]);
 
-export function workbookItemHistory(
+export async function workbookItemHistory(
   tx: ActivityEvidenceReadScope, target: WorkbookHistoryTarget, before: Tick, ownIssuance?: FactId, windowStart?: Tick,
 ) {
-  return itemHistory(tx, target, before, ownIssuance, windowStart);
+  const { seen, cross_help } = await itemHistory(tx, target, before, ownIssuance, windowStart);
+  return { seen, cross_help };
 }
 
 const openPaperHistory = (tx: ActivityEvidenceReadScope) => memoAsync(async () => {
@@ -442,9 +443,12 @@ export function openMountedWorkbookItems(
     });
     const mounts: HelpTarget[] = [...revs].map(rev => ({ activityId: paper.id, issuance: { id: paper.id, rev }, item: { itemId } }));
     const relevant = events.filter(({ value }) => mounts.some(mount => helpAppliesTo(value, mount)));
-    const history = await itemHistory(tx, { paper, itemId }, cutoff, undefined, windowStart, rev1Rows, papers);
-    const noExposure = coverage.displayed && !coverage.revealed && !omitted && !relevant.length && !history.cross_exposure;
-    const priorFeedback = coverage.priorFeedback || history.cross_feedback;
+    const localClean = coverage.displayed && !coverage.revealed && !omitted && !relevant.length;
+    const history = localClean
+      ? await itemHistory(tx, { paper, itemId }, cutoff, undefined, windowStart, rev1Rows, papers)
+      : undefined;
+    const noExposure = localClean && !history!.cross_exposure;
+    const priorFeedback = coverage.priorFeedback || Boolean(history?.cross_feedback);
     // A retry after grading can resolve a mistake, but cannot count as fresh mastery evidence.
     const process = projectMountedHelpProcess(submission, cutoff, mounts, relevant, noExposure && !priorFeedback);
     return { process, relevant, unassistedRetry: noExposure && priorFeedback };
