@@ -1,5 +1,7 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import type { ElasticBlockProjection, ElasticDepthState } from '@mangekyo/contracts/wire';
+import type { ReadingMicroPatch } from '../api';
+import MathText from '../math-text';
 import { openDeskLens } from '../shell/desk-lens-events';
 import './textbook-elastic.css';
 
@@ -30,6 +32,7 @@ export interface BlockZoomPresentation {
 }
 export interface TextbookZoomContextValue {
   readonly zoomLevel: TextbookZoomLevel; readonly pageId?: string | undefined; readonly pageTitle?: string | undefined;
+  readonly prereqMicroPatches?: readonly ReadingMicroPatch[] | undefined;
   readonly blockMeta?: ReadonlyMap<string, { readonly kind: string; readonly summary: string }> | undefined;
 }
 
@@ -101,6 +104,40 @@ function PersonalSedimentStrip({ items }: { readonly items: readonly PersonalSed
   );
 }
 
+function ReadingPatchNote({ patch }: { readonly patch: ReadingMicroPatch }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <aside className="reading-patch">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+        30 秒垫一下前置 · 《{patch.label}》
+      </button>
+      {open && (
+        <div className="reading-patch-body">
+          <MathText text={patch.definition} />
+          {patch.boundary && <MathText text={patch.boundary} />}
+          {patch.href && <a href={patch.href}>完整看旧页</a>}
+        </div>
+      )}
+    </aside>
+  );
+}
+
+export function ReadingPatchMargin({ blockId, patches, children }: {
+  readonly blockId: string; readonly patches?: readonly ReadingMicroPatch[] | undefined; readonly children: ReactNode;
+}) {
+  const notes = patches?.filter(p => p.blockId === blockId);
+  return (
+    <div className="reading-patch-layout">
+      <div className="reading-patch-content">{children}</div>
+      {!!notes?.length && (
+        <div className="reading-patch-margin">
+          {notes.map(patch => <ReadingPatchNote key={patch.prereqId} patch={patch} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ElasticBlockChrome({ block, expandAll = false, children }: {
   readonly block?: ElasticBlockView | undefined; readonly expandAll?: boolean; readonly children: ReactNode;
 }) {
@@ -115,14 +152,16 @@ export function ElasticBlockChrome({ block, expandAll = false, children }: {
   const sediments = block.personalSediments ?? [];
   if (!pres.showBody && !expandAll && !opened) {
     return (
-      <div className="m3-card tb-elastic-collapsed" data-elastic-state={pres.mode}
-        data-reading-mode={modeCode} data-block-id={block.blockId}>
-        <PersonalSedimentStrip items={sediments} />
-        <span className="tb-elastic-invariant">{block.collapsedInvariantLine ?? meta?.summary ?? '已掌握的核心要点'}</span>
-        {renderBadges(block)}
-        <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm" onClick={() => setOpened(true)}>展开细看</button>
-        {renderAnchor(m.faultInhibitionAnchor)}
-      </div>
+      <ReadingPatchMargin blockId={block.blockId} patches={ctx?.prereqMicroPatches}>
+        <div className="m3-card tb-elastic-collapsed" data-elastic-state={pres.mode}
+          data-reading-mode={modeCode} data-block-id={block.blockId}>
+          <PersonalSedimentStrip items={sediments} />
+          <span className="tb-elastic-invariant">{block.collapsedInvariantLine ?? meta?.summary ?? '已掌握的核心要点'}</span>
+          {renderBadges(block)}
+          <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm" onClick={() => setOpened(true)}>展开细看</button>
+          {renderAnchor(m.faultInhibitionAnchor)}
+        </div>
+      </ReadingPatchMargin>
     );
   }
   const hasMeta = block.depth === 'rethickening' || m.thoughtPin || m.physicalPageRef;
@@ -136,7 +175,7 @@ export function ElasticBlockChrome({ block, expandAll = false, children }: {
         </div>
       )}
       {renderAnchor(m.faultInhibitionAnchor)}
-      {children}
+      <ReadingPatchMargin blockId={block.blockId} patches={ctx?.prereqMicroPatches}>{children}</ReadingPatchMargin>
       {pres.showProvenanceAndDiffs && (
         <div className="tb-deep-provenance" aria-label="出处溯源">
           {block.derivationBadgeLabel && <span className="m3-chip">{block.derivationBadgeLabel}</span>}

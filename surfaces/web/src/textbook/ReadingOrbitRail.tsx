@@ -1,5 +1,6 @@
 import { useEffect, useState, type RefObject } from 'react';
 import { readReadingAids, type ReadingAidAddress, type ReadingAidLinks, type ReadingAidSelection } from '../api';
+import { subscribeDeletionWatermark } from '../deletion-watermark';
 import MathText from '../math-text';
 import { openReferenceWorkslot } from '../shell/AppShell';
 import { captureReadingReturn } from '../shell/ReferenceWorkslot';
@@ -38,18 +39,27 @@ export function useReadingAidBlock(container: RefObject<HTMLElement | null>, ena
 
 export function useReadingAidLinks(address: ReadingAidAddress | undefined) {
   const { sourceId, rev, blockId } = address ?? {};
-  const key = address ? `${sourceId}:${rev}:${blockId}` : '';
-  const [state, setState] = useState<{ key: string; links: ReadingAidLinks }>();
+  const pageKey = address ? `${sourceId}:${rev}` : '';
+  const [state, setState] = useState<{ pageKey: string; blockId: string; links: ReadingAidLinks }>();
   useEffect(() => {
-    if (!sourceId || rev === undefined || !blockId) return;
+    if (!sourceId || rev === undefined || !blockId) {
+      setState(undefined);
+      return;
+    }
     const ctrl = new AbortController();
     let pending = false;
+    let generation = 0;
+    const unsubscribe = subscribeDeletionWatermark(() => {
+      generation++;
+      setState(undefined);
+    });
     const refresh = async () => {
       if (pending || document.hidden || ctrl.signal.aborted) return;
       pending = true;
+      const request = generation;
       try {
         const links = await readReadingAids({ sourceId, rev, blockId }, ctrl.signal);
-        if (!ctrl.signal.aborted) setState({ key, links });
+        if (!ctrl.signal.aborted && request === generation) setState({ pageKey, blockId, links });
       } catch { if (!ctrl.signal.aborted) setState(undefined); }
       finally { pending = false; }
     };
@@ -58,13 +68,17 @@ export function useReadingAidLinks(address: ReadingAidAddress | undefined) {
     document.addEventListener('visibilitychange', refresh);
     window.addEventListener('focus', refresh);
     return () => {
+      unsubscribe();
       ctrl.abort();
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
       window.removeEventListener('focus', refresh);
     };
-  }, [sourceId, rev, blockId, key]);
-  return state?.key === key ? state.links : undefined;
+  }, [sourceId, rev, blockId, pageKey]);
+  if (!pageKey || state?.pageKey !== pageKey) return;
+  if (state.blockId === blockId) return state.links;
+  // 同页移动焦点时仅保留整页锚点，避免原位展开被滚动打断。
+  return { ...state.links, comparison: null, prerequisites: [], masteredBridge: null };
 }
 
 export const readingAidTriggerId = ({ sourceId, rev, blockId }: ReadingAidAddress, aid: string) =>
@@ -102,7 +116,7 @@ export function ReadingTocRail({ items, activeId, fontSize, narrow, onFontSize, 
           </a>
         </li>
       ))}</ol>
-      {reading && reading.links.prerequisites.length > 0 && (
+      {reading && reading.links.prerequisites?.length > 0 && (
         <div className="ro-bar" role="group" aria-label="先修补读">
           {reading.links.prerequisites.map(({ prereqId, label, ref }) => (
             <button key={prereqId} type="button" className="m3-chip m3-chip--interactive"

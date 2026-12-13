@@ -10,7 +10,7 @@ export const MASTERED_BRIDGE_POLICY = {
 } as const;
 
 const DAY_MS = 86_400_000;
-const RESTRICTED_D06_TIERS = new Set(['save_only', 'turn_only', 'ephemeral_24h']);
+const RESTRICTED_D06_TIERS = new Set(['save_only', 'turn_only', 'turn-only', 'ephemeral_24h']);
 const ALLOWED_BRIDGE_EDGES = new Set(['shares_motif', 'related_to', 'contrasts_with']);
 
 export type MasteredBridgeProvenanceRef = {

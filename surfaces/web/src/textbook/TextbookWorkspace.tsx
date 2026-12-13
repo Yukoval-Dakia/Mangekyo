@@ -353,7 +353,8 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const blockId = useReadingAidBlock(
     container, Boolean(ready && page && zoomLevel !== 3), `${page?.id}:${page?.rev}:${page?.accessEpoch}`, address.block,
   );
-  const aidAddress = page && blockId ? { sourceId: page.id, rev: page.rev, blockId } : undefined;
+  const aidBlock = blockId ?? (ready && zoomLevel !== 3 && canAnchor ? page?.blocks[0]?.id : undefined);
+  const aidAddress = page && aidBlock ? { sourceId: page.id, rev: page.rev, blockId: aidBlock } : undefined;
   const links = useReadingAidLinks(aidAddress);
   const compare = aidAddress && links?.comparison ? { address: aidAddress, refs: links.comparison } : undefined;
 
@@ -408,7 +409,10 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   };
   const core = page && feynmanCore(page);
   const blocks = page && (
-    <TextbookZoomProvider value={{ zoomLevel, pageId: page.id, pageTitle: page.title, blockMeta }}>
+    <TextbookZoomProvider value={{
+      zoomLevel, pageId: page.id, pageTitle: page.title, blockMeta,
+      prereqMicroPatches: canAnchor ? links?.prereqMicroPatches : undefined,
+    }}>
       <BlockTree
         page={page} editable={editable} pinned={pinned} stage={start} onQuickCommit={ed.quickCommit}
         onAssist={handleAssist} assistingBlockId={assistingId} busy={busy} expandAll={zoomLevel === 0}

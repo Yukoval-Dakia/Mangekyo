@@ -571,7 +571,13 @@ export function describeAuthoringError(error: unknown): AuthoringUiError {
 }
 
 export type ReadingAidAddress = { sourceId: string; rev: number; blockId: string };
+export type ReadingMicroPatch = {
+  blockId: string; prereqId: string; label: string; definition: string; boundary?: string; href?: string;
+};
 export type ReadingAidLinks = {
+  hasPreReadingQuiz?: false;
+  neverWritesMastery?: true;
+  prereqMicroPatches?: readonly ReadingMicroPatch[];
   masteredBridge?: import('./textbook/MasteredBridgeStrip').MasteredBridgeData | null;
   comparison: readonly [string, string] | null;
   prerequisites: readonly { prereqId: string; label: string; ref: string }[];

@@ -128,7 +128,7 @@ function groupBlocksByParent(blocks: readonly Block[], rootId?: string) {
   return byParent;
 }
 
-export function orderedBlocks(asset: QuestionAsset): readonly Block[] {
+export function orderedBlocks(asset: Pick<QuestionAsset, 'blocks'>): readonly Block[] {
   const byParent = groupBlocksByParent(asset.blocks);
   const walk = (parentId: string | null): Block[] => (byParent.get(parentId) ?? []).flatMap(block => [block, ...walk(block.id)]);
   const out = walk(null);

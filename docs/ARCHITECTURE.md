@@ -213,6 +213,9 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   IQDB 和图谱快卷仍冻结受支持的结构化题版，并保留 `unverified_ai` 标记。冻结与作答沿用题版、来源和教学用途校验。
 - **活教材**　`runtime/host/knowledge/textbook-sediments.ts` 复用教学授权和作答证据，向弹性投影提供近 30 天的错因、订正与明确授权的块级追问。
   `activity.studyTurn` 仅关联已发送追问的位置和时间，不归档临时草稿或声音。
+- **前置原位补读（MAN-137）**　`runtime/host/knowledge/bus-surface.ts` 在教学快照内复验教材或讲义、先修边、独立作答与唯一解释。
+  `modules/content/views/reading-preflight.ts` 按阅读顺序定位首次引用，每页至多两条。错因只取同题见证或已核验的失分环节。
+  活教材与课堂共用 `surfaces/web/src/textbook/ElasticTextbookWidgets.tsx` 原位展开，不触发测验，不写掌握度。
 - **对话节拍**　`modules/learner/views/dialogue-pacing.ts` 只读推导四态。书写留白仅在本地生效，提交后由同伴与课堂共享动态 B1，沿用人格事实与防剧透红线。
 - **校园共驾**　`manage_activity` 的核销和过载操作以 `companion` 身份调用 `plan.recordSchoolRule`。它只接受 `expectedRev: null` 和上述两种规则。命令成功后返回 `undo_token`、规则 ID 和修订号。「今天」按读到的规则 ID、类型和修订撤回，沿用学习者的 `plan.saveRule`。
 - **宿主写入边界**　验算产物由 `activity.recordCalcArtifact` 写入，复核建议由 `companion.proposeLiveOverlay` 以可读作答为依据写入。订正复测需复验变式边、题目版本、可发状态和既往曝光，经题库组卷命令发放可打开的练习。宿主 API 不导出 `applyFactWrites`。
