@@ -8,7 +8,7 @@ import {
   classifyKernelError, commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess,
   listCompletedEffects, listLiveFactRows, readAvailable, readFactRevHistory, readFactsWithRevs, readLearnerClock,
   readSlotStatus, revalidateManifest, stableId,
-  type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type ReadContext,
+  type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type JsonObject, type ReadContext,
   type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import {
@@ -83,8 +83,10 @@ const EXPOSED_TEACHING_TYPES = [
 export type QuestionRefItem = Readonly<QuestionRef>;
 export type IssueBank = (
   tx: DbTransaction,
-  input: { requestId: string; questionRefs: readonly QuestionRefItem[]; deletionWatermark: string },
-) => Promise<{ id: FactId }>;
+  input: { requestId: string; deletionWatermark?: string; allowUnverifiedPractice?: true } & (
+    { questionRefs: readonly QuestionRefItem[] } | { draft: { title: string; questions: readonly JsonObject[] } }
+  ),
+) => Promise<{ id: FactId; verificationStatus?: 'unverified_ai' }>;
 export type IqdbAuthoringDeps = {
   savePaper?: (input: Record<string, unknown>) => Promise<{ id: string }>;
   loadProvider?: () => Promise<ProviderSettings>;
@@ -362,9 +364,14 @@ export function openIqdb(
   const hasInteraction = (asset: QuestionAsset) => asset.blocks.some(b => b.body.kind === 'interaction');
   const issueBankRefs = async (requestId: string, questionRefs: readonly QuestionRefItem[]) => {
     const issued = await host.lockedTx(async tx =>
-      issueBank(tx, { requestId: stableId('iqdb-author-paper', requestId), questionRefs, deletionWatermark: await deletionWatermark(tx) }),
+      issueBank(tx, {
+        requestId: stableId('iqdb-author-paper', requestId), questionRefs,
+        deletionWatermark: await deletionWatermark(tx),
+        ...(!verificationConfigured ? { allowUnverifiedPractice: true as const } : {}),
+      }),
     );
-    return { paperId: issued.id, paperHref: paperHref(issued.id) };
+    const { id, verificationStatus } = issued;
+    return { paperId: id, paperHref: paperHref(id), ...(verificationStatus ? { verificationStatus } : {}) };
   };
 
   async function issueAuthoredPaper(requestId: string, saved: SavedQuestion[], topic: string) {
@@ -526,22 +533,27 @@ export function openIqdb(
         if (inspected.every(item => item?.public.status === 'release_ready')) {
           return { kind: 'bank' as const, issued: await issueBank(tx, { requestId: input.requestId, questionRefs: refs, deletionWatermark: watermark }) };
         }
-        if (verificationConfigured || !authoring?.savePaper || inspected.some(item => !item || !(item.public.status === 'release_ready' || item.public.practiceReady))) {
+        if (verificationConfigured || inspected.some(item => !item?.public.practiceReady)) {
           throw requestError(409, '请重新选择当前获准且已独立验收的固定题版。');
         }
         const read = teachingRead(tx);
         const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose });
         const linkConceptMap = new Map<string, Set<FactId>>();
         for (const { questionId, conceptId } of conceptLinksFromSnap(snap)) addSetValue(linkConceptMap, questionId, conceptId);
-        const questions = await Promise.all(refs.map(async ref => {
+        const questions = await Promise.all(refs.map(async (ref, index) => {
           const asset = tryParseQuestion(await read.fact(ref.id, { mode: 'pinned', rev: ref.rev }));
           if (!asset) throw requestError(409, '题目当前不可读取。');
-          const sharedMaterials = await resolveQuestionSharedMaterials(read, asset);
           const { answer, rubric, equivalentAnswers, kcIds } = questionContractHints(asset);
-          const conceptIds = [...new Set([...(linkConceptMap.get(ref.id) ?? []), ...kcIds])].filter(cid => ulidExact.test(cid));
+          const conceptIds = [...new Set([...(linkConceptMap.get(ref.id) ?? []), ...kcIds])]
+            .filter(cid => ulidExact.test(cid)).slice(0, 20);
+          const sourceQuestionRef = { id: ref.id, rev: ref.rev };
+          const concepts = conceptIds.length ? { conceptIds } : {};
+          const item = inspected[index]!;
+          if (item.public.status === 'release_ready' || item.unverifiedBankContract) return { sourceQuestionRef, ...concepts };
+          const sharedMaterials = await resolveQuestionSharedMaterials(read, asset);
           const shared = {
-            prompt: questionPrompt(asset), sourceQuestionRef: { id: ref.id, rev: ref.rev },
-            ...(sharedMaterials.length ? { sharedMaterials } : {}), ...(conceptIds.length ? { conceptIds } : {}),
+            prompt: questionPrompt(asset), sourceQuestionRef, ...concepts,
+            ...(sharedMaterials.length ? { sharedMaterials } : {}),
           };
           if (equivalentAnswers.length && !rubric) return { kind: 'exact' as const, answers: [...new Set(equivalentAnswers)], ...shared };
           if (answer && !rubric) return { kind: 'exact' as const, answers: [answer], ...shared };
@@ -551,14 +563,20 @@ export function openIqdb(
             ...(answer ? { explanation: answer } : {}), ...shared,
           };
         }));
-        return { kind: 'unverified' as const, questions };
+        const requestId = stableId('iqdb-unverified-paper', input.requestId);
+        const draft = { title: '题库自编练习（未核验）', questions };
+        if (inspected.some(item => item?.public.status === 'release_ready' || item?.unverifiedBankContract)) {
+          const issued = await issueBank(tx, { requestId, draft, deletionWatermark: watermark, allowUnverifiedPractice: true });
+          return { kind: 'bank' as const, issued: { ...issued, verificationStatus: 'unverified_ai' as const } };
+        }
+        if (!authoring?.savePaper) throw requestError(409, '当前服务无法发放未核验的行内练习。');
+        return { kind: 'unverified' as const, requestId, draft };
       });
       if (outcome.kind === 'bank') return outcome.issued;
       const saved = await authoring!.savePaper!({
-        requestId: stableId('iqdb-unverified-paper', input.requestId),
+        requestId: outcome.requestId,
         materialId: null,
-        title: '题库自编练习（未核验）',
-        questions: outcome.questions,
+        ...outcome.draft,
       });
       return { id: factId(saved.id), verificationStatus: 'unverified_ai' as const };
     },
@@ -753,7 +771,7 @@ export function openIqdb(
         const rev = receipt.wrote.find(w => w.id === id)?.rev ?? 1;
         savedAssets.push({ id, rev, asset: questionAsset(cmd.input.asset) });
       }
-      const paper: { paperId?: string; paperHref?: string } =
+      const paper =
         issuePaper && savedAssets.length ? await issueAuthoredPaper(requestId, savedAssets, context.topic) : {};
       return {
         source: 'ai_authored' as const,

@@ -16,6 +16,14 @@ export const posttestSubmissionType = 'activity.retentionPosttestSubmission';
 export const closedPosttest = 'studio-closed-workbook-v1';
 export const retentionDeadline = (value: unknown): string => utcTimestamp(value, () => new Error('需要 UTC 截止时间。'));
 
+export function optionalConceptIds(value: unknown, label: string) {
+  if (value == null) return undefined;
+  if (!Array.isArray(value) || value.length > 20) throw new Error(`${label}知识点列表无效。`);
+  const ids = Array.from(value, tryFactId);
+  if (!ids.every(id => id !== undefined)) throw new Error(`${label}知识点标识无效。`);
+  return ids.length ? [...new Set(ids)] : undefined;
+}
+
 export function sourceQuestionRef(value: unknown): WorkbookSourceQuestionRef | undefined {
   if (value == null) return undefined;
   const row = optionalRecord(value);

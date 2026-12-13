@@ -1,0 +1,170 @@
+import {
+  commandId, factId, isFactUnavailable, listLiveFactRows, readFactsWithRevs,
+  type FactId, type FactSnapshot, type ReadTransaction,
+} from '@mangekyo/kernel/host-api';
+import {
+  buildCaptureLearnabilityReceipt, captureActions, type CaptureBook, type CaptureReceiptConceptEntry,
+} from '@mangekyo/module-capture/views/capture-receipt';
+import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
+import {
+  assetType, checkQuestionTeachingSources, parseAsset, parseTextbookPage, textbookPageType,
+} from '@mangekyo/module-content/views/asset-contract';
+import {
+  createKnowledgeEdgeCommand, knowledgeEdgeType, parseKnowledgeEdge, readEdgeSources, withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
+} from '@mangekyo/module-content/views/knowledge-edge';
+import { sourceUseOf } from '@mangekyo/module-content/views/parse';
+import { classifyBlockLayer, extractBlockSummaryText, parseBlockInlineMetadata } from '@mangekyo/module-content/views/textbook-elastic';
+import { chapterConceptPair } from '@mangekyo/module-content/views/textbook-mastery-pulse';
+import { checkStudioExternalFact } from './external-source-host.ts';
+import { intakeIdFor, purpose, RequestError, stableId, teachingRead, ulidExact } from './identity.ts';
+import type { HostCommandInput } from './learner-host.ts';
+import { trySync } from './read-support.ts';
+
+const scopeFor = (id: string) => `交入概念包/${id}`;
+
+async function sourcesAllowed(tx: ReadTransaction, value: Parameters<typeof checkQuestionTeachingSources>[1]) {
+  const read = teachingRead(tx);
+  try {
+    await checkQuestionTeachingSources({
+      async fact(...args) {
+        const source = await read.fact(...args);
+        await checkStudioExternalFact(tx, source, purpose, 'learner');
+        return source;
+      },
+    }, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function edgeAllowed(tx: ReadTransaction, edge: KnowledgeEdge) {
+  try {
+    const sources = await readEdgeSources({ learner: tx.learner, read: teachingRead(tx) }, edge, purpose);
+    for (const source of sources.values()) await checkStudioExternalFact(tx, source, purpose, 'learner');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function conceptCatalog(tx: ReadTransaction) {
+  const rows = await listLiveFactRows(tx, { types: [assetType], purpose, jsonField: ['kind', 'concept'], order: 'id' });
+  const catalog: CaptureReceiptConceptEntry[] = [];
+  for (const { id, data } of rows) {
+    const asset = trySync(() => parseAsset(data));
+    if (asset?.kind !== 'concept' || asset.merged_into || !(await sourcesAllowed(tx, asset))) continue;
+    catalog.push({ id, title: asset.title, aliases: asset.aliases });
+  }
+  return catalog;
+}
+
+async function bookFor(tx: ReadTransaction, concept: { id: string | null; title: string }) {
+  const targets = new Map<string, string | undefined>();
+  if (concept.id) {
+    const edges = (await Promise.all(['explains', 'maps_to_chapter'].map(kind =>
+      listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, jsonField: ['kind', kind] }),
+    ))).flat();
+    for (const { data } of edges) {
+      const edge = trySync(() => parseKnowledgeEdge(data));
+      if (!edge) continue;
+      const id = (edge.from.kind === 'chapter' ? edge.from : edge.to).sourceUse.id;
+      const pair = chapterConceptPair(edge, id);
+      if (pair?.concept.sourceUse.id === concept.id && !targets.has(id) && await edgeAllowed(tx, edge)) {
+        targets.set(id, pair.chapter.blockId);
+      }
+    }
+  }
+  const pages = await readFactsWithRevs(tx, {
+    types: [textbookPageType], purpose,
+    ...(targets.size ? { ids: [...targets.keys()] } : { jsonField: ['title', concept.title] as const }),
+  });
+  for (const row of pages) {
+    const page = trySync(() => parseTextbookPage(row.data));
+    if (!page || page.archived || !(await sourcesAllowed(tx, page))) continue;
+    const blockId = targets.get(row.id);
+    const block = blockId ? page.blocks.find(b => b.id === blockId) : page.blocks.at(-1);
+    if (!block) continue;
+    const sticky = row.sticky || !!parseBlockInlineMetadata(block).thoughtPin || classifyBlockLayer(block) === 'thought_note';
+    const book: CaptureBook = { id: row.id, rev: row.currentRev, title: page.title, blockId: block.id, sticky };
+    return { book, before: extractBlockSummaryText(block.body).slice(0, 400) };
+  }
+  return undefined;
+}
+
+export async function projectReceipt(tx: ReadTransaction, document: ReturnType<typeof intakeDocument>, learningUse: boolean) {
+  const input = { learningUse, document };
+  if (!learningUse || document.purposePreset !== 'learning') {
+    return { receipt: buildCaptureLearnabilityReceipt(input) };
+  }
+  const concepts = await conceptCatalog(tx);
+  const [link] = await listLiveFactRows(tx, {
+    types: [knowledgeEdgeType], purpose, jsonField: ['scope', scopeFor(document.materialId)],
+  });
+  const edge = link && trySync(() => parseKnowledgeEdge(link.data));
+  const linked = edge?.kind === 'related_to' && edge.from.kind === 'source' && edge.to.kind === 'concept'
+    && edge.from.sourceUse.id === intakeIdFor(document.materialId) && await edgeAllowed(tx, edge)
+    ? concepts.find(c => c.id === edge.to.sourceUse.id) : undefined;
+  const receipt = buildCaptureLearnabilityReceipt({ ...input, concepts, ...(linked ? { linked } : {}) });
+  if (receipt.state !== 'learning') return { receipt };
+  const target = receipt.suggestedActions[0].kind === 'merge_textbook' ? await bookFor(tx, receipt.matchedConcept) : undefined;
+  const suggestedActions = captureActions(receipt.fragmentKind, receipt.matchedConcept, target?.book);
+  return { receipt: { ...receipt, suggestedActions }, target, concepts, link: linked ? link : undefined };
+}
+
+export async function openReceiptSource(tx: ReadTransaction, id: FactId, expectedRev: unknown) {
+  const read = teachingRead(tx);
+  const open = (key: FactId) => read.fact(key, { mode: 'following' }).catch(error => {
+    if (isFactUnavailable(error)) throw new RequestError(403, '这份原件尚未授权学习。');
+    throw error;
+  });
+  const material = await open(id);
+  const source = await open(intakeIdFor(id));
+  if (material.type !== materialType || source.type !== intakeFactType || source.ref.rev !== expectedRev)
+    throw new RequestError(409, '原件已变化，请刷新后重试。');
+  const doc = intakeDocument(source.value);
+  if (doc.materialId !== id || doc.purposePreset !== 'learning') throw new RequestError(403, '请先授权学习。');
+  return { source, doc, ...await projectReceipt(tx, doc, true) };
+}
+
+export async function linkReceiptConcept(
+  tx: ReadTransaction, id: FactId, input: Record<string, unknown>, send: (cmd: HostCommandInput) => Promise<unknown>,
+) {
+  const { source, receipt, concepts, link } = await openReceiptSource(tx, id, input.expectedRev);
+  if (receipt.state !== 'learning' || !concepts) throw new RequestError(403, '请先授权学习。');
+  const selected = input.conceptId;
+  const from = sourceUseOf(source);
+  const key = stableId('capture-link', id, String(from.rev), link?.id ?? '', String(selected));
+  let concept: FactSnapshot;
+  if (selected === null && receipt.matchedConcept.isNewTopic && input.title === receipt.matchedConcept.title) {
+    const entityId = factId(stableId('capture-topic', key));
+    await send({
+      type: 'content.createKnowledgeEntity', purpose, id: commandId(stableId('capture-create', key)),
+      input: {
+        id: entityId, purpose, entity: { kind: 'concept', canonicalName: input.title, aliases: [], merged_into: null },
+        resolution: { decision: 'no-match', reason: '本人确认收进新概念包', candidates: [], sourceUses: [from] },
+      },
+    });
+    concept = await teachingRead(tx).fact(entityId, { mode: 'following' });
+  } else {
+    if (typeof selected !== 'string' || !ulidExact.test(selected) || !concepts.some(c => c.id === selected))
+      throw new RequestError(403, '请选择已授权学习的概念。');
+    if (link && selected === receipt.matchedConcept.id) return;
+    concept = await teachingRead(tx).fact(factId(selected), { mode: 'following' });
+  }
+  if (link) await send({
+    type: withdrawKnowledgeEdgeCommand, purpose, id: commandId(stableId('capture-relink', key)),
+    input: { id: link.id, expectedRev: link.currentRev },
+  });
+  const to = sourceUseOf(concept);
+  await send({
+    type: createKnowledgeEdgeCommand, purpose, id: commandId(stableId('capture-edge', key)),
+    input: {
+      id: stableId('capture-membership', key), purpose,
+      edge: {
+        kind: 'related_to', scope: scopeFor(id), sourceUses: [from, to],
+        from: { kind: 'source', sourceUse: from }, to: { kind: 'concept', sourceUse: to },
+      },
+    },
+  });
+}

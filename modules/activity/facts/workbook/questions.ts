@@ -1,9 +1,11 @@
-import { isJson, type FactId, type JsonObject } from '@mangekyo/kernel';
+import { isJson, type JsonObject } from '@mangekyo/kernel';
 import { intakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
 import { parseTextbookBasis } from '@mangekyo/module-content/views/asset-contract';
-import { checkedRecordParser, factIdParser, isTick, parseFinite, parseUniqueList, recordParser, tryFactId, tryOr } from '../../views/validation.ts';
+import { checkedRecordParser, factIdParser, isTick, parseFinite, parseUniqueList, recordParser, tryOr } from '../../views/validation.ts';
 import { gradingText } from '../../views/workbook-grading-rules.ts';
-import { normalizeExactWorkbookAnswer, sharedMaterialWitnesses, sourceQuestionRef, workbookRubricVersion } from '../../views/workbook-reference-values.ts';
+import {
+  normalizeExactWorkbookAnswer, optionalConceptIds, sharedMaterialWitnesses, sourceQuestionRef, workbookRubricVersion,
+} from '../../views/workbook-reference-values.ts';
 import type { InlineWorkbookQuestionCore, WorkbookQuestion } from '../../views/workbook-values.ts';
 import { isRubricVersion, optionalText, record, text } from './fields.ts';
 
@@ -51,14 +53,6 @@ const alternatives = (value: unknown, limit: number): string[] =>
     value, 20, (entry, i) => text(entry, `第 ${i + 1} 条精确答案`, limit), normalizeExactWorkbookAnswer,
     () => new Error('精确答案至少需要一条，最多二十条。'), () => new Error('精确答案不能重复。'), false,
   );
-
-function optionalConceptIds(value: unknown, label: string): readonly FactId[] | undefined {
-  if (value == null) return undefined;
-  if (!Array.isArray(value) || value.length > 20) throw new Error(`${label}知识点列表无效。`);
-  const ids = Array.from(value, tryFactId);
-  if (!ids.every(id => id !== undefined)) throw new Error(`${label}知识点标识无效。`);
-  return ids.length ? [...new Set(ids)] : undefined;
-}
 
 export function draftQuestion(row: Record<string, unknown>, index: number, stored = false): WorkbookQuestion {
   const { kind } = row;

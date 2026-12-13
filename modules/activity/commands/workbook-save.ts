@@ -37,9 +37,14 @@ export default defineCommand({
       }
       const sealed = row.condition === closedPosttest;
       if (row.bankDraft !== undefined) {
+        const { allowUnverifiedPractice } = row;
         if (sealed || row.data !== undefined || typeof row.id !== 'string' || !isJson(row.bankDraft) ||
+            (allowUnverifiedPractice !== undefined && allowUnverifiedPractice !== true) ||
             typeof row.savedAt !== 'string' || new Date(row.savedAt).toISOString() !== row.savedAt) throw new Error('题库组卷输入无效。');
-        return { id: factId(row.id), bankDraft: row.bankDraft, savedAt: row.savedAt, sealed };
+        return {
+          id: factId(row.id), bankDraft: row.bankDraft, savedAt: row.savedAt, sealed,
+          ...(allowUnverifiedPractice ? { allowUnverifiedPractice } : {}),
+        };
       }
       const { expectedIntakeRev } = row;
       if (expectedIntakeRev !== undefined && (!isPositiveRevision(expectedIntakeRev) || sealed)) throw new Error('题卡版本无效。');
@@ -47,7 +52,7 @@ export default defineCommand({
     },
   },
   write: async (ctx, input) => {
-    const { id, sealed } = input;
+    const { id } = input;
     if ('practice' in input && input.practice) {
       const { practice } = input;
       const question = await openArithmeticPractice(ctx.read, practice.question, undefined, storagePurpose);
@@ -61,8 +66,11 @@ export default defineCommand({
         data: practiceCustody({ kind: 'sealed', question: { id: sourceId, rev }, paper: { id, rev: 1 }, savedAt: practice.savedAt }),
       }];
     }
-    const data = input.bankDraft === undefined ? input.data : await freezeWorkbookBank(ctx.read, id, input.bankDraft, input.savedAt);
-    if (!data || (input.bankDraft === undefined && data.questions.some(q => q.kind === 'bank'))) {
+    const { sealed } = input;
+    const isBank = 'bankDraft' in input;
+    const data = isBank
+      ? await freezeWorkbookBank(ctx.read, id, input.bankDraft, input.savedAt, input.allowUnverifiedPractice === true) : input.data;
+    if (!data || (!isBank && data.questions.some(q => q.kind === 'bank'))) {
       throw new WorkbookSourceMismatch('题库题项须由发放命令冻结。');
     }
     const expectedIntakeRev = 'expectedIntakeRev' in input ? input.expectedIntakeRev : undefined;

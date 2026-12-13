@@ -234,7 +234,7 @@ if (
 }
 
 const workbook = openWorkbook(db, activity, {
-  capture, assessment: workbookAssessment, pythonHost,
+  capture, assessment: workbookAssessment, pythonHost, verificationConfigured: Boolean(iqdbHost),
   context: { backtrace: workbookBacktrace, activePosttest: retention.activePosttest },
   preSubmit: createStudioPreSubmitAuthority(db),
   onResearchFactsChanged: async (tx, tick, changes) => {

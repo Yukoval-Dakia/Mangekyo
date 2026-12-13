@@ -6,42 +6,46 @@ import {
 } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionForRelease, projectQuestionPrompt, readQuestionPartMaterial } from '@mangekyo/module-content/views/question-release';
 import { assessmentRelease, type AssessmentRelease } from './assessment-values.ts';
+import { inspectBankQuestion } from './iqdb-selection.ts';
 import { validateBankItem } from './question-assessment.ts';
 import { allowsPurpose, memoAsync } from './validation.ts';
 import { bankTextRubric, workbookGradingConstraints } from './workbook-grading-rules.ts';
 import {
-  sharedMaterialWitnesses, workbookAttempt, workbookAttemptType, workbookBankReference, workbookDraft,
+  isWorkbookBankReference, sharedMaterialWitnesses, workbookAttempt, workbookAttemptType, workbookBankReference, workbookDraft,
   workbookPaper, workbookPaperType, WorkbookSourceMismatch,
-  type WorkbookBankQuestion, type WorkbookPaper, type WorkbookSourceQuestionRef,
+  type WorkbookBankQuestion, type WorkbookPaper,
 } from './workbook-values.ts';
 
 export const includesBankReferences = (value: unknown) => {
   const questions = (value as { questions?: unknown } | null)?.questions;
-  return Array.isArray(questions) && questions.some(q => q && typeof q === 'object' && Object.keys(q).length === 1 && Object.hasOwn(q, 'sourceQuestionRef'));
+  return Array.isArray(questions) && questions.some(isWorkbookBankReference);
 };
+export const hasUnverifiedBankQuestions = (paper: WorkbookPaper) =>
+  paper.questions.some(q => q.kind === 'bank' && q.verification.status === 'unverified_ai');
 
 const mapSourceError = (message: string) => (error: unknown): never => {
   if (error instanceof Error && !('code' in error)) throw new WorkbookSourceMismatch(message);
   throw error;
 };
 
-async function freezeQuestion(read: ReadContext, ref: WorkbookSourceQuestionRef, itemId: string, partEdge?: string) {
-  const source = await read.fact(factId(ref.id), { mode: 'following' });
-  let verificationId: string | undefined;
-  const released = await openQuestionForRelease(
-    {
-      fact: read.fact,
-      async slot<Value = Json>(...args: Parameters<ReadContext['slot']>) {
-        const found = await read.slot<Value>(...args);
-        verificationId = found.id;
-        return found;
-      },
-    },
-    source.ref.id, 'practice',
-  );
-  if (released.ref.rev !== ref.rev || source.ref.rev !== ref.rev || !verificationId) throw new Error('题库题版已变化。');
+async function freezeQuestion(
+  read: ReadContext,
+  { ref, conceptIds }: NonNullable<ReturnType<typeof workbookBankReference>>,
+  itemId: string,
+  allowUnverifiedPractice: boolean,
+  partEdge?: string,
+) {
+  const source = await read.fact(factId(ref.id), { mode: 'following', requirePurpose: 'teaching' });
+  if (source.ref.rev !== ref.rev) throw new Error('题库题版已变化。');
+  const inspected = allowUnverifiedPractice && await inspectBankQuestion(read, source.ref.id, ref.rev, { allowUnverifiedPractice });
+  const unverifiedContract = inspected ? inspected.unverifiedBankContract : undefined;
+  const released = unverifiedContract
+    ? { ref: source.ref, asset: questionAsset(source.value), contract: unverifiedContract, verificationId: undefined }
+    : await openQuestionForRelease(read, source.ref.id, 'practice');
+  if (released.ref.rev !== ref.rev) throw new Error('题库题版已变化。');
   const item = { ...released.contract.items[0]!, itemId };
   validateBankItem(item, released.contract.releaseRef);
+  const concepts = [...new Set([...(conceptIds ?? []), ...item.criteria.flatMap(c => c.kcLinks?.map(link => link.kcId) ?? [])])];
   const basis = new Map<string, TextbookBasis>();
   const tracked: ReadContext = {
     ...read,
@@ -64,7 +68,9 @@ async function freezeQuestion(read: ReadContext, ref: WorkbookSourceQuestionRef,
   }
   const question: WorkbookBankQuestion = {
     id: itemId, kind: 'bank', prompt, sourceQuestionRef: ref, sourceAccessEpoch: source.accessEpoch,
-    explanation: null, sourceBasis: [...basis.values()], verification: { derivationId: verificationId },
+    explanation: null, sourceBasis: [...basis.values()],
+    verification: released.verificationId ? { derivationId: released.verificationId } : { status: 'unverified_ai' },
+    ...(concepts.length ? { conceptIds: concepts.slice(0, 20) } : {}),
     ...(blocks ? { blocks } : {}), ...(controls[0] ? { interaction: controls[0] } : {}),
     sharedMaterials: sharedMaterials.map(({ source: { id, rev, type }, ...material }) => ({ ...material, source: { id, rev, type } })),
   };
@@ -72,7 +78,9 @@ async function freezeQuestion(read: ReadContext, ref: WorkbookSourceQuestionRef,
   return { question, item };
 }
 
-export async function freezeWorkbookBank(read: ReadContext, id: FactId, input: Json, savedAt: string): Promise<WorkbookPaper> {
+export async function freezeWorkbookBank(
+  read: ReadContext, id: FactId, input: Json, savedAt: string, allowUnverifiedPractice = false,
+): Promise<WorkbookPaper> {
   const raw = input as { questions?: unknown; partEdges?: Record<string, string>; assessmentRelease?: unknown } | null;
   if (!raw || raw.assessmentRelease !== undefined || !Array.isArray(raw.questions) || !raw.questions.length || raw.questions.length > 100) {
     throw new Error('题库组卷格式无效。');
@@ -80,11 +88,11 @@ export async function freezeWorkbookBank(read: ReadContext, id: FactId, input: J
   const questions = new Map<number, WorkbookBankQuestion>();
   const items: AssessmentRelease['items'][number][] = [];
   for (const [index, entry] of raw.questions.entries()) {
-    const ref = workbookBankReference(entry);
-    if (!ref) continue;
-    const frozen = await freezeQuestion(read, ref, `q${index + 1}`, raw.partEdges?.[`${ref.id}:${ref.rev}`]).catch(
-      mapSourceError('题版、来源或独立核验当前不可用。'),
-    );
+    const bank = workbookBankReference(entry);
+    if (!bank) continue;
+    const partEdge = raw.partEdges?.[`${bank.ref.id}:${bank.ref.rev}`];
+    const frozen = await freezeQuestion(read, bank, `q${index + 1}`, allowUnverifiedPractice, partEdge)
+      .catch(mapSourceError('题版、来源或独立核验当前不可用。'));
     questions.set(index, frozen.question);
     items.push(frozen.item);
   }

@@ -22,7 +22,7 @@ import {
   type WorkbookQuestionAttachments, type WorkbookQuestionAttachmentViews,
 } from './workbook-attachments.ts';
 import {
-  independentlyAuthoredPaper, sourceQuestionRef, workbookAssessmentConsent,
+  independentlyAuthoredPaper, optionalConceptIds, sourceQuestionRef, workbookAssessmentConsent,
   workbookAttemptType, workbookPaperType, workbookRequestId,
 } from './workbook-reference-values.ts';
 
@@ -96,6 +96,7 @@ export type WorkbookQuestionView =
   | {
     id: string; kind: 'bank'; prompt: string; selfCheck: false; sourceQuestionRef: WorkbookSourceQuestionRef;
     conceptIds?: readonly FactId[];
+    verificationStatus?: 'unverified_ai';
     responseSchema: AssessmentRelease['items'][number]['slots']; sharedMaterials: readonly JsonObject[];
     blocks?: readonly JsonObject[]; topologyInputs?: readonly QuestionTopologyInput[]; interaction?: JsonObject;
     requiresAssessmentConsent?: true; codeLanguage?: string;
@@ -134,10 +135,17 @@ export type WorkbookDetail = {
 
 export const workbookPaper = paperFact.schema.parse;
 export const workbookAttempt = attemptFact.schema.parse;
-export const workbookBankReference = (value: unknown) => {
-  const row = record(value);
-  return Object.keys(row).length === 1 ? sourceQuestionRef(row.sourceQuestionRef) : undefined;
-};
+export function isWorkbookBankReference(value: unknown): value is Record<string, unknown> {
+  const row = optionalRecord(value);
+  return Boolean(row && Object.hasOwn(row, 'sourceQuestionRef') &&
+    Object.keys(row).every(key => key === 'sourceQuestionRef' || key === 'conceptIds'));
+}
+export function workbookBankReference(value: unknown) {
+  if (!isWorkbookBankReference(value)) return;
+  const ref = sourceQuestionRef(value.sourceQuestionRef);
+  if (!ref) throw new Error('题库题项缺少来源题版。');
+  return { ref, conceptIds: optionalConceptIds(value.conceptIds, '题库题项') };
+}
 export const isStandaloneWorkbookPaper = (value: unknown): boolean => {
   const paper = tryOr(() => workbookPaper(value));
   return Boolean(paper && !paper.assessmentRelease && independentlyAuthoredPaper(paper));

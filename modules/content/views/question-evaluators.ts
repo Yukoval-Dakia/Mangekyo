@@ -18,12 +18,16 @@ type NumericEvaluationResult = ExtendedEvaluationResult & {
 };
 
 export const numericEquivalenceEvaluator = { id: 'numeric-equivalence', version: '1' } as const;
+const numericToleranceEvaluator = { id: 'numeric-tolerance', version: '1' } as const;
+const numericEvaluators = [numericEquivalenceEvaluator, numericToleranceEvaluator] as const;
 export const multiSchemeBestEvaluator = { id: 'multi-scheme-best', version: '1' } as const;
 export const rangeConstraintEvaluator = { id: 'range-constraint', version: '1' } as const;
 export const topologyEquivalenceEvaluator = { id: 'topology-equivalence', version: '1' } as const;
 export const extendedQuestionEvaluators = [
-  numericEquivalenceEvaluator, multiSchemeBestEvaluator, rangeConstraintEvaluator, topologyEquivalenceEvaluator,
+  ...numericEvaluators, multiSchemeBestEvaluator, rangeConstraintEvaluator, topologyEquivalenceEvaluator,
 ] as const;
+export const isNumericEquivalenceEvaluator = (evaluator: AssessmentEvaluatorRef): boolean =>
+  numericEvaluators.some(entry => entry.id === evaluator.id && entry.version === evaluator.version);
 
 const answerNumberPattern = /^([+-]?\d+\s*\/\s*\d+|[+-]?10\s*\^\s*(?:\{\s*[+-]?\d+\s*\}|[+-]?\d+)|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+|\s*(?:×|\*|·|\\times)\s*10\s*\^\s*(?:\{\s*[+-]?\d+\s*\}|[+-]?\d+))?)(?:\s+(\S.*))?$/u;
 const precisionPattern = /^[+-]?(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/u;
@@ -94,7 +98,10 @@ function validateNumericSlot(criterion: AssessmentCriterion, slots: readonly Ans
 }
 
 function readNumericRule(criterion: AssessmentCriterion) {
-  const [maximum, params] = [requireCriterionHeader(criterion, numericEquivalenceEvaluator, '数值等价评估'), record(criterion.parameters)];
+  const ref = numericEvaluators.find(entry => entry.id === criterion.evaluator.id);
+  if (!ref) throw new Error('数值等价评估需要已知判定器。');
+  const maximum = requireCriterionHeader(criterion, ref, '数值等价评估');
+  const params = record(criterion.parameters);
   fields(params, 'expected', 'tolerance', 'unit', 'acceptedUnits', ...precisionFields);
   if (!Object.hasOwn(params, 'expected') || !Object.hasOwn(params, 'tolerance')) throw new Error('数值等价评估需要期望值与容差。');
   const expected = typeof params.expected === 'number' || typeof params.expected === 'string' ? numericAnswerRational(params.expected) : null;
@@ -317,8 +324,13 @@ function readTopologyCriterion(criterion: AssessmentCriterion, slots?: readonly 
   return topologyRule(criterion.parameters);
 }
 
+const numericDispatch = {
+  validate: validateNumericEquivalence,
+  evaluate: (c: AssessmentCriterion, a: readonly AssessmentAnswerValue[]) => evaluateNumericEquivalence(c, a).proportion,
+};
 const extendedDispatch = {
-  [numericEquivalenceEvaluator.id]: { validate: validateNumericEquivalence, evaluate: (c: AssessmentCriterion, a: readonly AssessmentAnswerValue[]) => evaluateNumericEquivalence(c, a).proportion },
+  [numericEquivalenceEvaluator.id]: numericDispatch,
+  [numericToleranceEvaluator.id]: numericDispatch,
   [multiSchemeBestEvaluator.id]: { validate: validateMultiSchemeBest, evaluate: (c: AssessmentCriterion, a: readonly AssessmentAnswerValue[]) => evaluateMultiSchemeBest(c, a).proportion },
   [rangeConstraintEvaluator.id]: { validate: validateRangeConstraint, evaluate: (c: AssessmentCriterion, a: readonly AssessmentAnswerValue[]) => evaluateRangeConstraint(c, a).proportion },
   [topologyEquivalenceEvaluator.id]: {
