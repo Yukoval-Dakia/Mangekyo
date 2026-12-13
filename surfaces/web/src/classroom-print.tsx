@@ -2,7 +2,7 @@ import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { useCallback, useMemo, useState } from 'react';
 import { api, isCarePauseTurn, type Session } from './api';
 import { CLASSROOM_STEP_STATUS, roomApi, roomPath, type Classroom } from './classroom-contract';
-import MathText from './math-text';
+import MathText, { MathLabel } from './math-text';
 import { Message } from './message';
 import { readSession, type MountedSession } from './presentation/session-artifacts';
 import { InterleavedTurnBody } from './shell/CompanionThreadParts';
@@ -31,14 +31,14 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
 
   return (
     <article className="print-paper classroom-paper">
-      <h1>{room.topic}</h1>
+      <h1><MathLabel text={room.topic} /></h1>
       <p className="classroom-paper-meta">
         {handout ? `预计 ${room.minutes} 分钟 · 活讲义第 ${handout.rev} 版 · 共 ${blocks.length} 块` : `预计 ${room.minutes} 分钟 · 共 ${steps.length} 步`}
       </p>
       <ol>
         {handout ? blocks.map(block => (
           <li key={block.id}>
-            <h2>{block.title}</h2>
+            <h2><MathLabel text={block.title} /></h2>
             {block.kind === 'explanation' && <Message text={stripMkxToFallback(block.markdown)} />}
             {block.kind === 'question' && (
               <>
@@ -70,7 +70,7 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
           const mounts = active ? history.mounts.filter(m => m.turnId === step.turnId) : [];
           return (
             <li key={step.id}>
-              <h2>{step.title}</h2>
+              <h2><MathLabel text={step.title} /></h2>
               {step.status !== 'presented' && <p className="classroom-paper-status">{CLASSROOM_STEP_STATUS[step.status]}</p>}
               {(turn?.message || mounts.length > 0) && (
                 <InterleavedTurnBody message={stripMkxToFallback(turn?.message ?? '')} mounts={mounts} live={false} />

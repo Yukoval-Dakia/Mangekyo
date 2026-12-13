@@ -4,7 +4,7 @@ import {
   type Classroom, type HandoutBlock, type HandoutBlockStatus,
 } from './classroom-contract';
 import { Icon } from './icons';
-import MathText from './math-text';
+import MathText, { MathLabel } from './math-text';
 import { stripInline, stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { MkxBlock } from './presentation/mkx/MkxBlock';
 import { useVisualMode } from './presentation/visual-mode';
@@ -251,7 +251,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                 document.getElementById(`handout-block-${blk.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
               }}
             >
-              <span>{i + 1}. {blk.title}</span><small>{blockKindLabel(blk)}</small>
+              <span>{i + 1}. <MathLabel text={blk.title} /></span><small>{blockKindLabel(blk)}</small>
             </button>
           ))}
         </div>
@@ -293,7 +293,9 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
             >
               <SurfaceCard tone={block.status === 'skipped' ? 'low' : 'lowest'} pad="comfortable" className="classroom-block-card">
                 <header className="classroom-block-head">
-                  <div className="classroom-block-title-row"><span className="classroom-block-index">{index + 1}</span><h3>{block.title}</h3></div>
+                  <div className="classroom-block-title-row">
+                    <span className="classroom-block-index">{index + 1}</span><h3><MathLabel text={block.title} /></h3>
+                  </div>
                   <div className="classroom-block-badges">
                     <Chip tone="neutral">{blockKindLabel(block)}</Chip>
                     <Chip tone={block.status === 'answered' ? 'sage' : isAiUpdated ? 'amber' : 'neutral'}>{isAiUpdated ? 'AI 刚刚更新' : STATUS_LABEL[block.status]}</Chip>

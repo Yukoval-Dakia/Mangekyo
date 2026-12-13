@@ -1,8 +1,8 @@
 import katex from 'katex';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { normalizeMathDelimiters, normalizeMathLineBreaks } from './math-blocks.ts';
-import MathText from './math-text.tsx';
+import { foldTexEscapes, normalizeMathDelimiters, normalizeMathLineBreaks } from './math-blocks.ts';
+import MathText, { MathLabel } from './math-text.tsx';
 import { mathOptions } from './presentation/math-options.ts';
 import { hydrateCanvasMarkupMath } from './presentation/MicroCanvasFrame.tsx';
 import { MkxBlock } from './presentation/mkx/MkxBlock.tsx';
@@ -68,5 +68,21 @@ describe('MAN-291 浙江化学三大守恒式', () => {
     expect(normalizeMathDelimiters('\\[x+1\\]')).toBe('\n\n$$\nx+1\n$$\n\n');
     const code = '~~~tex\n' + original + '\n~~~';
     expect(renderToStaticMarkup(<MathText text={code} />)).toContain(original);
+  });
+
+  it('MathLabel 与 foldTexEscapes 保留多行 TeX 换行符并仅折叠传输重复转义', () => {
+    const aligned = '$$\\begin{aligned}a&=b\\\\c&=d\\end{aligned}$$';
+    const doubledAligned = '$$\\\\begin{aligned}a&=b\\\\\\\\c&=d\\\\end{aligned}$$';
+    expect(foldTexEscapes(aligned)).toBe(aligned);
+    expect(foldTexEscapes(doubledAligned)).toBe(aligned);
+    expect(foldTexEscapes('$$a=b\\\\c=d$$')).toBe('$$a=b\\\\c=d$$');
+    expect(foldTexEscapes(`$$${original}$$`)).toBe(`$$${original}$$`);
+    expect(foldTexEscapes('$\\\\text{Na}_2\\\\text{CO}_3$')).toBe('$\\text{Na}_2\\text{CO}_3$');
+    expect(foldTexEscapes('\\\\frac{a}{b} + \\\\(\\\\text{x}\\\\)')).toBe('\\frac{a}{b} + \\(\\text{x}\\)');
+    for (const text of [aligned, doubledAligned, `$$${original}$$`]) {
+      const html = renderToStaticMarkup(<MathLabel text={text} />);
+      expect(html).toContain('katex');
+      expect(html).not.toContain('katex-error');
+    }
   });
 });

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { AuthoringUiError } from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { DRAFT_LABEL, handoutReady } from '../classroom-contract';
+import { MathLabel } from '../math-text';
 import { Icon } from '../icons';
 import type { TodayMemorizeSummary } from '../memorize/session-model';
 import { nextIsoDay } from '../shared/format-time';
@@ -160,7 +161,7 @@ function FocusCard({
   ariaLabel = '今日主焦点', tone = 'primary', className = 'tv2-focus', chips, title, why, children, actions, extra,
 }: {
   ariaLabel?: string; tone?: 'primary' | 'low'; className?: string; chips?: ReactNode;
-  title?: string; why?: string; children?: ReactNode; actions?: ReactNode; extra?: ReactNode;
+  title?: ReactNode; why?: ReactNode; children?: ReactNode; actions?: ReactNode; extra?: ReactNode;
 }) {
   return (
     <SurfaceCard as="section" tone={tone} className={className} aria-label={ariaLabel}>
@@ -221,7 +222,7 @@ export function FocusRoomCard({ room, onNavigate }: { room: ActiveRoom; onNaviga
   );
   return (
     <FocusCard
-      chips={chips} title={room.topic.trim() || '未命名课堂'} why={why}
+      chips={chips} title={<MathLabel text={room.topic.trim() || '未命名课堂'} />} why={<MathLabel text={why} />}
       actions={
         <Button variant="filled" trailingIcon={ARROW} href={`/classroom/${room.id}`} onNavigate={onNavigate}>
           {ready ? '立即开讲' : '继续课堂'}

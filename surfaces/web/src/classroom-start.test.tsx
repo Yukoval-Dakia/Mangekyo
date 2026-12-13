@@ -2,7 +2,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue } from './__tests__/dom-harness.ts';
 import { ClassroomRoom } from './classroom.tsx';
-import { ClassroomStart } from './classroom-start.tsx';
+import { ClassroomPrint } from './classroom-print.tsx';
+import { FocusRoomCard } from './today-v2/TodayTasks.tsx';
+import { ClassroomStart, questionExcerpt } from './classroom-start.tsx';
 import { TodaySurface } from './today-v2/TodaySurface.tsx';
 import { dismissUndoToast, UndoToastHost } from './ui/UndoToast.tsx';
 
@@ -438,4 +440,80 @@ it('MAN-289 keeps retries available on failure and swaps the draft in place on s
   } finally {
     await view.unmount();
   }
+});
+
+const physics = '$L_1=L$';
+const chemistry = String.raw`$\text{Na}_2\text{CO}_3$`;
+const formulas = `${physics}、${chemistry}`;
+
+function expectMathLabel(container: HTMLElement, selector: string, count = 2) {
+  const label = container.querySelector(selector)!;
+  expect(label, selector).toBeTruthy();
+  expect(label.querySelectorAll('.katex'), selector).toHaveLength(count);
+  expect(label.querySelector('.katex-error, p')).toBeNull();
+  expect(label.textContent).not.toContain(physics);
+  expect(label.textContent).not.toContain(chemistry);
+}
+
+it('MAN-326 错因微课优先展示概念名，理由、题干、在学与归档标题均排版公式', async () => {
+  const concept = '双杆电磁感应的动量守恒';
+  apiMock.mockImplementation(async (path: string) => {
+    if (path === '/review') return [
+      { concept, prompt: '物化综合题 ' + formulas, faultSummary: '核对 ' + formulas },
+      { prompt: formulas },
+    ];
+    if (path === '/classrooms?status=active') return { items: [{ id: 'room', topic: formulas, activeStepTitle: formulas }] };
+    if (path === '/classrooms?limit=20') return { items: [{ id: 'old', topic: formulas, status: 'finished' }] };
+    return { items: [], templates: [] };
+  });
+  const view = await mountComponent(<ClassroomStart settings={MOCK_SETTINGS} />);
+  try {
+    await flushMicrotasks(8);
+    const cards = view.container.querySelectorAll<HTMLElement>('.classroom-course-card');
+    expect(cards[0]!.querySelector('h3')?.textContent).toBe(concept);
+    expectMathLabel(cards[0]!, '.classroom-course-reason');
+    expectMathLabel(cards[0]!, '.classroom-card-sub');
+    expectMathLabel(cards[1]!, 'h3');
+    expectMathLabel(view.container, '.classroom-ready-card h3');
+    expectMathLabel(view.container, '.classroom-ready-card .classroom-card-sub');
+    expectMathLabel(view.container, '.classroom-room-copy strong');
+  } finally {
+    await view.unmount();
+  }
+});
+
+it.each(['课堂', '打印', '今天'])('MAN-326 %s标题和步骤支持行内公式和块公式，保留普通文本', async surface => {
+  const topic = '**双杆** ' + formulas;
+  const title = String.raw`价格 \$5，\(L_1=L\)、\[\\text{Na}_2\\text{CO}_3\]`;
+  const room = { ...draftRoom, topic, handout: { ...draftRoom.handout, blocks: [{ ...draftRoom.handout.blocks[0], title }] } };
+  apiMock.mockImplementation(async (path: string) => {
+    if (path === '/classrooms/room') return room;
+    if (path === '/classrooms/room/print') return { classroom: room, session: { id: room.sessionId, turns: [] } };
+    return { running: [], recentTools: [], patterns: [], turns: [] };
+  });
+  const view = await mountComponent(surface === '课堂' ? <ClassroomRoom id="room" /> : surface === '打印'
+    ? <ClassroomPrint id="room" /> : <FocusRoomCard room={{ id: 'room', topic, activeStepTitle: title }} />);
+  try {
+    await flushMicrotasks(8);
+    const heading = surface === '今天' ? '.tv2-focus h2' : 'h1';
+    expectMathLabel(view.container, heading);
+    expect(view.container.querySelector(heading)?.textContent).toContain('**双杆**');
+    const step = surface === '课堂' ? '.classroom-block-title-row h3' : surface === '打印' ? '.classroom-paper h2' : '.tv2-focus-why';
+    expectMathLabel(view.container, step);
+    expect(view.container.querySelector(step)?.textContent).toContain('价格 $5');
+  } finally {
+    await view.unmount();
+  }
+});
+
+it('MAN-326 摘录跳过公式里的句读，识别转义美元与块公式，长公式前或后整段截断', () => {
+  const display = '$$x=1，y=2$$';
+  const price = String.raw`售价 \$5`;
+  const long = '$' + 'a+'.repeat(40) + 'b$';
+  expect(questionExcerpt(price + '，' + long, 10)).toBe(price);
+  expect(questionExcerpt(display + '，' + long, 16)).toBe(display);
+  expect(questionExcerpt('求电荷守恒式' + long + '的系数', 28)).toBe('求电荷守恒式');
+  expect(questionExcerpt(long + '的系数如何确定', 28)).toBe(long);
+  expect(questionExcerpt('双杆' + physics + '与' + display + '的关系', 12)).toBe('双杆' + physics + '与');
+  expect(questionExcerpt('求' + '$$' + long.slice(1, -1) + '$$' + '的值', 28)).toBe('求');
 });

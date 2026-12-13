@@ -43,7 +43,7 @@ export function ReadState({ resource }: { resource: Resource<unknown> }) {
   ) : null;
 }
 
-export function PageTitle({ title, children, meta }: { title: string; children?: ReactNode; meta?: string }) {
+export function PageTitle({ title, children, meta }: { title: ReactNode; children?: ReactNode; meta?: string }) {
   return (
     <header className="section-heading">
       <div>

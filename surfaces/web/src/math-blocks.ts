@@ -3,7 +3,38 @@
  * Zero React/DOM dependencies so unit tests and streaming renderers share one source of truth.
  */
 
-import { dollarMathPattern } from '@mangekyo/presentation-runtime/mkx';
+import { dollarMathPattern, mapDollarMath } from '@mangekyo/presentation-runtime/mkx';
+
+const ODD_TEX_CMD = /(?<!\\)(?:\\\\)*\\[A-Za-z]{2,}/;
+const EVEN_TEX_CMD = /(?<!\\)(?:\\\\)+[A-Za-z]{2,}/;
+const DOUBLED_TEX_BLOCK = /(?<!\\)(?:\\\\\[[\s\S]*?\\\\\]|\\\\\([^\n]*?\\\\\))/g;
+
+function foldTexBody(tex: string): string {
+  if (!tex.includes('\\\\')) return tex;
+  if (ODD_TEX_CMD.test(tex) || !EVEN_TEX_CMD.test(tex)) return tex;
+  return tex.replace(/\\\\/g, '\\');
+}
+
+function foldOutsideDollar(chunk: string): string {
+  if (!chunk.includes('\\\\')) return chunk;
+  let out = '';
+  let last = 0;
+  for (const match of chunk.matchAll(DOUBLED_TEX_BLOCK)) {
+    out += foldTexBody(chunk.slice(last, match.index));
+    const token = match[0];
+    out += `\\${token[2]}${foldTexBody(token.slice(3, -3))}\\${token.at(-1)}`;
+    last = match.index + token.length;
+  }
+  return out + foldTexBody(chunk.slice(last));
+}
+
+export function foldTexEscapes(text: string): string {
+  if (!text.includes('\\\\')) return text;
+  return mapDollarMath(text, foldOutsideDollar, span => {
+    const width = span.startsWith('$$') ? 2 : 1;
+    return span.slice(0, width) + foldTexBody(span.slice(width, -width)) + span.slice(-width);
+  }).join('');
+}
 
 const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
 const TEX_LENGTH = /^(?:[+-]\s*)?(?:\d+(?:\.\d*)?|\.\d+)\s*(?:pt|pc|in|bp|cm|mm|dd|cc|sp|em|ex|mu)$/i;
