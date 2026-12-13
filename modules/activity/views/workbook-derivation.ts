@@ -12,11 +12,16 @@ const sameStep = (a: string, b: string) => normalizeExactWorkbookAnswer(a) === n
 
 const hasCalculations = (steps: readonly DerivationStepInput[]) => steps.filter(s => /[=＝⇒→∴]/u.test(s.step)).length >= 2;
 
+const NEGATED_STEP_FAULT = /(?:没|无|未|非|不(?:存在|是|算|会)?$)/u;
+
 function markedStep(comments: readonly string[], count: number) {
   for (const comment of comments) {
-    const match = /第\s*(\d+)\s*步[^。！？\n]{0,20}(?:错|漏|不符|不成立|偏差|有误)/u.exec(comment);
-    const index = Number(match?.[1]) - 1;
-    if (index >= 0 && index < count) return index;
+    for (const clause of comment.split(/[，,；;。！？\n]/u)) {
+      const match = /第\s*(\d+)\s*步([^，,；;。！？\n]{0,20}?)(?:错|漏|不符|不成立|偏差|有误)/u.exec(clause);
+      if (!match || NEGATED_STEP_FAULT.test(match[2]!.trim())) continue;
+      const index = Number(match[1]) - 1;
+      if (index >= 0 && index < count) return index;
+    }
   }
   return undefined;
 }
@@ -86,7 +91,12 @@ export function workbookStepVerdicts(
       ? '这一步和参考写法不同，条件和运算都成立吗？'
       : '目前只能确认整题有偏差，能从结论往前核对吗？';
   const base = buildDerivationEcfView({
-    steps: compared.map((s, i) => i === index ? { ...s, valid: false } : s), minimalQuestion,
+    steps: compared.map((s, i) => {
+      if (i === index) return { ...s, valid: false };
+      if (i < index && !s.valid) return { step: s.step };
+      return s;
+    }),
+    minimalQuestion,
   });
   const verdicts = base.stepVerdicts.map(v => {
     if (v.stepIndex < index && !compared[v.stepIndex]?.valid) return { ...v, status: 'unknown' as const };
