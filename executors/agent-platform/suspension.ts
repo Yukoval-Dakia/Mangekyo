@@ -5,14 +5,23 @@ import type { createRecoveryGuard, ToolExecutionOutput, ToolSuspension } from '.
 
 type AgentTurn = { readonly agentId: string; readonly turnId: string };
 export type AgentCheckpoint = AgentTurn & { readonly sessionId: string; readonly id: string };
+export type AgentCheckpointBeginResult =
+  | void
+  | { readonly kind: 'suspended'; readonly id: string; readonly payload: unknown }
+  | { readonly kind: 'resumed'; readonly payload: unknown }
+  | { readonly kind: 'completed'; readonly result: unknown };
+export type AgentCheckpointTakeResult =
+  | undefined
+  | { readonly kind: 'resumed'; readonly pending: unknown }
+  | { readonly kind: 'completed'; readonly result: unknown };
 export type AgentCheckpointStore = {
   readonly sessionId: string;
-  /** A retry returns the prior suspension, or the claimed answer with a null id. */
-  begin(turn: AgentTurn): Promise<void | { id: string | null; payload: unknown }>;
+  /** A retry returns the prior suspension, claimed answer, or completed result. */
+  begin(turn: AgentTurn): Promise<AgentCheckpointBeginResult>;
   save(ref: AgentCheckpoint, payload: unknown): Promise<void>;
-  take(ref: AgentCheckpoint, result: ToolExecutionOutput): Promise<unknown>;
+  take(ref: AgentCheckpoint, result: ToolExecutionOutput): Promise<AgentCheckpointTakeResult>;
   abandon(turnId: string): Promise<boolean>;
-  finish(turn: AgentTurn): Promise<void>;
+  finish(turn: AgentTurn, result: unknown): Promise<void>;
 };
 
 export type SuspendableOptions = AgentRunOptions & {

@@ -151,10 +151,17 @@ it.skipIf(!testDatabaseUrl)('reenters after a worker exits during begin, suspens
     await store.take(start.checkpoint, answer);
     expect(await runAgent(spec, null, options)).toMatchObject({ kind: 'done', result: { output: 'done' } });
     expect(calls).toBe(2);
-    expect(await store.status(identity.turnId)).toBeUndefined();
+    expect(await store.status(identity.turnId)).toBe('completed');
+    expect(await runAgent(spec, null, options)).toMatchObject({ kind: 'done', result: { output: 'done' } });
+    expect(await resumeAgent(start.checkpoint, answer, spec, null, options)).toMatchObject({ kind: 'done', result: { output: 'done' } });
+    expect(calls).toBe(2);
+    await expect(
+      resumeAgent(start.checkpoint, { content: JSON.stringify({ ok: true, data: { choice: 9 } }) }, spec, null, options),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
     await store.begin({ ...identity, turnId: 'old' });
     await store.begin({ ...identity, turnId: 'new' });
     await expect(store.begin({ ...identity, turnId: 'old' })).rejects.toThrow('superseded');
     expect(await store.status('new')).toBe('active');
+    expect(await store.status(identity.turnId)).toBe('completed');
   });
 });

@@ -594,8 +594,9 @@ async function runLoop<TInput, TOutput>(
   const finishTurn = async (): Promise<AgentOutcome<TOutput>> => {
     const finalState = cloneState(state);
     const output = await spec.finalize(finalState, input);
-    await store?.finish(identity);
-    return { kind: 'done', result: { output, state: finalState, usage: usage.finish(now()) } };
+    const result: AgentRunResult<TOutput> = { output, state: finalState, usage: usage.finish(now()) };
+    await store?.finish(identity, result);
+    return { kind: 'done', result };
   };
 
   try {
@@ -890,11 +891,14 @@ export async function runAgent<I, O>(spec: AgentSpec<I, O>, input: I, options: A
     const turnId = options.turnId ?? `${spec.id}-${randomUUID()}`;
     const identity = { agentId: spec.id, turnId };
     const prior = await options.checkpointStore.begin(identity);
-    if (prior && prior.id !== null) {
+    if (prior?.kind === 'completed') {
+      return { kind: 'done' as const, result: prior.result as AgentRunResult<O> };
+    }
+    if (prior?.kind === 'suspended') {
       const checkpoint = { ...identity, sessionId: options.checkpointStore.sessionId, id: prior.id };
       return { kind: 'suspended' as const, checkpoint, interaction: (prior.payload as PendingTurn).request.interaction };
     }
-    return runLoop(spec, input, { ...options, turnId }, prior?.payload as Resume | undefined);
+    return runLoop(spec, input, { ...options, turnId }, prior?.kind === 'resumed' ? (prior.payload as Resume) : undefined);
   }
   const outcome = await runLoop(spec, input, options);
   return outcome.kind === 'suspended' ? outcome : outcome.result;
@@ -910,7 +914,8 @@ export async function resumeAgent<I, O>(
     throw new AgentError('invalid_input', 'Checkpoint scope mismatch');
   }
   const result = 'ok' in toolResult ? { content: JSON.stringify(toolResult), isError: !toolResult.ok } : toolResult;
-  const pending = await options.checkpointStore.take(checkpoint, result) as PendingTurn | undefined;
-  if (!pending) throw new AgentError('invalid_input', 'Checkpoint no longer pending');
-  return runLoop(spec, input, options, { pending, result });
+  const taken = await options.checkpointStore.take(checkpoint, result);
+  if (!taken) throw new AgentError('invalid_input', 'Checkpoint no longer pending');
+  if (taken.kind === 'completed') return { kind: 'done' as const, result: taken.result as AgentRunResult<O> };
+  return runLoop(spec, input, options, { pending: taken.pending as PendingTurn, result });
 }
