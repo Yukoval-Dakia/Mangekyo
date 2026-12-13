@@ -482,7 +482,7 @@ type WorkbookDetailWithAssessment = Omit<wb.WorkbookDetail, 'attempts'> & {
   inhibitionGraduation?: { itemId: string; text: string; attemptId: string };
   assessmentReleaseRef?: FormalAssessmentView['releaseRef'];
   attempts: (wb.WorkbookAttemptView & {
-    rev: number; formalAssessment?: FormalAssessmentView; paperRev?: number;
+    rev: number; formalAssessment?: FormalAssessmentView; legacyAssessmentQueued?: true; paperRev?: number;
     examTimeValue?: ExamTimeValueView; questions: WorkbookQuestionWithContext[];
   })[];
 };
@@ -812,10 +812,25 @@ export function openWorkbook(
         try { return { detail: (await capsules.issued(tx, paperId)) as WorkbookDetailWithAssessment }; }
         catch (error) { mapWorkbookReadFailure(error, '找不到已发放的后测。', '后测当前不可读取。'); }
       }
-      const base = (await ops.loadWorkbookDetail(
+      const loaded = (await ops.loadWorkbookDetail(
         tx, paperId, await readWorkbookPaperSnapshot(tx, paperId),
         capsules.questions(tx), (frozen, ref) => formalAssessment(tx, frozen, ref),
       )) as WorkbookDetailWithAssessment;
+      const queuedLegacy = new Set(
+        (await k.listSlotStates(tx, { slotTypes: [workbookRubricAssessmentSlot] })).flatMap(row => {
+          if (row.pending === 'none') return [];
+          const scope = asRecord(row.scopeKeys);
+          return scope.paperId === paperId && typeof scope.attemptId === 'string' ? [scope.attemptId] : [];
+        }),
+      );
+      const base: WorkbookDetailWithAssessment = queuedLegacy.size ? {
+        ...loaded,
+        attempts: loaded.attempts.map(attempt =>
+          !attempt.formalAssessment && queuedLegacy.has(attempt.id)
+            ? { ...attempt, legacyAssessmentQueued: true as const }
+            : attempt,
+        ),
+      } : loaded;
       if (base.sealedPractice) return { detail: base };
       const detail = { ...base, ...await visiblePaperHints(tx, paperId, base) };
       const bundles = new Map<string, AuthorizedExamTimeValueBundle>();

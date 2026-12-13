@@ -618,7 +618,9 @@ function WorkbookSession({
     setPaper(next);
     setSubmittedAttempt(prev => (prev && next.attempts?.find(a => a.id === prev.id)) ?? next.attempts?.[0] ?? null);
   }, []);
-  const waitingForGrade = submittedAttempt?.formalAssessment?.state === 'queued' ? submittedAttempt.id : undefined;
+  const isAttemptGradingQueued = (attempt?: WorkbookV2Attempt | null) =>
+    attempt?.formalAssessment?.state === 'queued' || attempt?.legacyAssessmentQueued === true;
+  const waitingForGrade = isAttemptGradingQueued(submittedAttempt) ? submittedAttempt?.id : undefined;
   useEffect(() => {
     if (!waitingForGrade) return;
     const controller = new AbortController();
@@ -629,10 +631,10 @@ function WorkbookSession({
       timer = setTimeout(async () => {
         const next = await loadPaper(paperId, controller.signal).catch(() => undefined);
         if (controller.signal.aborted) return;
-        if (next?.attempts?.find(attempt => attempt.id === waitingForGrade)?.formalAssessment?.state === 'queued' || !next) {
+        const nextAttempt = next?.attempts?.find(attempt => attempt.id === waitingForGrade);
+        if (next) applyLoadedPaper(next);
+        if (!next || isAttemptGradingQueued(nextAttempt)) {
           schedule(index + 1);
-        } else {
-          applyLoadedPaper(next);
         }
       }, delays[index]);
     }

@@ -219,6 +219,7 @@ it('MAN-276 旧式 rubric 题交卷在提交事务内登记耐久作业，重启
       });
       expect(calls).toBe(0);
       expect(submitted.attempts[0]?.assessments).toEqual([]);
+      expect(submitted.attempts[0]?.legacyAssessmentQueued).toBe(true);
 
       const queued: WorkRef[] = [];
       await relayPending(db, async (_, intent) => {
@@ -230,6 +231,7 @@ it('MAN-276 旧式 rubric 题交卷在提交事务内登记耐久作业，重启
       expect(calls).toBe(1);
       expect(await readWork(db, queued[0]!)).toBeNull();
       const graded = (await workbook.get(paper.id)).attempts.find(a => a.requestId === 'man276-legacy-att-1');
+      expect(graded?.legacyAssessmentQueued).toBeUndefined();
       expect(graded?.assessments[0]).toMatchObject({
         questionId: 'q1', verdict: 'correct', score: { earned: 2, maximum: 2 },
         checks: [{ criterion: '物理规律', status: 'met', quote: '合外力为零，总动量守恒' }],

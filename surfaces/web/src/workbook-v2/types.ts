@@ -285,6 +285,7 @@ export type WorkbookV2Attempt = {
   questionAttachments?: ReviewAttachmentsMap;
   examTimeValue?: ExamTimeValueView;
   questions?: readonly FocusedQuestion[];
+  legacyAssessmentQueued?: true;
   formalAssessment?: {
     state: string;
     score?: ScorePair | null;

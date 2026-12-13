@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
 import * as transport from '../api.ts';
@@ -139,4 +140,44 @@ it.each(['local', 'workspace', 'paid'] as const)('MAN-276 交卷只提交一次�
     expect(assess).not.toHaveBeenCalled();
     expect(button('确认批改')).toBeUndefined();
   } finally { await view.unmount(); }
+});
+
+it('旧式 rubric 耐久批改排队时展示刷新按钮并自动轮询拉回批改结果', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
+    vi.spyOn(api, 'loadReviewActions').mockResolvedValue({ selfEvaluations: {}, appeals: {} });
+    vi.spyOn(api, 'loadFaultPatterns').mockResolvedValue({ patterns: [], quietMode: true });
+    vi.spyOn(transport, 'api').mockImplementation(async path =>
+      path.endsWith('/presentation') ? { permit: 'granted', recorded: true } : {});
+    const questions = [{ id: 'q1', kind: 'rubric' as const, prompt: '简述动量守恒', selfCheck: false, rubricVersion: 'v1' }];
+    const initial: WorkbookV2Detail = {
+      id: 'legacy-paper', revision: 1, title: '旧式主观卷', questions,
+      attempts: [{
+        id: 'att-1', rev: 1, paperRev: 1, questions, requestId: 'req-1', submittedAt: '2026-12-13T04:00:00Z',
+        feedback: [{ questionId: 'q1', result: 'pending', answer: '合外力为零' }],
+        assessments: [], legacyAssessmentQueued: true,
+      }],
+    };
+    const { legacyAssessmentQueued: _, ...baseAttempt } = initial.attempts![0]!;
+    const settled: WorkbookV2Detail = {
+      ...initial,
+      attempts: [{
+        ...baseAttempt,
+        assessments: [{ id: 'g1', questionId: 'q1', verdict: 'correct', feedback: '合外力为零，理由完整。', evidence: ['合外力为零'] }],
+      }],
+    };
+    const load = vi.spyOn(api, 'loadPaper').mockResolvedValue(settled);
+    const view = await mountComponent(<WorkbookSurface paperId={initial.id} initialPaper={initial} />);
+    try {
+      const button = (label: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent === label);
+      expect(button('刷新批改进度')).toBeDefined();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+      expect(load).toHaveBeenCalledWith('legacy-paper', expect.any(AbortSignal));
+      expect(view.container.textContent).toContain('合外力为零，理由完整。');
+      expect(button('刷新批改进度')).toBeUndefined();
+    } finally { await view.unmount(); }
+  } finally {
+    vi.useRealTimers();
+  }
 });

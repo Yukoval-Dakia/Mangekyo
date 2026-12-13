@@ -56,6 +56,7 @@ export function WorkbookHeader({
     : submittedAttempt.total && typeof submittedAttempt.correctCount === 'number'
       ? `答对 ${submittedAttempt.correctCount} / ${submittedAttempt.total}` : '已交卷';
   const hasHistory = (paper.attempts?.length ?? 0) > 1;
+  const gradingQueued = submittedAttempt.formalAssessment?.state === 'queued' || submittedAttempt.legacyAssessmentQueued === true;
   return (
     <section className="wbv2-review-digest" aria-label="本次作答">
       <div className="wbv2-digest-row">
@@ -79,7 +80,7 @@ export function WorkbookHeader({
           {printHref && <Button variant="text" size="sm" href={printHref}>打印</Button>}
         </div>
       </div>
-      {(hasHistory || submittedAttempt.formalAssessment?.state === 'queued' || submittedAttempt.formalAssessment?.reason) && (
+      {(hasHistory || gradingQueued || submittedAttempt.formalAssessment?.reason) && (
         <div className="wbv2-digest-meta">
           {hasHistory && (
             <select aria-label="作答历史" className="wbv2-history-select" value={submittedAttempt.id} disabled={busyAction}
@@ -89,7 +90,7 @@ export function WorkbookHeader({
               ))}
             </select>
           )}
-          {submittedAttempt.formalAssessment?.state === 'queued' && <Button variant="text" size="sm" onClick={onRefreshPaper}>刷新批改进度</Button>}
+          {gradingQueued && <Button variant="text" size="sm" onClick={onRefreshPaper}>刷新批改进度</Button>}
           {submittedAttempt.formalAssessment?.reason && <span className="wbv2-confirm-text" role="status">{submittedAttempt.formalAssessment.reason}</span>}
         </div>
       )}
