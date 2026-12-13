@@ -148,3 +148,38 @@ it('草稿提问切题后再发送，按草稿捕获的原题项记录提示曝�
     }]);
   } finally { await view.unmount(); }
 });
+
+it('普通题目引用切题后再发送，按被引用题项记录提示曝光而非当前题目', async () => {
+  history.replaceState(null, '', `/papers/${paperId}`);
+  const question = document.createElement('article');
+  Object.assign(question.dataset, { wbv2QuestionId: 'q8', wbv2PaperRev: '5', wbv2PaperId: paperId });
+  document.body.append(question);
+  const replySession: Session = {
+    id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'ready',
+    turns: [turn, { ...turn, turnId: 't2', hintRung: 1 }],
+  };
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(
+    { addEventListener() {}, removeEventListener() {}, close() {} } as unknown as EventSource,
+  );
+  const api = vi.spyOn(transport, 'api').mockImplementation((async (path: string) => {
+    if (path === `/papers/${paperId}/help-exposure`) return { recorded: true };
+    return replySession;
+  }) as typeof transport.api);
+  const initial: Session = { id: 'session', currentTurnId: 't1', caseId: 'companion', status: 'ready', turns: [turn] };
+  const view = await mountComponent(
+    <CompanionCorePane mode="lens" settings={settings} initial={initial} active={true}
+      quote="【引用学习项：第 1 题】求速度" quoteHintItem={{ paperId, itemId: 'q7' }} />,
+  );
+  try {
+    const input = view.container.querySelector('textarea')!;
+    await setInputValue(input, '这题怎么做');
+    const submitBtn = view.container.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    await clickElement(submitBtn);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const exposures = api.mock.calls.filter(([p]) => p === `/papers/${paperId}/help-exposure`);
+    expect(exposures).toHaveLength(1);
+    expect(exposures[0]).toEqual([`/papers/${paperId}/help-exposure`, {
+      method: 'POST', body: { paperRev: 5, itemId: 'q7', level: 'hint_l1', companionPrompt: true },
+    }]);
+  } finally { await view.unmount(); }
+});

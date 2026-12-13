@@ -296,6 +296,8 @@ function App() {
         title: citation.title, text: citation.excerpt,
         ...(citation.focusLabel ? { focusLabel: citation.focusLabel } : {}),
         ...(citation.currentObject ? { currentObject: citation.currentObject } : {}),
+        ...(citation.paperId ? { paperId: citation.paperId } : {}),
+        ...(citation.itemId ? { itemId: citation.itemId } : {}),
       });
     } else {
       citeToCompanion({
