@@ -68,6 +68,7 @@ import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import type { openTextbook } from '../knowledge/textbook.ts';
 import { paperProcessReviewRoutePack, type openCapturePapers } from './capture-papers.ts';
 import { factId as cid, type openClassrooms } from './classroom.ts';
+import { readPacingReminder, savePacingReminder, undoPacingReminder } from './exam-pacing-strategy.ts';
 import type { openLibrary } from './library.ts';
 import { registerPdfRoundtripRoutes } from './pdf-roundtrip.ts';
 import { actOnArtifact, readCalcArtifactById } from './presentation-store.ts';
@@ -124,24 +125,38 @@ export async function runExamPacingHostReview<T extends { readonly slice: Canoni
   return projectExamPacingReview(result);
 }
 
-function examPacingRoutePack(db: Db, deps: { readonly pythonHost?: { derive: ExamPacingDeriver } } = {}): RoutePack {
+function examPacingRoutePack(
+  db: Db, deps: { readonly pythonHost?: { derive: ExamPacingDeriver }; readonly hooks?: CommandHooks },
+): RoutePack {
   const host = openUnconfirmedHost(db);
+  const hooks = deps.hooks ?? createStudioCommandHooks();
   const pacingRead = (tx: ReadTransaction, check: ExternalSourceCheck) =>
     createExternalSourceReader(tx, { purpose: storagePurpose, check, remoteOnly: true });
-  return kit =>
-    kit.get('/api/papers/exam-pacing', (_params, url) => {
+  const review = (paperId?: FactId) => runExamPacingHostReview({
+    gather: () => host.readGuarded((tx, check) => gatherExamPacingSlice(
+      tx, pacingRead(tx, check),
+      (inner, release, ref, epochs) => readWorkbookAssessment(inner, release, ref, { ...epochs, purpose: storagePurpose }),
+      paperId,
+    )),
+    verify: gathered => host.readGuarded((tx, check) => verifyExamPacingSlice(pacingRead(tx, check), gathered)),
+    ...(deps.pythonHost === undefined ? {} : { derive: deps.pythonHost.derive }),
+  });
+  return kit => {
+    kit.get('/api/papers/exam-pacing', async (_params, url) => {
       const rawPaper = url.searchParams.get('paperId');
-      const paperId = rawPaper ? endpointFactId(rawPaper, '试卷标识') : undefined;
-      return runExamPacingHostReview({
-        gather: () => host.readGuarded((tx, check) => gatherExamPacingSlice(
-          tx, pacingRead(tx, check),
-          (inner, release, ref, epochs) => readWorkbookAssessment(inner, release, ref, { ...epochs, purpose: storagePurpose }),
-          paperId,
-        )),
-        verify: gathered => host.readGuarded((tx, check) => verifyExamPacingSlice(pacingRead(tx, check), gathered)),
-        ...(deps.pythonHost === undefined ? {} : { derive: deps.pythonHost.derive }),
-      });
+      if (!rawPaper) return review();
+      const paperId = endpointFactId(rawPaper, '试卷标识');
+      const opening = url.searchParams.get('view') === 'opening';
+      const result = opening ? undefined : await review(paperId);
+      const activeReminder = await host.readGuarded((tx, check) => readPacingReminder(tx, pacingRead(tx, check), paperId, true));
+      if (!result) return { activeReminder: activeReminder ?? null };
+      return activeReminder ? { ...result, activeReminder } : result;
     });
+    kit.postOne('/api/papers/:ulid/exam-pacing-reminder', (id, input) =>
+      savePacingReminder(db, hooks, factId(id), input, () => review(factId(id)), deps.pythonHost?.derive));
+    kit.postOne('/api/papers/:ulid/exam-pacing-reminder/undo', (id, input) =>
+      undoPacingReminder(db, hooks, factId(id), input));
+  };
 }
 
 async function confirmedSolutionDisplay(tx: ReadTransaction, fact: FactSnapshot, paper: string, attempt: string) {
@@ -717,7 +732,7 @@ export function w5RoutePack(
   const packs = [
     workbookAppealRoutePack(db, deps.hooks, deps.runCodeSandbox ? { runCodeSandbox: deps.runCodeSandbox } : {}),
     studyMethodRoutePack(db),
-    examPacingRoutePack(db, deps.pythonHost ? { pythonHost: deps.pythonHost } : {}),
+    examPacingRoutePack(db, deps),
   ];
   return kit => {
     for (const pack of packs) pack(kit);

@@ -30,6 +30,7 @@
     "./views/curiosity-isolation": "./views/curiosity-isolation.ts",
     "./views/diagnosis-slice": "./views/diagnosis-slice.ts",
     "./views/evidence-slice-v2": "./views/evidence-slice-v2.ts",
+    "./views/exam-pacing-reminder": "./views/exam-pacing-reminder.ts",
     "./views/graph-mastery": "./views/graph-mastery.ts",
     "./views/intervention-lift": "./views/intervention-lift.ts",
     "./views/knowledge-mastery": "./views/knowledge-mastery.ts",

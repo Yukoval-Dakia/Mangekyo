@@ -154,6 +154,25 @@ export type PreSubmitPitfall = {
   readonly anchors: readonly { readonly itemId: string; readonly number: number }[];
 };
 
+type PacingLine = {
+  readonly attemptId: string;
+  readonly attemptRev: number;
+  readonly position: number;
+  readonly summaryLabel: string;
+};
+export type PacingReminder = RevisionRef & { readonly paperId: string; readonly line: string; readonly attemptId: string };
+export type ExamPacingMirror = {
+  readonly status: 'ready' | 'unknown';
+  readonly positiveStrategyExamples: readonly PacingLine[];
+  readonly bottleneckItems: readonly PacingLine[];
+  readonly crossAttemptTradeoffs: readonly {
+    readonly slowerAttemptId: string;
+    readonly fasterAttemptId: string;
+    readonly summaryLabel: string;
+  }[];
+  readonly activeReminder?: PacingReminder;
+};
+
 export type WorkbookMaterialAnchor = {
   readonly criterionRef: string;
   readonly paragraphId: string;
