@@ -52,6 +52,18 @@ describe('MAN-137 只在第一次明确引用处投影前置', () => {
     ]).prereqMicroPatches).toEqual([]);
   });
 
+  it('filters out unreferenced or unrenderable candidates before applying the two-patch cap', () => {
+    const accel = { ...velocity, prereqId: 'accel', label: '加速度', aliases: [], relation: 5 };
+    const force = { ...velocity, prereqId: 'force', label: '力', aliases: [], relation: 4 };
+    const broken = { ...velocity, prereqId: 'broken', label: '方向', aliases: [], relation: 3, explanations: [{ quote: '{"raw":1}' }] };
+    const speed = { ...velocity, prereqId: 'velocity', label: '速度', status: 'shaky' as const, relation: 1 };
+    const res = projectReadingMicroPatches([{ id: 'b1', text: '这里使用速度与方向求解。' }], [accel, force, broken, speed]);
+    expect(res.prereqMicroPatches).toEqual([{
+      blockId: 'b1', prereqId: 'velocity', label: '速度',
+      definition: '速度是位移对时间的变化率。', boundary: velocity.boundary, href: velocity.explanations[0].href,
+    }]);
+  });
+
   it('does not match metadata, substrings, hidden checks or raw source data', () => {
     const hidden = [...blocks.slice(0, 1), { id: 'check', text: '> [!check] 试一试\n> 答案：速度' }];
     expect(projectReadingMicroPatches(hidden, [velocity]).prereqMicroPatches).toEqual([]);

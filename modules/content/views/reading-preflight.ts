@@ -151,25 +151,28 @@ function mentions(text: string, name: string) {
 
 /** One page-wide selection, in rendered reading order. Never use proximity as a substitute for a reference. */
 export function projectReadingMicroPatches(blocks: readonly ReadingBlock[], candidates: readonly InlineCandidate[]) {
-  const allowed = candidates.filter(c => !ulidPattern.test(c.label) && readingSentence(c.label) === c.label &&
-    hasPurpose(c.purpose, 'teaching') &&
-    !c.purpose.some(restrictedReadingPreset) && !restrictedReadingPreset(c.purposePreset));
-  const selected = selectReadingPrerequisites(allowed.map(c => ({
-    ...c, explanations: c.explanations.map(source => ({ ...source, aliases: c.aliases, boundary: c.boundary })),
-  })));
-  const remaining = new Set(selected);
-  const prereqMicroPatches = blocks.flatMap(block => {
-    if (!remaining.size) return [];
+  const displayBlocks = blocks.flatMap((block, index) => {
     const text = visibleProse(block.text);
-    if (!text || /^>\s*\[!(?:check|example)\]/iu.test(text)) return [];
-    return [...remaining].flatMap(item => {
-      const { prereqId, label, explanation: { aliases, quote, boundary, href } } = item;
-      if (![label, ...(aliases ?? [])].some(name => mentions(text, name.trim()))) return [];
-      remaining.delete(item);
-      const definition = readingSentence(quote);
-      const reminder = boundary && readingSentence(boundary);
-      return definition ? [{ blockId: block.id, prereqId, label, definition, ...compact({ boundary: reminder, href }) }] : [];
-    });
+    return !text || /^>\s*\[!(?:check|example)\]/iu.test(text) ? [] : [{ id: block.id, index, text }];
   });
+  const anchored = candidates.flatMap(c => {
+    if (ulidPattern.test(c.label) || readingSentence(c.label) !== c.label || !hasPurpose(c.purpose, 'teaching') ||
+      c.purpose.some(restrictedReadingPreset) || restrictedReadingPreset(c.purposePreset)) return [];
+    const first = displayBlocks.find(block => [c.label, ...(c.aliases ?? [])].some(name => mentions(block.text, name.trim())));
+    if (!first) return [];
+    const explanations = c.explanations.flatMap(source => {
+      const definition = readingSentence(source.quote);
+      return definition ? [{
+        blockId: first.id, blockIndex: first.index, definition,
+        boundary: c.boundary && readingSentence(c.boundary), href: source.href,
+      }] : [];
+    });
+    return explanations.length === c.explanations.length ? [{ ...c, explanations }] : [];
+  });
+  const prereqMicroPatches = [...selectReadingPrerequisites(anchored)]
+    .sort((a, b) => a.explanation.blockIndex - b.explanation.blockIndex)
+    .map(({ prereqId, label, explanation: { blockId, definition, boundary, href } }) => ({
+      blockId, prereqId, label, definition, ...compact({ boundary, href }),
+    }));
   return { hasPreReadingQuiz: false, neverWritesMastery: true, prereqMicroPatches } as const;
 }
