@@ -434,3 +434,49 @@ it('MAN-245 同次定时巡航命中多条临考嘱托并在中断后重试时�
   }, { postgres: false });
 });
 
+it('MAN-245 临考嘱托已派生运行中子任务时，后续跨时间桶巡航不再重复选中或重复创建子任务', async ({ onTestFinished }) => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const modules = await loadStudioTestModules('companion');
+    const { send } = studioTestCommands(db, modules, 'exam-inflight', 'background-research');
+    const m1 = factId(stableId('exam-inflight-mandate'));
+    await send(manageStandingDirectiveCommand, 'exam-inflight-create', {
+      action: 'create', id: m1, text: '考前三天整理力学错题页', match: { kind: 'exam_approaching', examDate: '2027-01-02' },
+    });
+    const jobs = openDurableJobs(db, {
+      learner: studioLearner,
+      handlers: { [FACULTY_CHILD_JOB_KIND]: { lane: 'bg-staff-speculative', run: async () => ({}) } },
+    });
+    const seenMandates: string[][] = [];
+    const skill = vi.spyOn(authoring, 'runBackgroundSkill').mockImplementation(async (_skill, rawInput) => {
+      const input = rawInput as { mandates?: readonly { id: string }[] };
+      seenMandates.push((input.mandates ?? []).map(m => m.id));
+      return {
+        usage: { model: 'offline', durationMs: 1 },
+        output: {
+          decisions: input.mandates?.length
+            ? [{
+                decision: 'Now', dedupKey: 'exam-page', goal: '生成力学考前复核页', scopeKey: 'mech', budgetUsd: 0.1,
+                rationale: '临考嘱托', mandateId: m1, targetKind: 'textbook_page',
+              }]
+            : [],
+          inquiryProposals: [],
+        },
+      };
+    });
+    onTestFinished(() => skill.mockRestore());
+    const t1 = Date.parse('2026-12-30T12:00:00.000Z');
+    const faculty = openFacultyOrchestrator({
+      db, modules, jobs, isResearchEnabled: async () => true,
+      loadProvider: async () => flatten(defaultStored()), now: () => t1,
+    });
+    const ref = faculty.requestOrchestratorRef();
+    const first = await faculty.advance({ orchestratorRef: ref, cruiseAtMs: t1 }, new AbortController().signal);
+    expect(first).toEqual({ status: 'advanced', spawnedChildren: 1 });
+    // 跨五分钟时间桶再次巡航时，原任务仍为 running，不应再将 m1 选入 mandates 或创建第二个子任务。
+    const second = await faculty.advance({ orchestratorRef: ref, cruiseAtMs: t1 + 600_000 }, new AbortController().signal);
+    expect(second).toMatchObject({ status: 'waiting' });
+    expect(seenMandates).toEqual([[m1], []]);
+    expect(await jobs.list({ kind: FACULTY_CHILD_JOB_KIND, status: 'running' })).toHaveLength(1);
+  }, { postgres: false });
+});
+

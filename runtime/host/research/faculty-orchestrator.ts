@@ -448,6 +448,14 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       : eventKind === 'on_attempt_assessed' ? 'on_attempt_assessed' : eventKind ? 'on_watch_triggered' : 'on_entropy_sweep';
     if (signal.aborted) return wait();
 
+    const runningMandateIds = async () => {
+      if (!deps.jobs) return new Set<string>();
+      const running = await deps.jobs.list({ kind: FACULTY_CHILD_JOB_KIND, status: 'running', limit: 100 });
+      return new Set(running.flatMap(job => {
+        const mid = (job.input as { mandateId?: unknown } | null)?.mandateId;
+        return typeof mid === 'string' ? [mid] : [];
+      }));
+    };
     const configuredBudgetUsd = deps.cruiseBudgetUsd ?? 0;
     let directiveIds: readonly string[];
     if (request.wakeHint?.directiveIds) {
@@ -462,12 +470,17 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
           stepKey: stableId('faculty-cruise-mandates', cruiseKey), label: FACULTY_CRUISE_MANDATES_EFFECT_LABEL,
           input: { beat, wakeRef: request.wakeRef ?? null, cruiseKey },
         },
-        async () => host.snapshot(async tx => {
-          const today = isoDayAt(new Date(wallNow).toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone);
-          if (!today) return [];
-          const scheduled = (await listStandingDirectives(tx)).filter(row => row.directive.match.kind === 'exam_approaching');
-          return matchStandingDirectives(scheduled, { kind: 'exam_approaching', summary: today }).map(row => row.directiveId);
-        }),
+        async () => {
+          const inFlight = await runningMandateIds();
+          return host.snapshot(async tx => {
+            const today = isoDayAt(new Date(wallNow).toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+            if (!today) return [];
+            const scheduled = (await listStandingDirectives(tx)).filter(
+              row => row.directive.match.kind === 'exam_approaching' && !inFlight.has(row.id),
+            );
+            return matchStandingDirectives(scheduled, { kind: 'exam_approaching', summary: today }).map(row => row.directiveId);
+          });
+        },
       );
       if (pinned.kind !== 'done' || !Array.isArray(pinned.result)) return wait();
       directiveIds = pinned.result.filter((id): id is string => typeof id === 'string');
@@ -615,12 +628,19 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         if (!committed) return 0;
         firedMandate = mandate;
       } else if (deps.jobs && d.targetKind) {
+        const requestId = stableId('faculty-child', cruiseKey, d.dedupKey, mandate?.id ?? '');
+        if (mandate) {
+          const running = await deps.jobs.list({ kind: FACULTY_CHILD_JOB_KIND, status: 'running', limit: 100 });
+          if (running.some(j => j.requestId !== requestId && (j.input as { mandateId?: unknown } | null)?.mandateId === mandate.id)) {
+            return 0;
+          }
+        }
         await deps.jobs.start(FACULTY_CHILD_JOB_KIND, {
           goal: d.goal, scopeKey: d.scopeKey, budgetUsd, cruiseKey, targetKind: d.targetKind, needsBlindReview: true,
           ...(configuredBudgetUsd <= 0 && resolved.routeLocalFree ? { zeroCostOnly: true } : {}),
           ...(d.targetArtifactId ? { targetArtifactId: d.targetArtifactId } : {}),
           ...(mandate ? { mandateId: mandate.id, mandateRev: mandate.rev } : {}),
-          requestId: stableId('faculty-child', cruiseKey, d.dedupKey, mandate?.id ?? ''),
+          requestId,
         });
         spawned = 1;
       } else return 0;
