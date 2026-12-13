@@ -1,11 +1,11 @@
 import {
-  commandId, factId, mapKernelError, readRecordedCommand, undoCommand,
-  type CommandHooks, type Db, type FactId, type ReadContext, type ReadTransaction, type Revision,
+  commandId, factId, mapKernelError, readFactCommandBirth, readRecordedCommand, undoCommand,
+  type CommandHooks, type Db, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import {
   setWorkbookResearchUse, workbookAttempt, workbookAttemptType, workbookPaperType, workbookResearchPurpose,
 } from '@mangekyo/module-activity/views/workbook-values';
-import { isWorkbookUnavailable, openFrozenPaperAndSources } from '@mangekyo/module-activity/views/workbook-read-helpers';
+import { gradeRefsOf, isWorkbookUnavailable, openFrozenPaperAndSources } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { examTimeValueMethod, projectWorkbookExamTimeValue } from '@mangekyo/module-activity/views/exam-time-value';
 import {
   openWorkbookExamTimeValueBundle, verifyWorkbookExamTimeValueBundle,
@@ -14,6 +14,7 @@ import { practiceCustodyId, readPracticeCustody } from '@mangekyo/module-activit
 import {
   buildPacingReminderPlaybook, pacingReminderScope, projectPacingReminder,
 } from '@mangekyo/module-learner/views/exam-pacing-reminder';
+import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { playbookType, proposePlaybookCommand } from '@mangekyo/module-learner/views/playbook';
 import type { ExamPacingReview } from '@mangekyo/module-plan/views/exam-pacing-and-reentry';
 import {
@@ -26,6 +27,17 @@ import { grantsPurpose, isPositiveInt, loadWorkbookAttempt, openFact, parseUlid,
 const reminderId = (paper: string, token: string) => factId(stableId(pacingReminderScope, paper, token));
 const grantId = (token: string) => commandId(stableId('pacing-research-use', token));
 const changed = () => new RequestError(409, '这次作答或提醒已变化，请刷新复盘后重试。');
+
+// 正式判分和申诉改判独立于作答版本。仅把依据摘要留在原命令中，不给判分事实追加用途。
+async function gradingBasis(tx: ReadTransaction, read: Pick<ReadContext, 'fact'>, source: FactSnapshot) {
+  const { paper, paperId } = workbookAttempt(source.value);
+  const release = paper.assessmentRelease;
+  if (!release) return null;
+  const formal = await readWorkbookAssessment(tx, release, source.ref, { submissionEpoch: source.accessEpoch });
+  if (formal.state !== 'complete' || !formal.derivationId) return undefined;
+  const grades = await readWorkbookAppealGrades(read, paperId, source.ref, paper.questions);
+  return stableId('pacing-grades', formal.derivationId, ...gradeRefsOf(grades));
+}
 
 export async function readPacingReminder(
   tx: ReadTransaction, read: Pick<ReadContext, 'fact'>, paperId: FactId, includeOtherPapers: boolean,
@@ -52,6 +64,12 @@ export async function readPacingReminder(
       } catch (error) {
         if (isWorkbookUnavailable(error)) continue;
         throw error;
+      }
+      if (attempt.paper.assessmentRelease) {
+        const birth = await readFactCommandBirth(tx, fact.ref.id, { rev: 1, commandTypes: [proposePlaybookCommand] });
+        const envelope = birth?.commandInput as { input?: { gradingBasis?: string } } | undefined;
+        const expected = envelope?.input?.gradingBasis;
+        if (!expected || expected !== await gradingBasis(tx, read, source)) continue;
       }
       return { id: fact.ref.id, rev: fact.ref.rev, line, attemptId: witness.id, paperId: entry.paperId };
     }
@@ -84,6 +102,11 @@ export async function savePacingReminder(
   const token = commandId(stableId('save-pacing-reminder', paperId, endpointRequestId(input)));
   const id = reminderId(paperId, token);
   const host = studioHost(db);
+  const basis = await host.snapshot(async tx => {
+    const read = storageRead(tx);
+    const { submitted } = await loadWorkbookAttempt(read, paperId, attemptId, '找不到这次作答。');
+    return gradingBasis(tx, read, submitted);
+  });
   const result = await review();
   const positive = result.positiveStrategyExamples.find(row => row.attemptId === attemptId && row.attemptRev === revision)
     ?? (result.status === 'ready' && derive ? await recoveredSkip(db, paperId, attemptId, revision, derive) : undefined);
@@ -104,10 +127,11 @@ export async function savePacingReminder(
       });
       submitted = await read.fact(attemptId, { mode: 'following' });
     }
+    if (basis === undefined || basis !== await gradingBasis(tx, read, submitted)) throw changed();
     const data = buildPacingReminderPlaybook(paperId, positive, {
       id: attemptId, rev: submitted.ref.rev, accessEpoch: submitted.accessEpoch,
     });
-    const receipt = await send({ id: token, purpose: 'storage', type: proposePlaybookCommand, input: { id, data } });
+    const receipt = await send({ id: token, purpose: 'storage', type: proposePlaybookCommand, input: { id, data, gradingBasis: basis } });
     const ref = receipt.wrote.find(row => row.id === id);
     if (receipt.state !== 'done' || !ref) throw changed();
     return { id, rev: ref.rev, line: data.action_how[0], undo_token: token };

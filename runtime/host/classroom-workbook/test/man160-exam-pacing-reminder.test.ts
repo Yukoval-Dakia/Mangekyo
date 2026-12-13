@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { workbookAssessmentPurpose, workbookDraft, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { factId, relayPending, type CanonicalEvidenceSliceV1, type Db, type FactId } from '@mangekyo/kernel/host-api';
+import { workbookAppealGradeId, workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { governPlaybookCommand, playbook, playbookType } from '@mangekyo/module-learner/views/playbook';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
@@ -209,6 +210,19 @@ it('MAN-160 无预计用时也能由真实 Python 验证先跳后攻，不接受
       expect(await save()).toMatchObject({ status: 200, body: { line } });
       expect(await api('GET', `/api/papers/exam-pacing?paperId=${paperId}&view=opening`)).toMatchObject({
         body: { activeReminder: { line, attemptId } },
+      });
+      const target = { paperId, attemptId: factId(attemptId), itemId: 'q1' };
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+        const source = await storageRead(tx).fact(target.attemptId, { mode: 'following' });
+        const { rev } = source.ref;
+        const inputs = [{ kind: 'fact', id: target.attemptId, rev, accessEpoch: source.accessEpoch, mode: 'following' }];
+        await seedStudioFact(tx, tick, workbookAppealGradeId(target, rev), workbookAppealGradeType, {
+          ...target, attemptRev: rev, resolvedAt: new Date().toISOString(), verdict: 'incorrect', score: { earned: 0, maximum: 1 },
+          basis: { version: 1, learner: studioLearner, purpose: 'storage', gatherTick: tick, inputs },
+        }, ['storage']);
+      }));
+      expect(await api('GET', `/api/papers/exam-pacing?paperId=${paperId}&view=opening`)).toMatchObject({
+        body: { activeReminder: null },
       });
     } finally {
       await server.close();
