@@ -4,7 +4,9 @@ import {
   AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill, type AuthoringUsage, type BackgroundSkillOptions,
 } from '../authoring-shared.ts';
 import { submittedInputIds, validateInteractiveArtifactV1, type InteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
-import { sanitizeAssessmentContract, sanitizeResponseSchema } from './question-assessment-contract.ts';
+import {
+  sanitizeAssessmentContract, sanitizeMkxQuestion, sanitizeResponseSchema, type MkxQuestionFields,
+} from './question-assessment-contract.ts';
 import { hasPythonCalculation, numericAnswerValue } from '../python-ast-check.ts';
 import {
   canSaveAuthoredQuestion, verifyAuthoredQuestionDraft, type AuthoredQuestionVerification, type PythonCheckVerifier,
@@ -34,18 +36,18 @@ export type AuthoredQuestionPart = {
   readonly hints?: AuthoredQuestionDraft['hints']; readonly conceptIds?: readonly string[];
   readonly pythonCheck?: string; readonly variant?: AuthoredQuestionVariant;
 };
-export type AuthoredQuestionDraft = {
+export type AuthoredQuestionDraft = MkxQuestionFields & {
   readonly mode: QuestionAuthorMode; readonly title: string; readonly prompt: string; readonly answer: string;
   readonly explanation: string; readonly rubric: readonly string[]; readonly hints: readonly [string, string, string];
   readonly difficulty: QuestionDifficulty; readonly conceptIds: readonly string[]; readonly sourceIds: readonly string[];
   readonly sourceQuestionId?: string; readonly errorStage?: string; readonly mistakeReason?: string;
   readonly variantRationale?: string; readonly variant?: AuthoredQuestionVariant; readonly discriminator?: AuthoredQuestionDiscriminator;
   readonly pythonCheck?: string; readonly format?: 'text' | 'interactive'; readonly interaction?: InteractiveArtifactV1;
-  readonly response_schema?: readonly Record<string, unknown>[]; readonly assessment_contract?: readonly Record<string, unknown>[];
   readonly parts?: readonly AuthoredQuestionPart[]; readonly verification: AuthoredQuestionVerification;
 };
 export type QuestionAuthorOptions = BackgroundSkillOptions & {
   readonly mode: QuestionAuthorMode; readonly count?: number; readonly format?: QuestionAuthorFormat;
+  readonly mkxCanary?: boolean;
   readonly verify?: boolean; readonly pythonVerifier?: PythonCheckVerifier;
   readonly validateInteraction?: (artifact: unknown) => { readonly ok: true } | { readonly ok: false; readonly error: string };
 };
@@ -54,6 +56,7 @@ export type QuestionAuthorResult = { readonly questions: readonly AuthoredQuesti
 type SanitizedQuestionCandidate = Omit<AuthoredQuestionDraft, 'verification'>;
 type QuestionContext = ConceptAuthoringContext & { readonly discipline_context?: QuestionDiscipline };
 type AuthorTaskInput = {
+  readonly mkxCanary?: boolean;
   readonly context: QuestionContext; readonly mode: QuestionAuthorMode; readonly count: number;
   readonly format: QuestionAuthorFormat; readonly validateInteraction?: QuestionAuthorOptions['validateInteraction'];
 };
@@ -64,7 +67,13 @@ const normalizedPrompt = (v: string) => cleanBody(v, 8_000);
 const questionText = teachingSkillSections('question-author-skill');
 const interactiveInstructions = questionText('interaction');
 
-function systemPrompt(mode: QuestionAuthorMode, count: number, format: QuestionAuthorFormat): string {
+function systemPrompt(mode: QuestionAuthorMode, count: number, format: QuestionAuthorFormat, mkxCanary = false): string {
+  const mkx = mkxCanary && format !== 'text';
+  const block = mkx ? 'mkx' : 'interaction';
+  const schema = ',"' + block + '":object,"response_schema":[object],"assessment_contract":[object]';
+  const requirement = format === 'interactive' ? 'required' : 'optional';
+  const instructions = mkx ? [questionText('mkx'), questionText('mkx-' + requirement)] :
+    [questionText('interaction-' + requirement), interactiveInstructions];
   return [
     questionText('role'),
     mode === 'concept_gap'
@@ -72,16 +81,12 @@ function systemPrompt(mode: QuestionAuthorMode, count: number, format: QuestionA
       : questionText('variant'),
     questionText('python-check'),
     rigorSelfCheck,
-    ...(format === 'interactive'
-      ? [questionText('interaction-required'), interactiveInstructions]
-      : format === 'auto'
-        ? [questionText('interaction-optional'), interactiveInstructions]
-        : []),
+    ...(format === 'text' ? [] : instructions),
     questionText('count-and-hints').replace('{{count}}', String(count)),
     ...(format === 'interactive' ? [] : [questionText('composite')]),
     questionText('schema')
       .replace('{{parts}}', format === 'interactive' ? '' : ',"parts"?:[object]')
-      .replace('{{interaction}}', format === 'text' ? '' : ',"interaction":object,"response_schema":[object],"assessment_contract":[object]'),
+      .replace('{{interaction}}', format === 'text' ? '' : schema),
   ].join('\n');
 }
 
@@ -250,7 +255,7 @@ function sanitizeParts(
 
 function sanitizeQuestions(
   raw: Record<string, unknown>,
-  { context, mode, format, validateInteraction }: AuthorTaskInput,
+  { context, mode, format, validateInteraction, mkxCanary }: AuthorTaskInput,
 ): SanitizedQuestionCandidate[] {
   if (!Array.isArray(raw.questions)) throw new AuthoringError('model_failed', '没能生成题目，请再试一次。');
   const concepts = new Set([
@@ -277,6 +282,9 @@ function sanitizeQuestions(
     const promptKey = normalizedPrompt(prompt);
     if (!title || !prompt || !answer || !explanation || !hints || existing.has(promptKey)) continue;
     const calculatorAllowed = context.discipline_context?.calculatorAllowed;
+    const wantsMkx = mkxCanary && format !== 'text' && item.mkx !== undefined;
+    const mkx = wantsMkx ? sanitizeMkxQuestion(item) : null;
+    if (wantsMkx && (!mkx || item.interaction !== undefined || item.parts !== undefined)) continue;
     const interactionPayload = format === 'text' || item.interaction === undefined ? null : sanitizeInteraction(item, validateInteraction);
     if (!passesRigorCheck(item.rigor, prompt, calculatorAllowed, interactionPayload?.interaction)) continue;
     const parts = item.parts === undefined ? undefined : sanitizeParts(item.parts, concepts, prompt, calculatorAllowed);
@@ -289,7 +297,7 @@ function sanitizeQuestions(
           item.assessment_contract !== undefined))
     )
       continue;
-    if (format === 'interactive' && !interactionPayload) continue;
+    if (format === 'interactive' && !interactionPayload && !mkx) continue;
     const pythonCheck = cleanPythonCheck(item.pythonCheck),
       errorStage = cleanText(item.errorStage, 80) || context.sourceQuestion?.errorStage || undefined;
     const mistakeReason = cleanText(item.mistakeReason, 500),
@@ -321,7 +329,7 @@ function sanitizeQuestions(
       ...(variant ? { variant } : {}),
       ...(discriminator ? { discriminator } : {}),
       ...(pythonCheck ? { pythonCheck } : {}),
-      ...(interactionPayload
+      ...(mkx ? { format: 'interactive' as const, ...mkx } : interactionPayload
         ? {
             format: 'interactive' as const,
             interaction: interactionPayload.interaction,
@@ -340,8 +348,8 @@ export const QuestionAuthorSkill: StructuredSkillSpec<AuthorTaskInput, Sanitized
   id: 'question-author',
   mode: 'background_deep',
   autoRepairRounds: 0,
-  buildPrompt: ({ context, mode, count, format }) => [
-    { role: 'system', content: systemPrompt(mode, count, format) },
+  buildPrompt: ({ context, mode, count, format, mkxCanary }) => [
+    { role: 'system', content: systemPrompt(mode, count, format, mkxCanary) },
     { role: 'user', content: `请围绕「${context.topic.trim() || '当前错题'}」出题。上下文：\n${JSON.stringify(context)}` },
   ],
   parse(extracted, _raw, input) {
@@ -358,11 +366,12 @@ export async function authorQuestionsWithModel(
   if (options.mode === 'mistake_variant' && !context.sourceQuestion?.prompt?.trim())
     throw new AuthoringError('invalid_input', '错题同构变式需要非空原题题干。');
   const count = Math.max(1, Math.min(3, Math.trunc(options.count ?? (options.mode === 'concept_gap' ? 2 : 1))));
-  const format = options.format ?? 'text';
+  const mkxCanary = options.mkxCanary === true;
+  const format = options.format ?? (mkxCanary ? 'auto' : 'text');
   try {
     const { output: candidates, usage } = await runBackgroundSkill(
       QuestionAuthorSkill,
-      { context, mode: options.mode, count, format, validateInteraction: options.validateInteraction },
+      { context, mode: options.mode, count, format, mkxCanary, validateInteraction: options.validateInteraction },
       options,
     );
     const verified = await Promise.all(

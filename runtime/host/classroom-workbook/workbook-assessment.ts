@@ -11,7 +11,7 @@ import type { ReadVerifiedAssessmentPublicationEvidence } from '@mangekyo/module
 import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from './workbook-code-sandbox.ts';
 import {
   evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion, resolveCriterionEvidence,
-  workbookCriterionReview,
+  workbookCriterionReview, workbookReviewAnswers,
 } from '@mangekyo/module-activity/views/question-assessment';
 import * as wb from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { parseAsset, questionAsset, questionSolutionFields } from '@mangekyo/module-content/views/asset-contract';
@@ -259,7 +259,7 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
         if (!route || routeId !== route.id) return pending('暂无可用且已获准的批改模型。');
         const automatic = route.automatic === true && consent === false;
         if (!explicit && !automatic) return pending(missingConsent);
-        const itemAnswers = submission.answers.filter(row => row.itemId === itemId);
+        const itemAnswers = workbookReviewAnswers(item, submission);
         const attachmentOnly = resolved.answers.every(value => value.kind === 'attachment');
         const answer = attachmentOnly ? '' : resolved.answers.length === 1 && resolved.answers[0]?.kind === 'text'
           ? resolved.answers[0].value : JSON.stringify(itemAnswers);

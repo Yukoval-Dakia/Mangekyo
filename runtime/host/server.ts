@@ -242,7 +242,7 @@ const pulseHost: TextbookPulseHost = {
 };
 const textbook = openTextbook(db, content, studioHooks, pulseHost, workbook.issueBank);
 const iqdb = openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, studioHooks, activity, capture, {
-  savePaper: workbook.save, pythonHost,
+  savePaper: workbook.save, pythonHost, mkxCanary: process.env.MANGEKYO_QUESTION_MKX === '1',
 });
 const onboarding = openOnboarding(db, { plan, content, companion, learner }, { hooks: studioHooks });
 const durableJobs = openDurableJobs(db, {

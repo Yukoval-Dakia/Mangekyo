@@ -35,6 +35,12 @@ function readSnapshot(patch: unknown, keys: string[], inputs: SimState) {
 }
 
 function SnapshotFields({ keys, target, inputs }: { keys: string[]; target: Binding; inputs: SimState }) {
+  if (!keys.length) return <button type="button" disabled={target.disabled}
+    onClick={() => target.structured({ kind: 'sim-snapshot', inputs })}>记录当前参数</button>;
+  return <StateFields keys={keys} target={target} inputs={inputs} />;
+}
+
+function StateFields({ keys, target, inputs }: { keys: string[]; target: Binding; inputs: SimState }) {
   const saved = isRecord(target.data.state) ? target.data.state : {};
   const [draft, edit] = useState<Record<string, string>>({});
   const [elapsedSec, setElapsed] = useState(Number(target.data.elapsedSec ?? 0));
@@ -156,14 +162,17 @@ function Session({ node, scene }: NodeProps) {
       </div>
       {target && captureKeys && !loading && !failed && <>
         <button type="button" disabled={target.disabled} onClick={() => {
-          pending.current = simPatch(
+          const inputs = simPatch(
             { ...scene.vars, ...values, ...(known.current ?? {}) },
             bind?.filter(k => !captureKeys.includes(k)) ?? [],
           );
+          if (!captureKeys.length) return target.structured({ kind: 'sim-snapshot', inputs });
+          pending.current = inputs;
           post('snapshot');
-        }}>记录当前状态</button>
+        }}>{captureKeys.length ? '记录当前状态' : '记录当前参数'}</button>
         <small role="status">{invalid ? '当前状态不完整，请调整后重试。' :
-          target.data.kind === 'sim-snapshot' && '已记录 ' + target.data.elapsedSec + ' 秒处的状态'}</small>
+          target.data.kind === 'sim-snapshot' && (captureKeys.length
+            ? '已记录 ' + target.data.elapsedSec + ' 秒处的状态' : '已记录当前参数')}</small>
       </>}
       {slow && <small role="status">这段演示运行较慢，已自动暂停。可以重试或重置演示。</small>}
       {loading && controls && <div aria-hidden="true" className="mkx-sim-reserve" />}

@@ -44,36 +44,52 @@ function stateField(name: string, raw: unknown) {
   } };
 }
 
-function snapshotReader(params: Record<string, unknown>, criterion: AssessmentCriterion, slots?: readonly AnswerSlot[]) {
+function simulationInputs(params: Record<string, unknown>, criterion: AssessmentCriterion, slots?: readonly AnswerSlot[]) {
   requireInputKinds(criterion, slots, ['structured']);
-  const inputs = Object.entries(record(params.inputBounds)).map(([name, range]) => [mathVariable(name), numericBounds(range)] as const);
+  const inputs = Object.entries(record(params.inputBounds)).map(([key, range]) => [mathVariable(key), numericBounds(range)] as const);
+  const names = inputs.map(([key]) => key);
+  if (!names.length || names.length > 128 || names.includes('elapsedSec')) throw new Error('仿真控制变量无效。');
+  return { names, read([answer]: readonly AssessmentAnswerValue[]) {
+    const sample = record(structured(answer));
+    fields(sample, 'kind', 'inputs', 'state', 'elapsedSec');
+    if (sample.kind !== 'sim-snapshot') throw new Error('须提交仿真快照。');
+    const controls = record(sample.inputs);
+    fields(controls, ...names);
+    return Object.fromEntries(inputs.map(([key, { min, max }]) => {
+      const value = finiteNumber(controls[key], '仿真输入');
+      if (value < min || value > max) throw new Error('仿真输入超出边界。');
+      return [key, value];
+    }));
+  } };
+}
+
+function snapshotReader(params: Record<string, unknown>, criterion: AssessmentCriterion, slots?: readonly AnswerSlot[]) {
+  const inputs = simulationInputs(params, criterion, slots);
   const stateFields = Object.entries(record(params.stateFields))
     .map(([name, spec]) => [mathVariable(name), stateField(name, spec)] as const);
-  const names = ['elapsedSec', ...inputs.map(([name]) => name), ...stateFields.flatMap(([, field]) => field.names)];
-  if (!inputs.length || !stateFields.length || names.length > 128 || new Set(names).size !== names.length) {
+  const names = ['elapsedSec', ...inputs.names, ...stateFields.flatMap(([, field]) => field.names)];
+  if (!stateFields.length || names.length > 128 || new Set(names).size !== names.length) {
     throw new Error('快照输入或状态字段无效。');
+  }
+  const invariants = assertions(params.invariants, names, '守恒量断言');
+  const controls = new Set(['elapsedSec', ...inputs.names]);
+  if (!invariants.some(check => check.test.references.some(name => !controls.has(name)))) {
+    throw new Error('守恒量须核验仿真终态。');
   }
   const elapsed = numericBounds(params.elapsedBounds ?? { min: 0, max: 3600 });
   if (elapsed.min < 0) throw new Error('快照时长须为非负数。');
   return {
-    names,
-    read([answer]: readonly AssessmentAnswerValue[]) {
-      const snapshot = record(structured(answer));
-      fields(snapshot, 'kind', 'inputs', 'state', 'elapsedSec');
-      if (snapshot.kind !== 'sim-snapshot') throw new Error('须提交仿真快照。');
-      const controls = record(snapshot.inputs);
+    names, invariants,
+    read(answers: readonly AssessmentAnswerValue[]) {
+      const snapshot = record(structured(answers[0]));
+      const controls = inputs.read(answers);
       const state = record(snapshot.state);
-      fields(controls, ...inputs.map(([key]) => key));
       fields(state, ...stateFields.map(([key]) => key));
       const elapsedSec = finiteNumber(snapshot.elapsedSec, '快照时长');
       if (elapsedSec < elapsed.min || elapsedSec > elapsed.max) throw new Error('快照时长超出范围。');
       return Object.fromEntries([
         ['elapsedSec', elapsedSec],
-        ...inputs.map(([key, { min, max }]) => {
-          const value = finiteNumber(controls[key], '仿真输入');
-          if (value < min || value > max) throw new Error('仿真输入超出边界。');
-          return [key, value] as const;
-        }),
+        ...Object.entries(controls),
         ...stateFields.flatMap(([key, field]) => field.read(state[key])),
       ]);
     },
@@ -98,13 +114,15 @@ function readRule(criterion: AssessmentCriterion, slots?: readonly AnswerSlot[])
   const params = record(criterion.parameters);
   const mode = choice(params.mode, ['inputs-only', 'sim-snapshot'] as const, '状态判定模式');
   const snapshot = mode === 'sim-snapshot';
-  const base = ['mode', 'assertions', 'diagnosticRules'];
-  if (snapshot) fields(params, ...base, 'inputBounds', 'stateFields', 'elapsedBounds', 'invariants', 'masteryWeightMode');
-  else fields(params, ...base, 'variables');
+  const base = ['mode', 'assertions', 'diagnosticRules', 'masteryWeightMode'];
+  if (snapshot) fields(params, ...base, 'inputBounds', 'stateFields', 'elapsedBounds', 'invariants');
+  else fields(params, ...base, params.inputBounds === undefined ? 'variables' : 'inputBounds');
   choice(params.masteryWeightMode ?? 'full', ['full', 'formative-only'] as const, '掌握度计权');
-  const reader = snapshot ? snapshotReader(params, criterion, slots) : controlsReader(params, criterion, slots);
+  // A bound Sim contributes one structured answer. Only its bounded inputs enter closed-form expressions.
+  const readInputs = params.inputBounds === undefined ? controlsReader : simulationInputs;
+  const reader = snapshot ? snapshotReader(params, criterion, slots) : { ...readInputs(params, criterion, slots), invariants: [] };
+  const { invariants } = reader;
   const checks = assertions(params.assertions, reader.names, '判定断言');
-  const invariants = snapshot ? assertions(params.invariants, reader.names, '守恒量断言') : [];
   if (checks.length + invariants.length > 16) throw new Error('断言超出预算。');
   if (!Number.isFinite(checks.reduce((sum, check) => sum + check.weight, 0))) throw new Error('断言总权重无效。');
   return (answers: readonly AssessmentAnswerValue[]) => {

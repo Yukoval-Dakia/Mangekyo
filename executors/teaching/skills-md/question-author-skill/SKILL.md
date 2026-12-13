@@ -83,3 +83,36 @@ multi-scheme-best parameters:{schemes:[{schemeId?,match?:"all"|"proportional",we
   其他填 null。禁用计算器须逐一列出所需常数及其值，不得仅引题目给的原始数据。
 - premises 逐条摘录答案或评分依赖的机制和边界条件的题干原文，无此依赖填 []。常数和前提缺失处填 null，禁止虚构引文。
   小问可引用共同题干。普通题示例为 {"experiment":null,"decimal":null,"premises":[]}。
+
+## mkx-required
+
+每题均须生成 mkx、response_schema 与 assessment_contract，不与 parts 或 interaction 混用。
+
+## mkx-optional
+
+适合交互探究时生成 mkx、response_schema 与 assessment_contract，不与 parts 或 interaction 混用。普通文字题省略这三项。
+
+## mkx
+
+公开题干写在 prompt，交互块 mkx 为 {"kind":"mkx","source":"...","fallback":"简明的纯文本题面与操作说明"}，源码最多 16 KiB。
+禁止外链、Submit、PredictGate。任何公开字段、初始值、注释及 Sim 脚本均不得含答案、阈值、判分逻辑、解析或 diagnosticRules。
+每个捕获控件的 bindSlot 和 bindPath（默认空串）须与 response_schema 的 {slotId,schemaVersion:"1",fields:[{path,kind}]} 双向覆盖。
+InputSlot 的 inputKind="expr" 或 "text" 绑定 text，"numeric" 与 Slider 绑定 numeric。其余以下控件绑定 structured。
+assessment_contract 只在服务端使用，含 1–16 条 {criterionId,inputs:[{slotId,path}],evaluator:{id,version:"1"},
+parameters,maximum:正数,missingEvidence:"insufficient-evidence"}，不写 source。可混排以下标准。
+- ChoiceGroup + Choice value、OrderList + OrderItem value、MatchBoard 绑定 set-order-relation@1，
+  parameters 的 kind 为 selection、order、pairs 或 groups，expected 为对应标识数组、配对数组或分桶对象。离散结果直接判分。
+- symbolic-equivalence@1 用 expected 表达式与 variables:{x:{min,max}}。Stage 内 DrawLayer 用 geometry-vector-constraint@1，
+  constraints 如 [{kind:"point-distance",index:0,target:[1,2],tolerance:0.1}]。
+- 也可用 numeric-equivalence@1 的 {expected,tolerance,unit?}、range-constraint@1 的 {min,max}、
+  workbook-text-rubric@1 的 {rubric,routeId:"assessment"}。表达、几何、数值与连续状态只作满分捷径，未中交教师复核。
+- Sim 仅实现 onReset(s)、onStep(dt,s)、onDraw(ctx,s) 物理展示，配 State 和 Slider 控制输入。
+  优先 <Sim bindSlot="run" bind={["v"]} captureKeys={[]}>…</Sim> 配 state-predicate@1，
+  parameters 为 {mode:"inputs-only",inputBounds:{v:{min:0,max:10}},assertions:[{expression:"v^2==25"}]}，
+  服务端只用有界 inputs 闭式复算。独立 numeric 槽位可改用 variables 数组按输入顺序命名，省略 inputBounds。
+  仅连续 ODE、碰撞或波动确需积分终态才用 mode:"sim-snapshot"，bind 列出有界输入，captureKeys 列出终态字段，
+  增加同名 stateFields（值为 "number"、"boolean" 或 {kind:"number-array",length:1..32}）、
+  非空 invariants 守恒或单调校验及可选 elapsedBounds。invariants 与 assertions 共至多 16 条，每条 expression 返回 0 或 1。
+  探究练习指定 masteryWeightMode:"formative-only"，正式题用 "full"。
+- 每条 parameters 可选私有 diagnosticRules 数组，最多 8 条，含 ruleId、when:{answers:按 inputs 顺序的作答值数组}、
+  errorStage、misconceptionTag 和可选 feedback。禁止将这些内容复制进 mkx。

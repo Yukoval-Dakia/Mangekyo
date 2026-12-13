@@ -7,6 +7,7 @@ import { resolveBackgroundProvider, type BackgroundSkillOptions } from '../autho
 import { hasPythonCalculation, runIsolatedPythonCheck, type PythonCheckVerifier } from '../python-ast-check.ts';
 import { assessmentQualityIssues, type QuestionQualityIssue } from './assessment-quality.ts';
 import { rigorRules, type QuestionDiscipline } from './question-rigor.ts';
+import { sanitizeMkxQuestion, type MkxQuestionFields } from './question-assessment-contract.ts';
 import { answerParts, compareAnswers, numberedAnswers } from './question-answer-comparison.ts';
 
 export { answersEquivalent, numericAnswerValue, runIsolatedPythonCheck, type PythonCheckVerifier } from '../python-ast-check.ts';
@@ -26,7 +27,7 @@ type Solution = {
   readonly rubric?: string | readonly string[];
   readonly explanation?: string;
 };
-export type QuestionVerificationDraft = Solution & {
+export type QuestionVerificationDraft = Solution & MkxQuestionFields & {
   readonly title: string; readonly prompt: string;
   readonly topic?: string;
   readonly discipline_context?: QuestionDiscipline;
@@ -48,12 +49,12 @@ function makeBlindSolver(slot: 1 | 2): StructuredSkillSpec<QuestionVerificationD
     : verifierText('independent');
   return {
     id: `question-solve-${slot}`, mode: 'background_light', autoRepairRounds: 0,
-    buildPrompt: ({ title, prompt, partAnswers, discipline_context }) => {
+    buildPrompt: ({ title, prompt, partAnswers, discipline_context, mkx }) => {
       const instruction = partAnswers
         ? base.replace('{"answer": string}', '{"answer": string[]}') +
           '组合题在 answer 中依题面顺序逐项输出最终答案，每项保留必要单位与条件。'
         : base;
-      const problem = { title, prompt, calculatorAllowed: discipline_context?.calculatorAllowed };
+      const problem = { title, prompt, ...(mkx && { mkx }), calculatorAllowed: discipline_context?.calculatorAllowed };
       return [
         { role: 'system', content: instruction + '\n' + forms },
         { role: 'user', content: `请独立求解以下题目。\n${JSON.stringify(problem)}` },
@@ -108,9 +109,11 @@ const semanticJudge: StructuredSkillSpec<SemanticReview, ReviewResult> = {
   maxTokens: 1_000,
   autoRepairRounds: 0,
   buildPrompt: ({ draft, pairs }) => [
-    { role: 'system', content: rigorRules + '\n' + verifierText('semantic-review') },
+    { role: 'system', content: [rigorRules, verifierText('semantic-review'),
+      ...(draft.mkx ? [verifierText('mkx')] : [])].join('\n') },
     { role: 'user', content: JSON.stringify({
       title: draft.title, prompt: draft.prompt, topic: draft.topic, discipline_context: draft.discipline_context,
+      ...(draft.mkx && { mkx: draft.mkx, response_schema: draft.response_schema, assessment_contract: draft.assessment_contract }),
       answer: draft.answer, rubric: draft.rubric, explanation: draft.explanation,
       parts: draft.parts?.map(({ label, prompt, answer, rubric, explanation }) => ({ label, prompt, answer, rubric, explanation })),
       comparisons: pairs.map((pair, index) => ({ ...pair, pair: index + 1 })),
@@ -198,6 +201,9 @@ async function reviewQuestion(draft: QuestionVerificationDraft, pairs: readonly 
 export async function verifyAuthoredQuestionDraft(
   draft: QuestionVerificationDraft, options: QuestionVerificationOptions = {},
 ): Promise<AuthoredQuestionVerification> {
+  if (draft.mkx !== undefined && !sanitizeMkxQuestion(draft)) {
+    return { status: 'conflict', method: 'none', solverAnswers: [], pythonChecked: false, summary: '交互题面或判定契约无效。' };
+  }
   if (options.verify === false) {
     return { status: 'unverified', method: 'none', solverAnswers: [], pythonChecked: false, summary: '尚未核对' };
   }
@@ -223,7 +229,7 @@ export async function verifyAuthoredQuestionDraft(
   const { unknown, conflicts, incomplete } = compareSolves(parts ?? [draft.answer], solverAnswers);
   // Answer-only comparisons keep the two-solve fast path. Authored drafts also need an independent premise audit.
   const audit = draft.rubric !== undefined || draft.explanation !== undefined ||
-    !!draft.parts || !!draft.discipline_context || !!draft.topic;
+    !!draft.mkx || !!draft.parts || !!draft.discipline_context || !!draft.topic;
   const review = !conflicts.size && pythonPassed !== false && (audit || unknown.length)
     ? await reviewQuestion(draft, unknown, run) : undefined;
   const reviewed = review?.verdicts ?? [];

@@ -95,6 +95,7 @@ export type IqdbAuthoringDeps = {
   savePaper?: (input: Record<string, unknown>) => Promise<{ id: string }>;
   loadProvider?: () => Promise<ProviderSettings>;
   authorQuestions?: typeof authorQuestionsWithModel;
+  mkxCanary?: boolean;
   pythonVerifier?: PythonCheckVerifier;
   pythonHost?: PythonDeriverHost;
   examSpec?: ExamSpecProfile;
@@ -368,7 +369,7 @@ export function openIqdb(
   }
 
   type SavedQuestion = { id: FactId; rev: number; asset: QuestionAsset };
-  const hasInteraction = (asset: QuestionAsset) => asset.blocks.some(b => b.body.kind === 'interaction');
+  const hasInteraction = (asset: QuestionAsset) => asset.blocks.some(b => b.body.kind === 'interaction' || b.body.kind === 'mkx');
   const issueBankRefs = async (requestId: string, questionRefs: readonly QuestionRefItem[]) => {
     const issued = await host.lockedTx(async tx =>
       issueBank(tx, {
@@ -743,20 +744,21 @@ export function openIqdb(
         };
       }
 
+      const canary = authoring?.mkxCanary && authorOptions.format !== 'text' ? { mkxCanary: true } : {};
       const authored = await runConfirmedEndpointEffect(
         db,
         {
           scope: 'iqdb-author', requestId, facts: prepared.snapshots, maySend: resolution.maySend, purpose, signal,
           authorize: prepared.authorize, provider: resolution.provider,
           input: {
-            mode, ...topicInput, ...authorOptions,
+            mode, ...topicInput, ...authorOptions, ...canary,
             ...(issuePaper ? { issuePaper } : {}), provider: resolution.provider.model,
           } as Json,
           missing: () => new Error('出题模型未给出确定回执。'),
         },
         providerEffectId =>
           authorFn(prepared.context, {
-            mode, ...authorOptions,
+            mode, ...authorOptions, ...canary,
             provider: resolution.provider, requestId: providerEffectId, verify: true, transport: authoringTransport,
             ...(signal ? { signal } : {}), ...(authoring?.pythonVerifier ? { pythonVerifier: authoring.pythonVerifier } : {}),
           }),
