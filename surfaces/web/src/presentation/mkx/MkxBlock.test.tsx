@@ -55,6 +55,81 @@ function dragHandle() {
   return handle;
 }
 
+describe('MAN-305 图解行内符号', () => {
+  it('keeps top-level separators and fallback values in one inline run', async () => {
+    mounted = await mountComponent(<MkxBlock source='<Sym id="L2">L₂</Sym> / <SymVal id="L2" fallback="1.0"/>' />);
+    expect(find('.mkx > span').textContent).toBe('L₂ / 1.0');
+    expect(find('.mkx-node')).toBeNull();
+  });
+
+  it('links prose, formula, inline symbols and SVG across drag, slider and external updates', async () => {
+    const store = createPageDocStateStore();
+    const inline = '<Sym id="L2">L₂</Sym> / <SymVal id="L2" fallback="1.0" />';
+    const source = [
+      '<State name="x" initial={10}/><Derive name="L2" expr={x/10}/>',
+      `<Callout>${inline}</Callout><Slider bind="x"/>`,
+      '<Formula expr="L_2={{L2}}" syms={{L2:"L_2"}}/>',
+      stage('<Drag bind="x" axis="x"><Circle sym="L2" cx={x} r={5}/></Drag>'),
+    ].join('');
+    mounted = await mountComponent(
+      <PageDocStateProvider scopeId="lesson" store={store}>
+        <MathText text={inline} />
+        <MkxBlock source={source} />
+      </PageDocStateProvider>,
+    );
+    const label = find('.mkx-Callout span.mk-sym');
+    const value = find('.mkx-Callout span.mk-sym-value[data-sym-value="L2"]');
+    expect(label.parentElement).toBe(value.parentElement);
+    expect(label.parentElement?.tagName).toBe('SPAN');
+    expect(label.parentElement?.textContent).toBe('L₂ / 1');
+    const marks = [...mounted.container.querySelectorAll('[data-sym="L2"]')];
+    expect(marks).toHaveLength(6);
+    const active = () => marks.every(el => el.hasAttribute('data-sym-active'));
+    await pointer(label, 'pointerover', 0, 0);
+    expect(active()).toBe(true);
+    await pointer(label, 'pointerout', 0, 0);
+    expect(store.getSnapshot('lesson').activeSym).toBeNull();
+    await act(async () => value.focus());
+    expect(active()).toBe(true);
+    await pressKey(value, 'Enter');
+    expect(store.getSnapshot('lesson').activeSym).toBeNull();
+    await pressKey(label, ' ');
+    expect(active()).toBe(true);
+    for (const el of [label, find('p .mk-sym'), find('.katex [data-sym]'), find('circle')]) {
+      await act(async () => store.setActiveSym('lesson', null));
+      await clickElement(el);
+      expect(active()).toBe(true);
+    }
+    await pointer(dragHandle(), 'pointerdown', 110, 40);
+    expect(value.textContent).toBe('2.5');
+    await setInputValue(find('input') as HTMLInputElement, '12');
+    expect(value.textContent).toBe('1.2');
+    await act(async () => store.setSymValue('lesson', 'x', 30));
+    expect(value.textContent).toBe('3');
+    expect(find('p [data-sym-value]').textContent).toBe('3');
+    expect(find('.katex-html').textContent).toContain('3');
+    expect(find('circle').getAttribute('cx')).toBe('30');
+    expect(store.getSnapshot('other').activeSym).toBeNull();
+  });
+
+  it.each(['Card', 'Step', 'Fold'])('keeps mixed %s prose inline and formats only numbers', async tag => {
+    const source = `<${tag}>杆长 <Sym id="L2">L₂</Sym> 为 <SymVal id="L2" precision={2} unit="m" fallback="1.0"/>。` +
+      `<Slider/><SymVal id="status">待定</SymVal></${tag}>`;
+    const store = await diagram(source);
+    const run = find('.mkx .mk-sym').parentElement!;
+    expect(run.textContent).toBe('杆长 L₂ 为 1.0 m。');
+    expect(run.nextElementSibling?.classList.contains('mkx-Slider')).toBe(true);
+    const status = find('[data-sym-value="status"]');
+    expect(status.textContent).toBe('待定');
+    await act(async () => store.setSymValues('lesson', { L2: 0, status: false }));
+    expect(run.textContent).toBe('杆长 L₂ 为 0.00 m。');
+    expect(status.textContent).toBe('false');
+    await act(async () => store.setSymValues('lesson', { L2: 1.236, status: '稳定' }));
+    expect(run.textContent).toBe('杆长 L₂ 为 1.24 m。');
+    expect(status.textContent).toBe('稳定');
+  });
+});
+
 describe('MAN-256 原生 mkx', () => {
   it('MAN-277 renders default Stage labels in theme ink and respects explicit paint', async () => {
     await diagram(stage('<Label text="O"/><Label text="A" fill="primary"/><Label text="B" tone="warn"/>'));

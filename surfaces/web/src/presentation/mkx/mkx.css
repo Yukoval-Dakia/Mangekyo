@@ -108,6 +108,7 @@
     letter-spacing: var(--type-headline-tracking);
   }
   .mkx-Formula { overflow-x: auto; }
+  .mkx .mk-sym-value { display: inline; font-variant-numeric: tabular-nums; }
   .mkx-Formula p, .mkx-Formula .katex-display { margin: 0; }
 
   .mkx button, .mkx summary, .mkx input {

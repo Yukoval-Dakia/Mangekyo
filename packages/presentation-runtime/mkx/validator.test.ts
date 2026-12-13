@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  MKX_MAX_BYTES, MKX_TAGS, parseMkx, parseMkxSyms, validateMkxDocument, validateMkxSource,
+  MKX_MAX_BYTES, MKX_TAGS, parseMkx, parseMkxSyms, stripMkxToFallback, validateMkxDocument, validateMkxSource,
 } from './index.ts';
 
 const valid = (source: string) => validateMkxSource(source).ok;
@@ -8,7 +8,7 @@ const valid = (source: string) => validateMkxSource(source).ok;
 describe('mkx vocabulary and pedagogy', () => {
   it('allows the declared vocabulary and semantic tokens', () => {
     for (const tag of MKX_TAGS) {
-      const flag = tag === 'PredictGate' ? ' skippable' : '';
+      const flag = tag === 'PredictGate' ? ' skippable' : ['Sym', 'SymVal'].includes(tag) ? ' id="L2"' : '';
       expect(valid('<' + tag + flag + ' />'), tag).toBe(true);
     }
     const source = [
@@ -20,6 +20,39 @@ describe('mkx vocabulary and pedagogy', () => {
       '</Drag><Path d="M1 2L3 4Z"/></Stage></Split>',
     ].join('');
     expect(validateMkxDocument(parseMkx(source), source).ok).toBe(true);
+  });
+
+  it('MAN-305 validates linked symbols in a native diagram and preserves their plain text', () => {
+    const inline = '<Sym id="L2">L₂</Sym> / <SymVal id="L2" fallback="1.0" />';
+    const source = [
+      '<State name="x" initial={10}/><Derive name="L2" expr={x/10}/>',
+      '<Stage><Drag bind="x" axis="x"><Circle sym="L2" cx={x}/></Drag></Stage>',
+      '<Formula expr="L_2" syms={{L2:"L_2"}}/>',
+      `<Callout>${inline}</Callout>`,
+      '<SymVal id="L2" precision={2} unit="m" sym="L2">待定</SymVal>',
+    ].join('');
+    expect(valid(source)).toBe(true);
+    expect(stripMkxToFallback(inline)).toBe('L₂ / 1.0');
+    expect(stripMkxToFallback('<SymVal id="L2">待定</SymVal>')).toBe('待定');
+    const rich = '<SymVal id="L2" precision={2} fallback="1.0" unit="m"/>';
+    expect(stripMkxToFallback('杆长 ' + rich + '。')).toBe('杆长 1.0 m。');
+    expect(stripMkxToFallback('`' + rich + '`')).toBe('`' + rich + '`');
+    expect(validateMkxSource('<Spark/>')).toEqual({ ok: false, error: 'Unsupported mkx element: <Spark>' });
+  });
+
+  it.each(['Sym', 'SymVal'])('MAN-305 requires safe literal keys and names rejected %s attributes', tag => {
+    expect(valid(`<${tag}/>`)).toBe(false);
+    for (const key of ['id', 'sym']) {
+      for (const value of ['""', '"bad key"', '"__proto__"', '"prototype"', '"constructor"', '{x}', '"https:evil"']) {
+        const id = key === 'id' ? '' : ' id="L2"';
+        expect(validateMkxSource(`<${tag}${id} ${key}=${value}/>`)).toEqual({
+          ok: false, error: `Invalid mkx attribute: <${tag} ${key}>`,
+        });
+      }
+    }
+    for (const attr of ['href="#mk-local"', 'src="https://evil"', 'xlink:href="#mk-local"', 'style="x"', 'onClick="x"']) {
+      expect(valid(`<${tag} id="L2" ${attr}/>`)).toBe(false);
+    }
   });
 
   it('limits drag aliases and numeric preset maps to safe state names and expressions', () => {
