@@ -51,4 +51,16 @@ describe('compareMathematicalAnswers', () => {
     expect(compareMathematicalAnswers('功为 2 kJ', 'W=2000 J')).toBe(true);
     expect(compareMathematicalAnswers('压强为 3 kPa', 'p=3000 Pa')).toBe(true);
   });
+
+  it('defers unary-sign powers with leading decimals, scientific notation, or nested groups', () => {
+    expect(compareMathematicalAnswers('-.5^2', '0.25')).toBeNull();
+    expect(compareMathematicalAnswers('-.5^2', '-0.25')).toBeNull();
+    expect(compareMathematicalAnswers('-2e3^2', '4000000')).toBeNull();
+    expect(compareMathematicalAnswers('-((1+1))^2', '4')).toBeNull();
+    expect(compareMathematicalAnswers('-sqrt(2+sqrt(2))^2', '3.41421356')).toBeNull();
+    expect(compareMathematicalAnswers('2^-2^3', '0.015625')).toBeNull();
+    expect(compareMathematicalAnswers('(-0.5)^2', '0.25')).toBe(true);
+    expect(compareMathematicalAnswers('1 - 2^2', '-3')).toBe(true);
+    expect(compareMathematicalAnswers('2^-2', '0.25')).toBe(true);
+  });
 });

@@ -476,6 +476,31 @@ const units = new Map<string, readonly [dimension: string, scale: number]>([
   ['%', ['', 0.01]],
 ]);
 
+function hasUnaryBeforePower(arithmetic: string): boolean {
+  const tokens = arithmetic.match(/(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|sqrt|pi|\S/gu) ?? [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token !== '+' && token !== '-') continue;
+    const prev = tokens[i - 1];
+    if (prev !== undefined && !['(', '+', '-', '*', '/', '^'].includes(prev)) continue;
+    let j = i + 1;
+    while (tokens[j] === '+' || tokens[j] === '-') j++;
+    if (tokens[j] === 'sqrt') j++;
+    if (tokens[j] === '(') {
+      let depth = 0;
+      while (j < tokens.length) {
+        if (tokens[j] === '(') depth++;
+        else if (tokens[j] === ')' && --depth === 0) { j++; break; }
+        j++;
+      }
+    } else if (j < tokens.length) {
+      j++;
+    }
+    if (tokens[j] === '^') return true;
+  }
+  return false;
+}
+
 function constantValue(expression: string): number | null {
   const parsed = parseNumericAnswer(expression);
   if (parsed !== null) return parsed;
@@ -484,7 +509,7 @@ function constantValue(expression: string): number | null {
     .replace(/([\d)])\s*(?=sqrt\(|pi)/gu, '$1*');
   if (!/^(?:[\d.eE+*/^()\s-]|sqrt|pi)+$/u.test(arithmetic)) return null;
   // The plot evaluator binds unary signs before powers. Leave mixed notation for semantic review.
-  if (/[+-]\s*(?:\d+(?:\.\d+)?|pi|(?:sqrt)?\([^()]*\))\s*\^/u.test(arithmetic)) return null;
+  if (hasUnaryBeforePower(arithmetic)) return null;
   const value = evaluateMathExpr(arithmetic, {});
   return Number.isFinite(value) ? value : null;
 }
