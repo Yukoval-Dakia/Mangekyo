@@ -4,7 +4,7 @@ import { sanitizeStreamingSvgPath, type MkxAttribute, type MkxElement } from '@m
 import { brush, content, numbers, numeric, raw, shown, text, type NodeProps, type Values } from './bindings.ts';
 import { binding } from './capture.ts';
 import { MkxDrawLayer } from './MkxDrawLayer.tsx';
-import { MkxDrag, type Box } from './MkxDrag.tsx';
+import { clamp, dragRange, MkxDrag, type Box } from './MkxDrag.tsx';
 
 const tones: Record<string, string> = {
   primary: 'var(--primary)', accent: 'var(--on-info-container)', warn: 'var(--tertiary)',
@@ -178,27 +178,40 @@ export function MkxStage({ node, scene }: NodeProps) {
   return <>
     {layers.length ? <MkxDrawLayer node={node} scene={scene} layers={layers} box={local} marker={marker} render={render} />
       : !scene.simple && render()}
-    {scene.simple && <DragInputs node={node} scene={scene} />}
+    {scene.simple && <DragInputs node={node} scene={scene} box={local} />}
   </>;
 }
 
-function DragInputs({ node, scene }: NodeProps) {
+function DragInputs({ node, scene, box }: NodeProps & { box: Box }) {
   return <>{node.children.map((child, i) => {
     if (child.kind !== 'element') return null;
-    if (child.tag === 'Group') return <DragInputs key={i} node={child} scene={scene} />;
+    if (child.tag === 'Group') return <DragInputs key={i} node={child} scene={scene} box={box} />;
     const target = binding({ node: child, scene });
     if (!target || child.tag !== 'Drag') return null;
     const point = child.attrs.mode !== 'angle' && !['x', 'y'].includes(raw(child.attrs.axis));
+    const range = dragRange(child, scene.vars, box);
     return <div className="mkx-choices" key={i}>
-      {(point ? ['x', 'y'] : ['']).map(axis => <label key={axis}>{target.label} {axis}
-        <input type="number" step="any" disabled={target.disabled}
-          value={point ? String(target.data[axis] ?? '') : target.value}
-          onChange={e => {
-            const value = Number(e.target.value);
-            if (point) target.structured({ kind: 'point', x: Number(target.data.x ?? 0), y: Number(target.data.y ?? 0), [axis]: value });
-            else target.change({ kind: 'numeric', value, unit: null });
-          }} />
-      </label>)}
+      {(point ? (['x', 'y'] as const) : ([''] as const)).map(axis => {
+        const [min, max] = axis === 'x' ? range.x : axis === 'y' ? range.y : [range.min, range.max];
+        return <label key={axis}>{target.label} {axis}
+          <input type="number" min={min} max={max} step="any" disabled={target.disabled}
+            value={point ? String(target.data[axis] ?? '') : target.value}
+            onChange={e => {
+              if (!point && e.currentTarget.value === '') {
+                target.change({ kind: 'numeric', value: '', unit: null });
+                return;
+              }
+              const parsed = e.currentTarget.valueAsNumber;
+              if (!Number.isFinite(parsed)) return;
+              const value = clamp(parsed, min, max);
+              if (point) {
+                const x = axis === 'x' ? value : clamp(Number(target.data.x ?? 0), range.x[0], range.x[1]);
+                const y = axis === 'y' ? value : clamp(Number(target.data.y ?? 0), range.y[0], range.y[1]);
+                target.structured({ kind: 'point', x, y });
+              } else target.change({ kind: 'numeric', value, unit: null });
+            }} />
+        </label>;
+      })}
     </div>;
   })}</>;
 }

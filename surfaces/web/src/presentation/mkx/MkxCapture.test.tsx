@@ -242,6 +242,23 @@ it('records sim-published bound inputs in snapshot even without matching State d
   expect(last().value).toEqual({ kind: 'sim-snapshot', inputs: { k: 4 }, state: { x: 1 }, elapsedSec: 1 / 60 });
 });
 
+it('clamps Drag coordinate inputs in textOnly mode to declared bounds', async () => {
+  const source = stage(
+    '<Drag axis="x" bounds={[0,10]} bindSlot="sx"/>' +
+    '<Drag bounds={[10,20,50,80]} bindSlot="pt"/>',
+  );
+  await show(source, { textOnly: true });
+  const inputs = [...mounted.container.querySelectorAll<HTMLInputElement>('input[type=number]')];
+  expect([inputs[0]!.min, inputs[0]!.max]).toEqual(['0', '10']);
+  expect([inputs[1]!.min, inputs[1]!.max, inputs[2]!.min, inputs[2]!.max]).toEqual(['10', '50', '20', '80']);
+  await setInputValue(inputs[0]!, '100');
+  expect(last()).toEqual({ kind: 'numeric', value: 10, unit: null });
+  await setInputValue(inputs[1]!, '999');
+  expect(last().value).toEqual({ kind: 'point', x: 50, y: 20 });
+  await setInputValue(inputs[2]!, '120');
+  expect(last().value).toEqual({ kind: 'point', x: 50, y: 80 });
+});
+
 it('treats root slot maps as controlled and never edits a locked list or pair', async () => {
   const source = '<OrderList bindSlot="s"><OrderItem value="a"/><OrderItem value="b"/></OrderList>' +
     '<MatchBoard bindSlot="p" mode="pair"><MatchItem side="left" id="x"/><MatchItem side="right" id="y"/></MatchBoard>';

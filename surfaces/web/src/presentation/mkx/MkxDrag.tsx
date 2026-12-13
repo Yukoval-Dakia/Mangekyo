@@ -90,8 +90,22 @@ function nearest(point: Point, at: (t: number) => Point) {
   return best;
 }
 
-function clamp(n: number, min: number, max: number) {
+export function clamp(n: number, min: number, max: number) {
   return Math.min(max, Math.max(min, n));
+}
+
+export function dragRange(node: NodeProps['node'], vars: Values, box: Box) {
+  const { attrs: a } = node;
+  const bounds = numbers(a.bounds, vars);
+  const angle = a.mode === 'angle';
+  const path = a.mode === 'onPath';
+  const axis = raw(a.axis);
+  const vertical = axis === 'y' && !angle && !path;
+  const min = bounds[0] ?? (angle ? -180 : path ? 0 : vertical ? box.y : box.x);
+  const max = bounds[1] ?? (angle ? 180 : path ? 1 : vertical ? box.y + box.height : box.x + box.width);
+  const x: [number, number] = [bounds[0] ?? box.x, bounds[2] ?? box.x + box.width];
+  const y: [number, number] = [bounds[1] ?? box.y, bounds[3] ?? box.y + box.height];
+  return { bounds, min, max, x, y };
 }
 
 function detent(n: number, stops: number[], radius: number) {
@@ -136,11 +150,9 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
   const angle = a.mode === 'angle';
   const path = a.mode === 'onPath';
   const xy = target ? !!point : !angle && (axis === 'xy' || path) && !!second;
-  const bounds = numbers(a.bounds, vars);
   const stops = numbers(a.snap, vars);
   const vertical = axis === 'y' && !angle && !path;
-  const min = bounds[0] ?? (angle ? -180 : path ? 0 : vertical ? box.y : box.x);
-  const max = bounds[1] ?? (angle ? 180 : path ? 1 : vertical ? box.y + box.height : box.x + box.width);
+  const { min, max, x: xRange, y: yRange } = dragRange(node, vars, box);
   const cx = numeric(a.cx, vars, box.x + box.width / 2);
   const cy = numeric(a.cy, vars, box.y + box.height / 2);
   const firstChild = node.children.find(n => n.kind === 'element');
@@ -212,8 +224,8 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
       }
     }
     setSnapped(selected !== p);
-    const x = clamp(selected.x, bounds[0] ?? box.x, bounds[2] ?? box.x + box.width);
-    const y = clamp(selected.y, bounds[1] ?? box.y, bounds[3] ?? box.y + box.height);
+    const x = clamp(selected.x, xRange[0], xRange[1]);
+    const y = clamp(selected.y, yRange[0], yRange[1]);
     if (target) {
       target.structured({ kind: 'point', x, y });
       if (first && second && first in vars && second in vars) scene.update({ [first]: x, [second]: y });
@@ -268,7 +280,7 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
     <g ref={group} {...events} role="slider" tabIndex={locked ? -1 : 0} aria-disabled={locked}
       className="mkx-Drag" data-snapped={snapped || undefined}
       aria-label={text(a.label ?? a.title, vars) || first || target?.label || '拖动调节'}
-      aria-valuenow={value} aria-valuemin={min} aria-valuemax={xy ? bounds[2] ?? box.x + box.width : max}
+      aria-valuenow={value} aria-valuemin={min} aria-valuemax={xy ? xRange[1] : max}
       aria-valuetext={xy ? `${format(value)}, ${format(y)}` : format(value)}
       aria-orientation={vertical ? 'vertical' : 'horizontal'}
       onPointerDown={e => {
