@@ -206,7 +206,7 @@
 }
 
 @layer surfaces {
-  .mkx[data-capture] :is(button, input, textarea, select, summary) {
+  .mkx[data-capture] :is(button, input, textarea, summary) {
     box-sizing: border-box;
     min-inline-size: 44px;
     min-block-size: 44px;
@@ -214,7 +214,7 @@
     white-space: normal;
     overflow-wrap: anywhere;
   }
-  .mkx[data-capture] :is(input:not([type="checkbox"], [type="range"]), textarea, select) {
+  .mkx[data-capture] :is(input:not([type="checkbox"], [type="range"]), textarea) {
     display: block;
     inline-size: 100%;
     border-radius: var(--shape-sm);
@@ -234,6 +234,9 @@
   .mkx-options[data-layout="inline"] { display: flex; flex-wrap: wrap; }
   .mkx-options small { grid-column: 1 / -1; }
   .mkx-order, .mkx-draw { padding: 0; border: none; margin: 0; }
+  .mkx-layer-tabs { display: flex; gap: var(--space-xs); overflow-x: auto; padding: 4px; }
+  .mkx .mkx-layer-tabs button { flex: none; min-height: 36px; max-inline-size: none; white-space: nowrap; }
+  .mkx .mkx-layer-tabs button[aria-selected="true"] { background: var(--primary); color: var(--on-primary); }
   .mkx-order li, .mkx-coordinates { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-xs); }
   .mkx-order li button:first-child { flex: 1 1 6rem; justify-content: start; }
   .mkx-coordinates label { flex: 1 1 4rem; }

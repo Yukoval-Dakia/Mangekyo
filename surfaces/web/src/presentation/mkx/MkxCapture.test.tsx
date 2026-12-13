@@ -204,6 +204,44 @@ it('binds numeric, text, selection, point and angular controls, including handle
   expect(report).toHaveBeenCalledTimes(6);
 });
 
+it('MAN-333 点击和方向键切换作图层后，两个图层各自保留坐标', async () => {
+  await show(stage('<DrawLayer bindSlot="a" tools="point" label="起点"/><DrawLayer bindSlot="b" tools="point" label="终点"/>'));
+  const tabs = find('[role="tablist"][aria-label="作图层"]').querySelectorAll('button[role="tab"]');
+  expect(tabs).toHaveLength(2);
+  const first = tabs[0]!;
+  const second = tabs[1]!;
+  expect(first.getAttribute('aria-selected')).toBe('true');
+  await input('[aria-label="x 坐标"]', '12');
+  await clickElement(button('添加点'));
+  await clickElement(second);
+  expect(second.getAttribute('aria-selected')).toBe('true');
+  expect(first.getAttribute('aria-selected')).toBe('false');
+  expect(find('svg circle')).toBeNull();
+  await input('[aria-label="x 坐标"]', '37');
+  await clickElement(button('添加点'));
+  await pressKey(second, 'ArrowLeft');
+  expect(document.activeElement).toBe(first);
+  expect(first.getAttribute('aria-selected')).toBe('true');
+  expect(find('svg circle').getAttribute('cx')).toBe('12');
+  await pressKey(first, 'ArrowRight');
+  expect(find('svg circle').getAttribute('cx')).toBe('37');
+  expect(report).toHaveBeenCalledTimes(2);
+});
+
+it('MAN-333 切层保留未闭合的多边形，只有当前图层绘制画布', async () => {
+  await show(stage('<DrawLayer bindSlot="a" tools="point|polygon"/><DrawLayer bindSlot="b" tools="point"/>'));
+  await clickElement(button('多边形'));
+  await clickElement(button('添加顶点'));
+  const tab = () => find('[role="tab"][aria-selected="true"]');
+  await pressKey(tab(), 'ArrowRight');
+  expect(find('svg circle')).toBeNull();
+  await pressKey(tab(), 'ArrowLeft');
+  expect(mounted.container.querySelectorAll('svg.mkx-Stage')).toHaveLength(1);
+  expect(find('svg circle')).not.toBeNull();
+  expect(button('多边形').getAttribute('aria-pressed')).toBe('true');
+  expect(report).not.toHaveBeenCalled();
+});
+
 it('supports stylus coordinates, snapping, limits, undo, clear and keyboard polygon closure', async () => {
   await show(draw('point|polygon'));
   vi.spyOn(find('svg'), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 100));

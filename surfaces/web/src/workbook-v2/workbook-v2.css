@@ -53,10 +53,13 @@
   .wbv2-bridge { background: var(--surface-container-low); }
   .wbv2-bridge-lines { margin: 0; font-size: var(--type-body); line-height: 1.7; overflow-wrap: anywhere; }
   .wbv2-code-card { gap: 12px; padding: 16px 18px; }
-  .wbv2-history-select {
-    min-height: 36px; padding: 0 10px; border: 1px solid var(--outline-variant);
-    border-radius: var(--shape-md); background: var(--surface-container-lowest);
-    color: var(--on-surface); font-size: var(--type-meta);
+  .wbv2-history { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+  .wbv2-history button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .wbv2-earlier { position: relative; max-width: 100%; }
+  .wbv2-earlier-list {
+    position: absolute; inset-block-start: calc(100% + 4px); inset-inline-end: 0; z-index: 2;
+    display: grid; gap: 4px; width: 100%; max-height: min(40vh, 20rem); overflow-y: auto;
+    padding: 6px; border-radius: var(--shape-lg); background: var(--surface-container-lowest); box-shadow: var(--elevation-2);
   }
 
   /* 2. 题号切换导轨 */

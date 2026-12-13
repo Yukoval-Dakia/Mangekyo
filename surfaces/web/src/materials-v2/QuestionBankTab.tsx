@@ -1,7 +1,7 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   api, ApiError, authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin, formatLearnerError,
-  listDurableJobs, requestId, submissionId, subscribeDurableJobEvents,
+  listDurableJobs, requestId, sanitizeLearnerText, submissionId, subscribeDurableJobEvents,
   type AuthoringUiError, type AuthorQuestionsInput, type AuthorQuestionsResponse, type DurableJobRecord, type QuestionSelectionPlan,
 } from '../api';
 import { AnswerCorrection, submissionTarget } from '../memory-overview/InlineCorrection';
@@ -56,6 +56,14 @@ function describeCompoundGaps(gaps: readonly string[]): string {
 
 const matchesQuery = (query: string, fields: readonly (string | null | undefined)[]): boolean =>
   !query || fields.some(f => f && f.toLowerCase().includes(query));
+
+function authorChoice(item: string | AuthorConcept | NormalizedMistakeItem) {
+  if (typeof item === 'string') return { value: `subject:${item}`, label: sanitizeLearnerText(item) };
+  const title = sanitizeLearnerText(item.title);
+  if (!('key' in item)) return { value: `concept:${item.id}`, label: title };
+  const prompt = Array.from(sanitizeLearnerText(item.prompt)).slice(0, 48).join('');
+  return { value: `mistake:${item.key}`, label: [title, prompt].filter(Boolean).join(' · ') };
+}
 
 function authoringTarget(selection: string, mistakes: readonly NormalizedMistakeItem[]): Partial<AuthorQuestionsInput> {
   if (selection.startsWith('concept:')) return { conceptId: selection.slice('concept:'.length) };
@@ -269,6 +277,8 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
   const [teachingNotice, setTeachingNotice] = useState<TeachingNotice | null>(null);
   const [authorSheetOpen, setAuthorSheetOpen] = useState(false);
   const [authorSelection, setAuthorSelection] = useState('auto');
+  const [direction, setDirection] = useState('');
+  const [expanded, setExpanded] = useState(false);
   const [authorConcepts, setAuthorConcepts] = useState<readonly AuthorConcept[]>([]);
   const [authoring, setAuthoring] = useState<{ busy: boolean; error: AuthoringUiError | null; result: AuthoredResult | null }>({
     busy: false, error: null, result: null,
@@ -360,8 +370,21 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
   const mistakes = useMemo(() => normalizeMistakeItems(catalogState.mistakes), [catalogState.mistakes]);
   const authorMistakes = mistakes.filter(mistake => mistake.attemptId && mistake.prompt).slice(0, 8);
   const authorSubjects = [...new Set(authorConcepts.flatMap(c => c.discipline && c.discipline !== '未分类' ? [c.discipline] : []))];
+  const directions = [
+    { value: 'subject', label: '学科', items: authorSubjects },
+    { value: 'concept', label: '概念', items: authorConcepts },
+    { value: 'mistake', label: '近期错题', items: authorMistakes },
+  ].filter(group => group.items.length);
+  const group = directions.find(option => option.value === direction);
+  const choices = group?.items ?? [];
+  function changeDirection(next: string) {
+    setDirection(next);
+    setExpanded(false);
+    setAuthorSelection('auto');
+  }
   const target = authoringTarget(authorSelection, authorMistakes);
-  const canAuthor = authorSelection === 'auto' ||
+  const automatic = !group && authorSelection === 'auto';
+  const canAuthor = automatic ||
     (target.conceptId && authorConcepts.some(c => c.id === target.conceptId)) ||
     (target.subject && authorSubjects.includes(target.subject)) || Boolean(target.attemptId);
   const folding = useMemo(() => normalizeArchetypeFolding(catalogState.catalog?.archetypeFolding), [catalogState.catalog]);
@@ -605,27 +628,24 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
         title="AI 补题" mobileMode="bottom-sheet"
       >
         <div className="mv2-author-sheet">
-          <label className="mv2-author-field">
-            <span className="mv2-author-label">补题方向</span>
-            <select value={authorSelection} onChange={event => setAuthorSelection(event.target.value)} disabled={authoring.busy}>
-              <option value="auto">自动按当前缺口补题</option>
-              {authorSubjects.length > 0 && <optgroup label="学科">
-                {authorSubjects.map(subject => <option key={subject} value={`subject:${subject}`}>{subject}</option>)}
-              </optgroup>}
-              {authorConcepts.length > 0 && <optgroup label="概念">
-                {authorConcepts.map(concept => (
-                  <option key={concept.id} value={`concept:${concept.id}`}>{concept.title}</option>
+          <fieldset className="mv2-author-field" disabled={authoring.busy}>
+            <legend className="mv2-author-label">补题方向</legend>
+            <Chip selected={automatic} onClick={() => changeDirection('')}>按当前缺口自动补</Chip>
+            {directions.length > 0 && <ConnectedGroup size="sm" ariaLabel="按什么补题" role="group"
+              options={directions} value={direction} onChange={changeDirection} />}
+            {group && (
+              <div className="mv2-author-choices" role="group" aria-label={group.label}>
+                {(expanded ? choices : choices.slice(0, 6)).map(authorChoice).map(({ value, label }, index) => (
+                  <Chip key={value} selected={value === authorSelection} onClick={() => setAuthorSelection(value)}>
+                    {label || `${group.label} ${index + 1}`}
+                  </Chip>
                 ))}
-              </optgroup>}
-              {authorMistakes.length > 0 && <optgroup label="近期错题">
-                {authorMistakes.map(mistake => (
-                  <option key={mistake.key} value={`mistake:${mistake.key}`}>
-                    {mistake.title} · {Array.from(mistake.prompt).slice(0, 48).join('')}
-                  </option>
-                ))}
-              </optgroup>}
-            </select>
-          </label>
+                {!expanded && choices.length > 6 && (
+                  <Button variant="text" size="sm" onClick={() => setExpanded(true)}>展开更多</Button>
+                )}
+              </div>
+            )}
+          </fieldset>
           <div className="mv2-author-field">
             <span className="mv2-author-label">出题作答形态</span>
             <QuestionFormatPicker value={authorFormat} onChange={setAuthorFormat} disabled={authoring.busy} />
