@@ -16,9 +16,10 @@ afterEach(() => {
 it('MAN-161 四处不再渲染下拉、查询提交按钮或默认假标题', () => {
   const sources = import.meta.glob([
     './workspace-records.tsx', './workspace-access.tsx', './shell/DeskLens.tsx',
+    './shell/CompanionCorePane.tsx', './shell/CompanionMaterialFocus.tsx',
     './studio-critique/StudioCritiqueSurface.tsx', './workspace-filters.tsx',
   ], { query: '?raw', import: 'default', eager: true });
-  expect(Object.keys(sources)).toHaveLength(5);
+  expect(Object.keys(sources)).toHaveLength(7);
   for (const [file, source] of Object.entries(sources)) {
     expect(source, file).not.toMatch(/<select\b|>\s*(查找|搜索)\s*<|新开放作品/);
     if (file.includes('workspace-')) expect(source, file).not.toMatch(/<form\b|type="submit"/);

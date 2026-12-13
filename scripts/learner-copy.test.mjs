@@ -26,6 +26,7 @@ const fifthPass = [
   '已用 Python 验算', 'Python 验算(?:通过|未完成|结果为假)',
 ];
 const roots = ['surfaces/web/src', 'runtime/host', 'modules', 'surfaces/shared', 'executors/teaching'];
+const loopback = /\b(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0|localhost)\b|(?<![:\da-f])::1(?![:\da-f])/i;
 
 // 事实类型可出现在协议、比较和映射键中，不能用作标签或默认文案。
 function isFactTypeUse(node) {
@@ -64,7 +65,9 @@ it('MAN-313 保留事实类型声明和映射键，拦截标签、默认值与�
 function checkLearnerCopy(dir) {
   const hits = [];
   const firstPass = dir === 'surfaces/web/src' || dir === 'runtime/host' ? jargon : [];
-  const terms = [...firstPass, ...secondPass, ...thirdPass, ...fourthPass, ...fifthPass, 'intakeDocument'];
+  // 教学执行器的模型指令和检索词不属于页面文案。
+  const sixthPass = dir === 'executors/teaching' ? [] : ['溯源'];
+  const terms = [...firstPass, ...secondPass, ...thirdPass, ...fourthPass, ...fifthPass, ...sixthPass, 'intakeDocument'];
   const general = new RegExp(terms.join('|'));
   // 记忆预览按字数展示。模型用量明细仍需要准确的计费单位。
   const memory = new RegExp(general.source + '|\\btokens?\\b', 'i');
@@ -75,14 +78,21 @@ function checkLearnerCopy(dir) {
     const path = join(dir, file);
     const forbidden = path.includes('/memory-overview/') ? memory : general;
     const source = readFileSync(join(root, path), 'utf8');
-    if (!forbidden.test(source)) continue;
+    const intake = path === 'runtime/host/core/intake.ts' || path === 'surfaces/web/src/intake.tsx';
+    if (!intake && !forbidden.test(source) && !loopback.test(source)) continue;
     const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
     function inspect(node) {
       // 历史工具检索词只用于匹配输入，不会作为提示显示。
       if (path === 'executors/teaching/learning-tools.ts' && ts.isVariableDeclaration(node) &&
         node.name.getText(tree) === 'residentTaskHints') return;
+      if (intake && ts.isTemplateExpression(node) && node.templateSpans.some(span =>
+        ts.isPropertyAccessExpression(span.expression) && span.expression.name.text === 'hostname')) {
+        hits.push(`${path} 识别提示不能直接拼接未经处理的主机名`);
+      }
       if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node) || ts.isJsxText(node)) {
-        const term = forbidden.exec(node.text)?.[0];
+        const pageCopy = ts.isJsxText(node) || ts.isJsxAttribute(node.parent) || /[\u4e00-\u9fff]/.test(node.text);
+        const checkAddress = intake || (dir.startsWith('surfaces/') && pageCopy);
+        const term = forbidden.exec(node.text)?.[0] ?? (checkAddress ? loopback.exec(node.text)?.[0] : undefined);
         if (term && !isFactTypeUse(node)) hits.push(`${path}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1} ${term}`);
       }
       ts.forEachChild(node, inspect);
@@ -93,5 +103,5 @@ function checkLearnerCopy(dir) {
 }
 
 for (const dir of roots) {
-  it(`MAN-275 / MAN-281 / MAN-292 / MAN-314 / MAN-324 ${dir} 的提示、标签和报错用学习者能理解的说法`, () => checkLearnerCopy(dir));
+  it(`MAN-275 / MAN-281 / MAN-292 / MAN-314 / MAN-324 / MAN-329 ${dir} 的提示、标签和报错用学习者能理解的说法`, () => checkLearnerCopy(dir));
 }

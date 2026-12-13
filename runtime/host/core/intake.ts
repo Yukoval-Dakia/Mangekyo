@@ -1,6 +1,6 @@
 import { markdownHeading } from '../../../surfaces/shared/presentation/intake-title.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createCredentialVault } from '@mangekyo/executor-connectors';
+import { createCredentialVault, isLiteralIp, isPrivateIp, isRestrictedHost, normalizeHost } from '@mangekyo/executor-connectors';
 import { MAX_VOICE_BODY_BYTES } from '@mangekyo/executor-llm-transport/speech';
 import { extractLocalDocument, identifyLocalDocument, readOriginalText } from '@mangekyo/executor-document-extraction/local';
 import {
@@ -640,10 +640,17 @@ export function openIntake(
 
 const cardRouteRegex = new RegExp(`^/api/materials/(${ulidPattern})/(question-cards|confirm-drafts)$`);
 
-async function intakeOptions() {
+export async function intakeOptions() {
   const vision = await resolveVisionIntakeConfig();
-  const visionRecipient = vision && URL.canParse(vision.baseUrl) ? `${new URL(vision.baseUrl).hostname} · ${vision.model}` : undefined;
-  return { mineru: Boolean(mineruToken()), visionOcr: Boolean(vision), ...(visionRecipient ? { visionRecipient } : {}) };
+  const options = { mineru: Boolean(mineruToken()), visionOcr: Boolean(vision) };
+  if (!vision || !URL.canParse(vision.baseUrl)) return options;
+  const { hostname } = new URL(vision.baseUrl);
+  const host = normalizeHost(hostname);
+  const internal = isLiteralIp(host) ? isPrivateIp(host) : isRestrictedHost(host) || !host.includes('.');
+  const model = vision.model.split('/').at(-1)?.trim() || '图片识别模型';
+  // 内网地址可能只是转发入口，不能据此承诺图片只在本机处理。
+  const visionRecipient = internal ? `当前设置的图片识别模型（${model}）` : `${hostname} · ${model}`;
+  return { ...options, visionRecipient };
 }
 
 export async function handleIntakeRequest(

@@ -219,18 +219,18 @@ export function ElasticBlockChrome({ block, sourceLink, expandAll = false, bundl
       </div>
       <MarginNotes blocks={[block]}>
         {sourceLink || pres.showProvenanceAndDiffs ? (
-          <div className="tb-deep-provenance" aria-label="出处溯源">
+          <div className="tb-deep-provenance" aria-label="查看来源">
             {sourceLink}
             {pres.showProvenanceAndDiffs && <>
               {block.derivationBadgeLabel && <span className="m3-chip">{block.derivationBadgeLabel}</span>}
               {block.crossingAt && <span className="m3-chip">建议复看 {block.crossingAt.slice(0, 10)}</span>}
               {ctx?.pageId && (
                 <a className="text-button"
-                  href={`/materials/records/${encodeURIComponent(ctx.pageId)}?block=${encodeURIComponent(block.blockId)}`}>出处溯源</a>
+                  href={`/materials/records/${encodeURIComponent(ctx.pageId)}?block=${encodeURIComponent(block.blockId)}`}>查看来源</a>
               )}
               <button type="button" className="m3-btn m3-btn--text m3-btn--sm" onClick={() => openDeskLens('backtrace', {
-                title: ctx?.pageTitle ?? '活教材精读溯源', conceptId: ctx?.pageId, conceptTitle: ctx?.pageTitle,
-                summary: '活教材精读溯源', anchorText: m.thoughtPin ?? block.collapsedInvariantLine ?? meta?.summary,
+                title: ctx?.pageTitle ?? '教材来源对照', conceptId: ctx?.pageId, conceptTitle: ctx?.pageTitle,
+                summary: '教材来源对照', anchorText: m.thoughtPin ?? block.collapsedInvariantLine ?? meta?.summary,
               })}>侧栏对读</button>
             </>}
           </div>
