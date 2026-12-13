@@ -83,6 +83,7 @@ import {
 import { projectVocabDeckPractice } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehearsal';
 import { buildSteadyStateNote, type SteadyStateConcept } from '@mangekyo/module-plan/views/transfer-bridge';
+import { readFirstLessonReview } from './classroom-authority.ts';
 import { retrievalContentOrder, retrieveStudioContext } from './studio-retrieval.ts';
 import { prepareOrganizerNote, todaySettings } from '../core/activity-requests.ts';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
@@ -874,6 +875,8 @@ export function openOrganizer(
           steadyStateNote,
           ...(shadowWarmup ? { shadowWarmup } : {}),
           asymmetricAllocation: projectTodayTrackAllocation(asymmetricRecipe, scheduled, today.budgetMinutes),
+          firstLessonReview: paused || taper || today.resting || input.reducedPressure || input.roamMode
+            ? null : await readFirstLessonReview(tx, check, day, restSettings.timeZone),
           tomorrowWarmup: resolveTomorrowWarmupPreview(restSettings.now, restSettings.timeZone, paused || Boolean(taper), {
             ...input, rollingLoad: null, candidates: tomorrowCandidates,
           }, tomorrowTarget),

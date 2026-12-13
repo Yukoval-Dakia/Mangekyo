@@ -318,8 +318,9 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
   }
 
   const actionsDisabled = io.busy || Boolean(io.pending) || room.generation === 'pending';
-  const hasHandout = Boolean(room.handout?.blocks.length);
-  const canPrint = !room.carePause && (hasHandout || room.steps.length > 0);
+  const pendingPreview = room.isDay1FirstLesson && room.generation === 'pending';
+  const hasHandout = !pendingPreview && Boolean(room.handout?.blocks.length);
+  const canPrint = !pendingPreview && !room.carePause && (hasHandout || room.steps.length > 0);
   const canAdvance = room.status === 'active' && Boolean(room.activeStepId);
 
   return (

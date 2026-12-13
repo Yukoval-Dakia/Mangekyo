@@ -1,4 +1,5 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { roomPath } from '../classroom-contract';
 import {
   api, ApiError, authorIqdbQuestions, describeAuthoringError,
   issueGraphQuickPaper, requestId, submissionId, type AuthoringUiError,
@@ -548,6 +549,15 @@ export function TodaySurface({
           <ConnectedGroup options={FILTER_OPTIONS} value={activeFilterKey(mode, duration)} onNavigate={onNavigate} ariaLabel="按可用时间筛选" />
         </div>
       </header>
+
+      {plan.firstLessonReview && activeDay && !offline && !roamActive && (
+        <div className="tv2-focus-actions">
+          <p className="tv2-muted">「{plan.firstLessonReview.title}」 · {plan.firstLessonReview.prompt}</p>
+          <Button variant="text" size="sm" href={roomPath(plan.firstLessonReview.classroomId)} onNavigate={onNavigate}>
+            回看微课
+          </Button>
+        </div>
+      )}
 
       {weekArc?.day4 && !plan.resting && (
         <div className="tv2-focus-actions" data-first-week="day4" role="status">

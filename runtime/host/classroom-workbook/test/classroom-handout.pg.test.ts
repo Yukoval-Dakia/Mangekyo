@@ -282,8 +282,8 @@ it('MAN-140: auto-detects Day-1 first lesson, persists 3-min <=3-block micro-les
       const rooms = openClassrooms(db, activity, hooks);
       const conceptId = factId(stableId('man140-concept', 'inertia'));
 
-      // 1. Completely empty learner (no goal, no authorized material) -> not Day-1 yet
-      expect(await isLearnerDay1FirstLesson(db)).toBe(false);
+      // MAN-252: the first lesson also works before the learner sets a goal or shares materials.
+      expect(await isLearnerDay1FirstLesson(db)).toBe(true);
 
       // 2. Learner enters 1-sentence study goal -> automatically eligible for Day-1 3-min micro-lesson
       await factWriter(db, { learner: studioLearner, purpose: 'storage' })([{
@@ -308,10 +308,10 @@ it('MAN-140: auto-detects Day-1 first lesson, persists 3-min <=3-block micro-les
       const prepped = await rooms.prepInBackground({
         requestId: 'man140-day1-micro-001',
         topic: '牛顿第二定律受力分析',
-        minutes: prepared.targetMinutes,
-        blocks: prepared.blocks,
+        minutes: 25,
         jobId: 'job-man140-day1',
-      });
+      }, prepared);
+      expect(prepped.isDay1FirstLesson).toBe(true);
       expect(prepped.minutes).toBe(3);
       expect(prepped.handout?.blocks).toHaveLength(2);
 
