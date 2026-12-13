@@ -1,13 +1,13 @@
 import { isMathExpr } from '../math-expr.ts';
 import { hasForbiddenCanvasCode } from '../normalize.ts';
 import {
-  exceedsMkxBudget, parseMkx,
+  exceedsMkxBudget, MKX_SYM_KEY_RE, parseMkx,
   type MkxAttribute, type MkxDocument, type MkxElement, type MkxNode, type MkxOptions,
 } from './parser.ts';
 import { simBindings } from './sim.ts';
 import { sanitizeStreamingSvgPath } from './svg-path.ts';
 
-export const MKX_SYM_KEY_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+export { MKX_SYM_KEY_RE };
 export const MKX_TOKENS = {
   tone: ['primary', 'accent', 'warn', 'positive', 'negative', 'muted'],
   surface: ['flat', 'low', 'card', 'stage'],

@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
+import { createRequire } from 'node:module';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -590,5 +592,61 @@ describe('http-kit static compression, immutable cache/ETag, and SPA 404 fallbac
       else process.env.MANGEKYO_COMMIT_SHA = prevCommit;
       await new Promise<void>(r => server.close(() => r()));
     }
+  });
+
+  it('serves a self-contained SIM_SHELL under tsx keepNames without external helpers', () => {
+    const hostRoot = resolve(dirname(new URL(import.meta.url).pathname), '../..');
+    const tsxLoader = createRequire(join(hostRoot, 'package.json')).resolve('tsx');
+    const tsxShell = execFileSync(
+      process.execPath,
+      [
+        '--import',
+        tsxLoader,
+        '-e',
+        'import { SIM_SHELL } from "@mangekyo/presentation-runtime/mkx"; process.stdout.write(SIM_SHELL);',
+      ],
+      { cwd: hostRoot, encoding: 'utf8' },
+    );
+    expect(tsxShell).not.toContain('__name');
+    const posted: unknown[] = [];
+    const context = createContext({
+      TextEncoder,
+      performance: { now: () => 0 },
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+      document: {
+        body: { style: {}, replaceChildren() {} },
+        createElement: () => ({ style: {}, remove() {}, getContext: () => ({ reset() {} }), addEventListener() {} }),
+        head: {
+          appendChild(module: { type: string; textContent: string }) {
+            expect(module.type).toBe('module');
+            runInContext('(function(){"use strict";\n' + module.textContent + '\n})();', context);
+          },
+        },
+      },
+    });
+    const mount = runInContext('globalThis.window = globalThis;\n' + tsxShell + '\nmountSim', context) as (
+      init: object,
+      send: (msg: unknown) => void,
+    ) => (msg: object) => void;
+    const handle = mount(
+      {
+        action: 'init',
+        fps: 60,
+        width: 320,
+        height: 180,
+        bind: ['x'],
+        state: { x: 0, 'bad key': 9, constructor: 7, leaked: 2 },
+        script: [
+          'function onReset(s){ s.x = 0; }',
+          'function onStep(dt,s){ s.x += 1; }',
+          'function onDraw(ctx,s,sim){ sim.setState({ x: s.x, "bad key": 9, leaked: 2 }); }',
+        ].join('\n'),
+      },
+      msg => posted.push(msg),
+    );
+    expect(posted.at(-1)).toMatchObject({ type: 'mangekyo:sim', action: 'ready' });
+    handle({ action: 'step' });
+    expect(posted.at(-1)).toEqual({ type: 'mangekyo:sim', action: 'state', patch: { x: 1 } });
   });
 });

@@ -1,4 +1,4 @@
-import { MKX_SYM, MKX_SYM_VALUE, outsideCode } from '../../../packages/presentation-runtime/mkx/index.ts';
+import { MKX_SYM, MKX_SYM_KEY_RE, MKX_SYM_VALUE, outsideCode } from '../../../packages/presentation-runtime/mkx/index.ts';
 // Pure, zero-dependency, scope-isolated view-state bus for GenUI 3.7 three-way brushing
 // (prose <-> formula <-> micro_canvas via `data-sym` / `data-sym-value`). Strictly view-only; zero domain writes.
 
@@ -19,7 +19,7 @@ export interface PageDocStateStore {
   resetScope(scopeId: string): void;
 }
 
-export const SYM_KEY_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+export const SYM_KEY_RE = MKX_SYM_KEY_RE;
 export const MK_SYM_PREFIX = '#mk-sym-';
 export const MK_SYM_VAL_PREFIX = '#mk-sym-val-';
 export const MK_SYM_BOTH_PREFIX = '#mk-sym-both-';
