@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
 import { AuthoringError } from '../authoring-shared.ts';
+import { facultyRepresentationResearchSkill } from './faculty-representation-research-skill.ts';
+import { compressChapterEmergencyCard } from './living-mine-skill.ts';
 import {
   assistTextbookBlockWithModel, authorTextbookWithModel, sanitizeTextbookSections, TextbookAssistSkill, TextbookAuthorSkill,
 } from './textbook-author-skill.ts';
@@ -17,6 +19,10 @@ const sanitize = (section: object) => sanitizeTextbookSections(
 );
 const instruction = '拖动蓝色杆，观察杆2右端手柄的变化。';
 const provider = { baseUrl: 'https://example.test/v1', model: 'test' };
+const pitfall = {
+  heading: '磁场反转时的安培力', kind: 'pitfall',
+  misconception: '电流反向，力一定反向。', whyWrong: '磁场也反向了。', criterion: '检查两个因子的符号。',
+};
 const native = [
   '<State name="v" initial={2}/><Derive name="p" expr={3*v}/>',
   '<Stack><Slider bind="v" min={1} max={10} step={1} label="速度"/>',
@@ -52,6 +58,92 @@ it('uses the same native diagram guide for chapter and assist', () => {
     }
     expect(prompt[0]?.content).toContain('<PredictGate> 仅用于 mkx.source，严禁写入纯文本 section.body');
   }
+});
+
+it('MAN-308 gives authors and researchers the current publication and layout guidance', () => {
+  const research = facultyRepresentationResearchSkill.buildPrompt({ topic, mode: 'full' })[0]!.content;
+  const full = TextbookAuthorSkill.buildPrompt(input)[0]!.content;
+  for (const prompt of [research, full, TextbookAssistSkill.buildPrompt(assist)[0]!.content]) {
+    for (const word of ['出版级', 'GenUI 4.0', '<Split ratio="3:2">', '<Grid>', '<Metric surface="flat">', '<Compare>', '<Preset>']) {
+      expect(prompt).toContain(word);
+    }
+    expect(prompt).not.toMatch(/MangekyoCanvas\.drag|data-sym|:mark|:ink|:note|<SymbolRole|measure="wide"|body 写观察任务/);
+  }
+  expect(research).not.toMatch(/母思想|画布[一二]/);
+  for (const mode of ['full', 'cheatsheet'] as const) {
+    const prompt = String(TextbookAuthorSkill.buildPrompt({ ...input, mode })[0]!.content);
+    const forbidden = prompt.split('\n').find(line => line.includes('一律禁用'));
+    for (const label of [
+      '画布一', '画布二', '互动画布', '互动图解', '拖动之前先猜', '请先拖动', '先只盯', '下面是一个交互组件',
+      '本页要解决什么', '母思想', '一句话带走', '当堂检查',
+    ]) expect(forbidden).toContain(label);
+    for (const word of ['misconception', 'whyWrong', 'criterion', '至多一句', '已知、所求与约定', '题目要求 → 优先使用的方法']) {
+      expect(prompt).toContain(word);
+    }
+  }
+});
+
+it('retains clean contrast rows with no body or a short judgment and strips gated text', () => {
+  const sections = [overview, pitfall, {
+    ...pitfall, body: '力不反向。', trigger: ' 仅反转磁场 ', whyWrong: ' 磁场也反向了。<PredictGate>隐藏</PredictGate>',
+    criterion: [' 先定电流方向。 ', null, '', '先定电流方向。', '再判断安培力。', '多余项'],
+  }];
+  const draft = TextbookAuthorSkill.parse({ ...chapter({}), sections }, '', input);
+  expect(draft.sections[1]).toEqual({ ...pitfall, body: '' });
+  expect(draft.sections[2]).toEqual({
+    ...pitfall, body: '力不反向。', trigger: '仅反转磁场', criterion: ['先定电流方向。', '再判断安培力。'],
+  });
+  const bullets = ['触发：反转磁场', '误区：力也反向', '核对：两个因子同时反向'];
+  expect(parse({ kind: 'pitfall', bullets: [' ', ...bullets, 1] })).toEqual({ ...lab, kind: 'pitfall', bullets });
+  expect(parse({ kind: 'pitfall', body: '力不反向。' })?.body).toBe('力不反向。');
+  expect(parse({ kind: 'explanation', heading: '画布一侧的阴影', body: '画布一般用亚麻布制成。' })?.body).toContain('亚麻布');
+  expect(parse({ kind: 'explanation', body: '比较父母思想观念的变化。' })?.body).toContain('父母思想');
+});
+
+it.each([
+  [{ ...pitfall, heading: '画布二：磁场反向' }, '画布二'],
+  [{ ...pitfall, body: '拖动之前先猜：安培力是否变向？' }, '拖动之前先猜'],
+  [{ heading: pitfall.heading, kind: 'pitfall', body: '力'.repeat(181) }, '超过 180 字'],
+  [{ mkx: { source: native, fallback, title: '当堂检查：电流方向' } }, '当堂检查'],
+] as const)('MAN-308 sends a named editorial diagnostic to one repair round (%#)', async (section, reason) => {
+  const prompts: string[] = [];
+  const transport = async (_endpoint: string, payload: string) => {
+    prompts.push(JSON.parse(payload).messages.at(-1).content);
+    return { model: provider.model, content: JSON.stringify(chapter(prompts.length === 1 ? section : pitfall)) };
+  };
+  const result = await authorTextbookWithModel(input.context, { provider, transport });
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1]).toContain(reason);
+  expect(result.draft.sections).toEqual([overview, { ...pitfall, body: '' }]);
+  expect(sanitize(section)).toEqual([overview]);
+});
+
+it('keeps EmergencyCardSkill compatible with >180-char pitfalls when no repair round is configured', async () => {
+  const longPitfall = '开口方向漏看会导致判别式与单调区间判断整体反转。'.repeat(10);
+  const draft = {
+    title: '二次函数急救卡', summary: '3 分钟速查', tags: ['急救'],
+    sections: [
+      { heading: '易混决策树', kind: 'checklist', body: '先判开口再判判别式。', sourceIds: ['n1'] },
+      { heading: '错因陷阱', kind: 'pitfall', body: longPitfall, sourceIds: ['m1'] },
+    ],
+    sourceIds: ['n1'],
+  };
+  const result = await compressChapterEmergencyCard(
+    {
+      candidateKey: 'chapter:c7', targetKind: 'chapter', targetId: 'c7', targetTitle: '二次函数',
+      noteIds: ['n1'], mistakes: [{ id: 'm1', summary: '漏看开口' }],
+    },
+    { provider, transport: async () => ({ model: provider.model, content: JSON.stringify(draft) }) },
+  );
+  expect(result.draft.sections[1]?.body).toBe(longPitfall);
+});
+
+it('checks visible diagram text on chapter and assist paths without interpreting simulation comments as prose', () => {
+  const mkx = { source: '<Stack><Callout>本页要解决什么</Callout></Stack>', fallback };
+  expect(() => parse({ mkx })).toThrow('本页要解决什么');
+  expect(() => TextbookAssistSkill.parse(mkx, '', assist)).toThrow('本页要解决什么');
+  const source = sim.replace('s.x = 40', 's.x = 40 // 画布一');
+  expect(parse({ mkx: { source, fallback } })?.mkx?.source).toBe(source);
 });
 
 it.each([native, sim])('accepts native and continuous diagrams through both structured model paths (%#)', async source => {

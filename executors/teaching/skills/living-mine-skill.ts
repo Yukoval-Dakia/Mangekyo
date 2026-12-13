@@ -204,7 +204,9 @@ export const EmergencyCardSkill: StructuredSkillSpec<EmergencyTaskInput, Authore
     },
   ],
   parse(raw, _rawText, { ids }) {
-    const sections = sanitizeTextbookSections(raw.sections, ids, { minBody: 6, cellMax: 400, sourceMax: 24 });
+    const sections = sanitizeTextbookSections(
+      raw.sections, ids, { minBody: 6, cellMax: 400, sourceMax: 24, maxPitfallLen: null },
+    );
     if (!sections) throw new AuthoringError('model_failed', '急救卡的内容不完整，请再试一次。');
     const title = cleanText(raw.title, 240),
       summary = cleanText(raw.summary, 600);
