@@ -13,10 +13,6 @@ import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revisio
 import { asRecords, isNonEmptyString, optionalRecord, pushToMap, recordAt } from '@mangekyo/module-activity/views/validation';
 import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
-import { independentConceptMasteryFromSnap } from '@mangekyo/module-learner/views/question-selection';
-import {
-  extractMasteryBridgeInput, extractSpotTheFlawInput, type AdversarialRequestInput,
-} from '@mangekyo/module-companion/views/adversarial-inputs';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { triggersModelCompetition, type ResearchChanges } from '@mangekyo/module-companion/views/maintenance-history';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
@@ -59,7 +55,7 @@ function feedbackStages(raw: unknown) {
 }
 
 export type FacultySignalDispatchResult = {
-  readonly classroomPrepDispatched: number; readonly adversarialDispatched: number;
+  readonly classroomPrepDispatched: number;
   readonly conceptualSurgeryRecorded: number; readonly livingMineDispatched: number;
 };
 export type SignalInquiryEntry = {
@@ -81,9 +77,8 @@ function surgeryPlan(parsed: OpenedMisconception['value'], title: string, compet
   return prompt ? { key, summary: `安静概念手术预案：${title}`, prompt } : undefined;
 }
 
-function practiceSignals(snap: FlowGraphSnapshot, topics: readonly WeakTopic[], dismissed: ReadonlySet<string>) {
+function practiceSignals(snap: FlowGraphSnapshot, topics: readonly WeakTopic[]) {
   const weakTopics = [...topics];
-  let adversarial: { dedupKey: string; payload: AdversarialRequestInput } | undefined;
   for (const { id, type, data } of snap.factsById.values()) {
     if (type !== workbookAttemptType) continue;
     const attempt = trySync(() => workbookAttempt(data));
@@ -96,35 +91,8 @@ function practiceSignals(snap: FlowGraphSnapshot, topics: readonly WeakTopic[], 
         rationale: `最近练习中该主题出现 ${wrongCount} 道错题，建议针对性补课`,
       });
     }
-    if (adversarial) continue;
-    const spot = extractSpotTheFlawInput(snap, { attemptId: id });
-    if (!spot?.questionId) continue;
-    const dedupKey = `adv-spot-${id}-${spot.questionId}`;
-    if (dismissed.has(dedupKey)) continue;
-    adversarial = {
-      dedupKey,
-      payload: {
-        kind: 'spot_the_flaw', attemptId: id, questionId: spot.questionId,
-        ...(spot.conceptId ? { conceptId: spot.conceptId } : {}),
-      },
-    };
   }
-  return { weakTopics, adversarial: adversarial ?? masteryBridge(snap, topics, dismissed) };
-}
-
-function masteryBridge(snap: FlowGraphSnapshot, topics: readonly WeakTopic[], dismissed: ReadonlySet<string>) {
-  const mastery = independentConceptMasteryFromSnap(snap, new Date().toISOString());
-  for (const { conceptId, rationale } of topics) {
-    if (!conceptId) continue;
-    const bridge = extractMasteryBridgeInput(snap, conceptId, mastery);
-    const dedupKey = `adv-bridge-${conceptId}`;
-    if (!bridge?.masteredAnchors.length || dismissed.has(dedupKey)) continue;
-    return {
-      dedupKey,
-      payload: { kind: 'mastery_bridge' as const, targetConceptId: conceptId, learnerStickingPoint: rationale.slice(0, 200) },
-    };
-  }
-  return undefined;
+  return weakTopics;
 }
 
 export async function dispatchFacultySignals(input: {
@@ -135,7 +103,7 @@ export async function dispatchFacultySignals(input: {
 }): Promise<FacultySignalDispatchResult> {
   const host = studioHost(input.db);
   const dismissed = new Set(input.dismissedKeys);
-  const out = { classroomPrepDispatched: 0, adversarialDispatched: 0, conceptualSurgeryRecorded: 0, livingMineDispatched: 0 };
+  const out = { classroomPrepDispatched: 0, conceptualSurgeryRecorded: 0, livingMineDispatched: 0 };
   if (input.signal.aborted) return out;
   reportActivityProgress();
 
@@ -189,7 +157,7 @@ export async function dispatchFacultySignals(input: {
       topics.push({ key: `inq-${entry.dedupKey}`, topic, ...(cid ? { conceptId: cid } : {}), rationale: entry.rationale });
     }
 
-    const { weakTopics, adversarial } = practiceSignals(flow.snap, topics, dismissed);
+    const weakTopics = practiceSignals(flow.snap, topics);
     const card = gatherCompressionCandidates(flow.snapshots, researchPurpose, stickyIds).find(compressionCandidateAllowed);
     const pattern = gatherReinterpretationEvidence(flow.snapshots, researchPurpose, stickyIds)?.pattern;
     const livingMine = card && !dismissed.has(`lm-${card.candidateKey}`)
@@ -198,7 +166,7 @@ export async function dispatchFacultySignals(input: {
         ? { key: pattern.id, goal: `跨科错因回溯再解读：${pattern.label}`, kind: 'reinterpretation' as const }
         : undefined;
 
-    return { surgeries, weakTopics, activeTopics, preppedActiveCount, adversarial, livingMine };
+    return { surgeries, weakTopics, activeTopics, preppedActiveCount, livingMine };
   });
 
   for (const s of scan.surgeries.slice(0, 2)) {
@@ -241,13 +209,6 @@ export async function dispatchFacultySignals(input: {
         rationale: chosen.rationale, backgroundCruise: true, budgetUsd: childBudget,
       }).then(() => 1, () => 0);
     }
-  }
-
-  if (scan.adversarial) {
-    const { dedupKey, payload } = scan.adversarial;
-    out.adversarialDispatched = await startUniqueJob('adversarial_activity', stableId('faculty-adv', dedupKey), {
-      ...payload, backgroundCruise: true, budgetUsd: childBudget,
-    });
   }
 
   if (scan.livingMine) {

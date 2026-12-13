@@ -277,7 +277,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts` | 开课装配、考期配速与卡壳改道 | |
 | 讲义换稿 | `modules/activity/commands/write-classroom.ts` | 重备复核外发授权并按独立请求去重，校验课堂版本后原子换稿，保留作答与学习记录。课堂内联题与讲义冻结同事务记录 activity.interactiveCheck | assisted，不创建正式试卷作答 |
 | 微验 | `runtime/host/companion/{metacognitive-evidence,interactions}.ts` | 已授权自评与独立作答提供线索，ask_learner 负责暂停和恢复 | |
-| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic}.ts`、`executors/teaching/skills-md/{boundary-probe,feynman-rebuttal,intro-diagnostic-skill,studio-critique-protocol}/SKILL.md` | 技能注册、按需追问和首轮诊断，精修结构化协议单独装载 | 零谄媚、安全回退保留防剧透 |
+| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic}.ts`、`executors/teaching/skills-md/{companion,conceptual-surgery,discrimination,adversarial,boundary-probe,feynman-rebuttal,intro-diagnostic-skill,studio-critique-protocol}/SKILL.md` | 材料自测、10 秒自查、盲选与找茬共用 ask_learner，历史自测只读回放。首轮诊断与精修结构化协议单独装载 | 零谄媚、安全回退保留防剧透 |
 | 表达研究 | `executors/teaching/skills/faculty-representation-research-skill.ts` | 先诊断认知瓶颈和召回 craft Playbook，再规划信息层次与交互可视化 | 禁止硬编码提示词特调 |
 | 盲审 | `executors/teaching/skills/faculty-blind-rehearsal-skill.ts` | presentation_clarity 视觉表达门控 | 禁止盲审异常直接丢弃可读草稿 |
 | 创作 | `runtime/host/knowledge/{authoring,curiosity}.ts`、`modules/companion/views/maintenance-history.ts` | 题目与教材草稿装配成有序命令，维护历史投影 | |
@@ -373,8 +373,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   `runtime/host/knowledge/motif-breakdown.ts` 按教学用途复核原边与对话，图谱和精读页脚共用每天一次的展示回执。
   学习者确认后，`content.recordKnowledgeEdgeEvidence` 仅追加边与作答见证及原话起点。两端读取时重开见证，边界笔记不能核验整条边。
 - **盲选起手式**　`modules/plan/views/interleaved-discrimination.ts` 只读筛选跨周易混对。
-  `runtime/host/knowledge/interleaved-discrimination.ts` 在今天排程、打开和提交时复核教学授权与真实图谱依据。
-  每包两题共用三分钟，首答沿用 `activity.recordEvidence` 微提记录启动七天冷却。答前只下发当前题干和两个起手式。
+  `runtime/host/knowledge/graph-mastery-read.ts` 复核教学授权和图谱依据，`organizer.ts` 只排入三分钟邀请。同伴按需读取 discrimination，
+  通过 ask_learner 隐去章节并逐题提问。activity.interactiveCheck 的 discriminate 记录与历史首答共用七天冷却。
 - **题库练习判分**　`numeric-tolerance@1` 复用 `numeric-equivalence@1` 的数值算法。无本机核验器时，
   IQDB 和图谱快卷仍冻结受支持的结构化题版，并保留 `unverified_ai` 标记。冻结与作答沿用题版、来源和教学用途校验。
 - **活教材**　`runtime/host/knowledge/textbook-sediments.ts` 复用教学授权和作答证据，向弹性投影提供近 30 天的错因、订正与明确授权的块级追问。

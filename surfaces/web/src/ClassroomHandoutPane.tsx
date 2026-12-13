@@ -15,7 +15,7 @@ import { MasteredBridgeStrip } from './textbook/MasteredBridgeStrip';
 import { useReadingAidLinks } from './textbook/ReadingOrbitRail';
 import { Banner, Button, Chip, SurfaceCard } from './ui';
 import { loadFaultPatterns, type FaultPatternWire } from './workbook-v2/api';
-import { DignityPivotBar, SlipMisconceptionMicroProbe } from './workbook-v2/DignityPivotBar';
+import { DignityPivotBar } from './workbook-v2/DignityPivotBar';
 import { InhibitionAnchorCard } from './workbook-v2/InhibitionAnchorCard';
 import { MasterCraftPanel } from './workbook-v2/MasterCraftPanel';
 
@@ -283,7 +283,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
           const blockConceptId = block.kind === 'explanation' ? block.conceptId : block.kind === 'question' ? block.snapshot.conceptId : undefined;
           const matchedPattern = blockConceptId ? patternByConcept.get(blockConceptId) : faultPatterns[0];
           const showPivotBar = !archived && block.kind === 'question' && block.status !== 'answered' && block.status !== 'skipped';
-          const showMicroProbe = block.kind === 'question' && Boolean(
+          const reviewMistake = !archived && block.kind === 'question' && Boolean(
             block.answerState && (block.answerState.result === 'incorrect' || block.answerState.result === 'partial'),
           );
           return (
@@ -321,14 +321,11 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                     onSubmit={() => void handleSubmitQuestion(block)}
                   />
                 )}
-                {showMicroProbe && block.kind === 'question' && block.answerState && (
-                  <SlipMisconceptionMicroProbe
-                    itemId={block.id} conceptId={block.snapshot.conceptId} title={block.title}
-                    prompt={stripMkxToFallback(block.snapshot.prompt).slice(0, 180)}
-                    verdict={block.answerState.result === 'partial' ? 'partial' : 'incorrect'}
-                    tenSecondCheck={matchedPattern?.anchor.tenSecondCheck} mistakeSummary={block.answerState.explanation}
-                    onRequestConceptSurgery={surgeryPrompt => onFocusBlock(block, surgeryPrompt)}
-                  />
+                {reviewMistake && (
+                  <Button variant="tonal" size="sm" onClick={() =>
+                    onFocusBlock(block, '请带我做一次 10 秒自查，只换一个条件问我，先别说答案。')}>
+                    和同伴做 10 秒自查
+                  </Button>
                 )}
                 {showPivotBar && block.kind === 'question' && (
                   <DignityPivotBar

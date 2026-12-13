@@ -536,8 +536,7 @@ input[type="checkbox"][role="switch"]:disabled { opacity: 0.48; cursor: default;
 }
 .source-focus > *, .study-cards > *, .review-item > * { margin-block: 8px; }
 .review-item .m3e-disclosure--card { background: var(--surface-container); }
-.study-cards .m3e-disclosure p, .review-item .m3e-disclosure p { margin: 12px 0 0; }
-.study-cards .study-actions { margin-top: 18px; }
+.review-item .m3e-disclosure p { margin: 12px 0 0; }
 .review-item h2 { font-size: 1.15rem; line-height: 1.6; }
 mark.mk-hl, [data-ask-scope] mark[data-hl] {
   color: var(--on-surface); border-radius: 3px; padding: 0 2px;

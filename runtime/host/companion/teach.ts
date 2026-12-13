@@ -76,7 +76,7 @@ import { openWorkspaceTools, workspaceInput, workspaceProofKey, type WorkspaceWi
 
 type Submission = ReturnType<typeof studyTurn>;
 type TeachFeedback = {
-  readonly action?: string; readonly completion?: 'receipts_only'; readonly studyKit?: unknown;
+  readonly action?: string; readonly completion?: 'receipts_only';
   readonly writes?: readonly unknown[]; readonly workspaceBasis?: readonly { id: string }[];
   readonly carePause?: unknown; readonly [key: string]: unknown;
 };
@@ -529,7 +529,7 @@ export async function teach(
       feedback = await executeCompanionTurn(
         {
           slotKey, slotType, submission, learningV1, ...(memoryTurn && { memoryTurn }), ledger,
-          ...(!submission.turnOnly && submission.caseId === 'companion' && origin.attachment?.mode !== 'prepare' &&
+          ...(!submission.turnOnly && submission.caseId === 'companion' &&
             (!submission.classroom || submission.classroom.mode === 'chat') && {
               interaction: learnerInteraction(db, submission.sessionId, slotKey, settings.visualMode === 'simple', answered),
             }),

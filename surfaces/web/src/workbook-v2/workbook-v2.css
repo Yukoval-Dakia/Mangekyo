@@ -125,22 +125,15 @@
   .wbv2-prompt p { margin: 0 0 8px; }
   .wbv2-scaffold { margin: 12px 0 6px; }
   .wbv2-scaffold-label { flex: none; white-space: nowrap; }
-  .wbv2-pivot-bar, .wbv2-micro-probe {
+  .wbv2-pivot-bar {
     margin: 12px 0 6px; padding: 11px 13px; border-radius: var(--shape-lg);
     background: var(--surface-container-low); border: 1px solid color-mix(in srgb, var(--outline-variant) 72%, transparent);
     display: grid; gap: 8px; min-width: 0;
   }
   .wbv2-pivot-bar.is-compact { margin: 6px 0 0; padding: 9px 11px; }
-  .wbv2-pivot-row, .wbv2-micro-probe-actions { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; min-width: 0; }
-  .wbv2-pivot-note, .wbv2-micro-probe-cue {
+  .wbv2-pivot-row { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; min-width: 0; }
+  .wbv2-pivot-note {
     margin: 0; font-size: var(--type-meta); line-height: 1.55; color: var(--on-surface-variant);
-  }
-  .wbv2-micro-probe-head {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  }
-  .wbv2-micro-probe-cue {
-    padding: 7px 10px; border-radius: var(--shape-md);
-    background: var(--surface-container-lowest); color: var(--on-surface);
   }
   .wbv2-feynman-steps {
     position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: repeat(4, minmax(max-content, 1fr));
@@ -624,11 +617,4 @@
 }
 
 @layer surfaces {
-  .wbv2-blind { width: min(100%, 48rem); margin-inline: auto; }
-  .wbv2-blind .wbv2-choices, .wbv2-blind section { margin-block: 16px; }
-  .wbv2-blind summary { cursor: pointer; color: var(--primary); }
-  .wbv2-blind textarea { width: 100%; margin-top: 8px; }
-  .wbv2-blind-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-  .wbv2-blind-pair > div { background: var(--surface-container-low); padding: 12px; border-radius: var(--shape-lg); }
-  .wbv2-blind-pair mark { color: var(--on-primary-container); background: var(--primary-container); font-weight: 700; }
 }

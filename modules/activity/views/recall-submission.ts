@@ -4,7 +4,7 @@ import { recallResponseId, recallSubmissionType, submitRecallCommand } from './r
 import { sameJsonValue } from './validation.ts';
 
 export async function findLatestRecallSubmission(tx: ReadTransaction, issuance: HelpRef, itemId: string) {
-  const rows = await listLiveFactRows(tx, { types: [recallSubmissionType], order: 'created_desc' });
+  const rows = await listLiveFactRows(tx, { types: [recallSubmissionType], jsonField: ['itemId', itemId], order: 'created_desc' });
   for (const row of rows) {
     const d = row.data as { issuance?: unknown; itemId?: unknown; responseId?: unknown } | null;
     if (!d || d.itemId !== itemId || d.responseId !== recallResponseId || !sameJsonValue(d.issuance, issuance)) continue;

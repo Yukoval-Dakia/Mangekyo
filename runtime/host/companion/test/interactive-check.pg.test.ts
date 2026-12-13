@@ -3,10 +3,10 @@ import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/wor
 import { createAgentCheckpointStore } from '@mangekyo/kernel/host-api';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
 import { learningToolsMethod, stableId, studioLearner } from '../../core/identity.ts';
+import { intakeWriteTargets } from '../../core/intake.ts';
 import { openStudio, getSession } from '../sessions.ts';
 import pg from 'pg';
 import { testDatabaseUrl } from '../../../../kernel/test/learner-database.ts';
-import { openRecallHttp } from '../recall.ts';
 import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
 import { teach } from '../teach.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
@@ -60,7 +60,7 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
   await prepareSessionEvents(db);
   const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
   const studio = await openStudio(db, activity);
-  const { origin, close } = await startStudioHttp(db, { recall: openRecallHttp(db, activity) }, { sessions: studio });
+  const { origin, close } = await startStudioHttp(db, {}, { sessions: studio });
   const api = studioJsonApi<{ id: string; currentTurnId: string }>(origin);
   const actualFetch = globalThis.fetch;
   const results = new Map<string, string>();
@@ -142,6 +142,96 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
   }
 }, { timeout: 20000 });
 
+studioPgTest('MAN-301 从材料自测与错题复盘经 read_skill、ask_learner 续跑，不发卷或下发答案', async db => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
+  const config = openStudioTestConfig('man-301-checks-');
+  const baseUrl = 'http://127.0.0.1:9/v1';
+  const model = 'm-context';
+  const credentialRevision = 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7';
+  config.writeSettings({ version: 2, activeProviderId: 'default', mcpServers: [], providers: [{
+    id: 'default', label: '自测', apiKey: 'test-key', credentialRevision, baseUrl, protocol: 'openai', model, reasoningEffort: 'high',
+  }] });
+  config.writeAccess({
+    version: 1, routes: { default: { enabled: true, baseUrl, protocol: 'openai', revision: 'wrev-1', credentialRevision } },
+  });
+  const [activity, capture, content] = await loadStudioTestModules('activity', 'capture', 'content');
+  const { send } = studioTestCommands(db, [activity, capture, content], 'self-test', 'storage', {
+    crossModuleWrites: intakeWriteTargets,
+  });
+  const materialId = stableId('self-test-material');
+  const text = '两组各有两个苹果。';
+  await send('activity.captureIntake', 'material', {
+    materialId, intakeId: stableId('intake-document', materialId), title: '加法', purposePreset: 'learning',
+    original: { name: 'doc.txt', mediaType: 'text/plain', size: text.length, sha256: 'a'.repeat(64) },
+    extraction: { status: 'ok', method: 'utf8', text, error: null, warnings: [], pages: null, truncated: false, characterCount: text.length },
+  });
+  await prepareSessionEvents(db);
+  const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
+  const studio = await openStudio(db, activity);
+  const { origin, close } = await startStudioHttp(db, {}, { sessions: studio });
+  const api = studioJsonApi<{ id: string }>(origin);
+  const lane = { deriver: learningToolsMethod };
+  const runWorker = () => relayPending(db, async (_, intent) => {
+    const ref = await acknowledgeStartedWork(db, intent, lane);
+    if (ref) await teach(db, ref);
+  }, lane);
+  const actualFetch = globalThis.fetch;
+  let round = 0;
+  let skill = '';
+  let intent = '';
+  const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (!String(url).startsWith(baseUrl)) return actualFetch(url, init);
+    const req = JSON.parse(String(init?.body));
+    expect(req.tools.map((t: { function: { name: string } }) => t.function.name))
+      .toEqual(expect.arrayContaining(['read_skill', 'ask_learner']));
+    if (round === 0) expect(JSON.stringify(req.messages)).toContain(skill);
+    if (round === 1) expect(req.messages.at(-1).content).toContain('skippable');
+    const calls = [toolCall('read', 'read_skill', { name: skill }), toolCall('ask', 'ask_learner', { ...prompt, intent })];
+    const call = calls[round++];
+    const frame = call ? responseFrame({ tool_calls: [{ index: 0, ...call }] }, model, 'tool_calls')
+      : responseFrame({ content: '再看看两组的总数。' }, model, 'stop');
+    return sseResponse(frame + 'data: [DONE]\n\n');
+  });
+  try {
+    for (const [name, kind, question] of [
+      ['companion', 'micro_check', '请根据材料带我自测。'], ['discrimination', 'discriminate', '让我盲选第一步。'],
+      ['adversarial', 'probe', '给推理找茬。'], ['conceptual-surgery', 'probe', '做一次 10 秒自查。'],
+    ] as const) {
+      round = 0;
+      skill = name;
+      intent = kind;
+      const started = await api('POST', '/api/sessions', {
+        caseId: 'companion', requestId: 'practice-' + skill, question,
+        route: { providerId: 'default', protocol: 'openai', baseUrl, model, reasoningEffort: 'high', accountRevision: credentialRevision },
+        ...(name === 'companion' && { attachment: { id: materialId, mode: 'prepare' } }),
+      });
+      expect(started.status, JSON.stringify(started.body)).toBe(202);
+      await runWorker();
+      const id = started.body.id;
+      const session = await getSession(db, id);
+      const store = createAgentCheckpointStore(db, studioLearner, id);
+      expect(await store.status(id), JSON.stringify({ session, skill, round })).toBe('suspended');
+      const checkId = await readPrompt(origin, id);
+      expect((await api('POST', '/api/interactions/' + checkId + '/respond', { answers })).status).toBe(202);
+      await runWorker();
+      const done = await getSession(db, id);
+      expect(done.turns[0]?.message).toBe('再看看两组的总数。');
+      expect(done.turns[0]).not.toHaveProperty('recall');
+      expect((await db.query("SELECT data->>'evidenceTier' AS tier FROM fact_revs WHERE fact_id=$1", [checkId])).rows)
+        .toEqual([{ tier: 'assisted' }]);
+    }
+    const old = ['activity.recallIssuance', 'activity.recallSubmission', 'activity.workbookPaper', 'activity.workbookAttempt'];
+    expect((await db.query('SELECT 1 FROM facts WHERE type = ANY($1)', [old])).rowCount).toBe(0);
+  } finally {
+    vi.useRealTimers();
+    mock.mockRestore();
+    await stop();
+    await close();
+    config.close();
+  }
+}, { timeout: 30_000 });
+
 studioPgTest('MAN-299 挂起前 save_belief 暂存写入在真实 PG 续跑完成后落库', async db => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
@@ -163,7 +253,7 @@ studioPgTest('MAN-299 挂起前 save_belief 暂存写入在真实 PG 续跑完�
   await prepareSessionEvents(db);
   const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
   const studio = await openStudio(db, activity);
-  const { origin, close } = await startStudioHttp(db, { recall: openRecallHttp(db, activity) }, { sessions: studio });
+  const { origin, close } = await startStudioHttp(db, {}, { sessions: studio });
   const api = studioJsonApi<{ id: string }>(origin);
   const actualFetch = globalThis.fetch;
   let round = 0;
@@ -223,7 +313,7 @@ studioPgTest('MAN-301 ask_learner(teach_back) 续跑后经 report_feynman_progre
   await prepareSessionEvents(db);
   const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
   const studio = await openStudio(db, activity);
-  const { origin, close } = await startStudioHttp(db, { recall: openRecallHttp(db, activity) }, { sessions: studio });
+  const { origin, close } = await startStudioHttp(db, {}, { sessions: studio });
   const api = studioJsonApi<{ id: string }>(origin);
   const actualFetch = globalThis.fetch;
   let round = 0;

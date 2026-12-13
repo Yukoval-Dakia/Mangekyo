@@ -1,22 +1,17 @@
 import { expect, it, vi } from 'vitest';
 import { LifecycleError, type Db } from '@mangekyo/kernel/host-api';
 import { StudyMarkUnavailable } from '@mangekyo/module-learner/views/study-mark';
-import { createAdversarialActivity } from '../workbook-backtrace.ts';
 import { openMemorize } from '../memorize.ts';
 
 const db = {} as Db;
 const requestId = 'request-1';
 const id = 'A'.repeat(26);
-const { command, erasePlan, effect, occurrence } = vi.hoisted(() => ({
-  command: vi.fn(), erasePlan: vi.fn(), effect: vi.fn(), occurrence: vi.fn(),
+const { command, erasePlan, occurrence } = vi.hoisted(() => ({
+  command: vi.fn(), erasePlan: vi.fn(), occurrence: vi.fn(),
 }));
 const runLocal = (fn: (tx: unknown) => unknown) => fn({});
 vi.mock('../../core/index.ts', async original => ({
   ...await original<object>(),
-  openStudioEndpointHost: () => ({ snapshot: runLocal }),
-  resolveAuthorizedProvider: async () => ({ maySend: () => true }),
-  loadAuthorizedRecordFlowSnapshot: async () => ({ snap: { factsById: new Map() }, snapshots: [] }),
-  runConfirmedEndpointEffect: effect,
   studioHost: () => ({ lockedTx: runLocal, boundHandler: () => command, read: vi.fn() }),
   studioModule: async () => ({}),
   openIntakeObjects: () => ({}),
@@ -29,26 +24,6 @@ vi.mock('@mangekyo/kernel/host-api', async original => ({
 vi.mock('@mangekyo/module-learner/views/memorize-erasure', () => ({ eraseVocabDeckPlan: erasePlan }));
 vi.mock('@mangekyo/module-learner/views/memorize-read', () => ({ readMemorizeOccurrence: occurrence }));
 vi.mock('@mangekyo/module-activity/views/workbook-study-source', () => ({ workbookStudyReaders: () => ({}) }));
-
-it('对抗活动即时请求和耐久预检均返回相同的题目标识校验错误', async () => {
-  const activity = createAdversarialActivity(db);
-  const raw = { requestId, kind: 'spot_the_flaw', questionId: 'broken' };
-  for (const invoke of [activity.run, activity.durableHandler().prepare]) {
-    const error = await invoke(raw).catch(error => error);
-    expect(error).toMatchObject({ status: 400, message: '题目标识无效。', responseCode: 'invalid_field', field: 'questionId' });
-  }
-});
-
-it('对抗活动缺乏授权依据或不合条件时分别返回 404 和 400，不调用模型', async () => {
-  const activity = createAdversarialActivity(db);
-  await expect(activity.run({ requestId, kind: 'spot_the_flaw' })).rejects.toMatchObject({
-    status: 404, responseCode: 'invalid_input', message: '缺少可授权读取的题目与作答依据。',
-  });
-  await expect(activity.run({ requestId, kind: 'mastery_bridge' })).rejects.toMatchObject({
-    status: 400, responseCode: 'invalid_input', message: '桥接类比需要目标概念标识。',
-  });
-  expect(effect).not.toHaveBeenCalled();
-});
 
 it.each([['denied', 403], ['missing', 404], ['mismatch', 422]] as const)('标词来源 %s 保留错误响应', async (reason, status) => {
   command.mockRejectedValueOnce(new StudyMarkUnavailable('来源不可用', reason));

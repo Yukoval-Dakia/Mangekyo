@@ -81,7 +81,7 @@ export interface Turn {
       | { status: 'saved'; action: 'remember' | 'correct' | 'forget'; undo_token: string }
       | { status: 'changed' } | { status: 'withdrawn' };
   }[];
-  recall?: { title: string; lesson: string; items: import('./recall-cards').RecallItem[] };
+  recall?: { title: string; lesson: string; items: { prompt: string; learnerAnswer?: string }[] };
   answer?: string; rationale: string; message: string; evidenceIds: string[];
   action: 'diagnostic_question' | 'transfer_question' | 'targeted_explanation' | 'clarifying_question' | 'companion_reply';
   reads: { id: string; title: string; text: string; workspace?: boolean }[];
@@ -676,9 +676,6 @@ export interface ResearchMaintenanceRunResponse {
 }
 export const undoOnboarding = (undoToken: string) =>
   apiPost<{ ok: true; status: 'undone'; revertedCount: number }>('/onboarding/undo', { undoToken });
-export const runAdversarialActivity = <TResult>(
-  body: Record<string, unknown> & { requestId: string }, signal?: AbortSignal,
-): Promise<TResult> => runJobWithFallback('adversarial_activity', '/activities/adversarial', body.requestId, body, optSignal(signal));
 export function runResearchMaintenance(signal?: AbortSignal, automatic = false): Promise<ResearchMaintenanceRunResponse> {
   const reqId = requestId();
   return runJobWithFallback(

@@ -95,7 +95,7 @@ export function plainWhySentence(entry: ScheduledEntry): string {
 type TaskActionProps = {
   mode: TodayMode; duration: Duration | undefined; roamActive?: boolean | undefined; issuingConceptId: string;
   offlineUnavailable?: boolean | undefined;
-  onOpenStrategy?: (ref: ActivityRef) => void;
+  onOpenStrategy?: (candidate: TodayCandidate) => void;
   onStartConceptPractice: (candidate: TodayCandidate) => void;
   onOpenPack?: ((ref: ActivityRef) => void) | undefined; onNavigate?: Nav;
 };
@@ -140,8 +140,7 @@ function TaskActionButton({
     return <Button variant="tonal" size={featured ? 'md' : 'sm'} disabled aria-disabled="true">联网后可用</Button>;
   }
   if (candidate.focus === 'strategy_selection' && candidate.open && onOpenStrategy) {
-    const ref = candidate.open;
-    return <Button {...base} onClick={() => onOpenStrategy(ref)}>盲选第一步</Button>;
+    return <Button {...base} onClick={() => onOpenStrategy(candidate)}>盲选第一步</Button>;
   }
   const conceptPractice = isConceptCandidate(candidate);
   if (!roamActive && conceptPractice && (candidate.linkedQuestionCount ?? 0) > 0) {

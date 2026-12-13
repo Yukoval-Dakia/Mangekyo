@@ -36,12 +36,10 @@ export const CoreTurnItem = memo(function CoreTurnItem(p: {
   variant: 'page' | 'drawer';
   turn: Turn;
   sessionId?: string | undefined;
-  materialId?: string | undefined;
   turnOnly?: boolean | undefined;
   mounts: readonly ArtifactSnapshotV1[];
   applySnapshot: ApplySnapshot;
   reload: () => void;
-  discuss?: ((q: string, a: string) => void) | undefined;
   onNavigate?: ((href: string) => void) | undefined;
   onHint?: ((text: string) => void) | undefined;
 }) {
@@ -64,8 +62,8 @@ export const CoreTurnItem = memo(function CoreTurnItem(p: {
   return (
     <ReadAloudPurposeContext.Provider value={p.turnOnly || isTurnOnlySession({ turn: p.turn }) ? 'turn_only' : undefined}>
       <ReadReply.Provider value={p.variant === 'page'}>
-        <ThreadTurn variant={p.variant} turn={p.turn} sessionId={p.sessionId} materialId={p.materialId} mounts={p.mounts}
-          applySnapshot={p.applySnapshot} reload={p.reload} discuss={p.discuss} onNavigate={p.onNavigate}
+        <ThreadTurn variant={p.variant} turn={p.turn} sessionId={p.sessionId} mounts={p.mounts}
+          applySnapshot={p.applySnapshot} reload={p.reload} onNavigate={p.onNavigate}
           footer={<>
             {p.closure}{footer}
             {action === 'companion_reply' && !p.turnOnly && !isCarePauseTurn(p.turn) && !isTurnOnlySession({ turn: p.turn }) &&

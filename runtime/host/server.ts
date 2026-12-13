@@ -26,7 +26,7 @@ import { externalBlockDeriver } from '@mangekyo/module-capture/views/external-bl
 import { questionVerificationType } from '@mangekyo/module-content/views/question-verification';
 import { defaultRetentionMethod } from '@mangekyo/module-learner/views/retention';
 import {
-  artifactAssessmentSlot, createAdversarialActivity, createDefaultWorkbookAssessmentHost,
+  artifactAssessmentSlot, createDefaultWorkbookAssessmentHost,
   defaultReadArtifactAssessmentWitness, executeArtifactAssessment, openCapturePapers, openClassrooms,
   openLibrary, openMemorize, openPractice, openPracticeAdmission, openShadowAudio, openTakeaway,
   openWorkbook, openWorkbookAssessment, w3RoutePack, w5RoutePack, workbookAssessmentSlot, workbookBacktrace,
@@ -65,7 +65,6 @@ import { openPlaybookDistiller, type LiftRecomputeResult } from './research/play
 import type { StudioJitCounter } from './knowledge/learner-context.ts';
 import { serve } from './companion/http.ts';
 import { openMemoryManagement } from './companion/memory-management.ts';
-import { openRecallHttp } from './companion/recall.ts';
 import { openStudio } from './companion/sessions.ts';
 import { listenForSessionEvents, prepareSessionEvents } from './companion/stream.ts';
 import { recordTerminalFailure, teach } from './companion/teach.ts';
@@ -263,7 +262,6 @@ const durableJobs = openDurableJobs(db, {
       prepare: async input => ({ requestId: parseAuthorRequest(input).requestId, input }),
       run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal),
     },
-    adversarial_activity: { ...createAdversarialActivity(db, {}, facultyBudget.reserve).durableHandler(), lane: 'interactive-fast' },
     classroom_prep: {
       lane: 'user-async',
       run: ctx =>
@@ -316,9 +314,8 @@ scheduleMaintEvent = eventTrigger =>
   }).catch(() => undefined);
 
 async function openWeb() {
-  const recall = openRecallHttp(db, activity, createStudioCommandHooks());
   const studio = await openStudio(db, activity, {
-    projectRecall: recall.project, jitCounters,
+    jitCounters,
     enableJit: () =>
       studioHost(db).snapshot(
         async tx => !(await carePause.paused(tx)) && ((await currentResearchSettings(tx))?.jitPrep ?? initialResearchSettings().jitPrep),
@@ -326,7 +323,7 @@ async function openWeb() {
   });
   const student = {
     externalSources: openStudioExternalSourceHost(db, capture, { afterFactsChanged: onStudioFactsChanged }),
-    textbook, workbook, intake, research, recall, retention, retentionComparison, iqdb, carePause,
+    textbook, workbook, intake, research, retention, retentionComparison, iqdb, carePause,
     declarationSurface, onboarding, maintenance, pythonHost, jobs: durableJobs,
     relationReview: openRelationReview(db, content, onStudioFactsChanged),
     takeaways: openTakeaway(db, activity, studioHooks),
@@ -343,7 +340,7 @@ async function openWeb() {
     workspace: openWorkspaceAccess(db, activity, content, capture, plan, onStudioFactsChanged),
     transparency: openTransparency(db, pulseHost, undefined, { gardening: silentGardening.health, carePaused: carePause.paused }),
     routePacks: [
-      w3RoutePack(db, workbook.issueBank, { jobs: durableJobs }),
+      w3RoutePack(db, workbook.issueBank),
       gardeningRoutePack(db, { carePause, content, learner, companion }),
       w5RoutePack(db, { pythonHost, hooks: studioHooks, ...(codeSandbox ? { runCodeSandbox: codeSandbox } : {}) }),
       openShadowAudio(db, [activity], studioHooks).routes,

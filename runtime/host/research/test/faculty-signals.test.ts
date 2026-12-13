@@ -65,7 +65,7 @@ it('keeps rule priority and raw item stages in paper order, excluding unavailabl
   }, { postgres: false });
 }, 20_000);
 
-it('deduplicates concept edges and keeps the first eligible spot while preparing the weak topic once', async () => {
+it('deduplicates concept edges and prepares the weak topic once', async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const purpose = ['storage', 'background-research'];
     const write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
@@ -89,20 +89,17 @@ it('deduplicates concept edges and keeps the first eligible spot while preparing
     const scheduler = createModelCompetitionScheduler(db);
     const jobs = openDurableJobs(db, {
       learner: studioLearner,
-      handlers: { classroom_prep: { run: async () => ({}) }, adversarial_activity: { run: async () => ({}) } },
+      handlers: { classroom_prep: { run: async () => ({}) } },
     });
     try {
       expect(await scheduler.runNow()).toEqual([conceptId]);
       const dispatch = () => dispatchFacultySignals({
         db, jobs, signal: new AbortController().signal, cruiseKey: 'offline', inquiryBacklog: [], emit: async () => ({}),
-        dismissedKeys: [`adv-spot-${id('first')}-${questionId}`], allowLlmDispatch: true, budgetUsd: 1, zeroCostOnly: false,
+        dismissedKeys: [], allowLlmDispatch: true, budgetUsd: 1, zeroCostOnly: false,
       });
-      expect(await dispatch()).toMatchObject({ classroomPrepDispatched: 1, adversarialDispatched: 1 });
-      expect(await jobs.list({ kind: 'adversarial_activity' })).toMatchObject([{
-        input: { kind: 'spot_the_flaw', attemptId: id('second'), questionId },
-      }]);
+      expect(await dispatch()).toMatchObject({ classroomPrepDispatched: 1 });
       expect(await jobs.list({ kind: 'classroom_prep' })).toMatchObject([{ input: { topic: '旧卷', budgetUsd: 0.25 } }]);
-      expect(await dispatch()).toMatchObject({ classroomPrepDispatched: 0, adversarialDispatched: 0 });
+      expect(await dispatch()).toMatchObject({ classroomPrepDispatched: 0 });
     } finally {
       scheduler.stop();
       jobs.stop();

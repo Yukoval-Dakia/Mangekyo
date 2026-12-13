@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AdversarialPracticeCard } from '../adversarial-practice';
 import { api, ApiError, formatLearnerError, requestId } from '../api.ts';
 import { errorStageLabel } from '../learning-labels.ts';
 import { Message } from '../message.tsx';
@@ -287,20 +286,17 @@ function DualBacktraceDrawerInner({
   );
 }
 
-/** Both review actions consume the same current, authorized backtrace read. */
 export function WorkbookBacktraceReview({ open, onClose, onOpen, ...props }: Omit<DualBacktraceDrawerProps, 'resource'> & { onOpen: () => void }) {
   const { paperId, questionId, attemptId } = props;
   const resource = useLiveResource<DualBacktraceResult>({
     fetcher: signal => loadDualBacktrace(paperId, questionId, signal, attemptId),
     watchDeletionWatermark: true, refreshOnFocus: true, keepStaleOnError: false,
   });
-  const target = !resource.error ? resource.data?.target : undefined;
   return (
     <>
       <div className="wbv2-variant-row">
         <Button variant="tonal" size="sm" aria-haspopup="dialog" aria-expanded={open} onClick={onOpen}>历史练习对照</Button>
       </div>
-      <AdversarialPracticeCard itemId={questionId} attemptId={attemptId} questionId={target?.questionId} conceptId={target?.conceptIds?.[0]} />
       <DualBacktraceDrawer {...props} open={open} onClose={onClose} resource={resource} />
     </>
   );

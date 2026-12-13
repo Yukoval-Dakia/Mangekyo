@@ -68,7 +68,7 @@ it('suppresses tool-call round text, signals tool progress, and streams thinking
   ).toBe(true);
 });
 
-it('exposes mount_artifact as resident and suppresses prepare/guarded companion deltas', async () => {
+it('exposes mount_artifact as resident and streams prepared lessons but suppresses guarded companion deltas', async () => {
   const artifact = { type: 'function' as const, function: { name: 'mount_artifact', description: 'mount', parameters: { type: 'object', properties: {} } },
   };
   const turn = createLearningTurn({
@@ -80,14 +80,13 @@ it('exposes mount_artifact as resident and suppresses prepare/guarded companion 
   expect(turn.discoverable.map(t => t.function.name)).not.toContain('mount_artifact');
 
   const prepareDeltas: string[] = [];
-  mockChat(() => JSON.stringify({ title: '主题', lesson: '讲义', questions: [{ prompt: '一？', answer: '一' }, { prompt: '二？', answer: '二' },
-      ],
-    }),
-  );
-  await runCompanionTurn('备一课。', [], '材料。', { ...deps, onTextDelta: async d => { prepareDeltas.push(d); },
-    }, true,
-  );
-  expect(prepareDeltas).toEqual([]);
+  mockChat(() => '短讲义。');
+  const result = await runCompanionTurn('备一课。', [], '材料。', {
+    ...deps, onTextDelta: async d => { prepareDeltas.push(d); },
+  }, true);
+  expect(result.message).toBe('短讲义。');
+  expect(result).not.toHaveProperty('studyKit');
+  expect(prepareDeltas.join('')).toBe(result.message);
 
   const base = { baseUrl: settings.baseUrl, model, caseId: 'companion', sessionId: 'session', parentId: null };
   for (const submission of [

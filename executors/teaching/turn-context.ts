@@ -101,17 +101,15 @@ export function validateStepDispatchRules(p: {
 }
 
 export function companionForegroundSummary(
-  feedback: Pick<TeachingFeedback, 'action' | 'completion' | 'studyKit'> & { writes?: readonly unknown[]; carePause?: unknown },
+  feedback: Pick<TeachingFeedback, 'action' | 'completion'> & { writes?: readonly unknown[]; carePause?: unknown },
   sourceCount: number,
 ): string | undefined {
   if (feedback.action !== 'companion_reply' || feedback.completion === 'receipts_only' || feedback.carePause) return undefined;
-  return feedback.studyKit
-    ? '本轮完成讲义和练习。'
-    : feedback.writes?.length
-      ? '本轮完成伴学回复并保存工作区变更。'
-      : sourceCount > 0
-        ? '本轮依据已授权的学习记录给出伴学回复。'
-        : '本轮完成一次伴学回复。';
+  return feedback.writes?.length
+    ? '本轮完成伴学回复并保存工作区变更。'
+    : sourceCount > 0
+      ? '本轮依据已授权的学习记录给出伴学回复。'
+      : '本轮完成一次伴学回复。';
 }
 
 export function composeCompanionMaterial(p: {

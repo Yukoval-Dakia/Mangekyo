@@ -22,7 +22,6 @@ import {
   type DeliveredToolRange, type FeynmanTurnMeta, type LearningTools,
 } from './learning-tools.ts';
 import { callMcpTool, discoverMcpTools, type McpServer, type McpTurnConnections } from './mcp-client.ts';
-import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
 import {
   companionGenerativeUiGuidance, companionRecallGuidance, companionText, companionToolDiscipline, companionVisualModeGuidance,
   composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, resolveProactivityMode,
@@ -577,13 +576,11 @@ export function planCompanionTurn(
   const sys = (content: string, cache?: 'static' | 'dynamic'): AgentTurnMessage => (
     { role: 'system', content, ...(cache ? { cache } : {}) }
   );
-  const staticHead = prepare
-    ? `${deps.tools || unified ? prepareAgentLesson : prepareLesson}\n\n${companionCrisisGuidance}`
-    : composeCompanionStaticSystemPrompt(
-        { hasWorkspace: Boolean(workspace), toolsOpen, includeSkillCatalog: progressiveSkillTools, skillRegistry: deps.skillRegistry },
-        companionCrisisGuidance,
-      );
-  const dynamicCraft = prepare ? '' : composeCompanionDynamicPrompt({
+  const staticHead = composeCompanionStaticSystemPrompt(
+    { hasWorkspace: Boolean(workspace), toolsOpen, includeSkillCatalog: progressiveSkillTools, skillRegistry: deps.skillRegistry },
+    companionCrisisGuidance,
+  );
+  const dynamicCraft = composeCompanionDynamicPrompt({
     signals: inferred, hasWorkspace: Boolean(workspace), toolsOpen, progressiveSkillTools,
   });
   const hasPresentation = Boolean(deps.learningTools?.definitions.mount_artifact || workspace?.presentationTool);
@@ -600,6 +597,7 @@ export function planCompanionTurn(
     ...(dynamicCraft ? [sys(dynamicCraft, 'dynamic')] : []),
     sys(formatCurrentDatePrompt(), 'dynamic'),
     ...(deps.interaction ? [sys(companionText('interactions'))] : []),
+    ...(prepare && !quiet ? [sys(DEFAULT_TEACHING_SKILL_REGISTRY.get('companion')!.document.body, 'dynamic')] : []),
     ...(teachBack && !quiet && rebuttal ? [sys(rebuttal.document.body, 'dynamic')] : []),
     ...(deps.offerDirective ? [sys(
       'propose_standing_directive 是本轮常驻工具。仅当学习者在本轮明确要求今后持续跟踪错题、交卷或考前复核时，直接调用一次。' +
@@ -634,8 +632,8 @@ export function planCompanionTurn(
         .systemMessages.filter(m => m.content.trim().length > 0)
         .map(m => sys(m.content, m.cache))
     : [];
-  const recallCitations = prepare ? [] : companionRecallCitations(deps.assembledContext, deps.turnId);
-  if (!prepare && (recallCitations.length || deps.learningMemory || jitContext || toolsOpen)) {
+  const recallCitations = companionRecallCitations(deps.assembledContext, deps.turnId);
+  if (recallCitations.length || deps.learningMemory || jitContext || toolsOpen) {
     const markers = recallCitations.length ? [
       '引述下列学习依据时，在那一句的句末标点前附一个对应标记。标记只用于静默溯源，勿把定位信息写进正文。',
       ...recallCitations.map(({ block, index, witness }) => `${block} 第 ${index} 条 [[cite:${witness.id}]]`),

@@ -217,7 +217,6 @@ workspacePgTest('GET /api/workspace/records/:ulid/flow renders only currently au
   const kit = createHttpRouteKit(routes, { readJson: async () => ({}), parseWatermark: () => '0' });
   createCompanionRoutePack({
     db, workspace, studio: {} as CompanionRouteDeps['studio'], memoryManagement: {} as CompanionRouteDeps['memoryManagement'],
-    recall: {} as CompanionRouteDeps['recall'],
   })(kit as StudioRouteKit);
   const server = createLocalSpaHttpServer({
     port: 0, allowedHostsEnv: 'localhost', accessToken: '', webDistRoot: '.', spaPages: new Set(), spaPageRegex: /$^/,

@@ -6,15 +6,14 @@ import { createTurnWitnessLedger } from './turn-witness.ts';
 const tool = 'propose_standing_directive';
 const settings = mockSettings();
 const text = '复核错因';
-const lesson = JSON.stringify({ title: '课', lesson: '讲义', questions: [
-  { prompt: '一？', answer: '一' }, { prompt: '二？', answer: '二' },
-] });
-
 it.each(['turnOnly', 'prepare', 'sealedAssessment', 'carePaused', 'hasActiveRefusal', 'ordinary', 'invalid'])(
   'MAN-245 仅普通同伴对话可提案，工具不接受退化规则与无效日期（%s）', async mode => {
     const ordinary = mode === 'ordinary' || mode === 'invalid';
+    const protectedTurn = ['sealedAssessment', 'carePaused', 'hasActiveRefusal'].includes(mode);
+    const unexpected = async (): Promise<never> => { throw new Error('受保护的回合不应启动追问'); };
     const requests = mockChat((body, round) => {
       expect(body.tools?.some(t => t.function.name === tool) ?? false).toBe(ordinary);
+      if (protectedTurn) expect(body.tools?.map(t => t.function.name) ?? []).not.toContain('ask_learner');
       if (ordinary && !round) {
         if (mode === 'invalid') return [
           toolCall('any', tool, { kind: 'any_delta', text }),
@@ -22,7 +21,7 @@ it.each(['turnOnly', 'prepare', 'sealedAssessment', 'carePaused', 'hasActiveRefu
         ];
         return [toolCall('offer', tool, { kind: 'paper_returned', text, domain: '力学' })];
       }
-      return mode === 'prepare' ? lesson : '本轮回复。';
+      return '本轮回复。';
     });
     const attachment = { id: 'm', title: '例题', text: '力学', mode };
     const feedback = await executeCompanionTurn({
@@ -32,6 +31,14 @@ it.each(['turnOnly', 'prepare', 'sealedAssessment', 'carePaused', 'hasActiveRefu
         answer: '以后交了力学试卷帮我复核错因', ...(mode === 'turnOnly' && { turnOnly: true as const }),
       },
       ...((mode === 'turnOnly' || mode === 'prepare') && { attachment }),
+      ...(protectedTurn && { interaction: {
+        answered: false,
+        store: { sessionId: 'session', begin: unexpected, save: unexpected, take: unexpected, abandon: unexpected, finish: unexpected },
+        tool: {
+          name: 'ask_learner', label: '等你回答', access: 'serial' as const, journaled: false, description: '追问',
+          parameters: { type: 'object', properties: {} }, execute: unexpected,
+        },
+      } }),
       teachingCraft: { carePaused: mode === 'carePaused', sealedAssessment: mode === 'sealedAssessment',
         hasActiveRefusal: mode === 'hasActiveRefusal' },
       ridingLesson: { title: '课', distanceKm: 1, movingMinutes: 1, stoppedMinutes: 1 }, averageSpeed: () => 1,

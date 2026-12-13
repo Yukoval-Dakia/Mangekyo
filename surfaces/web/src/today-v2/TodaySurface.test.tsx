@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
 import { resolveTodayAuthoringTarget, TodaySurface } from './TodaySurface.tsx';
@@ -96,51 +95,20 @@ describe('MAN-103 Today authoring target', () => {
     await view.unmount();
   });
 
-  it('MAN-158 从今天进聚焦卡，只选第一步，揭晓后切题并对照两侧判别词', async () => {
+  it('MAN-301 盲选第一步从今天交给同伴，不请求专属题面或交答', async () => {
     const item = candidate({
       id: 'strategy:' + CONCEPT_ID, title: '盲选起手式 · 数学', kind: 'probe', minutes: 3, focus: 'strategy_selection',
       open: { kind: 'activity', id: CONCEPT_ID, rev: 1 },
     });
     state.plan = plan({ items: [{ candidate: item, why: [], actions: [] }], totalMinutes: 3, budgetMinutes: 3 });
-    const first = { index: 0, total: 2, choices: ['作差', '作商'], prompt: '相邻项差为 2', chapterTitle: '第一章', title: '母题标签' };
-    state.transport.mockResolvedValueOnce(first).mockResolvedValueOnce({
-      feedback: { correct: true, chapterTitle: '第一章', reason: '差固定，作商得到的比值会变化。' },
-      next: { ...first, index: 1, prompt: '相邻项比为 2' },
-    }).mockResolvedValueOnce({
-      feedback: {
-        correct: false, similarity: '相邻两项',
-        current: { strategy: '作商', term: '固定比', change: '比换成差' },
-        neighbor: { strategy: '作差', term: '固定差', change: '差换成比' },
-      }, next: null,
-    });
-    const view = await mountComponent(<TodaySurface mode="one-hand" duration="3min" />);
-    const root = view.container;
-    const click = (text: string) => clickElement([...root.querySelectorAll('button')].find(el => el.textContent?.includes(text))!);
+    const handoff = vi.fn();
+    const view = await mountComponent(<TodaySurface mode="one-hand" duration="3min" onCiteToCompanion={handoff} />);
     try {
-      await click('盲选第一步');
-      await act(async () => { await import('../workbook-v2'); });
-      expect(state.transport.mock.calls[0]?.[0]).toContain('/today/open?');
-      expect(state.transport.mock.calls[0]?.[0]).toContain('kind=strategy_selection');
-      expect(root.querySelector('.wbv2 .wbv2-blind')).toBeTruthy();
-      expect(root.textContent).toContain('相邻项差为 2');
-      expect(root.textContent).not.toMatch(/第一章|母题标签|固定比|倒计时|连胜|排行/);
-      expect(root.querySelector('select,form,[role="timer"]')).toBeNull();
-      await click('作差');
-      expect(state.transport).toHaveBeenCalledWith('/today/submit', expect.objectContaining({
-        body: expect.objectContaining({ id: CONCEPT_ID, index: 0, choice: 0, kind: 'strategy_selection', consent: 'teaching' }),
-      }));
-      expect(root.querySelectorAll('[aria-label="揭晓"] p')).toHaveLength(2);
-      expect(root.textContent).toContain('第一章');
-      expect(root.textContent).toContain('比值会变化');
-      await click('下一题');
-      expect(root.textContent).toContain('相邻项比为 2');
-      expect(root.textContent).not.toContain('第一章');
-      await click('作差');
-      expect(root.textContent).toContain('表面相似处');
-      expect([...root.querySelectorAll('.wbv2-blind-pair mark')].map(el => el.textContent)).toEqual(['固定比', '固定差']);
-      expect(root.textContent).not.toContain('下一题');
-      await click('完成，返回今天');
-      expect(root.querySelector('.wbv2-blind')).toBeNull();
+      await clickElement([...view.container.querySelectorAll('button')].find(el => el.textContent?.includes('盲选第一步'))!);
+      expect(handoff).toHaveBeenCalledWith({
+        title: item.title, topic: item.topic, text: expect.stringContaining('盲选第一步'),
+      });
+      expect(state.transport).not.toHaveBeenCalled();
     } finally { await view.unmount(); }
   }, 15_000);
 

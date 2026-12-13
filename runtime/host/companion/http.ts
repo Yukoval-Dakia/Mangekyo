@@ -49,7 +49,6 @@ import {
   type openStandingMandates,
 } from '../research/index.ts';
 import type { openMemoryManagement } from './memory-management.ts';
-import { RecallRequestError, type RecallHttp } from './recall.ts';
 import { createCompanionRoutePack } from './routes.ts';
 import type { openStudio } from './sessions.ts';
 import type { openWorkspaceAccess } from './workspace-access.ts';
@@ -126,7 +125,6 @@ export type StudioDeps = {
   capturePapers: ReturnType<typeof openCapturePapers>;
   workspace: ReturnType<typeof openWorkspaceAccess>;
   research: ReturnType<typeof openResearch>;
-  recall: RecallHttp;
   retention: ReturnType<typeof openRetention>;
   retentionComparison: ReturnType<typeof openRetentionComparison>;
   iqdb: ReturnType<typeof openIqdb>;
@@ -161,7 +159,6 @@ export function serve(
     capturePapers,
     workspace,
     research,
-    recall,
     retention,
     retentionComparison,
     iqdb,
@@ -225,7 +222,7 @@ export function serve(
       ...opt('practiceAdmission', practiceAdmission),
       ...opt('pythonHost', pythonHost),
     }),
-    createCompanionRoutePack({ db, studio, workspace, memoryManagement, recall }),
+    createCompanionRoutePack({ db, studio, workspace, memoryManagement }),
     ...(student.routePacks ?? []),
   ];
   return createHostCoreHttp({
@@ -233,7 +230,6 @@ export function serve(
     routePacks,
     ...(externalSources ? { oauthCallbackPaths: connectorOAuthCallbackPaths(externalSources.registry) } : {}),
     customErrorResponse: error => (error instanceof TextbookConflictError ? { status: 409, body: error.toJSON() } : undefined),
-    isExpectedRequestError: error => (error instanceof RecallRequestError ? { status: error.status, message: error.message } : undefined),
     beforeRoutes: (req, res, path, method) => handleIntakeRequest(student.intake, req, res, path, method, capturePapers, workbook),
   });
 }

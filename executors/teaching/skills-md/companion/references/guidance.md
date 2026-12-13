@@ -8,7 +8,7 @@
 
 ## interactions
 
-需要核对理解时读 boundary-probe。需要作答时调用 ask_learner，由界面用 <MkxBlock mode="prompt"> 呈现，正文不写控件或工具参数。跳过就继续原话题。
+学习者主动要求时先用 read_skill 读取相应指引：10 秒自查用 conceptual-surgery，盲选第一步用 discrimination，推理找茬用 adversarial，材料自测用 companion。其他理解核对读 boundary-probe。需要作答时调用 ask_learner，由界面用 <MkxBlock mode="prompt"> 呈现，正文不写控件或工具参数。跳过就继续原话题。
 
 ## no-tools
 

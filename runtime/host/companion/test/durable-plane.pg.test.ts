@@ -120,7 +120,7 @@ studioPgTest('PG18 LISTEN/NOTIFY wakes work_outbox, resumes durable job SSE via 
         [studioLearner, 'activity.teachingFeedback', stableId('unified-deriv'), doneTurn]);
     }));
     const unifiedSse = mockSsePair();
-    await serveSessionEvents(db, sess, false, unifiedSse.res, async () => { throw new Error('unused'); }, new Set(), { includeMounts: true });
+    await serveSessionEvents(db, sess, false, unifiedSse.res, new Set(), { includeMounts: true });
     await vi.waitFor(() => {
       const joined = unifiedSse.chunks.join('');
       expect(joined).toContain('event: mount-permissions');

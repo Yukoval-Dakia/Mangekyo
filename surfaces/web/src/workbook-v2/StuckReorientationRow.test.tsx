@@ -30,6 +30,26 @@ afterEach(() => {
   onCite.mockReset();
 });
 
+it('MAN-301 自查和找茬只交给同伴题干及本次作答引用，不附上解析', async () => {
+  const view = await mountComponent(
+    <FocusedQuestionCard paperId="paper" paperRev={3} index={0} total={1} attemptId="attempt" attemptRev={2}
+      question={{ id: 'item', kind: 'exact', prompt: '求速度', selfCheck: false }} answer="" onAnswer={() => {}}
+      feedback={{ questionId: 'item', result: 'incorrect', explanation: '隐藏的解法' }} submitted onCite={onCite} />,
+  );
+  try {
+    expect(onCite).not.toHaveBeenCalled();
+    for (const label of ['10 秒自查', '推理找茬']) {
+      const button = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes(label));
+      await clickElement(button!);
+      expect(onCite).toHaveBeenLastCalledWith(expect.objectContaining({
+        paperId: 'paper', itemId: 'item', currentObject: { kind: 'attempt', id: 'attempt', rev: 2 },
+        focusLabel: label, excerpt: expect.stringContaining('求速度'),
+      }));
+    }
+    expect(JSON.stringify(onCite.mock.calls)).not.toContain('隐藏的解法');
+  } finally { await view.unmount(); }
+});
+
 it('单行安静引子，只展示两个原位出口，放行回执后提供记忆撤销入口', async () => {
   const save = vi.spyOn(api, 'bypassStuck').mockResolvedValue({ recorded: true, undo_token: 'undo' });
   const view = await mount();

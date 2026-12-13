@@ -1,10 +1,8 @@
 import { useState } from 'react';
 import { FeynmanRibbon, feynmanSeedPrompt, useFeynmanInvites, useLensFeynman } from '../feynman-ui';
-import { AnswerCorrection, submissionTarget } from '../memory-overview/InlineCorrection';
-import { openDeskLens, togglePenScratchLayer, type BacktraceLensPayload, type DeskLensSlot } from '../shell/desk-lens-events.ts';
-import { Button, Chip } from '../ui';
+import { openDeskLens, togglePenScratchLayer, type DeskLensSlot } from '../shell/desk-lens-events.ts';
+import { Chip } from '../ui';
 import { recordHintExposure, type HintExposureLevel, type LateralChannelWire } from './api.ts';
-import type { ExamTimeValueState } from './types.ts';
 import './workbook-v2.css';
 
 export type DignityPivotActionId =
@@ -53,34 +51,6 @@ export function buildDignityPivotPrompt(
   const stem = ctx.prompt?.replace(/\s+/g, ' ').trim().slice(0, 220);
   const draft = ctx.draft?.replace(/\s+/g, ' ').trim().slice(0, 160);
   return [head, stem ? `题干/段落：${stem}` : '', draft ? `我目前的思路：${draft}` : ''].filter(Boolean).join('\n');
-}
-
-export type MicroProbeChoice = 'careless_slip' | 'concept_misconception';
-export type MicroProbeOutcome = Readonly<{
-  choice: MicroProbeChoice; rebuttalKind?: 'careless_slip'; deskLensSlot?: 'backtrace' | 'companion';
-  inflatesMastery: false; suggestedByPacing: boolean; summary: string;
-}>;
-
-export function classifyMicroProbeOutcome(input: {
-  readonly choice: MicroProbeChoice; readonly title: string;
-  readonly timeValueState?: ExamTimeValueState | undefined;
-  readonly tenSecondCheck?: string | undefined; readonly hasBacktraceTarget?: boolean | undefined;
-}): MicroProbeOutcome {
-  if (input.choice === 'careless_slip') {
-    return {
-      choice: 'careless_slip', rebuttalKind: 'careless_slip', inflatesMastery: false,
-      suggestedByPacing: input.timeValueState === 'fast-slip',
-      summary: `「${input.title}」已记为笔误，不会因此从头讲起或提高掌握度。`,
-    };
-  }
-  const slot: 'backtrace' | 'companion' = input.hasBacktraceTarget ? 'backtrace' : 'companion';
-  return {
-    choice: 'concept_misconception', deskLensSlot: slot, inflatesMastery: false,
-    suggestedByPacing: input.timeValueState === 'time-sink',
-    summary: slot === 'backtrace'
-      ? `可以对照「${input.title}」以前的做法，看看思路在哪里变了。掌握度不变。`
-      : `可以请同伴讲讲「${input.title}」里容易混淆的地方。掌握度不变。`,
-  };
 }
 
 export type DignityPivotBarProps = Readonly<{
@@ -158,86 +128,5 @@ export function DignityPivotBar({
       {allowed && <FeynmanRibbon feynman={live} />}
       {note && <p className="wbv2-pivot-note" role="status">{note}</p>}
     </section>
-  );
-}
-
-export type SlipMisconceptionMicroProbeProps = Readonly<{
-  itemId: string; conceptId?: string | undefined; title: string; prompt?: string | undefined;
-  paperId?: string | undefined; attemptId?: string | undefined; verdict: 'incorrect' | 'partial' | 'wrong';
-  timeValueState?: ExamTimeValueState | undefined; tenSecondCheck?: string | undefined;
-  onCorrection?: (() => void) | undefined;
-  mistakeSummary?: string | undefined; onRequestConceptSurgery?: ((prompt: string) => void) | undefined;
-}>;
-
-export function SlipMisconceptionMicroProbe({
-  itemId, conceptId, title, prompt, paperId, attemptId, verdict,
-  timeValueState, tenSecondCheck, mistakeSummary, onRequestConceptSurgery, onCorrection,
-}: SlipMisconceptionMicroProbeProps) {
-  const [dismissed, setDismissed] = useState(false);
-  const [selected, setSelected] = useState<MicroProbeChoice | null>(null);
-  const [statusText, setStatusText] = useState('');
-  if (dismissed) return null;
-
-  const hasBacktraceTarget = Boolean(paperId || conceptId);
-  const checkCue = tenSecondCheck?.trim() || (timeValueState === 'fast-slip'
-    ? '这题用时较短，先花 10 秒核对题干条件、符号与单位，看是手滑还是思路分叉。' : undefined);
-  const surgeryPrompt = [
-    `【概念偏差·定向拆解】我在「${title}」出现了思路卡壳或旧直觉误导，请帮我用反例与最小锚点做定向概念拆解（不要把这次对话记作掌握）。`,
-    prompt ? `题干：${prompt.replace(/\s+/g, ' ').trim().slice(0, 200)}` : '',
-    mistakeSummary ? `错因线索：${mistakeSummary.slice(0, 160)}` : '',
-  ].filter(Boolean).join('\n');
-
-  function pickMisconception() {
-    const outcome = classifyMicroProbeOutcome({
-      choice: 'concept_misconception', title, timeValueState, tenSecondCheck, hasBacktraceTarget,
-    });
-    setSelected('concept_misconception');
-    setStatusText(outcome.summary);
-    const payload: BacktraceLensPayload = {
-      title: `${title} · 概念偏差回溯`, itemId,
-      ...(conceptId ? { conceptId, conceptTitle: title } : {}), ...(prompt ? { prompt } : {}),
-      ...(paperId ? { paperId } : {}), ...(attemptId ? { attemptId } : {}),
-      ...(mistakeSummary ? { mistakeSummary } : {}), ...(tenSecondCheck ? { anchorText: tenSecondCheck } : {}),
-    };
-    if (outcome.deskLensSlot === 'backtrace' && typeof window !== 'undefined') openDeskLens('backtrace', payload);
-    else {
-      onRequestConceptSurgery?.(surgeryPrompt);
-      if (typeof window !== 'undefined' && !onRequestConceptSurgery) openDeskLens('companion', payload);
-    }
-  }
-
-  return (
-    <aside className="wbv2-micro-probe" aria-label="用 10 秒想想错在哪里">
-      <div className="wbv2-micro-probe-head">
-        <div className="wbv2-code-meta">
-          <Chip tone="info">10 秒自查</Chip>
-          <strong>{verdict === 'partial' ? '这题差一点，更像哪种原因？' : '这题偏了，更像哪种原因？'}</strong>
-          {timeValueState === 'fast-slip' && <Chip tone="amber">这题答得很快</Chip>}
-        </div>
-        <Button variant="text" size="sm" onClick={() => setDismissed(true)} aria-label="关闭 10 秒自查">先跳过</Button>
-      </div>
-      {checkCue && <p className="wbv2-micro-probe-cue">10 秒自检：{checkCue}</p>}
-      <div className="wbv2-micro-probe-actions" role="group" aria-label="选择出错的原因">
-        {conceptId ? (
-          <AnswerCorrection conceptId={conceptId} targetSubmissionId={submissionTarget(attemptId, itemId)}
-            onChange={() => {
-              setSelected(null);
-              setStatusText('');
-              onCorrection?.();
-            }} />
-        ) : (
-          <Button variant="text" size="sm" onClick={() => {
-            setSelected('careless_slip');
-            setStatusText('可以再核对一遍条件和符号。这题还没关联知识点，原来的得分不变。');
-          }}>写错了或看错了条件</Button>
-        )}
-        <Button variant={selected === 'concept_misconception' ? 'tonal' : 'outlined'} size="sm"
-          onClick={pickMisconception}>思路卡住了或理解有偏差</Button>
-        {selected === 'concept_misconception' && hasBacktraceTarget && onRequestConceptSurgery && (
-          <Button variant="text" size="sm" onClick={() => onRequestConceptSurgery(surgeryPrompt)}>请同伴讲讲这个概念</Button>
-        )}
-      </div>
-      {statusText && <p className="wbv2-pivot-note" role="status">{statusText}</p>}
-    </aside>
   );
 }

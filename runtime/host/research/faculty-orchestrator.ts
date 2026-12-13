@@ -676,9 +676,9 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         allowLlmDispatch: allowLlmCruise, budgetUsd: configuredBudgetUsd, zeroCostOnly: localZeroCost,
         emit, signal,
       }).catch(() => ({
-        classroomPrepDispatched: 0, adversarialDispatched: 0, conceptualSurgeryRecorded: 0, livingMineDispatched: 0,
+        classroomPrepDispatched: 0, conceptualSurgeryRecorded: 0, livingMineDispatched: 0,
       }));
-      let spawnedChildren = signalResult.classroomPrepDispatched + signalResult.adversarialDispatched + signalResult.livingMineDispatched;
+      let spawnedChildren = signalResult.classroomPrepDispatched + signalResult.livingMineDispatched;
       let advanced = signalResult.conceptualSurgeryRecorded > 0;
 
       for (let batchIndex = 0; batchIndex < batchCount && !signal.aborted && allowLlmCruise; batchIndex++) {

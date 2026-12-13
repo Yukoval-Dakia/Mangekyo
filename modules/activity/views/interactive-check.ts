@@ -11,7 +11,7 @@ import { isDurationMs, isStorable, isUlid } from './validation.ts';
 
 export const interactiveCheckType = 'activity.interactiveCheck';
 export const recordInteractiveCheck = 'activity.recordInteractiveCheck';
-export const intents = ['probe', 'micro_check', 'clarify', 'diagnose', 'teach_back', 'self_check'] as const;
+export const intents = ['probe', 'micro_check', 'discriminate', 'clarify', 'diagnose', 'teach_back', 'self_check'] as const;
 
 function invalid(): never {
   throw new Error('请核对追问内容、知识点和作答位。');

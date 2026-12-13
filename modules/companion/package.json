@@ -6,7 +6,6 @@
   "exports": {
     ".": "./module.ts",
     "./views/activity-evidence": "./views/activity-evidence.ts",
-    "./views/adversarial-inputs": "./views/adversarial-inputs.ts",
     "./views/belief": "./views/belief.ts",
     "./views/care-pause": "./views/care-pause.ts",
     "./views/claim": "./views/claim.ts",

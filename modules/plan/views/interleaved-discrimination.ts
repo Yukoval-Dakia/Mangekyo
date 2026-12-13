@@ -81,5 +81,3 @@ export function buildInterleavedDiscriminationPack(input: {
   }
   return null;
 }
-
-export type InterleavedPack = NonNullable<ReturnType<typeof buildInterleavedDiscriminationPack>>;

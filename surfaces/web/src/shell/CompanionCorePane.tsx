@@ -122,8 +122,8 @@ export function CompanionCorePane({
     if (saved !== null) return saved;
     if (!isPage) return '';
     const query = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
-    if (prepare && query?.get('probe') === '1') return '请根据这段材料出几道摸底题，等我答完再讲解。';
-    return prepare ? '请结合这段材料准备一份短讲义和可以自测的练习题。'
+    if (prepare && query?.get('probe') === '1') return '请根据这段材料让我自测，一次问一题，等我答完再讲解。';
+    return prepare ? '请结合这段材料准备一份短讲义，再带我逐题自测。'
       : query?.has('review')
         ? '根据我这些实际错答，我在哪一步可能有困难？请引用其中一题，给我一道能验证你判断的追问。' : '';
   });
@@ -387,14 +387,10 @@ export function CompanionCorePane({
           {turns.map((turn, i) => (
             <CoreTurnItem closure={i === turns.length - 1 ? closure : undefined}
               key={turn.turnId ?? i} variant={variant} turn={turn} sessionId={session?.id}
-              materialId={shared?.id} turnOnly={isTurnOnly || Boolean(curiosity)}
+              turnOnly={isTurnOnly || Boolean(curiosity)}
               mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS}
-                applySnapshot={chat.applySnapshot} reload={chat.reload} onNavigate={onNavigate}
-              onHint={canRequestHint && i === turns.length - 1 ? requestHint : undefined}
-              discuss={isPage && !pending && !fatalLock ? (q, a) => {
-                chat.editDraft(`题目：${q}\n我的回答：${a}\n请根据我的回答指出下一步。`);
-                textarea.current?.focus();
-              } : undefined} />
+              applySnapshot={chat.applySnapshot} reload={chat.reload} onNavigate={onNavigate}
+              onHint={canRequestHint && i === turns.length - 1 ? requestHint : undefined} />
           ))}
           {!pending && session?.pendingAnswer && <li className="learner-message"><span>你</span><p>{session.pendingAnswer}</p></li>}
           {prompt && <li key={prompt.checkId}>

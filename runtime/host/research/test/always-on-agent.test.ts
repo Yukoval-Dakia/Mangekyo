@@ -317,7 +317,6 @@ describe('Always-On FacultyOrchestrator signal dispatch, model-competition sched
         learner: studioLearner,
         handlers: {
           classroom_prep: { lane: 'user-async', run: async () => ({}) },
-          adversarial_activity: { lane: 'interactive-fast', run: async () => ({}) },
           [FACULTY_CHILD_JOB_KIND]: { lane: 'bg-staff-speculative', run: async () => ({}) },
         },
       });
@@ -355,7 +354,7 @@ describe('Always-On FacultyOrchestrator signal dispatch, model-competition sched
       expect(blackboard.rows.some(r => r.data.summary.includes('安静概念手术预案'))).toBe(true);
 
       // 4. FacultyOrchestrator with local zero-cost provider (even at cruiseBudgetUsd=0!)
-      //    dispatches classroom_prep, adversarial_activity (spot_the_flaw), and living_mine!
+      //    dispatches classroom_prep, and living_mine!
       const localServer = createServer(async (req, res) => {
         for await (const _chunk of req) {
           // drain request body
@@ -404,10 +403,10 @@ describe('Always-On FacultyOrchestrator signal dispatch, model-competition sched
       );
       expect(localRes.status).toBe('advanced');
       expect(startedJobs.some(j => j.kind === 'classroom_prep' && j.input.topic === '牛顿第一定律')).toBe(true);
-      expect(startedJobs.some(j => j.kind === 'adversarial_activity' && j.input.kind === 'spot_the_flaw')).toBe(true);
+      expect(startedJobs.some(j => j.kind === 'adversarial_activity')).toBe(false);
       expect(startedJobs.some(j => j.kind === FACULTY_CHILD_JOB_KIND && j.input.targetKind === 'living_mine')).toBe(true);
 
-      // Re-running cruise on a new tick does NOT duplicate classroom_prep / adversarial / living_mine!
+      // Re-running cruise on a new tick does NOT duplicate classroom_prep / living_mine!
       const countBefore = startedJobs.length;
       nowMs += 10 * 60_000;
       await facultyLocal.advance(

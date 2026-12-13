@@ -7,7 +7,6 @@ import issue from '../commands/recall-issue.ts';
 import submit from '../commands/recall-submit.ts';
 import entryFact from '../facts/workspace-entry.ts';
 import issuanceFact from '../facts/recall-issuance.ts';
-import { matchingRecallReveal, recallTarget } from '../views/recall.ts';
 import { WorkspaceInputError } from '../views/workspace-entry-values.ts';
 
 const id = factId('1'.repeat(26));
@@ -92,13 +91,6 @@ it('matches a recall response to the pinned issuance without accepting an unissu
   ]);
   expect(turn).toHaveBeenCalledWith(issuance.turn.id, { mode: 'pinned', rev: 1 });
   const issued = { id: source, rev: 2 as Revision };
-  const target = recallTarget(issued, item.itemId);
-  const reveal = {
-    kind: 'opened', content: issued, mount: target, step: { kind: 'solution', order: 1 }, alsoAppliesTo: [],
-  } as const;
-  expect(matchingRecallReveal(reveal, issued, parsed.items[0]!)).toBe(reveal);
-  expect(matchingRecallReveal(reveal, issued, parsed.items[1]!)).toBeUndefined();
-  expect(matchingRecallReveal({ ...reveal, alsoAppliesTo: [target.item] }, issued, parsed.items[0]!)).toBeUndefined();
   const fact = vi.fn(async () => ({ type: issuanceFact.type, value: issuance }));
   const run = (itemId: string) => submit.write(context(fact), submit.schema.parse({
     id: origin, data: { issuance: issued, itemId, responseId: 'answer', answer: ' 回答 ', observation: 'unknown' },

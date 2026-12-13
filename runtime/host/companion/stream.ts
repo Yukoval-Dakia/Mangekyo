@@ -22,14 +22,13 @@ import {
   publishTurnStreamProgress,
   serveTurnSseStream,
 } from '../core/stream-kit.ts';
-import { RecallRequestError, type RecallHttp } from './recall.ts';
 import {
   RequestError,
   sessionMountPermissions,
   unavailableReplyMessage,
   unconfirmedReplyMessage,
 } from './sessions.ts';
-import { requireSessionTurn, resolveTurnAuthority } from '../knowledge/session-history.ts';
+import { readStudyKitHistory, requireSessionTurn, resolveTurnAuthority } from '../knowledge/session-history.ts';
 
 export { completeTurnStream, listenForSessionEvents };
 
@@ -78,7 +77,8 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
     });
     if (!row) throw new RequestError(404, '这次学习会话不存在。');
     const [stream] = await readTurnStreamEvents(tx, { turnId: row.id });
-    const submission = studyTurn((await requireSessionTurn(tx, row.id)).value);
+    const turn = await requireSessionTurn(tx, row.id);
+    const submission = studyTurn(turn.value);
     const { value, message, isPreparedSeed, status } = await readTurnState(tx, row, submission.classroom);
     const allowed = await teachingTurnAllowed(tx, submission, grantCurrent);
     if (!allowed && status === 'pending') throw new RequestError(409, '本次教学引用的依据已经变更。请重新开始一轮。');
@@ -92,7 +92,10 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
       check,
       status === 'ready' ? 'history' : 'publish',
     );
-    const hideReply = status === 'ready' && !isPreparedSeed && (authority !== 'authorized' || message === null);
+    const recall = status === 'ready' && authority === 'authorized' && value?.studyKit !== undefined
+      ? await readStudyKitHistory(tx, turn, row, value.studyKit) : undefined;
+    const hideReply = status === 'ready' && !isPreparedSeed &&
+      (authority !== 'authorized' || (value?.studyKit !== undefined ? !recall : message === null));
     const session = {
       id: sessionId,
       caseId: submission.caseId,
@@ -108,9 +111,8 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
       authority,
       row: {
         ...row,
-        message: hideReply ? (authority === 'unconfirmed' ? unconfirmedReplyMessage : unavailableReplyMessage) : message,
-        hasStudyKit: !hideReply && Boolean(value && Object.hasOwn(value, 'studyKit')),
-        studyKit: value?.studyKit,
+        message: hideReply ? (authority === 'unconfirmed' ? unconfirmedReplyMessage : unavailableReplyMessage) : recall?.lesson ?? message,
+        recall,
         feynman: status === 'ready' && !hideReply && authority === 'authorized' ? value?.feynman : undefined,
         phase: (stream?.phase as Phase | undefined) ?? null,
         revision: stream?.revision ?? null,
@@ -130,7 +132,6 @@ export function serveSessionEvents(
   sessionId: string,
   watchMounts: boolean,
   res: ServerResponse,
-  projectRecall: RecallHttp['project'],
   knownMounts: ReadonlySet<string> = new Set(),
   options: { readonly includeMounts?: boolean } = {},
 ) {
@@ -153,7 +154,7 @@ export function serveSessionEvents(
     res,
     knownMounts,
     clientErrorStatus: error =>
-      (error instanceof RequestError || error instanceof RecallRequestError) && [403, 404, 409].includes(error.status)
+      error instanceof RequestError && [403, 404, 409].includes(error.status)
         ? error.status
         : undefined,
     async deliverStep({ seen, lastEventId, isDirty, isClosed, setAuthorized }) {
@@ -187,12 +188,8 @@ export function serveSessionEvents(
       if (status !== 'pending') {
         const completeKey = `${currentTurnId}:${status}`;
         if (includeMounts && completeKey === lastCompleteKey) return mountOnly();
-        const recall =
-          status === 'ready' && row.derivationId && row.hasStudyKit
-            ? await projectRecall(sessionId, currentTurnId, row.derivationId, row.studyKit, scope)
-            : undefined;
-        if (stale()) return { kind: 'noop' };
-        const message = status === 'ready' ? (recall?.lesson ?? row.message) : undefined;
+        const { recall } = row;
+        const message = status === 'ready' ? row.message : undefined;
         return {
           kind: 'complete',
           eventId: completeKey,

@@ -1,8 +1,7 @@
 import { projectArtifactMountTrace } from './artifact-trace.ts';
-import type { StudyKit } from './study-kit.ts';
 
 export type TeachingFeedback = {
-  classroomPlan?: string[]; studyKit?: StudyKit; trace?: string[]; completion?: 'receipts_only';
+  classroomPlan?: string[]; studyKit?: unknown; trace?: string[]; completion?: 'receipts_only';
   repliedAtMs?: number;
   standingDirectiveDraft?: import('./learning-tools.ts').StandingDirectiveDraft;
   feynman?: import('./learning-tools.ts').FeynmanTurnMeta;
@@ -19,12 +18,8 @@ export const unavailableReply = (model: string, unconfirmed = false): TeachingFe
   message: unconfirmed ? unconfirmedReplyMessage : unavailableReplyMessage, reads: [], evidenceIds: [],
 });
 
-export function projectTeachingFeedback<T extends TeachingFeedback, R extends { lesson: string }>(
-  { studyKit, classroomPlan: _plan, repliedAtMs: _time, epistemicOutcome: _outcome, trace, ...feedback }: T,
-  recall: R | undefined,
+export function projectTeachingFeedback<T extends TeachingFeedback>(
+  { studyKit: _kit, classroomPlan: _plan, repliedAtMs: _time, epistemicOutcome: _outcome, trace, ...feedback }: T,
 ) {
-  return {
-    ...feedback, ...(trace && { trace: trace.map(projectArtifactMountTrace) }),
-    ...(studyKit === undefined ? {} : { message: recall?.lesson ?? '' }), ...(recall ? { recall } : {}),
-  };
+  return { ...feedback, ...(trace && { trace: trace.map(projectArtifactMountTrace) }) };
 }
