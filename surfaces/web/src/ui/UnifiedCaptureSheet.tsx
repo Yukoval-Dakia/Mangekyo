@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from 'react';
 import { apiFetch, ApiError, formatLearnerError, submissionId } from '../api';
 import { Dictation } from '../classroom-voice';
-import { bindDeletionWatermark, synchronizeDeletion, verifyGenerationReceipt } from '../deletion-watermark';
+import { bindDeletionWatermark, subscribeDeletionWatermark, synchronizeDeletion, verifyGenerationReceipt } from '../deletion-watermark';
 import { Icon } from '../icons';
 import type { IntakeMetadata } from '../intake';
 import { isTransientPurpose, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose, type TemporaryIntakeReceipt,
@@ -9,6 +9,7 @@ import { isTransientPurpose, purposePresets, readStoredPurpose, rememberPurpose,
 import { enqueue } from '../offline-queue';
 import { PurposeCapsule } from '../purpose-capsule';
 import { Button } from './Button';
+import { CaptureReceipt } from './CaptureReceipt';
 import { Chip } from './Chip';
 import { DialogHost } from './DialogHost';
 import { Disclosure } from './Disclosure';
@@ -22,12 +23,14 @@ export interface UnifiedCaptureResult {
 }
 
 type BatchReceipt = {
+  readonly metadata?: IntakeMetadata;
   readonly state: 'stored-local' | 'synced';
   readonly id?: string; readonly href?: string;
   readonly recognizeOffline?: boolean; readonly pageCount: number | null; readonly note?: string; readonly title: string;
 };
 
 export interface UnifiedCaptureSheetProps {
+  progress?: IntakeMetadata | undefined;
   open?: boolean; embedded?: boolean; initialTitle?: string; initialSealedBox?: boolean;
   defaultPurpose?: IntakePurpose; onPurposeChange?: (purpose: IntakePurpose) => void;
   draftKey?: string; titleDraftKey?: string; showTitleInput?: boolean;
@@ -82,7 +85,7 @@ export async function submitIntake({
 export function UnifiedCaptureSheet({
   open = true, embedded = false, initialTitle = '', initialSealedBox = false, defaultPurpose,
   onPurposeChange, draftKey = 'draft:quick-capture:text', titleDraftKey, showTitleInput = false,
-  onClose, onSaved, onNavigate,
+  onClose, onSaved, onNavigate, progress,
 }: UnifiedCaptureSheetProps) {
   const [savedText, setSavedText, clearText] = usePersistentDraft(draftKey);
   const [savedTitle, setSavedTitle, clearTitle] = usePersistentDraft(titleDraftKey ?? 'draft:quick-capture:title', initialTitle);
@@ -132,6 +135,7 @@ export function UnifiedCaptureSheet({
   }, [ephemeral, savedText, savedTitle, temporaryDraft, text, title, clearText, clearTitle, setSavedText, setSavedTitle]);
 
   useEffect(() => () => reqRef.current?.abort(), []);
+  useEffect(() => subscribeDeletionWatermark(() => setReceipt(null)), []);
   useEffect(() => {
     const urls = files.map(f => (isPhoto(f) ? URL.createObjectURL(f) : ''));
     setPreviews(urls);
@@ -247,7 +251,7 @@ export function UnifiedCaptureSheet({
       } else {
         const href = `/materials/saved/${encodeURIComponent(value.id)}`;
         setReceipt({
-          state: 'synced', id: value.id, href,
+          state: 'synced', id: value.id, href, metadata: value,
           pageCount: value.pageCount ?? (value.original.mediaType === 'application/pdf' ? null : files.length || 1),
           title: value.title || finalTitle, ...(note ? { note } : {}),
         });
@@ -353,7 +357,14 @@ export function UnifiedCaptureSheet({
           <p className="m3-capture-temp">{temporaryText || '本机没有识别出文字。'}</p>
         </Disclosure>
       )}
-      {receipt && (
+      {receipt?.metadata?.captureReceipt && !sealedBox && receipt.metadata.purposePreset !== 'turn_only' ? (
+        <CaptureReceipt key={receipt.id} initial={receipt.metadata} embedded={embedded} progress={progress}
+          dismiss={() => { setReceipt(null); if (!embedded) onClose?.(); }}
+          updated={metadata => {
+            if (embedded) onSaved?.({ id: metadata.id, href: receipt.href!, metadata, sealedBox });
+          }}
+        />
+      ) : receipt && (
         <div className="m3-capture-receipt" role="status" aria-live="polite" data-state={receipt.state}>
           <strong>{receipt.state === 'synced' ? receipt.pageCount ? `已收到 ${receipt.pageCount} 页` : '已收到原件'
               : receipt.recognizeOffline ? '已稳妥存本机 · 出站自动识别' : '已稳妥存本机 · 待同步'}</strong>

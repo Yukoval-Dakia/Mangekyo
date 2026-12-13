@@ -19,6 +19,7 @@ const materialActions = {
   pages: { method: 'POST', kind: 'append-pages', denied: '续拍加页只接受提交。' },
   correction: { method: 'POST', kind: 'correction', denied: '更正只接受提交。' },
   'research-permission': { method: 'PUT', kind: 'research-permission', denied: '这个入口只接受用途设置。' },
+  'receipt-concept': { method: 'POST', kind: 'receipt-concept', denied: '概念改挂只接受提交。' },
   'enable-learning': { method: 'POST', kind: 'enable-learning', denied: '学习用途只接受提交。' },
   'retry-vision': { method: 'POST', kind: 'retry-vision', denied: '视觉重识别只接受提交。' },
 } as const;
