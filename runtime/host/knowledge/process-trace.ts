@@ -166,7 +166,8 @@ export async function resolveProcessTrace(tx: ReadTransaction, raw: unknown, sen
   const seen = new Set<string>();
   const evidence = await readAvailable(() => reopen(tx, ref, allowed(holds, send, seen)));
   if (!evidence || !await currentGrants(tx, seen)) return;
-  const context = stableId(PROCESS_TRACE_ANCHOR_TAG, canonicalJsonString({ ref, evidence }));
+  const { conceptIds: _conceptIds, ...integrity } = evidence;
+  const context = stableId(PROCESS_TRACE_ANCHOR_TAG, canonicalJsonString({ ref, evidence: integrity }));
   const data = { text: label, tags: [PROCESS_TRACE_ANCHOR_TAG, ref.kind], scope: { activity: PROCESS_TRACE_ANCHOR_TAG, context } };
   return { ref, data, evidence };
 }

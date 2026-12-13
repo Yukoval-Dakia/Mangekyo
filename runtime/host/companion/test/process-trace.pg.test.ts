@@ -204,10 +204,20 @@ studioPgTest('MAN-159 改稿只收真实批注与相邻稿次，HTTP 声明和�
     expect(await bundle()).toEqual([pair.summary]);
     await project('draft', { body: '第三稿。' });
     expect(await bundle()).toEqual([pair.summary]);
+    const essayConcept = id('essay-concept');
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, essayConcept, assetType, {
+        kind: 'concept', title: '实验误差', canonicalName: '实验误差', aliases: [],
+      }, ['storage', 'teaching']);
+    }));
+    const linkedBundle = async () => (await api('GET', `/api/memory/process-traces/${essayConcept}`)).body;
+    expect(await bundle()).toEqual([]);
+    expect(await linkedBundle()).toEqual([pair.summary]);
     await api('POST', '/api/memory/preferences/' + ref.id, {
       requestId: 'undo-man159-essay', action: 'retract', expectedRev: ref.rev, undo_token,
     });
     expect(await bundle()).toEqual([]);
+    expect(await linkedBundle()).toEqual([]);
   } finally {
     await server.close();
   }
