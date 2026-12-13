@@ -107,7 +107,7 @@
 | 判定器 | 服务端 `parameters` |
 | :--- | :--- |
 | `set-order-relation@1` | `kind: 'selection' \| 'order' \| 'pairs' \| 'groups'`。 `expected` 对应标识数组、配对数组或分桶对象。 `scoring` 默认 `exact`。多选另支持 `omissions-half`（非空纯子集得半分）和 `jaccard`。排序另支持 `lcs` 和 `inversion`（正确先后关系占完整参考序列的比例）。配对与归类另支持 `proportional`。 |
-| `symbolic-equivalence@1` | 字面满分捷径。 `expected` 为参考表达式，比较时仅去除首尾空白。 可选 `formalExpected` 单独记录 `grader_audit`。原参数格式仍接受变量区间、容差和最多 16 个探针的声明。表达式只做有界语法检查，无采样求值。 |
+| `symbolic-equivalence@1` | 只需非空文本 `expected`，仅去除首尾空白，字面相同给满分，否则升格。可选 `formalExpected` 单独记录 `grader_audit`。不编译表达式，兼容并忽略旧探针参数。 |
 | `geometry-vector-constraint@1` | `constraints` 对各输入的点和有向线段分别按提交顺序建立零基索引。 `point-distance` 用 `index/target/tolerance`，`on-line` 用 `index/line/tolerance` 和可选 `segment`，`in-polygon` 用 `index/vertices/tolerance`。 `vector` 用 `index/target/originTolerance/angleToleranceDeg`，可加 `lengthRatio: { min, max }` 和 `relation: 'directed' \| 'parallel' \| 'perpendicular'`。 `reflection` 用 `incoming/outgoing/surface/pointTolerance/angleToleranceDeg`。线段由 `from/to` 指定，点支持 `{ x, y }` 或 `[x, y]`。所有约束通过时满分。 |
 | `state-predicate@1` | `mode: 'inputs-only'` 用 `variables` 按标准输入顺序给数值字段命名。 `mode: 'sim-snapshot'` 则使用 `inputBounds`、`stateFields`、可选 `elapsedBounds` 与必填 `invariants`。状态字段支持 `number`、`boolean` 或固定长度 `{ kind: 'number-array' \| 'boolean-array', length }`，数组元素以 `变量名_索引` 引用。守恒量 `invariants` 必须全部通过才批改 `assertions`，二者合计最多 16 条。每条为 `{ expression, weight? }`，表达式须返回 0 或 1。全部断言通过时满分，保留原权重字段校验。 `masteryWeightMode: 'formative-only'` 仍保留卷面得分，但排除于认知证据。 |
 

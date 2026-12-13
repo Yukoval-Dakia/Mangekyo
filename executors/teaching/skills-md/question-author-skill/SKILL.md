@@ -127,7 +127,8 @@ assessment_contract 只在服务端使用，含 1–16 条 {criterionId,inputs:[
 parameters,maximum:正数,missingEvidence:"insufficient-evidence"}，不写 source。可混排以下标准。
 - ChoiceGroup + Choice value、OrderList + OrderItem value、MatchBoard 绑定 set-order-relation@1，
   parameters 的 kind 为 selection、order、pairs 或 groups，expected 为对应标识数组、配对数组或分桶对象。离散结果直接判分。
-- symbolic-equivalence@1 用 expected 表达式与 variables:{x:{min,max}}。Stage 内 DrawLayer 用 geometry-vector-constraint@1，
+- symbolic-equivalence@1 绑定一个 text 字段，parameters 只需非空字符串 expected，可用 LaTeX。仅去除首尾空白后字面相同才直通满分。
+- Stage 内 DrawLayer 用 geometry-vector-constraint@1，
   constraints 如 [{kind:"point-distance",index:0,target:[1,2],tolerance:0.1}]。
 - 也可用 numeric-equivalence@1 的 {expected,tolerance,unit?}、range-constraint@1 的 {min,max}、
   workbook-text-rubric@1 的 {rubric,routeId:"assessment"}。表达、几何、数值与连续状态只作满分捷径，未中交教师复核。

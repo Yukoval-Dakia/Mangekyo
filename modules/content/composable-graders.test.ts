@@ -4,7 +4,9 @@ import type { AssessmentAnswerValue, AssessmentCriterion } from './views/assessm
 import { evaluateGeometryVectorConstraint, geometryVectorConstraintEvaluator } from './views/geometry-vector-constraint.ts';
 import { evaluateSetOrderRelation, setOrderRelationEvaluator } from './views/set-order-relation.ts';
 import { evaluateStatePredicate, statePredicateEvaluator } from './views/state-predicate.ts';
-import { evaluateSymbolicEquivalence, symbolicEquivalenceEvaluator } from './views/symbolic-equivalence.ts';
+import {
+  evaluateSymbolicEquivalence, symbolicEquivalenceEvaluator, validateSymbolicEquivalence,
+} from './views/symbolic-equivalence.ts';
 
 function criterion(evaluator: AssessmentCriterion['evaluator'], parameters: Json, inputs = 1): AssessmentCriterion {
   return {
@@ -31,20 +33,36 @@ it('grades selections, orders, pairs and groups against independent scoring poli
   expect(score('groups', { x: ['a'] }, 'exact', { x: ['a'], y: ['a'] })).toMatchObject({ state: 'ungradable' });
 });
 
-it('gives literal full credit and escalates equivalent forms or unsupported syntax within budget', () => {
+it('accepts literal references without a math parser and ignores retired probe settings in snapshots', () => {
+  const slots = [{ slotId: 'slot0', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }] as const;
+  const expected = String.raw`\sqrt{α}+t`;
+  const legacy = { variables: { x: { min: 0, max: 2 } }, probeCount: 16, tolerance: 1e-9, relativeTolerance: 1e-8 };
+  for (const params of [{ expected }, { expected, ...legacy }, { expected, ...legacy, probeCount: 17, formalExpected: expected }]) {
+    const rule = criterion(symbolicEquivalenceEvaluator, params);
+    validateSymbolicEquivalence(rule, slots);
+    expect(evaluateSymbolicEquivalence(rule, [{ kind: 'text', value: ` ${expected} ` }]))
+      .toEqual({ state: 'scored', proportion: 1, formalMatch: true });
+  }
+  for (const params of [{}, { expected: ' ' }, { expected: 1 }, { expected, formalExpected: '' }, { expected, unknown: 1 }]) {
+    expect(() => validateSymbolicEquivalence(criterion(symbolicEquivalenceEvaluator, params), slots)).toThrow();
+  }
+});
+
+it('escalates every symbolic miss within the text slot budget, even beyond the math parser limits', () => {
   const rule = criterion(symbolicEquivalenceEvaluator, {
-    expected: 'x+2', variables: { x: { min: 0, max: 2 } }, formalExpected: 'x+2',
+    expected: 'x+1', formalExpected: 'x+1',
   });
   const grade = (value: string) => evaluateSymbolicEquivalence(rule, [{ kind: 'text', value }]);
-  expect(grade(' x+2 ')).toEqual({ state: 'scored', proportion: 1, formalMatch: true });
-  for (const value of ['2 + x', '1+x', 'u+2', 'u=x; u+2', String.raw`\frac{2x+4}{2}`]) {
+  expect(grade(' x+1 ')).toEqual({ state: 'scored', proportion: 1, formalMatch: true });
+  for (const value of [
+    'x + 1', '1+x', 'u+1', 'u=x; u+1', String.raw`\frac{x^2-1}{x-1}`, 'x+1 米',
+    'x+1' + '+0'.repeat(127), 'x+1' + '+0'.repeat(1100),
+  ]) {
     expect(grade(value)).toEqual({ state: 'escalate' });
   }
-  expect(grade(Array(128).fill('1').join('+'))).toEqual({ state: 'escalate' });
-  expect(grade(Array(129).fill('1').join('+'))).toEqual({ state: 'escalate' });
-  expect(grade(['u', ...Array(128).fill('1')].join('+'))).toEqual({ state: 'escalate' });
-  const tooManyProbes = criterion(symbolicEquivalenceEvaluator, { expected: '1', probeCount: 17 });
-  expect(evaluateSymbolicEquivalence(tooManyProbes, [{ kind: 'text', value: '1' }])).toMatchObject({ state: 'ungradable' });
+  expect(grade('  ')).toMatchObject({ state: 'ungradable' });
+  expect(grade('x'.repeat(8192))).toMatchObject({ state: 'ungradable' });
+  expect(evaluateSymbolicEquivalence(rule, [{ kind: 'numeric', value: 1, unit: null }])).toMatchObject({ state: 'ungradable' });
 });
 
 it('combines geometric checks with tolerances, directed rays and bounded objects', () => {

@@ -310,6 +310,9 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 正式评阅 | `runtime/host/classroom-workbook/{workbook-assessment,workbook-assessment-agent}.ts` | 原位批注及单句修改复核 | |
 | 名师阅卷 | `executors/teaching/{skills/assessment-skill,python-ast-check}.ts` | 隔离验算与正式评阅回执 | |
 
+`symbolic-equivalence@1` 只需非空文本 `expected`。作答和参考式仅去除首尾空白，字面命中直接满分，其余有效作答升格给名师阅卷。
+旧题的 `variables`、`probeCount`、`tolerance` 和 `relativeTolerance` 不参与本地判分。
+
 开放论述和实验设计的原位批注使用「可核验事实 × unknown 诚实分轨」。`openCritiqueValue` 采用 `verifiableChecks` 和 `ungradableDimensions` 双轨契约。
 题面 `@check` / `@unknown` 声明数据驱动，零学科硬编码，≤3 处原稿锚点，≤25% 防代写。
 单句修改「只复核这处修改」走 `POST /api/papers/:ulid/attempts/:ulid/critique-rechecks` 并留存修订轨迹。

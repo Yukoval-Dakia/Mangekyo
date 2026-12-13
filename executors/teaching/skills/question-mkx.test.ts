@@ -35,7 +35,7 @@ const question = {
   assessment_contract: [
     criterion('run', 'state-predicate', controls),
     criterion('pick', 'set-order-relation', { kind: 'selection', expected: ['a'], diagnosticRules: [rule] }),
-    criterion('formula', 'symbolic-equivalence', { expected: '5*t', variables: { t: { min: 0, max: 2 } } }),
+    criterion('formula', 'symbolic-equivalence', { expected: String.raw`5\cdot t` }),
     criterion('vector', 'geometry-vector-constraint', {
       constraints: [{ kind: 'point-distance', index: 0, target: [10, 0], tolerance: 1 }],
     }),

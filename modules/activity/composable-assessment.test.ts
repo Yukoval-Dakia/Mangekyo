@@ -60,14 +60,38 @@ it('limits UTF-8 bytes per slot and per item, including multiple paths of one sl
   }
 });
 
+it('scores only literal symbolic hits and preserves every miss for the master grader', () => {
+  const { item, release } = fixture([criterion('expression', 'symbolic-equivalence', { expected: 'x+1' })]);
+  validateBankItem(item, releaseRef);
+  const expression = item.criteria[0]!;
+  const hit = frozenWorkbookSubmission(release, submissionRef, { q1: ' x+1 ' });
+  const scored = evaluateBankCriterion(item, expression, hit);
+  expect(scored).toMatchObject({ state: 'scored', earned: expression.maximum });
+  expect(scored).not.toHaveProperty('grader_audit');
+  expect(readAssessmentScore({ releaseRef, submissionRef, outcomes: [scored] }, release, hit)).toEqual({ earned: 3, maximum: 3 });
+
+  for (const q1 of ['x+1' + '+0'.repeat(127), 'x+1' + '+0'.repeat(1100), 'u+1', String.raw`\frac{x^2-1}{x-1}`, 'x+1 米']) {
+    const submission = frozenWorkbookSubmission(release, submissionRef, { q1 });
+    const outcome = evaluateBankCriterion(item, expression, submission);
+    expect(outcome).toMatchObject({ state: 'pending', escalation: { reason: 'fast-pass-miss' } });
+    expect(outcome).not.toHaveProperty('earned');
+    const saved = assessmentResult({ releaseRef, submissionRef, outcomes: [outcome] }, release, submission);
+    expect(workbookCriterionReview(expression, saved.outcomes[0])).toEqual({
+      kind: 'fast-pass', escalation: { reason: 'fast-pass-miss' },
+    });
+  }
+});
+
 it('keeps Fast-Pass diagnostics in the saved review signal without creating a score', () => {
   const { item, release } = fixture([criterion('expression', 'symbolic-equivalence', {
     expected: 'x+1', formalExpected: '1+x', variables: { x: { min: -2, max: 2 } },
+    probeCount: 16, tolerance: 1e-9, relativeTolerance: 1e-8,
     diagnosticRules: [{
       ruleId: 'constant-term', when: { answers: [value('1-x')] },
       errorStage: 'execution', misconceptionTag: 'sign', feedback: '检查符号。',
     }],
   })]);
+  validateBankItem(item, releaseRef);
   const [expression] = item.criteria;
   const submission = frozenWorkbookSubmission(release, submissionRef, { q1: '1-x' });
   const outcome = evaluateBankCriterion(item, expression!, submission);
@@ -86,12 +110,7 @@ it('keeps Fast-Pass diagnostics in the saved review signal without creating a sc
   expect(scored).toMatchObject({ state: 'scored', earned: 3, grader_audit: { matched: false, earned: 0 } });
   expect(workbookCriterionReview(expression!, scored)).toBeUndefined();
 
-  const longExpr = frozenWorkbookSubmission(release, submissionRef, { q1: Array(129).fill('1').join('+') });
-  const escalated = evaluateBankCriterion(item, expression!, longExpr);
-  expect(escalated).toMatchObject({ state: 'pending', escalation: { reason: 'fast-pass-miss' } });
-  expect(workbookCriterionReview(expression!, escalated)).toEqual({
-    kind: 'fast-pass', escalation: { reason: 'fast-pass-miss' },
-  });
+  expect(assessmentResult({ releaseRef, submissionRef, outcomes: [scored] }, release, hit).outcomes).toEqual([scored]);
 });
 
 it('excludes formative snapshot points from the evidence projection', () => {
