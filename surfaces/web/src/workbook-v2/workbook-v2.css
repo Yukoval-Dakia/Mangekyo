@@ -168,6 +168,15 @@
     position: sticky; inset-block-end: calc(12px + var(--shell-bottom-nav-h) + env(safe-area-inset-bottom)); z-index: 20;
     display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; pointer-events: none;
   }
+  .wbv2-cue-mount:empty { display: none; }
+  .wbv2-cue-mount { max-width: 100%; }
+  .wbv2-inhibition, .wbv2-graduation {
+    color: var(--on-surface-variant); font-size: var(--type-body-sm); line-height: 1.55; margin: 8px 0 0;
+  }
+  .wbv2-inhibition {
+    margin: 0; padding: 3px 12px; background: var(--surface-container-low); border-radius: var(--shape-full);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
   .wbv2-bottom-dock > * { pointer-events: auto; }
   .wbv2-bottom-dock .m3-floating-bar { position: static; }
   .wbv2-dock-pos { font-size: var(--type-meta); font-weight: 660; color: var(--on-surface-variant); padding-inline: 4px; white-space: nowrap; }

@@ -71,6 +71,7 @@ import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from 
 import {
   isWorkbookExternalSource, retentionPurpose, selectedWorkbookRead, studioWorkbookEvidence,
 } from '../knowledge/posttest-reads.ts';
+import { workbookInhibition } from './inhibition.ts';
 import { isPracticeWorkbook, submitWithPracticeCustody } from './sealed-practice.ts';
 import { asRecord, assertDone, externalScope, manifestValid, openFact, verdictFromScore } from './shared.ts';
 import { offerReorientation, readStuckContext, saveBypass } from './stuck-reorientation.ts';
@@ -466,6 +467,7 @@ export type ReviewErrorCluster = {
 export type WorkbookReviewEntry = ReviewEntry & { readonly recurringErrorCluster?: ReviewErrorCluster };
 type FormalAssessmentView = Awaited<ReturnType<typeof readWorkbookAssessment>>;
 type WorkbookDetailWithAssessment = Omit<wb.WorkbookDetail, 'attempts'> & {
+  inhibitionGraduation?: { itemId: string; text: string; attemptId: string };
   assessmentReleaseRef?: FormalAssessmentView['releaseRef'];
   attempts: (wb.WorkbookAttemptView & {
     rev: number; formalAssessment?: FormalAssessmentView; paperRev?: number;
@@ -645,6 +647,7 @@ export function openWorkbook(
   } = {},
 ) {
   const host = hc.studioHost(db);
+  const inhibition = workbookInhibition(db);
   const objects = hc.openIntakeObjects(db);
   const hooks = hc.createStudioCommandHooks({
     async afterFactsChanged(tx, tick, changes) {
@@ -948,6 +951,7 @@ export function openWorkbook(
         id => readPaper(tx, id), id => ops.readWorkbookSourceView(read, id), workbookUnavailable,
       );
     }),
+    preSubmitCue: (id: string, rev: number, itemId: string) => inhibition.before(paperIdOf(id), rev, itemId),
     preSubmitPitfalls: (id: string, options: WorkbookPreSubmitReadOptions = {}) =>
       host.snapshot(tx => readWorkbookPreSubmitPitfalls(tx, paperIdOf(id), { ...preSubmit, ...options })),
     async examTimeValue(paperValue: string, attemptValue: string, access: WorkbookExamTimeValueAccess = {}): Promise<ExamTimeValueView> {
@@ -1118,7 +1122,7 @@ export function openWorkbook(
       const legacyCommand = k.commandId(hc.stableId('submit-workbook-attempt', attemptId));
       const versionedCommand = k.commandId(hc.stableId('submit-versioned-workbook-attempt', data.requestId));
       const deletionWatermark = hc.submittedWatermark(input);
-      await host.lockedTx(async tx => {
+      const created = await host.lockedTx(async tx => {
         try {
           await assertUnburned(tx, 'fact', [attemptId, paperId, ...attachmentIds]);
           await assertDeletionWatermark(tx, deletionWatermark);
@@ -1167,12 +1171,18 @@ export function openWorkbook(
               bindCommandRead: (inner, _, base) =>
                 bindPreSubmitRevisionWitness(base, { verify: check => verifyWorkbookPreSubmitRevision(inner, check, preSubmit) }),
             })(request);
+            return !sealed;
           }
+          return false;
         } catch (error) {
-          submitError(error);
+          return submitError(error);
         }
       });
-      return get(paperId);
+      const [detail, graduation] = await Promise.all([
+        get(paperId), created && data.paperRev ? inhibition.feedback(paperId, data.paperRev, attemptId) : undefined,
+      ]);
+      if (!graduation?.justGraduated || !detail.attempts.some(a => a.id === attemptId)) return detail;
+      return { ...detail, inhibitionGraduation: { attemptId, itemId: graduation.itemId, text: graduation.text } };
     },
     /** 多步推导原位单步修补：保留父提交修订，弱证据标记（assisted_weak，PRD 承诺 #9），返回重验后的 stepVerdicts。 */
     async repairStep(paperValue: string, attemptValue: string, input: unknown, deletionWatermark: string) {

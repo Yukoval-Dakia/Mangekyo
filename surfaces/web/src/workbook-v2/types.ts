@@ -127,6 +127,8 @@ export type WorkbookV2Detail = {
   revision?: number;
   title: string;
   sealedPractice?: boolean;
+  examMode?: boolean;
+  inhibitionGraduation?: { attemptId: string; itemId: string; text: string };
   questions: FocusedQuestion[];
   attempts?: WorkbookV2Attempt[];
   l0Sources?: Record<string, L0Source>;
