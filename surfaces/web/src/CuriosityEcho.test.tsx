@@ -4,7 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent } from './__tests__/dom-harness';
 import type { Session, Settings } from './api';
 import { ClassroomRoom } from './classroom';
-import { CuriosityEcho, type Echo } from './CuriosityEcho';
+import { CuriosityEcho, SaveCuriosity, type Echo } from './CuriosityEcho';
+import { SelectionAskBar } from './ui/DeepWorkKit';
 import { CompanionCorePane, UnifiedDeskLens } from './shell/DeskLens';
 import { clearPendingCompanionBacktrace, consumePendingCompanionBacktrace } from './shell/desk-lens-events';
 import { StudioCritiqueSurface } from './studio-critique/StudioCritiqueSurface';
@@ -166,4 +167,40 @@ it('统一透镜使用已绑定的仅本轮材料，隔离工具、教学追问�
     expect(posts[0]?.question).toContain(echo.topic);
     for (const key of ['currentObject', 'allowBackgroundUnderstanding', 'pacing', 'textbookAsk']) expect(posts[0]).not.toHaveProperty(key);
   } finally { await view.unmount(); }
+});
+
+it('活教材划选超过 280 字时放进好奇心抽屉保留完整选段内容', async () => {
+  const posts: Record<string, unknown>[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/me/open-questions')) posts.push(JSON.parse(String(init?.body)));
+    return Response.json({ ok: true });
+  });
+  const longText = '复数乘法旋转'.repeat(100);
+  const view = await mountComponent(
+    <div data-ask-scope>
+      <p id="long-seg">{longText}</p>
+      <SelectionAskBar extraAction={text => <SaveCuriosity text={text} />} />
+    </div>,
+  );
+  try {
+    const p = view.container.querySelector('#long-seg')!;
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    range.getBoundingClientRect = () => new DOMRect(120, 120, 200, 20);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    await act(async () => {
+      document.dispatchEvent(new Event('selectionchange'));
+      await flushMicrotasks(4);
+    });
+    await clickElement(button(view.container, save));
+    await flushMicrotasks(4);
+    expect(posts).toHaveLength(1);
+    expect(String(posts[0]?.question)).toHaveLength(240);
+    expect(String(posts[0]?.notes)).toHaveLength(longText.length - 240);
+  } finally {
+    window.getSelection()?.removeAllRanges();
+    await view.unmount();
+  }
 });
