@@ -8,6 +8,22 @@ const STRIP_MD_PREFIX_RE = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/;
 const STRIP_PIN_RE = /\[pin:[^\]]+\]\s*/gu;
 const STRIP_CALLOUT_RE = /^\[!(?:intuition|example|pitfall|check|step)\]\s*/i;
 
+export function stripSymMarkup(source: string): string {
+  const text = source.replace(/<\/?span\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi, '');
+  if (!text.includes('\\htmlData')) return text;
+  // Only discard braces belonging to a wrapper. Preserve ordinary TeX groups and escaped delimiters.
+  const wrappers: boolean[] = [];
+  return text.replace(/\\htmlData\s*\{[^{}]*\}\s*\{|\\[\\{}]|[{}]/g, token => {
+    if (token === '}') return wrappers.pop() ? '' : token;
+    if (token.startsWith('\\htmlData')) {
+      wrappers.push(true);
+      return '';
+    }
+    if (token === '{') wrappers.push(false);
+    return token;
+  });
+}
+
 function truncatePreservingMath(raw: string, maxChars = 44): string {
   let out = '';
   let visible = 0;
@@ -29,17 +45,18 @@ function truncatePreservingMath(raw: string, maxChars = 44): string {
 
 export function tocEntryText(body: Body): { readonly title: string; readonly isFormula?: true } {
   if (body.kind === 'formula') {
-    return { title: body.latex.trim().replace(/^\$+|\$+$/g, '').replace(/\s+/g, ' ') || '公式', isFormula: true };
+    const latex = stripSymMarkup(body.latex).trim().replace(/^\$+|\$+$/g, '').replace(/\s+/g, ' ');
+    return { title: latex || '公式', isFormula: true };
   }
   if (body.kind === 'text') {
-    const firstLine = body.text
+    const firstLine = stripSymMarkup(body.text)
       .replace(/<!--[\s\S]*?-->/g, '').replace(STRIP_PIN_RE, '').replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
       .split(/\r?\n/)
       .map(l => l.replace(STRIP_MD_PREFIX_RE, '').replace(STRIP_CALLOUT_RE, '').replace(/\*\*|__/g, '').trim())
       .find(Boolean) ?? '';
     return { title: truncatePreservingMath(firstLine) || '段落' };
   }
-  return { title: truncatePreservingMath(blockTitle(body).replace(/\s+/g, ' ').trim()) };
+  return { title: truncatePreservingMath(stripSymMarkup(blockTitle(body)).replace(/\s+/g, ' ').trim()) };
 }
 
 export function blockTitle(body: Body): string {

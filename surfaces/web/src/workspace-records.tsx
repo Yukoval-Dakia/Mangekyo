@@ -133,20 +133,23 @@ function FlowPanel({ flow }: { flow: RecordFlowView }) {
       {flow.misconceptions.length > 0 && (
         <RecordSection title="关联错因" count={`${flow.misconceptions.length} 条`} ariaLabel="关联错因与失分环节">
           <ul className="m3e-seg-list">
-            {flow.misconceptions.map(item => (
-              <li className="m3e-seg-item" key={item.id}>
-                <div className="record-row">
-                  <div className="record-chip-row">
-                    {item.errorStage && <span className="m3-chip" data-tone="amber">{errorStageLabel(item.errorStage)}</span>}
-                    <span className="m3-chip">{hypothesisStatusLabel(item.status)}</span>
-                    {item.supportCount > 0 && <span className="m3-chip">支持 {item.supportCount}</span>}
-                    {item.contradictCount > 0 && <span className="m3-chip">反驳 {item.contradictCount}</span>}
+            {flow.misconceptions.map(item => {
+              const stage = errorStageLabel(item.errorStage);
+              return (
+                <li className="m3e-seg-item" key={item.id}>
+                  <div className="record-row">
+                    <div className="record-chip-row">
+                      {stage && <span className="m3-chip" data-tone="amber">{stage}</span>}
+                      <span className="m3-chip">{hypothesisStatusLabel(item.status)}</span>
+                      {item.supportCount > 0 && <span className="m3-chip">支持 {item.supportCount}</span>}
+                      {item.contradictCount > 0 && <span className="m3-chip">反驳 {item.contradictCount}</span>}
+                    </div>
+                    <span className="record-row-text">{item.summary}</span>
+                    {item.evidenceHref && <a className="record-row-link" href={item.evidenceHref}>直达证据源</a>}
                   </div>
-                  <span className="record-row-text">{item.summary}</span>
-                  {item.evidenceHref && <a className="record-row-link" href={item.evidenceHref}>直达证据源</a>}
-                </div>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         </RecordSection>
       )}
@@ -154,22 +157,25 @@ function FlowPanel({ flow }: { flow: RecordFlowView }) {
       {flow.attempts.length > 0 && (
         <RecordSection title="做题记录" count={`${flow.attempts.length} 条`} ariaLabel="做题记录">
           <ul className="record-timeline">
-            {flow.attempts.map(a => (
-              <li key={a.attemptId + ':' + a.itemId} data-verdict={a.verdict}>
-                <a className="record-timeline-link" href={a.href}>
-                  <strong className="record-row-title">{a.paperTitle}</strong>
-                  <div className="record-chip-row">
-                    <span
-                      className="m3-chip"
-                      data-tone={a.verdict === 'correct' ? 'sage' : a.verdict === 'incorrect' ? 'amber' : 'neutral'}
-                    >{attemptVerdictLabel(a.verdict)}</span>
-                    {a.errorStage && <span className="m3-chip">{errorStageLabel(a.errorStage)}</span>}
-                    {a.scoreText && <span className="m3-chip">{a.scoreText}</span>}
-                  </div>
-                  {a.occurredAt && <small className="record-meta">{new Date(a.occurredAt).toLocaleString('zh-CN')}</small>}
-                </a>
-              </li>
-            ))}
+            {flow.attempts.map(a => {
+              const stage = errorStageLabel(a.errorStage);
+              return (
+                <li key={a.attemptId + ':' + a.itemId} data-verdict={a.verdict}>
+                  <a className="record-timeline-link" href={a.href}>
+                    <strong className="record-row-title">{a.paperTitle}</strong>
+                    <div className="record-chip-row">
+                      <span
+                        className="m3-chip"
+                        data-tone={a.verdict === 'correct' ? 'sage' : a.verdict === 'incorrect' ? 'amber' : 'neutral'}
+                      >{attemptVerdictLabel(a.verdict)}</span>
+                      {stage && <span className="m3-chip">{stage}</span>}
+                      {a.scoreText && <span className="m3-chip">{a.scoreText}</span>}
+                    </div>
+                    {a.occurredAt && <small className="record-meta">{new Date(a.occurredAt).toLocaleString('zh-CN')}</small>}
+                  </a>
+                </li>
+              );
+            })}
           </ul>
         </RecordSection>
       )}

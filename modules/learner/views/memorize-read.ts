@@ -16,7 +16,7 @@ import {
 import { readPracticeStudyMarks, readStudyEntries, readStudyOccurrence, type AnswerReader, type StudyEntry } from './study-mark-read.ts';
 import type { StudyReaders } from './study-mark.ts';
 import { vocabRehearsed } from './vocab-rehearsal.ts';
-import { arr, indexBeliefsByKc, rec, str } from './mastery.ts';
+import { arr, formatErrorStageLabel, indexBeliefsByKc, rec, str } from './mastery.ts';
 
 export type { MemorizeCardKind, MemorizeSourceContext } from './vocab-encounter.ts';
 
@@ -39,9 +39,6 @@ export type MistakeCrystalInput = {
 type VocabScheduleEvidence = { readonly encounters: readonly MemorizeCognitionEncounter[]; readonly slice: CanonicalEvidenceSliceV2 };
 type VocabSchedules = ReadonlyMap<string, MemorizeScheduleWithLapse>;
 const CONFUSABLE_EDGE_KINDS = new Set(['contrasts_with', 'confuses_with', 'confusable']);
-const STAGE_LABELS: Record<string, string> = {
-  reading: '审题漏条件', modeling: '建模错位', execution: '计算/推理失误', strategy: '策略偏差', expression: '表达疏漏',
-};
 const FORMULA_HINT = /[$=^√∫∑±×÷≤≥≠≈]/;
 
 export const readMemorizeOccurrence = (tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader, id: string) =>
@@ -386,10 +383,11 @@ function mistakeCardsByConcept(input: MistakeSources) {
     if (revoked(drip.dripId, drip.conceptId, drip.attemptId, drip.questionId)) continue;
     const head = input.conceptTitles?.get(drip.conceptId) ?? drip.conceptTitle.trim();
     if (!head) continue;
-    const stage = STAGE_LABELS[drip.errorStage] ?? '易错点';
+    const stage = formatErrorStageLabel(drip.errorStage);
     byConcept.set(drip.conceptId, {
-      head, gloss: `近期错题易错点（${stage}）：先核对适用条件再作答。`, dripId: drip.dripId,
-      backtrace: [drip.attemptId], sourceContext: { label: `来自近期错题 · ${stage}`, href: hrefFor(drip.attemptId) },
+      head, gloss: `近期错题易错点${stage ? `（${stage}）` : ''}：先核对适用条件再作答。`, dripId: drip.dripId,
+      backtrace: [drip.attemptId],
+      sourceContext: { label: stage ? `来自近期错题 · ${stage}` : '来自近期错题', href: hrefFor(drip.attemptId) },
     });
   }
   for (const crystal of input.crystals ?? []) {

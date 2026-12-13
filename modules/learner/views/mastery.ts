@@ -141,15 +141,17 @@ export const ERROR_STAGE_META: Readonly<Record<ErrorStage, { readonly shortLabel
   expression: { shortLabel: '表达规范', label: '规范表达与作答', hint: '最后核对单位、正负号、区间开闭与结论是否完整回应题问。' },
 };
 
-export function canonicalErrorStage(value: string): string {
-  const lowered = value.trim().toLowerCase();
-  return lowered === 'comprehension' ? 'reading' : lowered;
+export function canonicalErrorStage(value: unknown): ErrorStage | null {
+  const lowered = str(value).toLowerCase();
+  const stage = lowered === 'comprehension' ? 'reading' : lowered;
+  return Object.hasOwn(ERROR_STAGE_META, stage) ? stage as ErrorStage : null;
 }
 
-export function formatErrorStageLabel(stage: string): string {
-  const raw = stage.trim();
-  const meta = ERROR_STAGE_META[canonicalErrorStage(raw) as ErrorStage];
-  return meta ? meta.shortLabel : /[^\x00-\x7F]/.test(raw) ? raw : '其他失分环节';
+export function formatErrorStageLabel(stage: ErrorStage): string;
+export function formatErrorStageLabel(stage: unknown): string | null;
+export function formatErrorStageLabel(stage: unknown): string | null {
+  const canonical = canonicalErrorStage(stage);
+  return canonical === null ? null : ERROR_STAGE_META[canonical].shortLabel;
 }
 
 export function parseScoreText(score: unknown): string | undefined {

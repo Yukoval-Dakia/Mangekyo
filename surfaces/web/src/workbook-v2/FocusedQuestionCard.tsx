@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { answerControlView } from '@mangekyo/contracts/answer-control';
 import {
   artifactNodes, compileArtifact, type Answer, type ArtifactIntentV1, type InteractiveArtifact, type InteractiveNodeV2, type ViewNode,
@@ -365,6 +366,9 @@ export type FocusedQuestionCardProps = {
   materialFocus?: { readonly excerpt: string; readonly nonce: number } | null | undefined;
   onDefer?: (() => void) | undefined; timeValueState?: ExamTimeValueState | undefined;
   tenSecondCheck?: string | undefined;
+  preSubmitCue?: string | undefined;
+  cueMount?: HTMLDivElement | null;
+  graduation?: string | undefined;
   stepVerdicts?: readonly StepVerdictWire[] | undefined; repairBusy?: boolean | undefined;
   onRepairStep?: ((repairedStepIndex: number, revisedStepText: string) => void) | undefined;
 };
@@ -656,6 +660,8 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
               </div>
             )}
           </div>
+          {props.preSubmitCue && !disabled && (answer.trim() || scratchLen > 0) && props.cueMount &&
+            createPortal(<p className="wbv2-inhibition">{props.preSubmitCue}</p>, props.cueMount)}
           <OwnWordsHint paperId={paperId} paperRev={paperRev} itemId={question.id} source={props.l0Source} submitted={submitted}
             initialOpened={props.openedHint}
             onOpenedChange={props.onOpenedHintChange ? next => props.onOpenedHintChange!(question.id, next) : undefined} />
@@ -673,6 +679,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
           ))}
           {codeQuestion && (
             <CodeSandboxCard spec={codeQuestion} rawAnswer={answer} submittedRawAnswer={rawShownAnswer}
+              anchor={attemptId && attemptRev ? { id: attemptId, rev: attemptRev, itemId: question.id } : undefined}
               onRawAnswerChange={encoded => onAnswer(question.id, encoded)} submitted disabled={disabled} sandboxResult={sandboxResult} />
           )}
           {attemptId && <TransferBridgeStrip paperId={paperId} questionId={question.id} questionNumber={index + 1} attemptId={attemptId} />}
@@ -730,6 +737,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
               </ul>
             </section>
           )}
+          {props.graduation && reviewStatus === 'correct' && <p className="wbv2-graduation">{props.graduation}</p>}
           {props.reviewAttachments && props.reviewAttachments.length > 0 && <ReviewAttachmentWall attachments={props.reviewAttachments} />}
           {assessment && !currentResolution && (
             <RubricAssessmentCard assessment={assessment} destination={props.assessmentDestination}

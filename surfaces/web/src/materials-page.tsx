@@ -13,7 +13,7 @@ import { masteryLabel } from './knowledge-graph/layout';
 import type { KnowledgeGraphNode } from './knowledge-graph/types';
 import { PaperList } from './workbook-v2/PaperList';
 import { Organizer } from './organizer';
-import { useResource, type Material, type Resource } from './workspace';
+import { materialPath, useResource, type Material, type Resource } from './workspace';
 import type { CompanionCitation } from './today-v2';
 import { Icon } from './icons';
 import { Button, Disclosure, EmptyState, LoadingIndicator, SegmentedItem, SegmentedList, SurfaceCard } from './ui';
@@ -70,11 +70,12 @@ function OriginalsOverview({ materials, onNavigate, onRefreshMaterials, vocabCue
         {materials.length ? (
           <SegmentedList ariaLabel="已交入原件列表">
             {materials.map(m => {
-              const href = `/materials/saved/${encodeURIComponent(m.id)}`;
+              const href = materialPath(m.id, m.blockId);
               return (
                 <SegmentedItem key={m.id} className="mv2-original-row">
                   <a href={href} onClick={e => { e.preventDefault(); onNavigate(href); }}>
                     <strong>{m.title || '未命名原件'}</strong>
+                    {m.kind === 'voice' && <small>口述</small>}
                     <span>{m.text ? m.text.slice(0, 80) : '打开查看原件内容与出处。'}</span>
                     <VocabCueListHint reading={vocabCues?.data?.cues[m.id]} />
                   </a>

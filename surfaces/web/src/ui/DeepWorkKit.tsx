@@ -12,7 +12,7 @@ type PreviewData =
   | { hidden: true }
   | { hidden: false; title: string; summary: string; spoilerProtected?: boolean; witnesses?: readonly { id: string }[] };
 type SelectionInfo = {
-  text: string; x: number; y: number; blockId?: string; rev?: number; sourceId?: string;
+  text: string; fullText: string; x: number; y: number; blockId?: string; rev?: number; sourceId?: string;
   start?: number; end?: number; domStart?: number; domEnd?: number; scopeKey?: string;
 };
 type IssuedCitation = { ref: string; href: string; id: string; rev: number; granularity: string; materialRev?: number };
@@ -91,8 +91,9 @@ export async function copySourceLink(href: string) {
 
 export function SelectionAskBar({
   scopeSelector = '[data-ask-scope]', pageTitle = '当前阅读', defaultRev,
-  materialPurpose, materialText, onEnableLearning, onAsk, onAnnotate,
+  materialPurpose, materialText, onEnableLearning, onAsk, onAnnotate, extraAction,
 }: {
+  extraAction?: (text: string) => ReactNode;
   scopeSelector?: string; pageTitle?: string; defaultRev?: number;
   materialPurpose?: 'save_only' | 'learning' | 'turn_only' | 'private' | undefined;
   materialText?: string | undefined; onEnableLearning?: (() => void) | undefined;
@@ -131,7 +132,8 @@ export function SelectionAskBar({
       if (document.activeElement?.closest('.dw-ask-note')) return;
       const s = window.getSelection();
       const raw = s?.toString() ?? '';
-      const text = raw.trim().slice(0, 280);
+      const fullText = raw.trim();
+      const text = fullText.slice(0, 280);
       const node = s && s.rangeCount > 0 ? (s.anchorNode instanceof Element ? s.anchorNode : s.anchorNode?.parentElement) : null;
       const scope = node?.closest<HTMLElement>(scopeSelector) ?? null;
       if (text.length < 2 || !scope || !s || s.rangeCount === 0) return setSel(null);
@@ -155,7 +157,7 @@ export function SelectionAskBar({
       setNoteOpen(false);
       setConfirmed('');
       setSel({
-        text, x, y: Math.max(12, rect.top - 46), scopeKey,
+        text, fullText, x, y: Math.max(12, rect.top - 46), scopeKey,
         ...(blockId ? { blockId } : {}),
         ...(rev ? { rev } : {}),
         ...(sourceId ? { sourceId } : {}),
@@ -279,7 +281,7 @@ export function SelectionAskBar({
 
   return (
     <span
-      className="dw-ask-bar" style={{ left: sel.x, top: sel.y }}
+      className="dw-ask-bar" data-extra={Boolean(extraAction) || undefined} style={{ left: extraAction ? undefined : sel.x, top: sel.y }}
       onMouseDown={e => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); }}
     >
       {confirmed ? (
@@ -313,6 +315,7 @@ export function SelectionAskBar({
             materialPurpose === 'save_only' ? '仅这次把选段带去问' : '问同伴',
             () => void ask(materialPurpose === 'save_only' || materialPurpose === 'turn_only'),
           )}
+          {extraAction?.(sel.fullText)}
           {onEnableLearning && barBtn('设为学习用途', onEnableLearning)}
           {canAnnotate && materialPurpose && barBtn('复制出处', () => void copy())}
           {canAnnotate && barBtn('划重点', () => void annotate('highlight'))}

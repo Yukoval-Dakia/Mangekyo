@@ -233,17 +233,18 @@ function sourceContext(
   const assessment = snap.assessmentsByKey.get(`${attempt.id}:${selection.itemId}`);
   const verdict = assessment?.verdict || str(row?.result) || undefined;
   const errorStage = assessment?.errorStage || str(row?.errorStage) || undefined;
+  const errorStageLabel = formatErrorStageLabel(errorStage);
   const misconception = (snap.assertionsByRef.get(attempt.id) ?? []).find(assertion =>
     canUse(assertion, snap, held) && text(rec(assertion.data).text) &&
     arr(rec(assertion.data).evidence).some(e => str(rec(e).id) === attempt.id && str(rec(e).itemId) === selection.itemId));
-  const mistakeSummary = text(rec(misconception?.data).text) || (errorStage
-    ? `${formatErrorStageLabel(errorStage)}：作答需要针对该环节复盘。`
+  const mistakeSummary = text(rec(misconception?.data).text) || (errorStageLabel
+    ? `${errorStageLabel}：作答需要针对该环节复盘。`
     : verdict === 'incorrect' || verdict === 'partial' ? '本次作答未完全正确，需对照原题与作答复盘。' : undefined);
   return {
     ...base, attemptId: attempt.id,
     ...(selection.itemId ? { itemId: selection.itemId } : {}), ...(learnerAnswer ? { learnerAnswer } : {}),
     ...(verdict ? { verdict } : {}),
-    ...(errorStage ? { errorStage, errorStageLabel: formatErrorStageLabel(errorStage) } : {}),
+    ...(errorStage && errorStageLabel ? { errorStage, errorStageLabel } : {}),
     ...(mistakeSummary ? { mistakeSummary } : {}),
   };
 }

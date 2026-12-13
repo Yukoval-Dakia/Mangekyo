@@ -210,7 +210,7 @@ describe('safe-values & learning-labels', () => {
     expect(parseStructuredBankAnswerRows('invalid')).toBeNull();
 
     expect(errorStageLabel('modeling')).toBe('概念与建模');
-    expect(errorStageLabel('unknown_slug')).toBe('其他失分环节');
+    expect(errorStageLabel('unknown_slug')).toBeNull();
     expect(attemptVerdictLabel('correct')).toBe('答对');
     expect(recordKindLabel('note')).toBe('笔记');
     expect(recordKindLabel('material')).toBe('材料');

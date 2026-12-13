@@ -9,6 +9,7 @@ import { SpeechReadAloudButton } from '../shared/SpeechControls';
 import { PageWriteReceipt } from '../textbook/PageWriteReceipt';
 import { StudyCards } from '../study-tools';
 import { ArtifactView } from '../presentation/ArtifactView';
+import { PageDocStateProvider } from '../presentation/page-doc-state.ts';
 import { isPracticeMount, TurnArtifacts, type ApplySnapshot } from '../presentation/TurnArtifact';
 import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
 import type { LiveArtifactPreview } from '../stream-delta';
@@ -80,7 +81,7 @@ export function InterleavedTurnBody({
     [streaming, readReply, segments],
   );
   return (
-    <>
+    <PageDocStateProvider scopeId={`turn:${sessionId ?? 'local'}`}>
       {segments.map((seg, idx) => {
         if (seg.kind === 'text') {
           return (
@@ -104,7 +105,7 @@ export function InterleavedTurnBody({
         );
       })}
       {fullSpokenText && <div className="companion-turn-audio"><SpeechReadAloudButton text={fullSpokenText} /></div>}
-    </>
+    </PageDocStateProvider>
   );
 }
 

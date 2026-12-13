@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
 import { UndoToastHost } from '../ui/UndoToast';
 import { MemoryOverviewPanel } from './MemoryOverviewPanel';
+import { ThreadCardsSection } from './ThreadCardsSection';
 import {
   normalizeOverview,
   submitCognitiveRebuttal,
@@ -16,6 +17,23 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.removeItem('mangekyo.memory-overview.anthology.dismissed');
+});
+
+it('MAN-243 脉络时间线使用统一阶段短名并省略未知阶段芯片', () => {
+  const stages = ['reading', 'comprehension', 'modeling', 'strategy', 'execution', 'expression', 'unknown_slug'];
+  const markup = renderToStaticMarkup(createElement(ThreadCardsSection, {
+    threads: [{
+      conceptId: 'c1', title: '链式求导', status: 'fragile', statusText: '待复盘',
+      attempts: stages.map((errorStage, i) => ({ ordinal: i + 1, verdict: 'incorrect' as const, occurredAt: null, errorStage })),
+      misconceptions: [], neighbors: [], evidenceHrefs: [],
+    }],
+    hypothesisActions: new Map(), onToggleHold: async () => {}, onCorrect: async () => {}, onForget: async () => {},
+  }));
+  const section = new DOMParser().parseFromString(markup, 'text/html').body;
+  expect([...section.querySelectorAll('.mn-attempt')].map(row => row.querySelector('.mn-tag')?.textContent)).toEqual([
+    '审题漏条件', '审题漏条件', '概念与建模', '思路与策略', '计算与执行', '表达规范', undefined,
+  ]);
+  expect(section.textContent).not.toContain('unknown_slug');
 });
 
 const SAMPLE_OVERVIEW_RAW = {
@@ -197,6 +215,7 @@ describe('memory-overview glass-box calibration, 4-key rebuttal, and quiet mirro
     expect(html).toContain('考前预计回落至 58%');
     expect(html).toContain('FIRe 隐式保鲜 +75%（省 1 次基础复习）');
     expect(html).toContain('支撑证据原题（1）');
+    expect(html).toContain('计算与执行 · 2 次');
     expect(html).toContain('我其实会了');
     expect(html).toContain('这题我是蒙的，请下调');
     expect(html).toContain('只是粗心手滑');

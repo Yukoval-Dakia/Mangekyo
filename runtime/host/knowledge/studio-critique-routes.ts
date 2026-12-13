@@ -8,6 +8,7 @@ import {
   recordCompletedEffect, revalidateManifest,
   type Db, type DbTransaction, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
+import { critiqueRevisionPairs, isProcessTracePurposeAllowed } from '@mangekyo/module-activity/views/process-trace-asset';
 import { ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-values';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
@@ -20,15 +21,16 @@ import {
   STUCK_POINT_OPTIONS, type SelfCheckFlawInput,
 } from '@mangekyo/module-learner/views/autonomy-fading';
 import {
-  assertCuriosityWildernessPure, CURIOSITY_PURPOSE, formatRealityLens, manageOpenQuestionCommand, selectCuriosityEcho, type CuriosityNote,
+  assertCuriosityFields, assertCuriosityWildernessPure, CURIOSITY_PURPOSE, formatRealityLens, isCuriosityIsolated,
+  manageOpenQuestionCommand,
 } from '@mangekyo/module-learner/views/curiosity-isolation';
-import openQuestion from '@mangekyo/module-learner/facts/open-question';
+import { cooldownLabel, curiosityOwner, readCuriosity, readOpenQuestions, readQuietHours } from './curiosity.ts';
 import { playbookType } from '@mangekyo/module-learner/views/playbook';
 import { forecastType, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { RequestError, resolveAuthorizedProvider } from '../core/endpoint-kit.ts';
-import { stableId, studioHost, studioLearner, studioModule } from '../core/identity.ts';
+import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
 
 export interface StudioCritiqueRouteDeps {
   readonly db: Db;
@@ -37,7 +39,6 @@ export interface StudioCritiqueRouteDeps {
 }
 
 const STUDIO_OWNER = stableId('studio-critique-v1', studioLearner);
-const CURIOSITY_OWNER = stableId('curiosity-wilderness-v1', studioLearner);
 
 const appendEffect = (tx: DbTransaction, ownerId: string, stepKey: string, label: string, payload: unknown) =>
   tx.withLearnerWrite(tick =>
@@ -56,14 +57,21 @@ const toStringList = (value: unknown): string[] =>
 
 const enrichProject = (project: StudioProject) => ({
   ...project,
+  revisionPairs: critiqueRevisionPairs(project, project.drafts.length),
   summaryMarkdown: buildStudioSummaryMarkdown(project),
   latestDiff: project.drafts.length >= 2 ? computeDraftRevisionDiff(project.drafts.at(-2)!, project.drafts.at(-1)!) : null,
   allowedNextLayers: allowedNextCritiqueLayers(project),
 });
 
-async function readProjects(tx: ReadTransaction) {
+export async function readProjects(tx: ReadTransaction) {
   const history = await readEffects<unknown>(tx, STUDIO_OWNER, 'studio-project');
-  return new Map(history.map(parseStudioProject).map(project => [project.id, project] as const));
+  const projects = new Map<string, StudioProject>();
+  for (const raw of history) {
+    const project = parseStudioProject(raw);
+    if (isProcessTracePurposeAllowed((raw as StudioProject).purpose)) projects.set(project.id, project);
+    else projects.delete(project.id);
+  }
+  return projects;
 }
 
 const CRITIQUE_FALLBACK: Record<CritiqueLayer, { obs: string; q: string }> = {
@@ -257,21 +265,9 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
 
   const readFactVals = (types: readonly string[], limit: number) =>
     listLiveFactRows(tx, { types, purpose: 'storage', order: 'id', limit });
-  const [careRows, goalRows, tacticRows, attemptRows] = await Promise.all([
-    readFactVals(['companion.carePause'], 5), readFactVals(['plan.goal', 'activity.studyGoal'], 10),
-    readFactVals([playbookType, ownWordsClaimType], 20), readFactVals([workbookAttemptType], 12),
+  const [{ carePaused, hoursToNearestExam: hoursToExam }, tacticRows, attemptRows] = await Promise.all([
+    readQuietHours(tx, nowMs), readFactVals([playbookType, ownWordsClaimType], 20), readFactVals([workbookAttemptType], 12),
   ]);
-  const carePaused = careRows.some(r => {
-    const d = r.data as { active?: unknown; resumedAt?: unknown } | null;
-    return d?.active !== false && !d?.resumedAt;
-  });
-  const examHours = goalRows
-    .map(r => r.data as { deadline?: unknown; targetDate?: unknown; examDate?: unknown } | null)
-    .map(d => [d?.examDate, d?.deadline, d?.targetDate].find((v): v is string => typeof v === 'string' && Boolean(v.trim())))
-    .map(raw => (raw ? Date.parse(raw) : Number.NaN))
-    .filter(ts => Number.isFinite(ts) && ts > nowMs)
-    .map(ts => (ts - nowMs) / 3_600_000);
-  const hoursToExam = examHours.length ? Math.min(...examHours) : null;
   const tactics = tacticRows.flatMap(r => {
     const d = r.data as { strategy_steps?: unknown; text?: unknown } | null;
     const step = Array.isArray(d?.strategy_steps) && typeof d.strategy_steps[0] === 'string' ? d.strategy_steps[0].trim() : '';
@@ -349,46 +345,58 @@ export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): Ro
       }));
     }, 201);
 
+    const manageQuestion = async (input: Record<string, unknown>, now = new Date().toISOString()) => {
+      const { action, question, domain, notes, tags, expectedRev } = input;
+      try { assertCuriosityFields(input); }
+      catch { throw new RequestError(400, '随手灵感只收下问题和摘录。'); }
+      if (input.purpose !== undefined && !isCuriosityIsolated({ value: input })) {
+        throw new RequestError(400, '随手灵感只用于好奇心抽屉。');
+      }
+      const rawId = typeof input.id === 'string' ? input.id.trim() : '';
+      if ((!rawId && action !== 'add') || (rawId && !ulidExact.test(rawId))) throw new RequestError(400, '问题标识无效。');
+      const id = factId(rawId || stableId('open-q', now, String(question ?? '')));
+      return host.boundHandler([await studioModule('learner')], createStudioCommandHooks())({
+        type: manageOpenQuestionCommand, purpose: CURIOSITY_PURPOSE,
+        id: commandId(stableId('cmd-open-q', id, String(action), now)),
+        input: Object.fromEntries(Object.entries({ action, id, now, question, domain, notes, tags, expectedRev })
+          .filter(([, value]) => value !== undefined)) as Json,
+      });
+    };
     kit.get('/api/curiosity/wilderness', (_p, { searchParams: sp }) =>
       host.snapshot(async tx => {
-        const notes = await readEffects<CuriosityNote>(tx, CURIOSITY_OWNER, 'curiosity-note');
-        const keywords = splitList(sp.get('keywords'), ',');
-        const echo = keywords.length
-          ? selectCuriosityEcho(notes, { keywords, nowIso: new Date().toISOString(), hoursToNearestExam: optNum(sp, 'hoursToExam') })
-          : null;
+        const keywords = splitList(sp.get('keywords') || sp.get('concept'), /[,，]/);
+        if (!keywords.length) {
+          const recent = [...(await readProjects(tx)).values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+          if (recent) keywords.push(recent.title, recent.brief.goal);
+        }
+        const { active, legacy, echo } = await readCuriosity(tx, keywords, optNum(sp, 'hoursToExam'));
+        const notes = active.map(q => ({
+          id: q.id, rev: q.rev, topic: q.question, excerpt: q.notes ?? '', tags: q.tags ?? [],
+          purpose: q.purpose, curiosityWilderness: true, createdAt: q.createdAt,
+        }));
         return {
-          purpose: CURIOSITY_PURPOSE, isolatedFromCognition: true, notes, echo,
+          purpose: CURIOSITY_PURPOSE, isolatedFromCognition: true, notes: [...notes, ...legacy], echo,
           realityLens: formatRealityLens({ concept: sp.get('concept') ?? '', everydayContact: sp.get('contact') }),
         };
       }),
     );
-    kit.post('/api/curiosity/wilderness', input =>
-      host.lockedTx(async tx => {
-        const nowIso = new Date().toISOString();
-        const note = assertCuriosityWildernessPure({
-          ...input, id: typeof input.id === 'string' && input.id ? input.id : stableId('curiosity', nowIso), createdAt: nowIso,
-        });
-        await appendEffect(tx, CURIOSITY_OWNER, `note:${note.id}`, 'curiosity-note', note);
-        return { note };
-      }), 201,
-    );
-
-    kit.get('/api/me/open-questions', () =>
-      host.snapshot(async tx => {
-        const rows = await listLiveFactRows(tx, { types: [openQuestion.type], purpose: CURIOSITY_PURPOSE, order: 'id', limit: 20 });
-        return { purpose: CURIOSITY_PURPOSE, questions: rows.map(row => ({ id: row.id, ...openQuestion.schema.parse(row.data) })) };
-      }),
-    );
-    kit.post('/api/me/open-questions', async input => {
-      const now = new Date().toISOString();
-      const id = factId(
-        typeof input.id === 'string' && input.id.trim() ? input.id.trim() : stableId('open-q', now, String(input.question ?? '')),
-      );
-      return host.boundHandler([await studioModule('learner')], createStudioCommandHooks())({
-        type: manageOpenQuestionCommand, purpose: CURIOSITY_PURPOSE,
-        id: commandId(stableId('cmd-open-q', id, now)), input: { ...input, id, now },
-      });
+    kit.post('/api/curiosity/wilderness', async input => {
+      const createdAt = new Date().toISOString();
+      const raw = typeof input.id === 'string' && input.id ? input.id : stableId('curiosity', createdAt, String(input.topic));
+      const id = ulidExact.test(raw) ? raw : stableId('curiosity', raw);
+      const note = await wrapProjectOp(async () => assertCuriosityWildernessPure({ ...input, id, createdAt }));
+      await manageQuestion({ action: 'add', id, question: note.topic, notes: note.excerpt, tags: note.tags }, createdAt);
+      return { note };
     }, 201);
+    kit.post('/api/curiosity/echo/dismiss', () => host.lockedTx(async tx => {
+      const at = new Date().toISOString();
+      await appendEffect(tx, curiosityOwner(tx.learner), at, cooldownLabel, { at });
+      return { at };
+    }));
+    kit.get('/api/me/open-questions', () => host.snapshot(async tx => ({
+      purpose: CURIOSITY_PURPOSE, questions: await readOpenQuestions(tx),
+    })));
+    kit.post('/api/me/open-questions', input => manageQuestion(input), 201);
 
     kit.get('/api/learner/autonomy-readiness', (_p, { searchParams: sp }) =>
       host.snapshot(async tx => {

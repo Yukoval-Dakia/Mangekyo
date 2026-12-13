@@ -1,14 +1,17 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, remember, remembered, requestId, type Settings } from './api';
-import { ErasureProgress, readErasure } from './erasure';
+import { EraseOriginal, ErasureProgress, readErasure } from './erasure';
 import { Icon } from './icons';
+import type { IntakeMetadata } from './intake';
 import { DialogHost, useLiveResource } from './ui';
 
 const MaterialOriginal = lazy(() => import('./intake').then(m => ({ default: m.MaterialOriginal })));
 const VocabCuePanel = lazy(() => import('./materials-v2/VocabCuePanel').then(m => ({ default: m.VocabCuePanel })));
 const MathText = lazy(() => import('./math-text'));
 
-export type Material = { id: string; title: string; text: string; savedAt?: string; learningUse?: boolean };
+export type Material = {
+  id: string; title: string; text: string; savedAt?: string; learningUse?: boolean; kind?: 'voice'; blockId?: string;
+};
 export type Workspace = { materials: Material[]; goal: string | null };
 export type ChatLink = { id: string; title: string; caseId: string };
 export type Resource<T> = { data: T | undefined; error: boolean; reload: () => void };
@@ -73,8 +76,33 @@ export function ListLink({
   );
 }
 
-export const materialPath = (id: string) => '/materials/saved/' + encodeURIComponent(id);
+export const materialPath = (id: string, blockId?: string) =>
+  '/materials/saved/' + encodeURIComponent(id) + (blockId ? '#' + encodeURIComponent(blockId) : '');
 export const chatPath = (id: string) => '/companion?session=' + encodeURIComponent(id);
+
+function SavedVoiceOriginal({ id, onErase }: { id: string; onErase: () => void }) {
+  const reading = useResource<IntakeMetadata>(`/materials/${encodeURIComponent(id)}`);
+  const metadata = reading.data;
+  const hash = typeof location === 'undefined' ? '' : location.hash.slice(1);
+  useEffect(() => {
+    const block = metadata?.blocks?.find(({ id }) => encodeURIComponent(id) === hash);
+    if (block) document.getElementById(block.id)?.scrollIntoView?.({ block: 'center' });
+  }, [metadata, hash]);
+  return (
+    <section aria-label="口述原文">
+      <ReadState resource={reading} />
+      {metadata?.blocks?.map(block => (
+        <div key={block.id} id={block.id} className="reading-plain-text formatted-reply">
+          <Suspense fallback={<p>{block.text}</p>}><MathText text={block.text} /></Suspense>
+        </div>
+      ))}
+      {metadata?.hasAudio && (
+        <a className="tonal-button" href={`/api/materials/${encodeURIComponent(id)}/original`} download>下载录音</a>
+      )}
+      {metadata && <EraseOriginal id={id} revision={metadata.revision} onConfirmed={onErase} />}
+    </section>
+  );
+}
 
 export function SavedMaterial({
   library,
@@ -127,6 +155,12 @@ export function SavedMaterial({
     );
 
   const questionCardCount = questionCardReading?.id === id ? questionCardReading.count : 0;
+  const sourceLabel = m?.kind === 'voice' ? '口述原件' : '个人材料';
+  const purposeLabel = m?.learningUse ? '学习使用' : '仅保存';
+  const beginErasure = () => {
+    setStart(true);
+    setErasure(readErasure(id));
+  };
   function jumpToQuestionCards(event: React.MouseEvent<HTMLAnchorElement>) {
     const target = document.getElementById('intake-question-cards');
     if (!target) return;
@@ -145,7 +179,7 @@ export function SavedMaterial({
       <ReadState resource={library} />
       {m ? (
         <article className="reading-paper">
-          <PageTitle title={m.title} meta={m.learningUse ? '个人材料 · 学习使用' : '个人材料 · 仅保存'}>
+          <PageTitle title={m.title} meta={`${sourceLabel} · ${purposeLabel}`}>
             {questionCardCount > 0 && (
               <a className="intake-cards-jump" href="#intake-question-cards" onClick={jumpToQuestionCards}>
                 直达 {questionCardCount} 道逐题核对卡 ↓
@@ -161,17 +195,19 @@ export function SavedMaterial({
               <div className="study-actions"><a className="tonal-button" href={`/companion?mode=prepare&material=${m.id}`}>这口消化了 → 顺手补进活教材（黄灯确认）</a><a href="/materials">先放回书架</a></div>
             </section>
           )}
-          <div className="study-actions material-actions">
+          {(m.kind !== 'voice' || m.learningUse) && <div className="study-actions material-actions">
             <a className="primary-button" href={`/companion?mode=prepare&material=${m.id}`}>
               让同伴备课
             </a>
             <a className="tonal-button" href={`/companion?material=${m.id}`}>
               带原文提问
             </a>
-            <a href={`/notes?material=${m.id}`}>写笔记</a>
-            <a href={`/papers/new?material=${m.id}`}>自己编卷</a>
-          </div>
-          <Suspense
+            {m.kind !== 'voice' && <>
+              <a href={`/notes?material=${m.id}`}>写笔记</a>
+              <a href={`/papers/new?material=${m.id}`}>自己编卷</a>
+            </>}
+          </div>}
+          {m.kind === 'voice' ? <SavedVoiceOriginal id={id} onErase={beginErasure} /> : <Suspense
             fallback={
               <p role="status" className="muted">
                 正在读取…
@@ -185,15 +221,12 @@ export function SavedMaterial({
               settings={settings}
               onNavigate={onNavigate}
               questionCardsFirst
-              erase={() => {
-                setStart(true);
-                setErasure(readErasure(id));
-              }}
+              erase={beginErasure}
               onPlainTextChange={setPlainTextMaterial}
               onQuestionCardCountChange={(materialId, count) => setQuestionCardReading({ id: materialId, count })}
             />
-          </Suspense>
-          {plainTextMaterial && (
+          </Suspense>}
+          {m.kind !== 'voice' && plainTextMaterial && (
             <Suspense
               fallback={
                 <section className="reading-plain-text formatted-reply" aria-label="材料正文">

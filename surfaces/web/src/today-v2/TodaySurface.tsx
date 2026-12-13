@@ -112,7 +112,7 @@ function QuietStatusCard({
 }
 
 export function TodaySurface({
-  mode = 'any', duration, reentry, onNavigate, onFocusDraft, onOpenOnboarding, onCiteToCompanion, emptyLibrary,
+  mode = 'any', duration, reentry, onNavigate, onFocusDraft, hasModel, onOpenSettings, onLibrarySaved, onCiteToCompanion, emptyLibrary,
 }: TodaySurfaceProps) {
   const [blind, setBlind] = useState<{
     Workbook: typeof import('../workbook-v2').WorkbookSurface;
@@ -729,7 +729,12 @@ export function TodaySurface({
                 emptyLibrary={emptyLibrary} hasGoal={Boolean(plan.goal)} roamActive={roamActive}
                 expiredWindowLabel={formatExpiredWindowLabel(plan)} authoringToday={authoring.busy}
                 authoringTodayError={authoring.error} onAuthorTodayPaper={authorTodayPaper}
-                onOpenOnboarding={onOpenOnboarding} onNavigate={onNavigate} navigateTo={navigateTo}
+                hasModel={hasModel} onOpenSettings={onOpenSettings}
+                onLibrarySaved={() => {
+                  onLibrarySaved?.();
+                  reload();
+                }}
+                onNavigate={onNavigate} navigateTo={navigateTo}
               />
             )}
           </>

@@ -1,3 +1,4 @@
+import { readCuriosity } from '../knowledge/curiosity.ts';
 import { rememberRevisionBurst } from '../core/dialogue-pacing.ts';
 import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
 import * as k from '@mangekyo/kernel/host-api';
@@ -260,9 +261,13 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       bindCommandRead: (tx, _req, base) => bindClassroomRead(base, () => readAuthorized(tx)),
     })({ purpose: hc.purpose, id: k.commandId(k.stableId('classroom-command', requestId)), type: cls.classroomCommand, input: body }));
 
-  const view = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck) => {
+  const view = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck, printing = false) => {
     const { fact, state, generation, adjustmentFailed, carePause } = await readClassroom(tx, id, check);
+    const curiosityEcho = printing || carePause || state.status === 'active' ? null : (await readCuriosity(tx, [
+      state.topic, ...state.steps.map(s => s.title), ...state.handout?.blocks.map(b => b.title) ?? [],
+    ])).echo;
     return {
+      ...(printing ? {} : { curiosityEcho }),
       id: fact.ref.id, rev: fact.ref.rev, ...(state.version === 2 ? { version: 2 as const } : {}),
       topic: state.topic, minutes: state.minutes, sessionId: state.sessionId, status: state.status,
       steps: state.steps, activeStepId: clsView.activeClassroomStep(state)?.id ?? null,
@@ -291,7 +296,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
     return readView(id);
   };
   const printInSnapshot = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck) => {
-    const classroom = await view(tx, id, check);
+    const classroom = await view(tx, id, check, true);
     const timeline = await readSessionHistory(tx, classroom.sessionId, check);
     const last = timeline.at(-1);
     if (!last) throw new hc.RequestError(404, '这次学习会话不存在。');

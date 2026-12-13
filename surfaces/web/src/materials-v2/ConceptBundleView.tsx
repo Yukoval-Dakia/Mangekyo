@@ -1,3 +1,4 @@
+import { ConceptTraces } from '../ui/ProcessTraceAnchorPill';
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   api, cancelDurableJob, describeAuthoringError, generatePersonalTextbook, issueGraphQuickPaper, requestId,
@@ -263,13 +264,16 @@ export function ConceptBundleView({
   }
   if (!bundles.length) {
     return (
-      <EmptyState title="概念包正在等待第一份材料" description={
-        materials.length
-          ? `已保存 ${materials.length} 份原件；完成一次练习或整理图谱后，这里会按概念自动聚合成扁平卡片。`
-          : '交入讲义、试卷或笔记后，每个概念的活教材、母题与错题会收束到一张卡片里。'
-      } action={onCaptureMaterial ? (
-        <Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={onCaptureMaterial}>交入材料</Button>
-      ) : undefined} />
+      <>
+        <ConceptTraces />
+        <EmptyState title="概念包正在等待第一份材料" description={
+          materials.length
+            ? `已保存 ${materials.length} 份原件；完成一次练习或整理图谱后，这里会按概念自动聚合成扁平卡片。`
+            : '交入讲义、试卷或笔记后，每个概念的活教材、母题与错题会收束到一张卡片里。'
+        } action={onCaptureMaterial ? (
+          <Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={onCaptureMaterial}>交入材料</Button>
+        ) : undefined} />
+      </>
     );
   }
 
@@ -281,6 +285,7 @@ export function ConceptBundleView({
 
   return (
     <section className="cb-root" aria-label="概念打包视图">
+      <ConceptTraces />
       <div className="mv2-bank-toolbar">
         <div className="cb-filter-row" role="group" aria-label="概念筛选">
           {FILTER_CHIPS.map(chip => (
@@ -360,6 +365,7 @@ export function ConceptBundleView({
                 <h2>{selected.title}</h2>
                 <Chip tone={MASTERY_UI[selected.masteryState].tone}>{selected.masteryLabel}</Chip>
               </div>
+              <ConceptTraces key={selected.id} id={selected.id} />
               <div className="cb-preview-section">
                 <h4>关联活教材（{selected.textbookCount}）</h4>
                 {selected.textbooks.length ? (

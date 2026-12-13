@@ -13,6 +13,7 @@ import {
 } from './views/memorize-read.ts';
 import { vocabEncounter } from './facts/vocabulary/encounter.ts';
 import { studyMark } from './facts/vocabulary/study-mark.ts';
+import { ERROR_STAGE_META, ERROR_STAGE_ORDER } from './views/mastery.ts';
 import { studyMarkType } from './views/study-mark-values.ts';
 import {
   classifyMemorizeCardKind, classifyMemorizeDeck, isQaMemorizeCard, isVocabScheduleDue, vocabEncounterType,
@@ -158,7 +159,23 @@ describe('projectMemorizeEvidenceForCognition & mistake microcard merge', () => 
     expect(merged[0]).toMatchObject({
       head: '动量守恒', kind: 'formula', conceptId: 'kc-m', dripId: 'drip:att1:kc-m',
       backtrace: ['att1', 'att3', 'att4'],
-      sourceContext: { label: '来自近期错题 · 建模错位', href: '/papers/PAPER1' },
+      sourceContext: { label: '来自近期错题 · 概念与建模', href: '/papers/PAPER1' },
+    });
+  });
+
+  it('MAN-243 近期错题微卡复用权威短名，未知阶段仅保留错题来源', () => {
+    const card = (errorStage: string) => mergeMistakeMicrocardRows([], {
+      drips: [{ dripId: 'd1', attemptId: 'a1', questionId: 'q1', conceptId: 'c1', conceptTitle: '动量守恒', errorStage }],
+    })[0];
+    for (const stage of ERROR_STAGE_ORDER) {
+      const { shortLabel } = ERROR_STAGE_META[stage];
+      expect(card(stage)?.gloss).toContain(`（${shortLabel}）`);
+      expect(card(stage)?.sourceContext?.label).toBe(`来自近期错题 · ${shortLabel}`);
+    }
+    expect(card('comprehension')).toEqual(card('reading'));
+    expect(card('unknown_slug')).toMatchObject({
+      gloss: '近期错题易错点：先核对适用条件再作答。',
+      sourceContext: { label: '来自近期错题' },
     });
   });
 

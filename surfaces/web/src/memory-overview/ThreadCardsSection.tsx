@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { issueGraphQuickPaper } from '../api';
 import { Icon } from '../icons';
+import { errorStageLabel } from '../learning-labels.ts';
 import { handleInternalLinkClick, navigateHref } from '../shared/safe-navigation';
 import { Button, Chip, ConnectedGroup, runOptimisticUndoAction, SurfaceCard, type ChipTone } from '../ui';
 import { MemoryActionBar, useMemoryTask, type KeypointHandlers } from './KeypointsPreviewCard';
@@ -26,7 +27,6 @@ const RELATION_LABEL: Record<string, string> = {
   prereq_of: '先修', targets_concept: '对应', part_of: '属于', contrasts_with: '易混', related_to: '关联',
 };
 const VERDICT_MARK: Record<string, string> = { correct: '✓', incorrect: '×', partial: '◐', unknown: '？' };
-const STAGE_LABEL: Record<string, string> = { reading: '审题', modeling: '建模', strategy: '方法选择', execution: '计算与执行', expression: '表达' };
 const REBUTTAL_ITEMS: readonly { kind: RebuttalKind; label: string; variant: 'tonal' | 'text' }[] = [
   { kind: 'already_mastered', label: '我其实会了', variant: 'tonal' },
   { kind: 'guessed_downgrade', label: '这题我是蒙的，请下调', variant: 'tonal' },
@@ -164,13 +164,14 @@ function ThreadCard({
         <ol className="mn-timeline">
           {thread.attempts.map(a => {
             const href = a.href ? memoryReturnHref(a.href) : undefined;
+            const stage = errorStageLabel(a.errorStage);
             return (
               <li key={a.ordinal} className={`mn-attempt is-${a.verdict}`}>
                 <span>第{a.ordinal}次</span>
                 <span aria-hidden="true">{VERDICT_MARK[a.verdict]}</span>
                 {href && <a href={href} onClick={linkClick(href)}>看原题</a>}
                 {a.occurredAt && <time dateTime={a.occurredAt}>{a.occurredAt.slice(0, 10)}</time>}
-                {a.errorStage && STAGE_LABEL[a.errorStage] && <span className="mn-tag">{STAGE_LABEL[a.errorStage]}</span>}
+                {stage && <span className="mn-tag">{stage}</span>}
               </li>
             );
           })}

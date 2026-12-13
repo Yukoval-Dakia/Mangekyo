@@ -85,7 +85,73 @@ afterEach(async () => {
   await view?.unmount();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   clearPendingCompanionBacktrace();
+});
+
+it('disables the voice capsule during care pause and confirms an edited draft in the shared receipt', async () => {
+  const stop = vi.fn();
+  const getUserMedia = vi.fn(async () => ({ getTracks: () => [{ stop }] }));
+  const processor = {
+    connect: vi.fn(), disconnect: vi.fn(),
+    onaudioprocess: null as ((event: { inputBuffer: { getChannelData(): Float32Array } }) => void) | null,
+  };
+  class TestAudioContext {
+    sampleRate = 16_000;
+    state = 'running';
+    destination = {};
+    resume = async () => {};
+    close = async () => {};
+    createScriptProcessor = () => processor;
+    createMediaStreamSource = () => ({ connect: vi.fn() });
+  }
+  vi.stubGlobal('AudioContext', TestAudioContext);
+  vi.stubGlobal('FileReader', undefined);
+  vi.stubGlobal('navigator', { onLine: true, mediaDevices: { getUserMedia } });
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  replies.set('/api/care/support', { pause: { active: true } });
+  const audioRef = '7f30d926-6e45-4432-9fd8-12bb58c18bdb';
+  replies.set('/api/intake/voice', { audioRef, transcript: '我还没有想通。' });
+  replies.set('/api/intake/voice/confirm', {
+    ...learning('question', true), kind: 'voice', blocks: [{ id: 'transcript', text: '我想确认导数的符号。' }],
+  });
+  replies.set(path, { ...learning('question'), kind: 'voice' });
+  view = await mountComponent(createElement(UnifiedCaptureSheet, { embedded: true, defaultPurpose: 'learning' }));
+  const button = (label: string) => Array.from(view.container.querySelectorAll('button'))
+    .find(el => el.textContent?.includes(label))!;
+  const capsule = button('说一段');
+  expect(capsule.disabled).toBe(true);
+  expect(view.container.textContent).toContain('照护暂停期间可继续打字');
+  expect(getUserMedia).not.toHaveBeenCalled();
+  replies.set('/api/care/support', { pause: { active: false } });
+  await act(async () => { window.dispatchEvent(new Event('mangekyo:care-pause-changed')); });
+  expect(capsule.disabled).toBe(false);
+  Object.defineProperty(capsule, 'setPointerCapture', { value: vi.fn() });
+  const pointer = (kind: 'pointerdown' | 'pointerup') => act(async () => {
+    capsule.dispatchEvent(new PointerEvent(kind, { bubbles: true, button: 0, pointerId: 1, isPrimary: true }));
+  });
+  await pointer('pointerdown');
+  expect(getUserMedia).toHaveBeenCalledTimes(1);
+  processor.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(1600) } });
+  expect(calls.some(({ url }) => url.startsWith('/api/intake/voice'))).toBe(false);
+  await pointer('pointerup');
+  await flushMicrotasks();
+  expect(stop).toHaveBeenCalled();
+  const draft = view.container.querySelector<HTMLTextAreaElement>('.m3-capture-voice-draft textarea')!;
+  expect(draft.value).toBe('我还没有想通。');
+  expect(calls.some(({ url }) => url === '/api/intake/voice/confirm')).toBe(false);
+  await setInputValue(draft, '我想确认导数的符号。');
+  await clickElement(button('就这样收下'));
+  await flushMicrotasks();
+  expect(calls.find(({ url }) => url === '/api/intake/voice/confirm')?.body).toEqual({
+    audioRef, transcript: '我想确认导数的符号。',
+    transcriptConfirmed: true, purposePreset: 'learning', deletionWatermark: '0',
+  });
+  expect(document.querySelector('dialog[open]')).toBeNull();
+  expect(view.container.textContent).not.toContain('是否保存录音');
+  expect(view.container.querySelector('.m3-capture-voice-draft')).toBeNull();
+  expect(panel().textContent).toContain('已收好，可以开始学习');
+  expect(panel().textContent).toContain('已匹配到概念包「导数」');
 });
 
 it('默认仅保存，无学习动作，明确授权后在原处显示题目与概念，可入包、改挂、带原题去同伴', async () => {

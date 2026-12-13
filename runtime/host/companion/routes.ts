@@ -43,6 +43,8 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     postOne('/api/memory/claims/:ulid/undo', (id, input) => memoryManagement.undo(id, input));
 
     const memoryNetwork = openMemoryNetwork(db);
+    get('/api/memory/process-traces', () => memoryNetwork.conceptTraces());
+    getOne('/api/memory/process-traces/:ulid', id => memoryNetwork.conceptTraces(id));
     post('/api/memory/preferences', input => memoryNetwork.mutatePreference('declare', input));
     postOne('/api/memory/preferences/:ulid', (id, input) =>
       memoryNetwork.mutatePreference(input.action === 'retract' ? 'retract' : input.action === 'purposes' ? 'purposes' : 'revise', { ...input, id }),

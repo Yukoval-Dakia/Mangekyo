@@ -6,7 +6,7 @@ import { readHttpBody } from './http-kit.ts';
 import { RequestError, submittedWatermark, ulidPattern } from './identity.ts';
 
 type IntakeRoute =
-  | { readonly kind: 'lifecycle' | 'options' | 'intake' }
+  | { readonly kind: 'lifecycle' | 'options' | 'intake' | 'voice' | 'voice-confirm' }
   | { readonly kind: 'erasure' | (typeof materialActions)[keyof typeof materialActions]['kind']; readonly id: string }
   | { readonly kind: 'original-page'; readonly id: string; readonly page: number }
   | { readonly kind: 'method-not-allowed'; readonly error: string };
@@ -28,6 +28,10 @@ export function parseIntakeRoute(pathname: string, method: string | undefined): 
   if (pathname === '/api/intake/options' && method === 'GET') return { kind: 'options' };
   if (pathname === '/api/intake') {
     return method === 'POST' ? { kind: 'intake' } : { kind: 'method-not-allowed', error: '这个入口只接受交入请求。' };
+  }
+  if (pathname === '/api/intake/voice' || pathname === '/api/intake/voice/confirm') {
+    if (method !== 'POST') return { kind: 'method-not-allowed', error: '这个入口只接受口述提交。' };
+    return { kind: pathname.endsWith('/confirm') ? 'voice-confirm' : 'voice' };
   }
   const pageMatch = materialPageOriginalPattern.exec(pathname);
   if (pageMatch?.[1] && pageMatch[2]) {
@@ -185,7 +189,10 @@ export function readIntakeValue<T>(read: () => T): T {
 export function formatIntakeErrorResponse(error: unknown, fallback: string, options?: IntakeErrorOptions) {
   if (options?.syntaxMessage && error instanceof SyntaxError) return { status: 400, body: { error: options.syntaxMessage } };
   if (error instanceof IntakeInputError) return { status: inputStatus[error.reason], body: { error: error.message } };
-  if (error instanceof RequestError) return { status: error.status, body: { error: error.message } };
+  if (error instanceof RequestError) {
+    const code = options?.includeCode && error.responseCode;
+    return { status: error.status, body: { error: error.message, ...(code ? { code } : {}) } };
+  }
   if (error instanceof LifecycleError) {
     const code = options?.includeCode && error.code;
     return { status: error.status, body: { error: error.message, ...(code ? { code } : {}) } };

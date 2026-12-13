@@ -7,13 +7,14 @@ import { subscribeQueueChanged } from '../offline/client-store.ts';
 import type { OutboxReplayEvent } from '../offline-queue.ts';
 import { openDeskLens, setDeskLensSpoilerShield } from '../shell/desk-lens-events.ts';
 import { Banner, Button, Disclosure, EmptyState, LoadingIndicator } from '../ui';
+import { subscribeProcessTraces } from '../ui/ProcessTraceAnchorPill';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { isImeComposing } from '../ui/ime';
 import { QuestionPresentation, useWorkbookPresentation } from '../workbook-presentation.tsx';
 import type { Resource } from '../workspace.tsx';
 import {
-  ApiError, assessRubric, loadFaultPatterns, loadPaper, loadPreSubmitPitfalls, loadReviewActions, markCorrected, recheckCritique,
-  type FaultPatternWire,
+  ApiError, assessRubric, loadFaultPatterns, loadPaper, loadPreSubmitCue, loadPreSubmitPitfalls, loadReviewActions,
+  markCorrected, recheckCritique, type FaultPatternWire,
 } from './api.ts';
 import { WorkbookBacktraceReview } from './DualBacktraceDrawer.tsx';
 import type { BlindStrategyProps } from './BlindStrategyCard';
@@ -106,6 +107,10 @@ function WorkbookSession({
   const [actionError, setActionError] = useState('');
   const [backtraceOpen, setBacktraceOpen] = useState(false);
   const [faultPattern, setFaultPattern] = useState<FaultPatternWire | null>(null);
+
+  const [cueMount, setCueMount] = useState<HTMLDivElement | null>(null);
+  const [cue, setCue] = useState<{ key: string; text: string }>();
+  const [graduation, setGraduation] = useState<WorkbookV2Detail['inhibitionGraduation']>();
 
   const savedRaw = useRef<string | null>(null);
   const pendingDraftRef = useRef<SittingDraft | null>(null);
@@ -335,6 +340,8 @@ function WorkbookSession({
     ).map(q => q.id)),
     [questions, items, attachments.summariesByQuestion],
   );
+  const silent = paper?.sealedPractice || paper?.examMode;
+  const visiblePitfalls = answered.size ? cachedPitfalls : cachedPitfalls?.filter(p => p.showBeforeAnswer);
   const toggleFlag = (itemId: string) => mutateSitting(draft => ({
     ...draft, currentId: itemId,
     flaggedIds: draft.flaggedIds.includes(itemId) ? draft.flaggedIds.filter(id => id !== itemId) : [...draft.flaggedIds, itemId],
@@ -375,9 +382,24 @@ function WorkbookSession({
     return () => { flushActiveTiming(false); offs.forEach(off => off()); };
   }, [checkingDraft, submittedAttempt, sitting?.frozen, current?.id, flushActiveTiming]);
   useEffect(() => {
-    if (!paper || paper.sealedPractice || submittedAttempt || checkingDraft) { setCachedPitfalls(null); return; }
-    return runAbortable(s => loadPreSubmitPitfalls(paperId, s), setCachedPitfalls, () => setCachedPitfalls(null));
-  }, [paperId, paper?.id, paper?.sealedPractice, submittedAttempt, checkingDraft]);
+    if (!paper || silent || submittedAttempt || checkingDraft) {
+      setCachedPitfalls(null);
+      return;
+    }
+    let cancel = runAbortable(s => loadPreSubmitPitfalls(paperId, s), setCachedPitfalls, () => setCachedPitfalls(null));
+    const refresh = () => {
+      cancel();
+      pendingCheck.current?.abort();
+      setPreSubmit(CLOSED_PRESUBMIT);
+      setCachedPitfalls(null);
+      cancel = runAbortable(s => loadPreSubmitPitfalls(paperId, s), setCachedPitfalls);
+    };
+    const unsubscribe = subscribeProcessTraces(refresh);
+    return () => {
+      cancel();
+      unsubscribe();
+    };
+  }, [paperId, paper?.id, paper?.revision, silent, submittedAttempt, checkingDraft]);
 
   const go = useCallback((next: number, focus = false) => {
     const target = questions[next];
@@ -436,6 +458,7 @@ function WorkbookSession({
       if (outcome.kind === 'ok') {
         justSubmitted.current = true;
         resetLocalSitting(null);
+        setGraduation(outcome.paper.inhibitionGraduation);
         setSubmittedAttempt(outcome.attempt);
         setPaper(outcome.paper);
         setIndex(0);
@@ -499,6 +522,10 @@ function WorkbookSession({
     };
     setSubmitError('');
     setActionError('');
+    if (silent) {
+      openWith([]);
+      return;
+    }
     if (cachedPitfalls !== null) { openWith(cachedPitfalls); return; }
     const controller = new AbortController();
     pendingCheck.current = controller;
@@ -509,11 +536,15 @@ function WorkbookSession({
       openWith(pitfalls, unavailable);
     };
     void loadPreSubmitPitfalls(paperId, controller.signal).then(
-      pitfalls => { setCachedPitfalls(pitfalls); finish(pitfalls); },
+      pitfalls => {
+        if (!controller.signal.aborted) setCachedPitfalls(pitfalls);
+        finish(pitfalls);
+      },
       failure => finish([], !(failure instanceof ApiError && failure.status === 404)),
     );
   }
   function startRedo(focusIds: string[]) {
+    setGraduation(undefined);
     const next = newSitting(focusIds);
     if (!next || !saveSitting(next, true)) return;
     resetTiming();
@@ -529,6 +560,7 @@ function WorkbookSession({
     reviewHeading.current?.scrollIntoView({ block: 'start' });
   }
   function selectAttempt(attempt: WorkbookV2Attempt) {
+    setGraduation(undefined);
     setIndex(0);
     setActionError('');
     setConfirmingDiscard(false);
@@ -638,6 +670,23 @@ function WorkbookSession({
     return () => { setDeskLensSpoilerShield({ active: false }); };
   }, [mode]);
 
+  const draft = current && items[current.id];
+  const cueItem = !silent && !submittedAttempt && !checkingDraft && presentation.allowed && !sitting?.frozen &&
+    !preSubmit.open && (draft?.answer.trim() || draft?.scratch?.trim()) ? current?.id : undefined;
+  const cueKey = JSON.stringify([paperId, paper?.revision, cueItem, sitting?.requestId, deletionGeneration]);
+  useEffect(() => {
+    setCue(undefined);
+    const rev = paper?.revision;
+    if (!cueItem || !rev) return;
+    return runAbortable(
+      signal => loadPreSubmitCue(paperId, rev, cueItem, signal),
+      result => {
+        if (result?.itemId === cueItem && result.justGraduated === false) setCue({ key: cueKey, text: result.text });
+      },
+    );
+  }, [paperId, paper?.revision, cueItem, cueKey]);
+  useEffect(() => { setGraduation(undefined); }, [deletionGeneration]);
+
   const currentMistake = Boolean(submittedAttempt && current && isMistake(currentReviewVerdict));
   const currentConceptId = currentFeedback?.dualBacktrace?.target?.conceptIds?.[0];
   useEffect(() => {
@@ -708,6 +757,8 @@ function WorkbookSession({
       onCite={onCiteToCompanion} hideSharedMaterial={readingGroup !== null} submitted={Boolean(submittedAttempt)}
       disabled={submittedAttempt ? true : busy || !watermark.ready || sitting?.frozen === true}
       {...(submittedAttempt ? {
+        graduation: !silent && graduation?.attemptId === submittedAttempt.id && graduation.itemId === current.id
+          ? graduation.text : undefined,
         reviewAttachments: submittedAttempt.questionAttachments?.[current.id], feedback: reviewFeedback,
         submittedAnswer: currentSubmittedAnswer, savedTakeaway: savedTakeaways[current.id],
         onSavedTakeawayChange: (id: string, next: SavedTakeawayState | null) => setSavedTakeaways(p => ({ ...p, [id]: next })),
@@ -734,6 +785,7 @@ function WorkbookSession({
         onJumpToMaterial: jumpToMaterial, materialFocus: readingGroup ? null : materialFocus,
         timeValueState: currentTimeValueState, tenSecondCheck: faultPattern?.anchor.tenSecondCheck,
       } : {
+        preSubmitCue: cue?.key === cueKey ? cue.text : undefined, cueMount,
         l0Source: (l0Sources ?? paper.l0Sources)?.[current.id], openedHint: openedHints[current.id],
         onOpenedHintChange: (id: string, next: OpenedHintState) => setOpenedHints(p => ({ ...p, [id]: next })),
         scratch: currentItem.scratch ?? (!paper.attempts?.length ? priorScratch(paperId, current.id) : ''),
@@ -838,11 +890,11 @@ function WorkbookSession({
           )}
         </>
       )}
-      {!submittedAttempt && !preSubmit.open && answered.size > 0 && cachedPitfalls && cachedPitfalls.length > 0 && (
+      {!silent && !submittedAttempt && !preSubmit.open && visiblePitfalls && visiblePitfalls.length > 0 && (
         <aside className="wbv2-pitfall-strip" aria-label="卷前防踩坑提醒">
           <p className="wbv2-pitfall-head">卷前防踩坑提醒（无剧透，可直接交卷）</p>
           <ul className="wbv2-pitfall-list">
-            {cachedPitfalls.map(pitfall => (
+            {visiblePitfalls.map(pitfall => (
               <li key={pitfall.text}>
                 <span>{pitfall.text}</span>
                 {pitfall.anchors.map(anchor => (
@@ -869,8 +921,8 @@ function WorkbookSession({
           }} />
       )}
       {!submittedAttempt && (
-        <WorkbookBottomDock questions={questions} currentId={current?.id} index={index} total={total} lock={attachments.lock}
-          queuedOffline={queuedOffline} error={error} frozen={sitting?.frozen === true} busy={busy}
+        <WorkbookBottomDock cueMount={setCueMount} questions={questions} currentId={current?.id} index={index} total={total}
+          lock={attachments.lock} queuedOffline={queuedOffline} error={error} frozen={sitting?.frozen === true} busy={busy}
           watermarkNotice={watermark.notice} flagged={Boolean(current && flaggedItems.has(current.id))}
           submissionBlocked={submissionBlocked} preSubmitOpen={preSubmit.open}
           onGo={go} onToggleFlag={toggleFlag} onBeginSubmit={beginSubmit} />
