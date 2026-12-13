@@ -160,8 +160,9 @@ export function loadedCommandSchema(module: LoadedModule, type: string): Pick<Co
   const entry = module.commands.get(type);
   // The plan module owns these historical activity command IDs. Receipts and replay depend on their spelling.
   const owner = module.definition.name;
-  const legacyTask = type === 'activity.organizerCreateTask' || type === 'activity.organizerSetTaskDone';
-  const matchesOwner = legacyTask ? owner === 'plan' : type.startsWith(owner + '.');
+  const legacyPlan = type === 'activity.setStudyGoal'
+    || type === 'activity.organizerCreateTask' || type === 'activity.organizerSetTaskDone';
+  const matchesOwner = legacyPlan ? owner === 'plan' : type.startsWith(owner + '.');
   if (!matchesOwner || !entry || entry.type !== type || typeof entry.write !== 'function') {
     throw new Error(`Missing or incompatible command ${type}`);
   }
