@@ -11,6 +11,7 @@ import type { ClassroomOperation } from '@mangekyo/module-activity/views/classro
 import type { CodeSandboxRunner } from './workbook-code-sandbox.ts';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import { gatherExamPacingSlice, verifyExamPacingSlice } from '@mangekyo/module-activity/views/exam-pacing-slice';
+import { requiresBankPractice } from '@mangekyo/module-activity/views/iqdb-selection';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import {
@@ -22,6 +23,7 @@ import {
 import type { PracticeAttempt, PracticeView } from '@mangekyo/module-activity/views/practice';
 import { tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookAttachmentFileLimit } from '@mangekyo/module-activity/views/workbook-attachments';
+import { hasUnverifiedBankQuestions } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType,
@@ -40,7 +42,6 @@ import {
 } from '@mangekyo/module-content/views/asset-contract';
 import { readAuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { compact } from '@mangekyo/module-content/views/parse';
-import { questionVerificationKey, questionVerificationType } from '@mangekyo/module-content/views/question-verification';
 import { mapDisplayedQuestionNumbers, ulidCursorPattern } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { isModelCompetitionOutput, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
@@ -61,7 +62,7 @@ import {
   type openIntake, type RoutePack, type StudioRouteKit,
 } from '../core/index.ts';
 import { readIntakeUpload } from '../core/intake-http.ts';
-import { loadExposedQuestionIds, readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
+import { inspectQuestion, loadExposedQuestionIds } from '../knowledge/iqdb.ts';
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import type { openTextbook } from '../knowledge/textbook.ts';
@@ -326,35 +327,41 @@ async function quickPaperContent(gated: FactReader, opened: FactSnapshot, materi
   return {
     question: { kind: opened.type, prompt, ...(sharedMaterials.length ? { sharedMaterials } : {}) } as const,
     solution: compact({ answer: answer || undefined, rubric: rubric || undefined }),
+    requiresBank: requiresBankPractice(asset),
+    hasContract: Boolean(asset.response_schema && asset.assessment_contract),
   };
 }
 
-async function loadQuickPaperQuestions(tx: ReadTransaction, gated: FactReader, links: readonly QuestionConceptLink[]) {
+async function loadQuickPaperQuestions(
+  tx: ReadTransaction, gated: FactReader, links: readonly QuestionConceptLink[], allowUnverifiedPractice: boolean,
+) {
   const questions: NodePracticeQuestion[] = [];
   const byQuestion = Map.groupBy(links, link => link.questionId);
   const materialIds = new Set<FactId>();
   const solutions = new Map<FactId, QuestionSolutionFields>();
-  const verifiedQuestionIds = new Set<FactId>();
-  const slotReader = readCurrentQuestionVerification(tx);
+  const bankQuestionIds = new Set<FactId>();
   for (const [id, related] of byQuestion) {
     const opened = await openFact(gated, id);
     if (!opened) continue;
     const content = await quickPaperContent(gated, opened, materialIds);
     if (!content) continue;
+    if (content.requiresBank || content.hasContract) {
+      const bank = await inspectQuestion(tx, id, opened.ref.rev, allowUnverifiedPractice);
+      if (bank?.public.status === 'release_ready' || bank?.unverifiedBankContract) {
+        bankQuestionIds.add(id);
+      } else if (content.requiresBank) {
+        continue;
+      }
+    }
     const conceptIds = [...new Set(related.map(link => link.conceptId))];
     questions.push({ id, rev: opened.ref.rev, conceptIds, ...content.question });
     if (!content.solution) continue;
     solutions.set(opened.ref.id, content.solution);
-    const slot = await slotReader<{ status?: string }>(
-      { learner: tx.learner, type: questionVerificationType, key: questionVerificationKey(opened.ref) },
-      { mode: 'following' },
-    ).catch(() => null);
-    if (slot?.outcome.kind === 'value' && slot.outcome.value.status === 'ready') verifiedQuestionIds.add(opened.ref.id);
   }
   const intakes = await Promise.all([...materialIds].map(id => openFact(gated, intakeIdFor(id))));
   const redPenIds = await collectRedPenQuestionIds(intakes.map(doc => doc?.value));
   for (const [i, q] of questions.entries()) if (redPenIds.has(q.id)) questions[i] = { ...q, isRedPenError: true };
-  return { questions, byQuestion, solutions, verifiedQuestionIds };
+  return { questions, byQuestion, solutions, bankQuestionIds };
 }
 
 export async function issueGraphQuickPaperResponse(
@@ -373,13 +380,21 @@ export async function issueGraphQuickPaperResponse(
     const links = graph.questionConceptLinks;
     const replay = await readNodeQuickPaperReplay(paperIds, links, id =>
       workbook.readPaperSnapshot(tx, factId(id)).then(
-        snapshot => snapshot.paper,
-        error => (error instanceof RequestError && error.status === 404 ? null : Promise.reject(error)),
+        ({ paper }) => ({
+          ...paper,
+          ...(hasUnverifiedBankQuestions(paper) ? { verificationStatus: 'unverified_ai' as const } : {}),
+        }),
+        error => {
+          if (error instanceof RequestError && error.status === 404) return null;
+          if (error instanceof RequestError && error.status === 403) throw new RequestError(409, '原组题依据已撤回。');
+          throw error;
+        },
       ),
     );
     if (replay?.conflict) throw new RequestError(409, '原组题依据已撤回。');
     if (replay?.body) return { kind: 'replay' as const, body: replay.body };
-    const { questions, byQuestion, solutions, verifiedQuestionIds } = await loadQuickPaperQuestions(tx, gated, links);
+    const { questions, byQuestion, solutions, bankQuestionIds } =
+      await loadQuickPaperQuestions(tx, gated, links, !workbook.verificationConfigured);
     const evidence = await readConceptAttemptEvidence(tx, { ...storageRead(tx), fact: gated.fact }, links, isFactUnavailable);
     const mastery = projectBatchConceptMastery({
       asOf: new Date().toISOString(),
@@ -419,7 +434,7 @@ export async function issueGraphQuickPaperResponse(
     };
     return selection.kind === 'empty'
       ? { ...selection, selectionInput }
-      : { kind: 'ready' as const, selection, selectionInput, questions, solutions, legacyInput, verifiedQuestionIds };
+      : { kind: 'ready' as const, selection, selectionInput, questions, solutions, legacyInput, bankQuestionIds };
   });
   if (prepared.kind === 'replay') return { status: 201, body: prepared.body };
   const selectionPlan: QuestionSelectionPlan | undefined = pythonHost
@@ -448,13 +463,17 @@ export async function issueGraphQuickPaperResponse(
     ...enriched,
     questions: enriched.questions.map(q => {
       const ref = 'sourceQuestionRef' in q ? q.sourceQuestionRef : undefined;
-      const cids = ref ? conceptByQ.get(factId(ref.id)) : undefined;
-      return cids?.length ? { ...q, conceptIds: cids } : q;
+      if (!ref) return q;
+      const id = factId(ref.id);
+      const cids = conceptByQ.get(id)?.slice(0, 20);
+      const concepts = cids?.length ? { conceptIds: cids } : {};
+      if (prepared.bankQuestionIds.has(id)) return { sourceQuestionRef: ref, ...concepts };
+      return { ...q, ...concepts };
     }),
   };
   if (!draft) return { status: 200, body: { kind: 'empty', suggestedAction: 'start_classroom', reason: selection.reason, ...planField } };
-  const paper = await workbook.save({ requestId: canonicalId, ...draft, materialId: null });
-  const allVerified = selection.questionRefs.every(qId => prepared.verifiedQuestionIds.has(factId(qId)));
+  const paper = await workbook.save({ requestId: canonicalId, ...draft, materialId: null }, { graphPractice: true });
+  const allVerified = paper.questions.every(q => q.kind === 'bank' && q.verificationStatus !== 'unverified_ai');
   return {
     status: 201,
     body: {
