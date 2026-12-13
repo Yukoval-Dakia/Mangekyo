@@ -35,7 +35,9 @@ import modelCompetitionSlot from '@mangekyo/module-learner/slots/model-competiti
 import type { PreSubmitPitfallRuleCandidate, WorkbookPreSubmitAuthority } from '../knowledge/workbook-pre-submit.ts';
 import { loadedDeriver, stableId, studioHost, studioLearner, studioModule } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { competitionPassReader, competitionQuestionKey, workbookCompetitionLoad } from '../knowledge/competition-evidence.ts';
+import {
+  competitionPassReader, competitionQuestionKey, expandChallengeTimes, unspoiledVariantNeighbors, workbookCompetitionLoad,
+} from '../knowledge/competition-evidence.ts';
 import { openFactWith } from '../knowledge/claim-evidence.ts';
 import { openKnowledgeEdge } from '../knowledge/source-read.ts';
 import {
@@ -390,19 +392,27 @@ async function gatherCompetitionPlan(tx: ReadTransaction) {
     ...ref, conceptId: parsed.conceptId, signature: parsed.patternKey, label: parsed.rule,
   })));
   const byAttempt = Map.groupBy(sources, ref => ref.id);
-  const challenges = new Map<string, string>();
+  const challengesByConcept = new Map<string, Map<string, string>>();
   const pass = competitionPassReader(tx);
+  const variantNeighbors = await unspoiledVariantNeighbors(tx, { purpose: storagePurpose });
   for (const { id, rev, parsed } of attempts) {
     for (const ref of byAttempt.get(id) ?? []) {
       if (ref.rev !== rev || !parsed.feedback.some(f => f.questionId === ref.itemId && f.result === 'incorrect')) continue;
       const item = parsed.paper.questions.find(q => q.id === ref.itemId);
       const key = item && competitionQuestionKey(item);
       if (key) {
-        const target = ref.conceptId + key;
-        if ((challenges.get(target) ?? parsed.submittedAt) >= parsed.submittedAt) challenges.set(target, parsed.submittedAt);
+        let map = challengesByConcept.get(ref.conceptId);
+        if (!map) {
+          map = new Map<string, string>();
+          challengesByConcept.set(ref.conceptId, map);
+        }
+        if ((map.get(key) ?? parsed.submittedAt) >= parsed.submittedAt) map.set(key, parsed.submittedAt);
       }
     }
   }
+  const challenges = new Map(
+    [...challengesByConcept].map(([cid, seeds]) => [cid, expandChallengeTimes(seeds, variantNeighbors)]),
+  );
   const byConcept = new Map<string, ModelCompetitionAttemptRef[]>();
   for (const { id, rev, parsed } of attempts) {
     const signatures = Map.groupBy((byAttempt.get(id) ?? []).filter(ref => ref.rev === rev), (ref): string => ref.conceptId);
@@ -422,7 +432,7 @@ async function gatherCompetitionPlan(tx: ReadTransaction) {
       const zoneByItem: Record<string, 'bifurcation'> = {};
       for (const item of questions) {
         const key = competitionQuestionKey(item);
-        const challengedAt = key && challenges.get(cid + key);
+        const challengedAt = key && challenges.get(cid)?.get(key);
         if (!challengedAt || challengedAt >= parsed.submittedAt) continue;
         if (await pass({ learner: tx.learner, id, rev: rev as Revision }, parsed, item.id)) {
           independentByItem[item.id] = true;

@@ -16,14 +16,19 @@ import {
 } from '@mangekyo/module-learner/views/model-competition-engine';
 import { stableId, storageRead, studioHost } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
-import { competitionPassReader, competitionQuestionKey, workbookCompetitionLoad } from '../knowledge/competition-evidence.ts';
+import {
+  competitionPassReader, competitionQuestionKey, expandChallengeSet, unspoiledVariantNeighbors, workbookCompetitionLoad,
+} from '../knowledge/competition-evidence.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
 import { openKnowledgeEdge } from '../knowledge/source-read.ts';
 import { openStrategicAlignment } from '../knowledge/strategic-alignment.ts';
 import { manifestValidFor, openFact } from './shared.ts';
 
-async function competitionFor(tx: ReadTransaction, conceptId: string, mayUse: (fact: FactSnapshot) => boolean) {
+async function competitionFor(
+  tx: ReadTransaction, conceptId: string, mayUse: (fact: FactSnapshot) => boolean,
+  variantNeighbors: ReadonlyMap<string, readonly string[]>,
+) {
   const read = snapshotFactReaders(tx)('teaching', mayUse);
   const concept = await openFact(read, factId(conceptId));
   if (!concept || !['content.asset', 'activity.workspaceEntry'].includes(concept.type)) return;
@@ -64,7 +69,9 @@ async function competitionFor(tx: ReadTransaction, conceptId: string, mayUse: (f
       const key = competitionQuestionKey(question);
       if (key && grade.result === 'incorrect' && view.evidenceRefs.some(e => e.id === ref.id && e.rev === ref.rev)) challenges.add(key);
     }
-    if (valid && challenges.size) return { view, tenSecondCheck, challenges, gatherTick: slot.gatherTick };
+    if (valid && challenges.size) {
+      return { view, tenSecondCheck, challenges: expandChallengeSet(challenges, variantNeighbors), gatherTick: slot.gatherTick };
+    }
   }
   return undefined;
 }
@@ -107,6 +114,7 @@ export function workbookInhibition(db: Db) {
     const calmShieldActive = (await strategic.getAlignmentInTx(tx)).campaignArc.policy.calmShield;
     if (calmShieldActive) return;
     const pass = competitionPassReader(tx);
+    const variantNeighbors = await unspoiledVariantNeighbors(tx, { purpose: 'teaching', maySend: mayUse });
     const byConcept = new Map<string, ReturnType<typeof competitionFor>>();
     for (const [index, question] of paper.questions.entries()) {
       if (itemId && itemId !== question.id) continue;
@@ -115,7 +123,7 @@ export function workbookInhibition(db: Db) {
       const isHighLoad = workbookCompetitionLoad(paper, question.id, concepts.size, Boolean(attempt?.pacing)) === 'high_load';
       if (submission && !isHighLoad) continue;
       for (const concept of concepts) {
-        if (!byConcept.has(concept)) byConcept.set(concept, competitionFor(tx, concept, mayUse));
+        if (!byConcept.has(concept)) byConcept.set(concept, competitionFor(tx, concept, mayUse, variantNeighbors));
         const pattern = await byConcept.get(concept);
         if (!pattern || overlapsAnswer(question, pattern.tenSecondCheck)) continue;
         // During scheduler debounce, a newer submission can only veto a stale cue, never supply teaching copy.
