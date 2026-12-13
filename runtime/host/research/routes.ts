@@ -28,6 +28,7 @@ export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
     get('/api/research/settings', () => research.read());
     put('/api/research/settings', input => research.configure(input));
     get('/api/research/overnight-digest', () => transparency.overnightDigest());
+    get('/api/research/silent-receipts', () => transparency.silentActionReceipts());
     post('/api/research/overnight-digest/undo', input => transparency.undoOvernight(input));
     if (deps.playbooks) {
       get('/api/research/playbooks/effectiveness', () => deps.playbooks!.read());

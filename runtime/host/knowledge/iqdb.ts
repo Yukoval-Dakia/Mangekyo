@@ -22,6 +22,7 @@ import { parseExamSpecProfile, type ExamSpecProfile } from '@mangekyo/module-con
 import {
   intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand,
 } from '@mangekyo/module-content/views/intake-question-graph';
+import { withSilentCompletion } from '../core/silent-action-effects.ts';
 import { buildAuthoredQuestionCommands } from './authoring.ts';
 import {
   bindQuestionExecution, independentQuestionExecutions, matchesQuestionExecution, verificationSteps,
@@ -891,7 +892,11 @@ export async function executeQuestionVerification(
     }
     receipts.push({ ownerId: sealed.id, request, state: 'done', result: receipt.result });
   }
-  await submitCandidate(db, ref, verificationPolicy, sealed.id, settleQuestionVerification(sealed, receipts), verificationPropagation);
+  const outcome = settleQuestionVerification(sealed, receipts);
+  const hooks = outcome.kind === 'value'
+    ? withSilentCompletion(verificationPropagation, 'verification', sealed.manifest, { status: outcome.value.status })
+    : verificationPropagation;
+  await submitCandidate(db, ref, verificationPolicy, sealed.id, outcome, hooks);
 }
 
 type BankListEntry = {

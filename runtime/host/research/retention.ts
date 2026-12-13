@@ -46,6 +46,7 @@ import {
   afterFreeze, openRetentionTarget, posttestAttemptFor, posttestIdFor, readComparableWorkbookEvidence, readItemDimensions,
   readPosttestIssuance, readWorkbookObservation, requestInput, requireIndependentPosttest,
 } from '../knowledge/posttest-reads.ts';
+import { withSilentCompletion } from '../core/silent-action-effects.ts';
 import { createPosttestWriter, recordId } from './retention-posttest.ts';
 
 export type ForecastScope = {
@@ -497,10 +498,17 @@ export function openRetention(
               new Date().toISOString() < input.window.through
                 ? { kind: 'value' as const, value: await evaluateStudioRetention(selected, input, pythonHost) }
                 : { kind: 'failed' as const, reason: '观察窗口在预测冻结前已结束。' };
-            await submitCandidate(db, ref, policy, sealed.id, result, propagation);
+            const hooks = result.kind === 'value' && result.value.estimate.kind !== 'unknown'
+              ? withSilentCompletion(propagation, 'retentionForecast', sealed.manifest, { estimate: result.value.estimate.kind })
+              : propagation;
+            await submitCandidate(db, ref, policy, sealed.id, result, hooks);
           } else {
             const outcome = await bound.reconciliation.derive(sealed.plan.data as ReconciliationData);
-            await submitCandidate(db, ref, policy, sealed.id, outcome, propagation);
+            const status = outcome.kind === 'value' ? outcome.value.status : undefined;
+            const hooks = status === 'matched' || status === 'missed'
+              ? withSilentCompletion(propagation, 'retentionReconciliation', sealed.manifest, { status })
+              : propagation;
+            await submitCandidate(db, ref, policy, sealed.id, outcome, hooks);
             if (outcome.kind === 'value' && onReconciled) void onReconciled(work.slotKey).catch(() => undefined);
           }
         } catch (error) {
