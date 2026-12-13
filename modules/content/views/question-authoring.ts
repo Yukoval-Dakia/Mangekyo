@@ -128,8 +128,8 @@ function frozenFields(value: Record<string, unknown>, revise = false, prompt?: s
     sources: opt(value.sources, v => references(v, 'sources')),
     shared_materials: opt(value.shared_materials, v => references(v, 'shared_materials')),
   });
-  // A partial revision inherits its schema from the pinned version. Validate the merged asset on write.
-  if (result.mkx && (!revise || result.response_schema)) {
+  // A partial revision may inherit schema, prompt, or interaction from the pinned version; validate the merged asset on write.
+  if (!revise && result.mkx) {
     checkQuestionMkx([result.mkx], result, undefined, {
       ...compact({ prompt }),
       interactions: result.interaction ? [result.interaction] : [],

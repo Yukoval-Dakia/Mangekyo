@@ -131,4 +131,10 @@ it('merges existing interaction controls into whole-question slot reachability a
     title: '节奏选择', prompt: promptText, interaction: tampered, mkx: displayMkx,
     response_schema: choiceSlots, assessment_contract: [choiceCriterion],
   })).toThrow();
+
+  const revised = parseSaveQuestion({
+    ref: '01KFS4AAA00000000000000000', expected_rev: 1,
+    patch: { mkx: displayMkx, response_schema: choiceSlots },
+  });
+  expect(revised).toMatchObject({ kind: 'revise', patch: { mkx: displayMkx } });
 });
