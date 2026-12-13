@@ -15,7 +15,8 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { AuthoringError } from '@mangekyo/teaching/authoring-shared';
 import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
-import { TeachingError } from '@mangekyo/executor-llm-transport';
+import { isLocalZeroCostProvider, requestCompletion, TeachingError, type CompletionTransport } from '@mangekyo/executor-llm-transport';
+import { reportActivityProgress } from '@mangekyo/temporal';
 import { AgentError } from '@mangekyo/executor-agent-platform';
 import { effortForTask, runWithRouteFallback, type ServedModelAudit } from '@mangekyo/executor-llm-transport/routing';
 import { workspaceGrantRevision } from '@mangekyo/teaching/workspace-provider-grants';
@@ -266,6 +267,18 @@ export function rethrowEndpointError(error: unknown): never {
   throw endpointError(error) ?? error;
 }
 
+// Keep the transport's per-attempt first-byte and idle watchdogs. A lost paid response must not trigger a second POST.
+const streamCompletion: CompletionTransport = (endpoint, body, key, id, hooks, provider, signal) =>
+  requestCompletion(endpoint, body, key, id, {
+    ...hooks,
+    ...(!isLocalZeroCostProvider(provider) ? { maxRetries: 0 } : {}),
+    onActivity() {
+      reportActivityProgress(true);
+      hooks.onActivity?.();
+    },
+  }, provider, signal);
+export const authoringTransport = Object.assign(streamCompletion, { ownsWatchdog: true });
+
 async function invokeEndpointModel<T>(
   invoke: () => Promise<T | undefined>,
   failure: { current?: EndpointFailure },
@@ -324,9 +337,11 @@ export async function runConfirmedEndpointEffect<Result>(
     signal,
     missing,
     sourceGuard,
+    provider,
     authorize,
   }: {
     scope: string;
+    provider?: Pick<Settings, 'baseUrl' | 'apiKey'>;
     requestId: string;
     input: Json;
     facts: ReadonlyMap<unknown, FactSnapshot>;
@@ -354,6 +369,7 @@ export async function runConfirmedEndpointEffect<Result>(
     learner,
     sourceGuard,
   ).catch(rethrowEndpointError);
+  let dispatched = false;
   const result = await runDurableEndpointEffect(
     db,
     { ownerId: stableId('studio-endpoint-effects'), stepKey: `${scope}:${requestId}`, label: scope, input, learner },
@@ -364,7 +380,11 @@ export async function runConfirmedEndpointEffect<Result>(
         checkDispatch,
         facts.values(),
         maySend,
-        () => invoke(effectId),
+        () => {
+          signal?.throwIfAborted();
+          dispatched = true;
+          return invoke(effectId);
+        },
         failure,
         learner,
         purpose,
@@ -380,6 +400,8 @@ export async function runConfirmedEndpointEffect<Result>(
       makeError: requestError,
       mapError: endpointError,
       isKnownRequestError: isRequestError,
+      localZeroCost: !!provider && isLocalZeroCostProvider(provider),
+      hasDispatched: () => dispatched,
       ...(witnesses.length || authorize
         ? {
             authorize: async tx => {

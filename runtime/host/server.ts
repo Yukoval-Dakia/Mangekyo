@@ -475,8 +475,9 @@ async function runWorkerLoop(signal: AbortSignal) {
       code: cause === 'remote-unavailable' ? 'worker_unavailable' : 'job_retries_exhausted',
       message: '后台任务多次重试后仍未完成，请重试。', status: 503,
     }).then(() => undefined);
-  const runDurable = (execRef: string, sig: AbortSignal) =>
-    pulse(() => durableJobs.executeByExecutionRef(execRef, { signal: sig }).then(() => undefined), sig);
+  const executeJob = (execRef: string, signal: AbortSignal) =>
+    durableJobs.executeByExecutionRef(execRef, { signal }).then(() => undefined);
+  const runDurable = (execRef: string, sig: AbortSignal) => pulse(() => executeJob(execRef, sig), sig);
   type Lane = ManagedWorkerLane<WorkRef, { deriver: string }>;
   type LaneKind = 'interactive-fast' | 'user-async' | 'bg-staff-speculative';
   const durableJobLane = (lane: LaneKind, runDurableJob: (execRef: string, sig: AbortSignal) => Promise<void>): Lane => ({
@@ -490,7 +491,8 @@ async function runWorkerLoop(signal: AbortSignal) {
   const lanes: Lane[] = [
     { queue, route: undefined, run: executeDefault, failDurableJob },
     durableJobLane('interactive-fast', (execRef, sig) => withInteractive(() => runDurable(execRef, sig))),
-    durableJobLane('user-async', runDurable),
+    // Authoring reports real stream activity. An unconditional pulse here would mask a wedged generation.
+    durableJobLane('user-async', executeJob),
     durableJobLane('bg-staff-speculative', (execRef, sig) => withPreemptible(active => runDurable(execRef, active), sig)),
     capLane('correction-retest-v1', correctionRetestDeriver, 'bg-staff-speculative', async (ref, terminal) => {
       await executeResearch(ref, terminal);

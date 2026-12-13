@@ -106,11 +106,17 @@ export async function createWorkWorker(
   const intervalMs = config.heartbeatIntervalMs ?? policy?.heartbeatIntervalMs ?? 3_000;
   const stallTimeoutMs = config.heartbeatStallTimeoutMs ?? policy?.heartbeatStallTimeoutMs ?? DEFAULT_HEARTBEAT_STALL_TIMEOUT_MS;
   const maxConcurrent = config.maxConcurrentActivityTaskExecutions ?? policy?.maxConcurrentActivities;
-  const runHeartbeated = (executionRef: string): Promise<void> =>
-    runWithActivityHeartbeat(
+  const runHeartbeated = (executionRef: string): Promise<void> => {
+    const { info, cancellationSignal } = Context.current();
+    const scope = info.workflowExecution && `${info.workflowExecution.runId}:${info.activityId}`;
+    return runWithActivityHeartbeat(
       () => runOpaqueActivity(executeWork, executionRef, 'WorkExecutionFailed', config.isRemoteUnavailable),
-      { intervalMs, stallTimeoutMs, signal: Context.current().cancellationSignal },
+      {
+        intervalMs, stallTimeoutMs, signal: cancellationSignal,
+        ...(scope ? { attempt: { scope, number: info.attempt } } : {}),
+      },
     );
+  };
   const connection = await NativeConnection.connect({ address: config.address });
   try {
     const options: WorkerOptions = {

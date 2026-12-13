@@ -63,7 +63,8 @@ import {
 import { buildCognitionInputsFromSnap, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { foldingInputsFromSnapshots } from '@mangekyo/module-plan/views/archetype-folding-input';
 import {
-  clientRequest, endpointFactId, RequestError, requestError, resolveAuthorizedProvider, rethrowEndpointError, runConfirmedEndpointEffect,
+  authoringTransport, clientRequest, endpointFactId, RequestError, requestError, resolveAuthorizedProvider, rethrowEndpointError,
+  runConfirmedEndpointEffect,
 } from '../core/endpoint-kit.ts';
 import {
   fieldError, loadedDeriver, parseRequest, purpose, requestText, storageRead, studioHost, studioModule, teachingRead, ulidExact,
@@ -123,7 +124,7 @@ function classifySetQuestionTeachingError(error: unknown) {
   if (kind === 'not_found' || (reason !== undefined && reason !== 'purpose')) return requestError(404, '找不到这道题。');
   if (reason === 'purpose' || message === '题目来源未授权教学用途或依据已变化。') return requestError(409, sourcePermissionRequired);
   if (kind === 'revision_conflict' || message === '题目基版已变化。') return requestError(409, questionRevisionChanged);
-  if (kind === 'duplicate_command') return requestError(409, '同一个请求标识已经用于不同的教学授权。');
+  if (kind === 'duplicate_command') return requestError(409, '这次授权与上次提交的内容不同，请刷新后再试。');
   return error;
 }
 
@@ -505,7 +506,7 @@ export function openIqdb(
       ).catch(e =>
         Promise.reject(
           e instanceof Error && e.message === 'Workspace read receipt does not match the request'
-            ? new RequestError(409, '这个请求标识已经用于另一份提案。')
+            ? new RequestError(409, '之前提交的是另一份提案，请刷新后再试。')
             : e,
         ),
       );
@@ -743,7 +744,7 @@ export function openIqdb(
         db,
         {
           scope: 'iqdb-author', requestId, facts: prepared.snapshots, maySend: resolution.maySend, purpose, signal,
-          authorize: prepared.authorize,
+          authorize: prepared.authorize, provider: resolution.provider,
           input: {
             mode, ...topicInput, ...authorOptions,
             ...(issuePaper ? { issuePaper } : {}), provider: resolution.provider.model,
@@ -753,7 +754,7 @@ export function openIqdb(
         providerEffectId =>
           authorFn(prepared.context, {
             mode, ...authorOptions,
-            provider: resolution.provider, requestId: providerEffectId, verify: true,
+            provider: resolution.provider, requestId: providerEffectId, verify: true, transport: authoringTransport,
             ...(signal ? { signal } : {}), ...(authoring?.pythonVerifier ? { pythonVerifier: authoring.pythonVerifier } : {}),
           }),
       );

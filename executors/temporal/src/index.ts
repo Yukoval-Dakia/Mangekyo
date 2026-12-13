@@ -9,7 +9,7 @@ import {
 import { isTemporalLane, type TemporalLane } from './lanes.ts';
 import { isOpaqueUlid, validateExecutionRef, validateTaskQueue } from './ref.ts';
 
-export { reportActivityProgress, withActivityProgressPulse } from './activity-heartbeat.ts';
+export { activeActivityAttempt, reportActivityProgress, withActivityProgressPulse } from './activity-heartbeat.ts';
 export { resolveWorkflowBuildId, workflowBuildId } from './build-id.ts';
 export type { CoordinatorDecision, CoordinatorRequest } from './coordinator.ts';
 export {
