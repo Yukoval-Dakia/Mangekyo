@@ -50,7 +50,7 @@ import { listPriorTeachingWrites } from '@mangekyo/module-companion/views/teachi
 import { listPinnedTeachingMetadata } from '@mangekyo/module-companion/views/teaching-metadata';
 import {
   directiveDraftLifetimeMs, readSessionHistory,
-  type DisplayTurn, type SessionTurnView,
+  type DisplayTurn, type SessionTurnView, type WitnessMetadata,
 } from '../knowledge/session-history.ts';
 import { currentObjectAlias, readCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import { studioJitCounter, type StudioJitCounter } from '../knowledge/learner-context.ts';
@@ -243,12 +243,15 @@ async function readableTurnMounts(tx: ReadTransaction, session: string, timeline
   return new Map(await Promise.all(visible.map(async row => [row.id, await turnArtifacts(tx, session, row.id, check)] as const)));
 }
 
+const isIntake = (type: string) => type === intakeFactType || type === 'capture.intakeDocument';
+
 async function enrichWorkspaceBasis(tx: ReadTransaction, timeline: readonly SessionTurnView[], check: ExternalSourceCheck) {
-  const wanted = new Map(timeline.flatMap(t => (t.feedback?.workspaceBasis ?? []).filter(w => !w.title).map(w => [basisKey(w), w])));
+  const wanted = new Map(timeline.flatMap(t => (t.feedback?.workspaceBasis ?? [])
+    .filter(w => !w.title || isIntake(w.type)).map(w => [basisKey(w), w])));
   if (!wanted.size) return;
   const refs = [...wanted.values()];
   const { rows } = await listPinnedTeachingMetadata(tx, refs.map(w => w.id), refs.map(w => w.rev));
-  const meta = new Map<string, { title?: string; kind?: string }>();
+  const meta = new Map<string, WitnessMetadata>();
   for (const row of rows) {
     const key = basisKey(row);
     if (!wanted.has(key)) continue;
@@ -265,13 +268,17 @@ async function enrichWorkspaceBasis(tx: ReadTransaction, timeline: readonly Sess
         continue;
       }
     }
-    meta.set(key, describeBasisFact(row.type, row.data));
+    const materialId = isIntake(row.type) && isRecord(row.data) && row.data.materialId;
+    meta.set(key, {
+      ...describeBasisFact(row.type, row.data),
+      ...(isUlid(materialId) && { materialId }),
+    });
   }
   for (const t of timeline) {
     if (t.feedback?.workspaceBasis?.length)
       t.feedback = {
         ...t.feedback,
-        workspaceBasis: t.feedback.workspaceBasis.map(w => (w.title ? w : { ...w, ...meta.get(basisKey(w)) })),
+        workspaceBasis: t.feedback.workspaceBasis.map(w => ({ ...meta.get(basisKey(w)), ...w })),
       };
   }
 }
@@ -327,7 +334,9 @@ async function readSessionView(
     ...(isTurnOnly ? { privacyProfile: 'turn_only' as const } : {}),
     ...(last.backgroundUnderstanding ? { backgroundUnderstanding: last.backgroundUnderstanding } : {}),
     ...(timeline[0]?.submission.attachment ? { attachment: timeline[0].submission.attachment } : {}),
-    ...(currentObject ? { currentObject: { alias: currentObjectAlias(currentObject.kind), id: currentObject.id, rev: currentObject.rev } } : {}),
+    ...(currentObject ? {
+      currentObject: { alias: currentObjectAlias(currentObject.kind), id: currentObject.id, rev: currentObject.rev },
+    } : {}),
     ...(last.status !== 'ready' && last.submission.answer ? { pendingAnswer: last.submission.answer } : {}),
     ...(last.error ? { error: last.error } : {}),
     ...(last.status === 'pending' ? { artifacts: mounts.get(last.id)?.snapshots ?? [] } : {}),

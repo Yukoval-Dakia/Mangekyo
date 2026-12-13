@@ -16,9 +16,10 @@ import { slotType } from '../core/identity.ts';
 import { explicitTurnFocus, teachingMemoryBasis } from './teaching-memory-basis.ts';
 import { teachingResultAuthority } from './source-read.ts';
 
+export type WitnessMetadata = { readonly title?: string; readonly kind?: string; readonly materialId?: string };
 export type DisplayTurn = TeachingFeedback & {
   writes?: WorkspaceWriteReceipt[];
-  workspaceBasis?: (WorkspaceWitness & { readonly title?: string; readonly kind?: string })[];
+  workspaceBasis?: (WorkspaceWitness & WitnessMetadata)[];
   learningMemoryDigest?: string;
   memoryManagement?: true;
   foregroundDigest?: ForegroundDigest;
@@ -101,7 +102,8 @@ export async function readSessionHistory(tx: ReadTransaction, session: string, c
     }
     const isPreparedSeed =
       stored.classroom?.mode === 'prepared' ||
-      (!row.derivationId && !row.settled && !row.error && stored.classroom?.mode === 'start' && !(await readSlotStatus(tx, slotType, row.id)));
+      (!row.derivationId && !row.settled && !row.error && stored.classroom?.mode === 'start' &&
+        !(await readSlotStatus(tx, slotType, row.id)));
     result.push({
       id: row.id,
       submission,

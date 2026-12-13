@@ -22,11 +22,44 @@ const secondPass = [
 const thirdPass = ['防剧透隔离', '右侧透镜', '已会块', '未学块', '请求标识', '评分标准批改'];
 const roots = ['surfaces/web/src', 'runtime/host', 'modules', 'surfaces/shared', 'executors/teaching'];
 
+// 事实类型可出现在协议、比较和映射键中，不能用作标签或默认文案。
+function isFactTypeUse(node) {
+  if (!ts.isStringLiteralLike(node) || !/^(?:(?:activity|capture)\.)?intakeDocument$/.test(node.text)) return false;
+  const parent = node.parent;
+  if (ts.isLiteralTypeNode(parent) || ts.isCaseClause(parent)) return true;
+  if (ts.isPropertyAssignment(parent)) return parent.name === node || /^(?:factType|type)$/.test(parent.name.getText());
+  if (ts.isVariableDeclaration(parent)) return /Type$/.test(parent.name.getText());
+  if (ts.isBinaryExpression(parent)) {
+    return [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(parent.operatorToken.kind);
+  }
+  return ts.isArrayLiteralExpression(parent) && node.text.includes('.') &&
+    parent.elements.every(item => ts.isIdentifier(item) || (ts.isStringLiteral(item) && /^[a-z]+\.\w+$/.test(item.text)));
+}
+
+it('MAN-313 保留事实类型声明和映射键，拦截标签、默认值与提示中的内部类型名', () => {
+  const tree = ts.createSourceFile('copy.tsx', `
+    type Doc = 'activity.intakeDocument';
+    const labels = { 'capture.intakeDocument': '原件', intakeDocument: '原件' };
+    const label = labels[type] ?? 'intakeDocument';
+    const badge = { label: 'activity.intakeDocument' };
+    const hint = <span>依据 intakeDocument</span>;
+  `, ts.ScriptTarget.Latest, true);
+  const hits = [];
+  function inspect(node) {
+    if ((ts.isStringLiteralLike(node) || ts.isJsxText(node)) && node.text.includes('intakeDocument') && !isFactTypeUse(node)) {
+      hits.push(node.text);
+    }
+    ts.forEachChild(node, inspect);
+  }
+  inspect(tree);
+  assert.deepEqual(hits, ['intakeDocument', 'activity.intakeDocument', '依据 intakeDocument']);
+});
+
 // 只解析命中候选词的文件。跳过注释、标识符和用于翻译历史报错的正则。
 function checkLearnerCopy(dir) {
   const hits = [];
   const firstPass = dir === 'surfaces/web/src' || dir === 'runtime/host' ? jargon : [];
-  const terms = [...firstPass, ...secondPass, ...thirdPass];
+  const terms = [...firstPass, ...secondPass, ...thirdPass, 'intakeDocument'];
   const general = new RegExp(terms.join('|'));
   // 记忆预览按字数展示。模型用量明细仍需要准确的计费单位。
   const memory = new RegExp(general.source + '|\\btokens?\\b', 'i');
@@ -38,14 +71,14 @@ function checkLearnerCopy(dir) {
     const forbidden = path.includes('/memory-overview/') ? memory : general;
     const source = readFileSync(join(root, path), 'utf8');
     if (!forbidden.test(source)) continue;
-    const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
+    const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
     function inspect(node) {
       // 历史工具检索词只用于匹配输入，不会作为提示显示。
       if (path === 'executors/teaching/learning-tools.ts' && ts.isVariableDeclaration(node) &&
         node.name.getText(tree) === 'residentTaskHints') return;
       if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node) || ts.isJsxText(node)) {
         const term = forbidden.exec(node.text)?.[0];
-        if (term) hits.push(`${path}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1} ${term}`);
+        if (term && !isFactTypeUse(node)) hits.push(`${path}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1} ${term}`);
       }
       ts.forEachChild(node, inspect);
     }
