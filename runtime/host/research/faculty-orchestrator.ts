@@ -260,7 +260,7 @@ export async function scanDataEntropy(tx: ReadTransaction, nowMs: number): Promi
         conflicts += 1;
     }
     if (conflicts) push('disputed_playbooks', id, `方法存在 ${conflicts} 条可重开冲突证据`);
-    const evidence = await readPlaybookEvidence(tx, source);
+    const evidence = await readPlaybookEvidence(tx, source, true);
     const last = evidence?.summary.lastEvidenceAt;
     if (typeof last === 'string') {
       const age = Math.floor((nowMs - Date.parse(last)) / MS_PER_DAY);

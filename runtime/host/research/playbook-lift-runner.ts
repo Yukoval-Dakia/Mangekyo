@@ -45,8 +45,8 @@ import {
   openTrackedSource, purposeAllows, recheckFactBasis, runBudgetedFacultyEffect, safeInstant, trySync,
 } from './research-shared.ts';
 import {
-  openRetentionTarget, posttestAttemptFor, posttestIdFor, readItemDimensions, readPosttestIssuance,
-  readWorkbookObservation, retentionPurpose, studioWorkbookEvidence,
+  openRetentionTarget, posttestAttemptFor, posttestIdFor, readComparableWorkbookEvidence, readItemDimensions,
+  readPosttestIssuance, readWorkbookObservation, retentionPurpose, studioWorkbookEvidence,
 } from '../knowledge/posttest-reads.ts';
 
 export { selectCognitionPrior, type LiftForecastRow };
@@ -92,7 +92,9 @@ export type LiftEvidenceReader = {
   readonly rememberExposure?: (row: LiftExposureRow) => void;
   readonly exposures: (playbookId: FactId, version: number, asOf: string) => Promise<readonly LiftExposureRow[]>;
   readonly attemptIds: (from: string, through: string) => Promise<readonly FactId[]>;
-  readonly observeAttempt: (attemptId: FactId, itemId?: string) => Promise<LiftAttemptObservation | null>;
+  readonly observeAttempt: (
+    attemptId: FactId, itemId?: string, target?: RetentionTarget,
+  ) => Promise<LiftAttemptObservation | null>;
   readonly attemptItems?: (attemptId: FactId) => Promise<readonly string[]>;
   readonly observePosttest: (attemptId: FactId, forecast: LiftForecastRow) => Promise<LiftAttemptObservation | null>;
   readonly forecasts: () => Promise<readonly LiftForecastRow[]>;
@@ -319,7 +321,7 @@ export async function reopenRetentionPairs(
     if (!beforeId) continue;
     const afterId = posttestAttemptFor(issueId);
     if (used.has(beforeId) || used.has(afterId)) continue;
-    const before = await reader.observeAttempt(beforeId);
+    const before = await reader.observeAttempt(beforeId, undefined, target);
     const after = await reader.observePosttest(afterId, frozen);
     const baseline = before && before.submission.rev === prior.rev && before.submittedAt === prior.occurred_at
       && before.paperId !== target.paper.id && BigInt(before.admittedAt) <= BigInt(frozen.forecast.input.observedThrough)
@@ -408,11 +410,29 @@ function createLiftEvidenceReader(
       }
       return [...new Set(attempt.feedback.flatMap(item => (item.questionId ? [item.questionId] : [])))];
     },
-    observeAttempt: (attemptId, targetItemId) =>
+    observeAttempt: (attemptId, targetItemId, frozenTarget) =>
       readIfAvailable(async () => {
         const ctx = await openSubmissionTarget(attemptId, false, targetItemId);
-        const projected = ctx && observationToAttempt(ctx.fact, await readWorkbookObservation(tx, read, ctx.opened, attemptId), ctx.opened);
-        return projected && { ...projected, concepts: await readItemDimensions(tx, read, ctx!.opened.question.sourceQuestionRef, cutoff) };
+        if (ctx) {
+          const obs = await readWorkbookObservation(tx, read, ctx.opened, attemptId);
+          const projected = observationToAttempt(ctx.fact, obs, ctx.opened);
+          return projected && {
+            ...projected, concepts: await readItemDimensions(tx, read, ctx.opened.question.sourceQuestionRef, cutoff),
+          };
+        }
+        if (!frozenTarget) return null;
+        const openedTarget = await openRetentionTarget(tx, read, frozenTarget.paper.id, frozenTarget.itemId);
+        if (openedTarget.target.paper.rev !== frozenTarget.paper.rev
+          || openedTarget.target.gradingVersion !== frozenTarget.gradingVersion) {
+          return null;
+        }
+        const fact = await read.fact(attemptId, { mode: 'following' });
+        if (fact.type !== workbookAttemptType) return null;
+        const { evidence, opened } = await readComparableWorkbookEvidence(tx, read, openedTarget, attemptId, cutoff);
+        const projected = observationToAttempt(fact, evidence.observation, opened);
+        return projected && {
+          ...projected, concepts: await readItemDimensions(tx, read, opened.question.sourceQuestionRef, cutoff),
+        };
       }),
     observePosttest: (attemptId, forecast) =>
       readIfAvailable(async () => {

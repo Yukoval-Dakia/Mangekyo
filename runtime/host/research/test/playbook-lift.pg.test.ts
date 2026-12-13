@@ -4,12 +4,14 @@ import { recordMemoryUtilization } from '@mangekyo/executor-memory-engine/utiliz
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { playbook } from '@mangekyo/module-learner/views/playbook';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
-import { mutateFactAccess, seedDerivationSlot, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  mutateFactAccess, questionAssessmentContract, seedDerivationSlot, seedStudioFact, simpleQuestionAsset, studioPgTest,
+} from '../../companion/test/fixtures/studio-pg.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { readPlaybookRecall } from '../../knowledge/learner-context.ts';
 import { openRetentionTarget, readPosttestIssuance } from '../../knowledge/posttest-reads.ts';
-import { openPlaybookEffectiveness } from '../faculty-orchestrator.ts';
+import { openPlaybookEffectiveness, scanDataEntropy } from '../faculty-orchestrator.ts';
 import { bindLiftCommand, reopenRetentionPairs, runWeeklyLiftV2 } from '../playbook-lift-runner.ts';
 import { createPosttestWriter } from '../retention-posttest.ts';
 
@@ -134,6 +136,116 @@ studioPgTest('MAN-285 周核验从试用、初步有效走到独立验证，负�
     expect(stopped.results, JSON.stringify(stopped.results)).toMatchObject([{ status: 'applied', verdict: 'demoted' }]);
     expect((await current()).status).toBe('demoted');
     expect(await recall('bounds')).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+    await python.close();
+  }
+}, { timeout: 30_000 });
+
+studioPgTest('MAN-285 普通练习交卷前测可经变式边重开并晋升，且熵扫描可读教学用途核验', async db => {
+  const [activity, content, learner] = await loadStudioTestModules('activity', 'content', 'learner');
+  const host = studioHost(db);
+  const { send: sendResearch } = studioTestCommands(db, [learner], 'lift-ord', 'background-research');
+  const { send: sendTeach } = studioTestCommands(db, [activity, content], 'lift-ord-teach', 'teaching');
+  const oid = (key: string) => factId(stableId('man-285-ord', key));
+  const oref = (key: string) => ({ id: oid(key), rev: 1 as Revision, accessEpoch: '0' as Tick });
+  const purpose = ['storage', 'teaching', 'background-research'];
+  await host.tx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, oid('note'), 'activity.organizerNote', { title: '边界', markdown: '先画图', source: null }, purpose);
+    for (let i = 1; i <= 8; i++) await seedStudioFact(tx, tick, oid('turn' + i), 'activity.studyTurn', {}, purpose);
+  }));
+  const book = oid('book');
+  await sendResearch('learner.proposePlaybook', 'book', {
+    id: book, data: {
+      version: 1, strategyId: 'bounds-ord', polarity: 'effective', scope: { triggerConcepts: ['bounds'] },
+      preconditions: ['区间题'], action_how: ['先画图'], counterexamples: [], exit_conditions: ['验算'],
+      reflection: { rationale: '区间边界', metric: '普通交卷前测', evidence_refs: [oref('note')] },
+    },
+  });
+  const python = createPythonDeriverHost();
+  const batch = { db, learner: studioLearner, hooks, python, executeCommand: bindLiftCommand(db, studioLearner, learner, hooks) };
+  const writer = createPosttestWriter((tx, req) => host.commandHandler([activity], hooks, tx)(req));
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    for (let i = 1; i <= 8; i++) {
+      const origQ = oid('orig-q' + i), varQ = oid('var-q' + i);
+      const origPrompt = `原题最小整数 ${i}？`, varPrompt = `变式最小整数 ${i}？`;
+      await sendTeach('content.saveQuestion', 'orig-' + i, {
+        id: origQ, purpose: 'teaching', asset: { ...simpleQuestionAsset('原题', origPrompt), ...questionAssessmentContract('1') },
+      });
+      await sendTeach('content.saveQuestion', 'var-' + i, {
+        id: varQ, purpose: 'teaching', asset: { ...simpleQuestionAsset('变式', varPrompt), ...questionAssessmentContract('1') },
+      });
+      const edge = {
+        kind: 'variant_of', scope: '区间边界',
+        from: { kind: 'question', sourceUse: oref('orig-q' + i) },
+        to: { kind: 'question', sourceUse: oref('var-q' + i) },
+        sourceUses: [oref('orig-q' + i), oref('var-q' + i)],
+        variant: { familyId: origQ, relation: 'numbers_only', preserved: ['区间'], changed: ['数值'], spoilsNext: 'none' },
+      };
+      await sendTeach('content.recordKnowledgeEdgeEvidence', 'proof-' + i, {
+        id: oid('proof' + i), purpose: 'teaching', method: 'trusted_source', edge,
+      });
+      await sendTeach('content.createVerifiedKnowledgeEdge', 'edge-' + i, {
+        id: oid('edge' + i), purpose: 'teaching', edge, verification: oref('proof' + i),
+      });
+      const prePaper = oid('pre-paper' + i), preAttempt = oid('pre-attempt' + i);
+      vi.setSystemTime(new Date(at(2)));
+      await sendTeach('activity.saveWorkbookPaper', 'pre-paper-' + i, {
+        id: prePaper, data: {
+          title: '普通练习卷', materialId: null, savedAt: at(1),
+          questions: [{ id: 'pre-q', kind: 'exact', prompt: origPrompt, answers: ['1'], sourceQuestionRef: oref('orig-q' + i) }],
+        },
+      });
+      await sendTeach('activity.submitWorkbookAttempt', 'pre-attempt-' + i, {
+        id: preAttempt, data: { paperId: prePaper, requestId: 'pre-attempt-' + i, submittedAt: at(2), answers: { 'pre-q': '0' } },
+      });
+      await mutateFactAccess(db, prePaper, { purpose });
+      await mutateFactAccess(db, preAttempt, { purpose });
+      const key = oid('post' + i), forecastId = derivationId(stableId('forecast-ord', key)), requestedAt = at(i + 2);
+      vi.setSystemTime(new Date(requestedAt));
+      const { id: postPaper, itemId } = await host.lockedTx(tx => writer.save(tx, {
+        requestId: key, title: '变式后测', materialId: null,
+        questions: [{ kind: 'exact', prompt: varPrompt, answers: ['1'], sourceQuestionRef: oref('var-q' + i) }],
+      }));
+      const opened = await host.snapshot(tx => openRetentionTarget(tx, host.read(tx, 'teaching'), postPaper, itemId));
+      const { target, paper } = opened;
+      const through = at(29);
+      const effectiveTick = await host.tx(tx => tx.withLearnerWrite(async tick => {
+        const input = {
+          observedThrough: tick, window: { requestedAt, through }, observations: [],
+          target: { ...target, condition: 'variant', dimensions: { kcId: 'bounds' } },
+          canonicalEvidence: {
+            clock_watermark: tick, as_of_at: requestedAt, events: [{
+              ref: preAttempt, rev: 1, occurred_at: at(2), concept_ids: ['bounds'], item_novelty: 'isomorphic',
+              help_level: 'independent', outcome: 'incorrect', score_norm: 0, claim_ids: [],
+            }],
+          },
+        };
+        await seedDerivationSlot(tx, tick, {
+          id: forecastId, slotType: 'predict.forecast', slotKey: key, deriver: 'learner/retention-forecast@1',
+          manifest: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick, inputs: [] },
+          value: { kind: 'value', value: { input, method: { id: 'cognition', version: '6.1' }, estimate: { kind: 'unknown' } } },
+        });
+        return tick;
+      }));
+      await host.lockedTx(async tx => {
+        const turn = oid('turn' + i);
+        await recordMemoryUtilization(tx, 'companion_turn', turn, [{ fact: { id: book, rev: 2 }, feedback: 'used' }]);
+        await tx.query('UPDATE memory_utilization SET recorded_at=$1 WHERE event_source=$2', [at(i + 3), turn]);
+      });
+      vi.setSystemTime(new Date(at(i + 7)));
+      const issued = await host.lockedTx(tx => writer.start(tx, {
+        forecastKey: key, forecastId, effectiveTick, paper: target.paper, paperEpoch: opened.accessEpoch,
+        itemId, gradingVersion: 'workbook-v1', through,
+      }, paper, requestedAt));
+      const { issuance } = await host.snapshot(tx => readPosttestIssuance(tx, host.read(tx, 'teaching'), issued.id));
+      await host.lockedTx(tx => writer.submit(tx, issued.id, issuance, paper, { answer: '1' }));
+    }
+    const result = await runWeeklyLiftV2({ ...batch, reopenPairs: reopenRetentionPairs }, { asOf: at(30) });
+    expect(result.results).toMatchObject([{ status: 'applied', verdict: 'verified', lanes: { lane2: 'computed' } }]);
+    const stale = await host.snapshot(tx => scanDataEntropy(tx, Date.parse(at(100))));
+    expect(stale).toContainEqual(expect.objectContaining({ dimension: 'stale_verified_playbooks', subjectId: book }));
   } finally {
     vi.useRealTimers();
     await python.close();
