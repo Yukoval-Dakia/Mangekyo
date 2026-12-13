@@ -122,6 +122,39 @@ describe('MAN-256 原生 mkx', () => {
     expect(store.getSnapshot('lesson').values.x).toBeCloseTo(0.26);
   });
 
+  it('reprojects a growing path between transformed groups while streaming', async () => {
+    const frame = (d: string) => <MkxBlock streaming source={[
+      '<State name="t" initial={0.5}/><Stage viewBox="0 0 100 100">',
+      '<Group translate={[35,0]}><Path id="rail" d="' + d + '"/></Group>',
+      '<Group translate={[10,0]}><Drag mode="onPath" path="#rail" bind="t"/></Group>',
+    ].join('')} />;
+    mounted = await mountComponent(frame('M0 0L40 0'));
+    const drag = dragHandle();
+    const rail = find('[data-path]');
+    Object.assign(rail, {
+      getTotalLength: () => rail.getAttribute('d')?.endsWith('80 0') ? 80 : 40,
+      getPointAtLength: (x: number) => ({ x, y: 0 }),
+      getScreenCTM: () => new DOMMatrix([2, 0, 0, 2, 70, 0]),
+    });
+    Object.assign(drag, { getScreenCTM: () => new DOMMatrix([2, 0, 0, 2, 20, 0]) });
+    await mounted.rerender(frame('M0 0L40 0 '));
+    expect(find('circle').getAttribute('cx')).toBe('45');
+    await mounted.rerender(frame('M0 0L40 0L80 0'));
+    expect(find('circle').getAttribute('cx')).toBe('65');
+    await pointer(drag, 'pointerdown', 150, 20);
+    expect(drag.getAttribute('aria-valuenow')).toBe('0.25');
+  });
+
+  it('keeps function argument commas inside string and object preset assignments', async () => {
+    const store = await diagram('<Preset set="x=clamp(x,0,5); y=max(2,x)" label="限幅"/>' +
+      '<Preset set={{x: max(x, min(7,8)), y: 2}} label="恢复"/>');
+    const buttons = mounted.container.querySelectorAll('button');
+    await clickElement(buttons[0]!);
+    expect(store.getSnapshot('lesson').values).toMatchObject({ x: 5, y: 10 });
+    await clickElement(buttons[1]!);
+    expect(store.getSnapshot('lesson').values).toMatchObject({ x: 7, y: 2 });
+  });
+
   it('clears stale numerical output on a singularity and stops cross-diagram feedback', async () => {
     const store = await diagram('<Derive name="q" expr={1/x}/><Metric value={q}/>');
     expect(store.getSnapshot('lesson').values.q).toBe(0.1);

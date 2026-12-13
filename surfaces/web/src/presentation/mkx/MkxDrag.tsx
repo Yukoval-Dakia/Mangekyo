@@ -36,7 +36,19 @@ function track(el: SVGGElement, path: string) {
     el.querySelector<SVGPathElement>('path[data-track]');
   const length = geometry?.getTotalLength?.();
   if (!geometry || !length || !Number.isFinite(length)) return;
-  return (t: number) => geometry.getPointAtLength(length * t);
+  // Sample and compare in the handle's local space, including transforms on sibling groups.
+  const pathMatrix = geometry.getScreenCTM?.();
+  const dragMatrix = el.getScreenCTM?.();
+  const toDrag = pathMatrix && dragMatrix ? dragMatrix.inverse().multiply(pathMatrix) : undefined;
+  return (t: number) => {
+    const point = geometry.getPointAtLength(length * t);
+    // Chrome can return a legacy SVGMatrix without DOMMatrix.transformPoint.
+    if (!toDrag) return point;
+    return {
+      x: toDrag.a * point.x + toDrag.c * point.y + toDrag.e,
+      y: toDrag.b * point.x + toDrag.d * point.y + toDrag.f,
+    };
+  };
 }
 
 function nearest(point: Point, at: (t: number) => Point) {
@@ -115,8 +127,10 @@ export function MkxDrag({ node, scene, box, children }: NodeProps & { box: Box; 
   useLayoutEffect(() => {
     if (!group.current || !path || custom || xy || max <= min) return;
     const at = track(group.current, pathName);
-    if (at) setPosition(at(clamp((value - min) / (max - min), 0, 1)));
-  }, [path, pathName, value, min, max, custom, xy, scene.streaming]);
+    const next = at?.(clamp((value - min) / (max - min), 0, 1));
+    setPosition(old => old?.x === next?.x && old?.y === next?.y ? old : next);
+    // Each new document prefix or state snapshot can move a referenced path without changing its id.
+  }, [path, pathName, value, min, max, custom, xy, scene.vars]);
 
   function handle() {
     if (custom) return children;

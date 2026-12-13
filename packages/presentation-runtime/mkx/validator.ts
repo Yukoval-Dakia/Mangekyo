@@ -88,7 +88,16 @@ export function parseMkxSyms(value: string): Record<string, string> | undefined 
 export function parseMkxPreset(value: string): Record<string, string> | undefined {
   const body = value.trim().replace(/^\{([\s\S]*)\}$/, '$1');
   const patch: Record<string, string> = Object.create(null);
-  for (const pair of body.split(/[,;]/)) {
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i <= body.length; i++) {
+    const c = body[i];
+    if (c === '(') depth++;
+    if (c === ')') depth--;
+    if (depth < 0 || (i === body.length && depth !== 0)) return;
+    if (depth || (i < body.length && c !== ',' && c !== ';')) continue;
+    const pair = body.slice(start, i);
+    start = i + 1;
     const match = /^\s*(["']?)([A-Za-z_]\w*)\1\s*[:=]\s*(.+)$/.exec(pair);
     if (!match || !validKey(match[2]!) || Object.hasOwn(patch, match[2]!) || !isMathExpr(match[3]!)) return;
     patch[match[2]!] = match[3]!;

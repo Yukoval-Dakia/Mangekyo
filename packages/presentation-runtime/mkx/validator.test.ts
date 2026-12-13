@@ -27,6 +27,8 @@ describe('mkx vocabulary and pedagogy', () => {
     expect(valid('<Drag state="constructor"/>')).toBe(false);
     expect(valid('<Drag target="x;alert()"/>')).toBe(false);
     expect(valid('<Preset set={{ x: 2, "y": x+1 }}/>')).toBe(true);
+    expect(valid('<Preset set={{ x: clamp(max(x,1),0,100), y: atan2(x,2) }}/>')).toBe(true);
+    expect(valid('<Preset set={{ x: clamp(x,0,100, y: 1 }}/>')).toBe(false);
     expect(valid('<Preset set={{ __proto__: 1 }}/>')).toBe(false);
     expect(valid('<Preset values={{ x: malicious() }}/>')).toBe(false);
   });
