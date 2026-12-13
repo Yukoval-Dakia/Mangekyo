@@ -470,7 +470,8 @@ describe('MAN-174 Top10#7: textbook formulas render through the single MathText/
           onNarrowChange: () => undefined,
         }),
       );
-      expect(html, latex).toContain(`<div class="ro-toc-title"><p>${normalizedKatex(latex, false)}</p></div>`);
+      const formula = normalizedKatex(latex, false);
+      expect(html, latex).toContain(`<div class="ro-toc-title"><p data-standalone-math="true">${formula}</p></div>`);
       expect(html, latex).not.toContain('katex-display');
     }
   });
