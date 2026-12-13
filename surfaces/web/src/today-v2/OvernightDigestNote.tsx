@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, requestId } from '../api';
 import { RESEARCH_SETTINGS_CHANGED_EVENT } from '../research';
 import { handleInternalLinkClick, safeInternalHref } from '../shared/safe-navigation';
@@ -78,12 +78,29 @@ function DigestItem({ item, onNavigate, onUndone }: {
   );
 }
 
-/** 昨晚教研静默轻札：无成果不渲染；有成果折叠为单行，展开 ≤2 件，底角一键暂停/恢复。 */
+function digestTime(items: readonly OvernightDigestItem[], now = new Date()) {
+  const latest = Math.max(...items.map(item => Date.parse(item.changedAt)).filter(Number.isFinite));
+  if (!Number.isFinite(latest) || latest > now.getTime()) return '';
+  const day = new Date(latest).toDateString();
+  if (day === now.toDateString()) return now.getTime() - latest < 5 * 60_000 ? '刚刚' : '稍早';
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  return day === yesterday.toDateString() ? '昨晚' : '之前';
+}
+
+/** 教研静默轻札：无成果不渲染；有成果折叠为单行，展开 ≤2 件，底角一键暂停/恢复。 */
 export function OvernightDigestNote({ onNavigate }: { readonly onNavigate?: Navigate }) {
   const { data: digest, replace } = useOvernightDigest();
   const [undone, setUndone] = useState<readonly string[]>([]);
   const [pauseFailed, setPauseFailed] = useState(false);
   const [pauseBusy, setPauseBusy] = useState(false);
+  const [, refreshClock] = useState(0);
+  const hasOutcomes = Boolean(digest?.outcomes?.length);
+  useEffect(() => {
+    if (!hasOutcomes) return;
+    const timer = window.setInterval(() => refreshClock(value => value + 1), 60_000);
+    return () => window.clearInterval(timer);
+  }, [hasOutcomes]);
   if (!digest) return null;
   const visible = usableOutcomes(digest.outcomes ?? [])
     .filter(item => !undone.includes(item.id))
@@ -91,7 +108,7 @@ export function OvernightDigestNote({ onNavigate }: { readonly onNavigate?: Navi
   if (!visible.length) return null;
   const isPaused = digest.paused === true;
   const summaryText =
-    `昨晚教研团替你备好了 ${visible.length} 件事 · 用去后台额度 ${money(digest.spentUsd)}（展开查看）`;
+    `${digestTime(visible)}教研团替你备好了 ${visible.length} 件事 · 用去后台额度 ${money(digest.spentUsd)}（展开查看）`;
   async function togglePause() {
     if (!digest || pauseBusy || digest.carePaused) return;
     setPauseFailed(false);
@@ -107,7 +124,7 @@ export function OvernightDigestNote({ onNavigate }: { readonly onNavigate?: Navi
     } catch { setPauseFailed(true); } finally { setPauseBusy(false); }
   }
   return (
-    <SurfaceCard as="section" tone="lowest" pad="compact" className="overnight-digest-note" aria-label="昨晚教研轻札">
+    <SurfaceCard as="section" tone="lowest" pad="compact" className="overnight-digest-note" aria-label="教研小记">
       <Disclosure
         variant="inline"
         summary={summaryText}

@@ -18,7 +18,7 @@ export interface ModelCapabilities {
 export interface DiscoveredModel { id: string; displayName: string; ownedBy?: string; capabilities: ModelCapabilities }
 export interface DiscoverModelsResponse { models: DiscoveredModel[]; sourceUrl: string; protocol: ProviderProtocol }
 export interface ProviderProfileSummary {
-  accountRevision?: string; id: string; vendorId?: string | undefined; vendorName?: string | undefined;
+  localZeroCost?: boolean; accountRevision?: string; id: string; vendorId?: string | undefined; vendorName?: string | undefined;
   label: string; baseUrl: string; protocol: ProviderProtocol; model: string;
   reasoningEffort: string; capabilities?: ModelCapabilities | undefined; hasKey: boolean;
 }
@@ -27,13 +27,14 @@ export interface McpServerSummary {
 }
 export interface Settings extends Pick<
   ProviderProfileSummary,
-  'accountRevision' | 'baseUrl' | 'model' | 'protocol' | 'reasoningEffort' | 'capabilities' | 'hasKey'
+  'accountRevision' | 'baseUrl' | 'model' | 'protocol' | 'reasoningEffort' | 'capabilities' | 'hasKey' | 'localZeroCost'
 > {
   routes?: Partial<Record<ModelTaskKey, string>>; routeEfforts?: Partial<Record<ModelTaskKey, string>>;
   activeProviderId: string; providers: ProviderProfileSummary[]; mcpServers: McpServerSummary[];
   hasExaKey: boolean; allowSearch: boolean; visualMode?: ArtifactVisualMode;
 }
-export type ProviderProfileInput = Partial<Omit<ProviderProfileSummary, 'hasKey' | 'accountRevision'>> & { apiKey?: string };
+export type ProviderProfileInput =
+  Partial<Omit<ProviderProfileSummary, 'hasKey' | 'accountRevision' | 'localZeroCost'>> & { apiKey?: string };
 export type McpServerInput = Partial<Omit<McpServerSummary, 'hasToken'>> & { token?: string };
 export type SettingsUpdate = Partial<
   Pick<Settings, 'routes' | 'routeEfforts' | 'activeProviderId' | 'allowSearch' | 'visualMode'> &

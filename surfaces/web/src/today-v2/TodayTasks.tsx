@@ -129,6 +129,11 @@ function TaskActionButton({
     const packRef = candidate.open;
     return <Button {...base} onClick={() => onOpenPack(packRef)}>{primaryLabel(candidate, roamActive)}</Button>;
   }
+  if (candidate.open?.kind === 'material' && candidate.freshMaterial && !candidate.firstCut &&
+      !candidate.freshMaterial.redPenErrorCount && !roamActive) {
+    const href = `/companion?mode=prepare&probe=1&material=${encodeURIComponent(candidate.open.id)}`;
+    return <Button {...base} href={href} onNavigate={onNavigate}>用这份材料出摸底题</Button>;
+  }
   const openHref = candidate.firstCut?.href ?? (candidate.open ? vocabSessionHref(candidate.open, mode, duration) : null);
   return openHref ? <Button {...base} href={openHref} onNavigate={onNavigate}>{primaryLabel(candidate, roamActive)}</Button> : null;
 }

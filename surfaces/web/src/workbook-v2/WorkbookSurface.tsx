@@ -1,4 +1,4 @@
-import type { CorrectionReflection } from './RubricAssessmentCard.tsx';
+import { AssessTrigger, type CorrectionReflection } from './RubricAssessmentCard.tsx';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { deletedSubmission, formatLearnerError, repairStep, requestId, submissionId, type Settings } from '../api.ts';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark.ts';
@@ -129,6 +129,7 @@ function WorkbookSession({
   const deletionGeneration = useSyncExternalStore(subscribeDeletionWatermark, observedDeletionWatermark);
   const attachments = usePaperAttachments(paperId);
   const assessmentSettings = modelSettings?.data && forTask(modelSettings.data, 'assessment');
+  const [approvedScope, approveScope] = useState<string>();
   const items = sitting?.items ?? {};
   const { busy, error, queued: queuedOffline } = submitState;
   const setSubmitError = (msg: string) => setSubmitState(s => ({ ...s, error: msg }));
@@ -608,14 +609,26 @@ function WorkbookSession({
     setBusyAction({ kind, itemId });
     try { await task(); } catch (caught: unknown) { setActionError(onError(caught)); } finally { setBusyAction(null); }
   }
-  const handleAssess = (itemId: string) => {
+  const scope = JSON.stringify([reviewKey, selectedRoute(assessmentSettings), assessmentSettings?.accountRevision, deletionGeneration]);
+  const destination = assessmentSettings && {
+    model: assessmentSettings.model, baseUrl: assessmentSettings.baseUrl, scope,
+    authorized: assessmentSettings.localZeroCost === true || approvedScope === scope,
+  };
+  const handleAssess = (ids: string[]) => {
     if (!submittedAttempt || !assessmentSettings) return;
     const route = selectedRoute(assessmentSettings);
-    void runReviewAction('assess', itemId, async () => {
-      applyLoadedPaper(await assessRubric(paperId, submittedAttempt.id, {
-        requestId: requestId(), questionId: itemId, consent: 'send-question-answer-rubric',
-        providerBaseUrl: assessmentSettings.baseUrl, ...(route ? { route } : {}),
-      }));
+    void runReviewAction('assess', ids[0]!, async () => {
+      if (!assessmentSettings.localZeroCost) approveScope(scope);
+      for (const questionId of ids) {
+        setBusyAction({ kind: 'assess', itemId: questionId });
+        const next = await assessRubric(paperId, submittedAttempt.id, {
+          requestId: requestId(), questionId, consent: 'send-question-answer-rubric',
+          providerBaseUrl: assessmentSettings.baseUrl, ...(route ? { route } : {}),
+          localOnly: assessmentSettings.localZeroCost === true, accountRevision: assessmentSettings.accountRevision,
+        });
+        applyLoadedPaper(next);
+        if (!next.attempts?.some(a => a.id === submittedAttempt.id && a.rev === submittedAttempt.rev)) break;
+      }
     }, caught => formatLearnerError(caught, '批改没有完成。'));
   };
   const handleRecheckCritique = (itemId: string, checkId: string, revisedAnswer: string) => {
@@ -739,9 +752,15 @@ function WorkbookSession({
   const reviewFeedback = currentFeedback && solutionEligible && !solutionPresentation.allowed
     ? { ...currentFeedback, expected: null, explanation: null } : currentFeedback;
   const currentAssessment = current ? assessmentByQuestion.get(current.id) : undefined;
-  const currentAssessEligible = submittedAttempt !== null && current?.kind === 'rubric' && currentFeedback?.answer != null &&
-    (!currentAssessment || (!currentAssessment.critique && currentAssessment.verdict === 'pending')) &&
-    Boolean(assessmentSettings);
+  const pendingIds = submittedAttempt && destination ? questions.filter(q => {
+    const answer = feedbackByQuestion.get(q.id)?.answer;
+    const assessment = assessmentByQuestion.get(q.id);
+    const appeal = own(review?.appeals, q.id);
+    return q.kind === 'rubric' && typeof answer === 'string' && answer.trim() &&
+      !formalCriteria?.some(c => c.itemId === q.id) && !(appeal?.status === 'resolved' && !appeal.stale) &&
+      (!assessment || (!assessment.critique && assessment.verdict === 'pending'));
+  }).map(q => q.id) : [];
+  const currentAssessEligible = Boolean(current && pendingIds.includes(current.id));
   const currentCorrection = submittedAttempt && current && currentFeedback && (currentCorrected || isMistake(currentReviewVerdict)) &&
     currentFeedback.answer != null && correctionItemIds.has(current.id) && typeof submittedAttempt.rev === 'number'
     ? { attemptRev: submittedAttempt.rev, recorded: currentCorrected } : undefined;
@@ -791,12 +810,12 @@ function WorkbookSession({
         onSavedTakeawayChange: (id: string, next: SavedTakeawayState | null) => setSavedTakeaways(p => ({ ...p, [id]: next })),
         attemptId: submittedAttempt.id, attemptRev: submittedAttempt.rev, assessment: currentAssessment,
         assessEligible: currentAssessEligible, assessing: busyAction?.kind === 'assess' && busyAction.itemId === current.id,
-        onAssess: currentAssessEligible ? () => handleAssess(current.id) : undefined,
+        onAssess: currentAssessEligible ? () => handleAssess([current.id]) : undefined,
         onRecheckCritique: currentAssessment?.critique && assessmentSettings
           ? (checkId: string, revisedAnswer: string) => handleRecheckCritique(current.id, checkId, revisedAnswer)
           : undefined,
         critiqueRecheckBusy: busyAction?.kind === 'recheck' && busyAction.itemId === current.id,
-        assessmentDestination: assessmentSettings && { model: assessmentSettings.model, baseUrl: assessmentSettings.baseUrl },
+        assessmentDestination: destination,
         correction: currentCorrection, correctionBusy: busyAction?.kind === 'correct' && busyAction.itemId === current.id,
         onCorrect: currentCorrection ? note => handleCorrect(current.id, currentCorrection.attemptRev, note) : undefined,
         reviewActions: review ? {
@@ -846,6 +865,10 @@ function WorkbookSession({
           setPaperUrlAttempt();
         }}
       />
+      {destination && pendingIds.length > 0 && total > 1 && !singleQuestionOnly && (
+        <AssessTrigger key={scope} destination={destination} assessing={busyAction?.kind === 'assess'}
+          count={pendingIds.length} onAssess={() => handleAssess(pendingIds)} />
+      )}
       {submittedAttempt && !singleQuestionOnly && !paper.sealedPractice && total > 1 && (
         <ExamPacingMirrorCard key={reviewKey} paperId={paperId} attempt={submittedAttempt} onChange={refreshPaper} />
       )}

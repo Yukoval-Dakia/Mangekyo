@@ -46,6 +46,25 @@ describe('MAN-112 OvernightDigestNote quiet note', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    [new Date(2026, 11, 10, 23, 59), '昨晚'],
+    [new Date(2026, 11, 11, 0, 3), '稍早'],
+    [new Date(2026, 11, 11, 0, 9), '刚刚'],
+  ] as const)('按最新一项的本地日期显示时间 %s', async (date, prefix) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 11, 0, 10));
+    stubApi({ outcomes: [
+      { ...ITEMS[0]!, changedAt: new Date(2026, 11, 10, 23, 0).toISOString() },
+      { ...ITEMS[1]!, changedAt: date.toISOString() },
+    ] });
+    const view = await mountComponent(<OvernightDigestNote />);
+    await flushMicrotasks(8);
+    expect(text(view)).toContain(prefix + '教研团替你备好了');
+    await view.unmount();
+  });
+
   it('renders nothing when the off-screen period produced no substantive outcomes', async () => {
     stubApi({ outcomes: [] });
     const view = await mountComponent(<OvernightDigestNote />);
@@ -82,8 +101,8 @@ describe('MAN-112 OvernightDigestNote quiet note', () => {
     await flushMicrotasks(8);
     const note = view.container.querySelector('.overnight-digest-note')!;
     expect(note).not.toBeNull();
-    expect(view.container.querySelectorAll('[aria-label="昨晚教研轻札"]')).toHaveLength(1);
-    expect(text(view)).toContain('昨晚教研团替你备好了 2 件事 · 用去后台额度 $0.03（展开查看）');
+    expect(view.container.querySelectorAll('[aria-label="教研小记"]')).toHaveLength(1);
+    expect(text(view)).toContain('刚刚教研团替你备好了 2 件事 · 用去后台额度 $0.03（展开查看）');
     expect(note.querySelector('.m3e-disclosure-trigger')).not.toBeNull();
     expect(note.querySelector('[data-open="true"]')).toBeNull();
     // 零红点 / 零未读角标

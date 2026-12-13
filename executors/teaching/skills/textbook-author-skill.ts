@@ -73,6 +73,7 @@ const SCHEMA_HINT =
   textbookText('schema');
 const sysPrompt = (mode: TextbookAuthorMode) => [
   textbookText('role'),
+  textbookText('level'),
   mode === 'full' ? FULL_PROMPT : textbookText('cheatsheet'),
   SCHEMA_HINT,
 ].join('\n');
@@ -167,7 +168,10 @@ const ASSIST_PROMPTS: Record<TextbookAssistAction, string> = {
 export const TextbookAssistSkill: StructuredSkillSpec<TextbookAssistInput, TextbookAssistBlockBody> = {
   id: 'textbook-assist', mode: 'background_deep', retryOnEmpty: 1, retryOnTruncated: true, autoRepairRounds: 1,
   buildPrompt: ({ assembledContext, ...payload }) =>
-    buildLayeredMessages(ASSIST_PROMPTS[payload.action], assembledContext, `教材段落共创请求：\n${JSON.stringify(payload)}`),
+    buildLayeredMessages(
+      [textbookText('level'), ASSIST_PROMPTS[payload.action]].join('\n'), assembledContext,
+      `教材段落共创请求：\n${JSON.stringify(payload)}`,
+    ),
   parse: (raw, _text, { action }) => {
     if (action === 'interactive_lab') {
       const title = cleanText(raw.title, 160);

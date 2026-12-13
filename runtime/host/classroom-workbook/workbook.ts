@@ -4,6 +4,7 @@ import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
 import type { TeachingDispatch } from '@mangekyo/teaching';
+import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import { assessWithAgent } from '@mangekyo/teaching/skills/assessment-skill';
 import * as k from '@mangekyo/kernel/host-api';
 import {
@@ -825,7 +826,10 @@ export function openWorkbook(
     });
     const settings = await hc.loadSettings('assessment');
     if (request.publicSearchQuery && !settings.allowSearch) fail(400, '请在设置中启用公开检索。');
-    if (request.providerBaseUrl !== settings.baseUrl || !hc.routeMatchesInput(asRecord(input).route, settings)) {
+    const { route, localOnly, accountRevision } = asRecord(input);
+    if (request.providerBaseUrl !== settings.baseUrl || !hc.routeMatchesInput(route, settings) ||
+        (localOnly === true && !isLocalZeroCostProvider(settings)) ||
+        (accountRevision !== undefined && accountRevision !== hc.providerAccount(settings)?.accountRevision)) {
       fail(409, '接收作答的模型地址变了，请重新确认批改。');
     }
     const prior = selected.existing;

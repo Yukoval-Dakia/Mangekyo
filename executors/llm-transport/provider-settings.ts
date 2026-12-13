@@ -286,6 +286,11 @@ export function flatten(stored: StoredSettings, task?: ModelTask, fallbackExaKey
   };
 }
 
+export function isLocalZeroCostProvider(provider: { baseUrl: string; apiKey?: string | undefined }): boolean {
+  if (provider.apiKey?.trim()) return false;
+  try { return isLocalServiceHost(new URL(provider.baseUrl).hostname); } catch { return false; }
+}
+
 export function publicSettings(settings: ProviderSettings) {
   return {
     ...(settings.routes ? { routes: settings.routes } : {}),
@@ -295,6 +300,7 @@ export function publicSettings(settings: ProviderSettings) {
     ...(settings.capabilities ? { capabilities: settings.capabilities } : {}),
     activeProviderId: settings.activeProviderId,
     accountRevision: providerAccount(settings)?.accountRevision,
+    localZeroCost: isLocalZeroCostProvider(settings),
     providers: settings.providers.map(provider => ({
       id: provider.id,
       ...(provider.vendorId === undefined ? {} : { vendorId: provider.vendorId }),
@@ -303,6 +309,7 @@ export function publicSettings(settings: ProviderSettings) {
       model: provider.model, reasoningEffort: provider.reasoningEffort,
       ...(provider.capabilities ? { capabilities: provider.capabilities } : {}),
       accountRevision: provider.credentialRevision, hasKey: Boolean(provider.apiKey),
+      localZeroCost: isLocalZeroCostProvider(provider),
     })),
     mcpServers: settings.mcpServers.map(server => ({
       id: server.id, ...(server.label === undefined ? {} : { label: server.label }),

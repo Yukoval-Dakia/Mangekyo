@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from 'react';
+import { markdownHeading } from '../../../shared/presentation/intake-title.ts';
 import { apiFetch, ApiError, formatLearnerError, submissionId } from '../api';
 import { Dictation } from '../classroom-voice';
 import { bindDeletionWatermark, subscribeDeletionWatermark, synchronizeDeletion, verifyGenerationReceipt } from '../deletion-watermark';
@@ -36,6 +37,12 @@ export interface UnifiedCaptureSheetProps {
   defaultPurpose?: IntakePurpose; onPurposeChange?: (purpose: IntakePurpose) => void;
   draftKey?: string; titleDraftKey?: string; showTitleInput?: boolean;
   onClose?: () => void; onSaved?: (result: UnifiedCaptureResult) => void; onNavigate?: (href: string) => void;
+}
+
+export function suggestedCaptureTitle(text: string, file?: File): string {
+  if (file) return /\.(?:txt|md|markdown)$/i.test(file.name) ? '' : file.name.replace(/\.[^.]+$/, '');
+  if (LINK_RE.test(text)) return text.slice(0, 240).toWellFormed();
+  return markdownHeading(text) ?? text.trimStart().split(/[\r\n]/, 1)[0]!.slice(0, 60).toWellFormed();
 }
 
 const ACCEPTED = '.pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff,.txt,.md,.markdown';
@@ -262,10 +269,9 @@ export function UnifiedCaptureSheet({
     const ctrl = new AbortController();
     reqRef.current = ctrl;
 
-    const rawTitle = (showTitleInput ? title.trim() : '')
-      || (files.length === 0 && trimmed ? (LINK_RE.test(trimmed) ? trimmed.slice(0, 240) : trimmed.slice(0, 60)) : '')
-      || files[0]?.name.replace(/\.[^.]+$/, '') || '课后速记';
-    const finalTitle = sealedBox && !rawTitle.startsWith('【考后封存】') ? `【考后封存】${rawTitle}` : rawTitle;
+    const rawTitle = (showTitleInput ? title.trim() : '') || suggestedCaptureTitle(trimmed, files[0]);
+    const displayTitle = rawTitle || files[0]?.name || '课后速记';
+    const finalTitle = sealedBox && !rawTitle.startsWith('【考后封存】') ? `【考后封存】${displayTitle}` : rawTitle;
     const fingerprint = JSON.stringify([purposePreset, extraction, trimmed, finalTitle, files.map(f => [f.name, f.size, f.lastModified])]);
     if (!batchRef.current || batchRef.current.fingerprint !== fingerprint) batchRef.current = { fingerprint, id: submissionId() };
     const id = batchRef.current.id;
@@ -285,7 +291,8 @@ export function UnifiedCaptureSheet({
             : { ...pending, kind: 'material', text: trimmed },
         );
         clearDraft();
-        setReceipt({ state: 'stored-local', recognizeOffline: useVision, pageCount: files.length || 1, title: finalTitle, ...(note ? { note } : {}),
+        setReceipt({ state: 'stored-local', recognizeOffline: useVision, pageCount: files.length || 1,
+          title: finalTitle || displayTitle, ...(note ? { note } : {}),
         });
         finish({ id, offlineQueued: true, sealedBox });
         return;
