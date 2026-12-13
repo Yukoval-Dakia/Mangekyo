@@ -1,0 +1,154 @@
+// Keep multi-backtick spans, tilde fences and unfinished streaming examples opaque.
+export function outsideCode(source: string, transform: (part: string, last: boolean) => string,
+  code: (part: string) => string = part => part, mkx = false,
+) {
+  const marker = /^[ \t]*(`{3,}|~{3,})[^\n]*|^ {4}[^\n]*|^\t[^\n]*|`+/gm;
+  let start = 0;
+  let result = '';
+  for (let match; (match = marker.exec(source));) {
+    const fence = match[1];
+    if (mkx && !fence && !match[0].startsWith('`')) {
+      marker.lastIndex = match.index + 1;
+      continue;
+    }
+    if (fence) {
+      const close = new RegExp('^[ \\t]*' + fence[0] + '{' + fence.length + ',}[ \\t]*\\r?$', 'gm');
+      close.lastIndex = marker.lastIndex;
+      marker.lastIndex = close.exec(source) ? close.lastIndex : source.length;
+    } else if (match[0].startsWith('`')) {
+      const end = new RegExp('(?<!`)' + match[0] + '(?!`)', 'g');
+      end.lastIndex = marker.lastIndex;
+      marker.lastIndex = end.exec(source) ? end.lastIndex : source.length;
+    }
+    result += transform(source.slice(start, match.index), false) + code(source.slice(match.index, marker.lastIndex));
+    start = marker.lastIndex;
+  }
+  return result + transform(source.slice(start), true);
+}
+
+export type SymRoleTone = 'primary' | 'accent' | 'warn';
+
+export function isSymRoleTone(value: unknown): value is SymRoleTone {
+  return value === 'primary' || value === 'accent' || value === 'warn';
+}
+
+export type InlineNode =
+  | { kind: 'text' | 'strong'; text: string }
+  | { kind: 'literal'; text: string; fallback: string }
+  | { kind: 'mark'; highlight: 'key' | 'condition' | 'trap'; text: string }
+  | { kind: 'ink'; tone: SymRoleTone; text: string }
+  | { kind: 'note'; number: number; text: string };
+
+export function hasInline(source: string, streaming = false) {
+  return /:(?:mark|ink|note)\[/.test(source) || (streaming && /:(?:m(?:a(?:rk?)?)?|i(?:nk?)?|n(?:o(?:te?)?)?)?$/.test(source));
+}
+
+// Scan paired delimiters once, including nested links. Never expand a directive inside another one.
+function closePair(source: string, open: number, left: string, right: string) {
+  let depth = 1;
+  let i = open + 1;
+  for (; i < source.length && source[i] !== '\n'; i++) {
+    if (source[i] === left) depth++;
+    if (source[i] === right && !--depth) break;
+  }
+  return i;
+}
+
+function plainLabel(text: string) {
+  return text.replace(/:(?:mark|ink|note)\[|\](?:\{[^{}\n]*\})?/g, '');
+}
+
+// Keep directive attributes in a single mkx text node. Ordinary {expressions} still go through the math validator.
+export function inlineEnd(source: string, start: number) {
+  const opening = /:(mark|ink|note)\[/y;
+  opening.lastIndex = start;
+  if (!opening.test(source)) return start;
+  const close = closePair(source, opening.lastIndex - 1, '[', ']');
+  if (source[close] !== ']') return close;
+  if (source[close + 1] !== '{') return close + 1;
+  const end = closePair(source, close + 1, '{', '}');
+  return end + Number(source[end] === '}');
+}
+
+export function parseInline(source: string, { streaming = false, mkx = false, fallback = false } = {},
+  count = { marks: 0, notes: 0 },
+): InlineNode[] {
+  if (!hasInline(source, streaming)) return [{ kind: 'text', text: source }];
+  const nodes: InlineNode[] = [];
+  // Preserve UTF-16 offsets so opaque code can be copied verbatim, even inside links or quotes.
+  const scan = outsideCode(source, part => part, code => code.replace(/[^\n]/g, '\0'), mkx);
+  const tokens = new RegExp([
+    /^ {0,3}>[^\n]*|^ {0,3}\[[^\]\n]+\]:[^\n]*/.source,
+    /\n[ \t\r]*\n|\\[$:]|\$\$?|\\[[(]|\[|:(mark|ink|note)\[|:[a-z]*$|https?:\/\/[^\s<>]+/.source,
+  ].join('|'), 'gm');
+  let start = 0;
+  function flush(end: number) {
+    if (end > start) nodes.push({ kind: 'text', text: source.slice(start, end) });
+  }
+  const callout = fallback && /^>\s*\[!(?:example|check|pitfall|intuition)\]/im.test(scan);
+  for (let match; (match = tokens.exec(scan));) {
+    const [token, tag] = match;
+    const at = match.index;
+    if (callout && token.trimStart().startsWith('>')) {
+      tokens.lastIndex = at + token.indexOf('>') + 1;
+      continue;
+    }
+    if (token === '[') {
+      let end = closePair(scan, at, '[', ']');
+      if (scan[end + 1] === '(') end = closePair(scan, end + 1, '(', ')');
+      tokens.lastIndex = end + 1;
+      continue;
+    }
+    if (token === '$' || token === '$$' || token === '\\[' || token === '\\(') {
+      const close = token === '\\[' ? '\\]' : token === '\\(' ? '\\)' : token;
+      const end = scan.indexOf(close, tokens.lastIndex);
+      if (end < 0) break;
+      tokens.lastIndex = end + close.length;
+      continue;
+    }
+    if (!tag) {
+      if (token.startsWith('\n')) count.marks = 0;
+      if (streaming && token.startsWith(':') && at + token.length === scan.length && hasInline(token, true)) {
+        flush(at);
+        return nodes;
+      }
+      continue;
+    }
+    const body = tokens.lastIndex;
+    const close = closePair(scan, body - 1, '[', ']');
+    const label = source.slice(body, close);
+    const attrs = scan[close + 1] === '{' && scan[close] === ']';
+    const last = attrs ? closePair(scan, close + 1, '{', '}') : close;
+    const complete = scan[close] === ']' && (attrs ? scan[last] === '}' : tag === 'note');
+    const end = Math.min(scan.length, last + Number(scan[last] === (attrs ? '}' : ']')));
+    flush(at);
+    if (!complete && streaming && end === scan.length) return nodes;
+    const attr = attrs ? scan.slice(close + 2, last) : '';
+    const plain = complete && label.trim() && !/[\0\r\n<>[\]{}`$]|https?:\/\/|href\s*=/i.test(label);
+    const kind = /^kind=(key|condition|trap)$/.exec(attr)?.[1];
+    const tone = /^tone=(\w+)$/.exec(attr)?.[1];
+    if (plain && tag === 'mark' && (kind === 'key' || kind === 'condition' || kind === 'trap')) {
+      if (count.marks < 2 && [...label].length <= 14) {
+        count.marks++;
+        nodes.push({ kind: 'mark', highlight: kind, text: label });
+      } else {
+        nodes.push({ kind: 'strong', text: label });
+      }
+    } else if (plain && tag === 'ink' && isSymRoleTone(tone) && [...label].length <= 64) {
+      nodes.push({ kind: 'ink', tone, text: label });
+    } else if (plain && tag === 'note' && !attrs && [...label].length <= 120) {
+      nodes.push({ kind: 'note', number: ++count.notes, text: label });
+    } else {
+      nodes.push({ kind: 'literal', text: source.slice(at, end), fallback: plainLabel(label) });
+    }
+    start = tokens.lastIndex = end;
+  }
+  flush(source.length);
+  return nodes;
+}
+
+export function stripInline(text: string, mkx = false): string {
+  if (!hasInline(text)) return text;
+  return parseInline(text, { fallback: true, mkx })
+    .map(n => n.kind === 'literal' ? n.fallback : n.kind === 'note' ? '（' + n.text + '）' : n.text).join('');
+}

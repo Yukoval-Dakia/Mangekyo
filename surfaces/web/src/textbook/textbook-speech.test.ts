@@ -273,3 +273,15 @@ it('MAN-134 keeps transient cloud speech failures distinct from missing configur
   await Promise.resolve();
   expect(errors).toEqual(['语音服务请求较多，请稍后再试。']);
 });
+
+it('MAN-310 reads text, note meanings and diagram summaries without markup', () => {
+  const source = ':mark[条件]{kind=condition}是:ink[光滑]{tone=accent}。:note[无摩擦]';
+  for (const speech of [
+    joined(text('a', source)),
+    joined({ id: 'b', parentId: null, body: { kind: 'mkx', source: '<Stack/>', fallback: source } }),
+  ]) {
+    expect(speech).toContain('条件是光滑');
+    expect(speech).toContain('无摩擦');
+    expect(speech).not.toMatch(/:note|:mark|:ink|tone=|kind=/);
+  }
+});

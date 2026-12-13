@@ -399,3 +399,48 @@ describe('MAN-256 原生 mkx', () => {
     ]);
   });
 });
+
+it('MAN-310 keeps a wide stack bounded, renders controlled text and aligns finite compact readings', async () => {
+  await diagram([
+    '<Stack measure="wide">:mark[守恒]{kind=key} <Sym id="x">位置</Sym> :mark[前]{kind=condition}',
+    ':mark[后]{kind=trap} :ink[参照系]{tone=accent} :note[忽略阻力] {x}',
+    '<Compare mode="rows" before="原" after="现"/>',
+    '<Compare mode="columns"><Sym id="a">静止</Sym><Sym id="b">运动</Sym></Compare>',
+    ...['value={-0.003}', 'value={0}', 'value={1.2}', 'value="NaN"', 'value={1/0}', 'value=""', ''].map(
+      value => '<Metric surface="flat" compact precision={2} ' + value + '/>',
+    ),
+    '</Stack>',
+  ].join('\n'));
+  expect(find('article[data-measure="wide"] > .mkx-Stack[data-measure="wide"]')).toBeTruthy();
+  expect(find('[data-mode="rows"]').children).toHaveLength(2);
+  expect(find('[data-mode="columns"]').children).toHaveLength(2);
+  expect(find('mark[data-hl-kind="key"]').textContent).toBe('守恒');
+  expect(find('mark[data-hl-kind="condition"]').textContent).toBe('前');
+  expect(find('strong').textContent).toBe('后');
+  expect(find('.mk-ink[data-ink-tone="accent"]').textContent).toBe('参照系');
+  expect(find('.mk-note-toggle').getAttribute('aria-expanded')).toBe('false');
+  const metrics = mounted.container.querySelectorAll('.mkx-Metric[data-compact="true"][data-surface="flat"] strong');
+  expect(Array.from(metrics, el => el.textContent?.trim())).toEqual(['0.00', '0.00', '1.20', '—', '—', '—', '—']);
+  expect(styles).toMatch(/\.mkx-Compare\[data-mode="rows"\].*minmax\(0, 1fr\)/);
+  expect(styles).toContain('@container diagram (max-width: 560px)');
+});
+
+it('MAN-310 streams only complete annotations and preserves the preceding sentence', async () => {
+  mounted = await mountComponent(<MkxBlock source="<Stack>已知 :mark[半截]{kind=" streaming />);
+  expect(contents()).toBe('已知 ');
+  await mounted.rerender(<MkxBlock source="<Stack>已知 :mark[完整]{kind=trap}</Stack>" />);
+  expect(find('mark').textContent).toBe('完整');
+});
+
+it('MAN-310 preserves nested element text inside Preset buttons without nesting interactive spans', async () => {
+  await diagram(
+    '<State name="v" initial={2}/><Stack>' +
+    '<Preset set={{v:0}}><Sym id="v">速度归零</Sym>（当前 <SymVal id="v" fallback="2" unit="m/s"/>）</Preset>' +
+    '</Stack>',
+  );
+  const button = find('.mkx-Preset button');
+  expect(button.textContent).toBe('速度归零（当前 2 m/s）');
+  expect(button.querySelector('[role="button"]')).toBeNull();
+  await clickElement(button);
+  expect(button.textContent).toBe('速度归零（当前 0 m/s）');
+});

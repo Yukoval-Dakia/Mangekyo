@@ -5,7 +5,7 @@ import {
 } from './classroom-contract';
 import { Icon } from './icons';
 import MathText from './math-text';
-import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
+import { stripInline, stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { MkxBlock } from './presentation/mkx/MkxBlock';
 import { useVisualMode } from './presentation/visual-mode';
 import { ArtifactView } from './presentation/ArtifactView';
@@ -66,7 +66,7 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
               {block.snapshot.choices.map(choice => (
                 <button key={choice} type="button" className="classroom-choice-btn" disabled={disabled}
                   data-selected={draft === choice || undefined} onClick={() => onDraftChange(choice)}>
-                  <MathText text={stripMkxToFallback(choice, { preserveSymbols: true })} />
+                  <MathText text={stripMkxToFallback(stripInline(choice), { preserveSymbols: true })} />
                 </button>
               ))}
             </div>
@@ -303,7 +303,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                   <div className="classroom-block-body">
                     {block === intro && <MasteredBridgeStrip bridge={links?.masteredBridge} />}
                     <ReadingPatchMargin blockId={block.id} patches={links?.prereqMicroPatches}>
-                      <MathText text={stripMkxToFallback(block.markdown, { preserveSymbols: true })} />
+                      <MathText text={stripMkxToFallback(block.markdown, { preserveSymbols: visualMode !== 'simple' })} />
                     </ReadingPatchMargin>
                     {matchedPattern && index === 0 && (
                       <div className="classroom-block-anchor"><InhibitionAnchorCard pattern={matchedPattern} compact /></div>

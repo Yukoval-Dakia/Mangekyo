@@ -145,7 +145,7 @@ function textUnits(raw: string): SpeechUnit[] {
 
 function bodyUnits(body: Body): SpeechUnit[] {
   if (body.kind === 'text') return textUnits(stripMkxToFallback(body.text));
-  if (body.kind === 'mkx') return [{ text: body.fallback }];
+  if (body.kind === 'mkx') return [{ text: stripMkxToFallback(body.fallback) }];
   if (body.kind === 'formula') return [{ text: formulaSpeech(stripMkxToFallback(body.latex)) }];
   if (body.kind === 'table') {
     const columns = body.rows.reduce((widest, row) => Math.max(widest, row.length), 0);

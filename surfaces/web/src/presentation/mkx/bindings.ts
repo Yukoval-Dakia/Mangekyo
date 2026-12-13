@@ -1,13 +1,15 @@
 import type { KeyboardEvent, PointerEvent, SyntheticEvent } from 'react';
 import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
-import type { MkxAttribute, MkxElement, MkxNode } from '@mangekyo/presentation-runtime/mkx';
-import { sanitizeSymKey, type SymValue } from '../page-doc-state.ts';
+import { stripInline, type InlineNode, type MkxAttribute, type MkxElement, type MkxNode } from '@mangekyo/presentation-runtime/mkx';
+import { sanitizeSymKey, type SymRoleTone, type SymValue } from '../page-doc-state.ts';
 
 type Attr = MkxAttribute | undefined;
 export type Values = Record<string, number>;
 export interface Scene {
   vars: Values;
   values: Readonly<Record<string, SymValue>>;
+  inline: ReadonlyMap<MkxNode, InlineNode[]>;
+  symRoles: Readonly<Record<string, SymRoleTone>>;
   streaming: boolean;
   fallback: string;
   scopeId: string;
@@ -42,7 +44,7 @@ export function text(a: Attr, vars: Values): string {
 }
 
 export function content(nodes: MkxNode[], vars: Values) {
-  return nodes.map(n => n.kind === 'text' ? n.text : n.kind === 'expr' ? text(n, vars) : '').join('');
+  return nodes.map(n => n.kind === 'text' ? stripInline(n.text, true) : n.kind === 'expr' ? text(n, vars) : '').join('');
 }
 
 export function numbers(a: Attr, vars: Values) {
@@ -65,6 +67,7 @@ export function brush(node: MkxElement, scene: Scene, key = sanitizeSymKey(node.
   };
   return {
     'data-sym': key,
+    'data-sym-tone': node.attrs.tone || node.attrs.stroke || node.attrs.fill ? undefined : scene.symRoles[key],
     'data-sym-active': active ? 'true' : undefined,
     tabIndex: 0,
     onFocus: activate,

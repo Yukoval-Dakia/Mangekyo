@@ -1,3 +1,4 @@
+import { hasInline, outsideCode, stripInline } from './inline.ts';
 import { rewriteMkxFences, splitMkxSegments } from './parser.ts';
 import { validateMkxSource } from './validator.ts';
 
@@ -6,28 +7,6 @@ export const MKX_SYM_VALUE = new RegExp(
   String.raw`<SymVal\s+id\s*=\s*(["'])([\w.:-]{1,64})\1\s+fallback\s*=\s*` +
   String.raw`(?:"([^"<>\n]*)"|'([^'<>\n]*)')\s*(?:/>|>\s*</SymVal\s*>)`, 'g',
 );
-
-// Keep multi-backtick spans, tilde fences and unfinished streaming examples opaque.
-export function outsideCode(source: string, transform: (part: string, last: boolean) => string) {
-  const marker = /^[ \t]*(`{3,}|~{3,})[^\n]*|^ {4}[^\n]*|^\t[^\n]*|`+/gm;
-  let start = 0;
-  let result = '';
-  for (let match; (match = marker.exec(source));) {
-    const fence = match[1];
-    if (fence) {
-      const close = new RegExp('^[ \\t]*' + fence[0] + '{' + fence.length + ',}[ \\t]*\\r?$', 'gm');
-      close.lastIndex = marker.lastIndex;
-      marker.lastIndex = close.exec(source) ? close.lastIndex : source.length;
-    } else if (match[0].startsWith('`')) {
-      const end = new RegExp('(?<!`)' + match[0] + '(?!`)', 'g');
-      end.lastIndex = marker.lastIndex;
-      marker.lastIndex = end.exec(source) ? end.lastIndex : source.length;
-    }
-    result += transform(source.slice(start, match.index), false) + source.slice(match.index, marker.lastIndex);
-    start = marker.lastIndex;
-  }
-  return result + transform(source.slice(start), true);
-}
 
 // Wait for the complete inline directive before asking Markdown to render it.
 // Ordinary comparisons and generic types are released as soon as the prefix differs.
@@ -46,7 +25,7 @@ export function stripPendingSymTail(text: string) {
 }
 
 export function mkxSummary(value?: string): string | undefined {
-  const text = value?.trim();
+  const text = value && stripInline(value).trim();
   if (!text || /[<>{}`]|\[\[artifact:/i.test(text)) return;
   return text;
 }
@@ -77,11 +56,13 @@ export function stripMkxToFallback(markdown: string, options?: { preserveSymbols
   if (options?.preserveSymbols) {
     return rewriteMkxFences(markdown, block => mkxSummary(block.fallback) ?? mkxSummary(block.title) ?? '（互动图解）');
   }
-  if (!markdown.includes('`') && !markdown.includes('<Sym') && !markdown.includes('\\sym')) return markdown;
+  if (!hasInline(markdown) && !markdown.includes('`') && !/<Sym|\\sym/.test(markdown)) return markdown;
   return splitMkxSegments(markdown, { streaming: true }).map(segment => {
     if (segment.kind === 'text') {
-      if (!/<Sym|\\sym/.test(segment.text)) return segment.text;
-      return outsideCode(segment.text, part => part
+      const text = stripInline(segment.text);
+      if (!/<Sym|\\sym/.test(text)) return text;
+      return outsideCode(text, part => part
+        .replace(/<SymbolRole\b[^<>\n]*(?:>|$)/g, '')
         .replace(MKX_SYM, '$3')
         .replace(MKX_SYM_VALUE, (_, _quote, _key, a, b) => a ?? b)
         .replace(/<SymVal(?=\s)[^<>\n]*?(?:\/>|>[^<>\n]*<\/SymVal\s*>)/g, plainSymValue)

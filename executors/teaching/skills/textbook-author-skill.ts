@@ -2,7 +2,7 @@ import { teachingSkillSections } from '../skill-content.ts';
 import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
 import { cleanText, isRecord, PromptComposer, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import {
-  isMkxRoot, mkxSummary, splitMkxSegments, stripMkxToFallback, validateMkxSource, type MkxNode, type MkxSegment,
+  isMkxRoot, mkxSummary, stripInline, splitMkxSegments, stripMkxToFallback, validateMkxSource, type MkxNode, type MkxSegment,
 } from '@mangekyo/presentation-runtime/mkx';
 import { isSpoilerMarkup, type AssembledLearnerContext } from '@mangekyo/kernel';
 import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
@@ -109,8 +109,9 @@ const productionLabels = [
 function editorialError(...values: (string | undefined)[]) {
   for (const value of values) {
     if (!value) continue;
-    const label = value.match(/画布\s*[一二12](?=$|[\s\p{P}]|中|展示|显示|上展示)|(?<![父字])母思想/u)?.[0]
-      ?? productionLabels.find(term => value.includes(term));
+    const visible = stripInline(value);
+    const label = visible.match(/画布\s*[一二12](?=$|[\s\p{P}]|中|展示|显示|上展示)|(?<![父字])母思想/u)?.[0]
+      ?? productionLabels.find(term => visible.includes(term));
     if (label) return `含禁用元话术「${label}」，请改写为具体学科问题或条件，去掉界面名称和操作口令。`;
   }
   return undefined;
@@ -147,7 +148,7 @@ function readDiagram(
   const result = validateMkxSource(source);
   if (!result.ok) return fail(result.error);
   if (!result.doc.children.some(isMkxRoot)) return fail('mkx.source 缺少可渲染的图解元素');
-  if (isSpoilerMarkup(source)) return fail('mkx.source 含剧透标记');
+  if (isSpoilerMarkup(source) || isSpoilerMarkup(stripInline(source, true))) return fail('mkx.source 含剧透标记');
   if (!fallback) return fail('缺少安全的纯文本 fallback');
   const editorial = diagramTextError(result.doc.children);
   if (editorial) return { editorial };

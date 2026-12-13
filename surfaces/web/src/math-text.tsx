@@ -1,5 +1,7 @@
+import { hasInline } from '@mangekyo/presentation-runtime/mkx';
+import { Inline, inlineMarkdown } from './presentation/mkx/Inline.tsx';
 import {
-  memo, useMemo, type AnchorHTMLAttributes, type HTMLAttributes, type KeyboardEvent,
+  memo, useId, useMemo, type AnchorHTMLAttributes, type HTMLAttributes, type KeyboardEvent,
   type MouseEvent, type PointerEvent, type ReactNode,
 } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from 'react-markdown';
@@ -147,7 +149,7 @@ function SymInline({
   readonly extra?: HTMLAttributes<HTMLSpanElement> | undefined;
   readonly children?: ReactNode;
 }) {
-  const { activeSym, values, setActiveSym } = usePageDocState(scopeId);
+  const { activeSym, values, symRoles, setActiveSym } = usePageDocState(scopeId);
   symKey ??= valKey;
   const active = Boolean(symKey && activeSym === symKey);
   const liveVal = valKey && Object.hasOwn(values, valKey) ? values[valKey] : undefined;
@@ -174,6 +176,7 @@ function SymInline({
       {...interactive}
       className={cls || undefined}
       data-sym={symKey}
+      data-sym-tone={symKey ? symRoles[symKey] : undefined}
       data-sym-value={valKey}
       data-sym-active={active ? 'true' : undefined}
     >
@@ -190,17 +193,25 @@ const MathText = memo(function MathText({ text, streaming = false, citations, on
   symScopeId?: string | undefined;
 }) {
   const hasSym = useMemo(() => hasSymDirective(text), [text]);
-  const plainFastPath = !citations?.size && !hasSym && !RICH_TEXT_RE.test(text);
+  const inlineId = useId();
+  const inline = useMemo(() => hasInline(text, streaming) ? inlineMarkdown(text, streaming, inlineId) : null,
+    [text, streaming, inlineId]);
+  const plainFastPath = !inline && !citations?.size && !hasSym && !RICH_TEXT_RE.test(text);
   const blocks = useMemo(() => {
     if (plainFastPath) return [] as string[];
-    return splitMarkdownBlocks(preprocessMathText(streaming ? remendStreamingMarkdown(text) : text, citations, textbook));
-  }, [plainFastPath, text, streaming, citations, textbook]);
+    const source = inline?.markdown ?? text;
+    return splitMarkdownBlocks(preprocessMathText(streaming ? remendStreamingMarkdown(source) : source, citations, textbook));
+  }, [plainFastPath, inline, text, streaming, citations, textbook]);
 
   const components = useMemo<Components | undefined>(() => {
-    if (!citations?.size && !hasSym) return undefined;
+    if (!inline && !citations?.size && !hasSym) return undefined;
     const out: Components = {
       a(props: AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps) {
         const href = typeof props.href === 'string' ? props.href : '';
+        if (inline && href.startsWith(inline.prefix)) {
+          const node = inline.nodes[Number(href.slice(inline.prefix.length))];
+          if (node && node.kind !== 'text') return <Inline node={node} />;
+        }
         if (hasSym) {
           const parsed = parseSymHref(href);
           if (parsed) {
@@ -240,7 +251,7 @@ const MathText = memo(function MathText({ text, streaming = false, citations, on
       };
     }
     return out;
-  }, [citations, onNavigate, hasSym, symScopeId]);
+  }, [citations, inline, onNavigate, hasSym, symScopeId]);
 
   if (plainFastPath) return text ? <p>{text}</p> : null;
   return <>{blocks.map((block, index) => <MathBlock key={index} block={block} components={components} />)}</>;
