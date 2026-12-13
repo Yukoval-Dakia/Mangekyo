@@ -59,7 +59,8 @@ export async function projectWorkbookReview(
   for (const { id, rev, attempt, appeals } of attempts) {
     if (!await available(attempt.paperId)) continue;
     const formal = rev !== undefined && attempt.paper.assessmentRelease && formalAssessment ? await formalAssessment(attempt.paper, { id, rev }) : undefined;
-    result.push(...workbookMistakes(attempt, assessments.get(id) ?? [], seen, formal, appeals));
+    result.push(...workbookMistakes(attempt, assessments.get(id) ?? [], seen, formal, appeals)
+      .map(entry => ({ ...entry, attemptId: id, occurredAt: attempt.submittedAt })));
   }
   return result;
 }

@@ -1,5 +1,6 @@
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import { parseAsset, questionPrompt, questionSolutionFields } from '@mangekyo/module-content/views/asset-contract';
+import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
   describeBasisFact, agentFlowFromRecord, projectRecordFlow, recordFlowAttemptQuestions,
   type FlowGraphSnapshot, type RawFlowFact, type RecordFlowMasteryLevel, type RecordFlowView,
@@ -11,6 +12,7 @@ export type ConceptAuthoringMode = 'full' | 'cheatsheet' | 'concept_gap' | 'mist
 export type ConceptAuthoringQuery = {
   readonly topic?: string; readonly conceptId?: string; readonly conceptIds?: readonly string[];
   readonly sourceQuestionId?: string; readonly attemptId?: string; readonly mode?: ConceptAuthoringMode;
+  readonly mistakeItemId?: string; readonly subject?: string;
 };
 export type AuthoringBasisSnippet = {
   readonly id: string; readonly rev: number; readonly title: string; readonly excerpt: string;
@@ -190,18 +192,27 @@ function itemAnswer(attempt: RawFlowFact, itemId: string, limit: number) {
 }
 
 function selectAttempt(
-  snap: FlowGraphSnapshot, attemptId: string, held: ReadonlySet<string>, wantedSourceQuestionId?: string,
+  snap: FlowGraphSnapshot, attemptId: string, held: ReadonlySet<string>, wantedSourceQuestionId?: string, mistakeItemId?: string,
 ): AttemptSelection | undefined {
   const attempt = snap.factsById.get(attemptId);
   if (!canUse(attempt, snap, held) || attempt.type !== 'activity.workbookAttempt') return undefined;
   const data = rec(attempt.data);
   const paper = snap.factsById.get(str(data.paperId));
-  if (paper && !canUse(paper, snap, held)) return undefined;
+  if ((paper || mistakeItemId) && !canUse(paper, snap, held)) return undefined;
   const questionsById = recordFlowAttemptQuestions(data, paper?.data);
   const rows = arr(data.feedback).map(rec);
   const isWrong = (row: Record<string, unknown>) =>
     ['incorrect', 'partial'].includes(snap.assessmentsByKey.get(`${attemptId}:${str(row.questionId)}`)?.verdict ?? str(row.result));
   const sourceOf = (row: Record<string, unknown>) => str(rec(questionsById.get(str(row.questionId))?.sourceQuestionRef).id);
+  if (mistakeItemId) {
+    const row = rows.find(item => str(item.questionId) === mistakeItemId);
+    if (!row || !isWrong(row)) return undefined;
+    const sourceQuestionId = sourceOf(row);
+    if (wantedSourceQuestionId && sourceQuestionId !== wantedSourceQuestionId) return undefined;
+    if (sourceQuestionId && !canUse(snap.factsById.get(sourceQuestionId), snap, held)) return undefined;
+    const prompt = text(questionsById.get(mistakeItemId)?.prompt, 2400);
+    return prompt ? { attempt, itemId: mistakeItemId, prompt, sourceQuestionId } : undefined;
+  }
   const matches = wantedSourceQuestionId ? rows.filter(item => sourceOf(item) === wantedSourceQuestionId) : rows;
   const choices = matches.length ? matches : rows;
   const row = choices.find(isWrong) ?? choices[0];
@@ -311,6 +322,12 @@ function authoringConcepts(
   const { snap, heldFactIds } = request;
   const allowed = (fact?: RawFlowFact): fact is RawFlowFact => canUse(fact, snap, heldFactIds) && isConcept(fact);
   const resolve = (ids: readonly string[]) => ids.map(id => snap.factsById.get(id)).filter(allowed);
+  if (request.subject) {
+    const subject = normalized(request.subject);
+    return [...snap.factsById.values()].filter(allowed)
+      .filter(fact => normalized(extractDiscipline(fact.data) ?? '') === subject)
+      .slice(0, 4);
+  }
   if (explicit) {
     const ids = unique([...(request.conceptId ? [request.conceptId] : []), ...(request.conceptIds ?? [])]);
     const concepts = resolve(ids);
@@ -359,15 +376,26 @@ function authoringMistakes(request: AuthoringBasisRequest, selectedFlows: readon
 }
 
 function authoringAnchor(request: AuthoringBasisRequest) {
-  const { snap, heldFactIds, attemptId } = request;
+  const { snap, heldFactIds, attemptId, mistakeItemId } = request;
   const mode = request.mode ?? (request.scene === 'today_practice' ? 'concept_gap'
     : request.sourceQuestionId || attemptId ? 'mistake_variant' : 'full');
   const explicitId = str(request.sourceQuestionId);
-  const selection = attemptId ? selectAttempt(snap, attemptId, heldFactIds, explicitId) : undefined;
+  const selection = attemptId ? selectAttempt(snap, attemptId, heldFactIds, explicitId, mistakeItemId) : undefined;
   const id = explicitId || selection?.sourceQuestionId;
-  const sourceQuestion = id ? sourceContext(snap, id, heldFactIds, selection) : undefined;
-  const explicit = Boolean(request.conceptId || request.conceptIds?.length || explicitId || attemptId);
-  return { mode, sourceQuestion, explicit };
+  const source = id ? sourceContext(snap, id, heldFactIds, selection) : undefined;
+  const sourceQuestion = source && mistakeItemId && selection ? { ...source, prompt: selection.prompt } : source;
+  const mistake: AuthoringMistakeRecord | undefined = mistakeItemId && selection ? {
+    attemptId: selection.attempt.id,
+    paperId: str(rec(selection.attempt.data).paperId),
+    itemId: selection.itemId,
+    questionPrompt: selection.prompt,
+    ...(selection.sourceQuestionId ? { questionId: selection.sourceQuestionId } : {}),
+    ...(sourceQuestion?.learnerAnswer ? { learnerAnswer: sourceQuestion.learnerAnswer } : {}),
+    summary: '学习者选中的错题，请围绕这道题考查的概念与易错步骤补题。',
+    occurredAt: isoOrNull(str(rec(selection.attempt.data).submittedAt)),
+  } : undefined;
+  const explicit = Boolean(request.conceptId || request.conceptIds?.length || explicitId || attemptId || request.subject);
+  return { mode, sourceQuestion, explicit, mistake };
 }
 
 const forgettingTrend = (retrievability: number | null): AuthoringForgettingTrend =>
@@ -407,13 +435,18 @@ function assessAuthoringBasis(
 
 function directAuthoringBasis(request: AuthoringBasisRequest): ConceptAuthoringContext {
   const { snap, heldFactIds: held } = request;
-  const topic = str(request.topic);
-  const { mode, sourceQuestion, explicit } = authoringAnchor(request);
+  const topic = str(request.subject) || str(request.topic);
+  const { mode, sourceQuestion, explicit, mistake } = authoringAnchor(request);
   const assembled = filterAssembled(request.assembledContext, snap, held);
   const parsedTopic = topicQuery(topic);
   const concepts = authoringConcepts(request, explicit, sourceQuestion, assembled.ids, parsedTopic);
   const { concept, conceptIds, selectedFlows, witnessFlows, mastery, relatedConcepts } = authoringProfile(snap, concepts, sourceQuestion);
   const mistakes = authoringMistakes(request, selectedFlows);
+  if (mistake) {
+    const duplicate = mistakes.findIndex(m => m.attemptId === mistake.attemptId && m.itemId === mistake.itemId);
+    if (duplicate >= 0) mistakes.splice(duplicate, 1);
+    mistakes.unshift(mistake);
+  }
   const crystals = (request.mistakeCrystals ?? []).filter(crystal =>
     !held.has(crystal.id) && !(crystal.sourceFactIds ?? []).some(factId => held.has(factId)) &&
     (conceptIds.length ? conceptIds.includes(crystal.conceptId)
@@ -457,7 +490,7 @@ function directAuthoringBasis(request: AuthoringBasisRequest): ConceptAuthoringC
     ((hasGoalSkeleton && id === goalId) || crystalIds.has(id) || canUse(snap.factsById.get(id), snap, held)));
 
   return assessAuthoringBasis(mode, hasGoalSkeleton, {
-    topic: topic || concept?.title || '', ...(concept ? { concept } : {}), conceptIds,
+    topic: topic || concept?.title || mistake?.questionPrompt?.slice(0, 120) || '', ...(concept ? { concept } : {}), conceptIds,
     mastery, relatedConcepts, mistakes, stickingPoints, ...materials, ...(sourceQuestion ? { sourceQuestion } : {}), witnessFactIds,
     ...(assembled.value ? { assembledContext: assembled.value } : {}),
   });
@@ -490,7 +523,7 @@ function fallbackConceptIds(request: AuthoringBasisRequest): string[] {
 export function buildAuthoringBasis(request: AuthoringBasisRequest): ConceptAuthoringContext {
   const direct = directAuthoringBasis(request);
   const fallbackAllowed = (request.mode === 'concept_gap' || (request.scene === 'today_practice' && request.mode === undefined)) &&
-    !request.conceptId && !request.conceptIds?.length && !request.sourceQuestionId && !request.attemptId;
+    !request.conceptId && !request.conceptIds?.length && !request.sourceQuestionId && !request.attemptId && !request.subject;
   if (!fallbackAllowed || direct.emptyReason !== 'no_matching_concept_or_source') return direct;
   for (const conceptId of fallbackConceptIds(request).slice(0, 8)) {
     const fallback = directAuthoringBasis({ ...request, conceptId, conceptIds: [conceptId] });

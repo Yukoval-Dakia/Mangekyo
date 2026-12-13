@@ -23,7 +23,7 @@ import {
   intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand,
 } from '@mangekyo/module-content/views/intake-question-graph';
 import { withSilentCompletion } from '../core/silent-action-effects.ts';
-import { buildAuthoredQuestionCommands } from './authoring.ts';
+import { buildAuthoredQuestionCommands, checkIqdbAuthoringTarget } from './authoring.ts';
 import {
   bindQuestionExecution, independentQuestionExecutions, matchesQuestionExecution, verificationSteps,
 } from '@mangekyo/module-content/views/question-effects';
@@ -40,8 +40,8 @@ import {
 import { verifyVerbatimGrounding } from '@mangekyo/module-content/views/reading-preflight';
 import { foldArchetypeClusters } from '@mangekyo/module-content/views/archetype-folding';
 import {
-  assetType, interactiveQuestionSlots, publicQuestionBlocks, questionAsset, questionContractHints, questionPrompt,
-  questionSolutionFields, resolveQuestionSharedMaterials, type QuestionAsset,
+  assetType, authoredVerificationSummary, interactiveQuestionSlots, publicQuestionBlocks, questionAsset,
+  questionContractHints, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials, type QuestionAsset,
 } from '@mangekyo/module-content/views/asset-contract';
 import { resolveKnowledgeEntity, type ResolvableEntityInput } from '@mangekyo/module-content/views/entity-resolver';
 import {
@@ -66,7 +66,7 @@ import {
   clientRequest, endpointFactId, RequestError, requestError, resolveAuthorizedProvider, rethrowEndpointError, runConfirmedEndpointEffect,
 } from '../core/endpoint-kit.ts';
 import {
-  fieldError, loadedDeriver, parseRequest, purpose, storageRead, studioHost, studioModule, teachingRead, ulidExact,
+  fieldError, loadedDeriver, parseRequest, purpose, requestText, storageRead, studioHost, studioModule, teachingRead, ulidExact,
 } from '../core/identity.ts';
 import { intakeIdFor } from '../core/intake-lifecycle.ts';
 import { trySync } from '../core/read-support.ts';
@@ -135,12 +135,19 @@ export function parseAuthorRequest(raw: Record<string, unknown>) {
   const conceptId = optId('conceptId', '知识点标识');
   const sourceQuestionId = optId('sourceQuestionId', '原题标识');
   const attemptId = optId('attemptId', '作答标识');
+  const subject = raw.subject === undefined ? undefined : requestText(raw.subject, 'subject', '请选择已有学科。', 64);
+  const mistakeItemId = raw.mistakeItemId === undefined
+    ? undefined : requestText(raw.mistakeItemId, 'mistakeItemId', '错题题号无效。', 128);
+  if (subject && (mode !== 'concept_gap' || conceptId || attemptId || sourceQuestionId))
+    throw fieldError('subject', '请只选择一个补题方向。', subject);
+  if (mistakeItemId && (!attemptId || conceptId))
+    throw fieldError('mistakeItemId', '请选择一次作答中的错题。', mistakeItemId);
   if (count !== undefined && (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 3))
     throw fieldError('count', '出题数量须为 1 到 3。', count);
   if (format !== undefined && format !== 'text' && format !== 'interactive' && format !== 'auto')
     throw fieldError('format', '题型格式无效。', format);
   const topic = typeof raw.topic === 'string' ? raw.topic.trim().slice(0, 200) || undefined : undefined;
-  const topicInput = compact({ conceptId, topic, sourceQuestionId, attemptId });
+  const topicInput = compact({ conceptId, subject, topic, sourceQuestionId, attemptId, mistakeItemId });
   return { requestId, mode, topicInput, authorOptions: compact({ count, format } as const), issuePaper: raw.issuePaper === true } as const;
 }
 
@@ -410,7 +417,13 @@ export function openIqdb(
           if (!asset) return row;
           const ids = new Set([...(linked.get(row.id) ?? []), ...questionContractHints(asset).kcIds]);
           const conceptIds = [...ids].filter(id => snapshots.has(id));
-          return conceptIds.length ? { ...row, conceptIds } : row;
+          const verificationSummary = row.verificationStatus === 'pending' || row.verificationStatus === 'unverified_ai'
+            ? authoredVerificationSummary(asset) : undefined;
+          return {
+            ...row,
+            ...(conceptIds.length ? { conceptIds } : {}),
+            ...(verificationSummary ? { verificationStatus: 'unverified_ai' as const, verificationSummary } : {}),
+          };
         });
         return {
           questions,
@@ -679,6 +692,7 @@ export function openIqdb(
         const { snapshots, context } = await loadAuthoringBasis(tx, {
           mode, ...topicInput, surface: 'copilot',
         }, resolution.maySend);
+        const authorize = await checkIqdbAuthoringTarget(tx, topicInput, context, snapshots, resolution.maySend);
         if (mode === 'mistake_variant' && raw.forceGenerate !== true && context.sourceQuestion?.id) {
           const edges: { id: FactId; edge: ReturnType<typeof parseKnowledgeEdge> }[] = [];
           for (const s of snapshots.values()) {
@@ -710,7 +724,7 @@ export function openIqdb(
         if (mode === 'mistake_variant' && !context.sourceQuestion?.prompt?.trim())
           throw requestError(400, '缺少原题题干，无法生成变式。', 'invalid_input');
         const witnesses = authoringWitnesses(snapshots, context.witnessFactIds);
-        return { kind: 'ai' as const, context, witnesses, snapshots };
+        return { kind: 'ai' as const, context, witnesses, snapshots, authorize };
       });
 
       if (prepared.kind === 'pool') {
@@ -729,6 +743,7 @@ export function openIqdb(
         db,
         {
           scope: 'iqdb-author', requestId, facts: prepared.snapshots, maySend: resolution.maySend, purpose, signal,
+          authorize: prepared.authorize,
           input: {
             mode, ...topicInput, ...authorOptions,
             ...(issuePaper ? { issuePaper } : {}), provider: resolution.provider.model,
@@ -793,7 +808,11 @@ export function openIqdb(
           const m = authored.questions[draftIndex];
           return {
             ...q, href: recordHref(q.id),
-            ...(m?.format ? { format: m.format } : {}), ...(m?.verification ? { verification: m.verification } : {}),
+            ...(m?.format ? { format: m.format } : {}),
+            ...(m?.verification ? {
+              verification: m.verification,
+              verificationStatus: m.verification.status === 'verified' ? 'verified' as const : 'unverified_ai' as const,
+            } : {}),
           };
         }),
         ...paper,

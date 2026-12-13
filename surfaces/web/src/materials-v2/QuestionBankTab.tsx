@@ -2,7 +2,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useSta
 import {
   api, ApiError, authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin, formatLearnerError,
   listDurableJobs, requestId, submissionId, subscribeDurableJobEvents,
-  type AuthoringUiError, type AuthorQuestionsResponse, type DurableJobRecord, type QuestionSelectionPlan,
+  type AuthoringUiError, type AuthorQuestionsInput, type AuthorQuestionsResponse, type DurableJobRecord, type QuestionSelectionPlan,
 } from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker';
@@ -31,7 +31,9 @@ interface TeachingNotice {
 interface AuthoredResult {
   readonly count: number; readonly href: string; readonly origin: string | null;
   readonly fromPool: boolean; readonly interactive: boolean; readonly selectionPlan?: QuestionSelectionPlan;
+  readonly verificationNotes: readonly string[];
 }
+type AuthorConcept = { readonly id: string; readonly title: string; readonly discipline?: string; readonly entityKind?: string };
 interface CardSharedProps {
   readonly isBusy: boolean; readonly isAnyBusy: boolean; readonly isCited: boolean;
   readonly onPractice: (actionKey: string, payload: PracticeQuestionPayload) => void;
@@ -53,6 +55,19 @@ function describeCompoundGaps(gaps: readonly string[]): string {
 
 const matchesQuery = (query: string, fields: readonly (string | null | undefined)[]): boolean =>
   !query || fields.some(f => f && f.toLowerCase().includes(query));
+
+function authoringTarget(selection: string, mistakes: readonly NormalizedMistakeItem[]): Partial<AuthorQuestionsInput> {
+  if (selection.startsWith('concept:')) return { conceptId: selection.slice('concept:'.length) };
+  if (selection.startsWith('subject:')) return { subject: selection.slice('subject:'.length) };
+  const mistake = mistakes.find(m => `mistake:${m.key}` === selection);
+  if (!mistake?.attemptId) return {};
+  return {
+    mode: mistake.sourceRef ? 'mistake_variant' : 'concept_gap',
+    attemptId: mistake.attemptId,
+    mistakeItemId: mistake.questionId,
+    ...(mistake.sourceRef ? { sourceQuestionId: mistake.sourceRef.id } : {}),
+  };
+}
 
 async function resolveSourceMaterialHref(question: NormalizedBankQuestion): Promise<string> {
   try {
@@ -127,6 +142,7 @@ const FlatQuestionCard = memo(function FlatQuestionCard({
         {compound && <Chip tone="info">复合大题 · {compound.partCount} 小问</Chip>}
       </div>
       <h3 className="mv2-item-title">{question.title}</h3>
+      {question.verificationSummary && <p className="mv2-author-label">{question.verificationSummary}</p>}
       {compound && question.summary && <div className="mv2-compound-summary"><Message text={question.summary} /></div>}
       <PromptDisclosure prompt={question.prompt} structure={question.structure} summary={question.summary} />
       <div className="mv2-item-actions">
@@ -248,6 +264,8 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
   const [teachingBusyKey, setTeachingBusyKey] = useState<string | null>(null);
   const [teachingNotice, setTeachingNotice] = useState<TeachingNotice | null>(null);
   const [authorSheetOpen, setAuthorSheetOpen] = useState(false);
+  const [authorSelection, setAuthorSelection] = useState('auto');
+  const [authorConcepts, setAuthorConcepts] = useState<readonly AuthorConcept[]>([]);
   const [authoring, setAuthoring] = useState<{ busy: boolean; error: AuthoringUiError | null; result: AuthoredResult | null }>({
     busy: false, error: null, result: null,
   });
@@ -303,6 +321,18 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
   useEffect(() => () => { if (citeTimerRef.current !== null) window.clearTimeout(citeTimerRef.current); }, []);
 
   useEffect(() => {
+    if (!authorSheetOpen) return;
+    const controller = new AbortController();
+    void api<{ nodes?: readonly AuthorConcept[] }>('/knowledge/graph?purpose=teaching', { signal: controller.signal }).then(
+      graph => {
+        if (!controller.signal.aborted) setAuthorConcepts((graph.nodes ?? []).filter(c => !c.entityKind || c.entityKind === 'concept'));
+      },
+      () => { if (!controller.signal.aborted) setAuthorConcepts([]); },
+    );
+    return () => controller.abort();
+  }, [authorSheetOpen]);
+
+  useEffect(() => {
     const controller = new AbortController();
     void (async () => {
       try {
@@ -324,6 +354,12 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
 
   const questions = useMemo(() => normalizeBankQuestions(catalogState.catalog?.questions), [catalogState.catalog]);
   const mistakes = useMemo(() => normalizeMistakeItems(catalogState.mistakes), [catalogState.mistakes]);
+  const authorMistakes = mistakes.filter(mistake => mistake.attemptId && mistake.prompt).slice(0, 8);
+  const authorSubjects = [...new Set(authorConcepts.flatMap(c => c.discipline && c.discipline !== '未分类' ? [c.discipline] : []))];
+  const target = authoringTarget(authorSelection, authorMistakes);
+  const canAuthor = authorSelection === 'auto' ||
+    (target.conceptId && authorConcepts.some(c => c.id === target.conceptId)) ||
+    (target.subject && authorSubjects.includes(target.subject)) || Boolean(target.attemptId);
   const folding = useMemo(() => normalizeArchetypeFolding(catalogState.catalog?.archetypeFolding), [catalogState.catalog]);
   const query = deferredSearch.trim().toLowerCase();
 
@@ -341,12 +377,12 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
   const navigateTo = useCallback((href: string) => navigateHref(href, onNavigate), [onNavigate]);
 
   const authorGapQuestions = async () => {
-    if (authoring.busy || busyRefs.current.authoring) return;
+    if (!canAuthor || authoring.busy || busyRefs.current.authoring) return;
     busyRefs.current.authoring = true;
     setAuthoring({ busy: true, error: null, result: null });
     try {
       const result = await authorIqdbQuestions({
-        requestId: requestId(), mode: 'concept_gap', count: 2, issuePaper: false, format: authorFormat,
+        requestId: requestId(), mode: 'concept_gap', count: 2, issuePaper: false, format: authorFormat, ...target,
       });
       if (!result.questions.length) throw new Error('暂时没能生成新题，请稍后重试。');
       setAuthoring({
@@ -354,6 +390,10 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
         result: {
           count: result.questions.length, href: result.questions[0]!.href, origin: describeAuthoringOrigin(result),
           fromPool: result.source === 'variant_pool', interactive: result.questions.some(q => q.format === 'interactive'),
+          verificationNotes: [...new Set(result.questions.flatMap(q =>
+            q.verificationStatus === 'unverified_ai' || q.verification?.status === 'unverified'
+              ? [q.verification?.summary || '待人工核验'] : [],
+          ))],
           ...(result.selectionPlan ? { selectionPlan: result.selectionPlan } : {}),
         },
       });
@@ -533,7 +573,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
         <Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={() => setAuthorSheetOpen(true)}>AI 补题</Button>
       </div>
 
-      {bgAuthorJob && !authoring.busy && <Banner tone="info">后台正在生成概念补缺题，完成后会自动刷新题库…</Banner>}
+      {bgAuthorJob && !authoring.busy && <Banner tone="info">后台正在补题，完成后会自动刷新题库…</Banner>}
       {actionNotice && <Banner tone="sage" onDismiss={() => setActionNotice(null)}>{actionNotice}</Banner>}
       {catalogState.error && (
         <Banner tone="danger" action={<Button variant="text" size="sm" onClick={() => void reload(false)}>重试</Button>}>
@@ -561,15 +601,39 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
 
       <SideSheet
         open={authorSheetOpen} onClose={() => setAuthorSheetOpen(false)}
-        title="AI 生成概念补缺题" subtitle="为薄弱知识点出 2 道练习，保存到题库" mobileMode="bottom-sheet"
+        title="AI 补题" mobileMode="bottom-sheet"
       >
         <div className="mv2-author-sheet">
+          <label className="mv2-author-field">
+            <span className="mv2-author-label">补题方向</span>
+            <select value={authorSelection} onChange={event => setAuthorSelection(event.target.value)} disabled={authoring.busy}>
+              <option value="auto">自动按当前缺口补题</option>
+              {authorSubjects.length > 0 && <optgroup label="学科">
+                {authorSubjects.map(subject => <option key={subject} value={`subject:${subject}`}>{subject}</option>)}
+              </optgroup>}
+              {authorConcepts.length > 0 && <optgroup label="概念">
+                {authorConcepts.map(concept => (
+                  <option key={concept.id} value={`concept:${concept.id}`}>{concept.title}</option>
+                ))}
+              </optgroup>}
+              {authorMistakes.length > 0 && <optgroup label="近期错题">
+                {authorMistakes.map(mistake => (
+                  <option key={mistake.key} value={`mistake:${mistake.key}`}>
+                    {mistake.title} · {Array.from(mistake.prompt).slice(0, 48).join('')}
+                  </option>
+                ))}
+              </optgroup>}
+            </select>
+          </label>
           <div className="mv2-author-field">
             <span className="mv2-author-label">出题作答形态</span>
             <QuestionFormatPicker value={authorFormat} onChange={setAuthorFormat} disabled={authoring.busy} />
           </div>
-          <Button variant="filled" loading={authoring.busy} icon={<Icon name="plus" />} onClick={() => void authorGapQuestions()}>
-            {authoring.busy ? '正在生成 2 道补缺题…' : '立即生成概念补缺题'}
+          <Button
+            variant="filled" loading={authoring.busy} disabled={!canAuthor}
+            icon={<Icon name="plus" />} onClick={() => void authorGapQuestions()}
+          >
+            {authoring.busy ? '正在补题…' : '立即补题'}
           </Button>
           {authoring.error && (
             <AuthoringFeedback error={authoring.error} className="m3-banner" linkClassName="mv2-notice-link" onNavigate={onNavigate} />
@@ -581,11 +645,12 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
             >
               {authoring.result.origin ? `${authoring.result.origin} · ` : ''}
               {authoring.result.fromPool
-                ? `已调出 ${authoring.result.count} 道概念补缺题并刷新题库。`
-                : `已生成 ${authoring.result.count} 道概念补缺题并刷新题库。`}
+                ? `已从题库调出 ${authoring.result.count} 道题目。`
+                : `已生成 ${authoring.result.count} 道题目并加入题库。`}
               {authoring.result.interactive ? '（含交互画板题）' : ''}
             </Banner>
           )}
+          {authoring.result?.verificationNotes.map(note => <Banner key={note} tone="info">{note}</Banner>)}
           {authoring.result?.selectionPlan && <SelectionPlanPanel source={authoring.result.selectionPlan} onNavigate={onNavigate} />}
         </div>
       </SideSheet>
