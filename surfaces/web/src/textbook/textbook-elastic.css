@@ -16,7 +16,7 @@
     background: var(--surface-container-lowest); color: var(--primary); font-weight: 660; box-shadow: var(--elevation-1);
   }
   .tb-mode-btn:active { transform: scale(0.96); }
-  .tb-elastic-collapsed, .tb-elastic-anchor, .tb-pin-bar {
+  .tb-collapsed-summary, .tb-elastic-anchor, .tb-pin-bar {
     display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; background: var(--surface-container-low);
   }
   .tb-elastic-collapsed { padding: 10px 14px; border: 1px solid var(--surface-card-ring); }
@@ -24,7 +24,34 @@
     padding: 8px 12px; border-radius: var(--shape-md); font-size: var(--type-body-sm); color: var(--on-surface-variant);
   }
   .tb-elastic-invariant { flex: 1 1 220px; font-size: var(--type-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tb-elastic-block { display: grid; gap: 10px; min-width: 0; }
+  .tb-elastic-block, .tb-elastic-main, .tb-elastic-collapsed, .tb-margin-notes {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0;
+  }
+  .tb-margin-notes {
+    align-content: start; gap: 8px; overflow-wrap: anywhere; font-size: var(--type-meta);
+    transition: padding-inline-start var(--dur-standard-spatial-fast) var(--motion-standard-spatial-fast);
+  }
+  .tb-margin-notes :is(.m3-chip, .tb-elastic-anchor, .tb-elastic-anchor > span, a) {
+    min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere;
+  }
+  .tb-bundle > .tb-margin-notes { margin-block-start: 6px; }
+  @media (min-width: 1180px) {
+    .tb-workspace .tb-reading-layout:has(.tb-margin-notes) { max-width: 1280px; }
+    .tb-workspace .tb-reading-layout:has(.tb-margin-notes) > main:not([data-narrow]) { max-width: 940px; }
+    :is(.tb-elastic-block, .tb-elastic-collapsed, .tb-bundle):has(> .tb-margin-notes) {
+      display: grid; grid-template-columns: minmax(0, 1fr) min(30%, 210px); column-gap: 18px; align-items: start;
+    }
+    .tb-bundle:has(> .tb-margin-notes) { position: relative; }
+    .tb-bundle:has(> .tb-margin-notes) > span[id] { position: absolute; inset-block-start: 0; }
+    .tb-bundle:has(> .tb-margin-notes) > :not(.tb-margin-notes) { grid-column: 1; min-width: 0; }
+    .tb-margin-notes {
+      grid-column: 2; grid-row: 1; border-inline-start: 1px solid var(--outline-variant); padding-inline-start: 12px;
+    }
+    .tb-bundle > .tb-margin-notes { grid-row: 1 / span 2; margin-block-start: 0; }
+    .tb-blocks article:has(> .tb-margin-tools) .tb-margin-notes { padding-block-start: 36px; }
+    .tb-elastic-block:has(> .tb-margin-notes) .reading-patch-margin { grid-column: 1; grid-row: auto; width: auto; }
+  }
+  @media (prefers-reduced-motion: reduce) { .tb-margin-notes { transition: none; } }
   .tb-elastic-block[data-elastic-state="rethickening"] { padding-inline-start: 14px; border-inline-start: 3px solid var(--primary); }
   .tb-elastic-meta, .tb-deep-provenance { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .tb-elastic-meta, .tb-deep-provenance,
@@ -36,7 +63,7 @@
     background: var(--surface-container-low); color: var(--on-surface-variant); font-size: var(--type-meta);
     border: 1px solid var(--outline-variant); border-radius: var(--shape-full); cursor: pointer; white-space: nowrap;
   }
-  .tb-bundle-bar .m3e-disclosure-label { display: flex; align-items: center; gap: 6px; }
+  .tb-bundle-bar .m3e-disclosure-label { min-width: 0; display: flex; align-items: center; gap: 6px; }
   .tb-bundle-bar .m3e-disclosure-label > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tb-bundle-bar strong { margin-inline-start: auto; color: var(--primary); }
   @media (pointer: coarse) { .tb-bundle-bar { min-height: 40px; } }
@@ -54,7 +81,7 @@
   .tb-autothin button { flex: none; }
   .tb-autothin > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
      font-size: var(--type-meta); color: var(--on-surface-variant); }
-  .tb-elastic-collapsed > .tb-sediments { flex-basis: 100%; }
+  .tb-collapsed-summary > .tb-sediments { flex-basis: 100%; }
   .tb-sediments { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
   .tb-sediments > li {
     display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 6px 10px;
