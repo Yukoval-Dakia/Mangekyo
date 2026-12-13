@@ -47,6 +47,25 @@ describe('projectFirstWeekArc', () => {
     expect(result.day2.memoryReason).toContain('留下来');
   });
 
+  it('Day 2 filters strictly to yesterday in learner local timezone (ignores today and 2-days-ago mistakes)', () => {
+    const sameDayOnly = arcFor(1, [
+      trace({ id: 'today-q1', at: '2026-12-09T09:00:00.000Z', title: '今日新错题', outcome: 'incorrect' }),
+    ]);
+    expect(sameDayOnly).toEqual({ active: true, accountAgeDays: 1, day2: null, day4: null, day7: null });
+
+    const twoDaysAgoOnly = arcFor(2, [
+      trace({ id: 'old-q1', at: '2026-12-07T21:00:00.000Z', title: '前天错题', outcome: 'incorrect' }),
+    ]);
+    expect(twoDaysAgoOnly).toEqual({ active: true, accountAgeDays: 2, day2: null, day4: null, day7: null });
+
+    const mixed = arcFor(1, [
+      trace({ id: 'today-q1', at: '2026-12-09T09:00:00.000Z', title: '今日错题', outcome: 'incorrect' }),
+      trace({ id: 'yest-q1', at: '2026-12-08T21:00:00.000Z', title: '昨日错题', outcome: 'incorrect' }),
+    ]);
+    if (!mixed.active || !mixed.day2) throw new Error('expected yesterday day2');
+    expect(mixed.day2.conceptTitle).toBe('昨日错题');
+  });
+
   it('Day 4 distills the first three days into one quiet line plus a reversible rhythm override', () => {
     const result = arcFor(4, [
       trace({ id: 'd0', at: '2026-12-05T21:10:00.000Z', title: '概念图', minutes: 20, format: 'visual', outcome: 'correct' }),

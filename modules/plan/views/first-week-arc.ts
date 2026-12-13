@@ -106,12 +106,14 @@ function formatHourWindow(hour: number): string {
   return `深夜 ${hour} 点前后`;
 }
 
-function projectDay2(nowMs: number, painPoints: readonly FirstWeekTrace[]): FirstWeekArcDay2 | null {
+function projectDay2(
+  nowMs: number, todayDay: string, timeZone: string, painPoints: readonly FirstWeekTrace[],
+): FirstWeekArcDay2 | null {
   const pick = [...painPoints]
     .filter(trace => !isPrivate(trace) && (trace.outcome === 'incorrect' || trace.outcome === 'partial'))
     .filter(trace => {
       const at = Date.parse(trace.at);
-      return Number.isFinite(at) && at <= nowMs && nowMs - at <= 2 * DAY_MS;
+      return Number.isFinite(at) && at <= nowMs && dayDistance(localParts(trace.at, timeZone).day, todayDay) === 1;
     })
     .sort((left, right) => Date.parse(right.at) - Date.parse(left.at) || left.id.localeCompare(right.id))[0];
   const title = pick ? cleanTitle(pick.conceptTitle ?? pick.title, 28) : '';
@@ -209,13 +211,13 @@ export function projectFirstWeekArc(input: FirstWeekArcInput): FirstWeekArc {
   if (!Number.isFinite(accountAgeDays) || accountAgeDays < 0 || accountAgeDays > 8) return { active: false };
   if (!Number.isFinite(nowMs)) return { active: false };
   const traces = input.traces.filter(trace => !isPrivate(trace) && Number.isFinite(Date.parse(trace.at)));
-  const startDay = addDays(localParts(input.now, input.timeZone).day, -accountAgeDays);
+  const todayDay = localParts(input.now, input.timeZone).day;
+  const startDay = addDays(todayDay, -accountAgeDays);
+  const day2Pool = (input.painPoints?.length ? input.painPoints : traces).filter(trace => !isPrivate(trace));
   return {
     active: true,
     accountAgeDays,
-    day2: accountAgeDays >= 1 && accountAgeDays <= 2
-      ? projectDay2(nowMs, (input.painPoints?.length ? input.painPoints : traces).filter(trace => !isPrivate(trace)))
-      : null,
+    day2: accountAgeDays >= 1 && accountAgeDays <= 2 ? projectDay2(nowMs, todayDay, input.timeZone, day2Pool) : null,
     day4: accountAgeDays >= 3 && accountAgeDays <= 5 ? projectDay4(startDay, nowMs, input.timeZone, traces) : null,
     day7: accountAgeDays >= 6 && accountAgeDays <= 8 ? projectDay7(startDay, nowMs, input.timeZone, traces) : null,
   };

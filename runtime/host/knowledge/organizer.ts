@@ -20,6 +20,7 @@ import {
   visibleIntakeRepractice,
 } from '@mangekyo/module-activity/views/today-values';
 import { studyRecordType, studyTurnType, submitOfflinePack } from '@mangekyo/module-activity/views/turn-values';
+import { workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentType, WorkbookSourceMismatch,
 } from '@mangekyo/module-activity/views/workbook-values';
@@ -41,6 +42,7 @@ import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-is
 import { projectVocabSchedule, readVocabPracticeWords, readVocabScheduleEvidence } from '@mangekyo/module-learner/views/memorize-read';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
+import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef,
 } from '@mangekyo/module-learner/views/vocab-rehearsal';
@@ -78,6 +80,7 @@ import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehears
 import { buildSteadyStateNote } from '@mangekyo/module-plan/views/transfer-bridge';
 import { retrievalContentOrder, retrieveStudioContext } from './studio-retrieval.ts';
 import { prepareOrganizerNote, todaySettings } from '../core/activity-requests.ts';
+import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import {
@@ -277,49 +280,7 @@ export function openOrganizer(
       else completed.add(todayCompletion(fact, day, dayOf));
       if (submittedAt && submittedAt > (latestActivityAt ?? '')) latestActivityAt = submittedAt;
       if (offline) return;
-      if (fact.type === workbookAttemptType) {
-        attemptsById.set(fact.ref.id, fact);
-        if (submittedAt !== undefined) {
-          const attempt = tryOr(() => workbookAttempt(fact.value));
-          const questions = attempt?.paper.questions ?? [];
-          const pacingByItem = new Map(attempt?.pacing?.items.map(item => [item.questionId, item.effectiveDurationMs]) ?? []);
-          const multi = questions.length > 1;
-          const totalMinutes = attempt?.effectiveDurationMs !== undefined && attempt.effectiveDurationMs > 0
-            ? attempt.effectiveDurationMs / 60_000
-            : undefined;
-          if (attempt && multi && totalMinutes !== undefined) {
-            weekTraces.push({
-              id: `session:${fact.ref.id}`,
-              at: submittedAt,
-              title: attempt.paper.title.slice(0, 120),
-              minutes: totalMinutes,
-              format: 'practice',
-              purpose: fact.purpose,
-            });
-          }
-          for (const question of questions) {
-            const outcome = attempt?.feedback.find(item => item.questionId === question.id)?.result;
-            if (outcome !== 'correct' && outcome !== 'partial' && outcome !== 'incorrect') continue;
-            const itemMs = pacingByItem.get(question.id);
-            const itemMinutes = itemMs !== undefined && itemMs > 0 ? itemMs / 60_000 : (multi ? undefined : totalMinutes);
-            const baseTrace: FirstWeekTrace = {
-              id: `${fact.ref.id}:${question.id}`,
-              at: submittedAt,
-              title: question.prompt.slice(0, 120),
-              ...(question.conceptIds?.[0] ? { conceptId: question.conceptIds[0] } : {}),
-              outcome,
-              format: 'practice',
-              ...(question.kind === 'exact' && question.selfCheck ? { independent: false } : {}),
-              purpose: fact.purpose,
-              href: `/papers/${attempt!.paperId}?from=/today&attempt=${fact.ref.id}&item=${question.id}`,
-            };
-            weekTraces.push(multi || itemMinutes === undefined ? baseTrace : { ...baseTrace, minutes: itemMinutes });
-            if (multi && (outcome === 'incorrect' || outcome === 'partial')) {
-              weekPainPoints.push(itemMinutes === undefined ? baseTrace : { ...baseTrace, minutes: itemMinutes });
-            }
-          }
-        }
-      }
+      if (fact.type === workbookAttemptType) attemptsById.set(fact.ref.id, fact);
       const parsed = collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
       if (parsed) {
         microRecords.push(parsed);
@@ -448,6 +409,61 @@ export function openOrganizer(
         visibleIntakeRepractice(pendingFacts, read),
       ]);
       if (!offline) {
+        for (const fact of attemptsById.values()) {
+          const submittedAt = factSubmittedAt(fact.value);
+          const attempt = submittedAt === undefined ? undefined : tryOr(() => workbookAttempt(fact.value));
+          if (!attempt || submittedAt === undefined) continue;
+          const questions = attempt.paper.questions;
+          const attemptAssessments = assessments.get(fact.ref.id) ?? [];
+          const appeals = await readWorkbookAppealGrades(storageRead, attempt.paperId, fact.ref, questions).catch(() => undefined);
+          const paper = paperById.get(attempt.paperId);
+          const formal = paper && attempt.paperRev !== undefined && questions.some(q => q.kind === 'bank')
+            ? await readSavedWorkbookAssessment(
+              tx, { id: paper.ref.id, rev: attempt.paperRev }, fact, paper,
+            ).catch(() => undefined)
+            : undefined;
+          const feedback = workbookAttemptView(fact.ref.id, attempt, attemptAssessments, formal?.result, appeals).feedback;
+          const pacingByItem = new Map(attempt.pacing?.items.map(item => [item.questionId, item.effectiveDurationMs]) ?? []);
+          const multi = questions.length > 1;
+          const totalMinutes = attempt.effectiveDurationMs !== undefined && attempt.effectiveDurationMs > 0
+            ? attempt.effectiveDurationMs / 60_000
+            : undefined;
+          if (multi && totalMinutes !== undefined) {
+            weekTraces.push({
+              id: `session:${fact.ref.id}`,
+              at: submittedAt,
+              title: attempt.paper.title.slice(0, 120),
+              minutes: totalMinutes,
+              format: 'practice',
+              purpose: fact.purpose,
+            });
+          }
+          for (const question of questions) {
+            const fbResult = feedback.find(item => item.questionId === question.id)?.result;
+            const rubricResult = fbResult === 'pending'
+              ? attemptAssessments.find(item => item.questionId === question.id)?.verdict
+              : undefined;
+            const outcome = rubricResult ?? fbResult;
+            if (outcome !== 'correct' && outcome !== 'partial' && outcome !== 'incorrect') continue;
+            const itemMs = pacingByItem.get(question.id);
+            const itemMinutes = itemMs !== undefined && itemMs > 0 ? itemMs / 60_000 : (multi ? undefined : totalMinutes);
+            const baseTrace: FirstWeekTrace = {
+              id: `${fact.ref.id}:${question.id}`,
+              at: submittedAt,
+              title: question.prompt.slice(0, 120),
+              ...(question.conceptIds?.[0] ? { conceptId: question.conceptIds[0] } : {}),
+              outcome,
+              format: 'practice',
+              ...(question.kind === 'exact' && question.selfCheck ? { independent: false } : {}),
+              purpose: fact.purpose,
+              href: `/papers/${attempt.paperId}?from=/today&attempt=${fact.ref.id}&item=${question.id}`,
+            };
+            weekTraces.push(multi || itemMinutes === undefined ? baseTrace : { ...baseTrace, minutes: itemMinutes });
+            if (multi && (outcome === 'incorrect' || outcome === 'partial')) {
+              weekPainPoints.push(itemMinutes === undefined ? baseTrace : { ...baseTrace, minutes: itemMinutes });
+            }
+          }
+        }
         for (const source of captures.freshSources) {
           const material = materials.get(source.id);
           if (!material || !isTeaching(material) || !source.redPenErrorCount) continue;
