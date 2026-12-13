@@ -780,6 +780,132 @@ export function openWorkbook(
       }),
     };
   }
+
+  async function assessRubric(paperValue: string, attemptValue: string, input: unknown, recheck = false) {
+    const [paperId, attemptId] = [paperIdOf(paperValue), attemptIdOf(attemptValue)];
+    const revision = recheck ? hc.parseRequest(() => wb.workbookCritiqueRecheckRequest(input), '单点复核请求无效。') : undefined;
+    const request: wb.WorkbookAssessmentRequest = revision ??
+      hc.parseRequest(() => wb.workbookAssessmentRequest(input), '评分标准批改请求无效。');
+    const selected = await host.snapshot(async tx => {
+      const paper = await readPaper(tx, paperId);
+      const attempt = await readAttempt(tx, attemptId);
+      if (!attempt || attempt.paperId !== paperId) fail(404, '找不到这次作答。');
+      const result = await ops.selectWorkbookRubricAssessment(tx, paperId, paper, attemptId, attempt, request.questionId);
+      if (result.state === 'unavailable') fail(result.kind === 'automatic' ? 409 : 400, result.reason);
+      if (result.state === 'source-unavailable') fail(409, '共享材料来源当前不可读取。');
+      return result;
+    });
+    const settings = await hc.loadSettings('assessment');
+    if (request.publicSearchQuery && !settings.allowSearch) fail(400, '请在设置中启用公开检索。');
+    if (request.providerBaseUrl !== settings.baseUrl || !hc.routeMatchesInput(asRecord(input).route, settings)) {
+      fail(409, '模型端点已经变化，请重新确认本次批改。');
+    }
+    const prior = selected.existing;
+    if (revision && !prior?.critique) fail(409, '请先完成整题批注。');
+    if (prior?.requestId === request.requestId || (!revision && prior && (prior.critique || prior.verdict !== 'pending'))) {
+      return get(paperId);
+    }
+    const focus = revision && prior?.critique
+      ? hc.parseRequest(() => ops.critiqueRevision(
+        prior.critique!, revision.checkId, selected.answer, revision.revisedAnswer,
+      ), '单点修改无效。')
+      : undefined;
+    const definition = focus
+      ? { verifiableChecks: [{ checkId: focus.checkId, label: focus.label }], ungradableDimensions: [], focusCheckId: focus.checkId }
+      : hc.parseRequest(() => wb.workbookCritiqueDefinition(selected.question.rubric), '批注声明无效。');
+    const generation = revision && prior ? hc.stableId('rubric-recheck', prior.id, request.requestId) : prior?.id ?? hc.stableId(
+      'rubric-input', JSON.stringify(selected.manifest.inputs), request.providerBaseUrl, request.publicSearchQuery ?? '',
+    );
+    const runAssessmentEffect: NonNullable<Parameters<typeof assessWithAgent>[1]['runEffect']> = async (step, invoke) => {
+      const authorize = async (tx: k.DbTransaction) => {
+        const current = await hc.loadSettings('assessment');
+        const sameProvider = hc.sameActiveProvider(settings, current) && current.apiKey === settings.apiKey;
+        const searchAuthorized = current.allowSearch && current.exaApiKey === settings.exaApiKey;
+        const valid = await manifestValid(tx, selected.manifest);
+        if (!sameProvider) fail(409, '模型配置已变化，请重新确认批改。');
+        if (step.provider === 'tool:exa_search' && !searchAuthorized) fail(409, '公开检索授权已撤回。');
+        if (!valid) fail(409, '批改依据已经变化。');
+        if (revision && (await allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior?.id) {
+          fail(409, '原批注已变化，请刷新后再复核。');
+        }
+      };
+      const { question } = selected;
+      const effect = await runEffect(
+        db, {
+          learner: hc.studioLearner, ownerKind: 'session', ownerId: attemptId, label: 'workbook-rubric',
+          stepKey: `rubric:${question.id}:${generation}:${step.index}`,
+          input: {
+            assessmentVersion: wb.workbookRubricAssessmentVersion, attemptId, paperId,
+            questionId: question.id, rubricVersion: question.rubricVersion, consent: request.consent,
+            provider: settings.baseUrl, model: step.model, requestDigest: step.requestDigest,
+          },
+        },
+        (id, checkDispatch) => {
+          const dispatch: TeachingDispatch = send =>
+            hc.dispatchLockedEffect(db, hc.studioLearner, checkDispatch, authorize, send, started => started);
+          return step.provider.startsWith('tool:') ? dispatch(() => invoke(id)) : invoke(id, dispatch);
+        },
+        authorize, selected.independent && !request.publicSearchQuery ? { manifest: selected.manifest } : undefined,
+      );
+      if (effect.kind === 'unknown') {
+        const ref = effect.providerEffectId ? '请求标识 ' + effect.providerEffectId : '';
+        fail(409, '提供方的批改结果待核对，本次没有重复发送。' + ref);
+      }
+      if (typeof effect.result !== 'string') throw new Error('提供方返回的批改结果无效。');
+      return effect.result as Awaited<ReturnType<typeof invoke>>;
+    };
+    const answer = revision?.revisedAnswer ?? selected.answer;
+    const assessed = await assessWithAgent({
+      question: formatQuestionPromptWithSharedMaterials(selected.question),
+      answer, rubric: selected.question.rubric, ...(definition && { critique: definition }),
+    }, {
+      provider: settings, runEffect: runAssessmentEffect, requireDispatch: true,
+      allowSearch: settings.allowSearch, exaApiKey: settings.exaApiKey,
+      ...(request.publicSearchQuery ? { publicSearchQuery: request.publicSearchQuery } : {}),
+    }).catch((error: unknown) => {
+      if (error instanceof hc.RequestError) throw error;
+      if (definition) fail(502, '批注未完成，原作答和此前批注已保留。');
+      if (error instanceof TeachingError) return { verdict: 'pending' as const, feedback: error.message, evidence: [], trace: [] };
+      fail(502, '批改未完成，原作答已保留。');
+    });
+    const assessedAt = new Date().toISOString();
+    const resolveResult = () => {
+      if (!definition) return wb.workbookAssessmentResult(assessed);
+      if (!('critiqueRaw' in assessed) || !assessed.critiqueRaw || assessed.score) {
+        fail(502, '未返回有效的双轨批注，原作答和此前批注已保留。');
+      }
+      try {
+        if (focus && prior) {
+          return ops.mergeWorkbookCritiqueRecheck(prior, focus.checkId, assessed.critiqueRaw, answer, assessedAt, focus.replacement);
+        }
+        const critique = ops.verifiedWorkbookCritique(definition, assessed.critiqueRaw, answer);
+        return wb.workbookAssessmentResult({ ...assessed, critique });
+      } catch {
+        fail(502, '返回的批注与题目或原稿不符，原作答和此前批注已保留。');
+      }
+    };
+    const value = completedLegacyRubric({
+      attemptId, paperId, question: selected.question, request, result: resolveResult(), assessedAt,
+      route: {
+        providerBaseUrl: settings.baseUrl, requestedModel: settings.model,
+        providerProtocol: settings.protocol, providerId: settings.activeProviderId,
+      },
+    });
+    await host.lockedTx(async tx => {
+      if (!(await manifestValid(tx, selected.manifest))) throw new hc.RequestError(409, '本次批改依据已经变化。');
+      if ((await allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior?.id) {
+        if (revision) fail(409, '原批注已变化，请刷新后再复核。');
+        return;
+      }
+      await tx.withLearnerWrite(tick => k.storeSettledValue(tx, tick, {
+        kind: 'publish', id: k.derivationId(hc.stableId('rubric-result', selected.assessmentId, generation, request.requestId)),
+        slotType: wb.workbookRubricAssessmentType, key: selected.assessmentId, deriver: wb.workbookRubricAssessmentVersion,
+        scope: { paperId, attemptId }, value, previous: prior?.id ? k.derivationId(prior.id) : null, manifest: selected.manifest,
+      }, hooks));
+    });
+    return get(paperId);
+  }
+
   return {
     get, readPaperSnapshot: readWorkbookPaperSnapshot,
     correct: (paperId: string, attemptId: string, input: Record<string, unknown>, deletionWatermark: string) => {
@@ -1065,92 +1191,7 @@ export function openWorkbook(
         firstDivergenceStep: base.firstDivergenceStep, minimalQuestion: base.minimalQuestion,
       };
     },
-    async assess(paperValue: string, attemptValue: string, input: unknown): Promise<WorkbookDetailWithAssessment> {
-      const [paperId, attemptId] = [paperIdOf(paperValue), attemptIdOf(attemptValue)];
-      const request = hc.parseRequest(() => wb.workbookAssessmentRequest(input), '评分标准批改请求无效。');
-      const selected = await host.snapshot(async tx => {
-        const paper = await readPaper(tx, paperId);
-        const attempt = await readAttempt(tx, attemptId);
-        if (!attempt || attempt.paperId !== paperId) fail(404, '找不到这次作答。');
-        const result = await ops.selectWorkbookRubricAssessment(tx, paperId, paper, attemptId, attempt, request.questionId);
-        if (result.state === 'unavailable') fail(result.kind === 'automatic' ? 409 : 400, result.reason);
-        if (result.state === 'source-unavailable') fail(409, '共享材料来源当前不可读取。');
-        return result;
-      });
-      const settings = await hc.loadSettings('assessment');
-      if (request.publicSearchQuery && !settings.allowSearch) fail(400, '请在设置中启用公开检索。');
-      if (request.providerBaseUrl !== settings.baseUrl || !hc.routeMatchesInput(asRecord(input).route, settings)) {
-        fail(409, '模型端点已经变化，请重新确认本次批改。');
-      }
-      const prior = selected.existing;
-      if (prior && (prior.verdict !== 'pending' || prior.requestId === request.requestId)) return get(paperId);
-      const generation = prior?.id ?? hc.stableId(
-        'rubric-input', JSON.stringify(selected.manifest.inputs), request.providerBaseUrl, request.publicSearchQuery ?? '',
-      );
-      const runAssessmentEffect: NonNullable<Parameters<typeof assessWithAgent>[1]['runEffect']> = async (step, invoke) => {
-        const authorize = async (tx: k.DbTransaction) => {
-          const current = await hc.loadSettings('assessment');
-          const sameProvider = hc.sameActiveProvider(settings, current) && current.apiKey === settings.apiKey;
-          const searchAuthorized = current.allowSearch && current.exaApiKey === settings.exaApiKey;
-          const valid = await manifestValid(tx, selected.manifest);
-          if (!sameProvider) fail(409, '模型配置已变化，请重新确认批改。');
-          if (step.provider === 'tool:exa_search' && !searchAuthorized) fail(409, '公开检索授权已撤回。');
-          if (!valid) fail(409, '批改依据已经变化。');
-        };
-        const { question } = selected;
-        const effect = await runEffect(
-          db, {
-            learner: hc.studioLearner, ownerKind: 'session', ownerId: attemptId, label: 'workbook-rubric',
-            stepKey: `rubric:${question.id}:${generation}:${step.index}`,
-            input: {
-              assessmentVersion: wb.workbookRubricAssessmentVersion, attemptId, paperId,
-              questionId: question.id, rubricVersion: question.rubricVersion, consent: request.consent,
-              provider: settings.baseUrl, model: step.model, requestDigest: step.requestDigest,
-            },
-          },
-          (id, checkDispatch) => {
-            const dispatch: TeachingDispatch = send =>
-              hc.dispatchLockedEffect(db, hc.studioLearner, checkDispatch, authorize, send, started => started);
-            return step.provider.startsWith('tool:') ? dispatch(() => invoke(id)) : invoke(id, dispatch);
-          },
-          authorize, selected.independent && !request.publicSearchQuery ? { manifest: selected.manifest } : undefined,
-        );
-        if (effect.kind === 'unknown') {
-          const ref = effect.providerEffectId ? '请求标识 ' + effect.providerEffectId : '';
-          fail(409, '提供方的批改结果待核对，本次没有重复发送。' + ref);
-        }
-        if (typeof effect.result !== 'string') throw new Error('提供方返回的批改结果无效。');
-        return effect.result as Awaited<ReturnType<typeof invoke>>;
-      };
-      const result = await assessWithAgent({
-        question: formatQuestionPromptWithSharedMaterials(selected.question),
-        answer: selected.answer, rubric: String(selected.question.rubric),
-      }, {
-        provider: settings, runEffect: runAssessmentEffect, requireDispatch: true,
-        allowSearch: settings.allowSearch, exaApiKey: settings.exaApiKey,
-        ...(request.publicSearchQuery ? { publicSearchQuery: request.publicSearchQuery } : {}),
-      }).then(wb.workbookAssessmentResult, error => {
-        if (error instanceof hc.RequestError) throw error;
-        if (error instanceof TeachingError) return { verdict: 'pending' as const, feedback: error.message, evidence: [], trace: [] };
-        fail(502, '批改未完成，原作答已保留。');
-      });
-      const value = completedLegacyRubric({
-        attemptId, paperId, question: selected.question, request, result, assessedAt: new Date().toISOString(),
-        route: {
-          providerBaseUrl: settings.baseUrl, requestedModel: settings.model,
-          providerProtocol: settings.protocol, providerId: settings.activeProviderId,
-        },
-      });
-      await host.lockedTx(async tx => {
-        if (!(await manifestValid(tx, selected.manifest))) throw new hc.RequestError(409, '本次批改依据已经变化。');
-        if ((await allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior?.id) return;
-        await tx.withLearnerWrite(tick => k.storeSettledValue(tx, tick, {
-          kind: 'publish', id: k.derivationId(hc.stableId('rubric-result', selected.assessmentId, generation, request.requestId)),
-          slotType: wb.workbookRubricAssessmentType, key: selected.assessmentId, deriver: wb.workbookRubricAssessmentVersion,
-          scope: { paperId, attemptId }, value, previous: prior?.id ? k.derivationId(prior.id) : null, manifest: selected.manifest,
-        }, hooks));
-      });
-      return get(paperId);
-    },
+    assess: (paper: string, attempt: string, input: unknown) => assessRubric(paper, attempt, input),
+    recheckCritique: (paper: string, attempt: string, input: unknown) => assessRubric(paper, attempt, input, true),
   };
 }

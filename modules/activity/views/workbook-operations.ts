@@ -4,6 +4,7 @@ import {
   parseManifest, readAvailable, readLearnerClock, stableId,
   type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
+import { applyOpenCritiqueRecheck, openCritiqueValue, type OpenCritique } from './assessment-values.ts';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
 import { allAssessments } from './learning-attempt-read.ts';
 import { materialType, storagePurpose, textMaterial } from './library-values.ts';
@@ -27,7 +28,8 @@ import { workbookCorrectionTarget, workbookCorrectionType, type SavedCorrection 
 import { isWorkbookUnavailable } from './workbook-read-helpers.ts';
 import {
   independentlyAuthoredPaper, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
-  workbookQuestionsView, workbookRequestId, WorkbookSourceMismatch,
+  workbookAssessmentResult, workbookQuestionsView, workbookRequestId, WorkbookSourceMismatch,
+  type workbookCritiqueDefinition,
   type WorkbookAttempt, type WorkbookPaper, type WorkbookQuestionView, type WorkbookSourceView,
 } from './workbook-values.ts';
 import { currentWorkbookScore, workbookAttemptView } from './workbook.ts';
@@ -243,4 +245,57 @@ export async function selectWorkbookRubricAssessment(
     independent: independentlyAuthoredPaper(paper) && independentlyAuthoredPaper(attempt.paper),
     existing: (await allAssessments(tx, paperId, assessmentId)).get(attemptId)?.[0],
   };
+}
+
+export function verifiedWorkbookCritique(
+  definition: NonNullable<ReturnType<typeof workbookCritiqueDefinition>>, raw: unknown, draft: string,
+) {
+  const parsed = openCritiqueValue(raw, draft);
+  const checks = new Map(parsed.verifiableChecks.map(check => [check.checkId, check.label]));
+  const dimensions = new Set(parsed.ungradableDimensions.map(item => item.dimension));
+  if (parsed.rechecks || checks.size !== definition.verifiableChecks.length ||
+      definition.verifiableChecks.some(check => checks.get(check.checkId) !== check.label) ||
+      dimensions.size !== definition.ungradableDimensions.length ||
+      definition.ungradableDimensions.some(name => !dimensions.has(name))) {
+    throw new Error('批注与题面声明不一致。');
+  }
+  return parsed;
+}
+
+export function critiqueRevision(critique: OpenCritique, checkId: string, original: string, revised: string) {
+  const target = critique.verifiableChecks.find(check => check.checkId === checkId);
+  if (!target?.anchor) throw new Error('请选择原稿中的一处锚点。');
+  const current = critique.rechecks?.reduce((draft, entry) =>
+    entry.previousQuote ? draft.replace(entry.previousQuote, () => entry.revisedQuote) : draft, original) ?? original;
+  const quote = target.anchor.quote;
+  const at = current.indexOf(quote);
+  const suffix = current.slice(at + quote.length);
+  const replacement = revised.slice(at, revised.length - suffix.length);
+  if (at < 0 || !revised.startsWith(current.slice(0, at)) || !revised.endsWith(suffix) ||
+      !replacement.trim() || replacement === quote || Array.from(replacement).length > 500) {
+    throw new Error('请只修改所选锚点，保留其余原稿。');
+  }
+  return { checkId, label: target.label, replacement };
+}
+
+export function mergeWorkbookCritiqueRecheck(
+  prior: ReturnType<typeof workbookAssessmentResult>, checkId: string, raw: unknown, revisedAnswer: string,
+  checkedAt: string, replacement?: string,
+) {
+  if (!prior.critique) throw new Error('这次批改没有可复核的双轨批注，请先完成整题批改。');
+  const target = prior.critique.verifiableChecks.find(check => check.checkId === checkId);
+  if (!target) throw new Error('找不到这条可核验硬核查。');
+  const parsed = verifiedWorkbookCritique({
+    verifiableChecks: [{ checkId, label: target.label }], ungradableDimensions: [],
+  }, raw, revisedAnswer);
+  const check = parsed.verifiableChecks[0]!;
+  if (replacement && check.anchor && !replacement.includes(check.anchor.quote)) {
+    throw new Error('复核锚点没有指向本次修改。');
+  }
+  const critique = applyOpenCritiqueRecheck(prior.critique, {
+    checkId, revisedQuote: replacement ?? check.anchor?.quote ?? revisedAnswer, state: check.state,
+    ...(target.anchor && { previousQuote: target.anchor.quote }),
+    observation: check.observation, ...(check.followUpPrompt && { followUpPrompt: check.followUpPrompt }), checkedAt,
+  });
+  return workbookAssessmentResult({ ...prior, critique });
 }

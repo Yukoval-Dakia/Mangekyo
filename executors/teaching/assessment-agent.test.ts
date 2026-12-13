@@ -101,3 +101,24 @@ it('rejects a valid material quotation when it falls outside the criterion span'
     criterionRef: { link: { paragraphId: 'p', charSpan: [0, 2] } }, paragraphs: { p: answer } }, deps);
   expect(result).toMatchObject({ verdict: 'pending', evidence: [] });
 });
+
+it('MAN-107 复核只发送目标声明，模型无法借量规总分给开放作答计分', async () => {
+  const declaration = { checkId: 'support', label: '论据' };
+  const input = {
+    question: '说明理由', answer: '引文足以说明此事。', rubric: '总分5分。\n@check support | 论据',
+    critique: { verifiableChecks: [declaration], focusCheckId: 'support', ungradableDimensions: [] },
+  };
+  const critique = {
+    verifiableChecks: [{ ...declaration, state: 'unknown', observation: '缺证' }], ungradableDimensions: [],
+  };
+  const fetch = mockChat(() => JSON.stringify({ critique, verdict: 'correct' }));
+  const result = await assessWithAgent(input, deps);
+  expect(result).toMatchObject({ verdict: 'pending', critiqueRaw: critique });
+  expect(result.score).toBeUndefined();
+  const messages = bodyOf(fetch.mock.calls[0]?.[1]).messages;
+  expect(messages[0].content).toContain('最多 3 处');
+  expect(messages[0].content).toContain('25%');
+  expect(JSON.parse(messages.at(-1).content)).toEqual(input);
+  mockChat(() => JSON.stringify({ critique, score: { earned: 1, maximum: 5 } }));
+  expect((await assessWithAgent(input, deps)).critiqueRaw).toBeUndefined();
+});

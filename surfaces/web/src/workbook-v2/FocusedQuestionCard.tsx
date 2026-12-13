@@ -349,6 +349,8 @@ export type FocusedQuestionCardProps = {
   onSavedTakeawayChange?: ((itemId: string, next: SavedTakeawayState | null) => void) | undefined;
   attemptId?: string | undefined; attemptRev?: number | undefined; assessment?: WorkbookV2Assessment | undefined;
   assessEligible?: boolean | undefined; assessing?: boolean | undefined; onAssess?: (() => void) | undefined;
+  onRecheckCritique?: ((checkId: string, revisedAnswer: string) => void) | undefined;
+  critiqueRecheckBusy?: boolean | undefined;
   assessmentDestination?: { model: string; baseUrl: string } | undefined;
   scratch?: string; onScratchChange?: (value: string) => void;
   correction?: { attemptRev: number; recorded: boolean } | undefined; correctionBusy?: boolean | undefined;
@@ -470,7 +472,8 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
   const currentResolution = appeal?.status === 'resolved' && !appeal.stale ? appeal.resolution : undefined;
   const reviewStatus = currentResolution?.verdict ?? assessment?.verdict ?? feedback?.result;
   const showMicroProbe = submitted && (reviewStatus === 'wrong' || reviewStatus === 'incorrect' || reviewStatus === 'partial');
-  const verdict = verdictMeta(currentResolution) ?? verdictMeta(assessment) ??
+  const verdict = verdictMeta(currentResolution) ?? (assessment?.critique ? { label: '已批注', tone: 'info' as const } : null) ??
+    verdictMeta(assessment) ??
     (feedback ? (VERDICT_MAP[feedback.result] ?? { label: '未作答', tone: 'info' as const }) : null);
   const rawShownAnswer = formatSubmittedAnswer(
     props.submittedAnswer === undefined ? feedback?.answer : props.submittedAnswer, submitted ? '' : answer,
@@ -721,7 +724,11 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
             </section>
           )}
           {props.reviewAttachments && props.reviewAttachments.length > 0 && <ReviewAttachmentWall attachments={props.reviewAttachments} />}
-          {assessment && !currentResolution && <RubricAssessmentCard assessment={assessment} />}
+          {assessment && !currentResolution && (
+            <RubricAssessmentCard assessment={assessment} destination={props.assessmentDestination}
+              draft={typeof props.submittedAnswer === 'string' ? props.submittedAnswer : answer}
+              onRecheck={props.onRecheckCritique} recheckBusy={props.critiqueRecheckBusy} />
+          )}
           {props.assessEligible && props.onAssess && props.assessmentDestination && !currentResolution && (
             <AssessTrigger key={props.assessmentDestination.baseUrl + props.assessmentDestination.model}
               destination={props.assessmentDestination} assessing={props.assessing === true} onAssess={props.onAssess} />
