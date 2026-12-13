@@ -86,11 +86,12 @@ async function readWitness(row: ConceptEvidenceRow, open: Open, openAttempt: Ret
   const answer = attempt.answers[row.itemId];
   if (!question || answer == null || !String(answer).trim()) return;
   const excerpt = `${question.prompt} · 我的作答：${answer}`;
+  const feedbackCorrect = attempt.feedback.some(entry => entry.questionId === row.itemId && entry.result === 'correct');
   const query = new URLSearchParams({ attempt: submission.id, item: row.itemId });
   const work = {
     workRefId: `${submission.id}:${row.itemId}`, conceptId, occurredAt: attempt.submittedAt, href: `/papers/${attempt.paperId}?${query}`,
   };
-  return { work, title, excerpt, highLoad: Boolean(attempt.pacing) || attempt.paper.questions.length >= 4 };
+  return { work, title, excerpt, feedbackCorrect, highLoad: Boolean(attempt.pacing) || attempt.paper.questions.length >= 4 };
 }
 
 async function readExtras(tx: ReadTransaction, open: Open, asOf: string) {
@@ -144,19 +145,42 @@ export async function readThresholdAnthology(
   const open = teachingFacts(readTeaching, await listMemoryHolds(tx));
   const openAttempt = openAttempts(readTeaching, open);
   const inhibited = await inhibitedAttempts(tx, open);
+  const failedAttempts = new Set<string>();
+  const latestFailureMs = new Map<string, number>();
+  const recordFailure = (conceptId: string, submissionId: string, at: string) => {
+    failedAttempts.add(`${conceptId}:${submissionId}`);
+    const ms = Date.parse(at);
+    if (!Number.isFinite(ms)) return;
+    const prev = latestFailureMs.get(conceptId);
+    if (prev === undefined || ms > prev) latestFailureMs.set(conceptId, ms);
+  };
+  for (const row of attempts) {
+    if (row.outcome === 'incorrect' || row.outcome === 'partial') recordFailure(row.conceptId, row.submission.id, row.occurredAt);
+  }
+  const candidates: Array<{
+    row: ConceptEvidenceRow; witness: NonNullable<Awaited<ReturnType<typeof readWitness>>>;
+  }> = [];
   for (const row of attempts) {
     const witness = await readWitness(row, open, openAttempt);
     if (!witness) continue;
-    const { work, excerpt, title, highLoad } = witness;
     if (row.outcome === 'incorrect' || row.outcome === 'partial') {
-      pastWitnesses.push({ ...work, conceptTitle: title, stuckExcerpt: excerpt });
+      recordFailure(row.conceptId, row.submission.id, witness.work.occurredAt);
+      pastWitnesses.push({ ...witness.work, conceptTitle: witness.title, stuckExcerpt: witness.excerpt });
     } else if (row.outcome === 'correct' && row.exposure === 'independent' && row.helpLevel === 'independent') {
-      const confirmed = highLoad && inhibited.has(`${row.conceptId}:${row.submission.id}:${row.submission.rev}`);
-      presentWitnesses.push({
-        ...work, unprompted: true, independentStepExcerpt: excerpt,
-        ...(confirmed ? { breakthrough: 'inhibited_under_load' as const } : {}),
-      });
+      candidates.push({ row, witness });
     }
+  }
+  for (const { row, witness } of candidates) {
+    const { work, excerpt, feedbackCorrect, highLoad } = witness;
+    const lastFail = latestFailureMs.get(row.conceptId);
+    const passMs = Date.parse(work.occurredAt);
+    const confirmed = highLoad && feedbackCorrect && lastFail !== undefined && Number.isFinite(passMs) && passMs > lastFail
+      && !failedAttempts.has(`${row.conceptId}:${row.submission.id}`)
+      && inhibited.has(`${row.conceptId}:${row.submission.id}:${row.submission.rev}`);
+    presentWitnesses.push({
+      ...work, unprompted: true, independentStepExcerpt: excerpt,
+      ...(confirmed ? { breakthrough: 'inhibited_under_load' as const } : {}),
+    });
   }
   if (!pastWitnesses.length || !presentWitnesses.length) return projectThresholdAnthology(input);
   return projectThresholdAnthology({ ...input, ...await readExtras(tx, open, nowIso) });

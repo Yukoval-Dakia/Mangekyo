@@ -384,4 +384,33 @@ describe('MAN-136 门槛跃迁实证录', () => {
     expect(remount.container.textContent).not.toContain('门槛跃迁实证录');
     await remount.unmount();
   });
+
+  it('收起一条时将本机排除项传给 /memory/overview，以便服务端在每季五条上限前补入候补条目', async () => {
+    const requestedPaths: string[] = [];
+    const quarter = ANTHOLOGY_RAW.quarters[0]!;
+    const sixth = { ...quarter.entries[0]!, id: 'anthology:SIXTH01234567890123456789', conceptTitle: '分部积分' };
+    const panel = createElement(MemoryOverviewPanel, {
+      initialComparisons: null,
+      fetchJson: async (path: string) => {
+        requestedPaths.push(path);
+        const dismissed = new URL(path, 'http://local').searchParams.getAll('dismissedAnthologyId');
+        const entries = dismissed.includes(entryId) ? [sixth] : [quarter.entries[0]!];
+        return normalizeOverview({ ...SAMPLE_OVERVIEW_RAW, thresholdAnthology: { quarters: [{ ...quarter, entries }] } });
+      },
+    });
+    const view = await mountComponent(panel);
+    try {
+      expect(requestedPaths[0]).toBe('/memory/overview');
+      expect(view.container.textContent).toContain('链式求导');
+      const dismissBtn = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('收起这条'))!;
+      await clickElement(dismissBtn);
+      await flushMicrotasks();
+      expect(requestedPaths.at(-1)).toBe(`/memory/overview?dismissedAnthologyId=${encodeURIComponent(entryId)}`);
+      const anthologyText = view.container.querySelector('.mn-anthology')?.textContent ?? '';
+      expect(anthologyText).not.toContain('链式求导');
+      expect(anthologyText).toContain('分部积分');
+    } finally {
+      await view.unmount();
+    }
+  });
 });

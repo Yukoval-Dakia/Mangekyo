@@ -234,8 +234,15 @@ export function normalizeOverview(value: unknown): MemoryOverviewResponse {
   };
 }
 
+export function memoryOverviewPath(path = '/memory/overview', dismissedIds = readDismissedAnthologyIds()): string {
+  if (!dismissedIds.length || path !== '/memory/overview') return path;
+  const params = new URLSearchParams();
+  for (const id of dismissedIds.slice(0, 100)) params.append('dismissedAnthologyId', id);
+  return `${path}?${params.toString()}`;
+}
+
 export const fetchMemoryOverview = async (path = '/memory/overview'): Promise<MemoryOverviewResponse> =>
-  normalizeOverview(await api<unknown>(path, { cache: 'no-store' }));
+  normalizeOverview(await api<unknown>(memoryOverviewPath(path), { cache: 'no-store' }));
 
 export async function fetchRetentionComparisons(path = '/retention/comparisons'): Promise<RetentionComparisonReport | null> {
   try {

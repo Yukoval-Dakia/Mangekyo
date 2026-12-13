@@ -120,7 +120,10 @@ export function ThresholdAnthologySection({ anthology, onNavigate, onChanged }: 
           {q.entries.map(entry => (
             <AnthologyEntryCard
               key={entry.id} entry={entry} onNavigate={onNavigate} onChanged={onChanged}
-              onDismiss={id => setDismissed(dismissAnthologyEntry(id, dismissed))}
+              onDismiss={id => {
+                setDismissed(dismissAnthologyEntry(id, dismissed));
+                onChanged();
+              }}
             />
           ))}
         </div>

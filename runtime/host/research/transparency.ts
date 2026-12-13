@@ -492,8 +492,11 @@ export function openTransparency(
       });
     },
 
-    memoryOverview: () =>
-      readScope(async (tx, check) => {
+    memoryOverview: (query?: URLSearchParams) => {
+      const dismissedAnthologyIds = query
+        ? [...new Set(query.getAll('dismissedAnthologyId').map(value => value.trim()).filter(Boolean))].slice(0, 100)
+        : [];
+      return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
         const { readers, read: readStorage, graph, attempts, retention, mastery } =
           await readMasterySnapshot(tx, 'storage', check, asOf);
@@ -505,6 +508,7 @@ export function openTransparency(
         );
         const overview = await readMemoryOverview(tx, asOf, {
           readStorage, readTeaching: gatedReader(tx, readers, teachingPurpose, check), check, calibration, attemptEvidence: attempts,
+          ...(dismissedAnthologyIds.length ? { dismissedAnthologyIds } : {}),
         });
         const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
           purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact),
@@ -518,7 +522,8 @@ export function openTransparency(
           ...overview, weaknessSummary, ...projectMetacognitivePatterns({ snap, asOfAt: asOf }), memoryNetwork,
           ...(extras?.gardening ? { gardening: await extras.gardening(tx, check) } : {}),
         };
-      }),
+      });
+    },
 
     aiActivity: () => readScope((tx, check) => readAiActivity(tx, new Date().toISOString(), check)),
     overnightDigest: overnight.read,

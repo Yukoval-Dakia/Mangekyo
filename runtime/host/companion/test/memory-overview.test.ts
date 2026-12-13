@@ -656,5 +656,13 @@ describe('MAN-136 /memory/overview 门槛跃迁实证录', () => {
     expect((await overview({ facts }, options)).totalEntries).toBe(0);
     expect((await overview(seed, options)).quarters[0]!.entries[0]!.present.kind).toBe('inhibited_under_load');
     expect((await overview({ ...seed, deniedTeachingIds: new Set([id('recent')]) }, options)).totalEntries).toBe(0);
+    // 同一份作答里同概念若有错题，或后续又出现复发错题，都不能把该历史作答标为高负荷已稳住
+    const sameAttemptWrong = { ...earlier.evidence, itemId: 'item-2', outcome: 'incorrect' as const };
+    expect((await overview(seed, { attemptEvidence: [old.evidence, earlier.evidence, sameAttemptWrong] })).totalEntries).toBe(0);
+    const relapse = makeCase('relapse', '2026-09-14T09:00:00.000Z', 'incorrect');
+    expect((await overview(
+      { ...seed, facts: [...facts, ...relapse.facts] },
+      { attemptEvidence: [old.evidence, earlier.evidence, relapse.evidence] },
+    )).totalEntries).toBe(0);
   });
 });
