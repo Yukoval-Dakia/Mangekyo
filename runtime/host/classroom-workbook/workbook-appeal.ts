@@ -48,6 +48,12 @@ const evidenceText = (outcomes: AssessmentResult['outcomes']) =>
     .filter(Boolean)
     .join('\n');
 
+function aggregateUnscoredVerdicts(verdicts: readonly WorkbookAssessmentVerdict[]): WorkbookAssessmentVerdict {
+  if (verdicts.every(entry => entry === 'correct')) return 'correct';
+  if (verdicts.every(entry => entry === 'incorrect')) return 'incorrect';
+  return 'partial';
+}
+
 const appealView = (fact: k.FactSnapshot, appeal: Appeal, attemptRev: number, message = '已留档，等待独立复核。', applies = true) => ({
   ...appeal,
   id: fact.ref.id,
@@ -364,7 +370,8 @@ export function openWorkbookAppealHost(
     if (!release || !rule || !rule.criteria.some(isWorkbookTextCriterion)) return { pending: '暂时无法读取原卷对文字作答的评分要求。' };
     const submission = frozenWorkbookSubmission(release, attemptRef, attempt.answers, attempt.questionAttachments);
     const prompt = formatQuestionPromptWithSharedMaterials(question);
-    const reviews: Awaited<ReturnType<typeof evaluateAppeal>>[] = [];
+    const reviews: (Evaluation & { verify?: TeachingBasis['verify']; basis?: k.Manifest })[] = [];
+    const unscoredVerdicts: WorkbookAssessmentVerdict[] = [];
     const feedback: string[] = [];
     let earned = 0;
     let maximum = 0;
@@ -399,18 +406,23 @@ ${rubric}`,
         if (reviewed.score?.maximum !== criterion.maximum) return { pending: '复核得分与原卷规定的满分不一致。' };
         earned += reviewed.score.earned;
         maximum += criterion.maximum;
+      } else {
+        unscoredVerdicts.push(reviewed.verdict);
       }
       feedback.push(reviewed.feedback);
       reviews.push(reviewed);
     }
     const first = reviews[0]!;
-    if ('pending' in first) return first;
+    if (maximum > 0 && unscoredVerdicts.length > 0) {
+      return { pending: '原卷同时包含计分标准与无分数量规，暂时无法汇总为单一整题结论，申诉待复核。' };
+    }
     const score = maximum > 0 ? { earned, maximum } : undefined;
+    const verdict = score ? verdictFromScore(score) : aggregateUnscoredVerdicts(unscoredVerdicts);
     return {
-      verdict: score ? verdictFromScore(score) : first.verdict, ...(score && { score }),
+      verdict, ...(score && { score }),
       model: first.model, feedback: feedback.join('\n'), ...(first.basis && { basis: first.basis }),
       async verify(tx) {
-        for (const review of reviews) if (!('pending' in review)) await review.verify?.(tx);
+        for (const review of reviews) await review.verify?.(tx);
       },
     };
   }
