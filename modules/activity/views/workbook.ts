@@ -76,6 +76,7 @@ export function workbookQuestionView(
   return {
     ...base, kind: 'bank', selfCheck: false, sourceQuestionRef: question.sourceQuestionRef,
     responseSchema: item.slots, sharedMaterials: question.sharedMaterials,
+    ...(question.verification.status === 'unverified_ai' ? { verificationStatus: 'unverified_ai' as const } : {}),
     ...(question.blocks ? { blocks: question.blocks } : {}),
     ...(item.criteria.some(c => c.evaluator.id === 'workbook-text-rubric') ? { requiresAssessmentConsent: true as const } : {}),
     ...(suite ? { codeSandbox, codeLanguage: suite.language } : {}),

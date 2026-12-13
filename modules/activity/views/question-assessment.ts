@@ -1,7 +1,7 @@
 import type { FactId, Json, Revision } from '@mangekyo/kernel';
 import {
   evaluateExtendedQuestionCriterion, evaluateNumericEquivalence, matchesSelectionConstraint,
-  numericEquivalenceEvaluator, validateExtendedQuestionCriterion, validateSelectionConstraint,
+  isNumericEquivalenceEvaluator, validateExtendedQuestionCriterion, validateSelectionConstraint,
 } from '@mangekyo/module-content/views/assessment';
 import { codeTestSuiteEvaluator, validateCodeTestSuiteCriterion } from '@mangekyo/module-content/views/code-sandbox-contract';
 import { bestFrozenMatch, frozenAnswerSets, localQuestionMethod } from '../slots/workbook/question-scoring.ts';
@@ -16,7 +16,7 @@ import type { WorkbookAnswer } from './workbook-values.ts';
 type Item = AssessmentRelease['items'][number];
 const emptySelection = { kind: 'structured', value: { kind: 'selection', ids: [] } } as const;
 export const isCodeTestSuiteCriterion = (c: AssessmentCriterion) => sameJsonValue(c.evaluator, codeTestSuiteEvaluator);
-export const isLocalQuestionCriterion = (c: AssessmentCriterion) => localQuestionMethod(c) !== undefined;
+export const isLocalQuestionCriterion = (c: Pick<AssessmentCriterion, 'evaluator'>) => localQuestionMethod(c) !== undefined;
 const answerAddress = (item: Item, slot: NonNullable<Item['slots'][number]>, value: AssessmentAnswerValue) =>
   ({ itemId: item.itemId, slotId: slot.slotId, schemaVersion: slot.schemaVersion, path: '', value });
 
@@ -52,7 +52,7 @@ export function evaluateBankCriterion(item: Item, criterion: AssessmentCriterion
   const resolved = resolveCriterionEvidence(item, criterion, submission);
   if (!resolved.ready) return resolved.outcome;
   const { key, answers: complete, evidence } = resolved;
-  if (sameJsonValue(criterion.evaluator, numericEquivalenceEvaluator)) {
+  if (isNumericEquivalenceEvaluator(criterion.evaluator)) {
     const { earned, grader_audit } = evaluateNumericEquivalence(criterion, complete);
     return { ...key, state: 'scored', earned, evidence, ...(grader_audit ? { grader_audit } : {}) };
   }

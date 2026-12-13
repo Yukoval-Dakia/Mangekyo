@@ -1,6 +1,6 @@
 import type { Json } from '@mangekyo/kernel';
 import {
-  nonEmptyText as text, parseAssessmentJson, pointer, revisionRef, strictRecord as record, token,
+  isNumericEquivalenceEvaluator, nonEmptyText as text, parseAssessmentJson, pointer, revisionRef, strictRecord as record, token,
   type AssessmentAnswerValue, type AssessmentCriterion, type AssessmentInputAddress, type AssessmentRelease, type AssessmentRevisionRef,
 } from '@mangekyo/module-content/views/assessment';
 import { choice, numericAnswerRational } from '@mangekyo/module-content/views/parse';
@@ -148,7 +148,7 @@ function graderAudit(value: unknown, criterion: AssessmentCriterion, conceptEarn
   const row = record(value, '阅卷核验', ['matched', 'proportion', 'earned', 'precisionMismatches']);
   const params = criterion.parameters;
   if (
-    criterion.evaluator.id !== 'numeric-equivalence' || criterion.evaluator.version !== '1' ||
+    !isNumericEquivalenceEvaluator(criterion.evaluator) ||
     !plainObject(params) || !precisionFields.some(f => Object.hasOwn(params, f)) || typeof row.matched !== 'boolean'
   ) throw new Error('阅卷核验须对应冻结的数值精度标准。');
   const mismatches = uniqueList(
