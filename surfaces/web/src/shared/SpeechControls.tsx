@@ -7,6 +7,11 @@ import { cloudAudioPlayer } from './cloud-tts';
 export { ReadAloud as SpeechReadAloudButton } from '../classroom-voice';
 
 type Recording = { cancel(message?: string): void; stop(): void };
+type VoiceDraft = { readonly audioRef: string; readonly watermark: string };
+type VoiceSourceControls = {
+  transcribe(audio: string, watermark: string, signal: AbortSignal): Promise<{ transcript: string; audioRef: string }>;
+  confirm(draft: VoiceDraft, transcript: string): Promise<boolean>;
+};
 
 export const SPEECH_TARGET_RATE = 16_000;
 export const SPEECH_CHUNK_SECONDS = 15;
@@ -108,11 +113,13 @@ export async function transcribeWavChunk(
 }
 
 export type SpeechDictationProps = {
-  append(text: string): void; disabled?: boolean | undefined; send?: ReactNode | undefined;
+  disabled?: boolean | undefined; send?: ReactNode | undefined;
   compact?: boolean | undefined; variant?: 'composer' | 'inline' | undefined;
-};
+} & ({ append(text: string): void; source?: never } | { source: VoiceSourceControls; append?: never });
 
-export function SpeechDictationButton({ append, disabled = false, send, compact = false, variant = 'composer' }: SpeechDictationProps) {
+export function SpeechDictationButton({
+  append, disabled = false, send, compact = false, variant = 'composer', source,
+}: SpeechDictationProps) {
   const canRecord = typeof AudioContext !== 'undefined' && typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
   const active = useRef<Recording | null>(null);
   const [phase, setPhase] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
@@ -120,19 +127,45 @@ export function SpeechDictationButton({ append, disabled = false, send, compact 
   const [livePreview, setLivePreview] = useState('');
   const [notice, setNotice] = useState('');
   const [draft, setDraft] = useState<string>();
+  const [voiceDraft, setVoiceDraft] = useState<VoiceDraft>();
+  const [paused, setPaused] = useState(false);
+  const pointer = useRef<number | null>(null);
   const listening = phase === 'listening';
   const timerText = formatSpeechTimer(elapsedSec, SPEECH_MAX_SECONDS);
   const label = listening ? `停止口述 ${timerText}` : phase === 'starting' ? '等待麦克风' : phase === 'transcribing'
-    ? `转写中 ${timerText}` : compact ? '口述' : '开始口述（最长 60 秒）';
+    ? `转写中 ${timerText}` : source ? '说一段' : compact ? '口述' : '开始口述（最长 60 秒）';
 
   useEffect(() => { if (disabled) active.current?.cancel(); }, [disabled]);
+  const sourceMode = Boolean(source);
+  useEffect(() => {
+    if (!sourceMode || !canRecord) return;
+    const controller = new AbortController();
+    const refresh = async () => {
+      const paused = await isCarePauseActive(controller.signal);
+      if (!controller.signal.aborted) setPaused(paused);
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 15_000);
+    window.addEventListener('mangekyo:care-pause-changed', refresh);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener('mangekyo:care-pause-changed', refresh);
+    };
+  }, [sourceMode, canRecord]);
   useEffect(() => {
     const cancel = () => active.current?.cancel();
     const hide = () => { if (document.hidden) cancel(); };
     let generation = observedDeletionWatermark();
     const unsubscribe = subscribeDeletionWatermark(() => {
       const current = observedDeletionWatermark();
-      if (current !== generation) cancel();
+      if (current !== generation) {
+        cancel();
+        if (sourceMode) {
+          setDraft(undefined);
+          setVoiceDraft(undefined);
+        }
+      }
       generation = current;
     });
     document.addEventListener('visibilitychange', hide);
@@ -145,10 +178,10 @@ export function SpeechDictationButton({ append, disabled = false, send, compact 
       unsubscribe();
       cancel();
     };
-  }, []);
+  }, [sourceMode]);
 
   async function start() {
-    if (disabled || !canRecord || active.current || document.hidden || !document.hasFocus()) return;
+    if (disabled || paused || !canRecord || active.current || document.hidden || !document.hasFocus()) return;
     cloudAudioPlayer.stop();
     setNotice('');
     setLivePreview('');
@@ -166,6 +199,7 @@ export function SpeechDictationButton({ append, disabled = false, send, compact 
     let chunkIndex = 0;
     let chunkError: string | undefined;
     let flushChain = Promise.resolve();
+    let completedVoice: VoiceDraft | undefined;
 
     const releaseAudio = () => {
       clearTimeout(deadline);
@@ -186,14 +220,17 @@ export function SpeechDictationButton({ append, disabled = false, send, compact 
       active.current = null;
       setPhase('idle');
       setLivePreview('');
-      if (text?.trim()) setDraft(text.trim().slice(0, 4000));
+      if (text?.trim()) {
+        setVoiceDraft(completedVoice);
+        setDraft(text.trim().slice(0, 4000));
+      }
       else if (error) setNotice(error);
       else if (!abort.signal.aborted) setNotice('没有识别到文字，可继续打字。');
     }
     const job: Recording = {
       cancel: (message?: string) => {
         abort.abort();
-        setDraft(undefined);
+        if (active.current === job) setDraft(undefined);
         finish(undefined, message);
       },
       stop: () => job.cancel(),
@@ -202,18 +239,27 @@ export function SpeechDictationButton({ append, disabled = false, send, compact 
     const careTimer = setInterval(async () => {
       if (checkingCare || abort.signal.aborted) return;
       checkingCare = true;
-      try { if (await isCarePauseActive(abort.signal)) job.cancel(CARE_PAUSE_NOTICE); }
+      try {
+        if (await isCarePauseActive(abort.signal)) {
+          if (source) setPaused(true);
+          job.cancel(CARE_PAUSE_NOTICE);
+        }
+      }
       finally { checkingCare = false; }
     }, 1000);
 
     try {
-      if (await isCarePauseActive(abort.signal)) return job.cancel(CARE_PAUSE_NOTICE);
+      if (await isCarePauseActive(abort.signal)) {
+        if (source) setPaused(true);
+        return job.cancel(CARE_PAUSE_NOTICE);
+      }
+      if (abort.signal.aborted) return;
       context = new AudioContext();
       void context.resume().catch(() => {});
       stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
       if (abort.signal.aborted || document.hidden || !document.hasFocus()) return job.cancel();
       const rate = context.sampleRate;
-      const chunkCapacity = Math.max(1, Math.round(rate * SPEECH_CHUNK_SECONDS));
+      const chunkCapacity = Math.max(1, Math.round(rate * (source ? SPEECH_MAX_SECONDS : SPEECH_CHUNK_SECONDS)));
       const maxTotalSamples = Math.round(rate * SPEECH_MAX_SECONDS);
       let buffer = new Float32Array(chunkCapacity);
       let [used, totalSamples] = [0, 0];
@@ -224,6 +270,14 @@ export function SpeechDictationButton({ append, disabled = false, send, compact 
         flushChain = flushChain.then(async () => {
           if (abort.signal.aborted || observedDeletionWatermark() !== watermark) return;
           try {
+            if (source) {
+              const audio = await encodeWav(pcm, rate, SPEECH_MAX_SECONDS);
+              if (abort.signal.aborted || observedDeletionWatermark() !== watermark) return;
+              const result = await source.transcribe(audio, watermark, abort.signal);
+              completedVoice = { audioRef: result.audioRef, watermark };
+              transcripts.push(result.transcript);
+              return;
+            }
             const text = await transcribeWavChunk(pcm, rate, { chunkIndex: idx, signal: abort.signal, watermark });
             if (text && !abort.signal.aborted && observedDeletionWatermark() === watermark) {
               transcripts.push(text);
@@ -231,7 +285,10 @@ export function SpeechDictationButton({ append, disabled = false, send, compact 
             }
           } catch (error) {
             const msg = error instanceof Error ? error.message : '暂时无法转写录音。';
-            if (msg === CARE_PAUSE_NOTICE) job.cancel(CARE_PAUSE_NOTICE);
+            if (msg === CARE_PAUSE_NOTICE) {
+              if (source) setPaused(true);
+              job.cancel(CARE_PAUSE_NOTICE);
+            }
             else if (!chunkError) chunkError = msg;
           }
         });
@@ -277,17 +334,30 @@ export function SpeechDictationButton({ append, disabled = false, send, compact 
   }
 
   const toggleRecording = () => (active.current ? active.current.stop() : void start());
-  const busy = disabled || draft !== undefined || !canRecord || phase === 'starting' || phase === 'transcribing';
+  const busy = disabled || paused || draft !== undefined || !canRecord || phase === 'starting' || phase === 'transcribing';
+  function discardDraft() {
+    setDraft(undefined);
+    setVoiceDraft(undefined);
+  }
+  async function confirmDraft() {
+    if (!draft?.trim()) return;
+    if (source) {
+      if (voiceDraft && await source.confirm(voiceDraft, draft.trim())) discardDraft();
+    } else {
+      append?.(draft.trim());
+      discardDraft();
+    }
+  }
   const draftPanel = draft !== undefined && (
-    <div>
+    <div className={source ? 'm3-capture-voice-draft' : undefined}>
       <label>
-        口述转写草稿，确认或修改后填入
-        <textarea rows={2} maxLength={4000} value={draft} onChange={e => setDraft(e.target.value)} />
+        {source ? '口述转写草稿' : '口述转写草稿，确认或修改后填入'}
+        <textarea rows={2} maxLength={4000} value={draft} disabled={disabled} onChange={e => setDraft(e.target.value)} />
       </label>
-      <button type="button" className="tonal-button" disabled={disabled || !draft.trim()} onClick={() => { append(draft.trim()); setDraft(undefined); }}>
-        确认填入
-      </button>
-      <button type="button" className="text-button" onClick={() => setDraft(undefined)}>丢弃</button>
+      <Button variant={source ? 'filled' : 'tonal'} disabled={disabled || !draft.trim()} onClick={() => void confirmDraft()}>
+        {source ? '就这样收下' : '确认填入'}
+      </Button>
+      <button type="button" className="text-button" disabled={disabled} onClick={discardDraft}>丢弃</button>
     </div>
   );
   const statusBlock = (
@@ -297,6 +367,32 @@ export function SpeechDictationButton({ append, disabled = false, send, compact 
     </>
   );
 
+  if (source) {
+    return (
+      <div className="m3-capture-voice">
+        <button
+          type="button" className="m3-chip m3-chip--interactive" aria-pressed={listening}
+          disabled={disabled || paused || draft !== undefined || !canRecord} aria-disabled={busy || undefined}
+          title={canRecord ? '按住说话，松手后云端转写。也可以用键盘开始和停止。' : '当前浏览器无法录音。'}
+          onPointerDown={event => {
+            if (busy || event.button !== 0 || !event.isPrimary) return;
+            pointer.current = event.pointerId;
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+            if (!listening) void start();
+          }}
+          onPointerUp={event => {
+            if (pointer.current !== event.pointerId) return;
+            pointer.current = null;
+            active.current?.stop();
+          }}
+          onPointerCancel={() => { pointer.current = null; active.current?.cancel(); }}
+          onClick={event => { if (event.detail === 0 && !busy) toggleRecording(); }}
+        >{label}</button>
+        {paused ? <small role="status">{CARE_PAUSE_NOTICE}</small> : statusBlock}
+        {draftPanel}
+      </div>
+    );
+  }
   if (variant === 'inline') {
     return (
       <div className="cl-dictation">

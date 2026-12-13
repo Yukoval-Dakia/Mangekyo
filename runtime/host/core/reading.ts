@@ -21,9 +21,11 @@ import { studyTurn, type studyAttachment } from '@mangekyo/module-activity/views
 import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-values';
 import { intakeTextOf, materialTextOf } from '@mangekyo/module-activity/views/workspace';
 import { intakeDocument, intakeFactType, type IntakeDocument } from '@mangekyo/module-capture/views/intake-document';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { grantsPurpose } from './read-support.ts';
 import { intakeIdFor, purpose, storageRead } from './identity.ts';
 import { sourcesExistedAtTurnStart } from '@mangekyo/module-activity/views/sources-existed';
+import { projectVoiceSource, voiceSource } from './intake-voice-source.ts';
 
 export { intakeTextOf, materialTextOf, textSlice } from '@mangekyo/module-activity/views/workspace';
 export { intakeIdFor as relatedIntakeId } from './identity.ts';
@@ -53,6 +55,13 @@ export async function readMaterialText(tx: ReadTransaction, id: string) {
   return (
     (await readable(async () => {
       const snapshot = await read.fact(factId(id), { mode: 'following' });
+      const voice = voiceSource(snapshot);
+      if (voice) {
+        const material = projectVoiceSource(snapshot, voice);
+        const block = material.blocks.length === 1 ? material.blocks[0] : undefined;
+        const anchor = block ? { kind: 'block' as const, blockId: block.id } : { kind: 'whole' as const };
+        return { ...material, sourceRef: sourceReference(snapshot, anchor) };
+      }
       if (snapshot.type !== materialType) return null;
       const link = await materialIntakeLink(tx, snapshot.ref.id);
       if (!link) return { id, ...materialTextOf(snapshot), sourceRef: sourceReference(snapshot, { kind: 'whole' }) };
@@ -106,7 +115,7 @@ export async function attachmentSources(
   }
   if (restricted) {
     if (!allowsRestrictedAttachment(facts, document, once, binding)) return;
-  } else if (preset === 'save_only' || preset === 'learning') {
+  } else if (preset === 'save_only' || preset === 'learning' || fact.type === captureSourceType) {
     if (!facts.every(row => grantsPurpose(row.purpose, 'teaching'))) return;
   }
   const bindingNow = restricted && binding?.phase === 'bind';

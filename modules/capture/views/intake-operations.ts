@@ -13,7 +13,7 @@ import { projectIntakeMetadata, type IntakeMetadata } from './intake-view.ts';
 import { visionOcrSupports } from './vision-paper-ocr.ts';
 import { paperReturnSelection } from './paper.ts';
 import { compact } from './parse.ts';
-import { captureSourceCommand, captureSourceType, sourceEnvelope } from './source.ts';
+import { captureSourceCommand, captureSourceType, confirmSourceCommand, sourceEnvelope } from './source.ts';
 
 type IntakeFailure = 'invalid' | 'confirmation-required' | 'missing' | 'too-large' | 'unsupported';
 export class IntakeInputError extends Error {
@@ -277,9 +277,11 @@ export function planIntakeErasureTarget(
   document?: { readonly id: FactId; readonly type: string; readonly rev: number; readonly value: unknown },
 ) {
   if (material.type === captureSourceType) {
-    if (!extractPaperReturnOriginal(material, root)) throw new IntakeInputError('missing', '找不到这份交入原件。');
+    const voice = sourceEnvelope(material.value).kind === 'voice';
+    if (!voice && !extractPaperReturnOriginal(material, root)) throw new IntakeInputError('missing', '找不到这份交入原件。');
+    const commandType = voice ? confirmSourceCommand : captureSourceCommand;
     return material.rev !== rev ? { kind: 'conflict' as const, message: '原件已有新版本。请重新查看后确认。' }
-      : { kind: 'ok' as const, ids: [root], commandTypes: [captureSourceCommand] };
+      : { kind: 'ok' as const, ids: [root], commandTypes: [commandType] };
   }
   const okDoc = document && material.type === materialType && document.type === intakeFactType;
   if (!okDoc || intakeDocument(document.value).materialId !== root) throw new IntakeInputError('missing', '找不到这份交入原件。');
