@@ -1,7 +1,7 @@
 import { hasInline, mapDollarMath } from '@mangekyo/presentation-runtime/mkx';
 import { Inline, inlineMarkdown } from './presentation/mkx/Inline.tsx';
 import {
-  memo, useId, useMemo, type AnchorHTMLAttributes, type HTMLAttributes, type KeyboardEvent,
+  memo, useId, useMemo, useRef, type AnchorHTMLAttributes, type HTMLAttributes, type KeyboardEvent,
   type MouseEvent, type PointerEvent, type ReactNode,
 } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from 'react-markdown';
@@ -163,22 +163,36 @@ function SymInline({
   readonly children?: ReactNode;
 }) {
   const { activeSym, values, symRoles, setActiveSym } = usePageDocState(scopeId);
+  const preview = useRef(false);
   symKey ??= valKey;
   const active = Boolean(symKey && activeSym === symKey);
   const liveVal = valKey && Object.hasOwn(values, valKey) ? values[valKey] : undefined;
   const cls = [baseClass, symKey ? 'mk-sym' : '', valKey ? 'mk-sym-value' : '', active ? 'is-sym-active' : '']
     .filter(Boolean).join(' ');
+  // A real click follows pointer entry and focus. Confirm that preview before allowing a second click to toggle it off.
+  const activate = () => {
+    preview.current = true;
+    if (symKey) setActiveSym(symKey);
+  };
+  const clear = () => {
+    preview.current = false;
+    if (active) setActiveSym(null);
+  };
   const interactive = symKey ? {
     role: 'button' as const,
     tabIndex: 0,
-    onFocus: () => setActiveSym(symKey),
-    onBlur: () => { if (active) setActiveSym(null); },
-    onPointerEnter: (e: PointerEvent<HTMLSpanElement>) => { if (e.pointerType !== 'touch') setActiveSym(symKey); },
-    onPointerLeave: (e: PointerEvent<HTMLSpanElement>) => { if (e.pointerType !== 'touch' && active) setActiveSym(null); },
-    onClick: () => setActiveSym(active ? null : symKey),
+    onFocus: activate,
+    onBlur: clear,
+    onPointerEnter: (e: PointerEvent<HTMLSpanElement>) => { if (e.pointerType !== 'touch') activate(); },
+    onPointerLeave: (e: PointerEvent<HTMLSpanElement>) => { if (e.pointerType !== 'touch') clear(); },
+    onClick: () => {
+      setActiveSym(active && !preview.current ? null : symKey);
+      preview.current = false;
+    },
     onKeyDown: (e: KeyboardEvent<HTMLSpanElement>) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
+        preview.current = false;
         setActiveSym(active ? null : symKey);
       }
     },

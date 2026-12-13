@@ -85,6 +85,11 @@ Layer 2 正文与 mkx 容器中的 <Sym id="v">速度</Sym>、<SymVal id="v" fal
 同页同量同键同色，异量分键。公式只用 \sym{v}{v} 标出对应因子，等号、运算符和单位保持中性。禁颜色宏和自定义样式。
 Layer 3A 用 <State name="v" initial={2}/> 与只读 <Derive name="s" expr={3*v}/>，属性用引号或 {算术表达式}，e/E/pi/PI 保留。
 SVG 示例 <Stage viewBox="0 0 120 60"><Drag bind="v" axis="x" bounds={[1,100]}><Circle cx={v} cy={30} r={5} sym="v"/></Drag></Stage>。
+拖动物理量时，bounds 写物理量上下限，在直接子图元的 cx 或 cy 中用同一变量单调映射到画布坐标。例如杆长 0.5 到 1.5 米对应横坐标 200 到 340。
+<State name="L2" initial={1}/><Stage viewBox="0 0 360 210">
+  <Drag bind="L2" axis="x" bounds={[0.5,1.5]}><Circle cx={200+(L2-0.5)*140} cy={120} r={10} sym="L2"/></Drag>
+</Stage>
+可配合 <Slider bind="L2" min={0.5} max={1.5} step={0.01} unit="m"/> 微调，同页 <Sym id="L2">杆长</Sym> 与图中 sym 同名且大小写一致。
 也可用 Group Line Arrow Rect Ellipse Path Polygon Arc Label Axes Curve。禁外链、CSS、DOM 和 Sim 之外的脚本。
 仅连续仿真需要 Layer 3B 时用 <Sim width={320} height={180} fps={60} controls>，内部仅写 Canvas2D 三个 JS 函数
 onReset(s,sim)、onStep(dt,s,sim)、onDraw(ctx,s,sim,theme)，以 </Sim> 闭合。禁网络、存储和动态执行。

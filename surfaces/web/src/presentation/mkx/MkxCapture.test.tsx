@@ -366,3 +366,36 @@ it('MAN-315 renders capture math without changing IDs or adding KaTeX in simple 
     expect(find('[role="radio"]').textContent).toBe('$CO_3^{2-}$');
   }
 });
+
+it('MAN-317 keeps unbound numeric slots in absolute SVG coordinates even with a short range', async () => {
+  await show(stage('<Drag axis="x" bounds={[0,10]} bindSlot="sx"/>'));
+  const drag = find('.mkx-Drag');
+  Object.assign(drag, { getScreenCTM: () => new DOMMatrix([2, 0, 0, 2, 60, 20]), setPointerCapture: vi.fn() });
+  await act(async () => {
+    drag.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 74, clientY: 120 }));
+  });
+  expect(last()).toEqual({ kind: 'numeric', value: 7, unit: null });
+  expect(find('circle[r="8"]').getAttribute('cx')).toBe('7');
+});
+
+it('MAN-317 positions the assessment hit area on the mapped child and records physical units', async () => {
+  const source = '<State name="L2" initial={1}/>' + stage(
+    '<Drag axis="x" bind="L2" bounds={[0.5,1.5]} bindSlot="sx"><Circle cx={50*L2} cy={20} r={5}/></Drag>',
+  );
+  await show(source);
+  const hit = find('circle[stroke="transparent"]');
+  expect(hit.getAttribute('cx')).toBe('50');
+  const drag = find('.mkx-Drag');
+  Object.assign(drag, { getScreenCTM: () => new DOMMatrix(), setPointerCapture: vi.fn() });
+  await act(async () => {
+    hit.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 52 }));
+  });
+  expect(last()).toEqual({ kind: 'numeric', value: 1, unit: null });
+  expect(hit.getAttribute('cx')).toBe('50');
+  await act(async () => {
+    drag.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, clientX: 62 }));
+  });
+  expect(last()).toEqual({ kind: 'numeric', value: 1.2, unit: null });
+  expect(hit.getAttribute('cx')).toBe('60');
+  expect(find('circle[r="5"]').getAttribute('cx')).toBe('60');
+});
