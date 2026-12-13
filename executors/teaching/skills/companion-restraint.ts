@@ -9,6 +9,7 @@ const praise = [
 const longestPraise = Math.max(...praise.map(phrase => phrase.length));
 const opening = new RegExp(String.raw`^[\s*#🎉👏✨]*(?:${praise.join('|')})(?:$|[*!！,，。.:：\s🎉👏✨]+)`, 'iu');
 const sentenceEnd = /[。！？!?\n]+|\.(?=\s|$)/gu;
+const mathSpan = /\n*\$\$[\s\S]*?\$\$\n*|\n*\\\[[\s\S]*?\\\]\n*|\$(?:\\.|[^$\\\n])+\$|\\\([\s\S]*?\\\)/gu;
 
 function stripPraise(text: string) {
   while (opening.test(text)) text = text.replace(opening, '');
@@ -22,7 +23,8 @@ export function restrainReply(text: string, budget?: RestraintBudget): string {
     ? '先把已知条件和目标分开，再用一个简单例子核对它们的关系。' : '你想先核对哪一步？';
   if (budget?.hintRung !== 1) return reply;
   const prefix = [...reply].slice(0, budget.maxChars).join('');
-  const ends = [...prefix.matchAll(sentenceEnd)];
+  const ranges = [...reply.matchAll(mathSpan)].map(m => [m.index, m.index + m[0].length] as const);
+  const ends = [...prefix.matchAll(sentenceEnd)].filter(m => !ranges.some(([start, end]) => m.index >= start && m.index < end));
   const last = ends[budget.maxSentences - 1] ?? (reply.length > prefix.length ? ends.at(-1) : undefined);
   if (last) return prefix.slice(0, last.index + last[0].length).trimEnd();
   return prefix.length < reply.length ? '先找出题目里和目标直接相关的一个条件。' : prefix;

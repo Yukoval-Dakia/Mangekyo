@@ -78,6 +78,9 @@ it('首问以完整句收住，字符按 Unicode 码点计数，不截半个公�
   expect([...restrainReply(eighty + '余', budget)].length).toBeLessThanOrEqual(80);
   expect(restrainReply('先看 1.5。试试负数？第三句', budget)).toBe('先看 1.5。试试负数？');
   expect(restrainReply('先看单位。$' + 'x'.repeat(90) + '$', budget)).toBe('先看单位。');
+  expect(restrainReply('先比较 $3!$ 和 $4!$ 的展开式，再找规律。', budget)).toBe('先比较 $3!$ 和 $4!$ 的展开式，再找规律。');
+  const displayMath = '先把条件代入：\n$$\nx+2=5\n$$\n你能先移哪一项？';
+  expect(restrainReply(displayMath, budget)).toBe(displayMath);
 });
 
 it('流式和落库都守住首问红线，返回权威阶次', async () => {

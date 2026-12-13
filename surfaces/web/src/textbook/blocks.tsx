@@ -347,12 +347,13 @@ export function blockSource(block: Block, children: readonly Block[] = []): stri
 
 export function BlockTree({
   page, editable, pinned, stage, onQuickCommit, onAssist, assistingBlockId,
-  busy = false, expandAll = false, elasticBlocks, readingComparison, linkedConcepts, onLinkBlockConcept,
+  busy = false, expandAll = false, elasticBlocks, readingComparison, linkedConcepts, onLinkBlockConcept, conceptFooter,
 }: {
   page: Page; editable: boolean; pinned: boolean; stage: (edit: Edit, original: Block | null) => void;
   onQuickCommit?: (edit: Edit, original: Block | null) => Promise<boolean>;
   onAssist?: (block: Block, action: TextbookAssistAction) => Promise<void> | void;
   assistingBlockId?: string | null; busy?: boolean; expandAll?: boolean;
+  conceptFooter?: { blockId: string; content: ReactNode } | undefined;
   elasticBlocks?: ReadonlyMap<string, ElasticBlockView>; readingComparison?: { blockId: string; trigger: ReactNode };
   linkedConcepts?: readonly TextbookLinkedConcept[]; onLinkBlockConcept?: (block: Block) => void;
 }) {
@@ -472,6 +473,7 @@ export function BlockTree({
             <BodyView body={block.body} pageId={page.id} pageRev={page.rev} blockId={block.id} pinned={pinned} />
             <BlockResourceLink page={page} block={block} />
           </ElasticBlockChrome>
+          {conceptFooter?.blockId === block.id && conceptFooter.content}
           {assisting && <p className="tb-assist-status" role="status">教研团正在补强这一节…</p>}
         </article>
         {children.length > 0 && <List className={block.body.kind === 'list' ? 'tb-items' : 'tb-nested'}>{children.map(row)}</List>}

@@ -97,7 +97,12 @@ export type TodaySchoolStorm = Partial<SchoolRuleRef> & {
   readonly kind: 'storm'; readonly date: string; readonly until: string;
   readonly note: string; readonly severity: 'overload' | 'missed_class';
 };
-export type TodaySignOffCard = { readonly visible: boolean; readonly line1: string; readonly line2: string };
+export type TodaySignOffCard = {
+  readonly visible: boolean;
+  readonly line1: string;
+  readonly line2: string;
+  readonly hintLine?: string;
+};
 export type TodayPreClassHook = {
   readonly durationSec: 90;
   readonly topic: string;

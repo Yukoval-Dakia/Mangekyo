@@ -7,14 +7,15 @@ export type TodayC5Signals = {
   readonly eveningCutoffHour: number | null; readonly goalText: string | null;
   readonly ruleDirectives: readonly string[]; readonly rubricTopics: readonly string[];
   readonly mistakeCrystals: readonly TodayC5MistakeCrystal[]; readonly cognitionCues: readonly string[];
-  readonly optimalStopMinutes: number | null; readonly fatigueDetected: boolean; readonly totalEstimatedTokens: number;
+  readonly optimalStopMinutes: number | null; readonly fatigue: { readonly kind: 'rush' | 'slow' } | null;
+  readonly totalEstimatedTokens: number;
   readonly restWeekdays?: readonly number[]; readonly restDayNotices?: readonly string[];
 };
 export type TodayC5Summary = {
   readonly totalEstimatedTokens: number; readonly carePaused: boolean; readonly refusalCount: number;
   readonly preferredFormat: 'audio' | 'reading' | 'practice' | null; readonly preferRoam: boolean;
   readonly eveningCutoffHour: number | null; readonly mistakeCrystalCount: number;
-  readonly optimalStopMinutes: number | null; readonly fatigueDetected: boolean; readonly goalText: string | null;
+  readonly optimalStopMinutes: number | null; readonly fatigue: TodayC5Signals['fatigue']; readonly goalText: string | null;
   readonly restWeekdays?: readonly number[];
 };
 
@@ -25,7 +26,6 @@ const FORMAT_PATTERNS: readonly [RegExp, 'audio' | 'reading' | 'practice'][] = [
   [/刷题|做题|演练|实战|多练|\bpractice\b/i, 'practice'],
 ];
 const ROAM_PREF_RE = /只听不考|漫游|不要测|不考|轻浏览|只看不测|不刷题|\broam\b/i;
-const FATIGUE_RE = /疲惫|疲劳|倦怠|注意力下降|效率下降|卡顿|走神|状态差|很累|\bfatigue\b|\btired\b|\bslump\b/i;
 const REST_INTENT_RE =
   /(?:彻底|完全|全面|全天)?休息|休整|放假|不排(?:任何)?(?:课|学习|任务)|不(?:要|想)?(?:排课|排任务|安排学习|学习|刷题)|暂停学习|停学|\b(?:rest\s*day|no\s+study|day\s+off|off\s+day)\b/i;
 const REST_NEGATED_RE = /(?:不|别|不要|取消|解除)休息|照常(?:学习|排课)/;
@@ -98,7 +98,6 @@ export function extractTodaySignalsFromC5(assembled: AssembledLearnerContext): T
   let preferRoam = false;
   let eveningCutoffHour: number | null = null;
   let optimalStopMinutes: number | null = null;
-  let fatigueDetected = false;
   for (const item of itemsOf(assembled, 'B2')) {
     const text = item.text.trim();
     if (!text) continue;
@@ -107,7 +106,6 @@ export function extractTodaySignalsFromC5(assembled: AssembledLearnerContext): T
     if (ROAM_PREF_RE.test(text)) preferRoam = true;
     eveningCutoffHour ??= parseEveningCutoffHour(text);
     optimalStopMinutes ??= parseOptimalStopMinutes(text);
-    if (FATIGUE_RE.test(text)) fatigueDetected = true;
   }
 
   let goalText: string | null = null;
@@ -126,19 +124,20 @@ export function extractTodaySignalsFromC5(assembled: AssembledLearnerContext): T
 
   const mistakeCrystals: TodayC5MistakeCrystal[] = [];
   const cognitionCues: string[] = [];
+  let fatigue: TodayC5Signals['fatigue'] = null;
   for (const item of itemsOf(assembled, 'B6')) {
     const text = item.text.trim();
     if (!text) continue;
     if (item.sourceLabel === '错因结晶') mistakeCrystals.push({ factId: item.factId ?? '', rule: text });
     else cognitionCues.push(text);
     optimalStopMinutes ??= parseOptimalStopMinutes(text);
-    if (FATIGUE_RE.test(text)) fatigueDetected = true;
+    if (item.fatigue_kind) fatigue ??= { kind: item.fatigue_kind };
   }
 
   const restWeekdays = [...restWeekdaySet].sort((a, b) => a - b);
   return {
     carePaused, refusedTopics: [...refusedSet], refusalNotices, preferredFormat, preferRoam, eveningCutoffHour,
-    goalText, ruleDirectives, rubricTopics, mistakeCrystals, cognitionCues, optimalStopMinutes, fatigueDetected,
+    goalText, ruleDirectives, rubricTopics, mistakeCrystals, cognitionCues, optimalStopMinutes, fatigue,
     totalEstimatedTokens: assembled.totalEstimatedTokens, restWeekdays, restDayNotices,
   };
 }
@@ -159,7 +158,7 @@ export function summarizeTodayC5Signals(signals: TodayC5Signals): TodayC5Summary
     refusalCount: signals.refusalNotices.length, preferredFormat: signals.preferredFormat,
     preferRoam: signals.preferRoam, eveningCutoffHour: signals.eveningCutoffHour,
     mistakeCrystalCount: signals.mistakeCrystals.length, optimalStopMinutes: signals.optimalStopMinutes,
-    fatigueDetected: signals.fatigueDetected, goalText: signals.goalText,
+    fatigue: signals.fatigue, goalText: signals.goalText,
     ...(signals.restWeekdays?.length ? { restWeekdays: signals.restWeekdays } : {}),
   };
 }

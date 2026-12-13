@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import { describe, expect, it } from 'vitest';
 import { buildLongBreakReentryPlan } from './views/exam-pacing-and-reentry.ts';
@@ -12,6 +13,7 @@ import {
   parseStormDeclaration,
 } from './views/school-copilot.ts';
 import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, parseRestWeekdays } from './views/today-c5-signals.ts';
+import { projectTodayCopilotExtras } from './views/today-extras.ts';
 import { planToday } from './derivers/today/schedule.ts';
 import type { PlanCandidate } from './views/today.ts';
 
@@ -32,10 +34,100 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
     expect(sig.preferRoam).toBe(true);
     expect(sig.eveningCutoffHour).toBe(21);
     expect(sig.optimalStopMinutes).toBe(40);
-    expect(sig.fatigueDetected).toBe(true);
+    expect(sig.fatigue).toBeNull();
     expect(sig.mistakeCrystals).toEqual([{ factId: 'mc1', rule: '受力分析漏画摩擦力方向' }]);
     const filtered = filterCandidatesByC5Refusals([cand({ id: 'a', title: '有机化学入门', topic: '有机化学' }), cand({ id: 'b', title: '受力分析', topic: '受力分析' })], sig);
     expect(filtered.map((c) => c.id)).toEqual(['b']);
+  });
+
+  it('ignores fatigue in B2 preferences and plan rules, and in B6 mistake notes', () => {
+    const source = readFileSync(new URL('./views/today-c5-signals.ts', import.meta.url), 'utf8');
+    expect(source).not.toContain('FATIGUE_RE');
+    const assembled: AssembledLearnerContext = {
+      version: 1, surface: 'today', privacyProfile: 'standard', totalEstimatedTokens: 0,
+      witnesses: [], omissions: [], staleFallbackUsed: false, watermark: [], digest: 'fatigue-regression',
+      blocks: [
+        {
+          id: 'B2', cache: 'dynamic', provenance: 'learner_declared', renderedText: '', estimatedTokens: 0,
+          items: [
+            { text: '我最近很累', sourceLabel: '学习偏好', surfacesVisible: ['today'] },
+            { text: '最近有点疲惫', sourceLabel: '计划规则', surfacesVisible: ['today'] },
+          ],
+        },
+        {
+          id: 'B6', cache: 'dynamic', provenance: 'system_inferred', renderedText: '', estimatedTokens: 0,
+          items: [{ text: 'fatigue', sourceLabel: '错因结晶', surfacesVisible: ['today'] }],
+        },
+      ],
+    };
+    const { fatigue, optimalStopMinutes } = extractTodaySignalsFromC5(assembled);
+    expect(fatigue).toBeNull();
+    expect(buildDignifiedSignOff({
+      now: '2026-12-05T08:00:00Z', timeZone: 'Asia/Shanghai', completedTitles: ['正交分解'],
+      remainingCount: 1, fatigue, optimalStopMinutes,
+    })).toMatchObject({ trigger: 'none', visible: false });
+  });
+
+  describe('fatigue sign-off', () => {
+    const input = {
+      now: '2026-12-05T08:00:00Z', timeZone: 'Asia/Shanghai', completedTitles: ['正交分解'], remainingCount: 1,
+    };
+    const clearLine = '今天已稳住 1 项（正交分解），大脑已到高效甜点边缘。';
+    const parkedLine = '剩余 1 项已静默泊入明晚，现在合上书就是最好的节奏。';
+
+    it('explains rushing, slowing, and an ordinary time limit with the same parking line', () => {
+      expect(buildDignifiedSignOff({ ...input, fatigue: { kind: 'rush' } })).toEqual({
+        visible: true, trigger: 'optimal_stop_fatigue_rush', bankedCount: 1, parkedCount: 1,
+        line1: '刚才连着 3 题都是一两秒内答的、都没对——先停一下，比再刷两题管用。',
+        line2: parkedLine, hintLine: '下次先在心里过一遍再答',
+      });
+      expect(buildDignifiedSignOff({ ...input, fatigue: { kind: 'slow' } })).toEqual({
+        visible: true, trigger: 'optimal_stop_fatigue_slow', bankedCount: 1, parkedCount: 1,
+        line1: '后半段每题花的时间是前面的近两倍，错了 2 题——今天到这儿，剩下的明天更快。',
+        line2: parkedLine,
+      });
+      expect(buildDignifiedSignOff({ ...input, fatigue: null, minutesCompleted: 40, optimalStopMinutes: 40 })).toEqual({
+        visible: true, trigger: 'optimal_stop_clear', bankedCount: 1, parkedCount: 1, line1: clearLine, line2: parkedLine,
+      });
+      expect(buildDignifiedSignOff({ ...input, fatigue: { kind: 'rush' }, minutesCompleted: 40, optimalStopMinutes: 40 })).toEqual({
+        visible: true, trigger: 'optimal_stop_clear', bankedCount: 1, parkedCount: 1, line1: clearLine, line2: parkedLine,
+      });
+      expect(buildDignifiedSignOff({
+        ...input, fatigue: { kind: 'rush' }, completedTitles: [],
+      })).toMatchObject({ trigger: 'none', visible: false });
+    });
+
+    it.each(['calmShieldActive', 'carePaused'] as const)('uses the calm copy under %s', guard => {
+      for (const kind of ['rush', 'slow'] as const) {
+        const card = buildDignifiedSignOff({ ...input, fatigue: { kind }, [guard]: true });
+        expect(card).toEqual({
+          visible: true, trigger: 'optimal_stop_clear', bankedCount: 1, parkedCount: 1, line1: clearLine, line2: parkedLine,
+        });
+        expect(`${card.line1}${card.line2}`).not.toMatch(/一两秒内答|两倍|[%％]|评分|专注度/);
+      }
+    });
+
+    it('applies the exam guard in the Today projection using the local exam date', () => {
+      const context: AssembledLearnerContext = {
+        version: 1, surface: 'today', privacyProfile: 'standard', totalEstimatedTokens: 0, blocks: [],
+        witnesses: [], omissions: [], staleFallbackUsed: false, watermark: [], digest: 'exam-signoff',
+      };
+      const day = '2026-12-05';
+      const base = {
+        now: input.now, timeZone: input.timeZone, day,
+        c5Signals: { ...extractTodaySignalsFromC5(context), fatigue: { kind: 'rush' } as const },
+        protectedItems: [{ title: '正交分解', state: 'completed', date: day, minutes: 10 }],
+        items: [{ candidate: { topic: '受力分析' } }],
+      };
+      const projectExam = (date: string) => projectTodayCopilotExtras({
+        ...base, rules: [{ id: 'exam', rev: 1, data: { kind: 'exam', date, scope: [], weights: [] } }],
+      }).signOffCard;
+      expect(projectExam('2026-12-07')).toMatchObject({ trigger: 'optimal_stop_clear', line1: clearLine, line2: parkedLine });
+      expect(projectExam('2026-12-08').trigger).toBe('optimal_stop_fatigue_rush');
+      expect(projectTodayCopilotExtras({ ...base, rules: [], calmShieldActive: true }).signOffCard).toMatchObject({
+        trigger: 'optimal_stop_clear', line1: clearLine, line2: parkedLine,
+      });
+    });
   });
 
   it('de-interrogates long-break return, supports roam & storm rules, and keeps optional probe opt-in', () => {

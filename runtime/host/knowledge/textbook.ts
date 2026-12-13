@@ -537,8 +537,11 @@ export function openTextbook(
   async function distillInTransaction(
     tx: DbTransaction, learner: LearnerId, id: FactId, requestId: string, candidates: readonly ClassroomDistillCandidate[],
     nowIso: string, preExamCalmShield: boolean, stickyBlockIds?: readonly string[], basis?: TextbookRevision['basis'],
+    expectedRev?: number,
   ) {
     const { fact, page: basePage } = await readTextbookHead(tx, id);
+    if (expectedRev !== undefined && fact.ref.rev !== expectedRev)
+      throw requestError(409, '教材已更新，请重新核对段落。');
     const stickyIds = new Set<string>(stickyBlockIds ?? []);
     for (const blk of basePage.blocks)
       if (parseBlockInlineMetadata(blk).thoughtPin || classifyBlockLayer(blk) === 'thought_note') stickyIds.add(blk.id);
@@ -548,6 +551,8 @@ export function openTextbook(
     let currentRev = fact.ref.rev;
     let l1Undo = patch.l1Undo;
     const existingIds = new Set(basePage.blocks.map(b => b.id));
+    if (expectedRev !== undefined && candidates.some(c => c.newBlockId && existingIds.has(c.newBlockId)))
+      throw requestError(409, '原话已钉入教材，请刷新后查看。');
     if (!patch.suppressedByShield && patch.l1Applied.length > 0) {
       const byBlock = new Map<string, TextbookEdit>();
       for (const cand of patch.l1Applied) {
@@ -656,6 +661,7 @@ export function openTextbook(
     },
     distillBlock: async (input: {
       learner?: unknown; pageId: unknown; classroomId: string; requestId: unknown;
+      expectedRev?: number;
       items: Parameters<typeof distillClassroomBlocks>[0]['items']; stickyBlockIds?: readonly string[];
       nowIso?: string; preExamCalmShield?: boolean;
     }) => {
@@ -663,7 +669,7 @@ export function openTextbook(
       const [nowIso, preExamCalmShield] = [input.nowIso ?? new Date().toISOString(), await readCalmShield(input.preExamCalmShield)];
       const candidates = distillClassroomBlocks({ classroomId: input.classroomId, items: input.items });
       return writeTx(learner, tx => distillInTransaction(
-        tx, learner, id, requestId, candidates, nowIso, preExamCalmShield, input.stickyBlockIds,
+        tx, learner, id, requestId, candidates, nowIso, preExamCalmShield, input.stickyBlockIds, undefined, input.expectedRev,
       ));
     },
     mergeReceipt: async (materialId: string, input: Record<string, unknown>) => {

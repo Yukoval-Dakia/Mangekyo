@@ -1,7 +1,11 @@
 import { defineWindowEvent } from '../ui/event-bus';
 
 export type DeskLensSlot = 'companion' | 'reference' | 'backtrace';
+export type TeachingAnchor =
+  | { kind: 'page'; pageId: string; blockId: string; rev: number }
+  | { kind: 'question'; paperId: string; itemId: string };
 export type BacktraceLensPayload = {
+  teachingAnchor?: TeachingAnchor | undefined;
   title: string; conceptId?: string | undefined; conceptTitle?: string | undefined; prompt?: string | undefined;
   summary?: string | undefined; paperId?: string | undefined; itemId?: string | undefined; attemptId?: string | undefined;
   mistakeSummary?: string | undefined; anchorText?: string | undefined;

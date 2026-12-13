@@ -67,6 +67,28 @@ describe('MAN-103 Today authoring target', () => {
     window.history.replaceState(null, '', '/today');
   });
 
+  it.each([
+    [
+      '刚才连着 3 题都是一两秒内答的、都没对——先停一下，比再刷两题管用。',
+      '下次先在心里过一遍再答',
+    ],
+    ['后半段每题花的时间是前面的近两倍，错了 2 题——今天到这儿，剩下的明天更快。', undefined],
+    ['今天已稳住 1 项（正交分解），大脑已到高效甜点边缘。', undefined],
+  ])('renders the sign-off copy and optional hint as text: %s', async (line1, hintLine) => {
+    const line2 = '剩余 1 项已静默泊入明晚，现在合上书就是最好的节奏。';
+    state.plan = plan({
+      signOffCard: { visible: true, line1, line2, ...(hintLine ? { hintLine } : {}) },
+      actions: ['rest'],
+    });
+    const view = await mountComponent(<TodaySurface onNavigate={vi.fn()} />);
+    const card = view.container.querySelector('[aria-label="今日安心收工"]');
+    expect(card?.querySelector('strong')?.textContent).toBe(line1);
+    expect(Array.from(card?.querySelectorAll('p') ?? [], p => p.textContent)).toEqual(hintLine ? [line2, hintLine] : [line2]);
+    expect(Array.from(card?.querySelectorAll('button') ?? [], button => button.textContent))
+      .toEqual(['今天就到这里', '再看一会儿']);
+    await view.unmount();
+  });
+
   it.each([true, false])('MAN-124 压缩母题只出一题，普通练习保留原题量（压缩 %s）', async compressed => {
     const compression = { motifConceptId: CONCEPT_ID, coveredPrereqCount: 3, badgeLabel: '省力清盘 · 1 题带过 3 个旧点' };
     const item = { ...conceptCandidate(), linkedQuestionCount: 8, ...(compressed ? { compression } : {}) };

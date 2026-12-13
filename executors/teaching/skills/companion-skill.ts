@@ -21,7 +21,7 @@ import type { LearningTools } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import { prepareAgentLesson, studyKit, type StudyKit } from '../study-kit.ts';
 import {
-  companionInlineCitationGuidance, formatFeynmanRoundDirective, inferFeynmanPhase,
+  companionInlineCitationGuidance, feynmanTurnMeta, formatFeynmanRoundDirective, inferFeynmanPhase,
   type HintRung, type TeachingCraftSignals,
 } from '../teaching-skills.ts';
 import {
@@ -503,6 +503,7 @@ export async function executeCompanionTurn<
     !workspace && !classroom && !isPrepareTurn && submission.agentVersion
       ? purePresentationWorkspace(ports.openWorkspace({ prior: [], beliefTools: false }))
       : undefined;
+  const agentWorkspace = teachCompanion && workspace ? purePresentationWorkspace(workspace) : workspace ?? conceptualPresentation;
   const turnMemory =
     memoryTurn && (learningMemory || jit || Boolean(assembledContext)) && hasTurnInput
       ? ports.openTurnMemory({ answer, beliefTools, workspace })
@@ -547,7 +548,7 @@ export async function executeCompanionTurn<
       ...(teachCompanion ? { teachCompanion: true } : {}),
       ...(learningV1 && !classroom ? { trackPhaticReplies: true } : {}),
       ...(learningMemory && isMetadataOnlyLearningMemory(learningMemory.bundle) ? { metadataOnlyLearningMemory: true } : {}),
-      ...(toolsV1 ? { learningTools: toolsV1 } : {}),
+      ...(toolsV1 && !teachCompanion ? { learningTools: toolsV1 } : {}),
       async onProgress(p) {
         if (shouldForwardCompanionProgress(p, Boolean(classroom || workspace?.publishedFormalArtifact() || turnMemory?.hasPending())))
           await onProgress(p);
@@ -561,9 +562,9 @@ export async function executeCompanionTurn<
       ...(jit ? { jitContext: jit.context } : currentObject ? { currentLearningObject: JSON.stringify(currentObject.view) } : {}),
       ...(learningMemory?.context ? { learningMemory: learningMemory.context } : {}),
       ...(assembledContext ? { assembledContext } : {}),
-      ...(turnMemory ? { memoryTools: turnMemory.execute, onMemoryDelivered: turnMemory.onDelivered, beliefTools } : {}),
+      ...(turnMemory && !teachCompanion ? { memoryTools: turnMemory.execute, onMemoryDelivered: turnMemory.onDelivered, beliefTools } : {}),
       ...(openMemoryRegion ? { openMemoryRegion } : {}),
-      ...(ports.editHandoutBlocks ? { editHandoutBlocks: ports.editHandoutBlocks } : {}),
+      ...(ports.editHandoutBlocks && !teachCompanion ? { editHandoutBlocks: ports.editHandoutBlocks } : {}),
       ...(classroom
         ? { tools: { ...(workspace ? { workspace: { ...workspace, presentationOnly: true as const } } : {}) } }
         : submission.agentVersion
@@ -571,10 +572,8 @@ export async function executeCompanionTurn<
               tools: {
                 exaApiKey: settings.exaApiKey,
                 checkPublicQuery: true,
-                mcpServers,
-                ...(workspace
-                  ? { workspace: teachCompanion ? { ...workspace, presentationOnly: true as const } : workspace }
-                  : conceptualPresentation ? { workspace: conceptualPresentation } : {}),
+                mcpServers: teachCompanion ? [] : mcpServers,
+                ...(agentWorkspace ? { workspace: agentWorkspace } : {}),
                 allowSearch: submission.allowSearch === true && settings.allowSearch,
               },
             }
@@ -589,8 +588,12 @@ export async function executeCompanionTurn<
       if (ports.isMemoryConflict(err)) throw new ChangedEvidence();
       throw err;
     })) ?? [];
+  const feynmanMeta = teachCompanion && !isPrepareTurn
+    ? feynmanTurnMeta(history.messages, submission.answer ?? answer, result.message)
+    : undefined;
   return assembleCompanionFeedback({
-    result, generated, publishedFormalArtifact: Boolean(workspace?.publishedFormalArtifact()), attachment,
+    result: { ...result, ...(feynmanMeta?.active ? { feynman: feynmanMeta } : {}) },
+    generated, publishedFormalArtifact: Boolean(workspace?.publishedFormalArtifact()), attachment,
     historyNotice: history.historyNotice,
     learningMemoryDigest: learningMemory?.context ? learningMemory.receipt.digest : undefined,
     expandedMemoryDigest: expandedMemory?.receipt.digest,
