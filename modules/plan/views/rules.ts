@@ -22,6 +22,7 @@ export type PlanRule =
   | { kind: 'recipe'; recipe: SubjectTrackRecipe }
   | { kind: 'drip_revoke'; dripId: string; conceptId: string }
   | { kind: 'roam'; date: string }
+  | { kind: 'standard_rhythm'; date: string }
   | { kind: 'storm'; date: string; until: string; note: string; severity: 'overload' | 'missed_class' };
 
 export function savedRecipe(rules: readonly PlanRule[]) {

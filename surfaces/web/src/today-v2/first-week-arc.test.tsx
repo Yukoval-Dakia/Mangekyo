@@ -5,7 +5,33 @@ import { dismissUndoToast, UndoToastHost } from '../ui/UndoToast.tsx';
 import { TodaySurface } from './TodaySurface.tsx';
 import type { TodayCandidate, TodayPlanV2 } from './today-types.ts';
 
-const state = vi.hoisted(() => ({ plan: null as unknown }));
+const state = vi.hoisted(() => ({
+  plan: null as TodayPlanV2 | null,
+  apiCalls: [] as { path: string; body: Record<string, unknown> }[],
+  reload: vi.fn(),
+}));
+
+vi.mock('../api', async importOriginal => {
+  const actual = await importOriginal<typeof import('../api.ts')>();
+  return {
+    ...actual,
+    api: vi.fn(async (path: string, init?: { body?: Record<string, unknown> }) => {
+      const body = init?.body ?? {};
+      state.apiCalls.push({ path, body });
+      if (path === '/today/rules' && state.plan) {
+        const data = body.data as { kind: string; date?: string } | null;
+        if (data) {
+          const created = { id: 'rule-day4-1', rev: 1, data };
+          state.plan = { ...state.plan, rules: [...state.plan.rules, created] };
+          return { id: created.id, rev: created.rev };
+        }
+        state.plan = { ...state.plan, rules: state.plan.rules.filter(r => r.id !== body.id) };
+        return { id: body.id, rev: 2 };
+      }
+      return {};
+    }),
+  };
+});
 
 vi.mock('./today-plan', async importOriginal => {
   const actual = await importOriginal<typeof import('./today-plan.ts')>();
@@ -18,7 +44,7 @@ vi.mock('./today-plan', async importOriginal => {
       offline: false,
       cachedSavedAt: null,
       loading: false,
-      reload: vi.fn(),
+      reload: state.reload,
     }),
     useMemorizeOverview: () => undefined,
   };
@@ -67,10 +93,12 @@ describe('MAN-141 first-week arc on Today', () => {
   afterEach(() => {
     dismissUndoToast();
     state.plan = null;
+    state.apiCalls = [];
+    state.reload.mockReset();
     window.history.replaceState(null, '', '/today');
   });
 
-  it('shows one quiet Day 4 line and lets 「先按常规来」 revert through the undo toast', async () => {
+  it('persists Day 4 「先按常规来」 through /today/rules across remount and deletes it on undo', async () => {
     const quietLine = '看你前三天多在晚上 9 点后学约 20 分钟、更顺手先看图解再练，今天已按这个节奏备好。';
     state.plan = plan({
       items: [{ candidate: candidate('今日重点'), why: ['候选理由'], actions: [] }],
@@ -93,14 +121,31 @@ describe('MAN-141 first-week arc on Today', () => {
     expect(view.container.querySelectorAll('input, textarea, select, form')).toHaveLength(0);
 
     await clickElement(findButton(view.container, '先按常规来')!);
-    expect(view.container.textContent).toContain('好，今天先按常规节奏来。');
-    expect(view.container.textContent).not.toContain(quietLine);
-
-    await clickElement(findButton(view.container, '撤回')!);
     await flushMicrotasks();
-    expect(view.container.textContent).toContain(quietLine);
-    expect(findButton(view.container, '先按常规来')).toBeDefined();
+    expect(state.apiCalls[0]).toMatchObject({
+      path: '/today/rules',
+      body: { expectedRev: null, data: { kind: 'standard_rhythm', date: '2026-12-09' } },
+    });
+    expect(state.reload).toHaveBeenCalledTimes(1);
     await view.unmount();
+
+    const remounted = await mountComponent(<><TodaySurface /><UndoToastHost /></>);
+    expect(remounted.container.textContent).toContain('好，今天先按常规节奏来。');
+    expect(remounted.container.textContent).not.toContain(quietLine);
+    expect(findButton(remounted.container, '先按常规来')).toBeUndefined();
+
+    await clickElement(findButton(remounted.container, '撤回')!);
+    await flushMicrotasks();
+    expect(state.apiCalls[1]).toMatchObject({
+      path: '/today/rules',
+      body: { id: 'rule-day4-1', expectedRev: 1, data: null },
+    });
+    await remounted.unmount();
+
+    const restored = await mountComponent(<TodaySurface />);
+    expect(restored.container.textContent).toContain(quietLine);
+    expect(findButton(restored.container, '先按常规来')).toBeDefined();
+    await restored.unmount();
   });
 
   it('renders the Day 7 quiet evidence contrast with real trace links and no gamification', async () => {

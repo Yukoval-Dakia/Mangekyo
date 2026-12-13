@@ -57,5 +57,23 @@ it('MAN-141: Day 2 carries the real yesterday mistake into Today top-card reason
     const day10Organizer = openOrganizer(db, activity, plan, hooks, undefined, undefined, () => '2026-12-18T10:00:00.000Z');
     const day10 = await day10Organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
     expect(day10.firstWeekArc).toEqual({ active: false });
+
+    const saved = await day2Organizer.rule({
+      requestId: 'man141-standard-rhythm',
+      expectedRev: null,
+      data: { kind: 'standard_rhythm', date: '2026-12-09' },
+    });
+    const afterOverride = await day2Organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
+    expect(afterOverride.rules).toContainEqual(
+      expect.objectContaining({ id: saved.id, rev: saved.rev, data: { kind: 'standard_rhythm', date: '2026-12-09' } }),
+    );
+    await day2Organizer.rule({
+      requestId: 'man141-standard-rhythm-undo',
+      id: saved.id,
+      expectedRev: saved.rev,
+      data: null,
+    });
+    const afterUndo = await day2Organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
+    expect(afterUndo.rules.some(rule => rule.data.kind === 'standard_rhythm')).toBe(false);
   }, { postgres: false });
 }, 25_000);

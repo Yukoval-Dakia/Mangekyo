@@ -230,10 +230,13 @@ function deriveRuleContext(input: TodayInput, rules: readonly PlanRule[], day: s
   }
   const stormActive = activeStormRule(rules, day) !== null;
   const roamActive = input.roamMode === true || isRoamModeActive(rules, day).active;
+  const standardRhythm = rules.some(r => r.kind === 'standard_rhythm' && r.date === day);
   const activeRecipe = savedRecipe(rules);
   if (activeRecipe) caps.push(activeRecipe.totalBudgetMinutes);
   if (resting || stormActive) caps.push(0);
-  return { caps, preferShort, weekday, directiveResting, resting, stormActive, roamActive, windows, activeRecipe };
+  return {
+    caps, preferShort, weekday, directiveResting, resting, stormActive, roamActive, standardRhythm, windows, activeRecipe,
+  };
 }
 
 function deriveBudgetPlan(input: TodayInput, minute: number, timing: ReturnType<typeof deriveRuleContext>) {
@@ -247,7 +250,10 @@ function deriveBudgetPlan(input: TodayInput, minute: number, timing: ReturnType<
   if (adhocWindow) windows.push(presetCap ?? Math.max(deepMinutes, 1440 - minute));
   const personal = input.constraints.budget_min;
   const hasTimeRule = timing.caps.length > 0 || timing.windows.length > 0;
-  const assumedMinutes = personal === null && !hasTimeRule && presetCap === null ? deepMinutes : null;
+  const day4Minutes = !timing.standardRhythm && !openEnded && input.firstWeekArc?.active
+    ? input.firstWeekArc.day4?.rhythm.minutes ?? null
+    : null;
+  const assumedMinutes = personal === null && !hasTimeRule && presetCap === null ? (day4Minutes ?? deepMinutes) : null;
 
   function describeBudget() {
     if (timing.stormActive) return '已开启校内突发保护：课外加餐预算归零，仅保留恢复项。';
@@ -256,6 +262,7 @@ function deriveBudgetPlan(input: TodayInput, minute: number, timing: ReturnType<
     if (timing.directiveResting) return '已按你的学习规则安排今日休息，不计欠账。';
     if (adhocWindow) return `常规时段已过，按临时加练 ${presetMinutes} 分钟${openEnded ? '以上' : ''}排程。`;
     if (personal !== null) return '本人时间预算';
+    if (assumedMinutes !== null && day4Minutes !== null) return `按前三天节律先排 ${assumedMinutes} 分钟`;
     if (assumedMinutes !== null) return `先排 ${assumedMinutes} 分钟`;
     return '可用时间取本次模式、时段和本人约束。';
   }
@@ -388,7 +395,7 @@ type CandidateFilters = {
 type ScoringContext = CandidateFilters & {
   catalog: ReadonlyMap<string, PlanCandidate>; probeResults: ReadonlyMap<string, PlanCandidate | null> | null;
   upcomingSchoolwork: ReadonlyMap<string, SchoolworkRule>; deadlines: ReadonlyMap<string, string>; progress: ReadonlySet<string>;
-  exam: ReturnType<typeof examPolicy>['exam']; preferShort: boolean; duration: TodayDuration | undefined;
+  exam: ReturnType<typeof examPolicy>['exam']; preferShort: boolean; standardRhythm: boolean; duration: TodayDuration | undefined;
   presetMinutes: number | null; preferred: ReadonlySet<string>; day: string;
 };
 
@@ -476,6 +483,11 @@ function scoreModality(candidate: PlanCandidate, ctx: ScoringContext, add: AddSc
   if (ctx.roamActive) {
     if (reading || vocab) add(28, '今天只听不考：优先轻松阅读与听学。');
     else if (isOneHandAllowed({ input: candidate.input })) add(14, '今天只听不考：优先低阻力条目。');
+  }
+  const day4Rhythm = !ctx.standardRhythm && ctx.input.firstWeekArc?.active ? ctx.input.firstWeekArc.day4?.rhythm ?? null : null;
+  if (day4Rhythm) {
+    if (day4Rhythm.inclination && reading) add(22, `顺应你前三天「${day4Rhythm.inclination}」的节律。`);
+    if (day4Rhythm.minutes !== null && candidate.minutes <= day4Rhythm.minutes) add(6);
   }
   const signals = ctx.input.c5Signals;
   if (!signals) return;
@@ -687,6 +699,7 @@ export function planToday(input: TodayInput) {
     upcomingSchoolwork,
     progress,
     preferShort: timing.preferShort,
+    standardRhythm: timing.standardRhythm,
     duration: budget.duration,
     presetMinutes: budget.presetMinutes,
     remaining,

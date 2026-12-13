@@ -213,4 +213,50 @@ describe('planToday first-week Day 2 wiring', () => {
     expect(plan.items[0]?.why[0]).toContain('楞次定律方向');
     expect(plan.firstWeekArc).toMatchObject({ active: true });
   });
+
+  it('Day 4 adapts default budget and reading/lesson preference, and standard_rhythm reverts both', () => {
+    const arc = arcFor(4, [
+      trace({ id: 'd0', at: '2026-12-05T21:10:00.000Z', title: '图解', minutes: 20, format: 'visual', outcome: 'correct' }),
+      trace({ id: 'd1', at: '2026-12-06T21:20:00.000Z', title: '图解二', minutes: 20, format: 'visual', outcome: 'correct' }),
+    ]);
+    const readingCandidate: PlanCandidate = {
+      ...candidate('visual-lesson', '楞次定律图解讲义', '图解'),
+      kind: 'lesson',
+      minutes: 10,
+      open: { kind: 'material', id: '01ARZ3NDEKTSV4RRFFQ69G5FB1', rev: 1 },
+    };
+    const practiceCandidate: PlanCandidate = {
+      ...candidate('plain-review', '电磁学练习', '练习'),
+      kind: 'review',
+      minutes: 10,
+      open: { kind: 'activity', id: '01ARZ3NDEKTSV4RRFFQ69G5FB2', rev: 1 },
+    };
+    const adapted = planToday({
+      now: NOW,
+      timeZone: TIME_ZONE,
+      constraints: { budget_min: null, locks: [], deadlines: [] },
+      includeBuiltinPacks: false,
+      firstWeekArc: arc,
+      candidates: [practiceCandidate, readingCandidate],
+    });
+    expect(adapted.budgetMinutes).toBe(20);
+    expect(adapted.budgetBasis).toContain('按前三天节律');
+    expect(adapted.items).toHaveLength(2);
+    expect(adapted.items[0]?.candidate.id).toBe('visual-lesson');
+    expect(adapted.items[0]?.why.some(line => line.includes('先看图解再练'))).toBe(true);
+
+    const standard = planToday({
+      now: NOW,
+      timeZone: TIME_ZONE,
+      constraints: { budget_min: null, locks: [], deadlines: [] },
+      rules: [{ kind: 'standard_rhythm', date: '2026-12-09' }],
+      includeBuiltinPacks: false,
+      firstWeekArc: arc,
+      candidates: [practiceCandidate, readingCandidate],
+    });
+    expect(standard.budgetMinutes).toBe(15);
+    expect(standard.budgetBasis).toBe('先排 15 分钟');
+    expect(standard.items[0]?.candidate.id).toBe('plain-review');
+    expect(standard.items.every(item => !item.why.some(line => line.includes('先看图解再练')))).toBe(true);
+  });
 });

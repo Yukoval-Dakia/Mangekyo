@@ -123,7 +123,6 @@ export function TodaySurface({
   const [authoring, setAuthoring] = useState<{ busy: boolean; error: AuthoringUiError | null }>({ busy: false, error: null });
   const [friction, setFriction] = useState<{ focusTopic: string | null } | null>(null);
   const [dismissed, setDismissed] = useState({ signOff: false, warmup: false });
-  const [rhythmOverride, setRhythmOverride] = useState<string | null>(null);
   const [triageEntries, setTriageEntries] = useState<readonly TriagePolicyEntryView[]>([]);
   const [pack, setPack] = useState<{
     active: OpenedOfflinePack | null; submitting: boolean; queued: boolean; result: PackResult | null;
@@ -221,7 +220,7 @@ export function TodaySurface({
   const applyRule = (
     data: ExtendedRulePayload | null,
     existing?: StoredRule,
-    meta?: { readonly replacementTitle?: string },
+    meta?: { readonly replacementTitle?: string; readonly standardLine?: string; readonly undoToken?: string },
   ) => {
     if (data && (data.kind === 'defer' || data.kind === 'replace')) recordLocalFriction();
     if (busyMode !== null) return;
@@ -249,6 +248,15 @@ export function TodaySurface({
             phase: 'success',
             message: meta?.replacementTitle ? `已换为更轻的「${meta.replacementTitle}」` : '已换为更轻的任务',
             undoLabel: '撤回替换',
+            onUndo: () => applyRule(null, created),
+          });
+        } else if (data?.kind === 'standard_rhythm' && saved?.id && typeof saved.rev === 'number') {
+          const created: StoredRule = { id: saved.id, rev: saved.rev, data };
+          showUndoToast({
+            phase: 'success',
+            message: meta?.standardLine ?? '好，今天先按常规节奏来。',
+            undoLabel: '撤回',
+            ...(meta?.undoToken ? { undoToken: meta.undoToken } : {}),
             onUndo: () => applyRule(null, created),
           });
         }
@@ -301,20 +309,14 @@ export function TodaySurface({
   const locked = busyMode !== null || Boolean(issue.conceptId) || authoring.busy;
   const restRule = findRule('rest', d => d.date === plan.day);
   const roamRule = findRule('roam', d => d.date === plan.day);
+  const standardRhythmRule = findRule('standard_rhythm', d => d.date === plan.day);
   const roamActive = Boolean(plan.roamMode?.active || roamRule || mode === 'roam');
   const navigateTo = (href: string) => navigateHref(href, onNavigate);
   const restToday = () => applyRule({ kind: 'rest', date: plan.day });
   const keepStandardRhythm = () => {
-    if (!weekArc?.day4) return;
+    if (!weekArc?.day4 || locked) return;
     const { undoToken, standardLine } = weekArc.day4.override;
-    setRhythmOverride(undoToken);
-    showUndoToast({
-      phase: 'success',
-      message: standardLine,
-      undoLabel: '撤回',
-      undoToken,
-      onUndo: () => setRhythmOverride(current => (current === undoToken ? null : current)),
-    });
+    applyRule({ kind: 'standard_rhythm', date: plan.day }, undefined, { standardLine, undoToken });
   };
   const clearRule = (rule: StoredRule) => applyRule(null, rule);
 
@@ -517,10 +519,16 @@ export function TodaySurface({
       {weekArc?.day4 && !plan.paused && !plan.resting && (
         <div className="tv2-focus-actions" data-first-week="day4" role="status">
           <p className="tv2-muted">
-            {rhythmOverride === weekArc.day4.override.undoToken ? weekArc.day4.override.standardLine : weekArc.day4.quietLine}
+            {standardRhythmRule ? weekArc.day4.override.standardLine : weekArc.day4.quietLine}
           </p>
-          {rhythmOverride !== weekArc.day4.override.undoToken && (
-            <Button variant="text" size="sm" onClick={keepStandardRhythm}>{weekArc.day4.override.label}</Button>
+          {standardRhythmRule ? (
+            <Button variant="text" size="sm" disabled={locked} onClick={() => clearRule(standardRhythmRule)}>
+              恢复前三天节律
+            </Button>
+          ) : (
+            <Button variant="text" size="sm" disabled={locked} onClick={keepStandardRhythm}>
+              {weekArc.day4.override.label}
+            </Button>
           )}
         </div>
       )}
