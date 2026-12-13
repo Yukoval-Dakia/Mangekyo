@@ -1,145 +1,104 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { api, formatLearnerError, remember, remembered } from './api';
+import { api, formatLearnerError, remember, remembered, sanitizeLearnerText } from './api';
 import { subscribeDeletionWatermark } from './deletion-watermark';
 import { IssuedPaperReview, IssuedPaperView, hasPresentation, type IssuedPaper } from './issued-paper-view';
-import { PaperReturnUpload } from './issued-papers-upload';
+import { PaperReturnUpload, type ReturnSource } from './issued-papers-upload';
+import { Button } from './ui';
 import { PdfExportButton, PdfExportReturnControls } from './workbook-v2/PdfExportReturnControls';
 import { PageTitle, ReadState, useResource } from './workspace';
 import './issued-papers.css';
 
-type Source = { id: string; rev: number };
 type Candidate = {
-  kind: string;
   title: string;
-  source: Source;
+  source: { id: string; rev: number };
   epoch: string;
   extraction?: { derivationId: string; sourceRev: number; modelMethod: string };
 };
 type Catalog = {
   sources: Candidate[];
-  returns: { title: string; source: Source; originals: { index: number; name: string }[] }[];
-  issued: { issuanceId: string; title: string; pageCount: number }[];
+  returns: ReturnSource[];
+  issued: { issuanceId: string; title: string; pageCount: number; issuedAt?: string }[];
 };
-type Collection = { issuanceId: string; runId: string; rev: number; page: number; independence: 'unknown' };
 
 const path = '/capture/papers';
 const candidateKey = ({ source, epoch, extraction }: Candidate) => JSON.stringify([source, epoch, extraction]);
 
+function issueLabel(item: Catalog['issued'][number], ordinal: number) {
+  // 发行标识是内容摘要，不能当作带时间的 ULID 解码。仅记录本机确认的新发行。
+  const date = Date.parse(item.issuedAt ?? remembered('paper-issued:' + item.issuanceId) ?? '');
+  const when = Number.isFinite(date) ? new Date(date).toLocaleDateString('zh-CN') + ' 发行 · ' : '';
+  return `${item.pageCount} 页 · ${when}第 ${ordinal} 份`;
+}
+
 export default function IssuedPapers({ embedded = false }: { embedded?: boolean }) {
   const catalog = useResource<Catalog>(path);
+  const data = catalog.error ? undefined : catalog.data;
   const [sourceKey, setSourceKey] = useState('');
-  const [id, setId] = useState(() => new URLSearchParams(window.location.search).get('issuanceId') ?? '');
-  const [originalKey, setOriginalKey] = useState('');
-  const [page, setPage] = useState('');
+  const [id, setId] = useState(() => new URLSearchParams(location.search).get('issuanceId') ?? '');
+  const [returning, setReturning] = useState(false);
   const [runId, setRunId] = useState('');
   const [view, setView] = useState<{ paper: IssuedPaper; print: boolean }>();
-  const generation = useRef(0);
-  const [receipt, setReceipt] = useState<Collection>();
+  const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const generation = useRef(0);
+  const candidate = data?.sources.find(item => candidateKey(item) === sourceKey);
+  const issued = data?.issued.find(item => item.issuanceId === id);
+
+  function refresh() {
+    setRevision(n => n + 1);
+    catalog.reload();
+  }
 
   const refreshAfterDeletion = useEffectEvent(() => {
     generation.current++;
     setView(undefined);
-    setOriginalKey('');
-    setReceipt(undefined);
-    catalog.reload();
+    setReturning(false);
+    refresh();
   });
-  useEffect(() => {
-    const refresh = () => refreshAfterDeletion();
-    return subscribeDeletionWatermark(refresh);
-  }, []);
+  useEffect(() => subscribeDeletionWatermark(() => refreshAfterDeletion()), []);
 
-  const data = catalog.error ? undefined : catalog.data;
-  const candidate = data?.sources.find(item => candidateKey(item) === sourceKey);
-  const issued = data?.issued.find(item => item.issuanceId === id);
-  const originals =
-    data?.returns.flatMap(item =>
-      item.originals.map(original => ({
-        key: JSON.stringify([item.source.id, item.source.rev, original.index]),
-        label: `${item.title} · 图 ${original.index + 1} · ${original.name} · ${item.source.id.slice(-6)}`,
-        source: item.source,
-        original: original.index,
-      })),
-    ) ?? [];
-  const selected = originals.find(item => item.key === originalKey);
-
-  function resetRunSelection(nextRunId: string) {
-    setRunId(nextRunId);
-    setPage('');
-    setOriginalKey('');
-    setReceipt(undefined);
-  }
-
-  function selectPaper(next: string) {
+  function selectPaper(next: string, upload = false) {
     setId(next);
-    resetRunSelection(remembered('paper-run:' + next) ?? '');
+    setReturning(upload);
+    setRunId(upload ? remembered('paper-run:' + next) ?? '' : '');
     setView(undefined);
     setError('');
   }
 
-  async function execute(operation: () => Promise<void>) {
+  function changeRun(next: string) {
+    remember('paper-run:' + id, next || null);
+    setRunId(next);
+  }
+
+  async function openPaper(target: Candidate | string, print = false) {
+    const reprint = typeof target === 'string';
+    const body = reprint ? { issuanceId: target } : {
+      source: target.source, epoch: target.epoch, extraction: target.extraction, layout: { lines: 32, columns: 56 },
+    };
     if (busy) return;
+    const opening = ++generation.current;
     setBusy(true);
     setError('');
+    setView(undefined);
     try {
-      await operation();
-    } catch (e) {
-      setView(undefined);
-      setReceipt(undefined);
-      setError(formatLearnerError(e, '未收到回执，请重新确认。'));
-      catalog.reload();
+      const result = await api<IssuedPaper>(path + (reprint ? '/reprint' : '/issue'), { method: 'POST', body });
+      if (opening !== generation.current) return;
+      if (!hasPresentation(result) || (reprint && result.issuanceId !== target)) {
+        setError('缺少有效的卷面展示许可。');
+        return;
+      }
+      if (!reprint && !data?.issued.some(item => item.issuanceId === result.issuanceId)) {
+        remember('paper-issued:' + result.issuanceId, new Date().toISOString());
+      }
+      selectPaper(result.issuanceId);
+      setView({ paper: result, print });
+    } catch (failure) {
+      setError(formatLearnerError(failure, '未收到回执，请重新确认。'));
     } finally {
+      if (!reprint) catalog.reload();
       setBusy(false);
     }
-  }
-
-  async function openIssued(endpoint: string, body: object, print: boolean, afterIssue = false) {
-    const opening = ++generation.current;
-    setView(undefined);
-    const result = await api<IssuedPaper>(path + endpoint, { method: 'POST', body });
-    if (opening !== generation.current) return;
-    if ((!afterIssue && result?.issuanceId !== id) || !hasPresentation(result)) {
-      setError('缺少有效的卷面展示许可。');
-      if (afterIssue) catalog.reload();
-      return;
-    }
-    if (afterIssue) selectPaper(result.issuanceId);
-    setView({ paper: result, print });
-    if (afterIssue) catalog.reload();
-  }
-
-  const issue = () =>
-    candidate
-      ? openIssued(
-          '/issue',
-          {
-            source: candidate.source,
-            epoch: candidate.epoch,
-            layout: { lines: 32, columns: 56 },
-            ...(candidate.extraction ? { extraction: candidate.extraction } : {}),
-          },
-          false,
-          true,
-        )
-      : Promise.resolve();
-
-  const reprint = (print: boolean) => (issued ? openIssued('/reprint', { issuanceId: id }, print) : Promise.resolve());
-
-  async function collect() {
-    if (!issued || !selected || !page) return;
-    setReceipt(
-      await api<Collection>(path + '/collect', {
-        method: 'POST',
-        body: {
-          issuanceId: id,
-          source: selected.source,
-          original: selected.original,
-          page: Number(page),
-          ...(runId ? { retryId: runId } : {}),
-        },
-      }),
-    );
   }
 
   return (
@@ -147,181 +106,80 @@ export default function IssuedPapers({ embedded = false }: { embedded?: boolean 
       <div className="print-controls">
         {!embedded && (
           <>
-            <a className="back-link" href="/papers">
-              ‹ 返回试卷
-            </a>
+            <a className="back-link" href="/papers">‹ 返回试卷</a>
             <PageTitle title="纸面试卷" />
           </>
         )}
         <ReadState resource={catalog} />
         {error && <p role="alert">{error}</p>}
         {data && (
-          <section className="issued-panel">
-            <div className="issued-panel-heading">
-              <h2>{embedded ? '纸面发行' : '发行纸卷'}</h2>
-              <p>把获准材料发成可打印的干净纸卷，写完后拍回回收。</p>
-            </div>
-            {data.sources.length ? (
-              <div className="issued-actions">
-                <label className="field issued-field">
-                  卷面来源
-                  <select value={sourceKey} onChange={e => setSourceKey(e.target.value)}>
-                    <option value="">选择可发行来源</option>
-                    {data.sources.map(item => (
-                      <option key={candidateKey(item)} value={candidateKey(item)}>
-                        {item.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button className="primary-button" disabled={!candidate || busy} onClick={() => void execute(issue)}>
-                  发行纸卷
-                </button>
-              </div>
-            ) : (
-              <p className="issued-empty">当前没有获准发行的来源。</p>
-            )}
-          </section>
+          <>
+            <section className="issued-panel">
+              <h2>发行纸卷</h2>
+              {data.sources.length ? (
+                <div className="study-actions" role="group" aria-label="卷面来源">
+                  {data.sources.map((item, index) => {
+                    const key = candidateKey(item);
+                    return (
+                      <Button key={key} size="sm" variant={sourceKey === key ? 'tonal' : 'outlined'}
+                        aria-pressed={sourceKey === key} disabled={busy} onClick={() => setSourceKey(key)}>
+                        {sanitizeLearnerText(item.title) || '试卷'} · {index + 1}
+                      </Button>
+                    );
+                  })}
+                  <Button size="sm" disabled={!candidate || busy} onClick={() => candidate && void openPaper(candidate)}>
+                    发行纸卷
+                  </Button>
+                </div>
+              ) : <p className="issued-empty">当前没有获准发行的来源。</p>}
+            </section>
+            <h2>已发行试卷</h2>
+            {!data.issued.length && <p className="issued-empty">当前没有可读取的发行记录。</p>}
+            {data.issued.map((item, index) => {
+              const { issuanceId, pageCount } = item;
+              const active = returning && id === issuanceId;
+              const open = (print: boolean) => void openPaper(issuanceId, print);
+              return (
+                <article key={issuanceId} className="issued-panel">
+                  <header className="issued-panel-heading">
+                    <h3><button className="issued-title" title="查看冻结卷面" disabled={busy} onClick={() => open(false)}>
+                      {sanitizeLearnerText(item.title) || '纸面试卷'}
+                    </button></h3>
+                    <p>{issueLabel(item, data.issued.length - index)}</p>
+                  </header>
+                  <div className="study-actions">
+                    <PdfExportButton issuanceId={issuanceId} onExported={catalog.reload} />
+                    <Button size="sm" variant="outlined" disabled={busy} onClick={() => open(true)}>重印</Button>
+                    <Button size="sm" variant="tonal" disabled={busy} aria-expanded={active}
+                      onClick={() => selectPaper(issuanceId, !active)}>拍照交回</Button>
+                  </div>
+                  {active && (
+                    <>
+                      <PaperReturnUpload key={runId} issuanceId={id} pageCount={pageCount} originals={data.returns}
+                        retryId={runId} busy={busy} setBusy={setBusy} reload={refresh} />
+                      <div className="study-actions">
+                        <span className="issued-meta">{runId ? '另一次作答' : '首次作答'}</span>
+                        <Button size="sm" variant="text" disabled={busy} onClick={() => {
+                          const bytes = crypto.getRandomValues(new Uint8Array(13));
+                          changeRun(Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('').toUpperCase());
+                        }}>开始另一次作答</Button>
+                        {runId && <Button size="sm" variant="text" disabled={busy} onClick={() => changeRun('')}>返回首次作答</Button>}
+                      </div>
+                    </>
+                  )}
+                </article>
+              );
+            })}
+          </>
         )}
-        {data && (
-          <section className="issued-panel">
-            <div className="issued-panel-heading">
-              <h2>已发行试卷</h2>
-              <p>选择一份纸卷，查看冻结卷面、重印或回收本页答卷。</p>
-            </div>
-            {data.issued.length ? (
-              <label className="field issued-field">
-                选择发行记录
-                <select value={id} onChange={e => selectPaper(e.target.value)}>
-                  <option value="">选择已发行卷</option>
-                  {data.issued.map(item => (
-                    <option key={item.issuanceId} value={item.issuanceId}>
-                      {item.title} · {item.pageCount} 页 · {item.issuanceId}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <p className="issued-empty">当前没有可读取的发行记录。</p>
-            )}
-            {issued && (
-              <div className="study-actions">
-                <button className="tonal-button" disabled={busy} onClick={() => void execute(() => reprint(false))}>
-                  查看冻结卷面
-                </button>
-                <button className="primary-button" disabled={busy} onClick={() => void execute(() => reprint(true))}>
-                  重印纸卷
-                </button>
-                <PdfExportButton key={id} issuanceId={id} />
-              </div>
-            )}
-          </section>
-        )}
-        <PdfExportReturnControls
-          onReturned={nextId => {
-            selectPaper(nextId);
-            setRunId('');
-            catalog.reload();
-          }}
-        />
-        {issued && (
-          <section className="issued-panel">
-            <div className="issued-panel-heading">
-              <h2>回收答卷</h2>
-              <p>核对页码与原图后，把这一页作答回收进学习记录。</p>
-            </div>
-            <p className="issued-meta">{runId ? '另一次作答 · ' + runId : '首次作答'}</p>
-            <label className="field issued-field">
-              与原图对应的发行页
-              <select
-                value={page}
-                onChange={e => {
-                  setPage(e.target.value);
-                  setReceipt(undefined);
-                }}
-              >
-                <option value="">核对原图后选择页码</option>
-                {Array.from({ length: issued.pageCount }, (_, i) => (
-                  <option key={i} value={i + 1}>
-                    第 {i + 1} 页
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="study-actions">
-              <button
-                className="text-button"
-                onClick={() => {
-                  const next = Array.from(crypto.getRandomValues(new Uint8Array(13)), n => n.toString(16).padStart(2, '0'))
-                    .join('')
-                    .toUpperCase();
-                  remember('paper-run:' + id, next);
-                  resetRunSelection(next);
-                }}
-              >
-                开始另一次作答
-              </button>
-              {runId && (
-                <button
-                  className="text-button"
-                  onClick={() => {
-                    remember('paper-run:' + id, null);
-                    resetRunSelection('');
-                  }}
-                >
-                  返回首次作答
-                </button>
-              )}
-            </div>
-            {page && (
-              <PaperReturnUpload
-                key={JSON.stringify([id, page, runId])}
-                issuanceId={id}
-                page={Number(page)}
-                {...(runId ? { retryId: runId } : {})}
-                setBusy={setBusy}
-                reload={catalog.reload}
-              />
-            )}
-            <h3>使用已交入的原图</h3>
-            {originals.length ? (
-              <>
-                <label className="field issued-field">
-                  答卷原图
-                  <select
-                    value={originalKey}
-                    onChange={e => {
-                      setOriginalKey(e.target.value);
-                      setReceipt(undefined);
-                    }}
-                  >
-                    <option value="">选择已交入的答卷原图</option>
-                    {originals.map(item => (
-                      <option key={item.key} value={item.key}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button className="tonal-button" disabled={!selected || !page || busy} onClick={() => void execute(collect)}>
-                  确认并回收本页
-                </button>
-                {receipt && <p role="status">已回收第 {receipt.page} 页（核对记录 · 独立性未知）。</p>}
-              </>
-            ) : (
-              <p className="issued-empty">当前没有获准回收的答卷原图。</p>
-            )}
-          </section>
-        )}
-        {issued && (
-          <IssuedPaperReview
-            key={JSON.stringify([id, runId, originals.length, receipt?.rev])}
-            issuanceId={id}
-            {...(runId ? { runId } : {})}
-          />
-        )}
+        <PdfExportReturnControls onReturned={next => { selectPaper(next); refresh(); }} />
       </div>
       {issued && view?.paper.issuanceId === id && <IssuedPaperView paper={view.paper} print={view.print} />}
+      {issued && (
+        <div className="print-controls">
+          <IssuedPaperReview key={revision} issuanceId={id} {...(runId ? { runId } : {})} />
+        </div>
+      )}
     </div>
   );
 }

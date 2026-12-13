@@ -1,4 +1,5 @@
-import { useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ImgHTMLAttributes } from 'react';
+import { apiFetch, sanitizeLearnerText } from '../api';
 import { ProcessTraceAnchorPill } from '../ui/ProcessTraceAnchorPill';
 import './paper-overlay.css';
 
@@ -94,8 +95,8 @@ export function projectHotspotMarkers(
     const sec = (h.durationMs / 1000).toFixed(1).replace(/\.0$/, '');
     const label = h.kind === 'pause' ? `停顿 ${sec}s` : `擦除 ${h.count} 次`;
     const title = h.kind === 'pause'
-      ? `题位 ${h.slotId}：局部停顿 ${sec} 秒（共 ${h.count} 次）`
-      : `题位 ${h.slotId}：局部擦除 ${h.count} 次（累计 ${sec} 秒）`;
+      ? `题位 ${sanitizeLearnerText(h.slotId)}：局部停顿 ${sec} 秒（共 ${h.count} 次）`
+      : `题位 ${sanitizeLearnerText(h.slotId)}：局部擦除 ${h.count} 次（累计 ${sec} 秒）`;
     return {
       index: hotspots.indexOf(h), key: `${h.itemId ?? ''}:${h.slotId}:${h.kind}:${i}`, kind: h.kind, label,
       left: `${Math.round(clamp01(px) * 1000) / 10}%`, top: `${Math.round(clamp01(py) * 1000) / 10}%`, title,
@@ -140,6 +141,35 @@ const markerStyle = (kind: 'pause' | 'erase', emphasized: boolean): CSSPropertie
   border: `1px solid ${kind === 'pause' ? 'var(--tertiary, #b45309)' : 'var(--error, #dc2626)'}`,
 });
 
+// 复盘原图与墨水层的私有路径含有记录标识。仅在临近可视区时读取，切换题位后释放。
+export function PaperImage({ src, ...props }: ImgHTMLAttributes<HTMLImageElement> & { src: string }) {
+  const ref = useRef<HTMLImageElement>(null);
+  const privatePath = src.startsWith('/api/') && /[0-9A-HJKMNP-TV-Z]{26}/.test(src);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || !privatePath) return;
+    const controller = new AbortController();
+    let url = '';
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      void apiFetch(src, { signal: controller.signal }).then(res => res.ok ? res.blob() : null).then(blob => {
+        if (!blob?.type.startsWith('image/') || controller.signal.aborted) return;
+        url = URL.createObjectURL(blob);
+        node.src = url;
+      }).catch(() => {});
+    }, { rootMargin: '400px' });
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+      if (node.src === url) node.removeAttribute('src');
+    };
+  }, [src, privatePath]);
+  return <img {...props} ref={ref} src={privatePath ? undefined : src} />;
+}
+
 export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
   readonly page: PaperOverlayPage; readonly image: (stepId?: string) => string;
   readonly selectReading: (id: string, choice: Choice) => void;
@@ -160,7 +190,11 @@ export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
   const pageMarkers = projectHotspotMarkers(hotspots, 'page');
   const showLayerBar = slots.length > 0 || hotspots.length > 0;
 
-  if (page.state === 'blurred') return <p>第 {page.page} 页的笔迹暂时看不清。<a href={image()}>查看原图</a></p>;
+  if (page.state === 'blurred') return (
+    <p>第 {page.page} 页的笔迹暂时看不清。
+      <button className="text-button" onClick={() => location.assign(image())}>查看原图</button>
+    </p>
+  );
   return (
     <article className="paper-process-page">
       <h3>第 {page.page} 页</h3>
@@ -211,7 +245,7 @@ export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
           {activeSlot && stackLayers.length > 0 && (
             <div data-ink-layer-viewer={layerMode} style={stackBoxStyle}>
               {stackLayers.map((layer, idx) => (
-                <img key={layer.key} src={layer.src} alt={layer.alt} loading="lazy" style={{
+                <PaperImage key={layer.key} src={layer.src} alt={layer.alt} loading="lazy" style={{
                   display: 'block', width: '100%', height: 'auto', opacity: layer.opacity,
                   ...(idx > 0 ? { position: 'absolute', inset: 0, height: '100%', objectFit: 'contain' } : {}),
                   ...(layer.blendMode ? { mixBlendMode: layer.blendMode } : {}),
@@ -241,7 +275,7 @@ export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
         {audit ? '切回作答步骤' : '切到 18 秒阅卷视角'}
       </button>
       <div className="paper-process-photo" data-grader-view={audit || undefined} style={{ aspectRatio: `${page.width} / ${page.height}` }}>
-        <img src={image()} alt={`第 ${page.page} 页作答原图`} loading="lazy" />
+        <PaperImage src={image()} alt={`第 ${page.page} 页作答原图`} loading="lazy" />
         {audit
           ? grader_audit.map(anchor => <span key={`${anchor.index}.${anchor.kind}.${anchor.step}`}
               className="paper-process-anchor" style={position(anchor.evidenceCropRef, page.width, page.height)} />)
@@ -261,7 +295,7 @@ export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
                 onClick={() => setShownStep(cur => (cur === step.id ? undefined : step.id))}>
                 第 {step.question} 题 · {step.track === 'unverified_hypothesis' ? '原图待核对' : step.text}
               </button>
-              {shownStep === step.id && <img className="paper-process-crop" src={image(step.id)} alt={`第 ${step.question} 题步骤原图`} />}
+              {shownStep === step.id && <PaperImage className="paper-process-crop" src={image(step.id)} alt={`第 ${step.question} 题步骤原图`} />}
               {step.conceptual_cause && <p>{step.conceptual_cause}</p>}
             </li>
           ))}</ol>}
@@ -271,7 +305,7 @@ export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
           {item.state === 'optional' ? (
             <>
               <p>这一处你写的是哪一种？</p>
-              <img className="paper-process-crop" src={image(item.id)} alt="两种读法对应的原图区域" loading="lazy" />
+              <PaperImage className="paper-process-crop" src={image(item.id)} alt="两种读法对应的原图区域" loading="lazy" />
               <div className="study-actions">
                 <button type="button" className="tonal-button" disabled={busy}
                   onClick={() => selectReading(item.id, 'first')}>{item.alternatives[0]}</button>
