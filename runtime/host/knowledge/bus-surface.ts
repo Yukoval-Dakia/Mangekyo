@@ -2,12 +2,13 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { citationSigner } from '../core/settings.ts';
 import { readRecallPreview } from './recall-preview.ts';
 import {
-  canonicalJsonString, commandId, createBusScope, createCommandReadContext, deleteSessionEffects, FactNotFoundError,
-  isFactUnavailable, isKernelErrorKind, listEffectRows, listLiveFactRows, listRevisionProvenance, readAvailable,
-  readFactsWithRevs, readRecordedCommand, snapshotFactReaders,
+  canonicalJsonString, commandId, createBusScope, deleteSessionEffects, FactNotFoundError,
+  isBusSpoilerProtected, isFactUnavailable, isKernelErrorKind, isSpoilerBlockId, isSpoilerText, listEffectRows,
+  listLiveFactRows, listRevisionProvenance, readAvailable,
+  projectBusSpoilers, readFactsWithRevs, readRecordedCommand, snapshotFactReaders, withoutSpoilerBlocks,
   type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
-import { isSpoilerBlockId, publicBusQuestionBlocks, stripSpoilerFields } from '@mangekyo/module-activity/views/bus-preview';
+import { publicBusQuestionBlocks } from '@mangekyo/module-activity/views/bus-preview';
 import {
   conceptForecastSignals, latestReadingEvidence, readConceptAttemptEvidence, type ConceptEvidenceRow,
 } from '@mangekyo/module-activity/views/concept-evidence';
@@ -17,16 +18,14 @@ import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import {
   INT32_MAX, isInt32Revision, memoAsync, optionalRecord, REQUEST_ID_PATTERN, tryOr,
 } from '@mangekyo/module-activity/views/validation';
-import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
-import { workspaceEntryBusFallback, workspaceQuestionBusRule } from '@mangekyo/module-activity/views/workspace-entry-values';
-import { captureSourceType } from '@mangekyo/module-capture/views/source';
+import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import {
   locateQuoteInBlocks, projectPassageLocation,
   type PassageGranularity, type PassageProjection, type PassageTextBlock,
 } from '@mangekyo/module-capture/views/passage-location';
 import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
-import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import {
   restrictedReadingPreset, selectMasteredTransferBridge, type MasteredBridgeCandidate, type MasteredTransferBridge,
 } from '@mangekyo/module-content/views/mastered-transfer-bridge';
@@ -46,23 +45,24 @@ import {
 import type { QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { arr as toList, ERROR_STAGE_META, rec as objVal, str as trimmed } from '@mangekyo/module-learner/views/mastery';
+import { busFactReader, type FactReader } from '../core/read-support.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointDigest, RequestError } from '../core/endpoint-kit.ts';
-import { createExternalSourceReader } from '../core/external-source-host.ts';
-import { stableId, storageRead, studioHost, studioLearner, studioModule, teachingRead, ulidExact } from '../core/identity.ts';
+import { createExternalSourceReader, verifyExternalSourceFact } from '../core/external-source-host.ts';
+import { stableId, storageRead, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
 import { resolveSource } from './source-read.ts';
 import { readAuthorizedRetention } from './learner-radar.ts';
 import { isMaterialIntakePair, materialIntakeLink } from '../core/reading.ts';
 
-export { stripSpoilerFields };
+import { busAssetFor, busAssetTypes, matchesBusSelector, validBusSelector, type BusSurfaceKind } from './bus-assets.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 
 type PassageRefPayload = {
   readonly v: 1; readonly id: FactId; readonly rev: Revision; readonly g: PassageGranularity;
   readonly b?: string; readonly s?: number; readonly e?: number; readonly p?: number; readonly occ?: number; readonly ch?: string;
 };
 type PassageAnchor = Omit<PassageProjection, 'quote' | 'prefix' | 'suffix'> & { readonly quoteHash?: string };
-type BusSurfaceKind = 'concept' | 'textbook' | 'classroom' | 'paper' | 'question' | 'material' | 'mistake' | 'note' | 'action';
 type BusQueryItem = {
   readonly id: string; readonly kind: BusSurfaceKind; readonly title: string; readonly subtitle: string;
   readonly href: string; readonly rev?: number | undefined; readonly recordKind?: 'page' | 'attempt' | undefined; readonly score: number;
@@ -96,21 +96,6 @@ const annotationCommand = 'activity.savePassageAnnotation';
 const OWN_REF = 'own:';
 const INTAKE_REF = 'intake:';
 const HIDDEN_NOT_FOUND = { hidden: true, reason: 'not_found' } as const;
-type BusFactRule = { type: string; kind: Exclude<BusSurfaceKind, 'action'>; variant?: string; hidden?: true };
-const BUS_FACT_RULES: readonly BusFactRule[] = [
-  { type: materialType, kind: 'material' },
-  { type: textbookPageType, kind: 'textbook' },
-  { type: assetType, variant: 'textbook', kind: 'textbook', hidden: true },
-  { type: assetType, variant: 'capture', kind: 'material' },
-  { type: assetType, variant: 'question', kind: 'question' },
-  { type: assetType, kind: 'concept' },
-  workspaceQuestionBusRule,
-  workspaceEntryBusFallback,
-  { type: classroomType, kind: 'classroom' },
-  { type: workbookPaperType, kind: 'paper' },
-  { type: mistakeCrystalType, kind: 'mistake' },
-];
-const VALID_BUS_KINDS = new Set<BusSurfaceKind>(['action', ...BUS_FACT_RULES.map(rule => rule.kind)]);
 const QUICK_ACTIONS: readonly (BusQueryItem & { readonly keywords: string })[] = (
   [
     ['action:listen-only', '今天只听不考', '切换到只听讲不测验模式', '/today?mode=roam', '只听 不考 listen roam'],
@@ -122,14 +107,6 @@ const QUICK_ACTIONS: readonly (BusQueryItem & { readonly keywords: string })[] =
     ['action:graph', '概念中心', '查看知识图谱、母题与方法网络', '/materials?tab=graph', '图谱 graph 概念'],
   ] as const
 ).map(([id, title, subtitle, href, keywords]) => ({ id, kind: 'action', title, subtitle, href, score: 1, keywords }));
-const KIND_HREF: Partial<Record<BusSurfaceKind, (enc: string) => string>> = {
-  textbook: e => `/textbooks/page#textbook=${e}`,
-  classroom: e => `/classroom/${e}`,
-  paper: e => `/papers/${e}`,
-  mistake: e => `/review?focus=${e}`,
-  note: e => `/materials/records/${e}`,
-  material: e => `/materials/saved/${e}`,
-};
 const str = (v: unknown, max = 140) => (typeof v === 'string' ? truncateSafeMath(v, max) : '');
 
 const GRANULARITIES = new Set<PassageGranularity>(['passage', 'block', 'page', 'document']);
@@ -173,21 +150,24 @@ export function decodePassageRef(handle: string): PassageRefPayload | undefined 
 }
 
 function mapRawBlocks(entries: readonly unknown[], knownOnly: boolean): PassageTextBlock[] {
-  return entries.flatMap((entry, index) => {
-    const row = objVal(entry);
-    if (isSpoilerBlockId(row.id)) return [];
+  const indexed = entries.map((entry, index): Record<string, unknown> & { index: number } => ({ ...objVal(entry), index }));
+  return withoutSpoilerBlocks(indexed).flatMap(row => {
     const body = objVal(row.body);
     if (knownOnly && body.status !== 'known') return [];
     const text = typeof body.text === 'string' ? body.text : body.latex;
     if (typeof text !== 'string' || !text.trim()) return [];
     const pageRaw = body.page ?? objVal(body.crop_ref).page;
-    return [{ id: cleanKey(row.id) ?? `block-${index + 1}`, text, ...(safeInt(pageRaw, 1, 10_000) ? { page: pageRaw } : {}) }];
+    return [{ id: cleanKey(row.id) ?? `block-${row.index + 1}`, text, ...(safeInt(pageRaw, 1, 10_000) ? { page: pageRaw } : {}) }];
   });
 }
 
 export function extractPassageBlocks(fact: FactSnapshot): readonly PassageTextBlock[] {
   const value = objVal(fact.value);
-  if (fact.type === assetType && value.kind === 'question') return mapRawBlocks(publicBusQuestionBlocks(value), false);
+  if (isBusSpoilerProtected(fact.type, value)) {
+    if (fact.type === assetType) return mapRawBlocks(publicBusQuestionBlocks(value), false);
+    if (typeof value.prompt !== 'string' || !value.prompt.trim() || isSpoilerText(value.prompt)) return [];
+    return [{ id: 'prompt', text: value.prompt }];
+  }
   const blocks = mapRawBlocks(toList(value.blocks), false);
   if (blocks.length) return blocks;
   const unitBlocks = mapRawBlocks(toList(objVal(value.unit).blocks), true);
@@ -231,58 +211,77 @@ const citationInputObject = (input: Record<string, unknown>): JsonObject =>
 const recordSourceHref = (fact: FactSnapshot, ref: Parameters<typeof sourceReference>[1]) =>
   `/materials/records/${encodeURIComponent(fact.ref.id)}?${new URLSearchParams({ ref: JSON.stringify(sourceReference(fact, ref)) })}`;
 
-function busFactRule(fact: FactSnapshot) {
-  const variant = objVal(fact.value).kind;
-  return BUS_FACT_RULES.find(rule => rule.type === fact.type && rule.variant === variant)
-    ?? BUS_FACT_RULES.find(rule => rule.type === fact.type && rule.variant === undefined);
-}
-
-function projectFact(fact: FactSnapshot, rule = busFactRule(fact)) {
+function projectFact(fact: FactSnapshot, asset = busAssetFor(fact)) {
   const raw = objVal(fact.value);
   const id = fact.ref.id;
-  const kind = rule?.kind ?? 'material';
-  const spoilerProtected = kind === 'question' || kind === 'paper';
+  const kind = asset?.kind ?? 'material';
+  const spoilerProtected = isBusSpoilerProtected(fact.type, raw);
   const promptBlockId = typeof raw.promptBlockId === 'string' ? raw.promptBlockId : 'prompt';
   const prompt = spoilerProtected
-    ? str(raw.prompt, 400) ||
-      str(extractPassageBlocks(fact).find(b => b.id === promptBlockId || b.id === 'prompt')?.text, 400)
+    ? str(extractPassageBlocks(fact).find(b => b.id === promptBlockId || b.id === 'prompt')?.text, 400) ||
+      (fact.type === assetType ? str(raw.prompt, 400) : '')
     : '';
-  const safe = spoilerProtected
-    ? Object.fromEntries([
-        ...(typeof raw.kind === 'string' ? [['kind', raw.kind]] : []),
-        ...(['title', 'topic', 'summary'] as const).map(k => [k, str(raw[k])] as const).filter(([, v]) => Boolean(v)),
-        ...(prompt ? [['prompt', prompt]] : []),
-      ])
-    : stripSpoilerFields(raw);
-  const title = str(safe.title) || str(safe.topic) || str(safe.prompt) || str(safe.name) || str(safe.label) || kind;
-  const summary =
-    str(safe.summary) || str(safe.prompt) || str(safe.excerpt) || str(safe.body) || str(safe.content) || str(safe.note) || title;
-  const href = (KIND_HREF[kind] ?? (e => `/materials?tab=graph&focus=${e}`))(encodeURIComponent(id));
-  const recordKind: 'page' | undefined = kind === 'textbook' || kind === 'note' ? 'page' : undefined;
-  return {
-    id, kind, rev: fact.ref.rev, ...(recordKind ? { recordKind } : {}),
-    title, subtitle: summary, summary, href, spoilerProtected, payload: safe,
-    factType: fact.type, hidden: rule?.hidden, archived: raw.archived === true,
-    merged: fact.type === assetType && Boolean(raw.merged_into), basis: raw.basis,
-  };
-}
-
-async function isBusItemVisible(tx: ReadTransaction, item: ReturnType<typeof projectFact>): Promise<boolean> {
-  if (item.hidden || item.archived || item.merged) return false;
-  if (item.factType === textbookPageType && item.basis !== undefined) {
-    try {
-      await checkTextbookBasis(storageRead(tx), parseTextbookBasis(item.basis));
-    } catch (error) {
-      if (error instanceof Error) return false;
-      throw error;
+  const fields = asset?.fields;
+  const metadata = fields ? Object.fromEntries(fields.filter(key => Object.hasOwn(raw, key)).map(key => [key, raw[key]])) : raw;
+  const containerTitle = fact.type === captureSourceType ? objVal(raw.unit).title
+    : fact.type === workbookAttemptType ? objVal(raw.paper).title : undefined;
+  const safe = projectBusSpoilers(fact.type, containerTitle && !metadata.title ? { ...metadata, title: containerTitle } : metadata, prompt);
+  if (spoilerProtected) {
+    for (const key of ['title', 'topic', 'summary']) {
+      if (key in safe) safe[key] = str(safe[key]);
     }
   }
-  return true;
+  const title = str(safe.title) || str(safe.topic) || str(safe.prompt) || str(safe.name) || str(safe.label) ||
+    str(safe.word) || str(safe.head) || str(safe.subject) || str(safe.subjectLabel) ||
+    (fields ? str(safe.text) || str(safe.question) || str(toList(safe.action_how)[0]) : '') || kind;
+  const summary = str(safe.summary) || str(safe.prompt) || str(safe.excerpt) || str(safe.body) || str(safe.content) ||
+    str(safe.note) || (fields ? str(safe.markdown) || str(safe.text) : '') || title;
+  const href = (asset?.href ?? (e => `/materials?tab=graph&focus=${e}`))(encodeURIComponent(id), raw);
+  const recordKind = kind === 'textbook' || kind === 'note' ? 'page' as const : kind === 'attempt' ? 'attempt' as const : undefined;
+  return { id, kind, rev: fact.ref.rev, ...(recordKind ? { recordKind } : {}), title, subtitle: summary, summary, href, spoilerProtected,
+    payload: safe };
 }
 
-const previewActor = <T>(project: (fact: FactSnapshot) => T | undefined) => ({
+type BusRecipient = (fact: FactSnapshot) => boolean;
+const busRecipient = (held: ReadonlySet<string>, use = 'teaching'): BusRecipient => fact => {
+  if (held.has(fact.ref.id) || (use !== 'storage' && !hasBusTeachingScope(fact.purpose, fact.value))) return false;
+  if (!held.size) return true;
+  const raw = objVal(fact.value);
+  const related = [raw.materialId, raw.conceptId, raw.paperId, objVal(raw.source).id, objVal(raw.paper).id];
+  for (const refs of [raw.basis, raw.evidence, raw.evidence_refs, raw.sourceRefs]) {
+    related.push(...toList(refs).map(ref => objVal(ref).id));
+  }
+  return !related.some(id => typeof id === 'string' && held.has(id));
+};
+
+async function isBusItemVisible(
+  tx: ReadTransaction, fact: FactSnapshot, maySend: BusRecipient, use: 'storage' | 'teaching' = 'teaching',
+): Promise<boolean> {
+  const asset = busAssetFor(fact);
+  const raw = objVal(fact.value);
+  if (!asset || asset.hidden || !maySend(fact) || raw.archived === true || raw.withdrawn === true) return false;
+  if (fact.type === assetType && raw.merged_into) return false;
+  try {
+    if (fact.type === textbookPageType && raw.basis !== undefined) {
+      await checkTextbookBasis(snapshotFactReaders(tx)('storage', maySend), parseTextbookBasis(raw.basis));
+    }
+    if (fact.type === materialType && use === 'teaching') {
+      const intake = await linkedIntake(tx, fact, use);
+      if (intake && !maySend(intake)) return false;
+    }
+    if (fact.type === captureSourceType && isExternalSourceData(raw)) await verifyExternalSourceFact(tx, fact, use);
+    return true;
+  } catch (error) {
+    if (isFactUnavailable(error) || error instanceof AssetBasisError || isBusBasisError(fact, error)) return false;
+    throw error;
+  }
+}
+
+const isBusBasisError = (fact: FactSnapshot, error: unknown) => fact.type === textbookPageType && error instanceof Error;
+
+const previewActor = <T>(project: (fact: FactSnapshot) => T | undefined, maySend: BusRecipient) => ({
   purpose: 'teaching',
-  maySend: () => true,
+  maySend,
   actor: 'learner' as const,
   defaultPreset: 'preview' as const,
   presets: new Map([['preview' as const, project]]),
@@ -327,7 +326,7 @@ export async function queryBusSurface(
   db: Db,
   rawQuery: string,
   limit = 16,
-  options?: { kinds?: readonly BusSurfaceKind[] | undefined; includeActions?: boolean | undefined },
+  options?: { kinds?: readonly string[] | undefined; includeActions?: boolean | undefined },
 ) {
   const q = rawQuery.trim().slice(0, 120);
   const needle = q.toLowerCase();
@@ -337,24 +336,27 @@ export async function queryBusSurface(
         ({ keywords: _k, ...item }) => item,
       )
     : [];
-  const accepts = (rule: BusFactRule | undefined) =>
-    rule !== undefined && !rule.hidden && (!allowed || allowed.has(rule.kind));
-  const types = [...new Set(BUS_FACT_RULES.filter(accepts).map(rule => rule.type))];
+  const types = busAssetTypes(allowed);
   const safeLimit = Math.min(100, Math.max(1, Math.trunc(limit) || 16));
   const visible = types.length
     ? await studioHost(db).snapshot(async tx => {
+        const maySend = busRecipient(await listMemoryHolds(tx));
+        const opened = new Map<FactId, FactSnapshot>();
         const actor = previewActor(fact => {
-          const rule = busFactRule(fact);
-          return accepts(rule) ? projectFact(fact, rule) : undefined;
-        });
+          const asset = busAssetFor(fact);
+          if (!asset || !matchesBusSelector(asset, allowed)) return;
+          opened.set(fact.ref.id, fact);
+          return projectFact(fact, asset);
+        }, maySend);
         const res = await createBusScope(tx, actor).query({
           types,
           ...(q ? { textQuery: q } : {}),
           limit: Math.min(100, Math.max(safeLimit * 3, 48)),
         });
         const kept: ReturnType<typeof projectFact>[] = [];
-        for (const p of res.items) {
-          if (await isBusItemVisible(tx, p)) kept.push(p);
+        for (const item of res.items) {
+          const fact = opened.get(item.id);
+          if (fact && await isBusItemVisible(tx, fact, maySend)) kept.push(item);
         }
         return kept;
       })
@@ -371,21 +373,25 @@ export async function resolveBusPreview(db: Db, rawId: string): Promise<BusPrevi
   return ulidExact.test(id) ? resolveBusItem(db, id as FactId) : HIDDEN_NOT_FOUND;
 }
 
-async function linkedIntake(tx: ReadTransaction, material: FactSnapshot, use: 'storage' | 'teaching') {
+async function linkedIntake(
+  tx: ReadTransaction, material: FactSnapshot, use: 'storage' | 'teaching', read: FactReader = busFactReader(tx, use),
+) {
   const id = material.ref.id;
   if (material.type !== materialType) throw new FactNotFoundError(id);
   const link = await materialIntakeLink(tx, id);
   if (!link) return;
   if (!link.matches) throw new FactNotFoundError(id);
-  const current = await createCommandReadContext(tx, use).fact(link.id, { mode: 'following' });
+  const current = await read.fact(link.id, { mode: 'following' });
   if (use === 'teaching' && intakeDocument(current.value).purposePreset === 'save_only') throw new FactNotFoundError(id);
   return current;
 }
 
-async function readMaterialPassage(tx: ReadTransaction, id: FactId, use: 'storage' | 'teaching', rev?: Revision, legacy = false) {
-  const read = createCommandReadContext(tx, use);
+async function readMaterialPassage(
+  tx: ReadTransaction, id: FactId, use: 'storage' | 'teaching', rev?: Revision, legacy = false,
+  read: FactReader = busFactReader(tx, use),
+) {
   const material = await read.fact(id, { mode: 'following' });
-  const current = await linkedIntake(tx, material, use);
+  const current = await linkedIntake(tx, material, use, read);
   const sources = current ? [material, current] : [material];
   if (!current || legacy) return { material, fact: await readAtRev(read, material, rev), latestRev: material.ref.rev, pages: 0, sources };
   const docSnap = await readAtRev(read, current, rev);
@@ -399,8 +405,10 @@ async function readMaterialPassage(tx: ReadTransaction, id: FactId, use: 'storag
   };
 }
 
-async function readMaterialAnchor(tx: ReadTransaction, payload: PassageRefPayload, use: 'storage' | 'teaching', legacy = false) {
-  const { fact, latestRev, pages, material, sources } = await readMaterialPassage(tx, payload.id, use, payload.rev, legacy);
+async function readMaterialAnchor(
+  tx: ReadTransaction, payload: PassageRefPayload, use: 'storage' | 'teaching', legacy = false, read?: FactReader,
+) {
+  const { fact, latestRev, pages, material, sources } = await readMaterialPassage(tx, payload.id, use, payload.rev, legacy, read);
   const projection = payload.p !== undefined && payload.p > pages ? undefined : projectionFromPayload(extractPassageBlocks(fact), payload);
   return projection && { payload, projection, latestRev, material, sources };
 }
@@ -409,7 +417,12 @@ async function resolveMaterialAnchor(db: Db, ref: string, use: 'storage' | 'teac
   const prefix = use === 'storage' ? OWN_REF : INTAKE_REF;
   const payload = ref.startsWith(prefix) ? decodePassageRef(ref.slice(prefix.length)) : undefined;
   if (!payload) return HIDDEN_NOT_FOUND;
-  const resolved = await readAvailable(() => studioHost(db).snapshot(tx => readMaterialAnchor(tx, payload, use)));
+  const resolved = await readAvailable(() => studioHost(db).snapshot(async tx => {
+    const maySend = busRecipient(await listMemoryHolds(tx), use);
+    const anchor = await readMaterialAnchor(tx, payload, use, false, busFactReader(tx, use, maySend));
+    if (!anchor || !anchor.sources.every(maySend) || !await isBusItemVisible(tx, anchor.material, maySend, use)) return;
+    return anchor;
+  }));
   return resolved ? previewFrom(projectFact(resolved.material), [], { handle: ref, ...resolved }) : HIDDEN_NOT_FOUND;
 }
 
@@ -421,22 +434,23 @@ export async function resolveBusPassage(db: Db, handle: string): Promise<BusPrev
 
 async function resolveBusItem(db: Db, id: FactId, ref?: { handle: string; payload: PassageRefPayload }): Promise<BusPreviewResponse> {
   return await readAvailable(() => studioHost(db).snapshot(async tx => {
-    const actor = previewActor(fact => ({ item: projectFact(fact), blocks: () => extractPassageBlocks(fact) }));
+    const maySend = busRecipient(await listMemoryHolds(tx));
+    const actor = previewActor(fact => fact, maySend);
     const scope = createBusScope(tx, actor);
     const res = await scope.resolve([ref ? { id, mode: 'pinned', rev: ref.payload.rev } : { id, mode: 'following' }], 'preview', {
       expandEdges: { hops: 1 },
     });
-    const opened = res.items[0];
-    if (!opened) return HIDDEN_NOT_FOUND;
-    const { item } = opened;
-    if (!ref) return await isBusItemVisible(tx, item) ? previewFrom(item, mapWitnesses(res)) : HIDDEN_NOT_FOUND;
-    const following = () => teachingRead(tx).fact(id, { mode: 'following' });
-    const material = item.factType === materialType ? await following() : undefined;
-    if (material) await linkedIntake(tx, material, 'teaching');
-    const projection = projectionFromPayload(opened.blocks(), ref.payload);
+    const fact = res.items[0];
+    if (!fact || !await isBusItemVisible(tx, fact, maySend)) return HIDDEN_NOT_FOUND;
+    const item = projectFact(fact);
+    if (!ref) return previewFrom(item, mapWitnesses(res));
+    const head = await scope.resolve([{ id, mode: 'following' }], 'preview');
+    const current = head.items[0];
+    if (!current || (current.ref.rev !== fact.ref.rev && !await isBusItemVisible(tx, current, maySend))) return HIDDEN_NOT_FOUND;
+    if (isBusSpoilerProtected(current.type, current.value) && !item.spoilerProtected) return HIDDEN_NOT_FOUND;
+    const projection = projectionFromPayload(extractPassageBlocks(fact), ref.payload);
     if (!projection) return HIDDEN_NOT_FOUND;
-    const latestRev = (material ?? await readAvailable(following))?.ref.rev ?? ref.payload.rev;
-    return previewFrom(item, mapWitnesses(res), { ...ref, projection, latestRev });
+    return previewFrom(item, mapWitnesses(res), { ...ref, projection, latestRev: current.ref.rev });
   })) ?? { hidden: true, reason: 'revoked' };
 }
 
@@ -463,7 +477,7 @@ async function readAidPassage(
     if (asset.kind !== 'textbook' && asset.kind !== 'capture') return;
     await checkTextbookBasis(read, asset.basis ?? []);
   } else if (fact.type === materialType) {
-    const intake = await linkedIntake(tx, current, 'teaching');
+    const intake = await linkedIntake(tx, current, 'teaching', read);
     if (intake && restrictedReadingPreset(objVal(intake.value).purposePreset)) return;
   } else if (fact.type !== captureSourceType) return;
   if (isSpoilerBlockId(bId) || isScanLikeWithoutCoordinates(fact)) return;
@@ -493,11 +507,15 @@ type AmbientEdge = { fact: FactSnapshot; edge: KnowledgeEdge };
 const strongAlignment = ({ edge }: AmbientEdge) => edge.confidence === undefined || edge.confidence >= 0.8;
 const alignmentConcept = ({ edge }: AmbientEdge) => edge.from.kind === 'concept' ? edge.from : edge.to;
 
-function readingAllowed(purpose: readonly string[], data: unknown) {
+function hasBusTeachingScope(purpose: readonly string[], data: unknown) {
   const value = objVal(data);
+  // A scoped one-turn grant can survive a later, explicit teaching grant on a retained original.
   return !purpose.some(restrictedReadingPreset) && !restrictedReadingPreset(value.purposePreset) &&
-    !restrictedReadingPreset(value.d06Tier) && value.turnOnly !== true && value.archived !== true;
+    !restrictedReadingPreset(value.d06Tier) && value.turnOnly !== true;
 }
+
+const readingAllowed = (purpose: readonly string[], data: unknown) =>
+  hasBusTeachingScope(purpose, data) && objVal(data).archived !== true;
 
 async function ambientRef(
   tx: ReadTransaction, origin: FactSnapshot, blockId: string, evidence: FactSnapshot,
@@ -585,7 +603,7 @@ async function ambientNotes(
     let extraSources: readonly FactId[] = [];
     if (source.type === materialType) {
       if (isScanLikeWithoutCoordinates(source)) continue;
-      const resolved = await readAvailable(() => readMaterialAnchor(tx, payload, 'teaching', !prefixed));
+      const resolved = await readAvailable(() => readMaterialAnchor(tx, payload, 'teaching', !prefixed, read));
       if (!resolved || resolved.projection.degraded || !resolved.projection.quote.trim()) continue;
       if (resolved.sources.some(s => !readingAllowed(s.purpose, s.value))) continue;
       const aidRef = (prefixed ? INTAKE_REF : '') + encodePassageRef(payload);
@@ -682,7 +700,8 @@ export async function readReadingAids(
     return noReadingAids;
   try {
     return await studioHost(db).snapshot(async tx => {
-      const allowed = (fact: FactSnapshot) => readingAllowed(fact.purpose, fact.value);
+      const maySend = busRecipient(await listMemoryHolds(tx));
+      const allowed = (fact: FactSnapshot) => maySend(fact) && objVal(fact.value).archived !== true;
       const read = createExternalSourceReader(tx, { purpose: 'teaching', base: snapshotFactReaders(tx)('teaching', allowed) });
       const allEdges = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose: 'teaching', order: 'id' });
       const edges = async (
@@ -808,8 +827,8 @@ export async function readReadingAids(
           const page = textbookPageFrom(origin);
           await checkTextbookBasis(read, page.basis ?? []);
           if (!page.blocks.some(block => block.id === blockId)) return noReadingAids;
-          for (const { id, body } of orderedBlocks(page)) {
-            if (isSpoilerBlockId(id) || (body.kind !== 'text' && body.kind !== 'formula' && body.kind !== 'table')) continue;
+          for (const { id, body } of withoutSpoilerBlocks(orderedBlocks(page))) {
+            if (body.kind !== 'text' && body.kind !== 'formula' && body.kind !== 'table') continue;
             blocks.push({ id, text: extractBlockSummaryText(body) });
           }
         }
@@ -1041,20 +1060,26 @@ export async function issueBusCitation(db: Db, input: Record<string, unknown>, o
   let issued;
   try {
     issued = await studioHost(db).snapshot(async tx => {
+      const use = own ? 'storage' : 'teaching';
+      const maySend = busRecipient(await listMemoryHolds(tx), use);
+      const read = busFactReader(tx, use, maySend);
       const materialAnchor = own || input.intake === true;
       const source = materialAnchor
-        ? await readMaterialPassage(tx, rawId as FactId, own ? 'storage' : 'teaching', revInput as Revision | undefined)
+        ? await readMaterialPassage(tx, rawId as FactId, use, revInput as Revision | undefined, false, read)
         : undefined;
       if (source && request.page !== undefined && request.page > source.pages) return null;
       const fact = source
         ? source.fact
-        : await teachingRead(tx).fact(
+        : await read.fact(
             rawId as FactId,
             revInput === undefined ? { mode: 'following' } : { mode: 'pinned', rev: revInput as Revision },
           );
-      if (!source && fact.type === materialType) {
-        const current = revInput === undefined ? fact : await teachingRead(tx).fact(fact.ref.id, { mode: 'following' });
-        await linkedIntake(tx, current, 'teaching');
+      if (source && !source.sources.every(maySend)) return null;
+      if (!await isBusItemVisible(tx, source?.material ?? fact, maySend, use)) return null;
+      if (!source && revInput !== undefined) {
+        const current = await read.fact(fact.ref.id, { mode: 'following' });
+        if (current.ref.rev !== fact.ref.rev && !await isBusItemVisible(tx, current, maySend, use)) return null;
+        if (isBusSpoilerProtected(current.type, current.value) && !isBusSpoilerProtected(fact.type, fact.value)) return null;
       }
       const blocks = extractPassageBlocks(fact);
       const { start, end, quote } = request;
@@ -1261,7 +1286,7 @@ export const createBusSurfaceRoutePack =
     kit.get('/api/bus/query', (_p, { searchParams: sp }) => {
       const parsed = Number(sp.get('limit'));
       const kinds = (sp.get('kinds') ?? '').split(',').map(s => s.trim())
-        .filter((s): s is BusSurfaceKind => VALID_BUS_KINDS.has(s as BusSurfaceKind));
+        .filter(validBusSelector);
       return queryBusSurface(db, sp.get('q') ?? '', Number.isInteger(parsed) && parsed >= 1 && parsed <= 80 ? parsed : 16, {
         ...(kinds.length ? { kinds } : {}), includeActions: sp.get('actions') !== '0',
       });

@@ -19,6 +19,9 @@ test('host API entry exposes the host-only runtime barrel', async () => {
   assert.equal(typeof host.createPgDb, 'function');
   assert.equal(typeof host.factId, 'function');
   assert.equal(typeof host.runEffect, 'function');
+  assert.equal(typeof host.isBusSpoilerProtected, 'function');
+  assert.equal(typeof host.projectBusSpoilers, 'function');
+  assert.equal(host.stripSpoilerFields, domain.stripSpoilerFields);
   // Named surface, not `export *`: domain-only exports must stay out of the host barrel.
   assert.equal('answerControlView' in host, false);
   assert.equal(typeof domain.answerControlView, 'function');

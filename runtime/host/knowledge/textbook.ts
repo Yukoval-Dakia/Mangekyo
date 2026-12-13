@@ -1,5 +1,6 @@
 import type { CuriosityEchoCandidate } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { readCuriosity } from './curiosity.ts';
+import { busFactReader } from '../core/read-support.ts';
 import { readShadowEvidence } from './shadow-observations.ts';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
@@ -455,7 +456,7 @@ export function openTextbook(
     throw mapped ? requestError(mapped.status, mapped.message) : error;
   };
   async function readFact(tx: ReadTransaction, check: ExternalSourceCheck, use: string, id: string, rev?: unknown) {
-    const fact = await createCommandReadContext(tx, use).fact(
+    const fact = await busFactReader(tx, use).fact(
       pageId(id), rev === undefined ? { mode: 'following' } : { mode: 'pinned', rev: revision(rev) },
     );
     await checkStudioExternalFact(tx, fact, STORAGE, 'learner');
