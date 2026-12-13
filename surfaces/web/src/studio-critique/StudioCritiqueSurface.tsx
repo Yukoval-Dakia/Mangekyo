@@ -63,6 +63,7 @@ export function StudioCritiqueSurface() {
   const [status, setStatus] = useState('');
 
   const latestLoad = useRef(0);
+  const latestProjects = useRef(0);
   const latestCuriosity = useRef(0);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
@@ -84,6 +85,7 @@ export function StudioCritiqueSurface() {
 
   const loadAll = useCallback(async (fullSupport: boolean) => {
     const load = ++latestLoad.current;
+    const projectsEpoch = ++latestProjects.current;
     const [pRes, aRes] = await Promise.all([
       safeApi<{ projects?: StudioProjectView[] }>('/studio-critique/projects', {}),
       safeApi<AutonomyView | null>(
@@ -93,13 +95,16 @@ export function StudioCritiqueSurface() {
     ]);
     if (load !== latestLoad.current) return;
     const projects = Array.isArray(pRes.projects) ? pRes.projects : [];
-    const project = projects.find(p => p.id === activeIdRef.current) ?? projects[0];
+    const applyProjects = projectsEpoch === latestProjects.current;
     setData(prev => ({
       ...prev,
-      projects,
+      projects: applyProjects ? projects : prev.projects,
       autonomy: aRes ?? prev.autonomy,
     }));
-    await loadCuriosity(project);
+    if (applyProjects) {
+      const project = projects.find(p => p.id === activeIdRef.current) ?? projects[0];
+      await loadCuriosity(project);
+    }
   }, [loadCuriosity]);
 
   useEffect(() => {
@@ -118,6 +123,7 @@ export function StudioCritiqueSurface() {
       const result = await api<{ project?: StudioProjectView }>(path, { method: 'POST', body });
       const project = result?.project;
       if (project) {
+        latestProjects.current += 1;
         if (body.op === 'create') {
           setActiveId(project.id);
           void loadCuriosity(project);

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { createElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import { clickElement, flushMicrotasks, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
 import { StudioCritiqueSurface } from './StudioCritiqueSurface.tsx';
 
 const id = 'man155';
@@ -118,6 +118,38 @@ it('MAN-155 未提供可用层级时，只对尚无批注的草稿提供结构�
     await setInputValue(view.container.querySelector('select')!, 'reviewed');
     expect(view.container.textContent).toContain(note.observation);
     expect(view.container.textContent).not.toContain('请求结构批注');
+  } finally {
+    await view.unmount();
+  }
+});
+
+it('MAN-155 写入新作品后，晚到的旧列表快照不会覆盖已确认的新作品', async () => {
+  let resolveAutonomy!: (res: Response) => void;
+  const autonomyPending = new Promise<Response>(resolve => { resolveAutonomy = resolve; });
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith('/api/learner/autonomy-readiness')) return autonomyPending;
+    if (url === '/api/studio-critique/projects' && init?.method === 'POST') {
+      return Response.json({ project: brief }, { status: 201 });
+    }
+    if (url === '/api/studio-critique/projects') {
+      return Response.json({ projects: [{ ...locked, id: 'older', title: '旧作品' }] });
+    }
+    return Response.json({});
+  });
+  const view = await mountComponent(createElement(StudioCritiqueSurface));
+  const button = (label: string) => [...view.container.querySelectorAll('button')].find(el => el.textContent === label);
+  try {
+    await clickElement(button('新建作品')!);
+    expect(view.container.querySelector('select')?.value).toBe(id);
+    resolveAutonomy(Response.json({
+      decision: { calmLabel: '自动' }, craftFirst: { prompt: '先试一试', escapeActionLabel: '查看引导' },
+      selfCheckLens: [], soloFlight: { durationMinutes: 5, exitActionLabel: '结束' },
+    }));
+    await flushMicrotasks(8);
+    expect(view.container.querySelector('select')?.value).toBe(id);
+    await clickElement(button('独立演练')!);
+    expect(view.container.textContent).toContain('自动');
   } finally {
     await view.unmount();
   }
