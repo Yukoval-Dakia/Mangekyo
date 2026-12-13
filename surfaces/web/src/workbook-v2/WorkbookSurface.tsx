@@ -12,8 +12,8 @@ import { isImeComposing } from '../ui/ime';
 import { QuestionPresentation, useWorkbookPresentation } from '../workbook-presentation.tsx';
 import type { Resource } from '../workspace.tsx';
 import {
-  ApiError, assessRubric, loadFaultPatterns, loadPaper, loadPreSubmitPitfalls, loadReviewActions, markCorrected, recheckCritique,
-  type FaultPatternWire,
+  ApiError, assessRubric, loadFaultPatterns, loadPaper, loadPreSubmitCue, loadPreSubmitPitfalls, loadReviewActions,
+  markCorrected, recheckCritique, type FaultPatternWire,
 } from './api.ts';
 import { WorkbookBacktraceReview } from './DualBacktraceDrawer.tsx';
 import type { BlindStrategyProps } from './BlindStrategyCard';
@@ -106,6 +106,10 @@ function WorkbookSession({
   const [actionError, setActionError] = useState('');
   const [backtraceOpen, setBacktraceOpen] = useState(false);
   const [faultPattern, setFaultPattern] = useState<FaultPatternWire | null>(null);
+
+  const [cueMount, setCueMount] = useState<HTMLDivElement | null>(null);
+  const [cue, setCue] = useState<{ key: string; text: string }>();
+  const [graduation, setGraduation] = useState<WorkbookV2Detail['inhibitionGraduation']>();
 
   const savedRaw = useRef<string | null>(null);
   const pendingDraftRef = useRef<SittingDraft | null>(null);
@@ -436,6 +440,7 @@ function WorkbookSession({
       if (outcome.kind === 'ok') {
         justSubmitted.current = true;
         resetLocalSitting(null);
+        setGraduation(outcome.paper.inhibitionGraduation);
         setSubmittedAttempt(outcome.attempt);
         setPaper(outcome.paper);
         setIndex(0);
@@ -514,6 +519,7 @@ function WorkbookSession({
     );
   }
   function startRedo(focusIds: string[]) {
+    setGraduation(undefined);
     const next = newSitting(focusIds);
     if (!next || !saveSitting(next, true)) return;
     resetTiming();
@@ -529,6 +535,7 @@ function WorkbookSession({
     reviewHeading.current?.scrollIntoView({ block: 'start' });
   }
   function selectAttempt(attempt: WorkbookV2Attempt) {
+    setGraduation(undefined);
     setIndex(0);
     setActionError('');
     setConfirmingDiscard(false);
@@ -638,6 +645,24 @@ function WorkbookSession({
     return () => { setDeskLensSpoilerShield({ active: false }); };
   }, [mode]);
 
+  const draft = current && items[current.id];
+  const silent = paper?.sealedPractice || paper?.examMode;
+  const cueItem = !silent && !submittedAttempt && !checkingDraft && presentation.allowed && !sitting?.frozen &&
+    !preSubmit.open && (draft?.answer.trim() || draft?.scratch?.trim()) ? current?.id : undefined;
+  const cueKey = JSON.stringify([paperId, paper?.revision, cueItem, sitting?.requestId, deletionGeneration]);
+  useEffect(() => {
+    setCue(undefined);
+    const rev = paper?.revision;
+    if (!cueItem || !rev) return;
+    return runAbortable(
+      signal => loadPreSubmitCue(paperId, rev, cueItem, signal),
+      result => {
+        if (result?.itemId === cueItem && result.justGraduated === false) setCue({ key: cueKey, text: result.text });
+      },
+    );
+  }, [paperId, paper?.revision, cueItem, cueKey]);
+  useEffect(() => { setGraduation(undefined); }, [deletionGeneration]);
+
   const currentMistake = Boolean(submittedAttempt && current && isMistake(currentReviewVerdict));
   const currentConceptId = currentFeedback?.dualBacktrace?.target?.conceptIds?.[0];
   useEffect(() => {
@@ -708,6 +733,8 @@ function WorkbookSession({
       onCite={onCiteToCompanion} hideSharedMaterial={readingGroup !== null} submitted={Boolean(submittedAttempt)}
       disabled={submittedAttempt ? true : busy || !watermark.ready || sitting?.frozen === true}
       {...(submittedAttempt ? {
+        graduation: !silent && graduation?.attemptId === submittedAttempt.id && graduation.itemId === current.id
+          ? graduation.text : undefined,
         reviewAttachments: submittedAttempt.questionAttachments?.[current.id], feedback: reviewFeedback,
         submittedAnswer: currentSubmittedAnswer, savedTakeaway: savedTakeaways[current.id],
         onSavedTakeawayChange: (id: string, next: SavedTakeawayState | null) => setSavedTakeaways(p => ({ ...p, [id]: next })),
@@ -734,6 +761,7 @@ function WorkbookSession({
         onJumpToMaterial: jumpToMaterial, materialFocus: readingGroup ? null : materialFocus,
         timeValueState: currentTimeValueState, tenSecondCheck: faultPattern?.anchor.tenSecondCheck,
       } : {
+        preSubmitCue: cue?.key === cueKey ? cue.text : undefined, cueMount,
         l0Source: (l0Sources ?? paper.l0Sources)?.[current.id], openedHint: openedHints[current.id],
         onOpenedHintChange: (id: string, next: OpenedHintState) => setOpenedHints(p => ({ ...p, [id]: next })),
         scratch: currentItem.scratch ?? (!paper.attempts?.length ? priorScratch(paperId, current.id) : ''),
@@ -869,8 +897,8 @@ function WorkbookSession({
           }} />
       )}
       {!submittedAttempt && (
-        <WorkbookBottomDock questions={questions} currentId={current?.id} index={index} total={total} lock={attachments.lock}
-          queuedOffline={queuedOffline} error={error} frozen={sitting?.frozen === true} busy={busy}
+        <WorkbookBottomDock cueMount={setCueMount} questions={questions} currentId={current?.id} index={index} total={total}
+          lock={attachments.lock} queuedOffline={queuedOffline} error={error} frozen={sitting?.frozen === true} busy={busy}
           watermarkNotice={watermark.notice} flagged={Boolean(current && flaggedItems.has(current.id))}
           submissionBlocked={submissionBlocked} preSubmitOpen={preSubmit.open}
           onGo={go} onToggleFlag={toggleFlag} onBeginSubmit={beginSubmit} />

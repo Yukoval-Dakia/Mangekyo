@@ -190,10 +190,11 @@ export function WorkbookSubmitConfirm({
 
 export function WorkbookBottomDock({
   questions, currentId, index, total, lock, queuedOffline, error, frozen, busy,
-  watermarkNotice, flagged, submissionBlocked, preSubmitOpen, onGo, onToggleFlag, onBeginSubmit,
+  watermarkNotice, flagged, submissionBlocked, preSubmitOpen, cueMount, onGo, onToggleFlag, onBeginSubmit,
 }: {
   questions: readonly FocusedQuestion[]; currentId?: string | undefined; index: number; total: number;
   lock: PaperUploadLock; queuedOffline: boolean; error: string; frozen: boolean; busy: boolean;
+  cueMount?: (element: HTMLDivElement | null) => void;
   watermarkNotice: ReactNode; flagged: boolean; submissionBlocked: boolean; preSubmitOpen: boolean;
   onGo: (next: number, focus?: boolean) => void; onToggleFlag: (itemId: string) => void; onBeginSubmit: () => void;
 }) {
@@ -214,6 +215,7 @@ export function WorkbookBottomDock({
       {error && <p className="wbv2-error" role="alert">{error}</p>}
       {frozen && !busy && !queuedOffline && <p className="wbv2-confirm-text" role="status">交卷回执待确认，重试会发送同一次作答。</p>}
       {watermarkNotice}
+      <div ref={cueMount} className="wbv2-cue-mount" />
       <FloatingToolbar ariaLabel="做题操作" className="wbv2-floating-submit">
         {total > 1 && (
           <Button variant="text" size="sm" disabled={index <= 0} onClick={() => onGo(index - 1, true)} aria-label="上一题">‹ 上一题</Button>

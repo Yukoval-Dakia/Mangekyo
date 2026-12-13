@@ -593,6 +593,9 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
     );
     postOne('/api/papers/:ulid/help-exposure', (id, input) => takeaways.recordHintExposure(id, input));
     get('/api/papers/:ulid/attempts/:ulid/takeaways/:item', ([p, a, item]) => takeaways.read(p!, a!, item!));
+    get('/api/papers/:ulid/items/:item/inhibition', ([id, item], url) =>
+      workbook.preSubmitCue(id!, Number(url.searchParams.get('paperRev')), item!),
+    );
     get('/api/papers/:ulid(?:/(print|pre-submit-pitfalls))?', ([id, op]) =>
       op === 'print' ? workbook.sheet(id!) : op ? workbook.preSubmitPitfalls(id!) : workbook.get(id!),
     );

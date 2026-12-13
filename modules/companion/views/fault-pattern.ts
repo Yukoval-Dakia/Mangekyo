@@ -1,5 +1,7 @@
 import type { ModelCompetitionOutputV1 } from '@mangekyo/kernel';
-import { projectModelCompetitionView, type ModelCompetitionView } from '@mangekyo/module-learner/views/model-competition-engine';
+import {
+  inhibitionCheck, projectModelCompetitionView, type ModelCompetitionView,
+} from '@mangekyo/module-learner/views/model-competition-engine';
 
 export const INHIBITION_ANCHOR_MAX_CHARS = 90;
 
@@ -59,6 +61,11 @@ export function formatInhibitionAnchor(parts: Omit<TernaryInhibitionAnchor, 'for
   return { lureCue, holdOldIntuition, tenSecondCheck, formatted: `[${lureCue}] → [${holdOldIntuition}] → [${tenSecondCheck}]` };
 }
 
+// Only an explicit check in the learner's supported rule is usable before submission.
+export function faultPatternCheck(rule: string) {
+  return rule.split(/[。；;：:，,\n]/u).map(inhibitionCheck).find(Boolean);
+}
+
 export function projectFaultPatterns(input: {
   readonly conceptId?: string;
   readonly conceptTitles?: Readonly<Record<string, string>>;
@@ -82,7 +89,7 @@ export function projectFaultPatterns(input: {
     const anchor = formatInhibitionAnchor({
       lureCue: input.conceptTitles?.[conceptId] ?? '遇到熟悉的题面',
       holdOldIntuition: rule,
-      tenSecondCheck: '先核对条件，再检验自己的判断',
+      tenSecondCheck: faultPatternCheck(rule) ?? '先核对条件，再检验自己的判断',
     });
     return {
       id, conceptId, conceptTitle, patternKey, anchor, competition,

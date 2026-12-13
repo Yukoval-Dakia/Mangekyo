@@ -24,7 +24,8 @@ import { mistakeCrystal, mistakeCrystalType, type MistakeCrystal } from '@mangek
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import { blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
 import {
-  projectModelCompetitionView, type ModelCompetitionAttemptRef, type ModelCompetitionGatherData, type ModelCompetitionGatherKey,
+  projectModelCompetitionView, type ModelCompetitionAttemptRef,
+  type ModelCompetitionGatherData, type ModelCompetitionGatherKey,
 } from '@mangekyo/module-learner/views/model-competition-engine';
 import {
   isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType, type ModelCompetitionValue,
@@ -34,6 +35,7 @@ import modelCompetitionSlot from '@mangekyo/module-learner/slots/model-competiti
 import type { PreSubmitPitfallRuleCandidate, WorkbookPreSubmitAuthority } from '../knowledge/workbook-pre-submit.ts';
 import { loadedDeriver, stableId, studioHost, studioLearner, studioModule } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { competitionPassReader, competitionQuestionKey, workbookCompetitionLoad } from '../knowledge/competition-evidence.ts';
 import { openFactWith } from '../knowledge/claim-evidence.ts';
 import { openKnowledgeEdge } from '../knowledge/source-read.ts';
 import {
@@ -388,21 +390,52 @@ async function gatherCompetitionPlan(tx: ReadTransaction) {
     ...ref, conceptId: parsed.conceptId, signature: parsed.patternKey, label: parsed.rule,
   })));
   const byAttempt = Map.groupBy(sources, ref => ref.id);
+  const challenges = new Map<string, string>();
+  const pass = competitionPassReader(tx);
+  for (const { id, rev, parsed } of attempts) {
+    for (const ref of byAttempt.get(id) ?? []) {
+      if (ref.rev !== rev || !parsed.feedback.some(f => f.questionId === ref.itemId && f.result === 'incorrect')) continue;
+      const item = parsed.paper.questions.find(q => q.id === ref.itemId);
+      const key = item && competitionQuestionKey(item);
+      if (key) {
+        const target = ref.conceptId + key;
+        if ((challenges.get(target) ?? parsed.submittedAt) >= parsed.submittedAt) challenges.set(target, parsed.submittedAt);
+      }
+    }
+  }
   const byConcept = new Map<string, ModelCompetitionAttemptRef[]>();
   for (const { id, rev, parsed } of attempts) {
-    const signatures = Map.groupBy(byAttempt.get(id) ?? [], (ref): string => ref.conceptId);
-    const linked = parsed.paper.questions.flatMap(q => conceptsByQuestion.get(q.sourceQuestionRef?.id ?? '') ?? []);
-    const conceptIds = new Set([...signatures.keys(), ...linked]);
+    const signatures = Map.groupBy((byAttempt.get(id) ?? []).filter(ref => ref.rev === rev), (ref): string => ref.conceptId);
+    const linked = new Map(parsed.paper.questions.map(q => [
+      q.id, new Set([...(q.conceptIds ?? []), ...(conceptsByQuestion.get(q.sourceQuestionRef?.id ?? '') ?? [])]),
+    ]));
+    const conceptIds = new Set([...signatures.keys(), ...[...linked.values()].flatMap(ids => [...ids])]);
     if (!conceptIds.size) continue;
     const independentByItem: Record<string, boolean> = {};
     for (const { questionId } of parsed.feedback) independentByItem[questionId] = !exposedKeys.has(`${parsed.paperId}:${questionId}`);
-    const loadTier = parsed.pacing || parsed.paper.questions.length >= 4 ? 'high_load' : 'low_load';
     for (const cid of conceptIds) {
       const items = signatures.get(cid);
       const signatureByItem = items && Object.fromEntries(
         items.map(({ itemId, signature, label }) => [itemId, { signature, label }]),
       );
-      pushToMap(byConcept, cid, { id, rev: rev as Revision, independentByItem, loadTier, ...(signatureByItem ? { signatureByItem } : {}) });
+      const questions = parsed.paper.questions.filter(q => linked.get(q.id)?.has(cid) || signatureByItem?.[q.id]);
+      const zoneByItem: Record<string, 'bifurcation'> = {};
+      for (const item of questions) {
+        const key = competitionQuestionKey(item);
+        const challengedAt = key && challenges.get(cid + key);
+        if (!challengedAt || challengedAt >= parsed.submittedAt) continue;
+        if (await pass({ learner: tx.learner, id, rev: rev as Revision }, parsed, item.id)) {
+          independentByItem[item.id] = true;
+          zoneByItem[item.id] = 'bifurcation';
+        }
+      }
+      const loadTierByItem = Object.fromEntries(questions.map(q => [
+        q.id, workbookCompetitionLoad(parsed.paper, q.id, linked.get(q.id)?.size ?? 0, Boolean(parsed.pacing)),
+      ]));
+      pushToMap(byConcept, cid, {
+        id, rev: rev as Revision, independentByItem, loadTierByItem, zoneByItem, itemIds: questions.map(item => item.id),
+        ...(signatureByItem ? { signatureByItem } : {}),
+      });
     }
   }
   return byConcept;
