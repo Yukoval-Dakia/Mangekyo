@@ -113,7 +113,7 @@ async function resolvePage({ turns, pageId, anchor }: Context) {
   return api<Page>('/textbooks/' + encodeURIComponent(page.id), { cache: 'no-store' });
 }
 
-const checkPrompt = '请给我一道换壳的独立迁移题，只给题目，不附答案、解法或提示。等我独立作答后再核对，讲解本身不计掌握度。';
+const checkPrompt = '结束我来教同伴，请给我一道换壳的独立迁移题，只给题目，不附答案、解法或提示。等我独立作答后再核对，讲解本身不计掌握度。';
 
 export function FeynmanClosureActions({ turns, pageId, anchor, onCheck }: Context & { onCheck: (prompt: string) => void }) {
   const [busy, setBusy] = useState(false);

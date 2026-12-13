@@ -259,6 +259,18 @@ it('runs structured 4-round Feynman rebuttal across turns and in Classroom witho
   expect(feynmanTurnMeta(turn2History, `${teachCompanionExitMarker} 我懂了`)).toMatchObject({
     active: false, round: 1, defensePassed: false,
   });
+  const fallbackCheck = '结束我来教同伴，请给我一道换壳的独立迁移题，只给题目，不附答案、解法或提示。等我独立作答后再核对，讲解本身不计掌握度。';
+  expect(feynmanTurnMeta(turn3History, fallbackCheck)).toMatchObject({
+    active: false, round: 1, defensePassed: false,
+  });
+  const afterFallbackCheck = [
+    ...turn3History,
+    { role: 'user', content: fallbackCheck },
+    { role: 'assistant', content: '已知斜面上静止的木块...' },
+  ];
+  expect(feynmanTurnMeta(afterFallbackCheck, '在惯性系中静摩擦力与重力分力平衡')).toMatchObject({
+    active: false, round: 1, defensePassed: false,
+  });
   expect(inferFeynmanPhase(turn2History, '【微支架·只给这一步】先提示一下这题')).toEqual({
     active: false, round: 1, phase: 'paraphrase',
   });
