@@ -2,13 +2,13 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { citationSigner } from '../core/settings.ts';
 import {
   canonicalJsonString, commandId, createBusScope, createCommandReadContext, deleteSessionEffects, FactNotFoundError,
-  isFactUnavailable, isKernelErrorKind, listEffectRows, listLiveFactRows, readAvailable,
-  readRecordedCommand, snapshotFactReaders,
+  isFactUnavailable, isKernelErrorKind, listEffectRows, listLiveFactRows, listRevisionProvenance, readAvailable,
+  readFactsWithRevs, readRecordedCommand, snapshotFactReaders,
   type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isSpoilerBlockId, publicBusQuestionBlocks, stripSpoilerFields } from '@mangekyo/module-activity/views/bus-preview';
 import {
-  conceptForecastSignals, latestReadingEvidence, readConceptAttemptEvidence,
+  conceptForecastSignals, latestReadingEvidence, readConceptAttemptEvidence, type ConceptEvidenceRow,
 } from '@mangekyo/module-activity/views/concept-evidence';
 import annotationFact from '@mangekyo/module-activity/facts/passage-annotation';
 import { classroomFact, classroomType } from '@mangekyo/module-activity/views/classroom-values';
@@ -50,6 +50,7 @@ import type { RoutePack } from '../core/context.ts';
 import { endpointDigest, RequestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
 import { stableId, storageRead, studioHost, studioLearner, studioModule, teachingRead, ulidExact } from '../core/identity.ts';
+import { resolveSource } from './source-read.ts';
 import { readAuthorizedRetention } from './learner-radar.ts';
 import { isMaterialIntakePair, materialIntakeLink } from '../core/reading.ts';
 
@@ -82,6 +83,8 @@ type ReadingAidPassage = {
 type ReadingAids = {
   readonly comparison: (ReadingDifference & { readonly passages: readonly [ReadingAidPassage, ReadingAidPassage] }) | null;
   readonly prerequisites: readonly ReadingPrerequisite<ReadingAidPassage>[];
+  readonly ambientBacklinks: readonly Omit<AmbientBacklink, 'passage'>[];
+  readonly ambientPassage?: ReadingAidPassage;
   readonly masteredBridge?: MasteredTransferBridge | null;
   readonly preflight?: ReturnType<typeof projectReadingMicroPatches>;
 };
@@ -436,7 +439,7 @@ async function resolveBusItem(db: Db, id: FactId, ref?: { handle: string; payloa
   })) ?? { hidden: true, reason: 'revoked' };
 }
 
-const noReadingAids: ReadingAids = { comparison: null, prerequisites: [] };
+const noReadingAids: ReadingAids = { comparison: null, prerequisites: [], ambientBacklinks: [] };
 const alignmentKinds = ['explains', 'maps_to_chapter'] as const;
 const unavailableAid = (e: unknown) => isFactUnavailable(e) || e instanceof KnowledgeEdgeBasisError || e instanceof AssetBasisError;
 const quietAid = (e: unknown) => {
@@ -478,6 +481,143 @@ async function readAidPassage(
   return { ref, rev: targetRev, latestRev: current.ref.rev, title: projectFact(fact).title, quote: span.quote, href };
 }
 
+type AmbientBacklink = {
+  ref: string; ageDays: number; relationLabel: string; excerpt: string;
+  passage: ReadingAidPassage;
+};
+const ambientLimit = 2;
+const ageInDays = (date: string) => Math.floor((Date.now() - Date.parse(date)) / 86_400_000);
+const witnessKey = (fact: FactSnapshot) => [fact.ref.id, fact.ref.rev, fact.accessEpoch];
+type AmbientEdge = { fact: FactSnapshot; edge: KnowledgeEdge };
+const strongAlignment = ({ edge }: AmbientEdge) => edge.confidence === undefined || edge.confidence >= 0.8;
+const alignmentConcept = ({ edge }: AmbientEdge) => edge.from.kind === 'concept' ? edge.from : edge.to;
+
+function readingAllowed(purpose: readonly string[], data: unknown) {
+  const value = objVal(data);
+  return !purpose.some(restrictedReadingPreset) && !restrictedReadingPreset(value.purposePreset) &&
+    !restrictedReadingPreset(value.d06Tier) && value.turnOnly !== true && value.archived !== true;
+}
+
+async function ambientRef(
+  tx: ReadTransaction, origin: FactSnapshot, blockId: string, evidence: FactSnapshot,
+  path: readonly AmbientEdge[], sources: readonly FactId[], basis: Json,
+) {
+  const ids = new Set([origin.ref.id, evidence.ref.id, ...sources]);
+  for (const { fact, edge } of path) {
+    ids.add(fact.ref.id);
+    for (const use of edge.sourceUses) ids.add(use.id);
+    if (edge.verification) ids.add(edge.verification.id);
+  }
+  // 读取器已核验修订用途。事实层还可能单独带有限制标记，不能只看两层用途的交集。
+  const rows = await readFactsWithRevs(tx, { ids: [...ids], purpose: 'teaching', order: 'id' });
+  if (rows.length !== ids.size || rows.some(row => !readingAllowed(row.purpose, row.data))) return;
+  const fixed = rows.map(row => [row.id, row.currentRev, row.accessEpoch]);
+  const payload = ['ambient', witnessKey(origin), blockId, witnessKey(evidence), fixed, basis];
+  return 'ambient1.' + citationSigner.sign(canonicalJsonString(payload));
+}
+
+function noteRelation(note: string, days: number) {
+  const match = /(?:^|[。！？\n])\s*((?:边界反例|反例|类比)\s*[：:]\s*[^。！？\n]{3,}[。！？]?)/u.exec(note);
+  if (!match) return;
+  const excerpt = str(match[1], 180);
+  const age = days < 30 ? days + ' 天' : Math.floor(days / 30) + ' 个月';
+  return { excerpt, relationLabel: excerpt.startsWith('类比') ? '你 ' + age + '前的类比' : '构成边界反例' };
+}
+
+async function ambientNotes(
+  tx: ReadTransaction, read: ReturnType<typeof createExternalSourceReader>, origin: FactSnapshot, blockId: string,
+  aligned: readonly AmbientEdge[], anchors: ReadonlyMap<FactId, AmbientEdge>,
+) {
+  const targets = new Map<string, AmbientEdge[]>();
+  for (const item of aligned.filter(strongAlignment)) {
+    const concept = alignmentConcept(item);
+    const anchor = anchors.get(concept.sourceUse.id);
+    if (!anchor || epKey(alignmentConcept(anchor)) !== epKey(concept)) continue;
+    const target = otherEp(item.edge, concept.sourceUse.id);
+    targets.set(epKey(target), [anchor, item]);
+  }
+  const backlinks: AmbientBacklink[] = [];
+  if (!targets.size) return backlinks;
+  const actor = previewActor(fact => {
+    if (!readingAllowed(fact.purpose, fact.value)) return;
+    const note = tryOr(() => annotationFact.schema.parse(fact.value));
+    if (!note || note.annotationId !== fact.ref.id || note.deleted || note.kind !== 'note' || !note.note) return;
+    const ageDays = ageInDays(note.updatedAt);
+    if (!(ageDays >= 21 && ageInDays(note.createdAt) >= 21)) return;
+    const relation = noteRelation(note.note, ageDays);
+    if (!relation) return;
+    const payload = decodePassageRef(note.ref);
+    if (!payload?.b || !payload.ch || payload.id !== note.sourceId || payload.rev !== note.rev) return;
+    const path = targets.get(JSON.stringify([payload.id, payload.rev, payload.b]));
+    if (!path || payload.b !== note.anchor.blockId) return;
+    return { fact, note, payload, path, ageDays, ...relation };
+  });
+  const { items } = await createBusScope(tx, actor).query({ types: [annotationFact.type], limit: 32 });
+  const authors = await listRevisionProvenance(tx, items.map(item => item.fact.ref));
+  for (const { fact, note, payload, path, ageDays, excerpt, relationLabel } of items) {
+    if (!authors.some(row => row.id === fact.ref.id && row.author === 'learner')) continue;
+    const evidence = await read.fact(fact.ref.id, { mode: 'following' }).catch(quietAid);
+    if (!evidence || evidence.ref.rev !== fact.ref.rev || evidence.accessEpoch !== fact.accessEpoch) continue;
+    const sources = await Promise.all(note.basis.map(w => read.fact(w.id, { mode: 'following' }).catch(quietAid)));
+    if (!note.basis.every((w, i) => sources[i]?.ref.rev === w.rev && sources[i]?.accessEpoch === w.epoch)) continue;
+    const source = sources.find(item => item?.ref.id === payload.id);
+    if (!source || source.ref.rev !== payload.rev) continue;
+    const span = projectionFromPayload(extractPassageBlocks(source), payload);
+    if (!span || span.degraded || !span.quote.trim()) continue;
+    const passage = await readAidPassage(tx, read, payload.id, payload.rev, payload.b!).catch(quietAid);
+    if (!passage) continue;
+    const ref = await ambientRef(tx, origin, blockId, evidence, path, note.basis.map(w => w.id), note.ref);
+    if (!ref) continue;
+    backlinks.push({ ref, ageDays, excerpt, relationLabel, passage: { ...passage, quote: span.quote } });
+    if (backlinks.length === ambientLimit) break;
+  }
+  return backlinks;
+}
+
+async function appendPrerequisiteSteps(
+  tx: ReadTransaction, maySend: (fact: FactSnapshot) => boolean,
+  read: ReturnType<typeof createExternalSourceReader>, origin: FactSnapshot, blockId: string,
+  backlinks: AmbientBacklink[], attempts: readonly ConceptEvidenceRow[], local: ReadonlyMap<FactId, AmbientEdge[]>,
+) {
+  if (!local.size) return;
+  const seen = new Set<string>();
+  for (const hit of attempts) {
+    if (backlinks.length >= ambientLimit) break;
+    const path = local.get(hit.conceptId);
+    if (!path || !hit.itemId || hit.submission.type !== workbookAttemptType) continue;
+    if (hit.exposure !== 'independent' || hit.helpLevel !== 'independent' || hit.outcome !== 'correct') continue;
+    const ageDays = ageInDays(hit.occurredAt);
+    if (!(ageDays >= 21)) continue;
+    const key = JSON.stringify([hit.submission.id, hit.itemId]);
+    if (seen.has(key)) continue;
+    const attempt = await read.fact(hit.submission.id, { mode: 'following' }).catch(quietAid);
+    if (!attempt || attempt.ref.rev !== hit.submission.rev || attempt.type !== workbookAttemptType) continue;
+    const anchor = { kind: 'answer-slot', itemId: hit.itemId, slotId: 'answer' } as const;
+    const witnesses: FactId[] = [];
+    const projection = await resolveSource(tx, sourceReference(attempt, anchor), {
+      recipient: 'workspace', maySend, track: fact => witnesses.push(fact.ref.id),
+    });
+    const answer = projection?.content;
+    if (typeof answer !== 'string' || answer.trim().length < 8) continue;
+    const basis = await Promise.all([...hit.basisRefs, { id: hit.questionId, rev: hit.questionRev }].map(async w => {
+      const current = await read.fact(w.id, { mode: 'following' }).catch(quietAid);
+      return current?.ref.rev === w.rev ? witnessKey(current) : null;
+    }));
+    if (basis.includes(null)) continue;
+    const sources = [...witnesses, ...hit.basisRefs.map(w => w.id), hit.questionId];
+    const ref = await ambientRef(tx, origin, blockId, attempt, path, sources, [hit.itemId, ...basis]);
+    if (!ref) continue;
+    seen.add(key);
+    backlinks.push({
+      ref, ageDays, relationLabel: '先修根源', excerpt: str(answer.trim().split(/(?<=[。！？])|\n/u)[0], 180),
+      passage: {
+        ref, rev: attempt.ref.rev, latestRev: attempt.ref.rev, title: '当时的作答', quote: str(answer, 500),
+        href: recordSourceHref(attempt, anchor),
+      },
+    });
+  }
+}
+
 function bridgeDiscipline(fact: FactSnapshot) {
   const value = objVal(fact.value);
   const direct = trimmed(value.discipline) || trimmed(value.subject);
@@ -494,7 +634,7 @@ export async function readReadingAids(
   sourceId: string,
   rev: number,
   blockId: string,
-  selection?: { mode: 'comparison' | 'prerequisite'; refs: readonly string[] },
+  selection?: { mode: 'comparison' | 'prerequisite' | 'ambient'; refs: readonly string[] },
 ): Promise<ReadingAids> {
   const pinnedOther = selection?.mode === 'comparison' ? decodePassageRef(selection.refs[1] ?? '') : undefined;
   if (
@@ -505,11 +645,7 @@ export async function readReadingAids(
     return noReadingAids;
   try {
     return await studioHost(db).snapshot(async tx => {
-      const allowed = (fact: FactSnapshot) => {
-        const value = objVal(fact.value);
-        return !fact.purpose.some(restrictedReadingPreset) && !restrictedReadingPreset(value.purposePreset) &&
-          value.turnOnly !== true && value.archived !== true;
-      };
+      const allowed = (fact: FactSnapshot) => readingAllowed(fact.purpose, fact.value);
       const read = createExternalSourceReader(tx, { purpose: 'teaching', base: snapshotFactReaders(tx)('teaching', allowed) });
       const allEdges = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose: 'teaching', order: 'id' });
       const edges = async (
@@ -611,6 +747,7 @@ export async function readReadingAids(
       const id = sourceId as FactId;
       const origin = await read.fact(id, { mode: 'following' });
       const concepts = new Map<FactId, string>();
+      const ambientAnchors = new Map<FactId, AmbientEdge>();
       const pageTargets = new Set<FactId>();
       const blocks: ReadingBlock[] = [];
       let current: ReadingAidPassage | undefined;
@@ -650,10 +787,13 @@ export async function readReadingAids(
           wholePage ? undefined : blockId,
         );
         if (!anchors.length) return noReadingAids;
-        for (const { edge } of anchors) {
+        for (const anchor of anchors) {
+          const { edge } = anchor;
           const target = otherEp(edge, id).sourceUse.id;
           pageTargets.add(target);
-          if (otherEp(edge, target).blockId === blockId) concepts.set(target, edge.scope);
+          if (otherEp(edge, target).blockId !== blockId) continue;
+          concepts.set(target, edge.scope);
+          if (strongAlignment(anchor)) ambientAnchors.set(target, anchor);
         }
         if (concepts.size) {
           const pin = selection?.mode === 'comparison' ? selection.refs[0] : undefined;
@@ -672,8 +812,20 @@ export async function readReadingAids(
             (kind !== 'explains' && isAlignedBlock(to, from) && ids.includes(from.sourceUse.id)),
         );
 
+      const aligned = current ? await alignments([...concepts.keys()]) : [];
+      const echoes = await ambientNotes(tx, read, origin, blockId, aligned, ambientAnchors);
+      const ambientBacklinks = () => echoes.map(({ passage: _, ...summary }) => summary);
+      const ambientDetail = () => {
+        const match = echoes.find(item => item.ref === selection?.refs[0]);
+        if (!match) return noReadingAids;
+        const { passage, ...summary } = match;
+        return { ...noReadingAids, ambientBacklinks: [summary], ambientPassage: passage };
+      };
+      if (selection?.mode === 'ambient' && (echoes.length === ambientLimit || echoes.some(e => e.ref === selection.refs[0]))) {
+        return ambientDetail();
+      }
       const candidate = selectReadingSource(
-        (selection?.mode === 'prerequisite' || !current ? [] : await alignments([...concepts.keys()])).flatMap(({ edge }) => {
+        (selection && selection.mode !== 'comparison' ? [] : aligned).flatMap(({ edge }) => {
           const concept = edge.from.kind === 'concept' ? edge.from : edge.to;
           const target = otherEp(edge, concept.sourceUse.id);
           const alignedHeading = concepts.get(concept.sourceUse.id);
@@ -701,12 +853,13 @@ export async function readReadingAids(
           { conceptId: candidate.conceptId, quote: other.quote },
         );
       const comparison = current && other && diff ? { ...diff, passages: [current, other] as const } : null;
-      if (selection?.mode === 'comparison') return { comparison, prerequisites: [] };
+      if (selection?.mode === 'comparison') return { comparison, prerequisites: [], ambientBacklinks: ambientBacklinks() };
 
       // 边轨仍按当前块选择。正文只在整页候选上做一次限额，滚动不改变锚点。
       const localRelations = new Map<FactId, number>();
       const relations = new Map<FactId, number>();
-      for (const { edge } of await edges(
+      const stepPaths = new Map<FactId, AmbientEdge[]>();
+      for (const item of await edges(
         ['prereq_of', 'prerequisite'],
         'to',
         [...pageTargets],
@@ -714,7 +867,12 @@ export async function readReadingAids(
           Boolean(verification) && from.kind === 'concept' && to.kind === 'concept' &&
           !from.blockId && !to.blockId && pageTargets.has(to.sourceUse.id),
       )) {
+        const { edge } = item;
         const source = edge.from.sourceUse.id;
+        const anchor = ambientAnchors.get(edge.to.sourceUse.id);
+        if (current && anchor && strongAlignment(item) && epKey(alignmentConcept(anchor)) === epKey(edge.to)) {
+          stepPaths.set(source, [anchor, item]);
+        }
         const weight = edge.weight ?? edge.confidence ?? 0;
         relations.set(source, Math.max(relations.get(source) ?? 0, weight));
         if (concepts.has(edge.to.sourceUse.id)) localRelations.set(source, Math.max(localRelations.get(source) ?? 0, weight));
@@ -723,13 +881,18 @@ export async function readReadingAids(
       const bridgeTargets = introId ? [introId] : [...concepts.keys()];
       const masteredBridge = selection || !bridgeTargets.length ? null : await readBridge(bridgeTargets);
       const links = await targetLinksFor(ids);
-      if (!links.length) return { comparison, prerequisites: [], masteredBridge };
+      if (!links.length) {
+        if (selection?.mode === 'ambient') return ambientDetail();
+        return { comparison, prerequisites: [], masteredBridge, ambientBacklinks: ambientBacklinks() };
+      }
 
       const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, read, links, unavailableAid);
       const asOf = new Date().toISOString();
+      await appendPrerequisiteSteps(tx, allowed, read, origin, blockId, echoes, attempts, stepPaths);
+      if (selection?.mode === 'ambient') return ambientDetail();
       const mastery = projectBatchConceptMastery({ asOf, conceptIds: ids, attempts, incompleteConceptIds });
       const eligible = ids.filter(cid => mastery.get(cid)?.status === 'fragile' || mastery.get(cid)?.status === 'fading');
-      if (!eligible.length) return { comparison, prerequisites: [], masteredBridge };
+      if (!eligible.length) return { comparison, prerequisites: [], masteredBridge, ambientBacklinks: ambientBacklinks() };
 
       const explanations = Map.groupBy(await alignments(eligible, ['explains']), ({ edge }) => edge.to.sourceUse.id);
       const latest = latestReadingEvidence(attempts, new Set(eligible), asOf);
@@ -795,6 +958,7 @@ export async function readReadingAids(
         ...(blocks.length ? { preflight: projectReadingMicroPatches(blocks, patches) } : {}),
         comparison,
         masteredBridge,
+        ambientBacklinks: ambientBacklinks(),
         prerequisites: selection?.mode === 'prerequisite'
           ? prerequisites.filter(i => i.explanation.ref === selection.refs[0])
           : prerequisites,
@@ -1061,13 +1225,15 @@ export const createBusSurfaceRoutePack =
     );
     kit.get('/api/bus/reading-aids', async (_p, { searchParams: sp }) => {
       const mode = sp.get('mode');
-      const selection = mode === 'comparison' || mode === 'prerequisite' ? ({ mode, refs: sp.getAll('ref') } as const) : undefined;
+      if (mode !== null && mode !== 'comparison' && mode !== 'prerequisite' && mode !== 'ambient') return noReadingAids;
+      const selection = mode ? { mode, refs: sp.getAll('ref') } as const : undefined;
       const aids = await readReadingAids(db, sp.get('sourceId') ?? '', Number(sp.get('rev')), sp.get('blockId') ?? '', selection);
       return selection
         ? aids
         : {
             ...(aids.preflight ?? projectReadingMicroPatches([], [])),
             masteredBridge: aids.masteredBridge ?? null,
+            ambientBacklinks: aids.ambientBacklinks,
             comparison: aids.comparison?.passages.map(({ ref }) => ref) ?? null,
             prerequisites: aids.prerequisites.map(({ prereqId, label, explanation }) => ({ prereqId, label, ref: explanation.ref })),
           };

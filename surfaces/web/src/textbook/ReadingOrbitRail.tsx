@@ -78,7 +78,7 @@ export function useReadingAidLinks(address: ReadingAidAddress | undefined) {
   if (!pageKey || state?.pageKey !== pageKey) return;
   if (state.blockId === blockId) return state.links;
   // 同页移动焦点时仅保留整页锚点，避免原位展开被滚动打断。
-  return { ...state.links, comparison: null, prerequisites: [], masteredBridge: null };
+  return { ...state.links, comparison: null, prerequisites: [], masteredBridge: null, ambientBacklinks: [] };
 }
 
 export const readingAidTriggerId = ({ sourceId, rev, blockId }: ReadingAidAddress, aid: string) =>

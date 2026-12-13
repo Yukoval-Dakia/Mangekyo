@@ -591,7 +591,11 @@ export type ReadingAidAddress = { sourceId: string; rev: number; blockId: string
 export type ReadingMicroPatch = {
   blockId: string; prereqId: string; label: string; definition: string; boundary?: string; href?: string;
 };
+export type AmbientBacklink = {
+  ref: string; ageDays: number; relationLabel: string; excerpt: string;
+};
 export type ReadingAidLinks = {
+  ambientBacklinks?: readonly AmbientBacklink[];
   hasPreReadingQuiz?: false;
   neverWritesMastery?: true;
   prereqMicroPatches?: readonly ReadingMicroPatch[];
@@ -599,9 +603,11 @@ export type ReadingAidLinks = {
   comparison: readonly [string, string] | null;
   prerequisites: readonly { prereqId: string; label: string; ref: string }[];
 };
-export type ReadingAidSelection = { mode: 'comparison' | 'prerequisite'; refs: readonly string[] };
+export type ReadingAidSelection = { mode: 'comparison' | 'prerequisite' | 'ambient'; refs: readonly string[] };
 type ReadingAidPassage = { ref: string; title: string; href: string; rev: number; latestRev: number; quote: string };
 export type ReadingAidDetails = {
+  ambientBacklinks?: readonly AmbientBacklink[];
+  ambientPassage?: ReadingAidPassage;
   comparison: {
     kind: 'material_conflict' | 'scope_difference'; passages: readonly [ReadingAidPassage, ReadingAidPassage];
     conditions: readonly [string, string]; action: string;

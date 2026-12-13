@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, readReadingAids, sanitizeLearnerText, type ReadingAidAddress, type ReadingAidDetails, type ReadingAidSelection } from "../api";
+import { subscribeDeletionWatermark } from "../deletion-watermark";
 import { Icon } from "../icons";
 import { DialogHost } from "../ui";
 import { showUndoToast } from "../ui/UndoToast";
@@ -104,6 +105,7 @@ function restoreReadingReturn(anchor: ReadingReturn, navigate: (href: string) =>
 
 function ReadingAidBody({ aid, navigate }: { aid: ReadingAidRequest; navigate(href: string): void }) {
   const [result, setResult] = useState<ReadingAidDetails | null>(null);
+  const [ambientRef, setAmbientRef] = useState<string>();
   const [wide, setWide] = useState(() => matchMedia("(min-width: 840px)").matches);
 
   useEffect(() => {
@@ -120,35 +122,53 @@ function ReadingAidBody({ aid, navigate }: { aid: ReadingAidRequest; navigate(hr
       if (request || document.hidden) return;
       const ctrl = new AbortController();
       request = ctrl;
-      const timeout = window.setTimeout(() => { ctrl.abort(); setResult(empty); }, 2000);
+      const timeout = window.setTimeout(() => {
+        if (request !== ctrl) return;
+        ctrl.abort();
+        setResult(empty);
+      }, 2000);
       try {
-        const data = await readReadingAids(aid.address, ctrl.signal, aid);
+        const selection = ambientRef ? { mode: "ambient" as const, refs: [ambientRef] } : aid;
+        const data = await readReadingAids(aid.address, ctrl.signal, selection);
         if (!ctrl.signal.aborted && !document.hidden) setResult(data);
       } catch {
         if (!ctrl.signal.aborted) setResult(empty);
       } finally {
         window.clearTimeout(timeout);
-        request = undefined;
+        if (request === ctrl) request = undefined;
       }
     };
-    const onVisibility = () => { setResult(null); if (!document.hidden) void refresh(); };
+    const onVisibility = () => {
+      request?.abort();
+      request = undefined;
+      setResult(null);
+      if (!document.hidden) void refresh();
+    };
+    const unsubscribe = subscribeDeletionWatermark(onVisibility);
     void refresh();
     const timer = window.setInterval(refresh, 2000);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("focus", refresh);
     return () => {
+      unsubscribe();
       request?.abort();
+      request = undefined;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", refresh);
     };
-  }, [aid]);
+  }, [aid, ambientRef]);
 
   if (!result) return <p role="status">正在核对固定出处…</p>;
   const { comparison } = result;
   const prerequisite = result.prerequisites[0];
-  const passages = comparison?.passages ?? (prerequisite ? [prerequisite.explanation] : []);
-  if (!passages.length) return <p role="status">出处或作答依据当前不可用。</p>;
+  const selected = ambientRef ?? (aid.mode === "ambient" ? aid.refs[0] : undefined);
+  const echoes = (result.ambientBacklinks ?? []).filter(item =>
+    item.ageDays >= 21 && item.relationLabel.trim() && item.excerpt.trim() && (!selected || item.ref === selected),
+  ).slice(0, 2);
+  const preview = selected && echoes.length ? result.ambientPassage : undefined;
+  const passages = preview ? [preview] : comparison?.passages ?? (prerequisite ? [prerequisite.explanation] : []);
+  if (!passages.length && (selected || !echoes.length)) return <p role="status">出处或作答依据当前不可用。</p>;
   return (
     <>
       {comparison && <p>{comparison.kind === "material_conflict" ? "同一条件下结论冲突" : "适用范围不同"}</p>}
@@ -172,6 +192,23 @@ function ReadingAidBody({ aid, navigate }: { aid: ReadingAidRequest; navigate(hr
             ? <button type="button" className="text-button" onClick={() => navigate(prerequisite.evidence.href!)}>查看独立作答</button>
             : "独立作答依据"} · 第 {prerequisite.evidence.rev} 版
         </p>
+      )}
+      {echoes.length > 0 && (
+        <section aria-label="历史回响">
+          <h3>历史回响</h3>
+          {echoes.map(item => (
+            <article key={item.ref}>
+              <strong>{sanitizeLearnerText(item.relationLabel)}</strong>
+              <p>{sanitizeLearnerText(item.excerpt)}</p>
+              {!preview && (
+                <button type="button" className="text-button" onClick={() => {
+                  setResult(null);
+                  setAmbientRef(item.ref);
+                }}>预览当时那段</button>
+              )}
+            </article>
+          ))}
+        </section>
       )}
     </>
   );
@@ -208,10 +245,11 @@ export function ReferenceWorkslot({ open, request, onClose, onNavigate, onNaviga
     return (
       <DialogHost
         open={open} variant="side" dockable onClose={back} showScrim={false} className="reference-workslot"
-        title={aid.mode === "comparison" ? "固定版本对读" : "先修补读"} ariaLabel="出处查阅面板"
+        title={aid.mode === "ambient" ? "原句出处" : aid.mode === "comparison" ? "固定版本对读" : "先修补读"} ariaLabel="出处查阅面板"
         headerActions={<button type="button" className="m3-btn m3-btn--text" onClick={back}>回到原句</button>}
       >
-        <ReadingAidBody key={JSON.stringify([aid.address, aid.refs])} aid={aid} navigate={(href) => onNavigateOriginal(href, back)} />
+        <ReadingAidBody key={JSON.stringify([aid.address, aid.mode, aid.refs])} aid={aid}
+          navigate={(href) => onNavigateOriginal(href, back)} />
       </DialogHost>
     );
   }

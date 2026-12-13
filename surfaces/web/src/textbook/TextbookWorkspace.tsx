@@ -424,7 +424,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
         page={page} editable={editable} pinned={pinned} stage={start} onQuickCommit={ed.quickCommit}
         onAssist={handleAssist} assistingBlockId={assistingId} busy={busy} expandAll={zoomLevel === 0}
         linkedConcepts={concepts} {...(editable ? { onLinkBlockConcept: (b: Block) => setPickerAnchor(b.id) } : {})}
-        {...(aidAddress && (compare || links?.masteredBridge) ? {
+        {...(aidAddress && (compare || links?.masteredBridge || links?.ambientBacklinks?.length) ? {
           readingComparison: {
             blockId: aidAddress.blockId,
             trigger: <>
@@ -435,6 +435,12 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
                 </button>
               )}
               <MasteredBridgeStrip bridge={links?.masteredBridge} />
+              {links?.ambientBacklinks?.slice(0, 2).map(({ ref, relationLabel }) => (
+                <button key={ref} type="button" className="text-button" id={readingAidTriggerId(aidAddress, ref)}
+                  onClick={e => openReadingAid(aidAddress, { mode: 'ambient', refs: [ref] }, e.currentTarget)}>
+                  历史回响 · {relationLabel}
+                </button>
+              ))}
             </>,
           },
         } : {})}
