@@ -1,6 +1,6 @@
 # ADR-0029：测试架构门禁补齐（MAN-196）
 
-2026-12-10｜已采用（Owner 指示「测试门禁按真实约束落地，不因当前覆盖率低而软化」；承接 [ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md)、[ADR-0018](0018-host-deep-import-boundary.md)、[ADR-0020](0020-ratchet-cadence-and-line-targets.md)、[ADR-0021](0021-baseline-raise-requires-adr.md)，与并行中的 [ADR-0024](0024-memory-assembly-boundaries.md) 无重叠）。
+2026-12-10｜已采用（Owner 指示「测试门禁按真实约束落地，不因当前覆盖率低而软化」；承接 ADR-0017、[ADR-0018](0018-host-deep-import-boundary.md)、ADR-0020、[ADR-0021](0021-baseline-raise-requires-adr.md)，与并行中的 [ADR-0024](0024-memory-assembly-boundaries.md) 无重叠）。
 
 ## 背景
 

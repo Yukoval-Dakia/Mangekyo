@@ -1,12 +1,12 @@
 # ADR-0021：基线文件上调必须引用 ADR 的 CI 方向检查
 
-2026-12-10｜已采用（Owner 已批准 `MAN-178` 措施；承接 [ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md)，与 [ADR-0020](0020-ratchet-cadence-and-line-targets.md) 的棘轮节奏提案并行）。
+2026-12-10｜已采用（Owner 已批准 `MAN-178` 措施；承接 ADR-0017，与 ADR-0020 的棘轮节奏提案并行）。
 
 ## 背景
 
-[ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md) 已明令「任何 PR 不得再夹带 `recalibrate baselines` 手改」，但没有任何机械检查阻止它。2026-12-09 实测 `origin/main` 上仍出现多张 PR 各自手改 `scripts/ratchet-baselines.json` 并互相冲突；当日手工抬高合计 `+478L`。`check-structure.mjs` 的 `shrinkScalar` 只在 `actual < ceiling` 时写回，不存在抬高路径，因此这些抬高只能来自手工编辑。
+ADR-0017 已明令「任何 PR 不得再夹带 `recalibrate baselines` 手改」，但没有任何机械检查阻止它。2026-12-09 实测 `origin/main` 上仍出现多张 PR 各自手改 `scripts/ratchet-baselines.json` 并互相冲突；当日手工抬高合计 `+478L`。`check-structure.mjs` 的 `shrinkScalar` 只在 `actual < ceiling` 时写回，不存在抬高路径，因此这些抬高只能来自手工编辑。
 
-靠纪律与 PR 审查不足：一个 4 行的基线改动混在 30 个文件的 PR 里极易漏过。提案与方案 A 见 `docs/planning/2026-12-09-baseline-raise-check-proposal.md`。
+靠纪律与 PR 审查不足：一个 4 行的基线改动混在 30 个文件的 PR 里极易漏过。相关方案 A 讨论于 2026-12-09 提出并由本 ADR 采纳落地。
 
 ## 决定
 
@@ -14,7 +14,7 @@
 
 1. **取 base**：优先使用 `--base <ref>` 或 `MANGEKYO_BASELINE_BASE_REF` / `BASELINE_BASE_REF` 环境变量；CI 回退到 `GITHUB_BASE_REF` 对应的 `origin/<base>`；否则使用 `git merge-base HEAD origin/main`。本地找不到任何 base 时打印提示并以 0 跳过，不误拦开发者。
 2. **递归比较所有数值叶子**：包括 `lineBudgets` 的嵌套 `modules` / `executors`、`semanticRatchets.hostDeepInternalImports` 的三个子键，以及 `version` 等其余数值字段。
-3. **任一位上升即要求 ADR**：本次 PR 必须新增或修改 `docs/adr/*.md`（直接子文件，不含 `superseded/`），且正文出现该桶的完整路径、去掉顶层 section 后的路径，或最深层子键名之一。
+3. **任一位上升即要求 ADR**：本次 PR 必须新增或修改 `docs/adr/*.md`（直接子文件），且正文出现该桶的完整路径、去掉顶层 section 后的路径，或最深层子键名之一。
 4. **下调、删除、数值不变一律通过。新增桶允许**，但脚本会列出新增项，PR 说明必须解释其来源。
 5. **不提供跳过开关**。检查失败只有两条正路：撤回上调，或按本 ADR 补一份说明理由的 ADR。
 

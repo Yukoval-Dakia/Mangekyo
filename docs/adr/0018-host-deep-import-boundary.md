@@ -1,6 +1,6 @@
 # ADR-0018：宿主深引模块、执行器与内核内部的边界
 
-2026-12-09｜**已批准（Owner 2026-12-09 22:35「ADR 全部批准」，记录见 `MAN-174`）**｜关联 `MAN-175`、`MAN-174`；受 [ADR-0013](0013-module-five-primitives-and-host-assembly.md) 与 [ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md) 约束。
+2026-12-09｜**已批准（Owner 2026-12-09 22:35「ADR 全部批准」，记录见 `MAN-174`）**｜关联 `MAN-175`、`MAN-174`；受 [ADR-0013](0013-module-five-primitives-and-host-assembly.md) 与 ADR-0017 约束。
 
 > 本 ADR 已生效。`hostDeepInternalImports` 棘轮按合入实测值冻结债务（`747 / 139 / 250`），只禁止增长，不放宽任何既有约束；分期偿还见 §5 与 `MAN-175`。
 
@@ -50,7 +50,7 @@ Anti-Goodhart Gate v2 已经管住「模块不能往外伸手」：`modules/*` �
 
 - 该键接入现有 Shrink-Only 机制：`pnpm check:structure` 对每个子键独立比较；`pnpm ratchet:down`（`--update-ratchet`）只在实际值低于上限时下调对应子键。
 - 本次只新增键值，不修改任何既有行数或语义上限；`hostDeepInternalImports` 的基线是**债务冻结值**，不是合法性背书。
-- 本 PR 不运行 `pnpm ratchet:down`：它会同时把行数预算压到当前实际值，吞掉 [ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md) 保留的 5% 余量。后续偿还批次在真实减债完成后再运行，属正常 Shrink-Only 收紧。
+- 本 PR 不运行 `pnpm ratchet:down`：它会同时把行数预算压到当前实际值，吞掉 ADR-0017 保留的 5% 余量。后续偿还批次在真实减债完成后再运行，属正常 Shrink-Only 收紧。
 - 2026-12-11（`MAN-175`）：扫描面从仅 `.ts` 扩展到上述 `SOURCE_EXTENSIONS`；合入时宿主已无 kernel 深引，`semanticRatchets.hostDeepInternalImports.kernel` 由 `4` 收紧至 `0`（`modules` / `executors` 维持 `0`）。
 
 ### 4. 例外与审批途径

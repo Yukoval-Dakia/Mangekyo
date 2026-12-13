@@ -228,16 +228,16 @@ MAN-239 保留现有签名范围。`packages/contracts` 内的 `index`、`answer
 
 ### 6.1 唯一行数与语义棘轮口径
 
-所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（Shrink-Only 单调只降不升；普通 PR 只读校验，发版准备时由 `pnpm release:prepare` 末段运行 `pnpm ratchet:down` 统一压低基线，严禁抬高）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标（6.1.1 债务账本除外：它只登记未清零项的快照日期、目标与期限，数值仍以基线文件为唯一权威）。重设上限属于不可逆裁决，须经 Owner 批准并记入 ADR（一次性重设：[ADR-0017](adr/0017-shrink-only-baseline-reset-and-repayment.md)；`MAN-167` 的 `3,093L` 机械还款目标已由 [ADR-0023](adr/0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏，只按真实死代码/重复实现/热点复杂度清理）；任何 PR 不得夹带 `recalibrate baselines` 手改基线；基线上调必须由本次新增/修改的 `docs/adr/*.md` 正文显式提及该桶/子键（`pnpm check:baseline-direction`，见 [ADR-0021](adr/0021-baseline-raise-requires-adr.md)）。**本版已删除无依据的绝对规模「长期目标」**（见下）：
+所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（15 项语义棘轮与单文件上限保持 Shrink-Only 单调只降不升、严格硬阻断；按 [ADR-0040](adr/0040-advisory-package-line-budgets.md)，包级总行数 `lineBudgets` 在 `lineBudgetsMode: "advisory"` 下处于软观测模式，仅输出提醒、`--release` 不再自动收紧）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标（6.1.1 债务账本除外：它只登记未清零项的快照日期、目标与期限，数值仍以基线文件为唯一权威）。任何 PR 不得夹带 `recalibrate baselines` 手改基线；基线上调、新增或删除数值叶必须由本次新增/修改的 `docs/adr/*.md` 正文显式提及该桶/子键（`pnpm check:baseline-direction`，见 [ADR-0021](adr/0021-baseline-raise-requires-adr.md)）：
 
-- **默认硬顶（唯一可执行的行数上限）**：
-  - `kernel/`、单个 `modules/*`、单个 `executors/*`：**单文件**硬顶 15,000 行（`lineBudgets.singleFileMax`，由 `scripts/check-structure.mjs` 的 `checkStructure` 在收集行数后逐文件判定）；包级上限由 `lineBudgets.{kernel,modules,executors}` 逐桶 Shrink-Only 约束。行号易漂移，以符号为准。
-  - `runtime/*`：**全部子包合并总计**受 `lineBudgets.runtimeTotal` 统一封顶（消除拆子包绕过漏洞）。
-  - `packages/contracts/`：≤ 4,000 行（零外部依赖）；`packages/presentation-runtime/`：≤ 2,000 行（零外部第三方依赖，仅可依赖 `@mangekyo/contracts`）。
-  - `surfaces/shared/`：≤ 2,000 行；`surfaces/web/`（含 TS/JS 与 CSS）：受 `lineBudgets.surfacesWeb` 统一封顶（单文件 ≤ 1,650 行）。
+- **单文件硬顶（硬阻断）与包级软观测（`advisory`）**：
+  - `kernel/`、单个 `modules/*`、单个 `executors/*`：**单文件**硬顶 15,000 行（`lineBudgets.singleFileMax`，硬阻断，由 `scripts/check-structure.mjs` 的 `checkStructure` 在收集行数后逐文件判定）；包级总行数 `lineBudgets.{kernel,modules,executors}` 在 `lineBudgetsMode: "advisory"` 下仅作软观测。行号易漂移，以符号为准。
+  - `runtime/*`：**全部子包合并总计**受 `lineBudgets.runtimeTotal` 软观测参考（消除拆子包绕过漏洞；硬阻断以单文件上限 `singleFileMax`、宿主内部分层与 15 项语义棘轮为准）。
+  - `packages/contracts/`（零外部依赖）与 `packages/presentation-runtime/`（零外部第三方依赖，仅可依赖 `@mangekyo/contracts`）：包级基线 `lineBudgets.{packagesContracts,packagesPresentationRuntime}` 处于软观测模式，单文件受 `singleFileMax` 硬阻断约束。
+  - `surfaces/shared/` 与 `surfaces/web/`（含 TS/JS 与 CSS）：`surfaces/web/` **单文件**硬顶 ≤ 1,650 行（`lineBudgets.surfacesWebFileMax`，硬阻断）；包级基线 `lineBudgets.{surfacesShared,surfacesWeb}` 处于软观测模式。
   - 跨语言测试健康度：由 `pnpm check:test-budget`（`test-health-report` 模式）按层统计 TS/JS 与 Python 非空测试占比；`modules`/`surfaces/web` 设诚实下限（见 [ADR-0029](adr/0029-test-architecture-gates.md)），warning 与下限不足均为非零失败，不再用机械上限抑制有效行为测试。
-- **`lineTargets` 已删键（ADR-0020 D3 选项 B / ADR-0023）**：`scripts/ratchet-baselines.json` 的 `lineTargets`（`12,000` / `6,000` / `35,000`）无依据、**没有任何脚本读取**，不参与 `check:structure`、`ratchet:down` 或 CI；R1 已从基线文件删除该键，当前 `rg lineTargets` 无命中。文档、PR 说明与验收**不得**再把这三个数当成目标、承诺或门禁；行数的唯一执行门禁是 `lineBudgets`（Shrink-Only）+ 单文件上限。
-- **复杂度信号仅手动参照**：`pnpm lint:complexity`（Biome cognitive complexity，告警后仍退出 0）与 `node scripts/hotspot-report.mjs`（own McCabe + 30 天变更）**不接 CI、不进 `release:prepare`、不构成门禁或验收**；只用于重构排序，基线快照见 `docs/planning/2026-12-09-complexity-baseline.md`。
+- **`lineTargets` 已删键**：`scripts/ratchet-baselines.json` 不包含无依据的绝对规模「长期目标」键，不参与 `check:structure`、`ratchet:down` 或 CI；文档、PR 说明与验收**不得**再把旧目标数字当成承诺或门禁。当前唯一硬阻断行数门禁是单文件上限（`singleFileMax` / `surfacesWebFileMax`），包级 `lineBudgets` 按 [ADR-0040](adr/0040-advisory-package-line-budgets.md) 处于 `advisory` 软观测。
+- **复杂度信号仅手动参照**：`pnpm lint:complexity`（Biome cognitive complexity，告警后仍退出 0）与 `node scripts/hotspot-report.mjs`（own McCabe + 30 天变更）**不接 CI、不进 `release:prepare`、不构成门禁或验收**；只用于重构排序参考。
 - **15 项语义防作弊棘轮（`scripts/ratchet-baselines.json` 的 `semanticRatchets` 共 15 个子键，当前基线全为 `0`；数值以基线文件为唯一权威；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`runtimeHostLayerViolations` 与 `moduleRootFiles` 已清零（第 8、13 项），`dangerousHtml` 与 `htmlSinkWrites` 已清零（第 14、15 项））**：
   1. `fakeModuleExports`：指向非真实 `facts/`、`slots/`、`views/` 文件的伪模块导出。
   2. `nonKernelRawSqlCalls`：`modules/*`、`runtime/*`、`executors/*` 内的裸 `.query(...)` 调用。
