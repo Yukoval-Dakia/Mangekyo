@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import { CarePauseContext } from '../shell/care-pause';
 import { UndoToastHost } from '../ui/UndoToast';
 import { MemoryOverviewPanel } from './MemoryOverviewPanel';
 import { ThreadCardsSection } from './ThreadCardsSection';
@@ -34,6 +35,77 @@ it('MAN-243 脉络时间线使用统一阶段短名并省略未知阶段芯片',
     '审题漏条件', '审题漏条件', '概念与建模', '思路与策略', '计算与执行', '表达规范', undefined,
   ]);
   expect(section.textContent).not.toContain('unknown_slug');
+});
+
+it.each([
+  ['incorrect', '这期间你忘了它一次'],
+  ['partial', '这期间你卡住过一次'],
+] as const)('MAN-170 仅在展开演变记录后原位显示 %s 刻度', async (verdict, fall) => {
+  const [base] = SAMPLE_OVERVIEW_RAW.memoryNetwork.threads;
+  const attempts = (['correct', verdict, 'correct'] as const).map((outcome, index) => ({
+    ordinal: index + 1, verdict: outcome, occurredAt: `2026-11-${index + 10}T10:00:00Z`,
+  }));
+  const rhythm = { fellOrdinal: 2, recoveredOrdinal: 3, text: `· 隔 1 天 · ${fall} → 第 3 次自己想起来了` };
+  const overview = normalizeOverview({
+    ...SAMPLE_OVERVIEW_RAW,
+    memoryNetwork: {
+      ...SAMPLE_OVERVIEW_RAW.memoryNetwork,
+      threads: [
+        { ...base, status: 'unknown', attempts, recoveryRhythm: rhythm },
+        { ...base, conceptId: 'without-rhythm', attempts: attempts.slice(-2) },
+      ],
+    },
+  });
+  const section = createElement(ThreadCardsSection, {
+    threads: overview.memoryNetwork!.threads,
+    hypothesisActions: new Map(), onToggleHold: async () => {}, onCorrect: async () => {}, onForget: async () => {},
+  });
+  const withCarePause = (active: boolean) => createElement(CarePauseContext.Provider, {
+    value: { active, apply: () => {}, refresh: () => {} },
+  }, section);
+  const view = await mountComponent(withCarePause(false));
+  try {
+    expect(view.container.querySelector('.mn-recovery-rhythm')).toBeNull();
+    const toggles = [...view.container.querySelectorAll('button')].filter(button => button.textContent === '演变记录');
+    for (const toggle of toggles) await clickElement(toggle);
+    const strips = view.container.querySelectorAll('.mn-timeline > .mn-recovery-rhythm');
+    expect(strips).toHaveLength(1);
+    const [strip] = strips;
+    expect(strip?.previousElementSibling?.textContent).toContain('第2次');
+    expect(strip?.nextElementSibling?.textContent).toContain('第3次');
+    expect(strip?.textContent).toContain(fall);
+    expect(strip?.textContent).not.toMatch(/[%％]|排名|连续|打卡|落后/u);
+    if (verdict === 'partial') expect(strip?.textContent).not.toContain('忘了');
+    await view.rerender(withCarePause(true));
+    expect(view.container.querySelector('.mn-recovery-rhythm')).toBeNull();
+  } finally { await view.unmount(); }
+});
+
+it('MAN-170 截断窗口下时间线显式标注近期序号而非累计次数', async () => {
+  const [base] = SAMPLE_OVERVIEW_RAW.memoryNetwork.threads;
+  const attempts = (['correct', 'incorrect', 'correct'] as const).map((outcome, index) => ({
+    ordinal: index + 1, verdict: outcome, occurredAt: `2026-11-${index + 10}T10:00:00Z`,
+  }));
+  const rhythm = {
+    fellOrdinal: 2, recoveredOrdinal: 3, windowTruncated: true,
+    text: '· 隔 1 天 · 这期间你忘了它一次 → 之后自己想起来了',
+  };
+  const overview = normalizeOverview({
+    ...SAMPLE_OVERVIEW_RAW,
+    memoryNetwork: { ...SAMPLE_OVERVIEW_RAW.memoryNetwork, threads: [{ ...base, status: 'unknown', attempts, recoveryRhythm: rhythm }] },
+  });
+  const view = await mountComponent(createElement(ThreadCardsSection, {
+    threads: overview.memoryNetwork!.threads,
+    hypothesisActions: new Map(), onToggleHold: async () => {}, onCorrect: async () => {}, onForget: async () => {},
+  }));
+  try {
+    const toggle = [...view.container.querySelectorAll('button')].find(button => button.textContent === '演变记录')!;
+    await clickElement(toggle);
+    const strip = view.container.querySelector('.mn-timeline > .mn-recovery-rhythm');
+    expect(strip?.textContent).toBe(rhythm.text);
+    expect(strip?.previousElementSibling?.textContent).toContain('近期第2次');
+    expect(strip?.nextElementSibling?.textContent).toContain('近期第3次');
+  } finally { await view.unmount(); }
 });
 
 const SAMPLE_OVERVIEW_RAW = {
@@ -421,12 +493,14 @@ describe('MAN-136 门槛跃迁实证录', () => {
     });
     const view = await mountComponent(panel);
     try {
-      expect(requestedPaths[0]).toBe('/memory/overview');
+      const requested = (path: string) => new URL(path, 'http://local');
+      expect(requested(requestedPaths[0]!).pathname).toBe('/memory/overview');
+      expect(requested(requestedPaths[0]!).searchParams.get('timeZone')).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
       expect(view.container.textContent).toContain('链式求导');
       const dismissBtn = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('收起这条'))!;
       await clickElement(dismissBtn);
       await flushMicrotasks();
-      expect(requestedPaths.at(-1)).toBe(`/memory/overview?dismissedAnthologyId=${encodeURIComponent(entryId)}`);
+      expect(requested(requestedPaths.at(-1)!).searchParams.getAll('dismissedAnthologyId')).toEqual([entryId]);
       const anthologyText = view.container.querySelector('.mn-anthology')?.textContent ?? '';
       expect(anthologyText).not.toContain('链式求导');
       expect(anthologyText).toContain('分部积分');

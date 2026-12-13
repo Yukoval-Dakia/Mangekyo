@@ -49,6 +49,7 @@
     "./views/readable-study-folio": "./views/readable-study-folio.ts",
     "./views/record-flow": "./views/record-flow.ts",
     "./views/recurring-error-cluster": "./views/recurring-error-cluster.ts",
+    "./views/recovery-rhythm": "./views/recovery-rhythm.ts",
     "./views/retention": "./views/retention.ts",
     "./views/retention-replay": "./views/retention-replay.ts",
     "./views/retention-slice": "./views/retention-slice.ts",

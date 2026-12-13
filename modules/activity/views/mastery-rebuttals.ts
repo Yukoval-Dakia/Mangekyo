@@ -6,7 +6,7 @@ import { busWitnessOf, openFactOrNull, tryOr } from './validation.ts';
 type RebuttalReader = Parameters<typeof openFactOrNull>[0] & { preloadFollowing?(ids: readonly FactId[]): Promise<void> };
 
 export async function readMasteryRebuttals(
-  tx: ReadTransaction, read: RebuttalReader, scope: TextbookMasteryScope, concepts: ReadonlySet<string>,
+  tx: ReadTransaction, read: RebuttalReader, scope: Pick<TextbookMasteryScope, 'purpose' | 'asOf'>, concepts: ReadonlySet<string>,
   isUnavailable?: (error: unknown) => boolean,
 ) {
   const rebuttals: NonNullable<TextbookMasteryEvidenceBatch['rebuttals']>[number][] = [];

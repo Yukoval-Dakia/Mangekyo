@@ -180,18 +180,26 @@ async function gradedCorrections(ids: readonly FactId[], following: (id: string)
 export async function readConceptAttemptEvidence(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, links: readonly QuestionConceptLink[], isUnavailable: (error: unknown) => boolean,
   window?: { readonly purpose: string; readonly limit: number },
-): Promise<{ readonly attempts: readonly ConceptEvidenceRow[]; readonly incompleteConceptIds: ReadonlySet<string> }> {
+): Promise<{
+  readonly attempts: readonly ConceptEvidenceRow[];
+  readonly incompleteConceptIds: ReadonlySet<string>;
+  readonly windowTruncated?: boolean;
+}> {
   const unavailable = (error: unknown) => isFactUnavailableOrDenied(error) || isUnavailable(error);
   const incompleteConceptIds = new Set<string>();
   const match = matchConceptLinks(read, links, unavailable);
   const following = (id: string) => openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
   const paperTick = memoAsync((id: FactId) => factBirthTick(tx, id));
-  const recent = (types: string[]) => listFactIds(asReadTx(tx), {
-    types, order: 'created_desc', limit: window?.limit ?? 256, ...(window && { purpose: window.purpose }),
+  const limit = window?.limit ?? 256;
+  const recent = (types: string[], max = limit) => listFactIds(asReadTx(tx), {
+    types, order: 'created_desc', limit: max, ...(window && { purpose: window.purpose }),
   });
-  const [submissionIds, correctionIds] = await Promise.all([
-    recent(links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType]), recent([workbookCorrectionType]),
+  const [rawSubmissionIds, correctionIds] = await Promise.all([
+    recent(links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType], limit + 1),
+    recent([workbookCorrectionType]),
   ]);
+  const windowTruncated = rawSubmissionIds.length > limit;
+  const submissionIds = windowTruncated ? rawSubmissionIds.slice(0, limit) : rawSubmissionIds;
   const correctionsByItem = await gradedCorrections(correctionIds, following);
   const readItem = openMountedWorkbookItems(tx, read, unavailable);
   const attempts: ConceptEvidenceRow[] = [];
@@ -323,7 +331,7 @@ export async function readConceptAttemptEvidence(
     if (opened.submission.type === posttestSubmissionType) await appendPosttest(opened);
     else await appendWorkbook(opened);
   }
-  return { attempts, incompleteConceptIds };
+  return { attempts, incompleteConceptIds, windowTruncated };
 }
 
 export async function countPaperConceptQuestions(

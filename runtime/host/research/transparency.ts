@@ -34,9 +34,11 @@ import { projectMetacognitivePatterns } from '@mangekyo/module-plan/views/metaco
 import rule from '@mangekyo/module-plan/facts/rule';
 import type { PlanRule } from '@mangekyo/module-plan/views/rules';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
+import { safeTimeZone } from '@mangekyo/module-plan/views/validation';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { openMemoryNetwork, type MemoryNetworkView } from './memory-network.ts';
 import { readMemoryOverview } from './memory-overview.ts';
+import { readRecoveryGuard, readRecoveryRhythms } from '../knowledge/recovery-rhythm.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { externalSourceReadScope, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
@@ -455,8 +457,10 @@ export function openTransparency(
         : [];
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
-        const { readers, read: readStorage, graph, attempts, retention, mastery, cognition, shadowEvidence } =
-          await readMastery(tx, 'storage', check, asOf);
+        const {
+          readers, read: readStorage, graph, attempts, incompleteConceptIds, attemptsWindowTruncated,
+          retention, mastery, cognition, shadowEvidence,
+        } = await readMastery(tx, 'storage', check, asOf);
         const weaknessSummary = await gatherWeaknessOverview(tx, {
           asOf, read: readStorage, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery,
         });
@@ -472,14 +476,18 @@ export function openTransparency(
         const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
           purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact),
         });
+        const timeZone = safeTimeZone(query?.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);
+        const carePaused = (await extras?.carePaused?.(tx)) ?? false;
+        const alignment = await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
+        const calmShieldActive = overview.examDecay.calmShieldActive || alignment.campaignArc.policy.calmShield;
+        const guard = await readRecoveryGuard(tx, asOf, timeZone, calmShieldActive, carePaused);
+        const concepts = new Set(graph.nodes.map(node => node.id).filter(id => !incompleteConceptIds.has(id)));
+        const recoveryRhythms = await readRecoveryRhythms(tx, readStorage, asOf, guard, attempts, concepts, attemptsWindowTruncated);
         const memoryNetwork: MemoryNetworkView = await openMemoryNetwork(db).readNetwork({
-          tx, snap, mastery, weaknessConceptIds: weaknessSummary.priorityConcepts.map(i => i.conceptId), overview,
+          tx, snap, mastery, weaknessConceptIds: weaknessSummary.priorityConcepts.map(i => i.conceptId), overview, recoveryRhythms,
           mayReadForTeaching: async (id: string) =>
             Boolean(await readable(() => readers(teachingPurpose, () => true).fact(factId(id), { mode: 'following' }))),
         });
-        const carePaused = (await extras?.carePaused?.(tx)) ?? false;
-        const calmShieldActive = overview.examDecay.calmShieldActive ||
-          (await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, undefined, asOf)).campaignArc.policy.calmShield;
         return {
           ...overview, weaknessSummary, ...projectMetacognitivePatterns({ snap, asOfAt: asOf }), memoryNetwork,
           carePaused, calmShieldActive,

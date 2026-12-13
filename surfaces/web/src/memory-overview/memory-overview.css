@@ -80,6 +80,12 @@
   }
   .mn-attempt.is-incorrect { color: var(--error); }
   .mn-attempt.is-correct { color: var(--primary); }
+  .mn-recovery-rhythm {
+    display: flex; align-items: center; gap: 6px; padding-inline: 4px; color: var(--on-surface-variant);
+  }
+  .mn-recovery-rhythm::before {
+    content: ''; inline-size: 8px; border-block-start: 1px solid var(--outline-variant);
+  }
   .mn-misconception-wrap { display: grid; gap: 6px; }
   .mn-misconception { display: flex; align-items: baseline; gap: 8px; font-size: var(--type-body-sm); margin: 0; }
   .mn-extra-misconceptions li {

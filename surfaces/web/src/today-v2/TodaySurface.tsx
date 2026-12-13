@@ -464,6 +464,12 @@ export function TodaySurface({
     ...plan.protectedItems.map(candidate => ({ candidate, why: [], actions: [] as RuleAction[], isProtected: true })),
     ...plan.items.map(item => ({ ...item, isProtected: false })),
   ];
+  if (!offline && plan.recoveryRhythm) {
+    for (const entry of scheduledEntries) {
+      const text = Object.hasOwn(plan.recoveryRhythm, entry.candidate.id) && plan.recoveryRhythm[entry.candidate.id];
+      if (typeof text === 'string' && text.trim()) entry.recoveryRhythm = text;
+    }
+  }
   const rawOpenEntries = scheduledEntries.filter(e => e.candidate.state !== 'completed');
   const partitionedOffline = offline ? partitionOfflineEntries(rawOpenEntries, cachedOfflineKeys) : null;
   const openEntries = partitionedOffline ? [...partitionedOffline.ready, ...partitionedOffline.onlineOnly] : rawOpenEntries;

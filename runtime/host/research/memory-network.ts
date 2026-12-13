@@ -17,12 +17,14 @@ import {
 import {
   describeBasisFact, projectLearnerModelFlowSignals, recordFlowStudyMarks, type FlowGraphSnapshot,
 } from '@mangekyo/module-learner/views/record-flow';
+import { recoveryRhythmCaption } from '@mangekyo/module-learner/views/recovery-rhythm';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
 import { parseRequest, stableId, studioLearner, studioModule } from '../core/identity.ts';
 import { checkDogEarTarget, parseDogEarScope } from '../knowledge/textbook-dog-ears.ts';
 import { readProcessTraces, resolveProcessTrace } from '../knowledge/process-trace.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import type { RecoveryRhythms } from '../knowledge/recovery-rhythm.ts';
 import { readMemoryChangeCounts } from './research-reads.ts';
 import type { MemoryOverviewResponse } from './memory-overview.ts';
 
@@ -114,6 +116,7 @@ async function readMemoryNetwork({
   mastery,
   weaknessConceptIds,
   overview,
+  recoveryRhythms,
   mayReadForTeaching,
 }: {
   tx: ReadTransaction;
@@ -121,12 +124,13 @@ async function readMemoryNetwork({
   mastery: ReadonlyMap<string, { status: string; independentCount: number }>;
   weaknessConceptIds: readonly string[];
   overview: Pick<MemoryOverviewResponse, 'stickyDirectives' | 'hypotheses'>;
+  recoveryRhythms: RecoveryRhythms;
   mayReadForTeaching: (id: string) => Promise<boolean>;
 }) {
   const rawGoal = await readGoal(tx, { callerPurpose: 'storage', maySend: () => true });
   const masteryEntries = [...mastery.entries()];
   const focus = masteryEntries.filter(([, view]) => view.status !== 'unknown').map(([id]) => id);
-  const focusIds = [...new Set([...weaknessConceptIds, ...focus])].slice(0, 8);
+  const focusIds = [...new Set([...weaknessConceptIds, ...focus, ...recoveryRhythms.keys()])].slice(0, 8);
   const signals = projectLearnerModelFlowSignals(focusIds, snap, 6);
   const held = await listMemoryHolds(tx);
   const recallSignals = [];
@@ -161,7 +165,12 @@ async function readMemoryNetwork({
     ) as keyof typeof STATUS_TEXT;
     const recent = signal.recentAttempts[0];
     type Verdict = 'correct' | 'incorrect' | 'partial' | 'unknown';
-    const attempts = signal.recentAttempts.slice(0, 4).reverse().map((a, idx) => ({
+    const rhythm = recoveryRhythms.get(signal.id);
+    const attempts = rhythm ? rhythm.attempts.map(({ observation, ordinal }) => ({
+      ordinal, verdict: observation.outcome, occurredAt: observation.occurredAt,
+      ...(observation.errorStage ? { errorStage: observation.errorStage } : {}),
+      ...(observation.href ? { href: observation.href } : {}),
+    })) : signal.recentAttempts.slice(0, 4).reverse().map((a, idx) => ({
       ordinal: idx + 1,
       verdict: (a.verdict === 'correct' || a.verdict === 'incorrect' || a.verdict === 'partial' ? a.verdict : 'unknown') as Verdict,
       occurredAt: a.occurredAt,
@@ -174,8 +183,10 @@ async function readMemoryNetwork({
       ...(item.evidenceHref ? { href: item.evidenceHref } : {}),
     }));
     const history = misconceptions.flatMap(item => histories.get(item.id) ?? []);
+    const statusText = status === 'unknown' && rhythm ? '已有独立作答记录，掌握状态待确认。' : STATUS_TEXT[status];
     return {
-      conceptId: signal.id, title: signal.title, status, statusText: STATUS_TEXT[status], attempts,
+      conceptId: signal.id, title: signal.title, status, statusText, attempts,
+      ...(rhythm ? { recoveryRhythm: { ...rhythm.pair, text: recoveryRhythmCaption(rhythm.pair) } } : {}),
       ...(recent?.attemptId && recent.attemptRev
         ? { companionHref: `/companion?record=attempt&id=${recent.attemptId}&rev=${recent.attemptRev}` } : {}),
       ...(history.length ? { history } : {}),

@@ -50,6 +50,7 @@
     "./views/exam-pacing-slice": "./views/exam-pacing-slice.ts",
     "./views/exam-time-value": "./views/exam-time-value.ts",
     "./views/foreground-digest": "./views/foreground-digest.ts",
+    "./views/mastery-rebuttals": "./views/mastery-rebuttals.ts",
     "./views/graph-mastery-evidence": "./views/graph-mastery-evidence.ts",
     "./views/help-exposure": "./views/help-exposure.ts",
     "./views/help-exposure-basis": "./views/help-exposure-basis.ts",

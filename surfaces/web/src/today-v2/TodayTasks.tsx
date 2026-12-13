@@ -244,7 +244,8 @@ export function FocusTaskCard({ entry, conceptIssueError, onSignalFriction, ...r
     <FocusCard
       tone={mutedOffline ? 'low' : 'primary'}
       className={mutedOffline ? 'tv2-focus tv2-focus--offline-muted' : 'tv2-focus'}
-      chips={chips} title={candidate.title} why={plainWhySentence(entry)} extra={alert}
+      chips={chips} title={candidate.title} why={plainWhySentence(entry)}
+      extra={<>{alert}<RecoveryFootnote entry={entry} /></>}
       actions={
         <>
           <TaskActionButton candidate={candidate} featured {...rest} />
@@ -273,10 +274,15 @@ export function ReadyTaskItem({ entry, conceptIssueError, onSignalFriction: _, .
       why={mutedOffline ? '联网后可用 · 避免离线误点报错。' : plainWhySentence(entry)}
       done={completed}
       offlineUnavailable={mutedOffline}
-      extra={alert}
+      extra={<>{alert}<RecoveryFootnote entry={entry} /></>}
       action={completed ? <Chip tone="sage">已完成</Chip> : <TaskActionButton candidate={candidate} {...rest} />}
     />
   );
+}
+
+function RecoveryFootnote({ entry }: { entry: ScheduledEntry }) {
+  if (entry.candidate.kind !== 'review' || entry.candidate.state === 'completed' || !entry.recoveryRhythm) return null;
+  return <p className="tv2-focus-why">{entry.recoveryRhythm}</p>;
 }
 
 export function ReadyMemorizeItem({

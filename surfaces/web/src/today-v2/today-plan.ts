@@ -260,7 +260,7 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
         setCachedSavedAt(null);
         setPlan(normalized);
         const watermark = observedDeletionWatermark();
-        const { firstLessonReview: _liveOnly, ...cachedPlan } = normalized;
+        const { firstLessonReview: _liveOnly, recoveryRhythm: _recoveryRhythm, ...cachedPlan } = normalized;
         void writeGuardedValue<CachedTodayPlan>(TODAY_PLAN_CACHE_KEY, {
           plan: cachedPlan, savedAt: new Date().toISOString(), deletionWatermark: watermark,
         }, watermark).catch(() => {});
