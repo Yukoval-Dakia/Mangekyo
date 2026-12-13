@@ -34,11 +34,15 @@ const startTurnData = (
   s: { activeProviderId: string; protocol: string; model: string; baseUrl: string; reasoningEffort: string },
   extra: Record<string, unknown> = {},
   mode: 'start' | 'prepared' = 'start',
-) => studyTurn({
-  caseId: 'companion', sessionId, parentId: null, answer: clsView.classroomPrompt('start', state),
-  classroom: { mode, evidence: [] }, agentVersion: 1, ...extra,
-  providerId: s.activeProviderId, protocol: s.protocol, model: s.model, baseUrl: s.baseUrl, reasoningEffort: s.reasoningEffort,
-});
+  rationale?: string,
+) => {
+  const prompt = clsView.classroomPrompt('start', state);
+  return studyTurn({
+    caseId: 'companion', sessionId, parentId: null, answer: rationale ? `${prompt}\n题目与背景：${rationale}` : prompt,
+    classroom: { mode, evidence: [] }, agentVersion: 1, ...extra,
+    providerId: s.activeProviderId, protocol: s.protocol, model: s.model, baseUrl: s.baseUrl, reasoningEffort: s.reasoningEffort,
+  });
+};
 
 function patchedBlockIds(
   before: ho.HandoutDocument | undefined,
@@ -353,7 +357,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
           const state = first
             ? clsView.seedFirstLesson({ topic: start.topic, sessionId, ...(plan ? { studyMethodPlan: plan } : {}) }, lesson.blocks)
             : clsView.seedClassroom(start, sessionId, plan, customHandout);
-          const data = startTurnData(sessionId, state, settings, extra, state.handout ? 'prepared' : 'start');
+          const data = startTurnData(sessionId, state, settings, extra, state.handout ? 'prepared' : 'start', start.rationale);
           return { kind: 'create', state, turn: { id: sessionId, data } };
         },
       );

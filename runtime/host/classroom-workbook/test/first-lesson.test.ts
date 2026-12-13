@@ -172,6 +172,15 @@ it.each(['model', 'unconfigured', 'unavailable', 'failed'])('MAN-270 direct firs
       });
       expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
       expect(submitted.body.classroom?.handout?.blocks[1]?.status).toBe('answered');
+      if (mode === 'model') {
+        const secondRationale = '光滑水平导轨间距 L=0.5 m，导轨一端接电阻 R=0.4 Ω，求安培力。';
+        const second = await api('POST', root, {
+          topic: '磁场中导体棒的运动', rationale: secondRationale, minutes: 15, requestId: 'man270-second',
+        });
+        expect(second.status, JSON.stringify(second.body)).toBe(202);
+        const turnFact = await studioHost(db).snapshot(tx => teachingRead(tx).fact(second.body.sessionId as never, { mode: 'following' }));
+        expect(JSON.stringify(turnFact.value)).toContain(secondRationale);
+      }
     } finally {
       await server.close();
       await model.close();

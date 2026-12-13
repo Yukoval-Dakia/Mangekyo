@@ -191,12 +191,16 @@ export function ClassroomStart({
   const selectedTemplate = resolveRhythmPresetTemplate(methods.data?.templates, rhythmIntent);
   const route = settings && chatRoute(settings, 'companion');
   const effectiveObject = currentObject ?? extractSingleCurrentObject(selectedItems);
-  const blocked = Boolean(effectiveObject && !route?.accountRevision);
+  const active = activeClassrooms.data?.items ?? [];
+  const priorRoomsLoaded = serverHistory.data !== undefined && activeClassrooms.data !== undefined;
+  const hasPriorClassroom = active.length > 0
+    || (serverHistory.data?.items?.length ?? 0) > 0
+    || Boolean(serverHistory.error && recentRooms().length > 0);
+  const firstLessonFallback = !effectiveObject && priorRoomsLoaded && !hasPriorClassroom;
+  const blocked = Boolean((effectiveObject && !route?.accountRevision) || (!route && !firstLessonFallback));
   const composedTopic = useMemo(() => formatStudyObjectClassroomTopic(selectedItems, topic), [selectedItems, topic]);
   const hasTopicInput = Boolean(composedTopic.trim());
   const canSubmit = !launch.busy && !blocked && hasTopicInput;
-
-  const active = activeClassrooms.data?.items ?? [];
   const courseEntries = useMemo(() => {
     const activeByNorm = new Map<string, ClassroomRow>();
     for (const room of active) {
@@ -339,7 +343,11 @@ export function ClassroomStart({
       </PageTitle>
       {(!route || blocked) && (
         <Banner tone="amber" action={<Button variant="text" size="sm" href="/me?section=models" onNavigate={onNavigate}>前往设置模型</Button>}>
-          {blocked ? '请先确认模型账户，才能带上所选材料开课。' : '暂时没有可用模型，首课可以先做自查。'}
+          {effectiveObject && !route?.accountRevision
+            ? '请先确认模型账户，才能带上所选材料开课。'
+            : firstLessonFallback
+              ? '暂时没有可用模型，首课可以先做自查。'
+              : '请先在设置中配置可用模型，才能开启新的课堂。'}
         </Banner>
       )}
       {!customOpen && launch.error && <Banner tone="danger">{launch.error}</Banner>}

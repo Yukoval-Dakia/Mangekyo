@@ -310,3 +310,32 @@ it.each([
     await view.unmount();
   }
 });
+
+it('MAN-270 allows unconfigured direct start only for the first classroom and blocks follow-up rooms', async () => {
+  const emptySettings = { providers: [], routes: {}, activeProviderId: '' } as never;
+  const mockFor = (history: readonly Record<string, unknown>[]) => apiMock.mockImplementation(async (path: string) => {
+    if (path === '/review') return [{ title: '物理期末卷', question: { title: '磁场中导体棒的运动' }, prompt: stem }];
+    if (path === '/classrooms?limit=20') return { items: history };
+    return { items: [], templates: [] };
+  });
+  mockFor([]);
+  const first = await mountComponent(<ClassroomStart settings={emptySettings} onNavigate={vi.fn()} />);
+  try {
+    await flushMicrotasks(8);
+    const btn = [...first.container.querySelectorAll('button')].find(b => b.textContent === '直接上课') as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+    expect(first.container.textContent).toContain('首课可以先做自查');
+  } finally {
+    await first.unmount();
+  }
+  mockFor([{ id: 'old-room', topic: '旧课', status: 'finished' }]);
+  const followUp = await mountComponent(<ClassroomStart settings={emptySettings} onNavigate={vi.fn()} />);
+  try {
+    await flushMicrotasks(8);
+    const btn = [...followUp.container.querySelectorAll('button')].find(b => b.textContent === '直接上课') as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(followUp.container.textContent).toContain('请先在设置中配置可用模型');
+  } finally {
+    await followUp.unmount();
+  }
+});
