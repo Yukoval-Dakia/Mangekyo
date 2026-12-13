@@ -90,6 +90,8 @@ export function classroomPrompt(mode: 'start' | 'adjust' | 'advance', state: Cla
     return [
       `正式开课：主题 ${topic}，约 ${state.minutes} 分钟。${constraint}。`,
       '讲解块用大白话讲透直觉与反例；按需嵌入真题块（供学生原位作答）或统一 GenUI 2.0 交互图解块（遵循顿悟契约，≤2 滑块、关键临界点配 detents）。',
+      '可选独立图解块 {kind:"mkx",title,source,fallback}，source 为不带围栏的 mkx（≤16 KiB），fallback 为纯文本摘要。',
+      '图解仅作演示，不得包含答案、评分表单或 @calc_ 工具调用。',
       '不要强制塞入变式题或多余微探针，学生理解到位可随时收课归档。', format, rules,
     ].join('');
   }
@@ -117,7 +119,7 @@ export function trimDay1Blocks<T extends { readonly kind?: unknown }>(blocks: re
   const explanation = blocks.find(b => b.kind === 'explanation');
   const question = blocks.find(b => b.kind === 'question');
   if (!explanation || !question) return [];
-  const artifact = maxBlocks >= 3 ? blocks.find(b => b.kind === 'artifact') : undefined;
+  const artifact = maxBlocks >= 3 ? blocks.find(b => b.kind === 'artifact' || b.kind === 'mkx') : undefined;
   if (!artifact) return [explanation, question];
   return blocks.indexOf(artifact) < blocks.indexOf(question) ? [explanation, artifact, question] : [explanation, question, artifact];
 }

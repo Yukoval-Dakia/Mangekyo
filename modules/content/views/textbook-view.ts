@@ -1,5 +1,5 @@
 import { factId, type CommandReceipt, type FactId, type FactSnapshot, type LearnerId, type ReadContext, type Revision } from '@mangekyo/kernel';
-import { assetBodyReference, assetType, parseAsset } from './asset-contract.ts';
+import { assetBlockText, assetBodyReference, assetType, parseAsset } from './asset-contract.ts';
 import { compact, isPlainObject, key, purposeList, safeSlice } from './parse.ts';
 import { isPurposeWidenedContinuation, openTextbookReference, textbookPageFrom, textbookPageType, type TextbookBasis, type TextbookBlockBody } from './textbook-page.ts';
 
@@ -38,7 +38,7 @@ function stripSymMarkup(source: string): string {
 
 export function shelfExcerpt(blocks: ReturnType<typeof textbookPageFrom>['blocks']): string | undefined {
   for (const { body } of blocks) {
-    const raw = body.kind === 'text' ? body.text : body.kind === 'formula' ? body.latex : '';
+    const raw = assetBlockText(body);
     if (!raw) continue;
     for (const line of stripSymMarkup(raw).split(/\r?\n/)) {
       const cleaned = line
@@ -68,7 +68,7 @@ function inferShelfSubject(page: ReturnType<typeof textbookPageFrom>): string | 
 export const textbookShelfPage = (page: ReturnType<typeof textbookPageFrom>): Partial<TextbookSummary> => ({
   form: page.tags?.includes('cheatsheet') ? 'cheatsheet' : page.tags?.includes('live-textbook') ? 'full' : 'note',
   blockCount: page.blocks.length,
-  interactiveCount: page.blocks.filter(b => b.body.kind === 'interaction').length,
+  interactiveCount: page.blocks.filter(b => b.body.kind === 'interaction' || b.body.kind === 'mkx').length,
   ...compact({
     updatedAt: page.updatedAt || undefined, updateSource: page.updateSource,
     subject: inferShelfSubject(page), excerpt: shelfExcerpt(page.blocks),

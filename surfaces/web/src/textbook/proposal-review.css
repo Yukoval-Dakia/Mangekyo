@@ -5,6 +5,12 @@
   .proposal-details .m3e-disclosure-trigger { color: var(--primary); padding-inline: 0; }
   .proposal-review { margin-top: 8px; }
   .proposal-item { background: var(--surface-container-low); border-radius: var(--shape-lg); padding: 12px; }
+  .proposal-item .dw-diff-body { white-space: pre-wrap; }
+  .proposal-source summary { cursor: pointer; color: var(--primary); }
+  .proposal-source pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; }
+  .proposal-source :is(del, ins) { display: block; min-height: 1lh; padding-inline: 8px; }
+  .proposal-source del { color: var(--on-error-container); background: var(--error-container); }
+  .proposal-source ins { background: var(--secondary-container); color: var(--on-secondary-container); text-decoration: none; }
   .proposal-dots { display: flex; gap: 10px; padding-block: 4px; }
   .proposal-dot { width: 10px; height: 10px; padding: 0; border: none; border-radius: 50%; background: var(--outline-variant, currentColor); opacity: 0.28; cursor: pointer; }
   .proposal-dot:hover, .proposal-dot:focus-visible { opacity: 0.55; }

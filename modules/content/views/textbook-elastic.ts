@@ -1,5 +1,7 @@
 import type { EnvPolicyV6 } from '@mangekyo/kernel';
 import type { BlockInlineMetadata, DerivationOrigin, ElasticBlockLayer, ElasticBlockProjection, ElasticDepthState, FaultInhibitionAnchor, PhysicalPageRef } from '@mangekyo/contracts/wire';
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
+import { assetBlockText } from './asset-display.ts';
 import { compact, safeSlice } from './parse.ts';
 import type { TextbookBlock, TextbookBlockBody, TextbookPage } from './textbook-page.ts';
 
@@ -69,11 +71,13 @@ const truncateChars = (value: string, maxChars: number): string => safeSlice(val
 
 export function extractBlockSummaryText(body: TextbookBlockBody): string {
   switch (body.kind) {
-    case 'text': return body.text.trim();
-    case 'formula': return body.latex.trim();
-    case 'table': return body.rows.map(row => row.join(' / ')).join(' · ').trim();
-    case 'image': return body.alt.trim();
-    case 'interaction': return typeof body.view.title === 'string' && body.view.title.trim() ? body.view.title.trim() : '互动推演块';
+    case 'text':
+    case 'mkx':
+    case 'formula': return assetBlockText(body).trim();
+    case 'table': return body.rows.map(row => row.map(cell => stripMkxToFallback(cell)).join(' / ')).join(' · ').trim();
+    case 'image': return stripMkxToFallback(body.alt).trim();
+    case 'interaction':
+      return typeof body.view.title === 'string' && body.view.title.trim() ? stripMkxToFallback(body.view.title).trim() : '互动推演块';
     case 'reference': return `关联${body.role === 'work' ? '旧作' : body.role === 'question' ? '题目' : '引用'}`;
     case 'related': return '相关条目';
     case 'list': return body.order === 'number' ? '有序要点' : '要点列表';
@@ -83,6 +87,20 @@ export function extractBlockSummaryText(body: TextbookBlockBody): string {
 export const classifyBlockLayer = (block: TextbookBlock, explicit?: ElasticBlockLayer): ElasticBlockLayer =>
   explicit === 'thought_note' || explicit === 'skill_scaffold' ? explicit
     : THOUGHT_NOTE_CUE.test(extractBlockSummaryText(block.body)) ? 'thought_note' : 'skill_scaffold';
+
+export function stickyTextbookBlocks(page: TextbookPage) {
+  const ids = new Set<string>();
+  for (const decision of page.reflectionDecisions ?? []) {
+    if (decision.decision === 'accept') ids.add(decision.blockId);
+  }
+  for (const block of page.blocks) {
+    const pin = readBlockAnnotations(block).thoughtPin;
+    if (pin || classifyBlockLayer(block) === 'thought_note') ids.add(block.id);
+    // Non-text blocks store the learner's pin in a child paragraph.
+    if (pin && block.parentId) ids.add(block.parentId);
+  }
+  return ids;
+}
 
 export function resolveDerivationOrigin(
   block: TextbookBlock, concepts: readonly ElasticMasteryConceptInput[], explicit?: DerivationOrigin,
@@ -109,7 +127,7 @@ export const buildMarginAnnotation = (input: {
 
 /** 导出时须先检查完整批注，避免阅读界面的限长截断标识或链接。 */
 export function readBlockAnnotations(block: TextbookBlock) {
-  const text = block.body.kind === 'text' ? block.body.text : '';
+  const text = block.body.kind === 'text' ? stripMkxToFallback(block.body.text) : '';
   return {
     thoughtPin: text.match(/\[pin:([^\]]+)\]/u)?.[1],
     marginAnnotation: text.match(/\[margin:([^\]]+)\]/u)?.[1],
@@ -117,7 +135,7 @@ export function readBlockAnnotations(block: TextbookBlock) {
 }
 
 export function parseBlockInlineMetadata(block: TextbookBlock, override?: ElasticBlockMetadataInput): BlockInlineMetadata {
-  const rawText = block.body.kind === 'text' ? block.body.text : '';
+  const rawText = block.body.kind === 'text' ? stripMkxToFallback(block.body.text) : '';
   const annotations = readBlockAnnotations(block);
   const rawPin = override?.thoughtPin ?? annotations.thoughtPin;
   const bookMatch = rawText.match(/\[book:([^|\]]+)\|([^\]]+)\]/u);

@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import type { TextbookLinkedConcept } from '../api';
 import MathTextView from '../math-text.tsx';
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
+import { MkxBlock } from '../presentation/mkx/MkxBlock';
+import { useVisualMode } from '../presentation/visual-mode';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { isRecord, safeParseJson } from '../shared/safe-values.ts';
 import { openDeskLens } from '../shell/desk-lens-events';
@@ -24,7 +27,7 @@ export interface PedagogicalCallout {
 
 export const blockNames = {
   text: '段落', list: '列表', table: '表格', formula: '公式',
-  image: '插图', reference: '出处', related: '关联内容', interaction: '互动实验',
+  image: '插图', reference: '出处', related: '关联内容', interaction: '互动实验', mkx: '互动图解',
 };
 export const newBodies = {
   text: { kind: 'text', text: '' }, list: { kind: 'list', order: 'bullet' },
@@ -54,7 +57,7 @@ const KEY_DIRS: Readonly<Record<string, 'up' | 'down' | 'in' | 'out'>> = {
 };
 
 export function extractBlockThoughtPin(body: Body): string | null {
-  return body.kind === 'text' ? (body.text.match(INLINE_PIN_RE)?.[1]?.trim() || null) : null;
+  return body.kind === 'text' ? (stripMkxToFallback(body.text).match(INLINE_PIN_RE)?.[1]?.trim() || null) : null;
 }
 
 export function buildThoughtPinEdit(block: Block, pinText: string | null, newId: () => string = () => crypto.randomUUID()): Edit {
@@ -249,17 +252,25 @@ function BlockResourceLink({ page, block }: { page: Page; block: Block }) {
   );
 }
 
+function Diagram({ body, id }: { body: Extract<Body, { kind: 'mkx' }>; id: string | undefined }) {
+  return <MkxBlock {...body} id={id} visualMode={useVisualMode()} />;
+}
+
 export function BodyView({ body, pageId, pageRev, blockId, pinned }: {
   body: Body; pageId?: string; pageRev?: number; blockId?: string; pinned?: boolean;
 }) {
-  if (body.kind === 'text') return renderTextWithCalcImages(body.text);
+  if (body.kind === 'mkx') return <Diagram body={body} id={blockId} />;
+  if (body.kind === 'text') return renderTextWithCalcImages(stripMkxToFallback(body.text, { preserveSymbols: true }));
   if (body.kind === 'formula') {
-    return <div className="tb-formula"><MathText text={`$$\n${body.latex}\n$$`} /></div>;
+    const latex = stripMkxToFallback(body.latex, { preserveSymbols: true });
+    return <div className="tb-formula"><MathText text={`$$\n${latex}\n$$`} /></div>;
   }
   if (body.kind === 'table') {
     return (
       <div className="tb-grid"><table><tbody>
-        {body.rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}><MathText text={c} /></td>)}</tr>)}
+        {body.rows.map((r, i) => <tr key={i}>{r.map((c, j) => (
+          <td key={j}><MathText text={stripMkxToFallback(c, { preserveSymbols: true })} /></td>
+        ))}</tr>)}
       </tbody></table></div>
     );
   }
@@ -337,14 +348,15 @@ export function blockSource(block: Block, children: readonly Block[] = []): stri
   const { body } = block;
   if (body.kind === 'table') {
     const [head, ...rest] = body.rows;
-    const row = (cells: readonly string[]) => `| ${cells.map(c => c.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')).join(' | ')} |`;
+    const row = (cells: readonly string[]) =>
+      `| ${cells.map(c => stripMkxToFallback(c).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')).join(' | ')} |`;
     return head?.length ? [row(head), `| ${head.map(() => '---').join(' | ')} |`, ...rest.map(row)].join('\n') : '';
   }
   if (body.kind === 'list') {
     return children.length
       ? children.map((c, i) => `${body.order === 'number' ? `${i + 1}.` : '-'} ${blockSource(c)}`).join('\n') : blockNames.list;
   }
-  if (body.kind === 'image') return `![${body.alt}]()`;
+  if (body.kind === 'image') return `![${stripMkxToFallback(body.alt)}]()`;
   if (body.kind === 'reference') return `> ${REF_ROLES[body.role]}`;
   if (body.kind === 'related') return `${relatedLabel(body.target)}：${body.allOf.map(c => c.id).join('、')}`;
   return body.kind === 'interaction' ? JSON.stringify(body.view, null, 2) : blockTitle(body);

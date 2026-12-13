@@ -1,5 +1,6 @@
 import { factId, stableId, type FactId, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
 import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
+import { parseTextbookBlockBody, type TextbookBlockBody } from '@mangekyo/module-content/views/textbook-page';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import type { HelpExposureEvent } from './help-exposure-values.ts';
 import { factIdParser, int32Revision, isNonEmptyString, isPositiveRevision, optionalRecord, textValue } from './validation.ts';
@@ -32,7 +33,9 @@ export type HandoutQuestionBlock = HandoutBlockBase & {
   readonly gradingKey?: HandoutQuestionGradingKey; readonly submissionRef?: { readonly id: FactId; readonly rev: Revision };
   readonly answerState?: HandoutQuestionAnswerState; readonly helpExposed?: boolean;
 };
+type HandoutDiagram = Extract<TextbookBlockBody, { kind: 'mkx' }>;
 export type HandoutBlock =
+  | (HandoutBlockBase & HandoutDiagram & { readonly distilledToPageId?: string })
   | (HandoutBlockBase & { readonly kind: 'explanation'; readonly markdown: string; readonly conceptId?: string; readonly distilledToPageId?: string })
   | HandoutQuestionBlock
   | (HandoutBlockBase & {
@@ -40,6 +43,7 @@ export type HandoutBlock =
       readonly bridgeState?: JsonObject; readonly distilledToPageId?: string;
     });
 type HandoutBlockDraft =
+  | (HandoutDiagram & { readonly id?: string })
   | { readonly id?: string; readonly kind: 'explanation'; readonly title: string; readonly markdown: string; readonly conceptId?: string }
   | {
       readonly id?: string; readonly kind: 'question'; readonly title: string;
@@ -57,7 +61,7 @@ export type HandoutDocument = {
 
 const idField = factIdParser(() => new Error('课堂讲义引用无效。'));
 const validStatuses = new Set<HandoutBlockStatus>(['unpresented', 'presented', 'answered', 'skipped']);
-const validKinds = new Set(['explanation', 'question', 'artifact']);
+const validKinds = new Set(['explanation', 'question', 'artifact', 'mkx']);
 const validQuestionKinds = new Set(['choice', 'short-answer', 'rubric']);
 const validSources = new Set(['iqdb', 'work', 'inline']);
 const validPatchOps = new Set(['insert', 'replace', 'delete', 'skip', 'present']);
@@ -111,6 +115,12 @@ export function normalizeHandoutBlockDraft(raw: unknown, fallbackId: string, sta
   const o = object(raw);
   if (typeof o.kind !== 'string' || !validKinds.has(o.kind)) throw new Error('讲义块类别无效。');
   const id = typeof o.id === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(o.id.trim()) ? o.id.trim() : fallbackId;
+  if (o.kind === 'mkx') {
+    const { id: _id, status: _status, frozenAtRev, updatedByAiRev, distilledToPageId, ...body } = o;
+    const diagram = parseTextbookBlockBody(body);
+    if (diagram.kind !== 'mkx') throw new ClassroomValidationError('讲义图解格式无效。');
+    return { ...diagram, id, status, title: diagram.title ?? '互动图解' };
+  }
   const title = bounded(o.title, 180);
   if (o.kind === 'explanation') {
     const conceptId = optBounded(o.conceptId, 64);
@@ -226,10 +236,15 @@ export const unansweredHandoutQuestions = (doc: HandoutDocument | undefined): re
 export function handoutBlockToTextbookBlock(block: HandoutBlock): {
   readonly id: string; readonly parentId: null; readonly title: string;
   readonly body:
+    | HandoutDiagram
     | { readonly kind: 'text'; readonly text: string }
     | { readonly kind: 'interaction'; readonly view: JsonObject; readonly bridgeState?: JsonObject };
 } {
   const id = `cls_${block.id.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 48)}`;
+  if (block.kind === 'mkx') {
+    const { title, source, fallback } = block;
+    return { id, parentId: null, title, body: { kind: 'mkx', title, source, fallback } };
+  }
   if (block.kind === 'artifact') {
     const bridgeState = block.bridgeState && Object.keys(block.bridgeState).length > 0 ? block.bridgeState : undefined;
     return { id, parentId: null, title: block.title, body: { kind: 'interaction' as const, view: assertSafeArtifactView(block.view), ...(bridgeState ? { bridgeState } : {}) } };

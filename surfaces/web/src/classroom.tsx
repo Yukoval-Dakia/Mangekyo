@@ -203,10 +203,11 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     classroomPoll.reload(false, true);
   }, [classroomPoll.reload]);
 
-  const markExplanationPresented = useCallback(async (blockId: string) => {
+  const markReadingBlockPresented = useCallback(async (blockId: string) => {
     const current = roomRef.current;
     const blk = current?.handout?.blocks.find(b => b.id === blockId);
-    if (!current || current.status !== 'active' || blk?.kind !== 'explanation' || blk.status !== 'unpresented') return;
+    if (!current || current.status !== 'active' || (blk?.kind !== 'explanation' && blk?.kind !== 'mkx') ||
+        blk.status !== 'unpresented') return;
     if (presentSentRef.current.has(blockId)) return;
     presentSentRef.current.add(blockId);
     try {
@@ -221,15 +222,16 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     }
   }, [applyRoom, reloadRoom]);
 
-  const unpresentedExplanationKey = useMemo(
+  const unpresentedReadingKey = useMemo(
     () => room?.status === 'active'
-      ? (room.handout?.blocks ?? []).filter(b => b.kind === 'explanation' && b.status === 'unpresented').map(b => b.id).join(',')
+      ? (room.handout?.blocks ?? []).filter(b => (b.kind === 'explanation' || b.kind === 'mkx') && b.status === 'unpresented')
+        .map(b => b.id).join(',')
       : '',
     [room?.status, room?.handout?.blocks],
   );
 
   useEffect(() => {
-    if (!unpresentedExplanationKey || typeof IntersectionObserver === 'undefined') return;
+    if (!unpresentedReadingKey || typeof IntersectionObserver === 'undefined') return;
     const elToId = new Map<Element, string>();
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const observer = new IntersectionObserver(entries => {
@@ -241,7 +243,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
           if (!prevTimer) {
             timers.set(blockId, setTimeout(() => {
               timers.delete(blockId);
-              void markExplanationPresented(blockId);
+              void markReadingBlockPresented(blockId);
             }, 1800));
           }
         } else if (prevTimer) {
@@ -250,7 +252,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
         }
       }
     }, { threshold: [0.65] });
-    for (const blockId of unpresentedExplanationKey.split(',')) {
+    for (const blockId of unpresentedReadingKey.split(',')) {
       const el = blockId ? document.getElementById(`handout-block-${blockId}`) : null;
       if (el) {
         elToId.set(el, blockId);
@@ -261,7 +263,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
       observer.disconnect();
       for (const t of timers.values()) clearTimeout(t);
     };
-  }, [markExplanationPresented, unpresentedExplanationKey]);
+  }, [markReadingBlockPresented, unpresentedReadingKey]);
 
   const executeWrite = useCallback(async (op: ClassroomWrite): Promise<boolean> => {
     sending.current = true;
@@ -296,12 +298,13 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
   const handleHandoutUpdated = useCallback(() => reloadRoom(), [reloadRoom]);
   const handleFocusBlock = useCallback((block: HandoutBlock, prefill?: string) => {
     setFocus(prev => ({ blockId: block.id, prefill: prefill ?? prev.prefill }));
-    if (block.kind === 'explanation' && block.status === 'unpresented') void markExplanationPresented(block.id);
-  }, [markExplanationPresented]);
+    void markReadingBlockPresented(block.id);
+  }, [markReadingBlockPresented]);
 
   const focusedBlock = useMemo(() => room?.handout?.blocks.find(b => b.id === focus.blockId) ?? null, [room?.handout?.blocks, focus.blockId]);
-  const nextExplanation = useMemo(
-    () => (room?.status === 'active' ? room.handout?.blocks.find(b => b.kind === 'explanation' && b.status === 'unpresented') : undefined),
+  const nextReadingBlock = useMemo(
+    () => room?.status === 'active'
+      ? room.handout?.blocks.find(b => (b.kind === 'explanation' || b.kind === 'mkx') && b.status === 'unpresented') : undefined,
     [room?.status, room?.handout?.blocks],
   );
   const hasUnansweredQuestions = Boolean(
@@ -341,10 +344,10 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     <div className="classroom-room" data-v2={hasHandout || undefined}>
       <PageTitle title={room.topic} meta={`${CLASSROOM_STATUS_LABEL[room.status]} · ${room.minutes} 分钟${io.syncing ? ' · 同步中…' : ''}`}>
         <div className="classroom-title-actions">
-          {nextExplanation && (
+          {nextReadingBlock && (
             <Button variant="tonal" size="sm" onClick={() => {
-              handleFocusBlock(nextExplanation);
-              document.getElementById(`handout-block-${nextExplanation.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              handleFocusBlock(nextReadingBlock);
+              document.getElementById(`handout-block-${nextReadingBlock.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
             }}>继续下一段讲解</Button>
           )}
           {canPrint && <Button variant="tonal" size="sm" icon={<Icon name="document" />} href={`${roomPath(room.id)}/print`}>打印讲义</Button>}

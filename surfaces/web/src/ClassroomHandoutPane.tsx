@@ -5,6 +5,9 @@ import {
 } from './classroom-contract';
 import { Icon } from './icons';
 import MathText from './math-text';
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
+import { MkxBlock } from './presentation/mkx/MkxBlock';
+import { useVisualMode } from './presentation/visual-mode';
 import { ArtifactView } from './presentation/ArtifactView';
 import { PageDocStateProvider } from './presentation/page-doc-state.ts';
 import { ReadingPatchMargin } from './textbook/ElasticTextbookWidgets';
@@ -17,10 +20,12 @@ import { InhibitionAnchorCard } from './workbook-v2/InhibitionAnchorCard';
 import { MasterCraftPanel } from './workbook-v2/MasterCraftPanel';
 
 const STATUS_LABEL: Record<HandoutBlockStatus, string> = { unpresented: '待学', presented: '已学', answered: '已作答', skipped: '已跳过' };
-const ASK_LABEL: Record<HandoutBlock['kind'], string> = { question: '就此题追问', artifact: '就此交互追问', explanation: '就此段追问' };
+const ASK_LABEL: Record<HandoutBlock['kind'], string> = {
+  question: '就此题追问', artifact: '就此交互追问', mkx: '就此图解追问', explanation: '就此段追问',
+};
 function blockKindLabel(block: HandoutBlock): string {
   if (block.kind === 'explanation') return '讲解';
-  if (block.kind === 'artifact') return '交互图解';
+  if (block.kind === 'artifact' || block.kind === 'mkx') return '交互图解';
   if (block.questionRef.source === 'iqdb') return '题库真题';
   if (block.questionRef.source === 'work') return '原卷题';
   return '随堂检验';
@@ -51,14 +56,16 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
   const verdict = block.answerState ? VERDICT_LABEL[block.answerState.result] : undefined;
   return (
     <div className="classroom-block-body classroom-question-block">
-      <div className="classroom-question-stem"><MathText text={block.snapshot.prompt} /></div>
+      <div className="classroom-question-stem">
+        <MathText text={stripMkxToFallback(block.snapshot.prompt, { preserveSymbols: true })} />
+      </div>
       {block.status !== 'answered' && !archived ? (
         <div className="classroom-question-input">
           {block.snapshot.choices?.length ? (
             <div className="classroom-choice-group" role="radiogroup" aria-label="题目选项">
               {block.snapshot.choices.map(choice => (
                 <button key={choice} type="button" className="classroom-choice-btn" data-selected={draft === choice || undefined} onClick={() => onDraftChange(choice)}>
-                  <MathText text={choice} />
+                  <MathText text={stripMkxToFallback(choice, { preserveSymbols: true })} />
                 </button>
               ))}
             </div>
@@ -76,9 +83,12 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
             {verdict && <Chip tone={verdict.tone}>{verdict.label}</Chip>}
           </div>
           {block.answerState.expected && (
-            <div className="classroom-review-row"><strong>参考答案：</strong><MathText text={block.answerState.expected} /></div>
+            <div className="classroom-review-row">
+              <strong>参考答案：</strong><MathText text={stripMkxToFallback(block.answerState.expected)} />
+            </div>
           )}
-          <MasterCraftPanel cleanSolution={block.answerState.explanation ?? null} masterFirst30s={block.snapshot.masterFirst30s ?? null} heading="解析与审题视角" />
+          <MasterCraftPanel cleanSolution={block.answerState.explanation ? stripMkxToFallback(block.answerState.explanation) : null}
+            masterFirst30s={block.snapshot.masterFirst30s ?? null} heading="解析与审题视角" />
         </div>
       ) : (
         <p className="classroom-inline-hint">已归档 · 本题未作答。</p>
@@ -99,6 +109,7 @@ export function ClassroomHandoutPane(props: ClassroomHandoutPaneProps) {
 function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArchive, archiving,
 }: ClassroomHandoutPaneProps) {
   const handout = room.handout!;
+  const visualMode = useVisualMode();
   const archived = room.status === 'archived' || Boolean(handout.archivedSnapshot);
   const intro = handout.blocks.find(b => b.kind === 'explanation' && b.status !== 'skipped' && b.conceptId);
   const links = useReadingAidLinks(intro && !archived && !room.carePause && room.status === 'active'
@@ -261,7 +272,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                   <div className="classroom-block-body">
                     {block === intro && <MasteredBridgeStrip bridge={links?.masteredBridge} />}
                     <ReadingPatchMargin blockId={block.id} patches={links?.prereqMicroPatches}>
-                      <MathText text={block.markdown} />
+                      <MathText text={stripMkxToFallback(block.markdown, { preserveSymbols: true })} />
                     </ReadingPatchMargin>
                     {matchedPattern && index === 0 && (
                       <div className="classroom-block-anchor"><InhibitionAnchorCard pattern={matchedPattern} compact /></div>
@@ -279,7 +290,8 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                 {showMicroProbe && block.kind === 'question' && block.answerState && (
                   <SlipMisconceptionMicroProbe
                     itemId={block.id} conceptId={block.snapshot.conceptId} title={block.title}
-                    prompt={block.snapshot.prompt.slice(0, 180)} verdict={block.answerState.result === 'partial' ? 'partial' : 'incorrect'}
+                    prompt={stripMkxToFallback(block.snapshot.prompt).slice(0, 180)}
+                    verdict={block.answerState.result === 'partial' ? 'partial' : 'incorrect'}
                     tenSecondCheck={matchedPattern?.anchor.tenSecondCheck} mistakeSummary={block.answerState.explanation}
                     onRequestConceptSurgery={surgeryPrompt => onFocusBlock(block, surgeryPrompt)}
                   />
@@ -287,7 +299,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                 {showPivotBar && block.kind === 'question' && (
                   <DignityPivotBar
                     context="classroom" compact itemId={block.id} title={block.title}
-                    prompt={block.snapshot.prompt} draft={draftAnswers[block.id]} disabled={busyBlockId !== null}
+                    prompt={stripMkxToFallback(block.snapshot.prompt)} draft={draftAnswers[block.id]} disabled={busyBlockId !== null}
                     onDefer={() => {
                       if (block.status === 'unpresented') void handleSkipUnpresented(block);
                       else {
@@ -300,6 +312,9 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                     }}
                     onPromptCompanion={({ prompt: pivotPrompt }) => onFocusBlock(block, pivotPrompt)}
                   />
+                )}
+                {block.kind === 'mkx' && (
+                  <MkxBlock id={block.id} source={block.source} fallback={block.fallback} visualMode={visualMode} />
                 )}
                 {block.kind === 'artifact' && (
                   <div className="classroom-block-body classroom-artifact-block">

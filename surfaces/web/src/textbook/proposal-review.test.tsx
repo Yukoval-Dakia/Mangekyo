@@ -52,6 +52,49 @@ describe('MAN-113 ProposalReview inline tap diff', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps diagrams private until explicitly compared and sends the accepted revision token on undo', async () => {
+    const position = (title: string, value: number) => ({
+      block: { id: 'lab', parentId: null, body: {
+        kind: 'mkx', title, fallback: '速度为' + value,
+        source: ['<Stage>', `<Circle cx={${value}} cy={5} r={3}/>`, '</Stage>'].join('\n'),
+      } }, siblingIndex: 0,
+    });
+    const data = {
+      ...proposalPayload([]),
+      items: [{ edit: { kind: 'rewrite', blockId: 'lab' }, sticky: true, state: 'ready',
+        before: position('旧导轨', 6), after: position('新导轨', 4) }],
+    };
+    const posts: unknown[] = [];
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') posts.push(JSON.parse(String(init.body)));
+      if (!posts.length) return jsonResponse(data);
+      if (String(url).endsWith('/undo')) return jsonResponse({ status: 'reverted', ref: { id: PAGE_ID, rev: 5 } });
+      return jsonResponse({ ...data, status: 'applied', result: { id: PAGE_ID, rev: 4, undo_token: 'undo-rev4' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const view = await mountComponent(<ProposalDetails id={PAGE_ID} rev={3} proposalId={FRESH_ID} />);
+    const root = view.container;
+    await clickElement(root.querySelector('.m3e-disclosure-trigger')!);
+    await flushMicrotasks();
+    expect(root.textContent).toMatch(/手写保护.*旧导轨[\s\S]*速度为6.*新导轨[\s\S]*速度为4/);
+    expect(root.textContent).not.toContain('<Stage>');
+    await clickElement(root.querySelector('.proposal-source summary')!);
+    await flushMicrotasks();
+    expect(root.querySelector('code del')?.textContent).toContain('cx={6}');
+    expect(root.querySelector('code ins')?.textContent).toContain('cx={4}');
+    expect(root.querySelector('code circle')).toBeNull();
+    expect(root.querySelector('code')?.textContent).not.toContain('"source"');
+    const click = (label: string) => clickElement([...root.querySelectorAll('button')].find(b => b.textContent === label)!);
+    await click('采纳这一处');
+    await flushMicrotasks(8);
+    expect(root.textContent).toContain('撤回本次采纳');
+    await click('撤回本次采纳');
+    await flushMicrotasks(8);
+    expect(root.textContent).toContain('已撤回');
+    expect(posts).toEqual([{ blockIds: ['lab'] }, { undo_token: 'undo-rev4' }]);
+    await view.unmount();
+  });
+
   it('decodes plausible ULID timestamps and treats hashes or future timestamps as unknown', () => {
     const now = Date.now();
     expect(proposalCreatedAtMs(ulidFor(now - 60_000))).toBe(now - 60_000);

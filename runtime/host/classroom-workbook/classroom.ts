@@ -471,7 +471,8 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       const receipt = targetPageId
         ? await textbook.get({ learner: hc.studioLearner, id: targetPageId, purpose: 'storage' }).then(cur => textbook.revise({
             learner: hc.studioLearner, id: targetPageId, expectedRev: cur.rev, clientEditSeq: cur.rev + 1,
-            requestId, purpose: 'storage', edits: [{ kind: 'insert', block: inserted }],
+            requestId, purpose: 'storage',
+            edits: [{ kind: 'insert', blockId: mapped.id, parentId: null, beforeId: null, body: mapped.body }],
           }))
         : await textbook.create({
             learner: hc.studioLearner, requestId, clientEditSeq: 1, purpose: ['storage', 'teaching'],

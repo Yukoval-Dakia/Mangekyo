@@ -1,3 +1,4 @@
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import type { Block, Body } from './contract.ts';
 
 export const REF_ROLES = { work: '我的旧作', question: '关联题目', citation: '资料来源' } as const;
@@ -9,7 +10,7 @@ const STRIP_PIN_RE = /\[pin:[^\]]+\]\s*/gu;
 const STRIP_CALLOUT_RE = /^\[!(?:intuition|example|pitfall|check|step)\]\s*/i;
 
 export function stripSymMarkup(source: string): string {
-  const text = source.replace(/<\/?span\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi, '');
+  const text = stripMkxToFallback(source).replace(/<\/?span\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi, '');
   if (!text.includes('\\htmlData')) return text;
   // Only discard braces belonging to a wrapper. Preserve ordinary TeX groups and escaped delimiters.
   const wrappers: boolean[] = [];
@@ -61,14 +62,16 @@ export function tocEntryText(body: Body): { readonly title: string; readonly isF
 
 export function blockTitle(body: Body): string {
   switch (body.kind) {
-    case 'text': return body.text;
-    case 'formula': return body.latex;
-    case 'table': return body.rows.flat().join('　');
-    case 'image': return body.alt;
+    case 'mkx': return body.fallback;
+    case 'text': return stripMkxToFallback(body.text);
+    case 'formula': return stripMkxToFallback(body.latex);
+    case 'table': return body.rows.flat().map(cell => stripMkxToFallback(cell)).join('　');
+    case 'image': return stripMkxToFallback(body.alt);
     case 'list': return body.order === 'number' ? '步骤列表' : '要点列表';
     case 'related': return `${relatedLabel(body.target)} · ${body.allOf.map(c => c.id).join('、')}`;
     case 'reference': return REF_ROLES[body.role];
-    case 'interaction': return typeof body.view.title === 'string' && body.view.title.trim() ? body.view.title : '互动实验';
+    case 'interaction':
+      return typeof body.view.title === 'string' && body.view.title.trim() ? stripMkxToFallback(body.view.title) : '互动实验';
   }
 }
 

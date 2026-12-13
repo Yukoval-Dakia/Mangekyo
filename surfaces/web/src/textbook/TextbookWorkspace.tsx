@@ -364,7 +364,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
       chars += rawTitle.length;
       const isHeading = b.body.kind === 'text' && /^#{1,4}\s/.test(b.body.text.trim());
       meta.set(b.id, { kind: isHeading ? 'heading' : b.body.kind, summary: rawTitle.slice(0, 72) || blockNames[b.body.kind] });
-      if (b.body.kind === 'interaction') labs += 1;
+      if (b.body.kind === 'interaction' || b.body.kind === 'mkx') labs += 1;
       if (rawTitle && excerpts.length < 4) excerpts.push(rawTitle);
       const pin = extractBlockThoughtPin(b.body);
       map.set(b.id, serverById.get(b.id) ?? {
@@ -375,7 +375,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
     });
     const allEntries = page ? outline(page.blocks).entries : [];
     const keyEntries = allEntries.filter(({ block: b }) =>
-      b.body.kind === 'interaction' ||
+      b.body.kind === 'interaction' || b.body.kind === 'mkx' ||
       (b.body.kind === 'text' && /^#{1,4}\s|^>\s*\[!(?:example|experiment|theorem|summary|warning|tip|pitfall)\]/i.test(b.body.text.trim())),
     );
     const toc: TocHeading[] = (keyEntries.length >= 2 ? keyEntries : allEntries).slice(0, 24).map(({ block: b, depth }) => {
