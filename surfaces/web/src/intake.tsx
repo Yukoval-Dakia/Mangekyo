@@ -44,7 +44,7 @@ type SchoolPulseMeta = Readonly<{
 }>;
 type SchoolPulseDrafts = SchoolPulseMeta & { questions: readonly unknown[] };
 export type IntakeMetadata = {
-  kind?: 'voice'; blocks?: readonly { id: string; text: string }[]; hasAudio?: boolean;
+  kind?: 'voice' | 'url'; blocks?: readonly { id: string; text: string }[]; hasAudio?: boolean;
   captureReceipt?: CaptureReceiptData;
   learnerNote?: string; purposePreset?: 'save_only' | 'learning' | 'turn_only'; revision: number; teaching?: boolean;
   id: string; title: string; text: string; characterCount: number; truncated: boolean; fullText: string | null;

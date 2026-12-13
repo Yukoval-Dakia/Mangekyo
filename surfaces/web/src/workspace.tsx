@@ -13,7 +13,8 @@ const MathText = lazy(() => import('./math-text'));
 
 export type Material = {
   borrowedSliceCount?: number; lastOpenedAt?: string | null;
-  id: string; title: string; text: string; savedAt?: string; learningUse?: boolean; kind?: 'voice'; blockId?: string;
+  id: string; title: string; text: string; savedAt?: string; learningUse?: boolean;
+  kind?: 'voice' | 'url'; revision?: number; blockId?: string;
 };
 export type Workspace = { materials: Material[]; goal: string | null };
 export type ChatLink = { id: string; title: string; caseId: string };
@@ -83,6 +84,34 @@ export const materialPath = (id: string, blockId?: string) =>
   '/materials/saved/' + encodeURIComponent(id) + (blockId ? '#' + encodeURIComponent(blockId) : '');
 export const chatPath = (id: string) => '/companion?session=' + encodeURIComponent(id);
 
+function SavedLinkOriginal({ material, onErase }: { material: Material; onErase: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  async function readLink() {
+    setBusy(true);
+    try {
+      const reply = await api<{ result?: { status: string; text?: string } }>(`/materials/${material.id}/public-link`, {
+        method: 'POST', body: { intent: 'read-link', requestId: requestId(), purpose: 'teaching' },
+      });
+      setMessage(reply.result?.status === 'readable' && reply.result.text || '未能读取网页正文，可以复制原文交入。');
+    } catch {
+      setMessage('暂时无法读取网页，请检查链接和用途后再试。');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section aria-label="公开链接">
+      <p className="reading-plain-text">{material.text}</p>
+      {material.learningUse
+        ? <button className="tonal-button" disabled={busy} onClick={() => void readLink()}>{busy ? '正在读取…' : '读取链接'}</button>
+        : <p>仅保存地址，未读取网页。</p>}
+      {message && <p role="status" className="reading-plain-text">{message}</p>}
+      {material.revision && <EraseOriginal id={material.id} revision={material.revision} onConfirmed={onErase} />}
+    </section>
+  );
+}
+
 function SavedVoiceOriginal({ id, onErase }: { id: string; onErase: () => void }) {
   const reading = useResource<IntakeMetadata>(`/materials/${encodeURIComponent(id)}`);
   const metadata = reading.data;
@@ -144,6 +173,13 @@ export function SavedMaterial({
     library.reload();
   }, [id, library, needsRefresh]);
 
+  const questionCardCount = questionCardReading?.id === id ? questionCardReading.count : 0;
+  useEffect(() => {
+    if (questionCardCount && location.hash === '#intake-question-cards') {
+      document.getElementById('intake-question-cards')?.scrollIntoView?.({ block: 'start' });
+    }
+  }, [questionCardCount, id]);
+
   if (erasure)
     return (
       <ErasureProgress
@@ -158,8 +194,7 @@ export function SavedMaterial({
       />
     );
 
-  const questionCardCount = questionCardReading?.id === id ? questionCardReading.count : 0;
-  const sourceLabel = m?.kind === 'voice' ? '口述原件' : '个人材料';
+  const sourceLabel = m?.kind === 'voice' ? '口述原件' : m?.kind === 'url' ? '公开链接' : '个人材料';
   const purposeLabel = m?.learningUse ? '学习使用' : '仅保存';
   const beginErasure = () => {
     setStart(true);
@@ -207,7 +242,7 @@ export function SavedMaterial({
               <div className="study-actions"><a className="tonal-button" href={`/companion?mode=prepare&material=${m.id}`}>这口消化了 → 顺手补进活教材（黄灯确认）</a><a href="/materials">先放回书架</a></div>
             </section>
           )}
-          {(m.kind !== 'voice' || m.learningUse) && <div className="study-actions material-actions">
+          {(!m.kind || (m.kind === 'voice' && m.learningUse)) && <div className="study-actions material-actions">
             {m.learningUse && <>
             <a className="primary-button" href={`/companion?mode=prepare&material=${m.id}`}>
               让同伴备课
@@ -221,7 +256,8 @@ export function SavedMaterial({
               <a href={`/papers/new?material=${m.id}`}>自己编卷</a>
             </>}
           </div>}
-          {m.kind === 'voice' ? <SavedVoiceOriginal id={id} onErase={beginErasure} /> : <Suspense
+          {m.kind === 'url' ? <SavedLinkOriginal key={id} material={m} onErase={beginErasure} />
+            : m.kind === 'voice' ? <SavedVoiceOriginal id={id} onErase={beginErasure} /> : <Suspense
             fallback={
               <p role="status" className="muted">
                 正在读取…
@@ -240,7 +276,7 @@ export function SavedMaterial({
               onQuestionCardCountChange={(materialId, count) => setQuestionCardReading({ id: materialId, count })}
             />
           </Suspense>}
-          {m.kind !== 'voice' && plainTextMaterial && (
+          {!m.kind && plainTextMaterial && (
             <Suspense fallback={plainBody}>
               <VocabCuePanel
                 materialId={m.id}
@@ -267,10 +303,9 @@ export function EditDialog({
   close,
   saved,
 }: {
-  kind: 'material' | 'goal';
   currentGoal: string;
   close: () => void;
-  saved: (id?: string) => void;
+  saved: () => void;
 }) {
   const [text, setText] = useState(currentGoal);
   const [busy, setBusy] = useState(false);
@@ -298,7 +333,7 @@ export function EditDialog({
     try {
       await api('/goal', { method: 'POST', body: { text, requestId: id } });
       if (remembered(intentKey) === intent) remember(intentKey, null);
-      saved(undefined);
+      saved();
     } catch {
       setError('保存失败，文字还在。请再试一次。');
     } finally {

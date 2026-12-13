@@ -14,7 +14,7 @@ import type { Duration, TodayMode } from './today-v2/today-types';
 import { Button } from './ui';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import type { CompanionCitation } from './workbook-v2';
-import { EditDialog, materialPath, ReadState, SavedMaterial, useResource, type ChatLink, type Workspace } from './workspace';
+import { EditDialog, ReadState, SavedMaterial, useResource, type ChatLink, type Workspace } from './workspace';
 
 (() => {
   try {
@@ -231,11 +231,12 @@ function App() {
   const surfaceKey = active.slice(1);
   const section = destinations.find(x => x.path === active)?.text ?? '今天';
   const breadcrumb = resolveBreadcrumb(path, routeState.search, paperFromToday);
-  const [dialog, setDialog] = useState<'settings' | 'textbook-access' | 'material' | 'goal' | null>(null);
+  const [dialog, setDialog] = useState<'settings' | 'textbook-access' | 'goal' | null>(null);
   const [textbookVersion, setTextbookVersion] = useState(0);
   const [notice, setNotice] = useState('');
   const opener = useRef<HTMLElement | null>(null);
   const posttest = path === '/today' ? searchParams.get('posttest') : null;
+  const [captureRequest, requestCapture] = useState(0);
   const [aiActivityRequest, setAiActivityRequest] = useState(0);
   const [companionCitation, setCompanionCitation] = useState<CompanionCiteState | undefined>(undefined);
 
@@ -284,7 +285,7 @@ function App() {
     );
   }
 
-  function open(kind: 'settings' | 'textbook-access' | 'material' | 'goal') {
+  function open(kind: 'settings' | 'textbook-access' | 'goal') {
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setNotice('');
     setDialog(kind);
@@ -380,7 +381,7 @@ function App() {
     content = (
       <MaterialsPage
         key={surfaceKey} materials={library.data?.materials ?? []} onNavigate={navigate}
-        onCaptureMaterial={() => navigate('/intake')} onOpenTextbookAccess={() => open('textbook-access')}
+        onCaptureMaterial={() => requestCapture(seq => seq + 1)} onOpenTextbookAccess={() => open('textbook-access')}
         onRefreshMaterials={library.reload} onCiteToCompanion={citeToCompanion} settings={settings.data}
       />
     );
@@ -478,7 +479,7 @@ function App() {
         chats={chats} materials={library.data?.materials ?? []} onNavigate={href => navigate(href)}
         onOpenSettings={() => open('settings')} aiActivityRequest={aiActivityRequest}
         running={aiRunning} companionCitation={companionCitation}
-        onSavedMaterial={href => { library.reload(); navigate(href); }}
+        captureRequest={captureRequest} onSavedMaterial={library.reload}
       >
         <ErrorBoundary scope="page" resetKey={routeKey} onNavigateHome={() => navigate('/')}>
           <Suspense fallback={<p role="status">正在加载页面…</p>}>{content}</Suspense>
@@ -498,13 +499,13 @@ function App() {
           />
         )}
       </Suspense>
-      {(dialog === 'material' || dialog === 'goal') && (
+      {dialog === 'goal' && (
         <EditDialog
-          kind={dialog} currentGoal={library.data?.goal ?? ''} close={close}
-          saved={id => {
+          currentGoal={library.data?.goal ?? ''} close={close}
+          saved={() => {
             close();
             library.reload();
-            if (id) navigate(materialPath(id)); else setNotice('学习目标已保存。');
+            setNotice('学习目标已保存。');
           }}
         />
       )}

@@ -33,7 +33,7 @@ const STATUS_CHIPS: Readonly<Record<IntakeStatus, { label: string; tone?: 'info'
 };
 
 function statusFromMetadata(metadata: IntakeMetadata): IntakeStatus {
-  if (metadata.purposePreset === 'save_only' || metadata.purposePreset === 'turn_only') return 'saved';
+  if (metadata.kind === 'url' || metadata.purposePreset === 'save_only' || metadata.purposePreset === 'turn_only') return 'saved';
   const s = metadata.extraction?.status;
   if (s === 'pending') return 'organizing';
   if (s === 'partial' || s === 'failed') return 'needs-confirm';
@@ -99,6 +99,7 @@ export function IntakeSurface({ onNavigate, library }: IntakeSurfaceProps) {
   }, [generation, organizingId]);
 
   const materials: IntakeFeedEntry[] = (library.data?.materials ?? []).slice(0, 20).map(m => ({
+    mediaType: m.kind === 'url' ? 'text/uri-list' : undefined,
     id: m.id, title: m.title, savedAt: m.savedAt, preview: m.text === m.title ? undefined : m.text,
   }));
   if (receipt) {
@@ -106,7 +107,8 @@ export function IntakeSurface({ onNavigate, library }: IntakeSurfaceProps) {
     const entry: IntakeFeedEntry = {
       id: receipt.id, title: receipt.title, preview: receipt.text, savedAt: prior?.savedAt,
       mediaType: receipt.original.mediaType, questionCount: receipt.questionCards?.length,
-      status: statusFromMetadata(receipt), sizeBytes: receipt.original.size, pageCount: receipt.pageCount,
+      status: statusFromMetadata(receipt),
+      sizeBytes: receipt.kind === 'url' ? undefined : receipt.original.size, pageCount: receipt.pageCount,
       purpose: receipt.purposePreset ? PURPOSE_LABELS[receipt.purposePreset] : undefined,
       canRetryVision: receipt.canRetryVision,
     };

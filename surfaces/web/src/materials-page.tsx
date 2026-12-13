@@ -82,7 +82,7 @@ export function OriginalsOverview({ materials, onNavigate, onRefreshMaterials, v
                 <SegmentedItem key={m.id} className="mv2-original-row">
                   <a href={href} onClick={e => { e.preventDefault(); onNavigate(href); }}>
                     <strong>{m.title || '未命名原件'}</strong>
-                    {m.kind === 'voice' && <small>口述</small>}
+                    {m.kind && <small>{m.kind === 'url' ? '公开链接' : '口述'}</small>}
                     <span>已借用 {m.borrowedSliceCount ?? 0} 处 · 上次翻阅 {m.lastOpenedAt
                       ? <time dateTime={m.lastOpenedAt}>{new Date(m.lastOpenedAt).toLocaleString('zh-CN')}</time>
                       : '暂无记录'}</span>
@@ -95,7 +95,6 @@ export function OriginalsOverview({ materials, onNavigate, onRefreshMaterials, v
         ) : materials.length ? <p className="field-help">没有匹配的原件，试试其他标题。</p> : (
           <EmptyState
             compact title="还没有交入原件" description="导入 PDF、纸卷照片或一段文字后，这里会直接列出可打开的原件。"
-            action={<Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={() => onNavigate('/intake')}>交入材料</Button>}
           />
         )}
       </SurfaceCard>

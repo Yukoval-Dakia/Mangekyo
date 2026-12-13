@@ -183,7 +183,8 @@ export function DialogHost({
   const cls = ['m3-dialog', variant === 'bottom' ? 'm3-dialog--bottom' : '', className ?? ''].filter(Boolean).join(' ');
   return (
     <dialog
-      ref={dialogRef} className={cls} data-variant={variant} aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : headingId}
+      ref={dialogRef} className={cls} data-variant={variant} data-mobile-mode={mobileMode}
+      aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : headingId}
       onCompositionStart={() => { ime.current.composing = true; }}
       onCompositionEnd={() => { ime.current = { composing: false, endedAt: performance.now() }; }}
       onKeyDown={e => {

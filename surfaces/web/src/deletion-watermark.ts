@@ -25,8 +25,8 @@ export function subscribeDeletionWatermark(change: () => void) {
   };
 }
 
-export async function readLifecycleState(): Promise<{ watermark: string; tombstones: readonly LifecycleTombstone[] }> {
-  const response = await apiFetch('/api/lifecycle', { cache: 'no-store' });
+export async function readLifecycleState(signal?: AbortSignal): Promise<{ watermark: string; tombstones: readonly LifecycleTombstone[] }> {
+  const response = await apiFetch('/api/lifecycle', { cache: 'no-store', ...(signal && { signal }) });
   if (response.status === 401) throw new Error('当前操作需要确认访问权限。');
   if (!response.ok) throw new Error('没能同步删除记录，请稍后重试。');
   const state = (await response.json()) as { watermark?: unknown; tombstones?: unknown };
@@ -50,15 +50,15 @@ export async function readLifecycleState(): Promise<{ watermark: string; tombsto
   return { watermark: state.watermark, tombstones };
 }
 
-export async function synchronizeDeletionAndPrune() {
-  const { watermark, tombstones } = await readLifecycleState();
+export async function synchronizeDeletionAndPrune(signal?: AbortSignal) {
+  const { watermark, tombstones } = await readLifecycleState(signal);
   const pruned = await pruneStaleClientStore(watermark, bindDeletionWatermark, tombstones)
     .catch(() => ({ outbox: 0, frozen: 0, kv: 0 }));
   return { watermark, pruned };
 }
 
-export async function synchronizeDeletion() {
-  const { watermark } = await synchronizeDeletionAndPrune();
+export async function synchronizeDeletion(signal?: AbortSignal) {
+  const { watermark } = await synchronizeDeletionAndPrune(signal);
   return watermark;
 }
 

@@ -1,0 +1,120 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from '../__tests__/dom-harness';
+import { UnifiedCaptureSheet } from './UnifiedCaptureSheet';
+
+const id = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+const href = '/materials/saved/' + id;
+const address = 'https://example.org/lesson#topic';
+const json = (value: object, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'X-Deletion-Watermark': '0' } });
+const post = vi.fn<(form: FormData) => Response | Promise<Response>>();
+let view: MountedHarness;
+const submit = () => view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+const input = () => view.container.querySelector('textarea')!;
+const button = (name: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes(name))!;
+const saved = { id, title: '笔记', revision: 1, purposePreset: 'save_only', original: { mediaType: 'text/uri-list' } };
+const send = async () => {
+  await clickElement(submit());
+  await flushMicrotasks();
+};
+
+beforeEach(async () => {
+  localStorage.clear();
+  post.mockReset();
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (url === '/api/lifecycle') return json({ watermark: '0', tombstones: [] });
+    expect(url).toBe('/api/intake');
+    return post(init?.body as FormData);
+  });
+  view = await mountComponent(<UnifiedCaptureSheet embedded />);
+});
+afterEach(async () => { await view.unmount(); vi.restoreAllMocks(); });
+
+it('预览链接域名，只交入地址，失败或取消后保留草稿与同一提交标识', async () => {
+  post.mockReturnValueOnce(new Promise<Response>(() => {})).mockReturnValueOnce(json({ error: '未能保存' }, 400))
+    .mockReturnValueOnce(json({ ...saved, kind: 'url', text: address }));
+  await setInputValue(input(), address);
+  expect(view.container.querySelector('.m3-capture-preview')?.textContent).toContain('公开链接example.org');
+  expect(post).not.toHaveBeenCalled();
+  await send();
+  await clickElement(button('停止等待'));
+  expect(submit().disabled).toBe(false);
+  await send();
+  expect(input().value).toBe(address);
+  expect(submit().disabled).toBe(false);
+  await send();
+  expect(new Set(post.mock.calls.map(([form]) => form.get('requestId'))).size).toBe(1);
+  const file = post.mock.calls[2]![0].get('file') as File;
+  expect(file.type).toBe('text/uri-list');
+  expect(await file.text()).toBe(address);
+  expect(input().value).toBe('');
+  expect(view.container.textContent).toContain('公开链接已保存，未读取网页');
+  expect(view.container.querySelector('a')?.getAttribute('href')).toBe(href);
+  expect(view.container.textContent).not.toContain('正在交入');
+});
+
+it('阅后即焚不误存地址，切回仅保存后可继续交入', async () => {
+  await setInputValue(input(), address);
+  await clickElement(view.container.querySelector('.purpose-capsule-trigger')!);
+  await clickElement(button('阅后即焚'));
+  expect(submit().disabled).toBe(true);
+  expect(view.container.textContent).toContain('阅后即焚不读取网页');
+  expect(post).not.toHaveBeenCalled();
+  await clickElement(button('只我自己存着'));
+  expect(submit().disabled).toBe(false);
+});
+
+it('本地图片识别失败时提醒补字，保留查看材料入口', async () => {
+  post.mockReturnValue(json({
+    ...saved, purposePreset: 'turn_only', original: { mediaType: 'image/png' },
+    extraction: { status: 'failed', characterCount: 0, method: 'vision' },
+  }));
+  const photos = ['试卷1.png', '试卷2.png'].map(name => new File(['png'], name, { type: 'image/png' }));
+  await act(async () => {
+    const e = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'clipboardData', { value: { files: photos } });
+    input().dispatchEvent(e);
+  });
+  expect(view.container.querySelectorAll('.m3-capture-pill img')).toHaveLength(2);
+  expect(view.container.textContent).toContain('试卷 · 照片');
+  await clickElement(view.container.querySelector('[aria-label="上移第 2 页"]')!);
+  expect(view.container.querySelector('.m3-capture-pill')?.textContent).toContain('试卷2.png');
+  await clickElement(view.container.querySelector('[aria-label="移除文件"]')!);
+  await clickElement(view.container.querySelector('.purpose-capsule-trigger')!);
+  await clickElement(button('只聊这一轮'));
+  await send();
+  expect(post.mock.calls[0]![0].get('extraction')).toBe('local');
+  expect(view.container.textContent).toContain('原件已保存，但未能自动识别出文字');
+  expect(view.container.textContent).toContain('手动补充文字');
+  expect(view.container.textContent).not.toContain('视觉模型');
+  expect(view.container.querySelector('a')?.textContent).toBe('查看材料');
+});
+
+it('明确切换学习用途，显示题卡与原件的独立入口', async () => {
+  post.mockReturnValue(json({ ...saved, purposePreset: 'learning', questionCards: [{ id: 'one' }] }));
+  await clickElement(button('交给教研团一起学'));
+  await setInputValue(input(), '错题笔记：求导');
+  expect(view.container.querySelector('.m3-capture-preview')?.textContent).toContain('错题');
+  await send();
+  expect(post.mock.calls[0]![0].get('purposePreset')).toBe('learning');
+  expect([...view.container.querySelectorAll('a')].map(a => [a.textContent, a.getAttribute('href')])).toEqual([
+    ['开始作答', href + '#intake-question-cards'], ['查看材料', href],
+  ]);
+});
+
+it('全局交入使用响应式弹层，拖入讲义直接预览文件信息', async () => {
+  await view.rerender(<UnifiedCaptureSheet />);
+  const dialog = document.querySelector('dialog[open][data-variant="modal"][data-mobile-mode="bottom-sheet"]')!;
+  expect(dialog).toBeTruthy();
+  expect(dialog.textContent).not.toContain('完整交入页');
+  await act(async () => {
+    const drop = new Event('drop', { bubbles: true, cancelable: true });
+    const files = [new File(['pdf'], '力学讲义.pdf', { type: 'application/pdf' })];
+    Object.defineProperty(drop, 'dataTransfer', { value: { files } });
+    dialog.querySelector('form')!.dispatchEvent(drop);
+  });
+  expect(dialog.querySelector('.m3-capture-preview')?.textContent).toContain('讲义 · PDF');
+  expect(dialog.querySelector('.m3-capture-pill')?.textContent).toContain('力学讲义.pdf');
+  expect(post).not.toHaveBeenCalled();
+});

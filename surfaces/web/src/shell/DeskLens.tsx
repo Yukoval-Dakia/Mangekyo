@@ -458,7 +458,8 @@ export function CompanionCorePane({
       }
       const { id, controller } = bindingRequest.current;
       const saved = await submitIntake({
-        id, purposePreset: 'turn_only', extraction: 'local', title: '仅本轮提问', text, files: [], signal: controller.signal,
+        id, purposePreset: 'turn_only', extraction: 'local', title: '仅本轮提问', question: true,
+        text, files: [], signal: controller.signal,
       });
       if (controller.signal.aborted) return false;
       if (saved.purposePreset !== 'turn_only' || !saved.fullText) throw new Error('未确认仅本轮材料，问题没有发送。');

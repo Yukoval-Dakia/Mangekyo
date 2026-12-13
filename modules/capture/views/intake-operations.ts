@@ -4,10 +4,11 @@ import {
   appendIntakePagesCommand, appendIntakePagesInput, captureIntakeCommand, completeCloudIntakeCommand,
   completeVisionIntakeCommand, correctIntakeCommand, correctIntakeInput, enableIntakeLearningCommand,
   intakeDocument, intakeFactType, intakeFileLimit, intakeFilename, intakeMultiPageBodyLimit, intakeOriginal,
-  intakePreset, intakeResearchPermission, intakeRetention, intakeTextLimit, intakeTitle,
+  intakePreset, intakePurposes, intakeResearchPermission, intakeRetention, intakeTextLimit, intakeTitle,
   learnerNoteText, materialType, maxIntakePhotoPages, retainedWithoutExtraction, retryVisionIntakeCommand,
   retryVisionIntakeInput, setIntakeResearchCommand, type IntakeExtraction, type IntakeOriginal, type IntakePageOriginal,
 } from './intake-document.ts';
+import { adaptPublicLinkSource } from './extraction-pipeline.ts';
 import { cardsFromDocument } from './intake-question-cards.ts';
 import { projectIntakeMetadata, type IntakeMetadata } from './intake-view.ts';
 import { visionOcrSupports } from './vision-paper-ocr.ts';
@@ -151,6 +152,22 @@ function prepareCaptureMeta(
   const materialId = factId(stableId('intake-material', requestId));
   return { ...compact({ requestId, materialId, title, learnerNote }), ...privacy };
 }
+export function prepareIntakeLink(input: IntakeCaptureInput, recordedAt: string) {
+  const { purposePreset } = parseIntakePrivacy(input);
+  if (purposePreset === 'ephemeral_24h') throw new IntakeInputError('invalid', '阅后即焚不读取网页，请粘贴需要的正文。');
+  const requestId = intakeRequestId(input.requestId);
+  const id = factId(stableId('intake-material', requestId));
+  const url = new TextDecoder().decode(input.bytes).trim();
+  const parsed = url.length <= 4000 && /^https?:\/\/\S+$/i.test(url) ? URL.parse(url) : null;
+  if (!parsed || parsed.username || parsed.password || /[\u0000-\u001f\u007f\uFFFD]/.test(url)) {
+    throw new IntakeInputError('invalid', '请粘贴一个有效的公开链接。');
+  }
+  const title = intakeTitle(input.title, parsed.hostname);
+  const envelope = adaptPublicLinkSource({ title, url, recordedAt });
+  const purpose = purposePreset === 'learning' ? ['storage', 'teaching'] : [...intakePurposes(purposePreset)];
+  return { requestId, purposePreset, url, title, command: { id, purpose, envelope } };
+}
+
 export function prepareIntakeCapture<D extends DetectedDocument>(
   input: IntakeCaptureInput, identify: IdentifyIntakeDocument<D>, sha256: HashIntakeBytes,
 ) {
@@ -279,11 +296,14 @@ export function planIntakeErasureTarget(
   document?: { readonly id: FactId; readonly type: string; readonly rev: number; readonly value: unknown },
 ) {
   if (material.type === captureSourceType) {
-    const voice = sourceEnvelope(material.value).kind === 'voice';
-    if (!voice && !extractPaperReturnOriginal(material, root)) throw new IntakeInputError('missing', '找不到这份交入原件。');
-    const commandType = voice ? confirmSourceCommand : captureSourceCommand;
+    const { kind } = sourceEnvelope(material.value);
+    if (kind !== 'voice' && kind !== 'url' && !extractPaperReturnOriginal(material, root)) {
+      throw new IntakeInputError('missing', '找不到这份交入原件。');
+    }
+    const commandTypes = kind === 'voice' ? [confirmSourceCommand] : [captureSourceCommand];
+    if (kind === 'url') commandTypes.push(enableIntakeLearningCommand);
     return material.rev !== rev ? { kind: 'conflict' as const, message: '原件已有新版本。请重新查看后确认。' }
-      : { kind: 'ok' as const, ids: [root], commandTypes: [commandType] };
+      : { kind: 'ok' as const, ids: [root], commandTypes };
   }
   const okDoc = document && material.type === materialType && document.type === intakeFactType;
   if (!okDoc || intakeDocument(document.value).materialId !== root) throw new IntakeInputError('missing', '找不到这份交入原件。');

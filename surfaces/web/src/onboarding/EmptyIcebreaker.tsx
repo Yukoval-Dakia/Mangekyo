@@ -216,10 +216,10 @@ export function EmptyIcebreaker({
           <input ref={camRef} type="file" hidden accept="image/*" capture="environment" onChange={e => pick(e.target.files)} />
           <input ref={fileRef} type="file" hidden accept={ACCEPTED} onChange={e => pick(e.target.files)} />
         </form>
-      ) : receipt.captureReceipt?.state === 'learning' ? (
+      ) : receipt.kind === 'url' || receipt.captureReceipt?.state === 'learning' ? (
         <CaptureReceipt
           initial={receipt} embedded progress={undefined} updated={setReceipt} dismiss={dismissReceipt}
-          openOriginal={onNavigate && (() => onNavigate('/materials/saved/' + encodeURIComponent(receipt.id)))}
+          onNavigate={onNavigate}
         />
       ) : (
         <div className="tv2-icebreaker-receipt" role="status">
@@ -230,6 +230,8 @@ export function EmptyIcebreaker({
                 让教研团开始读这份材料
               </Button>
             )}
+            <Button variant="tonal" size="sm" href={'/materials/saved/' + encodeURIComponent(receipt.id)}
+              onNavigate={onNavigate}>查看材料</Button>
             <Button variant="text" size="sm" disabled={!!busy} onClick={dismissReceipt}>收好了</Button>
           </div>
         </div>

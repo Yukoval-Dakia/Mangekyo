@@ -245,8 +245,7 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
   if (nodes.length === 0) {
     return <>
       <ConceptTraces />
-      <EmptyState title="概念中心还在生长中" description="交入教材、题目或笔记后，就能在这里查看概念之间的关系。"
-        action={props.onCaptureMaterial && <Button onClick={props.onCaptureMaterial}>交入材料</Button>} />
+      <EmptyState title="概念中心还在生长中" description="交入教材、题目或笔记后，就能在这里查看概念之间的关系。" />
     </>;
   }
 

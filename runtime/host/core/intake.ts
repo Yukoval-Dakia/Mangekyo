@@ -62,6 +62,7 @@ import {
   completeVisionIntake, enqueueVisionIntake, resolveVisionIntakeConfig,
   type VisionIntakeInput, type VisionOcrCallTelemetry,
 } from './intake-vision.ts';
+import { openIntakeLink } from './intake-link.ts';
 import { openIntakeVoice } from './intake-voice.ts';
 
 export { intakeSwiftTimeoutMs } from '@mangekyo/executor-document-extraction/local';
@@ -213,6 +214,7 @@ export function openIntake(
   const objects = openIntakeObjects(db);
   const lifecycle = openIntakeLifecycle(db, objects.erase);
   const voice = openIntakeVoice(db, captureModule, hooks);
+  const link = openIntakeLink(db, captureModule, hooks, lifecycle);
   const saveWith = (before: (tx: DbTransaction, tick: Tick) => Promise<void>, bound?: DbTransaction) =>
     host.boundHandler(
       runtime.modules,
@@ -396,6 +398,7 @@ export function openIntake(
 
   return {
     lifecycle,
+    link,
     voice,
     metadata: metadataFor,
     cloudOriginal: (materialId: string, sha256: string) => objects.read(materialId, { sha256 }),
@@ -569,6 +572,16 @@ export function openIntake(
         '原件版本无效。',
       );
       try {
+        if (await link.metadata(id)) {
+          await exec({
+            purpose: intakePurpose, type: enableIntakeLearningCommand,
+            id: commandId(stableId(enableIntakeLearningCommand, id, String(data.expectedRev), 'link')),
+            input: { ...data, intakeId: id, phase: 'authorize' },
+          });
+          const saved = await link.metadata(id);
+          if (!saved) throw new RequestError(404, '找不到这份公开链接。');
+          return saved;
+        }
         await host.lockedTx(async tx => {
           const cmd = (phase: 'authorize' | 'activate', expectedRev: number) => ({
             purpose: intakePurpose,
@@ -704,6 +717,7 @@ export async function handleIntakeRequest(
       if (upload.kind === 'capture-pages') return created(await intake.capturePages({ ...upload.input, signal }));
       if (upload.kind === 'paper-return') return created(await intake.paperReturn(upload.input, papers!));
       const input = { ...upload.input, signal };
+      if (input.declaredType === 'text/uri-list') return created(await intake.link.save(input));
       const blindDrop = upload.multipart && intakeOps.isBlindDropUpload(input);
       return created(blindDrop ? await captureBlindDrop(intake, input) : await intake.capture(input));
     } catch (error) {
@@ -750,7 +764,7 @@ export async function handleIntakeRequest(
     }
     case 'material-read':
       return runJson('这份材料的交入记录无法读取。', async () =>
-        await intake.voice.metadata(factId(route.id)) ?? intake.metadata(route.id));
+        await intake.voice.metadata(factId(route.id)) ?? await intake.link.metadata(route.id) ?? intake.metadata(route.id));
     case 'erasure':
       return contentType !== 'application/json'
         ? send(415, { error: '暂不支持这种提交格式，请刷新后重试。' })

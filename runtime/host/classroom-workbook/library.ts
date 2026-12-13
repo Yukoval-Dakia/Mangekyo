@@ -231,6 +231,11 @@ export function openLibrary(
           const entry = await shelf(fact);
           if (fact.type === materialType) materials.push({ id, ...entry, ...textMaterial(fact.value) });
           else {
+            const link = hc.projectLinkSource(fact);
+            if (link) {
+              materials.push({ ...link, ...entry });
+              continue;
+            }
             const voice = hc.voiceSource(fact);
             if (!voice) continue;
             const { blocks, teaching, ...material } = hc.projectVoiceSource(fact, voice);

@@ -154,13 +154,9 @@ export function MaterialsSurface({
             ariaLabel="材料分区" className="mv2-tabs-group" />
         </div>
         <div className="mv2-hero-action">
-          {headerAction ?? (onCaptureMaterial
-            ? <Button variant="tonal" icon={<Icon name="plus" />} onClick={onCaptureMaterial} aria-label="交入材料">
-                <span>交入材料</span>
-              </Button>
-            : <Button variant="tonal" icon={<Icon name="plus" />} href="/intake" onNavigate={onNavigate} aria-label="导入文件">
-                <span>导入文件</span>
-              </Button>)}
+          {headerAction ?? (onCaptureMaterial && (
+            <Button variant="tonal" icon={<Icon name="plus" />} onClick={onCaptureMaterial}>交入材料</Button>
+          ))}
         </div>
       </header>
 
