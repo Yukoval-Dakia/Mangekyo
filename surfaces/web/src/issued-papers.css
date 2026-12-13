@@ -2,14 +2,40 @@
   .issued-papers { max-width: 64rem; margin-inline: auto; }
   .issued-papers--embedded { width: 100%; max-width: none; margin-inline: 0; }
   .print-controls { display: grid; gap: 16px; min-width: 0; }
-  .issued-papers .back-link { color: var(--primary); font-size: var(--type-body-sm); font-weight: 650; text-decoration: none; justify-self: start; }
+  .issued-papers > .print-controls + .print-controls { margin-top: 16px; }
+  .issued-papers .back-link {
+    color: var(--primary);
+    font-size: var(--type-body-sm); font-weight: 650; text-decoration: none; justify-self: start;
+  }
   .issued-papers .back-link:hover { text-decoration: underline; text-underline-offset: 4px; }
-  .issued-panel { display: grid; gap: 14px; min-width: 0; padding: clamp(18px, 2.6vw, 24px); border-radius: var(--shape-lg-inc); background: var(--surface-container-low); }
+  .issued-panel {
+    display: grid;
+    gap: 14px; min-width: 0; padding: clamp(18px, 2.6vw, 24px);
+    border-radius: var(--shape-lg-inc); background: var(--surface-container-low);
+  }
   .issued-panel-heading { display: grid; gap: 4px; }
-  .issued-panel-heading h2 { font-size: var(--type-title-lg); font-weight: 680; letter-spacing: var(--type-title-lg-tracking); color: var(--on-surface); }
-  .issued-panel-heading p, .issued-empty, .issued-papers [role='status'] { margin: 0; color: var(--on-surface-variant); font-size: var(--type-body-sm); line-height: 1.6; }
+  .issued-panel h2, .issued-papers .print-controls > h2 {
+    font-size: var(--type-title-lg);
+    font-weight: 680; letter-spacing: var(--type-title-lg-tracking); color: var(--on-surface);
+  }
+  .issued-panel-heading p, .issued-empty, .issued-papers [role='status'] {
+    margin: 0;
+    color: var(--on-surface-variant); font-size: var(--type-body-sm); line-height: 1.6;
+  }
   .issued-panel h3 { font-size: var(--type-title-md); font-weight: 660; color: var(--on-surface); margin-top: 4px; }
-  .issued-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+  .issued-title {
+    background: none; border: 0; padding: 0; font: inherit; color: inherit;
+    text-align: start; overflow-wrap: anywhere; cursor: pointer;
+  }
+  .issued-title:hover { text-decoration: underline; text-underline-offset: 4px; }
+  .issued-panel .m3-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .issued-upload {
+    display: grid; min-width: 0; gap: 12px; justify-items: start; overflow-wrap: anywhere;
+    border-top: 1px solid var(--outline-variant); padding-top: 14px;
+  }
+  .issued-upload details { min-width: 0; }
+  .issued-upload summary { color: var(--primary); cursor: pointer; font-size: var(--type-body-sm); }
+  .issued-upload details[open] summary { margin-bottom: 10px; }
   .issued-papers .issued-field { display: block; margin-top: 0; width: min(100%, 560px); }
   .issued-meta { color: var(--on-surface-variant); font-size: var(--type-meta); }
   .issued-papers .study-actions { gap: 10px; }
@@ -20,7 +46,10 @@
     @page issued { size: A4; margin: 14mm; }
     .issued-papers:not(:has(.issued-sheets[data-printing])), .issued-papers .print-controls { display: none !important; }
     .issued-sheets section { page: issued; margin: 0; padding: 0; font-size: 10pt; line-height: 1.4; }
-    .issued-line { font-family: monospace; font-size: min(10pt, calc(180mm / var(--columns)), calc(215mm / var(--rows) / 1.4)); white-space: pre; }
+    .issued-line {
+      font-family: monospace;
+      font-size: min(10pt, calc(180mm / var(--columns)), calc(215mm / var(--rows) / 1.4)); white-space: pre;
+    }
     .issued-sheets section + section { break-before: page; }
   }
 }

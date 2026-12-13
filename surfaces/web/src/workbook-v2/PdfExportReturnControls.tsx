@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react';
-import { apiFetch, ApiError, formatLearnerError } from '../api';
+import { apiFetch, ApiError, formatLearnerError, sanitizeLearnerText } from '../api';
 import { synchronizeDeletion, verifyGenerationReceipt, watermarkHeader } from '../deletion-watermark';
 import { Button } from '../ui';
-import { INK_LAYER_OPTIONS, resolveInkLayerStack, type InkLayerMode, type PaperInkSlot } from './paper-overlay';
+import { INK_LAYER_OPTIONS, PaperImage, resolveInkLayerStack, type InkLayerMode, type PaperInkSlot } from './paper-overlay';
 
 async function checkPdfResponse(response: Response) {
   if (response.ok) return;
@@ -10,7 +10,9 @@ async function checkPdfResponse(response: Response) {
   throw new ApiError(response.status, detail?.error);
 }
 
-export function PdfExportButton(source: { readonly paperId: string } | { readonly issuanceId: string } | { readonly classroomId: string }) {
+type PdfSource = { readonly paperId: string } | { readonly issuanceId: string } | { readonly classroomId: string };
+
+export function PdfExportButton({ onExported, ...source }: PdfSource & { onExported?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
@@ -29,6 +31,7 @@ export function PdfExportButton(source: { readonly paperId: string } | { readonl
       const url = URL.createObjectURL(await response.blob());
       Object.assign(document.createElement('a'), { download: 'Mangekyo-paper.pdf', href: url }).click();
       window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      onExported?.();
     } catch (failure) {
       setError(formatLearnerError(failure, '未能导出 PDF，请重试。'));
     } finally {
@@ -39,7 +42,9 @@ export function PdfExportButton(source: { readonly paperId: string } | { readonl
 
   return (
     <>
-      <Button variant="tonal" size="sm" loading={busy} onClick={() => void download()}>导出手写 PDF</Button>
+      <Button variant="tonal" size="sm" loading={busy} onClick={() => void download()}>
+        {'issuanceId' in source ? '导出锚定 PDF' : '导出手写 PDF'}
+      </Button>
       {error && <p role="alert">{error}</p>}
     </>
   );
@@ -47,7 +52,6 @@ export function PdfExportButton(source: { readonly paperId: string } | { readonl
 
 type PdfReceipt = {
   readonly issuanceId: string;
-  readonly reviewUrl: string;
   readonly pages: readonly {
     readonly page: number;
     readonly correctionPass?: boolean;
@@ -161,7 +165,7 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
           本次为跨日红笔订正回传（保留首做黑笔层）
         </label>
       )}
-      {file && <p>{file.name}{traceFile ? ` · 轨迹：${traceFile.name}` : ''}</p>}
+      {file && <p>{sanitizeLearnerText(file.name)}{traceFile ? ` · 轨迹：${sanitizeLearnerText(traceFile.name)}` : ''}</p>}
       {traceFile && (
         <button type="button" className="text-button" disabled={busy} onClick={() => setTraceFile(undefined)}>移除笔迹轨迹</button>
       )}
@@ -170,9 +174,10 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
         <div style={{ display: 'grid', gap: 10 }}>
           <p role="status">
             已回收 {receipt.pages.length} 页{receipt.pages.some(p => p.correctionPass) ? '（红笔订正层已分离保存）' : ''}。{' '}
-            <a href={`${receipt.reviewUrl}#paper-review`} onClick={() => {
-              document.getElementById('paper-review')?.scrollIntoView({ behavior: 'smooth' });
-            }}>进入四层墨水复盘</a>
+            <Button size="sm" variant="text" onClick={() => {
+              onReturned(receipt.issuanceId);
+              requestAnimationFrame(() => document.getElementById('paper-review')?.scrollIntoView({ behavior: 'smooth' }));
+            }}>进入四层墨水复盘</Button>
           </p>
           {firstSlot && previewLayers.length > 0 && (
             <div style={{ display: 'grid', gap: 8 }}>
@@ -189,7 +194,7 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
                 border: '1px solid var(--outline-variant)', background: 'var(--surface-container-lowest, #fff)',
               }}>
                 {previewLayers.map((layer, idx) => (
-                  <img key={layer.key} src={layer.src} alt={layer.alt} loading="lazy" style={{
+                  <PaperImage key={layer.key} src={layer.src} alt={layer.alt} loading="lazy" style={{
                     display: 'block', width: '100%', height: 'auto',
                     ...(idx > 0 ? { position: 'absolute', inset: 0, height: '100%', objectFit: 'contain' } : {}),
                     opacity: layer.opacity, ...(layer.blendMode ? { mixBlendMode: layer.blendMode } : {}),

@@ -362,6 +362,9 @@ importers:
       '@mangekyo/presentation-runtime':
         specifier: workspace:*
         version: link:../../packages/presentation-runtime
+      jsqr:
+        specifier: 1.4.0
+        version: 1.4.0
       katex:
         specifier: ^0.16.47
         version: 0.16.47

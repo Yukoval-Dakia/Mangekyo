@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
-import { api, ApiError } from './api';
+import { api, ApiError, sanitizeLearnerText } from './api';
 import { useVisibleDocument } from './workbook-presentation';
 import { PaperOverlayReview } from './workbook-v2/paper-overlay-review';
 
@@ -55,7 +55,7 @@ export function IssuedPaperView({ paper, print }: { paper: IssuedPaper; print: b
   const printed = useRef(false);
 
   useEffect(() => {
-    const prompt = sheets.current?.querySelector<HTMLElement>('[data-prompt]');
+    const prompt = sheets.current?.querySelector<HTMLElement>(paper.presentation ? '[data-prompt]' : '.issued-line');
     if (!visible || denied || !prompt) return;
     const controller = new AbortController();
     let frame = 0;
@@ -116,7 +116,7 @@ export function IssuedPaperView({ paper, print }: { paper: IssuedPaper; print: b
         });
       }
     });
-    prompt.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    prompt.scrollIntoView({ block: 'center', behavior: 'instant' });
     observer.observe(prompt);
     return () => {
       controller.abort();
@@ -156,9 +156,9 @@ export function IssuedPaperView({ paper, print }: { paper: IssuedPaper; print: b
               }
             >
               <header>
-                <h2>{paper.title}</h2>
+                <h2>{sanitizeLearnerText(paper.title) || '纸面试卷'}</h2>
                 <p>
-                  卷号 {paper.issuanceId} · 第 {sheet.number} / {paper.pages.length} 页
+                  第 {sheet.number} / {paper.pages.length} 页
                 </p>
               </header>
               {sheet.pieces.map((piece, i) => (

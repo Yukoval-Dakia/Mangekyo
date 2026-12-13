@@ -6,6 +6,7 @@ import type { ReadingContextEntry } from './paper-reading-capsule';
 import { QuestionContext } from './reading-drawer';
 import { ReconciliationResearch } from './research';
 import { QuestionPresentation, useVisibleDocument } from './workbook-presentation';
+import { Button } from './ui';
 import { ListLink, ReadState, useResource } from './workspace';
 import './workbook.css';
 
@@ -28,28 +29,25 @@ const plannedTime = (entry: Extract<Entry, { scheduledAt: string }>) =>
 
 function ScheduleFollowup({ recordKey, entries, reload }: { recordKey: string } & FollowupContext) {
   const existing = entries.find(entry => entry.sourceReconciliationKey === recordKey);
-  const [localTime, setLocalTime] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
   const [scheduledTime, setScheduledTime] = useState('');
   const intent = useRef<{ requestId: string; scheduledAt: string } | null>(null);
   const sending = useRef(false);
 
-  async function schedule(event: FormEvent) {
-    event.preventDefault();
+  async function schedule(days: 3 | 7) {
     if (sending.current) return;
-    const time = new Date(localTime);
-    if (!Number.isFinite(time.getTime()) || time.getTime() <= Date.now()) {
-      setFailure('请选择将来的时间。');
-      return;
-    }
+    const time = new Date();
+    time.setDate(time.getDate() + days);
+    time.setHours(19, 0, 0, 0);
     const scheduledAt = time.toISOString();
     if (intent.current?.scheduledAt !== scheduledAt) intent.current = { requestId: requestId(), scheduledAt };
     sending.current = true;
     setBusy(true);
     setFailure('');
     try {
-      const result = await api<{ key: string; state: string }>('/retention/' + encodeURIComponent(recordKey) + '/followup', { method: 'POST', body: intent.current });
+      const path = '/retention/' + encodeURIComponent(recordKey) + '/followup';
+      const result = await api<{ state: string }>(path, { method: 'POST', body: intent.current });
       if (result.state === 'stale' || result.state === 'blocked') setFailure('此次后测当前不可用，请返回今天查看。');
       else setScheduledTime(scheduledAt);
       reload();
@@ -70,13 +68,12 @@ function ScheduleFollowup({ recordKey, entries, reload }: { recordKey: string } 
   }
   if (scheduledTime) return <p role="status">已收到后测安排 · {deadline(scheduledTime)} <a href="/today">返回今天查看</a></p>;
   return (
-    <form className="research-choice" onSubmit={schedule}>
-      <label className="field">下一次后测时间（当地时间）
-        <input required type="datetime-local" value={localTime} disabled={busy} onChange={e => { setLocalTime(e.target.value); setFailure(''); }} />
-      </label>
+    <div className="study-actions" role="group" aria-label="下一次后测" aria-busy={busy}>
+      <Button size="sm" disabled={busy} onClick={() => void schedule(3)}>3 天后顺手复测（推荐）</Button>
+      <Button size="sm" variant="tonal" disabled={busy} onClick={() => void schedule(7)}>一周后再看</Button>
+      <Button size="sm" variant="text" disabled={busy} href="/today">先不安排</Button>
       {failure && <p role="alert">{failure}</p>}
-      <button className="tonal-button" disabled={busy || !localTime}>{busy ? '正在安排…' : '安排后测'}</button>
-    </form>
+    </div>
   );
 }
 
@@ -111,7 +108,9 @@ function Reconciliation({ recordKey, entries, reload: reloadList }: { recordKey:
 }
 
 function IssuedQuestionContext({ issue }: { issue: Issue }) {
-  const { data, error } = useResource<{ id: string; revision: number; questions: (WorkbookQuestionView & { readingContext?: ReadingContextEntry[] })[] }>(
+  const { data, error } = useResource<{
+    id: string; revision: number; questions: (WorkbookQuestionView & { readingContext?: ReadingContextEntry[] })[];
+  }>(
     '/papers/' + encodeURIComponent(issue.id),
   );
   if (error || data?.id !== issue.id || !Number.isSafeInteger(data.revision) || data.revision < 1) return null;
@@ -124,7 +123,9 @@ function IssuedQuestionContext({ issue }: { issue: Issue }) {
   );
 }
 
-function AnswerForm({ issue, path, submitted, withdrawn }: { issue: Issue; path: string; submitted: (key: string) => void; withdrawn: (message: string) => void }) {
+function AnswerForm({ issue, path, submitted, withdrawn }: {
+  issue: Issue; path: string; submitted: (key: string) => void; withdrawn: (message: string) => void;
+}) {
   const draftKey = `mangekyo:posttest:${issue.id}:${issue.rev}`;
   const [answer, setAnswer] = useState(() => {
     try { return sessionStorage.getItem(draftKey) ?? ''; }
@@ -142,7 +143,9 @@ function AnswerForm({ issue, path, submitted, withdrawn }: { issue: Issue; path:
     setBusy(true);
     setFailure('');
     try {
-      const receipt = await api<{ reconciliation: { key: string } }>(`${path}/${issue.id}/submission`, { method: 'POST', body: { answer } });
+      const receipt = await api<{ reconciliation: { key: string } }>(
+        `${path}/${issue.id}/submission`, { method: 'POST', body: { answer } },
+      );
       try { sessionStorage.removeItem(draftKey); } catch { /* Storage is optional. */ }
       submitted(receipt.reconciliation.key);
     } catch (error) {
@@ -205,7 +208,10 @@ function OpenPosttest({ entry, entries, reload }: { entry: Entry } & FollowupCon
         <>
           <p className="muted">独立完成 · 截止 {deadline(entry.through)}</p>
           {failure ? <p role="alert">{failure} <a href={location.href}>重新读取</a></p>
-            : visible && issue ? <AnswerForm issue={issue} path={path} submitted={setReceipt} withdrawn={msg => { setIssue(undefined); setFailure(msg); }} />
+            : visible && issue ? <AnswerForm issue={issue} path={path} submitted={setReceipt} withdrawn={msg => {
+                setIssue(undefined);
+                setFailure(msg);
+              }} />
               : <p role="status">正在打开题目…</p>}
         </>
       )}
@@ -224,7 +230,9 @@ export function RetentionPosttests({ selected }: { selected?: string }) {
   useEffect(() => {
     if (list.error || !list.data) return;
     const now = Date.now();
-    const times = list.data.items.flatMap(e => e.state === 'scheduled' ? [Date.parse(e.scheduledAt)] : e.state === 'preparing' ? [now + 1500] : []);
+    const times = list.data.items.flatMap(e =>
+      e.state === 'scheduled' ? [Date.parse(e.scheduledAt)] : e.state === 'preparing' ? [now + 1500] : [],
+    );
     if (!times.length) return;
     const delay = Math.min(...times) - now;
     const timer = setTimeout(list.reload, Math.min(delay > 0 ? delay : 5000, 2147483647));
