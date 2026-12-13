@@ -20,6 +20,7 @@ export type GraphConceptMasteryEvaluator = TextbookMasteryEvaluator;
 export type GraphConceptEvidenceRef = {
   readonly id: FactId;
   readonly rev: Revision;
+  readonly type?: string;
   readonly occurredAt: string;
   readonly itemId: string;
   readonly href: string;
@@ -96,7 +97,9 @@ export async function projectGraphConceptMastery(
         independentAttempts: attempts.length,
         lastEvidenceAt: attempts[0]?.event.occurred_at ?? null,
         recentEvidenceRefs: attempts.slice(0, 3).map(({ event, anchor }) => ({
-          id: anchor.submission.id, rev: anchor.submission.rev, occurredAt: event.occurred_at, itemId: anchor.itemId, href: anchor.href,
+          id: anchor.submission.id, rev: anchor.submission.rev,
+          ...(anchor.submission.type ? { type: anchor.submission.type } : {}),
+          occurredAt: event.occurred_at, itemId: anchor.itemId, href: anchor.href,
         })),
       };
     }),

@@ -5,6 +5,7 @@ import type {
   CanonicalEvidenceSliceV1,
   CanonicalEvidenceSliceV2,
   EvidenceEventV1,
+  EvidenceEventV2,
   LearnerId,
   Revision,
   Tick,
@@ -94,7 +95,7 @@ const host = (events: readonly EvidenceEventV1[], omissions: CanonicalEvidenceSl
               item_novelty: ev.item_novelty,
               representation: null,
               context: null,
-              method: null,
+              method: ev.method ?? null,
               uncertainty: { kind: 'interval', low: ev.concept_ids[0] === 'solid' ? 0.4 : 0.1, high: 0.9 },
               evidence_refs: [{ ref: ev.ref, rev: ev.rev }],
               r_now: ev.outcome === 'incorrect' ? 0.45 : ev.concept_ids[0] === 'fading' ? 0.5 : 0.8,
@@ -362,4 +363,70 @@ it.each([
     },
   );
   expect(view.concepts[0]).toMatchObject({ status: 'fading', masteryInterval: interval });
+});
+
+it('MAN-299 独立冷测 interactive_check 入桶并匹配 state_vector，辅助与缺见证不污染独立掌握度', { timeout: 20_000 }, async ({
+  onTestFinished,
+}) => {
+  const python = createPythonDeriverHost();
+  onTestFinished(python.close);
+  const checkEvent = (
+    concept: string, n: number, outcome: 'correct' | 'incorrect', help: 'independent' | 'hinted',
+  ): EvidenceEventV2 => ({
+    ...event(concept, n, outcome, help, '2026-01-01T12:00:00.000Z', 'same'),
+    fact_ref: { id: id(n), rev: 1 },
+    attribution_status: 'single_kc_fallback',
+    method: 'interactive_check',
+  });
+  const checkWitnesses = (n: number, turnN: number): readonly BusWitness[] => [
+    { ...use(n, 'activity.interactiveCheck'), accessEpoch: watermark },
+    { ...use(turnN, 'activity.studyTurn'), accessEpoch: watermark },
+  ];
+  const formal = event('c-mixed', 31, 'correct', 'independent', '2026-01-01T08:00:00.000Z', 'transfer');
+  const view = await projectGraphConceptMastery(
+    {
+      ...scope,
+      concepts: [
+        { conceptId: 'c-probe-only' },
+        { conceptId: 'c-mixed' },
+        { conceptId: 'c-hinted' },
+        { conceptId: 'c-unwitnessed' },
+      ],
+    },
+    {
+      completeConceptIds: ['c-probe-only', 'c-mixed', 'c-hinted', 'c-unwitnessed'],
+      anchors: [anchor(formal)],
+      slice: sliceOf(scope, [formal]),
+      auxiliaryEvidence: [
+        { event: checkEvent('c-probe-only', 32, 'incorrect', 'independent'), witnesses: checkWitnesses(32, 62) },
+        { event: checkEvent('c-mixed', 33, 'correct', 'independent'), witnesses: checkWitnesses(33, 63) },
+        { event: checkEvent('c-mixed', 34, 'incorrect', 'hinted'), witnesses: checkWitnesses(34, 64) },
+        { event: checkEvent('c-hinted', 35, 'correct', 'hinted'), witnesses: checkWitnesses(35, 65) },
+        {
+          event: checkEvent('c-unwitnessed', 36, 'correct', 'independent'),
+          witnesses: [{ ...use(36, 'activity.interactiveCheck'), accessEpoch: watermark }],
+        },
+      ],
+    },
+    {
+      methodVersion: defaultRetentionMethod,
+      evaluate: async slice => {
+        const out = await python.derive(
+          method.deriver,
+          slice,
+          method.deriver === 'learner/cognition@6.1' ? { priorBundle: 'builtin' } : undefined,
+        );
+        return out.kind === 'ok' && out.outcome.kind === 'value' ? (out.outcome.value as CognitionOutput) : null;
+      },
+      reopen: async refs => refs,
+    },
+  );
+  expect(view.concepts[0]).toMatchObject({ conceptId: 'c-probe-only', status: 'weak', independentAttempts: 1 });
+  expect(view.concepts[0]!.recentEvidenceRefs[0]).toMatchObject({
+    id: id(32), type: 'activity.interactiveCheck', itemId: id(32), href: '/companion',
+  });
+  expect(view.concepts[1]).toMatchObject({ conceptId: 'c-mixed', independentAttempts: 2 });
+  expect(view.concepts[1]!.status).not.toBe('unknown');
+  expect(view.concepts[2]).toMatchObject({ conceptId: 'c-hinted', status: 'unknown', independentAttempts: 0 });
+  expect(view.concepts[3]).toMatchObject({ conceptId: 'c-unwitnessed', status: 'unknown', independentAttempts: 0 });
 });

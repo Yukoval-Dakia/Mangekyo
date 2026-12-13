@@ -109,6 +109,18 @@ function validAnchor(anchor: TextbookMasteryEvidenceAnchor, scope: TextbookMaste
     [submission, question, ...basis].every(ref => isLocalMasteryWitness(ref, scope));
 }
 
+function witnessedInteractiveCheck(
+  event: EvidenceEventV2, witnesses: readonly BusWitness[], scope: TextbookMasteryScope, cutoff: number,
+) {
+  if (event.method !== 'interactive_check' || event.concept_ids.length !== 1 || event.exam_pacing || event.exam_pacing_item ||
+      !(Date.parse(event.occurred_at) <= cutoff) || !witnesses.length || !witnesses.every(ref => isLocalMasteryWitness(ref, scope))) {
+    return null;
+  }
+  const check = witnesses.find(w => w.type === 'activity.interactiveCheck' && w.id === event.ref && w.rev === event.rev);
+  const turn = witnesses.find(w => w.type === 'activity.studyTurn');
+  return check && turn ? { check, turn } : null;
+}
+
 function pairIndependentAttempts(batch: TextbookMasteryEvidenceBatch, scope: TextbookMasteryScope, cutoff: number) {
   const anchorsByKey = Map.groupBy(batch.anchors, ({ submission }) => eventKey(submission.id, submission.rev));
   const eventsByKey = Map.groupBy(
@@ -152,9 +164,7 @@ function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMas
     (Date.parse(a.occurred_at) - Date.parse(b.occurred_at)) || compareId(a.ref, b.ref) || compareId(JSON.stringify(a), JSON.stringify(b)));
 
   const seen = new Map<string, Attempt>();
-  function addAttempt(concept: string, source: EvidenceEventV1): ConceptBuckets | null {
-    const attempt = pairing.get(source);
-    if (!eventHasScoredKcOutcome(source, concept) || !attempt) return null;
+  function insertAttempt(concept: string, attempt: Attempt): ConceptBuckets | null {
     const held = buckets.get(concept);
     if (held === null) return null;
     const { event } = attempt;
@@ -171,6 +181,10 @@ function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMas
     bucket.attempts.set(event.ref, attempt);
     return byDimension.set(dimension, bucket);
   }
+  function addAttempt(concept: string, source: EvidenceEventV1): ConceptBuckets | null {
+    const attempt = pairing.get(source);
+    return eventHasScoredKcOutcome(source, concept) && attempt ? insertAttempt(concept, attempt) : null;
+  }
   for (const event of sortedEvents) {
     if (!(Date.parse(event.occurred_at) <= cutoff)) continue;
     const attributed = (eventAttributedKcIds(event) ?? event.concept_ids).filter(concept => concepts.has(concept));
@@ -182,6 +196,25 @@ function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMas
     for (const concept of attributed) {
       if (eventHasPositiveKcLink(event, concept)) buckets.set(concept, addAttempt(concept, event));
     }
+  }
+  const sortedAux = [...(batch.auxiliaryEvidence ?? [])].sort((a, b) =>
+    (Date.parse(a.event.occurred_at) - Date.parse(b.event.occurred_at)) || compareId(a.event.ref, b.event.ref));
+  for (const { event, witnesses } of sortedAux) {
+    if (event.help_level !== 'independent') continue;
+    const witnessed = witnessedInteractiveCheck(event, witnesses, scope, cutoff);
+    const concept = event.concept_ids[0];
+    if (!witnessed || !concept || !concepts.has(concept) ||
+        !eventHasPositiveKcLink(event, concept) || !eventHasScoredKcOutcome(event, concept)) continue;
+    const attributed = eventAttributedKcIds(event);
+    if (attributed && !attributed.includes(concept)) continue;
+    const basis = witnesses.filter(w => w !== witnessed.check && w !== witnessed.turn);
+    buckets.set(concept, insertAttempt(concept, {
+      event,
+      anchor: {
+        submission: witnessed.check, question: witnessed.turn, basis,
+        itemId: witnessed.check.id, href: '/companion', recordedAt: witnessed.check.accessEpoch,
+      },
+    }));
   }
   return buckets;
 }
@@ -342,11 +375,8 @@ function calculationEvidence(scope: TextbookMasteryScope, buckets: ReadonlyMap<s
   }
 
   for (const { event, witnesses } of batch?.auxiliaryEvidence ?? []) {
-    const witnessed = event.method === 'interactive_check' && event.concept_ids.length === 1 &&
-      witnesses.some(w => w.type === 'activity.interactiveCheck' && w.id === event.ref && w.rev === event.rev) &&
-      witnesses.some(w => w.type === 'activity.studyTurn');
-    if ((!witnessed && event.help_level === 'independent') || event.help_level === 'unknown' || event.exam_pacing ||
-        !(Date.parse(event.occurred_at) <= cutoff) || !witnesses.length ||
+    if (event.help_level === 'independent' || event.help_level === 'unknown' || event.exam_pacing ||
+        event.exam_pacing_item || !(Date.parse(event.occurred_at) <= cutoff) || !witnesses.length ||
         !witnesses.every(ref => isLocalMasteryWitness(ref, scope))) continue;
     const linked = event.concept_ids.filter(id => concepts.has(id));
     if (!linked.length) continue;
